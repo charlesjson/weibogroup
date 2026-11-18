@@ -14,9 +14,17 @@ describe('createCookieWeiboGateway', () => {
     db = await createTestDatabase();
     originalFetch = globalThis.fetch;
     await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'acc-gateway', profileDir: '/tmp/acc-gateway' });
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'acc-gateway',
+      profileDir: '/tmp/acc-gateway',
+    });
     await db.accounts.updateAccountCookies('acc-gateway', [
-      { name: 'SUB', value: 'cookie', domain: '.api.weibo.com', expires: Math.floor(Date.now() / 1000) + 3600 },
+      {
+        name: 'SUB',
+        value: 'cookie',
+        domain: '.api.weibo.com',
+        expires: Math.floor(Date.now() / 1000) + 3600,
+      },
     ]);
   });
 
@@ -29,7 +37,21 @@ describe('createCookieWeiboGateway', () => {
     let requestCookie = '';
     globalThis.fetch = async (_url, init) => {
       requestCookie = String((init?.headers as Record<string, string>).cookie || '');
-      return new Response(JSON.stringify({ messages: [{ id: '1', mid: '1', time: 1, from_uid: 'u1', from_user: { id: 'u1', screen_name: 'U1' }, content: 'hi' }] }), { status: 200 }) as never;
+      return new Response(
+        JSON.stringify({
+          messages: [
+            {
+              id: '1',
+              mid: '1',
+              time: 1,
+              from_uid: 'u1',
+              from_user: { id: 'u1', screen_name: 'U1' },
+              content: 'hi',
+            },
+          ],
+        }),
+        { status: 200 },
+      ) as never;
     };
 
     const gateway = createCookieWeiboGateway(db, 'acc-gateway');
@@ -40,7 +62,8 @@ describe('createCookieWeiboGateway', () => {
   });
 
   test('throws WeiboApiError(auth) when the cookie-backed response is an auth failure', async () => {
-    globalThis.fetch = async () => new Response(JSON.stringify({ error: 'login required' }), { status: 200 }) as never;
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ error: 'login required' }), { status: 200 }) as never;
 
     const gateway = createCookieWeiboGateway(db, 'acc-gateway');
 

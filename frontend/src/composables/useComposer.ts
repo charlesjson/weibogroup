@@ -11,8 +11,10 @@ export interface ComposerComposable {
   send: (accountId: string, groupId: string, groupName: string, outgoingContent?: string) => Promise<boolean>;
 }
 
-export function useComposer(sendRequest: (accountId: string, groupId: string, content: string) => Promise<unknown> = sendGroupMessage,
-  currentScope: () => string = () => ''): ComposerComposable {
+export function useComposer(
+  sendRequest: (accountId: string, groupId: string, content: string) => Promise<unknown> = sendGroupMessage,
+  currentScope: () => string = () => '',
+): ComposerComposable {
   const value: Ref<string> = ref<string>('');
   const sending: Ref<boolean> = ref<boolean>(false);
   const status: Ref<string> = ref<string>('');
@@ -22,7 +24,12 @@ export function useComposer(sendRequest: (accountId: string, groupId: string, co
     if (statusTimer !== null) clearTimeout(statusTimer);
   });
 
-  async function send(accountId: string, groupId: string, groupName: string, outgoingContent = value.value): Promise<boolean> {
+  async function send(
+    accountId: string,
+    groupId: string,
+    groupName: string,
+    outgoingContent = value.value,
+  ): Promise<boolean> {
     const content: string = outgoingContent;
     if (!content.trim() || sending.value) return false;
     if (content.length > MAX_MESSAGE_CONTENT_LENGTH) {
@@ -41,12 +48,15 @@ export function useComposer(sendRequest: (accountId: string, groupId: string, co
       }
       return true;
     } catch (error) {
-      if (currentScope() === scope) status.value = translate('viewer.sendFailed', { error: localizedError(error) });
+      if (currentScope() === scope)
+        status.value = translate('viewer.sendFailed', { error: localizedError(error) });
       return false;
     } finally {
       sending.value = false;
       if (statusTimer !== null) clearTimeout(statusTimer);
-      statusTimer = setTimeout(() => { if (currentScope() === scope) status.value = translate('viewer.sendTo', { group: groupName }); }, 3000);
+      statusTimer = setTimeout(() => {
+        if (currentScope() === scope) status.value = translate('viewer.sendTo', { group: groupName });
+      }, 3000);
     }
   }
 

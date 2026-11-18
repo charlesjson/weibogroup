@@ -55,14 +55,18 @@ defineExpose({ focusSearch });
           :title="$t('viewer.accounts')"
           :aria-label="$t('viewer.accounts')"
           @click="emit('toggle-nav', 'accounts')"
-        >☰</button>
+        >
+          ☰
+        </button>
         <button
           type="button"
           class="mobile-nav-btn"
           :title="$t('viewer.groups')"
           :aria-label="$t('viewer.groups')"
           @click="emit('toggle-nav', 'groups')"
-        >▤</button>
+        >
+          ▤
+        </button>
       </div>
       <div>
         <nav class="page-nav">
@@ -84,7 +88,9 @@ defineExpose({ focusSearch });
         :aria-expanded="aiOpen"
         aria-controls="viewer-ai-panel"
         @click="emit('toggle-ai')"
-      >AI</button>
+      >
+        AI
+      </button>
       <div class="date-jump" :class="{ disabled: !accountId || !groupId }">
         <input
           v-model="jumpDate"
@@ -99,7 +105,9 @@ defineExpose({ focusSearch });
           :disabled="!jumpDate || !accountId || !groupId"
           :title="$t('viewer.jumpToFirstOnDate')"
           @click="onJump"
-        >{{ $t('viewer.jump') }}</button>
+        >
+          {{ $t('viewer.jump') }}
+        </button>
       </div>
       <div class="id-jump" :class="{ disabled: !accountId || !groupId }">
         <input
@@ -116,7 +124,9 @@ defineExpose({ focusSearch });
           :disabled="!jumpMessageId.trim() || !accountId || !groupId"
           :title="$t('viewer.jumpToMessageId')"
           @click="onJumpToMessageId"
-        >{{ $t('viewer.jump') }}</button>
+        >
+          {{ $t('viewer.jump') }}
+        </button>
       </div>
       <SearchBox
         ref="searchBoxRef"
@@ -188,7 +198,10 @@ defineExpose({ focusSearch });
   font-weight: 700;
   letter-spacing: 0.04em;
   cursor: pointer;
-  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
 }
 
 .ai-toggle-btn:hover {
@@ -227,7 +240,9 @@ defineExpose({ focusSearch });
   padding: 3px 10px;
   font-size: 11.5px;
   font-weight: 500;
-  transition: background 140ms ease, color 140ms ease;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
 }
 
 .nav-link:hover:not(.active) {
@@ -330,7 +345,9 @@ defineExpose({ focusSearch });
   font-size: 12px;
   font-weight: 500;
   padding: 5px 10px;
-  transition: background 120ms, color 120ms;
+  transition:
+    background 120ms,
+    color 120ms;
   white-space: nowrap;
 }
 

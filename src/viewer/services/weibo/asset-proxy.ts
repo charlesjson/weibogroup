@@ -2,7 +2,10 @@ import type { ChatDatabase } from '../../../db/index.js';
 import type { AssetCache } from '../asset-cache.js';
 import { isWeiboAssetHost } from '../../../weibo/media-url.js';
 
-export interface AssetProxyContext { db: Pick<ChatDatabase, 'accounts'>; assetCache: AssetCache }
+export interface AssetProxyContext {
+  db: Pick<ChatDatabase, 'accounts'>;
+  assetCache: AssetCache;
+}
 import { cookieHeaderFor, requiresWeiboCookie } from './cookies.js';
 import {
   MAX_AMR_INPUT_BYTES,
@@ -28,14 +31,16 @@ const DYNAMIC_EMOJI_IMAGE_PATTERN = /<img\b[^>]*\bsrc\s*=\s*(["'])(.*?)\1/iu;
 const MAX_DYNAMIC_EMOJI_BYTES = 2 * 1024 * 1024;
 
 function isWeiboDynamicEmojiUrl(assetUrl: URL): boolean {
-  return (assetUrl.protocol === 'https:' || assetUrl.protocol === 'http:')
-    && assetUrl.hostname === 'photo.weibo.com'
-    && assetUrl.port === ''
-    && assetUrl.username === ''
-    && assetUrl.password === ''
-    && assetUrl.search === ''
-    && assetUrl.hash === ''
-    && WEIBO_DYNAMIC_EMOJI_PATH_PATTERN.test(assetUrl.pathname);
+  return (
+    (assetUrl.protocol === 'https:' || assetUrl.protocol === 'http:') &&
+    assetUrl.hostname === 'photo.weibo.com' &&
+    assetUrl.port === '' &&
+    assetUrl.username === '' &&
+    assetUrl.password === '' &&
+    assetUrl.search === '' &&
+    assetUrl.hash === '' &&
+    WEIBO_DYNAMIC_EMOJI_PATH_PATTERN.test(assetUrl.pathname)
+  );
 }
 
 /**
@@ -70,11 +75,11 @@ export class AssetProxyError extends Error {
 
 function validateAssetUrl(assetUrl: URL): void {
   if (
-    assetUrl.protocol !== 'https:'
-    || assetUrl.port !== ''
-    || assetUrl.username !== ''
-    || assetUrl.password !== ''
-    || !isAllowedAssetHost(assetUrl)
+    assetUrl.protocol !== 'https:' ||
+    assetUrl.port !== '' ||
+    assetUrl.username !== '' ||
+    assetUrl.password !== '' ||
+    !isAllowedAssetHost(assetUrl)
   ) {
     throw new AssetProxyError('Asset URL is not allowed', 400, 'ASSET_URL_NOT_ALLOWED');
   }
@@ -94,11 +99,7 @@ function extractDynamicEmojiImageUrl(pageUrl: URL, body: Buffer): URL {
   try {
     imageUrl = new URL(source, pageUrl);
   } catch {
-    throw new AssetProxyError(
-      'Weibo dynamic emoji image URL is invalid',
-      502,
-      'INVALID_DYNAMIC_EMOJI_IMAGE',
-    );
+    throw new AssetProxyError('Weibo dynamic emoji image URL is invalid', 502, 'INVALID_DYNAMIC_EMOJI_IMAGE');
   }
   normalizeLegacyAssetProtocol(imageUrl);
   if (!imageUrl.hostname.endsWith('.sinaimg.cn')) {
@@ -157,9 +158,16 @@ async function acquireFetchSlot(signal?: AbortSignal): Promise<void> {
       signal?.removeEventListener('abort', abort);
     };
     const waiter: FetchWaiter = {
-      settled: false, timeout: undefined as unknown as ReturnType<typeof setTimeout>,
-      resolve: () => { cleanup(); resolve(); },
-      reject: (error) => { cleanup(); reject(error); },
+      settled: false,
+      timeout: undefined as unknown as ReturnType<typeof setTimeout>,
+      resolve: () => {
+        cleanup();
+        resolve();
+      },
+      reject: (error) => {
+        cleanup();
+        reject(error);
+      },
     };
     const remove = (error: Error): void => {
       if (waiter.settled) return;
@@ -168,8 +176,12 @@ async function acquireFetchSlot(signal?: AbortSignal): Promise<void> {
       if (index >= 0) fetchWaiters.splice(index, 1);
       waiter.reject(error);
     };
-    const abort = (): void => remove(signal?.reason instanceof Error ? signal.reason : new Error('Asset request cancelled'));
-    waiter.timeout = setTimeout(() => remove(new Error('Fetch slot acquisition timed out')), FETCH_SLOT_TIMEOUT_MS);
+    const abort = (): void =>
+      remove(signal?.reason instanceof Error ? signal.reason : new Error('Asset request cancelled'));
+    waiter.timeout = setTimeout(
+      () => remove(new Error('Fetch slot acquisition timed out')),
+      FETCH_SLOT_TIMEOUT_MS,
+    );
     fetchWaiters.push(waiter);
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
@@ -359,8 +371,9 @@ export async function proxyAsset(
   }
   const assetUrl = parseAssetUrl(rawUrl);
   const wantsMp3 = transcode === 'mp3';
-  const isPersistentAvatar = options.permanentCache
-    && (assetUrl.hostname.endsWith('.sinaimg.cn') || assetUrl.hostname.endsWith('.weibo.com'));
+  const isPersistentAvatar =
+    options.permanentCache &&
+    (assetUrl.hostname.endsWith('.sinaimg.cn') || assetUrl.hostname.endsWith('.weibo.com'));
   if (wantsMp3 && !isAmrAssetUrl(assetUrl, sourceFilename)) {
     throw new AssetProxyError('Only AMR audio may be transcoded', 400, 'ASSET_TRANSCODE_NOT_ALLOWED');
   }
@@ -368,7 +381,8 @@ export async function proxyAsset(
   if (cacheable && !refresh) {
     const cached = await context.assetCache.get(rawUrl, accountId);
     if (cached) {
-      if (cached.data.byteLength > maxBytes) throw new AssetProxyError('Asset exceeds export size limit', 413, 'ASSET_TOO_LARGE');
+      if (cached.data.byteLength > maxBytes)
+        throw new AssetProxyError('Asset exceeds export size limit', 413, 'ASSET_TOO_LARGE');
       if (isPersistentAvatar && cached.expiresAt !== null) {
         const promotion = context.assetCache.set(
           rawUrl,
@@ -411,7 +425,8 @@ export async function proxyAsset(
       ...(cookie ? { cookie } : {}),
       referer: 'https://api.weibo.com/chat',
       origin: 'https://api.weibo.com',
-      'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      'user-agent':
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
       accept: '*/*',
       'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
       'sec-fetch-mode': 'no-cors',
@@ -424,7 +439,7 @@ export async function proxyAsset(
   let upstream = await fetchUpstreamAsset(
     assetUrl,
     headersForUrl,
-    isWeiboDynamicEmojiUrl(assetUrl) ? MAX_DYNAMIC_EMOJI_BYTES : (wantsMp3 ? MAX_AMR_INPUT_BYTES : maxBytes),
+    isWeiboDynamicEmojiUrl(assetUrl) ? MAX_DYNAMIC_EMOJI_BYTES : wantsMp3 ? MAX_AMR_INPUT_BYTES : maxBytes,
     options.signal,
   );
   // The H5 compic endpoint is an HTML wrapper around the actual animated GIF.
@@ -432,7 +447,12 @@ export async function proxyAsset(
   // pages and arbitrary image URLs remain ordinary proxy responses/errors.
   if (isWeiboDynamicEmojiUrl(assetUrl) && upstream.response.ok && isHtmlResponse(upstream.response)) {
     const imageUrl = extractDynamicEmojiImageUrl(assetUrl, upstream.body);
-    upstream = await fetchUpstreamAsset(imageUrl, headersForUrl, Math.min(maxBytes, MAX_DYNAMIC_EMOJI_BYTES), options.signal);
+    upstream = await fetchUpstreamAsset(
+      imageUrl,
+      headersForUrl,
+      Math.min(maxBytes, MAX_DYNAMIC_EMOJI_BYTES),
+      options.signal,
+    );
   }
 
   const contentType = upstream.response.headers.get('content-type') || 'application/octet-stream';
@@ -456,7 +476,11 @@ export async function proxyAsset(
 
   if (wantsMp3) {
     if (upstream.response.status !== 200 || contentRange) {
-      throw new AssetProxyError('AMR source did not return a complete response', 502, 'ASSET_TRANSCODE_SOURCE_PARTIAL');
+      throw new AssetProxyError(
+        'AMR source did not return a complete response',
+        502,
+        'ASSET_TRANSCODE_SOURCE_PARTIAL',
+      );
     }
     let body: Buffer;
     try {

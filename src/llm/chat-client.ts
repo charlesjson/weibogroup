@@ -7,12 +7,7 @@ import {
 import { boundedFetch, BoundedFetchError } from '../http/bounded-fetch.js';
 import { isRecord } from '../utils/helpers.js';
 import { LlmProviderError, LlmToolAbortError } from './chat-errors.js';
-import {
-  createLlmTransport,
-  modelsEndpoint,
-  protocolHeaders,
-  type LlmTransport,
-} from './chat-transport.js';
+import { createLlmTransport, modelsEndpoint, protocolHeaders, type LlmTransport } from './chat-transport.js';
 import type { LlmTransportProtocol } from './protocol.js';
 import type {
   LlmChatMessage,
@@ -37,7 +32,8 @@ export type { LlmProviderErrorCode, LlmTransportErrorCode } from './chat-errors.
 export type { LlmTransportProtocol } from './protocol.js';
 
 export const MAX_LLM_TOOL_CALLS: number = 64;
-const PARTIAL_EVIDENCE_NOTICE: string = '工具调用已达到安全保护上限，以下回答仅基于已获取的部分证据；证据不足时请明确说明。';
+const PARTIAL_EVIDENCE_NOTICE: string =
+  '工具调用已达到安全保护上限，以下回答仅基于已获取的部分证据；证据不足时请明确说明。';
 const GENEROUS_REQUEST_TIMEOUT_MS: number = 300_000;
 const DEFAULT_WAIT_MAX_RETRIES: number = 10;
 
@@ -86,11 +82,7 @@ function providerErrorDetail(text: string): string {
 function boundedFetchFailure(error: unknown, operation: string): LlmProviderError {
   if (error instanceof BoundedFetchError) {
     if (error.kind === 'timeout') {
-      return new LlmProviderError(
-        `LLM ${operation} timed out`,
-        error.status,
-        'LLM_PROVIDER_TIMEOUT',
-      );
+      return new LlmProviderError(`LLM ${operation} timed out`, error.status, 'LLM_PROVIDER_TIMEOUT');
     }
     if (error.kind === 'response_too_large') {
       return new LlmProviderError(
@@ -117,17 +109,17 @@ function boundedFetchFailure(error: unknown, operation: string): LlmProviderErro
 }
 
 function hasExplicitHttpError(error: unknown): boolean {
-  return error instanceof LlmProviderError
-    && typeof error.statusCode === 'number'
-    && error.statusCode >= 400;
+  return error instanceof LlmProviderError && typeof error.statusCode === 'number' && error.statusCode >= 400;
 }
 
 function canRetryWithoutHttpError(error: unknown): boolean {
   if (hasExplicitHttpError(error)) return false;
   if (!(error instanceof LlmProviderError)) return true;
-  return error.code === 'LLM_PROVIDER_TIMEOUT'
-    || error.code === 'LLM_PROVIDER_REQUEST_FAILED'
-    || error.code === 'LLM_PROVIDER_RESPONSE_READ_FAILED';
+  return (
+    error.code === 'LLM_PROVIDER_TIMEOUT' ||
+    error.code === 'LLM_PROVIDER_REQUEST_FAILED' ||
+    error.code === 'LLM_PROVIDER_RESPONSE_READ_FAILED'
+  );
 }
 
 function retryDelay(delayMs: number): Promise<void> {
@@ -206,17 +198,18 @@ export class OpenAiChatClient {
   ): Promise<string> {
     if (tools.length === 0) return this.complete(messages, maxOutputTokens);
     let conversation: LlmCompletionMessage[] = [...messages];
-    const loopDeadline: number | undefined = this.options.maxToolLoopDurationMs === undefined
-      ? undefined
-      : Date.now() + Math.max(1, Math.floor(this.options.maxToolLoopDurationMs));
-    const maxToolRounds: number | undefined = this.options.maxToolRounds
-      ?? (loopDeadline === undefined ? 4 : undefined);
-    const maxToolCallsTotal: number | undefined = this.options.maxToolCallsTotal === undefined
-      ? loopDeadline === undefined ? 16 : undefined
-      : Math.max(
-        1,
-        Math.min(MAX_LLM_TOOL_CALLS, Math.floor(this.options.maxToolCallsTotal)),
-      );
+    const loopDeadline: number | undefined =
+      this.options.maxToolLoopDurationMs === undefined
+        ? undefined
+        : Date.now() + Math.max(1, Math.floor(this.options.maxToolLoopDurationMs));
+    const maxToolRounds: number | undefined =
+      this.options.maxToolRounds ?? (loopDeadline === undefined ? 4 : undefined);
+    const maxToolCallsTotal: number | undefined =
+      this.options.maxToolCallsTotal === undefined
+        ? loopDeadline === undefined
+          ? 16
+          : undefined
+        : Math.max(1, Math.min(MAX_LLM_TOOL_CALLS, Math.floor(this.options.maxToolCallsTotal)));
     let completedToolCalls: number = 0;
     for (let round: number = 0; ; round += 1) {
       if (loopDeadline !== undefined && Date.now() >= loopDeadline) {
@@ -227,8 +220,10 @@ export class OpenAiChatClient {
       if (loopDeadline !== undefined && Date.now() >= loopDeadline) {
         return this.degradeAfterToolLimit(conversation, maxOutputTokens, '');
       }
-      if (maxToolCallsTotal !== undefined
-        && completedToolCalls + response.toolCalls.length > maxToolCallsTotal) {
+      if (
+        maxToolCallsTotal !== undefined &&
+        completedToolCalls + response.toolCalls.length > maxToolCallsTotal
+      ) {
         return this.degradeAfterToolLimit(conversation, maxOutputTokens, response.content);
       }
       if (maxToolRounds !== undefined && round === maxToolRounds) {
@@ -267,7 +262,8 @@ export class OpenAiChatClient {
       ...conversation,
       {
         role: 'user',
-        content: '工具循环已触发资源或时间安全保护。请基于已检索到的证据直接回答；证据不足时明确说明"无法从当前记录确定"。',
+        content:
+          '工具循环已触发资源或时间安全保护。请基于已检索到的证据直接回答；证据不足时明确说明"无法从当前记录确定"。',
       },
     ];
     try {
@@ -340,15 +336,17 @@ export class OpenAiChatClient {
           body: JSON.stringify(requestBody),
         },
         {
-          timeoutMs: this.options.waitForProviderResponse === true
-            ? this.options.requestTimeoutMs ?? GENEROUS_REQUEST_TIMEOUT_MS
-            : this.options.requestTimeoutMs ?? DEFAULT_LLM_REQUEST_TIMEOUT_MS,
+          timeoutMs:
+            this.options.waitForProviderResponse === true
+              ? (this.options.requestTimeoutMs ?? GENEROUS_REQUEST_TIMEOUT_MS)
+              : (this.options.requestTimeoutMs ?? DEFAULT_LLM_REQUEST_TIMEOUT_MS),
           maxResponseBytes: this.options.maxResponseBytes ?? DEFAULT_LLM_MAX_RESPONSE_BYTES,
           // In open-ended mode an HTTP error status is already a terminal
           // provider decision; do not wait forever for a verbose error body.
-          shouldReadBody: this.options.waitForProviderResponse === true
-            ? (providerResponse: Response): boolean => providerResponse.ok
-            : undefined,
+          shouldReadBody:
+            this.options.waitForProviderResponse === true
+              ? (providerResponse: Response): boolean => providerResponse.ok
+              : undefined,
           fetch: this.fetchFn,
         },
       ));

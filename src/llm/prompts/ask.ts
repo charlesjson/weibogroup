@@ -17,5 +17,7 @@ export function composeAskTask(question: string, hasTombkeeper: boolean, tombkee
     '证据互相冲突时分别列出，不替用户擅自消解；推测必须标为推测。',
     '如果检索了展示时段之外的同群历史，在答案中明确写出实际检索日期，避免把历史消息说成当前时段消息。',
     '如果证据不足，请明确回答“无法从当前记录确定”，并说明缺少什么证据。',
-  ].filter(Boolean).join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
 }

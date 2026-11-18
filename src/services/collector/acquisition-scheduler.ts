@@ -19,7 +19,7 @@ export function createFairAcquisitionScheduler(
       if (governor.shouldPauseBackgroundWork()) return 'idle';
 
       const historyFirst = consecutiveCommands >= 2;
-      if (historyFirst && await callbacks.runHistory() === 'processed') {
+      if (historyFirst && (await callbacks.runHistory()) === 'processed') {
         consecutiveCommands = 0;
         return 'processed';
       }

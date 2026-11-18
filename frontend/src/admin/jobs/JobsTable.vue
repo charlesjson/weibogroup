@@ -41,7 +41,16 @@ function durationEnd(job: HistoryJobRow): number | undefined {
       <thead>
         <tr>
           <th>ID</th>
-          <th>{{ $t('admin.ui.account') }}</th><th>{{ $t('admin.ui.group') }}</th><th>{{ $t('admin.ui.type') }}</th><th>{{ $t('admin.ui.status') }}</th><th>{{ $t('admin.ui.createdTime') }}</th><th>{{ $t('admin.ui.duration') }}</th><th>{{ $t('admin.ui.jobConfig') }}</th><th>{{ $t('admin.ui.fetchedSaved') }}</th><th>{{ $t('admin.ui.error') }}</th><th>{{ $t('admin.ui.actions') }}</th>
+          <th>{{ $t('admin.ui.account') }}</th>
+          <th>{{ $t('admin.ui.group') }}</th>
+          <th>{{ $t('admin.ui.type') }}</th>
+          <th>{{ $t('admin.ui.status') }}</th>
+          <th>{{ $t('admin.ui.createdTime') }}</th>
+          <th>{{ $t('admin.ui.duration') }}</th>
+          <th>{{ $t('admin.ui.jobConfig') }}</th>
+          <th>{{ $t('admin.ui.fetchedSaved') }}</th>
+          <th>{{ $t('admin.ui.error') }}</th>
+          <th>{{ $t('admin.ui.actions') }}</th>
         </tr>
       </thead>
       <tbody>
@@ -58,10 +67,21 @@ function durationEnd(job: HistoryJobRow): number | undefined {
           <td class="col-time">{{ fmtTime(job.createdAt) }}</td>
           <td class="col-dur">{{ fmtDuration(job.startedAt, durationEnd(job), nowEpoch) }}</td>
           <td class="col-config">
-            {{ $t(job.jobKind === 'catchup' ? 'admin.ui.catchupBatchConfig' : 'admin.ui.batchConfig', { count: job.requestCount, seconds: job.intervalSeconds, duration: job.durationSeconds > 0 ? $t('admin.ui.minutes', { count: Math.ceil(job.durationSeconds / 60) }) : $t('admin.ui.noLimit') }) }}
+            {{
+              $t(job.jobKind === 'catchup' ? 'admin.ui.catchupBatchConfig' : 'admin.ui.batchConfig', {
+                count: job.requestCount,
+                seconds: job.intervalSeconds,
+                duration:
+                  job.durationSeconds > 0
+                    ? $t('admin.ui.minutes', { count: Math.ceil(job.durationSeconds / 60) })
+                    : $t('admin.ui.noLimit'),
+              })
+            }}
           </td>
           <td class="col-count">{{ job.fetchedCount }} / {{ job.savedCount }}</td>
-          <td class="col-error" :title="job.error">{{ job.error ? job.error.slice(0, 60) + (job.error.length > 60 ? '…' : '') : '—' }}</td>
+          <td class="col-error" :title="job.error">
+            {{ job.error ? job.error.slice(0, 60) + (job.error.length > 60 ? '…' : '') : '—' }}
+          </td>
           <td class="col-action">
             <div class="job-actions">
               <button
@@ -69,26 +89,41 @@ function durationEnd(job: HistoryJobRow): number | undefined {
                 class="action-btn"
                 :disabled="actingIds.has(job.id)"
                 @click="emit('pause', job)"
-              >{{ $t('admin.ui.pauseJob') }}</button>
+              >
+                {{ $t('admin.ui.pauseJob') }}
+              </button>
               <button
                 v-if="job.status === 'paused'"
                 class="action-btn"
                 :disabled="actingIds.has(job.id)"
                 @click="emit('resume', job)"
-              >{{ $t('admin.ui.resumeJob') }}</button>
+              >
+                {{ $t('admin.ui.resumeJob') }}
+              </button>
               <button
                 v-if="job.status === 'failed'"
                 class="action-btn"
                 :disabled="actingIds.has(job.id)"
                 @click="emit('retry', job)"
-              >{{ $t('admin.ui.retryJob') }}</button>
+              >
+                {{ $t('admin.ui.retryJob') }}
+              </button>
               <button
                 v-if="ACTIVE_STATUSES.has(job.status) || job.status === 'paused'"
                 class="stop-btn"
                 :disabled="job.status === 'canceling' || actingIds.has(job.id)"
                 @click="emit('stop', job)"
-              >{{ job.status === 'canceling' || actingIds.has(job.id) ? $t('admin.ui.stopping') : $t('admin.ui.stop') }}</button>
-              <span v-if="!ACTIVE_STATUSES.has(job.status) && job.status !== 'paused' && job.status !== 'failed'">—</span>
+              >
+                {{
+                  job.status === 'canceling' || actingIds.has(job.id)
+                    ? $t('admin.ui.stopping')
+                    : $t('admin.ui.stop')
+                }}
+              </button>
+              <span
+                v-if="!ACTIVE_STATUSES.has(job.status) && job.status !== 'paused' && job.status !== 'failed'"
+                >—</span
+              >
             </div>
           </td>
         </tr>
@@ -110,7 +145,9 @@ function durationEnd(job: HistoryJobRow): number | undefined {
   color: var(--color-muted);
   font-size: 13px;
 }
-.table-error { color: var(--color-warn); }
+.table-error {
+  color: var(--color-warn);
+}
 
 .jobs-table {
   width: 100%;
@@ -135,20 +172,56 @@ function durationEnd(job: HistoryJobRow): number | undefined {
   vertical-align: middle;
 }
 
-.jobs-table tr:last-child td { border-bottom: none; }
-.jobs-table tr.row-failed td { background: color-mix(in srgb, var(--color-danger) 12%, var(--color-panel)); }
-.jobs-table tr.row-running td { background: color-mix(in srgb, var(--color-accent) 10%, var(--color-panel)); }
-.jobs-table tr.row-paused td { background: color-mix(in srgb, var(--color-warn, #b8860b) 9%, var(--color-panel)); }
-.jobs-table tr.row-succeeded td { background: color-mix(in srgb, var(--color-ok) 7%, var(--color-panel)); }
-.jobs-table tr.row-canceling td { background: color-mix(in srgb, var(--color-warn, #b8860b) 12%, var(--color-panel)); }
-.jobs-table tr.row-canceled td { background: var(--color-panel); }
+.jobs-table tr:last-child td {
+  border-bottom: none;
+}
+.jobs-table tr.row-failed td {
+  background: color-mix(in srgb, var(--color-danger) 12%, var(--color-panel));
+}
+.jobs-table tr.row-running td {
+  background: color-mix(in srgb, var(--color-accent) 10%, var(--color-panel));
+}
+.jobs-table tr.row-paused td {
+  background: color-mix(in srgb, var(--color-warn, #b8860b) 9%, var(--color-panel));
+}
+.jobs-table tr.row-succeeded td {
+  background: color-mix(in srgb, var(--color-ok) 7%, var(--color-panel));
+}
+.jobs-table tr.row-canceling td {
+  background: color-mix(in srgb, var(--color-warn, #b8860b) 12%, var(--color-panel));
+}
+.jobs-table tr.row-canceled td {
+  background: var(--color-panel);
+}
 
-.col-id { color: var(--color-muted); font-size: 11px; }
-.col-time { color: var(--color-muted); white-space: nowrap; }
-.col-dur { color: var(--color-muted); white-space: nowrap; }
-.col-config { color: var(--color-muted); font-size: 12px; white-space: nowrap; }
-.col-count { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.col-error { color: var(--color-danger); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.col-id {
+  color: var(--color-muted);
+  font-size: 11px;
+}
+.col-time {
+  color: var(--color-muted);
+  white-space: nowrap;
+}
+.col-dur {
+  color: var(--color-muted);
+  white-space: nowrap;
+}
+.col-config {
+  color: var(--color-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.col-count {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.col-error {
+  color: var(--color-danger);
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .status-badge {
   display: inline-block;
@@ -158,16 +231,43 @@ function durationEnd(job: HistoryJobRow): number | undefined {
   font-weight: 600;
 }
 
-.badge-queued { background: var(--color-wash); color: var(--color-muted); }
-.badge-running { background: color-mix(in srgb, var(--color-accent) 18%, var(--color-panel)); color: var(--color-accent); }
-.badge-paused { background: color-mix(in srgb, var(--color-warn, #b8860b) 18%, var(--color-panel)); color: var(--color-warn, #b8860b); }
-.badge-succeeded { background: var(--color-ok-soft); color: var(--color-ok); }
-.badge-failed { background: color-mix(in srgb, var(--color-danger) 16%, var(--color-panel)); color: var(--color-danger); }
-.badge-canceling { background: color-mix(in srgb, var(--color-warn, #b8860b) 18%, var(--color-panel)); color: var(--color-warn, #b8860b); }
-.badge-canceled { background: var(--color-wash); color: var(--color-muted); }
+.badge-queued {
+  background: var(--color-wash);
+  color: var(--color-muted);
+}
+.badge-running {
+  background: color-mix(in srgb, var(--color-accent) 18%, var(--color-panel));
+  color: var(--color-accent);
+}
+.badge-paused {
+  background: color-mix(in srgb, var(--color-warn, #b8860b) 18%, var(--color-panel));
+  color: var(--color-warn, #b8860b);
+}
+.badge-succeeded {
+  background: var(--color-ok-soft);
+  color: var(--color-ok);
+}
+.badge-failed {
+  background: color-mix(in srgb, var(--color-danger) 16%, var(--color-panel));
+  color: var(--color-danger);
+}
+.badge-canceling {
+  background: color-mix(in srgb, var(--color-warn, #b8860b) 18%, var(--color-panel));
+  color: var(--color-warn, #b8860b);
+}
+.badge-canceled {
+  background: var(--color-wash);
+  color: var(--color-muted);
+}
 
-.col-action { white-space: nowrap; }
-.job-actions { display: flex; align-items: center; gap: 5px; }
+.col-action {
+  white-space: nowrap;
+}
+.job-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
 .action-btn {
   border: 1px solid var(--color-line);
   border-radius: 6px;
@@ -182,9 +282,15 @@ function durationEnd(job: HistoryJobRow): number | undefined {
   border-radius: 6px;
   background: transparent;
   color: var(--color-danger);
-  padding: 3px 12px; font-size: 12px; font-weight: 600;
+  padding: 3px 12px;
+  font-size: 12px;
+  font-weight: 600;
   transition: background 120ms;
 }
-.stop-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--color-danger) 12%, var(--color-panel)); }
-.stop-btn:disabled { opacity: 0.5; }
+.stop-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-danger) 12%, var(--color-panel));
+}
+.stop-btn:disabled {
+  opacity: 0.5;
+}
 </style>

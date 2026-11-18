@@ -6,10 +6,12 @@ import { ChatDatabase } from './index.js';
 import { BOOTSTRAP_OWNER_ID } from './ownership.js';
 
 export function resolveTestDatabaseUrl(): string {
-  return process.env.WEIBO_CHAT_TEST_DATABASE_URL
-    || process.env.TEST_DATABASE_URL
-    || process.env.WEIBO_CHAT_DB_URL
-    || 'postgres://postgres:postgres@localhost:5432/weibogroup';
+  return (
+    process.env.WEIBO_CHAT_TEST_DATABASE_URL ||
+    process.env.TEST_DATABASE_URL ||
+    process.env.WEIBO_CHAT_DB_URL ||
+    'postgres://postgres:postgres@localhost:5432/weibogroup'
+  );
 }
 
 function createSchemaName(): string {
@@ -33,7 +35,9 @@ export async function createTestDatabase(options: { poolMax?: number } = {}): Pr
   const schema = createSchemaName();
   const poolMax = Math.max(1, Math.floor(options.poolMax ?? 1));
   const adminPool = new Pool({ connectionString, max: 1 });
-  adminPool.on('error', () => { /* short-lived pool — errors are benign */ });
+  adminPool.on('error', () => {
+    /* short-lived pool — errors are benign */
+  });
 
   try {
     // Extensions are database-wide. Creating one in the first temporary
@@ -75,7 +79,9 @@ export async function createTestDatabase(options: { poolMax?: number } = {}): Pr
         await originalClose();
       } finally {
         const cleanupPool = new Pool({ connectionString, max: 1 });
-        cleanupPool.on('error', () => { /* short-lived pool — errors are benign */ });
+        cleanupPool.on('error', () => {
+          /* short-lived pool — errors are benign */
+        });
         try {
           await cleanupPool.query(`drop schema if exists "${schema}" cascade`);
         } finally {
@@ -87,7 +93,9 @@ export async function createTestDatabase(options: { poolMax?: number } = {}): Pr
   } catch (error) {
     await pool.end().catch(() => undefined);
     const cleanupPool = new Pool({ connectionString, max: 1 });
-    cleanupPool.on('error', () => { /* short-lived pool — errors are benign */ });
+    cleanupPool.on('error', () => {
+      /* short-lived pool — errors are benign */
+    });
     try {
       await cleanupPool.query(`drop schema if exists "${schema}" cascade`);
     } finally {
@@ -104,15 +112,19 @@ export async function createTestNotificationChannel(
   ownerUserId = BOOTSTRAP_OWNER_ID,
 ): Promise<number> {
   if (platform === 'telegram') {
-    return (await db.telegram.upsertTelegramBot({
-      ownerUserId,
-      label: `Telegram ${suffix}`,
-      botToken: `telegram-${suffix}-${randomUUID()}`,
-    })).id;
+    return (
+      await db.telegram.upsertTelegramBot({
+        ownerUserId,
+        label: `Telegram ${suffix}`,
+        botToken: `telegram-${suffix}-${randomUUID()}`,
+      })
+    ).id;
   }
-  return (await db.discord.upsertDiscordConfig({
-    ownerUserId,
-    label: `Discord ${suffix}`,
-    botToken: `discord-${suffix}-${randomUUID()}`,
-  })).id;
+  return (
+    await db.discord.upsertDiscordConfig({
+      ownerUserId,
+      label: `Discord ${suffix}`,
+      botToken: `discord-${suffix}-${randomUUID()}`,
+    })
+  ).id;
 }

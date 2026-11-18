@@ -33,7 +33,9 @@ const QUOTE_SENDER_PREFIX_RE = /^@([^:：]{1,80})[:：]/u;
 const QUOTE_VISIBLE_SENDER_PREFIX_RE = /^「(@[^:：]{1,80})[:：]/u;
 
 /** Return the nested quote's raw source region, when the envelope is intact. */
-export function quoteChildSource(source: SearchHighlightSource | undefined): SearchHighlightSource | undefined {
+export function quoteChildSource(
+  source: SearchHighlightSource | undefined,
+): SearchHighlightSource | undefined {
   if (!source?.rawText) return undefined;
   const separatorIndex = source.rawText.lastIndexOf(QUOTE_SEPARATOR);
   if (separatorIndex <= 0) return undefined;
@@ -60,20 +62,21 @@ export function projectQuoteSenderHighlights(
   const sourceStart: number = source.start + localStart;
   const sourceEnd: number = sourceStart + value.length;
   return highlights
-    .filter((highlight: SearchHighlight): boolean => (
-      highlight.field === 'content'
-      && highlight.start >= sourceStart
-      && highlight.end <= sourceEnd
-      && source.rawText.slice(
-        highlight.start - source.start,
-        highlight.end - source.start,
-      ) === highlight.matchedText
-    ))
-    .map((highlight: SearchHighlight): SearchHighlight => ({
-      ...highlight,
-      start: highlight.start - sourceStart,
-      end: highlight.end - sourceStart,
-    }));
+    .filter(
+      (highlight: SearchHighlight): boolean =>
+        highlight.field === 'content' &&
+        highlight.start >= sourceStart &&
+        highlight.end <= sourceEnd &&
+        source.rawText.slice(highlight.start - source.start, highlight.end - source.start) ===
+          highlight.matchedText,
+    )
+    .map(
+      (highlight: SearchHighlight): SearchHighlight => ({
+        ...highlight,
+        start: highlight.start - sourceStart,
+        end: highlight.end - sourceStart,
+      }),
+    );
 }
 
 /**
@@ -96,11 +99,12 @@ export function projectContentHighlights(
   // unrelated quote levels.
   let sourceRange: { start: number; end: number } | undefined;
   if (source?.rawText) {
-    const localStart = source.rawText === value
-      ? 0
-      : source.rawText.endsWith(value)
-        ? source.rawText.length - value.length
-        : undefined;
+    const localStart =
+      source.rawText === value
+        ? 0
+        : source.rawText.endsWith(value)
+          ? source.rawText.length - value.length
+          : undefined;
     if (localStart !== undefined) {
       sourceRange = {
         start: source.start + localStart,
@@ -110,15 +114,14 @@ export function projectContentHighlights(
   }
   if (sourceRange) {
     return highlights
-      .filter((highlight) => (
-        highlight.field === 'content'
-        && highlight.start >= sourceRange!.start
-        && highlight.end <= sourceRange!.end
-        && source!.rawText.slice(
-          highlight.start - source!.start,
-          highlight.end - source!.start,
-        ) === highlight.matchedText
-      ))
+      .filter(
+        (highlight) =>
+          highlight.field === 'content' &&
+          highlight.start >= sourceRange!.start &&
+          highlight.end <= sourceRange!.end &&
+          source!.rawText.slice(highlight.start - source!.start, highlight.end - source!.start) ===
+            highlight.matchedText,
+      )
       .map((highlight) => ({
         ...highlight,
         start: highlight.start - sourceRange!.start,
@@ -209,12 +212,7 @@ export function highlightSenderParts(
   const uidHighlighted = uidParts.some((part) => part.highlighted);
   if (!name) return uidParts;
   if (!uid || !uidHighlighted) return nameParts;
-  return [
-    ...nameParts,
-    { text: ' (', highlighted: false },
-    ...uidParts,
-    { text: ')', highlighted: false },
-  ];
+  return [...nameParts, { text: ' (', highlighted: false }, ...uidParts, { text: ')', highlighted: false }];
 }
 
 function overlaps(segment: RangedWeiboEmojiSegment, range: NormalizedRange): boolean {
@@ -242,7 +240,12 @@ export function highlightWeiboSegments(
   const result: HighlightedWeiboSegment[] = [];
   for (const segment of segments) {
     const matching = ranges.filter((range) => overlaps(segment, range));
-    if (!matching.length || segment.href || segment.img || segment.text.length !== segment.sourceEnd - segment.sourceStart) {
+    if (
+      !matching.length ||
+      segment.href ||
+      segment.img ||
+      segment.text.length !== segment.sourceEnd - segment.sourceStart
+    ) {
       const { sourceStart: _start, sourceEnd: _end, ...plain } = segment;
       result.push({ ...plain, highlighted: matching.length > 0 });
       continue;
@@ -255,7 +258,8 @@ export function highlightWeiboSegments(
       if (end > start) result.push({ text: value.slice(start, end), highlighted: true });
       cursor = Math.max(cursor, end);
     }
-    if (cursor < segment.sourceEnd) result.push({ text: value.slice(cursor, segment.sourceEnd), highlighted: false });
+    if (cursor < segment.sourceEnd)
+      result.push({ text: value.slice(cursor, segment.sourceEnd), highlighted: false });
   }
   return result;
 }

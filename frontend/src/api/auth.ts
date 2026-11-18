@@ -39,10 +39,7 @@ export async function loginUser(username: string, password: string): Promise<Aut
   return result.user;
 }
 
-export async function registerUser(input: {
-  username: string;
-  password: string;
-}): Promise<AuthUser> {
+export async function registerUser(input: { username: string; password: string }): Promise<AuthUser> {
   const result = await fetchJson<{ user: AuthUser }>('/api/auth/register', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

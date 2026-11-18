@@ -11,10 +11,13 @@ import { submitAiAnalysisJob } from '../../ai-analysis/ai-analysis-submission.js
 import { parseDayRange } from '../../time.js';
 import { composePromptOverlay } from '../../ai-analysis/ai-analysis-submission.js';
 
-type AiCommandScope = Required<Pick<CommandScope, 'ownerUserId' | 'channelConfigId' | 'chatId'>>
-  & Pick<CommandScope, 'locale'>;
+type AiCommandScope = Required<Pick<CommandScope, 'ownerUserId' | 'channelConfigId' | 'chatId'>> &
+  Pick<CommandScope, 'locale'>;
 
-export interface DailyCommandArgs { date?: string; profile?: string }
+export interface DailyCommandArgs {
+  date?: string;
+  profile?: string;
+}
 export function parseDailyCommand(value: string): DailyCommandArgs | { error: true } {
   const raw = value.trim();
   if (!raw) return {};
@@ -51,7 +54,8 @@ export class TelegramAiCommandService {
     );
     const lines = [botText(scope.locale, 'telegram.ai.groupsTitle')];
     groups.forEach((group, index) => {
-      const current = selected?.accountId === group.accountId && selected.groupId === group.groupId ? ' ✓' : '';
+      const current =
+        selected?.accountId === group.accountId && selected.groupId === group.groupId ? ' ✓' : '';
       lines.push(`${index + 1}. ${group.name} (${group.accountId}/${group.groupId})${current}`);
     });
     return lines.join('\n');
@@ -63,13 +67,15 @@ export class TelegramAiCommandService {
     const groups = await this.db.groups.listOwnedGroupChoices(scope.ownerUserId);
     const index = /^\d+$/u.test(requested) ? Number(requested) - 1 : -1;
     const normalized = requested.toLocaleLowerCase();
-    const selected = index >= 0
-      ? groups[index]
-      : groups.find((group) => (
-        `${group.accountId}/${group.groupId}` === requested
-        || group.groupId === requested
-        || group.name.toLocaleLowerCase() === normalized
-      ));
+    const selected =
+      index >= 0
+        ? groups[index]
+        : groups.find(
+            (group) =>
+              `${group.accountId}/${group.groupId}` === requested ||
+              group.groupId === requested ||
+              group.name.toLocaleLowerCase() === normalized,
+          );
     if (!selected) return botText(scope.locale, 'telegram.ai.groupNotFound');
     const saved = await this.db.aiPublications.setTelegramScope({
       ownerUserId: scope.ownerUserId,
@@ -86,16 +92,26 @@ export class TelegramAiCommandService {
   async profiles(scope: AiCommandScope): Promise<string> {
     const profiles = await this.db.aiPromptProfiles.listForOwner(scope.ownerUserId);
     if (!profiles.length) return botText(scope.locale, 'telegram.ai.promptsEmpty');
-    const selected = await this.db.aiPublications.getTelegramScope(scope.ownerUserId, scope.channelConfigId, scope.chatId);
+    const selected = await this.db.aiPublications.getTelegramScope(
+      scope.ownerUserId,
+      scope.channelConfigId,
+      scope.chatId,
+    );
     const lines = [botText(scope.locale, 'telegram.ai.promptsTitle')];
-    profiles.forEach((profile, index) => lines.push(`${index + 1}. ${profile.name}${selected?.promptProfileId === profile.id ? ' ✓' : ''}`));
+    profiles.forEach((profile, index) =>
+      lines.push(`${index + 1}. ${profile.name}${selected?.promptProfileId === profile.id ? ' ✓' : ''}`),
+    );
     return lines.join('\n');
   }
 
   async usePrompt(scope: AiCommandScope, requestedValue: string): Promise<string> {
     const requested = requestedValue.trim();
     if (!requested) return botText(scope.locale, 'telegram.ai.usePromptUsage');
-    const selected = await this.db.aiPublications.getTelegramScope(scope.ownerUserId, scope.channelConfigId, scope.chatId);
+    const selected = await this.db.aiPublications.getTelegramScope(
+      scope.ownerUserId,
+      scope.channelConfigId,
+      scope.chatId,
+    );
     if (requested.toLocaleLowerCase() === 'off') {
       if (!selected) return botText(scope.locale, 'telegram.ai.promptCleared');
       await this.db.aiPublications.setTelegramScope({ ...selected, promptProfileId: null });
@@ -103,7 +119,8 @@ export class TelegramAiCommandService {
     }
     const profiles = await this.db.aiPromptProfiles.listForOwner(scope.ownerUserId);
     const index = /^\d+$/u.test(requested) ? Number(requested) - 1 : -1;
-    const profile = index >= 0 ? profiles[index] : await this.db.aiPromptProfiles.findByName(scope.ownerUserId, requested);
+    const profile =
+      index >= 0 ? profiles[index] : await this.db.aiPromptProfiles.findByName(scope.ownerUserId, requested);
     if (!profile || !selected) return botText(scope.locale, 'telegram.ai.promptNotFound');
     await this.db.aiPublications.setTelegramScope({ ...selected, promptProfileId: profile.id });
     return botText(scope.locale, 'telegram.ai.promptSelected', { name: profile.name });
@@ -138,15 +155,21 @@ export class TelegramAiCommandService {
     const parsedDaily = dailyArgs as DailyCommandArgs;
     const clock = localScheduleClock(await this.db.groups.currentEpoch(), this.config.timezone);
     const date = kind === 'summary' ? parsedDaily.date || addCalendarDays(clock.date, -1) : clock.date;
-    const profile = kind === 'summary'
-      ? parsedDaily.profile
-        ? (/^\d+$/u.test(parsedDaily.profile)
-          ? (await this.db.aiPromptProfiles.listForOwner(scope.ownerUserId))[Number(parsedDaily.profile) - 1]
-          : await this.db.aiPromptProfiles.findByName(scope.ownerUserId, parsedDaily.profile))
-        : (selected.promptProfileId ? await this.db.aiPromptProfiles.getForOwner(selected.promptProfileId, scope.ownerUserId) : undefined)
-          ?? (await this.db.aiPromptProfiles.listForOwner(scope.ownerUserId)).find((item) => item.isDefault)
-      : undefined;
-    if (kind === 'summary' && parsedDaily.profile && !profile) return botText(scope.locale, 'telegram.ai.promptNotFound');
+    const profile =
+      kind === 'summary'
+        ? parsedDaily.profile
+          ? /^\d+$/u.test(parsedDaily.profile)
+            ? (await this.db.aiPromptProfiles.listForOwner(scope.ownerUserId))[
+                Number(parsedDaily.profile) - 1
+              ]
+            : await this.db.aiPromptProfiles.findByName(scope.ownerUserId, parsedDaily.profile)
+          : ((selected.promptProfileId
+              ? await this.db.aiPromptProfiles.getForOwner(selected.promptProfileId, scope.ownerUserId)
+              : undefined) ??
+            (await this.db.aiPromptProfiles.listForOwner(scope.ownerUserId)).find((item) => item.isDefault))
+        : undefined;
+    if (kind === 'summary' && parsedDaily.profile && !profile)
+      return botText(scope.locale, 'telegram.ai.promptNotFound');
     const llmConfig = await this.resolveConfig(this.context);
     const submission = await this.submitJob({
       body: {

@@ -1,5 +1,15 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, onMounted, onUnmounted, onBeforeUnmount, watch, watchEffect, provide } from 'vue';
+import {
+  ref,
+  computed,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  onBeforeUnmount,
+  watch,
+  watchEffect,
+  provide,
+} from 'vue';
 import { createOutbox, outboxKey } from '../composables/useOutbox';
 import { useI18n } from 'vue-i18n';
 import AccountRail from './AccountRail.vue';
@@ -26,16 +36,34 @@ import type { Account, Group, Message, RealtimeEvent, SearchResult } from '../ty
 
 const { accounts, loadAccounts, handleAccountStatus, reorderAccounts } = useAccounts();
 const { groups, loadGroups, setTracked, reorderGroups } = useGroups();
-const { messages, historyHint, initialLoading, reset, setHint, fetchWindow, loadOlder, loadNewer, refreshQuotes, handleHistoryJobUpdate } = useMessages();
-const outbox = createOutbox(id => accounts.value.find(account => account.accountId === id));
+const {
+  messages,
+  historyHint,
+  initialLoading,
+  reset,
+  setHint,
+  fetchWindow,
+  loadOlder,
+  loadNewer,
+  refreshQuotes,
+  handleHistoryJobUpdate,
+} = useMessages();
+const outbox = createOutbox((id) => accounts.value.find((account) => account.accountId === id));
 provide(outboxKey, outbox);
 onUnmounted(outbox.dispose);
 watchEffect(() => outbox.reconcile(messages.value));
-const displayedMessages = computed(() => [...messages.value, ...outbox.entries.filter(entry =>
-  entry.accountId === activeAccountId.value && entry.groupId === activeGroupId.value)]);
-watch(() => outbox.entries.length, (count, previous) => {
-  if (count > previous) messageListRef.value?.stickToBottom();
-});
+const displayedMessages = computed(() => [
+  ...messages.value,
+  ...outbox.entries.filter(
+    (entry) => entry.accountId === activeAccountId.value && entry.groupId === activeGroupId.value,
+  ),
+]);
+watch(
+  () => outbox.entries.length,
+  (count, previous) => {
+    if (count > previous) messageListRef.value?.stickToBottom();
+  },
+);
 
 const { lightboxUrl, closeLightbox } = useLightbox();
 const { t } = useI18n({ useScope: 'global' });
@@ -55,26 +83,46 @@ const accountRailCollapsed = ref(false);
 const mobileNav = ref<'accounts' | 'groups' | null>(null);
 const aiPanelOpen = ref(false);
 const mainGridRef = ref<HTMLElement | null>(null);
-const { desktopCollapsed: aiPanelCollapsed, isNarrow, minWidth: aiMinWidth, maxWidth: aiMaxWidth,
-  width: aiPanelWidth, resizing: aiResizing, startResize, moveResize, finishResize, resetWidth,
-  resizeWithKeyboard, toggleDesktop } = useAiPanelLayout(mainGridRef);
-const aiPanelExpanded = computed(() => isNarrow.value ? aiPanelOpen.value : !aiPanelCollapsed.value);
-watch(isNarrow, () => { aiPanelOpen.value = false; });
+const {
+  desktopCollapsed: aiPanelCollapsed,
+  isNarrow,
+  minWidth: aiMinWidth,
+  maxWidth: aiMaxWidth,
+  width: aiPanelWidth,
+  resizing: aiResizing,
+  startResize,
+  moveResize,
+  finishResize,
+  resetWidth,
+  resizeWithKeyboard,
+  toggleDesktop,
+} = useAiPanelLayout(mainGridRef);
+const aiPanelExpanded = computed(() => (isNarrow.value ? aiPanelOpen.value : !aiPanelCollapsed.value));
+watch(isNarrow, () => {
+  aiPanelOpen.value = false;
+});
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let accountLoadGen = 0;
 // Date lookups resolve before fetchWindow starts, so the message loader cannot discard them.
 let dateJumpGeneration = 0;
-watch([activeAccountId, activeGroupId, focusMessageId, searchQuery, pendingSearchQuery], () => {
-  dateJumpGeneration++;
-}, { flush: 'sync' });
+watch(
+  [activeAccountId, activeGroupId, focusMessageId, searchQuery, pendingSearchQuery],
+  () => {
+    dateJumpGeneration++;
+  },
+  { flush: 'sync' },
+);
 const messageListRef = ref<InstanceType<typeof MessageList> | null>(null);
 const topBarRef = ref<InstanceType<typeof TopBar> | null>(null);
 const composerRef = ref<InstanceType<typeof Composer> | null>(null);
 const selectionMode = ref(false);
 const selectedMessageIds = ref(new Set<string>());
 const exportFormat = ref<SelectedMessageExportFormat>('csv');
-const selectedMessages = computed(() => messages.value.filter(message =>
-  !message.delivery && selectedMessageIds.value.has(String(message.messageId))));
+const selectedMessages = computed(() =>
+  messages.value.filter(
+    (message) => !message.delivery && selectedMessageIds.value.has(String(message.messageId)),
+  ),
+);
 
 function cancelSelection(): void {
   selectionMode.value = false;
@@ -82,7 +130,12 @@ function cancelSelection(): void {
 }
 
 function toggleMessageSelection(message: Message): void {
-  if (message.delivery || message.accountId !== activeAccountId.value || message.groupId !== activeGroupId.value) return;
+  if (
+    message.delivery ||
+    message.accountId !== activeAccountId.value ||
+    message.groupId !== activeGroupId.value
+  )
+    return;
   selectionMode.value = true;
   const ids = new Set(selectedMessageIds.value);
   const id = String(message.messageId);
@@ -92,68 +145,108 @@ function toggleMessageSelection(message: Message): void {
 }
 
 function selectLoadedMessages(): void {
-  selectedMessageIds.value = new Set(messages.value.filter(message => !message.delivery).map(message => String(message.messageId)));
+  selectedMessageIds.value = new Set(
+    messages.value.filter((message) => !message.delivery).map((message) => String(message.messageId)),
+  );
 }
 
 function exportSelectedMessages(format: SelectedMessageExportFormat = exportFormat.value): void {
   if (!selectedMessages.value.length) return;
-  const artifact = buildSelectedMessageExport(selectedMessages.value, format, {
-    messageId: t('viewer.exportColumns.messageId'),
-    time: t('viewer.exportColumns.time'),
-    senderUid: t('viewer.exportColumns.senderUid'),
-    senderName: t('viewer.exportColumns.senderName'),
-    messageKind: t('viewer.exportColumns.messageKind'),
-    content: t('viewer.exportColumns.content'),
-  }, formatTime);
-  const filename = `messages_${activeGroupId.value}_selected_${selectedMessages.value.length}`.replace(/[^\w.-]/gu, '_');
+  const artifact = buildSelectedMessageExport(
+    selectedMessages.value,
+    format,
+    {
+      messageId: t('viewer.exportColumns.messageId'),
+      time: t('viewer.exportColumns.time'),
+      senderUid: t('viewer.exportColumns.senderUid'),
+      senderName: t('viewer.exportColumns.senderName'),
+      messageKind: t('viewer.exportColumns.messageKind'),
+      content: t('viewer.exportColumns.content'),
+    },
+    formatTime,
+  );
+  const filename = `messages_${activeGroupId.value}_selected_${selectedMessages.value.length}`.replace(
+    /[^\w.-]/gu,
+    '_',
+  );
   downloadBlob(new Blob([artifact.body], { type: artifact.contentType }), `${filename}.${format}`);
 }
 
-watch([activeAccountId, activeGroupId, searchQuery], () => {
-  cancelSelection();
-  closeContextMenu();
-}, { flush: 'sync' });
+watch(
+  [activeAccountId, activeGroupId, searchQuery],
+  () => {
+    cancelSelection();
+    closeContextMenu();
+  },
+  { flush: 'sync' },
+);
 // Replaced search/context windows cannot leave invisible messages selected.
-watch(messages, incoming => {
-  const available = new Set(incoming.map(message => String(message.messageId)));
-  selectedMessageIds.value = new Set([...selectedMessageIds.value].filter(id => available.has(id)));
+watch(messages, (incoming) => {
+  const available = new Set(incoming.map((message) => String(message.messageId)));
+  selectedMessageIds.value = new Set([...selectedMessageIds.value].filter((id) => available.has(id)));
 });
 
 // Confirmed sends get a bounded reconciliation path independent of WebSocket
 // delivery. Local IDs never enter history cursors or message API requests.
-watch(() => [activeAccountId.value, activeGroupId.value, searchQuery.value, pendingSearchQuery.value,
-  ...outbox.entries.map(entry => entry.confirmedMessageId ?? '')], (_value, _old, onCleanup) => {
-  const accountId = activeAccountId.value, groupId = activeGroupId.value;
-  if (!accountId || !groupId || searchQuery.value || pendingSearchQuery.value) return;
-  const ids = outbox.entries.filter(e => e.accountId === accountId && e.groupId === groupId)
-    .flatMap(e => e.confirmedMessageId ? [e.confirmedMessageId] : []);
-  if (!ids.length) return;
-  let cancelled = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => { cancelled = true; clearTimeout(timer); });
-  const delays = [0, 2000, 4000, 8000, 16000, 30000];
-  const synchronized = new Set<string>();
-  async function reconcile(attempt: number) {
-    for (const messageId of ids) {
-      if (cancelled) return;
-      if (synchronized.has(messageId)) continue;
-      try {
-        const records = await messageContext(new URLSearchParams({ accountId: accountId!, groupId: groupId!, messageId, before: '0', after: '0' }));
+watch(
+  () => [
+    activeAccountId.value,
+    activeGroupId.value,
+    searchQuery.value,
+    pendingSearchQuery.value,
+    ...outbox.entries.map((entry) => entry.confirmedMessageId ?? ''),
+  ],
+  (_value, _old, onCleanup) => {
+    const accountId = activeAccountId.value,
+      groupId = activeGroupId.value;
+    if (!accountId || !groupId || searchQuery.value || pendingSearchQuery.value) return;
+    const ids = outbox.entries
+      .filter((e) => e.accountId === accountId && e.groupId === groupId)
+      .flatMap((e) => (e.confirmedMessageId ? [e.confirmedMessageId] : []));
+    if (!ids.length) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    onCleanup(() => {
+      cancelled = true;
+      clearTimeout(timer);
+    });
+    const delays = [0, 2000, 4000, 8000, 16000, 30000];
+    const synchronized = new Set<string>();
+    async function reconcile(attempt: number) {
+      for (const messageId of ids) {
         if (cancelled) return;
-        const exact = records.filter(m => m.messageId === messageId && m.accountId === accountId && m.groupId === groupId);
-        if (exact.length) {
-          // Do not advance the history cursor directly to the sent ID: that
-          // could skip other participants' intervening messages.
-          outbox.hydrate(exact);
-          synchronized.add(messageId);
-          void onLoadNewer(false);
+        if (synchronized.has(messageId)) continue;
+        try {
+          const records = await messageContext(
+            new URLSearchParams({
+              accountId: accountId!,
+              groupId: groupId!,
+              messageId,
+              before: '0',
+              after: '0',
+            }),
+          );
+          if (cancelled) return;
+          const exact = records.filter(
+            (m) => m.messageId === messageId && m.accountId === accountId && m.groupId === groupId,
+          );
+          if (exact.length) {
+            // Do not advance the history cursor directly to the sent ID: that
+            // could skip other participants' intervening messages.
+            outbox.hydrate(exact);
+            synchronized.add(messageId);
+            void onLoadNewer(false);
+          }
+        } catch {
+          /* The visible accepted message remains until synchronization. */
         }
-      } catch { /* The visible accepted message remains until synchronization. */ }
+      }
+      if (!cancelled && synchronized.size < ids.length && attempt + 1 < delays.length)
+        timer = setTimeout(() => void reconcile(attempt + 1), delays[attempt + 1]);
     }
-    if (!cancelled && synchronized.size < ids.length && attempt + 1 < delays.length) timer = setTimeout(() => void reconcile(attempt + 1), delays[attempt + 1]);
-  }
-  timer = setTimeout(() => void reconcile(0), delays[0]);
-});
+    timer = setTimeout(() => void reconcile(0), delays[0]);
+  },
+);
 
 interface ContextMenuAction {
   id: string;
@@ -164,8 +257,12 @@ interface ContextMenuAction {
 
 const contextMenu = ref<{ x: number; y: number; items: ContextMenuAction[] } | null>(null);
 
-const activeAccount = computed<Account | undefined>(() => accounts.value.find((a) => a.accountId === activeAccountId.value));
-const activeGroup = computed<Group | undefined>(() => groups.value.find((g) => g.groupId === activeGroupId.value));
+const activeAccount = computed<Account | undefined>(() =>
+  accounts.value.find((a) => a.accountId === activeAccountId.value),
+);
+const activeGroup = computed<Group | undefined>(() =>
+  groups.value.find((g) => g.groupId === activeGroupId.value),
+);
 
 const topbarTitle = computed(() => activeGroup.value?.name ?? t('viewer.selectGroup'));
 const topbarMeta = computed(() => {
@@ -284,7 +381,10 @@ async function onViewInContext(message: Message): Promise<void> {
     searchQuery.value = '';
   }
   pendingSearchQuery.value = '';
-  if (searchTimer !== null) { clearTimeout(searchTimer); searchTimer = null; }
+  if (searchTimer !== null) {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+  }
   activeAccountId.value = message.accountId;
   activeGroupId.value = message.groupId;
   focusMessageId.value = String(message.messageId);
@@ -311,7 +411,10 @@ async function onAnchorClick(message: Message): Promise<void> {
 }
 
 async function onNavigateSearch(result: SearchResult): Promise<void> {
-  if (searchTimer !== null) { clearTimeout(searchTimer); searchTimer = null; }
+  if (searchTimer !== null) {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+  }
   // Search-box navigation should load the selected message's context window;
   // retaining a `from:`/Boolean query would issue a fresh search page instead
   // and could leave an older result outside the loaded window.
@@ -335,7 +438,10 @@ function onSearchQueryChange(q: string): void {
     // Typing only drives the SearchBox dropdown. The potentially expensive
     // full message page is loaded by onSearchQuerySubmit after Enter.
     pendingSearchQuery.value = q;
-    if (searchTimer !== null) { clearTimeout(searchTimer); searchTimer = null; }
+    if (searchTimer !== null) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+    }
     return;
   }
 
@@ -358,7 +464,10 @@ async function onSearchQuerySubmit(q: string): Promise<void> {
   if (!trimmed) return;
   pendingSearchQuery.value = '';
   searchQuery.value = q;
-  if (searchTimer !== null) { clearTimeout(searchTimer); searchTimer = null; }
+  if (searchTimer !== null) {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+  }
   if (focusMessageId.value) {
     focusMessageId.value = null;
     syncToUrl();
@@ -397,9 +506,11 @@ async function onJumpToDate(date: string): Promise<void> {
     messageId = await jumpToMessage(params);
   } catch (error) {
     if (generation !== dateJumpGeneration) return;
-    setHint(t('viewer.jumpFailed', {
-      error: localizedError(error),
-    }));
+    setHint(
+      t('viewer.jumpFailed', {
+        error: localizedError(error),
+      }),
+    );
     return;
   }
   if (generation !== dateJumpGeneration) return;
@@ -423,7 +534,10 @@ async function onJumpToMessageId(messageId: string): Promise<void> {
   }
   if (searchQuery.value || pendingSearchQuery.value) searchQuery.value = '';
   pendingSearchQuery.value = '';
-  if (searchTimer !== null) { clearTimeout(searchTimer); searchTimer = null; }
+  if (searchTimer !== null) {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+  }
   focusMessageId.value = messageId;
   syncToUrl();
   reset();
@@ -435,7 +549,9 @@ async function onJumpToMessageId(messageId: string): Promise<void> {
     setHint(t('viewer.messageNotFound', { error: localizedError(error) }));
     try {
       await loadMessages();
-    } catch { /* best-effort fallback */ }
+    } catch {
+      /* best-effort fallback */
+    }
   }
 }
 
@@ -498,7 +614,11 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
   items.push({
     id: 'select-message',
     label: selectionMode.value
-      ? t(selectedMessageIds.value.has(String(message.messageId)) ? 'viewer.deselectMessage' : 'viewer.selectMessage')
+      ? t(
+          selectedMessageIds.value.has(String(message.messageId))
+            ? 'viewer.deselectMessage'
+            : 'viewer.selectMessage',
+        )
       : t('viewer.multiSelectMessages'),
     action: () => toggleMessageSelection(message),
   });
@@ -535,9 +655,8 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
       action: async () => {
         const accountId = message.accountId;
         const groupId = message.groupId;
-        const sameScope = (): boolean => (
-          activeAccountId.value === accountId && activeGroupId.value === groupId
-        );
+        const sameScope = (): boolean =>
+          activeAccountId.value === accountId && activeGroupId.value === groupId;
         let replyTarget = message;
         const hasRawContent = typeof message.rawJson?.content === 'string';
         if (message.quote && !hasRawContent) {
@@ -551,7 +670,9 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
               raw: '1',
             });
             const context = await messageContext(params);
-            const fetched = context.find((candidate) => String(candidate.messageId) === String(message.messageId));
+            const fetched = context.find(
+              (candidate) => String(candidate.messageId) === String(message.messageId),
+            );
             if (fetched) replyTarget = { ...message, ...fetched };
           } catch {
             // Keep the already-rendered message usable if the raw context fetch fails.
@@ -564,7 +685,7 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
         if (sameScope()) composerRef.value?.focus();
       },
     },
-    );
+  );
   if (activeAccount.value?.uid && message.senderUid === activeAccount.value.uid && !message.isRecalled) {
     items.push({
       id: 'recall-message',
@@ -587,7 +708,11 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
       disabled: !message.content,
       action: () => copyText(message.content ?? ''),
     },
-    { id: 'copy-message-id', label: t('viewer.copyMessageId'), action: () => copyText(String(message.messageId)) },
+    {
+      id: 'copy-message-id',
+      label: t('viewer.copyMessageId'),
+      action: () => copyText(String(message.messageId)),
+    },
     {
       id: 'copy-sender-id',
       label: t('viewer.copySenderId'),
@@ -691,8 +816,12 @@ onBeforeUnmount(() => {
   if (searchTimer !== null) clearTimeout(searchTimer);
   closeLightbox();
 });
-watch([activeAccountId, activeGroupId], () => { replyToMessage.value = null; });
-watchEffect(() => { document.title = t('viewer.title'); });
+watch([activeAccountId, activeGroupId], () => {
+  replyToMessage.value = null;
+});
+watchEffect(() => {
+  document.title = t('viewer.title');
+});
 
 function closeOverlays(): void {
   mobileNav.value = null;
@@ -791,13 +920,19 @@ function onToggleAi(): void {
           >
             <template v-if="selectionMode" #toolbar>
               <div class="selection-toolbar" role="region" :aria-label="$t('viewer.multiSelectMessages')">
-                <span role="status">{{ $t('viewer.selectedMessageCount', { count: selectedMessages.length }) }}</span>
-                <button type="button" @click="selectLoadedMessages">{{ $t('viewer.selectLoadedMessages') }}</button>
+                <span role="status">{{
+                  $t('viewer.selectedMessageCount', { count: selectedMessages.length })
+                }}</span>
+                <button type="button" @click="selectLoadedMessages">
+                  {{ $t('viewer.selectLoadedMessages') }}
+                </button>
                 <select v-model="exportFormat" :aria-label="$t('viewer.exportFormat')">
                   <option value="csv">CSV</option>
                   <option value="json">JSON</option>
                 </select>
-                <button type="button" :disabled="!selectedMessages.length" @click="exportSelectedMessages()">{{ $t('viewer.exportSelected') }}</button>
+                <button type="button" :disabled="!selectedMessages.length" @click="exportSelectedMessages()">
+                  {{ $t('viewer.exportSelected') }}
+                </button>
                 <button type="button" @click="cancelSelection">{{ $t('viewer.cancelSelection') }}</button>
               </div>
             </template>
@@ -833,11 +968,7 @@ function onToggleAi(): void {
             @dblclick="resetWidth"
             @keydown="resizeWithKeyboard"
           ></div>
-          <AiPanel
-            id="viewer-ai-panel"
-            :account-id="activeAccountId"
-            :group-id="activeGroupId"
-          >
+          <AiPanel id="viewer-ai-panel" :account-id="activeAccountId" :group-id="activeGroupId">
             <template #header-actions>
               <button
                 type="button"
@@ -846,7 +977,9 @@ function onToggleAi(): void {
                 :aria-label="isNarrow ? $t('common.close') : $t('viewer.aiCollapse')"
                 :title="isNarrow ? $t('common.close') : $t('viewer.aiCollapse')"
                 @click="onToggleAi"
-              >{{ isNarrow ? '✕' : '⇥' }}</button>
+              >
+                {{ isNarrow ? '✕' : '⇥' }}
+              </button>
             </template>
           </AiPanel>
         </div>
@@ -867,7 +1000,9 @@ function onToggleAi(): void {
   font-size: 12px;
 }
 
-.selection-toolbar span { margin-right: auto; }
+.selection-toolbar span {
+  margin-right: auto;
+}
 .selection-toolbar button,
 .selection-toolbar select {
   padding: 5px 8px;
@@ -877,16 +1012,17 @@ function onToggleAi(): void {
   color: var(--color-ink);
   cursor: pointer;
 }
-.selection-toolbar button:disabled { opacity: 0.5; cursor: default; }
+.selection-toolbar button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 
 .viewer-login-shell {
   display: grid;
   min-height: 100vh;
   place-items: center;
   padding: 24px;
-  background:
-    radial-gradient(circle at top left, rgb(181 63 55 / 10%), transparent 34%),
-    var(--body-bg);
+  background: radial-gradient(circle at top left, rgb(181 63 55 / 10%), transparent 34%), var(--body-bg);
 }
 
 .viewer-login-card {
@@ -1037,7 +1173,9 @@ function onToggleAi(): void {
   min-height: 0;
 }
 
-.ai-slot :deep(.ai-panel) { flex: 1; }
+.ai-slot :deep(.ai-panel) {
+  flex: 1;
+}
 
 .ai-resize-handle {
   position: absolute;
@@ -1061,9 +1199,16 @@ function onToggleAi(): void {
 
 .ai-resize-handle:hover::after,
 .ai-resize-handle:focus-visible::after,
-.ai-resizing .ai-resize-handle::after { background: var(--color-accent); }
-.ai-resize-handle:focus-visible { outline: 1px solid var(--color-accent); }
-.ai-resizing { user-select: none; cursor: col-resize; }
+.ai-resizing .ai-resize-handle::after {
+  background: var(--color-accent);
+}
+.ai-resize-handle:focus-visible {
+  outline: 1px solid var(--color-accent);
+}
+.ai-resizing {
+  user-select: none;
+  cursor: col-resize;
+}
 
 .ai-panel-collapse {
   display: inline-grid;
@@ -1079,11 +1224,17 @@ function onToggleAi(): void {
   cursor: pointer;
 }
 
-.ai-panel-collapse:hover { color: var(--color-accent); }
+.ai-panel-collapse:hover {
+  color: var(--color-accent);
+}
 
 @media (min-width: 961px) {
-  .main-grid.ai-collapsed { grid-template-columns: var(--group-column-width) minmax(0, 1fr) 0px; }
-  .ai-slot.ai-collapsed { display: none; }
+  .main-grid.ai-collapsed {
+    grid-template-columns: var(--group-column-width) minmax(0, 1fr) 0px;
+  }
+  .ai-slot.ai-collapsed {
+    display: none;
+  }
 }
 
 @media (max-width: 1180px) and (min-width: 961px) {
@@ -1157,5 +1308,4 @@ function onToggleAi(): void {
     min-height: 0;
   }
 }
-
 </style>

@@ -1,5 +1,10 @@
 import { defineAiRouteContract, apiErrorSchema, emptyObjectSchema } from './common.js';
-import { historyRequestCountSchema, historyPagesSchema, historyIntervalSchema, historyDurationSchema } from './history.js';
+import {
+  historyRequestCountSchema,
+  historyPagesSchema,
+  historyIntervalSchema,
+  historyDurationSchema,
+} from './history.js';
 import {
   exampleJob,
   parameters,

@@ -21,16 +21,18 @@ describe('AI publication pump', () => {
           if (status === 'sent') return [];
           status = 'sending';
           claimNumber += 1;
-          return [{
-            id: 1,
-            jobId: 'job-1',
-            ownerUserId: 'owner-1',
-            channelConfigId: 7,
-            targetChat: '99',
-            replyToMessageId: '11',
-            claimToken: `claim-${claimNumber}`,
-            nextChunkIndex,
-          }];
+          return [
+            {
+              id: 1,
+              jobId: 'job-1',
+              ownerUserId: 'owner-1',
+              channelConfigId: 7,
+              targetChat: '99',
+              replyToMessageId: '11',
+              claimToken: `claim-${claimNumber}`,
+              nextChunkIndex,
+            },
+          ];
         },
         markChunkSent: async (_id: number, _token: string, next: number) => {
           nextChunkIndex = next;
@@ -78,10 +80,9 @@ describe('AI publication pump', () => {
     assert.equal(nextChunkIndex, 1);
     await pump.run();
     assert.equal(status, 'sent');
-    assert.deepEqual(sent.map((html) => html.split('\n', 1)[0]), [
-      '<b>1/2</b>',
-      '<b>2/2</b>',
-      '<b>2/2</b>',
-    ]);
+    assert.deepEqual(
+      sent.map((html) => html.split('\n', 1)[0]),
+      ['<b>1/2</b>', '<b>2/2</b>', '<b>2/2</b>'],
+    );
   });
 });

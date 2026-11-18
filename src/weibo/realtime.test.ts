@@ -42,12 +42,22 @@ describe('realtime error helpers', () => {
   });
 
   test('detects domcontentloaded navigation timeouts', () => {
-    assert.equal(isNavigationTimeoutError(new Error('Timeout 30000ms exceeded\nwaiting for navigation until "domcontentloaded"')), true);
+    assert.equal(
+      isNavigationTimeoutError(
+        new Error('Timeout 30000ms exceeded\nwaiting for navigation until "domcontentloaded"'),
+      ),
+      true,
+    );
     assert.equal(isNavigationTimeoutError(new Error('Timeout 30000ms exceeded')), false);
   });
 
   test('detects Bayeux request timeouts', () => {
-    assert.equal(isBayeuxRequestTimeoutError(new Error('Bayeux request timed out after 65000ms for https://web.im.weibo.com/im/connect')), true);
+    assert.equal(
+      isBayeuxRequestTimeoutError(
+        new Error('Bayeux request timed out after 65000ms for https://web.im.weibo.com/im/connect'),
+      ),
+      true,
+    );
     assert.equal(isBayeuxRequestTimeoutError(new Error('Failed to fetch')), false);
   });
 });

@@ -29,7 +29,9 @@ const sections = [
         :class="{ active: section === item.id }"
         :aria-pressed="section === item.id"
         @click="emit('update:section', item.id)"
-      >{{ $t(item.label) }}</button>
+      >
+        {{ $t(item.label) }}
+      </button>
     </nav>
     <StatsChart v-if="section === 'messages'" :accounts="accounts" :groups-by-account="groupsByAccount" />
     <UserStats v-else-if="section === 'users'" :accounts="accounts" :groups-by-account="groupsByAccount" />
@@ -38,13 +40,31 @@ const sections = [
 </template>
 
 <style scoped>
-.statistics-view { display: grid; gap: 16px; }
-.statistics-sections { display: flex; flex-wrap: wrap; gap: 4px; justify-self: start; }
-.statistics-sections button {
-  border: 1px solid var(--color-line); border-radius: 8px;
-  padding: 9px 14px; background: var(--color-panel); color: var(--color-ink);
-  font-size: 13px; cursor: pointer;
+.statistics-view {
+  display: grid;
+  gap: 16px;
 }
-.statistics-sections button.active { background: var(--color-ink); color: var(--color-panel); }
-.statistics-sections button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.statistics-sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-self: start;
+}
+.statistics-sections button {
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  padding: 9px 14px;
+  background: var(--color-panel);
+  color: var(--color-ink);
+  font-size: 13px;
+  cursor: pointer;
+}
+.statistics-sections button.active {
+  background: var(--color-ink);
+  color: var(--color-panel);
+}
+.statistics-sections button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
 </style>

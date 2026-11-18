@@ -29,7 +29,10 @@ export interface MessageCursorScope {
  * legacy range is the epoch representation accepted by version-1 envelopes.
  */
 export function createMessageCursorScope(
-  query: Pick<MessagePageQuery, 'accountId' | 'groupId' | 'senderUid' | 'search' | 'order' | 'sort' | 'searchMode'>,
+  query: Pick<
+    MessagePageQuery,
+    'accountId' | 'groupId' | 'senderUid' | 'search' | 'order' | 'sort' | 'searchMode'
+  >,
   currentFrom: string | number | null,
   currentTo: string | number | null,
   legacyFrom: string | number | null,
@@ -55,7 +58,10 @@ type ResourceCursorResource = 'accounts' | 'groups';
 
 /** Build the stable message filter key used by the cursor envelope. */
 function messageCursorFilterKey(
-  query: Pick<MessagePageQuery, 'accountId' | 'groupId' | 'senderUid' | 'search' | 'order' | 'sort' | 'searchMode'>,
+  query: Pick<
+    MessagePageQuery,
+    'accountId' | 'groupId' | 'senderUid' | 'search' | 'order' | 'sort' | 'searchMode'
+  >,
   from: string | number | null,
   to: string | number | null,
 ): string {
@@ -98,7 +104,10 @@ function decodeEnvelope(rawCursor: string): unknown {
 }
 
 /** Encode the opaque message cursor envelope used by `/api/v1/messages`. */
-export function encodeMessageCursor(cursor: MessagePageCursor | undefined, scope: MessageCursorScope): string | null {
+export function encodeMessageCursor(
+  cursor: MessagePageCursor | undefined,
+  scope: MessageCursorScope,
+): string | null {
   if (!cursor) return null;
   return encodeEnvelope({
     version: 2,
@@ -116,10 +125,11 @@ export function decodeMessageCursor(
   const decoded: unknown = decodeEnvelope(cursor);
   if (!isRecord(decoded)) throw new Error('invalid cursor');
   const position = decoded.position;
-  const filterMatches: boolean = decoded.version === 2
-    ? decoded.filterKey === filterKeyForScope(scope, scope.currentFrom, scope.currentTo)
-    : decoded.version === 1
-      && decoded.filterKey === filterKeyForScope(scope, scope.legacyFrom, scope.legacyTo);
+  const filterMatches: boolean =
+    decoded.version === 2
+      ? decoded.filterKey === filterKeyForScope(scope, scope.currentFrom, scope.currentTo)
+      : decoded.version === 1 &&
+        decoded.filterKey === filterKeyForScope(scope, scope.legacyFrom, scope.legacyTo);
   if (!filterMatches || !isRecord(position)) throw new Error('invalid cursor');
 
   const messageTime = position.messageTime;
@@ -130,24 +140,31 @@ export function decodeMessageCursor(
   const searchMode = position.searchMode;
   const embeddingModel = position.embeddingModel;
   if (
-    typeof messageTime !== 'number'
-    || !Number.isInteger(messageTime)
-    || messageTime < PG_INTEGER_MIN
-    || messageTime > PG_INTEGER_MAX
-    || !messageId
-    || !accountId
-    || !groupId
-    || (scope.sort === 'relevance' && (typeof relevance !== 'number' || !Number.isFinite(relevance)))
-    || (scope.sort === 'time' && relevance !== undefined)
-    || (searchMode !== undefined && searchMode !== 'lexical' && searchMode !== 'semantic' && searchMode !== 'hybrid')
-    || (scope.sort === 'time' && (searchMode !== undefined || embeddingModel !== undefined))
-    || ((searchMode === 'semantic' || searchMode === 'hybrid') && (typeof embeddingModel !== 'string' || !embeddingModel))
-    || ((searchMode === undefined || searchMode === 'lexical') && embeddingModel !== undefined)
+    typeof messageTime !== 'number' ||
+    !Number.isInteger(messageTime) ||
+    messageTime < PG_INTEGER_MIN ||
+    messageTime > PG_INTEGER_MAX ||
+    !messageId ||
+    !accountId ||
+    !groupId ||
+    (scope.sort === 'relevance' && (typeof relevance !== 'number' || !Number.isFinite(relevance))) ||
+    (scope.sort === 'time' && relevance !== undefined) ||
+    (searchMode !== undefined &&
+      searchMode !== 'lexical' &&
+      searchMode !== 'semantic' &&
+      searchMode !== 'hybrid') ||
+    (scope.sort === 'time' && (searchMode !== undefined || embeddingModel !== undefined)) ||
+    ((searchMode === 'semantic' || searchMode === 'hybrid') &&
+      (typeof embeddingModel !== 'string' || !embeddingModel)) ||
+    ((searchMode === undefined || searchMode === 'lexical') && embeddingModel !== undefined)
   ) {
     throw new Error('invalid cursor');
   }
   return {
-    messageTime, messageId, accountId, groupId,
+    messageTime,
+    messageId,
+    accountId,
+    groupId,
     ...(scope.sort === 'relevance' ? { relevance: relevance as number } : {}),
     ...(searchMode !== undefined ? { searchMode } : {}),
     ...(typeof embeddingModel === 'string' ? { embeddingModel } : {}),
@@ -173,12 +190,13 @@ function decodeResourceCursor(
   if (!rawCursor) return undefined;
   const decoded: unknown = decodeEnvelope(rawCursor);
   if (
-    !isRecord(decoded)
-    || decoded.version !== 1
-    || decoded.resource !== resource
-    || decoded.filterKey !== filterKey
-    || !isRecord(decoded.position)
-  ) throw new Error('invalid cursor');
+    !isRecord(decoded) ||
+    decoded.version !== 1 ||
+    decoded.resource !== resource ||
+    decoded.filterKey !== filterKey ||
+    !isRecord(decoded.position)
+  )
+    throw new Error('invalid cursor');
   return decoded.position;
 }
 
@@ -193,15 +211,15 @@ export function decodeAccountCursor(rawCursor: string | undefined): AccountListC
   if (!position) return undefined;
   const displayOrder = position.displayOrder;
   if (
-    (displayOrder !== null && (
-      typeof displayOrder !== 'number'
-      || !Number.isInteger(displayOrder)
-      || displayOrder < PG_INTEGER_MIN
-      || displayOrder > PG_INTEGER_MAX
-    ))
-    || typeof position.accountId !== 'string'
-    || !position.accountId
-  ) throw new Error('invalid cursor');
+    (displayOrder !== null &&
+      (typeof displayOrder !== 'number' ||
+        !Number.isInteger(displayOrder) ||
+        displayOrder < PG_INTEGER_MIN ||
+        displayOrder > PG_INTEGER_MAX)) ||
+    typeof position.accountId !== 'string' ||
+    !position.accountId
+  )
+    throw new Error('invalid cursor');
   return { displayOrder: displayOrder as number | null, accountId: position.accountId };
 }
 
@@ -211,28 +229,36 @@ export function groupCursorFilterKey(accountId?: string, q?: string): string {
 }
 
 /** Encode a group list cursor bound to one account filter. */
-export function encodeGroupCursor(cursor: GroupListCursor | undefined, accountId?: string, q?: string): string | null {
+export function encodeGroupCursor(
+  cursor: GroupListCursor | undefined,
+  accountId?: string,
+  q?: string,
+): string | null {
   return encodeResourceCursor('groups', groupCursorFilterKey(accountId, q), cursor);
 }
 
 /** Decode and validate a group list cursor and its account filter binding. */
-export function decodeGroupCursor(rawCursor: string | undefined, accountId?: string, q?: string): GroupListCursor | undefined {
+export function decodeGroupCursor(
+  rawCursor: string | undefined,
+  accountId?: string,
+  q?: string,
+): GroupListCursor | undefined {
   const position = decodeResourceCursor(rawCursor, 'groups', groupCursorFilterKey(accountId, q));
   if (!position) return undefined;
   const displayOrder = position.displayOrder;
   if (
-    typeof position.accountId !== 'string'
-    || !position.accountId
-    || typeof position.groupId !== 'string'
-    || !position.groupId
-    || typeof position.name !== 'string'
-    || (displayOrder !== null && (
-      typeof displayOrder !== 'number'
-      || !Number.isInteger(displayOrder)
-      || displayOrder < PG_INTEGER_MIN
-      || displayOrder > PG_INTEGER_MAX
-    ))
-  ) throw new Error('invalid cursor');
+    typeof position.accountId !== 'string' ||
+    !position.accountId ||
+    typeof position.groupId !== 'string' ||
+    !position.groupId ||
+    typeof position.name !== 'string' ||
+    (displayOrder !== null &&
+      (typeof displayOrder !== 'number' ||
+        !Number.isInteger(displayOrder) ||
+        displayOrder < PG_INTEGER_MIN ||
+        displayOrder > PG_INTEGER_MAX))
+  )
+    throw new Error('invalid cursor');
   return {
     accountId: position.accountId,
     groupId: position.groupId,

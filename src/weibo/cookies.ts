@@ -1,7 +1,12 @@
 export function cookieHeaderFor(account: Record<string, unknown>, assetUrl: URL): string {
   const raw = account.cookiesJson;
   if (!raw) return '';
-  const cookies = JSON.parse(String(raw)) as Array<{ name?: string; value?: string; domain?: string; expires?: number }>;
+  const cookies = JSON.parse(String(raw)) as Array<{
+    name?: string;
+    value?: string;
+    domain?: string;
+    expires?: number;
+  }>;
   const now = Date.now() / 1000;
 
   return cookies

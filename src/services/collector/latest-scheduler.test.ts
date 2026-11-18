@@ -4,10 +4,19 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 import pino from 'pino';
 import type { ChatDatabase } from '../../db/index.js';
 import { createTestDatabase } from '../../db/testing.js';
-import { createLatestScheduler, triggerFallbackPollWithRecovery, shouldCaptureAcquisitionOutage } from './latest-scheduler.js';
+import {
+  createLatestScheduler,
+  triggerFallbackPollWithRecovery,
+  shouldCaptureAcquisitionOutage,
+} from './latest-scheduler.js';
 import { WeiboApiError } from '../../weibo/api.js';
 import { AccountSessionGovernor, withGovernor } from './governor.js';
-import { createDeferred, createPublisherStub, rawWeiboMessage, ScriptedWeiboGateway } from '../../testing/fake-weibo.js';
+import {
+  createDeferred,
+  createPublisherStub,
+  rawWeiboMessage,
+  ScriptedWeiboGateway,
+} from '../../testing/fake-weibo.js';
 
 const log = pino({ level: 'silent' });
 const config = { queryCount: 20 } as const;
@@ -45,10 +54,7 @@ describe('LatestScheduler characterization', () => {
 
   test('dedups triggers while running and keeps only one queued rerun', async () => {
     const firstPage = createDeferred<{ messages: ReturnType<typeof rawWeiboMessage>[] }>();
-    const gateway = new ScriptedWeiboGateway([
-      async () => firstPage.promise,
-      { messages: [] },
-    ]);
+    const gateway = new ScriptedWeiboGateway([async () => firstPage.promise, { messages: [] }]);
     const scheduler = createLatestScheduler(
       db,
       gateway,
@@ -97,13 +103,13 @@ describe('LatestScheduler characterization', () => {
 
     await scheduler.triggerAll('fallback-timer');
 
-    assert.deepEqual(
-      gateway.requests.map((request) => request.groupId).sort(),
-      ['group-1', 'group-2'],
-    );
+    assert.deepEqual(gateway.requests.map((request) => request.groupId).sort(), ['group-1', 'group-2']);
     assert.equal(scheduler.has('group-2'), true);
     assert.deepEqual(
-      scheduler.groups().map((group) => group.id).sort(),
+      scheduler
+        .groups()
+        .map((group) => group.id)
+        .sort(),
       ['group-1', 'group-2'],
     );
   });
@@ -113,14 +119,24 @@ describe('LatestScheduler characterization', () => {
     await db.groups.setGroupTracked(account.id, 'group-2', true);
     const order: string[] = [];
     let scheduler: ReturnType<typeof createLatestScheduler>;
-    const gateway = new ScriptedWeiboGateway(Array.from({ length: 8 }, () => async (request) => {
-      order.push(request.groupId);
-      if (request.groupId === 'group-1' && order.length < 5) {
-        await scheduler.trigger('group-1', 'realtime-during-every-poll', { captureSession: true });
-      }
-      return { messages: [] };
-    }));
-    scheduler = createLatestScheduler(db, gateway, config as never, createPublisherStub(), fidQueue, account.id, log);
+    const gateway = new ScriptedWeiboGateway(
+      Array.from({ length: 8 }, () => async (request) => {
+        order.push(request.groupId);
+        if (request.groupId === 'group-1' && order.length < 5) {
+          await scheduler.trigger('group-1', 'realtime-during-every-poll', { captureSession: true });
+        }
+        return { messages: [] };
+      }),
+    );
+    scheduler = createLatestScheduler(
+      db,
+      gateway,
+      config as never,
+      createPublisherStub(),
+      fidQueue,
+      account.id,
+      log,
+    );
     await scheduler.triggerAll('fallback-timer');
     assert.deepEqual(order.slice(0, 3), ['group-1', 'group-1', 'group-2']);
   });
@@ -130,16 +146,29 @@ describe('LatestScheduler characterization', () => {
     await db.groups.setGroupTracked(account.id, 'group-2', true);
     const failure = new WeiboApiError('group request timed out', 'timeout');
     const gateway = new ScriptedWeiboGateway([
-      failure, { messages: [rawWeiboMessage('400', 4000)] },
-      { messages: [rawWeiboMessage('300', 3000)] }, { messages: [] },
+      failure,
+      { messages: [rawWeiboMessage('400', 4000)] },
+      { messages: [rawWeiboMessage('300', 3000)] },
+      { messages: [] },
     ]);
-    const scheduler = createLatestScheduler(db, gateway, config as never, createPublisherStub(), fidQueue, account.id, log);
-    await assert.rejects(scheduler.triggerAll('fallback-timer'), error => {
+    const scheduler = createLatestScheduler(
+      db,
+      gateway,
+      config as never,
+      createPublisherStub(),
+      fidQueue,
+      account.id,
+      log,
+    );
+    await assert.rejects(scheduler.triggerAll('fallback-timer'), (error) => {
       assert.ok(error instanceof AggregateError);
       assert.deepEqual(error.errors, [failure]);
       return true;
     });
-    assert.deepEqual(gateway.requests.map(request => request.groupId), ['group-1', 'group-2']);
+    assert.deepEqual(
+      gateway.requests.map((request) => request.groupId),
+      ['group-1', 'group-2'],
+    );
     assert.equal(await db.messages.newestMessageId(account.id, 'group-2'), '400');
 
     await scheduler.triggerAll('fallback-timer');
@@ -152,9 +181,20 @@ describe('LatestScheduler characterization', () => {
       await db.groups.setGroupTracked(account.id, 'group-2', true);
       const failure = new WeiboApiError('account acquisition must pause', code);
       const gateway = new ScriptedWeiboGateway([failure, { messages: [] }]);
-      const scheduler = createLatestScheduler(db, gateway, config as never, createPublisherStub(), fidQueue, account.id, log);
-      await assert.rejects(scheduler.triggerAll('fallback-timer'), error => error === failure);
-      assert.deepEqual(gateway.requests.map(request => request.groupId), ['group-1']);
+      const scheduler = createLatestScheduler(
+        db,
+        gateway,
+        config as never,
+        createPublisherStub(),
+        fidQueue,
+        account.id,
+        log,
+      );
+      await assert.rejects(scheduler.triggerAll('fallback-timer'), (error) => error === failure);
+      assert.deepEqual(
+        gateway.requests.map((request) => request.groupId),
+        ['group-1'],
+      );
     });
   }
 
@@ -164,14 +204,27 @@ describe('LatestScheduler characterization', () => {
     const governor = new AccountSessionGovernor({ mode: 'enforce' });
     let scheduler: ReturnType<typeof createLatestScheduler>;
     const failure = new WeiboApiError('session expired', 'auth');
-    const gateway = new ScriptedWeiboGateway([async () => {
-      await scheduler.trigger('group-1', 'realtime-while-running');
-      throw failure;
-    }]);
-    scheduler = createLatestScheduler(db, withGovernor(gateway, governor, 'latest'), config as never,
-      createPublisherStub(), fidQueue, account.id, log, governor);
-    await assert.rejects(scheduler.triggerAll('fallback-timer'), error => error === failure);
-    assert.deepEqual(gateway.requests.map(request => request.groupId), ['group-1']);
+    const gateway = new ScriptedWeiboGateway([
+      async () => {
+        await scheduler.trigger('group-1', 'realtime-while-running');
+        throw failure;
+      },
+    ]);
+    scheduler = createLatestScheduler(
+      db,
+      withGovernor(gateway, governor, 'latest'),
+      config as never,
+      createPublisherStub(),
+      fidQueue,
+      account.id,
+      log,
+      governor,
+    );
+    await assert.rejects(scheduler.triggerAll('fallback-timer'), (error) => error === failure);
+    assert.deepEqual(
+      gateway.requests.map((request) => request.groupId),
+      ['group-1'],
+    );
     assert.equal(governor.shouldPauseBackgroundWork(), true);
   });
 
@@ -183,12 +236,25 @@ describe('LatestScheduler characterization', () => {
     // capture must still create its own new boundary on the next normal sweep.
     const recoveredPage = Array.from({ length: 20 }, (_, i) => rawWeiboMessage(String(110 - i), 110 - i));
     const gateway = new ScriptedWeiboGateway([
-      new WeiboApiError('recovery request timed out', 'timeout'), { messages: [] },
-      { messages: recoveredPage }, { messages: [] },
+      new WeiboApiError('recovery request timed out', 'timeout'),
+      { messages: [] },
+      { messages: recoveredPage },
+      { messages: [] },
     ]);
-    const scheduler = createLatestScheduler(db, gateway, config as never, createPublisherStub(), fidQueue, account.id, log);
+    const scheduler = createLatestScheduler(
+      db,
+      gateway,
+      config as never,
+      createPublisherStub(),
+      fidQueue,
+      account.id,
+      log,
+    );
     await assert.rejects(scheduler.triggerAll('resume-recovery', { captureSession: true }));
-    assert.deepEqual(gateway.requests.map(request => request.groupId), ['group-1', 'group-2']);
+    assert.deepEqual(
+      gateway.requests.map((request) => request.groupId),
+      ['group-1', 'group-2'],
+    );
     await scheduler.triggerAll('fallback-timer');
     const latest = (await db.groups.latestSession(account.id, 'group-1'))!;
     assert.equal(latest.sessionNewest, '110');
@@ -197,9 +263,22 @@ describe('LatestScheduler characterization', () => {
 
   test('continuous live pages advance the next recovery target instead of recrawling the whole session', async () => {
     await db.groups.createSession(account.id, 'group-1', '100', '81');
-    const page = (newest: number) => Array.from({ length: 20 }, (_, i) => rawWeiboMessage(String(newest - i), newest - i));
-    const gateway = new ScriptedWeiboGateway([{ messages: page(110) }, { messages: page(120) }, { messages: page(180) }]);
-    const scheduler = createLatestScheduler(db, gateway, config as never, createPublisherStub(), fidQueue, account.id, log);
+    const page = (newest: number) =>
+      Array.from({ length: 20 }, (_, i) => rawWeiboMessage(String(newest - i), newest - i));
+    const gateway = new ScriptedWeiboGateway([
+      { messages: page(110) },
+      { messages: page(120) },
+      { messages: page(180) },
+    ]);
+    const scheduler = createLatestScheduler(
+      db,
+      gateway,
+      config as never,
+      createPublisherStub(),
+      fidQueue,
+      account.id,
+      log,
+    );
     await scheduler.refreshGroups();
     await scheduler.trigger('group-1', 'realtime');
     await scheduler.trigger('group-1', 'fallback-timer');
@@ -214,9 +293,22 @@ describe('LatestScheduler characterization', () => {
   test('a disjoint live page creates a durable gap without losing an older open gap', async () => {
     await db.groups.createSession(account.id, 'group-1', '50', '31');
     await db.groups.createSession(account.id, 'group-1', '100', '81');
-    const page = (newest: number) => Array.from({ length: 20 }, (_, i) => rawWeiboMessage(String(newest - i), newest - i));
-    const gateway = new ScriptedWeiboGateway([{ messages: page(200) }, { messages: page(210) }, { messages: page(195) }]);
-    const scheduler = createLatestScheduler(db, gateway, config as never, createPublisherStub(), fidQueue, account.id, log);
+    const page = (newest: number) =>
+      Array.from({ length: 20 }, (_, i) => rawWeiboMessage(String(newest - i), newest - i));
+    const gateway = new ScriptedWeiboGateway([
+      { messages: page(200) },
+      { messages: page(210) },
+      { messages: page(195) },
+    ]);
+    const scheduler = createLatestScheduler(
+      db,
+      gateway,
+      config as never,
+      createPublisherStub(),
+      fidQueue,
+      account.id,
+      log,
+    );
     await scheduler.refreshGroups();
     await scheduler.trigger('group-1', 'realtime');
     const latest = (await db.groups.latestSession(account.id, 'group-1'))!;
@@ -233,9 +325,8 @@ describe('LatestScheduler characterization', () => {
 
   test('resume recovery snapshots a full latest page and queues the unseen gap', async () => {
     await db.groups.createSession(account.id, 'group-1', '100', '81');
-    const resumedPage = Array.from(
-      { length: 20 },
-      (_, index) => rawWeiboMessage(String(200 - index), (200 - index) * 1000),
+    const resumedPage = Array.from({ length: 20 }, (_, index) =>
+      rawWeiboMessage(String(200 - index), (200 - index) * 1000),
     );
     const gateway = new ScriptedWeiboGateway([{ messages: resumedPage }]);
     const scheduler = createLatestScheduler(
@@ -261,26 +352,45 @@ describe('LatestScheduler characterization', () => {
 
   test('coverage changes and gap jobs roll back together, and IDs retain full precision', async () => {
     await db.groups.createSession(account.id, 'group-1', '90071992547409930', '90071992547409910');
-    await assert.rejects(db.withTransaction(async tx => {
-      await tx.groups.recordLatestPageCoverage(account.id, 'group-1', '90071992547409980', '90071992547409960', 20);
-      throw new Error('simulate failed commit');
-    }), /simulate failed commit/);
+    await assert.rejects(
+      db.withTransaction(async (tx) => {
+        await tx.groups.recordLatestPageCoverage(
+          account.id,
+          'group-1',
+          '90071992547409980',
+          '90071992547409960',
+          20,
+        );
+        throw new Error('simulate failed commit');
+      }),
+      /simulate failed commit/,
+    );
     assert.equal((await db.groups.listSessions(account.id, 'group-1')).length, 1);
     assert.equal((await db.groups.findGaps(account.id, 'group-1')).length, 0);
-    await db.withTransaction(async tx => {
-      await tx.groups.recordLatestPageCoverage(account.id, 'group-1', '90071992547409940', '90071992547409930', 20);
+    await db.withTransaction(async (tx) => {
+      await tx.groups.recordLatestPageCoverage(
+        account.id,
+        'group-1',
+        '90071992547409940',
+        '90071992547409930',
+        20,
+      );
     });
     assert.equal((await db.groups.latestSession(account.id, 'group-1'))?.sessionNewest, '90071992547409940');
-    const resumed = await db.groups.createSession(account.id, 'group-1', '90071992547409950', '90071992547409935');
+    const resumed = await db.groups.createSession(
+      account.id,
+      'group-1',
+      '90071992547409950',
+      '90071992547409935',
+    );
     assert.ok(resumed.gapFilledAt);
     assert.equal((await db.groups.findGaps(account.id, 'group-1')).length, 0);
   });
 
   test('a long live fallback outage captures a session and queues its gap', async () => {
     await db.groups.createSession(account.id, 'group-1', '100', '81');
-    const recoveredPage = Array.from(
-      { length: 20 },
-      (_, index) => rawWeiboMessage(String(300 - index), (300 - index) * 1000),
+    const recoveredPage = Array.from({ length: 20 }, (_, index) =>
+      rawWeiboMessage(String(300 - index), (300 - index) * 1000),
     );
     const scheduler = createLatestScheduler(
       db,
@@ -292,12 +402,7 @@ describe('LatestScheduler characterization', () => {
       log,
     );
 
-    const captured = await triggerFallbackPollWithRecovery(
-      scheduler,
-      1_000,
-      601_000,
-      600_000,
-    );
+    const captured = await triggerFallbackPollWithRecovery(scheduler, 1_000, 601_000, 600_000);
 
     assert.equal(captured, true);
     const sessions = await db.groups.listSessions(account.id, 'group-1');

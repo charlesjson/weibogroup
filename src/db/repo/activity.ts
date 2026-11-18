@@ -17,33 +17,39 @@ export class ActivityRepo {
     userId?: string;
     detailJson?: Record<string, unknown>;
   }): Promise<void> {
-    await this.db.insert(activityLogs).values({
-      ownerUserId: entry.ownerUserId,
-      kind: entry.kind,
-      action: entry.action,
-      platform: entry.platform ?? '',
-      channelConfigId: entry.channelConfigId ?? 0,
-      chatId: entry.chatId ?? '',
-      userId: entry.userId ?? '',
-      detailJson: entry.detailJson ?? {},
-      createdAt: nowEpochSql,
-    }).execute();
+    await this.db
+      .insert(activityLogs)
+      .values({
+        ownerUserId: entry.ownerUserId,
+        kind: entry.kind,
+        action: entry.action,
+        platform: entry.platform ?? '',
+        channelConfigId: entry.channelConfigId ?? 0,
+        chatId: entry.chatId ?? '',
+        userId: entry.userId ?? '',
+        detailJson: entry.detailJson ?? {},
+        createdAt: nowEpochSql,
+      })
+      .execute();
   }
 
-  async list(filters: {
-    platform?: string;
-    channelConfigId?: number;
-    kind?: string;
-    chatId?: string;
-    from?: number;
-    to?: number;
-    limit?: number;
-    ownerUserId?: string;
-  } = {}): Promise<Array<typeof activityLogs.$inferSelect>> {
+  async list(
+    filters: {
+      platform?: string;
+      channelConfigId?: number;
+      kind?: string;
+      chatId?: string;
+      from?: number;
+      to?: number;
+      limit?: number;
+      ownerUserId?: string;
+    } = {},
+  ): Promise<Array<typeof activityLogs.$inferSelect>> {
     const where: SQL[] = [];
     if (filters.platform) where.push(eq(activityLogs.platform, filters.platform));
     if (filters.ownerUserId) where.push(eq(activityLogs.ownerUserId, filters.ownerUserId));
-    if (filters.channelConfigId != null) where.push(eq(activityLogs.channelConfigId, filters.channelConfigId));
+    if (filters.channelConfigId != null)
+      where.push(eq(activityLogs.channelConfigId, filters.channelConfigId));
     if (filters.kind) where.push(eq(activityLogs.kind, filters.kind));
     if (filters.chatId) where.push(eq(activityLogs.chatId, filters.chatId));
     if (filters.from != null) where.push(gte(activityLogs.createdAt, filters.from));
@@ -58,6 +64,9 @@ export class ActivityRepo {
   }
 
   async pruneOlderThan(epoch: number): Promise<void> {
-    await this.db.delete(activityLogs).where(sql`${activityLogs.createdAt} < ${epoch}`).execute();
+    await this.db
+      .delete(activityLogs)
+      .where(sql`${activityLogs.createdAt} < ${epoch}`)
+      .execute();
   }
 }

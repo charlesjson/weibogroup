@@ -24,7 +24,11 @@ describe('history crawler account lease', () => {
 
   test('refuses to run when the collector owns the account lease', async () => {
     await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'uid-1', configId: 'cfg-1', profileDir: '/tmp/uid-1' });
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'uid-1',
+      configId: 'cfg-1',
+      profileDir: '/tmp/uid-1',
+    });
     assert.equal(await db.accounts.acquireAccountLease('cfg-1', 'collector', 60), true);
 
     await assert.rejects(
@@ -35,9 +39,17 @@ describe('history crawler account lease', () => {
 
   test('releases the acquired lease after the crawler finishes', async () => {
     await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'uid-2', configId: 'cfg-2', profileDir: '/tmp/uid-2' });
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'uid-2',
+      configId: 'cfg-2',
+      profileDir: '/tmp/uid-2',
+    });
 
-    const lease = await acquireHistoryCrawlerAccountLease(db, { accountId: 'uid-2', leaseKey: 'cfg-2' }, 'full');
+    const lease = await acquireHistoryCrawlerAccountLease(
+      db,
+      { accountId: 'uid-2', leaseKey: 'cfg-2' },
+      'full',
+    );
     assert.equal(await db.accounts.acquireAccountLease('cfg-2', 'collector', 60), false);
 
     await lease.release();

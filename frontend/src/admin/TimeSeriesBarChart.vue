@@ -9,16 +9,19 @@ export interface TimeSeriesBucket {
   count: number;
 }
 
-const props = withDefaults(defineProps<{
-  buckets: TimeSeriesBucket[];
-  period: TimeSeriesPeriod;
-  loading?: boolean;
-  errorMessage?: string;
-  emptyMessage: string;
-}>(), {
-  loading: false,
-  errorMessage: '',
-});
+const props = withDefaults(
+  defineProps<{
+    buckets: TimeSeriesBucket[];
+    period: TimeSeriesPeriod;
+    loading?: boolean;
+    errorMessage?: string;
+    emptyMessage: string;
+  }>(),
+  {
+    loading: false,
+    errorMessage: '',
+  },
+);
 
 const W: number = 800;
 const H: number = 280;
@@ -32,11 +35,7 @@ const chartH: number = H - MT - MB;
 const hovered: ReturnType<typeof ref<number | null>> = ref<number | null>(null);
 
 const displayed = computed<TimeSeriesBucket[]>(() => {
-  const limit: number = props.period === 'daily'
-    ? 60
-    : props.period === 'weekly'
-      ? 52
-      : props.buckets.length;
+  const limit: number = props.period === 'daily' ? 60 : props.period === 'weekly' ? 52 : props.buckets.length;
   return props.buckets.slice(-limit);
 });
 
@@ -107,51 +106,83 @@ function tooltipX(index: number): number {
     <svg v-else :viewBox="`0 0 ${W} ${H}`" class="chart-svg" preserveAspectRatio="xMidYMid meet">
       <g v-for="value in yTicks" :key="value">
         <line
-          :x1="ML" :y1="yPosition(value)"
-          :x2="W - MR" :y2="yPosition(value)"
-          stroke="var(--color-chart-grid)" stroke-width="1"
+          :x1="ML"
+          :y1="yPosition(value)"
+          :x2="W - MR"
+          :y2="yPosition(value)"
+          stroke="var(--color-chart-grid)"
+          stroke-width="1"
         />
         <text
-          :x="ML - 6" :y="yPosition(value)" text-anchor="end" dominant-baseline="middle"
-          font-size="10" fill="var(--color-muted)"
-        >{{ formatNumber(value) }}</text>
+          :x="ML - 6"
+          :y="yPosition(value)"
+          text-anchor="end"
+          dominant-baseline="middle"
+          font-size="10"
+          fill="var(--color-muted)"
+        >
+          {{ formatNumber(value) }}
+        </text>
       </g>
 
       <g v-for="(bucket, index) in displayed" :key="bucket.label">
         <rect
-          :x="barX(index)" :y="barY(bucket.count)"
-          :width="barWidth" :height="barHeight(bucket.count)"
+          :x="barX(index)"
+          :y="barY(bucket.count)"
+          :width="barWidth"
+          :height="barHeight(bucket.count)"
           :fill="hovered === index ? 'var(--color-chart-bar-h)' : 'var(--color-chart-bar)'"
           rx="2"
-          style="cursor:pointer; transition: fill 100ms"
+          style="cursor: pointer; transition: fill 100ms"
           @mouseenter="hovered = index"
           @mouseleave="hovered = null"
         />
         <text
           v-if="index % labelStep === 0"
-          :x="barX(index) + barWidth / 2" :y="MT + chartH + 10"
-          text-anchor="end" dominant-baseline="auto"
-          font-size="9" fill="var(--color-muted)"
+          :x="barX(index) + barWidth / 2"
+          :y="MT + chartH + 10"
+          text-anchor="end"
+          dominant-baseline="auto"
+          font-size="9"
+          fill="var(--color-muted)"
           :transform="`rotate(-40, ${barX(index) + barWidth / 2}, ${MT + chartH + 10})`"
-        >{{ formatLabel(bucket.label) }}</text>
+        >
+          {{ formatLabel(bucket.label) }}
+        </text>
       </g>
 
       <line :x1="ML" :y1="MT" :x2="ML" :y2="MT + chartH" stroke="var(--color-chart-grid)" stroke-width="1" />
-      <line :x1="ML" :y1="MT + chartH" :x2="W - MR" :y2="MT + chartH" stroke="var(--color-chart-grid)" stroke-width="1" />
+      <line
+        :x1="ML"
+        :y1="MT + chartH"
+        :x2="W - MR"
+        :y2="MT + chartH"
+        stroke="var(--color-chart-grid)"
+        stroke-width="1"
+      />
 
       <g v-if="hovered !== null && displayed[hovered]">
         <rect
           :x="tooltipX(hovered)"
           :y="barY(displayed[hovered].count) - 30"
-          width="64" height="22" rx="4"
-          fill="var(--color-panel)" stroke="var(--color-chart-grid)" stroke-width="1"
+          width="64"
+          height="22"
+          rx="4"
+          fill="var(--color-panel)"
+          stroke="var(--color-chart-grid)"
+          stroke-width="1"
         />
         <text
           :x="tooltipX(hovered) + 32"
           :y="barY(displayed[hovered].count) - 14"
-          text-anchor="middle" dominant-baseline="middle"
-          font-size="11" fill="var(--color-ink)" font-weight="600"
-        >{{ formatNumber(displayed[hovered].count) }}</text>
+          text-anchor="middle"
+          dominant-baseline="middle"
+          font-size="11"
+          fill="var(--color-ink)"
+          font-weight="600"
+        >
+          {{ formatNumber(displayed[hovered].count) }}
+        </text>
       </g>
     </svg>
   </div>
@@ -173,14 +204,20 @@ function tooltipX(index: number): number {
   justify-content: center;
 }
 
-.chart-svg { width: 100%; height: auto; display: block; }
+.chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
 
 .chart-empty {
   color: var(--color-muted);
   font-size: 13px;
 }
 
-.chart-error { color: var(--color-warn); }
+.chart-error {
+  color: var(--color-warn);
+}
 
 .chart-footer {
   font-size: 12px;

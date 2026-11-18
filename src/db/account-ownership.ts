@@ -14,7 +14,6 @@ export function ownedAccountCondition(
   if (!ownerUserId) return undefined;
   return inArray(
     accountId,
-    db.select({ accountId: accounts.accountId }).from(accounts)
-      .where(eq(accounts.ownerUserId, ownerUserId)),
+    db.select({ accountId: accounts.accountId }).from(accounts).where(eq(accounts.ownerUserId, ownerUserId)),
   );
 }

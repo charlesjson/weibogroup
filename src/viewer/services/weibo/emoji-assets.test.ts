@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, test } from 'node:test';
 import type { StoredWeiboEmojiAsset } from '../../../db/types.js';
-import {
-  getOrFetchWeiboEmoji,
-  WeiboEmojiAssetError,
-} from './emoji-assets.js';
+import { getOrFetchWeiboEmoji, WeiboEmojiAssetError } from './emoji-assets.js';
 
 const originalFetch = globalThis.fetch;
 
@@ -16,8 +13,12 @@ function store(): {
   const rows = new Map<string, StoredWeiboEmojiAsset>();
   return {
     rows,
-    async get(filename) { return rows.get(filename); },
-    async upsert(asset) { rows.set(asset.filename, asset); },
+    async get(filename) {
+      return rows.get(filename);
+    },
+    async upsert(asset) {
+      rows.set(asset.filename, asset);
+    },
   };
 }
 
@@ -41,7 +42,10 @@ describe('durable legacy Weibo emoji capture', () => {
     assert.equal(second.data.toString(), 'png-bytes');
     assert.equal(fetches, 1);
     assert.equal(db.rows.size, 1);
-    assert.equal(db.rows.get('ee9092.png')?.sourceUrl, 'https://img.t.sinajs.cn/t3/style/images/common/face/emimage/ee9092.png');
+    assert.equal(
+      db.rows.get('ee9092.png')?.sourceUrl,
+      'https://img.t.sinajs.cn/t3/style/images/common/face/emimage/ee9092.png',
+    );
   });
 
   test('rejects invalid filenames before making a network request', async () => {
@@ -52,9 +56,10 @@ describe('durable legacy Weibo emoji capture', () => {
     };
     await assert.rejects(
       getOrFetchWeiboEmoji(store(), '../escape.png'),
-      (error: unknown) => error instanceof WeiboEmojiAssetError
-        && error.code === 'INVALID_EMOJI_FILENAME'
-        && error.statusCode === 400,
+      (error: unknown) =>
+        error instanceof WeiboEmojiAssetError &&
+        error.code === 'INVALID_EMOJI_FILENAME' &&
+        error.statusCode === 400,
     );
     assert.equal(fetches, 0);
   });
@@ -64,9 +69,8 @@ describe('durable legacy Weibo emoji capture', () => {
     globalThis.fetch = async () => new Response('missing', { status: 404 });
     await assert.rejects(
       getOrFetchWeiboEmoji(db, 'ee9092.png'),
-      (error: unknown) => error instanceof WeiboEmojiAssetError
-        && error.code === 'EMOJI_NOT_FOUND'
-        && error.statusCode === 404,
+      (error: unknown) =>
+        error instanceof WeiboEmojiAssetError && error.code === 'EMOJI_NOT_FOUND' && error.statusCode === 404,
     );
     assert.equal(db.rows.size, 0);
   });

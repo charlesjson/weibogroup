@@ -18,7 +18,10 @@ export function maskAuthCode(code: string): string {
 }
 
 export function normalizeAuthCode(raw: string): string {
-  return raw.trim().toUpperCase().replace(/[^A-Z2-9]/g, '');
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z2-9]/g, '');
 }
 
 export function maxLevel(levels: Array<PermissionLevel | undefined>): PermissionLevel | undefined {
@@ -30,19 +33,23 @@ export function maxLevel(levels: Array<PermissionLevel | undefined>): Permission
   return best;
 }
 
-export async function issueAuthCode(db: ChatDatabase, input: {
-  ownerUserId: string;
-  level?: PermissionLevel;
-  note?: string;
-  maxUses?: number;
-  expiresAt?: number;
-  createdBy?: string;
-}): Promise<{ id: number; code: string; level: string; expiresAt: number }> {
+export async function issueAuthCode(
+  db: ChatDatabase,
+  input: {
+    ownerUserId: string;
+    level?: PermissionLevel;
+    note?: string;
+    maxUses?: number;
+    expiresAt?: number;
+    createdBy?: string;
+  },
+): Promise<{ id: number; code: string; level: string; expiresAt: number }> {
   const now = Math.floor(Date.now() / 1000);
   const requestedExpiresAt = Math.floor(Number(input.expiresAt));
-  const expiresAt = Number.isFinite(requestedExpiresAt) && requestedExpiresAt > now
-    ? requestedExpiresAt
-    : now + DEFAULT_AUTH_CODE_TTL_SECONDS;
+  const expiresAt =
+    Number.isFinite(requestedExpiresAt) && requestedExpiresAt > now
+      ? requestedExpiresAt
+      : now + DEFAULT_AUTH_CODE_TTL_SECONDS;
   const level: PermissionLevel = isPermissionLevel(input.level) ? input.level : 'admin';
   const requestedMaxUses = Math.floor(Number(input.maxUses ?? 1));
   const maxUses = Number.isFinite(requestedMaxUses) && requestedMaxUses > 0 ? requestedMaxUses : 1;
@@ -66,18 +73,24 @@ export async function issueAuthCode(db: ChatDatabase, input: {
   throw new Error('授权码生成失败');
 }
 
-export async function redeemAuthCode(db: ChatDatabase, input: {
-  ownerUserId: string;
-  code: string;
-  platform: string;
-  channelConfigId: number;
-  chatId: string;
-  chatType?: string;
-  displayName?: string;
-  userId?: string;
-  userName?: string;
-  source?: string;
-}): Promise<{ ok: true; level: PermissionLevel; grantId: number; authCodeId: number } | { ok: false; reason: 'invalid' | 'expired' }> {
+export async function redeemAuthCode(
+  db: ChatDatabase,
+  input: {
+    ownerUserId: string;
+    code: string;
+    platform: string;
+    channelConfigId: number;
+    chatId: string;
+    chatType?: string;
+    displayName?: string;
+    userId?: string;
+    userName?: string;
+    source?: string;
+  },
+): Promise<
+  | { ok: true; level: PermissionLevel; grantId: number; authCodeId: number }
+  | { ok: false; reason: 'invalid' | 'expired' }
+> {
   const code = normalizeAuthCode(input.code);
   const now = Math.floor(Date.now() / 1000);
   const codeRow = await db.whitelist.redeemAuthCode(code, now, input.ownerUserId);
@@ -111,14 +124,17 @@ export async function redeemAuthCode(db: ChatDatabase, input: {
   return { ok: true, level, grantId: grant.id, authCodeId: codeRow.id };
 }
 
-export async function getPermission(db: ChatDatabase, scope: {
-  ownerUserId: string;
-  platform: string;
-  channelConfigId: number;
-  chatId: string;
-  userId?: string;
-  write?: boolean;
-}): Promise<PermissionLevel | undefined> {
+export async function getPermission(
+  db: ChatDatabase,
+  scope: {
+    ownerUserId: string;
+    platform: string;
+    channelConfigId: number;
+    chatId: string;
+    userId?: string;
+    write?: boolean;
+  },
+): Promise<PermissionLevel | undefined> {
   const rows = await db.whitelist.findEnabledGrants(scope);
   const levels: PermissionLevel[] = [];
   for (const row of rows) {

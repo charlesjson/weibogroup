@@ -14,7 +14,10 @@ export interface OpenAiEmbeddingClientOptions {
 }
 
 export class EmbeddingProviderError extends Error {
-  constructor(message: string, readonly statusCode?: number) {
+  constructor(
+    message: string,
+    readonly statusCode?: number,
+  ) {
     super(message);
     this.name = 'EmbeddingProviderError';
   }
@@ -35,7 +38,7 @@ function parseEmbedding(value: unknown, dimensions: number, index: number): numb
       `embedding ${index} has ${Array.isArray(value) ? value.length : 'invalid'} dimensions; expected ${dimensions}`,
     );
   }
-  const embedding = value.map((entry) => typeof entry === 'number' ? entry : Number.NaN);
+  const embedding = value.map((entry) => (typeof entry === 'number' ? entry : Number.NaN));
   if (!embedding.every(Number.isFinite)) {
     throw new EmbeddingProviderError(`embedding ${index} contains a non-finite value`);
   }
@@ -107,7 +110,9 @@ export class OpenAiEmbeddingClient implements EmbeddingProvider {
       }
       const index = entry.index as number;
       if (index < 0 || index >= inputs.length || results[index] !== undefined) {
-        throw new EmbeddingProviderError(`embedding provider returned duplicate or out-of-range index ${index}`);
+        throw new EmbeddingProviderError(
+          `embedding provider returned duplicate or out-of-range index ${index}`,
+        );
       }
       results[index] = parseEmbedding(entry.embedding, this.options.dimensions, index);
     }

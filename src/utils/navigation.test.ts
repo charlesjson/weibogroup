@@ -34,10 +34,14 @@ describe('sleepInterruptibly', () => {
   test('returns false when interrupted by shouldStop', async () => {
     let polls = 0;
     const start = Date.now();
-    const completed = await sleepInterruptibly(500, () => {
-      polls += 1;
-      return polls >= 3;
-    }, 10);
+    const completed = await sleepInterruptibly(
+      500,
+      () => {
+        polls += 1;
+        return polls >= 3;
+      },
+      10,
+    );
     const elapsed = Date.now() - start;
     assert.equal(completed, false);
     assert.ok(elapsed < 150, `expected <150ms, got ${elapsed}ms`);

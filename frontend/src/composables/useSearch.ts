@@ -20,12 +20,20 @@ export function useSearch(): SearchComposable {
   let lastSearchKey = '';
   let scope = { accountId: '', groupId: null as string | null, keyword: '' };
   const task = createLatestTask({
-    load: signal => {
-      const params = new URLSearchParams({ accountId: scope.accountId, q: scope.keyword, limit: '100', order: 'desc' });
+    load: (signal) => {
+      const params = new URLSearchParams({
+        accountId: scope.accountId,
+        q: scope.keyword,
+        limit: '100',
+        order: 'desc',
+      });
       if (scope.groupId) params.set('groupId', scope.groupId);
       return searchMessages(params, { signal });
     },
-    commit: messages => { results.value = messages; dropdownVisible.value = messages.length > 0; },
+    commit: (messages) => {
+      results.value = messages;
+      dropdownVisible.value = messages.length > 0;
+    },
     error: () => hideDropdown(),
   });
 
@@ -45,7 +53,10 @@ export function useSearch(): SearchComposable {
   async function search(accountId: string, groupId: string | null): Promise<void> {
     cancelTimer();
     const keyword = query.value.trim();
-    if (!keyword || !accountId) { hideDropdown(); return; }
+    if (!keyword || !accountId) {
+      hideDropdown();
+      return;
+    }
     const key = JSON.stringify([accountId, groupId, keyword]);
     if (key === lastSearchKey) return;
     lastSearchKey = key;
@@ -58,7 +69,10 @@ export function useSearch(): SearchComposable {
     // never repopulate suggestions under the newly typed query.
     hideDropdown();
     if (!query.value.trim() || !accountId) return;
-    timer = setTimeout(() => { timer = null; void search(accountId, groupId); }, 250);
+    timer = setTimeout(() => {
+      timer = null;
+      void search(accountId, groupId);
+    }, 250);
   }
   return { query, results, dropdownVisible, hideDropdown, scheduleSearch, search };
 }

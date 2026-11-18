@@ -15,9 +15,8 @@ function testContext(accountOwned = true): ViewerContext {
   return {
     db: {
       accounts: {
-        getAccount: async (_accountId: string, _ownerUserId?: string) => (
-          accountOwned ? { accountId: 'account-1' } : undefined
-        ),
+        getAccount: async (_accountId: string, _ownerUserId?: string) =>
+          accountOwned ? { accountId: 'account-1' } : undefined,
       },
     },
   } as unknown as ViewerContext;
@@ -27,7 +26,10 @@ describe('AI conversation send tool', () => {
   test('exposes a send_chat_message tool with a content parameter', () => {
     const tool = createConversationSendTool(testContext(), scope, async () => true);
     assert.equal(tool.definition.function.name, 'send_chat_message');
-    const parameters = tool.definition.function.parameters as { properties: Record<string, unknown>; required?: string[] };
+    const parameters = tool.definition.function.parameters as {
+      properties: Record<string, unknown>;
+      required?: string[];
+    };
     assert.ok(parameters.properties.content);
     assert.deepEqual(parameters.required, ['content']);
   });
@@ -55,11 +57,15 @@ describe('AI conversation send tool', () => {
 
   test('refuses the external send after the job has lost its write lease', async () => {
     let sends = 0;
-    const tool = createConversationSendTool(testContext(), scope, async () => false,
+    const tool = createConversationSendTool(
+      testContext(),
+      scope,
+      async () => false,
       async (_context, accountId, groupId) => {
         sends++;
         return { type: 'group-updated', accountId, groupId };
-      });
+      },
+    );
     await assert.rejects(tool.execute(JSON.stringify({ content: 'hello' })), /write lease/);
     assert.equal(sends, 0);
   });

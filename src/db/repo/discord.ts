@@ -5,7 +5,9 @@ import type * as schema from '../schema.js';
 import type { SupportedLocale } from '../../i18n/locale.js';
 import { nowEpochSql } from '../shared.js';
 import {
-  archiveNotificationChannel, registerNotificationChannel, updateNotificationChannel,
+  archiveNotificationChannel,
+  registerNotificationChannel,
+  updateNotificationChannel,
 } from './channel-lifecycle.js';
 
 export interface DiscordConfigInput {
@@ -72,16 +74,21 @@ export class DiscordRepo {
         updatedAt: discordConfigs.updatedAt,
       })
       .from(discordConfigs)
-      .innerJoin(notificationChannels, and(
-        eq(notificationChannels.platform, 'discord'),
-        eq(notificationChannels.channelConfigId, discordConfigs.id),
-        eq(notificationChannels.ownerUserId, discordConfigs.ownerUserId),
-      ))
-      .where(and(
-        eq(discordConfigs.enabled, 1),
-        eq(notificationChannels.enabled, 1),
-        isNull(notificationChannels.deletedAt),
-      ))
+      .innerJoin(
+        notificationChannels,
+        and(
+          eq(notificationChannels.platform, 'discord'),
+          eq(notificationChannels.channelConfigId, discordConfigs.id),
+          eq(notificationChannels.ownerUserId, discordConfigs.ownerUserId),
+        ),
+      )
+      .where(
+        and(
+          eq(discordConfigs.enabled, 1),
+          eq(notificationChannels.enabled, 1),
+          isNull(notificationChannels.deletedAt),
+        ),
+      )
       .orderBy(asc(discordConfigs.createdAt))
       .execute();
   }
@@ -107,46 +114,63 @@ export class DiscordRepo {
         updatedAt: discordConfigs.updatedAt,
       })
       .from(discordConfigs)
-      .innerJoin(notificationChannels, and(
-        eq(notificationChannels.platform, 'discord'),
-        eq(notificationChannels.channelConfigId, discordConfigs.id),
-        eq(notificationChannels.ownerUserId, discordConfigs.ownerUserId),
-      ))
-      .where(and(
-        ownerUserId ? eq(discordConfigs.ownerUserId, ownerUserId) : undefined,
-        isNull(notificationChannels.deletedAt),
-      ))
+      .innerJoin(
+        notificationChannels,
+        and(
+          eq(notificationChannels.platform, 'discord'),
+          eq(notificationChannels.channelConfigId, discordConfigs.id),
+          eq(notificationChannels.ownerUserId, discordConfigs.ownerUserId),
+        ),
+      )
+      .where(
+        and(
+          ownerUserId ? eq(discordConfigs.ownerUserId, ownerUserId) : undefined,
+          isNull(notificationChannels.deletedAt),
+        ),
+      )
       .orderBy(asc(discordConfigs.createdAt))
       .execute();
   }
 
   async getDiscordConfigById(id: number, ownerUserId?: string): Promise<DiscordConfigSecret | undefined> {
-    const rows = await this.db.select({
-      id: discordConfigs.id,
-      ownerUserId: discordConfigs.ownerUserId,
-      label: discordConfigs.label,
-      botToken: discordConfigs.botToken,
-      applicationId: discordConfigs.applicationId,
-      enabled: discordConfigs.enabled,
-      proxyType: discordConfigs.proxyType,
-      proxyHost: discordConfigs.proxyHost,
-      proxyPort: discordConfigs.proxyPort,
-      proxyUsername: discordConfigs.proxyUsername,
-      proxyPassword: discordConfigs.proxyPassword,
-      apiBase: discordConfigs.apiBase,
-      defaultTarget: discordConfigs.defaultTarget,
-      remarks: discordConfigs.remarks,
-      locale: notificationChannels.locale,
-      createdAt: discordConfigs.createdAt,
-      updatedAt: discordConfigs.updatedAt,
-    }).from(discordConfigs).innerJoin(notificationChannels, and(
-      eq(notificationChannels.platform, 'discord'),
-      eq(notificationChannels.channelConfigId, discordConfigs.id),
-      eq(notificationChannels.ownerUserId, discordConfigs.ownerUserId),
-    )).where(and(
-      eq(discordConfigs.id, id), ownerUserId ? eq(discordConfigs.ownerUserId, ownerUserId) : undefined,
-      isNull(notificationChannels.deletedAt),
-    )).limit(1).execute();
+    const rows = await this.db
+      .select({
+        id: discordConfigs.id,
+        ownerUserId: discordConfigs.ownerUserId,
+        label: discordConfigs.label,
+        botToken: discordConfigs.botToken,
+        applicationId: discordConfigs.applicationId,
+        enabled: discordConfigs.enabled,
+        proxyType: discordConfigs.proxyType,
+        proxyHost: discordConfigs.proxyHost,
+        proxyPort: discordConfigs.proxyPort,
+        proxyUsername: discordConfigs.proxyUsername,
+        proxyPassword: discordConfigs.proxyPassword,
+        apiBase: discordConfigs.apiBase,
+        defaultTarget: discordConfigs.defaultTarget,
+        remarks: discordConfigs.remarks,
+        locale: notificationChannels.locale,
+        createdAt: discordConfigs.createdAt,
+        updatedAt: discordConfigs.updatedAt,
+      })
+      .from(discordConfigs)
+      .innerJoin(
+        notificationChannels,
+        and(
+          eq(notificationChannels.platform, 'discord'),
+          eq(notificationChannels.channelConfigId, discordConfigs.id),
+          eq(notificationChannels.ownerUserId, discordConfigs.ownerUserId),
+        ),
+      )
+      .where(
+        and(
+          eq(discordConfigs.id, id),
+          ownerUserId ? eq(discordConfigs.ownerUserId, ownerUserId) : undefined,
+          isNull(notificationChannels.deletedAt),
+        ),
+      )
+      .limit(1)
+      .execute();
     return rows[0];
   }
 
@@ -156,10 +180,16 @@ export class DiscordRepo {
     const now = nowEpochSql;
     if (config.id != null) {
       return this.db.transaction(async (tx) => {
-        if (!await updateNotificationChannel(tx, {
-          platform: 'discord', channelConfigId: config.id!, ownerUserId: config.ownerUserId, enabled: config.enabled,
-          locale: config.locale,
-        })) return undefined;
+        if (
+          !(await updateNotificationChannel(tx, {
+            platform: 'discord',
+            channelConfigId: config.id!,
+            ownerUserId: config.ownerUserId,
+            enabled: config.enabled,
+            locale: config.locale,
+          }))
+        )
+          return undefined;
         const update: Record<string, unknown> = { updatedAt: now };
         if (config.label !== undefined) update.label = config.label;
         if (config.botToken !== undefined && config.botToken) update.botToken = config.botToken;
@@ -173,9 +203,11 @@ export class DiscordRepo {
         if (config.apiBase !== undefined) update.apiBase = config.apiBase;
         if (config.defaultTarget !== undefined) update.defaultTarget = config.defaultTarget;
         if (config.remarks !== undefined) update.remarks = config.remarks;
-        const [updated] = await tx.update(discordConfigs).set(update).where(and(
-          eq(discordConfigs.id, config.id!), eq(discordConfigs.ownerUserId, config.ownerUserId),
-        )).returning({ id: discordConfigs.id });
+        const [updated] = await tx
+          .update(discordConfigs)
+          .set(update)
+          .where(and(eq(discordConfigs.id, config.id!), eq(discordConfigs.ownerUserId, config.ownerUserId)))
+          .returning({ id: discordConfigs.id });
         if (!updated) throw new Error('notification channel detail is missing');
         return updated;
       });
@@ -203,7 +235,10 @@ export class DiscordRepo {
         })
         .returning({ id: discordConfigs.id });
       await registerNotificationChannel(tx, {
-        platform: 'discord', channelConfigId: row.id, ownerUserId: config.ownerUserId, enabled: config.enabled !== false,
+        platform: 'discord',
+        channelConfigId: row.id,
+        ownerUserId: config.ownerUserId,
+        enabled: config.enabled !== false,
         locale: config.locale,
       });
       return row;
@@ -213,12 +248,14 @@ export class DiscordRepo {
   async deleteDiscordConfig(id: number, ownerUserId: string): Promise<boolean> {
     return this.db.transaction(async (tx) => {
       const archived = await archiveNotificationChannel(tx, {
-        platform: 'discord', channelConfigId: id, ownerUserId,
+        platform: 'discord',
+        channelConfigId: id,
+        ownerUserId,
       });
       if (!archived) return false;
-      await tx.delete(discordConfigs).where(and(
-        eq(discordConfigs.id, id), eq(discordConfigs.ownerUserId, ownerUserId),
-      ));
+      await tx
+        .delete(discordConfigs)
+        .where(and(eq(discordConfigs.id, id), eq(discordConfigs.ownerUserId, ownerUserId)));
       return true;
     });
   }

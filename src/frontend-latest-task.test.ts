@@ -4,7 +4,9 @@ import { createLatestTask } from '../frontend/src/utils/latest-task.js';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
   return { promise, resolve };
 }
 
@@ -16,8 +18,12 @@ test('scope changes abort old reads and prevent stale results or loading state',
   const values: string[] = [];
   const busy: boolean[] = [];
   const task = createLatestTask({
-    load: (signal) => { signals.push(signal); return ++calls === 1 ? first.promise : second.promise; },
-    commit: (value) => values.push(value), error: () => assert.fail('unexpected error'),
+    load: (signal) => {
+      signals.push(signal);
+      return ++calls === 1 ? first.promise : second.promise;
+    },
+    commit: (value) => values.push(value),
+    error: () => assert.fail('unexpected error'),
     pending: (value) => busy.push(value),
   });
   const a = task.run();
@@ -37,8 +43,9 @@ test('refresh events coalesce into one trailing read and cancellation prevents c
   let calls = 0;
   const values: number[] = [];
   const task = createLatestTask({
-    load: () => ++calls === 1 ? first.promise : second.promise,
-    commit: (value) => values.push(value), error: () => assert.fail('unexpected error'),
+    load: () => (++calls === 1 ? first.promise : second.promise),
+    commit: (value) => values.push(value),
+    error: () => assert.fail('unexpected error'),
   });
   const pending = task.run();
   for (let i = 0; i < 10; i++) void task.refresh();
@@ -57,8 +64,12 @@ test('a synchronous loader failure does not leave refresh permanently busy', asy
   let calls = 0;
   const values: number[] = [];
   const task = createLatestTask({
-    load: () => { if (++calls === 1) throw new Error('invalid scope'); return Promise.resolve(2); },
-    commit: (value) => values.push(value), error: () => {},
+    load: () => {
+      if (++calls === 1) throw new Error('invalid scope');
+      return Promise.resolve(2);
+    },
+    commit: (value) => values.push(value),
+    error: () => {},
   });
   await task.run();
   await task.refresh();

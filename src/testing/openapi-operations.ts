@@ -25,7 +25,7 @@ export function publishedOperations(app: FastifyInstance) {
   for (const path of Object.values(app.swagger().paths ?? {})) {
     for (const method of ['get', 'post', 'patch', 'delete', 'put'] as const) {
       const operation = path?.[method];
-      if (operation?.operationId) result.set(operation.operationId, { ...operation as Operation, method });
+      if (operation?.operationId) result.set(operation.operationId, { ...(operation as Operation), method });
     }
   }
   return result;

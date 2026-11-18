@@ -38,11 +38,7 @@ export async function triggerFallbackPollWithRecovery(
   nowMonoMs: number,
   thresholdMs: number,
 ): Promise<boolean> {
-  const captureSession = shouldCaptureAcquisitionOutage(
-    lastSuccessfulPollMonoMs,
-    nowMonoMs,
-    thresholdMs,
-  );
+  const captureSession = shouldCaptureAcquisitionOutage(lastSuccessfulPollMonoMs, nowMonoMs, thresholdMs);
   await scheduler.triggerAll('fallback-timer', captureSession ? { captureSession: true } : undefined);
   return captureSession;
 }
@@ -63,22 +59,31 @@ export function createLatestScheduler(
   const pendingSessionCapture = new Set<string>();
 
   function accountMustPause(error: unknown): boolean {
-    return error instanceof GovernorPausedError
-      || Boolean(governor?.shouldPauseBackgroundWork())
-      || (error instanceof WeiboApiError
-        && ['auth', 'risk-control', 'rate-limit', 'malformed'].includes(error.code));
+    return (
+      error instanceof GovernorPausedError ||
+      Boolean(governor?.shouldPauseBackgroundWork()) ||
+      (error instanceof WeiboApiError &&
+        ['auth', 'risk-control', 'rate-limit', 'malformed'].includes(error.code))
+    );
   }
 
   async function refreshGroups(): Promise<void> {
-    const groups = (await db.groups.trackedGroups(accountId)).map(group => ({
-      accountId, id: group.groupId, name: group.name,
+    const groups = (await db.groups.trackedGroups(accountId)).map((group) => ({
+      accountId,
+      id: group.groupId,
+      name: group.name,
     }));
-    log.info({ count: groups.length, groups: groups.map(group => group.name) }, 'tracked groups resolved');
+    log.info({ count: groups.length, groups: groups.map((group) => group.name) }, 'tracked groups resolved');
     byId.clear();
     for (const group of groups) byId.set(group.id, group);
   }
 
-  async function run(group: ResolvedGroup, reason: string, captureSession = false, allowQueuedRerun = true): Promise<void> {
+  async function run(
+    group: ResolvedGroup,
+    reason: string,
+    captureSession = false,
+    allowQueuedRerun = true,
+  ): Promise<void> {
     if (running.has(group.id)) {
       pending.add(group.id);
       if (captureSession) pendingSessionCapture.add(group.id);
@@ -96,17 +101,10 @@ export function createLatestScheduler(
     try {
       gLog.info({ reason }, 'latest refresh triggered');
       if (captureSession) {
-        await initSessionAndQueueGapFills(
-          db,
-          gateway,
-          config,
-          publisher,
-          group,
-          fidQueue,
-          gLog,
-          governor,
-          { ingestSource: 'latest-poll', publishSource: reason },
-        );
+        await initSessionAndQueueGapFills(db, gateway, config, publisher, group, fidQueue, gLog, governor, {
+          ingestSource: 'latest-poll',
+          publishSource: reason,
+        });
       } else {
         await pollLatest(db, gateway, config, publisher, group, reason, fidQueue, gLog, governor);
       }
@@ -143,13 +141,16 @@ export function createLatestScheduler(
         } catch (error) {
           if (accountMustPause(error)) throw error;
           failures.push(error);
-          log.warn({ groupId: group.id, reason, ...errorSummaryLogFields(summarizeError(error)) },
-            'latest group refresh failed; continuing sweep');
+          log.warn(
+            { groupId: group.id, reason, ...errorSummaryLogFields(summarizeError(error)) },
+            'latest group refresh failed; continuing sweep',
+          );
         }
       }
       // A partial sweep must not advance account-level lastPollOk or clear
       // outage recovery; successful groups have already committed independently.
-      if (failures.length) throw new AggregateError(failures, `Latest refresh failed for ${failures.length} group(s)`);
+      if (failures.length)
+        throw new AggregateError(failures, `Latest refresh failed for ${failures.length} group(s)`);
     },
     groups(): ResolvedGroup[] {
       return [...byId.values()];

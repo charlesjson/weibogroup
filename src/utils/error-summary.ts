@@ -4,9 +4,15 @@ export const MAX_OPERATIONAL_ERROR_LENGTH = 2_048;
 const MAX_ERROR_FIELD_LENGTH = 512;
 const MAX_CAUSE_DEPTH = 8;
 const ERROR_SUMMARY_FIELD_KEYS = [
-  'code', 'detail', 'hint', 'schema', 'table', 'column', 'constraint',
+  'code',
+  'detail',
+  'hint',
+  'schema',
+  'table',
+  'column',
+  'constraint',
 ] as const;
-type ErrorSummaryField = typeof ERROR_SUMMARY_FIELD_KEYS[number];
+type ErrorSummaryField = (typeof ERROR_SUMMARY_FIELD_KEYS)[number];
 
 export type ErrorSummary = {
   message: string;
@@ -83,18 +89,23 @@ export class BoundedOperationalError extends Error {
     super(formatErrorSummary(context, summary));
     this.name = 'BoundedOperationalError';
     this.summary = summary;
-    Object.assign(this, Object.fromEntries(
-      ERROR_SUMMARY_FIELD_KEYS
-        .filter((key) => summary[key] !== undefined)
-        .map((key) => [key, summary[key]]),
-    ));
+    Object.assign(
+      this,
+      Object.fromEntries(
+        ERROR_SUMMARY_FIELD_KEYS.filter((key) => summary[key] !== undefined).map((key) => [
+          key,
+          summary[key],
+        ]),
+      ),
+    );
   }
 }
 
 export function errorSummaryLogFields(summary: ErrorSummary): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(summary).filter(([, value]) => value !== undefined),
-  ) as Record<string, string>;
+  return Object.fromEntries(Object.entries(summary).filter(([, value]) => value !== undefined)) as Record<
+    string,
+    string
+  >;
 }
 
 export function boundOperationalErrorText(value: string): string {

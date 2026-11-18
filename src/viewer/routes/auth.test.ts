@@ -222,47 +222,70 @@ describe('registered user HTTP authentication', () => {
     const { app, db } = await createAuthApp(false, limiter);
     try {
       const registered = await app.inject({
-        method: 'POST', url: '/api/auth/register',
+        method: 'POST',
+        url: '/api/auth/register',
         payload: { username: 'admin', password: 'original sufficiently long password' },
       });
       const firstCookie = cookieFrom(registered);
       const secondLogin = await app.inject({
-        method: 'POST', url: '/api/auth/login',
+        method: 'POST',
+        url: '/api/auth/login',
         payload: { username: 'admin', password: 'original sufficiently long password' },
       });
       const currentCookie = cookieFrom(secondLogin);
 
       const wrongCurrent = await app.inject({
-        method: 'POST', url: '/api/auth/change-password', headers: { cookie: currentCookie },
-        payload: { currentPassword: 'wrong current password', newPassword: 'replacement sufficiently long password' },
+        method: 'POST',
+        url: '/api/auth/change-password',
+        headers: { cookie: currentCookie },
+        payload: {
+          currentPassword: 'wrong current password',
+          newPassword: 'replacement sufficiently long password',
+        },
       });
       assert.equal(wrongCurrent.statusCode, 401);
 
       const changed = await app.inject({
-        method: 'POST', url: '/api/auth/change-password', headers: { cookie: currentCookie },
+        method: 'POST',
+        url: '/api/auth/change-password',
+        headers: { cookie: currentCookie },
         payload: {
           currentPassword: 'original sufficiently long password',
           newPassword: 'replacement sufficiently long password',
         },
       });
       assert.equal(changed.statusCode, 200);
-      assert.equal((await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie: currentCookie } })).statusCode, 200);
-      assert.equal((await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie: firstCookie } })).statusCode, 401);
+      assert.equal(
+        (await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie: currentCookie } }))
+          .statusCode,
+        200,
+      );
+      assert.equal(
+        (await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie: firstCookie } }))
+          .statusCode,
+        401,
+      );
 
       const oldLogin = await app.inject({
-        method: 'POST', url: '/api/auth/login',
+        method: 'POST',
+        url: '/api/auth/login',
         payload: { username: 'admin', password: 'original sufficiently long password' },
       });
       assert.equal(oldLogin.statusCode, 401);
       const newLogin = await app.inject({
-        method: 'POST', url: '/api/auth/login',
+        method: 'POST',
+        url: '/api/auth/login',
         payload: { username: 'admin', password: 'replacement sufficiently long password' },
       });
       assert.equal(newLogin.statusCode, 200);
 
       const events = await db.auth.listSecurityEvents();
-      assert.ok(events.some((event) => event.action === 'user.password.change' && event.outcome === 'failure'));
-      assert.ok(events.some((event) => event.action === 'user.password.change' && event.outcome === 'success'));
+      assert.ok(
+        events.some((event) => event.action === 'user.password.change' && event.outcome === 'failure'),
+      );
+      assert.ok(
+        events.some((event) => event.action === 'user.password.change' && event.outcome === 'success'),
+      );
     } finally {
       await app.close();
       await limiter.close();
@@ -275,13 +298,15 @@ describe('registered user HTTP authentication', () => {
     const { app, db } = await createAuthApp(false, limiter);
     try {
       await app.inject({
-        method: 'POST', url: '/api/auth/register',
+        method: 'POST',
+        url: '/api/auth/register',
         payload: { username: 'admin', password: 'a sufficiently long password' },
       });
       let response;
       for (let attempt = 0; attempt < 11; attempt += 1) {
         response = await app.inject({
-          method: 'POST', url: '/api/auth/login',
+          method: 'POST',
+          url: '/api/auth/login',
           payload: { username: 'admin', password: 'incorrect but sufficiently long' },
         });
       }
@@ -300,13 +325,15 @@ describe('registered user HTTP authentication', () => {
     const { app, db } = await createAuthApp(false, limiter);
     try {
       await app.inject({
-        method: 'POST', url: '/api/auth/register',
+        method: 'POST',
+        url: '/api/auth/register',
         payload: { username: 'admin', password: 'a sufficiently long password' },
       });
       let response;
       for (let attempt = 0; attempt < 11; attempt += 1) {
         response = await app.inject({
-          method: 'POST', url: '/api/auth/login',
+          method: 'POST',
+          url: '/api/auth/login',
           headers: { 'x-forwarded-for': `198.51.100.${attempt + 1}, 203.0.113.8` },
           payload: { username: 'admin', password: 'incorrect but sufficiently long' },
         });
@@ -324,14 +351,17 @@ describe('registered user HTTP authentication', () => {
     const { app, db } = await createAuthApp(false, limiter);
     try {
       const registered = await app.inject({
-        method: 'POST', url: '/api/auth/register',
+        method: 'POST',
+        url: '/api/auth/register',
         payload: { username: 'admin', password: 'original sufficiently long password' },
       });
       const cookie = cookieFrom(registered);
       let response;
       for (let attempt = 0; attempt < 6; attempt += 1) {
         response = await app.inject({
-          method: 'POST', url: '/api/auth/change-password', headers: { cookie },
+          method: 'POST',
+          url: '/api/auth/change-password',
+          headers: { cookie },
           payload: {
             currentPassword: 'wrong current password',
             newPassword: 'replacement sufficiently long password',

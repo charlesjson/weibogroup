@@ -88,7 +88,10 @@ async function browseRandomWeiboPosts(page: Page, log: Logger): Promise<number> 
       visited += 1;
       await page.waitForTimeout(randomInt(2000, 5000));
     } catch (error) {
-      log.warn({ err: error instanceof Error ? error.message : String(error), postUrl }, 'random weibo post browse failed');
+      log.warn(
+        { err: error instanceof Error ? error.message : String(error), postUrl },
+        'random weibo post browse failed',
+      );
     }
   }
 
@@ -115,10 +118,18 @@ async function tryRefreshLoginSession(page: Page, config: AppConfig): Promise<vo
   try {
     await refreshLoginSession(page, config);
   } catch (err) {
-    collectorLog.warn({ err: err instanceof Error ? err.message : String(err) }, 'Weibo session refresh during login failed');
-    await gotoWithRetry(page, config.chatUrl, 2, 'collector-login-refresh-recover').catch((recoverErr: unknown) => {
-      collectorLog.warn({ err: recoverErr instanceof Error ? recoverErr.message : String(recoverErr) }, 'Weibo chat recovery after login refresh failed');
-    });
+    collectorLog.warn(
+      { err: err instanceof Error ? err.message : String(err) },
+      'Weibo session refresh during login failed',
+    );
+    await gotoWithRetry(page, config.chatUrl, 2, 'collector-login-refresh-recover').catch(
+      (recoverErr: unknown) => {
+        collectorLog.warn(
+          { err: recoverErr instanceof Error ? recoverErr.message : String(recoverErr) },
+          'Weibo chat recovery after login refresh failed',
+        );
+      },
+    );
   }
 }
 
@@ -144,7 +155,10 @@ export async function waitForLogin(page: Page, config: AppConfig): Promise<void>
   let silentRefreshAttempted = false;
 
   for (let i = 0; i < maxRetries; i += 1) {
-    const bodyText = await page.locator('body').innerText({ timeout: 3000 }).catch(() => '');
+    const bodyText = await page
+      .locator('body')
+      .innerText({ timeout: 3000 })
+      .catch(() => '');
     if (isChatUiLoggedInText(bodyText)) {
       try {
         const primary = await queryPrimaryInfo(page);
@@ -156,7 +170,10 @@ export async function waitForLogin(page: Page, config: AppConfig): Promise<void>
           continue;
         }
       } catch (err) {
-        collectorLog.info({ err: err instanceof Error ? err.message : String(err) }, 'chat UI visible but API call failed');
+        collectorLog.info(
+          { err: err instanceof Error ? err.message : String(err) },
+          'chat UI visible but API call failed',
+        );
         if (config.headless && !silentRefreshAttempted) {
           silentRefreshAttempted = true;
           await tryRefreshLoginSession(page, config);
@@ -165,7 +182,9 @@ export async function waitForLogin(page: Page, config: AppConfig): Promise<void>
       }
     }
     if (config.headless && i === maxRetries - 1) {
-      throw new Error('Not logged in and headless=true. Run with --headed once and login in the browser window.');
+      throw new Error(
+        'Not logged in and headless=true. Run with --headed once and login in the browser window.',
+      );
     }
     collectorLog.info('waiting for Weibo login in the browser window');
     await page.waitForTimeout(3000);
@@ -174,7 +193,12 @@ export async function waitForLogin(page: Page, config: AppConfig): Promise<void>
   throw new Error('Timed out waiting for Weibo login.');
 }
 
-export async function syncAccountProfile(db: ChatDatabase, page: Page, account: RuntimeAccount, log: Logger): Promise<string | undefined> {
+export async function syncAccountProfile(
+  db: ChatDatabase,
+  page: Page,
+  account: RuntimeAccount,
+  log: Logger,
+): Promise<string | undefined> {
   log.info('syncing account profile');
   const primary = await queryPrimaryInfo(page);
   const profile = primary.profile;
@@ -197,7 +221,14 @@ export async function syncAccountProfile(db: ChatDatabase, page: Page, account: 
   return uid;
 }
 
-export function diffCookies(storedList: CookieEntry[], currentList: CookieEntry[]): { added: Array<string | undefined>; removed: Array<string | undefined>; changed: Array<string | undefined> } {
+export function diffCookies(
+  storedList: CookieEntry[],
+  currentList: CookieEntry[],
+): {
+  added: Array<string | undefined>;
+  removed: Array<string | undefined>;
+  changed: Array<string | undefined>;
+} {
   const key = (c: CookieEntry) => `${c.name ?? '?'}@${c.domain ?? '?'}`;
   const storedMap = new Map(storedList.map((c) => [key(c), c]));
   const currentMap = new Map(currentList.map((c) => [key(c), c]));
@@ -214,7 +245,12 @@ export function diffCookies(storedList: CookieEntry[], currentList: CookieEntry[
   return { added, removed, changed };
 }
 
-export async function syncAccountCookies(db: ChatDatabase, context: BrowserContext, accountId: string, log?: Logger): Promise<void> {
+export async function syncAccountCookies(
+  db: ChatDatabase,
+  context: BrowserContext,
+  accountId: string,
+  log?: Logger,
+): Promise<void> {
   const cookies = await context.cookies([
     'https://weibo.com',
     'https://api.weibo.com',
@@ -262,7 +298,9 @@ export async function refreshSessionViaWeibo(
       log.warn({ err: err instanceof Error ? err.message : String(err) }, 'random weibo browsing failed');
       return 0;
     });
-    await refreshPage.goto('https://weibo.com', { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => undefined);
+    await refreshPage
+      .goto('https://weibo.com', { waitUntil: 'domcontentloaded', timeout: 15000 })
+      .catch(() => undefined);
     await refreshPage.waitForTimeout(randomInt(6000, 10000));
     await syncAccountCookies(db, context, accountId).catch(() => undefined);
     log.info({ intervalMs, browsedPosts }, 'session refreshed via weibo.com');
@@ -301,7 +339,11 @@ export async function recoverSessionAfterProbeFailure(
   error: unknown,
   actions: SessionProbeRecoveryActions,
 ): Promise<boolean> {
-  if (!(error instanceof WeiboApiError) || error.code !== 'malformed' || governor.sessionStatus === 'needs-login') {
+  if (
+    !(error instanceof WeiboApiError) ||
+    error.code !== 'malformed' ||
+    governor.sessionStatus === 'needs-login'
+  ) {
     return false;
   }
 

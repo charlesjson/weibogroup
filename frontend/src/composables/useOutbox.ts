@@ -2,11 +2,23 @@ import { reactive, type InjectionKey } from 'vue';
 import type { Account, Message } from '../types';
 import { HttpError, localizedError } from '../utils/api';
 
-export interface SendReceipt { event?: { newestMessageId?: string } }
-export type Delivery = { state: 'sending' | 'sent' | 'failed' | 'unknown'; error?: string; retry: () => void };
+export interface SendReceipt {
+  event?: { newestMessageId?: string };
+}
+export type Delivery = {
+  state: 'sending' | 'sent' | 'failed' | 'unknown';
+  error?: string;
+  retry: () => void;
+};
 export interface OutgoingDraft {
-  accountId: string; groupId: string; groupName: string; content: string;
-  quote?: Message['quote']; file?: Blob; fileName?: string; kind?: 'image' | 'video';
+  accountId: string;
+  groupId: string;
+  groupName: string;
+  content: string;
+  quote?: Message['quote'];
+  file?: Blob;
+  fileName?: string;
+  kind?: 'image' | 'video';
 }
 export function createOutbox(accountFor: (id: string) => Account | undefined) {
   const entries = reactive<Message[]>([]);
@@ -25,19 +37,37 @@ export function createOutbox(accountFor: (id: string) => Account | undefined) {
     const url = draft.file ? URL.createObjectURL(draft.file) : undefined;
     if (url) urls.set(id, url);
     const message = reactive<Message>({
-      messageId: id, accountId: draft.accountId, groupId: draft.groupId, groupName: draft.groupName,
-      messageTime: Date.now() / 1000, messageKind: 'user_message', isSystem: false,
-      senderUid: account?.uid ?? null, senderName: account?.screenName ?? account?.label ?? null,
-      senderAvatarUrl: account?.avatarUrl ?? null, senderProfileUrl: null, content: draft.content,
-      messageType: null, subType: null, mediaType: null, recallStatus: null, isRecalled: false,
-      assets: [], quote: draft.quote,
+      messageId: id,
+      accountId: draft.accountId,
+      groupId: draft.groupId,
+      groupName: draft.groupName,
+      messageTime: Date.now() / 1000,
+      messageKind: 'user_message',
+      isSystem: false,
+      senderUid: account?.uid ?? null,
+      senderName: account?.screenName ?? account?.label ?? null,
+      senderAvatarUrl: account?.avatarUrl ?? null,
+      senderProfileUrl: null,
+      content: draft.content,
+      messageType: null,
+      subType: null,
+      mediaType: null,
+      recallStatus: null,
+      isRecalled: false,
+      assets: [],
+      quote: draft.quote,
       localPreview: url ? { url, kind: draft.kind!, name: draft.fileName ?? '' } : undefined,
     });
     let running = false;
     async function attempt(): Promise<void> {
       if (running || disposed) return;
       running = true;
-      message.delivery = { state: 'sending', retry: () => { void attempt().catch(() => undefined); } };
+      message.delivery = {
+        state: 'sending',
+        retry: () => {
+          void attempt().catch(() => undefined);
+        },
+      };
       try {
         const result = await request();
         if (disposed) return;
@@ -48,35 +78,56 @@ export function createOutbox(accountFor: (id: string) => Account | undefined) {
         if (!disposed) {
           // A timeout/5xx may arrive after Weibo accepted the write. Never
           // silently retry a non-idempotent send or claim definite failure.
-          message.delivery.state = error instanceof HttpError && error.status >= 400 && error.status < 500
-            ? 'failed' : 'unknown';
+          message.delivery.state =
+            error instanceof HttpError && error.status >= 400 && error.status < 500 ? 'failed' : 'unknown';
           message.delivery.error = localizedError(error);
         }
         throw error;
-      } finally { running = false; }
+      } finally {
+        running = false;
+      }
     }
     entries.push(message);
     await attempt();
   }
   function reconcile(messages: Message[]) {
     for (const entry of [...entries]) {
-      if (entry.confirmedMessageId && messages.some(m => m.accountId === entry.accountId
-        && m.groupId === entry.groupId && m.messageId === entry.confirmedMessageId)) remove(entry);
+      if (
+        entry.confirmedMessageId &&
+        messages.some(
+          (m) =>
+            m.accountId === entry.accountId &&
+            m.groupId === entry.groupId &&
+            m.messageId === entry.confirmedMessageId,
+        )
+      )
+        remove(entry);
     }
   }
   function hydrate(records: Message[]) {
     for (const entry of entries) {
-      const record = records.find(m => m.accountId === entry.accountId && m.groupId === entry.groupId
-        && m.messageId === entry.confirmedMessageId);
+      const record = records.find(
+        (m) =>
+          m.accountId === entry.accountId &&
+          m.groupId === entry.groupId &&
+          m.messageId === entry.confirmedMessageId,
+      );
       if (record) {
-        Object.assign(entry, record, { messageId: entry.messageId, delivery: entry.delivery, localPreview: undefined });
+        Object.assign(entry, record, {
+          messageId: entry.messageId,
+          delivery: entry.delivery,
+          localPreview: undefined,
+        });
         const url = urls.get(entry.messageId);
         if (url) URL.revokeObjectURL(url);
         urls.delete(entry.messageId);
       }
     }
   }
-  function dispose() { disposed = true; for (const entry of [...entries]) remove(entry); }
+  function dispose() {
+    disposed = true;
+    for (const entry of [...entries]) remove(entry);
+  }
   return { entries, send, reconcile, hydrate, dispose };
 }
 export const outboxKey: InjectionKey<ReturnType<typeof createOutbox>> = Symbol('outbox');

@@ -5,8 +5,11 @@ import { runIndependentWatchdog } from './account-runtime.js';
 test('watchdog maintenance keeps running while an acquisition quantum is blocked', async () => {
   let releaseAcquisition!: () => void;
   let acquisitionFinished = false;
-  const acquisition = new Promise<void>((resolve) => { releaseAcquisition = resolve; })
-    .then(() => { acquisitionFinished = true; });
+  const acquisition = new Promise<void>((resolve) => {
+    releaseAcquisition = resolve;
+  }).then(() => {
+    acquisitionFinished = true;
+  });
   let passes = 0;
   let stop = false;
 

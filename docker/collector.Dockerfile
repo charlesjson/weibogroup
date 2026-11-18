@@ -39,7 +39,7 @@ RUN apt-get update && \
 
 COPY --chown=node:node drizzle-pg/*.sql ./drizzle-pg/
 COPY --chown=node:node drizzle-pg/meta/_journal.json ./drizzle-pg/meta/_journal.json
-COPY --chown=node:node src/weibo/certs ./src/weibo/certs
+COPY --chown=node:node src/weibo/certs/*.pem ./src/weibo/certs/
 # The collector image only executes this entry point; the builder also emits
 # viewer/worker/tool bundles, which are not needed in this runtime image.
 COPY --from=builder --chown=node:node /app/dist/app/collector.js ./dist/app/collector.js

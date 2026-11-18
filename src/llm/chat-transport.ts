@@ -1,10 +1,7 @@
 import type { LlmProvider, LlmReasoningEffort } from './config.js';
 import { isRecord } from '../utils/helpers.js';
 import { LlmProviderError } from './chat-errors.js';
-import {
-  parseLlmTransportProtocol,
-  type LlmTransportProtocol,
-} from './protocol.js';
+import { parseLlmTransportProtocol, type LlmTransportProtocol } from './protocol.js';
 import type {
   LlmCompletionMessage,
   LlmCompletionResponse,
@@ -34,13 +31,18 @@ export interface LlmTransport {
   parseResponse(body: unknown): LlmCompletionResponse;
 }
 
-const PROVIDER_ENDPOINT_SUFFIXES: readonly string[] = ['/chat/completions', '/responses', '/messages', '/models'];
+const PROVIDER_ENDPOINT_SUFFIXES: readonly string[] = [
+  '/chat/completions',
+  '/responses',
+  '/messages',
+  '/models',
+];
 
 function providerServiceBase(baseUrl: string): { url: URL; path: string } {
   const url: URL = new URL(baseUrl);
   const normalizedPath: string = url.pathname.replace(/\/+$/, '');
-  const suffix: string | undefined = PROVIDER_ENDPOINT_SUFFIXES.find(
-    (candidate: string): boolean => normalizedPath.endsWith(candidate),
+  const suffix: string | undefined = PROVIDER_ENDPOINT_SUFFIXES.find((candidate: string): boolean =>
+    normalizedPath.endsWith(candidate),
   );
   return {
     url,
@@ -96,9 +98,8 @@ function parseToolCall(value: unknown, index: number): LlmToolCall {
   if (typeof name !== 'string' || !name.trim()) {
     throw new LlmProviderError('LLM provider returned a tool call without a function name');
   }
-  const argumentsJson: string = typeof rawArguments === 'string'
-    ? rawArguments
-    : JSON.stringify(rawArguments ?? {}) ?? '{}';
+  const argumentsJson: string =
+    typeof rawArguments === 'string' ? rawArguments : (JSON.stringify(rawArguments ?? {}) ?? '{}');
   return {
     id: typeof value.id === 'string' && value.id.trim() ? value.id : `tool_call_${index + 1}`,
     type: 'function',
@@ -144,25 +145,31 @@ function parseAnthropicToolCall(value: Record<string, unknown>, index: number): 
 }
 
 function responsesToolDefinitions(tools: readonly LlmToolDefinition[]): Array<Record<string, unknown>> {
-  return tools.map((tool: LlmToolDefinition): Record<string, unknown> => ({
-    type: 'function',
-    name: tool.function.name,
-    description: tool.function.description,
-    parameters: tool.function.parameters,
-  }));
+  return tools.map(
+    (tool: LlmToolDefinition): Record<string, unknown> => ({
+      type: 'function',
+      name: tool.function.name,
+      description: tool.function.description,
+      parameters: tool.function.parameters,
+    }),
+  );
 }
 
 function anthropicToolDefinitions(tools: readonly LlmToolDefinition[]): Array<Record<string, unknown>> {
-  return tools.map((tool: LlmToolDefinition): Record<string, unknown> => ({
-    name: tool.function.name,
-    description: tool.function.description,
-    input_schema: tool.function.parameters,
-  }));
+  return tools.map(
+    (tool: LlmToolDefinition): Record<string, unknown> => ({
+      name: tool.function.name,
+      description: tool.function.description,
+      input_schema: tool.function.parameters,
+    }),
+  );
 }
 
 function sanitizeDeepSeekReasoningItem(item: Record<string, unknown>): Record<string, unknown> | undefined {
   const sanitized: Record<string, unknown> = Object.fromEntries(
-    Object.entries(item).filter(([key]: [string, unknown]): boolean => key !== 'summary' && key !== 'encrypted_content'),
+    Object.entries(item).filter(
+      ([key]: [string, unknown]): boolean => key !== 'summary' && key !== 'encrypted_content',
+    ),
   );
   return sanitized.content === undefined ? undefined : sanitized;
 }
@@ -179,15 +186,19 @@ function responsesInput(
     }
     if (message.role === 'assistant') {
       if (message.responsesOutput) {
-        input.push(...message.responsesOutput.flatMap((item: Record<string, unknown>): Array<Record<string, unknown>> => {
-          // DeepSeek's Responses compatibility accepts plain reasoning input,
-          // but rejects OpenAI's summary/encrypted reasoning fields. Strip only
-          // those fields while retaining a supported plain-text content item;
-          // reasoning items that contain no supported content can be omitted.
-          if (!omitUnsupportedReasoningItems || item.type !== 'reasoning') return [item];
-          const sanitized: Record<string, unknown> | undefined = sanitizeDeepSeekReasoningItem(item);
-          return sanitized ? [sanitized] : [];
-        }));
+        input.push(
+          ...message.responsesOutput.flatMap(
+            (item: Record<string, unknown>): Array<Record<string, unknown>> => {
+              // DeepSeek's Responses compatibility accepts plain reasoning input,
+              // but rejects OpenAI's summary/encrypted reasoning fields. Strip only
+              // those fields while retaining a supported plain-text content item;
+              // reasoning items that contain no supported content can be omitted.
+              if (!omitUnsupportedReasoningItems || item.type !== 'reasoning') return [item];
+              const sanitized: Record<string, unknown> | undefined = sanitizeDeepSeekReasoningItem(item);
+              return sanitized ? [sanitized] : [];
+            },
+          ),
+        );
         continue;
       }
       if (message.content) {
@@ -237,11 +248,13 @@ function anthropicMessages(messages: readonly LlmCompletionMessage[]): {
 
   for (const message of messages) {
     if (message.role === 'tool') {
-      append('user', [{
-        type: 'tool_result',
-        tool_use_id: message.tool_call_id,
-        content: message.content,
-      }]);
+      append('user', [
+        {
+          type: 'tool_result',
+          tool_use_id: message.tool_call_id,
+          content: message.content,
+        },
+      ]);
       continue;
     }
     if (message.role === 'system') {
@@ -294,10 +307,8 @@ function parseResponsesResponse(body: unknown): LlmCompletionResponse {
   const incompleteReason: unknown = isRecord(body.incomplete_details)
     ? body.incomplete_details.reason
     : undefined;
-  const finishReason: string | undefined = body.status === 'incomplete'
-    && incompleteReason === 'max_output_tokens'
-    ? 'length'
-    : undefined;
+  const finishReason: string | undefined =
+    body.status === 'incomplete' && incompleteReason === 'max_output_tokens' ? 'length' : undefined;
   return {
     content: (contentParts.join('') || fallbackText).trim(),
     toolCalls,
@@ -317,9 +328,7 @@ function parseAnthropicResponse(body: unknown): LlmCompletionResponse {
     if (item.type === 'text' && typeof item.text === 'string') contentParts.push(item.text);
     if (item.type === 'tool_use') toolCalls.push(parseAnthropicToolCall(item, toolCalls.length));
   }
-  const finishReason: string | undefined = body.stop_reason === 'max_tokens'
-    ? 'length'
-    : undefined;
+  const finishReason: string | undefined = body.stop_reason === 'max_tokens' ? 'length' : undefined;
   return {
     content: contentParts.join('').trim(),
     toolCalls,
@@ -337,14 +346,14 @@ function parseChatResponse(body: unknown): LlmCompletionResponse {
     throw new LlmProviderError('LLM provider returned no chat message');
   }
   const content: string = typeof message.content === 'string' ? message.content.trim() : '';
-  const reasoningContent: string | undefined = typeof message.reasoning_content === 'string'
-    && message.reasoning_content.trim()
-    ? message.reasoning_content
-    : undefined;
-  const finishReason: string | undefined = isRecord(firstChoice)
-    && typeof firstChoice.finish_reason === 'string'
-    ? firstChoice.finish_reason
-    : undefined;
+  const reasoningContent: string | undefined =
+    typeof message.reasoning_content === 'string' && message.reasoning_content.trim()
+      ? message.reasoning_content
+      : undefined;
+  const finishReason: string | undefined =
+    isRecord(firstChoice) && typeof firstChoice.finish_reason === 'string'
+      ? firstChoice.finish_reason
+      : undefined;
   const rawToolCalls: unknown = message.tool_calls;
   const toolCalls: LlmToolCall[] = Array.isArray(rawToolCalls)
     ? rawToolCalls.map((toolCall: unknown, index: number): LlmToolCall => parseToolCall(toolCall, index))

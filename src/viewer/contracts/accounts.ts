@@ -1,29 +1,53 @@
 import { apiErrorSchema, defineRouteContract, type RouteContract } from './common.js';
 import { managedAccountSchema } from './v1/resources.js';
 
-export interface AccountParams { accountId: string }
-export interface AccountGroupParams { accountId: string; groupId: string }
-export interface AccountListQuery { state?: 'active' | 'archived' | 'all' }
+export interface AccountParams {
+  accountId: string;
+}
+export interface AccountGroupParams {
+  accountId: string;
+  groupId: string;
+}
+export interface AccountListQuery {
+  state?: 'active' | 'archived' | 'all';
+}
 export interface CreateAccountBody {
   accountId: string;
   profileDir: string;
   label?: string;
   enabled?: boolean;
 }
-export interface UpdateAccountBody { label?: string; profileDir?: string; enabled?: boolean }
-export interface GroupTrackingBody { tracked: boolean }
-export interface GroupOrderBody { groupIds: string[] }
-export interface AccountOrderBody { accountIds: string[] }
-export interface DeleteAccountQuery { deleteProfile?: '0' | '1' }
+export interface UpdateAccountBody {
+  label?: string;
+  profileDir?: string;
+  enabled?: boolean;
+}
+export interface GroupTrackingBody {
+  tracked: boolean;
+}
+export interface GroupOrderBody {
+  groupIds: string[];
+}
+export interface AccountOrderBody {
+  accountIds: string[];
+}
+export interface DeleteAccountQuery {
+  deleteProfile?: '0' | '1';
+}
 
 const accountIdSchema = { type: 'string' } as const;
 const groupIdSchema = { type: 'string' } as const;
 const accountParamsSchema = {
-  type: 'object', additionalProperties: false, required: ['accountId'],
+  type: 'object',
+  additionalProperties: false,
+  required: ['accountId'],
   properties: { accountId: accountIdSchema },
 } as const;
 const okResponseSchema = {
-  type: 'object', additionalProperties: false, required: ['ok'], properties: { ok: { type: 'boolean' } },
+  type: 'object',
+  additionalProperties: false,
+  required: ['ok'],
+  properties: { ok: { type: 'boolean' } },
 } as const;
 
 export const listManagedAccountsContract = defineRouteContract({
@@ -32,12 +56,15 @@ export const listManagedAccountsContract = defineRouteContract({
   schema: {
     hide: true,
     querystring: {
-      type: 'object', additionalProperties: false,
+      type: 'object',
+      additionalProperties: false,
       properties: { state: { type: 'string', enum: ['active', 'archived', 'all'], default: 'all' } },
     },
     response: {
       200: {
-        type: 'object', additionalProperties: false, required: ['accounts'],
+        type: 'object',
+        additionalProperties: false,
+        required: ['accounts'],
         properties: { accounts: { type: 'array', items: managedAccountSchema } },
       },
     },
@@ -49,7 +76,8 @@ export const createManagedAccountContract = defineRouteContract({
   path: '/api/admin/accounts',
   schema: {
     body: {
-      type: 'object', required: ['accountId', 'profileDir'],
+      type: 'object',
+      required: ['accountId', 'profileDir'],
       properties: {
         accountId: { type: 'string', minLength: 1 },
         profileDir: { type: 'string', minLength: 1 },
@@ -88,8 +116,12 @@ function accountLifecycleContract(path: string): RouteContract {
   });
 }
 
-export const archiveManagedAccountContract = accountLifecycleContract('/api/admin/accounts/:accountId/archive');
-export const restoreManagedAccountContract = accountLifecycleContract('/api/admin/accounts/:accountId/restore');
+export const archiveManagedAccountContract = accountLifecycleContract(
+  '/api/admin/accounts/:accountId/archive',
+);
+export const restoreManagedAccountContract = accountLifecycleContract(
+  '/api/admin/accounts/:accountId/restore',
+);
 
 export const deleteManagedAccountContract = defineRouteContract({
   method: 'DELETE',
@@ -98,19 +130,26 @@ export const deleteManagedAccountContract = defineRouteContract({
     hide: true,
     params: accountParamsSchema,
     querystring: {
-      type: 'object', additionalProperties: false,
+      type: 'object',
+      additionalProperties: false,
       properties: {
         deleteProfile: {
-          type: 'string', enum: ['0', '1'], default: '1',
-          description: 'Set to 0 only when a legacy profile path is intentionally managed outside profilesRootDir.',
+          type: 'string',
+          enum: ['0', '1'],
+          default: '1',
+          description:
+            'Set to 0 only when a legacy profile path is intentionally managed outside profilesRootDir.',
         },
       },
     },
     response: {
       200: {
-        type: 'object', additionalProperties: false, required: ['ok', 'profileRemoved', 'result'],
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'profileRemoved', 'result'],
         properties: {
-          ok: { type: 'boolean' }, profileRemoved: { type: 'boolean' },
+          ok: { type: 'boolean' },
+          profileRemoved: { type: 'boolean' },
           result: { type: 'object', additionalProperties: true },
         },
       },
@@ -125,7 +164,8 @@ export const updateGroupTrackingContract = defineRouteContract({
   path: '/api/admin/accounts/:accountId/groups/:groupId',
   schema: {
     params: {
-      type: 'object', required: ['accountId', 'groupId'],
+      type: 'object',
+      required: ['accountId', 'groupId'],
       properties: { accountId: accountIdSchema, groupId: groupIdSchema },
     },
     body: { type: 'object', required: ['tracked'], properties: { tracked: { type: 'boolean' } } },
@@ -138,7 +178,8 @@ export const updateGroupOrderContract = defineRouteContract({
   schema: {
     params: { type: 'object', required: ['accountId'], properties: { accountId: accountIdSchema } },
     body: {
-      type: 'object', required: ['groupIds'],
+      type: 'object',
+      required: ['groupIds'],
       properties: { groupIds: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } } },
     },
   },
@@ -150,7 +191,9 @@ export const updateAccountOrderContract = defineRouteContract({
   schema: {
     params: { type: 'object', additionalProperties: false, properties: {} },
     body: {
-      type: 'object', additionalProperties: false, required: ['accountIds'],
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountIds'],
       properties: { accountIds: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } } },
     },
     response: { 200: okResponseSchema, 409: apiErrorSchema },

@@ -22,12 +22,14 @@ export async function resolveBrowserSession(
 
 function requiresBrowserIdentity(url: string): boolean {
   const pathname = url.split('?', 1)[0];
-  return pathname.startsWith('/api/ui/')
-    || pathname.startsWith('/api/admin/')
-    || pathname === '/ws'
-    || pathname === '/api/auth/me'
-    || pathname === '/api/auth/logout'
-    || pathname === '/api/auth/change-password';
+  return (
+    pathname.startsWith('/api/ui/') ||
+    pathname.startsWith('/api/admin/') ||
+    pathname === '/ws' ||
+    pathname === '/api/auth/me' ||
+    pathname === '/api/auth/logout' ||
+    pathname === '/api/auth/change-password'
+  );
 }
 
 function firstHeader(value: string | string[] | undefined): string | undefined {
@@ -35,7 +37,8 @@ function firstHeader(value: string | string[] | undefined): string | undefined {
 }
 
 export function expectedRequestOrigin(request: FastifyRequest): string | undefined {
-  const protocol = firstHeader(request.headers['x-forwarded-proto'])?.split(',')[0]?.trim() || request.protocol;
+  const protocol =
+    firstHeader(request.headers['x-forwarded-proto'])?.split(',')[0]?.trim() || request.protocol;
   let host = firstHeader(request.headers['x-forwarded-host'])?.split(',')[0]?.trim() || request.headers.host;
   const port = firstHeader(request.headers['x-forwarded-port'])?.split(',')[0]?.trim();
   if (!host) return undefined;
@@ -82,16 +85,23 @@ export function registerUserSessionAuthHook(app: FastifyInstance, db: ChatDataba
     const sessionToken: string | undefined = cookieValue(request.headers.cookie, USER_SESSION_COOKIE);
     const session = await resolveBrowserSession(request, db);
     if (!session) {
-      rootLogger.warn({
-        method: request.method,
-        endpoint: request.url.split('?', 1)[0],
-        sessionCookiePresent: Boolean(sessionToken),
-        reason: sessionToken ? 'invalid_or_expired' : 'missing',
-      }, 'browser session rejected');
-      return reply.code(401).send({ code: 'AUTHENTICATION_REQUIRED', error: 'A valid user session is required' });
+      rootLogger.warn(
+        {
+          method: request.method,
+          endpoint: request.url.split('?', 1)[0],
+          sessionCookiePresent: Boolean(sessionToken),
+          reason: sessionToken ? 'invalid_or_expired' : 'missing',
+        },
+        'browser session rejected',
+      );
+      return reply
+        .code(401)
+        .send({ code: 'AUTHENTICATION_REQUIRED', error: 'A valid user session is required' });
     }
     if (request.url.split('?', 1)[0] === '/ws' && !hasAllowedWebSocketOrigin(request)) {
-      return reply.code(403).send({ code: 'WEBSOCKET_ORIGIN_REJECTED', error: 'WebSocket origin is not allowed' });
+      return reply
+        .code(403)
+        .send({ code: 'WEBSOCKET_ORIGIN_REJECTED', error: 'WebSocket origin is not allowed' });
     }
     request.principal = {
       userId: session.user.id,

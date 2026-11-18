@@ -10,7 +10,9 @@ const JSON_HEADERS = { 'content-type': 'application/json' } as const;
 // Bucket/row shapes vary per view; the view supplies its row type.
 
 export async function statsTimeseries<T>(params: URLSearchParams, signal?: AbortSignal): Promise<T[]> {
-  return (await fetchJson<{ buckets: T[] }>(`/api/admin/stats/timeseries?${params}`, { signal })).buckets ?? [];
+  return (
+    (await fetchJson<{ buckets: T[] }>(`/api/admin/stats/timeseries?${params}`, { signal })).buckets ?? []
+  );
 }
 
 export async function statsKeyword<T>(params: URLSearchParams, signal?: AbortSignal): Promise<T[]> {
@@ -42,15 +44,23 @@ export interface ExportUserMessagesInput {
 }
 
 export async function createMessageExportJob(input: ExportMessagesInput): Promise<ExportJob> {
-  return (await fetchJson<{ job: ExportJob }>('/api/admin/export/jobs/messages', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
-  })).job;
+  return (
+    await fetchJson<{ job: ExportJob }>('/api/admin/export/jobs/messages', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    })
+  ).job;
 }
 
 export async function createUserExportJob(input: ExportUserMessagesInput): Promise<ExportJob> {
-  return (await fetchJson<{ job: ExportJob }>('/api/admin/export/jobs/user', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
-  })).job;
+  return (
+    await fetchJson<{ job: ExportJob }>('/api/admin/export/jobs/user', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    })
+  ).job;
 }
 
 export async function listExportJobs(): Promise<ExportJob[]> {
@@ -58,13 +68,19 @@ export async function listExportJobs(): Promise<ExportJob[]> {
 }
 
 export async function downloadExportJob(id: string): Promise<BlobResponse> {
-  return fetchBlob(`/api/admin/export/jobs/${encodeURIComponent(id)}/download`, { timeoutMs: 10 * 60 * 1000 });
+  return fetchBlob(`/api/admin/export/jobs/${encodeURIComponent(id)}/download`, {
+    timeoutMs: 10 * 60 * 1000,
+  });
 }
 
 // ── Onboarding (QR / SMS account login) ──────────────────────────────────────
 
 export async function createOnboardingSession<T>(payload: Record<string, unknown>): Promise<T> {
-  return fetchJson<T>('/api/admin/onboarding', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(payload) });
+  return fetchJson<T>('/api/admin/onboarding', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function getOnboardingSession<T>(id: number, signal?: AbortSignal): Promise<T> {
@@ -72,16 +88,25 @@ export async function getOnboardingSession<T>(id: number, signal?: AbortSignal):
 }
 
 export async function submitOnboardingCode(id: number, code: string): Promise<void> {
-  await fetchJson(`/api/admin/onboarding/${id}/code`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ code }) });
+  await fetchJson(`/api/admin/onboarding/${id}/code`, {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ code }),
+  });
 }
 
 export async function resendOnboardingCode<T>(id: number): Promise<T> {
   return fetchJson<T>(`/api/admin/onboarding/${id}/resend-code`, { method: 'POST' });
 }
 
-export async function submitOnboardingVerificationAction<T>(id: number, action: Record<string, unknown>): Promise<T> {
+export async function submitOnboardingVerificationAction<T>(
+  id: number,
+  action: Record<string, unknown>,
+): Promise<T> {
   return fetchJson<T>(`/api/admin/onboarding/${id}/verification-action`, {
-    method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(action),
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(action),
   });
 }
 

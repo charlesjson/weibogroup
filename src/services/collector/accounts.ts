@@ -7,22 +7,19 @@ import type { AccountSessionGovernor } from './governor.js';
 import type { RuntimeAccount } from './types.js';
 import { BoundedOperationalError } from '../../utils/error-summary.js';
 
-export async function loadRuntimeAccounts(
-  db: ChatDatabase,
-): Promise<RuntimeAccount[]> {
-  const accounts = (await db.accounts.listEnabledAccounts())
-    .map((row) => {
-      const id = String(row.accountId);
-      const configId = String(row.configId || row.accountId);
-      return {
-        id,
-        ownerUserId: String(row.ownerUserId),
-        configId,
-        label: String(row.screenName || row.label || id),
-        profileDir: String(row.profileDir || `.weibo-profile-${id}`),
-        enabled: true,
-      };
-    });
+export async function loadRuntimeAccounts(db: ChatDatabase): Promise<RuntimeAccount[]> {
+  const accounts = (await db.accounts.listEnabledAccounts()).map((row) => {
+    const id = String(row.accountId);
+    const configId = String(row.configId || row.accountId);
+    return {
+      id,
+      ownerUserId: String(row.ownerUserId),
+      configId,
+      label: String(row.screenName || row.label || id),
+      profileDir: String(row.profileDir || `.weibo-profile-${id}`),
+      enabled: true,
+    };
+  });
   rootLogger.info({ count: accounts.length }, 'accounts loaded');
   return accounts;
 }

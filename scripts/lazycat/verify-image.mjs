@@ -25,7 +25,7 @@ assert.equal(typeof process.execve, 'function');
 for (const name of ['typescript','tsx','vite','esbuild']) {
   assert.equal(fs.existsSync('/app/node_modules/' + name), false, 'Development dependency: ' + name);
 }
-for (const service of ['viewer','collector','analysis-worker','discord-worker','lazycat-init']) {
+for (const service of ['viewer','collector','discord-worker','lazycat-init']) {
   const bundle = '/app/dist/app/' + service + '.js';
   assert.ok(fs.statSync(bundle).size > 0, 'Missing compiled ' + service);
   assert.ok(!fs.readFileSync(bundle, 'utf8').includes('sourceMappingURL='), 'Source-map reference: ' + service);
@@ -59,4 +59,22 @@ require('pg'); require('@fastify/static'); require('telegraf'); require('discord
   console.log('PASS: compiled bundles, no application sources/maps/secrets/dev dependencies, certificate, XLSX/ZIP workers, and Chrome');
 })().catch(error => { console.error(error); process.exitCode=1; });
 `;
-execFileSync('docker', ['run', '--rm', '--network', 'none', '--user', '0:0', '--env', 'HOME=/home/node', '--entrypoint', 'node', image, '-e', check], { stdio: 'inherit' });
+execFileSync(
+  'docker',
+  [
+    'run',
+    '--rm',
+    '--network',
+    'none',
+    '--user',
+    '0:0',
+    '--env',
+    'HOME=/home/node',
+    '--entrypoint',
+    'node',
+    image,
+    '-e',
+    check,
+  ],
+  { stdio: 'inherit' },
+);

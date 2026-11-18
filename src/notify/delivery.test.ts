@@ -67,7 +67,10 @@ describe('alert delivery module', () => {
     seq += 1;
     const suffix = `${scenario}-${seq}`;
     await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: `acc-${suffix}`, profileDir: `/tmp/acc-${suffix}` });
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: `acc-${suffix}`,
+      profileDir: `/tmp/acc-${suffix}`,
+    });
     await db.groups.upsertGroup(`acc-${suffix}`, `grp-${suffix}`, `Group ${suffix}`);
     await db.messages.upsertMessage({
       accountId: `acc-${suffix}`,
@@ -103,16 +106,18 @@ describe('alert delivery module', () => {
       keywords: ['apple'],
       matchType: 'contains',
     });
-    await db.rules.insertPushJobs([{
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-      alertEventId: event.id,
-      platform,
-      channelConfigId,
-      ruleId: rule.id,
-      targetChat: `-${seq}`,
-      ruleHitIds: [],
-      alertJson,
-    }]);
+    await db.rules.insertPushJobs([
+      {
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        alertEventId: event.id,
+        platform,
+        channelConfigId,
+        ruleId: rule.id,
+        targetChat: `-${seq}`,
+        ruleHitIds: [],
+        alertJson,
+      },
+    ]);
     const jobs = await db.rules.claimPushJobs(platform, 100);
     const job = jobs.find((row) => row.channelConfigId === channelConfigId);
 
@@ -120,9 +125,19 @@ describe('alert delivery module', () => {
     return job;
   }
 
-  async function jobStatus(job: PushJobRow, status: string): Promise<Array<{ attempts: number; lastError: string | null }>> {
-    const rows = await db.rules.listRecentPushJobs({ platform: job.platform, channelConfigId: job.channelConfigId, status });
-    return rows.map((row) => ({ attempts: Number(row.attempts ?? 0), lastError: (row.lastError ?? null) as string | null }));
+  async function jobStatus(
+    job: PushJobRow,
+    status: string,
+  ): Promise<Array<{ attempts: number; lastError: string | null }>> {
+    const rows = await db.rules.listRecentPushJobs({
+      platform: job.platform,
+      channelConfigId: job.channelConfigId,
+      status,
+    });
+    return rows.map((row) => ({
+      attempts: Number(row.attempts ?? 0),
+      lastError: (row.lastError ?? null) as string | null,
+    }));
   }
 
   test('successful send marks the job sent and runs onSent', async () => {
@@ -221,13 +236,17 @@ describe('alert delivery module', () => {
     const job = await makeJob('dlv-archived-before-send');
     let sends = 0;
     assert.equal(await db.telegram.deleteTelegramBot(job.channelConfigId, BOOTSTRAP_OWNER_ID), true);
-    await deliverPushJob(db, {
-      platform: 'telegram',
-      async send() {
-        sends += 1;
-        return { ok: true };
+    await deliverPushJob(
+      db,
+      {
+        platform: 'telegram',
+        async send() {
+          sends += 1;
+          return { ok: true };
+        },
       },
-    }, job);
+      job,
+    );
     assert.equal(sends, 0);
     assert.equal((await jobStatus(job, 'cancelled')).length, 1);
     assert.equal(await db.rules.markPushJobSent(job.id, job.claimToken!), false);
@@ -237,17 +256,25 @@ describe('alert delivery module', () => {
   test('channel deletion does not hold a database lock across an already-started send', async () => {
     const job = await makeJob('dlv-delete-race');
     let startSend!: () => void;
-    const sendStarted = new Promise<void>((resolve) => { startSend = resolve; });
+    const sendStarted = new Promise<void>((resolve) => {
+      startSend = resolve;
+    });
     let releaseSend!: () => void;
-    const sendReleased = new Promise<void>((resolve) => { releaseSend = resolve; });
-    const delivery = deliverPushJob(db, {
-      platform: 'telegram',
-      async send() {
-        startSend();
-        await sendReleased;
-        return { ok: true };
+    const sendReleased = new Promise<void>((resolve) => {
+      releaseSend = resolve;
+    });
+    const delivery = deliverPushJob(
+      db,
+      {
+        platform: 'telegram',
+        async send() {
+          startSend();
+          await sendReleased;
+          return { ok: true };
+        },
       },
-    }, job);
+      job,
+    );
     await sendStarted;
 
     const deletion = db.telegram.deleteTelegramBot(job.channelConfigId, BOOTSTRAP_OWNER_ID);

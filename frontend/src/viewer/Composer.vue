@@ -8,11 +8,7 @@ import { listGroupMembers } from '../api/accounts';
 import { sendGroupMessage, sendGroupImage, sendGroupVideo, type VideoMetadata } from '../api/messages';
 import { weiboEmojiList } from '../utils/weibo-emoji';
 import { localizedError } from '../utils/api';
-import {
-  buildReplyContent,
-  replyDraftLimit,
-  replyTargetDetails,
-} from '../utils/messageReply';
+import { buildReplyContent, replyDraftLimit, replyTargetDetails } from '../utils/messageReply';
 
 const props = defineProps<{
   accountId: string | null;
@@ -27,45 +23,57 @@ const emit = defineEmits<{
 }>();
 
 const outbox = inject(outboxKey)!;
-const { value, sending, status, send } = useComposer((accountId, groupId, content) => {
-  const target = props.replyTo;
-  const draft = value.value;
-  const quote = target && replyDetails.value ? {
-    sender: replyDetails.value.sender, text: value.value, messageId: target.messageId,
-    quotedContent: replyDetails.value.quotedContent,
-    nested: target.quote ?? { sender: null, text: target.content ?? '', nested: null },
-  } : undefined;
-  return outbox.send({ accountId, groupId, groupName: props.groupName, content: value.value, quote },
-    async () => {
-      const result = await sendGroupMessage(accountId, groupId, content);
-      if (props.accountId === accountId && props.groupId === groupId) {
-        if (value.value === draft) {
-          value.value = '';
-          if (props.replyTo === target) emit('cancel-reply');
+const { value, sending, status, send } = useComposer(
+  (accountId, groupId, content) => {
+    const target = props.replyTo;
+    const draft = value.value;
+    const quote =
+      target && replyDetails.value
+        ? {
+            sender: replyDetails.value.sender,
+            text: value.value,
+            messageId: target.messageId,
+            quotedContent: replyDetails.value.quotedContent,
+            nested: target.quote ?? { sender: null, text: target.content ?? '', nested: null },
+          }
+        : undefined;
+    return outbox.send(
+      { accountId, groupId, groupName: props.groupName, content: value.value, quote },
+      async () => {
+        const result = await sendGroupMessage(accountId, groupId, content);
+        if (props.accountId === accountId && props.groupId === groupId) {
+          if (value.value === draft) {
+            value.value = '';
+            if (props.replyTo === target) emit('cancel-reply');
+          }
         }
-      }
-      return result;
-    });
-}, () => `${props.accountId}/${props.groupId}`);
+        return result;
+      },
+    );
+  },
+  () => `${props.accountId}/${props.groupId}`,
+);
 const { t, locale } = useI18n({ useScope: 'global' });
 const textareaRef = ref<HTMLTextAreaElement | null>(null);
 const enabled = () => Boolean(props.accountId && props.groupId);
-const replyDetails = computed(() => props.replyTo
-  ? replyTargetDetails(
-    props.replyTo,
-    t('viewer.replyMediaFallback'),
-    t('viewer.replyImageFallback'),
-  )
-  : null);
+const replyDetails = computed(() =>
+  props.replyTo
+    ? replyTargetDetails(props.replyTo, t('viewer.replyMediaFallback'), t('viewer.replyImageFallback'))
+    : null,
+);
 const replySender = computed(() => replyDetails.value?.sender || t('common.unknownSender'));
 const replyPreview = computed(() => replyDetails.value?.quotedContent || t('viewer.replyMediaFallback'));
-const draftMaxLength = computed(() => replyDetails.value
-  ? replyDraftLimit(replyDetails.value)
-  : MAX_MESSAGE_CONTENT_LENGTH);
+const draftMaxLength = computed(() =>
+  replyDetails.value ? replyDraftLimit(replyDetails.value) : MAX_MESSAGE_CONTENT_LENGTH,
+);
 
-watch([() => props.accountId, () => props.groupId, () => props.groupName, locale], () => {
-  status.value = enabled() ? t('viewer.sendTo', { group: props.groupName }) : t('viewer.textOnly');
-}, { immediate: true });
+watch(
+  [() => props.accountId, () => props.groupId, () => props.groupName, locale],
+  () => {
+    status.value = enabled() ? t('viewer.sendTo', { group: props.groupName }) : t('viewer.textOnly');
+  },
+  { immediate: true },
+);
 
 // ── @mention picker ──────────────────────────────────────────────────────
 // Weibo group chat has no dedicated mention field: an @mention travels as
@@ -248,17 +256,28 @@ async function sendPendingImage(): Promise<void> {
   sendingImage.value = true;
   status.value = t('viewer.sendingImage');
   const image = pendingImage.value;
-  const accountId = props.accountId, groupId = props.groupId;
+  const accountId = props.accountId,
+    groupId = props.groupId;
   try {
-    await outbox.send({ accountId, groupId, groupName: props.groupName, content: '',
-      file: image.blob, fileName: image.fileName, kind: 'image' },
-    () => sendGroupImage(accountId, groupId, image.blob, image.fileName));
+    await outbox.send(
+      {
+        accountId,
+        groupId,
+        groupName: props.groupName,
+        content: '',
+        file: image.blob,
+        fileName: image.fileName,
+        kind: 'image',
+      },
+      () => sendGroupImage(accountId, groupId, image.blob, image.fileName),
+    );
     if (props.accountId !== accountId || props.groupId !== groupId) return;
     if (pendingImage.value === image) clearPendingImage();
     status.value = t('viewer.sent');
     emit('sent');
   } catch (error) {
-    if (props.accountId === accountId && props.groupId === groupId) status.value = t('viewer.sendFailed', { error: localizedError(error) });
+    if (props.accountId === accountId && props.groupId === groupId)
+      status.value = t('viewer.sendFailed', { error: localizedError(error) });
   } finally {
     sendingImage.value = false;
   }
@@ -275,7 +294,9 @@ async function submit(): Promise<void> {
     status.value = t('viewer.messageTooLong', { max: draftMaxLength.value });
     return;
   }
-  const accountId = props.accountId, groupId = props.groupId, target = props.replyTo;
+  const accountId = props.accountId,
+    groupId = props.groupId,
+    target = props.replyTo;
   const sent = await send(accountId!, groupId!, props.groupName, outgoingContent());
   if (!sent || props.accountId !== accountId || props.groupId !== groupId) return;
   if (props.replyTo === target && !value.value) emit('cancel-reply');
@@ -296,7 +317,10 @@ function toggleEmojiPicker(): void {
 
 function insertEmoji(code: string): void {
   const ta = textareaRef.value;
-  if (!ta) { value.value += `[${code}]`; return; }
+  if (!ta) {
+    value.value += `[${code}]`;
+    return;
+  }
   const start: number = ta.selectionStart ?? value.value.length;
   const end: number = ta.selectionEnd ?? value.value.length;
   const insert: string = `[${code}]`;
@@ -321,11 +345,18 @@ function readVideoMetadata(file: File): Promise<VideoMetadata> {
     const url: string = URL.createObjectURL(file);
     video.preload = 'metadata';
     video.onloadedmetadata = (): void => {
-      const metadata: VideoMetadata = { width: video.videoWidth, height: video.videoHeight, duration: video.duration };
+      const metadata: VideoMetadata = {
+        width: video.videoWidth,
+        height: video.videoHeight,
+        duration: video.duration,
+      };
       URL.revokeObjectURL(url);
       resolve(metadata);
     };
-    video.onerror = (): void => { URL.revokeObjectURL(url); reject(new Error('Could not read MP4 metadata')); };
+    video.onerror = (): void => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Could not read MP4 metadata'));
+    };
     video.src = url;
   });
 }
@@ -335,11 +366,20 @@ async function onPickVideo(event: Event): Promise<void> {
   const file: File | undefined = input.files?.[0];
   if (!file) return;
   input.value = '';
-  if (file.type !== 'video/mp4' || !file.name.toLowerCase().endsWith('.mp4')) { status.value = t('viewer.invalidVideoFile'); return; }
-  if (file.size >= 100 * 1024 * 1024) { status.value = t('viewer.videoTooLarge'); return; }
+  if (file.type !== 'video/mp4' || !file.name.toLowerCase().endsWith('.mp4')) {
+    status.value = t('viewer.invalidVideoFile');
+    return;
+  }
+  if (file.size >= 100 * 1024 * 1024) {
+    status.value = t('viewer.videoTooLarge');
+    return;
+  }
   try {
     const metadata: VideoMetadata = await readVideoMetadata(file);
-    if (!Number.isFinite(metadata.duration) || metadata.duration >= 300) { status.value = t('viewer.videoTooLong'); return; }
+    if (!Number.isFinite(metadata.duration) || metadata.duration >= 300) {
+      status.value = t('viewer.videoTooLong');
+      return;
+    }
     pendingVideo.value = file;
     pendingVideoMetadata.value = metadata;
   } catch {
@@ -353,28 +393,50 @@ function clearPendingVideo(): void {
 }
 
 async function sendPendingVideo(): Promise<void> {
-  if (!pendingVideo.value || !pendingVideoMetadata.value || !props.accountId || !props.groupId || sendingVideo.value) return;
+  if (
+    !pendingVideo.value ||
+    !pendingVideoMetadata.value ||
+    !props.accountId ||
+    !props.groupId ||
+    sendingVideo.value
+  )
+    return;
   sendingVideo.value = true;
   status.value = t('viewer.sendingVideo');
-  const video = pendingVideo.value, metadata = pendingVideoMetadata.value;
-  const accountId = props.accountId, groupId = props.groupId;
+  const video = pendingVideo.value,
+    metadata = pendingVideoMetadata.value;
+  const accountId = props.accountId,
+    groupId = props.groupId;
   try {
-    await outbox.send({ accountId, groupId, groupName: props.groupName, content: '',
-      file: video, fileName: video.name, kind: 'video' },
-    () => sendGroupVideo(accountId, groupId, video, metadata));
+    await outbox.send(
+      {
+        accountId,
+        groupId,
+        groupName: props.groupName,
+        content: '',
+        file: video,
+        fileName: video.name,
+        kind: 'video',
+      },
+      () => sendGroupVideo(accountId, groupId, video, metadata),
+    );
     if (props.accountId !== accountId || props.groupId !== groupId) return;
     if (pendingVideo.value === video) clearPendingVideo();
     emit('sent');
     status.value = t('viewer.videoSent');
   } catch (error) {
-    if (props.accountId === accountId && props.groupId === groupId) status.value = t('viewer.videoSendFailed', { error: localizedError(error) });
+    if (props.accountId === accountId && props.groupId === groupId)
+      status.value = t('viewer.videoSendFailed', { error: localizedError(error) });
   } finally {
     sendingVideo.value = false;
   }
 }
 
 function nextTickFocus(el: HTMLTextAreaElement, pos: number): void {
-  requestAnimationFrame((): void => { el.focus(); el.setSelectionRange(pos, pos); });
+  requestAnimationFrame((): void => {
+    el.focus();
+    el.setSelectionRange(pos, pos);
+  });
 }
 </script>
 
@@ -391,7 +453,9 @@ function nextTickFocus(el: HTMLTextAreaElement, pos: number): void {
         :aria-label="$t('viewer.cancelReply')"
         :title="$t('viewer.cancelReply')"
         @click="emit('cancel-reply')"
-      >✕</button>
+      >
+        ✕
+      </button>
     </div>
     <div class="composer-input-wrap">
       <ul v-if="mentionActive && mentionCandidates.length" class="mention-popup" role="listbox">
@@ -423,16 +487,22 @@ function nextTickFocus(el: HTMLTextAreaElement, pos: number): void {
           <button type="button" class="image-send" :disabled="sendingImage" @click="sendPendingImage">
             {{ sendingImage ? $t('viewer.sendingImage') : $t('viewer.sendImage') }}
           </button>
-          <button type="button" class="image-cancel" :disabled="sendingImage" @click="clearPendingImage">✕</button>
+          <button type="button" class="image-cancel" :disabled="sendingImage" @click="clearPendingImage">
+            ✕
+          </button>
         </div>
       </div>
       <div v-if="pendingVideo" class="composer-image-preview">
-        <div class="video-placeholder">🎬 {{ pendingVideo.name }} ({{ Math.round(pendingVideo.size / 1024 / 1024) }}MB)</div>
+        <div class="video-placeholder">
+          🎬 {{ pendingVideo.name }} ({{ Math.round(pendingVideo.size / 1024 / 1024) }}MB)
+        </div>
         <div class="composer-image-actions">
           <button type="button" class="image-send" :disabled="sendingVideo" @click="sendPendingVideo">
             {{ sendingVideo ? $t('viewer.sendingVideo') : $t('viewer.sendVideo') }}
           </button>
-          <button type="button" class="image-cancel" :disabled="sendingVideo" @click="clearPendingVideo">✕</button>
+          <button type="button" class="image-cancel" :disabled="sendingVideo" @click="clearPendingVideo">
+            ✕
+          </button>
         </div>
       </div>
     </div>
@@ -453,28 +523,69 @@ function nextTickFocus(el: HTMLTextAreaElement, pos: number): void {
           class="composer-file-input"
           @change="onPickVideo"
         />
-        <button type="button" class="emoji-pick" :disabled="!enabled() || sending" :title="$t('viewer.insertEmoji')" @click="toggleEmojiPicker">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8">
+        <button
+          type="button"
+          class="emoji-pick"
+          :disabled="!enabled() || sending"
+          :title="$t('viewer.insertEmoji')"
+          @click="toggleEmojiPicker"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="18"
+            height="18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+          >
             <circle cx="12" cy="12" r="9" />
             <path d="M8 14s1.5 2 4 2 4-2 4-2" />
             <circle cx="8.5" cy="10" r="0.8" fill="currentColor" />
             <circle cx="15.5" cy="10" r="0.8" fill="currentColor" />
           </svg>
         </button>
-        <button type="button" class="image-pick" :disabled="!enabled() || sending" :title="$t('viewer.attachImage')" @click="fileInputRef?.click()">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8">
+        <button
+          type="button"
+          class="image-pick"
+          :disabled="!enabled() || sending"
+          :title="$t('viewer.attachImage')"
+          @click="fileInputRef?.click()"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="18"
+            height="18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+          >
             <rect x="3" y="3" width="18" height="18" rx="3" />
             <circle cx="8.5" cy="8.5" r="1.8" />
             <path d="M21 15l-4.5-4.5L8 19" />
           </svg>
         </button>
-        <button type="button" class="image-pick" :disabled="!enabled() || sending" :title="$t('viewer.attachVideo')" @click="videoInputRef?.click()">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8">
+        <button
+          type="button"
+          class="image-pick"
+          :disabled="!enabled() || sending"
+          :title="$t('viewer.attachVideo')"
+          @click="videoInputRef?.click()"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="18"
+            height="18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+          >
             <rect x="3" y="6" width="13" height="12" rx="2" />
             <path d="M16 10l5-3v10l-5-3" />
           </svg>
         </button>
-        <button class="send-button" type="submit" :disabled="!enabled() || sending || !value.trim()">{{ $t('viewer.send') }}</button>
+        <button class="send-button" type="submit" :disabled="!enabled() || sending || !value.trim()">
+          {{ $t('viewer.send') }}
+        </button>
       </div>
     </div>
     <div v-if="showEmojiPicker" class="emoji-picker-overlay" @click.self="closeEmojiPicker">
@@ -487,7 +598,13 @@ function nextTickFocus(el: HTMLTextAreaElement, pos: number): void {
           :title="`[${item.code}]`"
           @click="insertEmoji(item.code)"
         >
-          <img v-if="item.img" class="emoji-item-img" :src="item.img" :alt="`[${item.code}]`" loading="lazy" />
+          <img
+            v-if="item.img"
+            class="emoji-item-img"
+            :src="item.img"
+            :alt="`[${item.code}]`"
+            loading="lazy"
+          />
           <template v-else>{{ item.emoji }}</template>
         </button>
       </div>
@@ -628,7 +745,9 @@ textarea {
   background: var(--color-surface);
   color: var(--color-ink);
   line-height: 1.6;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
 }
 
 textarea:focus {
@@ -694,7 +813,9 @@ textarea:disabled {
   background: var(--color-surface);
   color: var(--color-muted);
   cursor: pointer;
-  transition: border-color 140ms ease, color 140ms ease;
+  transition:
+    border-color 140ms ease,
+    color 140ms ease;
 }
 
 .emoji-pick:hover:not(:disabled) {
@@ -840,6 +961,11 @@ textarea:disabled {
   transition: opacity 140ms ease;
 }
 
-.send-button:hover:not(:disabled) { opacity: 0.85; }
-.send-button:disabled { opacity: 0.35; cursor: not-allowed; }
+.send-button:hover:not(:disabled) {
+  opacity: 0.85;
+}
+.send-button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
 </style>

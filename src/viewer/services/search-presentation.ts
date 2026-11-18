@@ -1,10 +1,5 @@
 import { parseSearchQuery } from '../../db/utils.js';
-import type {
-  MessageSearchMode,
-  ParsedSearchQuery,
-  SearchAtom,
-  SearchExpression,
-} from '../../db/types.js';
+import type { MessageSearchMode, ParsedSearchQuery, SearchAtom, SearchExpression } from '../../db/types.js';
 import { WEIBO_AUDIO_FID_MARKER, WEIBO_MEDIA_TYPES, WEIBO_MESSAGE_TYPES } from '../../types.js';
 import { hasLinkedSharePayload } from '../../weibo/payload-shape.js';
 
@@ -83,9 +78,10 @@ function matchesMediaType(row: Record<string, unknown>, filter: string): boolean
   const mediaType: number | undefined = numericField(row, 'mediaType');
   const messageType: number | undefined = numericField(row, 'messageType');
   const assets: Array<Record<string, unknown>> = Array.isArray(row.assets)
-    ? row.assets.filter((asset): asset is Record<string, unknown> => (
-      typeof asset === 'object' && asset !== null && !Array.isArray(asset)
-    ))
+    ? row.assets.filter(
+        (asset): asset is Record<string, unknown> =>
+          typeof asset === 'object' && asset !== null && !Array.isArray(asset),
+      )
     : [];
   switch (filter.toLowerCase()) {
     case 'img':
@@ -100,8 +96,7 @@ function matchesMediaType(row: Record<string, unknown>, filter: string): boolean
       return mediaType === WEIBO_MEDIA_TYPES.LINK;
     case 'emoticon':
     case 'emoji':
-      return mediaType === WEIBO_MEDIA_TYPES.EMOTICON_CARD
-        || mediaType === WEIBO_MEDIA_TYPES.ANIMATED_EMOJI;
+      return mediaType === WEIBO_MEDIA_TYPES.EMOTICON_CARD || mediaType === WEIBO_MEDIA_TYPES.ANIMATED_EMOJI;
     case 'red_envelope':
     case 'redenvelope':
     case 'hongbao':
@@ -115,8 +110,14 @@ function matchesMediaType(row: Record<string, unknown>, filter: string): boolean
       return (mediaType ?? WEIBO_MEDIA_TYPES.TEXT) === WEIBO_MEDIA_TYPES.TEXT;
     case 'audio':
     case 'voice':
-      return mediaType === WEIBO_MEDIA_TYPES.AUDIO || assets.some((asset) => asset.assetType === 'audio'
-        || asset.assetType === 'fid' && asset.title === WEIBO_AUDIO_FID_MARKER);
+      return (
+        mediaType === WEIBO_MEDIA_TYPES.AUDIO ||
+        assets.some(
+          (asset) =>
+            asset.assetType === 'audio' ||
+            (asset.assetType === 'fid' && asset.title === WEIBO_AUDIO_FID_MARKER),
+        )
+      );
     default:
       return false;
   }
@@ -125,11 +126,13 @@ function matchesMediaType(row: Record<string, unknown>, filter: string): boolean
 function atomMatches(row: Record<string, unknown>, atom: SearchAtom): boolean {
   if (atom.kind === 'mediaType') return matchesMediaType(row, atom.filter);
   if (atom.kind === 'sender') {
-    return [stringField(row, 'senderName'), stringField(row, 'senderUid')]
-      .some((value) => value.includes(atom.term));
+    return [stringField(row, 'senderName'), stringField(row, 'senderUid')].some((value) =>
+      value.includes(atom.term),
+    );
   }
-  return [stringField(row, 'content'), stringField(row, 'senderName'), stringField(row, 'senderUid')]
-    .some((value) => value.includes(atom.term));
+  return [stringField(row, 'content'), stringField(row, 'senderName'), stringField(row, 'senderUid')].some(
+    (value) => value.includes(atom.term),
+  );
 }
 
 /**
@@ -148,9 +151,8 @@ function evaluateSearchExpression(
     const atomMatched: boolean = atomMatches(row, expression.atom);
     return {
       matched: positive ? atomMatched : !atomMatched,
-      highlightAtoms: positive && atomMatched && expression.atom.kind !== 'mediaType'
-        ? [expression.atom]
-        : [],
+      highlightAtoms:
+        positive && atomMatched && expression.atom.kind !== 'mediaType' ? [expression.atom] : [],
     };
   }
   if (expression.type === 'not') {
@@ -163,9 +165,7 @@ function evaluateSearchExpression(
   if (useAnd) {
     return {
       matched: left.matched && right.matched,
-      highlightAtoms: left.matched && right.matched
-        ? [...left.highlightAtoms, ...right.highlightAtoms]
-        : [],
+      highlightAtoms: left.matched && right.matched ? [...left.highlightAtoms, ...right.highlightAtoms] : [],
     };
   }
   const matched: boolean = left.matched || right.matched;
@@ -181,9 +181,11 @@ function collectHighlights(row: Record<string, unknown>, parsed: ParsedSearchQue
   const evaluation: SearchEvaluation = evaluateSearchExpression(row, parsed.expression);
   const candidates: SearchHighlightCandidate[] = evaluation.highlightAtoms
     .filter((atom): atom is Extract<SearchAtom, { kind: 'text' | 'sender' }> => atom.kind !== 'mediaType')
-    .map((atom) => atom.kind === 'sender'
-      ? { term: atom.term, fields: ['senderName', 'senderUid'] as SearchHighlightField[] }
-      : { term: atom.term, fields: ['content', 'senderName', 'senderUid'] as SearchHighlightField[] });
+    .map((atom) =>
+      atom.kind === 'sender'
+        ? { term: atom.term, fields: ['senderName', 'senderUid'] as SearchHighlightField[] }
+        : { term: atom.term, fields: ['content', 'senderName', 'senderUid'] as SearchHighlightField[] },
+    );
   const highlights: SearchHighlight[] = [];
   const seen: Set<string> = new Set<string>();
   for (const candidate of candidates) {
@@ -196,18 +198,19 @@ function collectHighlights(row: Record<string, unknown>, parsed: ParsedSearchQue
       }
     }
   }
-  return highlights.sort((left, right) => (
-    left.field.localeCompare(right.field) || left.start - right.start || left.end - right.end
-  ));
+  return highlights.sort(
+    (left, right) =>
+      left.field.localeCompare(right.field) || left.start - right.start || left.end - right.end,
+  );
 }
 
 function buildSnippet(content: string, highlights: SearchHighlight[]): string | null {
   if (!content) return null;
-  const contentHit: SearchHighlight | undefined = highlights.find((highlight) => highlight.field === 'content');
+  const contentHit: SearchHighlight | undefined = highlights.find(
+    (highlight) => highlight.field === 'content',
+  );
   if (!contentHit) {
-    return content.length <= SNIPPET_MAX_LENGTH
-      ? content
-      : `${content.slice(0, SNIPPET_MAX_LENGTH - 1)}…`;
+    return content.length <= SNIPPET_MAX_LENGTH ? content : `${content.slice(0, SNIPPET_MAX_LENGTH - 1)}…`;
   }
   let start: number = Math.max(0, contentHit.start - SNIPPET_LEADING_CONTEXT);
   let end: number = Math.min(content.length, start + SNIPPET_MAX_LENGTH);
@@ -226,22 +229,28 @@ export function presentSearchMatch(row: Record<string, unknown>, rawSearch: stri
   return presentParsedSearchMatch(row, parseSearchQuery(rawSearch));
 }
 
-function presentParsedSearchMatch(row: Record<string, unknown>, parsed: ParsedSearchQuery): SearchMatchPresentation {
+function presentParsedSearchMatch(
+  row: Record<string, unknown>,
+  parsed: ParsedSearchQuery,
+): SearchMatchPresentation {
   const highlights: SearchHighlight[] = collectHighlights(row, parsed);
   const rawScore: unknown = row._searchScore;
-  const score: number = typeof rawScore === 'number' && Number.isFinite(rawScore)
-    ? Math.round(rawScore * 1_000_000) / 1_000_000
-    : 0;
+  const score: number =
+    typeof rawScore === 'number' && Number.isFinite(rawScore)
+      ? Math.round(rawScore * 1_000_000) / 1_000_000
+      : 0;
   const rawMode: unknown = row._searchMode;
   const mode: MessageSearchMode = rawMode === 'semantic' || rawMode === 'hybrid' ? rawMode : 'lexical';
   const rawLexicalScore: unknown = row._lexicalScore ?? (mode === 'lexical' ? rawScore : undefined);
-  const lexicalScore: number | null = typeof rawLexicalScore === 'number' && Number.isFinite(rawLexicalScore)
-    ? Math.round(rawLexicalScore * 1_000_000) / 1_000_000
-    : null;
+  const lexicalScore: number | null =
+    typeof rawLexicalScore === 'number' && Number.isFinite(rawLexicalScore)
+      ? Math.round(rawLexicalScore * 1_000_000) / 1_000_000
+      : null;
   const rawSemanticScore: unknown = row._semanticScore;
-  const semanticScore: number | null = typeof rawSemanticScore === 'number' && Number.isFinite(rawSemanticScore)
-    ? Math.round(rawSemanticScore * 1_000_000) / 1_000_000
-    : null;
+  const semanticScore: number | null =
+    typeof rawSemanticScore === 'number' && Number.isFinite(rawSemanticScore)
+      ? Math.round(rawSemanticScore * 1_000_000) / 1_000_000
+      : null;
   return {
     score,
     mode,
@@ -258,7 +267,8 @@ export function presentSearchRows(
   rawSearch: string | undefined,
   includeSearchMetadata = true,
 ): Array<Record<string, unknown>> {
-  const parsed = includeSearchMetadata && rows.length && rawSearch?.trim() ? parseSearchQuery(rawSearch) : undefined;
+  const parsed =
+    includeSearchMetadata && rows.length && rawSearch?.trim() ? parseSearchQuery(rawSearch) : undefined;
   return rows.map((row: Record<string, unknown>): Record<string, unknown> => {
     const {
       _searchScore: _discardedScore,
@@ -268,8 +278,6 @@ export function presentSearchRows(
       ...publicFields
     } = row;
     const publicRow: Record<string, unknown> = publicFields;
-    return parsed
-      ? { ...publicRow, search: presentParsedSearchMatch(row, parsed) }
-      : publicRow;
+    return parsed ? { ...publicRow, search: presentParsedSearchMatch(row, parsed) } : publicRow;
   });
 }

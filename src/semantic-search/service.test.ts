@@ -22,7 +22,7 @@ const config: SemanticSearchConfig = {
 };
 
 function unitVector(dimension: number): number[] {
-  return Array.from({ length: 1536 }, (_, index) => index === dimension ? 1 : 0);
+  return Array.from({ length: 1536 }, (_, index) => (index === dimension ? 1 : 0));
 }
 
 class DeterministicProvider implements EmbeddingProvider {
@@ -41,15 +41,26 @@ describe('SemanticSearchService', () => {
     const db = await createTestDatabase();
     try {
       await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'semantic-account', profileDir: '/tmp/semantic-account' });
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'semantic-account',
+        profileDir: '/tmp/semantic-account',
+      });
       await db.groups.upsertGroup('semantic-account', 'semantic-group', 'Semantic Group');
       await db.messages.upsertMessage({
-        accountId: 'semantic-account', groupId: 'semantic-group', messageId: '1', messageTime: 100,
-        content: 'The vehicle stopped working on the highway', rawJson: {},
+        accountId: 'semantic-account',
+        groupId: 'semantic-group',
+        messageId: '1',
+        messageTime: 100,
+        content: 'The vehicle stopped working on the highway',
+        rawJson: {},
       });
       await db.messages.upsertMessage({
-        accountId: 'semantic-account', groupId: 'semantic-group', messageId: '2', messageTime: 200,
-        content: 'The lunch menu is ready', rawJson: {},
+        accountId: 'semantic-account',
+        groupId: 'semantic-group',
+        messageId: '2',
+        messageTime: 200,
+        content: 'The lunch menu is ready',
+        rawJson: {},
       });
 
       const service = new SemanticSearchService(db, config, new DeterministicProvider());
@@ -58,20 +69,36 @@ describe('SemanticSearchService', () => {
       assert.equal(status.ready, 2);
       assert.equal(status.coverage, 1);
 
-      const result = await service.searchMessages({
-        accountId: 'semantic-account', groupId: 'semantic-group', search: 'car failure',
-        sort: 'relevance', searchMode: 'semantic', order: 'desc', limit: 1,
-      }, 'semantic');
+      const result = await service.searchMessages(
+        {
+          accountId: 'semantic-account',
+          groupId: 'semantic-group',
+          search: 'car failure',
+          sort: 'relevance',
+          searchMode: 'semantic',
+          order: 'desc',
+          limit: 1,
+        },
+        'semantic',
+      );
       assert.equal(result.execution?.semanticApplied, true);
       assert.equal(result.execution?.appliedMode, 'semantic');
       assert.equal(result.page.messages[0]?.messageId, '1');
       assert.equal(result.page.messages[0]?._semanticScore, 1);
       assert.equal(result.page.nextCursor?.searchMode, 'semantic');
 
-      const hybrid = await service.searchMessages({
-        accountId: 'semantic-account', groupId: 'semantic-group', search: 'lunch menu',
-        sort: 'relevance', searchMode: 'hybrid', order: 'desc', limit: 2,
-      }, 'hybrid');
+      const hybrid = await service.searchMessages(
+        {
+          accountId: 'semantic-account',
+          groupId: 'semantic-group',
+          search: 'lunch menu',
+          sort: 'relevance',
+          searchMode: 'hybrid',
+          order: 'desc',
+          limit: 2,
+        },
+        'hybrid',
+      );
       assert.equal(hybrid.execution?.appliedMode, 'hybrid');
       assert.equal(hybrid.page.messages[0]?.messageId, '2');
       assert.equal(hybrid.page.messages[0]?._searchMode, 'hybrid');
@@ -79,32 +106,58 @@ describe('SemanticSearchService', () => {
       assert.equal(hybrid.page.messages[0]?._semanticScore, 1);
 
       await db.messages.upsertMessage({
-        accountId: 'semantic-account', groupId: 'semantic-group', messageId: '1', messageTime: 100,
-        content: 'The vehicle stopped working on the highway', rawJson: { refreshed: true },
+        accountId: 'semantic-account',
+        groupId: 'semantic-group',
+        messageId: '1',
+        messageTime: 100,
+        content: 'The vehicle stopped working on the highway',
+        rawJson: { refreshed: true },
       });
       const metadataOnlyUpdate = await db.messageEmbeddings.searchCandidates({
-        accountId: 'semantic-account', groupId: 'semantic-group', senderTerms: [],
-        model: config.model, embedding: unitVector(0), limit: 20,
+        accountId: 'semantic-account',
+        groupId: 'semantic-group',
+        senderTerms: [],
+        model: config.model,
+        embedding: unitVector(0),
+        limit: 20,
       });
       assert.ok(metadataOnlyUpdate.some((candidate) => candidate.messageId === '1'));
 
       await db.messages.upsertMessage({
-        accountId: 'semantic-account', groupId: 'semantic-group', messageId: '1', messageTime: 100,
-        content: 'Database maintenance completed', rawJson: {},
+        accountId: 'semantic-account',
+        groupId: 'semantic-group',
+        messageId: '1',
+        messageTime: 100,
+        content: 'Database maintenance completed',
+        rawJson: {},
       });
       const staleExcluded = await db.messageEmbeddings.searchCandidates({
-        accountId: 'semantic-account', groupId: 'semantic-group', senderTerms: [],
-        model: config.model, embedding: unitVector(0), limit: 20,
+        accountId: 'semantic-account',
+        groupId: 'semantic-group',
+        senderTerms: [],
+        model: config.model,
+        embedding: unitVector(0),
+        limit: 20,
       });
       assert.ok(!staleExcluded.some((candidate) => candidate.messageId === '1'));
 
       const searchCandidates = db.messageEmbeddings.searchCandidates.bind(db.messageEmbeddings);
-      db.messageEmbeddings.searchCandidates = async () => { throw new Error('vector index unavailable'); };
+      db.messageEmbeddings.searchCandidates = async () => {
+        throw new Error('vector index unavailable');
+      };
       try {
-        const fallback = await service.searchMessages({
-          accountId: 'semantic-account', groupId: 'semantic-group', search: 'Database maintenance',
-          sort: 'relevance', searchMode: 'semantic', order: 'desc', limit: 10,
-        }, 'semantic');
+        const fallback = await service.searchMessages(
+          {
+            accountId: 'semantic-account',
+            groupId: 'semantic-group',
+            search: 'Database maintenance',
+            sort: 'relevance',
+            searchMode: 'semantic',
+            order: 'desc',
+            limit: 10,
+          },
+          'semantic',
+        );
         assert.equal(fallback.execution?.appliedMode, 'lexical');
         assert.equal(fallback.execution?.fallbackReason, 'index_error');
         assert.equal(fallback.page.messages[0]?.messageId, '1');
@@ -120,12 +173,23 @@ describe('SemanticSearchService', () => {
     const db = await createTestDatabase();
     try {
       await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'failed-account', profileDir: '/tmp/failed-account' });
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'failed-account',
+        profileDir: '/tmp/failed-account',
+      });
       await db.groups.upsertGroup('failed-account', 'failed-group', 'Failed Group');
       await db.messages.upsertMessage({
-        accountId: 'failed-account', groupId: 'failed-group', messageId: '1', content: 'needs embedding', rawJson: {},
+        accountId: 'failed-account',
+        groupId: 'failed-group',
+        messageId: '1',
+        content: 'needs embedding',
+        rawJson: {},
       });
-      const provider: EmbeddingProvider = { embed: async () => { throw new Error('provider secret failure detail'); } };
+      const provider: EmbeddingProvider = {
+        embed: async () => {
+          throw new Error('provider secret failure detail');
+        },
+      };
       const service = new SemanticSearchService(db, config, provider);
       assert.equal(await service.runIndexBatch(), 0);
       const status = await service.status();
@@ -133,10 +197,19 @@ describe('SemanticSearchService', () => {
       assert.match(status.lastError ?? '', /provider secret failure detail/);
       assert.equal(await service.runIndexBatch(), 0);
       assert.match((await service.status()).lastError ?? '', /provider secret failure detail/);
-      assert.equal((await db.messageEmbeddings.searchCandidates({
-        accountId: 'failed-account', groupId: 'failed-group', senderTerms: [],
-        model: config.model, embedding: unitVector(0), limit: 20,
-      })).length, 0);
+      assert.equal(
+        (
+          await db.messageEmbeddings.searchCandidates({
+            accountId: 'failed-account',
+            groupId: 'failed-group',
+            senderTerms: [],
+            model: config.model,
+            embedding: unitVector(0),
+            limit: 20,
+          })
+        ).length,
+        0,
+      );
     } finally {
       await db.close();
     }
@@ -161,18 +234,25 @@ describe('SemanticSearchService', () => {
           rawJson: {},
         });
       }
-      const service = new SemanticSearchService(db, { ...config, batchSize: 32 }, new DeterministicProvider());
+      const service = new SemanticSearchService(
+        db,
+        { ...config, batchSize: 32 },
+        new DeterministicProvider(),
+      );
       assert.equal(await service.runIndexBatch(), 21);
 
-      const result = await service.searchMessages({
-        accountId: 'bounded-account',
-        groupId: 'bounded-group',
-        search: 'concept',
-        sort: 'relevance',
-        searchMode: 'semantic',
-        order: 'desc',
-        limit: 1,
-      }, 'semantic');
+      const result = await service.searchMessages(
+        {
+          accountId: 'bounded-account',
+          groupId: 'bounded-group',
+          search: 'concept',
+          sort: 'relevance',
+          searchMode: 'semantic',
+          order: 'desc',
+          limit: 1,
+        },
+        'semantic',
+      );
       assert.equal(result.execution?.candidateLimit, 20);
       assert.equal(result.execution?.semanticCandidateCount, 20);
       assert.equal(result.execution?.candidateSetTruncated, true);
@@ -192,32 +272,54 @@ describe('SemanticSearchService', () => {
       });
       await db.groups.upsertGroup('boolean-account', 'boolean-group', 'Boolean Group');
       await db.messages.upsertMessage({
-        accountId: 'boolean-account', groupId: 'boolean-group', messageId: '1', messageTime: 100,
-        content: 'foo only', rawJson: {},
-      });
-      await db.messages.upsertMessage({
-        accountId: 'boolean-account', groupId: 'boolean-group', messageId: '2', messageTime: 200,
-        content: 'foo and bar', rawJson: {},
-      });
-      await db.messages.upsertMessage({
-        accountId: 'boolean-account', groupId: 'boolean-group', messageId: '3', messageTime: 300,
-        content: 'bar only', rawJson: {},
-      });
-
-      const service = new SemanticSearchService(db, { ...config, candidateLimit: 20 }, new DeterministicProvider());
-      assert.equal(await service.runIndexBatch(), 3);
-      const result = await service.searchMessages({
         accountId: 'boolean-account',
         groupId: 'boolean-group',
-        search: 'foo AND bar',
-        sort: 'relevance',
-        searchMode: 'semantic',
-        order: 'desc',
-        limit: 10,
-      }, 'semantic');
+        messageId: '1',
+        messageTime: 100,
+        content: 'foo only',
+        rawJson: {},
+      });
+      await db.messages.upsertMessage({
+        accountId: 'boolean-account',
+        groupId: 'boolean-group',
+        messageId: '2',
+        messageTime: 200,
+        content: 'foo and bar',
+        rawJson: {},
+      });
+      await db.messages.upsertMessage({
+        accountId: 'boolean-account',
+        groupId: 'boolean-group',
+        messageId: '3',
+        messageTime: 300,
+        content: 'bar only',
+        rawJson: {},
+      });
+
+      const service = new SemanticSearchService(
+        db,
+        { ...config, candidateLimit: 20 },
+        new DeterministicProvider(),
+      );
+      assert.equal(await service.runIndexBatch(), 3);
+      const result = await service.searchMessages(
+        {
+          accountId: 'boolean-account',
+          groupId: 'boolean-group',
+          search: 'foo AND bar',
+          sort: 'relevance',
+          searchMode: 'semantic',
+          order: 'desc',
+          limit: 10,
+        },
+        'semantic',
+      );
 
       assert.equal(result.execution?.semanticApplied, true);
-      assert.deepEqual(result.page.messages.map((message) => message.messageId), ['2']);
+      assert.deepEqual(
+        result.page.messages.map((message) => message.messageId),
+        ['2'],
+      );
     } finally {
       await db.close();
     }

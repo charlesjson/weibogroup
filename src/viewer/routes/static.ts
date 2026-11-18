@@ -25,15 +25,21 @@ export async function registerStaticRoutes(app: FastifyInstance, context: Viewer
     const rawPath = request.url.split('?')[0];
     const isLoginPath = rawPath === '/login';
     const isViewerPath = rawPath === '/' || rawPath === '/index.html';
-    const isAdminPath = rawPath === '/admin' || rawPath === '/admin/'
-      || rawPath === '/admin.html' || rawPath.startsWith('/admin/');
+    const isAdminPath =
+      rawPath === '/admin' ||
+      rawPath === '/admin/' ||
+      rawPath === '/admin.html' ||
+      rawPath.startsWith('/admin/');
     if (!isLoginPath && !isViewerPath && !isAdminPath) return;
 
     const session = await resolveBrowserSession(request, context.db);
     if (isLoginPath) {
       if (!session) return;
       const callback = new URL(request.url, 'https://weibogroup.invalid').searchParams.get('callback');
-      return reply.code(302).header('cache-control', htmlCacheControl).redirect(safeAuthenticationCallback(callback));
+      return reply
+        .code(302)
+        .header('cache-control', htmlCacheControl)
+        .redirect(safeAuthenticationCallback(callback));
     }
     if (!session) {
       return reply.code(302).header('cache-control', htmlCacheControl).redirect(loginLocation(request.url));
@@ -45,8 +51,11 @@ export async function registerStaticRoutes(app: FastifyInstance, context: Viewer
     const rawPath = request.url.split('?')[0];
     const isLoginPath = rawPath === '/login';
     const isViewerPath = rawPath === '/' || rawPath === '/index.html';
-    const isAdminPath = rawPath === '/admin' || rawPath === '/admin/'
-      || rawPath === '/admin.html' || rawPath.startsWith('/admin/');
+    const isAdminPath =
+      rawPath === '/admin' ||
+      rawPath === '/admin/' ||
+      rawPath === '/admin.html' ||
+      rawPath.startsWith('/admin/');
 
     if (isLoginPath) {
       reply.header('cache-control', htmlCacheControl);

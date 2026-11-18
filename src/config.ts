@@ -117,31 +117,43 @@ export function loadConfig(path?: string): AppConfig {
   }
 
   const rawCatchupRange = raw.catchupIntervalMsRange;
-  const catchupIntervalMsRange: [number, number] = Array.isArray(rawCatchupRange) && rawCatchupRange.length >= 2
-    ? [Number(rawCatchupRange[0]), Number(rawCatchupRange[1])]
-    : [3000, 8000];
+  const catchupIntervalMsRange: [number, number] =
+    Array.isArray(rawCatchupRange) && rawCatchupRange.length >= 2
+      ? [Number(rawCatchupRange[0]), Number(rawCatchupRange[1])]
+      : [3000, 8000];
   const rawSemanticSearch = (raw.semanticSearch ?? {}) as Partial<SemanticSearchConfig>;
-  const registrationEnabled = parseBooleanSetting(
-    process.env.REGISTRATION_ENABLED !== undefined ? process.env.REGISTRATION_ENABLED : raw.registrationEnabled,
-    'REGISTRATION_ENABLED',
-  ) ?? true;
-  const semanticSearchEnabled = parseBooleanSetting(
-    process.env.SEMANTIC_SEARCH_ENABLED !== undefined
-      ? process.env.SEMANTIC_SEARCH_ENABLED
-      : rawSemanticSearch.enabled,
-    'SEMANTIC_SEARCH_ENABLED',
-  ) ?? false;
+  const registrationEnabled =
+    parseBooleanSetting(
+      process.env.REGISTRATION_ENABLED !== undefined
+        ? process.env.REGISTRATION_ENABLED
+        : raw.registrationEnabled,
+      'REGISTRATION_ENABLED',
+    ) ?? true;
+  const semanticSearchEnabled =
+    parseBooleanSetting(
+      process.env.SEMANTIC_SEARCH_ENABLED !== undefined
+        ? process.env.SEMANTIC_SEARCH_ENABLED
+        : rawSemanticSearch.enabled,
+      'SEMANTIC_SEARCH_ENABLED',
+    ) ?? false;
   const semanticSearch: SemanticSearchConfig = {
     enabled: semanticSearchEnabled,
-    baseUrl: (process.env.EMBEDDING_BASE_URL
-      || (typeof rawSemanticSearch.baseUrl === 'string' ? rawSemanticSearch.baseUrl : '')
-      || 'https://api.openai.com/v1').trim(),
-    apiKey: (process.env.EMBEDDING_API_KEY
-      || (typeof rawSemanticSearch.apiKey === 'string' ? rawSemanticSearch.apiKey : '')
-      || undefined)?.trim() || undefined,
-    model: (process.env.EMBEDDING_MODEL
-      || (typeof rawSemanticSearch.model === 'string' ? rawSemanticSearch.model : '')
-      || 'text-embedding-3-small').trim(),
+    baseUrl: (
+      process.env.EMBEDDING_BASE_URL ||
+      (typeof rawSemanticSearch.baseUrl === 'string' ? rawSemanticSearch.baseUrl : '') ||
+      'https://api.openai.com/v1'
+    ).trim(),
+    apiKey:
+      (
+        process.env.EMBEDDING_API_KEY ||
+        (typeof rawSemanticSearch.apiKey === 'string' ? rawSemanticSearch.apiKey : '') ||
+        undefined
+      )?.trim() || undefined,
+    model: (
+      process.env.EMBEDDING_MODEL ||
+      (typeof rawSemanticSearch.model === 'string' ? rawSemanticSearch.model : '') ||
+      'text-embedding-3-small'
+    ).trim(),
     dimensions: SEMANTIC_SEARCH_DIMENSIONS,
     batchSize: rawSemanticSearch.batchSize ?? 64,
     pollIntervalMs: rawSemanticSearch.pollIntervalMs ?? 5000,
@@ -156,24 +168,33 @@ export function loadConfig(path?: string): AppConfig {
   const rawProvider: unknown = process.env.LLM_PROVIDER ?? rawLlm.provider ?? 'openai';
   const provider: LlmProvider | undefined = normalizeLlmProvider(rawProvider);
   if (!provider) {
-    throw new Error(`LLM_PROVIDER must be one of openai, deepseek, volcengine, opencodego (or opencode-go), or custom; got ${String(rawProvider)}`);
+    throw new Error(
+      `LLM_PROVIDER must be one of openai, deepseek, volcengine, opencodego (or opencode-go), or custom; got ${String(rawProvider)}`,
+    );
   }
   const providerPreset: LlmProviderPreset = LLM_PROVIDER_PRESETS[provider];
   const rawEffort: unknown = process.env.LLM_EFFORT ?? rawLlm.effort;
-  const effort: LlmReasoningEffort | undefined = rawEffort === undefined || rawEffort === null || rawEffort === ''
-    ? undefined
-    : String(rawEffort).trim().toLowerCase() as LlmReasoningEffort;
+  const effort: LlmReasoningEffort | undefined =
+    rawEffort === undefined || rawEffort === null || rawEffort === ''
+      ? undefined
+      : (String(rawEffort).trim().toLowerCase() as LlmReasoningEffort);
   if (effort !== undefined && !isLlmReasoningEffort(effort)) {
     throw new Error(`LLM_EFFORT must be one of low, medium, or high; got ${String(rawEffort)}`);
   }
-  const configuredBaseUrl: string | undefined = process.env.LLM_BASE_URL
-    || (typeof rawLlm.baseUrl === 'string' && rawLlm.baseUrl.trim() ? rawLlm.baseUrl.trim() : undefined);
-  const configuredModel: string = (process.env.LLM_MODEL
-    || (typeof rawLlm.model === 'string' ? rawLlm.model : '')
-    || providerPreset.model).trim();
+  const configuredBaseUrl: string | undefined =
+    process.env.LLM_BASE_URL ||
+    (typeof rawLlm.baseUrl === 'string' && rawLlm.baseUrl.trim() ? rawLlm.baseUrl.trim() : undefined);
+  const configuredModel: string = (
+    process.env.LLM_MODEL ||
+    (typeof rawLlm.model === 'string' ? rawLlm.model : '') ||
+    providerPreset.model
+  ).trim();
   const configuredProtocol: unknown = process.env.LLM_PROTOCOL ?? rawLlm.protocol;
-  if (configuredProtocol === undefined || configuredProtocol === null
-    || (typeof configuredProtocol === 'string' && configuredProtocol.trim() === '')) {
+  if (
+    configuredProtocol === undefined ||
+    configuredProtocol === null ||
+    (typeof configuredProtocol === 'string' && configuredProtocol.trim() === '')
+  ) {
     throw new Error('LLM_PROTOCOL or llm.protocol must be explicitly configured');
   }
   const protocol: LlmTransportProtocol = parseLlmTransportProtocol(
@@ -181,47 +202,67 @@ export function loadConfig(path?: string): AppConfig {
     process.env.LLM_PROTOCOL !== undefined ? 'LLM_PROTOCOL' : 'llm.protocol',
   );
   const providerApiKey: string | undefined = resolveLlmProviderApiKey(providerPreset);
-  const llmEnabled: boolean = parseBooleanSetting(
-    process.env.LLM_ENABLED !== undefined ? process.env.LLM_ENABLED : rawLlm.enabled,
-    'LLM_ENABLED',
-  ) ?? false;
+  const llmEnabled: boolean =
+    parseBooleanSetting(
+      process.env.LLM_ENABLED !== undefined ? process.env.LLM_ENABLED : rawLlm.enabled,
+      'LLM_ENABLED',
+    ) ?? false;
   const llm: LlmConfig = {
     enabled: llmEnabled,
     provider,
     protocol,
     baseUrl: configuredBaseUrl || providerPreset.baseUrl,
-    apiKey: (process.env.LLM_API_KEY
-      || providerApiKey
-      || (typeof rawLlm.apiKey === 'string' ? rawLlm.apiKey : '')
-      || undefined)?.trim() || undefined,
+    apiKey:
+      (
+        process.env.LLM_API_KEY ||
+        providerApiKey ||
+        (typeof rawLlm.apiKey === 'string' ? rawLlm.apiKey : '') ||
+        undefined
+      )?.trim() || undefined,
     model: configuredModel,
     effort,
     maxMessages: Number(process.env.LLM_MAX_MESSAGES ?? rawLlm.maxMessages ?? 2_000),
     maxInputCharacters: Number(
-      process.env.LLM_MAX_INPUT_CHARACTERS
-      ?? rawLlm.maxInputCharacters
-      ?? LLM_BUDGET_LIMITS.inputCharacters.default,
+      process.env.LLM_MAX_INPUT_CHARACTERS ??
+        rawLlm.maxInputCharacters ??
+        LLM_BUDGET_LIMITS.inputCharacters.default,
     ),
     maxOutputTokens: Number(
-      process.env.LLM_MAX_OUTPUT_TOKENS
-      ?? rawLlm.maxOutputTokens
-      ?? LLM_BUDGET_LIMITS.outputTokens.default,
+      process.env.LLM_MAX_OUTPUT_TOKENS ?? rawLlm.maxOutputTokens ?? LLM_BUDGET_LIMITS.outputTokens.default,
     ),
     requestsPerWindow: Number(process.env.LLM_REQUESTS_PER_WINDOW ?? rawLlm.requestsPerWindow ?? 10),
-    rateLimitWindowSeconds: Number(process.env.LLM_RATE_LIMIT_WINDOW_SECONDS ?? rawLlm.rateLimitWindowSeconds ?? 60),
-    maxConcurrentRequests: Number(process.env.LLM_MAX_CONCURRENT_REQUESTS ?? rawLlm.maxConcurrentRequests ?? 2),
-    requestTimeoutMs: Number(process.env.LLM_REQUEST_TIMEOUT_MS ?? rawLlm.requestTimeoutMs ?? DEFAULT_LLM_REQUEST_TIMEOUT_MS),
-    maxResponseBytes: Number(process.env.LLM_MAX_RESPONSE_BYTES ?? rawLlm.maxResponseBytes ?? DEFAULT_LLM_MAX_RESPONSE_BYTES),
-    maxQueuedJobsPerUser: Number(process.env.LLM_MAX_QUEUED_JOBS_PER_USER ?? rawLlm.maxQueuedJobsPerUser ?? DEFAULT_LLM_MAX_QUEUED_JOBS_PER_USER),
+    rateLimitWindowSeconds: Number(
+      process.env.LLM_RATE_LIMIT_WINDOW_SECONDS ?? rawLlm.rateLimitWindowSeconds ?? 60,
+    ),
+    maxConcurrentRequests: Number(
+      process.env.LLM_MAX_CONCURRENT_REQUESTS ?? rawLlm.maxConcurrentRequests ?? 2,
+    ),
+    requestTimeoutMs: Number(
+      process.env.LLM_REQUEST_TIMEOUT_MS ?? rawLlm.requestTimeoutMs ?? DEFAULT_LLM_REQUEST_TIMEOUT_MS,
+    ),
+    maxResponseBytes: Number(
+      process.env.LLM_MAX_RESPONSE_BYTES ?? rawLlm.maxResponseBytes ?? DEFAULT_LLM_MAX_RESPONSE_BYTES,
+    ),
+    maxQueuedJobsPerUser: Number(
+      process.env.LLM_MAX_QUEUED_JOBS_PER_USER ??
+        rawLlm.maxQueuedJobsPerUser ??
+        DEFAULT_LLM_MAX_QUEUED_JOBS_PER_USER,
+    ),
   };
   const webPort: number = raw.webPort ?? 8787;
 
   const result: AppConfig = {
     chatUrl: raw.chatUrl || 'https://api.weibo.com/chat#/chat',
     profileDir: raw.profileDir || '.weibo-profile',
-    profilesRootDir: process.env.WEIBO_PROFILES_DIR
-      || (typeof raw.profilesRootDir === 'string' && raw.profilesRootDir.trim() ? raw.profilesRootDir.trim() : 'profiles'),
-    databaseUrl: raw.databaseUrl || process.env.WEIBO_CHAT_DB_URL || 'postgres://postgres:postgres@localhost:5432/weibogroup',
+    profilesRootDir:
+      process.env.WEIBO_PROFILES_DIR ||
+      (typeof raw.profilesRootDir === 'string' && raw.profilesRootDir.trim()
+        ? raw.profilesRootDir.trim()
+        : 'profiles'),
+    databaseUrl:
+      raw.databaseUrl ||
+      process.env.WEIBO_CHAT_DB_URL ||
+      'postgres://postgres:postgres@localhost:5432/weibogroup',
     captureDir: raw.captureDir || 'captures',
     pollIntervalMs: raw.pollIntervalMs ?? 15_000,
     contactSyncIntervalMs: raw.contactSyncIntervalMs ?? 15 * 60 * 1000,
@@ -231,15 +272,18 @@ export function loadConfig(path?: string): AppConfig {
     queryCount: raw.queryCount ?? 20,
     webPort,
     publicBaseUrl: normalizePublicBaseUrl(
-      process.env.WEIBOGROUP_PUBLIC_BASE_URL
-        || (typeof raw.publicBaseUrl === 'string' ? raw.publicBaseUrl : '')
-        || `http://localhost:${webPort}`,
+      process.env.WEIBOGROUP_PUBLIC_BASE_URL ||
+        (typeof raw.publicBaseUrl === 'string' ? raw.publicBaseUrl : '') ||
+        `http://localhost:${webPort}`,
     ),
     headless: raw.headless ?? true,
     executablePath: raw.executablePath,
     chromiumArgs: Array.isArray(raw.chromiumArgs) ? raw.chromiumArgs.map((value) => String(value)) : [],
     redisUrl: typeof raw.redisUrl === 'string' && raw.redisUrl.trim() ? raw.redisUrl : undefined,
-    redisChannel: typeof raw.redisChannel === 'string' && raw.redisChannel.trim() ? raw.redisChannel : 'weibogroup:group-updates',
+    redisChannel:
+      typeof raw.redisChannel === 'string' && raw.redisChannel.trim()
+        ? raw.redisChannel
+        : 'weibogroup:group-updates',
     redisConnectTimeoutMs: raw.redisConnectTimeoutMs ?? 2000,
     registrationEnabled,
     semanticSearch,
@@ -262,8 +306,14 @@ export function loadConfig(path?: string): AppConfig {
   if (result.pollIntervalMs < 1000) {
     throw new Error(`pollIntervalMs must be >= 1000, got ${result.pollIntervalMs}`);
   }
-  if (!Number.isInteger(result.contactSyncIntervalMs) || result.contactSyncIntervalMs < 60_000 || result.contactSyncIntervalMs > 24 * 60 * 60 * 1000) {
-    throw new Error(`contactSyncIntervalMs must be an integer from 60000 to 86400000, got ${result.contactSyncIntervalMs}`);
+  if (
+    !Number.isInteger(result.contactSyncIntervalMs) ||
+    result.contactSyncIntervalMs < 60_000 ||
+    result.contactSyncIntervalMs > 24 * 60 * 60 * 1000
+  ) {
+    throw new Error(
+      `contactSyncIntervalMs must be an integer from 60000 to 86400000, got ${result.contactSyncIntervalMs}`,
+    );
   }
   requireQueryMessagesCount(result.queryCount, 'queryCount');
   if (result.realtimeConnectTimeoutMs < 1000) {
@@ -276,16 +326,19 @@ export function loadConfig(path?: string): AppConfig {
     throw new Error(`weiboRateLimit.intervalMs must be >= 100, got ${result.weiboRateLimit.intervalMs}`);
   }
   if (
-    !Number.isFinite(result.catchupIntervalMsRange[0])
-    || !Number.isFinite(result.catchupIntervalMsRange[1])
-    || result.catchupIntervalMsRange[0] < 0
-    || result.catchupIntervalMsRange[1] < result.catchupIntervalMsRange[0]
+    !Number.isFinite(result.catchupIntervalMsRange[0]) ||
+    !Number.isFinite(result.catchupIntervalMsRange[1]) ||
+    result.catchupIntervalMsRange[0] < 0 ||
+    result.catchupIntervalMsRange[1] < result.catchupIntervalMsRange[0]
   ) {
-    throw new Error(`catchupIntervalMsRange must be [min,max] with 0 <= min <= max, got ${result.catchupIntervalMsRange.join(',')}`);
+    throw new Error(
+      `catchupIntervalMsRange must be [min,max] with 0 <= min <= max, got ${result.catchupIntervalMsRange.join(',')}`,
+    );
   }
   try {
     const embeddingUrl = new URL(result.semanticSearch.baseUrl);
-    if (embeddingUrl.protocol !== 'http:' && embeddingUrl.protocol !== 'https:') throw new Error('unsupported protocol');
+    if (embeddingUrl.protocol !== 'http:' && embeddingUrl.protocol !== 'https:')
+      throw new Error('unsupported protocol');
   } catch {
     throw new Error(`semanticSearch.baseUrl must be an HTTP(S) URL, got "${result.semanticSearch.baseUrl}"`);
   }
@@ -303,16 +356,20 @@ export function loadConfig(path?: string): AppConfig {
     }
   }
   if (result.semanticSearch.reconcileLimit < result.semanticSearch.batchSize) {
-    throw new Error('semanticSearch.reconcileLimit must be greater than or equal to semanticSearch.batchSize');
+    throw new Error(
+      'semanticSearch.reconcileLimit must be greater than or equal to semanticSearch.batchSize',
+    );
   }
   if (
-    !Number.isFinite(result.semanticSearch.lexicalWeight)
-    || result.semanticSearch.lexicalWeight < 0
-    || !Number.isFinite(result.semanticSearch.semanticWeight)
-    || result.semanticSearch.semanticWeight < 0
-    || result.semanticSearch.lexicalWeight + result.semanticSearch.semanticWeight <= 0
+    !Number.isFinite(result.semanticSearch.lexicalWeight) ||
+    result.semanticSearch.lexicalWeight < 0 ||
+    !Number.isFinite(result.semanticSearch.semanticWeight) ||
+    result.semanticSearch.semanticWeight < 0 ||
+    result.semanticSearch.lexicalWeight + result.semanticSearch.semanticWeight <= 0
   ) {
-    throw new Error('semanticSearch lexicalWeight and semanticWeight must be finite non-negative values with a positive sum');
+    throw new Error(
+      'semanticSearch lexicalWeight and semanticWeight must be finite non-negative values with a positive sum',
+    );
   }
 
   try {

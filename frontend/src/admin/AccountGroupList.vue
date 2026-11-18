@@ -45,18 +45,20 @@ async function syncProfiles(groupId: string): Promise<void> {
         <div class="group-info">
           <div class="group-name-line">
             <strong class="group-name">{{ group.name }}</strong>
-            <span
-              v-if="Number(group.tracked)"
-              class="fetch-badge"
-              :class="{ live: group.active }"
-            >{{ group.active ? $t('admin.ui.collecting') : $t('admin.ui.pending') }}</span>
+            <span v-if="Number(group.tracked)" class="fetch-badge" :class="{ live: group.active }">{{
+              group.active ? $t('admin.ui.collecting') : $t('admin.ui.pending')
+            }}</span>
             <span v-else class="fetch-badge off">{{ $t('admin.ui.notTracked') }}</span>
           </div>
-          <div class="muted">{{ $t('admin.ui.messageCoverage', {
-            count: group.messageCount ?? 0,
-            first: formatTime(group.firstMessageTime),
-            last: formatTime(group.lastMessageTime),
-          }) }}</div>
+          <div class="muted">
+            {{
+              $t('admin.ui.messageCoverage', {
+                count: group.messageCount ?? 0,
+                first: formatTime(group.firstMessageTime),
+                last: formatTime(group.lastMessageTime),
+              })
+            }}
+          </div>
         </div>
         <div class="group-actions">
           <button
@@ -64,24 +66,35 @@ async function syncProfiles(groupId: string): Promise<void> {
             type="button"
             class="ghost-button"
             @click="toggleMembers(group.groupId)"
-          >{{ expandedGroup === group.groupId ? $t('admin.ui.hideMembers') : $t('admin.ui.showMembers') }}</button>
+          >
+            {{ expandedGroup === group.groupId ? $t('admin.ui.hideMembers') : $t('admin.ui.showMembers') }}
+          </button>
           <button
             type="button"
             class="ghost-button"
             :disabled="syncingGroup === group.groupId"
             @click="syncProfiles(group.groupId)"
-          >{{ syncingGroup === group.groupId ? $t('admin.ui.syncingProfiles') : $t('admin.ui.syncProfiles') }}</button>
-          <button
-            type="button"
-            @click="emit('set-tracked', group.groupId, !Number(group.tracked))"
-          >{{ Number(group.tracked) ? $t('viewer.stopTracking') : $t('viewer.startTracking') }}</button>
+          >
+            {{
+              syncingGroup === group.groupId ? $t('admin.ui.syncingProfiles') : $t('admin.ui.syncProfiles')
+            }}
+          </button>
+          <button type="button" @click="emit('set-tracked', group.groupId, !Number(group.tracked))">
+            {{ Number(group.tracked) ? $t('viewer.stopTracking') : $t('viewer.startTracking') }}
+          </button>
           <button
             type="button"
             class="danger-button"
             @click="emit('delete-messages', account.accountId, group.groupId)"
-          >{{ $t('admin.ui.deleteMessages') }}</button>
+          >
+            {{ $t('admin.ui.deleteMessages') }}
+          </button>
           <span v-if="syncFeedback[group.groupId]" class="sync-feedback" :class="syncFeedback[group.groupId]">
-            {{ syncFeedback[group.groupId] === 'ok' ? $t('admin.ui.profileSyncQueued') : $t('admin.ui.profileSyncFailed') }}
+            {{
+              syncFeedback[group.groupId] === 'ok'
+                ? $t('admin.ui.profileSyncQueued')
+                : $t('admin.ui.profileSyncFailed')
+            }}
           </span>
         </div>
       </div>
@@ -97,9 +110,15 @@ async function syncProfiles(groupId: string): Promise<void> {
 </template>
 
 <style scoped>
-.group-list { display: grid; gap: 8px; }
+.group-list {
+  display: grid;
+  gap: 8px;
+}
 
-.group-wrap { display: grid; gap: 0; }
+.group-wrap {
+  display: grid;
+  gap: 0;
+}
 
 .group-row {
   display: flex;
@@ -112,10 +131,21 @@ async function syncProfiles(groupId: string): Promise<void> {
   background: var(--color-wash);
 }
 
-.group-info { display: grid; gap: 3px; min-width: 0; }
+.group-info {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
 
-.group-name-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.group-name { font-size: 13px; }
+.group-name-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.group-name {
+  font-size: 13px;
+}
 
 .fetch-badge {
   font-size: 11px;
@@ -127,14 +157,33 @@ async function syncProfiles(groupId: string): Promise<void> {
   border: 1px solid var(--color-line);
 }
 
-.fetch-badge.live { color: var(--color-ok); background: var(--color-ok-soft); border-color: transparent; }
-.fetch-badge.off { opacity: 0.7; }
+.fetch-badge.live {
+  color: var(--color-ok);
+  background: var(--color-ok-soft);
+  border-color: transparent;
+}
+.fetch-badge.off {
+  opacity: 0.7;
+}
 
-.muted { color: var(--color-muted); font-size: 12px; }
+.muted {
+  color: var(--color-muted);
+  font-size: 12px;
+}
 
-.group-actions { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
-.sync-feedback { font-size: 11px; color: var(--color-ok); }
-.sync-feedback.error { color: var(--color-danger); }
+.group-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-shrink: 0;
+}
+.sync-feedback {
+  font-size: 11px;
+  color: var(--color-ok);
+}
+.sync-feedback.error {
+  color: var(--color-danger);
+}
 
 /* Actions are ink; the cinnabar accent stays reserved for danger. */
 button {
@@ -145,16 +194,31 @@ button {
   padding: 8px 14px;
   font-weight: 500;
   font-size: 13px;
-  transition: opacity 140ms ease, background 140ms ease;
+  transition:
+    opacity 140ms ease,
+    background 140ms ease;
 }
 
-button:hover { opacity: 0.85; }
+button:hover {
+  opacity: 0.85;
+}
 
-.ghost-button { background: var(--color-surface); color: var(--color-ink); border: 1px solid var(--color-line); }
-.ghost-button:hover { background: var(--color-wash); opacity: 1; }
+.ghost-button {
+  background: var(--color-surface);
+  color: var(--color-ink);
+  border: 1px solid var(--color-line);
+}
+.ghost-button:hover {
+  background: var(--color-wash);
+  opacity: 1;
+}
 
-.danger-button { background: var(--color-danger); }
-.danger-button:hover { background: var(--color-danger-h); }
+.danger-button {
+  background: var(--color-danger);
+}
+.danger-button:hover {
+  background: var(--color-danger-h);
+}
 
 .empty-state {
   display: grid;
@@ -165,7 +229,14 @@ button:hover { opacity: 0.85; }
 }
 
 @media (max-width: 980px) {
-  .group-row, .group-actions { flex-direction: column; align-items: flex-start; }
-  .group-actions { align-items: stretch; width: 100%; }
+  .group-row,
+  .group-actions {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .group-actions {
+    align-items: stretch;
+    width: 100%;
+  }
 }
 </style>

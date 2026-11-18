@@ -172,51 +172,64 @@ defineExpose({ captureSnapshot, stickToBottom });
   <div class="messages-wrapper">
     <slot name="toolbar" />
     <div class="message-scroll-area">
-    <div class="messages" ref="containerRef" @scroll.passive="onScroll" @wheel.passive="onWheel">
-      <div v-if="historyHint" class="history-hint">{{ historyHint }}</div>
-      <div v-if="loading && !messages.length" class="empty-state">{{ $t('common.loading') }}</div>
-      <div v-else-if="!messages.length" class="empty-state">{{ $t('viewer.noMatchingMessages') }}</div>
-      <div
-        v-for="msg in messages"
-        :key="msg.messageId"
-        class="message-row"
-        :class="{ selecting: selectionMode, selected: selectionMode && selectedMessageIds?.has(String(msg.messageId)) }"
-        @click.capture="onMessageClick($event, msg)"
-      >
-        <input
-          v-if="selectionMode"
-          class="message-select-checkbox"
-          type="checkbox"
-          :aria-label="$t('viewer.selectMessageLabel', { id: msg.messageId })"
-          :checked="selectedMessageIds?.has(String(msg.messageId)) ?? false"
-          :disabled="!!msg.delivery"
-          @change="emit('toggle-selection', msg)"
-        />
-        <SystemMessage
-          v-if="isSystemMessage(msg)"
-          :message="msg"
-          :highlighted="focusMessageId != null && focusMessageId === String(msg.messageId)"
-          @context-menu="(event, message) => emit('context-menu', event, message)"
-        />
-        <MessageItem
-          v-else
-          :message="msg"
-          :highlighted="focusMessageId != null && focusMessageId === String(msg.messageId)"
-          @anchor-click="emit('anchor-click', $event)"
-          @context-menu="(event, message) => emit('context-menu', event, message)"
-        />
+      <div class="messages" ref="containerRef" @scroll.passive="onScroll" @wheel.passive="onWheel">
+        <div v-if="historyHint" class="history-hint">{{ historyHint }}</div>
+        <div v-if="loading && !messages.length" class="empty-state">{{ $t('common.loading') }}</div>
+        <div v-else-if="!messages.length" class="empty-state">{{ $t('viewer.noMatchingMessages') }}</div>
+        <div
+          v-for="msg in messages"
+          :key="msg.messageId"
+          class="message-row"
+          :class="{
+            selecting: selectionMode,
+            selected: selectionMode && selectedMessageIds?.has(String(msg.messageId)),
+          }"
+          @click.capture="onMessageClick($event, msg)"
+        >
+          <input
+            v-if="selectionMode"
+            class="message-select-checkbox"
+            type="checkbox"
+            :aria-label="$t('viewer.selectMessageLabel', { id: msg.messageId })"
+            :checked="selectedMessageIds?.has(String(msg.messageId)) ?? false"
+            :disabled="!!msg.delivery"
+            @change="emit('toggle-selection', msg)"
+          />
+          <SystemMessage
+            v-if="isSystemMessage(msg)"
+            :message="msg"
+            :highlighted="focusMessageId != null && focusMessageId === String(msg.messageId)"
+            @context-menu="(event, message) => emit('context-menu', event, message)"
+          />
+          <MessageItem
+            v-else
+            :message="msg"
+            :highlighted="focusMessageId != null && focusMessageId === String(msg.messageId)"
+            @anchor-click="emit('anchor-click', $event)"
+            @context-menu="(event, message) => emit('context-menu', event, message)"
+          />
+        </div>
       </div>
-    </div>
-    <Transition name="scroll-btn">
-      <button v-if="showScrollToTop" class="scroll-to-top" @click="scrollToTop" :title="$t('viewer.scrollOldest')">
-        ↑
-      </button>
-    </Transition>
-    <Transition name="scroll-btn">
-      <button v-if="showScrollToBottom" class="scroll-to-bottom" @click="scrollToBottom" :title="$t('viewer.scrollLatest')">
-        ↓
-      </button>
-    </Transition>
+      <Transition name="scroll-btn">
+        <button
+          v-if="showScrollToTop"
+          class="scroll-to-top"
+          @click="scrollToTop"
+          :title="$t('viewer.scrollOldest')"
+        >
+          ↑
+        </button>
+      </Transition>
+      <Transition name="scroll-btn">
+        <button
+          v-if="showScrollToBottom"
+          class="scroll-to-bottom"
+          @click="scrollToBottom"
+          :title="$t('viewer.scrollLatest')"
+        >
+          ↓
+        </button>
+      </Transition>
     </div>
   </div>
 </template>
@@ -257,7 +270,9 @@ defineExpose({ captureSnapshot, stickToBottom });
   border-radius: 6px;
 }
 
-.message-row:last-child :deep(.message) { border-bottom: none; }
+.message-row:last-child :deep(.message) {
+  border-bottom: none;
+}
 
 .message-select-checkbox {
   width: 16px;
@@ -301,7 +316,9 @@ defineExpose({ captureSnapshot, stickToBottom });
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: background 140ms ease, color 140ms ease;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
 }
 
 .scroll-to-top {
@@ -321,7 +338,9 @@ defineExpose({ captureSnapshot, stickToBottom });
 
 .scroll-btn-enter-active,
 .scroll-btn-leave-active {
-  transition: opacity 180ms ease, transform 180ms ease;
+  transition:
+    opacity 180ms ease,
+    transform 180ms ease;
 }
 
 .scroll-to-bottom.scroll-btn-enter-from,

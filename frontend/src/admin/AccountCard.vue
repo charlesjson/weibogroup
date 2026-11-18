@@ -14,29 +14,29 @@ const displayName = computed(
 );
 
 const avatar = computed(
-  () => proxiedAvatarUrl(props.account.accountId, props.account.avatarUrl) || fallbackAvatar(displayName.value),
+  () =>
+    proxiedAvatarUrl(props.account.accountId, props.account.avatarUrl) || fallbackAvatar(displayName.value),
 );
 
 const trackedCount = computed(() => props.groups?.filter((g) => Number(g.tracked)).length ?? 0);
 const activeCount = computed(() => props.groups?.filter((g) => Number(g.tracked) && g.active).length ?? 0);
 
 const status = computed(() => {
-  if (props.account.archivedAt != null) return { cls: 'archived', dot: '◇', text: t('admin.ui.accountArchivedShort') };
-  if (Number(props.account.enabled ?? 1) === 0) return { cls: 'off', dot: '○', text: t('admin.ui.telegram.disabled') };
+  if (props.account.archivedAt != null)
+    return { cls: 'archived', dot: '◇', text: t('admin.ui.accountArchivedShort') };
+  if (Number(props.account.enabled ?? 1) === 0)
+    return { cls: 'off', dot: '○', text: t('admin.ui.telegram.disabled') };
   if (!props.groups) return { cls: 'idle', dot: '◌', text: t('common.unknown') };
-  if (activeCount.value > 0) return { cls: 'live', dot: '●', text: t('admin.ui.activeCollecting', { count: activeCount.value }) };
-  if (trackedCount.value > 0) return { cls: 'idle', dot: '◌', text: t('admin.ui.pendingCollecting', { count: trackedCount.value }) };
+  if (activeCount.value > 0)
+    return { cls: 'live', dot: '●', text: t('admin.ui.activeCollecting', { count: activeCount.value }) };
+  if (trackedCount.value > 0)
+    return { cls: 'idle', dot: '◌', text: t('admin.ui.pendingCollecting', { count: trackedCount.value }) };
   return { cls: 'off', dot: '○', text: t('admin.ui.notCollecting') };
 });
 </script>
 
 <template>
-  <button
-    type="button"
-    class="account-card"
-    :class="{ selected }"
-    @click="emit('select')"
-  >
+  <button type="button" class="account-card" :class="{ selected }" @click="emit('select')">
     <img class="card-avatar" :src="avatar" :alt="displayName" />
     <div class="card-body">
       <div class="card-name">{{ displayName }}</div>
@@ -48,7 +48,8 @@ const status = computed(() => {
       </div>
     </div>
     <span class="card-status" :class="status.cls">
-      <span class="status-dot">{{ status.dot }}</span>{{ status.text }}
+      <span class="status-dot">{{ status.dot }}</span
+      >{{ status.text }}
     </span>
   </button>
 </template>
@@ -58,8 +59,8 @@ const status = computed(() => {
   display: grid;
   grid-template-columns: auto 1fr;
   grid-template-areas:
-    "avatar body"
-    "status status";
+    'avatar body'
+    'status status';
   gap: 4px 12px;
   align-items: center;
   width: 100%;
@@ -68,7 +69,9 @@ const status = computed(() => {
   border-radius: var(--radius-md);
   background: var(--color-surface);
   padding: 14px 16px;
-  transition: background 140ms ease, box-shadow 140ms ease;
+  transition:
+    background 140ms ease,
+    box-shadow 140ms ease;
 }
 
 .account-card:hover {
@@ -90,7 +93,12 @@ const status = computed(() => {
   background: var(--color-wash);
 }
 
-.card-body { grid-area: body; min-width: 0; display: grid; gap: 2px; }
+.card-body {
+  grid-area: body;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
 
 .card-name {
   font-weight: 600;
@@ -100,10 +108,21 @@ const status = computed(() => {
   white-space: nowrap;
 }
 
-.card-id { font-size: 11px; color: var(--color-muted); font-family: monospace; }
+.card-id {
+  font-size: 11px;
+  color: var(--color-muted);
+  font-family: monospace;
+}
 
-.card-stats { font-size: 12px; color: var(--color-muted); display: flex; gap: 5px; }
-.dot-sep { opacity: 0.6; }
+.card-stats {
+  font-size: 12px;
+  color: var(--color-muted);
+  display: flex;
+  gap: 5px;
+}
+.dot-sep {
+  opacity: 0.6;
+}
 
 .card-status {
   grid-area: status;
@@ -115,10 +134,22 @@ const status = computed(() => {
   margin-top: 4px;
 }
 
-.status-dot { font-size: 9px; line-height: 1; }
+.status-dot {
+  font-size: 9px;
+  line-height: 1;
+}
 
-.card-status.live { color: var(--color-ok); }
-.card-status.idle { color: var(--color-muted); }
-.card-status.off { color: var(--color-muted); opacity: 0.7; }
-.card-status.archived { color: var(--color-warn, #9a6b16); }
+.card-status.live {
+  color: var(--color-ok);
+}
+.card-status.idle {
+  color: var(--color-muted);
+}
+.card-status.off {
+  color: var(--color-muted);
+  opacity: 0.7;
+}
+.card-status.archived {
+  color: var(--color-warn, #9a6b16);
+}
 </style>

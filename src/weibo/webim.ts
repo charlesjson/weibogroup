@@ -18,12 +18,14 @@ export function webImHandshakeUrl(): URL {
 }
 
 export function createWebImHandshakePayload(): Array<Record<string, unknown>> {
-  return [{
-    id: '1',
-    version: '1.0',
-    minimumVersion: '1.0',
-    channel: '/meta/handshake',
-    supportedConnectionTypes: ['long-polling', 'callback-polling'],
-    advice: { timeout: 60_000, interval: 0 },
-  }];
+  return [
+    {
+      id: '1',
+      version: '1.0',
+      minimumVersion: '1.0',
+      channel: '/meta/handshake',
+      supportedConnectionTypes: ['long-polling', 'callback-polling'],
+      advice: { timeout: 60_000, interval: 0 },
+    },
+  ];
 }

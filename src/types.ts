@@ -6,7 +6,14 @@
 
 // ── Realtime events (WebSocket broadcast) ─────────────────────────────────────
 
-export type HistoryJobStatus = 'queued' | 'running' | 'paused' | 'succeeded' | 'failed' | 'canceling' | 'canceled';
+export type HistoryJobStatus =
+  | 'queued'
+  | 'running'
+  | 'paused'
+  | 'succeeded'
+  | 'failed'
+  | 'canceling'
+  | 'canceled';
 export type HistoryJobRuntimeStatus = HistoryJobStatus;
 
 export interface GroupUpdateEvent {

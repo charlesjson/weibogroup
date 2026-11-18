@@ -12,7 +12,7 @@ persisted-but-rebuildable realtime/cache helper:
 | `collector` | Playwright ingestion — owns leased Weibo sessions, executes paced crawl jobs/commands, normalizes messages, writes PostgreSQL |
 | `matcher` | Consumes `alert_events`, evaluates chat-scoped `monitor_rules`, writes `rule_hits` and `push_jobs` |
 | `telegram-worker` | Polls Telegram commands/auth flow and consumes Telegram `push_jobs` for delivery |
-| `analysis-worker` | Accepts analysis jobs over a private gRPC Unix socket and executes durable PostgreSQL jobs |
+| `analysis-worker` | Go binary in a single-file scratch image. Accepts analysis jobs over a private gRPC Unix socket and executes durable PostgreSQL jobs |
 | `discord-worker` | Maintains Discord gateway clients, registers slash commands, and consumes Discord `push_jobs` for delivery |
 | `viewer` | Web UI — serves message/admin pages, authenticated admin API, media proxy, WebSocket push, crawler health/status |
 | `redis` | Rebuildable event/cache helper between collector and viewer. Docker enables AOF/RDB persistence; viewer still falls back to DB polling when Redis is not configured. |
@@ -140,7 +140,6 @@ src/
 ├── app/                    # Entry points
 │   ├── collector.ts        #   npm run collector
 │   ├── discord-worker.ts   #   npm run discord-worker
-│   ├── analysis-worker.ts  #   npm run analysis-worker
 │   └── viewer.ts           #   npm run viewer / dev
 ├── config.ts               # Config loading (YAML / JSON)
 ├── logger.ts               # pino structured logger

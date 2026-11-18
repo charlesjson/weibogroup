@@ -35,7 +35,11 @@ describe('crawler status and health routes', () => {
   test('health live succeeds and ready fails when DB ping fails', async () => {
     const app = Fastify();
     registerCrawlerStatusRoutes(app, {
-      db: { ping: async () => { throw new Error('down'); } },
+      db: {
+        ping: async () => {
+          throw new Error('down');
+        },
+      },
     } as unknown as ViewerContext);
     await app.ready();
 
@@ -56,11 +60,12 @@ describe('crawler status and health routes', () => {
     const config = { ...baseConfig };
     try {
       await db.auth.register({
-        username: 'crawler-admin', passwordHash: 'test-only-password-hash',
+        username: 'crawler-admin',
+        passwordHash: 'test-only-password-hash',
         registrationEnabled: false,
       });
       await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID,
+        ownerUserId: BOOTSTRAP_OWNER_ID,
         accountId: 'acc-status',
         configId: 'cfg-status',
         label: 'Status account',
@@ -91,7 +96,11 @@ describe('crawler status and health routes', () => {
         { owner: 'crawler-status-test', claimGeneration: failedClaim.claimGeneration },
       );
       await db.groups.enqueueHistoryJob('acc-status', 'grp-active', 20, 1);
-      await db.commands.enqueueCommand({ accountId: 'acc-status', groupId: 'grp-active', kind: 'fetch-older' });
+      await db.commands.enqueueCommand({
+        accountId: 'acc-status',
+        groupId: 'grp-active',
+        kind: 'fetch-older',
+      });
 
       const sessionToken = generateSessionToken();
       await db.auth.createSession({

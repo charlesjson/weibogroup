@@ -9,9 +9,8 @@ import { registerStaticRoutes } from './static.js';
 function contextWithSession(authenticated: boolean): ViewerContext {
   const db = {
     auth: {
-      resolveSession: async () => authenticated
-        ? { id: 'owner', username: 'owner', role: 'admin', status: 'active' }
-        : undefined,
+      resolveSession: async () =>
+        authenticated ? { id: 'owner', username: 'owner', role: 'admin', status: 'active' } : undefined,
     },
   } as unknown as ChatDatabase;
   return { db, publicDir: '/tmp' } as ViewerContext;

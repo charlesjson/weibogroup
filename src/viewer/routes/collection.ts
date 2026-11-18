@@ -116,28 +116,28 @@ export function registerCollectionApiRoutes(
       if (request.query.accountId && !(await context.db.accounts.getAccount(request.query.accountId, owner)))
         throw new ApiRequestError('ACCOUNT_NOT_FOUND', 'Account not found', 404);
       const snapshot = await collectionStatus(context, owner, {
-        ...request.query, limit: (request.query.limit ?? 20) + 1,
+        ...request.query,
+        limit: (request.query.limit ?? 20) + 1,
       });
-      const rows = snapshot.accounts
-        .map((account) => ({
-          accountId: account.accountId,
-          label: account.label ?? '',
-          screenName: account.screenName ?? null,
-          enabled: account.enabled,
-          sessionStatus: account.sessionStatus,
-          sessionCheckedAt: account.sessionCheckedAt ?? null,
-          breakerState: account.breakerState,
-          online: account.online,
-          workerLeaseActive: account.workerLeaseActive,
-          lastBeatAt: account.lastBeatAt,
-          lastRealtimeAt: account.lastRealtimeAt,
-          lastPollOkAt: account.lastPollOkAt,
-          requestsLastMin: account.requestsLastMin,
-          queueDepth: account.queueDepth,
-          oldestDueAt: account.oldestDueAt,
-          failedJobs24h: account.failedJobs24h,
-          pendingCommands: account.pendingCommands,
-        }));
+      const rows = snapshot.accounts.map((account) => ({
+        accountId: account.accountId,
+        label: account.label ?? '',
+        screenName: account.screenName ?? null,
+        enabled: account.enabled,
+        sessionStatus: account.sessionStatus,
+        sessionCheckedAt: account.sessionCheckedAt ?? null,
+        breakerState: account.breakerState,
+        online: account.online,
+        workerLeaseActive: account.workerLeaseActive,
+        lastBeatAt: account.lastBeatAt,
+        lastRealtimeAt: account.lastRealtimeAt,
+        lastPollOkAt: account.lastPollOkAt,
+        requestsLastMin: account.requestsLastMin,
+        queueDepth: account.queueDepth,
+        oldestDueAt: account.oldestDueAt,
+        failedJobs24h: account.failedJobs24h,
+        pendingCommands: account.pendingCommands,
+      }));
       return {
         now: snapshot.now,
         staleAfterSeconds: snapshot.staleAfterSeconds,

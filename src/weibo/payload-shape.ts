@@ -5,7 +5,9 @@ export const IDENTITY_FIELDS = new Set(['from_user', 'to_user', 'user', 'author'
 export const RED_ENVELOPE_FIELDS = ['red_envelope', 'redpacket', 'red_packet'] as const;
 export const RED_ENVELOPE_OBJECT_TYPES = ['red_envelope', 'redpacket', 'red_packet'] as const;
 
-export function payloadCoordinates(raw: Record<string, unknown>): { latitude: number; longitude: number } | undefined {
+export function payloadCoordinates(
+  raw: Record<string, unknown>,
+): { latitude: number; longitude: number } | undefined {
   const numeric = (value: unknown): number | undefined => {
     if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return undefined;
     const parsed = Number(value);
@@ -14,23 +16,26 @@ export function payloadCoordinates(raw: Record<string, unknown>): { latitude: nu
   const latitude = numeric(raw.latitude ?? raw.lat);
   const longitude = numeric(raw.longitude ?? raw.lng ?? raw.lon);
   return latitude != null && longitude != null && Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180
-    ? { latitude, longitude } : undefined;
+    ? { latitude, longitude }
+    : undefined;
 }
 
 export function linkedObjects(raw: unknown): Record<string, unknown>[] {
   return isRecord(raw) && Array.isArray(raw.url_objects)
-    ? raw.url_objects.filter((item): item is Record<string, unknown> => isRecord(item) && Object.keys(item).length > 0)
+    ? raw.url_objects.filter(
+        (item): item is Record<string, unknown> => isRecord(item) && Object.keys(item).length > 0,
+      )
     : [];
 }
 
 /** media_type=13 is shared by red envelopes and many unrelated linked cards. */
 export function hasRedEnvelopePayload(raw: unknown): boolean {
   if (!isRecord(raw)) return false;
-  if (RED_ENVELOPE_FIELDS.some(key => isRecord(raw[key]))) return true;
-  return linkedObjects(raw).some(item => {
+  if (RED_ENVELOPE_FIELDS.some((key) => isRecord(raw[key]))) return true;
+  return linkedObjects(raw).some((item) => {
     let record = item;
     for (let depth = 0; depth <= 3; depth++) {
-      if (RED_ENVELOPE_OBJECT_TYPES.some(type => record.object_type === type)) return true;
+      if (RED_ENVELOPE_OBJECT_TYPES.some((type) => record.object_type === type)) return true;
       if (!isRecord(record.object)) break;
       record = record.object;
     }
@@ -46,6 +51,12 @@ export function hasLinkedSharePayload(raw: unknown): boolean {
 export function isIdentityAsset(row: Record<string, unknown>): boolean {
   if (!['url', 'scheme', 'image', 'location'].includes(String(row.assetType))) return false;
   const raw = row.rawJson;
-  return isRecord(raw) && (raw.id != null || raw.idstr != null) && typeof raw.screen_name === 'string'
-    && raw.mid == null && raw.text == null && raw.object_type == null;
+  return (
+    isRecord(raw) &&
+    (raw.id != null || raw.idstr != null) &&
+    typeof raw.screen_name === 'string' &&
+    raw.mid == null &&
+    raw.text == null &&
+    raw.object_type == null
+  );
 }

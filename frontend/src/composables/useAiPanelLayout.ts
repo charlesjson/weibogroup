@@ -7,17 +7,28 @@ const WIDTH_KEY = 'weibogroup:ai-panel-width';
 const COLLAPSED_KEY = 'weibogroup:ai-panel-collapsed';
 
 function readPreference(key: string): string | null {
-  try { return localStorage.getItem(key); } catch { return null; }
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
 }
 
 function savePreference(key: string, value: string): void {
-  try { localStorage.setItem(key, value); } catch { /* Layout still works without browser storage. */ }
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* Layout still works without browser storage. */
+  }
 }
 
 export function useAiPanelLayout(container: Ref<HTMLElement | null>) {
   const savedWidth = Number(readPreference(WIDTH_KEY));
-  const preferredWidth = ref(Number.isFinite(savedWidth) && savedWidth >= MIN_WIDTH && savedWidth <= MAX_WIDTH
-    ? savedWidth : DEFAULT_WIDTH);
+  const preferredWidth = ref(
+    Number.isFinite(savedWidth) && savedWidth >= MIN_WIDTH && savedWidth <= MAX_WIDTH
+      ? savedWidth
+      : DEFAULT_WIDTH,
+  );
   const desktopCollapsed = ref(readPreference(COLLAPSED_KEY) === 'true');
   const isNarrow = ref(window.matchMedia('(max-width: 960px)').matches);
   const maxWidth = ref(MAX_WIDTH);
@@ -32,8 +43,10 @@ export function useAiPanelLayout(container: Ref<HTMLElement | null>) {
     if (!element || isNarrow.value) return;
     const groups = element.querySelector('.group-column');
     // Reserve space for the conversation, including while the account rail animates.
-    maxWidth.value = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH,
-      element.clientWidth - (groups?.getBoundingClientRect().width ?? 248) - 280));
+    maxWidth.value = Math.max(
+      MIN_WIDTH,
+      Math.min(MAX_WIDTH, element.clientWidth - (groups?.getBoundingClientRect().width ?? 248) - 280),
+    );
   }
 
   function setWidth(value: number): void {
@@ -46,7 +59,8 @@ export function useAiPanelLayout(container: Ref<HTMLElement | null>) {
     resizing.value = false;
     if (!current) return;
     savePreference(WIDTH_KEY, String(preferredWidth.value));
-    if (current.target.hasPointerCapture(current.pointerId)) current.target.releasePointerCapture(current.pointerId);
+    if (current.target.hasPointerCapture(current.pointerId))
+      current.target.releasePointerCapture(current.pointerId);
   }
 
   function startResize(event: PointerEvent): void {
@@ -74,12 +88,23 @@ export function useAiPanelLayout(container: Ref<HTMLElement | null>) {
   function resizeWithKeyboard(event: KeyboardEvent): void {
     const step = event.shiftKey ? 48 : 16;
     switch (event.key) {
-      case 'ArrowLeft': setWidth(width.value + step); break;
-      case 'ArrowRight': setWidth(width.value - step); break;
-      case 'Home': setWidth(MIN_WIDTH); break;
-      case 'End': setWidth(maxWidth.value); break;
-      case 'Enter': resetWidth(); break;
-      default: return;
+      case 'ArrowLeft':
+        setWidth(width.value + step);
+        break;
+      case 'ArrowRight':
+        setWidth(width.value - step);
+        break;
+      case 'Home':
+        setWidth(MIN_WIDTH);
+        break;
+      case 'End':
+        setWidth(maxWidth.value);
+        break;
+      case 'Enter':
+        resetWidth();
+        break;
+      default:
+        return;
     }
     event.preventDefault();
     savePreference(WIDTH_KEY, String(preferredWidth.value));
@@ -117,6 +142,18 @@ export function useAiPanelLayout(container: Ref<HTMLElement | null>) {
     media?.removeEventListener('change', onMediaChange);
   });
 
-  return { desktopCollapsed, isNarrow, minWidth: MIN_WIDTH, maxWidth, width, resizing,
-    startResize, moveResize, finishResize, resetWidth, resizeWithKeyboard, toggleDesktop };
+  return {
+    desktopCollapsed,
+    isNarrow,
+    minWidth: MIN_WIDTH,
+    maxWidth,
+    width,
+    resizing,
+    startResize,
+    moveResize,
+    finishResize,
+    resetWidth,
+    resizeWithKeyboard,
+    toggleDesktop,
+  };
 }

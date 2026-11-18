@@ -22,13 +22,7 @@ import { rootLogger, type Logger } from '../../logger.js';
 import { toProxyConfig, type ProxyConfig } from '../../notify/proxy.js';
 import { resolveDiscordTarget } from './targets.js';
 import { createDiscordDispatcher } from './proxy.js';
-import type {
-  Channel,
-  ChatInputCommandInteraction,
-  Client,
-  ClientOptions,
-  Interaction,
-} from 'discord.js';
+import type { Channel, ChatInputCommandInteraction, Client, ClientOptions, Interaction } from 'discord.js';
 import { fetch as undiciFetch, type Dispatcher } from 'undici';
 
 type DiscordModule = typeof import('discord.js');
@@ -38,7 +32,10 @@ async function importDiscord(): Promise<DiscordModule> {
     const dynamicImport = new Function('m', 'return import(m)') as (module: string) => Promise<DiscordModule>;
     return await dynamicImport('discord.js');
   } catch (error) {
-    throw new Error('discord.js v14 is required for discord-worker: ' + (error instanceof Error ? error.message : String(error)));
+    throw new Error(
+      'discord.js v14 is required for discord-worker: ' +
+        (error instanceof Error ? error.message : String(error)),
+    );
   }
 }
 
@@ -73,7 +70,10 @@ export class DiscordProvider implements NotificationProvider {
   private dispatcher: Dispatcher | undefined;
   private readonly log: Logger;
 
-  constructor(private db: ChatDatabase, private options: DiscordProviderOptions) {
+  constructor(
+    private db: ChatDatabase,
+    private options: DiscordProviderOptions,
+  ) {
     this.log = rootLogger.child({ component: 'discord-provider', configId: options.id });
   }
 
@@ -94,16 +94,22 @@ export class DiscordProvider implements NotificationProvider {
     }
   }
 
-  async resolveChatInput(raw: string): Promise<{ chatId: string; chatType?: string; displayName?: string; username?: string } | null> {
+  async resolveChatInput(
+    raw: string,
+  ): Promise<{ chatId: string; chatType?: string; displayName?: string; username?: string } | null> {
     const parsed = resolveDiscordTarget(raw);
     if (!parsed.ok) return null;
     return { chatId: parsed.chatId, chatType: parsed.guildId ? 'guild_text' : '' };
   }
 
-  async sendMessage(target: NotificationTarget, message: NotificationMessage): Promise<{ ok: boolean; errorCode?: number; description?: string }> {
+  async sendMessage(
+    target: NotificationTarget,
+    message: NotificationMessage,
+  ): Promise<{ ok: boolean; errorCode?: number; description?: string }> {
     try {
       const channel = await this.fetchChannel(target.chatId);
-      if (!channel?.isSendable()) return { ok: false, errorCode: 404, description: 'discord channel not found or not sendable' };
+      if (!channel?.isSendable())
+        return { ok: false, errorCode: 404, description: 'discord channel not found or not sendable' };
       await channel.send({ content: message.text.slice(0, 2000), allowedMentions: { parse: [] } });
       return { ok: true };
     } catch (error) {
@@ -117,8 +123,14 @@ export class DiscordProvider implements NotificationProvider {
     }
   }
 
-  async sendAlert(target: NotificationTarget, alert: NotifyAlert, template?: string): Promise<{ ok: boolean; errorCode?: number; description?: string }> {
-    return this.sendMessage(target, { text: renderDiscordAlert(template, alert, this.options.timeZone, this.options.locale) });
+  async sendAlert(
+    target: NotificationTarget,
+    alert: NotifyAlert,
+    template?: string,
+  ): Promise<{ ok: boolean; errorCode?: number; description?: string }> {
+    return this.sendMessage(target, {
+      text: renderDiscordAlert(template, alert, this.options.timeZone, this.options.locale),
+    });
   }
 
   async start(): Promise<void> {
@@ -127,11 +139,7 @@ export class DiscordProvider implements NotificationProvider {
     const dispatcher = this.options.proxy ? createDiscordDispatcher(this.options.proxy) : undefined;
     this.dispatcher = dispatcher;
     const clientOptions: ClientOptions = {
-      intents: [
-        GatewayIntentBits.Guilds,
-        GatewayIntentBits.GuildMessages,
-        GatewayIntentBits.DirectMessages,
-      ],
+      intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.DirectMessages],
       partials: Partials?.Channel ? [Partials.Channel] : undefined,
       rest: {
         api: apiBase(this.options.apiBase || ''),
@@ -144,11 +152,17 @@ export class DiscordProvider implements NotificationProvider {
 
     client.once('ready', async () => {
       this.log.info({ label: this.options.label }, 'discord gateway client ready');
-      await this.registerSlashCommands().catch((error: unknown) => this.log.warn({ err: error }, 'discord slash-command registration failed'));
-      await this.backfillTargetMetadata().catch((error: unknown) => this.log.warn({ err: error }, 'discord target metadata backfill failed'));
+      await this.registerSlashCommands().catch((error: unknown) =>
+        this.log.warn({ err: error }, 'discord slash-command registration failed'),
+      );
+      await this.backfillTargetMetadata().catch((error: unknown) =>
+        this.log.warn({ err: error }, 'discord target metadata backfill failed'),
+      );
     });
     client.on('interactionCreate', (interaction: Interaction) => {
-      this.handleInteraction(interaction).catch((error: unknown) => this.log.warn({ err: error }, 'discord interaction failed'));
+      this.handleInteraction(interaction).catch((error: unknown) =>
+        this.log.warn({ err: error }, 'discord interaction failed'),
+      );
     });
     try {
       await client.login(this.options.botToken);
@@ -182,20 +196,72 @@ export class DiscordProvider implements NotificationProvider {
         'zh-CN': serverText('zh-CN', key),
       },
     });
-    const option = (name: string, key: ServerTextKey, required = false) => ({ type: 3, name, ...localized(key), required });
+    const option = (name: string, key: ServerTextKey, required = false) => ({
+      type: 3,
+      name,
+      ...localized(key),
+      required,
+    });
     return [
-      { name: 'bind', ...localized('bot.command.bind'), options: [option('code', 'discord.option.authCode', true)] },
+      {
+        name: 'bind',
+        ...localized('bot.command.bind'),
+        options: [option('code', 'discord.option.authCode', true)],
+      },
       { name: 'status', ...localized('bot.command.status') },
       { name: 'rules', ...localized('bot.command.rules') },
-      { name: 'addrule', ...localized('bot.command.addRule'), options: [option('keywords', 'discord.option.keywords', true)] },
-      { name: 'setrule', ...localized('bot.command.setRule'), options: [option('id', 'discord.option.ruleId', true), option('field', 'discord.option.field', true), option('value', 'discord.option.value', true)] },
-      { name: 'mute', ...localized('bot.command.mute'), options: [option('id', 'discord.option.ruleId', true)] },
-      { name: 'unmute', ...localized('bot.command.unmute'), options: [option('id', 'discord.option.ruleId', true)] },
-      { name: 'delrule', ...localized('bot.command.deleteRule'), options: [option('id', 'discord.option.ruleId', true)] },
-      { name: 'stats', ...localized('bot.command.stats'), options: [option('range', 'discord.option.range')] },
-      { name: 'recent', ...localized('bot.command.recent'), options: [option('count', 'discord.option.count')] },
-      { name: 'grant', ...localized('bot.command.grant'), options: [option('user', 'discord.option.userId', true), option('level', 'discord.option.level', true)] },
-      { name: 'revoke', ...localized('bot.command.revoke'), options: [option('user', 'discord.option.userId', true)] },
+      {
+        name: 'addrule',
+        ...localized('bot.command.addRule'),
+        options: [option('keywords', 'discord.option.keywords', true)],
+      },
+      {
+        name: 'setrule',
+        ...localized('bot.command.setRule'),
+        options: [
+          option('id', 'discord.option.ruleId', true),
+          option('field', 'discord.option.field', true),
+          option('value', 'discord.option.value', true),
+        ],
+      },
+      {
+        name: 'mute',
+        ...localized('bot.command.mute'),
+        options: [option('id', 'discord.option.ruleId', true)],
+      },
+      {
+        name: 'unmute',
+        ...localized('bot.command.unmute'),
+        options: [option('id', 'discord.option.ruleId', true)],
+      },
+      {
+        name: 'delrule',
+        ...localized('bot.command.deleteRule'),
+        options: [option('id', 'discord.option.ruleId', true)],
+      },
+      {
+        name: 'stats',
+        ...localized('bot.command.stats'),
+        options: [option('range', 'discord.option.range')],
+      },
+      {
+        name: 'recent',
+        ...localized('bot.command.recent'),
+        options: [option('count', 'discord.option.count')],
+      },
+      {
+        name: 'grant',
+        ...localized('bot.command.grant'),
+        options: [
+          option('user', 'discord.option.userId', true),
+          option('level', 'discord.option.level', true),
+        ],
+      },
+      {
+        name: 'revoke',
+        ...localized('bot.command.revoke'),
+        options: [option('user', 'discord.option.userId', true)],
+      },
       { name: 'help', ...localized('bot.command.help') },
     ];
   }
@@ -209,7 +275,10 @@ export class DiscordProvider implements NotificationProvider {
   }
 
   private async backfillTargetMetadata(): Promise<void> {
-    const targets = await this.db.targets.listTargets({ platform: 'discord', channelConfigId: this.options.id });
+    const targets = await this.db.targets.listTargets({
+      platform: 'discord',
+      channelConfigId: this.options.id,
+    });
     for (const target of targets) {
       try {
         const channel = await this.fetchChannel(target.chatId);
@@ -320,14 +389,27 @@ export class DiscordProvider implements NotificationProvider {
     else if (name === 'help') text = await cmdHelpCore(scope);
     else if (name === 'status') text = await cmdStatusCore(this.db, scope);
     else if (name === 'rules') text = (await cmdRulesCore(this.db, scope)).text;
-    else if (name === 'addrule') text = await cmdAddRuleCore(this.db, scope, this.option(interaction, 'keywords'));
-    else if (name === 'setrule') text = await cmdSetRuleCore(this.db, scope, `${this.option(interaction, 'id')} ${this.option(interaction, 'field')} ${this.option(interaction, 'value')}`);
-    else if (name === 'mute') text = await cmdSetRuleMutedCore(this.db, scope, this.option(interaction, 'id'), true);
-    else if (name === 'unmute') text = await cmdSetRuleMutedCore(this.db, scope, this.option(interaction, 'id'), false);
+    else if (name === 'addrule')
+      text = await cmdAddRuleCore(this.db, scope, this.option(interaction, 'keywords'));
+    else if (name === 'setrule')
+      text = await cmdSetRuleCore(
+        this.db,
+        scope,
+        `${this.option(interaction, 'id')} ${this.option(interaction, 'field')} ${this.option(interaction, 'value')}`,
+      );
+    else if (name === 'mute')
+      text = await cmdSetRuleMutedCore(this.db, scope, this.option(interaction, 'id'), true);
+    else if (name === 'unmute')
+      text = await cmdSetRuleMutedCore(this.db, scope, this.option(interaction, 'id'), false);
     else if (name === 'delrule') text = await cmdDelRuleCore(this.db, scope, this.option(interaction, 'id'));
     else if (name === 'stats') text = await cmdStatsCore(this.db, scope, this.option(interaction, 'range'));
     else if (name === 'recent') text = await cmdRecentCore(this.db, scope, this.option(interaction, 'count'));
-    else if (name === 'grant') text = await cmdGrantCore(this.db, scope, `${this.option(interaction, 'user')} ${this.option(interaction, 'level')}`);
+    else if (name === 'grant')
+      text = await cmdGrantCore(
+        this.db,
+        scope,
+        `${this.option(interaction, 'user')} ${this.option(interaction, 'level')}`,
+      );
     else if (name === 'revoke') text = await cmdRevokeCore(this.db, scope, this.option(interaction, 'user'));
     else text = serverText(scope.locale, 'command.unknown');
     await interaction.reply({ content: text.slice(0, 2000), ephemeral: name !== 'bind' });
@@ -335,21 +417,25 @@ export class DiscordProvider implements NotificationProvider {
   }
 }
 
-export function discordProviderFromRow(db: ChatDatabase, row: {
-  id: number;
-  ownerUserId: string;
-  label: string;
-  botToken: string;
-  applicationId: string;
-  proxyType: string;
-  proxyHost: string;
-  proxyPort: number;
-  proxyUsername: string;
-  proxyPassword: string;
-  apiBase: string;
-  defaultTarget: string;
-  locale: SupportedLocale;
-}, timeZone?: string): DiscordProvider {
+export function discordProviderFromRow(
+  db: ChatDatabase,
+  row: {
+    id: number;
+    ownerUserId: string;
+    label: string;
+    botToken: string;
+    applicationId: string;
+    proxyType: string;
+    proxyHost: string;
+    proxyPort: number;
+    proxyUsername: string;
+    proxyPassword: string;
+    apiBase: string;
+    defaultTarget: string;
+    locale: SupportedLocale;
+  },
+  timeZone?: string,
+): DiscordProvider {
   return new DiscordProvider(db, {
     id: row.id,
     ownerUserId: row.ownerUserId,

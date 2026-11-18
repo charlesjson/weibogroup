@@ -23,29 +23,43 @@ describe('AiAnalysisJobsRepo admission', () => {
   test('never automatically replays a job after a claim-fenced write has started', async () => {
     const db = await createTestDatabase();
     try {
-      await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID,
-        accountId: 'ai-job-account', profileDir: '/tmp/ai-job-account' });
+      await db.accounts.upsertAccount({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'ai-job-account',
+        profileDir: '/tmp/ai-job-account',
+      });
       await db.groups.upsertGroup('ai-job-account', 'ai-job-group', 'AI Jobs');
       const created = await db.aiAnalysisJobs.create(input('send once'));
       const running = await db.aiAnalysisJobs.claim(created.id);
       assert.ok(running?.claimToken);
       assert.equal(await db.aiAnalysisJobs.markWriteStarted(created.id, 'obsolete-claim'), false);
       assert.equal(await db.aiAnalysisJobs.markWriteStarted(created.id, running.claimToken), true);
-      assert.equal(await db.aiAnalysisJobs.requeueInterrupted(created.id, BOOTSTRAP_OWNER_ID, running.claimToken), undefined);
-      assert.equal(await db.aiAnalysisJobs.requeueStale(created.id, BOOTSTRAP_OWNER_ID, running.updatedAt + 10), undefined);
+      assert.equal(
+        await db.aiAnalysisJobs.requeueInterrupted(created.id, BOOTSTRAP_OWNER_ID, running.claimToken),
+        undefined,
+      );
+      assert.equal(
+        await db.aiAnalysisJobs.requeueStale(created.id, BOOTSTRAP_OWNER_ID, running.updatedAt + 10),
+        undefined,
+      );
       const recovered = await db.aiAnalysisJobs.getForOwner(created.id, BOOTSTRAP_OWNER_ID);
       assert.equal(recovered?.status, 'failed');
       assert.equal(recovered?.errorCode, 'AI_WRITE_RESULT_UNCERTAIN');
       assert.equal(await db.aiAnalysisJobs.claim(created.id), undefined);
       assert.equal(await db.aiAnalysisJobs.markWriteStarted(created.id, running.claimToken), false);
-    } finally { await db.close(); }
+    } finally {
+      await db.close();
+    }
   });
 
   test('bulk recovery fails uncertain sends while safely requeuing read-only work', async () => {
     const db = await createTestDatabase();
     try {
-      await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID,
-        accountId: 'ai-job-account', profileDir: '/tmp/ai-job-account' });
+      await db.accounts.upsertAccount({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'ai-job-account',
+        profileDir: '/tmp/ai-job-account',
+      });
       await db.groups.upsertGroup('ai-job-account', 'ai-job-group', 'AI Jobs');
       const write = await db.aiAnalysisJobs.create(input('write'));
       const read = await db.aiAnalysisJobs.create({ ...input('read'), allowSend: false });
@@ -56,9 +70,14 @@ describe('AiAnalysisJobsRepo admission', () => {
       assert.equal(await db.aiAnalysisJobs.markWriteStarted(write.id, writing.claimToken), true);
       const requeued = await db.aiAnalysisJobs.requeueStaleJobs(Math.floor(Date.now() / 1000) + 10, 10);
       assert.equal(requeued, 1);
-      assert.equal((await db.aiAnalysisJobs.getForOwner(write.id, BOOTSTRAP_OWNER_ID))?.errorCode, 'AI_WRITE_RESULT_UNCERTAIN');
+      assert.equal(
+        (await db.aiAnalysisJobs.getForOwner(write.id, BOOTSTRAP_OWNER_ID))?.errorCode,
+        'AI_WRITE_RESULT_UNCERTAIN',
+      );
       assert.equal((await db.aiAnalysisJobs.getForOwner(read.id, BOOTSTRAP_OWNER_ID))?.status, 'queued');
-    } finally { await db.close(); }
+    } finally {
+      await db.close();
+    }
   });
 
   test('lists owner-scoped AI jobs with kind/status filters and pagination', async () => {
@@ -76,8 +95,13 @@ describe('AiAnalysisJobsRepo admission', () => {
       const claimedCompleted = await db.aiAnalysisJobs.claim(completed.job.id);
       assert.ok(claimedCompleted?.claimToken);
       await db.aiAnalysisJobs.succeed(completed.job.id, claimedCompleted.claimToken!, {
-        content: 'completed answer', model: 'test-model', messageCount: 10,
-        sampledMessageCount: 10, usedMessageCount: 10, truncated: false, totalChunks: 2,
+        content: 'completed answer',
+        model: 'test-model',
+        messageCount: 10,
+        sampledMessageCount: 10,
+        usedMessageCount: 10,
+        truncated: false,
+        totalChunks: 2,
       });
 
       const queued = await db.aiAnalysisJobs.createOrReuse(input('queued question'), 8);
@@ -85,13 +109,19 @@ describe('AiAnalysisJobsRepo admission', () => {
 
       const all = await db.aiAnalysisJobs.listForOwner(BOOTSTRAP_OWNER_ID, { limit: 10, offset: 0 });
       assert.equal(all.total, 2);
-      assert.deepEqual(new Set(all.jobs.map((job) => job.question)), new Set(['queued question', 'completed question']));
+      assert.deepEqual(
+        new Set(all.jobs.map((job) => job.question)),
+        new Set(['queued question', 'completed question']),
+      );
       const completedRow = all.jobs.find((job) => job.question === 'completed question');
       assert.equal(completedRow?.content, 'completed answer');
       assert.equal(completedRow?.totalChunks, 2);
 
       const filtered = await db.aiAnalysisJobs.listForOwner(BOOTSTRAP_OWNER_ID, {
-        kind: 'ask', status: 'succeeded', limit: 1, offset: 0,
+        kind: 'ask',
+        status: 'succeeded',
+        limit: 1,
+        offset: 0,
       });
       assert.equal(filtered.total, 1);
       assert.equal(filtered.jobs[0]?.id, completed.job.id);
@@ -204,11 +234,14 @@ describe('AiAnalysisJobsRepo admission', () => {
       const running = await db.aiAnalysisJobs.claim(created.job.id);
       assert.ok(running);
       assert.ok(running?.claimToken);
-      assert.equal(await db.aiAnalysisJobs.requeueStale(
-        created.job.id,
-        BOOTSTRAP_OWNER_ID,
-        (running?.updatedAt ?? 0) - 1,
-      ), undefined);
+      assert.equal(
+        await db.aiAnalysisJobs.requeueStale(
+          created.job.id,
+          BOOTSTRAP_OWNER_ID,
+          (running?.updatedAt ?? 0) - 1,
+        ),
+        undefined,
+      );
       const requeued = await db.aiAnalysisJobs.requeueStale(
         created.job.id,
         BOOTSTRAP_OWNER_ID,
@@ -234,17 +267,18 @@ describe('AiAnalysisJobsRepo admission', () => {
       if (!('job' in created)) throw new Error('lease job was unexpectedly limited');
       const first = await db.aiAnalysisJobs.claim(created.job.id);
       assert.ok(first?.claimToken);
-      await db.aiAnalysisJobs.requeueStale(
-        created.job.id,
-        BOOTSTRAP_OWNER_ID,
-        (first?.updatedAt ?? 0) + 1,
-      );
+      await db.aiAnalysisJobs.requeueStale(created.job.id, BOOTSTRAP_OWNER_ID, (first?.updatedAt ?? 0) + 1);
       const second = await db.aiAnalysisJobs.claim(created.job.id);
       assert.ok(second?.claimToken);
       assert.notEqual(second?.claimToken, first?.claimToken);
       const output = {
-        content: 'answer', model: 'test-model', messageCount: 10,
-        sampledMessageCount: 10, usedMessageCount: 10, truncated: false, totalChunks: 1,
+        content: 'answer',
+        model: 'test-model',
+        messageCount: 10,
+        sampledMessageCount: 10,
+        usedMessageCount: 10,
+        truncated: false,
+        totalChunks: 1,
       };
       assert.equal(await db.aiAnalysisJobs.succeed(created.job.id, first!.claimToken!, output), false);
       assert.equal(await db.aiAnalysisJobs.succeed(created.job.id, second!.claimToken!, output), true);
@@ -256,15 +290,30 @@ describe('AiAnalysisJobsRepo admission', () => {
   test('includes prompt template and profile snapshots in active-job identity', async () => {
     const db = await createTestDatabase();
     try {
-      await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'ai-job-account', profileDir: '/tmp/ai-job-account' });
+      await db.accounts.upsertAccount({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'ai-job-account',
+        profileDir: '/tmp/ai-job-account',
+      });
       await db.groups.upsertGroup('ai-job-account', 'ai-job-group', 'AI Jobs');
       const base = input('identity prompt');
-      const one = await db.aiAnalysisJobs.createOrReuse({ ...base, promptTemplateVersion: 1, promptProfileId: 'profile-1', promptProfileVersion: 1 }, 8);
-      const two = await db.aiAnalysisJobs.createOrReuse({ ...base, promptTemplateVersion: 2, promptProfileId: 'profile-1', promptProfileVersion: 1 }, 8);
-      const three = await db.aiAnalysisJobs.createOrReuse({ ...base, promptTemplateVersion: 2, promptProfileId: 'profile-2', promptProfileVersion: 1 }, 8);
+      const one = await db.aiAnalysisJobs.createOrReuse(
+        { ...base, promptTemplateVersion: 1, promptProfileId: 'profile-1', promptProfileVersion: 1 },
+        8,
+      );
+      const two = await db.aiAnalysisJobs.createOrReuse(
+        { ...base, promptTemplateVersion: 2, promptProfileId: 'profile-1', promptProfileVersion: 1 },
+        8,
+      );
+      const three = await db.aiAnalysisJobs.createOrReuse(
+        { ...base, promptTemplateVersion: 2, promptProfileId: 'profile-2', promptProfileVersion: 1 },
+        8,
+      );
       assert.ok('job' in one && 'job' in two && 'job' in three);
       assert.notEqual(one.job.id, two.job.id);
       assert.notEqual(two.job.id, three.job.id);
-    } finally { await db.close(); }
+    } finally {
+      await db.close();
+    }
   });
 });

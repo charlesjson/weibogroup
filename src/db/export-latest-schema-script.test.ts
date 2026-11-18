@@ -17,7 +17,9 @@ test('schema export rebuilds every migration and writes a restorable Drizzle bas
     const dockerLog = path.join(tempRoot, 'docker.log');
     const outputPath = path.join(tempRoot, 'schema export.sql');
     mkdirSync(fakeBin, { recursive: true });
-    writeFileSync(dockerPath, `#!/usr/bin/env bash
+    writeFileSync(
+      dockerPath,
+      `#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >> "$DOCKER_LOG"
 if [ "\${1:-}" = "compose" ]; then
@@ -50,7 +52,8 @@ if [ "\${1:-}" = "exec" ]; then
 fi
 printf 'unexpected docker command: %s\\n' "$*" >&2
 exit 1
-`);
+`,
+    );
     chmodSync(dockerPath, 0o755);
 
     const stdout = execFileSync('bash', [scriptPath, outputPath], {
@@ -93,14 +96,17 @@ test('schema export never drops a database when temporary database creation fail
     const dockerPath = path.join(fakeBin, 'docker');
     const dockerLog = path.join(tempRoot, 'docker.log');
     mkdirSync(fakeBin, { recursive: true });
-    writeFileSync(dockerPath, `#!/usr/bin/env bash
+    writeFileSync(
+      dockerPath,
+      `#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >> "$DOCKER_LOG"
 if [ "\${1:-}" = "compose" ]; then printf '%s\\n' 'fake-postgres'; exit 0; fi
 if [ "\${1:-}" = "inspect" ]; then printf '%s\\n' 'true'; exit 0; fi
 if [ "\${1:-}" = "exec" ] && [ "\${3:-}" = "createdb" ]; then exit 9; fi
 exit 0
-`);
+`,
+    );
     chmodSync(dockerPath, 0o755);
 
     const result = spawnSync('bash', [scriptPath, path.join(tempRoot, 'schema.sql')], {

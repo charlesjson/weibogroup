@@ -46,7 +46,10 @@ async function dumpFrame(frame: Frame, label: string): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const browser = await chromium.launch({ headless: !HEADED, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  const browser = await chromium.launch({
+    headless: !HEADED,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'],
+  });
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' });
   const page = await ctx.newPage();
 
@@ -69,4 +72,7 @@ async function main(): Promise<void> {
   await browser.close();
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

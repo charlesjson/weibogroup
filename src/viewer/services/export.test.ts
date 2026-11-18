@@ -3,8 +3,22 @@ import { describe, test } from 'node:test';
 import { buildMessageExport, exportFilenameBase, type ExportRow } from '../../exports/message-format.js';
 
 const rows: ExportRow[] = [
-  { messageId: '1', messageTime: 1700000000, senderUid: 'u1', senderName: '张三', content: 'hello, "world"', messageKind: 'user_message' },
-  { messageId: '2', messageTime: null, senderUid: null, senderName: null, content: null, messageKind: 'system' },
+  {
+    messageId: '1',
+    messageTime: 1700000000,
+    senderUid: 'u1',
+    senderName: '张三',
+    content: 'hello, "world"',
+    messageKind: 'user_message',
+  },
+  {
+    messageId: '2',
+    messageTime: null,
+    senderUid: null,
+    senderName: null,
+    content: null,
+    messageKind: 'system',
+  },
 ];
 
 describe('buildMessageExport', () => {
@@ -18,10 +32,20 @@ describe('buildMessageExport', () => {
   });
 
   test('CSV neutralizes spreadsheet formulas in untrusted fields', () => {
-    const out = buildMessageExport([{
-      messageId: '=1+1', messageTime: null, senderUid: '+cmd', senderName: '@SUM(A1)',
-      content: '-2+3', messageKind: 'user_message',
-    }], 'csv', 'msgs');
+    const out = buildMessageExport(
+      [
+        {
+          messageId: '=1+1',
+          messageTime: null,
+          senderUid: '+cmd',
+          senderName: '@SUM(A1)',
+          content: '-2+3',
+          messageKind: 'user_message',
+        },
+      ],
+      'csv',
+      'msgs',
+    );
     const text = String(out.body);
     assert.match(text, /'=1\+1/);
     assert.match(text, /'\+cmd/);
@@ -37,9 +61,21 @@ describe('buildMessageExport', () => {
   });
 
   test('CSV export formats message time in the configured timezone', () => {
-    const out = buildMessageExport([
-      { messageId: 'tz', messageTime: 1783654242, senderUid: 'u1', senderName: '十月的米兰', content: '积存金？', messageKind: 'user_message' },
-    ], 'csv', 'msgs', 'Asia/Shanghai');
+    const out = buildMessageExport(
+      [
+        {
+          messageId: 'tz',
+          messageTime: 1783654242,
+          senderUid: 'u1',
+          senderName: '十月的米兰',
+          content: '积存金？',
+          messageKind: 'user_message',
+        },
+      ],
+      'csv',
+      'msgs',
+      'Asia/Shanghai',
+    );
     assert.match(String(out.body), /2026-07-10 11:30:42/);
     assert.doesNotMatch(String(out.body), /2026-07-10 03:30:42/);
   });

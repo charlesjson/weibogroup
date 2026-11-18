@@ -83,16 +83,27 @@ function onDragEnd(): void {
           :class="{ active: group.groupId === activeGroupId }"
           @click="emit('select', group.groupId)"
         >
-          <span class="tracked-mark" :class="{ on: group.active }">{{ group.active ? '●' : Number(group.tracked) ? '◌' : '○' }}</span>
+          <span class="tracked-mark" :class="{ on: group.active }">{{
+            group.active ? '●' : Number(group.tracked) ? '◌' : '○'
+          }}</span>
           <strong>{{ group.name }}</strong>
-          <div class="muted">{{ $t('viewer.groupStats', { count: group.messageCount ?? 0, time: group.lastMessageTime ? formatTime(group.lastMessageTime) : $t('viewer.noMessages') }) }}</div>
+          <div class="muted">
+            {{
+              $t('viewer.groupStats', {
+                count: group.messageCount ?? 0,
+                time: group.lastMessageTime ? formatTime(group.lastMessageTime) : $t('viewer.noMessages'),
+              })
+            }}
+          </div>
         </button>
         <button
           type="button"
           class="icon-button"
           :title="Number(group.tracked) ? $t('viewer.stopTracking') : $t('viewer.startTracking')"
           @click="emit('set-tracked', group.groupId, !Number(group.tracked))"
-        >{{ Number(group.tracked) ? $t('viewer.stopShort') : $t('viewer.startShort') }}</button>
+        >
+          {{ Number(group.tracked) ? $t('viewer.stopShort') : $t('viewer.startShort') }}
+        </button>
       </div>
     </div>
   </div>
@@ -176,7 +187,9 @@ function onDragEnd(): void {
   text-align: left;
   cursor: pointer;
   font-size: 13px;
-  transition: background 140ms ease, box-shadow 140ms ease;
+  transition:
+    background 140ms ease,
+    box-shadow 140ms ease;
 }
 
 .group-button strong {
@@ -185,7 +198,9 @@ function onDragEnd(): void {
   margin-bottom: 1px;
 }
 
-.group-button:hover:not(.active) { background: color-mix(in srgb, var(--color-ink) 5%, transparent); }
+.group-button:hover:not(.active) {
+  background: color-mix(in srgb, var(--color-ink) 5%, transparent);
+}
 .group-button.active {
   background: var(--color-panel);
   box-shadow: inset 3px 0 0 var(--color-accent);
@@ -220,7 +235,10 @@ function onDragEnd(): void {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
   align-self: center;
 }
 

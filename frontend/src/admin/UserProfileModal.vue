@@ -30,7 +30,11 @@ onUnmounted(() => {
   previouslyFocused?.focus?.();
 });
 
-const avatar = computed(() => proxiedAvatarUrl(props.accountId, props.profile.avatarHdUrl ?? props.profile.avatarUrl) || fallbackAvatar(props.profile.screenName));
+const avatar = computed(
+  () =>
+    proxiedAvatarUrl(props.accountId, props.profile.avatarHdUrl ?? props.profile.avatarUrl) ||
+    fallbackAvatar(props.profile.screenName),
+);
 
 const genderLabel = computed(() => {
   const g = props.profile.gender;
@@ -50,7 +54,11 @@ const verifiedLabel = computed(() => {
 
 function parseJson(raw: string | undefined): unknown[] {
   if (!raw) return [];
-  try { return JSON.parse(raw) as unknown[]; } catch { return []; }
+  try {
+    return JSON.parse(raw) as unknown[];
+  } catch {
+    return [];
+  }
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -62,7 +70,10 @@ const workExperience = computed(() => parseJson(props.profile.workExperience).fi
 
 function fmt(n: number | undefined): string {
   if (n == null) return '-';
-  return new Intl.NumberFormat(locale.value, { notation: n >= 10000 ? 'compact' : 'standard', maximumFractionDigits: 1 }).format(n);
+  return new Intl.NumberFormat(locale.value, {
+    notation: n >= 10000 ? 'compact' : 'standard',
+    maximumFractionDigits: 1,
+  }).format(n);
 }
 </script>
 
@@ -129,7 +140,11 @@ function fmt(n: number | undefined): string {
         </div>
         <div v-if="profile.memberLevel != null" class="field-row">
           <span class="field-label">{{ $t('admin.ui.memberLevel') }}</span>
-          <span class="field-value">{{ profile.memberLevel === 0 ? $t('admin.ui.noMembership') : $t('admin.ui.memberLevelValue', { level: profile.memberLevel }) }}</span>
+          <span class="field-value">{{
+            profile.memberLevel === 0
+              ? $t('admin.ui.noMembership')
+              : $t('admin.ui.memberLevelValue', { level: profile.memberLevel })
+          }}</span>
         </div>
         <div v-if="profile.sunshineCredit != null" class="field-row">
           <span class="field-label">{{ $t('admin.ui.credit') }}</span>
@@ -137,7 +152,12 @@ function fmt(n: number | undefined): string {
         </div>
         <div v-if="profile.profileUrl" class="field-row">
           <span class="field-label">{{ $t('admin.ui.homepage') }}</span>
-          <a class="field-value field-link" :href="`https://weibo.com${profile.profileUrl}`" target="_blank" rel="noopener">
+          <a
+            class="field-value field-link"
+            :href="`https://weibo.com${profile.profileUrl}`"
+            target="_blank"
+            rel="noopener"
+          >
             weibo.com{{ profile.profileUrl }}
           </a>
         </div>
@@ -150,15 +170,15 @@ function fmt(n: number | undefined): string {
       <div v-if="education.length" class="career-section">
         <div class="career-title">{{ $t('admin.ui.education') }}</div>
         <div v-for="(school, i) in education" :key="i" class="career-item">
-          {{ (school as Record<string, unknown>).school_name ?? (school as Record<string, unknown>).name ?? JSON.stringify(school) }}
+          {{ school.school_name ?? school.name ?? JSON.stringify(school) }}
         </div>
       </div>
 
       <div v-if="workExperience.length" class="career-section">
         <div class="career-title">{{ $t('admin.ui.work') }}</div>
         <div v-for="(job, i) in workExperience" :key="i" class="career-item">
-          {{ (job as Record<string, unknown>).company_name ?? (job as Record<string, unknown>).name ?? JSON.stringify(job) }}
-          <span v-if="(job as Record<string, unknown>).department" class="career-sub"> · {{ (job as Record<string, unknown>).department }}</span>
+          {{ job.company_name ?? job.name ?? JSON.stringify(job) }}
+          <span v-if="job.department" class="career-sub"> · {{ job.department }}</span>
         </div>
       </div>
     </div>
@@ -207,7 +227,10 @@ function fmt(n: number | undefined): string {
   padding: 0;
 }
 
-.modal-close:hover { background: var(--color-line); color: var(--color-ink); }
+.modal-close:hover {
+  background: var(--color-line);
+  color: var(--color-ink);
+}
 
 .profile-header {
   display: flex;
@@ -224,10 +247,21 @@ function fmt(n: number | undefined): string {
   background: var(--color-wash);
 }
 
-.profile-headline { display: grid; gap: 4px; min-width: 0; }
+.profile-headline {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
 
-.profile-name { font-weight: 700; font-size: 17px; }
-.profile-uid { color: var(--color-muted); font-size: 12px; font-family: monospace; }
+.profile-name {
+  font-weight: 700;
+  font-size: 17px;
+}
+.profile-uid {
+  color: var(--color-muted);
+  font-size: 12px;
+  font-family: monospace;
+}
 
 .profile-verified {
   display: flex;
@@ -246,7 +280,9 @@ function fmt(n: number | undefined): string {
   padding: 1px 5px;
 }
 
-.verified-reason { color: var(--color-muted); }
+.verified-reason {
+  color: var(--color-muted);
+}
 
 .profile-bio {
   font-size: 12px;
@@ -272,10 +308,19 @@ function fmt(n: number | undefined): string {
   border-right: 1px solid var(--color-line);
 }
 
-.stat-item:last-child { border-right: none; }
+.stat-item:last-child {
+  border-right: none;
+}
 
-.stat-value { font-weight: 700; font-size: 16px; }
-.stat-label { font-size: 11px; color: var(--color-muted); margin-top: 2px; }
+.stat-value {
+  font-weight: 700;
+  font-size: 16px;
+}
+.stat-label {
+  font-size: 11px;
+  color: var(--color-muted);
+  margin-top: 2px;
+}
 
 .profile-fields {
   display: grid;
@@ -293,7 +338,9 @@ function fmt(n: number | undefined): string {
   font-size: 13px;
 }
 
-.field-row:last-child { border-bottom: none; }
+.field-row:last-child {
+  border-bottom: none;
+}
 
 .field-label {
   color: var(--color-muted);
@@ -301,12 +348,26 @@ function fmt(n: number | undefined): string {
   flex-shrink: 0;
 }
 
-.field-value { color: var(--color-ink); }
-.field-link { color: var(--color-accent); text-decoration: none; }
-.field-link:hover { text-decoration: underline; }
+.field-value {
+  color: var(--color-ink);
+}
+.field-link {
+  color: var(--color-accent);
+  text-decoration: none;
+}
+.field-link:hover {
+  text-decoration: underline;
+}
 
-.career-section { display: grid; gap: 6px; }
-.career-title { font-weight: 600; font-size: 13px; color: var(--color-muted); }
+.career-section {
+  display: grid;
+  gap: 6px;
+}
+.career-title {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--color-muted);
+}
 
 .career-item {
   padding: 8px 12px;
@@ -315,5 +376,7 @@ function fmt(n: number | undefined): string {
   font-size: 13px;
 }
 
-.career-sub { color: var(--color-muted); }
+.career-sub {
+  color: var(--color-muted);
+}
 </style>

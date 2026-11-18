@@ -54,13 +54,16 @@ export function createPollerSupervisor(options: PollerSupervisorOptions): Poller
   const failure = (state: PollerState, error: unknown): void => {
     state.state = 'degraded';
     state.consecutiveFailures += 1;
-    state.nextRetryAt = now() + Math.min(maxRetryMs, baseRetryMs * (2 ** (state.consecutiveFailures - 1)));
+    state.nextRetryAt = now() + Math.min(maxRetryMs, baseRetryMs * 2 ** (state.consecutiveFailures - 1));
     state.lastError = error instanceof Error ? error.message : String(error);
-    rootLogger.warn({
-      pollerId: state.id,
-      failures: state.consecutiveFailures,
-      errorType: errorType(error),
-    }, 'telegram poller failed; retry scheduled');
+    rootLogger.warn(
+      {
+        pollerId: state.id,
+        failures: state.consecutiveFailures,
+        errorType: errorType(error),
+      },
+      'telegram poller failed; retry scheduled',
+    );
   };
 
   async function refreshOnce(configs: readonly PollerConfig[]): Promise<void> {
@@ -173,7 +176,9 @@ interface CommandRegistrationState {
 
 export interface CommandRegistrar {
   register(input: CommandRegistration): Promise<CommandRegistrationResult>;
-  state(input: Pick<CommandRegistration, 'botToken' | 'locale' | 'commands'>): CommandRegistrationResult | undefined;
+  state(
+    input: Pick<CommandRegistration, 'botToken' | 'locale' | 'commands'>,
+  ): CommandRegistrationResult | undefined;
 }
 
 export function createCommandRegistrar(
@@ -181,11 +186,18 @@ export function createCommandRegistrar(
   registrationTimeoutMs: number = 15_000,
 ): CommandRegistrar {
   const entries: Map<string, CommandRegistrationState> = new Map<string, CommandRegistrationState>();
-  const inFlight: Map<string, Promise<CommandRegistrationResult>> = new Map<string, Promise<CommandRegistrationResult>>();
+  const inFlight: Map<string, Promise<CommandRegistrationResult>> = new Map<
+    string,
+    Promise<CommandRegistrationResult>
+  >();
   const baseRetryMs: number = 5_000;
   const maxRetryMs: number = 300_000;
   async function register(input: CommandRegistration): Promise<CommandRegistrationResult> {
-    const fingerprint: string = JSON.stringify({ token: input.botToken, locale: input.locale, commands: input.commands });
+    const fingerprint: string = JSON.stringify({
+      token: input.botToken,
+      locale: input.locale,
+      commands: input.commands,
+    });
     const previous: CommandRegistrationState | undefined = entries.get(fingerprint);
     if (previous?.registered) return { registered: false, deduped: true, retryAt: 0 };
     if (previous && now() < previous.retryAt) {
@@ -216,22 +228,25 @@ export function createCommandRegistrar(
         entries.set(fingerprint, { retryAt: 0, failures: 0, registered: true });
         return { registered: true, deduped: false, retryAt: 0 };
       } catch (error) {
-        const response: { parameters?: { retry_after?: unknown } } | undefined = typeof error === 'object' && error !== null && 'response' in error
-          ? (error as { response?: { parameters?: { retry_after?: unknown } } }).response
-          : undefined;
+        const response: { parameters?: { retry_after?: unknown } } | undefined =
+          typeof error === 'object' && error !== null && 'response' in error
+            ? (error as { response?: { parameters?: { retry_after?: unknown } } }).response
+            : undefined;
         const retryAfter: number = Number(response?.parameters?.retry_after ?? 0);
         const failures: number = (previous?.failures ?? 0) + 1;
-        const retryDelay: number = retryAfter > 0
-          ? retryAfter * 1000
-          : Math.min(maxRetryMs, baseRetryMs * (2 ** (failures - 1)));
+        const retryDelay: number =
+          retryAfter > 0 ? retryAfter * 1000 : Math.min(maxRetryMs, baseRetryMs * 2 ** (failures - 1));
         const lastError: string = error instanceof Error ? error.message : String(error);
         const retryAt: number = now() + retryDelay;
         entries.set(fingerprint, { retryAt, failures, registered: false, lastError });
-        rootLogger.warn({
-          botId: input.botId,
-          failures,
-          errorType: errorType(error),
-        }, 'telegram command registration failed; retry scheduled');
+        rootLogger.warn(
+          {
+            botId: input.botId,
+            failures,
+            errorType: errorType(error),
+          },
+          'telegram command registration failed; retry scheduled',
+        );
         return { registered: false, deduped: false, retryAt, error: lastError };
       } finally {
         inFlight.delete(fingerprint);
@@ -242,8 +257,14 @@ export function createCommandRegistrar(
   }
   return {
     register,
-    state(input: Pick<CommandRegistration, 'botToken' | 'locale' | 'commands'>): CommandRegistrationResult | undefined {
-      const fingerprint = JSON.stringify({ token: input.botToken, locale: input.locale, commands: input.commands });
+    state(
+      input: Pick<CommandRegistration, 'botToken' | 'locale' | 'commands'>,
+    ): CommandRegistrationResult | undefined {
+      const fingerprint = JSON.stringify({
+        token: input.botToken,
+        locale: input.locale,
+        commands: input.commands,
+      });
       const entry = entries.get(fingerprint);
       if (!entry) return undefined;
       return { registered: entry.registered, deduped: false, retryAt: entry.retryAt, error: entry.lastError };

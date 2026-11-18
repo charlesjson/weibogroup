@@ -14,7 +14,10 @@ export type CommandQuantumResult = 'processed' | 'idle';
 
 function payloadCount(command: CrawlCommandRecord, fallback: number): number {
   const payload = command.payloadJson;
-  const raw = payload && typeof payload === 'object' && 'count' in payload ? (payload as { count?: unknown }).count : undefined;
+  const raw =
+    payload && typeof payload === 'object' && 'count' in payload
+      ? (payload as { count?: unknown }).count
+      : undefined;
   const count = Math.floor(Number(raw ?? fallback));
   return clampQueryMessagesCount(count, fallback);
 }
@@ -30,7 +33,10 @@ export interface CommandQuantumContext {
   governor?: AccountSessionGovernor;
 }
 
-async function groupFor(command: CrawlCommandRecord, db: CommandQuantumContext['db']): Promise<ResolvedGroup> {
+async function groupFor(
+  command: CrawlCommandRecord,
+  db: CommandQuantumContext['db'],
+): Promise<ResolvedGroup> {
   const row = await db.groups.getGroup(command.accountId, command.groupId);
   return {
     accountId: command.accountId,
@@ -73,7 +79,8 @@ export async function runCommandQuantum(ctx: CommandQuantumContext): Promise<Com
     if (command.kind === 'fetch-older') {
       const count = payloadCount(command, ctx.defaultCount);
       const state = await ctx.db.groups.getState(group.accountId, group.id);
-      const maxMid = state.oldestMid || await ctx.db.messages.oldestMessageId(group.accountId, group.id) || '0';
+      const maxMid =
+        state.oldestMid || (await ctx.db.messages.oldestMessageId(group.accountId, group.id)) || '0';
       const page = await fetchHistoryPage(ctx.gateway, group.id, maxMid, count);
       const messages = page.messages;
       if (!messages.length) {

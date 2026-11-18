@@ -8,7 +8,12 @@ const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const journalPath = path.join(projectRoot, 'drizzle-pg', 'meta', '_journal.json');
 const before = JSON.parse(fs.readFileSync(journalPath, 'utf8'));
 const beforeCount = before.entries.length;
-const binary = path.join(projectRoot, 'node_modules', '.bin', process.platform === 'win32' ? 'drizzle-kit.cmd' : 'drizzle-kit');
+const binary = path.join(
+  projectRoot,
+  'node_modules',
+  '.bin',
+  process.platform === 'win32' ? 'drizzle-kit.cmd' : 'drizzle-kit',
+);
 const result = spawnSync(binary, ['generate'], { cwd: projectRoot, stdio: 'inherit' });
 if (result.error) throw result.error;
 if (result.status !== 0) process.exit(result.status ?? 1);

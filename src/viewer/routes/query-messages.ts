@@ -121,7 +121,10 @@ export function registerMessagesQueryRoutes(
       }
       if (query.sort === 'relevance' && query.order === 'asc') {
         reply.code(400);
-        return createApiError('INVALID_SEARCH_ORDER', 'relevance sorting only supports descending score order');
+        return createApiError(
+          'INVALID_SEARCH_ORDER',
+          'relevance sorting only supports descending score order',
+        );
       }
       if (query.searchMode !== undefined && query.searchMode !== 'lexical' && query.sort !== 'relevance') {
         reply.code(400);
@@ -295,7 +298,10 @@ export function registerMessagesQueryRoutes(
       const { accountId, groupId, limit = 80, beforeMessageId, afterMessageId, senderUid } = request.query;
       if (beforeMessageId && afterMessageId) {
         reply.code(400);
-        return createApiError('AMBIGUOUS_CURSOR', 'beforeMessageId and afterMessageId are mutually exclusive');
+        return createApiError(
+          'AMBIGUOUS_CURSOR',
+          'beforeMessageId and afterMessageId are mutually exclusive',
+        );
       }
       return {
         messages: compactMessages(

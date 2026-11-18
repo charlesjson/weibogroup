@@ -17,8 +17,12 @@ import { runCommandQuantum } from './commands.js';
 import { createFidWorkQueue, enqueueMissingFidRepairs, type FidWorkQueue } from './fid-queue.js';
 import { AccountSessionGovernor, withGovernor } from './governor.js';
 import {
-  reconcileOpenGapCatchups, runHistoryJobQuantum, sweepClockSkewedJobs,
-  sweepDurationExpiredJobs, type ProfileSyncBatchControls, type ProfileSyncProgress,
+  reconcileOpenGapCatchups,
+  runHistoryJobQuantum,
+  sweepClockSkewedJobs,
+  sweepDurationExpiredJobs,
+  type ProfileSyncBatchControls,
+  type ProfileSyncProgress,
 } from './history.js';
 import { createLatestScheduler } from './latest-scheduler.js';
 import { createAccountMaintenance } from './maintenance.js';
@@ -70,7 +74,7 @@ export async function runAccountWorker(
   // must skip the account instead of corrupting its Chromium profile or
   // double-crawling. Keyed on configId because account.id mutates after login.
   const leaseKey = account.configId;
-  if (!await db.accounts.acquireAccountLease(leaseKey, WORKER_OWNER, ACCOUNT_LEASE_TTL_SECONDS)) {
+  if (!(await db.accounts.acquireAccountLease(leaseKey, WORKER_OWNER, ACCOUNT_LEASE_TTL_SECONDS))) {
     log.warn({ leaseKey }, 'account is leased by another collector; skipping this round');
     return;
   }
@@ -79,7 +83,8 @@ export async function runAccountWorker(
   // themselves exceed the account TTL. The pass is upgraded to the full
   // heartbeat/reconciliation watchdog once the authenticated runtime is ready.
   let watchdogPass: () => Promise<void> = async () => {
-    leaseHeld = await db.accounts.renewAccountLease(leaseKey, WORKER_OWNER, ACCOUNT_LEASE_TTL_SECONDS)
+    leaseHeld = await db.accounts
+      .renewAccountLease(leaseKey, WORKER_OWNER, ACCOUNT_LEASE_TTL_SECONDS)
       .catch(() => leaseHeld);
     if (!leaseHeld) log.error({ leaseKey }, 'account lease lost during startup');
   };
@@ -89,19 +94,29 @@ export async function runAccountWorker(
     runPass: () => watchdogPass(),
   }).catch((err: unknown) => {
     leaseHeld = false;
-    log.error({ err: err instanceof Error ? err.message : String(err) }, 'watchdog loop crashed; releasing account');
+    log.error(
+      { err: err instanceof Error ? err.message : String(err) },
+      'watchdog loop crashed; releasing account',
+    );
   });
 
   try {
-    if (await restoreStagedAccountProfile(account.profileDir, config.profilesRootDir).catch((error: unknown) => {
-      log.warn({ err: error instanceof Error ? error.message : String(error) }, 'staged account profile recovery failed');
-      return false;
-    })) {
+    if (
+      await restoreStagedAccountProfile(account.profileDir, config.profilesRootDir).catch(
+        (error: unknown) => {
+          log.warn(
+            { err: error instanceof Error ? error.message : String(error) },
+            'staged account profile recovery failed',
+          );
+          return false;
+        },
+      )
+    ) {
       log.warn('restored an account profile left staged by an interrupted purge');
     }
     context = await launchWeiboContext(config, account.profileDir, log, { terminateProfileLockOwner: true });
     const ctx = context;
-    const page = ctx.pages()[0] || await ctx.newPage();
+    const page = ctx.pages()[0] || (await ctx.newPage());
     log.info('waiting for login');
     await waitForLogin(page, config);
     if (!leaseHeld) throw new Error('account lease lost while waiting for login');
@@ -120,24 +135,34 @@ export async function runAccountWorker(
       await db.accounts.renameAccount(effectiveAccountId, userId);
       effectiveAccountId = userId;
     }
-    const runtimeAccount = effectiveAccountId === account.id ? account : { ...account, id: effectiveAccountId };
+    const runtimeAccount =
+      effectiveAccountId === account.id ? account : { ...account, id: effectiveAccountId };
     await syncContactGroups(db, page, runtimeAccount, log, governor);
     try {
       const avatarUrls = await db.users.listAccountGroupMemberAvatarUrls(effectiveAccountId);
       scheduleAvatarPrefetch(db, effectiveAccountId, avatarUrls);
       log.info({ count: avatarUrls.length }, 'existing group member avatars queued for persistent caching');
     } catch (error) {
-      log.warn({ errorType: error instanceof Error ? error.name : typeof error }, 'could not queue existing group member avatars');
+      log.warn(
+        { errorType: error instanceof Error ? error.name : typeof error },
+        'could not queue existing group member avatars',
+      );
     }
     await db.accounts.updateSessionStatus(effectiveAccountId, 'active').catch(() => undefined);
-    await publisher.publishAccountStatus({ type: 'account-status', accountId: effectiveAccountId, online: true, sessionStatus: governor.sessionStatus });
+    await publisher.publishAccountStatus({
+      type: 'account-status',
+      accountId: effectiveAccountId,
+      online: true,
+      sessionStatus: governor.sessionStatus,
+    });
     log.info({ sessionStatus: governor.sessionStatus }, 'session online');
 
     // Bounded fid-metadata queue — shared across all groups under this account so
     // every batch enqueues work into the same semaphore-guarded consumer.
     fidQueue = createFidWorkQueue(db, page, log, governor);
     const queuedFidRepairs = await enqueueMissingFidRepairs(db, effectiveAccountId, fidQueue);
-    if (queuedFidRepairs > 0) log.info({ queued: queuedFidRepairs }, 'missing fid metadata queued for governed repair');
+    if (queuedFidRepairs > 0)
+      log.info({ queued: queuedFidRepairs }, 'missing fid metadata queued for governed repair');
 
     // Share one account request budget across latest polls, commands and jobs.
     const baseGateway = createPageWeiboGateway(page);
@@ -145,7 +170,16 @@ export async function runAccountWorker(
     const commandGateway = withGovernor(baseGateway, governor, 'command');
     const jobGateway = withGovernor(baseGateway, governor, 'job');
 
-    const scheduler = createLatestScheduler(db, latestGateway, config, publisher, fidQueue, runtimeAccount.id, log, governor);
+    const scheduler = createLatestScheduler(
+      db,
+      latestGateway,
+      config,
+      publisher,
+      fidQueue,
+      runtimeAccount.id,
+      log,
+      governor,
+    );
     await scheduler.refreshGroups();
     const groups = scheduler.groups();
     log.info({ count: groups.length }, 'tracking groups');
@@ -188,7 +222,15 @@ export async function runAccountWorker(
 
     const PROFILE_SYNC_INTERVAL_SECONDS = 24 * 60 * 60;
     const maintenance = createAccountMaintenance({
-      db, config, context: ctx, page, account: runtimeAccount, scheduler, governor, publisher, log,
+      db,
+      config,
+      context: ctx,
+      page,
+      account: runtimeAccount,
+      scheduler,
+      governor,
+      publisher,
+      log,
     });
 
     // Independent watchdog (defects 4/5/6): heartbeat, account-lease renewal, and
@@ -199,23 +241,30 @@ export async function runAccountWorker(
     // blocked on Weibo I/O.
     const runWatchdogPass = async (): Promise<void> => {
       try {
-        await publisher.publishAccountStatus({
-          type: 'account-status',
-          accountId: effectiveAccountId,
-          online: true,
-          sessionStatus: governor.sessionStatus,
-        }).catch(() => undefined);
+        await publisher
+          .publishAccountStatus({
+            type: 'account-status',
+            accountId: effectiveAccountId,
+            online: true,
+            sessionStatus: governor.sessionStatus,
+          })
+          .catch(() => undefined);
         // Renew the account lease. If another process stole it (we were presumed
         // dead), stop driving this account — the main loop sees leaseHeld=false.
-        leaseHeld = await db.accounts.renewAccountLease(leaseKey, WORKER_OWNER, ACCOUNT_LEASE_TTL_SECONDS)
+        leaseHeld = await db.accounts
+          .renewAccountLease(leaseKey, WORKER_OWNER, ACCOUNT_LEASE_TTL_SECONDS)
           .catch(() => leaseHeld);
         if (!leaseHeld) {
           log.error({ leaseKey }, 'account lease lost; stopping worker');
           return;
         }
-        const externalRequests = await db.heartbeats.consumeExternalRequests(leaseKey)
+        const externalRequests = await db.heartbeats
+          .consumeExternalRequests(leaseKey)
           .catch((err: unknown) => {
-            log.warn({ err: err instanceof Error ? err.message : String(err) }, 'external request accounting read failed');
+            log.warn(
+              { err: err instanceof Error ? err.message : String(err) },
+              'external request accounting read failed',
+            );
             return 0;
           });
         governor.recordExternalRequests(externalRequests);
@@ -234,9 +283,14 @@ export async function runAccountWorker(
           });
           if (touchLastRealtimeAt) realtimeSeenSinceHeartbeat = false;
         } catch (err) {
-          log.warn({ err: err instanceof Error ? err.message : String(err) }, 'worker heartbeat write failed');
+          log.warn(
+            { err: err instanceof Error ? err.message : String(err) },
+            'worker heartbeat write failed',
+          );
         }
-        await db.accounts.updateSessionStatus(effectiveAccountId, snapshot.sessionStatus).catch(() => undefined);
+        await db.accounts
+          .updateSessionStatus(effectiveAccountId, snapshot.sessionStatus)
+          .catch(() => undefined);
 
         // Duration-budget backstop: finalize any running job whose deadline
         // elapsed while it was paused (e.g. an open breaker stopped the quantum
@@ -244,7 +298,10 @@ export async function runAccountWorker(
         try {
           const swept = await sweepDurationExpiredJobs(db, publisher, effectiveAccountId);
           if (swept.length > 0) {
-            log.info({ jobIds: swept.map((job) => job.id) }, 'history jobs finalized by duration budget (swept)');
+            log.info(
+              { jobIds: swept.map((job) => job.id) },
+              'history jobs finalized by duration budget (swept)',
+            );
           }
         } catch (err) {
           log.warn({ err: err instanceof Error ? err.message : String(err) }, 'duration-budget sweep failed');
@@ -255,7 +312,10 @@ export async function runAccountWorker(
         try {
           const repaired = await sweepClockSkewedJobs(db, publisher, effectiveAccountId);
           if (repaired.length > 0) {
-            log.warn({ jobIds: repaired.map((job) => job.id) }, 'history jobs repaired after clock anomaly (swept)');
+            log.warn(
+              { jobIds: repaired.map((job) => job.id) },
+              'history jobs repaired after clock anomaly (swept)',
+            );
           }
         } catch (err) {
           log.warn({ err: err instanceof Error ? err.message : String(err) }, 'clock-skew sweep failed');
@@ -266,7 +326,13 @@ export async function runAccountWorker(
         // heals a gap after a source-exhausted / failed / never-requeued
         // catch-up, independent of startup gap discovery.
         try {
-          const requeued = await reconcileOpenGapCatchups(db, publisher, effectiveAccountId, config.queryCount, log);
+          const requeued = await reconcileOpenGapCatchups(
+            db,
+            publisher,
+            effectiveAccountId,
+            config.queryCount,
+            log,
+          );
           if (requeued.length > 0) {
             log.warn({ jobIds: requeued.map((job) => job.id) }, 'open gaps requeued by reconciler');
           }
@@ -314,13 +380,17 @@ export async function runAccountWorker(
       defaultCount: config.queryCount,
       governor,
     };
-    const quantumFailure = (message: string) => (error: unknown): WorkQuantumResult => {
-      log.warn({ err: error instanceof Error ? error.message : String(error) }, message);
-      return 'idle';
-    };
+    const quantumFailure =
+      (message: string) =>
+      (error: unknown): WorkQuantumResult => {
+        log.warn({ err: error instanceof Error ? error.message : String(error) }, message);
+        return 'idle';
+      };
     const acquisitionScheduler = createFairAcquisitionScheduler(governor, {
-      runCanceling: () => runHistoryJobQuantum({ ...historyCtx, onlyCanceling: true })
-        .catch(quantumFailure('history cancellation quantum error')),
+      runCanceling: () =>
+        runHistoryJobQuantum({ ...historyCtx, onlyCanceling: true }).catch(
+          quantumFailure('history cancellation quantum error'),
+        ),
       runCommand: () => runCommandQuantum(commandCtx).catch(quantumFailure('command quantum error')),
       runHistory: () => runHistoryJobQuantum(historyCtx).catch(quantumFailure('history quantum error')),
     });
@@ -328,7 +398,9 @@ export async function runAccountWorker(
       const quantum = await acquisitionScheduler.runTick();
       if (shouldStop()) break;
 
-      const maintenanceTiming = new WorkTiming(log.child({ accountId: effectiveAccountId, workKind: 'maintenance' }));
+      const maintenanceTiming = new WorkTiming(
+        log.child({ accountId: effectiveAccountId, workKind: 'maintenance' }),
+      );
       try {
         await maintenanceTiming.measure('maintenance', maintenance.runPass);
       } finally {
@@ -344,7 +416,9 @@ export async function runAccountWorker(
     await realtimeDone?.catch(() => undefined);
     await realtimePage?.close().catch(() => undefined);
     await context?.close().catch(() => undefined);
-    await publisher.publishAccountStatus({ type: 'account-status', accountId: effectiveAccountId, online: false }).catch(() => undefined);
+    await publisher
+      .publishAccountStatus({ type: 'account-status', accountId: effectiveAccountId, online: false })
+      .catch(() => undefined);
     if (leaseHeld) await db.accounts.releaseAccountLease(leaseKey, WORKER_OWNER).catch(() => undefined);
     log.info('session offline');
   }

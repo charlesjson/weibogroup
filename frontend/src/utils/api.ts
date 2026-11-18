@@ -88,7 +88,7 @@ async function withCheckedResponse<T>(
     };
     const response: Response = await fetch(url, requestInit);
     if (!response.ok) {
-      const body = await response.json().catch(() => ({})) as Record<string, unknown>;
+      const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
       const detail = String(body.error || response.statusText);
       const code = typeof body.code === 'string' ? body.code : undefined;
       if (notifyAuthenticationRequired && response.status === 401 && typeof window !== 'undefined') {

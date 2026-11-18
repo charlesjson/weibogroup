@@ -10,15 +10,33 @@ describe('search presentation', () => {
     ];
     const query = 'foo OR (bar AND baz)';
     const presented = presentSearchRows(rows, query);
-    assert.deepEqual(presented.map(row => row.search), rows.map(row => presentSearchMatch(row, query)));
+    assert.deepEqual(
+      presented.map((row) => row.search),
+      rows.map((row) => presentSearchMatch(row, query)),
+    );
     assert.deepEqual(presentSearchRows(rows, query, false), [{ content: 'foo' }, { content: 'bar baz' }]);
   });
   test('does not match ordinary code-13 shares as red envelopes in highlight branches', () => {
-    for (const url_objects of [[{ info: { url_long: 'https://example.com/share' } }], [{ status: { mid: '123', text: 'foo' } }]]) {
-      const match = presentSearchMatch({ content: 'foo bar', mediaType: 13, rawJson: { url_objects } }, '(msgtype:hongbao AND foo) OR bar');
-      assert.deepEqual(match.highlights.map(hit => hit.matchedText), ['bar']);
+    for (const url_objects of [
+      [{ info: { url_long: 'https://example.com/share' } }],
+      [{ status: { mid: '123', text: 'foo' } }],
+    ]) {
+      const match = presentSearchMatch(
+        { content: 'foo bar', mediaType: 13, rawJson: { url_objects } },
+        '(msgtype:hongbao AND foo) OR bar',
+      );
+      assert.deepEqual(
+        match.highlights.map((hit) => hit.matchedText),
+        ['bar'],
+      );
     }
-    assert.deepEqual(presentSearchMatch({ content: '红包 foo', mediaType: 13, rawJson: {} }, 'msgtype:hongbao AND foo').highlights.map(hit => hit.matchedText), ['foo']);
+    assert.deepEqual(
+      presentSearchMatch(
+        { content: '红包 foo', mediaType: 13, rawJson: {} },
+        'msgtype:hongbao AND foo',
+      ).highlights.map((hit) => hit.matchedText),
+      ['foo'],
+    );
   });
   test('returns plain-text snippets and offsets into original fields', () => {
     const row = {
@@ -34,12 +52,15 @@ describe('search presentation', () => {
     assert.equal(match.semanticScore, null);
     assert.ok(match.snippet?.startsWith('…'));
     assert.ok(match.snippet?.endsWith('…'));
-    assert.ok(match.highlights.some((highlight) => (
-      highlight.field === 'content'
-      && highlight.start === 100
-      && highlight.end === 108
-      && highlight.matchedText === 'incident'
-    )));
+    assert.ok(
+      match.highlights.some(
+        (highlight) =>
+          highlight.field === 'content' &&
+          highlight.start === 100 &&
+          highlight.end === 108 &&
+          highlight.matchedText === 'incident',
+      ),
+    );
     assert.ok(!match.snippet?.includes('<mark>'));
   });
 
@@ -49,19 +70,30 @@ describe('search presentation', () => {
   });
 
   test('from terms highlight sender fields without treating from: as content', () => {
-    const match = presentSearchMatch({ content: 'hello', senderName: 'Alice', senderUid: '42' }, 'from:Alice');
-    assert.deepEqual(match.highlights, [{
-      field: 'senderName', start: 0, end: 5, matchedText: 'Alice',
-    }]);
+    const match = presentSearchMatch(
+      { content: 'hello', senderName: 'Alice', senderUid: '42' },
+      'from:Alice',
+    );
+    assert.deepEqual(match.highlights, [
+      {
+        field: 'senderName',
+        start: 0,
+        end: 5,
+        matchedText: 'Alice',
+      },
+    ]);
   });
 
   test('exposes semantic and hybrid component scores without inventing lexical highlights', () => {
-    const match = presentSearchMatch({
-      content: 'The vehicle stopped working',
-      _searchMode: 'semantic',
-      _searchScore: 0.91,
-      _semanticScore: 0.91,
-    }, 'car failure');
+    const match = presentSearchMatch(
+      {
+        content: 'The vehicle stopped working',
+        _searchMode: 'semantic',
+        _searchScore: 0.91,
+        _semanticScore: 0.91,
+      },
+      'car failure',
+    );
     assert.equal(match.mode, 'semantic');
     assert.equal(match.lexicalScore, null);
     assert.equal(match.semanticScore, 0.91);
@@ -71,42 +103,49 @@ describe('search presentation', () => {
 
   test('highlights only positive branches of a boolean expression', () => {
     const match = presentSearchMatch({ content: '辅酶和牌，排除其他' }, '辅酶 AND 牌 NOT 养生');
-    assert.deepEqual(match.highlights.map((highlight) => highlight.matchedText), ['辅酶', '牌']);
+    assert.deepEqual(
+      match.highlights.map((highlight) => highlight.matchedText),
+      ['辅酶', '牌'],
+    );
   });
 
   test('highlights only the matched OR branch when another AND branch is incomplete', () => {
     const match = presentSearchMatch({ content: 'foo bar' }, 'foo OR (bar AND baz)');
-    assert.deepEqual(match.highlights.map((highlight) => highlight.matchedText), ['foo']);
+    assert.deepEqual(
+      match.highlights.map((highlight) => highlight.matchedText),
+      ['foo'],
+    );
   });
 
   test('does not highlight an incomplete AND expression or a negated branch', () => {
-    assert.deepEqual(
-      presentSearchMatch({ content: 'foo' }, 'foo AND bar').highlights,
-      [],
-    );
-    assert.deepEqual(
-      presentSearchMatch({ content: 'foo bar' }, 'foo AND NOT bar').highlights,
-      [],
-    );
+    assert.deepEqual(presentSearchMatch({ content: 'foo' }, 'foo AND bar').highlights, []);
+    assert.deepEqual(presentSearchMatch({ content: 'foo bar' }, 'foo AND NOT bar').highlights, []);
   });
 
   test('applies De Morgan semantics when selecting highlights through nested NOT', () => {
     assert.deepEqual(
-      presentSearchMatch({ content: 'foo' }, 'NOT (NOT foo OR bar)').highlights.map((highlight) => highlight.matchedText),
+      presentSearchMatch({ content: 'foo' }, 'NOT (NOT foo OR bar)').highlights.map(
+        (highlight) => highlight.matchedText,
+      ),
       ['foo'],
     );
     assert.deepEqual(
-      presentSearchMatch({ content: 'bar' }, 'NOT (foo OR NOT bar)').highlights.map((highlight) => highlight.matchedText),
+      presentSearchMatch({ content: 'bar' }, 'NOT (foo OR NOT bar)').highlights.map(
+        (highlight) => highlight.matchedText,
+      ),
       ['bar'],
     );
-    assert.deepEqual(
-      presentSearchMatch({ content: 'foo bar' }, 'NOT (NOT foo OR bar)').highlights,
-      [],
-    );
+    assert.deepEqual(presentSearchMatch({ content: 'foo bar' }, 'NOT (NOT foo OR bar)').highlights, []);
   });
 
   test('evaluates media filters without treating their names as text', () => {
-    const match = presentSearchMatch({ content: 'image attachment', mediaType: 1 }, 'msgtype:image OR attachment');
-    assert.deepEqual(match.highlights.map((highlight) => highlight.matchedText), ['attachment']);
+    const match = presentSearchMatch(
+      { content: 'image attachment', mediaType: 1 },
+      'msgtype:image OR attachment',
+    );
+    assert.deepEqual(
+      match.highlights.map((highlight) => highlight.matchedText),
+      ['attachment'],
+    );
   });
 });

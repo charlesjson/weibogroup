@@ -71,16 +71,22 @@ export class CommandsRepo {
     throw new Error(`failed to enqueue crawl command ${opts.kind} for ${opts.accountId}/${opts.groupId}`);
   }
 
-  async getActiveCommand(accountId: string, groupId: string, kind: CrawlCommandKind): Promise<CrawlCommandRecord | undefined> {
+  async getActiveCommand(
+    accountId: string,
+    groupId: string,
+    kind: CrawlCommandKind,
+  ): Promise<CrawlCommandRecord | undefined> {
     const rows = await this.db
       .select()
       .from(crawlCommands)
-      .where(and(
-        eq(crawlCommands.accountId, accountId),
-        eq(crawlCommands.groupId, groupId),
-        eq(crawlCommands.kind, kind),
-        inArray(crawlCommands.status, ['pending', 'running']),
-      ))
+      .where(
+        and(
+          eq(crawlCommands.accountId, accountId),
+          eq(crawlCommands.groupId, groupId),
+          eq(crawlCommands.kind, kind),
+          inArray(crawlCommands.status, ['pending', 'running']),
+        ),
+      )
       .orderBy(asc(crawlCommands.createdAt), asc(crawlCommands.id))
       .limit(1);
     return mapCommand(rows[0] as unknown as Record<string, unknown> | undefined);
@@ -109,7 +115,11 @@ export class CommandsRepo {
     return id == null ? undefined : this.getCommand(Number(id));
   }
 
-  async completeCommand(id: number, owner: string, resultJson: unknown): Promise<CrawlCommandRecord | undefined> {
+  async completeCommand(
+    id: number,
+    owner: string,
+    resultJson: unknown,
+  ): Promise<CrawlCommandRecord | undefined> {
     return this.finishCommand(id, owner, 'succeeded', resultJson, null);
   }
 
@@ -117,7 +127,13 @@ export class CommandsRepo {
     return this.finishCommand(id, owner, 'failed', null, error);
   }
 
-  private async finishCommand(id: number, owner: string, status: 'succeeded' | 'failed', resultJson: unknown, error: string | null) {
+  private async finishCommand(
+    id: number,
+    owner: string,
+    status: 'succeeded' | 'failed',
+    resultJson: unknown,
+    error: string | null,
+  ) {
     const now = Math.floor(Date.now() / 1000);
     const expired = sql`${crawlCommands.expiresAt} <= ${now}`;
     await this.db
@@ -128,7 +144,13 @@ export class CommandsRepo {
         error: sql`CASE WHEN ${expired} THEN 'command expired before collector completed it' ELSE ${error} END`,
         updatedAt: now,
       })
-      .where(and(eq(crawlCommands.id, id), eq(crawlCommands.claimedBy, owner), eq(crawlCommands.status, 'running')))
+      .where(
+        and(
+          eq(crawlCommands.id, id),
+          eq(crawlCommands.claimedBy, owner),
+          eq(crawlCommands.status, 'running'),
+        ),
+      )
       .execute();
     return this.getCommand(id);
   }
@@ -144,7 +166,9 @@ export class CommandsRepo {
         END`,
         updatedAt: now,
       })
-      .where(and(inArray(crawlCommands.status, ['pending', 'running']), sql`${crawlCommands.expiresAt} <= ${now}`))
+      .where(
+        and(inArray(crawlCommands.status, ['pending', 'running']), sql`${crawlCommands.expiresAt} <= ${now}`),
+      )
       .returning({ id: crawlCommands.id });
     return rows.length;
   }
@@ -154,10 +178,12 @@ export class CommandsRepo {
     return mapCommand(rows[0] as unknown as Record<string, unknown> | undefined);
   }
 
-  async getCommandBacklogAggregates(accountIds?: string[]): Promise<Array<{
-    accountId: string;
-    pendingCommands: number;
-  }>> {
+  async getCommandBacklogAggregates(accountIds?: string[]): Promise<
+    Array<{
+      accountId: string;
+      pendingCommands: number;
+    }>
+  > {
     if (accountIds?.length === 0) return [];
     const result = await this.db.execute(sql`
       SELECT

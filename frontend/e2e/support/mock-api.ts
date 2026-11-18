@@ -128,9 +128,19 @@ function mockApiTokenScopes(value: unknown): MockApiTokenScope[] {
 }
 
 export const account = {
-  accountId: 'acc-1', label: '测试账号', screenName: '测试账号', groupCount: 2,
-  configId: null, profileDir: '/app/profiles/acc-1', uid: '10001', avatarUrl: null,
-  enabled: true, archivedAt: null, displayOrder: 0, messageCount: MESSAGE_COUNT, online: true,
+  accountId: 'acc-1',
+  label: '测试账号',
+  screenName: '测试账号',
+  groupCount: 2,
+  configId: null,
+  profileDir: '/app/profiles/acc-1',
+  uid: '10001',
+  avatarUrl: null,
+  enabled: true,
+  archivedAt: null,
+  displayOrder: 0,
+  messageCount: MESSAGE_COUNT,
+  online: true,
 };
 
 type PublicAccount = { accountId: string; [key: string]: string | number | boolean | null };
@@ -140,63 +150,133 @@ function createPublicAccounts(): PublicAccount[] {
   ) as PublicAccount;
   return [
     publicAccount,
-    { ...publicAccount, accountId: 'acc-2', label: '第二账号', screenName: '第二账号', displayOrder: 1, uid: '10002' },
+    {
+      ...publicAccount,
+      accountId: 'acc-2',
+      label: '第二账号',
+      screenName: '第二账号',
+      displayOrder: 1,
+      uid: '10002',
+    },
   ];
 }
 
-const securityAuditEvents = [{
-  id: 701,
-  actorUsername: 'admin',
-  targetUsername: 'admin',
-  action: 'user.login',
-  outcome: 'success',
-  ipAddress: '203.0.113.8',
-  detailJson: {},
-  createdAt: 1_700_000_500,
-}];
+const securityAuditEvents = [
+  {
+    id: 701,
+    actorUsername: 'admin',
+    targetUsername: 'admin',
+    action: 'user.login',
+    outcome: 'success',
+    ipAddress: '203.0.113.8',
+    detailJson: {},
+    createdAt: 1_700_000_500,
+  },
+];
 
 export const groups = [
-  { groupId: 'group-1', name: '产品群', tracked: 1, active: true, messageCount: MESSAGE_COUNT, lastMessageTime: 1_700_000_400 },
+  {
+    groupId: 'group-1',
+    name: '产品群',
+    tracked: 1,
+    active: true,
+    messageCount: MESSAGE_COUNT,
+    lastMessageTime: 1_700_000_400,
+  },
   { groupId: 'group-2', name: '闲聊群', tracked: 0, active: false, messageCount: 0 },
 ];
 
 export const user = {
-  uid: '80001', screenName: '张三', gender: 'm', location: '北京', followersCount: 12000,
-  friendsCount: 30, weiboLevel: 8, verified: 1, verifiedReason: '测试认证', scrapedAt: 1_700_000_000,
+  uid: '80001',
+  screenName: '张三',
+  gender: 'm',
+  location: '北京',
+  followersCount: 12000,
+  friendsCount: 30,
+  weiboLevel: 8,
+  verified: 1,
+  verifiedReason: '测试认证',
+  scrapedAt: 1_700_000_000,
 };
 
-export const dynamicEmojiUrl = 'https://photo.weibo.com/h5/comment/compic_id/1022:2305976acf865f8ly1geywlxltceg2074074tbp';
+export const dynamicEmojiUrl =
+  'https://photo.weibo.com/h5/comment/compic_id/1022:2305976acf865f8ly1geywlxltceg2074074tbp';
 
 export const messages = [
   {
-    messageId: '1001', accountId: 'acc-1', groupId: 'group-1', groupName: '产品群',
-    messageTime: 1_700_000_100, senderUid: '80001', senderName: '张三', content: '服务运行正常 https://example.com',
+    messageId: '1001',
+    accountId: 'acc-1',
+    groupId: 'group-1',
+    groupName: '产品群',
+    messageTime: 1_700_000_100,
+    senderUid: '80001',
+    senderName: '张三',
+    content: '服务运行正常 https://example.com',
     assets: [
       { assetKey: 'image-1', assetType: 'image', url: 'https://wx1.sinaimg.cn/test.jpg', title: '测试图片' },
       { assetKey: 'file-1', assetType: 'fid', title: '测试报告.pdf' },
     ],
   },
   {
-    messageId: '1002', accountId: 'acc-1', groupId: 'group-1', groupName: '产品群',
-    messageTime: 1_700_000_200, senderUid: '80002', senderName: '李四', content: '这条消息已撤回', isRecalled: 1,
+    messageId: '1002',
+    accountId: 'acc-1',
+    groupId: 'group-1',
+    groupName: '产品群',
+    messageTime: 1_700_000_200,
+    senderUid: '80002',
+    senderName: '李四',
+    content: '这条消息已撤回',
+    isRecalled: 1,
   },
   {
-    messageId: '1003', accountId: 'acc-1', groupId: 'group-1', groupName: '产品群',
-    messageTime: 1_700_000_300, messageKind: 'system_notice', isSystem: 1, content: '张三加入群聊',
+    messageId: '1003',
+    accountId: 'acc-1',
+    groupId: 'group-1',
+    groupName: '产品群',
+    messageTime: 1_700_000_300,
+    messageKind: 'system_notice',
+    isSystem: 1,
+    content: '张三加入群聊',
   },
   {
-    messageId: '1004', accountId: 'acc-1', groupId: 'group-1', groupName: '产品群',
-    messageTime: 1_700_000_400, senderUid: '80003', senderName: '楼雨晴Lo', content: '分享图片', mediaType: 1,
-    assets: [{ assetKey: 'image-2', assetType: 'image', url: 'https://wx1.sinaimg.cn/reply.jpg', title: '回复目标图片' }],
+    messageId: '1004',
+    accountId: 'acc-1',
+    groupId: 'group-1',
+    groupName: '产品群',
+    messageTime: 1_700_000_400,
+    senderUid: '80003',
+    senderName: '楼雨晴Lo',
+    content: '分享图片',
+    mediaType: 1,
+    assets: [
+      {
+        assetKey: 'image-2',
+        assetType: 'image',
+        url: 'https://wx1.sinaimg.cn/reply.jpg',
+        title: '回复目标图片',
+      },
+    ],
   },
   {
-    messageId: '1005', accountId: 'acc-1', groupId: 'group-1', groupName: '产品群',
-    messageTime: 1_700_000_500, senderUid: '80004', senderName: '王五', content: '引用后的回复',
-    assets: [{ assetKey: 'voice.amr', assetType: 'audio', url: 'https://wx1.sinaimg.cn/voice.amr', title: 'voice.amr' }],
+    messageId: '1005',
+    accountId: 'acc-1',
+    groupId: 'group-1',
+    groupName: '产品群',
+    messageTime: 1_700_000_500,
+    senderUid: '80004',
+    senderName: '王五',
+    content: '引用后的回复',
+    assets: [
+      {
+        assetKey: 'voice.amr',
+        assetType: 'audio',
+        url: 'https://wx1.sinaimg.cn/voice.amr',
+        title: 'voice.amr',
+      },
+    ],
     rawJson: {
-      content: '「服务运行正常 https://example.com」\n'
-        + '- - - - - - - - - - - - - - -\n'
-        + '@王五 引用后的回复',
+      content:
+        '「服务运行正常 https://example.com」\n' + '- - - - - - - - - - - - - - -\n' + '@王五 引用后的回复',
     },
     quote: {
       sender: '张三',
@@ -257,53 +337,120 @@ const apiTokenAuditFixture: MockApiTokenAuditRecord[] = [
 ];
 
 export const notifyChannel = {
-  id: 2, platform: 'telegram', label: '通知机器人', botToken: '87099389...qVz8',
-  enabled: 1, defaultTarget: '', remarks: '',
+  id: 2,
+  platform: 'telegram',
+  label: '通知机器人',
+  botToken: '87099389...qVz8',
+  enabled: 1,
+  defaultTarget: '',
+  remarks: '',
 };
 
 export const notifyChannelB = {
-  id: 3, platform: 'telegram', label: '备用机器人', botToken: '99001122...backup',
-  enabled: 1, defaultTarget: '', remarks: '',
+  id: 3,
+  platform: 'telegram',
+  label: '备用机器人',
+  botToken: '99001122...backup',
+  enabled: 1,
+  defaultTarget: '',
+  remarks: '',
 };
 
 export const notifyTarget = {
-  id: 11, platform: 'telegram', channelConfigId: 2, chatId: '8258536521',
-  chatType: 'private', displayName: '测试目标', username: 'tester', source: 'manual', enabled: 1,
+  id: 11,
+  platform: 'telegram',
+  channelConfigId: 2,
+  chatId: '8258536521',
+  chatType: 'private',
+  displayName: '测试目标',
+  username: 'tester',
+  source: 'manual',
+  enabled: 1,
 };
 
 export const notifyTargetB = {
-  id: 12, platform: 'telegram', channelConfigId: 3, chatId: '-1009900',
-  chatType: 'group', displayName: '备用群', username: '', source: 'manual', enabled: 1,
+  id: 12,
+  platform: 'telegram',
+  channelConfigId: 3,
+  chatId: '-1009900',
+  chatType: 'group',
+  displayName: '备用群',
+  username: '',
+  source: 'manual',
+  enabled: 1,
 };
 
 export const notifyGrant = {
-  id: 21, platform: 'telegram', channelConfigId: 2, chatId: '8258536521',
-  chatType: 'private', displayName: '测试目标', userId: '999', userName: 'tester',
-  level: 'viewer', source: 'manual', enabled: 1,
+  id: 21,
+  platform: 'telegram',
+  channelConfigId: 2,
+  chatId: '8258536521',
+  chatType: 'private',
+  displayName: '测试目标',
+  userId: '999',
+  userName: 'tester',
+  level: 'viewer',
+  source: 'manual',
+  enabled: 1,
 };
 
 // Manually-added group grant without any name metadata — exercises the
 // typed-id fallback (群组 -100…) in the whitelist display.
 export const notifyGrantGroup = {
-  id: 22, platform: 'telegram', channelConfigId: 2, chatId: '-1004326684077',
-  chatType: '', displayName: '', userId: '', userName: '',
-  level: 'owner', source: 'manual', enabled: 1,
+  id: 22,
+  platform: 'telegram',
+  channelConfigId: 2,
+  chatId: '-1004326684077',
+  chatType: '',
+  displayName: '',
+  userId: '',
+  userName: '',
+  level: 'owner',
+  source: 'manual',
+  enabled: 1,
 };
 
 export const notifyRule = {
-  id: 31, platform: 'telegram', channelConfigId: 2, targetId: 11, targetChat: '8258536521',
-  name: '故障告警', keywords: ['故障'], matchType: 'contains',
-  sourceAccounts: [], sourceGroups: [], sourceSenderUids: [], sourceSenderNames: [],
+  id: 31,
+  platform: 'telegram',
+  channelConfigId: 2,
+  targetId: 11,
+  targetChat: '8258536521',
+  name: '故障告警',
+  keywords: ['故障'],
+  matchType: 'contains',
+  sourceAccounts: [],
+  sourceGroups: [],
+  sourceSenderUids: [],
+  sourceSenderNames: [],
   ingestSources: ['realtime', 'latest-poll'],
-  template: '', pushStrategy: {}, enabled: 1, hitCount: 3,
-  destinations: [{
-    id: 51, targetId: 11, platform: 'telegram', channelConfigId: 2,
-    targetChat: '8258536521', targetEnabled: 1, enabled: 1, template: '', pushStrategy: {},
-  }],
+  template: '',
+  pushStrategy: {},
+  enabled: 1,
+  hitCount: 3,
+  destinations: [
+    {
+      id: 51,
+      targetId: 11,
+      platform: 'telegram',
+      channelConfigId: 2,
+      targetChat: '8258536521',
+      targetEnabled: 1,
+      enabled: 1,
+      template: '',
+      pushStrategy: {},
+    },
+  ],
 };
 
 export const notifyAuthCode = {
-  id: 41, code: 'AUTH-1234', level: 'admin', note: '', maxUses: 1, usedCount: 0, expiresAt: 1_700_100_000,
+  id: 41,
+  code: 'AUTH-1234',
+  level: 'admin',
+  note: '',
+  maxUses: 1,
+  usedCount: 0,
+  expiresAt: 1_700_100_000,
 };
 
 interface MockApiOptions {
@@ -334,21 +481,34 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
   let authenticated = true;
   let userStatsMessageCount = 9;
   let nextUserStatsResponseDelayMs = 0;
-  const notifyTargets = [
-    { ...notifyTarget },
-    { ...notifyTargetB },
-  ];
+  const notifyTargets = [{ ...notifyTarget }, { ...notifyTargetB }];
   const apiTokens: MockApiTokenRecord[] = [{ ...apiTokenFixture, scopes: [...apiTokenFixture.scopes] }];
   const applicationUsers: MockApplicationUser[] = [
     {
-      id: 'mock-admin', username: 'admin', role: 'admin', status: 'active',
-      lastLoginAt: 1_700_000_500, createdAt: 1_699_000_000, updatedAt: 1_700_000_500,
-      accountCount: 1, apiTokenCount: 1, ruleCount: 1, activeSessionCount: 1,
+      id: 'mock-admin',
+      username: 'admin',
+      role: 'admin',
+      status: 'active',
+      lastLoginAt: 1_700_000_500,
+      createdAt: 1_699_000_000,
+      updatedAt: 1_700_000_500,
+      accountCount: 1,
+      apiTokenCount: 1,
+      ruleCount: 1,
+      activeSessionCount: 1,
     },
     {
-      id: 'mock-member', username: 'member', role: 'user', status: 'active',
-      lastLoginAt: 1_700_000_200, createdAt: 1_699_500_000, updatedAt: 1_700_000_200,
-      accountCount: 0, apiTokenCount: 0, ruleCount: 0, activeSessionCount: 1,
+      id: 'mock-member',
+      username: 'member',
+      role: 'user',
+      status: 'active',
+      lastLoginAt: 1_700_000_200,
+      createdAt: 1_699_500_000,
+      updatedAt: 1_700_000_200,
+      accountCount: 0,
+      apiTokenCount: 0,
+      ruleCount: 0,
+      activeSessionCount: 1,
     },
   ];
   const semanticStatus: MockSemanticSearchStatus = {
@@ -398,7 +558,10 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
     if (path === '/api/auth/me') {
       return authenticated
         ? route.fulfill({ json: { user: { id: 'mock-admin', username: 'admin', role: 'admin' } } })
-        : route.fulfill({ status: 401, json: { code: 'AUTHENTICATION_REQUIRED', error: 'A valid user session is required' } });
+        : route.fulfill({
+            status: 401,
+            json: { code: 'AUTHENTICATION_REQUIRED', error: 'A valid user session is required' },
+          });
     }
     if (path === '/api/auth/login' || path === '/api/auth/register') {
       authenticated = true;
@@ -419,10 +582,18 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       const payload = requestJson(request);
       const created: MockApplicationUser = {
         id: `mock-user-${applicationUsers.length + 1}`,
-        username: String(payload.username ?? '').trim().toLowerCase(),
+        username: String(payload.username ?? '')
+          .trim()
+          .toLowerCase(),
         role: payload.role === 'admin' ? 'admin' : 'user',
-        status: 'active', lastLoginAt: null, createdAt: 1_700_000_700, updatedAt: 1_700_000_700,
-        accountCount: 0, apiTokenCount: 0, ruleCount: 0, activeSessionCount: 0,
+        status: 'active',
+        lastLoginAt: null,
+        createdAt: 1_700_000_700,
+        updatedAt: 1_700_000_700,
+        accountCount: 0,
+        apiTokenCount: 0,
+        ruleCount: 0,
+        activeSessionCount: 0,
       };
       applicationUsers.push(created);
       return route.fulfill({ status: 201, json: { user: created } });
@@ -432,7 +603,9 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
     }
     const applicationUserMatch = /^\/api\/admin\/application-users\/([^/]+)$/.exec(path);
     if (applicationUserMatch && request.method() === 'PATCH') {
-      const managed = applicationUsers.find((candidate) => candidate.id === decodeURIComponent(applicationUserMatch[1]));
+      const managed = applicationUsers.find(
+        (candidate) => candidate.id === decodeURIComponent(applicationUserMatch[1]),
+      );
       if (!managed) return route.fulfill({ status: 404, json: { code: 'APPLICATION_USER_NOT_FOUND' } });
       const payload = requestJson(request);
       if (typeof payload.username === 'string') managed.username = payload.username;
@@ -444,15 +617,19 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       managed.updatedAt = 1_700_000_800;
       return route.fulfill({ json: { user: managed } });
     }
-    const userSecurityMatch = /^\/api\/admin\/application-users\/([^/]+)\/(reset-password|revoke-sessions)$/.exec(path);
+    const userSecurityMatch =
+      /^\/api\/admin\/application-users\/([^/]+)\/(reset-password|revoke-sessions)$/.exec(path);
     if (userSecurityMatch && request.method() === 'POST') {
-      const managed = applicationUsers.find((candidate) => candidate.id === decodeURIComponent(userSecurityMatch[1]));
+      const managed = applicationUsers.find(
+        (candidate) => candidate.id === decodeURIComponent(userSecurityMatch[1]),
+      );
       if (!managed) return route.fulfill({ status: 404, json: { code: 'APPLICATION_USER_NOT_FOUND' } });
       managed.activeSessionCount = 0;
       return route.fulfill({ json: { ok: true } });
     }
 
-    if (path === '/api/ui/accounts') return route.fulfill({ json: { accounts: publicAccounts, nextCursor: null } });
+    if (path === '/api/ui/accounts')
+      return route.fulfill({ json: { accounts: publicAccounts, nextCursor: null } });
     if (path === '/api/admin/accounts/order' && request.method() === 'PATCH') {
       const payload = requestJson(request);
       const orderedIds = Array.isArray(payload.accountIds)
@@ -473,9 +650,19 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       const payload = requestJson(request);
       const name = typeof payload.name === 'string' ? payload.name.trim() : '';
       const promptOverlay = typeof payload.promptOverlay === 'string' ? payload.promptOverlay.trim() : '';
-      if (!name) return route.fulfill({ status: 400, json: { code: 'INVALID_AI_PROMPT_PROFILE', error: 'name is required' } });
+      if (!name)
+        return route.fulfill({
+          status: 400,
+          json: { code: 'INVALID_AI_PROMPT_PROFILE', error: 'name is required' },
+        });
       if (aiPromptProfiles.some((profile) => profile.name.toLowerCase() === name.toLowerCase())) {
-        return route.fulfill({ status: 409, json: { code: 'AI_PROMPT_PROFILE_CONFLICT', error: 'A prompt profile with this name already exists' } });
+        return route.fulfill({
+          status: 409,
+          json: {
+            code: 'AI_PROMPT_PROFILE_CONFLICT',
+            error: 'A prompt profile with this name already exists',
+          },
+        });
       }
       const now = 1_700_000_000 + aiPromptProfiles.length;
       const profile: MockAiPromptProfile = {
@@ -495,15 +682,36 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
     }
     const aiPromptProfileMatch = /^\/api\/ui\/ai\/prompt-profiles\/([^/]+)$/.exec(path);
     if (aiPromptProfileMatch) {
-      const profile = aiPromptProfiles.find((entry) => entry.id === decodeURIComponent(aiPromptProfileMatch[1] ?? ''));
-      if (!profile) return route.fulfill({ status: 404, json: { code: 'AI_PROMPT_PROFILE_NOT_FOUND', error: 'not found' } });
+      const profile = aiPromptProfiles.find(
+        (entry) => entry.id === decodeURIComponent(aiPromptProfileMatch[1] ?? ''),
+      );
+      if (!profile)
+        return route.fulfill({
+          status: 404,
+          json: { code: 'AI_PROMPT_PROFILE_NOT_FOUND', error: 'not found' },
+        });
       if (request.method() === 'PATCH') {
         const payload = requestJson(request);
         if (typeof payload.name === 'string') {
           const name = payload.name.trim();
-          if (!name) return route.fulfill({ status: 400, json: { code: 'INVALID_AI_PROMPT_PROFILE', error: 'name is required' } });
-          if (aiPromptProfiles.some((candidate) => candidate.id !== profile.id && candidate.name.toLowerCase() === name.toLowerCase())) {
-            return route.fulfill({ status: 409, json: { code: 'AI_PROMPT_PROFILE_CONFLICT', error: 'A prompt profile with this name already exists' } });
+          if (!name)
+            return route.fulfill({
+              status: 400,
+              json: { code: 'INVALID_AI_PROMPT_PROFILE', error: 'name is required' },
+            });
+          if (
+            aiPromptProfiles.some(
+              (candidate) =>
+                candidate.id !== profile.id && candidate.name.toLowerCase() === name.toLowerCase(),
+            )
+          ) {
+            return route.fulfill({
+              status: 409,
+              json: {
+                code: 'AI_PROMPT_PROFILE_CONFLICT',
+                error: 'A prompt profile with this name already exists',
+              },
+            });
           }
           profile.name = name;
         }
@@ -536,11 +744,14 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
     if (path === '/api/ui/ai/schedules' && request.method() === 'GET') {
       const accountId = url.searchParams.get('accountId');
       const groupId = url.searchParams.get('groupId');
-      return route.fulfill({ json: {
-        schedules: aiSummarySchedules.filter((schedule) => (
-          (!accountId || schedule.accountId === accountId) && (!groupId || schedule.groupId === groupId)
-        )),
-      } });
+      return route.fulfill({
+        json: {
+          schedules: aiSummarySchedules.filter(
+            (schedule) =>
+              (!accountId || schedule.accountId === accountId) && (!groupId || schedule.groupId === groupId),
+          ),
+        },
+      });
     }
     if (path === '/api/ui/ai/schedules' && request.method() === 'POST') {
       const payload = requestJson(request);
@@ -550,9 +761,13 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
         groupId: String(payload.groupId ?? ''),
         enabled: true,
         time: typeof payload.time === 'string' ? payload.time : '00:10',
-        timezone: typeof payload.timezone === 'string' && payload.timezone ? payload.timezone : 'Asia/Shanghai',
+        timezone:
+          typeof payload.timezone === 'string' && payload.timezone ? payload.timezone : 'Asia/Shanghai',
         prompt: typeof payload.prompt === 'string' && payload.prompt ? payload.prompt : null,
-        promptProfileId: payload.promptProfileId === null || typeof payload.promptProfileId === 'string' ? payload.promptProfileId : null,
+        promptProfileId:
+          payload.promptProfileId === null || typeof payload.promptProfileId === 'string'
+            ? payload.promptProfileId
+            : null,
         nextRunDate: '2026-08-03',
         createdAt: 1_700_000_000,
         updatedAt: 1_700_000_000,
@@ -562,17 +777,33 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
     }
     const aiScheduleRunsMatch = /^\/api\/ui\/ai\/schedules\/([^/]+)\/runs$/.exec(path);
     if (aiScheduleRunsMatch && request.method() === 'GET') {
-      const schedule = aiSummarySchedules.find((entry) => entry.id === decodeURIComponent(aiScheduleRunsMatch[1] ?? ''));
+      const schedule = aiSummarySchedules.find(
+        (entry) => entry.id === decodeURIComponent(aiScheduleRunsMatch[1] ?? ''),
+      );
       return schedule
-        ? route.fulfill({ json: { runs: aiSummaryScheduleRuns.filter((run) => run.scheduleId === schedule.id) } })
+        ? route.fulfill({
+            json: { runs: aiSummaryScheduleRuns.filter((run) => run.scheduleId === schedule.id) },
+          })
         : route.fulfill({ status: 404, json: { code: 'AI_SUMMARY_SCHEDULE_NOT_FOUND', error: 'not found' } });
     }
     const aiScheduleTriggerMatch = /^\/api\/ui\/ai\/schedules\/([^/]+)\/trigger$/.exec(path);
     if (aiScheduleTriggerMatch && request.method() === 'POST') {
-      const schedule = aiSummarySchedules.find((entry) => entry.id === decodeURIComponent(aiScheduleTriggerMatch[1] ?? ''));
-      if (!schedule) return route.fulfill({ status: 404, json: { code: 'AI_SUMMARY_SCHEDULE_NOT_FOUND', error: 'not found' } });
-      if (!schedule.enabled) return route.fulfill({ status: 409, json: { code: 'AI_SUMMARY_SCHEDULE_DISABLED', error: 'disabled' } });
-      const existing = aiSummaryScheduleRuns.find((run) => run.scheduleId === schedule.id && run.runDate === '2026-08-02');
+      const schedule = aiSummarySchedules.find(
+        (entry) => entry.id === decodeURIComponent(aiScheduleTriggerMatch[1] ?? ''),
+      );
+      if (!schedule)
+        return route.fulfill({
+          status: 404,
+          json: { code: 'AI_SUMMARY_SCHEDULE_NOT_FOUND', error: 'not found' },
+        });
+      if (!schedule.enabled)
+        return route.fulfill({
+          status: 409,
+          json: { code: 'AI_SUMMARY_SCHEDULE_DISABLED', error: 'disabled' },
+        });
+      const existing = aiSummaryScheduleRuns.find(
+        (run) => run.scheduleId === schedule.id && run.runDate === '2026-08-02',
+      );
       if (existing) return route.fulfill({ status: 202, json: existing });
       const run: MockAiSummaryScheduleRun = {
         id: `schedule-run-${aiSummaryScheduleRuns.length + 1}`,
@@ -589,15 +820,23 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
     }
     const aiScheduleMatch = /^\/api\/ui\/ai\/schedules\/([^/]+)$/.exec(path);
     if (aiScheduleMatch) {
-      const schedule = aiSummarySchedules.find((entry) => entry.id === decodeURIComponent(aiScheduleMatch[1] ?? ''));
-      if (!schedule) return route.fulfill({ status: 404, json: { code: 'AI_SUMMARY_SCHEDULE_NOT_FOUND', error: 'not found' } });
+      const schedule = aiSummarySchedules.find(
+        (entry) => entry.id === decodeURIComponent(aiScheduleMatch[1] ?? ''),
+      );
+      if (!schedule)
+        return route.fulfill({
+          status: 404,
+          json: { code: 'AI_SUMMARY_SCHEDULE_NOT_FOUND', error: 'not found' },
+        });
       if (request.method() === 'PATCH') {
         const payload = requestJson(request);
         if (typeof payload.enabled === 'boolean') schedule.enabled = payload.enabled;
         if (typeof payload.time === 'string') schedule.time = payload.time;
         if (typeof payload.timezone === 'string') schedule.timezone = payload.timezone;
-        if (payload.prompt === null || typeof payload.prompt === 'string') schedule.prompt = payload.prompt as string | null;
-        if (payload.promptProfileId === null || typeof payload.promptProfileId === 'string') schedule.promptProfileId = payload.promptProfileId;
+        if (payload.prompt === null || typeof payload.prompt === 'string')
+          schedule.prompt = payload.prompt as string | null;
+        if (payload.promptProfileId === null || typeof payload.promptProfileId === 'string')
+          schedule.promptProfileId = payload.promptProfileId;
         schedule.updatedAt = 1_700_000_100;
         return route.fulfill({ json: schedule });
       }
@@ -606,7 +845,8 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
         return route.fulfill({ json: { ok: true } });
       }
     }
-    if (path === '/api/admin/accounts' && request.method() === 'GET') return route.fulfill({ json: { accounts: [account] } });
+    if (path === '/api/admin/accounts' && request.method() === 'GET')
+      return route.fulfill({ json: { accounts: [account] } });
     if (/^\/api\/admin\/accounts\/[^/]+\/(archive|restore)$/.test(path) && request.method() === 'POST') {
       return route.fulfill({ json: { ok: true } });
     }
@@ -614,7 +854,9 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       return route.fulfill({ json: { ok: true, profileRemoved: true, result: { deleted: {} } } });
     }
     if (path === '/api/admin/stats') {
-      return route.fulfill({ json: { trackedGroups: 1, totalMessages: MESSAGE_COUNT, scrapedUsers: 1, totalMembers: 1 } });
+      return route.fulfill({
+        json: { trackedGroups: 1, totalMessages: MESSAGE_COUNT, scrapedUsers: 1, totalMembers: 1 },
+      });
     }
     if (path === '/api/admin/api-tokens' && request.method() === 'GET') {
       return route.fulfill({ json: { tokens: apiTokens } });
@@ -645,7 +887,10 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
     }
     if (path === '/api/admin/semantic-search/run' && request.method() === 'POST') {
       semanticStatus.ready += Math.min(semanticStatus.pending, 64);
-      semanticStatus.pending = Math.max(0, semanticStatus.eligible - semanticStatus.ready - semanticStatus.failed);
+      semanticStatus.pending = Math.max(
+        0,
+        semanticStatus.eligible - semanticStatus.ready - semanticStatus.failed,
+      );
       semanticStatus.coverage = semanticStatus.ready / semanticStatus.eligible;
       semanticStatus.lastRunAt = 1_700_000_600;
       semanticStatus.lastIndexedCount = 64;
@@ -664,22 +909,34 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
     if (auditTokenMatch && request.method() === 'GET') {
       const tokenId = Number.parseInt(auditTokenMatch[1], 10);
       const token = apiTokens.find((candidate) => candidate.id === tokenId);
-      if (!token) return route.fulfill({ status: 404, json: { code: 'API_TOKEN_NOT_FOUND', error: 'API token not found' } });
+      if (!token)
+        return route.fulfill({
+          status: 404,
+          json: { code: 'API_TOKEN_NOT_FOUND', error: 'API token not found' },
+        });
       const outcome = url.searchParams.get('outcome');
-      const filtered = apiTokenAuditFixture.filter((entry) => entry.tokenId === tokenId).filter((entry) => {
-        if (outcome === 'success') return entry.statusCode < 400;
-        if (outcome === 'error') return entry.statusCode >= 400;
-        return true;
-      });
+      const filtered = apiTokenAuditFixture
+        .filter((entry) => entry.tokenId === tokenId)
+        .filter((entry) => {
+          if (outcome === 'success') return entry.statusCode < 400;
+          if (outcome === 'error') return entry.statusCode >= 400;
+          return true;
+        });
       const offset = Number.parseInt(url.searchParams.get('offset') ?? '0', 10);
       const limit = Number.parseInt(url.searchParams.get('limit') ?? '50', 10);
-      return route.fulfill({ json: { token, logs: filtered.slice(offset, offset + limit), total: filtered.length } });
+      return route.fulfill({
+        json: { token, logs: filtered.slice(offset, offset + limit), total: filtered.length },
+      });
     }
     const revokeTokenMatch = /^\/api\/admin\/api-tokens\/(\d+)\/revoke$/.exec(path);
     if (revokeTokenMatch && request.method() === 'POST') {
       const tokenId = Number.parseInt(revokeTokenMatch[1], 10);
       const token = apiTokens.find((candidate) => candidate.id === tokenId);
-      if (!token) return route.fulfill({ status: 404, json: { code: 'API_TOKEN_NOT_FOUND', error: 'API token not found' } });
+      if (!token)
+        return route.fulfill({
+          status: 404,
+          json: { code: 'API_TOKEN_NOT_FOUND', error: 'API token not found' },
+        });
       token.status = 'revoked';
       token.revokedAt = 1_700_000_600;
       return route.fulfill({ json: token });
@@ -688,7 +945,11 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
     if (deleteTokenMatch && request.method() === 'DELETE') {
       const tokenId = Number.parseInt(deleteTokenMatch[1], 10);
       const tokenIndex = apiTokens.findIndex((candidate) => candidate.id === tokenId);
-      if (tokenIndex < 0) return route.fulfill({ status: 404, json: { code: 'API_TOKEN_NOT_FOUND', error: 'API token not found' } });
+      if (tokenIndex < 0)
+        return route.fulfill({
+          status: 404,
+          json: { code: 'API_TOKEN_NOT_FOUND', error: 'API token not found' },
+        });
       apiTokens.splice(tokenIndex, 1);
       return route.fulfill({ status: 204, body: '' });
     }
@@ -705,11 +966,14 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       // The search dropdown sends order=desc + limit=100 — give it the marker
       // fixture; the main pane's full search (submitted with Enter) gets the
       // normal messages, so the marker stays unique for the dropdown assertion.
-      const isSearchDropdown = url.searchParams.get('q')
-        && url.searchParams.get('order') === 'desc'
-        && url.searchParams.get('limit') === '100';
+      const isSearchDropdown =
+        url.searchParams.get('q') &&
+        url.searchParams.get('order') === 'desc' &&
+        url.searchParams.get('limit') === '100';
       if (isSearchDropdown) {
-        return route.fulfill({ json: { messages: [{ ...visibleMessages[0], content: '搜索命中的消息' }], nextCursor: null } });
+        return route.fulfill({
+          json: { messages: [{ ...visibleMessages[0], content: '搜索命中的消息' }], nextCursor: null },
+        });
       }
       return route.fulfill({ json: { messages: visibleMessages, nextCursor: null } });
     }
@@ -719,15 +983,24 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
         ? fixtureMessages
         : fixtureMessages.map(({ rawJson: _rawJson, ...message }) => message);
       if (path === '/api/ui/messages/context' && url.searchParams.get('messageId') === '1005') {
-        return route.fulfill({ json: {
-          messages: visibleMessages.filter((message) => message.messageId === '1005'),
-        } });
+        return route.fulfill({
+          json: {
+            messages: visibleMessages.filter((message) => message.messageId === '1005'),
+          },
+        });
       }
       return route.fulfill({ json: { messages: visibleMessages } });
     }
     if (path === '/api/ui/messages/jump') return route.fulfill({ json: { messageId: '1001' } });
     if (path === '/api/admin/stats/timeseries') {
-      return route.fulfill({ json: { buckets: [{ label: '2026-07-01', count: 2 }, { label: '2026-07-02', count: 3 }] } });
+      return route.fulfill({
+        json: {
+          buckets: [
+            { label: '2026-07-01', count: 2 },
+            { label: '2026-07-02', count: 3 },
+          ],
+        },
+      });
     }
     if (path === '/api/admin/stats/keyword') {
       return route.fulfill({ json: { buckets: [{ label: '2026-07-02', count: 2 }] } });
@@ -737,33 +1010,93 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       const delayMs = nextUserStatsResponseDelayMs;
       nextUserStatsResponseDelayMs = 0;
       if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
-      return route.fulfill({ json: { users: [{ uid: '80001', screenName: '张三', msgCount: messageCount, lastMessageTime: 1_700_000_300 }] } });
+      return route.fulfill({
+        json: {
+          users: [
+            { uid: '80001', screenName: '张三', msgCount: messageCount, lastMessageTime: 1_700_000_300 },
+          ],
+        },
+      });
     }
     if (path === '/api/admin/history-jobs') {
-      return route.fulfill({ json: { jobs: [{
-        id: 21, accountId: 'acc-1', accountLabel: '测试账号', groupId: 'group-1', groupName: '产品群',
-        status: 'running', jobKind: 'backfill', requestCount: 20, intervalSeconds: 6, durationSeconds: 0,
-        runtimeStatus: 'paused', workerOnline: false,
-        fetchedCount: 40, savedCount: 35, exhausted: false, createdAt: 1_700_000_000,
-        startedAt: 1_700_000_001, updatedAt: 1_700_000_061,
-      }], total: 1 } });
+      return route.fulfill({
+        json: {
+          jobs: [
+            {
+              id: 21,
+              accountId: 'acc-1',
+              accountLabel: '测试账号',
+              groupId: 'group-1',
+              groupName: '产品群',
+              status: 'running',
+              jobKind: 'backfill',
+              requestCount: 20,
+              intervalSeconds: 6,
+              durationSeconds: 0,
+              runtimeStatus: 'paused',
+              workerOnline: false,
+              fetchedCount: 40,
+              savedCount: 35,
+              exhausted: false,
+              createdAt: 1_700_000_000,
+              startedAt: 1_700_000_001,
+              updatedAt: 1_700_000_061,
+            },
+          ],
+          total: 1,
+        },
+      });
     }
     if (path === '/api/admin/ai-jobs') {
-      return route.fulfill({ json: { jobs: [{
-        id: 'ai-job-1', accountId: 'acc-1', groupId: 'group-1', fromDate: '2026-08-03', toDate: '2026-08-03',
-        kind: 'ask', status: 'succeeded', question: '总结昨天群内发言', messageCount: 42, sampledMessageCount: 42,
-        processedChunks: 2, totalChunks: 2, usedMessageCount: 42, truncated: false, model: 'test-model',
-        content: '核心讨论话题 [1001]\n测试回答', errorCode: null, error: null,
-        promptTemplateId: 'conversation.ask.v1', promptTemplateVersion: 1,
-        promptProfileId: null, promptProfileVersion: null, promptProfileName: null,
-        createdAt: 1_700_000_000, startedAt: 1_700_000_001, finishedAt: 1_700_000_005,
-      }], total: 1 } });
+      return route.fulfill({
+        json: {
+          jobs: [
+            {
+              id: 'ai-job-1',
+              accountId: 'acc-1',
+              groupId: 'group-1',
+              fromDate: '2026-08-03',
+              toDate: '2026-08-03',
+              kind: 'ask',
+              status: 'succeeded',
+              question: '总结昨天群内发言',
+              messageCount: 42,
+              sampledMessageCount: 42,
+              processedChunks: 2,
+              totalChunks: 2,
+              usedMessageCount: 42,
+              truncated: false,
+              model: 'test-model',
+              content: '核心讨论话题 [1001]\n测试回答',
+              errorCode: null,
+              error: null,
+              promptTemplateId: 'conversation.ask.v1',
+              promptTemplateVersion: 1,
+              promptProfileId: null,
+              promptProfileVersion: null,
+              promptProfileName: null,
+              createdAt: 1_700_000_000,
+              startedAt: 1_700_000_001,
+              finishedAt: 1_700_000_005,
+            },
+          ],
+          total: 1,
+        },
+      });
     }
-    if (/^\/api\/history\/jobs\/\d+\/(pause|resume|retry|cancel)$/.test(path) && request.method() === 'POST') {
+    if (
+      /^\/api\/history\/jobs\/\d+\/(pause|resume|retry|cancel)$/.test(path) &&
+      request.method() === 'POST'
+    ) {
       return route.fulfill({ json: { ok: true } });
     }
-    if (/^\/api\/admin\/accounts\/[^/]+\/groups\/[^/]+\/profile-sync$/.test(path) && request.method() === 'POST') {
-      return route.fulfill({ json: { ok: true, job: { id: 22, status: 'queued', jobKind: 'profile-sync' } } });
+    if (
+      /^\/api\/admin\/accounts\/[^/]+\/groups\/[^/]+\/profile-sync$/.test(path) &&
+      request.method() === 'POST'
+    ) {
+      return route.fulfill({
+        json: { ok: true, job: { id: 22, status: 'queued', jobKind: 'profile-sync' } },
+      });
     }
     if (path === '/api/admin/messages/trash' && request.method() === 'GET') {
       return route.fulfill({ json: { messages: [], total: 0 } });
@@ -777,64 +1110,131 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
     if (path === '/api/admin/telegram-bots') return route.fulfill({ json: { bots: [] } });
     if (path === '/api/admin/channels') {
       const platform = url.searchParams.get('platform');
-      return route.fulfill({ json: { channels: platform === 'telegram' ? [notifyChannel, notifyChannelB] : [] } });
+      return route.fulfill({
+        json: { channels: platform === 'telegram' ? [notifyChannel, notifyChannelB] : [] },
+      });
     }
     if (path === '/api/admin/targets/parse') return route.fulfill({ json: { targets: ['8258536521'] } });
     if (path === '/api/admin/targets') return route.fulfill({ json: { targets: notifyTargets } });
-    if (path === '/api/admin/whitelist') return route.fulfill({ json: { grants: [notifyGrant, notifyGrantGroup] } });
-    if (path === '/api/admin/whitelist/21/overview') return route.fulfill({ json: {
-      grant: notifyGrant,
-      rules: [notifyRule],
-      pushes: [],
-      logs: [],
-    } });
+    if (path === '/api/admin/whitelist')
+      return route.fulfill({ json: { grants: [notifyGrant, notifyGrantGroup] } });
+    if (path === '/api/admin/whitelist/21/overview')
+      return route.fulfill({
+        json: {
+          grant: notifyGrant,
+          rules: [notifyRule],
+          pushes: [],
+          logs: [],
+        },
+      });
     if (path === '/api/admin/rules') return route.fulfill({ json: { rules: [notifyRule] } });
-    if (path === '/api/admin/auth-codes' && request.method() === 'POST') return route.fulfill({ json: { code: 'AUTH-GENERATED' } });
+    if (path === '/api/admin/auth-codes' && request.method() === 'POST')
+      return route.fulfill({ json: { code: 'AUTH-GENERATED' } });
     if (path === '/api/admin/auth-codes') return route.fulfill({ json: { codes: [notifyAuthCode] } });
     if (path === '/api/admin/activity-logs') return route.fulfill({ json: { logs: [] } });
     if (path === '/api/admin/stats/overview') {
-      return route.fulfill({ json: {
-        totals: { pushCount: 5, hitCount: 8, sentCount: 5, failedCount: 0, successRate: 1 },
-        channels: [{ platform: 'telegram', channelConfigId: 2, chatCount: 1, ruleCount: 1, pushCount: 5, hitCount: 8, sentCount: 5, failedCount: 0, successRate: 1 }],
-        failures: [],
-      } });
+      return route.fulfill({
+        json: {
+          totals: { pushCount: 5, hitCount: 8, sentCount: 5, failedCount: 0, successRate: 1 },
+          channels: [
+            {
+              platform: 'telegram',
+              channelConfigId: 2,
+              chatCount: 1,
+              ruleCount: 1,
+              pushCount: 5,
+              hitCount: 8,
+              sentCount: 5,
+              failedCount: 0,
+              successRate: 1,
+            },
+          ],
+          failures: [],
+        },
+      });
     }
-    if (path === '/api/admin/stats/by-chat' || path === '/api/admin/stats/by-rule' || path === '/api/admin/stats/by-keyword') {
+    if (
+      path === '/api/admin/stats/by-chat' ||
+      path === '/api/admin/stats/by-rule' ||
+      path === '/api/admin/stats/by-keyword'
+    ) {
       return route.fulfill({ json: { buckets: [] } });
     }
     if (path === '/api/admin/onboarding' && request.method() === 'POST') {
       const rawMode = requestJson(request).mode;
       const mode: 'qr' | 'sms' = rawMode === 'sms' ? 'sms' : 'qr';
-      return route.fulfill({ json: { session: {
-        id: 55, mode, status: mode === 'sms' ? 'awaiting_code' : 'awaiting_scan',
-        qrImage: mode === 'qr' ? 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==' : null,
-        qrExpiresAt: null, accountId: null, error: null, codeRequestedAt: 1_700_000_000, smsResendRequestedAt: null,
-      } } });
+      return route.fulfill({
+        json: {
+          session: {
+            id: 55,
+            mode,
+            status: mode === 'sms' ? 'awaiting_code' : 'awaiting_scan',
+            qrImage:
+              mode === 'qr' ? 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==' : null,
+            qrExpiresAt: null,
+            accountId: null,
+            error: null,
+            codeRequestedAt: 1_700_000_000,
+            smsResendRequestedAt: null,
+          },
+        },
+      });
     }
     if (path === '/api/admin/onboarding/55' && request.method() === 'GET') {
-      return route.fulfill({ json: { session: {
-        id: 55, mode: 'sms', status: 'awaiting_code', qrImage: null, qrExpiresAt: null,
-        accountId: null, error: null, codeRequestedAt: 1_700_000_000, smsResendRequestedAt: null,
-      } } });
+      return route.fulfill({
+        json: {
+          session: {
+            id: 55,
+            mode: 'sms',
+            status: 'awaiting_code',
+            qrImage: null,
+            qrExpiresAt: null,
+            accountId: null,
+            error: null,
+            codeRequestedAt: 1_700_000_000,
+            smsResendRequestedAt: null,
+          },
+        },
+      });
     }
     if (path === '/api/admin/onboarding/55/resend-code' && request.method() === 'POST') {
-      return route.fulfill({ json: { session: {
-        id: 55, mode: 'sms', status: 'awaiting_code', qrImage: null, qrExpiresAt: null,
-        accountId: null, error: null, codeRequestedAt: 1_700_000_100, smsResendRequestedAt: 1_700_000_100,
-      } } });
+      return route.fulfill({
+        json: {
+          session: {
+            id: 55,
+            mode: 'sms',
+            status: 'awaiting_code',
+            qrImage: null,
+            qrExpiresAt: null,
+            accountId: null,
+            error: null,
+            codeRequestedAt: 1_700_000_100,
+            smsResendRequestedAt: 1_700_000_100,
+          },
+        },
+      });
     }
     if (path === '/api/admin/export/jobs' && request.method() === 'GET') {
       return route.fulfill({ json: { jobs: exportJobs } });
     }
-    if ((path === '/api/admin/export/jobs/messages' || path === '/api/admin/export/jobs/user') && request.method() === 'POST') {
+    if (
+      (path === '/api/admin/export/jobs/messages' || path === '/api/admin/export/jobs/user') &&
+      request.method() === 'POST'
+    ) {
       const input = requestJson(request);
       const job = {
         id: `00000000-0000-4000-8000-${String(exportJobs.length + 1).padStart(12, '0')}`,
         kind: path.endsWith('/user') ? 'user' : 'messages',
-        accountId: input.accountId, groupId: input.groupId, format: input.format,
-        status: 'ready', createdAt: Date.now(), finishedAt: Date.now(),
+        accountId: input.accountId,
+        groupId: input.groupId,
+        format: input.format,
+        status: 'ready',
+        createdAt: Date.now(),
+        finishedAt: Date.now(),
         expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000,
-        filename: path.endsWith('/user') ? 'messages.zip' : 'messages.csv', size: 27, errorCode: null,
+        filename: path.endsWith('/user') ? 'messages.zip' : 'messages.csv',
+        size: 27,
+        errorCode: null,
       };
       exportJobs.unshift(job);
       return route.fulfill({ status: 202, json: { job } });
@@ -842,12 +1242,19 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
     if (/^\/api\/admin\/export\/jobs\/[^/]+\/download$/u.test(path)) {
       return route.fulfill({
         status: 200,
-        headers: { 'content-type': 'text/csv', 'content-disposition': "attachment; filename*=UTF-8''messages.csv" },
+        headers: {
+          'content-type': 'text/csv',
+          'content-disposition': "attachment; filename*=UTF-8''messages.csv",
+        },
         body: 'messageId,content\n1001,test',
       });
     }
     if (path === '/api/ui/assets/proxy') {
-      return route.fulfill({ status: 200, contentType: 'image/gif', body: Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64') });
+      return route.fulfill({
+        status: 200,
+        contentType: 'image/gif',
+        body: Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64'),
+      });
     }
     return route.fulfill({ json: { ok: true } });
   });
@@ -855,7 +1262,9 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
   return {
     requests,
     requestsFor(method, path) {
-      return requests.filter((request) => request.method() === method && new URL(request.url()).pathname === path);
+      return requests.filter(
+        (request) => request.method() === method && new URL(request.url()).pathname === path,
+      );
     },
     delayNextUserStatsResponse(delayMs) {
       nextUserStatsResponseDelayMs = delayMs;
@@ -877,7 +1286,9 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
 export async function assertMountedWithoutErrors(page: Page, url: string): Promise<void> {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text());
+  });
   await page.goto(url);
   await page.waitForLoadState('networkidle');
   expect(errors, `browser errors: ${errors.join('; ')}`).toEqual([]);

@@ -112,7 +112,17 @@ const llmSettingsResponseSchema: Record<string, unknown> = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['id', 'name', 'provider', 'protocol', 'baseUrl', 'model', 'apiKeyConfigured', 'apiKeyHint', 'isActive'],
+        required: [
+          'id',
+          'name',
+          'provider',
+          'protocol',
+          'baseUrl',
+          'model',
+          'apiKeyConfigured',
+          'apiKeyHint',
+          'isActive',
+        ],
         properties: {
           id: { type: 'string' },
           name: { type: 'string' },
@@ -184,19 +194,36 @@ const profileIdParamsSchema: Record<string, unknown> = {
 export const createLlmSavedProfileContract = defineRouteContract({
   method: 'POST',
   path: '/api/admin/llm-settings/profiles',
-  schema: { hide: true, body: savedProfileBodySchema, response: { 200: llmSettingsResponseSchema, 400: apiErrorSchema, 403: apiErrorSchema, 404: apiErrorSchema } },
+  schema: {
+    hide: true,
+    body: savedProfileBodySchema,
+    response: {
+      200: llmSettingsResponseSchema,
+      400: apiErrorSchema,
+      403: apiErrorSchema,
+      404: apiErrorSchema,
+    },
+  },
 });
 
 export const activateLlmSavedProfileContract = defineRouteContract({
   method: 'POST',
   path: '/api/admin/llm-settings/profiles/:id/activate',
-  schema: { hide: true, params: profileIdParamsSchema, response: { 200: llmSettingsResponseSchema, 404: apiErrorSchema, 403: apiErrorSchema } },
+  schema: {
+    hide: true,
+    params: profileIdParamsSchema,
+    response: { 200: llmSettingsResponseSchema, 404: apiErrorSchema, 403: apiErrorSchema },
+  },
 });
 
 export const deleteLlmSavedProfileContract = defineRouteContract({
   method: 'DELETE',
   path: '/api/admin/llm-settings/profiles/:id',
-  schema: { hide: true, params: profileIdParamsSchema, response: { 200: llmSettingsResponseSchema, 404: apiErrorSchema, 403: apiErrorSchema } },
+  schema: {
+    hide: true,
+    params: profileIdParamsSchema,
+    response: { 200: llmSettingsResponseSchema, 404: apiErrorSchema, 403: apiErrorSchema },
+  },
 });
 
 export const listLlmModelsContract = defineRouteContract({
@@ -218,7 +245,9 @@ export const listLlmModelsContract = defineRouteContract({
     },
     response: {
       200: {
-        type: 'object', additionalProperties: false, required: ['models'],
+        type: 'object',
+        additionalProperties: false,
+        required: ['models'],
         properties: { models: { type: 'array', items: { type: 'string', maxLength: 200 }, maxItems: 100 } },
       },
       400: apiErrorSchema,
@@ -248,7 +277,9 @@ export const testLlmConnectionContract = defineRouteContract({
     },
     response: {
       200: {
-        type: 'object', additionalProperties: false, required: ['ok', 'model'],
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'model'],
         properties: { ok: { type: 'boolean' }, model: { type: 'string' } },
       },
       400: apiErrorSchema,

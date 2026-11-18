@@ -28,8 +28,20 @@ export const tokenRecordSchema = {
   type: 'object',
   additionalProperties: false,
   required: [
-    'id', 'name', 'prefix', 'scopes', 'status', 'expiresAt', 'lastUsedAt', 'revokedAt',
-    'requestCount', 'errorCount', 'errorRate', 'averageDurationMs', 'lastStatusCode', 'createdAt',
+    'id',
+    'name',
+    'prefix',
+    'scopes',
+    'status',
+    'expiresAt',
+    'lastUsedAt',
+    'revokedAt',
+    'requestCount',
+    'errorCount',
+    'errorRate',
+    'averageDurationMs',
+    'lastStatusCode',
+    'createdAt',
   ],
   properties: {
     id: { type: 'integer' },
@@ -54,10 +66,17 @@ export const tokenAuditRecordSchema = {
   additionalProperties: false,
   required: ['id', 'tokenId', 'requestId', 'method', 'route', 'statusCode', 'durationMs', 'createdAt'],
   properties: {
-    id: { type: 'integer' }, tokenId: { type: 'integer' }, requestId: { type: 'string' },
-    method: { type: 'string' }, route: { type: 'string' },
-    operationId: { type: 'string' }, accountId: { type: 'string' }, groupId: { type: 'string' },
-    statusCode: { type: 'integer' }, durationMs: { type: 'integer' }, errorCode: { type: 'string' },
+    id: { type: 'integer' },
+    tokenId: { type: 'integer' },
+    requestId: { type: 'string' },
+    method: { type: 'string' },
+    route: { type: 'string' },
+    operationId: { type: 'string' },
+    accountId: { type: 'string' },
+    groupId: { type: 'string' },
+    statusCode: { type: 'integer' },
+    durationMs: { type: 'integer' },
+    errorCode: { type: 'string' },
     createdAt: { type: 'integer' },
   },
 } as const;
@@ -74,18 +93,24 @@ export const createApiTokenContract = defineRouteContract({
       properties: {
         name: { type: 'string', minLength: 1, maxLength: 100 },
         scopes: {
-          type: 'array', minItems: 1, uniqueItems: true,
+          type: 'array',
+          minItems: 1,
+          uniqueItems: true,
           items: { type: 'string', enum: API_TOKEN_SCOPES },
         },
         expiresAt: {
-          type: 'integer', minimum: 1, maximum: PG_INTEGER_MAX,
+          type: 'integer',
+          minimum: 1,
+          maximum: PG_INTEGER_MAX,
           description: 'Optional expiration as Unix epoch seconds (not milliseconds)',
         },
       },
     },
     response: {
       201: {
-        type: 'object', additionalProperties: false, required: ['token', 'record'],
+        type: 'object',
+        additionalProperties: false,
+        required: ['token', 'record'],
         properties: { token: { type: 'string' }, record: tokenRecordSchema },
       },
       400: apiErrorSchema,
@@ -100,7 +125,9 @@ export const listApiTokensContract = defineRouteContract({
     hide: true,
     response: {
       200: {
-        type: 'object', additionalProperties: false, required: ['tokens'],
+        type: 'object',
+        additionalProperties: false,
+        required: ['tokens'],
         properties: { tokens: { type: 'array', items: tokenRecordSchema } },
       },
     },
@@ -126,7 +153,9 @@ export const getApiTokenAuditContract = defineRouteContract({
     },
     response: {
       200: {
-        type: 'object', additionalProperties: false, required: ['token', 'logs', 'total'],
+        type: 'object',
+        additionalProperties: false,
+        required: ['token', 'logs', 'total'],
         properties: {
           token: tokenRecordSchema,
           logs: { type: 'array', items: tokenAuditRecordSchema },

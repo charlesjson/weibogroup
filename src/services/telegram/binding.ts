@@ -25,7 +25,15 @@ export interface TelegramBindingInput {
 }
 
 export type TelegramBindingResult =
-  | { ok: true; level: string; chatId: string; chatType: string; userId: string; grantId: number; authCodeId: number }
+  | {
+      ok: true;
+      level: string;
+      chatId: string;
+      chatType: string;
+      userId: string;
+      grantId: number;
+      authCodeId: number;
+    }
   | { ok: false; reason: 'missing_chat' | 'missing_code' | 'invalid' | 'expired' };
 
 export function telegramBindingChatType(chat?: TelegramBindingChat): string {
@@ -38,7 +46,11 @@ export function telegramBindingChatType(chat?: TelegramBindingChat): string {
 
 export function telegramBindingDisplayName(chat?: TelegramBindingChat): string {
   if (!chat) return '';
-  return chat.title || [chat.first_name, chat.last_name].filter(Boolean).join(' ') || (chat.username ? '@' + chat.username : '');
+  return (
+    chat.title ||
+    [chat.first_name, chat.last_name].filter(Boolean).join(' ') ||
+    (chat.username ? '@' + chat.username : '')
+  );
 }
 
 export async function bindTelegramChat(input: TelegramBindingInput): Promise<TelegramBindingResult> {
@@ -100,5 +112,13 @@ export async function bindTelegramChat(input: TelegramBindingInput): Promise<Tel
     });
   }
 
-  return { ok: true, level: result.level, chatId, chatType, userId, grantId: result.grantId, authCodeId: result.authCodeId };
+  return {
+    ok: true,
+    level: result.level,
+    chatId,
+    chatType,
+    userId,
+    grantId: result.grantId,
+    authCodeId: result.authCodeId,
+  };
 }

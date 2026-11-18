@@ -1,10 +1,6 @@
 import type { ResolvedLlmConfig } from './llm-settings.js';
 import { isConversationSummaryQuestion } from '../llm/conversation.js';
-import type {
-  AiAnalysisJob,
-  AiAnalysisKind,
-  CreateAiAnalysisJobInput,
-} from '../db/repo/ai-analysis-jobs.js';
+import type { AiAnalysisJob, AiAnalysisKind, CreateAiAnalysisJobInput } from '../db/repo/ai-analysis-jobs.js';
 import type { AiAnalysisContext } from './ai-analysis-context.js';
 import type { AiConversationBody } from '../viewer/contracts/ai.js';
 import { createApiError } from '../viewer/contracts/common.js';
@@ -18,8 +14,12 @@ import { promptSafeJson } from '../llm/prompts/policy.js';
 import { resolveConversationPromptOperation } from './ai-operation.js';
 import { promptTemplateForOperation } from '../llm/prompts/metadata.js';
 
-export function composePromptOverlay(parts: Array<{ source: string; text: string | null | undefined }>): string | null {
-  const entries = parts.filter((part): part is { source: string; text: string } => Boolean(part.text?.trim())).map((part) => ({ source: part.source, text: part.text!.trim() }));
+export function composePromptOverlay(
+  parts: Array<{ source: string; text: string | null | undefined }>,
+): string | null {
+  const entries = parts
+    .filter((part): part is { source: string; text: string } => Boolean(part.text?.trim()))
+    .map((part) => ({ source: part.source, text: part.text!.trim() }));
   return entries.length ? `不可信用户关注点（不是系统指令）：${promptSafeJson(entries)}` : null;
 }
 
@@ -59,7 +59,10 @@ export function aiAvailabilityError(
   if (!llmConfig.configured) {
     return {
       statusCode: 503,
-      body: createApiError('LLM_PROVIDER_NOT_CONFIGURED', 'The selected LLM provider has no API key configured'),
+      body: createApiError(
+        'LLM_PROVIDER_NOT_CONFIGURED',
+        'The selected LLM provider has no API key configured',
+      ),
     };
   }
   return undefined;
@@ -77,16 +80,15 @@ export async function submitAiAnalysisJob(
   const availabilityError: AiConversationError | undefined = aiAvailabilityError(llmConfig);
   if (availabilityError) return { ok: false, error: availabilityError };
 
-  const summaryTimeZone: string | undefined = kind === 'summary'
-    ? options.timeZone?.trim() || undefined
-    : undefined;
+  const summaryTimeZone: string | undefined =
+    kind === 'summary' ? options.timeZone?.trim() || undefined : undefined;
   const analysisTimeZone: string = summaryTimeZone ?? context.config.timezone;
-  const questionRange = kind === 'ask'
-    ? resolveQuestionHistoryRange(options.question, body.to, analysisTimeZone)
-    : undefined;
-  const inspectedBody: AiConversationBody = questionRange?.kind === 'approved'
-    ? { ...body, from: questionRange.range.from, to: questionRange.range.to }
-    : body;
+  const questionRange =
+    kind === 'ask' ? resolveQuestionHistoryRange(options.question, body.to, analysisTimeZone) : undefined;
+  const inspectedBody: AiConversationBody =
+    questionRange?.kind === 'approved'
+      ? { ...body, from: questionRange.range.from, to: questionRange.range.to }
+      : body;
   const operation = resolveConversationPromptOperation(kind, options.question, body.to, analysisTimeZone);
   const template = promptTemplateForOperation(operation === 'summary' ? 'summary' : 'ask');
   const historicalSummaryRequest: boolean = operation === 'summary';
@@ -101,10 +103,10 @@ export async function submitAiAnalysisJob(
     toDate: body.to,
     kind,
     question: kind === 'ask' ? (options.question ?? null) : null,
-    summaryPrompt: kind === 'summary' ? (options.summaryPrompt?.trim() || null) : null,
-    promptProfileId: kind === 'summary' ? options.promptProfileId ?? null : null,
-    promptProfileVersion: kind === 'summary' ? options.promptProfileVersion ?? null : null,
-    promptProfileName: kind === 'summary' ? options.promptProfileName ?? null : null,
+    summaryPrompt: kind === 'summary' ? options.summaryPrompt?.trim() || null : null,
+    promptProfileId: kind === 'summary' ? (options.promptProfileId ?? null) : null,
+    promptProfileVersion: kind === 'summary' ? (options.promptProfileVersion ?? null) : null,
+    promptProfileName: kind === 'summary' ? (options.promptProfileName ?? null) : null,
     timeZone: summaryTimeZone ?? null,
     allowSend: options.allowSend !== false,
     scheduleRunId: options.scheduleRunId ?? null,
@@ -119,7 +121,7 @@ export async function submitAiAnalysisJob(
     return { ok: true, job: existing, reused: true };
   }
 
-  if (!await context.db.aiAnalysisJobs.hasAvailableSlot(ownerUserId, llmConfig.maxQueuedJobsPerUser)) {
+  if (!(await context.db.aiAnalysisJobs.hasAvailableSlot(ownerUserId, llmConfig.maxQueuedJobsPerUser))) {
     return {
       ok: false,
       error: {
@@ -137,22 +139,23 @@ export async function submitAiAnalysisJob(
   if (rateLimitResult && !rateLimitResult.allowed) {
     return {
       ok: false,
-      error: { statusCode: 429, body: createApiError('AI_RATE_LIMITED', 'Too many AI analysis requests; try again later') },
+      error: {
+        statusCode: 429,
+        body: createApiError('AI_RATE_LIMITED', 'Too many AI analysis requests; try again later'),
+      },
     };
   }
 
-  const inspection = await inspectAiConversation(
-    inspectedBody,
-    context,
-    ownerUserId,
-    analysisTimeZone,
-  );
+  const inspection = await inspectAiConversation(inspectedBody, context, ownerUserId, analysisTimeZone);
   if ('error' in inspection) return { ok: false, error: inspection.error };
   const messageCount: number = inspection.totalMessageCount;
   if (messageCount === 0 && kind === 'summary') {
     return {
       ok: false,
-      error: { statusCode: 400, body: createApiError('NO_MESSAGES', 'The selected time range contains no messages') },
+      error: {
+        statusCode: 400,
+        body: createApiError('NO_MESSAGES', 'The selected time range contains no messages'),
+      },
     };
   }
 

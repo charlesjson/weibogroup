@@ -40,75 +40,122 @@ function toDto(s: OnboardingSession): Record<string, unknown> {
 
 export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerContext): void {
   // Start a browser-login onboarding session; the collector drives the browser.
-  registerContractRoute<{ Body: StartOnboardingBody }>(app, startOnboardingContract, {}, async (request, reply) => {
-    const { mode, label, phone } = request.body;
-    if (mode === 'sms' && !phone) {
-      reply.code(400);
-      return { error: 'phone is required for SMS onboarding' };
-    }
-    const session = await context.db.onboarding.createSession({
-      ownerUserId: requirePrincipal(request).userId, mode, label, phone,
-    });
-    return { session: toDto(session) };
-  });
+  registerContractRoute<{ Body: StartOnboardingBody }>(
+    app,
+    startOnboardingContract,
+    {},
+    async (request, reply) => {
+      const { mode, label, phone } = request.body;
+      if (mode === 'sms' && !phone) {
+        reply.code(400);
+        return { error: 'phone is required for SMS onboarding' };
+      }
+      const session = await context.db.onboarding.createSession({
+        ownerUserId: requirePrincipal(request).userId,
+        mode,
+        label,
+        phone,
+      });
+      return { session: toDto(session) };
+    },
+  );
 
   // Poll session status (QR image, awaiting_code, success, …).
-  registerContractRoute<{ Params: OnboardingIdParams }>(app, getOnboardingContract, {}, async (request, reply) => {
-    const { id } = request.params;
-    const session = await context.db.onboarding.getSession(id, requirePrincipal(request).userId);
-    if (!session) { reply.code(404); return { error: 'session not found' }; }
-    return { session: toDto(session) };
-  });
+  registerContractRoute<{ Params: OnboardingIdParams }>(
+    app,
+    getOnboardingContract,
+    {},
+    async (request, reply) => {
+      const { id } = request.params;
+      const session = await context.db.onboarding.getSession(id, requirePrincipal(request).userId);
+      if (!session) {
+        reply.code(404);
+        return { error: 'session not found' };
+      }
+      return { session: toDto(session) };
+    },
+  );
 
   // Relay an SMS verification code into a session awaiting one.
-  registerContractRoute<{ Params: OnboardingIdParams; Body: OnboardingCodeBody }>(app, submitOnboardingCodeContract, {}, async (request, reply) => {
-    const { id } = request.params;
-    const { code } = request.body;
-    const ownerUserId = requirePrincipal(request).userId;
-    const session = await context.db.onboarding.getSession(id, ownerUserId);
-    if (!session) { reply.code(404); return { error: 'session not found' }; }
-    await context.db.onboarding.setCode(id, code, ownerUserId);
-    return { ok: true };
-  });
+  registerContractRoute<{ Params: OnboardingIdParams; Body: OnboardingCodeBody }>(
+    app,
+    submitOnboardingCodeContract,
+    {},
+    async (request, reply) => {
+      const { id } = request.params;
+      const { code } = request.body;
+      const ownerUserId = requirePrincipal(request).userId;
+      const session = await context.db.onboarding.getSession(id, ownerUserId);
+      if (!session) {
+        reply.code(404);
+        return { error: 'session not found' };
+      }
+      await context.db.onboarding.setCode(id, code, ownerUserId);
+      return { ok: true };
+    },
+  );
 
   // Ask the collector-owned browser to click Weibo's SMS-code button again.
-  registerContractRoute<{ Params: OnboardingIdParams }>(app, resendOnboardingCodeContract, {}, async (request, reply) => {
-    const { id } = request.params;
-    const session = await context.db.onboarding.requestSmsResend(
-      id, requirePrincipal(request).userId,
-    );
-    if (!session) {
-      reply.code(409);
-      return { error: 'SMS code can only be resent while the session is awaiting a code' };
-    }
-    return { session: toDto(session) };
-  });
+  registerContractRoute<{ Params: OnboardingIdParams }>(
+    app,
+    resendOnboardingCodeContract,
+    {},
+    async (request, reply) => {
+      const { id } = request.params;
+      const session = await context.db.onboarding.requestSmsResend(id, requirePrincipal(request).userId);
+      if (!session) {
+        reply.code(409);
+        return { error: 'SMS code can only be resent while the session is awaiting a code' };
+      }
+      return { session: toDto(session) };
+    },
+  );
 
   // Relay an operator click/drag back to the collector-owned browser when Weibo
   // shows an image-pick, puzzle or other CAPTCHA-like manual verification.
-  registerContractRoute<{ Params: OnboardingIdParams; Body: OnboardingVerificationBody }>(app, submitOnboardingVerificationContract, {}, async (request, reply) => {
-    const { id } = request.params;
-    const action = parseVerificationAction(request.body);
-    if (!action) { reply.code(400); return { error: 'invalid verification action' }; }
-    const ownerUserId = requirePrincipal(request).userId;
-    const existing = await context.db.onboarding.getSession(id, ownerUserId);
-    if (!existing) { reply.code(404); return { error: 'session not found' }; }
-    if (existing.status !== 'awaiting_verification') {
-      reply.code(409);
-      return { error: 'verification action can only be submitted while awaiting verification' };
-    }
-    const session = await context.db.onboarding.setVerificationAction(id, JSON.stringify(action), ownerUserId);
-    return { session: toDto(session ?? existing) };
-  });
+  registerContractRoute<{ Params: OnboardingIdParams; Body: OnboardingVerificationBody }>(
+    app,
+    submitOnboardingVerificationContract,
+    {},
+    async (request, reply) => {
+      const { id } = request.params;
+      const action = parseVerificationAction(request.body);
+      if (!action) {
+        reply.code(400);
+        return { error: 'invalid verification action' };
+      }
+      const ownerUserId = requirePrincipal(request).userId;
+      const existing = await context.db.onboarding.getSession(id, ownerUserId);
+      if (!existing) {
+        reply.code(404);
+        return { error: 'session not found' };
+      }
+      if (existing.status !== 'awaiting_verification') {
+        reply.code(409);
+        return { error: 'verification action can only be submitted while awaiting verification' };
+      }
+      const session = await context.db.onboarding.setVerificationAction(
+        id,
+        JSON.stringify(action),
+        ownerUserId,
+      );
+      return { session: toDto(session ?? existing) };
+    },
+  );
 
   // Cancel an in-flight onboarding session.
-  registerContractRoute<{ Params: OnboardingIdParams }>(app, cancelOnboardingContract, {}, async (request, reply) => {
-    const { id } = request.params;
-    const ownerUserId = requirePrincipal(request).userId;
-    if (!await context.db.onboarding.getSession(id, ownerUserId)) {
-      return reply.code(404).send({ error: 'session not found' });
-    }
-    await context.db.onboarding.cancel(id, ownerUserId);
-    return { ok: true };
-  });
+  registerContractRoute<{ Params: OnboardingIdParams }>(
+    app,
+    cancelOnboardingContract,
+    {},
+    async (request, reply) => {
+      const { id } = request.params;
+      const ownerUserId = requirePrincipal(request).userId;
+      if (!(await context.db.onboarding.getSession(id, ownerUserId))) {
+        return reply.code(404).send({ error: 'session not found' });
+      }
+      await context.db.onboarding.cancel(id, ownerUserId);
+      return { ok: true };
+    },
+  );
 }

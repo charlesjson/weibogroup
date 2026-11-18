@@ -36,7 +36,11 @@ describe('onboarding profile swap lease guard', () => {
     const finalDir = join(tempRoot, 'uid-busy');
     await mkdir(finalDir);
     await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'uid-busy', configId: 'cfg-busy', profileDir: finalDir });
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'uid-busy',
+      configId: 'cfg-busy',
+      profileDir: finalDir,
+    });
     assert.equal(await db.accounts.acquireAccountLease('cfg-busy', 'collector', 60), true);
 
     await assert.rejects(
@@ -49,7 +53,11 @@ describe('onboarding profile swap lease guard', () => {
     const finalDir = join(tempRoot, 'uid-idle');
     await mkdir(finalDir);
     await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'uid-idle', configId: 'cfg-idle', profileDir: finalDir });
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'uid-idle',
+      configId: 'cfg-idle',
+      profileDir: finalDir,
+    });
 
     const lease = await acquireOnboardingProfileSwapLease(db, 'uid-idle', 3);
     assert.ok(lease);

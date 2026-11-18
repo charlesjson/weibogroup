@@ -34,9 +34,17 @@ const request = createLatestTask<UserStat[]>({
     if (filterGroupId.value) params.set('groupId', filterGroupId.value);
     return statsUsers<UserStat>(params, signal);
   },
-  commit: (value) => { users.value = value; },
-  error: (err) => { users.value = []; errorMsg.value = localizedError(err, 'admin.ui.userStatsLoadFailed'); },
-  pending: (value) => { loading.value = value; if (value) errorMsg.value = ''; },
+  commit: (value) => {
+    users.value = value;
+  },
+  error: (err) => {
+    users.value = [];
+    errorMsg.value = localizedError(err, 'admin.ui.userStatsLoadFailed');
+  },
+  pending: (value) => {
+    loading.value = value;
+    if (value) errorMsg.value = '';
+  },
 });
 const load = request.run;
 
@@ -98,8 +106,8 @@ function label(name: string | null, uid: string | null): string {
       <table class="stats-table">
         <thead>
           <tr>
-            <th style="width:40px">#</th>
-            <th style="width:36px"></th>
+            <th style="width: 40px">#</th>
+            <th style="width: 36px"></th>
             <th>{{ $t('admin.ui.user') }}</th>
             <th>UID</th>
             <th class="num">{{ $t('admin.ui.postCount') }}</th>
@@ -130,7 +138,10 @@ function label(name: string | null, uid: string | null): string {
 </template>
 
 <style scoped>
-.user-stats { display: grid; gap: 12px; }
+.user-stats {
+  display: grid;
+  gap: 12px;
+}
 
 .controls {
   display: grid;
@@ -139,11 +150,20 @@ function label(name: string | null, uid: string | null): string {
 }
 
 @media (max-width: 560px) {
-  .controls { grid-template-columns: 1fr; }
+  .controls {
+    grid-template-columns: 1fr;
+  }
 }
 
-.empty { text-align: center; padding: 40px; color: var(--color-muted); font-size: 13px; }
-.empty.error { color: var(--color-warn); }
+.empty {
+  text-align: center;
+  padding: 40px;
+  color: var(--color-muted);
+  font-size: 13px;
+}
+.empty.error {
+  color: var(--color-warn);
+}
 
 .table-wrap {
   overflow-x: auto;
@@ -175,10 +195,18 @@ function label(name: string | null, uid: string | null): string {
   vertical-align: middle;
 }
 
-.stats-table tr:last-child td { border-bottom: none; }
-.stats-table tr:hover { background: var(--color-wash); }
+.stats-table tr:last-child td {
+  border-bottom: none;
+}
+.stats-table tr:hover {
+  background: var(--color-wash);
+}
 
-.rank { color: var(--color-muted); font-weight: 600; text-align: center; }
+.rank {
+  color: var(--color-muted);
+  font-weight: 600;
+  text-align: center;
+}
 
 .row-avatar {
   width: 28px;
@@ -189,12 +217,28 @@ function label(name: string | null, uid: string | null): string {
   background: var(--color-wash);
 }
 
-.row-name { font-weight: 500; }
+.row-name {
+  font-weight: 500;
+}
 
-.uid-cell { color: var(--color-muted); font-family: monospace; font-size: 12px; }
+.uid-cell {
+  color: var(--color-muted);
+  font-family: monospace;
+  font-size: 12px;
+}
 
-.num { text-align: right; }
-.msg-count { font-weight: 700; color: var(--color-accent); font-size: 14px; }
+.num {
+  text-align: right;
+}
+.msg-count {
+  font-weight: 700;
+  color: var(--color-accent);
+  font-size: 14px;
+}
 
-.time-cell { color: var(--color-muted); font-size: 12px; white-space: nowrap; }
+.time-cell {
+  color: var(--color-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
 </style>

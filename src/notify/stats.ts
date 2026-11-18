@@ -23,7 +23,14 @@ export function successRate(row: Pick<NotifyStatsRow, 'pushCount' | 'sentCount'>
   return Number((row.sentCount / row.pushCount).toFixed(4));
 }
 
-export function summarizeRows(rows: Array<Pick<NotifyStatsRow, 'platform' | 'channelConfigId' | 'hitCount' | 'pushCount' | 'sentCount' | 'failedCount' | 'deadCount'>>): ChannelOverviewRow[] {
+export function summarizeRows(
+  rows: Array<
+    Pick<
+      NotifyStatsRow,
+      'platform' | 'channelConfigId' | 'hitCount' | 'pushCount' | 'sentCount' | 'failedCount' | 'deadCount'
+    >
+  >,
+): ChannelOverviewRow[] {
   const buckets = new Map<string, ChannelOverviewRow>();
   for (const row of rows) {
     const key = row.platform + ':' + row.channelConfigId;
@@ -61,13 +68,17 @@ export function buildOverview(input: {
   keywords: KeywordStatsRow[];
 }): { totals: OverviewTotals; channels: ChannelOverviewRow[] } {
   const channels = summarizeRows(input.chats).map((row) => {
-    const rules = uniqueRuleRows(input.rules.filter((rule) => (
-      rule.platform === row.platform && rule.channelConfigId === row.channelConfigId
-    )));
+    const rules = uniqueRuleRows(
+      input.rules.filter(
+        (rule) => rule.platform === row.platform && rule.channelConfigId === row.channelConfigId,
+      ),
+    );
     return {
       ...row,
       hitCount: rules.reduce((sum, rule) => sum + rule.hitCount, 0),
-      chatCount: input.chats.filter((chat) => chat.platform === row.platform && chat.channelConfigId === row.channelConfigId).length,
+      chatCount: input.chats.filter(
+        (chat) => chat.platform === row.platform && chat.channelConfigId === row.channelConfigId,
+      ).length,
       ruleCount: rules.length,
     };
   });

@@ -10,31 +10,34 @@ type GroupOptionLabel = 'allGroups' | 'selectGroup';
 type AccountFieldLabel = 'accountSection' | 'account';
 type GroupFieldLabel = 'groupSection' | 'group';
 
-const props = withDefaults(defineProps<{
-  accounts: Account[];
-  groupsByAccount: Map<string, Group[]>;
-  accountId: string;
-  groupId: string;
-  accountOptionLabel?: OptionLabel;
-  groupOptionLabel?: GroupOptionLabel;
-  accountFieldLabel?: AccountFieldLabel;
-  groupFieldLabel?: GroupFieldLabel;
-  accountRequired?: boolean;
-  groupRequired?: boolean;
-  fieldClass?: string;
-  labelClass?: string;
-  controlClass?: string;
-}>(), {
-  accountOptionLabel: 'allAccounts',
-  groupOptionLabel: 'allGroups',
-  accountFieldLabel: 'accountSection',
-  groupFieldLabel: 'groupSection',
-  accountRequired: false,
-  groupRequired: false,
-  fieldClass: 'admin-field',
-  labelClass: 'admin-field-label',
-  controlClass: 'admin-control',
-});
+const props = withDefaults(
+  defineProps<{
+    accounts: Account[];
+    groupsByAccount: Map<string, Group[]>;
+    accountId: string;
+    groupId: string;
+    accountOptionLabel?: OptionLabel;
+    groupOptionLabel?: GroupOptionLabel;
+    accountFieldLabel?: AccountFieldLabel;
+    groupFieldLabel?: GroupFieldLabel;
+    accountRequired?: boolean;
+    groupRequired?: boolean;
+    fieldClass?: string;
+    labelClass?: string;
+    controlClass?: string;
+  }>(),
+  {
+    accountOptionLabel: 'allAccounts',
+    groupOptionLabel: 'allGroups',
+    accountFieldLabel: 'accountSection',
+    groupFieldLabel: 'groupSection',
+    accountRequired: false,
+    groupRequired: false,
+    fieldClass: 'admin-field',
+    labelClass: 'admin-field-label',
+    controlClass: 'admin-control',
+  },
+);
 
 const emit = defineEmits<{
   'update:accountId': [value: string];
@@ -45,16 +48,23 @@ const { t } = useI18n({ useScope: 'global' });
 
 const directory = inject(groupDirectoryKey, undefined);
 const groupError = ref('');
-watch(() => props.accountId, async (id) => {
-  groupError.value = '';
-  if (!id || !directory) return;
-  try { await directory.ensure(id); }
-  catch (error) { if (props.accountId === id) groupError.value = localizedError(error); }
-}, { immediate: true });
+watch(
+  () => props.accountId,
+  async (id) => {
+    groupError.value = '';
+    if (!id || !directory) return;
+    try {
+      await directory.ensure(id);
+    } catch (error) {
+      if (props.accountId === id) groupError.value = localizedError(error);
+    }
+  },
+  { immediate: true },
+);
 
-const groups = computed<Group[]>(() => (
-  props.accountId ? (props.groupsByAccount.get(props.accountId) ?? []) : []
-));
+const groups = computed<Group[]>(() =>
+  props.accountId ? (props.groupsByAccount.get(props.accountId) ?? []) : [],
+);
 
 function selectAccount(accountId: string): void {
   emit('update:accountId', accountId);
@@ -81,12 +91,7 @@ function onGroupChange(event: Event): void {
     <span v-if="groupError" role="alert">{{ groupError }}</span>
     <label :class="fieldClass">
       <span :class="labelClass">{{ t(`admin.ui.${accountFieldLabel}`) }}</span>
-      <select
-        :value="accountId"
-        :class="controlClass"
-        :required="accountRequired"
-        @change="onAccountChange"
-      >
+      <select :value="accountId" :class="controlClass" :required="accountRequired" @change="onAccountChange">
         <option value="" :disabled="accountRequired">{{ t(`admin.ui.${accountOptionLabel}`) }}</option>
         <option v-for="account in accounts" :key="account.accountId" :value="account.accountId">
           {{ account.screenName ?? account.label ?? account.accountId }}
@@ -113,5 +118,7 @@ function onGroupChange(event: Event): void {
 </template>
 
 <style scoped>
-.account-group-filter { display: contents; }
+.account-group-filter {
+  display: contents;
+}
 </style>

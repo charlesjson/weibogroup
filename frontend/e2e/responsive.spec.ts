@@ -5,34 +5,68 @@ import { TAB_PATHS } from '../src/admin/navigation';
 const widths = [1982, 1440, 1280, 1180, 1024, 961, 960, 768, 390, 1440];
 
 async function overflow(page: Page): Promise<string[]> {
-  return page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('body *')).filter((el) => {
-    const rect = el.getBoundingClientRect();
-    if (!rect.width || !rect.height || getComputedStyle(el).visibility === 'hidden') return false;
-    if (el.closest('.drawer-slot:not(.drawer-open)') && innerWidth <= 960) return false;
-    if (el.closest('.admin-sidebar:not(.sidebar-open)') && innerWidth <= 960) return false;
-    if (rect.right <= innerWidth + 1 && rect.left >= -1) return false;
-    // Tables and other intentionally scrollable regions may be wider internally.
-    for (let parent = el.parentElement; parent; parent = parent.parentElement) {
-      const css = getComputedStyle(parent);
-      if (parent !== document.body && parent !== document.documentElement
-        && ['auto', 'scroll'].includes(css.overflowX) && parent.clientWidth < parent.scrollWidth) return false;
-    }
-    return true;
-  }).map((el) => `${el.tagName}.${el.className}`).slice(0, 12));
+  return page.evaluate(() =>
+    Array.from(document.querySelectorAll<HTMLElement>('body *'))
+      .filter((el) => {
+        const rect = el.getBoundingClientRect();
+        if (!rect.width || !rect.height || getComputedStyle(el).visibility === 'hidden') return false;
+        if (el.closest('.drawer-slot:not(.drawer-open)') && innerWidth <= 960) return false;
+        if (el.closest('.admin-sidebar:not(.sidebar-open)') && innerWidth <= 960) return false;
+        if (rect.right <= innerWidth + 1 && rect.left >= -1) return false;
+        // Tables and other intentionally scrollable regions may be wider internally.
+        for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+          const css = getComputedStyle(parent);
+          if (
+            parent !== document.body &&
+            parent !== document.documentElement &&
+            ['auto', 'scroll'].includes(css.overflowX) &&
+            parent.clientWidth < parent.scrollWidth
+          )
+            return false;
+        }
+        return true;
+      })
+      .map((el) => `${el.tagName}.${el.className}`)
+      .slice(0, 12),
+  );
 }
 
 for (const [tab, path] of Object.entries(TAB_PATHS)) {
   test(`admin ${tab} fits after resizing`, async ({ page }) => {
     await installMockApi(page);
-    await page.route('**/api/admin/llm-settings', (route) => route.fulfill({ json: {
-      enabled: true, provider: 'custom', protocol: 'chat-completions',
-      baseUrl: 'https://provider.test/v1', model: 'test-model',
-      profiles: { custom: { baseUrl: 'https://provider.test/v1', model: 'test-model',
-        protocol: 'chat-completions', apiKeyConfigured: true, apiKeyHint: 'test' } },
-      savedProfiles: [{ id: 'profile-1', name: '测试配置', provider: 'custom',
-        protocol: 'chat-completions', baseUrl: 'https://provider.test/v1', model: 'test-model',
-        apiKeyConfigured: true, apiKeyHint: 'test', isActive: true }],
-    } }));
+    await page.route('**/api/admin/llm-settings', (route) =>
+      route.fulfill({
+        json: {
+          enabled: true,
+          provider: 'custom',
+          protocol: 'chat-completions',
+          baseUrl: 'https://provider.test/v1',
+          model: 'test-model',
+          profiles: {
+            custom: {
+              baseUrl: 'https://provider.test/v1',
+              model: 'test-model',
+              protocol: 'chat-completions',
+              apiKeyConfigured: true,
+              apiKeyHint: 'test',
+            },
+          },
+          savedProfiles: [
+            {
+              id: 'profile-1',
+              name: '测试配置',
+              provider: 'custom',
+              protocol: 'chat-completions',
+              baseUrl: 'https://provider.test/v1',
+              model: 'test-model',
+              apiKeyConfigured: true,
+              apiKeyHint: 'test',
+              isActive: true,
+            },
+          ],
+        },
+      }),
+    );
     await assertMountedWithoutErrors(page, '/admin.html');
     await page.locator(`[role="tab"][href="${path}"]`).click();
     await page.waitForLoadState('networkidle');

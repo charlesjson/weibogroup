@@ -10,7 +10,6 @@ export const ENTRY_POINTS = [
   'src/exports/user-worker.ts',
   'src/app/collector.ts',
   'src/app/viewer.ts',
-  'src/app/analysis-worker.ts',
   'src/app/discord-worker.ts',
   'src/app/lazycat-init.ts',
   'src/tools/history-crawl.ts',
@@ -69,11 +68,25 @@ async function main() {
 
   // Docker builds the native worker in its own Go stage.
   if (existsSync('matcher/main.go')) {
-    execFileSync('go', ['-C', 'matcher', 'build', '-trimpath', '-o', '../dist/bin/weibogroup-matcher', '.'], { stdio: 'inherit' });
+    execFileSync('go', ['-C', 'matcher', 'build', '-trimpath', '-o', '../dist/bin/weibogroup-matcher', '.'], {
+      stdio: 'inherit',
+    });
   }
 
   if (existsSync('telegramworker/main.go')) {
-    execFileSync('go', ['build', '-trimpath', '-o', 'dist/bin/weibogroup-telegram-worker', './telegramworker'], { stdio: 'inherit' });
+    execFileSync(
+      'go',
+      ['build', '-trimpath', '-o', 'dist/bin/weibogroup-telegram-worker', './telegramworker'],
+      { stdio: 'inherit' },
+    );
+  }
+
+  if (existsSync('analysisworker/main.go')) {
+    execFileSync(
+      'go',
+      ['build', '-trimpath', '-o', 'dist/bin/weibogroup-analysis-worker', './analysisworker'],
+      { stdio: 'inherit' },
+    );
   }
 
   const isWatch = process.argv.includes('--watch');

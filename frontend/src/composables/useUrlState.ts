@@ -1,4 +1,8 @@
-export function readUrlState(): { accountId: string | null; groupId: string | null; messageId: string | null } {
+export function readUrlState(): {
+  accountId: string | null;
+  groupId: string | null;
+  messageId: string | null;
+} {
   const params = new URLSearchParams(window.location.search);
   return {
     accountId: params.get('accountId'),
@@ -7,7 +11,11 @@ export function readUrlState(): { accountId: string | null; groupId: string | nu
   };
 }
 
-export function syncUrlToState(accountId: string | null, groupId: string | null, messageId: string | null): void {
+export function syncUrlToState(
+  accountId: string | null,
+  groupId: string | null,
+  messageId: string | null,
+): void {
   const url = new URL(window.location.href);
   if (accountId) url.searchParams.set('accountId', accountId);
   else url.searchParams.delete('accountId');

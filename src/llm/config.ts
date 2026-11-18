@@ -199,7 +199,10 @@ export type LlmModelPresetId = keyof typeof LLM_MODEL_BUDGET_PRESETS;
 
 /** Remove provider decoration and normalize model IDs before family matching. */
 export function normalizeLlmModelId(model: string): string {
-  return model.trim().toLowerCase().replace(/^opencode-go\//u, '');
+  return model
+    .trim()
+    .toLowerCase()
+    .replace(/^opencode-go\//u, '');
 }
 
 /** Resolve a model ID to a canonical budget-family key, or undefined when unknown. */
@@ -246,10 +249,7 @@ export interface LlmBudgetCeiling {
  * Resolve the active model budget. Known model presets are authoritative;
  * configured values are the explicit budget for custom/unknown models.
  */
-export function resolveEffectiveLlmBudget(
-  model: string,
-  ceiling: LlmBudgetCeiling,
-): LlmModelBudget {
+export function resolveEffectiveLlmBudget(model: string, ceiling: LlmBudgetCeiling): LlmModelBudget {
   if (parseLlmModelId(model)) return resolveLlmModelBudget(model);
   return {
     maxInputCharacters: ceiling.maxInputCharacters,
@@ -263,9 +263,7 @@ export interface LlmAnalysisOutputBudgets {
 }
 
 /** Use the active model budget for every analysis stage. */
-export function resolveLlmAnalysisOutputBudgets(
-  maxOutputTokens: number,
-): LlmAnalysisOutputBudgets {
+export function resolveLlmAnalysisOutputBudgets(maxOutputTokens: number): LlmAnalysisOutputBudgets {
   return {
     requestTokens: maxOutputTokens,
     mapTokens: maxOutputTokens,

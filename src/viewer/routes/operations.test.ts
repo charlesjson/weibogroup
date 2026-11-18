@@ -232,13 +232,23 @@ describe('external collection and notification operations', () => {
 
   test('crawler status pages advance in SQL and expired leases are not active', async () => {
     for (const id of ['ops-z1', 'ops-z2', 'ops-z3']) {
-      await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId: id, configId: id, profileDir: `/tmp/${id}` });
+      await db.accounts.upsertAccount({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: id,
+        configId: id,
+        profileDir: `/tmp/${id}`,
+      });
     }
     await db.accounts.acquireAccountLease('ops-z1', 'expired-owner', 0);
     const seen: string[] = [];
     let offset: number | null = 0;
     for (let page = 0; offset !== null && page < 10; page++) {
-      const response = await call('GET', `/api/v1/collection/status?limit=1&offset=${offset}`, undefined, readHeaders);
+      const response = await call(
+        'GET',
+        `/api/v1/collection/status?limit=1&offset=${offset}`,
+        undefined,
+        readHeaders,
+      );
       assert.equal(response.statusCode, 200, response.body);
       seen.push(...response.json().accounts.map((row: { accountId: string }) => row.accountId));
       offset = response.json().pagination.nextOffset;
@@ -249,7 +259,12 @@ describe('external collection and notification operations', () => {
     assert.equal(expired.json().accounts[0].workerLeaseActive, false);
     const active = await call('GET', `/api/v1/collection/status?accountId=${aid}`, undefined, readHeaders);
     assert.equal(active.json().accounts[0].workerLeaseActive, true);
-    const beyond = await call('GET', '/api/v1/collection/status?accountId=ops-z1&offset=1', undefined, readHeaders);
+    const beyond = await call(
+      'GET',
+      '/api/v1/collection/status?accountId=ops-z1&offset=1',
+      undefined,
+      readHeaders,
+    );
     assert.deepEqual(beyond.json().accounts, []);
     assert.equal(beyond.json().pagination.nextOffset, null);
     for (const id of ['ops-z1', 'ops-z2', 'ops-z3']) await db.accounts.archiveAccount(id, BOOTSTRAP_OWNER_ID);
@@ -386,7 +401,11 @@ describe('external collection and notification operations', () => {
     assert.equal(channels.json().channels[0].id, channelId);
     assert.equal(channels.json().channels[0].pollerState, 'degraded');
     assert.equal(channels.json().channels[0].consecutiveFailures, 2);
-    assert.equal(channels.json().channels[0].nextRetryAt, now + 60, 'public retry timestamps use epoch seconds');
+    assert.equal(
+      channels.json().channels[0].nextRetryAt,
+      now + 60,
+      'public retry timestamps use epoch seconds',
+    );
     assert.ok(!channels.body.includes('botToken'));
     assert.ok(!channels.body.includes(secret));
     const stats = await call('GET', '/api/v1/notifications/stats');
@@ -420,20 +439,30 @@ describe('external collection and notification operations', () => {
   });
   test('notification channel pages do not repeat earlier channels', async () => {
     const expected = [channelId];
-    for (let i = 0; i < 3; i++) expected.push(await createTestNotificationChannel(db, 'telegram', `paging-${i}`));
+    for (let i = 0; i < 3; i++)
+      expected.push(await createTestNotificationChannel(db, 'telegram', `paging-${i}`));
     const seen: number[] = [];
     let offset: number | null = 0;
     for (let page = 0; offset !== null && page < 10; page++) {
-      const response = await call('GET', `/api/v1/notification-channels?platform=telegram&limit=1&offset=${offset}`, undefined, readHeaders);
+      const response = await call(
+        'GET',
+        `/api/v1/notification-channels?platform=telegram&limit=1&offset=${offset}`,
+        undefined,
+        readHeaders,
+      );
       assert.equal(response.statusCode, 200, response.body);
       seen.push(...response.json().channels.map((channel: { id: number }) => channel.id));
       offset = response.json().pagination.nextOffset;
     }
     assert.deepEqual(seen, expected);
     assert.equal(offset, null);
-    const empty = await call('GET', '/api/v1/notification-channels?platform=telegram&offset=100', undefined, readHeaders);
+    const empty = await call(
+      'GET',
+      '/api/v1/notification-channels?platform=telegram&offset=100',
+      undefined,
+      readHeaders,
+    );
     assert.deepEqual(empty.json().channels, []);
     assert.equal(empty.json().pagination.nextOffset, null);
   });
-
 });

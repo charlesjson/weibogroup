@@ -103,10 +103,28 @@ export interface AiSummaryScheduleRunsQuery {
   limit?: number;
 }
 
-export interface AiPromptProfileResponse { id: string; name: string; promptOverlay: string; version: number; isDefault: boolean; createdAt: number; updatedAt: number }
-export interface AiPromptProfileParams { id: string }
-export interface CreateAiPromptProfileBody { name: string; promptOverlay: string; isDefault?: boolean }
-export interface UpdateAiPromptProfileBody { name?: string; promptOverlay?: string; isDefault?: boolean }
+export interface AiPromptProfileResponse {
+  id: string;
+  name: string;
+  promptOverlay: string;
+  version: number;
+  isDefault: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+export interface AiPromptProfileParams {
+  id: string;
+}
+export interface CreateAiPromptProfileBody {
+  name: string;
+  promptOverlay: string;
+  isDefault?: boolean;
+}
+export interface UpdateAiPromptProfileBody {
+  name?: string;
+  promptOverlay?: string;
+  isDefault?: boolean;
+}
 
 export interface AiSummaryScheduleRunResponse {
   id: string;
@@ -136,7 +154,20 @@ const aiConversationBodySchema: Record<string, unknown> = {
 const aiContextResponseSchema: Record<string, unknown> = {
   type: 'object',
   additionalProperties: false,
-  required: ['enabled', 'provider', 'baseUrl', 'configured', 'model', 'groupName', 'from', 'to', 'messageCount', 'sampledMessageCount', 'truncated', 'openGapCount'],
+  required: [
+    'enabled',
+    'provider',
+    'baseUrl',
+    'configured',
+    'model',
+    'groupName',
+    'from',
+    'to',
+    'messageCount',
+    'sampledMessageCount',
+    'truncated',
+    'openGapCount',
+  ],
   properties: {
     enabled: { type: 'boolean' },
     provider: { type: 'string', enum: ['openai', 'deepseek', 'volcengine', 'opencodego', 'custom'] },
@@ -156,7 +187,27 @@ const aiContextResponseSchema: Record<string, unknown> = {
 export const aiAnalysisJobResponseSchema: Record<string, unknown> = {
   type: 'object',
   additionalProperties: false,
-  required: ['id', 'kind', 'status', 'question', 'messageCount', 'sampledMessageCount', 'processedChunks', 'totalChunks', 'usedMessageCount', 'truncated', 'model', 'content', 'errorCode', 'error', 'promptTemplateId', 'promptTemplateVersion', 'promptProfileId', 'promptProfileVersion', 'promptProfileName'],
+  required: [
+    'id',
+    'kind',
+    'status',
+    'question',
+    'messageCount',
+    'sampledMessageCount',
+    'processedChunks',
+    'totalChunks',
+    'usedMessageCount',
+    'truncated',
+    'model',
+    'content',
+    'errorCode',
+    'error',
+    'promptTemplateId',
+    'promptTemplateVersion',
+    'promptProfileId',
+    'promptProfileVersion',
+    'promptProfileName',
+  ],
   properties: {
     id: { type: 'string' },
     reused: { type: 'boolean' },
@@ -182,14 +233,28 @@ export const aiAnalysisJobResponseSchema: Record<string, unknown> = {
 };
 
 const aiJobIdParamsSchema: Record<string, unknown> = {
-  type: 'object', additionalProperties: false, required: ['id'],
+  type: 'object',
+  additionalProperties: false,
+  required: ['id'],
   properties: { id: { type: 'string', pattern: '^[0-9a-fA-F-]{36}$' } },
 };
 
 const aiSummaryScheduleResponseSchema: Record<string, unknown> = {
   type: 'object',
   additionalProperties: false,
-  required: ['id', 'accountId', 'groupId', 'enabled', 'time', 'timezone', 'prompt', 'promptProfileId', 'nextRunDate', 'createdAt', 'updatedAt'],
+  required: [
+    'id',
+    'accountId',
+    'groupId',
+    'enabled',
+    'time',
+    'timezone',
+    'prompt',
+    'promptProfileId',
+    'nextRunDate',
+    'createdAt',
+    'updatedAt',
+  ],
   properties: {
     id: { type: 'string', pattern: '^[0-9a-fA-F-]{36}$' },
     accountId: { type: 'string' },
@@ -220,7 +285,9 @@ const createAiSummaryScheduleBodySchema: Record<string, unknown> = {
 };
 
 const aiSummaryScheduleParamsSchema: Record<string, unknown> = {
-  type: 'object', additionalProperties: false, required: ['id'],
+  type: 'object',
+  additionalProperties: false,
+  required: ['id'],
   properties: { id: { type: 'string', pattern: '^[0-9a-fA-F-]{36}$' } },
 };
 
@@ -311,14 +378,95 @@ export const aiAnalysisJobContract = defineRouteContract({
 });
 
 const promptProfileResponseSchema: Record<string, unknown> = {
-  type: 'object', additionalProperties: false,
+  type: 'object',
+  additionalProperties: false,
   required: ['id', 'name', 'promptOverlay', 'version', 'isDefault', 'createdAt', 'updatedAt'],
-  properties: { id: { type: 'string' }, name: { type: 'string' }, promptOverlay: { type: 'string' }, version: { type: 'integer', minimum: 1 }, isDefault: { type: 'boolean' }, createdAt: { type: 'integer' }, updatedAt: { type: 'integer' } },
+  properties: {
+    id: { type: 'string' },
+    name: { type: 'string' },
+    promptOverlay: { type: 'string' },
+    version: { type: 'integer', minimum: 1 },
+    isDefault: { type: 'boolean' },
+    createdAt: { type: 'integer' },
+    updatedAt: { type: 'integer' },
+  },
 };
-export const listAiPromptProfilesContract = defineRouteContract({ method: 'GET', path: '/api/ui/ai/prompt-profiles', schema: { hide: true, response: { 200: { type: 'object', additionalProperties: false, required: ['profiles'], properties: { profiles: { type: 'array', items: promptProfileResponseSchema } } } } } });
-export const createAiPromptProfileContract = defineRouteContract({ method: 'POST', path: '/api/ui/ai/prompt-profiles', schema: { hide: true, body: { type: 'object', additionalProperties: false, required: ['name', 'promptOverlay'], properties: { name: { type: 'string', minLength: 1, maxLength: 80 }, promptOverlay: { type: 'string', maxLength: 2000 }, isDefault: { type: 'boolean' } } }, response: { 201: promptProfileResponseSchema, 400: apiErrorSchema, 409: apiErrorSchema } } });
-export const updateAiPromptProfileContract = defineRouteContract({ method: 'PATCH', path: '/api/ui/ai/prompt-profiles/:id', schema: { hide: true, params: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: { type: 'string' } } }, body: { type: 'object', additionalProperties: false, minProperties: 1, properties: { name: { type: 'string', minLength: 1, maxLength: 80 }, promptOverlay: { type: 'string', maxLength: 2000 }, isDefault: { type: 'boolean' } } }, response: { 200: promptProfileResponseSchema, 400: apiErrorSchema, 404: apiErrorSchema, 409: apiErrorSchema } } });
-export const deleteAiPromptProfileContract = defineRouteContract({ method: 'DELETE', path: '/api/ui/ai/prompt-profiles/:id', schema: { hide: true, params: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: { type: 'string' } } }, response: { 204: { type: 'null' }, 404: apiErrorSchema } } });
+export const listAiPromptProfilesContract = defineRouteContract({
+  method: 'GET',
+  path: '/api/ui/ai/prompt-profiles',
+  schema: {
+    hide: true,
+    response: {
+      200: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['profiles'],
+        properties: { profiles: { type: 'array', items: promptProfileResponseSchema } },
+      },
+    },
+  },
+});
+export const createAiPromptProfileContract = defineRouteContract({
+  method: 'POST',
+  path: '/api/ui/ai/prompt-profiles',
+  schema: {
+    hide: true,
+    body: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['name', 'promptOverlay'],
+      properties: {
+        name: { type: 'string', minLength: 1, maxLength: 80 },
+        promptOverlay: { type: 'string', maxLength: 2000 },
+        isDefault: { type: 'boolean' },
+      },
+    },
+    response: { 201: promptProfileResponseSchema, 400: apiErrorSchema, 409: apiErrorSchema },
+  },
+});
+export const updateAiPromptProfileContract = defineRouteContract({
+  method: 'PATCH',
+  path: '/api/ui/ai/prompt-profiles/:id',
+  schema: {
+    hide: true,
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['id'],
+      properties: { id: { type: 'string' } },
+    },
+    body: {
+      type: 'object',
+      additionalProperties: false,
+      minProperties: 1,
+      properties: {
+        name: { type: 'string', minLength: 1, maxLength: 80 },
+        promptOverlay: { type: 'string', maxLength: 2000 },
+        isDefault: { type: 'boolean' },
+      },
+    },
+    response: {
+      200: promptProfileResponseSchema,
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+      409: apiErrorSchema,
+    },
+  },
+});
+export const deleteAiPromptProfileContract = defineRouteContract({
+  method: 'DELETE',
+  path: '/api/ui/ai/prompt-profiles/:id',
+  schema: {
+    hide: true,
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['id'],
+      properties: { id: { type: 'string' } },
+    },
+    response: { 204: { type: 'null' }, 404: apiErrorSchema },
+  },
+});
 
 export const createAiSummaryScheduleContract = defineRouteContract({
   method: 'POST',
@@ -340,7 +488,8 @@ export const listAiSummarySchedulesContract = defineRouteContract({
   schema: {
     hide: true,
     querystring: {
-      type: 'object', additionalProperties: false,
+      type: 'object',
+      additionalProperties: false,
       properties: {
         accountId: { type: 'string', minLength: 1, maxLength: 512 },
         groupId: { type: 'string', minLength: 1, maxLength: 512 },
@@ -348,7 +497,9 @@ export const listAiSummarySchedulesContract = defineRouteContract({
     },
     response: {
       200: {
-        type: 'object', additionalProperties: false, required: ['schedules'],
+        type: 'object',
+        additionalProperties: false,
+        required: ['schedules'],
         properties: { schedules: { type: 'array', items: aiSummaryScheduleResponseSchema } },
       },
     },
@@ -397,12 +548,15 @@ export const listAiSummaryScheduleRunsContract = defineRouteContract({
     hide: true,
     params: aiSummaryScheduleParamsSchema,
     querystring: {
-      type: 'object', additionalProperties: false,
+      type: 'object',
+      additionalProperties: false,
       properties: { limit: { type: 'integer', minimum: 1, maximum: 20 } },
     },
     response: {
       200: {
-        type: 'object', additionalProperties: false, required: ['runs'],
+        type: 'object',
+        additionalProperties: false,
+        required: ['runs'],
         properties: { runs: { type: 'array', items: aiSummaryScheduleRunResponseSchema } },
       },
       404: apiErrorSchema,

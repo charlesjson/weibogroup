@@ -1,11 +1,6 @@
 // Shared wire-format types come from the backend. Viewer-only types live here.
 
-import type {
-  ApiMessage,
-  ApiSearchHighlight,
-  ApiSearchMatch,
-  ApiSearchMode,
-} from '@backend/types';
+import type { ApiMessage, ApiSearchHighlight, ApiSearchMatch, ApiSearchMode } from '@backend/types';
 
 export { MAX_MESSAGE_CONTENT_LENGTH } from '@backend/types';
 export {

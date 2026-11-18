@@ -51,7 +51,10 @@ describe('alert event payload — SQL mirror', () => {
 
   test('backfillAlertEventsFromMessages builds the identical payload shape', async () => {
     await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'ap-acc', profileDir: '/tmp/ap-acc' });
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'ap-acc',
+      profileDir: '/tmp/ap-acc',
+    });
     await db.groups.upsertGroup('ap-acc', 'ap-grp', 'AP Group');
     await db.messages.upsertMessage({
       accountId: 'ap-acc',
@@ -73,13 +76,15 @@ describe('alert event payload — SQL mirror', () => {
     assert.equal(event.messageId, 'ap-msg');
 
     const sqlPayload = JSON.parse(event.payloadJson) as Record<string, unknown>;
-    const tsPayload = JSON.parse(buildAlertEventPayload({
-      content: 'hello world',
-      senderUid: 'u1',
-      senderName: 'Sender',
-      messageTime: 100,
-      groupName: 'AP Group',
-    })) as Record<string, unknown>;
+    const tsPayload = JSON.parse(
+      buildAlertEventPayload({
+        content: 'hello world',
+        senderUid: 'u1',
+        senderName: 'Sender',
+        messageTime: 100,
+        groupName: 'AP Group',
+      }),
+    ) as Record<string, unknown>;
 
     // Same keys, same values — if this fails, one of the two builders changed
     // without its mirror (alert-payload.ts vs alerts.ts json_build_object).
@@ -87,7 +92,10 @@ describe('alert event payload — SQL mirror', () => {
     assert.deepEqual(sqlPayload, tsPayload);
 
     // And both sides parse to the same struct through the one parser.
-    assert.deepEqual(parseAlertEventPayload(event.payloadJson), parseAlertEventPayload(JSON.stringify(tsPayload)));
+    assert.deepEqual(
+      parseAlertEventPayload(event.payloadJson),
+      parseAlertEventPayload(JSON.stringify(tsPayload)),
+    );
   });
 
   test('non-eligible rows are never backfilled', async () => {

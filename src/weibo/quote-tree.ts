@@ -45,12 +45,15 @@ export const MAX_QUOTE_TREE_DEPTH = 10;
  * that missing field as an explicit null.
  */
 export function normalizeApiQuote(value: unknown, depth = 0): ApiQuote | null {
-  if (depth > MAX_QUOTE_TREE_DEPTH || !value || typeof value !== 'object' || Array.isArray(value)) return null;
+  if (depth > MAX_QUOTE_TREE_DEPTH || !value || typeof value !== 'object' || Array.isArray(value))
+    return null;
   const candidate = value as Record<string, unknown>;
   const nestedValue = Object.hasOwn(candidate, 'nested') ? candidate.nested : null;
-  if ((typeof candidate.sender !== 'string' && candidate.sender !== null)
-    || typeof candidate.text !== 'string'
-    || (nestedValue !== null && normalizeApiQuote(nestedValue, depth + 1) === null)) {
+  if (
+    (typeof candidate.sender !== 'string' && candidate.sender !== null) ||
+    typeof candidate.text !== 'string' ||
+    (nestedValue !== null && normalizeApiQuote(nestedValue, depth + 1) === null)
+  ) {
     return null;
   }
   const normalized: ApiQuote = {
@@ -97,10 +100,7 @@ export function quoteNeedsResolution(quote: ApiQuote | null | undefined): boolea
     return Boolean(quote.messageId) || quoteNeedsResolution(quote.nested);
   }
   if (quote.messageId) return true;
-  if (
-    quote.quotedContent
-    && (!quote.messageId || !quote.sender)
-  ) {
+  if (quote.quotedContent && (!quote.messageId || !quote.sender)) {
     return true;
   }
   return quoteNeedsResolution(quote.nested);
@@ -112,9 +112,10 @@ export function quoteSourcePrecedes(source: QuoteSource, boundary: QuoteBoundary
     return compareMessageId(source.messageId, boundary.messageId) < 0;
   }
   const sourceTime: number = source.messageTime ?? 0;
-  return sourceTime < boundary.messageTime
-    || (sourceTime === boundary.messageTime
-      && compareMessageId(source.messageId, boundary.messageId) < 0);
+  return (
+    sourceTime < boundary.messageTime ||
+    (sourceTime === boundary.messageTime && compareMessageId(source.messageId, boundary.messageId) < 0)
+  );
 }
 
 function quoteTextMatches(quotedContent: string, candidates: Iterable<string>): boolean {
@@ -128,8 +129,7 @@ function quoteTextMatches(quotedContent: string, candidates: Iterable<string>): 
 }
 
 export function quoteSourceMatchesContent(source: QuoteSource, quotedContent: string): boolean {
-  const candidates = [source.content, source.visibleText]
-    .filter((value): value is string => Boolean(value));
+  const candidates = [source.content, source.visibleText].filter((value): value is string => Boolean(value));
   return quoteTextMatches(quotedContent, candidates);
 }
 
@@ -287,12 +287,7 @@ export async function resolveQuoteTree(
       const nestedBoundary = source
         ? { messageId: source.messageId, messageTime: source.messageTime }
         : before;
-      const nested = await visit(
-        resolvedNode.nested,
-        nestedBoundary,
-        depth + 1,
-        resolvingSourceIds,
-      );
+      const nested = await visit(resolvedNode.nested, nestedBoundary, depth + 1, resolvingSourceIds);
       if (nested.changed) {
         resolvedNode = { ...resolvedNode, nested: nested.quote };
         changed = true;

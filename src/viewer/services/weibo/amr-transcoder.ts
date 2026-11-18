@@ -31,10 +31,7 @@ export interface AmrTranscodeRunnerOptions {
 }
 
 /** Injectable seam used by tests; production defaults to the ffmpeg runner. */
-export type AmrTranscodeRunner = (
-  input: Buffer,
-  options: AmrTranscodeRunnerOptions,
-) => Promise<Buffer>;
+export type AmrTranscodeRunner = (input: Buffer, options: AmrTranscodeRunnerOptions) => Promise<Buffer>;
 
 export interface AmrTranscodeOptions {
   runner?: AmrTranscodeRunner;
@@ -45,9 +42,7 @@ export interface AmrTranscodeOptions {
 let activeTranscodes = 0;
 
 function safeTimeoutMs(value: number | undefined): number {
-  return value !== undefined && Number.isFinite(value) && value > 0
-    ? value
-    : AMR_TRANSCODE_TIMEOUT_MS;
+  return value !== undefined && Number.isFinite(value) && value > 0 ? value : AMR_TRANSCODE_TIMEOUT_MS;
 }
 
 function safeOutputLimit(value: number | undefined): number {
@@ -65,100 +60,111 @@ function killProcess(child: ReturnType<typeof spawn>): void {
 }
 
 /** Spawn ffmpeg with stdin/stdout pipes only; no shell or temporary files. */
-export const runFfmpegAmrToMp3: AmrTranscodeRunner = (input, { signal, maxOutputBytes }) => new Promise<Buffer>((resolve, reject) => {
-  const child = spawn('ffmpeg', [
-    '-hide_banner',
-    '-loglevel', 'error',
-    '-f', 'amr',
-    '-i', 'pipe:0',
-    '-vn',
-    '-map_metadata', '-1',
-    '-f', 'mp3',
-    '-codec:a', 'libmp3lame',
-    '-b:a', '128k',
-    'pipe:1',
-  ], {
-    shell: false,
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
+export const runFfmpegAmrToMp3: AmrTranscodeRunner = (input, { signal, maxOutputBytes }) =>
+  new Promise<Buffer>((resolve, reject) => {
+    const child = spawn(
+      'ffmpeg',
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'amr',
+        '-i',
+        'pipe:0',
+        '-vn',
+        '-map_metadata',
+        '-1',
+        '-f',
+        'mp3',
+        '-codec:a',
+        'libmp3lame',
+        '-b:a',
+        '128k',
+        'pipe:1',
+      ],
+      {
+        shell: false,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      },
+    );
 
-  const chunks: Buffer[] = [];
-  let totalBytes = 0;
-  let settled = false;
-  let pendingError: AmrTranscodeError | undefined;
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let settled = false;
+    let pendingError: AmrTranscodeError | undefined;
 
-  const cleanup = (): void => {
-    signal.removeEventListener('abort', onAbort);
-  };
+    const cleanup = (): void => {
+      signal.removeEventListener('abort', onAbort);
+    };
 
-  // Request termination but keep the runner promise pending until ffmpeg's
-  // close/error event. This makes the conversion slot represent the actual
-  // child lifetime, even when abort/kill is asynchronous.
-  const requestStop = (error: AmrTranscodeError): void => {
-    if (settled) return;
-    pendingError ??= error;
-    killProcess(child);
-  };
+    // Request termination but keep the runner promise pending until ffmpeg's
+    // close/error event. This makes the conversion slot represent the actual
+    // child lifetime, even when abort/kill is asynchronous.
+    const requestStop = (error: AmrTranscodeError): void => {
+      if (settled) return;
+      pendingError ??= error;
+      killProcess(child);
+    };
 
-  const onAbort = (): void => {
-    requestStop(new AmrTranscodeError('AMR_TRANSCODE_TIMEOUT', 'AMR audio conversion timed out'));
-  };
-  signal.addEventListener('abort', onAbort, { once: true });
+    const onAbort = (): void => {
+      requestStop(new AmrTranscodeError('AMR_TRANSCODE_TIMEOUT', 'AMR audio conversion timed out'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
 
-  child.stdout.on('data', (chunk: Buffer | Uint8Array) => {
-    if (settled) return;
-    const output = Buffer.from(chunk);
-    totalBytes += output.length;
-    if (totalBytes > maxOutputBytes) {
-      requestStop(new AmrTranscodeError('AMR_OUTPUT_TOO_LARGE', 'Converted audio exceeds the size limit'));
+    child.stdout.on('data', (chunk: Buffer | Uint8Array) => {
+      if (settled) return;
+      const output = Buffer.from(chunk);
+      totalBytes += output.length;
+      if (totalBytes > maxOutputBytes) {
+        requestStop(new AmrTranscodeError('AMR_OUTPUT_TOO_LARGE', 'Converted audio exceeds the size limit'));
+        return;
+      }
+      chunks.push(output);
+    });
+    // Never expose ffmpeg diagnostics to the HTTP caller.
+    child.stderr.on('data', () => undefined);
+    // A short/invalid AMR stream can close stdin while ffmpeg is still exiting.
+    child.stdin.on('error', () => undefined);
+    child.on('error', () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(pendingError ?? new AmrTranscodeError('AMR_TRANSCODE_FAILED', 'AMR audio conversion failed'));
+    });
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (pendingError) {
+        reject(pendingError);
+        return;
+      } else if (code !== 0 || totalBytes === 0) {
+        reject(new AmrTranscodeError('AMR_TRANSCODE_FAILED', 'AMR audio conversion failed'));
+        return;
+      }
+      resolve(Buffer.concat(chunks, totalBytes));
+    });
+
+    if (signal.aborted) {
+      onAbort();
       return;
     }
-    chunks.push(output);
+    child.stdin.end(input);
   });
-  // Never expose ffmpeg diagnostics to the HTTP caller.
-  child.stderr.on('data', () => undefined);
-  // A short/invalid AMR stream can close stdin while ffmpeg is still exiting.
-  child.stdin.on('error', () => undefined);
-  child.on('error', () => {
-    if (settled) return;
-    settled = true;
-    cleanup();
-    reject(pendingError ?? new AmrTranscodeError('AMR_TRANSCODE_FAILED', 'AMR audio conversion failed'));
-  });
-  child.on('close', (code) => {
-    if (settled) return;
-    settled = true;
-    cleanup();
-    if (pendingError) {
-      reject(pendingError);
-      return;
-    } else if (code !== 0 || totalBytes === 0) {
-      reject(new AmrTranscodeError('AMR_TRANSCODE_FAILED', 'AMR audio conversion failed'));
-      return;
-    }
-    resolve(Buffer.concat(chunks, totalBytes));
-  });
-
-  if (signal.aborted) {
-    onAbort();
-    return;
-  }
-  child.stdin.end(input);
-});
 
 /** Convert a bounded AMR payload to MP3 under independent resource limits. */
-export async function transcodeAmrToMp3(
-  input: Buffer,
-  options: AmrTranscodeOptions = {},
-): Promise<Buffer> {
+export async function transcodeAmrToMp3(input: Buffer, options: AmrTranscodeOptions = {}): Promise<Buffer> {
   if (input.length > MAX_AMR_INPUT_BYTES) {
     throw new AmrTranscodeError('AMR_INPUT_TOO_LARGE', 'AMR audio exceeds the size limit');
   }
   // The filename is only a routing hint and is client-controlled. Require the
   // standard AMR file signature before invoking ffmpeg so an arbitrary
   // allowlisted asset cannot be used as a generic media converter.
-  if (!input.subarray(0, 6).equals(Buffer.from('#!AMR\n'))
-    && !input.subarray(0, 9).equals(Buffer.from('#!AMR-WB\n'))) {
+  if (
+    !input.subarray(0, 6).equals(Buffer.from('#!AMR\n')) &&
+    !input.subarray(0, 9).equals(Buffer.from('#!AMR-WB\n'))
+  ) {
     throw new AmrTranscodeError('AMR_INVALID_INPUT', 'Asset is not an AMR audio file');
   }
   if (activeTranscodes >= MAX_CONCURRENT_AMR_TRANSCODES) {
@@ -181,10 +187,12 @@ export async function transcodeAmrToMp3(
   let runnerPromise: Promise<Buffer> | undefined;
 
   try {
-    runnerPromise = Promise.resolve().then(() => runner(input, {
-      signal: controller.signal,
-      maxOutputBytes,
-    }));
+    runnerPromise = Promise.resolve().then(() =>
+      runner(input, {
+        signal: controller.signal,
+        maxOutputBytes,
+      }),
+    );
     const timeoutPromise = new Promise<Buffer>((_resolve, reject) => {
       timeout = setTimeout(() => {
         timedOut = true;

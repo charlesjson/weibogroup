@@ -20,11 +20,18 @@ describe('processAlertEvent', () => {
     await db.close();
   });
 
-  async function makeEvent(input: { content: string; source?: string; payloadJson?: string }): Promise<AlertEventRow> {
+  async function makeEvent(input: {
+    content: string;
+    source?: string;
+    payloadJson?: string;
+  }): Promise<AlertEventRow> {
     seq += 1;
     const suffix = `me-${seq}`;
     await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: `acc-${suffix}`, profileDir: `/tmp/acc-${suffix}` });
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: `acc-${suffix}`,
+      profileDir: `/tmp/acc-${suffix}`,
+    });
     await db.groups.upsertGroup(`acc-${suffix}`, `grp-${suffix}`, `Group ${suffix}`);
     await db.messages.upsertMessage({
       accountId: `acc-${suffix}`,
@@ -41,13 +48,15 @@ describe('processAlertEvent', () => {
       groupId: `grp-${suffix}`,
       messageId: `msg-${suffix}`,
       source: input.source ?? 'realtime',
-      payloadJson: input.payloadJson ?? buildAlertEventPayload({
-        content: input.content,
-        senderUid: `sender-${suffix}`,
-        senderName: `Sender ${suffix}`,
-        messageTime: 100,
-        groupName: `Group ${suffix}`,
-      }),
+      payloadJson:
+        input.payloadJson ??
+        buildAlertEventPayload({
+          content: input.content,
+          senderUid: `sender-${suffix}`,
+          senderName: `Sender ${suffix}`,
+          messageTime: 100,
+          groupName: `Group ${suffix}`,
+        }),
     });
     const [event] = await db.alerts.claimPendingAlertEvents(1);
     assert.ok(event);
@@ -65,7 +74,11 @@ describe('processAlertEvent', () => {
   async function makeRule(scenario: string, overrides: Partial<RuleInput> = {}): Promise<number> {
     const channelConfigId = await channelFor(scenario);
     const target = await db.targets.upsertTarget({
-      ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId, chatId: `-${scenario}` });
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      platform: 'telegram',
+      channelConfigId,
+      chatId: `-${scenario}`,
+    });
     const rule = await db.rules.createRule({
       keywords: ['apple'],
       matchType: 'contains',
@@ -80,9 +93,11 @@ describe('processAlertEvent', () => {
 
   async function enabledRules(scenario: string) {
     const channelConfigId = await channelFor(scenario);
-    return (await db.rules.listEnabledRulesForMatcher())
-      .filter((rule) => rule.platform === 'telegram'
-        && rule.destinations.some((destination) => destination.channelConfigId === channelConfigId));
+    return (await db.rules.listEnabledRulesForMatcher()).filter(
+      (rule) =>
+        rule.platform === 'telegram' &&
+        rule.destinations.some((destination) => destination.channelConfigId === channelConfigId),
+    );
   }
 
   async function pushJobs(scenario: string) {
@@ -116,7 +131,10 @@ describe('processAlertEvent', () => {
   test('disabled rules never match', async () => {
     const ruleId = await makeRule('me-muted');
     await db.rules.updateRule(ruleId, { enabled: false }, BOOTSTRAP_OWNER_ID);
-    const rules = await db.rules.listRules({ platform: 'telegram', channelConfigId: await channelFor('me-muted') });
+    const rules = await db.rules.listRules({
+      platform: 'telegram',
+      channelConfigId: await channelFor('me-muted'),
+    });
     const event = await makeEvent({ content: 'apple muted' });
     const result = await processAlertEvent(db, rules, event);
     assert.equal(result.pushJobCount, 0);
@@ -124,7 +142,10 @@ describe('processAlertEvent', () => {
 
   test('sender-only rule matches without keywords', async () => {
     const event = await makeEvent({ content: 'no keyword here' });
-    await makeRule('me-sender', { keywords: [], sourceSenderUids: [event.messageId.replace('msg-', 'sender-')] });
+    await makeRule('me-sender', {
+      keywords: [],
+      sourceSenderUids: [event.messageId.replace('msg-', 'sender-')],
+    });
     const result = await processAlertEvent(db, await enabledRules('me-sender'), event);
     assert.equal(result.pushJobCount, 1);
     const [job] = await pushJobs('me-sender');
@@ -133,9 +154,14 @@ describe('processAlertEvent', () => {
 
   test('throttle strategy suppresses the push but still records the hit', async () => {
     const ruleId = await makeRule('me-throttle', { pushStrategy: { throttleSec: 3600 } });
-    const [storedRule] = await db.rules.listRules({ targetId: (await db.targets.listTargets({
-      platform: 'telegram', channelConfigId: await channelFor('me-throttle'),
-    }))[0].id });
+    const [storedRule] = await db.rules.listRules({
+      targetId: (
+        await db.targets.listTargets({
+          platform: 'telegram',
+          channelConfigId: await channelFor('me-throttle'),
+        })
+      )[0].id,
+    });
     const first = await makeEvent({ content: 'apple one' });
     const firstResult = await processAlertEvent(db, await enabledRules('me-throttle'), first);
     assert.equal(firstResult.pushJobCount, 1);
@@ -143,11 +169,13 @@ describe('processAlertEvent', () => {
     const result = await processAlertEvent(db, await enabledRules('me-throttle'), second);
     assert.equal(result.pushJobCount, 0);
     assert.equal(result.hitCount, 1);
-    assert.deepEqual(result.suppressed, [{
-      ruleId,
-      destinationId: storedRule.destinations[0].id,
-      reason: 'throttle',
-    }]);
+    assert.deepEqual(result.suppressed, [
+      {
+        ruleId,
+        destinationId: storedRule.destinations[0].id,
+        reason: 'throttle',
+      },
+    ]);
     assert.equal((await pushJobs('me-throttle')).length, 1);
   });
 
@@ -184,16 +212,22 @@ describe('processAlertEvent', () => {
     });
     const event = await makeEvent({ content: 'apple reaches both chats' });
 
-    const configuredRules = (await db.rules.listEnabledRulesForMatcher()).filter((entry) => entry.id === rule.id);
+    const configuredRules = (await db.rules.listEnabledRulesForMatcher()).filter(
+      (entry) => entry.id === rule.id,
+    );
     const result = await processAlertEvent(db, configuredRules, event);
 
     assert.equal(result.hitCount, 1);
     assert.equal(result.pushJobCount, 2);
-    const jobs = (await db.rules.listRecentPushJobs({ platform: 'telegram', limit: 20 }))
-      .filter((job) => job.ruleId === rule.id);
+    const jobs = (await db.rules.listRecentPushJobs({ platform: 'telegram', limit: 20 })).filter(
+      (job) => job.ruleId === rule.id,
+    );
     assert.deepEqual(
       jobs.map((job) => [job.channelConfigId, job.targetChat]).sort((a, b) => Number(a[0]) - Number(b[0])),
-      [[firstChannelId, '-route-a'], [secondChannelId, '-route-b']],
+      [
+        [firstChannelId, '-route-a'],
+        [secondChannelId, '-route-b'],
+      ],
     );
   });
 
@@ -209,7 +243,12 @@ describe('processAlertEvent', () => {
     await makeRule('me-empty');
     const event = await makeEvent({
       content: 'x',
-      payloadJson: buildAlertEventPayload({ content: '   ', senderUid: 'u', senderName: 'S', groupName: 'G' }),
+      payloadJson: buildAlertEventPayload({
+        content: '   ',
+        senderUid: 'u',
+        senderName: 'S',
+        groupName: 'G',
+      }),
     });
     const result = await processAlertEvent(db, await enabledRules('me-empty'), event);
     assert.equal(result.outcome, 'dead');

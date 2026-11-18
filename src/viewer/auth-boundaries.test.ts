@@ -15,26 +15,57 @@ import { generateSessionToken, hashSessionToken, USER_SESSION_COOKIE } from '../
 import { BOOTSTRAP_OWNER_ID } from '../db/repo/auth.js';
 
 const config = {
-  chatUrl: 'https://api.weibo.com/chat#/chat', profileDir: '.p', profilesRootDir: '/tmp',
-  databaseUrl: '', captureDir: 'captures', pollIntervalMs: 15000, publicBaseUrl: 'http://localhost:8787/',
-  contactSyncIntervalMs: 900000, timezone: 'Asia/Shanghai',
-  realtimeEnabled: false, realtimeConnectTimeoutMs: 30000, historyScrollPages: 0,
-  queryCount: 20, webPort: 8787, headless: true, chromiumArgs: [],
-  redisChannel: 'x', redisConnectTimeoutMs: 2000,
+  chatUrl: 'https://api.weibo.com/chat#/chat',
+  profileDir: '.p',
+  profilesRootDir: '/tmp',
+  databaseUrl: '',
+  captureDir: 'captures',
+  pollIntervalMs: 15000,
+  publicBaseUrl: 'http://localhost:8787/',
+  contactSyncIntervalMs: 900000,
+  timezone: 'Asia/Shanghai',
+  realtimeEnabled: false,
+  realtimeConnectTimeoutMs: 30000,
+  historyScrollPages: 0,
+  queryCount: 20,
+  webPort: 8787,
+  headless: true,
+  chromiumArgs: [],
+  redisChannel: 'x',
+  redisConnectTimeoutMs: 2000,
   registrationEnabled: false,
   semanticSearch: {
-    enabled: false, baseUrl: 'https://api.openai.com/v1', model: 'text-embedding-3-small',
-    dimensions: 1536, batchSize: 64, pollIntervalMs: 5000, reconcileLimit: 1000,
-    candidateLimit: 200, requestTimeoutMs: 30000, maxInputCharacters: 6000,
-    lexicalWeight: 0.45, semanticWeight: 0.55,
+    enabled: false,
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'text-embedding-3-small',
+    dimensions: 1536,
+    batchSize: 64,
+    pollIntervalMs: 5000,
+    reconcileLimit: 1000,
+    candidateLimit: 200,
+    requestTimeoutMs: 30000,
+    maxInputCharacters: 6000,
+    lexicalWeight: 0.45,
+    semanticWeight: 0.55,
   },
   llm: {
-    enabled: false, provider: 'openai', protocol: 'responses', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini',
-    maxMessages: 2000, maxInputCharacters: 120000, maxOutputTokens: 3000,
-    requestsPerWindow: 10, rateLimitWindowSeconds: 60, maxConcurrentRequests: 2,
-    requestTimeoutMs: 60_000, maxResponseBytes: 2 * 1024 * 1024, maxQueuedJobsPerUser: 8,
+    enabled: false,
+    provider: 'openai',
+    protocol: 'responses',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    maxMessages: 2000,
+    maxInputCharacters: 120000,
+    maxOutputTokens: 3000,
+    requestsPerWindow: 10,
+    rateLimitWindowSeconds: 60,
+    maxConcurrentRequests: 2,
+    requestTimeoutMs: 60_000,
+    maxResponseBytes: 2 * 1024 * 1024,
+    maxQueuedJobsPerUser: 8,
   },
-  governorMode: 'enforce', weiboRateLimit: { burst: 3, intervalMs: 2000 },
+  governorMode: 'enforce',
+  weiboRateLimit: { burst: 3, intervalMs: 2000 },
   catchupIntervalMsRange: [3000, 8000],
 } as AppConfig;
 
@@ -48,27 +79,36 @@ describe('external AI and browser UI auth boundaries', () => {
   before(async () => {
     db = await createTestDatabase();
     await db.auth.register({
-      username: 'boundary-admin', passwordHash: 'test-only-password-hash',
+      username: 'boundary-admin',
+      passwordHash: 'test-only-password-hash',
       registrationEnabled: false,
     });
     apiToken = generateApiToken();
     const apiTokenRecord = await db.apiTokens.create({
       ownerUserId: BOOTSTRAP_OWNER_ID,
-      name: 'Boundary read token', tokenHash: hashApiToken(apiToken),
-      prefix: apiTokenPrefix(apiToken), scopes: ['api:read'],
+      name: 'Boundary read token',
+      tokenHash: hashApiToken(apiToken),
+      prefix: apiTokenPrefix(apiToken),
+      scopes: ['api:read'],
     });
     apiTokenId = apiTokenRecord.id;
     await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'boundary-account', profileDir: '/tmp/boundary-account' });
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'boundary-account',
+      profileDir: '/tmp/boundary-account',
+    });
     await db.groups.upsertGroup('boundary-account', 'boundary-group', 'Boundary Group');
 
     app = Fastify({ ajv: { customOptions: { removeAdditional: false } } });
     await app.register(fastifySwagger, createOpenApiOptions());
     const context: ViewerContext = {
-      app, config, db,
+      app,
+      config,
+      db,
       assetCache: await createAssetCache(db, undefined),
       semanticSearch: new SemanticSearchService(db, config.semanticSearch),
-      publicDir: '/tmp', websocketClients: new Set(),
+      publicDir: '/tmp',
+      websocketClients: new Set(),
     };
     await registerApiRoutes(app, context, () => undefined);
     app.get('/ws', async () => ({ ok: true }));
@@ -93,7 +133,8 @@ describe('external AI and browser UI auth boundaries', () => {
     assert.equal(anonymous.json().code, 'API_TOKEN_REQUIRED');
 
     const authorized = await app.inject({
-      method: 'GET', url: '/api/v1/accounts',
+      method: 'GET',
+      url: '/api/v1/accounts',
       headers: { authorization: `Bearer ${apiToken}` },
     });
     assert.equal(authorized.statusCode, 200);
@@ -106,7 +147,9 @@ describe('external AI and browser UI auth boundaries', () => {
     assert.equal(anonymous.json().code, 'AUTHENTICATION_REQUIRED');
 
     const authorized = await app.inject({
-      method: 'GET', url: '/api/ui/accounts', headers: { cookie: sessionCookie },
+      method: 'GET',
+      url: '/api/ui/accounts',
+      headers: { cookie: sessionCookie },
     });
     assert.equal(authorized.statusCode, 200);
 
@@ -115,11 +158,15 @@ describe('external AI and browser UI auth boundaries', () => {
     assert.equal(anonymousWs.json().code, 'AUTHENTICATION_REQUIRED');
 
     const authorizedWs = await app.inject({
-      method: 'GET', url: '/ws', headers: { cookie: sessionCookie, origin: 'http://localhost' },
+      method: 'GET',
+      url: '/ws',
+      headers: { cookie: sessionCookie, origin: 'http://localhost' },
     });
     assert.equal(authorizedWs.statusCode, 200);
     const rejectedWs = await app.inject({
-      method: 'GET', url: '/ws', headers: { cookie: sessionCookie, origin: 'https://attacker.invalid' },
+      method: 'GET',
+      url: '/ws',
+      headers: { cookie: sessionCookie, origin: 'https://attacker.invalid' },
     });
     assert.equal(rejectedWs.statusCode, 403);
     assert.equal(rejectedWs.json().code, 'WEBSOCKET_ORIGIN_REJECTED');
@@ -129,12 +176,22 @@ describe('external AI and browser UI auth boundaries', () => {
 
   test('protects the AI context route with the same browser session boundary', async () => {
     const payload: Record<string, string> = {
-      accountId: 'boundary-account', groupId: 'boundary-group', from: '2026-07-01', to: '2026-07-01',
+      accountId: 'boundary-account',
+      groupId: 'boundary-group',
+      from: '2026-07-01',
+      to: '2026-07-01',
     };
-    const anonymous: LightMyRequestResponse = await app.inject({ method: 'POST', url: '/api/ui/ai/context', payload });
+    const anonymous: LightMyRequestResponse = await app.inject({
+      method: 'POST',
+      url: '/api/ui/ai/context',
+      payload,
+    });
     assert.equal(anonymous.statusCode, 401);
     const authorized: LightMyRequestResponse = await app.inject({
-      method: 'POST', url: '/api/ui/ai/context', headers: { cookie: sessionCookie }, payload,
+      method: 'POST',
+      url: '/api/ui/ai/context',
+      headers: { cookie: sessionCookie },
+      payload,
     });
     assert.equal(authorized.statusCode, 200);
     assert.equal(authorized.json().enabled, false);
@@ -142,7 +199,10 @@ describe('external AI and browser UI auth boundaries', () => {
 
   test('keeps browser routes out of the AI OpenAPI document', () => {
     const spec = app.swagger() as { paths: Record<string, unknown> };
-    assert.equal(Object.keys(spec.paths).some((path) => path.startsWith('/api/ui/')), false);
+    assert.equal(
+      Object.keys(spec.paths).some((path) => path.startsWith('/api/ui/')),
+      false,
+    );
     assert.ok(spec.paths['/api/v1/accounts']);
     // Message send is exposed to external AI clients (browser-only is gone).
     assert.ok(spec.paths['/api/v1/accounts/{accountId}/groups/{groupId}/messages']);
@@ -166,13 +226,16 @@ describe('external AI and browser UI auth boundaries', () => {
     }
 
     const uiHistory = await app.inject({
-      method: 'POST', url: '/api/ui/history/jobs', headers: { cookie: sessionCookie },
+      method: 'POST',
+      url: '/api/ui/history/jobs',
+      headers: { cookie: sessionCookie },
       payload: { accountId: 'boundary-account', groupId: 'boundary-group' },
     });
     assert.equal(uiHistory.statusCode, 200);
 
     const anonymousAdmin = await app.inject({
-      method: 'POST', url: '/api/admin/history/jobs/backfill',
+      method: 'POST',
+      url: '/api/admin/history/jobs/backfill',
       payload: { accountId: 'boundary-account', groupId: 'boundary-group' },
     });
     assert.equal(anonymousAdmin.statusCode, 401);
@@ -180,12 +243,14 @@ describe('external AI and browser UI auth boundaries', () => {
 
   test('moves the media proxy behind the ui session boundary', async () => {
     const legacy = await app.inject({
-      method: 'GET', url: '/api/assets/proxy?accountId=a&url=https%3A%2F%2Fexample.com%2Fx',
+      method: 'GET',
+      url: '/api/assets/proxy?accountId=a&url=https%3A%2F%2Fexample.com%2Fx',
     });
     assert.equal(legacy.statusCode, 404);
 
     const anonymous = await app.inject({
-      method: 'GET', url: '/api/ui/assets/proxy?accountId=a&url=https%3A%2F%2Fexample.com%2Fx',
+      method: 'GET',
+      url: '/api/ui/assets/proxy?accountId=a&url=https%3A%2F%2Fexample.com%2Fx',
     });
     assert.equal(anonymous.statusCode, 401);
   });

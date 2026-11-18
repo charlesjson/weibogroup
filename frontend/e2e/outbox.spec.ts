@@ -7,18 +7,22 @@ test('shows a send before the response, preserves a new draft and reconciles by 
   const api = await installMockApi(page);
   await assertMountedWithoutErrors(page, '/');
   let accept!: () => void;
-  const accepted = new Promise<void>(resolve => { accept = resolve; });
+  const accepted = new Promise<void>((resolve) => {
+    accept = resolve;
+  });
   let stored = false;
   const record = await page.evaluate(async () => {
     const data = await (await fetch('/api/ui/messages/window?accountId=acc-1&groupId=group-1')).json();
     return { ...data.messages[0], messageId: '9999', content: '即时发送测试', quote: null };
   });
-  await page.route('**/api/ui/accounts/acc-1/groups/group-1/messages', async route => {
+  await page.route('**/api/ui/accounts/acc-1/groups/group-1/messages', async (route) => {
     await accepted;
     await route.fulfill({ json: { ok: true, event: { newestMessageId: '9999' } } });
   });
-  await page.route('**/api/ui/messages/context?*', route => route.fulfill({ json: { messages: stored ? [record] : [] } }));
-  await page.route('**/api/ui/messages/window?*', async route => {
+  await page.route('**/api/ui/messages/context?*', (route) =>
+    route.fulfill({ json: { messages: stored ? [record] : [] } }),
+  );
+  await page.route('**/api/ui/messages/window?*', async (route) => {
     if (stored) await route.fulfill({ json: { messages: [record] } });
     else await route.fallback();
   });
@@ -37,18 +41,23 @@ test('shows a send before the response, preserves a new draft and reconciles by 
   await expect(page.locator('#message-9999')).toBeVisible();
   await expect(local).toHaveCount(1);
   await expect(local.locator('.delivery-status')).toHaveCount(0);
-  const cursors = api.requestsFor('GET', '/api/ui/messages/window').map(r => new URL(r.url()).searchParams.get('afterMessageId'));
-  expect(cursors.some(c => c?.startsWith('local-'))).toBe(false);
+  const cursors = api
+    .requestsFor('GET', '/api/ui/messages/window')
+    .map((r) => new URL(r.url()).searchParams.get('afterMessageId'));
+  expect(cursors.some((c) => c?.startsWith('local-'))).toBe(false);
 });
 
 test('keeps failed messages visible and retries only on explicit action', async ({ page }) => {
   await installMockApi(page);
   await assertMountedWithoutErrors(page, '/');
   let calls = 0;
-  await page.route('**/api/ui/accounts/acc-1/groups/group-1/messages', route => {
+  await page.route('**/api/ui/accounts/acc-1/groups/group-1/messages', (route) => {
     calls++;
-    return route.fulfill(calls === 1 ? { status: 429, json: { error: 'limited' } }
-      : { json: { ok: true, event: { newestMessageId: '9998' } } });
+    return route.fulfill(
+      calls === 1
+        ? { status: 429, json: { error: 'limited' } }
+        : { json: { ok: true, event: { newestMessageId: '9998' } } },
+    );
   });
   await page.locator('.composer textarea').fill('失败后保留');
   await page.getByRole('button', { name: '发送', exact: true }).click();
@@ -64,7 +73,11 @@ test('keeps failed messages visible and retries only on explicit action', async 
 test('uncertain delivery is retained and identical text is never used for deduplication', async () => {
   const outbox = createOutbox(() => undefined);
   const draft = { accountId: 'a', groupId: 'g', groupName: 'group', content: 'same text' };
-  await expect(outbox.send(draft, async () => { throw new Error('network lost'); })).rejects.toThrow();
+  await expect(
+    outbox.send(draft, async () => {
+      throw new Error('network lost');
+    }),
+  ).rejects.toThrow();
   expect(outbox.entries[0]?.delivery?.state).toBe('unknown');
   await outbox.send(draft, async () => ({ event: { newestMessageId: '1' } }));
   await outbox.send(draft, async () => ({ event: { newestMessageId: '2' } }));
@@ -80,8 +93,13 @@ test('uncertain delivery is retained and identical text is never used for dedupl
 test('a synchronization event before the send receipt still reconciles exactly once', async () => {
   const outbox = createOutbox(() => undefined);
   let accept!: (value: { event: { newestMessageId: string } }) => void;
-  const pending = outbox.send({ accountId: 'a', groupId: 'g', groupName: 'g', content: 'hello' },
-    () => new Promise(resolve => { accept = resolve; }));
+  const pending = outbox.send(
+    { accountId: 'a', groupId: 'g', groupName: 'g', content: 'hello' },
+    () =>
+      new Promise((resolve) => {
+        accept = resolve;
+      }),
+  );
   const record: Message = { ...outbox.entries[0]!, messageId: '3' };
   outbox.reconcile([record]);
   expect(outbox.entries).toHaveLength(1);
@@ -95,9 +113,21 @@ test('media previews appear during upload and are released on reconciliation', a
   for (const kind of ['image', 'video'] as const) {
     const outbox = createOutbox(() => undefined);
     let accept!: (receipt: { event: { newestMessageId: string } }) => void;
-    const pending = outbox.send({ accountId: 'a', groupId: 'g', groupName: 'g', content: '',
-      kind, file: new Blob(['preview'], { type: `${kind}/${kind === 'image' ? 'png' : 'mp4'}` }), fileName: 'preview' },
-    () => new Promise(resolve => { accept = resolve; }));
+    const pending = outbox.send(
+      {
+        accountId: 'a',
+        groupId: 'g',
+        groupName: 'g',
+        content: '',
+        kind,
+        file: new Blob(['preview'], { type: `${kind}/${kind === 'image' ? 'png' : 'mp4'}` }),
+        fileName: 'preview',
+      },
+      () =>
+        new Promise((resolve) => {
+          accept = resolve;
+        }),
+    );
     const entry = outbox.entries[0]!;
     expect(entry.localPreview?.url).toMatch(/^blob:/);
     expect(entry.delivery?.state).toBe('sending');
@@ -117,8 +147,10 @@ test('a send completed after switching groups stays in the original group', asyn
   await installMockApi(page);
   await assertMountedWithoutErrors(page, '/');
   let accept!: () => void;
-  const gate = new Promise<void>(resolve => { accept = resolve; });
-  await page.route('**/api/ui/accounts/acc-1/groups/group-1/messages', async route => {
+  const gate = new Promise<void>((resolve) => {
+    accept = resolve;
+  });
+  await page.route('**/api/ui/accounts/acc-1/groups/group-1/messages', async (route) => {
     await gate;
     await route.fulfill({ json: { ok: true, event: { newestMessageId: '9988' } } });
   });

@@ -7,15 +7,18 @@
 import { onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
-const props = withDefaults(defineProps<{
-  open: boolean;
-  title: string;
-  width?: string;
-  formId?: string;
-}>(), {
-  width: 'min(520px, 100%)',
-  formId: undefined,
-});
+const props = withDefaults(
+  defineProps<{
+    open: boolean;
+    title: string;
+    width?: string;
+    formId?: string;
+  }>(),
+  {
+    width: 'min(520px, 100%)',
+    formId: undefined,
+  },
+);
 const emit = defineEmits<{
   (event: 'close'): void;
   (event: 'submit'): void;

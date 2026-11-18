@@ -53,7 +53,10 @@ export function createAccountSupervisor(opts: {
           await runWorker(account, shouldStop);
           return;
         } catch (error) {
-          log.error({ account: account.id, ...errorSummaryLogFields(summarizeError(error)) }, 'account worker crashed — restarting');
+          log.error(
+            { account: account.id, ...errorSummaryLogFields(summarizeError(error)) },
+            'account worker crashed — restarting',
+          );
           if (!shouldStop()) await sleepInterruptibly(restartDelayMs, shouldStop);
         }
       }
@@ -70,7 +73,10 @@ export function createAccountSupervisor(opts: {
     try {
       accounts = await desired();
     } catch (err) {
-      log.warn({ err: err instanceof Error ? err.message : String(err) }, 'supervisor reconcile failed to load accounts');
+      log.warn(
+        { err: err instanceof Error ? err.message : String(err) },
+        'supervisor reconcile failed to load accounts',
+      );
       return;
     }
     const wanted = new Set(accounts.map((a) => a.configId));

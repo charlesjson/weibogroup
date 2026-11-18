@@ -1,18 +1,34 @@
 import assert from 'node:assert/strict';
 import { describe, test, mock } from 'node:test';
-import { dayEndEpoch, dayStartEpoch, formatZonedMinute, formatZonedDateTime, rangeBoundaryEpoch } from './time.js';
+import {
+  dayEndEpoch,
+  dayStartEpoch,
+  formatZonedMinute,
+  formatZonedDateTime,
+  rangeBoundaryEpoch,
+} from './time.js';
 
 test('bulk date formatting reuses formatters while preserving timezone and DST', () => {
   const Original = Intl.DateTimeFormat;
   let constructions = 0;
-  const spy = mock.method(Intl, 'DateTimeFormat', function (...args: ConstructorParameters<typeof Intl.DateTimeFormat>) {
-    constructions += 1;
-    return new Original(...args);
-  });
+  const spy = mock.method(
+    Intl,
+    'DateTimeFormat',
+    function (...args: ConstructorParameters<typeof Intl.DateTimeFormat>) {
+      constructions += 1;
+      return new Original(...args);
+    },
+  );
   try {
     for (let i = 0; i < 100; i++) {
-      assert.equal(formatZonedDateTime(Date.UTC(2026, 0, 1) / 1000, 'America/New_York'), '2025-12-31 19:00:00');
-      assert.equal(formatZonedDateTime(Date.UTC(2026, 6, 1) / 1000, 'America/New_York'), '2026-06-30 20:00:00');
+      assert.equal(
+        formatZonedDateTime(Date.UTC(2026, 0, 1) / 1000, 'America/New_York'),
+        '2025-12-31 19:00:00',
+      );
+      assert.equal(
+        formatZonedDateTime(Date.UTC(2026, 6, 1) / 1000, 'America/New_York'),
+        '2026-06-30 20:00:00',
+      );
       assert.equal(formatZonedDateTime(Date.UTC(2026, 6, 1) / 1000, 'UTC'), '2026-07-01 00:00:00');
       formatZonedMinute(1783654242 + i, 'America/New_York');
     }
@@ -63,9 +79,20 @@ describe('rangeBoundaryEpoch', () => {
   });
 
   test('rejects malformed or out-of-range input', () => {
-    for (const bad of ['2026-06-15 25:00', '2026-06-15 12:60', '2026-06-15 12:00:60',
-      '2026-13-01', '2026-06-32', '2026-02-29', '2026-02-30', '2026-04-31 12:00',
-      '2026-06-15 12', '15-06-2026', 'garbage', '']) {
+    for (const bad of [
+      '2026-06-15 25:00',
+      '2026-06-15 12:60',
+      '2026-06-15 12:00:60',
+      '2026-13-01',
+      '2026-06-32',
+      '2026-02-29',
+      '2026-02-30',
+      '2026-04-31 12:00',
+      '2026-06-15 12',
+      '15-06-2026',
+      'garbage',
+      '',
+    ]) {
       assert.equal(rangeBoundaryEpoch(bad, 'start', TZ), undefined, bad);
       assert.equal(rangeBoundaryEpoch(bad, 'end', TZ), undefined, bad);
     }

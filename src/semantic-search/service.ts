@@ -163,10 +163,11 @@ function combineCandidates(
   const lexicalWeight = config.lexicalWeight / weightTotal;
   const semanticWeight = config.semanticWeight / weightTotal;
   const ranked = [...candidates.values()].map((candidate): RankedCandidate => {
-    const score = mode === 'semantic'
-      ? candidate.semanticScore ?? -1
-      : (candidate.lexicalRank ? lexicalWeight / (RRF_K + candidate.lexicalRank) : 0)
-        + (candidate.semanticRank ? semanticWeight / (RRF_K + candidate.semanticRank) : 0);
+    const score =
+      mode === 'semantic'
+        ? (candidate.semanticScore ?? -1)
+        : (candidate.lexicalRank ? lexicalWeight / (RRF_K + candidate.lexicalRank) : 0) +
+          (candidate.semanticRank ? semanticWeight / (RRF_K + candidate.semanticRank) : 0);
     return {
       accountId: candidate.accountId,
       groupId: candidate.groupId,
@@ -196,13 +197,17 @@ export class SemanticSearchService {
     readonly config: SemanticSearchConfig,
     provider?: EmbeddingProvider,
   ) {
-    this.provider = provider ?? (config.enabled ? new OpenAiEmbeddingClient({
-      baseUrl: config.baseUrl,
-      apiKey: config.apiKey,
-      model: config.model,
-      dimensions: config.dimensions,
-      timeoutMs: config.requestTimeoutMs,
-    }) : undefined);
+    this.provider =
+      provider ??
+      (config.enabled
+        ? new OpenAiEmbeddingClient({
+            baseUrl: config.baseUrl,
+            apiKey: config.apiKey,
+            model: config.model,
+            dimensions: config.dimensions,
+            timeoutMs: config.requestTimeoutMs,
+          })
+        : undefined);
   }
 
   start(): void {
@@ -238,12 +243,14 @@ export class SemanticSearchService {
 
   private validateEmbedding(embedding: number[] | undefined): number[] {
     if (
-      !embedding
-      || embedding.length !== this.config.dimensions
-      || !embedding.every(Number.isFinite)
-      || !embedding.some((value) => value !== 0)
+      !embedding ||
+      embedding.length !== this.config.dimensions ||
+      !embedding.every(Number.isFinite) ||
+      !embedding.some((value) => value !== 0)
     ) {
-      throw new EmbeddingProviderError(`provider returned an invalid ${this.config.dimensions}-dimension vector`);
+      throw new EmbeddingProviderError(
+        `provider returned an invalid ${this.config.dimensions}-dimension vector`,
+      );
     }
     return embedding;
   }
@@ -256,7 +263,8 @@ export class SemanticSearchService {
     const flush = async (): Promise<void> => {
       if (chunk.length === 0) return;
       const embeddings: number[][] = await this.provider!.embed(chunk);
-      if (embeddings.length !== chunk.length) throw new EmbeddingProviderError('embedding batch length mismatch');
+      if (embeddings.length !== chunk.length)
+        throw new EmbeddingProviderError('embedding batch length mismatch');
       result.push(...embeddings.map((embedding) => this.validateEmbedding(embedding)));
       chunk = [];
       chunkCharacters = 0;
@@ -302,7 +310,10 @@ export class SemanticSearchService {
         await this.db.messageEmbeddings.failBatch(this.owner, work, message);
         this.lastIndexedCount = 0;
         this.lastError = message.slice(0, 500);
-        rootLogger.warn({ errorType: errorType(error), count: work.length }, 'semantic embedding batch failed');
+        rootLogger.warn(
+          { errorType: errorType(error), count: work.length },
+          'semantic embedding batch failed',
+        );
         return 0;
       }
     } catch (error) {
@@ -382,9 +393,10 @@ export class SemanticSearchService {
       _searchMode: 'lexical',
       ...('_searchScore' in row ? { _lexicalScore: row._searchScore } : {}),
     }));
-    const nextCursor = page.nextCursor && page.nextCursor.relevance !== undefined
-      ? { ...page.nextCursor, searchMode: 'lexical' as const }
-      : page.nextCursor;
+    const nextCursor =
+      page.nextCursor && page.nextCursor.relevance !== undefined
+        ? { ...page.nextCursor, searchMode: 'lexical' as const }
+        : page.nextCursor;
     return {
       page: { messages: relevance, nextCursor },
       execution: {
@@ -425,7 +437,10 @@ export class SemanticSearchService {
     return this.lexicalResult(await this.db.messages.listMessagesPage(query), requestedMode, reason);
   }
 
-  async searchMessages(query: MessagePageQuery, requestedMode: MessageSearchMode): Promise<SearchMessagesResult> {
+  async searchMessages(
+    query: MessagePageQuery,
+    requestedMode: MessageSearchMode,
+  ): Promise<SearchMessagesResult> {
     if (!query.search?.trim()) {
       return { page: await this.db.messages.listMessagesPage(query), execution: null };
     }
@@ -441,7 +456,9 @@ export class SemanticSearchService {
       throw new InvalidSemanticCursorError('search cursor mode does not match the requested mode');
     }
     if (query.cursor?.embeddingModel !== undefined && query.cursor.embeddingModel !== this.config.model) {
-      throw new InvalidSemanticCursorError('search cursor embedding model no longer matches the server configuration');
+      throw new InvalidSemanticCursorError(
+        'search cursor embedding model no longer matches the server configuration',
+      );
     }
     if (!this.config.enabled || !this.provider) {
       if (cursorMode) throw new SemanticSearchUnavailableError('semantic search is no longer configured');
@@ -454,12 +471,12 @@ export class SemanticSearchService {
       if (cursorMode) throw new InvalidSemanticCursorError('semantic cursor has no semantic query terms');
       return this.fallbackLexical(query, requestedMode, 'no_semantic_terms');
     }
-    const allowImplicitTextAnd: boolean = !parsed.hasExplicitOperators
-      && parsed.senderTerms.length === 0
-      && parsed.mediaTypeFilters.length === 0;
+    const allowImplicitTextAnd: boolean =
+      !parsed.hasExplicitOperators && parsed.senderTerms.length === 0 && parsed.mediaTypeFilters.length === 0;
     const semanticFilters = semanticFilterExpression(parsed.expression, allowImplicitTextAnd);
     if (semanticFilters.unsupported) {
-      if (cursorMode) throw new InvalidSemanticCursorError('semantic cursor cannot continue a complex Boolean expression');
+      if (cursorMode)
+        throw new InvalidSemanticCursorError('semantic cursor cannot continue a complex Boolean expression');
       return this.fallbackLexical(query, requestedMode, 'complex_expression');
     }
 
@@ -503,18 +520,21 @@ export class SemanticSearchService {
       if (cursorMode) {
         throw new SemanticSearchUnavailableError(error instanceof Error ? error.message : String(error));
       }
-      rootLogger.warn({
-        requestedMode,
-        errorType: errorType(error),
-      }, 'semantic candidate query failed');
+      rootLogger.warn(
+        {
+          requestedMode,
+          errorType: errorType(error),
+        },
+        'semantic candidate query failed',
+      );
       return this.fallbackLexical(query, requestedMode, 'index_error', error);
     }
     if (semanticCandidates.length === 0 && !cursorMode) {
       return this.fallbackLexical(query, requestedMode, 'index_empty');
     }
 
-    const candidateSetTruncated: boolean = semanticCandidates.length > candidateLimit
-      || lexicalCandidates.length > candidateLimit;
+    const candidateSetTruncated: boolean =
+      semanticCandidates.length > candidateLimit || lexicalCandidates.length > candidateLimit;
     const boundedSemanticCandidates: SemanticCandidate[] = semanticCandidates.slice(0, candidateLimit);
     const boundedLexicalCandidates: LexicalMessageCandidate[] = lexicalCandidates.slice(0, candidateLimit);
     const ranked = combineCandidates(
@@ -524,24 +544,30 @@ export class SemanticSearchService {
       this.config,
     );
     const cursor = query.cursor;
-    const afterCursor = cursor?.relevance !== undefined
-      ? ranked.filter((candidate) => compareRankedCandidates(candidate, {
-        accountId: cursor.accountId,
-        groupId: cursor.groupId,
-        messageId: cursor.messageId,
-        messageTime: cursor.messageTime,
-        score: cursor.relevance!,
-      }) > 0)
-      : ranked;
+    const afterCursor =
+      cursor?.relevance !== undefined
+        ? ranked.filter(
+            (candidate) =>
+              compareRankedCandidates(candidate, {
+                accountId: cursor.accountId,
+                groupId: cursor.groupId,
+                messageId: cursor.messageId,
+                messageTime: cursor.messageTime,
+                score: cursor.relevance!,
+              }) > 0,
+          )
+        : ranked;
     const pageCandidates = afterCursor.slice(0, query.limit);
     const messages = await this.db.messages.getMessagesByKeys(pageCandidates, query.ownerUserId);
     const scoreByKey = new Map(pageCandidates.map((candidate) => [candidateKey(candidate), candidate]));
     const pageRows = messages.map((row) => {
-      const score = scoreByKey.get(candidateKey({
-        accountId: String(row.accountId),
-        groupId: String(row.groupId),
-        messageId: String(row.messageId),
-      }));
+      const score = scoreByKey.get(
+        candidateKey({
+          accountId: String(row.accountId),
+          groupId: String(row.groupId),
+          messageId: String(row.messageId),
+        }),
+      );
       return {
         ...row,
         _searchMode: requestedMode,
@@ -552,15 +578,18 @@ export class SemanticSearchService {
     });
     const hasMore = afterCursor.length > pageCandidates.length;
     const last = pageCandidates.at(-1);
-    const nextCursor: MessagePageCursor | undefined = hasMore && last ? {
-      accountId: last.accountId,
-      groupId: last.groupId,
-      messageId: last.messageId,
-      messageTime: last.messageTime,
-      relevance: last.score,
-      searchMode: requestedMode,
-      embeddingModel: this.config.model,
-    } : undefined;
+    const nextCursor: MessagePageCursor | undefined =
+      hasMore && last
+        ? {
+            accountId: last.accountId,
+            groupId: last.groupId,
+            messageId: last.messageId,
+            messageTime: last.messageTime,
+            relevance: last.score,
+            searchMode: requestedMode,
+            embeddingModel: this.config.model,
+          }
+        : undefined;
     return {
       page: { messages: pageRows, nextCursor },
       execution: {

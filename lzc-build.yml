@@ -5,7 +5,8 @@ icon: ./frontend/public/brand/logo-512.png
 # completed scratch image so it can be embedded without adding a base layer.
 buildscript: >-
   docker build --platform linux/amd64 -f docker/matcher.Dockerfile -t weibogroup-matcher-lpk:local . &&
-  docker build --platform linux/amd64 -f docker/telegram-worker.Dockerfile -t weibogroup-telegram-lpk:local .
+  docker build --platform linux/amd64 -f docker/telegram-worker.Dockerfile -t weibogroup-telegram-lpk:local . &&
+  docker build --platform linux/amd64 -f docker/analysis-worker.Dockerfile -t weibogroup-analysis-lpk:local .
 images:
   runtime:
     dockerfile: ./docker/lazycat.Dockerfile
@@ -17,6 +18,10 @@ images:
     builder: local
   telegram-worker:
     dockerfile-content: FROM weibogroup-telegram-lpk:local
+    context: .
+    builder: local
+  analysis-worker:
+    dockerfile-content: FROM weibogroup-analysis-lpk:local
     context: .
     builder: local
 compose_override:

@@ -79,12 +79,12 @@ export class AccountsRepo {
         profileDir: account.profileDir,
         uid: account.uid ?? null,
         screenName: account.screenName ?? null,
-          avatarUrl: account.avatarUrl ?? null,
-          enabled: account.enabled === false ? 0 : 1,
-          rawJson: account.rawJson ?? null,
-          archivedAt: account.archivedAt ?? null,
-          updatedAt: nowEpochSql,
-        })
+        avatarUrl: account.avatarUrl ?? null,
+        enabled: account.enabled === false ? 0 : 1,
+        rawJson: account.rawJson ?? null,
+        archivedAt: account.archivedAt ?? null,
+        updatedAt: nowEpochSql,
+      })
       .onConflictDoUpdate({
         target: accounts.accountId,
         set: {
@@ -107,7 +107,11 @@ export class AccountsRepo {
     return rows.length > 0;
   }
 
-  async updateSessionStatus(accountId: string, status: AccountSessionStatus, checkedAt?: number): Promise<void> {
+  async updateSessionStatus(
+    accountId: string,
+    status: AccountSessionStatus,
+    checkedAt?: number,
+  ): Promise<void> {
     await this.db
       .update(accounts)
       .set({ sessionStatus: status, sessionCheckedAt: checkedAt ?? nowEpochSql, updatedAt: nowEpochSql })
@@ -124,15 +128,20 @@ export class AccountsRepo {
     return String(rows[0]?.sessionStatus || 'unknown') as AccountSessionStatus;
   }
 
-  async listCrawlerAccounts(ownerUserId?: string, page: { accountId?: string; limit?: number; offset?: number } = {}): Promise<Array<{
-    accountId: string;
-    configId: string | null;
-    label: string | null;
-    screenName: string | null;
-    enabled: number;
-    sessionStatus: AccountSessionStatus;
-    sessionCheckedAt: number | null;
-  }>> {
+  async listCrawlerAccounts(
+    ownerUserId?: string,
+    page: { accountId?: string; limit?: number; offset?: number } = {},
+  ): Promise<
+    Array<{
+      accountId: string;
+      configId: string | null;
+      label: string | null;
+      screenName: string | null;
+      enabled: number;
+      sessionStatus: AccountSessionStatus;
+      sessionCheckedAt: number | null;
+    }>
+  > {
     const query = this.db
       .select({
         accountId: accounts.accountId,
@@ -145,13 +154,17 @@ export class AccountsRepo {
         sessionCheckedAt: accounts.sessionCheckedAt,
       })
       .from(accounts)
-      .where(and(
-        isNull(accounts.archivedAt),
-        page.accountId ? eq(accounts.accountId, page.accountId) : undefined,
-        ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
-      ))
+      .where(
+        and(
+          isNull(accounts.archivedAt),
+          page.accountId ? eq(accounts.accountId, page.accountId) : undefined,
+          ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
+        ),
+      )
       .orderBy(asc(accounts.accountId));
-    const rows = await (page.limit === undefined ? query : query.limit(page.limit).offset(page.offset ?? 0)).execute();
+    const rows = await (
+      page.limit === undefined ? query : query.limit(page.limit).offset(page.offset ?? 0)
+    ).execute();
     return rows.map((row) => ({
       accountId: String(row.accountId),
       configId: row.configId == null ? null : String(row.configId),
@@ -176,7 +189,12 @@ export class AccountsRepo {
     patch: { label?: string | null; profileDir?: string; enabled?: boolean },
     ownerUserId?: string,
   ): Promise<void> {
-    const set: { label?: string | null; profileDir?: string; enabled?: number; updatedAt: typeof nowEpochSql } = { updatedAt: nowEpochSql };
+    const set: {
+      label?: string | null;
+      profileDir?: string;
+      enabled?: number;
+      updatedAt: typeof nowEpochSql;
+    } = { updatedAt: nowEpochSql };
     if ('label' in patch) set.label = patch.label && patch.label.trim() ? patch.label.trim() : null;
     if (patch.profileDir != null) set.profileDir = patch.profileDir;
     if (patch.enabled != null) set.enabled = patch.enabled ? 1 : 0;
@@ -184,7 +202,12 @@ export class AccountsRepo {
     await this.db
       .update(accounts)
       .set(set)
-      .where(and(eq(accounts.accountId, accountId), ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined))
+      .where(
+        and(
+          eq(accounts.accountId, accountId),
+          ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
+        ),
+      )
       .execute();
   }
 
@@ -195,16 +218,17 @@ export class AccountsRepo {
     const currentAccounts = await this.db
       .select({ accountId: accounts.accountId })
       .from(accounts)
-      .where(and(
-        isNull(accounts.archivedAt),
-        ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
-      ))
+      .where(
+        and(isNull(accounts.archivedAt), ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined),
+      )
       .orderBy(asc(accounts.accountId))
       .execute();
     const currentAccountIds = currentAccounts.map((account) => account.accountId);
     const requestedAccountSet = new Set(uniqueAccountIds);
-    if (uniqueAccountIds.length !== currentAccountIds.length
-      || currentAccountIds.some((accountId) => !requestedAccountSet.has(accountId))) {
+    if (
+      uniqueAccountIds.length !== currentAccountIds.length ||
+      currentAccountIds.some((accountId) => !requestedAccountSet.has(accountId))
+    ) {
       return false;
     }
 
@@ -223,7 +247,9 @@ export class AccountsRepo {
     return true;
   }
 
-  async listAccounts(options: { state?: AccountManagementState; ownerUserId?: string } = {}): Promise<AccountListItem[]> {
+  async listAccounts(
+    options: { state?: AccountManagementState; ownerUserId?: string } = {},
+  ): Promise<AccountListItem[]> {
     // Aggregate groups and their maintained counts without scanning messages.
     const groupCounts = this.db
       .select({
@@ -243,11 +269,12 @@ export class AccountsRepo {
       .as('account_message_counts');
 
     const state = options.state ?? 'active';
-    const stateWhere = state === 'active'
-      ? isNull(accounts.archivedAt)
-      : state === 'archived'
-        ? isNotNull(accounts.archivedAt)
-        : undefined;
+    const stateWhere =
+      state === 'active'
+        ? isNull(accounts.archivedAt)
+        : state === 'archived'
+          ? isNotNull(accounts.archivedAt)
+          : undefined;
     return this.db
       .select({
         accountId: accounts.accountId,
@@ -318,11 +345,13 @@ export class AccountsRepo {
       .from(accounts)
       .leftJoin(groupCounts, eq(groupCounts.accountId, accounts.accountId))
       .leftJoin(messageCounts, eq(messageCounts.accountId, accounts.accountId))
-      .where(and(
-        isNull(accounts.archivedAt),
-        options.ownerUserId ? eq(accounts.ownerUserId, options.ownerUserId) : undefined,
-        cursorWhere,
-      ))
+      .where(
+        and(
+          isNull(accounts.archivedAt),
+          options.ownerUserId ? eq(accounts.ownerUserId, options.ownerUserId) : undefined,
+          cursorWhere,
+        ),
+      )
       .orderBy(sql`${accounts.displayOrder} ASC NULLS LAST`, asc(accounts.accountId))
       .limit(limit + 1)
       .execute();
@@ -330,12 +359,14 @@ export class AccountsRepo {
     const hasMore = rows.length > limit;
     return {
       accounts: pageRows,
-      nextCursor: hasMore && pageRows.length > 0
-        ? {
-          displayOrder: pageRows.at(-1)!.displayOrder == null ? null : Number(pageRows.at(-1)!.displayOrder),
-          accountId: pageRows.at(-1)!.accountId,
-        }
-        : undefined,
+      nextCursor:
+        hasMore && pageRows.length > 0
+          ? {
+              displayOrder:
+                pageRows.at(-1)!.displayOrder == null ? null : Number(pageRows.at(-1)!.displayOrder),
+              accountId: pageRows.at(-1)!.accountId,
+            }
+          : undefined,
     };
   }
 
@@ -344,10 +375,17 @@ export class AccountsRepo {
    * no group/message count joins, enabled accounts only. `listAccounts` stays
    * the management-oriented query for the admin UI.
    */
-  async listEnabledAccounts(): Promise<Array<{
-    accountId: string; ownerUserId: string; configId: string | null; label: string | null;
-    screenName: string | null; profileDir: string; enabled: number;
-  }>> {
+  async listEnabledAccounts(): Promise<
+    Array<{
+      accountId: string;
+      ownerUserId: string;
+      configId: string | null;
+      label: string | null;
+      screenName: string | null;
+      profileDir: string;
+      enabled: number;
+    }>
+  > {
     return this.db
       .select({
         accountId: accounts.accountId,
@@ -380,7 +418,12 @@ export class AccountsRepo {
         cookiesJson: accounts.cookiesJson,
       })
       .from(accounts)
-      .where(and(eq(accounts.accountId, accountId), ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined))
+      .where(
+        and(
+          eq(accounts.accountId, accountId),
+          ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
+        ),
+      )
       .limit(1);
     return rows[0];
   }
@@ -395,31 +438,49 @@ export class AccountsRepo {
   }
 
   /** Archive is reversible and immediately fences queued/running account work. */
-  async archiveAccount(accountId: string, ownerUserId?: string): Promise<Record<string, unknown> | undefined> {
+  async archiveAccount(
+    accountId: string,
+    ownerUserId?: string,
+  ): Promise<Record<string, unknown> | undefined> {
     return this.db.transaction(async (tx) => {
       const [claimed] = await tx
         .update(accounts)
-        .set({ enabled: 0, archivedAt: sql<number>`coalesce(${accounts.archivedAt}, ${nowEpochSql})`, updatedAt: nowEpochSql })
-        .where(and(eq(accounts.accountId, accountId), ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined))
+        .set({
+          enabled: 0,
+          archivedAt: sql<number>`coalesce(${accounts.archivedAt}, ${nowEpochSql})`,
+          updatedAt: nowEpochSql,
+        })
+        .where(
+          and(
+            eq(accounts.accountId, accountId),
+            ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
+          ),
+        )
         .returning();
       if (!claimed) return undefined;
       await tx
         .update(historyJobs)
         .set({
-          status: 'canceled', completionReason: 'operator', finishedAt: nowEpochSql,
-          pausedAt: null, leaseOwner: null, leaseExpiresAt: null, updatedAt: nowEpochSql,
+          status: 'canceled',
+          completionReason: 'operator',
+          finishedAt: nowEpochSql,
+          pausedAt: null,
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          updatedAt: nowEpochSql,
         })
-        .where(and(
-          eq(historyJobs.accountId, accountId),
-          inArray(historyJobs.status, ['queued', 'running', 'paused', 'canceling']),
-        ));
+        .where(
+          and(
+            eq(historyJobs.accountId, accountId),
+            inArray(historyJobs.status, ['queued', 'running', 'paused', 'canceling']),
+          ),
+        );
       await tx
         .update(crawlCommands)
         .set({ status: 'expired', error: 'account archived', updatedAt: nowEpochSql })
-        .where(and(
-          eq(crawlCommands.accountId, accountId),
-          inArray(crawlCommands.status, ['pending', 'running']),
-        ));
+        .where(
+          and(eq(crawlCommands.accountId, accountId), inArray(crawlCommands.status, ['pending', 'running'])),
+        );
       // Keep the lease/heartbeat until the collector observes enabled=0 and
       // drains the browser. Permanent deletion checks that lease before it
       // touches profile files.
@@ -428,15 +489,20 @@ export class AccountsRepo {
   }
 
   /** Restore an archived account in a disabled state; the operator enables it explicitly. */
-  async restoreAccount(accountId: string, ownerUserId?: string): Promise<Record<string, unknown> | undefined> {
+  async restoreAccount(
+    accountId: string,
+    ownerUserId?: string,
+  ): Promise<Record<string, unknown> | undefined> {
     const [row] = await this.db
       .update(accounts)
       .set({ archivedAt: null, enabled: 0, updatedAt: nowEpochSql })
-      .where(and(
-        eq(accounts.accountId, accountId),
-        ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
-        isNotNull(accounts.archivedAt),
-      ))
+      .where(
+        and(
+          eq(accounts.accountId, accountId),
+          ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
+          isNotNull(accounts.archivedAt),
+        ),
+      )
       .returning({ accountId: accounts.accountId });
     return row ? this.getAccount(accountId, ownerUserId) : undefined;
   }
@@ -451,11 +517,13 @@ export class AccountsRepo {
       const [existing] = await tx
         .select()
         .from(accounts)
-        .where(and(
-          eq(accounts.accountId, accountId),
-          ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
-          isNotNull(accounts.archivedAt),
-        ))
+        .where(
+          and(
+            eq(accounts.accountId, accountId),
+            ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
+            isNotNull(accounts.archivedAt),
+          ),
+        )
         .limit(1)
         .for('update');
       if (!existing) return undefined;
@@ -463,18 +531,45 @@ export class AccountsRepo {
       const configId = existing.configId || accountId;
       const count = (result: { rowCount?: number | null }): number => Number(result.rowCount ?? 0);
       const deletedRuleHits = await tx.delete(ruleHits).where(eq(ruleHits.accountId, accountId)).execute();
-      const deletedAlertEvents = await tx.delete(alertEvents).where(eq(alertEvents.accountId, accountId)).execute();
-      const deletedAssets = await tx.delete(messageAssets).where(eq(messageAssets.accountId, accountId)).execute();
+      const deletedAlertEvents = await tx
+        .delete(alertEvents)
+        .where(eq(alertEvents.accountId, accountId))
+        .execute();
+      const deletedAssets = await tx
+        .delete(messageAssets)
+        .where(eq(messageAssets.accountId, accountId))
+        .execute();
       const deletedMessages = await tx.delete(messages).where(eq(messages.accountId, accountId)).execute();
-      const deletedMembers = await tx.delete(groupMembers).where(eq(groupMembers.accountId, accountId)).execute();
-      const deletedHistoryJobs = await tx.delete(historyJobs).where(eq(historyJobs.accountId, accountId)).execute();
-      const deletedCrawlSessions = await tx.delete(crawlSessions).where(eq(crawlSessions.accountId, accountId)).execute();
-      const deletedCrawlCommands = await tx.delete(crawlCommands).where(eq(crawlCommands.accountId, accountId)).execute();
+      const deletedMembers = await tx
+        .delete(groupMembers)
+        .where(eq(groupMembers.accountId, accountId))
+        .execute();
+      const deletedHistoryJobs = await tx
+        .delete(historyJobs)
+        .where(eq(historyJobs.accountId, accountId))
+        .execute();
+      const deletedCrawlSessions = await tx
+        .delete(crawlSessions)
+        .where(eq(crawlSessions.accountId, accountId))
+        .execute();
+      const deletedCrawlCommands = await tx
+        .delete(crawlCommands)
+        .where(eq(crawlCommands.accountId, accountId))
+        .execute();
       const deletedUsers = await tx.delete(users).where(eq(users.accountId, accountId)).execute();
       const deletedGroups = await tx.delete(groups).where(eq(groups.accountId, accountId)).execute();
-      await tx.delete(accountOnboardingSessions).where(eq(accountOnboardingSessions.accountId, accountId)).execute();
-      await tx.delete(accountLeases).where(inArray(accountLeases.accountId, [accountId, configId])).execute();
-      await tx.delete(workerHeartbeats).where(inArray(workerHeartbeats.workerKey, [accountId, configId])).execute();
+      await tx
+        .delete(accountOnboardingSessions)
+        .where(eq(accountOnboardingSessions.accountId, accountId))
+        .execute();
+      await tx
+        .delete(accountLeases)
+        .where(inArray(accountLeases.accountId, [accountId, configId]))
+        .execute();
+      await tx
+        .delete(workerHeartbeats)
+        .where(inArray(workerHeartbeats.workerKey, [accountId, configId]))
+        .execute();
       // Notification rules are global. Remove only the deleted account from an
       // explicit account allow-list; group IDs are not account-qualified and
       // therefore cannot be safely rewritten here.
@@ -488,15 +583,22 @@ export class AccountsRepo {
           ), '[]'::jsonb)`,
           updatedAt: nowEpochSql,
         })
-        .where(and(
-          sql`${monitorRules.sourceAccounts} ? ${accountId}`,
-          ownerUserId ? eq(monitorRules.ownerUserId, ownerUserId) : undefined,
-        ))
+        .where(
+          and(
+            sql`${monitorRules.sourceAccounts} ? ${accountId}`,
+            ownerUserId ? eq(monitorRules.ownerUserId, ownerUserId) : undefined,
+          ),
+        )
         .execute();
-      await tx.delete(accounts).where(and(
-        eq(accounts.accountId, accountId),
-        ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
-      )).execute();
+      await tx
+        .delete(accounts)
+        .where(
+          and(
+            eq(accounts.accountId, accountId),
+            ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
+          ),
+        )
+        .execute();
       return {
         accountId,
         deleted: {
@@ -527,7 +629,13 @@ export class AccountsRepo {
     const suspiciousLeaseSeconds = Math.max(900, ttl * 10);
     const rows = await this.db
       .insert(accountLeases)
-      .values({ accountId: leaseKey, owner, expiresAt: sql`${nowEpochSql} + ${ttl}`, acquiredAt: nowEpochSql, updatedAt: nowEpochSql })
+      .values({
+        accountId: leaseKey,
+        owner,
+        expiresAt: sql`${nowEpochSql} + ${ttl}`,
+        acquiredAt: nowEpochSql,
+        updatedAt: nowEpochSql,
+      })
       .onConflictDoUpdate({
         target: accountLeases.accountId,
         set: {
@@ -564,13 +672,15 @@ export class AccountsRepo {
       .execute();
   }
 
-  async listAccountLeases(keys?: string[]): Promise<Array<{
-    leaseKey: string;
-    owner: string;
-    expiresAt: number;
-    acquiredAt: number;
-    updatedAt: number;
-  }>> {
+  async listAccountLeases(keys?: string[]): Promise<
+    Array<{
+      leaseKey: string;
+      owner: string;
+      expiresAt: number;
+      acquiredAt: number;
+      updatedAt: number;
+    }>
+  > {
     if (keys?.length === 0) return [];
     const rows = await this.db
       .select({
@@ -614,14 +724,19 @@ export class AccountsRepo {
       // account_id is the root key for the relational account graph. Database
       // ON UPDATE CASCADE constraints move groups, messages, jobs, members,
       // alerts, embeddings and onboarding references atomically.
-      await tx.update(accounts).set({ accountId: newId, updatedAt: nowEpochSql })
-        .where(eq(accounts.accountId, oldId)).execute();
+      await tx
+        .update(accounts)
+        .set({ accountId: newId, updatedAt: nowEpochSql })
+        .where(eq(accounts.accountId, oldId))
+        .execute();
 
       // Monitoring rule account filters are JSON arrays rather than relational
       // foreign keys. Replace the old ID, preserve order, and deduplicate if a
       // rule already contained the resolved UID.
-      await tx.update(monitorRules).set({
-        sourceAccounts: sql`coalesce((
+      await tx
+        .update(monitorRules)
+        .set({
+          sourceAccounts: sql`coalesce((
           SELECT jsonb_agg(replaced ORDER BY first_ordinality)
           FROM (
             SELECT replaced, min(ordinality) AS first_ordinality
@@ -635,11 +750,15 @@ export class AccountsRepo {
             GROUP BY replaced
           ) deduplicated
         ), '[]'::jsonb)`,
-        updatedAt: nowEpochSql,
-      }).where(and(
-        eq(monitorRules.ownerUserId, source.ownerUserId),
-        sql`${monitorRules.sourceAccounts} ? ${oldId}`,
-      )).execute();
+          updatedAt: nowEpochSql,
+        })
+        .where(
+          and(
+            eq(monitorRules.ownerUserId, source.ownerUserId),
+            sql`${monitorRules.sourceAccounts} ? ${oldId}`,
+          ),
+        )
+        .execute();
     });
   }
 }

@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
-  hashPassword, isValidPassword, isValidUsername, normalizeUsername, verifyPassword,
+  hashPassword,
+  isValidPassword,
+  isValidUsername,
+  normalizeUsername,
+  verifyPassword,
 } from './password.js';
 
 describe('application-user credentials', () => {

@@ -41,9 +41,12 @@ export async function startViewer(): Promise<void> {
   semanticSearch.start();
   const authRateLimiter = await createAuthRateLimiter(config.redisUrl, config.redisConnectTimeoutMs);
 
-  rootLogger.info({
-    redisUrl: config.redisUrl ? connectionLogTarget(config.redisUrl) : '(db polling fallback)',
-  }, 'initialising asset cache');
+  rootLogger.info(
+    {
+      redisUrl: config.redisUrl ? connectionLogTarget(config.redisUrl) : '(db polling fallback)',
+    },
+    'initialising asset cache',
+  );
   const assetCache = await createAssetCache(db, config.redisUrl, config.redisConnectTimeoutMs);
   rootLogger.info('asset cache ready');
 
@@ -53,7 +56,10 @@ export async function startViewer(): Promise<void> {
   const pruneSessions = (): void => {
     const cutoff = Math.floor(Date.now() / 1000) - 30 * 24 * 60 * 60;
     void db.auth.pruneSessions(cutoff).catch((error: unknown) => {
-      rootLogger.warn({ err: error instanceof Error ? error.message : String(error) }, 'session pruning failed');
+      rootLogger.warn(
+        { err: error instanceof Error ? error.message : String(error) },
+        'session pruning failed',
+      );
     });
   };
   pruneSessions();

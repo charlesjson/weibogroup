@@ -11,7 +11,7 @@ import { runCommandQuantum } from './commands.js';
 const log = pino({ level: 'silent' });
 const fidQueue = { enqueue() {}, async drain() {} };
 const account: RuntimeAccount = {
-      ownerUserId: BOOTSTRAP_OWNER_ID,
+  ownerUserId: BOOTSTRAP_OWNER_ID,
   id: 'acc-command',
   configId: 'cfg-command',
   label: 'Command Account',
@@ -25,7 +25,11 @@ describe('runCommandQuantum', () => {
   beforeEach(async () => {
     db = await createTestDatabase();
     await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: account.id, configId: account.configId, profileDir: account.profileDir });
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: account.id,
+      configId: account.configId,
+      profileDir: account.profileDir,
+    });
     await db.groups.upsertGroup(account.id, 'group-command', 'Command Group');
   });
 
@@ -34,10 +38,12 @@ describe('runCommandQuantum', () => {
   });
 
   test('executes sync-latest commands and stores a result', async () => {
-    const command = await db.commands.enqueueCommand({ accountId: account.id, groupId: 'group-command', kind: 'sync-latest' });
-    const gateway = new ScriptedWeiboGateway([
-      { messages: [rawWeiboMessage('300', 3000)] },
-    ]);
+    const command = await db.commands.enqueueCommand({
+      accountId: account.id,
+      groupId: 'group-command',
+      kind: 'sync-latest',
+    });
+    const gateway = new ScriptedWeiboGateway([{ messages: [rawWeiboMessage('300', 3000)] }]);
 
     const result = await runCommandQuantum({
       db,
@@ -96,9 +102,7 @@ describe('runCommandQuantum', () => {
       kind: 'fetch-older',
       payloadJson: { count: 20 },
     });
-    const gateway = new ScriptedWeiboGateway([
-      { messages: [rawWeiboMessage('050', 500)] },
-    ]);
+    const gateway = new ScriptedWeiboGateway([{ messages: [rawWeiboMessage('050', 500)] }]);
 
     await runCommandQuantum({
       db,
@@ -114,7 +118,10 @@ describe('runCommandQuantum', () => {
     assert.equal(updated?.status, 'succeeded');
     assert.deepEqual(updated?.resultJson, { fetched: 1, oldestMid: '050', exhausted: false });
     assert.equal((await db.groups.getState(account.id, 'group-command')).oldestMid, '050');
-    assert.deepEqual(gateway.requests.map((request) => request.maxMid), ['100']);
+    assert.deepEqual(
+      gateway.requests.map((request) => request.maxMid),
+      ['100'],
+    );
   });
 
   test('repair-fids commands hand missing metadata work to the governed collector queue', async () => {

@@ -16,25 +16,40 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
   const headed = argv.includes('--headed') || argv.includes('--debug-browser');
   const headless = argv.includes('--headless');
   const config = loadConfig();
-  if (noHistory) rootLogger.warn('--no-history is deprecated and is now a no-op; startup deferred work is queued as crawl jobs.');
+  if (noHistory)
+    rootLogger.warn(
+      '--no-history is deprecated and is now a no-op; startup deferred work is queued as crawl jobs.',
+    );
   if (once) config.realtimeEnabled = false;
   if (headed && headless) throw new Error('Use only one of --headed or --headless.');
   if (headed) config.headless = false;
   if (headless) config.headless = true;
 
-  rootLogger.info({ db: databaseLogTarget(config.databaseUrl), headless: config.headless, realtime: config.realtimeEnabled }, 'collector starting');
+  rootLogger.info(
+    {
+      db: databaseLogTarget(config.databaseUrl),
+      headless: config.headless,
+      realtime: config.realtimeEnabled,
+    },
+    'collector starting',
+  );
   const db = await ChatDatabase.open(config.databaseUrl);
-  const publisher = await createEventPublisher(config, (message) => rootLogger.info({ msg: message }, 'event-bus'));
+  const publisher = await createEventPublisher(config, (message) =>
+    rootLogger.info({ msg: message }, 'event-bus'),
+  );
   let shuttingDown = false;
   let shutdownTimer: NodeJS.Timeout | undefined;
   const stop = (signal: NodeJS.Signals) => {
     if (shuttingDown) return;
     shuttingDown = true;
     rootLogger.info({ signal }, 'collector received shutdown signal');
-    shutdownTimer = setTimeout(() => {
-      rootLogger.warn({ signal }, 'collector shutdown timed out; exiting');
-      process.exit(0);
-    }, Number(process.env.SHUTDOWN_TIMEOUT_MS || 25_000));
+    shutdownTimer = setTimeout(
+      () => {
+        rootLogger.warn({ signal }, 'collector shutdown timed out; exiting');
+        process.exit(0);
+      },
+      Number(process.env.SHUTDOWN_TIMEOUT_MS || 25_000),
+    );
     shutdownTimer.unref();
   };
   const onSigint = () => stop('SIGINT');
@@ -76,7 +91,9 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
       config,
       () => supervisor.reconcile(),
       () => shuttingDown,
-    ).catch((err: unknown) => rootLogger.error({ err: err instanceof Error ? err.message : String(err) }, 'onboarding loop crashed'));
+    ).catch((err: unknown) =>
+      rootLogger.error({ err: err instanceof Error ? err.message : String(err) }, 'onboarding loop crashed'),
+    );
 
     // Periodically reconcile so UI enable/disable is picked up without a restart.
     while (!shuttingDown) {

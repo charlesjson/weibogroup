@@ -48,7 +48,9 @@ test('creates and runs an editable scheduled chat digest from the admin console'
 
   const profileManager = page.locator('.ai-profile-manager');
   await profileManager.getByPlaceholder('配置名称（最多80字）').fill('待办关注');
-  await profileManager.getByPlaceholder('关注点内容（最多2000字）').fill('只列明确的待办、负责人和截止时间。');
+  await profileManager
+    .getByPlaceholder('关注点内容（最多2000字）')
+    .fill('只列明确的待办、负责人和截止时间。');
   await profileManager.getByRole('button', { name: '新建配置' }).click();
   await expect.poll(() => api.requestsFor('POST', '/api/ui/ai/prompt-profiles').length).toBe(1);
   expect(api.requestsFor('POST', '/api/ui/ai/prompt-profiles')[0].postDataJSON()).toEqual({
@@ -113,7 +115,9 @@ test('validates and creates a Telegram notification channel', async ({ page }) =
   await dialog.getByRole('button', { name: '添加渠道', exact: true }).click();
   await expect.poll(() => api.requestsFor('POST', '/api/admin/channels').length).toBe(1);
   expect(api.requestsFor('POST', '/api/admin/channels')[0].postDataJSON()).toMatchObject({
-    platform: 'telegram', label: '新 Bot', botToken: '123456:token',
+    platform: 'telegram',
+    label: '新 Bot',
+    botToken: '123456:token',
   });
 });
 
@@ -124,7 +128,9 @@ test('archives an account and manually queues a group profile sync', async ({ pa
   await expect.poll(() => api.requestsFor('POST', '/api/admin/accounts/acc-1/archive').length).toBe(1);
 
   await page.getByRole('button', { name: '刷新成员资料' }).first().click();
-  await expect.poll(() => api.requestsFor('POST', '/api/admin/accounts/acc-1/groups/group-1/profile-sync').length).toBe(1);
+  await expect
+    .poll(() => api.requestsFor('POST', '/api/admin/accounts/acc-1/groups/group-1/profile-sync').length)
+    .toBe(1);
   await expect(page.getByText('资料同步已排队')).toBeVisible();
 });
 

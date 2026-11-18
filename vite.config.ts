@@ -6,7 +6,8 @@ import { resolve } from 'path';
 import yaml from 'js-yaml';
 
 const buildVersion = String(Date.now());
-const appVersion = (yaml.load(readFileSync(resolve(__dirname, 'package.yml'), 'utf8')) as { version: string }).version;
+const appVersion = (yaml.load(readFileSync(resolve(__dirname, 'package.yml'), 'utf8')) as { version: string })
+  .version;
 
 function versionedHtmlPlugin(): Plugin {
   return {
@@ -16,10 +17,7 @@ function versionedHtmlPlugin(): Plugin {
       for (const file of Object.values(bundle)) {
         if (file.type !== 'asset' || !file.fileName.endsWith('.html')) continue;
         const source = typeof file.source === 'string' ? file.source : file.source.toString();
-        file.source = source.replace(
-          /((?:src|href)="[^"]+\.(?:js|css))(?:")/g,
-          `$1?v=${buildVersion}"`,
-        );
+        file.source = source.replace(/((?:src|href)="[^"]+\.(?:js|css))(?:")/g, `$1?v=${buildVersion}"`);
       }
     },
   };
@@ -36,20 +34,28 @@ export default defineConfig({
       '@backend': resolve(__dirname, 'src'),
     },
   },
-  plugins: [tailwindcss(), vue(), versionedHtmlPlugin(), {
-    name: 'admin-history-fallback',
-    configureServer(server) {
-      // Match the production server's admin SPA fallback for direct links and reloads.
-      server.middlewares.use((request, _response, next) => {
-        const path = request.url?.split('?')[0];
-        if (request.method === 'GET' && (path === '/admin' || path?.startsWith('/admin/'))
-          && request.headers.accept?.includes('text/html')) {
-          request.url = '/admin.html';
-        }
-        next();
-      });
+  plugins: [
+    tailwindcss(),
+    vue(),
+    versionedHtmlPlugin(),
+    {
+      name: 'admin-history-fallback',
+      configureServer(server) {
+        // Match the production server's admin SPA fallback for direct links and reloads.
+        server.middlewares.use((request, _response, next) => {
+          const path = request.url?.split('?')[0];
+          if (
+            request.method === 'GET' &&
+            (path === '/admin' || path?.startsWith('/admin/')) &&
+            request.headers.accept?.includes('text/html')
+          ) {
+            request.url = '/admin.html';
+          }
+          next();
+        });
+      },
     },
-  }],
+  ],
   build: {
     outDir: '../public',
     emptyOutDir: true,

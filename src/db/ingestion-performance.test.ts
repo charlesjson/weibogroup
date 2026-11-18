@@ -10,7 +10,11 @@ test('outbox reconciliation bounds inspected messages even when no events are mi
   const db = await createTestDatabase();
   const pool = (db as unknown as { pool: Pool }).pool;
   try {
-    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'perf', profileDir: '/tmp/ingestion-perf' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'perf',
+      profileDir: '/tmp/ingestion-perf',
+    });
     await db.groups.upsertGroup('perf', 'g', 'Performance');
     await pool.query('ALTER TABLE messages DISABLE TRIGGER USER');
     await pool.query(`INSERT INTO messages (account_id, group_id, message_id, content, raw_json,
@@ -39,22 +43,40 @@ test('outbox reconciliation bounds inspected messages even when no events are mi
       }
       return original(query, values);
     }) as typeof pool.query;
-    try { assert.equal(await db.alerts.backfillAlertEventsFromMessages(50), 0); }
-    finally { pool.query = original; }
+    try {
+      assert.equal(await db.alerts.backfillAlertEventsFromMessages(50), 0);
+    } finally {
+      pool.query = original;
+    }
     assert.ok(inspected <= 100, `one 50-row reconciliation inspected ${inspected} message rows`);
-    assert.deepEqual([...messageScanTypes], ['Index Only Scan'], 'candidate status reads must not fetch archived message heap pages');
-  } finally { await db.close(); }
+    assert.deepEqual(
+      [...messageScanTypes],
+      ['Index Only Scan'],
+      'candidate status reads must not fetch archived message heap pages',
+    );
+  } finally {
+    await db.close();
+  }
 });
 
 test('partial asset observations do not rewrite unchanged retained metadata', async () => {
   const db = await createTestDatabase();
   const pool = (db as unknown as { pool: Pool }).pool;
   try {
-    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'assets', profileDir: '/tmp/assets-perf' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'assets',
+      profileDir: '/tmp/assets-perf',
+    });
     await db.groups.upsertGroup('assets', 'g', 'Assets');
     await db.messages.upsertMessage({ accountId: 'assets', groupId: 'g', messageId: '1', rawJson: {} });
     const asset = { accountId: 'assets', groupId: 'g', messageId: '1', assetType: 'image', assetKey: 'a' };
-    await db.messages.upsertAsset({ ...asset, url: 'https://example.com/a.jpg', title: 'image', rawJson: { size: 100 } });
+    await db.messages.upsertAsset({
+      ...asset,
+      url: 'https://example.com/a.jpg',
+      title: 'image',
+      rawJson: { size: 100 },
+    });
     const before = (await pool.query('SELECT xmin::text AS revision FROM message_assets')).rows[0].revision;
     await db.messages.upsertAsset(asset);
     const after = (await pool.query('SELECT xmin::text AS revision, url, title FROM message_assets')).rows[0];
@@ -62,40 +84,67 @@ test('partial asset observations do not rewrite unchanged retained metadata', as
     assert.equal(after.title, 'image');
     await db.messages.upsertAsset({ ...asset, title: 'new title' });
     assert.equal((await pool.query('SELECT title FROM message_assets')).rows[0].title, 'new title');
-  } finally { await db.close(); }
+  } finally {
+    await db.close();
+  }
 });
 
 test('bounded outbox pages advance, wrap, and recover old eligibility upgrades', async () => {
   const db = await createTestDatabase();
   try {
-    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'sweep', profileDir: '/tmp/outbox-sweep' });
-    await db.groups.upsertGroup('sweep', 'g', 'Sweep');
-    for (let i = 0; i < 8; i++) await db.messages.upsertMessage({
-      accountId: 'sweep', groupId: 'g', messageId: String(i), rawJson: {},
-      alertEligible: i !== 0, source: 'latest-poll',
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'sweep',
+      profileDir: '/tmp/outbox-sweep',
     });
+    await db.groups.upsertGroup('sweep', 'g', 'Sweep');
+    for (let i = 0; i < 8; i++)
+      await db.messages.upsertMessage({
+        accountId: 'sweep',
+        groupId: 'g',
+        messageId: String(i),
+        rawJson: {},
+        alertEligible: i !== 0,
+        source: 'latest-poll',
+      });
     assert.equal(await db.alerts.backfillAlertEventsFromMessages(3), 2);
-    await db.messages.upsertMessage({ accountId: 'sweep', groupId: 'g', messageId: '0', rawJson: {}, alertEligible: true });
+    await db.messages.upsertMessage({
+      accountId: 'sweep',
+      groupId: 'g',
+      messageId: '0',
+      rawJson: {},
+      alertEligible: true,
+    });
     assert.equal(await db.alerts.backfillAlertEventsFromMessages(3), 3);
     assert.equal(await db.alerts.backfillAlertEventsFromMessages(3), 2);
     assert.equal(await db.alerts.backfillAlertEventsFromMessages(3), 1);
     assert.equal(await db.alerts.backfillAlertEventsFromMessages(3), 0);
     assert.equal((await db.alerts.listRecentAlertEvents(20)).length, 8);
-  } finally { await db.close(); }
+  } finally {
+    await db.close();
+  }
 });
 
 test('last successful poll records the statement time, not the transaction start', async () => {
   const db = await createTestDatabase();
   try {
-    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'clock', profileDir: '/tmp/ingest-clock' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'clock',
+      profileDir: '/tmp/ingest-clock',
+    });
     await db.groups.upsertGroup('clock', 'g', 'Clock');
     let started = 0;
-    await db.withTransaction(async tx => {
+    await db.withTransaction(async (tx) => {
       const connection = (tx.messages as unknown as { db: NodePgDatabase }).db;
-      started = Number((await connection.execute(sql`SELECT extract(epoch FROM now())::int AS epoch`)).rows[0].epoch);
+      started = Number(
+        (await connection.execute(sql`SELECT extract(epoch FROM now())::int AS epoch`)).rows[0].epoch,
+      );
       await connection.execute(sql`SELECT pg_sleep(1.1)`);
       await tx.groups.updateState('clock', 'g', { touchLastPollAt: true });
     });
     assert.ok((await db.groups.getState('clock', 'g')).lastPollAt! >= started + 1);
-  } finally { await db.close(); }
+  } finally {
+    await db.close();
+  }
 });

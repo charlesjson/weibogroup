@@ -10,7 +10,8 @@ test('returns null for non-quote content', () => {
 });
 
 test('parses a single-level quote without sender', () => {
-  const content = '「海南橡胶我前一阵建仓的」\n- - - - - - - - - - - - - - -\n@蓦回溯光 我感觉你要是涨了就后悔';
+  const content =
+    '「海南橡胶我前一阵建仓的」\n- - - - - - - - - - - - - - -\n@蓦回溯光 我感觉你要是涨了就后悔';
   const result = parseQuoteContent(content);
   assert.equal(result?.sender, null);
   assert.equal(result?.text, '@蓦回溯光 我感觉你要是涨了就后悔');
@@ -29,16 +30,16 @@ test('parses a single-level quote with sender', () => {
 });
 
 test('parses a single-level quote with a full-width sender separator', () => {
-  const content = '「@6185659466：现在加密货币也不在去中心化了」\n'
-    + '- - - - - - - - - - - - - - -\n'
-    + '回复内容';
+  const content =
+    '「@6185659466：现在加密货币也不在去中心化了」\n' + '- - - - - - - - - - - - - - -\n' + '回复内容';
   const result = parseQuoteContent(content);
   assert.equal(result?.sender, '6185659466');
   assert.equal(result?.nested?.text, '现在加密货币也不在去中心化了');
 });
 
 test('parses a two-level nested quote', () => {
-  const content = '「@阿尼亚是安妮亞:「@拱bot:焊电容只是破解的一环」\n- - - - - - - - - - - - - - -\n对，还需要 exploit」\n- - - - - - - - - - - - - - -\n刚犹豫了半天要不要买';
+  const content =
+    '「@阿尼亚是安妮亞:「@拱bot:焊电容只是破解的一环」\n- - - - - - - - - - - - - - -\n对，还需要 exploit」\n- - - - - - - - - - - - - - -\n刚犹豫了半天要不要买';
   const result = parseQuoteContent(content);
   assert.equal(result?.sender, '阿尼亚是安妮亞');
   assert.equal(result?.text, '刚犹豫了半天要不要买');
@@ -49,7 +50,8 @@ test('parses a two-level nested quote', () => {
 });
 
 test('parses a three-level nested quote', () => {
-  const content = '「@alice:「@bob:「@carol:deepest」\n- - - - - - - - - - - - - - -\nbobReply」\n- - - - - - - - - - - - - - -\naliceReply」\n- - - - - - - - - - - - - - -\nouterReply';
+  const content =
+    '「@alice:「@bob:「@carol:deepest」\n- - - - - - - - - - - - - - -\nbobReply」\n- - - - - - - - - - - - - - -\naliceReply」\n- - - - - - - - - - - - - - -\nouterReply';
   const result = parseQuoteContent(content);
   assert.equal(result?.sender, 'alice');
   assert.equal(result?.text, 'outerReply');
@@ -85,11 +87,20 @@ test('handles quote content that itself contains the separator in plain text', (
 
 test('normalizes persisted quote JSON and rejects malformed nested fields', () => {
   const normalized = normalizeApiQuote({
-    sender: 'alice', senderUid: 'uid-1', text: 'reply', quotedContent: 'source', messageId: 'm-1',
+    sender: 'alice',
+    senderUid: 'uid-1',
+    text: 'reply',
+    quotedContent: 'source',
+    messageId: 'm-1',
     extra: 'discard me',
   });
   assert.deepEqual(normalized, {
-    sender: 'alice', senderUid: 'uid-1', text: 'reply', nested: null, quotedContent: 'source', messageId: 'm-1',
+    sender: 'alice',
+    senderUid: 'uid-1',
+    text: 'reply',
+    nested: null,
+    quotedContent: 'source',
+    messageId: 'm-1',
   });
   assert.equal(normalizeApiQuote({ sender: 'alice', senderUid: 42, text: 'reply', nested: null }), null);
   assert.equal(normalizeApiQuote({ sender: 'alice', text: 'reply', nested: { quotedContent: 42 } }), null);

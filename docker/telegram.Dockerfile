@@ -17,10 +17,9 @@ COPY --from=builder --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package.json ./
 COPY --chown=node:node drizzle-pg/*.sql ./drizzle-pg/
 COPY --chown=node:node drizzle-pg/meta/_journal.json ./drizzle-pg/meta/_journal.json
-COPY --chown=node:node src/weibo/certs ./src/weibo/certs
+COPY --chown=node:node src/weibo/certs/*.pem ./src/weibo/certs/
 # This shared worker image is used by matcher, Telegram, and Discord. Keep
 # just those three entry bundles; viewer/collector/tool bundles are unrelated.
-COPY --from=builder --chown=node:node /app/dist/app/analysis-worker.js ./dist/app/analysis-worker.js
 COPY --from=builder --chown=node:node /app/dist/app/discord-worker.js ./dist/app/discord-worker.js
 COPY --chown=node:node config.example.yaml README.md ./
 RUN mkdir -p /app/run/analysis /app/config /app/data /app/logs && \

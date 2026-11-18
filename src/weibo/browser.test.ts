@@ -7,7 +7,11 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { describe, test } from 'node:test';
 import type { Logger } from '../logger.js';
-import { isChromeProfileLockedError, parseChromeSingletonOwner, recoverChromeProfileLock } from './browser.js';
+import {
+  isChromeProfileLockedError,
+  parseChromeSingletonOwner,
+  recoverChromeProfileLock,
+} from './browser.js';
 
 const testLog = {
   info() {},
@@ -39,7 +43,14 @@ describe('chromium profile lock recovery', () => {
   });
 
   test('detects Chrome profile lock launch failures', () => {
-    assert.equal(isChromeProfileLockedError(new Error('The profile appears to be in use by another Google Chrome process. Chrome has locked the profile.')), true);
+    assert.equal(
+      isChromeProfileLockedError(
+        new Error(
+          'The profile appears to be in use by another Google Chrome process. Chrome has locked the profile.',
+        ),
+      ),
+      true,
+    );
     assert.equal(isChromeProfileLockedError(new Error('net::ERR_NAME_NOT_RESOLVED')), false);
   });
 
@@ -138,7 +149,10 @@ describe('chromium profile lock recovery', () => {
         { argv0: 'google-chrome-stable', stdio: 'ignore' },
       );
       assert.ok(owner.pid);
-      const ownerExited: Promise<[code: number | null, signal: NodeJS.Signals | null]> = once(owner, 'exit') as Promise<[number | null, NodeJS.Signals | null]>;
+      const ownerExited: Promise<[code: number | null, signal: NodeJS.Signals | null]> = once(
+        owner,
+        'exit',
+      ) as Promise<[number | null, NodeJS.Signals | null]>;
       await symlink(`${hostname()}-${owner.pid}`, join(profileDir, 'SingletonLock'));
       await writeFile(join(profileDir, 'SingletonCookie'), 'cookie');
       await writeFile(join(profileDir, 'SingletonSocket'), 'socket');
@@ -148,7 +162,9 @@ describe('chromium profile lock recovery', () => {
       assert.equal(result, 'terminated-owner');
       await Promise.race([
         ownerExited,
-        new Promise<void>((_, reject: (reason?: unknown) => void) => setTimeout(() => reject(new Error('profile owner did not exit')), 5000)),
+        new Promise<void>((_, reject: (reason?: unknown) => void) =>
+          setTimeout(() => reject(new Error('profile owner did not exit')), 5000),
+        ),
       ]);
       assert.equal(await exists(join(profileDir, 'SingletonLock')), false);
       assert.equal(await exists(join(profileDir, 'SingletonCookie')), false);

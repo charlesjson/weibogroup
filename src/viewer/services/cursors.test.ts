@@ -32,7 +32,7 @@ function scope(sort: 'time' | 'relevance' = 'time'): MessageCursorScope {
     search: 'needle',
     order: 'desc' as const,
     sort,
-    searchMode: sort === 'relevance' ? 'lexical' as const : undefined,
+    searchMode: sort === 'relevance' ? ('lexical' as const) : undefined,
     currentFrom: '2026-08-01',
     currentTo: '2026-08-12',
     legacyFrom: 1_754_006_400,
@@ -69,23 +69,43 @@ test('resource cursors bind both resource and filter', () => {
   assert.deepEqual(decodeAccountCursor(accountToken), { displayOrder: 3, accountId: 'a-1' });
   assert.throws(() => decodeGroupCursor(accountToken, 'a-1'));
 
-  const accountEnvelope = JSON.parse(Buffer.from(accountToken, 'base64url').toString('utf8')) as Record<string, unknown>;
-  const mismatchedFilter = Buffer.from(JSON.stringify({
-    ...accountEnvelope,
-    filterKey: 'different',
-  }), 'utf8').toString('base64url');
+  const accountEnvelope = JSON.parse(Buffer.from(accountToken, 'base64url').toString('utf8')) as Record<
+    string,
+    unknown
+  >;
+  const mismatchedFilter = Buffer.from(
+    JSON.stringify({
+      ...accountEnvelope,
+      filterKey: 'different',
+    }),
+    'utf8',
+  ).toString('base64url');
   assert.throws(() => decodeAccountCursor(mismatchedFilter));
-  const mismatchedResource = Buffer.from(JSON.stringify({
-    ...accountEnvelope,
-    resource: 'groups',
-  }), 'utf8').toString('base64url');
+  const mismatchedResource = Buffer.from(
+    JSON.stringify({
+      ...accountEnvelope,
+      resource: 'groups',
+    }),
+    'utf8',
+  ).toString('base64url');
   assert.throws(() => decodeAccountCursor(mismatchedResource));
 
-  const groupToken = required(encodeGroupCursor({
-    accountId: 'a-1', groupId: 'g-1', name: 'Group', displayOrder: null,
-  }, 'a-1'));
+  const groupToken = required(
+    encodeGroupCursor(
+      {
+        accountId: 'a-1',
+        groupId: 'g-1',
+        name: 'Group',
+        displayOrder: null,
+      },
+      'a-1',
+    ),
+  );
   assert.deepEqual(decodeGroupCursor(groupToken, 'a-1'), {
-    accountId: 'a-1', groupId: 'g-1', name: 'Group', displayOrder: null,
+    accountId: 'a-1',
+    groupId: 'g-1',
+    name: 'Group',
+    displayOrder: null,
   });
   assert.throws(() => decodeGroupCursor(groupToken, 'a-2'));
   assert.equal(groupCursorFilterKey(), '[null]');
@@ -94,51 +114,77 @@ test('resource cursors bind both resource and filter', () => {
 test('resource cursors enforce PostgreSQL integer bounds', () => {
   const accountToken = required(encodeAccountCursor({ displayOrder: 2_147_483_648, accountId: 'a-1' }));
   assert.throws(() => decodeAccountCursor(accountToken));
-  const groupToken = required(encodeGroupCursor({
-    displayOrder: -2_147_483_649,
-    accountId: 'a-1', groupId: 'g-1', name: 'Group',
-  }));
+  const groupToken = required(
+    encodeGroupCursor({
+      displayOrder: -2_147_483_649,
+      accountId: 'a-1',
+      groupId: 'g-1',
+      name: 'Group',
+    }),
+  );
   assert.throws(() => decodeGroupCursor(groupToken));
 });
 
 test('message cursor enforces PostgreSQL integer timestamp bounds', () => {
   const messageScope = scope();
-  const envelope = JSON.parse(Buffer.from(required(encodeMessageCursor(message, messageScope)), 'base64url').toString('utf8')) as Record<string, unknown>;
+  const envelope = JSON.parse(
+    Buffer.from(required(encodeMessageCursor(message, messageScope)), 'base64url').toString('utf8'),
+  ) as Record<string, unknown>;
   for (const messageTime of [1.5, -2_147_483_649, 2_147_483_648]) {
-    const forged = Buffer.from(JSON.stringify({
-      ...envelope,
-      position: { ...message, messageTime },
-    }), 'utf8').toString('base64url');
+    const forged = Buffer.from(
+      JSON.stringify({
+        ...envelope,
+        position: { ...message, messageTime },
+      }),
+      'utf8',
+    ).toString('base64url');
     assert.throws(() => decodeMessageCursor(forged, messageScope), String(messageTime));
   }
 });
 
 test('message cursor validates relevance and search mode shape', () => {
   const relevanceScope = scope('relevance');
-  const base = JSON.parse(Buffer.from(required(encodeMessageCursor(message, relevanceScope)), 'base64url').toString('utf8')) as Record<string, unknown>;
-  const forge = (position: Record<string, unknown>): string => Buffer.from(JSON.stringify({ ...base, position }), 'utf8').toString('base64url');
+  const base = JSON.parse(
+    Buffer.from(required(encodeMessageCursor(message, relevanceScope)), 'base64url').toString('utf8'),
+  ) as Record<string, unknown>;
+  const forge = (position: Record<string, unknown>): string =>
+    Buffer.from(JSON.stringify({ ...base, position }), 'utf8').toString('base64url');
   assert.throws(() => decodeMessageCursor(forge({ ...message }), relevanceScope));
-  assert.throws(() => decodeMessageCursor(forge({ ...message, relevance: 1, searchMode: 'semantic' }), relevanceScope));
-  assert.throws(() => decodeMessageCursor(forge({ ...message, relevance: 1, searchMode: 'semantic', embeddingModel: '' }), relevanceScope));
-  assert.throws(() => decodeMessageCursor(forge({ ...message, relevance: 1, searchMode: 'bogus' }), relevanceScope));
+  assert.throws(() =>
+    decodeMessageCursor(forge({ ...message, relevance: 1, searchMode: 'semantic' }), relevanceScope),
+  );
+  assert.throws(() =>
+    decodeMessageCursor(
+      forge({ ...message, relevance: 1, searchMode: 'semantic', embeddingModel: '' }),
+      relevanceScope,
+    ),
+  );
+  assert.throws(() =>
+    decodeMessageCursor(forge({ ...message, relevance: 1, searchMode: 'bogus' }), relevanceScope),
+  );
 });
 
 test('message cursor accepts legacy v1 epoch filter keys', () => {
   const messageScope = scope();
-  const current = JSON.parse(Buffer.from(required(encodeMessageCursor(message, messageScope)), 'base64url').toString('utf8')) as Record<string, unknown>;
-  const legacy = Buffer.from(JSON.stringify({
-    ...current,
-    version: 1,
-    filterKey: JSON.stringify([
-      messageScope.accountId,
-      messageScope.groupId,
-      messageScope.senderUid ?? null,
-      messageScope.search ?? null,
-      messageScope.legacyFrom,
-      messageScope.legacyTo,
-      messageScope.order ?? 'desc',
-    ]),
-  }), 'utf8').toString('base64url');
+  const current = JSON.parse(
+    Buffer.from(required(encodeMessageCursor(message, messageScope)), 'base64url').toString('utf8'),
+  ) as Record<string, unknown>;
+  const legacy = Buffer.from(
+    JSON.stringify({
+      ...current,
+      version: 1,
+      filterKey: JSON.stringify([
+        messageScope.accountId,
+        messageScope.groupId,
+        messageScope.senderUid ?? null,
+        messageScope.search ?? null,
+        messageScope.legacyFrom,
+        messageScope.legacyTo,
+        messageScope.order ?? 'desc',
+      ]),
+    }),
+    'utf8',
+  ).toString('base64url');
   assert.deepEqual(decodeMessageCursor(legacy, messageScope), message);
   assert.throws(() => decodeMessageCursor(legacy, { ...messageScope, legacyFrom: 'wrong' }));
 });

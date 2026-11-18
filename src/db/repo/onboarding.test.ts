@@ -7,11 +7,19 @@ import { createTestDatabase } from '../testing.js';
 describe('OnboardingRepo', () => {
   // Each test gets an isolated schema so onboarding rows never leak between them.
   let db: ChatDatabase;
-  beforeEach(async () => { db = await createTestDatabase(); });
-  afterEach(async () => { await db.close(); });
+  beforeEach(async () => {
+    db = await createTestDatabase();
+  });
+  afterEach(async () => {
+    await db.close();
+  });
 
   test('createSession round-trips and defaults to pending', async () => {
-    const s = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr', label: 'test-acct' });
+    const s = await db.onboarding.createSession({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      mode: 'qr',
+      label: 'test-acct',
+    });
     assert.equal(s.status, 'pending');
     assert.equal(s.mode, 'qr');
     assert.equal(s.label, 'test-acct');
@@ -45,7 +53,11 @@ describe('OnboardingRepo', () => {
   });
 
   test('SMS code relay is stored then cleared on consume', async () => {
-    const s = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'sms', phone: '13800000000' });
+    const s = await db.onboarding.createSession({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      mode: 'sms',
+      phone: '13800000000',
+    });
     await db.onboarding.update(s.id, { status: 'awaiting_code' });
     await db.onboarding.setCode(s.id, '123456');
     assert.equal((await db.onboarding.getSession(s.id))?.codeInput, '123456');
@@ -54,7 +66,11 @@ describe('OnboardingRepo', () => {
   });
 
   test('SMS resend can be requested only while awaiting a code', async () => {
-    const sms = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'sms', phone: '13800000000' });
+    const sms = await db.onboarding.createSession({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      mode: 'sms',
+      phone: '13800000000',
+    });
     const qr = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
 
     assert.equal(await db.onboarding.requestSmsResend(sms.id), undefined);
@@ -68,8 +84,15 @@ describe('OnboardingRepo', () => {
   });
 
   test('manual verification action is stored only while awaiting verification', async () => {
-    const s = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'sms', phone: '13800000000' });
-    assert.equal(await db.onboarding.setVerificationAction(s.id, '{"type":"click","xRatio":0.5,"yRatio":0.5}'), undefined);
+    const s = await db.onboarding.createSession({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      mode: 'sms',
+      phone: '13800000000',
+    });
+    assert.equal(
+      await db.onboarding.setVerificationAction(s.id, '{"type":"click","xRatio":0.5,"yRatio":0.5}'),
+      undefined,
+    );
 
     await db.onboarding.update(s.id, {
       status: 'awaiting_verification',
@@ -77,7 +100,10 @@ describe('OnboardingRepo', () => {
       verificationPrompt: 'click',
       verificationRequestedAt: 123,
     });
-    const updated = await db.onboarding.setVerificationAction(s.id, '{"type":"click","xRatio":0.5,"yRatio":0.5}');
+    const updated = await db.onboarding.setVerificationAction(
+      s.id,
+      '{"type":"click","xRatio":0.5,"yRatio":0.5}',
+    );
     assert.equal(updated?.status, 'awaiting_verification');
     assert.equal(updated?.verificationInput, '{"type":"click","xRatio":0.5,"yRatio":0.5}');
     assert.equal(updated?.verificationImage, 'data:image/png;base64,AA==');
@@ -86,7 +112,9 @@ describe('OnboardingRepo', () => {
   test('success update records the resolved account', async () => {
     const s = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
     await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: '999', profileDir: '/p/999',
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: '999',
+      profileDir: '/p/999',
     });
     await db.onboarding.update(s.id, { status: 'success', accountId: '999', profileDir: '/p/999' });
     const done = await db.onboarding.getSession(s.id);

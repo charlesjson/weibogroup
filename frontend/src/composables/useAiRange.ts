@@ -61,7 +61,9 @@ export function rangeFor(mode: AiRangeMode, value: string): AiRange {
 export function useAiRange(): UseAiRangeResult {
   const rangeMode: Ref<AiRangeMode> = ref<AiRangeMode>('day');
   const anchorDate: Ref<string> = ref<string>(isoDate(new Date()));
-  const selectedRange: ComputedRef<AiRange> = computed<AiRange>(() => rangeFor(rangeMode.value, anchorDate.value));
+  const selectedRange: ComputedRef<AiRange> = computed<AiRange>(() =>
+    rangeFor(rangeMode.value, anchorDate.value),
+  );
 
   function changeAnchor(offset: number): void {
     const date: Date = anchorAsDate(anchorDate.value);

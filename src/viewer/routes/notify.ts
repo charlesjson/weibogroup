@@ -170,73 +170,81 @@ async function runRuleWrite<T>(
 }
 
 export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContext): void {
-  registerContractRoute<{ Querystring: ChannelListQuery }>(app, listChannelsContract, {}, async (request, reply) => {
-    const platform = request.query.platform ?? 'telegram';
-    const ownerUserId = requirePrincipal(request).userId;
-    if (platform === 'discord') {
-      const configs = await context.db.discord.listDiscordConfigs(ownerUserId);
+  registerContractRoute<{ Querystring: ChannelListQuery }>(
+    app,
+    listChannelsContract,
+    {},
+    async (request, reply) => {
+      const platform = request.query.platform ?? 'telegram';
+      const ownerUserId = requirePrincipal(request).userId;
+      if (platform === 'discord') {
+        const configs = await context.db.discord.listDiscordConfigs(ownerUserId);
+        return {
+          channels: configs.map((c) => ({
+            id: c.id,
+            platform: 'discord',
+            label: c.label,
+            botToken: maskSecret(c.botToken),
+            applicationId: c.applicationId,
+            enabled: c.enabled,
+            proxyType: c.proxyType,
+            proxyHost: c.proxyHost,
+            proxyPort: c.proxyPort,
+            proxyUsername: c.proxyUsername,
+            apiBase: c.apiBase,
+            defaultTarget: c.defaultTarget,
+            remarks: c.remarks,
+            locale: c.locale,
+            createdAt: c.createdAt,
+            updatedAt: c.updatedAt,
+          })),
+        };
+      }
+      if (platform !== 'telegram') return { channels: [] };
+      const [bots, now] = await Promise.all([
+        context.db.telegram.listTelegramBots(ownerUserId),
+        context.db.groups.currentEpoch(),
+      ]);
+      const channels = await Promise.all(
+        bots.map(async (b) => {
+          const heartbeat = await context.db.heartbeats.getHeartbeat(`telegram-bot:${b.id}`);
+          const pollingStatus =
+            b.enabled === 1 &&
+            heartbeat &&
+            heartbeat.owner === b.ownerUserId &&
+            isWorkerHeartbeatOnline(heartbeat.lastBeatAt, now)
+              ? {
+                  sessionStatus: heartbeat.sessionStatus,
+                  breakerState: heartbeat.breakerState,
+                  lastPollOkAt: heartbeat.lastPollOkAt ?? null,
+                  counters: heartbeat.countersJson ?? null,
+                }
+              : null;
+          return {
+            id: b.id,
+            platform: 'telegram',
+            label: b.label,
+            botToken: maskSecret(b.botToken),
+            enabled: b.enabled,
+            proxyType: b.proxyType,
+            proxyHost: b.proxyHost,
+            proxyPort: b.proxyPort,
+            proxyUsername: b.proxyUsername,
+            apiRoot: b.apiRoot,
+            defaultTarget: b.defaultTarget,
+            remarks: b.remarks,
+            locale: b.locale,
+            createdAt: b.createdAt,
+            updatedAt: b.updatedAt,
+            pollingStatus,
+          };
+        }),
+      );
       return {
-        channels: configs.map((c) => ({
-          id: c.id,
-          platform: 'discord',
-          label: c.label,
-          botToken: maskSecret(c.botToken),
-          applicationId: c.applicationId,
-          enabled: c.enabled,
-          proxyType: c.proxyType,
-          proxyHost: c.proxyHost,
-          proxyPort: c.proxyPort,
-          proxyUsername: c.proxyUsername,
-          apiBase: c.apiBase,
-          defaultTarget: c.defaultTarget,
-          remarks: c.remarks,
-          locale: c.locale,
-          createdAt: c.createdAt,
-          updatedAt: c.updatedAt,
-        })),
+        channels,
       };
-    }
-    if (platform !== 'telegram') return { channels: [] };
-    const [bots, now] = await Promise.all([
-      context.db.telegram.listTelegramBots(ownerUserId),
-      context.db.groups.currentEpoch(),
-    ]);
-    const channels = await Promise.all(bots.map(async (b) => {
-      const heartbeat = await context.db.heartbeats.getHeartbeat(`telegram-bot:${b.id}`);
-      const pollingStatus = b.enabled === 1
-        && heartbeat
-        && heartbeat.owner === b.ownerUserId
-        && isWorkerHeartbeatOnline(heartbeat.lastBeatAt, now)
-        ? {
-          sessionStatus: heartbeat.sessionStatus,
-          breakerState: heartbeat.breakerState,
-          lastPollOkAt: heartbeat.lastPollOkAt ?? null,
-          counters: heartbeat.countersJson ?? null,
-        }
-        : null;
-      return {
-        id: b.id,
-        platform: 'telegram',
-        label: b.label,
-        botToken: maskSecret(b.botToken),
-        enabled: b.enabled,
-        proxyType: b.proxyType,
-        proxyHost: b.proxyHost,
-        proxyPort: b.proxyPort,
-        proxyUsername: b.proxyUsername,
-        apiRoot: b.apiRoot,
-        defaultTarget: b.defaultTarget,
-        remarks: b.remarks,
-        locale: b.locale,
-        createdAt: b.createdAt,
-        updatedAt: b.updatedAt,
-        pollingStatus,
-      };
-    }));
-    return {
-      channels,
-    };
-  });
+    },
+  );
 
   registerContractRoute<{ Body: ChannelBody }>(app, createChannelContract, {}, async (request, reply) => {
     const body = request.body;
@@ -260,7 +268,13 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
         locale: body.locale,
       });
       if (!result) return { ok: false, error: '渠道创建失败' };
-      await context.db.activity.log({ ownerUserId, kind: 'config', platform: 'discord', channelConfigId: result.id, action: 'channel.create' });
+      await context.db.activity.log({
+        ownerUserId,
+        kind: 'config',
+        platform: 'discord',
+        channelConfigId: result.id,
+        action: 'channel.create',
+      });
       return { ok: true, id: result.id };
     }
     if (platform !== 'telegram') return { ok: false, error: '不支持的平台' };
@@ -280,118 +294,166 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
       locale: body.locale,
     });
     if (!result) return { ok: false, error: '渠道创建失败' };
-    await context.db.activity.log({ ownerUserId, kind: 'config', platform: 'telegram', channelConfigId: result.id, action: 'channel.create' });
+    await context.db.activity.log({
+      ownerUserId,
+      kind: 'config',
+      platform: 'telegram',
+      channelConfigId: result.id,
+      action: 'channel.create',
+    });
     return { ok: true, id: result.id };
   });
 
-  registerContractRoute<{ Params: ChannelParams; Body: ChannelPatchBody }>(app, updateChannelContract, {}, async (request, reply) => {
-    const params = request.params;
-    const body = request.body;
-    const id = Number.parseInt(params.id, 10);
-    const ownerUserId = requirePrincipal(request).userId;
-    if (params.platform === 'discord') {
-      const updated = await context.db.discord.upsertDiscordConfig({
+  registerContractRoute<{ Params: ChannelParams; Body: ChannelPatchBody }>(
+    app,
+    updateChannelContract,
+    {},
+    async (request, reply) => {
+      const params = request.params;
+      const body = request.body;
+      const id = Number.parseInt(params.id, 10);
+      const ownerUserId = requirePrincipal(request).userId;
+      if (params.platform === 'discord') {
+        const updated = await context.db.discord.upsertDiscordConfig({
+          id,
+          ownerUserId,
+          label: body.label,
+          botToken: body.botToken,
+          applicationId: body.applicationId,
+          enabled: body.enabled,
+          proxyType: body.proxyType,
+          proxyHost: body.proxyHost,
+          proxyPort: body.proxyPort,
+          proxyUsername: body.proxyUsername,
+          proxyPassword: body.proxyPassword,
+          apiBase: body.apiBase,
+          defaultTarget: body.defaultTarget,
+          remarks: body.remarks,
+          locale: body.locale,
+        });
+        if (!updated) return reply.code(404).send({ code: 'CHANNEL_NOT_FOUND', error: 'Discord 配置不存在' });
+        if (body.enabled === false) await context.db.rules.cancelPushJobs('discord', id, ownerUserId);
+        await context.db.activity.log({
+          ownerUserId,
+          kind: 'config',
+          platform: 'discord',
+          channelConfigId: id,
+          action: 'channel.update',
+        });
+        return { ok: true };
+      }
+      if (params.platform !== 'telegram') return { ok: false, error: '不支持的平台' };
+      const updated = await context.db.telegram.upsertTelegramBot({
         id,
         ownerUserId,
         label: body.label,
         botToken: body.botToken,
-        applicationId: body.applicationId,
         enabled: body.enabled,
         proxyType: body.proxyType,
         proxyHost: body.proxyHost,
         proxyPort: body.proxyPort,
         proxyUsername: body.proxyUsername,
         proxyPassword: body.proxyPassword,
-        apiBase: body.apiBase,
+        apiRoot: body.apiRoot,
         defaultTarget: body.defaultTarget,
         remarks: body.remarks,
         locale: body.locale,
       });
-      if (!updated) return reply.code(404).send({ code: 'CHANNEL_NOT_FOUND', error: 'Discord 配置不存在' });
-      if (body.enabled === false) await context.db.rules.cancelPushJobs('discord', id, ownerUserId);
-      await context.db.activity.log({ ownerUserId, kind: 'config', platform: 'discord', channelConfigId: id, action: 'channel.update' });
+      if (!updated) return reply.code(404).send({ code: 'CHANNEL_NOT_FOUND', error: 'Telegram 配置不存在' });
+      if (body.enabled === false) await context.db.rules.cancelPushJobs('telegram', id, ownerUserId);
+      await context.db.activity.log({
+        ownerUserId,
+        kind: 'config',
+        platform: 'telegram',
+        channelConfigId: id,
+        action: 'channel.update',
+      });
       return { ok: true };
-    }
-    if (params.platform !== 'telegram') return { ok: false, error: '不支持的平台' };
-    const updated = await context.db.telegram.upsertTelegramBot({
-      id,
-      ownerUserId,
-      label: body.label,
-      botToken: body.botToken,
-      enabled: body.enabled,
-      proxyType: body.proxyType,
-      proxyHost: body.proxyHost,
-      proxyPort: body.proxyPort,
-      proxyUsername: body.proxyUsername,
-      proxyPassword: body.proxyPassword,
-      apiRoot: body.apiRoot,
-      defaultTarget: body.defaultTarget,
-      remarks: body.remarks,
-      locale: body.locale,
-    });
-    if (!updated) return reply.code(404).send({ code: 'CHANNEL_NOT_FOUND', error: 'Telegram 配置不存在' });
-    if (body.enabled === false) await context.db.rules.cancelPushJobs('telegram', id, ownerUserId);
-    await context.db.activity.log({ ownerUserId, kind: 'config', platform: 'telegram', channelConfigId: id, action: 'channel.update' });
-    return { ok: true };
-  });
+    },
+  );
 
   registerContractRoute<{ Params: ChannelParams }>(app, deleteChannelContract, {}, async (request, reply) => {
     const params = request.params;
     const ownerUserId = requirePrincipal(request).userId;
-    const deleted = params.platform === 'telegram'
-      ? await context.db.telegram.deleteTelegramBot(Number(params.id), ownerUserId)
-      : await context.db.discord.deleteDiscordConfig(Number(params.id), ownerUserId);
+    const deleted =
+      params.platform === 'telegram'
+        ? await context.db.telegram.deleteTelegramBot(Number(params.id), ownerUserId)
+        : await context.db.discord.deleteDiscordConfig(Number(params.id), ownerUserId);
     if (!deleted) return reply.code(404).send({ code: 'CHANNEL_NOT_FOUND', error: '渠道不存在' });
     return { ok: true };
   });
 
-  registerContractRoute<{ Params: ChannelTestParams }>(app, testChannelContract, {}, async (request, reply) => {
-    const params = request.params;
-    const ownerUserId = requirePrincipal(request).userId;
-    if (params.platform === 'discord') {
-      const config = await context.db.discord.getDiscordConfigById(Number(params.id), ownerUserId);
-      if (!config) return reply.code(404).send({ error: 'Discord 配置不存在' });
-      const provider = new DiscordProvider(context.db, {
-        id: config.id,
-        ownerUserId,
-        label: config.label,
-        botToken: config.botToken,
-        applicationId: config.applicationId,
-        proxy: toProxyConfig(config.proxyType, config.proxyHost, config.proxyPort, config.proxyUsername, config.proxyPassword),
-        apiBase: config.apiBase,
-        defaultTarget: config.defaultTarget,
-        timeZone: context.config.timezone,
-        locale: config.locale,
-      });
-      const result = await provider.validateCredentials();
-      return result.ok ? { ok: true } : { ok: false, reason: 'network', error: result.error };
-    }
-    if (params.platform !== 'telegram') return reply.code(400).send({ error: 'Phase 1 仅支持 Telegram' });
-    const bot = await context.db.telegram.getTelegramBotById(Number(params.id), ownerUserId);
-    if (!bot) return reply.code(404).send({ error: 'Bot 不存在' });
-    const proxy = toProxyConfig(bot.proxyType, bot.proxyHost, bot.proxyPort, bot.proxyUsername, bot.proxyPassword);
-    const result = await validateTelegramBotToken(bot.botToken, proxy, bot.apiRoot || undefined);
-    if (result.ok) return { ok: true, botUsername: result.botUsername, botName: result.botName };
-    return { ok: false, reason: result.reason, error: result.error };
-  });
+  registerContractRoute<{ Params: ChannelTestParams }>(
+    app,
+    testChannelContract,
+    {},
+    async (request, reply) => {
+      const params = request.params;
+      const ownerUserId = requirePrincipal(request).userId;
+      if (params.platform === 'discord') {
+        const config = await context.db.discord.getDiscordConfigById(Number(params.id), ownerUserId);
+        if (!config) return reply.code(404).send({ error: 'Discord 配置不存在' });
+        const provider = new DiscordProvider(context.db, {
+          id: config.id,
+          ownerUserId,
+          label: config.label,
+          botToken: config.botToken,
+          applicationId: config.applicationId,
+          proxy: toProxyConfig(
+            config.proxyType,
+            config.proxyHost,
+            config.proxyPort,
+            config.proxyUsername,
+            config.proxyPassword,
+          ),
+          apiBase: config.apiBase,
+          defaultTarget: config.defaultTarget,
+          timeZone: context.config.timezone,
+          locale: config.locale,
+        });
+        const result = await provider.validateCredentials();
+        return result.ok ? { ok: true } : { ok: false, reason: 'network', error: result.error };
+      }
+      if (params.platform !== 'telegram') return reply.code(400).send({ error: 'Phase 1 仅支持 Telegram' });
+      const bot = await context.db.telegram.getTelegramBotById(Number(params.id), ownerUserId);
+      if (!bot) return reply.code(404).send({ error: 'Bot 不存在' });
+      const proxy = toProxyConfig(
+        bot.proxyType,
+        bot.proxyHost,
+        bot.proxyPort,
+        bot.proxyUsername,
+        bot.proxyPassword,
+      );
+      const result = await validateTelegramBotToken(bot.botToken, proxy, bot.apiRoot || undefined);
+      if (result.ok) return { ok: true, botUsername: result.botUsername, botName: result.botName };
+      return { ok: false, reason: result.reason, error: result.error };
+    },
+  );
 
-  registerContractRoute<{ Querystring: TargetListQuery }>(app, listTargetsContract, {}, async (request, reply) => {
-    const query = request.query;
-    return { targets: await context.db.targets.listTargets({
-      ownerUserId: requirePrincipal(request).userId,
-      platform: query.platform,
-      channelConfigId: query.channelId,
-      enabled: boolQuery(query.enabled),
-      q: query.q,
-    }) };
-  });
+  registerContractRoute<{ Querystring: TargetListQuery }>(
+    app,
+    listTargetsContract,
+    {},
+    async (request, reply) => {
+      const query = request.query;
+      return {
+        targets: await context.db.targets.listTargets({
+          ownerUserId: requirePrincipal(request).userId,
+          platform: query.platform,
+          channelConfigId: query.channelId,
+          enabled: boolQuery(query.enabled),
+          q: query.q,
+        }),
+      };
+    },
+  );
 
   registerContractRoute<{ Body: TargetBody }>(app, createTargetContract, {}, async (request, reply) => {
     const body = request.body;
     const channelConfigId = body.channelConfigId ?? body.channelId!;
     const platform = body.platform ?? 'telegram';
     const ownerUserId = requirePrincipal(request).userId;
-    if (!await hasOwnedChannel(context, ownerUserId, platform, channelConfigId)) {
+    if (!(await hasOwnedChannel(context, ownerUserId, platform, channelConfigId))) {
       return reply.code(404).send({ ok: false, error: '渠道不存在' });
     }
     let resolvedMetadata: { chatType: string; displayName: string; username: string } | undefined;
@@ -417,118 +479,179 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
       source: body.source ?? 'manual',
       enabled: body.enabled ?? true,
     });
-    await context.db.activity.log({ ownerUserId, kind: 'config', platform, channelConfigId, chatId: body.chatId!, action: 'target.upsert' });
-    return { ok: true, id: result.id };
-  });
-
-  registerContractRoute<{ Params: NumericIdParams; Body: TargetPatchBody }>(app, updateTargetContract, {}, async (request, reply) => {
-    const body = request.body;
-    const patch: TargetPatch = {
-      chatId: body.chatId,
-      chatType: body.chatType,
-      displayName: body.displayName,
-      username: body.username,
-      source: body.source,
-      enabled: body.enabled,
-    };
-    const updated = await context.db.targets.updateTarget(
-      Number.parseInt(request.params.id, 10), patch, requirePrincipal(request).userId,
-    );
-    if (!updated) return reply.code(404).send({ code: 'TARGET_NOT_FOUND', error: '推送目标不存在' });
-    return { ok: true };
-  });
-
-  registerContractRoute<{ Params: NumericIdParams }>(app, deleteTargetContract, {}, async (request, reply) => {
-    const deleted = await context.db.targets.deleteTarget(
-      Number(request.params.id), requirePrincipal(request).userId,
-    );
-    if (!deleted) return reply.code(404).send({ code: 'TARGET_NOT_FOUND', error: '推送目标不存在' });
-    return { ok: true };
-  });
-
-  registerContractRoute<{ Body: TargetParseBody }>(app, parseTargetsContract, {}, async (request) => {
-    const body = request.body;
-    if (String(body.platform || 'telegram') === 'discord') return resolveDiscordTargets(splitList(body.lines));
-    const lines = splitList(body.lines);
-    return resolveTargets(lines);
-  });
-
-  registerContractRoute<{ Querystring: WhitelistListQuery }>(app, listWhitelistContract, {}, async (request) => {
-    const query = request.query;
-    return { grants: await context.db.whitelist.listGrants({
-      ownerUserId: requirePrincipal(request).userId,
-      platform: query.platform,
-      channelConfigId: query.channelId,
-      chatId: query.chatId,
-      level: query.level,
-      enabled: boolQuery(query.enabled),
-    }) };
-  });
-
-  registerContractRoute<{ Body: GrantBody }>(app, createWhitelistGrantContract, {}, async (request, reply) => {
-    const body = request.body;
-    if (body.level !== undefined && !isPermissionLevel(body.level)) {
-      return reply.code(400).send({ ok: false, error: '无效的权限级别' });
-    }
-    const ownerUserId = requirePrincipal(request).userId;
-    const platform = body.platform ?? 'telegram';
-    const channelConfigId = body.channelConfigId ?? body.channelId!;
-    if (!await hasOwnedChannel(context, ownerUserId, platform, channelConfigId)) {
-      return reply.code(404).send({ ok: false, error: '渠道不存在' });
-    }
-    const result = await context.db.whitelist.upsertGrant({
+    await context.db.activity.log({
       ownerUserId,
+      kind: 'config',
       platform,
       channelConfigId,
       chatId: body.chatId!,
-      chatType: body.chatType,
-      displayName: body.displayName,
-      userId: body.userId ?? '',
-      userName: body.userName ?? '',
-      level: isPermissionLevel(body.level) ? body.level : undefined,
-      source: 'backend',
-      enabled: body.enabled ?? true,
-      verifiedAt: Math.floor(Date.now() / 1000),
+      action: 'target.upsert',
     });
     return { ok: true, id: result.id };
   });
 
-  registerContractRoute<{ Params: NumericIdParams; Body: GrantPatchBody }>(app, updateWhitelistGrantContract, {}, async (request, reply) => {
+  registerContractRoute<{ Params: NumericIdParams; Body: TargetPatchBody }>(
+    app,
+    updateTargetContract,
+    {},
+    async (request, reply) => {
+      const body = request.body;
+      const patch: TargetPatch = {
+        chatId: body.chatId,
+        chatType: body.chatType,
+        displayName: body.displayName,
+        username: body.username,
+        source: body.source,
+        enabled: body.enabled,
+      };
+      const updated = await context.db.targets.updateTarget(
+        Number.parseInt(request.params.id, 10),
+        patch,
+        requirePrincipal(request).userId,
+      );
+      if (!updated) return reply.code(404).send({ code: 'TARGET_NOT_FOUND', error: '推送目标不存在' });
+      return { ok: true };
+    },
+  );
+
+  registerContractRoute<{ Params: NumericIdParams }>(
+    app,
+    deleteTargetContract,
+    {},
+    async (request, reply) => {
+      const deleted = await context.db.targets.deleteTarget(
+        Number(request.params.id),
+        requirePrincipal(request).userId,
+      );
+      if (!deleted) return reply.code(404).send({ code: 'TARGET_NOT_FOUND', error: '推送目标不存在' });
+      return { ok: true };
+    },
+  );
+
+  registerContractRoute<{ Body: TargetParseBody }>(app, parseTargetsContract, {}, async (request) => {
     const body = request.body;
-    if (body.level !== undefined && !isPermissionLevel(body.level)) {
-      return reply.code(400).send({ ok: false, error: '无效的权限级别' });
-    }
-    const patch: GrantPatch = {
-      level: isPermissionLevel(body.level) ? body.level : undefined,
-      enabled: body.enabled,
-      chatType: body.chatType,
-      displayName: body.displayName,
-      userName: body.userName,
-    };
-    const updated = await context.db.whitelist.updateGrant(
-      Number.parseInt(request.params.id, 10), patch, requirePrincipal(request).userId,
-    );
-    if (!updated) return reply.code(404).send({ code: 'GRANT_NOT_FOUND', error: '白名单不存在' });
-    return { ok: true };
+    if (String(body.platform || 'telegram') === 'discord')
+      return resolveDiscordTargets(splitList(body.lines));
+    const lines = splitList(body.lines);
+    return resolveTargets(lines);
   });
 
-  registerContractRoute<{ Params: NumericIdParams }>(app, deleteWhitelistGrantContract, {}, async (request, reply) => {
-    const deleted = await context.db.whitelist.deleteGrant(
-      Number(request.params.id), requirePrincipal(request).userId,
-    );
-    if (!deleted) return reply.code(404).send({ code: 'GRANT_NOT_FOUND', error: '白名单不存在' });
-    return { ok: true };
-  });
+  registerContractRoute<{ Querystring: WhitelistListQuery }>(
+    app,
+    listWhitelistContract,
+    {},
+    async (request) => {
+      const query = request.query;
+      return {
+        grants: await context.db.whitelist.listGrants({
+          ownerUserId: requirePrincipal(request).userId,
+          platform: query.platform,
+          channelConfigId: query.channelId,
+          chatId: query.chatId,
+          level: query.level,
+          enabled: boolQuery(query.enabled),
+        }),
+      };
+    },
+  );
 
-  registerContractRoute<{ Params: NumericIdParams }>(app, getWhitelistOverviewContract, {}, async (request, reply) => {
-    const ownerUserId = requirePrincipal(request).userId;
-    const grant = await context.db.whitelist.getGrant(Number(request.params.id), ownerUserId);
-    if (!grant) return reply.code(404).send({ error: '白名单不存在' });
-    const rules = await context.db.rules.listRulesForChat({ ownerUserId, platform: grant.platform, channelConfigId: grant.channelConfigId, chatId: grant.chatId });
-    const pushes = await context.db.rules.listRecentPushJobs({ ownerUserId, platform: grant.platform, channelConfigId: grant.channelConfigId, limit: 20 });
-    const logs = await context.db.activity.list({ ownerUserId, chatId: grant.chatId, limit: 20 });
-    return { grant, rules, pushes: pushes.filter((job) => job.targetChat === grant.chatId), logs };
-  });
+  registerContractRoute<{ Body: GrantBody }>(
+    app,
+    createWhitelistGrantContract,
+    {},
+    async (request, reply) => {
+      const body = request.body;
+      if (body.level !== undefined && !isPermissionLevel(body.level)) {
+        return reply.code(400).send({ ok: false, error: '无效的权限级别' });
+      }
+      const ownerUserId = requirePrincipal(request).userId;
+      const platform = body.platform ?? 'telegram';
+      const channelConfigId = body.channelConfigId ?? body.channelId!;
+      if (!(await hasOwnedChannel(context, ownerUserId, platform, channelConfigId))) {
+        return reply.code(404).send({ ok: false, error: '渠道不存在' });
+      }
+      const result = await context.db.whitelist.upsertGrant({
+        ownerUserId,
+        platform,
+        channelConfigId,
+        chatId: body.chatId!,
+        chatType: body.chatType,
+        displayName: body.displayName,
+        userId: body.userId ?? '',
+        userName: body.userName ?? '',
+        level: isPermissionLevel(body.level) ? body.level : undefined,
+        source: 'backend',
+        enabled: body.enabled ?? true,
+        verifiedAt: Math.floor(Date.now() / 1000),
+      });
+      return { ok: true, id: result.id };
+    },
+  );
+
+  registerContractRoute<{ Params: NumericIdParams; Body: GrantPatchBody }>(
+    app,
+    updateWhitelistGrantContract,
+    {},
+    async (request, reply) => {
+      const body = request.body;
+      if (body.level !== undefined && !isPermissionLevel(body.level)) {
+        return reply.code(400).send({ ok: false, error: '无效的权限级别' });
+      }
+      const patch: GrantPatch = {
+        level: isPermissionLevel(body.level) ? body.level : undefined,
+        enabled: body.enabled,
+        chatType: body.chatType,
+        displayName: body.displayName,
+        userName: body.userName,
+      };
+      const updated = await context.db.whitelist.updateGrant(
+        Number.parseInt(request.params.id, 10),
+        patch,
+        requirePrincipal(request).userId,
+      );
+      if (!updated) return reply.code(404).send({ code: 'GRANT_NOT_FOUND', error: '白名单不存在' });
+      return { ok: true };
+    },
+  );
+
+  registerContractRoute<{ Params: NumericIdParams }>(
+    app,
+    deleteWhitelistGrantContract,
+    {},
+    async (request, reply) => {
+      const deleted = await context.db.whitelist.deleteGrant(
+        Number(request.params.id),
+        requirePrincipal(request).userId,
+      );
+      if (!deleted) return reply.code(404).send({ code: 'GRANT_NOT_FOUND', error: '白名单不存在' });
+      return { ok: true };
+    },
+  );
+
+  registerContractRoute<{ Params: NumericIdParams }>(
+    app,
+    getWhitelistOverviewContract,
+    {},
+    async (request, reply) => {
+      const ownerUserId = requirePrincipal(request).userId;
+      const grant = await context.db.whitelist.getGrant(Number(request.params.id), ownerUserId);
+      if (!grant) return reply.code(404).send({ error: '白名单不存在' });
+      const rules = await context.db.rules.listRulesForChat({
+        ownerUserId,
+        platform: grant.platform,
+        channelConfigId: grant.channelConfigId,
+        chatId: grant.chatId,
+      });
+      const pushes = await context.db.rules.listRecentPushJobs({
+        ownerUserId,
+        platform: grant.platform,
+        channelConfigId: grant.channelConfigId,
+        limit: 20,
+      });
+      const logs = await context.db.activity.list({ ownerUserId, chatId: grant.chatId, limit: 20 });
+      return { grant, rules, pushes: pushes.filter((job) => job.targetChat === grant.chatId), logs };
+    },
+  );
 
   registerContractRoute(app, listAuthCodesContract, {}, async (request) => {
     const codes = await context.db.whitelist.listAuthCodes(50, requirePrincipal(request).userId);
@@ -549,29 +672,42 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
       expiresAt: body.expiresAt !== undefined ? Number(body.expiresAt) : undefined,
       createdBy: 'admin',
     });
-    await context.db.activity.log({ ownerUserId, kind: 'auth', action: 'auth.code.create', detailJson: { level: result.level, authCodeId: result.id } });
+    await context.db.activity.log({
+      ownerUserId,
+      kind: 'auth',
+      action: 'auth.code.create',
+      detailJson: { level: result.level, authCodeId: result.id },
+    });
     return { ok: true, ...result };
   });
 
-  registerContractRoute<{ Params: NumericIdParams }>(app, deleteAuthCodeContract, {}, async (request, reply) => {
-    const revoked = await context.db.whitelist.revokeAuthCode(
-      Number(request.params.id), requirePrincipal(request).userId,
-    );
-    if (!revoked) return reply.code(404).send({ code: 'AUTH_CODE_NOT_FOUND', error: '授权码不存在' });
-    return { ok: true };
-  });
+  registerContractRoute<{ Params: NumericIdParams }>(
+    app,
+    deleteAuthCodeContract,
+    {},
+    async (request, reply) => {
+      const revoked = await context.db.whitelist.revokeAuthCode(
+        Number(request.params.id),
+        requirePrincipal(request).userId,
+      );
+      if (!revoked) return reply.code(404).send({ code: 'AUTH_CODE_NOT_FOUND', error: '授权码不存在' });
+      return { ok: true };
+    },
+  );
 
   registerContractRoute<{ Querystring: RuleListQuery }>(app, listRulesContract, {}, async (request) => {
     const query = request.query;
-    return { rules: await context.db.rules.listRules({
-      ownerUserId: requirePrincipal(request).userId,
-      platform: query.platform,
-      channelConfigId: query.channelId,
-      targetId: query.targetId,
-      enabled: boolQuery(query.enabled),
-      q: query.q,
-      limit: query.limit ?? 200,
-    }) };
+    return {
+      rules: await context.db.rules.listRules({
+        ownerUserId: requirePrincipal(request).userId,
+        platform: query.platform,
+        channelConfigId: query.channelId,
+        targetId: query.targetId,
+        enabled: boolQuery(query.enabled),
+        q: query.q,
+        limit: query.limit ?? 200,
+      }),
+    };
   });
 
   registerContractRoute<{ Body: RuleWriteBody }>(app, createRuleContract, {}, async (request, reply) => {
@@ -579,40 +715,51 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     const parsed = parseRuleDraft(body);
     if (!parsed.ok) return reply.code(400).send({ ok: false, error: parsed.error });
     const ownerUserId = requirePrincipal(request).userId;
-    const write = await runRuleWrite(reply, () => context.db.rules.createRule({
+    const write = await runRuleWrite(reply, () =>
+      context.db.rules.createRule({
         ownerUserId,
         platform: String(body.platform || 'telegram'),
-        channelConfigId: body.channelConfigId !== undefined || body.channelId !== undefined
-          ? Number(body.channelConfigId ?? body.channelId)
-          : undefined,
+        channelConfigId:
+          body.channelConfigId !== undefined || body.channelId !== undefined
+            ? Number(body.channelConfigId ?? body.channelId)
+            : undefined,
         ...ruleDestinationWriteFields(body),
         ...parsed.value,
         createdBy: 'admin',
-      }));
+      }),
+    );
     if (!write.ok) return write.response;
     return { ok: true, id: write.value.id };
   });
 
-  registerContractRoute<{ Params: NumericIdParams; Body: RuleWriteBody }>(app, updateRuleContract, {}, async (request, reply) => {
-    const body = request.body;
-    const parsed = parseRulePatch(body);
-    if (!parsed.ok) return reply.code(400).send({ ok: false, error: parsed.error });
-    const write = await runRuleWrite(reply, () => context.db.rules.updateRule(
-      Number(request.params.id),
-      {
-        ...ruleDestinationWriteFields(body),
-        ...parsed.value,
-      },
-      requirePrincipal(request).userId,
-    ));
-    if (!write.ok) return write.response;
-    if (!write.value) return reply.code(404).send({ code: 'RULE_NOT_FOUND', error: '监控规则不存在' });
-    return { ok: true };
-  });
+  registerContractRoute<{ Params: NumericIdParams; Body: RuleWriteBody }>(
+    app,
+    updateRuleContract,
+    {},
+    async (request, reply) => {
+      const body = request.body;
+      const parsed = parseRulePatch(body);
+      if (!parsed.ok) return reply.code(400).send({ ok: false, error: parsed.error });
+      const write = await runRuleWrite(reply, () =>
+        context.db.rules.updateRule(
+          Number(request.params.id),
+          {
+            ...ruleDestinationWriteFields(body),
+            ...parsed.value,
+          },
+          requirePrincipal(request).userId,
+        ),
+      );
+      if (!write.ok) return write.response;
+      if (!write.value) return reply.code(404).send({ code: 'RULE_NOT_FOUND', error: '监控规则不存在' });
+      return { ok: true };
+    },
+  );
 
   registerContractRoute<{ Params: NumericIdParams }>(app, deleteRuleContract, {}, async (request, reply) => {
     const deleted = await context.db.rules.deleteRule(
-      Number(request.params.id), requirePrincipal(request).userId,
+      Number(request.params.id),
+      requirePrincipal(request).userId,
     );
     if (!deleted) return reply.code(404).send({ code: 'RULE_NOT_FOUND', error: '监控规则不存在' });
     return { ok: true };
@@ -623,8 +770,10 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     const ownerUserId = requirePrincipal(request).userId;
     for (const id of body.ids || []) {
       if (body.action === 'delete') await context.db.rules.deleteRule(Number(id), ownerUserId);
-      else if (body.action === 'enable') await context.db.rules.updateRule(Number(id), { enabled: true }, ownerUserId);
-      else if (body.action === 'disable') await context.db.rules.updateRule(Number(id), { enabled: false }, ownerUserId);
+      else if (body.action === 'enable')
+        await context.db.rules.updateRule(Number(id), { enabled: true }, ownerUserId);
+      else if (body.action === 'disable')
+        await context.db.rules.updateRule(Number(id), { enabled: false }, ownerUserId);
     }
     return { ok: true };
   });
@@ -633,11 +782,17 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     const body = request.body;
     const rows = Array.isArray(body.rows) ? body.rows : [];
     const ownerUserId = requirePrincipal(request).userId;
-    const results = await validateImportRows(context.db, rows.map((row) => ({ ...row })), ownerUserId);
+    const results = await validateImportRows(
+      context.db,
+      rows.map((row) => ({ ...row })),
+      ownerUserId,
+    );
     if (body.apply) {
       const invalid = results.find((row) => !row.ok || !row.targetId);
       if (invalid) return reply.code(400).send({ ok: false, error: '导入预检失败', results });
-      const write = await runRuleWrite(reply, () => context.db.rules.createRules(results.map((row) => ({
+      const write = await runRuleWrite(reply, () =>
+        context.db.rules.createRules(
+          results.map((row) => ({
             ownerUserId,
             platform: row.platform,
             channelConfigId: row.channelConfigId,
@@ -654,89 +809,135 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
             pushStrategy: row.pushStrategy,
             enabled: row.enabled,
             createdBy: 'admin',
-      }))));
+          })),
+        ),
+      );
       if (!write.ok) return write.response;
     }
     return { ok: true, applied: Boolean(body.apply), results };
   });
-  registerContractRoute<{ Params: NumericIdParams; Querystring: RuleHitsQuery }>(app, listRuleHitsContract, {}, async (request) => {
-    const ruleId = Number.parseInt(request.params.id, 10);
-    const limit = request.query.limit ?? 20;
-    return {
-      hits: await context.db.rules.listRuleHitsForAdmin(ruleId, limit, requirePrincipal(request).userId),
-      ruleId,
-    };
-  });
+  registerContractRoute<{ Params: NumericIdParams; Querystring: RuleHitsQuery }>(
+    app,
+    listRuleHitsContract,
+    {},
+    async (request) => {
+      const ruleId = Number.parseInt(request.params.id, 10);
+      const limit = request.query.limit ?? 20;
+      return {
+        hits: await context.db.rules.listRuleHitsForAdmin(ruleId, limit, requirePrincipal(request).userId),
+        ruleId,
+      };
+    },
+  );
 
-  registerContractRoute<{ Querystring: NotifyStatsQuery }>(app, getNotifyOverviewContract, {}, async (request, reply) => {
-    if (invalidNotifyStatsRange(request.query)) {
-      return reply.code(400).send({ code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' });
-    }
-    const filters = notifyStatsFilters(request.query, requirePrincipal(request).userId);
-    const [chats, rules, keywords, failures] = await Promise.all([
-      context.db.rules.listChatStats(filters),
-      context.db.rules.listRuleStats(filters),
-      context.db.rules.listKeywordStats(filters),
-      context.db.rules.listRecentPushFailures({ ...filters, limit: 20 }),
-    ]);
-    return { ...buildOverview({ chats, rules, keywords }), failures };
-  });
+  registerContractRoute<{ Querystring: NotifyStatsQuery }>(
+    app,
+    getNotifyOverviewContract,
+    {},
+    async (request, reply) => {
+      if (invalidNotifyStatsRange(request.query)) {
+        return reply
+          .code(400)
+          .send({ code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' });
+      }
+      const filters = notifyStatsFilters(request.query, requirePrincipal(request).userId);
+      const [chats, rules, keywords, failures] = await Promise.all([
+        context.db.rules.listChatStats(filters),
+        context.db.rules.listRuleStats(filters),
+        context.db.rules.listKeywordStats(filters),
+        context.db.rules.listRecentPushFailures({ ...filters, limit: 20 }),
+      ]);
+      return { ...buildOverview({ chats, rules, keywords }), failures };
+    },
+  );
 
-  registerContractRoute<{ Querystring: NotifyStatsQuery }>(app, getNotifyStatsByChatContract, {}, async (request, reply) => {
-    if (invalidNotifyStatsRange(request.query)) {
-      return reply.code(400).send({ code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' });
-    }
-    const rows = await context.db.rules.listChatStats(notifyStatsFilters(
-      request.query, requirePrincipal(request).userId,
-    ));
-    return { buckets: rows.map((row) => ({ ...row, successRate: successRate(row) })) };
-  });
+  registerContractRoute<{ Querystring: NotifyStatsQuery }>(
+    app,
+    getNotifyStatsByChatContract,
+    {},
+    async (request, reply) => {
+      if (invalidNotifyStatsRange(request.query)) {
+        return reply
+          .code(400)
+          .send({ code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' });
+      }
+      const rows = await context.db.rules.listChatStats(
+        notifyStatsFilters(request.query, requirePrincipal(request).userId),
+      );
+      return { buckets: rows.map((row) => ({ ...row, successRate: successRate(row) })) };
+    },
+  );
 
-  registerContractRoute<{ Querystring: NotifyStatsQuery }>(app, getNotifyStatsByRuleContract, {}, async (request, reply) => {
-    if (invalidNotifyStatsRange(request.query)) {
-      return reply.code(400).send({ code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' });
-    }
-    const rows = await context.db.rules.listRuleStats(notifyStatsFilters(
-      request.query, requirePrincipal(request).userId,
-    ));
-    return { buckets: rows.map((row) => ({ ...row, successRate: successRate(row) })) };
-  });
+  registerContractRoute<{ Querystring: NotifyStatsQuery }>(
+    app,
+    getNotifyStatsByRuleContract,
+    {},
+    async (request, reply) => {
+      if (invalidNotifyStatsRange(request.query)) {
+        return reply
+          .code(400)
+          .send({ code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' });
+      }
+      const rows = await context.db.rules.listRuleStats(
+        notifyStatsFilters(request.query, requirePrincipal(request).userId),
+      );
+      return { buckets: rows.map((row) => ({ ...row, successRate: successRate(row) })) };
+    },
+  );
 
-  registerContractRoute<{ Querystring: NotifyStatsQuery }>(app, getNotifyStatsByKeywordContract, {}, async (request, reply) => {
-    if (invalidNotifyStatsRange(request.query)) {
-      return reply.code(400).send({ code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' });
-    }
-    const rows = await context.db.rules.listKeywordStats(notifyStatsFilters(
-      request.query, requirePrincipal(request).userId,
-    ));
-    return { buckets: rows.map((row) => ({ ...row, successRate: successRate(row) })) };
-  });
+  registerContractRoute<{ Querystring: NotifyStatsQuery }>(
+    app,
+    getNotifyStatsByKeywordContract,
+    {},
+    async (request, reply) => {
+      if (invalidNotifyStatsRange(request.query)) {
+        return reply
+          .code(400)
+          .send({ code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' });
+      }
+      const rows = await context.db.rules.listKeywordStats(
+        notifyStatsFilters(request.query, requirePrincipal(request).userId),
+      );
+      return { buckets: rows.map((row) => ({ ...row, successRate: successRate(row) })) };
+    },
+  );
 
   registerContractRoute<{ Querystring: PushJobListQuery }>(app, listPushJobsContract, {}, async (request) => {
     const query = request.query;
-    return { jobs: await context.db.rules.listRecentPushJobs({
-      ownerUserId: requirePrincipal(request).userId,
-      platform: query.platform,
-      channelConfigId: query.channelId,
-      status: query.status,
-      limit: query.limit ?? 50,
-    }) };
+    return {
+      jobs: await context.db.rules.listRecentPushJobs({
+        ownerUserId: requirePrincipal(request).userId,
+        platform: query.platform,
+        channelConfigId: query.channelId,
+        status: query.status,
+        limit: query.limit ?? 50,
+      }),
+    };
   });
 
-  registerContractRoute<{ Querystring: ActivityLogListQuery }>(app, listActivityLogsContract, {}, async (request, reply) => {
-    const query = request.query;
-    if (query.from !== undefined && query.to !== undefined && query.from > query.to) {
-      return reply.code(400).send({ code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' });
-    }
-    return { logs: await context.db.activity.list({
-      ownerUserId: requirePrincipal(request).userId,
-      platform: query.platform,
-      channelConfigId: query.channelId,
-      kind: query.kind,
-      chatId: query.chatId,
-      from: query.from,
-      to: query.to,
-      limit: query.limit ?? 100,
-    }) };
-  });
+  registerContractRoute<{ Querystring: ActivityLogListQuery }>(
+    app,
+    listActivityLogsContract,
+    {},
+    async (request, reply) => {
+      const query = request.query;
+      if (query.from !== undefined && query.to !== undefined && query.from > query.to) {
+        return reply
+          .code(400)
+          .send({ code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' });
+      }
+      return {
+        logs: await context.db.activity.list({
+          ownerUserId: requirePrincipal(request).userId,
+          platform: query.platform,
+          channelConfigId: query.channelId,
+          kind: query.kind,
+          chatId: query.chatId,
+          from: query.from,
+          to: query.to,
+          limit: query.limit ?? 100,
+        }),
+      };
+    },
+  );
 }

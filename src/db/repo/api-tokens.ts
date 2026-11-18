@@ -109,9 +109,11 @@ export class ApiTokensRepo {
   }
 
   async get(ownerUserId: string, id: number): Promise<ApiTokenRecord | undefined> {
-    const [row] = await this.db.select().from(apiTokens).where(and(
-      eq(apiTokens.ownerUserId, ownerUserId), eq(apiTokens.id, id),
-    )).limit(1);
+    const [row] = await this.db
+      .select()
+      .from(apiTokens)
+      .where(and(eq(apiTokens.ownerUserId, ownerUserId), eq(apiTokens.id, id)))
+      .limit(1);
     return row ? publicToken(row) : undefined;
   }
 
@@ -136,9 +138,10 @@ export class ApiTokensRepo {
     const durationMs = Number.isFinite(input.durationMs)
       ? Math.max(0, Math.min(Math.round(input.durationMs), 2_147_483_647))
       : 0;
-    const statusCode = Number.isInteger(input.statusCode) && input.statusCode >= 100 && input.statusCode <= 599
-      ? input.statusCode
-      : 500;
+    const statusCode =
+      Number.isInteger(input.statusCode) && input.statusCode >= 100 && input.statusCode <= 599
+        ? input.statusCode
+        : 500;
     await this.db.transaction(async (tx) => {
       await tx.insert(apiTokenAuditLogs).values({
         tokenId: input.tokenId,
@@ -166,13 +169,17 @@ export class ApiTokensRepo {
     });
   }
 
-  async listAuditLogs(ownerUserId: string, tokenId: number, options: {
-    limit?: number;
-    offset?: number;
-    from?: number;
-    to?: number;
-    outcome?: 'all' | 'success' | 'error';
-  } = {}): Promise<{ logs: ApiTokenAuditRecord[]; total: number }> {
+  async listAuditLogs(
+    ownerUserId: string,
+    tokenId: number,
+    options: {
+      limit?: number;
+      offset?: number;
+      from?: number;
+      to?: number;
+      outcome?: 'all' | 'success' | 'error';
+    } = {},
+  ): Promise<{ logs: ApiTokenAuditRecord[]; total: number }> {
     const limit = Math.max(1, Math.min(Math.floor(options.limit ?? 50), 200));
     const offset = Math.max(0, Math.floor(options.offset ?? 0));
     const conditions: SQL[] = [
@@ -185,7 +192,8 @@ export class ApiTokensRepo {
     if (options.outcome === 'error') conditions.push(gte(apiTokenAuditLogs.statusCode, 400));
     const where = and(...conditions);
     const [countRows, rows] = await Promise.all([
-      this.db.select({ count: sql<number>`count(*)::int` })
+      this.db
+        .select({ count: sql<number>`count(*)::int` })
         .from(apiTokenAuditLogs)
         .innerJoin(apiTokens, eq(apiTokens.id, apiTokenAuditLogs.tokenId))
         .where(where),

@@ -54,21 +54,36 @@ function enrichAiOpenApiDocument(document: unknown): void {
       if (!isRecord(operation.responses)) continue;
       for (const [status, response] of Object.entries(operation.responses)) {
         if (!isRecord(response)) continue;
-        const scope = method === 'get' || method === 'head' || operation['x-mcp-read-only'] === true ? 'api:read' : 'api:write';
-        const responseMetadata = contract?.examples.errors?.[status] ?? (status === '403' ? {
-          description: `The API token does not have the ${scope} scope.`,
-          example: { code: 'API_TOKEN_SCOPE_REQUIRED', error: `The API token requires the ${scope} scope` },
-        } : ERROR_RESPONSE_METADATA[status]);
-        response.description = responseMetadata?.description
-          ?? (status === '200'
+        const scope =
+          method === 'get' || method === 'head' || operation['x-mcp-read-only'] === true
+            ? 'api:read'
+            : 'api:write';
+        const responseMetadata =
+          contract?.examples.errors?.[status] ??
+          (status === '403'
+            ? {
+                description: `The API token does not have the ${scope} scope.`,
+                example: {
+                  code: 'API_TOKEN_SCOPE_REQUIRED',
+                  error: `The API token requires the ${scope} scope`,
+                },
+              }
+            : ERROR_RESPONSE_METADATA[status]);
+        response.description =
+          responseMetadata?.description ??
+          (status === '200'
             ? `Successful ${typeof operation.summary === 'string' ? operation.summary.toLowerCase() : 'operation'} response.`
             : 'Documented API response.');
 
         if (!isRecord(response.content)) continue;
         const jsonMedia = response.content['application/json'];
         if (!isRecord(jsonMedia)) continue;
-        if (/^2\d\d$/.test(status) && isRecord(jsonMedia.schema)
-          && jsonMedia.schema.type === 'string' && jsonMedia.schema.format === 'binary') {
+        if (
+          /^2\d\d$/.test(status) &&
+          isRecord(jsonMedia.schema) &&
+          jsonMedia.schema.type === 'string' &&
+          jsonMedia.schema.format === 'binary'
+        ) {
           response.content = { 'application/octet-stream': jsonMedia };
           continue;
         }
@@ -106,10 +121,11 @@ export function createOpenApiOptions(): fastifySwagger.FastifyDynamicSwaggerOpti
     openapi: {
       info: {
         title: 'Weibo Group AI API',
-        description: 'Versioned API for querying archived Weibo group messages, users, groups and analytics, '
-          + 'plus background archive exports, existing keyword/sender monitors, owned collection tasks and notification diagnostics, and sending text and image messages to owned groups. Operations have stable operationId values. '
-          + 'Send API tokens as Bearer credentials; '
-          + 'message-send operations require the api:write token scope.',
+        description:
+          'Versioned API for querying archived Weibo group messages, users, groups and analytics, ' +
+          'plus background archive exports, existing keyword/sender monitors, owned collection tasks and notification diagnostics, and sending text and image messages to owned groups. Operations have stable operationId values. ' +
+          'Send API tokens as Bearer credentials; ' +
+          'message-send operations require the api:write token scope.',
         version: '1.6.0',
       },
       servers: [{ url: '/', description: 'Current server' }],
@@ -123,8 +139,14 @@ export function createOpenApiOptions(): fastifySwagger.FastifyDynamicSwaggerOpti
         { name: 'analytics', description: 'Bounded analytical queries with truncation metadata' },
         { name: 'collection', description: 'Owned crawl tasks and collection health' },
         { name: 'notifications', description: 'Owned notification diagnostics' },
-        { name: 'exports', description: 'Owner-scoped background archive exports and authenticated downloads' },
-        { name: 'monitor', description: 'Existing keyword/sender monitors, notification targets, hits and delivery outcomes' },
+        {
+          name: 'exports',
+          description: 'Owner-scoped background archive exports and authenticated downloads',
+        },
+        {
+          name: 'monitor',
+          description: 'Existing keyword/sender monitors, notification targets, hits and delivery outcomes',
+        },
       ],
       components: {
         securitySchemes: {

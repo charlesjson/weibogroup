@@ -69,14 +69,21 @@ export function normalizeMessage(accountId: string, groupId: string, raw: WeiboM
       isSystem: classification.isSystem,
       messageKind: classification.messageKind,
       rawJson: raw,
-      quote: (() => { const c = asStr(raw.content); return c ? parseQuoteContent(c) : null; })(),
+      quote: (() => {
+        const c = asStr(raw.content);
+        return c ? parseQuoteContent(c) : null;
+      })(),
     },
     assets: assets.map((asset) => ({ ...asset, accountId })),
     fids: [...fids],
   };
 }
 
-function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): Array<Omit<StoredAsset, 'accountId'>> {
+function extractAssets(
+  groupId: string,
+  messageId: string,
+  raw: WeiboMessage,
+): Array<Omit<StoredAsset, 'accountId'>> {
   const assets = new Map<string, Omit<StoredAsset, 'accountId'>>();
   const descriptor = describeRawWeiboMessage(raw);
 
@@ -150,7 +157,15 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
 
   const MAX_DEPTH = 32; // guards against deeply nested or circular raw JSON
 
-  function visit(value: unknown, isRoot: boolean, depth = 0, seen = new WeakSet<object>(), parentKey = '', mediaHint?: 'audio' | 'video', insideLinkedCard = false): void {
+  function visit(
+    value: unknown,
+    isRoot: boolean,
+    depth = 0,
+    seen = new WeakSet<object>(),
+    parentKey = '',
+    mediaHint?: 'audio' | 'video',
+    insideLinkedCard = false,
+  ): void {
     if (depth > MAX_DEPTH) return;
 
     if (Array.isArray(value)) {
@@ -167,10 +182,16 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
     // embeds self-referencing user objects inside a status.user chain).
     if (seen.has(value)) return;
     seen.add(value);
-    const hint = /^(?:voice|audio|audio_info|voice_info)$/u.test(parentKey) || ['audio', 'music', 'voice'].includes(String(value.object_type)) ? 'audio'
-      : /^(?:video|video_info)$/u.test(parentKey) || value.object_type === 'video' ? 'video' : mediaHint;
+    const hint =
+      /^(?:voice|audio|audio_info|voice_info)$/u.test(parentKey) ||
+      ['audio', 'music', 'voice'].includes(String(value.object_type))
+        ? 'audio'
+        : /^(?:video|video_info)$/u.test(parentKey) || value.object_type === 'video'
+          ? 'video'
+          : mediaHint;
     const metadata = assetMetadata('url', value);
-    const ownsLinkedCard = parentKey === 'url_objects' && ['profile', 'card', 'sticker'].includes(metadata?.kind ?? '');
+    const ownsLinkedCard =
+      parentKey === 'url_objects' && ['profile', 'card', 'sticker'].includes(metadata?.kind ?? '');
 
     {
       // Extract direct media fields for both the root envelope and nested
@@ -184,7 +205,7 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
       const bmiddlePic = asStr(value.bmiddle_pic);
       // status.pid can be another status ID, not a picture ID. A real picture
       // supplies a CDN URL or an alphanumeric Sina image identifier.
-      if (pid && /[a-z]/iu.test(pid) || originalPic || thumbnailPic || bmiddlePic) {
+      if ((pid && /[a-z]/iu.test(pid)) || originalPic || thumbnailPic || bmiddlePic) {
         add({
           assetType: 'image',
           assetKey: pid || originalPic || thumbnailPic || bmiddlePic || '',
@@ -206,13 +227,20 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
       }
 
       const genericPlayUrl = firstUrl(value, ['play_url', 'playUrl']);
-      const playType = genericPlayUrl && (/\.(?:mp4|webm|mov|m4v|flv)(?:$|[?#])/iu.test(genericPlayUrl) ? 'video'
-        : /\.(?:mp3|aac|wav|m4a|ogg|oga|opus|amr)(?:$|[?#])/iu.test(genericPlayUrl) ? 'audio' : hint);
-      const audioUrl = firstUrl(value, ['audio_url', 'audioUrl', 'voice_url', 'voiceUrl']) ?? (playType === 'audio' ? genericPlayUrl : undefined);
-      const audioFid = descriptor.category === 'audio'
-        && /^(?:voice|audio|audio_info|voice_info)$/u.test(parentKey)
-        ? asStr(value.fid ?? value.fidstr)
-        : undefined;
+      const playType =
+        genericPlayUrl &&
+        (/\.(?:mp4|webm|mov|m4v|flv)(?:$|[?#])/iu.test(genericPlayUrl)
+          ? 'video'
+          : /\.(?:mp3|aac|wav|m4a|ogg|oga|opus|amr)(?:$|[?#])/iu.test(genericPlayUrl)
+            ? 'audio'
+            : hint);
+      const audioUrl =
+        firstUrl(value, ['audio_url', 'audioUrl', 'voice_url', 'voiceUrl']) ??
+        (playType === 'audio' ? genericPlayUrl : undefined);
+      const audioFid =
+        descriptor.category === 'audio' && /^(?:voice|audio|audio_info|voice_info)$/u.test(parentKey)
+          ? asStr(value.fid ?? value.fidstr)
+          : undefined;
       if (audioFid) {
         add({
           assetType: 'fid',
@@ -231,8 +259,18 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
         });
       }
 
-      const videoUrl = firstUrl(value, ['video_url', 'videoUrl', 'video_play_url', 'videoPlayUrl', 'mp4_720p_mp4', 'mp4_hd_url', 'stream_url_hd', 'stream_url', 'mp4_sd_url'])
-        ?? (playType === 'video' ? genericPlayUrl : undefined);
+      const videoUrl =
+        firstUrl(value, [
+          'video_url',
+          'videoUrl',
+          'video_play_url',
+          'videoPlayUrl',
+          'mp4_720p_mp4',
+          'mp4_hd_url',
+          'stream_url_hd',
+          'stream_url',
+          'mp4_sd_url',
+        ]) ?? (playType === 'video' ? genericPlayUrl : undefined);
       if (videoUrl) {
         add({
           assetType: 'video',
@@ -279,12 +317,13 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
         });
       }
 
-      const cardValue = value.card_info
-        ?? value.cardInfo
-        ?? value.page_info
-        ?? value.pageInfo
-        ?? value.template_card
-        ?? (/^(?:card_info|cardInfo|page_info|pageInfo|template_card)$/u.test(parentKey) ? value : undefined);
+      const cardValue =
+        value.card_info ??
+        value.cardInfo ??
+        value.page_info ??
+        value.pageInfo ??
+        value.template_card ??
+        (/^(?:card_info|cardInfo|page_info|pageInfo|template_card)$/u.test(parentKey) ? value : undefined);
       if (!insideLinkedCard && isRecord(cardValue)) {
         const cardUrl = firstUrl(cardValue, ['url', 'target_url', 'page_url', 'scheme']);
         const cardTitle = recordTitle(cardValue) ?? 'card';
@@ -299,7 +338,12 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
 
       // URL-object cards (including collection stickers and AI summaries)
       // are not necessarily wrapped in page_info/card_info.
-      if (!insideLinkedCard && (metadata?.kind === 'profile' || ['card', 'sticker'].includes(metadata?.kind ?? '') && (value.object_type != null || value.emoticon_type != null || parentKey === 'url_objects'))) {
+      if (
+        !insideLinkedCard &&
+        (metadata?.kind === 'profile' ||
+          (['card', 'sticker'].includes(metadata?.kind ?? '') &&
+            (value.object_type != null || value.emoticon_type != null || parentKey === 'url_objects')))
+      ) {
         const cardUrl = metadata?.targetUrl;
         add({
           assetType: metadata?.kind === 'sticker' ? 'sticker' : 'card',
@@ -310,11 +354,12 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
         });
       }
 
-      const forwarded = value.forward
-        ?? value.forward_info
-        ?? value.retweeted_status
-        ?? value.retweet
-        ?? (/^(?:forward|forward_info|retweeted_status|retweet)$/u.test(parentKey) ? value : undefined);
+      const forwarded =
+        value.forward ??
+        value.forward_info ??
+        value.retweeted_status ??
+        value.retweet ??
+        (/^(?:forward|forward_info|retweeted_status|retweet)$/u.test(parentKey) ? value : undefined);
       if (isRecord(forwarded)) {
         const forwardedMid = asStr(forwarded.mid ?? forwarded.idstr ?? forwarded.id);
         const forwardedUrl = firstUrl(forwarded, ['url', 'target_url', 'page_url']);
@@ -352,9 +397,7 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
 
       if (!isRoot) {
         const isStatusContext = /^(?:status|url_objects|object|weibo_status)$/u.test(parentKey);
-        const genericStatusId = isStatusContext
-          ? value.id
-          : undefined;
+        const genericStatusId = isStatusContext ? value.id : undefined;
         const mid = asStr(value.mid ?? value.idstr ?? value.status_id ?? genericStatusId);
         if (isStatusContext && mid && (value.text || value.text_raw || value.created_at)) {
           add({
@@ -369,7 +412,8 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
     }
 
     for (const [key, nested] of Object.entries(value)) {
-      if (!IDENTITY_FIELDS.has(key)) visit(nested, false, depth + 1, seen, key, hint, insideLinkedCard || ownsLinkedCard);
+      if (!IDENTITY_FIELDS.has(key))
+        visit(nested, false, depth + 1, seen, key, hint, insideLinkedCard || ownsLinkedCard);
     }
   }
 
@@ -377,7 +421,14 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
   // de-duplicated above, while direct scalar media fields and every nested
   // child are still inspected. The root itself is excluded only from linked
   // status detection so a chat envelope cannot masquerade as a quoted status.
-  visit(raw, true, 0, new WeakSet(), '', descriptor.category === 'audio' || descriptor.category === 'video' ? descriptor.category : undefined);
+  visit(
+    raw,
+    true,
+    0,
+    new WeakSet(),
+    '',
+    descriptor.category === 'audio' || descriptor.category === 'video' ? descriptor.category : undefined,
+  );
 
   // A voice payload may expose both a direct URL and a fid. Prefer the fid so
   // it is represented by one player and remains eligible for metadata repair.
@@ -390,13 +441,19 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
   // Ensure a known media envelope with no nested URL still has a semantic
   // placeholder. This is especially useful for clients that send a location,
   // card, or voice payload as compact scalar fields.
-  if (descriptor.category === 'location' && ![...assets.values()].some((asset) => asset.assetType === 'location')) {
+  if (
+    descriptor.category === 'location' &&
+    ![...assets.values()].some((asset) => asset.assetType === 'location')
+  ) {
     add({ assetType: 'location', assetKey: `${messageId}:location`, title: 'location', rawJson: raw });
   }
   if (descriptor.category === 'card' && ![...assets.values()].some((asset) => asset.assetType === 'card')) {
     add({ assetType: 'card', assetKey: `${messageId}:card`, title: 'card', rawJson: raw });
   }
-  if (descriptor.category === 'forward' && ![...assets.values()].some((asset) => asset.assetType === 'forward')) {
+  if (
+    descriptor.category === 'forward' &&
+    ![...assets.values()].some((asset) => asset.assetType === 'forward')
+  ) {
     add({ assetType: 'forward', assetKey: `${messageId}:forward`, title: 'forwarded message', rawJson: raw });
   }
   return [...assets.values()];

@@ -23,7 +23,10 @@ describe('atomic message ingest policy characterization', () => {
   beforeEach(async () => {
     db = await createTestDatabase();
     await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'acc-policy', profileDir: '/tmp/acc-policy' });
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'acc-policy',
+      profileDir: '/tmp/acc-policy',
+    });
     await db.groups.upsertGroup('acc-policy', 'group-policy', 'Policy Group');
   });
 
@@ -45,11 +48,7 @@ describe('atomic message ingest policy characterization', () => {
 
       assert.equal(result.saved, 1, `saved count for ${entry.source}`);
       const claimed = await db.alerts.claimPendingAlertEvents(10);
-      assert.equal(
-        claimed.length,
-        1,
-        `alert_events rows for ${entry.source}`,
-      );
+      assert.equal(claimed.length, 1, `alert_events rows for ${entry.source}`);
       assert.equal(claimed[0]?.messageId, `mid-${index + 1}`);
       assert.equal(claimed[0]?.source, entry.source);
       const state = await db.groups.getState('acc-policy', groupId);
@@ -84,7 +83,9 @@ describe('atomic message ingest policy characterization', () => {
         'realtime',
         async (tx, result) => {
           if (result.oldestMid) {
-            await tx.groups.advanceOldestMid('acc-policy', 'group-policy', result.oldestMid, { touchLastHistoryAt: true });
+            await tx.groups.advanceOldestMid('acc-policy', 'group-policy', result.oldestMid, {
+              touchLastHistoryAt: true,
+            });
           }
           throw new Error('crash after page persist');
         },
@@ -99,15 +100,37 @@ describe('atomic message ingest policy characterization', () => {
 
   test('FID enrichment is queued once after commit and never for a rolled-back page', async () => {
     const queued: string[] = [];
-    const queue = { enqueue(_account: string, _group: string, fid: string) { queued.push(fid); }, async drain() {} };
+    const queue = {
+      enqueue(_account: string, _group: string, fid: string) {
+        queued.push(fid);
+      },
+      async drain() {},
+    };
     const group = { accountId: 'acc-policy', id: 'group-policy', name: 'Policy Group' };
-    await persistMessagesAtomically(db, group,
-      [rawWeiboMessage('committed-fid', 1000, { fids: ['fid-committed'] })], queue, 'realtime',
-      async () => { assert.deepEqual(queued, [], 'enrichment must wait for commit'); });
+    await persistMessagesAtomically(
+      db,
+      group,
+      [rawWeiboMessage('committed-fid', 1000, { fids: ['fid-committed'] })],
+      queue,
+      'realtime',
+      async () => {
+        assert.deepEqual(queued, [], 'enrichment must wait for commit');
+      },
+    );
     assert.deepEqual(queued, ['fid-committed']);
-    await assert.rejects(persistMessagesAtomically(db, group,
-      [rawWeiboMessage('rolled-back-fid', 2000, { fids: ['fid-rolled-back'] })], queue, 'realtime',
-      async () => { throw new Error('rollback before enrichment'); }), /rollback before enrichment/);
+    await assert.rejects(
+      persistMessagesAtomically(
+        db,
+        group,
+        [rawWeiboMessage('rolled-back-fid', 2000, { fids: ['fid-rolled-back'] })],
+        queue,
+        'realtime',
+        async () => {
+          throw new Error('rollback before enrichment');
+        },
+      ),
+      /rollback before enrichment/,
+    );
     assert.deepEqual(queued, ['fid-committed']);
     assert.equal(await db.messages.newestMessageId(group.accountId, group.id), 'committed-fid');
   });
@@ -116,20 +139,21 @@ describe('atomic message ingest policy characterization', () => {
     const originalTransaction = db.withTransaction.bind(db);
     let inFlight = 0;
     let maxInFlight = 0;
-    db.withTransaction = action => originalTransaction(async tx => {
-      const insertAlert = tx.alerts.insertAlertEvent.bind(tx.alerts);
-      tx.alerts.insertAlertEvent = async input => {
-        inFlight += 1;
-        maxInFlight = Math.max(maxInFlight, inFlight);
-        try {
-          await new Promise<void>(resolve => setImmediate(resolve));
-          return await insertAlert(input);
-        } finally {
-          inFlight -= 1;
-        }
-      };
-      return action(tx);
-    });
+    db.withTransaction = (action) =>
+      originalTransaction(async (tx) => {
+        const insertAlert = tx.alerts.insertAlertEvent.bind(tx.alerts);
+        tx.alerts.insertAlertEvent = async (input) => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          try {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            return await insertAlert(input);
+          } finally {
+            inFlight -= 1;
+          }
+        };
+        return action(tx);
+      });
     try {
       await persistMessagesAtomically(
         db,

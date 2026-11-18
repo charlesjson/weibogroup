@@ -9,10 +9,7 @@ describe('parseSearchQuery', () => {
     assert.deepEqual(parsed.textTerms, ['他说"你好"']);
     assert.deepEqual(parsed.mediaTypeFilters, ['img']);
     assert.deepEqual(parsed.positiveTextTerms, ['他说"你好"']);
-    assert.throws(
-      () => parseSearchQuery('他说\\"你好\\"'),
-      SearchQuerySyntaxError,
-    );
+    assert.throws(() => parseSearchQuery('他说\\"你好\\"'), SearchQuerySyntaxError);
   });
 
   test('honors NOT, AND, OR precedence and implicit AND', () => {
@@ -38,8 +35,17 @@ describe('parseSearchQuery', () => {
 
   test('rejects malformed expressions instead of silently broadening them', () => {
     for (const query of [
-      'AND', '辅酶 OR', '(辅酶', '辅酶)', '辅酶 &&& 牌', '"未闭合',
-      '"foo"bar', 'foo"bar"', '"foo"OR"bar"', '"foo\\\\bar"', 'msgtype:unknown',
+      'AND',
+      '辅酶 OR',
+      '(辅酶',
+      '辅酶)',
+      '辅酶 &&& 牌',
+      '"未闭合',
+      '"foo"bar',
+      'foo"bar"',
+      '"foo"OR"bar"',
+      '"foo\\\\bar"',
+      'msgtype:unknown',
     ]) {
       assert.throws(() => parseSearchQuery(query), SearchQuerySyntaxError);
     }

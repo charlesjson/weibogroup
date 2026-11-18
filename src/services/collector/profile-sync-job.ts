@@ -7,8 +7,12 @@ import type { ChatDatabase } from '../../db/index.js';
 import type { EventPublisher } from '../../event-bus.js';
 import type { AccountSessionGovernor } from './governor.js';
 import {
-  HISTORY_JOB_LEASE_SECONDS, HISTORY_JOB_MAX_ATTEMPTS, SESSION_FAILURE_COOLDOWN_SECONDS,
-  historyJobRetryDelaySeconds, isSessionFailure, publishHistoryJobUpdate,
+  HISTORY_JOB_LEASE_SECONDS,
+  HISTORY_JOB_MAX_ATTEMPTS,
+  SESSION_FAILURE_COOLDOWN_SECONDS,
+  historyJobRetryDelaySeconds,
+  isSessionFailure,
+  publishHistoryJobUpdate,
 } from './history-job.js';
 import type { ResolvedGroup } from './types.js';
 import type { WorkTiming } from './work-timing.js';
@@ -56,19 +60,29 @@ export interface ProfileSyncContext {
 function readProfileSyncProgress(payloadJson: unknown): ProfileSyncProgress {
   const payload = isRecord(payloadJson) ? payloadJson : {};
   const phase: ProfileSyncPhase = payload.phase === 'scrape' ? 'scrape' : 'members';
-  const uids = Array.isArray(payload.uids) ? payload.uids.filter((u): u is string => typeof u === 'string') : [];
-  const index = typeof payload.index === 'number' && Number.isFinite(payload.index)
-    ? Math.max(0, Math.floor(payload.index))
-    : 0;
+  const uids = Array.isArray(payload.uids)
+    ? payload.uids.filter((u): u is string => typeof u === 'string')
+    : [];
+  const index =
+    typeof payload.index === 'number' && Number.isFinite(payload.index)
+      ? Math.max(0, Math.floor(payload.index))
+      : 0;
   return { phase, uids, index };
 }
 
 export async function runProfileSyncQuantum(
   ctx: ProfileSyncContext,
-  job: HistoryJobRecord, group: ResolvedGroup, fence: HistoryJobFence, jobLog: Logger, timing: WorkTiming,
+  job: HistoryJobRecord,
+  group: ResolvedGroup,
+  fence: HistoryJobFence,
+  jobLog: Logger,
+  timing: WorkTiming,
 ): Promise<void> {
   const { db, publisher } = ctx;
-  const profileSyncIntervalSeconds = Math.max(1, ctx.profileSyncIntervalSeconds ?? job.intervalSeconds ?? DEFAULT_PROFILE_SYNC_INTERVAL_SECONDS);
+  const profileSyncIntervalSeconds = Math.max(
+    1,
+    ctx.profileSyncIntervalSeconds ?? job.intervalSeconds ?? DEFAULT_PROFILE_SYNC_INTERVAL_SECONDS,
+  );
   const requeuePeriodic = async (): Promise<void> => {
     const next = await db.groups.enqueueProfileSyncJob(group.accountId, job.groupId, {
       intervalSeconds: profileSyncIntervalSeconds,
@@ -83,35 +97,49 @@ export async function runProfileSyncQuantum(
     // handles a small fixed batch of profiles. Progress persists in payload_json
     // so a crash/reclaim resumes in the profile list instead of restarting (defect 4).
     const progress = readProfileSyncProgress(job.payloadJson);
-    Object.assign(timing.fields, { profilePhase: progress.phase, profileIndex: progress.index, profileTotal: progress.uids.length });
+    Object.assign(timing.fields, {
+      profilePhase: progress.phase,
+      profileIndex: progress.index,
+      profileTotal: progress.uids.length,
+    });
     const profileSync = ctx.profileSync;
-    const outcome = await timing.measure('profileSync', () => profileSync(group, progress, {
-      // Leave a safety margin for persisting/releasing after the browser work.
-      // This remains correct when HISTORY_JOB_LEASE_SEC is configured below
-      // the default 120 seconds.
-      deadlineMs: Math.max(250, Math.floor(HISTORY_JOB_LEASE_SECONDS * 1_000 * 0.8)),
-      shouldCancel: async () => await db.groups.getHistoryJobStatus(job.id) === 'canceling',
-    }));
-    const cancellationRequested = outcome.canceled
-      || await db.groups.getHistoryJobStatus(job.id) === 'canceling';
+    const outcome = await timing.measure('profileSync', () =>
+      profileSync(group, progress, {
+        // Leave a safety margin for persisting/releasing after the browser work.
+        // This remains correct when HISTORY_JOB_LEASE_SEC is configured below
+        // the default 120 seconds.
+        deadlineMs: Math.max(250, Math.floor(HISTORY_JOB_LEASE_SECONDS * 1_000 * 0.8)),
+        shouldCancel: async () => (await db.groups.getHistoryJobStatus(job.id)) === 'canceling',
+      }),
+    );
+    const cancellationRequested =
+      outcome.canceled || (await db.groups.getHistoryJobStatus(job.id)) === 'canceling';
     Object.assign(timing.fields, { profileNextIndex: outcome.next?.index, profileDone: outcome.done });
     if (cancellationRequested) {
-      const stopped = await db.groups.markHistoryJobCanceled(job.id, {
-        fetchedCount: job.fetchedCount,
-        savedCount: job.savedCount,
-        cursorMid: job.cursorMid,
-      }, fence);
+      const stopped = await db.groups.markHistoryJobCanceled(
+        job.id,
+        {
+          fetchedCount: job.fetchedCount,
+          savedCount: job.savedCount,
+          cursorMid: job.cursorMid,
+        },
+        fence,
+      );
       if (stopped) await publishHistoryJobUpdate(publisher, stopped);
       else jobLog.warn('profile-sync cancellation lost its lease; another worker owns the job');
     } else if (outcome.done) {
-      const completed = await db.groups.completeHistoryJob(job.id, {
-        fetchedCount: job.fetchedCount,
-        savedCount: job.savedCount,
-        exhausted: false,
-        cursorMid: job.cursorMid,
-        pagesDone: job.pagesDone + 1,
-        completionReason: 'page-limit',
-      }, fence);
+      const completed = await db.groups.completeHistoryJob(
+        job.id,
+        {
+          fetchedCount: job.fetchedCount,
+          savedCount: job.savedCount,
+          exhausted: false,
+          cursorMid: job.cursorMid,
+          pagesDone: job.pagesDone + 1,
+          completionReason: 'page-limit',
+        },
+        fence,
+      );
       if (completed) {
         await publishHistoryJobUpdate(publisher, completed);
         await requeuePeriodic();
@@ -130,7 +158,10 @@ export async function runProfileSyncQuantum(
       if (released) {
         const updated = await db.groups.getHistoryJob(job.id);
         if (updated) await publishHistoryJobUpdate(publisher, updated);
-        jobLog.info({ phase: outcome.next.phase, index: outcome.next.index, total: outcome.next.uids.length }, 'profile-sync batch persisted; continuing');
+        jobLog.info(
+          { phase: outcome.next.phase, index: outcome.next.index, total: outcome.next.uids.length },
+          'profile-sync batch persisted; continuing',
+        );
       } else {
         jobLog.warn('profile-sync batch release lost its lease; another worker owns the job');
       }
@@ -160,7 +191,10 @@ export async function runProfileSyncQuantum(
       const failed = await db.groups.failHistoryJob(job.id, errorText, { attempts }, fence);
       if (failed) await publishHistoryJobUpdate(publisher, failed);
       await requeuePeriodic();
-      jobLog.warn({ ...errorSummaryLogFields(summary), attempts }, 'profile-sync job failed permanently; next periodic sync queued');
+      jobLog.warn(
+        { ...errorSummaryLogFields(summary), attempts },
+        'profile-sync job failed permanently; next periodic sync queued',
+      );
     } else {
       await db.groups.releaseHistoryJob(job.id, fence, {
         nextRunAt: 0,

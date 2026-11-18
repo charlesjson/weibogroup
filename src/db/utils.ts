@@ -4,12 +4,7 @@ export { messageIdOrderExpr } from './message-order.js';
 import { and, asc, desc, eq, inArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { alias, type AnyPgColumn, type SelectedFields } from 'drizzle-orm/pg-core';
-import {
-  groups,
-  messageAssets,
-  messages,
-  users,
-} from './schema.js';
+import { groups, messageAssets, messages, users } from './schema.js';
 import type * as schema from './schema.js';
 import { WEIBO_MEDIA_TYPES, WEIBO_MESSAGE_TYPES } from '../weibo/message-types.js';
 import { messageReadScopeConditions, type MessageReadScope } from './message-read-scope.js';
@@ -35,22 +30,36 @@ type SearchToken =
   | { kind: 'atom'; value: string; quoted: boolean }
   | { kind: 'and' | 'or' | 'not' | 'leftParen' | 'rightParen' };
 
-const MSGTYPE_ALIASES: Record<string, string> = {
-  img: 'image', image: 'image',
+export const MSGTYPE_ALIASES: Record<string, string> = {
+  img: 'image',
+  image: 'image',
   video: 'video',
   file: 'file',
-  audio: 'audio', voice: 'audio',
-  link: 'link', url: 'link',
-  emoticon: 'emoticon', emoji: 'emoticon',
-  red_envelope: 'red_envelope', redenvelope: 'red_envelope', hongbao: 'red_envelope',
-  system: 'system', system_notice: 'system',
+  audio: 'audio',
+  voice: 'audio',
+  link: 'link',
+  url: 'link',
+  emoticon: 'emoticon',
+  emoji: 'emoticon',
+  red_envelope: 'red_envelope',
+  redenvelope: 'red_envelope',
+  hongbao: 'red_envelope',
+  system: 'system',
+  system_notice: 'system',
   text: 'text',
   recall: 'recall',
 };
 
 function isTokenDelimiter(character: string | undefined): boolean {
-  return character === undefined || /\s/u.test(character)
-    || character === '(' || character === ')' || character === '&' || character === '|' || character === '!';
+  return (
+    character === undefined ||
+    /\s/u.test(character) ||
+    character === '(' ||
+    character === ')' ||
+    character === '&' ||
+    character === '|' ||
+    character === '!'
+  );
 }
 
 function tokenizeSearchQuery(raw: string): SearchToken[] {
@@ -265,15 +274,20 @@ export function parseSearchQuery(raw: string): ParsedSearchQuery {
   const all: SearchAtom[] = [];
   const positive: SearchAtom[] = [];
   collectSearchAtoms(expression, false, all, positive);
-  const terms = (atoms: SearchAtom[], kind: SearchAtom['kind']): string[] => atoms
-    .filter((atom) => atom.kind === kind)
-    .map((atom) => atom.kind === 'mediaType' ? atom.filter : atom.term);
+  const terms = (atoms: SearchAtom[], kind: SearchAtom['kind']): string[] =>
+    atoms
+      .filter((atom) => atom.kind === kind)
+      .map((atom) => (atom.kind === 'mediaType' ? atom.filter : atom.term));
   return {
     expression,
-    hasExplicitOperators: tokens.some((token: SearchToken): boolean => (
-      token.kind === 'and' || token.kind === 'or' || token.kind === 'not'
-      || token.kind === 'leftParen' || token.kind === 'rightParen'
-    )),
+    hasExplicitOperators: tokens.some(
+      (token: SearchToken): boolean =>
+        token.kind === 'and' ||
+        token.kind === 'or' ||
+        token.kind === 'not' ||
+        token.kind === 'leftParen' ||
+        token.kind === 'rightParen',
+    ),
     senderTerms: terms(all, 'sender'),
     textTerms: terms(all, 'text'),
     mediaTypeFilters: terms(all, 'mediaType'),
@@ -283,38 +297,68 @@ export function parseSearchQuery(raw: string): ParsedSearchQuery {
   };
 }
 
-type MessageSearchColumns = { [Key in 'accountId' | 'groupId' | 'messageId' | 'messageTime' | 'isDeleted'
-  | 'senderUid' | 'senderName' | 'content' | 'mediaType' | 'isSystem' | 'messageType' | 'rawJson']: AnyPgColumn };
+type MessageSearchColumns = {
+  [Key in
+    | 'accountId'
+    | 'groupId'
+    | 'messageId'
+    | 'messageTime'
+    | 'isDeleted'
+    | 'senderUid'
+    | 'senderName'
+    | 'content'
+    | 'mediaType'
+    | 'isSystem'
+    | 'messageType'
+    | 'rawJson']: AnyPgColumn;
+};
 
-function mediaTypeCondition(filter: string, columns: MessageSearchColumns = messages): SQL<unknown> {
+export function mediaTypeCondition(filter: string, columns: MessageSearchColumns = messages): SQL<unknown> {
   const category = MSGTYPE_ALIASES[filter];
   switch (category) {
-    case 'image': return sql`${columns.mediaType} = ${WEIBO_MEDIA_TYPES.IMAGE}`;
-    case 'video': return sql`${columns.mediaType} = ${WEIBO_MEDIA_TYPES.VIDEO}`;
-    case 'file': return sql`${columns.mediaType} = ${WEIBO_MEDIA_TYPES.FILE}`;
-    case 'link': return sql`${columns.mediaType} = ${WEIBO_MEDIA_TYPES.LINK}`;
-    case 'emoticon': return sql`${columns.mediaType} IN (${WEIBO_MEDIA_TYPES.EMOTICON_CARD}, ${WEIBO_MEDIA_TYPES.ANIMATED_EMOJI})`;
+    case 'image':
+      return sql`${columns.mediaType} = ${WEIBO_MEDIA_TYPES.IMAGE}`;
+    case 'video':
+      return sql`${columns.mediaType} = ${WEIBO_MEDIA_TYPES.VIDEO}`;
+    case 'file':
+      return sql`${columns.mediaType} = ${WEIBO_MEDIA_TYPES.FILE}`;
+    case 'link':
+      return sql`${columns.mediaType} = ${WEIBO_MEDIA_TYPES.LINK}`;
+    case 'emoticon':
+      return sql`${columns.mediaType} IN (${WEIBO_MEDIA_TYPES.EMOTICON_CARD}, ${WEIBO_MEDIA_TYPES.ANIMATED_EMOJI})`;
     case 'red_envelope': {
       // Keep this in sync with hasLinkedSharePayload: code 13 alone includes
       // profiles, webpages and other shares. Explicit packet payloads win.
       const shareItems = sql`jsonb_array_elements(CASE WHEN jsonb_typeof(${columns.rawJson}->'url_objects') = 'array'
         THEN ${columns.rawJson}->'url_objects' ELSE '[]'::jsonb END) AS linked_share(obj)`;
       const linkedPacket = sql`EXISTS (SELECT 1 FROM ${shareItems} WHERE ${or(
-        ...Array.from({ length: 4 }, (_, depth) => sql`linked_share.obj #>> ${`{${[...Array<string>(depth).fill('object'), 'object_type'].join(',')}}`} IN (${sql.join(RED_ENVELOPE_OBJECT_TYPES.map(type => sql`${type}`), sql`, `)})`),
+        ...Array.from(
+          { length: 4 },
+          (_, depth) =>
+            sql`linked_share.obj #>> ${`{${[...Array<string>(depth).fill('object'), 'object_type'].join(',')}}`} IN (${sql.join(
+              RED_ENVELOPE_OBJECT_TYPES.map((type) => sql`${type}`),
+              sql`, `,
+            )})`,
+        ),
       )})`;
       const explicitPacket = or(
-        ...RED_ENVELOPE_FIELDS.map(key => sql`jsonb_typeof(${columns.rawJson}->${key}) = 'object'`),
+        ...RED_ENVELOPE_FIELDS.map((key) => sql`jsonb_typeof(${columns.rawJson}->${key}) = 'object'`),
         linkedPacket,
       );
       return sql`${columns.mediaType} = ${WEIBO_MEDIA_TYPES.RED_ENVELOPE} AND (
         COALESCE((${explicitPacket}), FALSE) OR NOT EXISTS (SELECT 1 FROM ${shareItems} WHERE jsonb_typeof(linked_share.obj) = 'object' AND linked_share.obj <> '{}'::jsonb)
       )`;
     }
-    case 'system': return sql`${columns.isSystem} = 1`;
-    case 'recall': return sql`${columns.messageType} = ${WEIBO_MESSAGE_TYPES.RECALL}`;
-    case 'text': return sql`COALESCE(${columns.mediaType}, ${WEIBO_MEDIA_TYPES.TEXT}) = ${WEIBO_MEDIA_TYPES.TEXT}`;
-    case 'audio': return sql`(${columns.mediaType} = ${WEIBO_MEDIA_TYPES.AUDIO} OR EXISTS (SELECT 1 FROM ${messageAssets} WHERE ${messageAssets.accountId} = ${columns.accountId} AND ${messageAssets.groupId} = ${columns.groupId} AND ${messageAssets.messageId} = ${columns.messageId} AND (${messageAssets.assetType} = 'audio' OR (${messageAssets.assetType} = 'fid' AND ${messageAssets.title} = ${WEIBO_AUDIO_FID_MARKER}))))`;
-    default: return sql`FALSE`;
+    case 'system':
+      return sql`${columns.isSystem} = 1`;
+    case 'recall':
+      return sql`${columns.messageType} = ${WEIBO_MESSAGE_TYPES.RECALL}`;
+    case 'text':
+      return sql`COALESCE(${columns.mediaType}, ${WEIBO_MEDIA_TYPES.TEXT}) = ${WEIBO_MEDIA_TYPES.TEXT}`;
+    case 'audio':
+      return sql`(${columns.mediaType} = ${WEIBO_MEDIA_TYPES.AUDIO} OR EXISTS (SELECT 1 FROM ${messageAssets} WHERE ${messageAssets.accountId} = ${columns.accountId} AND ${messageAssets.groupId} = ${columns.groupId} AND ${messageAssets.messageId} = ${columns.messageId} AND (${messageAssets.assetType} = 'audio' OR (${messageAssets.assetType} = 'fid' AND ${messageAssets.title} = ${WEIBO_AUDIO_FID_MARKER}))))`;
+    default:
+      return sql`FALSE`;
   }
 }
 
@@ -351,11 +395,17 @@ function searchAtomCandidateKeys(
     )`);
   }
   const direction = pageBounds?.orderDesc ? desc : asc;
-  const candidateOrder = [candidateTime, candidateId, candidateMessages.messageId,
-    candidateMessages.accountId, candidateMessages.groupId].map(value => direction(value));
+  const candidateOrder = [
+    candidateTime,
+    candidateId,
+    candidateMessages.messageId,
+    candidateMessages.accountId,
+    candidateMessages.groupId,
+  ].map((value) => direction(value));
 
   const projection = (withTime: boolean) => ({
-    accountId: candidateMessages.accountId, groupId: candidateMessages.groupId,
+    accountId: candidateMessages.accountId,
+    groupId: candidateMessages.groupId,
     messageId: candidateMessages.messageId,
     ...(withTime ? { candidateTime: candidateTime.as('candidate_time') } : {}),
   });
@@ -363,16 +413,21 @@ function searchAtomCandidateKeys(
     const nameMatch = literalSenderCondition(candidateMessages.senderName, atom.term);
     const uidMatch = literalSenderCondition(candidateMessages.senderUid, atom.term);
     const condition = (extra: SQL) => and(...scopeConditions, extra);
-    const select = (extra: SQL) => db.select(projection(withTime)).from(candidateMessages).where(condition(extra));
+    const select = (extra: SQL) =>
+      db.select(projection(withTime)).from(candidateMessages).where(condition(extra));
     const parts: SQL[] = [
       select(and(sql`char_length(${candidateMessages.senderName}) <= 128`, nameMatch)!).getSQL(),
       select(and(sql`char_length(${candidateMessages.senderName}) > 128`, nameMatch)!).getSQL(),
       select(and(sql`char_length(${candidateMessages.senderUid}) <= 128`, uidMatch)!).getSQL(),
       select(and(sql`char_length(${candidateMessages.senderUid}) > 128`, uidMatch)!).getSQL(),
     ];
-    if (atom.kind === 'text') parts.push(select(literalContentCondition(candidateMessages.content, atom.term)).getSQL());
+    if (atom.kind === 'text')
+      parts.push(select(literalContentCondition(candidateMessages.content, atom.term)).getSQL());
     // A message may match several fields; remove overlap before any LIMIT.
-    return sql.join(parts.map(part => sql`(${part})`), sql` UNION `);
+    return sql.join(
+      parts.map((part) => sql`(${part})`),
+      sql` UNION `,
+    );
   };
   const directCandidates = directKeys(includeTime);
 
@@ -380,14 +435,38 @@ function searchAtomCandidateKeys(
   // branch once as a set of message keys. Keeping it uncorrelated prevents the
   // old plan from scanning users again for every candidate message row.
   const canonicalKeys = (withTime: boolean, bounded?: SearchPageBounds): SQL => {
-    const parts = [sql`char_length(${candidateMessages.senderUid}) <= 128`, sql`char_length(${candidateMessages.senderUid}) > 128`]
-      .map(lengthCondition => {
-        const query = db.select(projection(withTime)).from(candidateMessages)
-          .innerJoin(canonicalUsers, and(eq(canonicalUsers.accountId, candidateMessages.accountId), eq(canonicalUsers.uid, candidateMessages.senderUid)))
-          .where(and(...scopeConditions, lengthCondition, sql`${canonicalUsers.screenName} LIKE ${pattern} ESCAPE '\\'`));
-        return bounded ? query.orderBy(...candidateOrder).limit(bounded.limit).getSQL() : query.getSQL();
-      });
-    return sql.join(parts.map(part => sql`(${part})`), sql` UNION ALL `);
+    const parts = [
+      sql`char_length(${candidateMessages.senderUid}) <= 128`,
+      sql`char_length(${candidateMessages.senderUid}) > 128`,
+    ].map((lengthCondition) => {
+      const query = db
+        .select(projection(withTime))
+        .from(candidateMessages)
+        .innerJoin(
+          canonicalUsers,
+          and(
+            eq(canonicalUsers.accountId, candidateMessages.accountId),
+            eq(canonicalUsers.uid, candidateMessages.senderUid),
+          ),
+        )
+        .where(
+          and(
+            ...scopeConditions,
+            lengthCondition,
+            sql`${canonicalUsers.screenName} LIKE ${pattern} ESCAPE '\\'`,
+          ),
+        );
+      return bounded
+        ? query
+            .orderBy(...candidateOrder)
+            .limit(bounded.limit)
+            .getSQL()
+        : query.getSQL();
+    });
+    return sql.join(
+      parts.map((part) => sql`(${part})`),
+      sql` UNION ALL `,
+    );
   };
   // The outer tuple-IN predicate is duplicate-insensitive. UNION ALL avoids a
   // potentially large and otherwise pointless sort/hash step for broad terms.
@@ -432,68 +511,127 @@ function searchCursorCondition(columns: MessageSearchColumns, bounds?: SearchPag
 
 function searchPageOrder(columns: MessageSearchColumns, bounds: SearchPageBounds): SQL[] {
   const direction = bounds.orderDesc ? desc : asc;
-  return [sql`coalesce(${columns.messageTime}, 0)`, messageIdOrderExpr(columns.messageId),
-    columns.messageId, columns.accountId, columns.groupId].map(value => direction(value));
+  return [
+    sql`coalesce(${columns.messageTime}, 0)`,
+    messageIdOrderExpr(columns.messageId),
+    columns.messageId,
+    columns.accountId,
+    columns.groupId,
+  ].map((value) => direction(value));
 }
 
 /** Evaluate the exact expression on candidate rows, with one profile join. */
-function rowSearchCondition(expression: SearchExpression, columns: MessageSearchColumns, profileName: SQLWrapper): SQL {
+function rowSearchCondition(
+  expression: SearchExpression,
+  columns: MessageSearchColumns,
+  profileName: SQLWrapper,
+): SQL {
   if (expression.type === 'atom') {
     const atom = expression.atom;
     if (atom.kind === 'mediaType') return sql`coalesce((${mediaTypeCondition(atom.filter, columns)}), FALSE)`;
     const pattern = `%${escapeLikePattern(atom.term)}%`;
-    const terms: SQLWrapper[] = atom.kind === 'text' ? [columns.content, columns.senderName, columns.senderUid, profileName]
-      : [columns.senderName, columns.senderUid, profileName];
+    const terms: SQLWrapper[] =
+      atom.kind === 'text'
+        ? [columns.content, columns.senderName, columns.senderUid, profileName]
+        : [columns.senderName, columns.senderUid, profileName];
     // Each operand is non-nullable, so PostgreSQL can push the local parts of
     // a negated term before the profile join instead of evaluating every join.
-    return or(...terms.map(value => sql`coalesce(${value} LIKE ${pattern} ESCAPE '\\', FALSE)`))!;
+    return or(...terms.map((value) => sql`coalesce(${value} LIKE ${pattern} ESCAPE '\\', FALSE)`))!;
   }
-  if (expression.type === 'not') return sql`NOT (${rowSearchCondition(expression.expression, columns, profileName)})`;
+  if (expression.type === 'not')
+    return sql`NOT (${rowSearchCondition(expression.expression, columns, profileName)})`;
   const left = rowSearchCondition(expression.left, columns, profileName);
   const right = rowSearchCondition(expression.right, columns, profileName);
   return expression.type === 'and' ? sql`((${left}) AND (${right}))` : sql`((${left}) OR (${right}))`;
 }
 
-function mediaCandidateKeys(db: DrizzleDB, filter: string, scope: MessageReadScope, bounds?: SearchPageBounds, includeTime = false): SQL {
+function mediaCandidateKeys(
+  db: DrizzleDB,
+  filter: string,
+  scope: MessageReadScope,
+  bounds?: SearchPageBounds,
+  includeTime = false,
+): SQL {
   const candidate = alias(messages, 'search_media_messages');
-  const scopeConditions = [...messageReadScopeConditions(db, candidate, scope), searchCursorCondition(candidate, bounds)];
-  const keys = { accountId: candidate.accountId, groupId: candidate.groupId, messageId: candidate.messageId,
-    ...(includeTime ? { candidateTime: sql`coalesce(${candidate.messageTime}, 0)`.as('candidate_time') } : {}) };
+  const scopeConditions = [
+    ...messageReadScopeConditions(db, candidate, scope),
+    searchCursorCondition(candidate, bounds),
+  ];
+  const keys = {
+    accountId: candidate.accountId,
+    groupId: candidate.groupId,
+    messageId: candidate.messageId,
+    ...(includeTime
+      ? { candidateTime: sql`coalesce(${candidate.messageTime}, 0)`.as('candidate_time') }
+      : {}),
+  };
   const page = (condition: SQL): SQL => {
-    const query = db.select(keys).from(candidate).where(and(...scopeConditions, condition));
-    return bounds ? query.orderBy(...searchPageOrder(candidate, bounds)).limit(bounds.limit).getSQL() : query.getSQL();
+    const query = db
+      .select(keys)
+      .from(candidate)
+      .where(and(...scopeConditions, condition));
+    return bounds
+      ? query
+          .orderBy(...searchPageOrder(candidate, bounds))
+          .limit(bounds.limit)
+          .getSQL()
+      : query.getSQL();
   };
   if (MSGTYPE_ALIASES[filter] !== 'audio') return page(mediaTypeCondition(filter, candidate));
   // Audio is sparse. Resolve its two sources as keys instead of testing every
   // historical message against its attachments. Tuple-IN also deduplicates
   // messages with multiple audio attachments before applying LIMIT.
   const audioAssets = alias(messageAssets, 'search_audio_assets');
-  const assetConditions = [or(eq(audioAssets.assetType, 'audio'),
-    and(eq(audioAssets.assetType, 'fid'), eq(audioAssets.title, WEIBO_AUDIO_FID_MARKER)))];
+  const assetConditions = [
+    or(
+      eq(audioAssets.assetType, 'audio'),
+      and(eq(audioAssets.assetType, 'fid'), eq(audioAssets.title, WEIBO_AUDIO_FID_MARKER)),
+    ),
+  ];
   if (scope.accountId) assetConditions.push(eq(audioAssets.accountId, scope.accountId));
   if (scope.groupId) assetConditions.push(eq(audioAssets.groupId, scope.groupId));
-  const assetKeys = db.select({ accountId: audioAssets.accountId, groupId: audioAssets.groupId,
-    messageId: audioAssets.messageId }).from(audioAssets).where(and(...assetConditions));
-  const attachments = page(sql`(${candidate.accountId}, ${candidate.groupId}, ${candidate.messageId}) IN (${assetKeys})`);
+  const assetKeys = db
+    .select({
+      accountId: audioAssets.accountId,
+      groupId: audioAssets.groupId,
+      messageId: audioAssets.messageId,
+    })
+    .from(audioAssets)
+    .where(and(...assetConditions));
+  const attachments = page(
+    sql`(${candidate.accountId}, ${candidate.groupId}, ${candidate.messageId}) IN (${assetKeys})`,
+  );
   const encoded = page(eq(candidate.mediaType, WEIBO_MEDIA_TYPES.AUDIO));
   return sql`(${encoded}) UNION ALL (${attachments})`;
 }
 
-interface SearchAnchor { keys: SQL; cost: number; }
+interface SearchAnchor {
+  keys: SQL;
+  cost: number;
+}
 
 /** A necessary positive superset; never truncate it before evaluating AND. */
-function searchAnchor(db: DrizzleDB, expression: SearchExpression, scope: MessageReadScope, negated = false): SearchAnchor | undefined {
+function searchAnchor(
+  db: DrizzleDB,
+  expression: SearchExpression,
+  scope: MessageReadScope,
+  negated = false,
+): SearchAnchor | undefined {
   if (expression.type === 'atom') {
     if (negated) return undefined;
     const atom = expression.atom;
-    if (atom.kind === 'mediaType') return { keys: mediaCandidateKeys(db, atom.filter, scope, undefined, true), cost: 30 };
-    return { keys: searchAtomCandidateKeys(db, atom, scope, undefined, true),
-      cost: atom.kind === 'sender' ? 10 : Array.from(atom.term).length >= 3 ? 20 : 100 };
+    if (atom.kind === 'mediaType')
+      return { keys: mediaCandidateKeys(db, atom.filter, scope, undefined, true), cost: 30 };
+    return {
+      keys: searchAtomCandidateKeys(db, atom, scope, undefined, true),
+      cost: atom.kind === 'sender' ? 10 : Array.from(atom.term).length >= 3 ? 20 : 100,
+    };
   }
   if (expression.type === 'not') {
     return searchAnchor(db, expression.expression, scope, !negated);
   }
-  const left = searchAnchor(db, expression.left, scope, negated), right = searchAnchor(db, expression.right, scope, negated);
+  const left = searchAnchor(db, expression.left, scope, negated),
+    right = searchAnchor(db, expression.right, scope, negated);
   // De Morgan's law exposes required positive terms under nested NOT as well.
   if ((expression.type === 'and') !== negated) {
     // Prefer sender/indexable text over short substring operands. All other
@@ -505,10 +643,16 @@ function searchAnchor(db: DrizzleDB, expression: SearchExpression, scope: Messag
   return { keys: sql`(${left.keys}) UNION ALL (${right.keys})`, cost: Math.max(left.cost, right.cost) + 1 };
 }
 
-export function expressionCandidateKeys(db: DrizzleDB, expression: SearchExpression, scope: MessageReadScope, bounds?: SearchPageBounds): SQL {
-  if (expression.type === 'atom') return expression.atom.kind === 'mediaType'
-    ? mediaCandidateKeys(db, expression.atom.filter, scope, bounds)
-    : searchAtomCandidateKeys(db, expression.atom, scope, bounds);
+export function expressionCandidateKeys(
+  db: DrizzleDB,
+  expression: SearchExpression,
+  scope: MessageReadScope,
+  bounds?: SearchPageBounds,
+): SQL {
+  if (expression.type === 'atom')
+    return expression.atom.kind === 'mediaType'
+      ? mediaCandidateKeys(db, expression.atom.filter, scope, bounds)
+      : searchAtomCandidateKeys(db, expression.atom, scope, bounds);
   if (expression.type === 'or') {
     // A complete branch may be bounded independently, including an AND/NOT
     // subtree, only after that branch's full predicate has been applied.
@@ -518,31 +662,49 @@ export function expressionCandidateKeys(db: DrizzleDB, expression: SearchExpress
   const candidate = alias(messages, 'search_boolean_messages');
   const profile = alias(users, 'search_boolean_users');
   const anchor = searchAnchor(db, expression, scope);
-  const conditions = [...messageReadScopeConditions(db, candidate, scope), searchCursorCondition(candidate, bounds),
-    rowSearchCondition(expression, candidate, profile.screenName)];
-  const selection = { accountId: candidate.accountId, groupId: candidate.groupId, messageId: candidate.messageId };
+  const conditions = [
+    ...messageReadScopeConditions(db, candidate, scope),
+    searchCursorCondition(candidate, bounds),
+    rowSearchCondition(expression, candidate, profile.screenName),
+  ];
+  const selection = {
+    accountId: candidate.accountId,
+    groupId: candidate.groupId,
+    messageId: candidate.messageId,
+  };
   if (anchor && bounds) {
     // Sort only the skinny positive keys. A lateral OFFSET 0 fence keeps exact
     // row/profile evaluation after that sort, and the ordered nested loop can
     // stop once enough matches pass. No seed LIMIT can discard older matches.
     const ordered = 'ordered_search_keys';
-    const matched = db.select(selection).from(candidate)
-      .leftJoin(profile, and(eq(profile.accountId, candidate.accountId), eq(profile.uid, candidate.senderUid)))
-      .where(and(...conditions,
-        eq(candidate.accountId, sql.raw(`${ordered}.account_id`)),
-        eq(candidate.groupId, sql.raw(`${ordered}.group_id`)),
-        eq(candidate.messageId, sql.raw(`${ordered}.message_id`))));
+    const matched = db
+      .select(selection)
+      .from(candidate)
+      .leftJoin(
+        profile,
+        and(eq(profile.accountId, candidate.accountId), eq(profile.uid, candidate.senderUid)),
+      )
+      .where(
+        and(
+          ...conditions,
+          eq(candidate.accountId, sql.raw(`${ordered}.account_id`)),
+          eq(candidate.groupId, sql.raw(`${ordered}.group_id`)),
+          eq(candidate.messageId, sql.raw(`${ordered}.message_id`)),
+        ),
+      );
     const direction = bounds.orderDesc ? sql`DESC` : sql`ASC`;
     const keyOrder = (name: string): SQL => sql`${sql.raw(`${name}.candidate_time`)} ${direction},
       ${sql.raw(`${name}.candidate_id_order`)} ${direction},
       ${sql.raw(`${name}.message_id`)} ${direction}, ${sql.raw(`${name}.account_id`)} ${direction},
       ${sql.raw(`${name}.group_id`)} ${direction}`;
     const cursor = bounds.cursor;
-    const afterCursor = cursor ? sql`WHERE (distinct_search_keys.candidate_time,
+    const afterCursor = cursor
+      ? sql`WHERE (distinct_search_keys.candidate_time,
       distinct_search_keys.candidate_id_order, distinct_search_keys.message_id,
       distinct_search_keys.account_id, distinct_search_keys.group_id) ${bounds.orderDesc ? sql`<` : sql`>`}
       (${cursor.messageTime}, ${messageIdOrderExpr(cursor.messageId)}, ${cursor.messageId},
-        ${cursor.accountId}, ${cursor.groupId})` : sql``;
+        ${cursor.accountId}, ${cursor.groupId})`
+      : sql``;
     return sql`WITH boolean_search_candidates AS MATERIALIZED (${anchor.keys})
       SELECT matched_search_keys.account_id, matched_search_keys.group_id, matched_search_keys.message_id
       FROM (SELECT * FROM (SELECT DISTINCT account_id, group_id, message_id, candidate_time,
@@ -552,12 +714,20 @@ export function expressionCandidateKeys(db: DrizzleDB, expression: SearchExpress
       CROSS JOIN LATERAL (${matched} OFFSET 0) matched_search_keys
       ORDER BY ${keyOrder(ordered)} LIMIT ${bounds.limit}`;
   }
-  if (anchor) conditions.push(sql`(${candidate.accountId}, ${candidate.groupId}, ${candidate.messageId})
+  if (anchor)
+    conditions.push(sql`(${candidate.accountId}, ${candidate.groupId}, ${candidate.messageId})
     IN (SELECT account_id, group_id, message_id FROM boolean_search_candidates)`);
-  const query = db.select(selection)
-    .from(candidate).leftJoin(profile, and(eq(profile.accountId, candidate.accountId), eq(profile.uid, candidate.senderUid)))
+  const query = db
+    .select(selection)
+    .from(candidate)
+    .leftJoin(profile, and(eq(profile.accountId, candidate.accountId), eq(profile.uid, candidate.senderUid)))
     .where(and(...conditions));
-  const selected = bounds ? query.orderBy(...searchPageOrder(candidate, bounds)).limit(bounds.limit).getSQL() : query.getSQL();
+  const selected = bounds
+    ? query
+        .orderBy(...searchPageOrder(candidate, bounds))
+        .limit(bounds.limit)
+        .getSQL()
+    : query.getSQL();
   return anchor ? sql`WITH boolean_search_candidates AS MATERIALIZED (${anchor.keys}) ${selected}` : selected;
 }
 
@@ -597,13 +767,24 @@ type DrizzleDB = NodePgDatabase<typeof schema>;
  * planner overestimates Unicode substring matches. OFFSET 0 prevents a broad
  * archive scan from being moved in front of the primary-key lookups. */
 export function rankedMessageSource(db: DrizzleDB, keys: SQL): SQL {
-  const lookup = db.select({ accountId: messages.accountId, groupId: messages.groupId,
-    messageId: messages.messageId, messageTime: messages.messageTime,
-    senderUid: messages.senderUid, senderName: messages.senderName, content: messages.content })
-    .from(messages).where(and(
-      eq(messages.accountId, sql`ranked_message_keys.account_id`),
-      eq(messages.groupId, sql`ranked_message_keys.group_id`),
-      eq(messages.messageId, sql`ranked_message_keys.message_id`)));
+  const lookup = db
+    .select({
+      accountId: messages.accountId,
+      groupId: messages.groupId,
+      messageId: messages.messageId,
+      messageTime: messages.messageTime,
+      senderUid: messages.senderUid,
+      senderName: messages.senderName,
+      content: messages.content,
+    })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.accountId, sql`ranked_message_keys.account_id`),
+        eq(messages.groupId, sql`ranked_message_keys.group_id`),
+        eq(messages.messageId, sql`ranked_message_keys.message_id`),
+      ),
+    );
   return sql`(SELECT ranked_message_rows.* FROM (SELECT DISTINCT account_id, group_id, message_id
     FROM (${keys}) ranked_key_sources) ranked_message_keys
     CROSS JOIN LATERAL (${lookup} OFFSET 0) ranked_message_rows) AS messages`;
@@ -619,13 +800,14 @@ export async function assetsForRows(
   rows: Array<Record<string, unknown>>,
 ): Promise<Map<string, Array<Record<string, unknown>>>> {
   const grouped = new Map<string, Array<Record<string, unknown>>>();
-  const linksByMessage = new Map(rows.map(row => [messageKey(row), linkedShareMetadata(row.rawJson)]));
+  const linksByMessage = new Map(rows.map((row) => [messageKey(row), linkedShareMetadata(row.rawJson)]));
   const chunkSize = 500;
   for (let start = 0; start < rows.length; start += chunkSize) {
     const chunk = rows.slice(start, start + chunkSize);
     const scopes = new Map<string, { accountId: string; groupId: string; messageIds: string[] }>();
     for (const row of chunk) {
-      const accountId = String(row.accountId), groupId = String(row.groupId);
+      const accountId = String(row.accountId),
+        groupId = String(row.groupId);
       const key = JSON.stringify([accountId, groupId]);
       const scope = scopes.get(key) ?? { accountId, groupId, messageIds: [] };
       scope.messageIds.push(String(row.messageId));
@@ -633,12 +815,16 @@ export async function assetsForRows(
     }
     // A tuple-IN list expands to one bitmap scan per message in PostgreSQL.
     // Factor the account/group prefix so each scope uses a single ID lookup.
-    const condition = or(...[...scopes.values()].map(scope => and(
-      eq(messageAssets.accountId, scope.accountId),
-      eq(messageAssets.groupId, scope.groupId),
-      inArray(messageAssets.messageId, scope.messageIds),
-    )))!;
-    const assets = await db
+    const condition = or(
+      ...[...scopes.values()].map((scope) =>
+        and(
+          eq(messageAssets.accountId, scope.accountId),
+          eq(messageAssets.groupId, scope.groupId),
+          inArray(messageAssets.messageId, scope.messageIds),
+        ),
+      ),
+    )!;
+    const assets = (await db
       .select({
         accountId: messageAssets.accountId,
         groupId: messageAssets.groupId,
@@ -652,7 +838,7 @@ export async function assetsForRows(
       .from(messageAssets)
       .where(condition)
       .orderBy(asc(messageAssets.assetType), asc(messageAssets.id))
-      .execute() as unknown as Array<Record<string, unknown>>;
+      .execute()) as unknown as Array<Record<string, unknown>>;
     for (const row of assets) {
       if (isIdentityAsset(row)) continue;
       const asset = presentAsset(row, linksByMessage.get(messageKey(row)));
@@ -685,41 +871,63 @@ export async function queryMessages(
     offset?: number;
   } = {},
 ): Promise<Array<Record<string, unknown>>> {
-  const order: SQL[] = options.orderBy ?? (orderDesc
-    ? [
-      desc(messageTimeOrderExpr),
-      sql`${messageIdOrderExpr(messages.messageId)} DESC`,
-      desc(messages.messageId),
-      desc(messages.accountId),
-      desc(messages.groupId),
-    ]
-    : [
-      asc(messageTimeOrderExpr),
-      sql`${messageIdOrderExpr(messages.messageId)} ASC`,
-      asc(messages.messageId),
-      asc(messages.accountId),
-      asc(messages.groupId),
-    ]);
+  const order: SQL[] =
+    options.orderBy ??
+    (orderDesc
+      ? [
+          desc(messageTimeOrderExpr),
+          sql`${messageIdOrderExpr(messages.messageId)} DESC`,
+          desc(messages.messageId),
+          desc(messages.accountId),
+          desc(messages.groupId),
+        ]
+      : [
+          asc(messageTimeOrderExpr),
+          sql`${messageIdOrderExpr(messages.messageId)} ASC`,
+          asc(messages.messageId),
+          asc(messages.accountId),
+          asc(messages.groupId),
+        ]);
   // Select the bounded page before joining profile/group data or reading wide
   // JSON fields. Otherwise a common search term enriches every match before
   // sorting and discarding all but `limit` rows, amplifying cold reads.
   const rankBeforePagination = !!(options.searchScore && options.orderBy);
-  const scoreCandidates = db.select({ accountId: messages.accountId, groupId: messages.groupId,
-    messageId: messages.messageId, messageTime: messages.messageTime,
-    senderUid: messages.senderUid, senderName: messages.senderName, content: messages.content })
-    .from(messages).where(options.rankCandidateWhere ?? where);
-  const page = db.select({
-    accountId: sql<string>`${messages.accountId}`.as('account_id'),
-    groupId: sql<string>`${messages.groupId}`.as('group_id'),
-    messageId: sql<string>`${messages.messageId}`.as('message_id'),
-    ...(rankBeforePagination && options.searchScore ? { searchScore: options.searchScore.as('page_search_score') } : {}),
-  })
-    .from(rankBeforePagination ? options.rankCandidateKeys
-      ? rankedMessageSource(db, options.rankCandidateKeys) : sql`(${scoreCandidates} OFFSET 0) AS messages` : messages)
+  const scoreCandidates = db
+    .select({
+      accountId: messages.accountId,
+      groupId: messages.groupId,
+      messageId: messages.messageId,
+      messageTime: messages.messageTime,
+      senderUid: messages.senderUid,
+      senderName: messages.senderName,
+      content: messages.content,
+    })
+    .from(messages)
+    .where(options.rankCandidateWhere ?? where);
+  const page = db
+    .select({
+      accountId: sql<string>`${messages.accountId}`.as('account_id'),
+      groupId: sql<string>`${messages.groupId}`.as('group_id'),
+      messageId: sql<string>`${messages.messageId}`.as('message_id'),
+      ...(rankBeforePagination && options.searchScore
+        ? { searchScore: options.searchScore.as('page_search_score') }
+        : {}),
+    })
+    .from(
+      rankBeforePagination
+        ? options.rankCandidateKeys
+          ? rankedMessageSource(db, options.rankCandidateKeys)
+          : sql`(${scoreCandidates} OFFSET 0) AS messages`
+        : messages,
+    )
     // Scoring uses this one profile join instead of correlated lookups for
     // every term and candidate. With no score the FALSE join is eliminated.
-    .leftJoin(users, rankBeforePagination
-      ? and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)) : sql`FALSE`)
+    .leftJoin(
+      users,
+      rankBeforePagination
+        ? and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid))
+        : sql`FALSE`,
+    )
     .where(rankBeforePagination ? options.rankCursorWhere : where)
     .orderBy(...order)
     .limit(limit)
@@ -733,7 +941,9 @@ export async function queryMessages(
     messageId: messages.messageId,
     messageTime: messages.messageTime,
     senderUid: messages.senderUid,
-    senderName: sql<string | null>`coalesce(nullif(${messages.senderName}, ''), nullif(${users.screenName}, ''))`,
+    senderName: sql<
+      string | null
+    >`coalesce(nullif(${messages.senderName}, ''), nullif(${users.screenName}, ''))`,
     senderAvatarUrl: users.avatarUrl,
     senderProfileUrl: users.profileUrl,
     content: messages.content,
@@ -752,11 +962,14 @@ export async function queryMessages(
   return db
     .select(selection)
     .from(page)
-    .innerJoin(messages, and(
-      eq(messages.accountId, sql`"message_page"."account_id"`),
-      eq(messages.groupId, sql`"message_page"."group_id"`),
-      eq(messages.messageId, sql`"message_page"."message_id"`),
-    ))
+    .innerJoin(
+      messages,
+      and(
+        eq(messages.accountId, sql`"message_page"."account_id"`),
+        eq(messages.groupId, sql`"message_page"."group_id"`),
+        eq(messages.messageId, sql`"message_page"."message_id"`),
+      ),
+    )
     .leftJoin(groups, and(eq(groups.accountId, messages.accountId), eq(groups.groupId, messages.groupId)))
     .leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))
     .orderBy(...order)

@@ -23,13 +23,18 @@ export function buildAccountWorkerHealth(
   now: number,
 ): Map<string, AccountWorkerHealth> {
   const heartbeatByWorker = new Map(heartbeats.map((heartbeat) => [heartbeat.workerKey, heartbeat]));
-  return new Map(accounts.map((account) => {
-    const workerKey = account.configId || account.accountId;
-    const heartbeat = heartbeatByWorker.get(workerKey);
-    return [account.accountId, {
-      workerKey,
-      heartbeat,
-      online: isWorkerHeartbeatOnline(heartbeat?.lastBeatAt, now),
-    }];
-  }));
+  return new Map(
+    accounts.map((account) => {
+      const workerKey = account.configId || account.accountId;
+      const heartbeat = heartbeatByWorker.get(workerKey);
+      return [
+        account.accountId,
+        {
+          workerKey,
+          heartbeat,
+          online: isWorkerHeartbeatOnline(heartbeat?.lastBeatAt, now),
+        },
+      ];
+    }),
+  );
 }

@@ -8,7 +8,13 @@ import { buildUserMessagesExport } from '../../exports/user-export.js';
 import { parseDayRange } from './common.js';
 
 export class ExportRequestError extends Error {
-  constructor(readonly code: string, message: string, readonly statusCode = 400) { super(message); }
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly statusCode = 400,
+  ) {
+    super(message);
+  }
 }
 
 /** Shared UI/AI entry point over the existing queue, renderers and admission slot. */
@@ -20,7 +26,7 @@ export class ExportService {
   }
 
   private async requireGroup(ownerUserId: string, accountId: string, groupId: string): Promise<void> {
-    if (!await this.context.db.groups.getGroup(accountId, groupId, ownerUserId)) {
+    if (!(await this.context.db.groups.getGroup(accountId, groupId, ownerUserId))) {
       throw new ExportRequestError('GROUP_NOT_FOUND', 'Group not found', 404);
     }
   }
@@ -30,11 +36,25 @@ export class ExportService {
     if (!resolved.ok) throw new ExportRequestError(resolved.code, resolved.error);
     const { accountId, groupId, format = 'csv' } = input;
     await this.requireGroup(ownerUserId, accountId, groupId);
-    return this.jobs.submit(ownerUserId, { kind: 'messages', accountId, groupId, format },
-      signal => runBackgroundExport(async activeSignal => {
-        const { artifact, exported } = await buildMessageExportArtifact(this.context, input, resolved, ownerUserId, activeSignal);
-        return { ...artifact, result: { messageCount: exported.rows.length, rowLimit: exported.rowLimit, truncated: exported.truncated } };
-      }, signal));
+    return this.jobs.submit(ownerUserId, { kind: 'messages', accountId, groupId, format }, (signal) =>
+      runBackgroundExport(async (activeSignal) => {
+        const { artifact, exported } = await buildMessageExportArtifact(
+          this.context,
+          input,
+          resolved,
+          ownerUserId,
+          activeSignal,
+        );
+        return {
+          ...artifact,
+          result: {
+            messageCount: exported.rows.length,
+            rowLimit: exported.rowLimit,
+            truncated: exported.truncated,
+          },
+        };
+      }, signal),
+    );
   }
 
   async createUser(ownerUserId: string, input: AdminUserExportQuery) {
@@ -42,31 +62,59 @@ export class ExportService {
     const range = parseDayRange(from, to, this.context.config.timezone);
     if (!range.ok) throw new ExportRequestError(range.code, range.error);
     await this.requireGroup(ownerUserId, accountId, groupId);
-    return this.jobs.submit(ownerUserId, { kind: 'user', accountId, groupId, format },
-      signal => runBackgroundExport(async activeSignal => {
-        const artifact = await buildUserMessagesExport(this.context, {
-          accountId, groupId, senderUid, from, to, format, locale,
-          fromTs: range.fromTs, toTs: range.toTs, signal: activeSignal,
-        }, ownerUserId);
+    return this.jobs.submit(ownerUserId, { kind: 'user', accountId, groupId, format }, (signal) =>
+      runBackgroundExport(async (activeSignal) => {
+        const artifact = await buildUserMessagesExport(
+          this.context,
+          {
+            accountId,
+            groupId,
+            senderUid,
+            from,
+            to,
+            format,
+            locale,
+            fromTs: range.fromTs,
+            toTs: range.toTs,
+            signal: activeSignal,
+          },
+          ownerUserId,
+        );
         if (!artifact) throw new Error('NO_MESSAGES');
-        return { ...artifact, result: {
-          messageCount: artifact.messageCount, truncated: artifact.truncated,
-          assetCount: artifact.assetCount, failedAssetCount: artifact.failedAssetCount,
-        } };
-      }, signal));
+        return {
+          ...artifact,
+          result: {
+            messageCount: artifact.messageCount,
+            truncated: artifact.truncated,
+            assetCount: artifact.assetCount,
+            failedAssetCount: artifact.failedAssetCount,
+          },
+        };
+      }, signal),
+    );
   }
 
-  list(ownerUserId: string) { return this.jobs.list(ownerUserId); }
-  get(id: string, ownerUserId: string) { return this.jobs.get(id, ownerUserId); }
-  open(id: string, ownerUserId: string) { return this.jobs.open(id, ownerUserId); }
-  close() { return this.jobs.close(); }
+  list(ownerUserId: string) {
+    return this.jobs.list(ownerUserId);
+  }
+  get(id: string, ownerUserId: string) {
+    return this.jobs.get(id, ownerUserId);
+  }
+  open(id: string, ownerUserId: string) {
+    return this.jobs.open(id, ownerUserId);
+  }
+  close() {
+    return this.jobs.close();
+  }
 }
 
 /** A single persisted queue per Viewer; both surfaces see the same jobs/quota. */
 export function getExportService(context: ViewerContext): ExportService {
   if (!context.exportService) {
     context.exportService = new ExportService(context);
-    context.app.addHook('onClose', async () => { await context.exportService!.close(); });
+    context.app.addHook('onClose', async () => {
+      await context.exportService!.close();
+    });
   }
   return context.exportService;
 }

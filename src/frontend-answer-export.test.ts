@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import {
-  buildAnswerMarkdown,
-  type AnswerExportDocument,
-} from '../frontend/src/utils/answer-export.js';
+import { buildAnswerMarkdown, type AnswerExportDocument } from '../frontend/src/utils/answer-export.js';
 
 const document: AnswerExportDocument = {
   title: '提问 · 总结昨天',

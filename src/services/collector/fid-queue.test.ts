@@ -15,7 +15,10 @@ describe('FidWorkQueue characterization', () => {
   beforeEach(async () => {
     db = await createTestDatabase();
     await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'acc-fid', profileDir: '/tmp/acc-fid' });
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'acc-fid',
+      profileDir: '/tmp/acc-fid',
+    });
     await db.groups.upsertGroup('acc-fid', 'group-fid', 'Fid Group');
     for (const messageId of ['msg-1', 'msg-2', 'msg-3', 'msg-4', 'msg-5', 'msg-6']) {
       await db.messages.upsertMessage({
@@ -46,7 +49,7 @@ describe('FidWorkQueue characterization', () => {
   }
 
   function assetsOf(message: Record<string, unknown> | undefined): Array<Record<string, unknown>> {
-    return Array.isArray(message?.assets) ? message.assets as Array<Record<string, unknown>> : [];
+    return Array.isArray(message?.assets) ? (message.assets as Array<Record<string, unknown>>) : [];
   }
 
   test('merges duplicate pending work for the same fid', async () => {
@@ -67,11 +70,21 @@ describe('FidWorkQueue characterization', () => {
     gateTwo.resolve({ filename: 'active-2' });
     await queue.drain(1_000);
 
-    const messages = await db.messages.listMessages({ accountId: 'acc-fid', groupId: 'group-fid', limit: 10 });
+    const messages = await db.messages.listMessages({
+      accountId: 'acc-fid',
+      groupId: 'group-fid',
+      limit: 10,
+    });
     const msg2 = messages.find((message) => message.messageId === 'msg-2');
     const msg3 = messages.find((message) => message.messageId === 'msg-3');
-    assert.equal(assetsOf(msg2).some((asset) => asset.assetKey === 'fid-shared'), true);
-    assert.equal(assetsOf(msg3).some((asset) => asset.assetKey === 'fid-shared'), true);
+    assert.equal(
+      assetsOf(msg2).some((asset) => asset.assetKey === 'fid-shared'),
+      true,
+    );
+    assert.equal(
+      assetsOf(msg3).some((asset) => asset.assetKey === 'fid-shared'),
+      true,
+    );
   });
 
   test('drops the oldest pending entries when the queue exceeds its cap', async () => {
@@ -94,12 +107,25 @@ describe('FidWorkQueue characterization', () => {
     gateTwo.resolve({ filename: 'active-2' });
     await queue.drain(1_000);
 
-    const messages = await db.messages.listMessages({ accountId: 'acc-fid', groupId: 'group-fid', limit: 10 });
+    const messages = await db.messages.listMessages({
+      accountId: 'acc-fid',
+      groupId: 'group-fid',
+      limit: 10,
+    });
     const msg3 = messages.find((message) => message.messageId === 'msg-3');
     const msg4 = messages.find((message) => message.messageId === 'msg-4');
-    assert.equal(assetsOf(msg3).some((asset) => asset.assetKey === 'fid-drop'), false);
-    assert.equal(assetsOf(msg3).some((asset) => asset.assetKey === 'fid-keep-1'), true);
-    assert.equal(assetsOf(msg4).some((asset) => asset.assetKey === 'fid-keep-2'), true);
+    assert.equal(
+      assetsOf(msg3).some((asset) => asset.assetKey === 'fid-drop'),
+      false,
+    );
+    assert.equal(
+      assetsOf(msg3).some((asset) => asset.assetKey === 'fid-keep-1'),
+      true,
+    );
+    assert.equal(
+      assetsOf(msg4).some((asset) => asset.assetKey === 'fid-keep-2'),
+      true,
+    );
   });
 
   test('drain stops at its deadline and discards leftover pending work', async () => {
@@ -120,12 +146,22 @@ describe('FidWorkQueue characterization', () => {
     activeTwo.resolve({ filename: 'active-2' });
     await new Promise((resolve) => setTimeout(resolve, 25));
 
-    const messages = await db.messages.listMessages({ accountId: 'acc-fid', groupId: 'group-fid', limit: 10 });
+    const messages = await db.messages.listMessages({
+      accountId: 'acc-fid',
+      groupId: 'group-fid',
+      limit: 10,
+    });
     const msg1 = messages.find((message) => message.messageId === 'msg-1');
     const msg2 = messages.find((message) => message.messageId === 'msg-2');
     const msg3 = messages.find((message) => message.messageId === 'msg-3');
-    assert.equal(assetsOf(msg1).some((asset) => asset.assetKey === 'fid-active-1'), true);
-    assert.equal(assetsOf(msg2).some((asset) => asset.assetKey === 'fid-active-2'), true);
+    assert.equal(
+      assetsOf(msg1).some((asset) => asset.assetKey === 'fid-active-1'),
+      true,
+    );
+    assert.equal(
+      assetsOf(msg2).some((asset) => asset.assetKey === 'fid-active-2'),
+      true,
+    );
     assert.equal(assetsOf(msg3).length, 0);
   });
 });

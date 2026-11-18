@@ -2,7 +2,10 @@ import type { AiAnalysisKind } from '../../db/repo/ai-analysis-jobs.js';
 import { ASK_TEMPLATE_ID } from './ask.js';
 import { SUMMARY_TEMPLATE_ID } from './summary.js';
 
-export interface PromptOperationMetadata { id: string; version: number }
+export interface PromptOperationMetadata {
+  id: string;
+  version: number;
+}
 export const PROMPT_TEMPLATE_VERSION = 1;
 /** Snapshot marker for pre-catalog ask jobs whose operation was question-routed at runtime. */
 export const LEGACY_ASK_ROUTING_TEMPLATE_ID = 'conversation.legacy-ask-routing.v1';

@@ -80,7 +80,10 @@ async function readBoundedResponse(
       }
       chunks.push(value);
     }
-    return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)), total).toString('utf8');
+    return Buffer.concat(
+      chunks.map((chunk) => Buffer.from(chunk)),
+      total,
+    ).toString('utf8');
   } catch (error) {
     void reader.cancel().catch(() => undefined);
     throw error;
@@ -98,33 +101,30 @@ export async function boundedFetch(
   // the caller wants to keep waiting. This is used by the interactive LLM
   // analysis path, where a slow provider response is preferable to a local
   // timeout followed by a duplicate completion request.
-  const hasTimeout: boolean = options.timeoutMs !== undefined
-    && Number.isFinite(options.timeoutMs)
-    && options.timeoutMs > 0;
+  const hasTimeout: boolean =
+    options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0;
   const controller: AbortController | undefined = hasTimeout ? new AbortController() : undefined;
   let timedOut = false;
   let rejectTimeout: ((reason?: unknown) => void) | undefined;
   const timeoutPromise: Promise<never> | undefined = hasTimeout
     ? new Promise<never>((_resolve, reject) => {
-      rejectTimeout = reject;
-    })
+        rejectTimeout = reject;
+      })
     : undefined;
   const timeout: ReturnType<typeof setTimeout> | undefined = hasTimeout
     ? setTimeout(() => {
-      timedOut = true;
-      controller?.abort();
-      rejectTimeout?.(new Error('bounded fetch timed out'));
-    }, options.timeoutMs as number)
+        timedOut = true;
+        controller?.abort();
+        rejectTimeout?.(new Error('bounded fetch timed out'));
+      }, options.timeoutMs as number)
     : undefined;
 
   let response: Response;
   try {
-    const responsePromise: Promise<Response> = Promise.resolve().then(
-      () => (options.fetch ?? fetch)(input, controller ? { ...init, signal: controller.signal } : init),
+    const responsePromise: Promise<Response> = Promise.resolve().then(() =>
+      (options.fetch ?? fetch)(input, controller ? { ...init, signal: controller.signal } : init),
     );
-    response = timeoutPromise
-      ? await Promise.race([responsePromise, timeoutPromise])
-      : await responsePromise;
+    response = timeoutPromise ? await Promise.race([responsePromise, timeoutPromise]) : await responsePromise;
   } catch {
     if (timeout !== undefined) clearTimeout(timeout);
     if (timedOut) {
@@ -140,11 +140,7 @@ export async function boundedFetch(
   }
 
   try {
-    const responseText = await readBoundedResponse(
-      response,
-      options.maxResponseBytes,
-      timeoutPromise,
-    );
+    const responseText = await readBoundedResponse(response, options.maxResponseBytes, timeoutPromise);
     if (timeout !== undefined) clearTimeout(timeout);
     return { response, responseText };
   } catch (error) {
@@ -157,10 +153,6 @@ export async function boundedFetch(
       );
     }
     if (error instanceof BoundedFetchError) throw error;
-    throw new BoundedFetchError(
-      'response_read_failed',
-      'response body could not be read',
-      response.status,
-    );
+    throw new BoundedFetchError('response_read_failed', 'response body could not be read', response.status);
   }
 }

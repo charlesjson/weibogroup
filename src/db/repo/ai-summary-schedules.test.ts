@@ -40,7 +40,12 @@ describe('AiSummarySchedulesRepo manual trigger recovery', () => {
       const running = await db.aiAnalysisJobs.claim(job.id);
       assert.ok(running);
       assert.ok(running.claimToken);
-      await db.aiAnalysisJobs.fail(job.id, running.claimToken, 'LLM_PROVIDER_OUTPUT_TRUNCATED', 'provider output truncated');
+      await db.aiAnalysisJobs.fail(
+        job.id,
+        running.claimToken,
+        'LLM_PROVIDER_OUTPUT_TRUNCATED',
+        'provider output truncated',
+      );
       await db.aiSummarySchedules.markRunSubmitted(first.id, job.id, now);
 
       const retry = await db.aiSummarySchedules.triggerForOwner(schedule.id, BOOTSTRAP_OWNER_ID, now + 1);

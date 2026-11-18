@@ -42,7 +42,12 @@ export function boundaryFileSlug(input: string): string {
 }
 
 function filterFileSlug(input: string): string {
-  return input.trim().replace(/[^\p{L}\p{N}._-]+/gu, '_').replace(/^_+|_+$/g, '') || 'filter';
+  return (
+    input
+      .trim()
+      .replace(/[^\p{L}\p{N}._-]+/gu, '_')
+      .replace(/^_+|_+$/g, '') || 'filter'
+  );
 }
 
 export function verificationOutputFilename(
@@ -54,7 +59,9 @@ export function verificationOutputFilename(
   const suffix = [
     accountFilter ? `account-${filterFileSlug(accountFilter)}` : '',
     groupFilter ? `group-${filterFileSlug(groupFilter)}` : '',
-  ].filter(Boolean).join('-');
+  ]
+    .filter(Boolean)
+    .join('-');
   return `verify-range-${boundaryFileSlug(fromDate)}-${boundaryFileSlug(toDate)}${suffix ? `-${suffix}` : ''}.json`;
 }
 
@@ -80,11 +87,15 @@ const SUCCESSFUL_STOP_REASONS = new Set<VerificationStopReason>(['range-start'])
 
 export function verificationExitCode(results: readonly VerificationResultSummary[]): 0 | 2 | 3 {
   if (results.length === 0) return 3;
-  if (results.some((result) => (
-    !Number.isSafeInteger(result.missingCount)
-    || result.missingCount < 0
-    || !SUCCESSFUL_STOP_REASONS.has(result.stoppedReason)
-  ))) return 3;
+  if (
+    results.some(
+      (result) =>
+        !Number.isSafeInteger(result.missingCount) ||
+        result.missingCount < 0 ||
+        !SUCCESSFUL_STOP_REASONS.has(result.stoppedReason),
+    )
+  )
+    return 3;
   return results.some((result) => result.missingCount > 0) ? 2 : 0;
 }
 
@@ -123,7 +134,9 @@ export async function queryPageWithRetry<T>(
       if (attempt >= delaysMs.length || !isTransientQueryError(error)) throw error;
       const delay = delaysMs[attempt];
       const detail = error instanceof Error ? error.message : String(error);
-      console.warn(`  transient fetch failure (${detail}); retry ${attempt + 1}/${delaysMs.length} in ${Math.round(delay / 1000)}s`);
+      console.warn(
+        `  transient fetch failure (${detail}); retry ${attempt + 1}/${delaysMs.length} in ${Math.round(delay / 1000)}s`,
+      );
       if (!(await sleepInterruptibly(delay, shouldStop))) throw new VerificationInterruptedError();
       // Backoffs can outlive the lease TTL; a lost lease means another owner
       // may be crawling, so abort instead of racing it.
@@ -169,7 +182,10 @@ export interface VerificationLease {
  * history crawler: the collector owns the account while it holds the lease, so
  * an unavailable lease means "skip this account", never "walk anyway".
  */
-export async function acquireVerificationLease(db: VerificationLeaseDb, accountId: string): Promise<VerificationLease | undefined> {
+export async function acquireVerificationLease(
+  db: VerificationLeaseDb,
+  accountId: string,
+): Promise<VerificationLease | undefined> {
   const account = await db.accounts.getAccount(accountId);
   const leaseKey = String(account?.configId || accountId);
   const owner = `${hostname()}#${process.pid}:verify-range`;
@@ -211,19 +227,25 @@ async function main(): Promise<void> {
   const maxDelayMs = Math.max(minDelayMs, Number(getArg('max-delay')) * 1000 || DEFAULT_MAX_DELAY_MS);
 
   if (!fromDate || !toDate) {
-    throw new Error('Usage: tsx src/tools/verify-range-cookies.ts --from "YYYY-MM-DD[ HH:mm[:ss]]" --to "YYYY-MM-DD[ HH:mm[:ss]]" [--account <id>] [--group <name-or-id>] [--min-delay <s>] [--max-delay <s>]');
+    throw new Error(
+      'Usage: tsx src/tools/verify-range-cookies.ts --from "YYYY-MM-DD[ HH:mm[:ss]]" --to "YYYY-MM-DD[ HH:mm[:ss]]" [--account <id>] [--group <name-or-id>] [--min-delay <s>] [--max-delay <s>]',
+    );
   }
 
   const config = loadConfig();
   const parsedFromTs = rangeBoundaryEpoch(fromDate, 'start', config.timezone);
   const parsedToTs = rangeBoundaryEpoch(toDate, 'end', config.timezone);
   if (parsedFromTs == null || parsedToTs == null || parsedFromTs > parsedToTs) {
-    throw new Error('Invalid date range. Use YYYY-MM-DD or "YYYY-MM-DD HH:mm[:ss]" (times in the configured timezone).');
+    throw new Error(
+      'Invalid date range. Use YYYY-MM-DD or "YYYY-MM-DD HH:mm[:ss]" (times in the configured timezone).',
+    );
   }
   const fromTs = parsedFromTs;
   const toTs = parsedToTs;
 
-  const databaseUrl = localDatabaseUrl(process.env.WEIBO_CHAT_DB_URL || process.env.DATABASE_URL || config.databaseUrl);
+  const databaseUrl = localDatabaseUrl(
+    process.env.WEIBO_CHAT_DB_URL || process.env.DATABASE_URL || config.databaseUrl,
+  );
   const db = await ChatDatabase.open(databaseUrl);
   const pool = new Pool({ connectionString: databaseUrl });
   const checkedAtEpoch = Math.floor(Date.now() / 1000);
@@ -257,7 +279,9 @@ async function main(): Promise<void> {
 
     if (groupRows.rows.length === 0) throw new Error('No tracked groups matched the requested filters.');
 
-    console.log(`Range: ${fromDate} -> ${toDate} (${fmt(fromTs, config.timezone)} -> ${fmt(toTs, config.timezone)}, ${config.timezone})`);
+    console.log(
+      `Range: ${fromDate} -> ${toDate} (${fmt(fromTs, config.timezone)} -> ${fmt(toTs, config.timezone)}, ${config.timezone})`,
+    );
     console.log(`Groups: ${groupRows.rows.length}\n`);
 
     const rowsByAccount = new Map<string, typeof groupRows.rows>();
@@ -269,7 +293,9 @@ async function main(): Promise<void> {
     for (const [accountId, accountGroups] of rowsByAccount) {
       const lease = await acquireVerificationLease(db, accountId);
       if (!lease) {
-        console.warn(`${accountId}: account lease is held elsewhere (collector or CLI); skipping ${accountGroups.length} group(s)\n`);
+        console.warn(
+          `${accountId}: account lease is held elsewhere (collector or CLI); skipping ${accountGroups.length} group(s)\n`,
+        );
         for (const group of accountGroups) {
           results.push({
             accountId,
@@ -304,9 +330,15 @@ async function main(): Promise<void> {
             [accountId, groupId, fromTs, toTs],
           );
           const knownIds = new Set(knownRows.rows.map((row) => String(row.message_id)));
-          let cursor = await selectVerificationStartCursor({
-            query: async (sql: string, params: unknown[]) => pool.query<{ message_id: string }>(sql, params),
-          }, accountId, groupId, toTs);
+          let cursor = await selectVerificationStartCursor(
+            {
+              query: async (sql: string, params: unknown[]) =>
+                pool.query<{ message_id: string }>(sql, params),
+            },
+            accountId,
+            groupId,
+            toTs,
+          );
           const seenApiIds = new Set<string>();
           const missing: Array<{ id: string; time?: number; senderName?: string; content?: string }> = [];
           let apiInRange = 0;
@@ -370,7 +402,9 @@ async function main(): Promise<void> {
             }
 
             if (pageNo % 50 === 0 || missing.length > 0) {
-              console.log(`  page ${pageNo}: apiInRange=${apiInRange}, missing=${missing.length}, oldest=${Number.isFinite(oldestTime) ? fmt(oldestTime, config.timezone) : '?'}`);
+              console.log(
+                `  page ${pageNo}: apiInRange=${apiInRange}, missing=${missing.length}, oldest=${Number.isFinite(oldestTime) ? fmt(oldestTime, config.timezone) : '?'}`,
+              );
             }
             if (Number.isFinite(oldestTime) && oldestTime < fromTs) break;
             const nextCursor = minMessageId(messages.map((message) => messageId(message)).filter(Boolean));
@@ -379,10 +413,12 @@ async function main(): Promise<void> {
               break;
             }
             cursor = nextCursor;
-            if (!(await sleepInterruptibly(
-              randInt(minDelayMs, maxDelayMs),
-              () => interruptedSignal !== undefined,
-            ))) {
+            if (
+              !(await sleepInterruptibly(
+                randInt(minDelayMs, maxDelayMs),
+                () => interruptedSignal !== undefined,
+              ))
+            ) {
               stoppedReason = 'interrupted';
               break;
             }
@@ -402,7 +438,9 @@ async function main(): Promise<void> {
             missing,
           };
           results.push(result);
-          console.log(`  done: pages=${pageNo}, apiInRange=${apiInRange}, missing=${missing.length}, stop=${stoppedReason}\n`);
+          console.log(
+            `  done: pages=${pageNo}, apiInRange=${apiInRange}, missing=${missing.length}, stop=${stoppedReason}\n`,
+          );
           if (interruptedSignal) break;
         }
       } finally {
@@ -419,14 +457,24 @@ async function main(): Promise<void> {
 
   const output = verificationOutputFilename(fromDate, toDate, accountFilter, groupFilter);
   const temporaryOutput = `${output}.tmp-${process.pid}`;
-  writeFileSync(temporaryOutput, JSON.stringify({ checkedAt, checkedAtEpoch, fromDate, toDate, timeZone: config.timezone, results }, null, 2));
+  writeFileSync(
+    temporaryOutput,
+    JSON.stringify(
+      { checkedAt, checkedAtEpoch, fromDate, toDate, timeZone: config.timezone, results },
+      null,
+      2,
+    ),
+  );
   renameSync(temporaryOutput, output);
 
   const totalMissing = results.reduce((sum, result) => sum + Number(result.missingCount || 0), 0);
   const exitCode = verificationExitCode(results);
   console.log(`Saved: ${output}`);
   console.log(`Total missing: ${totalMissing}`);
-  if (exitCode === 3) console.warn('Verification was inconclusive for one or more groups; inspect stoppedReason in the result file.');
+  if (exitCode === 3)
+    console.warn(
+      'Verification was inconclusive for one or more groups; inspect stoppedReason in the result file.',
+    );
   process.exitCode = interruptedSignal ? 130 : exitCode;
 }
 

@@ -159,8 +159,11 @@ describe('user message stats have one system-message policy', () => {
 test('date rankings retain long UIDs and scope historical name fallbacks to the page and range', async () => {
   const db = await createTestDatabase();
   try {
-    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID,
-      accountId: 'stats-edge', profileDir: '/tmp/stats-edge' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'stats-edge',
+      profileDir: '/tmp/stats-edge',
+    });
     await db.groups.upsertGroup('stats-edge', 'g', 'Stats edge cases');
     const longUid = 'long-user-'.repeat(300);
     for (const [id, uid, name, time, system] of [
@@ -169,22 +172,54 @@ test('date rankings retain long UIDs and scope historical name fallbacks to the 
       ['3', 'short', 'ZZ Outside range', 900, false],
       ['4', 'short', 'ZZ System', 120, true],
       ['5', '', 'Blank UID', 120, false],
-    ] as const) await db.messages.upsertMessage({ accountId: 'stats-edge', groupId: 'g',
-      messageId: id, senderUid: uid, senderName: name, messageTime: time, isSystem: system, rawJson: {} });
+    ] as const)
+      await db.messages.upsertMessage({
+        accountId: 'stats-edge',
+        groupId: 'g',
+        messageId: id,
+        senderUid: uid,
+        senderName: name,
+        messageTime: time,
+        isSystem: system,
+        rawJson: {},
+      });
     const all = await db.messages.getUserMessageStats('stats-edge', 'g', {
-      ownerUserId: BOOTSTRAP_OWNER_ID, fromTs: 0, toTs: 200,
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      fromTs: 0,
+      toTs: 200,
     });
     assert.equal(all.length, 2);
-    assert.deepEqual(all.find(r => r.uid === longUid), {
-      uid: longUid, screenName: 'Long user', msgCount: 1, lastMessageTime: 110,
-    });
-    assert.deepEqual(all.find(r => r.uid === 'short'), {
-      uid: 'short', screenName: 'In range', msgCount: 1, lastMessageTime: 100,
-    });
+    assert.deepEqual(
+      all.find((r) => r.uid === longUid),
+      {
+        uid: longUid,
+        screenName: 'Long user',
+        msgCount: 1,
+        lastMessageTime: 110,
+      },
+    );
+    assert.deepEqual(
+      all.find((r) => r.uid === 'short'),
+      {
+        uid: 'short',
+        screenName: 'In range',
+        msgCount: 1,
+        lastMessageTime: 100,
+      },
+    );
     for (let offset = 0; offset < 2; offset++) {
-      assert.deepEqual(await db.messages.getUserMessageStats('stats-edge', undefined, {
-        ownerUserId: BOOTSTRAP_OWNER_ID, fromTs: 0, toTs: 200, offset, limit: 1,
-      }), all.slice(offset, offset + 1));
+      assert.deepEqual(
+        await db.messages.getUserMessageStats('stats-edge', undefined, {
+          ownerUserId: BOOTSTRAP_OWNER_ID,
+          fromTs: 0,
+          toTs: 200,
+          offset,
+          limit: 1,
+        }),
+        all.slice(offset, offset + 1),
+      );
     }
-  } finally { await db.close(); }
+  } finally {
+    await db.close();
+  }
 });

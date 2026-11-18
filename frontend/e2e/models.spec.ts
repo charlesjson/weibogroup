@@ -11,27 +11,42 @@ import {
   type RouteEntry,
 } from '../src/admin/telegram/model';
 import { fmtDuration, fmtTime } from '../src/admin/jobs/model';
-import { isAmrAsset, proxiedAssetUrl, proxiedAvatarUrl, resolvedAssetUrl, shouldProxyAsset, retryImageUrl } from '../src/utils/assets';
-import { MAX_MESSAGE_CONTENT_LENGTH } from '../src/types';
 import {
-  buildReplyContent,
-  replyDraftLimit,
-  replyTargetDetails,
-} from '../src/utils/messageReply';
+  isAmrAsset,
+  proxiedAssetUrl,
+  proxiedAvatarUrl,
+  resolvedAssetUrl,
+  shouldProxyAsset,
+  retryImageUrl,
+} from '../src/utils/assets';
+import { MAX_MESSAGE_CONTENT_LENGTH } from '../src/types';
+import { buildReplyContent, replyDraftLimit, replyTargetDetails } from '../src/utils/messageReply';
 import { isWeiboDynamicEmojiUrl, parseWeiboEmojiSegments } from '../src/utils/weibo-emoji';
 import { highlightTextParts, highlightWeiboSegments } from '../src/utils/search-highlights';
 
 const route: RouteEntry = {
-  id: 1, botId: 2, label: '测试规则', targetChats: '@alerts', keywords: '故障,超时',
-  messageTemplate: '', enabled: 1, filterAccounts: '', filterGroups: '',
-  filterSenderUids: '100,100', filterSenderNames: '值班员', commandManaged: 0,
-  createdAt: 1, updatedAt: 1,
+  id: 1,
+  botId: 2,
+  label: '测试规则',
+  targetChats: '@alerts',
+  keywords: '故障,超时',
+  messageTemplate: '',
+  enabled: 1,
+  filterAccounts: '',
+  filterGroups: '',
+  filterSenderUids: '100,100',
+  filterSenderNames: '值班员',
+  commandManaged: 0,
+  createdAt: 1,
+  updatedAt: 1,
 };
 
 test('telegram model parses, deduplicates and composes route conditions', () => {
   expect(splitMultiValue(' a, b\na ')).toEqual(['a', 'b', 'a']);
   expect(parseRouteConditionsInput('故障,故障\nfrom:100\nfrom：值班员')).toEqual({
-    keywords: ['故障'], senderUids: ['100'], senderNames: ['值班员'],
+    keywords: ['故障'],
+    senderUids: ['100'],
+    senderNames: ['值班员'],
   });
   expect(composeRouteConditions(route)).toBe('故障\n超时\nfrom:100\nfrom:100\nfrom:值班员');
   expect(summarize('a,b', '空')).toBe('a 等 2 项');
@@ -40,8 +55,18 @@ test('telegram model parses, deduplicates and composes route conditions', () => 
 
 test('telegram delivery summaries handle valid and malformed payloads', () => {
   const job = {
-    id: 1, routeId: 1, routeLabel: '规则', botId: 2, botLabel: 'Bot', targetChat: '@a', status: 'sent',
-    attempts: 1, lastError: null, createdAt: 1, updatedAt: 1, sentAt: 2,
+    id: 1,
+    routeId: 1,
+    routeLabel: '规则',
+    botId: 2,
+    botLabel: 'Bot',
+    targetChat: '@a',
+    status: 'sent',
+    attempts: 1,
+    lastError: null,
+    createdAt: 1,
+    updatedAt: 1,
+    sentAt: 2,
     alertJson: JSON.stringify({ senderName: '张三', groupName: '产品群', content: '  服务   恢复 ' }),
   } satisfies JobEntry;
   expect(jobSummary(job)).toBe('张三 · 产品群 · 服务 恢复');
@@ -78,7 +103,12 @@ test('image retries keep account ownership and signed source URLs intact', () =>
 });
 
 test('asset URL helpers identify AMR filenames and append only the mp3 transcode option', () => {
-  const voice = { assetKey: 'voice', assetType: 'audio', url: 'https://wx1.sinaimg.cn/voice', title: 'voice.amr' } as const;
+  const voice = {
+    assetKey: 'voice',
+    assetType: 'audio',
+    url: 'https://wx1.sinaimg.cn/voice',
+    title: 'voice.amr',
+  } as const;
   const playback = proxiedAssetUrl('a', voice.url, {
     transcode: 'mp3',
     filename: voice.title,
@@ -95,8 +125,9 @@ test('renders legacy Weibo filename emoji tokens from local assets', () => {
     { text: ' 之后' },
   ]);
 
-  const [png, gif, sprint] = parseWeiboEmojiSegments('[/2018new_haha_org.png][/lxhxiudada_org.gif][/2023_sprint_org.png]')
-    .filter((segment) => segment.img);
+  const [png, gif, sprint] = parseWeiboEmojiSegments(
+    '[/2018new_haha_org.png][/lxhxiudada_org.gif][/2023_sprint_org.png]',
+  ).filter((segment) => segment.img);
   expect(png?.img).toBe('/emoji/2018new_haha_org.png');
   expect(gif?.img).toBe('/emoji/lxhxiudada_org.gif');
   expect(sprint?.img).toBe('/emoji/2023_sprint_org.png');
@@ -117,12 +148,21 @@ test('renders an unknown legacy filename through the durable emoji endpoint', ()
 });
 
 test('recognizes only Weibo compic links as dynamic emoji image segments', () => {
-  const dynamicUrl = 'https://photo.weibo.com/h5/comment/compic_id/1022:2305976acf865f8ly1geywlxltceg2074074tbp';
+  const dynamicUrl =
+    'https://photo.weibo.com/h5/comment/compic_id/1022:2305976acf865f8ly1geywlxltceg2074074tbp';
   expect(isWeiboDynamicEmojiUrl(dynamicUrl)).toBe(true);
   expect(isWeiboDynamicEmojiUrl(`${dynamicUrl}?source=chat`)).toBe(false);
   expect(isWeiboDynamicEmojiUrl(`${dynamicUrl}#image`)).toBe(false);
-  expect(isWeiboDynamicEmojiUrl('https://photo.weibo.com/h5/comment/other/1022:2305976acf865f8ly1geywlxltceg2074074tbp')).toBe(false);
-  expect(isWeiboDynamicEmojiUrl('https://photo.example.com/h5/comment/compic_id/1022:2305976acf865f8ly1geywlxltceg2074074tbp')).toBe(false);
+  expect(
+    isWeiboDynamicEmojiUrl(
+      'https://photo.weibo.com/h5/comment/other/1022:2305976acf865f8ly1geywlxltceg2074074tbp',
+    ),
+  ).toBe(false);
+  expect(
+    isWeiboDynamicEmojiUrl(
+      'https://photo.example.com/h5/comment/compic_id/1022:2305976acf865f8ly1geywlxltceg2074074tbp',
+    ),
+  ).toBe(false);
   expect(parseWeiboEmojiSegments(`前 ${dynamicUrl} 后`)).toEqual([
     { text: '前 ' },
     {
@@ -155,26 +195,49 @@ test('renders search highlights from safe API offsets without injecting markup',
 });
 
 test('message reply formatting matches Weibo and stays within the send limit', () => {
-  const short = replyTargetDetails({
-    messageId: '1', accountId: 'a', groupId: 'g', senderName: ' 张三 ', content: ' 原消息 ',
-  }, '媒体消息', '图片');
+  const short = replyTargetDetails(
+    {
+      messageId: '1',
+      accountId: 'a',
+      groupId: 'g',
+      senderName: ' 张三 ',
+      content: ' 原消息 ',
+    },
+    '媒体消息',
+    '图片',
+  );
   expect(buildReplyContent(' 收到 ', short)).toBe(
     '「@张三: 原消息 」\n- - - - - - - - - - - - - - -\n 收到 ',
   );
 
-  const nested = replyTargetDetails({
-    messageId: 'nested', accountId: 'a', groupId: 'g', senderName: '阿尼亚是安妮亞',
-    content: '「@拱bot:焊电容只是破解的一环」\n- - - - - - - - - - - - - - -\n对，还需要 exploit',
-  }, '媒体消息', '图片');
+  const nested = replyTargetDetails(
+    {
+      messageId: 'nested',
+      accountId: 'a',
+      groupId: 'g',
+      senderName: '阿尼亚是安妮亞',
+      content: '「@拱bot:焊电容只是破解的一环」\n- - - - - - - - - - - - - - -\n对，还需要 exploit',
+    },
+    '媒体消息',
+    '图片',
+  );
   expect(buildReplyContent('刚犹豫了半天要不要买', nested)).toBe(
-    '「@阿尼亚是安妮亞:「@拱bot:焊电容只是破解的一环」\n- - - - - - - - - - - - - - -\n对，还需要 exploit」\n'
-      + '- - - - - - - - - - - - - - -\n刚犹豫了半天要不要买',
+    '「@阿尼亚是安妮亞:「@拱bot:焊电容只是破解的一环」\n- - - - - - - - - - - - - - -\n对，还需要 exploit」\n' +
+      '- - - - - - - - - - - - - - -\n刚犹豫了半天要不要买',
   );
 
-  const image = replyTargetDetails({
-    messageId: '2', accountId: 'a', groupId: 'g', senderName: '楼雨晴Lo',
-    content: '分享图片', mediaType: 1,
-  }, '媒体消息', '图片');
+  const image = replyTargetDetails(
+    {
+      messageId: '2',
+      accountId: 'a',
+      groupId: 'g',
+      senderName: '楼雨晴Lo',
+      content: '分享图片',
+      mediaType: 1,
+    },
+    '媒体消息',
+    '图片',
+  );
   expect(buildReplyContent('可惜那会没空调', image)).toBe(
     '「@楼雨晴Lo:图片」\n- - - - - - - - - - - - - - -\n可惜那会没空调',
   );
@@ -190,16 +253,24 @@ test('message reply formatting matches Weibo and stays within the send limit', (
 test('replying to CADgen keeps the message author distinct from the quoted sender and mention', () => {
   const separator = '\n- - - - - - - - - - - - - - -\n';
   const content = `「我们都算好的，10后被男女对立荼毒更严重」${separator}@懒大王0916 10后马上就要上大学了…[衰]`;
-  const details = replyTargetDetails({
-    messageId: '5341626882852367', accountId: 'a', groupId: 'g', senderName: 'CADgen的肉身',
-    content: '@懒大王0916 10后马上就要上大学了…[衰]',
-    rawJson: { content },
-    quote: { sender: '懒大王0916', text: '@懒大王0916 10后马上就要上大学了…[衰]', nested: null },
-  }, '媒体消息', '图片');
+  const details = replyTargetDetails(
+    {
+      messageId: '5341626882852367',
+      accountId: 'a',
+      groupId: 'g',
+      senderName: 'CADgen的肉身',
+      content: '@懒大王0916 10后马上就要上大学了…[衰]',
+      rawJson: { content },
+      quote: { sender: '懒大王0916', text: '@懒大王0916 10后马上就要上大学了…[衰]', nested: null },
+    },
+    '媒体消息',
+    '图片',
+  );
   expect(details.sender).toBe('CADgen的肉身');
   expect(details.quotedContent).toBe(content);
-  expect(buildReplyContent('最早的还要两年吧，一般18岁上大学', details))
-    .toBe(`「@CADgen的肉身:${content}」${separator}最早的还要两年吧，一般18岁上大学`);
+  expect(buildReplyContent('最早的还要两年吧，一般18岁上大学', details)).toBe(
+    `「@CADgen的肉身:${content}」${separator}最早的还要两年吧，一般18岁上大学`,
+  );
   const parsed = parseQuoteContent(buildReplyContent('最早的还要两年吧，一般18岁上大学', details));
   expect(parsed?.sender).toBe('CADgen的肉身');
   expect(parsed?.nested?.text).toBe('@懒大王0916 10后马上就要上大学了…[衰]');
@@ -208,14 +279,19 @@ test('replying to CADgen keeps the message author distinct from the quoted sende
 
 test('replies to a nested target using its raw JSON quote content', () => {
   const target = {
-    messageId: 'nested-quote', accountId: 'a', groupId: 'g', senderName: '教皇_28527',
-    content: '「giffgaff有信号发短信发不出去是不是就是被干掉了」\n'
-      + '- - - - - - - - - - - - - - -\n'
-      + '@陈陈想吃西瓜 邮箱有发通知吗',
+    messageId: 'nested-quote',
+    accountId: 'a',
+    groupId: 'g',
+    senderName: '教皇_28527',
+    content:
+      '「giffgaff有信号发短信发不出去是不是就是被干掉了」\n' +
+      '- - - - - - - - - - - - - - -\n' +
+      '@陈陈想吃西瓜 邮箱有发通知吗',
     rawJson: {
-      content: '「giffgaff有信号发短信发不出去是不是就是被干掉了」\n'
-        + '- - - - - - - - - - - - - - -\n'
-        + '@教皇_28527 邮箱有发通知吗',
+      content:
+        '「giffgaff有信号发短信发不出去是不是就是被干掉了」\n' +
+        '- - - - - - - - - - - - - - -\n' +
+        '@教皇_28527 邮箱有发通知吗',
     },
     quote: {
       sender: '陈陈想吃西瓜',
@@ -229,11 +305,12 @@ test('replies to a nested target using its raw JSON quote content', () => {
     },
   };
   const draft = '是的，7.31发了，一直没处理，想着把余额捐了，发不出去短信';
-  const expected = '「@教皇_28527:「giffgaff有信号发短信发不出去是不是就是被干掉了」\n'
-    + '- - - - - - - - - - - - - - -\n'
-    + '@教皇_28527 邮箱有发通知吗」\n'
-    + '- - - - - - - - - - - - - - -\n'
-    + draft;
+  const expected =
+    '「@教皇_28527:「giffgaff有信号发短信发不出去是不是就是被干掉了」\n' +
+    '- - - - - - - - - - - - - - -\n' +
+    '@教皇_28527 邮箱有发通知吗」\n' +
+    '- - - - - - - - - - - - - - -\n' +
+    draft;
   const details = replyTargetDetails(target, '媒体消息', '图片');
   expect(buildReplyContent(draft, details)).toBe(expected);
 
@@ -241,25 +318,33 @@ test('replies to a nested target using its raw JSON quote content', () => {
     ...target,
     quote: { ...target.quote, sender: '过期陈陈想吃西瓜' },
     rawJson: {
-      content: '「@陈陈想吃西瓜:giffgaff有信号发短信发不出去是不是就是被干掉了」\n'
-        + '- - - - - - - - - - - - - - -\n'
-        + '@教皇_28527 邮箱有发通知吗',
+      content:
+        '「@陈陈想吃西瓜:giffgaff有信号发短信发不出去是不是就是被干掉了」\n' +
+        '- - - - - - - - - - - - - - -\n' +
+        '@教皇_28527 邮箱有发通知吗',
     },
   };
-  expect(buildReplyContent(draft, replyTargetDetails(fullEnvelopeTarget, '媒体消息', '图片')))
-    .toBe(`「@教皇_28527:${fullEnvelopeTarget.rawJson.content}」\n- - - - - - - - - - - - - - -\n${draft}`);
+  expect(buildReplyContent(draft, replyTargetDetails(fullEnvelopeTarget, '媒体消息', '图片'))).toBe(
+    `「@教皇_28527:${fullEnvelopeTarget.rawJson.content}」\n- - - - - - - - - - - - - - -\n${draft}`,
+  );
 });
 
 test('preserves the mobile nested reply envelope under the actual message author', () => {
   const separator = '- - - - - - - - - - - - - - -';
-  const mobileReply = '「@筰也的大哥哥:「nihao」\n'
-    + `${separator}\n22」\n${separator}\n222`;
-  const details = replyTargetDetails({
-    messageId: '5330468976203797', accountId: 'a', groupId: 'g', senderName: '陈陈想吃西瓜',
-    content: mobileReply,
-    rawJson: { content: mobileReply },
-    quote: { sender: null, text: '222', nested: null },
-  }, '媒体消息', '图片');
+  const mobileReply = '「@筰也的大哥哥:「nihao」\n' + `${separator}\n22」\n${separator}\n222`;
+  const details = replyTargetDetails(
+    {
+      messageId: '5330468976203797',
+      accountId: 'a',
+      groupId: 'g',
+      senderName: '陈陈想吃西瓜',
+      content: mobileReply,
+      rawJson: { content: mobileReply },
+      quote: { sender: null, text: '222', nested: null },
+    },
+    '媒体消息',
+    '图片',
+  );
 
   expect(details.sender).toBe('陈陈想吃西瓜');
   expect(details.quotedContent).toBe(mobileReply);
@@ -270,7 +355,10 @@ test('preserves the mobile nested reply envelope under the actual message author
 
 test('missing author names use their UID, never an inner quoted sender', () => {
   const target = {
-    messageId: '1', accountId: 'a', groupId: 'g', senderUid: '7725290813',
+    messageId: '1',
+    accountId: 'a',
+    groupId: 'g',
+    senderUid: '7725290813',
     rawJson: { content: '「@懒大王0916:原话」\n- - - - - - - - - - - - - - -\n回复' },
     quote: { sender: '懒大王0916', text: '回复', nested: null },
   };
@@ -280,17 +368,23 @@ test('missing author names use their UID, never an inner quoted sender', () => {
 
 test('preserves the double-opening raw payload used by mobile message 5330469241753292', () => {
   const separator = '- - - - - - - - - - - - - - -';
-  const mobileReply = '「「@筰也的大哥哥:nihao」\n'
-    + `${separator}\n22」\n${separator}\n2222`;
-  const details = replyTargetDetails({
-    messageId: '5330469241753292', accountId: 'a', groupId: 'g', senderName: '陈陈想吃西瓜',
-    content: mobileReply,
-    rawJson: { content: mobileReply },
-    quote: { sender: null, text: '2222', nested: null },
-  }, '媒体消息', '图片');
+  const mobileReply = '「「@筰也的大哥哥:nihao」\n' + `${separator}\n22」\n${separator}\n2222`;
+  const details = replyTargetDetails(
+    {
+      messageId: '5330469241753292',
+      accountId: 'a',
+      groupId: 'g',
+      senderName: '陈陈想吃西瓜',
+      content: mobileReply,
+      rawJson: { content: mobileReply },
+      quote: { sender: null, text: '2222', nested: null },
+    },
+    '媒体消息',
+    '图片',
+  );
 
   expect(buildReplyContent('格式探测', details)).toBe(
-    '「@陈陈想吃西瓜:「「@筰也的大哥哥:nihao」\n'
-      + `${separator}\n22」\n${separator}\n2222」\n${separator}\n格式探测`,
+    '「@陈陈想吃西瓜:「「@筰也的大哥哥:nihao」\n' +
+      `${separator}\n22」\n${separator}\n2222」\n${separator}\n格式探测`,
   );
 });

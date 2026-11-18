@@ -21,20 +21,20 @@ const fromDate = ref('');
 const toDate = ref('');
 const format = ref<'csv' | 'xlsx' | 'json'>('xlsx');
 const exportRefreshKey = ref(0);
-const onQueued = (): void => { exportRefreshKey.value++; };
+const onQueued = (): void => {
+  exportRefreshKey.value++;
+};
 const { submitting, feedback, feedbackIsError, clearFeedback, submit } = useExportSubmission(onQueued);
 
 watch([accountId, groupId, keyword, fromDate, toDate, format], clearFeedback);
 
-const exportKeywordTerms = computed<string[]>(() => (
+const exportKeywordTerms = computed<string[]>(() =>
   keyword.value
     .split(/[,\n，、;；]/u)
     .map((term) => term.trim())
-    .filter(Boolean)
-));
-const exportHasFilters = computed(() => Boolean(
-  keyword.value.trim() || fromDate.value || toDate.value,
-));
+    .filter(Boolean),
+);
+const exportHasFilters = computed(() => Boolean(keyword.value.trim() || fromDate.value || toDate.value));
 
 function resetExportFilters(): void {
   keyword.value = '';
@@ -43,22 +43,30 @@ function resetExportFilters(): void {
   format.value = 'xlsx';
 }
 
-const dateRangeInvalid = computed(() => Boolean(
-  fromDate.value && toDate.value && toDate.value < fromDate.value,
-));
+const dateRangeInvalid = computed(() =>
+  Boolean(fromDate.value && toDate.value && toDate.value < fromDate.value),
+);
 
 async function onSubmit(): Promise<void> {
-  const validationError = !accountId.value || !groupId.value ? 'admin.ui.exportRequired'
-    : dateRangeInvalid.value ? 'admin.ui.dateRangeInvalid' : undefined;
-  await submit(() => createMessageExportJob({
-    accountId: accountId.value,
-    groupId: groupId.value,
-    format: format.value,
-    locale: String(locale.value),
-    keyword: keyword.value.trim() || undefined,
-    from: fromDate.value || undefined,
-    to: toDate.value || undefined,
-  }), validationError);
+  const validationError =
+    !accountId.value || !groupId.value
+      ? 'admin.ui.exportRequired'
+      : dateRangeInvalid.value
+        ? 'admin.ui.dateRangeInvalid'
+        : undefined;
+  await submit(
+    () =>
+      createMessageExportJob({
+        accountId: accountId.value,
+        groupId: groupId.value,
+        format: format.value,
+        locale: String(locale.value),
+        keyword: keyword.value.trim() || undefined,
+        from: fromDate.value || undefined,
+        to: toDate.value || undefined,
+      }),
+    validationError,
+  );
 }
 
 // ── Per-user export ──────────────────────────────────────────────────────────
@@ -81,15 +89,18 @@ const manualUid = ref('');
 const userFromDate = ref('');
 const userToDate = ref('');
 const {
-  submitting: userSubmitting, feedback: userFeedback, feedbackIsError: userFeedbackIsError,
-  clearFeedback: clearUserFeedback, submit: submitUser,
+  submitting: userSubmitting,
+  feedback: userFeedback,
+  feedbackIsError: userFeedbackIsError,
+  clearFeedback: clearUserFeedback,
+  submit: submitUser,
 } = useExportSubmission(onQueued);
 
 let senderLoadGeneration = 0;
 
-const userDateRangeInvalid = computed(() => Boolean(
-  userFromDate.value && userToDate.value && userToDate.value < userFromDate.value,
-));
+const userDateRangeInvalid = computed(() =>
+  Boolean(userFromDate.value && userToDate.value && userToDate.value < userFromDate.value),
+);
 
 const effectiveSenderUid = computed<string>(() => {
   if (manualUidMode.value) return manualUid.value.trim();
@@ -99,10 +110,10 @@ const effectiveSenderUid = computed<string>(() => {
 const filteredSenders = computed<SenderOption[]>(() => {
   const query = senderQuery.value.trim().toLowerCase();
   if (!query) return senderOptions.value;
-  return senderOptions.value.filter((option) => (
-    option.uid.toLowerCase().includes(query)
-      || (option.screenName ?? '').toLowerCase().includes(query)
-  ));
+  return senderOptions.value.filter(
+    (option) =>
+      option.uid.toLowerCase().includes(query) || (option.screenName ?? '').toLowerCase().includes(query),
+  );
 });
 
 watch([userAccountId, userGroupId], () => {
@@ -147,18 +158,27 @@ function senderLabel(option: SenderOption): string {
 }
 
 async function onUserSubmit(): Promise<void> {
-  const validationError = !userAccountId.value || !userGroupId.value ? 'admin.ui.exportRequired'
-    : !effectiveSenderUid.value ? 'admin.ui.userExportSenderRequired'
-      : userDateRangeInvalid.value ? 'admin.ui.dateRangeInvalid' : undefined;
-  await submitUser(() => createUserExportJob({
-    accountId: userAccountId.value,
-    groupId: userGroupId.value,
-    senderUid: effectiveSenderUid.value,
-    format: 'zip',
-    locale: String(locale.value),
-    from: userFromDate.value || undefined,
-    to: userToDate.value || undefined,
-  }), validationError);
+  const validationError =
+    !userAccountId.value || !userGroupId.value
+      ? 'admin.ui.exportRequired'
+      : !effectiveSenderUid.value
+        ? 'admin.ui.userExportSenderRequired'
+        : userDateRangeInvalid.value
+          ? 'admin.ui.dateRangeInvalid'
+          : undefined;
+  await submitUser(
+    () =>
+      createUserExportJob({
+        accountId: userAccountId.value,
+        groupId: userGroupId.value,
+        senderUid: effectiveSenderUid.value,
+        format: 'zip',
+        locale: String(locale.value),
+        from: userFromDate.value || undefined,
+        to: userToDate.value || undefined,
+      }),
+    validationError,
+  );
 }
 </script>
 
@@ -181,7 +201,9 @@ async function onUserSubmit(): Promise<void> {
             class="admin-btn secondary reset-btn"
             :disabled="!exportHasFilters && format === 'xlsx'"
             @click="resetExportFilters"
-          >{{ $t('admin.ui.resetExportFilters') }}</button>
+          >
+            {{ $t('admin.ui.resetExportFilters') }}
+          </button>
         </div>
       </header>
 
@@ -210,7 +232,9 @@ async function onUserSubmit(): Promise<void> {
             aria-describedby="export-keyword-hint"
             :placeholder="$t('admin.ui.exportKeywordPlaceholder')"
           />
-          <span id="export-keyword-hint" class="admin-field-hint">{{ $t('admin.ui.exportKeywordHint') }}</span>
+          <span id="export-keyword-hint" class="admin-field-hint">{{
+            $t('admin.ui.exportKeywordHint')
+          }}</span>
           <div v-if="exportKeywordTerms.length" class="keyword-preview" aria-live="polite">
             <span class="keyword-preview-label">{{ $t('admin.ui.exportKeywordPreview') }}</span>
             <span v-for="term in exportKeywordTerms" :key="term" class="keyword-chip">{{ term }}</span>
@@ -219,25 +243,60 @@ async function onUserSubmit(): Promise<void> {
 
         <label class="admin-field">
           <span class="admin-field-label">{{ $t('admin.ui.fromDate') }}</span>
-          <input v-model="fromDate" type="date" class="form-input admin-control" :max="toDate || undefined" :aria-invalid="dateRangeInvalid" />
+          <input
+            v-model="fromDate"
+            type="date"
+            class="form-input admin-control"
+            :max="toDate || undefined"
+            :aria-invalid="dateRangeInvalid"
+          />
         </label>
 
         <label class="admin-field">
           <span class="admin-field-label">{{ $t('admin.ui.toDate') }}</span>
-          <input v-model="toDate" type="date" class="form-input admin-control" :min="fromDate || undefined" :aria-invalid="dateRangeInvalid" />
+          <input
+            v-model="toDate"
+            type="date"
+            class="form-input admin-control"
+            :min="fromDate || undefined"
+            :aria-invalid="dateRangeInvalid"
+          />
         </label>
 
         <fieldset class="admin-fieldset format-field">
           <legend>{{ $t('admin.ui.format') }}</legend>
           <div class="format-switch admin-segmented">
-            <button type="button" :class="{ active: format === 'xlsx' }" :aria-pressed="format === 'xlsx'" @click="format = 'xlsx'">Excel (.xlsx)</button>
-            <button type="button" :class="{ active: format === 'csv' }" :aria-pressed="format === 'csv'" @click="format = 'csv'">CSV (.csv)</button>
-            <button type="button" :class="{ active: format === 'json' }" :aria-pressed="format === 'json'" @click="format = 'json'">JSON (.json)</button>
+            <button
+              type="button"
+              :class="{ active: format === 'xlsx' }"
+              :aria-pressed="format === 'xlsx'"
+              @click="format = 'xlsx'"
+            >
+              Excel (.xlsx)
+            </button>
+            <button
+              type="button"
+              :class="{ active: format === 'csv' }"
+              :aria-pressed="format === 'csv'"
+              @click="format = 'csv'"
+            >
+              CSV (.csv)
+            </button>
+            <button
+              type="button"
+              :class="{ active: format === 'json' }"
+              :aria-pressed="format === 'json'"
+              @click="format = 'json'"
+            >
+              JSON (.json)
+            </button>
           </div>
         </fieldset>
       </div>
 
-      <p v-if="dateRangeInvalid" class="admin-feedback error" role="alert">{{ $t('admin.ui.dateRangeInvalid') }}</p>
+      <p v-if="dateRangeInvalid" class="admin-feedback error" role="alert">
+        {{ $t('admin.ui.dateRangeInvalid') }}
+      </p>
 
       <div class="form-footer admin-form-actions">
         <button
@@ -247,9 +306,19 @@ async function onUserSubmit(): Promise<void> {
           :aria-busy="submitting"
         >
           <span v-if="submitting" class="button-spinner" aria-hidden="true"></span>
-          {{ submitting ? $t('admin.ui.exportSubmitting') : $t('admin.ui.exportCreate', { format: format.toUpperCase() }) }}
+          {{
+            submitting
+              ? $t('admin.ui.exportSubmitting')
+              : $t('admin.ui.exportCreate', { format: format.toUpperCase() })
+          }}
         </button>
-        <span v-if="feedback" class="feedback admin-feedback" :class="{ error: feedbackIsError }" role="status" aria-live="polite">
+        <span
+          v-if="feedback"
+          class="feedback admin-feedback"
+          :class="{ error: feedbackIsError }"
+          role="status"
+          aria-live="polite"
+        >
           {{ feedback }}
         </span>
       </div>
@@ -299,7 +368,9 @@ async function onUserSubmit(): Promise<void> {
             size="8"
           >
             <option v-if="sendersLoading" value="" disabled>{{ $t('common.loading') }}</option>
-            <option v-else-if="!filteredSenders.length" value="" disabled>{{ $t('admin.ui.userExportNoSenders') }}</option>
+            <option v-else-if="!filteredSenders.length" value="" disabled>
+              {{ $t('admin.ui.userExportNoSenders') }}
+            </option>
             <option v-for="option in filteredSenders" :key="option.uid" :value="option.uid">
               {{ senderLabel(option) }}
             </option>
@@ -320,35 +391,53 @@ async function onUserSubmit(): Promise<void> {
 
         <label class="admin-field">
           <span class="admin-field-label">{{ $t('admin.ui.fromDate') }}</span>
-          <input v-model="userFromDate" type="date" class="form-input admin-control" :max="userToDate || undefined" :aria-invalid="userDateRangeInvalid" />
+          <input
+            v-model="userFromDate"
+            type="date"
+            class="form-input admin-control"
+            :max="userToDate || undefined"
+            :aria-invalid="userDateRangeInvalid"
+          />
         </label>
 
         <label class="admin-field">
           <span class="admin-field-label">{{ $t('admin.ui.toDate') }}</span>
-          <input v-model="userToDate" type="date" class="form-input admin-control" :min="userFromDate || undefined" :aria-invalid="userDateRangeInvalid" />
+          <input
+            v-model="userToDate"
+            type="date"
+            class="form-input admin-control"
+            :min="userFromDate || undefined"
+            :aria-invalid="userDateRangeInvalid"
+          />
         </label>
       </div>
 
-      <p v-if="userDateRangeInvalid" class="admin-feedback error" role="alert">{{ $t('admin.ui.dateRangeInvalid') }}</p>
+      <p v-if="userDateRangeInvalid" class="admin-feedback error" role="alert">
+        {{ $t('admin.ui.dateRangeInvalid') }}
+      </p>
 
       <div class="form-footer admin-form-actions">
         <button
           class="download-btn admin-btn"
           type="submit"
-          :disabled="!userAccountId || !userGroupId || !effectiveSenderUid || userDateRangeInvalid || userSubmitting"
+          :disabled="
+            !userAccountId || !userGroupId || !effectiveSenderUid || userDateRangeInvalid || userSubmitting
+          "
           :aria-busy="userSubmitting"
         >
           <span v-if="userSubmitting" class="button-spinner" aria-hidden="true"></span>
           {{ userSubmitting ? $t('admin.ui.exportSubmitting') : $t('admin.ui.userExportDownload') }}
         </button>
-        <button
-          type="button"
-          class="admin-btn secondary-btn"
-          @click="manualUidMode = !manualUidMode"
-        >
+        <button type="button" class="admin-btn secondary-btn" @click="manualUidMode = !manualUidMode">
           {{ manualUidMode ? $t('admin.ui.userExportPickFromList') : $t('admin.ui.userExportEnterUid') }}
         </button>
-        <span v-if="userFeedback" class="feedback admin-feedback" :class="{ error: userFeedbackIsError }" role="status" aria-live="polite">
+        <span
+          v-if="userFeedback"
+          class="feedback admin-feedback"
+          :class="{ error: userFeedbackIsError }"
+          role="status"
+          aria-live="polite"
+        >
           {{ userFeedback }}
         </span>
       </div>
@@ -455,9 +544,13 @@ async function onUserSubmit(): Promise<void> {
   grid-template-columns: repeat(2, minmax(220px, 1fr));
 }
 
-.format-field { grid-column: 1 / -1; }
+.format-field {
+  grid-column: 1 / -1;
+}
 
-.keyword-field { grid-column: 1 / -1; }
+.keyword-field {
+  grid-column: 1 / -1;
+}
 
 .keyword-input {
   min-height: 72px;
@@ -504,7 +597,9 @@ async function onUserSubmit(): Promise<void> {
 }
 
 @keyframes export-spin {
-  to { transform: rotate(360deg); }
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .format-switch {
@@ -523,7 +618,9 @@ async function onUserSubmit(): Promise<void> {
   min-height: auto;
 }
 
-.feedback.error { color: var(--color-danger); }
+.feedback.error {
+  color: var(--color-danger);
+}
 
 .export-hint {
   padding-top: 14px;
@@ -564,10 +661,18 @@ async function onUserSubmit(): Promise<void> {
     justify-content: space-between;
   }
 
-  .form-grid { grid-template-columns: 1fr; }
-  .format-field { grid-column: auto; }
-  .format-switch { width: 100%; }
-  .format-switch button { min-width: 0; }
+  .form-grid {
+    grid-template-columns: 1fr;
+  }
+  .format-field {
+    grid-column: auto;
+  }
+  .format-switch {
+    width: 100%;
+  }
+  .format-switch button {
+    min-width: 0;
+  }
 }
 
 @media (max-width: 420px) {
@@ -577,6 +682,9 @@ async function onUserSubmit(): Promise<void> {
   }
 
   .panel-status,
-  .reset-btn { justify-content: center; width: 100%; }
+  .reset-btn {
+    justify-content: center;
+    width: 100%;
+  }
 }
 </style>

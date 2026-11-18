@@ -10,7 +10,10 @@ describe('crawler session status and worker heartbeats', () => {
   beforeEach(async () => {
     db = await createTestDatabase();
     await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'acc-heartbeat', profileDir: '/tmp/acc-heartbeat' });
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'acc-heartbeat',
+      profileDir: '/tmp/acc-heartbeat',
+    });
   });
 
   afterEach(async () => {

@@ -37,14 +37,17 @@ test('fair acquisition tick seals cancellations before commands', async () => {
   const governor = new AccountSessionGovernor({ mode: 'enforce' });
   let commandCalls = 0;
 
-  assert.equal(await createFairAcquisitionScheduler(governor, {
-    runCanceling: async () => 'processed',
-    runCommand: async () => {
-      commandCalls += 1;
-      return 'processed';
-    },
-    runHistory: async () => 'processed',
-  }).runTick(), 'processed');
+  assert.equal(
+    await createFairAcquisitionScheduler(governor, {
+      runCanceling: async () => 'processed',
+      runCommand: async () => {
+        commandCalls += 1;
+        return 'processed';
+      },
+      runHistory: async () => 'processed',
+    }).runTick(),
+    'processed',
+  );
   assert.equal(commandCalls, 0);
 });
 
@@ -53,8 +56,14 @@ test('continuous ready commands leave a bounded share of ticks for history', asy
   const turns: string[] = [];
   const callbacks = {
     runCanceling: async () => 'idle' as const,
-    runCommand: async () => { turns.push('command'); return 'processed' as const; },
-    runHistory: async () => { turns.push('history'); return 'processed' as const; },
+    runCommand: async () => {
+      turns.push('command');
+      return 'processed' as const;
+    },
+    runHistory: async () => {
+      turns.push('history');
+      return 'processed' as const;
+    },
   };
   const scheduler = createFairAcquisitionScheduler(governor, callbacks);
   for (let tick = 0; tick < 30; tick++) await scheduler.runTick();
@@ -70,11 +79,13 @@ test('an idle queue yields its slot immediately and due history retains priority
     runCanceling: async () => 'idle',
     runCommand: async () => {
       if (!commandReady) return 'idle';
-      turns.push('command'); return 'processed';
+      turns.push('command');
+      return 'processed';
     },
     runHistory: async () => {
       if (!historyReady) return 'idle';
-      turns.push('history'); return 'processed';
+      turns.push('history');
+      return 'processed';
     },
   });
   for (let tick = 0; tick < 6; tick++) assert.equal(await scheduler.runTick(), 'processed');
@@ -89,17 +100,24 @@ test('an idle queue yields its slot immediately and due history retains priority
   assert.equal(await scheduler.runTick(), 'idle');
 });
 
-test('cancellations and governor pauses preserve an account\'s owed history turn', async () => {
+test("cancellations and governor pauses preserve an account's owed history turn", async () => {
   const governor = new AccountSessionGovernor({ mode: 'enforce' });
   const turns: string[] = [];
   let canceling = false;
   const scheduler = createFairAcquisitionScheduler(governor, {
     runCanceling: async () => {
       if (!canceling) return 'idle';
-      turns.push('cancel'); return 'processed';
+      turns.push('cancel');
+      return 'processed';
     },
-    runCommand: async () => { turns.push('command'); return 'processed'; },
-    runHistory: async () => { turns.push('history'); return 'processed'; },
+    runCommand: async () => {
+      turns.push('command');
+      return 'processed';
+    },
+    runHistory: async () => {
+      turns.push('history');
+      return 'processed';
+    },
   });
   await scheduler.runTick();
   await scheduler.runTick();
@@ -115,11 +133,18 @@ test('cancellations and governor pauses preserve an account\'s owed history turn
 
 test('fairness state belongs to each account independently', async () => {
   const turns: string[] = [];
-  const createScheduler = (account: string) => createFairAcquisitionScheduler(new AccountSessionGovernor(), {
-    runCanceling: async () => 'idle',
-    runCommand: async () => { turns.push(`${account}:command`); return 'processed'; },
-    runHistory: async () => { turns.push(`${account}:history`); return 'processed'; },
-  });
+  const createScheduler = (account: string) =>
+    createFairAcquisitionScheduler(new AccountSessionGovernor(), {
+      runCanceling: async () => 'idle',
+      runCommand: async () => {
+        turns.push(`${account}:command`);
+        return 'processed';
+      },
+      runHistory: async () => {
+        turns.push(`${account}:history`);
+        return 'processed';
+      },
+    });
   const first = createScheduler('first');
   const second = createScheduler('second');
   await first.runTick();

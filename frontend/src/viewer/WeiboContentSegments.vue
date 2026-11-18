@@ -36,7 +36,8 @@ function onDynamicEmojiError(url: string): void {
           :href="dynamicSourceUrl(seg)"
           target="_blank"
           rel="noreferrer noopener"
-        >{{ seg.text }}</a>
+          >{{ seg.text }}</a
+        >
         <a
           v-else
           class="weibo-dynamic-emoji weibo-dynamic-emoji-image"
@@ -63,7 +64,8 @@ function onDynamicEmojiError(url: string): void {
         :data-compact="compactLinks || undefined"
         target="_blank"
         rel="noreferrer noopener"
-      >{{ compactLinks ? $t('viewer.webLink') : seg.text }}</a>
+        >{{ compactLinks ? $t('viewer.webLink') : seg.text }}</a
+      >
       <img
         v-else-if="seg.img"
         class="weibo-emoji"

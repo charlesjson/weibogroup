@@ -1,17 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import {
-  extractWeiboEmojiFilenames,
-  normalizeWeiboEmojiFilename,
-  weiboEmojiAssetUrl,
-} from './emoji.js';
+import { extractWeiboEmojiFilenames, normalizeWeiboEmojiFilename, weiboEmojiAssetUrl } from './emoji.js';
 
 describe('legacy Weibo emoji tokens', () => {
   test('extracts unique safe image filenames from message content', () => {
-    assert.deepEqual(
-      extractWeiboEmojiFilenames('a [/ee9092.png] b [/ee9092.png] c [/x_org.gif]'),
-      ['ee9092.png', 'x_org.gif'],
-    );
+    assert.deepEqual(extractWeiboEmojiFilenames('a [/ee9092.png] b [/ee9092.png] c [/x_org.gif]'), [
+      'ee9092.png',
+      'x_org.gif',
+    ]);
   });
 
   test('rejects path escapes and unsupported formats', () => {

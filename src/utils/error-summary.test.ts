@@ -14,7 +14,9 @@ test('summarizes the deepest PostgreSQL cause without retaining SQL parameters',
     constraint: 'idx_messages_search',
     detail: 'page 42 could not find insert offset',
   });
-  const drizzle = new Error('Failed query: insert into messages ...\nparams: private-message-body', { cause: postgres });
+  const drizzle = new Error('Failed query: insert into messages ...\nparams: private-message-body', {
+    cause: postgres,
+  });
   const outer = new Error('persistBatch failed', { cause: drizzle });
 
   const summary = summarizeError(outer);

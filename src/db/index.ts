@@ -184,15 +184,13 @@ export class ChatDatabase {
    * Fence a claimed job against channel disable/delete, then release the
    * transaction before any external network request starts.
    */
-  async beginPushJobDelivery(
-    job: {
-      id: number;
-      platform: string;
-      channelConfigId: number;
-      ownerUserId: string;
-      claimToken: string;
-    },
-  ): Promise<boolean> {
+  async beginPushJobDelivery(job: {
+    id: number;
+    platform: string;
+    channelConfigId: number;
+    ownerUserId: string;
+    claimToken: string;
+  }): Promise<boolean> {
     const db = createDb(this.pool);
     return db.transaction(async (tx) => {
       const rules = new RulesRepo(tx as NodePgDatabase<typeof schema>);

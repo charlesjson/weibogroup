@@ -11,7 +11,10 @@ async function createAlertFixture(db: ChatDatabase, suffix: string): Promise<num
   const groupId = `grp-${suffix}`;
   const messageId = `msg-${suffix}`;
   await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
+    ownerUserId: BOOTSTRAP_OWNER_ID,
+    accountId,
+    profileDir: `/tmp/${accountId}`,
+  });
   await db.groups.upsertGroup(accountId, groupId, `Group ${suffix}`);
   await db.messages.upsertMessage({
     accountId,
@@ -35,19 +38,27 @@ async function createAlertFixture(db: ChatDatabase, suffix: string): Promise<num
   return event.id;
 }
 
-async function createChannel(db: ChatDatabase, platform: 'telegram' | 'discord', suffix: string): Promise<number> {
+async function createChannel(
+  db: ChatDatabase,
+  platform: 'telegram' | 'discord',
+  suffix: string,
+): Promise<number> {
   if (platform === 'telegram') {
-    return (await db.telegram.upsertTelegramBot({
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-      label: `Telegram ${suffix}`,
-      botToken: `telegram-${suffix}`,
-    })).id;
+    return (
+      await db.telegram.upsertTelegramBot({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        label: `Telegram ${suffix}`,
+        botToken: `telegram-${suffix}`,
+      })
+    ).id;
   }
-  return (await db.discord.upsertDiscordConfig({
-    ownerUserId: BOOTSTRAP_OWNER_ID,
-    label: `Discord ${suffix}`,
-    botToken: `discord-${suffix}`,
-  })).id;
+  return (
+    await db.discord.upsertDiscordConfig({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      label: `Discord ${suffix}`,
+      botToken: `discord-${suffix}`,
+    })
+  ).id;
 }
 
 describe('notify db repos', () => {
@@ -59,10 +70,20 @@ describe('notify db repos', () => {
 
   test('batch rule creation rolls back all rows when a later source account is invalid', async () => {
     const channelConfigId = await createChannel(db, 'telegram', 'atomic-import');
-    const target = await db.targets.upsertTarget({ ownerUserId: BOOTSTRAP_OWNER_ID,
-      platform: 'telegram', channelConfigId, chatId: '-atomic-import' });
-    const valid: RuleInput = { ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId,
-      targetId: target.id, keywords: ['atomic'], name: 'must roll back' };
+    const target = await db.targets.upsertTarget({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      platform: 'telegram',
+      channelConfigId,
+      chatId: '-atomic-import',
+    });
+    const valid: RuleInput = {
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      platform: 'telegram',
+      channelConfigId,
+      targetId: target.id,
+      keywords: ['atomic'],
+      name: 'must roll back',
+    };
     await assert.rejects(db.rules.createRules([valid, { ...valid, sourceAccounts: ['not-owned'] }]));
     assert.deepEqual(await db.rules.listRules({ ownerUserId: BOOTSTRAP_OWNER_ID, channelConfigId }), []);
     const created = await db.rules.createRules([valid, { ...valid, name: 'second' }]);
@@ -93,7 +114,10 @@ describe('notify db repos', () => {
     });
     assert.equal((await db.discord.getDiscordConfigById(created.id))?.label, 'Discord renamed');
     assert.equal((await db.discord.getDiscordConfigById(created.id))?.botToken, 'secret-token');
-    assert.equal((await db.discord.listEnabledDiscordConfigs()).some((row) => row.id === created.id), false);
+    assert.equal(
+      (await db.discord.listEnabledDiscordConfigs()).some((row) => row.id === created.id),
+      false,
+    );
 
     await db.discord.deleteDiscordConfig(created.id, BOOTSTRAP_OWNER_ID);
     assert.equal(await db.discord.getDiscordConfigById(created.id), undefined);
@@ -123,24 +147,35 @@ describe('notify db repos', () => {
       targetId: target.id,
       keywords: ['delete'],
     });
-    await db.rules.insertPushJobs([{
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-      alertEventId,
-      platform: 'telegram',
-      channelConfigId,
-      ruleId: rule.id,
-      targetChat: '-delete-lifecycle',
-      ruleHitIds: [],
-      alertJson: '{}',
-    }]);
+    await db.rules.insertPushJobs([
+      {
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        alertEventId,
+        platform: 'telegram',
+        channelConfigId,
+        ruleId: rule.id,
+        targetChat: '-delete-lifecycle',
+        ruleHitIds: [],
+        alertJson: '{}',
+      },
+    ]);
 
     assert.equal(await db.telegram.deleteTelegramBot(channelConfigId, BOOTSTRAP_OWNER_ID), true);
     assert.equal(await db.telegram.getTelegramBotById(channelConfigId, BOOTSTRAP_OWNER_ID), undefined);
-    assert.equal((await db.targets.listTargets({ ownerUserId: BOOTSTRAP_OWNER_ID, channelConfigId })).length, 0);
-    assert.equal((await db.whitelist.listGrants({ ownerUserId: BOOTSTRAP_OWNER_ID, channelConfigId })).length, 0);
+    assert.equal(
+      (await db.targets.listTargets({ ownerUserId: BOOTSTRAP_OWNER_ID, channelConfigId })).length,
+      0,
+    );
+    assert.equal(
+      (await db.whitelist.listGrants({ ownerUserId: BOOTSTRAP_OWNER_ID, channelConfigId })).length,
+      0,
+    );
     assert.equal((await db.rules.listRules({ ownerUserId: BOOTSTRAP_OWNER_ID, channelConfigId })).length, 0);
     const [job] = await db.rules.listRecentPushJobs({
-      ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId, status: 'cancelled',
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      platform: 'telegram',
+      channelConfigId,
+      status: 'cancelled',
     });
     assert.ok(job);
     assert.equal(job.ruleId, null);
@@ -174,7 +209,11 @@ describe('notify db repos', () => {
     });
     assert.equal(updated.id, created.id);
 
-    let rows = await db.targets.listTargets({ platform: 'telegram', channelConfigId: telegramChannelId, q: 'New' });
+    let rows = await db.targets.listTargets({
+      platform: 'telegram',
+      channelConfigId: telegramChannelId,
+      q: 'New',
+    });
     assert.equal(rows.length, 1);
     assert.equal(rows[0].displayName, 'New name');
 
@@ -182,7 +221,11 @@ describe('notify db repos', () => {
     assert.equal(byId?.chatId, '-10011');
 
     await db.targets.updateTarget(created.id, { enabled: false, chatType: 'supergroup' }, BOOTSTRAP_OWNER_ID);
-    rows = await db.targets.listTargets({ platform: 'telegram', channelConfigId: telegramChannelId, enabled: false });
+    rows = await db.targets.listTargets({
+      platform: 'telegram',
+      channelConfigId: telegramChannelId,
+      enabled: false,
+    });
     assert.equal(rows.length, 1);
     assert.equal(rows[0].chatType, 'supergroup');
 
@@ -259,20 +302,30 @@ describe('notify db repos', () => {
     };
     await assert.rejects(
       db.rules.createRule({
-      ...input, targetId: foreignChannelTarget.id }),
+        ...input,
+        targetId: foreignChannelTarget.id,
+      }),
       /target.*platform.*channel/i,
     );
     await assert.rejects(
       db.rules.createRule({
-      ...input, targetId: foreignPlatformTarget.id }),
+        ...input,
+        targetId: foreignPlatformTarget.id,
+      }),
       /target.*platform.*channel/i,
     );
 
     const created = await db.rules.createRule({
-      ...input, targetId: ownedTarget.id });
-    await db.rules.updateRule(created.id, {
-      targetIds: [ownedTarget.id, foreignChannelTarget.id],
-    }, BOOTSTRAP_OWNER_ID);
+      ...input,
+      targetId: ownedTarget.id,
+    });
+    await db.rules.updateRule(
+      created.id,
+      {
+        targetIds: [ownedTarget.id, foreignChannelTarget.id],
+      },
+      BOOTSTRAP_OWNER_ID,
+    );
     await assert.rejects(
       db.rules.updateRule(created.id, { targetId: foreignPlatformTarget.id }, BOOTSTRAP_OWNER_ID),
       /target.*platform.*channel/i,
@@ -288,34 +341,57 @@ describe('notify db repos', () => {
     const matcherDb = await createTestDatabase({ poolMax: 2 });
     const pool = (matcherDb as unknown as { pool: Pool }).pool;
     try {
-      await matcherDb.auth.register({ username: 'matcher-owner', passwordHash: 'test', registrationEnabled: true });
+      await matcherDb.auth.register({
+        username: 'matcher-owner',
+        passwordHash: 'test',
+        registrationEnabled: true,
+      });
       const foreignOwner = await matcherDb.auth.register({
-        username: 'matcher-foreign', passwordHash: 'test', registrationEnabled: true,
+        username: 'matcher-foreign',
+        passwordHash: 'test',
+        registrationEnabled: true,
       });
       const channelConfigId = await createChannel(matcherDb, 'telegram', 'paged-rules');
       const target = await matcherDb.targets.upsertTarget({
-        ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId, chatId: 'paged-chat',
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        platform: 'telegram',
+        channelConfigId,
+        chatId: 'paged-chat',
       });
-      const inserted = await pool.query<{ id: number }>(`
+      const inserted = await pool.query<{ id: number }>(
+        `
         INSERT INTO monitor_rules (owner_user_id, platform, name, keywords, created_at, updated_at)
         SELECT $1, 'telegram', 'rule-' || value, '["x"]'::jsonb, 100, 100
         FROM generate_series(1, 5001) AS value RETURNING id
-      `, [BOOTSTRAP_OWNER_ID]);
-      const ids = inserted.rows.map(row => row.id).sort((a, b) => b - a);
-      await pool.query(`
+      `,
+        [BOOTSTRAP_OWNER_ID],
+      );
+      const ids = inserted.rows.map((row) => row.id).sort((a, b) => b - a);
+      await pool.query(
+        `
         INSERT INTO monitor_rules (owner_user_id, platform, enabled, created_at, updated_at)
         VALUES ($1, 'telegram', 0, 101, 101), ($2, 'telegram', 1, 101, 101)
-      `, [BOOTSTRAP_OWNER_ID, foreignOwner.id]);
-      await pool.query(`
+      `,
+        [BOOTSTRAP_OWNER_ID, foreignOwner.id],
+      );
+      await pool.query(
+        `
         INSERT INTO monitor_rule_destinations
           (owner_user_id, platform, rule_id, target_id, created_at, updated_at)
         VALUES ($1, 'telegram', $2, $4, 100, 100), ($1, 'telegram', $3, $4, 100, 100)
-      `, [BOOTSTRAP_OWNER_ID, ids[0], ids.at(-1), target.id]);
+      `,
+        [BOOTSTRAP_OWNER_ID, ids[0], ids.at(-1), target.id],
+      );
       await createAlertFixture(matcherDb, 'paged');
-      await matcherDb.rules.recordRuleHits([{
-        ruleId: ids.at(-1)!, accountId: 'acc-paged', groupId: 'grp-paged',
-        messageId: 'msg-paged', matchedKeyword: 'x',
-      }]);
+      await matcherDb.rules.recordRuleHits([
+        {
+          ruleId: ids.at(-1)!,
+          accountId: 'acc-paged',
+          groupId: 'grp-paged',
+          messageId: 'msg-paged',
+          matchedKeyword: 'x',
+        },
+      ]);
 
       // A busy historical-hit table must not delay refreshing matcher configuration.
       const blocker = await pool.connect();
@@ -324,7 +400,10 @@ describe('notify db repos', () => {
         await blocker.query('LOCK TABLE rule_hits IN ACCESS EXCLUSIVE MODE');
         await pool.query("SET statement_timeout = '2s'");
         const rules = await matcherDb.rules.listEnabledRulesForMatcher(BOOTSTRAP_OWNER_ID);
-        assert.deepEqual(rules.map(rule => rule.id), ids);
+        assert.deepEqual(
+          rules.map((rule) => rule.id),
+          ids,
+        );
         assert.equal(rules[0].destinations[0].targetChat, 'paged-chat');
         assert.equal(rules.at(-1)?.destinations[0].targetId, target.id);
         assert.equal((await matcherDb.rules.listEnabledRulesForMatcher()).length, 5002);
@@ -334,10 +413,15 @@ describe('notify db repos', () => {
         blocker.release();
       }
       const oldest = await matcherDb.rules.listRules({
-        ownerUserId: BOOTSTRAP_OWNER_ID, enabled: true, limit: 1, offset: 5000,
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        enabled: true,
+        limit: 1,
+        offset: 5000,
       });
       assert.equal(oldest[0].hitCount, 1, 'management reads still include historical hit counts');
-    } finally { await matcherDb.close(); }
+    } finally {
+      await matcherDb.close();
+    }
   });
 
   test('whitelist repo supports grants, scoped lookups and auth-code lifecycle', async () => {
@@ -398,7 +482,10 @@ describe('notify db repos', () => {
     });
     assert.equal((await db.whitelist.getAuthCodeByCode('REPO1234'))?.id, authCode.id);
     assert.ok((await db.whitelist.listAuthCodes()).some((row) => row.id === authCode.id));
-    assert.equal((await db.whitelist.redeemAuthCode('REPO1234', Math.floor(Date.now() / 1000)))?.usedCount, 1);
+    assert.equal(
+      (await db.whitelist.redeemAuthCode('REPO1234', Math.floor(Date.now() / 1000)))?.usedCount,
+      1,
+    );
     assert.equal(await db.whitelist.redeemAuthCode('REPO1234', Math.floor(Date.now() / 1000)), undefined);
     await db.whitelist.revokeAuthCode(authCode.id, BOOTSTRAP_OWNER_ID);
 
@@ -430,7 +517,7 @@ describe('notify db repos', () => {
 
     await assert.rejects(
       db.rules.createRule({
-      ownerUserId: BOOTSTRAP_OWNER_ID,
+        ownerUserId: BOOTSTRAP_OWNER_ID,
         platform: 'telegram',
         channelConfigId,
         targetId: target.id,
@@ -447,10 +534,27 @@ describe('notify db repos', () => {
 
     const enabledRules = await db.rules.listEnabledRulesForMatcher();
     assert.ok(enabledRules.some((row) => row.id === rule.id));
-    assert.equal((await db.rules.listRulesForChat({ platform: 'telegram', channelConfigId, chatId: '-10013' })).length, 1);
-    assert.equal((await db.rules.getRuleForChat({ platform: 'telegram', channelConfigId, chatId: '-10013', ruleId: rule.id }))?.id, rule.id);
+    assert.equal(
+      (await db.rules.listRulesForChat({ platform: 'telegram', channelConfigId, chatId: '-10013' })).length,
+      1,
+    );
+    assert.equal(
+      (
+        await db.rules.getRuleForChat({
+          platform: 'telegram',
+          channelConfigId,
+          chatId: '-10013',
+          ruleId: rule.id,
+        })
+      )?.id,
+      rule.id,
+    );
 
-    await db.rules.updateRule(rule.id, { name: 'Banana rule', keywords: ['banana'], ingestSources: ['catchup'], enabled: false }, BOOTSTRAP_OWNER_ID);
+    await db.rules.updateRule(
+      rule.id,
+      { name: 'Banana rule', keywords: ['banana'], ingestSources: ['catchup'], enabled: false },
+      BOOTSTRAP_OWNER_ID,
+    );
     rules = await db.rules.listRules({ platform: 'telegram', channelConfigId, enabled: false });
     assert.equal(rules.length, 1);
     assert.equal(rules[0].name, 'Banana rule');
@@ -466,14 +570,26 @@ describe('notify db repos', () => {
       displayName: 'Moved target',
     });
     await db.rules.updateRule(rule.id, { targetId: movedTarget.id }, BOOTSTRAP_OWNER_ID);
-    assert.equal((await db.rules.listRules({ platform: 'telegram', channelConfigId, enabled: false }))[0].destinations[0].targetChat, '-10099');
-    await assert.rejects(db.rules.updateRule(rule.id, { targetId: 0 }, BOOTSTRAP_OWNER_ID), /positive integer/);
+    assert.equal(
+      (await db.rules.listRules({ platform: 'telegram', channelConfigId, enabled: false }))[0].destinations[0]
+        .targetChat,
+      '-10099',
+    );
+    await assert.rejects(
+      db.rules.updateRule(rule.id, { targetId: 0 }, BOOTSTRAP_OWNER_ID),
+      /positive integer/,
+    );
 
     // A rule with neither keywords nor sender filters can never fire — reject
     // it on create, and on updates that would strip the last condition.
     await assert.rejects(
       db.rules.createRule({
-      ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId, targetId: target.id, keywords: [] }),
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        platform: 'telegram',
+        channelConfigId,
+        targetId: target.id,
+        keywords: [],
+      }),
       /不能同时为空/,
     );
     await assert.rejects(db.rules.updateRule(rule.id, { keywords: [] }, BOOTSTRAP_OWNER_ID), /不能同时为空/);
@@ -500,7 +616,7 @@ describe('notify db repos', () => {
 
     await db.rules.insertPushJobs([
       {
-      ownerUserId: BOOTSTRAP_OWNER_ID,
+        ownerUserId: BOOTSTRAP_OWNER_ID,
         alertEventId,
         platform: 'telegram',
         channelConfigId,
@@ -512,7 +628,7 @@ describe('notify db repos', () => {
     ]);
     await db.rules.insertPushJobs([
       {
-      ownerUserId: BOOTSTRAP_OWNER_ID,
+        ownerUserId: BOOTSTRAP_OWNER_ID,
         alertEventId,
         platform: 'telegram',
         channelConfigId,
@@ -531,18 +647,27 @@ describe('notify db repos', () => {
     assert.equal(jobs[0].status, 'sending');
 
     await db.rules.markPushJobFailed(jobs[0].id, jobs[0].claimToken!, 'temporary failure', -1);
-    assert.equal((await db.rules.listRecentPushJobs({ platform: 'telegram', channelConfigId, status: 'failed' })).length, 1);
+    assert.equal(
+      (await db.rules.listRecentPushJobs({ platform: 'telegram', channelConfigId, status: 'failed' })).length,
+      1,
+    );
 
     jobs = await db.rules.claimPushJobs('telegram', 10);
     assert.equal(jobs.length, 1);
     await db.rules.markPushJobSent(jobs[0].id, jobs[0].claimToken!);
-    assert.equal((await db.rules.listRecentPushJobs({ platform: 'telegram', channelConfigId, status: 'sent' })).length, 1);
-    assert.equal(await db.rules.countTodayPushesForChat({
-      platform: 'telegram',
-      channelConfigId,
-      chatId: '-10099',
-      todayStart: 0,
-    }), 1);
+    assert.equal(
+      (await db.rules.listRecentPushJobs({ platform: 'telegram', channelConfigId, status: 'sent' })).length,
+      1,
+    );
+    assert.equal(
+      await db.rules.countTodayPushesForChat({
+        platform: 'telegram',
+        channelConfigId,
+        chatId: '-10099',
+        todayStart: 0,
+      }),
+      1,
+    );
 
     const cancelRule = await db.rules.createRule({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -553,7 +678,7 @@ describe('notify db repos', () => {
     });
     await db.rules.insertPushJobs([
       {
-      ownerUserId: BOOTSTRAP_OWNER_ID,
+        ownerUserId: BOOTSTRAP_OWNER_ID,
         alertEventId,
         platform: 'telegram',
         channelConfigId,
@@ -575,7 +700,7 @@ describe('notify db repos', () => {
     });
     await db.rules.insertPushJobs([
       {
-      ownerUserId: BOOTSTRAP_OWNER_ID,
+        ownerUserId: BOOTSTRAP_OWNER_ID,
         alertEventId,
         platform: 'telegram',
         channelConfigId,
@@ -592,9 +717,18 @@ describe('notify db repos', () => {
     assert.equal((await db.rules.listRecentPushJobs({ status: 'dead' })).length, 1);
 
     const deleteTarget = await db.targets.upsertTarget({
-      ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId, chatId: '-delete-rule' });
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      platform: 'telegram',
+      channelConfigId,
+      chatId: '-delete-rule',
+    });
     const deleteRule = await db.rules.createRule({
-      ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId, targetId: deleteTarget.id, keywords: ['delete'] });
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      platform: 'telegram',
+      channelConfigId,
+      targetId: deleteTarget.id,
+      keywords: ['delete'],
+    });
     await db.rules.deleteRule(deleteRule.id, BOOTSTRAP_OWNER_ID);
     assert.equal((await db.rules.listRules({ targetId: deleteTarget.id })).length, 0);
   });
@@ -629,7 +763,7 @@ describe('notify db repos', () => {
     ]);
     await db.rules.insertPushJobs([
       {
-      ownerUserId: BOOTSTRAP_OWNER_ID,
+        ownerUserId: BOOTSTRAP_OWNER_ID,
         alertEventId,
         platform: 'discord',
         channelConfigId,
@@ -658,7 +792,11 @@ describe('notify db repos', () => {
     assert.equal(keywords[0].keyword, 'apple');
     assert.equal(keywords[0].pushCount, 1);
 
-    const failures = await db.rules.listRecentPushFailures({ platform: 'discord', channelConfigId, limit: 5 });
+    const failures = await db.rules.listRecentPushFailures({
+      platform: 'discord',
+      channelConfigId,
+      limit: 5,
+    });
     assert.equal(failures.length, 1);
     assert.match(failures[0].lastError || '', /403/);
 
@@ -698,7 +836,11 @@ describe('notify db repos', () => {
     });
 
     let rows = await db.activity.list({
-      kind: 'command', platform: 'telegram', channelConfigId: 14, chatId: '-10014', limit: 10,
+      kind: 'command',
+      platform: 'telegram',
+      channelConfigId: 14,
+      chatId: '-10014',
+      limit: 10,
     });
     assert.equal(rows.length, 1);
     assert.equal(rows[0].action, 'addrule');

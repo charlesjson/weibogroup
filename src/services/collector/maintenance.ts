@@ -8,17 +8,43 @@ import { queryPrimaryInfo, WeiboApiError } from '../../weibo/api.js';
 import { syncContactGroups } from './accounts.js';
 import type { AccountSessionGovernor } from './governor.js';
 import { triggerFallbackPollWithRecovery, type LatestScheduler } from './latest-scheduler.js';
-import { refreshLoginSession, refreshSessionViaWeibo, syncAccountCookies, recoverSessionAfterProbeFailure } from './session.js';
+import {
+  refreshLoginSession,
+  refreshSessionViaWeibo,
+  syncAccountCookies,
+  recoverSessionAfterProbeFailure,
+} from './session.js';
 import type { RuntimeAccount } from './types.js';
-import { detectHostSuspendMs, HOST_SUSPEND_MIN_DRIFT_MS, monotonicNowMs, type ClockSample } from './work-timing.js';
+import {
+  detectHostSuspendMs,
+  HOST_SUSPEND_MIN_DRIFT_MS,
+  monotonicNowMs,
+  type ClockSample,
+} from './work-timing.js';
 
 /** Owns browser-bound periodic work and recovery; the watchdog runs independently. */
 export function createAccountMaintenance(options: {
-  db: ChatDatabase; config: AppConfig; context: BrowserContext; page: Page;
-  account: RuntimeAccount; scheduler: LatestScheduler;
-  governor: AccountSessionGovernor; publisher: EventPublisher; log: Logger;
+  db: ChatDatabase;
+  config: AppConfig;
+  context: BrowserContext;
+  page: Page;
+  account: RuntimeAccount;
+  scheduler: LatestScheduler;
+  governor: AccountSessionGovernor;
+  publisher: EventPublisher;
+  log: Logger;
 }): { runPass(): Promise<void>; lastSuccessfulPollAt(): number | undefined } {
-  const { db, config, context: ctx, page, account: runtimeAccount, scheduler, governor, publisher, log } = options;
+  const {
+    db,
+    config,
+    context: ctx,
+    page,
+    account: runtimeAccount,
+    scheduler,
+    governor,
+    publisher,
+    log,
+  } = options;
   const effectiveAccountId = runtimeAccount.id;
   const SESSION_REFRESH_INTERVAL_MS = 20 * 60 * 1000;
   // A stall longer than this (worker alive but not polling) triggers a recovery
@@ -40,7 +66,10 @@ export function createAccountMaintenance(options: {
       // Retry a failed contact refresh after one minute rather than on every
       // 15-second message poll, which would turn an upstream outage into a loop.
       nextContactSyncAt = monotonicNowMs() + Math.min(config.contactSyncIntervalMs, 60_000);
-      log.warn({ reason, ...errorSummaryLogFields(summarizeError(error)) }, 'contact group sync failed; scheduled retry');
+      log.warn(
+        { reason, ...errorSummaryLogFields(summarizeError(error)) },
+        'contact group sync failed; scheduled retry',
+      );
     }
   };
 
@@ -97,12 +126,7 @@ export function createAccountMaintenance(options: {
         log.info('fallback poll triggered');
         await syncAccountCookies(db, ctx, effectiveAccountId).catch(() => undefined);
         if (now >= nextContactSyncAt) await refreshContacts('fallback-timer');
-        await triggerFallbackPollWithRecovery(
-          scheduler,
-          lastPollOkMonoMs,
-          now,
-          OUTAGE_CAPTURE_THRESHOLD_MS,
-        )
+        await triggerFallbackPollWithRecovery(scheduler, lastPollOkMonoMs, now, OUTAGE_CAPTURE_THRESHOLD_MS)
           .then(async (capturedRecoverySession) => {
             if (capturedRecoverySession) {
               log.warn({ outageMs }, 'acquisition outage exceeded threshold; recovery session captured');
@@ -117,10 +141,11 @@ export function createAccountMaintenance(options: {
     if (now >= nextSessionRefreshAt) {
       nextSessionRefreshAt = now + SESSION_REFRESH_INTERVAL_MS;
       if (!governor.shouldPauseBackgroundWork()) {
-        await governor.execute(
-          'job',
-          () => refreshSessionViaWeibo(ctx, db, effectiveAccountId, log, SESSION_REFRESH_INTERVAL_MS),
-        ).catch(() => undefined);
+        await governor
+          .execute('job', () =>
+            refreshSessionViaWeibo(ctx, db, effectiveAccountId, log, SESSION_REFRESH_INTERVAL_MS),
+          )
+          .catch(() => undefined);
       }
     }
 
@@ -143,13 +168,20 @@ export function createAccountMaintenance(options: {
         });
         if (recovered) {
           sessionStatus = governor.sessionStatus;
-          log.info({ sessionStatus, breakerState: governor.breakerState }, 'governor session recovered via login refresh');
+          log.info(
+            { sessionStatus, breakerState: governor.breakerState },
+            'governor session recovered via login refresh',
+          );
         } else {
           // The helper either declined an explicit auth/risk failure or
           // re-opened the breaker after a refresh/profile failure. Publish
           // the governor's current state; never manufacture `active` here.
           sessionStatus = governor.sessionStatus;
-          if (error instanceof WeiboApiError && error.code === 'malformed' && sessionStatus !== 'needs-login') {
+          if (
+            error instanceof WeiboApiError &&
+            error.code === 'malformed' &&
+            sessionStatus !== 'needs-login'
+          ) {
             log.warn(
               { sessionStatus, breakerState: governor.breakerState },
               'governor session recovery failed; retaining breaker cooldown',
@@ -158,14 +190,15 @@ export function createAccountMaintenance(options: {
         }
       }
       await db.accounts.updateSessionStatus(effectiveAccountId, sessionStatus).catch(() => undefined);
-      await publisher.publishAccountStatus({
-        type: 'account-status',
-        accountId: effectiveAccountId,
-        online: true,
-        sessionStatus,
-      }).catch(() => undefined);
+      await publisher
+        .publishAccountStatus({
+          type: 'account-status',
+          accountId: effectiveAccountId,
+          online: true,
+          sessionStatus,
+        })
+        .catch(() => undefined);
     }
-
   };
 
   return { runPass, lastSuccessfulPollAt: () => lastPollOkAt };

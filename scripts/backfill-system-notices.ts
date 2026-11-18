@@ -17,10 +17,12 @@ const SYSTEM_NOTICE_SQL = `(
 )`;
 
 function databaseUrl(): string {
-  return process.env.WEIBO_CHAT_DB_URL
-    || process.env.WEIBO_GROUP_DB_URL
-    || process.env.DATABASE_URL
-    || 'postgres://postgres:postgres@localhost:5432/weibogroup';
+  return (
+    process.env.WEIBO_CHAT_DB_URL ||
+    process.env.WEIBO_GROUP_DB_URL ||
+    process.env.DATABASE_URL ||
+    'postgres://postgres:postgres@localhost:5432/weibogroup'
+  );
 }
 
 async function main(): Promise<void> {
@@ -40,7 +42,9 @@ async function main(): Promise<void> {
         AND ${SYSTEM_NOTICE_SQL}
       ORDER BY message_time NULLS FIRST, message_id
     `);
-    console.log(`${dryRun ? '[dry-run] ' : ''}system notice candidates: ${candidates.rowCount ?? candidates.rows.length}`);
+    console.log(
+      `${dryRun ? '[dry-run] ' : ''}system notice candidates: ${candidates.rowCount ?? candidates.rows.length}`,
+    );
     for (const row of candidates.rows.slice(0, 20)) {
       console.log(`${row.account_id}/${row.group_id}/${row.message_id}: ${row.content ?? ''}`);
     }

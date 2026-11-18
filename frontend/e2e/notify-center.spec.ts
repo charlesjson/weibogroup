@@ -4,7 +4,9 @@ import { openAdminTab, requestJson } from './support/mock-api';
 function collectErrors(page: Page): string[] {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text());
+  });
   return errors;
 }
 
@@ -13,7 +15,9 @@ test.describe('notification center', () => {
     await openAdminTab(page, '通知系统');
     const channelCard = page.locator('.channel-card').filter({ hasText: '通知机器人' });
     await expect(channelCard).toContainText('启用');
-    await page.route('**/api/admin/channels/telegram/2/test', (route) => route.fulfill({ json: { ok: false } }));
+    await page.route('**/api/admin/channels/telegram/2/test', (route) =>
+      route.fulfill({ json: { ok: false } }),
+    );
     await channelCard.getByRole('button', { name: /测试/ }).click();
     await expect(channelCard.locator('.entity-notice.error')).toContainText('测试失败');
 
@@ -46,7 +50,9 @@ test.describe('notification center', () => {
     }
     await page.getByRole('tab', { name: '推送目标' }).click();
     await page.getByRole('button', { name: '添加推送目标' }).click();
-    await expect(page.getByRole('dialog', { name: '添加推送目标' }).getByPlaceholder(/@用户名/)).toBeVisible();
+    await expect(
+      page.getByRole('dialog', { name: '添加推送目标' }).getByPlaceholder(/@用户名/),
+    ).toBeVisible();
 
     expect(errors, `browser errors: ${errors.join('; ')}`).toEqual([]);
   });
@@ -61,7 +67,9 @@ test.describe('notification center', () => {
   test('target deletion asks for confirmation first', async ({ page }) => {
     const api = await openAdminTab(page, '通知系统');
     await page.getByRole('tab', { name: '推送目标' }).click();
-    const deleteButton = page.locator('.allow-chip', { hasText: '8258536521' }).getByRole('button', { name: '删除' });
+    const deleteButton = page
+      .locator('.allow-chip', { hasText: '8258536521' })
+      .getByRole('button', { name: '删除' });
 
     page.once('dialog', (dialog) => dialog.dismiss());
     await deleteButton.click();
@@ -121,7 +129,10 @@ test.describe('notification center', () => {
 
     await expect.poll(() => api.requestsFor('POST', '/api/admin/rules').length).toBe(1);
     const payload = requestJson(api.requestsFor('POST', '/api/admin/rules')[0]);
-    const destinations = payload.destinations as Array<{ targetId: number; pushStrategy: Record<string, unknown> }>;
+    const destinations = payload.destinations as Array<{
+      targetId: number;
+      pushStrategy: Record<string, unknown>;
+    }>;
     expect(payload.name).toBe('新告警');
     expect(payload.keywords).toEqual(['新故障']);
     expect(payload.ingestSources).toEqual(['realtime', 'latest-poll', 'catchup']);
@@ -167,7 +178,9 @@ test.describe('notification center', () => {
     await channelSelect.selectOption('3');
     // Channel-only views no longer fetch targets until a section needs them.
     await page.getByRole('tab', { name: '监控规则' }).click();
-    await expect.poll(() => api.requestsFor('GET', '/api/admin/targets').length).toBeGreaterThan(requestsBeforeRefresh);
+    await expect
+      .poll(() => api.requestsFor('GET', '/api/admin/targets').length)
+      .toBeGreaterThan(requestsBeforeRefresh);
     await page.getByRole('button', { name: '创建规则' }).click();
     const createDialog = page.getByRole('dialog', { name: '创建规则' });
     const disabledTarget = createDialog.getByLabel(/通知机器人.*测试目标/);
@@ -199,7 +212,9 @@ test.describe('notification center', () => {
     const dialog = page.getByRole('dialog', { name: '导入规则' });
     await expect(dialog).toBeVisible();
 
-    await dialog.getByPlaceholder('JSON 数组，或 CSV: chatId,name,keywords,matchType').fill('8258536521,导入告警,故障,contains');
+    await dialog
+      .getByPlaceholder('JSON 数组，或 CSV: chatId,name,keywords,matchType')
+      .fill('8258536521,导入告警,故障,contains');
     await dialog.getByRole('button', { name: '预览导入' }).click();
     await expect.poll(() => api.requestsFor('POST', '/api/admin/rules/import').length).toBe(1);
     expect(requestJson(api.requestsFor('POST', '/api/admin/rules/import')[0])).not.toHaveProperty('apply');
@@ -233,7 +248,9 @@ test.describe('notification center', () => {
     await page.getByRole('tab', { name: '白名单' }).click();
 
     // Named private grant: display name + nickname, ids kept in parens.
-    await expect(page.locator('.allow-chip', { hasText: '测试目标 (8258536521)' })).toContainText('tester (999)');
+    await expect(page.locator('.allow-chip', { hasText: '测试目标 (8258536521)' })).toContainText(
+      'tester (999)',
+    );
     // Nameless group grant: typed id fallback, chat-wide scope.
     await expect(page.locator('.allow-chip', { hasText: '群组 -1004326684077' })).toContainText('整个会话');
   });
@@ -295,7 +312,9 @@ test.describe('notification center', () => {
     await page.getByPlaceholder('Bot Token（留空则保持不变）').fill('999:new-token');
     await page.getByRole('button', { name: '更新渠道' }).click();
     await expect.poll(() => api.requestsFor('PATCH', '/api/admin/channels/telegram/2').length).toBe(1);
-    expect(requestJson(api.requestsFor('PATCH', '/api/admin/channels/telegram/2')[0]).botToken).toBe('999:new-token');
+    expect(requestJson(api.requestsFor('PATCH', '/api/admin/channels/telegram/2')[0]).botToken).toBe(
+      '999:new-token',
+    );
   });
 
   test('channel modal close discards edit state', async ({ page }) => {

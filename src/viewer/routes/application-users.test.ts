@@ -20,7 +20,9 @@ describe('administrator application-user management', () => {
   async function sessionCookie(userId: string): Promise<string> {
     const token = generateSessionToken();
     await db.auth.createSession({
-      userId, tokenHash: hashSessionToken(token), expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      userId,
+      tokenHash: hashSessionToken(token),
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
     });
     return `${USER_SESSION_COOKIE}=${token}`;
   }
@@ -55,12 +57,16 @@ describe('administrator application-user management', () => {
 
   test('ordinary users cannot access registered-user administration', async () => {
     const response = await app.inject({
-      method: 'GET', url: '/api/admin/application-users', headers: { cookie: memberCookie },
+      method: 'GET',
+      url: '/api/admin/application-users',
+      headers: { cookie: memberCookie },
     });
     assert.equal(response.statusCode, 403);
     assert.equal(response.json().code, 'ADMINISTRATOR_REQUIRED');
     const audit = await app.inject({
-      method: 'GET', url: '/api/admin/security-audit', headers: { cookie: memberCookie },
+      method: 'GET',
+      url: '/api/admin/security-audit',
+      headers: { cookie: memberCookie },
     });
     assert.equal(audit.statusCode, 403);
   });
@@ -68,7 +74,9 @@ describe('administrator application-user management', () => {
   test('administrators create, edit, disable and revoke other users but not themselves', async () => {
     const headers = { cookie: adminCookie };
     const created = await app.inject({
-      method: 'POST', url: '/api/admin/application-users', headers,
+      method: 'POST',
+      url: '/api/admin/application-users',
+      headers,
       payload: { username: 'Managed-New', password: 'managed user password', role: 'user' },
     });
     assert.equal(created.statusCode, 201);
@@ -76,7 +84,9 @@ describe('administrator application-user management', () => {
     assert.equal(created.json().user.username, 'managed-new');
 
     const duplicate = await app.inject({
-      method: 'POST', url: '/api/admin/application-users', headers,
+      method: 'POST',
+      url: '/api/admin/application-users',
+      headers,
       payload: { username: 'MANAGED-NEW', password: 'another managed password' },
     });
     assert.equal(duplicate.statusCode, 409);
@@ -84,54 +94,74 @@ describe('administrator application-user management', () => {
 
     const managedCookie = await sessionCookie(createdId);
     const updated = await app.inject({
-      method: 'PATCH', url: `/api/admin/application-users/${createdId}`, headers,
+      method: 'PATCH',
+      url: `/api/admin/application-users/${createdId}`,
+      headers,
       payload: { username: 'managed-renamed', role: 'admin', status: 'active' },
     });
     assert.equal(updated.statusCode, 200);
     assert.equal(updated.json().user.role, 'admin');
 
     const reset = await app.inject({
-      method: 'POST', url: `/api/admin/application-users/${createdId}/reset-password`, headers,
+      method: 'POST',
+      url: `/api/admin/application-users/${createdId}/reset-password`,
+      headers,
       payload: { password: 'replacement managed password' },
     });
     assert.equal(reset.statusCode, 200);
     assert.equal(
-      await db.auth.resolveSession(hashSessionToken(managedCookie.split('=', 2)[1]!), Math.floor(Date.now() / 1000)),
+      await db.auth.resolveSession(
+        hashSessionToken(managedCookie.split('=', 2)[1]!),
+        Math.floor(Date.now() / 1000),
+      ),
       undefined,
     );
 
     const replacementCookie = await sessionCookie(createdId);
     const revoked = await app.inject({
-      method: 'POST', url: `/api/admin/application-users/${createdId}/revoke-sessions`, headers,
+      method: 'POST',
+      url: `/api/admin/application-users/${createdId}/revoke-sessions`,
+      headers,
     });
     assert.equal(revoked.statusCode, 200);
     assert.equal(
-      await db.auth.resolveSession(hashSessionToken(replacementCookie.split('=', 2)[1]!), Math.floor(Date.now() / 1000)),
+      await db.auth.resolveSession(
+        hashSessionToken(replacementCookie.split('=', 2)[1]!),
+        Math.floor(Date.now() / 1000),
+      ),
       undefined,
     );
 
     const disabled = await app.inject({
-      method: 'PATCH', url: `/api/admin/application-users/${createdId}`, headers,
+      method: 'PATCH',
+      url: `/api/admin/application-users/${createdId}`,
+      headers,
       payload: { status: 'disabled' },
     });
     assert.equal(disabled.statusCode, 200);
     assert.equal(disabled.json().user.status, 'disabled');
 
     const listed = await app.inject({
-      method: 'GET', url: '/api/admin/application-users', headers,
+      method: 'GET',
+      url: '/api/admin/application-users',
+      headers,
     });
     assert.equal(listed.statusCode, 200);
     assert.ok(listed.json().users.some((user: { id: string }) => user.id === createdId));
 
     const selfMutation = await app.inject({
-      method: 'PATCH', url: `/api/admin/application-users/${adminId}`, headers,
+      method: 'PATCH',
+      url: `/api/admin/application-users/${adminId}`,
+      headers,
       payload: { status: 'disabled' },
     });
     assert.equal(selfMutation.statusCode, 409);
     assert.equal(selfMutation.json().code, 'SELF_MANAGEMENT_FORBIDDEN');
 
     const audit = await app.inject({
-      method: 'GET', url: '/api/admin/security-audit?limit=100', headers,
+      method: 'GET',
+      url: '/api/admin/security-audit?limit=100',
+      headers,
     });
     assert.equal(audit.statusCode, 200);
     const actions = audit.json().events.map((event: { action: string }) => event.action);

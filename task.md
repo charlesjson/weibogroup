@@ -7217,3 +7217,17 @@ after UI installation is required to load the new tool schemas/instructions.
 - 用户确认抽出共享 AI 分析服务。Go Bot 解析平台命令并授权，Viewer 和 Bot 通过本机 Unix socket 上的 gRPC Submit 提交 AI 任务；模型执行、恢复、通知都沿用持久队列。
 完成：部署配置中 Viewer 和 Go worker 通过共享 Unix socket 上的 gRPC Submit 接入独立 analysis-worker。Telegram 命令和权限在 Go 处理，AI 请求使用只读任务。Alert 和 AI 发布各自轮询持久队列。
 验证：模拟 Telegram 和模型、真实隔离 PostgreSQL、Viewer 未启动时覆盖 21 个命令、规则回调、问答和日报回帖；另验证 Viewer RPC 客户端、推送成功、429 重试和 403 死信。Go race/vet、TypeScript 类型检查、构建、40 项相关回归通过。最终 LPK 的 Telegram OCI 镜像内只有 /weibogroup-telegram-worker，UID/GID 1000:1000。测试期间生产服务未切换。
+
+## Go analysis-worker
+- 以 rpc/analysis.proto 和 src/ai-analysis/ai-analysis-runtime.ts 的队列状态、租约、模型协议和工具权限为基准实现独立 Go 服务。
+- 保留 Viewer/Telegram 客户端和历史任务，接入开发脚本、Compose、懒猫镜像与迁移门控。
+- 使用隔离 PostgreSQL、模拟模型和既有客户端验证提交、完成、失败与恢复；检查 scratch 镜像及最终包。
+
+完成：Go gRPC 服务接管 Submit、入队、租约与恢复、三种模型协议、问答/日报和工具执行。开发命令、Compose 与 LPK 均使用原生入口。共享提示词由 catalog_gen.mjs 生成后嵌入，模型访问、数据库迁移、时区和证书均由独立二进制提供。懒猫/Compose 初次挂载的专用 socket 目录可由入口初始化，随后使用 UID/GID 1000 提供服务。
+
+验证：Go race 测试与 vet、类型检查、前后端构建、1142 项后端测试、175 项 Chromium 测试全部通过。既有 Viewer 路由的 13 项场景经 gRPC 回放通过。实际 scratch 容器在隔离 PostgreSQL 和模拟模型下完成 Telegram 问答、日报、结果回帖及 Viewer 客户端提交。已检查最终 LPK 的所有 analysis-worker OCI 层，只含 /weibogroup-analysis-worker。全仓使用 gofmt、Prettier 和 shfmt 格式化项目源码；已发布的 SQL 迁移保留原内容与哈希。生产未切换。
+
+## 2026-11-18 发布 1.0.33 到 chestnut
+- 将 package.yml 的版本从线上 1.0.32 提升到 1.0.33，并提交 Go analysis-worker 和已验证的全仓格式化。
+- 以提交的源码执行 LPK 构建，校验三个 scratch 镜像文件、包版本和校验和，再原位安装。
+- 验证已部署版本、容器启动/重启策略、数据库和 Redis、网页 readiness、采集心跳以及私有 gRPC socket。

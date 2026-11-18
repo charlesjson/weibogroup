@@ -7,17 +7,19 @@ const baseRule: RuleWithDestinations = {
   id: 1,
   ownerUserId: 'legacy-owner',
   platform: 'telegram',
-  destinations: [{
-    id: 4,
-    targetId: 3,
-    platform: 'telegram',
-    channelConfigId: 2,
-    targetChat: '-100',
-    targetEnabled: 1,
-    enabled: 1,
-    template: '',
-    pushStrategy: {},
-  }],
+  destinations: [
+    {
+      id: 4,
+      targetId: 3,
+      platform: 'telegram',
+      channelConfigId: 2,
+      targetChat: '-100',
+      targetEnabled: 1,
+      enabled: 1,
+      template: '',
+      pushStrategy: {},
+    },
+  ],
   name: 'r',
   keywords: ['苹果'],
   matchType: 'contains',
@@ -49,15 +51,27 @@ describe('notify rule engine', () => {
   });
 
   test('push strategy enforces throttle, silent hours and max per hour', () => {
-    assert.deepEqual(evaluatePushStrategy({ strategy: { throttleSec: 60 }, nowEpoch: 100, lastSentAt: 80 }), { allowed: false, reason: 'throttle' });
-    assert.deepEqual(evaluatePushStrategy({ strategy: { maxPerHour: 2 }, nowEpoch: 100, sentInCurrentHour: 2 }), { allowed: false, reason: 'max_per_hour' });
-    assert.deepEqual(evaluatePushStrategy({ strategy: { silentFrom: '00:00', silentTo: '23:59' }, nowEpoch: 100 }), { allowed: false, reason: 'silent_hours' });
-    assert.deepEqual(evaluatePushStrategy({ strategy: { throttleSec: 60 }, nowEpoch: 200, lastSentAt: 80 }), { allowed: true });
+    assert.deepEqual(evaluatePushStrategy({ strategy: { throttleSec: 60 }, nowEpoch: 100, lastSentAt: 80 }), {
+      allowed: false,
+      reason: 'throttle',
+    });
+    assert.deepEqual(
+      evaluatePushStrategy({ strategy: { maxPerHour: 2 }, nowEpoch: 100, sentInCurrentHour: 2 }),
+      { allowed: false, reason: 'max_per_hour' },
+    );
+    assert.deepEqual(
+      evaluatePushStrategy({ strategy: { silentFrom: '00:00', silentTo: '23:59' }, nowEpoch: 100 }),
+      { allowed: false, reason: 'silent_hours' },
+    );
+    assert.deepEqual(evaluatePushStrategy({ strategy: { throttleSec: 60 }, nowEpoch: 200, lastSentAt: 80 }), {
+      allowed: true,
+    });
   });
 
   test('silent hours compare wall-clock minutes, including overnight windows', () => {
     const strategy = { silentFrom: '23:00', silentTo: '07:00' };
-    const at = (hour: number, minute: number) => evaluatePushStrategy({ strategy, nowEpoch: 0, nowMinuteOfDay: hour * 60 + minute });
+    const at = (hour: number, minute: number) =>
+      evaluatePushStrategy({ strategy, nowEpoch: 0, nowMinuteOfDay: hour * 60 + minute });
     assert.deepEqual(at(23, 30), { allowed: false, reason: 'silent_hours' });
     assert.deepEqual(at(3, 0), { allowed: false, reason: 'silent_hours' });
     assert.deepEqual(at(7, 0), { allowed: true });
@@ -67,14 +81,13 @@ describe('notify rule engine', () => {
   test('silent hours use the configured IANA timezone instead of the process timezone', () => {
     const strategy = { silentFrom: '23:00', silentTo: '07:00' };
     const epoch = Date.UTC(2026, 6, 15, 15, 30, 0) / 1000;
-    assert.deepEqual(
-      evaluatePushStrategy({ strategy, nowEpoch: epoch, timeZone: 'Asia/Shanghai' }),
-      { allowed: false, reason: 'silent_hours' },
-    );
-    assert.deepEqual(
-      evaluatePushStrategy({ strategy, nowEpoch: epoch, timeZone: 'America/New_York' }),
-      { allowed: true },
-    );
+    assert.deepEqual(evaluatePushStrategy({ strategy, nowEpoch: epoch, timeZone: 'Asia/Shanghai' }), {
+      allowed: false,
+      reason: 'silent_hours',
+    });
+    assert.deepEqual(evaluatePushStrategy({ strategy, nowEpoch: epoch, timeZone: 'America/New_York' }), {
+      allowed: true,
+    });
   });
 
   test('applies account, group and sender filters', () => {
@@ -82,12 +95,16 @@ describe('notify rule engine', () => {
     const payload = { content: '苹果', senderUid: 'u1', senderName: 'Alice', groupName: 'Group' };
     assert.ok(buildRuleMatch({ ...baseRule, sourceAccounts: ['acc'], sourceGroups: ['g1'] }, event, payload));
     assert.equal(buildRuleMatch({ ...baseRule, sourceAccounts: ['other'] }, event, payload), undefined);
-    assert.ok(buildRuleMatch(
-      { ...baseRule, keywords: [], sourceSenderNames: ['alice'] },
-      event,
-      { ...payload, senderUid: undefined },
-    ));
-    assert.equal(buildRuleMatch({ ...baseRule, keywords: [], sourceSenderUids: ['u2'] }, event, payload), undefined);
+    assert.ok(
+      buildRuleMatch({ ...baseRule, keywords: [], sourceSenderNames: ['alice'] }, event, {
+        ...payload,
+        senderUid: undefined,
+      }),
+    );
+    assert.equal(
+      buildRuleMatch({ ...baseRule, keywords: [], sourceSenderUids: ['u2'] }, event, payload),
+      undefined,
+    );
   });
 
   test('uses sender names only when the message has no canonical UID', () => {
@@ -99,15 +116,30 @@ describe('notify rule engine', () => {
       sourceSenderNames: ['Alice'],
     };
 
-    assert.equal(buildRuleMatch(rule, event, {
-      content: 'message', senderUid: 'u1', senderName: 'Alice', groupName: 'Group',
-    }), undefined);
-    assert.ok(buildRuleMatch(rule, event, {
-      content: 'message', senderName: 'Alice', groupName: 'Group',
-    }));
-    assert.ok(buildRuleMatch(rule, event, {
-      content: 'message', senderUid: 'u2', senderName: 'Renamed', groupName: 'Group',
-    }));
+    assert.equal(
+      buildRuleMatch(rule, event, {
+        content: 'message',
+        senderUid: 'u1',
+        senderName: 'Alice',
+        groupName: 'Group',
+      }),
+      undefined,
+    );
+    assert.ok(
+      buildRuleMatch(rule, event, {
+        content: 'message',
+        senderName: 'Alice',
+        groupName: 'Group',
+      }),
+    );
+    assert.ok(
+      buildRuleMatch(rule, event, {
+        content: 'message',
+        senderUid: 'u2',
+        senderName: 'Renamed',
+        groupName: 'Group',
+      }),
+    );
   });
 
   test('filters matches by configured ingest source', () => {

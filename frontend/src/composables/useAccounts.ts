@@ -23,7 +23,9 @@ export function useAccounts(): AccountsComposable {
 
   async function reorderAccounts(orderedAccountIds: string[]): Promise<void> {
     const previous: Account[] = accounts.value;
-    const byId: Map<string, Account> = new Map<string, Account>(previous.map((account) => [account.accountId, account]));
+    const byId: Map<string, Account> = new Map<string, Account>(
+      previous.map((account) => [account.accountId, account]),
+    );
     const orderedSet: Set<string> = new Set<string>(orderedAccountIds);
     const ordered: Account[] = orderedAccountIds
       .map((accountId) => byId.get(accountId))

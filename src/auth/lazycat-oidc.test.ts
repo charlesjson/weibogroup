@@ -20,8 +20,14 @@ const grants = new Map<string, { challenge: string; nonce: string; claims: JWTPa
 const provider = createServer(async (request, response) => {
   response.setHeader('content-type', 'application/json');
   if (request.url === '/.well-known/openid-configuration') {
-    response.end(JSON.stringify({ issuer, authorization_endpoint: `${issuer}/authorize`,
-      token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/keys` }));
+    response.end(
+      JSON.stringify({
+        issuer,
+        authorization_endpoint: `${issuer}/authorize`,
+        token_endpoint: `${issuer}/token`,
+        jwks_uri: `${issuer}/keys`,
+      }),
+    );
   } else if (request.url === '/keys') {
     response.end(JSON.stringify({ keys: [publicJwk] }));
   } else if (request.url === '/token') {
@@ -31,16 +37,31 @@ const provider = createServer(async (request, response) => {
     const code = form.get('code') || '';
     const grant = grants.get(code);
     grants.delete(code); // Authorization codes may only be redeemed once.
-    if (!grant || request.headers.authorization !== `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`
-      || form.get('redirect_uri') !== `${origin}/auth/lazycat/callback`
-      || createHash('sha256').update(form.get('code_verifier') || '').digest('base64url') !== grant.challenge) {
+    if (
+      !grant ||
+      request.headers.authorization !==
+        `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}` ||
+      form.get('redirect_uri') !== `${origin}/auth/lazycat/callback` ||
+      createHash('sha256')
+        .update(form.get('code_verifier') || '')
+        .digest('base64url') !== grant.challenge
+    ) {
       response.writeHead(400).end('{"error":"invalid_grant"}');
       return;
     }
     const now = Math.floor(Date.now() / 1000);
-    const token = await new SignJWT({ nonce: grant.nonce, groups: ['ADMIN'],
-      iss: issuer, aud: clientId, sub: 'platform-user', iat: now, exp: now + 300, ...grant.claims })
-      .setProtectedHeader({ alg: 'RS256', kid: 'test-key' }).sign(privateKey);
+    const token = await new SignJWT({
+      nonce: grant.nonce,
+      groups: ['ADMIN'],
+      iss: issuer,
+      aud: clientId,
+      sub: 'platform-user',
+      iat: now,
+      exp: now + 300,
+      ...grant.claims,
+    })
+      .setProtectedHeader({ alg: 'RS256', kid: 'test-key' })
+      .sign(privateKey);
     response.end(JSON.stringify({ id_token: token }));
   } else response.writeHead(404).end('{}');
 });
@@ -53,26 +74,35 @@ function issue(location: string, claims: JWTPayload = {}): { code: string; state
   return { code, state: query.get('state')! };
 }
 function oidc(_name: string, provisionNewUsers = false): LazycatOidc {
-  return new LazycatOidc({ issuer, clientId, clientSecret, publicBaseUrl: origin,
-    provisionNewUsers, allowHttpForTests: true });
+  return new LazycatOidc({
+    issuer,
+    clientId,
+    clientSecret,
+    publicBaseUrl: origin,
+    provisionNewUsers,
+    allowHttpForTests: true,
+  });
 }
 function cookieHeader(value: unknown): string {
   const cookies = Array.isArray(value) ? value : [value];
-  return cookies.filter((cookie): cookie is string => typeof cookie === 'string')
-    .filter((cookie) => !cookie.includes('Max-Age=0')).map((cookie) => cookie.split(';', 1)[0]).join('; ');
+  return cookies
+    .filter((cookie): cookie is string => typeof cookie === 'string')
+    .filter((cookie) => !cookie.includes('Max-Age=0'))
+    .map((cookie) => cookie.split(';', 1)[0])
+    .join('; ');
 }
 
 before(async () => {
   const keys = await generateKeyPair('RS256');
   privateKey = keys.privateKey;
-  publicJwk = { ...await exportJWK(keys.publicKey), kid: 'test-key', alg: 'RS256' };
+  publicJwk = { ...(await exportJWK(keys.publicKey)), kid: 'test-key', alg: 'RS256' };
   await new Promise<void>((accept) => provider.listen(0, '127.0.0.1', accept));
   const address = provider.address();
   assert.ok(address && typeof address === 'object');
   issuer = `http://127.0.0.1:${address.port}`;
 });
 after(async () => {
-  await new Promise<void>((accept, reject) => provider.close((error) => error ? reject(error) : accept()));
+  await new Promise<void>((accept, reject) => provider.close((error) => (error ? reject(error) : accept())));
 });
 
 describe('LazyCat OAuth identity verification', () => {
@@ -101,8 +131,14 @@ describe('LazyCat OAuth identity verification', () => {
 
   test('rejects an incorrect issuer, audience, nonce, expiration, or authorized party', async () => {
     const client = oidc('claims');
-    for (const claims of [{ iss: 'https://wrong.example' }, { aud: 'wrong-client' },
-      { nonce: 'wrong-nonce' }, { exp: 1 }, { azp: 'wrong-client' }, { aud: [clientId, 'another-client'] }]) {
+    for (const claims of [
+      { iss: 'https://wrong.example' },
+      { aud: 'wrong-client' },
+      { nonce: 'wrong-nonce' },
+      { exp: 1 },
+      { azp: 'wrong-client' },
+      { aud: [clientId, 'another-client'] },
+    ]) {
       const flow = await client.start('/');
       const grant = issue(flow.location, claims);
       await assert.rejects(client.complete(grant.code, grant.state, cookieHeader(flow.cookie)));
@@ -110,8 +146,7 @@ describe('LazyCat OAuth identity verification', () => {
   });
 
   test('production configuration rejects insecure issuer URLs', () => {
-    assert.throws(() => new LazycatOidc({ issuer, clientId, clientSecret,
-      publicBaseUrl: origin }), /HTTPS/);
+    assert.throws(() => new LazycatOidc({ issuer, clientId, clientSecret, publicBaseUrl: origin }), /HTTPS/);
   });
 });
 
@@ -119,42 +154,75 @@ test('HTTP sign-in links only after password proof, preserves app role, and reje
   const client = oidc('http');
   const db = await createTestDatabase();
   const app = Fastify({ trustProxy: 1 });
-  const context = { db, config: { registrationEnabled: true, publicBaseUrl: origin }, lazycatOidc: client } as ViewerContext;
+  const context = {
+    db,
+    config: { registrationEnabled: true, publicBaseUrl: origin },
+    lazycatOidc: client,
+  } as ViewerContext;
   registerUserSessionAuthHook(app, db);
   registerAuthRoutes(app, context);
   try {
-    const admin = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { username: 'admin', password: 'existing administrator password' } });
-    const registered = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { username: 'member', password: 'existing member password' } });
+    const admin = await app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: { username: 'admin', password: 'existing administrator password' },
+    });
+    const registered = await app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: { username: 'member', password: 'existing member password' },
+    });
     const userId = registered.json().user.id;
     assert.equal(registered.json().user.role, 'user');
     async function callback() {
       const start = await app.inject({ method: 'GET', url: '/auth/lazycat/login?callback=%2Fadmin' });
       assert.equal(start.statusCode, 302);
       const grant = issue(String(start.headers.location));
-      return app.inject({ method: 'GET', url: `/auth/lazycat/callback?${new URLSearchParams(grant)}`,
-        headers: { cookie: cookieHeader(start.headers['set-cookie']), 'x-forwarded-proto': 'https' } });
+      return app.inject({
+        method: 'GET',
+        url: `/auth/lazycat/callback?${new URLSearchParams(grant)}`,
+        headers: { cookie: cookieHeader(start.headers['set-cookie']), 'x-forwarded-proto': 'https' },
+      });
     }
     const unlinked = await callback();
     assert.equal(unlinked.statusCode, 302);
     assert.match(String(unlinked.headers.location), /^\/login\?/);
     const pendingCookie = cookieHeader(unlinked.headers['set-cookie']);
-    const failed = await app.inject({ method: 'POST', url: '/api/auth/login',
-      headers: { cookie: pendingCookie, origin }, payload: { username: 'member', password: 'incorrect password' } });
+    const failed = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: { cookie: pendingCookie, origin },
+      payload: { username: 'member', password: 'incorrect password' },
+    });
     assert.equal(failed.statusCode, 401);
     assert.equal(await db.auth.externalIdentityUserId(issuer, 'platform-user'), undefined);
-    const linked = await app.inject({ method: 'POST', url: '/api/auth/login',
-      headers: { cookie: pendingCookie, origin }, payload: { username: 'member', password: 'existing member password' } });
+    const linked = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: { cookie: pendingCookie, origin },
+      payload: { username: 'member', password: 'existing member password' },
+    });
     assert.equal(linked.statusCode, 200);
     assert.equal(await db.auth.externalIdentityUserId(issuer, 'platform-user'), userId);
     const credentials = await db.auth.findForLogin('admin');
     assert.ok(credentials);
-    await assert.rejects(db.auth.linkExternalIdentity({ issuer, subject: 'platform-user',
-      userId: credentials.id, expectedPasswordHash: credentials.passwordHash }));
+    await assert.rejects(
+      db.auth.linkExternalIdentity({
+        issuer,
+        subject: 'platform-user',
+        userId: credentials.id,
+        expectedPasswordHash: credentials.passwordHash,
+      }),
+    );
     assert.equal(await db.auth.externalIdentityUserId(issuer, 'platform-user'), userId);
     const sso = await callback();
     assert.equal(sso.statusCode, 302);
     assert.equal(sso.headers.location, '/admin');
-    const me = await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie: cookieHeader(sso.headers['set-cookie']) } });
+    const me = await app.inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { cookie: cookieHeader(sso.headers['set-cookie']) },
+    });
     assert.deepEqual(me.json().user, { id: userId, username: 'member', role: 'user' });
     await db.auth.updateManagedUser(userId, admin.json().user.id, { status: 'disabled' });
     const disabled = await callback();
@@ -169,20 +237,38 @@ test('fresh install creates its first admin through OIDC and provisions later us
   const client = oidc('fresh', true);
   const db = await createTestDatabase();
   const app = Fastify({ trustProxy: 1 });
-  const context = { db, config: { registrationEnabled: true, publicBaseUrl: origin }, lazycatOidc: client } as ViewerContext;
+  const context = {
+    db,
+    config: { registrationEnabled: true, publicBaseUrl: origin },
+    lazycatOidc: client,
+  } as ViewerContext;
   registerUserSessionAuthHook(app, db);
   registerAuthRoutes(app, context);
   try {
-    const localBootstrap = await app.inject({ method: 'POST', url: '/api/auth/register',
-      payload: { username: 'local-admin', password: 'a sufficiently long password' } });
+    const localBootstrap = await app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: { username: 'local-admin', password: 'a sufficiently long password' },
+    });
     assert.equal(localBootstrap.statusCode, 403);
     async function signIn(subject: string, groups: string[]) {
       const start = await app.inject({ method: 'GET', url: '/auth/lazycat/login' });
-      const grant = issue(String(start.headers.location), { sub: subject, groups, preferred_username: subject });
-      const callback = await app.inject({ method: 'GET', url: `/auth/lazycat/callback?${new URLSearchParams(grant)}`,
-        headers: { cookie: cookieHeader(start.headers['set-cookie']), 'x-forwarded-proto': 'https' } });
+      const grant = issue(String(start.headers.location), {
+        sub: subject,
+        groups,
+        preferred_username: subject,
+      });
+      const callback = await app.inject({
+        method: 'GET',
+        url: `/auth/lazycat/callback?${new URLSearchParams(grant)}`,
+        headers: { cookie: cookieHeader(start.headers['set-cookie']), 'x-forwarded-proto': 'https' },
+      });
       if (callback.statusCode !== 302) return { status: callback.statusCode, user: undefined };
-      const me = await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie: cookieHeader(callback.headers['set-cookie']) } });
+      const me = await app.inject({
+        method: 'GET',
+        url: '/api/auth/me',
+        headers: { cookie: cookieHeader(callback.headers['set-cookie']) },
+      });
       return { status: me.statusCode, user: me.json().user };
     }
     assert.equal((await signIn('ordinary-first', ['NORMAL'])).status, 403);

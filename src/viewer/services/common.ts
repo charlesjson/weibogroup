@@ -8,7 +8,11 @@ export { dayStartEpoch, dayEndEpoch };
 
 export { parseDayRange, type DayRangeResult } from '../../time.js';
 
-export function withActiveFlag(context: ViewerContext, rows: Array<Record<string, unknown>>, nowEpoch: number): Array<Record<string, unknown>> {
+export function withActiveFlag(
+  context: ViewerContext,
+  rows: Array<Record<string, unknown>>,
+  nowEpoch: number,
+): Array<Record<string, unknown>> {
   const activeWindow = Math.max(60, Math.ceil((context.config.pollIntervalMs * 3) / 1000));
   return rows.map((row) => {
     const lastPollAt = Number(row.lastPollAt || 0);

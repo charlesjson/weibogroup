@@ -47,29 +47,60 @@ test('reuses the selected provider key when an earlier preset has the same URL b
   try {
     const config = testConfig();
     config.llm = { ...config.llm, provider: 'custom', apiKey: 'custom-bootstrap-secret' };
-    const admin = await db.auth.register({ username: 'key-reuse-admin',
-      passwordHash: 'test-only-password-hash', registrationEnabled: false });
+    const admin = await db.auth.register({
+      username: 'key-reuse-admin',
+      passwordHash: 'test-only-password-hash',
+      registrationEnabled: false,
+    });
     const token = generateSessionToken();
-    await db.auth.createSession({ userId: admin.id, tokenHash: hashSessionToken(token),
-      expiresAt: Math.floor(Date.now() / 1000) + 3600 });
+    await db.auth.createSession({
+      userId: admin.id,
+      tokenHash: hashSessionToken(token),
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
     const headers = { cookie: `${USER_SESSION_COOKIE}=${token}` };
     registerUserSessionAuthHook(app, db);
     registerLlmSettingsRoutes(app, { app, config, db } as unknown as ViewerContext);
     const settings = await app.inject({ method: 'GET', url: '/api/admin/llm-settings', headers });
     assert.equal(settings.json().profiles.custom.apiKeyConfigured, true);
     assert.equal(settings.json().profiles.openai.apiKeyConfigured, false);
-    const saved = await app.inject({ method: 'POST', url: '/api/admin/llm-settings/profiles', headers,
-      payload: { name: 'Reuse bootstrap key', provider: 'custom', protocol: 'responses',
-        baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', activate: false } });
+    const saved = await app.inject({
+      method: 'POST',
+      url: '/api/admin/llm-settings/profiles',
+      headers,
+      payload: {
+        name: 'Reuse bootstrap key',
+        provider: 'custom',
+        protocol: 'responses',
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-4o-mini',
+        activate: false,
+      },
+    });
     assert.equal(saved.statusCode, 200, saved.body);
     assert.equal(saved.json().savedProfiles[0].apiKeyConfigured, true);
     assert.doesNotMatch(saved.body, /custom-bootstrap-secret/);
     const profileId: string = saved.json().savedProfiles[0].id;
-    await app.inject({ method: 'PATCH', url: '/api/admin/llm-settings', headers,
-      payload: { provider: 'openai', apiKey: 'selected-provider-secret' } });
-    const switched = await app.inject({ method: 'POST', url: '/api/admin/llm-settings/profiles', headers,
-      payload: { profileId, name: 'Changed provider', provider: 'openai', protocol: 'responses',
-        baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', activate: false } });
+    await app.inject({
+      method: 'PATCH',
+      url: '/api/admin/llm-settings',
+      headers,
+      payload: { provider: 'openai', apiKey: 'selected-provider-secret' },
+    });
+    const switched = await app.inject({
+      method: 'POST',
+      url: '/api/admin/llm-settings/profiles',
+      headers,
+      payload: {
+        profileId,
+        name: 'Changed provider',
+        provider: 'openai',
+        protocol: 'responses',
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-4o-mini',
+        activate: false,
+      },
+    });
     assert.equal(switched.statusCode, 200, switched.body);
     assert.equal((await db.llmSettings.getSavedProfile(profileId))?.apiKey, 'selected-provider-secret');
   } finally {
@@ -107,13 +138,22 @@ describe('LLM settings routes', () => {
       if (request.method === 'POST' && request.url === '/v1/responses') {
         response.setHeader('content-type', 'application/json');
         let body = '';
-        request.on('data', (chunk: Buffer) => { body += chunk.toString('utf8'); });
+        request.on('data', (chunk: Buffer) => {
+          body += chunk.toString('utf8');
+        });
         request.on('end', () => {
           const input = JSON.parse(body) as { model: string };
-          response.end(JSON.stringify(input.model === 'reasoning-probe'
-            ? { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' },
-              output: [{ type: 'reasoning', summary: [] }] }
-            : { output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }] }));
+          response.end(
+            JSON.stringify(
+              input.model === 'reasoning-probe'
+                ? {
+                    status: 'incomplete',
+                    incomplete_details: { reason: 'max_output_tokens' },
+                    output: [{ type: 'reasoning', summary: [] }],
+                  }
+                : { output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }] },
+            ),
+          );
         });
         return;
       }
@@ -129,7 +169,9 @@ describe('LLM settings routes', () => {
     providerBaseUrl = `http://127.0.0.1:${address.port}/v1`;
     db = await createTestDatabase();
     await db.auth.register({
-      username: 'llm-settings-admin', passwordHash: 'test-only-password-hash', registrationEnabled: false,
+      username: 'llm-settings-admin',
+      passwordHash: 'test-only-password-hash',
+      registrationEnabled: false,
     });
     const sessionToken: string = generateSessionToken();
     await db.auth.createSession({
@@ -149,12 +191,16 @@ describe('LLM settings routes', () => {
   after(async () => {
     await app.close();
     await db.close();
-    await new Promise<void>((resolve, reject) => provider.close((error: Error | undefined) => error ? reject(error) : resolve()));
+    await new Promise<void>((resolve, reject) =>
+      provider.close((error: Error | undefined) => (error ? reject(error) : resolve())),
+    );
   });
 
   test('persists provider settings and never returns API keys', async () => {
     const initial: LightMyRequestResponse = await app.inject({
-      method: 'GET', url: '/api/admin/llm-settings', headers: { cookie },
+      method: 'GET',
+      url: '/api/admin/llm-settings',
+      headers: { cookie },
     });
     assert.equal(initial.statusCode, 200);
     assert.equal(initial.json().provider, 'openai');
@@ -168,7 +214,9 @@ describe('LLM settings routes', () => {
     });
 
     const update: LightMyRequestResponse = await app.inject({
-      method: 'PATCH', url: '/api/admin/llm-settings', headers: { cookie },
+      method: 'PATCH',
+      url: '/api/admin/llm-settings',
+      headers: { cookie },
       payload: {
         enabled: true,
         provider: 'deepseek',
@@ -186,14 +234,18 @@ describe('LLM settings routes', () => {
     assert.doesNotMatch(JSON.stringify(update.json()), /secret-that-must-not-be-returned/);
 
     const reloaded: LightMyRequestResponse = await app.inject({
-      method: 'GET', url: '/api/admin/llm-settings', headers: { cookie },
+      method: 'GET',
+      url: '/api/admin/llm-settings',
+      headers: { cookie },
     });
     assert.equal(reloaded.json().model, 'deepseek-chat');
     assert.equal(reloaded.json().profiles.deepseek.apiKeyConfigured, true);
     assert.match(reloaded.json().profiles.deepseek.apiKeyHint, /^secr…/u);
 
     const opencodego: LightMyRequestResponse = await app.inject({
-      method: 'PATCH', url: '/api/admin/llm-settings', headers: { cookie },
+      method: 'PATCH',
+      url: '/api/admin/llm-settings',
+      headers: { cookie },
       payload: {
         provider: 'opencodego',
         protocol: 'chat-completions',
@@ -211,16 +263,27 @@ describe('LLM settings routes', () => {
   test('serializes concurrent provider updates without losing either profile', async () => {
     const [deepseek, volcengine]: LightMyRequestResponse[] = await Promise.all([
       app.inject({
-        method: 'PATCH', url: '/api/admin/llm-settings', headers: { cookie },
+        method: 'PATCH',
+        url: '/api/admin/llm-settings',
+        headers: { cookie },
         payload: {
-          provider: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', apiKey: 'deepseek-key',
+          provider: 'deepseek',
+          baseUrl: 'https://api.deepseek.com',
+          model: 'deepseek-chat',
+          apiKey: 'deepseek-key',
           protocol: 'chat-completions',
         },
       }),
       app.inject({
-        method: 'PATCH', url: '/api/admin/llm-settings', headers: { cookie },
+        method: 'PATCH',
+        url: '/api/admin/llm-settings',
+        headers: { cookie },
         payload: {
-          provider: 'volcengine', protocol: 'chat-completions', baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3', model: 'ark-code-test', apiKey: 'volcengine-key',
+          provider: 'volcengine',
+          protocol: 'chat-completions',
+          baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3',
+          model: 'ark-code-test',
+          apiKey: 'volcengine-key',
         },
       }),
     ]);
@@ -228,7 +291,9 @@ describe('LLM settings routes', () => {
     assert.equal(volcengine.statusCode, 200);
 
     const reloaded: LightMyRequestResponse = await app.inject({
-      method: 'GET', url: '/api/admin/llm-settings', headers: { cookie },
+      method: 'GET',
+      url: '/api/admin/llm-settings',
+      headers: { cookie },
     });
     assert.equal(reloaded.json().profiles.deepseek.apiKeyConfigured, true);
     assert.equal(reloaded.json().profiles.volcengine.apiKeyConfigured, true);
@@ -237,8 +302,15 @@ describe('LLM settings routes', () => {
 
   test('rejects provider URLs that contain embedded credentials', async () => {
     const response: LightMyRequestResponse = await app.inject({
-      method: 'PATCH', url: '/api/admin/llm-settings', headers: { cookie },
-      payload: { provider: 'custom', protocol: 'chat-completions', baseUrl: 'https://user:secret@example.test/v1', model: 'custom-model' },
+      method: 'PATCH',
+      url: '/api/admin/llm-settings',
+      headers: { cookie },
+      payload: {
+        provider: 'custom',
+        protocol: 'chat-completions',
+        baseUrl: 'https://user:secret@example.test/v1',
+        model: 'custom-model',
+      },
     });
     assert.equal(response.statusCode, 400);
     assert.equal(response.json().code, 'INVALID_LLM_SETTINGS');
@@ -246,10 +318,17 @@ describe('LLM settings routes', () => {
 
   test('saves, lists, activates, and deletes named model configurations', async () => {
     const first: LightMyRequestResponse = await app.inject({
-      method: 'POST', url: '/api/admin/llm-settings/profiles', headers: { cookie },
+      method: 'POST',
+      url: '/api/admin/llm-settings/profiles',
+      headers: { cookie },
       payload: {
-        name: '测试配置 A', provider: 'custom', protocol: 'chat-completions', baseUrl: providerBaseUrl, model: 'model-a',
-        apiKey: 'connection-test-key', activate: true,
+        name: '测试配置 A',
+        provider: 'custom',
+        protocol: 'chat-completions',
+        baseUrl: providerBaseUrl,
+        model: 'model-a',
+        apiKey: 'connection-test-key',
+        activate: true,
       },
     });
     assert.equal(first.statusCode, 200, first.body);
@@ -262,10 +341,17 @@ describe('LLM settings routes', () => {
     assert.doesNotMatch(first.body, /connection-test-key/);
 
     const edited: LightMyRequestResponse = await app.inject({
-      method: 'POST', url: '/api/admin/llm-settings/profiles', headers: { cookie },
+      method: 'POST',
+      url: '/api/admin/llm-settings/profiles',
+      headers: { cookie },
       payload: {
-        profileId: firstProfile.id, name: '测试配置 A', provider: 'custom', protocol: 'chat-completions', baseUrl: providerBaseUrl,
-        model: 'model-a-edited', activate: true,
+        profileId: firstProfile.id,
+        name: '测试配置 A',
+        provider: 'custom',
+        protocol: 'chat-completions',
+        baseUrl: providerBaseUrl,
+        model: 'model-a-edited',
+        activate: true,
       },
     });
     assert.equal(edited.statusCode, 200, edited.body);
@@ -280,17 +366,32 @@ describe('LLM settings routes', () => {
     assert.equal(editedProfile.isActive, true);
 
     const toggled: LightMyRequestResponse = await app.inject({
-      method: 'PATCH', url: '/api/admin/llm-settings', headers: { cookie }, payload: { enabled: false },
+      method: 'PATCH',
+      url: '/api/admin/llm-settings',
+      headers: { cookie },
+      payload: { enabled: false },
     });
     assert.equal(toggled.statusCode, 200, toggled.body);
     const toggledBody: { savedProfiles: SavedProfileResponse[] } = toggled.json();
-    assert.equal(toggledBody.savedProfiles.find((profile: SavedProfileResponse): boolean => profile.id === firstProfile.id)?.isActive, true);
+    assert.equal(
+      toggledBody.savedProfiles.find(
+        (profile: SavedProfileResponse): boolean => profile.id === firstProfile.id,
+      )?.isActive,
+      true,
+    );
 
     const second: LightMyRequestResponse = await app.inject({
-      method: 'POST', url: '/api/admin/llm-settings/profiles', headers: { cookie },
+      method: 'POST',
+      url: '/api/admin/llm-settings/profiles',
+      headers: { cookie },
       payload: {
-        name: '测试配置 B', provider: 'deepseek', protocol: 'chat-completions', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat',
-        apiKey: 'second-test-key', activate: false,
+        name: '测试配置 B',
+        provider: 'deepseek',
+        protocol: 'chat-completions',
+        baseUrl: 'https://api.deepseek.com',
+        model: 'deepseek-chat',
+        apiKey: 'second-test-key',
+        activate: false,
       },
     });
     assert.equal(second.statusCode, 200, second.body);
@@ -301,32 +402,65 @@ describe('LLM settings routes', () => {
     assert.ok(secondProfile);
 
     const activated: LightMyRequestResponse = await app.inject({
-      method: 'POST', url: `/api/admin/llm-settings/profiles/${secondProfile.id}/activate`, headers: { cookie },
+      method: 'POST',
+      url: `/api/admin/llm-settings/profiles/${secondProfile.id}/activate`,
+      headers: { cookie },
     });
     assert.equal(activated.statusCode, 200, activated.body);
     const activatedBody: { savedProfiles: SavedProfileResponse[] } = activated.json();
-    assert.equal(activatedBody.savedProfiles.find((profile: SavedProfileResponse): boolean => profile.id === secondProfile.id)?.isActive, true);
+    assert.equal(
+      activatedBody.savedProfiles.find(
+        (profile: SavedProfileResponse): boolean => profile.id === secondProfile.id,
+      )?.isActive,
+      true,
+    );
 
     const legacyOverride: LightMyRequestResponse = await app.inject({
-      method: 'PATCH', url: '/api/admin/llm-settings', headers: { cookie },
-      payload: { provider: 'custom', protocol: 'chat-completions', baseUrl: providerBaseUrl, model: 'legacy-model', apiKey: 'connection-test-key' },
+      method: 'PATCH',
+      url: '/api/admin/llm-settings',
+      headers: { cookie },
+      payload: {
+        provider: 'custom',
+        protocol: 'chat-completions',
+        baseUrl: providerBaseUrl,
+        model: 'legacy-model',
+        apiKey: 'connection-test-key',
+      },
     });
     assert.equal(legacyOverride.statusCode, 200, legacyOverride.body);
     const legacyBody: { savedProfiles: SavedProfileResponse[] } = legacyOverride.json();
-    assert.equal(legacyBody.savedProfiles.some((profile: SavedProfileResponse): boolean => profile.isActive), false);
+    assert.equal(
+      legacyBody.savedProfiles.some((profile: SavedProfileResponse): boolean => profile.isActive),
+      false,
+    );
 
     const deleted: LightMyRequestResponse = await app.inject({
-      method: 'DELETE', url: `/api/admin/llm-settings/profiles/${firstProfile.id}`, headers: { cookie },
+      method: 'DELETE',
+      url: `/api/admin/llm-settings/profiles/${firstProfile.id}`,
+      headers: { cookie },
     });
     assert.equal(deleted.statusCode, 200, deleted.body);
     const deletedBody: { savedProfiles: SavedProfileResponse[] } = deleted.json();
-    assert.equal(deletedBody.savedProfiles.some((profile: SavedProfileResponse): boolean => profile.id === firstProfile.id), false);
+    assert.equal(
+      deletedBody.savedProfiles.some(
+        (profile: SavedProfileResponse): boolean => profile.id === firstProfile.id,
+      ),
+      false,
+    );
 
     const missingEdit: LightMyRequestResponse = await app.inject({
-      method: 'POST', url: '/api/admin/llm-settings/profiles', headers: { cookie },
+      method: 'POST',
+      url: '/api/admin/llm-settings/profiles',
+      headers: { cookie },
       payload: {
-        profileId: '22222222-2222-4222-8222-222222222222', name: '不存在的配置', provider: 'custom', protocol: 'chat-completions',
-        baseUrl: providerBaseUrl, model: 'missing-model', apiKey: 'connection-test-key', activate: true,
+        profileId: '22222222-2222-4222-8222-222222222222',
+        name: '不存在的配置',
+        provider: 'custom',
+        protocol: 'chat-completions',
+        baseUrl: providerBaseUrl,
+        model: 'missing-model',
+        apiKey: 'connection-test-key',
+        activate: true,
       },
     });
     assert.equal(missingEdit.statusCode, 404, missingEdit.body);
@@ -335,21 +469,39 @@ describe('LLM settings routes', () => {
 
   test('lists models and tests a provider connection', async () => {
     const models: LightMyRequestResponse = await app.inject({
-      method: 'POST', url: '/api/admin/llm-settings/models', headers: { cookie },
+      method: 'POST',
+      url: '/api/admin/llm-settings/models',
+      headers: { cookie },
       payload: { provider: 'custom', protocol: 'chat-completions', baseUrl: providerBaseUrl },
     });
     assert.equal(models.statusCode, 200, models.body);
     assert.deepEqual(models.json(), { models: ['model-a', 'model-z'] });
 
     const tested: LightMyRequestResponse = await app.inject({
-      method: 'POST', url: '/api/admin/llm-settings/test', headers: { cookie },
-      payload: { provider: 'custom', protocol: 'chat-completions', baseUrl: providerBaseUrl, apiKey: 'connection-test-key', model: 'model-a' },
+      method: 'POST',
+      url: '/api/admin/llm-settings/test',
+      headers: { cookie },
+      payload: {
+        provider: 'custom',
+        protocol: 'chat-completions',
+        baseUrl: providerBaseUrl,
+        apiKey: 'connection-test-key',
+        model: 'model-a',
+      },
     });
     assert.deepEqual(tested.json(), { ok: true, model: 'model-a' });
 
     const rejected: LightMyRequestResponse = await app.inject({
-      method: 'POST', url: '/api/admin/llm-settings/test', headers: { cookie },
-      payload: { provider: 'custom', protocol: 'chat-completions', baseUrl: providerBaseUrl, apiKey: 'wrong-key', model: 'model-a' },
+      method: 'POST',
+      url: '/api/admin/llm-settings/test',
+      headers: { cookie },
+      payload: {
+        provider: 'custom',
+        protocol: 'chat-completions',
+        baseUrl: providerBaseUrl,
+        apiKey: 'wrong-key',
+        model: 'model-a',
+      },
     });
     assert.equal(rejected.statusCode, 502);
     assert.equal(rejected.json().code, 'LLM_CONNECTION_FAILED');
@@ -358,7 +510,9 @@ describe('LLM settings routes', () => {
   test('passes the selected provider through connection tests', async () => {
     providerRequests.length = 0;
     const tested: LightMyRequestResponse = await app.inject({
-      method: 'POST', url: '/api/admin/llm-settings/test', headers: { cookie },
+      method: 'POST',
+      url: '/api/admin/llm-settings/test',
+      headers: { cookie },
       payload: {
         provider: 'opencodego',
         protocol: 'responses',
@@ -372,9 +526,18 @@ describe('LLM settings routes', () => {
   });
 
   test('accepts a valid reasoning response when the small connection-probe budget is exhausted', async () => {
-    const response = await app.inject({ method: 'POST', url: '/api/admin/llm-settings/test', headers: { cookie },
-      payload: { provider: 'custom', protocol: 'responses', baseUrl: providerBaseUrl,
-        apiKey: 'connection-test-key', model: 'reasoning-probe' } });
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/admin/llm-settings/test',
+      headers: { cookie },
+      payload: {
+        provider: 'custom',
+        protocol: 'responses',
+        baseUrl: providerBaseUrl,
+        apiKey: 'connection-test-key',
+        model: 'reasoning-probe',
+      },
+    });
     assert.equal(response.statusCode, 200, response.body);
     assert.deepEqual(response.json(), { ok: true, model: 'reasoning-probe' });
   });

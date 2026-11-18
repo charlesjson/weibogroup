@@ -30,20 +30,34 @@ describe('loadAiConversation', () => {
         config: { timezone: 'Asia/Shanghai', llm: { maxMessages: 50 } },
       } as ViewerContext;
 
-      const loaded = await loadAiConversation({
-        accountId: 'scheduled-zone-account',
-        groupId: 'scheduled-zone-group',
-        from: '2026-08-01',
-        to: '2026-08-01',
-      }, context, BOOTSTRAP_OWNER_ID, 'America/Los_Angeles');
+      const loaded = await loadAiConversation(
+        {
+          accountId: 'scheduled-zone-account',
+          groupId: 'scheduled-zone-group',
+          from: '2026-08-01',
+          to: '2026-08-01',
+        },
+        context,
+        BOOTSTRAP_OWNER_ID,
+        'America/Los_Angeles',
+      );
 
       assert.ok(!('error' in loaded));
       assert.equal(loaded.input.timezone, 'America/Los_Angeles');
       assert.equal(loaded.input.totalMessageCount, 1);
-      assert.equal(loaded.input.observedFirstMessageTime, Math.floor(Date.parse('2026-08-02T06:00:00Z') / 1000));
-      assert.equal(loaded.input.observedLastMessageTime, Math.floor(Date.parse('2026-08-02T06:00:00Z') / 1000));
+      assert.equal(
+        loaded.input.observedFirstMessageTime,
+        Math.floor(Date.parse('2026-08-02T06:00:00Z') / 1000),
+      );
+      assert.equal(
+        loaded.input.observedLastMessageTime,
+        Math.floor(Date.parse('2026-08-02T06:00:00Z') / 1000),
+      );
       assert.equal(loaded.searchScope.timezone, 'America/Los_Angeles');
-      assert.deepEqual(loaded.input.messages.map((message) => message.messageId), ['los-angeles-august-first']);
+      assert.deepEqual(
+        loaded.input.messages.map((message) => message.messageId),
+        ['los-angeles-august-first'],
+      );
     } finally {
       await db.close();
     }

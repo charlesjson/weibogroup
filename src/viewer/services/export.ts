@@ -3,7 +3,11 @@ import type { ChatDatabase } from '../../db/index.js';
 import type { AdminExportQuery } from '../contracts/admin.js';
 import { parseDayRange } from './common.js';
 import { parseExportKeywords } from '../../db/repo/messages.js';
-import { exportFilenameBase, type BoundedMessageExport, type ExportArtifact } from '../../exports/message-format.js';
+import {
+  exportFilenameBase,
+  type BoundedMessageExport,
+  type ExportArtifact,
+} from '../../exports/message-format.js';
 import { serializeMessages } from '../../exports/runtime.js';
 import { sendExportDownload } from './export-download.js';
 
@@ -39,15 +43,24 @@ export async function buildMessageExportArtifact(
 ): Promise<{ artifact: ExportArtifact; exported: BoundedMessageExport }> {
   const { accountId, groupId, senderUid, from, to, format = 'csv', limit, locale = 'zh-CN' } = input;
   const exported = await context.db.messages.exportMessagesResult({
-    ownerUserId, accountId, groupId, from: resolved.fromTs, to: resolved.toTs,
-    keyword: resolved.keyword, limit,
+    ownerUserId,
+    accountId,
+    groupId,
+    from: resolved.fromTs,
+    to: resolved.toTs,
+    keyword: resolved.keyword,
+    limit,
     senderUid,
     order: input.order,
   });
   const artifact = await serializeMessages(
-    exported.rows, format, exportFilenameBase(groupId, from, to, resolved.keyword)
-      + (senderUid ? `_sender_${senderUid.replace(/[^\w.-]/gu, '_').slice(0, 64)}` : ''),
-    context.config.timezone, locale, signal,
+    exported.rows,
+    format,
+    exportFilenameBase(groupId, from, to, resolved.keyword) +
+      (senderUid ? `_sender_${senderUid.replace(/[^\w.-]/gu, '_').slice(0, 64)}` : ''),
+    context.config.timezone,
+    locale,
+    signal,
   );
   return { artifact, exported };
 }

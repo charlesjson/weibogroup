@@ -7,10 +7,7 @@ import { statsKeyword } from '../api/admin';
 import type { Account, Group } from '../types';
 import { formatNumber } from '../utils/format';
 import AccountGroupFilter from './AccountGroupFilter.vue';
-import TimeSeriesBarChart, {
-  type TimeSeriesBucket,
-  type TimeSeriesPeriod,
-} from './TimeSeriesBarChart.vue';
+import TimeSeriesBarChart, { type TimeSeriesBucket, type TimeSeriesPeriod } from './TimeSeriesBarChart.vue';
 
 const props = defineProps<{
   accounts: Account[];
@@ -35,9 +32,17 @@ const request = createLatestTask<TimeSeriesBucket[]>({
     if (filterGroupId.value) params.set('groupId', filterGroupId.value);
     return statsKeyword<TimeSeriesBucket>(params, signal);
   },
-  commit: (value) => { buckets.value = value; },
-  error: (err) => { buckets.value = []; errorMsg.value = localizedError(err, 'admin.ui.keywordStatsLoadFailed'); },
-  pending: (value) => { loading.value = value; if (value) errorMsg.value = ''; },
+  commit: (value) => {
+    buckets.value = value;
+  },
+  error: (err) => {
+    buckets.value = [];
+    errorMsg.value = localizedError(err, 'admin.ui.keywordStatsLoadFailed');
+  },
+  pending: (value) => {
+    loading.value = value;
+    if (value) errorMsg.value = '';
+  },
 });
 const load = request.run;
 onUnmounted(request.cancel);
@@ -57,11 +62,11 @@ onUnmounted(() => {
   if (debounceTimer !== null) clearTimeout(debounceTimer);
 });
 
-const chartEmptyMessage = computed<string>(() => (
+const chartEmptyMessage = computed<string>(() =>
   keyword.value.trim()
     ? t('admin.ui.keywordNoMatches', { keyword: keyword.value })
-    : t('admin.ui.searchKeywordEmpty')
-));
+    : t('admin.ui.searchKeywordEmpty'),
+);
 </script>
 
 <template>
@@ -80,9 +85,30 @@ const chartEmptyMessage = computed<string>(() => (
       <fieldset class="kw-field kw-period-field">
         <legend class="kw-field-label">{{ $t('admin.ui.keywordPeriodLabel') }}</legend>
         <div class="period-switch admin-segmented">
-          <button type="button" :class="{ active: period === 'daily' }" :aria-pressed="period === 'daily'" @click="period = 'daily'">{{ $t('admin.ui.periodDaily') }}</button>
-          <button type="button" :class="{ active: period === 'weekly' }" :aria-pressed="period === 'weekly'" @click="period = 'weekly'">{{ $t('admin.ui.periodWeekly') }}</button>
-          <button type="button" :class="{ active: period === 'monthly' }" :aria-pressed="period === 'monthly'" @click="period = 'monthly'">{{ $t('admin.ui.periodMonthly') }}</button>
+          <button
+            type="button"
+            :class="{ active: period === 'daily' }"
+            :aria-pressed="period === 'daily'"
+            @click="period = 'daily'"
+          >
+            {{ $t('admin.ui.periodDaily') }}
+          </button>
+          <button
+            type="button"
+            :class="{ active: period === 'weekly' }"
+            :aria-pressed="period === 'weekly'"
+            @click="period = 'weekly'"
+          >
+            {{ $t('admin.ui.periodWeekly') }}
+          </button>
+          <button
+            type="button"
+            :class="{ active: period === 'monthly' }"
+            :aria-pressed="period === 'monthly'"
+            @click="period = 'monthly'"
+          >
+            {{ $t('admin.ui.periodMonthly') }}
+          </button>
         </div>
       </fieldset>
       <AccountGroupFilter
@@ -104,14 +130,29 @@ const chartEmptyMessage = computed<string>(() => (
       :empty-message="chartEmptyMessage"
     >
       <template #footer="{ buckets: displayedBuckets }">
-        {{ $t('admin.ui.keywordPeriodTotal', { keyword, count: formatNumber(displayedBuckets.reduce((sum, bucket) => sum + bucket.count, 0)), periods: displayedBuckets.length, unit: period === 'daily' ? $t('admin.ui.days') : period === 'weekly' ? $t('admin.ui.weeks') : $t('admin.ui.months') }) }}
+        {{
+          $t('admin.ui.keywordPeriodTotal', {
+            keyword,
+            count: formatNumber(displayedBuckets.reduce((sum, bucket) => sum + bucket.count, 0)),
+            periods: displayedBuckets.length,
+            unit:
+              period === 'daily'
+                ? $t('admin.ui.days')
+                : period === 'weekly'
+                  ? $t('admin.ui.weeks')
+                  : $t('admin.ui.months'),
+          })
+        }}
       </template>
     </TimeSeriesBarChart>
   </div>
 </template>
 
 <style scoped>
-.kw-stats { display: grid; gap: 14px; }
+.kw-stats {
+  display: grid;
+  gap: 14px;
+}
 
 .kw-controls {
   display: grid;
@@ -133,7 +174,9 @@ const chartEmptyMessage = computed<string>(() => (
   padding: 0;
 }
 
-.kw-search-field { min-width: 0; }
+.kw-search-field {
+  min-width: 0;
+}
 
 .kw-field-label {
   color: var(--color-muted);
@@ -153,11 +196,16 @@ const chartEmptyMessage = computed<string>(() => (
   background: var(--color-panel);
   color: var(--color-ink);
   min-height: 38px;
-  transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease,
+    background-color 120ms ease;
 }
 
 .kw-input:hover,
-.kw-select:hover:not(:disabled) { border-color: var(--color-muted); }
+.kw-select:hover:not(:disabled) {
+  border-color: var(--color-muted);
+}
 
 .kw-input:focus,
 .kw-select:focus {
@@ -184,15 +232,26 @@ const chartEmptyMessage = computed<string>(() => (
 }
 
 .period-switch button {
-  border: none; background: transparent; color: var(--color-muted);
-  padding: 8px 14px; font-size: 13px; font-weight: 600;
+  border: none;
+  background: transparent;
+  color: var(--color-muted);
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 600;
   border-right: 1px solid var(--color-line);
-  transition: background 120ms, color 120ms;
+  transition:
+    background 120ms,
+    color 120ms;
   white-space: nowrap;
 }
 
-.period-switch button:last-child { border-right: none; }
-.period-switch button:hover:not(.active) { background: var(--color-wash); color: var(--color-ink); }
+.period-switch button:last-child {
+  border-right: none;
+}
+.period-switch button:hover:not(.active) {
+  background: var(--color-wash);
+  color: var(--color-ink);
+}
 .period-switch button.active {
   background: var(--color-ink);
   color: var(--color-panel);

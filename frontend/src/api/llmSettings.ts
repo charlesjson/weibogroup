@@ -87,27 +87,38 @@ export async function updateLlmSettings(input: UpdateLlmSettingsInput): Promise<
 
 export async function createLlmSavedProfile(input: CreateLlmSavedProfileInput): Promise<LlmSettingsResponse> {
   return fetchJson<LlmSettingsResponse>('/api/admin/llm-settings/profiles', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
   });
 }
 
 export async function activateLlmSavedProfile(id: string): Promise<LlmSettingsResponse> {
-  return fetchJson<LlmSettingsResponse>(`/api/admin/llm-settings/profiles/${encodeURIComponent(id)}/activate`, { method: 'POST' });
+  return fetchJson<LlmSettingsResponse>(
+    `/api/admin/llm-settings/profiles/${encodeURIComponent(id)}/activate`,
+    { method: 'POST' },
+  );
 }
 
 export async function deleteLlmSavedProfile(id: string): Promise<LlmSettingsResponse> {
-  return fetchJson<LlmSettingsResponse>(`/api/admin/llm-settings/profiles/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  return fetchJson<LlmSettingsResponse>(`/api/admin/llm-settings/profiles/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function listLlmModels(input: ListLlmModelsInput): Promise<string[]> {
   const response = await fetchJson<{ models: string[] }>('/api/admin/llm-settings/models', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
   });
   return response.models;
 }
 
 export async function testLlmConnection(input: TestLlmConnectionInput): Promise<void> {
   await fetchJson<{ ok: boolean; model: string }>('/api/admin/llm-settings/test', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
   });
 }

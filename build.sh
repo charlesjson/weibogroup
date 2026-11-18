@@ -5,7 +5,10 @@ set -euo pipefail
 # Fail fast with actionable install hints instead of cryptic errors. Nothing is
 # installed automatically: package managers differ per distro and need root.
 
-fail() { printf '构建失败：%s\n' "$1" >&2; exit 1; }
+fail() {
+  printf '构建失败：%s\n' "$1" >&2
+  exit 1
+}
 
 if ! command -v node >/dev/null 2>&1; then
   fail "未找到 node。请先安装 Node.js ≥ 20，例如 Debian/Ubuntu: sudo apt install nodejs npm"

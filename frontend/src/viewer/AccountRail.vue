@@ -66,7 +66,12 @@ function toggle(): void {
   <aside class="account-rail" :class="{ collapsed }">
     <div class="rail-head">
       <span v-if="!collapsed" class="rail-title">{{ $t('viewer.accounts') }}</span>
-      <button type="button" class="icon-button" @click="toggle" :title="collapsed ? $t('viewer.expand') : $t('viewer.collapse')">
+      <button
+        type="button"
+        class="icon-button"
+        @click="toggle"
+        :title="collapsed ? $t('viewer.expand') : $t('viewer.collapse')"
+      >
         {{ collapsed ? '⇥' : '⇤' }}
       </button>
     </div>
@@ -90,17 +95,30 @@ function toggle(): void {
           type="button"
           class="account-button"
           :class="{ active: account.accountId === activeAccountId, offline: account.online === false }"
-          :title="(account.screenName ?? account.label ?? account.accountId) + (account.online === false ? ` (${$t('viewer.offline')})` : '')"
+          :title="
+            (account.screenName ?? account.label ?? account.accountId) +
+            (account.online === false ? ` (${$t('viewer.offline')})` : '')
+          "
           @click="emit('select', account.accountId)"
         >
           <img
             class="avatar"
-            :src="proxiedAvatarUrl(account.accountId, account.avatarUrl) || fallbackAvatar(account.screenName ?? account.label ?? account.accountId)"
+            :src="
+              proxiedAvatarUrl(account.accountId, account.avatarUrl) ||
+              fallbackAvatar(account.screenName ?? account.label ?? account.accountId)
+            "
             :alt="account.screenName ?? account.accountId"
           />
           <div v-if="!collapsed" class="account-text">
             <div class="account-name">{{ account.screenName ?? account.label ?? account.accountId }}</div>
-            <div class="account-meta">{{ $t('viewer.accountStats', { groups: account.groupCount ?? 0, messages: account.messageCount ?? 0 }) }}</div>
+            <div class="account-meta">
+              {{
+                $t('viewer.accountStats', {
+                  groups: account.groupCount ?? 0,
+                  messages: account.messageCount ?? 0,
+                })
+              }}
+            </div>
           </div>
         </button>
       </div>
@@ -154,7 +172,10 @@ function toggle(): void {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
 }
 
 .icon-button:hover {
@@ -185,7 +206,9 @@ function toggle(): void {
   padding: 7px 8px;
   text-align: left;
   cursor: pointer;
-  transition: background 140ms ease, color 140ms ease;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
 }
 
 .account-row {
@@ -210,17 +233,28 @@ function toggle(): void {
   background: var(--color-accent);
 }
 
-.account-row.drop-before::before { top: -1px; }
-.account-row.drop-after::after { bottom: -1px; }
+.account-row.drop-before::before {
+  top: -1px;
+}
+.account-row.drop-after::after {
+  bottom: -1px;
+}
 
-.account-button:hover:not(.active) { background: var(--rail-hover); }
+.account-button:hover:not(.active) {
+  background: var(--rail-hover);
+}
 .account-button.active {
   background: var(--rail-active);
   color: #f3efe5;
   box-shadow: inset 3px 0 0 var(--color-accent);
 }
-.account-button.offline { opacity: 0.45; filter: grayscale(0.8); }
-.account-button.offline:hover:not(.active) { opacity: 0.65; }
+.account-button.offline {
+  opacity: 0.45;
+  filter: grayscale(0.8);
+}
+.account-button.offline:hover:not(.active) {
+  opacity: 0.65;
+}
 
 .avatar {
   width: 34px;

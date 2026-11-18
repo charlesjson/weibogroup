@@ -3,15 +3,33 @@ import { installMockApi, messages } from './support/mock-api';
 
 const pixel = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
 
-test('retries a failed image, shows loading, and restores its preview without opening the lightbox', async ({ page }) => {
+test('retries a failed image, shows loading, and restores its preview without opening the lightbox', async ({
+  page,
+}) => {
   await installMockApi(page);
-  await page.route((url) => ['/api/ui/messages', '/api/ui/messages/window'].includes(url.pathname), route => route.fulfill({
-    json: { messages: [{ ...messages[0], senderName: 'BottledVortex', content: '分享图片', assets: [{ assetType: 'fid', assetKey: 'image-fid', title: '分享图片.jpg' }] }], nextCursor: null },
-  }));
+  await page.route(
+    (url) => ['/api/ui/messages', '/api/ui/messages/window'].includes(url.pathname),
+    (route) =>
+      route.fulfill({
+        json: {
+          messages: [
+            {
+              ...messages[0],
+              senderName: 'BottledVortex',
+              content: '分享图片',
+              assets: [{ assetType: 'fid', assetKey: 'image-fid', title: '分享图片.jpg' }],
+            },
+          ],
+          nextCursor: null,
+        },
+      }),
+  );
   let release: (() => void) | undefined;
   let requests = 0;
-  const retryPending = new Promise<void>(resolve => { release = resolve; });
-  await page.route('**/api/ui/assets/proxy?*', async route => {
+  const retryPending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**/api/ui/assets/proxy?*', async (route) => {
     requests++;
     if (requests === 1) return route.fulfill({ status: 404, body: 'unavailable' });
     expect(new URL(route.request().url()).searchParams.has('refresh')).toBe(true);
@@ -34,10 +52,12 @@ test('retries a failed image, shows loading, and restores its preview without op
   await expect(page.locator('.lightbox-overlay')).toBeVisible();
 });
 
-test('keeps retry available after another failure and changes the request URL for each attempt', async ({ page }) => {
+test('keeps retry available after another failure and changes the request URL for each attempt', async ({
+  page,
+}) => {
   await installMockApi(page);
   const requestUrls: string[] = [];
-  await page.route('**/api/ui/assets/proxy?*', route => {
+  await page.route('**/api/ui/assets/proxy?*', (route) => {
     requestUrls.push(route.request().url());
     return route.fulfill({ status: 404, body: 'unavailable' });
   });
@@ -53,7 +73,7 @@ test('keeps retry available after another failure and changes the request URL fo
     await expect(message.locator('.asset-missing')).toContainText('图片已过期或不可用');
     await expect(page.locator('.lightbox-overlay')).toHaveCount(0);
   }
-  const retries = requestUrls.filter(url => new URL(url).searchParams.has('refresh'));
+  const retries = requestUrls.filter((url) => new URL(url).searchParams.has('refresh'));
   expect(retries).toHaveLength(2);
   expect(new Set(retries).size).toBe(2);
 });

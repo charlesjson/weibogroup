@@ -2,16 +2,29 @@ import { Worker } from 'node:worker_threads';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { SupportedLocale } from '../i18n/locale.js';
-import { buildMessageExport, type ExportArtifact, type ExportFormat, type ExportRow } from './message-format.js';
+import {
+  buildMessageExport,
+  type ExportArtifact,
+  type ExportFormat,
+  type ExportRow,
+} from './message-format.js';
 
 export interface MessageSerializationInput {
-  rows: ExportRow[]; format: ExportFormat; filename: string; timeZone: string; locale: SupportedLocale;
+  rows: ExportRow[];
+  format: ExportFormat;
+  filename: string;
+  timeZone: string;
+  locale: SupportedLocale;
 }
 
 /** The web thread only formats small results; large work has a cancellable lifetime. */
 export async function serializeMessages(
-  rows: ExportRow[], format: ExportFormat, filename: string, timeZone: string,
-  locale: SupportedLocale, signal?: AbortSignal,
+  rows: ExportRow[],
+  format: ExportFormat,
+  filename: string,
+  timeZone: string,
+  locale: SupportedLocale,
+  signal?: AbortSignal,
 ): Promise<ExportArtifact> {
   signal?.throwIfAborted();
   if (rows.length <= 1000) return buildMessageExport(rows, format, filename, timeZone, locale);
@@ -19,7 +32,9 @@ export async function serializeMessages(
 }
 
 export async function runExportWorker<T extends { body: string | Buffer }>(
-  kind: 'message' | 'user', input: unknown, signal?: AbortSignal,
+  kind: 'message' | 'user',
+  input: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
   signal?.throwIfAborted();
   const source = join(__dirname, `${kind}-worker.ts`);
@@ -29,11 +44,14 @@ export async function runExportWorker<T extends { body: string | Buffer }>(
   return new Promise<T>((resolve, reject) => {
     const worker = development
       ? new Worker(`require('tsx/cjs'); require(${JSON.stringify(workerFile)});`, {
-        eval: true, workerData: input,
-      })
+          eval: true,
+          workerData: input,
+        })
       : new Worker(workerFile, { workerData: input });
     let result: T | undefined;
-    const abort = (): void => { void worker.terminate(); };
+    const abort = (): void => {
+      void worker.terminate();
+    };
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
     worker.once('message', (artifact: T) => {

@@ -19,7 +19,10 @@ export function isSessionFailure(error: unknown): error is WeiboApiError {
   return error instanceof WeiboApiError && (error.code === 'auth' || error.code === 'risk-control');
 }
 
-export async function publishHistoryJobUpdate(publisher: EventPublisher, job: HistoryJobRecord): Promise<void> {
+export async function publishHistoryJobUpdate(
+  publisher: EventPublisher,
+  job: HistoryJobRecord,
+): Promise<void> {
   await publisher.publishHistoryJobUpdated({
     type: 'history-job-updated',
     id: job.id,

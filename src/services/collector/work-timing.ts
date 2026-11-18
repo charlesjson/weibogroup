@@ -7,14 +7,26 @@ export class WorkTiming {
   private readonly durations: Record<string, number> = {};
   readonly fields: Record<string, unknown> = {};
 
-  constructor(private readonly log: Logger, private readonly slowMs = 5000) {}
+  constructor(
+    private readonly log: Logger,
+    private readonly slowMs = 5000,
+  ) {}
 
   async measure<T>(phase: string, action: () => Promise<T>): Promise<T> {
     const started = performance.now();
-    const timer = setTimeout(() => this.log.warn({
-      ...this.fields, phase, phaseElapsedMs: Math.round(performance.now() - started),
-      elapsedMs: Math.round(performance.now() - this.started),
-    }, 'collector phase still running'), this.slowMs);
+    const timer = setTimeout(
+      () =>
+        this.log.warn(
+          {
+            ...this.fields,
+            phase,
+            phaseElapsedMs: Math.round(performance.now() - started),
+            elapsedMs: Math.round(performance.now() - this.started),
+          },
+          'collector phase still running',
+        ),
+      this.slowMs,
+    );
     timer.unref();
     try {
       return await action();
@@ -30,10 +42,15 @@ export class WorkTiming {
 
   finish(outcome: string, minimumMs = 0): void {
     if (performance.now() - this.started < minimumMs && !this.fields.failedPhase) return;
-    this.log.info({ ...this.fields, outcome,
-      elapsedMs: Math.round(performance.now() - this.started),
-      ...Object.fromEntries(Object.entries(this.durations).map(([key, value]) => [key, Math.round(value)])),
-    }, 'collector quantum timing');
+    this.log.info(
+      {
+        ...this.fields,
+        outcome,
+        elapsedMs: Math.round(performance.now() - this.started),
+        ...Object.fromEntries(Object.entries(this.durations).map(([key, value]) => [key, Math.round(value)])),
+      },
+      'collector quantum timing',
+    );
   }
 }
 

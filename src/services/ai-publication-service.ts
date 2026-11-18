@@ -38,8 +38,9 @@ export interface AiPublicationPump {
 export function createAiPublicationPump(options: {
   db: ChatDatabase;
   publicBaseUrl: string;
-  getTelegramBot: (channelConfigId: number) => TelegramPublicationBot | undefined
-    | Promise<TelegramPublicationBot | undefined>;
+  getTelegramBot: (
+    channelConfigId: number,
+  ) => TelegramPublicationBot | undefined | Promise<TelegramPublicationBot | undefined>;
   log?: Logger;
   batchSize?: number;
   sendTelegram?: typeof sendTelegramHtml;
@@ -76,9 +77,10 @@ export function createAiPublicationPump(options: {
             );
             continue;
           }
-          const content = job.status === 'succeeded'
-            ? job.content || 'AI 分析已完成，但没有返回内容。'
-            : `AI 分析失败：${job.error || job.errorCode || '未知错误'}`;
+          const content =
+            job.status === 'succeeded'
+              ? job.content || 'AI 分析已完成，但没有返回内容。'
+              : `AI 分析失败：${job.error || job.errorCode || '未知错误'}`;
           const chunks = splitTelegramPublication(content);
           const accepted = await options.db.beginAiPublicationDelivery({
             id: publication.id,
@@ -92,20 +94,22 @@ export function createAiPublicationPump(options: {
           const firstUnsentChunk = Math.min(publication.nextChunkIndex, chunks.length);
           for (let index = firstUnsentChunk; index < chunks.length; index += 1) {
             const prefix = chunks.length > 1 ? `<b>${index + 1}/${chunks.length}</b>\n` : '';
-            const html = prefix + renderMessageReferencesHtml(chunks[index]!, options.publicBaseUrl, {
-              accountId: job.accountId,
-              groupId: job.groupId,
-            });
+            const html =
+              prefix +
+              renderMessageReferencesHtml(chunks[index]!, options.publicBaseUrl, {
+                accountId: job.accountId,
+                groupId: job.groupId,
+              });
             const result = await sendTelegram(bot.botToken, publication.targetChat, html, {
               proxy: bot.proxy,
               apiRoot: bot.apiRoot,
-              replyToMessageId: index === 0 ? publication.replyToMessageId ?? undefined : undefined,
+              replyToMessageId: index === 0 ? (publication.replyToMessageId ?? undefined) : undefined,
             });
             if (!result.ok) {
               failure = result;
               break;
             }
-            if (!await options.db.aiPublications.markChunkSent(publication.id, token, index + 1)) {
+            if (!(await options.db.aiPublications.markChunkSent(publication.id, token, index + 1))) {
               claimLost = true;
               break;
             }
@@ -122,12 +126,15 @@ export function createAiPublicationPump(options: {
             failure.description || 'Telegram publication failed',
             permanent,
           );
-          options.log?.warn({
-            publicationId: publication.id,
-            jobId: publication.jobId,
-            errorCode: failure.errorCode,
-            error: failure.description,
-          }, 'AI Telegram publication failed');
+          options.log?.warn(
+            {
+              publicationId: publication.id,
+              jobId: publication.jobId,
+              errorCode: failure.errorCode,
+              error: failure.description,
+            },
+            'AI Telegram publication failed',
+          );
         }
       } finally {
         running = false;

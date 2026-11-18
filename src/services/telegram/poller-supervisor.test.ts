@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  createPollerSupervisor,
-  createCommandRegistrar,
-  type PollerConfig,
-} from './poller-supervisor.js';
+import { createPollerSupervisor, createCommandRegistrar, type PollerConfig } from './poller-supervisor.js';
 
 const config = (fingerprint = 'fp-1'): PollerConfig => ({ id: 1, fingerprint });
 
@@ -13,7 +9,10 @@ test('poller supervisor backs off failed starts and does not let refresh bypass 
   let starts = 0;
   const supervisor = createPollerSupervisor({
     now: () => now,
-    start: async () => { starts += 1; throw new Error('offline'); },
+    start: async () => {
+      starts += 1;
+      throw new Error('offline');
+    },
     stop: async () => undefined,
   });
   await supervisor.refresh([config()]);
@@ -32,7 +31,10 @@ test('fingerprint changes retry immediately and stable starts reset failure coun
   let starts = 0;
   const supervisor = createPollerSupervisor({
     now: () => now,
-    start: async () => { starts += 1; if (starts === 1) throw new Error('offline'); },
+    start: async () => {
+      starts += 1;
+      if (starts === 1) throw new Error('offline');
+    },
     stop: async () => undefined,
   });
   await supervisor.refresh([config()]);
@@ -50,7 +52,9 @@ test('poller failures back off across immediate crashes until a stable mark', as
   let starts = 0;
   const supervisor = createPollerSupervisor({
     now: () => now,
-    start: async () => { starts += 1; },
+    start: async () => {
+      starts += 1;
+    },
     stop: async () => undefined,
   });
   await supervisor.refresh([config()]);
@@ -89,8 +93,12 @@ test('does not overwrite an immediate launch rejection with active state', async
 test('serializes refreshes and cleans up a start superseded by removal or replacement', async () => {
   let releaseStart: (() => void) | undefined;
   let startedResolve: (() => void) | undefined;
-  const started = new Promise<void>((resolve) => { startedResolve = resolve; });
-  const startGate = new Promise<void>((resolve) => { releaseStart = resolve; });
+  const started = new Promise<void>((resolve) => {
+    startedResolve = resolve;
+  });
+  const startGate = new Promise<void>((resolve) => {
+    releaseStart = resolve;
+  });
   let starts = 0;
   let concurrentStarts = 0;
   let maxConcurrentStarts = 0;
@@ -104,7 +112,9 @@ test('serializes refreshes and cleans up a start superseded by removal or replac
       await startGate;
       concurrentStarts -= 1;
     },
-    stop: async () => { stops += 1; },
+    stop: async () => {
+      stops += 1;
+    },
   });
 
   const first = supervisor.refresh([config('fp-a')]);
@@ -120,11 +130,18 @@ test('serializes refreshes and cleans up a start superseded by removal or replac
   assert.equal(supervisor.getState(1)?.fingerprint, 'fp-b');
 
   let secondStartedResolve: (() => void) | undefined;
-  const secondStarted = new Promise<void>((resolve) => { secondStartedResolve = resolve; });
+  const secondStarted = new Promise<void>((resolve) => {
+    secondStartedResolve = resolve;
+  });
   let releaseSecond: (() => void) | undefined;
-  const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
+  const secondGate = new Promise<void>((resolve) => {
+    releaseSecond = resolve;
+  });
   const serialSupervisor = createPollerSupervisor({
-    start: async () => { secondStartedResolve?.(); await secondGate; },
+    start: async () => {
+      secondStartedResolve?.();
+      await secondGate;
+    },
     stop: async () => undefined,
   });
   const queuedA = serialSupervisor.refresh([config('fp-a')]);
@@ -174,23 +191,67 @@ test('command registrar keeps locale fingerprints independent and retries generi
   let now = 10_000;
   const registrar = createCommandRegistrar(() => now);
   const calls: string[] = [];
-  const register = (locale: string, shouldFail = false) => async (): Promise<void> => {
-    calls.push(locale);
-    if (shouldFail) throw new Error('offline');
-  };
+  const register =
+    (locale: string, shouldFail = false) =>
+    async (): Promise<void> => {
+      calls.push(locale);
+      if (shouldFail) throw new Error('offline');
+    };
   const command = (locale: string) => ({ command: 'daily', description: locale });
-  await registrar.register({ botId: 1, botToken: 'token', locale: 'default', commands: [command('default')], register: register('default') });
-  await registrar.register({ botId: 1, botToken: 'token', locale: 'en', commands: [command('en')], register: register('en') });
-  await registrar.register({ botId: 1, botToken: 'token', locale: 'zh', commands: [command('zh')], register: register('zh') });
-  await registrar.register({ botId: 1, botToken: 'token', locale: 'default', commands: [command('default')], register: register('default') });
+  await registrar.register({
+    botId: 1,
+    botToken: 'token',
+    locale: 'default',
+    commands: [command('default')],
+    register: register('default'),
+  });
+  await registrar.register({
+    botId: 1,
+    botToken: 'token',
+    locale: 'en',
+    commands: [command('en')],
+    register: register('en'),
+  });
+  await registrar.register({
+    botId: 1,
+    botToken: 'token',
+    locale: 'zh',
+    commands: [command('zh')],
+    register: register('zh'),
+  });
+  await registrar.register({
+    botId: 1,
+    botToken: 'token',
+    locale: 'default',
+    commands: [command('default')],
+    register: register('default'),
+  });
   assert.deepEqual(calls, ['default', 'en', 'zh']);
 
-  const failed = registrar.register({ botId: 2, botToken: 'token-2', locale: 'en', commands: [command('en')], register: register('failed', true) });
+  const failed = registrar.register({
+    botId: 2,
+    botToken: 'token-2',
+    locale: 'en',
+    commands: [command('en')],
+    register: register('failed', true),
+  });
   await failed;
-  await registrar.register({ botId: 2, botToken: 'token-2', locale: 'en', commands: [command('en')], register: register('failed', true) });
+  await registrar.register({
+    botId: 2,
+    botToken: 'token-2',
+    locale: 'en',
+    commands: [command('en')],
+    register: register('failed', true),
+  });
   assert.equal(calls.filter((locale) => locale === 'failed').length, 1);
   now += 5_000;
-  await registrar.register({ botId: 2, botToken: 'token-2', locale: 'en', commands: [command('en')], register: register('failed', true) });
+  await registrar.register({
+    botId: 2,
+    botToken: 'token-2',
+    locale: 'en',
+    commands: [command('en')],
+    register: register('failed', true),
+  });
   assert.equal(calls.filter((locale) => locale === 'failed').length, 2);
 });
 
@@ -198,13 +259,18 @@ test('command registrar coalesces concurrent registration for the same fingerpri
   const registrar = createCommandRegistrar();
   let calls = 0;
   let release: (() => void) | undefined;
-  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   const input = {
     botId: 1,
     botToken: 'shared-token',
     locale: 'default',
     commands: [{ command: 'daily', description: 'Daily' }],
-    register: async (): Promise<void> => { calls += 1; await gate; },
+    register: async (): Promise<void> => {
+      calls += 1;
+      await gate;
+    },
   };
   const first = registrar.register(input);
   const second = registrar.register(input);
@@ -229,10 +295,12 @@ test('command registrar releases a stalled in-flight registration into backoff',
     commands: [{ command: 'daily', description: 'Daily' }],
     register: async (signal: import('abort-controller').AbortSignal): Promise<void> => {
       calls += 1;
-      await new Promise<void>((_, reject) => signal.addEventListener('abort', () => {
-        aborted = true;
-        reject(new Error('aborted'));
-      }));
+      await new Promise<void>((_, reject) =>
+        signal.addEventListener('abort', () => {
+          aborted = true;
+          reject(new Error('aborted'));
+        }),
+      );
     },
   };
   const first = await registrar.register(input);

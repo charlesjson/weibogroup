@@ -25,15 +25,30 @@ class ManualClock implements GovernorClock {
 describe('AccountSessionGovernor', () => {
   test('gateway timings separate rate-limit waits from upstream time, including failures', async () => {
     const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({ mode: 'enforce', burst: 1,
-      refillIntervalMs: 1000, latestHeadroom: 0, jitterRatio: 0, clock });
+    const governor = new AccountSessionGovernor({
+      mode: 'enforce',
+      burst: 1,
+      refillIntervalMs: 1000,
+      latestHeadroom: 0,
+      jitterRatio: 0,
+      clock,
+    });
     await governor.acquire('job');
     const recorded: Array<{ governorWaitMs: number; upstreamMs: number }> = [];
-    const gateway = withGovernor({ async queryMessages() {
-      clock.advance(75);
-      throw new Error('upstream failed');
-    } }, governor, 'job');
-    await assert.rejects(gateway.queryMessages('group', '0', 20, timing => recorded.push(timing)), /upstream failed/);
+    const gateway = withGovernor(
+      {
+        async queryMessages() {
+          clock.advance(75);
+          throw new Error('upstream failed');
+        },
+      },
+      governor,
+      'job',
+    );
+    await assert.rejects(
+      gateway.queryMessages('group', '0', 20, (timing) => recorded.push(timing)),
+      /upstream failed/,
+    );
     assert.deepEqual(recorded, [{ governorWaitMs: 1000, upstreamMs: 75 }]);
   });
   test('enforces burst capacity and refills with an injected clock', async () => {
@@ -72,7 +87,12 @@ describe('AccountSessionGovernor', () => {
 
   test('opens, half-opens and closes the breaker from outcomes', () => {
     const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 1000, cooldownMaxMs: 5000, clock });
+    const governor = new AccountSessionGovernor({
+      mode: 'enforce',
+      cooldownBaseMs: 1000,
+      cooldownMaxMs: 5000,
+      clock,
+    });
 
     governor.recordOutcome('job', 'auth');
     assert.equal(governor.breakerState, 'open');
@@ -88,11 +108,18 @@ describe('AccountSessionGovernor', () => {
 
   test('malformed opens the breaker on session-bearing paths', async () => {
     const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 1000, cooldownMaxMs: 5000, clock });
+    const governor = new AccountSessionGovernor({
+      mode: 'enforce',
+      cooldownBaseMs: 1000,
+      cooldownMaxMs: 5000,
+      clock,
+    });
 
-    await assert.rejects(governor.execute('job', async () => {
-      throw new WeiboApiError('history failed (malformed)', 'malformed');
-    }));
+    await assert.rejects(
+      governor.execute('job', async () => {
+        throw new WeiboApiError('history failed (malformed)', 'malformed');
+      }),
+    );
 
     assert.equal(governor.sessionStatus, 'degraded');
     assert.equal(governor.breakerState, 'open');
@@ -100,11 +127,22 @@ describe('AccountSessionGovernor', () => {
 
   test('best-effort malformed (profile/fid) does not degrade the account or open the breaker', async () => {
     const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 1000, cooldownMaxMs: 5000, clock });
+    const governor = new AccountSessionGovernor({
+      mode: 'enforce',
+      cooldownBaseMs: 1000,
+      cooldownMaxMs: 5000,
+      clock,
+    });
 
-    await assert.rejects(governor.execute('job', async () => {
-      throw new WeiboApiError('profile endpoint failed (malformed)', 'malformed');
-    }, { malformedIsTransient: true }));
+    await assert.rejects(
+      governor.execute(
+        'job',
+        async () => {
+          throw new WeiboApiError('profile endpoint failed (malformed)', 'malformed');
+        },
+        { malformedIsTransient: true },
+      ),
+    );
 
     assert.notEqual(governor.sessionStatus, 'degraded');
     assert.equal(governor.breakerState, 'closed');
@@ -112,11 +150,22 @@ describe('AccountSessionGovernor', () => {
 
   test('best-effort mode still degrades on a genuine auth/risk-control signal', async () => {
     const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 1000, cooldownMaxMs: 5000, clock });
+    const governor = new AccountSessionGovernor({
+      mode: 'enforce',
+      cooldownBaseMs: 1000,
+      cooldownMaxMs: 5000,
+      clock,
+    });
 
-    await assert.rejects(governor.execute('job', async () => {
-      throw new WeiboApiError('profile blocked (risk-control)', 'risk-control');
-    }, { malformedIsTransient: true }));
+    await assert.rejects(
+      governor.execute(
+        'job',
+        async () => {
+          throw new WeiboApiError('profile blocked (risk-control)', 'risk-control');
+        },
+        { malformedIsTransient: true },
+      ),
+    );
 
     assert.equal(governor.sessionStatus, 'degraded');
     assert.equal(governor.breakerState, 'open');
@@ -124,7 +173,12 @@ describe('AccountSessionGovernor', () => {
 
   test('probe decisions distinguish degraded sessions from needs-login sessions', () => {
     const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({ mode: 'observe', cooldownBaseMs: 1000, cooldownMaxMs: 5000, clock });
+    const governor = new AccountSessionGovernor({
+      mode: 'observe',
+      cooldownBaseMs: 1000,
+      cooldownMaxMs: 5000,
+      clock,
+    });
 
     governor.recordOutcome('job', 'risk');
     clock.advance(1000);
@@ -212,9 +266,11 @@ describe('AccountSessionGovernor', () => {
     governor.recordOutcome('job', 'auth');
     clock.advance(1000);
 
-    await assert.rejects(governor.executeProbe(async () => {
-      throw new WeiboApiError('login required', 'auth');
-    }));
+    await assert.rejects(
+      governor.executeProbe(async () => {
+        throw new WeiboApiError('login required', 'auth');
+      }),
+    );
 
     assert.equal(governor.sessionStatus, 'needs-login');
     assert.equal(governor.breakerState, 'open');
@@ -233,9 +289,11 @@ describe('AccountSessionGovernor', () => {
     governor.recordOutcome('job', 'risk');
     clock.advance(1000);
 
-    await assert.rejects(governor.executeProbe(async () => {
-      throw new WeiboApiError('verification required', 'risk-control');
-    }));
+    await assert.rejects(
+      governor.executeProbe(async () => {
+        throw new WeiboApiError('verification required', 'risk-control');
+      }),
+    );
 
     assert.equal(governor.sessionStatus, 'degraded');
     assert.equal(governor.breakerState, 'open');
@@ -290,7 +348,12 @@ describe('AccountSessionGovernor', () => {
 
   test('observe mode records requests and outcomes without delaying the gateway', async () => {
     const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({ mode: 'observe', burst: 1, refillIntervalMs: 10_000, clock });
+    const governor = new AccountSessionGovernor({
+      mode: 'observe',
+      burst: 1,
+      refillIntervalMs: 10_000,
+      clock,
+    });
     const gateway = withGovernor(
       new ScriptedWeiboGateway([
         { messages: [rawWeiboMessage('1', 1)] },

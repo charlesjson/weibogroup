@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from 'pg';
 
-const services = new Set(['viewer', 'collector', 'analysis-worker', 'discord-worker']);
+const services = new Set(['viewer', 'collector', 'discord-worker']);
 
 async function publishJson(path: string, value: unknown): Promise<void> {
   const temporary = `${path}.${randomBytes(8).toString('hex')}.tmp`;
@@ -35,7 +35,7 @@ async function main(): Promise<void> {
   const service = process.argv[2];
   if (!services.has(service)) throw new Error('Specify a supported LazyCat service');
 
-  for (const directory of ['config', 'data', 'profiles', `logs/${service}`, ...(service === 'analysis-worker' ? ['run/analysis'] : [])]) {
+  for (const directory of ['config', 'data', 'profiles', `logs/${service}`]) {
     const path = join('/app', directory);
     await mkdir(path, { recursive: true });
     if (process.getuid?.() === 0) await chown(path, 1000, 1000);
@@ -75,7 +75,9 @@ async function main(): Promise<void> {
   });
 
   let stopping = false;
-  const stop = (): void => { stopping = true; };
+  const stop = (): void => {
+    stopping = true;
+  };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
 
@@ -83,25 +85,39 @@ async function main(): Promise<void> {
   const marker = service === 'viewer' ? '/app/data/.viewer-ready' : '/app/data/.workers-ready';
   if (migrationMode && !(await exists(marker))) {
     console.log(`[${service}] Waiting for validated data migration`);
-    const waitingServer = service === 'viewer' ? createServer((request, response) => {
-      if (request.url === '/health/ready') {
-        response.writeHead(503, { 'content-type': 'application/json' });
-        response.end('{"ok":false,"migrationPending":true}');
-        return;
-      }
-      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      response.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>WeiboGroup</title><body><h1>WeiboGroup 已安装</h1><p>正在等待导入已有数据，导入完成后即可使用。</p></body></html>');
-    }).listen(8787, '0.0.0.0') : undefined;
+    const waitingServer =
+      service === 'viewer'
+        ? createServer((request, response) => {
+            if (request.url === '/health/ready') {
+              response.writeHead(503, { 'content-type': 'application/json' });
+              response.end('{"ok":false,"migrationPending":true}');
+              return;
+            }
+            response.writeHead(200, {
+              'content-type': 'text/html; charset=utf-8',
+              'cache-control': 'no-store',
+            });
+            response.end(
+              '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>WeiboGroup</title><body><h1>WeiboGroup 已安装</h1><p>正在等待导入已有数据，导入完成后即可使用。</p></body></html>',
+            );
+          }).listen(8787, '0.0.0.0')
+        : undefined;
     while (!stopping && !(await exists(marker))) await delay(1000);
-    await new Promise<void>((resolve) => waitingServer ? waitingServer.close(() => resolve()) : resolve());
+    await new Promise<void>((resolve) => (waitingServer ? waitingServer.close(() => resolve()) : resolve()));
   }
   if (stopping) return;
 
   const settings: Record<string, unknown> = JSON.parse(await readFile(settingsPath, 'utf8'));
-  const savedEnvironment: Record<string, string> = await exists('/app/config/runtime-env.json')
-    ? JSON.parse(await readFile('/app/config/runtime-env.json', 'utf8')) : {};
-  const importedEnvironment = Object.fromEntries(Object.entries(savedEnvironment).filter(([key, value]) =>
-    /^(LLM_|EMBEDDING_|SEMANTIC_SEARCH_ENABLED$|REGISTRATION_ENABLED$)/.test(key) && typeof value === 'string'));
+  const savedEnvironment: Record<string, string> = (await exists('/app/config/runtime-env.json'))
+    ? JSON.parse(await readFile('/app/config/runtime-env.json', 'utf8'))
+    : {};
+  const importedEnvironment = Object.fromEntries(
+    Object.entries(savedEnvironment).filter(
+      ([key, value]) =>
+        /^(LLM_|EMBEDDING_|SEMANTIC_SEARCH_ENABLED$|REGISTRATION_ENABLED$)/.test(key) &&
+        typeof value === 'string',
+    ),
+  );
   const password = process.env.PGPASSWORD;
   if (!password) throw new Error('Missing runtime database password');
   const config = {
@@ -139,13 +155,18 @@ async function main(): Promise<void> {
   if (stopping) return;
   if (!process.execve) throw new Error('Missing Linux execve support');
   process.execve(process.execPath, [process.execPath, `/app/dist/app/${service}.js`], {
-    ...process.env, ...importedEnvironment,
-    WEIBO_CHAT_CONFIG: runtimePath, SERVICE_NAME: service, LOG_DIR: `/app/logs/${service}`,
+    ...process.env,
+    ...importedEnvironment,
+    WEIBO_CHAT_CONFIG: runtimePath,
+    SERVICE_NAME: service,
+    LOG_DIR: `/app/logs/${service}`,
   });
 }
 
 main().catch(() => {
   // Runtime configuration can contain credentials; never log its contents.
-  console.error('LazyCat initialization failed; check service, mounts, settings.json, and database environment');
+  console.error(
+    'LazyCat initialization failed; check service, mounts, settings.json, and database environment',
+  );
   process.exitCode = 1;
 });

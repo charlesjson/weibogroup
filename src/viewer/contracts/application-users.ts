@@ -1,9 +1,5 @@
 import type { AppUserRole } from '../../db/repo/auth.js';
-import {
-  defineRouteContract,
-  passwordSchema,
-  usernameSchema,
-} from './common.js';
+import { defineRouteContract, passwordSchema, usernameSchema } from './common.js';
 
 export interface UserParams {
   userId: string;

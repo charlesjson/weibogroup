@@ -34,8 +34,12 @@ const groupRequest = createLatestTask({
     await directory.ensure(id);
     return directory.groups.value.get(id) ?? [];
   },
-  commit: (value) => { groups.value = value.filter((g) => Number(g.tracked)); },
-  error: (error) => { errorMsg.value = localizedError(error); },
+  commit: (value) => {
+    groups.value = value.filter((g) => Number(g.tracked));
+  },
+  error: (error) => {
+    errorMsg.value = localizedError(error);
+  },
 });
 const userRequest = createLatestTask({
   load: async (signal) => {
@@ -46,28 +50,58 @@ const userRequest = createLatestTask({
       ? listGroupMembers(selectedAccountId.value, selectedGroupId.value, params, signal)
       : listUserProfiles(params, signal);
   },
-  commit: (data) => { users.value = 'members' in data ? data.members : data.users; total.value = data.total; },
-  error: (err) => { users.value = []; total.value = 0; errorMsg.value = localizedError(err, 'admin.ui.usersLoadFailed'); },
-  pending: (value) => { loading.value = value; if (value) errorMsg.value = ''; },
+  commit: (data) => {
+    users.value = 'members' in data ? data.members : data.users;
+    total.value = data.total;
+  },
+  error: (err) => {
+    users.value = [];
+    total.value = 0;
+    errorMsg.value = localizedError(err, 'admin.ui.usersLoadFailed');
+  },
+  pending: (value) => {
+    loading.value = value;
+    if (value) errorMsg.value = '';
+  },
 });
 const loadUsers = userRequest.run;
 watch(selectedAccountId, () => {
-  selectedGroupId.value = ''; searchQuery.value = ''; groups.value = []; offset.value = 0;
+  selectedGroupId.value = '';
+  searchQuery.value = '';
+  groups.value = [];
+  offset.value = 0;
   void groupRequest.run();
 });
-watch([selectedAccountId, selectedGroupId], () => { offset.value = 0; void loadUsers(); });
-onUnmounted(() => { groupRequest.cancel(); userRequest.cancel(); });
+watch([selectedAccountId, selectedGroupId], () => {
+  offset.value = 0;
+  void loadUsers();
+});
+onUnmounted(() => {
+  groupRequest.cancel();
+  userRequest.cancel();
+});
 
 onMounted(loadUsers);
 
-function prevPage(): void { if (offset.value > 0) { offset.value -= PAGE; loadUsers(); } }
-function nextPage(): void { if (offset.value + PAGE < total.value) { offset.value += PAGE; loadUsers(); } }
+function prevPage(): void {
+  if (offset.value > 0) {
+    offset.value -= PAGE;
+    loadUsers();
+  }
+}
+function nextPage(): void {
+  if (offset.value + PAGE < total.value) {
+    offset.value += PAGE;
+    loadUsers();
+  }
+}
 
 const filtered = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
   if (!q) return users.value;
-  return users.value.filter((u) =>
-    (u.screenName ?? '').toLowerCase().includes(q) || u.uid.includes(q) || (u.location ?? '').includes(q),
+  return users.value.filter(
+    (u) =>
+      (u.screenName ?? '').toLowerCase().includes(q) || u.uid.includes(q) || (u.location ?? '').includes(q),
   );
 });
 
@@ -79,7 +113,10 @@ function genderLabel(g: string | undefined): string {
 
 function fmt(n: number | undefined): string {
   if (n == null) return '-';
-  return new Intl.NumberFormat(locale.value, { notation: n >= 10000 ? 'compact' : 'standard', maximumFractionDigits: 1 }).format(n);
+  return new Intl.NumberFormat(locale.value, {
+    notation: n >= 10000 ? 'compact' : 'standard',
+    maximumFractionDigits: 1,
+  }).format(n);
 }
 </script>
 
@@ -98,7 +135,11 @@ function fmt(n: number | undefined): string {
         </label>
         <label class="admin-field">
           <span class="admin-field-label">{{ $t('admin.ui.groupSection') }}</span>
-          <select v-model="selectedGroupId" class="filter-select admin-control" :disabled="!selectedAccountId">
+          <select
+            v-model="selectedGroupId"
+            class="filter-select admin-control"
+            :disabled="!selectedAccountId"
+          >
             <option value="">{{ $t('admin.ui.allGroups') }}</option>
             <option v-for="g in groups" :key="g.groupId" :value="g.groupId">{{ g.name }}</option>
           </select>
@@ -114,7 +155,11 @@ function fmt(n: number | undefined): string {
         </label>
       </div>
       <div class="pager">
-        <span class="pager-info">{{ searchQuery.trim() ? $t('admin.ui.resultCount', { filtered: filtered.length, total }) : $t('admin.ui.totalItems', { count: total }) }}</span>
+        <span class="pager-info">{{
+          searchQuery.trim()
+            ? $t('admin.ui.resultCount', { filtered: filtered.length, total })
+            : $t('admin.ui.totalItems', { count: total })
+        }}</span>
         <button type="button" :disabled="offset === 0 || loading" @click="prevPage">‹</button>
         <span>{{ offset + 1 }}–{{ Math.min(offset + PAGE, total) }}</span>
         <button type="button" :disabled="offset + PAGE >= total || loading" @click="nextPage">›</button>
@@ -128,23 +173,27 @@ function fmt(n: number | undefined): string {
       <table class="users-table">
         <thead>
           <tr>
-            <th style="width:40px"></th>
+            <th style="width: 40px"></th>
             <th>{{ $t('admin.ui.nickname') }}</th>
             <th>UID</th>
-            <th>{{ $t('admin.ui.gender') }}</th><th>{{ $t('admin.ui.location') }}</th><th>{{ $t('admin.ui.following') }}</th><th>{{ $t('admin.ui.followersLabel') }}</th><th>{{ $t('admin.ui.level') }}</th><th>{{ $t('admin.ui.verified') }}</th><th>{{ $t('admin.ui.collectedAt') }}</th>
+            <th>{{ $t('admin.ui.gender') }}</th>
+            <th>{{ $t('admin.ui.location') }}</th>
+            <th>{{ $t('admin.ui.following') }}</th>
+            <th>{{ $t('admin.ui.followersLabel') }}</th>
+            <th>{{ $t('admin.ui.level') }}</th>
+            <th>{{ $t('admin.ui.verified') }}</th>
+            <th>{{ $t('admin.ui.collectedAt') }}</th>
           </tr>
         </thead>
         <tbody>
-          <tr
-            v-for="u in filtered"
-            :key="u.uid"
-            class="user-row"
-            @click="selectedProfile = u"
-          >
+          <tr v-for="u in filtered" :key="u.uid" class="user-row" @click="selectedProfile = u">
             <td>
               <img
                 class="row-avatar"
-                :src="proxiedAvatarUrl(selectedAccountId || (accounts[0]?.accountId ?? ''), u.avatarUrl) || fallbackAvatar(u.screenName)"
+                :src="
+                  proxiedAvatarUrl(selectedAccountId || (accounts[0]?.accountId ?? ''), u.avatarUrl) ||
+                  fallbackAvatar(u.screenName)
+                "
                 :alt="u.screenName ?? u.uid"
               />
             </td>
@@ -178,7 +227,10 @@ function fmt(n: number | undefined): string {
 </template>
 
 <style scoped>
-.users-view { display: grid; gap: 12px; }
+.users-view {
+  display: grid;
+  gap: 12px;
+}
 
 .users-toolbar {
   display: flex;
@@ -190,12 +242,14 @@ function fmt(n: number | undefined): string {
 
 .filters {
   display: grid;
-  grid-template-columns: minmax(160px, .8fr) minmax(160px, .8fr) minmax(220px, 1.4fr);
+  grid-template-columns: minmax(160px, 0.8fr) minmax(160px, 0.8fr) minmax(220px, 1.4fr);
   gap: 8px;
   flex: 1;
 }
 
-.search-input { min-width: 160px; }
+.search-input {
+  min-width: 160px;
+}
 
 .pager {
   display: flex;
@@ -205,7 +259,9 @@ function fmt(n: number | undefined): string {
   flex-shrink: 0;
 }
 
-.pager-info { color: var(--color-muted); }
+.pager-info {
+  color: var(--color-muted);
+}
 
 .pager button {
   border: 1px solid var(--color-line);
@@ -218,26 +274,43 @@ function fmt(n: number | undefined): string {
   line-height: 1;
 }
 
-.pager button:disabled { opacity: 0.4; pointer-events: none; }
+.pager button:disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
 
 @media (max-width: 900px) {
-  .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .search-field { grid-column: 1 / -1; }
+  .filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .search-field {
+    grid-column: 1 / -1;
+  }
 }
 
 @media (max-width: 560px) {
-  .filters { grid-template-columns: 1fr; }
-  .search-field { grid-column: auto; }
-  .pager { width: 100%; justify-content: space-between; }
+  .filters {
+    grid-template-columns: 1fr;
+  }
+  .search-field {
+    grid-column: auto;
+  }
+  .pager {
+    width: 100%;
+    justify-content: space-between;
+  }
 }
 
-.loading-state, .empty-state {
+.loading-state,
+.empty-state {
   text-align: center;
   padding: 40px;
   color: var(--color-muted);
   font-size: 13px;
 }
-.error-state { color: var(--color-warn); }
+.error-state {
+  color: var(--color-warn);
+}
 
 .users-table-wrap {
   overflow-x: auto;
@@ -263,8 +336,12 @@ function fmt(n: number | undefined): string {
   background: var(--color-wash);
 }
 
-.users-table th:first-child { border-radius: 12px 0 0 0; }
-.users-table th:last-child { border-radius: 0 12px 0 0; }
+.users-table th:first-child {
+  border-radius: 12px 0 0 0;
+}
+.users-table th:last-child {
+  border-radius: 0 12px 0 0;
+}
 
 .user-row {
   cursor: pointer;
@@ -272,8 +349,12 @@ function fmt(n: number | undefined): string {
   transition: background 100ms;
 }
 
-.user-row:last-child { border-bottom: none; }
-.user-row:hover { background: var(--color-wash); }
+.user-row:last-child {
+  border-bottom: none;
+}
+.user-row:hover {
+  background: var(--color-wash);
+}
 
 .users-table td {
   padding: 8px 12px;
@@ -290,7 +371,9 @@ function fmt(n: number | undefined): string {
   background: var(--color-wash);
 }
 
-.row-name { font-weight: 500; }
+.row-name {
+  font-weight: 500;
+}
 
 .badge-v {
   display: inline-block;
@@ -304,7 +387,11 @@ function fmt(n: number | undefined): string {
   vertical-align: middle;
 }
 
-.uid-cell { color: var(--color-muted); font-family: monospace; font-size: 12px; }
+.uid-cell {
+  color: var(--color-muted);
+  font-family: monospace;
+  font-size: 12px;
+}
 
 .verified-badge {
   background: var(--color-accent-soft);
@@ -315,6 +402,11 @@ function fmt(n: number | undefined): string {
   font-weight: 600;
 }
 
-.unverified { color: var(--color-muted); }
-.time-cell { color: var(--color-muted); font-size: 12px; }
+.unverified {
+  color: var(--color-muted);
+}
+.time-cell {
+  color: var(--color-muted);
+  font-size: 12px;
+}
 </style>

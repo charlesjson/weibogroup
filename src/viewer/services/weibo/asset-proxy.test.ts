@@ -38,30 +38,59 @@ describe('asset proxy resource boundaries', () => {
       const headers = new Headers(init?.headers);
       assert.equal(headers.get('range'), 'bytes=0-31');
       assert.equal(headers.has('cookie'), false);
-      return new Response('video', { status: 206, headers: { 'content-type': 'video/mp4', 'content-range': 'bytes 0-31/1000' } });
+      return new Response('video', {
+        status: 206,
+        headers: { 'content-type': 'video/mp4', 'content-range': 'bytes 0-31/1000' },
+      });
     };
-    const result = await proxyAsset(context, 'a', 'https://f.video.weibocdn.com/movie.mp4?Expires=123&ssig=original', { rangeHeader: 'bytes=0-31' });
-    assert.equal(result.status, 206); assert.equal(result.headers['content-range'], 'bytes 0-31/1000');
-    await assert.rejects(proxyAsset(context, 'a', 'https://f.video.weibocdn.com.evil.test/movie.mp4'),
-      (error: unknown) => error instanceof AssetProxyError && error.code === 'ASSET_URL_NOT_ALLOWED');
+    const result = await proxyAsset(
+      context,
+      'a',
+      'https://f.video.weibocdn.com/movie.mp4?Expires=123&ssig=original',
+      { rangeHeader: 'bytes=0-31' },
+    );
+    assert.equal(result.status, 206);
+    assert.equal(result.headers['content-range'], 'bytes 0-31/1000');
+    await assert.rejects(
+      proxyAsset(context, 'a', 'https://f.video.weibocdn.com.evil.test/movie.mp4'),
+      (error: unknown) => error instanceof AssetProxyError && error.code === 'ASSET_URL_NOT_ALLOWED',
+    );
   });
   test('refresh still checks account ownership before accessing cached or upstream bytes', async () => {
-    const context = testContext(); let cacheReads = 0; let fetches = 0;
+    const context = testContext();
+    let cacheReads = 0;
+    let fetches = 0;
     context.db.accounts.getAccount = async () => undefined;
-    context.assetCache.get = async () => { cacheReads++; return undefined; };
-    globalThis.fetch = async () => { fetches++; return new Response('unexpected'); };
-    await assert.rejects(proxyAsset(context, 'a', 'https://wx1.sinaimg.cn/a.jpg', { refresh: true, ownerUserId: 'other' }),
-      (error: unknown) => error instanceof AssetProxyError && error.code === 'ACCOUNT_NOT_FOUND');
-    assert.equal(cacheReads, 0); assert.equal(fetches, 0);
+    context.assetCache.get = async () => {
+      cacheReads++;
+      return undefined;
+    };
+    globalThis.fetch = async () => {
+      fetches++;
+      return new Response('unexpected');
+    };
+    await assert.rejects(
+      proxyAsset(context, 'a', 'https://wx1.sinaimg.cn/a.jpg', { refresh: true, ownerUserId: 'other' }),
+      (error: unknown) => error instanceof AssetProxyError && error.code === 'ACCOUNT_NOT_FOUND',
+    );
+    assert.equal(cacheReads, 0);
+    assert.equal(fetches, 0);
   });
   test('explicit refresh bypasses cached image bytes while preserving the signed upstream URL', async () => {
     const context = testContext();
     const rawUrl = 'https://wx1.sinaimg.cn/file.jpg?Expires=1234567890&ssig=original';
     let fetchCount = 0;
     let cacheWrites = 0;
-    context.assetCache.get = async () => ({ contentType: 'image/png', data: Buffer.from('old'), expiresAt: Date.now() + 1000 });
+    context.assetCache.get = async () => ({
+      contentType: 'image/png',
+      data: Buffer.from('old'),
+      expiresAt: Date.now() + 1000,
+    });
     context.assetCache.set = async (url, namespace, entry) => {
-      assert.equal(url, rawUrl); assert.equal(namespace, 'a'); assert.equal(entry.data.toString(), 'fresh'); cacheWrites++;
+      assert.equal(url, rawUrl);
+      assert.equal(namespace, 'a');
+      assert.equal(entry.data.toString(), 'fresh');
+      cacheWrites++;
     };
     globalThis.fetch = async (input, init) => {
       assert.equal(String(input), rawUrl);
@@ -74,16 +103,26 @@ describe('asset proxy resource boundaries', () => {
     const result = await proxyAsset(context, 'a', rawUrl, { refresh: true });
     assert.equal(result.body.toString(), 'fresh');
     assert.equal(result.headers['cache-control'], 'no-store');
-    assert.equal(fetchCount, 1); assert.equal(cacheWrites, 1);
+    assert.equal(fetchCount, 1);
+    assert.equal(cacheWrites, 1);
   });
 
   test('failed refresh stays an error and does not replace a cached image', async () => {
-    const context = testContext(); let cacheWrites = 0;
-    context.assetCache.get = async () => ({ contentType: 'image/png', data: Buffer.from('old'), expiresAt: Date.now() + 1000 });
-    context.assetCache.set = async () => { cacheWrites++; };
+    const context = testContext();
+    let cacheWrites = 0;
+    context.assetCache.get = async () => ({
+      contentType: 'image/png',
+      data: Buffer.from('old'),
+      expiresAt: Date.now() + 1000,
+    });
+    context.assetCache.set = async () => {
+      cacheWrites++;
+    };
     globalThis.fetch = async () => new Response('does not exist', { status: 404 });
     const result = await proxyAsset(context, 'a', 'https://wx1.sinaimg.cn/file.jpg', { refresh: true });
-    assert.equal(result.status, 404); assert.equal(result.headers['cache-control'], 'no-store'); assert.equal(cacheWrites, 0);
+    assert.equal(result.status, 404);
+    assert.equal(result.headers['cache-control'], 'no-store');
+    assert.equal(cacheWrites, 0);
   });
   test('transcodes a complete AMR response without forwarding browser ranges', async () => {
     let requestedHeaders: Record<string, string> | undefined;
@@ -94,17 +133,12 @@ describe('asset proxy resource boundaries', () => {
         headers: { 'content-type': 'audio/amr' },
       });
     };
-    const result = await proxyAsset(
-      testContext(),
-      'a',
-      'https://wx1.sinaimg.cn/voice',
-      {
-        rangeHeader: 'bytes=0-10',
-        transcode: 'mp3',
-        sourceFilename: 'voice.amr',
-        transcodeRunner: async () => Buffer.from('mp3-bytes'),
-      },
-    );
+    const result = await proxyAsset(testContext(), 'a', 'https://wx1.sinaimg.cn/voice', {
+      rangeHeader: 'bytes=0-10',
+      transcode: 'mp3',
+      sourceFilename: 'voice.amr',
+      transcodeRunner: async () => Buffer.from('mp3-bytes'),
+    });
     assert.equal(requestedHeaders?.range, undefined);
     assert.equal(result.status, 200);
     assert.equal(result.headers['content-type'], 'audio/mpeg');
@@ -128,27 +162,24 @@ describe('asset proxy resource boundaries', () => {
 
   test('does not invoke the converter for a forged AMR filename on non-AMR bytes', async () => {
     let runnerCalled = false;
-    globalThis.fetch = async () => new Response('not-amr', {
-      status: 200,
-      headers: { 'content-type': 'audio/mpeg' },
-    });
+    globalThis.fetch = async () =>
+      new Response('not-amr', {
+        status: 200,
+        headers: { 'content-type': 'audio/mpeg' },
+      });
     await assert.rejects(
-      proxyAsset(
-        testContext(),
-        'a',
-        'https://wx1.sinaimg.cn/voice',
-        {
-          transcode: 'mp3',
-          sourceFilename: 'voice.amr',
-          transcodeRunner: async () => {
-            runnerCalled = true;
-            return Buffer.from('mp3');
-          },
+      proxyAsset(testContext(), 'a', 'https://wx1.sinaimg.cn/voice', {
+        transcode: 'mp3',
+        sourceFilename: 'voice.amr',
+        transcodeRunner: async () => {
+          runnerCalled = true;
+          return Buffer.from('mp3');
         },
-      ),
-      (error: unknown) => error instanceof AssetProxyError
-        && error.statusCode === 415
-        && error.code === 'ASSET_TRANSCODE_UNSUPPORTED',
+      }),
+      (error: unknown) =>
+        error instanceof AssetProxyError &&
+        error.statusCode === 415 &&
+        error.code === 'ASSET_TRANSCODE_UNSUPPORTED',
     );
     assert.equal(runnerCalled, false);
   });
@@ -170,7 +201,8 @@ describe('asset proxy resource boundaries', () => {
   });
 
   test('unwraps a Weibo compic page before returning its animated image', async () => {
-    const dynamicUrl = 'https://photo.weibo.com/h5/comment/compic_id/1022:2305976acf865f8ly1geywlxltceg2074074tbp';
+    const dynamicUrl =
+      'https://photo.weibo.com/h5/comment/compic_id/1022:2305976acf865f8ly1geywlxltceg2074074tbp';
     const imageUrl = 'https://wx1.sinaimg.cn/bmiddle/acf865f8ly1geywlxltceg2074074tbp.gif';
     const requestedUrls: string[] = [];
     const requestedHeaders: Array<Record<string, string>> = [];
@@ -202,7 +234,8 @@ describe('asset proxy resource boundaries', () => {
   });
 
   test('rejects a compic wrapper that points outside the Sina image CDN', async () => {
-    const dynamicUrl = 'https://photo.weibo.com/h5/comment/compic_id/1022:2305976acf865f8ly1geywlxltceg2074074tbp';
+    const dynamicUrl =
+      'https://photo.weibo.com/h5/comment/compic_id/1022:2305976acf865f8ly1geywlxltceg2074074tbp';
     let requestCount = 0;
     globalThis.fetch = async () => {
       requestCount += 1;
@@ -232,12 +265,9 @@ describe('asset proxy resource boundaries', () => {
         headers: { 'content-type': 'image/jpeg', 'content-range': 'bytes 0-12/100' },
       });
     };
-    const result = await proxyAsset(
-      testContext(),
-      'a',
-      'https://wx1.sinaimg.cn/file.jpg',
-      { rangeHeader: 'bytes=0-12' },
-    );
+    const result = await proxyAsset(testContext(), 'a', 'https://wx1.sinaimg.cn/file.jpg', {
+      rangeHeader: 'bytes=0-12',
+    });
     assert.equal(requestedHeaders?.range, 'bytes=0-12');
     assert.equal(result.status, 206);
     assert.equal(result.headers['content-range'], 'bytes 0-12/100');
@@ -272,10 +302,11 @@ describe('asset proxy resource boundaries', () => {
   });
 
   test('rejects oversized responses from Content-Length without buffering them', async () => {
-    globalThis.fetch = async () => new Response('x', {
-      status: 200,
-      headers: { 'content-type': 'image/jpeg', 'content-length': String(200 * 1024 * 1024 + 1) },
-    });
+    globalThis.fetch = async () =>
+      new Response('x', {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg', 'content-length': String(200 * 1024 * 1024 + 1) },
+      });
     await assert.rejects(
       proxyAsset(testContext(), 'a', 'https://wx1.sinaimg.cn/file.jpg'),
       (error: unknown) => error instanceof AssetProxyError && error.statusCode === 413,
@@ -309,17 +340,23 @@ describe('AMR transcoder boundaries', () => {
 
   test('maps runner failures and timeout to stable errors', async () => {
     await assert.rejects(
-      transcodeAmrToMp3(testAmr, { runner: async () => { throw new Error('private ffmpeg detail'); } }),
-      (error: unknown) => error instanceof AmrTranscodeError
-        && error.code === 'AMR_TRANSCODE_FAILED'
-        && !error.message.includes('private'),
+      transcodeAmrToMp3(testAmr, {
+        runner: async () => {
+          throw new Error('private ffmpeg detail');
+        },
+      }),
+      (error: unknown) =>
+        error instanceof AmrTranscodeError &&
+        error.code === 'AMR_TRANSCODE_FAILED' &&
+        !error.message.includes('private'),
     );
     await assert.rejects(
       transcodeAmrToMp3(testAmr, {
         timeoutMs: 5,
-        runner: async (_input, { signal }) => new Promise<Buffer>((_resolve, reject) => {
-          signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
-        }),
+        runner: async (_input, { signal }) =>
+          new Promise<Buffer>((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+          }),
       }),
       (error: unknown) => error instanceof AmrTranscodeError && error.code === 'AMR_TRANSCODE_TIMEOUT',
     );
@@ -327,15 +364,16 @@ describe('AMR transcoder boundaries', () => {
 
   test('returns a busy error at the independent transcode concurrency limit', async () => {
     let started = 0;
-    const pending = () => transcodeAmrToMp3(testAmr, {
-      timeoutMs: 100,
-      runner: async (_input, { signal }) => {
-        started += 1;
-        return new Promise<Buffer>((_resolve, reject) => {
-          signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
-        });
-      },
-    });
+    const pending = () =>
+      transcodeAmrToMp3(testAmr, {
+        timeoutMs: 100,
+        runner: async (_input, { signal }) => {
+          started += 1;
+          return new Promise<Buffer>((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+          });
+        },
+      });
     const first = pending();
     const second = pending();
     await new Promise((resolve) => setImmediate(resolve));
@@ -356,8 +394,14 @@ describe('AMR transcoder boundaries', () => {
     };
     const first = transcodeAmrToMp3(testAmr, { timeoutMs: 5, runner });
     const second = transcodeAmrToMp3(testAmr, { timeoutMs: 5, runner });
-    await assert.rejects(first, (error: unknown) => error instanceof AmrTranscodeError && error.code === 'AMR_TRANSCODE_TIMEOUT');
-    await assert.rejects(second, (error: unknown) => error instanceof AmrTranscodeError && error.code === 'AMR_TRANSCODE_TIMEOUT');
+    await assert.rejects(
+      first,
+      (error: unknown) => error instanceof AmrTranscodeError && error.code === 'AMR_TRANSCODE_TIMEOUT',
+    );
+    await assert.rejects(
+      second,
+      (error: unknown) => error instanceof AmrTranscodeError && error.code === 'AMR_TRANSCODE_TIMEOUT',
+    );
     assert.equal(started, 2);
 
     await assert.rejects(
@@ -380,41 +424,74 @@ describe('AMR transcoder boundaries', () => {
 
 test('cancels a queued image fetch immediately without waiting for an upstream slot', async () => {
   let release!: () => void;
-  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   let started!: () => void;
-  const allStarted = new Promise<void>((resolve) => { started = resolve; });
+  const allStarted = new Promise<void>((resolve) => {
+    started = resolve;
+  });
   let calls = 0;
   globalThis.fetch = async () => {
     if (++calls === 10) started();
     await gate;
     return new Response('image', { headers: { 'content-type': 'image/png' } });
   };
-  const occupying = Array.from({ length: 10 }, (_, i) => proxyAsset(testContext(), 'a', `https://wx1.sinaimg.cn/${i}.png`));
+  const occupying = Array.from({ length: 10 }, (_, i) =>
+    proxyAsset(testContext(), 'a', `https://wx1.sinaimg.cn/${i}.png`),
+  );
   await allStarted;
   const controller = new AbortController();
-  const queued = proxyAsset(testContext(), 'a', 'https://wx1.sinaimg.cn/queued.png', { signal: controller.signal });
+  const queued = proxyAsset(testContext(), 'a', 'https://wx1.sinaimg.cn/queued.png', {
+    signal: controller.signal,
+  });
   const rejected = assert.rejects(queued, { name: 'AbortError' }).then(() => true);
   await new Promise<void>((resolve) => setImmediate(resolve));
   controller.abort();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    assert.equal(await Promise.race([rejected, new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 100); })]), true);
+    assert.equal(
+      await Promise.race([
+        rejected,
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), 100);
+        }),
+      ]),
+      true,
+    );
     assert.equal(calls, 10);
-  } finally { clearTimeout(timer); release(); await Promise.all(occupying); }
+  } finally {
+    clearTimeout(timer);
+    release();
+    await Promise.all(occupying);
+  }
 });
 
 test('applies an export image limit to cache hits as well as new downloads', async () => {
   const context = testContext();
-  context.assetCache.get = async () => ({ data: Buffer.alloc(8192), contentType: 'image/png', expiresAt: Date.now() + 1000 });
-  await assert.rejects(proxyAsset(context, 'a', 'https://wx1.sinaimg.cn/cached.png', { maxBytes: 4096 }),
-    (error: unknown) => error instanceof AssetProxyError && error.statusCode === 413);
+  context.assetCache.get = async () => ({
+    data: Buffer.alloc(8192),
+    contentType: 'image/png',
+    expiresAt: Date.now() + 1000,
+  });
+  await assert.rejects(
+    proxyAsset(context, 'a', 'https://wx1.sinaimg.cn/cached.png', { maxBytes: 4096 }),
+    (error: unknown) => error instanceof AssetProxyError && error.statusCode === 413,
+  );
 });
 
-
 test('partial image responses are never committed as complete cached rasters', async () => {
-  const context = testContext(); let cacheWrites = 0;
-  context.assetCache.set = async () => { cacheWrites++; };
-  globalThis.fetch = async () => new Response(Buffer.from('partial'), {status:206,headers:{'content-type':'image/jpeg','content-range':'bytes 0-6/1000'}});
-  const result = await proxyAsset(context,'a','https://wx1.sinaimg.cn/large/partial.jpg');
-  assert.equal(result.status,206); assert.equal(cacheWrites,0);
+  const context = testContext();
+  let cacheWrites = 0;
+  context.assetCache.set = async () => {
+    cacheWrites++;
+  };
+  globalThis.fetch = async () =>
+    new Response(Buffer.from('partial'), {
+      status: 206,
+      headers: { 'content-type': 'image/jpeg', 'content-range': 'bytes 0-6/1000' },
+    });
+  const result = await proxyAsset(context, 'a', 'https://wx1.sinaimg.cn/large/partial.jpg');
+  assert.equal(result.status, 206);
+  assert.equal(cacheWrites, 0);
 });

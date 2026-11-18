@@ -67,16 +67,18 @@ export async function processAlertEvent(
     const match = buildRuleMatch(rule, event, payload);
     if (!match) continue;
     const keywordsForHits = match.matchedKeywords.length > 0 ? match.matchedKeywords : [''];
-    const hitIds = await db.rules.recordRuleHits(keywordsForHits.map((matchedKeyword) => ({
-      ruleId: match.ruleId,
-      accountId: event.accountId,
-      groupId: event.groupId,
-      messageId: event.messageId,
-      matchedKeyword,
-      messageTime: payload.messageTime,
-      senderUid: payload.senderUid || undefined,
-      senderName: payload.senderName || undefined,
-    })));
+    const hitIds = await db.rules.recordRuleHits(
+      keywordsForHits.map((matchedKeyword) => ({
+        ruleId: match.ruleId,
+        accountId: event.accountId,
+        groupId: event.groupId,
+        messageId: event.messageId,
+        matchedKeyword,
+        messageTime: payload.messageTime,
+        senderUid: payload.senderUid || undefined,
+        senderName: payload.senderName || undefined,
+      })),
+    );
     const ruleHitIds = keywordsForHits
       .map((keyword) => hitIds.get(match.ruleId + '\0' + event.messageId + '\0' + keyword))
       .filter((value): value is number => typeof value === 'number');
@@ -119,22 +121,28 @@ export async function processAlertEvent(
           destinationId: destination.id,
           reason: decision.reason || 'suppressed',
         });
-        log?.info({
-          eventId: event.id,
-          ruleId: match.ruleId,
-          destinationId: destination.id,
-          reason: decision.reason,
-        }, 'matcher suppressed push by strategy');
+        log?.info(
+          {
+            eventId: event.id,
+            ruleId: match.ruleId,
+            destinationId: destination.id,
+            reason: decision.reason,
+          },
+          'matcher suppressed push by strategy',
+        );
       }
     }
-    log?.info({
-      eventId: event.id,
-      messageId: event.messageId,
-      ruleId: match.ruleId,
-      destinationCount: rule.destinations.length,
-      trigger: match.source,
-      matchedKeywords: match.matchedKeywords,
-    }, 'matcher produced rule match');
+    log?.info(
+      {
+        eventId: event.id,
+        messageId: event.messageId,
+        ruleId: match.ruleId,
+        destinationCount: rule.destinations.length,
+        trigger: match.source,
+        matchedKeywords: match.matchedKeywords,
+      },
+      'matcher produced rule match',
+    );
   }
 
   if (jobs.length > 0) {

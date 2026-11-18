@@ -25,8 +25,20 @@ export async function runStartupCollectionPass(ctx: CollectionPassContext): Prom
   for (const group of ctx.groups) {
     if (ctx.shouldStop?.()) return;
     const gLog = ctx.log.child({ group: group.name });
-    await initSessionAndQueueGapFills(ctx.db, ctx.gateway, ctx.config, ctx.publisher, group, ctx.fidQueue, gLog, ctx.governor);
-    if (ctx.config.historyScrollPages > 0 && !await ctx.db.groups.hasCompletedInitialBackfillJob(group.accountId, group.id)) {
+    await initSessionAndQueueGapFills(
+      ctx.db,
+      ctx.gateway,
+      ctx.config,
+      ctx.publisher,
+      group,
+      ctx.fidQueue,
+      gLog,
+      ctx.governor,
+    );
+    if (
+      ctx.config.historyScrollPages > 0 &&
+      !(await ctx.db.groups.hasCompletedInitialBackfillJob(group.accountId, group.id))
+    ) {
       const job = await ctx.db.groups.enqueueInitialBackfillJob(group.accountId, group.id, {
         requestCount: ctx.config.queryCount,
         requestedPages: ctx.config.historyScrollPages,
@@ -42,11 +54,24 @@ async function runLatestPollPass(ctx: CollectionPassContext): Promise<void> {
   for (const group of ctx.groups) {
     if (ctx.shouldStop?.()) return;
     const gLog = ctx.log.child({ group: group.name });
-    await pollLatest(ctx.db, ctx.gateway, ctx.config, ctx.publisher, group, 'once', ctx.fidQueue, gLog, ctx.governor);
+    await pollLatest(
+      ctx.db,
+      ctx.gateway,
+      ctx.config,
+      ctx.publisher,
+      group,
+      'once',
+      ctx.fidQueue,
+      gLog,
+      ctx.governor,
+    );
   }
 }
 
-export async function runOneShotCollectionPass(ctx: CollectionPassContext, latestGateway: WeiboGateway = ctx.gateway): Promise<void> {
+export async function runOneShotCollectionPass(
+  ctx: CollectionPassContext,
+  latestGateway: WeiboGateway = ctx.gateway,
+): Promise<void> {
   await runStartupCollectionPass(ctx);
   await runLatestPollPass({ ...ctx, gateway: latestGateway });
 }

@@ -11,9 +11,7 @@ function createRootLogger(): Logger {
   const serviceName = process.env.SERVICE_NAME || 'default';
   const logLevel = (process.env.LOG_LEVEL ?? 'info') as pino.Level;
 
-  const streams: pino.StreamEntry[] = [
-    { level: logLevel, stream: process.stdout },
-  ];
+  const streams: pino.StreamEntry[] = [{ level: logLevel, stream: process.stdout }];
 
   // Validate the destination synchronously before handing it to a WriteStream.
   // Otherwise an unwritable bind mount emits an unhandled asynchronous `error`
@@ -34,11 +32,14 @@ function createRootLogger(): Logger {
     process.stderr.write(`[logger] file output unavailable; using stdout only: ${message}\n`);
   }
 
-  _rootLogger = pino({
-    level: logLevel,
-    base: undefined,
-    timestamp: pino.stdTimeFunctions.isoTime,
-  }, pino.multistream(streams));
+  _rootLogger = pino(
+    {
+      level: logLevel,
+      base: undefined,
+      timestamp: pino.stdTimeFunctions.isoTime,
+    },
+    pino.multistream(streams),
+  );
 
   return _rootLogger;
 }

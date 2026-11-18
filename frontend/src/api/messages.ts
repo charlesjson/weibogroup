@@ -29,7 +29,10 @@ export interface MessagePage<T extends Message = Message> {
   search: SearchExecutionMetadata | null;
 }
 
-export async function listMessages<T extends Message = Message>(params: URLSearchParams, options?: ApiRequestInit): Promise<MessagePage<T>> {
+export async function listMessages<T extends Message = Message>(
+  params: URLSearchParams,
+  options?: ApiRequestInit,
+): Promise<MessagePage<T>> {
   const data = await fetchJson<{
     messages?: T[];
     nextCursor?: string | null;
@@ -46,14 +49,26 @@ export async function messageWindow(params: URLSearchParams): Promise<Message[]>
   return (await fetchJson<{ messages: Message[] }>(`/api/ui/messages/window?${params}`)).messages ?? [];
 }
 
-export async function messagesByKeys(keys: Array<{ accountId: string; groupId: string; messageId: string }>, signal?: AbortSignal): Promise<Message[]> {
-  return (await fetchJson<{ messages: Message[] }>('/api/ui/messages/batch', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ keys, raw: false }), signal,
-  })).messages ?? [];
+export async function messagesByKeys(
+  keys: Array<{ accountId: string; groupId: string; messageId: string }>,
+  signal?: AbortSignal,
+): Promise<Message[]> {
+  return (
+    (
+      await fetchJson<{ messages: Message[] }>('/api/ui/messages/batch', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ keys, raw: false }),
+        signal,
+      })
+    ).messages ?? []
+  );
 }
 
-export async function searchMessages(params: URLSearchParams, options?: ApiRequestInit): Promise<SearchResult[]> {
+export async function searchMessages(
+  params: URLSearchParams,
+  options?: ApiRequestInit,
+): Promise<SearchResult[]> {
   return (await listMessages<SearchResult>(params, options)).messages;
 }
 
@@ -63,41 +78,71 @@ export async function jumpToMessage(params: URLSearchParams): Promise<string | n
   return data.messageId;
 }
 
-export async function sendGroupMessage(accountId: string, groupId: string, content: string): Promise<SendReceipt> {
-  return fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ content }),
-  });
+export async function sendGroupMessage(
+  accountId: string,
+  groupId: string,
+  content: string,
+): Promise<SendReceipt> {
+  return fetchJson(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content }),
+    },
+  );
 }
 
 export async function recallMessage(accountId: string, groupId: string, messageId: string): Promise<void> {
-  await fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/${encodeURIComponent(messageId)}/recall`, {
-    method: 'POST',
-  });
+  await fetchJson(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/${encodeURIComponent(messageId)}/recall`,
+    {
+      method: 'POST',
+    },
+  );
 }
 
-export async function sendGroupImage(accountId: string, groupId: string, image: Blob, fileName: string): Promise<SendReceipt> {
+export async function sendGroupImage(
+  accountId: string,
+  groupId: string,
+  image: Blob,
+  fileName: string,
+): Promise<SendReceipt> {
   const base64 = await blobToBase64(image);
-  return fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/image`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ image: base64, fileName }),
-  });
+  return fetchJson(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/image`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ image: base64, fileName }),
+    },
+  );
 }
 
-export interface VideoMetadata { width: number; height: number; duration: number }
+export interface VideoMetadata {
+  width: number;
+  height: number;
+  duration: number;
+}
 
-export async function sendGroupVideo(accountId: string, groupId: string, video: File, metadata: VideoMetadata): Promise<SendReceipt> {
+export async function sendGroupVideo(
+  accountId: string,
+  groupId: string,
+  video: File,
+  metadata: VideoMetadata,
+): Promise<SendReceipt> {
   const formData = new FormData();
   formData.append('width', String(metadata.width));
   formData.append('height', String(metadata.height));
   formData.append('duration', String(metadata.duration));
   formData.append('video', video);
-  return fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/video`, {
-    method: 'POST',
-    body: formData,
-  });
+  return fetchJson(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/video`,
+    {
+      method: 'POST',
+      body: formData,
+    },
+  );
 }
 
 function blobToBase64(blob: Blob): Promise<string> {

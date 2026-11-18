@@ -85,7 +85,12 @@ async function drainInFlightHandlers(inFlightHandlers: Set<Promise<void>>, log?:
   await Promise.allSettled([...inFlightHandlers]);
 }
 
-async function postBayeux(page: Page, url: string, payload: unknown[], timeoutMs: number): Promise<BayeuxMessage[]> {
+async function postBayeux(
+  page: Page,
+  url: string,
+  payload: unknown[],
+  timeoutMs: number,
+): Promise<BayeuxMessage[]> {
   return page.evaluate(
     async ({ requestUrl, requestPayload, requestTimeoutMs }) => {
       const controller = new AbortController();
@@ -127,7 +132,11 @@ async function postBayeux(page: Page, url: string, payload: unknown[], timeoutMs
 
 function isTransientRealtimeError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  return error.message.includes('AbortError') || error.message.includes('Failed to fetch') || isBayeuxRequestTimeoutError(error);
+  return (
+    error.message.includes('AbortError') ||
+    error.message.includes('Failed to fetch') ||
+    isBayeuxRequestTimeoutError(error)
+  );
 }
 
 export function isBayeuxRequestTimeoutError(error: unknown): boolean {
@@ -174,12 +183,7 @@ function isClosedTargetError(error: unknown): boolean {
 }
 
 async function handshake(page: Page, timeoutMs: number): Promise<string> {
-  const response = await postBayeux(
-    page,
-    handshakeEndpoint,
-    createWebImHandshakePayload(),
-    timeoutMs,
-  );
+  const response = await postBayeux(page, handshakeEndpoint, createWebImHandshakePayload(), timeoutMs);
 
   const first = response[0];
   if (!first?.successful || !first.clientId) {
@@ -209,7 +213,10 @@ async function subscribe(page: Page, clientId: string, userId: string, timeoutMs
   }
 }
 
-function extractGroupEvent(message: BayeuxMessage, isTrackedGroup: (groupId: string) => boolean): RealtimeGroupEvent | undefined {
+function extractGroupEvent(
+  message: BayeuxMessage,
+  isTrackedGroup: (groupId: string) => boolean,
+): RealtimeGroupEvent | undefined {
   if (message.data?.type !== 'groupchat') return undefined;
 
   const gid = message.data.info?.gid;
@@ -220,7 +227,8 @@ function extractGroupEvent(message: BayeuxMessage, isTrackedGroup: (groupId: str
 
   return {
     groupId,
-    currentVersion: message.data.info?.current_version == null ? undefined : String(message.data.info.current_version),
+    currentVersion:
+      message.data.info?.current_version == null ? undefined : String(message.data.info.current_version),
     pushTime: message.data.info?.time,
     raw: message,
   };
@@ -307,9 +315,10 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
           'realtime page recovery starting after repeated connect failures',
         );
         let recoveryFailed = false;
-        await (options.recoverPage
-          ? options.recoverPage()
-          : page.reload({ waitUntil: 'domcontentloaded', timeout: options.connectTimeoutMs })
+        await (
+          options.recoverPage
+            ? options.recoverPage()
+            : page.reload({ waitUntil: 'domcontentloaded', timeout: options.connectTimeoutMs })
         ).catch((recoveryError: unknown) => {
           options.log?.warn({ err: errorMessage(recoveryError) }, 'realtime page recovery failed');
           if (page.isClosed()) return;

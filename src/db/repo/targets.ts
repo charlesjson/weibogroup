@@ -57,15 +57,17 @@ export class TargetsRepo {
     return row;
   }
 
-  async listTargets(filters: {
-    limit?: number;
-    offset?: number;
-    platform?: string;
-    channelConfigId?: number;
-    enabled?: boolean;
-    q?: string;
-    ownerUserId?: string;
-  } = {}): Promise<Array<typeof pushTargets.$inferSelect>> {
+  async listTargets(
+    filters: {
+      limit?: number;
+      offset?: number;
+      platform?: string;
+      channelConfigId?: number;
+      enabled?: boolean;
+      q?: string;
+      ownerUserId?: string;
+    } = {},
+  ): Promise<Array<typeof pushTargets.$inferSelect>> {
     const where: SQL[] = [];
     if (filters.platform) where.push(eq(pushTargets.platform, filters.platform));
     if (filters.ownerUserId) where.push(eq(pushTargets.ownerUserId, filters.ownerUserId));
@@ -73,7 +75,9 @@ export class TargetsRepo {
     if (filters.enabled != null) where.push(eq(pushTargets.enabled, filters.enabled ? 1 : 0));
     if (filters.q?.trim()) {
       const q = `%${filters.q.trim()}%`;
-      where.push(sql`(${pushTargets.chatId} ilike ${q} or ${pushTargets.displayName} ilike ${q} or ${pushTargets.username} ilike ${q})`);
+      where.push(
+        sql`(${pushTargets.chatId} ilike ${q} or ${pushTargets.displayName} ilike ${q} or ${pushTargets.username} ilike ${q})`,
+      );
     }
     return this.db
       .select()
@@ -86,9 +90,12 @@ export class TargetsRepo {
   }
 
   async getTarget(id: number, ownerUserId?: string): Promise<typeof pushTargets.$inferSelect | undefined> {
-    const rows = await this.db.select().from(pushTargets).where(and(
-      eq(pushTargets.id, id), ownerUserId ? eq(pushTargets.ownerUserId, ownerUserId) : undefined,
-    )).limit(1).execute();
+    const rows = await this.db
+      .select()
+      .from(pushTargets)
+      .where(and(eq(pushTargets.id, id), ownerUserId ? eq(pushTargets.ownerUserId, ownerUserId) : undefined))
+      .limit(1)
+      .execute();
     return rows[0];
   }
 
@@ -100,16 +107,19 @@ export class TargetsRepo {
     if (patch.username !== undefined) update.username = patch.username;
     if (patch.source !== undefined) update.source = patch.source;
     if (patch.enabled !== undefined) update.enabled = patch.enabled ? 1 : 0;
-    const rows = await this.db.update(pushTargets).set(update).where(and(
-      eq(pushTargets.id, id), eq(pushTargets.ownerUserId, ownerUserId),
-    )).returning({ id: pushTargets.id });
+    const rows = await this.db
+      .update(pushTargets)
+      .set(update)
+      .where(and(eq(pushTargets.id, id), eq(pushTargets.ownerUserId, ownerUserId)))
+      .returning({ id: pushTargets.id });
     return rows.length > 0;
   }
 
   async deleteTarget(id: number, ownerUserId: string): Promise<boolean> {
-    const rows = await this.db.delete(pushTargets).where(and(
-      eq(pushTargets.id, id), eq(pushTargets.ownerUserId, ownerUserId),
-    )).returning({ id: pushTargets.id });
+    const rows = await this.db
+      .delete(pushTargets)
+      .where(and(eq(pushTargets.id, id), eq(pushTargets.ownerUserId, ownerUserId)))
+      .returning({ id: pushTargets.id });
     return rows.length > 0;
   }
 
@@ -129,11 +139,13 @@ export class TargetsRepo {
         username: input.username ?? '',
         updatedAt: nowEpochSql,
       })
-      .where(and(
-        eq(pushTargets.platform, input.platform),
-        eq(pushTargets.channelConfigId, input.channelConfigId),
-        eq(pushTargets.chatId, input.chatId),
-      ))
+      .where(
+        and(
+          eq(pushTargets.platform, input.platform),
+          eq(pushTargets.channelConfigId, input.channelConfigId),
+          eq(pushTargets.chatId, input.chatId),
+        ),
+      )
       .execute();
   }
 }

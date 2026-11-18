@@ -1,5 +1,5 @@
 @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&display=swap');
-@import "tailwindcss";
+@import 'tailwindcss';
 
 /* Reading Room (方案 D) — paper / ink / cinnabar.
    Source design study: frontend/design-d.html + design-d-admin.html.
@@ -28,13 +28,13 @@
   --color-chart-grid: #e8e2d3;
   --radius-sm: 6px;
   --radius-md: 9px;
-  --font-family-ui: "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-family-ui: 'Noto Sans SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
 }
 
 :root {
   /* Editorial voices: serif for display headings, mono for timestamps/kickers/numbers. */
-  --font-family-display: Georgia, "Songti SC", "Noto Serif CJK SC", "SimSun", serif;
-  --font-family-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --font-family-display: Georgia, 'Songti SC', 'Noto Serif CJK SC', 'SimSun', serif;
+  --font-family-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, monospace;
   /* The ink rail/sidebar stays dark in both themes. */
   --rail-bg: #26221c;
   --rail-text: #cfc7b8;
@@ -83,10 +83,20 @@
   box-sizing: border-box;
 }
 
-::-webkit-scrollbar { width: 4px; height: 4px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: var(--color-line); border-radius: 999px; }
-::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-h); }
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-line);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-h);
+}
 
 body {
   margin: 0;
@@ -119,7 +129,10 @@ body {
   }
 }
 
-button, input, select, textarea {
+button,
+input,
+select,
+textarea {
   font: inherit;
 }
 
@@ -188,7 +201,10 @@ button {
   color: var(--color-ink);
   font-size: 13px;
   line-height: 1.4;
-  transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease,
+    background-color 120ms ease;
 }
 
 .admin-control::placeholder {
@@ -196,7 +212,7 @@ button {
   opacity: 0.78;
 }
 
-.admin-control:hover:not(:disabled):not([aria-invalid="true"]) {
+.admin-control:hover:not(:disabled):not([aria-invalid='true']) {
   border-color: var(--color-muted);
 }
 
@@ -215,16 +231,20 @@ button {
   opacity: 0.72;
 }
 
-.admin-control[aria-invalid="true"] {
+.admin-control[aria-invalid='true'] {
   border-color: var(--color-danger);
 }
 
-.admin-control[aria-invalid="true"]:focus {
+.admin-control[aria-invalid='true']:focus {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-danger) 18%, transparent);
 }
 
-select.admin-control { cursor: pointer; }
-textarea.admin-control { resize: vertical; }
+select.admin-control {
+  cursor: pointer;
+}
+textarea.admin-control {
+  resize: vertical;
+}
 
 .admin-segmented {
   display: grid;
@@ -247,13 +267,23 @@ textarea.admin-control { resize: vertical; }
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
 }
 
-.admin-segmented > button:last-child { border-right: 0; }
-.admin-segmented > button:hover:not(.active) { background: var(--color-wash); color: var(--color-ink); }
+.admin-segmented > button:last-child {
+  border-right: 0;
+}
+.admin-segmented > button:hover:not(.active) {
+  background: var(--color-wash);
+  color: var(--color-ink);
+}
 .admin-segmented > button.active,
-.admin-segmented > button[aria-pressed="true"] { background: var(--color-ink); color: var(--color-panel); }
+.admin-segmented > button[aria-pressed='true'] {
+  background: var(--color-ink);
+  color: var(--color-panel);
+}
 
 .admin-form-actions {
   display: flex;
@@ -273,13 +303,29 @@ textarea.admin-control { resize: vertical; }
   font-size: 13px;
   font-weight: 600;
   line-height: 1.3;
-  transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    opacity 120ms ease;
 }
 
-.admin-btn:hover:not(:disabled) { background: var(--color-accent); color: var(--color-accent-ink); }
-.admin-btn.secondary { border: 1px solid var(--color-line); background: var(--color-panel); color: var(--color-ink); }
-.admin-btn.secondary:hover:not(:disabled) { background: var(--color-wash); color: var(--color-ink); }
-.admin-btn:disabled { cursor: not-allowed; opacity: 0.52; }
+.admin-btn:hover:not(:disabled) {
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+}
+.admin-btn.secondary {
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+  color: var(--color-ink);
+}
+.admin-btn.secondary:hover:not(:disabled) {
+  background: var(--color-wash);
+  color: var(--color-ink);
+}
+.admin-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.52;
+}
 
 .admin-feedback {
   min-height: 1.45em;
@@ -288,7 +334,9 @@ textarea.admin-control { resize: vertical; }
   line-height: 1.45;
 }
 
-.admin-feedback.error { color: var(--color-danger); }
+.admin-feedback.error {
+  color: var(--color-danger);
+}
 
 .admin-sr-only {
   position: absolute !important;
@@ -303,12 +351,21 @@ textarea.admin-control { resize: vertical; }
 }
 
 @media (max-width: 720px) {
-  .admin-form-grid { grid-template-columns: 1fr; }
-  .admin-form-actions { align-items: stretch; flex-direction: column; }
-  .admin-form-actions > .admin-btn { width: 100%; }
+  .admin-form-grid {
+    grid-template-columns: 1fr;
+  }
+  .admin-form-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .admin-form-actions > .admin-btn {
+    width: 100%;
+  }
 }
 
-h1, h2, p {
+h1,
+h2,
+p {
   margin: 0;
 }
 

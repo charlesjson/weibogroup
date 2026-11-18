@@ -17,8 +17,5 @@ export function literalContentCondition(column: AnyPgColumn, term: string): SQL 
   // pg_trgm remains effective for longer literals. PostgreSQL splits text by
   // Unicode character, so count code points rather than UTF-16 code units.
   if (Array.from(term).length !== 2) return exact;
-  return and(
-    sql`weibogroup_text_bigrams(${column}) @> ARRAY[${term}]::text[]`,
-    exact,
-  )!;
+  return and(sql`weibogroup_text_bigrams(${column}) @> ARRAY[${term}]::text[]`, exact)!;
 }

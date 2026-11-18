@@ -23,12 +23,18 @@ test('migration journal is monotonic, contiguous and backed by current metadata'
     prevId: string;
     tables: Record<string, unknown>;
   };
-  const previousName = fs.readdirSync(metaDir)
+  const previousName = fs
+    .readdirSync(metaDir)
     .filter((name) => /^\d{4}_snapshot\.json$/.test(name) && name < latestName)
     .sort()
     .at(-1)!;
-  const previousSnapshot = JSON.parse(fs.readFileSync(path.join(metaDir, previousName), 'utf8')) as { id: string };
+  const previousSnapshot = JSON.parse(fs.readFileSync(path.join(metaDir, previousName), 'utf8')) as {
+    id: string;
+  };
   assert.equal(latestSnapshot.prevId, previousSnapshot.id);
-  assert.ok(Object.keys(latestSnapshot.tables).length >= 30, 'latest snapshot must describe the complete schema');
+  assert.ok(
+    Object.keys(latestSnapshot.tables).length >= 30,
+    'latest snapshot must describe the complete schema',
+  );
   assert.equal(fs.existsSync(path.join(metaDir, '_journal.json.tmp')), false);
 });

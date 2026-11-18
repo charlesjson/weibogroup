@@ -6,7 +6,13 @@ import { nowEpochSql } from '../shared.js';
 import type { OnboardingMode, OnboardingSession, OnboardingStatus } from '../types.js';
 
 /** Statuses that are still in flight (a collector may still be driving them). */
-const ACTIVE_STATUSES: OnboardingStatus[] = ['pending', 'launching', 'awaiting_scan', 'awaiting_code', 'awaiting_verification'];
+const ACTIVE_STATUSES: OnboardingStatus[] = [
+  'pending',
+  'launching',
+  'awaiting_scan',
+  'awaiting_code',
+  'awaiting_verification',
+];
 
 function mapRow(row: Record<string, unknown> | undefined): OnboardingSession | undefined {
   if (!row) return undefined;
@@ -25,7 +31,8 @@ function mapRow(row: Record<string, unknown> | undefined): OnboardingSession | u
     verificationImage: row.verificationImage == null ? undefined : String(row.verificationImage),
     verificationPrompt: row.verificationPrompt == null ? undefined : String(row.verificationPrompt),
     verificationInput: row.verificationInput == null ? undefined : String(row.verificationInput),
-    verificationRequestedAt: row.verificationRequestedAt == null ? undefined : Number(row.verificationRequestedAt),
+    verificationRequestedAt:
+      row.verificationRequestedAt == null ? undefined : Number(row.verificationRequestedAt),
     accountId: row.accountId == null ? undefined : String(row.accountId),
     profileDir: row.profileDir == null ? undefined : String(row.profileDir),
     error: row.error == null ? undefined : String(row.error),
@@ -86,13 +93,18 @@ export class OnboardingRepo {
     phone?: string;
   }): Promise<OnboardingSession> {
     return this.db.transaction(async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`weibogroup:onboarding:${input.ownerUserId}`}))`);
-      await tx.update(accountOnboardingSessions)
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtext(${`weibogroup:onboarding:${input.ownerUserId}`}))`,
+      );
+      await tx
+        .update(accountOnboardingSessions)
         .set({ status: 'canceled', updatedAt: nowEpochSql })
-        .where(and(
-          eq(accountOnboardingSessions.ownerUserId, input.ownerUserId),
-          inArray(accountOnboardingSessions.status, ACTIVE_STATUSES),
-        ));
+        .where(
+          and(
+            eq(accountOnboardingSessions.ownerUserId, input.ownerUserId),
+            inArray(accountOnboardingSessions.status, ACTIVE_STATUSES),
+          ),
+        );
       const rows = await tx
         .insert(accountOnboardingSessions)
         .values({
@@ -110,16 +122,23 @@ export class OnboardingRepo {
   }
 
   async getSession(id: number, ownerUserId?: string): Promise<OnboardingSession | undefined> {
-    const rows = await this.db.select(COLUMNS).from(accountOnboardingSessions)
-      .where(and(
-        eq(accountOnboardingSessions.id, id),
-        ownerUserId ? eq(accountOnboardingSessions.ownerUserId, ownerUserId) : undefined,
-      )).limit(1);
+    const rows = await this.db
+      .select(COLUMNS)
+      .from(accountOnboardingSessions)
+      .where(
+        and(
+          eq(accountOnboardingSessions.id, id),
+          ownerUserId ? eq(accountOnboardingSessions.ownerUserId, ownerUserId) : undefined,
+        ),
+      )
+      .limit(1);
     return mapRow(rows[0]);
   }
 
   async listActiveSessions(): Promise<OnboardingSession[]> {
-    const rows = await this.db.select(COLUMNS).from(accountOnboardingSessions)
+    const rows = await this.db
+      .select(COLUMNS)
+      .from(accountOnboardingSessions)
       .where(inArray(accountOnboardingSessions.status, ACTIVE_STATUSES))
       .orderBy(asc(accountOnboardingSessions.createdAt));
     return rows.map((r) => mapRow(r)!);
@@ -133,13 +152,18 @@ export class OnboardingRepo {
     const rows = await this.db
       .update(accountOnboardingSessions)
       .set({ status: 'launching', claimedAt: nowEpochSql, updatedAt: nowEpochSql })
-      .where(eq(accountOnboardingSessions.id, sql`(
+      .where(
+        eq(
+          accountOnboardingSessions.id,
+          sql`(
         select ${accountOnboardingSessions.id} from ${accountOnboardingSessions}
         where ${accountOnboardingSessions.status} = 'pending'
         order by ${accountOnboardingSessions.createdAt} asc
         limit 1
         for update skip locked
-      )`))
+      )`,
+        ),
+      )
       .returning(COLUMNS);
     return mapRow(rows[0]);
   }
@@ -157,31 +181,42 @@ export class OnboardingRepo {
     if (patch.verificationImage !== undefined) set.verificationImage = patch.verificationImage;
     if (patch.verificationPrompt !== undefined) set.verificationPrompt = patch.verificationPrompt;
     if (patch.verificationInput !== undefined) set.verificationInput = patch.verificationInput;
-    if (patch.verificationRequestedAt !== undefined) set.verificationRequestedAt = patch.verificationRequestedAt;
+    if (patch.verificationRequestedAt !== undefined)
+      set.verificationRequestedAt = patch.verificationRequestedAt;
     if (patch.codeInput !== undefined) set.codeInput = patch.codeInput;
-    await this.db.update(accountOnboardingSessions).set(set)
-      .where(eq(accountOnboardingSessions.id, id)).execute();
+    await this.db
+      .update(accountOnboardingSessions)
+      .set(set)
+      .where(eq(accountOnboardingSessions.id, id))
+      .execute();
   }
 
   /** Viewer relays an SMS code into a session awaiting one. */
   async setCode(id: number, code: string, ownerUserId?: string): Promise<void> {
-    await this.db.update(accountOnboardingSessions)
+    await this.db
+      .update(accountOnboardingSessions)
       .set({ codeInput: code, updatedAt: nowEpochSql })
-      .where(and(
-        eq(accountOnboardingSessions.id, id),
-        ownerUserId ? eq(accountOnboardingSessions.ownerUserId, ownerUserId) : undefined,
-      )).execute();
+      .where(
+        and(
+          eq(accountOnboardingSessions.id, id),
+          ownerUserId ? eq(accountOnboardingSessions.ownerUserId, ownerUserId) : undefined,
+        ),
+      )
+      .execute();
   }
 
   async requestSmsResend(id: number, ownerUserId?: string): Promise<OnboardingSession | undefined> {
-    const rows = await this.db.update(accountOnboardingSessions)
+    const rows = await this.db
+      .update(accountOnboardingSessions)
       .set({ smsResendRequestedAt: nowEpochSql, updatedAt: nowEpochSql })
-      .where(and(
-        eq(accountOnboardingSessions.id, id),
-        ownerUserId ? eq(accountOnboardingSessions.ownerUserId, ownerUserId) : undefined,
-        eq(accountOnboardingSessions.mode, 'sms'),
-        eq(accountOnboardingSessions.status, 'awaiting_code'),
-      ))
+      .where(
+        and(
+          eq(accountOnboardingSessions.id, id),
+          ownerUserId ? eq(accountOnboardingSessions.ownerUserId, ownerUserId) : undefined,
+          eq(accountOnboardingSessions.mode, 'sms'),
+          eq(accountOnboardingSessions.status, 'awaiting_code'),
+        ),
+      )
       .returning(COLUMNS);
     return mapRow(rows[0]);
   }
@@ -192,25 +227,32 @@ export class OnboardingRepo {
     actionJson: string,
     ownerUserId?: string,
   ): Promise<OnboardingSession | undefined> {
-    const rows = await this.db.update(accountOnboardingSessions)
+    const rows = await this.db
+      .update(accountOnboardingSessions)
       .set({ verificationInput: actionJson, updatedAt: nowEpochSql })
-      .where(and(
-        eq(accountOnboardingSessions.id, id),
-        ownerUserId ? eq(accountOnboardingSessions.ownerUserId, ownerUserId) : undefined,
-        eq(accountOnboardingSessions.status, 'awaiting_verification'),
-      ))
+      .where(
+        and(
+          eq(accountOnboardingSessions.id, id),
+          ownerUserId ? eq(accountOnboardingSessions.ownerUserId, ownerUserId) : undefined,
+          eq(accountOnboardingSessions.status, 'awaiting_verification'),
+        ),
+      )
       .returning(COLUMNS);
     return mapRow(rows[0]);
   }
 
   async cancel(id: number, ownerUserId?: string): Promise<void> {
-    await this.db.update(accountOnboardingSessions)
+    await this.db
+      .update(accountOnboardingSessions)
       .set({ status: 'canceled', updatedAt: nowEpochSql })
-      .where(and(
-        eq(accountOnboardingSessions.id, id),
-        ownerUserId ? eq(accountOnboardingSessions.ownerUserId, ownerUserId) : undefined,
-        inArray(accountOnboardingSessions.status, ACTIVE_STATUSES),
-      )).execute();
+      .where(
+        and(
+          eq(accountOnboardingSessions.id, id),
+          ownerUserId ? eq(accountOnboardingSessions.ownerUserId, ownerUserId) : undefined,
+          inArray(accountOnboardingSessions.status, ACTIVE_STATUSES),
+        ),
+      )
+      .execute();
   }
 
   /**
@@ -221,13 +263,15 @@ export class OnboardingRepo {
     const result = await this.db
       .update(accountOnboardingSessions)
       .set({ status: 'expired', error: 'onboarding timed out', updatedAt: nowEpochSql })
-      .where(and(
-        inArray(accountOnboardingSessions.status, ACTIVE_STATUSES),
-        or(
-          lt(accountOnboardingSessions.updatedAt, olderThanEpoch),
-          lt(accountOnboardingSessions.createdAt, olderThanEpoch),
+      .where(
+        and(
+          inArray(accountOnboardingSessions.status, ACTIVE_STATUSES),
+          or(
+            lt(accountOnboardingSessions.updatedAt, olderThanEpoch),
+            lt(accountOnboardingSessions.createdAt, olderThanEpoch),
+          ),
         ),
-      ))
+      )
       .execute();
     return Number(result.rowCount ?? 0);
   }

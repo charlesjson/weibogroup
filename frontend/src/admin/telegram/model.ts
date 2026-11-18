@@ -91,11 +91,17 @@ export function defaultTemplate(): string {
 }
 
 export function splitMultiValue(value: string): string[] {
-  return value.split(/[\n,]/).map((item) => item.trim()).filter(Boolean);
+  return value
+    .split(/[\n,]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
 }
 
 export function joinMultiValue(values: string[]): string {
-  return values.map((value) => value.trim()).filter(Boolean).join(',');
+  return values
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .join(',');
 }
 
 function dedupe(values: string[]): string[] {
@@ -183,10 +189,10 @@ export function normalizeAllowlistEntry(entry: string): string {
 export function grantChatLabel(grant: GrantRow, fallbackName?: string): string {
   const name = grant.displayName?.trim() || fallbackName?.trim();
   if (name) return `${name} (${grant.chatId})`;
-  const isGroup = grant.chatType
-    ? grant.chatType !== 'private'
-    : grant.chatId.startsWith('-');
-  const kind = translate(isGroup ? 'admin.ui.telegram.phase1.grantKindGroup' : 'admin.ui.telegram.phase1.grantKindPrivate');
+  const isGroup = grant.chatType ? grant.chatType !== 'private' : grant.chatId.startsWith('-');
+  const kind = translate(
+    isGroup ? 'admin.ui.telegram.phase1.grantKindGroup' : 'admin.ui.telegram.phase1.grantKindPrivate',
+  );
   return `${kind} ${grant.chatId}`;
 }
 
@@ -215,10 +221,16 @@ export function summarizeConditions(route: RouteEntry): string {
 
 export function jobSummary(job: JobEntry): string {
   try {
-    const payload = JSON.parse(job.alertJson) as { senderName?: string; groupName?: string; content?: string };
+    const payload = JSON.parse(job.alertJson) as {
+      senderName?: string;
+      groupName?: string;
+      content?: string;
+    };
     const sender = payload.senderName || translate('common.unknownSender');
     const group = payload.groupName || translate('admin.ui.telegram.unknownGroup');
-    const content = String(payload.content || '').replace(/\s+/g, ' ').trim();
+    const content = String(payload.content || '')
+      .replace(/\s+/g, ' ')
+      .trim();
     return `${sender} · ${group} · ${content.slice(0, 48) || translate('admin.ui.telegram.emptyMessage')}`;
   } catch {
     return translate('admin.ui.telegram.parseFailed');

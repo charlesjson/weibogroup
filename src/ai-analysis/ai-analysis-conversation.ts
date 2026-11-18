@@ -1,9 +1,6 @@
 import type { ExportMessageRow } from '../db/repo/messages.js';
 import type { AiAnalysisContext } from './ai-analysis-context.js';
-import {
-  type ConversationAiInput,
-  type ConversationSampling,
-} from '../llm/conversation.js';
+import { type ConversationAiInput, type ConversationSampling } from '../llm/conversation.js';
 import type { AiConversationBody } from '../viewer/contracts/ai.js';
 import { createApiError } from '../viewer/contracts/common.js';
 import { parseDayRange } from '../time.js';
@@ -57,7 +54,12 @@ export async function inspectAiConversation(
   }
   const group = await context.db.groups.getGroup(requestBody.accountId, requestBody.groupId, ownerUserId);
   if (!group) {
-    return { error: { statusCode: 404, body: createApiError('GROUP_NOT_FOUND', 'The requested group was not found') } };
+    return {
+      error: {
+        statusCode: 404,
+        body: createApiError('GROUP_NOT_FOUND', 'The requested group was not found'),
+      },
+    };
   }
   const query: AiConversationQuery = {
     ownerUserId,
@@ -85,18 +87,25 @@ export async function loadAiConversation(
 ): Promise<LoadedAiConversation | { error: AiConversationError }> {
   const inspection = await inspectAiConversation(requestBody, context, ownerUserId, timeZone);
   if ('error' in inspection) return inspection;
-  const [currentEpoch, gapCounts, messages]: [number, Array<{ groupId: string; openGapCount: number }>, ExportMessageRow[]] = await Promise.all([
+  const [currentEpoch, gapCounts, messages]: [
+    number,
+    Array<{ groupId: string; openGapCount: number }>,
+    ExportMessageRow[],
+  ] = await Promise.all([
     context.db.groups.currentEpoch(),
     context.db.groups.getOpenGapCounts(requestBody.accountId, ownerUserId),
-    context.db.messages.sampleMessagesAcrossRange({
-      ...inspection.query,
-      limit: Math.max(context.config.llm.maxMessages, options.messageLimit ?? 0),
-      order: 'asc',
-    }, inspection.totalMessageCount),
+    context.db.messages.sampleMessagesAcrossRange(
+      {
+        ...inspection.query,
+        limit: Math.max(context.config.llm.maxMessages, options.messageLimit ?? 0),
+        order: 'asc',
+      },
+      inspection.totalMessageCount,
+    ),
   ]);
-  const openGapCount: number = gapCounts.find(
-    (entry: { groupId: string }): boolean => entry.groupId === requestBody.groupId,
-  )?.openGapCount ?? 0;
+  const openGapCount: number =
+    gapCounts.find((entry: { groupId: string }): boolean => entry.groupId === requestBody.groupId)
+      ?.openGapCount ?? 0;
   let observedFirstMessageTime: number | null = null;
   let observedLastMessageTime: number | null = null;
   for (const message of messages) {
@@ -108,7 +117,8 @@ export async function loadAiConversation(
       observedLastMessageTime = message.messageTime;
     }
   }
-  const sampling: ConversationSampling = inspection.totalMessageCount > messages.length ? 'head-tail' : 'complete';
+  const sampling: ConversationSampling =
+    inspection.totalMessageCount > messages.length ? 'head-tail' : 'complete';
   return {
     input: {
       groupName: inspection.group.name,

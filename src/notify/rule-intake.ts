@@ -24,12 +24,19 @@ export function splitList(value: unknown): string[] {
     const items: unknown[] = value;
     return items.map((item) => String(item).trim()).filter(Boolean);
   }
-  if (typeof value === 'string') return value.split(/[\n,]/).map((item) => item.trim()).filter(Boolean);
+  if (typeof value === 'string')
+    return value
+      .split(/[\n,]/)
+      .map((item) => item.trim())
+      .filter(Boolean);
   return [];
 }
 
 /** Return a stable, locale-independent validation code for regex keyword errors. */
-export function ruleKeywordsErrorCode(keywords: string[] | undefined, matchType: string | undefined): RuleKeywordsErrorCode | undefined {
+export function ruleKeywordsErrorCode(
+  keywords: string[] | undefined,
+  matchType: string | undefined,
+): RuleKeywordsErrorCode | undefined {
   if (matchType !== 'regex') return undefined;
   for (const keyword of keywords ?? []) {
     if (keyword.length > REGEX_KEYWORD_MAX_LENGTH) return 'regexTooLong';
@@ -38,7 +45,10 @@ export function ruleKeywordsErrorCode(keywords: string[] | undefined, matchType:
 }
 
 /** Backwards-compatible Chinese API/repository error text. UI surfaces should use the code above. */
-export function ruleKeywordsError(keywords: string[] | undefined, matchType: string | undefined): string | undefined {
+export function ruleKeywordsError(
+  keywords: string[] | undefined,
+  matchType: string | undefined,
+): string | undefined {
   const code = ruleKeywordsErrorCode(keywords, matchType);
   return code === 'regexTooLong' ? '正则规则不能超过 ' + REGEX_KEYWORD_MAX_LENGTH + ' 个字符' : undefined;
 }
@@ -47,7 +57,11 @@ export function ruleKeywordsError(keywords: string[] | undefined, matchType: str
  * A rule with neither keywords nor sender filters can never fire
  * (buildRuleMatch requires one of the two) — reject at intake.
  */
-export function ruleConditionError(keywords: string[], senderUids: string[], senderNames: string[]): string | undefined {
+export function ruleConditionError(
+  keywords: string[],
+  senderUids: string[],
+  senderNames: string[],
+): string | undefined {
   if (keywords.length === 0 && senderUids.length === 0 && senderNames.length === 0) {
     return '关键词与发送者过滤不能同时为空';
   }
@@ -88,15 +102,14 @@ export function normalizeRuleDestinations(value: unknown): RuleDestinationDraft[
   if (value === undefined) return undefined;
   if (!Array.isArray(value)) return [];
   return value.map((entry) => {
-    const destination = typeof entry === 'object' && entry !== null
-      ? entry as Record<string, unknown>
-      : {};
+    const destination = typeof entry === 'object' && entry !== null ? (entry as Record<string, unknown>) : {};
     return {
       targetId: Number(destination.targetId),
       template: destination.template === undefined ? undefined : String(destination.template),
-      pushStrategy: typeof destination.pushStrategy === 'object' && destination.pushStrategy
-        ? destination.pushStrategy as Record<string, unknown>
-        : undefined,
+      pushStrategy:
+        typeof destination.pushStrategy === 'object' && destination.pushStrategy
+          ? (destination.pushStrategy as Record<string, unknown>)
+          : undefined,
       enabled: destination.enabled === undefined ? undefined : Boolean(destination.enabled),
     };
   });
@@ -118,7 +131,10 @@ export function normalizeRuleDraft(raw: Record<string, unknown>): RuleDraft {
     sourceSenderNames: splitList(raw.sourceSenderNames),
     ingestSources: normalizeIngestSources(raw.ingestSources),
     template: String(raw.template ?? ''),
-    pushStrategy: typeof raw.pushStrategy === 'object' && raw.pushStrategy ? raw.pushStrategy as Record<string, unknown> : {},
+    pushStrategy:
+      typeof raw.pushStrategy === 'object' && raw.pushStrategy
+        ? (raw.pushStrategy as Record<string, unknown>)
+        : {},
     enabled: raw.enabled !== false && raw.enabled !== 0 && raw.enabled !== '0',
   };
 }
@@ -135,12 +151,18 @@ export function parseRuleDraft(
 ): RuleIntakeResult<RuleDraft> {
   const draft = normalizeRuleDraft(raw);
   if (opts.requireKeywords && draft.keywords.length === 0) return fail('至少需要一个关键词');
-  if (raw.matchType !== undefined && raw.matchType !== null && raw.matchType !== '' && !isRuleMatchType(raw.matchType)) {
+  if (
+    raw.matchType !== undefined &&
+    raw.matchType !== null &&
+    raw.matchType !== '' &&
+    !isRuleMatchType(raw.matchType)
+  ) {
     return fail('matchType 只能是 contains / exact / regex');
   }
-  const error = ruleKeywordsError(draft.keywords, draft.matchType)
-    ?? ruleConditionError(draft.keywords, draft.sourceSenderUids, draft.sourceSenderNames)
-    ?? ruleIngestSourcesError(draft.ingestSources);
+  const error =
+    ruleKeywordsError(draft.keywords, draft.matchType) ??
+    ruleConditionError(draft.keywords, draft.sourceSenderUids, draft.sourceSenderNames) ??
+    ruleIngestSourcesError(draft.ingestSources);
   if (error) return fail(error);
   return { ok: true, value: draft };
 }
@@ -170,7 +192,8 @@ export function parseRulePatch(raw: Record<string, unknown>): RuleIntakeResult<P
     patch.ingestSources = sources;
   }
   if (raw.template !== undefined) patch.template = String(raw.template);
-  if (typeof raw.pushStrategy === 'object' && raw.pushStrategy) patch.pushStrategy = raw.pushStrategy as Record<string, unknown>;
+  if (typeof raw.pushStrategy === 'object' && raw.pushStrategy)
+    patch.pushStrategy = raw.pushStrategy as Record<string, unknown>;
   if (raw.enabled !== undefined) patch.enabled = Boolean(raw.enabled);
   const error = ruleKeywordsError(patch.keywords, patch.matchType);
   if (error) return fail(error);

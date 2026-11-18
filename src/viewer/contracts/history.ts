@@ -28,24 +28,39 @@ export interface HistoryJobIdParams {
 export interface ActiveHistoryJobQuery extends AccountGroupParams {}
 
 export const historyRequestCountSchema = {
-  type: 'integer', minimum: 1, maximum: QUERY_MESSAGES_MAX_COUNT, default: 20,
-  description: 'Messages requested per upstream page, not a total result limit. The collector applies its account request budget.',
+  type: 'integer',
+  minimum: 1,
+  maximum: QUERY_MESSAGES_MAX_COUNT,
+  default: 20,
+  description:
+    'Messages requested per upstream page, not a total result limit. The collector applies its account request budget.',
 } as const;
 export const historyPagesSchema = { type: 'integer', minimum: 1, maximum: 5, default: 1 } as const;
 export const historyIntervalSchema = {
-  type: 'integer', minimum: 1, maximum: 3600, default: 6,
-  description: 'Minimum scheduled delay in seconds between page quanta; shared governor and queue contention can increase it.',
+  type: 'integer',
+  minimum: 1,
+  maximum: 3600,
+  default: 6,
+  description:
+    'Minimum scheduled delay in seconds between page quanta; shared governor and queue contention can increase it.',
 } as const;
 export const historyDurationSchema = {
-  type: 'integer', minimum: 0, maximum: 10080, default: 0,
-  description: 'Wall-clock duration in minutes from the first task start, including subsequent pauses and queue waits. Zero removes the duration limit; completion can also mean source exhaustion or cancellation, not full coverage.',
+  type: 'integer',
+  minimum: 0,
+  maximum: 10080,
+  default: 0,
+  description:
+    'Wall-clock duration in minutes from the first task start, including subsequent pauses and queue waits. Zero removes the duration limit; completion can also mean source exhaustion or cancellation, not full coverage.',
 } as const;
 
 const accountIdSchema = { type: 'string', minLength: 1 } as const;
 const groupIdSchema = { type: 'string', minLength: 1 } as const;
 const jobIdSchema = { type: 'string', pattern: '^\\d+$' } as const;
 const jobIdParamsSchema = {
-  type: 'object', additionalProperties: false, required: ['id'], properties: { id: jobIdSchema },
+  type: 'object',
+  additionalProperties: false,
+  required: ['id'],
+  properties: { id: jobIdSchema },
 } as const;
 const accountGroupParamsSchema = {
   type: 'object',
@@ -110,7 +125,9 @@ export const createHistoryBackfillContract = defineRouteContract({
 });
 
 export const cancelHistoryJobContract = defineRouteContract({
-  method: 'POST', path: '/api/admin/history/jobs/:id/cancel', schema: { params: jobIdParamsSchema },
+  method: 'POST',
+  path: '/api/admin/history/jobs/:id/cancel',
+  schema: { params: jobIdParamsSchema },
 });
 
 function historyJobStateContract(path: string): RouteContract {

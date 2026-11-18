@@ -20,11 +20,21 @@ for (const [scenario, title] of Object.entries(scenarios)) {
     const db = await createTestDatabase();
     const originalFetch = globalThis.fetch;
     const llm: AppConfig['llm'] = {
-      enabled: true, provider: 'custom', protocol: 'chat-completions',
-      baseUrl: 'https://mock.invalid/v1', apiKey: 'mock-key', model: 'mock-model',
-      maxMessages: 10, maxInputCharacters: 10000, maxOutputTokens: 1000,
-      requestsPerWindow: 10, rateLimitWindowSeconds: 60, maxConcurrentRequests: 2,
-      requestTimeoutMs: 60000, maxResponseBytes: 10000, maxQueuedJobsPerUser: 8,
+      enabled: true,
+      provider: 'custom',
+      protocol: 'chat-completions',
+      baseUrl: 'https://mock.invalid/v1',
+      apiKey: 'mock-key',
+      model: 'mock-model',
+      maxMessages: 10,
+      maxInputCharacters: 10000,
+      maxOutputTokens: 1000,
+      requestsPerWindow: 10,
+      rateLimitWindowSeconds: 60,
+      maxConcurrentRequests: 2,
+      requestTimeoutMs: 60000,
+      maxResponseBytes: 10000,
+      maxQueuedJobsPerUser: 8,
     };
     const context = { db, config: { timezone: 'UTC', llm } } as ViewerContext;
     let sends = 0;
@@ -40,30 +50,64 @@ for (const [scenario, title] of Object.entries(scenarios)) {
     globalThis.fetch = async () => {
       providerCalls++;
       if (sendBeforeFailure && (providerCalls === 1 || (uncertainSend && providerCalls === 2))) {
-        const sendCall = { id: `send-${providerCalls}`, type: 'function', function: {
-          name: 'send_chat_message', arguments: JSON.stringify({ content: 'hello' }),
-        } };
-        return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '',
-          tool_calls: scenario === 'send-acknowledgement-batch'
-            ? [sendCall, { ...sendCall, id: `${sendCall.id}-second` }] : [sendCall],
-        } }] }), { status: 200 });
+        const sendCall = {
+          id: `send-${providerCalls}`,
+          type: 'function',
+          function: {
+            name: 'send_chat_message',
+            arguments: JSON.stringify({ content: 'hello' }),
+          },
+        };
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: 'assistant',
+                  content: '',
+                  tool_calls:
+                    scenario === 'send-acknowledgement-batch'
+                      ? [sendCall, { ...sendCall, id: `${sendCall.id}-second` }]
+                      : [sendCall],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
       }
       if (uncertainSend) {
-        return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'sent' } }] }), { status: 200 });
+        return new Response(
+          JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'sent' } }] }),
+          { status: 200 },
+        );
       }
       return new Response(JSON.stringify({ error: 'simulated provider failure' }), { status: 500 });
     };
     try {
-      await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID,
-        accountId: 'send-account', profileDir: '/tmp/send-account' });
+      await db.accounts.upsertAccount({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'send-account',
+        profileDir: '/tmp/send-account',
+      });
       await db.groups.upsertGroup('send-account', 'send-group', 'Send group');
-      const job = await db.aiAnalysisJobs.create({ ownerUserId: BOOTSTRAP_OWNER_ID,
-        accountId: 'send-account', groupId: 'send-group', kind: 'ask', question: '请发送 hello',
-        fromDate: '2026-08-01', toDate: '2026-08-01', allowSend: true,
-        messageCount: 0, sampledMessageCount: 0, truncated: false });
+      const job = await db.aiAnalysisJobs.create({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'send-account',
+        groupId: 'send-group',
+        kind: 'ask',
+        question: '请发送 hello',
+        fromDate: '2026-08-01',
+        toDate: '2026-08-01',
+        allowSend: true,
+        messageCount: 0,
+        sampledMessageCount: 0,
+        truncated: false,
+      });
       runtime.startJob(job);
       const deadline = Date.now() + 10000;
-      while (runtime.isActive(job.id) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+      while (runtime.isActive(job.id) && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 5));
       assert.equal(runtime.isActive(job.id), false);
       const result = await db.aiAnalysisJobs.getForOwner(job.id, BOOTSTRAP_OWNER_ID);
       assert.ok(result);

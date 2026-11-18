@@ -48,13 +48,19 @@ const verificationDrag = ref<{ pointerId: number; points: VerificationPoint[]; m
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 let pollController: AbortController | undefined;
 
-const statusText = computed((): Record<string, string> => ({
-  pending: t('admin.ui.onboarding.pending'), launching: t('admin.ui.onboarding.launching'),
-  awaiting_scan: t('admin.ui.onboarding.awaitingScan'), awaiting_code: t('admin.ui.onboarding.awaitingCode'),
-  awaiting_verification: t('admin.ui.onboarding.awaitingVerification'),
-  success: t('admin.ui.onboarding.success'), failed: t('admin.ui.onboarding.failed'),
-  expired: t('admin.ui.onboarding.expired'), canceled: t('admin.ui.onboarding.canceled'),
-}));
+const statusText = computed(
+  (): Record<string, string> => ({
+    pending: t('admin.ui.onboarding.pending'),
+    launching: t('admin.ui.onboarding.launching'),
+    awaiting_scan: t('admin.ui.onboarding.awaitingScan'),
+    awaiting_code: t('admin.ui.onboarding.awaitingCode'),
+    awaiting_verification: t('admin.ui.onboarding.awaitingVerification'),
+    success: t('admin.ui.onboarding.success'),
+    failed: t('admin.ui.onboarding.failed'),
+    expired: t('admin.ui.onboarding.expired'),
+    canceled: t('admin.ui.onboarding.canceled'),
+  }),
+);
 
 const resendCooldownSeconds = computed(() => {
   const requestedAt = session.value?.codeRequestedAt ?? 0;
@@ -62,14 +68,17 @@ const resendCooldownSeconds = computed(() => {
   return Math.max(0, requestedAt + 60 - Math.floor(Date.now() / 1000));
 });
 
-const resendLabel = computed(() => (
+const resendLabel = computed(() =>
   resendCooldownSeconds.value > 0
     ? t('admin.ui.onboarding.resendIn', { count: resendCooldownSeconds.value })
-    : t('admin.ui.onboarding.resendCode')
-));
+    : t('admin.ui.onboarding.resendCode'),
+);
 
 function stopPolling(): void {
-  if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+  if (pollTimer) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
   pollController?.abort();
   pollController = undefined;
 }
@@ -112,9 +121,13 @@ async function startPolling(id: number): Promise<void> {
 }
 
 async function beginQr(): Promise<void> {
-  busy.value = true; errorMsg.value = '';
+  busy.value = true;
+  errorMsg.value = '';
   try {
-    const data = await createOnboardingSession<{ session: Session }>({ mode: 'qr', label: label.value.trim() });
+    const data = await createOnboardingSession<{ session: Session }>({
+      mode: 'qr',
+      label: label.value.trim(),
+    });
     session.value = data.session;
     step.value = 'progress';
     await startPolling(data.session.id);
@@ -126,11 +139,17 @@ async function beginQr(): Promise<void> {
 }
 
 async function beginSms(): Promise<void> {
-  if (!/^\d{6,20}$/.test(phone.value.trim())) { errorMsg.value = t('admin.ui.onboarding.invalidPhone'); return; }
-  busy.value = true; errorMsg.value = '';
+  if (!/^\d{6,20}$/.test(phone.value.trim())) {
+    errorMsg.value = t('admin.ui.onboarding.invalidPhone');
+    return;
+  }
+  busy.value = true;
+  errorMsg.value = '';
   try {
     const data = await createOnboardingSession<{ session: Session }>({
-      mode: 'sms', phone: phone.value.trim(), label: label.value.trim(),
+      mode: 'sms',
+      phone: phone.value.trim(),
+      label: label.value.trim(),
     });
     session.value = data.session;
     step.value = 'progress';
@@ -143,8 +162,12 @@ async function beginSms(): Promise<void> {
 }
 
 async function submitCode(): Promise<void> {
-  if (!session.value || !/^\d{4,8}$/.test(code.value.trim())) { errorMsg.value = t('admin.ui.onboarding.invalidCode'); return; }
-  busy.value = true; errorMsg.value = '';
+  if (!session.value || !/^\d{4,8}$/.test(code.value.trim())) {
+    errorMsg.value = t('admin.ui.onboarding.invalidCode');
+    return;
+  }
+  busy.value = true;
+  errorMsg.value = '';
   try {
     await submitOnboardingCode(session.value.id, code.value.trim());
     code.value = '';
@@ -157,7 +180,8 @@ async function submitCode(): Promise<void> {
 
 async function resendCode(): Promise<void> {
   if (!session.value || session.value.status !== 'awaiting_code') return;
-  busy.value = true; errorMsg.value = '';
+  busy.value = true;
+  errorMsg.value = '';
   try {
     const data = await resendOnboardingCode<{ session: Session }>(session.value.id);
     session.value = data.session;
@@ -181,7 +205,8 @@ function verificationPoint(event: PointerEvent): VerificationPoint | null {
 
 async function submitVerificationAction(action: Record<string, unknown>): Promise<void> {
   if (!session.value || session.value.status !== 'awaiting_verification') return;
-  busy.value = true; errorMsg.value = '';
+  busy.value = true;
+  errorMsg.value = '';
   try {
     const data = await submitOnboardingVerificationAction<{ session: Session }>(session.value.id, action);
     session.value = data.session;
@@ -270,12 +295,15 @@ async function cancelActiveSession(): Promise<void> {
   await cancelOnboardingSession(active.id).catch(() => undefined);
 }
 
-watch(() => props.open, (open) => {
-  if (!open) {
-    void cancelActiveSession();
-    reset();
-  }
-});
+watch(
+  () => props.open,
+  (open) => {
+    if (!open) {
+      void cancelActiveSession();
+      reset();
+    }
+  },
+);
 onBeforeUnmount(() => {
   stopPolling();
   void cancelActiveSession();
@@ -295,7 +323,13 @@ onBeforeUnmount(() => {
         <template v-if="step === 'choose'">
           <label class="field">
             <span class="field-label">{{ $t('admin.ui.onboarding.label') }}</span>
-            <input v-model="label" class="admin-control" type="text" autocomplete="off" :placeholder="$t('admin.ui.onboarding.labelPlaceholder')" />
+            <input
+              v-model="label"
+              class="admin-control"
+              type="text"
+              autocomplete="off"
+              :placeholder="$t('admin.ui.onboarding.labelPlaceholder')"
+            />
           </label>
           <div class="method-grid">
             <button class="method-card" type="button" :disabled="busy" @click="beginQr">
@@ -332,15 +366,24 @@ onBeforeUnmount(() => {
             />
           </label>
           <div class="row-actions">
-            <button class="ghost-btn" type="button" @click="step = 'choose'">{{ $t('admin.ui.onboarding.back') }}</button>
-            <button class="primary-btn" type="submit" :disabled="busy">{{ $t('admin.ui.onboarding.sendCode') }}</button>
+            <button class="ghost-btn" type="button" @click="step = 'choose'">
+              {{ $t('admin.ui.onboarding.back') }}
+            </button>
+            <button class="primary-btn" type="submit" :disabled="busy">
+              {{ $t('admin.ui.onboarding.sendCode') }}
+            </button>
           </div>
         </template>
 
         <!-- Step 3: progress (QR display / code relay / result) -->
         <template v-else>
           <div class="progress">
-            <div class="status-line" :class="{ ok: session?.status === 'success' }" role="status" aria-live="polite">
+            <div
+              class="status-line"
+              :class="{ ok: session?.status === 'success' }"
+              role="status"
+              aria-live="polite"
+            >
               {{ statusText[session?.status ?? ''] ?? session?.status }}
             </div>
 
@@ -369,12 +412,24 @@ onBeforeUnmount(() => {
                 />
               </label>
               <div class="code-actions">
-                <button class="primary-btn" type="submit" :disabled="busy">{{ $t('admin.ui.onboarding.submitCode') }}</button>
-                <button class="ghost-btn" type="button" :disabled="busy || resendCooldownSeconds > 0" @click="resendCode">{{ resendLabel }}</button>
+                <button class="primary-btn" type="submit" :disabled="busy">
+                  {{ $t('admin.ui.onboarding.submitCode') }}
+                </button>
+                <button
+                  class="ghost-btn"
+                  type="button"
+                  :disabled="busy || resendCooldownSeconds > 0"
+                  @click="resendCode"
+                >
+                  {{ resendLabel }}
+                </button>
               </div>
             </div>
 
-            <div v-else-if="session?.status === 'awaiting_verification' && session.verificationImage" class="verification-wrap">
+            <div
+              v-else-if="session?.status === 'awaiting_verification' && session.verificationImage"
+              class="verification-wrap"
+            >
               <p class="hint">{{ $t('admin.ui.onboarding.verificationHint') }}</p>
               <img
                 :src="session.verificationImage"
@@ -388,7 +443,9 @@ onBeforeUnmount(() => {
                 @pointercancel="onVerificationPointerCancel"
               />
               <div class="code-actions">
-                <button class="ghost-btn" type="button" :disabled="busy" @click="refreshVerificationImage">{{ $t('admin.ui.onboarding.refreshVerification') }}</button>
+                <button class="ghost-btn" type="button" :disabled="busy" @click="refreshVerificationImage">
+                  {{ $t('admin.ui.onboarding.refreshVerification') }}
+                </button>
               </div>
               <p class="hint">{{ $t('admin.ui.onboarding.verificationHelp') }}</p>
             </div>
@@ -396,7 +453,12 @@ onBeforeUnmount(() => {
             <div v-else-if="session?.status === 'success'" class="success-mark">✓</div>
 
             <div v-else class="spinner" aria-hidden="true"></div>
-            <p v-if="session?.error && !['failed', 'expired', 'canceled'].includes(session.status)" class="hint">{{ $t('admin.ui.onboarding.failed') }}</p>
+            <p
+              v-if="session?.error && !['failed', 'expired', 'canceled'].includes(session.status)"
+              class="hint"
+            >
+              {{ $t('admin.ui.onboarding.failed') }}
+            </p>
           </div>
         </template>
 
@@ -408,9 +470,13 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .modal-overlay {
-  position: fixed; inset: 0; z-index: 100;
+  position: fixed;
+  inset: 0;
+  z-index: 100;
   background: rgb(15 32 25 / 45%);
-  display: grid; place-items: center; padding: 20px;
+  display: grid;
+  place-items: center;
+  padding: 20px;
 }
 .modal {
   width: min(720px, 100%);
@@ -421,49 +487,163 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 .modal-head {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 16px 20px; border-bottom: 1px solid var(--color-line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--color-line);
 }
-.modal-head h2 { font-size: 16px; font-weight: 700; }
-.icon-btn { border: none; background: transparent; color: var(--color-muted); font-size: 16px; cursor: pointer; }
-.modal-body { padding: 20px; display: grid; gap: 16px; }
+.modal-head h2 {
+  font-size: 16px;
+  font-weight: 700;
+}
+.icon-btn {
+  border: none;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 16px;
+  cursor: pointer;
+}
+.modal-body {
+  padding: 20px;
+  display: grid;
+  gap: 16px;
+}
 
-.field { display: grid; gap: 6px; }
-.field-label { font-size: 12px; color: var(--color-muted); font-weight: 700; }
-.method-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.field {
+  display: grid;
+  gap: 6px;
+}
+.field-label {
+  font-size: 12px;
+  color: var(--color-muted);
+  font-weight: 700;
+}
+.method-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
 .method-card {
-  display: grid; gap: 4px; justify-items: center; text-align: center;
-  padding: 18px 12px; border: 1px solid var(--color-line); border-radius: 14px;
-  background: var(--color-wash); cursor: pointer; transition: border-color 140ms, transform 140ms;
+  display: grid;
+  gap: 4px;
+  justify-items: center;
+  text-align: center;
+  padding: 18px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 14px;
+  background: var(--color-wash);
+  cursor: pointer;
+  transition:
+    border-color 140ms,
+    transform 140ms;
 }
-.method-card:hover:not(:disabled) { border-color: var(--color-accent); transform: translateY(-1px); }
-.method-card:disabled { opacity: 0.5; cursor: default; }
-.method-icon { font-size: 26px; color: var(--color-accent); }
-.method-title { font-weight: 700; font-size: 14px; }
-.method-sub { font-size: 11px; color: var(--color-muted); }
+.method-card:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  transform: translateY(-1px);
+}
+.method-card:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.method-icon {
+  font-size: 26px;
+  color: var(--color-accent);
+}
+.method-title {
+  font-weight: 700;
+  font-size: 14px;
+}
+.method-sub {
+  font-size: 11px;
+  color: var(--color-muted);
+}
 
-.row-actions { display: flex; justify-content: space-between; gap: 10px; }
+.row-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
 .primary-btn {
-  border: none; border-radius: 7px; background: var(--color-ink);
-  color: var(--color-panel); padding: 9px 16px; font-weight: 500; cursor: pointer;
+  border: none;
+  border-radius: 7px;
+  background: var(--color-ink);
+  color: var(--color-panel);
+  padding: 9px 16px;
+  font-weight: 500;
+  cursor: pointer;
 }
-.primary-btn:disabled { opacity: 0.6; cursor: default; }
+.primary-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
 .ghost-btn {
-  border: 1px solid var(--color-line); border-radius: 8px; background: transparent;
-  color: var(--color-muted); padding: 9px 16px; font-weight: 600; cursor: pointer;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-muted);
+  padding: 9px 16px;
+  font-weight: 600;
+  cursor: pointer;
 }
 
-.progress { display: grid; gap: 14px; justify-items: center; padding: 8px 0; }
-.status-line { font-size: 14px; font-weight: 600; color: var(--color-ink); }
-.status-line.ok { color: var(--color-ok); }
-.qr-wrap { display: grid; gap: 8px; justify-items: center; }
-.qr-img { width: 200px; height: 200px; border: 1px solid var(--color-line); border-radius: 10px; background: #fff; }
-.qr-hint { font-size: 12px; color: var(--color-muted); }
-.hint { margin: 0; color: var(--color-muted); font-size: 12px; line-height: 1.5; text-align: center; }
-.code-wrap { display: grid; gap: 12px; width: 100%; max-width: 260px; }
-.code-actions { display: flex; gap: 10px; justify-content: space-between; }
-.code-actions > button { flex: 1; }
-.verification-wrap { display: grid; gap: 10px; justify-items: center; width: 100%; }
+.progress {
+  display: grid;
+  gap: 14px;
+  justify-items: center;
+  padding: 8px 0;
+}
+.status-line {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-ink);
+}
+.status-line.ok {
+  color: var(--color-ok);
+}
+.qr-wrap {
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+}
+.qr-img {
+  width: 200px;
+  height: 200px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: #fff;
+}
+.qr-hint {
+  font-size: 12px;
+  color: var(--color-muted);
+}
+.hint {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+}
+.code-wrap {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  max-width: 260px;
+}
+.code-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+}
+.code-actions > button {
+  flex: 1;
+}
+.verification-wrap {
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  width: 100%;
+}
 .verification-img {
   max-width: min(640px, 100%);
   max-height: 60vh;
@@ -476,20 +656,41 @@ onBeforeUnmount(() => {
   cursor: crosshair;
 }
 .success-mark {
-  width: 64px; height: 64px; border-radius: 50%; background: var(--color-accent-soft, #dcefe8);
-  color: var(--color-accent); font-size: 32px; display: grid; place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: var(--color-accent-soft, #dcefe8);
+  color: var(--color-accent);
+  font-size: 32px;
+  display: grid;
+  place-items: center;
 }
 .spinner {
-  width: 34px; height: 34px; border-radius: 50%;
-  border: 3px solid var(--color-line); border-top-color: var(--color-accent);
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 3px solid var(--color-line);
+  border-top-color: var(--color-accent);
   animation: spin 0.8s linear infinite;
 }
-@keyframes spin { to { transform: rotate(360deg); } }
-.error { color: var(--color-danger); font-size: 13px; text-align: center; }
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.error {
+  color: var(--color-danger);
+  font-size: 13px;
+  text-align: center;
+}
 
 @media (max-width: 560px) {
-  .method-grid { grid-template-columns: 1fr; }
+  .method-grid {
+    grid-template-columns: 1fr;
+  }
   .row-actions,
-  .code-actions { flex-direction: column-reverse; }
+  .code-actions {
+    flex-direction: column-reverse;
+  }
 }
 </style>

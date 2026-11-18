@@ -1,5 +1,8 @@
 import { LlmToolAbortError, type LlmToolDefinition } from '../../llm/chat-client.js';
-import { AI_WRITE_RESULT_UNCERTAIN, AI_WRITE_RESULT_UNCERTAIN_MESSAGE } from '../../db/repo/ai-analysis-jobs.js';
+import {
+  AI_WRITE_RESULT_UNCERTAIN,
+  AI_WRITE_RESULT_UNCERTAIN_MESSAGE,
+} from '../../db/repo/ai-analysis-jobs.js';
 import type { ConversationAiTool } from '../../llm/conversation.js';
 import type { WeiboClientContext } from './weibo/client.js';
 import { sendGroupTextMessage } from '../../viewer/services/weibo/client.js';
@@ -26,9 +29,10 @@ export function createConversationSendTool(
     type: 'function',
     function: {
       name: 'send_chat_message',
-      description: '向当前正在分析的群组发送一条文本消息。账号和群组由服务端固定，不能由模型指定。'
-        + '仅在用户明确要求发送消息时调用；内容必须是用户要发送的原文，不得自行编造或改写。'
-        + `消息长度不能超过 ${MAX_MESSAGE_CONTENT_LENGTH} 个字符。发送成功后群内其他成员会立即看到该消息。`,
+      description:
+        '向当前正在分析的群组发送一条文本消息。账号和群组由服务端固定，不能由模型指定。' +
+        '仅在用户明确要求发送消息时调用；内容必须是用户要发送的原文，不得自行编造或改写。' +
+        `消息长度不能超过 ${MAX_MESSAGE_CONTENT_LENGTH} 个字符。发送成功后群内其他成员会立即看到该消息。`,
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -65,7 +69,7 @@ export function createConversationSendTool(
       // returns undefined otherwise and the send is refused.
       const account = await context.db.accounts.getAccount(scope.accountId, scope.ownerUserId);
       if (!account) throw new Error('account is not owned by the current user');
-      if (!await beforeSend()) {
+      if (!(await beforeSend())) {
         throw new LlmToolAbortError('AI job no longer owns the write lease', 'AI_JOB_LEASE_LOST');
       }
       try {

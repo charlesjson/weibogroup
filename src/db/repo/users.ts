@@ -26,11 +26,13 @@ export class UsersRepo {
       })
       .from(groupMembers)
       .innerJoin(accounts, eq(accounts.accountId, groupMembers.accountId))
-      .where(and(
-        accountId ? eq(groupMembers.accountId, accountId) : undefined,
-        groupId ? eq(groupMembers.groupId, groupId) : undefined,
-        ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
-      ))
+      .where(
+        and(
+          accountId ? eq(groupMembers.accountId, accountId) : undefined,
+          groupId ? eq(groupMembers.groupId, groupId) : undefined,
+          ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
+        ),
+      )
       .groupBy(groupMembers.uid)
       .as('member_scope');
   }
@@ -100,10 +102,12 @@ export class UsersRepo {
     const rows = await this.db
       .select({ ...USER_PROFILE_FIELDS, updatedAt: userProfiles.updatedAt })
       .from(userProfiles)
-      .where(and(
-        eq(userProfiles.uid, uid),
-        scope ? inArray(userProfiles.uid, this.db.select({ uid: scope.uid }).from(scope)) : undefined,
-      ))
+      .where(
+        and(
+          eq(userProfiles.uid, uid),
+          scope ? inArray(userProfiles.uid, this.db.select({ uid: scope.uid }).from(scope)) : undefined,
+        ),
+      )
       .limit(1);
     return rows[0];
   }
@@ -115,10 +119,12 @@ export class UsersRepo {
     const rows = await this.db
       .select({ ...USER_PROFILE_FIELDS, updatedAt: userProfiles.updatedAt })
       .from(userProfiles)
-      .where(and(
-        inArray(userProfiles.uid, uids),
-        scope ? inArray(userProfiles.uid, this.db.select({ uid: scope.uid }).from(scope)) : undefined,
-      ));
+      .where(
+        and(
+          inArray(userProfiles.uid, uids),
+          scope ? inArray(userProfiles.uid, this.db.select({ uid: scope.uid }).from(scope)) : undefined,
+        ),
+      );
     const byUid = new Map(rows.map((row) => [row.uid, row]));
     return uids.flatMap((uid) => {
       const row = byUid.get(uid);
@@ -135,7 +141,9 @@ export class UsersRepo {
       .execute();
   }
 
-  async countUserProfiles(options: { groupId?: string; accountId?: string; ownerUserId?: string; q?: string } = {}): Promise<number> {
+  async countUserProfiles(
+    options: { groupId?: string; accountId?: string; ownerUserId?: string; q?: string } = {},
+  ): Promise<number> {
     const { groupId, accountId, ownerUserId } = options;
     const scope = this.membershipScope(accountId, groupId, ownerUserId);
     if (scope) {
@@ -147,19 +155,24 @@ export class UsersRepo {
         .limit(1);
       return Number(rows[0]?.cnt ?? 0);
     }
-    const rows = await this.db.select({ cnt: sql<number>`count(*)` }).from(userProfiles)
-      .where(this.profileSearch(options.q)).limit(1);
+    const rows = await this.db
+      .select({ cnt: sql<number>`count(*)` })
+      .from(userProfiles)
+      .where(this.profileSearch(options.q))
+      .limit(1);
     return Number(rows[0]?.cnt ?? 0);
   }
 
-  async listUserProfiles(options: {
-    groupId?: string;
-    accountId?: string;
-    ownerUserId?: string;
-    limit?: number;
-    offset?: number;
-    q?: string;
-  } = {}): Promise<Array<Record<string, unknown>>> {
+  async listUserProfiles(
+    options: {
+      groupId?: string;
+      accountId?: string;
+      ownerUserId?: string;
+      limit?: number;
+      offset?: number;
+      q?: string;
+    } = {},
+  ): Promise<Array<Record<string, unknown>>> {
     const { groupId, accountId, ownerUserId, limit = 200, offset = 0 } = options;
     const scope = this.membershipScope(accountId, groupId, ownerUserId);
     if (scope) {
@@ -193,7 +206,7 @@ export class UsersRepo {
     const now = Math.floor(Date.now() / 1000);
     await this.db
       .insert(groupMembers)
-      .values(uniqueUids.map(uid => ({ accountId, groupId, uid, firstSeenAt: now, lastSeenAt: now })))
+      .values(uniqueUids.map((uid) => ({ accountId, groupId, uid, firstSeenAt: now, lastSeenAt: now })))
       .onConflictDoUpdate({
         target: [groupMembers.accountId, groupMembers.groupId, groupMembers.uid],
         set: { lastSeenAt: sql`excluded.last_seen_at` },
@@ -202,19 +215,23 @@ export class UsersRepo {
   }
 
   /** Seed roster fields without refreshing the age of an existing full scrape. */
-  async seedUserProfiles(profiles: Array<Pick<StoredUserProfile, 'uid' | 'screenName' | 'weiboLevel' | 'verified' | 'avatarUrl'>>): Promise<void> {
+  async seedUserProfiles(
+    profiles: Array<Pick<StoredUserProfile, 'uid' | 'screenName' | 'weiboLevel' | 'verified' | 'avatarUrl'>>,
+  ): Promise<void> {
     if (profiles.length === 0) return;
     await this.db
       .insert(userProfiles)
-      .values(profiles.map(profile => ({
-        uid: profile.uid,
-        screenName: profile.screenName ?? null,
-        weiboLevel: profile.weiboLevel ?? null,
-        verified: profile.verified ?? 0,
-        avatarUrl: profile.avatarUrl ?? null,
-        scrapedAt: nowEpochSql,
-        updatedAt: nowEpochSql,
-      })))
+      .values(
+        profiles.map((profile) => ({
+          uid: profile.uid,
+          screenName: profile.screenName ?? null,
+          weiboLevel: profile.weiboLevel ?? null,
+          verified: profile.verified ?? 0,
+          avatarUrl: profile.avatarUrl ?? null,
+          scrapedAt: nowEpochSql,
+          updatedAt: nowEpochSql,
+        })),
+      )
       .onConflictDoUpdate({
         target: userProfiles.uid,
         set: {
@@ -254,7 +271,7 @@ export class UsersRepo {
       .innerJoin(userProfiles, eq(userProfiles.uid, groupMembers.uid))
       .where(and(eq(groupMembers.accountId, accountId), eq(groupMembers.groupId, groupId)))
       .execute();
-    return rows.flatMap((row) => row.avatarUrl ? [row.avatarUrl] : []);
+    return rows.flatMap((row) => (row.avatarUrl ? [row.avatarUrl] : []));
   }
 
   async listAccountGroupMemberAvatarUrls(accountId: string): Promise<string[]> {
@@ -264,10 +281,14 @@ export class UsersRepo {
       .innerJoin(userProfiles, eq(userProfiles.uid, groupMembers.uid))
       .where(eq(groupMembers.accountId, accountId))
       .execute();
-    return rows.flatMap((row) => row.avatarUrl ? [row.avatarUrl] : []);
+    return rows.flatMap((row) => (row.avatarUrl ? [row.avatarUrl] : []));
   }
 
-  async listUidsNeedingProfileScrape(accountId: string, groupId: string, staleBefore: number): Promise<string[]> {
+  async listUidsNeedingProfileScrape(
+    accountId: string,
+    groupId: string,
+    staleBefore: number,
+  ): Promise<string[]> {
     const staleTs = Math.floor(staleBefore / 1000);
     const rows = await this.db
       .select({ uid: groupMembers.uid })

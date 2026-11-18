@@ -4,16 +4,29 @@ import type { Pool } from 'pg';
 import { BOOTSTRAP_OWNER_ID } from './ownership.js';
 import { createTestDatabase } from './testing.js';
 
-interface PlanNode { 'Index Name'?: string; 'Relation Name'?: string; 'Actual Rows': number; 'Actual Loops': number; 'Rows Removed by Filter'?: number; Plans?: PlanNode[] }
+interface PlanNode {
+  'Index Name'?: string;
+  'Relation Name'?: string;
+  'Actual Rows': number;
+  'Actual Loops': number;
+  'Rows Removed by Filter'?: number;
+  Plans?: PlanNode[];
+}
 const nodes = (node: PlanNode): PlanNode[] => [node, ...(node.Plans ?? []).flatMap(nodes)];
 
-test('short Unicode literals use GIN candidate keys and retain literal wildcard/case semantics', async t => {
+test('short Unicode literals use GIN candidate keys and retain literal wildcard/case semantics', async (t) => {
   const db = await createTestDatabase();
   const pool = (db as unknown as { pool: Pool }).pool;
   try {
-    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'bigram', profileDir: '/tmp/bigram' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'bigram',
+      profileDir: '/tmp/bigram',
+    });
     await db.groups.upsertGroup('bigram', 'g', 'Short text');
-    const fn = await pool.query("SELECT weibogroup_text_bigrams('美股😊A') AS pairs, weibogroup_text_bigrams('a') AS singleton, weibogroup_text_bigrams('') AS empty");
+    const fn = await pool.query(
+      "SELECT weibogroup_text_bigrams('美股😊A') AS pairs, weibogroup_text_bigrams('a') AS singleton, weibogroup_text_bigrams('') AS empty",
+    );
     assert.deepEqual(new Set(fn.rows[0].pairs), new Set(['美股', '股😊', '😊A']));
     assert.deepEqual(fn.rows[0].singleton, []);
     assert.deepEqual(fn.rows[0].empty, []);
@@ -31,26 +44,71 @@ test('short Unicode literals use GIN candidate keys and retain literal wildcard/
       if (text.startsWith('select') && text.includes('weibogroup_text_bigrams')) captured = { text, values };
       return original(query, values);
     }) as typeof pool.query;
-    const buckets = await db.keywords.getKeywordTimeSeries('美股', 'daily', 'bigram', 'g', 'Asia/Shanghai', BOOTSTRAP_OWNER_ID);
+    const buckets = await db.keywords.getKeywordTimeSeries(
+      '美股',
+      'daily',
+      'bigram',
+      'g',
+      'Asia/Shanghai',
+      BOOTSTRAP_OWNER_ID,
+    );
     pool.query = original;
-    assert.equal(buckets.reduce((sum, row) => sum + row.count, 0), 4);
+    assert.equal(
+      buckets.reduce((sum, row) => sum + row.count, 0),
+      4,
+    );
     assert.ok(captured);
-    const result = await pool.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${captured.text}`, captured.values);
+    const result = await pool.query(
+      `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${captured.text}`,
+      captured.values,
+    );
     const plan = result.rows[0]['QUERY PLAN'][0];
     const scans = nodes(plan.Plan);
-    assert.ok(scans.some(node => node['Index Name'] === 'idx_messages_content_bigrams'));
-    const inspected = scans.filter(node => node['Relation Name'] === 'messages').reduce((sum, node) =>
-      sum + (node['Actual Rows'] + (node['Rows Removed by Filter'] ?? 0)) * node['Actual Loops'], 0);
+    assert.ok(scans.some((node) => node['Index Name'] === 'idx_messages_content_bigrams'));
+    const inspected = scans
+      .filter((node) => node['Relation Name'] === 'messages')
+      .reduce(
+        (sum, node) =>
+          sum + (node['Actual Rows'] + (node['Rows Removed by Filter'] ?? 0)) * node['Actual Loops'],
+        0,
+      );
     assert.ok(inspected <= 8, `short literal inspected ${inspected} rows`);
     t.diagnostic(`Short literal: ${plan['Execution Time']} ms, ${inspected} heap rows`);
-    for (const [messageId, content] of [['literal', 'literal%_value 😊好'], ['case', 'ai AI'], ['deleted', '美股']] as const) {
-      await db.messages.upsertMessage({ accountId: 'bigram', groupId: 'g', messageId, messageTime: 1751328000, content, rawJson: {} });
+    for (const [messageId, content] of [
+      ['literal', 'literal%_value 😊好'],
+      ['case', 'ai AI'],
+      ['deleted', '美股'],
+    ] as const) {
+      await db.messages.upsertMessage({
+        accountId: 'bigram',
+        groupId: 'g',
+        messageId,
+        messageTime: 1751328000,
+        content,
+        rawJson: {},
+      });
     }
     await pool.query("UPDATE messages SET is_deleted=1 WHERE message_id='deleted'");
     for (const term of ['%_', '😊好', 'AI', 'ai']) {
-      const count = await db.keywords.getKeywordTimeSeries(term, 'daily', 'bigram', 'g', 'UTC', BOOTSTRAP_OWNER_ID);
-      assert.equal(count.reduce((sum, row) => sum + row.count, 0), 1, term);
+      const count = await db.keywords.getKeywordTimeSeries(
+        term,
+        'daily',
+        'bigram',
+        'g',
+        'UTC',
+        BOOTSTRAP_OWNER_ID,
+      );
+      assert.equal(
+        count.reduce((sum, row) => sum + row.count, 0),
+        1,
+        term,
+      );
     }
-    assert.deepEqual(await db.keywords.getKeywordTimeSeries('美股', 'daily', 'bigram', 'g', 'UTC', 'missing-owner'), []);
-  } finally { await db.close(); }
+    assert.deepEqual(
+      await db.keywords.getKeywordTimeSeries('美股', 'daily', 'bigram', 'g', 'UTC', 'missing-owner'),
+      [],
+    );
+  } finally {
+    await db.close();
+  }
 });

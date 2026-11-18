@@ -36,7 +36,11 @@ export interface MessagesComposable {
     },
   ) => Promise<void>;
   loadOlder: (accountId: string, groupId: string) => Promise<LoadOlderResult>;
-  handleHistoryJobUpdate: (event: HistoryJobUpdateEvent, accountId: string, groupId: string) => { shouldRefresh: boolean };
+  handleHistoryJobUpdate: (
+    event: HistoryJobUpdateEvent,
+    accountId: string,
+    groupId: string,
+  ) => { shouldRefresh: boolean };
   loadNewer: (accountId: string, groupId: string) => Promise<boolean>;
   refreshQuotes: () => Promise<void>;
 }
@@ -69,14 +73,17 @@ export function useMessages(): MessagesComposable {
   // messages into the newly-selected group's list.
   let generation = 0;
   let hintTimer: ReturnType<typeof setTimeout> | null = null;
-  const quoteKey = (message: Message): string => JSON.stringify([message.accountId, message.groupId, message.messageId]);
+  const quoteKey = (message: Message): string =>
+    JSON.stringify([message.accountId, message.groupId, message.messageId]);
   const quoteRefresh = createLatestTask({
     load: async (signal) => {
-      const keys = messages.value.filter((m) => m.quote).map(({ accountId, groupId, messageId }) => ({ accountId, groupId, messageId }));
+      const keys = messages.value
+        .filter((m) => m.quote)
+        .map(({ accountId, groupId, messageId }) => ({ accountId, groupId, messageId }));
       const refreshed: Message[] = [];
       for (let offset = 0; offset < keys.length; offset += 200) {
         if (signal.aborted) break;
-        refreshed.push(...await messagesByKeys(keys.slice(offset, offset + 200), signal));
+        refreshed.push(...(await messagesByKeys(keys.slice(offset, offset + 200), signal)));
       }
       return refreshed;
     },
@@ -89,7 +96,9 @@ export function useMessages(): MessagesComposable {
         return row ? { ...message, quote: row.quote } : message;
       });
     },
-    error: (error) => { console.error('refresh quotes failed', error); },
+    error: (error) => {
+      console.error('refresh quotes failed', error);
+    },
   });
 
   function reset(): void {
@@ -119,7 +128,11 @@ export function useMessages(): MessagesComposable {
   function setHint(msg: string, ttlMs = 3000): void {
     if (hintTimer !== null) clearTimeout(hintTimer);
     historyHint.value = msg;
-    if (ttlMs > 0) hintTimer = setTimeout(() => { historyHint.value = ''; hintTimer = null; }, ttlMs);
+    if (ttlMs > 0)
+      hintTimer = setTimeout(() => {
+        historyHint.value = '';
+        hintTimer = null;
+      }, ttlMs);
   }
 
   onUnmounted(() => {
@@ -131,7 +144,9 @@ export function useMessages(): MessagesComposable {
     if (mode === 'replace') {
       messages.value = [...incoming].sort(compareMessages);
     } else {
-      const merged: Map<string, Message> = new Map<string, Message>(messages.value.map((message) => [String(message.messageId), message]));
+      const merged: Map<string, Message> = new Map<string, Message>(
+        messages.value.map((message) => [String(message.messageId), message]),
+      );
       for (const m of incoming) merged.set(String(m.messageId), m);
       messages.value = [...merged.values()].sort(compareMessages);
     }
@@ -153,7 +168,12 @@ export function useMessages(): MessagesComposable {
     try {
       if (opts.searchQuery) {
         activeSearchQuery.value = opts.searchQuery;
-        const params: URLSearchParams = new URLSearchParams({ accountId, groupId, q: opts.searchQuery, limit: String(INITIAL_LIMIT) });
+        const params: URLSearchParams = new URLSearchParams({
+          accountId,
+          groupId,
+          q: opts.searchQuery,
+          limit: String(INITIAL_LIMIT),
+        });
         const data: Awaited<ReturnType<typeof listMessages>> = await listMessages(params);
         if (gen !== generation) return;
         searchNextCursor.value = data.nextCursor;
@@ -163,18 +183,27 @@ export function useMessages(): MessagesComposable {
       activeSearchQuery.value = '';
       searchNextCursor.value = null;
       if (opts.focusMessageId) {
-        const params: URLSearchParams = new URLSearchParams({ accountId, groupId, messageId: opts.focusMessageId });
+        const params: URLSearchParams = new URLSearchParams({
+          accountId,
+          groupId,
+          messageId: opts.focusMessageId,
+        });
         const data: Message[] = await messageContext(params);
         if (gen !== generation) return;
-        const contextMessages: Message[] = data.map((message: Message): Message => (
-          String(message.messageId) === opts.focusMessageId && opts.focusSearch
-            ? { ...message, search: opts.focusSearch }
-            : message
-        ));
+        const contextMessages: Message[] = data.map(
+          (message: Message): Message =>
+            String(message.messageId) === opts.focusMessageId && opts.focusSearch
+              ? { ...message, search: opts.focusSearch }
+              : message,
+        );
         setMessages(contextMessages, 'replace');
         return;
       }
-      const params: URLSearchParams = new URLSearchParams({ accountId, groupId, limit: String(INITIAL_LIMIT) });
+      const params: URLSearchParams = new URLSearchParams({
+        accountId,
+        groupId,
+        limit: String(INITIAL_LIMIT),
+      });
       const data: Message[] = await messageWindow(params);
       if (gen !== generation) return;
       setMessages(data, 'replace');
@@ -195,7 +224,13 @@ export function useMessages(): MessagesComposable {
           hasMoreHistory.value = false;
           return { snapshot: null };
         }
-        const params: URLSearchParams = new URLSearchParams({ accountId, groupId, q: activeSearchQuery.value, limit: String(PAGE_SIZE), cursor: searchNextCursor.value });
+        const params: URLSearchParams = new URLSearchParams({
+          accountId,
+          groupId,
+          q: activeSearchQuery.value,
+          limit: String(PAGE_SIZE),
+          cursor: searchNextCursor.value,
+        });
         const data: Awaited<ReturnType<typeof listMessages>> = await listMessages(params);
         if (gen !== generation) return { snapshot: null };
         searchNextCursor.value = data.nextCursor;
@@ -207,22 +242,33 @@ export function useMessages(): MessagesComposable {
         return { snapshot: null };
       }
 
-      const params: URLSearchParams = new URLSearchParams({ accountId, groupId, beforeMessageId: oldestId.value, limit: String(PAGE_SIZE) });
+      const params: URLSearchParams = new URLSearchParams({
+        accountId,
+        groupId,
+        beforeMessageId: oldestId.value,
+        limit: String(PAGE_SIZE),
+      });
       const data: Message[] = await messageWindow(params);
       if (gen !== generation) return { snapshot: null }; // group switched mid-fetch
       let older: Message[] = data;
 
       if (!older.length) {
         if (pendingHistoryJobId.value !== null) return { snapshot: null }; // already waiting
-        const result: Awaited<ReturnType<typeof requestHistoryPage>> = await requestHistoryPage(accountId, groupId, PAGE_SIZE, 1);
+        const result: Awaited<ReturnType<typeof requestHistoryPage>> = await requestHistoryPage(
+          accountId,
+          groupId,
+          PAGE_SIZE,
+          1,
+        );
         if (!result.ok || !result.job) {
           historyHint.value = translate('viewer.historySubmitFailed');
           return { snapshot: null };
         }
         pendingHistoryJobId.value = result.job.id;
-        historyHint.value = result.job.status === 'running'
-          ? translate('viewer.historyLoading')
-          : translate('viewer.historySubmitted');
+        historyHint.value =
+          result.job.status === 'running'
+            ? translate('viewer.historyLoading')
+            : translate('viewer.historySubmitted');
         return { snapshot: null };
       }
 
@@ -239,7 +285,11 @@ export function useMessages(): MessagesComposable {
     return { snapshot: null };
   }
 
-  function handleHistoryJobUpdate(event: HistoryJobUpdateEvent, accountId: string, groupId: string): { shouldRefresh: boolean } {
+  function handleHistoryJobUpdate(
+    event: HistoryJobUpdateEvent,
+    accountId: string,
+    groupId: string,
+  ): { shouldRefresh: boolean } {
     if (event.accountId !== accountId || event.groupId !== groupId) return { shouldRefresh: false };
     if (pendingHistoryJobId.value == null) return { shouldRefresh: false };
     if (event.id !== pendingHistoryJobId.value) return { shouldRefresh: false };
@@ -247,7 +297,8 @@ export function useMessages(): MessagesComposable {
     if (event.status === 'queued' || event.status === 'running') {
       loadingOlder.value = true;
       pendingHistoryJobId.value = event.id;
-      historyHint.value = event.status === 'running' ? translate('viewer.historyLoading') : translate('viewer.historyQueued');
+      historyHint.value =
+        event.status === 'running' ? translate('viewer.historyLoading') : translate('viewer.historyQueued');
       return { shouldRefresh: false };
     }
 
@@ -255,7 +306,9 @@ export function useMessages(): MessagesComposable {
     pendingHistoryJobId.value = null;
 
     if (event.status === 'failed') {
-      historyHint.value = translate('viewer.historyFailed', { error: event.error ?? translate('viewer.unknownError') });
+      historyHint.value = translate('viewer.historyFailed', {
+        error: event.error ?? translate('viewer.unknownError'),
+      });
       return { shouldRefresh: false };
     }
 
@@ -278,7 +331,12 @@ export function useMessages(): MessagesComposable {
     const gen: number = generation;
     loadingNewer.value = true;
     try {
-      const params: URLSearchParams = new URLSearchParams({ accountId, groupId, afterMessageId: newestId.value, limit: String(PAGE_SIZE) });
+      const params: URLSearchParams = new URLSearchParams({
+        accountId,
+        groupId,
+        afterMessageId: newestId.value,
+        limit: String(PAGE_SIZE),
+      });
       const data: Message[] = await messageWindow(params);
       if (gen !== generation) return false; // group switched mid-fetch
       const newer = data;

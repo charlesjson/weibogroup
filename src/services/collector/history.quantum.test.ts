@@ -19,7 +19,7 @@ import { createPublisherStub, rawWeiboMessage, ScriptedWeiboGateway } from '../.
 
 const log = pino({ level: 'silent' });
 const account: RuntimeAccount = {
-      ownerUserId: BOOTSTRAP_OWNER_ID,
+  ownerUserId: BOOTSTRAP_OWNER_ID,
   id: 'acc-history',
   configId: 'cfg-history',
   label: 'History Account',
@@ -52,12 +52,13 @@ describe('runHistoryJobQuantum characterization', () => {
       groups: db.groups,
       messages: db.messages,
       alerts: db.alerts,
-      withTransaction: <T>(fn: Parameters<ChatDatabase['withTransaction']>[0]) => db.withTransaction(async (tx) => {
-        tx.groups.createSession = async () => {
-          throw new Error('session insert failed');
-        };
-        return fn(tx) as Promise<T>;
-      }),
+      withTransaction: <T>(fn: Parameters<ChatDatabase['withTransaction']>[0]) =>
+        db.withTransaction(async (tx) => {
+          tx.groups.createSession = async () => {
+            throw new Error('session insert failed');
+          };
+          return fn(tx) as Promise<T>;
+        }),
     };
 
     await assert.rejects(
@@ -101,7 +102,9 @@ describe('runHistoryJobQuantum characterization', () => {
   }
 
   async function forceHistoryJobDue(jobId: number): Promise<void> {
-    const pool = (db as unknown as { pool: { query: (text: string, values?: unknown[]) => Promise<unknown> } }).pool;
+    const pool = (
+      db as unknown as { pool: { query: (text: string, values?: unknown[]) => Promise<unknown> } }
+    ).pool;
     await pool.query(
       'UPDATE history_jobs SET next_run_at = 0, lease_owner = NULL, lease_expires_at = NULL WHERE id = $1',
       [jobId],
@@ -112,15 +115,26 @@ describe('runHistoryJobQuantum characterization', () => {
     const profile = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', { intervalSeconds: 60 });
     const session = await db.groups.createSession(account.id, 'group-1', '300', '250');
     const catchup = await db.groups.enqueueCatchupJob({
-      accountId: account.id, groupId: 'group-1', cursorMid: '300', targetMid: '100', requestCount: 20, sessionId: session.id,
+      accountId: account.id,
+      groupId: 'group-1',
+      cursorMid: '300',
+      targetMid: '100',
+      requestCount: 20,
+      sessionId: session.id,
     });
     const gateway = new ScriptedWeiboGateway([
       { messages: [rawWeiboMessage('200', 2000)] },
       { messages: [rawWeiboMessage('100', 1000)] },
     ]);
     let profileCalls = 0;
-    const context = { ...ctx(gateway), catchupIntervalMsRange: [8000, 8000] as const,
-      profileSync: async () => { profileCalls++; return { done: true }; } };
+    const context = {
+      ...ctx(gateway),
+      catchupIntervalMsRange: [8000, 8000] as const,
+      profileSync: async () => {
+        profileCalls++;
+        return { done: true };
+      },
+    };
     await runHistoryJobQuantum(context);
     assert.equal((await db.groups.getHistoryJob(catchup.id))?.pagesDone, 1);
     assert.equal(await runHistoryJobQuantum(context), 'idle');
@@ -136,32 +150,60 @@ describe('runHistoryJobQuantum characterization', () => {
     const profile = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', { intervalSeconds: 60 });
     const session = await db.groups.createSession(account.id, 'group-1', '300', '250');
     const catchup = await db.groups.enqueueCatchupJob({
-      accountId: account.id, groupId: 'group-1', cursorMid: '300', targetMid: '100', requestCount: 20, sessionId: session.id,
+      accountId: account.id,
+      groupId: 'group-1',
+      cursorMid: '300',
+      targetMid: '100',
+      requestCount: 20,
+      sessionId: session.id,
     });
     await db.groups.requestCancelHistoryJob(profile.id);
     await runHistoryJobQuantum(ctx(new ScriptedWeiboGateway([])));
     assert.equal((await db.groups.getHistoryJob(profile.id))?.status, 'canceled');
     await db.groups.pauseHistoryJob(catchup.id);
     const nextProfile = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', { intervalSeconds: 60 });
-    await runHistoryJobQuantum({ ...ctx(new ScriptedWeiboGateway([])), profileSync: async () => ({ done: true }) });
+    await runHistoryJobQuantum({
+      ...ctx(new ScriptedWeiboGateway([])),
+      profileSync: async () => ({ done: true }),
+    });
     assert.equal((await db.groups.getHistoryJob(nextProfile.id))?.status, 'succeeded');
   });
 
   test('a catch-up in long retry backoff leaves room for profile work', async () => {
     const session = await db.groups.createSession(account.id, 'group-1', '300', '250');
-    await db.groups.enqueueCatchupJob({ accountId: account.id, groupId: 'group-1',
-      cursorMid: '250', targetMid: '100', sessionId: session.id, requestCount: 20, nextRunDelaySeconds: 600 });
+    await db.groups.enqueueCatchupJob({
+      accountId: account.id,
+      groupId: 'group-1',
+      cursorMid: '250',
+      targetMid: '100',
+      sessionId: session.id,
+      requestCount: 20,
+      nextRunDelaySeconds: 600,
+    });
     const profile = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', { intervalSeconds: 60 });
-    await runHistoryJobQuantum({ ...ctx(new ScriptedWeiboGateway([])), profileSync: async () => ({ done: true }) });
+    await runHistoryJobQuantum({
+      ...ctx(new ScriptedWeiboGateway([])),
+      profileSync: async () => ({ done: true }),
+    });
     assert.equal((await db.groups.getHistoryJob(profile.id))?.status, 'succeeded');
   });
 
   test('quantum logs correlate phases and preserve failed request timing without leaking payloads', async () => {
     const records: Array<Record<string, unknown>> = [];
-    const capture = pino({ level: 'info' }, { write(line) { records.push(JSON.parse(line)); } });
+    const capture = pino(
+      { level: 'info' },
+      {
+        write(line) {
+          records.push(JSON.parse(line));
+        },
+      },
+    );
     const job = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 2);
-    await runHistoryJobQuantum({ ...ctx(new ScriptedWeiboGateway([{ messages: [rawWeiboMessage('200', 2000)] }])), log: capture });
-    const summary = records.find(row => row.msg === 'collector quantum timing');
+    await runHistoryJobQuantum({
+      ...ctx(new ScriptedWeiboGateway([{ messages: [rawWeiboMessage('200', 2000)] }])),
+      log: capture,
+    });
+    const summary = records.find((row) => row.msg === 'collector quantum timing');
     assert.equal(summary?.jobId, job.id);
     assert.equal(summary?.accountId, account.id);
     assert.equal(typeof summary?.claimGeneration, 'number');
@@ -171,8 +213,11 @@ describe('runHistoryJobQuantum characterization', () => {
     }
     records.length = 0;
     await forceHistoryJobDue(job.id);
-    await runHistoryJobQuantum({ ...ctx(new ScriptedWeiboGateway([new Error('private upstream payload')])), log: capture });
-    const failure = records.find(row => row.msg === 'collector quantum timing');
+    await runHistoryJobQuantum({
+      ...ctx(new ScriptedWeiboGateway([new Error('private upstream payload')])),
+      log: capture,
+    });
+    const failure = records.find((row) => row.msg === 'collector quantum timing');
     assert.equal(failure?.failedPhase, 'request');
     assert.equal(failure?.errorType, 'Error');
     assert.equal(typeof failure?.requestMs, 'number');
@@ -279,7 +324,11 @@ describe('runHistoryJobQuantum characterization', () => {
     let nowMs = 1_700_000_000_000;
     Date.now = () => nowMs;
     try {
-      const governor = new AccountSessionGovernor({ mode: 'observe', cooldownBaseMs: 1, cooldownMaxMs: 300_000 });
+      const governor = new AccountSessionGovernor({
+        mode: 'observe',
+        cooldownBaseMs: 1,
+        cooldownMaxMs: 300_000,
+      });
       const authJob = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 1);
       const authGateway = withGovernor(
         new ScriptedWeiboGateway([new WeiboApiError('login required', 'auth')]),
@@ -311,11 +360,7 @@ describe('runHistoryJobQuantum characterization', () => {
   test('fails permanently after the fifth consecutive page error', async () => {
     const realNow = Date.now;
     const timeline = [
-      1_700_000_000_000,
-      1_700_000_011_000,
-      1_700_000_032_000,
-      1_700_000_073_000,
-      1_700_000_154_000,
+      1_700_000_000_000, 1_700_000_011_000, 1_700_000_032_000, 1_700_000_073_000, 1_700_000_154_000,
     ];
     try {
       const job = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 1);
@@ -349,9 +394,7 @@ describe('runHistoryJobQuantum characterization', () => {
     const canceling = await db.groups.requestCancelHistoryJob(job.id);
     assert.equal(canceling?.status, 'canceling');
 
-    const gateway = new ScriptedWeiboGateway([
-      { messages: [rawWeiboMessage('300', 3000)] },
-    ]);
+    const gateway = new ScriptedWeiboGateway([{ messages: [rawWeiboMessage('300', 3000)] }]);
     const publisher = createPublisherStub();
     const result = await runHistoryJobQuantum({
       ...ctx(gateway),
@@ -440,8 +483,12 @@ describe('runHistoryJobQuantum characterization', () => {
       const second = await db.groups.createSession(account.id, 'group-1', '300', '250');
       const [gap] = await db.groups.findGaps(account.id, 'group-1');
       const job = await db.groups.enqueueCatchupJob({
-        accountId: account.id, groupId: 'group-1',
-        cursorMid: gap.cursorMid, targetMid: gap.targetMid, sessionId: gap.sessionId, requestCount: 20,
+        accountId: account.id,
+        groupId: 'group-1',
+        cursorMid: gap.cursorMid,
+        targetMid: gap.targetMid,
+        sessionId: gap.sessionId,
+        requestCount: 20,
       });
 
       // fetchHistoryPage retries an empty page once with count=30, so a stalled
@@ -467,8 +514,12 @@ describe('runHistoryJobQuantum characterization', () => {
     const second = await db.groups.createSession(account.id, 'group-1', '300', '250');
     const [gap] = await db.groups.findGaps(account.id, 'group-1');
     const job = await db.groups.enqueueCatchupJob({
-      accountId: account.id, groupId: 'group-1',
-      cursorMid: gap.cursorMid, targetMid: gap.targetMid, sessionId: gap.sessionId, requestCount: 20,
+      accountId: account.id,
+      groupId: 'group-1',
+      cursorMid: gap.cursorMid,
+      targetMid: gap.targetMid,
+      sessionId: gap.sessionId,
+      requestCount: 20,
     });
 
     // Exhaust the retry budget (HISTORY_JOB_MAX_ATTEMPTS = 5).
@@ -476,7 +527,11 @@ describe('runHistoryJobQuantum characterization', () => {
       if (attempt > 1) await forceHistoryJobDue(job.id);
       await runHistoryJobQuantum(ctx(new ScriptedWeiboGateway([{ messages: [] }, { messages: [] }])));
       if (attempt < 5) {
-        assert.equal((await db.groups.getHistoryJob(job.id))?.status, 'running', `attempt ${attempt} should still retry`);
+        assert.equal(
+          (await db.groups.getHistoryJob(job.id))?.status,
+          'running',
+          `attempt ${attempt} should still retry`,
+        );
       }
     }
 
@@ -507,13 +562,23 @@ describe('runHistoryJobQuantum characterization', () => {
     const second = await db.groups.createSession(account.id, 'group-1', '300', '281');
     const [gap] = await db.groups.findGaps(account.id, 'group-1');
     const job = await db.groups.enqueueCatchupJob({
-      accountId: account.id, groupId: 'group-1', cursorMid: gap.cursorMid,
-      targetMid: gap.targetMid, sessionId: gap.sessionId, requestCount: 20,
+      accountId: account.id,
+      groupId: 'group-1',
+      cursorMid: gap.cursorMid,
+      targetMid: gap.targetMid,
+      sessionId: gap.sessionId,
+      requestCount: 20,
     });
 
-    await runHistoryJobQuantum(ctx(new ScriptedWeiboGateway([{
-      messages: [rawWeiboMessage('260', 2600), rawWeiboMessage('240', 2400)],
-    }])));
+    await runHistoryJobQuantum(
+      ctx(
+        new ScriptedWeiboGateway([
+          {
+            messages: [rawWeiboMessage('260', 2600), rawWeiboMessage('240', 2400)],
+          },
+        ]),
+      ),
+    );
     for (let attempt = 0; attempt < 5; attempt++) {
       await forceHistoryJobDue(job.id);
       await runHistoryJobQuantum(ctx(new ScriptedWeiboGateway([{ messages: [] }, { messages: [] }])));
@@ -537,25 +602,34 @@ describe('runHistoryJobQuantum characterization', () => {
     const second = await db.groups.createSession(account.id, 'group-1', '300', '281');
     const [gap] = await db.groups.findGaps(account.id, 'group-1');
     const job = await db.groups.enqueueCatchupJob({
-      accountId: account.id, groupId: 'group-1', cursorMid: gap.cursorMid,
-      targetMid: gap.targetMid, sessionId: gap.sessionId, requestCount: 20,
+      accountId: account.id,
+      groupId: 'group-1',
+      cursorMid: gap.cursorMid,
+      targetMid: gap.targetMid,
+      sessionId: gap.sessionId,
+      requestCount: 20,
     });
     const sealFailingDb = {
       groups: db.groups,
       messages: db.messages,
       alerts: db.alerts,
-      withTransaction: <T>(fn: Parameters<ChatDatabase['withTransaction']>[0]) => db.withTransaction(async (tx) => {
-        tx.groups.sealGap = async () => {
-          throw new Error('gap seal failed');
-        };
-        return fn(tx) as Promise<T>;
-      }),
+      withTransaction: <T>(fn: Parameters<ChatDatabase['withTransaction']>[0]) =>
+        db.withTransaction(async (tx) => {
+          tx.groups.sealGap = async () => {
+            throw new Error('gap seal failed');
+          };
+          return fn(tx) as Promise<T>;
+        }),
     };
 
     await runHistoryJobQuantum({
-      ...ctx(new ScriptedWeiboGateway([{
-        messages: [rawWeiboMessage('200', 2000), rawWeiboMessage('100', 1000)],
-      }])),
+      ...ctx(
+        new ScriptedWeiboGateway([
+          {
+            messages: [rawWeiboMessage('200', 2000), rawWeiboMessage('100', 1000)],
+          },
+        ]),
+      ),
       db: sealFailingDb as never,
     });
 
@@ -570,16 +644,30 @@ describe('runHistoryJobQuantum characterization', () => {
     const second = await db.groups.createSession(account.id, 'group-1', '300', '281');
     await db.groups.updateSessionOldest(second.id, '100');
     const job = await db.groups.enqueueCatchupJob({
-      accountId: account.id, groupId: 'group-1', cursorMid: '100', targetMid: '100',
-      sessionId: second.id, requestCount: 20,
+      accountId: account.id,
+      groupId: 'group-1',
+      cursorMid: '100',
+      targetMid: '100',
+      sessionId: second.id,
+      requestCount: 20,
     });
 
-    db.groups.getState = async () => { throw new Error('saved catchup cursor must avoid the state lookup'); };
-    db.messages.oldestMessageId = async () => { throw new Error('saved catchup cursor must avoid the archive lookup'); };
+    db.groups.getState = async () => {
+      throw new Error('saved catchup cursor must avoid the state lookup');
+    };
+    db.messages.oldestMessageId = async () => {
+      throw new Error('saved catchup cursor must avoid the archive lookup');
+    };
 
-    await runHistoryJobQuantum(ctx(new ScriptedWeiboGateway([{
-      messages: [rawWeiboMessage('100', 1000)],
-    }])));
+    await runHistoryJobQuantum(
+      ctx(
+        new ScriptedWeiboGateway([
+          {
+            messages: [rawWeiboMessage('100', 1000)],
+          },
+        ]),
+      ),
+    );
 
     const completed = await db.groups.getHistoryJob(job.id);
     assert.equal(completed?.status, 'succeeded');
@@ -592,13 +680,16 @@ describe('runHistoryJobQuantum characterization', () => {
     const second = await db.groups.createSession(account.id, 'group-1', '200', '181');
     const [gap] = await db.groups.findGaps(account.id, 'group-1');
     const job = await db.groups.enqueueCatchupJob({
-      accountId: account.id, groupId: 'group-1', cursorMid: gap.cursorMid,
-      targetMid: gap.targetMid, sessionId: gap.sessionId, requestCount: 20,
+      accountId: account.id,
+      groupId: 'group-1',
+      cursorMid: gap.cursorMid,
+      targetMid: gap.targetMid,
+      sessionId: gap.sessionId,
+      requestCount: 20,
     });
     const pages = [180, 160, 140, 120, 100].map((newest) => ({
-      messages: Array.from(
-        { length: 20 },
-        (_, index) => rawWeiboMessage(String(newest - index), (newest - index) * 1000),
+      messages: Array.from({ length: 20 }, (_, index) =>
+        rawWeiboMessage(String(newest - index), (newest - index) * 1000),
       ),
     }));
     const gateway = new ScriptedWeiboGateway([...pages]);
@@ -642,7 +733,11 @@ describe('runHistoryJobQuantum characterization', () => {
     };
 
     // Quantum 1: members phase persists scrape progress; the job stays running.
-    await runHistoryJobQuantum({ ...ctx(new ScriptedWeiboGateway([])), profileSyncIntervalSeconds: 60, profileSync: handler });
+    await runHistoryJobQuantum({
+      ...ctx(new ScriptedWeiboGateway([])),
+      profileSyncIntervalSeconds: 60,
+      profileSync: handler,
+    });
     let cur = await db.groups.getHistoryJob(job.id);
     assert.equal(cur?.status, 'running');
     assert.equal((cur?.payloadJson as { phase?: string }).phase, 'scrape');
@@ -650,14 +745,22 @@ describe('runHistoryJobQuantum characterization', () => {
 
     // Quantum 2: scrapes indices 0..2, persists resumed progress.
     await forceHistoryJobDue(job.id);
-    await runHistoryJobQuantum({ ...ctx(new ScriptedWeiboGateway([])), profileSyncIntervalSeconds: 60, profileSync: handler });
+    await runHistoryJobQuantum({
+      ...ctx(new ScriptedWeiboGateway([])),
+      profileSyncIntervalSeconds: 60,
+      profileSync: handler,
+    });
     cur = await db.groups.getHistoryJob(job.id);
     assert.equal(cur?.status, 'running');
     assert.equal((cur?.payloadJson as { index?: number }).index, 2);
 
     // Quantum 3: scrapes 2..4 → done → completes + queues the periodic successor.
     await forceHistoryJobDue(job.id);
-    await runHistoryJobQuantum({ ...ctx(new ScriptedWeiboGateway([])), profileSyncIntervalSeconds: 60, profileSync: handler });
+    await runHistoryJobQuantum({
+      ...ctx(new ScriptedWeiboGateway([])),
+      profileSyncIntervalSeconds: 60,
+      profileSync: handler,
+    });
     cur = await db.groups.getHistoryJob(job.id);
     assert.equal(cur?.status, 'succeeded');
     assert.equal(cur?.completionReason, 'page-limit');
@@ -742,9 +845,11 @@ describe('runHistoryJobQuantum characterization', () => {
       governor.recordProbeSuccess();
 
       await runHistoryJobQuantum({
-        ...ctx(new ScriptedWeiboGateway([
-          { messages: [rawWeiboMessage('240', 2400), rawWeiboMessage('200', 2000)] },
-        ])),
+        ...ctx(
+          new ScriptedWeiboGateway([
+            { messages: [rawWeiboMessage('240', 2400), rawWeiboMessage('200', 2000)] },
+          ]),
+        ),
         governor,
         catchupIntervalMsRange: [3000, 3000],
       });
@@ -860,11 +965,7 @@ describe('runHistoryJobQuantum characterization', () => {
   test('profile-sync permanent failure still queues the next periodic sync', async () => {
     const realNow = Date.now;
     const timeline = [
-      1_700_000_000_000,
-      1_700_000_011_000,
-      1_700_000_032_000,
-      1_700_000_073_000,
-      1_700_000_154_000,
+      1_700_000_000_000, 1_700_000_011_000, 1_700_000_032_000, 1_700_000_073_000, 1_700_000_154_000,
     ];
     try {
       Date.now = () => timeline[0]!;
@@ -913,11 +1014,15 @@ describe('runHistoryJobQuantum characterization', () => {
 
   test('a legacy backfill without a saved cursor still looks up the archive cursor', async () => {
     const job = await db.groups.enqueueBackfillJob(account.id, 'group-1', { requestCount: 20 });
-    const pool = (db as unknown as { pool: { query: (text: string, values: unknown[]) => Promise<unknown> } }).pool;
+    const pool = (db as unknown as { pool: { query: (text: string, values: unknown[]) => Promise<unknown> } })
+      .pool;
     await pool.query('UPDATE history_jobs SET cursor_mid = NULL WHERE id = $1', [job.id]);
     const originalOldest = db.messages.oldestMessageId.bind(db.messages);
     let archiveReads = 0;
-    db.messages.oldestMessageId = async (...args) => { archiveReads++; return originalOldest(...args); };
+    db.messages.oldestMessageId = async (...args) => {
+      archiveReads++;
+      return originalOldest(...args);
+    };
     const gateway = new ScriptedWeiboGateway([{ messages: [] }]);
     await runHistoryJobQuantum(ctx(gateway));
     assert.equal(archiveReads, 1);
@@ -941,7 +1046,10 @@ describe('runHistoryJobQuantum characterization', () => {
 
     const originalOldest = db.messages.oldestMessageId.bind(db.messages);
     let archiveReads = 0;
-    db.messages.oldestMessageId = async (...args) => { archiveReads++; return originalOldest(...args); };
+    db.messages.oldestMessageId = async (...args) => {
+      archiveReads++;
+      return originalOldest(...args);
+    };
     await runHistoryJobQuantum(ctx(gateway));
     assert.equal(archiveReads, 0, 'durable backfill progress avoids an archive minimum lookup');
 
@@ -974,7 +1082,10 @@ describe('sweepDurationExpiredJobs', () => {
   // A running, unleased job whose duration budget elapsed while paused is the
   // exact shape that used to linger in 'running' forever behind an open breaker.
   async function makeRunningReleasedJob(durationSeconds: number): Promise<number> {
-    const job = await db.groups.enqueueBackfillJob(account.id, 'group-1', { requestCount: 20, durationSeconds });
+    const job = await db.groups.enqueueBackfillJob(account.id, 'group-1', {
+      requestCount: 20,
+      durationSeconds,
+    });
     const claimed = await db.groups.claimDueHistoryJob(account.id, 'worker#sweep-test', 120);
     assert.ok(claimed);
     // Release keeps status='running' but clears the lease — the between-quanta state.
@@ -1014,7 +1125,10 @@ describe('sweepDurationExpiredJobs', () => {
   });
 
   test('leaves an actively-leased overdue job to the quantum (no race)', async () => {
-    const job = await db.groups.enqueueBackfillJob(account.id, 'group-1', { requestCount: 20, durationSeconds: 1 });
+    const job = await db.groups.enqueueBackfillJob(account.id, 'group-1', {
+      requestCount: 20,
+      durationSeconds: 1,
+    });
     // Claim and hold the lease (do not release) — a worker is actively on it.
     await db.groups.claimDueHistoryJob(account.id, 'worker#sweep-test', 120);
     const now = Math.floor(Date.now() / 1000) + 5; // past the 1s budget, but lease is fresh
@@ -1064,7 +1178,9 @@ describe('catch-up requeue scheduling', () => {
   test('clock-skew repair preserves the reconciler maximum catch-up backoff', async () => {
     await db.groups.createSession(account.id, 'group-1', '150', '100');
     const openSession = await db.groups.createSession(account.id, 'group-1', '300', '250');
-    const pool = (db as unknown as { pool: { query: (text: string, values?: unknown[]) => Promise<unknown> } }).pool;
+    const pool = (
+      db as unknown as { pool: { query: (text: string, values?: unknown[]) => Promise<unknown> } }
+    ).pool;
     const now = await db.groups.currentEpoch();
 
     for (let index = 0; index < 8; index += 1) {
@@ -1079,19 +1195,16 @@ describe('catch-up requeue scheduling', () => {
       );
     }
 
-    const queued = await reconcileOpenGapCatchups(
-      db,
-      createPublisherStub(),
-      account.id,
-      20,
-      log,
-    );
+    const queued = await reconcileOpenGapCatchups(db, createPublisherStub(), account.id, 20, log);
     assert.equal(queued.length, 1);
     assert.ok((queued[0]?.nextRunAt ?? 0) >= now + 3_800);
 
     const repaired = await sweepClockSkewedJobs(db, createPublisherStub(), account.id, now);
 
-    assert.equal(repaired.some((job) => job.id === queued[0]?.id), false);
+    assert.equal(
+      repaired.some((job) => job.id === queued[0]?.id),
+      false,
+    );
     assert.ok(((await db.groups.getHistoryJob(queued[0]!.id))?.nextRunAt ?? 0) >= now + 3_800);
   });
 });

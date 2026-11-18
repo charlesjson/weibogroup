@@ -24,29 +24,58 @@ export interface ChannelBody {
   remarks?: string;
   locale?: SupportedLocale;
 }
-export interface ChannelParams { platform: NotifyPlatform; id: string }
-export interface ChannelTestParams { platform: string; id: string }
+export interface ChannelParams {
+  platform: NotifyPlatform;
+  id: string;
+}
+export interface ChannelTestParams {
+  platform: string;
+  id: string;
+}
 export type ChannelPatchBody = Omit<ChannelBody, 'platform'>;
-export interface NumericIdParams { id: string }
-export interface ChannelListQuery { platform?: NotifyPlatform }
+export interface NumericIdParams {
+  id: string;
+}
+export interface ChannelListQuery {
+  platform?: NotifyPlatform;
+}
 export interface TargetListQuery extends ChannelListQuery {
-  channelId?: number; enabled?: BooleanQueryValue; q?: string;
+  channelId?: number;
+  enabled?: BooleanQueryValue;
+  q?: string;
 }
 export interface WhitelistListQuery extends ChannelListQuery {
-  channelId?: number; chatId?: string; level?: PermissionLevel; enabled?: BooleanQueryValue;
+  channelId?: number;
+  chatId?: string;
+  level?: PermissionLevel;
+  enabled?: BooleanQueryValue;
 }
-export interface RuleListQuery extends TargetListQuery { targetId?: number; limit?: number }
-export interface RuleHitsQuery { limit?: number }
+export interface RuleListQuery extends TargetListQuery {
+  targetId?: number;
+  limit?: number;
+}
+export interface RuleHitsQuery {
+  limit?: number;
+}
 export interface PushJobListQuery extends ChannelListQuery {
   channelId?: number;
   status?: 'queued' | 'sending' | 'delivering' | 'sent' | 'failed' | 'dead' | 'cancelled';
   limit?: number;
 }
 export interface ActivityLogListQuery extends ChannelListQuery {
-  channelId?: number; kind?: string; chatId?: string; from?: number; to?: number; limit?: number;
+  channelId?: number;
+  kind?: string;
+  chatId?: string;
+  from?: number;
+  to?: number;
+  limit?: number;
 }
 export interface NotifyStatsQuery {
-  from?: number; to?: number; platform?: NotifyPlatform; channelId?: number; chatId?: string;
+  from?: number;
+  to?: number;
+  platform?: NotifyPlatform;
+  channelId?: number;
+  chatId?: string;
 }
 export interface TargetBody {
   platform?: NotifyPlatform;
@@ -59,7 +88,10 @@ export interface TargetBody {
   source?: string;
   enabled?: boolean;
 }
-export type TargetPatchBody = Pick<TargetBody, 'chatId' | 'chatType' | 'displayName' | 'username' | 'source' | 'enabled'>;
+export type TargetPatchBody = Pick<
+  TargetBody,
+  'chatId' | 'chatType' | 'displayName' | 'username' | 'source' | 'enabled'
+>;
 export interface GrantBody {
   platform?: NotifyPlatform;
   channelConfigId?: number;
@@ -126,14 +158,20 @@ export interface RuleImportBody {
 
 const idSchema = { type: 'string', pattern: '^\\d+$' } as const;
 const idParamsSchema = {
-  type: 'object', required: ['id'], properties: { id: idSchema },
+  type: 'object',
+  required: ['id'],
+  properties: { id: idSchema },
 } as const;
 const channelParamsSchema = {
-  type: 'object', required: ['platform', 'id'],
+  type: 'object',
+  required: ['platform', 'id'],
   properties: { platform: { type: 'string', enum: NOTIFY_PLATFORMS }, id: idSchema },
 } as const;
 const nonBlankQueryString = {
-  type: 'string', minLength: 1, maxLength: 500, pattern: '\\S',
+  type: 'string',
+  minLength: 1,
+  maxLength: 500,
+  pattern: '\\S',
 } as const;
 const platformQueryProperty = { type: 'string', enum: NOTIFY_PLATFORMS } as const;
 const channelIdQueryProperty = { type: 'integer', minimum: 1, maximum: PG_INTEGER_MAX } as const;
@@ -218,13 +256,20 @@ const ruleBodyProperties = {
   channelId: { type: 'number' },
   targetId: { type: 'number' },
   targetIds: {
-    type: 'array', minItems: 1, maxItems: 200, uniqueItems: true,
+    type: 'array',
+    minItems: 1,
+    maxItems: 200,
+    uniqueItems: true,
     items: { type: 'integer', minimum: 1, maximum: PG_INTEGER_MAX },
   },
   destinations: {
-    type: 'array', minItems: 1, maxItems: 200,
+    type: 'array',
+    minItems: 1,
+    maxItems: 200,
     items: {
-      type: 'object', required: ['targetId'], additionalProperties: false,
+      type: 'object',
+      required: ['targetId'],
+      additionalProperties: false,
       properties: {
         targetId: { type: 'integer', minimum: 1, maximum: PG_INTEGER_MAX },
         template: { type: 'string' },
@@ -247,42 +292,53 @@ const createRuleBodySchema = {
 const updateRuleBodySchema = { type: 'object', properties: ruleBodyProperties } as const;
 
 export const listChannelsContract = defineRouteContract({
-  method: 'GET', path: '/api/admin/channels',
+  method: 'GET',
+  path: '/api/admin/channels',
   schema: {
     querystring: {
-      type: 'object', additionalProperties: false, properties: { platform: platformQueryProperty },
+      type: 'object',
+      additionalProperties: false,
+      properties: { platform: platformQueryProperty },
     },
   },
 });
 export const createChannelContract = defineRouteContract({
-  method: 'POST', path: '/api/admin/channels',
+  method: 'POST',
+  path: '/api/admin/channels',
   schema: { body: { type: 'object', additionalProperties: false, properties: channelBodyProperties } },
 });
 export const updateChannelContract = defineRouteContract({
-  method: 'PATCH', path: '/api/admin/channels/:platform/:id',
+  method: 'PATCH',
+  path: '/api/admin/channels/:platform/:id',
   schema: {
     params: channelParamsSchema,
     body: { type: 'object', additionalProperties: false, properties: channelPatchProperties },
   },
 });
 export const deleteChannelContract = defineRouteContract({
-  method: 'DELETE', path: '/api/admin/channels/:platform/:id', schema: { params: channelParamsSchema },
+  method: 'DELETE',
+  path: '/api/admin/channels/:platform/:id',
+  schema: { params: channelParamsSchema },
 });
 export const testChannelContract = defineRouteContract({
-  method: 'POST', path: '/api/admin/channels/:platform/:id/test',
+  method: 'POST',
+  path: '/api/admin/channels/:platform/:id/test',
   schema: {
     params: {
-      type: 'object', required: ['platform', 'id'],
+      type: 'object',
+      required: ['platform', 'id'],
       properties: { platform: { type: 'string' }, id: idSchema },
     },
   },
 });
 
 export const listTargetsContract = defineRouteContract({
-  method: 'GET', path: '/api/admin/targets',
+  method: 'GET',
+  path: '/api/admin/targets',
   schema: {
     querystring: {
-      type: 'object', additionalProperties: false,
+      type: 'object',
+      additionalProperties: false,
       properties: {
         platform: platformQueryProperty,
         channelId: channelIdQueryProperty,
@@ -293,34 +349,44 @@ export const listTargetsContract = defineRouteContract({
   },
 });
 export const createTargetContract = defineRouteContract({
-  method: 'POST', path: '/api/admin/targets',
+  method: 'POST',
+  path: '/api/admin/targets',
   schema: {
     body: {
-      type: 'object', additionalProperties: false, required: ['chatId'],
+      type: 'object',
+      additionalProperties: false,
+      required: ['chatId'],
       anyOf: [{ required: ['channelConfigId'] }, { required: ['channelId'] }],
       properties: targetBodyProperties,
     },
   },
 });
 export const updateTargetContract = defineRouteContract({
-  method: 'PATCH', path: '/api/admin/targets/:id',
+  method: 'PATCH',
+  path: '/api/admin/targets/:id',
   schema: {
     params: idParamsSchema,
     body: { type: 'object', additionalProperties: false, properties: targetPatchProperties },
   },
 });
 export const deleteTargetContract = defineRouteContract({
-  method: 'DELETE', path: '/api/admin/targets/:id', schema: { params: idParamsSchema },
+  method: 'DELETE',
+  path: '/api/admin/targets/:id',
+  schema: { params: idParamsSchema },
 });
 export const parseTargetsContract = defineRouteContract({
-  method: 'POST', path: '/api/admin/targets/parse', schema: { body: {} },
+  method: 'POST',
+  path: '/api/admin/targets/parse',
+  schema: { body: {} },
 });
 
 export const listWhitelistContract = defineRouteContract({
-  method: 'GET', path: '/api/admin/whitelist',
+  method: 'GET',
+  path: '/api/admin/whitelist',
   schema: {
     querystring: {
-      type: 'object', additionalProperties: false,
+      type: 'object',
+      additionalProperties: false,
       properties: {
         platform: platformQueryProperty,
         channelId: channelIdQueryProperty,
@@ -332,45 +398,60 @@ export const listWhitelistContract = defineRouteContract({
   },
 });
 export const createWhitelistGrantContract = defineRouteContract({
-  method: 'POST', path: '/api/admin/whitelist',
+  method: 'POST',
+  path: '/api/admin/whitelist',
   schema: {
     body: {
-      type: 'object', additionalProperties: false, required: ['chatId'],
+      type: 'object',
+      additionalProperties: false,
+      required: ['chatId'],
       anyOf: [{ required: ['channelConfigId'] }, { required: ['channelId'] }],
       properties: grantBodyProperties,
     },
   },
 });
 export const updateWhitelistGrantContract = defineRouteContract({
-  method: 'PATCH', path: '/api/admin/whitelist/:id',
+  method: 'PATCH',
+  path: '/api/admin/whitelist/:id',
   schema: {
     params: idParamsSchema,
     body: { type: 'object', additionalProperties: false, properties: grantPatchProperties },
   },
 });
 export const deleteWhitelistGrantContract = defineRouteContract({
-  method: 'DELETE', path: '/api/admin/whitelist/:id', schema: { params: idParamsSchema },
+  method: 'DELETE',
+  path: '/api/admin/whitelist/:id',
+  schema: { params: idParamsSchema },
 });
 export const getWhitelistOverviewContract = defineRouteContract({
-  method: 'GET', path: '/api/admin/whitelist/:id/overview',
+  method: 'GET',
+  path: '/api/admin/whitelist/:id/overview',
   schema: { params: idParamsSchema, querystring: emptyQuerySchema },
 });
 
 export const listAuthCodesContract = defineRouteContract({
-  method: 'GET', path: '/api/admin/auth-codes', schema: { querystring: emptyQuerySchema },
+  method: 'GET',
+  path: '/api/admin/auth-codes',
+  schema: { querystring: emptyQuerySchema },
 });
 export const createAuthCodeContract = defineRouteContract({
-  method: 'POST', path: '/api/admin/auth-codes', schema: { body: {} },
+  method: 'POST',
+  path: '/api/admin/auth-codes',
+  schema: { body: {} },
 });
 export const deleteAuthCodeContract = defineRouteContract({
-  method: 'DELETE', path: '/api/admin/auth-codes/:id', schema: { params: idParamsSchema },
+  method: 'DELETE',
+  path: '/api/admin/auth-codes/:id',
+  schema: { params: idParamsSchema },
 });
 
 export const listRulesContract = defineRouteContract({
-  method: 'GET', path: '/api/admin/rules',
+  method: 'GET',
+  path: '/api/admin/rules',
   schema: {
     querystring: {
-      type: 'object', additionalProperties: false,
+      type: 'object',
+      additionalProperties: false,
       properties: {
         platform: platformQueryProperty,
         channelId: channelIdQueryProperty,
@@ -383,27 +464,38 @@ export const listRulesContract = defineRouteContract({
   },
 });
 export const createRuleContract = defineRouteContract({
-  method: 'POST', path: '/api/admin/rules', schema: { body: createRuleBodySchema },
+  method: 'POST',
+  path: '/api/admin/rules',
+  schema: { body: createRuleBodySchema },
 });
 export const updateRuleContract = defineRouteContract({
-  method: 'PATCH', path: '/api/admin/rules/:id',
+  method: 'PATCH',
+  path: '/api/admin/rules/:id',
   schema: { params: idParamsSchema, body: updateRuleBodySchema },
 });
 export const deleteRuleContract = defineRouteContract({
-  method: 'DELETE', path: '/api/admin/rules/:id', schema: { params: idParamsSchema },
+  method: 'DELETE',
+  path: '/api/admin/rules/:id',
+  schema: { params: idParamsSchema },
 });
 export const batchRulesContract = defineRouteContract({
-  method: 'POST', path: '/api/admin/rules/batch', schema: { body: {} },
+  method: 'POST',
+  path: '/api/admin/rules/batch',
+  schema: { body: {} },
 });
 export const importRulesContract = defineRouteContract({
-  method: 'POST', path: '/api/admin/rules/import', schema: { body: {} },
+  method: 'POST',
+  path: '/api/admin/rules/import',
+  schema: { body: {} },
 });
 export const listRuleHitsContract = defineRouteContract({
-  method: 'GET', path: '/api/admin/rules/:id/hits',
+  method: 'GET',
+  path: '/api/admin/rules/:id/hits',
   schema: {
     params: idParamsSchema,
     querystring: {
-      type: 'object', additionalProperties: false,
+      type: 'object',
+      additionalProperties: false,
       properties: { limit: { type: 'integer', minimum: 1, maximum: 100, default: 20 } },
     },
   },
@@ -418,24 +510,31 @@ export const getNotifyStatsByRuleContract = notifyStatsContract('/api/admin/stat
 export const getNotifyStatsByKeywordContract = notifyStatsContract('/api/admin/stats/by-keyword');
 
 export const listPushJobsContract = defineRouteContract({
-  method: 'GET', path: '/api/admin/push-jobs',
+  method: 'GET',
+  path: '/api/admin/push-jobs',
   schema: {
     querystring: {
-      type: 'object', additionalProperties: false,
+      type: 'object',
+      additionalProperties: false,
       properties: {
         platform: platformQueryProperty,
         channelId: channelIdQueryProperty,
-        status: { type: 'string', enum: ['queued', 'sending', 'delivering', 'sent', 'failed', 'dead', 'cancelled'] },
+        status: {
+          type: 'string',
+          enum: ['queued', 'sending', 'delivering', 'sent', 'failed', 'dead', 'cancelled'],
+        },
         limit: { type: 'integer', minimum: 1, maximum: 500, default: 50 },
       },
     },
   },
 });
 export const listActivityLogsContract = defineRouteContract({
-  method: 'GET', path: '/api/admin/activity-logs',
+  method: 'GET',
+  path: '/api/admin/activity-logs',
   schema: {
     querystring: {
-      type: 'object', additionalProperties: false,
+      type: 'object',
+      additionalProperties: false,
       properties: {
         platform: platformQueryProperty,
         channelId: channelIdQueryProperty,
@@ -450,13 +549,35 @@ export const listActivityLogsContract = defineRouteContract({
 });
 
 export const notifyContracts = [
-  listChannelsContract, createChannelContract, updateChannelContract, deleteChannelContract, testChannelContract,
-  listTargetsContract, createTargetContract, updateTargetContract, deleteTargetContract, parseTargetsContract,
-  listWhitelistContract, createWhitelistGrantContract, updateWhitelistGrantContract,
-  deleteWhitelistGrantContract, getWhitelistOverviewContract,
-  listAuthCodesContract, createAuthCodeContract, deleteAuthCodeContract,
-  listRulesContract, createRuleContract, updateRuleContract, deleteRuleContract,
-  batchRulesContract, importRulesContract, listRuleHitsContract,
-  getNotifyOverviewContract, getNotifyStatsByChatContract, getNotifyStatsByRuleContract,
-  getNotifyStatsByKeywordContract, listPushJobsContract, listActivityLogsContract,
+  listChannelsContract,
+  createChannelContract,
+  updateChannelContract,
+  deleteChannelContract,
+  testChannelContract,
+  listTargetsContract,
+  createTargetContract,
+  updateTargetContract,
+  deleteTargetContract,
+  parseTargetsContract,
+  listWhitelistContract,
+  createWhitelistGrantContract,
+  updateWhitelistGrantContract,
+  deleteWhitelistGrantContract,
+  getWhitelistOverviewContract,
+  listAuthCodesContract,
+  createAuthCodeContract,
+  deleteAuthCodeContract,
+  listRulesContract,
+  createRuleContract,
+  updateRuleContract,
+  deleteRuleContract,
+  batchRulesContract,
+  importRulesContract,
+  listRuleHitsContract,
+  getNotifyOverviewContract,
+  getNotifyStatsByChatContract,
+  getNotifyStatsByRuleContract,
+  getNotifyStatsByKeywordContract,
+  listPushJobsContract,
+  listActivityLogsContract,
 ] as const;

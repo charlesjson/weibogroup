@@ -24,7 +24,9 @@ describe('public message references', () => {
   test('builds an encoded viewer URL from account, group and message ids', () => {
     assert.equal(
       buildPublicMessageUrl('https://chat.example.test/app/', {
-        accountId: 'acc/一', groupId: 'group & two', messageId: '5255825947109934',
+        accountId: 'acc/一',
+        groupId: 'group & two',
+        messageId: '5255825947109934',
       }),
       'https://chat.example.test/app/?accountId=acc%2F%E4%B8%80&groupId=group+%26+two&messageId=5255825947109934',
     );
@@ -45,7 +47,8 @@ describe('public message references', () => {
   test('renders escaped Telegram HTML with citation links', () => {
     assert.equal(
       renderMessageReferencesHtml('A < B [5251]', 'https://chat.example.test/', {
-        accountId: 'acc', groupId: 'group',
+        accountId: 'acc',
+        groupId: 'group',
       }),
       'A &lt; B <a href="https://chat.example.test/?accountId=acc&amp;groupId=group&amp;messageId=5251">[5251]</a>',
     );
@@ -53,11 +56,13 @@ describe('public message references', () => {
 
   test('renders single and grouped citations as Markdown links keeping brackets', () => {
     assert.equal(
-      renderMessageReferencesMarkdown('结论 [5255825947109934]；证据 [5251, 5252]。', (messageId) =>
-        `https://viewer.example.test/?messageId=${messageId}`),
-      '结论 [[5255825947109934]](https://viewer.example.test/?messageId=5255825947109934)'
-        + '；证据 [[5251](https://viewer.example.test/?messageId=5251), '
-        + '[5252](https://viewer.example.test/?messageId=5252)]。',
+      renderMessageReferencesMarkdown(
+        '结论 [5255825947109934]；证据 [5251, 5252]。',
+        (messageId) => `https://viewer.example.test/?messageId=${messageId}`,
+      ),
+      '结论 [[5255825947109934]](https://viewer.example.test/?messageId=5255825947109934)' +
+        '；证据 [[5251](https://viewer.example.test/?messageId=5251), ' +
+        '[5252](https://viewer.example.test/?messageId=5252)]。',
     );
   });
 

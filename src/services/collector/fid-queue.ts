@@ -21,7 +21,11 @@ export async function enqueueMissingFidRepairs(
   const grouped = new Map<string, { groupId: string; fid: string; messageIds: Set<string> }>();
   for (const asset of assets) {
     const key = `${asset.groupId}:${asset.assetKey}`;
-    const entry = grouped.get(key) ?? { groupId: asset.groupId, fid: asset.assetKey, messageIds: new Set<string>() };
+    const entry = grouped.get(key) ?? {
+      groupId: asset.groupId,
+      fid: asset.assetKey,
+      messageIds: new Set<string>(),
+    };
     entry.messageIds.add(asset.messageId);
     grouped.set(key, entry);
   }
@@ -83,7 +87,10 @@ export function createFidWorkQueue(
         });
       }
     } catch (error) {
-      log.warn({ fid: task.fid, err: error instanceof Error ? error.message : String(error) }, 'failed to fetch fid meta');
+      log.warn(
+        { fid: task.fid, err: error instanceof Error ? error.message : String(error) },
+        'failed to fetch fid meta',
+      );
     }
   }
 
@@ -116,7 +123,10 @@ export function createFidWorkQueue(
         if (oldestKey !== undefined) pending.delete(oldestKey);
         droppedTotal += 1;
         if (droppedTotal === 1 || droppedTotal % 100 === 0) {
-          log.warn({ dropped: droppedTotal, cap: MAX_PENDING }, 'fid queue over capacity; dropping oldest entries');
+          log.warn(
+            { dropped: droppedTotal, cap: MAX_PENDING },
+            'fid queue over capacity; dropping oldest entries',
+          );
         }
       }
       pending.set(key, { accountId, groupId, fid, messageIds: new Set(messageIds) });

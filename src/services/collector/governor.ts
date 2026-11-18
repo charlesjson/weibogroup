@@ -45,7 +45,10 @@ export interface GovernorActivityMetrics {
 }
 
 export class GovernorPausedError extends Error {
-  constructor(readonly sessionStatus: AccountSessionStatus, readonly breakerState: BreakerState) {
+  constructor(
+    readonly sessionStatus: AccountSessionStatus,
+    readonly breakerState: BreakerState,
+  ) {
     super(`Weibo acquisition paused: session=${sessionStatus}, breaker=${breakerState}`);
     this.name = 'GovernorPausedError';
   }
@@ -111,8 +114,20 @@ export class AccountSessionGovernor {
   private breakerTrips = 0;
   private recoveryToken: SessionRecoveryToken | undefined;
   private readonly requestTimes: number[] = [];
-  private readonly outcomeEvents: Array<{ at: number; requestClass: GovernorRequestClass; outcome: GovernorOutcome; count: number }> = [];
-  private readonly activityEvents: Array<{ at: number; pagesPersisted: number; messagesSaved: number; breakerTrips: number; commandsFinished: number; commandLatencyMsTotal: number }> = [];
+  private readonly outcomeEvents: Array<{
+    at: number;
+    requestClass: GovernorRequestClass;
+    outcome: GovernorOutcome;
+    count: number;
+  }> = [];
+  private readonly activityEvents: Array<{
+    at: number;
+    pagesPersisted: number;
+    messagesSaved: number;
+    breakerTrips: number;
+    commandsFinished: number;
+    commandLatencyMsTotal: number;
+  }> = [];
 
   constructor(options: AccountSessionGovernorOptions = {}) {
     this.mode = options.mode ?? 'observe';
@@ -181,11 +196,12 @@ export class AccountSessionGovernor {
    */
   recoverSession(token: SessionRecoveryToken): boolean {
     if (
-      this.mode !== 'enforce'
-      || this.recoveryToken !== token
-      || this.status !== 'degraded'
-      || this.breaker !== 'open'
-    ) return false;
+      this.mode !== 'enforce' ||
+      this.recoveryToken !== token ||
+      this.status !== 'degraded' ||
+      this.breaker !== 'open'
+    )
+      return false;
 
     this.recoveryToken = undefined;
     this.setSessionStatus('active');
@@ -231,8 +247,10 @@ export class AccountSessionGovernor {
   async execute<T>(
     requestClass: GovernorRequestClass,
     operation: () => Promise<T>,
-    options: { malformedIsTransient?: boolean;
-      onTiming?: (timing: { governorWaitMs: number; upstreamMs: number }) => void } = {},
+    options: {
+      malformedIsTransient?: boolean;
+      onTiming?: (timing: { governorWaitMs: number; upstreamMs: number }) => void;
+    } = {},
   ): Promise<T> {
     if (this.shouldPauseBackgroundWork()) {
       throw new GovernorPausedError(this.status, this.breaker);
@@ -248,8 +266,10 @@ export class AccountSessionGovernor {
       this.recordError(requestClass, error, options.malformedIsTransient);
       throw error;
     } finally {
-      options.onTiming?.({ governorWaitMs: Math.max(0, acquired - started),
-        upstreamMs: Math.max(0, this.clock.now() - acquired) });
+      options.onTiming?.({
+        governorWaitMs: Math.max(0, acquired - started),
+        upstreamMs: Math.max(0, this.clock.now() - acquired),
+      });
     }
   }
 
@@ -337,7 +357,11 @@ export class AccountSessionGovernor {
     this.setStatus('degraded');
     this.degradedUntil = this.clock.now() + this.cooldownBaseMs;
     this.cooldownUntil = 0;
-    this.emitEvent('governor.probe_result', { ok: true, sessionStatus: this.status, breakerState: this.breaker });
+    this.emitEvent('governor.probe_result', {
+      ok: true,
+      sessionStatus: this.status,
+      breakerState: this.breaker,
+    });
     return this.status;
   }
 
@@ -346,7 +370,11 @@ export class AccountSessionGovernor {
     this.breaker = 'open';
     this.setStatus('needs-login');
     this.cooldownUntil = this.clock.now() + this.cooldownMaxMs;
-    this.emitEvent('governor.probe_result', { ok: false, sessionStatus: this.status, breakerState: this.breaker });
+    this.emitEvent('governor.probe_result', {
+      ok: false,
+      sessionStatus: this.status,
+      breakerState: this.breaker,
+    });
     return this.status;
   }
 
@@ -381,7 +409,8 @@ export class AccountSessionGovernor {
     this.pruneHourlyEvents(now);
     const counters = emptyCounters();
     for (const event of this.outcomeEvents) {
-      counters[event.requestClass][event.outcome] = (counters[event.requestClass][event.outcome] ?? 0) + event.count;
+      counters[event.requestClass][event.outcome] =
+        (counters[event.requestClass][event.outcome] ?? 0) + event.count;
     }
     const metrics: GovernorActivityMetrics = {
       pagesPersisted: 0,
@@ -409,7 +438,7 @@ export class AccountSessionGovernor {
   private openBreaker(): void {
     this.breaker = 'open';
     const exponent = Math.min(this.breakerTrips, 8);
-    const cooldown = Math.min(this.cooldownBaseMs * (2 ** exponent), this.cooldownMaxMs);
+    const cooldown = Math.min(this.cooldownBaseMs * 2 ** exponent, this.cooldownMaxMs);
     this.breakerTrips += 1;
     this.activityEvents.push({
       at: this.clock.now(),
@@ -420,10 +449,17 @@ export class AccountSessionGovernor {
       commandLatencyMsTotal: 0,
     });
     this.cooldownUntil = this.clock.now() + cooldown;
-    this.emitEvent('governor.breaker_open', { cooldownMs: cooldown, breakerTrips: this.breakerTrips, sessionStatus: this.status });
+    this.emitEvent('governor.breaker_open', {
+      cooldownMs: cooldown,
+      breakerTrips: this.breakerTrips,
+      sessionStatus: this.status,
+    });
   }
 
-  private recordProbeFailure(code: WeiboApiErrorCode | undefined, outcome: GovernorOutcome): AccountSessionStatus {
+  private recordProbeFailure(
+    code: WeiboApiErrorCode | undefined,
+    outcome: GovernorOutcome,
+  ): AccountSessionStatus {
     // Only an explicit authentication response proves that credentials are no
     // longer usable. Empty/malformed bodies, timeouts and generic HTTP errors
     // make the probe inconclusive; allow cautious acquisition to resume so a
@@ -458,7 +494,12 @@ export class AccountSessionGovernor {
   }
 
   private refreshBreaker(): void {
-    if (this.breaker === 'half-open' && this.status === 'degraded' && this.degradedUntil > 0 && this.clock.now() >= this.degradedUntil) {
+    if (
+      this.breaker === 'half-open' &&
+      this.status === 'degraded' &&
+      this.degradedUntil > 0 &&
+      this.clock.now() >= this.degradedUntil
+    ) {
       this.breaker = 'closed';
       this.invalidateSessionRecovery();
       this.setStatus('active');
@@ -490,11 +531,12 @@ export class AccountSessionGovernor {
     this.refreshBreaker();
     if (this.breaker === 'open') return Math.max(0, this.cooldownUntil - this.clock.now());
     const commandHeadroom = this.latestHeadroom > 0 && this.capacity >= 3 ? 1 : 0;
-    const floor = requestClass === 'latest'
-      ? 0
-      : requestClass === 'command'
-        ? this.latestHeadroom
-        : this.latestHeadroom + commandHeadroom;
+    const floor =
+      requestClass === 'latest'
+        ? 0
+        : requestClass === 'command'
+          ? this.latestHeadroom
+          : this.latestHeadroom + commandHeadroom;
     const required = floor + 1;
     if (this.tokens >= required) return 0;
     return Math.ceil((required - this.tokens) * this.effectiveRefillIntervalMs(this.clock.now()));
@@ -507,7 +549,7 @@ export class AccountSessionGovernor {
 
   private withJitter(ms: number): number {
     if (this.jitterRatio <= 0) return ms;
-    const factor = 1 + ((this.random() * 2) - 1) * this.jitterRatio;
+    const factor = 1 + (this.random() * 2 - 1) * this.jitterRatio;
     return Math.max(1, Math.round(ms * factor));
   }
 
@@ -554,7 +596,9 @@ export function withGovernor(
 ): WeiboGateway {
   return {
     async queryMessages(groupId, maxMid, count, onTiming) {
-      return governor.execute(requestClass, () => gateway.queryMessages(groupId, maxMid, count), { onTiming });
+      return governor.execute(requestClass, () => gateway.queryMessages(groupId, maxMid, count), {
+        onTiming,
+      });
     },
   };
 }

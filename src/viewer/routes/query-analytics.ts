@@ -10,11 +10,7 @@ import {
   type QueryRouteBoundary,
   type UserMessageStatsQuery,
 } from '../contracts/v1/routes.js';
-import {
-  parseAccountGroupScope,
-  parseDayRange,
-  parseTimeBucketPeriod,
-} from '../services/common.js';
+import { parseAccountGroupScope, parseDayRange, parseTimeBucketPeriod } from '../services/common.js';
 import { requirePrincipal } from '../user-auth.js';
 
 export function registerAnalyticsQueryRoutes(
@@ -64,7 +60,10 @@ export function registerAnalyticsQueryRoutes(
       const normalizedKeyword = keyword?.trim() ?? '';
       if (!normalizedKeyword) {
         reply.code(400);
-        return createApiError('INVALID_KEYWORD', 'keyword must contain at least one non-whitespace character');
+        return createApiError(
+          'INVALID_KEYWORD',
+          'keyword must contain at least one non-whitespace character',
+        );
       }
       const p = parseTimeBucketPeriod(period);
       const range = parseDayRange(from, to, context.config.timezone);

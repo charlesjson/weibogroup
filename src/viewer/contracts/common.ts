@@ -29,10 +29,15 @@ export interface RouteContract {
 export interface RouteExamples {
   readonly parameters?: Readonly<Record<string, string | number | boolean>>;
   readonly success?: unknown;
-  readonly errors?: Readonly<Record<string, {
-    readonly description: string;
-    readonly example: unknown;
-  }>>;
+  readonly errors?: Readonly<
+    Record<
+      string,
+      {
+        readonly description: string;
+        readonly example: unknown;
+      }
+    >
+  >;
 }
 
 export interface AiRouteContract extends RouteContract {
@@ -75,7 +80,10 @@ export function registerContractRoute<RouteGeneric extends RouteGenericInterface
 export function defineAiRouteContract<
   const OperationId extends string,
   const T extends RouteContract & { readonly examples: RouteExamples },
->(operationId: OperationId, contract: T): Omit<T, 'schema'> & {
+>(
+  operationId: OperationId,
+  contract: T,
+): Omit<T, 'schema'> & {
   readonly operationId: OperationId;
   readonly schema: T['schema'] & { readonly operationId: OperationId };
 } {

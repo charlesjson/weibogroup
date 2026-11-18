@@ -16,7 +16,8 @@ import {
 } from './client.js';
 import type { WebImHttpRequest } from '../../../weibo/webim.js';
 
-const MP4_METADATA_FIXTURE_BASE64 = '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';
+const MP4_METADATA_FIXTURE_BASE64 =
+  'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAARlbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAA+gAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAA490cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAA+gAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAABAAAAAQAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAPoAAAEAAABAAAAAAMHbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAAyAAAAMgBVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAACsm1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAnJzdGJsAAAAvnN0c2QAAAAAAAAAAQAAAK5hdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAABAAEABIAAAASAAAAAAAAAABFUxhdmM2Mi4yOC4xMDIgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAANGF2Y0MBZAAK/+EAF2dkAAqs2V7ARAAAAwAEAAADAMg8SJZYAQAGaOvjyyLA/fj4AAAAABBwYXNwAAAAAQAAAAEAAAAUYnRydAAAAAAAACBoAAAAAAAAABhzdHRzAAAAAAAAAAEAAAAZAAACAAAAABRzdHNzAAAAAAAAAAEAAAABAAAA2GN0dHMAAAAAAAAAGQAAAAEAAAQAAAAAAQAACgAAAAABAAAEAAAAAAEAAAAAAAAAAQAAAgAAAAABAAAKAAAAAAEAAAQAAAAAAQAAAAAAAAABAAACAAAAAAEAAAoAAAAAAQAABAAAAAABAAAAAAAAAAEAAAIAAAAAAQAACgAAAAABAAAEAAAAAAEAAAAAAAAAAQAAAgAAAAABAAAKAAAAAAEAAAQAAAAAAQAAAAAAAAABAAACAAAAAAEAAAoAAAAAAQAABAAAAAABAAAAAAAAAAEAAAIAAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAAZAAAAAQAAAHhzdHN6AAAAAAAAAAAAAAAZAAACxQAAAAwAAAAMAAAADAAAAAwAAAASAAAADgAAAAwAAAAMAAAAEgAAAA4AAAAMAAAADAAAABIAAAAOAAAADAAAAAwAAAASAAAADgAAAAwAAAAMAAAAEgAAAA4AAAAMAAAADAAAABRzdGNvAAAAAAAAAAEAAASVAAAAYnVkdGEAAABabWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAtaWxzdAAAACWpdG9vAAAAHWRhdGEAAAABAAAAAExhdmY2Mi4xMi4xMDIAAAAIZnJlZQAABBVtZGF0AAACrgYF//+q3EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE2NSByMzIyMiBiMzU2MDVhIC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMtMjAyNSAtIGh0dHA6Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFjPTEgcmVmPTMgZGVibG9jaz0xOjA6MCBhbmFseXNlPTB4MzoweDExMyBtZT1oZXggc3VibWU9NyBwc3k9MSBwc3lfcmQ9MS4wMDowLjAwIG1peGVkX3JlZj0xIG1lX3JhbmdlPTE2IGNocm9tYV9tZT0xIHRyZWxsaXM9MSA4eDhkY3Q9MSBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hyb21hX3FwX29mZnNldD0tMiB0aHJlYWRzPTEgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIGNvbnN0cmFpbmVkX2ludHJhPTAgYmZyYW1lcz0zIGJfcHlyYW1pZD0yIGJfYWRhcHQ9MSBiX2JpYXM9MCBkaXJlY3Q9MSB3ZWlnaHRiPTEgb3Blbl9nb3A9MCB3ZWlnaHRwPTIga2V5aW50PTI1MCBrZXlpbnRfbWluPTI1IHNjZW5lY3V0PTQwIGludHJhX3JlZnJlc2g9MCByY19sb29rYWhlYWQ9NDAgcmM9Y3JmIG1idHJlZT0xIGNyZj0yMy4wIHFjb21wPTAuNjAgcXBtaW49MCBxcG1heD02OSBxcHN0ZXA9NCBpcF9yYXRpbz0xLjQwIGFxPTE6MS4wMACAAAAAD2WIhAA7//73Tr8Cm1TCYQAAAAhBmiRsQ7/+4AAAAAhBnkJ4hf/BgQAAAAgBnmF0Qr/EgAAAAAgBnmNqQr/EgQAAAA5BmmhJqEFomUwId//+4QAAAApBnoZFESwv/8GBAAAACAGepXRCv8SBAAAACAGep2pCv8SAAAAADkGarEmoQWyZTAh3//7gAAAACkGeykUVLC//wYEAAAAIAZ7pdEK/xIAAAAAIAZ7rakK/xIAAAAAOQZrwSahBbJlMCG///uEAAAAKQZ8ORRUsL//BgQAAAAgBny10Qr/EgQAAAAgBny9qQr/EgAAAAA5BmzRJqEFsmUwIZ//+4AAAAApBn1JFFSwv/8GBAAAACAGfcXRCv8SAAAAACAGfc2pCv8SAAAAADkGbeEmoQWyZTAhX//7BAAAACkGflkUVLC//wYAAAAAIAZ+1dEK/xIEAAAAIAZ+3akK/xIE=';
 
 describe('viewer Weibo client characterization', () => {
   let db: ChatDatabase;
@@ -24,10 +25,18 @@ describe('viewer Weibo client characterization', () => {
   beforeEach(async () => {
     db = await createTestDatabase();
     await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'acc-viewer', profileDir: '/tmp/acc-viewer' });
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'acc-viewer',
+      profileDir: '/tmp/acc-viewer',
+    });
     await db.accounts.updateAccountCookies('acc-viewer', [
       { name: 'SUB', value: 'cookie', domain: '.weibo.com', expires: Math.floor(Date.now() / 1000) + 3600 },
-      { name: 'SUBP', value: 'cookie2', domain: '.api.weibo.com', expires: Math.floor(Date.now() / 1000) + 3600 },
+      {
+        name: 'SUBP',
+        value: 'cookie2',
+        domain: '.api.weibo.com',
+        expires: Math.floor(Date.now() / 1000) + 3600,
+      },
     ]);
     await db.groups.upsertGroup('acc-viewer', 'group-viewer', 'Viewer Group');
   });
@@ -80,19 +89,27 @@ describe('viewer Weibo client characterization', () => {
   });
 
   test('direct viewer send reports external request usage and broadcasts after background synchronization', async () => {
-    const content = '「@阿尼亚是安妮亞:「@拱bot:焊电容只是破解的一环」\n'
-      + '- - - - - - - - - - - - - - -\n对， 还需要 exploit。」\n'
-      + "- - - - - - - - - - - - - - -\n刚犹豫了半天&=+%!'()*";
+    const content =
+      '「@阿尼亚是安妮亞:「@拱bot:焊电容只是破解的一环」\n' +
+      '- - - - - - - - - - - - - - -\n对， 还需要 exploit。」\n' +
+      "- - - - - - - - - - - - - - -\n刚犹豫了半天&=+%!'()*";
     const requests: Array<{ url: string; init?: WebImHttpRequest }> = [];
     const transport: WeiboTransport = {
       request: async (input, init) => {
         const url = input.href;
         requests.push({ url, init });
         if (url === 'https://web.im.weibo.com/im/handshake') {
-          return new Response(JSON.stringify([{
-            id: '1', channel: '/meta/handshake', successful: true,
-            clientId: '13test-webim-client-id',
-          }]), { status: 200 }) as never;
+          return new Response(
+            JSON.stringify([
+              {
+                id: '1',
+                channel: '/meta/handshake',
+                successful: true,
+                clientId: '13test-webim-client-id',
+              },
+            ]),
+            { status: 200 },
+          ) as never;
         }
         if (url === 'https://api.weibo.com/webim/groupchat/send_message.json') {
           return new Response(JSON.stringify({ mid: '777' }), { status: 200 }) as never;
@@ -103,8 +120,14 @@ describe('viewer Weibo client characterization', () => {
 
     const synchronizedEvents: Array<{ newestMessageId?: string; lastMessageTime?: number }> = [];
     const event = await sendGroupTextMessage(
-      context(), 'acc-viewer', 'group-viewer', content, transport,
-      (synced): void => { synchronizedEvents.push(synced); },
+      context(),
+      'acc-viewer',
+      'group-viewer',
+      content,
+      transport,
+      (synced): void => {
+        synchronizedEvents.push(synced);
+      },
     );
     assert.equal(event.source, 'viewer-send');
     assert.equal(event.newestMessageId, '777');
@@ -125,10 +148,16 @@ describe('viewer Weibo client characterization', () => {
     for (let i = 0; synchronizedEvents.length === 0 && i < 100; i++) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    assert.deepEqual(synchronizedEvents, [{
-      type: 'group-updated', accountId: 'acc-viewer', groupId: 'group-viewer',
-      newestMessageId: '777', lastMessageTime: 7770, source: 'viewer-send',
-    }]);
+    assert.deepEqual(synchronizedEvents, [
+      {
+        type: 'group-updated',
+        accountId: 'acc-viewer',
+        groupId: 'group-viewer',
+        newestMessageId: '777',
+        lastMessageTime: 7770,
+        source: 'viewer-send',
+      },
+    ]);
     const heartbeat = await db.heartbeats.getHeartbeat('acc-viewer');
     assert.equal(heartbeat?.externalRequestsPending, 2);
 
@@ -136,14 +165,16 @@ describe('viewer Weibo client characterization', () => {
     const handshake = requests[0];
     assert.equal(handshake.url, 'https://web.im.weibo.com/im/handshake');
     assert.equal(handshake.init?.method, 'POST');
-    assert.deepEqual(JSON.parse(String(handshake.init?.body)), [{
-      id: '1',
-      version: '1.0',
-      minimumVersion: '1.0',
-      channel: '/meta/handshake',
-      supportedConnectionTypes: ['long-polling', 'callback-polling'],
-      advice: { timeout: 60_000, interval: 0 },
-    }]);
+    assert.deepEqual(JSON.parse(String(handshake.init?.body)), [
+      {
+        id: '1',
+        version: '1.0',
+        minimumVersion: '1.0',
+        channel: '/meta/handshake',
+        supportedConnectionTypes: ['long-polling', 'callback-polling'],
+        advice: { timeout: 60_000, interval: 0 },
+      },
+    ]);
     const handshakeHeaders = handshake.init?.headers as Record<string, string>;
     assert.equal(handshakeHeaders['content-type'], 'application/json;charset=UTF-8');
     assert.equal(handshakeHeaders.origin, 'https://api.weibo.com');
@@ -156,15 +187,15 @@ describe('viewer Weibo client characterization', () => {
     assert.equal(sent.init?.method, 'POST');
     assert.equal(
       sent.init?.body,
-      'setTimeout=50&content=%E3%80%8C%40%E9%98%BF%E5%B0%BC%E4%BA%9A%E6%98%AF%E5%AE%89%E5%A6%AE%E4%BA%9E'
-        + '%3A%E3%80%8C%40%E6%8B%B1bot%3A%E7%84%8A%E7%94%B5%E5%AE%B9%E5%8F%AA%E6%98%AF%E7%A0%B4%E8%A7%A3'
-        + '%E7%9A%84%E4%B8%80%E7%8E%AF%E3%80%8D%0A-%20-%20-%20-%20-%20-%20-%20-%20-%20-%20-%20-%20-%20-%20-'
-        + '%0A%E5%AF%B9%EF%BC%8C%20%E8%BF%98%E9%9C%80%E8%A6%81%20exploit%E3%80%82%E3%80%8D%0A-%20-%20-%20-%20-'
-        + '%20-%20-%20-%20-%20-%20-%20-%20-%20-%20-%0A%E5%88%9A%E7%8A%B9%E8%B1%AB%E4%BA%86%E5%8D%8A%E5%A4%A9'
-        + '%26%3D%2B%25%21%27%28%29%2A'
-        + '&id=group-viewer&media_type=0'
-        + '&annotations=%7B%22webchat%22%3A1%2C%22clientid%22%3A%2213test-webim-client-id%22%7D'
-        + '&is_encoded=0&source=209678993',
+      'setTimeout=50&content=%E3%80%8C%40%E9%98%BF%E5%B0%BC%E4%BA%9A%E6%98%AF%E5%AE%89%E5%A6%AE%E4%BA%9E' +
+        '%3A%E3%80%8C%40%E6%8B%B1bot%3A%E7%84%8A%E7%94%B5%E5%AE%B9%E5%8F%AA%E6%98%AF%E7%A0%B4%E8%A7%A3' +
+        '%E7%9A%84%E4%B8%80%E7%8E%AF%E3%80%8D%0A-%20-%20-%20-%20-%20-%20-%20-%20-%20-%20-%20-%20-%20-%20-' +
+        '%0A%E5%AF%B9%EF%BC%8C%20%E8%BF%98%E9%9C%80%E8%A6%81%20exploit%E3%80%82%E3%80%8D%0A-%20-%20-%20-%20-' +
+        '%20-%20-%20-%20-%20-%20-%20-%20-%20-%20-%0A%E5%88%9A%E7%8A%B9%E8%B1%AB%E4%BA%86%E5%8D%8A%E5%A4%A9' +
+        '%26%3D%2B%25%21%27%28%29%2A' +
+        '&id=group-viewer&media_type=0' +
+        '&annotations=%7B%22webchat%22%3A1%2C%22clientid%22%3A%2213test-webim-client-id%22%7D' +
+        '&is_encoded=0&source=209678993',
     );
     const headers = sent.init?.headers as Record<string, string>;
     assert.equal(headers['content-type'], 'application/x-www-form-urlencoded');
@@ -178,9 +209,17 @@ describe('viewer Weibo client characterization', () => {
     const transport: WeiboTransport = {
       request: async (input) => {
         if (input.href === 'https://web.im.weibo.com/im/handshake') {
-          return new Response(JSON.stringify([{
-            id: '1', channel: '/meta/handshake', successful: true, clientId: 'fast-client-id',
-          }]), { status: 200 }) as never;
+          return new Response(
+            JSON.stringify([
+              {
+                id: '1',
+                channel: '/meta/handshake',
+                successful: true,
+                clientId: 'fast-client-id',
+              },
+            ]),
+            { status: 200 },
+          ) as never;
         }
         if (input.href === 'https://api.weibo.com/webim/groupchat/send_message.json') {
           return new Response(JSON.stringify({ mid: 'fast-mid' }), { status: 200 }) as never;
@@ -207,7 +246,9 @@ describe('viewer Weibo client characterization', () => {
     const transport: WeiboTransport = {
       request: async (input, init) => {
         if (input.pathname.endsWith('/2/multimedia/init.json')) {
-          return new Response(JSON.stringify({ fileToken: 'token', auth: 'auth', pieceSplitLength: 3 }), { status: 200 }) as never;
+          return new Response(JSON.stringify({ fileToken: 'token', auth: 'auth', pieceSplitLength: 3 }), {
+            status: 200,
+          }) as never;
         }
         if (input.pathname.endsWith('/2/multimedia/upload.json')) {
           const body: Buffer = init.body as Buffer;
@@ -220,15 +261,23 @@ describe('viewer Weibo client characterization', () => {
           assert.equal(init.headers['X-Up-Auth'], 'auth');
           assert.equal(input.searchParams.get('sectioncheck'), createHash('md5').update(body).digest('hex'));
           const finalChunk: boolean = input.searchParams.get('chunk') === '2';
-          return new Response(JSON.stringify(finalChunk ? { fid: 'video-fid' } : { uploaded: true }), { status: 200 }) as never;
+          return new Response(JSON.stringify(finalChunk ? { fid: 'video-fid' } : { uploaded: true }), {
+            status: 200,
+          }) as never;
         }
         throw new Error(`Unexpected fetch: ${input.href}`);
       },
     };
 
     const upload = await uploadGroupVideo(
-      context(), 'acc-viewer', 'group-viewer', Readable.from(Buffer.from('12345678')), 'video.mp4', 'video/mp4',
-      { width: 320, height: 240, duration: 2 }, transport,
+      context(),
+      'acc-viewer',
+      'group-viewer',
+      Readable.from(Buffer.from('12345678')),
+      'video.mp4',
+      'video/mp4',
+      { width: 320, height: 240, duration: 2 },
+      transport,
     );
     try {
       assert.equal(await upload.send(), 'video-fid');
@@ -248,7 +297,9 @@ describe('viewer Weibo client characterization', () => {
       request: async (input, init) => {
         if (input.pathname.endsWith('/2/multimedia/init.json')) {
           initBody = String(init.body);
-          return new Response(JSON.stringify({ fileToken: 'token', auth: 'auth', length: 1024 }), { status: 200 }) as never;
+          return new Response(JSON.stringify({ fileToken: 'token', auth: 'auth', length: 1024 }), {
+            status: 200,
+          }) as never;
         }
         if (input.pathname.endsWith('/2/multimedia/upload.json')) {
           return new Response(JSON.stringify({ fid: 'video-fid' }), { status: 200 }) as never;
@@ -258,12 +309,23 @@ describe('viewer Weibo client characterization', () => {
     };
     const bytes: Buffer = Buffer.from(MP4_METADATA_FIXTURE_BASE64, 'base64');
     const upload = await uploadGroupVideo(
-      context(), 'acc-viewer', 'group-viewer', Readable.from(bytes), 'video.mp4', 'video/mp4', undefined, transport,
+      context(),
+      'acc-viewer',
+      'group-viewer',
+      Readable.from(bytes),
+      'video.mp4',
+      'video/mp4',
+      undefined,
+      transport,
     );
     try {
       assert.equal(await upload.send(), 'video-fid');
       const fields = new URLSearchParams(initBody);
-      const mediaprops = JSON.parse(String(fields.get('mediaprops'))) as { width: number; height: number; duration: number };
+      const mediaprops = JSON.parse(String(fields.get('mediaprops'))) as {
+        width: number;
+        height: number;
+        duration: number;
+      };
       assert.deepEqual({ width: mediaprops.width, height: mediaprops.height }, { width: 16, height: 16 });
       assert.ok(mediaprops.duration > 0.9 && mediaprops.duration < 1.1);
     } finally {
@@ -286,11 +348,10 @@ describe('viewer Weibo client characterization', () => {
 
       await assert.rejects(
         syncLatestGroupMessages(context(), 'acc-viewer', 'group-viewer'),
-        (error: unknown) => (
-          error instanceof CrawlCommandTimeoutError
-          && error.statusCode === 504
-          && /stale/.test(error.message)
-        ),
+        (error: unknown) =>
+          error instanceof CrawlCommandTimeoutError &&
+          error.statusCode === 504 &&
+          /stale/.test(error.message),
       );
     } finally {
       if (previousTimeout == null) delete process.env.CRAWL_COMMAND_WAIT_TIMEOUT_MS;

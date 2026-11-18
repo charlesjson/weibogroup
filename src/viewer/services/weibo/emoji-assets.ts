@@ -53,7 +53,11 @@ function contentTypeFor(filename: string, response: Response): ServedWeiboEmoji[
   // error page as an image.
   const inferred = filename.toLowerCase().endsWith('.gif') ? 'image/gif' : 'image/png';
   if (!header || header === 'application/octet-stream') return inferred;
-  throw new WeiboEmojiAssetError('Upstream returned an unsupported emoji type', 502, 'EMOJI_TYPE_NOT_ALLOWED');
+  throw new WeiboEmojiAssetError(
+    'Upstream returned an unsupported emoji type',
+    502,
+    'EMOJI_TYPE_NOT_ALLOWED',
+  );
 }
 
 async function readEmojiBody(response: Response): Promise<Buffer> {
@@ -137,7 +141,9 @@ async function fetchAndStore(store: EmojiAssetStore, filename: string): Promise<
 export function getOrFetchWeiboEmoji(store: EmojiAssetStore, filename: string): Promise<ServedWeiboEmoji> {
   const normalized = normalizeWeiboEmojiFilename(filename);
   if (!normalized) {
-    return Promise.reject(new WeiboEmojiAssetError('Emoji filename is invalid', 400, 'INVALID_EMOJI_FILENAME'));
+    return Promise.reject(
+      new WeiboEmojiAssetError('Emoji filename is invalid', 400, 'INVALID_EMOJI_FILENAME'),
+    );
   }
 
   const inFlight = storeInFlight(store);
@@ -152,7 +158,10 @@ export function getOrFetchWeiboEmoji(store: EmojiAssetStore, filename: string): 
 }
 
 /** Best-effort background capture used by the collector after message writes. */
-export async function prefetchWeiboEmojiAssets(store: EmojiAssetStore, filenames: Iterable<string>): Promise<void> {
+export async function prefetchWeiboEmojiAssets(
+  store: EmojiAssetStore,
+  filenames: Iterable<string>,
+): Promise<void> {
   const unique = [...new Set(filenames)];
   if (unique.length === 0) return;
   const queue = [...unique.entries()];
@@ -164,7 +173,10 @@ export async function prefetchWeiboEmojiAssets(store: EmojiAssetStore, filenames
       try {
         await getOrFetchWeiboEmoji(store, filename);
       } catch (error) {
-        log.warn({ filename: unique[index], err: error instanceof Error ? error.message : String(error) }, 'legacy Weibo emoji capture failed');
+        log.warn(
+          { filename: unique[index], err: error instanceof Error ? error.message : String(error) },
+          'legacy Weibo emoji capture failed',
+        );
       }
     }
   };

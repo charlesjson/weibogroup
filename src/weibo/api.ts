@@ -51,13 +51,7 @@ export interface PrimaryInfoResult {
   [key: string]: unknown;
 }
 
-export type WeiboApiErrorCode =
-  | 'auth'
-  | 'rate-limit'
-  | 'risk-control'
-  | 'malformed'
-  | 'http'
-  | 'timeout';
+export type WeiboApiErrorCode = 'auth' | 'rate-limit' | 'risk-control' | 'malformed' | 'http' | 'timeout';
 
 /** Distinguishable Weibo transport/parse failure so callers can tell an auth /
  *  rate-limit / risk-control response apart from a genuine "no more data" page. */
@@ -107,7 +101,12 @@ export function classifyWeiboFailure(input: WeiboFailureInput): WeiboApiErrorCod
   const code = failureCode(input);
   const text = lowerFailureText(input);
 
-  if (status === 429 || code === '10023' || code === '10022' || /rate.?limit|too frequent|频繁|稍后再试/.test(text)) {
+  if (
+    status === 429 ||
+    code === '10023' ||
+    code === '10022' ||
+    /rate.?limit|too frequent|频繁|稍后再试/.test(text)
+  ) {
     return 'rate-limit';
   }
 
@@ -115,7 +114,13 @@ export function classifyWeiboFailure(input: WeiboFailureInput): WeiboApiErrorCod
     return 'risk-control';
   }
 
-  if (status === 401 || status === 403 || code === '100002' || code === '100006' || /login|required|unauthori[sz]ed|登录|请先登录|未登录/.test(text)) {
+  if (
+    status === 401 ||
+    status === 403 ||
+    code === '100002' ||
+    code === '100006' ||
+    /login|required|unauthori[sz]ed|登录|请先登录|未登录/.test(text)
+  ) {
     return 'auth';
   }
 
@@ -123,13 +128,13 @@ export function classifyWeiboFailure(input: WeiboFailureInput): WeiboApiErrorCod
   return 'malformed';
 }
 
-export function assertQueryMessagesResult(groupId: string, result: unknown): asserts result is QueryMessagesResult {
+export function assertQueryMessagesResult(
+  groupId: string,
+  result: unknown,
+): asserts result is QueryMessagesResult {
   if (!isRecord(result) || !Array.isArray(result.messages)) {
     const code = classifyWeiboFailure({ body: result });
-    throw new WeiboApiError(
-      `query_messages for group ${groupId} returned no messages array (${code})`,
-      code,
-    );
+    throw new WeiboApiError(`query_messages for group ${groupId} returned no messages array (${code})`, code);
   }
 }
 
@@ -156,42 +161,49 @@ interface PageFetchResult {
   networkError?: string;
 }
 
-export async function fetchJsonInPage<T>(page: Page, url: string, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS): Promise<T> {
-  const result = await page.evaluate(async ({ requestUrl, timeout }) => {
-    // A hung Weibo request must not block the account loop indefinitely — abort
-    // in-page after the timeout so the rejection surfaces as a normal error.
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeout);
-    try {
-      const response = await fetch(requestUrl, {
-        credentials: 'include',
-        headers: {
-          accept: 'application/json, text/plain, */*',
-        },
-        signal: controller.signal,
-      });
+export async function fetchJsonInPage<T>(
+  page: Page,
+  url: string,
+  timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+): Promise<T> {
+  const result = (await page.evaluate(
+    async ({ requestUrl, timeout }) => {
+      // A hung Weibo request must not block the account loop indefinitely — abort
+      // in-page after the timeout so the rejection surfaces as a normal error.
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeout);
+      try {
+        const response = await fetch(requestUrl, {
+          credentials: 'include',
+          headers: {
+            accept: 'application/json, text/plain, */*',
+          },
+          signal: controller.signal,
+        });
 
-      return {
-        ok: response.ok,
-        status: response.status,
-        statusText: response.statusText,
-        text: await response.text(),
-      };
-    } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') {
-        return { ok: false, status: 0, statusText: 'timeout', text: '', timeout: true };
+        return {
+          ok: response.ok,
+          status: response.status,
+          statusText: response.statusText,
+          text: await response.text(),
+        };
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') {
+          return { ok: false, status: 0, statusText: 'timeout', text: '', timeout: true };
+        }
+        return {
+          ok: false,
+          status: 0,
+          statusText: 'network error',
+          text: error instanceof Error ? error.message : String(error),
+          networkError: error instanceof Error ? error.message : String(error),
+        };
+      } finally {
+        clearTimeout(timer);
       }
-      return {
-        ok: false,
-        status: 0,
-        statusText: 'network error',
-        text: error instanceof Error ? error.message : String(error),
-        networkError: error instanceof Error ? error.message : String(error),
-      };
-    } finally {
-      clearTimeout(timer);
-    }
-  }, { requestUrl: url, timeout: timeoutMs }) as PageFetchResult;
+    },
+    { requestUrl: url, timeout: timeoutMs },
+  )) as PageFetchResult;
 
   if (result.timeout) {
     throw new WeiboApiError(`request timed out after ${timeoutMs}ms for ${url}`, 'timeout');
@@ -217,8 +229,16 @@ export async function fetchJsonInPage<T>(page: Page, url: string, timeoutMs = DE
   return parsed as T;
 }
 
-export async function queryGroupMessages(page: Page, groupId: string, maxMid: string, count: number): Promise<QueryMessagesResult> {
-  const result = await fetchJsonInPage<QueryMessagesResult>(page, queryMessagesUrl(groupId, maxMid, count).toString());
+export async function queryGroupMessages(
+  page: Page,
+  groupId: string,
+  maxMid: string,
+  count: number,
+): Promise<QueryMessagesResult> {
+  const result = await fetchJsonInPage<QueryMessagesResult>(
+    page,
+    queryMessagesUrl(groupId, maxMid, count).toString(),
+  );
   // A well-formed response always carries a `messages` array (empty only at the
   // true end of history). A 200 response *without* it means auth expiry, rate
   // limiting, or a risk-control interstitial — never "history exhausted". Throw
@@ -257,15 +277,19 @@ export interface GroupMembersResult {
   allUids: string[];
 }
 
-export async function queryGroupMembers(page: Page, groupId: string, timeoutMs?: number): Promise<GroupMembersResult> {
+export async function queryGroupMembers(
+  page: Page,
+  groupId: string,
+  timeoutMs?: number,
+): Promise<GroupMembersResult> {
   const result = await fetchJsonInPage<unknown>(page, queryGroupMembersUrl(groupId).toString(), timeoutMs);
   const data = isRecord(result) ? result : {};
   // Response may wrap in a 'group' key or be flat
   const group = isRecord(data.group) ? data.group : data;
   if (
-    !Array.isArray(group.member_infos)
-    && !Array.isArray(group.members)
-    && typeof group.member_count !== 'number'
+    !Array.isArray(group.member_infos) &&
+    !Array.isArray(group.members) &&
+    typeof group.member_count !== 'number'
   ) {
     const code = classifyWeiboFailure({ body: result });
     throw new WeiboApiError(`group members for group ${groupId} did not include member data (${code})`, code);
@@ -273,12 +297,11 @@ export async function queryGroupMembers(page: Page, groupId: string, timeoutMs?:
   const memberInfos: unknown[] = Array.isArray(group.member_infos) ? group.member_infos : [];
   // Flat list of every member uid — superset of member_infos (some uids carry no info).
   const rawMembers: unknown[] = Array.isArray(group.members) ? group.members : [];
-  const allUids: string[] = rawMembers
-    .map((v) => String(v))
-    .filter((v) => v && v !== 'undefined');
-  const memberCount = typeof group.member_count === 'number'
-    ? group.member_count
-    : Math.max(memberInfos.length, allUids.length);
+  const allUids: string[] = rawMembers.map((v) => String(v)).filter((v) => v && v !== 'undefined');
+  const memberCount =
+    typeof group.member_count === 'number'
+      ? group.member_count
+      : Math.max(memberInfos.length, allUids.length);
 
   const members: GroupMemberInfo[] = memberInfos
     .filter(isRecord)

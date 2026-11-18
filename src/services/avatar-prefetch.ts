@@ -32,7 +32,8 @@ const queues = new WeakMap<AvatarPrefetchDatabase, AvatarPrefetchQueue>();
 export function avatarCacheIdentity(accountId: string, value: string): string | undefined {
   try {
     const url = new URL(value.startsWith('//') ? `https:${value}` : value);
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port) return undefined;
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port)
+      return undefined;
     if (!url.hostname.endsWith('.sinaimg.cn') && !url.hostname.endsWith('.weibo.com')) return undefined;
     if (!isWeiboAssetHost(url.hostname)) return undefined;
     const keyUrl = url.hostname.endsWith('.sinaimg.cn')
@@ -44,7 +45,10 @@ export function avatarCacheIdentity(accountId: string, value: string): string | 
   }
 }
 
-function normalizedRequest(accountId: string, request: string | AvatarPrefetchRequest): AvatarPrefetchItem | undefined {
+function normalizedRequest(
+  accountId: string,
+  request: string | AvatarPrefetchRequest,
+): AvatarPrefetchItem | undefined {
   const url = typeof request === 'string' ? request : request.url;
   const key = avatarCacheIdentity(accountId, url);
   if (!key) return undefined;
@@ -98,27 +102,28 @@ function pump(db: AvatarPrefetchDatabase, queue: AvatarPrefetchQueue): void {
     queue.active++;
     queue.assetCache ??= createAssetCache(db);
     void queue.assetCache
-      .then((assetCache) => proxyAsset(
-        { db, assetCache },
-        item.accountId,
-        item.url,
-        {
+      .then((assetCache) =>
+        proxyAsset({ db, assetCache }, item.accountId, item.url, {
           permanentCache: true,
           awaitCacheWrite: true,
           maxBytes: MAX_AVATAR_BYTES,
           refresh: item.refresh,
-        },
-      ))
+        }),
+      )
       .then((result) => {
         if (result.status !== 200 || !result.headers['content-type']?.startsWith('image/')) {
           throw new Error('avatar response was not a complete image');
         }
       })
       .catch((error: unknown) => {
-        log.warn({
-          accountId: item.accountId,
-          failure: error instanceof AssetProxyError ? error.code : error instanceof Error ? error.name : 'unknown',
-        }, 'avatar prefetch failed');
+        log.warn(
+          {
+            accountId: item.accountId,
+            failure:
+              error instanceof AssetProxyError ? error.code : error instanceof Error ? error.name : 'unknown',
+          },
+          'avatar prefetch failed',
+        );
       })
       .finally(() => {
         queue.scheduled.delete(item.key);

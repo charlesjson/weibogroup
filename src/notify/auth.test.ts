@@ -7,13 +7,19 @@ import { getPermission, issueAuthCode, maskAuthCode, redeemAuthCode } from './au
 
 describe('notify auth core and whitelist repo', () => {
   let db: ChatDatabase;
-  before(async () => { db = await createTestDatabase(); });
-  after(async () => { await db.close(); });
+  before(async () => {
+    db = await createTestDatabase();
+  });
+  after(async () => {
+    await db.close();
+  });
 
   test('issues and redeems one-time auth codes into scoped grants', async () => {
     const channelConfigId = await createTestNotificationChannel(db, 'telegram', 'auth-redeem');
     const code = await issueAuthCode(db, {
-      ownerUserId: BOOTSTRAP_OWNER_ID, level: 'admin' });
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      level: 'admin',
+    });
     assert.equal(code.code.length, 8);
     assert.notEqual(maskAuthCode(code.code), code.code);
 
@@ -27,8 +33,17 @@ describe('notify auth core and whitelist repo', () => {
       userName: 'alice',
     });
     assert.deepEqual(result.ok, true);
-    assert.equal(await getPermission(db, {
-      ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId, chatId: '-100', userId: '42', write: true }), 'admin');
+    assert.equal(
+      await getPermission(db, {
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        platform: 'telegram',
+        channelConfigId,
+        chatId: '-100',
+        userId: '42',
+        write: true,
+      }),
+      'admin',
+    );
 
     const reused = await redeemAuthCode(db, {
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -52,9 +67,27 @@ describe('notify auth core and whitelist repo', () => {
       level: 'admin',
       enabled: true,
     });
-    assert.equal(await getPermission(db, {
-      ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId, chatId: '-200', userId: 'u', write: false }), 'viewer');
-    assert.equal(await getPermission(db, {
-      ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId, chatId: '-200', userId: 'u', write: true }), undefined);
+    assert.equal(
+      await getPermission(db, {
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        platform: 'telegram',
+        channelConfigId,
+        chatId: '-200',
+        userId: 'u',
+        write: false,
+      }),
+      'viewer',
+    );
+    assert.equal(
+      await getPermission(db, {
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        platform: 'telegram',
+        channelConfigId,
+        chatId: '-200',
+        userId: 'u',
+        write: true,
+      }),
+      undefined,
+    );
   });
 });

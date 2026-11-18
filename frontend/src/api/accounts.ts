@@ -8,14 +8,18 @@ export async function listAccounts(): Promise<Account[]> {
   do {
     const params = new URLSearchParams({ limit: '500' });
     if (cursor) params.set('cursor', cursor);
-    const page = await fetchJson<{ accounts?: Account[]; nextCursor?: string | null }>(`/api/ui/accounts?${params}`);
+    const page = await fetchJson<{ accounts?: Account[]; nextCursor?: string | null }>(
+      `/api/ui/accounts?${params}`,
+    );
     accounts.push(...(page.accounts ?? []));
     cursor = page.nextCursor ?? null;
   } while (cursor);
   return accounts;
 }
 
-export async function listManagedAccounts(state: 'active' | 'archived' | 'all' = 'all'): Promise<ManagedAccount[]> {
+export async function listManagedAccounts(
+  state: 'active' | 'archived' | 'all' = 'all',
+): Promise<ManagedAccount[]> {
   const params = new URLSearchParams({ state });
   return (await fetchJson<{ accounts?: ManagedAccount[] }>(`/api/admin/accounts?${params}`)).accounts ?? [];
 }
@@ -46,7 +50,10 @@ export async function listAccountGroups(accountId: string, signal?: AbortSignal)
   do {
     const params = new URLSearchParams({ accountId, limit: '1000' });
     if (cursor) params.set('cursor', cursor);
-    const page = await fetchJson<{ groups?: Group[]; nextCursor?: string | null }>(`/api/ui/groups?${params}`, { signal });
+    const page = await fetchJson<{ groups?: Group[]; nextCursor?: string | null }>(
+      `/api/ui/groups?${params}`,
+      { signal },
+    );
     groups.push(...(page.groups ?? []));
     cursor = page.nextCursor ?? null;
   } while (cursor);
@@ -69,11 +76,14 @@ export async function updateAccount(
 }
 
 export async function setGroupTracked(accountId: string, groupId: string, tracked: boolean): Promise<void> {
-  await fetchJson(`/api/admin/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ tracked }),
-  });
+  await fetchJson(
+    `/api/admin/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}`,
+    {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ tracked }),
+    },
+  );
 }
 
 export async function saveGroupOrder(accountId: string, groupIds: string[]): Promise<void> {
@@ -106,12 +116,18 @@ export async function listGroupMembers(
   signal?: AbortSignal,
 ): Promise<{ members: UserProfile[]; total: number }> {
   const data = await fetchJson<{ members?: UserProfile[]; total?: number }>(
-    `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/members?${params}`, { signal },
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/members?${params}`,
+    { signal },
   );
   return { members: data.members ?? [], total: data.total ?? 0 };
 }
 
-export async function listUserProfiles(params: URLSearchParams, signal?: AbortSignal): Promise<{ users: UserProfile[]; total: number }> {
-  const data = await fetchJson<{ users?: UserProfile[]; total?: number }>(`/api/ui/users?${params}`, { signal });
+export async function listUserProfiles(
+  params: URLSearchParams,
+  signal?: AbortSignal,
+): Promise<{ users: UserProfile[]; total: number }> {
+  const data = await fetchJson<{ users?: UserProfile[]; total?: number }>(`/api/ui/users?${params}`, {
+    signal,
+  });
   return { users: data.users ?? [], total: data.total ?? data.users?.length ?? 0 };
 }

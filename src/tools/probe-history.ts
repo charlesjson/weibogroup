@@ -15,29 +15,61 @@ async function main(): Promise<void> {
   const account: (typeof accounts)[number] | undefined = accounts[0];
   if (!account) throw new Error('No accounts in database. Add an account from the admin UI first.');
   const accountId: string = String(account.accountId);
-  const groups: Awaited<ReturnType<typeof db.groups.trackedGroups>> = await db.groups.trackedGroups(accountId);
+  const groups: Awaited<ReturnType<typeof db.groups.trackedGroups>> =
+    await db.groups.trackedGroups(accountId);
   const group: (typeof groups)[number] | undefined = groups[0];
-  if (!group) throw new Error(`No tracked groups for account ${accountId}. Enable group tracking in the admin UI first.`);
+  if (!group)
+    throw new Error(
+      `No tracked groups for account ${accountId}. Enable group tracking in the admin UI first.`,
+    );
 
   const context: Awaited<ReturnType<typeof launchWeiboContext>> = await launchWeiboContext(
     { ...config, headless: true },
     String(account.profileDir || config.profileDir),
   );
   try {
-    const page: Page = context.pages()[0] || await context.newPage();
+    const page: Page = context.pages()[0] || (await context.newPage());
     const origin: string = new URL(config.chatUrl).origin;
     await gotoWithRetry(page, `${origin}/robots.txt`, 6, 'probe-history');
     await page.waitForTimeout(3000);
 
-    const latest: Awaited<ReturnType<typeof queryGroupMessages>> = await queryGroupMessages(page, group.groupId, '0', 20);
+    const latest: Awaited<ReturnType<typeof queryGroupMessages>> = await queryGroupMessages(
+      page,
+      group.groupId,
+      '0',
+      20,
+    );
     const latestIds: Array<string | number> = latest.messages?.map((message) => message.id) || [];
-    log.info({ result: latest.result, keys: Object.keys(latest), count: latestIds.length, first: latestIds[0], last: latestIds.at(-1) }, 'latest messages');
+    log.info(
+      {
+        result: latest.result,
+        keys: Object.keys(latest),
+        count: latestIds.length,
+        first: latestIds[0],
+        last: latestIds.at(-1),
+      },
+      'latest messages',
+    );
 
     const oldest = latestIds[0];
     if (oldest) {
-      const older: Awaited<ReturnType<typeof queryGroupMessages>> = await queryGroupMessages(page, group.groupId, String(oldest), 20);
+      const older: Awaited<ReturnType<typeof queryGroupMessages>> = await queryGroupMessages(
+        page,
+        group.groupId,
+        String(oldest),
+        20,
+      );
       const olderIds: Array<string | number> = older.messages?.map((message) => message.id) || [];
-      log.info({ result: older.result, keys: Object.keys(older), count: olderIds.length, first: olderIds[0], last: olderIds.at(-1) }, 'older messages');
+      log.info(
+        {
+          result: older.result,
+          keys: Object.keys(older),
+          count: olderIds.length,
+          first: olderIds[0],
+          last: olderIds.at(-1),
+        },
+        'older messages',
+      );
     }
   } finally {
     await context.close();

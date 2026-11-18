@@ -22,12 +22,23 @@ class RecoveryClock {
 
 test('malformed probe refreshes startup session, validates profile, and closes governor', async () => {
   const clock = new RecoveryClock();
-  const governor = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 10, cooldownMaxMs: 100, jitterRatio: 0, clock });
+  const governor = new AccountSessionGovernor({
+    mode: 'enforce',
+    cooldownBaseMs: 10,
+    cooldownMaxMs: 100,
+    jitterRatio: 0,
+    clock,
+  });
   governor.recordOutcome('job', 'auth');
   clock.advance(10);
 
   const probeError = new WeiboApiError('primary info response was malformed', 'malformed');
-  await assert.rejects(governor.executeProbe(async () => { throw probeError; }), WeiboApiError);
+  await assert.rejects(
+    governor.executeProbe(async () => {
+      throw probeError;
+    }),
+    WeiboApiError,
+  );
   assert.equal(governor.sessionStatus, 'degraded');
   assert.equal(governor.breakerState, 'half-open');
 
@@ -37,7 +48,9 @@ test('malformed probe refreshes startup session, validates profile, and closes g
       calls.push('refresh');
       assert.equal(governor.breakerState, 'open', 'refresh starts while governor is paused');
     },
-    syncCookies: async () => { calls.push('cookies'); },
+    syncCookies: async () => {
+      calls.push('cookies');
+    },
     queryPrimaryInfo: async () => {
       calls.push('profile');
       return { profile: { id: '8014516591' } };
@@ -48,17 +61,32 @@ test('malformed probe refreshes startup session, validates profile, and closes g
   assert.deepEqual(calls, ['refresh', 'cookies', 'profile']);
   assert.equal(governor.sessionStatus, 'active');
   assert.equal(governor.breakerState, 'closed');
-  assert.equal(governor.snapshot().metrics.breakerTrips, 1, 'historical trip remains observable after recovery');
+  assert.equal(
+    governor.snapshot().metrics.breakerTrips,
+    1,
+    'historical trip remains observable after recovery',
+  );
 });
 
 test('failed refresh, cookie sync, or profile validation keeps governor degraded/open and applies cooldown', async () => {
   for (const failure of ['refresh', 'cookies', 'profile'] as const) {
     const clock = new RecoveryClock();
-    const governor = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 10, cooldownMaxMs: 100, jitterRatio: 0, clock });
+    const governor = new AccountSessionGovernor({
+      mode: 'enforce',
+      cooldownBaseMs: 10,
+      cooldownMaxMs: 100,
+      jitterRatio: 0,
+      clock,
+    });
     governor.recordOutcome('job', 'auth');
     clock.advance(10);
     const probeError = new WeiboApiError('primary info response was malformed', 'malformed');
-    await assert.rejects(governor.executeProbe(async () => { throw probeError; }), WeiboApiError);
+    await assert.rejects(
+      governor.executeProbe(async () => {
+        throw probeError;
+      }),
+      WeiboApiError,
+    );
 
     const calls: string[] = [];
     const recovered = await recoverSessionAfterProbeFailure(governor, probeError, {
@@ -96,16 +124,31 @@ test('failed refresh, cookie sync, or profile validation keeps governor degraded
 test('explicit auth/risk probe failures never trigger login refresh recovery', async () => {
   for (const code of ['auth', 'risk-control'] as const) {
     const clock = new RecoveryClock();
-    const governor = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 10, cooldownMaxMs: 100, jitterRatio: 0, clock });
+    const governor = new AccountSessionGovernor({
+      mode: 'enforce',
+      cooldownBaseMs: 10,
+      cooldownMaxMs: 100,
+      jitterRatio: 0,
+      clock,
+    });
     governor.recordOutcome('job', code === 'auth' ? 'auth' : 'risk');
     clock.advance(10);
     const probeError = new WeiboApiError(`primary info ${code}`, code);
-    await assert.rejects(governor.executeProbe(async () => { throw probeError; }), WeiboApiError);
+    await assert.rejects(
+      governor.executeProbe(async () => {
+        throw probeError;
+      }),
+      WeiboApiError,
+    );
     const calls: string[] = [];
 
     const recovered = await recoverSessionAfterProbeFailure(governor, probeError, {
-      refreshSession: async () => { calls.push('refresh'); },
-      syncCookies: async () => { calls.push('cookies'); },
+      refreshSession: async () => {
+        calls.push('refresh');
+      },
+      syncCookies: async () => {
+        calls.push('cookies');
+      },
       queryPrimaryInfo: async () => {
         calls.push('profile');
         return { profile: { id: 'never-used' } };
@@ -139,8 +182,12 @@ test('runtime recovery helper performs no actions outside the enforce half-open 
   for (const governor of cases) {
     const calls: string[] = [];
     const recovered = await recoverSessionAfterProbeFailure(governor, probeError, {
-      refreshSession: async () => { calls.push('refresh'); },
-      syncCookies: async () => { calls.push('cookies'); },
+      refreshSession: async () => {
+        calls.push('refresh');
+      },
+      syncCookies: async () => {
+        calls.push('cookies');
+      },
       queryPrimaryInfo: async () => {
         calls.push('profile');
         return { profile: { id: 'never-used' } };
@@ -155,11 +202,22 @@ test('runtime recovery helper performs no actions outside the enforce half-open 
 test('concurrent auth/risk during refresh invalidates recovery before profile success', async () => {
   for (const code of ['auth', 'risk-control'] as const) {
     const clock = new RecoveryClock();
-    const governor = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 10, cooldownMaxMs: 100, jitterRatio: 0, clock });
+    const governor = new AccountSessionGovernor({
+      mode: 'enforce',
+      cooldownBaseMs: 10,
+      cooldownMaxMs: 100,
+      jitterRatio: 0,
+      clock,
+    });
     governor.recordOutcome('job', 'auth');
     clock.advance(10);
     const probeError = new WeiboApiError('primary info response was malformed', 'malformed');
-    await assert.rejects(governor.executeProbe(async () => { throw probeError; }), WeiboApiError);
+    await assert.rejects(
+      governor.executeProbe(async () => {
+        throw probeError;
+      }),
+      WeiboApiError,
+    );
 
     const calls: string[] = [];
     const recovered = await recoverSessionAfterProbeFailure(governor, probeError, {
@@ -170,7 +228,9 @@ test('concurrent auth/risk during refresh invalidates recovery before profile su
           new WeiboApiError(code === 'auth' ? 'login required' : 'verification required', code),
         );
       },
-      syncCookies: async () => { calls.push('cookies'); },
+      syncCookies: async () => {
+        calls.push('cookies');
+      },
       queryPrimaryInfo: async () => {
         calls.push('profile');
         return { profile: { id: 'fresh-profile' } };
@@ -200,7 +260,12 @@ test('successful recovery preserves an independent rate-limit pacing window', as
   governor.recordOutcome('job', 'auth');
   clock.advance(1000);
   const probeError = new WeiboApiError('primary info response was malformed', 'malformed');
-  await assert.rejects(governor.executeProbe(async () => { throw probeError; }), WeiboApiError);
+  await assert.rejects(
+    governor.executeProbe(async () => {
+      throw probeError;
+    }),
+    WeiboApiError,
+  );
 
   const recovered = await recoverSessionAfterProbeFailure(governor, probeError, {
     refreshSession: async () => undefined,

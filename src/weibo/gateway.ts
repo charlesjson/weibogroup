@@ -1,6 +1,12 @@
 import type { Page } from 'playwright';
 import type { ChatDatabase } from '../db/index.js';
-import { assertQueryMessagesResult, classifyWeiboFailure, queryGroupMessages, type QueryMessagesResult, WeiboApiError } from './api.js';
+import {
+  assertQueryMessagesResult,
+  classifyWeiboFailure,
+  queryGroupMessages,
+  type QueryMessagesResult,
+  WeiboApiError,
+} from './api.js';
 import { cookieHeaderFor } from './cookies.js';
 import { queryMessagesUrl } from './urls.js';
 
@@ -15,8 +21,12 @@ import { queryMessagesUrl } from './urls.js';
  * a valid page or a typed `WeiboApiError`.
  */
 export interface WeiboGateway {
-  queryMessages(groupId: string, maxMid: string, count: number,
-    onTiming?: (timing: { governorWaitMs: number; upstreamMs: number }) => void): Promise<QueryMessagesResult>;
+  queryMessages(
+    groupId: string,
+    maxMid: string,
+    count: number,
+    onTiming?: (timing: { governorWaitMs: number; upstreamMs: number }) => void,
+  ): Promise<QueryMessagesResult>;
 }
 
 /** Production implementation backed by the account's logged-in Playwright page. */
@@ -38,7 +48,8 @@ export function createCookieWeiboGateway(db: CookieGatewayDb, accountId: string)
 
       const requestUrl = queryMessagesUrl(groupId, maxMid, count);
       const cookie = cookieHeaderFor(account, requestUrl);
-      if (!cookie) throw new Error('No saved Weibo cookies for this account. Run collector after logging in.');
+      if (!cookie)
+        throw new Error('No saved Weibo cookies for this account. Run collector after logging in.');
 
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), DEFAULT_REQUEST_TIMEOUT_MS);
@@ -59,18 +70,12 @@ export function createCookieWeiboGateway(db: CookieGatewayDb, accountId: string)
           parsed = raw ? JSON.parse(raw) : null;
         } catch {
           const code = classifyWeiboFailure({ status: response.status, rawText: raw });
-          throw new WeiboApiError(
-            `Weibo returned non-JSON data (HTTP ${response.status}, ${code})`,
-            code,
-          );
+          throw new WeiboApiError(`Weibo returned non-JSON data (HTTP ${response.status}, ${code})`, code);
         }
 
         if (!response.ok) {
           const code = classifyWeiboFailure({ status: response.status, body: parsed, rawText: raw });
-          throw new WeiboApiError(
-            `Weibo request failed (HTTP ${response.status}, ${code})`,
-            code,
-          );
+          throw new WeiboApiError(`Weibo request failed (HTTP ${response.status}, ${code})`, code);
         }
 
         assertQueryMessagesResult(groupId, parsed);
@@ -78,7 +83,10 @@ export function createCookieWeiboGateway(db: CookieGatewayDb, accountId: string)
       } catch (error) {
         if (error instanceof WeiboApiError) throw error;
         if (error instanceof Error && error.name === 'AbortError') {
-          throw new WeiboApiError(`query_messages timed out after ${DEFAULT_REQUEST_TIMEOUT_MS}ms`, 'timeout');
+          throw new WeiboApiError(
+            `query_messages timed out after ${DEFAULT_REQUEST_TIMEOUT_MS}ms`,
+            'timeout',
+          );
         }
         throw error;
       } finally {

@@ -22,9 +22,9 @@ async function interact(control: Locator, valueIndex: number): Promise<string> {
   // are visible but inert, and an unbounded wait there would eat the whole
   // test budget. Failures surface as transient and the monkey moves on.
   if (info.tag === 'select') {
-    const values = await control.locator('option:not(:disabled)').evaluateAll((options) =>
-      options.map((option) => (option as HTMLOptionElement).value),
-    );
+    const values = await control
+      .locator('option:not(:disabled)')
+      .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value));
     if (values.length) await control.selectOption(values[valueIndex % values.length], { timeout: 2_000 });
     return `select ${values[valueIndex % Math.max(1, values.length)] ?? ''}`;
   }
@@ -45,8 +45,12 @@ async function monkey(page: Page, url: string, seed: number, steps: number): Pro
   const errors: string[] = [];
   const actions: string[] = [];
   page.on('pageerror', (error) => errors.push(`pageerror: ${error.message}`));
-  page.on('console', (message) => { if (message.type() === 'error') errors.push(`console: ${message.text()}`); });
-  page.on('requestfailed', (request) => errors.push(`request: ${request.url()} ${request.failure()?.errorText}`));
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(`console: ${message.text()}`);
+  });
+  page.on('requestfailed', (request) =>
+    errors.push(`request: ${request.url()} ${request.failure()?.errorText}`),
+  );
   page.on('dialog', (dialog) => dialog.accept());
   await installMockApi(page);
   await page.goto(url);
@@ -67,7 +71,9 @@ async function monkey(page: Page, url: string, seed: number, steps: number): Pro
     } catch (error) {
       // A click can legitimately replace its own component. Detached-element
       // races are retried on the next step; browser/Vue errors remain fatal.
-      actions.push(`${step + 1}. transient: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
+      actions.push(
+        `${step + 1}. transient: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`,
+      );
     }
     await page.waitForTimeout(25);
     await expect(page.locator('#app'), `app disappeared after:\n${actions.join('\n')}`).not.toBeEmpty();

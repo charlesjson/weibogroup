@@ -14,16 +14,25 @@ test.beforeEach(async ({ page }) => {
 test('keeps messages and composer inside their column when the viewport changes', async ({ page }) => {
   for (const width of [2560, 1982, 1440, 1280, 1024, 960, 768, 390, 1440]) {
     await page.setViewportSize({ width, height: 1000 });
-    await expect.poll(async () => page.evaluate(() => {
-      const column = document.querySelector('.message-column')!.getBoundingClientRect();
-      const selectors = ['.composer', '.composer textarea', '.composer-actions', '.messages-wrapper'];
-      return selectors.every((selector) => {
-        const element = document.querySelector(selector)!;
-        const rect = element.getBoundingClientRect();
-        return rect.left >= column.left - 1 && rect.right <= column.right + 1
-          && element.scrollWidth <= element.clientWidth + 1;
-      });
-    }), { message: `Chat contents must fit at ${width}px` }).toBe(true);
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => {
+            const column = document.querySelector('.message-column')!.getBoundingClientRect();
+            const selectors = ['.composer', '.composer textarea', '.composer-actions', '.messages-wrapper'];
+            return selectors.every((selector) => {
+              const element = document.querySelector(selector)!;
+              const rect = element.getBoundingClientRect();
+              return (
+                rect.left >= column.left - 1 &&
+                rect.right <= column.right + 1 &&
+                element.scrollWidth <= element.clientWidth + 1
+              );
+            });
+          }),
+        { message: `Chat contents must fit at ${width}px` },
+      )
+      .toBe(true);
   }
 });
 
@@ -31,7 +40,9 @@ test('loads accounts, groups, messages, links and recalled state', async ({ page
   await expect(page.getByRole('heading', { name: '产品群' })).toBeVisible();
   await expect(page.getByText('测试账号 · 5 条消息')).toBeVisible();
   await expect(page.locator('#message-1001').getByText('服务运行正常')).toBeVisible();
-  await expect(page.locator('#message-1001').getByRole('link', { name: 'https://example.com' })).toHaveAttribute('target', '_blank');
+  await expect(
+    page.locator('#message-1001').getByRole('link', { name: 'https://example.com' }),
+  ).toHaveAttribute('target', '_blank');
   await expect(page.getByText('已撤回', { exact: true })).toBeVisible();
   await expect(page.getByText('系统提示', { exact: true })).toBeVisible();
   await expect(page.getByText('张三加入群聊')).toBeVisible();
@@ -51,7 +62,9 @@ test('loads accounts, groups, messages, links and recalled state', async ({ page
   await page.getByTitle('收起', { exact: true }).click();
   await expect(page.locator('.account-rail')).toHaveClass(/collapsed/);
   await expect(page.locator('.app-shell')).toHaveClass(/rail-collapsed/);
-  await expect.poll(async () => (await page.locator('.workspace').boundingBox())?.x ?? 0).toBeLessThan(expandedWorkspaceX - 150);
+  await expect
+    .poll(async () => (await page.locator('.workspace').boundingBox())?.x ?? 0)
+    .toBeLessThan(expandedWorkspaceX - 150);
 });
 
 test('plays AMR audio through the mp3 proxy while original actions stay unchanged', async ({ page }) => {
@@ -75,13 +88,12 @@ test('renders a Weibo dynamic emoji through the account-scoped asset proxy', asy
     'src',
     `/api/ui/assets/proxy?accountId=acc-1&url=${encodeURIComponent(dynamicEmojiUrl)}`,
   );
-  await expect(page.locator('#message-1005 .message-content > .quote-block .weibo-dynamic-emoji img'))
-    .toHaveAttribute('alt', '微博动态表情');
-  await expect(page.locator('#message-1005 .message-content > .quote-block .weibo-dynamic-emoji img'))
-    .toHaveAttribute(
-      'src',
-      `/api/ui/assets/proxy?accountId=acc-1&url=${encodeURIComponent(dynamicEmojiUrl)}`,
-    );
+  await expect(
+    page.locator('#message-1005 .message-content > .quote-block .weibo-dynamic-emoji img'),
+  ).toHaveAttribute('alt', '微博动态表情');
+  await expect(
+    page.locator('#message-1005 .message-content > .quote-block .weibo-dynamic-emoji img'),
+  ).toHaveAttribute('src', `/api/ui/assets/proxy?accountId=acc-1&url=${encodeURIComponent(dynamicEmojiUrl)}`);
 });
 
 test('keeps the original dynamic emoji URL when its image cannot be loaded', async ({ page }) => {
@@ -122,7 +134,9 @@ test('renders a quoted sender inline and jumps to the linked source', async ({ p
   await expect(page.locator('#message-1001')).toHaveClass(/message-highlight/);
 });
 
-test('loads a quoted source through the context window when it is outside the current history window', async ({ page }) => {
+test('loads a quoted source through the context window when it is outside the current history window', async ({
+  page,
+}) => {
   await page.goto('/?accountId=acc-1&groupId=group-1&messageId=1005');
   const quote = page.locator('#message-1005 .message-content > .quote-block');
   await expect(quote).toBeVisible();
@@ -156,7 +170,10 @@ test('logs in with the shared username and password session', async ({ page }) =
   await page.route('**/api/auth/me', async (route) => {
     return authenticated
       ? route.fulfill({ json: { user: { id: 'viewer-user', username: 'viewer', role: 'user' } } })
-      : route.fulfill({ status: 401, json: { code: 'AUTHENTICATION_REQUIRED', error: 'A valid user session is required' } });
+      : route.fulfill({
+          status: 401,
+          json: { code: 'AUTHENTICATION_REQUIRED', error: 'A valid user session is required' },
+        });
   });
   await page.route('**/api/auth/login', async (route) => {
     submitted = route.request().postDataJSON() as Record<string, unknown>;
@@ -187,12 +204,16 @@ test('logs in with the shared username and password session', async ({ page }) =
 test('registers an ordinary intranet user after the administrator exists', async ({ page }) => {
   let authenticated = false;
   let submitted: Record<string, unknown> = {};
-  await page.route('**/api/auth/me', (route) => authenticated
-    ? route.fulfill({ json: { user: { id: 'member-user', username: 'member', role: 'user' } } })
-    : route.fulfill({ status: 401, json: { code: 'AUTHENTICATION_REQUIRED' } }));
-  await page.route('**/api/auth/status', (route) => route.fulfill({
-    json: { setupRequired: false, registrationEnabled: true },
-  }));
+  await page.route('**/api/auth/me', (route) =>
+    authenticated
+      ? route.fulfill({ json: { user: { id: 'member-user', username: 'member', role: 'user' } } })
+      : route.fulfill({ status: 401, json: { code: 'AUTHENTICATION_REQUIRED' } }),
+  );
+  await page.route('**/api/auth/status', (route) =>
+    route.fulfill({
+      json: { setupRequired: false, registrationEnabled: true },
+    }),
+  );
   await page.route('**/api/auth/register', (route) => {
     submitted = route.request().postDataJSON() as Record<string, unknown>;
     authenticated = true;
@@ -212,14 +233,18 @@ test('registers an ordinary intranet user after the administrator exists', async
 });
 
 test('returns to the login gate when the established browser session expires', async ({ page }) => {
-  await page.route('**/api/auth/me', (route) => route.fulfill({
-    status: 401,
-    json: { code: 'AUTHENTICATION_REQUIRED', error: 'A valid user session is required' },
-  }));
-  await page.route('**/api/ui/accounts/*/groups/*/messages', (route) => route.fulfill({
-    status: 401,
-    json: { code: 'UI_SESSION_REQUIRED', error: 'A signed browser session is required' },
-  }));
+  await page.route('**/api/auth/me', (route) =>
+    route.fulfill({
+      status: 401,
+      json: { code: 'AUTHENTICATION_REQUIRED', error: 'A valid user session is required' },
+    }),
+  );
+  await page.route('**/api/ui/accounts/*/groups/*/messages', (route) =>
+    route.fulfill({
+      status: 401,
+      json: { code: 'UI_SESSION_REQUIRED', error: 'A signed browser session is required' },
+    }),
+  );
 
   await page.locator('.composer textarea').fill('session expired');
   await page.getByRole('button', { name: '发送', exact: true }).click();
@@ -231,15 +256,19 @@ test('returns to the login gate when the established browser session expires', a
 test('first intranet setup registers the administrator without a deployment token', async ({ page }) => {
   let authenticated = false;
   let submitted: Record<string, unknown> = {};
-  await page.route('**/api/auth/me', (route) => authenticated
-    ? route.fulfill({ json: { user: { id: 'legacy-owner', username: 'first-admin', role: 'admin' } } })
-    : route.fulfill({
-      status: 401,
-      json: { code: 'AUTHENTICATION_REQUIRED', error: 'A valid user session is required' },
-    }));
-  await page.route('**/api/auth/status', (route) => route.fulfill({
-    json: { setupRequired: true, registrationEnabled: true },
-  }));
+  await page.route('**/api/auth/me', (route) =>
+    authenticated
+      ? route.fulfill({ json: { user: { id: 'legacy-owner', username: 'first-admin', role: 'admin' } } })
+      : route.fulfill({
+          status: 401,
+          json: { code: 'AUTHENTICATION_REQUIRED', error: 'A valid user session is required' },
+        }),
+  );
+  await page.route('**/api/auth/status', (route) =>
+    route.fulfill({
+      json: { setupRequired: true, registrationEnabled: true },
+    }),
+  );
   await page.route('**/api/auth/register', (route) => {
     submitted = route.request().postDataJSON() as Record<string, unknown>;
     authenticated = true;
@@ -276,21 +305,20 @@ test('searches, navigates to a result and supports Ctrl+F focus', async ({ page 
 
 test('includes the browser session cookie on message search requests', async ({ page }) => {
   const api = await installMockApi(page);
-  await page.context().addCookies([{
-    name: 'wg_session',
-    value: 'e2e-session',
-    url: 'http://127.0.0.1:5173',
-    httpOnly: true,
-  }]);
+  await page.context().addCookies([
+    {
+      name: 'wg_session',
+      value: 'e2e-session',
+      url: 'http://127.0.0.1:5173',
+      httpOnly: true,
+    },
+  ]);
   await page.evaluate(() => {
     const originalFetch: typeof window.fetch = window.fetch.bind(window);
     const state = window as Window & { __searchCredentials?: RequestCredentials };
     window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const requestUrl: string = typeof input === 'string'
-        ? input
-        : input instanceof URL
-          ? input.toString()
-          : input.url;
+      const requestUrl: string =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (new URL(requestUrl, window.location.origin).pathname === '/api/ui/messages') {
         state.__searchCredentials = init?.credentials;
       }
@@ -299,26 +327,38 @@ test('includes the browser session cookie on message search requests', async ({ 
   });
 
   await page.getByPlaceholder(/搜索消息/).fill('运行');
-  await expect.poll(async (): Promise<string> => (
-    await page.evaluate(() => (window as Window & { __searchCredentials?: RequestCredentials }).__searchCredentials ?? '')
-  )).toBe('include');
-  await expect.poll(async (): Promise<string> => {
-    const request = api.requestsFor('GET', '/api/ui/messages').find((candidate) => (
-      new URL(candidate.url()).searchParams.get('q') === '运行'
-    ));
-    if (!request) return '';
-    const headers: Record<string, string> = await request.allHeaders();
-    return headers.cookie ?? '';
-  }).toContain('wg_session=e2e-session');
+  await expect
+    .poll(
+      async (): Promise<string> =>
+        await page.evaluate(
+          () => (window as Window & { __searchCredentials?: RequestCredentials }).__searchCredentials ?? '',
+        ),
+    )
+    .toBe('include');
+  await expect
+    .poll(async (): Promise<string> => {
+      const request = api
+        .requestsFor('GET', '/api/ui/messages')
+        .find((candidate) => new URL(candidate.url()).searchParams.get('q') === '运行');
+      if (!request) return '';
+      const headers: Record<string, string> = await request.allHeaders();
+      return headers.cookie ?? '';
+    })
+    .toContain('wg_session=e2e-session');
 });
 
 test('does not issue duplicate message searches for one input value', async ({ page }) => {
   const api = await installMockApi(page);
   await page.getByPlaceholder(/搜索消息/).fill('辅');
 
-  await expect.poll(() => api.requestsFor('GET', '/api/ui/messages').filter((request) => (
-    new URL(request.url()).searchParams.get('q') === '辅'
-  )).length).toBe(1);
+  await expect
+    .poll(
+      () =>
+        api
+          .requestsFor('GET', '/api/ui/messages')
+          .filter((request) => new URL(request.url()).searchParams.get('q') === '辅').length,
+    )
+    .toBe(1);
 });
 
 test('runs the full message search when the query is submitted', async ({ page }) => {
@@ -327,9 +367,14 @@ test('runs the full message search when the query is submitted', async ({ page }
   await search.fill('辅');
   await search.press('Enter');
 
-  await expect.poll(() => api.requestsFor('GET', '/api/ui/messages').filter((request) => (
-    new URL(request.url()).searchParams.get('q') === '辅'
-  )).length).toBe(1);
+  await expect
+    .poll(
+      () =>
+        api
+          .requestsFor('GET', '/api/ui/messages')
+          .filter((request) => new URL(request.url()).searchParams.get('q') === '辅').length,
+    )
+    .toBe(1);
   const fullSearch = api.requestsFor('GET', '/api/ui/messages').find((request) => {
     const params = new URL(request.url()).searchParams;
     return params.get('q') === '辅' && params.get('limit') === '120';
@@ -340,12 +385,14 @@ test('runs the full message search when the query is submitted', async ({ page }
 
 test('ignores a date jump from the previous group', async ({ page }) => {
   const requests: string[] = [];
-  page.on('request', request => {
+  page.on('request', (request) => {
     if (request.url().includes('/messages/context?')) requests.push(request.url());
   });
   let release!: () => void;
-  const delayed = new Promise<void>(resolve => { release = resolve; });
-  await page.route('**/api/ui/messages/jump?*', async route => {
+  const delayed = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**/api/ui/messages/jump?*', async (route) => {
     await delayed;
     await route.fulfill({ json: { messageId: '1001' } });
   });
@@ -356,10 +403,14 @@ test('ignores a date jump from the previous group', async ({ page }) => {
   await started;
   await page.locator('.group-row').filter({ hasText: '闲聊群' }).click();
   await expect(page.getByRole('heading', { name: '闲聊群' })).toBeVisible();
-  const finished = page.waitForEvent('requestfinished', request => request.url().includes('/messages/jump?'));
+  const finished = page.waitForEvent('requestfinished', (request) =>
+    request.url().includes('/messages/jump?'),
+  );
   release();
   await finished;
-  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await page.evaluate(
+    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+  );
 
   expect(requests).toEqual([]);
   expect(new URL(page.url()).searchParams.get('groupId')).toBe('group-2');
@@ -387,8 +438,8 @@ test('jumps by date and sends a text message', async ({ page }) => {
 test('previews and sends an image from the selected group', async ({ page }) => {
   const api = await installMockApi(page);
   const image = Buffer.from(
-    '89504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b55'
-      + '0000000a49444154789c636800000082008177cd72b60000000049454e44ae426082',
+    '89504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b55' +
+      '0000000a49444154789c636800000082008177cd72b60000000049454e44ae426082',
     'hex',
   );
   await page.evaluate(() => {
@@ -418,9 +469,11 @@ test('previews and sends an image from the selected group', async ({ page }) => 
     mimeType: 'image/png',
     buffer: image,
   });
-  await expect.poll(async () => page.evaluate(() => (
-    (window as Window & { __revokedObjectUrls?: string[] }).__revokedObjectUrls ?? []
-  ))).toContain(firstPreviewUrl);
+  await expect
+    .poll(async () =>
+      page.evaluate(() => (window as Window & { __revokedObjectUrls?: string[] }).__revokedObjectUrls ?? []),
+    )
+    .toContain(firstPreviewUrl);
 
   await page.locator('.composer-image-preview .image-cancel').click();
   await expect(page.locator('.composer-image-preview')).toHaveCount(0);
@@ -448,10 +501,12 @@ test('previews and sends an image from the selected group', async ({ page }) => 
 });
 
 test('distinguishes a date-jump request failure from an empty date', async ({ page }) => {
-  await page.route('**/api/ui/messages/jump?*', (route) => route.fulfill({
-    status: 500,
-    json: { code: 'INTERNAL_ERROR', error: 'Internal server error' },
-  }));
+  await page.route('**/api/ui/messages/jump?*', (route) =>
+    route.fulfill({
+      status: 500,
+      json: { code: 'INTERNAL_ERROR', error: 'Internal server error' },
+    }),
+  );
 
   await page.getByTitle('跳转到指定日期').fill('2026-07-01');
   await page.getByTitle('跳转到该日期最早消息').click();
@@ -512,11 +567,12 @@ test('fetches raw quote content before replying to a nested message', async ({ p
   const sendPath = '/api/ui/accounts/acc-1/groups/group-1/messages';
   await expect.poll(() => api.requestsFor('POST', sendPath).length).toBe(1);
   expect(api.requestsFor('POST', sendPath)[0]!.postDataJSON()).toEqual({
-    content: '「@王五:「服务运行正常 https://example.com」\n'
-      + '- - - - - - - - - - - - - - -\n'
-      + '@王五 引用后的回复」\n'
-      + '- - - - - - - - - - - - - - -\n'
-      + '再次回复',
+    content:
+      '「@王五:「服务运行正常 https://example.com」\n' +
+      '- - - - - - - - - - - - - - -\n' +
+      '@王五 引用后的回复」\n' +
+      '- - - - - - - - - - - - - - -\n' +
+      '再次回复',
   });
 });
 
@@ -550,7 +606,7 @@ test('copies mouse-selected text from the message context menu', async ({ page }
   // layouts, putting its vertical midpoint on a link or a different line.
   const box = await content.evaluate((element) => {
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT, {
-      acceptNode: (node) => node.textContent?.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
+      acceptNode: (node) => (node.textContent?.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP),
     });
     const text = walker.nextNode()!;
     const range = document.createRange();
@@ -589,7 +645,9 @@ test('switches the complete viewer UI to English', async ({ page }) => {
 
 test('shows request failures and remains usable at a mobile viewport', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.route('**/api/ui/accounts/*/groups/*/messages', (route) => route.fulfill({ status: 500, json: { error: '发送被拒绝' } }));
+  await page.route('**/api/ui/accounts/*/groups/*/messages', (route) =>
+    route.fulfill({ status: 500, json: { error: '发送被拒绝' } }),
+  );
   await startReply(page);
   const composer = page.locator('.composer textarea');
   await composer.fill('失败消息');
@@ -604,22 +662,24 @@ test('shows request failures and remains usable at a mobile viewport', async ({ 
 test('keeps AI job errors recoverable and separates retry from status polling', async ({ page }) => {
   let summaryAttempts = 0;
   let secondJobPolls = 0;
-  await page.route('**/api/ui/ai/context', (route) => route.fulfill({
-    json: {
-      enabled: true,
-      provider: 'custom',
-      baseUrl: 'https://provider.test/v1',
-      configured: true,
-      model: 'test-model',
-      groupName: '产品群',
-      from: '2026-07-01',
-      to: '2026-07-01',
-      messageCount: 4,
-      sampledMessageCount: 4,
-      truncated: false,
-      openGapCount: 0,
-    },
-  }));
+  await page.route('**/api/ui/ai/context', (route) =>
+    route.fulfill({
+      json: {
+        enabled: true,
+        provider: 'custom',
+        baseUrl: 'https://provider.test/v1',
+        configured: true,
+        model: 'test-model',
+        groupName: '产品群',
+        from: '2026-07-01',
+        to: '2026-07-01',
+        messageCount: 4,
+        sampledMessageCount: 4,
+        truncated: false,
+        openGapCount: 0,
+      },
+    }),
+  );
   await page.route('**/api/ui/ai/summary', (route) => {
     summaryAttempts += 1;
     return route.fulfill({
@@ -642,25 +702,27 @@ test('keeps AI job errors recoverable and separates retry from status polling', 
       },
     });
   });
-  await page.route('**/api/ui/ai/jobs/ai-failed-job', (route) => route.fulfill({
-    json: {
-      id: 'ai-failed-job',
-      reused: false,
-      kind: 'summary',
-      status: 'failed',
-      question: null,
-      messageCount: 4,
-      sampledMessageCount: 4,
-      processedChunks: 0,
-      totalChunks: 1,
-      usedMessageCount: 0,
-      truncated: false,
-      model: null,
-      content: null,
-      errorCode: 'LLM_PROVIDER_TIMEOUT',
-      error: 'provider unavailable',
-    },
-  }));
+  await page.route('**/api/ui/ai/jobs/ai-failed-job', (route) =>
+    route.fulfill({
+      json: {
+        id: 'ai-failed-job',
+        reused: false,
+        kind: 'summary',
+        status: 'failed',
+        question: null,
+        messageCount: 4,
+        sampledMessageCount: 4,
+        processedChunks: 0,
+        totalChunks: 1,
+        usedMessageCount: 0,
+        truncated: false,
+        model: null,
+        content: null,
+        errorCode: 'LLM_PROVIDER_TIMEOUT',
+        error: 'provider unavailable',
+      },
+    }),
+  );
   await page.route('**/api/ui/ai/jobs/ai-retry-job', (route) => {
     secondJobPolls += 1;
     const succeeded = secondJobPolls > 1;
@@ -721,7 +783,7 @@ test('a response from the previous query cannot reopen suggestions during deboun
       const response = await original(input, init);
       const url = new URL(input instanceof Request ? input.url : String(input), location.origin);
       if (url.pathname === '/api/ui/messages' && url.searchParams.get('q') === 'old-query') {
-        await new Promise<void>(resolve => {
+        await new Promise<void>((resolve) => {
           (window as Window & { releaseOldSearch?: () => void }).releaseOldSearch = resolve;
         });
       }
@@ -731,7 +793,11 @@ test('a response from the previous query cannot reopen suggestions during deboun
   const search = page.getByPlaceholder(/搜索消息/);
   await search.fill('old-query');
   await page.clock.fastForward(250);
-  await expect.poll(() => page.evaluate(() => Boolean((window as Window & { releaseOldSearch?: () => void }).releaseOldSearch))).toBe(true);
+  await expect
+    .poll(() =>
+      page.evaluate(() => Boolean((window as Window & { releaseOldSearch?: () => void }).releaseOldSearch)),
+    )
+    .toBe(true);
   await search.fill('new-query');
   await page.evaluate(() => (window as Window & { releaseOldSearch?: () => void }).releaseOldSearch?.());
   await page.clock.fastForward(249);

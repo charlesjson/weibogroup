@@ -38,23 +38,23 @@ function onSourceClick(event: MouseEvent): void {
   emit('source-click', props.sourceMessageId);
 }
 
-const bodySegments = computed<HighlightedWeiboSegment[]>(() => highlightWeiboSegments(
-  props.quote.text,
-  projectContentHighlights(props.quote.text, props.highlights, props.source),
-));
-const senderLabel = computed<string>(() => props.quotedBy ? `@${props.quotedBy}` : '');
-const senderParts = computed<HighlightTextPart[]>(() => highlightTextParts(
-  senderLabel.value,
-  projectQuoteSenderHighlights(
-    senderLabel.value,
-    props.highlights,
-    props.senderSource,
+const bodySegments = computed<HighlightedWeiboSegment[]>(() =>
+  highlightWeiboSegments(
+    props.quote.text,
+    projectContentHighlights(props.quote.text, props.highlights, props.source),
   ),
-  'content',
-));
-const nestedSource = computed<SearchHighlightSource | undefined>(() => (
-  props.quote.nested ? quoteChildSource(props.source) : undefined
-));
+);
+const senderLabel = computed<string>(() => (props.quotedBy ? `@${props.quotedBy}` : ''));
+const senderParts = computed<HighlightTextPart[]>(() =>
+  highlightTextParts(
+    senderLabel.value,
+    projectQuoteSenderHighlights(senderLabel.value, props.highlights, props.senderSource),
+    'content',
+  ),
+);
+const nestedSource = computed<SearchHighlightSource | undefined>(() =>
+  props.quote.nested ? quoteChildSource(props.source) : undefined,
+);
 </script>
 
 <template>
@@ -77,7 +77,9 @@ const nestedSource = computed<SearchHighlightSource | undefined>(() => (
         :title="$t('viewer.quotedMessageLink')"
         :aria-label="$t('viewer.quotedMessageLink')"
         @click="onSourceClick"
-      >↗</button>
+      >
+        ↗
+      </button>
     </div>
     <div v-if="quote.nested" class="quote-nested">
       <QuoteBlock

@@ -1,8 +1,5 @@
 import type { ChatDatabase } from '../db/index.js';
-import type {
-  AiSummarySchedule,
-  RunnableAiSummaryScheduleRun,
-} from '../db/repo/ai-summary-schedules.js';
+import type { AiSummarySchedule, RunnableAiSummaryScheduleRun } from '../db/repo/ai-summary-schedules.js';
 import { rootLogger } from '../logger.js';
 import { addCalendarDays, localScheduleClock } from '../ai-summary-schedules/time.js';
 
@@ -17,15 +14,21 @@ export type ScheduledSummarySubmissionResult =
 
 export interface AiSummaryScheduleSchedulerOptions {
   db: ChatDatabase;
-  submit: (schedule: AiSummarySchedule, summaryDate: string, scheduleRunId: string) => Promise<ScheduledSummarySubmissionResult>;
+  submit: (
+    schedule: AiSummarySchedule,
+    summaryDate: string,
+    scheduleRunId: string,
+  ) => Promise<ScheduledSummarySubmissionResult>;
   /** Restarts an AI job that survived schedule submission but lost its runner. */
   resumeSubmittedJob?: (jobId: string, ownerUserId: string, now: number) => Promise<void>;
 }
 
 function isDue(schedule: AiSummarySchedule, now: number): boolean {
   const clock = localScheduleClock(now, schedule.timeZone);
-  return schedule.nextRunDate < clock.date
-    || (schedule.nextRunDate === clock.date && clock.time >= schedule.scheduledTime);
+  return (
+    schedule.nextRunDate < clock.date ||
+    (schedule.nextRunDate === clock.date && clock.time >= schedule.scheduledTime)
+  );
 }
 
 function retryDelaySeconds(result: Extract<ScheduledSummarySubmissionResult, { kind: 'deferred' }>): number {
@@ -47,12 +50,18 @@ export class AiSummaryScheduleScheduler {
     if (this.timer !== undefined) return;
     this.timer = setInterval((): void => {
       void this.tick().catch((error: unknown): void => {
-        rootLogger.warn({ err: error instanceof Error ? error.message : String(error) }, 'AI summary schedule tick failed');
+        rootLogger.warn(
+          { err: error instanceof Error ? error.message : String(error) },
+          'AI summary schedule tick failed',
+        );
       });
     }, SCHEDULER_INTERVAL_MS);
     this.timer.unref?.();
     void this.tick().catch((error: unknown): void => {
-      rootLogger.warn({ err: error instanceof Error ? error.message : String(error) }, 'AI summary schedule initial tick failed');
+      rootLogger.warn(
+        { err: error instanceof Error ? error.message : String(error) },
+        'AI summary schedule initial tick failed',
+      );
     });
   }
 
@@ -67,7 +76,7 @@ export class AiSummaryScheduleScheduler {
     try {
       // PostgreSQL is the durable clock source, matching the collector's job
       // leases and avoiding one skewed Viewer process advancing a daily date.
-      const now: number = atEpochSeconds ?? await this.options.db.groups.currentEpoch();
+      const now: number = atEpochSeconds ?? (await this.options.db.groups.currentEpoch());
       await this.options.db.aiSummarySchedules.requeueStaleRuns(now - STALE_RUN_SECONDS, now);
       if (this.options.resumeSubmittedJob) {
         const jobs = await this.options.db.aiSummarySchedules.listRecoverableSubmittedJobs(
@@ -78,7 +87,10 @@ export class AiSummaryScheduleScheduler {
           try {
             await this.options.resumeSubmittedJob(job.jobId, job.ownerUserId, now);
           } catch (error: unknown) {
-            rootLogger.warn({ err: error instanceof Error ? error.message : String(error), jobId: job.jobId }, 'AI summary job resume failed');
+            rootLogger.warn(
+              { err: error instanceof Error ? error.message : String(error), jobId: job.jobId },
+              'AI summary job resume failed',
+            );
           }
         }
       }

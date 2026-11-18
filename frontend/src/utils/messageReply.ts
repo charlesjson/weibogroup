@@ -8,12 +8,15 @@ export interface ReplyTargetDetails {
   sender: string;
 }
 
-type ReplySourceMessage = Pick<Message, 'messageId' | 'accountId' | 'groupId'>
-  & Partial<Pick<Message, 'mediaType' | 'assets' | 'content' | 'senderName' | 'senderUid' | 'quote' | 'rawJson'>>;
+type ReplySourceMessage = Pick<Message, 'messageId' | 'accountId' | 'groupId'> &
+  Partial<
+    Pick<Message, 'mediaType' | 'assets' | 'content' | 'senderName' | 'senderUid' | 'quote' | 'rawJson'>
+  >;
 
 function isImagePlaceholder(message: ReplySourceMessage, content: string): boolean {
-  const hasImage = Number(message.mediaType) === WEIBO_MEDIA_TYPES.IMAGE
-    || message.assets?.some((asset) => asset.assetType === 'image');
+  const hasImage =
+    Number(message.mediaType) === WEIBO_MEDIA_TYPES.IMAGE ||
+    message.assets?.some((asset) => asset.assetType === 'image');
   return Boolean(hasImage && (!content || content === '分享图片'));
 }
 
@@ -37,7 +40,9 @@ export function replyTargetDetails(
   return {
     quotedContent: isImagePlaceholder(message, normalizedContent)
       ? imageFallback.trim()
-      : normalizedContent ? content : mediaFallback.trim(),
+      : normalizedContent
+        ? content
+        : mediaFallback.trim(),
     sender,
   };
 }

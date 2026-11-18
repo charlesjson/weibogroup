@@ -3,7 +3,9 @@ import { safeAssetLink } from './assets';
 import { presentWeiboShare } from './weibo-share';
 
 /** A card owns its explicit links and media; unrelated attachments remain visible. */
-export function presentMessageAssets(message: Pick<Message, 'content' | 'assets'>): ReturnType<typeof presentWeiboShare> {
+export function presentMessageAssets(
+  message: Pick<Message, 'content' | 'assets'>,
+): ReturnType<typeof presentWeiboShare> {
   const presentation = presentWeiboShare(message);
   const links = new Set<string>();
   const media = new Set<string>();
@@ -14,18 +16,25 @@ export function presentMessageAssets(message: Pick<Message, 'content' | 'assets'
       const url = safeAssetLink(value);
       if (url) links.add(url);
     }
-    for (const value of [metadata.thumbnailUrl, metadata.videoUrl, metadata.videoPageUrl, ...(metadata.images ?? [])]) {
+    for (const value of [
+      metadata.thumbnailUrl,
+      metadata.videoUrl,
+      metadata.videoPageUrl,
+      ...(metadata.images ?? []),
+    ]) {
       const url = safeAssetLink(value, false);
       if (url) media.add(url);
     }
   }
   return {
     ...presentation,
-    assets: presentation.assets.filter(asset => {
+    assets: presentation.assets.filter((asset) => {
       if (asset.metadata?.kind || !asset.url) return true;
       const url = safeAssetLink(asset.url);
-      return !(['url', 'scheme'].includes(asset.assetType) && (links.has(url) || media.has(url))
-        || ['image', 'video', 'audio'].includes(asset.assetType) && media.has(url));
+      return !(
+        (['url', 'scheme'].includes(asset.assetType) && (links.has(url) || media.has(url))) ||
+        (['image', 'video', 'audio'].includes(asset.assetType) && media.has(url))
+      );
     }),
     hideContent: presentation.hideContent || links.has(safeAssetLink(message.content?.trim())),
   };

@@ -13,12 +13,22 @@ export const STATUS_OPTIONS = [
 ];
 
 export const KIND_LABEL_KEY: Record<string, string> = {
-  manual: 'admin.ui.jobManual', backfill: 'admin.ui.jobBackfill', catchup: 'admin.ui.jobCatchup', realtime: 'admin.ui.jobRealtime',
-  'initial-backfill': 'admin.ui.jobInitialBackfill', 'profile-sync': 'admin.ui.jobProfileSync',
+  manual: 'admin.ui.jobManual',
+  backfill: 'admin.ui.jobBackfill',
+  catchup: 'admin.ui.jobCatchup',
+  realtime: 'admin.ui.jobRealtime',
+  'initial-backfill': 'admin.ui.jobInitialBackfill',
+  'profile-sync': 'admin.ui.jobProfileSync',
 };
 
 export const STATUS_LABEL_KEY: Record<HistoryJobRuntimeStatus, string> = {
-  queued: 'admin.ui.jobQueued', running: 'admin.ui.jobRunning', paused: 'admin.ui.jobPaused', canceling: 'admin.ui.jobCanceling', canceled: 'admin.ui.jobCanceled', succeeded: 'admin.ui.jobSucceeded', failed: 'admin.ui.jobFailed',
+  queued: 'admin.ui.jobQueued',
+  running: 'admin.ui.jobRunning',
+  paused: 'admin.ui.jobPaused',
+  canceling: 'admin.ui.jobCanceling',
+  canceled: 'admin.ui.jobCanceled',
+  succeeded: 'admin.ui.jobSucceeded',
+  failed: 'admin.ui.jobFailed',
 };
 
 // Statuses that are still in flight — used to enable the stop button and drive the

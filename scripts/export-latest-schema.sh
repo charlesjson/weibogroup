@@ -124,9 +124,9 @@ while IFS= read -r TAG; do
     -v ON_ERROR_STOP=1 \
     -U "$DB_USER" \
     -d "$TEMP_DB" \
-    < "${PROJECT_DIR}/drizzle-pg/${TAG}.sql" \
+    <"${PROJECT_DIR}/drizzle-pg/${TAG}.sql" \
     >/dev/null
-done <<< "$MIGRATION_TAGS"
+done <<<"$MIGRATION_TAGS"
 
 # ChatDatabase uses the current schema for Drizzle's journal. Add one marker at
 # the newest migration timestamp so a restored database does not replay the
@@ -146,7 +146,7 @@ docker exec "$CONTAINER" pg_dump \
   --schema-only \
   --no-owner \
   --no-privileges \
-  > "$TEMP_OUTPUT"
+  >"$TEMP_OUTPUT"
 
 if [ ! -s "$TEMP_OUTPUT" ] || ! grep -Eq '^CREATE TABLE (public\.)?accounts ' "$TEMP_OUTPUT"; then
   echo "导出失败：pg_dump 没有生成预期的 accounts 表。" >&2
@@ -161,7 +161,7 @@ sed -i '1s/^/\\set ON_ERROR_STOP on\n/' "$TEMP_OUTPUT"
 {
   printf '\n-- Mark the schema as current for the application Drizzle migrator.\n'
   printf "INSERT INTO public.__drizzle_migrations (hash, created_at) VALUES ('schema-export-baseline', %s);\n" "$LATEST_MIGRATION_WHEN"
-} >> "$TEMP_OUTPUT"
+} >>"$TEMP_OUTPUT"
 
 docker exec "$CONTAINER" dropdb -U "$DB_USER" --if-exists --force "$TEMP_DB" >/dev/null
 TEMP_DB=""

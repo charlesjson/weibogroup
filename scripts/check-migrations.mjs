@@ -25,18 +25,21 @@ export function checkMigrations() {
     if (tags.has(entry.tag)) throw new Error(`duplicate migration tag: ${entry.tag}`);
     tags.add(entry.tag);
     const sqlPath = path.join(migrationsDir, `${entry.tag}.sql`);
-    if (!fs.existsSync(sqlPath)) throw new Error(`missing migration SQL: ${path.relative(projectRoot, sqlPath)}`);
+    if (!fs.existsSync(sqlPath))
+      throw new Error(`missing migration SQL: ${path.relative(projectRoot, sqlPath)}`);
     previousWhen = entry.when;
   }
 
-  const numberedSql = fs.readdirSync(migrationsDir)
+  const numberedSql = fs
+    .readdirSync(migrationsDir)
     .filter((name) => /^\d{4}_.+\.sql$/.test(name))
     .map((name) => name.slice(0, -4));
   for (const tag of numberedSql) {
     if (!tags.has(tag)) throw new Error(`migration SQL is not registered in journal: drizzle-pg/${tag}.sql`);
   }
 
-  const snapshots = fs.readdirSync(metaDir)
+  const snapshots = fs
+    .readdirSync(metaDir)
     .filter((name) => /^\d{4}_snapshot\.json$/.test(name))
     .sort();
   const latest = entries.at(-1);

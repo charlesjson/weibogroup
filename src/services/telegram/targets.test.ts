@@ -56,7 +56,11 @@ describe('resolveChatTarget', () => {
 describe('resolveTargets', () => {
   test('dedupes and drops unusable lines', () => {
     const { targets, resolved } = resolveTargets([
-      'https://t.me/chan', '@chan', '-100999', 't.me/+invite', '乱写',
+      'https://t.me/chan',
+      '@chan',
+      '-100999',
+      't.me/+invite',
+      '乱写',
     ]);
     assert.deepEqual(targets, ['@chan', '-100999']); // @chan deduped, invite+garbage dropped
     assert.equal(resolved.length, 5);

@@ -54,27 +54,23 @@ let questionRequestId: number = 0;
 let analysisPollTimer: ReturnType<typeof setTimeout> | undefined;
 const { rangeModes, rangeMode, anchorDate, selectedRange, changeAnchor } = useAiRange();
 const hasGroup: ComputedRef<boolean> = computed<boolean>(() => Boolean(props.accountId && props.groupId));
-const aiEnabled: ComputedRef<boolean> = computed<boolean>(() => (
-  contextData.value?.enabled === true && contextData.value.configured === true
-));
-const providerLabel: ComputedRef<string> = computed<string>(() => (
-  contextData.value ? providerLabels[contextData.value.provider] : ''
-));
-const canUseAi: ComputedRef<boolean> = computed<boolean>(() => (
-  hasGroup.value && aiEnabled.value
-));
-const canSummarize: ComputedRef<boolean> = computed<boolean>(() => (
-  canUseAi.value && (contextData.value?.messageCount ?? 0) > 0
-));
-const canAsk: ComputedRef<boolean> = computed<boolean>(() => (
-  canUseAi.value
-));
-const analysisActive: ComputedRef<boolean> = computed<boolean>(() => (
-  analysisJob.value?.status === 'queued' || analysisJob.value?.status === 'running'
-));
-const anyLoading: ComputedRef<boolean> = computed<boolean>(() => (
-  contextLoading.value || summaryLoading.value || questionLoading.value || analysisActive.value
-));
+const aiEnabled: ComputedRef<boolean> = computed<boolean>(
+  () => contextData.value?.enabled === true && contextData.value.configured === true,
+);
+const providerLabel: ComputedRef<string> = computed<string>(() =>
+  contextData.value ? providerLabels[contextData.value.provider] : '',
+);
+const canUseAi: ComputedRef<boolean> = computed<boolean>(() => hasGroup.value && aiEnabled.value);
+const canSummarize: ComputedRef<boolean> = computed<boolean>(
+  () => canUseAi.value && (contextData.value?.messageCount ?? 0) > 0,
+);
+const canAsk: ComputedRef<boolean> = computed<boolean>(() => canUseAi.value);
+const analysisActive: ComputedRef<boolean> = computed<boolean>(
+  () => analysisJob.value?.status === 'queued' || analysisJob.value?.status === 'running',
+);
+const anyLoading: ComputedRef<boolean> = computed<boolean>(
+  () => contextLoading.value || summaryLoading.value || questionLoading.value || analysisActive.value,
+);
 
 function clearResults(): void {
   clearAnalysisPoll();
@@ -131,10 +127,13 @@ function finishAnalysis(job: AiAnalysisJob): void {
   if (job.kind === 'summary') summary.value = completion;
   else if (job.question) {
     questions.value.unshift({
-      question: job.question, answer: completion.content,
-      messageCount: completion.messageCount, sampledMessageCount: completion.sampledMessageCount,
+      question: job.question,
+      answer: completion.content,
+      messageCount: completion.messageCount,
+      sampledMessageCount: completion.sampledMessageCount,
       usedMessageCount: completion.usedMessageCount,
-      truncated: completion.truncated, createdAt: Date.now(),
+      truncated: completion.truncated,
+      createdAt: Date.now(),
     });
     questionText.value = '';
   }
@@ -145,12 +144,13 @@ async function pollAnalysis(jobId: string): Promise<void> {
   try {
     const job: AiAnalysisJob = await getAiAnalysisJob(jobId);
     if (analysisJob.value?.id !== jobId) return;
-    const displayedJob: AiAnalysisJob = analysisReused.value && job.reused !== true
-      ? { ...job, reused: true }
-      : job;
+    const displayedJob: AiAnalysisJob =
+      analysisReused.value && job.reused !== true ? { ...job, reused: true } : job;
     analysisJob.value = displayedJob;
     if (displayedJob.status === 'queued' || displayedJob.status === 'running') {
-      analysisPollTimer = setTimeout((): void => { void pollAnalysis(jobId); }, 700);
+      analysisPollTimer = setTimeout((): void => {
+        void pollAnalysis(jobId);
+      }, 700);
       return;
     }
     finishAnalysis(displayedJob);
@@ -171,7 +171,9 @@ function beginAnalysis(job: AiAnalysisJob): void {
   questionLoading.value = active && job.kind === 'ask';
   rememberAnalysisJob(job.id);
   if (active) {
-    analysisPollTimer = setTimeout((): void => { void pollAnalysis(job.id); }, 300);
+    analysisPollTimer = setTimeout((): void => {
+      void pollAnalysis(job.id);
+    }, 300);
   } else {
     finishAnalysis(job);
   }
@@ -244,7 +246,9 @@ async function generateSummary(): Promise<void> {
       summaryLoading.value = false;
       analysisError.value = localizedAiError(error);
     }
-  } finally { /* The background job owns the loading state after submission. */ }
+  } finally {
+    /* The background job owns the loading state after submission. */
+  }
 }
 
 function askQuestion(): void {
@@ -271,7 +275,9 @@ async function submitQuestion(normalizedQuestion: string): Promise<void> {
       questionLoading.value = false;
       analysisError.value = localizedAiError(error);
     }
-  } finally { /* The background job owns the loading state after submission. */ }
+  } finally {
+    /* The background job owns the loading state after submission. */
+  }
 }
 
 function retryAnalysis(): void {
@@ -304,9 +310,13 @@ onBeforeUnmount(clearAnalysisPoll);
 <template>
   <aside class="ai-panel" :aria-busy="anyLoading">
     <header class="ai-panel-header">
-      <div class="ai-panel-title"><span class="ai-badge">AI</span><span>{{ $t('viewer.aiTitle') }}</span></div>
+      <div class="ai-panel-title">
+        <span class="ai-badge">AI</span><span>{{ $t('viewer.aiTitle') }}</span>
+      </div>
       <div class="ai-settings">
-        <span v-if="contextData?.model" class="ai-model" :title="contextData.baseUrl">{{ providerLabel }} · {{ contextData.model }}</span>
+        <span v-if="contextData?.model" class="ai-model" :title="contextData.baseUrl"
+          >{{ providerLabel }} · {{ contextData.model }}</span
+        >
       </div>
       <slot name="header-actions" />
     </header>
@@ -320,13 +330,34 @@ onBeforeUnmount(clearAnalysisPoll);
         type="button"
         :disabled="!hasGroup || anyLoading"
         @click="rangeMode = mode"
-      >{{ $t(`viewer.aiPeriods.${mode}`) }}</button>
+      >
+        {{ $t(`viewer.aiPeriods.${mode}`) }}
+      </button>
     </div>
 
     <div class="ai-date-nav">
-      <button type="button" class="ai-nav-button" :disabled="!hasGroup || anyLoading" @click="changeAnchor(-1)">‹</button>
-      <input v-model="anchorDate" type="date" :disabled="!hasGroup || anyLoading" :aria-label="$t('viewer.aiAnchorDate')" />
-      <button type="button" class="ai-nav-button" :disabled="!hasGroup || anyLoading" @click="changeAnchor(1)">›</button>
+      <button
+        type="button"
+        class="ai-nav-button"
+        :disabled="!hasGroup || anyLoading"
+        @click="changeAnchor(-1)"
+      >
+        ‹
+      </button>
+      <input
+        v-model="anchorDate"
+        type="date"
+        :disabled="!hasGroup || anyLoading"
+        :aria-label="$t('viewer.aiAnchorDate')"
+      />
+      <button
+        type="button"
+        class="ai-nav-button"
+        :disabled="!hasGroup || anyLoading"
+        @click="changeAnchor(1)"
+      >
+        ›
+      </button>
     </div>
     <div class="ai-range-label">{{ selectedRange.from }} — {{ selectedRange.to }}</div>
 
@@ -336,8 +367,14 @@ onBeforeUnmount(clearAnalysisPoll);
         <strong>{{ contextLoading ? '…' : (contextData?.messageCount ?? '—') }}</strong>
       </div>
       <div class="ai-stat-grid">
-        <div><span>{{ $t('viewer.aiSentToModel') }}</span><strong>{{ contextData?.sampledMessageCount ?? '—' }}</strong></div>
-        <div><span>{{ $t('viewer.aiModelStatus') }}</span><strong>{{ aiEnabled ? $t('viewer.aiReady') : $t('viewer.aiDisabled') }}</strong></div>
+        <div>
+          <span>{{ $t('viewer.aiSentToModel') }}</span
+          ><strong>{{ contextData?.sampledMessageCount ?? '—' }}</strong>
+        </div>
+        <div>
+          <span>{{ $t('viewer.aiModelStatus') }}</span
+          ><strong>{{ aiEnabled ? $t('viewer.aiReady') : $t('viewer.aiDisabled') }}</strong>
+        </div>
       </div>
       <p v-if="contextData?.truncated" class="ai-warning">{{ $t('viewer.aiContextTruncated') }}</p>
       <p v-if="contextData && contextData.openGapCount > 0" class="ai-warning">
@@ -348,24 +385,55 @@ onBeforeUnmount(clearAnalysisPoll);
     <p v-if="!hasGroup" class="ai-empty">{{ $t('viewer.aiSelectGroup') }}</p>
     <div v-else-if="contextError" class="ai-error-block" role="alert">
       <p class="ai-error">{{ contextError }}</p>
-      <button type="button" class="ai-inline-button" @click="reloadContext">{{ $t('viewer.aiRetryContext') }}</button>
+      <button type="button" class="ai-inline-button" @click="reloadContext">
+        {{ $t('viewer.aiRetryContext') }}
+      </button>
     </div>
     <div v-if="analysisError" class="ai-error-block" role="alert">
       <p class="ai-error">{{ analysisError }}</p>
       <p class="ai-error-hint">{{ $t('viewer.aiErrorRetryHint') }}</p>
-      <button v-if="analysisJob?.status === 'failed'" type="button" class="ai-inline-button" @click="retryAnalysis">
+      <button
+        v-if="analysisJob?.status === 'failed'"
+        type="button"
+        class="ai-inline-button"
+        @click="retryAnalysis"
+      >
         {{ $t('viewer.aiRetryAnalysis') }}
       </button>
     </div>
     <div v-if="analysisPollError" class="ai-error-block" role="alert">
       <p class="ai-error">{{ analysisPollError }}</p>
-      <button type="button" class="ai-inline-button" @click="retryAnalysisPoll">{{ $t('viewer.aiRetryStatus') }}</button>
+      <button type="button" class="ai-inline-button" @click="retryAnalysisPoll">
+        {{ $t('viewer.aiRetryStatus') }}
+      </button>
     </div>
-    <p v-if="!contextError && !analysisError && !analysisPollError && !contextLoading && contextData && contextData.messageCount === 0" class="ai-empty">{{ $t('viewer.aiNoMessages') }}</p>
-    <p v-if="!contextError && !analysisError && !analysisPollError && !contextLoading && !aiEnabled" class="ai-empty">{{ contextData?.enabled ? $t('viewer.aiProviderNotConfigured') : $t('viewer.aiDisabledHelp') }}</p>
+    <p
+      v-if="
+        !contextError &&
+        !analysisError &&
+        !analysisPollError &&
+        !contextLoading &&
+        contextData &&
+        contextData.messageCount === 0
+      "
+      class="ai-empty"
+    >
+      {{ $t('viewer.aiNoMessages') }}
+    </p>
+    <p
+      v-if="!contextError && !analysisError && !analysisPollError && !contextLoading && !aiEnabled"
+      class="ai-empty"
+    >
+      {{ contextData?.enabled ? $t('viewer.aiProviderNotConfigured') : $t('viewer.aiDisabledHelp') }}
+    </p>
     <p v-if="analysisJob && analysisActive" class="ai-progress" aria-live="polite">
       <span v-if="analysisJob.status === 'queued'">{{ $t('viewer.aiAnalysisQueued') }}</span>
-      <span v-else>{{ $t('viewer.aiAnalysisProgress', { completed: analysisJob.processedChunks, total: analysisJob.totalChunks || '…' }) }}</span>
+      <span v-else>{{
+        $t('viewer.aiAnalysisProgress', {
+          completed: analysisJob.processedChunks,
+          total: analysisJob.totalChunks || '…',
+        })
+      }}</span>
       <span v-if="analysisReused"> · {{ $t('viewer.aiAnalysisReused') }}</span>
     </p>
     <p v-if="analysisJob?.status === 'succeeded'" class="ai-success" role="status">
@@ -377,16 +445,31 @@ onBeforeUnmount(clearAnalysisPoll);
 
     <section v-if="summary || questions.length > 0" class="ai-results">
       <article v-if="summary" class="ai-result ai-summary-result ai-daily-report">
-        <div class="ai-result-heading"><span>{{ $t('viewer.aiSummary') }}</span><small>{{ $t('viewer.aiCoverage') }} {{ summary.sampledMessageCount }} / {{ summary.messageCount }}</small></div>
+        <div class="ai-result-heading">
+          <span>{{ $t('viewer.aiSummary') }}</span
+          ><small
+            >{{ $t('viewer.aiCoverage') }} {{ summary.sampledMessageCount }} /
+            {{ summary.messageCount }}</small
+          >
+        </div>
         <p v-if="summary.truncated" class="ai-result-warning">{{ $t('viewer.aiContextTruncated') }}</p>
-        <div class="ai-answer"><AiAnswer :content="summary.content" :account-id="accountId!" :group-id="groupId!" /></div>
+        <div class="ai-answer">
+          <AiAnswer :content="summary.content" :account-id="accountId!" :group-id="groupId!" />
+        </div>
       </article>
       <article v-for="item in questions" :key="item.createdAt" class="ai-result">
         <div class="ai-question-label">{{ $t('viewer.aiQuestionLabel') }}</div>
         <div class="ai-question">{{ item.question }}</div>
-        <div class="ai-result-heading"><span>{{ $t('viewer.aiAnswer') }}</span><small>{{ $t('viewer.aiCoverage') }} {{ item.sampledMessageCount }} / {{ item.messageCount }}</small></div>
+        <div class="ai-result-heading">
+          <span>{{ $t('viewer.aiAnswer') }}</span
+          ><small
+            >{{ $t('viewer.aiCoverage') }} {{ item.sampledMessageCount }} / {{ item.messageCount }}</small
+          >
+        </div>
         <p v-if="item.truncated" class="ai-result-warning">{{ $t('viewer.aiContextTruncated') }}</p>
-        <div class="ai-answer"><AiAnswer :content="item.answer" :account-id="accountId!" :group-id="groupId!" /></div>
+        <div class="ai-answer">
+          <AiAnswer :content="item.answer" :account-id="accountId!" :group-id="groupId!" />
+        </div>
       </article>
     </section>
 
@@ -403,11 +486,38 @@ onBeforeUnmount(clearAnalysisPoll);
         @keydown.meta.enter.prevent="askQuestion"
       />
       <div class="ai-actions">
-        <button class="ai-summary-button" type="button" :disabled="!canSummarize || anyLoading" @click="generateSummary">
-          ✨ {{ summaryLoading ? (analysisJob?.status === 'queued' ? $t('viewer.aiAnalysisQueued') : (analysisJob ? $t('viewer.aiGenerating') : $t('viewer.aiSubmitting'))) : $t('viewer.aiGenerateSummary') }}
+        <button
+          class="ai-summary-button"
+          type="button"
+          :disabled="!canSummarize || anyLoading"
+          @click="generateSummary"
+        >
+          ✨
+          {{
+            summaryLoading
+              ? analysisJob?.status === 'queued'
+                ? $t('viewer.aiAnalysisQueued')
+                : analysisJob
+                  ? $t('viewer.aiGenerating')
+                  : $t('viewer.aiSubmitting')
+              : $t('viewer.aiGenerateSummary')
+          }}
         </button>
-        <button class="ai-ask-button" type="button" :disabled="!canAsk || anyLoading || !questionText.trim()" @click="askQuestion">
-          {{ questionLoading ? (analysisJob?.status === 'queued' ? $t('viewer.aiAnalysisQueued') : (analysisJob ? $t('viewer.aiAsking') : $t('viewer.aiSubmitting'))) : $t('viewer.aiAsk') }}
+        <button
+          class="ai-ask-button"
+          type="button"
+          :disabled="!canAsk || anyLoading || !questionText.trim()"
+          @click="askQuestion"
+        >
+          {{
+            questionLoading
+              ? analysisJob?.status === 'queued'
+                ? $t('viewer.aiAnalysisQueued')
+                : analysisJob
+                  ? $t('viewer.aiAsking')
+                  : $t('viewer.aiSubmitting')
+              : $t('viewer.aiAsk')
+          }}
         </button>
       </div>
       <p id="ai-question-hint" class="ai-footnote">{{ $t('viewer.aiFootnote') }}</p>
@@ -613,11 +723,22 @@ onBeforeUnmount(clearAnalysisPoll);
   line-height: 1.6;
 }
 
-.ai-warning { color: var(--color-warn); }
-.ai-error { color: var(--color-danger); }
-.ai-error-hint { color: var(--color-muted); font-size: 0.85em; }
-.ai-progress { color: var(--color-accent); }
-.ai-success { color: var(--color-success, var(--color-accent)); }
+.ai-warning {
+  color: var(--color-warn);
+}
+.ai-error {
+  color: var(--color-danger);
+}
+.ai-error-hint {
+  color: var(--color-muted);
+  font-size: 0.85em;
+}
+.ai-progress {
+  color: var(--color-accent);
+}
+.ai-success {
+  color: var(--color-success, var(--color-accent));
+}
 
 .ai-error-block {
   margin: 0 16px 13px;
@@ -692,7 +813,10 @@ onBeforeUnmount(clearAnalysisPoll);
   line-height: 1.5;
 }
 
-.ai-question-label { justify-content: flex-start; color: var(--color-muted); }
+.ai-question-label {
+  justify-content: flex-start;
+  color: var(--color-muted);
+}
 
 .ai-question {
   margin: 3px 0 9px;
@@ -763,8 +887,13 @@ onBeforeUnmount(clearAnalysisPoll);
   color: var(--color-ink);
 }
 
-.ai-summary-button:hover:not(:disabled) { background: var(--color-accent-h); }
-.ai-ask-button:hover:not(:disabled) { border-color: var(--color-accent); color: var(--color-accent); }
+.ai-summary-button:hover:not(:disabled) {
+  background: var(--color-accent-h);
+}
+.ai-ask-button:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
 
 .ai-summary-button:disabled,
 .ai-ask-button:disabled {

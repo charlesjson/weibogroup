@@ -12,11 +12,7 @@ import { notifyContracts } from './notify.js';
 import { onboardingContracts } from './onboarding.js';
 import { semanticSearchContracts } from './semantic-search.js';
 import { llmSettingsContracts } from './llm-settings.js';
-import {
-  aiV1Contracts,
-  v1Contracts,
-  resolveQueryRouteContract,
-} from './v1/routes.js';
+import { aiV1Contracts, v1Contracts, resolveQueryRouteContract } from './v1/routes.js';
 
 export const absoluteViewerContracts = [
   ...authContracts,

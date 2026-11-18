@@ -57,12 +57,15 @@ describe('AI Telegram publication persistence', () => {
       const [publication] = await db.aiPublications.claimReady('telegram', 10);
       assert.ok(publication?.claimToken);
       assert.equal(publication.replyToMessageId, '88');
-      assert.equal(await db.beginAiPublicationDelivery({
-        id: publication.id,
-        ownerUserId: BOOTSTRAP_OWNER_ID,
-        channelConfigId: botId,
-        claimToken: publication.claimToken!,
-      }), true);
+      assert.equal(
+        await db.beginAiPublicationDelivery({
+          id: publication.id,
+          ownerUserId: BOOTSTRAP_OWNER_ID,
+          channelConfigId: botId,
+          claimToken: publication.claimToken!,
+        }),
+        true,
+      );
       assert.equal(await db.aiPublications.markChunkSent(publication.id, publication.claimToken!, 1), true);
       assert.equal(await db.aiPublications.markSent(publication.id, publication.claimToken!), true);
       assert.equal((await db.aiPublications.claimReady('telegram', 10)).length, 0);
@@ -146,18 +149,26 @@ describe('AI Telegram publication persistence', () => {
       const claimedJob = await db.aiAnalysisJobs.claim(job.id);
       assert.ok(claimedJob?.claimToken);
       await db.aiAnalysisJobs.succeed(job.id, claimedJob.claimToken!, {
-        content: 'done', model: 'test-model', messageCount: 1,
-        sampledMessageCount: 1, usedMessageCount: 1, truncated: false, totalChunks: 1,
+        content: 'done',
+        model: 'test-model',
+        messageCount: 1,
+        sampledMessageCount: 1,
+        usedMessageCount: 1,
+        truncated: false,
+        totalChunks: 1,
       });
       const [publication] = await db.aiPublications.claimReady('telegram', 10);
       assert.ok(publication?.claimToken);
       assert.equal(await db.telegram.deleteTelegramBot(botId, BOOTSTRAP_OWNER_ID), true);
-      assert.equal(await db.beginAiPublicationDelivery({
-        id: publication.id,
-        ownerUserId: BOOTSTRAP_OWNER_ID,
-        channelConfigId: botId,
-        claimToken: publication.claimToken!,
-      }), false);
+      assert.equal(
+        await db.beginAiPublicationDelivery({
+          id: publication.id,
+          ownerUserId: BOOTSTRAP_OWNER_ID,
+          channelConfigId: botId,
+          claimToken: publication.claimToken!,
+        }),
+        false,
+      );
       assert.equal((await db.aiPublications.claimReady('telegram', 10)).length, 0);
     } finally {
       await db.close();

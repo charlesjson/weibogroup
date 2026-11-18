@@ -2,12 +2,21 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { serializeMessages } from './runtime.js';
 
-const rows = Array.from({ length: 20000 }, (_, i) => ({ messageId: String(i), messageTime: 1783654242,
-  senderUid: 'u', senderName: '测试', content: 'export', messageKind: 'user_message' }));
+const rows = Array.from({ length: 20000 }, (_, i) => ({
+  messageId: String(i),
+  messageTime: 1783654242,
+  senderUid: 'u',
+  senderName: '测试',
+  content: 'export',
+  messageKind: 'user_message',
+}));
 
 test('large serialization leaves the calling event loop responsive and preserves output', async () => {
   let completed = false;
-  const pending = serializeMessages(rows, 'xlsx', 'messages', 'Asia/Shanghai', 'zh-CN').then((value) => { completed = true; return value; });
+  const pending = serializeMessages(rows, 'xlsx', 'messages', 'Asia/Shanghai', 'zh-CN').then((value) => {
+    completed = true;
+    return value;
+  });
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
   assert.equal(completed, false);
   const artifact = await pending;

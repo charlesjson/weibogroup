@@ -18,20 +18,24 @@ export class MemoryAuthRateLimiter implements AuthRateLimiter {
   private nextExpiry = Infinity;
   private readonly entries = new Map<string, MemoryEntry>();
 
-  constructor(private readonly now: () => number = () => Date.now(), private readonly maxKeys = 10_000) {}
+  constructor(
+    private readonly now: () => number = () => Date.now(),
+    private readonly maxKeys = 10_000,
+  ) {}
 
   async consume(key: string, limit: number, windowSeconds: number): Promise<RateLimitResult> {
     const now = this.now();
     const existing = this.entries.get(key);
     if (!existing && this.entries.size >= this.maxKeys) {
       if (now >= this.nextExpiry) this.prune(now);
-      if (this.entries.size >= this.maxKeys) return {
-        allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((this.nextExpiry - now) / 1000)),
-      };
+      if (this.entries.size >= this.maxKeys)
+        return {
+          allowed: false,
+          retryAfterSeconds: Math.max(1, Math.ceil((this.nextExpiry - now) / 1000)),
+        };
     }
-    const entry = !existing || existing.expiresAt <= now
-      ? { count: 0, expiresAt: now + windowSeconds * 1000 }
-      : existing;
+    const entry =
+      !existing || existing.expiresAt <= now ? { count: 0, expiresAt: now + windowSeconds * 1000 } : existing;
     this.nextExpiry = Math.min(this.nextExpiry, entry.expiresAt);
     entry.count += 1;
     this.entries.set(key, entry);

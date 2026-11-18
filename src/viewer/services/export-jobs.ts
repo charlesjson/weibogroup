@@ -12,7 +12,9 @@ const MAX_JOBS_PER_OWNER = 30;
 const MAX_SAVED_JOBS = 200;
 const MAX_ARTIFACT_BYTES = 512 * 1024 * 1024;
 
-interface StoredJob extends ExportJob { ownerUserId: string }
+interface StoredJob extends ExportJob {
+  ownerUserId: string;
+}
 export class ExportQueueFullError extends Error {
   readonly statusCode = 429;
   readonly code = 'EXPORT_QUEUE_FULL';
@@ -30,14 +32,23 @@ export class ExportJobs {
 
   constructor(private readonly directory: string) {
     this.ready = this.load();
-    this.cleanupTimer = setInterval(() => { void this.cleanup().catch((error: unknown) => {
-      rootLogger.warn({ err: error }, 'export cleanup failed');
-    }); }, 60 * 60 * 1000);
+    this.cleanupTimer = setInterval(
+      () => {
+        void this.cleanup().catch((error: unknown) => {
+          rootLogger.warn({ err: error }, 'export cleanup failed');
+        });
+      },
+      60 * 60 * 1000,
+    );
     this.cleanupTimer.unref();
   }
 
-  private metadataPath(id: string): string { return join(this.directory, `${id}.json`); }
-  private artifactPath(id: string): string { return join(this.directory, `${id}.bin`); }
+  private metadataPath(id: string): string {
+    return join(this.directory, `${id}.json`);
+  }
+  private artifactPath(id: string): string {
+    return join(this.directory, `${id}.bin`);
+  }
 
   private async save(job: StoredJob): Promise<void> {
     const temporary = join(this.directory, `${job.id}.${randomUUID()}.tmp`);
@@ -64,8 +75,9 @@ export class ExportJobs {
           job.expiresAt = job.finishedAt + EXPORT_RETENTION_MS;
           await this.save(job);
         } else if (job.status === 'ready') {
-          try { await stat(this.artifactPath(job.id)); }
-          catch {
+          try {
+            await stat(this.artifactPath(job.id));
+          } catch {
             job.status = 'failed';
             job.errorCode = 'EXPORT_FILE_MISSING';
             await this.save(job);
@@ -86,18 +98,34 @@ export class ExportJobs {
   ): Promise<ExportJob> {
     await this.ready;
     if (this.stopped) throw new ExportQueueFullError('Export service is stopping');
-    if ([...this.jobs.values()].filter((job) => job.status === 'queued' || job.status === 'running').length >= MAX_PENDING_JOBS + 1
-      || this.jobs.size >= MAX_SAVED_JOBS
-      || [...this.jobs.values()].filter((job) => job.ownerUserId === ownerUserId).length >= MAX_JOBS_PER_OWNER) {
+    if (
+      [...this.jobs.values()].filter((job) => job.status === 'queued' || job.status === 'running').length >=
+        MAX_PENDING_JOBS + 1 ||
+      this.jobs.size >= MAX_SAVED_JOBS ||
+      [...this.jobs.values()].filter((job) => job.ownerUserId === ownerUserId).length >= MAX_JOBS_PER_OWNER
+    ) {
       throw new ExportQueueFullError('Export queue is full');
     }
     const job: StoredJob = {
-      ...input, id: randomUUID(), ownerUserId, status: 'queued', createdAt: Date.now(),
-      finishedAt: null, expiresAt: null, filename: null, contentType: null, size: null, errorCode: null,
+      ...input,
+      id: randomUUID(),
+      ownerUserId,
+      status: 'queued',
+      createdAt: Date.now(),
+      finishedAt: null,
+      expiresAt: null,
+      filename: null,
+      contentType: null,
+      size: null,
+      errorCode: null,
     };
     this.jobs.set(job.id, job);
-    try { await this.save(job); }
-    catch (error) { this.jobs.delete(job.id); throw error; }
+    try {
+      await this.save(job);
+    } catch (error) {
+      this.jobs.delete(job.id);
+      throw error;
+    }
     this.pending.set(job.id, render);
     if (!this.running) this.activeDrain = this.drain();
     return this.publicJob(job);
@@ -130,16 +158,21 @@ export class ExportJobs {
         } catch (error) {
           await rm(this.artifactPath(id), { force: true }).catch(() => undefined);
           job.status = 'failed';
-          job.errorCode = error instanceof Error && error.message === 'NO_MESSAGES' ? 'NO_MESSAGES' : 'EXPORT_FAILED';
+          job.errorCode =
+            error instanceof Error && error.message === 'NO_MESSAGES' ? 'NO_MESSAGES' : 'EXPORT_FAILED';
           rootLogger.warn({ id, err: error }, 'export job failed');
         } finally {
           job.finishedAt = Date.now();
           job.expiresAt = job.finishedAt + EXPORT_RETENTION_MS;
-          await this.save(job).catch((error: unknown) => rootLogger.error({ id, err: error }, 'export job metadata save failed'));
+          await this.save(job).catch((error: unknown) =>
+            rootLogger.error({ id, err: error }, 'export job metadata save failed'),
+          );
           this.controller = null;
         }
       }
-    } finally { this.running = false; }
+    } finally {
+      this.running = false;
+    }
   }
 
   private publicJob(job: StoredJob): ExportJob {
@@ -149,23 +182,34 @@ export class ExportJobs {
 
   async list(ownerUserId: string): Promise<ExportJob[]> {
     await this.ready;
-    return [...this.jobs.values()].filter((job) => job.ownerUserId === ownerUserId && (job.expiresAt === null || job.expiresAt > Date.now()))
-      .sort((a, b) => b.createdAt - a.createdAt).map((job) => this.publicJob(job));
+    return [...this.jobs.values()]
+      .filter(
+        (job) => job.ownerUserId === ownerUserId && (job.expiresAt === null || job.expiresAt > Date.now()),
+      )
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((job) => this.publicJob(job));
   }
 
   async get(id: string, ownerUserId: string): Promise<ExportJob | null> {
     await this.ready;
     const job = this.jobs.get(id);
-    return job?.ownerUserId === ownerUserId && (job.expiresAt === null || job.expiresAt > Date.now()) ? this.publicJob(job) : null;
+    return job?.ownerUserId === ownerUserId && (job.expiresAt === null || job.expiresAt > Date.now())
+      ? this.publicJob(job)
+      : null;
   }
 
-  async open(id: string, ownerUserId: string): Promise<{ job: ExportJob; stream: ReturnType<typeof createReadStream> } | null> {
+  async open(
+    id: string,
+    ownerUserId: string,
+  ): Promise<{ job: ExportJob; stream: ReturnType<typeof createReadStream> } | null> {
     const job = await this.get(id, ownerUserId);
     if (!job || job.status !== 'ready') return null;
     try {
       await stat(this.artifactPath(id));
       return { job, stream: createReadStream(this.artifactPath(id)) };
-    } catch { return null; }
+    } catch {
+      return null;
+    }
   }
 
   async cleanup(now = Date.now()): Promise<void> {

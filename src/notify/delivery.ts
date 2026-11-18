@@ -84,12 +84,15 @@ export async function deliverPushJob(
     try {
       await adapter.onSent(job);
     } catch (error) {
-      log?.warn({
-        err: error instanceof Error ? error.message : String(error),
-        platform: adapter.platform,
-        jobId: job.id,
-        target: job.targetChat,
-      }, 'push post-send hook failed');
+      log?.warn(
+        {
+          err: error instanceof Error ? error.message : String(error),
+          platform: adapter.platform,
+          jobId: job.id,
+          target: job.targetChat,
+        },
+        'push post-send hook failed',
+      );
     }
   }
 }
@@ -121,7 +124,8 @@ export function createPushJobPump(opts: {
       try {
         await opts.refresh?.();
         const jobs = await opts.db.rules.claimPushJobs(opts.adapter.platform, batchSize);
-        if (jobs.length > 0) opts.log?.info({ count: jobs.length, platform: opts.adapter.platform }, 'claimed push_jobs');
+        if (jobs.length > 0)
+          opts.log?.info({ count: jobs.length, platform: opts.adapter.platform }, 'claimed push_jobs');
         for (const job of jobs) {
           if (shuttingDown() && !final) break;
           await deliverPushJob(opts.db, opts.adapter, job, opts.log);

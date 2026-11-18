@@ -79,8 +79,12 @@ export async function persistBatch(
   let oldestMid: string | undefined;
   let lastMessageTime: number | undefined;
   const quoteBatch: Array<{
-    messageId: string; content: string | null; messageTime: number | null;
-    inserted: boolean; changed: boolean; quote: unknown;
+    messageId: string;
+    content: string | null;
+    messageTime: number | null;
+    inserted: boolean;
+    changed: boolean;
+    quote: unknown;
   }> = [];
 
   const normalizedMessages: NormalizedMessage[] = [];
@@ -108,9 +112,8 @@ export async function persistBatch(
   // A latest/history page commonly contains many messages from the same sender.
   // Upsert each sender once per page instead of issuing one user write per message.
   for (const user of usersByUid.values()) {
-    await boundedDatabaseWrite(
-      `persistBatch upsertUser failed for ${accountId}/${user.uid}`,
-      () => db.messages.upsertUser(user),
+    await boundedDatabaseWrite(`persistBatch upsertUser failed for ${accountId}/${user.uid}`, () =>
+      db.messages.upsertUser(user),
     );
   }
 
@@ -169,9 +172,13 @@ export async function persistBatch(
       // Durable work is committed together with messages, coverage and outbox.
       // The matcher repairs links independently, with a separate query budget.
       if (!db.quoteRepairs) throw new Error('Deferred quote resolution requires the durable repair queue');
-      await db.quoteRepairs.enqueue(accountId, groupId, quoteBatch
-        .filter((item) => item.changed || item.inserted || Boolean(item.quote))
-        .map((item) => item.messageId));
+      await db.quoteRepairs.enqueue(
+        accountId,
+        groupId,
+        quoteBatch
+          .filter((item) => item.changed || item.inserted || Boolean(item.quote))
+          .map((item) => item.messageId),
+      );
     } else {
       try {
         await db.messages.resolveQuotesForBatch(accountId, groupId, quoteBatch);

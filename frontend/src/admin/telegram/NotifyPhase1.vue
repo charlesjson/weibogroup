@@ -123,31 +123,57 @@ const ingestSourceOptions = [
   { value: 'viewer-older', labelKey: 'admin.ui.telegram.phase1.ingestViewerOlder' },
 ];
 
-const overviewTotals = ref<OverviewTotals>({ pushCount: 0, hitCount: 0, sentCount: 0, failedCount: 0, successRate: 1 });
+const overviewTotals = ref<OverviewTotals>({
+  pushCount: 0,
+  hitCount: 0,
+  sentCount: 0,
+  failedCount: 0,
+  successRate: 1,
+});
 const channelOverview = ref<ChannelOverviewRow[]>([]);
 const chatStats = ref<StatsRow[]>([]);
 const ruleStats = ref<StatsRow[]>([]);
 const keywordStats = ref<StatsRow[]>([]);
-const failures = ref<Array<{ id: number; targetChat: string; status: string; lastError: string; updatedAt: number }>>([]);
-const whitelistOverview = ref<{ grant?: GrantRow; rules?: RuleRow[]; pushes?: Array<{ id: number; status: string; targetChat: string; createdAt: number }>; logs?: LogRow[] } | null>(null);
+const failures = ref<
+  Array<{ id: number; targetChat: string; status: string; lastError: string; updatedAt: number }>
+>([]);
+const whitelistOverview = ref<{
+  grant?: GrantRow;
+  rules?: RuleRow[];
+  pushes?: Array<{ id: number; status: string; targetChat: string; createdAt: number }>;
+  logs?: LogRow[];
+} | null>(null);
 const visibleFailures = computed(() => failures.value.slice(0, 30));
 const visibleLogs = computed(() => logs.value.slice(0, 30));
 
 // A rule needs at least one match condition (keyword or sender filter);
 // the backend rejects condition-less rules, so block them client-side too.
-const ruleHasCondition = computed(() =>
-  normalizeList(ruleKeywords.value).length > 0
-  || normalizeList(ruleSenderUids.value).length > 0
-  || normalizeList(ruleSenderNames.value).length > 0);
+const ruleHasCondition = computed(
+  () =>
+    normalizeList(ruleKeywords.value).length > 0 ||
+    normalizeList(ruleSenderUids.value).length > 0 ||
+    normalizeList(ruleSenderNames.value).length > 0,
+);
 const ruleHasDestinations = computed(() => ruleTargetIds.value.length > 0);
-const selectedRuleTargets = computed(() => allTargets.value.filter((target) => ruleTargetIds.value.includes(target.id)));
+const selectedRuleTargets = computed(() =>
+  allTargets.value.filter((target) => ruleTargetIds.value.includes(target.id)),
+);
 
-const currentChannels = computed(() => selectedPlatform.value === 'telegram' ? telegramChannels.value : discordChannels.value);
-const selectedChannel = computed(() => currentChannels.value.find((row) => row.id === selectedChannelId.value) ?? currentChannels.value[0] ?? null);
+const currentChannels = computed(() =>
+  selectedPlatform.value === 'telegram' ? telegramChannels.value : discordChannels.value,
+);
+const selectedChannel = computed(
+  () =>
+    currentChannels.value.find((row) => row.id === selectedChannelId.value) ??
+    currentChannels.value[0] ??
+    null,
+);
 
 function channelLabelForTarget(target: TargetRow): string {
-  return currentChannels.value.find((channel) => channel.id === target.channelConfigId)?.label
-    || `Bot #${target.channelConfigId}`;
+  return (
+    currentChannels.value.find((channel) => channel.id === target.channelConfigId)?.label ||
+    `Bot #${target.channelConfigId}`
+  );
 }
 
 function targetLabel(target: TargetRow): string {
@@ -173,9 +199,13 @@ function ensureDestinationSettings(targetId: number): DestinationSettings {
   return ruleDestinationSettings.value[targetId];
 }
 
-watch(ruleTargetIds, (targetIds) => {
-  for (const targetId of targetIds) ensureDestinationSettings(targetId);
-}, { deep: true });
+watch(
+  ruleTargetIds,
+  (targetIds) => {
+    for (const targetId of targetIds) ensureDestinationSettings(targetId);
+  },
+  { deep: true },
+);
 
 // Grants added manually lack a display name; push targets for the same chat
 // often have one (backfilled from the platform), so reuse it for display.
@@ -211,7 +241,10 @@ async function run(action: () => Promise<void>, success = ''): Promise<boolean> 
 }
 
 function normalizeList(raw: string): string[] {
-  return raw.split(/[\n,]/).map((item) => item.trim()).filter(Boolean);
+  return raw
+    .split(/[\n,]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
 }
 
 function resetChannelForm(): void {
@@ -251,8 +284,9 @@ function resetRuleForm(): void {
 
 function openCreateRule(): void {
   resetRuleForm();
-  const defaultTarget = targets.value.find((target) => target.enabled === 1)
-    ?? allTargets.value.find((target) => target.enabled === 1);
+  const defaultTarget =
+    targets.value.find((target) => target.enabled === 1) ??
+    allTargets.value.find((target) => target.enabled === 1);
   if (defaultTarget) ruleTargetIds.value = [defaultTarget.id];
   ruleModalOpen.value = true;
 }
@@ -336,56 +370,105 @@ async function loadChannels(): Promise<void> {
   }
 }
 
-function scopedRead<T>(load: (platform: Platform, channelId: number, signal: AbortSignal) => Promise<T>, commit: (value: T) => void) {
+function scopedRead<T>(
+  load: (platform: Platform, channelId: number, signal: AbortSignal) => Promise<T>,
+  commit: (value: T) => void,
+) {
   return createLatestTask({
-    load: (signal) => load(selectedPlatform.value, selectedChannelId.value, signal), commit,
-    error: (error) => { refreshFailed = true; feedback.value = localizedError(error); feedbackTone.value = 'error'; },
+    load: (signal) => load(selectedPlatform.value, selectedChannelId.value, signal),
+    commit,
+    error: (error) => {
+      refreshFailed = true;
+      feedback.value = localizedError(error);
+      feedbackTone.value = 'error';
+    },
   });
 }
 const scopedReads = {
-  targets: scopedRead(notifyApi.listTargets, (value) => { targets.value = value; }),
-  allTargets: scopedRead((platform, _id, signal) => notifyApi.listAllTargets(platform, signal), (value) => { allTargets.value = value; }),
-  grants: scopedRead(notifyApi.listGrants, (value) => { grants.value = value; }),
+  targets: scopedRead(notifyApi.listTargets, (value) => {
+    targets.value = value;
+  }),
+  allTargets: scopedRead(
+    (platform, _id, signal) => notifyApi.listAllTargets(platform, signal),
+    (value) => {
+      allTargets.value = value;
+    },
+  ),
+  grants: scopedRead(notifyApi.listGrants, (value) => {
+    grants.value = value;
+  }),
   rules: scopedRead(notifyApi.listRules, (value) => {
     rules.value = value;
     const ids = new Set(value.map((row) => row.id));
     selectedRuleIds.value = selectedRuleIds.value.filter((id) => ids.has(id));
   }),
-  codes: scopedRead((_platform, _id, signal) => notifyApi.listAuthCodes(signal), (value) => { authCodes.value = value; }),
+  codes: scopedRead(
+    (_platform, _id, signal) => notifyApi.listAuthCodes(signal),
+    (value) => {
+      authCodes.value = value;
+    },
+  ),
 };
 type ScopedRead = keyof typeof scopedReads;
 const sectionReads: Record<SectionId, ScopedRead[]> = {
-  channels: [], targets: ['targets'], whitelist: ['targets', 'grants', 'rules', 'codes'],
-  rules: ['targets', 'allTargets', 'rules'], stats: [],
+  channels: [],
+  targets: ['targets'],
+  whitelist: ['targets', 'grants', 'rules', 'codes'],
+  rules: ['targets', 'allTargets', 'rules'],
+  stats: [],
 };
 async function loadScopedData(parts = sectionReads[activeSection.value]): Promise<void> {
   if (!selectedChannel.value) return;
   await Promise.all(parts.map((part) => scopedReads[part].run()));
 }
-const statsRequest = scopedRead(async (platform, channelId, signal) => {
-  const [overview, chats, ruleData, keywords, activity] = await Promise.all([
-    notifyApi.getStatsOverview(platform, channelId, signal),
-    notifyApi.getStatsBuckets('chat', platform, channelId, signal),
-    notifyApi.getStatsBuckets('rule', platform, channelId, signal),
-    notifyApi.getStatsBuckets('keyword', platform, channelId, signal),
-    notifyApi.listActivityLogs({ platform, limit: 100 }, signal),
-  ]);
-  return { overview, chats, ruleData, keywords, activity: activity.filter((row) => row.platform === platform && row.channelConfigId === channelId) };
-}, ({ overview, chats, ruleData, keywords, activity }) => {
-  overviewTotals.value = overview.totals; channelOverview.value = overview.channels;
-  chatStats.value = chats; ruleStats.value = ruleData; keywordStats.value = keywords;
-  failures.value = overview.failures; logs.value = activity;
-});
-async function loadStats(): Promise<void> { if (selectedChannel.value) await statsRequest.run(); }
+const statsRequest = scopedRead(
+  async (platform, channelId, signal) => {
+    const [overview, chats, ruleData, keywords, activity] = await Promise.all([
+      notifyApi.getStatsOverview(platform, channelId, signal),
+      notifyApi.getStatsBuckets('chat', platform, channelId, signal),
+      notifyApi.getStatsBuckets('rule', platform, channelId, signal),
+      notifyApi.getStatsBuckets('keyword', platform, channelId, signal),
+      notifyApi.listActivityLogs({ platform, limit: 100 }, signal),
+    ]);
+    return {
+      overview,
+      chats,
+      ruleData,
+      keywords,
+      activity: activity.filter((row) => row.platform === platform && row.channelConfigId === channelId),
+    };
+  },
+  ({ overview, chats, ruleData, keywords, activity }) => {
+    overviewTotals.value = overview.totals;
+    channelOverview.value = overview.channels;
+    chatStats.value = chats;
+    ruleStats.value = ruleData;
+    keywordStats.value = keywords;
+    failures.value = overview.failures;
+    logs.value = activity;
+  },
+);
+async function loadStats(): Promise<void> {
+  if (selectedChannel.value) await statsRequest.run();
+}
 function cancelScopedReads(): void {
   for (const request of Object.values(scopedReads)) request.cancel();
   statsRequest.cancel();
 }
-watch([selectedPlatform, selectedChannelId], () => {
-  cancelScopedReads();
-  targets.value = []; allTargets.value = []; grants.value = []; rules.value = [];
-  authCodes.value = []; logs.value = []; selectedRuleIds.value = [];
-}, { flush: 'sync' });
+watch(
+  [selectedPlatform, selectedChannelId],
+  () => {
+    cancelScopedReads();
+    targets.value = [];
+    allTargets.value = [];
+    grants.value = [];
+    rules.value = [];
+    authCodes.value = [];
+    logs.value = [];
+    selectedRuleIds.value = [];
+  },
+  { flush: 'sync' },
+);
 onUnmounted(cancelScopedReads);
 
 let loadGeneration = 0;
@@ -430,15 +513,15 @@ async function saveChannel(): Promise<void> {
   const editingId = editingChannelId.value;
   const ok = await run(async () => {
     await notifyApi.saveChannel(editingId, {
-        platform: selectedPlatform.value,
-        label: channelLabel.value.trim(),
-        botToken: channelToken.value.trim() || undefined,
-        applicationId: selectedPlatform.value === 'discord' ? channelApplicationId.value.trim() : undefined,
-        apiRoot: selectedPlatform.value === 'telegram' ? channelApiBase.value.trim() : undefined,
-        apiBase: selectedPlatform.value === 'discord' ? channelApiBase.value.trim() : undefined,
-        defaultTarget: channelDefaultTarget.value.trim(),
-        remarks: channelRemarks.value.trim(),
-        locale: channelLocale.value,
+      platform: selectedPlatform.value,
+      label: channelLabel.value.trim(),
+      botToken: channelToken.value.trim() || undefined,
+      applicationId: selectedPlatform.value === 'discord' ? channelApplicationId.value.trim() : undefined,
+      apiRoot: selectedPlatform.value === 'telegram' ? channelApiBase.value.trim() : undefined,
+      apiBase: selectedPlatform.value === 'discord' ? channelApiBase.value.trim() : undefined,
+      defaultTarget: channelDefaultTarget.value.trim(),
+      remarks: channelRemarks.value.trim(),
+      locale: channelLocale.value,
     });
     await loadChannels();
     await loadScopedData();
@@ -485,15 +568,26 @@ async function deleteChannel(channel: ChannelRow): Promise<void> {
 
 async function testChannel(channel: ChannelRow): Promise<void> {
   const key = `${channel.platform}:${channel.id}`;
-  channelTestState.value = { ...channelTestState.value, [key]: { message: t('admin.ui.telegram.phase1.testing'), tone: 'pending' } };
+  channelTestState.value = {
+    ...channelTestState.value,
+    [key]: { message: t('admin.ui.telegram.phase1.testing'), tone: 'pending' },
+  };
   try {
     const result = await notifyApi.testChannel(channel.platform, channel.id);
     channelTestState.value = {
       ...channelTestState.value,
-      [key]: { message: result.ok ? t('admin.ui.telegram.phase1.testOk') : t('admin.ui.telegram.phase1.testFailedShort'), tone: result.ok ? 'ok' : 'error' },
+      [key]: {
+        message: result.ok
+          ? t('admin.ui.telegram.phase1.testOk')
+          : t('admin.ui.telegram.phase1.testFailedShort'),
+        tone: result.ok ? 'ok' : 'error',
+      },
     };
   } catch (error) {
-    channelTestState.value = { ...channelTestState.value, [key]: { message: localizedError(error), tone: 'error' } };
+    channelTestState.value = {
+      ...channelTestState.value,
+      [key]: { message: localizedError(error), tone: 'error' },
+    };
   }
 }
 
@@ -503,7 +597,12 @@ async function addTargetsFromInput(): Promise<void> {
   const ok = await run(async () => {
     const parsed = await notifyApi.parseTargets(selectedPlatform.value, normalizeList(targetInput.value));
     for (const chatId of parsed) {
-      await notifyApi.createTarget({ platform: selectedPlatform.value, channelConfigId: channel.id, chatId, source: 'manual' });
+      await notifyApi.createTarget({
+        platform: selectedPlatform.value,
+        channelConfigId: channel.id,
+        chatId,
+        source: 'manual',
+      });
     }
     await loadScopedData(['targets', 'allTargets']);
   }, t('admin.ui.telegram.phase1.saved'));
@@ -533,11 +632,11 @@ async function addGrant(): Promise<void> {
   if (!channel || !grantChatId.value.trim()) return;
   const ok = await run(async () => {
     await notifyApi.createGrant({
-        platform: selectedPlatform.value,
-        channelConfigId: channel.id,
-        chatId: grantChatId.value.trim(),
-        userId: grantUserId.value.trim(),
-        level: grantLevel.value,
+      platform: selectedPlatform.value,
+      channelConfigId: channel.id,
+      chatId: grantChatId.value.trim(),
+      userId: grantUserId.value.trim(),
+      level: grantLevel.value,
     });
     await loadScopedData(['grants']);
   }, t('admin.ui.telegram.phase1.saved'));
@@ -584,10 +683,10 @@ async function showGrantOverview(grant: GrantRow): Promise<void> {
 async function createAuthCode(): Promise<void> {
   const ok = await run(async () => {
     const result = await notifyApi.createAuthCode({
-        level: authLevel.value,
-        maxUses: Math.max(1, Number(authMaxUses.value || 1)),
-        expiresAt: Math.floor(Date.now() / 1000) + Math.max(1, Number(authExpiresHours.value || 24)) * 3600,
-        note: authNote.value,
+      level: authLevel.value,
+      maxUses: Math.max(1, Number(authMaxUses.value || 1)),
+      expiresAt: Math.floor(Date.now() / 1000) + Math.max(1, Number(authExpiresHours.value || 24)) * 3600,
+      note: authNote.value,
     });
     authCode.value = result.code;
     await loadScopedData();
@@ -622,17 +721,19 @@ function editRule(rule: RuleRow): void {
   ruleName.value = rule.name;
   ruleKeywords.value = rule.keywords.join('\n');
   ruleMatchType.value = rule.matchType;
-  ruleDestinationSettings.value = Object.fromEntries(rule.destinations.map((destination) => [
-    destination.targetId,
-    {
-      template: destination.template,
-      throttleSec: String(destination.pushStrategy.throttleSec || ''),
-      silentFrom: String(destination.pushStrategy.silentFrom || ''),
-      silentTo: String(destination.pushStrategy.silentTo || ''),
-      maxPerHour: String(destination.pushStrategy.maxPerHour || ''),
-      enabled: destination.enabled === 1,
-    },
-  ]));
+  ruleDestinationSettings.value = Object.fromEntries(
+    rule.destinations.map((destination) => [
+      destination.targetId,
+      {
+        template: destination.template,
+        throttleSec: String(destination.pushStrategy.throttleSec || ''),
+        silentFrom: String(destination.pushStrategy.silentFrom || ''),
+        silentTo: String(destination.pushStrategy.silentTo || ''),
+        maxPerHour: String(destination.pushStrategy.maxPerHour || ''),
+        enabled: destination.enabled === 1,
+      },
+    ]),
+  );
   ruleAccounts.value = rule.sourceAccounts.join('\n');
   ruleGroups.value = rule.sourceGroups.join('\n');
   ruleSenderUids.value = rule.sourceSenderUids.join('\n');
@@ -663,8 +764,11 @@ async function deleteRule(rule: RuleRow): Promise<void> {
 
 async function batchRules(action: 'enable' | 'disable' | 'delete'): Promise<void> {
   if (!selectedRuleIds.value.length) return;
-  if (action === 'delete'
-    && !confirm(t('admin.ui.telegram.phase1.confirmBatchDelete', { count: selectedRuleIds.value.length }))) return;
+  if (
+    action === 'delete' &&
+    !confirm(t('admin.ui.telegram.phase1.confirmBatchDelete', { count: selectedRuleIds.value.length }))
+  )
+    return;
   const ok = await run(async () => {
     await notifyApi.batchRules(action, selectedRuleIds.value);
     await loadScopedData(['rules']);
@@ -681,11 +785,14 @@ function buildImportRows(): RuleImportRow[] {
     if (parsed.some((row: unknown) => typeof row !== 'object' || row === null || Array.isArray(row))) {
       throw new Error('导入 JSON 数组中的每一项必须是对象');
     }
-    return parsed.map((row: unknown) => ({
-      platform: selectedPlatform.value,
-      channelConfigId: channel.id,
-      ...(row as Record<string, unknown>),
-    } as RuleImportRow));
+    return parsed.map(
+      (row: unknown) =>
+        ({
+          platform: selectedPlatform.value,
+          channelConfigId: channel.id,
+          ...(row as Record<string, unknown>),
+        }) as RuleImportRow,
+    );
   }
   return importInput.value
     .split('\n')
@@ -693,7 +800,14 @@ function buildImportRows(): RuleImportRow[] {
     .filter(Boolean)
     .map((line) => {
       const [chatId, name, keywords, matchType = 'contains'] = line.split(',').map((part) => part.trim());
-      return { platform: selectedPlatform.value, channelConfigId: channel.id, chatId, name, keywords, matchType };
+      return {
+        platform: selectedPlatform.value,
+        channelConfigId: channel.id,
+        chatId,
+        name,
+        keywords,
+        matchType,
+      };
     });
 }
 
@@ -753,10 +867,18 @@ onMounted(refreshAll);
       <label class="modal-field top-filter">
         <span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.sections.channels') }}</span>
         <select v-model.number="selectedChannelId" class="tg-input" @change="onChannelSelected">
-          <option v-for="channel in currentChannels" :key="channel.platform + ':' + channel.id" :value="channel.id">{{ channel.label }}</option>
+          <option
+            v-for="channel in currentChannels"
+            :key="channel.platform + ':' + channel.id"
+            :value="channel.id"
+          >
+            {{ channel.label }}
+          </option>
         </select>
       </label>
-      <button class="tg-btn ghost" :disabled="loading" @click="refreshAll">{{ $t('admin.ui.telegram.phase1.refresh') }}</button>
+      <button class="tg-btn ghost" :disabled="loading" @click="refreshAll">
+        {{ $t('admin.ui.telegram.phase1.refresh') }}
+      </button>
     </div>
 
     <div class="section-tabs" role="tablist" :aria-label="$t('admin.ui.telegram.phase1.title')">
@@ -767,7 +889,9 @@ onMounted(refreshAll);
         role="tab"
         :aria-selected="activeSection === section.id"
         @click="activeSection = section.id"
-      >{{ $t(section.labelKey) }}</button>
+      >
+        {{ $t(section.labelKey) }}
+      </button>
     </div>
 
     <ChannelSection
@@ -841,7 +965,11 @@ onMounted(refreshAll);
 
     <ModalDialog
       :open="channelModalOpen"
-      :title="editingChannelId ? t('admin.ui.telegram.phase1.editChannelTitle') : t('admin.ui.telegram.phase1.createChannelTitle')"
+      :title="
+        editingChannelId
+          ? t('admin.ui.telegram.phase1.editChannelTitle')
+          : t('admin.ui.telegram.phase1.createChannelTitle')
+      "
       form-id="notify-channel-form"
       @close="closeChannelModal"
       @submit="saveChannel"
@@ -850,30 +978,77 @@ onMounted(refreshAll);
         <div class="row">
           <label class="modal-field">
             <span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.channelLabel') }}</span>
-            <input v-model="channelLabel" class="tg-input" autocomplete="off" required :placeholder="$t('admin.ui.telegram.phase1.channelLabel')" />
+            <input
+              v-model="channelLabel"
+              class="tg-input"
+              autocomplete="off"
+              required
+              :placeholder="$t('admin.ui.telegram.phase1.channelLabel')"
+            />
           </label>
           <label class="modal-field">
             <span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.channelToken') }}</span>
-            <input v-model="channelToken" class="tg-input" type="password" autocomplete="new-password" :required="!editingChannelId" :placeholder="editingChannelId ? $t('admin.ui.telegram.phase1.channelTokenKeep') : $t('admin.ui.telegram.phase1.channelToken')" />
+            <input
+              v-model="channelToken"
+              class="tg-input"
+              type="password"
+              autocomplete="new-password"
+              :required="!editingChannelId"
+              :placeholder="
+                editingChannelId
+                  ? $t('admin.ui.telegram.phase1.channelTokenKeep')
+                  : $t('admin.ui.telegram.phase1.channelToken')
+              "
+            />
           </label>
           <label v-if="selectedPlatform === 'discord'" class="modal-field">
             <span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.discordApplicationId') }}</span>
-            <input v-model="channelApplicationId" class="tg-input" inputmode="numeric" autocomplete="off" :placeholder="$t('admin.ui.telegram.phase1.discordApplicationId')" />
+            <input
+              v-model="channelApplicationId"
+              class="tg-input"
+              inputmode="numeric"
+              autocomplete="off"
+              :placeholder="$t('admin.ui.telegram.phase1.discordApplicationId')"
+            />
           </label>
         </div>
         <div class="row">
           <label class="modal-field">
-            <span class="modal-field-label">{{ selectedPlatform === 'telegram' ? $t('admin.ui.telegram.phase1.telegramApiRoot') : $t('admin.ui.telegram.phase1.discordApiBase') }}</span>
-            <input v-model="channelApiBase" class="tg-input" type="url" autocomplete="url" :placeholder="selectedPlatform === 'telegram' ? $t('admin.ui.telegram.phase1.telegramApiRoot') : $t('admin.ui.telegram.phase1.discordApiBase')" />
+            <span class="modal-field-label">{{
+              selectedPlatform === 'telegram'
+                ? $t('admin.ui.telegram.phase1.telegramApiRoot')
+                : $t('admin.ui.telegram.phase1.discordApiBase')
+            }}</span>
+            <input
+              v-model="channelApiBase"
+              class="tg-input"
+              type="url"
+              autocomplete="url"
+              :placeholder="
+                selectedPlatform === 'telegram'
+                  ? $t('admin.ui.telegram.phase1.telegramApiRoot')
+                  : $t('admin.ui.telegram.phase1.discordApiBase')
+              "
+            />
           </label>
           <label class="modal-field">
             <span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.defaultTarget') }}</span>
-            <input v-model="channelDefaultTarget" class="tg-input" autocomplete="off" :placeholder="$t('admin.ui.telegram.phase1.defaultTarget')" />
+            <input
+              v-model="channelDefaultTarget"
+              class="tg-input"
+              autocomplete="off"
+              :placeholder="$t('admin.ui.telegram.phase1.defaultTarget')"
+            />
             <small class="modal-field-hint">{{ $t('admin.ui.telegram.phase1.defaultTargetHint') }}</small>
           </label>
           <label class="modal-field">
             <span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.channelRemarks') }}</span>
-            <input v-model="channelRemarks" class="tg-input" autocomplete="off" :placeholder="$t('admin.ui.telegram.phase1.channelRemarks')" />
+            <input
+              v-model="channelRemarks"
+              class="tg-input"
+              autocomplete="off"
+              :placeholder="$t('admin.ui.telegram.phase1.channelRemarks')"
+            />
           </label>
           <label class="modal-field">
             <span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.channelLocale') }}</span>
@@ -885,9 +1060,25 @@ onMounted(refreshAll);
         </div>
       </div>
       <template #footer>
-        <div v-if="feedback" class="feedback modal-feedback" :class="feedbackTone" role="status" aria-live="polite">{{ feedback }}</div>
-        <button class="tg-btn ghost" type="button" @click="closeChannelModal">{{ editingChannelId ? $t('admin.ui.telegram.phase1.cancelEdit') : $t('common.close') }}</button>
-        <button class="tg-btn" type="submit" form="notify-channel-form" :disabled="busy">{{ editingChannelId ? $t('admin.ui.telegram.phase1.updateChannel') : $t('admin.ui.telegram.phase1.createChannel') }}</button>
+        <div
+          v-if="feedback"
+          class="feedback modal-feedback"
+          :class="feedbackTone"
+          role="status"
+          aria-live="polite"
+        >
+          {{ feedback }}
+        </div>
+        <button class="tg-btn ghost" type="button" @click="closeChannelModal">
+          {{ editingChannelId ? $t('admin.ui.telegram.phase1.cancelEdit') : $t('common.close') }}
+        </button>
+        <button class="tg-btn" type="submit" form="notify-channel-form" :disabled="busy">
+          {{
+            editingChannelId
+              ? $t('admin.ui.telegram.phase1.updateChannel')
+              : $t('admin.ui.telegram.phase1.createChannel')
+          }}
+        </button>
       </template>
     </ModalDialog>
 
@@ -901,19 +1092,39 @@ onMounted(refreshAll);
       <div class="modal-form">
         <label class="modal-field">
           <span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.target') }}</span>
-          <input v-model="targetInput" class="tg-input wide" autocomplete="off" required :placeholder="$t('admin.ui.telegram.phase1.targetPlaceholder')" />
+          <input
+            v-model="targetInput"
+            class="tg-input wide"
+            autocomplete="off"
+            required
+            :placeholder="$t('admin.ui.telegram.phase1.targetPlaceholder')"
+          />
         </label>
       </div>
       <template #footer>
-        <div v-if="feedback" class="feedback modal-feedback" :class="feedbackTone" role="status" aria-live="polite">{{ feedback }}</div>
+        <div
+          v-if="feedback"
+          class="feedback modal-feedback"
+          :class="feedbackTone"
+          role="status"
+          aria-live="polite"
+        >
+          {{ feedback }}
+        </div>
         <button class="tg-btn ghost" type="button" @click="closeTargetModal">{{ $t('common.close') }}</button>
-        <button class="tg-btn" type="submit" form="notify-target-form" :disabled="busy">{{ $t('admin.ui.telegram.phase1.add') }}</button>
+        <button class="tg-btn" type="submit" form="notify-target-form" :disabled="busy">
+          {{ $t('admin.ui.telegram.phase1.add') }}
+        </button>
       </template>
     </ModalDialog>
 
     <ModalDialog
       :open="ruleModalOpen"
-      :title="editingRuleId ? t('admin.ui.telegram.phase1.editRuleTitle') : t('admin.ui.telegram.phase1.createRuleTitle')"
+      :title="
+        editingRuleId
+          ? t('admin.ui.telegram.phase1.editRuleTitle')
+          : t('admin.ui.telegram.phase1.createRuleTitle')
+      "
       width="min(960px, 100%)"
       form-id="notify-rule-form"
       @close="closeRuleModal"
@@ -923,14 +1134,27 @@ onMounted(refreshAll);
         <fieldset class="source-picker destination-picker">
           <legend>{{ $t('admin.ui.telegram.phase1.deliveryDestinations') }}</legend>
           <label v-for="target in allTargets" :key="target.id" class="checkbox destination-option">
-            <input v-model="ruleTargetIds" type="checkbox" :value="target.id" :disabled="target.enabled !== 1 && !ruleTargetIds.includes(target.id)" />
+            <input
+              v-model="ruleTargetIds"
+              type="checkbox"
+              :value="target.id"
+              :disabled="target.enabled !== 1 && !ruleTargetIds.includes(target.id)"
+            />
             <span>{{ targetLabel(target) }}</span>
           </label>
-          <small v-if="!allTargets.length" class="source-error">{{ $t('admin.ui.telegram.phase1.noTargets') }}</small>
-          <small v-else-if="!ruleHasDestinations" class="source-error">{{ $t('admin.ui.telegram.phase1.destinationRequired') }}</small>
+          <small v-if="!allTargets.length" class="source-error">{{
+            $t('admin.ui.telegram.phase1.noTargets')
+          }}</small>
+          <small v-else-if="!ruleHasDestinations" class="source-error">{{
+            $t('admin.ui.telegram.phase1.destinationRequired')
+          }}</small>
           <small class="muted">{{ $t('admin.ui.telegram.phase1.destinationPolicyHint') }}</small>
         </fieldset>
-        <section v-for="target in selectedRuleTargets" :key="target.id" class="source-picker destination-settings-card">
+        <section
+          v-for="target in selectedRuleTargets"
+          :key="target.id"
+          class="source-picker destination-settings-card"
+        >
           <div class="entity-subsection-head">
             <div>
               <h3>{{ targetLabel(target) }}</h3>
@@ -943,19 +1167,63 @@ onMounted(refreshAll);
           </div>
           <label class="modal-field">
             <span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.templatePlaceholder') }}</span>
-            <textarea v-model="ruleDestinationSettings[target.id].template" class="tg-input wide" rows="2" :placeholder="$t('admin.ui.telegram.phase1.templatePlaceholder')"></textarea>
+            <textarea
+              v-model="ruleDestinationSettings[target.id].template"
+              class="tg-input wide"
+              rows="2"
+              :placeholder="$t('admin.ui.telegram.phase1.templatePlaceholder')"
+            ></textarea>
           </label>
           <div class="row">
-            <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.throttlePlaceholder') }}</span><input v-model="ruleDestinationSettings[target.id].throttleSec" class="tg-input" type="number" min="0" :placeholder="$t('admin.ui.telegram.phase1.throttlePlaceholder')" /></label>
-            <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.silentFromPlaceholder') }}</span><input v-model="ruleDestinationSettings[target.id].silentFrom" class="tg-input" type="time" :placeholder="$t('admin.ui.telegram.phase1.silentFromPlaceholder')" /></label>
-            <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.silentToPlaceholder') }}</span><input v-model="ruleDestinationSettings[target.id].silentTo" class="tg-input" type="time" :placeholder="$t('admin.ui.telegram.phase1.silentToPlaceholder')" /></label>
-            <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.maxPerHourPlaceholder') }}</span><input v-model="ruleDestinationSettings[target.id].maxPerHour" class="tg-input" type="number" min="0" :placeholder="$t('admin.ui.telegram.phase1.maxPerHourPlaceholder')" /></label>
+            <label class="modal-field"
+              ><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.throttlePlaceholder') }}</span
+              ><input
+                v-model="ruleDestinationSettings[target.id].throttleSec"
+                class="tg-input"
+                type="number"
+                min="0"
+                :placeholder="$t('admin.ui.telegram.phase1.throttlePlaceholder')"
+            /></label>
+            <label class="modal-field"
+              ><span class="modal-field-label">{{
+                $t('admin.ui.telegram.phase1.silentFromPlaceholder')
+              }}</span
+              ><input
+                v-model="ruleDestinationSettings[target.id].silentFrom"
+                class="tg-input"
+                type="time"
+                :placeholder="$t('admin.ui.telegram.phase1.silentFromPlaceholder')"
+            /></label>
+            <label class="modal-field"
+              ><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.silentToPlaceholder') }}</span
+              ><input
+                v-model="ruleDestinationSettings[target.id].silentTo"
+                class="tg-input"
+                type="time"
+                :placeholder="$t('admin.ui.telegram.phase1.silentToPlaceholder')"
+            /></label>
+            <label class="modal-field"
+              ><span class="modal-field-label">{{
+                $t('admin.ui.telegram.phase1.maxPerHourPlaceholder')
+              }}</span
+              ><input
+                v-model="ruleDestinationSettings[target.id].maxPerHour"
+                class="tg-input"
+                type="number"
+                min="0"
+                :placeholder="$t('admin.ui.telegram.phase1.maxPerHourPlaceholder')"
+            /></label>
           </div>
         </section>
         <div class="row">
           <label class="modal-field">
             <span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.ruleName') }}</span>
-            <input v-model="ruleName" class="tg-input" autocomplete="off" :placeholder="$t('admin.ui.telegram.phase1.ruleName')" />
+            <input
+              v-model="ruleName"
+              class="tg-input"
+              autocomplete="off"
+              :placeholder="$t('admin.ui.telegram.phase1.ruleName')"
+            />
           </label>
           <label class="modal-field">
             <span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.matchType') }}</span>
@@ -968,29 +1236,87 @@ onMounted(refreshAll);
         </div>
         <label class="modal-field">
           <span class="modal-field-label">{{ $t('admin.ui.keywordSearchLabel') }}</span>
-          <textarea v-model="ruleKeywords" class="tg-input wide" rows="3" :placeholder="$t('admin.ui.telegram.phase1.keywordsPlaceholder')"></textarea>
+          <textarea
+            v-model="ruleKeywords"
+            class="tg-input wide"
+            rows="3"
+            :placeholder="$t('admin.ui.telegram.phase1.keywordsPlaceholder')"
+          ></textarea>
         </label>
-        <small v-if="!ruleHasCondition" class="source-error">{{ $t('admin.ui.telegram.phase1.ruleConditionRequired') }}</small>
+        <small v-if="!ruleHasCondition" class="source-error">{{
+          $t('admin.ui.telegram.phase1.ruleConditionRequired')
+        }}</small>
         <fieldset class="source-picker">
           <legend>{{ $t('admin.ui.telegram.phase1.ingestSourcesTitle') }}</legend>
           <label v-for="option in ingestSourceOptions" :key="option.value" class="checkbox">
             <input v-model="ruleIngestSources" type="checkbox" :value="option.value" />
             <span>{{ $t(option.labelKey) }}</span>
           </label>
-          <small v-if="ruleIngestSources.length === 0" class="source-error">{{ $t('admin.ui.telegram.phase1.ingestSourcesRequired') }}</small>
+          <small v-if="ruleIngestSources.length === 0" class="source-error">{{
+            $t('admin.ui.telegram.phase1.ingestSourcesRequired')
+          }}</small>
         </fieldset>
         <div class="row">
-          <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.accountsPlaceholder') }}</span><input v-model="ruleAccounts" class="tg-input" autocomplete="off" :placeholder="$t('admin.ui.telegram.phase1.accountsPlaceholder')" /></label>
-          <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.groupsPlaceholderNew') }}</span><input v-model="ruleGroups" class="tg-input" autocomplete="off" :placeholder="$t('admin.ui.telegram.phase1.groupsPlaceholderNew')" /></label>
-          <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.senderUidPlaceholder') }}</span><input v-model="ruleSenderUids" class="tg-input" autocomplete="off" :placeholder="$t('admin.ui.telegram.phase1.senderUidPlaceholder')" /></label>
-          <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.senderNamePlaceholder') }}</span><input v-model="ruleSenderNames" class="tg-input" autocomplete="off" :placeholder="$t('admin.ui.telegram.phase1.senderNamePlaceholder')" /></label>
+          <label class="modal-field"
+            ><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.accountsPlaceholder') }}</span
+            ><input
+              v-model="ruleAccounts"
+              class="tg-input"
+              autocomplete="off"
+              :placeholder="$t('admin.ui.telegram.phase1.accountsPlaceholder')"
+          /></label>
+          <label class="modal-field"
+            ><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.groupsPlaceholderNew') }}</span
+            ><input
+              v-model="ruleGroups"
+              class="tg-input"
+              autocomplete="off"
+              :placeholder="$t('admin.ui.telegram.phase1.groupsPlaceholderNew')"
+          /></label>
+          <label class="modal-field"
+            ><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.senderUidPlaceholder') }}</span
+            ><input
+              v-model="ruleSenderUids"
+              class="tg-input"
+              autocomplete="off"
+              :placeholder="$t('admin.ui.telegram.phase1.senderUidPlaceholder')"
+          /></label>
+          <label class="modal-field"
+            ><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.senderNamePlaceholder') }}</span
+            ><input
+              v-model="ruleSenderNames"
+              class="tg-input"
+              autocomplete="off"
+              :placeholder="$t('admin.ui.telegram.phase1.senderNamePlaceholder')"
+          /></label>
         </div>
         <small class="muted">{{ $t('admin.ui.telegram.phase1.conditionLogicHint') }}</small>
       </div>
       <template #footer>
-        <div v-if="feedback" class="feedback modal-feedback" :class="feedbackTone" role="status" aria-live="polite">{{ feedback }}</div>
-        <button class="tg-btn ghost" type="button" @click="closeRuleModal">{{ editingRuleId ? $t('admin.ui.telegram.phase1.cancelEdit') : $t('common.close') }}</button>
-        <button class="tg-btn" type="submit" form="notify-rule-form" :disabled="busy || ruleIngestSources.length === 0 || !ruleHasCondition || !ruleHasDestinations">{{ editingRuleId ? $t('admin.ui.telegram.phase1.updateRule') : $t('admin.ui.telegram.phase1.createRule') }}</button>
+        <div
+          v-if="feedback"
+          class="feedback modal-feedback"
+          :class="feedbackTone"
+          role="status"
+          aria-live="polite"
+        >
+          {{ feedback }}
+        </div>
+        <button class="tg-btn ghost" type="button" @click="closeRuleModal">
+          {{ editingRuleId ? $t('admin.ui.telegram.phase1.cancelEdit') : $t('common.close') }}
+        </button>
+        <button
+          class="tg-btn"
+          type="submit"
+          form="notify-rule-form"
+          :disabled="busy || ruleIngestSources.length === 0 || !ruleHasCondition || !ruleHasDestinations"
+        >
+          {{
+            editingRuleId
+              ? $t('admin.ui.telegram.phase1.updateRule')
+              : $t('admin.ui.telegram.phase1.createRule')
+          }}
+        </button>
       </template>
     </ModalDialog>
 
@@ -1005,20 +1331,40 @@ onMounted(refreshAll);
       <div class="modal-form">
         <label class="modal-field">
           <span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.importRules') }}</span>
-          <textarea v-model="importInput" class="tg-input wide" rows="5" required :placeholder="$t('admin.ui.telegram.phase1.importPlaceholder')"></textarea>
+          <textarea
+            v-model="importInput"
+            class="tg-input wide"
+            rows="5"
+            required
+            :placeholder="$t('admin.ui.telegram.phase1.importPlaceholder')"
+          ></textarea>
         </label>
         <div v-if="importPreview.length" class="route-list">
           <div v-for="row in importPreview" :key="row.index" class="route-row">
             <span>#{{ row.index + 1 }} {{ row.chatId }} · {{ row.name || row.keywords.join('、') }}</span>
-            <span>{{ row.ok ? $t('admin.ui.telegram.phase1.previewOk') : $t('admin.ui.telegram.phase1.previewFailed') }}</span>
+            <span>{{
+              row.ok ? $t('admin.ui.telegram.phase1.previewOk') : $t('admin.ui.telegram.phase1.previewFailed')
+            }}</span>
           </div>
         </div>
       </div>
       <template #footer>
-        <div v-if="feedback" class="feedback modal-feedback" :class="feedbackTone" role="status" aria-live="polite">{{ feedback }}</div>
+        <div
+          v-if="feedback"
+          class="feedback modal-feedback"
+          :class="feedbackTone"
+          role="status"
+          aria-live="polite"
+        >
+          {{ feedback }}
+        </div>
         <button class="tg-btn ghost" type="button" @click="closeImportModal">{{ $t('common.close') }}</button>
-        <button class="tg-btn ghost" type="button" :disabled="busy" @click="previewImport">{{ $t('admin.ui.telegram.phase1.previewImport') }}</button>
-        <button class="tg-btn" type="submit" form="notify-import-form" :disabled="busy">{{ $t('admin.ui.telegram.phase1.applyImport') }}</button>
+        <button class="tg-btn ghost" type="button" :disabled="busy" @click="previewImport">
+          {{ $t('admin.ui.telegram.phase1.previewImport') }}
+        </button>
+        <button class="tg-btn" type="submit" form="notify-import-form" :disabled="busy">
+          {{ $t('admin.ui.telegram.phase1.applyImport') }}
+        </button>
       </template>
     </ModalDialog>
 
@@ -1031,15 +1377,47 @@ onMounted(refreshAll);
     >
       <div class="modal-form">
         <div class="row">
-          <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.grantChat') }}</span><input v-model="grantChatId" class="tg-input" autocomplete="off" required :placeholder="$t('admin.ui.telegram.phase1.grantChat')" /></label>
-          <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.grantUser') }}</span><input v-model="grantUserId" class="tg-input" autocomplete="off" :placeholder="$t('admin.ui.telegram.phase1.grantUser')" /></label>
-          <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.accessLevel') }}</span><select v-model="grantLevel" class="tg-input"><option value="viewer">{{ $t('admin.ui.telegram.phase1.levelViewer') }}</option><option value="admin">{{ $t('admin.ui.telegram.phase1.levelAdmin') }}</option><option value="owner">{{ $t('admin.ui.telegram.phase1.levelOwner') }}</option></select></label>
+          <label class="modal-field"
+            ><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.grantChat') }}</span
+            ><input
+              v-model="grantChatId"
+              class="tg-input"
+              autocomplete="off"
+              required
+              :placeholder="$t('admin.ui.telegram.phase1.grantChat')"
+          /></label>
+          <label class="modal-field"
+            ><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.grantUser') }}</span
+            ><input
+              v-model="grantUserId"
+              class="tg-input"
+              autocomplete="off"
+              :placeholder="$t('admin.ui.telegram.phase1.grantUser')"
+          /></label>
+          <label class="modal-field"
+            ><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.accessLevel') }}</span
+            ><select v-model="grantLevel" class="tg-input">
+              <option value="viewer">{{ $t('admin.ui.telegram.phase1.levelViewer') }}</option>
+              <option value="admin">{{ $t('admin.ui.telegram.phase1.levelAdmin') }}</option>
+              <option value="owner">{{ $t('admin.ui.telegram.phase1.levelOwner') }}</option>
+            </select></label
+          >
         </div>
       </div>
       <template #footer>
-        <div v-if="feedback" class="feedback modal-feedback" :class="feedbackTone" role="status" aria-live="polite">{{ feedback }}</div>
+        <div
+          v-if="feedback"
+          class="feedback modal-feedback"
+          :class="feedbackTone"
+          role="status"
+          aria-live="polite"
+        >
+          {{ feedback }}
+        </div>
         <button class="tg-btn ghost" type="button" @click="closeGrantModal">{{ $t('common.close') }}</button>
-        <button class="tg-btn" type="submit" form="notify-grant-form" :disabled="busy">{{ $t('admin.ui.telegram.phase1.add') }}</button>
+        <button class="tg-btn" type="submit" form="notify-grant-form" :disabled="busy">
+          {{ $t('admin.ui.telegram.phase1.add') }}
+        </button>
       </template>
     </ModalDialog>
 
@@ -1053,17 +1431,55 @@ onMounted(refreshAll);
     >
       <div class="modal-form">
         <div class="row">
-          <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.accessLevel') }}</span><select v-model="authLevel" class="tg-input"><option value="viewer">{{ $t('admin.ui.telegram.phase1.levelViewer') }}</option><option value="admin">{{ $t('admin.ui.telegram.phase1.levelAdmin') }}</option><option value="owner">{{ $t('admin.ui.telegram.phase1.levelOwner') }}</option></select></label>
-          <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.maxUses') }}</span><input v-model.number="authMaxUses" class="tg-input" type="number" min="1" step="1" required /></label>
-          <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.expiresHours') }}</span><input v-model.number="authExpiresHours" class="tg-input" type="number" min="1" step="1" required /></label>
+          <label class="modal-field"
+            ><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.accessLevel') }}</span
+            ><select v-model="authLevel" class="tg-input">
+              <option value="viewer">{{ $t('admin.ui.telegram.phase1.levelViewer') }}</option>
+              <option value="admin">{{ $t('admin.ui.telegram.phase1.levelAdmin') }}</option>
+              <option value="owner">{{ $t('admin.ui.telegram.phase1.levelOwner') }}</option>
+            </select></label
+          >
+          <label class="modal-field"
+            ><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.maxUses') }}</span
+            ><input v-model.number="authMaxUses" class="tg-input" type="number" min="1" step="1" required
+          /></label>
+          <label class="modal-field"
+            ><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.expiresHours') }}</span
+            ><input
+              v-model.number="authExpiresHours"
+              class="tg-input"
+              type="number"
+              min="1"
+              step="1"
+              required
+          /></label>
         </div>
-        <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.codeNote') }}</span><input v-model="authNote" class="tg-input wide" autocomplete="off" :placeholder="$t('admin.ui.telegram.phase1.codeNote')" /></label>
+        <label class="modal-field"
+          ><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.codeNote') }}</span
+          ><input
+            v-model="authNote"
+            class="tg-input wide"
+            autocomplete="off"
+            :placeholder="$t('admin.ui.telegram.phase1.codeNote')"
+        /></label>
         <code v-if="authCode" class="generated-code">{{ authCode }}</code>
       </div>
       <template #footer>
-        <div v-if="feedback" class="feedback modal-feedback" :class="feedbackTone" role="status" aria-live="polite">{{ feedback }}</div>
-        <button class="tg-btn ghost" type="button" @click="closeAuthCodeModal">{{ $t('common.close') }}</button>
-        <button class="tg-btn" type="submit" form="notify-auth-code-form" :disabled="busy">{{ $t('admin.ui.telegram.phase1.generateCode') }}</button>
+        <div
+          v-if="feedback"
+          class="feedback modal-feedback"
+          :class="feedbackTone"
+          role="status"
+          aria-live="polite"
+        >
+          {{ feedback }}
+        </div>
+        <button class="tg-btn ghost" type="button" @click="closeAuthCodeModal">
+          {{ $t('common.close') }}
+        </button>
+        <button class="tg-btn" type="submit" form="notify-auth-code-form" :disabled="busy">
+          {{ $t('admin.ui.telegram.phase1.generateCode') }}
+        </button>
       </template>
     </ModalDialog>
   </section>

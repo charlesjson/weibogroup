@@ -30,9 +30,22 @@ function testContext(
     profiles: {
       openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', protocol: 'responses' },
       deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-v4-flash', protocol: 'responses' },
-      volcengine: { baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3', model: 'ark-code-latest', protocol: 'chat-completions' },
-      opencodego: { baseUrl: 'https://opencode.ai/zen/go/v1', model: 'deepseek-v4-flash', protocol: 'chat-completions' },
-      custom: { baseUrl: profile.baseUrl, model: profile.model, protocol: profile.protocol, apiKey: profile.apiKey },
+      volcengine: {
+        baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3',
+        model: 'ark-code-latest',
+        protocol: 'chat-completions',
+      },
+      opencodego: {
+        baseUrl: 'https://opencode.ai/zen/go/v1',
+        model: 'deepseek-v4-flash',
+        protocol: 'chat-completions',
+      },
+      custom: {
+        baseUrl: profile.baseUrl,
+        model: profile.model,
+        protocol: profile.protocol,
+        apiKey: profile.apiKey,
+      },
     },
     activeProfileId: profile.id,
     updatedAt: 1,
@@ -51,38 +64,46 @@ function testContext(
 describe('resolveLlmConfig model budgets', () => {
   test('caps the default OpenAI model and its dated snapshots at the model output limit', async () => {
     for (const model of ['gpt-4o-mini', 'gpt-4o-mini-2024-07-18']) {
-      const resolved = await resolveLlmConfig(testContext(model, {
-        maxInputCharacters: 1_050_000,
-        maxOutputTokens: 384_000,
-      }));
+      const resolved = await resolveLlmConfig(
+        testContext(model, {
+          maxInputCharacters: 1_050_000,
+          maxOutputTokens: 384_000,
+        }),
+      );
       assert.equal(resolved.maxOutputTokens, 16_384);
       assert.ok(resolved.maxInputCharacters < 128_000);
     }
   });
 
   test('applies the active GPT profile model preset', async () => {
-    const resolved = await resolveLlmConfig(testContext('gpt-5.6-terra', {
-      maxInputCharacters: 1_050_000,
-      maxOutputTokens: 384_000,
-    }));
+    const resolved = await resolveLlmConfig(
+      testContext('gpt-5.6-terra', {
+        maxInputCharacters: 1_050_000,
+        maxOutputTokens: 384_000,
+      }),
+    );
     assert.equal(resolved.maxInputCharacters, 922_000);
     assert.equal(resolved.maxOutputTokens, 128_000);
   });
 
   test('applies the active DeepSeek profile model preset', async () => {
-    const resolved = await resolveLlmConfig(testContext('opencode-go/DeepSeek-V4-Pro', {
-      maxInputCharacters: 600_000,
-      maxOutputTokens: 100_000,
-    }));
+    const resolved = await resolveLlmConfig(
+      testContext('opencode-go/DeepSeek-V4-Pro', {
+        maxInputCharacters: 600_000,
+        maxOutputTokens: 100_000,
+      }),
+    );
     assert.equal(resolved.maxInputCharacters, 1_000_000);
     assert.equal(resolved.maxOutputTokens, 384_000);
   });
 
   test('preserves the legacy unknown-model safety defaults', async () => {
-    const resolved = await resolveLlmConfig(testContext('test-model', {
-      maxInputCharacters: 1_000_000,
-      maxOutputTokens: 100_000,
-    }));
+    const resolved = await resolveLlmConfig(
+      testContext('test-model', {
+        maxInputCharacters: 1_000_000,
+        maxOutputTokens: 100_000,
+      }),
+    );
     assert.equal(resolved.maxInputCharacters, 1_000_000);
     assert.equal(resolved.maxOutputTokens, 100_000);
   });
@@ -90,8 +111,30 @@ describe('resolveLlmConfig model budgets', () => {
 
 describe('persisted prompt template snapshots', () => {
   test('selects the operation from the persisted template, not question text', () => {
-    assert.equal(promptOperationForJob({ promptTemplateId: SUMMARY_TEMPLATE_ID, promptTemplateVersion: 1, question: '总结昨天', toDate: '2026-08-13' }, 'Asia/Shanghai'), 'summary');
-    assert.equal(promptOperationForJob({ promptTemplateId: ASK_TEMPLATE_ID, promptTemplateVersion: 1, question: '总结昨天', toDate: '2026-08-13' }, 'Asia/Shanghai'), 'ask');
+    assert.equal(
+      promptOperationForJob(
+        {
+          promptTemplateId: SUMMARY_TEMPLATE_ID,
+          promptTemplateVersion: 1,
+          question: '总结昨天',
+          toDate: '2026-08-13',
+        },
+        'Asia/Shanghai',
+      ),
+      'summary',
+    );
+    assert.equal(
+      promptOperationForJob(
+        {
+          promptTemplateId: ASK_TEMPLATE_ID,
+          promptTemplateVersion: 1,
+          question: '总结昨天',
+          toDate: '2026-08-13',
+        },
+        'Asia/Shanghai',
+      ),
+      'ask',
+    );
     assert.equal(promptOperationForSnapshot(SUMMARY_TEMPLATE_ID, 1), 'summary');
   });
 
@@ -109,22 +152,32 @@ describe('persisted prompt template snapshots', () => {
   });
 
   test('rejects unknown template IDs and versions', () => {
-    assert.throws(() => promptOperationForSnapshot('conversation.unknown.v1', 1), /Unsupported AI prompt template/u);
-    assert.throws(() => promptOperationForSnapshot(ASK_TEMPLATE_ID, 2), /Unsupported AI prompt template version/u);
+    assert.throws(
+      () => promptOperationForSnapshot('conversation.unknown.v1', 1),
+      /Unsupported AI prompt template/u,
+    );
+    assert.throws(
+      () => promptOperationForSnapshot(ASK_TEMPLATE_ID, 2),
+      /Unsupported AI prompt template version/u,
+    );
   });
 });
-
 
 test('a saturated recovery pass resolves configuration once and stops claiming at capacity', async (t) => {
   const context = testContext('gpt-4o-mini', { maxInputCharacters: 120000, maxOutputTokens: 3000 });
   context.config.llm.maxConcurrentRequests = 2;
   let claims = 0;
   const ensure = t.mock.method(context.db.llmSettings, 'ensure');
-  Object.defineProperty(context.db, 'aiAnalysisJobs', { value: {
-    requeueStaleJobs: async () => {},
-    listQueued: async () => Array.from({ length: 50 }, (_, i) => ({ id: String(i), status: 'queued' })),
-    claimWithinGlobalLimit: async () => { claims++; return undefined; },
-  } });
+  Object.defineProperty(context.db, 'aiAnalysisJobs', {
+    value: {
+      requeueStaleJobs: async () => {},
+      listQueued: async () => Array.from({ length: 50 }, (_, i) => ({ id: String(i), status: 'queued' })),
+      claimWithinGlobalLimit: async () => {
+        claims++;
+        return undefined;
+      },
+    },
+  });
   const runtime = new ConversationAnalysisRuntime(context);
   runtime.start();
   await new Promise<void>((resolve) => setImmediate(resolve));

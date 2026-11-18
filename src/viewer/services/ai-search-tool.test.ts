@@ -26,7 +26,11 @@ function groupHistoryTool() {
   });
 }
 
-function paginatedMessageFixture(prefix: string, maxMessages?: number, contentCharacters = 0): {
+function paginatedMessageFixture(
+  prefix: string,
+  maxMessages?: number,
+  contentCharacters = 0,
+): {
   context: ViewerContext;
   callCount: () => number;
 } {
@@ -53,14 +57,16 @@ function paginatedMessageFixture(prefix: string, maxMessages?: number, contentCh
           const last = messages.at(-1);
           return {
             messages,
-            ...(next && last ? {
-              nextCursor: {
-                messageTime: last.messageTime,
-                messageId: last.messageId,
-                accountId: scope.accountId,
-                groupId: scope.groupId,
-              },
-            } : {}),
+            ...(next && last
+              ? {
+                  nextCursor: {
+                    messageTime: last.messageTime,
+                    messageId: last.messageId,
+                    accountId: scope.accountId,
+                    groupId: scope.groupId,
+                  },
+                }
+              : {}),
           };
         },
       },
@@ -71,13 +77,36 @@ function paginatedMessageFixture(prefix: string, maxMessages?: number, contentCh
 
 describe('conversation search history policy', () => {
   test('evaluates shared-card highlight branches before dropping raw data from AI results', async () => {
-    const context = { semanticSearch: { searchMessages: async () => ({ page: { messages: [
-      { accountId: scope.accountId, groupId: scope.groupId, messageId: 'shared-media', content: 'foo bar', mediaType: 13,
-        rawJson: { private_field: 'private', url_objects: [{ info: { url_long: 'https://example.com/share' } }] } },
-    ] }, execution: null }) } } as unknown as ViewerContext;
+    const context = {
+      semanticSearch: {
+        searchMessages: async () => ({
+          page: {
+            messages: [
+              {
+                accountId: scope.accountId,
+                groupId: scope.groupId,
+                messageId: 'shared-media',
+                content: 'foo bar',
+                mediaType: 13,
+                rawJson: {
+                  private_field: 'private',
+                  url_objects: [{ info: { url_long: 'https://example.com/share' } }],
+                },
+              },
+            ],
+          },
+          execution: null,
+        }),
+      },
+    } as unknown as ViewerContext;
     const tool = createConversationSearchTool(scope, context);
-    const result = JSON.parse(await tool.execute(JSON.stringify({ query: '(msgtype:hongbao AND foo) OR bar' })));
-    assert.deepEqual(result.messages[0].search.highlights.map((hit: { matchedText: string }) => hit.matchedText), ['bar']);
+    const result = JSON.parse(
+      await tool.execute(JSON.stringify({ query: '(msgtype:hongbao AND foo) OR bar' })),
+    );
+    assert.deepEqual(
+      result.messages[0].search.highlights.map((hit: { matchedText: string }) => hit.matchedText),
+      ['bar'],
+    );
     assert.equal(JSON.stringify(result).includes('private'), false);
   });
   test('continues archive keyword pages without reintroducing the selected Viewer dates', async () => {
@@ -88,31 +117,55 @@ describe('conversation search history policy', () => {
           queries.push(query);
           return {
             page: {
-              messages: [{ accountId: scope.accountId, groupId: scope.groupId,
-                messageId: queries.length === 1 ? 'archive-1' : 'archive-2',
-                messageTime: 123, content: '历史主题' }],
-              ...(queries.length === 1 ? { nextCursor: {
-                accountId: scope.accountId, groupId: scope.groupId,
-                messageId: 'archive-1', messageTime: 123, relevance: 1, searchMode: 'lexical',
-              } } : {}),
+              messages: [
+                {
+                  accountId: scope.accountId,
+                  groupId: scope.groupId,
+                  messageId: queries.length === 1 ? 'archive-1' : 'archive-2',
+                  messageTime: 123,
+                  content: '历史主题',
+                },
+              ],
+              ...(queries.length === 1
+                ? {
+                    nextCursor: {
+                      accountId: scope.accountId,
+                      groupId: scope.groupId,
+                      messageId: 'archive-1',
+                      messageTime: 123,
+                      relevance: 1,
+                      searchMode: 'lexical',
+                    },
+                  }
+                : {}),
             },
-            execution: { requestedMode: 'hybrid', appliedMode: 'lexical', semanticApplied: false,
-              fallbackReason: 'disabled', embeddingModel: null, candidateLimit: null,
-              semanticCandidateCount: 0, candidateSetTruncated: false },
+            execution: {
+              requestedMode: 'hybrid',
+              appliedMode: 'lexical',
+              semanticApplied: false,
+              fallbackReason: 'disabled',
+              embeddingModel: null,
+              candidateLimit: null,
+              semanticCandidateCount: 0,
+              candidateSetTruncated: false,
+            },
           };
         },
       },
     } as unknown as ViewerContext;
     const tool = createConversationSearchTool(scope, context, {
-      rangeMode: 'group-history', defaultRange: 'entire-group-history',
+      rangeMode: 'group-history',
+      defaultRange: 'entire-group-history',
     });
     const first = JSON.parse(await tool.execute(JSON.stringify({ query: '主题', limit: 1 })));
     assert.equal(first.hasMore, true);
-    const second = JSON.parse(await tool.execute(JSON.stringify({ query: '主题', limit: 1, cursor: first.nextCursor })));
+    const second = JSON.parse(
+      await tool.execute(JSON.stringify({ query: '主题', limit: 1, cursor: first.nextCursor })),
+    );
     assert.equal(second.hasMore, false);
     assert.equal(second.messages[0].messageId, 'archive-2');
     assert.equal(queries.length, 2);
-    assert.ok(queries.every(query => query.fromTs === undefined && query.toTs === undefined));
+    assert.ok(queries.every((query) => query.fromTs === undefined && query.toTs === undefined));
   });
 
   test('counts an approved local-day range inside the server-fixed current group', async () => {
@@ -139,9 +192,7 @@ describe('conversation search history policy', () => {
     assert.equal(properties.accountId, undefined);
     assert.equal(properties.groupId, undefined);
 
-    const result = JSON.parse(await tool.execute(
-      '{"from":"2026-07-02","to":"2026-07-02"}',
-    )) as {
+    const result = JSON.parse(await tool.execute('{"from":"2026-07-02","to":"2026-07-02"}')) as {
       messageCount: number;
       timezone: string;
       effectiveRange: { fromEpochSeconds: number; toEpochSeconds: number };
@@ -193,13 +244,15 @@ describe('conversation search history policy', () => {
           capturedQuery = query;
           return {
             page: {
-              messages: [{
-                messageId: 'archive-health',
-                messageTime: Date.parse('2026-06-15T09:30:00+08:00') / 1000,
-                accountId: scope.accountId,
-                groupId: scope.groupId,
-                content: '养生讨论',
-              }],
+              messages: [
+                {
+                  messageId: 'archive-health',
+                  messageTime: Date.parse('2026-06-15T09:30:00+08:00') / 1000,
+                  accountId: scope.accountId,
+                  groupId: scope.groupId,
+                  content: '养生讨论',
+                },
+              ],
             },
             execution: null,
           };
@@ -230,7 +283,11 @@ describe('conversation search history policy', () => {
     assert.equal(capturedQuery?.toTs, undefined);
     assert.deepEqual(result.effectiveRange, { fromEpochSeconds: null, toEpochSeconds: null });
     assert.deepEqual(result.appliedFilters, {
-      sender: null, query: '养生', from: null, to: null, selectedRangeDefaulted: false,
+      sender: null,
+      query: '养生',
+      from: null,
+      to: null,
+      selectedRangeDefaulted: false,
     });
   });
 
@@ -276,24 +333,28 @@ describe('conversation search history policy', () => {
           if (callCount > 1) secondQuery = query;
           return {
             page: {
-              messages: [{
-                messageId: callCount === 1 ? 'search-1' : 'search-2',
-                messageTime: 100 + callCount,
-                accountId: scope.accountId,
-                groupId: scope.groupId,
-                content: `result-${callCount}`,
-              }],
-              ...(callCount === 1 ? {
-                nextCursor: {
-                  messageTime: 101,
-                  messageId: 'search-1',
+              messages: [
+                {
+                  messageId: callCount === 1 ? 'search-1' : 'search-2',
+                  messageTime: 100 + callCount,
                   accountId: scope.accountId,
                   groupId: scope.groupId,
-                  relevance: 0.8125,
-                  searchMode: 'hybrid' as const,
-                  embeddingModel: 'embedding-v1',
+                  content: `result-${callCount}`,
                 },
-              } : {}),
+              ],
+              ...(callCount === 1
+                ? {
+                    nextCursor: {
+                      messageTime: 101,
+                      messageId: 'search-1',
+                      accountId: scope.accountId,
+                      groupId: scope.groupId,
+                      relevance: 0.8125,
+                      searchMode: 'hybrid' as const,
+                      embeddingModel: 'embedding-v1',
+                    },
+                  }
+                : {}),
             },
             execution,
           };
@@ -336,22 +397,26 @@ describe('conversation search history policy', () => {
             callCount += 1;
             if (callCount > 1) secondQuery = query;
             return {
-              messages: [{
-                messageId: `sender-${callCount}`,
-                messageTime: 100 + callCount,
-                accountId: scope.accountId,
-                groupId: scope.groupId,
-                senderName: '甲',
-                content: 'message',
-              }],
-              ...(callCount === 1 ? {
-                nextCursor: {
-                  messageTime: 101,
-                  messageId: 'sender-1',
+              messages: [
+                {
+                  messageId: `sender-${callCount}`,
+                  messageTime: 100 + callCount,
                   accountId: scope.accountId,
                   groupId: scope.groupId,
+                  senderName: '甲',
+                  content: 'message',
                 },
-              } : {}),
+              ],
+              ...(callCount === 1
+                ? {
+                    nextCursor: {
+                      messageTime: 101,
+                      messageId: 'sender-1',
+                      accountId: scope.accountId,
+                      groupId: scope.groupId,
+                    },
+                  }
+                : {}),
             };
           },
         },
@@ -366,7 +431,9 @@ describe('conversation search history policy', () => {
     assert.equal(secondQuery?.cursor?.messageId, 'sender-1');
     assert.equal(secondQuery?.cursor?.relevance, undefined);
 
-    const forgedEnvelope = JSON.parse(Buffer.from(first.nextCursor as string, 'base64url').toString('utf8')) as {
+    const forgedEnvelope = JSON.parse(
+      Buffer.from(first.nextCursor as string, 'base64url').toString('utf8'),
+    ) as {
       position: Record<string, unknown>;
     };
     forgedEnvelope.position.searchMode = 'lexical';
@@ -402,17 +469,19 @@ describe('conversation search history policy', () => {
       db: {
         messages: {
           listMessagesPage: async () => ({
-            messages: [{
-              messageId: '5339791756363708',
-              messageTime: 1_788_589_026,
-              accountId: scope.accountId,
-              groupId: scope.groupId,
-              senderUid: '8014516591',
-              senderName: '陈陈想吃西瓜',
-              content: '80%这个比例是怎么得出的？',
-              messageKind: 'user_message',
-              quote,
-            }],
+            messages: [
+              {
+                messageId: '5339791756363708',
+                messageTime: 1_788_589_026,
+                accountId: scope.accountId,
+                groupId: scope.groupId,
+                senderUid: '8014516591',
+                senderName: '陈陈想吃西瓜',
+                content: '80%这个比例是怎么得出的？',
+                messageKind: 'user_message',
+                quote,
+              },
+            ],
           }),
         },
       },
@@ -451,7 +520,10 @@ describe('conversation search history policy', () => {
     assert.equal(result.paginationComplete, true);
     assert.equal(result.resultScope, 'complete_chronological_archive');
     assert.deepEqual(result.appliedFilters, {
-      sender: '群友', query: null, from: '2026-07-28', to: '2026-08-01',
+      sender: '群友',
+      query: null,
+      from: '2026-07-28',
+      to: '2026-08-01',
       selectedRangeDefaulted: false,
     });
   });
@@ -484,10 +556,15 @@ describe('conversation search history policy', () => {
 
   test('bounds automatic page output with an exact resumable cursor', async () => {
     const fixture = paginatedMessageFixture('bounded', undefined, 500);
-    const tool = createConversationSearchTool(scope, fixture.context, {
-      rangeMode: 'group-history',
-      allowedHistoryRange: { from: '2026-07-02', to: '2026-07-02' },
-    }, { maximumResultCharacters: 5000 });
+    const tool = createConversationSearchTool(
+      scope,
+      fixture.context,
+      {
+        rangeMode: 'group-history',
+        allowedHistoryRange: { from: '2026-07-02', to: '2026-07-02' },
+      },
+      { maximumResultCharacters: 5000 },
+    );
 
     const firstSerialized = await tool.execute('{"sender":"群友"}');
     const first = JSON.parse(firstSerialized) as {
@@ -500,9 +577,12 @@ describe('conversation search history policy', () => {
     assert.equal(typeof first.nextCursor, 'string');
     assert.equal(first.paginationComplete, false);
 
-    const secondSerialized = await tool.execute(JSON.stringify({
-      sender: '群友', cursor: first.nextCursor,
-    }));
+    const secondSerialized = await tool.execute(
+      JSON.stringify({
+        sender: '群友',
+        cursor: first.nextCursor,
+      }),
+    );
     const second = JSON.parse(secondSerialized) as { messages: Array<{ messageId: string }> };
     assert.ok(secondSerialized.length <= 5000);
     assert.ok(second.messages.length > 0);
@@ -515,13 +595,15 @@ describe('conversation search history policy', () => {
       semanticSearch: {
         searchMessages: async () => ({
           page: {
-            messages: [{
-              messageId: 'fallback-1',
-              messageTime: 101,
-              accountId: scope.accountId,
-              groupId: scope.groupId,
-              content: 'fallback',
-            }],
+            messages: [
+              {
+                messageId: 'fallback-1',
+                messageTime: 101,
+                accountId: scope.accountId,
+                groupId: scope.groupId,
+                content: 'fallback',
+              },
+            ],
           },
           execution: {
             requestedMode: 'hybrid' as const,

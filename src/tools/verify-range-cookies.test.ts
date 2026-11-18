@@ -2,10 +2,16 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { WeiboApiError } from '../weibo/api.js';
 import {
-  acquireVerificationLease, boundaryFileSlug, isTransientQueryError,
-  queryPageWithRetry, selectVerificationStartCursor,
-  verificationExitCode, verificationOutputFilename, verificationPageSize,
-  type VerificationCursorQuery, type VerificationLeaseDb,
+  acquireVerificationLease,
+  boundaryFileSlug,
+  isTransientQueryError,
+  queryPageWithRetry,
+  selectVerificationStartCursor,
+  verificationExitCode,
+  verificationOutputFilename,
+  verificationPageSize,
+  type VerificationCursorQuery,
+  type VerificationLeaseDb,
 } from './verify-range-cookies.js';
 
 function fakeLeaseDb(overrides: { acquired?: boolean; configId?: string | null } = {}): {
@@ -120,7 +126,10 @@ describe('verify-range-cookies', () => {
         if (calls < 3) throw new TypeError('fetch failed');
         return 'page';
       },
-      async () => { renewals += 1; return true; },
+      async () => {
+        renewals += 1;
+        return true;
+      },
       [1, 1, 1],
     );
     assert.equal(result, 'page');
@@ -131,14 +140,28 @@ describe('verify-range-cookies', () => {
   test('gives up after exhausting retries and rethrows non-transient errors immediately', async () => {
     let transientCalls = 0;
     await assert.rejects(
-      queryPageWithRetry(async () => { transientCalls += 1; throw new TypeError('fetch failed'); }, async () => true, [1]),
+      queryPageWithRetry(
+        async () => {
+          transientCalls += 1;
+          throw new TypeError('fetch failed');
+        },
+        async () => true,
+        [1],
+      ),
       TypeError,
     );
     assert.equal(transientCalls, 2);
 
     let authCalls = 0;
     await assert.rejects(
-      queryPageWithRetry(async () => { authCalls += 1; throw new WeiboApiError('a', 'auth'); }, async () => true, [1, 1]),
+      queryPageWithRetry(
+        async () => {
+          authCalls += 1;
+          throw new WeiboApiError('a', 'auth');
+        },
+        async () => true,
+        [1, 1],
+      ),
       (error: unknown) => error instanceof WeiboApiError && error.code === 'auth',
     );
     assert.equal(authCalls, 1);
@@ -147,7 +170,14 @@ describe('verify-range-cookies', () => {
   test('aborts the retry loop when the lease cannot be renewed during backoff', async () => {
     let calls = 0;
     await assert.rejects(
-      queryPageWithRetry(async () => { calls += 1; throw new TypeError('fetch failed'); }, async () => false, [1, 1, 1]),
+      queryPageWithRetry(
+        async () => {
+          calls += 1;
+          throw new TypeError('fetch failed');
+        },
+        async () => false,
+        [1, 1, 1],
+      ),
       TypeError,
     );
     assert.equal(calls, 1);

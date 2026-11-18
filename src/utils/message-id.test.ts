@@ -94,4 +94,3 @@ describe('minMessageId', () => {
     assert.equal(minMessageId(ids), '9007199254740993');
   });
 });
-

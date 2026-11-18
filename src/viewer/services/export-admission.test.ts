@@ -6,15 +6,25 @@ import { withExportAdmission } from './export-admission.js';
 test('export admission rejects concurrent work before loading data and releases after failure', async () => {
   const app = Fastify();
   let entered!: () => void;
-  const ready = new Promise<void>((resolve) => { entered = resolve; });
+  const ready = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
   let release!: () => void;
-  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   let loads = 0;
-  app.get('/export', async (_request, reply) => withExportAdmission(reply, async () => {
-    loads++;
-    if (loads === 1) { entered(); await gate; throw new Error('generation failed'); }
-    return { ok: true };
-  }));
+  app.get('/export', async (_request, reply) =>
+    withExportAdmission(reply, async () => {
+      loads++;
+      if (loads === 1) {
+        entered();
+        await gate;
+        throw new Error('generation failed');
+      }
+      return { ok: true };
+    }),
+  );
   try {
     const first = app.inject('/export');
     // inject is thenable and starts on consumption.
@@ -25,5 +35,8 @@ test('export admission rejects concurrent work before loading data and releases 
     release();
     assert.equal((await firstResult).statusCode, 500);
     assert.equal((await app.inject('/export')).statusCode, 200);
-  } finally { release(); await app.close(); }
+  } finally {
+    release();
+    await app.close();
+  }
 });

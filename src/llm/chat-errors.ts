@@ -19,7 +19,10 @@ export class LlmProviderError extends Error {
 
 /** Stops the tool loop when another model turn could repeat an unsafe action. */
 export class LlmToolAbortError extends Error {
-  constructor(message: string, readonly code: string) {
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
     super(message);
     this.name = 'LlmToolAbortError';
   }
@@ -34,11 +37,11 @@ export type LlmTransportErrorCode =
 
 export function llmTransportErrorCode(error: unknown): LlmTransportErrorCode | undefined {
   if (!(error instanceof LlmProviderError)) return undefined;
-  return error.code === 'LLM_PROVIDER_TIMEOUT'
-    || error.code === 'LLM_PROVIDER_RESPONSE_TOO_LARGE'
-    || error.code === 'LLM_PROVIDER_REQUEST_FAILED'
-    || error.code === 'LLM_PROVIDER_RESPONSE_READ_FAILED'
-    || error.code === 'LLM_PROVIDER_OUTPUT_TRUNCATED'
+  return error.code === 'LLM_PROVIDER_TIMEOUT' ||
+    error.code === 'LLM_PROVIDER_RESPONSE_TOO_LARGE' ||
+    error.code === 'LLM_PROVIDER_REQUEST_FAILED' ||
+    error.code === 'LLM_PROVIDER_RESPONSE_READ_FAILED' ||
+    error.code === 'LLM_PROVIDER_OUTPUT_TRUNCATED'
     ? error.code
     : undefined;
 }

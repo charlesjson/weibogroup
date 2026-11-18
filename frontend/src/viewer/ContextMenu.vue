@@ -47,7 +47,9 @@ function onSelect(item: ContextMenuItem): void {
 
 watch(
   () => [props.x, props.y, props.items.length],
-  () => { void nextTick(updatePosition); },
+  () => {
+    void nextTick(updatePosition);
+  },
 );
 
 onMounted(() => {

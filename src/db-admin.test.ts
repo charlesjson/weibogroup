@@ -18,10 +18,19 @@ async function makeDb(): Promise<ChatDatabase> {
 
 async function seedAccount(db: ChatDatabase, accountId = 'acc1', screenName = 'TestUser'): Promise<void> {
   await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/test-${accountId}`, screenName });
+    ownerUserId: BOOTSTRAP_OWNER_ID,
+    accountId,
+    profileDir: `/tmp/test-${accountId}`,
+    screenName,
+  });
 }
 
-async function seedGroup(db: ChatDatabase, accountId = 'acc1', groupId = 'g1', name = 'TestGroup'): Promise<void> {
+async function seedGroup(
+  db: ChatDatabase,
+  accountId = 'acc1',
+  groupId = 'g1',
+  name = 'TestGroup',
+): Promise<void> {
   await db.groups.upsertGroup(accountId, groupId, name);
 }
 
@@ -66,7 +75,8 @@ const FEB1 = 1706745600;
 describe('exportMessages', () => {
   test('returns all messages for a group in chronological order', async () => {
     const db = await makeDb();
-    await seedAccount(db); await seedGroup(db);
+    await seedAccount(db);
+    await seedGroup(db);
     await seedMessage(db, { messageId: '3', messageTime: DAY1 + 200, content: 'c' });
     await seedMessage(db, { messageId: '1', messageTime: DAY1, content: 'a' });
     await seedMessage(db, { messageId: '2', messageTime: DAY1 + 100, content: 'b' });
@@ -81,7 +91,8 @@ describe('exportMessages', () => {
 
   test('filters by from timestamp (inclusive)', async () => {
     const db = await makeDb();
-    await seedAccount(db); await seedGroup(db);
+    await seedAccount(db);
+    await seedGroup(db);
     await seedMessage(db, { messageId: '1', messageTime: DAY1 });
     await seedMessage(db, { messageId: '2', messageTime: DAY2 });
 
@@ -93,7 +104,8 @@ describe('exportMessages', () => {
 
   test('filters by to timestamp (inclusive)', async () => {
     const db = await makeDb();
-    await seedAccount(db); await seedGroup(db);
+    await seedAccount(db);
+    await seedGroup(db);
     await seedMessage(db, { messageId: '1', messageTime: DAY1 });
     await seedMessage(db, { messageId: '2', messageTime: DAY2 });
 
@@ -105,7 +117,8 @@ describe('exportMessages', () => {
 
   test('filters by both from and to', async () => {
     const db = await makeDb();
-    await seedAccount(db); await seedGroup(db);
+    await seedAccount(db);
+    await seedGroup(db);
     await seedMessage(db, { messageId: '1', messageTime: DAY1 });
     await seedMessage(db, { messageId: '2', messageTime: DAY2 });
     await seedMessage(db, { messageId: '3', messageTime: DAY8 });
@@ -118,31 +131,49 @@ describe('exportMessages', () => {
 
   test('filters by a literal keyword in message content', async () => {
     const db = await makeDb();
-    await seedAccount(db); await seedGroup(db);
+    await seedAccount(db);
+    await seedGroup(db);
     await seedMessage(db, { messageId: '1', messageTime: DAY1, content: '50% off today' });
     await seedMessage(db, { messageId: '2', messageTime: DAY1 + 1, content: '50x off today' });
-    await seedMessage(db, { messageId: '3', messageTime: DAY1 + 2, content: 'unrelated', senderName: '50% sender' });
+    await seedMessage(db, {
+      messageId: '3',
+      messageTime: DAY1 + 2,
+      content: 'unrelated',
+      senderName: '50% sender',
+    });
 
     const rows = await db.messages.exportMessages({ accountId: 'acc1', groupId: 'g1', keyword: '50%' });
-    assert.deepEqual(rows.map((row) => row.messageId), ['1']);
+    assert.deepEqual(
+      rows.map((row) => row.messageId),
+      ['1'],
+    );
     await db.close();
   });
 
   test('matches any keyword when the export filter contains comma/newline-separated terms', async () => {
     const db = await makeDb();
-    await seedAccount(db); await seedGroup(db);
+    await seedAccount(db);
+    await seedGroup(db);
     await seedMessage(db, { messageId: '1', messageTime: DAY1, content: 'alpha only' });
     await seedMessage(db, { messageId: '2', messageTime: DAY1 + 1, content: 'beta only' });
     await seedMessage(db, { messageId: '3', messageTime: DAY1 + 2, content: 'gamma only' });
 
-    const rows = await db.messages.exportMessages({ accountId: 'acc1', groupId: 'g1', keyword: ' alpha, beta\n' });
-    assert.deepEqual(rows.map((row) => row.messageId), ['1', '2']);
+    const rows = await db.messages.exportMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      keyword: ' alpha, beta\n',
+    });
+    assert.deepEqual(
+      rows.map((row) => row.messageId),
+      ['1', '2'],
+    );
     await db.close();
   });
 
   test('does not include deleted messages', async () => {
     const db = await makeDb();
-    await seedAccount(db); await seedGroup(db);
+    await seedAccount(db);
+    await seedGroup(db);
     await seedMessage(db, { messageId: '1', messageTime: DAY1 });
     await db.messages.deleteMessages('acc1', 'g1');
 
@@ -153,13 +184,18 @@ describe('exportMessages', () => {
 
   test('resolves senderName from users table when message has no senderName', async () => {
     const db = await makeDb();
-    await seedAccount(db); await seedGroup(db);
+    await seedAccount(db);
+    await seedGroup(db);
     await db.messages.upsertUser({ accountId: 'acc1', uid: 'u99', screenName: 'UserFromTable', rawJson: {} });
     await db.messages.upsertMessage({
-      accountId: 'acc1', groupId: 'g1',
-      messageId: '1', messageTime: DAY1,
-      senderUid: 'u99', senderName: undefined, // no name on message
-      content: 'hi', rawJson: {},
+      accountId: 'acc1',
+      groupId: 'g1',
+      messageId: '1',
+      messageTime: DAY1,
+      senderUid: 'u99',
+      senderName: undefined, // no name on message
+      content: 'hi',
+      rawJson: {},
     });
 
     const rows = await db.messages.exportMessages({ accountId: 'acc1', groupId: 'g1' });
@@ -170,24 +206,44 @@ describe('exportMessages', () => {
 
   test('exports persisted quote data and parses historical quote envelopes when quote is null', async () => {
     const db = await makeDb();
-    await seedAccount(db); await seedGroup(db);
+    await seedAccount(db);
+    await seedGroup(db);
     const legacyContent = '「无 @ 的引用正文」\n- - - - - - - - - - - - - - -\n回复';
     await db.messages.upsertMessage({
-      accountId: 'acc1', groupId: 'g1', messageId: '5333638821448914', messageTime: DAY1,
-      senderUid: 'outer-1', senderName: '某翀要修生养息', content: legacyContent, quote: null, rawJson: {},
+      accountId: 'acc1',
+      groupId: 'g1',
+      messageId: '5333638821448914',
+      messageTime: DAY1,
+      senderUid: 'outer-1',
+      senderName: '某翀要修生养息',
+      content: legacyContent,
+      quote: null,
+      rawJson: {},
     });
     await db.messages.upsertMessage({
-      accountId: 'acc1', groupId: 'g1', messageId: '5333618395449930', messageTime: DAY1 + 1,
-      senderUid: 'outer-2', senderName: '某翀要修生养息', content: '「另一段无 @ 引用」\n- - - - - - - - - - - - - - -\n继续',
+      accountId: 'acc1',
+      groupId: 'g1',
+      messageId: '5333618395449930',
+      messageTime: DAY1 + 1,
+      senderUid: 'outer-2',
+      senderName: '某翀要修生养息',
+      content: '「另一段无 @ 引用」\n- - - - - - - - - - - - - - -\n继续',
       quote: {
-        sender: '_86cc', messageId: '5333617553181844', quotedContent: '另一段无 @ 引用',
-        text: '继续', nested: null,
+        sender: '_86cc',
+        messageId: '5333617553181844',
+        quotedContent: '另一段无 @ 引用',
+        text: '继续',
+        nested: null,
       },
       rawJson: {},
     });
     await db.messages.upsertMessage({
-      accountId: 'acc1', groupId: 'g1', messageId: '5333618395449931', messageTime: DAY1 + 2,
-      senderUid: 'outer-3', senderName: '某翀要修生养息',
+      accountId: 'acc1',
+      groupId: 'g1',
+      messageId: '5333618395449931',
+      messageTime: DAY1 + 2,
+      senderUid: 'outer-3',
+      senderName: '某翀要修生养息',
       content: '「坏结构引用」\n- - - - - - - - - - - - - - -\n回退解析',
       quote: {
         sender: 42,
@@ -210,7 +266,8 @@ describe('exportMessages', () => {
 
   test('returns empty array when group has no messages', async () => {
     const db = await makeDb();
-    await seedAccount(db); await seedGroup(db);
+    await seedAccount(db);
+    await seedGroup(db);
 
     const rows = await db.messages.exportMessages({ accountId: 'acc1', groupId: 'g1' });
     assert.equal(rows.length, 0);
@@ -233,7 +290,8 @@ describe('exportMessages', () => {
 
   test('analysis samples include both the beginning and end of a large range', async () => {
     const db = await makeDb();
-    await seedAccount(db); await seedGroup(db);
+    await seedAccount(db);
+    await seedGroup(db);
     await seedMessage(db, { messageId: '1', messageTime: DAY1 + 1 });
     await seedMessage(db, { messageId: '2', messageTime: DAY1 + 2 });
     await seedMessage(db, { messageId: '3', messageTime: DAY1 + 3 });
@@ -244,7 +302,10 @@ describe('exportMessages', () => {
       { accountId: 'acc1', groupId: 'g1', limit: 4, order: 'asc' },
       5,
     );
-    assert.deepEqual(rows.map((row) => row.messageId), ['1', '2', '4', '5']);
+    assert.deepEqual(
+      rows.map((row) => row.messageId),
+      ['1', '2', '4', '5'],
+    );
     await db.close();
   });
 });
@@ -256,22 +317,37 @@ describe('exportMessages', () => {
 describe('listUserMessagesForExport', () => {
   test('returns only the sender’s messages, chronological, with hydrated assets', async () => {
     const db = await makeDb();
-    await seedAccount(db); await seedGroup(db);
+    await seedAccount(db);
+    await seedGroup(db);
     await seedMessage(db, { messageId: '2', messageTime: DAY1 + 100, senderUid: 'u1', senderName: 'Alice' });
     await seedMessage(db, { messageId: '1', messageTime: DAY1, senderUid: 'u1', senderName: 'Alice' });
     await seedMessage(db, { messageId: '3', messageTime: DAY1 + 200, senderUid: 'u2', senderName: 'Bob' });
     await db.messages.upsertMessage({
-      accountId: 'acc1', groupId: 'g1', messageId: 'system-1', messageTime: DAY1 + 150,
-      senderUid: 'u1', senderName: 'Alice', content: 'Alice 加入了群',
-      isSystem: true, messageKind: 'system_notice', rawJson: {},
+      accountId: 'acc1',
+      groupId: 'g1',
+      messageId: 'system-1',
+      messageTime: DAY1 + 150,
+      senderUid: 'u1',
+      senderName: 'Alice',
+      content: 'Alice 加入了群',
+      isSystem: true,
+      messageKind: 'system_notice',
+      rawJson: {},
     });
     await db.messages.upsertAsset({
-      accountId: 'acc1', groupId: 'g1', messageId: '1',
-      assetType: 'image', assetKey: 'pid-1', url: 'https://wx1.sinaimg.cn/large/a.jpg', rawJson: {},
+      accountId: 'acc1',
+      groupId: 'g1',
+      messageId: '1',
+      assetType: 'image',
+      assetKey: 'pid-1',
+      url: 'https://wx1.sinaimg.cn/large/a.jpg',
+      rawJson: {},
     });
 
     const result = await db.messages.listUserMessagesForExport({
-      accountId: 'acc1', groupId: 'g1', senderUid: 'u1',
+      accountId: 'acc1',
+      groupId: 'g1',
+      senderUid: 'u1',
     });
     assert.equal(result.truncated, false);
     assert.deepEqual(
@@ -287,13 +363,18 @@ describe('listUserMessagesForExport', () => {
 
   test('respects the time range and reports truncation past the limit', async () => {
     const db = await makeDb();
-    await seedAccount(db); await seedGroup(db);
+    await seedAccount(db);
+    await seedGroup(db);
     await seedMessage(db, { messageId: '1', messageTime: DAY1, senderUid: 'u1' });
     await seedMessage(db, { messageId: '2', messageTime: DAY2, senderUid: 'u1' });
     await seedMessage(db, { messageId: '3', messageTime: DAY8, senderUid: 'u1' });
 
     const ranged = await db.messages.listUserMessagesForExport({
-      accountId: 'acc1', groupId: 'g1', senderUid: 'u1', from: DAY1, to: DAY2,
+      accountId: 'acc1',
+      groupId: 'g1',
+      senderUid: 'u1',
+      from: DAY1,
+      to: DAY2,
     });
     assert.deepEqual(
       ranged.rows.map((row) => String(row.messageId)),
@@ -301,7 +382,10 @@ describe('listUserMessagesForExport', () => {
     );
 
     const truncated = await db.messages.listUserMessagesForExport({
-      accountId: 'acc1', groupId: 'g1', senderUid: 'u1', limit: 2,
+      accountId: 'acc1',
+      groupId: 'g1',
+      senderUid: 'u1',
+      limit: 2,
     });
     assert.equal(truncated.rows.length, 2);
     assert.equal(truncated.truncated, true);
@@ -316,7 +400,8 @@ describe('listUserMessagesForExport', () => {
 describe('getKeywordTimeSeries', () => {
   test('returns empty array when no messages match keyword', async () => {
     const db = await makeDb();
-    await seedAccount(db); await seedGroup(db);
+    await seedAccount(db);
+    await seedGroup(db);
     await seedMessage(db, { messageId: '1', messageTime: DAY1, content: 'hello world' });
 
     const rows = await db.keywords.getKeywordTimeSeries('xyz', 'daily');
@@ -326,7 +411,8 @@ describe('getKeywordTimeSeries', () => {
 
   test('groups by day', async () => {
     const db = await makeDb();
-    await seedAccount(db); await seedGroup(db);
+    await seedAccount(db);
+    await seedGroup(db);
     await seedMessage(db, { messageId: '1', messageTime: DAY1, content: 'foo bar' });
     await seedMessage(db, { messageId: '2', messageTime: DAY1 + 3600, content: 'foo baz' });
     await seedMessage(db, { messageId: '3', messageTime: DAY2, content: 'foo qux' });
@@ -340,7 +426,8 @@ describe('getKeywordTimeSeries', () => {
 
   test('groups by month', async () => {
     const db = await makeDb();
-    await seedAccount(db); await seedGroup(db);
+    await seedAccount(db);
+    await seedGroup(db);
     await seedMessage(db, { messageId: '1', messageTime: DAY1, content: 'keyword' });
     await seedMessage(db, { messageId: '2', messageTime: DAY2, content: 'keyword' });
     await seedMessage(db, { messageId: '3', messageTime: FEB1, content: 'keyword' });
@@ -354,10 +441,24 @@ describe('getKeywordTimeSeries', () => {
 
   test('filters by accountId', async () => {
     const db = await makeDb();
-    await seedAccount(db, 'acc1'); await seedGroup(db, 'acc1', 'g1');
-    await seedAccount(db, 'acc2'); await seedGroup(db, 'acc2', 'g2');
-    await seedMessage(db, { accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: DAY1, content: 'test' });
-    await seedMessage(db, { accountId: 'acc2', groupId: 'g2', messageId: '2', messageTime: DAY1, content: 'test' });
+    await seedAccount(db, 'acc1');
+    await seedGroup(db, 'acc1', 'g1');
+    await seedAccount(db, 'acc2');
+    await seedGroup(db, 'acc2', 'g2');
+    await seedMessage(db, {
+      accountId: 'acc1',
+      groupId: 'g1',
+      messageId: '1',
+      messageTime: DAY1,
+      content: 'test',
+    });
+    await seedMessage(db, {
+      accountId: 'acc2',
+      groupId: 'g2',
+      messageId: '2',
+      messageTime: DAY1,
+      content: 'test',
+    });
 
     const rows = await db.keywords.getKeywordTimeSeries('test', 'daily', 'acc1');
     assert.equal(rows.length, 1);
@@ -381,7 +482,8 @@ describe('getKeywordTimeSeries', () => {
 
   test('handles % and _ as literal characters in keyword', async () => {
     const db = await makeDb();
-    await seedAccount(db); await seedGroup(db);
+    await seedAccount(db);
+    await seedGroup(db);
     await seedMessage(db, { messageId: '1', messageTime: DAY1, content: '50% off' });
     await seedMessage(db, { messageId: '2', messageTime: DAY1 + 100, content: '50x off' }); // should NOT match
 
@@ -393,7 +495,8 @@ describe('getKeywordTimeSeries', () => {
 
   test('excludes deleted messages', async () => {
     const db = await makeDb();
-    await seedAccount(db); await seedGroup(db);
+    await seedAccount(db);
+    await seedGroup(db);
     await seedMessage(db, { messageId: '1', messageTime: DAY1, content: 'findme' });
     await db.messages.deleteMessages('acc1', 'g1');
 
@@ -404,7 +507,8 @@ describe('getKeywordTimeSeries', () => {
 
   test('rows are sorted chronologically', async () => {
     const db = await makeDb();
-    await seedAccount(db); await seedGroup(db);
+    await seedAccount(db);
+    await seedGroup(db);
     await seedMessage(db, { messageId: '3', messageTime: DAY8, content: 'word' });
     await seedMessage(db, { messageId: '1', messageTime: DAY1, content: 'word' });
     await seedMessage(db, { messageId: '2', messageTime: DAY2, content: 'word' });
@@ -427,12 +531,7 @@ describe('listHistoryJobsAdmin', () => {
     const claimed = await db.groups.claimDueHistoryJob(accountId, owner);
     assert.equal(claimed?.id, jobId);
     assert.ok(claimed);
-    await db.groups.failHistoryJob(
-      jobId,
-      error,
-      {},
-      { owner, claimGeneration: claimed.claimGeneration },
-    );
+    await db.groups.failHistoryJob(jobId, error, {}, { owner, claimGeneration: claimed.claimGeneration });
   }
 
   test('returns empty result when no jobs exist', async () => {
@@ -445,8 +544,10 @@ describe('listHistoryJobsAdmin', () => {
 
   test('returns all jobs with correct total', async () => {
     const db = await makeDb();
-    await seedAccount(db, 'acc1'); await seedGroup(db, 'acc1', 'g1');
-    await seedAccount(db, 'acc2'); await seedGroup(db, 'acc2', 'g2');
+    await seedAccount(db, 'acc1');
+    await seedGroup(db, 'acc1', 'g1');
+    await seedAccount(db, 'acc2');
+    await seedGroup(db, 'acc2', 'g2');
     const j1 = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
     await failJob(db, 'acc1', j1.id, 'error!');
     await db.groups.enqueueHistoryJob('acc2', 'g2', 20);
@@ -459,8 +560,10 @@ describe('listHistoryJobsAdmin', () => {
 
   test('filters by accountId', async () => {
     const db = await makeDb();
-    await seedAccount(db, 'acc1'); await seedGroup(db, 'acc1', 'g1');
-    await seedAccount(db, 'acc2'); await seedGroup(db, 'acc2', 'g2');
+    await seedAccount(db, 'acc1');
+    await seedGroup(db, 'acc1', 'g1');
+    await seedAccount(db, 'acc2');
+    await seedGroup(db, 'acc2', 'g2');
     await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
     const j2 = await db.groups.enqueueHistoryJob('acc2', 'g2', 20);
     await failJob(db, 'acc2', j2.id, 'err');
@@ -473,7 +576,8 @@ describe('listHistoryJobsAdmin', () => {
 
   test('filters by status', async () => {
     const db = await makeDb();
-    await seedAccount(db); await seedGroup(db);
+    await seedAccount(db);
+    await seedGroup(db);
     const j1 = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
     await failJob(db, 'acc1', j1.id, 'bad');
 
@@ -532,7 +636,8 @@ describe('listHistoryJobsAdmin', () => {
   test('returns jobs ordered newest first', async () => {
     const db = await makeDb();
     await seedAccount(db);
-    await seedGroup(db, 'acc1', 'g1'); await seedGroup(db, 'acc1', 'g2', 'G2');
+    await seedGroup(db, 'acc1', 'g1');
+    await seedGroup(db, 'acc1', 'g2', 'G2');
     const j1 = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
     await failJob(db, 'acc1', j1.id, 'done');
     const j2 = await db.groups.enqueueHistoryJob('acc1', 'g2', 20);

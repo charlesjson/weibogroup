@@ -212,7 +212,14 @@ export interface GroupRealtimeState {
   quoteRevision?: number;
 }
 
-export type HistoryJobStatus = 'queued' | 'running' | 'paused' | 'succeeded' | 'failed' | 'canceling' | 'canceled';
+export type HistoryJobStatus =
+  | 'queued'
+  | 'running'
+  | 'paused'
+  | 'succeeded'
+  | 'failed'
+  | 'canceling'
+  | 'canceled';
 
 /** Why a history job reached a terminal state — surfaced to the admin UI. */
 export type HistoryJobCompletionReason =
@@ -383,7 +390,8 @@ export function mapHistoryJobRow(row: Record<string, unknown> | undefined): Hist
     nextRunAt: Number(row.nextRunAt || 0),
     attempts: Number(row.attempts || 0),
     pagesDone: Number(row.pagesDone || 0),
-    completionReason: row.completionReason == null ? undefined : String(row.completionReason) as HistoryJobCompletionReason,
+    completionReason:
+      row.completionReason == null ? undefined : (String(row.completionReason) as HistoryJobCompletionReason),
     pausedAt: row.pausedAt == null ? undefined : Number(row.pausedAt),
     retryOfJobId: row.retryOfJobId == null ? undefined : Number(row.retryOfJobId),
     createdAt: Number(row.createdAt || 0),

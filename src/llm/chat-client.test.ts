@@ -27,9 +27,12 @@ describe('OpenAiChatClient', () => {
       fetch: async (input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
         requestUrl = String(input);
         requestInit = init;
-        return new Response(JSON.stringify({
-          choices: [{ message: { role: 'assistant', content: 'A concise answer.' } }],
-        }), { status: 200 });
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { role: 'assistant', content: 'A concise answer.' } }],
+          }),
+          { status: 200 },
+        );
       },
     });
 
@@ -60,12 +63,17 @@ describe('OpenAiChatClient', () => {
       fetch: async (input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
         requestUrl = String(input);
         requestInit = init;
-        return new Response(JSON.stringify({
-          output: [{
-            type: 'message',
-            content: [{ type: 'output_text', text: 'Responses answer.' }],
-          }],
-        }), { status: 200 });
+        return new Response(
+          JSON.stringify({
+            output: [
+              {
+                type: 'message',
+                content: [{ type: 'output_text', text: 'Responses answer.' }],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
       },
     });
 
@@ -95,9 +103,12 @@ describe('OpenAiChatClient', () => {
       fetch: async (input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
         requestUrl = String(input);
         requestInit = init;
-        return new Response(JSON.stringify({
-          output: [{ type: 'message', content: [{ type: 'output_text', text: 'DeepSeek answer.' }] }],
-        }), { status: 200 });
+        return new Response(
+          JSON.stringify({
+            output: [{ type: 'message', content: [{ type: 'output_text', text: 'DeepSeek answer.' }] }],
+          }),
+          { status: 200 },
+        );
       },
     });
 
@@ -133,9 +144,12 @@ describe('OpenAiChatClient', () => {
       fetch: async (input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
         requestUrl = String(input);
         requestInit = init;
-        return new Response(JSON.stringify({
-          output: [{ type: 'message', content: [{ type: 'output_text', text: 'DeepSeek Pro answer.' }] }],
-        }), { status: 200 });
+        return new Response(
+          JSON.stringify({
+            output: [{ type: 'message', content: [{ type: 'output_text', text: 'DeepSeek Pro answer.' }] }],
+          }),
+          { status: 200 },
+        );
       },
     });
 
@@ -172,14 +186,24 @@ describe('OpenAiChatClient', () => {
       fetch: async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
         requestCount += 1;
         requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-        const responseBody: Record<string, unknown> = requestCount === 1
-          ? {
-            output: [
-              { type: 'reasoning', id: 'reasoning-1', summary: [] },
-              { type: 'function_call', call_id: 'call-1', name: 'search_chat_messages', arguments: '{"sender":"甲"}' },
-            ],
-          }
-          : { output: [{ type: 'message', content: [{ type: 'output_text', text: 'Responses tool answer.' }] }] };
+        const responseBody: Record<string, unknown> =
+          requestCount === 1
+            ? {
+                output: [
+                  { type: 'reasoning', id: 'reasoning-1', summary: [] },
+                  {
+                    type: 'function_call',
+                    call_id: 'call-1',
+                    name: 'search_chat_messages',
+                    arguments: '{"sender":"甲"}',
+                  },
+                ],
+              }
+            : {
+                output: [
+                  { type: 'message', content: [{ type: 'output_text', text: 'Responses tool answer.' }] },
+                ],
+              };
         return new Response(JSON.stringify(responseBody), { status: 200 });
       },
     });
@@ -193,7 +217,12 @@ describe('OpenAiChatClient', () => {
     assert.equal(result, 'Responses tool answer.');
     assert.deepEqual((requests[1]?.input as unknown[]).slice(-3), [
       { type: 'reasoning', id: 'reasoning-1', summary: [] },
-      { type: 'function_call', call_id: 'call-1', name: 'search_chat_messages', arguments: '{"sender":"甲"}' },
+      {
+        type: 'function_call',
+        call_id: 'call-1',
+        name: 'search_chat_messages',
+        arguments: '{"sender":"甲"}',
+      },
       { type: 'function_call_output', call_id: 'call-1', output: 'tool-result' },
     ]);
   });
@@ -218,27 +247,40 @@ describe('OpenAiChatClient', () => {
       fetch: async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
         requestCount += 1;
         requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-        return new Response(JSON.stringify(requestCount === 1
-          ? {
-            output: [
-              {
-                type: 'reasoning',
-                id: 'reasoning-1',
-                summary: [{ type: 'summary_text', text: 'internal summary' }],
-                encrypted_content: 'unsupported',
-              },
-              {
-                type: 'reasoning',
-                id: 'reasoning-2',
-                content: [{ type: 'reasoning_text', text: 'supported reasoning' }],
-                summary: [],
-                encrypted_content: 'unsupported',
-              },
-              { type: 'function_call', call_id: 'call-1', name: 'search_chat_messages', arguments: '{}' },
-            ],
-          }
-          : { output: [{ type: 'message', content: [{ type: 'output_text', text: 'DeepSeek tool answer.' }] }] }),
-        { status: 200 });
+        return new Response(
+          JSON.stringify(
+            requestCount === 1
+              ? {
+                  output: [
+                    {
+                      type: 'reasoning',
+                      id: 'reasoning-1',
+                      summary: [{ type: 'summary_text', text: 'internal summary' }],
+                      encrypted_content: 'unsupported',
+                    },
+                    {
+                      type: 'reasoning',
+                      id: 'reasoning-2',
+                      content: [{ type: 'reasoning_text', text: 'supported reasoning' }],
+                      summary: [],
+                      encrypted_content: 'unsupported',
+                    },
+                    {
+                      type: 'function_call',
+                      call_id: 'call-1',
+                      name: 'search_chat_messages',
+                      arguments: '{}',
+                    },
+                  ],
+                }
+              : {
+                  output: [
+                    { type: 'message', content: [{ type: 'output_text', text: 'DeepSeek tool answer.' }] },
+                  ],
+                },
+          ),
+          { status: 200 },
+        );
       },
     });
 
@@ -283,11 +325,14 @@ describe('OpenAiChatClient', () => {
         requestCount += 1;
         requestHeaders.push(new Headers(init?.headers));
         requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-        const responseBody: Record<string, unknown> = requestCount === 1
-          ? {
-            content: [{ type: 'tool_use', id: 'tool-1', name: 'search_chat_messages', input: { sender: '甲' } }],
-          }
-          : { content: [{ type: 'text', text: 'Anthropic answer.' }] };
+        const responseBody: Record<string, unknown> =
+          requestCount === 1
+            ? {
+                content: [
+                  { type: 'tool_use', id: 'tool-1', name: 'search_chat_messages', input: { sender: '甲' } },
+                ],
+              }
+            : { content: [{ type: 'text', text: 'Anthropic answer.' }] };
         return new Response(JSON.stringify(responseBody), { status: 200 });
       },
     });
@@ -308,11 +353,13 @@ describe('OpenAiChatClient', () => {
       messages: [{ role: 'user', content: [{ type: 'text', text: 'Summarize 甲.' }] }],
       max_tokens: 400,
       temperature: 0.2,
-      tools: [{
-        name: 'search_chat_messages',
-        description: 'Search messages',
-        input_schema: { type: 'object', additionalProperties: false, properties: {} },
-      }],
+      tools: [
+        {
+          name: 'search_chat_messages',
+          description: 'Search messages',
+          input_schema: { type: 'object', additionalProperties: false, properties: {} },
+        },
+      ],
     });
     const secondMessages = requests[1]?.messages as Array<{ role: string; content: unknown[] }>;
     assert.deepEqual(secondMessages[1], {
@@ -321,29 +368,41 @@ describe('OpenAiChatClient', () => {
     });
     assert.deepEqual(secondMessages[2], {
       role: 'user',
-      content: [{ type: 'tool_result', tool_use_id: 'tool-1', content: JSON.stringify({ messages: [{ messageId: 'm-1' }] }) }],
+      content: [
+        {
+          type: 'tool_result',
+          tool_use_id: 'tool-1',
+          content: JSON.stringify({ messages: [{ messageId: 'm-1' }] }),
+        },
+      ],
     });
   });
 
   test('rejects provider failures and malformed responses', async () => {
     const failingClient: OpenAiChatClient = new OpenAiChatClient({
       protocol: 'chat-completions',
-      baseUrl: 'https://llm.example/v1', model: 'model', maxOutputTokens: 400,
+      baseUrl: 'https://llm.example/v1',
+      model: 'model',
+      maxOutputTokens: 400,
       fetch: async (): Promise<Response> => new Response('overloaded', { status: 503 }),
     });
     await assert.rejects(
       () => failingClient.complete([{ role: 'user', content: 'hello' }]),
-      (error: unknown) => error instanceof LlmProviderError
-        && error.statusCode === 503
-        && /overloaded/.test(error.message),
+      (error: unknown) =>
+        error instanceof LlmProviderError && error.statusCode === 503 && /overloaded/.test(error.message),
     );
 
     const malformedClient: OpenAiChatClient = new OpenAiChatClient({
       protocol: 'chat-completions',
-      baseUrl: 'https://llm.example/v1', model: 'model', maxOutputTokens: 400,
+      baseUrl: 'https://llm.example/v1',
+      model: 'model',
+      maxOutputTokens: 400,
       fetch: async (): Promise<Response> => new Response(JSON.stringify({ choices: [] }), { status: 200 }),
     });
-    await assert.rejects(() => malformedClient.complete([{ role: 'user', content: 'hello' }]), LlmProviderError);
+    await assert.rejects(
+      () => malformedClient.complete([{ role: 'user', content: 'hello' }]),
+      LlmProviderError,
+    );
   });
 
   test('executes provider tool calls and resumes with the tool result', async () => {
@@ -359,23 +418,33 @@ describe('OpenAiChatClient', () => {
     };
     const client: OpenAiChatClient = new OpenAiChatClient({
       protocol: 'chat-completions',
-      baseUrl: 'https://llm.example/v1', model: 'model', maxOutputTokens: 400,
+      baseUrl: 'https://llm.example/v1',
+      model: 'model',
+      maxOutputTokens: 400,
       fetch: async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
         requestCount += 1;
         const body: Record<string, unknown> = JSON.parse(String(init?.body)) as Record<string, unknown>;
         requests.push(body);
-        const responseBody: Record<string, unknown> = requestCount === 1
-          ? {
-            choices: [{ message: {
-              role: 'assistant',
-              content: null,
-              tool_calls: [{
-                id: 'call-1', type: 'function',
-                function: { name: 'search_chat_messages', arguments: '{"sender":"甲"}' },
-              }],
-            } }],
-          }
-          : { choices: [{ message: { role: 'assistant', content: '已根据检索结果总结。' } }] };
+        const responseBody: Record<string, unknown> =
+          requestCount === 1
+            ? {
+                choices: [
+                  {
+                    message: {
+                      role: 'assistant',
+                      content: null,
+                      tool_calls: [
+                        {
+                          id: 'call-1',
+                          type: 'function',
+                          function: { name: 'search_chat_messages', arguments: '{"sender":"甲"}' },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }
+            : { choices: [{ message: { role: 'assistant', content: '已根据检索结果总结。' } }] };
         return new Response(JSON.stringify(responseBody), { status: 200 });
       },
     });
@@ -420,35 +489,50 @@ describe('OpenAiChatClient', () => {
       fetch: async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
         requestCount += 1;
         requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-        return new Response(JSON.stringify(requestCount === 1
-          ? {
-            choices: [{
-              finish_reason: 'tool_calls',
-              message: {
-                role: 'assistant',
-                content: '',
-                reasoning_content: '需要先检索群聊证据。',
-                tool_calls: [{
-                  id: 'call-1', type: 'function',
-                  function: { name: 'search_chat_messages', arguments: '{"query":"养生"}' },
-                }],
-              },
-            }],
-          }
-          : {
-            choices: [{
-              finish_reason: 'stop',
-              message: { role: 'assistant', content: '完整回答。' },
-            }],
-          }), { status: 200 });
+        return new Response(
+          JSON.stringify(
+            requestCount === 1
+              ? {
+                  choices: [
+                    {
+                      finish_reason: 'tool_calls',
+                      message: {
+                        role: 'assistant',
+                        content: '',
+                        reasoning_content: '需要先检索群聊证据。',
+                        tool_calls: [
+                          {
+                            id: 'call-1',
+                            type: 'function',
+                            function: { name: 'search_chat_messages', arguments: '{"query":"养生"}' },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                }
+              : {
+                  choices: [
+                    {
+                      finish_reason: 'stop',
+                      message: { role: 'assistant', content: '完整回答。' },
+                    },
+                  ],
+                },
+          ),
+          { status: 200 },
+        );
       },
     });
 
-    assert.equal(await client.completeWithTools(
-      [{ role: 'user', content: '总结群里的养生内容' }],
-      [tool],
-      async (): Promise<string> => '{"messages":[]}',
-    ), '完整回答。');
+    assert.equal(
+      await client.completeWithTools(
+        [{ role: 'user', content: '总结群里的养生内容' }],
+        [tool],
+        async (): Promise<string> => '{"messages":[]}',
+      ),
+      '完整回答。',
+    );
     const secondMessages = requests[1]?.messages as Array<Record<string, unknown>>;
     assert.equal(secondMessages[1]?.role, 'assistant');
     assert.equal(secondMessages[1]?.reasoning_content, '需要先检索群聊证据。');
@@ -473,19 +557,24 @@ describe('OpenAiChatClient', () => {
       maxToolCallsTotal: 2,
       fetch: async (): Promise<Response> => {
         requestCount += 1;
-        const responseBody: Record<string, unknown> = requestCount === 1
-          ? {
-            choices: [{ message: {
-              role: 'assistant',
-              content: null,
-              tool_calls: [1, 2, 3].map((index: number) => ({
-                id: `call-${index}`,
-                type: 'function',
-                function: { name: 'search_chat_messages', arguments: '{}' },
-              })),
-            } }],
-          }
-          : { choices: [{ message: { role: 'assistant', content: '基于已有证据的回答' } }] };
+        const responseBody: Record<string, unknown> =
+          requestCount === 1
+            ? {
+                choices: [
+                  {
+                    message: {
+                      role: 'assistant',
+                      content: null,
+                      tool_calls: [1, 2, 3].map((index: number) => ({
+                        id: `call-${index}`,
+                        type: 'function',
+                        function: { name: 'search_chat_messages', arguments: '{}' },
+                      })),
+                    },
+                  },
+                ],
+              }
+            : { choices: [{ message: { role: 'assistant', content: '基于已有证据的回答' } }] };
         return new Response(JSON.stringify(responseBody), { status: 200 });
       },
     });
@@ -520,16 +609,27 @@ describe('OpenAiChatClient', () => {
       maxOutputTokens: 400,
       maxToolRounds: 0,
       maxToolCallsTotal: 1,
-      fetch: async (): Promise<Response> => new Response(JSON.stringify({
-        choices: [{ message: {
-          role: 'assistant',
-          content: '',
-          tool_calls: [{
-            id: 'call-1', type: 'function',
-            function: { name: 'search_chat_messages', arguments: '{}' },
-          }],
-        } }],
-      }), { status: 200 }),
+      fetch: async (): Promise<Response> =>
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: 'assistant',
+                  content: '',
+                  tool_calls: [
+                    {
+                      id: 'call-1',
+                      type: 'function',
+                      function: { name: 'search_chat_messages', arguments: '{}' },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
     });
 
     const result: string = await client.completeWithTools(
@@ -545,7 +645,8 @@ describe('OpenAiChatClient', () => {
     const tool: LlmToolDefinition = {
       type: 'function',
       function: {
-        name: 'search_chat_messages', description: 'Search messages',
+        name: 'search_chat_messages',
+        description: 'Search messages',
         parameters: { type: 'object', additionalProperties: false, properties: {} },
       },
     };
@@ -553,26 +654,44 @@ describe('OpenAiChatClient', () => {
     let safetyPrompt: string = '';
     const client: OpenAiChatClient = new OpenAiChatClient({
       protocol: 'chat-completions',
-      baseUrl: 'https://llm.example/v1', model: 'model', maxOutputTokens: 400,
+      baseUrl: 'https://llm.example/v1',
+      model: 'model',
+      maxOutputTokens: 400,
       maxToolLoopDurationMs: 1,
       fetch: async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
         const body = JSON.parse(String(init?.body)) as { tools?: unknown[] };
         if (!body.tools) {
-          safetyPrompt = String((body as { messages?: Array<{ content?: string }> }).messages?.at(-1)?.content ?? '');
-          return new Response(JSON.stringify({
-            choices: [{ message: { role: 'assistant', content: '时间保护后的回答' } }],
-          }), { status: 200 });
+          safetyPrompt = String(
+            (body as { messages?: Array<{ content?: string }> }).messages?.at(-1)?.content ?? '',
+          );
+          return new Response(
+            JSON.stringify({
+              choices: [{ message: { role: 'assistant', content: '时间保护后的回答' } }],
+            }),
+            { status: 200 },
+          );
         }
         await new Promise<void>((resolve) => setTimeout(resolve, 5));
-        return new Response(JSON.stringify({
-          choices: [{ message: {
-            role: 'assistant', content: '未经安全披露的部分草稿',
-            tool_calls: [{
-              id: 'call-after-deadline', type: 'function',
-              function: { name: 'search_chat_messages', arguments: '{}' },
-            }],
-          } }],
-        }), { status: 200 });
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: 'assistant',
+                  content: '未经安全披露的部分草稿',
+                  tool_calls: [
+                    {
+                      id: 'call-after-deadline',
+                      type: 'function',
+                      function: { name: 'search_chat_messages', arguments: '{}' },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
       },
     });
 
@@ -605,11 +724,14 @@ describe('OpenAiChatClient', () => {
         requestCount += 1;
         const body: Record<string, unknown> = JSON.parse(String(init?.body)) as Record<string, unknown>;
         tokenBudgets.push(body.max_tokens as number);
-        return new Response(JSON.stringify(
-          requestCount < 4
-            ? { choices: [{ message: { role: 'assistant', content: '', finish_reason: 'length' } }] }
-            : { choices: [{ message: { role: 'assistant', content: '最终回答', finish_reason: 'stop' } }] },
-        ), { status: 200 });
+        return new Response(
+          JSON.stringify(
+            requestCount < 4
+              ? { choices: [{ message: { role: 'assistant', content: '', finish_reason: 'length' } }] }
+              : { choices: [{ message: { role: 'assistant', content: '最终回答', finish_reason: 'stop' } }] },
+          ),
+          { status: 200 },
+        );
       },
     });
 
@@ -626,15 +748,18 @@ describe('OpenAiChatClient', () => {
       baseUrl: 'https://llm.example/v1',
       model: 'model',
       maxOutputTokens: 400,
-      fetch: async (): Promise<Response> => new Response(JSON.stringify({
-        choices: [{ message: { role: 'assistant', content: '', finish_reason: 'length' } }],
-      }), { status: 200 }),
+      fetch: async (): Promise<Response> =>
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { role: 'assistant', content: '', finish_reason: 'length' } }],
+          }),
+          { status: 200 },
+        ),
     });
 
     await assert.rejects(
       () => client.complete([{ role: 'user', content: '总结' }]),
-      (error: unknown) => error instanceof LlmProviderError
-        && /empty chat message/u.test(error.message),
+      (error: unknown) => error instanceof LlmProviderError && /empty chat message/u.test(error.message),
     );
   });
 
@@ -644,19 +769,26 @@ describe('OpenAiChatClient', () => {
       baseUrl: 'https://llm.example/v1',
       model: 'model',
       maxOutputTokens: 100_000,
-      fetch: async (): Promise<Response> => new Response(JSON.stringify({
-        choices: [{
-          message: { role: 'assistant', content: '七大话题：第一项写到一半，与群内' },
-          finish_reason: 'length',
-        }],
-      }), { status: 200 }),
+      fetch: async (): Promise<Response> =>
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: { role: 'assistant', content: '七大话题：第一项写到一半，与群内' },
+                finish_reason: 'length',
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
     });
 
     await assert.rejects(
       () => client.complete([{ role: 'user', content: '总结' }]),
-      (error: unknown) => error instanceof LlmProviderError
-        && error.code === 'LLM_PROVIDER_OUTPUT_TRUNCATED'
-        && llmTransportErrorCode(error) === 'LLM_PROVIDER_OUTPUT_TRUNCATED',
+      (error: unknown) =>
+        error instanceof LlmProviderError &&
+        error.code === 'LLM_PROVIDER_OUTPUT_TRUNCATED' &&
+        llmTransportErrorCode(error) === 'LLM_PROVIDER_OUTPUT_TRUNCATED',
     );
   });
 
@@ -670,25 +802,38 @@ describe('OpenAiChatClient', () => {
       maxToolRounds: 0,
       fetch: async (): Promise<Response> => {
         requestCount += 1;
-        return new Response(JSON.stringify(requestCount === 1
-          ? {
-            choices: [{
-              finish_reason: 'tool_calls',
-              message: {
-                role: 'assistant', content: '',
-                tool_calls: [{
-                  id: 'call-1', type: 'function',
-                  function: { name: 'search_chat_messages', arguments: '{}' },
-                }],
-              },
-            }],
-          }
-          : {
-            choices: [{
-              finish_reason: 'length',
-              message: { role: 'assistant', content: '工具降级后的半截回答' },
-            }],
-          }), { status: 200 });
+        return new Response(
+          JSON.stringify(
+            requestCount === 1
+              ? {
+                  choices: [
+                    {
+                      finish_reason: 'tool_calls',
+                      message: {
+                        role: 'assistant',
+                        content: '',
+                        tool_calls: [
+                          {
+                            id: 'call-1',
+                            type: 'function',
+                            function: { name: 'search_chat_messages', arguments: '{}' },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                }
+              : {
+                  choices: [
+                    {
+                      finish_reason: 'length',
+                      message: { role: 'assistant', content: '工具降级后的半截回答' },
+                    },
+                  ],
+                },
+          ),
+          { status: 200 },
+        );
       },
     });
     const tool: LlmToolDefinition = {
@@ -701,13 +846,13 @@ describe('OpenAiChatClient', () => {
     };
 
     await assert.rejects(
-      () => client.completeWithTools(
-        [{ role: 'user', content: '总结' }],
-        [tool],
-        async (): Promise<string> => '{}',
-      ),
-      (error: unknown) => error instanceof LlmProviderError
-        && error.code === 'LLM_PROVIDER_OUTPUT_TRUNCATED',
+      () =>
+        client.completeWithTools(
+          [{ role: 'user', content: '总结' }],
+          [tool],
+          async (): Promise<string> => '{}',
+        ),
+      (error: unknown) => error instanceof LlmProviderError && error.code === 'LLM_PROVIDER_OUTPUT_TRUNCATED',
     );
   });
 
@@ -717,28 +862,36 @@ describe('OpenAiChatClient', () => {
       baseUrl: 'https://llm.example/v1',
       model: 'responses-model',
       maxOutputTokens: 100_000,
-      fetch: async (): Promise<Response> => new Response(JSON.stringify({
-        status: 'incomplete',
-        incomplete_details: { reason: 'max_output_tokens' },
-        output: [{ type: 'message', content: [{ type: 'output_text', text: '半截回答' }] }],
-      }), { status: 200 }),
+      fetch: async (): Promise<Response> =>
+        new Response(
+          JSON.stringify({
+            status: 'incomplete',
+            incomplete_details: { reason: 'max_output_tokens' },
+            output: [{ type: 'message', content: [{ type: 'output_text', text: '半截回答' }] }],
+          }),
+          { status: 200 },
+        ),
     });
     const anthropicClient: OpenAiChatClient = new OpenAiChatClient({
       protocol: 'anthropic-messages',
       baseUrl: 'https://llm.example/v1',
       model: 'anthropic-model',
       maxOutputTokens: 100_000,
-      fetch: async (): Promise<Response> => new Response(JSON.stringify({
-        stop_reason: 'max_tokens',
-        content: [{ type: 'text', text: '半截回答' }],
-      }), { status: 200 }),
+      fetch: async (): Promise<Response> =>
+        new Response(
+          JSON.stringify({
+            stop_reason: 'max_tokens',
+            content: [{ type: 'text', text: '半截回答' }],
+          }),
+          { status: 200 },
+        ),
     });
 
     for (const client of [responsesClient, anthropicClient]) {
       await assert.rejects(
         () => client.complete([{ role: 'user', content: '总结' }]),
-        (error: unknown) => error instanceof LlmProviderError
-          && error.code === 'LLM_PROVIDER_OUTPUT_TRUNCATED',
+        (error: unknown) =>
+          error instanceof LlmProviderError && error.code === 'LLM_PROVIDER_OUTPUT_TRUNCATED',
       );
     }
   });
@@ -757,9 +910,12 @@ describe('OpenAiChatClient', () => {
         requestCount += 1;
         if (requestCount === 1) throw new Error('socket reset');
         await new Promise<void>((resolve) => setTimeout(resolve, 30));
-        return new Response(JSON.stringify({
-          choices: [{ message: { role: 'assistant', content: '慢但成功的回答' } }],
-        }), { status: 200 });
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { role: 'assistant', content: '慢但成功的回答' } }],
+          }),
+          { status: 200 },
+        );
       },
     });
 
@@ -792,8 +948,7 @@ describe('OpenAiChatClient', () => {
 
     await assert.rejects(
       () => client.complete([{ role: 'user', content: '总结' }]),
-      (error: unknown) => error instanceof LlmProviderError
-        && error.statusCode === 503,
+      (error: unknown) => error instanceof LlmProviderError && error.statusCode === 503,
     );
     assert.equal(requestCount, 1);
   });
@@ -820,8 +975,8 @@ describe('OpenAiChatClient', () => {
 
     await assert.rejects(
       () => client.complete([{ role: 'user', content: '总结' }]),
-      (error: unknown) => error instanceof LlmProviderError
-        && error.code === 'LLM_PROVIDER_RESPONSE_TOO_LARGE',
+      (error: unknown) =>
+        error instanceof LlmProviderError && error.code === 'LLM_PROVIDER_RESPONSE_TOO_LARGE',
     );
     assert.equal(requestCount, 1);
   });
@@ -844,33 +999,40 @@ describe('OpenAiChatClient', () => {
 
     const oversizedClient: OpenAiChatClient = new OpenAiChatClient({
       protocol: 'chat-completions',
-      baseUrl: 'https://llm.example/v1', model: 'model', maxOutputTokens: 400,
+      baseUrl: 'https://llm.example/v1',
+      model: 'model',
+      maxOutputTokens: 400,
       maxResponseBytes: 10,
-      fetch: async (): Promise<Response> => new Response('0123456789abc', {
-        status: 200,
-        headers: { 'content-length': '13' },
-      }),
+      fetch: async (): Promise<Response> =>
+        new Response('0123456789abc', {
+          status: 200,
+          headers: { 'content-length': '13' },
+        }),
     });
     await assert.rejects(
       () => oversizedClient.complete([{ role: 'user', content: 'hello' }]),
-      (error: unknown) => error instanceof LlmProviderError && error.code === 'LLM_PROVIDER_RESPONSE_TOO_LARGE',
+      (error: unknown) =>
+        error instanceof LlmProviderError && error.code === 'LLM_PROVIDER_RESPONSE_TOO_LARGE',
     );
   });
 
   test('bounds model-list responses with the same transport module', async () => {
     await assert.rejects(
-      () => listOpenAiCompatibleModels({
-        protocol: 'chat-completions',
-        baseUrl: 'https://llm.example/v1',
-        apiKey: 'secret',
-        requestTimeoutMs: 20,
-        maxResponseBytes: 10,
-        fetch: async (): Promise<Response> => new Response('{"data":[]}', {
-          status: 200,
-          headers: { 'content-length': '12' },
+      () =>
+        listOpenAiCompatibleModels({
+          protocol: 'chat-completions',
+          baseUrl: 'https://llm.example/v1',
+          apiKey: 'secret',
+          requestTimeoutMs: 20,
+          maxResponseBytes: 10,
+          fetch: async (): Promise<Response> =>
+            new Response('{"data":[]}', {
+              status: 200,
+              headers: { 'content-length': '12' },
+            }),
         }),
-      }),
-      (error: unknown) => error instanceof LlmProviderError && error.code === 'LLM_PROVIDER_RESPONSE_TOO_LARGE',
+      (error: unknown) =>
+        error instanceof LlmProviderError && error.code === 'LLM_PROVIDER_RESPONSE_TOO_LARGE',
     );
   });
 });

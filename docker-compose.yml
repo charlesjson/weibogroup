@@ -171,9 +171,10 @@ services:
 
   analysis-worker:
     init: true
+    user: "0:0"
     build:
       context: .
-      dockerfile: docker/telegram.Dockerfile
+      dockerfile: docker/analysis-worker.Dockerfile
     restart: unless-stopped
     depends_on:
       postgres:
@@ -191,7 +192,6 @@ services:
       - 10.10.20.1
       - 8.8.8.8
       - 114.114.114.114
-    command: ["node", "dist/app/analysis-worker.js"]
     volumes:
       - analysis-rpc:/app/run/analysis
       - ./config:/app/config:ro

@@ -24,13 +24,18 @@ async function main(): Promise<void> {
       for (const route of legacyRoutes) {
         const match = buildRouteMatch(route, event, payload, globalKeywords);
         if (!match) continue;
-        for (const target of match.targets) oldTuples.push({ bot: match.botId, target, content: match.alert.content });
+        for (const target of match.targets)
+          oldTuples.push({ bot: match.botId, target, content: match.alert.content });
       }
       const newTuples: Array<{ bot: number; target: string; content: string }> = [];
       for (const rule of rules) {
         const match = buildRuleMatch(rule, event, payload);
         if (!match || match.platform !== 'telegram') continue;
-        newTuples.push({ bot: match.channelConfigId, target: match.targetChat, content: match.alert.content });
+        newTuples.push({
+          bot: match.channelConfigId,
+          target: match.targetChat,
+          content: match.alert.content,
+        });
       }
       const oldSet = new Set(oldTuples.map(tuple));
       const newSet = new Set(newTuples.map(tuple));

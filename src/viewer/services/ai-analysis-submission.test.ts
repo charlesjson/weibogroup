@@ -75,7 +75,9 @@ describe('AI analysis submission module', () => {
         timeZone: 'Asia/Shanghai',
         context,
         llmConfig,
-        startJob: () => { started += 1; },
+        startJob: () => {
+          started += 1;
+        },
       });
       assert.equal(first.ok, true);
       if (!first.ok) throw new Error('first submission was rejected');
@@ -91,7 +93,9 @@ describe('AI analysis submission module', () => {
         timeZone: 'Asia/Shanghai',
         context,
         llmConfig,
-        startJob: () => { started += 1; },
+        startJob: () => {
+          started += 1;
+        },
       });
       assert.equal(duplicate.ok, true);
       if (!duplicate.ok) throw new Error('duplicate submission was rejected');
@@ -102,22 +106,30 @@ describe('AI analysis submission module', () => {
 
       for (let index = 2; index <= 3; index += 1) {
         await db.messages.upsertMessage({
-          accountId: 'submission-account', groupId: 'submission-group',
-          messageId: `submission-message-${index}`, messageTime: 1_000 + index,
-          content: `message ${index}`, rawJson: {},
+          accountId: 'submission-account',
+          groupId: 'submission-group',
+          messageId: `submission-message-${index}`,
+          messageTime: 1_000 + index,
+          content: `message ${index}`,
+          rawJson: {},
         });
       }
       const historical = await submitAiAnalysisJob({
         body: {
-          accountId: 'submission-account', groupId: 'submission-group',
-          from: '1970-01-02', to: '1970-01-02', question: '总结昨天全部发言',
+          accountId: 'submission-account',
+          groupId: 'submission-group',
+          from: '1970-01-02',
+          to: '1970-01-02',
+          question: '总结昨天全部发言',
         },
         ownerUserId: BOOTSTRAP_OWNER_ID,
         kind: 'ask',
         question: '总结昨天全部发言',
         context,
         llmConfig,
-        startJob: () => { started += 1; },
+        startJob: () => {
+          started += 1;
+        },
       });
       assert.equal(historical.ok, true);
       if (!historical.ok) throw new Error('historical submission was rejected');

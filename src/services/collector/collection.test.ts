@@ -20,7 +20,10 @@ describe('collector --once regression', () => {
   beforeEach(async () => {
     db = await createTestDatabase();
     await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'acc-once', profileDir: '/tmp/acc-once' });
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'acc-once',
+      profileDir: '/tmp/acc-once',
+    });
     await db.groups.upsertGroup('acc-once', 'group-once', 'Once Group');
   });
 
@@ -37,17 +40,23 @@ describe('collector --once regression', () => {
     ]);
     const publisher = createPublisherStub();
 
-    await runOneShotCollectionPass({
-      db,
-      gateway,
-      config: config as never,
-      publisher,
-      groups: [{ accountId: 'acc-once', id: 'group-once', name: 'Once Group' }],
-      fidQueue: fidQueue as never,
-      log: log.child({ test: 'once' }) as never,
-    }, latestGateway);
+    await runOneShotCollectionPass(
+      {
+        db,
+        gateway,
+        config: config as never,
+        publisher,
+        groups: [{ accountId: 'acc-once', id: 'group-once', name: 'Once Group' }],
+        fidQueue: fidQueue as never,
+        log: log.child({ test: 'once' }) as never,
+      },
+      latestGateway,
+    );
 
-    assert.deepEqual(latestGateway.requests.map(request => request.maxMid), ['0']);
+    assert.deepEqual(
+      latestGateway.requests.map((request) => request.maxMid),
+      ['0'],
+    );
     assert.deepEqual(
       gateway.requests.map((request) => request.maxMid),
       ['0'],

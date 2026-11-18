@@ -30,17 +30,24 @@ describe('rule intake — primitives', () => {
 
   test('normalizes typed destination routes at one domain intake seam', () => {
     assert.deepEqual(normalizeRuleDestinations(undefined), undefined);
-    assert.deepEqual(normalizeRuleDestinations([{
-      targetId: 7,
-      template: 'route template',
-      pushStrategy: { throttleSec: 30 },
-      enabled: false,
-    }]), [{
-      targetId: 7,
-      template: 'route template',
-      pushStrategy: { throttleSec: 30 },
-      enabled: false,
-    }]);
+    assert.deepEqual(
+      normalizeRuleDestinations([
+        {
+          targetId: 7,
+          template: 'route template',
+          pushStrategy: { throttleSec: 30 },
+          enabled: false,
+        },
+      ]),
+      [
+        {
+          targetId: 7,
+          template: 'route template',
+          pushStrategy: { throttleSec: 30 },
+          enabled: false,
+        },
+      ],
+    );
   });
 
   test('ruleKeywordsError caps regex keyword length only for regex rules', () => {

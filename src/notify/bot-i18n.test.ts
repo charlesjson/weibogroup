@@ -10,6 +10,12 @@ test('botLocale defaults to Chinese and supports English Telegram language codes
 });
 
 test('botText interpolates Telegram binding messages', () => {
-  assert.equal(botText('zh-CN', 'telegram.bind.successPrivate', { level: 'admin' }), '✅ 绑定成功，当前权限：admin');
-  assert.equal(botText('en', 'telegram.bind.successPrivate', { level: 'admin' }), '✅ Binding complete. Current permission: admin');
+  assert.equal(
+    botText('zh-CN', 'telegram.bind.successPrivate', { level: 'admin' }),
+    '✅ 绑定成功，当前权限：admin',
+  );
+  assert.equal(
+    botText('en', 'telegram.bind.successPrivate', { level: 'admin' }),
+    '✅ Binding complete. Current permission: admin',
+  );
 });

@@ -55,7 +55,10 @@ export async function runRealtimeWorker(
         onGroupEvent: async (event) => {
           log.info({ groupId: event.groupId, version: event.currentVersion }, 'realtime group event');
           onRealtimeEvent?.();
-          await scheduler.trigger(event.groupId, event.currentVersion ? `realtime:${event.currentVersion}` : 'realtime');
+          await scheduler.trigger(
+            event.groupId,
+            event.currentVersion ? `realtime:${event.currentVersion}` : 'realtime',
+          );
         },
         onFailure,
       });

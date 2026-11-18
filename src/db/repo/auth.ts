@@ -169,47 +169,67 @@ export class AuthRepo {
   }
 
   async findCredentialsById(userId: string): Promise<AuthenticatedUser | undefined> {
-    const [row] = await this.db.select().from(appUsers).where(and(
-      eq(appUsers.id, userId), eq(appUsers.status, 'active'),
-    )).limit(1);
+    const [row] = await this.db
+      .select()
+      .from(appUsers)
+      .where(and(eq(appUsers.id, userId), eq(appUsers.status, 'active')))
+      .limit(1);
     if (!row?.passwordHash) return undefined;
     return { ...publicUser(row), passwordHash: row.passwordHash };
   }
 
   async externalIdentityUserId(issuer: string, subject: string): Promise<string | undefined> {
-    const [row] = await this.db.select({ userId: externalIdentities.userId }).from(externalIdentities)
-      .where(and(eq(externalIdentities.issuer, issuer), eq(externalIdentities.subject, subject))).limit(1);
+    const [row] = await this.db
+      .select({ userId: externalIdentities.userId })
+      .from(externalIdentities)
+      .where(and(eq(externalIdentities.issuer, issuer), eq(externalIdentities.subject, subject)))
+      .limit(1);
     return row?.userId;
   }
 
   async linkExternalIdentity(input: {
-    issuer: string; subject: string; userId: string; expectedPasswordHash: string;
+    issuer: string;
+    subject: string;
+    userId: string;
+    expectedPasswordHash: string;
   }): Promise<boolean> {
     return this.db.transaction(async (tx) => {
       const [user] = await tx.select().from(appUsers).where(eq(appUsers.id, input.userId)).for('update');
       if (user?.status !== 'active' || user.passwordHash !== input.expectedPasswordHash) return false;
-      await tx.insert(externalIdentities).values({ issuer: input.issuer, subject: input.subject,
-        userId: user.id, createdAt: nowEpochSql }).onConflictDoNothing();
-      const [identity] = await tx.select().from(externalIdentities).where(and(
-        eq(externalIdentities.issuer, input.issuer), eq(externalIdentities.subject, input.subject),
-      ));
+      await tx
+        .insert(externalIdentities)
+        .values({ issuer: input.issuer, subject: input.subject, userId: user.id, createdAt: nowEpochSql })
+        .onConflictDoNothing();
+      const [identity] = await tx
+        .select()
+        .from(externalIdentities)
+        .where(
+          and(eq(externalIdentities.issuer, input.issuer), eq(externalIdentities.subject, input.subject)),
+        );
       if (identity.userId !== user.id) throw new ExternalIdentityConflictError('Identity is already linked');
       return true;
     });
   }
 
   async provisionExternalUser(input: {
-    issuer: string; subject: string; platformAdministrator: boolean;
-    passwordHash: string; registrationEnabled: boolean; username?: string;
+    issuer: string;
+    subject: string;
+    platformAdministrator: boolean;
+    passwordHash: string;
+    registrationEnabled: boolean;
+    username?: string;
   }): Promise<AppUserRecord> {
     return this.db.transaction(async (tx) => {
       // Share the bootstrap lock with local registration. Identity creation
       // and account activation commit together, including the first admin.
       await tx.execute(sql`SELECT id FROM app_users WHERE id = ${BOOTSTRAP_OWNER_ID} FOR UPDATE`);
-      const [existing] = await tx.select({ user: appUsers }).from(externalIdentities)
-        .innerJoin(appUsers, eq(externalIdentities.userId, appUsers.id)).where(and(
-          eq(externalIdentities.issuer, input.issuer), eq(externalIdentities.subject, input.subject),
-        ));
+      const [existing] = await tx
+        .select({ user: appUsers })
+        .from(externalIdentities)
+        .innerJoin(appUsers, eq(externalIdentities.userId, appUsers.id))
+        .where(
+          and(eq(externalIdentities.issuer, input.issuer), eq(externalIdentities.subject, input.subject)),
+        );
       if (existing) return publicUser(existing.user);
       const rows = await tx.execute(sql<{ pending: boolean; active: number }>`SELECT
         bool_or(id = ${BOOTSTRAP_OWNER_ID} AND status = 'pending') AS pending,
@@ -221,16 +241,42 @@ export class AuthRepo {
       // instead of linking to that password account. Issuer+subject is identity.
       const preferred = normalizeUsername(input.username || '');
       const nameInUse = isValidUsername(preferred)
-        ? (await tx.select({ id: appUsers.id }).from(appUsers).where(eq(appUsers.username, preferred)).limit(1))[0]
+        ? (
+            await tx
+              .select({ id: appUsers.id })
+              .from(appUsers)
+              .where(eq(appUsers.username, preferred))
+              .limit(1)
+          )[0]
         : true;
       const username = !nameInUse ? preferred : `lc.${randomUUID().replaceAll('-', '').slice(0, 24)}`;
       const [user] = bootstrap
-        ? await tx.update(appUsers).set({ username, passwordHash: input.passwordHash,
-          role: 'admin', status: 'active', updatedAt: nowEpochSql }).where(eq(appUsers.id, BOOTSTRAP_OWNER_ID)).returning()
-        : await tx.insert(appUsers).values({ id: randomUUID(), username, passwordHash: input.passwordHash,
-          role: 'user', status: 'active', createdAt: nowEpochSql, updatedAt: nowEpochSql }).returning();
-      await tx.insert(externalIdentities).values({ issuer: input.issuer, subject: input.subject,
-        userId: user.id, createdAt: nowEpochSql });
+        ? await tx
+            .update(appUsers)
+            .set({
+              username,
+              passwordHash: input.passwordHash,
+              role: 'admin',
+              status: 'active',
+              updatedAt: nowEpochSql,
+            })
+            .where(eq(appUsers.id, BOOTSTRAP_OWNER_ID))
+            .returning()
+        : await tx
+            .insert(appUsers)
+            .values({
+              id: randomUUID(),
+              username,
+              passwordHash: input.passwordHash,
+              role: 'user',
+              status: 'active',
+              createdAt: nowEpochSql,
+              updatedAt: nowEpochSql,
+            })
+            .returning();
+      await tx
+        .insert(externalIdentities)
+        .values({ issuer: input.issuer, subject: input.subject, userId: user.id, createdAt: nowEpochSql });
       return publicUser(user);
     });
   }
@@ -274,10 +320,13 @@ export class AuthRepo {
         userAgent: input.userAgent ?? null,
         createdAt: nowEpochSql,
       });
-      await tx.update(appUsers).set({
-        lastLoginAt: nowEpochSql,
-        updatedAt: nowEpochSql,
-      }).where(eq(appUsers.id, row.id));
+      await tx
+        .update(appUsers)
+        .set({
+          lastLoginAt: nowEpochSql,
+          updatedAt: nowEpochSql,
+        })
+        .where(eq(appUsers.id, row.id));
       return publicUser(row);
     });
   }
@@ -287,20 +336,22 @@ export class AuthRepo {
       .select({ user: appUsers })
       .from(userSessions)
       .innerJoin(appUsers, eq(appUsers.id, userSessions.userId))
-      .where(and(
-        eq(userSessions.tokenHash, tokenHash),
-        isNull(userSessions.revokedAt),
-        gt(userSessions.expiresAt, nowEpoch),
-        eq(appUsers.status, 'active'),
-      ))
+      .where(
+        and(
+          eq(userSessions.tokenHash, tokenHash),
+          isNull(userSessions.revokedAt),
+          gt(userSessions.expiresAt, nowEpoch),
+          eq(appUsers.status, 'active'),
+        ),
+      )
       .limit(1);
     if (!row) return undefined;
     // Viewer polling can resolve the same session many times per minute. Keep
     // last-seen useful without generating WAL on every read request.
-    await this.db.update(userSessions).set({ lastSeenAt: nowEpoch }).where(and(
-      eq(userSessions.tokenHash, tokenHash),
-      lt(userSessions.lastSeenAt, nowEpoch - 60),
-    ));
+    await this.db
+      .update(userSessions)
+      .set({ lastSeenAt: nowEpoch })
+      .where(and(eq(userSessions.tokenHash, tokenHash), lt(userSessions.lastSeenAt, nowEpoch - 60)));
     return publicUser(row.user);
   }
 
@@ -311,12 +362,14 @@ export class AuthRepo {
       .select({ tokenHash: userSessions.tokenHash })
       .from(userSessions)
       .innerJoin(appUsers, eq(appUsers.id, userSessions.userId))
-      .where(and(
-        inArray(userSessions.tokenHash, uniqueHashes),
-        isNull(userSessions.revokedAt),
-        gt(userSessions.expiresAt, nowEpoch),
-        eq(appUsers.status, 'active'),
-      ));
+      .where(
+        and(
+          inArray(userSessions.tokenHash, uniqueHashes),
+          isNull(userSessions.revokedAt),
+          gt(userSessions.expiresAt, nowEpoch),
+          eq(appUsers.status, 'active'),
+        ),
+      );
     return new Set(rows.map((row) => row.tokenHash));
   }
 
@@ -334,29 +387,44 @@ export class AuthRepo {
     currentSessionTokenHash: string;
   }): Promise<boolean> {
     return this.db.transaction(async (tx) => {
-      const [updated] = await tx.update(appUsers).set({
-        passwordHash: input.newPasswordHash,
-        updatedAt: nowEpochSql,
-      }).where(and(
-        eq(appUsers.id, input.userId),
-        eq(appUsers.status, 'active'),
-        eq(appUsers.passwordHash, input.expectedPasswordHash),
-      )).returning({ id: appUsers.id });
+      const [updated] = await tx
+        .update(appUsers)
+        .set({
+          passwordHash: input.newPasswordHash,
+          updatedAt: nowEpochSql,
+        })
+        .where(
+          and(
+            eq(appUsers.id, input.userId),
+            eq(appUsers.status, 'active'),
+            eq(appUsers.passwordHash, input.expectedPasswordHash),
+          ),
+        )
+        .returning({ id: appUsers.id });
       if (!updated) return false;
-      await tx.update(userSessions).set({ revokedAt: nowEpochSql }).where(and(
-        eq(userSessions.userId, input.userId),
-        ne(userSessions.tokenHash, input.currentSessionTokenHash),
-        isNull(userSessions.revokedAt),
-      ));
+      await tx
+        .update(userSessions)
+        .set({ revokedAt: nowEpochSql })
+        .where(
+          and(
+            eq(userSessions.userId, input.userId),
+            ne(userSessions.tokenHash, input.currentSessionTokenHash),
+            isNull(userSessions.revokedAt),
+          ),
+        );
       return true;
     });
   }
 
   async pruneSessions(cutoffEpoch: number): Promise<number> {
-    const result = await this.db.delete(userSessions).where(or(
-      lt(userSessions.expiresAt, cutoffEpoch),
-      and(isNotNull(userSessions.revokedAt), lt(userSessions.revokedAt, cutoffEpoch)),
-    ));
+    const result = await this.db
+      .delete(userSessions)
+      .where(
+        or(
+          lt(userSessions.expiresAt, cutoffEpoch),
+          and(isNotNull(userSessions.revokedAt), lt(userSessions.revokedAt, cutoffEpoch)),
+        ),
+      );
     return Number(result.rowCount ?? 0);
   }
 
@@ -383,10 +451,13 @@ export class AuthRepo {
     } catch (error) {
       // Authentication and user-management state changes must not be reported
       // as failed merely because their append-only audit side effect failed.
-      rootLogger.warn({
-        err: summarizeError(error),
-        action: input.action,
-      }, 'security audit event write failed');
+      rootLogger.warn(
+        {
+          err: summarizeError(error),
+          action: input.action,
+        },
+        'security audit event write failed',
+      );
     }
   }
 
@@ -499,8 +570,12 @@ export class AuthRepo {
     try {
       return await this.db.transaction(async (tx) => {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(${ADMIN_MANAGEMENT_LOCK_KEY})`);
-        const [actor] = await tx.select({ role: appUsers.role, status: appUsers.status })
-          .from(appUsers).where(eq(appUsers.id, input.actorUserId)).limit(1).for('update');
+        const [actor] = await tx
+          .select({ role: appUsers.role, status: appUsers.status })
+          .from(appUsers)
+          .where(eq(appUsers.id, input.actorUserId))
+          .limit(1)
+          .for('update');
         if (actor?.role !== 'admin' || actor.status !== 'active') {
           throw new AdministratorRequiredError('Active administrator role is required');
         }
@@ -536,23 +611,31 @@ export class AuthRepo {
     try {
       return await this.db.transaction(async (tx) => {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(${ADMIN_MANAGEMENT_LOCK_KEY})`);
-        const [actor] = await tx.select({ role: appUsers.role, status: appUsers.status })
-          .from(appUsers).where(eq(appUsers.id, actorUserId)).limit(1).for('update');
+        const [actor] = await tx
+          .select({ role: appUsers.role, status: appUsers.status })
+          .from(appUsers)
+          .where(eq(appUsers.id, actorUserId))
+          .limit(1)
+          .for('update');
         if (actor?.role !== 'admin' || actor.status !== 'active') {
           throw new AdministratorRequiredError('Active administrator role is required');
         }
-        const [existing] = await tx.select().from(appUsers).where(eq(appUsers.id, userId)).limit(1).for('update');
+        const [existing] = await tx
+          .select()
+          .from(appUsers)
+          .where(eq(appUsers.id, userId))
+          .limit(1)
+          .for('update');
         if (!existing) throw new ManagedUserNotFoundError('Managed user not found');
-        const removesActiveAdministrator = existing.role === 'admin' && existing.status === 'active'
-          && (patch.role === 'user' || patch.status === 'disabled');
+        const removesActiveAdministrator =
+          existing.role === 'admin' &&
+          existing.status === 'active' &&
+          (patch.role === 'user' || patch.status === 'disabled');
         if (removesActiveAdministrator) {
-          const [remaining] = await tx.select({ count: sql<number>`count(*)::int` })
+          const [remaining] = await tx
+            .select({ count: sql<number>`count(*)::int` })
             .from(appUsers)
-            .where(and(
-              eq(appUsers.role, 'admin'),
-              eq(appUsers.status, 'active'),
-              ne(appUsers.id, userId),
-            ));
+            .where(and(eq(appUsers.role, 'admin'), eq(appUsers.status, 'active'), ne(appUsers.id, userId)));
           if (Number(remaining?.count ?? 0) === 0) {
             throw new LastAdministratorError('At least one active administrator must remain');
           }
@@ -569,9 +652,10 @@ export class AuthRepo {
           .returning();
         if (!updated) throw new ManagedUserNotFoundError('Managed user not found');
         if (patch.status === 'disabled') {
-          await tx.update(userSessions).set({ revokedAt: nowEpochSql }).where(and(
-            eq(userSessions.userId, userId), isNull(userSessions.revokedAt),
-          ));
+          await tx
+            .update(userSessions)
+            .set({ revokedAt: nowEpochSql })
+            .where(and(eq(userSessions.userId, userId), isNull(userSessions.revokedAt)));
         }
         return publicUser(updated);
       });
@@ -583,12 +667,18 @@ export class AuthRepo {
 
   async resetManagedUserPassword(userId: string, actorUserId: string, passwordHash: string): Promise<void> {
     if (userId === actorUserId) {
-      throw new SelfUserManagementError('Administrators cannot reset their own password through user management');
+      throw new SelfUserManagementError(
+        'Administrators cannot reset their own password through user management',
+      );
     }
     await this.db.transaction(async (tx) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(${ADMIN_MANAGEMENT_LOCK_KEY})`);
-      const [actor] = await tx.select({ role: appUsers.role, status: appUsers.status })
-        .from(appUsers).where(eq(appUsers.id, actorUserId)).limit(1).for('update');
+      const [actor] = await tx
+        .select({ role: appUsers.role, status: appUsers.status })
+        .from(appUsers)
+        .where(eq(appUsers.id, actorUserId))
+        .limit(1)
+        .for('update');
       if (actor?.role !== 'admin' || actor.status !== 'active') {
         throw new AdministratorRequiredError('Active administrator role is required');
       }
@@ -598,28 +688,40 @@ export class AuthRepo {
         .where(eq(appUsers.id, userId))
         .returning({ id: appUsers.id });
       if (!updated) throw new ManagedUserNotFoundError('Managed user not found');
-      await tx.update(userSessions).set({ revokedAt: nowEpochSql }).where(and(
-        eq(userSessions.userId, userId), isNull(userSessions.revokedAt),
-      ));
+      await tx
+        .update(userSessions)
+        .set({ revokedAt: nowEpochSql })
+        .where(and(eq(userSessions.userId, userId), isNull(userSessions.revokedAt)));
     });
   }
 
   async revokeManagedUserSessions(userId: string, actorUserId: string): Promise<void> {
     if (userId === actorUserId) {
-      throw new SelfUserManagementError('Administrators cannot revoke their own sessions through user management');
+      throw new SelfUserManagementError(
+        'Administrators cannot revoke their own sessions through user management',
+      );
     }
     await this.db.transaction(async (tx) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(${ADMIN_MANAGEMENT_LOCK_KEY})`);
-      const [actor] = await tx.select({ role: appUsers.role, status: appUsers.status })
-        .from(appUsers).where(eq(appUsers.id, actorUserId)).limit(1).for('update');
+      const [actor] = await tx
+        .select({ role: appUsers.role, status: appUsers.status })
+        .from(appUsers)
+        .where(eq(appUsers.id, actorUserId))
+        .limit(1)
+        .for('update');
       if (actor?.role !== 'admin' || actor.status !== 'active') {
         throw new AdministratorRequiredError('Active administrator role is required');
       }
-      const [existing] = await tx.select({ id: appUsers.id }).from(appUsers).where(eq(appUsers.id, userId)).limit(1);
+      const [existing] = await tx
+        .select({ id: appUsers.id })
+        .from(appUsers)
+        .where(eq(appUsers.id, userId))
+        .limit(1);
       if (!existing) throw new ManagedUserNotFoundError('Managed user not found');
-      await tx.update(userSessions).set({ revokedAt: nowEpochSql }).where(and(
-        eq(userSessions.userId, userId), isNull(userSessions.revokedAt),
-      ));
+      await tx
+        .update(userSessions)
+        .set({ revokedAt: nowEpochSql })
+        .where(and(eq(userSessions.userId, userId), isNull(userSessions.revokedAt)));
     });
   }
 }

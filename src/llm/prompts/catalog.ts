@@ -17,8 +17,15 @@ export interface PromptComposition {
 }
 
 export const PromptCatalog = {
-  system(): string { return CONVERSATION_SYSTEM_PROMPT; },
-  summary(input: { customPrompt?: string; allowTools: boolean; hasTombkeeper: boolean; tombkeeperNotice?: string }): PromptComposition {
+  system(): string {
+    return CONVERSATION_SYSTEM_PROMPT;
+  },
+  summary(input: {
+    customPrompt?: string;
+    allowTools: boolean;
+    hasTombkeeper: boolean;
+    tombkeeperNotice?: string;
+  }): PromptComposition {
     return {
       system: CONVERSATION_SYSTEM_PROMPT,
       task: composeSummaryTask(input),

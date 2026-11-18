@@ -28,7 +28,9 @@ export interface GrantInput {
   verifiedAt?: number | null;
 }
 
-export type GrantPatch = Partial<Pick<GrantInput, 'level' | 'enabled' | 'chatType' | 'displayName' | 'userName'>>;
+export type GrantPatch = Partial<
+  Pick<GrantInput, 'level' | 'enabled' | 'chatType' | 'displayName' | 'userName'>
+>;
 
 export class WhitelistRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
@@ -54,7 +56,12 @@ export class WhitelistRepo {
         updatedAt: nowEpochSql,
       })
       .onConflictDoUpdate({
-        target: [whitelistGrants.platform, whitelistGrants.channelConfigId, whitelistGrants.chatId, whitelistGrants.userId],
+        target: [
+          whitelistGrants.platform,
+          whitelistGrants.channelConfigId,
+          whitelistGrants.chatId,
+          whitelistGrants.userId,
+        ],
         set: {
           chatType: sql`coalesce(nullif(excluded.chat_type, ''), ${whitelistGrants.chatType})`,
           displayName: sql`coalesce(nullif(excluded.display_name, ''), ${whitelistGrants.displayName})`,
@@ -74,18 +81,21 @@ export class WhitelistRepo {
     return row;
   }
 
-  async listGrants(filters: {
-    platform?: string;
-    channelConfigId?: number;
-    chatId?: string;
-    level?: string;
-    enabled?: boolean;
-    ownerUserId?: string;
-  } = {}): Promise<Array<typeof whitelistGrants.$inferSelect>> {
+  async listGrants(
+    filters: {
+      platform?: string;
+      channelConfigId?: number;
+      chatId?: string;
+      level?: string;
+      enabled?: boolean;
+      ownerUserId?: string;
+    } = {},
+  ): Promise<Array<typeof whitelistGrants.$inferSelect>> {
     const where: SQL[] = [];
     if (filters.platform) where.push(eq(whitelistGrants.platform, filters.platform));
     if (filters.ownerUserId) where.push(eq(whitelistGrants.ownerUserId, filters.ownerUserId));
-    if (filters.channelConfigId != null) where.push(eq(whitelistGrants.channelConfigId, filters.channelConfigId));
+    if (filters.channelConfigId != null)
+      where.push(eq(whitelistGrants.channelConfigId, filters.channelConfigId));
     if (filters.chatId) where.push(eq(whitelistGrants.chatId, filters.chatId));
     if (filters.level) where.push(eq(whitelistGrants.level, filters.level));
     if (filters.enabled != null) where.push(eq(whitelistGrants.enabled, filters.enabled ? 1 : 0));
@@ -93,14 +103,27 @@ export class WhitelistRepo {
       .select()
       .from(whitelistGrants)
       .where(where.length ? and(...where) : undefined)
-      .orderBy(asc(whitelistGrants.platform), asc(whitelistGrants.channelConfigId), asc(whitelistGrants.chatId), asc(whitelistGrants.userId))
+      .orderBy(
+        asc(whitelistGrants.platform),
+        asc(whitelistGrants.channelConfigId),
+        asc(whitelistGrants.chatId),
+        asc(whitelistGrants.userId),
+      )
       .execute();
   }
 
   async getGrant(id: number, ownerUserId?: string): Promise<typeof whitelistGrants.$inferSelect | undefined> {
-    const rows = await this.db.select().from(whitelistGrants).where(and(
-      eq(whitelistGrants.id, id), ownerUserId ? eq(whitelistGrants.ownerUserId, ownerUserId) : undefined,
-    )).limit(1).execute();
+    const rows = await this.db
+      .select()
+      .from(whitelistGrants)
+      .where(
+        and(
+          eq(whitelistGrants.id, id),
+          ownerUserId ? eq(whitelistGrants.ownerUserId, ownerUserId) : undefined,
+        ),
+      )
+      .limit(1)
+      .execute();
     return rows[0];
   }
 
@@ -111,16 +134,19 @@ export class WhitelistRepo {
     if (patch.chatType !== undefined) update.chatType = patch.chatType;
     if (patch.displayName !== undefined) update.displayName = patch.displayName;
     if (patch.userName !== undefined) update.userName = patch.userName;
-    const rows = await this.db.update(whitelistGrants).set(update).where(and(
-      eq(whitelistGrants.id, id), eq(whitelistGrants.ownerUserId, ownerUserId),
-    )).returning({ id: whitelistGrants.id });
+    const rows = await this.db
+      .update(whitelistGrants)
+      .set(update)
+      .where(and(eq(whitelistGrants.id, id), eq(whitelistGrants.ownerUserId, ownerUserId)))
+      .returning({ id: whitelistGrants.id });
     return rows.length > 0;
   }
 
   async deleteGrant(id: number, ownerUserId: string): Promise<boolean> {
-    const rows = await this.db.delete(whitelistGrants).where(and(
-      eq(whitelistGrants.id, id), eq(whitelistGrants.ownerUserId, ownerUserId),
-    )).returning({ id: whitelistGrants.id });
+    const rows = await this.db
+      .delete(whitelistGrants)
+      .where(and(eq(whitelistGrants.id, id), eq(whitelistGrants.ownerUserId, ownerUserId)))
+      .returning({ id: whitelistGrants.id });
     return rows.length > 0;
   }
 
@@ -135,14 +161,16 @@ export class WhitelistRepo {
     return this.db
       .select()
       .from(whitelistGrants)
-      .where(and(
-        eq(whitelistGrants.platform, scope.platform),
-        scope.ownerUserId ? eq(whitelistGrants.ownerUserId, scope.ownerUserId) : undefined,
-        eq(whitelistGrants.channelConfigId, scope.channelConfigId),
-        eq(whitelistGrants.chatId, scope.chatId),
-        eq(whitelistGrants.enabled, 1),
-        sql`(${whitelistGrants.userId} = '' or ${whitelistGrants.userId} = ${userId})`,
-      ))
+      .where(
+        and(
+          eq(whitelistGrants.platform, scope.platform),
+          scope.ownerUserId ? eq(whitelistGrants.ownerUserId, scope.ownerUserId) : undefined,
+          eq(whitelistGrants.channelConfigId, scope.channelConfigId),
+          eq(whitelistGrants.chatId, scope.chatId),
+          eq(whitelistGrants.enabled, 1),
+          sql`(${whitelistGrants.userId} = '' or ${whitelistGrants.userId} = ${userId})`,
+        ),
+      )
       .execute();
   }
 
@@ -174,9 +202,13 @@ export class WhitelistRepo {
   }
 
   async listAuthCodes(limit = 50, ownerUserId?: string): Promise<Array<typeof authCodes.$inferSelect>> {
-    return this.db.select().from(authCodes)
+    return this.db
+      .select()
+      .from(authCodes)
       .where(ownerUserId ? eq(authCodes.ownerUserId, ownerUserId) : undefined)
-      .orderBy(desc(authCodes.createdAt), desc(authCodes.id)).limit(limit).execute();
+      .orderBy(desc(authCodes.createdAt), desc(authCodes.id))
+      .limit(limit)
+      .execute();
   }
 
   async getAuthCodeByCode(code: string): Promise<typeof authCodes.$inferSelect | undefined> {
@@ -184,25 +216,33 @@ export class WhitelistRepo {
     return rows[0];
   }
 
-  async redeemAuthCode(code: string, now: number, ownerUserId?: string): Promise<typeof authCodes.$inferSelect | undefined> {
+  async redeemAuthCode(
+    code: string,
+    now: number,
+    ownerUserId?: string,
+  ): Promise<typeof authCodes.$inferSelect | undefined> {
     const [row] = await this.db
       .update(authCodes)
       .set({ usedCount: sql`${authCodes.usedCount} + 1` })
-      .where(and(
-        eq(authCodes.code, code),
-        ownerUserId ? eq(authCodes.ownerUserId, ownerUserId) : undefined,
-        sql`${authCodes.expiresAt} > ${now}`,
-        sql`${authCodes.usedCount} < ${authCodes.maxUses}`,
-      ))
+      .where(
+        and(
+          eq(authCodes.code, code),
+          ownerUserId ? eq(authCodes.ownerUserId, ownerUserId) : undefined,
+          sql`${authCodes.expiresAt} > ${now}`,
+          sql`${authCodes.usedCount} < ${authCodes.maxUses}`,
+        ),
+      )
       .returning()
       .execute();
     return row;
   }
 
   async revokeAuthCode(id: number, ownerUserId: string): Promise<boolean> {
-    const rows = await this.db.update(authCodes).set({ expiresAt: nowEpochSql }).where(and(
-      eq(authCodes.id, id), eq(authCodes.ownerUserId, ownerUserId),
-    )).returning({ id: authCodes.id });
+    const rows = await this.db
+      .update(authCodes)
+      .set({ expiresAt: nowEpochSql })
+      .where(and(eq(authCodes.id, id), eq(authCodes.ownerUserId, ownerUserId)))
+      .returning({ id: authCodes.id });
     return rows.length > 0;
   }
 }

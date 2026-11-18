@@ -2,7 +2,13 @@ import { onMounted, onUnmounted } from 'vue';
 import type { HistoryJobStatus, RealtimeEvent } from '../types';
 
 const HISTORY_JOB_STATUSES: ReadonlySet<HistoryJobStatus> = new Set<HistoryJobStatus>([
-  'queued', 'running', 'paused', 'succeeded', 'failed', 'canceling', 'canceled',
+  'queued',
+  'running',
+  'paused',
+  'succeeded',
+  'failed',
+  'canceling',
+  'canceled',
 ]);
 
 function isRealtimeEvent(value: unknown): value is RealtimeEvent {
@@ -12,11 +18,13 @@ function isRealtimeEvent(value: unknown): value is RealtimeEvent {
     return typeof record.accountId === 'string' && typeof record.groupId === 'string';
   }
   if (record.type === 'history-job-updated') {
-    return Number.isInteger(record.id)
-      && typeof record.accountId === 'string'
-      && typeof record.groupId === 'string'
-      && typeof record.status === 'string'
-      && HISTORY_JOB_STATUSES.has(record.status as HistoryJobStatus);
+    return (
+      Number.isInteger(record.id) &&
+      typeof record.accountId === 'string' &&
+      typeof record.groupId === 'string' &&
+      typeof record.status === 'string' &&
+      HISTORY_JOB_STATUSES.has(record.status as HistoryJobStatus)
+    );
   }
   if (record.type === 'account-status') {
     return typeof record.accountId === 'string' && typeof record.online === 'boolean';

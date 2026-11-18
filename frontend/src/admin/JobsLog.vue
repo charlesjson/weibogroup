@@ -6,7 +6,12 @@ import { ref, watch, onMounted, onUnmounted, computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { Account } from '../types';
 import {
-  cancelHistoryJob, listHistoryJobs, pauseHistoryJob, resumeHistoryJob, retryHistoryJob, type HistoryJobRow,
+  cancelHistoryJob,
+  listHistoryJobs,
+  pauseHistoryJob,
+  resumeHistoryJob,
+  retryHistoryJob,
+  type HistoryJobRow,
 } from '../api/jobs';
 import { ACTIVE_STATUSES, STATUS_OPTIONS } from './jobs/model';
 import BackfillForm from './jobs/BackfillForm.vue';
@@ -75,11 +80,20 @@ async function runJobAction(job: HistoryJobRow, action: (id: number) => Promise<
   }
 }
 
-async function pauseJob(job: HistoryJobRow): Promise<void> { await runJobAction(job, pauseHistoryJob); }
-async function resumeJob(job: HistoryJobRow): Promise<void> { await runJobAction(job, resumeHistoryJob); }
-async function retryJob(job: HistoryJobRow): Promise<void> { await runJobAction(job, retryHistoryJob); }
+async function pauseJob(job: HistoryJobRow): Promise<void> {
+  await runJobAction(job, pauseHistoryJob);
+}
+async function resumeJob(job: HistoryJobRow): Promise<void> {
+  await runJobAction(job, resumeHistoryJob);
+}
+async function retryJob(job: HistoryJobRow): Promise<void> {
+  await runJobAction(job, retryHistoryJob);
+}
 
-watch([filterAccountId, filterStatus], () => { page.value = 0; void load(); });
+watch([filterAccountId, filterStatus], () => {
+  page.value = 0;
+  void load();
+});
 
 // Poll while any job is in flight so the table tracks the collector live. The
 // interval self-suspends (via hasActiveJobs) once everything has settled.
@@ -124,15 +138,20 @@ const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
         <legend>{{ $t('admin.ui.status') }}</legend>
         <div class="status-switch admin-segmented">
           <button
-            v-for="opt in STATUS_OPTIONS" :key="opt.value"
+            v-for="opt in STATUS_OPTIONS"
+            :key="opt.value"
             type="button"
             :class="{ active: filterStatus === opt.value }"
             :aria-pressed="filterStatus === opt.value"
             @click="filterStatus = opt.value"
-          >{{ $t(opt.labelKey) }}</button>
+          >
+            {{ $t(opt.labelKey) }}
+          </button>
         </div>
       </fieldset>
-      <button type="button" class="refresh-btn admin-btn secondary" :disabled="loading" @click="load">{{ $t('admin.ui.refresh') }}</button>
+      <button type="button" class="refresh-btn admin-btn secondary" :disabled="loading" @click="load">
+        {{ $t('admin.ui.refresh') }}
+      </button>
       <span class="total-hint">{{ $t('admin.ui.totalItems', { count: formatNumber(total) }) }}</span>
     </div>
 
@@ -149,19 +168,40 @@ const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
     />
 
     <div v-if="totalPages() > 1" class="pagination">
-      <button type="button" :disabled="page === 0" @click="page--; load()">{{ $t('admin.ui.previous') }}</button>
+      <button
+        type="button"
+        :disabled="page === 0"
+        @click="
+          page--;
+          load();
+        "
+      >
+        {{ $t('admin.ui.previous') }}
+      </button>
       <span>{{ page + 1 }} / {{ totalPages() }}</span>
-      <button type="button" :disabled="page >= totalPages() - 1" @click="page++; load()">{{ $t('admin.ui.next') }}</button>
+      <button
+        type="button"
+        :disabled="page >= totalPages() - 1"
+        @click="
+          page++;
+          load();
+        "
+      >
+        {{ $t('admin.ui.next') }}
+      </button>
     </div>
   </div>
 </template>
 
 <style scoped>
-.jobs-log { display: grid; gap: 14px; }
+.jobs-log {
+  display: grid;
+  gap: 14px;
+}
 
 .log-controls {
   display: grid;
-  grid-template-columns: minmax(180px, .8fr) minmax(420px, 2fr) auto auto;
+  grid-template-columns: minmax(180px, 0.8fr) minmax(420px, 2fr) auto auto;
   align-items: end;
   gap: 10px;
 }
@@ -174,7 +214,12 @@ const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
   white-space: nowrap;
 }
 
-.total-hint { align-self: center; font-size: 12px; color: var(--color-muted); white-space: nowrap; }
+.total-hint {
+  align-self: center;
+  font-size: 12px;
+  color: var(--color-muted);
+  white-space: nowrap;
+}
 
 .pagination {
   display: flex;
@@ -187,28 +232,56 @@ const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
 
 .pagination button {
   border: 1px solid var(--color-line);
-  border-radius: 6px; background: var(--color-panel);
-  padding: 4px 12px; font-size: 12px;
+  border-radius: 6px;
+  background: var(--color-panel);
+  padding: 4px 12px;
+  font-size: 12px;
   transition: background 120ms;
 }
 
-.pagination button:hover:not(:disabled) { background: var(--color-wash); color: var(--color-ink); }
-.pagination button:disabled { opacity: 0.4; }
+.pagination button:hover:not(:disabled) {
+  background: var(--color-wash);
+  color: var(--color-ink);
+}
+.pagination button:disabled {
+  opacity: 0.4;
+}
 
 @media (max-width: 1180px) {
-  .log-controls { grid-template-columns: 1fr auto auto; }
-  .status-field { grid-column: 1 / -1; grid-row: 2; }
-  .refresh-btn { grid-column: 2; grid-row: 1; }
-  .total-hint { grid-column: 3; grid-row: 1; justify-self: end; }
+  .log-controls {
+    grid-template-columns: 1fr auto auto;
+  }
+  .status-field {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .refresh-btn {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .total-hint {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
+  }
 }
 
 @media (max-width: 720px) {
-  .log-controls { grid-template-columns: 1fr; }
+  .log-controls {
+    grid-template-columns: 1fr;
+  }
   .account-filter,
   .status-field,
   .refresh-btn,
-  .total-hint { grid-column: auto; grid-row: auto; }
-  .status-switch { overflow-x: auto; }
-  .total-hint { justify-self: start; }
+  .total-hint {
+    grid-column: auto;
+    grid-row: auto;
+  }
+  .status-switch {
+    overflow-x: auto;
+  }
+  .total-hint {
+    justify-self: start;
+  }
 }
 </style>

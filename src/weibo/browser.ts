@@ -170,7 +170,11 @@ async function liveLocalProcessHoldsProfile(pid: number, profileDir: string): Pr
 }
 
 async function removeChromeSingletonFiles(profileDir: string): Promise<void> {
-  await Promise.all(CHROME_SINGLETON_FILES.map((name) => rm(join(profileDir, name), { force: true, recursive: false }).catch(() => undefined)));
+  await Promise.all(
+    CHROME_SINGLETON_FILES.map((name) =>
+      rm(join(profileDir, name), { force: true, recursive: false }).catch(() => undefined),
+    ),
+  );
 }
 
 async function waitForProcessExit(pid: number, timeoutMs: number): Promise<boolean> {
@@ -199,7 +203,10 @@ export async function recoverChromeProfileLock(
 
   const owner = parseChromeSingletonOwner(lockTarget);
   if (!owner) {
-    log.warn({ profileDir, lockTarget }, 'chromium profile lock has unrecognized owner format; not recovering');
+    log.warn(
+      { profileDir, lockTarget },
+      'chromium profile lock has unrecognized owner format; not recovering',
+    );
     return 'skipped';
   }
 
@@ -214,11 +221,17 @@ export async function recoverChromeProfileLock(
     // which case we leave it alone. We never kill a cross-host owner; killing is
     // reserved for the same-host, account-lease path below.
     if (await liveLocalProcessHoldsProfile(owner.pid, profileDir)) {
-      log.warn({ profileDir, lockOwner: owner.raw, currentHost }, 'chromium profile lock records a different host but a live local process holds this profile; not recovering');
+      log.warn(
+        { profileDir, lockOwner: owner.raw, currentHost },
+        'chromium profile lock records a different host but a live local process holds this profile; not recovering',
+      );
       return 'skipped';
     }
     await removeChromeSingletonFiles(profileDir);
-    log.warn({ profileDir, lockOwner: owner.raw, currentHost }, 'removed stale chromium profile lock left by a previous host/container incarnation');
+    log.warn(
+      { profileDir, lockOwner: owner.raw, currentHost },
+      'removed stale chromium profile lock left by a previous host/container incarnation',
+    );
     return 'removed-stale-lock';
   }
 
@@ -229,7 +242,10 @@ export async function recoverChromeProfileLock(
   }
 
   if (!options.terminateLiveOwner) {
-    log.warn({ profileDir, pid: owner.pid }, 'chromium profile owner is live; not recovering without account-lease ownership');
+    log.warn(
+      { profileDir, pid: owner.pid },
+      'chromium profile owner is live; not recovering without account-lease ownership',
+    );
     return 'skipped';
   }
 
@@ -237,23 +253,35 @@ export async function recoverChromeProfileLock(
   try {
     args = await readProcessCommandLine(owner.pid);
   } catch (error) {
-    log.warn({ profileDir, pid: owner.pid, err: error instanceof Error ? error.message : String(error) }, 'chromium profile owner is live but unreadable; not recovering');
+    log.warn(
+      { profileDir, pid: owner.pid, err: error instanceof Error ? error.message : String(error) },
+      'chromium profile owner is live but unreadable; not recovering',
+    );
     return 'skipped';
   }
 
   if (!commandLineUsesProfileDir(args, profileDir)) {
-    log.warn({ profileDir, pid: owner.pid }, 'chromium profile owner command line does not match profile dir; not recovering');
+    log.warn(
+      { profileDir, pid: owner.pid },
+      'chromium profile owner command line does not match profile dir; not recovering',
+    );
     return 'skipped';
   }
 
-  log.warn({ profileDir, pid: owner.pid }, 'terminating existing chromium process that owns this profile lock');
+  log.warn(
+    { profileDir, pid: owner.pid },
+    'terminating existing chromium process that owns this profile lock',
+  );
   try {
     process.kill(owner.pid, 'SIGTERM');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
   }
-  if (!await waitForProcessExit(owner.pid, 5000)) {
-    log.warn({ profileDir, pid: owner.pid }, 'chromium profile owner did not exit after SIGTERM; sending SIGKILL');
+  if (!(await waitForProcessExit(owner.pid, 5000))) {
+    log.warn(
+      { profileDir, pid: owner.pid },
+      'chromium profile owner did not exit after SIGTERM; sending SIGKILL',
+    );
     try {
       process.kill(owner.pid, 'SIGKILL');
     } catch (error) {

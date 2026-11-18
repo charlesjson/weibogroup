@@ -11,12 +11,7 @@ export type VerificationAction =
   | { type: 'drag'; points: VerificationPoint[] };
 
 function coordinateRatio(value: unknown): number | undefined {
-  return typeof value === 'number'
-    && Number.isFinite(value)
-    && value >= 0
-    && value <= 1
-    ? value
-    : undefined;
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1 ? value : undefined;
 }
 
 /** Parse an untrusted operator action without coercing strings, nulls, or booleans. */

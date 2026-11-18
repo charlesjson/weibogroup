@@ -69,11 +69,20 @@ describe('ApiTokensRepo request audit', () => {
 
     const firstPage = await db.apiTokens.listAuditLogs(BOOTSTRAP_OWNER_ID, token.id, { limit: 2 });
     assert.equal(firstPage.total, 3);
-    assert.deepEqual(firstPage.logs.map((entry) => entry.requestId), ['request-failed', 'request-not-found']);
+    assert.deepEqual(
+      firstPage.logs.map((entry) => entry.requestId),
+      ['request-failed', 'request-not-found'],
+    );
 
-    const secondPage = await db.apiTokens.listAuditLogs(BOOTSTRAP_OWNER_ID, token.id, { limit: 2, offset: 2 });
+    const secondPage = await db.apiTokens.listAuditLogs(BOOTSTRAP_OWNER_ID, token.id, {
+      limit: 2,
+      offset: 2,
+    });
     assert.equal(secondPage.total, 3);
-    assert.deepEqual(secondPage.logs.map((entry) => entry.requestId), ['request-success']);
+    assert.deepEqual(
+      secondPage.logs.map((entry) => entry.requestId),
+      ['request-success'],
+    );
 
     const successes = await db.apiTokens.listAuditLogs(BOOTSTRAP_OWNER_ID, token.id, { outcome: 'success' });
     assert.equal(successes.total, 1);
@@ -81,7 +90,10 @@ describe('ApiTokensRepo request audit', () => {
 
     const errors = await db.apiTokens.listAuditLogs(BOOTSTRAP_OWNER_ID, token.id, { outcome: 'error' });
     assert.equal(errors.total, 2);
-    assert.deepEqual(errors.logs.map((entry) => entry.errorCode), ['INTERNAL_ERROR', 'MESSAGE_NOT_FOUND']);
+    assert.deepEqual(
+      errors.logs.map((entry) => entry.errorCode),
+      ['INTERNAL_ERROR', 'MESSAGE_NOT_FOUND'],
+    );
 
     assert.equal(await db.apiTokens.destroy(BOOTSTRAP_OWNER_ID, token.id), true);
     assert.equal((await db.apiTokens.listAuditLogs(BOOTSTRAP_OWNER_ID, token.id)).total, 0);

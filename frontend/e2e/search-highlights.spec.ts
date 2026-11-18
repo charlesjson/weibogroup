@@ -55,10 +55,10 @@ test('keeps a UID match visible when a friendly sender name is present', () => {
 test('projects a raw quote-sender hit onto the visible @sender label', () => {
   const raw = `「@Alice:foo${QUOTE_SEPARATOR}reply`;
   const start = raw.indexOf('Alice');
-  const projected = projectQuoteSenderHighlights('@Alice', [
-    { field: 'content', start, end: start + 5, matchedText: 'Alice' },
-  ], { rawText: raw, start: 0 });
-  expect(projected).toEqual([
-    { field: 'content', start: 1, end: 6, matchedText: 'Alice' },
-  ]);
+  const projected = projectQuoteSenderHighlights(
+    '@Alice',
+    [{ field: 'content', start, end: start + 5, matchedText: 'Alice' }],
+    { rawText: raw, start: 0 },
+  );
+  expect(projected).toEqual([{ field: 'content', start: 1, end: 6, matchedText: 'Alice' }]);
 });

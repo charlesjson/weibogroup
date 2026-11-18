@@ -36,8 +36,14 @@ const PROFILE_SCRAPE_BATCH = Math.max(1, Number(process.env.PROFILE_SYNC_BATCH_S
 const PROFILE_FETCH_TIMEOUT_MS = Math.max(1000, Number(process.env.PROFILE_FETCH_TIMEOUT_MS || 15_000));
 // Node-side deadline for a whole member-list sync / scrape batch.
 const MEMBER_SYNC_DEADLINE_MS = Math.max(5000, Number(process.env.PROFILE_MEMBER_SYNC_DEADLINE_MS || 60_000));
-const SCRAPE_BATCH_DEADLINE_MS = Math.max(5000, Number(process.env.PROFILE_SCRAPE_BATCH_DEADLINE_MS || 90_000));
-const PROFILE_NAVIGATION_TIMEOUT_MS = Math.max(1000, Number(process.env.PROFILE_NAVIGATION_TIMEOUT_MS || 20_000));
+const SCRAPE_BATCH_DEADLINE_MS = Math.max(
+  5000,
+  Number(process.env.PROFILE_SCRAPE_BATCH_DEADLINE_MS || 90_000),
+);
+const PROFILE_NAVIGATION_TIMEOUT_MS = Math.max(
+  1000,
+  Number(process.env.PROFILE_NAVIGATION_TIMEOUT_MS || 20_000),
+);
 class DeadlineExceededError extends Error {
   constructor(label: string, ms: number) {
     super(`${label} exceeded ${ms}ms deadline`);
@@ -131,79 +137,85 @@ async function fetchProfileFromWeibo(
 
   let envelope: Envelope;
   try {
-    envelope = await weiboPage.evaluate(async ({ u, timeoutMs }) => {
-      const headers = { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    envelope = (await weiboPage.evaluate(
+      async ({ u, timeoutMs }) => {
+        const headers = { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
-      function isNotFoundBody(body: unknown): boolean {
-        const text = JSON.stringify(body).toLowerCase();
-        return /not.?found|deleted|banned|不存在|已注销|用户不存在|该用户/.test(text);
-      }
+        function isNotFoundBody(body: unknown): boolean {
+          const text = JSON.stringify(body).toLowerCase();
+          return /not.?found|deleted|banned|不存在|已注销|用户不存在|该用户/.test(text);
+        }
 
-      type AjaxFetchResult =
-        | { ok: false; status: number; body?: unknown; rawText?: string }
-        | { ok: true; status: number; body: Record<string, unknown>; notFound: boolean };
+        type AjaxFetchResult =
+          | { ok: false; status: number; body?: unknown; rawText?: string }
+          | { ok: true; status: number; body: Record<string, unknown>; notFound: boolean };
 
-      async function fetchJson(path: string): Promise<AjaxFetchResult> {
-        const response = await fetch(path, { headers, signal: controller.signal });
-        const rawText: string = await response.text();
-        let body: unknown;
+        async function fetchJson(path: string): Promise<AjaxFetchResult> {
+          const response = await fetch(path, { headers, signal: controller.signal });
+          const rawText: string = await response.text();
+          let body: unknown;
+          try {
+            body = rawText ? JSON.parse(rawText) : {};
+          } catch {
+            return { ok: false as const, status: response.status, rawText };
+          }
+          if (!response.ok || !body || typeof body !== 'object') {
+            return { ok: false as const, status: response.status, body, rawText };
+          }
+          return {
+            ok: true as const,
+            status: response.status,
+            body: body as Record<string, unknown>,
+            notFound: isNotFoundBody(body),
+          };
+        }
+
+        let infoResult: Awaited<ReturnType<typeof fetchJson>>;
+        let detailResult: Awaited<ReturnType<typeof fetchJson>>;
         try {
-          body = rawText ? JSON.parse(rawText) : {};
-        } catch {
-          return { ok: false as const, status: response.status, rawText };
+          [infoResult, detailResult] = await Promise.all([
+            fetchJson(`/ajax/profile/info?uid=${u}`),
+            fetchJson(`/ajax/profile/detail?uid=${u}`),
+          ]);
+        } finally {
+          clearTimeout(timeout);
         }
-        if (!response.ok || !body || typeof body !== 'object') {
-          return { ok: false as const, status: response.status, body, rawText };
+        if (!infoResult.ok) return infoResult;
+        if (!detailResult.ok) return detailResult;
+        const infoJson = infoResult.body;
+        const detailJson = detailResult.body;
+
+        if ((infoJson.ok === 0 || infoJson.ok === false) && infoResult.notFound) {
+          return { ok: true as const, user: {}, career: { _notFound: true } };
         }
-        return {
-          ok: true as const,
-          status: response.status,
-          body: body as Record<string, unknown>,
-          notFound: isNotFoundBody(body),
-        };
-      }
+        if ((detailJson.ok === 0 || detailJson.ok === false) && detailResult.notFound) {
+          return { ok: true as const, user: {}, career: { _notFound: true } };
+        }
+        if (infoJson.ok === 0 || infoJson.ok === false) {
+          return { ok: false as const, status: infoResult.status, body: infoJson };
+        }
+        if (detailJson.ok === 0 || detailJson.ok === false) {
+          return { ok: false as const, status: detailResult.status, body: detailJson };
+        }
 
-      let infoResult: Awaited<ReturnType<typeof fetchJson>>;
-      let detailResult: Awaited<ReturnType<typeof fetchJson>>;
-      try {
-        [infoResult, detailResult] = await Promise.all([
-          fetchJson(`/ajax/profile/info?uid=${u}`),
-          fetchJson(`/ajax/profile/detail?uid=${u}`),
-        ]);
-      } finally {
-        clearTimeout(timeout);
-      }
-      if (!infoResult.ok) return infoResult;
-      if (!detailResult.ok) return detailResult;
-      const infoJson = infoResult.body;
-      const detailJson = detailResult.body;
-
-      if ((infoJson.ok === 0 || infoJson.ok === false) && infoResult.notFound) {
-        return { ok: true as const, user: {}, career: { _notFound: true } };
-      }
-      if ((detailJson.ok === 0 || detailJson.ok === false) && detailResult.notFound) {
-        return { ok: true as const, user: {}, career: { _notFound: true } };
-      }
-      if (infoJson.ok === 0 || infoJson.ok === false) {
-        return { ok: false as const, status: infoResult.status, body: infoJson };
-      }
-      if (detailJson.ok === 0 || detailJson.ok === false) {
-        return { ok: false as const, status: detailResult.status, body: detailJson };
-      }
-
-      const infoData = infoJson.data && typeof infoJson.data === 'object'
-        ? infoJson.data as Record<string, unknown>
-        : {};
-      const user = infoData.user && typeof infoData.user === 'object'
-        ? infoData.user as Record<string, unknown>
-        : {};
-      const career = detailJson.data && typeof detailJson.data === 'object'
-        ? detailJson.data as Record<string, unknown>
-        : {};
-      return { ok: true as const, user, career };
-    }, { u: uid, timeoutMs }) as Envelope;
+        const infoData =
+          infoJson.data && typeof infoJson.data === 'object'
+            ? (infoJson.data as Record<string, unknown>)
+            : {};
+        const user =
+          infoData.user && typeof infoData.user === 'object'
+            ? (infoData.user as Record<string, unknown>)
+            : {};
+        const career =
+          detailJson.data && typeof detailJson.data === 'object'
+            ? (detailJson.data as Record<string, unknown>)
+            : {};
+        return { ok: true as const, user, career };
+      },
+      { u: uid, timeoutMs },
+    )) as Envelope;
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') {
       throw new WeiboApiError(`profile request timed out after ${timeoutMs}ms`, 'timeout');
@@ -239,7 +251,15 @@ function mapProfile(uid: string, user: WeiboAjaxUser, career: WeiboAjaxCareer): 
     birthday: asStr(career.birthday),
     education: asStr(career.education?.school),
     workExperience: asStr(career.career?.company ?? career.company),
-    sunshineCredit: sunshineLabel ? (sunshineLabel.includes('极好') ? 5 : sunshineLabel.includes('较好') ? 4 : sunshineLabel.includes('一般') ? 3 : 2) : undefined,
+    sunshineCredit: sunshineLabel
+      ? sunshineLabel.includes('极好')
+        ? 5
+        : sunshineLabel.includes('较好')
+          ? 4
+          : sunshineLabel.includes('一般')
+            ? 3
+            : 2
+      : undefined,
     registeredAt: asStr(career.created_at),
     statusesCount: asInt(user.statuses_count),
     friendsCount: asInt(user.friends_count),
@@ -279,18 +299,18 @@ export async function syncGroupMemberList(
   options: MemberSyncOptions = {},
 ): Promise<SyncMembersResult> {
   const startedAt = performance.now();
-  if (options.signal?.aborted || await options.shouldCancel?.()) throw new ProfileSyncCanceledError();
+  if (options.signal?.aborted || (await options.shouldCancel?.())) throw new ProfileSyncCanceledError();
   const result = governor
-    ? await governor.execute(
-        'job',
-        () => queryGroupMembers(page, groupId, options.requestTimeoutMs),
-        { malformedIsTransient: true },
-      )
+    ? await governor.execute('job', () => queryGroupMembers(page, groupId, options.requestTimeoutMs), {
+        malformedIsTransient: true,
+      })
     : await queryGroupMembers(page, groupId, options.requestTimeoutMs);
   const fetchedAt = performance.now();
   const previousAvatarUrls = new Map(
-    (await db.users.getAvatarUrlsByUids(result.members.map((member) => member.uid)))
-      .map((profile) => [profile.uid, profile.avatarUrl]),
+    (await db.users.getAvatarUrlsByUids(result.members.map((member) => member.uid))).map((profile) => [
+      profile.uid,
+      profile.avatarUrl,
+    ]),
   );
 
   const checkCanceled = async (): Promise<void> => {
@@ -318,10 +338,12 @@ export async function syncGroupMemberList(
     const uids = rosterUids.slice(index, index + MEMBER_WRITE_BATCH_SIZE);
     await db.users.upsertGroupMembers(accountId, groupId, uids);
     await checkCanceled();
-    await db.users.seedUserProfiles(uids.flatMap(uid => {
-      const seed = seeds.get(uid);
-      return seed ? [seed] : [];
-    }));
+    await db.users.seedUserProfiles(
+      uids.flatMap((uid) => {
+        const seed = seeds.get(uid);
+        return seed ? [seed] : [];
+      }),
+    );
   }
   await checkCanceled();
 
@@ -332,9 +354,16 @@ export async function syncGroupMemberList(
     Date.now() - STALE_PROFILE_MS,
   );
   await checkCanceled();
-  log.info({ accountId, groupId, rosterCount: rosterUids.length,
-    fetchMs: Math.round(fetchedAt - startedAt), persistMs: Math.round(performance.now() - fetchedAt),
-  }, 'group member list synced');
+  log.info(
+    {
+      accountId,
+      groupId,
+      rosterCount: rosterUids.length,
+      fetchMs: Math.round(fetchedAt - startedAt),
+      persistMs: Math.round(performance.now() - fetchedAt),
+    },
+    'group member list synced',
+  );
   try {
     const avatarUrls = await db.users.listGroupMemberAvatarUrls(accountId, groupId);
     const changedAvatarRequests = result.members.flatMap((member) => {
@@ -346,7 +375,10 @@ export async function syncGroupMemberList(
     });
     scheduleAvatarPrefetch(db, accountId, [...avatarUrls, ...changedAvatarRequests]);
   } catch (error) {
-    log.warn({ accountId, groupId, errorType: error instanceof Error ? error.name : typeof error }, 'could not queue group avatar prefetch');
+    log.warn(
+      { accountId, groupId, errorType: error instanceof Error ? error.name : typeof error },
+      'could not queue group avatar prefetch',
+    );
   }
 
   return {
@@ -401,11 +433,9 @@ export async function scrapeUserProfiles(
     const uid = uids[i];
     try {
       const { user, career } = governor
-        ? await governor.execute(
-            'job',
-            () => fetchProfileFromWeibo(weiboPage, uid, options.fetchTimeoutMs),
-            { malformedIsTransient: true },
-          )
+        ? await governor.execute('job', () => fetchProfileFromWeibo(weiboPage, uid, options.fetchTimeoutMs), {
+            malformedIsTransient: true,
+          })
         : await fetchProfileFromWeibo(weiboPage, uid, options.fetchTimeoutMs);
       const profile = mapProfile(uid, user, career);
       const previousProfile = options.accountId ? await db.users.getUserProfile(uid) : undefined;
@@ -428,8 +458,11 @@ export async function scrapeUserProfiles(
           rawJson: { user, career },
         } as Parameters<ChatDatabase['users']['upsertUserProfile']>[0]);
         if (options.accountId && typeof profile.avatarUrl === 'string') {
-          const previousAvatarUrl = typeof previousProfile?.avatarUrl === 'string' ? previousProfile.avatarUrl : undefined;
-          const previousAvatar = previousAvatarUrl ? avatarCacheIdentity(options.accountId, previousAvatarUrl) : undefined;
+          const previousAvatarUrl =
+            typeof previousProfile?.avatarUrl === 'string' ? previousProfile.avatarUrl : undefined;
+          const previousAvatar = previousAvatarUrl
+            ? avatarCacheIdentity(options.accountId, previousAvatarUrl)
+            : undefined;
           const nextAvatar = avatarCacheIdentity(options.accountId, profile.avatarUrl);
           const refresh = Boolean(previousAvatar && nextAvatar && previousAvatar !== nextAvatar);
           if (!previousAvatar || refresh) {
@@ -445,11 +478,14 @@ export async function scrapeUserProfiles(
       // this third-party UID, however: aborting the whole batch here leaves
       // every later member without a profile.
       if (governor && err instanceof WeiboApiError && err.code !== 'malformed') throw err;
-      log.warn({
-        uid,
-        errorType: err instanceof Error ? err.name : typeof err,
-        ...(err instanceof WeiboApiError ? { failureCode: err.code } : {}),
-      }, 'profile scrape failed');
+      log.warn(
+        {
+          uid,
+          errorType: err instanceof Error ? err.name : typeof err,
+          ...(err instanceof WeiboApiError ? { failureCode: err.code } : {}),
+        },
+        'profile scrape failed',
+      );
       failed++;
     }
 
@@ -481,7 +517,8 @@ export async function runProfileSyncBatch(
   governor?: AccountSessionGovernor,
   controls?: Partial<ProfileSyncBatchControls>,
 ): Promise<ProfileSyncBatchOutcome> {
-  const requestedDeadlineMs = controls?.deadlineMs ?? Math.max(MEMBER_SYNC_DEADLINE_MS, SCRAPE_BATCH_DEADLINE_MS);
+  const requestedDeadlineMs =
+    controls?.deadlineMs ?? Math.max(MEMBER_SYNC_DEADLINE_MS, SCRAPE_BATCH_DEADLINE_MS);
   const quantumDeadlineMs = Math.max(1, requestedDeadlineMs);
   const shouldCancel = controls?.shouldCancel ?? (async () => false);
 
@@ -514,7 +551,10 @@ export async function runProfileSyncBatch(
       log.info({ accountId, group: group.name, dbMemberCount, apiMemberCount }, 'member count grew');
     }
     if (uidsNeedingScrape.length === 0) return { done: true };
-    log.info({ accountId, group: group.name, count: uidsNeedingScrape.length }, 'profile scrape queued (batched)');
+    log.info(
+      { accountId, group: group.name, count: uidsNeedingScrape.length },
+      'profile scrape queued (batched)',
+    );
     return { done: false, next: { phase: 'scrape', uids: uidsNeedingScrape, index: 0 } };
   }
 
@@ -538,12 +578,14 @@ export async function runProfileSyncBatch(
           db,
           weiboPage,
           batchUids,
-          (done) => { processed = done; },
+          (done) => {
+            processed = done;
+          },
           governor,
           {
             accountId,
             fetchTimeoutMs: Math.min(PROFILE_FETCH_TIMEOUT_MS, quantumDeadlineMs),
-            shouldCancel: async () => deadlineController.signal.aborted || await shouldCancel(),
+            shouldCancel: async () => deadlineController.signal.aborted || (await shouldCancel()),
           },
         );
       })(),

@@ -2,15 +2,11 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { rootCertificates } from 'node:tls';
 import { Agent, fetch as undiciFetch } from 'undici';
-import {
-  webImHandshakeUrl,
-  type WebImHttpRequest,
-  type WebImHttpResponse,
-} from '../../../weibo/webim.js';
+import { webImHandshakeUrl, type WebImHttpRequest, type WebImHttpResponse } from '../../../weibo/webim.js';
 
 const WEBIM_INTERMEDIATE_CA = readFileSync(
-  process.env.WEIBO_WEBIM_CA_PATH
-    || resolve(process.cwd(), 'src/weibo/certs/geotrust-g2-tls-cn-rsa4096-sha256-2022-ca1.pem'),
+  process.env.WEIBO_WEBIM_CA_PATH ||
+    resolve(process.cwd(), 'src/weibo/certs/geotrust-g2-tls-cn-rsa4096-sha256-2022-ca1.pem'),
   'utf8',
 );
 

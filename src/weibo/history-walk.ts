@@ -31,9 +31,7 @@ export async function fetchHistoryPage(
   }
 
   const oldestMid = minMessageId(
-    messages
-      .map((message) => message.mid ?? message.id)
-      .filter((id): id is string | number => id != null),
+    messages.map((message) => message.mid ?? message.id).filter((id): id is string | number => id != null),
   );
 
   return {

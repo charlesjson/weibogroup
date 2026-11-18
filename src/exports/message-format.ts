@@ -56,9 +56,7 @@ function csvEscape(v: string | null | undefined): string {
 
 /** Sanitize an arbitrary base name into a safe download filename stem. */
 export function exportFilenameBase(groupId: string, from?: string, to?: string, keyword?: string): string {
-  const keywordPart = keyword?.trim()
-    ? `_keyword_${keyword.trim().replace(/\s+/gu, '_').slice(0, 80)}`
-    : '';
+  const keywordPart = keyword?.trim() ? `_keyword_${keyword.trim().replace(/\s+/gu, '_').slice(0, 80)}` : '';
   return `messages_${groupId}${keywordPart}_${from ?? 'all'}_${to ?? 'now'}`.replace(/[^\w\-_.]/g, '_');
 }
 
@@ -84,7 +82,14 @@ export function buildMessageExport(
   if (format === 'xlsx') {
     const sheetData = [
       headers(locale),
-      ...rows.map((r) => [r.messageId, formatTime(r.messageTime, timeZone), r.senderUid ?? '', r.senderName ?? '', r.messageKind, r.content ?? '']),
+      ...rows.map((r) => [
+        r.messageId,
+        formatTime(r.messageTime, timeZone),
+        r.senderUid ?? '',
+        r.senderName ?? '',
+        r.messageKind,
+        r.content ?? '',
+      ]),
     ];
     const ws = XLSX.utils.aoa_to_sheet(sheetData);
     ws['!cols'] = [12, 20, 16, 16, 14, 60].map((w) => ({ wch: w }));
@@ -100,8 +105,11 @@ export function buildMessageExport(
 
   const header = headers(locale).join(',') + '\n';
   const body = rows
-    .map((r) => [r.messageId, formatTime(r.messageTime, timeZone), r.senderUid, r.senderName, r.messageKind, r.content]
-      .map(csvEscape).join(','))
+    .map((r) =>
+      [r.messageId, formatTime(r.messageTime, timeZone), r.senderUid, r.senderName, r.messageKind, r.content]
+        .map(csvEscape)
+        .join(','),
+    )
     .join('\n');
   return {
     contentType: 'text/csv; charset=utf-8',

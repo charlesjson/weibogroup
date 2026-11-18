@@ -55,7 +55,10 @@ export interface SaveLlmSavedProfileInput {
   apiKey: string;
 }
 
-type SavedProfileValues = Pick<LlmSavedProfile, 'name' | 'provider' | 'protocol' | 'baseUrl' | 'model' | 'apiKey'>;
+type SavedProfileValues = Pick<
+  LlmSavedProfile,
+  'name' | 'provider' | 'protocol' | 'baseUrl' | 'model' | 'apiKey'
+>;
 
 function savedProfileValues(input: SaveLlmSavedProfileInput): SavedProfileValues {
   return {
@@ -161,11 +164,7 @@ export class LlmSettingsRepo {
   }
 
   async get(): Promise<LlmSettingsRecord | undefined> {
-    const rows = await this.db
-      .select()
-      .from(llmSettings)
-      .where(eq(llmSettings.id, LLM_SETTINGS_ID))
-      .limit(1);
+    const rows = await this.db.select().from(llmSettings).where(eq(llmSettings.id, LLM_SETTINGS_ID)).limit(1);
     const row = rows[0];
     if (!row) return undefined;
     return this.recordFromRow(row);
@@ -197,15 +196,13 @@ export class LlmSettingsRepo {
       .select()
       .from(llmSavedProfiles)
       .orderBy(desc(llmSavedProfiles.updatedAt), desc(llmSavedProfiles.id));
-    return rows.map((row: typeof llmSavedProfiles.$inferSelect): LlmSavedProfile => this.savedProfileFromRow(row));
+    return rows.map(
+      (row: typeof llmSavedProfiles.$inferSelect): LlmSavedProfile => this.savedProfileFromRow(row),
+    );
   }
 
   async getSavedProfile(id: string): Promise<LlmSavedProfile | undefined> {
-    const rows = await this.db
-      .select()
-      .from(llmSavedProfiles)
-      .where(eq(llmSavedProfiles.id, id))
-      .limit(1);
+    const rows = await this.db.select().from(llmSavedProfiles).where(eq(llmSavedProfiles.id, id)).limit(1);
     const row = rows[0];
     return row ? this.savedProfileFromRow(row) : undefined;
   }
@@ -213,10 +210,7 @@ export class LlmSettingsRepo {
   async createSavedProfile(input: SaveLlmSavedProfileInput): Promise<LlmSavedProfile> {
     const now: number = Math.floor(Date.now() / 1000);
     const saved: LlmSavedProfile = newSavedProfile(input, now);
-    await this.db
-      .insert(llmSavedProfiles)
-      .values(saved)
-      .execute();
+    await this.db.insert(llmSavedProfiles).values(saved).execute();
     return saved;
   }
 
@@ -375,7 +369,7 @@ export class LlmSettingsRepo {
       const saved: LlmSettingsRecord = {
         ...result,
         activeProfileId: Object.hasOwn(result, 'activeProfileId')
-          ? result.activeProfileId ?? null
+          ? (result.activeProfileId ?? null)
           : current.activeProfileId,
         updatedAt: Math.floor(Date.now() / 1000),
       };

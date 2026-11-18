@@ -91,11 +91,12 @@ export function matchRuleKeywords(content: string, keywords: string[], matchType
   const matched: string[] = [];
   for (const keyword of keywords) {
     try {
-      const ok = matchType === 'exact'
-        ? exactMatch(content, keyword)
-        : matchType === 'regex'
-          ? regexMatch(content, keyword)
-          : containsMatch(content, keyword);
+      const ok =
+        matchType === 'exact'
+          ? exactMatch(content, keyword)
+          : matchType === 'regex'
+            ? regexMatch(content, keyword)
+            : containsMatch(content, keyword);
       if (ok) matched.push(keyword);
     } catch {
       // Invalid regex patterns are treated as non-matches. Write paths reject
@@ -127,8 +128,9 @@ export function buildRuleMatch(
   const senderNameFilters = toArray(rule.sourceSenderNames);
   const hasSenderFilters = senderUidFilters.length > 0 || senderNameFilters.length > 0;
   const senderUid = String(payload.senderUid || '').trim();
-  const senderMatched = !hasSenderFilters
-    || (senderUid
+  const senderMatched =
+    !hasSenderFilters ||
+    (senderUid
       ? senderUidFilters.includes(senderUid)
       : includesNormalized(senderNameFilters, payload.senderName));
   if (!senderMatched) return undefined;
@@ -202,7 +204,8 @@ export function evaluatePushStrategy(input: PushStrategyDecisionInput): PushStra
     // matcher container may run in UTC, so process-local Date fields are not a
     // stable source of that wall clock.
     const nowMinute = input.nowMinuteOfDay ?? minuteOfDay(input.nowEpoch, input.timeZone);
-    if (isWithinSilentHours(nowMinute, silentFrom, silentTo)) return { allowed: false, reason: 'silent_hours' };
+    if (isWithinSilentHours(nowMinute, silentFrom, silentTo))
+      return { allowed: false, reason: 'silent_hours' };
   }
 
   const maxPerHour = Number(input.strategy.maxPerHour || 0);

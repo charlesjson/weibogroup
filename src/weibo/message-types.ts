@@ -7,7 +7,12 @@ import {
 import { asInt, asStr, isRecord } from '../utils/helpers.js';
 import type { WeiboMessage } from './api.js';
 import { assetMetadata } from './asset-presentation.js';
-import { hasLinkedSharePayload, IDENTITY_FIELDS, linkedObjects, payloadCoordinates } from './payload-shape.js';
+import {
+  hasLinkedSharePayload,
+  IDENTITY_FIELDS,
+  linkedObjects,
+  payloadCoordinates,
+} from './payload-shape.js';
 
 export {
   WEIBO_MEDIA_TYPES,
@@ -57,15 +62,21 @@ function hasNestedField(value: unknown, keys: readonly string[], depth = 0): boo
   if (hasAnyField(value, keys)) return true;
   if (Array.isArray(value)) return value.some((item) => hasNestedField(item, keys, depth + 1));
   if (!isRecord(value)) return false;
-  return Object.entries(value).some(([key, item]) => !IDENTITY_FIELDS.has(key) && hasNestedField(item, keys, depth + 1));
+  return Object.entries(value).some(
+    ([key, item]) => !IDENTITY_FIELDS.has(key) && hasNestedField(item, keys, depth + 1),
+  );
 }
 
 function hasNestedCoordinates(value: unknown, depth = 0): boolean {
   if (depth > 4 || value == null) return false;
-  if (Array.isArray(value)) return value.some(item => hasNestedCoordinates(item, depth + 1));
+  if (Array.isArray(value)) return value.some((item) => hasNestedCoordinates(item, depth + 1));
   if (!isRecord(value)) return false;
-  return Boolean(payloadCoordinates(value))
-    || Object.entries(value).some(([key, item]) => !IDENTITY_FIELDS.has(key) && hasNestedCoordinates(item, depth + 1));
+  return (
+    Boolean(payloadCoordinates(value)) ||
+    Object.entries(value).some(
+      ([key, item]) => !IDENTITY_FIELDS.has(key) && hasNestedCoordinates(item, depth + 1),
+    )
+  );
 }
 
 function isFansGroupSender(raw: Record<string, unknown>): boolean {
@@ -98,20 +109,26 @@ export function describeWeiboMessage(input: WeiboMessageTypeInput | WeiboMessage
   const content = asStr(input.content ?? raw.content) ?? '';
   const template = asStr(raw.template) ?? '';
   const contentTemplate = asStr(raw.content_template) ?? '';
-  const knownMessageType = messageType === WEIBO_MESSAGE_TYPES.LEGACY_CHAT
-    || messageType === WEIBO_MESSAGE_TYPES.CHAT
-    || messageType === WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE
-    || messageType === WEIBO_MESSAGE_TYPES.RECALL;
+  const knownMessageType =
+    messageType === WEIBO_MESSAGE_TYPES.LEGACY_CHAT ||
+    messageType === WEIBO_MESSAGE_TYPES.CHAT ||
+    messageType === WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE ||
+    messageType === WEIBO_MESSAGE_TYPES.RECALL;
   const knownSubType = subType === WEIBO_SUB_TYPES.SAFETY_NOTICE;
   const mediaCategory = mediaType == null ? undefined : WEIBO_MEDIA_CATEGORIES[mediaType];
   const knownMediaType = mediaCategory !== undefined;
   const base = { messageType, subType, mediaType, knownMessageType, knownSubType, knownMediaType };
-  const isRecallPlaceholder = messageType === WEIBO_MESSAGE_TYPES.RECALL
-    && [content, template, contentTemplate].some(hasRecallLanguage);
-  const isLifecycleNotice = messageType === WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE
-    && (hasLifecycleLanguage(template) || hasLifecycleLanguage(contentTemplate) || hasLifecycleLanguage(content));
-  const isFansGroupTemplateNotice = isFansGroupSender(raw)
-    && (Boolean(template.trim()) || Boolean(contentTemplate.trim()) || content.includes('谨防诈骗'));
+  const isRecallPlaceholder =
+    messageType === WEIBO_MESSAGE_TYPES.RECALL &&
+    [content, template, contentTemplate].some(hasRecallLanguage);
+  const isLifecycleNotice =
+    messageType === WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE &&
+    (hasLifecycleLanguage(template) ||
+      hasLifecycleLanguage(contentTemplate) ||
+      hasLifecycleLanguage(content));
+  const isFansGroupTemplateNotice =
+    isFansGroupSender(raw) &&
+    (Boolean(template.trim()) || Boolean(contentTemplate.trim()) || content.includes('谨防诈骗'));
 
   if (isRecallPlaceholder || isLifecycleNotice || isFansGroupTemplateNotice) {
     return { ...base, category: 'system_notice', isSystem: true };
@@ -120,8 +137,12 @@ export function describeWeiboMessage(input: WeiboMessageTypeInput | WeiboMessage
   // Linked objects are stronger evidence than the reused red-envelope code,
   // even when upstream omitted the title, cover or a recognized object type.
   if (mediaType === 13 && hasLinkedSharePayload(raw)) {
-    const kinds = linkedObjects(raw).map(item => assetMetadata('url', item)?.kind);
-    const category = kinds.includes('post') ? 'weibo_status' : kinds.includes('sticker') ? 'emoticon_card' : 'card';
+    const kinds = linkedObjects(raw).map((item) => assetMetadata('url', item)?.kind);
+    const category = kinds.includes('post')
+      ? 'weibo_status'
+      : kinds.includes('sticker')
+        ? 'emoticon_card'
+        : 'card';
     return { ...base, category, isSystem: false };
   }
 

@@ -11,10 +11,7 @@ export interface NotifyAlert {
 }
 
 export function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 export function formatTime(epoch: number, timeZone?: string): string {
@@ -26,7 +23,11 @@ export function truncate(text: string, maxLen: number): string {
   return text.slice(0, maxLen - 1) + '…';
 }
 
-function defaultTelegramAlertText(alert: NotifyAlert, timeZone: string | undefined, locale: SupportedLocale): string {
+function defaultTelegramAlertText(
+  alert: NotifyAlert,
+  timeZone: string | undefined,
+  locale: SupportedLocale,
+): string {
   const keywords = alert.matchedKeywords.map((k) => '#' + k).join(' ');
   const sender = escapeHtml(alert.senderName || serverText(locale, 'common.unknown'));
   const group = escapeHtml(alert.groupName || serverText(locale, 'common.unknown'));
@@ -34,10 +35,24 @@ function defaultTelegramAlertText(alert: NotifyAlert, timeZone: string | undefin
   const snippet = escapeHtml(truncate(alert.content, 200));
 
   return (
-    '🔔 <b>' + keywords + '</b>\n\n' +
-    '<b>' + serverText(locale, 'notification.sender') + '</b>' + sender + '\n' +
-    '<b>' + serverText(locale, 'notification.group') + '</b>' + group + '\n' +
-    '<b>' + serverText(locale, 'notification.time') + '</b>' + time + '\n\n' +
+    '🔔 <b>' +
+    keywords +
+    '</b>\n\n' +
+    '<b>' +
+    serverText(locale, 'notification.sender') +
+    '</b>' +
+    sender +
+    '\n' +
+    '<b>' +
+    serverText(locale, 'notification.group') +
+    '</b>' +
+    group +
+    '\n' +
+    '<b>' +
+    serverText(locale, 'notification.time') +
+    '</b>' +
+    time +
+    '\n\n' +
     snippet
   );
 }
@@ -57,24 +72,36 @@ export function renderTelegramAlert(
     time: formatTime(alert.messageTime, timeZone),
     content: escapeHtml(truncate(alert.content, 200)),
   };
-  return raw.replace(/\{\{\s*(keywords|sender|group|time|content)\s*\}\}/g, (_, key: string) => values[key] ?? '');
+  return raw.replace(
+    /\{\{\s*(keywords|sender|group|time|content)\s*\}\}/g,
+    (_, key: string) => values[key] ?? '',
+  );
 }
 
 function escapeDiscord(text: string): string {
   return text.replace(/([\\*_`~|>])/g, '\\$1');
 }
 
-function defaultDiscordAlertText(alert: NotifyAlert, timeZone: string | undefined, locale: SupportedLocale): string {
+function defaultDiscordAlertText(
+  alert: NotifyAlert,
+  timeZone: string | undefined,
+  locale: SupportedLocale,
+): string {
   const keywords = alert.matchedKeywords.map((k) => '#' + k).join(' ');
-  return truncate([
-    '🔔 ' + escapeDiscord(keywords || serverText(locale, 'notification.senderMatch')),
-    '',
-    serverText(locale, 'notification.sender') + escapeDiscord(alert.senderName || serverText(locale, 'common.unknown')),
-    serverText(locale, 'notification.group') + escapeDiscord(alert.groupName || serverText(locale, 'common.unknown')),
-    serverText(locale, 'notification.time') + formatTime(alert.messageTime, timeZone),
-    '',
-    escapeDiscord(truncate(alert.content, 1200)),
-  ].join('\n'), 2000);
+  return truncate(
+    [
+      '🔔 ' + escapeDiscord(keywords || serverText(locale, 'notification.senderMatch')),
+      '',
+      serverText(locale, 'notification.sender') +
+        escapeDiscord(alert.senderName || serverText(locale, 'common.unknown')),
+      serverText(locale, 'notification.group') +
+        escapeDiscord(alert.groupName || serverText(locale, 'common.unknown')),
+      serverText(locale, 'notification.time') + formatTime(alert.messageTime, timeZone),
+      '',
+      escapeDiscord(truncate(alert.content, 1200)),
+    ].join('\n'),
+    2000,
+  );
 }
 
 export function renderDiscordAlert(
@@ -92,5 +119,8 @@ export function renderDiscordAlert(
     time: formatTime(alert.messageTime, timeZone),
     content: escapeDiscord(truncate(alert.content, 1200)),
   };
-  return truncate(raw.replace(/\{\{\s*(keywords|sender|group|time|content)\s*\}\}/g, (_, key: string) => values[key] ?? ''), 2000);
+  return truncate(
+    raw.replace(/\{\{\s*(keywords|sender|group|time|content)\s*\}\}/g, (_, key: string) => values[key] ?? ''),
+    2000,
+  );
 }

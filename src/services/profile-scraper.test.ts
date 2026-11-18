@@ -27,12 +27,22 @@ describe('profile scraper failure handling', () => {
   });
 
   test('a thousand-member roster fits its deadline with per-query database latency', async (t) => {
-    const members = Array.from({ length: 1000 }, (_, index) => ({ uid: `roster-${index}`, screen_name: `Member ${index}` }));
+    const members = Array.from({ length: 1000 }, (_, index) => ({
+      uid: `roster-${index}`,
+      screen_name: `Member ${index}`,
+    }));
     const page = {
       async evaluate() {
-        return { ok: true, status: 200, statusText: 'OK', text: JSON.stringify({
-          member_count: members.length, member_infos: members, members: members.map(member => member.uid),
-        }) };
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          text: JSON.stringify({
+            member_count: members.length,
+            member_infos: members,
+            members: members.map((member) => member.uid),
+          }),
+        };
       },
     };
     const pool = (db as unknown as { pool: Pool }).pool;
@@ -45,9 +55,15 @@ describe('profile scraper failure handling', () => {
     });
     let outcome: Awaited<ReturnType<typeof runProfileSyncBatch>> | undefined;
     await assert.doesNotReject(async () => {
-      outcome = await runProfileSyncBatch(db, page as never, 'acc-prof', { id: 'grp-prof', name: 'Large group' },
-        { phase: 'members', uids: [], index: 0 }, undefined,
-        { deadlineMs: 1000, shouldCancel: async () => false });
+      outcome = await runProfileSyncBatch(
+        db,
+        page as never,
+        'acc-prof',
+        { id: 'grp-prof', name: 'Large group' },
+        { phase: 'members', uids: [], index: 0 },
+        undefined,
+        { deadlineMs: 1000, shouldCancel: async () => false },
+      );
     });
     assert.equal(outcome?.next?.phase, 'scrape');
     assert.equal(outcome?.next?.uids.length, 1000);
@@ -56,20 +72,46 @@ describe('profile scraper failure handling', () => {
   });
 
   test('roster batches preserve full profiles and their scrape age, deduplicate UIDs and enroll bare members', async () => {
-    await db.users.upsertUserProfile({ uid: 'old-profile', screenName: 'Old name', description: 'Keep biography',
-      rawJson: { user: { id: 'old-profile' } } });
-    await db.users.upsertUserProfile({ uid: 'fresh-profile', screenName: 'Fresh', rawJson: { user: { id: 'fresh-profile' } } });
+    await db.users.upsertUserProfile({
+      uid: 'old-profile',
+      screenName: 'Old name',
+      description: 'Keep biography',
+      rawJson: { user: { id: 'old-profile' } },
+    });
+    await db.users.upsertUserProfile({
+      uid: 'fresh-profile',
+      screenName: 'Fresh',
+      rawJson: { user: { id: 'fresh-profile' } },
+    });
     const pool = (db as unknown as { pool: Pool }).pool;
     await pool.query("UPDATE user_profiles SET scraped_at=1 WHERE uid='old-profile'");
-    const page = { async evaluate() { return { ok: true, status: 200, statusText: 'OK', text: JSON.stringify({
-      member_count: 4,
-      member_infos: [{ uid: 'old-profile', screen_name: 'Updated name' }, { uid: 'old-profile', level: 12 },
-        { uid: 'fresh-profile', screen_name: 'Fresh' }, { uid: 'seed-profile', screen_name: 'Seed' }],
-      members: ['old-profile', 'fresh-profile', 'seed-profile', 'bare-member', 'bare-member'],
-    }) }; } };
+    const page = {
+      async evaluate() {
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          text: JSON.stringify({
+            member_count: 4,
+            member_infos: [
+              { uid: 'old-profile', screen_name: 'Updated name' },
+              { uid: 'old-profile', level: 12 },
+              { uid: 'fresh-profile', screen_name: 'Fresh' },
+              { uid: 'seed-profile', screen_name: 'Seed' },
+            ],
+            members: ['old-profile', 'fresh-profile', 'seed-profile', 'bare-member', 'bare-member'],
+          }),
+        };
+      },
+    };
 
-    const outcome = await runProfileSyncBatch(db, page as never, 'acc-prof', { id: 'grp-prof', name: 'Profile group' },
-      { phase: 'members', uids: [], index: 0 });
+    const outcome = await runProfileSyncBatch(
+      db,
+      page as never,
+      'acc-prof',
+      { id: 'grp-prof', name: 'Profile group' },
+      { phase: 'members', uids: [], index: 0 },
+    );
     assert.equal(await db.users.getGroupMemberCount('acc-prof', 'grp-prof'), 4);
     const old = await db.users.getUserProfile('old-profile');
     assert.equal(old?.screenName, 'Updated name');
@@ -77,28 +119,56 @@ describe('profile scraper failure handling', () => {
     assert.equal(old?.weiboLevel, 12);
     assert.equal(old?.scrapedAt, 1);
     const stored = await pool.query<{ uid: string; raw_json: unknown }>(
-      "SELECT uid,raw_json FROM user_profiles WHERE uid IN ('old-profile','seed-profile')");
-    assert.deepEqual(stored.rows.find(row => row.uid === 'old-profile')?.raw_json, { user: { id: 'old-profile' } });
-    assert.equal(stored.rows.find(row => row.uid === 'seed-profile')?.raw_json, null);
+      "SELECT uid,raw_json FROM user_profiles WHERE uid IN ('old-profile','seed-profile')",
+    );
+    assert.deepEqual(stored.rows.find((row) => row.uid === 'old-profile')?.raw_json, {
+      user: { id: 'old-profile' },
+    });
+    assert.equal(stored.rows.find((row) => row.uid === 'seed-profile')?.raw_json, null);
     assert.equal(await db.users.getUserProfile('bare-member'), undefined);
     assert.deepEqual(new Set(outcome.next?.uids), new Set(['old-profile', 'seed-profile', 'bare-member']));
   });
 
   test('canceling between roster writes stops further writes and a retry completes safely', async () => {
-    const members = Array.from({ length: 250 }, (_, index) => ({ uid: `cancel-${index}`, screen_name: `Member ${index}` }));
-    const page = { async evaluate() { return { ok: true, status: 200, statusText: 'OK', text: JSON.stringify({
-      member_count: members.length, member_infos: members, members: members.map(member => member.uid),
-    }) }; } };
+    const members = Array.from({ length: 250 }, (_, index) => ({
+      uid: `cancel-${index}`,
+      screen_name: `Member ${index}`,
+    }));
+    const page = {
+      async evaluate() {
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          text: JSON.stringify({
+            member_count: members.length,
+            member_infos: members,
+            members: members.map((member) => member.uid),
+          }),
+        };
+      },
+    };
     let checks = 0;
-    const outcome = await runProfileSyncBatch(db, page as never, 'acc-prof', { id: 'grp-prof', name: 'Profile group' },
-      { phase: 'members', uids: [], index: 0 }, undefined,
-      { shouldCancel: async () => ++checks >= 4 });
+    const outcome = await runProfileSyncBatch(
+      db,
+      page as never,
+      'acc-prof',
+      { id: 'grp-prof', name: 'Profile group' },
+      { phase: 'members', uids: [], index: 0 },
+      undefined,
+      { shouldCancel: async () => ++checks >= 4 },
+    );
     assert.equal(outcome.canceled, true);
     assert.equal(await db.users.getGroupMemberCount('acc-prof', 'grp-prof'), 100);
     assert.equal(await db.users.getUserProfile('cancel-0'), undefined);
 
-    const retried = await runProfileSyncBatch(db, page as never, 'acc-prof', { id: 'grp-prof', name: 'Profile group' },
-      { phase: 'members', uids: [], index: 0 });
+    const retried = await runProfileSyncBatch(
+      db,
+      page as never,
+      'acc-prof',
+      { id: 'grp-prof', name: 'Profile group' },
+      { phase: 'members', uids: [], index: 0 },
+    );
     assert.equal(retried.next?.uids.length, 250);
     assert.equal(await db.users.getGroupMemberCount('acc-prof', 'grp-prof'), 250);
   });
@@ -121,7 +191,9 @@ describe('profile scraper failure handling', () => {
 
     assert.deepEqual(result, { total: 1, updated: 0, failed: 1, skipped: 0 });
     assert.equal(await db.users.getUserProfile('u-transient'), undefined);
-    assert.deepEqual(await db.users.listUidsNeedingProfileScrape('acc-prof', 'grp-prof', Date.now()), ['u-transient']);
+    assert.deepEqual(await db.users.listUidsNeedingProfileScrape('acc-prof', 'grp-prof', Date.now()), [
+      'u-transient',
+    ]);
   });
 
   test('degraded sessions double the per-member profile pacing floor', () => {
@@ -185,10 +257,8 @@ describe('profile scraper failure handling', () => {
     const page = {
       async evaluate(fn: (uid: string) => Promise<unknown>, uid: string) {
         const originalFetch = globalThis.fetch;
-        globalThis.fetch = async () => new Response(
-          JSON.stringify({ ok: 0, msg: '用户不存在' }),
-          { status: 200 },
-        ) as never;
+        globalThis.fetch = async () =>
+          new Response(JSON.stringify({ ok: 0, msg: '用户不存在' }), { status: 200 }) as never;
         try {
           return await fn(uid);
         } finally {
@@ -208,14 +278,19 @@ describe('profile scraper failure handling', () => {
     const page = {
       async evaluate(fn: (arg: unknown) => Promise<unknown>, arg: unknown) {
         const originalFetch = globalThis.fetch;
-        globalThis.fetch = (async (_input: unknown, init?: RequestInit) => new Promise((_resolve, reject) => {
-          init?.signal?.addEventListener('abort', () => {
-            aborts += 1;
-            const error = new Error('aborted');
-            error.name = 'AbortError';
-            reject(error);
-          }, { once: true });
-        })) as typeof fetch;
+        globalThis.fetch = (async (_input: unknown, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                aborts += 1;
+                const error = new Error('aborted');
+                error.name = 'AbortError';
+                reject(error);
+              },
+              { once: true },
+            );
+          })) as typeof fetch;
         try {
           return await fn(arg);
         } finally {
@@ -225,14 +300,9 @@ describe('profile scraper failure handling', () => {
     };
 
     const startedAt = Date.now();
-    const result = await scrapeUserProfiles(
-      db,
-      page as never,
-      ['u-hung'],
-      undefined,
-      undefined,
-      { fetchTimeoutMs: 20 },
-    );
+    const result = await scrapeUserProfiles(db, page as never, ['u-hung'], undefined, undefined, {
+      fetchTimeoutMs: 20,
+    });
 
     assert.deepEqual(result, { total: 1, updated: 0, failed: 1, skipped: 0 });
     assert.ok(aborts >= 1);
@@ -252,7 +322,11 @@ describe('profile scraper failure handling', () => {
     };
     const page = {
       context() {
-        return { async newPage() { return profilePage; } };
+        return {
+          async newPage() {
+            return profilePage;
+          },
+        };
       },
     };
 
@@ -276,7 +350,9 @@ describe('profile scraper failure handling', () => {
     const profilePage = {
       async goto() {},
       async waitForTimeout() {},
-      async close() { closed = true; },
+      async close() {
+        closed = true;
+      },
       async evaluate(fn: (arg: unknown) => Promise<unknown>, arg: unknown) {
         if (closed) throw new Error('page closed');
         const originalFetch = globalThis.fetch;
@@ -296,7 +372,11 @@ describe('profile scraper failure handling', () => {
     };
     const page = {
       context() {
-        return { async newPage() { return profilePage; } };
+        return {
+          async newPage() {
+            return profilePage;
+          },
+        };
       },
     };
 
@@ -319,13 +399,18 @@ describe('profile scraper failure handling', () => {
     const page = {
       async evaluate(fn: (arg: unknown) => Promise<unknown>, arg: unknown) {
         const originalFetch = globalThis.fetch;
-        globalThis.fetch = (async (_input: unknown, init?: RequestInit) => new Promise((_resolve, reject) => {
-          init?.signal?.addEventListener('abort', () => {
-            const error = new Error('aborted');
-            error.name = 'AbortError';
-            reject(error);
-          }, { once: true });
-        })) as typeof fetch;
+        globalThis.fetch = (async (_input: unknown, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                const error = new Error('aborted');
+                error.name = 'AbortError';
+                reject(error);
+              },
+              { once: true },
+            );
+          })) as typeof fetch;
         try {
           return await fn(arg);
         } finally {
@@ -347,13 +432,28 @@ describe('profile scraper failure handling', () => {
         const originalFetch = globalThis.fetch;
         globalThis.fetch = async (input: RequestInfo | URL) => {
           const url = String(input);
-          if (url.includes('uid=u-malformed')) return new Response('<html>challenge</html>', { status: 200 }) as never;
+          if (url.includes('uid=u-malformed'))
+            return new Response('<html>challenge</html>', { status: 200 }) as never;
           if (url.includes('/ajax/profile/info')) {
-            return new Response(JSON.stringify({ ok: 1, data: { user: {
-              id: 42, screen_name: 'Recovered user', avatar_large: 'https://img.example/avatar.jpg', gender: 'f',
-            } } }), { status: 200, headers: { 'content-type': 'application/json' } }) as never;
+            return new Response(
+              JSON.stringify({
+                ok: 1,
+                data: {
+                  user: {
+                    id: 42,
+                    screen_name: 'Recovered user',
+                    avatar_large: 'https://img.example/avatar.jpg',
+                    gender: 'f',
+                  },
+                },
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            ) as never;
           }
-          return new Response(JSON.stringify({ ok: 1, data: {} }), { status: 200, headers: { 'content-type': 'application/json' } }) as never;
+          return new Response(JSON.stringify({ ok: 1, data: {} }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }) as never;
         };
         try {
           return await fn(arg);
@@ -364,7 +464,13 @@ describe('profile scraper failure handling', () => {
     };
     const governor = new AccountSessionGovernor({ mode: 'observe' });
 
-    const result = await scrapeUserProfiles(db, page as never, ['u-malformed', 'u-valid'], undefined, governor);
+    const result = await scrapeUserProfiles(
+      db,
+      page as never,
+      ['u-malformed', 'u-valid'],
+      undefined,
+      governor,
+    );
 
     assert.deepEqual(result, { total: 2, updated: 1, failed: 1, skipped: 0 });
     assert.equal((await db.users.getUserProfile('u-valid'))?.screenName, 'Recovered user');

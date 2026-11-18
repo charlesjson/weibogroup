@@ -31,13 +31,22 @@ export const proxyAssetContract = defineRouteContract({
   },
 });
 
-export interface VideoResolveQuery { accountId: string; url: string }
+export interface VideoResolveQuery {
+  accountId: string;
+  url: string;
+}
 export const resolveVideoContract = defineRouteContract({
-  method: 'GET', path: '/api/ui/assets/video',
+  method: 'GET',
+  path: '/api/ui/assets/video',
   schema: {
     querystring: {
-      type: 'object', additionalProperties: false, required: ['accountId', 'url'],
-      properties: { accountId: { type: 'string', minLength: 1 }, url: { type: 'string', minLength: 1, maxLength: 4096 } },
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId', 'url'],
+      properties: {
+        accountId: { type: 'string', minLength: 1 },
+        url: { type: 'string', minLength: 1, maxLength: 4096 },
+      },
     },
   },
 });

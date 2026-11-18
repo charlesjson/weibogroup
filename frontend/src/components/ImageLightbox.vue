@@ -31,10 +31,14 @@ const scale = computed(() => {
   }
   return fitScale.value;
 });
-const imageStyle = computed(() => dimensions.value.width ? {
-  width: `${dimensions.value.width * scale.value}px`,
-  height: `${dimensions.value.height * scale.value}px`,
-} : undefined);
+const imageStyle = computed(() =>
+  dimensions.value.width
+    ? {
+        width: `${dimensions.value.width * scale.value}px`,
+        height: `${dimensions.value.height * scale.value}px`,
+      }
+    : undefined,
+);
 
 function reset(): void {
   dimensions.value = { width: 0, height: 0 };
@@ -76,10 +80,19 @@ async function zoomBy(factor: number): Promise<void> {
 
 function keydown(event: KeyboardEvent): void {
   if (event.ctrlKey || event.metaKey || event.altKey) return;
-  if (event.key === '+' || event.key === '=') { event.preventDefault(); void zoomBy(1.25); }
-  else if (event.key === '-') { event.preventDefault(); void zoomBy(0.8); }
-  else if (event.key === '0') { event.preventDefault(); setMode('fit'); }
-  else if (event.key === '1') { event.preventDefault(); setMode('actual'); }
+  if (event.key === '+' || event.key === '=') {
+    event.preventDefault();
+    void zoomBy(1.25);
+  } else if (event.key === '-') {
+    event.preventDefault();
+    void zoomBy(0.8);
+  } else if (event.key === '0') {
+    event.preventDefault();
+    setMode('fit');
+  } else if (event.key === '1') {
+    event.preventDefault();
+    setMode('actual');
+  }
 }
 
 onMounted(() => {
@@ -98,19 +111,77 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <dialog ref="dialog" class="lightbox-overlay" :aria-label="$t('viewer.imagePreview')" @cancel.prevent="emit('close')" @keydown.stop="keydown">
+    <dialog
+      ref="dialog"
+      class="lightbox-overlay"
+      :aria-label="$t('viewer.imagePreview')"
+      @cancel.prevent="emit('close')"
+      @keydown.stop="keydown"
+    >
       <header class="lightbox-toolbar">
         <div class="lightbox-controls">
-          <button type="button" :disabled="!dimensions.width || failed" :aria-label="$t('viewer.imageZoomOut')" @click="zoomBy(0.8)">−</button>
+          <button
+            type="button"
+            :disabled="!dimensions.width || failed"
+            :aria-label="$t('viewer.imageZoomOut')"
+            @click="zoomBy(0.8)"
+          >
+            −
+          </button>
           <span class="lightbox-scale">{{ formatPercent(scale) }}</span>
-          <button type="button" :disabled="!dimensions.width || failed" :aria-label="$t('viewer.imageZoomIn')" @click="zoomBy(1.25)">+</button>
-          <button type="button" :disabled="!dimensions.width || failed" :aria-pressed="mode === 'fit'" @click="setMode('fit')">{{ $t('viewer.imageFitWindow') }}</button>
-          <button v-if="shape === 'tall'" type="button" :aria-pressed="mode === 'width'" @click="setMode('width')">{{ $t('viewer.imageFitWidth') }}</button>
-          <button v-if="shape === 'wide'" type="button" :aria-pressed="mode === 'height'" @click="setMode('height')">{{ $t('viewer.imageFitHeight') }}</button>
-          <button type="button" :disabled="!dimensions.width || failed" :aria-pressed="mode === 'actual'" @click="setMode('actual')">{{ $t('viewer.imageActualSize') }}</button>
+          <button
+            type="button"
+            :disabled="!dimensions.width || failed"
+            :aria-label="$t('viewer.imageZoomIn')"
+            @click="zoomBy(1.25)"
+          >
+            +
+          </button>
+          <button
+            type="button"
+            :disabled="!dimensions.width || failed"
+            :aria-pressed="mode === 'fit'"
+            @click="setMode('fit')"
+          >
+            {{ $t('viewer.imageFitWindow') }}
+          </button>
+          <button
+            v-if="shape === 'tall'"
+            type="button"
+            :aria-pressed="mode === 'width'"
+            @click="setMode('width')"
+          >
+            {{ $t('viewer.imageFitWidth') }}
+          </button>
+          <button
+            v-if="shape === 'wide'"
+            type="button"
+            :aria-pressed="mode === 'height'"
+            @click="setMode('height')"
+          >
+            {{ $t('viewer.imageFitHeight') }}
+          </button>
+          <button
+            type="button"
+            :disabled="!dimensions.width || failed"
+            :aria-pressed="mode === 'actual'"
+            @click="setMode('actual')"
+          >
+            {{ $t('viewer.imageActualSize') }}
+          </button>
         </div>
-        <span v-if="dimensions.width" class="lightbox-dimensions">{{ formatNumber(dimensions.width) }} × {{ formatNumber(dimensions.height) }}</span>
-        <button type="button" class="lightbox-close" autofocus :aria-label="$t('common.close')" @click="emit('close')">✕</button>
+        <span v-if="dimensions.width" class="lightbox-dimensions"
+          >{{ formatNumber(dimensions.width) }} × {{ formatNumber(dimensions.height) }}</span
+        >
+        <button
+          type="button"
+          class="lightbox-close"
+          autofocus
+          :aria-label="$t('common.close')"
+          @click="emit('close')"
+        >
+          ✕
+        </button>
       </header>
       <div ref="viewport" class="lightbox-viewport" tabindex="0" @click.self="emit('close')">
         <p v-if="failed" class="lightbox-error" role="alert">{{ $t('viewer.imageExpired') }}</p>
@@ -149,25 +220,107 @@ onBeforeUnmount(() => {
   color: #fff;
   overflow: hidden;
 }
-.lightbox-overlay[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
-.lightbox-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 16px; background: rgb(0 0 0 / 40%); }
-.lightbox-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1; min-width: 0; }
-.lightbox-toolbar button { min-width: 36px; min-height: 36px; padding: 6px 10px; border: 1px solid rgb(255 255 255 / 25%); border-radius: 6px; background: rgb(255 255 255 / 10%); color: #fff; font-size: 13px; cursor: pointer; }
-.lightbox-toolbar button:hover, .lightbox-toolbar button[aria-pressed="true"] { background: rgb(255 255 255 / 25%); }
-.lightbox-toolbar button:disabled { opacity: 0.4; cursor: default; }
-.lightbox-toolbar button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
-.lightbox-scale { min-width: 48px; text-align: center; font-size: 12px; }
-.lightbox-dimensions { color: rgb(255 255 255 / 70%); font-size: 12px; }
-.lightbox-close { margin-left: auto; flex-shrink: 0; align-self: flex-start; }
-.lightbox-viewport { min-width: 0; min-height: 0; overflow: auto; padding: 24px; overscroll-behavior: contain; touch-action: pan-x pan-y pinch-zoom; }
-.lightbox-canvas { width: max-content; min-width: 100%; min-height: 100%; display: grid; place-items: center; }
-.lightbox-img { display: block; max-width: none; max-height: none; border-radius: 6px; box-shadow: 0 8px 40px rgb(0 0 0 / 50%); cursor: zoom-in; }
-.lightbox-img.is-actual-size { cursor: zoom-out; }
-.lightbox-error { padding: 24px; text-align: center; }
+.lightbox-overlay[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.lightbox-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 16px;
+  background: rgb(0 0 0 / 40%);
+}
+.lightbox-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
+}
+.lightbox-toolbar button {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid rgb(255 255 255 / 25%);
+  border-radius: 6px;
+  background: rgb(255 255 255 / 10%);
+  color: #fff;
+  font-size: 13px;
+  cursor: pointer;
+}
+.lightbox-toolbar button:hover,
+.lightbox-toolbar button[aria-pressed='true'] {
+  background: rgb(255 255 255 / 25%);
+}
+.lightbox-toolbar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.lightbox-toolbar button:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+.lightbox-scale {
+  min-width: 48px;
+  text-align: center;
+  font-size: 12px;
+}
+.lightbox-dimensions {
+  color: rgb(255 255 255 / 70%);
+  font-size: 12px;
+}
+.lightbox-close {
+  margin-left: auto;
+  flex-shrink: 0;
+  align-self: flex-start;
+}
+.lightbox-viewport {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 24px;
+  overscroll-behavior: contain;
+  touch-action: pan-x pan-y pinch-zoom;
+}
+.lightbox-canvas {
+  width: max-content;
+  min-width: 100%;
+  min-height: 100%;
+  display: grid;
+  place-items: center;
+}
+.lightbox-img {
+  display: block;
+  max-width: none;
+  max-height: none;
+  border-radius: 6px;
+  box-shadow: 0 8px 40px rgb(0 0 0 / 50%);
+  cursor: zoom-in;
+}
+.lightbox-img.is-actual-size {
+  cursor: zoom-out;
+}
+.lightbox-error {
+  padding: 24px;
+  text-align: center;
+}
 @media (max-width: 520px) {
-  .lightbox-toolbar { padding: 8px; gap: 6px; }
-  .lightbox-controls { gap: 4px; }
-  .lightbox-dimensions { order: 3; width: 100%; }
-  .lightbox-viewport { padding: 12px; }
+  .lightbox-toolbar {
+    padding: 8px;
+    gap: 6px;
+  }
+  .lightbox-controls {
+    gap: 4px;
+  }
+  .lightbox-dimensions {
+    order: 3;
+    width: 100%;
+  }
+  .lightbox-viewport {
+    padding: 12px;
+  }
 }
 </style>

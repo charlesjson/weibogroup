@@ -57,13 +57,15 @@ function getTelegramClient(botToken: string, proxy?: ProxyConfig, apiRoot?: stri
   const cacheKey = JSON.stringify({
     botToken,
     apiRoot: apiRoot?.trim() || '',
-    proxy: proxy ? {
-      type: proxy.type,
-      host: proxy.host,
-      port: proxy.port,
-      username: proxy.username ?? '',
-      password: proxy.password ?? '',
-    } : null,
+    proxy: proxy
+      ? {
+          type: proxy.type,
+          host: proxy.host,
+          port: proxy.port,
+          username: proxy.username ?? '',
+          password: proxy.password ?? '',
+        }
+      : null,
   });
   const cached = telegramCache.get(cacheKey);
   if (cached) {
@@ -107,15 +109,24 @@ export async function sendTelegramHtml(
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? TELEGRAM_REQUEST_TIMEOUT_MS);
   try {
     const tg = getTelegramClient(botToken, options.proxy, options.apiRoot);
-    await tg.callApi('sendMessage', {
-      chat_id: chatId,
-      text: html,
-      parse_mode: 'HTML',
-      link_preview_options: { is_disabled: true },
-      ...(options.replyToMessageId ? {
-        reply_parameters: { message_id: Number(options.replyToMessageId), allow_sending_without_reply: true },
-      } : {}),
-    }, { signal: controller.signal as never });
+    await tg.callApi(
+      'sendMessage',
+      {
+        chat_id: chatId,
+        text: html,
+        parse_mode: 'HTML',
+        link_preview_options: { is_disabled: true },
+        ...(options.replyToMessageId
+          ? {
+              reply_parameters: {
+                message_id: Number(options.replyToMessageId),
+                allow_sending_without_reply: true,
+              },
+            }
+          : {}),
+      },
+      { signal: controller.signal as never },
+    );
     return { ok: true };
   } catch (error: unknown) {
     const detail = error as { response?: { error_code?: number; description?: string } };
@@ -134,19 +145,19 @@ export async function sendTelegramHtml(
 export function telegramChatMetadataFromChat(value: unknown): TelegramChatMetadata {
   const chat: Record<string, unknown> = isRecord(value) ? value : {};
   const rawType = String(chat.type || '');
-  const chatType = rawType === 'private'
-    ? 'user'
-    : rawType === 'group' || rawType === 'supergroup'
-      ? 'group'
-      : rawType === 'channel'
-        ? 'channel'
-        : rawType;
-  const username = typeof chat.username === 'string' && chat.username.trim()
-    ? '@' + chat.username.trim().replace(/^@/, '')
-    : '';
-  const names = [chat.first_name, chat.last_name]
-    .map((value) => String(value || '').trim())
-    .filter(Boolean);
+  const chatType =
+    rawType === 'private'
+      ? 'user'
+      : rawType === 'group' || rawType === 'supergroup'
+        ? 'group'
+        : rawType === 'channel'
+          ? 'channel'
+          : rawType;
+  const username =
+    typeof chat.username === 'string' && chat.username.trim()
+      ? '@' + chat.username.trim().replace(/^@/, '')
+      : '';
+  const names = [chat.first_name, chat.last_name].map((value) => String(value || '').trim()).filter(Boolean);
   const title = String(chat.title || '').trim();
   return {
     chatType,
@@ -198,14 +209,17 @@ export async function sendTelegramAlert(
       error.response = { error_code: result.errorCode, description: result.description };
       throw error;
     }
-    rootLogger.info({
-      botLabel: context?.botLabel,
-      target: context?.target ?? chatId,
-      messageId: context?.messageId,
-      matchedKeywords: alert.matchedKeywords,
-      senderName: alert.senderName,
-      groupName: alert.groupName,
-    }, 'telegram alert sent');
+    rootLogger.info(
+      {
+        botLabel: context?.botLabel,
+        target: context?.target ?? chatId,
+        messageId: context?.messageId,
+        matchedKeywords: alert.matchedKeywords,
+        senderName: alert.senderName,
+        groupName: alert.groupName,
+      },
+      'telegram alert sent',
+    );
     return { ok: true };
   } catch (err) {
     const detail = err as {
@@ -213,17 +227,20 @@ export async function sendTelegramAlert(
       response?: { error_code?: number; description?: string };
     };
     const description = detail.response?.description || (err instanceof Error ? err.message : String(err));
-    rootLogger.warn({
-      err,
-      botLabel: context?.botLabel,
-      target: context?.target ?? chatId,
-      messageId: context?.messageId,
-      matchedKeywords: alert.matchedKeywords,
-      senderName: alert.senderName,
-      groupName: alert.groupName,
-      telegramErrorCode: detail.response?.error_code,
-      telegramDescription: description,
-    }, 'telegram error (ignored)');
+    rootLogger.warn(
+      {
+        err,
+        botLabel: context?.botLabel,
+        target: context?.target ?? chatId,
+        messageId: context?.messageId,
+        matchedKeywords: alert.matchedKeywords,
+        senderName: alert.senderName,
+        groupName: alert.groupName,
+        telegramErrorCode: detail.response?.error_code,
+        telegramDescription: description,
+      },
+      'telegram error (ignored)',
+    );
     return {
       ok: false,
       errorCode: detail.response?.error_code,
@@ -258,10 +275,11 @@ export async function validateTelegramBotToken(
       ? 'Telegram request timed out'
       : detail.response?.description || message;
     const lower = `${message} ${description}`.toLowerCase();
-    const isTokenError = errorCode === 401
-      || lower.includes('unauthorized')
-      || lower.includes('invalid token')
-      || lower.includes('bot token');
+    const isTokenError =
+      errorCode === 401 ||
+      lower.includes('unauthorized') ||
+      lower.includes('invalid token') ||
+      lower.includes('bot token');
     return {
       ok: false,
       reason: isTokenError ? 'token' : 'network',

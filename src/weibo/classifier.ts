@@ -54,7 +54,8 @@ export function classifyMessage(message: ClassifiableMessage): MessageClassifica
   const contentTemplate = asString(raw?.content_template);
   const profileUrl = asString(fromUser?.profile_url);
 
-  const isFansGroupNoticeSender = senderUid === '5394206608' || senderName === '粉丝群' || profileUrl === 'fansgroups';
+  const isFansGroupNoticeSender =
+    senderUid === '5394206608' || senderName === '粉丝群' || profileUrl === 'fansgroups';
   const descriptor = describeWeiboMessage({ messageType, subType, content, rawJson: raw });
 
   // Lifecycle envelopes are notices only when their payload carries the
@@ -68,9 +69,7 @@ export function classifyMessage(message: ClassifiableMessage): MessageClassifica
   // system notice type code — even if its content or template happens to
   // contain lifecycle language.
   if (descriptor.isSystem) {
-    const hasRealSender = !isFansGroupNoticeSender
-      && Boolean(senderUid)
-      && Boolean(fromUser);
+    const hasRealSender = !isFansGroupNoticeSender && Boolean(senderUid) && Boolean(fromUser);
     if (hasRealSender && messageType === WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE) {
       return { isSystem: false, messageKind: 'user_message' };
     }
@@ -79,8 +78,11 @@ export function classifyMessage(message: ClassifiableMessage): MessageClassifica
 
   // Keep the sender-based fallback for callers that provide flattened fields
   // without a from_user object in rawJson (e.g. repository repairs).
-  const isFraudSafetyNotice = (template.includes('谨防诈骗') || contentTemplate.includes('谨防诈骗') || content.includes('谨防诈骗'))
-    || (subType === WEIBO_SUB_TYPES.SAFETY_NOTICE && template.length > 0);
+  const isFraudSafetyNotice =
+    template.includes('谨防诈骗') ||
+    contentTemplate.includes('谨防诈骗') ||
+    content.includes('谨防诈骗') ||
+    (subType === WEIBO_SUB_TYPES.SAFETY_NOTICE && template.length > 0);
   if (isFansGroupNoticeSender && isFraudSafetyNotice) {
     return { isSystem: true, messageKind: 'system_notice' };
   }

@@ -1,7 +1,12 @@
 import { readonly, ref } from 'vue';
 import {
-  getAuthStatus, getCurrentUser, loginUser, logoutUser, registerUser,
-  type AuthStatus, type AuthUser,
+  getAuthStatus,
+  getCurrentUser,
+  loginUser,
+  logoutUser,
+  registerUser,
+  type AuthStatus,
+  type AuthUser,
 } from '../api/auth';
 
 const user = ref<AuthUser | null>(null);

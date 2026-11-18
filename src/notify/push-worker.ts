@@ -17,17 +17,20 @@ export function isPermanentDeliveryError(errorCode?: number): boolean {
   return errorCode === 400 || errorCode === 401 || errorCode === 403 || errorCode === 404;
 }
 
-export async function applyPushDeliveryResult(db: Pick<ChatDatabase, 'rules' | 'activity'>, input: {
-  ownerUserId: string;
-  platform: string;
-  channelConfigId: number;
-  chatId: string;
-  jobId: number;
-  claimToken: string;
-  attempts: number;
-  result: PushDeliveryResult;
-  permanent?: boolean;
-}): Promise<boolean> {
+export async function applyPushDeliveryResult(
+  db: Pick<ChatDatabase, 'rules' | 'activity'>,
+  input: {
+    ownerUserId: string;
+    platform: string;
+    channelConfigId: number;
+    chatId: string;
+    jobId: number;
+    claimToken: string;
+    attempts: number;
+    result: PushDeliveryResult;
+    permanent?: boolean;
+  },
+): Promise<boolean> {
   if (input.result.ok) {
     return db.rules.markPushJobSent(input.jobId, input.claimToken);
   }
@@ -51,7 +54,10 @@ export async function applyPushDeliveryResult(db: Pick<ChatDatabase, 'rules' | '
   }
   const delay = retryDelaySec(input.attempts, input.result.errorCode);
   const applied = await db.rules.markPushJobFailed(
-    input.jobId, input.claimToken, input.result.description || input.platform + ' send failed', delay,
+    input.jobId,
+    input.claimToken,
+    input.result.description || input.platform + ' send failed',
+    delay,
   );
   if (!applied) return false;
   await db.activity.log({

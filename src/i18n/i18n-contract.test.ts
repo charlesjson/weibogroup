@@ -6,14 +6,24 @@ import ts from 'typescript';
 
 function unwrap(expression: ts.Expression): ts.Expression {
   let current = expression;
-  while (ts.isAsExpression(current) || ts.isSatisfiesExpression(current) || ts.isParenthesizedExpression(current)) {
+  while (
+    ts.isAsExpression(current) ||
+    ts.isSatisfiesExpression(current) ||
+    ts.isParenthesizedExpression(current)
+  ) {
     current = current.expression;
   }
   return current;
 }
 
 function localeKeys(file: string): Set<string> {
-  const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const source = ts.createSourceFile(
+    file,
+    fs.readFileSync(file, 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
   const keys = new Set<string>();
   let root: ts.ObjectLiteralExpression | undefined;
   source.forEachChild(function visit(node): void {
@@ -28,9 +38,12 @@ function localeKeys(file: string): Set<string> {
   function walk(object: ts.ObjectLiteralExpression, prefix: string[] = []): void {
     for (const property of object.properties) {
       if (!ts.isPropertyAssignment(property)) continue;
-      const name = ts.isIdentifier(property.name) || ts.isStringLiteral(property.name) || ts.isNumericLiteral(property.name)
-        ? property.name.text
-        : undefined;
+      const name =
+        ts.isIdentifier(property.name) ||
+        ts.isStringLiteral(property.name) ||
+        ts.isNumericLiteral(property.name)
+          ? property.name.text
+          : undefined;
       if (!name) continue;
       const next = [...prefix, name];
       const value = unwrap(property.initializer);
@@ -50,7 +63,8 @@ describe('i18n architecture guardrails', () => {
   });
 
   test('frontend locale-sensitive formatting does not bypass the shared formatter', () => {
-    const files = fs.readdirSync(path.resolve('frontend/src'), { recursive: true, encoding: 'utf8' })
+    const files = fs
+      .readdirSync(path.resolve('frontend/src'), { recursive: true, encoding: 'utf8' })
       .filter((entry) => typeof entry === 'string' && /\.(ts|vue)$/.test(entry));
     const offenders = files.filter((entry) => {
       const file = path.resolve('frontend/src', entry);
@@ -67,7 +81,8 @@ describe('i18n architecture guardrails', () => {
   });
 
   test('frontend does not expose raw backend error messages', () => {
-    const files = fs.readdirSync(path.resolve('frontend/src'), { recursive: true, encoding: 'utf8' })
+    const files = fs
+      .readdirSync(path.resolve('frontend/src'), { recursive: true, encoding: 'utf8' })
       .filter((entry) => typeof entry === 'string' && /\.(ts|vue)$/.test(entry));
     const offenders = files.filter((entry) => {
       const source = fs.readFileSync(path.resolve('frontend/src', entry), 'utf8');
@@ -81,10 +96,12 @@ describe('i18n architecture guardrails', () => {
       'src/notify/commands-core.ts',
       'src/notify/render.ts',
       'src/viewer/services/export.ts',
-      'src/services/telegram-worker-service.ts',
+      'telegramworker/commands.go',
       'src/services/discord/provider.ts',
     ];
-    const offenders = files.filter((file) => /[\u3400-\u9fff]/.test(fs.readFileSync(path.resolve(file), 'utf8')));
+    const offenders = files.filter((file) =>
+      /[\u3400-\u9fff]/.test(fs.readFileSync(path.resolve(file), 'utf8')),
+    );
     assert.deepEqual(offenders, []);
   });
 

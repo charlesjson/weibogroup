@@ -4,11 +4,7 @@ import { useSearch } from '../composables/useSearch';
 import { formatTime } from '../utils/format';
 import type { SearchResult } from '../types';
 import { messageCategoryLabelKey } from '../utils/message-types';
-import {
-  highlightSenderParts,
-  highlightTextParts,
-  type HighlightTextPart,
-} from '../utils/search-highlights';
+import { highlightSenderParts, highlightTextParts, type HighlightTextPart } from '../utils/search-highlights';
 
 const props = defineProps<{
   accountId: string | null;
@@ -26,7 +22,10 @@ const inputRef = ref<HTMLInputElement | null>(null);
 
 function onInput(): void {
   emit('query-change', query.value);
-  if (!query.value.trim()) { hideDropdown(); return; }
+  if (!query.value.trim()) {
+    hideDropdown();
+    return;
+  }
   scheduleSearch(props.accountId ?? '', props.groupId);
 }
 
@@ -35,7 +34,11 @@ function onFocus(): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape') { hideDropdown(); inputRef.value?.blur(); return; }
+  if (event.key === 'Escape') {
+    hideDropdown();
+    inputRef.value?.blur();
+    return;
+  }
   if (event.key === 'Enter' && query.value.trim()) {
     event.preventDefault();
     hideDropdown();
@@ -67,7 +70,10 @@ function focus(select = true): void {
 }
 
 defineExpose({
-  clear: () => { query.value = ''; hideDropdown(); },
+  clear: () => {
+    query.value = '';
+    hideDropdown();
+  },
   focus,
 });
 
@@ -138,7 +144,9 @@ input {
   color: var(--color-ink);
   padding: 7px 10px;
   outline: none;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
 }
 
 input:focus {

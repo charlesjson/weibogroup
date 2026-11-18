@@ -50,19 +50,28 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
   function broadcast(payload: RealtimeEvent | { type: 'ready' }): void {
     if (!('accountId' in payload) || typeof payload.accountId !== 'string') {
       void deliverToActiveSessions(payload).catch((error: unknown) => {
-        rootLogger.warn({ err: error instanceof Error ? error.message : String(error) }, 'ws session validation failed');
+        rootLogger.warn(
+          { err: error instanceof Error ? error.message : String(error) },
+          'ws session validation failed',
+        );
       });
       return;
     }
     // Resolve ownership for every event rather than caching it indefinitely:
     // an archived account may be purged and later registered by another user.
-    void context.db.accounts.getAccount(payload.accountId).then((account) => {
-      const ownerUserId = typeof account?.ownerUserId === 'string' ? account.ownerUserId : undefined;
-      if (!ownerUserId) return;
-      return deliverToActiveSessions(payload, ownerUserId);
-    }).catch((error: unknown) => {
-      rootLogger.warn({ err: error instanceof Error ? error.message : String(error) }, 'ws event owner lookup failed');
-    });
+    void context.db.accounts
+      .getAccount(payload.accountId)
+      .then((account) => {
+        const ownerUserId = typeof account?.ownerUserId === 'string' ? account.ownerUserId : undefined;
+        if (!ownerUserId) return;
+        return deliverToActiveSessions(payload, ownerUserId);
+      })
+      .catch((error: unknown) => {
+        rootLogger.warn(
+          { err: error instanceof Error ? error.message : String(error) },
+          'ws event owner lookup failed',
+        );
+      });
   }
 
   function registerConnection(
@@ -107,7 +116,10 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
     }
 
     for (const key of [...realtimeStateCache.keys()]) {
-      if (!nextSeen.has(key)) { realtimeStateCache.delete(key); quoteRevisionCache.delete(key); }
+      if (!nextSeen.has(key)) {
+        realtimeStateCache.delete(key);
+        quoteRevisionCache.delete(key);
+      }
     }
   }
 
@@ -151,7 +163,9 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
               rootLogger.warn({ err }, 'history job refresh failed');
             }),
           ]);
-        } finally { refreshing = false; }
+        } finally {
+          refreshing = false;
+        }
       };
       lastHistoryJobUpdatedAt = Math.floor(Date.now() / 1000);
       void refresh();
@@ -168,13 +182,17 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
       }, intervalMs);
     },
     async startSubscriber() {
-      return createEventSubscriber(context.config, (event) => {
-        if (event.type === 'account-status') {
-          if (event.online) accountLastHeartbeat.set(event.accountId, Date.now());
-          else accountLastHeartbeat.delete(event.accountId);
-        }
-        broadcast(event);
-      }, (message) => rootLogger.info({ msg: message }, 'event-bus'));
+      return createEventSubscriber(
+        context.config,
+        (event) => {
+          if (event.type === 'account-status') {
+            if (event.online) accountLastHeartbeat.set(event.accountId, Date.now());
+            else accountLastHeartbeat.delete(event.accountId);
+          }
+          broadcast(event);
+        },
+        (message) => rootLogger.info({ msg: message }, 'event-bus'),
+      );
     },
   };
 }

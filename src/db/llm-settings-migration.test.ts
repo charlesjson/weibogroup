@@ -19,21 +19,20 @@ test('LLM profile upgrade repairs rows missing a catalog provider without overwr
     await pool.query(
       `INSERT INTO llm_settings (id, enabled, provider, profiles_json, updated_at)
        VALUES (1, 1, 'custom', $1::jsonb, 123)`,
-      [JSON.stringify({
-        custom: {
-          baseUrl: 'https://operator.example/v1',
-          model: 'operator-model',
-          protocol: 'chat-completions',
-          apiKey: 'operator-secret',
-          futureFlag: 'preserve-me',
-        },
-      })],
+      [
+        JSON.stringify({
+          custom: {
+            baseUrl: 'https://operator.example/v1',
+            model: 'operator-model',
+            protocol: 'chat-completions',
+            apiKey: 'operator-secret',
+            futureFlag: 'preserve-me',
+          },
+        }),
+      ],
     );
 
-    await assert.rejects(
-      db.llmSettings.get(),
-      /llm profile openai is missing from persisted settings/u,
-    );
+    await assert.rejects(db.llmSettings.get(), /llm profile openai is missing from persisted settings/u);
 
     const migrationPath: string = path.resolve('drizzle-pg/0056_llm_profile_defaults.sql');
     await pool.query(await fs.readFile(migrationPath, 'utf8'));
@@ -71,29 +70,33 @@ test('DeepSeek V4-Pro default profile migration upgrades legacy Chat Completions
     await pool.query(
       `INSERT INTO llm_settings (id, enabled, provider, profiles_json, active_profile_id, updated_at)
        VALUES (1, 1, 'deepseek', $1::jsonb, 'saved-pro', 123)`,
-      [JSON.stringify({
-        deepseek: {
-          baseUrl: 'https://api.deepseek.com',
-          model: 'DeepSeek-V4-Pro',
-          protocol: 'chat-completions',
-          apiKey: 'deepseek-secret',
-        },
-        custom: {
-          baseUrl: 'https://operator.example/v1',
-          model: 'operator-model',
-          protocol: 'chat-completions',
-        },
-      })],
+      [
+        JSON.stringify({
+          deepseek: {
+            baseUrl: 'https://api.deepseek.com',
+            model: 'DeepSeek-V4-Pro',
+            protocol: 'chat-completions',
+            apiKey: 'deepseek-secret',
+          },
+          custom: {
+            baseUrl: 'https://operator.example/v1',
+            model: 'operator-model',
+            protocol: 'chat-completions',
+          },
+        }),
+      ],
     );
 
     const migrationPath: string = path.resolve('drizzle-pg/0058_deepseek_pro_responses.sql');
     await pool.query(await fs.readFile(migrationPath, 'utf8'));
 
     const raw = await pool.query('SELECT profiles_json FROM llm_settings WHERE id = 1');
-    const profiles = raw.rows[0]?.profiles_json as {
-      deepseek?: { model?: string; protocol?: string; apiKey?: string };
-      custom?: { model?: string; protocol?: string };
-    } | undefined;
+    const profiles = raw.rows[0]?.profiles_json as
+      | {
+          deepseek?: { model?: string; protocol?: string; apiKey?: string };
+          custom?: { model?: string; protocol?: string };
+        }
+      | undefined;
     assert.deepEqual(profiles?.deepseek, {
       baseUrl: 'https://api.deepseek.com',
       model: 'DeepSeek-V4-Pro',

@@ -1,5 +1,11 @@
-import { createHistoryBackfillContract as browserBackfill, createHistoryJobContract as browserPages } from './history.js';
-import { createHistoryBackfillContract as apiBackfill, createHistoryJobContract as apiPages } from './collection.js';
+import {
+  createHistoryBackfillContract as browserBackfill,
+  createHistoryJobContract as browserPages,
+} from './history.js';
+import {
+  createHistoryBackfillContract as apiBackfill,
+  createHistoryJobContract as apiPages,
+} from './collection.js';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -15,14 +21,17 @@ import { passwordSchema, usernameSchema } from './common.js';
 import { aiV1Contracts, viewerRouteRegistrations } from './index.js';
 
 function schemaObject(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === 'object' && value !== null ? value as Record<string, unknown> : undefined;
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : undefined;
 }
 
 describe('viewer HTTP contracts', () => {
   test('browser and API collection requests share bounds while retaining their duration defaults', () => {
     assert.deepEqual(browserPages.schema.body.properties.count, apiPages.schema.body.properties.count);
     assert.deepEqual(browserPages.schema.body.properties.pages, apiPages.schema.body.properties.pages);
-    assert.deepEqual(browserBackfill.schema.body.properties.intervalSeconds, apiBackfill.schema.body.properties.intervalSeconds);
+    assert.deepEqual(
+      browserBackfill.schema.body.properties.intervalSeconds,
+      apiBackfill.schema.body.properties.intervalSeconds,
+    );
     const browserDuration = browserBackfill.schema.body.properties.durationMinutes;
     const apiDuration = apiBackfill.schema.body.properties.durationMinutes;
     assert.equal(browserDuration.default, 0);
@@ -53,7 +62,10 @@ describe('viewer HTTP contracts', () => {
         }
       }
       const responses = schemaObject(contractSchema.response);
-      assert.ok(Object.keys(responses ?? {}).some(status => /^2\d\d$/.test(status)), `${contract.operationId} must declare a success response`);
+      assert.ok(
+        Object.keys(responses ?? {}).some((status) => /^2\d\d$/.test(status)),
+        `${contract.operationId} must declare a success response`,
+      );
       if (schemaObject(responses?.['200'])?.format === 'binary') {
         assert.equal(schemaObject(responses?.['200'])?.format, 'binary');
       } else {
@@ -71,7 +83,9 @@ describe('viewer HTTP contracts', () => {
 
   test('production route adapters do not redeclare paths or inline schemas', async () => {
     const routeDir = join(process.cwd(), 'src', 'viewer', 'routes');
-    const files = (await readdir(routeDir)).filter((name) => name.endsWith('.ts') && !name.endsWith('.test.ts'));
+    const files = (await readdir(routeDir)).filter(
+      (name) => name.endsWith('.ts') && !name.endsWith('.test.ts'),
+    );
     for (const file of files) {
       const source = await readFile(join(routeDir, file), 'utf8');
       assert.doesNotMatch(source, /\bschema\s*:/, `${file} contains a route schema option`);

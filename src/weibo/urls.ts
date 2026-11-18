@@ -10,10 +10,7 @@
 export const WEIBO_SOURCE = '209678993';
 export const QUERY_MESSAGES_MAX_COUNT = 50;
 
-export function requireQueryMessagesCount(
-  count: number,
-  label = 'query_messages count',
-): number {
+export function requireQueryMessagesCount(count: number, label = 'query_messages count'): number {
   if (!Number.isInteger(count) || count < 1 || count > QUERY_MESSAGES_MAX_COUNT) {
     throw new Error(`${label} must be an integer from 1 to ${QUERY_MESSAGES_MAX_COUNT}, got ${count}`);
   }

@@ -7,7 +7,9 @@
     <link rel="stylesheet" href="./design-preview.css" />
   </head>
   <body class="b-page">
-    <div class="demo-ribbon light"><a href="/design-preview.html">← 所有方案</a><span>方案 B · Editorial Ops</span><em>管理操作优先</em></div>
+    <div class="demo-ribbon light">
+      <a href="/design-preview.html">← 所有方案</a><span>方案 B · Editorial Ops</span><em>管理操作优先</em>
+    </div>
     <main class="b-app">
       <aside class="b-sidebar">
         <a class="b-logo" href="#"><span>微</span><strong>WeiboGroup</strong></a>
@@ -24,40 +26,167 @@
           <a href="#"><span>↻</span>后台任务<b class="warn">3</b></a>
           <a href="#"><span>⌁</span>Telegram</a>
         </nav>
-        <div class="b-profile"><span>沈</span><div><strong>沈嘉禾</strong><small>管理员</small></div><button>···</button></div>
+        <div class="b-profile">
+          <span>沈</span>
+          <div><strong>沈嘉禾</strong><small>管理员</small></div>
+          <button>···</button>
+        </div>
       </aside>
 
       <section class="b-main">
-        <header class="b-top"><div class="b-crumb">工作区 <span>/</span> 账号与群组</div><nav><label>⌕ <input placeholder="搜索或按 ⌘ K" /></label><button>?</button><button>通知 <i></i></button></nav></header>
+        <header class="b-top">
+          <div class="b-crumb">工作区 <span>/</span> 账号与群组</div>
+          <nav>
+            <label>⌕ <input placeholder="搜索或按 ⌘ K" /></label><button>?</button
+            ><button>通知 <i></i></button>
+          </nav>
+        </header>
         <div class="b-content">
-          <header class="b-page-head"><div><p>ACCOUNT DIRECTORY</p><h1>账号与群组</h1><span>管理登录账号、同步状态和需要持续追踪的群组。</span></div><button class="b-primary">＋ 添加账号</button></header>
+          <header class="b-page-head">
+            <div>
+              <p>ACCOUNT DIRECTORY</p>
+              <h1>账号与群组</h1>
+              <span>管理登录账号、同步状态和需要持续追踪的群组。</span>
+            </div>
+            <button class="b-primary">＋ 添加账号</button>
+          </header>
           <section class="b-metrics">
-            <div><small>在线账号</small><strong>7 <i>/ 8</i></strong><span class="up">↑ 1 本周</span></div>
+            <div>
+              <small>在线账号</small><strong>7 <i>/ 8</i></strong
+              ><span class="up">↑ 1 本周</span>
+            </div>
             <div><small>追踪群组</small><strong>24</strong><span>覆盖 8 个账号</span></div>
             <div><small>今日消息</small><strong>12,684</strong><span class="up">↑ 8.2%</span></div>
             <div><small>需要处理</small><strong>3</strong><span class="danger">2 个任务失败</span></div>
           </section>
           <section class="b-panel">
-            <header class="b-panel-tools"><div class="b-tabs"><button class="active">全部账号 <b>8</b></button><button>在线 <b>7</b></button><button>离线 <b>1</b></button></div><div><button>筛选</button><button>排序：最近活跃</button><button>•••</button></div></header>
+            <header class="b-panel-tools">
+              <div class="b-tabs">
+                <button class="active">全部账号 <b>8</b></button><button>在线 <b>7</b></button
+                ><button>离线 <b>1</b></button>
+              </div>
+              <div><button>筛选</button><button>排序：最近活跃</button><button>•••</button></div>
+            </header>
             <table class="b-table">
-              <thead><tr><th><input type="checkbox" /></th><th>账号</th><th>状态</th><th>追踪群组</th><th>消息总量</th><th>最近同步</th><th></th></tr></thead>
+              <thead>
+                <tr>
+                  <th><input type="checkbox" /></th>
+                  <th>账号</th>
+                  <th>状态</th>
+                  <th>追踪群组</th>
+                  <th>消息总量</th>
+                  <th>最近同步</th>
+                  <th></th>
+                </tr>
+              </thead>
               <tbody>
-                <tr class="selected"><td><input type="checkbox" /></td><td><div class="b-account"><span class="rose">京</span><div><strong>北京运营组</strong><small>@beijing_ops</small></div></div></td><td><i class="status on"></i>在线</td><td><b>6</b> / 12</td><td>184,290</td><td>刚刚</td><td><button>···</button></td></tr>
-                <tr><td><input type="checkbox" /></td><td><div class="b-account"><span class="blue">杭</span><div><strong>杭州内容组</strong><small>@hz_content</small></div></div></td><td><i class="status on"></i>在线</td><td><b>4</b> / 9</td><td>96,130</td><td>2 分钟前</td><td><button>···</button></td></tr>
-                <tr><td><input type="checkbox" /></td><td><div class="b-account"><span class="gold">深</span><div><strong>深圳市场组</strong><small>@sz_market</small></div></div></td><td><i class="status off"></i>已离线</td><td><b>3</b> / 7</td><td>72,408</td><td>3 小时前</td><td><button>···</button></td></tr>
-                <tr><td><input type="checkbox" /></td><td><div class="b-account"><span class="green">成</span><div><strong>成都社区组</strong><small>@cd_community</small></div></div></td><td><i class="status on"></i>在线</td><td><b>5</b> / 8</td><td>68,021</td><td>5 分钟前</td><td><button>···</button></td></tr>
+                <tr class="selected">
+                  <td><input type="checkbox" /></td>
+                  <td>
+                    <div class="b-account">
+                      <span class="rose">京</span>
+                      <div><strong>北京运营组</strong><small>@beijing_ops</small></div>
+                    </div>
+                  </td>
+                  <td><i class="status on"></i>在线</td>
+                  <td><b>6</b> / 12</td>
+                  <td>184,290</td>
+                  <td>刚刚</td>
+                  <td><button>···</button></td>
+                </tr>
+                <tr>
+                  <td><input type="checkbox" /></td>
+                  <td>
+                    <div class="b-account">
+                      <span class="blue">杭</span>
+                      <div><strong>杭州内容组</strong><small>@hz_content</small></div>
+                    </div>
+                  </td>
+                  <td><i class="status on"></i>在线</td>
+                  <td><b>4</b> / 9</td>
+                  <td>96,130</td>
+                  <td>2 分钟前</td>
+                  <td><button>···</button></td>
+                </tr>
+                <tr>
+                  <td><input type="checkbox" /></td>
+                  <td>
+                    <div class="b-account">
+                      <span class="gold">深</span>
+                      <div><strong>深圳市场组</strong><small>@sz_market</small></div>
+                    </div>
+                  </td>
+                  <td><i class="status off"></i>已离线</td>
+                  <td><b>3</b> / 7</td>
+                  <td>72,408</td>
+                  <td>3 小时前</td>
+                  <td><button>···</button></td>
+                </tr>
+                <tr>
+                  <td><input type="checkbox" /></td>
+                  <td>
+                    <div class="b-account">
+                      <span class="green">成</span>
+                      <div><strong>成都社区组</strong><small>@cd_community</small></div>
+                    </div>
+                  </td>
+                  <td><i class="status on"></i>在线</td>
+                  <td><b>5</b> / 8</td>
+                  <td>68,021</td>
+                  <td>5 分钟前</td>
+                  <td><button>···</button></td>
+                </tr>
               </tbody>
             </table>
-            <footer class="b-pagination"><span>显示 1–4，共 8 个账号</span><div><button disabled>←</button><button>1</button><button>2</button><button>→</button></div></footer>
+            <footer class="b-pagination">
+              <span>显示 1–4，共 8 个账号</span>
+              <div><button disabled>←</button><button>1</button><button>2</button><button>→</button></div>
+            </footer>
           </section>
         </div>
       </section>
       <aside class="b-detail">
         <header><span>账号详情</span><button>×</button></header>
-        <div class="b-detail-person"><span>京</span><h2>北京运营组</h2><p>@beijing_ops</p><b><i></i> 在线</b></div>
+        <div class="b-detail-person">
+          <span>京</span>
+          <h2>北京运营组</h2>
+          <p>@beijing_ops</p>
+          <b><i></i> 在线</b>
+        </div>
         <div class="b-detail-actions"><button>打开消息</button><button>重新同步</button></div>
-        <section><h3>概览</h3><dl><div><dt>登录账号</dt><dd>159****2048</dd></div><div><dt>群组总数</dt><dd>12</dd></div><div><dt>已追踪</dt><dd>6</dd></div><div><dt>消息总量</dt><dd>184,290</dd></div></dl></section>
-        <section><h3>正在追踪</h3><button class="b-mini-group"><span>产</span><div><strong>产品反馈交流群</strong><small>刚刚同步</small></div><i></i></button><button class="b-mini-group"><span>运</span><div><strong>运营日报</strong><small>1 分钟前</small></div><i></i></button><button class="b-link">管理全部群组 →</button></section>
+        <section>
+          <h3>概览</h3>
+          <dl>
+            <div>
+              <dt>登录账号</dt>
+              <dd>159****2048</dd>
+            </div>
+            <div>
+              <dt>群组总数</dt>
+              <dd>12</dd>
+            </div>
+            <div>
+              <dt>已追踪</dt>
+              <dd>6</dd>
+            </div>
+            <div>
+              <dt>消息总量</dt>
+              <dd>184,290</dd>
+            </div>
+          </dl>
+        </section>
+        <section>
+          <h3>正在追踪</h3>
+          <button class="b-mini-group">
+            <span>产</span>
+            <div><strong>产品反馈交流群</strong><small>刚刚同步</small></div>
+            <i></i></button
+          ><button class="b-mini-group">
+            <span>运</span>
+            <div><strong>运营日报</strong><small>1 分钟前</small></div>
+            <i></i></button
+          ><button class="b-link">管理全部群组 →</button>
+        </section>
       </aside>
     </main>
   </body>

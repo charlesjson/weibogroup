@@ -70,14 +70,11 @@ describe('Weibo failure classifier', () => {
       },
     };
 
-    await assert.rejects(
-      queryGroupMessages(page as never, 'group-1', '0', 20),
-      (error: unknown) => {
-        assert.ok(error instanceof WeiboApiError);
-        assert.equal(error.code, 'auth');
-        assert.doesNotMatch(error.message, /secret-value|csrf_token/);
-        return true;
-      },
-    );
+    await assert.rejects(queryGroupMessages(page as never, 'group-1', '0', 20), (error: unknown) => {
+      assert.ok(error instanceof WeiboApiError);
+      assert.equal(error.code, 'auth');
+      assert.doesNotMatch(error.message, /secret-value|csrf_token/);
+      return true;
+    });
   });
 });

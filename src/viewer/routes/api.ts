@@ -28,11 +28,26 @@ import { rootLogger } from '../../logger.js';
 import { isRecord } from '../../utils/helpers.js';
 
 const DATABASE_CONNECTIVITY_CODES: ReadonlySet<string> = new Set([
-  '08000', '08001', '08003', '08004', '08006', '08007', '08008',
-  '08P01', '57P01', '57P02', '57P03', 'ECONNREFUSED', 'ECONNRESET',
-  'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND',
+  '08000',
+  '08001',
+  '08003',
+  '08004',
+  '08006',
+  '08007',
+  '08008',
+  '08P01',
+  '57P01',
+  '57P02',
+  '57P03',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENOTFOUND',
 ]);
-const DATABASE_CONNECTIVITY_PATTERN: RegExp = /(?:timeout exceeded when trying to connect|connection terminated|connection refused|connection reset|host unreachable|network is unreachable|could not connect|server closed the connection)/iu;
+const DATABASE_CONNECTIVITY_PATTERN: RegExp =
+  /(?:timeout exceeded when trying to connect|connection terminated|connection refused|connection reset|host unreachable|network is unreachable|could not connect|server closed the connection)/iu;
 
 function apiErrorType(error: unknown): string {
   return error instanceof Error ? error.name : typeof error;
@@ -55,7 +70,11 @@ function apiErrorCategory(error: unknown): 'database_unavailable' | 'database_qu
     const errorName: string = current instanceof Error ? current.name : String(record?.name ?? '');
     const errorMessage: string = current instanceof Error ? current.message : String(record?.message ?? '');
     const errorCode: string = typeof record?.code === 'string' ? record.code : '';
-    if (errorName === 'DrizzleQueryError' || errorName === '_DrizzleQueryError' || /^Failed query:/u.test(errorMessage)) {
+    if (
+      errorName === 'DrizzleQueryError' ||
+      errorName === '_DrizzleQueryError' ||
+      /^Failed query:/u.test(errorMessage)
+    ) {
       databaseQuery = true;
     }
     if (DATABASE_CONNECTIVITY_CODES.has(errorCode) || DATABASE_CONNECTIVITY_PATTERN.test(errorMessage)) {
@@ -103,16 +122,19 @@ export async function registerApiRoutes(
           error: error instanceof Error ? error.message : 'Request failed',
         });
       }
-      rootLogger.error({
-        errorType: apiErrorType(error),
-        errorCategory: apiErrorCategory(error),
-        errorCode: apiErrorCode(error),
-        method: request.method,
-        route: request.routeOptions.url,
-        statusCode,
-        requestId: request.id,
-        durationMs: Date.now() - startedAt,
-      }, 'API request failed');
+      rootLogger.error(
+        {
+          errorType: apiErrorType(error),
+          errorCategory: apiErrorCategory(error),
+          errorCode: apiErrorCode(error),
+          method: request.method,
+          route: request.routeOptions.url,
+          statusCode,
+          requestId: request.id,
+          durationMs: Date.now() - startedAt,
+        },
+        'API request failed',
+      );
       return reply.code(500).send({ code: 'INTERNAL_ERROR', error: 'Internal server error' });
     }
     return reply.send(error);

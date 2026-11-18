@@ -22,7 +22,9 @@ const selected = ref<Set<string>>(new Set());
 const PAGE_SIZE = 50;
 
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)));
-const allPageSelected = computed(() => messages.value.length > 0 && messages.value.every((message) => selected.value.has(keyOf(message))));
+const allPageSelected = computed(
+  () => messages.value.length > 0 && messages.value.every((message) => selected.value.has(keyOf(message))),
+);
 
 function keyOf(message: MessageKey): string {
   return `${message.accountId}\0${message.groupId}\0${message.messageId}`;
@@ -33,22 +35,32 @@ function asKey(message: TrashMessage): MessageKey {
 }
 
 const request = createLatestTask({
-  load: (signal) => listTrash({
-    accountId: accountId.value || undefined, groupId: groupId.value || undefined,
-    limit: PAGE_SIZE, offset: page.value * PAGE_SIZE,
-  }, signal),
+  load: (signal) =>
+    listTrash(
+      {
+        accountId: accountId.value || undefined,
+        groupId: groupId.value || undefined,
+        limit: PAGE_SIZE,
+        offset: page.value * PAGE_SIZE,
+      },
+      signal,
+    ),
   commit: (result) => {
     messages.value = result.messages;
     total.value = result.total;
     if (page.value >= totalPages.value) page.value = totalPages.value - 1;
   },
   error: (error) => {
-    messages.value = []; total.value = 0;
+    messages.value = [];
+    total.value = 0;
     errorMsg.value = localizedError(error, 'admin.ui.trash.loadFailed');
   },
   pending: (value) => {
     loading.value = value;
-    if (value) { errorMsg.value = ''; selected.value = new Set(); }
+    if (value) {
+      errorMsg.value = '';
+      selected.value = new Set();
+    }
   },
 });
 const load = request.run;
@@ -57,14 +69,16 @@ onUnmounted(request.cancel);
 function toggle(message: TrashMessage): void {
   const next = new Set(selected.value);
   const key = keyOf(message);
-  if (next.has(key)) next.delete(key); else next.add(key);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
   selected.value = next;
 }
 
 function togglePage(): void {
   const next = new Set(selected.value);
   for (const message of messages.value) {
-    if (allPageSelected.value) next.delete(keyOf(message)); else next.add(keyOf(message));
+    if (allPageSelected.value) next.delete(keyOf(message));
+    else next.add(keyOf(message));
   }
   selected.value = next;
 }
@@ -89,7 +103,8 @@ async function restoreSelected(): Promise<void> {
 
 async function purgeSelected(): Promise<void> {
   const keys = selectedKeys();
-  if (keys.length === 0 || !window.confirm(t('admin.ui.trash.confirmPurgeSelected', { count: keys.length }))) return;
+  if (keys.length === 0 || !window.confirm(t('admin.ui.trash.confirmPurgeSelected', { count: keys.length })))
+    return;
   busy.value = true;
   try {
     await purgeTrash({ keys });
@@ -123,7 +138,10 @@ async function purgeScope(): Promise<void> {
   }
 }
 
-watch([accountId, groupId], () => { page.value = 0; void load(); });
+watch([accountId, groupId], () => {
+  page.value = 0;
+  void load();
+});
 onMounted(load);
 </script>
 
@@ -147,11 +165,41 @@ onMounted(load);
         account-field-label="account"
         group-field-label="group"
       />
-      <button class="admin-btn secondary" type="button" :disabled="loading" @click="load">{{ $t('admin.ui.refresh') }}</button>
-      <button class="admin-btn secondary" type="button" :disabled="busy || selected.size === 0" @click="restoreSelected">{{ $t('admin.ui.trash.restoreSelected') }}</button>
-      <button class="trash-danger" type="button" :disabled="busy || selected.size === 0" @click="purgeSelected">{{ $t('admin.ui.trash.purgeSelected') }}</button>
-      <button class="admin-btn secondary" type="button" :disabled="busy || !accountId || total === 0" @click="restoreScope">{{ $t('admin.ui.trash.restoreScope') }}</button>
-      <button class="trash-danger" type="button" :disabled="busy || !accountId || total === 0" @click="purgeScope">{{ $t('admin.ui.trash.purgeScope') }}</button>
+      <button class="admin-btn secondary" type="button" :disabled="loading" @click="load">
+        {{ $t('admin.ui.refresh') }}
+      </button>
+      <button
+        class="admin-btn secondary"
+        type="button"
+        :disabled="busy || selected.size === 0"
+        @click="restoreSelected"
+      >
+        {{ $t('admin.ui.trash.restoreSelected') }}
+      </button>
+      <button
+        class="trash-danger"
+        type="button"
+        :disabled="busy || selected.size === 0"
+        @click="purgeSelected"
+      >
+        {{ $t('admin.ui.trash.purgeSelected') }}
+      </button>
+      <button
+        class="admin-btn secondary"
+        type="button"
+        :disabled="busy || !accountId || total === 0"
+        @click="restoreScope"
+      >
+        {{ $t('admin.ui.trash.restoreScope') }}
+      </button>
+      <button
+        class="trash-danger"
+        type="button"
+        :disabled="busy || !accountId || total === 0"
+        @click="purgeScope"
+      >
+        {{ $t('admin.ui.trash.purgeScope') }}
+      </button>
     </div>
 
     <div v-if="errorMsg" class="trash-state error">{{ errorMsg }}</div>
@@ -161,7 +209,14 @@ onMounted(load);
       <table class="trash-table">
         <thead>
           <tr>
-            <th><input type="checkbox" :checked="allPageSelected" :aria-label="$t('admin.ui.trash.selectPage')" @change="togglePage" /></th>
+            <th>
+              <input
+                type="checkbox"
+                :checked="allPageSelected"
+                :aria-label="$t('admin.ui.trash.selectPage')"
+                @change="togglePage"
+              />
+            </th>
             <th>{{ $t('admin.ui.deletedAt') }}</th>
             <th>{{ $t('admin.ui.account') }}</th>
             <th>{{ $t('admin.ui.group') }}</th>
@@ -171,9 +226,13 @@ onMounted(load);
         </thead>
         <tbody>
           <tr v-for="message in messages" :key="keyOf(message)">
-            <td><input type="checkbox" :checked="selected.has(keyOf(message))" @change="toggle(message)" /></td>
+            <td>
+              <input type="checkbox" :checked="selected.has(keyOf(message))" @change="toggle(message)" />
+            </td>
             <td class="nowrap">{{ formatTime(message.deletedAt) }}</td>
-            <td><code>{{ message.accountId }}</code></td>
+            <td>
+              <code>{{ message.accountId }}</code>
+            </td>
             <td>{{ message.groupName ?? message.groupId }}</td>
             <td>{{ message.senderName ?? message.senderUid ?? '—' }}</td>
             <td class="content-cell" :title="message.content ?? ''">{{ message.content || '—' }}</td>
@@ -183,31 +242,130 @@ onMounted(load);
     </div>
 
     <div v-if="totalPages > 1" class="trash-pager">
-      <button :disabled="page === 0" @click="page--; load()">{{ $t('admin.ui.previous') }}</button>
+      <button
+        :disabled="page === 0"
+        @click="
+          page--;
+          load();
+        "
+      >
+        {{ $t('admin.ui.previous') }}
+      </button>
       <span>{{ page + 1 }} / {{ totalPages }}</span>
-      <button :disabled="page >= totalPages - 1" @click="page++; load()">{{ $t('admin.ui.next') }}</button>
+      <button
+        :disabled="page >= totalPages - 1"
+        @click="
+          page++;
+          load();
+        "
+      >
+        {{ $t('admin.ui.next') }}
+      </button>
     </div>
   </section>
 </template>
 
 <style scoped>
-.trash-manager { display: grid; gap: 14px; }
-.trash-head { display: flex; justify-content: space-between; gap: 20px; align-items: flex-start; }
-.trash-head p { color: var(--color-muted); font-size: 12px; margin-top: 5px; }
-.trash-total { color: var(--color-muted); font-size: 12px; white-space: nowrap; }
-.trash-controls { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
-.trash-controls .admin-field { min-width: 180px; flex: 1 1 180px; }
-.trash-danger { border: 1px solid var(--color-danger); border-radius: 7px; background: transparent; color: var(--color-danger); padding: 8px 12px; }
-.trash-danger:disabled { opacity: .45; }
-.trash-state { padding: 42px; border: 1px dashed var(--color-line); text-align: center; color: var(--color-muted); }
-.trash-state.error { color: var(--color-danger); }
-.trash-table-wrap { overflow-x: auto; border: 1px solid var(--color-line); border-radius: 9px; }
-.trash-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-.trash-table th, .trash-table td { padding: 9px 10px; border-bottom: 1px solid var(--color-line); text-align: left; }
-.trash-table th { color: var(--color-muted); background: var(--color-wash); white-space: nowrap; }
-.nowrap { white-space: nowrap; color: var(--color-muted); }
-.content-cell { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.trash-pager { display: flex; justify-content: center; align-items: center; gap: 12px; color: var(--color-muted); font-size: 12px; }
-.trash-pager button { border: 1px solid var(--color-line); background: var(--color-panel); border-radius: 6px; padding: 5px 12px; }
-@media (max-width: 760px) { .trash-controls { align-items: stretch; } .trash-controls > * { width: 100%; } }
+.trash-manager {
+  display: grid;
+  gap: 14px;
+}
+.trash-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  align-items: flex-start;
+}
+.trash-head p {
+  color: var(--color-muted);
+  font-size: 12px;
+  margin-top: 5px;
+}
+.trash-total {
+  color: var(--color-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.trash-controls {
+  display: flex;
+  gap: 8px;
+  align-items: end;
+  flex-wrap: wrap;
+}
+.trash-controls .admin-field {
+  min-width: 180px;
+  flex: 1 1 180px;
+}
+.trash-danger {
+  border: 1px solid var(--color-danger);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--color-danger);
+  padding: 8px 12px;
+}
+.trash-danger:disabled {
+  opacity: 0.45;
+}
+.trash-state {
+  padding: 42px;
+  border: 1px dashed var(--color-line);
+  text-align: center;
+  color: var(--color-muted);
+}
+.trash-state.error {
+  color: var(--color-danger);
+}
+.trash-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--color-line);
+  border-radius: 9px;
+}
+.trash-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.trash-table th,
+.trash-table td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--color-line);
+  text-align: left;
+}
+.trash-table th {
+  color: var(--color-muted);
+  background: var(--color-wash);
+  white-space: nowrap;
+}
+.nowrap {
+  white-space: nowrap;
+  color: var(--color-muted);
+}
+.content-cell {
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.trash-pager {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  color: var(--color-muted);
+  font-size: 12px;
+}
+.trash-pager button {
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+  border-radius: 6px;
+  padding: 5px 12px;
+}
+@media (max-width: 760px) {
+  .trash-controls {
+    align-items: stretch;
+  }
+  .trash-controls > * {
+    width: 100%;
+  }
+}
 </style>

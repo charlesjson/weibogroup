@@ -17,11 +17,7 @@ import {
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { ownedAccountCondition } from '../account-ownership.js';
 import { messageReadScopeConditions } from '../message-read-scope.js';
-import {
-  messageIdOrderExpr,
-  messageTimeOrderExpr,
-  searchExpressionCondition,
-} from '../utils.js';
+import { messageIdOrderExpr, messageTimeOrderExpr, searchExpressionCondition } from '../utils.js';
 import { messageEmbeddings, messages } from '../schema.js';
 import type * as schema from '../schema.js';
 import type { SearchExpression } from '../types.js';
@@ -94,34 +90,43 @@ export class MessageEmbeddingsRepo {
       })
       .from(messages)
       .leftJoin(messageEmbeddings, messageJoinCondition())
-      .where(and(
-        eq(messages.isDeleted, 0),
-        nonBlankContentCondition(),
-        or(
-          isNull(messageEmbeddings.accountId),
-          ne(messageEmbeddings.model, model),
-          sql`${messageEmbeddings.sourceRevision} <> ${messages.embeddingRevision}`,
+      .where(
+        and(
+          eq(messages.isDeleted, 0),
+          nonBlankContentCondition(),
+          or(
+            isNull(messageEmbeddings.accountId),
+            ne(messageEmbeddings.model, model),
+            sql`${messageEmbeddings.sourceRevision} <> ${messages.embeddingRevision}`,
+          ),
         ),
-      ))
-      .orderBy(desc(messages.updatedAt), desc(messages.accountId), desc(messages.groupId), desc(messages.messageId))
+      )
+      .orderBy(
+        desc(messages.updatedAt),
+        desc(messages.accountId),
+        desc(messages.groupId),
+        desc(messages.messageId),
+      )
       .limit(Math.max(1, limit));
     if (candidates.length === 0) return 0;
 
     await this.db
       .insert(messageEmbeddings)
-      .values(candidates.map((candidate) => ({
-        ...candidate,
-        model,
-        embedding: null,
-        status: 'pending',
-        attemptCount: 0,
-        nextRetryAt: 0,
-        claimedAt: null,
-        claimOwner: null,
-        lastError: null,
-        embeddedAt: null,
-        updatedAt: nowEpochSql,
-      })))
+      .values(
+        candidates.map((candidate) => ({
+          ...candidate,
+          model,
+          embedding: null,
+          status: 'pending',
+          attemptCount: 0,
+          nextRetryAt: 0,
+          claimedAt: null,
+          claimOwner: null,
+          lastError: null,
+          embeddedAt: null,
+          updatedAt: nowEpochSql,
+        })),
+      )
       .onConflictDoUpdate({
         target: [messageEmbeddings.accountId, messageEmbeddings.groupId, messageEmbeddings.messageId],
         set: {
@@ -162,22 +167,24 @@ export class MessageEmbeddingsRepo {
       })
       .from(messageEmbeddings)
       .innerJoin(messages, messageJoinCondition())
-      .where(and(
-        eq(messageEmbeddings.model, options.model),
-        sql`${messageEmbeddings.sourceRevision} = ${messages.embeddingRevision}`,
-        eq(messages.isDeleted, 0),
-        nonBlankContentCondition(),
-        or(
-          and(
-            inArray(messageEmbeddings.status, ['pending', 'failed']),
-            lte(messageEmbeddings.nextRetryAt, now),
-          ),
-          and(
-            eq(messageEmbeddings.status, 'processing'),
-            or(isNull(messageEmbeddings.claimedAt), lt(messageEmbeddings.claimedAt, staleClaimBefore)),
+      .where(
+        and(
+          eq(messageEmbeddings.model, options.model),
+          sql`${messageEmbeddings.sourceRevision} = ${messages.embeddingRevision}`,
+          eq(messages.isDeleted, 0),
+          nonBlankContentCondition(),
+          or(
+            and(
+              inArray(messageEmbeddings.status, ['pending', 'failed']),
+              lte(messageEmbeddings.nextRetryAt, now),
+            ),
+            and(
+              eq(messageEmbeddings.status, 'processing'),
+              or(isNull(messageEmbeddings.claimedAt), lt(messageEmbeddings.claimedAt, staleClaimBefore)),
+            ),
           ),
         ),
-      ))
+      )
       .orderBy(desc(messages.updatedAt), asc(messageEmbeddings.updatedAt))
       .limit(Math.max(1, options.limit))
       .for('update', { skipLocked: true });
@@ -185,9 +192,11 @@ export class MessageEmbeddingsRepo {
     const claimed = await this.db
       .update(messageEmbeddings)
       .set({ status: 'processing', claimedAt: now, claimOwner: options.owner, updatedAt: now })
-      .where(sql`(
+      .where(
+        sql`(
         ${messageEmbeddings.accountId}, ${messageEmbeddings.groupId}, ${messageEmbeddings.messageId}
-      ) in (${candidates})`)
+      ) in (${candidates})`,
+      )
       .returning({
         accountId: messageEmbeddings.accountId,
         groupId: messageEmbeddings.groupId,
@@ -210,14 +219,15 @@ export class MessageEmbeddingsRepo {
         content: messages.content,
       })
       .from(messages)
-      .where(and(
-        eq(messages.isDeleted, 0),
-        sql`(${messages.accountId}, ${messages.groupId}, ${messages.messageId}) in (${tuples})`,
-      ));
-    const contentByKey = new Map(rows.map((row) => [
-      `${row.accountId}\0${row.groupId}\0${row.messageId}`,
-      row,
-    ]));
+      .where(
+        and(
+          eq(messages.isDeleted, 0),
+          sql`(${messages.accountId}, ${messages.groupId}, ${messages.messageId}) in (${tuples})`,
+        ),
+      );
+    const contentByKey = new Map(
+      rows.map((row) => [`${row.accountId}\0${row.groupId}\0${row.messageId}`, row]),
+    );
     return claimed.flatMap((item) => {
       const row = contentByKey.get(`${item.accountId}\0${item.groupId}\0${item.messageId}`);
       if (!row || row.sourceRevision !== item.sourceRevision || !row.content?.trim()) return [];
@@ -225,10 +235,14 @@ export class MessageEmbeddingsRepo {
     });
   }
 
-  async completeBatch(owner: string, model: string, items: Array<{
-    work: MessageEmbeddingWorkItem;
-    embedding: number[];
-  }>): Promise<number> {
+  async completeBatch(
+    owner: string,
+    model: string,
+    items: Array<{
+      work: MessageEmbeddingWorkItem;
+      embedding: number[];
+    }>,
+  ): Promise<number> {
     let completed = 0;
     await this.db.transaction(async (tx) => {
       for (const item of items) {
@@ -245,15 +259,17 @@ export class MessageEmbeddingsRepo {
             embeddedAt: nowEpochSql,
             updatedAt: nowEpochSql,
           })
-          .where(and(
-            eq(messageEmbeddings.accountId, item.work.accountId),
-            eq(messageEmbeddings.groupId, item.work.groupId),
-            eq(messageEmbeddings.messageId, item.work.messageId),
-            eq(messageEmbeddings.model, model),
-            eq(messageEmbeddings.sourceRevision, item.work.sourceRevision),
-            eq(messageEmbeddings.status, 'processing'),
-            eq(messageEmbeddings.claimOwner, owner),
-          ))
+          .where(
+            and(
+              eq(messageEmbeddings.accountId, item.work.accountId),
+              eq(messageEmbeddings.groupId, item.work.groupId),
+              eq(messageEmbeddings.messageId, item.work.messageId),
+              eq(messageEmbeddings.model, model),
+              eq(messageEmbeddings.sourceRevision, item.work.sourceRevision),
+              eq(messageEmbeddings.status, 'processing'),
+              eq(messageEmbeddings.claimOwner, owner),
+            ),
+          )
           .returning({ messageId: messageEmbeddings.messageId });
         completed += rows.length;
       }
@@ -267,7 +283,7 @@ export class MessageEmbeddingsRepo {
     await this.db.transaction(async (tx) => {
       for (const item of items) {
         const nextAttempt = item.attemptCount + 1;
-        const retryDelay = Math.min(3600, 5 * (2 ** Math.min(nextAttempt - 1, 10)));
+        const retryDelay = Math.min(3600, 5 * 2 ** Math.min(nextAttempt - 1, 10));
         const rows = await tx
           .update(messageEmbeddings)
           .set({
@@ -280,14 +296,16 @@ export class MessageEmbeddingsRepo {
             lastError: error.replace(/\s+/g, ' ').trim().slice(0, 500),
             updatedAt: now,
           })
-          .where(and(
-            eq(messageEmbeddings.accountId, item.accountId),
-            eq(messageEmbeddings.groupId, item.groupId),
-            eq(messageEmbeddings.messageId, item.messageId),
-            eq(messageEmbeddings.sourceRevision, item.sourceRevision),
-            eq(messageEmbeddings.status, 'processing'),
-            eq(messageEmbeddings.claimOwner, owner),
-          ))
+          .where(
+            and(
+              eq(messageEmbeddings.accountId, item.accountId),
+              eq(messageEmbeddings.groupId, item.groupId),
+              eq(messageEmbeddings.messageId, item.messageId),
+              eq(messageEmbeddings.sourceRevision, item.sourceRevision),
+              eq(messageEmbeddings.status, 'processing'),
+              eq(messageEmbeddings.claimOwner, owner),
+            ),
+          )
           .returning({ messageId: messageEmbeddings.messageId });
         failed += rows.length;
       }
@@ -308,16 +326,24 @@ export class MessageEmbeddingsRepo {
       conditions.push(searchExpressionCondition(this.db, query.searchExpression, query));
     } else {
       for (const senderTerm of query.senderTerms) {
-        conditions.push(searchExpressionCondition(this.db, {
-          type: 'atom',
-          atom: { kind: 'sender', term: senderTerm },
-        }, query));
+        conditions.push(
+          searchExpressionCondition(
+            this.db,
+            {
+              type: 'atom',
+              atom: { kind: 'sender', term: senderTerm },
+            },
+            query,
+          ),
+        );
       }
     }
     const distance = cosineDistance(messageEmbeddings.embedding, query.embedding);
     const rows = await this.db.transaction(async (tx) => {
       await tx.execute(sql`select set_config('hnsw.iterative_scan', 'strict_order', true)`);
-      await tx.execute(sql`select set_config('hnsw.ef_search', ${String(Math.max(40, Math.min(query.limit * 2, 1000)))}, true)`);
+      await tx.execute(
+        sql`select set_config('hnsw.ef_search', ${String(Math.max(40, Math.min(query.limit * 2, 1000)))}, true)`,
+      );
       return tx
         .select({
           accountId: messages.accountId,
@@ -367,11 +393,13 @@ export class MessageEmbeddingsRepo {
       })
       .from(messages)
       .leftJoin(messageEmbeddings, messageJoinCondition())
-      .where(and(
-        eq(messages.isDeleted, 0),
-        nonBlankContentCondition(),
-        ownedAccountCondition(this.db, messages.accountId, ownerUserId),
-      ));
+      .where(
+        and(
+          eq(messages.isDeleted, 0),
+          nonBlankContentCondition(),
+          ownedAccountCondition(this.db, messages.accountId, ownerUserId),
+        ),
+      );
     return {
       eligible: Number(row?.eligible ?? 0),
       ready: Number(row?.ready ?? 0),

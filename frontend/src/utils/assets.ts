@@ -14,8 +14,14 @@ export function retryImageUrl(value: string, token: number): string {
 export function safeAssetLink(value: string | null | undefined, native = true): string {
   try {
     const url = new URL(value ?? '');
-    return !url.username && !url.password && (['http:', 'https:'].includes(url.protocol) || native && url.protocol === 'sinaweibo:') ? url.href : '';
-  } catch { return ''; }
+    return !url.username &&
+      !url.password &&
+      (['http:', 'https:'].includes(url.protocol) || (native && url.protocol === 'sinaweibo:'))
+      ? url.href
+      : '';
+  } catch {
+    return '';
+  }
 }
 
 export interface AssetProxyUrlOptions {
@@ -26,10 +32,7 @@ export interface AssetProxyUrlOptions {
 }
 
 export function proxiedAssetUrl(accountId: string, url: string, options: AssetProxyUrlOptions = {}): string {
-  const params = [
-    `accountId=${encodeURIComponent(accountId)}`,
-    `url=${encodeURIComponent(url)}`,
-  ];
+  const params = [`accountId=${encodeURIComponent(accountId)}`, `url=${encodeURIComponent(url)}`];
   if (options.filename) params.push(`filename=${encodeURIComponent(options.filename)}`);
   if (options.transcode) params.push(`transcode=${encodeURIComponent(options.transcode)}`);
   if (options.avatar) params.push('avatar=1');
@@ -37,7 +40,9 @@ export function proxiedAssetUrl(accountId: string, url: string, options: AssetPr
 }
 
 export function isAmrAsset(asset: ProxyableAsset, url = asset.url ?? ''): boolean {
-  return [asset.assetKey, asset.title, asset.url, url].some((value) => /\.amr(?:$|[?#&])/iu.test(value ?? ''));
+  return [asset.assetKey, asset.title, asset.url, url].some((value) =>
+    /\.amr(?:$|[?#&])/iu.test(value ?? ''),
+  );
 }
 
 export function shouldProxyAsset(asset: ProxyableAsset, url: string): boolean {
@@ -46,7 +51,8 @@ export function shouldProxyAsset(asset: ProxyableAsset, url: string): boolean {
     if (asset.assetType === 'fid' || asset.assetType === 'image') return true;
     if (parsed.hostname === 'upload.api.weibo.com') return true;
     if (parsed.hostname.endsWith('.sinaimg.cn')) return true;
-    if (parsed.hostname === 'video.weibocdn.com' || parsed.hostname.endsWith('.video.weibocdn.com')) return true;
+    if (parsed.hostname === 'video.weibocdn.com' || parsed.hostname.endsWith('.video.weibocdn.com'))
+      return true;
     return false;
   } catch {
     return false;
@@ -54,11 +60,18 @@ export function shouldProxyAsset(asset: ProxyableAsset, url: string): boolean {
 }
 
 export function resolvedAssetUrl(asset: ProxyableAsset, message: AssetOwnerMessage): string {
-  const url = safeAssetLink(asset.url, !['image', 'image_pid', 'audio', 'video', 'fid'].includes(asset.assetType));
+  const url = safeAssetLink(
+    asset.url,
+    !['image', 'image_pid', 'audio', 'video', 'fid'].includes(asset.assetType),
+  );
   return shouldProxyAsset(asset, url) ? proxiedAssetUrl(message.accountId, url) : url;
 }
 
-export function fidDirectUrl(accountId: string, assetKey: string, options: AssetProxyUrlOptions = {}): string {
+export function fidDirectUrl(
+  accountId: string,
+  assetKey: string,
+  options: AssetProxyUrlOptions = {},
+): string {
   return proxiedAssetUrl(
     accountId,
     `https://upload.api.weibo.com/2/mss/msget?fid=${encodeURIComponent(assetKey)}&source=209678993`,
@@ -73,6 +86,8 @@ export function proxiedAvatarUrl(accountId: string, url: string | undefined | nu
     if (hostname.endsWith('.sinaimg.cn') || hostname.endsWith('.weibo.com')) {
       return proxiedAssetUrl(accountId, url, { avatar: true });
     }
-  } catch { /* ignore malformed URLs */ }
+  } catch {
+    /* ignore malformed URLs */
+  }
   return url;
 }

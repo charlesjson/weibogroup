@@ -17,7 +17,10 @@ function requiredScope(method: string, configuredScope?: ApiTokenScope): ApiToke
   return method === 'GET' || method === 'HEAD' ? 'api:read' : 'api:write';
 }
 
-function requestIdentifier(request: { params: unknown; query: unknown }, key: 'accountId' | 'groupId'): string | undefined {
+function requestIdentifier(
+  request: { params: unknown; query: unknown },
+  key: 'accountId' | 'groupId',
+): string | undefined {
   for (const source of [request.params, request.query]) {
     if (!isRecord(source)) continue;
     const value = source[key];
@@ -48,7 +51,9 @@ export function registerApiTokenAuthHook(app: FastifyInstance, options: ApiToken
     }
 
     if (!authorization.startsWith('Bearer ')) {
-      return reply.code(401).send(authError('INVALID_API_TOKEN', 'Authorization must use a Bearer API token'));
+      return reply
+        .code(401)
+        .send(authError('INVALID_API_TOKEN', 'Authorization must use a Bearer API token'));
     }
     const rawToken = authorization.slice('Bearer '.length);
     if (!isApiToken(rawToken)) {
@@ -72,9 +77,9 @@ export function registerApiTokenAuthHook(app: FastifyInstance, options: ApiToken
 
     const scope = requiredScope(request.method, request.routeOptions.config.apiTokenScope);
     if (!token.scopes.includes(scope)) {
-      return reply.code(403).send(authError(
-        'API_TOKEN_SCOPE_REQUIRED', `The API token requires the ${scope} scope`,
-      ));
+      return reply
+        .code(403)
+        .send(authError('API_TOKEN_SCOPE_REQUIRED', `The API token requires the ${scope} scope`));
     }
     request.principal = {
       userId: token.ownerUserId,
@@ -109,7 +114,10 @@ export function registerApiTokenAuthHook(app: FastifyInstance, options: ApiToken
         errorCode: audit.errorCode,
       });
     } catch (error) {
-      rootLogger.warn({ err: error, tokenId: audit.tokenId, requestId: request.id }, 'API token audit write failed');
+      rootLogger.warn(
+        { err: error, tokenId: audit.tokenId, requestId: request.id },
+        'API token audit write failed',
+      );
     }
   });
 }

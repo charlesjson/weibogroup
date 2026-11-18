@@ -27,12 +27,24 @@ test('write-checkpoint upgrade stops uncertain legacy sends while preserving unt
       ('running-read','ask',0,1,'running','read-claim'),
       ('summary','summary',1,1,'running','summary-claim'),
       ('finished','ask',1,1,'succeeded',NULL)`);
-    await client.query(await readFile(resolve(__dirname, '../../drizzle-pg/0065_married_maelstrom.sql'), 'utf8'));
-    const rows = (await client.query('SELECT id,status,claim_token,error_code,finished_at FROM ai_analysis_jobs ORDER BY id')).rows;
-    const states = Object.fromEntries(rows.map(row => [row.id, row.status]));
-    assert.deepEqual(states, { finished: 'succeeded', fresh: 'queued', 'requeued-write': 'failed',
-      'running-read': 'running', 'running-write': 'failed', summary: 'running' });
-    for (const row of rows.filter(row => row.status === 'failed')) {
+    await client.query(
+      await readFile(resolve(__dirname, '../../drizzle-pg/0065_married_maelstrom.sql'), 'utf8'),
+    );
+    const rows = (
+      await client.query(
+        'SELECT id,status,claim_token,error_code,finished_at FROM ai_analysis_jobs ORDER BY id',
+      )
+    ).rows;
+    const states = Object.fromEntries(rows.map((row) => [row.id, row.status]));
+    assert.deepEqual(states, {
+      finished: 'succeeded',
+      fresh: 'queued',
+      'requeued-write': 'failed',
+      'running-read': 'running',
+      'running-write': 'failed',
+      summary: 'running',
+    });
+    for (const row of rows.filter((row) => row.status === 'failed')) {
       assert.equal(row.claim_token, null);
       assert.equal(row.error_code, 'AI_WRITE_RESULT_UNCERTAIN');
       assert.equal(typeof row.finished_at, 'number');

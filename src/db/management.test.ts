@@ -8,33 +8,54 @@ describe('account lifecycle', () => {
     const db = await createTestDatabase();
     try {
       await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'managed-account', configId: 'managed-config', profileDir: '/tmp/profile' });
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'managed-account',
+        configId: 'managed-config',
+        profileDir: '/tmp/profile',
+      });
       await db.groups.upsertGroup('managed-account', 'managed-group', 'Managed Group');
       await db.messages.upsertMessage({
-        accountId: 'managed-account', groupId: 'managed-group', messageId: 'managed-message',
-        senderUid: 'managed-user', content: 'managed content', rawJson: {},
+        accountId: 'managed-account',
+        groupId: 'managed-group',
+        messageId: 'managed-message',
+        senderUid: 'managed-user',
+        content: 'managed content',
+        rawJson: {},
       });
       await db.messages.upsertAsset({
-        accountId: 'managed-account', groupId: 'managed-group', messageId: 'managed-message',
-        assetType: 'image', assetKey: 'managed-asset', url: 'https://example.invalid/asset',
+        accountId: 'managed-account',
+        groupId: 'managed-group',
+        messageId: 'managed-message',
+        assetType: 'image',
+        assetKey: 'managed-asset',
+        url: 'https://example.invalid/asset',
       });
       await db.users.upsertGroupMember('managed-account', 'managed-group', 'managed-user');
       const job = await db.groups.enqueueBackfillJob('managed-account', 'managed-group');
       await db.commands.enqueueCommand({
-        accountId: 'managed-account', groupId: 'managed-group', kind: 'sync-latest', ttlSeconds: 300,
+        accountId: 'managed-account',
+        groupId: 'managed-group',
+        kind: 'sync-latest',
+        ttlSeconds: 300,
       });
 
       const archived = await db.accounts.archiveAccount('managed-account');
       assert.equal(archived?.archivedAt != null, true);
       assert.equal(archived?.enabled, 0);
-      assert.equal((await db.accounts.listAccounts()).some((row) => row.accountId === 'managed-account'), false);
+      assert.equal(
+        (await db.accounts.listAccounts()).some((row) => row.accountId === 'managed-account'),
+        false,
+      );
       assert.equal((await db.accounts.listAccounts({ state: 'archived' }))[0]?.accountId, 'managed-account');
       assert.equal((await db.groups.getHistoryJob(job.id))?.status, 'canceled');
 
       const restored = await db.accounts.restoreAccount('managed-account');
       assert.equal(restored?.archivedAt, null);
       assert.equal(restored?.enabled, 0, 'restore is intentionally disabled until explicitly enabled');
-      assert.equal((await db.accounts.listAccounts()).some((row) => row.accountId === 'managed-account'), true);
+      assert.equal(
+        (await db.accounts.listAccounts()).some((row) => row.accountId === 'managed-account'),
+        true,
+      );
 
       await db.accounts.archiveAccount('managed-account');
       const purged = await db.accounts.purgeAccount('managed-account');
@@ -56,37 +77,63 @@ describe('message trash lifecycle', () => {
     const db = await createTestDatabase();
     try {
       await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'trash-account', profileDir: '/tmp/profile' });
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'trash-account',
+        profileDir: '/tmp/profile',
+      });
       await db.groups.upsertGroup('trash-account', 'trash-group', 'Trash Group');
       for (const messageId of ['trash-1', 'trash-2']) {
         await db.messages.upsertMessage({
-          accountId: 'trash-account', groupId: 'trash-group', messageId,
-          content: messageId, rawJson: {},
+          accountId: 'trash-account',
+          groupId: 'trash-group',
+          messageId,
+          content: messageId,
+          rawJson: {},
         });
       }
       await db.messages.upsertAsset({
-        accountId: 'trash-account', groupId: 'trash-group', messageId: 'trash-2',
-        assetType: 'file', assetKey: 'trash-file', url: 'https://example.invalid/file',
+        accountId: 'trash-account',
+        groupId: 'trash-group',
+        messageId: 'trash-2',
+        assetType: 'file',
+        assetKey: 'trash-file',
+        url: 'https://example.invalid/file',
       });
       await db.alerts.insertAlertEvent({
-        accountId: 'trash-account', groupId: 'trash-group', messageId: 'trash-2',
-        source: 'trash-test', payloadJson: JSON.stringify({ content: 'trash-2' }),
+        accountId: 'trash-account',
+        groupId: 'trash-group',
+        messageId: 'trash-2',
+        source: 'trash-test',
+        payloadJson: JSON.stringify({ content: 'trash-2' }),
       });
       const [alert] = await db.alerts.claimPendingAlertEvents(1);
       assert.ok(alert);
       const channelConfigId = await createTestNotificationChannel(db, 'telegram', 'trash-purge');
       const target = await db.targets.upsertTarget({
-        ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId,
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        platform: 'telegram',
+        channelConfigId,
         chatId: '-trash-purge',
       });
       const rule = await db.rules.createRule({
-        ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId,
-        targetId: target.id, keywords: ['trash'],
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        platform: 'telegram',
+        channelConfigId,
+        targetId: target.id,
+        keywords: ['trash'],
       });
-      await db.rules.insertPushJobs([{
-        ownerUserId: BOOTSTRAP_OWNER_ID, alertEventId: alert.id, platform: 'telegram',
-        channelConfigId, ruleId: rule.id, targetChat: '-trash-purge', ruleHitIds: [], alertJson: '{}',
-      }]);
+      await db.rules.insertPushJobs([
+        {
+          ownerUserId: BOOTSTRAP_OWNER_ID,
+          alertEventId: alert.id,
+          platform: 'telegram',
+          channelConfigId,
+          ruleId: rule.id,
+          targetChat: '-trash-purge',
+          ruleHitIds: [],
+          alertJson: '{}',
+        },
+      ]);
 
       assert.equal(await db.messages.deleteMessages('trash-account', 'trash-group'), 2);
       const page = await db.messages.listDeletedMessages({ accountId: 'trash-account', limit: 1 });
@@ -94,19 +141,29 @@ describe('message trash lifecycle', () => {
       assert.equal(page.messages.length, 1);
       assert.equal(typeof page.messages[0]?.deletedAt, 'number');
 
-      assert.equal(await db.messages.restoreDeletedMessages({
-        keys: [{ accountId: 'trash-account', groupId: 'trash-group', messageId: 'trash-1' }],
-      }), 1);
+      assert.equal(
+        await db.messages.restoreDeletedMessages({
+          keys: [{ accountId: 'trash-account', groupId: 'trash-group', messageId: 'trash-1' }],
+        }),
+        1,
+      );
       assert.deepEqual(
-        (await db.messages.listMessages({ accountId: 'trash-account', groupId: 'trash-group', limit: 10 }))
-          .map((row) => row.messageId),
+        (
+          await db.messages.listMessages({ accountId: 'trash-account', groupId: 'trash-group', limit: 10 })
+        ).map((row) => row.messageId),
         ['trash-1'],
       );
 
-      const purged = await db.messages.purgeDeletedMessages({ accountId: 'trash-account', groupId: 'trash-group' });
+      const purged = await db.messages.purgeDeletedMessages({
+        accountId: 'trash-account',
+        groupId: 'trash-group',
+      });
       assert.deepEqual(purged, { messages: 1, assets: 1 });
       assert.equal((await db.messages.listDeletedMessages({ accountId: 'trash-account' })).total, 0);
-      assert.equal((await db.alerts.listRecentAlertEvents(20)).some((event) => event.id === alert.id), false);
+      assert.equal(
+        (await db.alerts.listRecentAlertEvents(20)).some((event) => event.id === alert.id),
+        false,
+      );
       assert.equal((await db.rules.listRecentPushJobs({ channelConfigId })).length, 0);
     } finally {
       await db.close();
@@ -119,7 +176,10 @@ describe('history job operator controls', () => {
     const db = await createTestDatabase();
     try {
       await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'job-account', profileDir: '/tmp/profile' });
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'job-account',
+        profileDir: '/tmp/profile',
+      });
       await db.groups.upsertGroup('job-account', 'job-group', 'Job Group');
       const job = await db.groups.enqueueBackfillJob('job-account', 'job-group');
 
@@ -152,9 +212,14 @@ describe('history job operator controls', () => {
     const db = await createTestDatabase();
     try {
       await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'profile-account', profileDir: '/tmp/profile' });
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'profile-account',
+        profileDir: '/tmp/profile',
+      });
       await db.groups.upsertGroup('profile-account', 'profile-group', 'Profile Group');
-      const scheduled = await db.groups.enqueueProfileSyncJob('profile-account', 'profile-group', { nextRunDelaySeconds: 3600 });
+      const scheduled = await db.groups.enqueueProfileSyncJob('profile-account', 'profile-group', {
+        nextRunDelaySeconds: 3600,
+      });
       const before = scheduled.nextRunAt;
       const requested = await db.groups.requestProfileSyncJob('profile-account', 'profile-group');
       assert.equal(requested.id, scheduled.id);

@@ -10,13 +10,18 @@ import type { ResolvedGroup } from './types.js';
 import type { AccountSessionGovernor } from './governor.js';
 import type { IngestSource } from '../../notify/ingest-sources.js';
 import { buildAlertEventPayload } from '../../notify/alert-payload.js';
-import { avatarCacheIdentity, scheduleAvatarPrefetch, type AvatarPrefetchDatabase } from '../avatar-prefetch.js';
+import {
+  avatarCacheIdentity,
+  scheduleAvatarPrefetch,
+  type AvatarPrefetchDatabase,
+} from '../avatar-prefetch.js';
 import { prefetchWeiboEmojiAssets } from '../../viewer/services/weibo/emoji-assets.js';
 export type { IngestSource } from '../../notify/ingest-sources.js';
 
 /** Capability the ingest pipeline actually needs from the database. */
 type IngestDb = Pick<ChatDatabase, 'messages' | 'groups' | 'alerts' | 'quoteRepairs'>;
-type TransactionalIngestDb = Pick<ChatDatabase, 'messages' | 'groups' | 'alerts' | 'withTransaction'> & Partial<Pick<ChatDatabase, 'emojis'>>;
+type TransactionalIngestDb = Pick<ChatDatabase, 'messages' | 'groups' | 'alerts' | 'withTransaction'> &
+  Partial<Pick<ChatDatabase, 'emojis'>>;
 
 const collectorLog: Logger = rootLogger.child({ module: 'collector' });
 
@@ -100,7 +105,10 @@ async function persistInTransaction(
           }),
         });
       }
-      collectorLog.info({ groupId: group.id, inserted: alertMessages.length }, 'collector queued alert_events');
+      collectorLog.info(
+        { groupId: group.id, inserted: alertMessages.length },
+        'collector queued alert_events',
+      );
     }
   }
 
@@ -145,13 +153,15 @@ export async function persistMessagesAtomically(
   // transaction connection.
   const avatarDb = db as unknown as Partial<AvatarPrefetchDatabase>;
   if (avatarDb.accounts) {
-    const requests = [...avatarsByUid].map(([uid, url]) => {
-      const previousUrl = previousAvatarByUid.get(uid);
-      const previousKey = previousUrl ? avatarCacheIdentity(group.accountId, previousUrl) : undefined;
-      const nextKey = avatarCacheIdentity(group.accountId, url);
-      if (previousKey && nextKey && previousKey === nextKey) return undefined;
-      return { url, refresh: Boolean(previousKey && nextKey && previousKey !== nextKey) };
-    }).filter((request): request is { url: string; refresh: boolean } => request !== undefined);
+    const requests = [...avatarsByUid]
+      .map(([uid, url]) => {
+        const previousUrl = previousAvatarByUid.get(uid);
+        const previousKey = previousUrl ? avatarCacheIdentity(group.accountId, previousUrl) : undefined;
+        const nextKey = avatarCacheIdentity(group.accountId, url);
+        if (previousKey && nextKey && previousKey === nextKey) return undefined;
+        return { url, refresh: Boolean(previousKey && nextKey && previousKey !== nextKey) };
+      })
+      .filter((request): request is { url: string; refresh: boolean } => request !== undefined);
     scheduleAvatarPrefetch(db as unknown as AvatarPrefetchDatabase, group.accountId, requests);
   }
 
@@ -164,7 +174,12 @@ export async function persistMessagesAtomically(
   return result;
 }
 
-export async function publishLatestUpdate(publisher: EventPublisher, group: ResolvedGroup, p: PersistBatchResult, source: string): Promise<void> {
+export async function publishLatestUpdate(
+  publisher: EventPublisher,
+  group: ResolvedGroup,
+  p: PersistBatchResult,
+  source: string,
+): Promise<void> {
   if (!p.newestMid) return;
 
   await publisher.publishGroupUpdated({
@@ -194,16 +209,25 @@ export async function pollLatest(
   const ingestSource: IngestSource = source.startsWith('realtime') ? 'realtime' : 'latest-poll';
   const p = await persistMessagesAtomically(db, group, messages, fidQueue, ingestSource, async (tx, page) => {
     if (page.newestMid && page.oldestMid) {
-      await tx.groups.recordLatestPageCoverage(group.accountId, group.id, page.newestMid, page.oldestMid, config.queryCount);
+      await tx.groups.recordLatestPageCoverage(
+        group.accountId,
+        group.id,
+        page.newestMid,
+        page.oldestMid,
+        config.queryCount,
+      );
     }
   });
   governor?.recordPagePersisted(p.saved);
-  log.info({
-    source,
-    fetched: messages.length,
-    saved: p.saved,
-    inserted: p.savedMessageIds.size,
-    newest: p.newestMid ?? null,
-  }, 'latest poll');
+  log.info(
+    {
+      source,
+      fetched: messages.length,
+      saved: p.saved,
+      inserted: p.savedMessageIds.size,
+      newest: p.newestMid ?? null,
+    },
+    'latest poll',
+  );
   if (p.saved > 0) await publishLatestUpdate(publisher, group, p, source);
 }

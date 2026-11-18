@@ -53,7 +53,10 @@ export function parseSafeInt(value: unknown, defaultVal: number): number {
   return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : defaultVal;
 }
 
-export function compactMessages(messages: Array<Record<string, unknown>>, includeRaw = false): Array<Record<string, unknown>> {
+export function compactMessages(
+  messages: Array<Record<string, unknown>>,
+  includeRaw = false,
+): Array<Record<string, unknown>> {
   return messages.map(({ rawJson, ...message }) => ({
     ...message,
     isRecalled: message.isRecalled === true || message.isRecalled === 1,

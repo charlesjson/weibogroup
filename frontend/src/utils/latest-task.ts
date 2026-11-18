@@ -36,7 +36,10 @@ export function createLatestTask<T>(options: {
           active = undefined;
           controller = undefined;
           options.pending?.(false);
-          if (dirty) { dirty = false; void run(); }
+          if (dirty) {
+            dirty = false;
+            void run();
+          }
         }
       }
     };
@@ -46,7 +49,10 @@ export function createLatestTask<T>(options: {
   }
 
   function refresh(): Promise<void> {
-    if (active) { dirty = true; return active; }
+    if (active) {
+      dirty = true;
+      return active;
+    }
     return run();
   }
 

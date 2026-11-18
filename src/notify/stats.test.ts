@@ -10,9 +10,33 @@ describe('notify stats helpers', () => {
 
   test('summarizeRows groups by platform and channelConfigId', () => {
     const rows = summarizeRows([
-      { platform: 'telegram', channelConfigId: 1, hitCount: 2, pushCount: 3, sentCount: 2, failedCount: 1, deadCount: 0 },
-      { platform: 'telegram', channelConfigId: 1, hitCount: 1, pushCount: 1, sentCount: 1, failedCount: 0, deadCount: 0 },
-      { platform: 'discord', channelConfigId: 2, hitCount: 5, pushCount: 5, sentCount: 4, failedCount: 1, deadCount: 1 },
+      {
+        platform: 'telegram',
+        channelConfigId: 1,
+        hitCount: 2,
+        pushCount: 3,
+        sentCount: 2,
+        failedCount: 1,
+        deadCount: 0,
+      },
+      {
+        platform: 'telegram',
+        channelConfigId: 1,
+        hitCount: 1,
+        pushCount: 1,
+        sentCount: 1,
+        failedCount: 0,
+        deadCount: 0,
+      },
+      {
+        platform: 'discord',
+        channelConfigId: 2,
+        hitCount: 5,
+        pushCount: 5,
+        sentCount: 4,
+        failedCount: 1,
+        deadCount: 1,
+      },
     ]);
     assert.equal(rows.length, 2);
     assert.deepEqual(rows[0], {

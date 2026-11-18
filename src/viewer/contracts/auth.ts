@@ -1,9 +1,4 @@
-import {
-  currentPasswordSchema,
-  defineRouteContract,
-  passwordSchema,
-  usernameSchema,
-} from './common.js';
+import { currentPasswordSchema, defineRouteContract, passwordSchema, usernameSchema } from './common.js';
 
 export interface RegisterBody {
   username: string;
@@ -32,27 +27,37 @@ export interface LazycatCallbackQuery {
 }
 
 export const lazycatLoginContract = defineRouteContract({
-  method: 'GET', path: '/auth/lazycat/login',
-  schema: { hide: true, querystring: {
-    type: 'object', additionalProperties: false,
-    properties: { callback: { type: 'string', maxLength: 4096 } },
-  } },
+  method: 'GET',
+  path: '/auth/lazycat/login',
+  schema: {
+    hide: true,
+    querystring: {
+      type: 'object',
+      additionalProperties: false,
+      properties: { callback: { type: 'string', maxLength: 4096 } },
+    },
+  },
 });
 
 export const lazycatCallbackContract = defineRouteContract({
-  method: 'GET', path: '/auth/lazycat/callback',
-  schema: { hide: true, querystring: {
-    type: 'object', additionalProperties: false,
-    properties: {
-      code: { type: 'string', maxLength: 8192 },
-      state: { type: 'string', maxLength: 1024 },
-      error: { type: 'string', maxLength: 256 },
-      error_description: { type: 'string', maxLength: 2048 },
-      error_uri: { type: 'string', maxLength: 2048 },
-      iss: { type: 'string', maxLength: 2048 },
-      session_state: { type: 'string', maxLength: 1024 },
+  method: 'GET',
+  path: '/auth/lazycat/callback',
+  schema: {
+    hide: true,
+    querystring: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        code: { type: 'string', maxLength: 8192 },
+        state: { type: 'string', maxLength: 1024 },
+        error: { type: 'string', maxLength: 256 },
+        error_description: { type: 'string', maxLength: 2048 },
+        error_uri: { type: 'string', maxLength: 2048 },
+        iss: { type: 'string', maxLength: 2048 },
+        session_state: { type: 'string', maxLength: 1024 },
+      },
     },
-  } },
+  },
 });
 
 const credentialsBodySchema = {

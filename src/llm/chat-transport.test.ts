@@ -97,43 +97,59 @@ describe('LLM transport seam', () => {
         { type: 'function_call_output', call_id: 'call-1', output: 'evidence' },
       ],
       max_output_tokens: 400,
-      tools: [{
-        type: 'function',
-        name: tool.function.name,
-        description: tool.function.description,
-        parameters: tool.function.parameters,
-      }],
+      tools: [
+        {
+          type: 'function',
+          name: tool.function.name,
+          description: tool.function.description,
+          parameters: tool.function.parameters,
+        },
+      ],
     });
   });
 
   test('normalizes parser termination across all protocols', () => {
     const responses = createLlmTransport({
-      protocol: 'responses', baseUrl: 'https://llm.example/v1', model: 'responses-model',
+      protocol: 'responses',
+      baseUrl: 'https://llm.example/v1',
+      model: 'responses-model',
     });
-    assert.equal(responses.parseResponse({
-      status: 'incomplete',
-      incomplete_details: { reason: 'max_output_tokens' },
-      output: [{ type: 'message', content: [{ type: 'output_text', text: 'partial' }] }],
-    }).finishReason, 'length');
+    assert.equal(
+      responses.parseResponse({
+        status: 'incomplete',
+        incomplete_details: { reason: 'max_output_tokens' },
+        output: [{ type: 'message', content: [{ type: 'output_text', text: 'partial' }] }],
+      }).finishReason,
+      'length',
+    );
 
     const chat = createLlmTransport({
-      protocol: 'chat-completions', baseUrl: 'https://llm.example/v1', model: 'chat-model',
+      protocol: 'chat-completions',
+      baseUrl: 'https://llm.example/v1',
+      model: 'chat-model',
     });
     const chatResponse = chat.parseResponse({
-      choices: [{
-        finish_reason: 'length',
-        message: { role: 'assistant', content: 'partial', reasoning_content: 'thinking' },
-      }],
+      choices: [
+        {
+          finish_reason: 'length',
+          message: { role: 'assistant', content: 'partial', reasoning_content: 'thinking' },
+        },
+      ],
     });
     assert.equal(chatResponse.finishReason, 'length');
     assert.equal(chatResponse.reasoningContent, 'thinking');
 
     const anthropic = createLlmTransport({
-      protocol: 'anthropic-messages', baseUrl: 'https://llm.example/v1', model: 'anthropic-model',
+      protocol: 'anthropic-messages',
+      baseUrl: 'https://llm.example/v1',
+      model: 'anthropic-model',
     });
-    assert.equal(anthropic.parseResponse({
-      stop_reason: 'max_tokens',
-      content: [{ type: 'text', text: 'partial' }],
-    }).finishReason, 'length');
+    assert.equal(
+      anthropic.parseResponse({
+        stop_reason: 'max_tokens',
+        content: [{ type: 'text', text: 'partial' }],
+      }).finishReason,
+      'length',
+    );
   });
 });

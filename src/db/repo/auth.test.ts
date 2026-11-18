@@ -8,19 +8,28 @@ import { createTestDatabase } from '../testing.js';
 import { hashPassword, verifyPassword } from '../../auth/password.js';
 import { hashSessionToken } from '../../auth/session.js';
 import {
-  AdministratorRequiredError, RegistrationDisabledError, SelfUserManagementError, UsernameTakenError,
+  AdministratorRequiredError,
+  RegistrationDisabledError,
+  SelfUserManagementError,
+  UsernameTakenError,
 } from './auth.js';
 
 describe('AuthRepo', () => {
   let db: ChatDatabase;
 
-  before(async () => { db = await createTestDatabase(); });
-  after(async () => { await db.close(); });
+  before(async () => {
+    db = await createTestDatabase();
+  });
+  after(async () => {
+    await db.close();
+  });
 
   test('activates the first registered user as the bootstrap administrator', async () => {
     const passwordHash = await hashPassword('bootstrap owner password');
     const owner = await db.auth.register({
-      username: 'owner', passwordHash, registrationEnabled: false,
+      username: 'owner',
+      passwordHash,
+      registrationEnabled: false,
     });
     assert.equal(owner.id, 'legacy-owner');
     assert.equal(owner.role, 'admin');
@@ -54,7 +63,9 @@ describe('AuthRepo', () => {
       RegistrationDisabledError,
     );
     const user = await db.auth.register({
-      username: 'second-user', passwordHash, registrationEnabled: true,
+      username: 'second-user',
+      passwordHash,
+      registrationEnabled: true,
     });
     assert.equal(user.role, 'user');
   });
@@ -63,7 +74,9 @@ describe('AuthRepo', () => {
     const passwordHash = await hashPassword('duplicate username password');
     await assert.rejects(
       db.auth.register({
-        username: 'second-user', passwordHash, registrationEnabled: true,
+        username: 'second-user',
+        passwordHash,
+        registrationEnabled: true,
       }),
       UsernameTakenError,
     );
@@ -100,7 +113,7 @@ describe('AuthRepo', () => {
     await db.auth.createSession({ userId: user.id, tokenHash: activeHash, expiresAt: now + 3600 });
     await db.auth.revokeSession(revokedHash);
 
-    assert.ok(await db.auth.pruneSessions(now + 60) >= 2);
+    assert.ok((await db.auth.pruneSessions(now + 60)) >= 2);
     assert.equal(await db.auth.resolveSession(expiredHash, now), undefined);
     assert.equal(await db.auth.resolveSession(revokedHash, now), undefined);
     assert.equal((await db.auth.resolveSession(activeHash, now))?.id, user.id);
@@ -116,7 +129,9 @@ describe('AuthRepo', () => {
       role: 'user',
     });
     await db.accounts.upsertAccount({
-      accountId: 'managed-account', ownerUserId: created.id, profileDir: '/tmp/managed-account',
+      accountId: 'managed-account',
+      ownerUserId: created.id,
+      profileDir: '/tmp/managed-account',
     });
     const apiToken = generateApiToken();
     await db.apiTokens.create({
@@ -136,7 +151,9 @@ describe('AuthRepo', () => {
     assert.equal(managed?.activeSessionCount, 1);
 
     const renamed = await db.auth.updateManagedUser(created.id, admin.id, {
-      username: 'managed-renamed', role: 'admin', status: 'active',
+      username: 'managed-renamed',
+      role: 'admin',
+      status: 'active',
     });
     assert.equal(renamed.username, 'managed-renamed');
     assert.equal(renamed.role, 'admin');
@@ -167,10 +184,7 @@ describe('AuthRepo', () => {
       db.auth.resetManagedUserPassword(admin.id, admin.id, await hashPassword('replacement admin password')),
       SelfUserManagementError,
     );
-    await assert.rejects(
-      db.auth.revokeManagedUserSessions(admin.id, admin.id),
-      SelfUserManagementError,
-    );
+    await assert.rejects(db.auth.revokeManagedUserSessions(admin.id, admin.id), SelfUserManagementError);
   });
 
   test('waits for a concurrent password update and refuses the stale verified hash', async () => {
@@ -196,12 +210,16 @@ describe('AuthRepo', () => {
 
       const staleTokenHash = hashSessionToken('stale-credential-login');
       let loginSettled = false;
-      const login = raceDb.auth.createLoginSession({
-        userId: credentials.id,
-        expectedPasswordHash: credentials.passwordHash,
-        tokenHash: staleTokenHash,
-        expiresAt: 2_000_000_000,
-      }).finally(() => { loginSettled = true; });
+      const login = raceDb.auth
+        .createLoginSession({
+          userId: credentials.id,
+          expectedPasswordHash: credentials.passwordHash,
+          tokenHash: staleTokenHash,
+          expiresAt: 2_000_000_000,
+        })
+        .finally(() => {
+          loginSettled = true;
+        });
       await new Promise((resolve) => setTimeout(resolve, 50));
       assert.equal(loginSettled, false, 'login should wait on the password update row lock');
       await client.query('COMMIT');

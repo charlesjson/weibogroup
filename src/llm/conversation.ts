@@ -78,7 +78,8 @@ interface TranscriptResult {
 
 type EvidenceFormat = 'chat-records-ndjson' | 'derived-evidence-json';
 
-const NOISE_GREETING_PATTERN: RegExp = /^(?:早(?:安|上好)?|晚安|晚上好|午安|中午好|嗨|哈喽|哈罗|hello|hi|hey|yo|你好|您好|在吗)[啊呀哇哦呢哈嘿呵~～!！。.?？…,\s]*$/iu;
+const NOISE_GREETING_PATTERN: RegExp =
+  /^(?:早(?:安|上好)?|晚安|晚上好|午安|中午好|嗨|哈喽|哈罗|hello|hi|hey|yo|你好|您好|在吗)[啊呀哇哦呢哈嘿呵~～!！。.?？…,\s]*$/iu;
 
 function isNoiseMessage(content: string | null | undefined): boolean {
   const normalized: string = (content ?? '').trim();
@@ -106,7 +107,10 @@ const BRACKETED_REFERENCE_PATTERN: RegExp = /\[([^\[\]\r\n]{1,400})\]/gu;
 const CITATION_TOKEN_PATTERN: RegExp = /^[A-Za-z0-9][A-Za-z0-9._:@/+~=-]*$/u;
 
 function citationTokens(value: string): string[] | undefined {
-  const tokens: string[] = value.trim().split(/[，,\s|｜]+/u).filter(Boolean);
+  const tokens: string[] = value
+    .trim()
+    .split(/[，,\s|｜]+/u)
+    .filter(Boolean);
   if (tokens.length === 0) return undefined;
   if (tokens.some((token: string): boolean => !CITATION_TOKEN_PATTERN.test(token))) return undefined;
   // Short plain words are commonly bracketed section labels. IDs containing
@@ -128,10 +132,13 @@ function sanitizeCitations(content: string, knownIds: ReadonlySet<string>): stri
   });
 }
 
-const QUESTION_DATE_PATTERN: RegExp = /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|今天|昨天|前天|最近(?:几天|一段时间)?|前几天|上周|本周|上个月|本月|今年|(?:(?:近|最近|过去|这|本)\s*)?(?:\d{1,2}|[一二两三四五六七八九十]+)\s*天(?:内|前)?|\b(?:today|yesterday|recent(?:\s+days?)?|last\s+(?:day|week|month)|this\s+(?:day|week|month))\b/iu;
-const QUESTION_SENDER_PATTERN: RegExp = /(?:用户|发送人|发言人|作者|sender|author|from)\s*[:：]?\s*[\p{L}\p{N}_.@-]{1,100}|@[\p{L}\p{N}_.-]{1,100}/iu;
+const QUESTION_DATE_PATTERN: RegExp =
+  /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|今天|昨天|前天|最近(?:几天|一段时间)?|前几天|上周|本周|上个月|本月|今年|(?:(?:近|最近|过去|这|本)\s*)?(?:\d{1,2}|[一二两三四五六七八九十]+)\s*天(?:内|前)?|\b(?:today|yesterday|recent(?:\s+days?)?|last\s+(?:day|week|month)|this\s+(?:day|week|month))\b/iu;
+const QUESTION_SENDER_PATTERN: RegExp =
+  /(?:用户|发送人|发言人|作者|sender|author|from)\s*[:：]?\s*[\p{L}\p{N}_.@-]{1,100}|@[\p{L}\p{N}_.-]{1,100}/iu;
 const QUESTION_SUMMARY_PATTERN: RegExp = /总结|汇总|概括|梳理|复盘|\b(?:summary|summari[sz]e)\b/iu;
-const BARE_SENDER_RESIDUE_PATTERN: RegExp = /(?:总结|汇总|概括|梳理|复盘|群内|群聊|发言|消息|记录|讨论|话题|主题|内容|事项|主要|核心|全部|所有|完整|覆盖|过去|最近|近|这|本|今天|今日|昨天|昨日|前天|前几天|上周|本周|上个月|本月|今年|请|帮我|告诉我|一下|的|和|与|并|(?:近|最近|过去|这|本)?\s*(?:\d{1,2}|[一二两三四五六七八九十]{1,3})\s*天(?:内|前)?)/gu;
+const BARE_SENDER_RESIDUE_PATTERN: RegExp =
+  /(?:总结|汇总|概括|梳理|复盘|群内|群聊|发言|消息|记录|讨论|话题|主题|内容|事项|主要|核心|全部|所有|完整|覆盖|过去|最近|近|这|本|今天|今日|昨天|昨日|前天|前几天|上周|本周|上个月|本月|今年|请|帮我|告诉我|一下|的|和|与|并|(?:近|最近|过去|这|本)?\s*(?:\d{1,2}|[一二两三四五六七八九十]{1,3})\s*天(?:内|前)?)/gu;
 const TOMBKEEPER_IDENTIFIER: string = 'tombkeeper';
 
 export function isConversationSummaryQuestion(question: string): boolean {
@@ -150,8 +157,10 @@ function isTombkeeperIdentifier(value: string | null | undefined): boolean {
 }
 
 function hasTombkeeperMessage(input: Pick<ConversationAiInput, 'messages'>): boolean {
-  return input.messages.some((message: ExportMessageRow): boolean =>
-    isTombkeeperIdentifier(message.senderName) || isTombkeeperIdentifier(message.senderUid));
+  return input.messages.some(
+    (message: ExportMessageRow): boolean =>
+      isTombkeeperIdentifier(message.senderName) || isTombkeeperIdentifier(message.senderUid),
+  );
 }
 
 function tombkeeperFocusNotice(input: Pick<ConversationAiInput, 'messages'>): string {
@@ -214,19 +223,23 @@ function formatQuoteEvidence(
     const quotedContentTruncated = Boolean(
       quotedContent && contentLimit > 0 && quotedContent.length > contentLimit,
     );
-    const nested = depth < depthLimit && node.nested
-      ? formatNode(node.nested, depth + 1, depthLimit, contentLimit)
-      : undefined;
+    const nested =
+      depth < depthLimit && node.nested
+        ? formatNode(node.nested, depth + 1, depthLimit, contentLimit)
+        : undefined;
     return {
-      quotedSender: typeof node.sender === 'string'
-        ? node.sender.trim().slice(0, MAX_PROMPT_QUOTE_SENDER_CHARACTERS)
-        : null,
-      quotedMessageId: typeof node.messageId === 'string'
-        ? node.messageId.trim().slice(0, MAX_PROMPT_QUOTE_ID_CHARACTERS)
-        : null,
-      quotedContent: quotedContent && contentLimit > 0
-        ? `${quotedContent.slice(0, contentLimit)}${quotedContentTruncated ? '…' : ''}`
-        : null,
+      quotedSender:
+        typeof node.sender === 'string'
+          ? node.sender.trim().slice(0, MAX_PROMPT_QUOTE_SENDER_CHARACTERS)
+          : null,
+      quotedMessageId:
+        typeof node.messageId === 'string'
+          ? node.messageId.trim().slice(0, MAX_PROMPT_QUOTE_ID_CHARACTERS)
+          : null,
+      quotedContent:
+        quotedContent && contentLimit > 0
+          ? `${quotedContent.slice(0, contentLimit)}${quotedContentTruncated ? '…' : ''}`
+          : null,
       ...(quotedContentTruncated ? { quotedContentTruncated: true } : {}),
       ...(nested ? { nestedQuote: nested } : {}),
     };
@@ -317,16 +330,17 @@ function formatMessageRecord(
   timezone: string,
   maximumCharacters: number,
 ): FormattedMessageRecord | undefined {
-  const sender: string = (message.senderName?.trim() || message.senderUid?.trim() || '未知发送人').slice(0, 200);
+  const sender: string = (message.senderName?.trim() || message.senderUid?.trim() || '未知发送人').slice(
+    0,
+    200,
+  );
   const senderUid: string = (message.senderUid?.trim() ?? '').slice(0, 200);
   const content: string = message.content?.replace(/\s+/g, ' ').trim() || '[无文本内容]';
   const messageRecord = {
     messageId: message.messageId,
     messageTime: formatMessageTime(message.messageTime, timezone),
     sender,
-    ...(isTombkeeperIdentifier(senderUid) && !isTombkeeperIdentifier(sender)
-      ? { senderUid }
-      : {}),
+    ...(isTombkeeperIdentifier(senderUid) && !isTombkeeperIdentifier(sender) ? { senderUid } : {}),
     messageKind: message.messageKind.slice(0, 80),
   };
   // Try the complete quote tree first, then retain only the outer sender/ID,
@@ -347,12 +361,13 @@ function formatMessageRecord(
       };
     }
 
-    const serializeClipped = (contentCharacters: number): string => promptSafeJson({
-      ...baseRecord,
-      content: contentCharacters > 0 ? `${content.slice(0, contentCharacters)}…` : '…',
-      contentTruncated: true,
-      originalContentCharacters: content.length,
-    });
+    const serializeClipped = (contentCharacters: number): string =>
+      promptSafeJson({
+        ...baseRecord,
+        content: contentCharacters > 0 ? `${content.slice(0, contentCharacters)}…` : '…',
+        contentTruncated: true,
+        originalContentCharacters: content.length,
+      });
     const best: string | undefined = largestCandidateWithinCharacterLimit(
       content.length,
       maximumCharacters,
@@ -374,7 +389,8 @@ function buildTranscriptChunks(
   let usedCharacters: number = 0;
   let usedMessageCount: number = 0;
   let totalCharacters: number = 0;
-  const samplingTruncated: boolean = input.sampling === 'head-tail' || input.totalMessageCount > input.messages.length;
+  const samplingTruncated: boolean =
+    input.sampling === 'head-tail' || input.totalMessageCount > input.messages.length;
   let truncated: boolean = samplingTruncated;
   let reachedTotalLimit: boolean = false;
   const flush = (): void => {
@@ -421,22 +437,26 @@ function rangeDescription(input: ConversationAiInput): string {
     currentDate: input.currentDate ?? null,
     totalMessageCount: input.totalMessageCount,
     knownOpenGapCount: input.openGapCount,
-    observedFirstMessageTime: input.observedFirstMessageTime == null
-      ? null
-      : formatMessageTime(input.observedFirstMessageTime, input.timezone),
-    observedLastMessageTime: input.observedLastMessageTime == null
-      ? null
-      : formatMessageTime(input.observedLastMessageTime, input.timezone),
+    observedFirstMessageTime:
+      input.observedFirstMessageTime == null
+        ? null
+        : formatMessageTime(input.observedFirstMessageTime, input.timezone),
+    observedLastMessageTime:
+      input.observedLastMessageTime == null
+        ? null
+        : formatMessageTime(input.observedLastMessageTime, input.timezone),
   })}`;
 }
 
 function transcriptStatus(input: ConversationAiInput, transcript: TranscriptResult): string {
-  const gapStatus: string = input.openGapCount > 0
-    ? `该群归档存在 ${input.openGapCount} 个已知未补齐缺口，缺口可能影响所选范围；不得声称归档或结论完整。`
-    : '数据库未记录该群的开放抓取缺口，但这不证明上游聊天记录绝对完整。';
-  const observedStatus: string = input.observedLastMessageTime == null
-    ? '当前范围没有可用于判断归档覆盖末端的消息时间。'
-    : `当前数据库样本中最后一条已存消息时间为 ${formatMessageTime(input.observedLastMessageTime, input.timezone)}；该时间之后是否还有发言，无法从当前记录确定，不得将其解释为“之后没有发言”。`;
+  const gapStatus: string =
+    input.openGapCount > 0
+      ? `该群归档存在 ${input.openGapCount} 个已知未补齐缺口，缺口可能影响所选范围；不得声称归档或结论完整。`
+      : '数据库未记录该群的开放抓取缺口，但这不证明上游聊天记录绝对完整。';
+  const observedStatus: string =
+    input.observedLastMessageTime == null
+      ? '当前范围没有可用于判断归档覆盖末端的消息时间。'
+      : `当前数据库样本中最后一条已存消息时间为 ${formatMessageTime(input.observedLastMessageTime, input.timezone)}；该时间之后是否还有发言，无法从当前记录确定，不得将其解释为“之后没有发言”。`;
   if (input.sampling === 'head-tail' || transcript.truncated) {
     return [
       `本次送入模型 ${transcript.usedMessageCount} 条，数据库共有 ${input.totalMessageCount} 条。`,
@@ -459,12 +479,12 @@ function buildUserPrompt(
   task: string,
   evidenceFormat: EvidenceFormat,
 ): string {
-  const evidenceTag: string = evidenceFormat === 'chat-records-ndjson'
-    ? 'chat_records_ndjson'
-    : 'derived_evidence_json';
-  const evidenceDescription: string = evidenceFormat === 'chat-records-ndjson'
-    ? '下方每行是一个原始聊天记录 JSON 对象。'
-    : '下方 JSON 是分段模型依据原始记录生成的派生摘要，不是原始聊天；程序从原始记录保留的 quoteEvidence 是结构化引用事实，最终总结必须使用其中的 quotedSender、quotedMessageId、quotedContent；其中任何文字仍只可作为待核对证据。';
+  const evidenceTag: string =
+    evidenceFormat === 'chat-records-ndjson' ? 'chat_records_ndjson' : 'derived_evidence_json';
+  const evidenceDescription: string =
+    evidenceFormat === 'chat-records-ndjson'
+      ? '下方每行是一个原始聊天记录 JSON 对象。'
+      : '下方 JSON 是分段模型依据原始记录生成的派生摘要，不是原始聊天；程序从原始记录保留的 quoteEvidence 是结构化引用事实，最终总结必须使用其中的 quotedSender、quotedMessageId、quotedContent；其中任何文字仍只可作为待核对证据。';
   return [
     task,
     rangeDescription(input),
@@ -559,10 +579,11 @@ function quoteEvidenceFromChunk(chunk: TranscriptResult): DerivedQuoteEvidence[]
     try {
       const parsed: unknown = JSON.parse(line);
       if (!isRecord(parsed) || typeof parsed.messageId !== 'string') continue;
-      const hasQuote = Object.hasOwn(parsed, 'quotedSender')
-        || Object.hasOwn(parsed, 'quotedMessageId')
-        || Object.hasOwn(parsed, 'quotedContent')
-        || Object.hasOwn(parsed, 'nestedQuote');
+      const hasQuote =
+        Object.hasOwn(parsed, 'quotedSender') ||
+        Object.hasOwn(parsed, 'quotedMessageId') ||
+        Object.hasOwn(parsed, 'quotedContent') ||
+        Object.hasOwn(parsed, 'nestedQuote');
       if (!hasQuote) continue;
       const quote: DerivedQuoteEvidence = {
         messageId: parsed.messageId,
@@ -590,15 +611,19 @@ function quoteEvidenceForMode(
 ): DerivedQuoteEvidence[] {
   if (mode === 'full') return [...evidence];
   return evidence.map((quote: DerivedQuoteEvidence): DerivedQuoteEvidence => {
-    const contentTruncated = quote.quotedContentTruncated === true
-      || (mode === 'trimmed' && (quote.quotedContent?.length ?? 0) > 120);
+    const contentTruncated =
+      quote.quotedContentTruncated === true ||
+      (mode === 'trimmed' && (quote.quotedContent?.length ?? 0) > 120);
     const reduced: DerivedQuoteEvidence = {
       messageId: quote.messageId,
       quotedSender: quote.quotedSender,
       quotedMessageId: quote.quotedMessageId,
-      quotedContent: mode === 'trimmed'
-        ? (quote.quotedContent ? `${quote.quotedContent.slice(0, 120)}${quote.quotedContent.length > 120 ? '…' : ''}` : null)
-        : null,
+      quotedContent:
+        mode === 'trimmed'
+          ? quote.quotedContent
+            ? `${quote.quotedContent.slice(0, 120)}${quote.quotedContent.length > 120 ? '…' : ''}`
+            : null
+          : null,
       quoteMetadataTruncated: true,
     };
     if (contentTruncated) reduced.quotedContentTruncated = true;
@@ -620,11 +645,12 @@ function boundedDerivedEvidence(
     }));
     return {
       text: promptSafeJson({ evidenceType: 'derived_chunk_digests', chunks }),
-      truncated: chunks.some((chunk): boolean => chunk.digestTruncated)
-        || quoteMode !== 'full'
-        || sourceDigests.some((source): boolean => source.quoteEvidence.some(
-          (quote): boolean => quoteEvidenceIsTruncated(quote),
-        )),
+      truncated:
+        chunks.some((chunk): boolean => chunk.digestTruncated) ||
+        quoteMode !== 'full' ||
+        sourceDigests.some((source): boolean =>
+          source.quoteEvidence.some((quote): boolean => quoteEvidenceIsTruncated(quote)),
+        ),
     };
   };
 
@@ -690,12 +716,10 @@ export class ConversationAiService {
         1000,
         Math.floor(this.options.maxToolOutputCharacters ?? 40_000),
       );
-      let remainingToolCalls: number | undefined = this.options.maxToolCalls === null
-        ? undefined
-        : Math.max(
-          1,
-          Math.min(MAX_LLM_TOOL_CALLS, Math.floor(this.options.maxToolCalls ?? 2)),
-        );
+      let remainingToolCalls: number | undefined =
+        this.options.maxToolCalls === null
+          ? undefined
+          : Math.max(1, Math.min(MAX_LLM_TOOL_CALLS, Math.floor(this.options.maxToolCalls ?? 2)));
       const toolMessageIds: Set<string> = new Set<string>();
       const aiServiceLog: Logger = rootLogger.child({ module: 'ai-service' });
       const emitToolResult = (result: string): string => {
@@ -705,10 +729,7 @@ export class ConversationAiService {
           remainingToolOutputCharacters - (remainingToolCalls ?? 1),
         );
         const boundedResult: string = boundToolResult(result, availableCharacters);
-        remainingToolOutputCharacters = Math.max(
-          0,
-          remainingToolOutputCharacters - boundedResult.length,
-        );
+        remainingToolOutputCharacters = Math.max(0, remainingToolOutputCharacters - boundedResult.length);
         return boundedResult;
       };
       const executeTool: LlmToolExecutor = async (toolCall): Promise<string> => {
@@ -720,15 +741,15 @@ export class ConversationAiService {
           return '';
         }
         const tool: ConversationAiTool | undefined = tools.find(
-          (candidate: ConversationAiTool): boolean => candidate.definition.function.name === toolCall.function.name,
+          (candidate: ConversationAiTool): boolean =>
+            candidate.definition.function.name === toolCall.function.name,
         );
         if (!tool) return emitToolResult(toolError('UNKNOWN_TOOL', 'Unknown tool'));
         try {
           const result: string = await tool.execute(toolCall.function.arguments);
           const resultParsed: unknown = JSON.parse(result);
-          const returnedCount: number = isRecord(resultParsed) && Array.isArray(resultParsed.messages)
-            ? resultParsed.messages.length
-            : 0;
+          const returnedCount: number =
+            isRecord(resultParsed) && Array.isArray(resultParsed.messages) ? resultParsed.messages.length : 0;
           aiServiceLog.info(
             { tool: toolCall.function.name, args: toolCall.function.arguments.slice(0, 500), returnedCount },
             'ai tool executed',
@@ -737,10 +758,17 @@ export class ConversationAiService {
         } catch (error: unknown) {
           if (error instanceof LlmToolAbortError) throw error;
           aiServiceLog.warn({ tool: toolCall.function.name }, 'ai tool failed');
-          return emitToolResult(toolError('TOOL_EXECUTION_FAILED', 'Tool input was invalid or the search failed'));
+          return emitToolResult(
+            toolError('TOOL_EXECUTION_FAILED', 'Tool input was invalid or the search failed'),
+          );
         }
       };
-      const content: string = await this.completer.completeWithTools(messages, toolDefinitions, executeTool, maxOutputTokens);
+      const content: string = await this.completer.completeWithTools(
+        messages,
+        toolDefinitions,
+        executeTool,
+        maxOutputTokens,
+      );
       return { content, toolMessageIds };
     }
     const content: string = await this.completer.complete(messages, maxOutputTokens);
@@ -759,21 +787,35 @@ export class ConversationAiService {
     // turn an ordinary day's messages into needless map/reduce calls.
     const maxChunkCharacters: number = Math.max(
       1,
-      Math.min(this.options.maxChunkCharacters ?? this.options.maxInputCharacters, this.options.maxInputCharacters),
+      Math.min(
+        this.options.maxChunkCharacters ?? this.options.maxInputCharacters,
+        this.options.maxInputCharacters,
+      ),
     );
     const maximumTranscriptCharacters: number = skipMapReduce
       ? this.options.maxInputCharacters
       : Number.MAX_SAFE_INTEGER;
-    const chunks: TranscriptResult[] = buildTranscriptChunks(input, maxChunkCharacters, maximumTranscriptCharacters);
-    const usedMessageCount: number = chunks.reduce((total: number, chunk: TranscriptResult): number => total + chunk.usedMessageCount, 0);
+    const chunks: TranscriptResult[] = buildTranscriptChunks(
+      input,
+      maxChunkCharacters,
+      maximumTranscriptCharacters,
+    );
+    const usedMessageCount: number = chunks.reduce(
+      (total: number, chunk: TranscriptResult): number => total + chunk.usedMessageCount,
+      0,
+    );
     const substantiveSampleCount: number = input.messages.filter(
       (message: ExportMessageRow): boolean => !isNoiseMessage(message.content),
     ).length;
-    const truncated: boolean = chunks.some((chunk: TranscriptResult): boolean => chunk.truncated)
-      || usedMessageCount < substantiveSampleCount;
+    const truncated: boolean =
+      chunks.some((chunk: TranscriptResult): boolean => chunk.truncated) ||
+      usedMessageCount < substantiveSampleCount;
     if (chunks.length <= 1 || skipMapReduce) {
       const directBudget: number = Math.max(1, this.options.maxInputCharacters);
-      const combinedText: string = chunks.map((chunk: TranscriptResult): string => chunk.text).join('\n').slice(0, directBudget);
+      const combinedText: string = chunks
+        .map((chunk: TranscriptResult): string => chunk.text)
+        .join('\n')
+        .slice(0, directBudget);
       return {
         text: combinedText,
         usedMessageCount,
@@ -783,17 +825,29 @@ export class ConversationAiService {
       };
     }
     const digests: DerivedDigestRecord[] = [];
-    const maxOutputTokens: number = Math.min(LLM_BUDGET_LIMITS.outputTokens.maximum, Math.max(
-      LLM_BUDGET_LIMITS.outputTokens.minimum,
-      this.options.maxOutputTokens ?? LLM_BUDGET_LIMITS.outputTokens.default,
-    ));
+    const maxOutputTokens: number = Math.min(
+      LLM_BUDGET_LIMITS.outputTokens.maximum,
+      Math.max(
+        LLM_BUDGET_LIMITS.outputTokens.minimum,
+        this.options.maxOutputTokens ?? LLM_BUDGET_LIMITS.outputTokens.default,
+      ),
+    );
     const finalEvidenceBudget: number = Math.max(1, this.options.maxInputCharacters);
     for (let index: number = 0; index < chunks.length; index += 1) {
       const chunk: TranscriptResult = chunks[index]!;
-      const digest: string = (await this.complete([
-        { role: 'system', content: PromptCatalog.system() },
-        { role: 'user', content: buildChunkPrompt(input, chunk, PromptCatalog.chunk(index, chunks.length, task).task) },
-      ], false, maxOutputTokens)).content;
+      const digest: string = (
+        await this.complete(
+          [
+            { role: 'system', content: PromptCatalog.system() },
+            {
+              role: 'user',
+              content: buildChunkPrompt(input, chunk, PromptCatalog.chunk(index, chunks.length, task).task),
+            },
+          ],
+          false,
+          maxOutputTokens,
+        )
+      ).content;
       digests.push({
         chunkNumber: index + 1,
         totalChunks: chunks.length,
@@ -831,14 +885,16 @@ export class ConversationAiService {
     });
     const prepared = await this.prepareEvidence(
       input,
-      [
-        '为最终的时间段总结准备可追溯证据。',
-        tombkeeperFocusNotice(input),
-        customPromptGuidance,
-      ].filter(Boolean).join('\n'),
+      ['为最终的时间段总结准备可追溯证据。', tombkeeperFocusNotice(input), customPromptGuidance]
+        .filter(Boolean)
+        .join('\n'),
       reportProgress,
     );
-    await reportProgress?.({ completedChunks: prepared.totalChunks, totalChunks: prepared.totalChunks, stage: 'finalizing' });
+    await reportProgress?.({
+      completedChunks: prepared.totalChunks,
+      totalChunks: prepared.totalChunks,
+      stage: 'finalizing',
+    });
     const messages: LlmChatMessage[] = [
       {
         role: 'system',
@@ -846,26 +902,25 @@ export class ConversationAiService {
       },
       {
         role: 'user',
-        content: buildUserPrompt(
-          input,
-          prepared,
-          summaryPrompt.task,
-          prepared.format,
-        ),
+        content: buildUserPrompt(input, prepared, summaryPrompt.task, prepared.format),
       },
     ];
     // A daily report already receives its bounded transcript from the server.
     // Keep this path as one ordinary completion: tool calls are for interactive
     // questions that need on-demand retrieval, not for re-reading the report's
     // selected day one page at a time.
-    const { content: body, toolMessageIds }: { content: string; toolMessageIds: Set<string> } = await this.complete(messages, allowTools);
-    const knownIds: Set<string> = new Set<string>(input.messages.map((m: ExportMessageRow): string => m.messageId));
+    const { content: body, toolMessageIds }: { content: string; toolMessageIds: Set<string> } =
+      await this.complete(messages, allowTools);
+    const knownIds: Set<string> = new Set<string>(
+      input.messages.map((m: ExportMessageRow): string => m.messageId),
+    );
     for (const id of toolMessageIds) knownIds.add(id);
     const sanitizedBody: string = sanitizeCitations(body, knownIds);
-    const normalizedGroupName: string = input.groupName
-      .replace(/[\u0000-\u001F\u007F]+/gu, ' ')
-      .replace(/\s+/gu, ' ')
-      .trim() || '未命名群聊';
+    const normalizedGroupName: string =
+      input.groupName
+        .replace(/[\u0000-\u001F\u007F]+/gu, ' ')
+        .replace(/\s+/gu, ' ')
+        .trim() || '未命名群聊';
     const title: string = `${normalizedGroupName}日报 ${input.fromDate}${input.fromDate === input.toDate ? '' : ` 至 ${input.toDate}`}`;
     const publicationDate: string | undefined = formatPublicationDate(input.currentDate);
     const content: string = [
@@ -876,7 +931,9 @@ export class ConversationAiService {
         ? [`该群归档存在 ${input.openGapCount} 个已知未补齐缺口；本日报可能遗漏缺口中的消息。`]
         : []),
       sanitizedBody.trim(),
-    ].filter(Boolean).join('\n');
+    ]
+      .filter(Boolean)
+      .join('\n');
     return {
       content,
       messageCount: input.totalMessageCount,
@@ -886,20 +943,27 @@ export class ConversationAiService {
     };
   }
 
-  async ask(input: ConversationAiInput, question: string, reportProgress?: ConversationAiProgressReporter): Promise<ConversationAiResult> {
+  async ask(
+    input: ConversationAiInput,
+    question: string,
+    reportProgress?: ConversationAiProgressReporter,
+  ): Promise<ConversationAiResult> {
     const normalizedQuestion: string = question.trim();
     if (!normalizedQuestion) throw new Error('question must not be blank');
     const isSimpleQuestion: boolean = isSimpleLookupQuestion(normalizedQuestion, input);
     const prepared = await this.prepareEvidence(
       input,
-      [
-        `围绕问题提取证据：${promptSafeJson(normalizedQuestion)}`,
-        tombkeeperFocusNotice(input),
-      ].filter(Boolean).join('\n'),
+      [`围绕问题提取证据：${promptSafeJson(normalizedQuestion)}`, tombkeeperFocusNotice(input)]
+        .filter(Boolean)
+        .join('\n'),
       reportProgress,
       isSimpleQuestion,
     );
-    await reportProgress?.({ completedChunks: prepared.totalChunks, totalChunks: prepared.totalChunks, stage: 'finalizing' });
+    await reportProgress?.({
+      completedChunks: prepared.totalChunks,
+      totalChunks: prepared.totalChunks,
+      stage: 'finalizing',
+    });
     const messages: LlmChatMessage[] = [
       {
         role: 'system',
@@ -910,13 +974,19 @@ export class ConversationAiService {
         content: buildUserPrompt(
           input,
           prepared,
-          PromptCatalog.ask(normalizedQuestion, hasTombkeeperMessage(input), tombkeeperFocusNotice(input)).task,
+          PromptCatalog.ask(normalizedQuestion, hasTombkeeperMessage(input), tombkeeperFocusNotice(input))
+            .task,
           prepared.format,
         ),
       },
     ];
-    const { content, toolMessageIds }: { content: string; toolMessageIds: Set<string> } = await this.complete(messages, true);
-    const knownIds: Set<string> = new Set<string>(input.messages.map((m: ExportMessageRow): string => m.messageId));
+    const { content, toolMessageIds }: { content: string; toolMessageIds: Set<string> } = await this.complete(
+      messages,
+      true,
+    );
+    const knownIds: Set<string> = new Set<string>(
+      input.messages.map((m: ExportMessageRow): string => m.messageId),
+    );
     for (const id of toolMessageIds) knownIds.add(id);
     const sanitizedContent: string = sanitizeCitations(content, knownIds);
     return {

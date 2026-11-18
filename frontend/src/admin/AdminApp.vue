@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { defineAsyncComponent, provide, ref, computed, onMounted, onUnmounted, watch, watchEffect } from 'vue';
+import {
+  defineAsyncComponent,
+  provide,
+  ref,
+  computed,
+  onMounted,
+  onUnmounted,
+  watch,
+  watchEffect,
+} from 'vue';
 import { useI18n } from 'vue-i18n';
 import AccountCard from './AccountCard.vue';
 import AccountGroupList from './AccountGroupList.vue';
@@ -10,8 +19,15 @@ import { createLatestTask } from '../utils/latest-task';
 import { localizedError } from '../utils/api';
 import { formatNumber, formatTime } from '../utils/format';
 import {
-  archiveAccount, deleteAccountMessages, getAdminStats, listAccountGroups, listManagedAccounts,
-  permanentlyDeleteAccount, restoreAccount, setGroupTracked, updateAccount,
+  archiveAccount,
+  deleteAccountMessages,
+  getAdminStats,
+  listAccountGroups,
+  listManagedAccounts,
+  permanentlyDeleteAccount,
+  restoreAccount,
+  setGroupTracked,
+  updateAccount,
 } from '../api/accounts';
 import type { Account, Group, AdminStats, ManagedAccount } from '../types';
 import type { AuthUser } from '../api/auth';
@@ -50,10 +66,14 @@ const stats = ref<AdminStats | null>(null);
 const errorMsg = ref('');
 const { t } = useI18n({ useScope: 'global' });
 const appVersion = __APP_VERSION__;
-const PATH_TABS = new Map<string, TabId>(Object.entries(TAB_PATHS).map(([tab, path]) => [path, tab as TabId]));
+const PATH_TABS = new Map<string, TabId>(
+  Object.entries(TAB_PATHS).map(([tab, path]) => [path, tab as TabId]),
+);
 const NAV_GROUPS = computed(() => navigationFor(props.currentUser.role));
 const TABS = computed(() => NAV_GROUPS.value.flatMap((group) => group.items));
-function isLazyTab(tab: TabId): boolean { return Boolean(navigationItem(tab).lazy); }
+function isLazyTab(tab: TabId): boolean {
+  return Boolean(navigationItem(tab).lazy);
+}
 const activeTab = ref<TabId>(tabFromPath(window.location.pathname));
 const activeStatisticsSection = ref(statisticsSection(window.location.pathname, window.location.search));
 const sidebarOpen = ref(false);
@@ -139,10 +159,14 @@ function onTabKeydown(e: KeyboardEvent, tab: TabId): void {
   el?.focus();
 }
 
-const selectedAccount = computed(() => accounts.value.find((a) => a.accountId === selectedAccountId.value) ?? null);
+const selectedAccount = computed(
+  () => accounts.value.find((a) => a.accountId === selectedAccountId.value) ?? null,
+);
 const activeAccounts = computed(() => accounts.value.filter((account) => account.archivedAt == null));
 const archivedAccounts = computed(() => accounts.value.filter((account) => account.archivedAt != null));
-const selectedGroups = computed(() => (selectedAccountId.value ? groupsByAccount.value.get(selectedAccountId.value) ?? [] : []));
+const selectedGroups = computed(() =>
+  selectedAccountId.value ? (groupsByAccount.value.get(selectedAccountId.value) ?? []) : [],
+);
 
 // Refresh only the selected account's live group data. Replacing accounts here
 // would reset the settings draft through watch(selectedAccount).
@@ -154,12 +178,21 @@ const statusRefresh = createLatestTask({
     const accountId = selectedAccountId.value;
     return { accountId, groups: await listAccountGroups(accountId, signal) };
   },
-  commit: ({ accountId, groups }) => { groupsByAccount.value.set(accountId, groups); },
-  error: () => { /* Preserve the last good state; the next timer/event retries. */ },
+  commit: ({ accountId, groups }) => {
+    groupsByAccount.value.set(accountId, groups);
+  },
+  error: () => {
+    /* Preserve the last good state; the next timer/event retries. */
+  },
 });
 function canRefreshStatus(): boolean {
-  return activeTab.value === 'accounts' && !document.hidden && !groupMutationBusy
-    && Boolean(selectedAccountId.value) && groupsByAccount.value.has(selectedAccountId.value);
+  return (
+    activeTab.value === 'accounts' &&
+    !document.hidden &&
+    !groupMutationBusy &&
+    Boolean(selectedAccountId.value) &&
+    groupsByAccount.value.has(selectedAccountId.value)
+  );
 }
 function refreshStatus(): void {
   if (canRefreshStatus()) void statusRefresh.refresh();
@@ -187,15 +220,19 @@ useWebSocket((event) => {
   }, 1000);
 });
 
-watch(selectedAccount, (account) => {
-  accountEditLabel.value = account?.label ?? '';
-  accountEditProfileDir.value = account?.profileDir ?? '';
-  accountEditEnabled.value = Number(account?.enabled ?? 1) !== 0;
-  accountEditFeedback.value = '';
-  accountEditFailed.value = false;
-  accountLifecycleFeedback.value = '';
-  accountLifecycleFailed.value = false;
-}, { immediate: true });
+watch(
+  selectedAccount,
+  (account) => {
+    accountEditLabel.value = account?.label ?? '';
+    accountEditProfileDir.value = account?.profileDir ?? '';
+    accountEditEnabled.value = Number(account?.enabled ?? 1) !== 0;
+    accountEditFeedback.value = '';
+    accountEditFailed.value = false;
+    accountLifecycleFeedback.value = '';
+    accountLifecycleFailed.value = false;
+  },
+  { immediate: true },
+);
 
 async function loadGroups(account: Account): Promise<void> {
   cancelStatusRefresh();
@@ -206,14 +243,22 @@ async function ensureGroups(accountId: string): Promise<void> {
   if (!accountId || groupsByAccount.value.has(accountId)) return;
   const pending = groupRequests.get(accountId);
   if (pending) return pending;
-  const request = listAccountGroups(accountId).then((groups) => { groupsByAccount.value.set(accountId, groups); })
-    .finally(() => { groupRequests.delete(accountId); });
+  const request = listAccountGroups(accountId)
+    .then((groups) => {
+      groupsByAccount.value.set(accountId, groups);
+    })
+    .finally(() => {
+      groupRequests.delete(accountId);
+    });
   groupRequests.set(accountId, request);
   return request;
 }
 provide(groupDirectoryKey, { groups: groupsByAccount, ensure: ensureGroups });
 watch(selectedAccountId, (id) => {
-  if (activeTab.value === 'accounts') void ensureGroups(id).catch((err) => { errorMsg.value = localizedError(err); });
+  if (activeTab.value === 'accounts')
+    void ensureGroups(id).catch((err) => {
+      errorMsg.value = localizedError(err);
+    });
 });
 
 async function loadAll(): Promise<void> {
@@ -225,15 +270,18 @@ async function loadAccountsAndStats(): Promise<void> {
   const [accountData, statsData] = await Promise.all([listManagedAccounts('all'), getAdminStats()]);
   accounts.value = accountData;
   stats.value = statsData;
-  if (!selectedAccount.value) selectedAccountId.value = activeAccounts.value[0]?.accountId ?? archivedAccounts.value[0]?.accountId ?? '';
+  if (!selectedAccount.value)
+    selectedAccountId.value =
+      activeAccounts.value[0]?.accountId ?? archivedAccounts.value[0]?.accountId ?? '';
 }
-
 
 async function loadAdminDataOnce(): Promise<void> {
   if (adminDataLoaded.value) return;
   if (adminDataRequest) return adminDataRequest;
   const request = loadAccountsAndStats()
-    .then(() => { adminDataLoaded.value = true; })
+    .then(() => {
+      adminDataLoaded.value = true;
+    })
     .finally(() => {
       if (adminDataRequest === request) adminDataRequest = null;
     });
@@ -266,7 +314,9 @@ async function onSetTracked(accountId: string, groupId: string, tracked: boolean
     const account = accounts.value.find((a) => a.accountId === accountId);
     if (account) await loadGroups(account);
     groupsByAccount.value = new Map(groupsByAccount.value);
-  } finally { groupMutationBusy = false; }
+  } finally {
+    groupMutationBusy = false;
+  }
 }
 
 async function saveSelectedAccount(): Promise<void> {
@@ -335,7 +385,9 @@ async function restoreSelectedAccount(): Promise<void> {
 async function permanentlyDeleteSelectedAccount(): Promise<void> {
   const account = selectedAccount.value;
   if (!account || account.archivedAt == null) return;
-  const confirmation = window.prompt(t('admin.ui.confirmPermanentAccountDelete', { accountId: account.accountId }));
+  const confirmation = window.prompt(
+    t('admin.ui.confirmPermanentAccountDelete', { accountId: account.accountId }),
+  );
   if (confirmation !== account.accountId) return;
   accountLifecycleBusy.value = true;
   accountLifecycleFeedback.value = '';
@@ -370,8 +422,10 @@ onMounted(async () => {
   const mountedTab = tabFromPath(window.location.pathname);
   const normalizedPath = normalizeAdminPath(window.location.pathname);
   const requestedTab = PATH_TABS.get(normalizedPath);
-  const administratorTabDenied = requestedTab != null && isAdminOnlyTab(requestedTab) && props.currentUser.role !== 'admin';
-  const shouldReplacePath = isAdminRootPath(normalizedPath) || !PATH_TABS.has(normalizedPath) || administratorTabDenied;
+  const administratorTabDenied =
+    requestedTab != null && isAdminOnlyTab(requestedTab) && props.currentUser.role !== 'admin';
+  const shouldReplacePath =
+    isAdminRootPath(normalizedPath) || !PATH_TABS.has(normalizedPath) || administratorTabDenied;
   setActiveTab(mountedTab, shouldReplacePath ? 'replace' : 'silent');
   window.addEventListener('popstate', syncTabFromLocation);
   window.addEventListener('keydown', onGlobalKeydown);
@@ -386,7 +440,9 @@ onUnmounted(() => {
   window.removeEventListener('popstate', syncTabFromLocation);
   window.removeEventListener('keydown', onGlobalKeydown);
 });
-watchEffect(() => { document.title = t('admin.title'); });
+watchEffect(() => {
+  document.title = t('admin.title');
+});
 watch(activeTab, (tab) => {
   if (isLazyTab(tab)) {
     errorMsg.value = '';
@@ -407,9 +463,14 @@ watch(activeTab, (tab) => {
           :aria-label="$t('admin.ui.openNav')"
           :title="$t('admin.ui.openNav')"
           @click="sidebarOpen = true"
-        >☰</button>
+        >
+          ☰
+        </button>
         <div class="header-copy">
-          <div class="eyebrow">{{ $t('admin.eyebrow') }} <span class="app-version">{{ $t('common.version', { version: appVersion }) }}</span></div>
+          <div class="eyebrow">
+            {{ $t('admin.eyebrow') }}
+            <span class="app-version">{{ $t('common.version', { version: appVersion }) }}</span>
+          </div>
           <h1>{{ $t('admin.title') }}</h1>
           <p class="header-sub">{{ $t('admin.subtitle') }}</p>
         </div>
@@ -444,7 +505,12 @@ watch(activeTab, (tab) => {
       <aside class="admin-sidebar" :class="{ 'sidebar-open': sidebarOpen }">
         <div class="sidebar-card">
           <div class="sidebar-title">{{ $t('admin.navigation') }}</div>
-          <div class="tab-bar" role="tablist" aria-orientation="vertical" :aria-label="$t('admin.navigationLabel')">
+          <div
+            class="tab-bar"
+            role="tablist"
+            aria-orientation="vertical"
+            :aria-label="$t('admin.navigationLabel')"
+          >
             <section v-for="group in NAV_GROUPS" :key="group.id" class="nav-group">
               <div class="nav-group-label">{{ $t(group.labelKey) }}</div>
               <a
@@ -458,7 +524,8 @@ watch(activeTab, (tab) => {
                 :tabindex="activeTab === tab.id ? 0 : -1"
                 @click="onTabClick($event, tab.id)"
                 @keydown="onTabKeydown($event, tab.id)"
-              ><AdminIcon :name="tab.icon" /><span>{{ $t(tab.labelKey) }}</span></a>
+                ><AdminIcon :name="tab.icon" /><span>{{ $t(tab.labelKey) }}</span></a
+              >
             </section>
           </div>
         </div>
@@ -466,7 +533,9 @@ watch(activeTab, (tab) => {
         <div v-if="activeTab === 'accounts'" class="sidebar-card">
           <div class="sidebar-title">{{ $t('admin.addAccount') }}</div>
           <div class="sidebar-copy">{{ $t('admin.addAccountHelp') }}</div>
-          <button type="button" class="add-account-btn" @click="showAddAccount = true">{{ $t('admin.addAccountButton') }}</button>
+          <button type="button" class="add-account-btn" @click="showAddAccount = true">
+            {{ $t('admin.addAccountButton') }}
+          </button>
         </div>
       </aside>
 
@@ -513,23 +582,47 @@ watch(activeTab, (tab) => {
               <header class="detail-head">
                 <div>
                   <div class="section-kicker">{{ $t('admin.detail') }}</div>
-                  <div class="detail-title">{{ selectedAccount.screenName ?? selectedAccount.label ?? selectedAccount.accountId }}</div>
-                  <div class="detail-sub">{{ selectedAccount.accountId }} · {{ $t('admin.groupCount', { count: selectedGroups.length }) }}</div>
+                  <div class="detail-title">
+                    {{ selectedAccount.screenName ?? selectedAccount.label ?? selectedAccount.accountId }}
+                  </div>
+                  <div class="detail-sub">
+                    {{ selectedAccount.accountId }} ·
+                    {{ $t('admin.groupCount', { count: selectedGroups.length }) }}
+                  </div>
                 </div>
                 <div class="detail-actions">
                   <template v-if="selectedAccount.archivedAt == null">
-                    <button type="button" class="secondary-action" :disabled="accountLifecycleBusy" @click="archiveSelectedAccount">
+                    <button
+                      type="button"
+                      class="secondary-action"
+                      :disabled="accountLifecycleBusy"
+                      @click="archiveSelectedAccount"
+                    >
                       {{ $t('admin.ui.archiveAccount') }}
                     </button>
-                    <button type="button" class="danger-button" @click="onDeleteMessages(selectedAccount.accountId, null)">
+                    <button
+                      type="button"
+                      class="danger-button"
+                      @click="onDeleteMessages(selectedAccount.accountId, null)"
+                    >
                       {{ $t('admin.deleteAccountMessages') }}
                     </button>
                   </template>
                   <template v-else>
-                    <button type="button" class="secondary-action" :disabled="accountLifecycleBusy" @click="restoreSelectedAccount">
+                    <button
+                      type="button"
+                      class="secondary-action"
+                      :disabled="accountLifecycleBusy"
+                      @click="restoreSelectedAccount"
+                    >
                       {{ $t('admin.ui.restoreAccount') }}
                     </button>
-                    <button type="button" class="danger-button" :disabled="accountLifecycleBusy" @click="permanentlyDeleteSelectedAccount">
+                    <button
+                      type="button"
+                      class="danger-button"
+                      :disabled="accountLifecycleBusy"
+                      @click="permanentlyDeleteSelectedAccount"
+                    >
                       {{ $t('admin.ui.permanentlyDeleteAccount') }}
                     </button>
                   </template>
@@ -541,9 +634,15 @@ watch(activeTab, (tab) => {
                 class="account-settings-feedback admin-feedback"
                 :class="{ error: accountLifecycleFailed }"
                 role="status"
-              >{{ accountLifecycleFeedback }}</div>
+              >
+                {{ accountLifecycleFeedback }}
+              </div>
 
-              <form v-if="selectedAccount.archivedAt == null" class="account-settings" @submit.prevent="saveSelectedAccount">
+              <form
+                v-if="selectedAccount.archivedAt == null"
+                class="account-settings"
+                @submit.prevent="saveSelectedAccount"
+              >
                 <div class="section-kicker">{{ $t('admin.ui.accountSettings') }}</div>
                 <div class="account-settings-grid">
                   <label class="settings-field">
@@ -552,11 +651,19 @@ watch(activeTab, (tab) => {
                   </label>
                   <label class="settings-field">
                     <span>{{ $t('admin.ui.accountProfileDir') }}</span>
-                    <input v-model="accountEditProfileDir" class="admin-control" type="text" autocomplete="off" spellcheck="false" />
+                    <input
+                      v-model="accountEditProfileDir"
+                      class="admin-control"
+                      type="text"
+                      autocomplete="off"
+                      spellcheck="false"
+                    />
                   </label>
                   <label class="settings-toggle">
                     <input v-model="accountEditEnabled" type="checkbox" />
-                    <span>{{ accountEditEnabled ? $t('admin.ui.telegram.enabled') : $t('admin.ui.telegram.disabled') }}</span>
+                    <span>{{
+                      accountEditEnabled ? $t('admin.ui.telegram.enabled') : $t('admin.ui.telegram.disabled')
+                    }}</span>
                   </label>
                   <button type="submit" class="save-account-btn admin-btn" :disabled="accountEditBusy">
                     {{ accountEditBusy ? $t('admin.ui.telegram.saving') : $t('admin.ui.saveAccount') }}
@@ -567,13 +674,17 @@ watch(activeTab, (tab) => {
                     :class="{ error: accountEditFailed }"
                     role="status"
                     aria-live="polite"
-                  >{{ accountEditFeedback }}</div>
+                  >
+                    {{ accountEditFeedback }}
+                  </div>
                 </div>
               </form>
 
               <div v-else class="archived-notice admin-form-card">
                 <strong>{{ $t('admin.ui.accountArchivedTitle') }}</strong>
-                <span>{{ $t('admin.ui.accountArchivedAt', { time: formatTime(selectedAccount.archivedAt) }) }}</span>
+                <span>{{
+                  $t('admin.ui.accountArchivedAt', { time: formatTime(selectedAccount.archivedAt) })
+                }}</span>
                 <span>{{ $t('admin.ui.accountArchivedHelp') }}</span>
               </div>
 
@@ -581,7 +692,9 @@ watch(activeTab, (tab) => {
                 v-if="selectedAccount.archivedAt == null"
                 :account="selectedAccount"
                 :groups="selectedGroups"
-                @set-tracked="(groupId, tracked) => onSetTracked(selectedAccount!.accountId, groupId, tracked)"
+                @set-tracked="
+                  (groupId, tracked) => onSetTracked(selectedAccount!.accountId, groupId, tracked)
+                "
                 @delete-messages="onDeleteMessages"
               />
             </section>
@@ -601,8 +714,10 @@ watch(activeTab, (tab) => {
 
         <div v-else-if="activeTab === 'stats'" class="users-panel">
           <StatisticsView
-            :accounts="activeAccounts" :groups-by-account="groupsByAccount"
-            :section="activeStatisticsSection" @update:section="setStatisticsSection"
+            :accounts="activeAccounts"
+            :groups-by-account="groupsByAccount"
+            :section="activeStatisticsSection"
+            @update:section="setStatisticsSection"
           />
         </div>
 
@@ -633,7 +748,6 @@ watch(activeTab, (tab) => {
         <ApiTokenManager v-else-if="activeTab === 'apiTokens'" />
 
         <LlmSettings v-else-if="activeTab === 'llmSettings' && currentUser.role === 'admin'" />
-
       </main>
     </div>
 
@@ -692,8 +806,13 @@ watch(activeTab, (tab) => {
   background: var(--color-wash);
 }
 
-.header-copy { display: grid; gap: 5px; }
-.header-copy h1 { font-size: 26px; }
+.header-copy {
+  display: grid;
+  gap: 5px;
+}
+.header-copy h1 {
+  font-size: 26px;
+}
 .eyebrow {
   font-family: var(--font-family-mono);
   font-size: 9px;
@@ -702,13 +821,22 @@ watch(activeTab, (tab) => {
   color: var(--color-accent);
   font-weight: 600;
 }
-.app-version { margin-left: 8px; color: var(--color-muted); letter-spacing: 0; text-transform: none; }
+.app-version {
+  margin-left: 8px;
+  color: var(--color-muted);
+  letter-spacing: 0;
+  text-transform: none;
+}
 .header-sub {
   color: var(--color-muted);
   font-size: 12.5px;
 }
 
-.page-nav { display: flex; gap: 3px; align-items: center; }
+.page-nav {
+  display: flex;
+  gap: 3px;
+  align-items: center;
+}
 
 .nav-link {
   border: 0;
@@ -719,11 +847,19 @@ watch(activeTab, (tab) => {
   padding: 3px 10px;
   font-size: 11.5px;
   font-weight: 500;
-  transition: background 140ms ease, color 140ms ease;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
 }
 
-.nav-link:hover:not(.active) { background: var(--color-wash); color: var(--color-ink); }
-.nav-link.active { background: var(--color-ink); color: var(--color-panel); }
+.nav-link:hover:not(.active) {
+  background: var(--color-wash);
+  color: var(--color-ink);
+}
+.nav-link.active {
+  background: var(--color-ink);
+  color: var(--color-panel);
+}
 
 /* One bordered strip with hairline-divided cells, mono numerals in ink. */
 .stats-bar {
@@ -744,10 +880,22 @@ watch(activeTab, (tab) => {
   gap: 4px;
 }
 
-.stat-chip:last-child { border-right: 0; }
+.stat-chip:last-child {
+  border-right: 0;
+}
 
-.stat-num { font-family: var(--font-family-mono); font-size: 20px; font-weight: 600; color: var(--color-ink); letter-spacing: -0.04em; }
-.stat-lbl { font-size: 10.5px; color: var(--color-muted); letter-spacing: 0.05em; }
+.stat-num {
+  font-family: var(--font-family-mono);
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--color-ink);
+  letter-spacing: -0.04em;
+}
+.stat-lbl {
+  font-size: 10.5px;
+  color: var(--color-muted);
+  letter-spacing: 0.05em;
+}
 
 .admin-body {
   display: flex;
@@ -814,20 +962,25 @@ watch(activeTab, (tab) => {
   transition: background 140ms ease;
 }
 
-.add-account-btn:hover { background: var(--color-accent-h); }
+.add-account-btn:hover {
+  background: var(--color-accent-h);
+}
 
 .tab-bar {
   display: grid;
   gap: 10px;
 }
 
-.nav-group { display: grid; gap: 2px; }
+.nav-group {
+  display: grid;
+  gap: 2px;
+}
 .nav-group-label {
   padding: 0 12px 4px;
   color: color-mix(in srgb, var(--rail-muted) 80%, transparent);
   font-size: 9px;
   font-weight: 700;
-  letter-spacing: .12em;
+  letter-spacing: 0.12em;
 }
 
 .tab-btn {
@@ -843,10 +996,16 @@ watch(activeTab, (tab) => {
   font-weight: 500;
   text-align: left;
   text-decoration: none;
-  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+  transition:
+    background 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease;
 }
 
-.tab-btn:hover { color: #f3efe5; background: var(--rail-hover); }
+.tab-btn:hover {
+  color: #f3efe5;
+  background: var(--rail-hover);
+}
 .tab-btn.active {
   color: #f3efe5;
   background: var(--rail-active);
@@ -909,7 +1068,13 @@ watch(activeTab, (tab) => {
   padding-right: 2px;
 }
 
-.archived-accounts { display: grid; gap: 7px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--color-line); }
+.archived-accounts {
+  display: grid;
+  gap: 7px;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--color-line);
+}
 
 .account-detail {
   padding: 20px 22px;
@@ -927,9 +1092,23 @@ watch(activeTab, (tab) => {
   gap: 16px;
 }
 
-.detail-title { font-family: var(--font-family-display); font-weight: 500; font-size: 26px; line-height: 1.15; letter-spacing: 0.01em; }
-.detail-sub { color: var(--color-muted); font-size: 12px; margin-top: 2px; }
-.detail-actions { display: flex; gap: 8px; align-items: center; }
+.detail-title {
+  font-family: var(--font-family-display);
+  font-weight: 500;
+  font-size: 26px;
+  line-height: 1.15;
+  letter-spacing: 0.01em;
+}
+.detail-sub {
+  color: var(--color-muted);
+  font-size: 12px;
+  margin-top: 2px;
+}
+.detail-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
 
 .secondary-action {
   border: 1px solid var(--color-line);
@@ -954,11 +1133,24 @@ watch(activeTab, (tab) => {
   white-space: nowrap;
 }
 
-.detail-head .danger-button:hover { background: var(--color-danger-h); }
-.detail-head button:disabled { opacity: .5; cursor: wait; }
+.detail-head .danger-button:hover {
+  background: var(--color-danger-h);
+}
+.detail-head button:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
 
-.archived-notice { display: grid; gap: 5px; color: var(--color-muted); font-size: 12px; }
-.archived-notice strong { color: var(--color-ink); font-size: 14px; }
+.archived-notice {
+  display: grid;
+  gap: 5px;
+  color: var(--color-muted);
+  font-size: 12px;
+}
+.archived-notice strong {
+  color: var(--color-ink);
+  font-size: 14px;
+}
 
 .account-settings {
   display: grid;

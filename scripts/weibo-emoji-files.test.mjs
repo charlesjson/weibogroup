@@ -1,9 +1,5 @@
 import assert from 'node:assert/strict';
-import {
-  parseEmojiAssetUrl,
-  resolveEmojiAssetPath,
-  validateEmojiFilename,
-} from './weibo-emoji-files.mjs';
+import { parseEmojiAssetUrl, resolveEmojiAssetPath, validateEmojiFilename } from './weibo-emoji-files.mjs';
 
 assert.deepEqual(parseEmojiAssetUrl('https://face.t.sinajs.cn/a/2023_%20sprint_org.png'), {
   url: 'https://face.t.sinajs.cn/a/2023_%20sprint_org.png',
@@ -11,7 +7,17 @@ assert.deepEqual(parseEmojiAssetUrl('https://face.t.sinajs.cn/a/2023_%20sprint_o
 });
 assert.equal(resolveEmojiAssetPath('/tmp/weibo-emoji-test', 'ok.gif'), '/tmp/weibo-emoji-test/ok.gif');
 
-for (const value of ['', '.', '..', '../escape.png', 'nested/file.png', 'nested\\file.png', 'bad\u0000.png', '.hidden.png', 'plain.txt']) {
+for (const value of [
+  '',
+  '.',
+  '..',
+  '../escape.png',
+  'nested/file.png',
+  'nested\\file.png',
+  'bad\u0000.png',
+  '.hidden.png',
+  'plain.txt',
+]) {
   assert.throws(() => validateEmojiFilename(value), value || '<empty>');
 }
 for (const url of [

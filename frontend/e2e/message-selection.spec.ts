@@ -78,12 +78,18 @@ test('selects loaded messages, cancels and clears selection when navigating', as
 
 test('preserves selected messages when more history loads', async ({ page }) => {
   await startSelection(page);
-  await page.route('**/api/ui/messages/window?*', async route => {
+  await page.route('**/api/ui/messages/window?*', async (route) => {
     const url = new URL(route.request().url());
     if (!url.searchParams.has('beforeMessageId')) return route.fallback();
-    return route.fulfill({ json: { messages: [{ ...messages[0], messageId: '999', messageTime: 1_700_000_000, content: '更早的消息' }] } });
+    return route.fulfill({
+      json: {
+        messages: [{ ...messages[0], messageId: '999', messageTime: 1_700_000_000, content: '更早的消息' }],
+      },
+    });
   });
-  await page.locator('.messages').evaluate(element => { element.scrollTop = 0; });
+  await page.locator('.messages').evaluate((element) => {
+    element.scrollTop = 0;
+  });
   await page.locator('.messages').hover();
   await page.mouse.wheel(0, -400);
   await expect(page.locator('#message-999')).toBeVisible();
@@ -96,10 +102,12 @@ test('keeps selection controls within a mobile column and localizes them', async
   await startSelection(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByRole('button', { name: '导出选中消息', exact: true })).toBeVisible();
-  expect(await page.locator('.selection-toolbar').evaluate(element => {
-    const rect = element.getBoundingClientRect();
-    return rect.left >= 0 && rect.right <= window.innerWidth && element.scrollWidth <= element.clientWidth;
-  })).toBe(true);
+  expect(
+    await page.locator('.selection-toolbar').evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.left >= 0 && rect.right <= window.innerWidth && element.scrollWidth <= element.clientWidth;
+    }),
+  ).toBe(true);
   await page.getByRole('combobox', { name: '语言' }).selectOption('en');
   await expect(page.getByRole('button', { name: 'Export selected messages', exact: true })).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'Select message 1004', exact: true })).toBeChecked();
@@ -108,7 +116,9 @@ test('keeps selection controls within a mobile column and localizes them', async
 test('keeps floating scroll buttons clear of the selection toolbar', async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 500 });
   await startSelection(page);
-  await page.locator('.messages').evaluate(element => { element.scrollTop = 200; });
+  await page.locator('.messages').evaluate((element) => {
+    element.scrollTop = 200;
+  });
   await expect(page.locator('.scroll-to-top')).toBeVisible();
   const button = await page.locator('.scroll-to-top').boundingBox();
   const toolbar = await page.locator('.selection-toolbar').boundingBox();

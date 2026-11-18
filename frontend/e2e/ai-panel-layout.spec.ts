@@ -2,7 +2,7 @@ import { expect, test, type Page } from 'playwright/test';
 import { assertMountedWithoutErrors, installMockApi } from './support/mock-api';
 
 async function panelWidth(page: Page): Promise<number> {
-  return page.locator('.ai-slot').evaluate(element => element.getBoundingClientRect().width);
+  return page.locator('.ai-slot').evaluate((element) => element.getBoundingClientRect().width);
 }
 
 async function dragDivider(page: Page, distance: number): Promise<void> {
@@ -19,21 +19,36 @@ async function dragDivider(page: Page, distance: number): Promise<void> {
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1000 });
   await installMockApi(page);
-  await page.route('**/api/ui/ai/context', route => route.fulfill({ json: {
-    enabled: true, configured: true, provider: 'custom', baseUrl: 'https://provider.test/v1',
-    model: 'test-model', groupName: '产品群', from: '2026-10-11', to: '2026-10-11',
-    messageCount: 5, sampledMessageCount: 5, truncated: false, openGapCount: 0,
-  } }));
+  await page.route('**/api/ui/ai/context', (route) =>
+    route.fulfill({
+      json: {
+        enabled: true,
+        configured: true,
+        provider: 'custom',
+        baseUrl: 'https://provider.test/v1',
+        model: 'test-model',
+        groupName: '产品群',
+        from: '2026-10-11',
+        to: '2026-10-11',
+        messageCount: 5,
+        sampledMessageCount: 5,
+        truncated: false,
+        openGapCount: 0,
+      },
+    }),
+  );
   await assertMountedWithoutErrors(page, '/');
 });
 
 test('collapses the desktop assistant and expands it without losing the question draft', async ({ page }) => {
   await page.locator('#ai-question').fill('保留这段提问草稿');
-  const originalChatWidth = await page.locator('.message-column').evaluate(element => element.clientWidth);
+  const originalChatWidth = await page.locator('.message-column').evaluate((element) => element.clientWidth);
   await page.locator('.ai-panel-collapse').click();
   await expect(page.locator('.ai-panel')).not.toBeVisible();
   await expect(page.locator('.ai-toggle-btn')).toHaveAttribute('aria-expanded', 'false');
-  expect(await page.locator('.message-column').evaluate(element => element.clientWidth)).toBeGreaterThan(originalChatWidth + 300);
+  expect(await page.locator('.message-column').evaluate((element) => element.clientWidth)).toBeGreaterThan(
+    originalChatWidth + 300,
+  );
   await page.getByRole('button', { name: '展开 AI 助手' }).click();
   await expect(page.locator('.ai-panel')).toBeVisible();
   await expect(page.locator('#ai-question')).toHaveValue('保留这段提问草稿');
@@ -55,12 +70,16 @@ test('resizes by dragging, remembers the width and resets with a double-click', 
   await expect.poll(() => panelWidth(page)).toBe(360);
 });
 
-test('bounds resizing and adapts to a smaller window without losing the preferred width', async ({ page }) => {
+test('bounds resizing and adapts to a smaller window without losing the preferred width', async ({
+  page,
+}) => {
   await dragDivider(page, 700);
   await expect.poll(() => panelWidth(page)).toBe(640);
   await page.setViewportSize({ width: 1024, height: 1000 });
   await expect.poll(() => panelWidth(page)).toBeLessThanOrEqual(290);
-  expect(await page.locator('.message-column').evaluate(element => element.clientWidth)).toBeGreaterThanOrEqual(280);
+  expect(
+    await page.locator('.message-column').evaluate((element) => element.clientWidth),
+  ).toBeGreaterThanOrEqual(280);
   await page.setViewportSize({ width: 1600, height: 1000 });
   await expect.poll(() => panelWidth(page)).toBe(640);
   await dragDivider(page, -800);

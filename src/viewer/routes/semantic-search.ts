@@ -9,7 +9,9 @@ import {
 } from '../contracts/semantic-search.js';
 
 export function registerSemanticSearchRoutes(app: FastifyInstance, context: ViewerContext): void {
-  registerContractRoute(app, getSemanticSearchStatusContract, {}, async (request) => context.semanticSearch.status(requirePrincipal(request).userId));
+  registerContractRoute(app, getSemanticSearchStatusContract, {}, async (request) =>
+    context.semanticSearch.status(requirePrincipal(request).userId),
+  );
 
   registerContractRoute(app, runSemanticSearchIndexContract, {}, async (request, reply) => {
     if (!requireAdministrator(request, reply)) return reply;

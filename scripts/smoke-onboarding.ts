@@ -20,7 +20,12 @@ async function main(): Promise<void> {
   console.log('created session', session.id);
 
   let stop = false;
-  const loop = runOnboardingLoop(db, config, () => {}, () => stop);
+  const loop = runOnboardingLoop(
+    db,
+    config,
+    () => {},
+    () => stop,
+  );
 
   const deadline = Date.now() + 60_000;
   let captured = false;
@@ -28,7 +33,10 @@ async function main(): Promise<void> {
     await new Promise((r) => setTimeout(r, 2000));
     const s = await db.onboarding.getSession(session.id);
     console.log('status:', s?.status, 'qr:', s?.qrImage ? `${s.qrImage.length} bytes` : 'none');
-    if (s?.qrImage && s.status === 'awaiting_scan') { captured = true; break; }
+    if (s?.qrImage && s.status === 'awaiting_scan') {
+      captured = true;
+      break;
+    }
     if (s && ['failed', 'expired', 'canceled'].includes(s.status)) break;
   }
 
@@ -41,4 +49,7 @@ async function main(): Promise<void> {
   process.exit(captured ? 0 : 1);
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

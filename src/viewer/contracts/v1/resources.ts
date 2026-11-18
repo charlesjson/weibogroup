@@ -69,7 +69,8 @@ export const searchMatchSchema = {
       type: 'array',
       description: 'Character offsets into the original named message field.',
       items: {
-        type: 'object', additionalProperties: false,
+        type: 'object',
+        additionalProperties: false,
         required: ['field', 'start', 'end', 'matchedText'],
         properties: {
           field: { type: 'string', enum: ['content', 'senderName', 'senderUid'] },
@@ -86,26 +87,56 @@ export const searchExecutionSchema = {
   type: 'object',
   additionalProperties: false,
   required: [
-    'requestedMode', 'appliedMode', 'semanticApplied', 'fallbackReason',
-    'embeddingModel', 'candidateLimit', 'semanticCandidateCount', 'candidateSetTruncated',
+    'requestedMode',
+    'appliedMode',
+    'semanticApplied',
+    'fallbackReason',
+    'embeddingModel',
+    'candidateLimit',
+    'semanticCandidateCount',
+    'candidateSetTruncated',
   ],
   properties: {
-    requestedMode: { type: 'string', enum: ['lexical', 'semantic', 'hybrid'], description: 'Search mode requested by the caller.' },
-    appliedMode: { type: 'string', enum: ['lexical', 'semantic', 'hybrid'], description: 'Search mode actually used after any explicit fallback.' },
-    semanticApplied: { type: 'boolean', description: 'True only when semantic scoring contributed to this page.' },
+    requestedMode: {
+      type: 'string',
+      enum: ['lexical', 'semantic', 'hybrid'],
+      description: 'Search mode requested by the caller.',
+    },
+    appliedMode: {
+      type: 'string',
+      enum: ['lexical', 'semantic', 'hybrid'],
+      description: 'Search mode actually used after any explicit fallback.',
+    },
+    semanticApplied: {
+      type: 'boolean',
+      description: 'True only when semantic scoring contributed to this page.',
+    },
     fallbackReason: {
       anyOf: [
-        { type: 'string', enum: ['not_configured', 'provider_error', 'index_error', 'index_empty', 'no_semantic_terms', 'complex_expression', 'cursor_pinned_lexical'] },
+        {
+          type: 'string',
+          enum: [
+            'not_configured',
+            'provider_error',
+            'index_error',
+            'index_empty',
+            'no_semantic_terms',
+            'complex_expression',
+            'cursor_pinned_lexical',
+          ],
+        },
         { type: 'null' },
       ],
-      description: 'Why the request fell back from semantic/hybrid ranking; null means no fallback was needed.',
+      description:
+        'Why the request fell back from semantic/hybrid ranking; null means no fallback was needed.',
     },
     embeddingModel: { anyOf: [{ type: 'string' }, { type: 'null' }] },
     candidateLimit: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
     semanticCandidateCount: { type: 'integer', minimum: 0 },
     candidateSetTruncated: {
       type: 'boolean',
-      description: 'True when semantic or hybrid ranking was limited to a bounded candidate window; false does not prove archive completeness when indexing has gaps.',
+      description:
+        'True when semantic or hybrid ranking was limited to a bounded candidate window; false does not prove archive completeness when indexing has gaps.',
     },
   },
 } as const;
@@ -114,10 +145,24 @@ export const messageSchema = {
   type: 'object',
   additionalProperties: false,
   required: [
-    'accountId', 'groupId', 'groupName', 'messageId', 'messageTime',
-    'senderUid', 'senderName', 'senderAvatarUrl', 'senderProfileUrl', 'content',
-    'messageType', 'subType', 'mediaType', 'recallStatus', 'isRecalled',
-    'isSystem', 'messageKind', 'assets',
+    'accountId',
+    'groupId',
+    'groupName',
+    'messageId',
+    'messageTime',
+    'senderUid',
+    'senderName',
+    'senderAvatarUrl',
+    'senderProfileUrl',
+    'content',
+    'messageType',
+    'subType',
+    'mediaType',
+    'recallStatus',
+    'isRecalled',
+    'isSystem',
+    'messageKind',
+    'assets',
   ],
   properties: {
     accountId: { type: 'string' },
@@ -160,8 +205,16 @@ export const accountSchema = {
   type: 'object',
   additionalProperties: false,
   required: [
-    'accountId', 'label', 'uid', 'screenName',
-    'avatarUrl', 'enabled', 'archivedAt', 'displayOrder', 'groupCount', 'messageCount',
+    'accountId',
+    'label',
+    'uid',
+    'screenName',
+    'avatarUrl',
+    'enabled',
+    'archivedAt',
+    'displayOrder',
+    'groupCount',
+    'messageCount',
   ],
   properties: {
     accountId: { type: 'string' },
@@ -191,9 +244,21 @@ export const groupSchema = {
   type: 'object',
   additionalProperties: false,
   required: [
-    'accountId', 'groupId', 'name', 'tracked', 'displayOrder', 'messageCount',
-    'firstMessageTime', 'lastMessageTime', 'newestMid', 'oldestMid', 'lastPollAt',
-    'gapFilledAt', 'active', 'openGapCount', 'hasOpenGap',
+    'accountId',
+    'groupId',
+    'name',
+    'tracked',
+    'displayOrder',
+    'messageCount',
+    'firstMessageTime',
+    'lastMessageTime',
+    'newestMid',
+    'oldestMid',
+    'lastPollAt',
+    'gapFilledAt',
+    'active',
+    'openGapCount',
+    'hasOpenGap',
   ],
   properties: {
     accountId: { type: 'string' },
@@ -203,24 +268,37 @@ export const groupSchema = {
     displayOrder: nullableInteger,
     messageCount: {
       type: 'integer',
-      description: 'Number of messages currently archived for this group; it may be incomplete when hasOpenGap is true.',
+      description:
+        'Number of messages currently archived for this group; it may be incomplete when hasOpenGap is true.',
     },
     firstMessageTime: {
       ...nullableInteger,
-      description: 'Earliest archived message time as Unix seconds, or null when no timed message is stored; not proof of the upstream history boundary.',
+      description:
+        'Earliest archived message time as Unix seconds, or null when no timed message is stored; not proof of the upstream history boundary.',
     },
     lastMessageTime: {
       ...nullableInteger,
-      description: 'Latest archived message time as Unix seconds, or null when no timed message is stored; not proof that newer upstream history is absent.',
+      description:
+        'Latest archived message time as Unix seconds, or null when no timed message is stored; not proof that newer upstream history is absent.',
     },
     newestMid: nullableString,
     oldestMid: nullableString,
-    lastPollAt: { ...nullableInteger, description: 'Most recent successful poll time as Unix seconds, or null.' },
-    gapFilledAt: { ...nullableInteger, description: 'Most recent recorded gap-fill time as Unix seconds, or null.' },
-    active: { type: 'boolean', description: 'Whether this tracked group has polled within the configured active window.' },
+    lastPollAt: {
+      ...nullableInteger,
+      description: 'Most recent successful poll time as Unix seconds, or null.',
+    },
+    gapFilledAt: {
+      ...nullableInteger,
+      description: 'Most recent recorded gap-fill time as Unix seconds, or null.',
+    },
+    active: {
+      type: 'boolean',
+      description: 'Whether this tracked group has polled within the configured active window.',
+    },
     openGapCount: {
       type: 'integer',
-      description: 'Number of known unfilled crawl gaps. A positive value means archived messages may be incomplete.',
+      description:
+        'Number of known unfilled crawl gaps. A positive value means archived messages may be incomplete.',
     },
     hasOpenGap: {
       type: 'boolean',
@@ -233,11 +311,29 @@ export const userProfileSchema = {
   type: 'object',
   additionalProperties: false,
   required: [
-    'uid', 'screenName', 'gender', 'birthday', 'location', 'education',
-    'workExperience', 'sunshineCredit', 'registeredAt', 'statusesCount',
-    'friendsCount', 'followersCount', 'description', 'profileUrl', 'avatarUrl',
-    'avatarHdUrl', 'weiboLevel', 'memberLevel', 'verified', 'verifiedType',
-    'verifiedReason', 'scrapedAt', 'updatedAt',
+    'uid',
+    'screenName',
+    'gender',
+    'birthday',
+    'location',
+    'education',
+    'workExperience',
+    'sunshineCredit',
+    'registeredAt',
+    'statusesCount',
+    'friendsCount',
+    'followersCount',
+    'description',
+    'profileUrl',
+    'avatarUrl',
+    'avatarHdUrl',
+    'weiboLevel',
+    'memberLevel',
+    'verified',
+    'verifiedType',
+    'verifiedReason',
+    'scrapedAt',
+    'updatedAt',
   ],
   properties: {
     uid: { type: 'string' },
@@ -273,7 +369,8 @@ export const messagePaginationSchema = {
   properties: {
     complete: {
       type: 'boolean',
-      description: 'True when the result set ends on this page and the search candidate set was not truncated.',
+      description:
+        'True when the result set ends on this page and the search candidate set was not truncated.',
     },
     pagesFetched: {
       type: 'integer',
@@ -287,7 +384,8 @@ export const messagePaginationSchema = {
     },
     truncated: {
       type: 'boolean',
-      description: 'True when the search candidate set was truncated. Use nextCursor to determine whether another result page is available.',
+      description:
+        'True when the search candidate set was truncated. Use nextCursor to determine whether another result page is available.',
     },
   },
 } as const;

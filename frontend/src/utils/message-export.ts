@@ -41,9 +41,9 @@ export function buildSelectedMessageExport(
   labels: MessageExportLabels,
   formatTime: (seconds: number | null) => string,
 ): { body: string; contentType: string } {
-  const persisted = messages.filter(message => !message.delivery);
+  const persisted = messages.filter((message) => !message.delivery);
   if (format === 'json') {
-    const rows = persisted.map(message => ({
+    const rows = persisted.map((message) => ({
       messageId: message.messageId,
       accountId: message.accountId,
       groupId: message.groupId,
@@ -61,7 +61,7 @@ export function buildSelectedMessageExport(
   }
   const rows = [
     [labels.messageId, labels.time, labels.senderUid, labels.senderName, labels.messageKind, labels.content],
-    ...persisted.map(message => [
+    ...persisted.map((message) => [
       message.messageId,
       message.messageTime == null ? '' : formatTime(message.messageTime),
       message.senderUid,
@@ -71,7 +71,7 @@ export function buildSelectedMessageExport(
     ]),
   ];
   return {
-    body: '\uFEFF' + rows.map(row => row.map(csvCell).join(',')).join('\r\n'),
+    body: '\uFEFF' + rows.map((row) => row.map(csvCell).join(',')).join('\r\n'),
     contentType: 'text/csv;charset=utf-8',
   };
 }

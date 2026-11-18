@@ -6,7 +6,10 @@ import { BOOTSTRAP_OWNER_ID } from './ownership.js';
 import { createTestDatabase } from './testing.js';
 
 interface QueryPool {
-  query(query: string | { text: string }, values?: unknown[]): Promise<{ rows: Array<Record<string, unknown>> }>;
+  query(
+    query: string | { text: string },
+    values?: unknown[],
+  ): Promise<{ rows: Array<Record<string, unknown>> }>;
 }
 
 interface PlanNode {
@@ -21,7 +24,11 @@ function planNodes(node: PlanNode): PlanNode[] {
   return [node, ...(node.Plans ?? []).flatMap(planNodes)];
 }
 
-async function assertBoundedExtremum(db: ChatDatabase, read: () => Promise<string | undefined>, expected: string) {
+async function assertBoundedExtremum(
+  db: ChatDatabase,
+  read: () => Promise<string | undefined>,
+  expected: string,
+) {
   const pool = (db as unknown as { pool: QueryPool }).pool;
   const original = pool.query.bind(pool);
   let captured: { text: string; values?: unknown[] } | undefined;
@@ -32,13 +39,19 @@ async function assertBoundedExtremum(db: ChatDatabase, read: () => Promise<strin
   };
   try {
     assert.equal(await read(), expected);
-  } finally { pool.query = original; }
+  } finally {
+    pool.query = original;
+  }
   assert.ok(captured);
   const result = await pool.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${captured.text}`, captured.values);
   const plan = (result.rows[0]['QUERY PLAN'] as Array<{ Plan: PlanNode }>)[0].Plan;
-  const inspected = planNodes(plan).filter(node => node['Relation Name'] === 'messages')
-    .reduce((total, node) => total +
-      (node['Actual Rows'] + (node['Rows Removed by Filter'] ?? 0)) * node['Actual Loops'], 0);
+  const inspected = planNodes(plan)
+    .filter((node) => node['Relation Name'] === 'messages')
+    .reduce(
+      (total, node) =>
+        total + (node['Actual Rows'] + (node['Rows Removed by Filter'] ?? 0)) * node['Actual Loops'],
+      0,
+    );
   assert.ok(inspected <= 2, `Message-ID extremum inspected ${inspected} rows`);
 }
 
@@ -47,7 +60,9 @@ test('message ID extrema read bounded rows and account counts do not wait on mes
   const pool = (db as unknown as { pool: Pool }).pool;
   try {
     await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'perf', profileDir: '/tmp/query-performance',
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'perf',
+      profileDir: '/tmp/query-performance',
     });
     await db.groups.upsertGroup('perf', 'g', 'Performance');
     // Bulk fixtures omit write-side work; seed its exact maintained count below.
@@ -57,7 +72,9 @@ test('message ID extrema read bounded rows and account counts do not wait on mes
       SELECT 'perf', 'g', (value * 1000000::bigint)::text, 20001 - value,
         'archived message', '{}'::jsonb, 1, 1 FROM generate_series(1, 20000) AS value`);
     await pool.query('ALTER TABLE messages ENABLE TRIGGER USER');
-    await pool.query("INSERT INTO group_message_counts (account_id, group_id, message_count) VALUES ('perf', 'g', 20000)");
+    await pool.query(
+      "INSERT INTO group_message_counts (account_id, group_id, message_count) VALUES ('perf', 'g', 20000)",
+    );
     const longId = '9'.repeat(45);
     for (const messageId of ['0001', '1', longId, 'text-id']) {
       await db.messages.upsertMessage({ accountId: 'perf', groupId: 'g', messageId, rawJson: {} });
@@ -75,13 +92,22 @@ test('message ID extrema read bounded rows and account counts do not wait on mes
       await blocker.query('BEGIN');
       await blocker.query('LOCK TABLE messages IN ACCESS EXCLUSIVE MODE');
       await pool.query("SET statement_timeout = '2s'");
-      assert.equal((await db.accounts.listAccounts({ ownerUserId: BOOTSTRAP_OWNER_ID }))[0].messageCount, 20004);
-      assert.equal((await db.accounts.listAccountsPage({ ownerUserId: BOOTSTRAP_OWNER_ID, limit: 1 })).accounts[0].messageCount, 20004);
+      assert.equal(
+        (await db.accounts.listAccounts({ ownerUserId: BOOTSTRAP_OWNER_ID }))[0].messageCount,
+        20004,
+      );
+      assert.equal(
+        (await db.accounts.listAccountsPage({ ownerUserId: BOOTSTRAP_OWNER_ID, limit: 1 })).accounts[0]
+          .messageCount,
+        20004,
+      );
       assert.equal((await db.messages.getAdminStats(BOOTSTRAP_OWNER_ID)).totalMessages, 20004);
       assert.equal((await db.messages.getAdminStats('missing-owner')).totalMessages, 0);
     } finally {
       await blocker.query('ROLLBACK');
       blocker.release();
     }
-  } finally { await db.close(); }
+  } finally {
+    await db.close();
+  }
 });

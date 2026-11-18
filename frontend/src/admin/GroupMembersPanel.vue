@@ -36,10 +36,25 @@ async function load(): Promise<void> {
   }
 }
 
-watch(() => [props.accountId, props.groupId], () => { offset.value = 0; load(); }, { immediate: true });
+watch(
+  () => [props.accountId, props.groupId],
+  () => {
+    offset.value = 0;
+    load();
+  },
+  { immediate: true },
+);
 
-function prevPage(): void { offset.value = Math.max(0, offset.value - PAGE); load(); }
-function nextPage(): void { if (offset.value + PAGE < total.value) { offset.value += PAGE; load(); } }
+function prevPage(): void {
+  offset.value = Math.max(0, offset.value - PAGE);
+  load();
+}
+function nextPage(): void {
+  if (offset.value + PAGE < total.value) {
+    offset.value += PAGE;
+    load();
+  }
+}
 
 function genderIcon(g: string | undefined): string {
   if (g === 'm') return '♂';
@@ -75,12 +90,7 @@ function formatFollowers(count: number): string {
     <div v-else-if="errorMsg" class="panel-empty panel-error">{{ errorMsg }}</div>
     <div v-else-if="!members.length" class="panel-empty">{{ $t('admin.ui.membersEmpty') }}</div>
     <div v-else class="member-table">
-      <div
-        v-for="m in members"
-        :key="m.uid"
-        class="member-row"
-        @click="selectedProfile = m"
-      >
+      <div v-for="m in members" :key="m.uid" class="member-row" @click="selectedProfile = m">
         <img
           class="member-avatar"
           :src="proxiedAvatarUrl(accountId, m.avatarUrl) || fallbackAvatar(m.screenName)"
@@ -89,12 +99,16 @@ function formatFollowers(count: number): string {
         <div class="member-info">
           <span class="member-name">{{ m.screenName ?? m.uid }}</span>
           <span v-if="m.verified" class="badge-v">V</span>
-          <span v-if="genderIcon(m.gender)" class="member-gender" :class="m.gender">{{ genderIcon(m.gender) }}</span>
+          <span v-if="genderIcon(m.gender)" class="member-gender" :class="m.gender">{{
+            genderIcon(m.gender)
+          }}</span>
         </div>
         <div class="member-meta">
           <span v-if="m.location" class="meta-tag">{{ m.location }}</span>
           <span v-if="m.weiboLevel != null" class="meta-tag">Lv.{{ m.weiboLevel }}</span>
-          <span v-if="m.followersCount != null" class="meta-tag">{{ formatFollowers(m.followersCount) }}</span>
+          <span v-if="m.followersCount != null" class="meta-tag">{{
+            formatFollowers(m.followersCount)
+          }}</span>
         </div>
       </div>
     </div>
@@ -123,7 +137,11 @@ function formatFollowers(count: number): string {
   gap: 8px;
 }
 
-.panel-title { font-size: 12px; font-weight: 600; color: var(--color-muted); }
+.panel-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-muted);
+}
 
 .panel-pager {
   display: flex;
@@ -144,17 +162,28 @@ function formatFollowers(count: number): string {
   line-height: 1.2;
 }
 
-.panel-pager button:disabled { opacity: 0.4; pointer-events: none; }
+.panel-pager button:disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
 
-.panel-loading, .panel-empty {
+.panel-loading,
+.panel-empty {
   text-align: center;
   color: var(--color-muted);
   font-size: 12px;
   padding: 16px 0;
 }
-.panel-error { color: var(--color-warn); }
+.panel-error {
+  color: var(--color-warn);
+}
 
-.member-table { display: grid; gap: 4px; max-height: 380px; overflow-y: auto; }
+.member-table {
+  display: grid;
+  gap: 4px;
+  max-height: 380px;
+  overflow-y: auto;
+}
 
 .member-row {
   display: flex;
@@ -166,7 +195,9 @@ function formatFollowers(count: number): string {
   transition: background 120ms;
 }
 
-.member-row:hover { background: var(--color-wash); }
+.member-row:hover {
+  background: var(--color-wash);
+}
 
 .member-avatar {
   width: 32px;
@@ -185,7 +216,10 @@ function formatFollowers(count: number): string {
   flex-shrink: 0;
 }
 
-.member-name { font-size: 13px; font-weight: 500; }
+.member-name {
+  font-size: 13px;
+  font-weight: 500;
+}
 
 .badge-v {
   background: var(--color-accent);
@@ -196,9 +230,15 @@ function formatFollowers(count: number): string {
   padding: 1px 4px;
 }
 
-.member-gender { font-size: 12px; }
-.member-gender.m { color: #3b82f6; }
-.member-gender.f { color: #ec4899; }
+.member-gender {
+  font-size: 12px;
+}
+.member-gender.m {
+  color: #3b82f6;
+}
+.member-gender.f {
+  color: #ec4899;
+}
 
 .member-meta {
   display: flex;

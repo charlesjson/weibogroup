@@ -6,10 +6,7 @@ import { statsTimeseries } from '../api/admin';
 import type { Account, Group } from '../types';
 import { formatNumber } from '../utils/format';
 import AccountGroupFilter from './AccountGroupFilter.vue';
-import TimeSeriesBarChart, {
-  type TimeSeriesBucket,
-  type TimeSeriesPeriod,
-} from './TimeSeriesBarChart.vue';
+import TimeSeriesBarChart, { type TimeSeriesBucket, type TimeSeriesPeriod } from './TimeSeriesBarChart.vue';
 
 const props = defineProps<{
   accounts: Account[];
@@ -30,9 +27,17 @@ const request = createLatestTask<TimeSeriesBucket[]>({
     if (filterGroupId.value) params.set('groupId', filterGroupId.value);
     return statsTimeseries<TimeSeriesBucket>(params, signal);
   },
-  commit: (value) => { buckets.value = value; },
-  error: (err) => { buckets.value = []; errorMsg.value = localizedError(err, 'admin.ui.statsLoadFailed'); },
-  pending: (value) => { loading.value = value; if (value) errorMsg.value = ''; },
+  commit: (value) => {
+    buckets.value = value;
+  },
+  error: (err) => {
+    buckets.value = [];
+    errorMsg.value = localizedError(err, 'admin.ui.statsLoadFailed');
+  },
+  pending: (value) => {
+    loading.value = value;
+    if (value) errorMsg.value = '';
+  },
 });
 const load = request.run;
 onUnmounted(request.cancel);
@@ -47,9 +52,30 @@ onMounted(load);
       <fieldset class="admin-fieldset">
         <legend>{{ $t('admin.ui.keywordPeriodLabel') }}</legend>
         <div class="period-switch admin-segmented">
-          <button type="button" :class="{ active: period === 'daily' }" :aria-pressed="period === 'daily'" @click="period = 'daily'">{{ $t('admin.ui.periodDaily') }}</button>
-          <button type="button" :class="{ active: period === 'weekly' }" :aria-pressed="period === 'weekly'" @click="period = 'weekly'">{{ $t('admin.ui.periodWeekly') }}</button>
-          <button type="button" :class="{ active: period === 'monthly' }" :aria-pressed="period === 'monthly'" @click="period = 'monthly'">{{ $t('admin.ui.periodMonthly') }}</button>
+          <button
+            type="button"
+            :class="{ active: period === 'daily' }"
+            :aria-pressed="period === 'daily'"
+            @click="period = 'daily'"
+          >
+            {{ $t('admin.ui.periodDaily') }}
+          </button>
+          <button
+            type="button"
+            :class="{ active: period === 'weekly' }"
+            :aria-pressed="period === 'weekly'"
+            @click="period = 'weekly'"
+          >
+            {{ $t('admin.ui.periodWeekly') }}
+          </button>
+          <button
+            type="button"
+            :class="{ active: period === 'monthly' }"
+            :aria-pressed="period === 'monthly'"
+            @click="period = 'monthly'"
+          >
+            {{ $t('admin.ui.periodMonthly') }}
+          </button>
         </div>
       </fieldset>
       <div class="filter-row">
@@ -70,7 +96,18 @@ onMounted(load);
       :empty-message="$t('admin.ui.noData')"
     >
       <template #footer="{ buckets: displayedBuckets }">
-        {{ $t('admin.ui.totalMessagesPeriod', { messages: formatNumber(displayedBuckets.reduce((sum, bucket) => sum + bucket.count, 0)), count: displayedBuckets.length, unit: period === 'daily' ? $t('admin.ui.days') : period === 'weekly' ? $t('admin.ui.weeks') : $t('admin.ui.months') }) }}
+        {{
+          $t('admin.ui.totalMessagesPeriod', {
+            messages: formatNumber(displayedBuckets.reduce((sum, bucket) => sum + bucket.count, 0)),
+            count: displayedBuckets.length,
+            unit:
+              period === 'daily'
+                ? $t('admin.ui.days')
+                : period === 'weekly'
+                  ? $t('admin.ui.weeks')
+                  : $t('admin.ui.months'),
+          })
+        }}
       </template>
     </TimeSeriesBarChart>
   </div>
@@ -100,11 +137,17 @@ onMounted(load);
 }
 
 @media (max-width: 840px) {
-  .chart-controls { grid-template-columns: 1fr; }
-  .period-switch { min-width: 0; }
+  .chart-controls {
+    grid-template-columns: 1fr;
+  }
+  .period-switch {
+    min-width: 0;
+  }
 }
 
 @media (max-width: 560px) {
-  .filter-row { grid-template-columns: 1fr; }
+  .filter-row {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

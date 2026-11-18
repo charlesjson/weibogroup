@@ -5,8 +5,8 @@ import { rootLogger } from '../../logger.js';
 
 const log = rootLogger.child({ module: 'asset-cache' });
 
-const DB_TTL_MS = 7 * 24 * 60 * 60 * 1000;   // 7 days in PostgreSQL
-const REDIS_TTL_S = 60 * 60;                   // 1 hour in Redis
+const DB_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days in PostgreSQL
+const REDIS_TTL_S = 60 * 60; // 1 hour in Redis
 
 // Strip expiry/signature query params from sinaimg.cn URLs so the same
 // avatar image hits the same cache key even when the signed URL rotates.
@@ -16,7 +16,9 @@ function normalizeCacheKey(rawUrl: string, namespace: string): string {
     if (parsed.hostname.endsWith('.sinaimg.cn')) {
       return `${namespace}:${parsed.protocol}//${parsed.hostname}${parsed.pathname}`;
     }
-  } catch { /* ignore malformed URLs */ }
+  } catch {
+    /* ignore malformed URLs */
+  }
   return `${namespace}:${rawUrl}`;
 }
 
@@ -50,12 +52,17 @@ export async function createAssetCache(
     try {
       await Promise.race([
         client.connect(),
-        new Promise<void>((_, reject: (reason?: unknown) => void) => setTimeout(() => reject(new Error('timeout')), connectTimeoutMs)),
+        new Promise<void>((_, reject: (reason?: unknown) => void) =>
+          setTimeout(() => reject(new Error('timeout')), connectTimeoutMs),
+        ),
       ]);
       redis = client;
       log.info('redis connected for asset caching');
     } catch (err) {
-      log.warn({ err: err instanceof Error ? err.message : String(err) }, 'redis unavailable, using database cache only');
+      log.warn(
+        { err: err instanceof Error ? err.message : String(err) },
+        'redis unavailable, using database cache only',
+      );
       client.destroy();
     }
   }
@@ -102,7 +109,11 @@ export async function createAssetCache(
       // L1: Redis (best-effort)
       if (redis?.isOpen) {
         try {
-          const payload = JSON.stringify({ ct: entry.contentType, d: entry.data.toString('base64'), p: permanent });
+          const payload = JSON.stringify({
+            ct: entry.contentType,
+            d: entry.data.toString('base64'),
+            p: permanent,
+          });
           await redis.set(`proxy_cache:${key}`, payload, { EX: REDIS_TTL_S });
         } catch (err) {
           log.warn({ err: err instanceof Error ? err.message : String(err) }, 'redis set error');
@@ -111,11 +122,17 @@ export async function createAssetCache(
     },
 
     evictExpired(): void {
-      void db.messages.evictExpiredCachedAssets().then((evicted) => {
-        if (evicted > 0) log.info({ evicted }, 'evicted expired entries from PostgreSQL cache');
-      }).catch((error: unknown) => {
-        log.warn({ errorType: error instanceof Error ? error.name : typeof error }, 'asset cache eviction failed');
-      });
+      void db.messages
+        .evictExpiredCachedAssets()
+        .then((evicted) => {
+          if (evicted > 0) log.info({ evicted }, 'evicted expired entries from PostgreSQL cache');
+        })
+        .catch((error: unknown) => {
+          log.warn(
+            { errorType: error instanceof Error ? error.name : typeof error },
+            'asset cache eviction failed',
+          );
+        });
     },
 
     async close(): Promise<void> {

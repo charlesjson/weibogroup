@@ -23,7 +23,8 @@ function partsFor(epochSeconds: number, timeZone: string): Record<string, string
 /** Calendar arithmetic over a YYYY-MM-DD civil date, independent of local machine time. */
 export function addCalendarDays(date: string, days: number): string {
   const parsed = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(date);
-  if (!parsed || !Number.isSafeInteger(days)) throw new Error('date must be YYYY-MM-DD and days must be an integer');
+  if (!parsed || !Number.isSafeInteger(days))
+    throw new Error('date must be YYYY-MM-DD and days must be an integer');
   const [, year, month, day] = parsed;
   const instant = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day) + days));
   return [

@@ -1,12 +1,7 @@
 import { lookup } from 'node:dns/promises';
 import { connect as connectTls, type TLSSocket } from 'node:tls';
 import { SocksClient } from 'socks';
-import {
-  Agent,
-  ProxyAgent,
-  type Dispatcher,
-  type buildConnector,
-} from 'undici';
+import { Agent, ProxyAgent, type Dispatcher, type buildConnector } from 'undici';
 import type { ProxyConfig } from '../../notify/proxy.js';
 
 function proxyUrl(proxy: ProxyConfig): URL {

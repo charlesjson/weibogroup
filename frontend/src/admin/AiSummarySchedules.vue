@@ -58,9 +58,9 @@ const expandedRunScheduleIds = new Set<string>();
 let loadRevision = 0;
 let runLoadRevision = 0;
 
-const selectedGroups: ComputedRef<Group[]> = computed(() => (
-  accountId.value ? props.groupsByAccount.get(accountId.value) ?? [] : []
-));
+const selectedGroups: ComputedRef<Group[]> = computed(() =>
+  accountId.value ? (props.groupsByAccount.get(accountId.value) ?? []) : [],
+);
 
 function accountLabel(id: string): string {
   const account = props.accounts.find((candidate) => candidate.accountId === id);
@@ -74,32 +74,85 @@ function groupLabel(id: string): string {
 async function loadPromptProfiles(): Promise<void> {
   try {
     promptProfiles.value = await listAiPromptProfiles();
-    profileDrafts.value = Object.fromEntries(promptProfiles.value.map((profile) => [profile.id, { name: profile.name, promptOverlay: profile.promptOverlay }]));
-  } catch (error) { profileError.value = localizedError(error, 'admin.ui.aiSchedules.error'); }
+    profileDrafts.value = Object.fromEntries(
+      promptProfiles.value.map((profile) => [
+        profile.id,
+        { name: profile.name, promptOverlay: profile.promptOverlay },
+      ]),
+    );
+  } catch (error) {
+    profileError.value = localizedError(error, 'admin.ui.aiSchedules.error');
+  }
 }
 async function savePromptProfile(): Promise<void> {
   if (!profileName.value.trim() || profileSaving.value) return;
   profileSaving.value = true;
-  try { await createAiPromptProfile({ name: profileName.value.trim(), promptOverlay: profileOverlay.value.trim() }); profileName.value = ''; profileOverlay.value = ''; await loadPromptProfiles(); }
-  catch (error) { profileError.value = localizedError(error, 'admin.ui.aiSchedules.error'); }
-  finally { profileSaving.value = false; }
+  try {
+    await createAiPromptProfile({
+      name: profileName.value.trim(),
+      promptOverlay: profileOverlay.value.trim(),
+    });
+    profileName.value = '';
+    profileOverlay.value = '';
+    await loadPromptProfiles();
+  } catch (error) {
+    profileError.value = localizedError(error, 'admin.ui.aiSchedules.error');
+  } finally {
+    profileSaving.value = false;
+  }
 }
-async function setPromptDefault(profile: AiPromptProfile): Promise<void> { try { profileSaving.value = true; await updateAiPromptProfile(profile.id, { isDefault: true }); await loadPromptProfiles(); } catch (error) { profileError.value = localizedError(error, 'admin.ui.aiSchedules.error'); } finally { profileSaving.value = false; } }
+async function setPromptDefault(profile: AiPromptProfile): Promise<void> {
+  try {
+    profileSaving.value = true;
+    await updateAiPromptProfile(profile.id, { isDefault: true });
+    await loadPromptProfiles();
+  } catch (error) {
+    profileError.value = localizedError(error, 'admin.ui.aiSchedules.error');
+  } finally {
+    profileSaving.value = false;
+  }
+}
 async function removePromptProfile(profile: AiPromptProfile): Promise<void> {
   if (!window.confirm(t('admin.ui.aiSchedules.confirmDeleteProfile', { name: profile.name }))) return;
-  try { profileSaving.value = true; await deleteAiPromptProfile(profile.id); await loadPromptProfiles(); } catch (error) { profileError.value = localizedError(error, 'admin.ui.aiSchedules.error'); } finally { profileSaving.value = false; }
+  try {
+    profileSaving.value = true;
+    await deleteAiPromptProfile(profile.id);
+    await loadPromptProfiles();
+  } catch (error) {
+    profileError.value = localizedError(error, 'admin.ui.aiSchedules.error');
+  } finally {
+    profileSaving.value = false;
+  }
 }
 async function editPromptProfile(profile: AiPromptProfile): Promise<void> {
   const draft = profileDrafts.value[profile.id];
   if (!draft || !draft.name.trim() || profileSaving.value) return;
-  try { profileSaving.value = true; await updateAiPromptProfile(profile.id, { name: draft.name.trim(), promptOverlay: draft.promptOverlay.trim() }); await loadPromptProfiles(); } catch (error) { profileError.value = localizedError(error, 'admin.ui.aiSchedules.error'); } finally { profileSaving.value = false; }
+  try {
+    profileSaving.value = true;
+    await updateAiPromptProfile(profile.id, {
+      name: draft.name.trim(),
+      promptOverlay: draft.promptOverlay.trim(),
+    });
+    await loadPromptProfiles();
+  } catch (error) {
+    profileError.value = localizedError(error, 'admin.ui.aiSchedules.error');
+  } finally {
+    profileSaving.value = false;
+  }
 }
 
 function resetScheduleDrafts(nextSchedules: readonly AiSummarySchedule[]): void {
-  scheduleDrafts.value = Object.fromEntries(nextSchedules.map((schedule) => [
-    schedule.id,
-    { time: schedule.time, timezone: schedule.timezone, prompt: schedule.prompt ?? '', promptProfileId: schedule.promptProfileId },
-  ]));
+  scheduleDrafts.value = Object.fromEntries(
+    nextSchedules.map((schedule) => [
+      schedule.id,
+      {
+        time: schedule.time,
+        timezone: schedule.timezone,
+        prompt: schedule.prompt ?? '',
+        promptProfileId: schedule.promptProfileId,
+      },
+    ]),
+  );
 }
 
 function retainRunState(nextSchedules: readonly AiSummarySchedule[]): void {
@@ -193,27 +246,33 @@ async function runScheduleMutation(
 async function createSchedule(): Promise<void> {
   if (!accountId.value || !groupId.value) return;
   await runScheduleMutation(
-    () => createAiSummarySchedule({
-      accountId: accountId.value,
-      groupId: groupId.value,
-      ...(scheduleTime.value.trim() ? { time: scheduleTime.value.trim() } : {}),
-      ...(scheduleTimezone.value.trim() ? { timezone: scheduleTimezone.value.trim() } : {}),
-      ...(schedulePrompt.value.trim() ? { prompt: schedulePrompt.value.trim() } : {}),
-      promptProfileId: schedulePromptProfileId.value,
-    }),
-    () => { schedulePrompt.value = ''; schedulePromptProfileId.value = null; },
+    () =>
+      createAiSummarySchedule({
+        accountId: accountId.value,
+        groupId: groupId.value,
+        ...(scheduleTime.value.trim() ? { time: scheduleTime.value.trim() } : {}),
+        ...(scheduleTimezone.value.trim() ? { timezone: scheduleTimezone.value.trim() } : {}),
+        ...(schedulePrompt.value.trim() ? { prompt: schedulePrompt.value.trim() } : {}),
+        promptProfileId: schedulePromptProfileId.value,
+      }),
+    () => {
+      schedulePrompt.value = '';
+      schedulePromptProfileId.value = null;
+    },
   );
 }
 
 async function saveSchedule(schedule: AiSummarySchedule): Promise<void> {
   const draft = scheduleDrafts.value[schedule.id];
   if (!draft) return;
-  await runScheduleMutation(() => updateAiSummarySchedule(schedule.id, {
-    time: draft.time.trim(),
-    timezone: draft.timezone.trim(),
-    prompt: draft.prompt.trim() || null,
-    promptProfileId: draft.promptProfileId,
-  }));
+  await runScheduleMutation(() =>
+    updateAiSummarySchedule(schedule.id, {
+      time: draft.time.trim(),
+      timezone: draft.timezone.trim(),
+      prompt: draft.prompt.trim() || null,
+      promptProfileId: draft.promptProfileId,
+    }),
+  );
 }
 
 async function setScheduleEnabled(schedule: AiSummarySchedule, enabled: boolean): Promise<void> {
@@ -255,11 +314,17 @@ watch(
   { immediate: true },
 );
 
-watch([accountId, groupId], () => {
-  resetRunState();
-  void loadSchedules();
-}, { immediate: true });
-onMounted(() => { void loadPromptProfiles(); });
+watch(
+  [accountId, groupId],
+  () => {
+    resetRunState();
+    void loadSchedules();
+  },
+  { immediate: true },
+);
+onMounted(() => {
+  void loadPromptProfiles();
+});
 onUnmounted(() => {
   loadRevision += 1;
   runLoadRevision += 1;
@@ -273,20 +338,65 @@ onUnmounted(() => {
       <p>{{ $t('admin.ui.aiSchedules.profilesHelp') }}</p>
       <p v-if="profileError" class="admin-feedback error">{{ profileError }}</p>
       <div class="admin-form-grid">
-        <input v-model="profileName" class="admin-control" maxlength="80" :placeholder="$t('admin.ui.aiSchedules.profileName')" :aria-label="$t('admin.ui.aiSchedules.profileName')" />
-        <textarea v-model="profileOverlay" class="admin-control" maxlength="2000" :placeholder="$t('admin.ui.aiSchedules.profileOverlay')" :aria-label="$t('admin.ui.aiSchedules.profileOverlay')" />
-        <button class="admin-btn" type="button" :disabled="profileSaving" @click="savePromptProfile">{{ $t('admin.ui.aiSchedules.profileCreate') }}</button>
+        <input
+          v-model="profileName"
+          class="admin-control"
+          maxlength="80"
+          :placeholder="$t('admin.ui.aiSchedules.profileName')"
+          :aria-label="$t('admin.ui.aiSchedules.profileName')"
+        />
+        <textarea
+          v-model="profileOverlay"
+          class="admin-control"
+          maxlength="2000"
+          :placeholder="$t('admin.ui.aiSchedules.profileOverlay')"
+          :aria-label="$t('admin.ui.aiSchedules.profileOverlay')"
+        />
+        <button class="admin-btn" type="button" :disabled="profileSaving" @click="savePromptProfile">
+          {{ $t('admin.ui.aiSchedules.profileCreate') }}
+        </button>
       </div>
       <small>{{ $t('admin.ui.aiSchedules.profilesUntrusted') }}</small>
       <ul>
         <li v-for="profile in promptProfiles" :key="profile.id">
-          <input v-model="profileDrafts[profile.id].name" class="admin-control" maxlength="80" :aria-label="`${profile.name} ${$t('admin.ui.aiSchedules.profileName')}`" />
-          <textarea v-model="profileDrafts[profile.id].promptOverlay" class="admin-control" maxlength="2000" :aria-label="`${profile.name} ${$t('admin.ui.aiSchedules.profileOverlay')}`" />
+          <input
+            v-model="profileDrafts[profile.id].name"
+            class="admin-control"
+            maxlength="80"
+            :aria-label="`${profile.name} ${$t('admin.ui.aiSchedules.profileName')}`"
+          />
+          <textarea
+            v-model="profileDrafts[profile.id].promptOverlay"
+            class="admin-control"
+            maxlength="2000"
+            :aria-label="`${profile.name} ${$t('admin.ui.aiSchedules.profileOverlay')}`"
+          />
           <strong>@v{{ profile.version }}</strong>
           <span v-if="profile.isDefault">★</span>
-          <button class="admin-btn secondary" type="button" :disabled="profileSaving" @click="editPromptProfile(profile)">{{ $t('admin.ui.aiSchedules.profileSave') }}</button>
-          <button class="admin-btn secondary" type="button" :disabled="profileSaving" @click="setPromptDefault(profile)">{{ $t('admin.ui.aiSchedules.profileDefault') }}</button>
-          <button class="admin-btn danger" type="button" :disabled="profileSaving" @click="removePromptProfile(profile)">{{ $t('admin.ui.aiSchedules.delete') }}</button>
+          <button
+            class="admin-btn secondary"
+            type="button"
+            :disabled="profileSaving"
+            @click="editPromptProfile(profile)"
+          >
+            {{ $t('admin.ui.aiSchedules.profileSave') }}
+          </button>
+          <button
+            class="admin-btn secondary"
+            type="button"
+            :disabled="profileSaving"
+            @click="setPromptDefault(profile)"
+          >
+            {{ $t('admin.ui.aiSchedules.profileDefault') }}
+          </button>
+          <button
+            class="admin-btn danger"
+            type="button"
+            :disabled="profileSaving"
+            @click="removePromptProfile(profile)"
+          >
+            {{ $t('admin.ui.aiSchedules.delete') }}
+          </button>
         </li>
       </ul>
     </section>
@@ -296,7 +406,9 @@ onUnmounted(() => {
         <h2>{{ $t('admin.ui.aiSchedules.title') }}</h2>
         <p>{{ $t('admin.ui.aiSchedules.help') }}</p>
       </div>
-      <span class="schedule-count"><strong>{{ schedules.length }}</strong></span>
+      <span class="schedule-count"
+        ><strong>{{ schedules.length }}</strong></span
+      >
     </header>
 
     <form class="ai-schedule-create admin-form admin-form-card" @submit.prevent="createSchedule">
@@ -338,7 +450,15 @@ onUnmounted(() => {
             :disabled="saving"
           />
         </label>
-        <label class="admin-field"><span class="admin-field-label">{{ $t('admin.ui.aiSchedules.profileSelect') }}</span><select v-model="schedulePromptProfileId" class="admin-control"><option :value="null">{{ $t('admin.ui.aiSchedules.profileNone') }}</option><option v-for="profile in promptProfiles" :key="profile.id" :value="profile.id">{{ profile.name }} @v{{ profile.version }}</option></select></label>
+        <label class="admin-field"
+          ><span class="admin-field-label">{{ $t('admin.ui.aiSchedules.profileSelect') }}</span
+          ><select v-model="schedulePromptProfileId" class="admin-control">
+            <option :value="null">{{ $t('admin.ui.aiSchedules.profileNone') }}</option>
+            <option v-for="profile in promptProfiles" :key="profile.id" :value="profile.id">
+              {{ profile.name }} @v{{ profile.version }}
+            </option>
+          </select></label
+        >
       </div>
       <div class="admin-form-actions create-actions">
         <button class="admin-btn" type="submit" :disabled="!accountId || !groupId || saving">
@@ -361,8 +481,12 @@ onUnmounted(() => {
       >
         <header class="schedule-card-header">
           <div>
-            <div class="schedule-scope">{{ accountLabel(schedule.accountId) }} · {{ groupLabel(schedule.groupId) }}</div>
-            <strong>{{ schedule.enabled ? $t('admin.ui.aiSchedules.enabled') : $t('admin.ui.aiSchedules.disabled') }}</strong>
+            <div class="schedule-scope">
+              {{ accountLabel(schedule.accountId) }} · {{ groupLabel(schedule.groupId) }}
+            </div>
+            <strong>{{
+              schedule.enabled ? $t('admin.ui.aiSchedules.enabled') : $t('admin.ui.aiSchedules.disabled')
+            }}</strong>
             <small>{{ $t('admin.ui.aiSchedules.nextRun', { date: schedule.nextRunDate }) }}</small>
           </div>
           <label class="schedule-switch">
@@ -380,26 +504,62 @@ onUnmounted(() => {
           <div class="admin-form-grid schedule-edit-grid">
             <label class="admin-field">
               <span class="admin-field-label">{{ $t('admin.ui.aiSchedules.time') }}</span>
-              <input v-model="scheduleDrafts[schedule.id].time" class="admin-control" type="time" required :disabled="saving" />
+              <input
+                v-model="scheduleDrafts[schedule.id].time"
+                class="admin-control"
+                type="time"
+                required
+                :disabled="saving"
+              />
             </label>
             <label class="admin-field">
               <span class="admin-field-label">{{ $t('admin.ui.aiSchedules.timezone') }}</span>
-              <input v-model="scheduleDrafts[schedule.id].timezone" class="admin-control" type="text" required :disabled="saving" />
+              <input
+                v-model="scheduleDrafts[schedule.id].timezone"
+                class="admin-control"
+                type="text"
+                required
+                :disabled="saving"
+              />
             </label>
             <label class="admin-field schedule-prompt-field">
               <span class="admin-field-label">{{ $t('admin.ui.aiSchedules.prompt') }}</span>
-              <textarea v-model="scheduleDrafts[schedule.id].prompt" class="admin-control" rows="3" maxlength="2000" :disabled="saving" />
+              <textarea
+                v-model="scheduleDrafts[schedule.id].prompt"
+                class="admin-control"
+                rows="3"
+                maxlength="2000"
+                :disabled="saving"
+              />
             </label>
-            <label class="admin-field"><span class="admin-field-label">{{ $t('admin.ui.aiSchedules.profileSelect') }}</span><select v-model="scheduleDrafts[schedule.id].promptProfileId" class="admin-control"><option :value="null">{{ $t('admin.ui.aiSchedules.profileNone') }}</option><option v-for="profile in promptProfiles" :key="profile.id" :value="profile.id">{{ profile.name }} @v{{ profile.version }}</option></select></label>
+            <label class="admin-field"
+              ><span class="admin-field-label">{{ $t('admin.ui.aiSchedules.profileSelect') }}</span
+              ><select v-model="scheduleDrafts[schedule.id].promptProfileId" class="admin-control">
+                <option :value="null">{{ $t('admin.ui.aiSchedules.profileNone') }}</option>
+                <option v-for="profile in promptProfiles" :key="profile.id" :value="profile.id">
+                  {{ profile.name }} @v{{ profile.version }}
+                </option>
+              </select></label
+            >
           </div>
           <div class="admin-form-actions schedule-actions">
-            <button class="admin-btn secondary" type="button" :disabled="saving || !schedule.enabled" @click="triggerSchedule(schedule)">
+            <button
+              class="admin-btn secondary"
+              type="button"
+              :disabled="saving || !schedule.enabled"
+              @click="triggerSchedule(schedule)"
+            >
               {{ $t('admin.ui.aiSchedules.trigger') }}
             </button>
             <button class="admin-btn" type="button" :disabled="saving" @click="saveSchedule(schedule)">
               {{ $t('admin.ui.aiSchedules.save') }}
             </button>
-            <button class="admin-btn danger" type="button" :disabled="saving" @click="removeSchedule(schedule)">
+            <button
+              class="admin-btn danger"
+              type="button"
+              :disabled="saving"
+              @click="removeSchedule(schedule)"
+            >
               {{ $t('admin.ui.aiSchedules.delete') }}
             </button>
           </div>
@@ -407,11 +567,15 @@ onUnmounted(() => {
 
         <details class="schedule-runs" @toggle="onRunsToggle($event, schedule.id)">
           <summary>{{ $t('admin.ui.aiSchedules.runs') }}</summary>
-          <p v-if="scheduleRunStates[schedule.id] === 'loading'" class="runs-state">{{ $t('common.loading') }}</p>
+          <p v-if="scheduleRunStates[schedule.id] === 'loading'" class="runs-state">
+            {{ $t('common.loading') }}
+          </p>
           <p
             v-else-if="scheduleRunStates[schedule.id] === 'loaded' && !scheduleRuns[schedule.id]?.length"
             class="runs-state"
-          >{{ $t('admin.ui.aiSchedules.runsEmpty') }}</p>
+          >
+            {{ $t('admin.ui.aiSchedules.runsEmpty') }}
+          </p>
           <article v-for="run in scheduleRuns[schedule.id] ?? []" :key="run.id" class="schedule-run">
             <div class="schedule-run-heading">
               <strong>{{ run.summaryDate }}</strong>
@@ -419,9 +583,18 @@ onUnmounted(() => {
             </div>
             <p v-if="run.error" class="run-error">{{ run.error }}</p>
             <p v-else-if="run.job?.error" class="run-error">{{ run.job.error }}</p>
-            <small v-if="run.job" class="runs-state">{{ run.job.promptTemplateId }}@v{{ run.job.promptTemplateVersion }}<span v-if="run.job.promptProfileName"> · {{ run.job.promptProfileName }}@v{{ run.job.promptProfileVersion }}</span></small>
+            <small v-if="run.job" class="runs-state"
+              >{{ run.job.promptTemplateId }}@v{{ run.job.promptTemplateVersion
+              }}<span v-if="run.job.promptProfileName">
+                · {{ run.job.promptProfileName }}@v{{ run.job.promptProfileVersion }}</span
+              ></small
+            >
             <div v-if="run.job?.content" class="run-answer">
-              <AiAnswer :content="run.job.content" :account-id="schedule.accountId" :group-id="schedule.groupId" />
+              <AiAnswer
+                :content="run.job.content"
+                :account-id="schedule.accountId"
+                :group-id="schedule.groupId"
+              />
             </div>
           </article>
         </details>
@@ -431,45 +604,170 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.ai-schedules-admin { display: grid; gap: 16px; min-width: 0; }
-.ai-schedules-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.ai-schedules-heading h2 { margin: 2px 0 5px; font-size: 22px; }
-.ai-schedules-heading p { color: var(--color-muted); font-size: 12px; line-height: 1.55; }
-.schedule-count { color: var(--color-muted); font-family: var(--font-family-mono); font-size: 12px; }
-.schedule-count strong { color: var(--color-ink); font-size: 18px; }
-.schedule-create-grid { grid-template-columns: repeat(4, minmax(150px, 1fr)); }
-.schedule-prompt-field { grid-column: 1 / -1; }
-.create-actions { justify-content: flex-start; }
-.schedule-empty { padding: 42px 16px; border: 1px dashed var(--color-line); border-radius: 10px; color: var(--color-muted); text-align: center; }
-.schedule-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 14px; align-items: start; }
-.ai-schedule-card { display: grid; gap: 16px; }
-.ai-schedule-card.disabled { opacity: .68; }
-.schedule-card-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
-.schedule-card-header > div { display: grid; gap: 4px; }
-.schedule-card-header small { color: var(--color-muted); font-size: 11px; }
-.schedule-scope { color: var(--color-accent); font-size: 11px; font-weight: 700; }
-.schedule-switch { display: flex; align-items: center; gap: 6px; color: var(--color-muted); font-size: 12px; white-space: nowrap; }
-.schedule-edit-grid { grid-template-columns: minmax(130px, .7fr) minmax(220px, 1.3fr); }
-.schedule-actions { justify-content: flex-start; }
-.admin-btn.danger { border: 1px solid var(--color-danger); background: transparent; color: var(--color-danger); }
-.admin-btn.danger:hover:not(:disabled) { background: var(--color-danger); color: #fff; }
-.schedule-runs { border-top: 1px solid var(--color-line); padding-top: 12px; }
-.schedule-runs summary { cursor: pointer; color: var(--color-muted); font-size: 12px; font-weight: 600; }
-.runs-state { margin-top: 10px; color: var(--color-muted); font-size: 12px; }
-.schedule-run { display: grid; gap: 8px; margin-top: 10px; padding: 10px 12px; border-left: 3px solid var(--color-line); background: var(--color-panel); }
-.schedule-run-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.schedule-run-heading small { color: var(--color-muted); font-size: 11px; }
-.run-error { color: var(--color-danger); font-size: 12px; }
-.run-answer { max-height: 300px; overflow: auto; font-size: 12px; line-height: 1.6; }
+.ai-schedules-admin {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.ai-schedules-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.ai-schedules-heading h2 {
+  margin: 2px 0 5px;
+  font-size: 22px;
+}
+.ai-schedules-heading p {
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.schedule-count {
+  color: var(--color-muted);
+  font-family: var(--font-family-mono);
+  font-size: 12px;
+}
+.schedule-count strong {
+  color: var(--color-ink);
+  font-size: 18px;
+}
+.schedule-create-grid {
+  grid-template-columns: repeat(4, minmax(150px, 1fr));
+}
+.schedule-prompt-field {
+  grid-column: 1 / -1;
+}
+.create-actions {
+  justify-content: flex-start;
+}
+.schedule-empty {
+  padding: 42px 16px;
+  border: 1px dashed var(--color-line);
+  border-radius: 10px;
+  color: var(--color-muted);
+  text-align: center;
+}
+.schedule-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr));
+  gap: 14px;
+  align-items: start;
+}
+.ai-schedule-card {
+  display: grid;
+  gap: 16px;
+}
+.ai-schedule-card.disabled {
+  opacity: 0.68;
+}
+.schedule-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+.schedule-card-header > div {
+  display: grid;
+  gap: 4px;
+}
+.schedule-card-header small {
+  color: var(--color-muted);
+  font-size: 11px;
+}
+.schedule-scope {
+  color: var(--color-accent);
+  font-size: 11px;
+  font-weight: 700;
+}
+.schedule-switch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.schedule-edit-grid {
+  grid-template-columns: minmax(130px, 0.7fr) minmax(220px, 1.3fr);
+}
+.schedule-actions {
+  justify-content: flex-start;
+}
+.admin-btn.danger {
+  border: 1px solid var(--color-danger);
+  background: transparent;
+  color: var(--color-danger);
+}
+.admin-btn.danger:hover:not(:disabled) {
+  background: var(--color-danger);
+  color: #fff;
+}
+.schedule-runs {
+  border-top: 1px solid var(--color-line);
+  padding-top: 12px;
+}
+.schedule-runs summary {
+  cursor: pointer;
+  color: var(--color-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.runs-state {
+  margin-top: 10px;
+  color: var(--color-muted);
+  font-size: 12px;
+}
+.schedule-run {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--color-line);
+  background: var(--color-panel);
+}
+.schedule-run-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.schedule-run-heading small {
+  color: var(--color-muted);
+  font-size: 11px;
+}
+.run-error {
+  color: var(--color-danger);
+  font-size: 12px;
+}
+.run-answer {
+  max-height: 300px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.6;
+}
 
 @media (max-width: 960px) {
-  .schedule-create-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .schedule-create-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 720px) {
-  .ai-schedules-heading { display: grid; }
-  .schedule-create-grid, .schedule-edit-grid { grid-template-columns: 1fr; }
-  .schedule-prompt-field { grid-column: auto; }
-  .schedule-card-header { align-items: flex-start; flex-direction: column; }
+  .ai-schedules-heading {
+    display: grid;
+  }
+  .schedule-create-grid,
+  .schedule-edit-grid {
+    grid-template-columns: 1fr;
+  }
+  .schedule-prompt-field {
+    grid-column: auto;
+  }
+  .schedule-card-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
 }
 </style>

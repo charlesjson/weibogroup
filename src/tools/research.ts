@@ -36,16 +36,19 @@ function shouldCaptureUrl(url: string): boolean {
   return interestingUrl.test(url) && !staticExtensions.test(url);
 }
 
-async function responsePayload(response: Response): Promise<Pick<CaptureEvent, 'responseJson' | 'responseText'>> {
+async function responsePayload(
+  response: Response,
+): Promise<Pick<CaptureEvent, 'responseJson' | 'responseText'>> {
   const contentType = response.headers()['content-type'] || '';
 
   try {
     if (contentType.includes('json') || /(?:^|[?&])(?:callback|__rnd|_)=/.test(response.url())) {
       const text = await response.text();
       const trimmed = text.trim();
-      const jsonText = trimmed.startsWith('{') || trimmed.startsWith('[')
-        ? trimmed
-        : trimmed.replace(/^[^(]*\(/, '').replace(/\);\s*$/, '');
+      const jsonText =
+        trimmed.startsWith('{') || trimmed.startsWith('[')
+          ? trimmed
+          : trimmed.replace(/^[^(]*\(/, '').replace(/\);\s*$/, '');
       try {
         return { responseJson: JSON.parse(jsonText) };
       } catch {
@@ -94,17 +97,32 @@ function attachCapture(page: Page, events: CaptureEvent[]): void {
   page.on('websocket', (ws: WebSocket) => {
     events.push({ at: now(), kind: 'websocket', url: ws.url() });
     ws.on('framesent', (frame) => {
-      events.push({ at: now(), kind: 'ws-frame', url: ws.url(), wsDirection: 'sent', wsPayload: safeText(String(frame.payload)) });
+      events.push({
+        at: now(),
+        kind: 'ws-frame',
+        url: ws.url(),
+        wsDirection: 'sent',
+        wsPayload: safeText(String(frame.payload)),
+      });
     });
     ws.on('framereceived', (frame) => {
-      events.push({ at: now(), kind: 'ws-frame', url: ws.url(), wsDirection: 'received', wsPayload: safeText(String(frame.payload)) });
+      events.push({
+        at: now(),
+        kind: 'ws-frame',
+        url: ws.url(),
+        wsDirection: 'received',
+        wsPayload: safeText(String(frame.payload)),
+      });
     });
   });
 }
 
 async function waitForLogin(page: Page): Promise<void> {
   for (let i = 0; i < 120; i += 1) {
-    const text = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '');
+    const text = await page
+      .locator('body')
+      .innerText({ timeout: 2000 })
+      .catch(() => '');
     if (!/登录|手机号|二维码|验证码/.test(text) || /聊天|消息|群|联系人/.test(text)) return;
     log.info('waiting for login in the browser window');
     await page.waitForTimeout(3000);
@@ -150,7 +168,7 @@ async function main(): Promise<void> {
 
   const events: CaptureEvent[] = [];
   const context = await launchWeiboContext(config, String(account.profileDir || config.profileDir));
-  const page = context.pages()[0] || await context.newPage();
+  const page = context.pages()[0] || (await context.newPage());
   attachCapture(page, events);
 
   await page.goto(config.chatUrl, { waitUntil: 'domcontentloaded' });
@@ -164,16 +182,25 @@ async function main(): Promise<void> {
     await page.waitForTimeout(10_000);
   }
 
-  const bodyText = await page.locator('body').innerText({ timeout: 5000 }).catch(() => '');
+  const bodyText = await page
+    .locator('body')
+    .innerText({ timeout: 5000 })
+    .catch(() => '');
   const title = await page.title().catch(() => '');
   const capturePath = join(config.captureDir, `weibo-chat-${Date.now()}.json`);
-  writeFileSync(capturePath, JSON.stringify({ title, url: page.url(), bodyText: safeText(bodyText), events }, null, 2));
+  writeFileSync(
+    capturePath,
+    JSON.stringify({ title, url: page.url(), bodyText: safeText(bodyText), events }, null, 2),
+  );
   log.info({ capturePath }, 'wrote capture');
   log.info('browser remains open, press Ctrl+C to stop');
 
   process.on('SIGINT', async () => {
     const finalPath = join(config.captureDir, `weibo-chat-final-${Date.now()}.json`);
-    writeFileSync(finalPath, JSON.stringify({ title: await page.title().catch(() => ''), url: page.url(), events }, null, 2));
+    writeFileSync(
+      finalPath,
+      JSON.stringify({ title: await page.title().catch(() => ''), url: page.url(), events }, null, 2),
+    );
     await context.close();
     await db.close();
     process.exit(0);

@@ -1,5 +1,9 @@
 import { resolveLlmConfig, type ResolvedLlmConfig } from './llm-settings.js';
-import { AI_WRITE_RESULT_UNCERTAIN, AI_WRITE_RESULT_UNCERTAIN_MESSAGE, type AiAnalysisJob } from '../db/repo/ai-analysis-jobs.js';
+import {
+  AI_WRITE_RESULT_UNCERTAIN,
+  AI_WRITE_RESULT_UNCERTAIN_MESSAGE,
+  type AiAnalysisJob,
+} from '../db/repo/ai-analysis-jobs.js';
 import {
   ConversationAiService,
   isConversationSenderQuestion,
@@ -30,7 +34,10 @@ import {
   createConversationSearchTool,
   type ConversationSearchToolOptions,
 } from '../viewer/services/ai-search-tool.js';
-import { createConversationSendTool, type ConversationMessageSender } from '../viewer/services/ai-send-tool.js';
+import {
+  createConversationSendTool,
+  type ConversationMessageSender,
+} from '../viewer/services/ai-send-tool.js';
 
 type ConversationAnalysisResponse = ConversationAiResult & { sampledMessageCount: number };
 type ConversationAnalysisOutcome =
@@ -56,7 +63,9 @@ export function promptOperationForJob(
   if (snapshot !== 'legacy-ask-routing') return snapshot;
   const question = job.question ?? '';
   const range = resolveQuestionHistoryRange(job.question ?? undefined, job.toDate, timezone);
-  return range?.kind === 'approved' && isConversationSummaryQuestion(question) && !isConversationSenderQuestion(question)
+  return range?.kind === 'approved' &&
+    isConversationSummaryQuestion(question) &&
+    !isConversationSenderQuestion(question)
     ? 'summary'
     : 'ask';
 }
@@ -66,7 +75,10 @@ function toolOutputCharacterBudget(config: ResolvedLlmConfig): number {
 }
 
 function searchResultCharacterBudget(config: ResolvedLlmConfig): number {
-  return Math.max(5000, Math.floor(toolOutputCharacterBudget(config) / SEARCH_RESULT_BUDGET_PARTITIONS) - 100);
+  return Math.max(
+    5000,
+    Math.floor(toolOutputCharacterBudget(config) / SEARCH_RESULT_BUDGET_PARTITIONS) - 100,
+  );
 }
 
 function createConversationAiService(
@@ -99,7 +111,8 @@ function createConversationAiService(
 }
 
 function providerFailure(error: unknown): AiConversationError {
-  const providerError = error instanceof LlmProviderError || error instanceof LlmToolAbortError ? error : undefined;
+  const providerError =
+    error instanceof LlmProviderError || error instanceof LlmToolAbortError ? error : undefined;
   const code = providerError?.code ?? 'LLM_PROVIDER_ERROR';
   const detail = providerError?.message ?? 'The LLM provider did not return a usable answer';
   return { statusCode: code === 'LLM_PROVIDER_TIMEOUT' ? 504 : 502, body: createApiError(code, detail) };
@@ -110,8 +123,10 @@ function isHistoricalSummaryRequest(
   questionRange: ReturnType<typeof resolveQuestionHistoryRange> | undefined,
   question: string | undefined,
 ): boolean {
-  return kind === 'summary'
-    || (kind === 'ask' && questionRange?.kind === 'approved' && isConversationSummaryQuestion(question ?? ''));
+  return (
+    kind === 'summary' ||
+    (kind === 'ask' && questionRange?.kind === 'approved' && isConversationSummaryQuestion(question ?? ''))
+  );
 }
 
 async function executeConversationAnalysis(options: {
@@ -132,12 +147,14 @@ async function executeConversationAnalysis(options: {
   const availabilityError = aiAvailabilityError(llmConfig);
   if (availabilityError) return { ok: false, error: availabilityError };
   try {
-    const questionRange = kind === 'ask'
-      ? resolveQuestionHistoryRange(requestBody.question, requestBody.to, timeZone)
-      : undefined;
-    const effectiveRequestBody: AiConversationBody = questionRange?.kind === 'approved'
-      ? { ...requestBody, from: questionRange.range.from, to: questionRange.range.to }
-      : requestBody;
+    const questionRange =
+      kind === 'ask'
+        ? resolveQuestionHistoryRange(requestBody.question, requestBody.to, timeZone)
+        : undefined;
+    const effectiveRequestBody: AiConversationBody =
+      questionRange?.kind === 'approved'
+        ? { ...requestBody, from: questionRange.range.from, to: questionRange.range.to }
+        : requestBody;
     const historicalSummaryRequest = isHistoricalSummaryRequest(kind, questionRange, requestBody.question);
     const loaded: LoadedAiConversation | { error: AiConversationError } = await loadAiConversation(
       effectiveRequestBody,
@@ -148,32 +165,48 @@ async function executeConversationAnalysis(options: {
     );
     if ('error' in loaded) return { ok: false, error: loaded.error };
     if (loaded.input.totalMessageCount === 0 && kind === 'summary') {
-      return { ok: false, error: { statusCode: 400, body: createApiError('NO_MESSAGES', 'The selected time range contains no messages') } };
-    }
-    const completeHistoricalSummary = historicalSummaryRequest
-      && (kind === 'summary' || !isConversationSenderQuestion(requestBody.question ?? ''))
-      && loaded.input.sampling === 'complete'
-      && loaded.sampledMessageCount === loaded.input.totalMessageCount;
-    const searchOptions: ConversationSearchToolOptions = kind === 'summary'
-      || questionRange?.kind === 'unsupported'
-      ? { rangeMode: 'selected-range' }
-      : {
-        rangeMode: 'group-history',
-        ...(questionRange?.kind === 'approved' ? { allowedHistoryRange: questionRange.range } : {}),
-        ...(questionRange?.kind === 'group-archive'
-          ? { defaultRange: 'entire-group-history' as const }
-          : {}),
+      return {
+        ok: false,
+        error: {
+          statusCode: 400,
+          body: createApiError('NO_MESSAGES', 'The selected time range contains no messages'),
+        },
       };
+    }
+    const completeHistoricalSummary =
+      historicalSummaryRequest &&
+      (kind === 'summary' || !isConversationSenderQuestion(requestBody.question ?? '')) &&
+      loaded.input.sampling === 'complete' &&
+      loaded.sampledMessageCount === loaded.input.totalMessageCount;
+    const searchOptions: ConversationSearchToolOptions =
+      kind === 'summary' || questionRange?.kind === 'unsupported'
+        ? { rangeMode: 'selected-range' }
+        : {
+            rangeMode: 'group-history',
+            ...(questionRange?.kind === 'approved' ? { allowedHistoryRange: questionRange.range } : {}),
+            ...(questionRange?.kind === 'group-archive'
+              ? { defaultRange: 'entire-group-history' as const }
+              : {}),
+          };
     const tools: ConversationAiTool[] = [];
     if (kind !== 'summary') {
       if (!completeHistoricalSummary) {
-        tools.push(createConversationSearchTool(loaded.searchScope, context, searchOptions, {
-          maximumResultCharacters: searchResultCharacterBudget(llmConfig),
-        }));
+        tools.push(
+          createConversationSearchTool(loaded.searchScope, context, searchOptions, {
+            maximumResultCharacters: searchResultCharacterBudget(llmConfig),
+          }),
+        );
       }
       tools.push(createConversationMessageCountTool(loaded.searchScope, context, searchOptions));
       if (options.allowSend && options.sendToolContext) {
-        tools.push(createConversationSendTool(options.sendToolContext, loaded.searchScope, options.beforeSend, options.sendMessage));
+        tools.push(
+          createConversationSendTool(
+            options.sendToolContext,
+            loaded.searchScope,
+            options.beforeSend,
+            options.sendMessage,
+          ),
+        );
       }
     }
     const result = await options.operation(
@@ -233,18 +266,27 @@ export class ConversationAnalysisRuntime {
     this.activeJobIds.add(job.id);
     void run()
       .catch((error: unknown): void => {
-        rootLogger.error({
-          err: error instanceof Error ? error.message : String(error),
-          jobId: job.id,
-        }, 'AI runtime failed outside a claimed job');
+        rootLogger.error(
+          {
+            err: error instanceof Error ? error.message : String(error),
+            jobId: job.id,
+          },
+          'AI runtime failed outside a claimed job',
+        );
       })
-      .finally(() => { this.activeJobIds.delete(job.id); });
+      .finally(() => {
+        this.activeJobIds.delete(job.id);
+      });
   }
 
   async resumeJob(job: AiAnalysisJob, nowEpochSeconds?: number): Promise<void> {
     if (job.status === 'running' && !this.isActive(job.id)) {
       const staleBefore = (nowEpochSeconds ?? Math.floor(Date.now() / 1000)) - AI_JOB_STALE_AFTER_SECONDS;
-      const requeued = await this.context.db.aiAnalysisJobs.requeueStale(job.id, job.ownerUserId, staleBefore);
+      const requeued = await this.context.db.aiAnalysisJobs.requeueStale(
+        job.id,
+        job.ownerUserId,
+        staleBefore,
+      );
       if (requeued) this.startJob(requeued);
       return;
     }
@@ -256,7 +298,10 @@ export class ConversationAnalysisRuntime {
     this.recovering = true;
     try {
       const now = Math.floor(Date.now() / 1000);
-      await this.context.db.aiAnalysisJobs.requeueStaleJobs(now - AI_JOB_STALE_AFTER_SECONDS, RECOVERY_BATCH_SIZE);
+      await this.context.db.aiAnalysisJobs.requeueStaleJobs(
+        now - AI_JOB_STALE_AFTER_SECONDS,
+        RECOVERY_BATCH_SIZE,
+      );
       const queued = await this.context.db.aiAnalysisJobs.listQueued(
         RECOVERY_BATCH_SIZE,
         Boolean(this.options.sendToolContext),
@@ -267,7 +312,9 @@ export class ConversationAnalysisRuntime {
         if (this.closed) break;
         if (this.activeJobIds.has(pending.id)) continue;
         const claimed = await this.context.db.aiAnalysisJobs.claimWithinGlobalLimit(
-          pending.id, config.maxConcurrentRequests, Boolean(this.options.sendToolContext),
+          pending.id,
+          config.maxConcurrentRequests,
+          Boolean(this.options.sendToolContext),
         );
         // Either capacity is full or another worker won this row. Both are
         // reasons to yield this pass instead of contending for every queued row.
@@ -275,16 +322,21 @@ export class ConversationAnalysisRuntime {
         this.trackJob(claimed, () => this.runClaimed(claimed, config));
       }
     } catch (error: unknown) {
-      rootLogger.warn({ err: error instanceof Error ? error.message : String(error) }, 'AI runtime recovery failed');
+      rootLogger.warn(
+        { err: error instanceof Error ? error.message : String(error) },
+        'AI runtime recovery failed',
+      );
     } finally {
       this.recovering = false;
     }
   }
 
   private shouldSoftRetry(errorCode: string): boolean {
-    return errorCode === 'LLM_PROVIDER_TIMEOUT'
-      || errorCode === 'LLM_PROVIDER_REQUEST_FAILED'
-      || errorCode === 'LLM_PROVIDER_RESPONSE_READ_FAILED';
+    return (
+      errorCode === 'LLM_PROVIDER_TIMEOUT' ||
+      errorCode === 'LLM_PROVIDER_REQUEST_FAILED' ||
+      errorCode === 'LLM_PROVIDER_RESPONSE_READ_FAILED'
+    );
   }
 
   private async run(pending: AiAnalysisJob): Promise<void> {
@@ -314,9 +366,12 @@ export class ConversationAnalysisRuntime {
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'The analysis job failed unexpectedly';
       const current = await this.context.db.aiAnalysisJobs.getForOwner(job.id, job.ownerUserId);
-      await this.context.db.aiAnalysisJobs.fail(job.id, claimToken,
+      await this.context.db.aiAnalysisJobs.fail(
+        job.id,
+        claimToken,
         current?.writeStartedAt != null ? AI_WRITE_RESULT_UNCERTAIN : 'LLM_PROVIDER_ERROR',
-        current?.writeStartedAt != null ? AI_WRITE_RESULT_UNCERTAIN_MESSAGE : message);
+        current?.writeStartedAt != null ? AI_WRITE_RESULT_UNCERTAIN_MESSAGE : message,
+      );
     } finally {
       clearInterval(heartbeat);
     }
@@ -338,12 +393,13 @@ export class ConversationAnalysisRuntime {
     const promptOperation = promptOperationForJob(job, analysisTimeZone);
     const reportStyleSummary = promptOperation === 'summary';
     const operation: ConversationOperation = reportStyleSummary
-      ? (service, input, reportProgress) => service.summarize(
-        input,
-        reportProgress,
-        job.kind === 'summary' ? job.summaryPrompt ?? undefined : job.question ?? undefined,
-        job.kind !== 'summary',
-      )
+      ? (service, input, reportProgress) =>
+          service.summarize(
+            input,
+            reportProgress,
+            job.kind === 'summary' ? (job.summaryPrompt ?? undefined) : (job.question ?? undefined),
+            job.kind !== 'summary',
+          )
       : (service, input, reportProgress) => service.ask(input, job.question ?? '', reportProgress);
     const outcome = await executeConversationAnalysis({
       requestBody,
@@ -369,7 +425,12 @@ export class ConversationAnalysisRuntime {
     if (!outcome.ok) {
       const current = await this.context.db.aiAnalysisJobs.getForOwner(job.id, job.ownerUserId);
       if (current?.writeStartedAt != null) {
-        await this.context.db.aiAnalysisJobs.fail(job.id, claimToken, AI_WRITE_RESULT_UNCERTAIN, AI_WRITE_RESULT_UNCERTAIN_MESSAGE);
+        await this.context.db.aiAnalysisJobs.fail(
+          job.id,
+          claimToken,
+          AI_WRITE_RESULT_UNCERTAIN,
+          AI_WRITE_RESULT_UNCERTAIN_MESSAGE,
+        );
         return;
       }
       if (this.shouldSoftRetry(outcome.error.body.code) && job.runAttempts < 2) {

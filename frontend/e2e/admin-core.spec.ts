@@ -1,7 +1,15 @@
 import { expect, test } from 'playwright/test';
-import { assertMountedWithoutErrors, groups, installMockApi, openAdminTab, requestJson } from './support/mock-api';
+import {
+  assertMountedWithoutErrors,
+  groups,
+  installMockApi,
+  openAdminTab,
+  requestJson,
+} from './support/mock-api';
 
-test('account collection status refreshes automatically without replacing an edited settings draft', async ({ page }) => {
+test('account collection status refreshes automatically without replacing an edited settings draft', async ({
+  page,
+}) => {
   await page.clock.install();
   const api = await installMockApi(page);
   let active = false;
@@ -10,7 +18,9 @@ test('account collection status refreshes automatically without replacing an edi
   await page.route('**/api/ui/groups?*', async (route) => {
     reads++;
     if (fail) return route.fulfill({ status: 503, json: { error: 'temporary failure' } });
-    return route.fulfill({ json: { groups: groups.map(g => ({ ...g, active: g.tracked ? active : false })), nextCursor: null } });
+    return route.fulfill({
+      json: { groups: groups.map((g) => ({ ...g, active: g.tracked ? active : false })), nextCursor: null },
+    });
   });
   await assertMountedWithoutErrors(page, '/admin.html');
   const badge = page.locator('.group-row').filter({ hasText: '产品群' }).locator('.fetch-badge');
@@ -33,21 +43,28 @@ test('account collection status refreshes automatically without replacing an edi
   await expect(badge).toHaveText('◌ 待采集');
 });
 
-test('account status coalesces realtime events and stops refreshes on another management tab', async ({ page }) => {
+test('account status coalesces realtime events and stops refreshes on another management tab', async ({
+  page,
+}) => {
   await page.clock.install();
   const api = await installMockApi(page);
   let active = false;
   let reads = 0;
-  await page.route('**/api/ui/groups?*', route => {
+  await page.route('**/api/ui/groups?*', (route) => {
     reads++;
-    return route.fulfill({ json: { groups: groups.map(g => ({ ...g, active: g.tracked ? active : false })), nextCursor: null } });
+    return route.fulfill({
+      json: { groups: groups.map((g) => ({ ...g, active: g.tracked ? active : false })), nextCursor: null },
+    });
   });
   await assertMountedWithoutErrors(page, '/admin.html');
   const before = reads;
   active = true;
-  for (let i = 0; i < 5; i++) api.sendWebSocketEvent({ type: 'group-updated', accountId: 'acc-1', groupId: 'group-1' });
+  for (let i = 0; i < 5; i++)
+    api.sendWebSocketEvent({ type: 'group-updated', accountId: 'acc-1', groupId: 'group-1' });
   await page.clock.fastForward(1000);
-  await expect(page.locator('.group-row').filter({ hasText: '产品群' }).locator('.fetch-badge')).toHaveText('● 采集中');
+  await expect(page.locator('.group-row').filter({ hasText: '产品群' }).locator('.fetch-badge')).toHaveText(
+    '● 采集中',
+  );
   expect(reads).toBe(before + 1);
   await page.getByRole('tab', { name: '数据统计', exact: true }).click();
   const after = reads;
@@ -67,10 +84,16 @@ test('account management toggles tracking, opens members and deletes messages', 
   await page.getByRole('button', { name: '关闭' }).click();
 
   await page.getByRole('button', { name: '停止抓取' }).click();
-  await expect.poll(() => api.requestsFor('PATCH', '/api/admin/accounts/acc-1/groups/group-1').length).toBe(1);
+  await expect
+    .poll(() => api.requestsFor('PATCH', '/api/admin/accounts/acc-1/groups/group-1').length)
+    .toBe(1);
 
   page.once('dialog', (dialog) => dialog.accept());
-  await page.locator('.group-row').filter({ hasText: '产品群' }).getByRole('button', { name: '删除消息' }).click();
+  await page
+    .locator('.group-row')
+    .filter({ hasText: '产品群' })
+    .getByRole('button', { name: '删除消息' })
+    .click();
   await expect.poll(() => api.requestsFor('DELETE', '/api/admin/accounts/acc-1/messages').length).toBe(1);
 });
 
@@ -96,7 +119,9 @@ test('administrator creates and manages registered application users', async ({ 
   await create.getByRole('button', { name: '创建' }).click();
   await expect.poll(() => api.requestsFor('POST', '/api/admin/application-users').length).toBe(1);
   expect(requestJson(api.requestsFor('POST', '/api/admin/application-users')[0])).toEqual({
-    username: 'NewMember', password: 'new member password', role: 'user',
+    username: 'NewMember',
+    password: 'new member password',
+    role: 'user',
   });
   await expect(page.getByRole('heading', { name: 'newmember' })).toBeVisible();
 
@@ -104,17 +129,23 @@ test('administrator creates and manages registered application users', async ({ 
   await editor.getByLabel('角色').selectOption('admin');
   await editor.getByLabel('状态').selectOption('disabled');
   await editor.getByRole('button', { name: '保存修改' }).click();
-  await expect.poll(() => api.requestsFor('PATCH', '/api/admin/application-users/mock-user-3').length).toBe(1);
+  await expect
+    .poll(() => api.requestsFor('PATCH', '/api/admin/application-users/mock-user-3').length)
+    .toBe(1);
   await expect(page.getByText('用户设置已保存', { exact: true })).toBeVisible();
 
   await editor.getByLabel('新密码').fill('replacement password');
   page.once('dialog', (dialog) => dialog.accept());
   await editor.getByRole('button', { name: '重置密码' }).click();
-  await expect.poll(() => api.requestsFor('POST', '/api/admin/application-users/mock-user-3/reset-password').length).toBe(1);
+  await expect
+    .poll(() => api.requestsFor('POST', '/api/admin/application-users/mock-user-3/reset-password').length)
+    .toBe(1);
 
   page.once('dialog', (dialog) => dialog.accept());
   await editor.getByRole('button', { name: '撤销全部 Session' }).click();
-  await expect.poll(() => api.requestsFor('POST', '/api/admin/application-users/mock-user-3/revoke-sessions').length).toBe(1);
+  await expect
+    .poll(() => api.requestsFor('POST', '/api/admin/application-users/mock-user-3/revoke-sessions').length)
+    .toBe(1);
 });
 
 test('changes the current password and shows administrator security audit events', async ({ page }) => {
@@ -153,9 +184,15 @@ test('renders message, user and keyword analytics', async ({ page }) => {
   await expect(page.locator('.kw-stats .chart-svg')).toBeVisible();
   await expect(page).toHaveURL(/\/admin\/stats\?view=keywords$/);
   await page.goBack();
-  await expect(page.getByRole('button', { name: '用户发言', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: '用户发言', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await page.goForward();
-  await expect(page.getByRole('button', { name: '关键词统计', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: '关键词统计', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
 });
 
 for (const [path, section, canonical] of [
@@ -167,10 +204,19 @@ for (const [path, section, canonical] of [
     await installMockApi(page);
     await assertMountedWithoutErrors(page, path);
     await expect(page).toHaveURL(`http://127.0.0.1:5173${canonical}`);
-    await expect(page.getByRole('tab', { name: '数据统计', exact: true })).toHaveAttribute('aria-selected', 'true');
-    await expect(page.getByRole('button', { name: section, exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('tab', { name: '数据统计', exact: true })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await expect(page.getByRole('button', { name: section, exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
     await page.reload();
-    await expect(page.getByRole('button', { name: section, exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('button', { name: section, exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
   });
 }
 
@@ -183,10 +229,18 @@ test('refreshes user activity when the selected group receives a realtime update
 
   api.setUserStatsMessageCount(10);
   api.sendWebSocketEvent({
-    type: 'group-updated', accountId: 'acc-1', groupId: 'group-1', newestMessageId: '1006', source: 'test',
+    type: 'group-updated',
+    accountId: 'acc-1',
+    groupId: 'group-1',
+    newestMessageId: '1006',
+    source: 'test',
   });
   api.sendWebSocketEvent({
-    type: 'group-updated', accountId: 'acc-1', groupId: 'group-1', newestMessageId: '1007', source: 'test',
+    type: 'group-updated',
+    accountId: 'acc-1',
+    groupId: 'group-1',
+    newestMessageId: '1007',
+    source: 'test',
   });
   await expect(page.locator('.msg-count').first()).toHaveText('10');
   await expect.poll(() => api.requestsFor('GET', '/api/admin/stats/users').length).toBe(2);
@@ -217,7 +271,9 @@ test('queues a selected group CSV and downloads it from export history', async (
   expect(exportRequest!.postDataJSON().keyword).toBe('故障');
 });
 
-test('user exports validate dates, recover after a rejected submission and avoid duplicate requests', async ({ page }) => {
+test('user exports validate dates, recover after a rejected submission and avoid duplicate requests', async ({
+  page,
+}) => {
   const api = await openAdminTab(page, '导出数据');
   const form = page.locator('form.export-panel').nth(1);
   await form.locator('select').nth(0).selectOption('acc-1');
@@ -233,12 +289,17 @@ test('user exports validate dates, recover after a rejected submission and avoid
   await dates.nth(1).fill('2026-07-31');
 
   let release!: () => void;
-  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   let attempts = 0;
   await page.route('**/api/admin/export/jobs/user', async (route) => {
     attempts++;
     if (attempts === 1) {
-      return route.fulfill({ status: 429, json: { code: 'EXPORT_QUEUE_FULL', error: 'Export queue is full' } });
+      return route.fulfill({
+        status: 429,
+        json: { code: 'EXPORT_QUEUE_FULL', error: 'Export queue is full' },
+      });
     }
     await gate;
     return route.fallback();
@@ -257,10 +318,16 @@ test('user exports validate dates, recover after a rejected submission and avoid
     await expect(form.getByText('导出任务已提交，完成后可在下方下载。')).toBeVisible();
     await expect(page.getByText('messages.zip', { exact: true })).toBeVisible();
     expect(requestJson(api.requestsFor('POST', '/api/admin/export/jobs/user')[0])).toMatchObject({
-      accountId: 'acc-1', groupId: 'group-1', senderUid: '80002', format: 'zip',
-      from: '2026-07-10', to: '2026-07-31',
+      accountId: 'acc-1',
+      groupId: 'group-1',
+      senderUid: '80002',
+      format: 'zip',
+      from: '2026-07-10',
+      to: '2026-07-31',
     });
-  } finally { release(); }
+  } finally {
+    release();
+  }
 });
 
 test('keeps the export controls usable on a narrow viewport', async ({ page }) => {
@@ -371,23 +438,62 @@ test('fetches selectable LLM models and reuses a saved API key when saving', asy
     baseUrl: 'https://provider.test/v1',
     model: 'old-model',
     profiles: {
-      openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', protocol: 'responses', apiKeyConfigured: false, apiKeyHint: null },
-      deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', protocol: 'chat-completions', apiKeyConfigured: false, apiKeyHint: null },
-      volcengine: { baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3', model: 'ark-code-latest', protocol: 'chat-completions', apiKeyConfigured: false, apiKeyHint: null },
-      opencodego: { baseUrl: 'https://opencode.ai/zen/go/v1', model: 'deepseek-v4-flash', protocol: 'chat-completions', apiKeyConfigured: false, apiKeyHint: null },
-      custom: { baseUrl: 'https://provider.test/v1', model: 'old-model', protocol: 'chat-completions', apiKeyConfigured: true, apiKeyHint: 'sk-t…1234' },
+      openai: {
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-4o-mini',
+        protocol: 'responses',
+        apiKeyConfigured: false,
+        apiKeyHint: null,
+      },
+      deepseek: {
+        baseUrl: 'https://api.deepseek.com',
+        model: 'deepseek-chat',
+        protocol: 'chat-completions',
+        apiKeyConfigured: false,
+        apiKeyHint: null,
+      },
+      volcengine: {
+        baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3',
+        model: 'ark-code-latest',
+        protocol: 'chat-completions',
+        apiKeyConfigured: false,
+        apiKeyHint: null,
+      },
+      opencodego: {
+        baseUrl: 'https://opencode.ai/zen/go/v1',
+        model: 'deepseek-v4-flash',
+        protocol: 'chat-completions',
+        apiKeyConfigured: false,
+        apiKeyHint: null,
+      },
+      custom: {
+        baseUrl: 'https://provider.test/v1',
+        model: 'old-model',
+        protocol: 'chat-completions',
+        apiKeyConfigured: true,
+        apiKeyHint: 'sk-t…1234',
+      },
     },
-    savedProfiles: [{
-      id: profileId, name: '测试配置', provider: 'custom', protocol: 'chat-completions', baseUrl: 'https://provider.test/v1', model: 'old-model',
-      apiKeyConfigured: true, apiKeyHint: 'sk-t…1234', isActive: true,
-    }],
+    savedProfiles: [
+      {
+        id: profileId,
+        name: '测试配置',
+        provider: 'custom',
+        protocol: 'chat-completions',
+        baseUrl: 'https://provider.test/v1',
+        model: 'old-model',
+        apiKeyConfigured: true,
+        apiKeyHint: 'sk-t…1234',
+        isActive: true,
+      },
+    ],
     updatedAt: 1_700_000_000,
   };
   let modelsRequest: Record<string, unknown> | undefined;
   let saveRequest: Record<string, unknown> | undefined;
-  await page.route('**/api/admin/llm-settings', (route) => route.request().method() === 'GET'
-    ? route.fulfill({ json: settings })
-    : route.continue());
+  await page.route('**/api/admin/llm-settings', (route) =>
+    route.request().method() === 'GET' ? route.fulfill({ json: settings }) : route.continue(),
+  );
   await page.route('**/api/admin/llm-settings/models', (route) => {
     modelsRequest = requestJson(route.request());
     return route.fulfill({ json: { models: ['model-a', 'model-b'] } });
@@ -396,7 +502,13 @@ test('fetches selectable LLM models and reuses a saved API key when saving', asy
     saveRequest = requestJson(route.request());
     const payload = saveRequest;
     if (payload.profileId) {
-      return route.fulfill({ json: { ...settings, model: 'model-b', savedProfiles: [{ ...settings.savedProfiles[0], model: 'model-b' }] } });
+      return route.fulfill({
+        json: {
+          ...settings,
+          model: 'model-b',
+          savedProfiles: [{ ...settings.savedProfiles[0], model: 'model-b' }],
+        },
+      });
     }
     return route.fulfill({
       json: {
@@ -426,12 +538,16 @@ test('fetches selectable LLM models and reuses a saved API key when saving', asy
   await expect(page.locator('.llm-form')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '编辑配置' })).toBeVisible();
   await page.getByRole('button', { name: '编辑配置' }).click();
-  await expect(page.locator('.llm-field').filter({ hasText: '配置名称' }).locator('input')).toHaveValue('测试配置');
+  await expect(page.locator('.llm-field').filter({ hasText: '配置名称' }).locator('input')).toHaveValue(
+    '测试配置',
+  );
   await expect(page.getByText('已保存 API Key：sk-t…1234（留空将复用）')).toBeVisible();
   await page.getByRole('button', { name: '获取模型' }).click();
   await expect(page.getByLabel('选择已获取的模型', { exact: true })).toBeVisible();
   await page.getByLabel('选择已获取的模型', { exact: true }).selectOption('model-b');
-  await expect(page.locator('.llm-field').filter({ hasText: '模型' }).locator('input')).toHaveValue('model-b');
+  await expect(page.locator('.llm-field').filter({ hasText: '模型' }).locator('input')).toHaveValue(
+    'model-b',
+  );
   await page.getByRole('button', { name: '保存配置' }).click();
   await expect.poll(() => saveRequest).toBeTruthy();
   expect(modelsRequest).toMatchObject({ baseUrl: 'https://provider.test/v1', profileId });
@@ -461,7 +577,9 @@ test('fetches selectable LLM models and reuses a saved API key when saving', asy
 test('opens token management directly without loading unrelated account data', async ({ page }) => {
   await installMockApi(page);
   await page.addInitScript(() => window.history.replaceState({}, '', '/admin/api-tokens'));
-  await page.route('**/api/ui/accounts', (route) => route.fulfill({ status: 500, json: { error: 'unrelated account failure' } }));
+  await page.route('**/api/ui/accounts', (route) =>
+    route.fulfill({ status: 500, json: { error: 'unrelated account failure' } }),
+  );
 
   await assertMountedWithoutErrors(page, '/admin.html');
   await expect(page).toHaveURL(/\/admin\/api-tokens$/);
@@ -494,7 +612,9 @@ test.describe('AI API token creation', () => {
     await expect(page.getByText('请立即复制并安全保存，关闭后无法再次查看。')).toBeVisible();
     await page.getByRole('button', { name: '复制 Token' }).click();
     await expect(page.getByText('已复制')).toBeVisible();
-    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toMatch(/^wg_ai_[A-Za-z0-9_-]{43}$/);
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toMatch(/^wg_ai_[A-Za-z0-9_-]{43}$/);
     await expect(page.getByText('OpenAI 分析助手', { exact: true })).toBeVisible();
 
     await page.getByRole('button', { name: '我已保存' }).click();
@@ -546,10 +666,12 @@ test('localizes the AI API token management page in English', async ({ page }) =
 
 test('localizes token API failures without exposing backend error text', async ({ page }) => {
   await installMockApi(page);
-  await page.route('**/api/admin/api-tokens', (route) => route.fulfill({
-    status: 500,
-    json: { error: 'backend token failure' },
-  }));
+  await page.route('**/api/admin/api-tokens', (route) =>
+    route.fulfill({
+      status: 500,
+      json: { error: 'backend token failure' },
+    }),
+  );
   await assertMountedWithoutErrors(page, '/admin.html');
   await page.getByRole('combobox', { name: '语言' }).selectOption('en');
   await page.getByRole('tab', { name: 'AI API Tokens' }).click();
@@ -594,7 +716,9 @@ test('validates SMS onboarding and submits the verification code', async ({ page
 
 test('renders the initial API error instead of a blank admin shell', async ({ page }) => {
   await installMockApi(page);
-  await page.route('**/api/admin/accounts**', (route) => route.fulfill({ status: 500, json: { error: '账号接口失败' } }));
+  await page.route('**/api/admin/accounts**', (route) =>
+    route.fulfill({ status: 500, json: { error: '账号接口失败' } }),
+  );
   await page.goto('/admin.html');
   await expect(page.getByText(/请求失败.*HTTP 500/)).toBeVisible();
 });
@@ -602,13 +726,22 @@ test('renders the initial API error instead of a blank admin shell', async ({ pa
 test('statistics keep the newest filter when an older response arrives late', async ({ page }) => {
   await openAdminTab(page, '数据统计');
   let release!: () => void;
-  const delayed = new Promise<void>((resolve) => { release = resolve; });
+  const delayed = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   let markStarted!: () => void;
-  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
   await page.route('**/api/admin/stats/timeseries?*', async (route) => {
     const period = new URL(route.request().url()).searchParams.get('period');
-    if (period === 'monthly') { markStarted(); await delayed; }
-    await route.fulfill({ json: { buckets: [{ label: '2026-08-03', count: period === 'monthly' ? 12345 : 98765 }] } }).catch(() => {});
+    if (period === 'monthly') {
+      markStarted();
+      await delayed;
+    }
+    await route
+      .fulfill({ json: { buckets: [{ label: '2026-08-03', count: period === 'monthly' ? 12345 : 98765 }] } })
+      .catch(() => {});
   });
   await page.getByRole('button', { name: '按月', exact: true }).click();
   await started;

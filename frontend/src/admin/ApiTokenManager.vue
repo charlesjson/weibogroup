@@ -31,7 +31,13 @@ const tokenName = ref('');
 const selectedScopes = ref<ApiTokenScope[]>(['api:read']);
 const expiresLocal = ref('');
 const creating = ref(false);
-type FormErrorKey = 'nameRequired' | 'scopeRequired' | 'expiryInvalid' | 'expiryFuture' | 'expiryOutOfRange' | 'createFailed';
+type FormErrorKey =
+  | 'nameRequired'
+  | 'scopeRequired'
+  | 'expiryInvalid'
+  | 'expiryFuture'
+  | 'expiryOutOfRange'
+  | 'createFailed';
 const formErrorKey = ref<FormErrorKey | null>(null);
 const createdSecret = ref<string | null>(null);
 type CopyFeedbackKey = 'copied' | 'copyFailed';
@@ -160,13 +166,14 @@ function parseLocalExpiry(value: string): number | undefined {
   date.setFullYear(year, month - 1, day);
   date.setHours(hour, minute, second, 0);
   if (
-    date.getFullYear() !== year
-    || date.getMonth() !== month - 1
-    || date.getDate() !== day
-    || date.getHours() !== hour
-    || date.getMinutes() !== minute
-    || date.getSeconds() !== second
-  ) return undefined;
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day ||
+    date.getHours() !== hour ||
+    date.getMinutes() !== minute ||
+    date.getSeconds() !== second
+  )
+    return undefined;
   const epochSeconds = Math.floor(date.getTime() / 1000);
   return Number.isSafeInteger(epochSeconds) ? epochSeconds : undefined;
 }
@@ -372,37 +379,92 @@ onMounted(() => {
           <p>{{ $t('admin.ui.apiTokens.semanticDescription') }}</p>
         </div>
         <div class="semantic-actions">
-          <button type="button" class="token-secondary-button" :disabled="semanticLoading || semanticAction !== null" @click="loadSemanticStatus">
+          <button
+            type="button"
+            class="token-secondary-button"
+            :disabled="semanticLoading || semanticAction !== null"
+            @click="loadSemanticStatus"
+          >
             {{ $t('admin.ui.refresh') }}
           </button>
-          <button type="button" class="token-secondary-button" :disabled="!semanticStatus?.enabled || semanticAction !== null" @click="runSemanticIndex">
-            {{ semanticAction === 'run' ? $t('admin.ui.apiTokens.semanticRunning') : $t('admin.ui.apiTokens.semanticRun') }}
+          <button
+            type="button"
+            class="token-secondary-button"
+            :disabled="!semanticStatus?.enabled || semanticAction !== null"
+            @click="runSemanticIndex"
+          >
+            {{
+              semanticAction === 'run'
+                ? $t('admin.ui.apiTokens.semanticRunning')
+                : $t('admin.ui.apiTokens.semanticRun')
+            }}
           </button>
-          <button type="button" class="token-destroy-button" :disabled="!semanticStatus?.enabled || semanticAction !== null" @click="reindexSemanticIndex">
-            {{ semanticAction === 'reindex' ? $t('admin.ui.apiTokens.semanticReindexing') : $t('admin.ui.apiTokens.semanticReindex') }}
+          <button
+            type="button"
+            class="token-destroy-button"
+            :disabled="!semanticStatus?.enabled || semanticAction !== null"
+            @click="reindexSemanticIndex"
+          >
+            {{
+              semanticAction === 'reindex'
+                ? $t('admin.ui.apiTokens.semanticReindexing')
+                : $t('admin.ui.apiTokens.semanticReindex')
+            }}
           </button>
         </div>
       </header>
       <div v-if="semanticLoading" class="token-state">{{ $t('common.loading') }}</div>
-      <div v-else-if="semanticLoadError" class="token-state error">{{ $t('admin.ui.apiTokens.semanticLoadFailed') }}</div>
+      <div v-else-if="semanticLoadError" class="token-state error">
+        {{ $t('admin.ui.apiTokens.semanticLoadFailed') }}
+      </div>
       <template v-else-if="semanticStatus">
         <div class="semantic-status-line">
           <span class="status-badge" :class="semanticStatus.enabled ? 'status-active' : 'status-revoked'">
-            {{ $t(semanticStatus.enabled ? 'admin.ui.apiTokens.semanticEnabled' : 'admin.ui.apiTokens.semanticDisabled') }}
+            {{
+              $t(
+                semanticStatus.enabled
+                  ? 'admin.ui.apiTokens.semanticEnabled'
+                  : 'admin.ui.apiTokens.semanticDisabled',
+              )
+            }}
           </span>
           <code>{{ semanticStatus.model }}</code>
           <span>{{ semanticStatus.dimensions }}d</span>
         </div>
         <div class="semantic-metrics">
-          <div><span>{{ $t('admin.ui.apiTokens.semanticCoverage') }}</span><strong>{{ coverage(semanticStatus.coverage) }}</strong></div>
-          <div><span>{{ $t('admin.ui.apiTokens.semanticReady') }}</span><strong>{{ formatNumber(semanticStatus.ready) }}</strong></div>
-          <div><span>{{ $t('admin.ui.apiTokens.semanticPending') }}</span><strong>{{ formatNumber(semanticStatus.pending) }}</strong></div>
-          <div><span>{{ $t('admin.ui.apiTokens.semanticFailed') }}</span><strong :class="{ 'metric-error': semanticStatus.failed > 0 }">{{ formatNumber(semanticStatus.failed) }}</strong></div>
-          <div><span>{{ $t('admin.ui.apiTokens.semanticEligible') }}</span><strong>{{ formatNumber(semanticStatus.eligible) }}</strong></div>
-          <div><span>{{ $t('admin.ui.apiTokens.semanticLastRun') }}</span><strong>{{ optionalTime(semanticStatus.lastRunAt, 'admin.ui.apiTokens.neverUsed') }}</strong></div>
+          <div>
+            <span>{{ $t('admin.ui.apiTokens.semanticCoverage') }}</span
+            ><strong>{{ coverage(semanticStatus.coverage) }}</strong>
+          </div>
+          <div>
+            <span>{{ $t('admin.ui.apiTokens.semanticReady') }}</span
+            ><strong>{{ formatNumber(semanticStatus.ready) }}</strong>
+          </div>
+          <div>
+            <span>{{ $t('admin.ui.apiTokens.semanticPending') }}</span
+            ><strong>{{ formatNumber(semanticStatus.pending) }}</strong>
+          </div>
+          <div>
+            <span>{{ $t('admin.ui.apiTokens.semanticFailed') }}</span
+            ><strong :class="{ 'metric-error': semanticStatus.failed > 0 }">{{
+              formatNumber(semanticStatus.failed)
+            }}</strong>
+          </div>
+          <div>
+            <span>{{ $t('admin.ui.apiTokens.semanticEligible') }}</span
+            ><strong>{{ formatNumber(semanticStatus.eligible) }}</strong>
+          </div>
+          <div>
+            <span>{{ $t('admin.ui.apiTokens.semanticLastRun') }}</span
+            ><strong>{{ optionalTime(semanticStatus.lastRunAt, 'admin.ui.apiTokens.neverUsed') }}</strong>
+          </div>
         </div>
-        <p v-if="!semanticStatus.enabled" class="semantic-hint">{{ $t('admin.ui.apiTokens.semanticDisabledHint') }}</p>
-        <p v-if="semanticStatus.lastError" class="semantic-error-detail"><code>{{ semanticStatus.lastError }}</code></p>
+        <p v-if="!semanticStatus.enabled" class="semantic-hint">
+          {{ $t('admin.ui.apiTokens.semanticDisabledHint') }}
+        </p>
+        <p v-if="semanticStatus.lastError" class="semantic-error-detail">
+          <code>{{ semanticStatus.lastError }}</code>
+        </p>
         <div v-if="semanticActionError" class="admin-feedback error" role="alert">
           {{ $t(semanticActionErrorKeys[semanticActionError]) }}
         </div>
@@ -417,8 +479,12 @@ onMounted(() => {
       </div>
       <code class="created-token-value">{{ createdSecret }}</code>
       <div class="created-token-actions">
-        <button type="button" class="admin-btn" @click="copyCreatedToken">{{ $t('admin.ui.apiTokens.copy') }}</button>
-        <button type="button" class="token-secondary-button" @click="dismissCreatedToken">{{ $t('admin.ui.apiTokens.saved') }}</button>
+        <button type="button" class="admin-btn" @click="copyCreatedToken">
+          {{ $t('admin.ui.apiTokens.copy') }}
+        </button>
+        <button type="button" class="token-secondary-button" @click="dismissCreatedToken">
+          {{ $t('admin.ui.apiTokens.saved') }}
+        </button>
         <span v-if="copyFeedbackKey" role="status" aria-live="polite">
           {{ $t(`admin.ui.apiTokens.${copyFeedbackKey}`) }}
         </span>
@@ -449,8 +515,14 @@ onMounted(() => {
         </label>
         <fieldset class="token-scope-field">
           <legend>{{ $t('admin.ui.apiTokens.scopes') }}</legend>
-          <label><input v-model="selectedScopes" type="checkbox" value="api:read" /> {{ $t('admin.ui.apiTokens.scopeRead') }}</label>
-          <label><input v-model="selectedScopes" type="checkbox" value="api:write" /> {{ $t('admin.ui.apiTokens.scopeWrite') }}</label>
+          <label
+            ><input v-model="selectedScopes" type="checkbox" value="api:read" />
+            {{ $t('admin.ui.apiTokens.scopeRead') }}</label
+          >
+          <label
+            ><input v-model="selectedScopes" type="checkbox" value="api:write" />
+            {{ $t('admin.ui.apiTokens.scopeWrite') }}</label
+          >
         </fieldset>
         <label class="token-field">
           <span>{{ $t('admin.ui.apiTokens.expiresAt') }}</span>
@@ -492,17 +564,27 @@ onMounted(() => {
         <tbody>
           <tr v-for="token in tokens" :key="token.id">
             <td class="token-name">{{ token.name }}</td>
-            <td><code>{{ token.prefix }}</code></td>
             <td>
-              <span v-for="scope in token.scopes" :key="scope" class="scope-badge">{{ scopeLabel(scope) }}</span>
+              <code>{{ token.prefix }}</code>
             </td>
-            <td><span class="status-badge" :class="`status-${token.status}`">{{ statusLabel(token.status) }}</span></td>
+            <td>
+              <span v-for="scope in token.scopes" :key="scope" class="scope-badge">{{
+                scopeLabel(scope)
+              }}</span>
+            </td>
+            <td>
+              <span class="status-badge" :class="`status-${token.status}`">{{
+                statusLabel(token.status)
+              }}</span>
+            </td>
             <td>{{ formatTime(token.createdAt) }}</td>
             <td>{{ optionalTime(token.expiresAt, 'admin.ui.apiTokens.neverExpires') }}</td>
             <td>{{ optionalTime(token.lastUsedAt, 'admin.ui.apiTokens.neverUsed') }}</td>
             <td>
               {{ formatNumber(token.requestCount) }}
-              <small v-if="token.lastStatusCode !== null" class="last-status">HTTP {{ token.lastStatusCode }}</small>
+              <small v-if="token.lastStatusCode !== null" class="last-status"
+                >HTTP {{ token.lastStatusCode }}</small
+              >
             </td>
             <td :class="{ 'metric-error': token.errorCount > 0 }">{{ percentage(token.errorRate) }}</td>
             <td>{{ duration(token.averageDurationMs) }}</td>
@@ -513,20 +595,26 @@ onMounted(() => {
                   class="token-secondary-button"
                   :disabled="busyTokenId === token.id"
                   @click="openAudit(token)"
-                >{{ $t('admin.ui.apiTokens.audit') }}</button>
+                >
+                  {{ $t('admin.ui.apiTokens.audit') }}
+                </button>
                 <button
                   v-if="token.status === 'active'"
                   type="button"
                   class="token-secondary-button"
                   :disabled="busyTokenId === token.id"
                   @click="revokeToken(token)"
-                >{{ $t('admin.ui.apiTokens.revoke') }}</button>
+                >
+                  {{ $t('admin.ui.apiTokens.revoke') }}
+                </button>
                 <button
                   type="button"
                   class="token-destroy-button"
                   :disabled="busyTokenId === token.id"
                   @click="destroyToken(token)"
-                >{{ $t('admin.ui.apiTokens.destroy') }}</button>
+                >
+                  {{ $t('admin.ui.apiTokens.destroy') }}
+                </button>
               </div>
             </td>
           </tr>
@@ -539,9 +627,18 @@ onMounted(() => {
         <div>
           <div class="section-kicker">{{ $t('admin.ui.apiTokens.auditKicker') }}</div>
           <h3 id="token-audit-title">{{ $t('admin.ui.apiTokens.auditTitle', { name: auditToken.name }) }}</h3>
-          <p>{{ $t('admin.ui.apiTokens.auditSummary', { calls: formatNumber(auditToken.requestCount), errors: formatNumber(auditToken.errorCount) }) }}</p>
+          <p>
+            {{
+              $t('admin.ui.apiTokens.auditSummary', {
+                calls: formatNumber(auditToken.requestCount),
+                errors: formatNumber(auditToken.errorCount),
+              })
+            }}
+          </p>
         </div>
-        <button type="button" class="token-secondary-button" @click="closeAudit">{{ $t('common.close') }}</button>
+        <button type="button" class="token-secondary-button" @click="closeAudit">
+          {{ $t('common.close') }}
+        </button>
       </header>
       <div class="audit-controls">
         <button
@@ -552,12 +649,20 @@ onMounted(() => {
           :aria-pressed="auditOutcome === option"
           :class="{ active: auditOutcome === option }"
           @click="setAuditOutcome(option)"
-        >{{ $t(auditOutcomeKeys[option]) }}</button>
-        <button type="button" class="token-secondary-button" :disabled="auditLoading" @click="loadAudit">{{ $t('admin.ui.refresh') }}</button>
+        >
+          {{ $t(auditOutcomeKeys[option]) }}
+        </button>
+        <button type="button" class="token-secondary-button" :disabled="auditLoading" @click="loadAudit">
+          {{ $t('admin.ui.refresh') }}
+        </button>
       </div>
       <div v-if="auditLoading" class="token-state">{{ $t('common.loading') }}</div>
-      <div v-else-if="auditError" class="token-state error">{{ $t('admin.ui.apiTokens.auditLoadFailed') }}</div>
-      <div v-else-if="auditLogs.length === 0" class="token-state">{{ $t('admin.ui.apiTokens.auditEmpty') }}</div>
+      <div v-else-if="auditError" class="token-state error">
+        {{ $t('admin.ui.apiTokens.auditLoadFailed') }}
+      </div>
+      <div v-else-if="auditLogs.length === 0" class="token-state">
+        {{ $t('admin.ui.apiTokens.auditEmpty') }}
+      </div>
       <div v-else class="audit-table-wrap">
         <table class="audit-table">
           <thead>
@@ -574,22 +679,36 @@ onMounted(() => {
           <tbody>
             <tr v-for="log in auditLogs" :key="log.id">
               <td class="nowrap">{{ formatTime(log.createdAt) }}</td>
-              <td><code>{{ log.operationId ?? '—' }}</code></td>
-              <td><code>{{ log.method }} {{ log.route }}</code></td>
+              <td>
+                <code>{{ log.operationId ?? '—' }}</code>
+              </td>
+              <td>
+                <code>{{ log.method }} {{ log.route }}</code>
+              </td>
               <td>{{ [log.accountId, log.groupId].filter(Boolean).join(' / ') || '—' }}</td>
               <td :class="{ 'metric-error': log.statusCode >= 400 }">
                 HTTP {{ log.statusCode }}<small v-if="log.errorCode">{{ log.errorCode }}</small>
               </td>
               <td>{{ log.durationMs }} ms</td>
-              <td><code>{{ log.requestId }}</code></td>
+              <td>
+                <code>{{ log.requestId }}</code>
+              </td>
             </tr>
           </tbody>
         </table>
       </div>
       <div v-if="auditPages() > 1" class="audit-pager">
-        <button type="button" :disabled="auditLoading || auditPage === 0" @click="previousAuditPage">{{ $t('admin.ui.previous') }}</button>
+        <button type="button" :disabled="auditLoading || auditPage === 0" @click="previousAuditPage">
+          {{ $t('admin.ui.previous') }}
+        </button>
         <span>{{ auditPage + 1 }} / {{ auditPages() }}</span>
-        <button type="button" :disabled="auditLoading || auditPage >= auditPages() - 1" @click="nextAuditPage">{{ $t('admin.ui.next') }}</button>
+        <button
+          type="button"
+          :disabled="auditLoading || auditPage >= auditPages() - 1"
+          @click="nextAuditPage"
+        >
+          {{ $t('admin.ui.next') }}
+        </button>
       </div>
     </section>
   </section>
@@ -616,8 +735,14 @@ onMounted(() => {
   gap: 20px;
 }
 
-.token-page-header h2 { margin-top: 4px; }
-.token-page-header p { margin-top: 6px; color: var(--color-muted); font-size: 12.5px; }
+.token-page-header h2 {
+  margin-top: 4px;
+}
+.token-page-header p {
+  margin-top: 6px;
+  color: var(--color-muted);
+  font-size: 12.5px;
+}
 
 .section-kicker {
   font-family: var(--font-family-mono);
@@ -645,8 +770,15 @@ onMounted(() => {
 
 .created-token h3,
 .token-create-form h3,
-.semantic-panel h3 { margin-top: 3px; font-size: 17px; }
-.created-token p { margin-top: 4px; color: var(--color-muted); font-size: 12px; }
+.semantic-panel h3 {
+  margin-top: 3px;
+  font-size: 17px;
+}
+.created-token p {
+  margin-top: 4px;
+  color: var(--color-muted);
+  font-size: 12px;
+}
 
 .created-token-value {
   display: block;
@@ -671,14 +803,35 @@ onMounted(() => {
   gap: 10px;
 }
 
-.created-token-actions { justify-content: flex-start; }
-.created-token-actions span { color: var(--color-ok); font-size: 12px; }
+.created-token-actions {
+  justify-content: flex-start;
+}
+.created-token-actions span {
+  color: var(--color-ok);
+  font-size: 12px;
+}
 
-.semantic-head { align-items: flex-start; }
-.semantic-head p { margin-top: 4px; color: var(--color-muted); font-size: 12px; }
-.semantic-actions { justify-content: flex-end; flex-wrap: wrap; }
-.semantic-status-line { justify-content: flex-start; color: var(--color-muted); font-size: 11px; }
-.semantic-status-line code { color: var(--color-ink); font-family: var(--font-family-mono); }
+.semantic-head {
+  align-items: flex-start;
+}
+.semantic-head p {
+  margin-top: 4px;
+  color: var(--color-muted);
+  font-size: 12px;
+}
+.semantic-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.semantic-status-line {
+  justify-content: flex-start;
+  color: var(--color-muted);
+  font-size: 11px;
+}
+.semantic-status-line code {
+  color: var(--color-ink);
+  font-family: var(--font-family-mono);
+}
 .semantic-metrics {
   display: grid;
   grid-template-columns: repeat(6, minmax(100px, 1fr));
@@ -691,10 +844,24 @@ onMounted(() => {
   border: 1px solid var(--color-line);
   background: var(--color-panel);
 }
-.semantic-metrics span { color: var(--color-muted); font-size: 9.5px; text-transform: uppercase; }
-.semantic-metrics strong { font-size: 14px; overflow-wrap: anywhere; }
-.semantic-hint { color: var(--color-muted); font-size: 11px; }
-.semantic-error-detail { color: var(--color-danger); font-size: 10.5px; overflow-wrap: anywhere; }
+.semantic-metrics span {
+  color: var(--color-muted);
+  font-size: 9.5px;
+  text-transform: uppercase;
+}
+.semantic-metrics strong {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.semantic-hint {
+  color: var(--color-muted);
+  font-size: 11px;
+}
+.semantic-error-detail {
+  color: var(--color-danger);
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
+}
 
 .token-secondary-button {
   border: 1px solid var(--color-line);
@@ -712,10 +879,20 @@ onMounted(() => {
   align-items: start;
 }
 
-.token-field { display: grid; gap: 6px; }
+.token-field {
+  display: grid;
+  gap: 6px;
+}
 .token-field > span,
-.token-scope-field legend { color: var(--color-muted); font-size: 11px; font-weight: 600; }
-.token-field small { color: var(--color-muted); font-size: 10.5px; }
+.token-scope-field legend {
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.token-field small {
+  color: var(--color-muted);
+  font-size: 10.5px;
+}
 
 .token-scope-field {
   display: flex;
@@ -725,8 +902,15 @@ onMounted(() => {
   border: 0;
 }
 
-.token-scope-field legend { margin-bottom: 8px; }
-.token-scope-field label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.token-scope-field legend {
+  margin-bottom: 8px;
+}
+.token-scope-field label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
 
 .token-state {
   padding: 24px;
@@ -735,9 +919,13 @@ onMounted(() => {
   text-align: center;
 }
 
-.token-state.error { color: var(--color-danger); }
+.token-state.error {
+  color: var(--color-danger);
+}
 
-.token-table-wrap { overflow-x: auto; }
+.token-table-wrap {
+  overflow-x: auto;
+}
 
 .token-table {
   width: 100%;
@@ -762,8 +950,13 @@ onMounted(() => {
   text-transform: uppercase;
 }
 
-.token-name { font-weight: 650; }
-.token-table code { font-family: var(--font-family-mono); font-size: 11px; }
+.token-name {
+  font-weight: 650;
+}
+.token-table code {
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+}
 .last-status,
 .audit-table small {
   display: block;
@@ -773,9 +966,14 @@ onMounted(() => {
   font-size: 9.5px;
 }
 
-.metric-error { color: var(--color-danger); }
+.metric-error {
+  color: var(--color-danger);
+}
 
-.token-row-actions { display: flex; gap: 6px; }
+.token-row-actions {
+  display: flex;
+  gap: 6px;
+}
 
 .token-destroy-button {
   border: 1px solid color-mix(in srgb, var(--color-danger) 45%, var(--color-line));
@@ -787,7 +985,10 @@ onMounted(() => {
   cursor: pointer;
 }
 
-.token-row-actions button:disabled { cursor: wait; opacity: 0.55; }
+.token-row-actions button:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
 
 .scope-badge,
 .status-badge {
@@ -799,9 +1000,13 @@ onMounted(() => {
   white-space: nowrap;
 }
 
-.status-active { color: var(--color-ok); }
+.status-active {
+  color: var(--color-ok);
+}
 .status-expired,
-.status-revoked { color: var(--color-muted); }
+.status-revoked {
+  color: var(--color-muted);
+}
 
 .audit-panel {
   display: grid;
@@ -820,11 +1025,23 @@ onMounted(() => {
   gap: 10px;
 }
 
-.audit-head { align-items: flex-start; }
-.audit-head h3 { margin-top: 3px; font-size: 17px; }
-.audit-head p { margin-top: 4px; color: var(--color-muted); font-size: 12px; }
+.audit-head {
+  align-items: flex-start;
+}
+.audit-head h3 {
+  margin-top: 3px;
+  font-size: 17px;
+}
+.audit-head p {
+  margin-top: 4px;
+  color: var(--color-muted);
+  font-size: 12px;
+}
 
-.audit-controls { justify-content: flex-start; flex-wrap: wrap; }
+.audit-controls {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
 .audit-controls button,
 .audit-pager button {
   border: 1px solid var(--color-line);
@@ -842,9 +1059,14 @@ onMounted(() => {
 }
 
 .audit-controls button:disabled,
-.audit-pager button:disabled { cursor: default; opacity: 0.5; }
+.audit-pager button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
 
-.audit-table-wrap { overflow-x: auto; }
+.audit-table-wrap {
+  overflow-x: auto;
+}
 .audit-table {
   width: 100%;
   min-width: 980px;
@@ -874,13 +1096,27 @@ onMounted(() => {
   overflow-wrap: anywhere;
 }
 
-.nowrap { white-space: nowrap; }
-.audit-pager { justify-content: flex-end; color: var(--color-muted); font-size: 11px; }
+.nowrap {
+  white-space: nowrap;
+}
+.audit-pager {
+  justify-content: flex-end;
+  color: var(--color-muted);
+  font-size: 11px;
+}
 
 @media (max-width: 980px) {
-  .token-form-grid { grid-template-columns: 1fr; }
-  .audit-head { flex-direction: column; }
-  .semantic-head { flex-direction: column; }
-  .semantic-metrics { grid-template-columns: repeat(2, minmax(100px, 1fr)); }
+  .token-form-grid {
+    grid-template-columns: 1fr;
+  }
+  .audit-head {
+    flex-direction: column;
+  }
+  .semantic-head {
+    flex-direction: column;
+  }
+  .semantic-metrics {
+    grid-template-columns: repeat(2, minmax(100px, 1fr));
+  }
 }
 </style>

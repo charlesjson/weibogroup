@@ -10,11 +10,9 @@ const emit = defineEmits<{
   (e: 'context-menu', event: MouseEvent, message: Message): void;
 }>();
 
-const contentParts = computed<HighlightTextPart[]>(() => highlightTextParts(
-  props.message.content,
-  props.message.search?.highlights,
-  'content',
-));
+const contentParts = computed<HighlightTextPart[]>(() =>
+  highlightTextParts(props.message.content, props.message.search?.highlights, 'content'),
+);
 </script>
 
 <template>

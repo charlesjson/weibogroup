@@ -6,7 +6,8 @@ export interface DiscordTargetPreview {
   warning?: string;
 }
 
-const DISCORD_CHANNEL_RE = /^https?:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/channels\/([^/]+)\/([^/?#\s]+)/i;
+const DISCORD_CHANNEL_RE =
+  /^https?:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/channels\/([^/]+)\/([^/?#\s]+)/i;
 
 export function resolveDiscordTarget(raw: string): DiscordTargetPreview {
   const input = raw.trim();
@@ -23,7 +24,10 @@ export function resolveDiscordTarget(raw: string): DiscordTargetPreview {
   return { raw: input, chatId: input, ok: false, warning: '无法识别 Discord channel/user id 或频道链接' };
 }
 
-export function resolveDiscordTargets(lines: string[]): { targets: string[]; previews: DiscordTargetPreview[] } {
+export function resolveDiscordTargets(lines: string[]): {
+  targets: string[];
+  previews: DiscordTargetPreview[];
+} {
   const previews = lines.map(resolveDiscordTarget).filter((item) => item.raw);
   const targets = Array.from(new Set(previews.filter((item) => item.ok).map((item) => item.chatId)));
   return { targets, previews };

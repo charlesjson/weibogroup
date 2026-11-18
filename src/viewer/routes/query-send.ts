@@ -63,7 +63,9 @@ export function registerSendQueryRoutes(
       }
       const buffer = Buffer.from(image, 'base64');
       if (buffer.length === 0) {
-        return reply.code(400).send(createApiError('INVALID_IMAGE', 'Image payload is empty or not valid base64'));
+        return reply
+          .code(400)
+          .send(createApiError('INVALID_IMAGE', 'Image payload is empty or not valid base64'));
       }
       if (buffer.length > MAX_IMAGE_BYTES) {
         return reply
@@ -101,7 +103,9 @@ export function registerSendQueryRoutes(
         !file.filename.toLowerCase().endsWith('.mp4')
       ) {
         file.file.resume();
-        return reply.code(400).send(createApiError('INVALID_VIDEO', 'Weibo chat only supports MP4 video files'));
+        return reply
+          .code(400)
+          .send(createApiError('INVALID_VIDEO', 'Weibo chat only supports MP4 video files'));
       }
       const width: number = Number((file.fields.width as { value?: unknown } | undefined)?.value);
       const height: number = Number((file.fields.height as { value?: unknown } | undefined)?.value);

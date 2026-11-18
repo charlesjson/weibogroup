@@ -1,7 +1,10 @@
 export function parseAdminOverride(raw: string): { ids: Set<string>; usernames: Set<string> } {
   const ids = new Set<string>();
   const usernames = new Set<string>();
-  for (const token of raw.split(/[\s,]+/).map((item) => item.trim()).filter(Boolean)) {
+  for (const token of raw
+    .split(/[\s,]+/)
+    .map((item) => item.trim())
+    .filter(Boolean)) {
     if (/^-?\d+$/.test(token)) ids.add(token);
     else usernames.add(token.replace(/^@/, '').toLowerCase());
   }

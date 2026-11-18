@@ -11,9 +11,9 @@ mkdir -p "$CERT_DIR"
 
 # 生成自签证书（有效期 10 年）
 openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
-    -keyout "$CERT_DIR/server.key" \
-    -out    "$CERT_DIR/server.crt" \
-    -subj   "/CN=localhost/O=WeiboGroup Dev/C=CN"
+  -keyout "$CERT_DIR/server.key" \
+  -out "$CERT_DIR/server.crt" \
+  -subj "/CN=localhost/O=WeiboGroup Dev/C=CN"
 
 chmod 600 "$CERT_DIR/server.key"
 

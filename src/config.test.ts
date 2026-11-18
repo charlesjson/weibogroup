@@ -17,9 +17,10 @@ function writeConfig(body: Record<string, unknown>): string {
   const dir = mkdtempSync(join(tmpdir(), 'weibogroup-config-'));
   const path = join(dir, 'config.json');
   const rawLlm: unknown = body.llm;
-  const llm: Record<string, unknown> = rawLlm && typeof rawLlm === 'object' && !Array.isArray(rawLlm)
-    ? { ...(rawLlm as Record<string, unknown>) }
-    : {};
+  const llm: Record<string, unknown> =
+    rawLlm && typeof rawLlm === 'object' && !Array.isArray(rawLlm)
+      ? { ...(rawLlm as Record<string, unknown>) }
+      : {};
   // Every normal fixture supplies the now-required explicit protocol. Tests
   // that exercise the missing-protocol rejection use writeConfigWithoutLlmProtocol.
   if (llm.protocol === undefined) llm.protocol = 'responses';
@@ -74,13 +75,16 @@ describe('loadConfig', () => {
       maxInputCharacters: 1_000_000,
       maxOutputTokens: 100_000,
     });
-    assert.deepEqual(resolveEffectiveLlmBudget('gpt-5.6-terra', {
-      maxInputCharacters: 500_000,
-      maxOutputTokens: 50_000,
-    }), {
-      maxInputCharacters: 922_000,
-      maxOutputTokens: 128_000,
-    });
+    assert.deepEqual(
+      resolveEffectiveLlmBudget('gpt-5.6-terra', {
+        maxInputCharacters: 500_000,
+        maxOutputTokens: 50_000,
+      }),
+      {
+        maxInputCharacters: 922_000,
+        maxOutputTokens: 128_000,
+      },
+    );
   });
 
   test('loads and validates the public browser base URL', () => {
@@ -93,7 +97,10 @@ describe('loadConfig', () => {
         'https://chat.example.test/weibogroup/',
       );
       process.env.WEIBOGROUP_PUBLIC_BASE_URL = 'https://env.example.test';
-      assert.equal(loadConfig(writeConfig({ publicBaseUrl: 'https://file.example.test' })).publicBaseUrl, 'https://env.example.test/');
+      assert.equal(
+        loadConfig(writeConfig({ publicBaseUrl: 'https://file.example.test' })).publicBaseUrl,
+        'https://env.example.test/',
+      );
       delete process.env.WEIBOGROUP_PUBLIC_BASE_URL;
       assert.throws(() => loadConfig(writeConfig({ publicBaseUrl: 'file:///tmp/chat' })), /publicBaseUrl/);
     } finally {
@@ -138,9 +145,11 @@ describe('loadConfig', () => {
       process.env.SEMANTIC_SEARCH_ENABLED = 'true';
       process.env.EMBEDDING_BASE_URL = 'http://embeddings.internal/v1';
       process.env.EMBEDDING_MODEL = 'embedding-model';
-      const config = loadConfig(writeConfig({
-        semanticSearch: { batchSize: 16, candidateLimit: 300 },
-      }));
+      const config = loadConfig(
+        writeConfig({
+          semanticSearch: { batchSize: 16, candidateLimit: 300 },
+        }),
+      );
       assert.equal(config.semanticSearch.enabled, true);
       assert.equal(config.semanticSearch.baseUrl, 'http://embeddings.internal/v1');
       assert.equal(config.semanticSearch.model, 'embedding-model');
@@ -191,7 +200,9 @@ describe('loadConfig', () => {
       assert.equal(deepseek.llm.protocol, 'responses');
       process.env.LLM_PROVIDER = 'volcengine';
       process.env.ARK_API_KEY = 'ark-test-key';
-      const volcengine: AppConfig = loadConfig(writeConfig({ llm: { enabled: true, protocol: 'chat-completions' } }));
+      const volcengine: AppConfig = loadConfig(
+        writeConfig({ llm: { enabled: true, protocol: 'chat-completions' } }),
+      );
       assert.equal(volcengine.llm.provider, 'volcengine');
       assert.equal(volcengine.llm.baseUrl, 'https://ark.cn-beijing.volces.com/api/coding/v3');
       assert.equal(volcengine.llm.model, 'ark-code-latest');
@@ -199,14 +210,18 @@ describe('loadConfig', () => {
       assert.equal(volcengine.llm.apiKey, 'ark-test-key');
       process.env.LLM_PROVIDER = 'opencodego';
       process.env.OPENCODE_GO_API_KEY = 'opencode-go-test-key';
-      const opencodego: AppConfig = loadConfig(writeConfig({ llm: { enabled: true, protocol: 'chat-completions' } }));
+      const opencodego: AppConfig = loadConfig(
+        writeConfig({ llm: { enabled: true, protocol: 'chat-completions' } }),
+      );
       assert.equal(opencodego.llm.provider, 'opencodego');
       assert.equal(opencodego.llm.baseUrl, 'https://opencode.ai/zen/go/v1');
       assert.equal(opencodego.llm.model, 'deepseek-v4-flash');
       assert.equal(opencodego.llm.protocol, 'chat-completions');
       assert.equal(opencodego.llm.apiKey, 'opencode-go-test-key');
       process.env.LLM_PROVIDER = 'opencode-go';
-      const opencodeGoAlias: AppConfig = loadConfig(writeConfig({ llm: { enabled: true, protocol: 'chat-completions' } }));
+      const opencodeGoAlias: AppConfig = loadConfig(
+        writeConfig({ llm: { enabled: true, protocol: 'chat-completions' } }),
+      );
       assert.equal(opencodeGoAlias.llm.provider, 'opencodego');
       assert.equal(opencodeGoAlias.llm.baseUrl, 'https://opencode.ai/zen/go/v1');
       assert.equal(opencodeGoAlias.llm.model, 'deepseek-v4-flash');
@@ -277,18 +292,12 @@ describe('loadConfig', () => {
       () => loadConfig(writeConfig({ llm: { maxInputCharacters: 1_050_001 } })),
       /llm\.maxInputCharacters/,
     );
-    assert.equal(
-      loadConfig(writeConfig({ llm: { maxOutputTokens: 384_000 } })).llm.maxOutputTokens,
-      384_000,
-    );
+    assert.equal(loadConfig(writeConfig({ llm: { maxOutputTokens: 384_000 } })).llm.maxOutputTokens, 384_000);
     assert.throws(
       () => loadConfig(writeConfig({ llm: { maxOutputTokens: 384_001 } })),
       /llm\.maxOutputTokens/,
     );
-    assert.throws(
-      () => loadConfig(writeConfig({ llm: { requestTimeoutMs: 500 } })),
-      /llm\.requestTimeoutMs/,
-    );
+    assert.throws(() => loadConfig(writeConfig({ llm: { requestTimeoutMs: 500 } })), /llm\.requestTimeoutMs/);
     assert.throws(
       () => loadConfig(writeConfig({ llm: { maxResponseBytes: 1024 } })),
       /llm\.maxResponseBytes/,
@@ -326,7 +335,8 @@ describe('loadConfig', () => {
     try {
       delete process.env.LLM_PROTOCOL;
       assert.throws(
-        () => loadConfig(writeConfigWithoutLlmProtocol({ llm: { provider: 'custom', model: 'unknown-model' } })),
+        () =>
+          loadConfig(writeConfigWithoutLlmProtocol({ llm: { provider: 'custom', model: 'unknown-model' } })),
         /LLM_PROTOCOL or llm\.protocol must be explicitly configured/u,
       );
     } finally {
@@ -337,15 +347,18 @@ describe('loadConfig', () => {
 
   test('rejects query_messages page sizes above the upstream limit', () => {
     assert.equal(loadConfig(writeConfig({ queryCount: 50 })).queryCount, 50);
-    assert.throws(() => loadConfig(writeConfig({ queryCount: 51 })), /queryCount must be an integer from 1 to 50/);
+    assert.throws(
+      () => loadConfig(writeConfig({ queryCount: 51 })),
+      /queryCount must be an integer from 1 to 50/,
+    );
   });
 
   test('uses a low-frequency configurable contact sync interval', () => {
     assert.equal(loadConfig(writeConfig({})).contactSyncIntervalMs, 15 * 60 * 1000);
-    assert.equal(loadConfig(writeConfig({ contactSyncIntervalMs: 5 * 60 * 1000 })).contactSyncIntervalMs, 5 * 60 * 1000);
-    assert.throws(
-      () => loadConfig(writeConfig({ contactSyncIntervalMs: 15_000 })),
-      /contactSyncIntervalMs/,
+    assert.equal(
+      loadConfig(writeConfig({ contactSyncIntervalMs: 5 * 60 * 1000 })).contactSyncIntervalMs,
+      5 * 60 * 1000,
     );
+    assert.throws(() => loadConfig(writeConfig({ contactSyncIntervalMs: 15_000 })), /contactSyncIntervalMs/);
   });
 });

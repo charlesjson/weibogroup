@@ -87,12 +87,14 @@ export function renderMessageReferencesHtml(
   publicBaseUrl: string,
   scope: MessageReferenceScope,
 ): string {
-  return messageReferenceSegments(content).map((segment): string => {
-    const text = escapeHtml(segment.text);
-    if (!segment.messageId) return text;
-    const href = buildPublicMessageUrl(publicBaseUrl, { ...scope, messageId: segment.messageId });
-    return `<a href="${escapeHtml(href)}">${text}</a>`;
-  }).join('');
+  return messageReferenceSegments(content)
+    .map((segment): string => {
+      const text = escapeHtml(segment.text);
+      if (!segment.messageId) return text;
+      const href = buildPublicMessageUrl(publicBaseUrl, { ...scope, messageId: segment.messageId });
+      return `<a href="${escapeHtml(href)}">${text}</a>`;
+    })
+    .join('');
 }
 
 /**

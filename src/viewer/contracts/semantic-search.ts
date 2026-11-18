@@ -4,8 +4,17 @@ export const semanticSearchStatusSchema = {
   type: 'object',
   additionalProperties: false,
   required: [
-    'enabled', 'model', 'dimensions', 'eligible', 'ready', 'pending', 'failed',
-    'coverage', 'lastRunAt', 'lastIndexedCount', 'lastError',
+    'enabled',
+    'model',
+    'dimensions',
+    'eligible',
+    'ready',
+    'pending',
+    'failed',
+    'coverage',
+    'lastRunAt',
+    'lastIndexedCount',
+    'lastError',
   ],
   properties: {
     enabled: { type: 'boolean' },
@@ -35,7 +44,9 @@ export const runSemanticSearchIndexContract = defineRouteContract({
     hide: true,
     response: {
       200: {
-        type: 'object', additionalProperties: false, required: ['indexed', 'status'],
+        type: 'object',
+        additionalProperties: false,
+        required: ['indexed', 'status'],
         properties: { indexed: { type: 'integer' }, status: semanticSearchStatusSchema },
       },
       403: apiErrorSchema,
@@ -50,7 +61,9 @@ export const reindexSemanticSearchContract = defineRouteContract({
     hide: true,
     response: {
       200: {
-        type: 'object', additionalProperties: false, required: ['reset', 'status'],
+        type: 'object',
+        additionalProperties: false,
+        required: ['reset', 'status'],
         properties: { reset: { type: 'integer' }, status: semanticSearchStatusSchema },
       },
       403: apiErrorSchema,

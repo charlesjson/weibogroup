@@ -19,15 +19,7 @@ import type { ApiQuote } from '../types.js';
 const QUOTE_SEPARATOR = '」\n- - - - - - - - - - - - - - -\n';
 
 /** Quote payloads that are media labels rather than deterministic message text. */
-export const MEDIA_QUOTE_PLACEHOLDERS = new Set([
-  '图片',
-  '文件',
-  '视频',
-  '链接',
-  '微博',
-  '表情',
-  '动画表情',
-]);
+export const MEDIA_QUOTE_PLACEHOLDERS = new Set(['图片', '文件', '视频', '链接', '微博', '表情', '动画表情']);
 
 export function isMediaQuotePlaceholder(value: string): boolean {
   return MEDIA_QUOTE_PLACEHOLDERS.has(value);

@@ -13,7 +13,8 @@ class RedisAuthRateLimiter implements AuthRateLimiter {
 
   async consume(key: string, limit: number, windowSeconds: number): Promise<RateLimitResult> {
     const redisKey = this.redisKey(key);
-    const result = await this.client.multi()
+    const result = await this.client
+      .multi()
       .incr(redisKey)
       .expire(redisKey, windowSeconds, 'NX')
       .ttl(redisKey)
@@ -48,10 +49,9 @@ export async function createAuthRateLimiter(
   try {
     await Promise.race([
       client.connect(),
-      new Promise<never>((_, reject) => setTimeout(
-        () => reject(new Error('auth rate limiter redis connection timed out')),
-        connectTimeoutMs,
-      )),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('auth rate limiter redis connection timed out')), connectTimeoutMs),
+      ),
     ]);
     return new RedisAuthRateLimiter(client);
   } catch {

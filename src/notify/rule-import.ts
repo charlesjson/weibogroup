@@ -65,12 +65,16 @@ export async function validateImportRows(
       error: undefined as string | undefined,
     };
     if (!['telegram', 'discord'].includes(platform)) result.error = '不支持的平台';
-    else if (!Number.isInteger(channelConfigId) || channelConfigId <= 0) result.error = '缺少 channelConfigId';
+    else if (!Number.isInteger(channelConfigId) || channelConfigId <= 0)
+      result.error = '缺少 channelConfigId';
     else if (!requestedTargetId && !chatId) result.error = '缺少 targetId 或 chatId';
     else if (!parsed.ok) result.error = parsed.error;
     if (!result.error && result.targetId) {
       let pending = targetsById.get(result.targetId);
-      if (!pending) { pending = db.targets.getTarget(result.targetId, ownerUserId); targetsById.set(result.targetId, pending); }
+      if (!pending) {
+        pending = db.targets.getTarget(result.targetId, ownerUserId);
+        targetsById.set(result.targetId, pending);
+      }
       const target = await pending;
       if (!target || target.platform !== platform || target.channelConfigId !== channelConfigId) {
         result.error = '推送目标不属于指定的平台和渠道';
@@ -79,17 +83,27 @@ export async function validateImportRows(
     if (!result.error && !result.targetId) {
       const key = JSON.stringify([platform, channelConfigId, chatId]);
       let pending = targetsByAddress.get(key);
-      if (!pending) { pending = db.targets.listTargets({ ownerUserId, platform, channelConfigId, q: chatId }); targetsByAddress.set(key, pending); }
+      if (!pending) {
+        pending = db.targets.listTargets({ ownerUserId, platform, channelConfigId, q: chatId });
+        targetsByAddress.set(key, pending);
+      }
       const targets = await pending;
       const target = targets.find((entry) => entry.chatId === chatId);
       if (!target) result.error = '未找到匹配的推送目标';
       else result.targetId = target.id;
     }
-    if (!result.error) for (const accountId of result.sourceAccounts) {
-      let pending = sourceAccounts.get(accountId);
-      if (!pending) { pending = db.accounts.getAccount(accountId, ownerUserId); sourceAccounts.set(accountId, pending); }
-      if (!await pending) { result.error = '来源账号不属于当前用户'; break; }
-    }
+    if (!result.error)
+      for (const accountId of result.sourceAccounts) {
+        let pending = sourceAccounts.get(accountId);
+        if (!pending) {
+          pending = db.accounts.getAccount(accountId, ownerUserId);
+          sourceAccounts.set(accountId, pending);
+        }
+        if (!(await pending)) {
+          result.error = '来源账号不属于当前用户';
+          break;
+        }
+      }
     result.ok = !result.error;
     results.push(result);
   }

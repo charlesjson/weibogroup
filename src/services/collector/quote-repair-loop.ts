@@ -7,11 +7,20 @@ export function startQuoteRepairs(db: ChatDatabase): () => Promise<void> {
   let active: Promise<void> | undefined;
   const tick = () => {
     if (active) return;
-    active = db.quoteRepairs.runBatch().then(() => undefined)
-      .catch(() => { rootLogger.error('quote repair loop failed'); })
-      .finally(() => { active = undefined; });
+    active = db.quoteRepairs
+      .runBatch()
+      .then(() => undefined)
+      .catch(() => {
+        rootLogger.error('quote repair loop failed');
+      })
+      .finally(() => {
+        active = undefined;
+      });
   };
   const timer = setInterval(tick, 5000);
   tick();
-  return async () => { clearInterval(timer); await active; };
+  return async () => {
+    clearInterval(timer);
+    await active;
+  };
 }

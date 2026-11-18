@@ -37,7 +37,10 @@ const DEFAULT_LABELS: AnswerExportLabels = {
 };
 
 function oneLine(value: string | null | undefined, fallback: string): string {
-  const normalized: string = (value ?? '').replace(/[\r\n]+/gu, ' ').replace(/\s+/gu, ' ').trim();
+  const normalized: string = (value ?? '')
+    .replace(/[\r\n]+/gu, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim();
   return normalized || fallback;
 }
 

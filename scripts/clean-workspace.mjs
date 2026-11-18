@@ -6,12 +6,7 @@ import { fileURLToPath } from 'node:url';
  * Only these generated roots may be considered by this command. The CLI does
  * not accept a path argument; `root` is exposed solely for isolated tests.
  */
-export const CLEAN_ROOTS = Object.freeze([
-  'dist',
-  'public',
-  'test-results',
-  'playwright-report',
-]);
+export const CLEAN_ROOTS = Object.freeze(['dist', 'public', 'test-results', 'playwright-report']);
 
 function isSymlinkOrMissing(target) {
   try {
@@ -137,10 +132,16 @@ function main(argv) {
   const apply = argv.includes('--apply');
   const result = cleanWorkspace({ apply });
   if (result.targets.length === 0) {
-    console.log(apply ? 'Workspace cleanup applied; nothing to remove.' : 'Workspace cleanup dry-run; nothing to remove.');
+    console.log(
+      apply
+        ? 'Workspace cleanup applied; nothing to remove.'
+        : 'Workspace cleanup dry-run; nothing to remove.',
+    );
     return;
   }
-  console.log(`${apply ? 'Workspace cleanup applied' : 'Workspace cleanup dry-run'} (${result.targets.length} file${result.targets.length === 1 ? '' : 's'}):`);
+  console.log(
+    `${apply ? 'Workspace cleanup applied' : 'Workspace cleanup dry-run'} (${result.targets.length} file${result.targets.length === 1 ? '' : 's'}):`,
+  );
   for (const target of result.targets) console.log(`  ${apply ? 'removed' : 'would remove'} ${target}`);
 }
 

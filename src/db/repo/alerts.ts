@@ -13,15 +13,21 @@ export class AlertRepo {
   ) {}
 
   async insertAlertEvent(event: {
-    accountId: string; groupId: string; messageId: string;
-    source: string; payloadJson: string;
+    accountId: string;
+    groupId: string;
+    messageId: string;
+    source: string;
+    payloadJson: string;
   }): Promise<void> {
     await this.db
       .insert(alertEvents)
       .values({
-        accountId: event.accountId, groupId: event.groupId,
-        messageId: event.messageId, source: event.source,
-        payloadJson: event.payloadJson, status: 'pending',
+        accountId: event.accountId,
+        groupId: event.groupId,
+        messageId: event.messageId,
+        source: event.source,
+        payloadJson: event.payloadJson,
+        status: 'pending',
         createdAt: nowEpochSql,
       })
       .onConflictDoNothing()
@@ -35,8 +41,11 @@ export class AlertRepo {
   async backfillAlertEventsFromMessages(limit: number): Promise<number> {
     const pageSize = Math.max(1, Math.min(2000, Math.floor(limit)));
     const result = await this.pool.query<{
-      inserted_count: number; scanned_count: number; cursor: [string, string, string] | null;
-    }>(`
+      inserted_count: number;
+      scanned_count: number;
+      cursor: [string, string, string] | null;
+    }>(
+      `
       WITH candidates AS MATERIALIZED (
         SELECT account_id, group_id, message_id, alert_eligible, is_deleted
         FROM messages
@@ -73,16 +82,24 @@ export class AlertRepo {
         (SELECT count(*)::int FROM candidates) AS scanned_count,
         (SELECT json_build_array(account_id, group_id, message_id) FROM candidates
           ORDER BY account_id DESC, group_id DESC, message_id DESC LIMIT 1) AS cursor
-    `, [...(this.backfillCursor ?? [null, null, null]), pageSize]);
+    `,
+      [...(this.backfillCursor ?? [null, null, null]), pageSize],
+    );
     const page = result.rows[0];
-    this.backfillCursor = page.scanned_count === pageSize ? page.cursor ?? undefined : undefined;
+    this.backfillCursor = page.scanned_count === pageSize ? (page.cursor ?? undefined) : undefined;
     return page.inserted_count;
   }
 
-  async claimPendingAlertEvents(limit: number): Promise<Array<{
-    id: number; accountId: string; groupId: string; messageId: string;
-    source: string; payloadJson: string;
-  }>> {
+  async claimPendingAlertEvents(limit: number): Promise<
+    Array<{
+      id: number;
+      accountId: string;
+      groupId: string;
+      messageId: string;
+      source: string;
+      payloadJson: string;
+    }>
+  > {
     const staleEpoch = sql`${nowEpochSql} - 300`;
     return this.db
       .update(alertEvents)
@@ -98,17 +115,26 @@ export class AlertRepo {
         )`,
       )
       .returning({
-        id: alertEvents.id, accountId: alertEvents.accountId,
-        groupId: alertEvents.groupId, messageId: alertEvents.messageId,
-        source: alertEvents.source, payloadJson: alertEvents.payloadJson,
+        id: alertEvents.id,
+        accountId: alertEvents.accountId,
+        groupId: alertEvents.groupId,
+        messageId: alertEvents.messageId,
+        source: alertEvents.source,
+        payloadJson: alertEvents.payloadJson,
       })
       .execute();
   }
 
-  async listRecentAlertEvents(limit: number): Promise<Array<{
-    id: number; accountId: string; groupId: string; messageId: string;
-    source: string; payloadJson: string;
-  }>> {
+  async listRecentAlertEvents(limit: number): Promise<
+    Array<{
+      id: number;
+      accountId: string;
+      groupId: string;
+      messageId: string;
+      source: string;
+      payloadJson: string;
+    }>
+  > {
     return this.db
       .select({
         id: alertEvents.id,

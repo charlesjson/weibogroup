@@ -28,11 +28,12 @@ export function toProxyConfig(
 }
 
 export function createAgent(proxy: ProxyConfig): Agent {
-  const auth = proxy.username && proxy.password
-    ? `${encodeURIComponent(proxy.username)}:${encodeURIComponent(proxy.password)}@`
-    : proxy.username
-      ? `${encodeURIComponent(proxy.username)}@`
-      : '';
+  const auth =
+    proxy.username && proxy.password
+      ? `${encodeURIComponent(proxy.username)}:${encodeURIComponent(proxy.password)}@`
+      : proxy.username
+        ? `${encodeURIComponent(proxy.username)}@`
+        : '';
   if (proxy.type === 'socks5') return new SocksProxyAgent(`socks5://${auth}${proxy.host}:${proxy.port}`);
   return new HttpsProxyAgent(`http://${auth}${proxy.host}:${proxy.port}`);
 }

@@ -3,7 +3,10 @@ import { lstat, readdir, rename, rm } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export class UnsafeProfilePathError extends Error {
-  constructor(readonly profileDir: string, readonly rootDir: string) {
+  constructor(
+    readonly profileDir: string,
+    readonly rootDir: string,
+  ) {
     super('profile directory is outside the configured profiles root');
     this.name = 'UnsafeProfilePathError';
   }
@@ -90,7 +93,7 @@ export async function stageAccountProfileDirectory(
     // A previous purge may have died after rename but before its DB transaction
     // settled. This route holds the lease and a locked live account row, so the
     // tombstone represents the same account and can be restored before restaging.
-    if (!await restoreStagedAccountProfile(profileDir, profilesRootDir)) return undefined;
+    if (!(await restoreStagedAccountProfile(profileDir, profilesRootDir))) return undefined;
   }
   try {
     await lstat(target);

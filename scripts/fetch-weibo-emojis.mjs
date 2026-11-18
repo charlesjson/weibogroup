@@ -7,11 +7,9 @@ const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const EMOJI_DIR = path.join(projectRoot, 'frontend', 'public', 'emoji');
 const MAP_OUT = path.join(projectRoot, 'frontend', 'src', 'utils', 'weibo-emoji-images.json');
 
-const SOURCE_URL =
-  'https://raw.githubusercontent.com/ylw1997/touchFish/main/weibo/src/data/emoji.json';
+const SOURCE_URL = 'https://raw.githubusercontent.com/ylw1997/touchFish/main/weibo/src/data/emoji.json';
 const SOURCE_FILE = process.env.WEIBO_EMOJI_SOURCE_FILE;
-const SECONDARY_SOURCE_URL =
-  'https://unpkg.com/weiboticons@1.0.4/weibo_emojis.full.json';
+const SECONDARY_SOURCE_URL = 'https://unpkg.com/weiboticons@1.0.4/weibo_emojis.full.json';
 const SECONDARY_SOURCE_FILE = process.env.WEIBO_EMOJI_SECONDARY_SOURCE_FILE;
 
 // The legacy `convert_emoji=1` response format uses the old emimage filename

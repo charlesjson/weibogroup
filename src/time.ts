@@ -56,8 +56,12 @@ export function zoneOffsetSeconds(instantMs: number, timeZone: string): number {
 
 /** Epoch-seconds of a wall-clock instant in `timeZone` (DST-aware, two-pass). */
 function zonedWallClockEpoch(
-  year: number, month: number, day: number,
-  hour: number, minute: number, second: number,
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
   timeZone: string,
 ): number {
   const wallUtc = Date.UTC(year, month - 1, day, hour, minute, second);
@@ -80,8 +84,12 @@ function zonedDayEpoch(day: string, endOfDay: boolean, timeZone: string): number
   const [, y, m, d] = match;
   if (!isValidCalendarDate(Number(y), Number(m), Number(d))) return undefined;
   return zonedWallClockEpoch(
-    Number(y), Number(m), Number(d),
-    endOfDay ? 23 : 0, endOfDay ? 59 : 0, endOfDay ? 59 : 0,
+    Number(y),
+    Number(m),
+    Number(d),
+    endOfDay ? 23 : 0,
+    endOfDay ? 59 : 0,
+    endOfDay ? 59 : 0,
     timeZone,
   );
 }
@@ -148,7 +156,11 @@ export function parseDayRange(
   const fromTs = dayStartEpoch(from, timeZone);
   const toTs = dayEndEpoch(to, timeZone);
   if ((from !== undefined && fromTs === undefined) || (to !== undefined && toTs === undefined)) {
-    return { ok: false, code: 'INVALID_DATE', error: 'from and to must be valid calendar dates in YYYY-MM-DD format' };
+    return {
+      ok: false,
+      code: 'INVALID_DATE',
+      error: 'from and to must be valid calendar dates in YYYY-MM-DD format',
+    };
   }
   if (fromTs !== undefined && toTs !== undefined && fromTs > toTs) {
     return { ok: false, code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' };

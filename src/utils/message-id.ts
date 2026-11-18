@@ -36,4 +36,3 @@ export function minMessageId(ids: (string | number)[]): string | undefined {
   }
   return best;
 }
-

@@ -23,8 +23,8 @@ const T1 = 1_783_654_242;
 const T2 = T1 + 60;
 
 const TINY_PNG = Buffer.from(
-  '89504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b55'
-    + '0000000a49444154789c636800000082008177cd72b60000000049454e44ae426082',
+  '89504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b55' +
+    '0000000a49444154789c636800000082008177cd72b60000000049454e44ae426082',
   'hex',
 );
 
@@ -129,7 +129,9 @@ before(async () => {
   app = FastifyConstructor({ ajv: { customOptions: { removeAdditional: false } } });
   const sessionToken = generateSessionToken();
   await db.auth.register({
-    username: 'user-export-test', passwordHash: 'test-only', registrationEnabled: false,
+    username: 'user-export-test',
+    passwordHash: 'test-only',
+    registrationEnabled: false,
   });
   await db.auth.createSession({
     userId: BOOTSTRAP_OWNER_ID,
@@ -143,7 +145,9 @@ before(async () => {
   });
   exportJobsDir = await mkdtemp('/tmp/weibogroup-user-export-');
   context = {
-    app, config, db,
+    app,
+    config,
+    db,
     assetCache: await createAssetCache(db, undefined),
     publicDir: join(process.cwd(), 'public'),
     exportJobsDir,
@@ -172,13 +176,17 @@ describe('buildUserMessagesExport (zip)', () => {
 
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const JSZip = require('jszip') as typeof import('jszip');
-    const result = await buildUserMessagesExport(context, {
-      accountId: ACCOUNT_ID,
-      groupId: GROUP_ID,
-      senderUid: SENDER_UID,
-      format: 'zip',
-      locale: 'zh-CN',
-    }, BOOTSTRAP_OWNER_ID);
+    const result = await buildUserMessagesExport(
+      context,
+      {
+        accountId: ACCOUNT_ID,
+        groupId: GROUP_ID,
+        senderUid: SENDER_UID,
+        format: 'zip',
+        locale: 'zh-CN',
+      },
+      BOOTSTRAP_OWNER_ID,
+    );
 
     assert.ok(result, 'export produced a result');
     assert.equal(result.contentType, 'application/zip');
@@ -191,7 +199,11 @@ describe('buildUserMessagesExport (zip)', () => {
     const names = Object.keys(zip.files).filter((name) => !zip.files[name]!.dir);
     const mdName = names.find((name) => name.endsWith('.md'));
     assert.ok(mdName, 'zip contains the markdown document');
-    assert.equal(names.filter((name) => name.startsWith('assets/')).length, 2, 'zip contains both downloaded images');
+    assert.equal(
+      names.filter((name) => name.startsWith('assets/')).length,
+      2,
+      'zip contains both downloaded images',
+    );
 
     const markdown = await zip.file(mdName!)!.async('string');
     assert.match(markdown, /# 小明 的发言记录/);
@@ -234,13 +246,17 @@ describe('buildUserMessagesExport (zip)', () => {
 
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const JSZip = require('jszip') as typeof import('jszip');
-    const result = await buildUserMessagesExport(context, {
-      accountId: ACCOUNT_ID,
-      groupId: GROUP_ID,
-      senderUid: SENDER_UID,
-      format: 'zip',
-      locale: 'zh-CN',
-    }, BOOTSTRAP_OWNER_ID);
+    const result = await buildUserMessagesExport(
+      context,
+      {
+        accountId: ACCOUNT_ID,
+        groupId: GROUP_ID,
+        senderUid: SENDER_UID,
+        format: 'zip',
+        locale: 'zh-CN',
+      },
+      BOOTSTRAP_OWNER_ID,
+    );
 
     assert.ok(result);
     // Previously cached images succeed; the fresh URL fails upstream.
@@ -249,7 +265,10 @@ describe('buildUserMessagesExport (zip)', () => {
     const zip = await JSZip.loadAsync(result.body);
     const mdName = Object.keys(zip.files).find((name) => name.endsWith('.md'))!;
     const markdown = await zip.file(mdName)!.async('string');
-    assert.match(markdown, /\[图片下载失败: HTTP 404 \(text\/plain;charset=UTF-8\)\]\(https:\/\/wx3\.sinaimg\.cn\/large\/broken-unique\.jpg\)/);
+    assert.match(
+      markdown,
+      /\[图片下载失败: HTTP 404 \(text\/plain;charset=UTF-8\)\]\(https:\/\/wx3\.sinaimg\.cn\/large\/broken-unique\.jpg\)/,
+    );
     assert.ok(!Object.keys(zip.files).some((name) => name.startsWith('assets/m-5-')));
   });
 
@@ -261,13 +280,17 @@ describe('buildUserMessagesExport (zip)', () => {
       return fakeImageResponse(TINY_PNG);
     }) as typeof fetch;
 
-    const result = await buildUserMessagesExport(context, {
-      accountId: ACCOUNT_ID,
-      groupId: GROUP_ID,
-      senderUid: SENDER_UID,
-      format: 'zip',
-      locale: 'zh-CN',
-    }, BOOTSTRAP_OWNER_ID);
+    const result = await buildUserMessagesExport(
+      context,
+      {
+        accountId: ACCOUNT_ID,
+        groupId: GROUP_ID,
+        senderUid: SENDER_UID,
+        format: 'zip',
+        locale: 'zh-CN',
+      },
+      BOOTSTRAP_OWNER_ID,
+    );
 
     assert.ok(result);
     assert.equal(result.failedAssetCount, 0);
@@ -275,13 +298,17 @@ describe('buildUserMessagesExport (zip)', () => {
     assert.ok(attempts > 1, 'the transient failure was retried');
   });
   test('returns null when the sender has no messages', async () => {
-    const result = await buildUserMessagesExport(context, {
-      accountId: ACCOUNT_ID,
-      groupId: GROUP_ID,
-      senderUid: '404-uid',
-      format: 'zip',
-      locale: 'zh-CN',
-    }, BOOTSTRAP_OWNER_ID);
+    const result = await buildUserMessagesExport(
+      context,
+      {
+        accountId: ACCOUNT_ID,
+        groupId: GROUP_ID,
+        senderUid: '404-uid',
+        format: 'zip',
+        locale: 'zh-CN',
+      },
+      BOOTSTRAP_OWNER_ID,
+    );
     assert.equal(result, null);
   });
 });
@@ -289,7 +316,10 @@ describe('buildUserMessagesExport (zip)', () => {
 describe('GET /api/admin/export/user', () => {
   test('rejects PDF on both direct and background export requests', async () => {
     const input = { accountId: ACCOUNT_ID, groupId: GROUP_ID, senderUid: SENDER_UID, format: 'pdf' };
-    const direct = await app.inject({ method: 'GET', url: `/api/admin/export/user?${new URLSearchParams(input)}` });
+    const direct = await app.inject({
+      method: 'GET',
+      url: `/api/admin/export/user?${new URLSearchParams(input)}`,
+    });
     const queued = await app.inject({ method: 'POST', url: '/api/admin/export/jobs/user', payload: input });
     assert.equal(direct.statusCode, 400);
     assert.equal(queued.statusCode, 400);
@@ -298,7 +328,8 @@ describe('GET /api/admin/export/user', () => {
   test('background user export becomes downloadable', async () => {
     globalThis.fetch = (async () => fakeImageResponse(TINY_PNG)) as typeof fetch;
     const submitted = await app.inject({
-      method: 'POST', url: '/api/admin/export/jobs/user',
+      method: 'POST',
+      url: '/api/admin/export/jobs/user',
       payload: { accountId: ACCOUNT_ID, groupId: GROUP_ID, senderUid: SENDER_UID, format: 'zip' },
     });
     assert.equal(submitted.statusCode, 202);
@@ -389,13 +420,17 @@ describe('GET /api/admin/export/user', () => {
     });
 
     globalThis.fetch = (async () => new Response('gone', { status: 404 })) as typeof fetch;
-    const result = await buildUserMessagesExport(context, {
-      accountId: ACCOUNT_ID,
-      groupId: GROUP_ID,
-      senderUid: SENDER_UID,
-      format: 'zip',
-      locale: 'zh-CN',
-    }, BOOTSTRAP_OWNER_ID);
+    const result = await buildUserMessagesExport(
+      context,
+      {
+        accountId: ACCOUNT_ID,
+        groupId: GROUP_ID,
+        senderUid: SENDER_UID,
+        format: 'zip',
+        locale: 'zh-CN',
+      },
+      BOOTSTRAP_OWNER_ID,
+    );
 
     assert.ok(result);
     // The reply text is not prefixed with "未知用户" and is not duplicated
@@ -444,13 +479,17 @@ describe('GET /api/admin/export/user', () => {
       rawJson: {},
     });
 
-    const result = await buildUserMessagesExport(context, {
-      accountId: ACCOUNT_ID,
-      groupId: GROUP_ID,
-      senderUid: SENDER_UID,
-      format: 'zip',
-      locale: 'zh-CN',
-    }, BOOTSTRAP_OWNER_ID);
+    const result = await buildUserMessagesExport(
+      context,
+      {
+        accountId: ACCOUNT_ID,
+        groupId: GROUP_ID,
+        senderUid: SENDER_UID,
+        format: 'zip',
+        locale: 'zh-CN',
+      },
+      BOOTSTRAP_OWNER_ID,
+    );
     assert.ok(result);
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const JSZip = require('jszip') as typeof import('jszip');
@@ -472,13 +511,17 @@ describe('GET /api/admin/export/user', () => {
       content: '# User heading\n\n- item\n\n`code`',
       rawJson: {},
     });
-    const result = await buildUserMessagesExport(context, {
-      accountId: ACCOUNT_ID,
-      groupId: GROUP_ID,
-      senderUid: SENDER_UID,
-      format: 'zip',
-      locale: 'zh-CN',
-    }, BOOTSTRAP_OWNER_ID);
+    const result = await buildUserMessagesExport(
+      context,
+      {
+        accountId: ACCOUNT_ID,
+        groupId: GROUP_ID,
+        senderUid: SENDER_UID,
+        format: 'zip',
+        locale: 'zh-CN',
+      },
+      BOOTSTRAP_OWNER_ID,
+    );
     assert.ok(result);
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const JSZip = require('jszip') as typeof import('jszip');
@@ -496,7 +539,8 @@ describe('GET /api/admin/export/user', () => {
       messageTime: T2 + 500,
       senderUid: SENDER_UID,
       senderName: 'tombkeeper',
-      content: '「@周冫公奇缘_:「图片」\n- - - - - - - - - - - - - - -\n原问题第一行\n\n原问题第二行」\n- - - - - - - - - - - - - - -\n回复正文',
+      content:
+        '「@周冫公奇缘_:「图片」\n- - - - - - - - - - - - - - -\n原问题第一行\n\n原问题第二行」\n- - - - - - - - - - - - - - -\n回复正文',
       quote: {
         sender: '周冫公奇缘_',
         text: '回复正文',
@@ -508,13 +552,17 @@ describe('GET /api/admin/export/user', () => {
       },
       rawJson: {},
     });
-    const result = await buildUserMessagesExport(context, {
-      accountId: ACCOUNT_ID,
-      groupId: GROUP_ID,
-      senderUid: SENDER_UID,
-      format: 'zip',
-      locale: 'zh-CN',
-    }, BOOTSTRAP_OWNER_ID);
+    const result = await buildUserMessagesExport(
+      context,
+      {
+        accountId: ACCOUNT_ID,
+        groupId: GROUP_ID,
+        senderUid: SENDER_UID,
+        format: 'zip',
+        locale: 'zh-CN',
+      },
+      BOOTSTRAP_OWNER_ID,
+    );
     assert.ok(result);
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const JSZip = require('jszip') as typeof import('jszip');
@@ -530,20 +578,33 @@ describe('GET /api/admin/export/user', () => {
 test('a slow export image does not block free download slots', async () => {
   for (let i = 0; i < 5; i++) {
     await db.messages.upsertMessage({
-      accountId: ACCOUNT_ID, groupId: GROUP_ID, messageId: `concurrent-${i}`,
-      messageTime: T1 + i, senderUid: 'concurrent-sender', senderName: '并发测试',
-      content: `图片 ${i}`, rawJson: {},
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      messageId: `concurrent-${i}`,
+      messageTime: T1 + i,
+      senderUid: 'concurrent-sender',
+      senderName: '并发测试',
+      content: `图片 ${i}`,
+      rawJson: {},
     });
     await db.messages.upsertAsset({
-      accountId: ACCOUNT_ID, groupId: GROUP_ID, messageId: `concurrent-${i}`,
-      assetType: 'image', assetKey: `concurrent-${i}`,
-      url: `https://wx1.sinaimg.cn/large/concurrent-${i}.png`, rawJson: {},
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      messageId: `concurrent-${i}`,
+      assetType: 'image',
+      assetKey: `concurrent-${i}`,
+      url: `https://wx1.sinaimg.cn/large/concurrent-${i}.png`,
+      rawJson: {},
     });
   }
   let releaseSlow!: () => void;
-  const slow = new Promise<void>((resolve) => { releaseSlow = resolve; });
+  const slow = new Promise<void>((resolve) => {
+    releaseSlow = resolve;
+  });
   let notifyLast!: () => void;
-  const lastStarted = new Promise<void>((resolve) => { notifyLast = resolve; });
+  const lastStarted = new Promise<void>((resolve) => {
+    notifyLast = resolve;
+  });
   let active = 0;
   let peak = 0;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -555,16 +616,25 @@ test('a slow export image does not block free download slots', async () => {
     active--;
     return fakeImageResponse(TINY_PNG);
   }) as typeof fetch;
-  const pending = buildUserMessagesExport(context, {
-    accountId: ACCOUNT_ID, groupId: GROUP_ID, senderUid: 'concurrent-sender',
-    format: 'zip', locale: 'zh-CN',
-  }, BOOTSTRAP_OWNER_ID);
+  const pending = buildUserMessagesExport(
+    context,
+    {
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      senderUid: 'concurrent-sender',
+      format: 'zip',
+      locale: 'zh-CN',
+    },
+    BOOTSTRAP_OWNER_ID,
+  );
   let timer: ReturnType<typeof setTimeout> | undefined;
   let progressed: boolean;
   try {
     progressed = await Promise.race([
       lastStarted.then(() => true),
-      new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 1000); }),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), 1000);
+      }),
     ]);
   } finally {
     clearTimeout(timer);
@@ -579,19 +649,46 @@ test('a slow export image does not block free download slots', async () => {
 
 test('rich exports cap retained images and report skipped assets', async () => {
   for (let i = 0; i < 5; i++) {
-    await db.messages.upsertMessage({ accountId: ACCOUNT_ID, groupId: GROUP_ID, messageId: `budget-${i}`,
-      senderUid: 'budget-sender', senderName: '预算测试', content: 'image', rawJson: {} });
-    await db.messages.upsertAsset({ accountId: ACCOUNT_ID, groupId: GROUP_ID, messageId: `budget-${i}`,
-      assetType: 'image', assetKey: String(i), url: `https://wx1.sinaimg.cn/budget-${i}.png`, rawJson: {} });
+    await db.messages.upsertMessage({
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      messageId: `budget-${i}`,
+      senderUid: 'budget-sender',
+      senderName: '预算测试',
+      content: 'image',
+      rawJson: {},
+    });
+    await db.messages.upsertAsset({
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      messageId: `budget-${i}`,
+      assetType: 'image',
+      assetKey: String(i),
+      url: `https://wx1.sinaimg.cn/budget-${i}.png`,
+      rawJson: {},
+    });
   }
   const cached = Buffer.alloc(17 * 1024 * 1024);
-  const budgetContext = { ...context, assetCache: {
-    get: async () => ({ contentType: 'image/png', data: cached, expiresAt: Date.now() + 1000 }),
-    set: async () => {}, close: async () => {}, evictExpired: () => {},
-  } };
-  const result = await buildUserMessagesExport(budgetContext, {
-    accountId: ACCOUNT_ID, groupId: GROUP_ID, senderUid: 'budget-sender', format: 'zip', locale: 'zh-CN',
-  }, BOOTSTRAP_OWNER_ID);
+  const budgetContext = {
+    ...context,
+    assetCache: {
+      get: async () => ({ contentType: 'image/png', data: cached, expiresAt: Date.now() + 1000 }),
+      set: async () => {},
+      close: async () => {},
+      evictExpired: () => {},
+    },
+  };
+  const result = await buildUserMessagesExport(
+    budgetContext,
+    {
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      senderUid: 'budget-sender',
+      format: 'zip',
+      locale: 'zh-CN',
+    },
+    BOOTSTRAP_OWNER_ID,
+  );
   assert.ok(result);
   assert.equal(result.messageCount, 5);
   assert.equal(result.assetCount, 3, 'three 17 MiB images fit inside 64 MiB');

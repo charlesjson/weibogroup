@@ -45,12 +45,15 @@ export class LazycatOidc {
     this.redirectUri = new URL('/auth/lazycat/callback', options.publicBaseUrl).href;
     this.provisionNewUsers = options.provisionNewUsers === true;
     for (const url of [options.issuer, this.redirectUri]) {
-      if (new URL(url).protocol !== 'https:' && !options.allowHttpForTests) throw new Error('OIDC requires HTTPS');
+      if (new URL(url).protocol !== 'https:' && !options.allowHttpForTests)
+        throw new Error('OIDC requires HTTPS');
     }
   }
 
   private seal(value: object, purpose: 'flow' | 'link'): string {
-    const payload = Buffer.from(JSON.stringify({ ...value, purpose, expires: Math.floor(Date.now() / 1000) + MAX_AGE })).toString('base64url');
+    const payload = Buffer.from(
+      JSON.stringify({ ...value, purpose, expires: Math.floor(Date.now() / 1000) + MAX_AGE }),
+    ).toString('base64url');
     const signature = createHmac('sha256', this.options.clientSecret).update(payload).digest('base64url');
     return `${payload}.${signature}`;
   }
@@ -79,11 +82,15 @@ export class LazycatOidc {
 
   private async discover(): Promise<Discovery> {
     this.discovery ??= (async () => {
-      const response = await fetch(`${this.options.issuer.replace(/\/$/, '')}/.well-known/openid-configuration`, {
-        redirect: 'error', signal: AbortSignal.timeout(10000),
-      });
+      const response = await fetch(
+        `${this.options.issuer.replace(/\/$/, '')}/.well-known/openid-configuration`,
+        {
+          redirect: 'error',
+          signal: AbortSignal.timeout(10000),
+        },
+      );
       if (!response.ok) throw new Error('OIDC discovery failed');
-      const document = await response.json() as Discovery;
+      const document = (await response.json()) as Discovery;
       if (document.issuer !== this.options.issuer) throw new Error('OIDC issuer mismatch');
       for (const endpoint of [document.authorization_endpoint, document.token_endpoint, document.jwks_uri]) {
         const url = new URL(endpoint);
@@ -110,55 +117,98 @@ export class LazycatOidc {
     };
     const location = new URL(discovery.authorization_endpoint);
     location.search = new URLSearchParams({
-      response_type: 'code', client_id: this.options.clientId,
-      redirect_uri: this.redirectUri, scope: 'openid profile groups', state: flow.state,
-      nonce: flow.nonce, code_challenge_method: 'S256',
+      response_type: 'code',
+      client_id: this.options.clientId,
+      redirect_uri: this.redirectUri,
+      scope: 'openid profile groups',
+      state: flow.state,
+      nonce: flow.nonce,
+      code_challenge_method: 'S256',
       code_challenge: createHash('sha256').update(flow.verifier).digest('base64url'),
     }).toString();
     return { location: location.href, cookie: this.cookie(OIDC_FLOW_COOKIE, this.seal(flow, 'flow')) };
   }
 
-  async complete(code: unknown, state: unknown, cookies?: string): Promise<{ identity: Identity; callback: string; linkCookie: string }> {
+  async complete(
+    code: unknown,
+    state: unknown,
+    cookies?: string,
+  ): Promise<{ identity: Identity; callback: string; linkCookie: string }> {
     const flow = this.unseal<Flow>(cookieValue(cookies, OIDC_FLOW_COOKIE), 'flow');
-    if (!flow || typeof flow.state !== 'string' || typeof flow.nonce !== 'string'
-      || typeof flow.verifier !== 'string' || typeof code !== 'string' || !code || state !== flow.state) throw new Error('Invalid OIDC state');
+    if (
+      !flow ||
+      typeof flow.state !== 'string' ||
+      typeof flow.nonce !== 'string' ||
+      typeof flow.verifier !== 'string' ||
+      typeof code !== 'string' ||
+      !code ||
+      state !== flow.state
+    )
+      throw new Error('Invalid OIDC state');
     const discovery = await this.discover();
     const response = await fetch(discovery.token_endpoint, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
       headers: {
         'content-type': 'application/x-www-form-urlencoded',
         authorization: `Basic ${Buffer.from(`${encodeURIComponent(this.options.clientId)}:${encodeURIComponent(this.options.clientSecret)}`).toString('base64')}`,
       },
-      body: new URLSearchParams({ grant_type: 'authorization_code', code,
-        redirect_uri: this.redirectUri, code_verifier: flow.verifier }),
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: this.redirectUri,
+        code_verifier: flow.verifier,
+      }),
     });
     if (!response.ok) throw new Error('OIDC token exchange failed');
-    const tokens = await response.json() as { id_token?: unknown };
+    const tokens = (await response.json()) as { id_token?: unknown };
     if (typeof tokens.id_token !== 'string') throw new Error('Missing OIDC identity token');
     const { payload } = await jwtVerify(tokens.id_token, this.jwks!, {
-      issuer: this.options.issuer, audience: this.options.clientId,
-      algorithms: ['RS256'], requiredClaims: ['sub', 'exp', 'iat'], maxTokenAge: '10m',
+      issuer: this.options.issuer,
+      audience: this.options.clientId,
+      algorithms: ['RS256'],
+      requiredClaims: ['sub', 'exp', 'iat'],
+      maxTokenAge: '10m',
     });
-    if (payload.nonce !== flow.nonce || typeof payload.sub !== 'string' || !payload.sub) throw new Error('OIDC nonce or subject mismatch');
-    if (payload.azp !== undefined && payload.azp !== this.options.clientId) throw new Error('OIDC authorized party mismatch');
-    if (Array.isArray(payload.aud) && payload.aud.length > 1 && payload.azp !== this.options.clientId) throw new Error('OIDC authorized party missing');
-    const identity: Identity = { issuer: this.options.issuer, subject: payload.sub,
+    if (payload.nonce !== flow.nonce || typeof payload.sub !== 'string' || !payload.sub)
+      throw new Error('OIDC nonce or subject mismatch');
+    if (payload.azp !== undefined && payload.azp !== this.options.clientId)
+      throw new Error('OIDC authorized party mismatch');
+    if (Array.isArray(payload.aud) && payload.aud.length > 1 && payload.azp !== this.options.clientId)
+      throw new Error('OIDC authorized party missing');
+    const identity: Identity = {
+      issuer: this.options.issuer,
+      subject: payload.sub,
       administrator: Array.isArray(payload.groups) && payload.groups.includes('ADMIN'),
-      ...(typeof payload.preferred_username === 'string' ? { username: payload.preferred_username } : {}) };
-    return { identity, callback: safeAuthenticationCallback(flow.callback), linkCookie: this.cookie(OIDC_LINK_COOKIE, this.seal(identity, 'link')) };
+      ...(typeof payload.preferred_username === 'string' ? { username: payload.preferred_username } : {}),
+    };
+    return {
+      identity,
+      callback: safeAuthenticationCallback(flow.callback),
+      linkCookie: this.cookie(OIDC_LINK_COOKIE, this.seal(identity, 'link')),
+    };
   }
 
   pendingIdentity(cookies?: string): Identity | undefined {
     const identity = this.unseal<Identity>(cookieValue(cookies, OIDC_LINK_COOKIE), 'link');
-    return identity?.issuer === this.options.issuer && typeof identity.subject === 'string' && identity.subject
-      ? identity : undefined;
+    return identity?.issuer === this.options.issuer &&
+      typeof identity.subject === 'string' &&
+      identity.subject
+      ? identity
+      : undefined;
   }
 }
 
-export function createLazycatOidc(publicBaseUrl: string, env: NodeJS.ProcessEnv = process.env): LazycatOidc | undefined {
+export function createLazycatOidc(
+  publicBaseUrl: string,
+  env: NodeJS.ProcessEnv = process.env,
+): LazycatOidc | undefined {
   if (!env.OIDC_CLIENT_ID || !env.OIDC_CLIENT_SECRET || !env.OIDC_ISSUER_URI) return undefined;
   return new LazycatOidc({
-    issuer: env.OIDC_ISSUER_URI, clientId: env.OIDC_CLIENT_ID, clientSecret: env.OIDC_CLIENT_SECRET,
+    issuer: env.OIDC_ISSUER_URI,
+    clientId: env.OIDC_CLIENT_ID,
+    clientSecret: env.OIDC_CLIENT_SECRET,
     publicBaseUrl,
     provisionNewUsers: env.WEIBOGROUP_MIGRATION_MODE === 'false',
   });

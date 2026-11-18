@@ -5,8 +5,8 @@ import {
   type WeiboMessageCategory,
 } from '../types';
 
-type MessageCategoryInput = Pick<Message, 'messageType' | 'subType' | 'mediaType' | 'content' | 'isSystem'>
-  & Partial<Pick<Message, 'assets'>>;
+type MessageCategoryInput = Pick<Message, 'messageType' | 'subType' | 'mediaType' | 'content' | 'isSystem'> &
+  Partial<Pick<Message, 'assets'>>;
 
 /**
  * UI-side counterpart of the backend descriptor. The API intentionally keeps
@@ -19,10 +19,16 @@ export function messageCategory(message: MessageCategoryInput): WeiboMessageCate
   }
 
   const assetTypes = new Set((message.assets ?? []).map((asset) => asset.assetType));
-  if (assetTypes.has('audio') || (message.assets ?? []).some((asset) => asset.assetType === 'fid' && asset.title === WEIBO_AUDIO_FID_MARKER)) return 'audio';
+  if (
+    assetTypes.has('audio') ||
+    (message.assets ?? []).some(
+      (asset) => asset.assetType === 'fid' && asset.title === WEIBO_AUDIO_FID_MARKER,
+    )
+  )
+    return 'audio';
   if (assetTypes.has('video')) return 'video';
   if (assetTypes.has('file')) return 'file';
-  const kinds = new Set((message.assets ?? []).map(asset => asset.metadata?.kind));
+  const kinds = new Set((message.assets ?? []).map((asset) => asset.metadata?.kind));
   if (kinds.has('sticker')) return 'emoticon_card';
   if (kinds.has('card') || kinds.has('profile')) return 'card';
   if (kinds.has('post')) return 'weibo_status';
@@ -38,20 +44,35 @@ export function messageCategory(message: MessageCategoryInput): WeiboMessageCate
 /** Translation key used when a message has no textual content to display. */
 export function messageCategoryLabelKey(message: MessageCategoryInput): string {
   switch (messageCategory(message)) {
-    case 'system_notice': return 'viewer.messageTypeSystem';
-    case 'image': return 'viewer.messageTypeImage';
-    case 'file': return 'viewer.messageTypeFile';
-    case 'emoticon_card': return 'viewer.messageTypeEmoticon';
-    case 'video': return 'viewer.messageTypeVideo';
-    case 'link': return 'viewer.messageTypeLink';
-    case 'red_envelope': return 'viewer.messageTypeRedEnvelope';
-    case 'weibo_status': return 'viewer.messageTypeWeiboStatus';
-    case 'animated_emoji': return 'viewer.messageTypeAnimatedEmoji';
-    case 'audio': return 'viewer.messageTypeAudio';
-    case 'location': return 'viewer.messageTypeLocation';
-    case 'card': return 'viewer.messageTypeCard';
-    case 'forward': return 'viewer.messageTypeForward';
-    case 'text': return 'viewer.messageTypeText';
-    default: return 'viewer.messageTypeUnknown';
+    case 'system_notice':
+      return 'viewer.messageTypeSystem';
+    case 'image':
+      return 'viewer.messageTypeImage';
+    case 'file':
+      return 'viewer.messageTypeFile';
+    case 'emoticon_card':
+      return 'viewer.messageTypeEmoticon';
+    case 'video':
+      return 'viewer.messageTypeVideo';
+    case 'link':
+      return 'viewer.messageTypeLink';
+    case 'red_envelope':
+      return 'viewer.messageTypeRedEnvelope';
+    case 'weibo_status':
+      return 'viewer.messageTypeWeiboStatus';
+    case 'animated_emoji':
+      return 'viewer.messageTypeAnimatedEmoji';
+    case 'audio':
+      return 'viewer.messageTypeAudio';
+    case 'location':
+      return 'viewer.messageTypeLocation';
+    case 'card':
+      return 'viewer.messageTypeCard';
+    case 'forward':
+      return 'viewer.messageTypeForward';
+    case 'text':
+      return 'viewer.messageTypeText';
+    default:
+      return 'viewer.messageTypeUnknown';
   }
 }

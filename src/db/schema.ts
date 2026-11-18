@@ -1,6 +1,19 @@
 import {
-  pgTable, text, integer, bigint, jsonb, primaryKey, index, unique, uniqueIndex,
-  serial, bigserial, customType, foreignKey, vector, check,
+  pgTable,
+  text,
+  integer,
+  bigint,
+  jsonb,
+  primaryKey,
+  index,
+  unique,
+  uniqueIndex,
+  serial,
+  bigserial,
+  customType,
+  foreignKey,
+  vector,
+  check,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
@@ -22,11 +35,12 @@ export const MESSAGE_TEXT_INDEX_PREFIX_LENGTH = 256;
 // Integer flags (enabled/tracked/verified/isSystem) stay plain numbers (0/1) —
 // NOT { mode: 'boolean' } — to preserve the exact return shapes consumers expect.
 
-const pgBytea = <TName extends string>(dbName: TName) => customType<{ data: Buffer; driverData: Buffer }>({
-  dataType() {
-    return 'bytea';
-  },
-})(dbName);
+const pgBytea = <TName extends string>(dbName: TName) =>
+  customType<{ data: Buffer; driverData: Buffer }>({
+    dataType() {
+      return 'bytea';
+    },
+  })(dbName);
 
 export const appUsers = pgTable(
   'app_users',
@@ -54,13 +68,12 @@ export const externalIdentities = pgTable(
   {
     issuer: text('issuer').notNull(),
     subject: text('subject').notNull(),
-    userId: text('user_id').notNull().references(() => appUsers.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => appUsers.id, { onDelete: 'cascade' }),
     createdAt: integer('created_at').notNull(),
   },
-  (t) => [
-    primaryKey({ columns: [t.issuer, t.subject] }),
-    index('idx_external_identities_user').on(t.userId),
-  ],
+  (t) => [primaryKey({ columns: [t.issuer, t.subject] }), index('idx_external_identities_user').on(t.userId)],
 );
 
 export interface LlmProviderProfileRecord {
@@ -87,8 +100,14 @@ export const llmSavedProfiles = pgTable(
   },
   (t) => [
     index('idx_llm_saved_profiles_updated').on(t.updatedAt, t.id),
-    check('llm_saved_profiles_provider_check', sql`${t.provider} in ('openai', 'deepseek', 'volcengine', 'opencodego', 'custom')`),
-    check('llm_saved_profiles_protocol_check', sql`${t.protocol} in ('chat-completions', 'responses', 'anthropic-messages')`),
+    check(
+      'llm_saved_profiles_provider_check',
+      sql`${t.provider} in ('openai', 'deepseek', 'volcengine', 'opencodego', 'custom')`,
+    ),
+    check(
+      'llm_saved_profiles_protocol_check',
+      sql`${t.protocol} in ('chat-completions', 'responses', 'anthropic-messages')`,
+    ),
   ],
 );
 
@@ -105,9 +124,14 @@ export const llmSettings = pgTable(
   (t) => [
     check('llm_settings_singleton_check', sql`${t.id} = 1`),
     check('llm_settings_enabled_check', sql`${t.enabled} in (0, 1)`),
-    check('llm_settings_provider_check', sql`${t.provider} in ('openai', 'deepseek', 'volcengine', 'opencodego', 'custom')`),
+    check(
+      'llm_settings_provider_check',
+      sql`${t.provider} in ('openai', 'deepseek', 'volcengine', 'opencodego', 'custom')`,
+    ),
     foreignKey({
-      columns: [t.activeProfileId], foreignColumns: [llmSavedProfiles.id], name: 'llm_settings_active_profile_fk',
+      columns: [t.activeProfileId],
+      foreignColumns: [llmSavedProfiles.id],
+      name: 'llm_settings_active_profile_fk',
     }).onDelete('set null'),
   ],
 );
@@ -126,12 +150,18 @@ export const aiPromptProfiles = pgTable(
   },
   (t) => [
     uniqueIndex('uq_ai_prompt_profiles_owner_name_ci').on(t.ownerUserId, sql`lower(${t.name})`),
-    uniqueIndex('uq_ai_prompt_profiles_owner_default').on(t.ownerUserId).where(sql`${t.isDefault} = 1`),
+    uniqueIndex('uq_ai_prompt_profiles_owner_default')
+      .on(t.ownerUserId)
+      .where(sql`${t.isDefault} = 1`),
     check('ai_prompt_profiles_name_check', sql`length(trim(${t.name})) between 1 and 80`),
     check('ai_prompt_profiles_overlay_check', sql`length(${t.promptOverlay}) <= 2000`),
     check('ai_prompt_profiles_version_check', sql`${t.version} >= 1`),
     check('ai_prompt_profiles_default_check', sql`${t.isDefault} in (0, 1)`),
-    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'ai_prompt_profiles_owner_fk' }).onDelete('cascade'),
+    foreignKey({
+      columns: [t.ownerUserId],
+      foreignColumns: [appUsers.id],
+      name: 'ai_prompt_profiles_owner_fk',
+    }).onDelete('cascade'),
   ],
 );
 
@@ -165,7 +195,9 @@ export const aiAnalysisJobs = pgTable(
     /** Persisted before external sends, so recovery never replays an uncertain write. */
     writeStartedAt: integer('write_started_at'),
     /** Stable identity of a scheduled invocation, including after completion. */
-    scheduleRunId: text('schedule_run_id').references((): AnyPgColumn => aiSummaryScheduleRuns.id, { onDelete: 'set null' }),
+    scheduleRunId: text('schedule_run_id').references((): AnyPgColumn => aiSummaryScheduleRuns.id, {
+      onDelete: 'set null',
+    }),
     messageCount: integer('message_count').notNull(),
     sampledMessageCount: integer('sampled_message_count').notNull(),
     processedChunks: integer('processed_chunks').notNull().default(0),
@@ -191,14 +223,26 @@ export const aiAnalysisJobs = pgTable(
     check('ai_analysis_jobs_truncated_check', sql`${t.truncated} in (0, 1)`),
     check('ai_analysis_jobs_allow_send_check', sql`${t.allowSend} in (0, 1)`),
     check('ai_analysis_jobs_run_attempts_check', sql`${t.runAttempts} >= 0`),
-    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'ai_analysis_jobs_owner_fk' }),
-    check('ai_analysis_jobs_prompt_template_version_check', sql`${t.promptTemplateVersion} is null or ${t.promptTemplateVersion} >= 1`),
-    check('ai_analysis_jobs_prompt_profile_version_check', sql`${t.promptProfileVersion} is null or ${t.promptProfileVersion} >= 1`),
+    foreignKey({
+      columns: [t.ownerUserId],
+      foreignColumns: [appUsers.id],
+      name: 'ai_analysis_jobs_owner_fk',
+    }),
+    check(
+      'ai_analysis_jobs_prompt_template_version_check',
+      sql`${t.promptTemplateVersion} is null or ${t.promptTemplateVersion} >= 1`,
+    ),
+    check(
+      'ai_analysis_jobs_prompt_profile_version_check',
+      sql`${t.promptProfileVersion} is null or ${t.promptProfileVersion} >= 1`,
+    ),
     foreignKey({
       columns: [t.accountId, t.groupId],
       foreignColumns: [groups.accountId, groups.groupId],
       name: 'ai_analysis_jobs_group_fk',
-    }).onUpdate('cascade').onDelete('cascade'),
+    })
+      .onUpdate('cascade')
+      .onDelete('cascade'),
   ],
 );
 
@@ -224,13 +268,23 @@ export const aiSummarySchedules = pgTable(
     index('idx_ai_summary_schedules_due').on(t.enabled, t.nextRunDate),
     check('ai_summary_schedules_enabled_check', sql`${t.enabled} in (0, 1)`),
     check('ai_summary_schedules_time_check', sql`${t.scheduledTime} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'`),
-    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'ai_summary_schedules_owner_fk' }).onDelete('cascade'),
-    foreignKey({ columns: [t.promptProfileId], foreignColumns: [aiPromptProfiles.id], name: 'ai_summary_schedules_prompt_profile_fk' }).onDelete('set null'),
+    foreignKey({
+      columns: [t.ownerUserId],
+      foreignColumns: [appUsers.id],
+      name: 'ai_summary_schedules_owner_fk',
+    }).onDelete('cascade'),
+    foreignKey({
+      columns: [t.promptProfileId],
+      foreignColumns: [aiPromptProfiles.id],
+      name: 'ai_summary_schedules_prompt_profile_fk',
+    }).onDelete('set null'),
     foreignKey({
       columns: [t.accountId, t.groupId],
       foreignColumns: [groups.accountId, groups.groupId],
       name: 'ai_summary_schedules_group_fk',
-    }).onUpdate('cascade').onDelete('cascade'),
+    })
+      .onUpdate('cascade')
+      .onDelete('cascade'),
   ],
 );
 
@@ -255,12 +309,19 @@ export const aiSummaryScheduleRuns = pgTable(
     unique('uq_ai_summary_schedule_runs_schedule_date').on(t.scheduleId, t.runDate),
     index('idx_ai_summary_schedule_runs_runnable').on(t.status, t.nextAttemptAt, t.createdAt),
     index('idx_ai_summary_schedule_runs_schedule_date').on(t.scheduleId, t.runDate),
-    check('ai_summary_schedule_runs_status_check', sql`${t.status} in ('pending', 'running', 'submitted', 'skipped', 'cancelled')`),
+    check(
+      'ai_summary_schedule_runs_status_check',
+      sql`${t.status} in ('pending', 'running', 'submitted', 'skipped', 'cancelled')`,
+    ),
     foreignKey({
-      columns: [t.scheduleId], foreignColumns: [aiSummarySchedules.id], name: 'ai_summary_schedule_runs_schedule_fk',
+      columns: [t.scheduleId],
+      foreignColumns: [aiSummarySchedules.id],
+      name: 'ai_summary_schedule_runs_schedule_fk',
     }).onDelete('cascade'),
     foreignKey({
-      columns: [t.jobId], foreignColumns: [aiAnalysisJobs.id], name: 'ai_summary_schedule_runs_job_fk',
+      columns: [t.jobId],
+      foreignColumns: [aiAnalysisJobs.id],
+      name: 'ai_summary_schedule_runs_job_fk',
     }).onDelete('set null'),
   ],
 );
@@ -282,13 +343,23 @@ export const telegramAiScopes = pgTable(
   (t) => [
     unique('uq_telegram_ai_scopes_chat').on(t.channelConfigId, t.telegramChatId),
     index('idx_telegram_ai_scopes_owner').on(t.ownerUserId, t.channelConfigId),
-    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'telegram_ai_scopes_owner_fk' }).onDelete('cascade'),
-    foreignKey({ columns: [t.promptProfileId], foreignColumns: [aiPromptProfiles.id], name: 'telegram_ai_scopes_prompt_profile_fk' }).onDelete('set null'),
+    foreignKey({
+      columns: [t.ownerUserId],
+      foreignColumns: [appUsers.id],
+      name: 'telegram_ai_scopes_owner_fk',
+    }).onDelete('cascade'),
+    foreignKey({
+      columns: [t.promptProfileId],
+      foreignColumns: [aiPromptProfiles.id],
+      name: 'telegram_ai_scopes_prompt_profile_fk',
+    }).onDelete('set null'),
     foreignKey({
       columns: [t.accountId, t.groupId],
       foreignColumns: [groups.accountId, groups.groupId],
       name: 'telegram_ai_scopes_group_fk',
-    }).onUpdate('cascade').onDelete('cascade'),
+    })
+      .onUpdate('cascade')
+      .onDelete('cascade'),
   ],
 );
 
@@ -320,14 +391,21 @@ export const aiJobPublications = pgTable(
     index('idx_ai_job_publications_claim').on(t.platform, t.status, t.nextRetryAt, t.createdAt),
     index('idx_ai_job_publications_owner').on(t.ownerUserId, t.createdAt),
     check('ai_job_publications_platform_check', sql`${t.platform} in ('telegram')`),
-    check('ai_job_publications_status_check', sql`${t.status} in ('queued', 'sending', 'delivering', 'sent', 'failed', 'dead')`),
+    check(
+      'ai_job_publications_status_check',
+      sql`${t.status} in ('queued', 'sending', 'delivering', 'sent', 'failed', 'dead')`,
+    ),
     check('ai_job_publications_next_chunk_check', sql`${t.nextChunkIndex} >= 0`),
     foreignKey({
       columns: [t.jobId, t.ownerUserId],
       foreignColumns: [aiAnalysisJobs.id, aiAnalysisJobs.ownerUserId],
       name: 'ai_job_publications_job_fk',
     }).onDelete('cascade'),
-    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'ai_job_publications_owner_fk' }).onDelete('cascade'),
+    foreignKey({
+      columns: [t.ownerUserId],
+      foreignColumns: [appUsers.id],
+      name: 'ai_job_publications_owner_fk',
+    }).onDelete('cascade'),
   ],
 );
 
@@ -346,7 +424,9 @@ export const userSessions = pgTable(
   (t) => [
     index('idx_user_sessions_user_active').on(t.userId, t.revokedAt, t.expiresAt),
     foreignKey({
-      columns: [t.userId], foreignColumns: [appUsers.id], name: 'user_sessions_user_fk',
+      columns: [t.userId],
+      foreignColumns: [appUsers.id],
+      name: 'user_sessions_user_fk',
     }).onDelete('cascade'),
   ],
 );
@@ -371,10 +451,14 @@ export const securityAuditEvents = pgTable(
     index('idx_security_audit_action_created').on(t.action, t.createdAt),
     check('security_audit_outcome_check', sql`${t.outcome} in ('success', 'failure')`),
     foreignKey({
-      columns: [t.actorUserId], foreignColumns: [appUsers.id], name: 'security_audit_actor_user_fk',
+      columns: [t.actorUserId],
+      foreignColumns: [appUsers.id],
+      name: 'security_audit_actor_user_fk',
     }).onDelete('set null'),
     foreignKey({
-      columns: [t.targetUserId], foreignColumns: [appUsers.id], name: 'security_audit_target_user_fk',
+      columns: [t.targetUserId],
+      foreignColumns: [appUsers.id],
+      name: 'security_audit_target_user_fk',
     }).onDelete('set null'),
   ],
 );
@@ -402,7 +486,9 @@ export const apiTokens = pgTable(
     index('idx_api_tokens_created').on(t.createdAt),
     index('idx_api_tokens_active').on(t.revokedAt, t.expiresAt),
     foreignKey({
-      columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'api_tokens_owner_user_fk',
+      columns: [t.ownerUserId],
+      foreignColumns: [appUsers.id],
+      name: 'api_tokens_owner_user_fk',
     }),
   ],
 );
@@ -459,7 +545,9 @@ export const accounts = pgTable(
     index('idx_accounts_owner_archived').on(t.ownerUserId, t.archivedAt, t.updatedAt),
     index('idx_accounts_owner_display_order').on(t.ownerUserId, t.displayOrder, t.accountId),
     uniqueIndex('uq_accounts_profile_dir').on(t.profileDir),
-    uniqueIndex('uq_accounts_config_id').on(t.configId).where(sql`${t.configId} is not null`),
+    uniqueIndex('uq_accounts_config_id')
+      .on(t.configId)
+      .where(sql`${t.configId} is not null`),
     foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'accounts_owner_user_fk' }),
   ],
 );
@@ -506,8 +594,12 @@ export const accountOnboardingSessions = pgTable(
     index('idx_onboarding_owner_created').on(t.ownerUserId, t.createdAt),
     foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'onboarding_owner_user_fk' }),
     foreignKey({
-      columns: [t.accountId], foreignColumns: [accounts.accountId], name: 'onboarding_account_fk',
-    }).onUpdate('cascade').onDelete('set null'),
+      columns: [t.accountId],
+      foreignColumns: [accounts.accountId],
+      name: 'onboarding_account_fk',
+    })
+      .onUpdate('cascade')
+      .onDelete('set null'),
   ],
 );
 
@@ -526,21 +618,34 @@ export const groups = pgTable(
   (t) => [
     primaryKey({ columns: [t.accountId, t.groupId] }),
     foreignKey({
-      columns: [t.accountId], foreignColumns: [accounts.accountId], name: 'groups_account_fk',
-    }).onUpdate('cascade').onDelete('cascade'),
+      columns: [t.accountId],
+      foreignColumns: [accounts.accountId],
+      name: 'groups_account_fk',
+    })
+      .onUpdate('cascade')
+      .onDelete('cascade'),
   ],
 );
 
 /** Exact visible-message count, maintained transactionally by a message trigger. */
-export const groupMessageCounts = pgTable('group_message_counts', {
-  accountId: text('account_id').notNull(),
-  groupId: text('group_id').notNull(),
-  messageCount: integer('message_count').notNull().default(0),
-}, (t) => [
-  primaryKey({ columns: [t.accountId, t.groupId] }),
-  foreignKey({ columns: [t.accountId, t.groupId], foreignColumns: [groups.accountId, groups.groupId], name: 'group_message_counts_group_fk' }).onDelete('cascade').onUpdate('cascade'),
-]);
-
+export const groupMessageCounts = pgTable(
+  'group_message_counts',
+  {
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    messageCount: integer('message_count').notNull().default(0),
+  },
+  (t) => [
+    primaryKey({ columns: [t.accountId, t.groupId] }),
+    foreignKey({
+      columns: [t.accountId, t.groupId],
+      foreignColumns: [groups.accountId, groups.groupId],
+      name: 'group_message_counts_group_fk',
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+  ],
+);
 
 export const users = pgTable(
   'users',
@@ -557,8 +662,12 @@ export const users = pgTable(
     primaryKey({ columns: [t.accountId, t.uid] }),
     index('idx_users_screen_name_trgm').using('gin', t.screenName.op('gin_trgm_ops')),
     foreignKey({
-      columns: [t.accountId], foreignColumns: [accounts.accountId], name: 'users_account_fk',
-    }).onUpdate('cascade').onDelete('cascade'),
+      columns: [t.accountId],
+      foreignColumns: [accounts.accountId],
+      name: 'users_account_fk',
+    })
+      .onUpdate('cascade')
+      .onDelete('cascade'),
   ],
 );
 
@@ -575,17 +684,14 @@ export const userMessageStats = pgTable(
   },
   (t) => [
     primaryKey({ columns: [t.accountId, t.groupId, t.senderUid] }),
-    index('idx_user_message_stats_rank').on(
-      t.accountId,
-      t.groupId,
-      sql`${t.messageCount} DESC`,
-      t.senderUid,
-    ),
+    index('idx_user_message_stats_rank').on(t.accountId, t.groupId, sql`${t.messageCount} DESC`, t.senderUid),
     foreignKey({
       columns: [t.accountId, t.groupId],
       foreignColumns: [groups.accountId, groups.groupId],
       name: 'user_message_stats_group_fk',
-    }).onUpdate('cascade').onDelete('cascade'),
+    })
+      .onUpdate('cascade')
+      .onDelete('cascade'),
   ],
 );
 
@@ -626,43 +732,62 @@ export const messages = pgTable(
     index('idx_messages_outbox_scan').on(t.accountId, t.groupId, t.messageId, t.alertEligible, t.isDeleted),
     index('idx_messages_account_group_time').on(t.accountId, t.groupId, t.messageTime),
     // Match realtime/cursor ordering exactly, including NULL times and numeric IDs.
-    index('idx_messages_visible_order').on(t.accountId, t.groupId,
-      sql`coalesce(${t.messageTime}, 0) DESC`, sql`(${messageIdOrderExpr(t.messageId)}) DESC`, sql`${t.messageId} DESC`)
+    index('idx_messages_visible_order')
+      .on(
+        t.accountId,
+        t.groupId,
+        sql`coalesce(${t.messageTime}, 0) DESC`,
+        sql`(${messageIdOrderExpr(t.messageId)}) DESC`,
+        sql`${t.messageId} DESC`,
+      )
       .where(sql`${t.isDeleted} = 0`),
     // Crawler extrema use message ID alone, independently of nullable/non-monotonic time.
-    index('idx_messages_visible_mid_order').on(t.accountId, t.groupId,
-      sql`(${messageIdOrderExpr(t.messageId)}) DESC`, sql`${t.messageId} DESC`)
+    index('idx_messages_visible_mid_order')
+      .on(t.accountId, t.groupId, sql`(${messageIdOrderExpr(t.messageId)}) DESC`, sql`${t.messageId} DESC`)
       .where(sql`${t.isDeleted} = 0`),
-    index('idx_messages_visible_time').on(t.accountId, t.groupId, t.messageTime)
+    index('idx_messages_visible_time')
+      .on(t.accountId, t.groupId, t.messageTime)
       .where(sql`${t.isDeleted} = 0`),
     // Date-scoped rankings read only these keys; long UIDs use the existing
     // long-sender fallback instead of risking oversized B-tree entries.
-    index('idx_messages_sender_stats_range').on(t.accountId, t.groupId, t.messageTime, t.senderUid)
+    index('idx_messages_sender_stats_range')
+      .on(t.accountId, t.groupId, t.messageTime, t.senderUid)
       .where(sql`${t.isDeleted} = 0 AND ${t.isSystem} = 0 AND char_length(${t.senderUid}) <= 128`),
-    index('idx_messages_visible_media').on(t.accountId, t.groupId, t.mediaType)
+    index('idx_messages_visible_media')
+      .on(t.accountId, t.groupId, t.mediaType)
       .where(sql`${t.isDeleted} = 0`),
-    index('idx_messages_visible_media_keys').on(t.accountId, t.groupId, t.mediaType, t.messageTime, t.messageId)
+    index('idx_messages_visible_media_keys')
+      .on(t.accountId, t.groupId, t.mediaType, t.messageTime, t.messageId)
       .where(sql`${t.isDeleted} = 0`),
-    index('idx_messages_visible_system').on(t.accountId, t.groupId, t.isSystem)
+    index('idx_messages_visible_system')
+      .on(t.accountId, t.groupId, t.isSystem)
       .where(sql`${t.isDeleted} = 0`),
-    index('idx_messages_visible_system_keys').on(t.accountId, t.groupId, t.isSystem, t.messageTime, t.messageId)
+    index('idx_messages_visible_system_keys')
+      .on(t.accountId, t.groupId, t.isSystem, t.messageTime, t.messageId)
       .where(sql`${t.isDeleted} = 0`),
-    index('idx_messages_visible_type').on(t.accountId, t.groupId, t.messageType)
+    index('idx_messages_visible_type')
+      .on(t.accountId, t.groupId, t.messageType)
       .where(sql`${t.isDeleted} = 0`),
-    index('idx_messages_visible_type_keys').on(t.accountId, t.groupId, t.messageType, t.messageTime, t.messageId)
+    index('idx_messages_visible_type_keys')
+      .on(t.accountId, t.groupId, t.messageType, t.messageTime, t.messageId)
       .where(sql`${t.isDeleted} = 0`),
-    index('idx_messages_visible_sender_keys').on(t.accountId, t.senderUid, t.groupId, t.messageTime, t.messageId)
+    index('idx_messages_visible_sender_keys')
+      .on(t.accountId, t.senderUid, t.groupId, t.messageTime, t.messageId)
       .where(sql`${t.isDeleted} = 0 AND char_length(${t.senderUid}) <= 128`),
-    index('idx_messages_visible_long_sender_uids').on(t.accountId, t.groupId, t.messageTime, t.messageId)
+    index('idx_messages_visible_long_sender_uids')
+      .on(t.accountId, t.groupId, t.messageTime, t.messageId)
       .where(sql`${t.isDeleted} = 0 AND char_length(${t.senderUid}) > 128`),
     // Bound indexed nicknames, retaining a separate exact path for long ones.
-    index('idx_messages_visible_sender_name_keys').on(t.accountId, t.groupId, t.senderName, t.messageTime, t.messageId)
+    index('idx_messages_visible_sender_name_keys')
+      .on(t.accountId, t.groupId, t.senderName, t.messageTime, t.messageId)
       .where(sql`${t.isDeleted} = 0 AND char_length(${t.senderName}) <= 128`),
-    index('idx_messages_visible_long_sender_names').on(t.accountId, t.groupId, t.messageTime, t.messageId)
+    index('idx_messages_visible_long_sender_names')
+      .on(t.accountId, t.groupId, t.messageTime, t.messageId)
       .where(sql`${t.isDeleted} = 0 AND char_length(${t.senderName}) > 128`),
     index('idx_messages_sender').on(t.accountId, t.senderUid),
     index('idx_messages_content_trgm').using('gin', t.content.op('gin_trgm_ops')),
-    index('idx_messages_content_bigrams').using('gin', sql`weibogroup_text_bigrams(${t.content})`)
+    index('idx_messages_content_bigrams')
+      .using('gin', sql`weibogroup_text_bigrams(${t.content})`)
       .where(sql`${t.isDeleted} = 0 AND ${t.content} IS NOT NULL`),
     index('idx_messages_sender_name_trgm').using('gin', t.senderName.op('gin_trgm_ops')),
     index('idx_messages_sender_uid_trgm').using('gin', t.senderUid.op('gin_trgm_ops')),
@@ -670,20 +795,36 @@ export const messages = pgTable(
     // texts. Pattern-ops indexes keep exact and prefix lookups bounded by the
     // account/group instead of scanning the whole message history.
     index('idx_messages_content_search')
-      .on(t.accountId, t.groupId, sql`left(${t.content}, ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))}) text_pattern_ops`)
+      .on(
+        t.accountId,
+        t.groupId,
+        sql`left(${t.content}, ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))}) text_pattern_ops`,
+      )
       .where(sql`${t.content} IS NOT NULL`),
     index('idx_messages_quote_text_search')
-      .on(t.accountId, t.groupId, sql`left((${t.quote}->>'text'), ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))}) text_pattern_ops`)
+      .on(
+        t.accountId,
+        t.groupId,
+        sql`left((${t.quote}->>'text'), ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))}) text_pattern_ops`,
+      )
       .where(sql`${t.quote} IS NOT NULL AND ${t.quote}->>'text' IS NOT NULL`),
     index('idx_messages_legacy_quote_tail_search')
-      .on(t.accountId, t.groupId, sql`left(${legacyQuoteVisibleTextSql(t.content)}, ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))}) text_pattern_ops`)
+      .on(
+        t.accountId,
+        t.groupId,
+        sql`left(${legacyQuoteVisibleTextSql(t.content)}, ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))}) text_pattern_ops`,
+      )
       .where(sql`${t.content} LIKE '「%'`),
     ...Array.from({ length: 11 }, (_, depth) => {
       let node = sql`${t.quote}`;
       for (let index = 0; index < depth; index += 1) node = sql`${node}->'nested'`;
       const quotedContent = sql`${node}->>'quotedContent'`;
       return index(`idx_messages_quote_content_depth_${depth}_search`)
-        .on(t.accountId, t.groupId, sql`left((${quotedContent}), ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))}) text_pattern_ops`)
+        .on(
+          t.accountId,
+          t.groupId,
+          sql`left((${quotedContent}), ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))}) text_pattern_ops`,
+        )
         .where(sql`${quotedContent} IS NOT NULL`);
     }),
     // Truncated quote text needs a suffix predicate to discover the stored
@@ -694,7 +835,11 @@ export const messages = pgTable(
       for (let index = 0; index < depth; index += 1) node = sql`${node}->'nested'`;
       const quotedContent = sql`${node}->>'quotedContent'`;
       return index(`idx_messages_quote_content_depth_${depth}_truncated_search`)
-        .on(t.accountId, t.groupId, sql`left((${quotedContent}), ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))}) text_pattern_ops`)
+        .on(
+          t.accountId,
+          t.groupId,
+          sql`left((${quotedContent}), ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))}) text_pattern_ops`,
+        )
         .where(sql`${quotedContent} LIKE '%…'`);
     }),
     index('idx_messages_trash').on(t.isDeleted, t.deletedAt, t.accountId, t.groupId, t.messageId),
@@ -705,28 +850,37 @@ export const messages = pgTable(
       columns: [t.accountId, t.groupId],
       foreignColumns: [groups.accountId, groups.groupId],
       name: 'messages_group_fk',
-    }).onUpdate('cascade').onDelete('cascade'),
+    })
+      .onUpdate('cascade')
+      .onDelete('cascade'),
   ],
 );
 
 // Derived quote links must not hold the message/outbox acquisition transaction.
 // Re-enqueue increments revision so an older repair cannot erase newer work.
-export const quoteRepairJobs = pgTable('quote_repair_jobs', {
-  id: serial('id').primaryKey(),
-  accountId: text('account_id').notNull(),
-  groupId: text('group_id').notNull(),
-  messageId: text('message_id').notNull(),
-  revision: integer('revision').notNull().default(0),
-  attempts: integer('attempts').notNull().default(0),
-  nextRunAt: integer('next_run_at').notNull(),
-}, (t) => [
-  uniqueIndex('uq_quote_repair_message').on(t.accountId, t.groupId, t.messageId),
-  index('idx_quote_repair_due').on(t.nextRunAt, t.id),
-  foreignKey({ columns: [t.accountId, t.groupId, t.messageId],
-    foreignColumns: [messages.accountId, messages.groupId, messages.messageId],
-    name: 'quote_repair_message_fk',
-  }).onUpdate('cascade').onDelete('cascade'),
-]);
+export const quoteRepairJobs = pgTable(
+  'quote_repair_jobs',
+  {
+    id: serial('id').primaryKey(),
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    messageId: text('message_id').notNull(),
+    revision: integer('revision').notNull().default(0),
+    attempts: integer('attempts').notNull().default(0),
+    nextRunAt: integer('next_run_at').notNull(),
+  },
+  (t) => [
+    uniqueIndex('uq_quote_repair_message').on(t.accountId, t.groupId, t.messageId),
+    index('idx_quote_repair_due').on(t.nextRunAt, t.id),
+    foreignKey({
+      columns: [t.accountId, t.groupId, t.messageId],
+      foreignColumns: [messages.accountId, messages.groupId, messages.messageId],
+      name: 'quote_repair_message_fk',
+    })
+      .onUpdate('cascade')
+      .onDelete('cascade'),
+  ],
+);
 
 export const messageEmbeddings = pgTable(
   'message_embeddings',
@@ -755,7 +909,9 @@ export const messageEmbeddings = pgTable(
       columns: [t.accountId, t.groupId, t.messageId],
       foreignColumns: [messages.accountId, messages.groupId, messages.messageId],
       name: 'message_embeddings_message_fk',
-    }).onUpdate('cascade').onDelete('cascade'),
+    })
+      .onUpdate('cascade')
+      .onDelete('cascade'),
   ],
 );
 
@@ -775,18 +931,23 @@ export const messageAssets = pgTable(
   },
   (t) => [
     unique().on(t.accountId, t.groupId, t.messageId, t.assetType, t.assetKey),
-    index('idx_message_assets_audio_keys').on(t.accountId, t.groupId, t.messageId)
-      .where(sql`${t.assetType} = 'audio' OR (${t.assetType} = 'fid' AND ${t.title} = ${WEIBO_AUDIO_FID_MARKER})`.inlineParams()),
-    index('idx_message_assets_missing_fid').on(t.accountId, sql`${t.messageId} DESC`)
+    index('idx_message_assets_audio_keys')
+      .on(t.accountId, t.groupId, t.messageId)
+      .where(
+        sql`${t.assetType} = 'audio' OR (${t.assetType} = 'fid' AND ${t.title} = ${WEIBO_AUDIO_FID_MARKER})`.inlineParams(),
+      ),
+    index('idx_message_assets_missing_fid')
+      .on(t.accountId, sql`${t.messageId} DESC`)
       .where(sql`${t.assetType} = 'fid' AND (${t.url} IS NULL OR ${t.url} = '')`),
     foreignKey({
       columns: [t.accountId, t.groupId, t.messageId],
       foreignColumns: [messages.accountId, messages.groupId, messages.messageId],
       name: 'message_assets_message_fk',
-    }).onUpdate('cascade').onDelete('cascade'),
+    })
+      .onUpdate('cascade')
+      .onDelete('cascade'),
   ],
 );
-
 
 export const historyJobs = pgTable(
   'history_jobs',
@@ -842,7 +1003,9 @@ export const historyJobs = pgTable(
       columns: [t.accountId, t.groupId],
       foreignColumns: [groups.accountId, groups.groupId],
       name: 'history_jobs_group_fk',
-    }).onUpdate('cascade').onDelete('cascade'),
+    })
+      .onUpdate('cascade')
+      .onDelete('cascade'),
   ],
 );
 
@@ -883,7 +1046,9 @@ export const crawlCommands = pgTable(
       columns: [t.accountId, t.groupId],
       foreignColumns: [groups.accountId, groups.groupId],
       name: 'crawl_commands_group_fk',
-    }).onUpdate('cascade').onDelete('cascade'),
+    })
+      .onUpdate('cascade')
+      .onDelete('cascade'),
   ],
 );
 
@@ -928,7 +1093,9 @@ export const crawlSessions = pgTable(
       columns: [t.accountId, t.groupId],
       foreignColumns: [groups.accountId, groups.groupId],
       name: 'crawl_sessions_group_fk',
-    }).onUpdate('cascade').onDelete('cascade'),
+    })
+      .onUpdate('cascade')
+      .onDelete('cascade'),
   ],
 );
 
@@ -979,7 +1146,9 @@ export const groupMembers = pgTable(
       columns: [t.accountId, t.groupId],
       foreignColumns: [groups.accountId, groups.groupId],
       name: 'group_members_group_fk',
-    }).onUpdate('cascade').onDelete('cascade'),
+    })
+      .onUpdate('cascade')
+      .onDelete('cascade'),
   ],
 );
 
@@ -1012,7 +1181,10 @@ export const weiboEmojiAssets = pgTable(
   },
   (t) => [
     index('idx_weibo_emoji_assets_fetched').on(t.fetchedAt),
-    check('weibo_emoji_assets_filename_check', sql`${t.filename} ~* '^[A-Za-z0-9][A-Za-z0-9._-]{0,158}\\.(png|gif)$'`),
+    check(
+      'weibo_emoji_assets_filename_check',
+      sql`${t.filename} ~* '^[A-Za-z0-9][A-Za-z0-9._-]{0,158}\\.(png|gif)$'`,
+    ),
     check('weibo_emoji_assets_content_type_check', sql`${t.contentType} in ('image/png', 'image/gif')`),
   ],
 );
@@ -1037,7 +1209,9 @@ export const notificationChannels = pgTable(
     check('notification_channels_enabled_check', sql`${t.enabled} in (0, 1)`),
     check('notification_channels_locale_check', sql`${t.locale} in ('zh-CN', 'en')`),
     foreignKey({
-      columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'notification_channels_owner_user_fk',
+      columns: [t.ownerUserId],
+      foreignColumns: [appUsers.id],
+      name: 'notification_channels_owner_user_fk',
     }),
   ],
 );
@@ -1063,7 +1237,11 @@ export const telegramBots = pgTable(
   },
   (t) => [
     index('idx_telegram_bots_owner').on(t.ownerUserId, t.id),
-    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'telegram_bots_owner_user_fk' }),
+    foreignKey({
+      columns: [t.ownerUserId],
+      foreignColumns: [appUsers.id],
+      name: 'telegram_bots_owner_user_fk',
+    }),
   ],
 );
 
@@ -1089,7 +1267,11 @@ export const discordConfigs = pgTable(
   },
   (t) => [
     index('idx_discord_configs_owner').on(t.ownerUserId, t.id),
-    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'discord_configs_owner_user_fk' }),
+    foreignKey({
+      columns: [t.ownerUserId],
+      foreignColumns: [appUsers.id],
+      name: 'discord_configs_owner_user_fk',
+    }),
   ],
 );
 
@@ -1117,7 +1299,9 @@ export const alertEvents = pgTable(
       columns: [t.accountId, t.groupId, t.messageId],
       foreignColumns: [messages.accountId, messages.groupId, messages.messageId],
       name: 'alert_events_message_fk',
-    }).onUpdate('cascade').onDelete('cascade'),
+    })
+      .onUpdate('cascade')
+      .onDelete('cascade'),
   ],
 );
 
@@ -1141,13 +1325,19 @@ export const pushTargets = pgTable(
     index('idx_push_targets_owner').on(t.ownerUserId, t.id),
     unique('uq_push_targets_platform_channel_chat').on(t.platform, t.channelConfigId, t.chatId),
     index('idx_push_targets_platform_channel').on(t.platform, t.channelConfigId, t.enabled),
-    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'push_targets_owner_user_fk' }),
+    foreignKey({
+      columns: [t.ownerUserId],
+      foreignColumns: [appUsers.id],
+      name: 'push_targets_owner_user_fk',
+    }),
     unique('uq_push_targets_rule_scope').on(t.id, t.ownerUserId, t.platform, t.channelConfigId),
     unique('uq_push_targets_destination_scope').on(t.id, t.ownerUserId, t.platform),
     foreignKey({
       columns: [t.platform, t.channelConfigId, t.ownerUserId],
       foreignColumns: [
-        notificationChannels.platform, notificationChannels.channelConfigId, notificationChannels.ownerUserId,
+        notificationChannels.platform,
+        notificationChannels.channelConfigId,
+        notificationChannels.ownerUserId,
       ],
       name: 'push_targets_channel_scope_fk',
     }).onUpdate('cascade'),
@@ -1176,13 +1366,24 @@ export const whitelistGrants = pgTable(
   },
   (t) => [
     index('idx_whitelist_grants_owner').on(t.ownerUserId, t.id),
-    unique('uq_whitelist_grants_platform_channel_chat_user').on(t.platform, t.channelConfigId, t.chatId, t.userId),
+    unique('uq_whitelist_grants_platform_channel_chat_user').on(
+      t.platform,
+      t.channelConfigId,
+      t.chatId,
+      t.userId,
+    ),
     index('idx_whitelist_grants_scope').on(t.platform, t.channelConfigId, t.chatId, t.enabled),
-    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'whitelist_grants_owner_user_fk' }),
+    foreignKey({
+      columns: [t.ownerUserId],
+      foreignColumns: [appUsers.id],
+      name: 'whitelist_grants_owner_user_fk',
+    }),
     foreignKey({
       columns: [t.platform, t.channelConfigId, t.ownerUserId],
       foreignColumns: [
-        notificationChannels.platform, notificationChannels.channelConfigId, notificationChannels.ownerUserId,
+        notificationChannels.platform,
+        notificationChannels.channelConfigId,
+        notificationChannels.ownerUserId,
       ],
       name: 'whitelist_grants_channel_scope_fk',
     }).onUpdate('cascade'),
@@ -1232,7 +1433,11 @@ export const monitorRules = pgTable(
     index('idx_monitor_rules_owner').on(t.ownerUserId, t.id),
     index('idx_monitor_rules_platform_enabled').on(t.platform, t.enabled),
     unique('uq_monitor_rules_destination_scope').on(t.id, t.ownerUserId, t.platform),
-    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'monitor_rules_owner_user_fk' }),
+    foreignKey({
+      columns: [t.ownerUserId],
+      foreignColumns: [appUsers.id],
+      name: 'monitor_rules_owner_user_fk',
+    }),
   ],
 );
 
@@ -1265,12 +1470,16 @@ export const monitorRuleDestinations = pgTable(
       columns: [t.ruleId, t.ownerUserId, t.platform],
       foreignColumns: [monitorRules.id, monitorRules.ownerUserId, monitorRules.platform],
       name: 'monitor_rule_destinations_rule_scope_fk',
-    }).onUpdate('cascade').onDelete('cascade'),
+    })
+      .onUpdate('cascade')
+      .onDelete('cascade'),
     foreignKey({
       columns: [t.targetId, t.ownerUserId, t.platform],
       foreignColumns: [pushTargets.id, pushTargets.ownerUserId, pushTargets.platform],
       name: 'monitor_rule_destinations_target_scope_fk',
-    }).onUpdate('cascade').onDelete('cascade'),
+    })
+      .onUpdate('cascade')
+      .onDelete('cascade'),
   ],
 );
 
@@ -1289,7 +1498,13 @@ export const ruleHits = pgTable(
     createdAt: integer('created_at').notNull(),
   },
   (t) => [
-    unique('uq_rule_hits_rule_message_keyword').on(t.ruleId, t.accountId, t.groupId, t.messageId, t.matchedKeyword),
+    unique('uq_rule_hits_rule_message_keyword').on(
+      t.ruleId,
+      t.accountId,
+      t.groupId,
+      t.messageId,
+      t.matchedKeyword,
+    ),
     index('idx_rule_hits_rule_time').on(t.ruleId, t.messageTime),
     foreignKey({
       columns: [t.ruleId],
@@ -1300,7 +1515,9 @@ export const ruleHits = pgTable(
       columns: [t.accountId, t.groupId, t.messageId],
       foreignColumns: [messages.accountId, messages.groupId, messages.messageId],
       name: 'rule_hits_message_fk',
-    }).onUpdate('cascade').onDelete('cascade'),
+    })
+      .onUpdate('cascade')
+      .onDelete('cascade'),
   ],
 );
 
@@ -1352,7 +1569,9 @@ export const pushJobs = pgTable(
     foreignKey({
       columns: [t.platform, t.channelConfigId, t.ownerUserId],
       foreignColumns: [
-        notificationChannels.platform, notificationChannels.channelConfigId, notificationChannels.ownerUserId,
+        notificationChannels.platform,
+        notificationChannels.channelConfigId,
+        notificationChannels.ownerUserId,
       ],
       name: 'push_jobs_channel_scope_fk',
     }).onUpdate('cascade'),
@@ -1377,6 +1596,10 @@ export const activityLogs = pgTable(
     index('idx_activity_logs_owner').on(t.ownerUserId, t.createdAt),
     index('idx_activity_logs_kind_created').on(t.kind, t.createdAt),
     index('idx_activity_logs_chat_created').on(t.chatId, t.createdAt),
-    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'activity_logs_owner_user_fk' }),
+    foreignKey({
+      columns: [t.ownerUserId],
+      foreignColumns: [appUsers.id],
+      name: 'activity_logs_owner_user_fk',
+    }),
   ],
 );
