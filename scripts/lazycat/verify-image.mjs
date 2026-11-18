@@ -21,10 +21,11 @@ for (const directory of ['dist','public','resources','config']) {
   }
 }
 assert.deepEqual(fs.readdirSync('/app/config'), []);
+assert.equal(typeof process.execve, 'function');
 for (const name of ['typescript','tsx','vite','esbuild']) {
   assert.equal(fs.existsSync('/app/node_modules/' + name), false, 'Development dependency: ' + name);
 }
-for (const service of ['viewer','collector','matcher','telegram-worker','discord-worker','lazycat-init']) {
+for (const service of ['viewer','collector','telegram-worker','discord-worker','lazycat-init']) {
   const bundle = '/app/dist/app/' + service + '.js';
   assert.ok(fs.statSync(bundle).size > 0, 'Missing compiled ' + service);
   assert.ok(!fs.readFileSync(bundle, 'utf8').includes('sourceMappingURL='), 'Source-map reference: ' + service);

@@ -1,13 +1,11 @@
-import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { chown, link, mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from 'pg';
-import { superviseChild } from '../services/child-supervisor.js';
 
-const services = new Set(['viewer', 'collector', 'matcher', 'telegram-worker', 'discord-worker']);
+const services = new Set(['viewer', 'collector', 'telegram-worker', 'discord-worker']);
 
 async function publishJson(path: string, value: unknown): Promise<void> {
   const temporary = `${path}.${randomBytes(8).toString('hex')}.tmp`;
@@ -43,7 +41,7 @@ async function main(): Promise<void> {
     if (process.getuid?.() === 0) await chown(path, 1000, 1000);
   }
   // LazyCat creates bind roots as root. Initialize only these roots, then run
-  // the entire supervisor and application as the unprivileged node user.
+  // the application as the unprivileged node user.
   if (process.getuid?.() === 0) {
     process.setgid!(1000);
     process.setuid!(1000);
@@ -77,13 +75,9 @@ async function main(): Promise<void> {
   });
 
   let stopping = false;
-  const controller = new AbortController();
-  const stop = (signal: NodeJS.Signals): void => {
-    stopping = true;
-    controller.abort(signal);
-  };
-  process.on('SIGTERM', () => stop('SIGTERM'));
-  process.on('SIGINT', () => stop('SIGINT'));
+  const stop = (): void => { stopping = true; };
+  process.on('SIGTERM', stop);
+  process.on('SIGINT', stop);
 
   const migrationMode = process.env.WEIBOGROUP_MIGRATION_MODE !== 'false';
   const marker = service === 'viewer' ? '/app/data/.viewer-ready' : '/app/data/.workers-ready';
@@ -143,13 +137,10 @@ async function main(): Promise<void> {
     }
   }
   if (stopping) return;
-  await superviseChild({
-    signal: controller.signal,
-    launch: () => spawn(process.execPath, [`/app/dist/app/${service}.js`], {
-      stdio: 'inherit',
-      env: { ...process.env, ...importedEnvironment, WEIBO_CHAT_CONFIG: runtimePath, SERVICE_NAME: service, LOG_DIR: `/app/logs/${service}` },
-    }),
-    onRestart: (delayMs) => console.error(`[${service}] Application exited unexpectedly; restarting in ${delayMs}ms`),
+  if (!process.execve) throw new Error('Missing Linux execve support');
+  process.execve(process.execPath, [process.execPath, `/app/dist/app/${service}.js`], {
+    ...process.env, ...importedEnvironment,
+    WEIBO_CHAT_CONFIG: runtimePath, SERVICE_NAME: service, LOG_DIR: `/app/logs/${service}`,
   });
 }
 

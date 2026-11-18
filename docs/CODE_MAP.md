@@ -45,7 +45,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 |---|---|
 | `src/app/collector.ts` | `collector` 进程的极薄入口，调用 `startCollector()`，统一记录致命错误。 |
 | `src/app/viewer.ts` | `viewer` 进程入口，启动 Fastify、REST、静态页面和 WebSocket。 |
-| `src/app/matcher.ts` | 规则匹配进程入口，消费告警事件并生成推送任务。 |
+| `matcher/main.go` | 规则匹配进程入口，消费告警事件并生成推送任务。 |
 | `src/app/telegram-worker.ts` | Telegram 命令、绑定和消息投递 worker 入口。 |
 | `src/app/discord-worker.ts` | Discord gateway、命令和投递 worker 入口。 |
 
@@ -257,8 +257,8 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 
 | 文件 | 作用 |
 |---|---|
-| `src/services/matcher-service.ts` | 领取 alert event、缓存启用规则、执行 `processAlertEvent`、周期补偿和 single-flight；matcher repo 会分页读完全部 enabled rules，不在 5000 条截断。 |
-| `src/services/matcher-service.test.ts` | 规则缓存 TTL/时钟回拨、single-flight、启动断连恢复和慢速补查不阻塞实时匹配。 |
+| `matcher/events.go` | 领取告警事件，在同一事务内记录规则命中、生成推送任务并完成事件。 |
+| `matcher/main.go` | 轮询事件、分批补建 outbox 和清理活动日志。引用修复由常驻 collector 处理。 |
 | `src/services/child-supervisor.ts` | 懒猫业务子进程崩溃后的有界退避重启、停止信号转发及取消重启。 |
 | `src/services/child-supervisor.test.ts` | 真实子进程崩溃、启动失败、退避上限及关闭期间取消重试。 |
 | `src/services/telegram-worker-service.ts` | Telegram poller/配置生命周期的 composition root；装配绑定、监控命令、AI Runtime、AI publication pump 和普通 push job pump。 |

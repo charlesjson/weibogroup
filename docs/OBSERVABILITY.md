@@ -130,14 +130,10 @@ lzc-cli docker -- ps -a --filter name=chestnutappweibogroup --format '{{.Names}}
 lzc-cli docker -- logs --since 2m --tail 100 chestnutappweibogroup-matcher-1
 ```
 
-确认五个业务服务运行、PostgreSQL/Redis 健康，且 matcher 持续产生新的
-`matcher rule cache refreshed` 或事件处理记录。只有 `matcher starting`
-不足以证明它已开始处理任务；规则缓存通常每 10 秒刷新一次。
-
-1.0.19 起，懒猫初始化进程在子服务崩溃后以 2–30 秒退避重启，输出
-`[服务名] Application exited unexpectedly; restarting in ...ms`。这种恢复
-不会增加 Docker 的容器重启计数，因此还需查看日志是否反复报错，以及恢复后
-是否确实出现成功处理记录。正常 SIGTERM/SIGINT 停止会取消重试。
+确认五个业务容器运行，PostgreSQL/Redis 健康。查看 matcher 的事件批次日志和
+`alert_events` 的 pending、processing、done、dead 状态。无新事件时轮询保持安静。
+五个业务服务使用容器 init 和 `unless-stopped`，可通过 Docker 的 RestartCount
+检查崩溃重启。每次容器启动都会重新检查迁移标记和数据库连接。
 
 数据库短暂中断时 matcher 会保留周期任务并在后续轮次重试；后台补查失败
 不阻塞实时匹配。若持续出现 `matcher loop failed` 或重启记录，应检查数据库

@@ -37,7 +37,8 @@ RUN apt-get update && \
     apt-get purge -y --auto-remove curl && \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/* /root/.cache /tmp/*
 
-COPY --chown=node:node drizzle-pg ./drizzle-pg
+COPY --chown=node:node drizzle-pg/*.sql ./drizzle-pg/
+COPY --chown=node:node drizzle-pg/meta/_journal.json ./drizzle-pg/meta/_journal.json
 COPY --chown=node:node src/weibo/certs ./src/weibo/certs
 # The collector image only executes this entry point; the builder also emits
 # viewer/worker/tool bundles, which are not needed in this runtime image.

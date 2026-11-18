@@ -15,7 +15,8 @@ WORKDIR /app
 # copy time so no full-tree chown layer duplicates node_modules and dist.
 COPY --from=builder --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package.json ./
-COPY --chown=node:node drizzle-pg ./drizzle-pg
+COPY --chown=node:node drizzle-pg/*.sql ./drizzle-pg/
+COPY --chown=node:node drizzle-pg/meta/_journal.json ./drizzle-pg/meta/_journal.json
 COPY --chown=node:node src/weibo/certs ./src/weibo/certs
 # Only the viewer entry point is executed in this image; source maps and other
 # service bundles stay in the builder stage.

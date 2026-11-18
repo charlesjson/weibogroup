@@ -7187,3 +7187,25 @@ after UI installation is required to load the new tool schemas/instructions.
 - 更新当前部署和使用说明，验证类型、服务端构建、Viewer 回归和独立 Go MCP。
 
 验证完成：后端构建与类型检查通过，92 项 Viewer API/契约测试及 3 项构建测试通过；独立 Go MCP 0.1.1 的工具发现与群列表读取通过。DSH 插件的 sync-api 已在临时目录验证可从当前后端生成契约。
+
+## 2026-11-18 懒猫常驻进程内存
+
+- 目标：用设备采样定位可独立替换的进程，比较相同子进程负载下的资源占用。
+- [x] 在 chestnut 读取容器内存和进程内存。五个业务容器各有一份约 60 MiB RSS 的 Node 守护进程，采集容器中内存占用最大的是 Chrome。RSS 含共享页。
+- [x] 将 src/app/lazycat-init.ts:146 的长期子进程监管移至 Go。在当前 Node 初始化完成后用 execve 交接 PID，继承降权身份、标准流和配置。保留退出、信号转发和退避语义。
+- [x] 通过 docker/lazycat.Dockerfile 安装静态可执行文件，覆盖崩溃重启、正常退出、关闭时序，在隔离容器对比旧版和新版。生产环境只读采样。
+
+设备实测（WeiboGroup 1.0.32）：collector 占约 2.20 GiB，22 个 Chrome 进程合计约 1.81 GiB PSS。五个旧守护进程的 RssAnon 合计约 69 MiB。
+
+本地隔离 PostgreSQL 和同一测试子进程下，旧 / 新守护进程在三次采样中的 RSS 分别为 60,248 / 3,968 KiB，RssAnon 为 12,176 / 2,328 KiB。按匿名驻留量折算，每份约少 9.6 MiB。已验证 UID、运行时配置、崩溃后重启和正常关停。Go race 测试、go vet、TypeScript 类型检查、服务端构建及 3 个构建回归测试通过。
+
+已在独立 pgvector 容器上启动真实 matcher，完成首次规则读取并响应 SIGTERM。最终本地懒猫运行镜像通过 scripts/lazycat/verify-image.mjs，包括降权执行 Go 二进制、导出和 Chrome 启动检查。
+
+## 2026-11-18 Go matcher 与容器生命周期
+- 核对 src/services/matcher-service.ts 的匹配、事件领取、补偿和引用修复职责，复用共享数据库行为，验证重放和并发。
+- 将 npm、Compose、LPK 入口切至 Go；删除自写进程守护，核对 LPK 权限和构建产物，验证容器 init 与崩溃重启。
+- 在隔离环境验证规则兼容性、数据库和容器生命周期。
+
+完成：Go matcher 直接读取挂载配置，在共享 advisory lock 下执行内嵌 Drizzle 迁移，在独立事务中处理事件。常驻 collector 消费原有引用修复队列。移除自写子进程守护，五个容器启用 init 和 unless-stopped。LPK 通过 compose.override 声明重启策略。
+
+验证：Go race 测试与 vet、TypeScript 类型检查、3 个构建测试和 37 个通知/数据库/租户隔离回归通过。两个 Go 实例在隔离 PostgreSQL 中处理同一批正常、过期和损坏的事件，结果与旧 TS 实现一致，重放后未重复入队。Go 独立建库生成的迁移时间戳和哈希与 Drizzle 完全相同。已解开最终 LPK 的 matcher OCI 图层，唯一文件为 /weibogroup-matcher。懒猫 chestnut 上独立临时容器验证崩溃重启、旧后代消失和手动停止。生产应用仍运行原版。

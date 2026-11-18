@@ -134,10 +134,10 @@ text messages, because Weibo does not provide enough identity information to
 make that link reliable.
 
 ```
+matcher/                    # Go notification worker (npm run matcher, Go 1.25+, C compiler)
 src/
 ├── app/                    # Entry points
 │   ├── collector.ts        #   npm run collector
-│   ├── matcher.ts          #   npm run matcher
 │   ├── discord-worker.ts   #   npm run discord-worker
 │   ├── telegram-worker.ts  #   npm run telegram-worker
 │   └── viewer.ts           #   npm run viewer / dev
@@ -165,7 +165,6 @@ src/
 ├── services/               # Long-running services
 │   ├── collector-service.ts
 │   ├── viewer-service.ts
-│   ├── matcher-service.ts
 │   ├── telegram-worker-service.ts / discord-worker-service.ts
 │   ├── collector/          #   account runtime, history jobs, onboarding, schedulers
 │   ├── telegram/ / discord/
@@ -866,9 +865,8 @@ policies support `throttleSec`, `maxPerHour`, `silentFrom` and `silentTo` in the
 application timezone. List responses have bounded limit/offset pagination and
 explicit `nextOffset`/`truncated`; they are a live view, not a snapshot.
 
-Existing lifecycle semantics are preserved: pausing stops new matching after
-the roughly ten-second matcher cache refresh, while already queued deliveries
-may continue. Deleting a rule removes its destinations and stored hit records;
+The matcher reads enabled rules for each event. Pausing takes effect for new
+rule reads. Already queued deliveries may continue. Deleting a rule removes its destinations and stored hit records;
 push jobs remain with their rule/destination links cleared and may still send.
 Use pause when history should be retained. No archive messages are modified.
 Hit counts represent rule/message/keyword rows, not distinct messages or sent

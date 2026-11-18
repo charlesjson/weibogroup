@@ -75,10 +75,11 @@ async function main() {
       healthcheck: { test: ['CMD', 'redis-cli', 'ping'], interval: '5s', timeout: '3s', retries: 10 },
     },
   };
-  for (const service of ['viewer', 'collector', 'matcher', 'telegram-worker', 'discord-worker']) {
+  for (const service of ['viewer', 'collector', 'telegram-worker', 'discord-worker']) {
     services[service] = {
       image: images.runtime,
       command: service,
+      init: true,
       depends_on: ['postgres', 'redis'],
       environment: [...commonEnvironment, ...(service === 'viewer' ? [
         'OIDC_CLIENT_ID=${LAZYCAT_AUTH_OIDC_CLIENT_ID}',
@@ -90,6 +91,8 @@ async function main() {
       ...(service === 'collector' ? { shm_size: '512m' } : {}),
     };
   }
+  // The standalone matcher is built from its own scratch image by lzc-cli.
+  services.matcher = yaml.load(await readFile(join(root, 'lzc-manifest.yml'), 'utf8')).services.matcher;
   const manifest = {
     usage: '全新安装：通过懒猫账号登录，首次由微服管理员初始化。迁移旧数据：安装时开启“先导入已有数据”，等待导入后用原账号关联。',
     application: { subdomain: 'weibogroup', background_task: true, multi_instance: false,

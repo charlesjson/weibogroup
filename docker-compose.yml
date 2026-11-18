@@ -42,6 +42,7 @@ services:
       retries: 10
 
   collector:
+    init: true
     build:
       context: .
       dockerfile: docker/collector.Dockerfile
@@ -82,6 +83,7 @@ services:
       - ./logs/collector:/app/logs
 
   viewer:
+    init: true
     build:
       context: .
       dockerfile: docker/viewer.Dockerfile
@@ -120,9 +122,10 @@ services:
       - "8787:8787"
 
   matcher:
+    init: true
     build:
       context: .
-      dockerfile: docker/telegram.Dockerfile
+      dockerfile: docker/matcher.Dockerfile
     restart: unless-stopped
     depends_on:
       postgres:
@@ -135,12 +138,12 @@ services:
       - 10.10.20.1
       - 8.8.8.8
       - 114.114.114.114
-    command: ["node", "dist/app/matcher.js"]
     volumes:
       - ./config:/app/config:ro
       - ./logs/matcher:/app/logs
 
   telegram-worker:
+    init: true
     build:
       context: .
       dockerfile: docker/telegram.Dockerfile
@@ -162,6 +165,7 @@ services:
       - ./logs/telegram-worker:/app/logs
 
   discord-worker:
+    init: true
     build:
       context: .
       dockerfile: docker/telegram.Dockerfile

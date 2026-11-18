@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { build, context } from 'esbuild';
 import { mkdir, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -9,7 +10,6 @@ export const ENTRY_POINTS = [
   'src/exports/user-worker.ts',
   'src/app/collector.ts',
   'src/app/viewer.ts',
-  'src/app/matcher.ts',
   'src/app/telegram-worker.ts',
   'src/app/discord-worker.ts',
   'src/app/lazycat-init.ts',
@@ -64,6 +64,11 @@ export const sharedOptions = {
 async function main() {
   const outdir = 'dist';
   if (!existsSync(outdir)) await mkdir(outdir, { recursive: true });
+
+  // Docker builds the native worker in its own Go stage.
+  if (existsSync('matcher/main.go')) {
+    execFileSync('go', ['-C', 'matcher', 'build', '-trimpath', '-o', '../dist/bin/weibogroup-matcher', '.'], { stdio: 'inherit' });
+  }
 
   const isWatch = process.argv.includes('--watch');
 

@@ -1,3 +1,4 @@
+import { startQuoteRepairs } from './collector/quote-repair-loop.js';
 import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { createEventPublisher } from '../event-bus.js';
@@ -41,6 +42,7 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
   process.once('SIGINT', onSigint);
   process.once('SIGTERM', onSigterm);
 
+  const stopRepairs = once ? undefined : startQuoteRepairs(db);
   try {
     if (once) {
       // One-shot mode keeps the simple sequential path: no supervisor, no onboarding.
@@ -88,6 +90,7 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
     process.off('SIGINT', onSigint);
     process.off('SIGTERM', onSigterm);
     if (shutdownTimer) clearTimeout(shutdownTimer);
+    await stopRepairs?.();
     await publisher.close().catch(() => undefined);
     await db.close();
   }

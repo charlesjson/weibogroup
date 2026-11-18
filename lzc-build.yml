@@ -1,8 +1,27 @@
 manifest: ./lzc-manifest.yml
 pkgout: ./release
 icon: ./frontend/public/brand/logo-512.png
+# lzc-cli 2.0.9 inspects the final FROM as a local Docker image. Name the
+# completed scratch image so it can be embedded without adding a base layer.
+buildscript: docker build --platform linux/amd64 -f docker/matcher.Dockerfile -t weibogroup-matcher-lpk:local .
 images:
   runtime:
     dockerfile: ./docker/lazycat.Dockerfile
     context: .
     builder: local
+  matcher:
+    dockerfile-content: FROM weibogroup-matcher-lpk:local
+    context: .
+    builder: local
+compose_override:
+  services:
+    viewer:
+      restart: unless-stopped
+    collector:
+      restart: unless-stopped
+    matcher:
+      restart: unless-stopped
+    telegram-worker:
+      restart: unless-stopped
+    discord-worker:
+      restart: unless-stopped

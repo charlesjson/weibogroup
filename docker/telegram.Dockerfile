@@ -14,11 +14,11 @@ WORKDIR /app
 # belong to the viewer image and are not copied into matcher/bot workers.
 COPY --from=builder --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package.json ./
-COPY --chown=node:node drizzle-pg ./drizzle-pg
+COPY --chown=node:node drizzle-pg/*.sql ./drizzle-pg/
+COPY --chown=node:node drizzle-pg/meta/_journal.json ./drizzle-pg/meta/_journal.json
 COPY --chown=node:node src/weibo/certs ./src/weibo/certs
 # This shared worker image is used by matcher, Telegram, and Discord. Keep
 # just those three entry bundles; viewer/collector/tool bundles are unrelated.
-COPY --from=builder --chown=node:node /app/dist/app/matcher.js ./dist/app/matcher.js
 COPY --from=builder --chown=node:node /app/dist/app/telegram-worker.js ./dist/app/telegram-worker.js
 COPY --from=builder --chown=node:node /app/dist/app/discord-worker.js ./dist/app/discord-worker.js
 COPY --chown=node:node config.example.yaml README.md ./

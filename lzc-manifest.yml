@@ -42,6 +42,7 @@ services:
       timeout: 3s
       retries: 10
   viewer:
+    init: true
     image: embed:runtime
     command: viewer
     depends_on:
@@ -63,6 +64,7 @@ services:
       - /lzcapp/var/profiles:/app/profiles
       - /lzcapp/var/logs:/app/logs
   collector:
+    init: true
     image: embed:runtime
     command: collector
     depends_on:
@@ -82,24 +84,23 @@ services:
       - /lzcapp/var/logs:/app/logs
     shm_size: 512m
   matcher:
-    image: embed:runtime
-    command: matcher
+    init: true
+    image: embed:matcher
     depends_on:
       - postgres
-      - redis
     environment:
-      - HOME=/home/node
+      - WEIBOGROUP_LAZYCAT_MATCHER=1
+      - WEIBO_CHAT_CONFIG=/app/config/settings.json
       - PGHOST=postgres.chestnut.app.weibogroup.lzcapp
       - PGPASSWORD={{ stable_secret "postgres" }}
-      - REDIS_URL=redis://redis.chestnut.app.weibogroup.lzcapp:6379
-      - WEIBOGROUP_PUBLIC_BASE_URL=https://{{ .S.AppDomain }}/
       - WEIBOGROUP_MIGRATION_MODE={{ if .U.migration_mode }}true{{ else }}false{{ end }}
+      - LOG_DIR=/app/logs
     binds:
-      - /lzcapp/var/config:/app/config
-      - /lzcapp/var/data:/app/data
-      - /lzcapp/var/profiles:/app/profiles
-      - /lzcapp/var/logs:/app/logs
+      - /lzcapp/var/config:/app/config:ro
+      - /lzcapp/var/data:/app/data:ro
+      - /lzcapp/var/logs/matcher:/app/logs
   telegram-worker:
+    init: true
     image: embed:runtime
     command: telegram-worker
     depends_on:
@@ -118,6 +119,7 @@ services:
       - /lzcapp/var/profiles:/app/profiles
       - /lzcapp/var/logs:/app/logs
   discord-worker:
+    init: true
     image: embed:runtime
     command: discord-worker
     depends_on:
