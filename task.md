@@ -7231,3 +7231,4 @@ after UI installation is required to load the new tool schemas/instructions.
 - 将 package.yml 的版本从线上 1.0.32 提升到 1.0.33，并提交 Go analysis-worker 和已验证的全仓格式化。
 - 以提交的源码执行 LPK 构建，校验三个 scratch 镜像文件、包版本和校验和，再原位安装。
 - 验证已部署版本、容器启动/重启策略、数据库和 Redis、网页 readiness、采集心跳以及私有 gRPC socket。
+- 设备安装器拒绝 manifest binds 的第三段 :ro，1.0.32 继续运行。设备 inspect 确认应用持久化目录后，将只读模式放入同一来源和目标的 Compose override，用两段式 manifest binds 重试。

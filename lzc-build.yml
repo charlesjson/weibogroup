@@ -24,17 +24,31 @@ images:
     dockerfile-content: FROM weibogroup-analysis-lpk:local
     context: .
     builder: local
+# lzcos 1.6 accepts source:target in manifest binds. Apply read-only mode
+# on the same package-private bind sources in the generated Compose project.
 compose_override:
   services:
     viewer:
+      volumes:
+        - /lzcsys/data/appvar/chestnut.app.weibogroup/analysis-rpc:/app/run/analysis:ro
       restart: unless-stopped
     collector:
       restart: unless-stopped
     matcher:
+      volumes:
+        - /lzcsys/data/appvar/chestnut.app.weibogroup/config:/app/config:ro
+        - /lzcsys/data/appvar/chestnut.app.weibogroup/data:/app/data:ro
       restart: unless-stopped
     analysis-worker:
+      volumes:
+        - /lzcsys/data/appvar/chestnut.app.weibogroup/config:/app/config:ro
+        - /lzcsys/data/appvar/chestnut.app.weibogroup/data:/app/data:ro
       restart: unless-stopped
     telegram-worker:
+      volumes:
+        - /lzcsys/data/appvar/chestnut.app.weibogroup/analysis-rpc:/app/run/analysis:ro
+        - /lzcsys/data/appvar/chestnut.app.weibogroup/config:/app/config:ro
+        - /lzcsys/data/appvar/chestnut.app.weibogroup/data:/app/data:ro
       stop_grace_period: 70s
       restart: unless-stopped
     discord-worker:

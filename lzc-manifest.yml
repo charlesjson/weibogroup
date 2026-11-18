@@ -60,7 +60,7 @@ services:
       - OIDC_CLIENT_SECRET=${LAZYCAT_AUTH_OIDC_CLIENT_SECRET}
       - OIDC_ISSUER_URI=https://{{ .S.BoxDomain }}/sys/oauth
     binds:
-      - /lzcapp/var/analysis-rpc:/app/run/analysis:ro
+      - /lzcapp/var/analysis-rpc:/app/run/analysis
       - /lzcapp/var/config:/app/config
       - /lzcapp/var/data:/app/data
       - /lzcapp/var/profiles:/app/profiles
@@ -98,8 +98,8 @@ services:
       - WEIBOGROUP_MIGRATION_MODE={{ if .U.migration_mode }}true{{ else }}false{{ end }}
       - LOG_DIR=/app/logs
     binds:
-      - /lzcapp/var/config:/app/config:ro
-      - /lzcapp/var/data:/app/data:ro
+      - /lzcapp/var/config:/app/config
+      - /lzcapp/var/data:/app/data
       - /lzcapp/var/logs/matcher:/app/logs
   telegram-worker:
     init: true
@@ -116,9 +116,9 @@ services:
       - AI_ANALYSIS_SOCKET=/app/run/analysis/service.sock
       - LOG_DIR=/app/logs
     binds:
-      - /lzcapp/var/analysis-rpc:/app/run/analysis:ro
-      - /lzcapp/var/config:/app/config:ro
-      - /lzcapp/var/data:/app/data:ro
+      - /lzcapp/var/analysis-rpc:/app/run/analysis
+      - /lzcapp/var/config:/app/config
+      - /lzcapp/var/data:/app/data
       - /lzcapp/var/logs/telegram-worker:/app/logs
   analysis-worker:
     init: true
@@ -138,8 +138,8 @@ services:
       - LOG_DIR=/app/logs
     binds:
       - /lzcapp/var/analysis-rpc:/app/run/analysis
-      - /lzcapp/var/config:/app/config:ro
-      - /lzcapp/var/data:/app/data:ro
+      - /lzcapp/var/config:/app/config
+      - /lzcapp/var/data:/app/data
       - /lzcapp/var/logs/analysis-worker:/app/logs
   discord-worker:
     init: true
