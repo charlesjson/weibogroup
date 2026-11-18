@@ -7232,3 +7232,5 @@ after UI installation is required to load the new tool schemas/instructions.
 - 以提交的源码执行 LPK 构建，校验三个 scratch 镜像文件、包版本和校验和，再原位安装。
 - 验证已部署版本、容器启动/重启策略、数据库和 Redis、网页 readiness、采集心跳以及私有 gRPC socket。
 - 设备安装器拒绝 manifest binds 的第三段 :ro，1.0.32 继续运行。设备 inspect 确认应用持久化目录后，将只读模式放入同一来源和目标的 Compose override，用两段式 manifest binds 重试。
+- 已部署并启动 1.0.33，采用这台已迁移实例原有的 migration_mode=true，安装包省略重新填写部署参数的表单。实际安装包 release/weibogroup-1.0.33-upgrade.lpk 的 SHA-256 为 6304f931cf80b49e2d125772a44c6d763411abee62aea3906d724560b380742b。
+- 设备验收：六个业务容器均运行且重启计数为零，PostgreSQL 和 Redis 健康。Viewer readiness 成功，受保护 API 返回 401，Viewer 经私有 socket 调用 Go 分析服务成功。collector 两个账号 active，最近五分钟有 29 个完成的告警事件。三个 Go 服务的 /app/data 均为只读，collector 和 Viewer 为可写，analysis-worker 的 socket 目录可写。升级前后一致为 2 个账号、4 个群、80 条数据库迁移。Telegram Bot 的轮询在升级前后均为 degraded，未做外部投递测试。
