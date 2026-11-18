@@ -32,7 +32,7 @@ collector ── messages/users/groups/jobs/sessions/heartbeats ──► Postgr
                                                       viewer / REST / WebSocket
                                                          │
                                                          ├── Vue viewer/admin UI
-                                                         └── OpenAPI ─► MCP stdio adapter ─► LLM
+                                                         └── REST ─► 独立 Go MCP ─► LLM
 
 PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
                                       ├── telegram-worker ─► Telegram
@@ -48,7 +48,6 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/app/matcher.ts` | 规则匹配进程入口，消费告警事件并生成推送任务。 |
 | `src/app/telegram-worker.ts` | Telegram 命令、绑定和消息投递 worker 入口。 |
 | `src/app/discord-worker.ts` | Discord gateway、命令和投递 worker 入口。 |
-| `src/app/mcp.ts` | MCP stdio 入口；stdout 只保留协议帧，启动错误写 stderr。 |
 
 ## 3. 后端基础文件
 
@@ -58,7 +57,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/config.test.ts` | 覆盖环境变量优先级、布尔值解析、废弃静态账户配置、语义搜索/市场数据边界、LLM provider preset/effort、抓取 page size 和联系人同步周期。 |
 | `src/logger.ts` | Pino 风格结构化日志封装，提供 root/child logger，并控制服务名和日志目标。 |
 | `src/event-bus.ts` | Redis publisher/subscriber 封装；发布和订阅实时事件，允许 Redis 缺失时由上层降级。 |
-| `src/http/bounded-fetch.ts` | OpenAI-compatible/MCP 出站请求共用的深模块：统一 header/body deadline、流式响应字节上限和稳定传输错误分类。 |
+| `src/http/bounded-fetch.ts` | OpenAI-compatible 出站请求模块：统一 header/body deadline、流式响应字节上限和稳定传输错误分类。 |
 | `src/api-token.ts` | AI API Token 的格式、生成、哈希、前缀、scope/status 解析及状态计算。 |
 | `src/auth/password.ts` | Application User 用户名 normalize/校验以及异步 scrypt 密码 hash/校验。 |
 | `src/auth/password.test.ts` | 用户名规则、随机 salt、密码验证和长度边界。 |
@@ -398,7 +397,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 `weibo/client.test.ts`，分别验证文件边界/崩溃恢复、导出安全、搜索展示、
 代理 SSRF/大小限制、viewer→collector command 行为，以及发送快路径不等待后台同步但在持久化后通知刷新。
 
-## 10. LLM/MCP 适配层 `src/llm/`、`src/mcp/`
+## 10. LLM 适配层 `src/llm/`
 
 | 文件 | 作用 |
 |---|---|
@@ -407,14 +406,6 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `src/llm/chat-client.ts` | LLM client orchestration 与模型列表：从 provider profile 接收显式 protocol，保留重试、超时、工具循环和统一错误边界；`src/llm/chat-transport.ts` 负责三种协议的 endpoint/header/body/parser，Responses 工具轮次保留兼容的输出项，三种协议的长度截断都不会作为成功回答。 |
 | `src/llm/conversation.test.ts` | 超长消息合法截断、派生 envelope/引用边界、二阶注入、日报结构/gap、问答 grounding 和工具预算。 |
 | `src/llm/chat-client.test.ts` | 三类 provider 请求/响应、Bearer 与 Anthropic credential header、模型路由、effort、tool-call continuation、错误响应和超额并行 batch 拒绝。 |
-| `src/mcp/openapi-tools.ts` | 读取 OpenAPI，只编译 `/api/v1/*` 操作；解析 `$ref`/参数/body/response，扁平化并编译严格 MCP input/output validator。 |
-| `src/mcp/http-tools.ts` | 把 MCP 参数安全映射到 path/query/body，带 Bearer token 调 REST，验证成功 payload，并为 chronological `searchMessages` 自动聚合受限分页，生成 structuredContent 或稳定 MCP error。 |
-| `src/mcp/bounded-fetch.ts` | 兼容转出层；实际 header + streamed body deadline 和 Content-Length/实际字节限制位于 `src/http/bounded-fetch.ts`，供 MCP 与 LLM 共用。 |
-| `src/mcp/server.ts` | MCP 配置解析（含自动分页消息上限）、同源 OpenAPI Token 策略、catalog/工具注册、证据与完整性 instructions 和 stdio 生命周期。 |
-| `src/mcp/openapi-tools.test.ts` | `$ref`、参数 override、碰撞、非法序列化和危险 route template。 |
-| `src/mcp/http-tools.test.ts` | 参数映射、Bearer、body、错误码、output schema drift、dot segment、自动跨页、分页上限、超时和响应大小。 |
-| `src/mcp/server.test.ts` | URL/整数配置、跨源 Token 不泄露、启动错误净化。 |
-| `src/mcp/stdio.test.ts` | 用官方 MCP client 启动真实 stdio 子进程，验证 initialization instructions 与 list/call tool。 |
 
 ## 11. 通用工具和测试素材
 
@@ -446,7 +437,6 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `probe-history.ts` | 小型历史 API 探针，用于观察分页响应。 |
 | `research.ts` | Playwright 网络研究/抓包辅助。 |
 | `verify-range-cookies.ts` | 使用数据库 cookie + account lease 验证指定时间范围完整性，生成 fail-closed 报告。 |
-| `verify-range.ts` | 旧版/页面式范围验证工具，保留作兼容与对照。 |
 | `history-crawl-core.test.ts` | 独立 crawler page size 和 lease 安全。 |
 | `verify-range-cookies.test.ts` | 起始 cursor、lease、重试、停止原因和退出码。 |
 
@@ -462,7 +452,6 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `scripts/dump-db.sh` | 使用 `pg_dump` 生成数据库备份。 |
 | `scripts/export-latest-schema.sh` | 在临时数据库重放完整迁移链，导出不含业务数据、带 Drizzle 最新标记的可恢复 schema SQL。 |
 | `scripts/clean-workspace.mjs` / `scripts/clean-workspace.test.mjs` | 固定生成目录 allowlist 的 workspace cleanup；默认 dry-run、显式 `--apply`，收集时跳过 symlink 并在 apply 前逐段复查，不遍历/删除 `logs/` 或业务数据。 |
-| `tests/search-from-filter.mjs` | 针对 `from:` 搜索过滤的独立浏览器/接口验证脚本。 |
 
 ## 13. 前端 `frontend/`
 
@@ -591,7 +580,6 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `frontend/src/utils/auth-continuation.ts` | Vite fallback 登录完成后的 same-origin callback 回跳。 |
 | `frontend/src/utils/message-links.ts` | 复用后端 citation parser 的浏览器边界重导出。 |
 | `frontend/src/components/AiAnswer.vue` | 不使用 `v-html`，按 segment 将 AI `[msgid]` 渲染为 Viewer 消息链接。 |
-| `frontend/src/utils/telegram.ts` | 前端唯一允许导入后端 Telegram target resolver 的边界重导出。 |
 
 ### 13.7 E2E
 
@@ -721,10 +709,9 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 2. route handler：`src/viewer/routes/` 下的同名 adapter；这里不再定义 URL/Schema。
 3. auth/audit：`src/viewer/user-auth.ts`、`src/viewer/api-token-auth.ts`。
 4. OpenAPI 全局适配：`src/viewer/openapi.ts`；operation 示例留在对应 Contract。
-5. MCP 编译/执行：`src/mcp/openapi-tools.ts`、`src/mcp/http-tools.ts`。
-6. 领域输入规则：例如 `src/notify/rule-intake.ts`；不要复制到 Contract。
-7. 数据查询/完整性：相关 `src/db/repo/*.ts`、`src/db/schema.ts` 和迁移。
-8. 契约测试：`src/viewer/contracts/contracts.test.ts`、`src/viewer/routes/api.test.ts`、市场/AI tool 测试和 `src/mcp/*.test.ts`。
+5. 领域输入规则：例如 `src/notify/rule-intake.ts`；不要复制到 Contract。
+6. 数据查询/完整性：相关 `src/db/repo/*.ts`、`src/db/schema.ts` 和迁移。
+7. 契约测试：`src/viewer/contracts/contracts.test.ts`、`src/viewer/routes/api.test.ts`及 AI 工具测试。
 9. 用户文档：`README.md`，审查记录见 `docs/REST_API_AUDIT.md`。
 
 新增 AI 可见 operation 时必须同时满足：稳定且唯一的 `operationId`、严格 `additionalProperties: false`、明确 limit/default、结构化错误、只读语义或明确隐藏、响应对象可被 MCP structured output 表达、同一分页 cursor 不允许跨 filter 使用。

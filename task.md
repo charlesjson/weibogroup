@@ -7115,3 +7115,75 @@ Seven services running, zero restarts, DB/Redis healthy; two collectors active.
 Config hashes/mounts/commands preserved, platform-injected OIDC secret rotated.
 Counts retained 1 user/2 accounts/4 groups; messages 529667→529669. Existing
 Telegram degraded state persists. Evidence: release/weibogroup-1.0.32-deployment.json.
+
+
+## 2026-11-17 — Bound Harness message output and explain pagination
+
+Goal: prevent repeated tool-result spills observed in session-082e2397 by
+adding explicit context pagination, small default pages, compact model-facing
+message records and actionable continuation guidance. Plugin source lives in
+/srv/data/code/dshplugin/dsh-weibogroup. No backend deployment is required.
+
+Background: plugin src/api/client.ts:23 currently delegates raw REST envelopes;
+src/harness/register.ts:26 only explains search pagination;
+src/harness/instructions/query.ts:6 advertises a default of 100 messages.
+Backend src/viewer/contracts/v1/routes.ts:543 bounds context by before/after
+but has no model-facing page cursor. A 121-message result was 106,064 bytes.
+
+- [x] Add a plugin-owned message query adapter, preserving backend contract and
+      validation. Search/window default to 10, at most 20 messages per call.
+      Context supports pageSize/pageCursor over a bounded anchored window.
+- [x] Compact list records without truncating message text; preserve identifiers,
+      sender/time/status, quote anchors and attachment keys. Keep full single
+      message retrieval for detail. Emit readable multiline JSON and pagination
+      metadata that distinguishes partial pages from complete evidence.
+- [x] Bind context cursors to normalized request and exact context snapshot;
+      reject stale/mismatched cursors rather than skipping/duplicating messages.
+- [x] Update tool schemas/descriptions and system prompt with exact continuation
+      examples, mutually exclusive window anchors and read-only spill recovery.
+- [x] Add regression coverage for paging, validation, cancellation, details,
+      long-message budgets and native Harness execution; replay captured spills.
+- [x] Run typecheck and full plugin suite, build an installable package, verify
+      current installed profile and make the local plugin update available.
+
+Guardrails: retain REST/OpenAPI vendor files unchanged; never invent or silently
+truncate evidence. Preserve credential ownership, API authorization, deadlines
+and query scope. No production data writes, session interruption or remote
+publishing. Any inherently oversized single message is explicitly identified.
+
+Outcome: plugin 0.6.3 built and packaged; typecheck and all 50 plugin tests
+passed. Captured context replay: 121 messages across 13 pages, largest 9,790
+bytes; search replay: 100 messages across 10 pages, largest 10,039 bytes.
+Message ID order matches both originals exactly. Live read-only context probe:
+7 messages across 3 pages, largest 3,397 bytes, no duplicates.
+
+Desktop installation must go through the Electron plugin UI: dsh CLI refused
+the managed desktop profile before changing it. Local tarball is available at
+/srv/data/code/dshplugin/dsh-weibogroup/dsh-weibogroup-0.6.3.tgz. No profile
+dependency, remote release or production data was changed. Desktop restart
+after UI installation is required to load the new tool schemas/instructions.
+
+## 2026-11-18 Viewer 导航、搜索契约与成员同步重构
+
+- [x] 针对 frontend/src/viewer/ViewerApp.vue 的 onJumpToDate，覆盖旧日期请求在切群后才完成的时序，确保消息窗口、提示与 URL 都属于当前导航。
+- [x] 调整 src/viewer/contracts/v1/routes.ts 的搜索分页说明和对应契约断言，复核 src/mcp/server.ts 自有的自动分页说明与执行测试。
+- [x] 从 src/services/collector/history.ts 的 profile-sync 分支提取成员资料同步模块，沿用进度载荷、任务租约、取消、重试和定时续排。保留消息补抓的事务语义。
+- [x] 运行类型检查、Viewer 浏览器回归，以及搜索和历史任务相关测试。
+
+验证通过：npm run typecheck；使用临时 PostgreSQL/pgvector 验证 169 项相关后端测试；Viewer Chromium 套件 30 项通过。新增切群竞态用例在旧代码上复现了错误请求，修复后另行连续通过三次。
+
+## 2026-11-18 清理已淘汰的实现与开发文件
+
+- [x] 核对 package.json 命令、src/tools 和 frontend/src 的引用，检查动态入口、部署脚本以及是否有替代实现。
+- [x] 删除已确认冗余的受版本控制文件及相应引用，更新仍在使用的说明，保留上一轮工作区修改。
+- [x] 验证类型、前后端构建与涉及的测试。
+
+结果：删除 4 个文件，移除 verify-range:legacy 的命令和构建入口。类型检查、前后端构建、16 项范围校验与构建测试、3 项搜索浏览器用例通过。
+
+## 2026-11-18 退役内置 TypeScript MCP
+
+- 删除 src/app/mcp.ts、src/mcp、npm 命令、SDK 依赖与构建入口。
+- 将引用旧编译器的 Viewer 测试改为直接验证 OpenAPI；保留外部客户端使用的契约元数据。
+- 更新当前部署和使用说明，验证类型、服务端构建、Viewer 回归和独立 Go MCP。
+
+验证完成：后端构建与类型检查通过，92 项 Viewer API/契约测试及 3 项构建测试通过；独立 Go MCP 0.1.1 的工具发现与群列表读取通过。DSH 插件的 sync-api 已在临时目录验证可从当前后端生成契约。

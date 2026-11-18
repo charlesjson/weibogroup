@@ -10,13 +10,11 @@ export const ENTRY_POINTS = [
   'src/app/collector.ts',
   'src/app/viewer.ts',
   'src/app/matcher.ts',
-  'src/app/mcp.ts',
   'src/app/telegram-worker.ts',
   'src/app/discord-worker.ts',
   'src/app/lazycat-init.ts',
   'src/tools/history-crawl.ts',
   'src/tools/verify-range-cookies.ts',
-  'src/tools/verify-range.ts',
   'src/tools/research.ts',
 ];
 

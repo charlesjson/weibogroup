@@ -32,9 +32,7 @@ export default defineConfig({
   },
   resolve: {
     alias: {
-      // Backend-boundary alias. Only the two designated boundary modules
-      // (frontend/src/types.ts and frontend/src/utils/telegram.ts) may use it;
-      // everything else imports through them.
+      // Resolve shared backend types and browser-safe helpers.
       '@backend': resolve(__dirname, 'src'),
     },
   },

@@ -107,8 +107,8 @@ export function createOpenApiOptions(): fastifySwagger.FastifyDynamicSwaggerOpti
       info: {
         title: 'Weibo Group AI API',
         description: 'Versioned API for querying archived Weibo group messages, users, groups and analytics, '
-          + 'plus background archive exports, existing keyword/sender monitors, owned collection tasks and notification diagnostics, and sending text and image messages to owned groups. Use stable operationId values as AI tool names '
-          + 'or expose them through the bundled MCP stdio adapter. Send API tokens as Bearer credentials; '
+          + 'plus background archive exports, existing keyword/sender monitors, owned collection tasks and notification diagnostics, and sending text and image messages to owned groups. Operations have stable operationId values. '
+          + 'Send API tokens as Bearer credentials; '
           + 'message-send operations require the api:write token scope.',
         version: '1.6.0',
       },

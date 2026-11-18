@@ -15,7 +15,7 @@ import { registerApiTokenAuthHook } from '../api-token-auth.js';
 import { AI_BEARER_SECURITY_SCHEME, createOpenApiOptions } from '../openapi.js';
 import { SemanticSearchService } from '../../semantic-search/service.js';
 import type { EmbeddingProvider } from '../../semantic-search/embedding-client.js';
-import { buildMcpToolCatalog } from '../../mcp/openapi-tools.js';
+import { publishedOperations, requireOperation } from '../../testing/openapi-operations.js';
 import { generateSessionToken, hashSessionToken, USER_SESSION_COOKIE } from '../../auth/session.js';
 import { BOOTSTRAP_OWNER_ID } from '../../db/repo/auth.js';
 import { stageAccountProfileDirectory } from '../../services/account-profile.js';
@@ -209,23 +209,13 @@ describe('viewer API + OpenAPI', () => {
     assert.equal((await app.inject({ method: 'PATCH', url: '/api/admin/market-data-settings', payload: { enabled: true } })).statusCode, 404);
   });
 
-  test('generated AI OpenAPI compiles into MCP tools without contract ambiguity', () => {
-    const catalog = buildMcpToolCatalog(app.swagger());
-    assert.equal(catalog.tools.length, 46);
-    assert.equal(catalog.tools.length, catalog.operations.size);
-    assert.ok(catalog.operations.has('listAccounts'));
-    assert.ok(catalog.operations.has('searchMessages'));
-    assert.ok(catalog.operations.has('getMessagesBatch'));
-    assert.ok(catalog.operations.has('sendGroupMessage'));
-    assert.ok(catalog.operations.has('sendGroupImage'));
-    assert.equal(catalog.operations.has('sendGroupVideo'), false, 'multipart uploads are not JSON MCP tools');
-    assert.ok(catalog.operations.has('recallGroupMessage'));
-    assert.ok(catalog.tools.every((tool) => tool.inputSchema.additionalProperties === false));
+  test('OpenAPI publishes operation semantics for external clients', () => {
+    const operations = publishedOperations(app);
     for (const name of ['getUsersBatch', 'getMessagesBatch', 'getAssetsBatch']) {
-      assert.equal(catalog.operations.get(name)?.tool.annotations?.readOnlyHint, true);
-      assert.equal(catalog.operations.get(name)?.tool.annotations?.idempotentHint, true);
+      assert.equal(requireOperation(operations, name)['x-mcp-read-only'], true);
     }
-    assert.equal(catalog.operations.get('recallGroupMessage')?.tool.annotations?.destructiveHint, true);
+    assert.equal(requireOperation(operations, 'sendGroupVideo')['x-mcp-enabled'], false);
+    assert.equal(requireOperation(operations, 'recallGroupMessage')['x-mcp-destructive'], true);
   });
 
   test('member nickname lookup filters before paging, counts only matches and escapes SQL wildcard characters', async () => {
@@ -318,57 +308,46 @@ describe('viewer API + OpenAPI', () => {
     ]));
   });
 
-  test('describes MCP output fields that control time and completeness claims', () => {
-    const catalog = buildMcpToolCatalog(app.swagger());
-    const outputOf = (name: string): Record<string, unknown> => {
-      const output = catalog.tools.find((tool) => tool.name === name)?.outputSchema;
-      assert.ok(output, `${name} publishes an output schema`);
-      return output as Record<string, unknown>;
+  test('describes OpenAPI output fields that control time and completeness claims', () => {
+    const operations = publishedOperations(app);
+    const outputOf = (name: string) => {
+      const schema = requireOperation(operations, name).responses['200'].content?.['application/json']?.schema;
+      assert.ok(schema, name);
+      return schema;
     };
-    const propertiesOf = (schema: Record<string, unknown>): Record<string, Record<string, unknown>> => (
-      schema.properties as Record<string, Record<string, unknown>>
-    );
-
-    const groupOutput = propertiesOf(outputOf('listGroups'));
-    const groupItem = (groupOutput.groups.items as Record<string, unknown>);
-    const groupFields = propertiesOf(groupItem);
+    const groupOutput = outputOf('listGroups').properties!;
+    const groupItem = groupOutput.groups.items!;
+    const groupFields = groupItem.properties!;
     assert.match(String(groupFields.hasOpenGap.description ?? ''), /incomplete|gap/iu);
     assert.match(String(groupFields.openGapCount.description ?? ''), /unfilled|gap/iu);
     assert.match(String(groupFields.messageCount.description ?? ''), /archived.*incomplete/iu);
     assert.match(String(groupFields.firstMessageTime.description ?? ''), /Unix.*seconds.*not proof/iu);
     assert.match(String(groupFields.lastMessageTime.description ?? ''), /Unix.*seconds.*not proof/iu);
 
-    const messageOutput = propertiesOf(outputOf('searchMessages'));
-    const messageItem = messageOutput.messages.items as Record<string, unknown>;
-    const messageFields = propertiesOf(messageItem);
+    const messageOutput = outputOf('searchMessages').properties!;
+    const messageItem = messageOutput.messages.items!;
+    const messageFields = messageItem.properties!;
     assert.match(String(messageFields.messageTime.description ?? ''), /Unix.*seconds/iu);
     assert.match(String(messageOutput.nextCursor.description ?? ''), /null.*complete/iu);
     assert.match(String(messageOutput.search.description ?? ''), /fallback/iu);
 
-    const membersOutput = propertiesOf(outputOf('listGroupMembers'));
+    const membersOutput = outputOf('listGroupMembers').properties!;
     assert.match(String(membersOutput.total.description ?? ''), /scraped profiles/iu);
   });
 
-  test('gives MCP clients explicit tool-selection and bounded-query guidance', () => {
-    const catalog = buildMcpToolCatalog(app.swagger());
-    const tool = (name: string) => {
-      const found = catalog.tools.find((candidate) => candidate.name === name);
-      assert.ok(found, `${name} is present`);
-      return found;
-    };
-
-    const search = tool('searchMessages');
-    assert.match(search.description ?? '', /automatically aggregates.*chronological/iu);
+  test('documents query selection and pagination on OpenAPI operations', () => {
+    const operations = publishedOperations(app);
+    const search = requireOperation(operations, 'searchMessages');
+    assert.match(search.description ?? '', /one page.*nextCursor as cursor/iu);
     assert.match(search.description ?? '', /raw=0/iu);
     assert.match(search.description ?? '', /hasOpenGap/iu);
-    const searchProperties = search.inputSchema.properties as Record<string, { description?: string }>;
-    assert.match(searchProperties.order?.description ?? '', /relevance.*desc/iu);
-    assert.match(searchProperties.raw?.description ?? '', /string.*0.*1/iu);
-
-    assert.match(tool('getMessageWindow').description ?? '', /not.*nextCursor/iu);
-    assert.match(tool('getKeywordStats').description ?? '', /getMessageTimeline/iu);
-    const batchProperties = tool('getMessagesBatch').inputSchema.properties as Record<string, { description?: string }>;
-    assert.match(batchProperties.raw?.description ?? '', /boolean/iu);
+    const parameter = (name: string) => search.parameters?.find(item => item.name === name)?.description ?? '';
+    assert.match(parameter('order'), /relevance.*desc/iu);
+    assert.match(parameter('raw'), /string.*0.*1/iu);
+    assert.match(requireOperation(operations, 'getMessageWindow').description, /not.*nextCursor/iu);
+    assert.match(requireOperation(operations, 'getKeywordStats').description, /getMessageTimeline/iu);
+    const batch = requireOperation(operations, 'getMessagesBatch');
+    assert.match(batch.requestBody?.content['application/json'].schema.properties?.raw.description ?? '', /boolean/iu);
   });
 
   test('OpenAPI exposes a strict AI tool surface with explicit send operations', () => {
@@ -1739,7 +1718,7 @@ describe('viewer API + OpenAPI', () => {
       assert.equal((await app.inject({ method: 'GET', url })).statusCode, 404, url);
       assert.equal(app.hasRoute({ method: 'GET', url }), false, url);
     }
-    assert.equal(buildMcpToolCatalog(app.swagger()).tools.some(tool => tool.name === 'getWordCloud'), false);
+    assert.equal(publishedOperations(app).has('getWordCloud'), false);
   });
 
   test('external export creation rejects PDF', async () => {
@@ -2869,9 +2848,9 @@ describe('viewer API + OpenAPI', () => {
     assert.doesNotMatch(pushes.body, /alertJson|private payload|claimToken|lastError/);
     const unrelated = await app.inject({ method: 'GET', url: `/api/v1/monitor-rules/${ids[1]}/push-jobs` });
     assert.deepEqual(unrelated.json().jobs, []);
-    const catalog = buildMcpToolCatalog(app.swagger());
-    assert.equal(catalog.operations.get('createMonitorRule')?.tool.annotations?.readOnlyHint, false);
-    assert.equal(catalog.operations.get('deleteMonitorRule')?.tool.annotations?.destructiveHint, true);
-    assert.equal(catalog.operations.get('updateMonitorRule')?.tool._meta?.['weibogroup/capability'], 'monitor');
+    const operations = publishedOperations(app);
+    assert.equal(requireOperation(operations, 'createMonitorRule').method, 'post');
+    assert.equal(requireOperation(operations, 'deleteMonitorRule')['x-mcp-destructive'], true);
+    assert.equal(requireOperation(operations, 'updateMonitorRule')['x-weibogroup-capability'], 'monitor');
   });
 });

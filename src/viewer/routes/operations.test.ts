@@ -15,7 +15,7 @@ import { SemanticSearchService } from '../../semantic-search/service.js';
 import { createOpenApiOptions } from '../openapi.js';
 import { registerApiRoutes } from './api.js';
 import type { ViewerContext } from '../context.js';
-import { buildMcpToolCatalog } from '../../mcp/openapi-tools.js';
+import { publishedOperations, requireOperation } from '../../testing/openapi-operations.js';
 
 const aid = 'ops-account',
   gid = 'ops-group';
@@ -113,7 +113,7 @@ describe('external collection and notification operations', () => {
   });
 
   test('read and write contracts are discoverable and strict', async () => {
-    const catalog = buildMcpToolCatalog(app.swagger());
+    const operations = publishedOperations(app);
     for (const name of [
       'listHistoryJobs',
       'getHistoryJob',
@@ -124,7 +124,7 @@ describe('external collection and notification operations', () => {
       'getNotificationStats',
       'listNotificationPushJobs',
     ])
-      assert.equal(catalog.operations.get(name)?.tool.annotations?.readOnlyHint, true, name);
+      assert.equal(requireOperation(operations, name).method, 'get', name);
     for (const name of [
       'createHistoryJob',
       'createHistoryBackfill',
@@ -134,8 +134,8 @@ describe('external collection and notification operations', () => {
       'retryHistoryJob',
       'requestGroupProfileSync',
     ]) {
-      assert.equal(catalog.operations.get(name)?.tool.annotations?.readOnlyHint, false, name);
-      assert.equal(catalog.operations.get(name)?.tool._meta?.['weibogroup/capability'], 'collection', name);
+      assert.equal(requireOperation(operations, name).method, 'post', name);
+      assert.equal(requireOperation(operations, name)['x-weibogroup-capability'], 'collection', name);
     }
     assert.equal((await app.inject({ method: 'GET', url: '/api/v1/collection/status' })).statusCode, 401);
     for (const body of [

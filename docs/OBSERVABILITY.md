@@ -17,8 +17,7 @@ Docker Compose 为 `collector`、`viewer`、`matcher`、`telegram-worker` 和
 目录挂载到容器的 `/app/logs`。本地运行时可以直接读取 `LOG_DIR` 下的文件，或
 使用 `docker compose logs -f <service>` 查看标准输出。
 
-MCP stdio 适配器的 stdout 保留给 MCP framing，不应向 stdout 写普通日志；排查
-适配器时使用 stderr 或其宿主进程的日志采集。日志目录不是 `npm run clean` 的
+独立 Go MCP 的日志由启动它的客户端收集。日志目录不是 `npm run clean` 的
 清理目标。
 
 ## 重要事件和字段

@@ -273,12 +273,12 @@ export const messagePaginationSchema = {
   properties: {
     complete: {
       type: 'boolean',
-      description: 'True only when this response covers every matching message; a false value requires continuing nextCursor.',
+      description: 'True when the result set ends on this page and the search candidate set was not truncated.',
     },
     pagesFetched: {
       type: 'integer',
       minimum: 1,
-      description: 'Number of chronological REST pages fetched while creating this response; a bounded partial result may have fetched one page that could not be included.',
+      description: 'Number of REST pages returned by this request (one).',
     },
     returnedMessageCount: {
       type: 'integer',
@@ -287,7 +287,7 @@ export const messagePaginationSchema = {
     },
     truncated: {
       type: 'boolean',
-      description: 'True when a bounded MCP aggregation stopped before nextCursor became null or an upstream page reported truncation.',
+      description: 'True when the search candidate set was truncated. Use nextCursor to determine whether another result page is available.',
     },
   },
 } as const;

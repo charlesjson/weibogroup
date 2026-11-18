@@ -1,8 +1,4 @@
-// Boundary module: re-exports shared wire-format types from the backend so
-// there's a single source of truth. Together with utils/telegram.ts these are
-// the ONLY files allowed to use the @backend alias — everything else imports
-// backend shapes through here. Frontend-only types (ScrollSnapshot,
-// SearchResult) stay in this file.
+// Shared wire-format types come from the backend. Viewer-only types live here.
 
 import type {
   ApiMessage,

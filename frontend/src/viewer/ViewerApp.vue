@@ -62,6 +62,11 @@ const aiPanelExpanded = computed(() => isNarrow.value ? aiPanelOpen.value : !aiP
 watch(isNarrow, () => { aiPanelOpen.value = false; });
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let accountLoadGen = 0;
+// Date lookups resolve before fetchWindow starts, so the message loader cannot discard them.
+let dateJumpGeneration = 0;
+watch([activeAccountId, activeGroupId, focusMessageId, searchQuery, pendingSearchQuery], () => {
+  dateJumpGeneration++;
+}, { flush: 'sync' });
 const messageListRef = ref<InstanceType<typeof MessageList> | null>(null);
 const topBarRef = ref<InstanceType<typeof TopBar> | null>(null);
 const composerRef = ref<InstanceType<typeof Composer> | null>(null);
@@ -367,6 +372,7 @@ async function onSearchQuerySubmit(q: string): Promise<void> {
 }
 
 async function onJumpToDate(date: string): Promise<void> {
+  const generation = ++dateJumpGeneration;
   const accountId = activeAccountId.value;
   const groupId = activeGroupId.value;
   if (!accountId || !groupId) return;
@@ -390,11 +396,13 @@ async function onJumpToDate(date: string): Promise<void> {
   try {
     messageId = await jumpToMessage(params);
   } catch (error) {
+    if (generation !== dateJumpGeneration) return;
     setHint(t('viewer.jumpFailed', {
       error: localizedError(error),
     }));
     return;
   }
+  if (generation !== dateJumpGeneration) return;
   if (!messageId) {
     setHint(t('viewer.noMessagesOnDate'));
     return;
@@ -679,6 +687,7 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onGlobalKeydown);
 });
 onBeforeUnmount(() => {
+  dateJumpGeneration++;
   if (searchTimer !== null) clearTimeout(searchTimer);
   closeLightbox();
 });

@@ -338,6 +338,34 @@ test('runs the full message search when the query is submitted', async ({ page }
   expect(new URL(fullSearch!.url()).searchParams.get('order')).toBeNull();
 });
 
+test('ignores a date jump from the previous group', async ({ page }) => {
+  const requests: string[] = [];
+  page.on('request', request => {
+    if (request.url().includes('/messages/context?')) requests.push(request.url());
+  });
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/ui/messages/jump?*', async route => {
+    await delayed;
+    await route.fulfill({ json: { messageId: '1001' } });
+  });
+
+  const started = page.waitForRequest('**/api/ui/messages/jump?*');
+  await page.getByTitle('跳转到指定日期').fill('2026-07-01');
+  await page.getByTitle('跳转到该日期最早消息').click();
+  await started;
+  await page.locator('.group-row').filter({ hasText: '闲聊群' }).click();
+  await expect(page.getByRole('heading', { name: '闲聊群' })).toBeVisible();
+  const finished = page.waitForEvent('requestfinished', request => request.url().includes('/messages/jump?'));
+  release();
+  await finished;
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+
+  expect(requests).toEqual([]);
+  expect(new URL(page.url()).searchParams.get('groupId')).toBe('group-2');
+  expect(new URL(page.url()).searchParams.get('messageId')).toBeNull();
+});
+
 test('jumps by date and sends a text message', async ({ page }) => {
   const api = await installMockApi(page);
   const date = page.getByTitle('跳转到指定日期');
