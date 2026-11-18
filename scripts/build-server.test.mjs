@@ -5,7 +5,7 @@ import { build } from 'esbuild';
 import { EXTERNAL, ENTRY_POINTS, sharedOptions } from './build-server.mjs';
 
 test('Telegram runtime dependencies stay external in the production server bundle', () => {
-  assert.ok(ENTRY_POINTS.includes('src/app/telegram-worker.ts'));
+  assert.ok(ENTRY_POINTS.includes('src/app/analysis-worker.ts'));
   for (const dependency of ['telegraf', 'node-fetch', 'abort-controller']) {
     assert.ok(EXTERNAL.includes(dependency), `${dependency} must resolve from pruned node_modules`);
     assert.ok(sharedOptions.external.includes(dependency));

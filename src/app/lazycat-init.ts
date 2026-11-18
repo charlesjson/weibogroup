@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from 'pg';
 
-const services = new Set(['viewer', 'collector', 'telegram-worker', 'discord-worker']);
+const services = new Set(['viewer', 'collector', 'analysis-worker', 'discord-worker']);
 
 async function publishJson(path: string, value: unknown): Promise<void> {
   const temporary = `${path}.${randomBytes(8).toString('hex')}.tmp`;
@@ -35,7 +35,7 @@ async function main(): Promise<void> {
   const service = process.argv[2];
   if (!services.has(service)) throw new Error('Specify a supported LazyCat service');
 
-  for (const directory of ['config', 'data', 'profiles', `logs/${service}`]) {
+  for (const directory of ['config', 'data', 'profiles', `logs/${service}`, ...(service === 'analysis-worker' ? ['run/analysis'] : [])]) {
     const path = join('/app', directory);
     await mkdir(path, { recursive: true });
     if (process.getuid?.() === 0) await chown(path, 1000, 1000);

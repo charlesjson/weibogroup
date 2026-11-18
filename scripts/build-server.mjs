@@ -10,7 +10,7 @@ export const ENTRY_POINTS = [
   'src/exports/user-worker.ts',
   'src/app/collector.ts',
   'src/app/viewer.ts',
-  'src/app/telegram-worker.ts',
+  'src/app/analysis-worker.ts',
   'src/app/discord-worker.ts',
   'src/app/lazycat-init.ts',
   'src/tools/history-crawl.ts',
@@ -30,6 +30,8 @@ export const EXTERNAL = [
   'playwright-core',
   'pg',
   'pg-native',
+  '@grpc/grpc-js',
+  '@grpc/proto-loader',
   'pg-pool',
   'discord.js',
   'tedious',
@@ -68,6 +70,10 @@ async function main() {
   // Docker builds the native worker in its own Go stage.
   if (existsSync('matcher/main.go')) {
     execFileSync('go', ['-C', 'matcher', 'build', '-trimpath', '-o', '../dist/bin/weibogroup-matcher', '.'], { stdio: 'inherit' });
+  }
+
+  if (existsSync('telegramworker/main.go')) {
+    execFileSync('go', ['build', '-trimpath', '-o', 'dist/bin/weibogroup-telegram-worker', './telegramworker'], { stdio: 'inherit' });
   }
 
   const isWatch = process.argv.includes('--watch');

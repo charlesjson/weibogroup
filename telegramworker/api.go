@@ -1,0 +1,106 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	_ "github.com/breml/rootcerts"
+)
+
+type bot struct {
+	ID                                                                 int
+	Owner, Label, Token, Root, Locale, ProxyType, Host, User, Password string
+	Port                                                               int
+}
+type client struct {
+	bot
+	http     *http.Client
+	endpoint string
+}
+type params = map[string]any
+type apiError struct {
+	Code        int
+	Description string
+	RetryAfter  int
+}
+
+func (e *apiError) Error() string { return e.Description }
+func newClient(b bot) *client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = nil
+	if (b.ProxyType == "http" || b.ProxyType == "socks5") && b.Host != "" && b.Port > 0 {
+		u := url.URL{Scheme: b.ProxyType, Host: net.JoinHostPort(b.Host, strconv.Itoa(b.Port))}
+		if b.User != "" {
+			u.User = url.UserPassword(b.User, b.Password)
+		}
+		tr.Proxy = http.ProxyURL(&u)
+	}
+	root := strings.TrimRight(strings.TrimSpace(b.Root), "/")
+	if root == "" {
+		root = "https://api.telegram.org"
+	}
+	return &client{b, &http.Client{Transport: tr, Timeout: 65 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, root + "/bot" + b.Token + "/"}
+}
+func (c *client) call(ctx context.Context, method string, args params, out any) error {
+	timeout := 30 * time.Second
+	if method == "getUpdates" {
+		timeout = 60 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	body, err := json.Marshal(args)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", c.endpoint+method, bytes.NewReader(body))
+	if err != nil {
+		return errors.New("invalid Telegram API endpoint")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return errors.New("Telegram request failed or timed out")
+	}
+	defer resp.Body.Close()
+	var envelope struct {
+		OK          bool
+		Result      json.RawMessage
+		ErrorCode   int `json:"error_code"`
+		Description string
+		Parameters  struct {
+			Retry int `json:"retry_after"`
+		}
+	}
+	err = json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&envelope)
+	if err != nil {
+		return &apiError{resp.StatusCode, fmt.Sprintf("Telegram HTTP %d: invalid response", resp.StatusCode), 0}
+	}
+	if !envelope.OK || resp.StatusCode/100 != 2 {
+		code := envelope.ErrorCode
+		if code == 0 {
+			code = resp.StatusCode
+		}
+		return &apiError{code, strings.ReplaceAll(envelope.Description, c.Token, "[redacted]"), envelope.Parameters.Retry}
+	}
+	if out != nil {
+		return json.Unmarshal(envelope.Result, out)
+	}
+	return nil
+}
+func (c *client) html(ctx context.Context, chat, text string, reply int64) error {
+	args := params{"chat_id": chat, "text": text, "parse_mode": "HTML", "link_preview_options": params{"is_disabled": true}}
+	if reply != 0 {
+		args["reply_parameters"] = params{"message_id": reply, "allow_sending_without_reply": true}
+	}
+	return c.call(ctx, "sendMessage", args, nil)
+}

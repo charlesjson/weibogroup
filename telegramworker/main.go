@@ -1,0 +1,114 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"io"
+	"log/slog"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	_ "time/tzdata"
+	migrations "weibogroup/drizzle-pg"
+	"weibogroup/internal/workerconfig"
+)
+
+func run(ctx context.Context) error {
+	const flag = "WEIBOGROUP_LAZYCAT_TELEGRAM"
+	if err := workerconfig.Wait(ctx, flag); err != nil {
+		return err
+	}
+	cfg, err := workerconfig.Load(flag)
+	if err != nil {
+		return err
+	}
+	zone, err := time.LoadLocation(cfg.Timezone)
+	if err != nil {
+		return errors.New("invalid Telegram timezone")
+	}
+	base := os.Getenv("WEIBOGROUP_PUBLIC_BASE_URL")
+	if base == "" {
+		base = cfg.PublicBaseURL
+	}
+	if base == "" {
+		port := cfg.WebPort
+		if port == 0 {
+			port = 8787
+		}
+		base = fmt.Sprintf("http://localhost:%d", port)
+	}
+	link, err := url.Parse(base)
+	if err != nil || link.Host == "" || link.User != nil || (link.Scheme != "http" && link.Scheme != "https") || link.RawQuery != "" || link.Fragment != "" {
+		return errors.New("invalid publicBaseUrl")
+	}
+	if !strings.HasSuffix(link.Path, "/") {
+		link.Path += "/"
+	}
+	db, err := workerconfig.OpenDB(cfg.DatabaseURL, "telegram-worker")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	for ctx.Err() == nil {
+		if err = migrations.Apply(ctx, db); err == nil {
+			break
+		}
+		slog.Warn("waiting for database migrations")
+		pause(ctx, 2*time.Second)
+	}
+	socket := os.Getenv("AI_ANALYSIS_SOCKET")
+	if socket == "" {
+		socket = "./data/analysis-rpc/service.sock"
+	}
+	socket, err = filepath.Abs(socket)
+	if err != nil {
+		return err
+	}
+	rpc, err := grpc.NewClient("unix:"+socket, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return err
+	}
+	defer rpc.Close()
+	w := &worker{db: db, zone: zone, publicURL: link, analysis: rpc}
+	var wg sync.WaitGroup
+	for _, q := range []queue{pushes, publications} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ctx.Err() == nil {
+				if err := w.drain(ctx, q); err != nil && ctx.Err() == nil {
+					slog.Warn("Telegram queue processing failed", "queue", q.table)
+				}
+				pause(ctx, 2*time.Second)
+			}
+		}()
+	}
+	w.pollers(ctx)
+	wg.Wait()
+	return nil
+}
+func main() {
+	dir := os.Getenv("LOG_DIR")
+	var out io.Writer = os.Stdout
+	if dir != "" && os.MkdirAll(dir, 0755) == nil {
+		if f, err := os.OpenFile(filepath.Join(dir, "telegram-worker.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644); err == nil {
+			defer f.Close()
+			out = io.MultiWriter(out, f)
+		}
+	}
+	slog.SetDefault(slog.New(slog.NewJSONHandler(out, nil)))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	if err := run(ctx); err != nil && ctx.Err() == nil {
+		slog.Error("Telegram worker startup failed", "error", err)
+		os.Exit(1)
+	}
+}

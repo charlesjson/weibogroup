@@ -94,6 +94,7 @@ services:
       redis:
         condition: service_healthy
     environment:
+      AI_ANALYSIS_SOCKET: /app/run/analysis/service.sock
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
       SERVICE_NAME: viewer
       LOG_DIR: /app/logs
@@ -114,6 +115,7 @@ services:
       timeout: 5s
       retries: 6
     volumes:
+      - analysis-rpc:/app/run/analysis:ro
       - ./config:/app/config:ro
       - ./data:/app/data
       - ./logs/viewer:/app/logs
@@ -143,6 +145,31 @@ services:
       - ./logs/matcher:/app/logs
 
   telegram-worker:
+    stop_grace_period: 70s
+    init: true
+    build:
+      context: .
+      dockerfile: docker/telegram-worker.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      AI_ANALYSIS_SOCKET: /app/run/analysis/service.sock
+      TELEGRAM_ADMIN_OVERRIDE: ${TELEGRAM_ADMIN_OVERRIDE:-}
+      WEIBO_CHAT_CONFIG: /app/config/config.yaml
+      SERVICE_NAME: telegram-worker
+      LOG_DIR: /app/logs
+    dns:
+      - 10.10.20.1
+      - 8.8.8.8
+      - 114.114.114.114
+    volumes:
+      - analysis-rpc:/app/run/analysis:ro
+      - ./config:/app/config:ro
+      - ./logs/telegram-worker:/app/logs
+
+  analysis-worker:
     init: true
     build:
       context: .
@@ -152,17 +179,23 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      AI_ANALYSIS_SOCKET: /app/run/analysis/service.sock
+      SEMANTIC_SEARCH_ENABLED: ${SEMANTIC_SEARCH_ENABLED:-false}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://api.openai.com/v1}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
-      SERVICE_NAME: telegram-worker
+      SERVICE_NAME: analysis-worker
       LOG_DIR: /app/logs
     dns:
       - 10.10.20.1
       - 8.8.8.8
       - 114.114.114.114
-    command: ["node", "dist/app/telegram-worker.js"]
+    command: ["node", "dist/app/analysis-worker.js"]
     volumes:
+      - analysis-rpc:/app/run/analysis
       - ./config:/app/config:ro
-      - ./logs/telegram-worker:/app/logs
+      - ./logs/analysis-worker:/app/logs
 
   discord-worker:
     init: true
@@ -201,6 +234,7 @@ services:
       - logs-nginx:/var/log/nginx
 
 volumes:
+  analysis-rpc:
   postgres-data:
   redis-data:
   logs-nginx:

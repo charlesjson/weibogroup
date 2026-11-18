@@ -1,24 +1,29 @@
-package main
+package workerconfig
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	_ "github.com/lib/pq"
 	"net"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
 )
 
-type config struct {
-	DatabaseURL string `yaml:"databaseUrl"`
-	Timezone    string `yaml:"timezone"`
+type Config struct {
+	DatabaseURL   string `yaml:"databaseUrl"`
+	PublicBaseURL string `yaml:"publicBaseUrl"`
+	WebPort       int    `yaml:"webPort"`
+	Timezone      string `yaml:"timezone"`
 }
 
-func loadConfig() (config, error) {
-	cfg := config{}
+func Load(lazyFlag string) (Config, error) {
+	cfg := Config{}
 	path := os.Getenv("WEIBO_CHAT_CONFIG")
 	if path == "" && os.Getenv("WEIBO_CHAT_DB_URL") == "" {
 		for _, candidate := range []string{"config/config.yaml", "config.yaml"} {
@@ -31,13 +36,13 @@ func loadConfig() (config, error) {
 	if path != "" {
 		b, err := os.ReadFile(path)
 		if err != nil {
-			return cfg, errors.New("cannot read matcher configuration")
+			return cfg, errors.New("cannot read worker configuration")
 		}
 		if err = yaml.Unmarshal(b, &cfg); err != nil {
-			return cfg, errors.New("invalid matcher configuration")
+			return cfg, errors.New("invalid worker configuration")
 		}
 	}
-	if os.Getenv("WEIBOGROUP_LAZYCAT_MATCHER") == "1" {
+	if os.Getenv(lazyFlag) == "1" {
 		host := os.Getenv("PGHOST")
 		password := os.Getenv("PGPASSWORD")
 		if host == "" || password == "" {
@@ -62,8 +67,8 @@ func loadConfig() (config, error) {
 	return cfg, nil
 }
 
-func waitForConfig(ctx context.Context) error {
-	if os.Getenv("WEIBOGROUP_LAZYCAT_MATCHER") != "1" {
+func Wait(ctx context.Context, lazyFlag string) error {
+	if os.Getenv(lazyFlag) != "1" {
 		return nil
 	}
 	paths := []string{os.Getenv("WEIBO_CHAT_CONFIG")}
@@ -87,4 +92,29 @@ func waitForConfig(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func OpenDB(dsn, service string) (*sql.DB, error) {
+	u, err := url.Parse(dsn)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
+		return nil, errors.New("invalid database configuration")
+	}
+	params := u.Query()
+	if !params.Has("sslmode") && os.Getenv("PGSSLMODE") == "" {
+		params.Set("sslmode", "disable")
+	}
+	if !params.Has("application_name") {
+		params.Set("application_name", "weibogroup-"+service)
+	}
+	u.RawQuery = params.Encode()
+	db, err := sql.Open("postgres", u.String())
+	if err != nil {
+		return nil, errors.New("invalid PostgreSQL settings")
+	}
+	maxConn, _ := strconv.Atoi(os.Getenv("PG_POOL_MAX"))
+	if maxConn <= 0 {
+		maxConn = 10
+	}
+	db.SetMaxOpenConns(maxConn)
+	return db, nil
 }

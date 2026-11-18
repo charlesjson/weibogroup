@@ -21,6 +21,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends google-chrome-stable \
     && apt-get purge -y --auto-remove curl \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /root/.cache /tmp/*
+COPY rpc/analysis.proto ./rpc/analysis.proto
 COPY --from=builder --chown=node:node /app/node_modules ./node_modules
 COPY --from=builder --chown=node:node /app/dist/app/*.js ./dist/app/
 COPY --from=builder --chown=node:node /app/dist/exports/*.js ./dist/exports/

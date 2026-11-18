@@ -74,7 +74,7 @@ async function main() {
 
   if (values.quiesce) {
     console.log('Stopping the five source business services for final cutover; they will remain stopped.');
-    docker('compose', 'stop', '--timeout', '35', 'viewer', 'collector', 'matcher', 'telegram-worker', 'discord-worker');
+    docker('compose', 'stop', '--timeout', '35', 'viewer', 'collector', 'matcher', 'analysis-worker', 'telegram-worker', 'discord-worker');
   }
 
   const client = new pg.Client({ host: '127.0.0.1', port,

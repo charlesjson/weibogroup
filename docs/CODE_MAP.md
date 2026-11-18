@@ -46,7 +46,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/app/collector.ts` | `collector` 进程的极薄入口，调用 `startCollector()`，统一记录致命错误。 |
 | `src/app/viewer.ts` | `viewer` 进程入口，启动 Fastify、REST、静态页面和 WebSocket。 |
 | `matcher/main.go` | 规则匹配进程入口，消费告警事件并生成推送任务。 |
-| `src/app/telegram-worker.ts` | Telegram 命令、绑定和消息投递 worker 入口。 |
+| `telegramworker/main.go` | Telegram 命令、绑定和消息投递 worker 入口。 |
 | `src/app/discord-worker.ts` | Discord gateway、命令和投递 worker 入口。 |
 
 ## 3. 后端基础文件
@@ -261,8 +261,8 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `matcher/main.go` | 轮询事件、分批补建 outbox 和清理活动日志。引用修复由常驻 collector 处理。 |
 | `src/services/child-supervisor.ts` | 懒猫业务子进程崩溃后的有界退避重启、停止信号转发及取消重启。 |
 | `src/services/child-supervisor.test.ts` | 真实子进程崩溃、启动失败、退避上限及关闭期间取消重试。 |
-| `src/services/telegram-worker-service.ts` | Telegram poller/配置生命周期的 composition root；装配绑定、监控命令、AI Runtime、AI publication pump 和普通 push job pump。 |
-| `src/services/telegram-worker-service.test.ts` | shutdown 时对 stalled promise 的有界等待。 |
+| `telegramworker/poll.go` | Telegram poller/配置生命周期的 composition root；装配绑定、监控命令、AI Runtime、AI publication pump 和普通 push job pump。 |
+| `rpc/analysis.proto` | AI 任务的私有 gRPC 接口。 |
 | `src/services/telegram-notifier.ts` | Telegram Bot API token 验证、10 秒 getChat 元数据、30 秒验证/HTML 消息 deadline，以及包含完整代理凭据身份、延迟销毁 Agent 的 64 项 LRU。 |
 | `src/services/telegram/ai-commands.ts` | `/groups`、`/usegroup`、`/ask`、`/daily` 的无 Telegraf 领域适配：owner scope、默认群选择、只读 AI Job 提交和 publication 订阅。 |
 | `src/services/ai-publication-service.ts` | AI terminal job → Telegram 的持久 outbox pump；安全分段、逐段 checkpoint、`[msgid]` 公网链接、原消息回复、渠道 fence 和重试/dead-letter。 |

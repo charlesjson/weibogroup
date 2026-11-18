@@ -1,0 +1,518 @@
+{
+  "common.empty": [
+    "（空）",
+    "(empty)"
+  ],
+  "common.unknown": [
+    "未知",
+    "Unknown"
+  ],
+  "command.requireRead": [
+    "⛔ 本会话未验证，发送 /start 开始绑定",
+    "⛔ This chat is not verified. Send /start to begin binding."
+  ],
+  "command.requireWrite": [
+    "⛔ 权限不足：需要 admin 权限",
+    "⛔ Insufficient permission: admin access is required."
+  ],
+  "command.requireOwner": [
+    "⛔ 权限不足：需要 owner 权限",
+    "⛔ Insufficient permission: owner access is required."
+  ],
+  "command.help.managed": [
+    "这个 Bot 由系统托管。",
+    "This bot is managed by the system."
+  ],
+  "command.help.start": [
+    "/start - 开始绑定",
+    "/start - Start binding"
+  ],
+  "command.help.bind": [
+    "/bind <授权码> - 绑定当前会话",
+    "/bind <auth_code> - Bind this chat"
+  ],
+  "command.help.status": [
+    "/status - 查看本会话状态",
+    "/status - Show this chat status"
+  ],
+  "command.help.rules": [
+    "/rules - 查看本会话规则",
+    "/rules - Show monitoring rules for this chat"
+  ],
+  "command.help.stats": [
+    "/stats - 查看统计",
+    "/stats - Show statistics"
+  ],
+  "command.help.recent": [
+    "/recent - 最近推送",
+    "/recent - Show recent deliveries"
+  ],
+  "command.help.groups": [
+    "/groups - 查看可查询的微博群",
+    "/groups - List queryable Weibo groups"
+  ],
+  "command.help.useGroup": [
+    "/usegroup <序号或账号/群ID> - 选择默认群",
+    "/usegroup <number or account/group ID> - Select the default group"
+  ],
+  "command.help.ask": [
+    "/ask <问题> - 查询默认群",
+    "/ask <question> - Ask about the default group"
+  ],
+  "command.help.daily": [
+    "/daily [YYYY-MM-DD] [配置名称或序号] - 生成群日报",
+    "/daily [YYYY-MM-DD] [profile name or number] - Generate a group daily summary"
+  ],
+  "command.help.prompts": [
+    "/prompts - 查看提示词配置",
+    "/prompts - List prompt profiles"
+  ],
+  "command.help.usePrompt": [
+    "/useprompt <序号、名称或 off> - 选择提示词配置",
+    "/useprompt <number, name, or off> - Select a prompt profile"
+  ],
+  "command.help.addRule": [
+    "/addrule <关键词> - 新增规则",
+    "/addrule <keywords> - Add a rule"
+  ],
+  "command.help.watchUser": [
+    "/watchuser <微博UID> [关键词] - 监控指定用户",
+    "/watchuser <Weibo_UID> [keywords] - Monitor a sender"
+  ],
+  "command.help.setRule": [
+    "/setrule <ID> <字段> <值> - 修改规则",
+    "/setrule <ID> <field> <value> - Update a rule"
+  ],
+  "command.help.toggleRule": [
+    "/mute <ID> / /unmute <ID> - 开关规则",
+    "/mute <ID> / /unmute <ID> - Toggle a rule"
+  ],
+  "command.help.deleteRule": [
+    "/delrule <ID> - 删除规则",
+    "/delrule <ID> - Delete a rule"
+  ],
+  "command.help.grant": [
+    "/grant <userId> <level> - 授权用户",
+    "/grant <userId> <level> - Grant access"
+  ],
+  "command.help.revoke": [
+    "/revoke <userId> - 撤销授权",
+    "/revoke <userId> - Revoke access"
+  ],
+  "command.status.title": [
+    "📊 状态",
+    "📊 Status"
+  ],
+  "command.status.rules": [
+    "本会话规则：{enabled}/{total} 启用",
+    "Rules in this chat: {enabled}/{total} enabled"
+  ],
+  "command.status.pushes": [
+    "今日推送：{count}",
+    "Deliveries today: {count}"
+  ],
+  "command.rules.empty": [
+    "本会话暂无监控规则。用 /addrule <关键词> 添加。",
+    "This chat has no monitoring rules. Use /addrule <keywords> to add one."
+  ],
+  "command.rules.title": [
+    "📮 监控规则：",
+    "📮 Monitoring rules:"
+  ],
+  "command.rules.unnamed": [
+    "未命名",
+    "Unnamed"
+  ],
+  "command.rule.notFound": [
+    "未找到本会话的规则 #{id}",
+    "Rule #{id} was not found in this chat."
+  ],
+  "command.rule.enabled": [
+    "✅ 启用",
+    "✅ Enabled"
+  ],
+  "command.rule.muted": [
+    "🔇 静音",
+    "🔇 Muted"
+  ],
+  "command.rule.name": [
+    "名称：{value}",
+    "Name: {value}"
+  ],
+  "command.rule.keywords": [
+    "关键词：{value}",
+    "Keywords: {value}"
+  ],
+  "command.rule.match": [
+    "匹配：{value}",
+    "Match: {value}"
+  ],
+  "command.rule.accounts": [
+    "账号：{value}",
+    "Accounts: {value}"
+  ],
+  "command.rule.groups": [
+    "群组：{value}",
+    "Groups: {value}"
+  ],
+  "command.rule.senderUids": [
+    "发送者UID：{value}",
+    "Sender UIDs: {value}"
+  ],
+  "command.rule.senderNames": [
+    "发送者名：{value}",
+    "Sender names: {value}"
+  ],
+  "command.rule.template": [
+    "模板：{value}",
+    "Template: {value}"
+  ],
+  "command.rule.destinations": [
+    "投递路由：{count}",
+    "Delivery routes: {count}"
+  ],
+  "command.sharedRule.ownerOnly": [
+    "⛔ 该规则投递到多个会话，只有 owner 可以全局修改",
+    "⛔ This rule delivers to multiple chats; only an owner can change it globally."
+  ],
+  "command.match.contains": [
+    "包含",
+    "Contains"
+  ],
+  "command.match.exact": [
+    "完全匹配",
+    "Exact"
+  ],
+  "command.match.regex": [
+    "正则表达式",
+    "Regular expression"
+  ],
+  "command.level.viewer": [
+    "查看者",
+    "Viewer"
+  ],
+  "command.level.admin": [
+    "管理员",
+    "Admin"
+  ],
+  "command.level.owner": [
+    "所有者",
+    "Owner"
+  ],
+  "command.rule.actionMute": [
+    "🔇 静音",
+    "🔇 Mute"
+  ],
+  "command.rule.actionUnmute": [
+    "🔔 恢复",
+    "🔔 Unmute"
+  ],
+  "command.rule.editKeywords": [
+    "✏️ 关键词",
+    "✏️ Keywords"
+  ],
+  "command.rule.editMatchType": [
+    "✏️ 匹配方式",
+    "✏️ Match type"
+  ],
+  "command.rule.editName": [
+    "✏️ 名称",
+    "✏️ Name"
+  ],
+  "command.rule.editAccounts": [
+    "✏️ 账号",
+    "✏️ Accounts"
+  ],
+  "command.rule.editGroups": [
+    "✏️ 群组",
+    "✏️ Groups"
+  ],
+  "command.rule.editTemplate": [
+    "✏️ 模板",
+    "✏️ Template"
+  ],
+  "command.field.name": [
+    "名称",
+    "name"
+  ],
+  "command.field.keywords": [
+    "关键词",
+    "keywords"
+  ],
+  "command.field.matchType": [
+    "匹配方式",
+    "match type"
+  ],
+  "command.field.accounts": [
+    "账号",
+    "accounts"
+  ],
+  "command.field.groups": [
+    "群组",
+    "groups"
+  ],
+  "command.field.senders": [
+    "发送者 UID",
+    "sender UIDs"
+  ],
+  "command.field.senderNames": [
+    "发送者名称",
+    "sender names"
+  ],
+  "command.field.template": [
+    "模板",
+    "template"
+  ],
+  "command.addRule.usage": [
+    "用法：/addrule <关键词>",
+    "Usage: /addrule <keywords>"
+  ],
+  "command.addRule.success": [
+    "✅ 已添加规则 #{id}：{keywords}",
+    "✅ Added rule #{id}: {keywords}"
+  ],
+  "command.watchUser.usage": [
+    "用法：/watchuser <微博UID> [关键词]",
+    "Usage: /watchuser <Weibo_UID> [keywords]"
+  ],
+  "command.watchUser.success": [
+    "✅ 已添加用户监控规则 #{id}：{uid}{keywords}",
+    "✅ Added sender rule #{id}: {uid}{keywords}"
+  ],
+  "command.setRule.usage": [
+    "用法：/setrule <规则ID> <字段> <值>\n字段：{fields}",
+    "Usage: /setrule <rule_id> <field> <value>\nFields: {fields}"
+  ],
+  "command.setRule.unknownField": [
+    "⚠️ 未知字段「{field}」\n{usage}",
+    "⚠️ Unknown field \"{field}\"\n{usage}"
+  ],
+  "command.setRule.invalidMatchType": [
+    "⚠️ matchtype 只能是 contains / exact / regex",
+    "⚠️ matchtype must be contains, exact, or regex."
+  ],
+  "command.setRule.regexTooLong": [
+    "⚠️ 正则规则不能超过 {max} 个字符",
+    "⚠️ A regular expression may not exceed {max} characters."
+  ],
+  "command.setRule.updated": [
+    "✅ 已更新规则 #{id} 的 {field}",
+    "✅ Updated {field} on rule #{id}"
+  ],
+  "command.setRule.oldValue": [
+    "旧值：{value}",
+    "Old value: {value}"
+  ],
+  "command.setRule.newValue": [
+    "新值：{value}",
+    "New value: {value}"
+  ],
+  "command.toggle.usage": [
+    "用法：/{command} <规则ID>（用 /rules 查看）",
+    "Usage: /{command} <rule_id> (use /rules to list rules)"
+  ],
+  "command.toggle.muted": [
+    "🔇 已静音规则 #{id}",
+    "🔇 Muted rule #{id}"
+  ],
+  "command.toggle.unmuted": [
+    "🔔 已恢复规则 #{id}",
+    "🔔 Unmuted rule #{id}"
+  ],
+  "command.delete.usage": [
+    "用法：/delrule <规则ID>",
+    "Usage: /delrule <rule_id>"
+  ],
+  "command.delete.ownerOnly": [
+    "⛔ 权限不足：只有 owner 可以删除他人创建的规则",
+    "⛔ Insufficient permission: only an owner can delete rules created by someone else."
+  ],
+  "command.delete.success": [
+    "🗑️ 已删除规则 #{id}",
+    "🗑️ Deleted rule #{id}"
+  ],
+  "command.stats.title": [
+    "📈 统计（近 {days} 天）",
+    "📈 Statistics (last {days} days)"
+  ],
+  "command.stats.rules": [
+    "规则：{count}",
+    "Rules: {count}"
+  ],
+  "command.stats.hits": [
+    "命中：{count}",
+    "Matches: {count}"
+  ],
+  "command.stats.pushes": [
+    "推送：{total}（成功 {sent}，失败 {failed}）",
+    "Deliveries: {total} ({sent} succeeded, {failed} failed)"
+  ],
+  "command.recent.empty": [
+    "暂无最近推送。",
+    "There are no recent deliveries."
+  ],
+  "command.recent.title": [
+    "🕘 最近推送：",
+    "🕘 Recent deliveries:"
+  ],
+  "command.recent.sent": [
+    "已发送",
+    "Sent"
+  ],
+  "command.recent.failed": [
+    "失败",
+    "Failed"
+  ],
+  "command.recent.dead": [
+    "已终止",
+    "Dead-lettered"
+  ],
+  "command.recent.queued": [
+    "排队中",
+    "Queued"
+  ],
+  "command.recent.sending": [
+    "发送中",
+    "Sending"
+  ],
+  "command.recent.delivering": [
+    "发送中",
+    "Sending"
+  ],
+  "command.recent.cancelled": [
+    "已取消",
+    "Cancelled"
+  ],
+  "command.grant.usage": [
+    "用法：/grant <userId> <owner|admin|viewer>",
+    "Usage: /grant <userId> <owner|admin|viewer>"
+  ],
+  "command.grant.success": [
+    "✅ 已授权 {userId} 为 {level}（#{id}）",
+    "✅ Granted {level} access to {userId} (#{id})"
+  ],
+  "command.revoke.usage": [
+    "用法：/revoke <userId>",
+    "Usage: /revoke <userId>"
+  ],
+  "command.revoke.notFound": [
+    "未找到本会话内用户 {userId} 的授权",
+    "No grant for user {userId} was found in this chat."
+  ],
+  "command.revoke.success": [
+    "✅ 已撤销 {userId} 的授权",
+    "✅ Revoked access for {userId}"
+  ],
+  "command.callback.muted": [
+    "已静音",
+    "Muted"
+  ],
+  "command.callback.unmuted": [
+    "已恢复",
+    "Unmuted"
+  ],
+  "command.callback.failed": [
+    "操作失败",
+    "Operation failed"
+  ],
+  "command.unknown": [
+    "未知命令",
+    "Unknown command"
+  ],
+  "telegram.missingChat": [
+    "无法识别当前会话。",
+    "Unable to identify this chat."
+  ],
+  "telegram.bind.usage": [
+    "用法：/bind <授权码>",
+    "Usage: /bind <auth_code>"
+  ],
+  "telegram.bind.invalid": [
+    "⚠️ 授权码无效或已过期。请在后台重新生成。",
+    "⚠️ The auth code is invalid or expired. Generate a new one in the admin console."
+  ],
+  "telegram.bind.successPrivate": [
+    "✅ 绑定成功，当前权限：{level}",
+    "✅ Binding complete. Current permission: {level}"
+  ],
+  "telegram.bind.successChannel": [
+    "✅ 本频道已加入白名单",
+    "✅ This channel has been added to the whitelist."
+  ],
+  "telegram.bind.successGroup": [
+    "✅ 本群已加入白名单（操作者：{actor}，权限：{level}）",
+    "✅ This group has been added to the whitelist. Operator: {actor}; permission: {level}."
+  ],
+  "telegram.bind.startPrompt": [
+    "请发送后台生成的授权码完成绑定。群组/频道请使用 /bind <授权码>，并确保 Bot 有权限删除包含授权码的消息。",
+    "Send an auth code from the admin console to finish binding. For groups/channels, use /bind <auth_code> and make sure the bot can delete messages that contain auth codes."
+  ],
+  "telegram.ai.groupsEmpty": [
+    "没有可查询的微博群。",
+    "There are no queryable Weibo groups."
+  ],
+  "telegram.ai.groupsTitle": [
+    "可查询的微博群：",
+    "Queryable Weibo groups:"
+  ],
+  "telegram.ai.currentGroup": [
+    "当前默认：{name}",
+    "Current default: {name}"
+  ],
+  "telegram.ai.useGroupUsage": [
+    "用法：/usegroup <序号、群名或 账号ID/群ID>",
+    "Usage: /usegroup <number, group name, or account_id/group_id>"
+  ],
+  "telegram.ai.groupNotFound": [
+    "未找到该群，请先用 /groups 查看。",
+    "Group not found. Use /groups to list available groups."
+  ],
+  "telegram.ai.groupSelected": [
+    "✅ 默认群已设为：{name}",
+    "✅ Default group selected: {name}"
+  ],
+  "telegram.ai.noGroup": [
+    "请先用 /groups 查看，再用 /usegroup 选择默认群。",
+    "Use /groups, then /usegroup to select a default group first."
+  ],
+  "telegram.ai.askUsage": [
+    "用法：/ask <问题>",
+    "Usage: /ask <question>"
+  ],
+  "telegram.ai.dailyUsage": [
+    "用法：/daily [YYYY-MM-DD] [配置名称或序号]",
+    "Usage: /daily [YYYY-MM-DD] [profile name or number]"
+  ],
+  "telegram.ai.promptsEmpty": [
+    "暂无可用提示词配置。",
+    "No prompt profiles are available."
+  ],
+  "telegram.ai.promptsTitle": [
+    "可用提示词配置：",
+    "Available prompt profiles:"
+  ],
+  "telegram.ai.usePromptUsage": [
+    "用法：/useprompt <序号、名称或 off>",
+    "Usage: /useprompt <number, name, or off>"
+  ],
+  "telegram.ai.promptNotFound": [
+    "未找到该提示词配置。",
+    "Prompt profile not found."
+  ],
+  "telegram.ai.promptSelected": [
+    "✅ 已选择提示词：{name}",
+    "✅ Prompt selected: {name}"
+  ],
+  "telegram.ai.promptCleared": [
+    "✅ 已清除提示词选择。",
+    "✅ Prompt selection cleared."
+  ],
+  "telegram.ai.queued": [
+    "已提交，完成后会在这里回复。任务 ID：{id}",
+    "Submitted. The answer will be posted here when ready. Job ID: {id}"
+  ],
+  "telegram.ai.submitFailed": [
+    "提交失败：{error}",
+    "Submission failed: {error}"
+  ]
+}

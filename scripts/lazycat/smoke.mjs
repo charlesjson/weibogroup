@@ -9,6 +9,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const image = process.argv[2];
 const database = process.argv[3];
+const nativeImages = {
+  matcher: process.argv[4] || 'weibogroup-matcher-lpk:local',
+  'telegram-worker': process.argv[5] || 'weibogroup-telegram-lpk:local',
+};
 if (!image || !database) throw new Error('Specify runtime image and restored rehearsal PostgreSQL container');
 if (!database.startsWith('weibogroup-lpk-rehearsal-')) throw new Error('Use an isolated rehearsal database container');
 const suffix = `${process.pid}`;
@@ -90,7 +94,8 @@ try {
     'pgvector/pgvector:0.8.5-pg16-bookworm');
   started.push(freshPostgres);
   for (const directory of ['config', 'data', 'profiles', 'logs']) await mkdir(join(root, 'fresh', directory), { recursive: true });
-  for (const service of ['viewer', 'collector', 'matcher', 'telegram-worker', 'discord-worker']) {
+  for (const service of ['viewer', 'collector', 'matcher', 'analysis-worker', 'telegram-worker', 'discord-worker']) {
+    const native = nativeImages[service];
     names[service] ||= `${network}-${service}`;
     docker('run', '-d', '--name', names[service], '--network', network,
       '-e', 'PGHOST=postgres', '-e', 'PGPASSWORD=lpk-rehearsal-only', '-e', 'REDIS_URL=redis://redis:6379',
@@ -98,7 +103,10 @@ try {
       ...(service === 'viewer' ? ['-e', 'OIDC_CLIENT_ID=smoke-client', '-e', 'OIDC_CLIENT_SECRET=smoke-secret',
         '-e', 'OIDC_ISSUER_URI=https://lpk-test.example.invalid/sys/oauth'] : []),
       ...['config', 'data', 'profiles', 'logs'].flatMap((directory) => ['-v', `${join(root, 'fresh', directory)}:/app/${directory}`]),
-      image, service);
+      '-e', 'AI_ANALYSIS_SOCKET=/app/data/analysis-rpc/service.sock',
+      ...(native ? ['-e', 'WEIBO_CHAT_CONFIG=/app/config/settings.json',
+        '-e', service === 'matcher' ? 'WEIBOGROUP_LAZYCAT_MATCHER=1' : 'WEIBOGROUP_LAZYCAT_TELEGRAM=1', native]
+        : [image, service]));
     started.push(names[service]);
   }
   await waitViewer('/health/ready', 200);
@@ -107,13 +115,13 @@ try {
   assert.equal(freshStatus.lazycatSsoEnabled, true);
   assert.equal(freshStatus.lazycatSetupRequired, true);
   await delay(2000);
-  for (const service of ['viewer', 'collector', 'matcher', 'telegram-worker', 'discord-worker']) {
+  for (const service of ['viewer', 'collector', 'matcher', 'analysis-worker', 'telegram-worker', 'discord-worker']) {
     if (docker('inspect', '--format', '{{.State.Running}}', names[service]) !== 'true') {
       console.error(docker('logs', names[service]));
       throw new Error(`${service} failed on a fresh database`);
     }
   }
-  console.log('PASS: all five compiled services start on a fresh database with OAuth administrator setup');
+  console.log('PASS: all six services start on a fresh database with OAuth administrator setup');
 } finally {
   for (const name of started.reverse()) {
     try { docker('stop', '--time', '35', name); } catch { /* Cleanup continues. */ }

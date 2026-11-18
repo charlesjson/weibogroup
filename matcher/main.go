@@ -10,7 +10,6 @@ import (
 	"io"
 	"log/slog"
 	"math"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -20,6 +19,7 @@ import (
 	"syscall"
 	"time"
 	_ "time/tzdata"
+	"weibogroup/internal/workerconfig"
 
 	"github.com/lib/pq"
 	migrations "weibogroup/drizzle-pg"
@@ -78,45 +78,20 @@ func reconcileInterval() time.Duration {
 	return time.Duration(max(60000, min(ms, 2147483647))) * time.Millisecond
 }
 
-func openDB(dsn string) (*sql.DB, error) {
-	u, err := url.Parse(dsn)
-	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
-		return nil, errors.New("invalid database configuration")
-	}
-	params := u.Query()
-	if !params.Has("sslmode") && os.Getenv("PGSSLMODE") == "" {
-		params.Set("sslmode", "disable")
-	}
-	if !params.Has("application_name") {
-		params.Set("application_name", "weibogroup-matcher")
-	}
-	u.RawQuery = params.Encode()
-	db, err := sql.Open("postgres", u.String())
-	if err != nil {
-		return nil, errors.New("invalid PostgreSQL settings")
-	}
-	maxConn, _ := strconv.Atoi(os.Getenv("PG_POOL_MAX"))
-	if maxConn <= 0 {
-		maxConn = 10
-	}
-	db.SetMaxOpenConns(maxConn)
-	return db, nil
-}
-
 func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	if err := waitForConfig(ctx); err != nil {
+	if err := workerconfig.Wait(ctx, "WEIBOGROUP_LAZYCAT_MATCHER"); err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
 		return err
 	}
-	cfg, err := loadConfig()
+	cfg, err := workerconfig.Load("WEIBOGROUP_LAZYCAT_MATCHER")
 	if err != nil {
 		return err
 	}
-	db, err := openDB(cfg.DatabaseURL)
+	db, err := workerconfig.OpenDB(cfg.DatabaseURL, "matcher")
 	if err != nil {
 		return err
 	}

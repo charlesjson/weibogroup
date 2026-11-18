@@ -13,6 +13,7 @@ FROM node:22-bookworm-slim
 WORKDIR /app
 # Build-time tools are pruned before the runtime copy; ownership is assigned at
 # copy time so no full-tree chown layer duplicates node_modules and dist.
+COPY rpc/analysis.proto ./rpc/analysis.proto
 COPY --from=builder --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package.json ./
 COPY --chown=node:node drizzle-pg/*.sql ./drizzle-pg/

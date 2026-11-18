@@ -7209,3 +7209,11 @@ after UI installation is required to load the new tool schemas/instructions.
 完成：Go matcher 直接读取挂载配置，在共享 advisory lock 下执行内嵌 Drizzle 迁移，在独立事务中处理事件。常驻 collector 消费原有引用修复队列。移除自写子进程守护，五个容器启用 init 和 unless-stopped。LPK 通过 compose.override 声明重启策略。
 
 验证：Go race 测试与 vet、TypeScript 类型检查、3 个构建测试和 37 个通知/数据库/租户隔离回归通过。两个 Go 实例在隔离 PostgreSQL 中处理同一批正常、过期和损坏的事件，结果与旧 TS 实现一致，重放后未重复入队。Go 独立建库生成的迁移时间戳和哈希与 Drizzle 完全相同。已解开最终 LPK 的 matcher OCI 图层，唯一文件为 /weibogroup-matcher。懒猫 chestnut 上独立临时容器验证崩溃重启、旧后代消失和手动停止。生产应用仍运行原版。
+
+## 2026-11-18 Go Telegram worker
+- 从 src/services/telegram-worker-service.ts:110 起核对命令、轮询心跳、配置热更新、授权和队列；以 src/notify/delivery.ts 和数据库租约为行为依据。
+- 实现 Telegram Bot API 传输、代理、命令和交互、持久告警与 AI 发布投递。沿用数据库迁移和迁移门控，独立处理轮询和出站队列。
+- 更新开发、Compose 和懒猫构建入口，用隔离 PostgreSQL 和模拟 Telegram 核对成功、重试、失效租约与权限；检查 scratch 镜像文件清单。
+- 用户确认抽出共享 AI 分析服务。Go Bot 解析平台命令并授权，Viewer 和 Bot 通过本机 Unix socket 上的 gRPC Submit 提交 AI 任务；模型执行、恢复、通知都沿用持久队列。
+完成：部署配置中 Viewer 和 Go worker 通过共享 Unix socket 上的 gRPC Submit 接入独立 analysis-worker。Telegram 命令和权限在 Go 处理，AI 请求使用只读任务。Alert 和 AI 发布各自轮询持久队列。
+验证：模拟 Telegram 和模型、真实隔离 PostgreSQL、Viewer 未启动时覆盖 21 个命令、规则回调、问答和日报回帖；另验证 Viewer RPC 客户端、推送成功、429 重试和 403 死信。Go race/vet、TypeScript 类型检查、构建、40 项相关回归通过。最终 LPK 的 Telegram OCI 镜像内只有 /weibogroup-telegram-worker，UID/GID 1000:1000。测试期间生产服务未切换。

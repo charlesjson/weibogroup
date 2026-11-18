@@ -1,3 +1,4 @@
+import { analysisClient } from '../../ai-analysis/rpc.js';
 import { resolveLlmConfig, type ResolvedLlmConfig } from '../../ai-analysis/llm-settings.js';
 import type { FastifyInstance } from 'fastify';
 import type { AiAnalysisJob } from '../../db/repo/ai-analysis-jobs.js';
@@ -130,7 +131,9 @@ async function publicAiSummaryScheduleRun(
 
 export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): void {
   const runtime = new ConversationAnalysisRuntime(context, { sendToolContext: context });
-  runtime.start();
+  const remote = process.env.AI_ANALYSIS_SOCKET ? analysisClient(process.env.AI_ANALYSIS_SOCKET) : undefined;
+  if (!remote) runtime.start();
+  const submit = remote?.submit ?? submitAiAnalysisJob;
   const scheduleScheduler = new AiSummaryScheduleScheduler({
     db: context.db,
     submit: async (schedule: AiSummarySchedule, summaryDate: string, scheduleRunId: string) => {
@@ -138,7 +141,7 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
       const profile = schedule.promptProfileId
         ? await context.db.aiPromptProfiles.getForOwner(schedule.promptProfileId, schedule.ownerUserId)
         : undefined;
-      const submission: AiAnalysisSubmissionResult = await submitAiAnalysisJob({
+      const submission: AiAnalysisSubmissionResult = await submit({
         body: {
           accountId: schedule.accountId,
           groupId: schedule.groupId,
@@ -179,12 +182,13 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
     },
     resumeSubmittedJob: async (jobId: string, ownerUserId: string, now: number): Promise<void> => {
       const job: AiAnalysisJob | undefined = await context.db.aiAnalysisJobs.getForOwner(jobId, ownerUserId);
-      if (job) await runtime.resumeJob(job, now);
+      if (job && !remote) await runtime.resumeJob(job, now);
     },
   });
   scheduleScheduler.start();
   app.addHook('onClose', async (): Promise<void> => {
     scheduleScheduler.stop();
+    remote?.close();
     await runtime.close();
   });
   registerContractRoute(app, listAiPromptProfilesContract, {}, async (request) => ({ profiles: (await context.db.aiPromptProfiles.listForOwner(requirePrincipal(request).userId)).map(publicPromptProfile) }));
@@ -237,7 +241,7 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
   registerContractRoute<{ Body: AiConversationBody }>(app, aiSummaryContract, {}, async (request, reply) => {
     const llmConfig: ResolvedLlmConfig = await resolveLlmConfig(context);
     const ownerUserId: string = requirePrincipal(request).userId;
-    const submission = await submitAiAnalysisJob({
+    const submission = await submit({
       body: request.body,
       ownerUserId,
       kind: 'summary',
@@ -254,7 +258,7 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
     const question: string = request.body.question?.trim() ?? '';
     if (!question) return reply.code(400).send(createApiError('QUESTION_REQUIRED', 'question is required'));
     const ownerUserId: string = requirePrincipal(request).userId;
-    const submission = await submitAiAnalysisJob({
+    const submission = await submit({
       body: request.body,
       ownerUserId,
       kind: 'ask',
@@ -271,7 +275,7 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
     const ownerUserId: string = requirePrincipal(request).userId;
     const job: AiAnalysisJob | undefined = await context.db.aiAnalysisJobs.getForOwner(request.params.id, ownerUserId);
     if (!job) return reply.code(404).send(createApiError('AI_ANALYSIS_JOB_NOT_FOUND', 'The analysis job was not found'));
-    await runtime.resumeJob(job);
+    if (!remote) await runtime.resumeJob(job);
     const updated: AiAnalysisJob | undefined = await context.db.aiAnalysisJobs.getForOwner(request.params.id, ownerUserId);
     return publicAiAnalysisJob(updated ?? job);
   });
