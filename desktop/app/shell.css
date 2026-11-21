@@ -1,0 +1,23 @@
+:root { font-family: 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif; color: #26221c; background: #f7f4ef; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; }
+header { height: 48px; padding: 0 18px; display: flex; align-items: center; gap: 18px; background: #fcfaf7; border-bottom: 1px solid #dfd8cd; }
+.brand { display: flex; gap: 9px; align-items: center; font: bold 18px Georgia, serif; }
+.brand img { width: 26px; height: 26px; }
+#origin { font-size: 12px; color: #625a50; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#tools { display: flex; margin-left: auto; gap: 6px; flex-shrink: 0; }
+button { cursor: pointer; font: inherit; color: inherit; border: 1px solid transparent; border-radius: 6px; background: transparent; padding: 5px 10px; }
+header button { font-size: 13px; }
+button:hover { background: #eae4dc; }
+button:focus-visible, input:focus-visible { outline: 2px solid #a0422b; outline-offset: 3px; }
+main { min-height: calc(100vh - 48px); display: grid; place-items: center; padding: 24px; }
+form { width: min(100%, 428px); padding: 36px; background: #fffdf9; border: 1px solid #dfd8cd; border-radius: 14px; }
+h1 { font: 600 30px/1.3 Georgia, 'Songti SC', serif; margin: 0; }
+p { color: #665e55; font-size: 14px; line-height: 1.65; margin: 11px 0 24px; }
+label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 8px; }
+input { width: 100%; font: inherit; color: inherit; background: white; border: 1px solid #bfb6a9; padding: 11px; border-radius: 6px; }
+.primary { margin-top: 18px; background: #a33d25; color: white; padding: 9px 23px; }
+.primary:hover { background: #88311d; }
+.primary:disabled { opacity: .7; cursor: wait; }
+#error { color: #9b361e; margin: 12px 0 0; }

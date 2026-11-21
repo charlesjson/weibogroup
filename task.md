@@ -7234,3 +7234,10 @@ after UI installation is required to load the new tool schemas/instructions.
 - 设备安装器拒绝 manifest binds 的第三段 :ro，1.0.32 继续运行。设备 inspect 确认应用持久化目录后，将只读模式放入同一来源和目标的 Compose override，用两段式 manifest binds 重试。
 - 已部署并启动 1.0.33，采用这台已迁移实例原有的 migration_mode=true，安装包省略重新填写部署参数的表单。实际安装包 release/weibogroup-1.0.33-upgrade.lpk 的 SHA-256 为 6304f931cf80b49e2d125772a44c6d763411abee62aea3906d724560b380742b。
 - 设备验收：六个业务容器均运行且重启计数为零，PostgreSQL 和 Redis 健康。Viewer readiness 成功，受保护 API 返回 401，Viewer 经私有 socket 调用 Go 分析服务成功。collector 两个账号 active，最近五分钟有 29 个完成的告警事件。三个 Go 服务的 /app/data 均为只读，collector 和 Viewer 为可写，analysis-worker 的 socket 目录可写。升级前后一致为 2 个账号、4 个群、80 条数据库迁移。Telegram Bot 的轮询在升级前后均为 degraded，未做外部投递测试。
+
+## 现有网页的桌面客户端（2026-11-21）
+- 打包独立桌面程序，首次设置服务器网址，加载现有登录、Viewer 和管理后台（src/viewer/routes/static.ts、frontend/src/api/auth.ts）。
+- 本地只保存服务器入口，按实例使用独立浏览器会话；提供切换、重试和无法连接时的恢复操作。
+- 通过实际桌面程序核对登录、重启、切换实例、无法访问和聊天/后台导航，构建可运行的 Linux 发行文件。
+
+完成：构建 WeiboGroup 0.1.0 Linux x86_64 AppImage。实际运行发行文件，在独立 Viewer 和 PostgreSQL 中用测试账号验证了登录、显示归档消息、进入管理后台、重启保留会话、两个服务器地址的会话隔离、切回与连接失败恢复。已在发行文件中验证生产懒猫地址能跳转到微服 HTTPS 登录页。Windows、macOS 暂仅提供构建配置。

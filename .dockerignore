@@ -56,3 +56,6 @@ config*.example.json
 playwright.config.ts
 drizzle.config.ts
 drizzle-pg/meta/*.tmp
+
+# The desktop launcher is built independently.
+desktop/
