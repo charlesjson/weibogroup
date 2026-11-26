@@ -1,3 +1,4 @@
+import { PostReadsRepo } from './repo/post-reads.js';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { Pool } from 'pg';
@@ -79,6 +80,7 @@ export class ChatDatabase {
   readonly activity: ActivityRepo;
   readonly users: UsersRepo;
   readonly heartbeats: HeartbeatsRepo;
+  readonly postReads: PostReadsRepo;
   readonly commands: CommandsRepo;
   readonly llmSettings: LlmSettingsRepo;
   readonly aiAnalysisJobs: AiAnalysisJobsRepo;
@@ -112,6 +114,7 @@ export class ChatDatabase {
     this.onboarding = new OnboardingRepo(db);
     this.alerts = new AlertRepo(db, this.pool);
     this.heartbeats = new HeartbeatsRepo(db);
+    this.postReads = new PostReadsRepo(this.pool);
     this.commands = new CommandsRepo(db);
     this.llmSettings = new LlmSettingsRepo(db);
     this.aiAnalysisJobs = new AiAnalysisJobsRepo(db);

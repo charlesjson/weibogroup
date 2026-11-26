@@ -70,8 +70,8 @@ function decode(value: string): string {
 }
 
 /** Upstream HTML becomes plain text, with usable links and emoji alt text. */
-export function weiboPlainText(value: unknown): string | undefined {
-  const text = string(value);
+export function weiboPlainText(value: unknown, limit = MAX_TEXT): string | undefined {
+  const text = string(value, limit);
   if (!text) return undefined;
   return (
     decode(
@@ -195,7 +195,7 @@ function number(value: unknown): number | undefined {
   return Number.isFinite(result) ? result : undefined;
 }
 
-function unwrap(raw: Record<string, unknown>, type: string): Record<string, unknown> {
+export function unwrapAsset(raw: Record<string, unknown>, type: string): Record<string, unknown> {
   const keys =
     type === 'location'
       ? ['location', 'location_info', 'poi']
@@ -216,7 +216,7 @@ function unwrap(raw: Record<string, unknown>, type: string): Record<string, unkn
 
 function rawAssetMetadata(assetType: string, raw: unknown): ApiAssetMetadata | undefined {
   if (!isRecord(raw)) return undefined;
-  const record = unwrap(raw, assetType);
+  const record = unwrapAsset(raw, assetType);
   const linked =
     ['red_envelope', 'card'].includes(assetType) && hasLinkedSharePayload(raw) ? linkedObjects(raw)[0] : raw;
   const linkedTarget =

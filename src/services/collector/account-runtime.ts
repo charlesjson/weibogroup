@@ -1,3 +1,4 @@
+import { runPostRead } from './read-post.js';
 import { hostname } from 'node:os';
 import type { BrowserContext, Page } from 'playwright';
 import type { AppConfig } from '../../config.js';
@@ -386,12 +387,24 @@ export async function runAccountWorker(
         log.warn({ err: error instanceof Error ? error.message : String(error) }, message);
         return 'idle';
       };
+    let preferPost = false;
+    const readPost = () =>
+      runPostRead(db.postReads, ctx, effectiveAccountId, runtimeAccount.ownerUserId, governor);
+    const readCommand = () => runCommandQuantum(commandCtx);
     const acquisitionScheduler = createFairAcquisitionScheduler(governor, {
       runCanceling: () =>
         runHistoryJobQuantum({ ...historyCtx, onlyCanceling: true }).catch(
           quantumFailure('history cancellation quantum error'),
         ),
-      runCommand: () => runCommandQuantum(commandCtx).catch(quantumFailure('command quantum error')),
+      runCommand: async () => {
+        const [first, second] = preferPost
+          ? ([readPost, readCommand] as const)
+          : ([readCommand, readPost] as const);
+        preferPost = !preferPost;
+        return (await first().catch(quantumFailure('command quantum error'))) === 'processed'
+          ? 'processed'
+          : second().catch(quantumFailure('command quantum error'));
+      },
       runHistory: () => runHistoryJobQuantum(historyCtx).catch(quantumFailure('history quantum error')),
     });
     while (!shouldStop() && leaseHeld) {

@@ -1,3 +1,4 @@
+import { registerPostRoute } from './read-post.js';
 import { registerImageReadRoutes } from './images.js';
 import { registerCollectionApiRoutes } from './collection.js';
 import { registerNotificationDiagnosticRoutes } from './notification-diagnostics.js';
@@ -159,6 +160,7 @@ export async function registerApiRoutes(
   registerCollectionApiRoutes(app, context, broadcast);
   registerNotificationDiagnosticRoutes(app, context);
   registerImageReadRoutes(app, context);
+  registerPostRoute(app, context);
   registerNotifyRoutes(app, context);
   registerQueryRoutes(app, context, broadcast, 'external');
   await app.register(async (uiApp) => {

@@ -1,4 +1,6 @@
 import { readStateFields } from './resources.js';
+import { messagePartContract } from '../message-part.js';
+import { readPostContract } from '../read-post.js';
 import { imageAiContracts } from '../images.js';
 import { collectionAiContracts } from '../collection.js';
 import { notificationDiagnosticContracts } from '../notification-diagnostics.js';
@@ -1436,4 +1438,6 @@ export const aiV1Contracts = [
   ...collectionAiContracts,
   ...notificationDiagnosticContracts,
   ...imageAiContracts,
+  readPostContract,
+  messagePartContract,
 ] as const;
