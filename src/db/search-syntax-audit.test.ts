@@ -125,7 +125,7 @@ test('search grammar matches an independent truth table across scopes and both p
         });
       }
     }
-    cases.push(
+    const compoundCases: Case[] = [
       { query: 'alpha beta', matches: (row) => text('alpha')(row) && text('beta')(row) },
       {
         query: 'alpha OR beta AND NOT gamma',
@@ -147,7 +147,11 @@ test('search grammar matches an independent truth table across scopes and both p
       { query: 'NOT (alpha OR NOT beta)', matches: (row) => !text('alpha')(row) && text('beta')(row) },
       { query: 'NOT (NOT alpha AND NOT beta)', matches: (row) => text('alpha')(row) || text('beta')(row) },
       { query: 'NOT (NOT alpha OR NOT beta)', matches: (row) => text('alpha')(row) && text('beta')(row) },
-    );
+      { query: 'from:u1 阿尼', matches: (row) => sender('u1')(row) && text('阿尼')(row) },
+      { query: '"%_" from:Legacy', matches: (row) => text('%_')(row) && sender('Legacy')(row) },
+      { query: 'u2', matches: text('u2') },
+    ];
+    cases.push(...compoundCases);
     const scopes = [{}, { fromTs: 2, toTs: 6 }];
     for (const scope of scopes)
       for (const order of ['asc', 'desc'] as const)
@@ -189,7 +193,7 @@ test('search grammar matches an independent truth table across scopes and both p
       `${cases.length} expressions × ${scopes.length} scopes × 2 directions matched independent expectations`,
     );
     for (const scope of scopes)
-      for (const example of [...atoms, ...cases.slice(-8)]) {
+      for (const example of [...atoms, ...compoundCases]) {
         const expected = samples
           .filter(
             (row) =>
@@ -224,7 +228,7 @@ test('search grammar matches an independent truth table across scopes and both p
         );
       }
     t.diagnostic(
-      '38 relevance-pagination scenarios also matched, including null fields and deleted-message exclusion',
+      `${(atoms.length + compoundCases.length) * scopes.length} relevance-pagination scenarios also matched, including null fields and deleted-message exclusion`,
     );
     const forbidden = await db.messages.listMessagesPage({
       ownerUserId: 'unowned',

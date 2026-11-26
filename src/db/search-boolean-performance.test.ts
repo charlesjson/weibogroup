@@ -32,13 +32,15 @@ test('selective mixed Boolean searches do not scan the full outer archive', asyn
       }
     ).pool;
     await pool.query(`INSERT INTO users (account_id,uid,screen_name,raw_json,updated_at)
-      SELECT 'boolean','u'||i,CASE WHEN i=1 THEN 'Alice' ELSE 'User '||i END,'{}',1
+      SELECT 'boolean','u'||i,CASE WHEN i=1 THEN 'Alice' WHEN i=2 THEN 'tombkeeper' ELSE 'User '||i END,'{}',1
       FROM generate_series(1,1000) i`);
     await pool.query('ALTER TABLE messages DISABLE TRIGGER USER');
     await pool.query(`INSERT INTO messages (account_id,group_id,message_id,message_time,sender_uid,sender_name,
       content,media_type,raw_json,inserted_at,updated_at)
-      SELECT 'boolean','group',i::text,i,'u'||((i%1000)+1),'Old name',
-        CASE WHEN i%1000=1 THEN 'alpha gamma' WHEN i%50=0 THEN 'alpha' ELSE 'ordinary beta' END,
+      SELECT 'boolean','group',i::text,i,'u'||((i%1000)+1),
+        CASE WHEN i%10=1 AND i<>1001 THEN 'tombkeeper' ELSE 'Old name' END,
+        (CASE WHEN i%1000=1 THEN 'alpha gamma' WHEN i%50=0 THEN 'alpha' ELSE 'ordinary beta' END)
+          || CASE WHEN i IN (1,11,21,1001,2002) THEN ' 夏天' ELSE '' END,
         CASE WHEN i%1000=2 THEN 1 WHEN i%1000=3 THEN ${WEIBO_MEDIA_TYPES.AUDIO} ELSE 0 END,
         jsonb_build_object('payload',repeat('archive ',300)),1,1
       FROM generate_series(1,50000) i`);
@@ -60,6 +62,7 @@ test('selective mixed Boolean searches do not scan the full outer archive', asyn
       return original(query, values);
     };
     for (const search of [
+      'from:tombkeeper 夏天',
       'from:Alice AND alpha',
       'from:Alice AND NOT beta',
       'alpha AND NOT beta',
@@ -85,10 +88,12 @@ test('selective mixed Boolean searches do not scan the full outer archive', asyn
         assert.ok(captured);
         const result = await original(`EXPLAIN (ANALYZE, FORMAT JSON) ${captured.text}`, captured.values);
         const plan = (result.rows[0]!['QUERY PLAN'] as Array<{ Plan: Plan }>)[0]!.Plan;
-        const scans = nodes(plan).filter(
+        const allNodes = nodes(plan);
+        const shortKeyword = search === 'from:tombkeeper 夏天';
+        const scans = allNodes.filter(
           (node) =>
             node['Relation Name'] === 'messages' &&
-            !String(node.Alias).startsWith('search_candidate_messages'),
+            (shortKeyword || !String(node.Alias).startsWith('search_candidate_messages')),
         );
         const inspected = scans.reduce(
           (sum, node) =>
@@ -97,6 +102,12 @@ test('selective mixed Boolean searches do not scan the full outer archive', asyn
               Number(node['Actual Loops']),
           0,
         );
+        if (shortKeyword) {
+          assert.deepEqual(page.messages.map((row) => row.messageId), ['1001', '21', '11', '1']);
+          assert.ok(allNodes.some((node) => node['Index Name'] === 'idx_messages_content_bigrams'));
+          assert.ok(allNodes.some((node) => node['Index Name'] === 'idx_messages_sender_bigrams'));
+          assert.ok(inspected < 100, `short keyword read ${inspected} message rows`);
+        }
         t.diagnostic(
           `${search}: ${page.messages.length} rows, ${Math.round(performance.now() - start)} ms with plan replay; outer inspected ${inspected}`,
         );

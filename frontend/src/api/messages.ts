@@ -1,5 +1,5 @@
 // Typed client for viewer message endpoints (list/window/context/send).
-import { fetchJson, type ApiRequestInit } from '../utils/api';
+import { fetchJson, HttpError, type ApiRequestInit } from '../utils/api';
 import type { Message, SearchMode, SearchResult } from '../types';
 import type { SendReceipt } from '../composables/useOutbox';
 
@@ -32,12 +32,22 @@ export interface MessagePage<T extends Message = Message> {
 export async function listMessages<T extends Message = Message>(
   params: URLSearchParams,
   options?: ApiRequestInit,
+  retrySignal = options?.signal,
 ): Promise<MessagePage<T>> {
-  const data = await fetchJson<{
-    messages?: T[];
-    nextCursor?: string | null;
-    search?: SearchExecutionMetadata | null;
-  }>(`/api/ui/messages?${params}`, options);
+  const url = `/api/ui/messages?${params}`;
+  const read = () => fetchJson<Partial<MessagePage<T>>>(url, options);
+  const data = await read().catch(async (error: unknown) => {
+    if (
+      !params.has('q') ||
+      !(error instanceof HttpError) ||
+      error.status !== 503 ||
+      error.code !== 'DATABASE_UNAVAILABLE'
+    ) throw error;
+    retrySignal?.throwIfAborted();
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    retrySignal?.throwIfAborted();
+    return read();
+  });
   return { messages: data.messages ?? [], nextCursor: data.nextCursor ?? null, search: data.search ?? null };
 }
 
@@ -67,9 +77,11 @@ export async function messagesByKeys(
 
 export async function searchMessages(
   params: URLSearchParams,
-  options?: ApiRequestInit,
+  signal: AbortSignal,
 ): Promise<SearchResult[]> {
-  return (await listMessages<SearchResult>(params, options)).messages;
+  // Let an issued preview finish: aborting fetch does not cancel its SQL.
+  // A superseded preview skips the retry and its results are discarded.
+  return (await listMessages<SearchResult>(params, undefined, signal)).messages;
 }
 
 /** Resolves the first message id in a date range; null only when none exists. */

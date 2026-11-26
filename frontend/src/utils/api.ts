@@ -54,6 +54,7 @@ export function localizedAiErrorCode(code: string | null | undefined): string {
 
 export function localizedError(error: unknown, fallbackKey = 'common.requestFailed'): string {
   if (error instanceof HttpError) {
+    if (error.code === 'DATABASE_UNAVAILABLE') return translate('viewer.searchDatabaseBusy');
     return translate('common.requestFailedWithStatus', {
       status: error.status,
     });

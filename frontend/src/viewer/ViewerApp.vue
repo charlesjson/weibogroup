@@ -496,7 +496,7 @@ async function onSearchQuerySubmit(q: string): Promise<void> {
   try {
     await loadMessages();
   } catch (error) {
-    setHint(localizedError(error));
+    setHint(localizedError(error), 0);
   }
 }
 

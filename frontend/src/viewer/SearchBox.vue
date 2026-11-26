@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue';
+import { ref, onMounted, onUnmounted, watch } from 'vue';
 import { useSearch } from '../composables/useSearch';
 import { formatTime } from '../utils/format';
 import type { SearchResult } from '../types';
@@ -17,8 +17,9 @@ const emit = defineEmits<{
   (e: 'query-submit', query: string): void;
 }>();
 
-const { query, results, dropdownVisible, hideDropdown, scheduleSearch } = useSearch();
+const { query, results, dropdownVisible, searchError, hideDropdown, scheduleSearch } = useSearch();
 const inputRef = ref<HTMLInputElement | null>(null);
+watch(() => [props.accountId, props.groupId], hideDropdown);
 
 function onInput(): void {
   emit('query-change', query.value);
@@ -98,6 +99,9 @@ onUnmounted(() => document.removeEventListener('click', onDocClick));
       @keydown="onKeydown"
     />
     <div v-if="dropdownVisible" class="search-dropdown">
+      <div v-if="!results.length" role="status" class="search-status">
+        {{ searchError || $t(groupId ? 'viewer.noGroupSearchResults' : 'viewer.noMatchingMessages') }}
+      </div>
       <button
         v-for="result in results"
         :key="result.messageId"
@@ -191,6 +195,11 @@ input:focus {
 .search-result-meta {
   color: var(--color-muted);
   font-size: 11px;
+}
+
+.search-status {
+  padding: 8px 10px;
+  color: var(--color-muted);
 }
 
 .search-result-content {

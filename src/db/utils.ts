@@ -1,5 +1,5 @@
 import { messageIdOrderExpr } from './message-order.js';
-import { literalContentCondition, literalSenderCondition } from './text-search.js';
+import { literalContentCondition, literalSenderCondition, senderBigrams } from './text-search.js';
 export { messageIdOrderExpr } from './message-order.js';
 import { and, asc, desc, eq, inArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
@@ -370,17 +370,90 @@ export interface SearchPageBounds {
 
 type TextSearchAtom = Exclude<SearchAtom, { kind: 'mediaType' }>;
 
+function scopedBigramCandidateKeys(
+  db: DrizzleDB,
+  scope: MessageReadScope,
+  accountId: string,
+  keyword: string,
+  bounds?: SearchPageBounds,
+  sender?: string,
+): SQL {
+  const candidate = alias(messages, 'short_text_messages');
+  // Within one account a UID uniquely identifies a profile. ARRAY lets
+  // PostgreSQL combine the UID index with the literal indexes in a BitmapOr.
+  const senderMatch = (term: string): SQL => {
+    const profileUids = db
+      .select({ uid: users.uid })
+      .from(users)
+      .where(and(eq(users.accountId, accountId), literalSenderCondition(users.screenName, term)));
+    const historical =
+      Array.from(term).length === 2
+        ? sql`${senderBigrams(candidate.senderName, candidate.senderUid)} @> ARRAY[${term}]::text[]`
+        : or(literalSenderCondition(candidate.senderName, term), literalSenderCondition(candidate.senderUid, term));
+    return or(historical, sql`${candidate.senderUid} = ANY(ARRAY(${profileUids}))`)!;
+  };
+  const keys = db
+    .select({
+      accountId: candidate.accountId,
+      groupId: candidate.groupId,
+      messageId: candidate.messageId,
+      ...(bounds ? { messageTime: candidate.messageTime } : {}),
+    })
+    .from(candidate)
+    .where(
+      and(
+        ...messageReadScopeConditions(db, candidate, scope),
+        searchCursorCondition(candidate, bounds),
+        or(literalContentCondition(candidate.content, keyword), senderMatch(keyword)),
+        sender === undefined ? undefined : senderMatch(sender),
+      ),
+    );
+  if (!bounds) return keys.getSQL();
+  // A small LIMIT otherwise makes PostgreSQL walk the timeline for a rare
+  // or absent bigram. Complete the index lookup before choosing the page.
+  const matched = alias(messages, 'short_text_matches');
+  return sql`WITH short_text_matches AS MATERIALIZED (${keys})
+    SELECT account_id, group_id, message_id FROM short_text_matches
+    ORDER BY ${sql.join(searchPageOrder(matched, bounds), sql`, `)} LIMIT ${bounds.limit}`;
+}
+
 function searchAtomCandidateKeys(
   db: DrizzleDB,
   atom: TextSearchAtom,
   scope: MessageReadScope,
   pageBounds?: SearchPageBounds,
-  includeTime = false,
+  { includeTime = false, requiredText }: { includeTime?: boolean; requiredText?: string } = {},
 ): SQL<unknown> {
+  const keyword = atom.kind === 'text' ? atom.term : requiredText;
+  if (!includeTime && scope.accountId && keyword && Array.from(keyword).length === 2) {
+    const sender = atom.kind === 'sender' ? atom.term : undefined;
+    return scopedBigramCandidateKeys(db, scope, scope.accountId, keyword, pageBounds, sender);
+  }
   const pattern = `%${escapeLikePattern(atom.term)}%`;
   const candidateMessages = alias(messages, 'search_candidate_messages');
   const canonicalUsers = alias(users, 'canonical_search_users');
   const scopeConditions = messageReadScopeConditions(db, candidateMessages, scope);
+  if (requiredText !== undefined) {
+    // Check the keyword while reading the sender's messages, before sorting or
+    // limiting any branch. Include profile-only hits by account and UID.
+    const keywordProfiles = db
+      .select({ accountId: users.accountId, uid: users.uid })
+      .from(users)
+      .where(
+        and(
+          scope.accountId ? eq(users.accountId, scope.accountId) : undefined,
+          literalSenderCondition(users.screenName, requiredText),
+        ),
+      );
+    scopeConditions.push(
+      or(
+        sql`strpos(${candidateMessages.content}, ${requiredText}) > 0`,
+        literalSenderCondition(candidateMessages.senderName, requiredText),
+        literalSenderCondition(candidateMessages.senderUid, requiredText),
+        sql`(${candidateMessages.accountId}, ${candidateMessages.senderUid}) IN (${keywordProfiles})`,
+      )!,
+    );
+  }
   const candidateTime = sql`coalesce(${candidateMessages.messageTime}, 0)`;
   const candidateId = messageIdOrderExpr(candidateMessages.messageId);
   if (pageBounds?.cursor) {
@@ -623,7 +696,7 @@ function searchAnchor(
     if (atom.kind === 'mediaType')
       return { keys: mediaCandidateKeys(db, atom.filter, scope, undefined, true), cost: 30 };
     return {
-      keys: searchAtomCandidateKeys(db, atom, scope, undefined, true),
+      keys: searchAtomCandidateKeys(db, atom, scope, undefined, { includeTime: true }),
       cost: atom.kind === 'sender' ? 10 : Array.from(atom.term).length >= 3 ? 20 : 100,
     };
   }
@@ -649,6 +722,13 @@ export function expressionCandidateKeys(
   scope: MessageReadScope,
   bounds?: SearchPageBounds,
 ): SQL {
+  if (expression.type === 'and' && expression.left.type === 'atom' && expression.right.type === 'atom') {
+    const left = expression.left.atom;
+    const right = expression.right.atom;
+    const [sender, keyword] = left.kind === 'sender' ? [left, right] : [right, left];
+    if (sender.kind === 'sender' && keyword.kind === 'text')
+      return searchAtomCandidateKeys(db, sender, scope, bounds, { requiredText: keyword.term });
+  }
   if (expression.type === 'atom')
     return expression.atom.kind === 'mediaType'
       ? mediaCandidateKeys(db, expression.atom.filter, scope, bounds)

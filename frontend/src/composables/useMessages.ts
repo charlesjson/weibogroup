@@ -75,6 +75,7 @@ export function useMessages(): MessagesComposable {
   // messages into the newly-selected group's list.
   let generation = 0;
   let newerRequest: Promise<boolean> | null = null;
+  let searchController = new AbortController();
   let hintTimer: ReturnType<typeof setTimeout> | null = null;
   const quoteKey = (message: Message): string =>
     JSON.stringify([message.accountId, message.groupId, message.messageId]);
@@ -105,6 +106,8 @@ export function useMessages(): MessagesComposable {
   });
 
   function reset(): void {
+    searchController.abort();
+    searchController = new AbortController();
     quoteRefresh.cancel();
     generation += 1;
     newerRequest = null;
@@ -141,6 +144,7 @@ export function useMessages(): MessagesComposable {
 
   onUnmounted(() => {
     generation++;
+    searchController.abort();
     quoteRefresh.cancel();
     if (hintTimer !== null) clearTimeout(hintTimer);
   });
@@ -179,7 +183,7 @@ export function useMessages(): MessagesComposable {
           q: opts.searchQuery,
           limit: String(INITIAL_LIMIT),
         });
-        const data = await listMessages(params);
+        const data = await listMessages(params, { signal: searchController.signal });
         if (gen !== generation) return;
         searchNextCursor.value = data.nextCursor;
         setMessages(data.messages, 'replace');
@@ -238,7 +242,7 @@ export function useMessages(): MessagesComposable {
           limit: String(PAGE_SIZE),
           cursor: searchNextCursor.value,
         });
-        const data = await listMessages(params);
+        const data = await listMessages(params, { signal: searchController.signal });
         if (gen !== generation) return { snapshot: null };
         searchNextCursor.value = data.nextCursor;
         if (data.messages.length) {

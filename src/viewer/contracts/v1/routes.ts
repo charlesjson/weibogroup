@@ -817,7 +817,7 @@ export const searchMessagesContract = defineAiRouteContract('searchMessages', {
     errors: {
       503: {
         description:
-          'A semantic/hybrid cursor cannot be continued while the embedding provider is unavailable.',
+          'The database is temporarily unavailable (DATABASE_UNAVAILABLE, retry after Retry-After), or a semantic/hybrid cursor cannot continue while the embedding provider is unavailable.',
         example: {
           code: 'SEMANTIC_SEARCH_UNAVAILABLE',
           error: 'Semantic search is temporarily unavailable; retry this cursor later',

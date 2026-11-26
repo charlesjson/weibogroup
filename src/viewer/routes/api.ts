@@ -78,7 +78,10 @@ function apiErrorCategory(error: unknown): 'database_unavailable' | 'database_qu
     ) {
       databaseQuery = true;
     }
-    if (DATABASE_CONNECTIVITY_CODES.has(errorCode) || DATABASE_CONNECTIVITY_PATTERN.test(errorMessage)) {
+    if (
+      DATABASE_CONNECTIVITY_CODES.has(errorCode) ||
+      (!/^Failed query:/u.test(errorMessage) && DATABASE_CONNECTIVITY_PATTERN.test(errorMessage))
+    ) {
       databaseUnavailable = true;
     }
     current = errorCause(current);
@@ -109,13 +112,18 @@ export async function registerApiRoutes(
     throwFileSizeLimit: true,
   });
   app.setErrorHandler((error, request, reply) => {
-    const startedAt: number = Date.now();
     const errorRecord: Record<string, unknown> | undefined = isRecord(error) ? error : undefined;
     if (errorRecord && 'validation' in errorRecord) {
       const message = error instanceof Error ? error.message : 'Request validation failed';
       return reply.code(400).send({ code: 'INVALID_REQUEST', error: message });
     }
     if (request.url.startsWith('/api/')) {
+      const route = request.routeOptions.url;
+      const category = apiErrorCategory(error);
+      const searchUnavailable =
+        category === 'database_unavailable' &&
+        request.method === 'GET' &&
+        (route === '/api/ui/messages' || route === '/api/v1/messages');
       const statusCode = typeof errorRecord?.statusCode === 'number' ? errorRecord.statusCode : 500;
       if (statusCode >= 400 && statusCode < 500) {
         return reply.code(statusCode).send({
@@ -126,16 +134,22 @@ export async function registerApiRoutes(
       rootLogger.error(
         {
           errorType: apiErrorType(error),
-          errorCategory: apiErrorCategory(error),
+          errorCategory: category,
           errorCode: apiErrorCode(error),
           method: request.method,
-          route: request.routeOptions.url,
-          statusCode,
+          route,
+          statusCode: searchUnavailable ? 503 : statusCode,
           requestId: request.id,
-          durationMs: Date.now() - startedAt,
+          durationMs: Math.round(reply.elapsedTime),
         },
         'API request failed',
       );
+      if (searchUnavailable) {
+        return reply.code(503).header('Retry-After', '1').send({
+          code: 'DATABASE_UNAVAILABLE',
+          error: 'Message search is temporarily unavailable',
+        });
+      }
       return reply.code(500).send({ code: 'INTERNAL_ERROR', error: 'Internal server error' });
     }
     return reply.send(error);

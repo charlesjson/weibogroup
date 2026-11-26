@@ -2,11 +2,13 @@ import { ref, onUnmounted, type Ref } from 'vue';
 import { searchMessages } from '../api/messages';
 import type { SearchResult } from '../types';
 import { createLatestTask } from '../utils/latest-task';
+import { localizedError } from '../utils/api';
 
 export interface SearchComposable {
   query: Ref<string>;
   results: Ref<SearchResult[]>;
   dropdownVisible: Ref<boolean>;
+  searchError: Ref<string>;
   hideDropdown: () => void;
   scheduleSearch: (accountId: string, groupId: string | null) => void;
   search: (accountId: string, groupId: string | null) => Promise<void>;
@@ -16,11 +18,15 @@ export function useSearch(): SearchComposable {
   const query = ref('');
   const results = ref<SearchResult[]>([]);
   const dropdownVisible = ref(false);
+  const searchError = ref('');
   let timer: ReturnType<typeof setTimeout> | null = null;
   let lastSearchKey = '';
   let scope = { accountId: '', groupId: null as string | null, keyword: '' };
+  let inFlight: Promise<SearchResult[]> | undefined;
   const task = createLatestTask({
-    load: (signal) => {
+    load: async (signal) => {
+      if (inFlight) await inFlight.catch(() => undefined);
+      signal.throwIfAborted();
       const params = new URLSearchParams({
         accountId: scope.accountId,
         q: scope.keyword,
@@ -28,13 +34,24 @@ export function useSearch(): SearchComposable {
         order: 'desc',
       });
       if (scope.groupId) params.set('groupId', scope.groupId);
-      return searchMessages(params, { signal });
+      inFlight = searchMessages(params, signal);
+      try {
+        return await inFlight;
+      } finally {
+        inFlight = undefined;
+      }
     },
     commit: (messages) => {
       results.value = messages;
-      dropdownVisible.value = messages.length > 0;
+      searchError.value = '';
+      dropdownVisible.value = true;
     },
-    error: () => hideDropdown(),
+    error: (error) => {
+      results.value = [];
+      searchError.value = localizedError(error);
+      dropdownVisible.value = true;
+      lastSearchKey = '';
+    },
   });
 
   function cancelTimer(): void {
@@ -45,6 +62,7 @@ export function useSearch(): SearchComposable {
     cancelTimer();
     task.cancel();
     dropdownVisible.value = false;
+    searchError.value = '';
     results.value = [];
     lastSearchKey = '';
   }
@@ -74,5 +92,5 @@ export function useSearch(): SearchComposable {
       void search(accountId, groupId);
     }, 250);
   }
-  return { query, results, dropdownVisible, hideDropdown, scheduleSearch, search };
+  return { query, results, dropdownVisible, searchError, hideDropdown, scheduleSearch, search };
 }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { access, mkdtemp, rm } from 'node:fs/promises';
 import Fastify, { type FastifyInstance } from 'fastify';
+import type { Pool } from 'pg';
 import fastifySwagger from '@fastify/swagger';
 import type { ChatDatabase } from '../../db/index.js';
 import { createTestDatabase } from '../../db/testing.js';
@@ -680,6 +681,24 @@ describe('viewer API + OpenAPI', () => {
     } finally {
       db.accounts.listAccountsPage = listAccountsPage;
     }
+  });
+
+  test('chat search reports a temporary pool checkout timeout and recovers after a slot is free', async () => {
+    const pool = (db as unknown as { pool: Pool }).pool;
+    const previousTimeout = pool.options.connectionTimeoutMillis;
+    const held = await pool.connect(); // This fixture has a single connection.
+    const url = '/api/ui/messages?' + new URLSearchParams({ q: 'from:tombkeeper 夏天' });
+    try {
+      pool.options.connectionTimeoutMillis = 50;
+      const busy = await app.inject({ method: 'GET', url });
+      assert.equal(busy.statusCode, 503);
+      assert.equal(busy.json().code, 'DATABASE_UNAVAILABLE');
+      assert.equal(busy.headers['retry-after'], '1');
+    } finally {
+      pool.options.connectionTimeoutMillis = previousTimeout;
+      held.release();
+    }
+    assert.equal((await app.inject({ method: 'GET', url })).statusCode, 200);
   });
 
   test('API tokens are one-time secrets with list, auth, revoke and destroy lifecycle', async () => {

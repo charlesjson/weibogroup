@@ -762,6 +762,75 @@ test('keeps AI job errors recoverable and separates retry from status polling', 
   expect(secondJobPolls).toBeGreaterThanOrEqual(2);
 });
 
+test('chat search distinguishes an empty group result from a failed request', async ({ page }) => {
+  const search = page.getByPlaceholder(/搜索消息/);
+  const status = page.locator('.search-dropdown [role="status"]');
+  await page.route('**/api/ui/messages?*', (route) =>
+    route.fulfill({ json: { messages: [], nextCursor: null } }),
+  );
+  await search.fill('from:tombkeeper 夏天');
+  await expect(status).toHaveText('当前群没有匹配的消息');
+  await page.route('**/api/ui/messages?*', (route) => route.fulfill({ status: 503, json: {} }));
+  await search.press('Escape');
+  await search.focus();
+  await expect(status).toHaveText('请求失败（HTTP 503）');
+});
+
+test('a submitted chat search retries once after the database becomes available', async ({ page }) => {
+  let attempts = 0;
+  await page.route('**/api/ui/messages?*', (route) => {
+    attempts++;
+    if (attempts === 1) return route.fulfill({ status: 503, json: { code: 'DATABASE_UNAVAILABLE' } });
+    return route.fallback();
+  });
+  const search = page.getByPlaceholder(/搜索消息/);
+  await search.fill('from:tombkeeper 夏天');
+  await search.press('Enter');
+  await expect.poll(() => attempts).toBe(2);
+  await expect(page.locator('.message-row').first()).toBeVisible();
+});
+
+test('a slow preview runs only the latest queued query when it finishes', async ({ page }) => {
+  await page.clock.install();
+  const queries: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/api/ui/messages?*', async (route) => {
+    const q = new URL(route.request().url()).searchParams.get('q')!;
+    queries.push(q);
+    if (queries.length === 1) await gate;
+    await route.fulfill({ json: { messages: [], nextCursor: null } });
+  });
+  const search = page.getByPlaceholder(/搜索消息/);
+  try {
+    await search.fill('from:tombkeeper');
+    await page.clock.fastForward(250);
+    await expect.poll(() => queries.length).toBe(1);
+    await search.fill('from:tombkeeper 夏');
+    await page.clock.fastForward(250);
+    await search.fill('from:tombkeeper 夏天');
+    await page.clock.fastForward(250);
+  } finally {
+    release();
+  }
+  await expect(page.locator('.search-dropdown [role="status"]')).toBeVisible();
+  expect(queries).toEqual(['from:tombkeeper', 'from:tombkeeper 夏天']);
+});
+
+test('persistent database pressure leaves an error in the chat pane after one retry', async ({ page }) => {
+  let attempts = 0;
+  await page.route('**/api/ui/messages?*', (route) => {
+    attempts++;
+    return route.fulfill({ status: 503, json: { code: 'DATABASE_UNAVAILABLE' } });
+  });
+  const search = page.getByPlaceholder(/搜索消息/);
+  await search.fill('from:tombkeeper 夏天');
+  await search.press('Enter');
+  await expect(page.locator('.history-hint')).toHaveText('暂时无法连接数据库，请稍后重试搜索。');
+  await expect(page.locator('.messages .empty-state')).toHaveCount(0);
+  expect(attempts).toBe(2);
+});
+
 test('editing a query immediately clears suggestions during the next debounce', async ({ page }) => {
   const search = page.getByPlaceholder(/搜索消息/);
   await search.fill('运行');
