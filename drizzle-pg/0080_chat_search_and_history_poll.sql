@@ -1,0 +1,2 @@
+CREATE INDEX "idx_history_jobs_updated_id" ON "history_jobs" USING btree ("updated_at","id");--> statement-breakpoint
+CREATE INDEX "idx_messages_sender_bigrams" ON "messages" USING gin ((weibogroup_text_bigrams("sender_name") || weibogroup_text_bigrams("sender_uid"))) WHERE "messages"."is_deleted" = 0;

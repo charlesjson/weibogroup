@@ -1,6 +1,11 @@
 import { and, sql, type SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
+/** Each pair belongs to one field, including when the other field is null. */
+export function senderBigrams(name: AnyPgColumn, uid: AnyPgColumn): SQL {
+  return sql`(weibogroup_text_bigrams(${name}) || weibogroup_text_bigrams(${uid}))`;
+}
+
 /** Use the existing trigram indexes when the literal has a usable word trigram.
  * Short/punctuation-only terms keep scanning the skinny covering sender indexes
  * instead of making GIN visit every entry and then fetch the message heap. */

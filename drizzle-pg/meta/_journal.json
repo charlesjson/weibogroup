@@ -554,6 +554,20 @@
       "when": 1794624289700,
       "tag": "0078_sender_stats_range",
       "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1795013061815,
+      "tag": "0079_post_reads",
+      "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1795227247902,
+      "tag": "0080_chat_search_and_history_poll",
+      "breakpoints": true
     }
   ]
 }

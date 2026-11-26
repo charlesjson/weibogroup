@@ -18,6 +18,7 @@ import {
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { messageIdOrderExpr } from './message-order.js';
+import { senderBigrams } from './text-search.js';
 import { legacyQuoteVisibleTextSql } from './quote-index.js';
 import type { ApiTokenScope } from '../api-token.js';
 import type { LlmProvider } from '../llm/config.js';
@@ -790,6 +791,9 @@ export const messages = pgTable(
       .using('gin', sql`weibogroup_text_bigrams(${t.content})`)
       .where(sql`${t.isDeleted} = 0 AND ${t.content} IS NOT NULL`),
     index('idx_messages_sender_name_trgm').using('gin', t.senderName.op('gin_trgm_ops')),
+    index('idx_messages_sender_bigrams')
+      .using('gin', senderBigrams(t.senderName, t.senderUid))
+      .where(sql`${t.isDeleted} = 0`),
     index('idx_messages_sender_uid_trgm').using('gin', t.senderUid.op('gin_trgm_ops')),
     // Quote resolution only needs candidate rows matching one of the source
     // texts. Pattern-ops indexes keep exact and prefix lookups bounded by the
@@ -993,6 +997,7 @@ export const historyJobs = pgTable(
   (t) => [
     index('idx_history_jobs_status_created').on(t.status, t.createdAt),
     index('idx_history_jobs_account_group_updated').on(t.accountId, t.groupId, t.updatedAt),
+    index('idx_history_jobs_updated_id').on(t.updatedAt, t.id),
     index('idx_history_jobs_claim').on(t.accountId, t.status, t.nextRunAt),
     foreignKey({
       columns: [t.retryOfJobId],
@@ -1601,5 +1606,30 @@ export const activityLogs = pgTable(
       foreignColumns: [appUsers.id],
       name: 'activity_logs_owner_user_fk',
     }),
+  ],
+);
+
+/** Collector handoff for a single owned post. Expired leases cannot publish results. */
+export const postReads = pgTable(
+  'post_reads',
+  {
+    id: text('id').primaryKey(),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => accounts.accountId, { onDelete: 'cascade', onUpdate: 'cascade' }),
+    ownerUserId: text('owner_user_id')
+      .notNull()
+      .references(() => appUsers.id, { onDelete: 'cascade' }),
+    url: text('url').notNull(),
+    status: text('status').notNull(),
+    expiresAt: integer('expires_at').notNull(),
+    result: jsonb('result'),
+    error: text('error'),
+  },
+  (t) => [
+    uniqueIndex('uq_post_reads_active')
+      .on(t.accountId, t.ownerUserId, t.url)
+      .where(sql`${t.status} in ('pending','running')`),
+    index('idx_post_reads_expiry').on(t.expiresAt),
   ],
 );
