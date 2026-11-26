@@ -73,7 +73,8 @@ export async function startViewer(): Promise<void> {
     assetCache,
     semanticSearch,
     authRateLimiter,
-    lazycatOidc: createLazycatOidc(config.publicBaseUrl),
+    lazycatOidc:
+      process.env.WEIBOGROUP_EDITION === 'standalone' ? undefined : createLazycatOidc(config.publicBaseUrl),
     publicDir: join(process.cwd(), 'public'),
     websocketClients: new Set(),
   };

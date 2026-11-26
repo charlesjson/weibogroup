@@ -58,6 +58,7 @@ export const sharedOptions = {
   logLevel: 'info',
   external: EXTERNAL,
   define: {
+    'process.env.WEIBOGROUP_EDITION': JSON.stringify(process.env.WEIBOGROUP_EDITION || 'default'),
     'import.meta.url': JSON.stringify('file://' + path.resolve('dist')),
   },
 };

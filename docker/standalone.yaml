@@ -1,0 +1,12 @@
+chatUrl: https://api.weibo.com/chat#/chat
+captureDir: /app/data/captures
+profilesRootDir: /app/profiles
+redisUrl: redis://redis:6379
+registrationEnabled: false
+headless: true
+executablePath: /usr/bin/google-chrome-stable
+chromiumArgs:
+  - --no-sandbox
+  - --disable-dev-shm-usage
+llm:
+  protocol: responses

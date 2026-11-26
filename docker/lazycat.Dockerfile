@@ -1,4 +1,4 @@
-FROM node:22-bookworm-slim AS builder
+FROM node:22-bookworm-slim AS source
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -6,11 +6,16 @@ COPY tsconfig.json vite.config.ts package.yml ./
 COPY scripts/build-server.mjs ./scripts/build-server.mjs
 COPY frontend ./frontend
 COPY src ./src
+
+FROM source AS builder
 RUN RELEASE_BUILD=1 npm run build:all
 RUN npm prune --omit=dev \
     && rm -rf node_modules/typescript node_modules/tsx node_modules/vite node_modules/esbuild node_modules/@esbuild
 
-FROM node:22-bookworm-slim AS runtime
+FROM source AS standalone-server
+RUN RELEASE_BUILD=1 WEIBOGROUP_EDITION=standalone npm run build:server
+
+FROM node:22-bookworm-slim AS runtime-base
 WORKDIR /app
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-wqy-zenhei \
@@ -23,7 +28,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /root/.cache /tmp/*
 COPY rpc/analysis.proto ./rpc/analysis.proto
 COPY --from=builder --chown=node:node /app/node_modules ./node_modules
-COPY --from=builder --chown=node:node /app/dist/app/*.js ./dist/app/
+COPY --from=builder --chown=node:node /app/dist/app/collector.js /app/dist/app/discord-worker.js ./dist/app/
 COPY --from=builder --chown=node:node /app/dist/exports/*.js ./dist/exports/
 COPY --from=builder --chown=node:node /app/public ./public
 # Only migration SQL and its journal are runtime data, not schema source files
@@ -40,6 +45,16 @@ ENV NODE_ENV=production \
     WEIBO_CHROME_EXECUTABLE=/usr/bin/google-chrome-stable \
     WEIBO_WEBIM_CA_PATH=/app/resources/certs/geotrust-g2-tls-cn-rsa4096-sha256-2022-ca1.pem
 EXPOSE 8787
+FROM runtime-base AS standalone
+COPY --from=standalone-server --chown=node:node /app/dist/app/viewer.js ./dist/app/viewer.js
+COPY docker/standalone.yaml /app/config/standalone.yaml
+COPY docker/compose.hub.yaml /app/compose.yaml
+ENV WEIBO_CHAT_CONFIG=/app/config/standalone.yaml
+USER node
+CMD ["node", "dist/app/viewer.js"]
+
+FROM runtime-base AS runtime
+COPY --from=builder --chown=node:node /app/dist/app/viewer.js /app/dist/app/lazycat-init.js ./dist/app/
 # The compiled initializer fixes new bind-root ownership then drops to uid 1000.
 ENTRYPOINT ["node", "dist/app/lazycat-init.js"]
 CMD ["viewer"]
