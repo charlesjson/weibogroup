@@ -240,6 +240,17 @@ export const managedAccountSchema = {
   },
 } as const;
 
+export const readStateFields = {
+  readMessageId: nullableString,
+  readMessageTime: nullableInteger,
+  unreadCount: {
+    type: 'integer',
+    minimum: 0,
+    description: 'Visible archived messages after this owner’s reading position.',
+  },
+  firstUnreadMessageId: nullableString,
+} as const;
+
 export const groupSchema = {
   type: 'object',
   additionalProperties: false,
@@ -261,6 +272,7 @@ export const groupSchema = {
     'hasOpenGap',
   ],
   properties: {
+    ...readStateFields,
     accountId: { type: 'string' },
     groupId: { type: 'string' },
     name: { type: 'string' },

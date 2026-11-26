@@ -538,6 +538,23 @@ export class AiAnalysisJobsRepo {
     };
   }
 
+  async listRealtimeProgress(ownerIds: string[], since: number) {
+    const j = aiAnalysisJobs;
+    return this.db
+      .select({
+        ownerUserId: j.ownerUserId,
+        accountId: j.accountId,
+        groupId: j.groupId,
+        id: j.id,
+        status: j.status,
+        processedChunks: j.processedChunks,
+        totalChunks: j.totalChunks,
+        updatedAt: j.updatedAt,
+      })
+      .from(j)
+      .where(and(inArray(j.ownerUserId, ownerIds), sql`${j.updatedAt} >= ${since}`));
+  }
+
   async listQueued(limit: number, canRunWriteJobs = true): Promise<AiAnalysisJob[]> {
     const safeLimit: number = Math.max(1, Math.min(Math.floor(limit), 100));
     const rows = await this.db

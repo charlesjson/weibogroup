@@ -764,12 +764,54 @@ is sufficient for every read operation in the generated OpenAPI document;
 `recallGroupMessage` additionally require `api:write`.
 `api:write` is a separate scope and does not imply `api:read`.
 
+#### Chat updates and reading positions
+
+The signed-in Viewer subscribes to its selected group on `/ws?live=1&accountId=…&groupId=…`.
+It merges pushed messages by ID. Other groups receive sidebar summaries. On reconnect,
+a missing cursor overlap or a large batch, the Viewer catches up over HTTP.
+Task subscribers receive history, AI progress and export status changes. AI results and export files are fetched on demand.
+
+Each group in `listGroups` includes the owner’s `unreadCount`, `firstUnreadMessageId`,
+`readMessageId` and `readMessageTime`. Before the first read, all visible archived
+messages count as unread. Reading positions advance in chronological order across devices.
+A saved position survives closing the page and can locate the next unread message outside the latest window.
+`POST /api/v1/accounts/:accountId/groups/:groupId/read-position` takes `{"messageId":"…"}`
+and requires `api:write`. Reads through archive tools leave the position intact.
+`getMessageWindow` accepts an optional `afterMessageTime` (Unix seconds) alongside
+`afterMessageId` to resume even if the anchor has since been removed.
+
+#### Chat WebSocket for native clients
+
+Connect to `wss://<viewer-host>/api/v1/chat/ws` with the same
+`Authorization: Bearer <API Key>` upgrade header used for REST. A client
+configured with the Viewer URL and key can derive this address automatically.
+Use the native WebSocket transport in a WebView-based app so it can set the
+header. A missing or invalid key returns HTTP 401. A key without `api:read`
+returns HTTP 403.
+
+After the upgrade, the server sends `{"type":"ready"}`. The connection covers
+all groups belonging to the key's owner. A group change sends a JSON text frame
+such as `{"type":"group-updated","accountId":"a","groupId":"g","newestMessageId":"123"}`.
+`newestMessageId`, `lastMessageTime` and `source` are optional. The service
+checks account ownership and key validity before delivering updates. An
+expired or revoked key closes with code 1008 on its next eligible delivery.
+
+On `ready` and on each group change, refresh the relevant group through
+`GET /api/v1/messages/window` with `accountId` and `groupId`. On first open,
+omit the anchor for the latest window. To catch up after a disconnect, pass
+the last **locally stored** message ID as `afterMessageId`, page forward, and
+merge by message ID. Refresh visible messages too when reconciling recalls
+or updated quotes. Treat events as refresh hints that can repeat or arrive
+out of order. The socket has no replay buffer. To send text, images, or MP4
+and to recall a message, use the REST operations below with `api:write`.
+
 External AI endpoints with their OpenAPI operation IDs:
 
 | operationId | Endpoint | Purpose |
 |-------------|----------|---------|
 | `listAccounts` | `GET /api/v1/accounts` | Cursor-page monitored accounts and their group/message totals. Start discovery here. |
 | `listGroups` | `GET /api/v1/groups` | Cursor-page groups with message coverage and crawl-gap flags (`hasOpenGap`, `openGapCount`). |
+| `markGroupRead` | `POST /api/v1/accounts/:accountId/groups/:groupId/read-position` | Advance the owner’s group reading position and return the remaining unread count. |
 | `listGroupMembers` | `GET /api/v1/accounts/:accountId/groups/:groupId/members` | Offset-page stored member profiles for one account/group pair. |
 | `listUsers` | `GET /api/v1/users` | Offset-page scraped profiles in the Token owner's data, optionally narrowed by account/group membership. |
 | `getUsersBatch` | `POST /api/v1/users/batch` | Read up to 200 profiles in one call and report missing UIDs. |

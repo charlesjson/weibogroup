@@ -86,7 +86,15 @@ function onDragEnd(): void {
           <span class="tracked-mark" :class="{ on: group.active }">{{
             group.active ? '●' : Number(group.tracked) ? '◌' : '○'
           }}</span>
-          <strong>{{ group.name }}</strong>
+          <span class="group-title">
+            <strong>{{ group.name }}</strong>
+            <span
+              v-if="group.unreadCount"
+              class="unread-count"
+              :aria-label="$t('viewer.unreadCount', { count: group.unreadCount })"
+              >{{ group.unreadCount }}</span
+            >
+          </span>
           <div class="muted">
             {{
               $t('viewer.groupStats', {
@@ -204,6 +212,28 @@ function onDragEnd(): void {
 .group-button.active {
   background: var(--color-panel);
   box-shadow: inset 3px 0 0 var(--color-accent);
+}
+
+.group-title {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+.group-title strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.unread-count {
+  flex-shrink: 0;
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 10px;
+  background: var(--color-accent);
+  color: white;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .tracked-mark {

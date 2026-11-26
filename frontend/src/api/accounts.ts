@@ -131,3 +131,15 @@ export async function listUserProfiles(
   });
   return { users: data.users ?? [], total: data.total ?? data.users?.length ?? 0 };
 }
+
+export function markGroupRead(accountId: string, groupId: string, messageId: string) {
+  return fetchJson<import('@backend/types').GroupReadState>(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/read-position`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ messageId }),
+      keepalive: true,
+    },
+  );
+}

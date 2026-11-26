@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useWebSocket } from '../composables/useWebSocket';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
@@ -144,6 +145,7 @@ async function toggleExpanded(id: string): Promise<void> {
   }
 }
 onUnmounted(() => {
+  clearTimeout(refreshTimer);
   expansionRevision++;
 });
 
@@ -211,9 +213,30 @@ watch([kind, status], () => {
   void load();
 });
 
+let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleRefresh() {
+  if (document.hidden || refreshTimer) return;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = undefined;
+    void load();
+  }, 100);
+}
+const liveJobs = useWebSocket(
+  (event) => {
+    if (event.type !== 'task-updated' || event.task !== 'ai') return;
+    const row = jobs.value.find((job) => job.id === event.id);
+    if (!row || row.status !== event.status) {
+      scheduleRefresh();
+      return;
+    }
+    row.processedChunks = event.processedChunks ?? row.processedChunks;
+    row.totalChunks = event.totalChunks ?? row.totalChunks;
+  },
+  { tasks: true, ready: scheduleRefresh },
+);
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 function onVisibilityChange(): void {
-  if (!document.hidden && hasActiveJobs.value && !loading.value) void load();
+  if (!document.hidden) scheduleRefresh();
 }
 
 onMounted(() => {
@@ -221,7 +244,7 @@ onMounted(() => {
   document.addEventListener('visibilitychange', onVisibilityChange);
   pollTimer = setInterval(() => {
     if (document.hidden) return;
-    if (hasActiveJobs.value && !loading.value) void load();
+    if (!liveJobs.value && hasActiveJobs.value && !loading.value) void load();
   }, 4000);
 });
 onUnmounted(() => {

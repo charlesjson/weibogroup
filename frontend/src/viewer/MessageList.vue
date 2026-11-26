@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, nextTick } from 'vue';
+import { ref, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import MessageItem from './MessageItem.vue';
 import SystemMessage from './SystemMessage.vue';
 import type { Message, ScrollSnapshot } from '../types';
@@ -11,9 +11,12 @@ const props = defineProps<{
   loading?: boolean;
   selectionMode?: boolean;
   selectedMessageIds?: Set<string>;
+  firstUnreadId?: string | null;
 }>();
 
 const emit = defineEmits<{
+  (e: 'read-visible', last: Message, includesUnread: boolean, interacted: boolean): void;
+  (e: 'jump-unread'): void;
   (e: 'load-older'): void;
   (e: 'load-newer'): void;
   (e: 'anchor-click', message: Message): void;
@@ -119,7 +122,68 @@ function scrollToTop(): void {
   emit('load-older');
 }
 
+let frame = 0;
+let interacted = false;
+function observeVisible(): void {
+  if (frame) cancelAnimationFrame(frame);
+  frame = requestAnimationFrame(() => {
+    frame = 0;
+    const el = containerRef.value;
+    if (!el || props.loading || document.hidden || !document.hasFocus() || !el.clientHeight) return;
+    const { top, bottom } = el.getBoundingClientRect();
+    const rows = el.querySelectorAll<HTMLElement>('.message-row');
+    // Locate the last row reached by the viewport without measuring the whole archive.
+    let low = 0,
+      high = rows.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (rows[mid].getBoundingClientRect().top < bottom - 1) low = mid + 1;
+      else high = mid;
+    }
+    let last: Message | undefined;
+    let includesUnread = false;
+    for (let i = low - 1; i >= 0; i--) {
+      const rect = rows[i].getBoundingClientRect();
+      if (rect.bottom <= top) break;
+      const msg = props.messages[i];
+      if (!msg || msg.delivery) continue;
+      if (!last && (rect.bottom <= bottom + 1 || rect.top <= top + 1)) last = msg;
+      if (msg.messageId === props.firstUnreadId) includesUnread = true;
+    }
+    if (last) emit('read-visible', last, includesUnread, interacted);
+    interacted = false;
+  });
+}
+function userScroll(): void {
+  interacted = true;
+  observeVisible();
+}
+function revealUnread(id: string): boolean {
+  const target = containerRef.value?.querySelector<HTMLElement>(`#message-${CSS.escape(id)}`);
+  if (!target) return false;
+  target.scrollIntoView({ block: 'start', behavior: 'instant' });
+  target.classList.add('message-highlight');
+  setTimeout(() => target.classList.remove('message-highlight'), 2200);
+  observeVisible();
+  return true;
+}
+let resize: ResizeObserver | undefined;
+onMounted(() => {
+  document.addEventListener('visibilitychange', observeVisible);
+  window.addEventListener('focus', observeVisible);
+  resize = new ResizeObserver(observeVisible);
+  if (containerRef.value) resize.observe(containerRef.value);
+});
+onUnmounted(() => {
+  resize?.disconnect();
+  cancelAnimationFrame(frame);
+  document.removeEventListener('visibilitychange', observeVisible);
+  window.removeEventListener('focus', observeVisible);
+});
+watch([() => props.messages, () => props.loading], observeVisible, { flush: 'post' });
+
 function onScroll(): void {
+  observeVisible();
   const el = containerRef.value;
   if (!el) return;
   showScrollToBottom.value = !isNearBottom();
@@ -142,6 +206,7 @@ function onScroll(): void {
 }
 
 function onWheel(event: WheelEvent): void {
+  userScroll();
   const el = containerRef.value;
   if (!el) return;
   if (event.deltaY < 0 && el.scrollTop <= 0) {
@@ -165,17 +230,26 @@ function stickToBottom(): void {
   forceBottom = true;
 }
 
-defineExpose({ captureSnapshot, stickToBottom });
+defineExpose({ captureSnapshot, stickToBottom, revealUnread });
 </script>
 
 <template>
   <div class="messages-wrapper">
     <slot name="toolbar" />
     <div class="message-scroll-area">
-      <div class="messages" ref="containerRef" @scroll.passive="onScroll" @wheel.passive="onWheel">
+      <div
+        class="messages"
+        ref="containerRef"
+        @pointerdown="userScroll"
+        @keydown="userScroll"
+        @scroll.passive="onScroll"
+        @wheel.passive="onWheel"
+      >
         <div v-if="historyHint" class="history-hint">{{ historyHint }}</div>
         <div v-if="loading && !messages.length" class="empty-state">{{ $t('common.loading') }}</div>
-        <div v-else-if="!messages.length" class="empty-state">{{ $t('viewer.noMatchingMessages') }}</div>
+        <div v-else-if="!messages.length && !historyHint" class="empty-state">
+          {{ $t('viewer.noMatchingMessages') }}
+        </div>
         <div
           v-for="msg in messages"
           :key="msg.messageId"
@@ -210,6 +284,9 @@ defineExpose({ captureSnapshot, stickToBottom });
           />
         </div>
       </div>
+      <button v-if="firstUnreadId" type="button" class="jump-unread" @click="emit('jump-unread')">
+        {{ $t('viewer.firstUnread') }}
+      </button>
       <Transition name="scroll-btn">
         <button
           v-if="showScrollToTop"
@@ -235,6 +312,18 @@ defineExpose({ captureSnapshot, stickToBottom });
 </template>
 
 <style scoped>
+.jump-unread {
+  position: absolute;
+  right: 14px;
+  bottom: 54px;
+  padding: 6px 10px;
+  border-radius: 14px;
+  border: 1px solid var(--color-line);
+  background: var(--color-surface);
+  color: var(--color-accent);
+  cursor: pointer;
+}
+
 .messages-wrapper {
   position: relative;
   display: flex;

@@ -79,3 +79,95 @@ test('realtime polling never overlaps a slow refresh and resumes after failure',
     clearInterval(timer);
   }
 });
+
+test('a group first seen after the polling baseline notifies the connected chat client', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const group = { accountId: 'a', groupId: 'new', newestMessageId: '1', messageCount: 1 };
+  const rows: Array<typeof group> = [];
+  const context = {
+    websocketClients: new Set(),
+    db: {
+      accounts: { getAccount: async () => ({ ownerUserId: 'owner' }) },
+      groups: { listGroupRealtimeStates: async () => rows, listRecentHistoryJobs: async () => [] },
+      apiTokens: { activeReadTokenIds: async () => new Set([7]) },
+    },
+  } as unknown as ViewerContext;
+  const sent: unknown[] = [];
+  const socket = {
+    readyState: 1,
+    send: (raw: string) => sent.push(JSON.parse(raw)),
+    on() {},
+  } as unknown as WebSocket;
+  const realtime = createRealtimeBroadcaster(context);
+  realtime.registerConnection(socket, { ownerUserId: 'owner', tokenId: 7 });
+  const timer = realtime.startPollingFallback(10);
+  t.after(() => clearInterval(timer));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  rows.push(group);
+  t.mock.timers.tick(10);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent, [
+    { type: 'ready' },
+    { type: 'group-updated', accountId: 'a', groupId: 'new', newestMessageId: '1', source: 'db-poll' },
+  ]);
+});
+
+test('AI progress is checked once for subscribed owners and each transition is sent once', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const row = {
+    ownerUserId: 'reader',
+    id: 'job',
+    accountId: 'a',
+    groupId: 'g',
+    status: 'running',
+    processedChunks: 0,
+    totalChunks: 2,
+    updatedAt: 0,
+  };
+  let queries = 0;
+  const context = {
+    websocketClients: new Set(),
+    db: {
+      auth: { activeSessionTokenHashes: async () => new Set(['s']) },
+      aiAnalysisJobs: {
+        listRealtimeProgress: async (owners: string[]) => {
+          queries++;
+          assert.deepEqual(owners, ['reader']);
+          return [row];
+        },
+      },
+    },
+  } as unknown as ViewerContext;
+  const api = createRealtimeBroadcaster(context);
+  const timer = api.startTaskUpdates();
+  t.after(() => clearInterval(timer));
+  const tick = async () => {
+    t.mock.timers.tick(2000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+  await tick();
+  assert.equal(queries, 0);
+  const frames: Array<{ status?: string; processedChunks?: number }> = [];
+  const socket = {
+    readyState: 1,
+    on() {},
+    send(text: string) {
+      frames.push(JSON.parse(text));
+    },
+  } as unknown as WebSocket;
+  api.registerConnection(socket, { ownerUserId: 'reader', sessionTokenHash: 's' }, { jobs: true });
+  await tick();
+  await tick();
+  row.processedChunks = 1;
+  await tick();
+  row.status = 'succeeded';
+  await tick();
+  assert.deepEqual(
+    frames.slice(1).map((f) => [f.status, f.processedChunks]),
+    [
+      ['running', 0],
+      ['running', 1],
+      ['succeeded', 1],
+    ],
+  );
+});

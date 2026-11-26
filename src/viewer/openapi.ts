@@ -126,7 +126,7 @@ export function createOpenApiOptions(): fastifySwagger.FastifyDynamicSwaggerOpti
           'plus background archive exports, existing keyword/sender monitors, owned collection tasks and notification diagnostics, and sending text and image messages to owned groups. Operations have stable operationId values. ' +
           'Send API tokens as Bearer credentials; ' +
           'message-send operations require the api:write token scope.',
-        version: '1.6.0',
+        version: '1.8.0',
       },
       servers: [{ url: '/', description: 'Current server' }],
       tags: [

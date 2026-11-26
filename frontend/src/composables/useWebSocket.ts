@@ -1,5 +1,5 @@
-import { onMounted, onUnmounted } from 'vue';
-import type { HistoryJobStatus, RealtimeEvent } from '../types';
+import { onMounted, onUnmounted, ref, watch } from 'vue';
+import type { HistoryJobStatus, ViewerEvent } from '../types';
 
 const HISTORY_JOB_STATUSES: ReadonlySet<HistoryJobStatus> = new Set<HistoryJobStatus>([
   'queued',
@@ -11,7 +11,7 @@ const HISTORY_JOB_STATUSES: ReadonlySet<HistoryJobStatus> = new Set<HistoryJobSt
   'canceled',
 ]);
 
-function isRealtimeEvent(value: unknown): value is RealtimeEvent {
+function isRealtimeEvent(value: unknown): value is ViewerEvent {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const record: Record<string, unknown> = value as Record<string, unknown>;
   if (record.type === 'group-updated') {
@@ -26,38 +26,104 @@ function isRealtimeEvent(value: unknown): value is RealtimeEvent {
       HISTORY_JOB_STATUSES.has(record.status as HistoryJobStatus)
     );
   }
+  if (record.type === 'task-updated') {
+    return (
+      (record.task === 'ai' || record.task === 'export') &&
+      typeof record.id === 'string' &&
+      typeof record.accountId === 'string' &&
+      typeof record.groupId === 'string' &&
+      typeof record.status === 'string'
+    );
+  }
   if (record.type === 'account-status') {
     return typeof record.accountId === 'string' && typeof record.online === 'boolean';
   }
   return false;
 }
 
-export function useWebSocket(onEvent: (event: RealtimeEvent) => void): void {
-  let socket: WebSocket | null = null;
-  let destroyed = false;
+interface Options {
+  group?: () => { accountId: string | null; groupId: string | null };
+  tasks?: boolean | (() => boolean);
+  ready?: () => void;
+}
+const listeners = new Map<(event: ViewerEvent) => void, Options>();
+const live = ref(false);
+let socket: WebSocket | null = null;
+let timer: number | undefined;
+let url = '';
 
-  function connect(): void {
-    if (destroyed) return;
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    socket = new WebSocket(`${protocol}//${window.location.host}/ws`);
-
-    socket.addEventListener('message', (event: MessageEvent<unknown>) => {
-      try {
-        const rawPayload: unknown = JSON.parse(String(event.data));
-        if (isRealtimeEvent(rawPayload)) onEvent(rawPayload);
-      } catch {
-        // ignore malformed frames
-      }
-    });
-
-    socket.addEventListener('close', () => {
-      if (!destroyed) window.setTimeout(connect, 3000);
-    });
+function connect(): void {
+  const params = new URLSearchParams({ live: '1' });
+  for (const options of listeners.values()) {
+    const group = options.group?.();
+    if (group?.accountId && group.groupId) {
+      params.set('accountId', group.accountId);
+      params.set('groupId', group.groupId);
+    }
+    if (typeof options.tasks === 'function' ? options.tasks() : options.tasks) params.set('jobs', '1');
   }
+  const target = listeners.size
+    ? `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws?${params}`
+    : '';
+  if (target === url && socket) return;
+  url = target;
+  clearTimeout(timer);
+  const previous = socket;
+  socket = null;
+  live.value = false;
+  previous?.close();
+  if (!target) return;
+  const current = new WebSocket(target);
+  socket = current;
+  current.onmessage = ({ data }) => {
+    if (socket !== current) return;
+    let event;
+    try {
+      event = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if (event?.type === 'ready') {
+      live.value = event.live === true;
+      for (const options of listeners.values()) options.ready?.();
+    } else if (isRealtimeEvent(event)) {
+      for (const notify of listeners.keys()) notify(event);
+    }
+  };
+  current.onclose = () => {
+    if (socket !== current) return;
+    socket = null;
+    live.value = false;
+    timer = window.setTimeout(connect, 3000);
+  };
+}
 
-  onMounted(connect);
-  onUnmounted(() => {
-    destroyed = true;
-    socket?.close();
+let scheduled = false;
+function scheduleConnect() {
+  if (scheduled) return;
+  scheduled = true;
+  queueMicrotask(() => {
+    scheduled = false;
+    connect();
   });
+}
+
+export function useWebSocket(onEvent: (event: ViewerEvent) => void, options: Options = {}) {
+  onMounted(() => {
+    listeners.set(onEvent, options);
+    scheduleConnect();
+  });
+  if (options.group)
+    watch(options.group, () => {
+      if (listeners.has(onEvent)) scheduleConnect();
+    });
+  if (typeof options.tasks === 'function')
+    watch(options.tasks, () => {
+      if (listeners.has(onEvent)) scheduleConnect();
+    });
+  onUnmounted(() => {
+    listeners.delete(onEvent);
+    scheduleConnect();
+  });
+  return live;
 }

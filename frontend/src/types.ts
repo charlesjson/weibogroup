@@ -22,6 +22,7 @@ export type {
   HistoryJobUpdateEvent,
   AccountStatusEvent,
   RealtimeEvent,
+  ViewerEvent,
   ApiQuote as Quote,
   ApiAsset as Asset,
   ApiAssetMetadata as AssetMetadata,

@@ -69,6 +69,7 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
+      '/api/v1/chat/ws': { target: 'ws://localhost:8787', ws: true },
       '/api': { target: 'http://localhost:8787' },
       '/ws': { target: 'ws://localhost:8787', ws: true },
     },

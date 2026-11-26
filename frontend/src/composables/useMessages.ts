@@ -1,3 +1,4 @@
+import { compareMessageId } from '@backend/utils/message-id';
 import { ref, onUnmounted, type Ref } from 'vue';
 import { listMessages, messageContext, messageWindow, messagesByKeys } from '../api/messages';
 import { createLatestTask } from '../utils/latest-task';
@@ -41,7 +42,7 @@ export interface MessagesComposable {
     accountId: string,
     groupId: string,
   ) => { shouldRefresh: boolean };
-  loadNewer: (accountId: string, groupId: string) => Promise<boolean>;
+  loadNewer: (accountId: string, groupId: string, catchUp?: boolean) => Promise<boolean>;
   refreshQuotes: () => Promise<void>;
 }
 
@@ -49,9 +50,10 @@ function compareMessages(a: Message, b: Message): number {
   const timeA = Number(a.messageTime ?? 0);
   const timeB = Number(b.messageTime ?? 0);
   if (timeA !== timeB) return timeA - timeB;
-  const idA = BigInt(String(a.messageId));
-  const idB = BigInt(String(b.messageId));
-  return idA < idB ? -1 : idA > idB ? 1 : 0;
+  return (
+    compareMessageId(a.messageId, b.messageId) ||
+    (a.messageId < b.messageId ? -1 : a.messageId > b.messageId ? 1 : 0)
+  );
 }
 
 export function useMessages(): MessagesComposable {
@@ -72,6 +74,7 @@ export function useMessages(): MessagesComposable {
   // mid-flight — otherwise a slow loadOlder could merge a previous group's
   // messages into the newly-selected group's list.
   let generation = 0;
+  let newerRequest: Promise<boolean> | null = null;
   let hintTimer: ReturnType<typeof setTimeout> | null = null;
   const quoteKey = (message: Message): string =>
     JSON.stringify([message.accountId, message.groupId, message.messageId]);
@@ -104,6 +107,7 @@ export function useMessages(): MessagesComposable {
   function reset(): void {
     quoteRefresh.cancel();
     generation += 1;
+    newerRequest = null;
     // A reset can happen while an older request is still in flight (for
     // example when switching groups quickly). Clear the visible busy state
     // immediately; the generation checks below keep the old request from
@@ -136,6 +140,7 @@ export function useMessages(): MessagesComposable {
   }
 
   onUnmounted(() => {
+    generation++;
     quoteRefresh.cancel();
     if (hintTimer !== null) clearTimeout(hintTimer);
   });
@@ -174,7 +179,7 @@ export function useMessages(): MessagesComposable {
           q: opts.searchQuery,
           limit: String(INITIAL_LIMIT),
         });
-        const data: Awaited<ReturnType<typeof listMessages>> = await listMessages(params);
+        const data = await listMessages(params);
         if (gen !== generation) return;
         searchNextCursor.value = data.nextCursor;
         setMessages(data.messages, 'replace');
@@ -207,6 +212,8 @@ export function useMessages(): MessagesComposable {
       const data: Message[] = await messageWindow(params);
       if (gen !== generation) return;
       setMessages(data, 'replace');
+    } catch (error) {
+      if (gen === generation) throw error;
     } finally {
       // Only clear if no newer load superseded this one (which owns the flag).
       if (gen === generation) initialLoading.value = false;
@@ -231,7 +238,7 @@ export function useMessages(): MessagesComposable {
           limit: String(PAGE_SIZE),
           cursor: searchNextCursor.value,
         });
-        const data: Awaited<ReturnType<typeof listMessages>> = await listMessages(params);
+        const data = await listMessages(params);
         if (gen !== generation) return { snapshot: null };
         searchNextCursor.value = data.nextCursor;
         if (data.messages.length) {
@@ -322,8 +329,23 @@ export function useMessages(): MessagesComposable {
     return { shouldRefresh: Boolean(event.fetchedCount) };
   }
 
-  async function loadNewer(accountId: string, groupId: string): Promise<boolean> {
-    if (loadingNewer.value || initialLoading.value) return false;
+  async function loadNewer(accountId: string, groupId: string, catchUp = false): Promise<boolean> {
+    const gen = generation;
+    if (newerRequest) {
+      const changed = await newerRequest;
+      if (!catchUp || gen !== generation) return changed;
+    }
+    if (initialLoading.value || gen !== generation) return false;
+    const request = readNewer(accountId, groupId, catchUp);
+    newerRequest = request;
+    try {
+      return await request;
+    } finally {
+      if (newerRequest === request) newerRequest = null;
+    }
+  }
+
+  async function readNewer(accountId: string, groupId: string, catchUp: boolean): Promise<boolean> {
     if (!newestId.value) {
       await fetchWindow(accountId, groupId);
       return messages.value.length > 0;
@@ -331,19 +353,24 @@ export function useMessages(): MessagesComposable {
     const gen: number = generation;
     loadingNewer.value = true;
     try {
-      const params: URLSearchParams = new URLSearchParams({
-        accountId,
-        groupId,
-        afterMessageId: newestId.value,
-        limit: String(PAGE_SIZE),
-      });
-      const data: Message[] = await messageWindow(params);
-      if (gen !== generation) return false; // group switched mid-fetch
-      const newer = data;
-      if (newer.length) {
+      let changed = false;
+      do {
+        const anchor: string = newestId.value!;
+        const params = new URLSearchParams({
+          accountId,
+          groupId,
+          afterMessageId: anchor,
+          limit: String(PAGE_SIZE),
+        });
+        const lastTime = messages.value.at(-1)?.messageTime;
+        if (lastTime != null) params.set('afterMessageTime', String(lastTime));
+        const newer = await messageWindow(params);
+        if (gen !== generation || !newer.length) return changed;
         setMessages(newer, 'merge');
-        return true;
-      }
+        changed = true;
+        if (newer.length < PAGE_SIZE || newestId.value === anchor) break;
+      } while (catchUp);
+      return changed;
     } catch (error) {
       console.error('load newer messages failed', error);
     } finally {

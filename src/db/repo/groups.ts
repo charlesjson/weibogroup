@@ -3,7 +3,15 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { compareMessageId } from '../../utils/message-id.js';
 import { boundOperationalErrorText } from '../../utils/error-summary.js';
 import { requireQueryMessagesCount } from '../../weibo/urls.js';
-import { accounts, crawlSessions, groups, groupMessageCounts, historyJobs, messages } from '../schema.js';
+import {
+  accounts,
+  crawlSessions,
+  groups,
+  groupMessageCounts,
+  groupReadPositions,
+  historyJobs,
+  messages,
+} from '../schema.js';
 
 const incomingGroupRawIsMeaningfullyDifferent: SQL = sql`
   (
@@ -36,6 +44,24 @@ const firstVisibleTime = sql<number | null>`(SELECT message_time FROM messages m
 const lastVisibleTime = sql<number | null>`(SELECT message_time FROM messages m
   WHERE m.account_id = ${groups.accountId} AND m.group_id = ${groups.groupId}
     AND m.is_deleted = 0 AND m.message_time IS NOT NULL ORDER BY message_time DESC LIMIT 1)`;
+
+const readScope = and(
+  eq(groupReadPositions.accountId, groups.accountId),
+  eq(groupReadPositions.groupId, groups.groupId),
+  eq(groupReadPositions.ownerUserId, accounts.ownerUserId),
+);
+const unreadRange = sql`m.account_id = ${groups.accountId} AND m.group_id = ${groups.groupId} AND m.is_deleted = 0
+  AND (coalesce(m.message_time,0), ${messageIdOrderExpr(sql`m.message_id`)}, m.message_id) >
+    (coalesce(${groupReadPositions.messageTime},-1), ${messageIdOrderExpr(groupReadPositions.messageId)}, ${groupReadPositions.messageId})`;
+const readFields = {
+  readMessageId: groupReadPositions.messageId,
+  readMessageTime: groupReadPositions.messageTime,
+  unreadCount:
+    sql<number>`CASE WHEN ${groupReadPositions.messageId} IS NULL THEN coalesce(${groupMessageCounts.messageCount},0)
+    ELSE (SELECT count(*) FROM messages m WHERE ${unreadRange}) END`.mapWith(Number),
+  firstUnreadMessageId: sql<string | null>`(SELECT m.message_id FROM messages m WHERE ${unreadRange}
+    ORDER BY coalesce(m.message_time,0), ${messageIdOrderExpr(sql`m.message_id`)}, m.message_id LIMIT 1)`,
+};
 
 /**
  * Lease-fencing credential for a terminal history-job transition. Carries the
@@ -319,6 +345,7 @@ export class GroupsRepo {
     }
     const rows = await this.db
       .select({
+        ...readFields,
         accountId: groups.accountId,
         groupId: groups.groupId,
         name: groups.name,
@@ -334,6 +361,7 @@ export class GroupsRepo {
       })
       .from(groups)
       .innerJoin(accounts, eq(accounts.accountId, groups.accountId))
+      .leftJoin(groupReadPositions, readScope)
       .leftJoin(
         groupMessageCounts,
         and(
@@ -371,7 +399,45 @@ export class GroupsRepo {
     };
   }
 
-  async listGroupRealtimeStates(accountId?: string): Promise<GroupRealtimeState[]> {
+  async readState(owner: string, accountId: string, groupId: string) {
+    const [row] = await this.db
+      .select(readFields)
+      .from(groups)
+      .innerJoin(accounts, eq(accounts.accountId, groups.accountId))
+      .leftJoin(groupReadPositions, readScope)
+      .leftJoin(
+        groupMessageCounts,
+        and(
+          eq(groupMessageCounts.accountId, groups.accountId),
+          eq(groupMessageCounts.groupId, groups.groupId),
+        ),
+      )
+      .where(
+        and(eq(accounts.ownerUserId, owner), eq(groups.accountId, accountId), eq(groups.groupId, groupId)),
+      );
+    return row;
+  }
+
+  async markRead(owner: string, accountId: string, groupId: string, messageId: string) {
+    const result = await this.db.execute<{ found: boolean; advanced: boolean }>(sql`
+      WITH candidate AS (
+        SELECT a.owner_user_id,m.account_id,m.group_id,m.message_id,coalesce(m.message_time,0) AS message_time
+        FROM messages m JOIN accounts a ON a.account_id=m.account_id
+        WHERE a.owner_user_id=${owner} AND m.account_id=${accountId} AND m.group_id=${groupId}
+          AND m.message_id=${messageId} AND m.is_deleted=0
+      ), advanced AS (
+        INSERT INTO group_read_positions AS r (owner_user_id,account_id,group_id,message_id,message_time)
+        SELECT * FROM candidate
+        ON CONFLICT (owner_user_id,account_id,group_id) DO UPDATE
+        SET message_id=excluded.message_id, message_time=excluded.message_time
+        WHERE (r.message_time,${messageIdOrderExpr(sql`r.message_id`)},r.message_id) <
+          (excluded.message_time,${messageIdOrderExpr(sql`excluded.message_id`)},excluded.message_id)
+        RETURNING 1
+      ) SELECT EXISTS(SELECT 1 FROM candidate) AS found, EXISTS(SELECT 1 FROM advanced) AS advanced`);
+    return result.rows[0];
+  }
+
+  async listGroupRealtimeStates(accountId?: string, groupId?: string): Promise<GroupRealtimeState[]> {
     const rows = await this.db
       .select({
         accountId: groups.accountId,
@@ -399,7 +465,12 @@ export class GroupsRepo {
           eq(groupMessageCounts.groupId, groups.groupId),
         ),
       )
-      .where(accountId ? eq(groups.accountId, accountId) : undefined)
+      .where(
+        and(
+          accountId ? eq(groups.accountId, accountId) : undefined,
+          groupId ? eq(groups.groupId, groupId) : undefined,
+        ),
+      )
       .orderBy(asc(groups.accountId), asc(groups.groupId))
       .execute();
     return rows.map((row) => ({

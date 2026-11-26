@@ -21,6 +21,7 @@ import AiPanel from './AiPanel.vue';
 import ContextMenu from './ContextMenu.vue';
 import ImageLightbox from '../components/ImageLightbox.vue';
 import { useAccounts } from '../composables/useAccounts';
+import { useGroupReading } from '../composables/useGroupReading';
 import { useGroups } from '../composables/useGroups';
 import { useMessages } from '../composables/useMessages';
 import { useWebSocket } from '../composables/useWebSocket';
@@ -32,12 +33,14 @@ import { localizedError } from '../utils/api';
 import { downloadBlob } from '../utils/download';
 import { formatTime } from '../utils/format';
 import { buildSelectedMessageExport, type SelectedMessageExportFormat } from '../utils/message-export';
-import type { Account, Group, Message, RealtimeEvent, SearchResult } from '../types';
+import type { Account, Group, Message, ViewerEvent, SearchResult } from '../types';
 
 const { accounts, loadAccounts, handleAccountStatus, reorderAccounts } = useAccounts();
 const { groups, loadGroups, setTracked, reorderGroups } = useGroups();
 const {
   messages,
+  newestId,
+  setMessages,
   historyHint,
   initialLoading,
   reset,
@@ -264,6 +267,21 @@ const activeGroup = computed<Group | undefined>(() =>
   groups.value.find((g) => g.groupId === activeGroupId.value),
 );
 
+const readPosition = useGroupReading({
+  activeGroup,
+  groups,
+  initialLoading,
+  messages,
+  readingSearch: () => Boolean(searchQuery.value || pendingSearchQuery.value || focusMessageId.value),
+  reveal: (id) => messageListRef.value?.revealUnread(id) ?? false,
+  loadContext: (accountId, groupId, id) => {
+    reset();
+    browsingContext.value = true;
+    return fetchWindow(accountId, groupId, { focusMessageId: id });
+  },
+  report: (error) => setHint(localizedError(error)),
+});
+
 const topbarTitle = computed(() => activeGroup.value?.name ?? t('viewer.selectGroup'));
 const topbarMeta = computed(() => {
   const acc = activeAccount.value;
@@ -276,10 +294,12 @@ function syncToUrl(): void {
   syncUrlToState(activeAccountId.value, activeGroupId.value, focusMessageId.value);
 }
 
+const browsingContext = ref(false);
 async function loadMessages(options: { focusSearch?: SearchResult['search'] } = {}): Promise<void> {
   const accountId = activeAccountId.value;
   const groupId = activeGroupId.value;
   if (!accountId || !groupId) return;
+  browsingContext.value = Boolean(focusMessageId.value || searchQuery.value);
   await fetchWindow(accountId, groupId, {
     focusMessageId: focusMessageId.value,
     searchQuery: searchQuery.value,
@@ -373,7 +393,7 @@ async function onLoadNewer(forceBottom = false): Promise<void> {
   if (!accountId || !groupId || searchQuery.value || pendingSearchQuery.value) return;
   if (forceBottom) messageListRef.value?.stickToBottom();
   await loadNewer(accountId, groupId);
-  if (forceBottom) await loadGroups(accountId);
+  if (forceBottom && !liveUpdates.value) await loadGroups(accountId);
 }
 
 async function onViewInContext(message: Message): Promise<void> {
@@ -787,33 +807,80 @@ async function loadViewer(): Promise<void> {
   }
 }
 
-useWebSocket((event: RealtimeEvent) => {
-  if (event.type === 'account-status') {
-    handleAccountStatus(event);
-    return;
+let catchUpPending = false;
+let catchUpRunning = false;
+async function catchUpMessages(): Promise<void> {
+  if (browsingContext.value) return;
+  catchUpPending = true;
+  if (catchUpRunning || initialLoading.value) return;
+  catchUpRunning = true;
+  try {
+    while (catchUpPending) {
+      catchUpPending = false;
+      if (!activeAccountId.value || !activeGroupId.value || searchQuery.value || pendingSearchQuery.value)
+        break;
+      await loadNewer(activeAccountId.value, activeGroupId.value, true);
+    }
+  } finally {
+    catchUpRunning = false;
   }
-
-  if (event.accountId !== activeAccountId.value) return;
-
-  if (event.type === 'history-job-updated') {
-    if (!activeGroupId.value || event.groupId !== activeGroupId.value) return;
-    const outcome = handleHistoryJobUpdate(event, event.accountId, event.groupId);
-    void loadGroups(event.accountId).catch(() => undefined);
-    if (outcome.shouldRefresh) void onLoadOlder();
-    return;
-  }
-
-  if (activeGroupId.value && event.groupId !== activeGroupId.value) {
-    void loadGroups(activeAccountId.value!).catch(() => undefined);
-    return;
-  }
-  if (event.source === 'history-job') {
-    void loadGroups(event.accountId).catch(() => undefined);
-    return;
-  }
-  if (event.source === 'quote-repair') void refreshQuotes();
-  if (!searchQuery.value && !pendingSearchQuery.value) void onLoadNewer(false);
+}
+watch(initialLoading, (loading) => {
+  if (!loading && catchUpPending) void catchUpMessages();
 });
+
+const liveUpdates = useWebSocket(
+  (event: ViewerEvent) => {
+    if (event.type === 'account-status') {
+      handleAccountStatus(event);
+      return;
+    }
+    if (event.accountId !== activeAccountId.value || event.type === 'task-updated') return;
+    if (event.type === 'history-job-updated') {
+      if (event.groupId !== activeGroupId.value) return;
+      const outcome = handleHistoryJobUpdate(event, event.accountId, event.groupId);
+      if (outcome.shouldRefresh) void onLoadOlder();
+      return;
+    }
+    const group = groups.value.find((g) => g.groupId === event.groupId);
+    if (group && event.unreadCount !== undefined) readPosition.apply(group, event, event.source === 'read-position');
+    if (event.source === 'read-position') return;
+    if (group && event.messageCount !== undefined) {
+      group.messageCount = event.messageCount;
+      group.lastMessageTime = event.lastMessageTime ?? null;
+    } else if (!group || event.groupId !== activeGroupId.value) {
+      void loadGroups(event.accountId).catch(() => undefined);
+    }
+    if (event.groupId !== activeGroupId.value || event.source === 'history-job') return;
+    if (event.source === 'quote-repair') void refreshQuotes();
+    if (searchQuery.value || pendingSearchQuery.value) return;
+    const delta = event.window;
+    if (
+      !initialLoading.value &&
+      !catchUpRunning &&
+      delta &&
+      ((delta.previousMessageId === null && !newestId.value) ||
+        (newestId.value &&
+          (newestId.value === delta.previousMessageId ||
+            delta.messages.some((m) => m.messageId === newestId.value))))
+    ) {
+      setMessages(delta.messages, 'merge');
+      if (newestId.value === event.newestMessageId) browsingContext.value = false;
+    } else if (!newestId.value && !initialLoading.value) {
+      void onLoadNewer();
+    } else {
+      void catchUpMessages();
+    }
+  },
+  {
+    group: () => ({ accountId: activeAccountId.value, groupId: activeGroupId.value }),
+    ready: () => {
+      if (activeAccountId.value) void loadGroups(activeAccountId.value).catch(() => undefined);
+      if (!newestId.value && !initialLoading.value && activeGroupId.value) void onLoadNewer();
+      else void catchUpMessages();
+    },
+  },
+);
 
 onMounted(() => {
   void loadViewer();
@@ -921,11 +988,16 @@ function onToggleAi(): void {
             :loading="initialLoading"
             :focus-message-id="focusMessageId"
             :history-hint="historyHint"
+            :first-unread-id="
+              !searchQuery && activeGroup?.unreadCount ? activeGroup.firstUnreadMessageId : null
+            "
+            @read-visible="readPosition.observe"
+            @jump-unread="readPosition.jump"
             :selection-mode="selectionMode"
             :selected-message-ids="selectedMessageIds"
             @toggle-selection="toggleMessageSelection"
             @load-older="onLoadOlder"
-            @load-newer="onLoadNewer"
+            @load-newer="(!liveUpdates || browsingContext) && onLoadNewer()"
             @anchor-click="onAnchorClick"
             @context-menu="onMessageContextMenu"
             @focus-consumed="onFocusConsumed"

@@ -1047,14 +1047,16 @@ export class MessagesRepo {
     }
 
     if (query.afterMessageId) {
-      const rows = await this.db
-        .select({ messageTime: messages.messageTime })
-        .from(messages)
-        .where(cursorWhere)
-        .limit(1);
-      const cursor = rows[0];
-      if (!cursor) return [];
-      const t = cursor.messageTime ?? 0;
+      let t = query.afterMessageTime;
+      if (t === undefined) {
+        const [cursor] = await this.db
+          .select({ messageTime: messages.messageTime })
+          .from(messages)
+          .where(cursorWhere)
+          .limit(1);
+        if (!cursor) return [];
+        t = cursor.messageTime ?? 0;
+      }
       return hydrateMessageRows(
         this.db,
         await queryMessages(

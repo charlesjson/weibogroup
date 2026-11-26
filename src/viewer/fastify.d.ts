@@ -11,9 +11,8 @@ declare module 'fastify' {
       userId: string;
       username: string;
       role: 'admin' | 'user';
-      credential: 'session' | 'api-token';
       sessionTokenHash?: string;
-    };
+    } & ({ credential: 'session' } | { credential: 'api-token'; tokenId: number });
     apiTokenAudit?: {
       tokenId: number;
       startedAtMs: number;

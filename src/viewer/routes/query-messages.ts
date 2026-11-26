@@ -295,7 +295,20 @@ export function registerMessagesQueryRoutes(
     resolveQueryRouteContract(boundary, getMessageWindowContract),
     {},
     async (request, reply) => {
-      const { accountId, groupId, limit = 80, beforeMessageId, afterMessageId, senderUid } = request.query;
+      const {
+        accountId,
+        groupId,
+        limit = 80,
+        beforeMessageId,
+        afterMessageId,
+        afterMessageTime,
+        senderUid,
+      } = request.query;
+      if (afterMessageTime !== undefined && !afterMessageId) {
+        return reply
+          .code(400)
+          .send(createApiError('INVALID_CURSOR', 'afterMessageTime requires afterMessageId'));
+      }
       if (beforeMessageId && afterMessageId) {
         reply.code(400);
         return createApiError(
@@ -311,6 +324,7 @@ export function registerMessagesQueryRoutes(
             limit,
             beforeMessageId,
             afterMessageId,
+            afterMessageTime,
             senderUid,
             ownerUserId: requirePrincipal(request).userId,
           }),

@@ -19,5 +19,12 @@ export interface ViewerContext {
   publicDir: string;
   exportJobsDir?: string;
   exportService?: ExportService;
+  notifyReadPosition?: (
+    owner: string,
+    accountId: string,
+    groupId: string,
+    state: import('../types.js').GroupReadState,
+  ) => void;
+  notifyTask?: (owner: string, event: import('../types.js').TaskUpdateEvent) => Promise<void>;
   websocketClients: Set<WebSocket>;
 }

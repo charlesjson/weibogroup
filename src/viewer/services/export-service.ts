@@ -1,3 +1,4 @@
+import { rootLogger } from '../../logger.js';
 import { join } from 'node:path';
 import type { ViewerContext } from '../context.js';
 import type { AdminExportQuery, AdminUserExportQuery } from '../contracts/admin.js';
@@ -22,7 +23,21 @@ export class ExportService {
   private readonly jobs: ExportJobs;
 
   constructor(private readonly context: ViewerContext) {
-    this.jobs = new ExportJobs(context.exportJobsDir ?? join(process.cwd(), 'data', 'exports'));
+    this.jobs = new ExportJobs(
+      context.exportJobsDir ?? join(process.cwd(), 'data', 'exports'),
+      (owner, job) => {
+        void context
+          .notifyTask?.(owner, {
+            type: 'task-updated',
+            task: 'export',
+            id: job.id,
+            accountId: job.accountId,
+            groupId: job.groupId,
+            status: job.status,
+          })
+          .catch((err) => rootLogger.warn({ err }, 'export notification failed'));
+      },
+    );
   }
 
   private async requireGroup(ownerUserId: string, accountId: string, groupId: string): Promise<void> {

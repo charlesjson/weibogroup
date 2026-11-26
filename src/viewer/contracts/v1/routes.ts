@@ -1,3 +1,4 @@
+import { readStateFields } from './resources.js';
 import { imageAiContracts } from '../images.js';
 import { collectionAiContracts } from '../collection.js';
 import { notificationDiagnosticContracts } from '../notification-diagnostics.js';
@@ -103,10 +104,14 @@ export interface MessageContextQuery extends AccountGroupParams {
   after?: number;
   raw?: '0' | '1';
 }
+export interface MarkGroupReadBody {
+  messageId: string;
+}
 export interface MessageWindowQuery extends AccountGroupParams {
   limit?: number;
   beforeMessageId?: string;
   afterMessageId?: string;
+  afterMessageTime?: number;
   senderUid?: string;
 }
 export interface MessageJumpQuery extends AccountGroupParams {
@@ -338,6 +343,7 @@ const exampleValues = {
   messageId: '5000123456789012',
   beforeMessageId: '5000123456789012',
   afterMessageId: '5000123456789013',
+  afterMessageTime: 1700000000,
   q: 'incident report',
   keyword: '故障',
   from: '2026-07-01',
@@ -544,6 +550,54 @@ export const listGroupsContract = defineAiRouteContract('listGroups', {
       cursor: DEFAULT_GROUP_CURSOR_EXAMPLE,
     },
     success: { groups: [groupExample], nextCursor: null },
+  },
+});
+
+export const markGroupReadContract = defineAiRouteContract('markGroupRead', {
+  method: 'POST',
+  path: '/accounts/:accountId/groups/:groupId/read-position',
+  schema: {
+    'x-weibogroup-capability': 'reading',
+    tags: ['accounts'],
+    summary: 'Advance the owner’s group reading position',
+    description:
+      'Mark visible archive messages through messageId as read. The position advances monotonically across devices.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId', 'groupId'],
+      properties: { accountId: accountIdSchema, groupId: groupIdSchema },
+    },
+    body: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['messageId'],
+      properties: { messageId: messageIdSchema },
+    },
+    response: {
+      200: {
+        type: 'object',
+        additionalProperties: false,
+        required: Object.keys(readStateFields),
+        properties: readStateFields,
+      },
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { ...parameterExamples('accountId', 'groupId'), messageId: '5000123456789013' },
+    errors: {
+      404: {
+        description: 'The visible message was not found in this owned group.',
+        example: { code: 'MESSAGE_NOT_FOUND', error: 'Message not found' },
+      },
+    },
+    success: {
+      readMessageId: '5000123456789013',
+      readMessageTime: 1700000000,
+      unreadCount: 0,
+      firstUnreadMessageId: null,
+    },
   },
 });
 
@@ -948,6 +1002,13 @@ export const getMessageWindowContract = defineAiRouteContract('getMessageWindow'
           ...messageIdSchema,
           description: 'Return messages newer than this ID; mutually exclusive with beforeMessageId.',
         },
+        afterMessageTime: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 2147483647,
+          description:
+            'Unix seconds of the saved afterMessageId. Together they resume in chronological order even if the anchor was deleted.',
+        },
         senderUid: {
           ...userIdSchema,
           description: 'Optional sender scope applied to both the cursor lookup and returned messages.',
@@ -963,6 +1024,7 @@ export const getMessageWindowContract = defineAiRouteContract('getMessageWindow'
       'limit',
       'beforeMessageId',
       'afterMessageId',
+      'afterMessageTime',
       'senderUid',
     ),
     success: { messages: [messageExample] },
@@ -1347,6 +1409,7 @@ export const v1Contracts = [
   listAccountsContract,
   listGroupsContract,
   listGroupMembersContract,
+  markGroupReadContract,
   listUsersContract,
   getUserProfileContract,
   getUsersBatchContract,

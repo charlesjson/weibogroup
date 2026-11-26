@@ -25,6 +25,30 @@ export interface GroupUpdateEvent {
   source?: string;
 }
 
+export interface GroupReadState {
+  readMessageId: string | null;
+  readMessageTime: number | null;
+  unreadCount: number;
+  firstUnreadMessageId: string | null;
+}
+export interface GroupWindowEvent extends GroupUpdateEvent, Partial<GroupReadState> {
+  messageCount?: number;
+  window?: { previousMessageId: string | null; messages: ApiMessage[] };
+}
+
+export interface TaskUpdateEvent {
+  type: 'task-updated';
+  task: 'ai' | 'export';
+  id: string;
+  accountId: string;
+  groupId: string;
+  status: string;
+  processedChunks?: number;
+  totalChunks?: number;
+}
+
+export type ViewerEvent = GroupWindowEvent | HistoryJobUpdateEvent | AccountStatusEvent | TaskUpdateEvent;
+
 export interface HistoryJobUpdateEvent {
   type: 'history-job-updated';
   id: number;
@@ -271,7 +295,7 @@ export interface ManagedApiAccount extends ApiAccount {
   profileDir: string;
 }
 
-export interface ApiGroup {
+export interface ApiGroup extends Partial<GroupReadState> {
   accountId: string;
   groupId: string;
   name: string;

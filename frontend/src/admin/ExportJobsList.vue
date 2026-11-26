@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useWebSocket } from '../composables/useWebSocket';
 import { onMounted, onUnmounted, ref, watch } from 'vue';
 import { downloadExportJob, listExportJobs, type ExportJob } from '../api/admin';
 import { localizedError } from '../utils/api';
@@ -9,6 +10,20 @@ const props = defineProps<{ refreshKey: number }>();
 const jobs = ref<ExportJob[]>([]);
 const errorMessage = ref('');
 const downloadingJobId = ref<string | null>(null);
+let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleRefresh() {
+  if (document.hidden || refreshTimer) return;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = undefined;
+    void refreshJobs();
+  }, 100);
+}
+const liveJobs = useWebSocket(
+  (event) => {
+    if (event.type === 'task-updated' && event.task === 'export') scheduleRefresh();
+  },
+  { tasks: true, ready: scheduleRefresh },
+);
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let refreshGeneration = 0;
 
@@ -32,11 +47,14 @@ watch(
 );
 onMounted(() => {
   void refreshJobs();
+  document.addEventListener('visibilitychange', scheduleRefresh);
   pollTimer = setInterval(() => {
-    void refreshJobs();
+    if (!liveJobs.value && !document.hidden) void refreshJobs();
   }, 5000);
 });
 onUnmounted(() => {
+  document.removeEventListener('visibilitychange', scheduleRefresh);
+  clearTimeout(refreshTimer);
   refreshGeneration++;
   if (pollTimer) clearInterval(pollTimer);
 });

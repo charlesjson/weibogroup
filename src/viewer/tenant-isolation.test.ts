@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { after, before, describe, test } from 'node:test';
 import Fastify, { type FastifyInstance } from 'fastify';
+import fastifyWebsocket from '@fastify/websocket';
+import type { GroupWindowEvent } from '../types.js';
 import type { AppConfig } from '../config.js';
 import { apiTokenPrefix, generateApiToken, hashApiToken } from '../api-token.js';
 import { generateSessionToken, hashSessionToken, USER_SESSION_COOKIE } from '../auth/session.js';
@@ -11,7 +14,8 @@ import type { ViewerContext } from './context.js';
 import { registerApiRoutes } from './routes/api.js';
 import { createAssetCache } from './services/asset-cache.js';
 import { createRealtimeBroadcaster } from './ws/realtime.js';
-import type { WebSocket } from 'ws';
+import { registerRealtimeRoutes } from './ws/routes.js';
+import { WebSocket } from 'ws';
 import { processAlertEvent } from '../notify/match-event.js';
 
 const config = {
@@ -72,7 +76,9 @@ const config = {
 describe('registered-user resource isolation', () => {
   let db: ChatDatabase;
   let app: FastifyInstance;
+  let address: string;
   let context: ViewerContext;
+  let realtime: ReturnType<typeof createRealtimeBroadcaster>;
   let adminId: string;
   let memberId: string;
   let adminCookie: string;
@@ -230,13 +236,132 @@ describe('registered-user resource isolation', () => {
       publicDir: '/tmp',
       websocketClients: new Set(),
     };
-    await registerApiRoutes(app, context, () => undefined);
-    await app.ready();
+    await app.register(fastifyWebsocket);
+    realtime = createRealtimeBroadcaster(context);
+    await registerApiRoutes(app, context, realtime.broadcast);
+    registerRealtimeRoutes(context, realtime);
+    address = await app.listen({ host: '127.0.0.1', port: 0 });
   });
 
   after(async () => {
     await app.close();
     await db.close();
+  });
+
+  test('reading positions count the exact visible suffix, advance monotonically and stay owner scoped', async () => {
+    const accountId = memberAccountId,
+      groupId = 'reading-test';
+    await db.groups.upsertGroup(accountId, groupId, 'reading');
+    const put = (id: string, time: number) =>
+      db.messages.upsertMessage({
+        accountId,
+        groupId,
+        messageId: id,
+        messageTime: time,
+        content: id,
+        rawJson: {},
+      });
+    await put('9', 100);
+    await put('10', 100);
+    await put('80000000000000001', 101);
+    const url = `/api/ui/accounts/${accountId}/groups/${groupId}/read-position`;
+    const mark = (id: string, cookie = memberCookie) =>
+      app.inject({ method: 'POST', url, headers: { cookie }, payload: { messageId: id } });
+    const list = async () => {
+      const resp = await app.inject({
+        url: `/api/ui/groups?accountId=${accountId}`,
+        headers: { cookie: memberCookie },
+      });
+      return resp.json().groups.find((g: { groupId: string }) => g.groupId === groupId);
+    };
+    assert.equal((await list()).unreadCount, 3);
+    assert.equal((await mark('9')).json().firstUnreadMessageId, '10');
+    await put('8', 95);
+    assert.equal((await list()).unreadCount, 2);
+    await Promise.all([mark('10'), mark('9')]);
+    const group = await list();
+    assert.equal(group.readMessageId, '10');
+    assert.equal(group.unreadCount, 1);
+    assert.equal(group.firstUnreadMessageId, '80000000000000001');
+    assert.equal((await mark('80000000000000001', adminCookie)).statusCode, 404);
+    const after = await app.inject({
+      url: `/api/ui/messages/window?accountId=${accountId}&groupId=${groupId}&afterMessageId=11&afterMessageTime=100`,
+      headers: { cookie: memberCookie },
+    });
+    assert.deepEqual(
+      after.json().messages.map((m: { messageId: string }) => m.messageId),
+      ['80000000000000001'],
+    );
+    assert.equal((await mark('80000000000000001')).json().unreadCount, 0);
+  });
+
+  test('live browser subscriptions send content only for the selected group and protect task notifications', async (t) => {
+    const open = async (cookie: string, group: string) => {
+      const socket = new WebSocket(
+        address.replace('http:', 'ws:') + `/ws?live=1&jobs=1&accountId=${memberAccountId}&groupId=${group}`,
+        { headers: { cookie, origin: address } },
+      );
+      const frames: Array<Record<string, unknown>> = [];
+      socket.on('message', (data) => frames.push(JSON.parse(data.toString())));
+      t.after(() => socket.terminate());
+      await once(socket, 'message', { signal: AbortSignal.timeout(3000) });
+      return { socket, frames };
+    };
+    const groupId = 'live-window-test';
+    await db.groups.upsertGroup(memberAccountId, groupId, 'live window');
+    const append = (messageId: string, messageTime: number) =>
+      db.messages.upsertMessage({
+        accountId: memberAccountId,
+        groupId,
+        messageId,
+        messageTime,
+        content: 'ws',
+        rawJson: { privateField: true },
+      });
+    await append('201', 201);
+    const current = await open(memberCookie, groupId);
+    const sidebar = await open(memberCookie, 'other-group');
+    const foreign = await open(adminCookie, groupId);
+    const readGroup = (socket: WebSocket) =>
+      new Promise<GroupWindowEvent>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('No group update')), 3000);
+        const receive = (data: Buffer) => {
+          const frame = JSON.parse(data.toString());
+          if (frame.type !== 'group-updated') return;
+          clearTimeout(timer);
+          socket.off('message', receive);
+          resolve(frame);
+        };
+        socket.on('message', receive);
+      });
+    const received = Promise.all([readGroup(current.socket), readGroup(sidebar.socket)]);
+    await realtime.broadcast({ type: 'group-updated', accountId: memberAccountId, groupId });
+    const [active, other] = await received;
+    assert.ok(active.window);
+    assert.equal(active.window.messages[0].messageId, '201');
+    assert.equal(active.window.messages[0].rawJson, undefined);
+    assert.equal(other.window, undefined);
+    assert.equal(other.unreadCount, 1);
+    await append('202', 202);
+    const update = readGroup(current.socket);
+    await realtime.broadcast({ type: 'group-updated', accountId: memberAccountId, groupId });
+    const next = await update;
+    assert.equal(next.window?.previousMessageId, '201');
+    assert.deepEqual(
+      next.window?.messages.map((row) => row.messageId),
+      ['202'],
+    );
+    const task = once(current.socket, 'message', { signal: AbortSignal.timeout(3000) });
+    await realtime.notifyTask(memberId, {
+      type: 'task-updated',
+      task: 'ai',
+      accountId: memberAccountId,
+      groupId,
+      id: 'job',
+      status: 'succeeded',
+    });
+    assert.equal(JSON.parse((await task)[0].toString()).id, 'job');
+    assert.ok(foreign.frames.every((f) => f.type === 'ready'));
   });
 
   test('AI tokens see only their owner accounts, messages, users and resource keys', async () => {
@@ -575,5 +700,77 @@ describe('registered-user resource isolation', () => {
     await new Promise<void>((resolve) => setTimeout(resolve, 20));
     assert.equal(adminSocket.messages.length, 1);
     assert.equal(adminSocket.closed, true);
+  });
+
+  test('chat sockets use a read token, isolate group hints and resume through the REST window', async (t) => {
+    const endpoint = address.replace('http:', 'ws:') + '/api/v1/chat/ws';
+    const newToken = async (scope: 'api:read' | 'api:write') => {
+      const key = generateApiToken();
+      const token = await db.apiTokens.create({
+        ownerUserId: memberId,
+        name: 'chat client',
+        tokenHash: hashApiToken(key),
+        prefix: apiTokenPrefix(key),
+        scopes: [scope],
+      });
+      return { headers: { authorization: `Bearer ${key}` }, id: token.id };
+    };
+    const writeOnly = await newToken('api:write');
+    const member = await newToken('api:read');
+    const open = async (headers: Record<string, string>) => {
+      const socket = new WebSocket(endpoint, { headers, handshakeTimeout: 3000 });
+      const frames: unknown[] = [];
+      socket.on('message', (raw) => frames.push(JSON.parse(raw.toString())));
+      await once(socket, 'message', { signal: AbortSignal.timeout(5000) });
+      t.after(() => socket.terminate());
+      assert.deepEqual(frames, [{ type: 'ready' }]);
+      return { socket, frames };
+    };
+    await assert.rejects(open({ cookie: memberCookie }), /401/);
+    await assert.rejects(open(writeOnly.headers), /403/);
+    const first = await open(member.headers);
+    const event = { type: 'group-updated', accountId: memberAccountId, groupId: 'member-group' } as const;
+    const received = once(first.socket, 'message', { signal: AbortSignal.timeout(5000) });
+    await realtime.broadcast({ ...event, accountId: 'admin-account', groupId: 'admin-group' });
+    await realtime.broadcast({ type: 'account-status', accountId: memberAccountId, online: true });
+    await realtime.broadcast(event);
+    await received;
+    assert.deepEqual(first.frames, [{ type: 'ready' }, event]);
+    const disconnected = once(first.socket, 'close');
+    first.socket.close();
+    await disconnected;
+
+    await db.messages.upsertMessage({
+      accountId: memberAccountId,
+      groupId: 'member-group',
+      messageId: '101',
+      messageTime: 2_000_000_000,
+      content: 'while offline',
+      rawJson: {},
+    });
+    const second = await open(member.headers);
+    const query = new URLSearchParams({
+      accountId: memberAccountId,
+      groupId: 'member-group',
+      afterMessageId: 'member-message',
+    });
+    const window = await app.inject({ url: `/api/v1/messages/window?${query}`, headers: member.headers });
+    assert.equal(window.statusCode, 200);
+    assert.deepEqual(
+      window.json().messages.map((m: { messageId: string }) => m.messageId),
+      ['101'],
+    );
+
+    await db.apiTokens.revoke(memberId, member.id);
+    const closed = once(second.socket, 'close', { signal: AbortSignal.timeout(5000) });
+    await realtime.broadcast(event);
+    assert.equal((await closed)[0], 1008);
+    assert.deepEqual(second.frames, [{ type: 'ready' }]);
+    await assert.rejects(open(member.headers), /401/);
+    const audit = await db.apiTokens.listAuditLogs(memberId, member.id);
+    assert.equal(
+      audit.logs.filter((row) => row.route === '/api/v1/chat/ws' && row.statusCode === 101).length,
+      2,
+    );
   });
 });

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useWebSocket } from '../composables/useWebSocket';
 import { computed, onBeforeUnmount, ref, watch, type ComputedRef, type Ref } from 'vue';
 import {
   askAboutMessages,
@@ -9,7 +10,7 @@ import {
   type AiCompletionResponse,
   type AiContextResponse,
 } from '../api/ai';
-import { localizedAiError, localizedAiErrorCode } from '../utils/api';
+import { localizedError, localizedAiError, localizedAiErrorCode } from '../utils/api';
 import { useAiRange } from '../composables/useAiRange';
 import AiAnswer from '../components/AiAnswer.vue';
 
@@ -139,15 +140,51 @@ function finishAnalysis(job: AiAnalysisJob): void {
   }
 }
 
+const liveJobs = useWebSocket(
+  (event) => {
+    const job = analysisJob.value;
+    if (
+      event.type !== 'task-updated' ||
+      event.task !== 'ai' ||
+      !job ||
+      !analysisActive.value ||
+      event.id !== job.id ||
+      event.accountId !== props.accountId ||
+      event.groupId !== props.groupId
+    )
+      return;
+    if (event.status === 'queued' || event.status === 'running') {
+      analysisJob.value = {
+        ...job,
+        status: event.status,
+        processedChunks: event.processedChunks ?? job.processedChunks,
+        totalChunks: event.totalChunks ?? job.totalChunks,
+      };
+    } else {
+      clearAnalysisPoll();
+      void pollAnalysis(job.id);
+    }
+  },
+  { tasks: () => analysisActive.value },
+);
+watch(liveJobs, () => {
+  if (analysisJob.value && analysisActive.value) {
+    clearAnalysisPoll();
+    void pollAnalysis(analysisJob.value.id);
+  }
+});
+let pollGeneration = 0;
 async function pollAnalysis(jobId: string): Promise<void> {
+  const gen = ++pollGeneration;
   analysisPollError.value = '';
   try {
     const job: AiAnalysisJob = await getAiAnalysisJob(jobId);
-    if (analysisJob.value?.id !== jobId) return;
+    if (gen !== pollGeneration || analysisJob.value?.id !== jobId || !analysisActive.value) return;
     const displayedJob: AiAnalysisJob =
       analysisReused.value && job.reused !== true ? { ...job, reused: true } : job;
     analysisJob.value = displayedJob;
     if (displayedJob.status === 'queued' || displayedJob.status === 'running') {
+      if (liveJobs.value) return;
       analysisPollTimer = setTimeout((): void => {
         void pollAnalysis(jobId);
       }, 700);
@@ -155,7 +192,7 @@ async function pollAnalysis(jobId: string): Promise<void> {
     }
     finishAnalysis(displayedJob);
   } catch (error: unknown) {
-    if (analysisJob.value?.id !== jobId) return;
+    if (gen !== pollGeneration || analysisJob.value?.id !== jobId || !analysisActive.value) return;
     analysisPollError.value = localizedError(error, 'viewer.aiErrorPolling');
   }
 }

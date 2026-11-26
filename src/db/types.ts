@@ -200,6 +200,7 @@ export interface MessageWindowQuery {
   limit: number;
   beforeMessageId?: string;
   afterMessageId?: string;
+  afterMessageTime?: number;
   senderUid?: string;
 }
 

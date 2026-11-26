@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { hashApiToken, isApiToken, type ApiTokenScope } from '../api-token.js';
 import type { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
@@ -86,6 +86,7 @@ export function registerApiTokenAuthHook(app: FastifyInstance, options: ApiToken
       username: token.ownerUsername,
       role: token.ownerRole,
       credential: 'api-token',
+      tokenId: token.id,
     };
   });
 
@@ -96,28 +97,36 @@ export function registerApiTokenAuthHook(app: FastifyInstance, options: ApiToken
     return payload;
   });
 
-  app.addHook('onResponse', async (request, reply) => {
-    const audit = request.apiTokenAudit;
-    if (!audit) return;
-    const schema = request.routeOptions.schema as { operationId?: unknown } | undefined;
-    try {
-      await options.db.apiTokens.recordRequest({
-        tokenId: audit.tokenId,
-        requestId: String(request.id),
-        method: request.method,
-        route: request.routeOptions.url || request.url.split('?')[0],
-        operationId: typeof schema?.operationId === 'string' ? schema.operationId : undefined,
-        accountId: requestIdentifier(request, 'accountId'),
-        groupId: requestIdentifier(request, 'groupId'),
-        statusCode: reply.statusCode,
-        durationMs: performance.now() - audit.startedAtMs,
-        errorCode: audit.errorCode,
-      });
-    } catch (error) {
-      rootLogger.warn(
-        { err: error, tokenId: audit.tokenId, requestId: request.id },
-        'API token audit write failed',
-      );
-    }
-  });
+  app.addHook('onResponse', (request, reply) => recordApiTokenRequest(options.db, request, reply.statusCode));
+}
+
+/** An HTTP upgrade hijacks the socket and skips the normal response-finished hook. */
+export async function recordApiTokenRequest(
+  db: ApiTokenAuthOptions['db'],
+  request: FastifyRequest,
+  statusCode: number,
+): Promise<void> {
+  const audit = request.apiTokenAudit;
+  if (!audit) return;
+  request.apiTokenAudit = undefined;
+  const schema = request.routeOptions.schema as { operationId?: unknown } | undefined;
+  try {
+    await db.apiTokens.recordRequest({
+      tokenId: audit.tokenId,
+      requestId: String(request.id),
+      method: request.method,
+      route: request.routeOptions.url || request.url.split('?')[0],
+      operationId: typeof schema?.operationId === 'string' ? schema.operationId : undefined,
+      accountId: requestIdentifier(request, 'accountId'),
+      groupId: requestIdentifier(request, 'groupId'),
+      statusCode,
+      durationMs: performance.now() - audit.startedAtMs,
+      errorCode: audit.errorCode,
+    });
+  } catch (error) {
+    rootLogger.warn(
+      { err: error, tokenId: audit.tokenId, requestId: request.id },
+      'API token audit write failed',
+    );
+  }
 }

@@ -568,6 +568,13 @@
       "when": 1795227247902,
       "tag": "0080_chat_search_and_history_poll",
       "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1795681046964,
+      "tag": "0081_group_read_positions",
+      "breakpoints": true
     }
   ]
 }

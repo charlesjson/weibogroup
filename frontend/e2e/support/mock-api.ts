@@ -531,7 +531,7 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
     localStorage.setItem('weibogroup-locale', 'zh-CN');
   });
   let sendWebSocketEvent: ((message: string) => void) | undefined;
-  await page.routeWebSocket('**/ws', (socket) => {
+  await page.routeWebSocket(/\/ws(?:\?|$)/u, (socket) => {
     sendWebSocketEvent = (message) => socket.send(message);
     socket.onMessage(() => undefined);
   });

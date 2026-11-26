@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useWebSocket } from '../composables/useWebSocket';
 // Orchestrator for the collection-log tab: owns filters, pagination, the live
 // poll, and job cancellation; the start-backfill bar and the table live in
 // ./jobs/* components.
@@ -97,9 +98,34 @@ watch([filterAccountId, filterStatus], () => {
 
 // Poll while any job is in flight so the table tracks the collector live. The
 // interval self-suspends (via hasActiveJobs) once everything has settled.
+let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleRefresh() {
+  if (document.hidden || refreshTimer) return;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = undefined;
+    void load();
+  }, 100);
+}
+const liveJobs = useWebSocket(
+  (event) => {
+    if (
+      event.type !== 'history-job-updated' ||
+      (filterAccountId.value && event.accountId !== filterAccountId.value)
+    )
+      return;
+    const row = jobs.value.find((job) => job.id === event.id);
+    if (!row || row.status !== event.status) {
+      scheduleRefresh();
+      return;
+    }
+    row.fetchedCount = event.fetchedCount ?? row.fetchedCount;
+    row.savedCount = event.savedCount ?? row.savedCount;
+  },
+  { tasks: true, ready: scheduleRefresh },
+);
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 function onVisibilityChange(): void {
-  if (!document.hidden && hasActiveJobs.value && !loading.value) void load();
+  if (!document.hidden) scheduleRefresh();
 }
 
 onMounted(() => {
@@ -108,10 +134,11 @@ onMounted(() => {
   pollTimer = setInterval(() => {
     if (document.hidden) return;
     nowEpoch.value = Math.floor(Date.now() / 1000);
-    if (hasActiveJobs.value && !loading.value) void load();
+    if (!liveJobs.value && hasActiveJobs.value && !loading.value) void load();
   }, 4000);
 });
 onUnmounted(() => {
+  clearTimeout(refreshTimer);
   loadRevision += 1;
   document.removeEventListener('visibilitychange', onVisibilityChange);
   if (pollTimer) clearInterval(pollTimer);

@@ -30,7 +30,10 @@ export class ExportJobs {
   private controller: AbortController | null = null;
   private readonly cleanupTimer: NodeJS.Timeout;
 
-  constructor(private readonly directory: string) {
+  constructor(
+    private readonly directory: string,
+    private readonly onSaved?: (owner: string, job: ExportJob) => void,
+  ) {
     this.ready = this.load();
     this.cleanupTimer = setInterval(
       () => {
@@ -55,6 +58,7 @@ export class ExportJobs {
     try {
       await writeFile(temporary, JSON.stringify(job), { mode: 0o600 });
       await rename(temporary, this.metadataPath(job.id));
+      this.onSaved?.(job.ownerUserId, this.publicJob(job));
     } finally {
       await rm(temporary, { force: true });
     }

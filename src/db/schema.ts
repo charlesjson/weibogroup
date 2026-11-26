@@ -628,6 +628,29 @@ export const groups = pgTable(
   ],
 );
 
+export const groupReadPositions = pgTable(
+  'group_read_positions',
+  {
+    ownerUserId: text('owner_user_id')
+      .notNull()
+      .references(() => appUsers.id, { onDelete: 'cascade' }),
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    messageId: text('message_id').notNull(),
+    messageTime: integer('message_time').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.ownerUserId, t.accountId, t.groupId] }),
+    foreignKey({
+      columns: [t.accountId, t.groupId],
+      foreignColumns: [groups.accountId, groups.groupId],
+      name: 'group_read_positions_group_fk',
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+  ],
+);
+
 /** Exact visible-message count, maintained transactionally by a message trigger. */
 export const groupMessageCounts = pgTable(
   'group_message_counts',

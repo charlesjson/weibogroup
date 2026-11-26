@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, lt, lte, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
   parseApiTokenScopes,
@@ -131,6 +131,25 @@ export class ApiTokensRepo {
       ownerUsername: row.owner.username,
       ownerRole: row.owner.role as AppUserRole,
     };
+  }
+
+  /** Recheck established chat connections before delivering an owner's event. */
+  async activeReadTokenIds(ownerUserId: string, tokenIds: number[]): Promise<Set<number>> {
+    const rows = await this.db
+      .select({ id: apiTokens.id })
+      .from(apiTokens)
+      .innerJoin(appUsers, eq(appUsers.id, apiTokens.ownerUserId))
+      .where(
+        and(
+          eq(apiTokens.ownerUserId, ownerUserId),
+          inArray(apiTokens.id, [...new Set(tokenIds)]),
+          eq(appUsers.status, 'active'),
+          isNull(apiTokens.revokedAt),
+          or(isNull(apiTokens.expiresAt), gt(apiTokens.expiresAt, Math.floor(Date.now() / 1000))),
+          sql`${apiTokens.scopes} @> '["api:read"]'::jsonb`,
+        ),
+      );
+    return new Set(rows.map((row) => row.id));
   }
 
   /** Persist one completed API call and update the token's cheap summary counters atomically. */

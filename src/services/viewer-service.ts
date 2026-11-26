@@ -12,6 +12,7 @@ import { registerApiRoutes } from '../viewer/routes/api.js';
 import { registerStaticRoutes } from '../viewer/routes/static.js';
 import type { ViewerContext } from '../viewer/context.js';
 import { createRealtimeBroadcaster } from '../viewer/ws/realtime.js';
+import { registerRealtimeRoutes } from '../viewer/ws/routes.js';
 import { createOpenApiOptions } from '../viewer/openapi.js';
 import { connectionLogTarget, databaseLogTarget } from '../utils/connection-string.js';
 import { SemanticSearchService } from '../semantic-search/service.js';
@@ -85,7 +86,7 @@ export async function startViewer(): Promise<void> {
     uiConfig: { docExpansion: 'list', deepLinking: true },
   });
 
-  await app.register(fastifyWebsocket);
+  await app.register(fastifyWebsocket, { options: { maxPayload: 4096 } });
   // Page authentication must be installed before @fastify/static registers
   // concrete /index.html and /admin.html routes.
   await registerStaticRoutes(app, context);
@@ -106,6 +107,8 @@ export async function startViewer(): Promise<void> {
   });
 
   const realtime = createRealtimeBroadcaster(context);
+  context.notifyTask = realtime.notifyTask;
+  const taskInterval = realtime.startTaskUpdates();
   const subscriber = await realtime.startSubscriber();
   // The DB reconcile always runs (F5). With Redis it drops to a low-rate safety
   // net — Redis remains the low-latency hint path — so a Redis outage that
@@ -118,16 +121,11 @@ export async function startViewer(): Promise<void> {
   );
 
   await registerApiRoutes(app, context, realtime.broadcast);
-  app.get('/ws', { websocket: true }, (socket, request) => {
-    const principal = request.principal!;
-    realtime.registerConnection(socket, {
-      ownerUserId: principal.userId,
-      sessionTokenHash: principal.sessionTokenHash!,
-    });
-  });
+  registerRealtimeRoutes(context, realtime);
 
   app.addHook('onClose', async () => {
     rootLogger.info('viewer shutting down');
+    clearInterval(taskInterval);
     clearInterval(evictInterval);
     clearInterval(sessionPruneInterval);
     if (realtimeInterval) clearInterval(realtimeInterval);

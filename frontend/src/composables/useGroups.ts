@@ -12,12 +12,25 @@ export interface GroupsComposable {
 export function useGroups(): GroupsComposable {
   const groups: Ref<Group[]> = ref<Group[]>([]);
 
-  async function loadGroups(accountId: string): Promise<void> {
-    groups.value = await listAccountGroups(accountId);
+  let pending: { accountId: string; request: Promise<void> } | undefined;
+  function loadGroups(accountId: string): Promise<void> {
+    // A socket ready frame can arrive during initial selection. Both callers
+    // must see the loaded directory before choosing an active group.
+    if (pending?.accountId === accountId) return pending.request;
+    const request = listAccountGroups(accountId)
+      .then((result) => {
+        if (pending?.request === request) groups.value = result;
+      })
+      .finally(() => {
+        if (pending?.request === request) pending = undefined;
+      });
+    pending = { accountId, request };
+    return request;
   }
 
   async function setTracked(accountId: string, groupId: string, tracked: boolean): Promise<void> {
     await setGroupTracked(accountId, groupId, tracked);
+    if (pending?.accountId === accountId) pending = undefined;
   }
 
   async function reorderGroups(accountId: string, orderedGroupIds: string[]): Promise<void> {

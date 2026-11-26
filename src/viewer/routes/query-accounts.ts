@@ -4,6 +4,7 @@ import type { GroupListCursor } from '../../db/repo/groups.js';
 import type { ViewerContext } from '../context.js';
 import { createApiError, registerContractRoute } from '../contracts/common.js';
 import {
+  markGroupReadContract,
   getUserProfileContract,
   getUsersBatchContract,
   listAccountsContract,
@@ -15,6 +16,7 @@ import {
   type CursorPaginationQuery,
   type GroupListRequestQuery,
   type MemberListQuery,
+  type MarkGroupReadBody,
   type QueryRouteBoundary,
   type UserBatchBody,
   type UserListQuery,
@@ -113,6 +115,23 @@ export function registerAccountsQueryRoutes(
         groups: await addGroupCrawlHealth(context, page.groups, accountId, ownerUserId),
         nextCursor: encodeGroupCursor(page.nextCursor, accountId, q),
       };
+    },
+  );
+
+  registerContractRoute<{ Params: AccountGroupParams; Body: MarkGroupReadBody }>(
+    app,
+    resolveQueryRouteContract(boundary, markGroupReadContract),
+    {},
+    async (request, reply) => {
+      const { accountId, groupId } = request.params;
+      const owner = requirePrincipal(request).userId;
+      const marked = await db.groups.markRead(owner, accountId, groupId, request.body.messageId);
+      if (!marked?.found)
+        return reply.code(404).send(createApiError('MESSAGE_NOT_FOUND', 'Message not found'));
+      const state = await db.groups.readState(owner, accountId, groupId);
+      if (!state) return reply.code(404).send(createApiError('GROUP_NOT_FOUND', 'Group not found'));
+      if (marked.advanced) context.notifyReadPosition?.(owner, accountId, groupId, state);
+      return state;
     },
   );
 
