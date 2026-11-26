@@ -1048,6 +1048,7 @@ export const sendGroupMessageContract = defineAiRouteContract('sendGroupMessage'
     summary: 'Send a text message to a group',
     description:
       'Sends a text message to the given owned group through the archived account session. ' +
+      'To mention a member, include @ followed by their Weibo screenName and a space in content. ' +
       'A successful response means Weibo accepted the message; archive reconciliation completes asynchronously. ' +
       'Only works for accounts owned by the API token user.',
     params: {

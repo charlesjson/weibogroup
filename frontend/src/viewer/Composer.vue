@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch, onUnmounted, inject } from 'vue';
+import { computed, nextTick, ref, watch, onUnmounted, inject } from 'vue';
 import { outboxKey } from '../composables/useOutbox';
 import { useComposer } from '../composables/useComposer';
 import { useI18n } from 'vue-i18n';
-import { MAX_MESSAGE_CONTENT_LENGTH, type Message, type UserProfile } from '../types';
+import { MAX_MESSAGE_CONTENT_LENGTH, type Message } from '../types';
 import { listGroupMembers } from '../api/accounts';
 import { sendGroupMessage, sendGroupImage, sendGroupVideo, type VideoMetadata } from '../api/messages';
 import { weiboEmojiList } from '../utils/weibo-emoji';
@@ -75,133 +75,134 @@ watch(
   { immediate: true },
 );
 
-// ── @mention picker ──────────────────────────────────────────────────────
-// Weibo group chat has no dedicated mention field: an @mention travels as
-// plain "@昵称" text inside the message content. This picker only helps the
-// user insert that text; the send payload stays unchanged.
-const MEMBER_FETCH_LIMIT = 2000;
-const MENTION_QUERY_PATTERN = /(?:^|\s)@([^\s@]*)$/u;
-
-const memberCache = new Map<string, UserProfile[]>();
-const mentionQuery = ref('');
-const mentionActive = ref(false);
+// Personal mentions in Weibo webchat travel in content as "@screenName ".
+const mentionQuery = ref<string | null>(null);
 const mentionIndex = ref(0);
-const mentionMembers = ref<UserProfile[]>([]);
-let memberLoadToken = 0;
+type MentionCandidate = { uid: string; name: string };
+const mentionCandidates = ref<MentionCandidate[]>([]);
+const mentionStatusLabels = {
+  loading: 'common.loading',
+  ready: 'viewer.noMentionMembers',
+  failed: 'viewer.mentionLoadFailed',
+} as const;
+const mentionState = ref<keyof typeof mentionStatusLabels>('ready');
+const mentionList = ref<HTMLUListElement | null>(null);
+let recentMembers: MentionCandidate[] | null = null;
+
+function closeMention(): void {
+  mentionQuery.value = null;
+}
 
 watch([() => props.accountId, () => props.groupId], () => {
-  memberLoadToken += 1;
-  mentionQuery.value = '';
-  mentionActive.value = false;
-  mentionIndex.value = 0;
-  mentionMembers.value = [];
+  recentMembers = null;
+  closeMention();
+  clearPendingImage();
 });
 
-const mentionCandidates = computed(() => {
-  if (!mentionActive.value) return [];
-  const q = mentionQuery.value.trim().toLocaleLowerCase();
-  const named = mentionMembers.value.filter((m) => m.screenName && m.screenName.trim());
-  if (!q) return named;
-  return named.filter((m) => m.screenName!.toLocaleLowerCase().includes(q));
+watch(mentionQuery, (query, _, onCleanup) => {
+  mentionCandidates.value = [];
+  mentionIndex.value = 0;
+  const { accountId, groupId } = props;
+  if (query === null || !accountId || !groupId) return;
+  if (!query && recentMembers) {
+    mentionCandidates.value = recentMembers;
+    mentionState.value = 'ready';
+    return;
+  }
+  mentionState.value = 'loading';
+  const controller = new AbortController();
+  const timer = setTimeout(async () => {
+    const params = new URLSearchParams({ limit: '20' });
+    if (query) params.set('q', query);
+    try {
+      const { members } = await listGroupMembers(accountId, groupId, params, controller.signal);
+      if (controller.signal.aborted) return;
+      const candidates = members.flatMap(({ uid, screenName }) =>
+        screenName?.trim() ? [{ uid, name: screenName.trim() }] : [],
+      );
+      if (!query) recentMembers = candidates;
+      mentionCandidates.value = candidates;
+      mentionState.value = 'ready';
+    } catch {
+      if (!controller.signal.aborted) mentionState.value = 'failed';
+    }
+  }, query ? 120 : 0);
+  onCleanup(() => {
+    clearTimeout(timer);
+    controller.abort();
+  });
 });
 
-async function loadMembers(): Promise<void> {
-  const accountId = props.accountId;
-  const groupId = props.groupId;
-  if (!accountId || !groupId) return;
-  const token = ++memberLoadToken;
-  const cacheKey = `${accountId}\0${groupId}`;
-  if (memberCache.has(cacheKey)) {
-    if (token === memberLoadToken && accountId === props.accountId && groupId === props.groupId) {
-      mentionMembers.value = memberCache.get(cacheKey)!;
-    }
-    return;
-  }
-  try {
-    const params = new URLSearchParams({ limit: String(MEMBER_FETCH_LIMIT) });
-    const { members } = await listGroupMembers(accountId, groupId, params);
-    memberCache.set(cacheKey, members);
-    if (token === memberLoadToken && accountId === props.accountId && groupId === props.groupId) {
-      mentionMembers.value = members;
-    }
-  } catch {
-    if (token === memberLoadToken && accountId === props.accountId && groupId === props.groupId) {
-      mentionMembers.value = [];
-    }
-  }
+// Accept an @ immediately after Chinese text or punctuation, while leaving email addresses alone.
+function currentMention(el: HTMLTextAreaElement): RegExpMatchArray | null {
+  if (el.selectionStart !== el.selectionEnd) return null;
+  return el.value.slice(0, el.selectionStart).match(/(?<![a-zA-Z0-9_.+%@-])@([^\s@]{0,100})$/u);
 }
 
-function currentMentionMatch(text: string, caret: number): RegExpMatchArray | null {
-  const before = text.slice(0, caret);
-  const match = before.match(MENTION_QUERY_PATTERN);
-  if (!match) return null;
-  return match;
-}
-
-function refreshMention(text: string, caret: number): void {
-  const match = currentMentionMatch(text, caret);
-  if (!match) {
-    mentionActive.value = false;
-    mentionQuery.value = '';
-    return;
-  }
-  mentionQuery.value = match[1] ?? '';
-  mentionActive.value = true;
-  mentionIndex.value = 0;
-  if (mentionMembers.value.length === 0) {
-    void loadMembers();
-  }
-}
-
-function insertMention(name: string): void {
+function refreshMention(): void {
   const el = textareaRef.value;
-  if (!el) return;
-  const caret = el.selectionStart;
-  const before = value.value.slice(0, caret);
-  const after = value.value.slice(el.selectionEnd);
-  const match = before.match(MENTION_QUERY_PATTERN);
-  if (!match) {
-    mentionActive.value = false;
+  mentionQuery.value = el ? currentMention(el)?.[1] ?? null : null;
+}
+
+function insertMention(name: string, start: number): void {
+  const el = textareaRef.value;
+  if (!el || !enabled()) return;
+  const prefix = el.value.slice(0, start);
+  const space = /[a-zA-Z0-9_.+%@-]$/u.test(prefix) ? ' ' : '';
+  const beforeCaret = `${prefix}${space}@${name} `;
+  const draft = beforeCaret + el.value.slice(el.selectionEnd);
+  closeMention();
+  if (draft.length > draftMaxLength.value) {
+    status.value = t('viewer.messageTooLong', { max: draftMaxLength.value });
+    el.focus();
     return;
   }
-  const prefix = before.slice(0, match.index);
-  const replacement = `@${name} `;
-  const next = `${prefix}${replacement}${after}`;
-  value.value = next;
-  mentionActive.value = false;
-  mentionQuery.value = '';
-  // Restore the caret just after the inserted mention.
-  const caretAfter = prefix.length + replacement.length;
-  requestAnimationFrame(() => {
+  value.value = draft;
+  void nextTick(() => {
     el.focus();
-    el.setSelectionRange(caretAfter, caretAfter);
+    el.setSelectionRange(beforeCaret.length, beforeCaret.length);
   });
 }
 
-function onInput(event: Event): void {
-  const el = event.target as HTMLTextAreaElement;
-  refreshMention(el.value, el.selectionStart ?? el.value.length);
+function selectMention(name: string): void {
+  const el = textareaRef.value;
+  const match = el && currentMention(el);
+  if (match?.index !== undefined && match[1] === mentionQuery.value) insertMention(name, match.index);
+}
+
+function mentionSender(name: string): void {
+  const el = textareaRef.value;
+  if (el) insertMention(name, currentMention(el)?.index ?? el.selectionStart);
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (mentionActive.value && mentionCandidates.value.length > 0) {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (mentionQuery.value !== null) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMention();
+      return;
+    }
     const candidates = mentionCandidates.value;
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    if (candidates.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
       event.preventDefault();
       const delta = event.key === 'ArrowDown' ? 1 : -1;
       mentionIndex.value = (mentionIndex.value + delta + candidates.length) % candidates.length;
+      mentionList.value?.children[mentionIndex.value]?.scrollIntoView({ block: 'nearest' });
       return;
     }
-    if (event.key === 'Enter' || event.key === 'Tab') {
-      event.preventDefault();
-      insertMention(candidates[mentionIndex.value]!.screenName!);
-      return;
-    }
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      mentionActive.value = false;
-      mentionQuery.value = '';
-      return;
+    if (!event.shiftKey && (event.key === 'Enter' || event.key === 'Tab')) {
+      const candidate = candidates[mentionIndex.value];
+      if (candidate) {
+        event.preventDefault();
+        selectMention(candidate.name);
+        return;
+      }
+      if (event.key === 'Enter' && mentionState.value === 'loading') {
+        event.preventDefault();
+        return;
+      }
     }
   }
   if (event.key === 'Enter' && !event.shiftKey) {
@@ -214,7 +215,7 @@ function focus(): void {
   textareaRef.value?.focus();
 }
 
-defineExpose({ focus });
+defineExpose({ focus, mentionSender });
 
 // ── image attach & send ──────────────────────────────────────────────────
 // Sending an image mirrors the Weibo webchat flow: the backend uploads the
@@ -228,7 +229,25 @@ const fileInputRef = ref<HTMLInputElement | null>(null);
 function onPickImage(event: Event): void {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
+  input.value = '';
+  if (file) attachImage(file);
+}
+
+function onPaste(event: ClipboardEvent): void {
+  const data = event.clipboardData;
+  if (!data || !enabled()) return;
+  const file =
+    Array.from(data.files).find((file) => file.type.startsWith('image/')) ??
+    Array.from(data.items)
+      .find((item) => item.kind === 'file' && item.type.startsWith('image/'))
+      ?.getAsFile();
   if (!file) return;
+  event.preventDefault();
+  closeMention();
+  attachImage(file);
+}
+
+function attachImage(file: File): void {
   if (file.size > MAX_IMAGE_BYTES) {
     status.value = t('viewer.imageTooLarge', { max: Math.floor(MAX_IMAGE_BYTES / 1024 / 1024) });
     return;
@@ -240,10 +259,9 @@ function onPickImage(event: Event): void {
   clearPendingImage();
   pendingImage.value = {
     blob: file,
-    fileName: file.name,
+    fileName: file.name || `clipboard.${file.type.slice('image/'.length).split('+')[0]}`,
     previewUrl: URL.createObjectURL(file),
   };
-  input.value = '';
 }
 
 function clearPendingImage(): void {
@@ -289,7 +307,12 @@ function outgoingContent(): string {
 }
 
 async function submit(): Promise<void> {
-  if (!enabled() || !value.value.trim()) return;
+  if (!enabled()) return;
+  closeMention();
+  if (!value.value.trim()) {
+    if (pendingImage.value) await sendPendingImage();
+    return;
+  }
   if (value.value.length > draftMaxLength.value) {
     status.value = t('viewer.messageTooLong', { max: draftMaxLength.value });
     return;
@@ -458,27 +481,47 @@ function nextTickFocus(el: HTMLTextAreaElement, pos: number): void {
       </button>
     </div>
     <div class="composer-input-wrap">
-      <ul v-if="mentionActive && mentionCandidates.length" class="mention-popup" role="listbox">
+      <ul
+        v-if="mentionQuery !== null && mentionCandidates.length"
+        id="composer-mention-list"
+        ref="mentionList"
+        class="mention-popup"
+        role="listbox"
+        :aria-label="$t('viewer.mentionMembers')"
+      >
         <li
           v-for="(member, index) in mentionCandidates"
           :key="member.uid"
+          :id="`composer-mention-${index}`"
           role="option"
           :class="{ 'mention-active': index === mentionIndex }"
           :aria-selected="index === mentionIndex"
-          @mousedown.prevent="insertMention(member.screenName!)"
+          @mousedown.prevent
+          @click="selectMention(member.name)"
           @mouseenter="mentionIndex = index"
         >
-          <span class="mention-avatar">{{ member.screenName?.slice(0, 1) ?? '?' }}</span>
-          <span class="mention-name">{{ member.screenName }}</span>
+          <span class="mention-avatar">{{ member.name.slice(0, 1) }}</span>
+          <span class="mention-name">{{ member.name }}</span>
+          <small class="mention-uid">{{ member.uid }}</small>
         </li>
       </ul>
+      <div v-else-if="mentionQuery !== null" class="mention-popup mention-status" role="status">
+        {{ $t(mentionStatusLabels[mentionState]) }}
+      </div>
       <textarea
         ref="textareaRef"
         v-model="value"
         :disabled="!enabled()"
         :maxlength="draftMaxLength"
         :placeholder="enabled() ? $t('viewer.sendTo', { group: groupName }) : $t('viewer.selectGroupToSend')"
-        @input="onInput"
+        aria-autocomplete="list"
+        :aria-controls="mentionCandidates.length ? 'composer-mention-list' : undefined"
+        :aria-activedescendant="mentionCandidates.length ? `composer-mention-${mentionIndex}` : undefined"
+        @paste="onPaste"
+        @input="refreshMention"
+        @click="refreshMention"
+        @selectionchange="mentionQuery !== null && refreshMention()"
+        @blur="closeMention"
         @keydown="onKeydown"
       />
       <div v-if="pendingImage" class="composer-image-preview">
@@ -583,7 +626,11 @@ function nextTickFocus(el: HTMLTextAreaElement, pos: number): void {
             <path d="M16 10l5-3v10l-5-3" />
           </svg>
         </button>
-        <button class="send-button" type="submit" :disabled="!enabled() || sending || !value.trim()">
+        <button
+          class="send-button"
+          type="submit"
+          :disabled="!enabled() || sending || (!value.trim() && (!pendingImage || sendingImage))"
+        >
           {{ $t('viewer.send') }}
         </button>
       </div>
@@ -696,6 +743,19 @@ function nextTickFocus(el: HTMLTextAreaElement, pos: number): void {
   border-radius: 8px;
   background: var(--color-panel);
   box-shadow: 0 8px 24px rgb(0 0 0 / 12%);
+}
+
+.mention-status, .mention-uid {
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+.mention-uid {
+  flex-shrink: 0;
+}
+
+.mention-status {
+  padding: 8px 12px;
 }
 
 .mention-popup li {

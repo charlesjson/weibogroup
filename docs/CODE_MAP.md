@@ -522,7 +522,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `QuoteBlock.vue` | 递归引用展示、引用昵称同行布局、URL linkify，以及仅对确定 `messageId` 显示的小箭头。 |
 | `SystemMessage.vue` | 系统消息独立展示；标签、时间和正文压缩到一行，附件保持在文本行之外。 |
 | `AssetRenderer.vue` | 图片/视频/fid/链接附件渲染、代理 URL、失败占位和 lightbox。 |
-| `Composer.vue` | 文本发送、reply quote、长度显示和快捷键；@成员候选按账号/群缓存，并在切换选择或慢请求返回时丢弃旧群结果。 |
+| `Composer.vue` | 处理文本发送、引用回复、长度限制和快捷键。输入 @ 可按昵称或 UID 查找当前群成员，也可从消息菜单提及发送者。粘贴图片和选择文件共用预览和发送流程。 |
 | `ContextMenu.vue` | 原生定位的消息右键菜单及关闭行为。 |
 | `AiPanel.vue` | 当前群的时段总结与问答；定时日报配置已移至管理后台，避免挤占消息阅读侧栏。 |
 

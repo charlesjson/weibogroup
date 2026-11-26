@@ -686,6 +686,18 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
       },
     },
   );
+  const senderName = message.senderName?.trim();
+  const inComposerGroup = () =>
+    message.accountId === activeAccountId.value && message.groupId === activeGroupId.value;
+  if (senderName && message.senderUid && inComposerGroup()) {
+    items.push({
+      id: 'mention-sender',
+      label: t('viewer.mentionSender', { member: `@${senderName}` }),
+      action: () => {
+        if (inComposerGroup()) composerRef.value?.mentionSender(senderName);
+      },
+    });
+  }
   if (activeAccount.value?.uid && message.senderUid === activeAccount.value.uid && !message.isRecalled) {
     items.push({
       id: 'recall-message',
