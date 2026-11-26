@@ -7276,3 +7276,7 @@ after UI installation is required to load the new tool schemas/instructions.
 提交已上线的 1.0.34 输入框改动、本次实时更新和阅读状态改动，并提交 DSH 与 MCP 对应工具。保持数据库 0079 至 0081 的既有顺序，在隔离数据库验证升级，从已提交源码构建 amd64 镜像和升级包。安装到 chestnut 后检查版本、就绪接口、数据库、未读统计和 WebSocket。
 
 发布候选从 1.0.34 加入实时更新、已读位置与已有迁移链。修复 WebSocket 就绪与初次选群同时加载目录的竞态，同账号的并发读取共用一个请求。隔离 PostgreSQL 从 1.0.34 升级后新增三条迁移。发布源码通过 104 项接口及隔离测试，发送框、实时进度、未读计数与跳转用例重复执行共 12 次通过。
+
+1.0.35 已安装到 chestnut（lzcos 1.6.2+fix.4，lzc-cli 2.0.9）。发布源码为 `25b57a5`，DSH 为 `19694e4`，MCP 为 `82f13f8`。完整升级包 `release/weibogroup-1.0.35-upgrade.lpk` 共 556,864,512 字节，SHA-256 为 `aec68820f192557aa4f37f5b682556f51109c9daab392e87c533c305deba515b`。四个 amd64 镜像与包内 OCI 层均已校验。发布版本通过 1,147 项后端测试、181 项浏览器测试、54 项 DSH 测试和 4 项 MCP 测试。
+
+生产首次启动时，数据库创建 0080 索引的耗时超过 CLI 的启动等待时间。索引和 0081 已读位置迁移随后自动完成，设备最终状态为 Running。9 个容器均在运行，重启次数为零，入口、PostgreSQL、Redis 健康，Viewer 就绪。2 个账号、4 个群均保留，迁移记录由 80 条增至 83 条，新增 SQL 哈希匹配发布源码。两个插件实读到 4 个群的未读数，第一条未读可通过上下文接口定位，已鉴权 WebSocket 收到真实 group-updated 通知。两个采集器均为 active。独立 Telegram Bot 轮询验收时为 degraded，历史版本也记录过这一状态。
