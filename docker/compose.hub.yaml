@@ -45,6 +45,10 @@ services:
     environment:
       <<: *app-env
       REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-false}
+      SEMANTIC_SEARCH_ENABLED: ${SEMANTIC_SEARCH_ENABLED:-false}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://api.openai.com/v1}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
     ports:
       - "${WEIBOGROUP_BIND:-127.0.0.1:8787}:8787"
     volumes:
@@ -87,14 +91,13 @@ services:
     environment:
       <<: *app-env
       REDIS_URL: redis://redis:6379
+      SEMANTIC_SEARCH_ENABLED: ${SEMANTIC_SEARCH_ENABLED:-false}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://api.openai.com/v1}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
     volumes:
       - analysis-rpc:/app/run/analysis
-
-  discord-worker:
-    <<: *app
-    image: cqys/weibogroup:1.0.33-standalone.1
-    environment: *app-env
-    command: ["node", "dist/app/discord-worker.js"]
+      - archive-data:/app/data
 
 volumes:
   postgres-data:

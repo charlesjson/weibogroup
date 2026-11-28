@@ -17,7 +17,9 @@ function webURL(value) {
   try {
     const url = new URL(value);
     if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) return url;
-  } catch { /* Invalid input stays on the connection screen. */ }
+  } catch {
+    /* Invalid input stays on the connection screen. */
+  }
 }
 
 function serverAddress(value) {
@@ -78,20 +80,26 @@ function connect(input) {
   view.setVisible(false);
   resizeViewer();
 
-  const guard = (event) => { if (!webURL(event.url)) event.preventDefault(); };
+  const guard = (event) => {
+    if (!webURL(event.url)) event.preventDefault();
+  };
   contents.on('will-navigate', guard);
   contents.on('will-redirect', guard);
   contents.setWindowOpenHandler(({ url }) => {
     const link = webURL(url);
     if (link?.origin === endpoint) {
-      setImmediate(() => { if (viewer === view) void contents.loadURL(link.href).catch(() => {}); });
+      setImmediate(() => {
+        if (viewer === view) void contents.loadURL(link.href).catch(() => {});
+      });
     } else if (link) {
       void shell.openExternal(link.href).catch(() => {});
     }
     return { action: 'deny' };
   });
 
-  const fail = (message) => { if (viewer === view) settings(message); };
+  const fail = (message) => {
+    if (viewer === view) settings(message);
+  };
   contents.on('did-fail-load', (_event, code, _description, _url, mainFrame) => {
     if (mainFrame && code !== -3) fail('无法连接服务器，请检查地址、网络或服务器证书后重试。');
   });
@@ -115,7 +123,7 @@ function connect(input) {
     update({ mode: 'viewer', origin: url.origin });
   });
   timer = setTimeout(() => fail('连接超时，请检查服务器地址或稍后重试。'), 20000);
-  void contents.loadURL(endpoint).catch(error => {
+  void contents.loadURL(endpoint).catch((error) => {
     // Redirects during login may supersede the initial navigation.
     if (error.code !== 'ERR_ABORTED') fail('连接失败，请检查网络后重试。');
   });
@@ -123,19 +131,30 @@ function connect(input) {
 
 function createWindow() {
   window = new BrowserWindow({
-    title: 'WeiboGroup', width: 1180, height: 800, minWidth: 480, minHeight: 400,
-    icon: path.join(__dirname, 'icon.png'), backgroundColor: '#f7f4ef',
+    title: 'WeiboGroup',
+    width: 1180,
+    height: 800,
+    minWidth: 480,
+    minHeight: 400,
+    icon: path.join(__dirname, 'icon.png'),
+    backgroundColor: '#f7f4ef',
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true },
   });
-  window.webContents.on('will-navigate', event => event.preventDefault());
+  window.webContents.on('will-navigate', (event) => event.preventDefault());
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.on('resize', resizeViewer);
   window.on('close', closeViewer);
-  window.on('closed', () => { window = undefined; });
+  window.on('closed', () => {
+    window = undefined;
+  });
   state = { mode: 'settings', endpoint: '', origin: '', error: '' };
   window.webContents.once('did-finish-load', () => {
     let saved;
-    try { saved = JSON.parse(fs.readFileSync(addressFile, 'utf8')).endpoint; } catch { /* First run. */ }
+    try {
+      saved = JSON.parse(fs.readFileSync(addressFile, 'utf8')).endpoint;
+    } catch {
+      /* First run. */
+    }
     if (serverAddress(saved)) connect(saved);
   });
   void window.loadFile(settingsFile);
@@ -151,18 +170,29 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.whenReady().then(() => {
     ipcMain.handle('server:command', (event, action, value) => {
-      if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame ||
-          event.senderFrame.url !== settingsURL) throw new Error('Invalid window');
+      if (
+        !window ||
+        event.sender !== window.webContents ||
+        event.senderFrame !== window.webContents.mainFrame ||
+        event.senderFrame.url !== settingsURL
+      )
+        throw new Error('Invalid window');
       if (action === 'connect') connect(value);
       if (action === 'settings') settings();
       if (action === 'reload') viewer?.webContents.reload();
       return state;
     });
-    Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([
-      { role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' },
-    ]) : null);
+    Menu.setApplicationMenu(
+      process.platform === 'darwin'
+        ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }])
+        : null,
+    );
     createWindow();
-    app.on('activate', () => { if (!window) createWindow(); });
+    app.on('activate', () => {
+      if (!window) createWindow();
+    });
   });
-  app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
 }

@@ -3,7 +3,7 @@ WORKDIR /build
 RUN apk add --no-cache build-base
 COPY go.mod go.sum ./
 RUN go mod download
-COPY internal/workerconfig ./internal/workerconfig
+COPY internal ./internal
 COPY matcher ./matcher
 COPY drizzle-pg/embed.go drizzle-pg/*.sql ./drizzle-pg/
 COPY drizzle-pg/meta/_journal.json ./drizzle-pg/meta/

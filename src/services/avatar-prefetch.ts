@@ -115,10 +115,7 @@ export function scheduleAvatarPrefetch(
 }
 
 /** Stop accepting new avatar prefetches and wait up to `maxWaitMs` for in-flight fetches to settle. */
-export async function drainAvatarPrefetch(
-  db: AvatarPrefetchDatabase,
-  maxWaitMs = 5_000,
-): Promise<void> {
+export async function drainAvatarPrefetch(db: AvatarPrefetchDatabase, maxWaitMs = 5_000): Promise<void> {
   const queue = queues.get(db);
   if (!queue) return;
   queue.stopped = true;
@@ -158,7 +155,11 @@ function pump(db: AvatarPrefetchDatabase, queue: AvatarPrefetchQueue): void {
             {
               accountId: item.accountId,
               failure:
-                error instanceof AssetProxyError ? error.code : error instanceof Error ? error.name : 'unknown',
+                error instanceof AssetProxyError
+                  ? error.code
+                  : error instanceof Error
+                    ? error.name
+                    : 'unknown',
             },
             'avatar prefetch failed',
           );

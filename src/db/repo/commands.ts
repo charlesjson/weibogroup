@@ -170,7 +170,10 @@ export class CommandsRepo {
         updatedAt: nowExpr,
       })
       .where(
-        and(inArray(crawlCommands.status, ['pending', 'running']), sql`${crawlCommands.expiresAt} <= ${nowExpr}`),
+        and(
+          inArray(crawlCommands.status, ['pending', 'running']),
+          sql`${crawlCommands.expiresAt} <= ${nowExpr}`,
+        ),
       )
       .returning({ id: crawlCommands.id });
     return rows.length;

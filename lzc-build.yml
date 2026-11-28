@@ -42,7 +42,6 @@ compose_override:
     analysis-worker:
       volumes:
         - /lzcsys/data/appvar/chestnut.app.weibogroup/config:/app/config:ro
-        - /lzcsys/data/appvar/chestnut.app.weibogroup/data:/app/data:ro
       restart: unless-stopped
     telegram-worker:
       volumes:
@@ -50,6 +49,4 @@ compose_override:
         - /lzcsys/data/appvar/chestnut.app.weibogroup/config:/app/config:ro
         - /lzcsys/data/appvar/chestnut.app.weibogroup/data:/app/data:ro
       stop_grace_period: 70s
-      restart: unless-stopped
-    discord-worker:
       restart: unless-stopped

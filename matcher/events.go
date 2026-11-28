@@ -2,50 +2,77 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/lib/pq"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"weibogroup/internal/models"
 )
 
 type worker struct {
-	db    *sql.DB
+	db    *gorm.DB
 	zone  *time.Location
 	regex *regexEngine
 }
 
-const claimSQL = `
-WITH candidates AS MATERIALIZED (
- SELECT id FROM alert_events WHERE status='pending'
- OR (status='processing' AND claimed_at <= extract(epoch from now())::int-300)
- ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED
-), claimed AS (
- UPDATE alert_events a SET status='processing', claimed_at=extract(epoch from now())::int
- FROM candidates c WHERE a.id=c.id RETURNING a.id,a.claimed_at
-) SELECT id,claimed_at FROM claimed ORDER BY id`
+type claim struct {
+	ID int   `gorm:"column:id"`
+	At int64 `gorm:"column:claimed_at"`
+}
 
-type claim struct{ id, at int }
-
-func (w *worker) tick(ctx context.Context) error {
-	rows, err := w.db.QueryContext(ctx, claimSQL)
-	if err != nil {
-		return err
-	}
-	claims := []claim{}
-	for rows.Next() {
-		var c claim
-		if err = rows.Scan(&c.id, &c.at); err != nil {
-			rows.Close()
+func (w *worker) claimEvents(ctx context.Context) ([]claim, error) {
+	var claims []claim
+	err := w.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var rows []models.AlertEvent
+		if err := tx.Model(&models.AlertEvent{}).
+			Select("id").
+			Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+			Where("status = ? OR (status = ? AND claimed_at <= extract(epoch from now())::int - 300)", "pending", "processing").
+			Order("id ASC").
+			Limit(100).
+			Find(&rows).Error; err != nil {
 			return err
 		}
-		claims = append(claims, c)
-	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
+		if len(rows) == 0 {
+			return nil
+		}
+		ids := make([]int, len(rows))
+		for i, r := range rows {
+			ids[i] = r.ID
+		}
+		var updated []models.AlertEvent
+		if err := tx.Model(&updated).
+			Clauses(clause.Returning{Columns: []clause.Column{{Name: "id"}, {Name: "claimed_at"}}}).
+			Where("id IN ?", ids).
+			Updates(map[string]any{
+				"status":     "processing",
+				"claimed_at": models.NowEpochExpr(),
+			}).Error; err != nil {
+			return err
+		}
+		claims = make([]claim, 0, len(updated))
+		for _, u := range updated {
+			var at int64
+			if u.ClaimedAt != nil {
+				at = *u.ClaimedAt
+			}
+			claims = append(claims, claim{ID: u.ID, At: at})
+		}
+		slices.SortFunc(claims, func(a, b claim) int { return a.ID - b.ID })
+		return nil
+	})
+	return claims, err
+}
+
+func (w *worker) tick(ctx context.Context) error {
+	claims, err := w.claimEvents(ctx)
+	if err != nil {
 		return err
 	}
 	if len(claims) > 0 {
@@ -58,7 +85,7 @@ func (w *worker) tick(ctx context.Context) error {
 		if err = w.process(ctx, c); err != nil && ctx.Err() == nil {
 			// Retry with a fresh transaction and fresh rules after concurrent edits.
 			if err = w.process(ctx, c); err != nil {
-				logFailure("process event", c.id, err)
+				logFailure("process event", c.ID, err)
 			}
 		}
 	}
@@ -66,63 +93,86 @@ func (w *worker) tick(ctx context.Context) error {
 }
 
 func (w *worker) process(ctx context.Context, c claim) error {
-	tx, err := w.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var e event
-	var raw string
-	var owner sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT a.id,a.account_id,a.group_id,a.message_id,a.source,a.payload_json,u.owner_user_id
-		FROM alert_events a LEFT JOIN accounts u ON u.account_id=a.account_id
-		WHERE a.id=$1 AND a.status='processing' AND a.claimed_at=$2 FOR UPDATE OF a`, c.id, c.at).
-		Scan(&e.ID, &e.Account, &e.Group, &e.Message, &e.Source, &raw, &owner)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	e.Owner = owner.String
-	p := parsePayload(raw)
-	var reason string
-	switch {
-	case p.Content == "":
-		reason = "invalid alert payload"
-	case !owner.Valid:
-		reason = "alert account owner is missing"
-	default:
-		if err = w.matchEvent(ctx, tx, e, p); err != nil {
-			return err
+	return w.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row struct {
+			ID          int     `gorm:"column:id"`
+			AccountID   string  `gorm:"column:account_id"`
+			GroupID     string  `gorm:"column:group_id"`
+			MessageID   string  `gorm:"column:message_id"`
+			Source      string  `gorm:"column:source"`
+			PayloadJSON string  `gorm:"column:payload_json"`
+			OwnerUserID *string `gorm:"column:owner_user_id"`
 		}
-	}
-	status := "done"
-	if reason != "" {
-		status = "dead"
-	}
-	_, err = tx.ExecContext(ctx, `UPDATE alert_events SET status=$2,error=nullif($3,''),processed_at=extract(epoch from now())::int WHERE id=$1`, c.id, status, reason)
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
+		res := tx.Table("alert_events AS a").
+			Select("a.id, a.account_id, a.group_id, a.message_id, a.source, a.payload_json, u.owner_user_id").
+			Joins("LEFT JOIN accounts AS u ON u.account_id = a.account_id").
+			Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "a"}}).
+			Where("a.id = ? AND a.status = ? AND a.claimed_at = ?", c.ID, "processing", c.At).
+			Limit(1).
+			Scan(&row)
+		if res.Error != nil || res.RowsAffected == 0 {
+			return res.Error
+		}
+		e := event{
+			ID:      row.ID,
+			Account: row.AccountID,
+			Group:   row.GroupID,
+			Message: row.MessageID,
+			Source:  row.Source,
+		}
+		if row.OwnerUserID != nil {
+			e.Owner = *row.OwnerUserID
+		}
+		p := parsePayload(row.PayloadJSON)
+		var reason string
+		switch {
+		case p.Content == "":
+			reason = "invalid alert payload"
+		case row.OwnerUserID == nil:
+			reason = "alert account owner is missing"
+		default:
+			if err := w.matchEvent(ctx, tx, e, p); err != nil {
+				return err
+			}
+		}
+		status := "done"
+		var errPtr *string
+		if reason != "" {
+			status = "dead"
+			errPtr = &reason
+		}
+		return tx.Model(&models.AlertEvent{}).
+			Where("id = ?", c.ID).
+			Updates(map[string]any{
+				"status":       status,
+				"error":        errPtr,
+				"processed_at": models.NowEpochExpr(),
+			}).Error
+	})
 }
 
-func loadRules(ctx context.Context, tx *sql.Tx, owner string) ([]rule, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id,match_type,keywords,source_accounts,source_groups,
-		source_sender_uids,source_sender_names,ingest_sources FROM monitor_rules
-		WHERE enabled=1 AND owner_user_id=$1 ORDER BY created_at DESC,id DESC`, owner)
-	if err != nil {
+func loadRules(ctx context.Context, tx *gorm.DB, owner string) ([]rule, error) {
+	var rows []struct {
+		ID                int    `gorm:"column:id"`
+		MatchType         string `gorm:"column:match_type"`
+		Keywords          []byte `gorm:"column:keywords"`
+		SourceAccounts    []byte `gorm:"column:source_accounts"`
+		SourceGroups      []byte `gorm:"column:source_groups"`
+		SourceSenderUIDs  []byte `gorm:"column:source_sender_uids"`
+		SourceSenderNames []byte `gorm:"column:source_sender_names"`
+		IngestSources     []byte `gorm:"column:ingest_sources"`
+	}
+	if err := tx.WithContext(ctx).Table("monitor_rules").
+		Select("id, match_type, keywords, source_accounts, source_groups, source_sender_uids, source_sender_names, ingest_sources").
+		Where("enabled = 1 AND owner_user_id = ?", owner).
+		Order("created_at DESC, id DESC").
+		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var rules []rule
-	for rows.Next() {
-		var r rule
-		var fields [6][]byte
-		if err = rows.Scan(&r.ID, &r.MatchType, &fields[0], &fields[1], &fields[2], &fields[3], &fields[4], &fields[5]); err != nil {
-			return nil, err
-		}
+	rules := make([]rule, 0, len(rows))
+	for _, row := range rows {
+		r := rule{ID: row.ID, MatchType: row.MatchType}
+		fields := [6][]byte{row.Keywords, row.SourceAccounts, row.SourceGroups, row.SourceSenderUIDs, row.SourceSenderNames, row.IngestSources}
 		for i, target := range []*[]string{&r.Keywords, &r.SourceAccounts, &r.SourceGroups, &r.SourceSenderUids, &r.SourceSenderNames, &r.IngestSources} {
 			var items []any
 			if json.Unmarshal(fields[i], &items) == nil {
@@ -134,10 +184,10 @@ func loadRules(ctx context.Context, tx *sql.Tx, owner string) ([]rule, error) {
 		}
 		rules = append(rules, r)
 	}
-	return rules, rows.Err()
+	return rules, nil
 }
 
-func (w *worker) matchEvent(ctx context.Context, tx *sql.Tx, e event, p payload) error {
+func (w *worker) matchEvent(ctx context.Context, tx *gorm.DB, e event, p payload) error {
 	rules, err := loadRules(ctx, tx, e.Owner)
 	if err != nil {
 		return err
@@ -155,17 +205,46 @@ func (w *worker) matchEvent(ctx context.Context, tx *sql.Tx, e event, p payload)
 		}
 		ids := []int64{}
 		for _, k := range hits {
-			var id int64
-			err = tx.QueryRowContext(ctx, `INSERT INTO rule_hits(rule_id,account_id,group_id,message_id,matched_keyword,message_time,sender_uid,sender_name,created_at)
-				VALUES($1,$2,$3,$4,$5,$6,nullif($7,''),nullif($8,''),extract(epoch from now())::int)
-				ON CONFLICT ON CONSTRAINT uq_rule_hits_rule_message_keyword DO NOTHING RETURNING id`, r.ID, e.Account, e.Group, e.Message, k, p.MessageTime, p.SenderUID, p.SenderName).Scan(&id)
-			if errors.Is(err, sql.ErrNoRows) {
-				err = tx.QueryRowContext(ctx, `SELECT id FROM rule_hits WHERE rule_id=$1 AND account_id=$2 AND group_id=$3 AND message_id=$4 AND matched_keyword=$5`, r.ID, e.Account, e.Group, e.Message, k).Scan(&id)
+			var uidPtr, namePtr *string
+			if p.SenderUID != "" {
+				v := p.SenderUID
+				uidPtr = &v
 			}
-			if err != nil {
-				return err
+			if p.SenderName != "" {
+				v := p.SenderName
+				namePtr = &v
 			}
-			ids = append(ids, id)
+			rec := models.RuleHit{
+				RuleID:         r.ID,
+				AccountID:      e.Account,
+				GroupID:        e.Group,
+				MessageID:      e.Message,
+				MatchedKeyword: k,
+				MessageTime:    p.MessageTime,
+				SenderUID:      uidPtr,
+				SenderName:     namePtr,
+				CreatedAt:      time.Now().Unix(),
+			}
+			res := tx.WithContext(ctx).Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "rule_id"}, {Name: "account_id"}, {Name: "group_id"}, {Name: "message_id"}, {Name: "matched_keyword"}},
+				DoNothing: true,
+			}, clause.Returning{Columns: []clause.Column{{Name: "id"}}}).Create(&rec)
+			if res.Error != nil {
+				return res.Error
+			}
+			hitID := rec.ID
+			if res.RowsAffected == 0 || hitID == 0 {
+				var existing models.RuleHit
+				if err := tx.WithContext(ctx).Model(&models.RuleHit{}).
+					Select("id").
+					Where("rule_id = ? AND account_id = ? AND group_id = ? AND message_id = ? AND matched_keyword = ?",
+						r.ID, e.Account, e.Group, e.Message, k).
+					Take(&existing).Error; err != nil {
+					return err
+				}
+				hitID = existing.ID
+			}
+			ids = append(ids, hitID)
 		}
 		group := p.GroupName
 		if group == "" {
@@ -193,47 +272,82 @@ type destination struct {
 	policy                   strategy
 }
 
-func (w *worker) deliver(ctx context.Context, tx *sql.Tx, e event, ruleID int, hits []int64, alert string) error {
+func (w *worker) deliver(ctx context.Context, tx *gorm.DB, e event, ruleID int, hits []int64, alert string) error {
 	// Serialize decisions for each destination before reading its throttle state.
-	rows, err := tx.QueryContext(ctx, `SELECT d.id,t.channel_config_id,d.platform,t.chat_id,d.template,d.push_strategy
-		FROM monitor_rule_destinations d JOIN push_targets t ON t.id=d.target_id
-		WHERE d.rule_id=$1 AND d.enabled=1 AND t.enabled=1 ORDER BY d.id FOR UPDATE OF d`, ruleID)
-	if err != nil {
+	var rows []struct {
+		ID           int    `gorm:"column:id"`
+		ChannelID    int    `gorm:"column:channel_config_id"`
+		Platform     string `gorm:"column:platform"`
+		ChatID       string `gorm:"column:chat_id"`
+		Template     string `gorm:"column:template"`
+		PushStrategy []byte `gorm:"column:push_strategy"`
+	}
+	if err := tx.WithContext(ctx).Table("monitor_rule_destinations AS d").
+		Select("d.id, t.channel_config_id, d.platform, t.chat_id, d.template, d.push_strategy").
+		Joins("JOIN push_targets AS t ON t.id = d.target_id").
+		Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "d"}}).
+		Where("d.rule_id = ? AND d.enabled = 1 AND t.enabled = 1", ruleID).
+		Order("d.id ASC").
+		Scan(&rows).Error; err != nil {
 		return err
 	}
-	defer rows.Close()
-	var dests []destination
-	for rows.Next() {
-		var d destination
-		var policy []byte
-		if err = rows.Scan(&d.id, &d.channel, &d.platform, &d.chat, &d.template, &policy); err != nil {
-			return err
+	dests := make([]destination, 0, len(rows))
+	for _, row := range rows {
+		d := destination{
+			id:       row.ID,
+			channel:  row.ChannelID,
+			platform: row.Platform,
+			chat:     row.ChatID,
+			template: row.Template,
 		}
-		if err = json.Unmarshal(policy, &d.policy); err != nil {
+		if err := json.Unmarshal(row.PushStrategy, &d.policy); err != nil {
 			return err
 		}
 		dests = append(dests, d)
 	}
-	if err = rows.Err(); err != nil {
-		return err
-	}
 	for _, d := range dests {
 		now := time.Now().In(w.zone)
-		var last, count int64
-		err = tx.QueryRowContext(ctx, `SELECT coalesce((SELECT coalesce(sent_at,created_at) FROM push_jobs WHERE destination_id=$1
-			AND status IN ('queued','sending','delivering','sent') ORDER BY coalesce(sent_at,created_at) DESC LIMIT 1),0),
-			(SELECT count(*) FROM push_jobs WHERE destination_id=$1 AND created_at >= $2 AND status <> 'cancelled')`, d.id, now.Unix()-3600).Scan(&last, &count)
-		if err != nil {
+		var last int64
+		if err := tx.WithContext(ctx).Model(&models.PushJob{}).
+			Select("coalesce(sent_at, created_at)").
+			Where("destination_id = ? AND status IN ?", d.id, []string{"queued", "sending", "delivering", "sent"}).
+			Order("coalesce(sent_at, created_at) DESC").
+			Limit(1).
+			Scan(&last).Error; err != nil {
+			return err
+		}
+		var count int64
+		if err := tx.WithContext(ctx).Model(&models.PushJob{}).
+			Where("destination_id = ? AND created_at >= ? AND status <> ?", d.id, now.Unix()-3600, "cancelled").
+			Count(&count).Error; err != nil {
 			return err
 		}
 		if !d.policy.allows(now, last, count) {
 			continue
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO push_jobs(owner_user_id,alert_event_id,platform,channel_config_id,rule_id,destination_id,
-			target_chat,rule_hit_ids,alert_json,template,created_at,updated_at)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,nullif($10,''),$11,$11)
-			ON CONFLICT (alert_event_id,destination_id) DO NOTHING`, e.Owner, e.ID, d.platform, d.channel, ruleID, d.id, d.chat, pq.Array(hits), alert, d.template, now.Unix())
-		if err != nil {
+		var tplPtr *string
+		if d.template != "" {
+			t := d.template
+			tplPtr = &t
+		}
+		ts := now.Unix()
+		if err := tx.WithContext(ctx).Table("push_jobs").Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "alert_event_id"}, {Name: "destination_id"}},
+			DoNothing: true,
+		}).Create(map[string]any{
+			"owner_user_id":     e.Owner,
+			"alert_event_id":    e.ID,
+			"platform":          d.platform,
+			"channel_config_id": d.channel,
+			"rule_id":           ruleID,
+			"destination_id":    d.id,
+			"target_chat":       d.chat,
+			"rule_hit_ids":      pq.Array(hits),
+			"alert_json":        alert,
+			"template":          tplPtr,
+			"created_at":        ts,
+			"updated_at":        ts,
+		}).Error; err != nil {
 			return err
 		}
 	}

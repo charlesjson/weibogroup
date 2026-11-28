@@ -1,0 +1,464 @@
+package models
+
+import "gorm.io/gorm"
+
+// NowEpochExpr returns the PostgreSQL expression for the current Unix timestamp in seconds.
+func NowEpochExpr() any {
+	return gorm.Expr("extract(epoch from now())::int")
+}
+
+type NotificationChannel struct {
+	ID              int    `gorm:"column:id;primaryKey"`
+	Platform        string `gorm:"column:platform"`
+	ChannelConfigID int    `gorm:"column:channel_config_id"`
+	OwnerUserID     string `gorm:"column:owner_user_id"`
+	Enabled         int    `gorm:"column:enabled"`
+	Locale          string `gorm:"column:locale"`
+	DeletedAt       *int64 `gorm:"column:deleted_at"`
+	CreatedAt       int64  `gorm:"column:created_at"`
+	UpdatedAt       int64  `gorm:"column:updated_at"`
+}
+
+func (NotificationChannel) TableName() string { return "notification_channels" }
+
+type TelegramBot struct {
+	ID            int    `gorm:"column:id;primaryKey"`
+	OwnerUserID   string `gorm:"column:owner_user_id"`
+	Label         string `gorm:"column:label"`
+	BotToken      string `gorm:"column:bot_token"`
+	APIRoot       string `gorm:"column:api_root"`
+	ProxyType     string `gorm:"column:proxy_type"`
+	ProxyHost     string `gorm:"column:proxy_host"`
+	ProxyPort     int    `gorm:"column:proxy_port"`
+	ProxyUsername string `gorm:"column:proxy_username"`
+	ProxyPassword string `gorm:"column:proxy_password"`
+	DefaultTarget string `gorm:"column:default_target"`
+	Enabled       int    `gorm:"column:enabled"`
+	CreatedAt     int64  `gorm:"column:created_at"`
+	UpdatedAt     int64  `gorm:"column:updated_at"`
+}
+
+func (TelegramBot) TableName() string { return "telegram_bots" }
+
+type DiscordConfig struct {
+	ID            int    `gorm:"column:id;primaryKey"`
+	OwnerUserID   string `gorm:"column:owner_user_id"`
+	Label         string `gorm:"column:label"`
+	BotToken      string `gorm:"column:bot_token"`
+	ApplicationID string `gorm:"column:application_id"`
+	APIBase       string `gorm:"column:api_base"`
+	ProxyType     string `gorm:"column:proxy_type"`
+	ProxyHost     string `gorm:"column:proxy_host"`
+	ProxyPort     int    `gorm:"column:proxy_port"`
+	ProxyUsername string `gorm:"column:proxy_username"`
+	ProxyPassword string `gorm:"column:proxy_password"`
+	DefaultTarget string `gorm:"column:default_target"`
+	Enabled       int    `gorm:"column:enabled"`
+	CreatedAt     int64  `gorm:"column:created_at"`
+	UpdatedAt     int64  `gorm:"column:updated_at"`
+}
+
+func (DiscordConfig) TableName() string { return "discord_configs" }
+
+type PushTarget struct {
+	ID              int    `gorm:"column:id;primaryKey"`
+	OwnerUserID     string `gorm:"column:owner_user_id"`
+	Platform        string `gorm:"column:platform"`
+	ChannelConfigID int    `gorm:"column:channel_config_id"`
+	ChatID          string `gorm:"column:chat_id"`
+	ChatType        string `gorm:"column:chat_type"`
+	DisplayName     string `gorm:"column:display_name"`
+	Username        string `gorm:"column:username"`
+	Source          string `gorm:"column:source"`
+	Enabled         int    `gorm:"column:enabled"`
+	CreatedAt       int64  `gorm:"column:created_at"`
+	UpdatedAt       int64  `gorm:"column:updated_at"`
+}
+
+func (PushTarget) TableName() string { return "push_targets" }
+
+type PushJob struct {
+	ID              int64   `gorm:"column:id;primaryKey"`
+	OwnerUserID     string  `gorm:"column:owner_user_id"`
+	Platform        string  `gorm:"column:platform"`
+	ChannelConfigID int     `gorm:"column:channel_config_id"`
+	TargetChat      string  `gorm:"column:target_chat"`
+	AlertJSON       string  `gorm:"column:alert_json"`
+	Template        *string `gorm:"column:template"`
+	Status          string  `gorm:"column:status"`
+	Attempts        int     `gorm:"column:attempts"`
+	ClaimToken      *string `gorm:"column:claim_token"`
+	ClaimedAt       *int64  `gorm:"column:claimed_at"`
+	NextRetryAt     *int64  `gorm:"column:next_retry_at"`
+	LastError       *string `gorm:"column:last_error"`
+	SentAt          *int64  `gorm:"column:sent_at"`
+	CreatedAt       int64   `gorm:"column:created_at"`
+	UpdatedAt       int64   `gorm:"column:updated_at"`
+}
+
+func (PushJob) TableName() string { return "push_jobs" }
+
+type AIJobPublication struct {
+	ID               int64   `gorm:"column:id;primaryKey"`
+	JobID            string  `gorm:"column:job_id"`
+	OwnerUserID      string  `gorm:"column:owner_user_id"`
+	Platform         string  `gorm:"column:platform"`
+	ChannelConfigID  int     `gorm:"column:channel_config_id"`
+	TargetChat       string  `gorm:"column:target_chat"`
+	ReplyToMessageID *string `gorm:"column:reply_to_message_id"`
+	Status           string  `gorm:"column:status"`
+	Attempts         int     `gorm:"column:attempts"`
+	NextChunkIndex   int     `gorm:"column:next_chunk_index"`
+	ClaimToken       *string `gorm:"column:claim_token"`
+	ClaimedAt        *int64  `gorm:"column:claimed_at"`
+	NextRetryAt      *int64  `gorm:"column:next_retry_at"`
+	LastError        *string `gorm:"column:last_error"`
+	SentAt           *int64  `gorm:"column:sent_at"`
+	CreatedAt        int64   `gorm:"column:created_at"`
+	UpdatedAt        int64   `gorm:"column:updated_at"`
+}
+
+func (AIJobPublication) TableName() string { return "ai_job_publications" }
+
+type AIAnalysisJob struct {
+	ID                    string  `gorm:"column:id;primaryKey"`
+	OwnerUserID           string  `gorm:"column:owner_user_id"`
+	AccountID             string  `gorm:"column:account_id"`
+	GroupID               string  `gorm:"column:group_id"`
+	FromDate              string  `gorm:"column:from_date"`
+	ToDate                string  `gorm:"column:to_date"`
+	Kind                  string  `gorm:"column:kind"`
+	Question              *string `gorm:"column:question"`
+	SummaryPrompt         *string `gorm:"column:summary_prompt"`
+	UnreadSnapshot        []byte  `gorm:"column:unread_snapshot"`
+	PromptTemplateID      string  `gorm:"column:prompt_template_id"`
+	PromptTemplateVersion int     `gorm:"column:prompt_template_version"`
+	PromptProfileID       *string `gorm:"column:prompt_profile_id"`
+	PromptProfileVersion  *int    `gorm:"column:prompt_profile_version"`
+	PromptProfileName     *string `gorm:"column:prompt_profile_name"`
+	TimeZone              *string `gorm:"column:time_zone"`
+	AllowSend             int     `gorm:"column:allow_send"`
+	Status                string  `gorm:"column:status"`
+	ClaimToken            *string `gorm:"column:claim_token"`
+	RunAttempts           int     `gorm:"column:run_attempts"`
+	WriteStartedAt        *int64  `gorm:"column:write_started_at"`
+	ScheduleRunID         *string `gorm:"column:schedule_run_id"`
+	MessageCount          int     `gorm:"column:message_count"`
+	SampledMessageCount   int     `gorm:"column:sampled_message_count"`
+	ProcessedChunks       int     `gorm:"column:processed_chunks"`
+	TotalChunks           int     `gorm:"column:total_chunks"`
+	UsedMessageCount      int     `gorm:"column:used_message_count"`
+	Truncated             int     `gorm:"column:truncated"`
+	Model                 *string `gorm:"column:model"`
+	Content               *string `gorm:"column:content"`
+	ErrorCode             *string `gorm:"column:error_code"`
+	Error                 *string `gorm:"column:error"`
+	CreatedAt             int64   `gorm:"column:created_at"`
+	StartedAt             *int64  `gorm:"column:started_at"`
+	FinishedAt            *int64  `gorm:"column:finished_at"`
+	UpdatedAt             int64   `gorm:"column:updated_at"`
+}
+
+func (AIAnalysisJob) TableName() string { return "ai_analysis_jobs" }
+
+type AISummarySchedule struct {
+	ID          string `gorm:"column:id;primaryKey"`
+	OwnerUserID string `gorm:"column:owner_user_id"`
+	AccountID   string `gorm:"column:account_id"`
+	GroupID     string `gorm:"column:group_id"`
+}
+
+func (AISummarySchedule) TableName() string { return "ai_summary_schedules" }
+
+type AISummaryScheduleRun struct {
+	ID          string `gorm:"column:id;primaryKey"`
+	ScheduleID  string `gorm:"column:schedule_id"`
+	SummaryDate string `gorm:"column:summary_date"`
+}
+
+func (AISummaryScheduleRun) TableName() string { return "ai_summary_schedule_runs" }
+
+type CrawlSession struct {
+	ID          int    `gorm:"column:id;primaryKey"`
+	AccountID   string `gorm:"column:account_id"`
+	GroupID     string `gorm:"column:group_id"`
+	GapFilledAt *int64 `gorm:"column:gap_filled_at"`
+}
+
+func (CrawlSession) TableName() string { return "crawl_sessions" }
+
+type WhitelistGrant struct {
+	ID              int    `gorm:"column:id;primaryKey"`
+	OwnerUserID     string `gorm:"column:owner_user_id"`
+	Platform        string `gorm:"column:platform"`
+	ChannelConfigID int    `gorm:"column:channel_config_id"`
+	ChatID          string `gorm:"column:chat_id"`
+	ChatType        string `gorm:"column:chat_type"`
+	DisplayName     string `gorm:"column:display_name"`
+	UserID          string `gorm:"column:user_id"`
+	UserName        string `gorm:"column:user_name"`
+	Level           string `gorm:"column:level"`
+	Source          string `gorm:"column:source"`
+	AuthCodeID      *int   `gorm:"column:auth_code_id"`
+	Enabled         int    `gorm:"column:enabled"`
+	VerifiedAt      int64  `gorm:"column:verified_at"`
+	CreatedAt       int64  `gorm:"column:created_at"`
+	UpdatedAt       int64  `gorm:"column:updated_at"`
+}
+
+func (WhitelistGrant) TableName() string { return "whitelist_grants" }
+
+type AuthCode struct {
+	ID          int    `gorm:"column:id;primaryKey"`
+	OwnerUserID string `gorm:"column:owner_user_id"`
+	Code        string `gorm:"column:code"`
+	Level       string `gorm:"column:level"`
+	UsedCount   int    `gorm:"column:used_count"`
+	MaxUses     int    `gorm:"column:max_uses"`
+	ExpiresAt   int64  `gorm:"column:expires_at"`
+}
+
+func (AuthCode) TableName() string { return "auth_codes" }
+
+type MonitorRule struct {
+	ID                int    `gorm:"column:id;primaryKey"`
+	OwnerUserID       string `gorm:"column:owner_user_id"`
+	Platform          string `gorm:"column:platform"`
+	Name              string `gorm:"column:name"`
+	Keywords          string `gorm:"column:keywords"`
+	MatchType         string `gorm:"column:match_type;default:contains"`
+	SourceAccounts    string `gorm:"column:source_accounts;default:[]"`
+	SourceGroups      string `gorm:"column:source_groups;default:[]"`
+	SourceSenderUIDs  string `gorm:"column:source_sender_uids;default:[]"`
+	SourceSenderNames string `gorm:"column:source_sender_names;default:[]"`
+	Enabled           int    `gorm:"column:enabled;default:1"`
+	CreatedBy         string `gorm:"column:created_by"`
+	CreatedAt         int64  `gorm:"column:created_at"`
+	UpdatedAt         int64  `gorm:"column:updated_at"`
+}
+
+func (MonitorRule) TableName() string { return "monitor_rules" }
+
+type MonitorRuleDestination struct {
+	ID          int    `gorm:"column:id;primaryKey"`
+	OwnerUserID string `gorm:"column:owner_user_id"`
+	Platform    string `gorm:"column:platform"`
+	RuleID      int    `gorm:"column:rule_id"`
+	TargetID    int    `gorm:"column:target_id"`
+	Template    string `gorm:"column:template"`
+	CreatedAt   int64  `gorm:"column:created_at"`
+	UpdatedAt   int64  `gorm:"column:updated_at"`
+}
+
+func (MonitorRuleDestination) TableName() string { return "monitor_rule_destinations" }
+
+type ActivityLog struct {
+	ID              int64  `gorm:"column:id;primaryKey"`
+	OwnerUserID     string `gorm:"column:owner_user_id"`
+	Kind            string `gorm:"column:kind"`
+	Platform        string `gorm:"column:platform"`
+	ChannelConfigID int    `gorm:"column:channel_config_id"`
+	ChatID          string `gorm:"column:chat_id"`
+	UserID          string `gorm:"column:user_id"`
+	Action          string `gorm:"column:action"`
+	DetailJSON      string `gorm:"column:detail_json"`
+	CreatedAt       int64  `gorm:"column:created_at"`
+}
+
+func (ActivityLog) TableName() string { return "activity_logs" }
+
+type WorkerHeartbeat struct {
+	WorkerKey               string `gorm:"column:worker_key;primaryKey"`
+	Owner                   string `gorm:"column:owner"`
+	SessionStatus           string `gorm:"column:session_status"`
+	BreakerState            string `gorm:"column:breaker_state"`
+	LastBeatAt              int64  `gorm:"column:last_beat_at"`
+	LastPollOKAt            *int64 `gorm:"column:last_poll_ok_at"`
+	RequestsLastMin         int    `gorm:"column:requests_last_min"`
+	ExternalRequestsPending int    `gorm:"column:external_requests_pending"`
+	CountersJSON            string `gorm:"column:counters_json;default:'{}'"`
+	UpdatedAt               int64  `gorm:"column:updated_at"`
+}
+
+func (WorkerHeartbeat) TableName() string { return "worker_heartbeats" }
+
+type Account struct {
+	AccountID   string  `gorm:"column:account_id;primaryKey"`
+	OwnerUserID string  `gorm:"column:owner_user_id"`
+	Label       *string `gorm:"column:label"`
+	ScreenName  *string `gorm:"column:screen_name"`
+	CookiesJSON *string `gorm:"column:cookies_json"`
+	ConfigID    *string `gorm:"column:config_id"`
+	ArchivedAt  *int64  `gorm:"column:archived_at"`
+}
+
+func (Account) TableName() string { return "accounts" }
+
+type Group struct {
+	AccountID    string `gorm:"column:account_id;primaryKey"`
+	GroupID      string `gorm:"column:group_id;primaryKey"`
+	Name         string `gorm:"column:name"`
+	DisplayOrder *int   `gorm:"column:display_order"`
+}
+
+func (Group) TableName() string { return "groups" }
+
+type User struct {
+	AccountID  string `gorm:"column:account_id;primaryKey"`
+	UID        string `gorm:"column:uid;primaryKey"`
+	ScreenName string `gorm:"column:screen_name"`
+}
+
+func (User) TableName() string { return "users" }
+
+type UserProfile struct {
+	UID        string  `gorm:"column:uid;primaryKey"`
+	ScreenName *string `gorm:"column:screen_name"`
+}
+
+func (UserProfile) TableName() string { return "user_profiles" }
+
+type Message struct {
+	AccountID         string  `gorm:"column:account_id;primaryKey"`
+	GroupID           string  `gorm:"column:group_id;primaryKey"`
+	MessageID         string  `gorm:"column:message_id;primaryKey"`
+	MessageTime       *int64  `gorm:"column:message_time"`
+	SenderUID         *string `gorm:"column:sender_uid"`
+	SenderName        *string `gorm:"column:sender_name"`
+	Content           *string `gorm:"column:content"`
+	MessageKind       string  `gorm:"column:message_kind"`
+	Source            string  `gorm:"column:source"`
+	AlertEligible     int     `gorm:"column:alert_eligible"`
+	IsSystem          int     `gorm:"column:is_system"`
+	IsRecalled        int     `gorm:"column:is_recalled"`
+	IsDeleted         int     `gorm:"column:is_deleted"`
+	Quote             []byte  `gorm:"column:quote"`
+	EmbeddingRevision int64   `gorm:"column:embedding_revision"`
+	InsertedAt        int64   `gorm:"column:inserted_at"`
+	UpdatedAt         int64   `gorm:"column:updated_at"`
+}
+
+func (Message) TableName() string { return "messages" }
+
+type LLMSettings struct {
+	ID              int     `gorm:"column:id;primaryKey"`
+	Enabled         int     `gorm:"column:enabled"`
+	Provider        string  `gorm:"column:provider"`
+	ProfilesJSON    string  `gorm:"column:profiles_json"`
+	ActiveProfileID *string `gorm:"column:active_profile_id"`
+	UpdatedAt       int64   `gorm:"column:updated_at"`
+}
+
+func (LLMSettings) TableName() string { return "llm_settings" }
+
+type CrawlCommand struct {
+	ID          int64  `gorm:"column:id;primaryKey"`
+	AccountID   string `gorm:"column:account_id"`
+	GroupID     string `gorm:"column:group_id"`
+	Kind        string `gorm:"column:kind"`
+	PayloadJSON string `gorm:"column:payload_json"`
+	Status      string `gorm:"column:status"`
+	ExpiresAt   int64  `gorm:"column:expires_at"`
+	CreatedAt   int64  `gorm:"column:created_at"`
+	UpdatedAt   int64  `gorm:"column:updated_at"`
+}
+
+func (CrawlCommand) TableName() string { return "crawl_commands" }
+
+type AlertEvent struct {
+	ID          int     `gorm:"column:id;primaryKey"`
+	AccountID   string  `gorm:"column:account_id"`
+	GroupID     string  `gorm:"column:group_id"`
+	MessageID   string  `gorm:"column:message_id"`
+	Source      string  `gorm:"column:source"`
+	PayloadJSON string  `gorm:"column:payload_json"`
+	Status      string  `gorm:"column:status"`
+	ClaimedAt   *int64  `gorm:"column:claimed_at"`
+	ProcessedAt *int64  `gorm:"column:processed_at"`
+	Error       *string `gorm:"column:error"`
+	CreatedAt   int64   `gorm:"column:created_at"`
+}
+
+func (AlertEvent) TableName() string { return "alert_events" }
+
+type RuleHit struct {
+	ID             int64   `gorm:"column:id;primaryKey"`
+	RuleID         int     `gorm:"column:rule_id"`
+	AccountID      string  `gorm:"column:account_id"`
+	GroupID        string  `gorm:"column:group_id"`
+	MessageID      string  `gorm:"column:message_id"`
+	MatchedKeyword string  `gorm:"column:matched_keyword"`
+	MessageTime    *int64  `gorm:"column:message_time"`
+	SenderUID      *string `gorm:"column:sender_uid"`
+	SenderName     *string `gorm:"column:sender_name"`
+	CreatedAt      int64   `gorm:"column:created_at"`
+}
+
+func (RuleHit) TableName() string { return "rule_hits" }
+
+type MessageAsset struct {
+	ID        int     `gorm:"column:id;primaryKey"`
+	AccountID string  `gorm:"column:account_id"`
+	GroupID   string  `gorm:"column:group_id"`
+	MessageID string  `gorm:"column:message_id"`
+	AssetType string  `gorm:"column:asset_type"`
+	AssetKey  string  `gorm:"column:asset_key"`
+	URL       *string `gorm:"column:url"`
+	Title     *string `gorm:"column:title"`
+	RawJSON   []byte  `gorm:"column:raw_json"`
+	UpdatedAt int64   `gorm:"column:updated_at"`
+}
+
+func (MessageAsset) TableName() string { return "message_assets" }
+
+type MessageEmbedding struct {
+	AccountID      string  `gorm:"column:account_id;primaryKey"`
+	GroupID        string  `gorm:"column:group_id;primaryKey"`
+	MessageID      string  `gorm:"column:message_id;primaryKey"`
+	Model          string  `gorm:"column:model"`
+	SourceRevision int64   `gorm:"column:source_revision"`
+	Status         string  `gorm:"column:status"`
+	AttemptCount   int     `gorm:"column:attempt_count"`
+	NextRetryAt    int64   `gorm:"column:next_retry_at"`
+	ClaimedAt      *int64  `gorm:"column:claimed_at"`
+	ClaimOwner     *string `gorm:"column:claim_owner"`
+	LastError      *string `gorm:"column:last_error"`
+	EmbeddedAt     *int64  `gorm:"column:embedded_at"`
+	UpdatedAt      int64   `gorm:"column:updated_at"`
+}
+
+func (MessageEmbedding) TableName() string { return "message_embeddings" }
+
+type ProxyCache struct {
+	CacheKey    string `gorm:"column:cache_key;primaryKey"`
+	ContentType string `gorm:"column:content_type"`
+	Data        []byte `gorm:"column:data"`
+	ExpiresAt   *int64 `gorm:"column:expires_at"`
+}
+
+func (ProxyCache) TableName() string { return "proxy_cache" }
+
+type TelegramAIScope struct {
+	ID              int     `gorm:"column:id;primaryKey"`
+	OwnerUserID     string  `gorm:"column:owner_user_id"`
+	ChannelConfigID int     `gorm:"column:channel_config_id"`
+	TelegramChatID  string  `gorm:"column:telegram_chat_id"`
+	AccountID       string  `gorm:"column:account_id"`
+	GroupID         string  `gorm:"column:group_id"`
+	PromptProfileID *string `gorm:"column:prompt_profile_id"`
+	CreatedAt       int64   `gorm:"column:created_at"`
+	UpdatedAt       int64   `gorm:"column:updated_at"`
+}
+
+func (TelegramAIScope) TableName() string { return "telegram_ai_scopes" }
+
+type AIPromptProfile struct {
+	ID            string `gorm:"column:id;primaryKey"`
+	OwnerUserID   string `gorm:"column:owner_user_id"`
+	Name          string `gorm:"column:name"`
+	PromptOverlay string `gorm:"column:prompt_overlay"`
+	Version       int    `gorm:"column:version"`
+	IsDefault     int    `gorm:"column:is_default"`
+}
+
+func (AIPromptProfile) TableName() string { return "ai_prompt_profiles" }

@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"github.com/google/uuid"
 	"math"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"weibogroup/internal/models"
 )
 
 func definition(name, description string, fields object, required ...string) object {
@@ -150,15 +154,18 @@ func (a *analysis) runTool(ctx context.Context, c toolCall) (object, error) {
 	if bad != nil {
 		return nil, errors.New(bad.Error)
 	}
-	params := a.args(lo, hi)
+	gdb, err := a.w.orm()
+	if err != nil {
+		return nil, err
+	}
 	out := object{"effectiveRange": object{"fromEpochSeconds": lo, "toEpochSeconds": hi}, "timezone": a.z.String(), "rangeMode": "group-history"}
 	if a.scope.mode == "unsupported" {
 		out["rangeMode"] = "selected-range"
 	}
 	if c.name == "count_chat_messages" {
-		var n int
-		err := a.w.db.QueryRowContext(ctx, "SELECT count(*) FROM messages m WHERE "+messageWhere, params...).Scan(&n)
-		out["messageCount"] = n
+		var n int64
+		err := ownedMessageScope(gdb.WithContext(ctx), a.j.owner, a.j.account, a.j.group, lo, hi).Count(&n).Error
+		out["messageCount"] = int(n)
 		out["appliedDates"] = object{"from": from, "to": to}
 		return out, err
 	}
@@ -188,18 +195,19 @@ func (a *analysis) runTool(ctx context.Context, c toolCall) (object, error) {
 			return nil, errors.New("invalid continuation for this query")
 		}
 	}
-	bySender := ` AND ($6='' OR strpos(coalesce(m.sender_uid,''),$6)>0 OR strpos(coalesce(m.sender_name,''),$6)>0 OR strpos(coalesce(u.screen_name,''),$6)>0)`
-	params = append(params, sender)
 	results := page.results
 	if query == "" {
 		var err error
-		results, err = readRecords(ctx, a.w.db, "SELECT "+rowFields+rowSource+bySender+" ORDER BY "+orderBy(false)+" LIMIT $7 OFFSET $8", append(params, limit+1, page.at)...)
+		results, err = readRecordsGorm(applySenderFilter(ownedMessageQuery(gdb.WithContext(ctx), a.j.owner, a.j.account, a.j.group, lo, hi), sender).
+			Order(orderBy(false)).
+			Limit(limit + 1).
+			Offset(page.at))
 		if err != nil {
 			return nil, err
 		}
 	} else if continuing == "" || page.mode == "lexical" {
 		var err error
-		results, page.mode, page.bounded, err = a.ranked(ctx, params, bySender, query, limit, page.at, continuing != "")
+		results, page.mode, page.bounded, err = a.ranked(ctx, gdb, lo, hi, sender, query, limit, page.at, continuing != "")
 		if err != nil {
 			return nil, err
 		}
@@ -268,17 +276,29 @@ func (a *analysis) runTool(ctx context.Context, c toolCall) (object, error) {
 	}
 	return out, nil
 }
-func (a *analysis) ranked(ctx context.Context, params []any, senderSQL, query string, limit, offset int, lexicalOnly bool) ([]record, string, bool, error) {
+func applySenderFilter(q *gorm.DB, sender string) *gorm.DB {
+	if sender == "" {
+		return q
+	}
+	return q.Where("strpos(coalesce(m.sender_uid, ''), ?) > 0 OR strpos(coalesce(m.sender_name, ''), ?) > 0 OR strpos(coalesce(u.screen_name, ''), ?) > 0",
+		sender, sender, sender)
+}
+
+func (a *analysis) ranked(ctx context.Context, gdb *gorm.DB, lo, hi *int64, sender, query string, limit, offset int, lexicalOnly bool) ([]record, string, bool, error) {
 	cfg := a.w.cfg.Semantic
 	cap := min(2000, max(1, cfg.CandidateLimit))
-	expr, predicate, score, err := compileExpression(query, params)
+	expr, predExpr, scoreExpr, err := compileExpression(query)
 	if err != nil {
 		return nil, "", false, err
 	}
 	lexical := func(n, skip int) ([]record, error) {
-		nparam := len(expr.params) + 1
-		sql := "SELECT " + rowFields + rowSource + senderSQL + " AND (" + predicate + ") ORDER BY " + score + " DESC," + orderBy(true) + fmt.Sprintf(" LIMIT $%d OFFSET $%d", nparam, nparam+1)
-		return readRecords(ctx, a.w.db, sql, append(slices.Clone(expr.params), n, skip)...)
+		q := applySenderFilter(ownedMessageQuery(gdb.WithContext(ctx), a.j.owner, a.j.account, a.j.group, lo, hi), sender).
+			Where(predExpr).
+			Order(clause.Expr{SQL: scoreExpr.SQL + " DESC", Vars: scoreExpr.Vars}).
+			Order(orderBy(true)).
+			Limit(n).
+			Offset(skip)
+		return readRecordsGorm(q)
 	}
 	fallback := func() ([]record, string, bool, error) {
 		rows, err := lexical(limit+1, offset)
@@ -291,9 +311,13 @@ func (a *analysis) ranked(ctx context.Context, params []any, senderSQL, query st
 	if err != nil {
 		return fallback()
 	}
+	dims := cfg.Dimensions
+	if dims <= 0 {
+		dims = 1536
+	}
 	fetch, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	r, err := postJSON(fetch, address, map[string]string{"Authorization": "Bearer " + cfg.APIKey}, object{"model": cfg.Model, "input": []string{strings.Join(expr.terms, " ")}, "dimensions": 1536}, 2<<20)
+	r, err := postJSON(fetch, address, map[string]string{"Authorization": "Bearer " + cfg.APIKey}, object{"model": cfg.Model, "input": []string{strings.Join(expr.terms, " ")}, "dimensions": dims}, 2<<20)
 	if err != nil {
 		return fallback()
 	}
@@ -302,20 +326,31 @@ func (a *analysis) ranked(ctx context.Context, params []any, senderSQL, query st
 		return fallback()
 	}
 	vec := array(obj(items[0])["embedding"])
-	if len(vec) != 1536 {
+	if len(vec) != dims {
 		return fallback()
 	}
 	// An exact Boolean or metadata filter must also constrain vector candidates.
-	semWhere := senderSQL
-	semParams := append([]any(nil), params...)
-	if expr.explicit || expr.filters || str(params[5]) != "" {
-		// Score expressions reference extra parameters even when only used as a filter.
-		semWhere += " AND (" + predicate + ") AND (" + score + ")>=0"
-		semParams = append([]any(nil), expr.params...)
+	ownerSub := gdb.Model(&models.Account{}).
+		Select("1").
+		Where("accounts.account_id = m.account_id AND accounts.owner_user_id = ?", a.j.owner)
+	semQ := gdb.WithContext(ctx).Table("message_embeddings AS e").
+		Joins("JOIN messages AS m ON m.account_id = e.account_id AND m.group_id = e.group_id AND m.message_id = e.message_id").
+		Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid").
+		Where("m.account_id = ? AND m.group_id = ? AND m.is_deleted = 0", a.j.account, a.j.group).
+		Where("EXISTS (?)", ownerSub).
+		Where("e.model = ? AND e.status = ? AND e.source_revision = m.embedding_revision AND e.embedding IS NOT NULL", cfg.Model, "ready")
+	if lo != nil {
+		semQ = semQ.Where("m.message_time >= ?", *lo)
 	}
-	n := len(semParams)
-	sql := "SELECT " + rowFields + ` FROM message_embeddings e JOIN messages m USING(account_id,group_id,message_id) LEFT JOIN users u ON u.account_id=m.account_id AND u.uid=m.sender_uid WHERE ` + messageWhere + semWhere + fmt.Sprintf(" AND e.model=$%d AND e.status='ready' AND e.source_revision=m.embedding_revision AND e.embedding IS NOT NULL ORDER BY e.embedding <=> $%d::vector LIMIT $%d", n+1, n+2, n+3)
-	sem, err := readRecords(ctx, a.w.db, sql, append(semParams, cfg.Model, encode(vec), cap+1)...)
+	if hi != nil {
+		semQ = semQ.Where("m.message_time <= ?", *hi)
+	}
+	semQ = applySenderFilter(semQ, sender)
+	if expr.explicit || expr.filters || sender != "" {
+		semQ = semQ.Where(predExpr).Where(clause.Expr{SQL: "(" + scoreExpr.SQL + ") >= 0", Vars: scoreExpr.Vars})
+	}
+	semQ = semQ.Order(clause.Expr{SQL: "e.embedding <=> ?::vector", Vars: []any{encode(vec)}}).Limit(cap + 1)
+	sem, err := readRecordsGorm(semQ)
 	if err != nil {
 		return nil, "", false, err
 	}

@@ -1,32 +1,43 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>WeiboGroup</title>
-  <link rel="stylesheet" href="shell.css">
-  <script defer src="shell.js"></script>
-</head>
-<body>
-  <header>
-    <div class="brand"><img src="icon.png" alt="">WeiboGroup</div>
-    <span id="origin"></span>
-    <div id="tools" hidden>
-      <button id="reload" type="button">刷新</button>
-      <button id="switch" type="button">切换服务器</button>
-    </div>
-  </header>
-  <main id="setup">
-    <form id="connection">
-      <h1>连接服务器</h1>
-      <p>输入 WeiboGroup 网址，然后使用服务器账号登录。</p>
-      <label for="endpoint">服务器地址</label>
-      <input id="endpoint" name="endpoint" placeholder="https://chat.example.com" spellcheck="false" autocomplete="off" required autofocus>
-      <p id="error" role="alert" hidden></p>
-      <button class="primary" id="connect" type="submit">连接</button>
-      <button id="cancel" type="button" hidden>取消连接</button>
-    </form>
-  </main>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'"
+    />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>WeiboGroup</title>
+    <link rel="stylesheet" href="shell.css" />
+    <script defer src="shell.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand"><img src="icon.png" alt="" />WeiboGroup</div>
+      <span id="origin"></span>
+      <div id="tools" hidden>
+        <button id="reload" type="button">刷新</button>
+        <button id="switch" type="button">切换服务器</button>
+      </div>
+    </header>
+    <main id="setup">
+      <form id="connection">
+        <h1>连接服务器</h1>
+        <p>输入 WeiboGroup 网址，然后使用服务器账号登录。</p>
+        <label for="endpoint">服务器地址</label>
+        <input
+          id="endpoint"
+          name="endpoint"
+          placeholder="https://chat.example.com"
+          spellcheck="false"
+          autocomplete="off"
+          required
+          autofocus
+        />
+        <p id="error" role="alert" hidden></p>
+        <button class="primary" id="connect" type="submit">连接</button>
+        <button id="cancel" type="button" hidden>取消连接</button>
+      </form>
+    </main>
+  </body>
 </html>

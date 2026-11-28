@@ -857,7 +857,8 @@ const liveUpdates = useWebSocket(
       return;
     }
     const group = groups.value.find((g) => g.groupId === event.groupId);
-    if (group && event.unreadCount !== undefined) readPosition.apply(group, event, event.source === 'read-position');
+    if (group && event.unreadCount !== undefined)
+      readPosition.apply(group, event, event.source === 'read-position');
     if (event.source === 'read-position') return;
     if (group && event.messageCount !== undefined) {
       group.messageCount = event.messageCount;
@@ -961,7 +962,13 @@ function onToggleAi(): void {
 <template>
   <ImageLightbox v-if="lightboxUrl" :src="lightboxUrl" @close="closeLightbox" />
   <Transition name="toast">
-    <div v-if="toast" class="viewer-toast" :class="{ 'is-error': toast.isError }" role="status" aria-live="polite">
+    <div
+      v-if="toast"
+      class="viewer-toast"
+      :class="{ 'is-error': toast.isError }"
+      role="status"
+      aria-live="polite"
+    >
       {{ toast.message }}
     </div>
   </Transition>
@@ -1093,7 +1100,13 @@ function onToggleAi(): void {
             @dblclick="resetWidth"
             @keydown="resizeWithKeyboard"
           ></div>
-          <AiPanel ref="aiPanelRef" @mark-summary-read="markSummaryRead" id="viewer-ai-panel" :account-id="activeAccountId" :group-id="activeGroupId">
+          <AiPanel
+            ref="aiPanelRef"
+            @mark-summary-read="markSummaryRead"
+            id="viewer-ai-panel"
+            :account-id="activeAccountId"
+            :group-id="activeGroupId"
+          >
             <template #header-actions>
               <button
                 type="button"

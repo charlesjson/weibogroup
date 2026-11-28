@@ -97,7 +97,6 @@ async function main() {
       'matcher',
       'analysis-worker',
       'telegram-worker',
-      'discord-worker',
     );
   }
 

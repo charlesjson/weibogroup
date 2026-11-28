@@ -33,7 +33,9 @@ test('inserts mentions by UID and from a message menu without losing surrounding
   await expect(composer).toHaveValue('请看 @张三 @张三 后文');
   await composer.press('Enter');
   await expect.poll(() => api.requestsFor('POST', messagesPath).length).toBe(1);
-  expect(api.requestsFor('POST', messagesPath)[0].postDataJSON()).toEqual({ content: '请看 @张三 @张三 后文' });
+  expect(api.requestsFor('POST', messagesPath)[0].postDataJSON()).toEqual({
+    content: '请看 @张三 @张三 后文',
+  });
 });
 
 test('discards a delayed member lookup after switching groups', async ({ page }) => {
@@ -65,7 +67,10 @@ test('discards a delayed member lookup after switching groups', async ({ page })
   await expect(composer).toHaveValue('@本群成员 ');
 });
 
-test('pastes an image from the clipboard, preserves the draft, and sends the preview', async ({ page, context }) => {
+test('pastes an image from the clipboard, preserves the draft, and sends the preview', async ({
+  page,
+  context,
+}) => {
   const api = await installMockApi(page);
   await assertMountedWithoutErrors(page, '/');
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);

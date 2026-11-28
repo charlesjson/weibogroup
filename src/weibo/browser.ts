@@ -106,7 +106,8 @@ const cachedUserAgents = new Map<string, string>();
 
 export function defaultWeiboUserAgent(executablePath?: string): string {
   if (process.env.WEIBO_BROWSER_USER_AGENT) return process.env.WEIBO_BROWSER_USER_AGENT;
-  const resolvedExecutable = executablePath ?? SYSTEM_CHROME_CANDIDATES.find((candidate) => existsSync(candidate));
+  const resolvedExecutable =
+    executablePath ?? SYSTEM_CHROME_CANDIDATES.find((candidate) => existsSync(candidate));
   const cacheKey = resolvedExecutable ?? '';
   const cached = cachedUserAgents.get(cacheKey);
   if (cached) return cached;

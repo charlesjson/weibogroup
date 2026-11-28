@@ -18,9 +18,7 @@ const isFiltering = computed(() => Boolean(filterText.value.trim()));
 const filteredGroups = computed(() => {
   const q = filterText.value.trim().toLowerCase();
   if (!q) return props.groups;
-  return props.groups.filter(
-    (g) => g.name.toLowerCase().includes(q) || g.groupId.toLowerCase().includes(q),
-  );
+  return props.groups.filter((g) => g.name.toLowerCase().includes(q) || g.groupId.toLowerCase().includes(q));
 });
 
 watch(

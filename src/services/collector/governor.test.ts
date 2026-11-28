@@ -552,10 +552,7 @@ describe('AccountSessionGovernor', () => {
       governor.recordOutcome('latest', 'auth');
     }, 30);
     try {
-      await assert.rejects(
-        () => governor.execute('job', async () => 'should not run'),
-        GovernorPausedError,
-      );
+      await assert.rejects(() => governor.execute('job', async () => 'should not run'), GovernorPausedError);
     } finally {
       clearTimeout(timer);
     }
@@ -581,6 +578,10 @@ describe('AccountSessionGovernor', () => {
       stop = true;
     };
     await assert.rejects(() => governor.acquire('latest'), GovernorAbortedError);
-    assert.deepEqual(clock.sleeps, [1000], 'needs-login must not release ordinary acquire at cooldown expiry');
+    assert.deepEqual(
+      clock.sleeps,
+      [1000],
+      'needs-login must not release ordinary acquire at cooldown expiry',
+    );
   });
 });

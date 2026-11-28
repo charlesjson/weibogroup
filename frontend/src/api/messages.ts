@@ -42,7 +42,8 @@ export async function listMessages<T extends Message = Message>(
       !(error instanceof HttpError) ||
       error.status !== 503 ||
       error.code !== 'DATABASE_UNAVAILABLE'
-    ) throw error;
+    )
+      throw error;
     retrySignal?.throwIfAborted();
     await new Promise((resolve) => setTimeout(resolve, 1000));
     retrySignal?.throwIfAborted();
@@ -75,10 +76,7 @@ export async function messagesByKeys(
   );
 }
 
-export async function searchMessages(
-  params: URLSearchParams,
-  signal: AbortSignal,
-): Promise<SearchResult[]> {
+export async function searchMessages(params: URLSearchParams, signal: AbortSignal): Promise<SearchResult[]> {
   // Let an issued preview finish: aborting fetch does not cancel its SQL.
   // A superseded preview skips the retry and its results are discarded.
   return (await listMessages<SearchResult>(params, undefined, signal)).messages;

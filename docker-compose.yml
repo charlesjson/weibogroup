@@ -195,29 +195,8 @@ services:
     volumes:
       - analysis-rpc:/app/run/analysis
       - ./config:/app/config:ro
+      - ./data:/app/data
       - ./logs/analysis-worker:/app/logs
-
-  discord-worker:
-    init: true
-    build:
-      context: .
-      dockerfile: docker/telegram.Dockerfile
-    restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      WEIBO_CHAT_CONFIG: /app/config/config.yaml
-      SERVICE_NAME: discord-worker
-      LOG_DIR: /app/logs
-    dns:
-      - 10.10.20.1
-      - 8.8.8.8
-      - 114.114.114.114
-    command: ["node", "dist/app/discord-worker.js"]
-    volumes:
-      - ./config:/app/config:ro
-      - ./logs/discord-worker:/app/logs
 
   nginx:
     image: nginx:1.27-alpine

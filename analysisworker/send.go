@@ -11,6 +11,11 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"weibogroup/internal/models"
 	"weibogroup/src/weibo/certs"
 )
 
@@ -59,9 +64,42 @@ func webRequest(ctx context.Context, client *http.Client, target, typ, body stri
 func (a *analysis) send(ctx context.Context, content string) (object, error) {
 	// Never start an external write without atomically checking the lease, scope
 	// and permission. A crash from this point on must suppress automatic replay.
+	gdb, err := a.w.orm()
+	if err != nil {
+		return nil, &failure{"AI_JOB_LEASE_LOST", "The job no longer owns the write lease or account"}
+	}
 	var raw, key string
 	j := a.j
-	err := a.w.db.QueryRowContext(ctx, `UPDATE ai_analysis_jobs j SET write_started_at=coalesce(write_started_at,extract(epoch from now())::int),updated_at=extract(epoch from now())::int FROM accounts a WHERE j.id=$1 AND j.claim_token=$2 AND j.status='running' AND j.kind='ask' AND j.allow_send=1 AND a.account_id=j.account_id AND a.owner_user_id=j.owner_user_id AND a.archived_at IS NULL RETURNING coalesce(a.cookies_json,''),coalesce(nullif(a.config_id,''),a.account_id)`, j.id, j.lease).Scan(&raw, &key)
+	err = gdb.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var acct struct {
+			CookiesJSON string `gorm:"column:cookies_json"`
+			Key         string `gorm:"column:key"`
+		}
+		res := tx.Table("ai_analysis_jobs AS j").
+			Select("coalesce(a.cookies_json, '') AS cookies_json, coalesce(nullif(a.config_id, ''), a.account_id) AS key").
+			Joins("JOIN accounts AS a ON a.account_id = j.account_id AND a.owner_user_id = j.owner_user_id").
+			Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "j"}}).
+			Where("j.id = ? AND j.claim_token = ? AND j.status = ? AND j.kind = ? AND j.allow_send = 1 AND a.archived_at IS NULL",
+				j.id, j.lease, "running", "ask").
+			Limit(1).
+			Scan(&acct)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		if err := tx.Model(&models.AIAnalysisJob{}).
+			Where("id = ? AND claim_token = ? AND status = ?", j.id, j.lease, "running").
+			Updates(map[string]any{
+				"write_started_at": gorm.Expr("coalesce(write_started_at, extract(epoch from now())::int)"),
+				"updated_at":       models.NowEpochExpr(),
+			}).Error; err != nil {
+			return err
+		}
+		raw, key = acct.CookiesJSON, acct.Key
+		return nil
+	})
 	if err != nil {
 		return nil, &failure{"AI_JOB_LEASE_LOST", "The job no longer owns the write lease or account"}
 	}
@@ -79,7 +117,25 @@ func (a *analysis) send(ctx context.Context, content string) (object, error) {
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 60 * time.Second, CheckRedirect: providerHTTP.CheckRedirect}
 	touch := func() {
-		_, _ = a.w.db.ExecContext(ctx, `INSERT INTO worker_heartbeats(worker_key,owner,session_status,breaker_state,last_beat_at,requests_last_min,external_requests_pending,updated_at) VALUES($1,'external','unknown','closed',0,0,1,extract(epoch from now())::int) ON CONFLICT(worker_key) DO UPDATE SET external_requests_pending=worker_heartbeats.external_requests_pending+1,updated_at=excluded.updated_at`, key)
+		now := time.Now().Unix()
+		hb := models.WorkerHeartbeat{
+			WorkerKey:               key,
+			Owner:                   "external",
+			SessionStatus:           "unknown",
+			BreakerState:            "closed",
+			LastBeatAt:              0,
+			RequestsLastMin:         0,
+			ExternalRequestsPending: 1,
+			CountersJSON:            "{}",
+			UpdatedAt:               now,
+		}
+		_ = gdb.WithContext(ctx).Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "worker_key"}},
+			DoUpdates: clause.Assignments(map[string]any{
+				"external_requests_pending": gorm.Expr("worker_heartbeats.external_requests_pending + 1"),
+				"updated_at":                models.NowEpochExpr(),
+			}),
+		}).Create(&hb).Error
 	}
 	touch()
 	v, err := webRequest(ctx, client, handshakeURL, "application/json;charset=UTF-8", `[{"id":"1","version":"1.0","minimumVersion":"1.0","channel":"/meta/handshake","supportedConnectionTypes":["long-polling","callback-polling"],"advice":{"timeout":60000,"interval":0}}]`, cookies)
@@ -93,7 +149,17 @@ func (a *analysis) send(ctx context.Context, content string) (object, error) {
 	if err != nil || obj(v) == nil || obj(v)["error"] != nil {
 		return nil, &failure{"AI_WRITE_RESULT_UNCERTAIN", uncertain}
 	}
-	_, _ = a.w.db.ExecContext(ctx, `INSERT INTO crawl_commands(account_id,group_id,kind,payload_json,status,expires_at,created_at,updated_at) VALUES($1,$2,'sync-latest','{"count":20}','pending',extract(epoch from now())::int+60,extract(epoch from now())::int,extract(epoch from now())::int) ON CONFLICT DO NOTHING`, j.account, j.group)
+	now := time.Now().Unix()
+	_ = gdb.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&models.CrawlCommand{
+		AccountID:   j.account,
+		GroupID:     j.group,
+		Kind:        "sync-latest",
+		PayloadJSON: `{"count":20}`,
+		Status:      "pending",
+		ExpiresAt:   now + 60,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}).Error
 	ev := object{"type": "group-updated", "accountId": j.account, "groupId": j.group, "source": "viewer-send"}
 	if mid := obj(v)["mid"]; mid != nil {
 		ev["newestMessageId"] = strings.Trim(encode(mid), "\"")

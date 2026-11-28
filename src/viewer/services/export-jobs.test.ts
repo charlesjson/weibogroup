@@ -161,3 +161,42 @@ test('the shared queue enforces its active/pending limit before starting more wo
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('export jobs accept streamed file artifacts written directly to outputPath without Node buffering', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'weibogroup-export-streamed-'));
+  const jobs = new ExportJobs(directory);
+  try {
+    const created = await jobs.submit(
+      'owner-a',
+      {
+        kind: 'messages',
+        accountId: 'account-a',
+        groupId: 'group-a',
+        format: 'xlsx',
+      },
+      async (_signal, outputPath) => {
+        const payload = 'streamed-xlsx-bytes';
+        await writeFile(outputPath, payload);
+        return {
+          filePath: outputPath,
+          size: Buffer.byteLength(payload),
+          filename: 'messages.xlsx',
+          contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          result: { messageCount: 2, rowLimit: 100, truncated: false },
+        };
+      },
+    );
+    await waitForReady(jobs, created.id);
+    const ready = await jobs.get(created.id, 'owner-a');
+    assert.equal(ready?.filename, 'messages.xlsx');
+    assert.equal(ready?.size, 19);
+    const download = await jobs.open(created.id, 'owner-a');
+    assert.ok(download);
+    let downloaded = '';
+    for await (const chunk of download.stream) downloaded += chunk.toString();
+    assert.equal(downloaded, 'streamed-xlsx-bytes');
+  } finally {
+    await jobs.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

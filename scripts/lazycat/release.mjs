@@ -108,7 +108,7 @@ async function main() {
       healthcheck: { test: ['CMD', 'redis-cli', 'ping'], interval: '5s', timeout: '3s', retries: 10 },
     },
   };
-  for (const service of ['collector', 'discord-worker']) {
+  for (const service of ['collector']) {
     services[service] = {
       image: images.runtime,
       command: service,

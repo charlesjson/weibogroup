@@ -2,48 +2,91 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"weibogroup/internal/models"
 	ai "weibogroup/rpc"
 )
 
-type groupChoice struct{ account, id, name string }
+type groupChoice struct {
+	Account string `gorm:"column:account_id"`
+	ID      string `gorm:"column:group_id"`
+	Name    string `gorm:"column:name"`
+}
+
 type profile struct {
 	id, name, overlay string
 	version           int
 	preferred         bool
 }
 
-func (w *worker) aiCommand(ctx context.Context, tx *sql.Tx, s scope, cmd, arg string, messageID int64) (answer, error) {
-	var account, group, selected string
-	err := tx.QueryRowContext(ctx, "SELECT account_id,group_id,coalesce(prompt_profile_id,'') FROM telegram_ai_scopes WHERE owner_user_id=$1 AND channel_config_id=$2 AND telegram_chat_id=$3", s.bot.Owner, s.bot.ID, s.chatID).Scan(&account, &group, &selected)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+func (w *worker) aiCommand(ctx context.Context, tx *gorm.DB, s scope, cmd, arg string, messageID int64) (answer, error) {
+	var scopeRow models.TelegramAIScope
+	err := tx.WithContext(ctx).Model(&models.TelegramAIScope{}).
+		Where("owner_user_id = ? AND channel_config_id = ? AND telegram_chat_id = ?", s.bot.Owner, s.bot.ID, s.chatID).
+		Take(&scopeRow).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return answer{}, err
 	}
-	save := func(a, g, p string) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO telegram_ai_scopes(owner_user_id,channel_config_id,telegram_chat_id,account_id,group_id,prompt_profile_id,created_at,updated_at) SELECT $1,$2,$3,$4,$5,nullif($6,''),`+epoch+","+epoch+` WHERE EXISTS(SELECT 1 FROM accounts WHERE account_id=$4 AND owner_user_id=$1) ON CONFLICT(channel_config_id,telegram_chat_id) DO UPDATE SET account_id=excluded.account_id,group_id=excluded.group_id,prompt_profile_id=excluded.prompt_profile_id,updated_at=excluded.updated_at WHERE telegram_ai_scopes.owner_user_id=excluded.owner_user_id`, s.bot.Owner, s.bot.ID, s.chatID, a, g, p)
-		return err
+	account := scopeRow.AccountID
+	group := scopeRow.GroupID
+	selected := ""
+	if scopeRow.PromptProfileID != nil {
+		selected = *scopeRow.PromptProfileID
 	}
+
+	save := func(a, g, p string) error {
+		var owned int64
+		if err := tx.WithContext(ctx).Model(&models.Account{}).
+			Where("account_id = ? AND owner_user_id = ?", a, s.bot.Owner).
+			Count(&owned).Error; err != nil || owned == 0 {
+			return err
+		}
+		var profilePtr *string
+		if p != "" {
+			profilePtr = &p
+		}
+		now := time.Now().Unix()
+		rec := models.TelegramAIScope{
+			OwnerUserID:     s.bot.Owner,
+			ChannelConfigID: s.bot.ID,
+			TelegramChatID:  s.chatID,
+			AccountID:       a,
+			GroupID:         g,
+			PromptProfileID: profilePtr,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		}
+		return tx.WithContext(ctx).Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "channel_config_id"}, {Name: "telegram_chat_id"}},
+			Where: clause.Where{Exprs: []clause.Expression{
+				gorm.Expr("telegram_ai_scopes.owner_user_id = excluded.owner_user_id"),
+			}},
+			DoUpdates: clause.Assignments(map[string]any{
+				"account_id":        a,
+				"group_id":          g,
+				"prompt_profile_id": profilePtr,
+				"updated_at":        models.NowEpochExpr(),
+			}),
+		}).Create(&rec).Error
+	}
+
 	if cmd == "groups" || cmd == "usegroup" {
-		rows, err := tx.QueryContext(ctx, `SELECT g.account_id,g.group_id,g.name FROM groups g JOIN accounts a ON a.account_id=g.account_id WHERE a.owner_user_id=$1 ORDER BY g.account_id,g.display_order NULLS LAST,g.name,g.group_id`, s.bot.Owner)
-		if err != nil {
-			return answer{}, err
-		}
-		defer rows.Close()
 		var groups []groupChoice
-		for rows.Next() {
-			var g groupChoice
-			if err = rows.Scan(&g.account, &g.id, &g.name); err != nil {
-				return answer{}, err
-			}
-			groups = append(groups, g)
-		}
-		if err = rows.Err(); err != nil {
+		if err := tx.WithContext(ctx).Table("groups AS g").
+			Select("g.account_id, g.group_id, g.name").
+			Joins("JOIN accounts AS a ON a.account_id = g.account_id").
+			Where("a.owner_user_id = ?", s.bot.Owner).
+			Order("g.account_id ASC, g.display_order ASC NULLS LAST, g.name ASC, g.group_id ASC").
+			Scan(&groups).Error; err != nil {
 			return answer{}, err
 		}
 		if cmd == "groups" {
@@ -52,8 +95,8 @@ func (w *worker) aiCommand(ctx context.Context, tx *sql.Tx, s scope, cmd, arg st
 			}
 			lines := []string{s.text("telegram.ai.groupsTitle")}
 			for i, g := range groups {
-				line := fmt.Sprintf("%d. %s (%s/%s)", i+1, g.name, g.account, g.id)
-				if account == g.account && group == g.id {
+				line := fmt.Sprintf("%d. %s (%s/%s)", i+1, g.Name, g.Account, g.ID)
+				if account == g.Account && group == g.ID {
 					line += " ✓"
 				}
 				lines = append(lines, line)
@@ -65,8 +108,8 @@ func (w *worker) aiCommand(ctx context.Context, tx *sql.Tx, s scope, cmd, arg st
 		}
 		index, _ := strconv.Atoi(arg)
 		for i, g := range groups {
-			if index == i+1 || index <= 0 && (arg == g.account+"/"+g.id || arg == g.id || strings.EqualFold(arg, g.name)) {
-				return say(s.text("telegram.ai.groupSelected", "name", g.name)), save(g.account, g.id, "")
+			if index == i+1 || index <= 0 && (arg == g.Account+"/"+g.ID || arg == g.ID || strings.EqualFold(arg, g.Name)) {
+				return say(s.text("telegram.ai.groupSelected", "name", g.Name)), save(g.Account, g.ID, "")
 			}
 		}
 		return say(s.text("telegram.ai.groupNotFound")), nil
@@ -81,20 +124,21 @@ func (w *worker) aiCommand(ctx context.Context, tx *sql.Tx, s scope, cmd, arg st
 	}
 	var profiles []profile
 	if cmd != "ask" {
-		rows, err := tx.QueryContext(ctx, "SELECT id,name,prompt_overlay,version,is_default=1 FROM ai_prompt_profiles WHERE owner_user_id=$1 ORDER BY name", s.bot.Owner)
-		if err != nil {
+		var rows []models.AIPromptProfile
+		if err := tx.WithContext(ctx).Model(&models.AIPromptProfile{}).
+			Where("owner_user_id = ?", s.bot.Owner).
+			Order("name ASC").
+			Find(&rows).Error; err != nil {
 			return answer{}, err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var p profile
-			if err = rows.Scan(&p.id, &p.name, &p.overlay, &p.version, &p.preferred); err != nil {
-				return answer{}, err
-			}
-			profiles = append(profiles, p)
-		}
-		if err = rows.Err(); err != nil {
-			return answer{}, err
+		for _, r := range rows {
+			profiles = append(profiles, profile{
+				id:        r.ID,
+				name:      r.Name,
+				overlay:   r.PromptOverlay,
+				version:   r.Version,
+				preferred: r.IsDefault == 1,
+			})
 		}
 	}
 	if cmd == "prompts" {
@@ -148,12 +192,10 @@ func (w *worker) aiCommand(ctx context.Context, tx *sql.Tx, s scope, cmd, arg st
 		date = now.AddDate(0, 0, -1).Format(time.DateOnly)
 		raw := arg
 		if len(raw) >= 5 && raw[4] == '-' && number.FindString(raw[:4]) == raw[:4] {
-
 			first := strings.Fields(raw)[0]
 			if _, err := time.Parse(time.DateOnly, first); err != nil {
 				return say(s.text("telegram.ai.dailyUsage")), nil
 			}
-
 			date = first
 			raw = strings.TrimSpace(raw[len(first):])
 		}
@@ -198,7 +240,32 @@ func (w *worker) aiCommand(ctx context.Context, tx *sql.Tx, s scope, cmd, arg st
 	if resp.JobId == "" {
 		return say(s.text("telegram.ai.submitFailed", "error", resp.Error)), nil
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO ai_job_publications(job_id,owner_user_id,platform,channel_config_id,target_chat,reply_to_message_id,created_at,updated_at)
- SELECT j.id,j.owner_user_id,'telegram',$3,$4,$5,`+epoch+","+epoch+` FROM ai_analysis_jobs j WHERE j.id=$1 AND j.owner_user_id=$2 ON CONFLICT(job_id,platform,channel_config_id,target_chat) DO NOTHING`, resp.JobId, s.bot.Owner, s.bot.ID, s.chatID, id(messageID))
-	return say(s.text("telegram.ai.queued", "id", resp.JobId)), err
+	var jobCount int64
+	if err := tx.WithContext(ctx).Model(&models.AIAnalysisJob{}).
+		Where("id = ? AND owner_user_id = ?", resp.JobId, s.bot.Owner).
+		Count(&jobCount).Error; err != nil {
+		return answer{}, err
+	}
+	if jobCount > 0 {
+		replyStr := id(messageID)
+		ts := time.Now().Unix()
+		pub := models.AIJobPublication{
+			JobID:            resp.JobId,
+			OwnerUserID:      s.bot.Owner,
+			Platform:         "telegram",
+			ChannelConfigID:  s.bot.ID,
+			TargetChat:       s.chatID,
+			ReplyToMessageID: &replyStr,
+			Status:           "queued",
+			CreatedAt:        ts,
+			UpdatedAt:        ts,
+		}
+		if err = tx.WithContext(ctx).Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "job_id"}, {Name: "platform"}, {Name: "channel_config_id"}, {Name: "target_chat"}},
+			DoNothing: true,
+		}).Create(&pub).Error; err != nil {
+			return answer{}, err
+		}
+	}
+	return say(s.text("telegram.ai.queued", "id", resp.JobId)), nil
 }

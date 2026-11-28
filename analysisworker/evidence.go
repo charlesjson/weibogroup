@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +10,10 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+
+	"gorm.io/gorm"
+
+	"weibogroup/internal/models"
 )
 
 type record struct {
@@ -20,8 +23,6 @@ type record struct {
 	Quote                   object
 }
 
-const rowSource = ` FROM messages m LEFT JOIN users u ON u.account_id=m.account_id AND u.uid=m.sender_uid WHERE ` + messageWhere
-const rowFields = `m.message_id,m.message_time,coalesce(nullif(m.sender_name,''),u.screen_name,''),coalesce(m.sender_uid,''),coalesce(m.message_kind,''),coalesce(m.content,''),m.quote`
 const idKey = `(CASE WHEN m.message_id<>'' AND translate(m.message_id,'0123456789','')='' THEN '0:'||lpad(length(coalesce(nullif(ltrim(m.message_id,'0'),''),'0'))::text,10,'0')||':'||coalesce(nullif(ltrim(m.message_id,'0'),''),'0') ELSE '1:'||m.message_id END)`
 
 func orderBy(desc bool) string {
@@ -31,28 +32,61 @@ func orderBy(desc bool) string {
 	}
 	return "m.message_time" + d + "," + idKey + d + ",m.message_id" + d
 }
-func readRecords(ctx context.Context, db *sql.DB, q string, args ...any) ([]record, error) {
-	rows, err := db.QueryContext(ctx, q, args...)
-	if err != nil {
+
+func ownedMessageScope(db *gorm.DB, owner, account, group string, lo, hi *int64) *gorm.DB {
+	ownerSub := db.Model(&models.Account{}).
+		Select("1").
+		Where("accounts.account_id = m.account_id AND accounts.owner_user_id = ?", owner)
+	q := db.Table("messages AS m").
+		Where("m.account_id = ? AND m.group_id = ? AND m.is_deleted = 0", account, group).
+		Where("EXISTS (?)", ownerSub)
+	if lo != nil {
+		q = q.Where("m.message_time >= ?", *lo)
+	}
+	if hi != nil {
+		q = q.Where("m.message_time <= ?", *hi)
+	}
+	return q
+}
+
+func ownedMessageQuery(db *gorm.DB, owner, account, group string, lo, hi *int64) *gorm.DB {
+	return ownedMessageScope(db, owner, account, group, lo, hi).
+		Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid")
+}
+
+func readRecordsGorm(q *gorm.DB) ([]record, error) {
+	var rows []struct {
+		ID     string `gorm:"column:message_id"`
+		At     *int64 `gorm:"column:message_time"`
+		Sender string `gorm:"column:sender"`
+		UID    string `gorm:"column:uid"`
+		Kind   string `gorm:"column:kind"`
+		Text   string `gorm:"column:text"`
+		Quote  []byte `gorm:"column:quote"`
+	}
+	if err := q.Select("m.message_id, m.message_time, coalesce(nullif(m.sender_name, ''), u.screen_name, '') AS sender, coalesce(m.sender_uid, '') AS uid, coalesce(m.message_kind, '') AS kind, coalesce(m.content, '') AS text, m.quote").
+		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []record
-	for rows.Next() {
-		var r record
-		var raw []byte
-		if err = rows.Scan(&r.ID, &r.At, &r.Sender, &r.UID, &r.Kind, &r.Text, &raw); err != nil {
-			return nil, err
+	out := make([]record, 0, len(rows))
+	for _, row := range rows {
+		r := record{
+			ID:     row.ID,
+			At:     row.At,
+			Sender: row.Sender,
+			UID:    row.UID,
+			Kind:   row.Kind,
+			Text:   row.Text,
 		}
-		if len(raw) > 0 {
-			_ = json.Unmarshal(raw, &r.Quote)
+		if len(row.Quote) > 0 {
+			_ = json.Unmarshal(row.Quote, &r.Quote)
 		}
 		if r.Quote == nil {
 			r.Quote = parseLegacyQuote(r.Text, 0)
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 type analysis struct {
@@ -77,7 +111,6 @@ type continuation struct {
 	bounded bool
 }
 
-func (a *analysis) args(lo, hi *int64) []any { return []any{a.j.owner, a.j.account, a.j.group, lo, hi} }
 func (a *analysis) load(ctx context.Context) ([]record, error) {
 	j := a.j
 	a.start, a.end = j.from, j.to
@@ -89,26 +122,49 @@ func (a *analysis) load(ctx context.Context) ([]record, error) {
 	if invalid != nil {
 		return nil, &failure{invalid.Code, invalid.Error}
 	}
-	err := a.w.db.QueryRowContext(ctx, "SELECT g.name FROM groups g JOIN accounts a USING(account_id) WHERE a.owner_user_id=$1 AND g.account_id=$2 AND g.group_id=$3", j.owner, j.account, j.group).Scan(&a.group)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, &failure{"GROUP_NOT_FOUND", "The requested group was not found"}
-	}
+	gdb, err := a.w.orm()
 	if err != nil {
 		return nil, err
 	}
-	args := a.args(lo, hi)
+	var grp struct {
+		Name string `gorm:"column:name"`
+	}
+	res := gdb.WithContext(ctx).Table("groups AS g").
+		Select("g.name").
+		Joins("JOIN accounts AS a ON a.account_id = g.account_id").
+		Where("a.owner_user_id = ? AND g.account_id = ? AND g.group_id = ?", j.owner, j.account, j.group).
+		Limit(1).
+		Scan(&grp)
+	if res.Error != nil {
+		return nil, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return nil, &failure{"GROUP_NOT_FOUND", "The requested group was not found"}
+	}
+	a.group = grp.Name
 	if j.unread {
 		a.count = j.snapshotCount
-	} else if err = a.w.db.QueryRowContext(ctx, "SELECT count(*) FROM messages m WHERE "+messageWhere, args...).Scan(&a.count); err != nil {
-		return nil, err
+	} else {
+		var cnt int64
+		if err := ownedMessageScope(gdb.WithContext(ctx), j.owner, j.account, j.group, lo, hi).Count(&cnt).Error; err != nil {
+			return nil, err
+		}
+		a.count = int(cnt)
 	}
 	if a.count == 0 && j.kind == "summary" {
 		return nil, &failure{"NO_MESSAGES", "The selected time range contains no messages"}
 	}
-	err = a.w.db.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT row_number() OVER (ORDER BY s.id) rn,gap_filled_at FROM crawl_sessions s JOIN accounts a USING(account_id) WHERE s.account_id=$1 AND s.group_id=$2 AND a.owner_user_id=$3) gaps WHERE rn>1 AND gap_filled_at IS NULL`, j.account, j.group, j.owner).Scan(&a.gaps)
-	if err != nil {
+	innerGaps := gdb.Table("crawl_sessions AS s").
+		Select("row_number() OVER (ORDER BY s.id) AS rn, s.gap_filled_at").
+		Joins("JOIN accounts AS a ON a.account_id = s.account_id").
+		Where("s.account_id = ? AND s.group_id = ? AND a.owner_user_id = ?", j.account, j.group, j.owner)
+	var gapCount int64
+	if err := gdb.WithContext(ctx).Table("(?) AS gaps", innerGaps).
+		Where("rn > 1 AND gap_filled_at IS NULL").
+		Count(&gapCount).Error; err != nil {
 		return nil, err
 	}
+	a.gaps = int(gapCount)
 	limit := a.c.MaxMessages
 	if j.kind == "summary" || a.scope.mode == "approved" && summaryWords.MatchString(j.question) {
 		limit = max(limit, 100000)
@@ -119,15 +175,20 @@ func (a *analysis) load(ctx context.Context) ([]record, error) {
 		a.truncated = true
 	}
 	fetch := func(n int, desc bool) ([]record, error) {
-		return readRecords(ctx, a.w.db, "SELECT "+rowFields+rowSource+" ORDER BY "+orderBy(desc)+" LIMIT $6", append(args, n)...)
+		return readRecordsGorm(ownedMessageQuery(gdb.WithContext(ctx), j.owner, j.account, j.group, lo, hi).
+			Order(orderBy(desc)).
+			Limit(n))
 	}
 	var rows []record
 	if j.unread {
 		// The viewer froze membership at admission. Later reads, backfills and
 		// arrivals cannot change the evidence; deleted rows remain invisible.
-		rows, err = readRecords(ctx, a.w.db, "SELECT "+rowFields+rowSource+
-			" AND m.message_id IN (SELECT jsonb_array_elements_text(unread_snapshot->'ids') FROM ai_analysis_jobs WHERE id=$6) ORDER BY coalesce(m.message_time,0),"+idKey+",m.message_id",
-			append(a.args(nil, nil), j.id)...)
+		snapshotIDs := gdb.Table("ai_analysis_jobs").
+			Select("jsonb_array_elements_text(unread_snapshot->'ids')").
+			Where("id = ?", j.id)
+		rows, err = readRecordsGorm(ownedMessageQuery(gdb.WithContext(ctx), j.owner, j.account, j.group, nil, nil).
+			Where("m.message_id IN (?)", snapshotIDs).
+			Order("coalesce(m.message_time, 0) ASC, " + idKey + " ASC, m.message_id ASC"))
 	} else {
 		rows, err = fetch(head, false)
 	}
@@ -252,15 +313,24 @@ func (a *analysis) record(r record) object {
 	return o
 }
 func (a *analysis) progress(ctx context.Context, done, total int) error {
-	res, err := a.w.db.ExecContext(ctx, "UPDATE ai_analysis_jobs SET processed_chunks=$3,total_chunks=$4,updated_at=extract(epoch from now())::int WHERE id=$1 AND claim_token=$2 AND status='running'", a.j.id, a.j.lease, done, total)
+	gdb, err := a.w.orm()
 	if err != nil {
 		return err
 	}
-	n, err := res.RowsAffected()
-	if n == 0 {
+	res := gdb.WithContext(ctx).Model(&models.AIAnalysisJob{}).
+		Where("id = ? AND claim_token = ? AND status = ?", a.j.id, a.j.lease, "running").
+		Updates(map[string]any{
+			"processed_chunks": done,
+			"total_chunks":     total,
+			"updated_at":       models.NowEpochExpr(),
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
 		return errors.New("job lease lost")
 	}
-	return err
+	return nil
 }
 
 var brackets = regexp.MustCompile(`\[([^\[\]\r\n]{1,400})\]`)

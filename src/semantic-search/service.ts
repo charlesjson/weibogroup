@@ -14,6 +14,7 @@ import {
 import { parseSearchQuery } from '../db/utils.js';
 import { rootLogger } from '../logger.js';
 import { compareMessageId } from '../utils/message-id.js';
+import { WorkerRpcUnavailableError, type WorkerRpcClient } from '../worker-rpc/client.js';
 import { EmbeddingProviderError, OpenAiEmbeddingClient, type EmbeddingProvider } from './embedding-client.js';
 
 export type SearchFallbackReason =
@@ -196,6 +197,7 @@ export class SemanticSearchService {
     private readonly db: ChatDatabase,
     readonly config: SemanticSearchConfig,
     provider?: EmbeddingProvider,
+    private readonly workerClient?: WorkerRpcClient,
   ) {
     this.provider =
       provider ??
@@ -211,6 +213,9 @@ export class SemanticSearchService {
   }
 
   start(): void {
+    // When Go analysis-worker is configured via worker.sock, it owns the
+    // background embedding indexing loop so viewer stays isolated from batch I/O.
+    if (this.workerClient) return;
     if (this.closed || !this.config.enabled || !this.provider || this.timer) return;
     void this.tick();
     this.timer = setInterval(() => void this.tick(), this.config.pollIntervalMs);
@@ -231,6 +236,24 @@ export class SemanticSearchService {
 
   async runIndexBatch(): Promise<number> {
     if (this.closed) return 0;
+    if (this.workerClient?.isAvailable()) {
+      try {
+        const res = await this.workerClient.semanticRun();
+        if (res.status) {
+          this.lastRunAt = res.status.lastRunAt;
+          this.lastIndexedCount = res.status.lastIndexedCount;
+          this.lastError = res.status.lastError;
+        }
+        return res.indexed;
+      } catch (error) {
+        if (!(error instanceof WorkerRpcUnavailableError)) {
+          const message = error instanceof Error ? error.message : String(error);
+          this.lastError = message.slice(0, 500);
+          rootLogger.warn({ errorType: errorType(error) }, 'go semantic indexer run failed');
+          return 0;
+        }
+      }
+    }
     if (this.indexRun) return this.indexRun;
     const run: Promise<number> = this.performIndexBatch();
     this.indexRun = run;
@@ -327,21 +350,45 @@ export class SemanticSearchService {
 
   async status(ownerUserId?: string): Promise<SemanticSearchStatus> {
     const stats = await this.db.messageEmbeddings.stats(this.config.model, ownerUserId);
+    let lastRunAt = this.lastRunAt;
+    let lastIndexedCount = this.lastIndexedCount;
+    let lastError = this.lastError;
+    if (this.workerClient?.isAvailable()) {
+      try {
+        const remote = await this.workerClient.semanticStatus();
+        lastRunAt = remote.lastRunAt;
+        lastIndexedCount = remote.lastIndexedCount;
+        lastError = remote.lastError;
+      } catch {
+        // Keep local snapshot if worker socket is temporarily restarting.
+      }
+    }
     return {
       enabled: this.config.enabled,
       model: this.config.model,
       dimensions: this.config.dimensions,
       ...stats,
       coverage: stats.eligible > 0 ? stats.ready / stats.eligible : 0,
-      lastRunAt: this.lastRunAt,
-      lastIndexedCount: this.lastIndexedCount,
-      lastError: this.lastError,
+      lastRunAt,
+      lastIndexedCount,
+      lastError,
     };
   }
 
   async resetIndex(): Promise<number> {
     while (this.indexRun) await this.indexRun;
     if (this.closed) return 0;
+    if (this.workerClient?.isAvailable()) {
+      try {
+        this.queryCache.clear();
+        this.lastError = null;
+        this.lastIndexedCount = 0;
+        const res = await this.workerClient.semanticReset();
+        return res.reset;
+      } catch (error) {
+        if (!(error instanceof WorkerRpcUnavailableError)) throw error;
+      }
+    }
     const resetRun = (async (): Promise<number> => {
       this.queryCache.clear();
       this.lastError = null;

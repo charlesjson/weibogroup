@@ -9,6 +9,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"weibogroup/internal/models"
 )
 
 type tgUser struct {
@@ -81,27 +86,16 @@ func (w *worker) pollers(ctx context.Context) {
 		}
 	}()
 	for ctx.Err() == nil {
-		rows, err := w.db.QueryContext(ctx, botSelect+" ORDER BY b.id")
+		bots, err := listEnabledBots(ctx, w.db, "telegram")
 		desired := map[int]bot{}
 		tokens := map[string]bool{}
 		if err == nil {
-			for rows.Next() {
-				var b bot
-				b, err = scanBot(rows)
-				if err != nil {
-					break
-				}
+			for _, b := range bots {
 				if !tokens[b.Token] {
 					desired[b.ID] = b
 					tokens[b.Token] = true
 				}
 			}
-			rows.Close()
-			if err == nil {
-				err = rows.Err()
-			}
-		}
-		if err == nil {
 			for id, p := range running {
 				if desired[id] != p.client.bot {
 					p.cancel()
@@ -139,7 +133,33 @@ func (w *worker) heartbeat(ctx context.Context, p *poller) {
 	} else if state == "degraded" {
 		status, breaker = state, "open"
 	}
-	_, err := w.db.ExecContext(ctx, `INSERT INTO worker_heartbeats(worker_key,owner,session_status,breaker_state,last_beat_at,last_poll_ok_at,counters_json,updated_at) VALUES($1,$2,$3,$4,`+epoch+`,CASE WHEN $3='active' THEN `+epoch+` END,$5,`+epoch+`) ON CONFLICT(worker_key) DO UPDATE SET owner=excluded.owner,session_status=excluded.session_status,breaker_state=excluded.breaker_state,last_beat_at=excluded.last_beat_at,last_poll_ok_at=coalesce(excluded.last_poll_ok_at,worker_heartbeats.last_poll_ok_at),counters_json=excluded.counters_json,updated_at=excluded.updated_at`, fmt.Sprintf("telegram-bot:%d", p.client.ID), p.client.Owner, status, breaker, string(data))
+	now := time.Now().Unix()
+	var pollOK *int64
+	if status == "active" {
+		pollOK = &now
+	}
+	hb := models.WorkerHeartbeat{
+		WorkerKey:     fmt.Sprintf("telegram-bot:%d", p.client.ID),
+		Owner:         p.client.Owner,
+		SessionStatus: status,
+		BreakerState:  breaker,
+		LastBeatAt:    now,
+		LastPollOKAt:  pollOK,
+		CountersJSON:  string(data),
+		UpdatedAt:     now,
+	}
+	err := w.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "worker_key"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			"owner":           hb.Owner,
+			"session_status":  hb.SessionStatus,
+			"breaker_state":   hb.BreakerState,
+			"last_beat_at":    models.NowEpochExpr(),
+			"last_poll_ok_at": gorm.Expr("coalesce(excluded.last_poll_ok_at, worker_heartbeats.last_poll_ok_at)"),
+			"counters_json":   hb.CountersJSON,
+			"updated_at":      models.NowEpochExpr(),
+		}),
+	}).Create(&hb).Error
 	if err != nil && ctx.Err() == nil {
 		slog.Warn("Telegram heartbeat write failed", "bot", p.client.ID)
 	}

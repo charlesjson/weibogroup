@@ -2,7 +2,7 @@ FROM golang:1.26-alpine AS builder
 WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download
-COPY internal/workerconfig ./internal/workerconfig
+COPY internal ./internal
 COPY rpc/*.go ./rpc/
 COPY telegramworker ./telegramworker
 COPY drizzle-pg/embed.go drizzle-pg/*.sql ./drizzle-pg/

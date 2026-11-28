@@ -150,7 +150,9 @@ export class QuoteRepairRepo {
               await tx
                 .update(quoteRepairJobs)
                 .set({ nextRunAt: nowEpochSql })
-                .where(and(eq(quoteRepairJobs.id, job.id), sql`${quoteRepairJobs.revision} <> ${job.revision}`));
+                .where(
+                  and(eq(quoteRepairJobs.id, job.id), sql`${quoteRepairJobs.revision} <> ${job.revision}`),
+                );
             }
           }
         });

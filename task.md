@@ -1,3 +1,34 @@
+# Go Worker Migration: Discord Worker, Streaming Exports, and Semantic Embedding Indexer (2026-11-28)
+
+## Scope and design
+
+Migrate three high-leverage background/streaming workloads from Node.js into existing Go static worker binaries:
+1. **Unified Go Notification Worker (`telegramworker/` + Discord)**:
+   - Implement Discord REST API client, alert rendering, push queue delivery, target metadata backfill, Gateway v10 WebSocket client, and 13 slash commands inside `telegramworker/` alongside Telegram (parameterizing shared `scope` / `queue` / `commands` / `rule_commands` by `platform`).
+   - Retire the separate Node.js `discord-worker` service from `docker-compose.yml`, `docker/compose.hub.yaml`, `lzc-manifest.yml`, and `lzc-build.yml`, while keeping `src/services/discord/` intact for `viewer` admin credential validation and target parsing.
+2. **Internal Worker Control Socket + Go Semantic Search Embedding Indexer (`analysisworker/`)**:
+   - Add an internal HTTP-over-Unix-socket server on `worker.sock` alongside `AI_ANALYSIS_SOCKET` (`service.sock`) in `analysisworker/` (no protoc codegen required).
+   - Move `message_embeddings` background indexing (`reconcilePending`, `claimBatch`, chunked OpenAI `/embeddings` client, pgvector `completeBatch`, exponential backoff `failBatch`, `run`, `reset`, `status`) into Go `analysisworker/semantic_indexer.go`.
+   - Wire `src/semantic-search/service.ts` + `src/services/viewer-service.ts` to delegate background/manual indexing and reset to Go `analysis-worker` when `worker.sock` is available (disabling `viewer`'s in-process `setInterval` loop), while keeping clean in-process fallback for standalone unit tests.
+3. **Go Streaming Bulk Message Exports (`analysisworker/`)**:
+   - Implement O(1)-memory streaming CSV (UTF-8 BOM + formula neutralization), JSON, and OOXML XLSX (`archive/zip` inline-string streaming) exports directly from PostgreSQL `sql.Rows` to `<outputPath>.tmp` -> atomic rename in `analysisworker/export.go` + `export_xlsx.go`.
+   - Implement user Markdown + images ZIP streaming export (`analysisworker/export_user.go`) with quote sender resolution, 4-way concurrent image fetcher (checking `asset_cache` + account cookies + Weibo host allowlist, 20 MiB/img, 64 MiB total, 3 retries), and exact zh-CN/en Markdown output.
+   - Extend `ExportArtifact` and `ExportJobs` for zero-copy file output (no Node `Buffer` heap buffering when worker writes directly to `artifactPath(id)`), and mount `/app/data` read-write on `analysis-worker` in compose/lzc configs.
+
+## Plan
+
+- [x] Introduce shared Go GORM models (`internal/models/`) + `workerconfig.OpenGorm` to replace raw SQL string concatenation across Go workers (`telegramworker/`, `analysisworker/`, and `matcher/`).
+- [x] Add `github.com/gorilla/websocket` and implement Discord push queue + Gateway v10 slash commands inside `telegramworker/` using GORM, plus Go unit tests.
+- [x] Add `worker.sock` Unix-socket HTTP RPC server and GORM-based Go semantic embedding batch indexer inside `analysisworker/`, plus Go unit tests.
+- [x] Implement GORM-based Go streaming CSV/XLSX/JSON and User Markdown+Images ZIP exporters inside `analysisworker/`, plus Go unit tests and Node `xlsx` compatibility check.
+- [x] Add Node `worker-rpc` client and wire `SemanticSearchService`, `ExportJobs`, `ExportService`, and compose/lzc configs (removing redundant `discord-worker` container and mounting `/app/data` rw on `analysis-worker`).
+- [x] Format all Go (`gofmt -s -w`) and TypeScript/JavaScript/Vue/CSS/HTML (`prettier --single-quote --print-width 110`) files, verify raw SQL audit, Go tests/builds, TypeScript typecheck/builds, Node unit tests, and Go→Node `xlsx` compatibility.
+
+### Verification summary (2026-11-28)
+- **Formatting & raw SQL audit**: `gofmt -l analysisworker telegramworker matcher internal drizzle-pg` clean; `prettier --check --single-quote --print-width 110` clean across `src/`, `frontend/src/`, `frontend/e2e/`, `scripts/`, `desktop/app/`, and root TS configs; production Go packages (`analysisworker/`, `telegramworker/`, `matcher/`, `internal/`) contain zero raw SQL string concatenation or `QueryRow`/`QueryContext`/`ExecContext` calls (only `sql.ErrNoRows` sentinel / `*sql.DB` pool setup and parameterized `pg_advisory_xact_lock`).
+- **Go tests & builds**: `go test -v ./internal/... ./analysisworker/... ./telegramworker/... ./matcher/...` passed (all non-PG unit tests passed; PG-dependent `TestStaleWriteAndGlobalLease`, `TestUnreadSnapshotEvidence`, `TestClaimOrderAndLease` skipped without `WEIBO_CHAT_TEST_DATABASE_URL`); `go build` succeeded for `analysisworker`, `telegramworker`, `matcher`, and `npm run build:server` passed.
+- **TypeScript, frontend build & Node tests**: `npm run typecheck`, `npm run build`, and 20/20 non-DB unit tests (`src/worker-rpc/client.test.ts`, `src/viewer/services/export-jobs.test.ts`, `src/viewer/services/export.test.ts`, `src/semantic-search/embedding-client.test.ts`, `scripts/build-server.test.mjs`) passed; Go `streamingXLSX` output verified readable via Node `xlsx` (`XLSX.readFile`). DB-dependent Node tests (`src/semantic-search/service.test.ts`, `src/viewer/services/user-export.test.ts`) were not run against PostgreSQL because no weibogroup PostgreSQL instance is running on `127.0.0.1:5432` here.
+
 # Repository-wide audit and module decoupling (2026-11-13)
 
 ## Scope and evidence

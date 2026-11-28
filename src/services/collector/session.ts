@@ -75,11 +75,7 @@ async function collectWeiboPostUrls(page: Page): Promise<string[]> {
   `);
 }
 
-async function browseRandomWeiboPosts(
-  page: Page,
-  log: Logger,
-  shouldStop?: () => boolean,
-): Promise<number> {
+async function browseRandomWeiboPosts(page: Page, log: Logger, shouldStop?: () => boolean): Promise<number> {
   if (shouldStop?.()) return 0;
   const postUrls = shuffle(await collectWeiboPostUrls(page));
   if (postUrls.length === 0) return 0;
@@ -173,11 +169,7 @@ export function summarizePrimaryInfo(primary: unknown): Record<string, unknown> 
   };
 }
 
-export async function waitForLogin(
-  page: Page,
-  config: AppConfig,
-  shouldStop?: () => boolean,
-): Promise<void> {
+export async function waitForLogin(page: Page, config: AppConfig, shouldStop?: () => boolean): Promise<void> {
   await gotoWithRetry(page, config.chatUrl, 6, 'collector', shouldStop);
 
   // Headless: SPA may take a few seconds to render after navigation, so we retry

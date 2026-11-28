@@ -3,7 +3,7 @@ import { createReadStream } from 'node:fs';
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { rootLogger } from '../../logger.js';
-import type { ExportArtifact } from '../../exports/message-format.js';
+import type { ExportJobArtifact } from '../../exports/message-format.js';
 import type { ExportJob } from '../../exports/types.js';
 
 export const EXPORT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -22,7 +22,10 @@ export class ExportQueueFullError extends Error {
 
 export class ExportJobs {
   private readonly jobs = new Map<string, StoredJob>();
-  private readonly pending = new Map<string, (signal: AbortSignal) => Promise<ExportArtifact>>();
+  private readonly pending = new Map<
+    string,
+    (signal: AbortSignal, outputPath: string) => Promise<ExportJobArtifact>
+  >();
   private readonly ready: Promise<void>;
   private running = false;
   private activeDrain: Promise<void> | null = null;
@@ -98,7 +101,7 @@ export class ExportJobs {
   async submit(
     ownerUserId: string,
     input: Pick<ExportJob, 'kind' | 'accountId' | 'groupId' | 'format'>,
-    render: (signal: AbortSignal) => Promise<ExportArtifact>,
+    render: (signal: AbortSignal, outputPath: string) => Promise<ExportJobArtifact>,
   ): Promise<ExportJob> {
     await this.ready;
     if (this.stopped) throw new ExportQueueFullError('Export service is stopping');
@@ -148,14 +151,26 @@ export class ExportJobs {
         try {
           await this.save(job);
           this.controller.signal.throwIfAborted();
-          const artifact = await render(this.controller.signal);
+          const targetPath = this.artifactPath(id);
+          const artifact = await render(this.controller.signal, targetPath);
           this.controller.signal.throwIfAborted();
-          const body = typeof artifact.body === 'string' ? Buffer.from(artifact.body) : artifact.body;
-          if (body.length > MAX_ARTIFACT_BYTES) throw new Error('Export artifact too large');
-          await writeFile(this.artifactPath(id), body, { mode: 0o600 });
+          let size: number;
+          if ('filePath' in artifact) {
+            const info = await stat(artifact.filePath);
+            if (info.size > MAX_ARTIFACT_BYTES) throw new Error('Export artifact too large');
+            if (artifact.filePath !== targetPath) {
+              await rename(artifact.filePath, targetPath);
+            }
+            size = info.size;
+          } else {
+            const body = typeof artifact.body === 'string' ? Buffer.from(artifact.body) : artifact.body;
+            if (body.length > MAX_ARTIFACT_BYTES) throw new Error('Export artifact too large');
+            await writeFile(targetPath, body, { mode: 0o600 });
+            size = body.length;
+          }
           job.filename = artifact.filename;
           job.contentType = artifact.contentType;
-          job.size = body.length;
+          job.size = size;
           job.result = artifact.result;
           job.status = 'ready';
           job.errorCode = null;

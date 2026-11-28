@@ -103,7 +103,10 @@ test('selective mixed Boolean searches do not scan the full outer archive', asyn
           0,
         );
         if (shortKeyword) {
-          assert.deepEqual(page.messages.map((row) => row.messageId), ['1001', '21', '11', '1']);
+          assert.deepEqual(
+            page.messages.map((row) => row.messageId),
+            ['1001', '21', '11', '1'],
+          );
           assert.ok(allNodes.some((node) => node['Index Name'] === 'idx_messages_content_bigrams'));
           assert.ok(allNodes.some((node) => node['Index Name'] === 'idx_messages_sender_bigrams'));
           assert.ok(inspected < 100, `short keyword read ${inspected} message rows`);

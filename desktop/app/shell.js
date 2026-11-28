@@ -1,4 +1,4 @@
-const get = id => document.getElementById(id);
+const get = (id) => document.getElementById(id);
 const address = get('endpoint');
 let lastMode;
 function render(state) {
@@ -21,7 +21,7 @@ function render(state) {
 }
 window.server.onState(render);
 window.server.state().then(render);
-get('connection').addEventListener('submit', event => {
+get('connection').addEventListener('submit', (event) => {
   event.preventDefault();
   void window.server.connect(address.value);
 });

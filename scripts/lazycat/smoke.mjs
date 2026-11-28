@@ -184,14 +184,7 @@ try {
   started.push(freshPostgres);
   for (const directory of ['config', 'data', 'profiles', 'logs'])
     await mkdir(join(root, 'fresh', directory), { recursive: true });
-  for (const service of [
-    'viewer',
-    'collector',
-    'matcher',
-    'analysis-worker',
-    'telegram-worker',
-    'discord-worker',
-  ]) {
+  for (const service of ['viewer', 'collector', 'matcher', 'analysis-worker', 'telegram-worker']) {
     const native = nativeImages[service];
     names[service] ||= `${network}-${service}`;
     docker(
@@ -249,20 +242,13 @@ try {
   assert.equal(freshStatus.lazycatSsoEnabled, true);
   assert.equal(freshStatus.lazycatSetupRequired, true);
   await delay(2000);
-  for (const service of [
-    'viewer',
-    'collector',
-    'matcher',
-    'analysis-worker',
-    'telegram-worker',
-    'discord-worker',
-  ]) {
+  for (const service of ['viewer', 'collector', 'matcher', 'analysis-worker', 'telegram-worker']) {
     if (docker('inspect', '--format', '{{.State.Running}}', names[service]) !== 'true') {
       console.error(docker('logs', names[service]));
       throw new Error(`${service} failed on a fresh database`);
     }
   }
-  console.log('PASS: all six services start on a fresh database with OAuth administrator setup');
+  console.log('PASS: all five services start on a fresh database with OAuth administrator setup');
 } finally {
   for (const name of started.reverse()) {
     try {

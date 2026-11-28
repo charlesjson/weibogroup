@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -10,6 +9,10 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+
+	"gorm.io/gorm"
+
+	"weibogroup/internal/models"
 )
 
 type chatRule struct {
@@ -18,38 +21,68 @@ type chatRule struct {
 	lists                              map[string][]string
 }
 
-func (s scope) rules(ctx context.Context, tx *sql.Tx) ([]chatRule, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT r.id,d.id,(SELECT count(*) FROM monitor_rule_destinations x WHERE x.rule_id=r.id),r.enabled,(SELECT count(*) FROM rule_hits h WHERE h.rule_id=r.id),r.name,r.match_type,d.template,r.keywords,r.source_accounts,r.source_groups,r.source_sender_uids,r.source_sender_names
- FROM monitor_rules r JOIN monitor_rule_destinations d ON d.rule_id=r.id JOIN push_targets t ON t.id=d.target_id WHERE r.owner_user_id=$1 AND d.platform='telegram' AND t.channel_config_id=$2 AND t.chat_id=$3 ORDER BY r.created_at DESC,r.id DESC`, s.bot.Owner, s.bot.ID, s.chatID)
+type chatRuleRow struct {
+	ID          int    `gorm:"column:id"`
+	DestID      int    `gorm:"column:dest_id"`
+	DestCount   int    `gorm:"column:dest_count"`
+	Enabled     int    `gorm:"column:enabled"`
+	Hits        int    `gorm:"column:hits"`
+	Name        string `gorm:"column:name"`
+	MatchType   string `gorm:"column:match_type"`
+	Template    string `gorm:"column:template"`
+	Keywords    []byte `gorm:"column:keywords"`
+	Accounts    []byte `gorm:"column:source_accounts"`
+	Groups      []byte `gorm:"column:source_groups"`
+	Senders     []byte `gorm:"column:source_sender_uids"`
+	SenderNames []byte `gorm:"column:source_sender_names"`
+}
+
+func (s scope) rules(ctx context.Context, tx *gorm.DB) ([]chatRule, error) {
+	var rows []chatRuleRow
+	err := tx.WithContext(ctx).Table("monitor_rules AS r").
+		Select("r.id, d.id AS dest_id, (SELECT count(*) FROM monitor_rule_destinations x WHERE x.rule_id = r.id) AS dest_count, r.enabled, (SELECT count(*) FROM rule_hits h WHERE h.rule_id = r.id) AS hits, r.name, r.match_type, d.template, r.keywords, r.source_accounts, r.source_groups, r.source_sender_uids, r.source_sender_names").
+		Joins("JOIN monitor_rule_destinations AS d ON d.rule_id = r.id").
+		Joins("JOIN push_targets AS t ON t.id = d.target_id").
+		Where("r.owner_user_id = ? AND d.platform = ? AND t.channel_config_id = ? AND t.chat_id = ?",
+			s.bot.Owner, s.bot.platform(), s.bot.ID, s.chatID).
+		Order("r.created_at DESC, r.id DESC").
+		Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var rules []chatRule
-	for rows.Next() {
-		var r chatRule
-		var v [5][]byte
-		if err = rows.Scan(&r.id, &r.dest, &r.destCount, &r.enabled, &r.hits, &r.name, &r.mode, &r.template, &v[0], &v[1], &v[2], &v[3], &v[4]); err != nil {
-			return nil, err
+	rules := make([]chatRule, 0, len(rows))
+	for _, row := range rows {
+		r := chatRule{
+			id:        row.ID,
+			dest:      row.DestID,
+			destCount: row.DestCount,
+			enabled:   row.Enabled,
+			hits:      row.Hits,
+			name:      row.Name,
+			mode:      row.MatchType,
+			template:  row.Template,
+			lists:     map[string][]string{},
 		}
-		r.lists = map[string][]string{}
+		blobs := [5][]byte{row.Keywords, row.Accounts, row.Groups, row.Senders, row.SenderNames}
 		for i, k := range []string{"keywords", "accounts", "groups", "senders", "sendernames"} {
 			var values []string
-			if err = json.Unmarshal(v[i], &values); err != nil {
+			if err = json.Unmarshal(blobs[i], &values); err != nil {
 				return nil, err
 			}
 			r.lists[k] = values
 		}
 		rules = append(rules, r)
 	}
-	return rules, rows.Err()
+	return rules, nil
 }
+
 func (s scope) join(v []string) string {
 	if strings.HasPrefix(s.actor.Language, "en") {
 		return strings.Join(v, ", ")
 	}
 	return strings.Join(v, "、")
 }
+
 func list(s string) []string {
 	out := []string{}
 	for _, x := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == '\n' }) {
@@ -59,11 +92,12 @@ func list(s string) []string {
 	}
 	return out
 }
+
 func jsonArray(v []string) string { b, _ := json.Marshal(v); return string(b) }
 
 var senderPattern = regexp.MustCompile(`^(\d+)(?:\s+([\s\S]+))?$`)
 
-func (s scope) addRule(ctx context.Context, tx *sql.Tx, cmd, arg string) (answer, error) {
+func (s scope) addRule(ctx context.Context, tx *gorm.DB, cmd, arg string) (answer, error) {
 	uid := ""
 	senders := []string{}
 	if cmd == "watchuser" {
@@ -90,19 +124,41 @@ func (s scope) addRule(ctx context.Context, tx *sql.Tx, cmd, arg string) (answer
 		}
 		name = uid + suffix
 	}
-	var key int
-	err = tx.QueryRowContext(ctx, `INSERT INTO monitor_rules(owner_user_id,platform,name,keywords,source_sender_uids,created_by,created_at,updated_at)
- VALUES($1,'telegram',$2,$3,$4,$5,`+epoch+","+epoch+`) RETURNING id`, s.bot.Owner, name, jsonArray(keywords), jsonArray(senders), "tg:"+s.userID).Scan(&key)
-	if err != nil {
+	createdBy := "tg:" + s.userID
+	if s.bot.platform() == "discord" {
+		createdBy = "discord:" + s.userID
+	}
+	now := time.Now().Unix()
+	rule := models.MonitorRule{
+		OwnerUserID:      s.bot.Owner,
+		Platform:         s.bot.platform(),
+		Name:             name,
+		Keywords:         jsonArray(keywords),
+		SourceSenderUIDs: jsonArray(senders),
+		CreatedBy:        createdBy,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+	if err = tx.WithContext(ctx).Create(&rule).Error; err != nil {
 		return answer{}, err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO monitor_rule_destinations(owner_user_id,platform,rule_id,target_id,created_at,updated_at) VALUES($1,'telegram',$2,$3,`+epoch+","+epoch+")", s.bot.Owner, key, target)
-	if uid != "" {
-		return say(s.text("command.watchUser.success", "id", key, "uid", uid, "keywords", suffix)), err
+	dest := models.MonitorRuleDestination{
+		OwnerUserID: s.bot.Owner,
+		Platform:    s.bot.platform(),
+		RuleID:      rule.ID,
+		TargetID:    target,
+		CreatedAt:   now,
+		UpdatedAt:   now,
 	}
-	return say(s.text("command.addRule.success", "id", key, "keywords", name)), err
+	err = tx.WithContext(ctx).Create(&dest).Error
+	if uid != "" {
+		return say(s.text("command.watchUser.success", "id", rule.ID, "uid", uid, "keywords", suffix)), err
+	}
+	return say(s.text("command.addRule.success", "id", rule.ID, "keywords", name)), err
 }
+
 func button(text, data string) params { return params{"text": text, "callback_data": data} }
+
 func (s scope) card(r chatRule) answer {
 	status, action := "muted", "unmute"
 	lbl := "actionUnmute"
@@ -128,7 +184,7 @@ func (s scope) card(r chatRule) answer {
 
 var setfield = regexp.MustCompile(`^(\d+)\s+(\S+)\s+([\s\S]+)$`)
 
-func (w *worker) ruleCommand(ctx context.Context, tx *sql.Tx, s scope, cmd, arg, action string) (answer, error) {
+func (w *worker) ruleCommand(ctx context.Context, tx *gorm.DB, s scope, cmd, arg, action string) (answer, error) {
 	if cmd == "addrule" || cmd == "watchuser" {
 		return s.addRule(ctx, tx, cmd, arg)
 	}
@@ -202,7 +258,9 @@ func (w *worker) ruleCommand(ctx context.Context, tx *sql.Tx, s scope, cmd, arg,
 			r.enabled = 0
 			k = "muted"
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE monitor_rules SET enabled=$1,updated_at="+epoch+" WHERE id=$2 AND owner_user_id=$3", r.enabled, key, s.bot.Owner)
+		err = tx.WithContext(ctx).Model(&models.MonitorRule{}).
+			Where("id = ? AND owner_user_id = ?", key, s.bot.Owner).
+			Updates(map[string]any{"enabled": r.enabled, "updated_at": models.NowEpochExpr()}).Error
 		if cmd == "card" {
 			a := s.card(*r)
 			a.callback = s.text("command.callback." + k)
@@ -211,7 +269,7 @@ func (w *worker) ruleCommand(ctx context.Context, tx *sql.Tx, s scope, cmd, arg,
 		return say(s.text("command.toggle."+k, "id", key)), err
 	}
 	if cmd == "delrule" {
-		_, err = tx.ExecContext(ctx, "DELETE FROM monitor_rules WHERE id=$1 AND owner_user_id=$2", key, s.bot.Owner)
+		err = tx.WithContext(ctx).Where("id = ? AND owner_user_id = ?", key, s.bot.Owner).Delete(&models.MonitorRule{}).Error
 		return say(s.text("command.delete.success", "id", key)), err
 	}
 	columns := map[string]string{"name": "name", "keywords": "keywords", "matchtype": "match_type", "accounts": "source_accounts", "groups": "source_groups", "senders": "source_sender_uids", "sendernames": "source_sender_names", "template": "template"}
@@ -245,20 +303,26 @@ func (w *worker) ruleCommand(ctx context.Context, tx *sql.Tx, s scope, cmd, arg,
 	}
 	if field == "accounts" {
 		for _, a := range r.lists[field] {
-			var ok bool
-			if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM accounts WHERE account_id=$1 AND owner_user_id=$2)", a, s.bot.Owner).Scan(&ok); err != nil {
+			var count int64
+			if err = tx.WithContext(ctx).Model(&models.Account{}).
+				Where("account_id = ? AND owner_user_id = ?", a, s.bot.Owner).
+				Count(&count).Error; err != nil {
 				return answer{}, err
 			}
-			if !ok {
+			if count == 0 {
 				return say(s.text("command.requireOwner")), nil
 			}
 		}
 	}
 	if field == "template" {
 		old = r.template
-		_, err = tx.ExecContext(ctx, "UPDATE monitor_rule_destinations SET template=$1,updated_at="+epoch+" WHERE id=$2 AND owner_user_id=$3", value, r.dest, s.bot.Owner)
+		err = tx.WithContext(ctx).Model(&models.MonitorRuleDestination{}).
+			Where("id = ? AND owner_user_id = ?", r.dest, s.bot.Owner).
+			Updates(map[string]any{"template": value, "updated_at": models.NowEpochExpr()}).Error
 	} else {
-		_, err = tx.ExecContext(ctx, "UPDATE monitor_rules SET "+col+"=$1,updated_at="+epoch+" WHERE id=$2 AND owner_user_id=$3", bound, key, s.bot.Owner)
+		err = tx.WithContext(ctx).Model(&models.MonitorRule{}).
+			Where("id = ? AND owner_user_id = ?", key, s.bot.Owner).
+			Updates(map[string]any{col: bound, "updated_at": models.NowEpochExpr()}).Error
 	}
 	label := map[string]string{"matchtype": "matchType", "sendernames": "senderNames"}[field]
 	if label == "" {
@@ -272,7 +336,8 @@ func (w *worker) ruleCommand(ctx context.Context, tx *sql.Tx, s scope, cmd, arg,
 	}
 	return say(strings.Join([]string{s.text("command.setRule.updated", "id", key, "field", s.text("command.field."+label)), s.text("command.setRule.oldValue", "value", old), s.text("command.setRule.newValue", "value", value)}, "\n")), err
 }
-func (w *worker) stats(ctx context.Context, tx *sql.Tx, s scope, cmd, arg string, rules []chatRule) (answer, error) {
+
+func (w *worker) stats(ctx context.Context, tx *gorm.DB, s scope, cmd, arg string, rules []chatRule) (answer, error) {
 	now := time.Now().In(w.zone)
 	var enabled, hits int
 	for _, r := range rules {
@@ -280,19 +345,35 @@ func (w *worker) stats(ctx context.Context, tx *sql.Tx, s scope, cmd, arg string
 		hits += r.hits
 	}
 	if cmd == "status" {
-		var count int
-		err := tx.QueryRowContext(ctx, "SELECT count(*) FROM push_jobs WHERE owner_user_id=$1 AND platform='telegram' AND channel_config_id=$2 AND target_chat=$3 AND created_at>=$4", s.bot.Owner, s.bot.ID, s.chatID, time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, w.zone).Unix()).Scan(&count)
+		var count int64
+		startOfDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, w.zone).Unix()
+		err := tx.WithContext(ctx).Model(&models.PushJob{}).
+			Where("owner_user_id = ? AND platform = ? AND channel_config_id = ? AND target_chat = ? AND created_at >= ?",
+				s.bot.Owner, s.bot.platform(), s.bot.ID, s.chatID, startOfDay).
+			Count(&count).Error
 		return say(strings.Join([]string{s.text("command.status.title"), s.text("command.status.rules", "enabled", enabled, "total", len(rules)), s.text("command.status.pushes", "count", count)}, "\n")), err
 	}
 	limit := 500
 	if cmd == "recent" {
 		limit = 50
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT id,status,created_at FROM (SELECT * FROM push_jobs WHERE owner_user_id=$1 AND platform='telegram' AND channel_config_id=$2 ORDER BY created_at DESC,id DESC LIMIT $3) q WHERE target_chat=$4 ORDER BY created_at DESC,id DESC", s.bot.Owner, s.bot.ID, limit, s.chatID)
-	if err != nil {
+	sub := tx.Model(&models.PushJob{}).
+		Select("id, status, created_at, target_chat").
+		Where("owner_user_id = ? AND platform = ? AND channel_config_id = ?", s.bot.Owner, s.bot.platform(), s.bot.ID).
+		Order("created_at DESC, id DESC").
+		Limit(limit)
+	var jobs []struct {
+		ID        int64  `gorm:"column:id"`
+		Status    string `gorm:"column:status"`
+		CreatedAt int64  `gorm:"column:created_at"`
+	}
+	if err := tx.WithContext(ctx).Table("(?) AS q", sub).
+		Select("id, status, created_at").
+		Where("target_chat = ?", s.chatID).
+		Order("created_at DESC, id DESC").
+		Scan(&jobs).Error; err != nil {
 		return answer{}, err
 	}
-	defer rows.Close()
 	days, _ := strconv.Atoi(number.FindString(arg))
 	if arg == "" || number.FindString(arg) == "" {
 		days = 7
@@ -305,33 +386,25 @@ func (w *worker) stats(ctx context.Context, tx *sql.Tx, s scope, cmd, arg string
 	n = min(10, max(1, n))
 	total, sent, failed := 0, 0, 0
 	lines := []string{}
-	for rows.Next() {
-		var key, at int64
-		var status string
-		if err = rows.Scan(&key, &status, &at); err != nil {
-			return answer{}, err
-		}
+	for _, item := range jobs {
 		if cmd == "recent" {
-			label := s.text("command.recent." + status)
+			label := s.text("command.recent." + item.Status)
 			if label == "" {
-				label = status
+				label = item.Status
 			}
-			lines = append(lines, fmt.Sprintf("#%d %s %s", key, label, time.Unix(at, 0).In(w.zone).Format("2006-01-02 15:04:05")))
+			lines = append(lines, fmt.Sprintf("#%d %s %s", item.ID, label, time.Unix(item.CreatedAt, 0).In(w.zone).Format("2006-01-02 15:04:05")))
 			if len(lines) == n {
 				break
 			}
-		} else if at >= now.Unix()-int64(days*86400) {
+		} else if item.CreatedAt >= now.Unix()-int64(days*86400) {
 			total++
-			if status == "sent" {
+			if item.Status == "sent" {
 				sent++
 			}
-			if status == "dead" || status == "failed" {
+			if item.Status == "dead" || item.Status == "failed" {
 				failed++
 			}
 		}
-	}
-	if err = rows.Err(); err != nil {
-		return answer{}, err
 	}
 	if cmd == "recent" {
 		if len(lines) == 0 {

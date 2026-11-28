@@ -2,9 +2,10 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 	"unicode"
+
+	"gorm.io/gorm/clause"
 )
 
 // Compile only SQL structure here; every archive search term stays a bound
@@ -93,7 +94,7 @@ func lex(raw string) ([]token, error) {
 type expression struct {
 	tokens                     []token
 	pos                        int
-	params                     []any
+	predArgs, scoreArgs        []any
 	scores, terms              []string
 	explicit, complex, filters bool
 }
@@ -103,10 +104,6 @@ func (e *expression) peek() string {
 		return ""
 	}
 	return e.tokens[e.pos].kind
-}
-func (e *expression) param(v any) string {
-	e.params = append(e.params, v)
-	return fmt.Sprintf("$%d", len(e.params))
 }
 
 var escapeLike = strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_")
@@ -159,21 +156,21 @@ func (e *expression) atom(neg bool) (string, error) {
 		fields = append([]string{"m.content"}, fields...)
 		weights = []string{"3", "1.5", "1", "1.5"}
 	}
-	pattern := e.param("%" + escapeLike.Replace(term) + "%")
+	pat := "%" + escapeLike.Replace(term) + "%"
 	var predicates, score, similar []string
-	var literal string
-	if !neg {
-		literal = e.param(term)
-	}
 	for i, f := range fields {
-		pred := "coalesce(" + f + " LIKE " + pattern + ",false)"
-		predicates = append(predicates, pred)
+		e.predArgs = append(e.predArgs, pat)
+		predicates = append(predicates, "coalesce("+f+" LIKE ?,false)")
 		if !neg {
-			score = append(score, "CASE WHEN "+pred+" THEN "+weights[i]+" ELSE 0 END")
-			similar = append(similar, "similarity(coalesce("+f+",''),"+literal+")")
+			e.scoreArgs = append(e.scoreArgs, pat)
+			score = append(score, "CASE WHEN coalesce("+f+" LIKE ?,false) THEN "+weights[i]+" ELSE 0 END")
 		}
 	}
 	if !neg {
+		for _, f := range fields {
+			e.scoreArgs = append(e.scoreArgs, term)
+			similar = append(similar, "similarity(coalesce("+f+",''),?)")
+		}
 		e.scores = append(e.scores, "("+strings.Join(score, "+")+"+greatest("+strings.Join(similar, ",")+"))")
 	}
 	return "(" + strings.Join(predicates, " OR ") + ")", nil
@@ -212,19 +209,19 @@ func (e *expression) parse(minimum int, neg bool) (string, error) {
 		left = "(" + left + " " + op + " " + right + ")"
 	}
 }
-func compileExpression(query string, params []any) (*expression, string, string, error) {
+func compileExpression(query string) (*expression, clause.Expr, clause.Expr, error) {
 	tokens, err := lex(query)
 	if err != nil {
-		return nil, "", "", err
+		return nil, clause.Expr{}, clause.Expr{}, err
 	}
-	e := &expression{tokens: tokens, params: params}
+	e := &expression{tokens: tokens}
 	where, err := e.parse(1, false)
 	if err != nil || e.pos != len(tokens) {
-		return nil, "", "", errors.New("invalid search expression")
+		return nil, clause.Expr{}, clause.Expr{}, errors.New("invalid search expression")
 	}
 	score := strings.Join(e.scores, "+")
 	if score == "" {
 		score = "0.0"
 	}
-	return e, where, "round((" + score + ")::numeric,6)", nil
+	return e, clause.Expr{SQL: where, Vars: e.predArgs}, clause.Expr{SQL: "round((" + score + ")::numeric,6)", Vars: e.scoreArgs}, nil
 }

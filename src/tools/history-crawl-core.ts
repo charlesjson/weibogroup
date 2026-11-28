@@ -16,10 +16,7 @@ import { minMessageId } from '../utils/message-id.js';
 import { gotoWithRetry, sleepInterruptibly } from '../utils/navigation.js';
 import { randInt } from '../utils/random.js';
 import { persistMessagesAtomically } from '../services/collector/messages.js';
-import {
-  renewAccountLeaseWithFence,
-  type LeaseRenewalState,
-} from '../services/collector/account-runtime.js';
+import { renewAccountLeaseWithFence, type LeaseRenewalState } from '../services/collector/account-runtime.js';
 import { databaseLogTarget } from '../utils/connection-string.js';
 import { requireQueryMessagesCount } from '../weibo/urls.js';
 

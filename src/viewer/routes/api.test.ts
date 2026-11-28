@@ -1245,13 +1245,21 @@ describe('viewer API + OpenAPI', () => {
 
   test('message parts reauthorize, preserve batch projection, and detect stale byte offsets', async () => {
     const key = { accountId: 'part-account', groupId: 'part-group', messageId: 'part-message' };
-    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId: key.accountId, profileDir: '/tmp/part-test' });
-    await db.groups.upsertGroup(key.accountId, key.groupId, 'parts');
-    const save = (content: string) => db.messages.upsertMessage({ ...key, messageTime: 120, content, rawJson: { marker: true } });
-    await save('abc😀结尾');
-    const part = (params: Record<string, string> = {}, headers = {}) => app.inject({
-      method: 'GET', url: '/api/v1/messages/part?' + new URLSearchParams({ ...key, partBytes: '4', ...params }), headers,
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: key.accountId,
+      profileDir: '/tmp/part-test',
     });
+    await db.groups.upsertGroup(key.accountId, key.groupId, 'parts');
+    const save = (content: string) =>
+      db.messages.upsertMessage({ ...key, messageTime: 120, content, rawJson: { marker: true } });
+    await save('abc😀结尾');
+    const part = (params: Record<string, string> = {}, headers = {}) =>
+      app.inject({
+        method: 'GET',
+        url: '/api/v1/messages/part?' + new URLSearchParams({ ...key, partBytes: '4', ...params }),
+        headers,
+      });
     const first = await part();
     assert.equal(first.statusCode, 200, first.body);
     assert.equal(first.json().text, 'abc');
@@ -1262,12 +1270,26 @@ describe('viewer API + OpenAPI', () => {
     assert.equal((await part({ cursor, field: 'messageJson' })).statusCode, 409);
     assert.equal((await part({ cursor }, { 'x-test-no-auto-auth': '1' })).statusCode, 401);
     // A second owner cannot read this key even with a valid continuation.
-    const other = await db.auth.register({ username: 'part-other', passwordHash: 'fixture', registrationEnabled: true });
+    const other = await db.auth.register({
+      username: 'part-other',
+      passwordHash: 'fixture',
+      registrationEnabled: true,
+    });
     const token = generateApiToken();
-    await db.apiTokens.create({ ownerUserId: other.id, name: 'part-read', tokenHash: hashApiToken(token), prefix: apiTokenPrefix(token), scopes: ['api:read'] });
+    await db.apiTokens.create({
+      ownerUserId: other.id,
+      name: 'part-read',
+      tokenHash: hashApiToken(token),
+      prefix: apiTokenPrefix(token),
+      scopes: ['api:read'],
+    });
     assert.equal((await part({ cursor }, { authorization: 'Bearer ' + token })).statusCode, 404);
     for (const raw of [true, false]) {
-      const batch = await app.inject({ method: 'POST', url: '/api/v1/messages/batch', payload: { keys: [key], raw } });
+      const batch = await app.inject({
+        method: 'POST',
+        url: '/api/v1/messages/batch',
+        payload: { keys: [key], raw },
+      });
       const json = await part({ field: 'messageJson', raw: String(raw), partBytes: '65536' });
       assert.deepEqual(JSON.parse(json.json().text), batch.json().messages[0]);
     }

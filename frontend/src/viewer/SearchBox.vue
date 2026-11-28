@@ -22,10 +22,13 @@ const inputRef = ref<HTMLInputElement | null>(null);
 const dropdownRef = ref<HTMLElement | null>(null);
 const activeIndex = ref(-1);
 
-watch(() => [props.accountId, props.groupId], () => {
-  activeIndex.value = -1;
-  hideDropdown();
-});
+watch(
+  () => [props.accountId, props.groupId],
+  () => {
+    activeIndex.value = -1;
+    hideDropdown();
+  },
+);
 
 watch(results, () => {
   activeIndex.value = -1;

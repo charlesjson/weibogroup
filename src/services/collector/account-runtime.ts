@@ -92,9 +92,7 @@ export interface AccountRuntimeShutdownHandles {
  * see Node's `stopRealtime` flag. Closing the page aborts it immediately so
  * shutdown drains within the grace period instead of hitting SIGKILL.
  */
-export async function shutdownAccountRuntimeResources(
-  handles: AccountRuntimeShutdownHandles,
-): Promise<void> {
+export async function shutdownAccountRuntimeResources(handles: AccountRuntimeShutdownHandles): Promise<void> {
   handles.stopFlags();
   await handles.closeRealtimePage?.().catch(() => undefined);
   await handles.closeProfilePage?.().catch(() => undefined);
@@ -134,7 +132,9 @@ export async function runAccountWorker(
   let profilePage: Page | undefined;
   let realtimeDone: Promise<void> | undefined;
   let watchdogDone: Promise<void> | undefined;
-  let maintenance: { runPass(): Promise<void>; lastSuccessfulPollAt(): number | undefined; stop(): Promise<void> } | undefined;
+  let maintenance:
+    | { runPass(): Promise<void>; lastSuccessfulPollAt(): number | undefined; stop(): Promise<void> }
+    | undefined;
   let stopWatchdog = false;
   let stopRealtime = false;
   let fidQueue: FidWorkQueue | undefined;
@@ -172,7 +172,11 @@ export async function runAccountWorker(
       );
     } else if (outcome.error) {
       log.warn(
-        { leaseKey, phase, err: outcome.error instanceof Error ? outcome.error.message : String(outcome.error) },
+        {
+          leaseKey,
+          phase,
+          err: outcome.error instanceof Error ? outcome.error.message : String(outcome.error),
+        },
         'account lease renewal error; retaining lease within TTL window',
       );
     }

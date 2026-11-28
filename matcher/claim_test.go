@@ -2,10 +2,11 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"os"
 	"slices"
 	"testing"
+
+	"weibogroup/internal/workerconfig"
 )
 
 // PostgreSQL UPDATE RETURNING may follow physical row order. In particular,
@@ -15,36 +16,29 @@ func TestClaimOrderAndLease(t *testing.T) {
 	if dsn == "" {
 		t.Skip("requires isolated test PostgreSQL")
 	}
-	db, err := sql.Open("postgres", dsn)
+	db, err := workerconfig.OpenDB(dsn, "matcher-test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	db.SetMaxOpenConns(1)
 	ctx := context.Background()
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `CREATE TEMP TABLE alert_events (id int PRIMARY KEY, status text, claimed_at int);
+	if _, err = db.ExecContext(ctx, `CREATE TEMP TABLE alert_events (id int PRIMARY KEY, status text, claimed_at int);
 		INSERT INTO alert_events VALUES (2,'pending',NULL),(3,'processing',extract(epoch from now())::int),(1,'processing',0),(4,'dead',0)`); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := tx.QueryContext(ctx, claimSQL)
+	gdb, err := workerconfig.OpenGorm(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
-	var ids []int
-	for rows.Next() {
-		var c claim
-		if err = rows.Scan(&c.id, &c.at); err != nil {
-			t.Fatal(err)
-		}
-		ids = append(ids, c.id)
-	}
-	if err = rows.Err(); err != nil {
+	w := worker{db: gdb}
+	claims, err := w.claimEvents(ctx)
+	if err != nil {
 		t.Fatal(err)
+	}
+	ids := make([]int, len(claims))
+	for i, c := range claims {
+		ids[i] = c.ID
 	}
 	if !slices.Equal(ids, []int{1, 2}) {
 		t.Fatalf("claimed IDs %v", ids)

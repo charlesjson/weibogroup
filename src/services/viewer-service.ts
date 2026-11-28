@@ -18,6 +18,7 @@ import { connectionLogTarget, databaseLogTarget } from '../utils/connection-stri
 import { SemanticSearchService } from '../semantic-search/service.js';
 import { createAuthRateLimiter } from '../auth/rate-limiter.js';
 import { createLazycatOidc } from '../auth/lazycat-oidc.js';
+import { createWorkerRpcClient } from '../worker-rpc/client.js';
 
 export async function startViewer(): Promise<void> {
   const config = loadConfig();
@@ -38,7 +39,8 @@ export async function startViewer(): Promise<void> {
     bodyLimit: 35 * 1024 * 1024,
   });
   const db = await ChatDatabase.open(config.databaseUrl);
-  const semanticSearch = new SemanticSearchService(db, config.semanticSearch);
+  const workerRpc = createWorkerRpcClient();
+  const semanticSearch = new SemanticSearchService(db, config.semanticSearch, undefined, workerRpc);
   semanticSearch.start();
   const authRateLimiter = await createAuthRateLimiter(config.redisUrl, config.redisConnectTimeoutMs);
 

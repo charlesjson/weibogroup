@@ -77,20 +77,29 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer rpc.Close()
-	w := &worker{db: db, zone: zone, publicURL: link, analysis: rpc}
+	gdb, err := workerconfig.OpenGorm(db)
+	if err != nil {
+		return err
+	}
+	w := &worker{db: gdb, zone: zone, publicURL: link, analysis: rpc}
 	var wg sync.WaitGroup
-	for _, q := range []queue{pushes, publications} {
+	for _, q := range []queue{pushes, publications, discordPushes} {
 		wg.Add(1)
-		go func() {
+		go func(q queue) {
 			defer wg.Done()
 			for ctx.Err() == nil {
 				if err := w.drain(ctx, q); err != nil && ctx.Err() == nil {
-					slog.Warn("Telegram queue processing failed", "queue", q.table)
+					slog.Warn("Notification queue processing failed", "platform", q.platform, "queue", q.table)
 				}
 				pause(ctx, 2*time.Second)
 			}
-		}()
+		}(q)
 	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		w.discordSupervisors(ctx)
+	}()
 	w.pollers(ctx)
 	wg.Wait()
 	return nil

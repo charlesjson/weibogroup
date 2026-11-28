@@ -14,6 +14,9 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+	"gorm.io/gorm/clause"
+
+	"weibogroup/internal/models"
 )
 
 //go:embed catalog.json
@@ -70,13 +73,19 @@ type environment struct {
 	LLM      settings `yaml:"llm"`
 	RedisURL string   `yaml:"redisUrl"`
 	Semantic struct {
-		Enabled        bool
-		BaseURL        string `yaml:"baseUrl"`
-		APIKey         string `yaml:"apiKey"`
-		Model          string
-		CandidateLimit int     `yaml:"candidateLimit"`
-		LexicalWeight  float64 `yaml:"lexicalWeight"`
-		SemanticWeight float64 `yaml:"semanticWeight"`
+		Enabled            bool
+		BaseURL            string `yaml:"baseUrl"`
+		APIKey             string `yaml:"apiKey"`
+		Model              string
+		Dimensions         int     `yaml:"dimensions"`
+		BatchSize          int     `yaml:"batchSize"`
+		ReconcileLimit     int     `yaml:"reconcileLimit"`
+		PollIntervalMs     int     `yaml:"pollIntervalMs"`
+		RequestTimeoutMs   int     `yaml:"requestTimeoutMs"`
+		MaxInputCharacters int     `yaml:"maxInputCharacters"`
+		CandidateLimit     int     `yaml:"candidateLimit"`
+		LexicalWeight      float64 `yaml:"lexicalWeight"`
+		SemanticWeight     float64 `yaml:"semanticWeight"`
 	} `yaml:"semanticSearch"`
 }
 
@@ -162,6 +171,29 @@ func loadSettings() (environment, error) {
 	if cfg.Semantic.CandidateLimit == 0 {
 		cfg.Semantic.CandidateLimit = 200
 	}
+	for _, sv := range []struct {
+		envKey string
+		dst    *int
+		def    int
+		min    int
+		max    int
+	}{
+		{"EMBEDDING_DIMENSIONS", &cfg.Semantic.Dimensions, 1536, 1, 8192},
+		{"EMBEDDING_BATCH_SIZE", &cfg.Semantic.BatchSize, 64, 1, 512},
+		{"EMBEDDING_RECONCILE_LIMIT", &cfg.Semantic.ReconcileLimit, 1000, 1, 10000},
+		{"EMBEDDING_POLL_INTERVAL_MS", &cfg.Semantic.PollIntervalMs, 5000, 500, 3600000},
+		{"EMBEDDING_REQUEST_TIMEOUT_MS", &cfg.Semantic.RequestTimeoutMs, 30000, 1000, 300000},
+		{"EMBEDDING_MAX_INPUT_CHARACTERS", &cfg.Semantic.MaxInputCharacters, 4000, 64, 32000},
+	} {
+		if raw := env(sv.envKey); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n >= sv.min && n <= sv.max {
+				*sv.dst = n
+			}
+		}
+		if *sv.dst < sv.min || *sv.dst > sv.max {
+			*sv.dst = sv.def
+		}
+	}
 	return cfg, nil
 }
 func (c settings) seed(ctx context.Context, db *sql.DB) error {
@@ -179,8 +211,21 @@ func (c settings) seed(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	_, err = db.ExecContext(ctx, "INSERT INTO llm_settings(id,enabled,provider,profiles_json,updated_at) VALUES(1,$1,$2,$3,$4) ON CONFLICT(id) DO NOTHING", bit(c.Enabled), c.Provider, string(raw), time.Now().Unix())
-	return err
+	gdb, err := openGormFromDB(db)
+	if err != nil {
+		return err
+	}
+	row := models.LLMSettings{
+		ID:           1,
+		Enabled:      bit(c.Enabled),
+		Provider:     c.Provider,
+		ProfilesJSON: string(raw),
+		UpdatedAt:    time.Now().Unix(),
+	}
+	return gdb.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "id"}},
+		DoNothing: true,
+	}).Create(&row).Error
 }
 func bit(b bool) int {
 	if b {
@@ -190,10 +235,36 @@ func bit(b bool) int {
 }
 func (w *worker) effective(ctx context.Context) (settings, error) {
 	c := w.cfg.LLM
-	err := w.db.QueryRowContext(ctx, `SELECT l.enabled=1,coalesce(p.provider,l.provider),coalesce(p.base_url,l.profiles_json->l.provider->>'baseUrl'),coalesce(p.model,l.profiles_json->l.provider->>'model'),coalesce(p.protocol,l.profiles_json->l.provider->>'protocol'),coalesce(p.api_key,l.profiles_json->l.provider->>'apiKey','') FROM llm_settings l LEFT JOIN llm_saved_profiles p ON p.id=l.active_profile_id WHERE l.id=1`).Scan(&c.Enabled, &c.Provider, &c.Profile.BaseURL, &c.Profile.Model, &c.Profile.Protocol, &c.Profile.APIKey)
+	gdb, err := w.orm()
 	if err != nil {
 		return c, err
 	}
+	var row struct {
+		Enabled  bool   `gorm:"column:enabled"`
+		Provider string `gorm:"column:provider"`
+		BaseURL  string `gorm:"column:base_url"`
+		Model    string `gorm:"column:model"`
+		Protocol string `gorm:"column:protocol"`
+		APIKey   string `gorm:"column:api_key"`
+	}
+	res := gdb.WithContext(ctx).Table("llm_settings AS l").
+		Select("l.enabled = 1 AS enabled, coalesce(p.provider, l.provider) AS provider, coalesce(p.base_url, l.profiles_json->l.provider->>'baseUrl') AS base_url, coalesce(p.model, l.profiles_json->l.provider->>'model') AS model, coalesce(p.protocol, l.profiles_json->l.provider->>'protocol') AS protocol, coalesce(p.api_key, l.profiles_json->l.provider->>'apiKey', '') AS api_key").
+		Joins("LEFT JOIN llm_saved_profiles AS p ON p.id = l.active_profile_id").
+		Where("l.id = ?", 1).
+		Limit(1).
+		Scan(&row)
+	if res.Error != nil {
+		return c, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return c, sql.ErrNoRows
+	}
+	c.Enabled = row.Enabled
+	c.Provider = row.Provider
+	c.Profile.BaseURL = row.BaseURL
+	c.Profile.Model = row.Model
+	c.Profile.Protocol = row.Protocol
+	c.Profile.APIKey = row.APIKey
 	m := strings.ToLower(c.Profile.Model)
 	if i := strings.LastIndex(m, "/"); i >= 0 {
 		m = m[i+1:]

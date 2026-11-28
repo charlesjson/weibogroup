@@ -23,6 +23,17 @@ export interface ExportArtifact {
   result?: ExportJobResult;
 }
 
+/** Artifact written directly to disk by a streaming worker (zero Node heap buffering). */
+export interface StreamedExportArtifact {
+  contentType: string;
+  filename: string;
+  filePath: string;
+  size: number;
+  result?: ExportJobResult;
+}
+
+export type ExportJobArtifact = ExportArtifact | StreamedExportArtifact;
+
 export interface BoundedMessageExport {
   rows: ExportRow[];
   rowLimit: number;

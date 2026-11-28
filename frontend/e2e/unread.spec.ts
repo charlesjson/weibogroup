@@ -132,8 +132,8 @@ test('merges a live batch by ID and catches up after reconnect', async ({ page }
 test('shows pushed AI progress and fetches the result on completion', async ({ page }) => {
   await installMockApi(page);
   // Keep the directory request in flight when the socket handshake completes.
-  await page.route('**/api/ui/groups?*', async route => {
-    await new Promise(resolve => setTimeout(resolve, 100));
+  await page.route('**/api/ui/groups?*', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
     await route.fallback();
   });
   let push: ((event: object) => void) | undefined;

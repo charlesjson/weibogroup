@@ -115,22 +115,25 @@ watch(mentionQuery, (query, _, onCleanup) => {
   }
   mentionState.value = 'loading';
   const controller = new AbortController();
-  const timer = setTimeout(async () => {
-    const params = new URLSearchParams({ limit: '20' });
-    if (query) params.set('q', query);
-    try {
-      const { members } = await listGroupMembers(accountId, groupId, params, controller.signal);
-      if (controller.signal.aborted) return;
-      const candidates = members.flatMap(({ uid, screenName }) =>
-        screenName?.trim() ? [{ uid, name: screenName.trim() }] : [],
-      );
-      if (!query) recentMembers = candidates;
-      mentionCandidates.value = candidates;
-      mentionState.value = 'ready';
-    } catch {
-      if (!controller.signal.aborted) mentionState.value = 'failed';
-    }
-  }, query ? 120 : 0);
+  const timer = setTimeout(
+    async () => {
+      const params = new URLSearchParams({ limit: '20' });
+      if (query) params.set('q', query);
+      try {
+        const { members } = await listGroupMembers(accountId, groupId, params, controller.signal);
+        if (controller.signal.aborted) return;
+        const candidates = members.flatMap(({ uid, screenName }) =>
+          screenName?.trim() ? [{ uid, name: screenName.trim() }] : [],
+        );
+        if (!query) recentMembers = candidates;
+        mentionCandidates.value = candidates;
+        mentionState.value = 'ready';
+      } catch {
+        if (!controller.signal.aborted) mentionState.value = 'failed';
+      }
+    },
+    query ? 120 : 0,
+  );
   onCleanup(() => {
     clearTimeout(timer);
     controller.abort();
@@ -145,7 +148,7 @@ function currentMention(el: HTMLTextAreaElement): RegExpMatchArray | null {
 
 function refreshMention(): void {
   const el = textareaRef.value;
-  mentionQuery.value = el ? currentMention(el)?.[1] ?? null : null;
+  mentionQuery.value = el ? (currentMention(el)?.[1] ?? null) : null;
 }
 
 function insertDraftText(insert: string, start: number, end: number): boolean {
@@ -888,7 +891,8 @@ async function sendPendingVideo(): Promise<void> {
   box-shadow: 0 8px 24px rgb(0 0 0 / 12%);
 }
 
-.mention-status, .mention-uid {
+.mention-status,
+.mention-uid {
   color: var(--color-muted);
   font-size: 12px;
 }

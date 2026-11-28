@@ -19,12 +19,19 @@ import (
 	"time"
 	_ "time/tzdata"
 	migrations "weibogroup/drizzle-pg"
+	"weibogroup/internal/models"
 	"weibogroup/internal/workerconfig"
 	pb "weibogroup/rpc"
+
+	"gorm.io/gorm"
 )
 
 func (w *worker) work(ctx context.Context, j job, c settings) {
 	defer w.workers.Done()
+	gdb, err := w.orm()
+	if err != nil {
+		return
+	}
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
 	beatDone := make(chan struct{})
@@ -38,20 +45,18 @@ func (w *worker) work(ctx context.Context, j job, c settings) {
 			case <-run.Done():
 				return
 			case <-timer.C:
-				r, err := w.db.ExecContext(run, `UPDATE ai_analysis_jobs SET updated_at=extract(epoch from now())::int WHERE id=$1 AND claim_token=$2 AND status='running'`, j.id, j.lease)
-				if err == nil {
-					n, _ := r.RowsAffected()
-					if n == 0 {
-						cancel()
-						return
-					}
+				res := gdb.WithContext(run).Model(&models.AIAnalysisJob{}).
+					Where("id = ? AND claim_token = ? AND status = ?", j.id, j.lease, "running").
+					Update("updated_at", models.NowEpochExpr())
+				if res.Error == nil && res.RowsAffected == 0 {
+					cancel()
+					return
 				}
 			}
 		}
 	}()
 	a := analysis{w: w, c: c, j: j, z: w.zone, ids: map[string]bool{}, next: map[string]continuation{}, budget: c.MaxInput}
 	var content string
-	var err error
 	if j.zone != "" {
 		a.z, err = time.LoadLocation(j.zone)
 	}
@@ -65,11 +70,36 @@ func (w *worker) work(ctx context.Context, j job, c settings) {
 	if ctx.Err() != nil {
 		cleanup, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancelCleanup()
-		_, _ = w.db.ExecContext(cleanup, `UPDATE ai_analysis_jobs SET claim_token=NULL, status=CASE WHEN write_started_at IS NULL THEN 'queued' ELSE 'failed' END, started_at=CASE WHEN write_started_at IS NOT NULL THEN started_at END, finished_at=CASE WHEN write_started_at IS NOT NULL THEN extract(epoch from now())::int END,error_code=CASE WHEN write_started_at IS NOT NULL THEN 'AI_WRITE_RESULT_UNCERTAIN' END,error=CASE WHEN write_started_at IS NOT NULL THEN $3::text END,updated_at=extract(epoch from now())::int WHERE id=$1 AND claim_token=$2 AND status='running'`, j.id, j.lease, uncertain)
+		_ = gdb.WithContext(cleanup).Model(&models.AIAnalysisJob{}).
+			Where("id = ? AND claim_token = ? AND status = ?", j.id, j.lease, "running").
+			Updates(map[string]any{
+				"claim_token": nil,
+				"status":      gorm.Expr("CASE WHEN write_started_at IS NULL THEN 'queued' ELSE 'failed' END"),
+				"started_at":  gorm.Expr("CASE WHEN write_started_at IS NOT NULL THEN started_at END"),
+				"finished_at": gorm.Expr("CASE WHEN write_started_at IS NOT NULL THEN extract(epoch from now())::int END"),
+				"error_code":  gorm.Expr("CASE WHEN write_started_at IS NOT NULL THEN 'AI_WRITE_RESULT_UNCERTAIN' END"),
+				"error":       gorm.Expr("CASE WHEN write_started_at IS NOT NULL THEN ?::text END", uncertain),
+				"updated_at":  models.NowEpochExpr(),
+			}).Error
 		return
 	}
 	if err == nil {
-		_, err = w.db.ExecContext(ctx, `UPDATE ai_analysis_jobs SET status='succeeded',claim_token=NULL,content=$3,model=$4,message_count=$5,sampled_message_count=$6,used_message_count=$7,truncated=$8,processed_chunks=$9,total_chunks=$9,finished_at=extract(epoch from now())::int,updated_at=extract(epoch from now())::int WHERE id=$1 AND claim_token=$2 AND status='running'`, j.id, j.lease, content, c.Profile.Model, a.count, a.sampled, a.used, bit(a.truncated), a.chunks)
+		err = gdb.WithContext(ctx).Model(&models.AIAnalysisJob{}).
+			Where("id = ? AND claim_token = ? AND status = ?", j.id, j.lease, "running").
+			Updates(map[string]any{
+				"status":                "succeeded",
+				"claim_token":           nil,
+				"content":               content,
+				"model":                 c.Profile.Model,
+				"message_count":         a.count,
+				"sampled_message_count": a.sampled,
+				"used_message_count":    a.used,
+				"truncated":             bit(a.truncated),
+				"processed_chunks":      a.chunks,
+				"total_chunks":          a.chunks,
+				"finished_at":           models.NowEpochExpr(),
+				"updated_at":            models.NowEpochExpr(),
+			}).Error
 	} else {
 		f := &failure{"LLM_PROVIDER_ERROR", "Analysis failed"}
 		var specific *failure
@@ -77,7 +107,17 @@ func (w *worker) work(ctx context.Context, j job, c settings) {
 			f = specific
 		}
 		retry := (f.code == "LLM_PROVIDER_TIMEOUT" || f.code == "LLM_PROVIDER_REQUEST_FAILED" || f.code == "LLM_PROVIDER_RESPONSE_READ_FAILED") && j.attempt < 2
-		_, err = w.db.ExecContext(ctx, `UPDATE ai_analysis_jobs SET claim_token=NULL,status=CASE WHEN write_started_at IS NULL AND $5 THEN 'queued' ELSE 'failed' END,error_code=CASE WHEN write_started_at IS NOT NULL THEN 'AI_WRITE_RESULT_UNCERTAIN' WHEN NOT $5 THEN $3::text END,error=CASE WHEN write_started_at IS NOT NULL THEN $6::text WHEN NOT $5 THEN $4::text END,started_at=CASE WHEN write_started_at IS NOT NULL OR NOT $5 THEN started_at END,finished_at=CASE WHEN write_started_at IS NOT NULL OR NOT $5 THEN extract(epoch from now())::int END,updated_at=extract(epoch from now())::int WHERE id=$1 AND claim_token=$2 AND status='running'`, j.id, j.lease, f.code, clip(f.detail, 500), retry, uncertain)
+		err = gdb.WithContext(ctx).Model(&models.AIAnalysisJob{}).
+			Where("id = ? AND claim_token = ? AND status = ?", j.id, j.lease, "running").
+			Updates(map[string]any{
+				"claim_token": nil,
+				"status":      gorm.Expr("CASE WHEN write_started_at IS NULL AND ? THEN 'queued' ELSE 'failed' END", retry),
+				"error_code":  gorm.Expr("CASE WHEN write_started_at IS NOT NULL THEN 'AI_WRITE_RESULT_UNCERTAIN' WHEN NOT ? THEN ?::text END", retry, f.code),
+				"error":       gorm.Expr("CASE WHEN write_started_at IS NOT NULL THEN ?::text WHEN NOT ? THEN ?::text END", uncertain, retry, clip(f.detail, 500)),
+				"started_at":  gorm.Expr("CASE WHEN write_started_at IS NOT NULL OR NOT ? THEN started_at END", retry),
+				"finished_at": gorm.Expr("CASE WHEN write_started_at IS NOT NULL OR NOT ? THEN extract(epoch from now())::int END", retry),
+				"updated_at":  models.NowEpochExpr(),
+			}).Error
 	}
 	if err != nil {
 		slog.Error("cannot persist analysis result", "job", j.id)
@@ -184,7 +224,19 @@ func run(ctx context.Context) error {
 	if err = env.LLM.seed(ctx, db); err != nil {
 		return errors.New("cannot initialize model settings")
 	}
-	w := worker{db: db, cfg: env, zone: z, rates: map[string]window{}, wake: make(chan struct{}, 1)}
+	gdb, err := workerconfig.OpenGorm(db)
+	if err != nil {
+		return err
+	}
+	w := worker{
+		db:       db,
+		gdb:      gdb,
+		semantic: newSemanticIndexer(gdb, env),
+		cfg:      env,
+		zone:     z,
+		rates:    map[string]window{},
+		wake:     make(chan struct{}, 1),
+	}
 	if env.RedisURL != "" {
 		opts, err := redis.ParseURL(env.RedisURL)
 		if err != nil {
@@ -212,13 +264,21 @@ func run(ctx context.Context) error {
 	pb.RegisterAnalysisServer(server, &w)
 	work, stop := context.WithCancel(ctx)
 	defer stop()
+	stopHTTP, err := w.serveControlSocket(work, path)
+	if err != nil {
+		return err
+	}
+	defer stopHTTP()
 	ended := make(chan struct{})
 	go func() { defer close(ended); w.loop(work) }()
+	semanticEnded := make(chan struct{})
+	go func() { defer close(semanticEnded); w.semantic.RunLoop(work) }()
 	go func() { <-work.Done(); server.GracefulStop() }()
 	slog.Info("analysis worker ready")
 	err = server.Serve(ln)
 	stop()
 	<-ended
+	<-semanticEnded
 	w.workers.Wait()
 	return err
 }

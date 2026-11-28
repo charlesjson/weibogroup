@@ -89,6 +89,36 @@ func TestPermissionsAndRange(t *testing.T) {
 		t.Error("advertised send for read-only job")
 	}
 }
+
+func TestCompileExpressionGormArgs(t *testing.T) {
+	expr, predExpr, scoreExpr, err := compileExpression(`from:alice AND ("100%_off" OR msgtype:image) AND NOT spam`)
+	if err != nil {
+		t.Fatalf("compileExpression failed: %v", err)
+	}
+	if !expr.explicit || !expr.complex || !expr.filters {
+		t.Fatalf("unexpected flags: explicit=%v complex=%v filters=%v", expr.explicit, expr.complex, expr.filters)
+	}
+	if strings.Contains(predExpr.SQL, "$") || strings.Contains(scoreExpr.SQL, "$") {
+		t.Fatalf("expected GORM ? placeholders, got pred=%q score=%q", predExpr.SQL, scoreExpr.SQL)
+	}
+	gotPredPlaceholders := strings.Count(predExpr.SQL, "?")
+	if gotPredPlaceholders != len(predExpr.Vars) || len(predExpr.Vars) == 0 {
+		t.Fatalf("predicate placeholder/var mismatch: placeholders=%d vars=%d", gotPredPlaceholders, len(predExpr.Vars))
+	}
+	gotScorePlaceholders := strings.Count(scoreExpr.SQL, "?")
+	if gotScorePlaceholders != len(scoreExpr.Vars) || len(scoreExpr.Vars) == 0 {
+		t.Fatalf("score placeholder/var mismatch: placeholders=%d vars=%d", gotScorePlaceholders, len(scoreExpr.Vars))
+	}
+	hasEscapedLike := false
+	for _, v := range predExpr.Vars {
+		if v == `%100\%\_off%` {
+			hasEscapedLike = true
+		}
+	}
+	if !hasEscapedLike {
+		t.Fatalf("expected escaped LIKE pattern in predExpr.Vars: %#v", predExpr.Vars)
+	}
+}
 func TestStaleWriteAndGlobalLease(t *testing.T) {
 	dsn := os.Getenv("WEIBO_CHAT_TEST_DATABASE_URL")
 	if dsn == "" {

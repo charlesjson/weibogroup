@@ -91,8 +91,14 @@ export const messagePartContract = defineAiRouteContract('getArchivedMessagePart
   },
   examples: {
     errors: {
-      404: { description: 'The message is unavailable to the caller.', example: { code: 'MESSAGE_NOT_FOUND', error: 'Message unavailable' } },
-      409: { description: 'The content version or cursor no longer matches.', example: { code: 'MESSAGE_PART_STALE', error: 'Restart from the first part' } },
+      404: {
+        description: 'The message is unavailable to the caller.',
+        example: { code: 'MESSAGE_NOT_FOUND', error: 'Message unavailable' },
+      },
+      409: {
+        description: 'The content version or cursor no longer matches.',
+        example: { code: 'MESSAGE_PART_STALE', error: 'Restart from the first part' },
+      },
     },
     parameters: {
       accountId: 'a',

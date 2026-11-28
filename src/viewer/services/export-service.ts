@@ -1,4 +1,5 @@
 import { rootLogger } from '../../logger.js';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ViewerContext } from '../context.js';
 import type { AdminExportQuery, AdminUserExportQuery } from '../contracts/admin.js';
@@ -6,7 +7,21 @@ import { ExportJobs } from './export-jobs.js';
 import { runBackgroundExport } from './export-admission.js';
 import { buildMessageExportArtifact, resolveMessageExport } from './export.js';
 import { buildUserMessagesExport } from '../../exports/user-export.js';
+import { exportFilenameBase, type ExportFormat } from '../../exports/message-format.js';
+import { createWorkerRpcClient, WorkerRpcUnavailableError } from '../../worker-rpc/client.js';
 import { parseDayRange } from './common.js';
+
+function messageContentType(format: ExportFormat): string {
+  if (format === 'xlsx') return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  if (format === 'json') return 'application/json; charset=utf-8';
+  return 'text/csv; charset=utf-8';
+}
+
+function userExportStem(groupId: string, senderUid: string, from?: string, to?: string): string {
+  const safeSender = senderUid.replace(/[^\w.-]/gu, '_').slice(0, 64);
+  const safeGroup = groupId.replace(/[^\w.-]/gu, '_').slice(0, 64);
+  return `user_${safeSender}_${safeGroup}_${from ?? 'all'}_${to ?? 'now'}`.replace(/[^\w\-_.]/g, '_');
+}
 
 export class ExportRequestError extends Error {
   constructor(
@@ -21,6 +36,7 @@ export class ExportRequestError extends Error {
 /** Shared UI/AI entry point over the existing queue, renderers and admission slot. */
 export class ExportService {
   private readonly jobs: ExportJobs;
+  private readonly workerClient = createWorkerRpcClient();
 
   constructor(private readonly context: ViewerContext) {
     this.jobs = new ExportJobs(
@@ -40,35 +56,78 @@ export class ExportService {
     );
   }
 
-  private async requireGroup(ownerUserId: string, accountId: string, groupId: string): Promise<void> {
-    if (!(await this.context.db.groups.getGroup(accountId, groupId, ownerUserId))) {
+  private async requireGroup(ownerUserId: string, accountId: string, groupId: string): Promise<string> {
+    const group = await this.context.db.groups.getGroup(accountId, groupId, ownerUserId);
+    if (!group) {
       throw new ExportRequestError('GROUP_NOT_FOUND', 'Group not found', 404);
     }
+    return group.name || groupId;
   }
 
   async createMessages(ownerUserId: string, input: AdminExportQuery) {
     const resolved = resolveMessageExport(input, this.context.config.timezone);
     if (!resolved.ok) throw new ExportRequestError(resolved.code, resolved.error);
-    const { accountId, groupId, format = 'csv' } = input;
+    const { accountId, groupId, senderUid, from, to, format = 'csv', locale = 'zh-CN' } = input;
     await this.requireGroup(ownerUserId, accountId, groupId);
-    return this.jobs.submit(ownerUserId, { kind: 'messages', accountId, groupId, format }, (signal) =>
-      runBackgroundExport(async (activeSignal) => {
-        const { artifact, exported } = await buildMessageExportArtifact(
-          this.context,
-          input,
-          resolved,
-          ownerUserId,
-          activeSignal,
-        );
-        return {
-          ...artifact,
-          result: {
-            messageCount: exported.rows.length,
-            rowLimit: exported.rowLimit,
-            truncated: exported.truncated,
-          },
-        };
-      }, signal),
+    const filenameBase =
+      exportFilenameBase(groupId, from, to, resolved.keyword) +
+      (senderUid ? `_sender_${senderUid.replace(/[^\w.-]/gu, '_').slice(0, 64)}` : '');
+    return this.jobs.submit(
+      ownerUserId,
+      { kind: 'messages', accountId, groupId, format },
+      (signal, outputPath) =>
+        runBackgroundExport(async (activeSignal) => {
+          if (this.workerClient?.isAvailable()) {
+            try {
+              const res = await this.workerClient.exportMessages(
+                {
+                  ownerUserId,
+                  accountId,
+                  groupId,
+                  fromTs: resolved.fromTs,
+                  toTs: resolved.toTs,
+                  senderUid,
+                  keyword: resolved.keyword,
+                  order: input.order,
+                  format,
+                  locale,
+                  timeZone: this.context.config.timezone,
+                  maxRows: input.limit,
+                  outputPath,
+                },
+                activeSignal,
+              );
+              return {
+                filePath: outputPath,
+                size: res.size,
+                filename: `${filenameBase}.${format}`,
+                contentType: messageContentType(format),
+                result: {
+                  messageCount: res.rowCount,
+                  rowLimit: res.limit,
+                  truncated: res.truncated,
+                },
+              };
+            } catch (error) {
+              if (!(error instanceof WorkerRpcUnavailableError)) throw error;
+            }
+          }
+          const { artifact, exported } = await buildMessageExportArtifact(
+            this.context,
+            input,
+            resolved,
+            ownerUserId,
+            activeSignal,
+          );
+          return {
+            ...artifact,
+            result: {
+              messageCount: exported.rows.length,
+              rowLimit: exported.rowLimit,
+              truncated: exported.truncated,
+            },
+          };
+        }, signal),
     );
   }
 
@@ -76,9 +135,50 @@ export class ExportService {
     const { accountId, groupId, senderUid, from, to, format = 'zip', locale = 'zh-CN' } = input;
     const range = parseDayRange(from, to, this.context.config.timezone);
     if (!range.ok) throw new ExportRequestError(range.code, range.error);
-    await this.requireGroup(ownerUserId, accountId, groupId);
-    return this.jobs.submit(ownerUserId, { kind: 'user', accountId, groupId, format }, (signal) =>
+    const groupName = await this.requireGroup(ownerUserId, accountId, groupId);
+    const stem = userExportStem(groupId, senderUid, from, to);
+    return this.jobs.submit(ownerUserId, { kind: 'user', accountId, groupId, format }, (signal, outputPath) =>
       runBackgroundExport(async (activeSignal) => {
+        if (this.workerClient?.isAvailable()) {
+          try {
+            const res = await this.workerClient.exportUser(
+              {
+                ownerUserId,
+                accountId,
+                groupId,
+                senderUid,
+                groupName,
+                from,
+                to,
+                fromTs: range.fromTs,
+                toTs: range.toTs,
+                locale,
+                timeZone: this.context.config.timezone,
+                stem,
+                outputPath,
+              },
+              activeSignal,
+            );
+            if (res.rowCount === 0) {
+              await rm(outputPath, { force: true }).catch(() => undefined);
+              throw new Error('NO_MESSAGES');
+            }
+            return {
+              filePath: outputPath,
+              size: res.size,
+              filename: `${stem}.zip`,
+              contentType: 'application/zip',
+              result: {
+                messageCount: res.rowCount,
+                truncated: res.truncated,
+                assetCount: res.assets.downloaded,
+                failedAssetCount: res.assets.failed,
+              },
+            };
+          } catch (error) {
+            if (!(error instanceof WorkerRpcUnavailableError)) throw error;
+          }
+        }
         const artifact = await buildUserMessagesExport(
           this.context,
           {

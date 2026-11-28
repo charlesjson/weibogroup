@@ -802,7 +802,9 @@ test('a slow preview runs only the latest queued query when it finishes', async 
   await page.clock.install();
   const queries: string[] = [];
   let release!: () => void;
-  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   await page.route('**/api/ui/messages?*', async (route) => {
     const q = new URL(route.request().url()).searchParams.get('q')!;
     queries.push(q);

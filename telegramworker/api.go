@@ -18,10 +18,19 @@ import (
 )
 
 type bot struct {
-	ID                                                                 int
-	Owner, Label, Token, Root, Locale, ProxyType, Host, User, Password string
-	Port                                                               int
+	ID                                                                                int
+	Platform                                                                          string
+	Owner, Label, Token, ApplicationID, Root, Locale, ProxyType, Host, User, Password string
+	Port                                                                              int
 }
+
+func (b bot) platform() string {
+	if b.Platform == "discord" {
+		return "discord"
+	}
+	return "telegram"
+}
+
 type client struct {
 	bot
 	http     *http.Client
@@ -35,16 +44,24 @@ type apiError struct {
 }
 
 func (e *apiError) Error() string { return e.Description }
-func newClient(b bot) *client {
+
+func buildProxyTransport(proxyType, host string, port int, user, password string) (*http.Transport, *url.URL) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
-	if (b.ProxyType == "http" || b.ProxyType == "socks5") && b.Host != "" && b.Port > 0 {
-		u := url.URL{Scheme: b.ProxyType, Host: net.JoinHostPort(b.Host, strconv.Itoa(b.Port))}
-		if b.User != "" {
-			u.User = url.UserPassword(b.User, b.Password)
+	var proxyURL *url.URL
+	if (proxyType == "http" || proxyType == "socks5") && host != "" && port > 0 {
+		u := url.URL{Scheme: proxyType, Host: net.JoinHostPort(host, strconv.Itoa(port))}
+		if user != "" {
+			u.User = url.UserPassword(user, password)
 		}
-		tr.Proxy = http.ProxyURL(&u)
+		proxyURL = &u
+		tr.Proxy = http.ProxyURL(proxyURL)
 	}
+	return tr, proxyURL
+}
+
+func newClient(b bot) *client {
+	tr, _ := buildProxyTransport(b.ProxyType, b.Host, b.Port, b.User, b.Password)
 	root := strings.TrimRight(strings.TrimSpace(b.Root), "/")
 	if root == "" {
 		root = "https://api.telegram.org"

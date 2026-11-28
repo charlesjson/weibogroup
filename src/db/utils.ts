@@ -389,7 +389,10 @@ function scopedBigramCandidateKeys(
     const historical =
       Array.from(term).length === 2
         ? sql`${senderBigrams(candidate.senderName, candidate.senderUid)} @> ARRAY[${term}]::text[]`
-        : or(literalSenderCondition(candidate.senderName, term), literalSenderCondition(candidate.senderUid, term));
+        : or(
+            literalSenderCondition(candidate.senderName, term),
+            literalSenderCondition(candidate.senderUid, term),
+          );
     return or(historical, sql`${candidate.senderUid} = ANY(ARRAY(${profileUids}))`)!;
   };
   const keys = db

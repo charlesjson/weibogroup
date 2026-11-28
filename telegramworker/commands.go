@@ -2,15 +2,19 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	_ "embed"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"weibogroup/internal/models"
 )
 
 //go:embed messages.json
@@ -33,7 +37,11 @@ type scope struct {
 
 func (s scope) text(key string, values ...any) string {
 	index := 0
-	if strings.HasPrefix(strings.ToLower(s.actor.Language), "en") {
+	lang := s.actor.Language
+	if lang == "" {
+		lang = s.bot.Locale
+	}
+	if strings.HasPrefix(strings.ToLower(lang), "en") {
 		index = 1
 	}
 	result := texts[key][index]
@@ -72,24 +80,91 @@ func id(n int64) string {
 	}
 	return strconv.FormatInt(n, 10)
 }
-func (s scope) target(ctx context.Context, tx *sql.Tx) (int, error) {
-	var key int
-	err := tx.QueryRowContext(ctx, `INSERT INTO push_targets(owner_user_id,platform,channel_config_id,chat_id,chat_type,display_name,username,source,enabled,created_at,updated_at)
- VALUES($1,'telegram',$2,$3,$4,$5,$6,'bot',1,`+epoch+","+epoch+`) ON CONFLICT (platform,channel_config_id,chat_id) DO UPDATE SET
- chat_type=coalesce(nullif(excluded.chat_type,''),push_targets.chat_type),display_name=coalesce(nullif(excluded.display_name,''),push_targets.display_name),username=coalesce(nullif(excluded.username,''),push_targets.username),source='bot',enabled=1,updated_at=excluded.updated_at WHERE push_targets.owner_user_id=excluded.owner_user_id RETURNING id`, s.bot.Owner, s.bot.ID, s.chatID, s.kind(), s.name(), atName(s.chat.Username)).Scan(&key)
-	return key, err
+
+func (s scope) target(ctx context.Context, tx *gorm.DB) (int, error) {
+	now := time.Now().Unix()
+	row := models.PushTarget{
+		OwnerUserID:     s.bot.Owner,
+		Platform:        s.bot.platform(),
+		ChannelConfigID: s.bot.ID,
+		ChatID:          s.chatID,
+		ChatType:        s.kind(),
+		DisplayName:     s.name(),
+		Username:        atName(s.chat.Username),
+		Source:          "bot",
+		Enabled:         1,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	err := tx.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "platform"}, {Name: "channel_config_id"}, {Name: "chat_id"}},
+		Where: clause.Where{Exprs: []clause.Expression{
+			gorm.Expr("push_targets.owner_user_id = excluded.owner_user_id"),
+		}},
+		DoUpdates: clause.Assignments(map[string]any{
+			"chat_type":    gorm.Expr("coalesce(nullif(excluded.chat_type,''), push_targets.chat_type)"),
+			"display_name": gorm.Expr("coalesce(nullif(excluded.display_name,''), push_targets.display_name)"),
+			"username":     gorm.Expr("coalesce(nullif(excluded.username,''), push_targets.username)"),
+			"source":       "bot",
+			"enabled":      1,
+			"updated_at":   models.NowEpochExpr(),
+		}),
+	}, clause.Returning{Columns: []clause.Column{{Name: "id"}}}).Create(&row).Error
+	return row.ID, err
 }
-func (s scope) grant(ctx context.Context, tx *sql.Tx, user, name, level string, code any) (int, error) {
-	var grant int
-	err := tx.QueryRowContext(ctx, `INSERT INTO whitelist_grants(owner_user_id,platform,channel_config_id,chat_id,chat_type,display_name,user_id,user_name,level,source,auth_code_id,enabled,verified_at,created_at,updated_at)
- VALUES($1,'telegram',$2,$3,$4,$5,$6,$7,$8,'bot',$9,1,`+epoch+","+epoch+","+epoch+`) ON CONFLICT(platform,channel_config_id,chat_id,user_id)
- DO UPDATE SET chat_type=excluded.chat_type,display_name=excluded.display_name,user_name=excluded.user_name,level=excluded.level,source='bot',enabled=1,auth_code_id=excluded.auth_code_id,verified_at=excluded.verified_at,updated_at=excluded.updated_at WHERE whitelist_grants.owner_user_id=excluded.owner_user_id RETURNING id`, s.bot.Owner, s.bot.ID, s.chatID, s.kind(), s.name(), user, name, level, code).Scan(&grant)
-	return grant, err
+
+func (s scope) grant(ctx context.Context, tx *gorm.DB, user, name, level string, codeID *int) (int, error) {
+	now := time.Now().Unix()
+	row := models.WhitelistGrant{
+		OwnerUserID:     s.bot.Owner,
+		Platform:        s.bot.platform(),
+		ChannelConfigID: s.bot.ID,
+		ChatID:          s.chatID,
+		ChatType:        s.kind(),
+		DisplayName:     s.name(),
+		UserID:          user,
+		UserName:        name,
+		Level:           level,
+		Source:          "bot",
+		AuthCodeID:      codeID,
+		Enabled:         1,
+		VerifiedAt:      now,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	err := tx.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "platform"}, {Name: "channel_config_id"}, {Name: "chat_id"}, {Name: "user_id"}},
+		Where: clause.Where{Exprs: []clause.Expression{
+			gorm.Expr("whitelist_grants.owner_user_id = excluded.owner_user_id"),
+		}},
+		DoUpdates: clause.Assignments(map[string]any{
+			"chat_type":    gorm.Expr("excluded.chat_type"),
+			"display_name": gorm.Expr("excluded.display_name"),
+			"user_name":    gorm.Expr("excluded.user_name"),
+			"level":        gorm.Expr("excluded.level"),
+			"source":       "bot",
+			"enabled":      1,
+			"auth_code_id": gorm.Expr("excluded.auth_code_id"),
+			"verified_at":  models.NowEpochExpr(),
+			"updated_at":   models.NowEpochExpr(),
+		}),
+	}, clause.Returning{Columns: []clause.Column{{Name: "id"}}}).Create(&row).Error
+	return row.ID, err
 }
-func (s scope) audit(ctx context.Context, tx *sql.Tx, kind, action string, details params) error {
+
+func (s scope) audit(ctx context.Context, tx *gorm.DB, kind, action string, details params) error {
 	data, _ := json.Marshal(details)
-	_, err := tx.ExecContext(ctx, `INSERT INTO activity_logs(owner_user_id,kind,platform,channel_config_id,chat_id,user_id,action,detail_json,created_at) VALUES($1,$2,'telegram',$3,$4,$5,$6,$7,`+epoch+")", s.bot.Owner, kind, s.bot.ID, s.chatID, s.userID, action, string(data))
-	return err
+	return tx.WithContext(ctx).Create(&models.ActivityLog{
+		OwnerUserID:     s.bot.Owner,
+		Kind:            kind,
+		Platform:        s.bot.platform(),
+		ChannelConfigID: s.bot.ID,
+		ChatID:          s.chatID,
+		UserID:          s.userID,
+		Action:          action,
+		DetailJSON:      string(data),
+		CreatedAt:       time.Now().Unix(),
+	}).Error
 }
 
 var normalizeCode = regexp.MustCompile(`[^A-Z2-9]`)
@@ -104,42 +179,62 @@ type answer struct {
 }
 
 func say(s string) answer { return answer{text: s} }
-func (s scope) bind(ctx context.Context, tx *sql.Tx, arg string) (answer, error) {
+
+func (s scope) bind(ctx context.Context, tx *gorm.DB, arg string) (answer, error) {
 	code := normalizeCode.ReplaceAllString(strings.ToUpper(arg), "")
 	if code == "" {
+		if s.bot.platform() == "discord" {
+			return say(s.text("discord.bind.usage")), nil
+		}
 		return say(s.text("telegram.bind.usage")), nil
 	}
 	if _, err := s.target(ctx, tx); err != nil {
 		return answer{}, err
 	}
-	var key int
-	var level string
-	err := tx.QueryRowContext(ctx, `UPDATE auth_codes SET used_count=used_count+1 WHERE owner_user_id=$1 AND code=$2 AND used_count<max_uses AND expires_at>`+epoch+` RETURNING id,level`, s.bot.Owner, code).Scan(&key, &level)
-	if errors.Is(err, sql.ErrNoRows) {
+	var redeemed models.AuthCode
+	res := tx.WithContext(ctx).Model(&redeemed).
+		Clauses(clause.Returning{Columns: []clause.Column{{Name: "id"}, {Name: "level"}}}).
+		Where("owner_user_id = ? AND code = ? AND used_count < max_uses AND expires_at > extract(epoch from now())::int", s.bot.Owner, code).
+		UpdateColumn("used_count", gorm.Expr("used_count + 1"))
+	if res.Error != nil {
+		return answer{}, res.Error
+	}
+	if res.RowsAffected == 0 {
 		return say(s.text("telegram.bind.invalid")), nil
 	}
-	if err != nil {
-		return answer{}, err
-	}
+	key := redeemed.ID
+	level := redeemed.Level
 	user := s.userID
 	if s.kind() == "channel" {
 		user = ""
 	}
-	if _, err = s.grant(ctx, tx, user, s.actor.Username, level, key); err != nil {
+	if _, err := s.grant(ctx, tx, user, s.actor.Username, level, &key); err != nil {
 		return answer{}, err
 	}
-	if s.kind() == "group" && user != "" {
-		if _, err = s.grant(ctx, tx, "", "", "viewer", key); err != nil {
+	if (s.kind() == "group" || s.kind() == "guild_text") && user != "" {
+		if _, err := s.grant(ctx, tx, "", "", "viewer", &key); err != nil {
 			return answer{}, err
 		}
 	}
-	if s.kind() == "user" && level == "owner" {
-		if _, err = tx.ExecContext(ctx, "UPDATE telegram_bots SET default_target=$1,updated_at="+epoch+" WHERE id=$2 AND owner_user_id=$3 AND default_target=''", s.chatID, s.bot.ID, s.bot.Owner); err != nil {
+	if (s.kind() == "user" || s.kind() == "dm") && level == "owner" {
+		var model any = &models.TelegramBot{}
+		if s.bot.platform() == "discord" {
+			model = &models.DiscordConfig{}
+		}
+		if err := tx.WithContext(ctx).Model(model).
+			Where("id = ? AND owner_user_id = ? AND default_target = ''", s.bot.ID, s.bot.Owner).
+			Updates(map[string]any{
+				"default_target": s.chatID,
+				"updated_at":     models.NowEpochExpr(),
+			}).Error; err != nil {
 			return answer{}, err
 		}
 	}
-	if err = s.audit(ctx, tx, "auth", "auth.redeem.ok", params{"authCodeId": key, "level": level}); err != nil {
+	if err := s.audit(ctx, tx, "auth", "auth.redeem.ok", params{"authCodeId": key, "level": level}); err != nil {
 		return answer{}, err
+	}
+	if s.bot.platform() == "discord" {
+		return say(s.text("telegram.bind.successPrivate", "level", level)), nil
 	}
 	actor := atName(s.actor.Username)
 	if actor == "" {
@@ -153,12 +248,19 @@ func (s scope) bind(ctx context.Context, tx *sql.Tx, arg string) (answer, error)
 	}
 	return say(s.text("telegram.bind."+k, "level", level, "actor", actor)), nil
 }
-func (s *scope) permission(ctx context.Context, tx *sql.Tx, write bool) error {
-	err := tx.QueryRowContext(ctx, `SELECT coalesce(max(CASE WHEN user_id='' THEN CASE WHEN $5 THEN 0 ELSE 1 END WHEN level='owner' THEN 3 WHEN level='admin' THEN 2 ELSE 1 END),0) FROM whitelist_grants WHERE owner_user_id=$1 AND channel_config_id=$2 AND platform='telegram' AND chat_id=$3 AND user_id IN ('',$4) AND enabled=1`, s.bot.Owner, s.bot.ID, s.chatID, s.userID, write).Scan(&s.rank)
+
+func (s *scope) permission(ctx context.Context, tx *gorm.DB, write bool) error {
+	var rank int
+	err := tx.WithContext(ctx).Model(&models.WhitelistGrant{}).
+		Select("coalesce(max(CASE WHEN user_id = '' THEN CASE WHEN ? THEN 0 ELSE 1 END WHEN level = 'owner' THEN 3 WHEN level = 'admin' THEN 2 ELSE 1 END), 0)", write).
+		Where("owner_user_id = ? AND channel_config_id = ? AND platform = ? AND chat_id = ? AND user_id IN (?, ?) AND enabled = 1",
+			s.bot.Owner, s.bot.ID, s.bot.platform(), s.chatID, "", s.userID).
+		Scan(&rank).Error
 	if err != nil {
 		return err
 	}
-	if s.rank == 0 {
+	s.rank = rank
+	if s.rank == 0 && s.bot.platform() == "telegram" {
 		for _, v := range strings.FieldsFunc(os.Getenv("TELEGRAM_ADMIN_OVERRIDE"), func(r rune) bool { return r == ',' || r == ' ' || r == '\n' || r == '\t' }) {
 			if v == s.chatID || v == s.userID || s.actor.Username != "" && strings.EqualFold(strings.TrimPrefix(v, "@"), s.actor.Username) {
 				s.rank = 3
@@ -168,6 +270,7 @@ func (s *scope) permission(ctx context.Context, tx *sql.Tx, write bool) error {
 	}
 	return nil
 }
+
 func (w *worker) command(ctx context.Context, c *client, username string, u update) error {
 	m := u.Message
 	if u.Post != nil {
@@ -240,87 +343,103 @@ func (w *worker) command(ctx context.Context, c *client, username string, u upda
 	}
 	return c.call(ctx, "sendMessage", args, nil)
 }
+
 func (w *worker) dispatch(ctx context.Context, s scope, cmd, arg, action string, messageID int64) (answer, error) {
-	tx, err := w.db.BeginTx(ctx, nil)
-	if err != nil {
-		return answer{}, err
-	}
-	defer tx.Rollback()
-	var active bool
-	err = tx.QueryRowContext(ctx, "SELECT EXISTS("+botSelect+" AND b.id=$1 AND b.owner_user_id=$2 AND b.bot_token=$3)", s.bot.ID, s.bot.Owner, s.bot.Token).Scan(&active)
-	if err != nil || !active {
-		return answer{}, err
-	}
-	level := 1
-	switch cmd {
-	case "help", "status", "start", "bind":
-		level = 0
-	case "addrule", "watchuser", "setrule", "mute", "unmute", "useprompt":
-		level = 2
-	case "grant", "revoke", "delrule":
-		level = 3
-	case "card":
-		if action == "mute" || action == "unmute" {
-			level = 2
-		}
-	}
-	if err = s.permission(ctx, tx, level >= 2); err != nil {
-		return answer{}, err
-	}
 	var result answer
-	if s.rank < level {
-		result = say(s.text([]string{"", "command.requireRead", "command.requireWrite", "command.requireOwner"}[level]))
-	} else {
+	err := w.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		_, active, err := findEnabledBot(ctx, tx, s.bot.platform(), s.bot.ID, s.bot.Owner, s.bot.Token)
+		if err != nil || !active {
+			return err
+		}
+		level := 1
 		switch cmd {
-		case "start":
-			_, err = s.target(ctx, tx)
-			result = say(s.text("telegram.bind.startPrompt"))
-		case "bind":
-			result, err = s.bind(ctx, tx, arg)
-		case "help":
-			keys := strings.Fields("managed start bind status")
-			if s.rank >= 1 {
-				keys = append(keys, strings.Fields("rules stats recent groups useGroup ask daily prompts")...)
-			}
-			if s.rank >= 2 {
-				keys = append(keys, strings.Fields("addRule watchUser setRule toggleRule usePrompt")...)
-			}
-			if s.rank == 3 {
-				keys = append(keys, strings.Fields("deleteRule grant revoke")...)
-			}
-			for i := range keys {
-				keys[i] = s.text("command.help." + keys[i])
-			}
-			result = say(strings.Join(keys, "\n"))
-		case "grant", "revoke":
-			result, err = s.accessCommand(ctx, tx, cmd, arg)
-		case "groups", "usegroup", "prompts", "useprompt", "ask", "daily":
-			result, err = w.aiCommand(ctx, tx, s, cmd, arg, messageID)
-		default:
-			result, err = w.ruleCommand(ctx, tx, s, cmd, arg, action)
-		}
-	}
-	if err != nil {
-		return answer{}, err
-	}
-	if cmd != "bind" && cmd != "start" {
-		event := "cmd./" + cmd
-		if cmd == "card" {
-			event = "cmd.callback.rule"
+		case "help", "status", "start", "bind":
+			level = 0
+		case "addrule", "watchuser", "setrule", "mute", "unmute", "useprompt":
+			level = 2
+		case "grant", "revoke", "delrule":
+			level = 3
+		case "card":
 			if action == "mute" || action == "unmute" {
-				event = "cmd.callback." + action
+				level = 2
 			}
 		}
-		if err = s.audit(ctx, tx, "command", event, params{}); err != nil {
-			return answer{}, err
+		if err = s.permission(ctx, tx, level >= 2); err != nil {
+			return err
 		}
-	}
-	return result, tx.Commit()
+		if s.rank < level {
+			result = say(s.text([]string{"", "command.requireRead", "command.requireWrite", "command.requireOwner"}[level]))
+		} else {
+			switch cmd {
+			case "start":
+				_, err = s.target(ctx, tx)
+				result = say(s.text("telegram.bind.startPrompt"))
+			case "bind":
+				result, err = s.bind(ctx, tx, arg)
+			case "help":
+				var keys []string
+				if s.bot.platform() == "discord" {
+					keys = strings.Fields("managed bind status")
+					if s.rank >= 1 {
+						keys = append(keys, strings.Fields("rules stats recent")...)
+					}
+					if s.rank >= 2 {
+						keys = append(keys, strings.Fields("addRule setRule toggleRule")...)
+					}
+					if s.rank == 3 {
+						keys = append(keys, strings.Fields("deleteRule grant revoke")...)
+					}
+				} else {
+					keys = strings.Fields("managed start bind status")
+					if s.rank >= 1 {
+						keys = append(keys, strings.Fields("rules stats recent groups useGroup ask daily prompts")...)
+					}
+					if s.rank >= 2 {
+						keys = append(keys, strings.Fields("addRule watchUser setRule toggleRule usePrompt")...)
+					}
+					if s.rank == 3 {
+						keys = append(keys, strings.Fields("deleteRule grant revoke")...)
+					}
+				}
+				for i := range keys {
+					keys[i] = s.text("command.help." + keys[i])
+				}
+				result = say(strings.Join(keys, "\n"))
+			case "grant", "revoke":
+				result, err = s.accessCommand(ctx, tx, cmd, arg)
+			case "groups", "usegroup", "prompts", "useprompt", "ask", "daily":
+				if s.bot.platform() == "discord" {
+					result = say(s.text("command.unknown"))
+				} else {
+					result, err = w.aiCommand(ctx, tx, s, cmd, arg, messageID)
+				}
+			default:
+				result, err = w.ruleCommand(ctx, tx, s, cmd, arg, action)
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if cmd != "bind" && cmd != "start" || s.bot.platform() == "discord" {
+			event := "cmd./" + cmd
+			if cmd == "card" {
+				event = "cmd.callback.rule"
+				if action == "mute" || action == "unmute" {
+					event = "cmd.callback." + action
+				}
+			}
+			if err = s.audit(ctx, tx, "command", event, params{}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return result, err
 }
 
 var mention = regexp.MustCompile(`^<@!?(\d+)>$`)
 
-func (s scope) accessCommand(ctx context.Context, tx *sql.Tx, cmd, arg string) (answer, error) {
+func (s scope) accessCommand(ctx context.Context, tx *gorm.DB, cmd, arg string) (answer, error) {
 	parts := strings.Fields(arg)
 	if cmd == "grant" {
 		if len(parts) != 2 {
@@ -337,13 +456,18 @@ func (s scope) accessCommand(ctx context.Context, tx *sql.Tx, cmd, arg string) (
 		return say(s.text("command.revoke.usage")), nil
 	}
 	user := mention.ReplaceAllString(arg, "$1")
-	res, err := tx.ExecContext(ctx, "UPDATE whitelist_grants SET enabled=0,updated_at="+epoch+" WHERE platform='telegram' AND owner_user_id=$1 AND channel_config_id=$2 AND chat_id=$3 AND user_id=$4", s.bot.Owner, s.bot.ID, s.chatID, user)
-	if err != nil {
-		return answer{}, err
+	res := tx.WithContext(ctx).Model(&models.WhitelistGrant{}).
+		Where("platform = ? AND owner_user_id = ? AND channel_config_id = ? AND chat_id = ? AND user_id = ?",
+			s.bot.platform(), s.bot.Owner, s.bot.ID, s.chatID, user).
+		Updates(map[string]any{
+			"enabled":    0,
+			"updated_at": models.NowEpochExpr(),
+		})
+	if res.Error != nil {
+		return answer{}, res.Error
 	}
-	n, _ := res.RowsAffected()
 	key := "success"
-	if n == 0 {
+	if res.RowsAffected == 0 {
 		key = "notFound"
 	}
 	return say(s.text("command.revoke."+key, "userId", user)), nil
