@@ -1,6 +1,7 @@
 import type { ChatDatabase } from '../../../db/index.js';
 import type { AssetCache } from '../asset-cache.js';
 import { isWeiboAssetHost } from '../../../weibo/media-url.js';
+import { defaultWeiboUserAgent } from '../../../weibo/browser.js';
 
 export interface AssetProxyContext {
   db: Pick<ChatDatabase, 'accounts'>;
@@ -425,8 +426,7 @@ export async function proxyAsset(
       ...(cookie ? { cookie } : {}),
       referer: 'https://api.weibo.com/chat',
       origin: 'https://api.weibo.com',
-      'user-agent':
-        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      'user-agent': defaultWeiboUserAgent(),
       accept: '*/*',
       'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
       'sec-fetch-mode': 'no-cors',

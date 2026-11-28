@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n';
 import type { AuthUser } from '../api/auth';
 import { formatTime } from '../utils/format';
 import { localizedError } from '../utils/api';
+import { requestConfirm } from './confirm-dialog';
 import {
   createApplicationUser,
   listApplicationUsers,
@@ -122,7 +123,11 @@ async function saveUser(): Promise<void> {
 
 async function resetPassword(): Promise<void> {
   if (!selected.value || editingSelf.value || replacementPassword.value.length < 12) return;
-  if (!window.confirm(t('admin.ui.applicationUsers.confirmReset', { username: selected.value.username })))
+  if (
+    !(await requestConfirm(
+      t('admin.ui.applicationUsers.confirmReset', { username: selected.value.username }),
+    ))
+  )
     return;
   busy.value = true;
   error.value = '';
@@ -140,7 +145,11 @@ async function resetPassword(): Promise<void> {
 
 async function revokeSessions(): Promise<void> {
   if (!selected.value || editingSelf.value) return;
-  if (!window.confirm(t('admin.ui.applicationUsers.confirmRevoke', { username: selected.value.username })))
+  if (
+    !(await requestConfirm(
+      t('admin.ui.applicationUsers.confirmRevoke', { username: selected.value.username }),
+    ))
+  )
     return;
   busy.value = true;
   error.value = '';

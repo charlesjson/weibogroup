@@ -5,6 +5,7 @@ import {
   installMockApi,
   openAdminTab,
   requestJson,
+  respondToConfirmDialog,
 } from './support/mock-api';
 
 test('account collection status refreshes automatically without replacing an edited settings draft', async ({
@@ -88,12 +89,12 @@ test('account management toggles tracking, opens members and deletes messages', 
     .poll(() => api.requestsFor('PATCH', '/api/admin/accounts/acc-1/groups/group-1').length)
     .toBe(1);
 
-  page.once('dialog', (dialog) => dialog.accept());
   await page
     .locator('.group-row')
     .filter({ hasText: '产品群' })
     .getByRole('button', { name: '删除消息' })
     .click();
+  await respondToConfirmDialog(page, { expectText: '产品群' });
   await expect.poll(() => api.requestsFor('DELETE', '/api/admin/accounts/acc-1/messages').length).toBe(1);
 });
 
@@ -135,14 +136,14 @@ test('administrator creates and manages registered application users', async ({ 
   await expect(page.getByText('用户设置已保存', { exact: true })).toBeVisible();
 
   await editor.getByLabel('新密码').fill('replacement password');
-  page.once('dialog', (dialog) => dialog.accept());
   await editor.getByRole('button', { name: '重置密码' }).click();
+  await respondToConfirmDialog(page);
   await expect
     .poll(() => api.requestsFor('POST', '/api/admin/application-users/mock-user-3/reset-password').length)
     .toBe(1);
 
-  page.once('dialog', (dialog) => dialog.accept());
   await editor.getByRole('button', { name: '撤销全部 Session' }).click();
+  await respondToConfirmDialog(page);
   await expect
     .poll(() => api.requestsFor('POST', '/api/admin/application-users/mock-user-3/revoke-sessions').length)
     .toBe(1);
@@ -260,7 +261,7 @@ test('queues a selected group CSV and downloads it from export history', async (
   await expect(page.getByPlaceholder('输入关键词；多个关键词用逗号或换行分隔')).toHaveValue('');
   await page.getByPlaceholder('输入关键词；多个关键词用逗号或换行分隔').fill('故障');
   await page.getByRole('button', { name: 'CSV (.csv)' }).click();
-  await page.locator('.export-panel input[type="date"]').first().press('Enter');
+  await page.locator('form.export-panel').first().locator('button[type="submit"]').click();
   await expect(page.getByText('导出任务已提交，完成后可在下方下载。')).toBeVisible();
   await expect(page.getByText('可下载')).toBeVisible();
   const download = page.waitForEvent('download');
@@ -281,12 +282,17 @@ test('user exports validate dates, recover after a rejected submission and avoid
   await form.getByRole('button', { name: '手动输入 UID' }).click();
   await form.getByPlaceholder('输入微博 UID').fill('80001');
   await expect(form.getByRole('button', { name: 'PDF 文档' })).toHaveCount(0);
-  const dates = form.locator('input[type="date"]');
+  const dates = form.locator('.ant-picker input');
+  await dates.nth(0).click();
   await dates.nth(0).fill('2026-07-10');
-  await dates.nth(1).fill('2026-07-01');
-  await expect(form.getByRole('button', { name: '导出该用户发言' })).toBeDisabled();
-  expect(api.requestsFor('POST', '/api/admin/export/jobs/user')).toHaveLength(0);
+  await dates.nth(0).press('Enter');
+  await dates.nth(1).click();
   await dates.nth(1).fill('2026-07-31');
+  await expect(
+    page.locator('.ant-picker-dropdown:visible td.ant-picker-cell-disabled[title="2026-07-01"]'),
+  ).toBeVisible();
+  expect(api.requestsFor('POST', '/api/admin/export/jobs/user')).toHaveLength(0);
+  await dates.nth(1).press('Enter');
 
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
@@ -312,7 +318,7 @@ test('user exports validate dates, recover after a rejected submission and avoid
   try {
     await form.getByRole('button', { name: '导出该用户发言' }).click();
     await expect(form.getByRole('button', { name: '提交中…' })).toBeDisabled();
-    await form.locator('input[type="date"]').first().press('Enter');
+    await form.getByPlaceholder('输入微博 UID').press('Enter');
     expect(attempts).toBe(2);
     release();
     await expect(form.getByText('导出任务已提交，完成后可在下方下载。')).toBeVisible();
@@ -419,11 +425,8 @@ test('shows semantic index coverage and supports run and rebuild controls', asyn
   await expect.poll(() => api.requestsFor('POST', '/api/admin/semantic-search/run').length).toBe(1);
   await expect(page.getByText('96.4%', { exact: true })).toBeVisible();
 
-  page.once('dialog', async (dialog) => {
-    expect(dialog.message()).toContain('重置全部消息 Embedding');
-    await dialog.accept();
-  });
   await page.getByRole('button', { name: '完整重建' }).click();
+  await respondToConfirmDialog(page, { expectText: '重置全部消息 Embedding' });
   await expect.poll(() => api.requestsFor('POST', '/api/admin/semantic-search/reindex').length).toBe(1);
   await expect(page.getByText('0.0%', { exact: true })).toBeVisible();
 });
@@ -627,21 +630,19 @@ test('revokes and permanently deletes an AI API token after confirmation', async
   const api = await openAdminTab(page, 'AI API Token');
   let tokenRow = page.getByRole('row').filter({ hasText: 'Claude 研究助手' });
 
-  page.once('dialog', async (dialog) => {
-    expect(dialog.message()).toBe('撤销 Token「Claude 研究助手」？撤销后将立即无法调用 API。');
-    await dialog.accept();
-  });
   await tokenRow.getByRole('button', { name: '撤销' }).click();
+  await respondToConfirmDialog(page, {
+    expectText: '撤销 Token「Claude 研究助手」？撤销后将立即无法调用 API。',
+  });
   await expect.poll(() => api.requestsFor('POST', '/api/admin/api-tokens/91/revoke').length).toBe(1);
   tokenRow = page.getByRole('row').filter({ hasText: 'Claude 研究助手' });
   await expect(tokenRow.getByText('已撤销', { exact: true })).toBeVisible();
   await expect(tokenRow.getByRole('button', { name: '撤销' })).toHaveCount(0);
 
-  page.once('dialog', async (dialog) => {
-    expect(dialog.message()).toBe('永久删除 Token「Claude 研究助手」？此操作无法撤销。');
-    await dialog.accept();
-  });
   await tokenRow.getByRole('button', { name: '永久删除' }).click();
+  await respondToConfirmDialog(page, {
+    expectText: '永久删除 Token「Claude 研究助手」？此操作无法撤销。',
+  });
   await expect.poll(() => api.requestsFor('DELETE', '/api/admin/api-tokens/91').length).toBe(1);
   await expect(page.getByText('Claude 研究助手', { exact: true })).toHaveCount(0);
   await expect(page.getByText('暂无 API Token。')).toBeVisible();

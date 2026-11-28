@@ -1,5 +1,5 @@
 import { expect, test, type Page } from 'playwright/test';
-import { openAdminTab, requestJson } from './support/mock-api';
+import { openAdminTab, requestJson, respondToConfirmDialog } from './support/mock-api';
 
 function collectErrors(page: Page): string[] {
   const errors: string[] = [];
@@ -71,15 +71,12 @@ test.describe('notification center', () => {
       .locator('.allow-chip', { hasText: '8258536521' })
       .getByRole('button', { name: '删除' });
 
-    page.once('dialog', (dialog) => dialog.dismiss());
     await deleteButton.click();
+    await respondToConfirmDialog(page, { action: 'cancel', expectText: '8258536521' });
     expect(api.requestsFor('DELETE', '/api/admin/targets/11')).toHaveLength(0);
 
-    page.once('dialog', (dialog) => {
-      expect(dialog.message()).toContain('8258536521');
-      void dialog.accept();
-    });
     await deleteButton.click();
+    await respondToConfirmDialog(page, { expectText: '8258536521' });
     await expect.poll(() => api.requestsFor('DELETE', '/api/admin/targets/11').length).toBe(1);
   });
 
@@ -104,11 +101,8 @@ test.describe('notification center', () => {
     await page.getByRole('tab', { name: '监控规则' }).click();
     const ruleRow = page.locator('.route-row', { hasText: '故障告警' });
 
-    page.once('dialog', (dialog) => {
-      expect(dialog.message()).toContain('故障告警');
-      void dialog.accept();
-    });
     await ruleRow.getByRole('button', { name: '删除' }).click();
+    await respondToConfirmDialog(page, { expectText: '故障告警' });
     await expect.poll(() => api.requestsFor('DELETE', '/api/admin/rules/31').length).toBe(1);
   });
 

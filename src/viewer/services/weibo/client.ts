@@ -27,11 +27,14 @@ import {
   type WebImHttpResponse,
 } from '../../../weibo/webim.js';
 import { isRecord } from '../../../utils/helpers.js';
+import { defaultWeiboUserAgent } from '../../../weibo/browser.js';
 import { cookieHeaderFor } from './cookies.js';
 import { requestWebImHandshake } from './webimTransport.js';
 import { rootLogger } from '../../../logger.js';
 
 const DEFAULT_COMMAND_WAIT_TIMEOUT_MS = 5000;
+const DEFAULT_WEIBO_FETCH_TIMEOUT_MS = Number(process.env.WEIBO_REQUEST_TIMEOUT_MS || 30_000);
+const UPLOAD_WEIBO_FETCH_TIMEOUT_MS = 60_000;
 const HEARTBEAT_STALE_SECONDS = 90;
 const WEBCHAT_ORIGIN = 'https://api.weibo.com';
 const WEBCHAT_REFERER = 'https://api.weibo.com/chat';
@@ -46,6 +49,7 @@ interface WeiboFetchInit {
   contentType?: string;
   headers?: Record<string, string>;
   cookieOptional?: boolean;
+  timeoutMs?: number;
 }
 
 export interface VideoMetadata {
@@ -73,10 +77,15 @@ const DEFAULT_WEIBO_TRANSPORT: WeiboTransport = {
     if (requestUrl.href === webImHandshakeUrl().href) {
       return requestWebImHandshake(init);
     }
+    const timeoutMs =
+      typeof init.timeoutMs === 'number' && Number.isFinite(init.timeoutMs) && init.timeoutMs > 0
+        ? init.timeoutMs
+        : DEFAULT_WEIBO_FETCH_TIMEOUT_MS;
     return fetch(requestUrl, {
       method: init.method,
       headers: init.headers,
       body: init.body as BodyInit | undefined,
+      signal: AbortSignal.timeout(timeoutMs),
     });
   },
 };
@@ -167,12 +176,13 @@ export async function fetchWeiboJson(
     headers: {
       ...(cookie ? { cookie } : {}),
       referer: WEBCHAT_REFERER,
-      'user-agent': 'Mozilla/5.0',
+      'user-agent': defaultWeiboUserAgent(),
       accept: 'application/json, text/plain, */*',
       ...(init?.contentType ? { 'content-type': init.contentType } : {}),
       ...init?.headers,
     },
     body: init?.body,
+    ...(init?.timeoutMs !== undefined ? { timeoutMs: init.timeoutMs } : {}),
   };
   await recordExternalWeiboRequest(context, accountId);
   const response = await transport.request(requestUrl, requestInit);
@@ -511,6 +521,7 @@ export async function uploadGroupImage(
       method: 'POST',
       body: form,
       headers: WEBCHAT_REQUEST_HEADERS,
+      timeoutMs: UPLOAD_WEIBO_FETCH_TIMEOUT_MS,
     },
     transport,
   );
@@ -694,6 +705,7 @@ export async function uploadGroupVideo(
             body: piece,
             headers: { ...WEBCHAT_REQUEST_HEADERS, 'X-Up-Auth': auth },
             cookieOptional: true,
+            timeoutMs: UPLOAD_WEIBO_FETCH_TIMEOUT_MS,
           },
           transport,
         );

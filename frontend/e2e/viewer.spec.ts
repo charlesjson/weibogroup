@@ -398,8 +398,11 @@ test('ignores a date jump from the previous group', async ({ page }) => {
   });
 
   const started = page.waitForRequest('**/api/ui/messages/jump?*');
-  await page.getByTitle('跳转到指定日期').fill('2026-07-01');
-  await page.getByTitle('跳转到该日期最早消息').click();
+  await page.getByRole('button', { name: '定位消息' }).click();
+  const date = page.getByPlaceholder('跳转到指定日期');
+  await date.click();
+  await date.fill('2026-07-01');
+  await date.press('Enter');
   await started;
   await page.locator('.group-row').filter({ hasText: '闲聊群' }).click();
   await expect(page.getByRole('heading', { name: '闲聊群' })).toBeVisible();
@@ -419,9 +422,11 @@ test('ignores a date jump from the previous group', async ({ page }) => {
 
 test('jumps by date and sends a text message', async ({ page }) => {
   const api = await installMockApi(page);
-  const date = page.getByTitle('跳转到指定日期');
+  await page.getByRole('button', { name: '定位消息' }).click();
+  const date = page.getByPlaceholder('跳转到指定日期');
+  await date.click();
   await date.fill('2026-07-01');
-  await page.getByTitle('跳转到该日期最早消息').click();
+  await date.press('Enter');
   await expect.poll(() => api.requestsFor('GET', '/api/ui/messages/jump').length).toBe(1);
 
   const composer = page.locator('.composer textarea');
@@ -508,8 +513,11 @@ test('distinguishes a date-jump request failure from an empty date', async ({ pa
     }),
   );
 
-  await page.getByTitle('跳转到指定日期').fill('2026-07-01');
-  await page.getByTitle('跳转到该日期最早消息').click();
+  await page.getByRole('button', { name: '定位消息' }).click();
+  const date = page.getByPlaceholder('跳转到指定日期');
+  await date.click();
+  await date.fill('2026-07-01');
+  await date.press('Enter');
 
   await expect(page.getByText(/跳转失败：.*请求失败.*HTTP 500/)).toBeVisible();
   await expect(page.getByText('该日期没有消息')).toHaveCount(0);

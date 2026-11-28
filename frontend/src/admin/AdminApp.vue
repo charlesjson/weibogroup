@@ -12,6 +12,8 @@ import {
 import { useI18n } from 'vue-i18n';
 import AccountCard from './AccountCard.vue';
 import AccountGroupList from './AccountGroupList.vue';
+import ConfirmDialog from './ConfirmDialog.vue';
+import { requestConfirm, requestPrompt } from './confirm-dialog';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
 import { groupDirectoryKey } from '../composables/group-directory';
 import { useWebSocket } from '../composables/useWebSocket';
@@ -342,66 +344,64 @@ async function saveSelectedAccount(): Promise<void> {
   }
 }
 
-async function archiveSelectedAccount(): Promise<void> {
-  const account = selectedAccount.value;
-  if (!account || account.archivedAt != null) return;
-  const label = account.screenName ?? account.label ?? account.accountId;
-  if (!window.confirm(t('admin.ui.confirmArchiveAccount', { label }))) return;
+async function runAccountLifecycleAction(
+  task: () => Promise<string | void>,
+  fallbackErrorKey?: string,
+): Promise<void> {
+  if (accountLifecycleBusy.value) return;
   accountLifecycleBusy.value = true;
   accountLifecycleFeedback.value = '';
   accountLifecycleFailed.value = false;
   try {
-    await archiveAccount(account.accountId);
-    await loadAll();
-    selectedAccountId.value = account.accountId;
-    accountLifecycleFeedback.value = t('admin.ui.accountArchived');
+    const feedback = await task();
+    if (feedback) accountLifecycleFeedback.value = feedback;
   } catch (error) {
     accountLifecycleFailed.value = true;
-    accountLifecycleFeedback.value = localizedError(error, 'admin.ui.accountArchiveFailed');
+    accountLifecycleFeedback.value = localizedError(error, fallbackErrorKey);
   } finally {
     accountLifecycleBusy.value = false;
   }
+}
+
+async function archiveSelectedAccount(): Promise<void> {
+  const account = selectedAccount.value;
+  if (!account || account.archivedAt != null) return;
+  const label = account.screenName ?? account.label ?? account.accountId;
+  if (!(await requestConfirm(t('admin.ui.confirmArchiveAccount', { label })))) return;
+  await runAccountLifecycleAction(async () => {
+    await archiveAccount(account.accountId);
+    await loadAll();
+    selectedAccountId.value = account.accountId;
+    return t('admin.ui.accountArchived');
+  }, 'admin.ui.accountArchiveFailed');
 }
 
 async function restoreSelectedAccount(): Promise<void> {
   const account = selectedAccount.value;
   if (!account || account.archivedAt == null) return;
-  accountLifecycleBusy.value = true;
-  accountLifecycleFeedback.value = '';
-  accountLifecycleFailed.value = false;
-  try {
+  await runAccountLifecycleAction(async () => {
     await restoreAccount(account.accountId);
     await loadAll();
     selectedAccountId.value = account.accountId;
-    accountLifecycleFeedback.value = t('admin.ui.accountRestored');
-  } catch (error) {
-    accountLifecycleFailed.value = true;
-    accountLifecycleFeedback.value = localizedError(error, 'admin.ui.accountRestoreFailed');
-  } finally {
-    accountLifecycleBusy.value = false;
-  }
+    return t('admin.ui.accountRestored');
+  }, 'admin.ui.accountRestoreFailed');
 }
 
 async function permanentlyDeleteSelectedAccount(): Promise<void> {
   const account = selectedAccount.value;
   if (!account || account.archivedAt == null) return;
-  const confirmation = window.prompt(
-    t('admin.ui.confirmPermanentAccountDelete', { accountId: account.accountId }),
-  );
+  const confirmation = await requestPrompt({
+    message: t('admin.ui.confirmPermanentAccountDelete', { accountId: account.accountId }),
+    placeholder: account.accountId,
+    expectedValue: account.accountId,
+    danger: true,
+  });
   if (confirmation !== account.accountId) return;
-  accountLifecycleBusy.value = true;
-  accountLifecycleFeedback.value = '';
-  accountLifecycleFailed.value = false;
-  try {
+  await runAccountLifecycleAction(async () => {
     await permanentlyDeleteAccount(account.accountId, true);
     selectedAccountId.value = '';
     await loadAll();
-  } catch (error) {
-    accountLifecycleFailed.value = true;
-    accountLifecycleFeedback.value = localizedError(error, 'admin.ui.accountDeleteFailed');
-  } finally {
-    accountLifecycleBusy.value = false;
-  }
+  }, 'admin.ui.accountDeleteFailed');
 }
 
 async function onDeleteMessages(accountId: string, groupId: string | null): Promise<void> {
@@ -409,11 +409,14 @@ async function onDeleteMessages(accountId: string, groupId: string | null): Prom
   const label = groupId
     ? (groupsByAccount.value.get(accountId)?.find((g) => g.groupId === groupId)?.name ?? groupId)
     : (account?.screenName ?? account?.label ?? accountId);
-  if (!confirm(t('admin.confirmDelete', { label }))) return;
-  await deleteAccountMessages(accountId, groupId);
-  groupsByAccount.value.delete(accountId);
-  await ensureGroups(accountId);
-  await loadAll();
+  if (!(await requestConfirm(t('admin.confirmDelete', { label })))) return;
+  await runAccountLifecycleAction(async () => {
+    await deleteAccountMessages(accountId, groupId);
+    groupsByAccount.value.delete(accountId);
+    await ensureGroups(accountId);
+    await loadAll();
+    return t('admin.messagesDeleted');
+  });
 }
 
 onMounted(async () => {
@@ -752,6 +755,7 @@ watch(activeTab, (tab) => {
     </div>
 
     <AddAccountModal :open="showAddAccount" @close="showAddAccount = false" @added="onAccountAdded" />
+    <ConfirmDialog />
   </div>
 </template>
 

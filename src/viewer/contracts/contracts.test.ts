@@ -43,7 +43,7 @@ describe('viewer HTTP contracts', () => {
     assert.equal(new Set(routeKeys).size, routeKeys.length);
 
     const operationIds = aiV1Contracts.map((contract) => contract.operationId);
-    assert.equal(operationIds.length, 52);
+    assert.equal(operationIds.length, 53);
     assert.equal(new Set(operationIds).size, operationIds.length);
   });
 

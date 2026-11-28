@@ -1,4 +1,5 @@
 import { hostname } from 'node:os';
+import { performance } from 'node:perf_hooks';
 import type { BrowserContext, Page } from 'playwright';
 import type { ChatDatabase } from '../db/index.js';
 import type { Logger } from '../logger.js';
@@ -15,6 +16,10 @@ import { minMessageId } from '../utils/message-id.js';
 import { gotoWithRetry, sleepInterruptibly } from '../utils/navigation.js';
 import { randInt } from '../utils/random.js';
 import { persistMessagesAtomically } from '../services/collector/messages.js';
+import {
+  renewAccountLeaseWithFence,
+  type LeaseRenewalState,
+} from '../services/collector/account-runtime.js';
 import { databaseLogTarget } from '../utils/connection-string.js';
 import { requireQueryMessagesCount } from '../weibo/urls.js';
 
@@ -68,7 +73,85 @@ interface Target {
 export interface AccountLeaseHandle {
   leaseKey: string;
   owner: string;
+  ttlSeconds: number;
+  renew(): Promise<boolean>;
   release(): Promise<void>;
+}
+
+export interface LeaseHeartbeatHandle {
+  isLeaseHeld(): boolean;
+  stop(): Promise<void>;
+}
+
+/**
+ * Periodically renew an account lease while a long-running CLI history crawl
+ * executes (pages + pacing rests easily exceed the 120 s lease TTL). If the
+ * lease is stolen or renewal fails past the local TTL window, `onLeaseLost`
+ * fires so the crawl stops before another collector reclaims the profile.
+ */
+export function startAccountLeaseHeartbeat(
+  lease: Pick<AccountLeaseHandle, 'leaseKey' | 'ttlSeconds' | 'renew'>,
+  options: {
+    intervalMs?: number;
+    now?: () => number;
+    onLeaseLost: (reason: string) => void;
+    log?: Logger;
+  },
+): LeaseHeartbeatHandle {
+  const now = options.now ?? (() => performance.now());
+  const ttlMs = Math.max(1_000, lease.ttlSeconds * 1000);
+  const intervalMs = options.intervalMs ?? Math.max(5_000, Math.floor(ttlMs / 4));
+  const leaseState: LeaseRenewalState = { leaseHeld: true, lastLeaseOkMonoMs: now() };
+  let lostReported = false;
+  let stopped = false;
+  let inFlight: Promise<void> | undefined;
+
+  const markLost = (reason: string): void => {
+    leaseState.leaseHeld = false;
+    if (lostReported) return;
+    lostReported = true;
+    options.log?.error({ leaseKey: lease.leaseKey, reason }, 'history crawler account lease lost');
+    options.onLeaseLost(reason);
+  };
+
+  const tick = (): void => {
+    if (stopped || !leaseState.leaseHeld || inFlight) return;
+    inFlight = (async () => {
+      try {
+        const outcome = await renewAccountLeaseWithFence(lease.renew, leaseState, ttlMs, now());
+        if (outcome.renewed) return;
+        if (!leaseState.leaseHeld) {
+          markLost(
+            outcome.expiredLocally
+              ? `lease renewal failed past TTL: ${outcome.error instanceof Error ? outcome.error.message : String(outcome.error)}`
+              : 'lease was claimed by another worker',
+          );
+        } else if (outcome.error) {
+          options.log?.warn(
+            {
+              leaseKey: lease.leaseKey,
+              err: outcome.error instanceof Error ? outcome.error.message : String(outcome.error),
+            },
+            'history crawler lease renewal error; will retry within TTL',
+          );
+        }
+      } finally {
+        inFlight = undefined;
+      }
+    })();
+  };
+
+  const timer = setInterval(tick, intervalMs);
+  timer.unref?.();
+
+  return {
+    isLeaseHeld: () => leaseState.leaseHeld,
+    async stop(): Promise<void> {
+      stopped = true;
+      clearInterval(timer);
+      await inFlight?.catch(() => undefined);
+    },
+  };
 }
 
 class StopRequestedError extends Error {
@@ -101,6 +184,8 @@ export async function acquireHistoryCrawlerAccountLease(
   return {
     leaseKey: target.leaseKey,
     owner,
+    ttlSeconds: ACCOUNT_LEASE_TTL_SECONDS,
+    renew: () => db.accounts.renewAccountLease(target.leaseKey, owner, ACCOUNT_LEASE_TTL_SECONDS),
     release: () => db.accounts.releaseAccountLease(target.leaseKey, owner),
   };
 }
@@ -395,6 +480,7 @@ export async function runHistoryCrawler(
 
   let context: BrowserContext | undefined;
   let accountLease: AccountLeaseHandle | undefined;
+  let leaseHeartbeat: LeaseHeartbeatHandle | undefined;
   let totalSaved = 0;
   let totalFetched = 0;
   let pageNo = 0;
@@ -405,6 +491,12 @@ export async function runHistoryCrawler(
 
   try {
     accountLease = await acquireHistoryCrawlerAccountLease(db, target, mode);
+    leaseHeartbeat = startAccountLeaseHeartbeat(accountLease, {
+      log,
+      onLeaseLost: () => {
+        shouldStop.value = true;
+      },
+    });
     context = await launchWeiboContext(config, target.profileDir, undefined, {
       terminateProfileLockOwner: true,
     });
@@ -538,8 +630,11 @@ export async function runHistoryCrawler(
       { pageNo, totalSaved, totalFetched, cursorMid: maxMid },
       mode === 'simple' ? 'history crawl finished' : 'history crawl done',
     );
+    await leaseHeartbeat?.stop().catch(() => undefined);
     await context?.close().catch(() => undefined);
-    await accountLease?.release().catch(() => undefined);
+    if (!leaseHeartbeat || leaseHeartbeat.isLeaseHeld()) {
+      await accountLease?.release().catch(() => undefined);
+    }
     await db.close();
   }
 }

@@ -18,14 +18,17 @@ interface AvatarPrefetchItem extends AvatarPrefetchRequest {
 
 interface AvatarPrefetchQueue {
   active: number;
-  pending: AvatarPrefetchItem[];
-  scheduled: Set<string>;
+  stopped: boolean;
+  droppedTotal: number;
+  pending: Map<string, AvatarPrefetchItem>;
+  inFlight: Set<string>;
   assetCache?: Promise<AssetCache>;
 }
 
 const log = rootLogger.child({ module: 'avatar-prefetch' });
 const AVATAR_PREFETCH_CONCURRENCY = 4;
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
+const MAX_PENDING_AVATARS = Math.max(100, Number(process.env.AVATAR_PREFETCH_MAX_PENDING || 2000));
 const queues = new WeakMap<AvatarPrefetchDatabase, AvatarPrefetchQueue>();
 
 /** Stable per-account cache identity; Sina's rotating signatures don't version the image. */
@@ -83,22 +86,56 @@ export function scheduleAvatarPrefetch(
 
   let queue = queues.get(db);
   if (!queue) {
-    queue = { active: 0, pending: [], scheduled: new Set() };
+    queue = { active: 0, stopped: false, droppedTotal: 0, pending: new Map(), inFlight: new Set() };
     queues.set(db, queue);
   }
+  if (queue.stopped) return;
 
   for (const item of itemsByKey.values()) {
-    if (queue.scheduled.has(item.key)) continue;
-    queue.scheduled.add(item.key);
-    queue.pending.push(item);
+    if (queue.inFlight.has(item.key)) continue;
+    const existing = queue.pending.get(item.key);
+    if (existing) {
+      existing.refresh ||= Boolean(item.refresh);
+      continue;
+    }
+    if (queue.pending.size >= MAX_PENDING_AVATARS) {
+      const oldestKey = queue.pending.keys().next().value;
+      if (oldestKey !== undefined) queue.pending.delete(oldestKey);
+      queue.droppedTotal += 1;
+      if (queue.droppedTotal === 1 || queue.droppedTotal % 200 === 0) {
+        log.warn(
+          { dropped: queue.droppedTotal, cap: MAX_PENDING_AVATARS },
+          'avatar prefetch queue over capacity; dropping oldest entries',
+        );
+      }
+    }
+    queue.pending.set(item.key, item);
   }
   pump(db, queue);
 }
 
+/** Stop accepting new avatar prefetches and wait up to `maxWaitMs` for in-flight fetches to settle. */
+export async function drainAvatarPrefetch(
+  db: AvatarPrefetchDatabase,
+  maxWaitMs = 5_000,
+): Promise<void> {
+  const queue = queues.get(db);
+  if (!queue) return;
+  queue.stopped = true;
+  queue.pending.clear();
+  const deadline = Date.now() + Math.max(0, maxWaitMs);
+  while (queue.active > 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 function pump(db: AvatarPrefetchDatabase, queue: AvatarPrefetchQueue): void {
-  while (queue.active < AVATAR_PREFETCH_CONCURRENCY && queue.pending.length > 0) {
-    const item = queue.pending.shift();
-    if (!item) return;
+  while (!queue.stopped && queue.active < AVATAR_PREFETCH_CONCURRENCY && queue.pending.size > 0) {
+    const first = queue.pending.entries().next();
+    if (first.done) return;
+    const [key, item] = first.value;
+    queue.pending.delete(key);
+    queue.inFlight.add(key);
     queue.active++;
     queue.assetCache ??= createAssetCache(db);
     void queue.assetCache
@@ -116,17 +153,19 @@ function pump(db: AvatarPrefetchDatabase, queue: AvatarPrefetchQueue): void {
         }
       })
       .catch((error: unknown) => {
-        log.warn(
-          {
-            accountId: item.accountId,
-            failure:
-              error instanceof AssetProxyError ? error.code : error instanceof Error ? error.name : 'unknown',
-          },
-          'avatar prefetch failed',
-        );
+        if (!queue.stopped) {
+          log.warn(
+            {
+              accountId: item.accountId,
+              failure:
+                error instanceof AssetProxyError ? error.code : error instanceof Error ? error.name : 'unknown',
+            },
+            'avatar prefetch failed',
+          );
+        }
       })
       .finally(() => {
-        queue.scheduled.delete(item.key);
+        queue.inFlight.delete(key);
         queue.active--;
         pump(db, queue);
       });

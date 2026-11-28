@@ -200,3 +200,56 @@ test('shows pushed AI progress and fetches the result on completion', async ({ p
   await expect(page.getByText('实时总结结果')).toBeVisible();
   expect(reads).toBe(before + 1);
 });
+
+test('summarizes unread messages and marks only the frozen batch on request', async ({ page }) => {
+  await installMockApi(page);
+  const saved: string[] = [];
+  const state = { readMessageId: null, readMessageTime: null, unreadCount: 3, firstUnreadMessageId: '901' };
+  await page.route('**/api/ui/groups?*', (route) =>
+    route.fulfill({
+      json: {
+        groups: [{ ...groups[0], accountId: 'acc-1', ...state }],
+        nextCursor: null,
+      },
+    }),
+  );
+  const job = {
+    id: 'unread-test',
+    kind: 'summary',
+    status: 'queued',
+    messageCount: 3,
+    sampledMessageCount: 3,
+    usedMessageCount: 3,
+    processedChunks: 1,
+    totalChunks: 1,
+    throughMessageId: '1002',
+    truncated: false,
+  };
+  await page.route('**/groups/group-1/unread-summary', (route) => route.fulfill({ status: 202, json: job }));
+  await page.route('**/api/ui/ai/unread-summaries/unread-test', (route) =>
+    route.fulfill({
+      json: { ...job, status: 'succeeded', model: 'test', content: '请核对上线时间 [1002]' },
+    }),
+  );
+  await page.route('**/groups/group-1/read-position', (route) => {
+    saved.push(route.request().postDataJSON().messageId);
+    return route.fulfill({
+      json: {
+        ...state,
+        readMessageId: '1002',
+        readMessageTime: 2,
+        unreadCount: 1,
+        firstUnreadMessageId: '1003',
+      },
+    });
+  });
+  await assertMountedWithoutErrors(page, '/');
+  await expect(page.locator('.group-row button')).toHaveCount(1);
+  await page.getByRole('button', { name: '总结未读' }).click();
+  await expect(page.locator('.ai-summary-result')).toContainText('未读总结');
+  await expect(page.locator('.ai-summary-result a')).toHaveAttribute('href', /messageId=1002/);
+  expect(saved).toEqual([]);
+  await page.getByRole('button', { name: '将这批消息标为已读' }).click();
+  await expect(page.locator('.unread-count')).toHaveText('1');
+  expect(saved).toEqual(['1002']);
+});

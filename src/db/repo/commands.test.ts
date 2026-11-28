@@ -57,105 +57,108 @@ describe('Crawl commands repo', () => {
     assert.deepEqual(second.payloadJson, { count: 20 });
   });
 
+  async function forceCommandExpired(commandId: number): Promise<void> {
+    const pool = (
+      db as unknown as { pool: { query: (text: string, values?: unknown[]) => Promise<unknown> } }
+    ).pool;
+    await pool.query('UPDATE crawl_commands SET expires_at = 1 WHERE id = $1', [commandId]);
+  }
+
   test('expires stale pending commands before claim', async () => {
+    const command = await db.commands.enqueueCommand({
+      accountId: 'acc-cmd',
+      groupId: 'g1',
+      kind: 'sync-latest',
+      ttlSeconds: 1,
+    });
+    await forceCommandExpired(command.id);
+
+    assert.equal(await db.commands.claimDueCommand('acc-cmd', 'worker#cmd'), undefined);
+    const expired = await db.commands.getCommand(command.id);
+    assert.equal(expired?.status, 'expired');
+  });
+
+  test('expires stale running commands so viewer retries are not wedged', async () => {
+    const first = await db.commands.enqueueCommand({
+      accountId: 'acc-cmd',
+      groupId: 'g1',
+      kind: 'fetch-older',
+      ttlSeconds: 60,
+    });
+    const claimed = await db.commands.claimDueCommand('acc-cmd', 'worker#cmd');
+    assert.equal(claimed?.id, first.id);
+    assert.equal(claimed?.status, 'running');
+
+    await forceCommandExpired(first.id);
+    assert.equal(await db.commands.expireStale(), 1);
+    const expired = await db.commands.getCommand(first.id);
+    assert.equal(expired?.status, 'expired');
+    assert.match(expired?.error || '', /completed/);
+
+    const second = await db.commands.enqueueCommand({
+      accountId: 'acc-cmd',
+      groupId: 'g1',
+      kind: 'fetch-older',
+      ttlSeconds: 60,
+    });
+    assert.notEqual(second.id, first.id);
+    assert.equal(second.status, 'pending');
+  });
+
+  test('enqueue ignores stale active rows before coalescing', async () => {
+    const first = await db.commands.enqueueCommand({
+      accountId: 'acc-cmd',
+      groupId: 'g1',
+      kind: 'sync-latest',
+      ttlSeconds: 1,
+    });
+    await forceCommandExpired(first.id);
+    const second = await db.commands.enqueueCommand({
+      accountId: 'acc-cmd',
+      groupId: 'g1',
+      kind: 'sync-latest',
+      ttlSeconds: 60,
+    });
+
+    assert.notEqual(second.id, first.id);
+    assert.equal((await db.commands.getCommand(first.id))?.status, 'expired');
+  });
+
+  test('late command completion cannot report success after its deadline', async () => {
+    for (const outcome of ['success', 'failure'] as const) {
+      const command = await db.commands.enqueueCommand({
+        accountId: 'acc-cmd',
+        groupId: 'g1',
+        kind: 'fetch-older',
+        ttlSeconds: 60,
+      });
+      await db.commands.claimDueCommand('acc-cmd', 'worker#late');
+      await forceCommandExpired(command.id);
+      const completed =
+        outcome === 'success'
+          ? await db.commands.completeCommand(command.id, 'worker#late', { fetched: 10 })
+          : await db.commands.failCommand(command.id, 'worker#late', 'late provider error');
+      assert.equal(completed?.status, 'expired');
+      assert.equal(completed?.resultJson, undefined);
+      assert.match(completed?.error ?? '', /expired/);
+    }
+  });
+
+  test('command TTL relies on PostgreSQL clock rather than skewed host Date.now', async () => {
     const realNow = Date.now;
-    Date.now = () => 1_700_000_000_000;
+    Date.now = () => 1_000_000_000_000;
     try {
       const command = await db.commands.enqueueCommand({
         accountId: 'acc-cmd',
         groupId: 'g1',
         kind: 'sync-latest',
-        ttlSeconds: 1,
+        ttlSeconds: 15,
       });
-      Date.now = () => 1_700_000_002_000;
-
-      assert.equal(await db.commands.claimDueCommand('acc-cmd', 'worker#cmd'), undefined);
-      const expired = await db.commands.getCommand(command.id);
-      assert.equal(expired?.status, 'expired');
-    } finally {
-      Date.now = realNow;
-    }
-  });
-
-  test('expires stale running commands so viewer retries are not wedged', async () => {
-    const realNow = Date.now;
-    Date.now = () => 1_700_000_000_000;
-    try {
-      const first = await db.commands.enqueueCommand({
-        accountId: 'acc-cmd',
-        groupId: 'g1',
-        kind: 'fetch-older',
-        ttlSeconds: 1,
-      });
-      const claimed = await db.commands.claimDueCommand('acc-cmd', 'worker#cmd');
-      assert.equal(claimed?.id, first.id);
-      assert.equal(claimed?.status, 'running');
-
-      Date.now = () => 1_700_000_002_000;
-      assert.equal(await db.commands.expireStale(), 1);
-      const expired = await db.commands.getCommand(first.id);
-      assert.equal(expired?.status, 'expired');
-      assert.match(expired?.error || '', /completed/);
-
-      const second = await db.commands.enqueueCommand({
-        accountId: 'acc-cmd',
-        groupId: 'g1',
-        kind: 'fetch-older',
-        ttlSeconds: 1,
-      });
-      assert.notEqual(second.id, first.id);
-      assert.equal(second.status, 'pending');
-    } finally {
-      Date.now = realNow;
-    }
-  });
-
-  test('enqueue ignores stale active rows before coalescing', async () => {
-    const realNow = Date.now;
-    Date.now = () => 1_700_000_000_000;
-    try {
-      const first = await db.commands.enqueueCommand({
-        accountId: 'acc-cmd',
-        groupId: 'g1',
-        kind: 'sync-latest',
-        ttlSeconds: 1,
-      });
-      Date.now = () => 1_700_000_002_000;
-      const second = await db.commands.enqueueCommand({
-        accountId: 'acc-cmd',
-        groupId: 'g1',
-        kind: 'sync-latest',
-        ttlSeconds: 1,
-      });
-
-      assert.notEqual(second.id, first.id);
-      assert.equal((await db.commands.getCommand(first.id))?.status, 'expired');
-    } finally {
-      Date.now = realNow;
-    }
-  });
-  test('late command completion cannot report success after its deadline', async () => {
-    const realNow = Date.now;
-    Date.now = () => 1_700_000_000_000;
-    try {
-      for (const outcome of ['success', 'failure'] as const) {
-        const command = await db.commands.enqueueCommand({
-          accountId: 'acc-cmd',
-          groupId: 'g1',
-          kind: 'fetch-older',
-          ttlSeconds: 1,
-        });
-        await db.commands.claimDueCommand('acc-cmd', 'worker#late');
-        Date.now = () => 1_700_000_002_000;
-        const completed =
-          outcome === 'success'
-            ? await db.commands.completeCommand(command.id, 'worker#late', { fetched: 10 })
-            : await db.commands.failCommand(command.id, 'worker#late', 'late provider error');
-        assert.equal(completed?.status, 'expired');
-        assert.equal(completed?.resultJson, undefined);
-        assert.match(completed?.error ?? '', /expired/);
-        Date.now = () => 1_700_000_000_000;
-      }
+      Date.now = () => 2_000_000_000_000;
+      const claimed = await db.commands.claimDueCommand('acc-cmd', 'worker#skew');
+      assert.equal(claimed?.id, command.id);
+      const completed = await db.commands.completeCommand(command.id, 'worker#skew', { ok: true });
+      assert.equal(completed?.status, 'succeeded');
     } finally {
       Date.now = realNow;
     }

@@ -260,8 +260,8 @@ export function loadConfig(path?: string): AppConfig {
         ? raw.profilesRootDir.trim()
         : 'profiles'),
     databaseUrl:
-      raw.databaseUrl ||
       process.env.WEIBO_CHAT_DB_URL ||
+      raw.databaseUrl ||
       'postgres://postgres:postgres@localhost:5432/weibogroup',
     captureDir: raw.captureDir || 'captures',
     pollIntervalMs: raw.pollIntervalMs ?? 15_000,

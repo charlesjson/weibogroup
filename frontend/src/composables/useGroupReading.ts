@@ -90,7 +90,9 @@ export function useGroupReading(options: {
       options.readingSearch()
     )
       return;
-    if (hold === undefined) hold = Boolean(group.readMessageId && group.unreadCount);
+    // Opening a group at the latest window must also preserve an unseen backlog
+    // on a first visit, when the user has no saved read cursor yet.
+    if (hold === undefined) hold = Boolean(group.unreadCount && (group.readMessageId || !includesUnread));
     if (hold && group.unreadCount && !(includesUnread && interacted)) return;
     hold = false;
     const position = { messageId: msg.messageId, messageTime: msg.messageTime ?? 0 };

@@ -17,11 +17,22 @@ const emit = defineEmits<{
   (e: 'query-submit', query: string): void;
 }>();
 
-const { query, results, dropdownVisible, searchError, hideDropdown, scheduleSearch } = useSearch();
+const { query, results, dropdownVisible, searching, searchError, hideDropdown, scheduleSearch } = useSearch();
 const inputRef = ref<HTMLInputElement | null>(null);
-watch(() => [props.accountId, props.groupId], hideDropdown);
+const dropdownRef = ref<HTMLElement | null>(null);
+const activeIndex = ref(-1);
+
+watch(() => [props.accountId, props.groupId], () => {
+  activeIndex.value = -1;
+  hideDropdown();
+});
+
+watch(results, () => {
+  activeIndex.value = -1;
+});
 
 function onInput(): void {
+  activeIndex.value = -1;
   emit('query-change', query.value);
   if (!query.value.trim()) {
     hideDropdown();
@@ -34,14 +45,45 @@ function onFocus(): void {
   if (query.value.trim() && props.accountId) scheduleSearch(props.accountId, props.groupId);
 }
 
+function moveActive(delta: number): void {
+  const count = results.value.length;
+  if (!dropdownVisible.value || !count) return;
+  if (activeIndex.value < 0) {
+    activeIndex.value = delta > 0 ? 0 : count - 1;
+  } else {
+    activeIndex.value = (activeIndex.value + delta + count) % count;
+  }
+  const el = dropdownRef.value?.querySelectorAll<HTMLElement>('.search-result')[activeIndex.value];
+  el?.scrollIntoView({ block: 'nearest' });
+}
+
 function onKeydown(event: KeyboardEvent): void {
+  if (event.isComposing || event.keyCode === 229) return;
   if (event.key === 'Escape') {
+    activeIndex.value = -1;
     hideDropdown();
     inputRef.value?.blur();
     return;
   }
+  if (dropdownVisible.value && results.value.length) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      moveActive(1);
+      return;
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      moveActive(-1);
+      return;
+    }
+  }
   if (event.key === 'Enter' && query.value.trim()) {
     event.preventDefault();
+    if (dropdownVisible.value && activeIndex.value >= 0 && results.value[activeIndex.value]) {
+      onResultClick(results.value[activeIndex.value]);
+      return;
+    }
+    activeIndex.value = -1;
     hideDropdown();
     emit('query-submit', query.value);
   }
@@ -93,20 +135,25 @@ onUnmounted(() => document.removeEventListener('click', onDocClick));
       ref="inputRef"
       v-model="query"
       type="search"
+      :class="{ 'is-searching': searching }"
+      :aria-busy="searching || undefined"
       :placeholder="$t('viewer.searchPlaceholder')"
       @input="onInput"
       @focus="onFocus"
       @keydown="onKeydown"
     />
-    <div v-if="dropdownVisible" class="search-dropdown">
+    <span v-if="searching" class="search-spinner" :title="$t('viewer.searching')" aria-hidden="true" />
+    <div v-if="dropdownVisible" ref="dropdownRef" class="search-dropdown">
       <div v-if="!results.length" role="status" class="search-status">
         {{ searchError || $t(groupId ? 'viewer.noGroupSearchResults' : 'viewer.noMatchingMessages') }}
       </div>
       <button
-        v-for="result in results"
+        v-for="(result, index) in results"
         :key="result.messageId"
         type="button"
         class="search-result"
+        :class="{ active: index === activeIndex }"
+        @mouseenter="activeIndex = index"
         @click="onResultClick(result)"
       >
         <div class="search-result-meta">
@@ -188,7 +235,32 @@ input:focus {
   transition: background 140ms ease;
 }
 
-.search-result:hover {
+input.is-searching {
+  padding-right: 28px;
+}
+
+.search-spinner {
+  position: absolute;
+  top: 50%;
+  right: 9px;
+  width: 13px;
+  height: 13px;
+  margin-top: -6.5px;
+  border: 2px solid color-mix(in srgb, var(--color-line) 85%, transparent);
+  border-top-color: var(--color-accent);
+  border-radius: 50%;
+  pointer-events: none;
+  animation: search-spin 0.7s linear infinite;
+}
+
+@keyframes search-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.search-result:hover,
+.search-result.active {
   background: var(--color-accent-soft);
 }
 

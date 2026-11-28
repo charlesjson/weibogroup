@@ -16,6 +16,8 @@ import {
   type CreateApiTokenInput,
 } from '../api/apiTokens';
 import { formatNumber, formatTime } from '../utils/format';
+import { copyToClipboard } from '../utils/clipboard';
+import { requestConfirm } from './confirm-dialog';
 import {
   getSemanticSearchStatus,
   reindexSemanticSearch,
@@ -139,7 +141,7 @@ async function runSemanticIndex(): Promise<void> {
 }
 
 async function reindexSemanticIndex(): Promise<void> {
-  if (!window.confirm(t('admin.ui.apiTokens.semanticConfirmReindex'))) return;
+  if (!(await requestConfirm(t('admin.ui.apiTokens.semanticConfirmReindex')))) return;
   semanticAction.value = 'reindex';
   semanticActionError.value = null;
   try {
@@ -224,27 +226,14 @@ async function submitToken(): Promise<void> {
   }
 }
 
-function fallbackCopy(value: string): boolean {
-  const textarea = document.createElement('textarea');
-  textarea.value = value;
-  textarea.style.position = 'fixed';
-  textarea.style.opacity = '0';
-  document.body.append(textarea);
-  textarea.select();
-  const copied = document.execCommand('copy');
-  textarea.remove();
-  return copied;
-}
-
 async function copyCreatedToken(): Promise<void> {
   const secret = createdSecret.value;
   if (!secret) return;
   try {
-    if (navigator.clipboard) await navigator.clipboard.writeText(secret);
-    else if (!fallbackCopy(secret)) throw new Error('copy failed');
+    await copyToClipboard(secret);
     copyFeedbackKey.value = 'copied';
   } catch {
-    copyFeedbackKey.value = fallbackCopy(secret) ? 'copied' : 'copyFailed';
+    copyFeedbackKey.value = 'copyFailed';
   }
 }
 
@@ -254,7 +243,7 @@ function dismissCreatedToken(): void {
 }
 
 async function revokeToken(token: ApiTokenRecord): Promise<void> {
-  if (!window.confirm(t('admin.ui.apiTokens.confirmRevoke', { name: token.name }))) return;
+  if (!(await requestConfirm(t('admin.ui.apiTokens.confirmRevoke', { name: token.name })))) return;
   busyTokenId.value = token.id;
   actionErrorKey.value = null;
   try {
@@ -268,7 +257,7 @@ async function revokeToken(token: ApiTokenRecord): Promise<void> {
 }
 
 async function destroyToken(token: ApiTokenRecord): Promise<void> {
-  if (!window.confirm(t('admin.ui.apiTokens.confirmDestroy', { name: token.name }))) return;
+  if (!(await requestConfirm(t('admin.ui.apiTokens.confirmDestroy', { name: token.name })))) return;
   busyTokenId.value = token.id;
   actionErrorKey.value = null;
   try {

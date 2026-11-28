@@ -575,6 +575,13 @@
       "when": 1795681046964,
       "tag": "0081_group_read_positions",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1795743532503,
+      "tag": "0082_unread_summary_snapshot",
+      "breakpoints": true
     }
   ]
 }

@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import ModalDialog from '../ModalDialog.vue';
+import { requestConfirm } from '../confirm-dialog';
 import { createLatestTask } from '../../utils/latest-task';
 import { localizedError } from '../../utils/api';
 import * as notifyApi from '../../api/notify';
@@ -556,7 +557,8 @@ async function toggleChannel(channel: ChannelRow): Promise<void> {
 }
 
 async function deleteChannel(channel: ChannelRow): Promise<void> {
-  if (!confirm(t('admin.ui.telegram.phase1.confirmDeleteChannel', { label: channel.label }))) return;
+  if (!(await requestConfirm(t('admin.ui.telegram.phase1.confirmDeleteChannel', { label: channel.label }))))
+    return;
   await run(async () => {
     await notifyApi.deleteChannel(channel.platform, channel.id);
     if (editingChannelId.value === channel.id) resetChannelForm();
@@ -620,7 +622,8 @@ async function toggleTarget(target: TargetRow): Promise<void> {
 }
 
 async function deleteTarget(target: TargetRow): Promise<void> {
-  if (!confirm(t('admin.ui.telegram.phase1.confirmDeleteTarget', { chat: target.chatId }))) return;
+  if (!(await requestConfirm(t('admin.ui.telegram.phase1.confirmDeleteTarget', { chat: target.chatId }))))
+    return;
   await run(async () => {
     await notifyApi.deleteTarget(target.id);
     await loadScopedData(['targets', 'allTargets', 'rules']);
@@ -667,7 +670,12 @@ async function toggleGrant(grant: GrantRow): Promise<void> {
 }
 
 async function deleteGrant(grant: GrantRow): Promise<void> {
-  if (!confirm(t('admin.ui.telegram.phase1.confirmDeleteGrant', { chat: grantChatDisplay(grant) }))) return;
+  if (
+    !(await requestConfirm(
+      t('admin.ui.telegram.phase1.confirmDeleteGrant', { chat: grantChatDisplay(grant) }),
+    ))
+  )
+    return;
   await run(async () => {
     await notifyApi.deleteGrant(grant.id);
     await loadScopedData(['grants']);
@@ -695,7 +703,7 @@ async function createAuthCode(): Promise<void> {
 }
 
 async function revokeAuthCode(code: AuthCodeRow): Promise<void> {
-  if (!confirm(t('admin.ui.telegram.phase1.confirmRevokeCode', { id: code.id }))) return;
+  if (!(await requestConfirm(t('admin.ui.telegram.phase1.confirmRevokeCode', { id: code.id })))) return;
   await run(async () => {
     await notifyApi.revokeAuthCode(code.id);
     await loadScopedData(['codes']);
@@ -755,7 +763,7 @@ async function toggleRule(rule: RuleRow): Promise<void> {
 
 async function deleteRule(rule: RuleRow): Promise<void> {
   const name = rule.name || rule.keywords.join('、');
-  if (!confirm(t('admin.ui.telegram.phase1.confirmDeleteRule', { name }))) return;
+  if (!(await requestConfirm(t('admin.ui.telegram.phase1.confirmDeleteRule', { name })))) return;
   await run(async () => {
     await notifyApi.deleteRule(rule.id);
     await loadScopedData(['rules']);
@@ -766,7 +774,9 @@ async function batchRules(action: 'enable' | 'disable' | 'delete'): Promise<void
   if (!selectedRuleIds.value.length) return;
   if (
     action === 'delete' &&
-    !confirm(t('admin.ui.telegram.phase1.confirmBatchDelete', { count: selectedRuleIds.value.length }))
+    !(await requestConfirm(
+      t('admin.ui.telegram.phase1.confirmBatchDelete', { count: selectedRuleIds.value.length }),
+    ))
   )
     return;
   const ok = await run(async () => {

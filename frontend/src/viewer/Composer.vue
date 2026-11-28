@@ -97,6 +97,10 @@ watch([() => props.accountId, () => props.groupId], () => {
   recentMembers = null;
   closeMention();
   clearPendingImage();
+  clearPendingVideo();
+  closeEmojiPicker();
+  dragDepth = 0;
+  isDraggingFile.value = false;
 });
 
 watch(mentionQuery, (query, _, onCleanup) => {
@@ -144,24 +148,33 @@ function refreshMention(): void {
   mentionQuery.value = el ? currentMention(el)?.[1] ?? null : null;
 }
 
+function insertDraftText(insert: string, start: number, end: number): boolean {
+  const el = textareaRef.value;
+  const current = el ? el.value : value.value;
+  const next = current.slice(0, start) + insert + current.slice(end);
+  if (next.length > draftMaxLength.value) {
+    status.value = t('viewer.messageTooLong', { max: draftMaxLength.value });
+    el?.focus();
+    return false;
+  }
+  value.value = next;
+  if (el) {
+    const caret = start + insert.length;
+    void nextTick(() => {
+      el.focus();
+      el.setSelectionRange(caret, caret);
+    });
+  }
+  return true;
+}
+
 function insertMention(name: string, start: number): void {
   const el = textareaRef.value;
   if (!el || !enabled()) return;
   const prefix = el.value.slice(0, start);
   const space = /[a-zA-Z0-9_.+%@-]$/u.test(prefix) ? ' ' : '';
-  const beforeCaret = `${prefix}${space}@${name} `;
-  const draft = beforeCaret + el.value.slice(el.selectionEnd);
   closeMention();
-  if (draft.length > draftMaxLength.value) {
-    status.value = t('viewer.messageTooLong', { max: draftMaxLength.value });
-    el.focus();
-    return;
-  }
-  value.value = draft;
-  void nextTick(() => {
-    el.focus();
-    el.setSelectionRange(beforeCaret.length, beforeCaret.length);
-  });
+  insertDraftText(`${space}@${name} `, start, el.selectionEnd);
 }
 
 function selectMention(name: string): void {
@@ -205,9 +218,86 @@ function onKeydown(event: KeyboardEvent): void {
       }
     }
   }
+  if (event.key === 'Escape') {
+    if (showEmojiPicker.value) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeEmojiPicker();
+      return;
+    }
+    if (props.replyTo) {
+      event.preventDefault();
+      event.stopPropagation();
+      emit('cancel-reply');
+      return;
+    }
+  }
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
     void submit();
+  }
+}
+
+const showCharCount = computed(
+  () =>
+    value.value.length > 0 &&
+    (value.value.length >= Math.floor(draftMaxLength.value * 0.7) || Boolean(props.replyTo)),
+);
+const charCountState = computed<'normal' | 'warn' | 'limit'>(() => {
+  if (value.value.length >= draftMaxLength.value) return 'limit';
+  if (value.value.length >= Math.floor(draftMaxLength.value * 0.9)) return 'warn';
+  return 'normal';
+});
+
+function resizeTextarea(): void {
+  const el = textareaRef.value;
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = `${Math.min(200, Math.max(70, el.scrollHeight))}px`;
+}
+
+watch(value, () => {
+  void nextTick(resizeTextarea);
+});
+
+const isDraggingFile = ref(false);
+let dragDepth = 0;
+
+function hasFileTransfer(event: DragEvent): boolean {
+  return Array.from(event.dataTransfer?.types ?? []).includes('Files');
+}
+
+function onDragEnter(event: DragEvent): void {
+  if (!enabled() || !hasFileTransfer(event)) return;
+  dragDepth += 1;
+  isDraggingFile.value = true;
+}
+
+function onDragOver(event: DragEvent): void {
+  if (!enabled() || !hasFileTransfer(event)) return;
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+}
+
+function onDragLeave(event: DragEvent): void {
+  if (!hasFileTransfer(event)) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) isDraggingFile.value = false;
+}
+
+function onDrop(event: DragEvent): void {
+  dragDepth = 0;
+  isDraggingFile.value = false;
+  if (!enabled()) return;
+  const file = event.dataTransfer?.files?.[0];
+  if (!file) return;
+  if (file.type.startsWith('image/')) {
+    closeMention();
+    attachImage(file);
+  } else if (file.type === 'video/mp4' || file.name.toLowerCase().endsWith('.mp4')) {
+    closeMention();
+    void attachVideo(file);
+  } else {
+    status.value = t('viewer.imageTypeInvalid');
   }
 }
 
@@ -311,6 +401,7 @@ async function submit(): Promise<void> {
   closeMention();
   if (!value.value.trim()) {
     if (pendingImage.value) await sendPendingImage();
+    else if (pendingVideo.value) await sendPendingVideo();
     return;
   }
   if (value.value.length > draftMaxLength.value) {
@@ -327,12 +418,27 @@ async function submit(): Promise<void> {
 }
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', onEmojiEscape);
   clearPendingImage();
+  clearPendingVideo();
 });
 
 // ── Emoji picker ──────────────────────────────────────────────────────────
 const emojiList = weiboEmojiList();
 const showEmojiPicker = ref(false);
+
+function onEmojiEscape(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && showEmojiPicker.value) {
+    event.preventDefault();
+    event.stopPropagation();
+    closeEmojiPicker();
+  }
+}
+
+watch(showEmojiPicker, (open) => {
+  if (open) window.addEventListener('keydown', onEmojiEscape, true);
+  else window.removeEventListener('keydown', onEmojiEscape, true);
+});
 
 function toggleEmojiPicker(): void {
   showEmojiPicker.value = !showEmojiPicker.value;
@@ -340,16 +446,10 @@ function toggleEmojiPicker(): void {
 
 function insertEmoji(code: string): void {
   const ta = textareaRef.value;
-  if (!ta) {
-    value.value += `[${code}]`;
-    return;
-  }
-  const start: number = ta.selectionStart ?? value.value.length;
-  const end: number = ta.selectionEnd ?? value.value.length;
-  const insert: string = `[${code}]`;
-  value.value = value.value.slice(0, start) + insert + value.value.slice(end);
+  const start = ta?.selectionStart ?? value.value.length;
+  const end = ta?.selectionEnd ?? value.value.length;
   showEmojiPicker.value = false;
-  void nextTickFocus(ta, start + insert.length);
+  insertDraftText(`[${code}]`, start, end);
 }
 
 function closeEmojiPicker(): void {
@@ -384,11 +484,7 @@ function readVideoMetadata(file: File): Promise<VideoMetadata> {
   });
 }
 
-async function onPickVideo(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement;
-  const file: File | undefined = input.files?.[0];
-  if (!file) return;
-  input.value = '';
+async function attachVideo(file: File): Promise<void> {
   if (file.type !== 'video/mp4' || !file.name.toLowerCase().endsWith('.mp4')) {
     status.value = t('viewer.invalidVideoFile');
     return;
@@ -408,6 +504,14 @@ async function onPickVideo(event: Event): Promise<void> {
   } catch {
     status.value = t('viewer.invalidVideoFile');
   }
+}
+
+async function onPickVideo(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file: File | undefined = input.files?.[0];
+  if (!file) return;
+  input.value = '';
+  await attachVideo(file);
 }
 
 function clearPendingVideo(): void {
@@ -454,17 +558,21 @@ async function sendPendingVideo(): Promise<void> {
     sendingVideo.value = false;
   }
 }
-
-function nextTickFocus(el: HTMLTextAreaElement, pos: number): void {
-  requestAnimationFrame((): void => {
-    el.focus();
-    el.setSelectionRange(pos, pos);
-  });
-}
 </script>
 
 <template>
-  <form class="composer" @submit.prevent="submit">
+  <form
+    class="composer"
+    :class="{ 'is-dragging-file': isDraggingFile }"
+    @submit.prevent="submit"
+    @dragenter.prevent="onDragEnter"
+    @dragover.prevent="onDragOver"
+    @dragleave="onDragLeave"
+    @drop.prevent="onDrop"
+  >
+    <div v-if="isDraggingFile" class="drop-overlay" aria-live="polite">
+      {{ $t('viewer.dropAttachmentHint') }}
+    </div>
     <div v-if="replyTo" class="composer-reply">
       <div class="reply-copy" role="status">
         <strong class="reply-label">{{ $t('viewer.replyingTo', { sender: replySender }) }}</strong>
@@ -550,7 +658,18 @@ function nextTickFocus(el: HTMLTextAreaElement, pos: number): void {
       </div>
     </div>
     <div class="composer-actions">
-      <span class="composer-status">{{ status }}</span>
+      <div class="composer-meta">
+        <span class="composer-status">{{ status }}</span>
+        <span
+          v-if="showCharCount"
+          class="composer-char-count"
+          :class="{
+            'is-warn': charCountState === 'warn',
+            'is-limit': charCountState === 'limit',
+          }"
+          >{{ value.length }} / {{ draftMaxLength }}</span
+        >
+      </div>
       <div class="composer-buttons">
         <input
           ref="fileInputRef"
@@ -629,7 +748,11 @@ function nextTickFocus(el: HTMLTextAreaElement, pos: number): void {
         <button
           class="send-button"
           type="submit"
-          :disabled="!enabled() || sending || (!value.trim() && (!pendingImage || sendingImage))"
+          :disabled="
+            !enabled() ||
+            sending ||
+            (!value.trim() && (!pendingImage || sendingImage) && (!pendingVideo || sendingVideo))
+          "
         >
           {{ $t('viewer.send') }}
         </button>
@@ -661,6 +784,7 @@ function nextTickFocus(el: HTMLTextAreaElement, pos: number): void {
 
 <style scoped>
 .composer {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
@@ -668,6 +792,25 @@ function nextTickFocus(el: HTMLTextAreaElement, pos: number): void {
   padding: 12px 20px 14px;
   border-top: 1px solid var(--color-line);
   background: var(--color-wash);
+}
+
+.composer.is-dragging-file {
+  box-shadow: inset 0 0 0 2px var(--color-accent);
+}
+
+.drop-overlay {
+  position: absolute;
+  inset: 6px;
+  z-index: 25;
+  display: grid;
+  place-items: center;
+  border: 1.5px dashed var(--color-accent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-panel) 92%, transparent);
+  color: var(--color-accent);
+  font-size: 13px;
+  font-weight: 600;
+  pointer-events: none;
 }
 
 .composer-reply {
@@ -1003,10 +1146,35 @@ textarea:disabled {
   opacity: 0.4;
 }
 
+.composer-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .composer-status {
   overflow-wrap: anywhere;
   color: var(--color-muted);
   font-size: 11.5px;
+}
+
+.composer-char-count {
+  color: var(--color-muted);
+  font-family: var(--font-family-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.composer-char-count.is-warn {
+  color: var(--color-warn, #c48828);
+}
+
+.composer-char-count.is-limit {
+  color: var(--color-danger);
+  font-weight: 600;
 }
 
 /* Ink send button — the accent stays reserved for attention, not actions. */

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CalendarDate from '../components/CalendarDate.vue';
 import { useWebSocket } from '../composables/useWebSocket';
 import { computed, onBeforeUnmount, ref, watch, type ComputedRef, type Ref } from 'vue';
 import {
@@ -6,11 +7,13 @@ import {
   getAiAnalysisJob,
   getAiContext,
   summarizeMessages,
+  summarizeUnread,
   type AiAnalysisJob,
   type AiCompletionResponse,
   type AiContextResponse,
 } from '../api/ai';
 import { localizedError, localizedAiError, localizedAiErrorCode } from '../utils/api';
+import { copyToClipboard } from '../utils/clipboard';
 import { useAiRange } from '../composables/useAiRange';
 import AiAnswer from '../components/AiAnswer.vue';
 
@@ -29,6 +32,8 @@ interface AiQuestion {
   createdAt: number;
 }
 
+const emit = defineEmits<{ 'mark-summary-read': [id: string] }>();
+const summaryThrough = ref<string>();
 const props: AiPanelProps = defineProps<AiPanelProps>();
 const providerLabels: Readonly<Record<AiContextResponse['provider'], string>> = {
   openai: 'OpenAI',
@@ -80,6 +85,7 @@ function clearResults(): void {
   analysisPollError.value = '';
   analysisReused.value = false;
   summary.value = null;
+  summaryThrough.value = undefined;
   questions.value = [];
   questionText.value = '';
 }
@@ -125,8 +131,10 @@ function finishAnalysis(job: AiAnalysisJob): void {
     truncated: job.truncated,
     model: job.model,
   };
-  if (job.kind === 'summary') summary.value = completion;
-  else if (job.question) {
+  if (job.kind === 'summary') {
+    summary.value = completion;
+    summaryThrough.value = job.throughMessageId;
+  } else if (job.question) {
     questions.value.unshift({
       question: job.question,
       answer: completion.content,
@@ -178,7 +186,7 @@ async function pollAnalysis(jobId: string): Promise<void> {
   const gen = ++pollGeneration;
   analysisPollError.value = '';
   try {
-    const job: AiAnalysisJob = await getAiAnalysisJob(jobId);
+    const job: AiAnalysisJob = await getAiAnalysisJob(jobId, Boolean(analysisJob.value?.throughMessageId));
     if (gen !== pollGeneration || analysisJob.value?.id !== jobId || !analysisActive.value) return;
     const displayedJob: AiAnalysisJob =
       analysisReused.value && job.reused !== true ? { ...job, reused: true } : job;
@@ -228,6 +236,8 @@ async function resumeStoredAnalysis(): Promise<void> {
   if (!jobId) return;
   try {
     const job: AiAnalysisJob = await getAiAnalysisJob(jobId);
+    if (key !== analysisStorageKey() || summaryLoading.value || questionLoading.value || analysisJob.value)
+      return;
     if (job.status === 'queued' || job.status === 'running') beginAnalysis(job);
     else finishAnalysis(job);
   } catch {
@@ -255,7 +265,7 @@ async function reloadContext(): Promise<void> {
     );
     if (requestId === contextRequestId) {
       contextData.value = response;
-      await resumeStoredAnalysis();
+      if (!summaryLoading.value && !questionLoading.value && !analysisJob.value) await resumeStoredAnalysis();
     }
   } catch (error: unknown) {
     if (requestId === contextRequestId) contextError.value = localizedAiError(error);
@@ -264,19 +274,29 @@ async function reloadContext(): Promise<void> {
   }
 }
 
-async function generateSummary(): Promise<void> {
-  if (!props.accountId || !props.groupId || !canSummarize.value) return;
+async function generateSummary(unread = false): Promise<void> {
+  if (
+    !props.accountId ||
+    !props.groupId ||
+    summaryLoading.value ||
+    questionLoading.value ||
+    analysisActive.value
+  )
+    return;
+  if (!unread && !canSummarize.value) return;
   const requestId: number = ++summaryRequestId;
   summaryLoading.value = true;
   analysisError.value = '';
   analysisPollError.value = '';
   try {
-    const job: AiAnalysisJob = await summarizeMessages(
-      props.accountId,
-      props.groupId,
-      selectedRange.value.from,
-      selectedRange.value.to,
-    );
+    const job: AiAnalysisJob = unread
+      ? await summarizeUnread(props.accountId, props.groupId)
+      : await summarizeMessages(
+          props.accountId,
+          props.groupId,
+          selectedRange.value.from,
+          selectedRange.value.to,
+        );
     if (requestId === summaryRequestId) beginAnalysis(job);
   } catch (error: unknown) {
     if (requestId === summaryRequestId) {
@@ -321,7 +341,7 @@ function retryAnalysis(): void {
   const job: AiAnalysisJob | null = analysisJob.value;
   if (!job || job.status !== 'failed') return;
   if (job.kind === 'summary') {
-    void generateSummary();
+    void generateSummary(Boolean(job.throughMessageId));
     return;
   }
   const question: string = job.question?.trim() || questionText.value.trim();
@@ -341,7 +361,31 @@ watch(
   { immediate: true },
 );
 
-onBeforeUnmount(clearAnalysisPoll);
+const copiedKey = ref<string | null>(null);
+let copiedTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function copyAiContent(key: string, text: string): Promise<void> {
+  try {
+    await copyToClipboard(text);
+    copiedKey.value = key;
+    if (copiedTimer !== null) clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => {
+      copiedKey.value = null;
+      copiedTimer = null;
+    }, 1800);
+  } catch {
+    // ignore clipboard errors when blocked by browser permissions
+  }
+}
+
+defineExpose({
+  summarizeUnread: () => generateSummary(true),
+  busy: computed(() => summaryLoading.value || questionLoading.value || analysisActive.value),
+});
+onBeforeUnmount(() => {
+  clearAnalysisPoll();
+  if (copiedTimer !== null) clearTimeout(copiedTimer);
+});
 </script>
 
 <template>
@@ -381,11 +425,11 @@ onBeforeUnmount(clearAnalysisPoll);
       >
         ‹
       </button>
-      <input
+      <CalendarDate
         v-model="anchorDate"
-        type="date"
+        :allow-clear="false"
         :disabled="!hasGroup || anyLoading"
-        :aria-label="$t('viewer.aiAnchorDate')"
+        :label="$t('viewer.aiAnchorDate')"
       />
       <button
         type="button"
@@ -474,22 +518,38 @@ onBeforeUnmount(clearAnalysisPoll);
       <span v-if="analysisReused"> · {{ $t('viewer.aiAnalysisReused') }}</span>
     </p>
     <p v-if="analysisJob?.status === 'succeeded'" class="ai-success" role="status">
-      {{ $t('viewer.aiAnalysisComplete') }}
-    </p>
-    <p v-if="analysisReused && analysisJob?.status === 'succeeded'" class="ai-notice" role="status">
-      {{ $t('viewer.aiAnalysisReused') }}
+      <span>{{ $t('viewer.aiAnalysisComplete') }}</span>
+      <span v-if="analysisReused" class="ai-reused-note"> · {{ $t('viewer.aiAnalysisReused') }}</span>
     </p>
 
     <section v-if="summary || questions.length > 0" class="ai-results">
       <article v-if="summary" class="ai-result ai-summary-result ai-daily-report">
         <div class="ai-result-heading">
-          <span>{{ $t('viewer.aiSummary') }}</span
-          ><small
-            >{{ $t('viewer.aiCoverage') }} {{ summary.sampledMessageCount }} /
-            {{ summary.messageCount }}</small
-          >
+          <span>{{ $t(summaryThrough ? 'viewer.unreadSummary' : 'viewer.aiSummary') }}</span>
+          <div class="ai-result-meta">
+            <small
+              >{{ $t('viewer.aiCoverage') }} {{ summary.sampledMessageCount }} /
+              {{ summary.messageCount }}</small
+            >
+            <button
+              type="button"
+              class="ai-copy-btn"
+              :title="$t('viewer.copyAnswer')"
+              @click="copyAiContent('summary', summary.content)"
+            >
+              {{ copiedKey === 'summary' ? '✓' : $t('viewer.copyAnswer') }}
+            </button>
+          </div>
         </div>
         <p v-if="summary.truncated" class="ai-result-warning">{{ $t('viewer.aiContextTruncated') }}</p>
+        <button
+          v-if="summaryThrough"
+          type="button"
+          class="ai-inline-button"
+          @click="emit('mark-summary-read', summaryThrough)"
+        >
+          {{ $t('viewer.markSummaryRead') }}
+        </button>
         <div class="ai-answer">
           <AiAnswer :content="summary.content" :account-id="accountId!" :group-id="groupId!" />
         </div>
@@ -498,10 +558,20 @@ onBeforeUnmount(clearAnalysisPoll);
         <div class="ai-question-label">{{ $t('viewer.aiQuestionLabel') }}</div>
         <div class="ai-question">{{ item.question }}</div>
         <div class="ai-result-heading">
-          <span>{{ $t('viewer.aiAnswer') }}</span
-          ><small
-            >{{ $t('viewer.aiCoverage') }} {{ item.sampledMessageCount }} / {{ item.messageCount }}</small
-          >
+          <span>{{ $t('viewer.aiAnswer') }}</span>
+          <div class="ai-result-meta">
+            <small
+              >{{ $t('viewer.aiCoverage') }} {{ item.sampledMessageCount }} / {{ item.messageCount }}</small
+            >
+            <button
+              type="button"
+              class="ai-copy-btn"
+              :title="$t('viewer.copyAnswer')"
+              @click="copyAiContent(`q:${item.createdAt}`, item.answer)"
+            >
+              {{ copiedKey === `q:${item.createdAt}` ? '✓' : $t('viewer.copyAnswer') }}
+            </button>
+          </div>
         </div>
         <p v-if="item.truncated" class="ai-result-warning">{{ $t('viewer.aiContextTruncated') }}</p>
         <div class="ai-answer">
@@ -527,7 +597,7 @@ onBeforeUnmount(clearAnalysisPoll);
           class="ai-summary-button"
           type="button"
           :disabled="!canSummarize || anyLoading"
-          @click="generateSummary"
+          @click="generateSummary()"
         >
           ✨
           {{
@@ -674,17 +744,6 @@ onBeforeUnmount(clearAnalysisPoll);
   background: var(--color-surface);
 }
 
-.ai-date-nav input {
-  width: 100%;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--color-ink);
-  font-family: var(--font-family-mono);
-  font-size: 11px;
-  text-align: center;
-}
-
 .ai-nav-button {
   border: 0;
   padding: 5px;
@@ -753,7 +812,8 @@ onBeforeUnmount(clearAnalysisPoll);
 .ai-warning,
 .ai-error,
 .ai-empty,
-.ai-progress {
+.ai-progress,
+.ai-success {
   margin: 0 16px 13px;
   color: var(--color-muted);
   font-size: 11px;
@@ -774,7 +834,10 @@ onBeforeUnmount(clearAnalysisPoll);
   color: var(--color-accent);
 }
 .ai-success {
-  color: var(--color-success, var(--color-accent));
+  color: var(--color-ok, var(--color-accent));
+}
+.ai-reused-note {
+  color: var(--color-muted);
 }
 
 .ai-error-block {
@@ -841,6 +904,31 @@ onBeforeUnmount(clearAnalysisPoll);
   font-family: var(--font-family-mono);
   font-size: 9px;
   font-weight: 400;
+}
+
+.ai-result-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-copy-btn {
+  border: 1px solid var(--color-line);
+  border-radius: 4px;
+  padding: 1px 6px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 10px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.ai-copy-btn:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
 }
 
 .ai-result-warning {

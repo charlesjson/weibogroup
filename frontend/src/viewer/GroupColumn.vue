@@ -1,18 +1,40 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { formatTime } from '../utils/format';
 import type { Group } from '../types';
 
 const props = defineProps<{ groups: Group[]; activeGroupId: string | null }>();
 const emit = defineEmits<{
   (e: 'select', groupId: string): void;
-  (e: 'set-tracked', groupId: string, tracked: boolean): void;
   (e: 'reorder', groupIds: string[]): void;
   (e: 'context-menu', event: MouseEvent, group: Group): void;
 }>();
 
 const draggedGroupId = ref<string | null>(null);
 const dropTarget = ref<{ groupId: string; position: 'before' | 'after' } | null>(null);
+const filterText = ref('');
+const showFilter = computed(() => props.groups.length >= 6);
+const isFiltering = computed(() => Boolean(filterText.value.trim()));
+const filteredGroups = computed(() => {
+  const q = filterText.value.trim().toLowerCase();
+  if (!q) return props.groups;
+  return props.groups.filter(
+    (g) => g.name.toLowerCase().includes(q) || g.groupId.toLowerCase().includes(q),
+  );
+});
+
+watch(
+  () => props.groups.length,
+  (len) => {
+    if (len < 6 && filterText.value) filterText.value = '';
+  },
+);
+
+function groupStatusKey(group: Group): string {
+  if (group.active) return 'viewer.groupStatusActive';
+  if (Number(group.tracked)) return 'viewer.groupStatusTracked';
+  return 'viewer.groupStatusUntracked';
+}
 
 function onDragStart(event: DragEvent, groupId: string): void {
   draggedGroupId.value = groupId;
@@ -59,21 +81,35 @@ function onDragEnd(): void {
 <template>
   <div class="group-column">
     <div class="panel-title">{{ $t('viewer.groups') }}</div>
+    <div v-if="showFilter" class="group-filter">
+      <input
+        v-model="filterText"
+        type="search"
+        class="group-filter-input"
+        :placeholder="$t('viewer.filterGroups')"
+        :aria-label="$t('viewer.filterGroups')"
+        @keydown.esc="filterText = ''"
+      />
+    </div>
     <div class="group-list">
       <div v-if="!groups.length" class="empty-state compact-empty">{{ $t('viewer.noSyncedGroups') }}</div>
+      <div v-else-if="!filteredGroups.length" class="empty-state compact-empty">
+        {{ $t('viewer.noMatchingGroups') }}
+      </div>
       <div
-        v-for="group in groups"
+        v-for="group in filteredGroups"
         :key="group.groupId"
         class="group-row"
         :class="{
           dragging: draggedGroupId === group.groupId,
           'drop-before': dropTarget?.groupId === group.groupId && dropTarget.position === 'before',
           'drop-after': dropTarget?.groupId === group.groupId && dropTarget.position === 'after',
+          'no-drag': isFiltering,
         }"
-        draggable="true"
-        @dragstart="onDragStart($event, group.groupId)"
-        @dragover.prevent="onDragOver($event, group.groupId)"
-        @drop.prevent="onDrop(group.groupId)"
+        :draggable="!isFiltering"
+        @dragstart="!isFiltering && onDragStart($event, group.groupId)"
+        @dragover.prevent="!isFiltering && onDragOver($event, group.groupId)"
+        @drop.prevent="!isFiltering && onDrop(group.groupId)"
         @dragend="onDragEnd"
         @contextmenu.prevent="emit('context-menu', $event, group)"
       >
@@ -83,9 +119,13 @@ function onDragEnd(): void {
           :class="{ active: group.groupId === activeGroupId }"
           @click="emit('select', group.groupId)"
         >
-          <span class="tracked-mark" :class="{ on: group.active }">{{
-            group.active ? '●' : Number(group.tracked) ? '◌' : '○'
-          }}</span>
+          <span
+            class="tracked-mark"
+            :class="{ on: group.active }"
+            :title="$t(groupStatusKey(group))"
+            :aria-label="$t(groupStatusKey(group))"
+            >{{ group.active ? '●' : Number(group.tracked) ? '◌' : '○' }}</span
+          >
           <span class="group-title">
             <strong>{{ group.name }}</strong>
             <span
@@ -103,14 +143,6 @@ function onDragEnd(): void {
               })
             }}
           </div>
-        </button>
-        <button
-          type="button"
-          class="icon-button"
-          :title="Number(group.tracked) ? $t('viewer.stopTracking') : $t('viewer.startTracking')"
-          @click="emit('set-tracked', group.groupId, !Number(group.tracked))"
-        >
-          {{ Number(group.tracked) ? $t('viewer.stopShort') : $t('viewer.startShort') }}
         </button>
       </div>
     </div>
@@ -140,6 +172,35 @@ function onDragEnd(): void {
   flex-shrink: 0;
 }
 
+.group-filter {
+  padding: 0 12px 4px;
+  flex-shrink: 0;
+}
+
+.group-filter-input {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  padding: 5px 8px;
+  font-size: 12px;
+  outline: none;
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.group-filter-input:focus {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 12%, transparent);
+}
+
+.group-row.no-drag {
+  cursor: default;
+}
+
 .group-list {
   display: flex;
   flex-direction: column;
@@ -152,11 +213,7 @@ function onDragEnd(): void {
    and lifts to the panel color — no rounded pills. */
 .group-row {
   position: relative;
-  display: grid;
-  grid-template-columns: 1fr 30px;
-  gap: 4px;
-  align-items: center;
-  padding-right: 8px;
+  display: block;
   border-top: 1px solid color-mix(in srgb, var(--color-line) 62%, transparent);
   cursor: grab;
 }
@@ -251,31 +308,6 @@ function onDragEnd(): void {
 .muted {
   color: var(--color-muted);
   font-size: 11px;
-}
-
-.icon-button {
-  flex-shrink: 0;
-  width: 28px;
-  height: 28px;
-  border: 1px solid var(--color-line);
-  border-radius: 7px;
-  background: transparent;
-  color: var(--color-muted);
-  font-size: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition:
-    background 140ms ease,
-    border-color 140ms ease,
-    color 140ms ease;
-  align-self: center;
-}
-
-.icon-button:hover {
-  background: var(--color-wash);
-  border-color: var(--color-line);
-  color: var(--color-ink);
 }
 
 .empty-state {

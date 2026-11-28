@@ -7,6 +7,7 @@ import {
   type QueryMessagesResult,
   WeiboApiError,
 } from './api.js';
+import { defaultWeiboUserAgent } from './browser.js';
 import { cookieHeaderFor } from './cookies.js';
 import { queryMessagesUrl } from './urls.js';
 
@@ -58,7 +59,7 @@ export function createCookieWeiboGateway(db: CookieGatewayDb, accountId: string)
           headers: {
             cookie,
             referer: 'https://api.weibo.com/chat',
-            'user-agent': 'Mozilla/5.0',
+            'user-agent': defaultWeiboUserAgent(),
             accept: 'application/json, text/plain, */*',
           },
           signal: controller.signal,

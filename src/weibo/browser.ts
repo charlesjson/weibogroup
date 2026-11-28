@@ -102,14 +102,22 @@ function chromeVersion(executablePath?: string): string | undefined {
   return undefined;
 }
 
-function defaultUserAgent(executablePath?: string): string {
+const cachedUserAgents = new Map<string, string>();
+
+export function defaultWeiboUserAgent(executablePath?: string): string {
   if (process.env.WEIBO_BROWSER_USER_AGENT) return process.env.WEIBO_BROWSER_USER_AGENT;
-  const version = chromeVersion(executablePath);
+  const resolvedExecutable = executablePath ?? SYSTEM_CHROME_CANDIDATES.find((candidate) => existsSync(candidate));
+  const cacheKey = resolvedExecutable ?? '';
+  const cached = cachedUserAgents.get(cacheKey);
+  if (cached) return cached;
+  const version = chromeVersion(resolvedExecutable);
   const major = version?.split('.')[0] || '120';
   // Modern desktop Chrome applies UA reduction; only the major version is
   // exposed in the legacy UA string. Keep this aligned with the actual binary
   // instead of hard-coding a stale Chrome version.
-  return `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
+  const ua = `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
+  cachedUserAgents.set(cacheKey, ua);
+  return ua;
 }
 
 export function parseChromeSingletonOwner(rawTarget: string): ChromeSingletonOwner | undefined {
@@ -326,7 +334,7 @@ export async function launchWeiboContext(
 ): Promise<BrowserContext> {
   const executablePath = preferredChromeExecutable(config);
   const args = Array.from(new Set([...DEFAULT_CHROMIUM_ARGS, ...config.chromiumArgs]));
-  const userAgent = defaultUserAgent(executablePath);
+  const userAgent = defaultWeiboUserAgent(executablePath);
   const recoveryOptions = { terminateLiveOwner: options.terminateProfileLockOwner === true };
   log.info({ profileDir, headless: config.headless, executablePath, userAgent }, 'launching chromium');
   try {

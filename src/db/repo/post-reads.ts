@@ -100,13 +100,14 @@ export class PostReadsRepo {
   async claim(
     account: string,
     owner: string,
-  ): Promise<{ id: string; url: string; expiresAt: number } | undefined> {
+  ): Promise<{ id: string; url: string; expiresAt: number; remainingSeconds: number } | undefined> {
     return (
       await this.pool.query(
         `WITH next AS (SELECT p.id FROM post_reads p JOIN accounts a USING(account_id,owner_user_id)
       WHERE p.account_id=$1 AND p.owner_user_id=$2 AND p.status='pending' AND p.expires_at>extract(epoch from now())::int
       ORDER BY p.expires_at,p.id LIMIT 1 FOR UPDATE OF p SKIP LOCKED)
-      UPDATE post_reads p SET status='running' FROM next WHERE p.id=next.id RETURNING p.id,p.url,p.expires_at AS "expiresAt"`,
+      UPDATE post_reads p SET status='running' FROM next WHERE p.id=next.id
+      RETURNING p.id,p.url,p.expires_at AS "expiresAt",GREATEST(0, p.expires_at - extract(epoch from now())::int)::int AS "remainingSeconds"`,
         [account, owner],
       )
     ).rows[0];

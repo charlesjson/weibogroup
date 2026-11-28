@@ -34,8 +34,8 @@ export class CommandsRepo {
     payloadJson?: unknown;
     ttlSeconds?: number;
   }): Promise<CrawlCommandRecord> {
-    const now = Math.floor(Date.now() / 1000);
-    await this.expireStale(now);
+    const ttlSeconds = Math.max(1, Math.floor(opts.ttlSeconds ?? 15));
+    await this.expireStale();
 
     for (let attempt = 0; attempt < 2; attempt++) {
       const existing = await this.getActiveCommand(opts.accountId, opts.groupId, opts.kind);
@@ -49,9 +49,9 @@ export class CommandsRepo {
           kind: opts.kind,
           payloadJson: opts.payloadJson ?? null,
           status: 'pending',
-          expiresAt: now + Math.max(1, opts.ttlSeconds ?? 15),
-          createdAt: now,
-          updatedAt: now,
+          expiresAt: sql`${nowEpochSql} + ${ttlSeconds}`,
+          createdAt: nowEpochSql,
+          updatedAt: nowEpochSql,
         })
         .onConflictDoNothing()
         .returning({ id: crawlCommands.id });
@@ -63,7 +63,7 @@ export class CommandsRepo {
 
       // A competing command may have completed or expired between the conflict
       // and the active re-read. Re-check once instead of returning undefined.
-      await this.expireStale(now);
+      await this.expireStale();
     }
 
     const active = await this.getActiveCommand(opts.accountId, opts.groupId, opts.kind);
@@ -93,22 +93,25 @@ export class CommandsRepo {
   }
 
   async claimDueCommand(accountId: string, owner: string): Promise<CrawlCommandRecord | undefined> {
-    const now = Math.floor(Date.now() / 1000);
-    await this.expireStale(now);
+    await this.expireStale();
     const result = await this.db.execute(sql`
-      UPDATE crawl_commands
-      SET status = 'running',
-          claimed_by = ${owner},
-          claimed_at = ${now},
-          updated_at = ${now}
-      WHERE id = (
-        SELECT id FROM crawl_commands
+      WITH clock AS (
+        SELECT ${nowEpochSql} AS now_epoch
+      ), picked AS (
+        SELECT id FROM crawl_commands, clock
         WHERE account_id = ${accountId}
           AND status = 'pending'
-          AND expires_at > ${now}
+          AND expires_at > clock.now_epoch
         ORDER BY created_at ASC, id ASC
         FOR UPDATE SKIP LOCKED LIMIT 1
       )
+      UPDATE crawl_commands
+      SET status = 'running',
+          claimed_by = ${owner},
+          claimed_at = clock.now_epoch,
+          updated_at = clock.now_epoch
+      FROM clock
+      WHERE id = (SELECT id FROM picked)
       RETURNING id
     `);
     const id = (result.rows[0] as { id?: number } | undefined)?.id;
@@ -134,15 +137,14 @@ export class CommandsRepo {
     resultJson: unknown,
     error: string | null,
   ) {
-    const now = Math.floor(Date.now() / 1000);
-    const expired = sql`${crawlCommands.expiresAt} <= ${now}`;
+    const expired = sql`${crawlCommands.expiresAt} <= ${nowEpochSql}`;
     await this.db
       .update(crawlCommands)
       .set({
         status: sql`CASE WHEN ${expired} THEN 'expired' ELSE ${status} END`,
         resultJson: sql`CASE WHEN ${expired} THEN NULL ELSE ${resultJson === null ? null : JSON.stringify(resultJson)}::jsonb END`,
         error: sql`CASE WHEN ${expired} THEN 'command expired before collector completed it' ELSE ${error} END`,
-        updatedAt: now,
+        updatedAt: nowEpochSql,
       })
       .where(
         and(
@@ -155,7 +157,8 @@ export class CommandsRepo {
     return this.getCommand(id);
   }
 
-  async expireStale(now = Math.floor(Date.now() / 1000)): Promise<number> {
+  async expireStale(now?: number): Promise<number> {
+    const nowExpr = now === undefined ? nowEpochSql : sql<number>`${Math.floor(now)}`;
     const rows = await this.db
       .update(crawlCommands)
       .set({
@@ -164,10 +167,10 @@ export class CommandsRepo {
           WHEN ${crawlCommands.status} = 'running' THEN 'command expired before collector completed it'
           ELSE 'command expired before collector claimed it'
         END`,
-        updatedAt: now,
+        updatedAt: nowExpr,
       })
       .where(
-        and(inArray(crawlCommands.status, ['pending', 'running']), sql`${crawlCommands.expiresAt} <= ${now}`),
+        and(inArray(crawlCommands.status, ['pending', 'running']), sql`${crawlCommands.expiresAt} <= ${nowExpr}`),
       )
       .returning({ id: crawlCommands.id });
     return rows.length;

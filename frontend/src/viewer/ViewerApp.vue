@@ -28,8 +28,10 @@ import { useWebSocket } from '../composables/useWebSocket';
 import { buildMessageUrl, readUrlState, syncUrlToState } from '../composables/useUrlState';
 import { useLightbox } from '../composables/useLightbox';
 import { useAiPanelLayout } from '../composables/useAiPanelLayout';
+import { markGroupRead } from '../api/accounts';
 import { jumpToMessage, messageContext, recallMessage } from '../api/messages';
 import { localizedError } from '../utils/api';
+import { copyToClipboard } from '../utils/clipboard';
 import { downloadBlob } from '../utils/download';
 import { formatTime } from '../utils/format';
 import { buildSelectedMessageExport, type SelectedMessageExportFormat } from '../utils/message-export';
@@ -117,6 +119,7 @@ watch(
 );
 const messageListRef = ref<InstanceType<typeof MessageList> | null>(null);
 const topBarRef = ref<InstanceType<typeof TopBar> | null>(null);
+const aiPanelRef = ref<InstanceType<typeof AiPanel> | null>(null);
 const composerRef = ref<InstanceType<typeof Composer> | null>(null);
 const selectionMode = ref(false);
 const selectedMessageIds = ref(new Set<string>());
@@ -255,10 +258,22 @@ interface ContextMenuAction {
   id: string;
   label: string;
   disabled?: boolean;
+  danger?: boolean;
   action: () => void | Promise<void>;
 }
 
 const contextMenu = ref<{ x: number; y: number; items: ContextMenuAction[] } | null>(null);
+const toast = ref<{ message: string; isError: boolean } | null>(null);
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+function showToast(message: string, isError = false): void {
+  toast.value = { message, isError };
+  if (toastTimer !== null) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toast.value = null;
+    toastTimer = null;
+  }, 2200);
+}
 
 const activeAccount = computed<Account | undefined>(() =>
   accounts.value.find((a) => a.accountId === activeAccountId.value),
@@ -319,10 +334,21 @@ async function refreshAccounts(): Promise<void> {
   syncToUrl();
 }
 
+function clearSearchState(clearInput = true): void {
+  searchQuery.value = '';
+  pendingSearchQuery.value = '';
+  if (searchTimer !== null) {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+  }
+  if (clearInput) topBarRef.value?.clearSearch();
+}
+
 async function selectAccount(accountId: string): Promise<void> {
   const gen = ++accountLoadGen;
   activeAccountId.value = accountId;
   activeGroupId.value = null;
+  clearSearchState();
   reset();
   await loadGroups(accountId);
   if (gen !== accountLoadGen) return; // a newer selectAccount call already ran
@@ -336,10 +362,21 @@ async function selectAccount(accountId: string): Promise<void> {
 
 async function selectGroup(groupId: string): Promise<void> {
   activeGroupId.value = groupId;
+  clearSearchState();
   reset();
   focusMessageId.value = null;
   syncToUrl();
   mobileNav.value = null;
+  await loadMessages();
+}
+
+async function onReturnToLatest(): Promise<void> {
+  if (!activeAccountId.value || !activeGroupId.value) return;
+  focusMessageId.value = null;
+  browsingContext.value = false;
+  syncToUrl();
+  reset();
+  messageListRef.value?.stickToBottom();
   await loadMessages();
 }
 
@@ -397,14 +434,7 @@ async function onLoadNewer(forceBottom = false): Promise<void> {
 }
 
 async function onViewInContext(message: Message): Promise<void> {
-  if (searchQuery.value) {
-    searchQuery.value = '';
-  }
-  pendingSearchQuery.value = '';
-  if (searchTimer !== null) {
-    clearTimeout(searchTimer);
-    searchTimer = null;
-  }
+  clearSearchState();
   activeAccountId.value = message.accountId;
   activeGroupId.value = message.groupId;
   focusMessageId.value = String(message.messageId);
@@ -431,15 +461,10 @@ async function onAnchorClick(message: Message): Promise<void> {
 }
 
 async function onNavigateSearch(result: SearchResult): Promise<void> {
-  if (searchTimer !== null) {
-    clearTimeout(searchTimer);
-    searchTimer = null;
-  }
   // Search-box navigation should load the selected message's context window;
   // retaining a `from:`/Boolean query would issue a fresh search page instead
   // and could leave an older result outside the loaded window.
-  searchQuery.value = '';
-  pendingSearchQuery.value = '';
+  clearSearchState(false);
   activeAccountId.value = result.accountId;
   activeGroupId.value = result.groupId;
   focusMessageId.value = String(result.messageId);
@@ -552,12 +577,7 @@ async function onJumpToMessageId(messageId: string): Promise<void> {
     setHint(t('viewer.invalidMessageId'));
     return;
   }
-  if (searchQuery.value || pendingSearchQuery.value) searchQuery.value = '';
-  pendingSearchQuery.value = '';
-  if (searchTimer !== null) {
-    clearTimeout(searchTimer);
-    searchTimer = null;
-  }
+  clearSearchState();
   focusMessageId.value = messageId;
   syncToUrl();
   reset();
@@ -581,19 +601,12 @@ function onFocusConsumed(): void {
 }
 
 async function copyText(text: string): Promise<void> {
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
+  try {
+    await copyToClipboard(text);
+    showToast(t('viewer.copied'));
+  } catch {
+    showToast(t('viewer.copyFailed'), true);
   }
-  const textarea = document.createElement('textarea');
-  textarea.value = text;
-  textarea.setAttribute('readonly', '');
-  textarea.style.position = 'fixed';
-  textarea.style.left = '-9999px';
-  document.body.appendChild(textarea);
-  textarea.select();
-  document.execCommand('copy');
-  document.body.removeChild(textarea);
 }
 
 function openContextMenu(event: MouseEvent, items: ContextMenuAction[]): void {
@@ -722,6 +735,7 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
     items.push({
       id: 'recall-message',
       label: t('viewer.recallMessage'),
+      danger: true,
       action: async () => {
         try {
           await recallMessage(message.accountId, message.groupId, String(message.messageId));
@@ -893,6 +907,7 @@ onUnmounted(() => {
 onBeforeUnmount(() => {
   dateJumpGeneration++;
   if (searchTimer !== null) clearTimeout(searchTimer);
+  if (toastTimer !== null) clearTimeout(toastTimer);
   closeLightbox();
 });
 watch([activeAccountId, activeGroupId], () => {
@@ -916,6 +931,23 @@ function onToggleNav(panel: 'accounts' | 'groups'): void {
   aiPanelOpen.value = false;
 }
 
+function onSummarizeUnread(): void {
+  if (!aiPanelExpanded.value) onToggleAi();
+  void aiPanelRef.value?.summarizeUnread();
+}
+
+async function markSummaryRead(id: string): Promise<void> {
+  const group = activeGroup.value;
+  if (!group) return;
+  try {
+    const state = await markGroupRead(group.accountId, group.groupId, id);
+    const current = groups.value.find((g) => g.accountId === group.accountId && g.groupId === group.groupId);
+    if (current) readPosition.apply(current, state);
+  } catch (error) {
+    setHint(localizedError(error));
+  }
+}
+
 function onToggleAi(): void {
   if (!isNarrow.value) {
     toggleDesktop();
@@ -928,6 +960,11 @@ function onToggleAi(): void {
 
 <template>
   <ImageLightbox v-if="lightboxUrl" :src="lightboxUrl" @close="closeLightbox" />
+  <Transition name="toast">
+    <div v-if="toast" class="viewer-toast" :class="{ 'is-error': toast.isError }" role="status" aria-live="polite">
+      {{ toast.message }}
+    </div>
+  </Transition>
   <ContextMenu
     v-if="contextMenu"
     :x="contextMenu.x"
@@ -957,6 +994,7 @@ function onToggleAi(): void {
         :account-id="activeAccountId"
         :group-id="activeGroupId"
         :ai-open="aiPanelExpanded"
+        :live="liveUpdates"
         @navigate="onNavigateSearch"
         @query-change="onSearchQueryChange"
         @query-submit="onSearchQuerySubmit"
@@ -976,7 +1014,6 @@ function onToggleAi(): void {
             :groups="groups"
             :active-group-id="activeGroupId"
             @select="selectGroup"
-            @set-tracked="onSetTracked"
             @reorder="onReorderGroups"
             @context-menu="onGroupContextMenu"
           />
@@ -986,6 +1023,7 @@ function onToggleAi(): void {
             ref="messageListRef"
             :messages="displayedMessages"
             :loading="initialLoading"
+            :browsing-context="browsingContext && !searchQuery"
             :focus-message-id="focusMessageId"
             :history-hint="historyHint"
             :first-unread-id="
@@ -993,6 +1031,9 @@ function onToggleAi(): void {
             "
             @read-visible="readPosition.observe"
             @jump-unread="readPosition.jump"
+            @return-to-latest="onReturnToLatest"
+            :summary-busy="aiPanelRef?.busy"
+            @summarize-unread="onSummarizeUnread"
             :selection-mode="selectionMode"
             :selected-message-ids="selectedMessageIds"
             @toggle-selection="toggleMessageSelection"
@@ -1052,7 +1093,7 @@ function onToggleAi(): void {
             @dblclick="resetWidth"
             @keydown="resizeWithKeyboard"
           ></div>
-          <AiPanel id="viewer-ai-panel" :account-id="activeAccountId" :group-id="activeGroupId">
+          <AiPanel ref="aiPanelRef" @mark-summary-read="markSummaryRead" id="viewer-ai-panel" :account-id="activeAccountId" :group-id="activeGroupId">
             <template #header-actions>
               <button
                 type="button"
@@ -1073,6 +1114,40 @@ function onToggleAi(): void {
 </template>
 
 <style scoped>
+.viewer-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  z-index: 10030;
+  transform: translateX(-50%);
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: var(--color-ink);
+  color: var(--color-panel);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: var(--shadow-card);
+  pointer-events: none;
+}
+
+.viewer-toast.is-error {
+  background: var(--color-danger);
+  color: #fff;
+}
+
+.toast-enter-active,
+.toast-leave-active {
+  transition:
+    opacity 160ms ease,
+    transform 160ms ease;
+}
+
+.toast-enter-from,
+.toast-leave-to {
+  opacity: 0;
+  transform: translate(-50%, 6px);
+}
+
 .selection-toolbar {
   display: flex;
   flex-wrap: wrap;

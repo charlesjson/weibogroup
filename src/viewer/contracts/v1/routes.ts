@@ -1,3 +1,4 @@
+import { getUnreadMessagesContract } from '../unread-messages.js';
 import { readStateFields } from './resources.js';
 import { messagePartContract } from '../message-part.js';
 import { readPostContract } from '../read-post.js';
@@ -1433,6 +1434,7 @@ export const v1Contracts = [
 
 export const aiV1Contracts = [
   ...v1Contracts,
+  getUnreadMessagesContract,
   ...exportAiContracts,
   ...monitorAiContracts,
   ...collectionAiContracts,

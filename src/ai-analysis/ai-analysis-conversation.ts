@@ -1,3 +1,4 @@
+import type { UnreadSnapshot } from '../db/repo/ai-analysis-jobs.js';
 import type { ExportMessageRow } from '../db/repo/messages.js';
 import type { AiAnalysisContext } from './ai-analysis-context.js';
 import { type ConversationAiInput, type ConversationSampling } from '../llm/conversation.js';
@@ -18,6 +19,7 @@ export interface AiConversationQuery {
   ownerUserId: string;
   accountId: string;
   groupId: string;
+  messageIds?: string[];
   from?: number;
   to?: number;
 }
@@ -39,6 +41,7 @@ export interface LoadedAiConversation {
 
 export interface LoadAiConversationOptions {
   messageLimit?: number;
+  unreadSnapshot?: UnreadSnapshot | null;
 }
 
 /** Validate the owner-scoped range and perform only the cheap message count. */
@@ -47,6 +50,7 @@ export async function inspectAiConversation(
   context: AiAnalysisContext,
   ownerUserId: string,
   timeZone: string = context.config.timezone,
+  unreadSnapshot?: UnreadSnapshot | null,
 ): Promise<AiConversationInspection | { error: AiConversationError }> {
   const range = parseDayRange(requestBody.from, requestBody.to, timeZone);
   if (!range.ok) {
@@ -65,15 +69,14 @@ export async function inspectAiConversation(
     ownerUserId,
     accountId: requestBody.accountId,
     groupId: requestBody.groupId,
-    from: range.fromTs,
-    to: range.toTs,
+    ...(unreadSnapshot ? { messageIds: unreadSnapshot.ids } : { from: range.fromTs, to: range.toTs }),
   };
   return {
     group,
     query,
     fromTs: range.fromTs,
     toTs: range.toTs,
-    totalMessageCount: await context.db.messages.countMessages(query),
+    totalMessageCount: unreadSnapshot?.total ?? (await context.db.messages.countMessages(query)),
   };
 }
 
@@ -85,7 +88,13 @@ export async function loadAiConversation(
   timeZone: string = context.config.timezone,
   options: LoadAiConversationOptions = {},
 ): Promise<LoadedAiConversation | { error: AiConversationError }> {
-  const inspection = await inspectAiConversation(requestBody, context, ownerUserId, timeZone);
+  const inspection = await inspectAiConversation(
+    requestBody,
+    context,
+    ownerUserId,
+    timeZone,
+    options.unreadSnapshot,
+  );
   if ('error' in inspection) return inspection;
   const [currentEpoch, gapCounts, messages]: [
     number,
@@ -100,7 +109,7 @@ export async function loadAiConversation(
         limit: Math.max(context.config.llm.maxMessages, options.messageLimit ?? 0),
         order: 'asc',
       },
-      inspection.totalMessageCount,
+      options.unreadSnapshot?.ids.length ?? inspection.totalMessageCount,
     ),
   ]);
   const openGapCount: number =
@@ -121,6 +130,7 @@ export async function loadAiConversation(
     inspection.totalMessageCount > messages.length ? 'head-tail' : 'complete';
   return {
     input: {
+      unread: Boolean(options.unreadSnapshot),
       groupName: inspection.group.name,
       fromDate: requestBody.from,
       toDate: requestBody.to,

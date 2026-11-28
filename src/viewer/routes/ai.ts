@@ -1,3 +1,7 @@
+import { buildPublicMessageUrl, messageReferenceSegments } from '../../utils/message-links.js';
+import { localScheduleClock } from '../../ai-summary-schedules/time.js';
+import type { AccountGroupParams } from '../contracts/v1/routes.js';
+import { summarizeUnreadContract, getUnreadSummaryContract } from '../contracts/ai.js';
 import { analysisClient } from '../../ai-analysis/rpc.js';
 import { resolveLlmConfig, type ResolvedLlmConfig } from '../../ai-analysis/llm-settings.js';
 import type { FastifyInstance } from 'fastify';
@@ -16,6 +20,7 @@ import {
 } from '../../ai-analysis/ai-analysis-submission.js';
 import { AiSummaryScheduleScheduler } from '../../ai-analysis/ai-summary-scheduler.js';
 import {
+  HISTORICAL_SUMMARY_MESSAGE_LIMIT,
   loadAiConversation,
   type LoadedAiConversation as LoadedConversation,
 } from '../../ai-analysis/ai-analysis-conversation.js';
@@ -79,6 +84,7 @@ function publicAiAnalysisJob(job: AiAnalysisJob, reused?: boolean): AiAnalysisJo
     promptProfileVersion: job.promptProfileVersion,
     promptProfileName: job.promptProfileName,
   };
+  if (job.unreadSnapshot) response.throughMessageId = job.unreadSnapshot.ids.at(-1);
   if (reused !== undefined) response.reused = reused;
   return response;
 }
@@ -316,6 +322,81 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
     };
     return response;
   });
+
+  registerContractRoute<{ Params: AccountGroupParams }>(
+    app,
+    summarizeUnreadContract,
+    {},
+    async (request, reply) => {
+      const ownerUserId = requirePrincipal(request).userId;
+      const { accountId, groupId } = request.params;
+      const snapshot = await context.db.groups.unreadSnapshot(
+        ownerUserId,
+        accountId,
+        groupId,
+        HISTORICAL_SUMMARY_MESSAGE_LIMIT,
+      );
+      if (!snapshot) return reply.code(404).send(createApiError('GROUP_NOT_FOUND', 'Group not found'));
+      if (!snapshot.total)
+        return reply
+          .code(409)
+          .send(createApiError('NO_UNREAD_MESSAGES', 'This group has no unread messages'));
+      const timezone = context.config.timezone;
+      const first = snapshot.earliest ?? snapshot.latest ?? Math.floor(Date.now() / 1000);
+      // Both workers claim from this durable queue. Persist the exact sampled IDs
+      // together with the job before making it available to either worker.
+      const submission = await submitAiAnalysisJob({
+        body: {
+          accountId,
+          groupId,
+          from: localScheduleClock(first, timezone).date,
+          to: localScheduleClock(snapshot.latest ?? first, timezone).date,
+        },
+        ownerUserId,
+        kind: 'summary',
+        allowSend: false,
+        timeZone: timezone,
+        unreadSnapshot: { ids: snapshot.ids, total: snapshot.total },
+        context,
+        llmConfig: await resolveLlmConfig(context),
+        startJob: (job) => {
+          if (!remote) runtime.startJob(job);
+        },
+      });
+      if (!submission.ok) return reply.code(submission.error.statusCode).send(submission.error.body);
+      return reply.code(202).send(publicAiAnalysisJob(submission.job, submission.reused));
+    },
+  );
+  registerContractRoute<{ Params: AiAnalysisJobParams }>(
+    app,
+    getUnreadSummaryContract,
+    {},
+    async (request, reply) => {
+      const summary = await context.db.aiAnalysisJobs.unreadSummaryForOwner(
+        request.params.id,
+        requirePrincipal(request).userId,
+      );
+      if (!summary)
+        return reply.code(404).send(createApiError('AI_ANALYSIS_JOB_NOT_FOUND', 'Unread summary not found'));
+      const { job, throughMessageId } = summary;
+      const result = publicAiAnalysisJob(job);
+      result.throughMessageId = throughMessageId;
+      if (job.content && job.status === 'succeeded') {
+        const ids = new Set(
+          messageReferenceSegments(job.content).flatMap((s) => (s.messageId ? [s.messageId] : [])),
+        );
+        result.citations = Array.from(ids, (messageId) => ({
+          messageId,
+          url: buildPublicMessageUrl(context.config.publicBaseUrl, {
+            accountId: job.accountId,
+            groupId: job.groupId,
+            messageId,
+          }),
+        }));
+      }
+      return result;
+    },
+  );
 
   registerContractRoute<{ Body: AiConversationBody }>(app, aiSummaryContract, {}, async (request, reply) => {
     const llmConfig: ResolvedLlmConfig = await resolveLlmConfig(context);

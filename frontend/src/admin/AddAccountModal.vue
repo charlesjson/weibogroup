@@ -45,8 +45,10 @@ const session = ref<Session | null>(null);
 const errorMsg = ref('');
 const busy = ref(false);
 const verificationDrag = ref<{ pointerId: number; points: VerificationPoint[]; moved: boolean } | null>(null);
+const nowSec = ref(Math.floor(Date.now() / 1000));
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 let pollController: AbortController | undefined;
+let cooldownTimer: ReturnType<typeof setInterval> | null = null;
 
 const statusText = computed(
   (): Record<string, string> => ({
@@ -65,8 +67,29 @@ const statusText = computed(
 const resendCooldownSeconds = computed(() => {
   const requestedAt = session.value?.codeRequestedAt ?? 0;
   if (!requestedAt) return 0;
-  return Math.max(0, requestedAt + 60 - Math.floor(Date.now() / 1000));
+  return Math.max(0, requestedAt + 60 - nowSec.value);
 });
+
+function stopCooldownTimer(): void {
+  if (cooldownTimer !== null) {
+    clearInterval(cooldownTimer);
+    cooldownTimer = null;
+  }
+}
+
+watch(
+  () => [props.open, session.value?.status, session.value?.codeRequestedAt] as const,
+  ([open, status, requestedAt]) => {
+    stopCooldownTimer();
+    if (!open || status !== 'awaiting_code' || !requestedAt) return;
+    nowSec.value = Math.floor(Date.now() / 1000);
+    if (requestedAt + 60 <= nowSec.value) return;
+    cooldownTimer = setInterval(() => {
+      nowSec.value = Math.floor(Date.now() / 1000);
+      if (requestedAt + 60 <= nowSec.value) stopCooldownTimer();
+    }, 1000);
+  },
+);
 
 const resendLabel = computed(() =>
   resendCooldownSeconds.value > 0
@@ -295,16 +318,30 @@ async function cancelActiveSession(): Promise<void> {
   await cancelOnboardingSession(active.id).catch(() => undefined);
 }
 
+function onModalKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && props.open) {
+    event.preventDefault();
+    void close();
+  }
+}
+
 watch(
   () => props.open,
   (open) => {
-    if (!open) {
+    if (open) {
+      window.addEventListener('keydown', onModalKeydown);
+    } else {
+      window.removeEventListener('keydown', onModalKeydown);
+      stopCooldownTimer();
       void cancelActiveSession();
       reset();
     }
   },
+  { immediate: true },
 );
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onModalKeydown);
+  stopCooldownTimer();
   stopPolling();
   void cancelActiveSession();
 });

@@ -780,6 +780,11 @@ and requires `api:write`. Reads through archive tools leave the position intact.
 `getMessageWindow` accepts an optional `afterMessageTime` (Unix seconds) alongside
 `afterMessageId` to resume even if the anchor has since been removed.
 
+Agents call `getUnreadMessages(accountId, groupId)` with `api:read` to read the caller’s
+unread messages. Follow `nextCursor` to the end, then summarize the returned text in the
+calling model and cite the supplied message URLs. Reading preserves the group cursor.
+The Viewer’s own summary button uses the configured server model.
+
 #### Chat WebSocket for native clients
 
 Connect to `wss://<viewer-host>/api/v1/chat/ws` with the same
@@ -811,6 +816,7 @@ External AI endpoints with their OpenAPI operation IDs:
 |-------------|----------|---------|
 | `listAccounts` | `GET /api/v1/accounts` | Cursor-page monitored accounts and their group/message totals. Start discovery here. |
 | `listGroups` | `GET /api/v1/groups` | Cursor-page groups with message coverage and crawl-gap flags (`hasOpenGap`, `openGapCount`). |
+| `getUnreadMessages` | `GET /api/v1/accounts/:accountId/groups/:groupId/unread-messages` | Read one page of unread evidence with source links. |
 | `markGroupRead` | `POST /api/v1/accounts/:accountId/groups/:groupId/read-position` | Advance the owner’s group reading position and return the remaining unread count. |
 | `listGroupMembers` | `GET /api/v1/accounts/:accountId/groups/:groupId/members` | Offset-page stored member profiles for one account/group pair. |
 | `listUsers` | `GET /api/v1/users` | Offset-page scraped profiles in the Token owner's data, optionally narrowed by account/group membership. |

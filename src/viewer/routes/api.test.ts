@@ -505,7 +505,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(spec.components?.securitySchemes?.[AI_BEARER_SECURITY_SCHEME]?.scheme, 'bearer');
 
     const operations = Object.values(spec.paths).flatMap((path) => Object.values(path));
-    assert.equal(operations.length, 52, 'AI OpenAPI includes group reading positions');
+    assert.equal(operations.length, 53, 'AI OpenAPI includes unread message reads');
     const operationIds = operations.map((operation) => operation.operationId);
     assert.ok(
       operationIds.every(

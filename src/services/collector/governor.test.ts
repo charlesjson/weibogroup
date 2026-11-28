@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { WeiboApiError } from '../../weibo/api.js';
 import { ScriptedWeiboGateway, rawWeiboMessage } from '../../testing/fake-weibo.js';
-import { AccountSessionGovernor, GovernorPausedError, type GovernorClock, withGovernor } from './governor.js';
+import {
+  AccountSessionGovernor,
+  GovernorAbortedError,
+  GovernorPausedError,
+  type GovernorClock,
+  withGovernor,
+} from './governor.js';
 
 class ManualClock implements GovernorClock {
   current = 0;
@@ -506,5 +512,75 @@ describe('AccountSessionGovernor', () => {
     await governor.acquire('job');
     const { waitedMs } = await governor.acquire('job');
     assert.ok(waitedMs <= 4000, `expected capped slowdown after rollback, waited ${waitedMs}ms`);
+  });
+
+  test('acquire aborts promptly when shouldStop triggers during wait', async () => {
+    let stop = false;
+    const governor = new AccountSessionGovernor({
+      mode: 'enforce',
+      burst: 1,
+      refillIntervalMs: 10_000,
+      latestHeadroom: 0,
+      jitterRatio: 0,
+      shouldStop: () => stop,
+    });
+    await governor.acquire('job');
+    const started = Date.now();
+    const timer = setTimeout(() => {
+      stop = true;
+    }, 30);
+    try {
+      await assert.rejects(() => governor.acquire('job'), GovernorAbortedError);
+    } finally {
+      clearTimeout(timer);
+    }
+    assert.ok(Date.now() - started < 2_000, 'acquire must abort promptly on shutdown');
+  });
+
+  test('execute aborts with GovernorPausedError if breaker opens while waiting for tokens', async () => {
+    const governor = new AccountSessionGovernor({
+      mode: 'enforce',
+      burst: 1,
+      refillIntervalMs: 10_000,
+      latestHeadroom: 0,
+      cooldownBaseMs: 60_000,
+      jitterRatio: 0,
+    });
+    await governor.acquire('job');
+    const started = Date.now();
+    const timer = setTimeout(() => {
+      governor.recordOutcome('latest', 'auth');
+    }, 30);
+    try {
+      await assert.rejects(
+        () => governor.execute('job', async () => 'should not run'),
+        GovernorPausedError,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+    assert.ok(Date.now() - started < 2_000, 'execute must not sleep through breaker cooldown');
+  });
+
+  test('needs-login blocks direct acquire even after cooldown elapses', async () => {
+    let stop = false;
+    const clock = new ManualClock();
+    const governor = new AccountSessionGovernor({
+      mode: 'enforce',
+      cooldownBaseMs: 1000,
+      cooldownMaxMs: 5000,
+      jitterRatio: 0,
+      clock,
+      shouldStop: () => stop,
+    });
+    governor.recordConfirmedAuthFailure();
+    clock.advance(10_000);
+    const originalSleep = clock.sleep.bind(clock);
+    clock.sleep = async (ms) => {
+      await originalSleep(ms);
+      stop = true;
+    };
+    await assert.rejects(() => governor.acquire('latest'), GovernorAbortedError);
+    assert.deepEqual(clock.sleeps, [1000], 'needs-login must not release ordinary acquire at cooldown expiry');
   });
 });

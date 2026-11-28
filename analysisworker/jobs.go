@@ -35,7 +35,8 @@ type window struct {
 type job struct {
 	id, owner, account, group, kind, from, to, question, prompt, template, zone, lease string
 	version, attempt                                                                   int
-	write                                                                              bool
+	write, unread                                                                      bool
+	snapshotCount                                                                      int
 }
 type failure struct{ code, detail string }
 
@@ -153,7 +154,7 @@ func (w *worker) Submit(ctx context.Context, r *pb.SubmitRequest) (reply *pb.Sub
 		}
 		err = tx.QueryRowContext(ctx, "SELECT id FROM ai_analysis_jobs WHERE owner_user_id=$1 AND schedule_run_id=$2", r.OwnerUserId, r.ScheduleRunId).Scan(&existing)
 	} else {
-		err = tx.QueryRowContext(ctx, `SELECT id FROM ai_analysis_jobs WHERE owner_user_id=$1 AND account_id=$2 AND group_id=$3 AND from_date=$4 AND to_date=$5 AND kind=$6 AND question IS NOT DISTINCT FROM nullif($7,'') AND summary_prompt IS NOT DISTINCT FROM nullif($8,'') AND prompt_template_id=$9 AND prompt_template_version=1 AND prompt_profile_id IS NOT DISTINCT FROM nullif($10,'') AND prompt_profile_version IS NOT DISTINCT FROM $11::int AND time_zone IS NOT DISTINCT FROM nullif($12,'') AND allow_send=$13 AND schedule_run_id IS NULL AND status IN ('running','queued') ORDER BY created_at DESC,id DESC LIMIT 1`, args[:13]...).Scan(&existing)
+		err = tx.QueryRowContext(ctx, `SELECT id FROM ai_analysis_jobs WHERE owner_user_id=$1 AND account_id=$2 AND group_id=$3 AND from_date=$4 AND to_date=$5 AND kind=$6 AND question IS NOT DISTINCT FROM nullif($7,'') AND summary_prompt IS NOT DISTINCT FROM nullif($8,'') AND prompt_template_id=$9 AND prompt_template_version=1 AND prompt_profile_id IS NOT DISTINCT FROM nullif($10,'') AND prompt_profile_version IS NOT DISTINCT FROM $11::int AND time_zone IS NOT DISTINCT FROM nullif($12,'') AND allow_send=$13 AND unread_snapshot IS NULL AND schedule_run_id IS NULL AND status IN ('running','queued') ORDER BY created_at DESC,id DESC LIMIT 1`, args[:13]...).Scan(&existing)
 	}
 	if err == nil {
 		return &pb.SubmitReply{JobId: existing, Reused: true}, nil
@@ -228,7 +229,7 @@ func (w *worker) claim(ctx context.Context, limit int) (job, error) {
 		return j, err
 	}
 	err = tx.QueryRowContext(ctx, `WITH picked AS (SELECT id FROM ai_analysis_jobs WHERE status='queued' AND (SELECT count(*) FROM ai_analysis_jobs WHERE status='running')<$1 ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
- UPDATE ai_analysis_jobs j SET status='running',claim_token=$2,run_attempts=run_attempts+1,started_at=extract(epoch from now())::int,updated_at=extract(epoch from now())::int,error=NULL,error_code=NULL FROM picked WHERE picked.id=j.id RETURNING j.id,owner_user_id,account_id,group_id,kind,from_date,to_date,coalesce(question,''),coalesce(summary_prompt,''),prompt_template_id,prompt_template_version,coalesce(time_zone,''),allow_send=1,run_attempts,claim_token`, limit, uuid.NewString()).Scan(&j.id, &j.owner, &j.account, &j.group, &j.kind, &j.from, &j.to, &j.question, &j.prompt, &j.template, &j.version, &j.zone, &j.write, &j.attempt, &j.lease)
+ UPDATE ai_analysis_jobs j SET status='running',claim_token=$2,run_attempts=run_attempts+1,started_at=extract(epoch from now())::int,updated_at=extract(epoch from now())::int,error=NULL,error_code=NULL FROM picked WHERE picked.id=j.id RETURNING j.id,owner_user_id,account_id,group_id,kind,from_date,to_date,coalesce(question,''),coalesce(summary_prompt,''),prompt_template_id,prompt_template_version,coalesce(time_zone,''),allow_send=1,run_attempts,claim_token,unread_snapshot IS NOT NULL,message_count`, limit, uuid.NewString()).Scan(&j.id, &j.owner, &j.account, &j.group, &j.kind, &j.from, &j.to, &j.question, &j.prompt, &j.template, &j.version, &j.zone, &j.write, &j.attempt, &j.lease, &j.unread, &j.snapshotCount)
 	if err != nil {
 		return j, err
 	}

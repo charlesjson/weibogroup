@@ -33,7 +33,12 @@ export function createAccountMaintenance(options: {
   governor: AccountSessionGovernor;
   publisher: EventPublisher;
   log: Logger;
-}): { runPass(): Promise<void>; lastSuccessfulPollAt(): number | undefined } {
+  shouldStop?: () => boolean;
+}): {
+  runPass(): Promise<void>;
+  lastSuccessfulPollAt(): number | undefined;
+  stop(): Promise<void>;
+} {
   const {
     db,
     config,
@@ -45,6 +50,9 @@ export function createAccountMaintenance(options: {
     publisher,
     log,
   } = options;
+  let stopped = false;
+  const isStopped = () => stopped || Boolean(options.shouldStop?.());
+  let sessionRefreshInFlight: Promise<void> | undefined;
   const effectiveAccountId = runtimeAccount.id;
   const SESSION_REFRESH_INTERVAL_MS = 20 * 60 * 1000;
   // A stall longer than this (worker alive but not polling) triggers a recovery
@@ -140,12 +148,22 @@ export function createAccountMaintenance(options: {
 
     if (now >= nextSessionRefreshAt) {
       nextSessionRefreshAt = now + SESSION_REFRESH_INTERVAL_MS;
-      if (!governor.shouldPauseBackgroundWork()) {
-        await governor
-          .execute('job', () =>
-            refreshSessionViaWeibo(ctx, db, effectiveAccountId, log, SESSION_REFRESH_INTERVAL_MS),
-          )
-          .catch(() => undefined);
+      if (!governor.shouldPauseBackgroundWork() && !sessionRefreshInFlight && !isStopped()) {
+        // Run browser session keep-alive on a dedicated background tab so its
+        // 25-50 s human-like browsing never blocks interactive 5 s commands or
+        // history quanta in the main acquisition loop.
+        sessionRefreshInFlight = refreshSessionViaWeibo(
+          ctx,
+          db,
+          effectiveAccountId,
+          log,
+          SESSION_REFRESH_INTERVAL_MS,
+          isStopped,
+        )
+          .catch(() => undefined)
+          .finally(() => {
+            sessionRefreshInFlight = undefined;
+          });
       }
     }
 
@@ -162,7 +180,7 @@ export function createAccountMaintenance(options: {
           'governor auth probe failed',
         );
         const recovered = await recoverSessionAfterProbeFailure(governor, error, {
-          refreshSession: () => refreshLoginSession(page, config),
+          refreshSession: () => refreshLoginSession(page, config, isStopped),
           syncCookies: () => syncAccountCookies(db, ctx, effectiveAccountId, log),
           queryPrimaryInfo: () => queryPrimaryInfo(page),
         });
@@ -201,5 +219,12 @@ export function createAccountMaintenance(options: {
     }
   };
 
-  return { runPass, lastSuccessfulPollAt: () => lastPollOkAt };
+  return {
+    runPass,
+    lastSuccessfulPollAt: () => lastPollOkAt,
+    async stop(): Promise<void> {
+      stopped = true;
+      await sessionRefreshInFlight?.catch(() => undefined);
+    },
+  };
 }

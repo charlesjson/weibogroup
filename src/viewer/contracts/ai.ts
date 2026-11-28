@@ -31,6 +31,8 @@ export interface AiAnalysisJobResponse {
   id: string;
   /** Present on POST submission responses; GET exposes the durable job state only. */
   reused?: boolean;
+  throughMessageId?: string;
+  citations?: Array<{ messageId: string; url: string }>;
   kind: AiAnalysisJobKind;
   status: AiAnalysisJobStatus;
   question: string | null;
@@ -211,6 +213,17 @@ export const aiAnalysisJobResponseSchema: Record<string, unknown> = {
   properties: {
     id: { type: 'string' },
     reused: { type: 'boolean' },
+    citations: {
+      type: 'array',
+      description: 'Source links in a completed unread summary.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['messageId', 'url'],
+        properties: { messageId: { type: 'string' }, url: { type: 'string' } },
+      },
+    },
+    throughMessageId: { type: 'string', description: 'Last message in the unread snapshot.' },
     kind: { type: 'string', enum: ['summary', 'ask'] },
     status: { type: 'string', enum: ['queued', 'running', 'succeeded', 'failed'] },
     question: { anyOf: [{ type: 'string' }, { type: 'null' }] },
@@ -564,7 +577,42 @@ export const listAiSummaryScheduleRunsContract = defineRouteContract({
   },
 });
 
+export const summarizeUnreadContract = defineRouteContract({
+  method: 'POST',
+  path: '/api/ui/accounts/:accountId/groups/:groupId/unread-summary',
+  schema: {
+    hide: true,
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId', 'groupId'],
+      properties: {
+        accountId: { type: 'string', minLength: 1, maxLength: 512 },
+        groupId: { type: 'string', minLength: 1, maxLength: 512 },
+      },
+    },
+    response: {
+      202: aiAnalysisJobResponseSchema,
+      404: apiErrorSchema,
+      409: apiErrorSchema,
+      429: apiErrorSchema,
+      503: apiErrorSchema,
+    },
+  },
+});
+export const getUnreadSummaryContract = defineRouteContract({
+  method: 'GET',
+  path: '/api/ui/ai/unread-summaries/:id',
+  schema: {
+    hide: true,
+    params: aiJobIdParamsSchema,
+    response: { 200: aiAnalysisJobResponseSchema, 404: apiErrorSchema },
+  },
+});
+
 export const aiContracts = [
+  summarizeUnreadContract,
+  getUnreadSummaryContract,
   aiContextContract,
   aiSummaryContract,
   aiAskContract,

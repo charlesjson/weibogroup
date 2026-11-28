@@ -1,0 +1,1 @@
+ALTER TABLE "ai_analysis_jobs" ADD COLUMN "unread_snapshot" jsonb;

@@ -399,6 +399,31 @@ export class GroupsRepo {
     };
   }
 
+  // Capture membership, head/tail sampling and date labels in one PostgreSQL snapshot.
+  async unreadSnapshot(owner: string, accountId: string, groupId: string, limit: number) {
+    const order = sql`coalesce(m.message_time,0), ${messageIdOrderExpr(sql`m.message_id`)}, m.message_id`;
+    const result = await this.db.execute<{
+      ids: string[];
+      total: number;
+      earliest: number | null;
+      latest: number | null;
+    }>(sql`
+      SELECT sample.* FROM groups
+      JOIN accounts ON accounts.account_id = groups.account_id
+      LEFT JOIN group_read_positions ON ${readScope}
+      CROSS JOIN LATERAL (
+        SELECT coalesce(array_agg(message_id ORDER BY position), ARRAY[]::text[]) AS ids,
+          coalesce(max(total),0)::int AS total, min(message_time) AS earliest, max(message_time) AS latest
+        FROM (
+          SELECT m.message_id, m.message_time, row_number() OVER (ORDER BY ${order}) AS position,
+            count(*) OVER () AS total FROM messages m WHERE ${unreadRange}
+        ) ranked
+        WHERE position <= ${Math.ceil(limit / 2)} OR position > total - ${Math.floor(limit / 2)}
+      ) sample
+      WHERE accounts.owner_user_id = ${owner} AND groups.account_id = ${accountId} AND groups.group_id = ${groupId}`);
+    return result.rows[0];
+  }
+
   async readState(owner: string, accountId: string, groupId: string) {
     const [row] = await this.db
       .select(readFields)
@@ -1381,8 +1406,14 @@ export class GroupsRepo {
             OR lease_expires_at > clock.now_epoch + ${suspiciousLeaseSeconds}
           )
         ORDER BY
-          CASE WHEN status = 'canceling' THEN 0 WHEN job_kind = 'catchup' THEN 1 ELSE 2 END,
-          created_at ASC, id ASC
+          CASE
+            WHEN status = 'canceling' THEN 0
+            WHEN job_kind = 'catchup' THEN 1
+            WHEN job_kind = 'manual' THEN 2
+            WHEN job_kind IN ('initial-backfill', 'backfill') THEN 3
+            ELSE 4
+          END,
+          next_run_at ASC, updated_at ASC, id ASC
         FOR UPDATE SKIP LOCKED LIMIT 1
       )
       UPDATE history_jobs
@@ -1578,25 +1609,26 @@ export class GroupsRepo {
    * closes that gap. The `lease_owner IS NULL OR lease_expires_at <= now` guard
    * leaves any actively-processing job to the quantum, so the two never race.
    */
-  async expireOverdueDurationJobs(
-    accountId: string,
-    now = Math.floor(Date.now() / 1000),
-  ): Promise<HistoryJobRecord[]> {
+  async expireOverdueDurationJobs(accountId: string, now?: number): Promise<HistoryJobRecord[]> {
     const result = await this.db.execute(sql`
+      WITH clock AS (
+        SELECT coalesce(${now === undefined ? null : Math.floor(now)}::bigint, ${nowEpochSql}) AS now_epoch
+      )
       UPDATE history_jobs
       SET status = 'succeeded',
           completion_reason = 'duration',
           lease_owner = NULL,
           lease_expires_at = NULL,
-          finished_at = ${now},
-          updated_at = ${now}
+          finished_at = clock.now_epoch,
+          updated_at = clock.now_epoch
+      FROM clock
       WHERE account_id = ${accountId}
         AND status = 'running'
         AND job_kind <> 'catchup'
         AND duration_seconds > 0
         AND started_at IS NOT NULL
-        AND started_at + duration_seconds <= ${now}
-        AND (lease_owner IS NULL OR lease_expires_at <= ${now})
+        AND started_at + duration_seconds <= clock.now_epoch
+        AND (lease_owner IS NULL OR lease_expires_at <= clock.now_epoch)
       RETURNING id
     `);
     const ids = result.rows

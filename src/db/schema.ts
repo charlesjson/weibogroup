@@ -179,6 +179,7 @@ export const aiAnalysisJobs = pgTable(
     question: text('question'),
     /** Optional user-supplied focus/format instruction for a summary job. */
     summaryPrompt: text('summary_prompt'),
+    unreadSnapshot: jsonb('unread_snapshot').$type<{ ids: string[]; total: number }>(),
     promptTemplateId: text('prompt_template_id').notNull(),
     promptTemplateVersion: integer('prompt_template_version').notNull(),
     promptProfileId: text('prompt_profile_id'),

@@ -7,6 +7,7 @@ import { formatNumber, formatTime } from '../utils/format';
 import { createLatestTask } from '../utils/latest-task';
 import { localizedError } from '../utils/api';
 import AccountGroupFilter from './AccountGroupFilter.vue';
+import { requestConfirm } from './confirm-dialog';
 
 const props = defineProps<{ accounts: Account[]; groupsByAccount: Map<string, Group[]> }>();
 const { t } = useI18n({ useScope: 'global' });
@@ -103,7 +104,10 @@ async function restoreSelected(): Promise<void> {
 
 async function purgeSelected(): Promise<void> {
   const keys = selectedKeys();
-  if (keys.length === 0 || !window.confirm(t('admin.ui.trash.confirmPurgeSelected', { count: keys.length })))
+  if (
+    keys.length === 0 ||
+    !(await requestConfirm(t('admin.ui.trash.confirmPurgeSelected', { count: keys.length })))
+  )
     return;
   busy.value = true;
   try {
@@ -117,7 +121,11 @@ async function purgeSelected(): Promise<void> {
 }
 
 async function restoreScope(): Promise<void> {
-  if (!accountId.value || !window.confirm(t('admin.ui.trash.confirmRestoreScope'))) return;
+  if (
+    !accountId.value ||
+    !(await requestConfirm({ message: t('admin.ui.trash.confirmRestoreScope'), danger: false }))
+  )
+    return;
   busy.value = true;
   try {
     await restoreTrash({ accountId: accountId.value, groupId: groupId.value || undefined });
@@ -128,7 +136,7 @@ async function restoreScope(): Promise<void> {
 }
 
 async function purgeScope(): Promise<void> {
-  if (!accountId.value || !window.confirm(t('admin.ui.trash.confirmPurgeScope'))) return;
+  if (!accountId.value || !(await requestConfirm(t('admin.ui.trash.confirmPurgeScope')))) return;
   busy.value = true;
   try {
     await purgeTrash({ accountId: accountId.value, groupId: groupId.value || undefined });

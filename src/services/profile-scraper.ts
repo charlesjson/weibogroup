@@ -563,17 +563,23 @@ export async function runProfileSyncBatch(
   if (batchUids.length === 0) return { done: true };
 
   let weiboPage: Page | undefined;
+  const usesReusablePage = typeof controls?.acquireWeiboPage === 'function';
+  let pageBroken = false;
   let processed = 0;
   const deadlineController = new AbortController();
   try {
     await withDeadline(
       (async () => {
-        weiboPage = await page.context().newPage();
-        await weiboPage.goto('https://weibo.com', {
-          waitUntil: 'domcontentloaded',
-          timeout: Math.min(PROFILE_NAVIGATION_TIMEOUT_MS, quantumDeadlineMs),
-        });
-        await weiboPage.waitForTimeout(1000);
+        if (usesReusablePage) {
+          weiboPage = await controls!.acquireWeiboPage!();
+        } else {
+          weiboPage = await page.context().newPage();
+          await weiboPage.goto('https://weibo.com', {
+            waitUntil: 'domcontentloaded',
+            timeout: Math.min(PROFILE_NAVIGATION_TIMEOUT_MS, quantumDeadlineMs),
+          });
+          await weiboPage.waitForTimeout(1000);
+        }
         await scrapeUserProfiles(
           db,
           weiboPage,
@@ -593,7 +599,9 @@ export async function runProfileSyncBatch(
       'profile scrape batch',
       async () => {
         deadlineController.abort();
-        await weiboPage?.close();
+        pageBroken = true;
+        if (!usesReusablePage) await weiboPage?.close();
+        else await controls?.releaseWeiboPage?.(true);
       },
     );
   } catch (error) {
@@ -613,13 +621,26 @@ export async function runProfileSyncBatch(
         next: { phase: 'scrape', uids: batch.uids, index: batch.index + processed },
       };
     }
+    pageBroken = true;
+    if (processed > 0) {
+      controls?.onPartialProgress?.({
+        phase: 'scrape',
+        uids: batch.uids,
+        index: batch.index + processed,
+      });
+    }
     throw error;
   } finally {
-    await weiboPage?.close().catch(() => undefined);
+    if (usesReusablePage) {
+      await controls?.releaseWeiboPage?.(pageBroken).catch(() => undefined);
+    } else {
+      await weiboPage?.close().catch(() => undefined);
+    }
   }
 
   const nextIndex = batch.index + batchUids.length;
   if (nextIndex >= batch.uids.length) {
+    if (usesReusablePage) await controls?.releaseWeiboPage?.(true).catch(() => undefined);
     log.info({ accountId, group: group.name, total: batch.uids.length }, 'profile sync done (batched)');
     return { done: true };
   }

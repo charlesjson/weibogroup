@@ -20,6 +20,7 @@ import type { Account, Group } from '../types';
 import { localizedError } from '../utils/api';
 import AiAnswer from '../components/AiAnswer.vue';
 import AccountGroupFilter from './AccountGroupFilter.vue';
+import { requestConfirm } from './confirm-dialog';
 
 interface AiSummaryScheduleDraft {
   time: string;
@@ -113,7 +114,7 @@ async function setPromptDefault(profile: AiPromptProfile): Promise<void> {
   }
 }
 async function removePromptProfile(profile: AiPromptProfile): Promise<void> {
-  if (!window.confirm(t('admin.ui.aiSchedules.confirmDeleteProfile', { name: profile.name }))) return;
+  if (!(await requestConfirm(t('admin.ui.aiSchedules.confirmDeleteProfile', { name: profile.name })))) return;
   try {
     profileSaving.value = true;
     await deleteAiPromptProfile(profile.id);

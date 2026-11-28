@@ -3,12 +3,79 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import type { ChatDatabase } from '../db/index.js';
 import { createTestDatabase } from '../db/testing.js';
-import { acquireHistoryCrawlerAccountLease, historyCrawlerPageSize } from './history-crawl-core.js';
+import {
+  acquireHistoryCrawlerAccountLease,
+  historyCrawlerPageSize,
+  startAccountLeaseHeartbeat,
+} from './history-crawl-core.js';
 
 test('history crawler rejects page sizes above the upstream limit', () => {
   assert.equal(historyCrawlerPageSize('simple', 100, 20), 20);
   assert.equal(historyCrawlerPageSize('full', 50, 20), 50);
   assert.throws(() => historyCrawlerPageSize('full', 51, 20), /page-size must be an integer from 1 to 50/);
+});
+
+test('lease heartbeat renews periodically and signals lease loss on steal or TTL timeout', async () => {
+  let renewals = 0;
+  let lostReason: string | undefined;
+  let fakeNow = 0;
+
+  const heartbeat = startAccountLeaseHeartbeat(
+    {
+      leaseKey: 'cfg-hb',
+      ttlSeconds: 1,
+      renew: async () => {
+        renewals += 1;
+        if (renewals === 1) return true;
+        return false;
+      },
+    },
+    {
+      intervalMs: 15,
+      now: () => fakeNow,
+      onLeaseLost: (reason) => {
+        lostReason = reason;
+      },
+    },
+  );
+  try {
+    for (let i = 0; i < 40 && !lostReason; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(renewals, 2);
+    assert.equal(heartbeat.isLeaseHeld(), false);
+    assert.match(lostReason ?? '', /claimed by another worker/);
+  } finally {
+    await heartbeat.stop();
+  }
+
+  let errorLostReason: string | undefined;
+  const errorHeartbeat = startAccountLeaseHeartbeat(
+    {
+      leaseKey: 'cfg-err',
+      ttlSeconds: 1,
+      renew: async () => {
+        fakeNow += 1_500;
+        throw new Error('pg unavailable');
+      },
+    },
+    {
+      intervalMs: 15,
+      now: () => fakeNow,
+      onLeaseLost: (reason) => {
+        errorLostReason = reason;
+      },
+    },
+  );
+  try {
+    for (let i = 0; i < 40 && !errorLostReason; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(errorHeartbeat.isLeaseHeld(), false);
+    assert.match(errorLostReason ?? '', /failed past TTL/);
+  } finally {
+    await errorHeartbeat.stop();
+  }
 });
 
 describe('history crawler account lease', () => {

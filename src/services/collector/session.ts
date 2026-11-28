@@ -4,7 +4,7 @@ import type { AppConfig } from '../../config.js';
 import { ChatDatabase } from '../../db/index.js';
 import { rootLogger, type Logger } from '../../logger.js';
 import { queryPrimaryInfo, WeiboApiError } from '../../weibo/api.js';
-import { gotoWithRetry } from '../../utils/navigation.js';
+import { gotoWithRetry, sleepInterruptibly } from '../../utils/navigation.js';
 import { randInt } from '../../utils/random.js';
 import { isRecord } from '../../utils/helpers.js';
 import type { RuntimeAccount } from './types.js';
@@ -75,7 +75,12 @@ async function collectWeiboPostUrls(page: Page): Promise<string[]> {
   `);
 }
 
-async function browseRandomWeiboPosts(page: Page, log: Logger): Promise<number> {
+async function browseRandomWeiboPosts(
+  page: Page,
+  log: Logger,
+  shouldStop?: () => boolean,
+): Promise<number> {
+  if (shouldStop?.()) return 0;
   const postUrls = shuffle(await collectWeiboPostUrls(page));
   if (postUrls.length === 0) return 0;
 
@@ -83,10 +88,11 @@ async function browseRandomWeiboPosts(page: Page, log: Logger): Promise<number> 
   let visited = 0;
 
   for (const postUrl of postUrls.slice(0, visitCount)) {
+    if (shouldStop?.()) break;
     try {
       await page.goto(postUrl, { waitUntil: 'domcontentloaded', timeout: 15000 });
       visited += 1;
-      await page.waitForTimeout(randomInt(2000, 5000));
+      if (!(await sleepInterruptibly(randomInt(2000, 5000), shouldStop))) break;
     } catch (error) {
       log.warn(
         { err: error instanceof Error ? error.message : String(error), postUrl },
@@ -99,30 +105,51 @@ async function browseRandomWeiboPosts(page: Page, log: Logger): Promise<number> 
 }
 
 /**
- * Re-run the same browser navigation used by headless startup login recovery.
+ * Re-run the browser cookie refresh used by headless startup login recovery.
  *
- * This helper deliberately lets navigation/wait errors escape.  Startup wraps
- * it in `tryRefreshLoginSession` because startup can continue waiting for a
- * manual login, while runtime session recovery must know that refresh failed
- * and keep the governor degraded instead of reporting a false recovery.
+ * Uses a dedicated temporary page in the same BrowserContext so concurrent
+ * in-page requests on the shared chat page (latest polls / FID metadata) are
+ * never disrupted by navigating the chat page away from api.weibo.com.
  */
-export async function refreshLoginSession(page: Page, config: AppConfig): Promise<void> {
+export async function refreshLoginSession(
+  page: Page,
+  config: AppConfig,
+  shouldStop?: () => boolean,
+): Promise<void> {
   collectorLog.info('chat UI visible but API auth failed — refreshing Weibo session');
+  if (typeof page.context === 'function') {
+    let refreshPage: Page | undefined;
+    try {
+      refreshPage = await page.context().newPage();
+      await refreshPage.goto('https://weibo.com', { waitUntil: 'domcontentloaded', timeout: 15000 });
+      if (!(await sleepInterruptibly(randomInt(4000, 8000), shouldStop))) return;
+      await gotoWithRetry(refreshPage, config.chatUrl, 3, 'collector-login-refresh', shouldStop);
+      await sleepInterruptibly(randomInt(3000, 6000), shouldStop);
+      return;
+    } finally {
+      await refreshPage?.close().catch(() => undefined);
+    }
+  }
   await page.goto('https://weibo.com', { waitUntil: 'domcontentloaded', timeout: 15000 });
-  await page.waitForTimeout(randomInt(4000, 8000));
-  await gotoWithRetry(page, config.chatUrl, 3, 'collector-login-refresh');
-  await page.waitForTimeout(randomInt(3000, 6000));
+  if (!(await sleepInterruptibly(randomInt(4000, 8000), shouldStop))) return;
+  await gotoWithRetry(page, config.chatUrl, 3, 'collector-login-refresh', shouldStop);
+  await sleepInterruptibly(randomInt(3000, 6000), shouldStop);
 }
 
-async function tryRefreshLoginSession(page: Page, config: AppConfig): Promise<void> {
+async function tryRefreshLoginSession(
+  page: Page,
+  config: AppConfig,
+  shouldStop?: () => boolean,
+): Promise<void> {
   try {
-    await refreshLoginSession(page, config);
+    await refreshLoginSession(page, config, shouldStop);
   } catch (err) {
     collectorLog.warn(
       { err: err instanceof Error ? err.message : String(err) },
       'Weibo session refresh during login failed',
     );
-    await gotoWithRetry(page, config.chatUrl, 2, 'collector-login-refresh-recover').catch(
+    if (shouldStop?.()) return;
+    await gotoWithRetry(page, config.chatUrl, 2, 'collector-login-refresh-recover', shouldStop).catch(
       (recoverErr: unknown) => {
         collectorLog.warn(
           { err: recoverErr instanceof Error ? recoverErr.message : String(recoverErr) },
@@ -146,8 +173,12 @@ export function summarizePrimaryInfo(primary: unknown): Record<string, unknown> 
   };
 }
 
-export async function waitForLogin(page: Page, config: AppConfig): Promise<void> {
-  await gotoWithRetry(page, config.chatUrl, 6, 'collector');
+export async function waitForLogin(
+  page: Page,
+  config: AppConfig,
+  shouldStop?: () => boolean,
+): Promise<void> {
+  await gotoWithRetry(page, config.chatUrl, 6, 'collector', shouldStop);
 
   // Headless: SPA may take a few seconds to render after navigation, so we retry
   // a handful of times before giving up. Headed: wait up to ~9 min for manual login.
@@ -155,6 +186,7 @@ export async function waitForLogin(page: Page, config: AppConfig): Promise<void>
   let silentRefreshAttempted = false;
 
   for (let i = 0; i < maxRetries; i += 1) {
+    if (shouldStop?.()) throw new Error('Stopped while waiting for Weibo login.');
     const bodyText = await page
       .locator('body')
       .innerText({ timeout: 3000 })
@@ -166,7 +198,7 @@ export async function waitForLogin(page: Page, config: AppConfig): Promise<void>
         collectorLog.info({ primary: summarizePrimaryInfo(primary) }, 'chat UI visible but API auth failed');
         if (config.headless && !silentRefreshAttempted) {
           silentRefreshAttempted = true;
-          await tryRefreshLoginSession(page, config);
+          await tryRefreshLoginSession(page, config, shouldStop);
           continue;
         }
       } catch (err) {
@@ -176,7 +208,7 @@ export async function waitForLogin(page: Page, config: AppConfig): Promise<void>
         );
         if (config.headless && !silentRefreshAttempted) {
           silentRefreshAttempted = true;
-          await tryRefreshLoginSession(page, config);
+          await tryRefreshLoginSession(page, config, shouldStop);
           continue;
         }
       }
@@ -187,7 +219,9 @@ export async function waitForLogin(page: Page, config: AppConfig): Promise<void>
       );
     }
     collectorLog.info('waiting for Weibo login in the browser window');
-    await page.waitForTimeout(3000);
+    if (!(await sleepInterruptibly(3000, shouldStop))) {
+      throw new Error('Stopped while waiting for Weibo login.');
+    }
   }
 
   throw new Error('Timed out waiting for Weibo login.');
@@ -288,24 +322,29 @@ export async function refreshSessionViaWeibo(
   accountId: string,
   log: Logger,
   intervalMs?: number,
+  shouldStop?: () => boolean,
 ): Promise<void> {
+  if (shouldStop?.()) return;
   let refreshPage: Page | undefined;
   try {
     refreshPage = await context.newPage();
     await refreshPage.goto('https://weibo.com', { waitUntil: 'domcontentloaded', timeout: 15000 });
-    await refreshPage.waitForTimeout(randomInt(4000, 8000));
-    const browsedPosts = await browseRandomWeiboPosts(refreshPage, log).catch((err: unknown) => {
+    if (!(await sleepInterruptibly(randomInt(4000, 8000), shouldStop))) return;
+    const browsedPosts = await browseRandomWeiboPosts(refreshPage, log, shouldStop).catch((err: unknown) => {
       log.warn({ err: err instanceof Error ? err.message : String(err) }, 'random weibo browsing failed');
       return 0;
     });
+    if (shouldStop?.()) return;
     await refreshPage
       .goto('https://weibo.com', { waitUntil: 'domcontentloaded', timeout: 15000 })
       .catch(() => undefined);
-    await refreshPage.waitForTimeout(randomInt(6000, 10000));
+    if (!(await sleepInterruptibly(randomInt(6000, 10000), shouldStop))) return;
     await syncAccountCookies(db, context, accountId).catch(() => undefined);
     log.info({ intervalMs, browsedPosts }, 'session refreshed via weibo.com');
   } catch (err) {
-    log.warn({ err: err instanceof Error ? err.message : String(err) }, 'session refresh failed');
+    if (!shouldStop?.()) {
+      log.warn({ err: err instanceof Error ? err.message : String(err) }, 'session refresh failed');
+    }
   } finally {
     await refreshPage?.close().catch(() => undefined);
   }
@@ -362,7 +401,11 @@ export async function recoverSessionAfterProbeFailure(
     if (!hasAuthenticatedPrimaryProfile(primary)) {
       throw new Error('session recovery profile probe did not return an authenticated profile');
     }
-  } catch {
+  } catch (recoveryError) {
+    if (recoveryError instanceof WeiboApiError && recoveryError.code === 'auth') {
+      governor.recordConfirmedAuthFailure();
+      return false;
+    }
     governor.recordProbeRecoveryFailure(recoveryToken);
     return false;
   }

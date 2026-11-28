@@ -30,7 +30,7 @@ import { createAccountMaintenance } from './maintenance.js';
 import { recordRealtimeFailure, runRealtimeWorker } from './realtime-worker.js';
 import { syncAccountCookies, syncAccountProfile, waitForLogin } from './session.js';
 import type { ResolvedGroup, RuntimeAccount } from './types.js';
-import { WorkTiming } from './work-timing.js';
+import { monotonicNowMs, WorkTiming } from './work-timing.js';
 
 /** Account lease TTL; renewed on the heartbeat cadence (30 s), so ~4 missed beats free the account. */
 const ACCOUNT_LEASE_TTL_SECONDS = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
@@ -38,6 +38,74 @@ const WATCHDOG_INTERVAL_MS = 30_000;
 
 /** Stable identity of this collector process for account + job leases. */
 const WORKER_OWNER = `${hostname()}#${process.pid}`;
+
+export interface LeaseRenewalState {
+  leaseHeld: boolean;
+  lastLeaseOkMonoMs: number;
+}
+
+/**
+ * Evaluate a lease renewal attempt with a local monotonic TTL fence:
+ * a transient DB error keeps the lease only while the local clock is still
+ * inside the last confirmed TTL window; exceeding it drops ownership locally
+ * so a partitioned worker cannot keep driving the profile after takeover.
+ */
+export async function renewAccountLeaseWithFence(
+  renew: () => Promise<boolean>,
+  state: LeaseRenewalState,
+  ttlMs: number,
+  nowMonoMs = monotonicNowMs(),
+): Promise<{ renewed: boolean; expiredLocally: boolean; error?: unknown }> {
+  try {
+    const ok = await renew();
+    if (ok) {
+      state.leaseHeld = true;
+      state.lastLeaseOkMonoMs = nowMonoMs;
+      return { renewed: true, expiredLocally: false };
+    }
+    state.leaseHeld = false;
+    return { renewed: false, expiredLocally: false };
+  } catch (error) {
+    const elapsed = nowMonoMs - state.lastLeaseOkMonoMs;
+    if (elapsed >= Math.max(1, ttlMs)) {
+      state.leaseHeld = false;
+      return { renewed: false, expiredLocally: true, error };
+    }
+    return { renewed: false, expiredLocally: false, error };
+  }
+}
+
+export interface AccountRuntimeShutdownHandles {
+  stopFlags: () => void;
+  closeRealtimePage?: () => Promise<void>;
+  closeProfilePage?: () => Promise<void>;
+  stopMaintenance?: () => Promise<void>;
+  watchdogDone?: Promise<void>;
+  drainFidQueue?: () => Promise<void>;
+  realtimeDone?: Promise<void>;
+  closeContext?: () => Promise<void>;
+}
+
+/**
+ * Close the realtime page BEFORE awaiting `realtimeDone`: the Bayeux
+ * `/im/connect` long-poll fetch stays open in-page for up to 65 s and cannot
+ * see Node's `stopRealtime` flag. Closing the page aborts it immediately so
+ * shutdown drains within the grace period instead of hitting SIGKILL.
+ */
+export async function shutdownAccountRuntimeResources(
+  handles: AccountRuntimeShutdownHandles,
+): Promise<void> {
+  handles.stopFlags();
+  await handles.closeRealtimePage?.().catch(() => undefined);
+  await handles.closeProfilePage?.().catch(() => undefined);
+  await Promise.allSettled([
+    handles.watchdogDone?.catch(() => undefined),
+    handles.stopMaintenance?.().catch(() => undefined),
+    handles.drainFidQueue?.().catch(() => undefined),
+    handles.realtimeDone?.catch(() => undefined),
+  ]);
+  await handles.closeContext?.().catch(() => undefined);
+}
 
 export async function runIndependentWatchdog(options: {
   intervalMs: number;
@@ -63,8 +131,10 @@ export async function runAccountWorker(
   const log = childLogger({ account: account.label || account.id });
   let context: BrowserContext | undefined;
   let realtimePage: Page | undefined;
+  let profilePage: Page | undefined;
   let realtimeDone: Promise<void> | undefined;
   let watchdogDone: Promise<void> | undefined;
+  let maintenance: { runPass(): Promise<void>; lastSuccessfulPollAt(): number | undefined; stop(): Promise<void> } | undefined;
   let stopWatchdog = false;
   let stopRealtime = false;
   let fidQueue: FidWorkQueue | undefined;
@@ -79,22 +149,47 @@ export async function runAccountWorker(
     log.warn({ leaseKey }, 'account is leased by another collector; skipping this round');
     return;
   }
-  let leaseHeld = true;
+  const leaseTtlMs = ACCOUNT_LEASE_TTL_SECONDS * 1000;
+  const leaseState: LeaseRenewalState = { leaseHeld: true, lastLeaseOkMonoMs: monotonicNowMs() };
+  const workerShouldStop = () => shouldStop() || !leaseState.leaseHeld;
+  const renewLease = async (phase: string): Promise<boolean> => {
+    const outcome = await renewAccountLeaseWithFence(
+      () => db.accounts.renewAccountLease(leaseKey, WORKER_OWNER, ACCOUNT_LEASE_TTL_SECONDS),
+      leaseState,
+      leaseTtlMs,
+    );
+    if (!leaseState.leaseHeld) {
+      log.error(
+        {
+          leaseKey,
+          phase,
+          expiredLocally: outcome.expiredLocally,
+          err: outcome.error instanceof Error ? outcome.error.message : undefined,
+        },
+        outcome.expiredLocally
+          ? 'account lease renewal failed past local TTL; releasing worker'
+          : `account lease lost during ${phase}`,
+      );
+    } else if (outcome.error) {
+      log.warn(
+        { leaseKey, phase, err: outcome.error instanceof Error ? outcome.error.message : String(outcome.error) },
+        'account lease renewal error; retaining lease within TTL window',
+      );
+    }
+    return leaseState.leaseHeld;
+  };
   // Start renewing immediately: browser launch/login and the startup snapshot can
   // themselves exceed the account TTL. The pass is upgraded to the full
   // heartbeat/reconciliation watchdog once the authenticated runtime is ready.
   let watchdogPass: () => Promise<void> = async () => {
-    leaseHeld = await db.accounts
-      .renewAccountLease(leaseKey, WORKER_OWNER, ACCOUNT_LEASE_TTL_SECONDS)
-      .catch(() => leaseHeld);
-    if (!leaseHeld) log.error({ leaseKey }, 'account lease lost during startup');
+    await renewLease('startup');
   };
   watchdogDone = runIndependentWatchdog({
     intervalMs: WATCHDOG_INTERVAL_MS,
-    shouldStop: () => stopWatchdog || shouldStop() || !leaseHeld,
+    shouldStop: () => stopWatchdog || workerShouldStop(),
     runPass: () => watchdogPass(),
   }).catch((err: unknown) => {
-    leaseHeld = false;
+    leaseState.leaseHeld = false;
     log.error(
       { err: err instanceof Error ? err.message : String(err) },
       'watchdog loop crashed; releasing account',
@@ -119,14 +214,15 @@ export async function runAccountWorker(
     const ctx = context;
     const page = ctx.pages()[0] || (await ctx.newPage());
     log.info('waiting for login');
-    await waitForLogin(page, config);
-    if (!leaseHeld) throw new Error('account lease lost while waiting for login');
+    await waitForLogin(page, config, workerShouldStop);
+    if (!leaseState.leaseHeld) throw new Error('account lease lost while waiting for login');
     log.info('login confirmed');
     await syncAccountCookies(db, context, account.id, log);
     const governor = new AccountSessionGovernor({
       mode: config.governorMode,
       burst: config.weiboRateLimit.burst,
       refillIntervalMs: config.weiboRateLimit.intervalMs,
+      shouldStop: workerShouldStop,
       onEvent: (event, fields) => log.info(fields, event),
     });
     governor.setSessionStatus('active');
@@ -192,7 +288,7 @@ export async function runAccountWorker(
       groups,
       fidQueue,
       log,
-      shouldStop: () => shouldStop() || !leaseHeld,
+      shouldStop: workerShouldStop,
       governor,
     };
     if (options.runOnce) {
@@ -200,7 +296,7 @@ export async function runAccountWorker(
       return;
     }
     await runStartupCollectionPass(collection);
-    if (!leaseHeld) return;
+    if (!leaseState.leaseHeld) return;
 
     let realtimeSeenSinceHeartbeat = false;
     if (config.realtimeEnabled && userId) {
@@ -212,7 +308,7 @@ export async function runAccountWorker(
         config,
         userId,
         scheduler,
-        () => stopRealtime || shouldStop(),
+        () => stopRealtime || workerShouldStop(),
         log,
         () => {
           realtimeSeenSinceHeartbeat = true;
@@ -222,7 +318,7 @@ export async function runAccountWorker(
     }
 
     const PROFILE_SYNC_INTERVAL_SECONDS = 24 * 60 * 60;
-    const maintenance = createAccountMaintenance({
+    const activeMaintenance = createAccountMaintenance({
       db,
       config,
       context: ctx,
@@ -232,7 +328,9 @@ export async function runAccountWorker(
       governor,
       publisher,
       log,
+      shouldStop: workerShouldStop,
     });
+    maintenance = activeMaintenance;
 
     // Independent watchdog (defects 4/5/6): heartbeat, account-lease renewal, and
     // the DB-only reconcilers run on their OWN timer as a separate concurrent task,
@@ -251,12 +349,8 @@ export async function runAccountWorker(
           })
           .catch(() => undefined);
         // Renew the account lease. If another process stole it (we were presumed
-        // dead), stop driving this account — the main loop sees leaseHeld=false.
-        leaseHeld = await db.accounts
-          .renewAccountLease(leaseKey, WORKER_OWNER, ACCOUNT_LEASE_TTL_SECONDS)
-          .catch(() => leaseHeld);
-        if (!leaseHeld) {
-          log.error({ leaseKey }, 'account lease lost; stopping worker');
+        // dead) or DB is unreachable past TTL, stop driving this account.
+        if (!(await renewLease('watchdog'))) {
           return;
         }
         const externalRequests = await db.heartbeats
@@ -278,7 +372,7 @@ export async function runAccountWorker(
             sessionStatus: snapshot.sessionStatus,
             breakerState: snapshot.breakerState,
             touchLastRealtimeAt,
-            lastPollOkAt: maintenance.lastSuccessfulPollAt(),
+            lastPollOkAt: activeMaintenance.lastSuccessfulPollAt(),
             requestsLastMin: snapshot.requestsLastMin,
             countersJson: { requests: snapshot.counters, ...snapshot.metrics },
           });
@@ -368,7 +462,29 @@ export async function runAccountWorker(
           { id: group.id, name: group.name },
           batch,
           governor,
-          controls,
+          {
+            ...controls,
+            acquireWeiboPage: async () => {
+              if (profilePage && !profilePage.isClosed()) {
+                const currentUrl = profilePage.url();
+                if (currentUrl.startsWith('https://weibo.com')) return profilePage;
+              }
+              await profilePage?.close().catch(() => undefined);
+              profilePage = await ctx.newPage();
+              await profilePage.goto('https://weibo.com', {
+                waitUntil: 'domcontentloaded',
+                timeout: Math.min(20_000, controls.deadlineMs),
+              });
+              await sleepInterruptibly(1000, workerShouldStop);
+              return profilePage;
+            },
+            releaseWeiboPage: async (broken: boolean) => {
+              if (!broken) return;
+              const closing = profilePage;
+              profilePage = undefined;
+              await closing?.close().catch(() => undefined);
+            },
+          },
         ),
     };
     const commandCtx = {
@@ -407,32 +523,39 @@ export async function runAccountWorker(
       },
       runHistory: () => runHistoryJobQuantum(historyCtx).catch(quantumFailure('history quantum error')),
     });
-    while (!shouldStop() && leaseHeld) {
+    while (!workerShouldStop()) {
       const quantum = await acquisitionScheduler.runTick();
-      if (shouldStop()) break;
+      if (workerShouldStop()) break;
 
       const maintenanceTiming = new WorkTiming(
         log.child({ accountId: effectiveAccountId, workKind: 'maintenance' }),
       );
       try {
-        await maintenanceTiming.measure('maintenance', maintenance.runPass);
+        await maintenanceTiming.measure('maintenance', activeMaintenance.runPass);
       } finally {
         maintenanceTiming.finish('returned', 5000);
       }
-      await sleepInterruptibly(quantum === 'processed' ? 200 : 1000, shouldStop);
+      await sleepInterruptibly(quantum === 'processed' ? 200 : 1000, workerShouldStop);
     }
   } finally {
-    stopRealtime = true;
-    stopWatchdog = true;
-    await watchdogDone?.catch(() => undefined);
-    await fidQueue?.drain();
-    await realtimeDone?.catch(() => undefined);
-    await realtimePage?.close().catch(() => undefined);
-    await context?.close().catch(() => undefined);
+    await shutdownAccountRuntimeResources({
+      stopFlags: () => {
+        stopRealtime = true;
+        stopWatchdog = true;
+      },
+      closeRealtimePage: realtimePage ? () => realtimePage!.close() : undefined,
+      closeProfilePage: profilePage ? () => profilePage!.close() : undefined,
+      stopMaintenance: maintenance ? () => maintenance!.stop() : undefined,
+      watchdogDone,
+      drainFidQueue: fidQueue ? () => fidQueue!.drain() : undefined,
+      realtimeDone,
+      closeContext: context ? () => context!.close() : undefined,
+    });
     await publisher
       .publishAccountStatus({ type: 'account-status', accountId: effectiveAccountId, online: false })
       .catch(() => undefined);
-    if (leaseHeld) await db.accounts.releaseAccountLease(leaseKey, WORKER_OWNER).catch(() => undefined);
+    if (leaseState.leaseHeld)
+      await db.accounts.releaseAccountLease(leaseKey, WORKER_OWNER).catch(() => undefined);
     log.info('session offline');
   }
 }

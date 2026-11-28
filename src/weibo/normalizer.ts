@@ -17,8 +17,12 @@ export interface NormalizedMessage {
 
 const urlPattern = /https?:\/\/[^\s"'<>）)]+/g;
 
+export function extractWeiboMessageId(raw: { id?: unknown; mid?: unknown }): string | undefined {
+  return asStr(raw.id ?? raw.mid);
+}
+
 export function normalizeMessage(accountId: string, groupId: string, raw: WeiboMessage): NormalizedMessage {
-  const messageId = asStr(raw.id);
+  const messageId = extractWeiboMessageId(raw);
   if (!messageId) {
     throw new Error(`Message is missing id: ${JSON.stringify(raw)}`);
   }

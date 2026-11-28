@@ -1,12 +1,12 @@
 import { BOOTSTRAP_OWNER_ID } from '../../db/ownership.js';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import type { ChatDatabase } from '../../db/index.js';
 import { createTestDatabase } from '../../db/testing.js';
-import { acquireOnboardingProfileSwapLease } from './onboarding.js';
+import { acquireOnboardingProfileSwapLease, installOnboardingProfileDirectory } from './onboarding.js';
 
 describe('onboarding profile swap lease guard', () => {
   let db: ChatDatabase;
@@ -66,5 +66,59 @@ describe('onboarding profile swap lease guard', () => {
 
     await lease.release();
     assert.equal(await db.accounts.acquireAccountLease('cfg-idle', 'collector', 60), true);
+  });
+});
+
+describe('installOnboardingProfileDirectory atomic swap', () => {
+  let tempRoot: string;
+
+  beforeEach(async () => {
+    tempRoot = await mkdtemp(join(tmpdir(), 'weibogroup-onboarding-swap-'));
+  });
+
+  afterEach(async () => {
+    await rm(tempRoot, { recursive: true, force: true });
+  });
+
+  test('restores the previous profile directory when DB commit fails', async () => {
+    const finalDir = join(tempRoot, 'uid-existing');
+    const tempDir = join(tempRoot, 'onboard-1');
+    await mkdir(finalDir);
+    await mkdir(tempDir);
+    await writeFile(join(finalDir, 'marker.txt'), 'old-session');
+    await writeFile(join(tempDir, 'marker.txt'), 'new-session');
+
+    await assert.rejects(
+      () =>
+        installOnboardingProfileDirectory({
+          tempDir,
+          finalDir,
+          profilesRootDir: tempRoot,
+          commit: async () => {
+            throw new Error('db upsert failed');
+          },
+        }),
+      /db upsert failed/,
+    );
+
+    assert.equal(await readFile(join(finalDir, 'marker.txt'), 'utf8'), 'old-session');
+  });
+
+  test('replaces the previous profile directory and removes backup on success', async () => {
+    const finalDir = join(tempRoot, 'uid-replace');
+    const tempDir = join(tempRoot, 'onboard-2');
+    await mkdir(finalDir);
+    await mkdir(tempDir);
+    await writeFile(join(finalDir, 'marker.txt'), 'old-session');
+    await writeFile(join(tempDir, 'marker.txt'), 'new-session');
+
+    await installOnboardingProfileDirectory({
+      tempDir,
+      finalDir,
+      profilesRootDir: tempRoot,
+      commit: async () => undefined,
+    });
+
+    assert.equal(await readFile(join(finalDir, 'marker.txt'), 'utf8'), 'new-session');
   });
 });

@@ -2,6 +2,7 @@
 import { ref, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import MessageItem from './MessageItem.vue';
 import SystemMessage from './SystemMessage.vue';
+import { formatDay, localDayKey } from '../utils/format';
 import type { Message, ScrollSnapshot } from '../types';
 
 const props = defineProps<{
@@ -9,14 +10,18 @@ const props = defineProps<{
   focusMessageId: string | null;
   historyHint: string;
   loading?: boolean;
+  browsingContext?: boolean;
   selectionMode?: boolean;
   selectedMessageIds?: Set<string>;
   firstUnreadId?: string | null;
+  summaryBusy?: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: 'read-visible', last: Message, includesUnread: boolean, interacted: boolean): void;
   (e: 'jump-unread'): void;
+  (e: 'summarize-unread'): void;
+  (e: 'return-to-latest'): void;
   (e: 'load-older'): void;
   (e: 'load-newer'): void;
   (e: 'anchor-click', message: Message): void;
@@ -51,9 +56,21 @@ function isSystemMessage(msg: Message): boolean {
   return msg.messageKind === 'system_notice' || Number(msg.isSystem) === 1;
 }
 
+function dateDividerFor(index: number): string {
+  const current = props.messages[index];
+  if (!current?.messageTime) return '';
+  const currentKey = localDayKey(current.messageTime);
+  if (!currentKey) return '';
+  if (index === 0) return formatDay(current.messageTime);
+  const previous = props.messages[index - 1];
+  const prevKey = localDayKey(previous?.messageTime);
+  return currentKey !== prevKey ? formatDay(current.messageTime) : '';
+}
+
 function onMessageClick(event: MouseEvent, message: Message): void {
   if (!props.selectionMode || message.delivery) return;
-  if ((event.target as HTMLElement).closest('.message-select-checkbox')) return;
+  const target = event.target as HTMLElement;
+  if (target.closest('.message-select-checkbox') || target.closest('.date-divider')) return;
   event.preventDefault();
   event.stopPropagation();
   emit('toggle-selection', message);
@@ -251,7 +268,7 @@ defineExpose({ captureSnapshot, stickToBottom, revealUnread });
           {{ $t('viewer.noMatchingMessages') }}
         </div>
         <div
-          v-for="msg in messages"
+          v-for="(msg, index) in messages"
           :key="msg.messageId"
           class="message-row"
           :class="{
@@ -260,6 +277,9 @@ defineExpose({ captureSnapshot, stickToBottom, revealUnread });
           }"
           @click.capture="onMessageClick($event, msg)"
         >
+          <div v-if="dateDividerFor(index)" class="date-divider">
+            <span>{{ dateDividerFor(index) }}</span>
+          </div>
           <input
             v-if="selectionMode"
             class="message-select-checkbox"
@@ -284,9 +304,22 @@ defineExpose({ captureSnapshot, stickToBottom, revealUnread });
           />
         </div>
       </div>
-      <button v-if="firstUnreadId" type="button" class="jump-unread" @click="emit('jump-unread')">
-        {{ $t('viewer.firstUnread') }}
-      </button>
+      <div v-if="firstUnreadId || browsingContext" class="floating-actions">
+        <button
+          v-if="browsingContext"
+          type="button"
+          class="context-return-btn"
+          @click="emit('return-to-latest')"
+        >
+          {{ $t('viewer.backToLatest') }}
+        </button>
+        <div v-if="firstUnreadId" class="unread-actions">
+          <button type="button" @click="emit('jump-unread')">{{ $t('viewer.firstUnread') }}</button>
+          <button type="button" :disabled="summaryBusy" @click="emit('summarize-unread')">
+            {{ $t('viewer.summarizeUnread') }}
+          </button>
+        </div>
+      </div>
       <Transition name="scroll-btn">
         <button
           v-if="showScrollToTop"
@@ -312,16 +345,80 @@ defineExpose({ captureSnapshot, stickToBottom, revealUnread });
 </template>
 
 <style scoped>
-.jump-unread {
+.floating-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
   position: absolute;
   right: 14px;
-  bottom: 54px;
-  padding: 6px 10px;
+  bottom: 60px;
+  z-index: 4;
+}
+
+.unread-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.unread-actions button,
+.context-return-btn {
+  padding: 6px 11px;
   border-radius: 14px;
   border: 1px solid var(--color-line);
   background: var(--color-surface);
   color: var(--color-accent);
+  font-size: 12px;
+  box-shadow: var(--shadow-card);
   cursor: pointer;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease;
+}
+
+.unread-actions button:hover:not(:disabled),
+.context-return-btn:hover {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.context-return-btn {
+  background: var(--color-ink);
+  border-color: var(--color-ink);
+  color: var(--color-panel);
+}
+
+.context-return-btn:hover {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: #fff;
+}
+
+.date-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 0 4px;
+  color: var(--color-muted);
+  font-family: var(--font-family-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  user-select: none;
+  cursor: default;
+}
+
+.date-divider::before,
+.date-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: color-mix(in srgb, var(--color-line) 72%, transparent);
+}
+
+.message-row.selecting .date-divider {
+  grid-column: 1 / -1;
 }
 
 .messages-wrapper {

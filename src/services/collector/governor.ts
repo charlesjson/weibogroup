@@ -25,6 +25,7 @@ export interface AccountSessionGovernorOptions {
   jitterRatio?: number;
   clock?: GovernorClock;
   random?: () => number;
+  shouldStop?: () => boolean;
   onEvent?: (event: string, fields: Record<string, unknown>) => void;
 }
 
@@ -51,6 +52,13 @@ export class GovernorPausedError extends Error {
   ) {
     super(`Weibo acquisition paused: session=${sessionStatus}, breaker=${breakerState}`);
     this.name = 'GovernorPausedError';
+  }
+}
+
+export class GovernorAbortedError extends Error {
+  constructor(message = 'Weibo acquisition aborted') {
+    super(message);
+    this.name = 'GovernorAbortedError';
   }
 }
 
@@ -102,7 +110,9 @@ export class AccountSessionGovernor {
   private readonly cooldownMaxMs: number;
   private readonly jitterRatio: number;
   private readonly clock: GovernorClock;
+  private readonly isDefaultClock: boolean;
   private readonly random: () => number;
+  private readonly shouldStop?: () => boolean;
   private readonly onEvent?: (event: string, fields: Record<string, unknown>) => void;
   private tokens: number;
   private lastRefillAt: number;
@@ -138,7 +148,9 @@ export class AccountSessionGovernor {
     this.cooldownMaxMs = Math.max(this.cooldownBaseMs, options.cooldownMaxMs ?? 5 * 60_000);
     this.jitterRatio = Math.max(0, options.jitterRatio ?? 0.2);
     this.clock = options.clock ?? defaultClock;
+    this.isDefaultClock = options.clock === undefined;
     this.random = options.random ?? Math.random;
+    this.shouldStop = options.shouldStop;
     this.onEvent = options.onEvent;
     this.tokens = this.capacity;
     this.lastRefillAt = this.clock.now();
@@ -225,7 +237,14 @@ export class AccountSessionGovernor {
     return this.status;
   }
 
-  async acquire(requestClass: GovernorRequestClass): Promise<{ waitedMs: number }> {
+  async acquire(
+    requestClass: GovernorRequestClass,
+    options: { abortOnPause?: boolean; allowWhenNeedsLogin?: boolean; shouldStop?: () => boolean } = {},
+  ): Promise<{ waitedMs: number }> {
+    const stopCheck = options.shouldStop ?? this.shouldStop;
+    const abortOnPause = options.abortOnPause ?? false;
+    const allowWhenNeedsLogin = options.allowWhenNeedsLogin ?? false;
+    if (stopCheck?.()) throw new GovernorAbortedError();
     const now = this.clock.now();
     this.requestTimes.push(now);
     this.pruneRequestTimes(now);
@@ -233,15 +252,43 @@ export class AccountSessionGovernor {
 
     let waitedMs = 0;
     for (;;) {
+      if (stopCheck?.()) throw new GovernorAbortedError();
+      if (abortOnPause && this.shouldPauseBackgroundWork()) {
+        throw new GovernorPausedError(this.status, this.breaker);
+      }
       this.refill();
-      const delay = this.delayMs(requestClass);
+      const delay = this.delayMs(requestClass, allowWhenNeedsLogin);
       if (delay <= 0) break;
       const jittered = this.withJitter(delay);
-      waitedMs += jittered;
-      await this.clock.sleep(jittered);
+      const slept = await this.sleepInterruptible(jittered, stopCheck, abortOnPause);
+      waitedMs += slept;
     }
     this.tokens = Math.max(0, this.tokens - 1);
     return { waitedMs };
+  }
+
+  private async sleepInterruptible(
+    ms: number,
+    stopCheck: (() => boolean) | undefined,
+    abortOnPause: boolean,
+  ): Promise<number> {
+    if (!this.isDefaultClock || (!stopCheck && !abortOnPause)) {
+      await this.clock.sleep(ms);
+      return ms;
+    }
+    const started = this.clock.now();
+    const target = started + Math.max(0, ms);
+    const pollMs = 250;
+    while (this.clock.now() < target) {
+      if (stopCheck?.()) throw new GovernorAbortedError();
+      if (abortOnPause && this.shouldPauseBackgroundWork()) {
+        throw new GovernorPausedError(this.status, this.breaker);
+      }
+      const remaining = target - this.clock.now();
+      if (remaining <= 0) break;
+      await this.clock.sleep(Math.min(pollMs, remaining));
+    }
+    return Math.max(0, Math.round(this.clock.now() - started));
   }
 
   async execute<T>(
@@ -256,7 +303,7 @@ export class AccountSessionGovernor {
       throw new GovernorPausedError(this.status, this.breaker);
     }
     const started = this.clock.now();
-    await this.acquire(requestClass);
+    await this.acquire(requestClass, { abortOnPause: true });
     const acquired = this.clock.now();
     try {
       const result = await operation();
@@ -274,7 +321,7 @@ export class AccountSessionGovernor {
   }
 
   async executeProbe<T>(operation: () => Promise<T>): Promise<T> {
-    await this.acquire('job');
+    await this.acquire('job', { abortOnPause: false, allowWhenNeedsLogin: true });
     try {
       const result = await operation();
       this.incrementOutcome('job', 'ok');
@@ -527,8 +574,11 @@ export class AccountSessionGovernor {
     this.lastRefillAt = now;
   }
 
-  private delayMs(requestClass: GovernorRequestClass): number {
+  private delayMs(requestClass: GovernorRequestClass, allowWhenNeedsLogin = false): number {
     this.refreshBreaker();
+    if (!allowWhenNeedsLogin && this.status === 'needs-login') {
+      return Math.max(this.cooldownBaseMs, this.cooldownUntil - this.clock.now());
+    }
     if (this.breaker === 'open') return Math.max(0, this.cooldownUntil - this.clock.now());
     const commandHeadroom = this.latestHeadroom > 0 && this.capacity >= 3 ? 1 : 0;
     const floor =

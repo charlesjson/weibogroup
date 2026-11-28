@@ -8,6 +8,7 @@ export interface SearchComposable {
   query: Ref<string>;
   results: Ref<SearchResult[]>;
   dropdownVisible: Ref<boolean>;
+  searching: Ref<boolean>;
   searchError: Ref<string>;
   hideDropdown: () => void;
   scheduleSearch: (accountId: string, groupId: string | null) => void;
@@ -18,6 +19,7 @@ export function useSearch(): SearchComposable {
   const query = ref('');
   const results = ref<SearchResult[]>([]);
   const dropdownVisible = ref(false);
+  const searching = ref(false);
   const searchError = ref('');
   let timer: ReturnType<typeof setTimeout> | null = null;
   let lastSearchKey = '';
@@ -27,6 +29,7 @@ export function useSearch(): SearchComposable {
     load: async (signal) => {
       if (inFlight) await inFlight.catch(() => undefined);
       signal.throwIfAborted();
+      searching.value = true;
       const params = new URLSearchParams({
         accountId: scope.accountId,
         q: scope.keyword,
@@ -39,14 +42,17 @@ export function useSearch(): SearchComposable {
         return await inFlight;
       } finally {
         inFlight = undefined;
+        if (!signal.aborted) searching.value = false;
       }
     },
     commit: (messages) => {
+      searching.value = false;
       results.value = messages;
       searchError.value = '';
       dropdownVisible.value = true;
     },
     error: (error) => {
+      searching.value = false;
       results.value = [];
       searchError.value = localizedError(error);
       dropdownVisible.value = true;
@@ -61,6 +67,7 @@ export function useSearch(): SearchComposable {
   function hideDropdown(): void {
     cancelTimer();
     task.cancel();
+    searching.value = false;
     dropdownVisible.value = false;
     searchError.value = '';
     results.value = [];
@@ -92,5 +99,5 @@ export function useSearch(): SearchComposable {
       void search(accountId, groupId);
     }, 250);
   }
-  return { query, results, dropdownVisible, searchError, hideDropdown, scheduleSearch, search };
+  return { query, results, dropdownVisible, searching, searchError, hideDropdown, scheduleSearch, search };
 }

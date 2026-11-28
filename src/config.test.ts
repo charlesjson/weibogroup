@@ -361,4 +361,16 @@ describe('loadConfig', () => {
     );
     assert.throws(() => loadConfig(writeConfig({ contactSyncIntervalMs: 15_000 })), /contactSyncIntervalMs/);
   });
+
+  test('prefers WEIBO_CHAT_DB_URL environment override over file databaseUrl', () => {
+    const previous = process.env.WEIBO_CHAT_DB_URL;
+    try {
+      process.env.WEIBO_CHAT_DB_URL = 'postgres://env:env@db.internal:5432/envdb';
+      const config = loadConfig(writeConfig({ databaseUrl: 'postgres://file:file@localhost:5432/filedb' }));
+      assert.equal(config.databaseUrl, 'postgres://env:env@db.internal:5432/envdb');
+    } finally {
+      if (previous == null) delete process.env.WEIBO_CHAT_DB_URL;
+      else process.env.WEIBO_CHAT_DB_URL = previous;
+    }
+  });
 });

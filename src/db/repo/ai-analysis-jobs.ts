@@ -1,4 +1,4 @@
-import { and, desc, eq, getTableColumns, inArray, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, inArray, isNull, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { aiAnalysisJobs, aiSummaryScheduleRuns, aiSummarySchedules } from '../schema.js';
@@ -11,6 +11,8 @@ export const AI_WRITE_RESULT_UNCERTAIN = 'AI_WRITE_RESULT_UNCERTAIN';
 export const AI_WRITE_RESULT_UNCERTAIN_MESSAGE =
   'A message send was started and may already have been delivered. Automatic retries are disabled; check the group before submitting another request.';
 
+export type UnreadSnapshot = { ids: string[]; total: number };
+
 export interface AiAnalysisJob {
   id: string;
   ownerUserId: string;
@@ -21,6 +23,7 @@ export interface AiAnalysisJob {
   kind: AiAnalysisKind;
   question: string | null;
   summaryPrompt: string | null;
+  unreadSnapshot?: UnreadSnapshot | null;
   promptTemplateId: string;
   promptTemplateVersion: number;
   promptProfileId: string | null;
@@ -58,6 +61,7 @@ export interface CreateAiAnalysisJobInput {
   kind: AiAnalysisKind;
   question?: string | null;
   summaryPrompt?: string | null;
+  unreadSnapshot?: UnreadSnapshot | null;
   promptTemplateId?: string;
   promptTemplateVersion?: number;
   promptProfileId?: string | null;
@@ -80,6 +84,7 @@ export interface AiAnalysisJobIdentity {
   kind: AiAnalysisKind;
   question?: string | null;
   summaryPrompt?: string | null;
+  unreadSnapshot?: UnreadSnapshot | null;
   promptTemplateId?: string;
   promptTemplateVersion?: number;
   promptProfileId?: string | null;
@@ -108,6 +113,7 @@ function fromRow(row: typeof aiAnalysisJobs.$inferSelect): AiAnalysisJob {
     kind: row.kind as AiAnalysisKind,
     question: row.question,
     summaryPrompt: row.summaryPrompt,
+    unreadSnapshot: row.unreadSnapshot,
     promptTemplateId: row.promptTemplateId,
     promptTemplateVersion: row.promptTemplateVersion,
     promptProfileId: row.promptProfileId,
@@ -170,6 +176,7 @@ export class AiAnalysisJobsRepo {
     await this.db.insert(aiAnalysisJobs).values(row).execute();
     return fromRow({
       ...row,
+      unreadSnapshot: row.unreadSnapshot ?? null,
       startedAt: null,
       finishedAt: null,
       model: null,
@@ -188,6 +195,9 @@ export class AiAnalysisJobsRepo {
       eq(aiAnalysisJobs.toDate, input.toDate),
       eq(aiAnalysisJobs.kind, input.kind),
       input.question == null ? isNull(aiAnalysisJobs.question) : eq(aiAnalysisJobs.question, input.question),
+      input.unreadSnapshot
+        ? eq(aiAnalysisJobs.unreadSnapshot, input.unreadSnapshot)
+        : isNull(aiAnalysisJobs.unreadSnapshot),
       input.summaryPrompt == null
         ? isNull(aiAnalysisJobs.summaryPrompt)
         : eq(aiAnalysisJobs.summaryPrompt, input.summaryPrompt),
@@ -362,6 +372,26 @@ export class AiAnalysisJobsRepo {
     return rows[0] ? fromRow(rows[0]) : undefined;
   }
 
+  /** Polling reads one cursor without transferring the full evidence ID list. */
+  async unreadSummaryForOwner(id: string, ownerUserId: string) {
+    const [row] = await this.db
+      .select({
+        ...getTableColumns(aiAnalysisJobs),
+        unreadSnapshot: sql<null>`NULL`,
+        throughMessageId: sql<string>`${aiAnalysisJobs.unreadSnapshot}->'ids'->>-1`,
+      })
+      .from(aiAnalysisJobs)
+      .where(
+        and(
+          eq(aiAnalysisJobs.id, id),
+          eq(aiAnalysisJobs.ownerUserId, ownerUserId),
+          isNotNull(aiAnalysisJobs.unreadSnapshot),
+        ),
+      )
+      .limit(1);
+    return row && { job: fromRow(row), throughMessageId: row.throughMessageId };
+  }
+
   async getManyForOwner(ids: string[], ownerUserId: string): Promise<AiAnalysisJob[]> {
     const rows: AiAnalysisJob[] = [];
     const unique = [...new Set(ids)];
@@ -407,6 +437,7 @@ export class AiAnalysisJobsRepo {
       this.db
         .select({
           ...getTableColumns(aiAnalysisJobs),
+          unreadSnapshot: sql<null>`NULL`,
           content: options.previewContent
             ? sql<string | null>`left(${aiAnalysisJobs.content}, 160)`
             : aiAnalysisJobs.content,

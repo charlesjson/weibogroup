@@ -275,4 +275,24 @@ export class OnboardingRepo {
       .execute();
     return Number(result.rowCount ?? 0);
   }
+
+  /** Expire stale sessions relative to PostgreSQL's own clock (immune to host clock skew). */
+  async expireStaleOlderThanSeconds(maxAgeSeconds: number): Promise<number> {
+    const bounded = Math.max(1, Math.floor(maxAgeSeconds));
+    const cutoff = sql<number>`${nowEpochSql} - ${bounded}`;
+    const result = await this.db
+      .update(accountOnboardingSessions)
+      .set({ status: 'expired', error: 'onboarding timed out', updatedAt: nowEpochSql })
+      .where(
+        and(
+          inArray(accountOnboardingSessions.status, ACTIVE_STATUSES),
+          or(
+            sql`${accountOnboardingSessions.updatedAt} < ${cutoff}`,
+            sql`${accountOnboardingSessions.createdAt} < ${cutoff}`,
+          ),
+        ),
+      )
+      .execute();
+    return Number(result.rowCount ?? 0);
+  }
 }

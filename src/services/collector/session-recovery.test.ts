@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AccountSessionGovernor } from './governor.js';
-import { recoverSessionAfterProbeFailure } from './session.js';
+import { recoverSessionAfterProbeFailure, refreshLoginSession } from './session.js';
 import { WeiboApiError } from '../../weibo/api.js';
 
 class RecoveryClock {
@@ -282,4 +282,77 @@ test('successful recovery preserves an independent rate-limit pacing window', as
   await governor.acquire('latest');
   const paced = await governor.acquire('latest');
   assert.equal(paced.waitedMs, 200, 'rate-limit keeps the doubled refill interval after recovery');
+});
+
+test('explicit auth error during recovery validation latches needs-login instead of staying degraded', async () => {
+  const clock = new RecoveryClock();
+  const governor = new AccountSessionGovernor({
+    mode: 'enforce',
+    cooldownBaseMs: 10,
+    cooldownMaxMs: 100,
+    jitterRatio: 0,
+    clock,
+  });
+  governor.recordOutcome('job', 'auth');
+  clock.advance(10);
+  const probeError = new WeiboApiError('primary info response was malformed', 'malformed');
+  await assert.rejects(
+    governor.executeProbe(async () => {
+      throw probeError;
+    }),
+    WeiboApiError,
+  );
+
+  const recovered = await recoverSessionAfterProbeFailure(governor, probeError, {
+    refreshSession: async () => undefined,
+    syncCookies: async () => undefined,
+    queryPrimaryInfo: async () => {
+      throw new WeiboApiError('login required', 'auth');
+    },
+  });
+
+  assert.equal(recovered, false);
+  assert.equal(governor.sessionStatus, 'needs-login');
+  assert.equal(governor.breakerState, 'open');
+});
+
+test('refreshLoginSession uses a dedicated temporary tab and never navigates the shared chat page', async () => {
+  let mainPageNavigations = 0;
+  const tempNavigations: string[] = [];
+  let tempClosed = false;
+  const tempPage = {
+    async goto(url: string) {
+      tempNavigations.push(url);
+    },
+    async close() {
+      tempClosed = true;
+    },
+  };
+  const sharedPage = {
+    async goto() {
+      mainPageNavigations += 1;
+    },
+    context() {
+      return {
+        async newPage() {
+          return tempPage;
+        },
+      };
+    },
+  };
+
+  let stop = false;
+  await refreshLoginSession(
+    sharedPage as never,
+    { chatUrl: 'https://api.weibo.com/chat#/chat' } as never,
+    () => {
+      const current = stop;
+      stop = true;
+      return current;
+    },
+  );
+
+  assert.equal(mainPageNavigations, 0);
+  assert.deepEqual(tempNavigations, ['https://weibo.com']);
+  assert.equal(tempClosed, true);
 });

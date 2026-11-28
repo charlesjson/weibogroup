@@ -3,6 +3,7 @@ import type { ChatDatabase } from '../../db/index.js';
 import { rootLogger, type Logger } from '../../logger.js';
 import type { WeiboMessage } from '../../weibo/api.js';
 import type { WeiboGateway } from '../../weibo/gateway.js';
+import { extractWeiboMessageId } from '../../weibo/normalizer.js';
 import { persistBatch, type PersistBatchResult } from '../../weibo/persist.js';
 import type { EventPublisher } from '../../event-bus.js';
 import type { FidWorkQueue } from './fid-queue.js';
@@ -72,11 +73,14 @@ async function persistInTransaction(
   // backfill any missed rows if the process crashes mid-batch.
   if (!silent && result.saved > 0) {
     const alertMessages = messages
-      .filter((msg) => result.savedMessageIds.has(String(msg.mid ?? msg.id ?? '')))
+      .filter((msg) => {
+        const messageId = extractWeiboMessageId(msg);
+        return messageId !== undefined && result.savedMessageIds.has(messageId);
+      })
       .map((msg) => {
         const fromUser = msg.from_user as Record<string, unknown> | undefined;
         return {
-          messageId: String(msg.mid ?? msg.id ?? ''),
+          messageId: extractWeiboMessageId(msg) ?? '',
           content: String(msg.content || ''),
           accountId: group.accountId,
           groupId: group.id,

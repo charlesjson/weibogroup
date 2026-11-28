@@ -66,6 +66,17 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
     }
   }
 
+  function deliverSessions(
+    targets: Map<WebSocket, string>,
+    payload: SocketEvent | GroupWindowEvent | TaskUpdateEvent,
+  ): Promise<void> {
+    return deliver(
+      targets,
+      context.db.auth.activeSessionTokenHashes([...targets.values()], Math.floor(Date.now() / 1000)),
+      payload,
+    );
+  }
+
   async function groupUpdate(payload: GroupUpdateEvent, owner: string, sockets: Map<WebSocket, string>) {
     const summarySockets = new Map<WebSocket, string>();
     const windowSockets = new Map<WebSocket, string>();
@@ -87,12 +98,6 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
       newestMessageId: state?.newestMessageId ?? payload.newestMessageId,
       lastMessageTime: state?.lastMessageTime ?? payload.lastMessageTime,
     };
-    const deliverSessions = (targets: Map<WebSocket, string>, event: GroupWindowEvent) =>
-      deliver(
-        targets,
-        context.db.auth.activeSessionTokenHashes([...targets.values()], Math.floor(Date.now() / 1000)),
-        event,
-      );
     if (summarySockets.size) await deliverSessions(summarySockets, summary);
     if (!windowSockets.size) return;
     const previous = new Set([...windowSockets.keys()].map((socket) => deliveredTail.get(socket)));
@@ -139,12 +144,7 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
       if (sub.jobs && identity?.ownerUserId === owner && 'sessionTokenHash' in identity)
         targets.set(socket, identity.sessionTokenHash);
     }
-    if (targets.size)
-      await deliver(
-        targets,
-        context.db.auth.activeSessionTokenHashes([...targets.values()], Math.floor(Date.now() / 1000)),
-        event,
-      );
+    if (targets.size) await deliverSessions(targets, event);
   }
 
   context.notifyReadPosition = (owner, accountId, groupId, state) => {
@@ -155,11 +155,13 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
         targets.set(socket, identity.sessionTokenHash);
     }
     if (targets.size)
-      void deliver(
-        targets,
-        context.db.auth.activeSessionTokenHashes([...targets.values()], Math.floor(Date.now() / 1000)),
-        { type: 'group-updated', accountId, groupId, source: 'read-position', ...state },
-      ).catch((err) => rootLogger.warn({ err }, 'read position notification failed'));
+      void deliverSessions(targets, {
+        type: 'group-updated',
+        accountId,
+        groupId,
+        source: 'read-position',
+        ...state,
+      }).catch((err) => rootLogger.warn({ err }, 'read position notification failed'));
   };
 
   function startTaskUpdates() {
@@ -181,16 +183,21 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
       }
       busy = true;
       try {
-        const rows = await context.db.aiAnalysisJobs.listRealtimeProgress([...owners], since - 1);
+        const rows = await context.db.aiAnalysisJobs.listRealtimeProgress(
+          [...owners],
+          Math.max(0, since - 10),
+        );
         const next = new Map<string, string>();
+        let maxUpdatedAt = 0;
         for (const { ownerUserId, updatedAt, ...row } of rows) {
+          if (typeof updatedAt === 'number' && updatedAt > maxUpdatedAt) maxUpdatedAt = updatedAt;
           const signature = JSON.stringify(row);
           next.set(row.id, signature);
           if (signature !== signatures.get(row.id))
             await notifyTask(ownerUserId, { ...row, type: 'task-updated', task: 'ai' });
         }
         signatures = next;
-        since = now;
+        since = maxUpdatedAt > 0 ? Math.min(now, maxUpdatedAt) : now;
       } catch (err) {
         rootLogger.warn({ err }, 'AI progress refresh failed');
       } finally {
@@ -226,11 +233,7 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
     if (liveSessions.size && ownerUserId && payload.type === 'group-updated')
       deliveries.push(groupUpdate(payload, ownerUserId, liveSessions));
     if (sessions.size) {
-      const active = context.db.auth.activeSessionTokenHashes(
-        [...sessions.values()],
-        Math.floor(Date.now() / 1000),
-      );
-      deliveries.push(deliver(sessions, active, payload));
+      deliveries.push(deliverSessions(sessions, payload));
     }
     if (tokens.size && ownerUserId && payload.type === 'group-updated') {
       const active = context.db.apiTokens.activeReadTokenIds(ownerUserId, [...tokens.values()]);
@@ -284,15 +287,44 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
     if (live) subscriptions.set(socket, live);
     sendSocket(socket, live ? { type: 'ready', live: true } : { type: 'ready' });
     rootLogger.info({ clients: context.websocketClients.size }, 'ws client connected');
-    socket.on('close', () => {
+
+    let alive = true;
+    let heartbeat: NodeJS.Timeout | undefined;
+    if (typeof socket.ping === 'function' && typeof socket.terminate === 'function') {
+      socket.on('pong', () => {
+        alive = true;
+      });
+      heartbeat = setInterval(() => {
+        if (!alive) {
+          socket.terminate();
+          return;
+        }
+        alive = false;
+        try {
+          socket.ping();
+        } catch {
+          socket.terminate();
+        }
+      }, 30_000);
+      heartbeat.unref?.();
+    }
+
+    const cleanup = () => {
+      if (heartbeat) {
+        clearInterval(heartbeat);
+        heartbeat = undefined;
+      }
       subscriptions.delete(socket);
       context.websocketClients.delete(socket);
+    };
+
+    socket.on('close', () => {
+      cleanup();
       rootLogger.info({ clients: context.websocketClients.size }, 'ws client disconnected');
     });
     socket.on('error', (err) => {
-      subscriptions.delete(socket);
+      cleanup();
       rootLogger.warn({ err: err instanceof Error ? err.message : String(err) }, 'ws client error');
-      context.websocketClients.delete(socket);
     });
   }
 
@@ -330,9 +362,13 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
 
   async function refreshHistoryJobs(): Promise<void> {
     const since = Math.floor(Date.now() / 1000);
-    const jobs = await context.db.groups.listRecentHistoryJobs(lastHistoryJobUpdatedAt - 2);
+    const jobs = await context.db.groups.listRecentHistoryJobs(Math.max(0, lastHistoryJobUpdatedAt - 10));
     const seen = new Map<number, string>();
+    let maxUpdatedAt = 0;
     for (const job of jobs) {
+      if (typeof job.updatedAt === 'number' && job.updatedAt > maxUpdatedAt) {
+        maxUpdatedAt = job.updatedAt;
+      }
       const signature = JSON.stringify([
         job.status,
         job.fetchedCount,
@@ -357,7 +393,7 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
       });
     }
     historySignatures = seen;
-    lastHistoryJobUpdatedAt = since;
+    lastHistoryJobUpdatedAt = maxUpdatedAt > 0 ? Math.min(since, maxUpdatedAt) : since;
   }
 
   return {

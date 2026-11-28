@@ -89,6 +89,7 @@ export interface ExportMessagesOptions {
 }
 
 export type SampleMessagesOptions = Omit<ExportMessagesOptions, 'accountId' | 'groupId'> & {
+  messageIds?: string[];
   accountId?: string;
   groupId?: string;
 };
@@ -836,6 +837,31 @@ export class MessagesRepo {
     });
   }
 
+  /** Project only evidence fields and bound large bodies before they leave PostgreSQL. */
+  async unreadEvidence(ownerUserId: string, accountId: string, groupId: string, ids: string[]) {
+    if (!ids.length) return [];
+    const maxCharacters = 4096;
+    return this.db
+      .select({
+        messageId: messages.messageId,
+        messageTime: messages.messageTime,
+        senderUid: messages.senderUid,
+        senderName: sql<string | null>`coalesce(nullif(${messages.senderName}, ''), ${users.screenName})`,
+        messageKind: messages.messageKind,
+        recalled: eq(messages.isRecalled, 1),
+        content: sql<string | null>`left(${messages.content}, ${maxCharacters})`,
+        contentTruncated: sql<boolean>`coalesce(length(${messages.content}) > ${maxCharacters}, false)`,
+      })
+      .from(messages)
+      .leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))
+      .where(
+        and(
+          ...messageReadScopeConditions(this.db, messages, { ownerUserId, accountId, groupId }),
+          inArray(messages.messageId, ids),
+        ),
+      );
+  }
+
   /** Lightweight quote metadata; never hydrate text, raw payloads or attachments. */
   async getMessageSendersByKeys(
     keys: MessageResourceKey[],
@@ -1112,6 +1138,11 @@ export class MessagesRepo {
       messages,
       exportMessageReadScope(opts),
     );
+    if (opts.messageIds) {
+      conditions.push(
+        sql`${messages.messageId} IN (SELECT jsonb_array_elements_text(${JSON.stringify(opts.messageIds)}::jsonb))`,
+      );
+    }
     const keywords = parseExportKeywords(opts.keyword);
     if (keywords.length === 1) {
       const pattern = `%${escapeLikePattern(keywords[0]!)}%`;

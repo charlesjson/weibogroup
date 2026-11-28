@@ -7341,3 +7341,83 @@ after UI installation is required to load the new tool schemas/instructions.
 1.0.35 已安装到 chestnut（lzcos 1.6.2+fix.4，lzc-cli 2.0.9）。发布源码为 `25b57a5`，DSH 为 `19694e4`，MCP 为 `82f13f8`。完整升级包 `release/weibogroup-1.0.35-upgrade.lpk` 共 556,864,512 字节，SHA-256 为 `aec68820f192557aa4f37f5b682556f51109c9daab392e87c533c305deba515b`。四个 amd64 镜像与包内 OCI 层均已校验。发布版本通过 1,147 项后端测试、181 项浏览器测试、54 项 DSH 测试和 4 项 MCP 测试。
 
 生产首次启动时，数据库创建 0080 索引的耗时超过 CLI 的启动等待时间。索引和 0081 已读位置迁移随后自动完成，设备最终状态为 Running。9 个容器均在运行，重启次数为零，入口、PostgreSQL、Redis 健康，Viewer 就绪。2 个账号、4 个群均保留，迁移记录由 80 条增至 83 条，新增 SQL 哈希匹配发布源码。两个插件实读到 4 个群的未读数，第一条未读可通过上下文接口定位，已鉴权 WebSocket 收到真实 group-updated 通知。两个采集器均为 active。独立 Telegram Bot 轮询验收时为 degraded，历史版本也记录过这一状态。
+
+
+## 爬虫架构与实现缺陷修复（2026-11-28）
+
+### 目标
+修复静态代码审查发现的爬虫运行时高/中/低优先级缺陷，涵盖优雅停机、租约保活、页面并发隔离、Governor 取消与状态机、时钟一致性、消息 ID 口径统一、任务调度公平性、原子 Profile 替换以及后台富化队列稳定性。
+
+### 背景与代码锚点
+- 停机卡死长轮询：`src/services/collector/account-runtime.ts:424-436` 先等待 `realtimeDone` 再关闭 `realtimePage`，导致 65s Bayeux `/im/connect` 无法及时中断，触发 25s 强退跳过租约释放。
+- 离线爬虫失租：`src/tools/history-crawl-core.ts:407-544` 拿到 120s 账号租约后无续约心跳，运行超 2 分钟会被在线 collector 抢占并杀掉 Chrome。
+- 主 Page 导航冲突 & 阻塞：`src/services/collector/session.ts:109-115,285-312` 与 `src/services/collector/maintenance.ts:141-190` 共享主页面并同步阻塞 25~50s 浏览微博，导致并发 `latest`/`fid` 失败及 5s 交互命令 504 超时。
+- Governor 等待阻塞与逃逸：`src/services/collector/governor.ts:228-274,530-543` 中 `acquire()` 不可中断、熔断打开后死等且 `needs-login` 下 `delayMs()` 冷却到期返回 0。
+- 时钟源混用：`src/db/repo/commands.ts:37,96,137,158`、`src/db/repo/groups.ts:1608`、`src/services/collector/read-post.ts:191`、`src/services/collector/onboarding.ts:146` 混用宿主机 `Date.now()` 与 PostgreSQL `now()`。
+- 消息 ID 口径分歧：`src/weibo/normalizer.ts:21` 仅读 `raw.id`，而 `src/services/collector/messages.ts:75` 与 `src/weibo/history-walk.ts:34` 优先读 `mid`。
+- 调度饥饿与动态跟踪遗漏：`src/db/repo/groups.ts:1408-1410` 按 `created_at ASC` 排序导致 `manual` 与晚建群饥饿；`src/viewer/routes/accounts.ts:352-365` 开启群跟踪未入队 `initial-backfill` / `profile-sync`。
+- 非原子换盘与弱指纹：`src/services/collector/onboarding.ts:218-234` 先 `rm` 后 `rename`；`src/viewer/services/weibo/client.ts:76,170` 与 `src/weibo/gateway.ts:61` 缺超时且硬编码 `Mozilla/5.0` UA。
+- 细节缺陷：`session.ts:361-368` 吞掉明确 `auth` 错；`profile-sync-job.ts:193` 丢租约仍入队周期任务且未保留中途失败的已处理前缀；`quote-repairs.ts:34-119` 缺并发认领保护与指数退避；`avatar-prefetch.ts:19-29` 无界队列且停机不排空；`config.ts:262-265` 环境变量优先级反置。
+
+### 实施步骤
+- [x] P0：修复 `account-runtime.ts` 关闭顺序、失租本地栅栏、`waitForLogin` 可中断、主 `Page` 隔离与 `refreshSessionViaWeibo` 非阻塞化；修复 `governor.ts` 取消与熔断复查；修复 `history-crawl-core.ts` 租约续约。
+- [x] P1：统一 DB 时钟（`commands.ts`、`groups.ts`、`post-reads.ts`/`read-post.ts`、`onboarding.ts`）；统一 `extractWeiboMessageId`；修复 `claimDueHistoryJob` 优先级与公平轮转；动态开启 `tracked` 自动入队初始化任务；`onboarding.ts` 复用 `account-profile.ts` 原子 stage/restore；补齐 `client.ts`/`gateway.ts` 超时与浏览器一致 UA。
+- [x] P2：修复 `recoverSessionAfterProbeFailure` 显式 `auth` 切换 `needs-login`；修复 `profile-sync-job.ts`/`profile-scraper.ts` 丢租约越权入队、失败保留前缀进度与复用 `weiboPage`；修复 `quote-repairs.ts` 并发安全与指数退避；重构 `avatar-prefetch.ts` 有界队列与停机排空；修正 `config.ts` `WEIBO_CHAT_DB_URL` 优先级。
+- [x] 为上述修复补充单测与回归测试，运行 `npm run typecheck` 及受影响测试套件验证。
+
+已完成。`npm run typecheck`（后端 + 前端 + E2E 三套 tsconfig）通过；98 项非 DB 单元测试全绿；针对临时 pgvector 容器运行全部受影响的 PostgreSQL 集成测试（`commands`、`onboarding`、`quote-repairs`、`fid-queue`、`maintenance`、`messages`、`history.quantum`、`profile-scraper`、`history-crawl-core`、`client`、`read-post`、`gateway`、`persist`、`api`、`management`）全量通过，零失败。
+
+
+## 其余模块缺陷排查与交互/UI 优化（2026-11-28）
+
+### 目标
+排查爬虫之外的后端实时推送、媒体代理、Discord Worker 及前端 Viewer/Admin 的隐藏缺陷，并针对高频交互与界面细节做一轮低风险、高体感收益的优化。
+
+### 排查锚点
+- 后端实时推送与服务：
+  - `src/viewer/ws/realtime.ts:165-201,281-297,331-361`：WebSocket 缺少 ping/pong 心跳保活与死连接清理；`startTaskUpdates` 与 `refreshHistoryJobs` 直接以宿主机时间构造 1~2s 窗口查询 DB `updated_at`，存在时钟偏差漏推风险。
+  - `src/viewer/services/weibo/asset-proxy.ts:428-429`：仍硬编码旧版 macOS Chrome 124 User-Agent，未复用 `defaultWeiboUserAgent()`。
+  - `src/services/discord-worker-service.ts:138-148,196`：`refreshClients()` 无防重入保护，`shutdown()` 等待 `pump.isRunning()` 无超时上限。
+- 前端功能缺陷：
+  - `frontend/src/viewer/Composer.vue:96-100,309-327,341-353,632`：切换账号/群聊未清理 `pendingVideo` 和关闭 `showEmojiPicker`；回车/发送按钮忽略 `pendingVideo`；`insertEmoji` 未校验 `draftMaxLength`；缺少 `Escape` 关闭表情面板或取消回复。
+  - `frontend/src/viewer/TopBar.vue:104-108,301`：移动端顶栏错误使用 `env(safe-area-inset-bottom)` 而非 `safe-area-inset-top`；切换群聊时 `jumpMessageId` 与 `SearchBox` 输入框残留旧值。
+  - `frontend/src/viewer/AiPanel.vue:499-504,773-798`：`.ai-success` 缺少外边距与字号样式，且接续任务完成时与 `.ai-notice` 叠放两行。
+  - `frontend/src/admin/AddAccountModal.vue:65-69`：`resendCooldownSeconds` 在 `computed` 内读取非响应式 `Date.now()`，倒计时卡顿/跳秒；弹窗缺少 `Escape` 关闭。
+  - `frontend/src/admin/AdminApp.vue:407-417`：`onDeleteMessages` 缺少异常捕获与忙碌态保护。
+- 交互与 UI 体验优化：
+  - `frontend/src/viewer/ViewerApp.vue` + `AiPanel.vue`：复制操作（消息、选中文本、ID、链接、群名、AI 总结/回答）增加轻量浮层反馈 Toast，并为 AI 卡片新增一键复制按钮。
+  - `frontend/src/viewer/MessageList.vue` + `ViewerApp.vue`：在查看历史上下文（`browsingContext`）时提供一键「回到最新消息」按钮；增加按天分组的日期分隔线（保持 `.message-row` 与 `messages` 1:1 对应，兼容未读观测与多选模式）。
+  - `frontend/src/viewer/SearchBox.vue` + `frontend/src/composables/useSearch.ts`：下拉候选支持 `ArrowDown` / `ArrowUp` / `Enter` 键盘选择（默认不选中首项，直接回车仍执行全文搜索）与输入框内加载指示器。
+  - `frontend/src/viewer/Composer.vue`：支持拖放图片/MP4 附件、接近长度上限时的字数统计提示与自动增高输入框。
+  - `frontend/src/viewer/GroupColumn.vue`：为 `●` / `◌` / `○` 状态符号补充语义 `title` 提示；群数量达到 6 个及以上时提供群内快速筛选框。
+  - `frontend/src/viewer/TopBar.vue`：展示实时连接状态指示点（已连接 / 重连中）。
+  - `frontend/src/viewer/ContextMenu.vue`：支持 `ArrowDown` / `ArrowUp` / `Home` / `End` 键盘导航，以及危险操作（如撤回消息）的警示样式。
+
+### 实施步骤
+- [x] 后端修复：`realtime.ts` 心跳保活与时钟偏差兜底、`asset-proxy.ts` 复用 `defaultWeiboUserAgent()`、`discord-worker-service.ts` 防重入与停机超时保护。
+- [x] 前端缺陷修复：`Composer.vue`、`TopBar.vue`、`AiPanel.vue`、`AddAccountModal.vue`、`AdminApp.vue` 以及同步更新 `zh-CN.ts` / `en.ts` 双语词条。
+- [x] 前端交互与 UI 优化：复制 Toast & AI 卡片复制、回到最新消息、日期分隔线、搜索框键盘导航与加载指示、输入框拖放/字数统计/自适应高度、群列表状态提示与快速筛选、顶栏实时状态灯、右键菜单键盘导航与危险样式。
+- [x] 去除重复逻辑：抽离 `frontend/src/utils/clipboard.ts`（统一 Viewer/AI/Token 复制逻辑）、统一 `ViewerApp.vue` `clearSearchState`、`Composer.vue` `insertDraftText`、`format.ts` 日期格式化缓存、`AdminApp.vue` `runAccountLifecycleAction`、`realtime.ts` `deliverSessions` 以及 `history-crawl-core.ts` 复用 `renewAccountLeaseWithFence`。
+- [x] 运行 `npm run typecheck`、`npm run build`、后端单元测试（含 `realtime.test.ts` 与 `i18n-contract.test.ts`）及 Playwright 前端 E2E 测试验证无回归。
+
+已完成。`npm run typecheck`、`npm run build`、21 项后端与前端单测（含 `i18n-contract.test.ts`、`realtime.test.ts`、`account-runtime.test.ts`）以及 97 项 Playwright Chromium E2E 测试（`viewer`、`composer`、`unread`、`message-selection`、`responsive`、`ai-panel-layout`、`admin-core`）全部通过。
+
+
+## 管理后台原生弹窗统一替换为 ModalDialog（2026-11-28）
+
+### 目标
+将管理后台全部 7 个页面中共 19 处阻塞式原生 `window.confirm` / `confirm` / `window.prompt` 统一替换为基于项目现有 `ModalDialog.vue`（原生 `<dialog>` + 焦点捕获 + ESC 取消 + 统一视觉）的声明式确认/输入弹窗，避免重复样板代码，并更新相关 E2E 测试。
+
+### 改动范围
+- 新增共享弹窗状态与组件：`frontend/src/admin/confirm-dialog.ts`（`requestConfirm` / `requestPrompt`）与 `frontend/src/admin/ConfirmDialog.vue`（基于 `ModalDialog.vue`，支持危险操作配色与永久删除时的匹配值输入校验），在 `AdminApp.vue` 根部挂载一次。
+- 双语词条：`frontend/src/i18n/locales/zh-CN.ts` 与 `en.ts` 同步补充 `common.confirm` / `common.cancel` / `common.confirmAction`。
+- 替换全部 7 处后台视图的原生弹窗：`AdminApp.vue`、`ApiTokenManager.vue`、`ApplicationUserManager.vue`、`AiSummarySchedules.vue`、`LlmSettings.vue`、`TrashManager.vue`、`telegram/NotifyPhase1.vue`。
+- 更新依赖 `page.once('dialog')` 的 Playwright 用例：`admin-core.spec.ts`、`admin-operations.spec.ts`、`notify-center.spec.ts`。
+
+### 实施步骤
+- [x] 新增 `confirm-dialog.ts`、`ConfirmDialog.vue` 并同步 `zh-CN.ts` / `en.ts` 词条。
+- [x] 替换管理后台全部 19 处原生 `confirm` / `prompt` 调用并在 `AdminApp.vue` 挂载 `<ConfirmDialog />`。
+- [x] 更新 E2E 测试并补充取消/确认/永久删除输入校验行为覆盖。
+- [x] 运行 `npm run typecheck`、`npm run build`、`i18n-contract.test.ts` 与全部受影响的 Playwright E2E 套件验证。
+
+已完成。全量检查 `frontend/src/` 已无任何 `window.confirm` / `window.prompt` / `confirm(` / `prompt(` 残留；`npm run typecheck`、`npm run build`、`i18n-contract.test.ts`（6/6）以及 72 项 Playwright Chromium E2E 测试（`admin-core`、`admin-operations`、`notify-center`、`responsive`、`exploratory`）全部通过。

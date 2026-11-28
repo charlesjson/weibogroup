@@ -5,6 +5,7 @@ interface ContextMenuItem {
   id: string;
   label: string;
   disabled?: boolean;
+  danger?: boolean;
 }
 
 const props = defineProps<{ x: number; y: number; items: ContextMenuItem[] }>();
@@ -36,8 +37,37 @@ function onPointerDown(event: PointerEvent): void {
   emit('close');
 }
 
+function focusMenuItem(target: 'first' | 'last' | 'next' | 'prev'): void {
+  const buttons = Array.from(
+    menuRef.value?.querySelectorAll<HTMLButtonElement>('.context-menu-item:not(:disabled)') ?? [],
+  );
+  if (!buttons.length) return;
+  const active = document.activeElement as HTMLButtonElement | null;
+  const index = active ? buttons.indexOf(active) : -1;
+  if (target === 'first') buttons[0].focus();
+  else if (target === 'last') buttons[buttons.length - 1].focus();
+  else if (target === 'next') buttons[(index + 1 + buttons.length) % buttons.length].focus();
+  else buttons[(index - 1 + buttons.length) % buttons.length].focus();
+}
+
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape') emit('close');
+  if (event.key === 'Escape') {
+    emit('close');
+    return;
+  }
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    focusMenuItem('next');
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    focusMenuItem('prev');
+  } else if (event.key === 'Home') {
+    event.preventDefault();
+    focusMenuItem('first');
+  } else if (event.key === 'End') {
+    event.preventDefault();
+    focusMenuItem('last');
+  }
 }
 
 function onSelect(item: ContextMenuItem): void {
@@ -81,6 +111,7 @@ onBeforeUnmount(() => {
         type="button"
         role="menuitem"
         class="context-menu-item"
+        :class="{ danger: item.danger }"
         :disabled="item.disabled"
         @click="onSelect(item)"
       >
@@ -128,5 +159,14 @@ onBeforeUnmount(() => {
   cursor: default;
   color: var(--color-muted);
   opacity: 0.58;
+}
+
+.context-menu-item.danger {
+  color: var(--color-danger);
+}
+
+.context-menu-item.danger:hover:not(:disabled),
+.context-menu-item.danger:focus-visible:not(:disabled) {
+  background: color-mix(in srgb, var(--color-danger) 10%, transparent);
 }
 </style>

@@ -38,6 +38,7 @@ const AI_ERROR_KEYS: Readonly<Record<string, string>> = {
   AI_RATE_LIMITED: 'viewer.aiErrorRateLimited',
   AI_CONCURRENCY_LIMITED: 'viewer.aiErrorConcurrency',
   AI_QUEUE_LIMITED: 'viewer.aiErrorQueue',
+  NO_UNREAD_MESSAGES: 'viewer.noUnreadMessages',
   NO_MESSAGES: 'viewer.aiErrorNoMessages',
   QUESTION_REQUIRED: 'viewer.aiErrorQuestionRequired',
 };

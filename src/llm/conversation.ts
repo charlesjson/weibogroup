@@ -11,6 +11,7 @@ import { LLM_BUDGET_LIMITS } from './config.js';
 import { formatZonedMinute } from '../time.js';
 import { isRecord } from '../utils/helpers.js';
 import { rootLogger, type Logger } from '../logger.js';
+import { UNREAD_SUMMARY_TASK } from './prompts/summary.js';
 import { PromptCatalog } from './prompts/catalog.js';
 import { promptSafeJson } from './prompts/policy.js';
 import { MAX_QUOTE_TREE_DEPTH, normalizeApiQuote } from '../weibo/quote-tree.js';
@@ -33,6 +34,7 @@ export interface ConversationAiTool {
 export type ConversationSampling = 'complete' | 'head-tail';
 
 export interface ConversationAiInput {
+  unread?: boolean;
   groupName: string;
   fromDate: string;
   toDate: string;
@@ -902,7 +904,12 @@ export class ConversationAiService {
       },
       {
         role: 'user',
-        content: buildUserPrompt(input, prepared, summaryPrompt.task, prepared.format),
+        content: buildUserPrompt(
+          input,
+          prepared,
+          input.unread ? UNREAD_SUMMARY_TASK : summaryPrompt.task,
+          prepared.format,
+        ),
       },
     ];
     // A daily report already receives its bounded transcript from the server.
@@ -935,7 +942,7 @@ export class ConversationAiService {
       .filter(Boolean)
       .join('\n');
     return {
-      content,
+      content: input.unread ? sanitizedBody.trim() : content,
       messageCount: input.totalMessageCount,
       usedMessageCount: prepared.usedMessageCount,
       truncated: prepared.truncated,

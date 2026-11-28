@@ -43,6 +43,7 @@ export interface AiPromptProfile {
 export interface AiAnalysisJob extends Omit<AiCompletionResponse, 'content' | 'model'> {
   id: string;
   reused?: boolean;
+  throughMessageId?: string;
   kind: AiAnalysisJobKind;
   status: AiAnalysisJobStatus;
   question: string | null;
@@ -150,6 +151,13 @@ export async function getAiContext(
   });
 }
 
+export function summarizeUnread(accountId: string, groupId: string): Promise<AiAnalysisJob> {
+  return fetchJson<AiAnalysisJob>(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/unread-summary`,
+    { method: 'POST' },
+  );
+}
+
 export async function summarizeMessages(
   accountId: string,
   groupId: string,
@@ -177,8 +185,9 @@ export async function askAboutMessages(
   });
 }
 
-export async function getAiAnalysisJob(id: string): Promise<AiAnalysisJob> {
-  return fetchJson<AiAnalysisJob>(`/api/ui/ai/jobs/${encodeURIComponent(id)}`);
+export async function getAiAnalysisJob(id: string, unread = false): Promise<AiAnalysisJob> {
+  const route = unread ? 'unread-summaries' : 'jobs';
+  return fetchJson<AiAnalysisJob>(`/api/ui/ai/${route}/${encodeURIComponent(id)}`);
 }
 
 export async function listAdminAiAnalysisJobs(opts: {

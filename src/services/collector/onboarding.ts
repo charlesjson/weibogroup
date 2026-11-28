@@ -11,7 +11,13 @@ import { queryPrimaryInfo } from '../../weibo/api.js';
 import { launchWeiboContext } from '../../weibo/browser.js';
 import { sleepInterruptibly } from '../../utils/navigation.js';
 import { parseVerificationActionJson, type VerificationAction } from '../verification-action.js';
-import { discardStagedAccountProfiles } from '../account-profile.js';
+import {
+  discardStagedAccountProfiles,
+  discardStagedProfileDirectory,
+  restoreStagedProfileDirectory,
+  stageAccountProfileDirectory,
+  type StagedProfileDirectory,
+} from '../account-profile.js';
 
 const SIGNIN_URL = 'https://passport.weibo.com/sso/signin';
 const QR_SELECTOR = 'img[src*="qr.weibo"]';
@@ -105,6 +111,43 @@ class HumanVerificationRequiredError extends Error {
   }
 }
 
+/**
+ * Atomically replace `finalDir` with `tempDir`, execute `commit`, and roll
+ * back to the previous profile directory if either the rename or DB commit
+ * throws. Reuses the account-profile tombstone mechanism so a crash or error
+ * can never permanently destroy an existing account's browser profile.
+ */
+export async function installOnboardingProfileDirectory<T>(options: {
+  tempDir: string;
+  finalDir: string;
+  profilesRootDir: string;
+  commit: () => Promise<T>;
+}): Promise<T> {
+  const { tempDir, finalDir, profilesRootDir, commit } = options;
+  await discardStagedAccountProfiles(finalDir, profilesRootDir);
+  const previousBackup: StagedProfileDirectory | undefined = existsSync(finalDir)
+    ? await stageAccountProfileDirectory(finalDir, profilesRootDir)
+    : undefined;
+  let installed = false;
+  try {
+    await rename(tempDir, finalDir);
+    installed = true;
+    const result = await commit();
+    if (previousBackup) {
+      await discardStagedProfileDirectory(previousBackup).catch(() => undefined);
+    }
+    return result;
+  } catch (error) {
+    if (installed && existsSync(finalDir)) {
+      await rm(finalDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+    if (previousBackup) {
+      await restoreStagedProfileDirectory(previousBackup).catch(() => undefined);
+    }
+    throw error;
+  }
+}
+
 export async function acquireOnboardingProfileSwapLease(
   db: ChatDatabase,
   uid: string,
@@ -143,8 +186,8 @@ export async function runOnboardingLoop(
   while (!shouldStop()) {
     try {
       // Reap sessions abandoned by a crashed collector or an idle operator.
-      const cutoff = Math.floor(Date.now() / 1000) - Math.ceil(OVERALL_TIMEOUT_MS / 1000);
-      await db.onboarding.expireStale(cutoff).catch(() => 0);
+      const maxAgeSeconds = Math.ceil(OVERALL_TIMEOUT_MS / 1000);
+      await db.onboarding.expireStaleOlderThanSeconds(maxAgeSeconds).catch(() => 0);
 
       const session = await db.onboarding.claimNextPending();
       if (!session) {
@@ -215,23 +258,26 @@ async function driveOnboarding(
     if (existingAccount && existingAccount.ownerUserId !== session.ownerUserId) {
       throw new Error('this Weibo account already belongs to another registered user');
     }
-    await discardStagedAccountProfiles(finalDir, config.profilesRootDir);
-    if (existsSync(finalDir)) await rm(finalDir, { recursive: true, force: true }).catch(() => undefined);
-    await rename(tempDir, finalDir);
-
-    const saved = await db.accounts.upsertAccount({
-      accountId: uid,
-      ownerUserId: session.ownerUserId,
-      label: session.label || profile?.screen_name || profile?.name || uid,
-      profileDir: finalDir,
-      uid,
-      screenName: profile?.screen_name || profile?.name,
-      avatarUrl: profile?.profileImageUrl as string | undefined,
-      enabled: true,
-      rawJson: primary,
+    await installOnboardingProfileDirectory({
+      tempDir,
+      finalDir,
+      profilesRootDir: config.profilesRootDir,
+      commit: async () => {
+        const saved = await db.accounts.upsertAccount({
+          accountId: uid,
+          ownerUserId: session.ownerUserId,
+          label: session.label || profile?.screen_name || profile?.name || uid,
+          profileDir: finalDir,
+          uid,
+          screenName: profile?.screen_name || profile?.name,
+          avatarUrl: profile?.profileImageUrl as string | undefined,
+          enabled: true,
+          rawJson: primary,
+        });
+        if (!saved) throw new Error('this Weibo account already belongs to another registered user');
+        await db.accounts.updateAccountCookies(uid, cookies).catch(() => undefined);
+      },
     });
-    if (!saved) throw new Error('this Weibo account already belongs to another registered user');
-    await db.accounts.updateAccountCookies(uid, cookies).catch(() => undefined);
     await db.onboarding.update(session.id, {
       status: 'success',
       accountId: uid,

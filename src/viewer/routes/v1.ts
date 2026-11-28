@@ -3,6 +3,7 @@ import type { RealtimeEvent } from '../../types.js';
 import type { ViewerContext } from '../context.js';
 import type { QueryRouteBoundary } from '../contracts/v1/routes.js';
 import { registerAccountsQueryRoutes } from './query-accounts.js';
+import { registerUnreadMessagesRoute } from './unread-messages.js';
 import { registerMessagePartRoute } from './message-part.js';
 import { registerMessagesQueryRoutes } from './query-messages.js';
 import { registerSendQueryRoutes } from './query-send.js';
@@ -17,7 +18,10 @@ export function registerQueryRoutes(
 ): void {
   registerAccountsQueryRoutes(app, context, boundary);
   registerMessagesQueryRoutes(app, context, boundary);
-  if (boundary === 'external') registerMessagePartRoute(app, context);
+  if (boundary === 'external') {
+    registerMessagePartRoute(app, context);
+    registerUnreadMessagesRoute(app, context);
+  }
   registerSendQueryRoutes(app, context, boundary, broadcast);
   registerAnalyticsQueryRoutes(app, context, boundary);
 }

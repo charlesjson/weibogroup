@@ -360,6 +360,22 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
       if (!(await context.db.groups.getGroup(accountId, groupId, ownerUserId))) {
         return reply.code(404).send({ code: 'GROUP_NOT_FOUND', error: 'Group not found' });
       }
+      if (request.body.tracked) {
+        // Mirror runStartupCollectionPass so newly-tracked groups do not have
+        // to wait for a collector restart to get initial history & member sync.
+        if (
+          context.config.historyScrollPages > 0 &&
+          !(await context.db.groups.hasCompletedInitialBackfillJob(accountId, groupId))
+        ) {
+          await context.db.groups
+            .enqueueInitialBackfillJob(accountId, groupId, {
+              requestCount: context.config.queryCount,
+              requestedPages: context.config.historyScrollPages,
+            })
+            .catch(() => undefined);
+        }
+        await context.db.groups.enqueueProfileSyncJob(accountId, groupId).catch(() => undefined);
+      }
       return { ok: true };
     },
   );

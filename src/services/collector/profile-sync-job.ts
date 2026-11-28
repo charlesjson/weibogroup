@@ -42,6 +42,11 @@ export interface ProfileSyncBatchControls {
   deadlineMs: number;
   /** Allows the scraper to stop between users when the job becomes canceling. */
   shouldCancel: () => Promise<boolean>;
+  /** Reports completed prefix progress if a mid-batch retryable error aborts the quantum. */
+  onPartialProgress?: (next: ProfileSyncProgress) => void;
+  /** Optional reusable weibo.com page provider to avoid reloading weibo.com on every batch. */
+  acquireWeiboPage?: () => Promise<import('playwright').Page>;
+  releaseWeiboPage?: (broken: boolean) => Promise<void>;
 }
 export type ProfileSyncHandler = (
   group: ResolvedGroup,
@@ -91,6 +96,7 @@ export async function runProfileSyncQuantum(
     await publishHistoryJobUpdate(publisher, next);
     jobLog.info({ nextRunAt: next.nextRunAt }, 'profile-sync periodic successor queued');
   };
+  let partialProgress: ProfileSyncProgress | undefined;
   try {
     if (!ctx.profileSync) throw new Error('profile-sync job has no profileSync handler');
     // One BOUNDED batch per quantum: `members` syncs the roster once, `scrape`
@@ -110,6 +116,9 @@ export async function runProfileSyncQuantum(
         // the default 120 seconds.
         deadlineMs: Math.max(250, Math.floor(HISTORY_JOB_LEASE_SECONDS * 1_000 * 0.8)),
         shouldCancel: async () => (await db.groups.getHistoryJobStatus(job.id)) === 'canceling',
+        onPartialProgress: (next) => {
+          partialProgress = next;
+        },
       }),
     );
     const cancellationRequested =
@@ -171,6 +180,10 @@ export async function runProfileSyncQuantum(
   } catch (error) {
     const summary = summarizeError(error);
     const errorText = formatErrorSummary('profile-sync failed', summary);
+    const basePayload = isRecord(job.payloadJson) ? job.payloadJson : {};
+    const partialPayload = partialProgress
+      ? { ...basePayload, intervalSeconds: profileSyncIntervalSeconds, ...partialProgress }
+      : undefined;
     if (isSessionFailure(error)) {
       const cooldownSeconds = Math.max(
         1,
@@ -182,6 +195,7 @@ export async function runProfileSyncQuantum(
         nextRunAt: 0,
         nextRunDelaySeconds: cooldownSeconds,
         attempts: job.attempts,
+        ...(partialPayload ? { payloadJson: partialPayload } : {}),
       });
       jobLog.warn({ code: error.code, cooldownSeconds }, 'profile-sync paused for account session failure');
       return;
@@ -189,17 +203,22 @@ export async function runProfileSyncQuantum(
     const attempts = job.attempts + 1;
     if (attempts >= HISTORY_JOB_MAX_ATTEMPTS) {
       const failed = await db.groups.failHistoryJob(job.id, errorText, { attempts }, fence);
-      if (failed) await publishHistoryJobUpdate(publisher, failed);
-      await requeuePeriodic();
-      jobLog.warn(
-        { ...errorSummaryLogFields(summary), attempts },
-        'profile-sync job failed permanently; next periodic sync queued',
-      );
+      if (failed) {
+        await publishHistoryJobUpdate(publisher, failed);
+        await requeuePeriodic();
+        jobLog.warn(
+          { ...errorSummaryLogFields(summary), attempts },
+          'profile-sync job failed permanently; next periodic sync queued',
+        );
+      } else {
+        jobLog.warn('profile-sync failure terminal update lost its lease; another worker owns the job');
+      }
     } else {
       await db.groups.releaseHistoryJob(job.id, fence, {
         nextRunAt: 0,
         nextRunDelaySeconds: historyJobRetryDelaySeconds(attempts),
         attempts,
+        ...(partialPayload ? { payloadJson: partialPayload } : {}),
       });
     }
   }

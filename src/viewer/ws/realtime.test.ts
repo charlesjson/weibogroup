@@ -171,3 +171,50 @@ test('AI progress is checked once for subscribed owners and each transition is s
     ],
   );
 });
+
+test('heartbeat pings live sockets and terminates unresponsive connections', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+  let pings = 0;
+  let terminated = 0;
+  const socket = {
+    readyState: 1,
+    send() {},
+    on(event: string, fn: (...args: unknown[]) => void) {
+      const list = listeners.get(event) ?? [];
+      list.push(fn);
+      listeners.set(event, list);
+    },
+    ping() {
+      pings += 1;
+    },
+    terminate() {
+      terminated += 1;
+      for (const fn of listeners.get('close') ?? []) fn();
+    },
+  } as unknown as WebSocket;
+
+  const context = {
+    config: {},
+    websocketClients: new Set(),
+    db: {},
+  } as unknown as ViewerContext;
+
+  const realtime = createRealtimeBroadcaster(context);
+  realtime.registerConnection(socket, { ownerUserId: 'owner', sessionTokenHash: 's' });
+
+  t.mock.timers.tick(30_000);
+  assert.equal(pings, 1);
+  assert.equal(terminated, 0);
+
+  // Pong keeps the connection alive on the next heartbeat tick.
+  for (const fn of listeners.get('pong') ?? []) fn();
+  t.mock.timers.tick(30_000);
+  assert.equal(pings, 2);
+  assert.equal(terminated, 0);
+
+  // Missing pong triggers termination on the next tick and cleans up websocketClients.
+  t.mock.timers.tick(30_000);
+  assert.equal(terminated, 1);
+  assert.equal(context.websocketClients.size, 0);
+});

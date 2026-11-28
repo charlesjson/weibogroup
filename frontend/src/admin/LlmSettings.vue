@@ -17,6 +17,7 @@ import {
   type LlmSettingsResponse,
 } from '../api/llmSettings';
 import { localizedError } from '../utils/api';
+import { requestConfirm } from './confirm-dialog';
 
 const { t } = useI18n({ useScope: 'global' });
 const settings: Ref<LlmSettingsResponse | null> = ref<LlmSettingsResponse | null>(null);
@@ -211,7 +212,7 @@ async function activateProfile(id: string): Promise<void> {
 }
 
 async function removeProfile(id: string, profileName: string): Promise<void> {
-  if (!window.confirm(t('admin.ui.llmSettings.confirmDeleteProfile', { name: profileName }))) return;
+  if (!(await requestConfirm(t('admin.ui.llmSettings.confirmDeleteProfile', { name: profileName })))) return;
   saving.value = true;
   errorMessage.value = '';
   try {

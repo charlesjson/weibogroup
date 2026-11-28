@@ -4,6 +4,7 @@ export interface WebImHttpRequest {
   method: string;
   headers: Record<string, string>;
   body?: string | FormData | Buffer;
+  timeoutMs?: number;
 }
 
 export interface WebImHttpResponse {

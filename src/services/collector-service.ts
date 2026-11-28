@@ -9,6 +9,7 @@ import { loadRuntimeAccounts } from './collector/accounts.js';
 import { runAccountWorker } from './collector/account-runtime.js';
 import { runOnboardingLoop } from './collector/onboarding.js';
 import { createAccountSupervisor } from './collector/supervisor.js';
+import { drainAvatarPrefetch } from './avatar-prefetch.js';
 
 export async function startCollector(argv = process.argv.slice(2)): Promise<void> {
   const once = argv.includes('--once');
@@ -108,6 +109,7 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
     process.off('SIGTERM', onSigterm);
     if (shutdownTimer) clearTimeout(shutdownTimer);
     await stopRepairs?.();
+    await drainAvatarPrefetch(db).catch(() => undefined);
     await publisher.close().catch(() => undefined);
     await db.close();
   }

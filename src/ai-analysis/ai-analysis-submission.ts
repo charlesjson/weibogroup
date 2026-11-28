@@ -1,6 +1,11 @@
 import type { ResolvedLlmConfig } from './llm-settings.js';
 import { isConversationSummaryQuestion } from '../llm/conversation.js';
-import type { AiAnalysisJob, AiAnalysisKind, CreateAiAnalysisJobInput } from '../db/repo/ai-analysis-jobs.js';
+import type {
+  UnreadSnapshot,
+  AiAnalysisJob,
+  AiAnalysisKind,
+  CreateAiAnalysisJobInput,
+} from '../db/repo/ai-analysis-jobs.js';
 import type { AiAnalysisContext } from './ai-analysis-context.js';
 import type { AiConversationBody } from '../viewer/contracts/ai.js';
 import { createApiError } from '../viewer/contracts/common.js';
@@ -36,6 +41,7 @@ export interface SubmitAiAnalysisJobOptions {
   question?: string;
   /** Optional format/focus instruction for summary jobs created by schedules. */
   summaryPrompt?: string | null;
+  unreadSnapshot?: UnreadSnapshot;
   promptProfileId?: string | null;
   promptProfileVersion?: number | null;
   promptProfileName?: string | null;
@@ -97,6 +103,7 @@ export async function submitAiAnalysisJob(
     : context.config.llm.maxMessages;
   const identity = {
     ownerUserId,
+    unreadSnapshot: options.unreadSnapshot,
     accountId: body.accountId,
     groupId: body.groupId,
     fromDate: body.from,
@@ -146,7 +153,9 @@ export async function submitAiAnalysisJob(
     };
   }
 
-  const inspection = await inspectAiConversation(inspectedBody, context, ownerUserId, analysisTimeZone);
+  const inspection = options.unreadSnapshot
+    ? { totalMessageCount: options.unreadSnapshot.total }
+    : await inspectAiConversation(inspectedBody, context, ownerUserId, analysisTimeZone);
   if ('error' in inspection) return { ok: false, error: inspection.error };
   const messageCount: number = inspection.totalMessageCount;
   if (messageCount === 0 && kind === 'summary') {
@@ -159,11 +168,12 @@ export async function submitAiAnalysisJob(
     };
   }
 
+  const sampled = options.unreadSnapshot?.ids.length ?? Math.min(messageCount, plannedMessageLimit);
   const input: CreateAiAnalysisJobInput = {
     ...identity,
     messageCount,
-    sampledMessageCount: Math.min(messageCount, plannedMessageLimit),
-    truncated: messageCount > plannedMessageLimit,
+    sampledMessageCount: sampled,
+    truncated: messageCount > sampled,
   };
   const created = await context.db.aiAnalysisJobs.createOrReuse(input, llmConfig.maxQueuedJobsPerUser);
   if ('limited' in created) {

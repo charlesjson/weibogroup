@@ -1300,3 +1300,24 @@ export async function openAdminTab(page: Page, name: string): Promise<MockApi> {
   await page.getByRole('tab', { name }).click();
   return api;
 }
+
+export async function respondToConfirmDialog(
+  page: Page,
+  options: {
+    action?: 'confirm' | 'cancel';
+    expectText?: string | RegExp;
+    input?: string;
+  } = {},
+): Promise<void> {
+  const dialog = page.getByRole('dialog', { name: '确认操作' });
+  await expect(dialog).toBeVisible();
+  if (options.expectText !== undefined) {
+    await expect(dialog).toContainText(options.expectText);
+  }
+  if (options.input !== undefined) {
+    await dialog.locator('input').fill(options.input);
+  }
+  const buttonName = options.action === 'cancel' ? '取消' : '确认';
+  await dialog.getByRole('button', { name: buttonName, exact: true }).click();
+  await expect(dialog).toBeHidden();
+}

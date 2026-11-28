@@ -195,7 +195,17 @@ describe('AI conversation routes', () => {
                     },
                   ],
                 }
-              : { choices: [{ message: { content: '核心讨论话题\n测试模型回答' } }] };
+              : {
+                  choices: [
+                    {
+                      message: {
+                        content: prompt.includes('fixture-evidence-10')
+                          ? '摘要 [10]'
+                          : '核心讨论话题\n测试模型回答',
+                      },
+                    },
+                  ],
+                };
         response.statusCode = 200;
         response.setHeader('content-type', 'application/json');
         response.end(JSON.stringify(responseBody));
@@ -1427,5 +1437,55 @@ describe('AI conversation routes', () => {
     }>;
     assert.match(continuedMessages.at(-1)?.content ?? '', /not allowed|不允许|failed/iu);
     assert.doesNotMatch(continuedMessages.at(-1)?.content ?? '', /ai-yesterday-tombkeeper/u);
+  });
+  test('summarizes the owned unread snapshot without advancing the cursor', async () => {
+    const accountId = 'ai-account',
+      groupId = 'unread-summary-test';
+    await db.groups.upsertGroup(accountId, groupId, 'Unread fixture');
+    const message = (messageId: string) =>
+      db.messages.upsertMessage({
+        accountId,
+        groupId,
+        messageId,
+        messageTime: 1_800_000_000,
+        senderUid: 'user',
+        content: `fixture-evidence-${messageId}.`,
+        rawJson: {},
+      });
+    for (const id of ['8', '9', '10', '12']) await message(id);
+    await db.groups.markRead(BOOTSTRAP_OWNER_ID, accountId, groupId, '9');
+    const token = generateSessionToken();
+    await db.auth.createSession({
+      userId: BOOTSTRAP_OWNER_ID,
+      tokenHash: hashSessionToken(token),
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const cookie = `${USER_SESSION_COOKIE}=${token}`;
+    const submit = () =>
+      app.inject({
+        method: 'POST',
+        url: `/api/ui/accounts/${accountId}/groups/${groupId}/unread-summary`,
+        headers: { cookie },
+      });
+    const submitted = await submit();
+    assert.equal(submitted.statusCode, 202, submitted.body);
+    const { id, throughMessageId, messageCount } = submitted.json();
+    assert.equal(throughMessageId, '12');
+    assert.equal(messageCount, 2);
+    assert.equal((await db.groups.readState(BOOTSTRAP_OWNER_ID, accountId, groupId)).readMessageId, '9');
+    await message('11'); // a late backfill within the frozen range
+    await db.groups.markRead(BOOTSTRAP_OWNER_ID, accountId, groupId, '12');
+    const completed = await waitForAnalysisJob(app, cookie, id);
+    assert.equal(completed.json().status, 'succeeded', completed.body);
+    assert.equal(completed.json().sampledMessageCount, 2);
+    const evidence = JSON.stringify(providerRequests.at(-1));
+    assert.match(evidence, /fixture-evidence-10/);
+    assert.match(evidence, /fixture-evidence-12/);
+    assert.doesNotMatch(evidence, /fixture-evidence-(8|9|11)\./);
+    assert.equal((await submit()).json().code, 'NO_UNREAD_MESSAGES');
+    const result = await app.inject({ url: `/api/ui/ai/unread-summaries/${id}`, headers: { cookie } });
+    assert.equal(result.json().content, completed.json().content);
+    assert.equal(new URL(result.json().citations[0].url).searchParams.get('messageId'), '10');
+    assert.equal(await db.groups.unreadSnapshot('another-owner', accountId, groupId, 10), undefined);
   });
 });

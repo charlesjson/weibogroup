@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { ref, watch } from 'vue';
+import Popover from 'ant-design-vue/es/popover';
+import Button from 'ant-design-vue/es/button';
+import CalendarDate from '../components/CalendarDate.vue';
 import SearchBox from './SearchBox.vue';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
 import type { SearchResult } from '../types';
@@ -10,6 +13,7 @@ const props = defineProps<{
   accountId: string | null;
   groupId: string | null;
   aiOpen: boolean;
+  live?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -23,26 +27,42 @@ const emit = defineEmits<{
 }>();
 
 const searchBoxRef = ref<InstanceType<typeof SearchBox> | null>(null);
+const locating = ref(false);
 const jumpDate = ref('');
 const jumpMessageId = ref('');
 const appVersion = __APP_VERSION__;
+
+watch(
+  () => [props.accountId, props.groupId],
+  () => {
+    jumpDate.value = '';
+    jumpMessageId.value = '';
+    locating.value = false;
+  },
+);
 
 function focusSearch(select = true): void {
   searchBoxRef.value?.focus(select);
 }
 
-function onJump(): void {
-  if (!jumpDate.value || !props.accountId || !props.groupId) return;
-  emit('jump-to-date', jumpDate.value);
+function clearSearch(): void {
+  searchBoxRef.value?.clear();
+}
+
+function onJump(date: string): void {
+  if (!date || !props.accountId || !props.groupId) return;
+  locating.value = false;
+  emit('jump-to-date', date);
 }
 
 function onJumpToMessageId(): void {
   const trimmed = jumpMessageId.value.trim();
   if (!trimmed || !props.accountId || !props.groupId) return;
+  locating.value = false;
   emit('jump-to-message-id', trimmed);
 }
 
-defineExpose({ focusSearch });
+defineExpose({ focusSearch, clearSearch });
 </script>
 
 <template>
@@ -75,7 +95,16 @@ defineExpose({ focusSearch });
           <span class="app-version">{{ $t('common.version', { version: appVersion }) }}</span>
         </nav>
         <h1>{{ title }}</h1>
-        <p class="meta">{{ meta }}</p>
+        <p class="meta">
+          <span
+            v-if="live !== undefined && accountId"
+            class="live-indicator"
+            :class="{ connected: live }"
+            :title="$t(live ? 'viewer.liveConnected' : 'viewer.liveReconnecting')"
+            :aria-label="$t(live ? 'viewer.liveConnected' : 'viewer.liveReconnecting')"
+          />
+          <span>{{ meta }}</span>
+        </p>
       </div>
     </div>
     <div class="search-row">
@@ -91,43 +120,45 @@ defineExpose({ focusSearch });
       >
         AI
       </button>
-      <div class="date-jump" :class="{ disabled: !accountId || !groupId }">
-        <input
-          v-model="jumpDate"
-          type="date"
-          class="date-input"
-          :disabled="!accountId || !groupId"
-          :title="$t('viewer.jumpToDate')"
-          @keydown.enter="onJump"
-        />
-        <button
-          class="jump-btn"
-          :disabled="!jumpDate || !accountId || !groupId"
-          :title="$t('viewer.jumpToFirstOnDate')"
-          @click="onJump"
-        >
-          {{ $t('viewer.jump') }}
-        </button>
-      </div>
-      <div class="id-jump" :class="{ disabled: !accountId || !groupId }">
-        <input
-          v-model="jumpMessageId"
-          type="text"
-          class="id-input"
-          :placeholder="$t('viewer.messageIdPlaceholder')"
-          :disabled="!accountId || !groupId"
-          :title="$t('viewer.jumpToMessageId')"
-          @keydown.enter="onJumpToMessageId"
-        />
-        <button
-          class="jump-btn"
-          :disabled="!jumpMessageId.trim() || !accountId || !groupId"
-          :title="$t('viewer.jumpToMessageId')"
-          @click="onJumpToMessageId"
-        >
-          {{ $t('viewer.jump') }}
-        </button>
-      </div>
+      <Popover
+        v-model:open="locating"
+        trigger="click"
+        placement="bottomLeft"
+        @open-change="
+          (open) => {
+            if (open) {
+              jumpDate = '';
+              jumpMessageId = '';
+            }
+          }
+        "
+      >
+        <template #content>
+          <div class="location-controls" @keydown.esc="locating = false">
+            <CalendarDate
+              v-model="jumpDate"
+              :label="$t('viewer.jumpToDate')"
+              :allow-clear="false"
+              :disabled="!accountId || !groupId"
+              :get-popup-container="(node: HTMLElement) => node.parentElement!"
+              @change="onJump"
+            />
+            <form class="id-jump" @submit.prevent="onJumpToMessageId">
+              <input
+                v-model="jumpMessageId"
+                class="id-input"
+                inputmode="numeric"
+                :aria-label="$t('viewer.jumpToMessageId')"
+                :placeholder="$t('viewer.messageIdPlaceholder')"
+              />
+              <Button html-type="submit" :disabled="!jumpMessageId.trim()">{{ $t('viewer.jump') }}</Button>
+            </form>
+          </div>
+        </template>
+        <Button :disabled="!accountId || !groupId" :aria-expanded="locating">{{
+          $t('viewer.locateMessage')
+        }}</Button>
+      </Popover>
       <SearchBox
         ref="searchBoxRef"
         :account-id="accountId"
@@ -257,10 +288,26 @@ defineExpose({ focusSearch });
 }
 
 .meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--color-muted);
   font-family: var(--font-family-mono);
   font-size: 10.5px;
   margin-top: 2px;
+}
+
+.live-indicator {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--color-warn, #c48828);
+  transition: background 200ms ease;
+}
+
+.live-indicator.connected {
+  background: var(--color-ok);
 }
 
 .search-row {
@@ -272,92 +319,19 @@ defineExpose({ focusSearch });
   min-width: min(400px, 40vw);
 }
 
-.date-jump {
-  display: flex;
-  align-items: center;
-  gap: 0;
-  border: 1px solid var(--color-line);
-  border-radius: 7px;
-  overflow: hidden;
-  background: var(--color-surface);
-  flex-shrink: 0;
+.location-controls {
+  display: grid;
+  gap: 10px;
 }
-
-.date-jump.disabled {
-  opacity: 0.45;
-}
-
 .id-jump {
   display: flex;
-  align-items: center;
-  gap: 0;
-  border: 1px solid var(--color-line);
-  border-radius: 7px;
-  overflow: hidden;
-  background: var(--color-surface);
-  flex-shrink: 0;
+  gap: 6px;
 }
-
-.id-jump.disabled {
-  opacity: 0.45;
-}
-
 .id-input {
-  border: none;
-  outline: none;
-  background: transparent;
-  color: var(--color-ink);
-  font-size: 12px;
-  font-family: var(--font-family-mono);
-  padding: 5px 8px;
-  width: 130px;
-}
-
-.id-input::placeholder {
-  font-family: var(--font-family-ui);
-  color: var(--color-muted);
-}
-
-.id-input:disabled {
-  cursor: default;
-}
-
-.date-input {
-  border: none;
-  outline: none;
-  background: transparent;
-  color: var(--color-ink);
-  font-size: 12px;
-  padding: 5px 8px;
-  width: 126px;
-  cursor: pointer;
-}
-
-.date-input:disabled {
-  cursor: default;
-}
-
-.jump-btn {
-  border: none;
-  border-left: 1px solid var(--color-line);
-  background: transparent;
-  color: var(--color-muted);
-  font-size: 12px;
-  font-weight: 500;
-  padding: 5px 10px;
-  transition:
-    background 120ms,
-    color 120ms;
-  white-space: nowrap;
-}
-
-.jump-btn:hover:not(:disabled) {
-  background: var(--color-accent-soft);
-  color: var(--color-accent);
-}
-
-.jump-btn:disabled {
-  opacity: 0.5;
+  width: 120px;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  padding: 4px 8px;
 }
 
 @media (max-width: 960px) {
@@ -366,7 +340,7 @@ defineExpose({ focusSearch });
     align-items: stretch;
     gap: 10px;
     padding: 10px 12px;
-    padding-bottom: calc(10px + env(safe-area-inset-bottom));
+    padding-top: calc(10px + env(safe-area-inset-top));
   }
 
   .topbar-left {
@@ -380,13 +354,6 @@ defineExpose({ focusSearch });
   .search-row {
     width: 100%;
     min-width: 0;
-  }
-}
-
-@media (max-width: 640px) {
-  .date-jump,
-  .id-jump {
-    display: none;
   }
 }
 </style>

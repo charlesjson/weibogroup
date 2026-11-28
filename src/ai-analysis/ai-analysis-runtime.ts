@@ -3,6 +3,7 @@ import {
   AI_WRITE_RESULT_UNCERTAIN,
   AI_WRITE_RESULT_UNCERTAIN_MESSAGE,
   type AiAnalysisJob,
+  type UnreadSnapshot,
 } from '../db/repo/ai-analysis-jobs.js';
 import {
   ConversationAiService,
@@ -131,6 +132,7 @@ function isHistoricalSummaryRequest(
 
 async function executeConversationAnalysis(options: {
   requestBody: AiConversationBody;
+  unreadSnapshot?: UnreadSnapshot | null;
   context: AiAnalysisContext;
   sendToolContext?: WeiboClientContext;
   ownerUserId: string;
@@ -161,10 +163,12 @@ async function executeConversationAnalysis(options: {
       context,
       options.ownerUserId,
       timeZone,
-      historicalSummaryRequest ? { messageLimit: HISTORICAL_SUMMARY_MESSAGE_LIMIT } : {},
+      historicalSummaryRequest
+        ? { messageLimit: HISTORICAL_SUMMARY_MESSAGE_LIMIT, unreadSnapshot: options.unreadSnapshot }
+        : {},
     );
     if ('error' in loaded) return { ok: false, error: loaded.error };
-    if (loaded.input.totalMessageCount === 0 && kind === 'summary') {
+    if (loaded.sampledMessageCount === 0 && kind === 'summary') {
       return {
         ok: false,
         error: {
@@ -403,6 +407,7 @@ export class ConversationAnalysisRuntime {
       : (service, input, reportProgress) => service.ask(input, job.question ?? '', reportProgress);
     const outcome = await executeConversationAnalysis({
       requestBody,
+      unreadSnapshot: job.unreadSnapshot,
       context: this.context,
       sendToolContext: this.options.sendToolContext,
       ownerUserId: job.ownerUserId,

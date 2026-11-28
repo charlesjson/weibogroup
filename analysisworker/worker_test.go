@@ -101,7 +101,7 @@ func TestStaleWriteAndGlobalLease(t *testing.T) {
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	// A private temp table exercises the production SQL without modifying archive rows.
-	_, err = db.Exec(`CREATE TEMP TABLE ai_analysis_jobs (id text primary key,owner_user_id text,account_id text,group_id text,kind text,from_date text,to_date text,question text,summary_prompt text,prompt_template_id text,prompt_template_version int,time_zone text,allow_send int,run_attempts int default 0,claim_token text,created_at int default 0,updated_at int default 0,started_at int,finished_at int,error_code text,error text,status text,write_started_at int);
+	_, err = db.Exec(`CREATE TEMP TABLE ai_analysis_jobs (id text primary key,owner_user_id text,account_id text,group_id text,kind text,from_date text,to_date text,question text,summary_prompt text,prompt_template_id text,prompt_template_version int,time_zone text,allow_send int,run_attempts int default 0,claim_token text,created_at int default 0,updated_at int default 0,started_at int,finished_at int,error_code text,error text,status text,write_started_at int,unread_snapshot jsonb,message_count int default 0);
  INSERT INTO ai_analysis_jobs(id,owner_user_id,account_id,group_id,kind,from_date,to_date,prompt_template_id,prompt_template_version,allow_send,status,write_started_at) VALUES ('safe','u','a','g','ask','2026-07-01','2026-07-01','conversation.ask.v1',1,0,'running',NULL),('uncertain','u','a','g','ask','2026-07-01','2026-07-01','conversation.ask.v1',1,1,'running',1)`)
 	if err != nil {
 		t.Fatal(err)
@@ -121,5 +121,44 @@ func TestStaleWriteAndGlobalLease(t *testing.T) {
 	var code string
 	if err = db.QueryRow("select error_code from ai_analysis_jobs where id='uncertain' and status='failed'").Scan(&code); err != nil || code != "AI_WRITE_RESULT_UNCERTAIN" {
 		t.Fatalf("uncertain outcome %s %v", code, err)
+	}
+}
+
+func TestUnreadSnapshotEvidence(t *testing.T) {
+	dsn := os.Getenv("WEIBO_CHAT_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires test PostgreSQL")
+	}
+	db, err := workerconfig.OpenDB(dsn, "unread-summary-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	_, err = db.Exec(`CREATE TEMP TABLE accounts(account_id text,owner_user_id text);
+		CREATE TEMP TABLE groups(account_id text,group_id text,name text);
+		CREATE TEMP TABLE users(account_id text,uid text,screen_name text);
+		CREATE TEMP TABLE crawl_sessions(id int,account_id text,group_id text,gap_filled_at int);
+		CREATE TEMP TABLE messages(account_id text,group_id text,message_id text,message_time int,
+			is_deleted int,sender_name text,sender_uid text,message_kind text,content text,quote jsonb);
+		CREATE TEMP TABLE ai_analysis_jobs (id text,unread_snapshot jsonb);
+		INSERT INTO accounts VALUES ('a','owner');
+		INSERT INTO groups VALUES ('a','g','Group');
+		INSERT INTO ai_analysis_jobs VALUES ('j','{"ids":["9","10","12"],"total":3}');
+		INSERT INTO messages (account_id,group_id,message_id,message_time,is_deleted,content)
+		VALUES ('a','g','9',123,0,'first'), ('a','g','10',123,0,'second'),
+			('a','g','11',123,0,'late backfill'), ('a','g','12',123,1,'removed'),
+			('a','other','9',123,0,'other group');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := analysis{w: &worker{db: db}, j: job{id: "j", owner: "owner", account: "a", group: "g",
+		kind: "summary", from: "1970-01-01", to: "1970-01-01", unread: true, snapshotCount: 3}, z: time.UTC, ids: map[string]bool{}}
+	rows, err := a.load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].ID != "9" || rows[1].ID != "10" || !a.truncated || a.count != 3 {
+		t.Fatalf("unexpected snapshot records or coverage: %+v, count=%d truncated=%t", rows, a.count, a.truncated)
 	}
 }

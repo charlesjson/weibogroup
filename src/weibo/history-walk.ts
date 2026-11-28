@@ -1,5 +1,6 @@
 import type { WeiboMessage } from './api.js';
 import type { WeiboGateway } from './gateway.js';
+import { extractWeiboMessageId } from './normalizer.js';
 import { minMessageId } from '../utils/message-id.js';
 
 export interface HistoryPageResult {
@@ -31,7 +32,7 @@ export async function fetchHistoryPage(
   }
 
   const oldestMid = minMessageId(
-    messages.map((message) => message.mid ?? message.id).filter((id): id is string | number => id != null),
+    messages.map((message) => extractWeiboMessageId(message)).filter((id): id is string => id != null),
   );
 
   return {

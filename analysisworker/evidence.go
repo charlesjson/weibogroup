@@ -97,7 +97,9 @@ func (a *analysis) load(ctx context.Context) ([]record, error) {
 		return nil, err
 	}
 	args := a.args(lo, hi)
-	if err = a.w.db.QueryRowContext(ctx, "SELECT count(*) FROM messages m WHERE "+messageWhere, args...).Scan(&a.count); err != nil {
+	if j.unread {
+		a.count = j.snapshotCount
+	} else if err = a.w.db.QueryRowContext(ctx, "SELECT count(*) FROM messages m WHERE "+messageWhere, args...).Scan(&a.count); err != nil {
 		return nil, err
 	}
 	if a.count == 0 && j.kind == "summary" {
@@ -119,11 +121,20 @@ func (a *analysis) load(ctx context.Context) ([]record, error) {
 	fetch := func(n int, desc bool) ([]record, error) {
 		return readRecords(ctx, a.w.db, "SELECT "+rowFields+rowSource+" ORDER BY "+orderBy(desc)+" LIMIT $6", append(args, n)...)
 	}
-	rows, err := fetch(head, false)
+	var rows []record
+	if j.unread {
+		// The viewer froze membership at admission. Later reads, backfills and
+		// arrivals cannot change the evidence; deleted rows remain invisible.
+		rows, err = readRecords(ctx, a.w.db, "SELECT "+rowFields+rowSource+
+			" AND m.message_id IN (SELECT jsonb_array_elements_text(unread_snapshot->'ids') FROM ai_analysis_jobs WHERE id=$6) ORDER BY coalesce(m.message_time,0),"+idKey+",m.message_id",
+			append(a.args(nil, nil), j.id)...)
+	} else {
+		rows, err = fetch(head, false)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if head != limit {
+	if !j.unread && head != limit {
 		tail, err := fetch(limit-head, true)
 		if err != nil {
 			return nil, err
@@ -132,6 +143,12 @@ func (a *analysis) load(ctx context.Context) ([]record, error) {
 		rows = append(rows, tail...)
 	}
 	a.sampled = len(rows)
+	if j.unread {
+		a.truncated = a.sampled < a.count
+		if a.sampled == 0 {
+			return nil, &failure{"NO_MESSAGES", "The unread messages are no longer available"}
+		}
+	}
 	for _, r := range rows {
 		a.ids[r.ID] = true
 		if strings.EqualFold(strings.TrimPrefix(r.Sender, "@"), "tombkeeper") || strings.EqualFold(strings.TrimPrefix(r.UID, "@"), "tombkeeper") {
@@ -339,7 +356,9 @@ func (a *analysis) execute(ctx context.Context) (string, error) {
 	a.chunks = len(chunks)
 	task := catalog.Prompts[fmt.Sprintf("ask%d", bit(a.tk))]
 	task = strings.Replace(task, "\"QUESTION\"", encode(j.question), 1)
-	if a.report {
+	if j.unread {
+		task = catalog.Prompts["unread"]
+	} else if a.report {
 		custom := j.prompt
 		if j.kind == "ask" {
 			custom = j.question
@@ -414,7 +433,7 @@ func (a *analysis) execute(ctx context.Context) (string, error) {
 		return "", err
 	}
 	result = a.citations(result)
-	if a.report {
+	if a.report && !j.unread {
 		title := strings.Join(strings.Fields(a.group), " ") + "日报 " + a.start
 		if a.start != a.end {
 			title += " 至 " + a.end

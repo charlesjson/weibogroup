@@ -187,10 +187,12 @@ export async function runPostRead(
   if (!job) return 'idle';
   let result: PostRead | null = null,
     error: string | null = null;
+  const deadlineMs =
+    typeof job.remainingSeconds === 'number'
+      ? Date.now() + Math.max(0, job.remainingSeconds) * 1000 - 500
+      : job.expiresAt * 1000 - 500;
   try {
-    result = await readLivePost(context, job.url, job.expiresAt * 1000 - 500, (op) =>
-      governor.execute('command', op),
-    );
+    result = await readLivePost(context, job.url, deadlineMs, (op) => governor.execute('command', op));
   } catch (e) {
     const code = e instanceof Error ? e.message : '';
     error = ['POST_READ_TIMEOUT', 'UNSUPPORTED_POST_URL'].includes(code) ? code : 'POST_UNAVAILABLE';

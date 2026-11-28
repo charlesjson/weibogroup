@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CalendarDate from '../components/CalendarDate.vue';
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { Account, Group } from '../types';
@@ -243,10 +244,9 @@ async function onUserSubmit(): Promise<void> {
 
         <label class="admin-field">
           <span class="admin-field-label">{{ $t('admin.ui.fromDate') }}</span>
-          <input
+          <CalendarDate
             v-model="fromDate"
-            type="date"
-            class="form-input admin-control"
+            :label="$t('admin.ui.fromDate')"
             :max="toDate || undefined"
             :aria-invalid="dateRangeInvalid"
           />
@@ -254,10 +254,9 @@ async function onUserSubmit(): Promise<void> {
 
         <label class="admin-field">
           <span class="admin-field-label">{{ $t('admin.ui.toDate') }}</span>
-          <input
+          <CalendarDate
             v-model="toDate"
-            type="date"
-            class="form-input admin-control"
+            :label="$t('admin.ui.toDate')"
             :min="fromDate || undefined"
             :aria-invalid="dateRangeInvalid"
           />
@@ -391,10 +390,9 @@ async function onUserSubmit(): Promise<void> {
 
         <label class="admin-field">
           <span class="admin-field-label">{{ $t('admin.ui.fromDate') }}</span>
-          <input
+          <CalendarDate
             v-model="userFromDate"
-            type="date"
-            class="form-input admin-control"
+            :label="$t('admin.ui.fromDate')"
             :max="userToDate || undefined"
             :aria-invalid="userDateRangeInvalid"
           />
@@ -402,10 +400,9 @@ async function onUserSubmit(): Promise<void> {
 
         <label class="admin-field">
           <span class="admin-field-label">{{ $t('admin.ui.toDate') }}</span>
-          <input
+          <CalendarDate
             v-model="userToDate"
-            type="date"
-            class="form-input admin-control"
+            :label="$t('admin.ui.toDate')"
             :min="userFromDate || undefined"
             :aria-invalid="userDateRangeInvalid"
           />

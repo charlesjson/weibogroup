@@ -36,6 +36,7 @@ export async function startDiscordWorker(): Promise<void> {
   const tokenOwners = new Map<string, number>();
   let configCache = new Map<number, DiscordConfigCacheEntry>();
   let shuttingDown = false;
+  let refreshingClients = false;
 
   function configFingerprint(row: EnabledDiscordConfigRow): string {
     return JSON.stringify({
@@ -136,14 +137,22 @@ export async function startDiscordWorker(): Promise<void> {
   }
 
   async function refreshClients(): Promise<void> {
-    const rows = await refreshConfigCache();
-    const desired = new Map(rows.map((row) => [row.id, configFingerprint(row)]));
-    for (const [configId, entry] of clients) {
-      if (desired.get(configId) !== entry.fingerprint) await stopClient(configId);
-    }
-    for (const row of rows) {
-      if (clients.has(row.id) || startingClients.has(row.id)) continue;
-      await startClient(row);
+    if (refreshingClients || shuttingDown) return;
+    refreshingClients = true;
+    try {
+      const rows = await refreshConfigCache();
+      if (shuttingDown) return;
+      const desired = new Map(rows.map((row) => [row.id, configFingerprint(row)]));
+      for (const [configId, entry] of clients) {
+        if (desired.get(configId) !== entry.fingerprint) await stopClient(configId);
+      }
+      for (const row of rows) {
+        if (shuttingDown) return;
+        if (clients.has(row.id) || startingClients.has(row.id)) continue;
+        await startClient(row);
+      }
+    } finally {
+      refreshingClients = false;
     }
   }
 
@@ -193,7 +202,13 @@ export async function startDiscordWorker(): Promise<void> {
     clearInterval(sendLoop);
     clearInterval(pollerRefreshLoop);
     log.info({ signal }, 'discord worker shutting down');
-    while (pump.isRunning()) await new Promise((r) => setTimeout(r, 100));
+    const waitDeadline = Date.now() + 15_000;
+    while (pump.isRunning() && Date.now() < waitDeadline) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    if (pump.isRunning()) {
+      log.warn('discord worker pump did not finish within shutdown timeout; forcing cleanup');
+    }
     await pump.run(true).catch(() => undefined);
     for (const [configId] of clients) await stopClient(configId);
     await db.close();

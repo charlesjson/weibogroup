@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from 'playwright/test';
-import { openAdminTab } from './support/mock-api';
+import { openAdminTab, respondToConfirmDialog } from './support/mock-api';
 
 test('starts a backfill and cancels a running history job', async ({ page }) => {
   const api = await openAdminTab(page, '抓取日志');
@@ -97,8 +97,8 @@ test('disables and deletes a notification rule', async ({ page }) => {
   await expect.poll(() => api.requestsFor('PATCH', '/api/admin/rules/31').length).toBe(1);
   expect(api.requestsFor('PATCH', '/api/admin/rules/31')[0].postDataJSON()).toMatchObject({ enabled: false });
 
-  page.once('dialog', (dialog) => dialog.accept());
   await rule.getByRole('button', { name: /删除.*故障告警/ }).click();
+  await respondToConfirmDialog(page, { expectText: '故障告警' });
   await expect.poll(() => api.requestsFor('DELETE', '/api/admin/rules/31').length).toBe(1);
 });
 
@@ -123,8 +123,8 @@ test('validates and creates a Telegram notification channel', async ({ page }) =
 
 test('archives an account and manually queues a group profile sync', async ({ page }) => {
   const api = await openAdminTab(page, '账号管理');
-  page.once('dialog', (dialog) => dialog.accept());
   await page.getByRole('button', { name: '归档账号' }).click();
+  await respondToConfirmDialog(page);
   await expect.poll(() => api.requestsFor('POST', '/api/admin/accounts/acc-1/archive').length).toBe(1);
 
   await page.getByRole('button', { name: '刷新成员资料' }).first().click();

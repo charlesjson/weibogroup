@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { runIndependentWatchdog } from './account-runtime.js';
+import {
+  renewAccountLeaseWithFence,
+  runIndependentWatchdog,
+  shutdownAccountRuntimeResources,
+} from './account-runtime.js';
 
 test('watchdog maintenance keeps running while an acquisition quantum is blocked', async () => {
   let releaseAcquisition!: () => void;
@@ -29,4 +33,64 @@ test('watchdog maintenance keeps running while an acquisition quantum is blocked
   assert.equal(acquisitionFinished, false);
   releaseAcquisition();
   await acquisition;
+});
+
+test('shutdown closes realtimePage before awaiting realtimeDone so long-polls abort immediately', async () => {
+  const order: string[] = [];
+  let releaseLongPoll!: () => void;
+  const realtimeDone = new Promise<void>((resolve) => {
+    releaseLongPoll = resolve;
+  }).then(() => {
+    order.push('realtimeDone');
+  });
+
+  await shutdownAccountRuntimeResources({
+    stopFlags: () => order.push('stopFlags'),
+    closeRealtimePage: async () => {
+      order.push('closeRealtimePage');
+      // Simulates closing the page aborting the in-page 65 s Bayeux fetch.
+      releaseLongPoll();
+    },
+    realtimeDone,
+    closeContext: async () => {
+      order.push('closeContext');
+    },
+  });
+
+  assert.deepEqual(order, ['stopFlags', 'closeRealtimePage', 'realtimeDone', 'closeContext']);
+});
+
+test('renewAccountLeaseWithFence retains lease during brief DB errors and drops it past local TTL', async () => {
+  const state = { leaseHeld: true, lastLeaseOkMonoMs: 1_000 };
+
+  // Transient error within 120 s TTL window keeps ownership.
+  const transient = await renewAccountLeaseWithFence(
+    async () => {
+      throw new Error('connection reset');
+    },
+    state,
+    120_000,
+    60_000,
+  );
+  assert.equal(state.leaseHeld, true);
+  assert.equal(transient.expiredLocally, false);
+
+  // Error once past local TTL drops ownership so partitioned worker stops.
+  const expired = await renewAccountLeaseWithFence(
+    async () => {
+      throw new Error('still disconnected');
+    },
+    state,
+    120_000,
+    121_000,
+  );
+  assert.equal(state.leaseHeld, false);
+  assert.equal(expired.expiredLocally, true);
+
+  // Explicit false from DB drops lease immediately regardless of TTL.
+  const stolenState = { leaseHeld: true, lastLeaseOkMonoMs: 100_000 };
+  const stolen = await renewAccountLeaseWithFence(async () => false, stolenState, 120_000, 105_000);
+  assert.equal(stolenState.leaseHeld, false);
+  assert.equal(stolen.renewed, false);
+  assert.equal(stolen.expiredLocally, false);
 });
