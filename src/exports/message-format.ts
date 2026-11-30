@@ -58,16 +58,18 @@ function formatTime(ts: number | null, timeZone: string): string {
 
 function csvEscape(v: string | null | undefined): string {
   if (v == null) return '';
-  const flattened = String(v).replace(/\r\n?|\n/g, ' ');
+  const flattened: string = String(v).replace(/\r\n?|\n/g, ' ');
   // Excel and similar tools execute cells beginning with these characters as
   // formulas. Prefix an apostrophe so exported chat/user content stays data.
-  const s = /^[=+\-@\t]/.test(flattened) ? `'${flattened}` : flattened;
+  const s: string = /^[=+\-@\t]/.test(flattened) ? `'${flattened}` : flattened;
   return s.includes(',') || s.includes('"') ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 /** Sanitize an arbitrary base name into a safe download filename stem. */
 export function exportFilenameBase(groupId: string, from?: string, to?: string, keyword?: string): string {
-  const keywordPart = keyword?.trim() ? `_keyword_${keyword.trim().replace(/\s+/gu, '_').slice(0, 80)}` : '';
+  const keywordPart: string = keyword?.trim()
+    ? `_keyword_${keyword.trim().replace(/\s+/gu, '_').slice(0, 80)}`
+    : '';
   return `messages_${groupId}${keywordPart}_${from ?? 'all'}_${to ?? 'now'}`.replace(/[^\w\-_.]/g, '_');
 }
 
@@ -91,7 +93,7 @@ export function buildMessageExport(
   }
 
   if (format === 'xlsx') {
-    const sheetData = [
+    const sheetData: string[][] = [
       headers(locale),
       ...rows.map((r) => [
         r.messageId,
@@ -102,9 +104,9 @@ export function buildMessageExport(
         r.content ?? '',
       ]),
     ];
-    const ws = XLSX.utils.aoa_to_sheet(sheetData);
+    const ws: XLSX.WorkSheet = XLSX.utils.aoa_to_sheet(sheetData);
     ws['!cols'] = [12, 20, 16, 16, 14, 60].map((w) => ({ wch: w }));
-    const wb = XLSX.utils.book_new();
+    const wb: XLSX.WorkBook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, serverText(locale, 'export.sheetName'));
     const body = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
     return {
@@ -114,8 +116,8 @@ export function buildMessageExport(
     };
   }
 
-  const header = headers(locale).join(',') + '\n';
-  const body = rows
+  const header: string = headers(locale).join(',') + '\n';
+  const body: string = rows
     .map((r) =>
       [r.messageId, formatTime(r.messageTime, timeZone), r.senderUid, r.senderName, r.messageKind, r.content]
         .map(csvEscape)

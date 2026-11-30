@@ -47,37 +47,37 @@ interface Options {
   ready?: () => void;
 }
 const listeners = new Map<(event: ViewerEvent) => void, Options>();
-const live = ref(false);
+const live = ref<boolean>(false);
 let socket: WebSocket | null = null;
 let timer: number | undefined;
-let url = '';
+let url: string = '';
 
 function connect(): void {
-  const params = new URLSearchParams({ live: '1' });
+  const params: URLSearchParams = new URLSearchParams({ live: '1' });
   for (const options of listeners.values()) {
-    const group = options.group?.();
+    const group: { accountId: string | null; groupId: string | null } | undefined = options.group?.();
     if (group?.accountId && group.groupId) {
       params.set('accountId', group.accountId);
       params.set('groupId', group.groupId);
     }
     if (typeof options.tasks === 'function' ? options.tasks() : options.tasks) params.set('jobs', '1');
   }
-  const target = listeners.size
+  const target: string = listeners.size
     ? `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws?${params}`
     : '';
   if (target === url && socket) return;
   url = target;
   clearTimeout(timer);
-  const previous = socket;
+  const previous: WebSocket | null = socket;
   socket = null;
   live.value = false;
   previous?.close();
   if (!target) return;
-  const current = new WebSocket(target);
+  const current: WebSocket = new WebSocket(target);
   socket = current;
   current.onmessage = ({ data }) => {
     if (socket !== current) return;
-    let event;
+    let event: ViewerEvent | { type?: string; live?: boolean } | null;
     try {
       event = JSON.parse(data);
     } catch {
@@ -98,7 +98,7 @@ function connect(): void {
   };
 }
 
-let scheduled = false;
+let scheduled: boolean = false;
 function scheduleConnect() {
   if (scheduled) return;
   scheduled = true;

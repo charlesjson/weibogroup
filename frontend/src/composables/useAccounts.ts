@@ -17,7 +17,7 @@ export function useAccounts(): AccountsComposable {
   }
 
   function handleAccountStatus(event: AccountStatusEvent): void {
-    const account = accounts.value.find((a) => a.accountId === event.accountId);
+    const account: Account | undefined = accounts.value.find((a) => a.accountId === event.accountId);
     if (account) account.online = event.online;
   }
 
@@ -34,7 +34,7 @@ export function useAccounts(): AccountsComposable {
     accounts.value = [...ordered, ...missing].map((account, index) => ({ ...account, displayOrder: index }));
     try {
       await saveAccountOrder(accounts.value.map((account) => account.accountId));
-    } catch (error) {
+    } catch (error: unknown) {
       accounts.value = previous;
       throw error;
     }

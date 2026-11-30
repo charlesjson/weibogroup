@@ -3,6 +3,7 @@ import {
   apiErrorSchema,
   nullableStringSchema,
   nullableIntegerSchema,
+  type RouteContract,
 } from './common.js';
 
 const cursor = {
@@ -10,7 +11,7 @@ const cursor = {
   pattern: '^[a-f0-9-]{36}\\.[1-9][0-9]{0,5}$',
   description: 'Opaque nextCursor from the same group. Omit on the first request.',
 } as const;
-const fixture = '84a92298-4524-4c65-ab85-1cf44fe42ea0.10';
+const fixture = '84a92298-4524-4c65-ab85-1cf44fe42ea0.10' satisfies string;
 const row = {
   messageId: { type: 'string' },
   messageTime: nullableIntegerSchema,
@@ -139,4 +140,4 @@ export const getUnreadMessagesContract = defineAiRouteContract('getUnreadMessage
       },
     },
   },
-});
+}) satisfies RouteContract;

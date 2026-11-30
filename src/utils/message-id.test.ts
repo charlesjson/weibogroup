@@ -33,16 +33,16 @@ describe('compareMessageId', () => {
   });
 
   test('handles IDs exceeding MAX_SAFE_INTEGER', () => {
-    const bigA = '9007199254740993'; // > Number.MAX_SAFE_INTEGER
-    const bigB = '9007199254740999';
+    const bigA = '9007199254740993' satisfies string; // > Number.MAX_SAFE_INTEGER
+    const bigB = '9007199254740999' satisfies string;
     assert.ok(compareMessageId(bigA, bigB) < 0);
     assert.ok(compareMessageId(bigB, bigA) > 0);
     assert.equal(compareMessageId(bigA, bigA), 0);
   });
 
   test('handles very large IDs (28+ digits)', () => {
-    const a = '4761715839862414123456789012';
-    const b = '4761715839862414123456789013';
+    const a = '4761715839862414123456789012' satisfies string;
+    const b = '4761715839862414123456789013' satisfies string;
     assert.ok(compareMessageId(a, b) < 0);
   });
 
@@ -90,7 +90,7 @@ describe('minMessageId', () => {
   });
 
   test('handles large IDs', () => {
-    const ids = ['9007199254740999', '9007199254740993', '9007199254740995'];
+    const ids: string[] = ['9007199254740999', '9007199254740993', '9007199254740995'];
     assert.equal(minMessageId(ids), '9007199254740993');
   });
 });

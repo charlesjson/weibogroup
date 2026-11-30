@@ -11,7 +11,7 @@ const emit = defineEmits<{
   (e: 'reorder', accountIds: string[]): void;
 }>();
 
-const collapsed = ref(false);
+const collapsed = ref<boolean>(false);
 const draggedAccountId = ref<string | null>(null);
 const dropTarget = ref<{ accountId: string; position: 'before' | 'after' } | null>(null);
 
@@ -23,30 +23,31 @@ function onDragStart(event: DragEvent, accountId: string): void {
 }
 
 function onDragOver(event: DragEvent, accountId: string): void {
-  const dragged = draggedAccountId.value;
+  const dragged: string | null = draggedAccountId.value;
   if (!dragged || dragged === accountId) return;
   const row = event.currentTarget as HTMLElement | null;
-  const rect = row?.getBoundingClientRect();
-  const position = rect && event.clientY > rect.top + rect.height / 2 ? 'after' : 'before';
+  const rect: DOMRect | undefined = row?.getBoundingClientRect();
+  const position: 'before' | 'after' =
+    rect && event.clientY > rect.top + rect.height / 2 ? 'after' : 'before';
   dropTarget.value = { accountId, position };
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
 }
 
 function onDrop(accountId: string): void {
-  const dragged = draggedAccountId.value;
-  const target = dropTarget.value;
+  const dragged: string | null = draggedAccountId.value;
+  const target: typeof dropTarget.value = dropTarget.value;
   draggedAccountId.value = null;
   dropTarget.value = null;
   if (!dragged || dragged === accountId) return;
 
-  const accountIds = props.accounts.map((account) => account.accountId);
-  const sourceIndex = accountIds.indexOf(dragged);
+  const accountIds: string[] = props.accounts.map((account) => account.accountId);
+  const sourceIndex: number = accountIds.indexOf(dragged);
   if (sourceIndex < 0) return;
   accountIds.splice(sourceIndex, 1);
 
-  const targetIndex = accountIds.indexOf(accountId);
+  const targetIndex: number = accountIds.indexOf(accountId);
   if (targetIndex < 0) return;
-  const insertIndex = target?.position === 'after' ? targetIndex + 1 : targetIndex;
+  const insertIndex: number = target?.position === 'after' ? targetIndex + 1 : targetIndex;
   accountIds.splice(insertIndex, 0, dragged);
   emit('reorder', accountIds);
 }

@@ -1,4 +1,4 @@
-import { apiErrorSchema, defineAiRouteContract, emptyObjectSchema } from './common.js';
+import { apiErrorSchema, defineAiRouteContract, emptyObjectSchema, type RouteContract } from './common.js';
 import {
   text,
   platform,
@@ -52,7 +52,7 @@ export const listNotificationTargetsContract = defineAiRouteContract('listNotifi
     parameters: parameterExamples,
     success: { targets: [], pagination: { nextOffset: null, truncated: false } },
   },
-});
+}) satisfies RouteContract;
 
 export const listMonitorRulesContract = defineAiRouteContract('listMonitorRules', {
   method: 'GET',
@@ -82,7 +82,7 @@ export const listMonitorRulesContract = defineAiRouteContract('listMonitorRules'
     parameters: parameterExamples,
     success: { rules: [exampleRule], pagination: { nextOffset: null, truncated: false } },
   },
-});
+}) satisfies RouteContract;
 
 export const getMonitorRuleContract = defineAiRouteContract('getMonitorRule', {
   method: 'GET',
@@ -97,7 +97,7 @@ export const getMonitorRuleContract = defineAiRouteContract('getMonitorRule', {
     response: { 200: ruleEnvelope, 404: apiErrorSchema },
   },
   examples: { parameters: parameterExamples, success: { rule: exampleRule }, errors: errorExamples },
-});
+}) satisfies RouteContract;
 
 export const createMonitorRuleContract = defineAiRouteContract('createMonitorRule', {
   method: 'POST',
@@ -118,7 +118,7 @@ export const createMonitorRuleContract = defineAiRouteContract('createMonitorRul
     response: { 201: ruleEnvelope, ...errors },
   },
   examples: { success: { rule: exampleRule }, errors: errorExamples },
-});
+}) satisfies RouteContract;
 
 export const updateMonitorRuleContract = defineAiRouteContract('updateMonitorRule', {
   method: 'PATCH',
@@ -135,7 +135,7 @@ export const updateMonitorRuleContract = defineAiRouteContract('updateMonitorRul
     response: { 200: ruleEnvelope, ...errors },
   },
   examples: { parameters: parameterExamples, success: { rule: exampleRule }, errors: errorExamples },
-});
+}) satisfies RouteContract;
 
 export const deleteMonitorRuleContract = defineAiRouteContract('deleteMonitorRule', {
   method: 'DELETE',
@@ -160,7 +160,7 @@ export const deleteMonitorRuleContract = defineAiRouteContract('deleteMonitorRul
     },
   },
   examples: { parameters: parameterExamples, success: { ok: true }, errors: errorExamples },
-});
+}) satisfies RouteContract;
 
 export const listMonitorRuleHitsContract = defineAiRouteContract('listMonitorRuleHits', {
   method: 'GET',
@@ -179,7 +179,7 @@ export const listMonitorRuleHitsContract = defineAiRouteContract('listMonitorRul
     success: { hits: [], pagination: { nextOffset: null, truncated: false } },
     errors: errorExamples,
   },
-});
+}) satisfies RouteContract;
 
 export const listMonitorRulePushJobsContract = defineAiRouteContract('listMonitorRulePushJobs', {
   method: 'GET',
@@ -198,7 +198,7 @@ export const listMonitorRulePushJobsContract = defineAiRouteContract('listMonito
     success: { jobs: [], pagination: { nextOffset: null, truncated: false } },
     errors: errorExamples,
   },
-});
+}) satisfies RouteContract;
 
 export const monitorAiContracts = [
   listNotificationTargetsContract,

@@ -8,7 +8,7 @@ export class WeiboEmojiRepo {
   constructor(private readonly db: NodePgDatabase<typeof schema>) {}
 
   async get(filename: string): Promise<StoredWeiboEmojiAsset | undefined> {
-    const rows = await this.db
+    const rows: (typeof weiboEmojiAssets.$inferSelect)[] = await this.db
       .select({
         filename: weiboEmojiAssets.filename,
         sourceUrl: weiboEmojiAssets.sourceUrl,
@@ -20,7 +20,7 @@ export class WeiboEmojiRepo {
       .where(eq(weiboEmojiAssets.filename, filename))
       .limit(1)
       .execute();
-    const row = rows[0];
+    const row: (typeof rows)[number] = rows[0];
     if (!row) return undefined;
     return {
       filename: row.filename,

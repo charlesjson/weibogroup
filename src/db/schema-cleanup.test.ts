@@ -15,14 +15,16 @@ describe('phase-3 cleanup migration', () => {
   });
 
   test('drops legacy notification tables and deprecated telegram_bots columns in scratch databases', async () => {
-    const pool = (
+    const pool: {
+      query: (sql: string, params?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }>;
+    } = (
       db as unknown as {
         pool: {
           query: (sql: string, params?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }>;
         };
       }
     ).pool;
-    const tables = await pool.query(`
+    const tables: Awaited<ReturnType<typeof pool.query>> = await pool.query(`
       select to_regclass(current_schema() || '.telegram_routes') as telegram_routes,
              to_regclass(current_schema() || '.keyword_alerts') as keyword_alerts,
              to_regclass(current_schema() || '.keyword_hits') as keyword_hits,
@@ -35,7 +37,7 @@ describe('phase-3 cleanup migration', () => {
     assert.equal(tables.rows[0]?.keyword_hit_deliveries, null);
     assert.equal(tables.rows[0]?.telegram_jobs, null);
 
-    const columns = await pool.query(`
+    const columns: Awaited<ReturnType<typeof pool.query>> = await pool.query(`
       select column_name
       from information_schema.columns
       where table_schema = current_schema()

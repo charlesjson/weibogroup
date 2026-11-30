@@ -4,6 +4,7 @@ import {
   defineRouteContract,
   PG_INTEGER_MAX,
   positiveIntegerIdParamsSchema,
+  type RouteContract,
 } from './common.js';
 
 export interface CreateApiTokenBody {
@@ -116,7 +117,7 @@ export const createApiTokenContract = defineRouteContract({
       400: apiErrorSchema,
     },
   },
-});
+}) satisfies RouteContract;
 
 export const listApiTokensContract = defineRouteContract({
   method: 'GET',
@@ -132,7 +133,7 @@ export const listApiTokensContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const getApiTokenAuditContract = defineRouteContract({
   method: 'GET',
@@ -166,7 +167,7 @@ export const getApiTokenAuditContract = defineRouteContract({
       404: apiErrorSchema,
     },
   },
-});
+}) satisfies RouteContract;
 
 export const revokeApiTokenContract = defineRouteContract({
   method: 'POST',
@@ -176,13 +177,13 @@ export const revokeApiTokenContract = defineRouteContract({
     params: positiveIntegerIdParamsSchema,
     response: { 200: tokenRecordSchema, 404: apiErrorSchema },
   },
-});
+}) satisfies RouteContract;
 
 export const deleteApiTokenContract = defineRouteContract({
   method: 'DELETE',
   path: '/api/admin/api-tokens/:id',
   schema: { hide: true, params: positiveIntegerIdParamsSchema, response: { 404: apiErrorSchema } },
-});
+}) satisfies RouteContract;
 
 export const apiTokenContracts = [
   createApiTokenContract,

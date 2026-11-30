@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
   accountLeases,
@@ -21,6 +21,7 @@ import {
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 import type { AccountSessionStatus, StoredAccount } from '../types.js';
+import type { QueryResult } from 'pg';
 
 export interface AccountListItem {
   accountId: string;
@@ -69,7 +70,7 @@ export class AccountsRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
   async upsertAccount(account: StoredAccount): Promise<boolean> {
-    const rows = await this.db
+    const rows: { accountId: string }[] = await this.db
       .insert(accounts)
       .values({
         accountId: account.accountId,
@@ -120,7 +121,7 @@ export class AccountsRepo {
   }
 
   async getSessionStatus(accountId: string): Promise<AccountSessionStatus> {
-    const rows = await this.db
+    const rows: { sessionStatus: string }[] = await this.db
       .select({ sessionStatus: accounts.sessionStatus })
       .from(accounts)
       .where(eq(accounts.accountId, accountId))
@@ -161,8 +162,17 @@ export class AccountsRepo {
           ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
         ),
       )
-      .orderBy(asc(accounts.accountId));
-    const rows = await (
+      .orderBy(asc(accounts.accountId)) satisfies SQLWrapper;
+    const rows: {
+      accountId: string;
+      ownerUserId: string;
+      configId: string | null;
+      label: string | null;
+      screenName: string | null;
+      enabled: number;
+      sessionStatus: string;
+      sessionCheckedAt: number | null;
+    }[] = await (
       page.limit === undefined ? query : query.limit(page.limit).offset(page.offset ?? 0)
     ).execute();
     return rows.map((row) => ({
@@ -212,10 +222,12 @@ export class AccountsRepo {
   }
 
   async setAccountOrder(orderedAccountIds: string[], ownerUserId?: string): Promise<boolean> {
-    const uniqueAccountIds = Array.from(new Set(orderedAccountIds.map((id) => id.trim()).filter(Boolean)));
+    const uniqueAccountIds: string[] = Array.from(
+      new Set(orderedAccountIds.map((id) => id.trim()).filter(Boolean)),
+    );
     if (uniqueAccountIds.length === 0) return false;
 
-    const currentAccounts = await this.db
+    const currentAccounts: { accountId: string }[] = await this.db
       .select({ accountId: accounts.accountId })
       .from(accounts)
       .where(
@@ -223,8 +235,8 @@ export class AccountsRepo {
       )
       .orderBy(asc(accounts.accountId))
       .execute();
-    const currentAccountIds = currentAccounts.map((account) => account.accountId);
-    const requestedAccountSet = new Set(uniqueAccountIds);
+    const currentAccountIds: string[] = currentAccounts.map((account) => account.accountId);
+    const requestedAccountSet: Set<string> = new Set(uniqueAccountIds);
     if (
       uniqueAccountIds.length !== currentAccountIds.length ||
       currentAccountIds.some((accountId) => !requestedAccountSet.has(accountId))
@@ -232,7 +244,7 @@ export class AccountsRepo {
       return false;
     }
 
-    const orderedRows = sql.join(
+    const orderedRows: SQL<unknown> = sql.join(
       uniqueAccountIds.map((accountId, index) => sql`(${accountId}, ${index})`),
       sql`, `,
     );
@@ -258,7 +270,7 @@ export class AccountsRepo {
       })
       .from(groups)
       .groupBy(groups.accountId)
-      .as('account_group_counts');
+      .as('account_group_counts') satisfies SQLWrapper;
     const messageCounts = this.db
       .select({
         accountId: groupMessageCounts.accountId,
@@ -266,10 +278,10 @@ export class AccountsRepo {
       })
       .from(groupMessageCounts)
       .groupBy(groupMessageCounts.accountId)
-      .as('account_message_counts');
+      .as('account_message_counts') satisfies SQLWrapper;
 
-    const state = options.state ?? 'active';
-    const stateWhere =
+    const state: AccountManagementState = options.state ?? 'active';
+    const stateWhere: SQL<unknown> | undefined =
       state === 'active'
         ? isNull(accounts.archivedAt)
         : state === 'archived'
@@ -304,7 +316,7 @@ export class AccountsRepo {
     cursor?: AccountListCursor;
     ownerUserId?: string;
   }): Promise<AccountListPage> {
-    const limit = Math.max(1, Math.floor(options.limit));
+    const limit: number = Math.max(1, Math.floor(options.limit));
     const groupCounts = this.db
       .select({
         accountId: groups.accountId,
@@ -312,7 +324,7 @@ export class AccountsRepo {
       })
       .from(groups)
       .groupBy(groups.accountId)
-      .as('account_group_counts_page');
+      .as('account_group_counts_page') satisfies SQLWrapper;
     const messageCounts = this.db
       .select({
         accountId: groupMessageCounts.accountId,
@@ -320,14 +332,27 @@ export class AccountsRepo {
       })
       .from(groupMessageCounts)
       .groupBy(groupMessageCounts.accountId)
-      .as('account_message_counts_page');
-    const displayOrder = sql<number>`coalesce(${accounts.displayOrder}, 2147483647)`;
-    const cursorWhere = options.cursor
+      .as('account_message_counts_page') satisfies SQLWrapper;
+    const displayOrder: SQL<number> = sql<number>`coalesce(${accounts.displayOrder}, 2147483647)`;
+    const cursorWhere: SQL<unknown> | undefined = options.cursor
       ? sql`(${displayOrder}, ${accounts.accountId}) > (
         ${options.cursor.displayOrder ?? 2_147_483_647}, ${options.cursor.accountId}
       )`
       : undefined;
-    const rows = await this.db
+    const rows: {
+      accountId: string;
+      configId: string | null;
+      label: string | null;
+      profileDir: string;
+      uid: string | null;
+      screenName: string | null;
+      avatarUrl: string | null;
+      enabled: number;
+      archivedAt: number | null;
+      displayOrder: number | null;
+      groupCount: number;
+      messageCount: number;
+    }[] = await this.db
       .select({
         accountId: accounts.accountId,
         configId: accounts.configId,
@@ -355,8 +380,8 @@ export class AccountsRepo {
       .orderBy(sql`${accounts.displayOrder} ASC NULLS LAST`, asc(accounts.accountId))
       .limit(limit + 1)
       .execute();
-    const pageRows = rows.slice(0, limit);
-    const hasMore = rows.length > limit;
+    const pageRows: ReturnType<typeof rows.slice> = rows.slice(0, limit);
+    const hasMore: boolean = rows.length > limit;
     return {
       accounts: pageRows,
       nextCursor:
@@ -403,7 +428,19 @@ export class AccountsRepo {
   }
 
   async getAccount(accountId: string, ownerUserId?: string): Promise<Record<string, unknown> | undefined> {
-    const rows = await this.db
+    const rows: {
+      accountId: string;
+      ownerUserId: string;
+      configId: string | null;
+      label: string | null;
+      profileDir: string;
+      uid: string | null;
+      screenName: string | null;
+      avatarUrl: string | null;
+      enabled: number;
+      archivedAt: number | null;
+      cookiesJson: string | null;
+    }[] = await this.db
       .select({
         accountId: accounts.accountId,
         ownerUserId: accounts.ownerUserId,
@@ -429,7 +466,7 @@ export class AccountsRepo {
   }
 
   async getAccountByConfigId(configId: string): Promise<Record<string, unknown> | undefined> {
-    const rows = await this.db
+    const rows: { accountId: string; configId: string | null }[] = await this.db
       .select({ accountId: accounts.accountId, configId: accounts.configId })
       .from(accounts)
       .where(eq(accounts.configId, configId))
@@ -443,7 +480,7 @@ export class AccountsRepo {
     ownerUserId?: string,
   ): Promise<Record<string, unknown> | undefined> {
     return this.db.transaction(async (tx) => {
-      const [claimed] = await tx
+      const [claimed]: (typeof accounts.$inferSelect)[] = await tx
         .update(accounts)
         .set({
           enabled: 0,
@@ -493,7 +530,7 @@ export class AccountsRepo {
     accountId: string,
     ownerUserId?: string,
   ): Promise<Record<string, unknown> | undefined> {
-    const [row] = await this.db
+    const [row]: { accountId: string }[] = await this.db
       .update(accounts)
       .set({ archivedAt: null, enabled: 0, updatedAt: nowEpochSql })
       .where(
@@ -514,7 +551,7 @@ export class AccountsRepo {
     beforeDelete?: (account: typeof accounts.$inferSelect) => Promise<void>,
   ): Promise<AccountPurgeResult | undefined> {
     return this.db.transaction(async (tx) => {
-      const [existing] = await tx
+      const [existing]: (typeof accounts.$inferSelect)[] = await tx
         .select()
         .from(accounts)
         .where(
@@ -528,36 +565,48 @@ export class AccountsRepo {
         .for('update');
       if (!existing) return undefined;
       await beforeDelete?.(existing);
-      const configId = existing.configId || accountId;
+      const configId: string = existing.configId || accountId;
       const count = (result: { rowCount?: number | null }): number => Number(result.rowCount ?? 0);
-      const deletedRuleHits = await tx.delete(ruleHits).where(eq(ruleHits.accountId, accountId)).execute();
-      const deletedAlertEvents = await tx
+      const deletedRuleHits: QueryResult<never> = await tx
+        .delete(ruleHits)
+        .where(eq(ruleHits.accountId, accountId))
+        .execute();
+      const deletedAlertEvents: QueryResult<never> = await tx
         .delete(alertEvents)
         .where(eq(alertEvents.accountId, accountId))
         .execute();
-      const deletedAssets = await tx
+      const deletedAssets: QueryResult<never> = await tx
         .delete(messageAssets)
         .where(eq(messageAssets.accountId, accountId))
         .execute();
-      const deletedMessages = await tx.delete(messages).where(eq(messages.accountId, accountId)).execute();
-      const deletedMembers = await tx
+      const deletedMessages: QueryResult<never> = await tx
+        .delete(messages)
+        .where(eq(messages.accountId, accountId))
+        .execute();
+      const deletedMembers: QueryResult<never> = await tx
         .delete(groupMembers)
         .where(eq(groupMembers.accountId, accountId))
         .execute();
-      const deletedHistoryJobs = await tx
+      const deletedHistoryJobs: QueryResult<never> = await tx
         .delete(historyJobs)
         .where(eq(historyJobs.accountId, accountId))
         .execute();
-      const deletedCrawlSessions = await tx
+      const deletedCrawlSessions: QueryResult<never> = await tx
         .delete(crawlSessions)
         .where(eq(crawlSessions.accountId, accountId))
         .execute();
-      const deletedCrawlCommands = await tx
+      const deletedCrawlCommands: QueryResult<never> = await tx
         .delete(crawlCommands)
         .where(eq(crawlCommands.accountId, accountId))
         .execute();
-      const deletedUsers = await tx.delete(users).where(eq(users.accountId, accountId)).execute();
-      const deletedGroups = await tx.delete(groups).where(eq(groups.accountId, accountId)).execute();
+      const deletedUsers: QueryResult<never> = await tx
+        .delete(users)
+        .where(eq(users.accountId, accountId))
+        .execute();
+      const deletedGroups: QueryResult<never> = await tx
+        .delete(groups)
+        .where(eq(groups.accountId, accountId))
+        .execute();
       await tx
         .delete(accountOnboardingSessions)
         .where(eq(accountOnboardingSessions.accountId, accountId))
@@ -625,9 +674,9 @@ export class AccountsRepo {
   // account after the TTL; a second process trying to start it just skips.
 
   async acquireAccountLease(leaseKey: string, owner: string, ttlSeconds: number): Promise<boolean> {
-    const ttl = Math.max(0, Math.floor(ttlSeconds));
-    const suspiciousLeaseSeconds = Math.max(900, ttl * 10);
-    const rows = await this.db
+    const ttl: number = Math.max(0, Math.floor(ttlSeconds));
+    const suspiciousLeaseSeconds: number = Math.max(900, ttl * 10);
+    const rows: { accountId: string }[] = await this.db
       .insert(accountLeases)
       .values({
         accountId: leaseKey,
@@ -656,8 +705,8 @@ export class AccountsRepo {
   }
 
   async renewAccountLease(leaseKey: string, owner: string, ttlSeconds: number): Promise<boolean> {
-    const ttl = Math.max(0, Math.floor(ttlSeconds));
-    const rows = await this.db
+    const ttl: number = Math.max(0, Math.floor(ttlSeconds));
+    const rows: { accountId: string }[] = await this.db
       .update(accountLeases)
       .set({ expiresAt: sql`${nowEpochSql} + ${ttl}`, updatedAt: nowEpochSql })
       .where(and(eq(accountLeases.accountId, leaseKey), eq(accountLeases.owner, owner)))
@@ -682,7 +731,13 @@ export class AccountsRepo {
     }>
   > {
     if (keys?.length === 0) return [];
-    const rows = await this.db
+    const rows: {
+      leaseKey: string;
+      owner: string;
+      expiresAt: number;
+      acquiredAt: number;
+      updatedAt: number;
+    }[] = await this.db
       .select({
         leaseKey: accountLeases.accountId,
         owner: accountLeases.owner,
@@ -706,14 +761,14 @@ export class AccountsRepo {
   async renameAccount(oldId: string, newId: string): Promise<void> {
     if (oldId === newId) return;
     await this.db.transaction(async (tx) => {
-      const [source] = await tx
+      const [source]: { ownerUserId: string }[] = await tx
         .select({ ownerUserId: accounts.ownerUserId })
         .from(accounts)
         .where(eq(accounts.accountId, oldId))
         .limit(1)
         .for('update');
       if (!source) throw new Error(`account ${oldId} does not exist`);
-      const [conflict] = await tx
+      const [conflict]: { accountId: string }[] = await tx
         .select({ accountId: accounts.accountId })
         .from(accounts)
         .where(eq(accounts.accountId, newId))

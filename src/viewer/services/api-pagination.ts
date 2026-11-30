@@ -4,7 +4,7 @@ export function apiPage<K extends string, T>(
   rows: T[],
   { limit = 20, offset = 0 }: { limit?: number; offset?: number },
 ) {
-  const truncated = rows.length > limit;
+  const truncated: boolean = rows.length > limit;
   return {
     ...({ [key]: rows.slice(0, limit) } as Record<K, T[]>),
     pagination: { truncated, nextOffset: truncated && offset + limit <= 10000 ? offset + limit : null },

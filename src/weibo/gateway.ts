@@ -37,25 +37,28 @@ export function createPageWeiboGateway(page: Page): WeiboGateway {
   };
 }
 
-const DEFAULT_REQUEST_TIMEOUT_MS = Number(process.env.WEIBO_REQUEST_TIMEOUT_MS || 20_000);
+const DEFAULT_REQUEST_TIMEOUT_MS: number = Number(process.env.WEIBO_REQUEST_TIMEOUT_MS || 20_000);
 
 type CookieGatewayDb = Pick<ChatDatabase, 'accounts'>;
 
 export function createCookieWeiboGateway(db: CookieGatewayDb, accountId: string): WeiboGateway {
   return {
     async queryMessages(groupId, maxMid, count) {
-      const account = await db.accounts.getAccount(accountId);
+      const account: Record<string, unknown> | undefined = await db.accounts.getAccount(accountId);
       if (!account) throw new Error('Account not found');
 
-      const requestUrl = queryMessagesUrl(groupId, maxMid, count);
-      const cookie = cookieHeaderFor(account, requestUrl);
+      const requestUrl: URL = queryMessagesUrl(groupId, maxMid, count);
+      const cookie: string = cookieHeaderFor(account, requestUrl);
       if (!cookie)
         throw new Error('No saved Weibo cookies for this account. Run collector after logging in.');
 
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), DEFAULT_REQUEST_TIMEOUT_MS);
+      const controller: AbortController = new AbortController();
+      const timeout: ReturnType<typeof setTimeout> = setTimeout(
+        () => controller.abort(),
+        DEFAULT_REQUEST_TIMEOUT_MS,
+      );
       try {
-        const response = await fetch(requestUrl, {
+        const response: Response = await fetch(requestUrl, {
           headers: {
             cookie,
             referer: 'https://api.weibo.com/chat',
@@ -65,23 +68,30 @@ export function createCookieWeiboGateway(db: CookieGatewayDb, accountId: string)
           signal: controller.signal,
         });
 
-        const raw = await response.text();
+        const raw: string = await response.text();
         let parsed: unknown = null;
         try {
           parsed = raw ? JSON.parse(raw) : null;
         } catch {
-          const code = classifyWeiboFailure({ status: response.status, rawText: raw });
+          const code: ReturnType<typeof classifyWeiboFailure> = classifyWeiboFailure({
+            status: response.status,
+            rawText: raw,
+          });
           throw new WeiboApiError(`Weibo returned non-JSON data (HTTP ${response.status}, ${code})`, code);
         }
 
         if (!response.ok) {
-          const code = classifyWeiboFailure({ status: response.status, body: parsed, rawText: raw });
+          const code: ReturnType<typeof classifyWeiboFailure> = classifyWeiboFailure({
+            status: response.status,
+            body: parsed,
+            rawText: raw,
+          });
           throw new WeiboApiError(`Weibo request failed (HTTP ${response.status}, ${code})`, code);
         }
 
         assertQueryMessagesResult(groupId, parsed);
         return parsed;
-      } catch (error) {
+      } catch (error: unknown) {
         if (error instanceof WeiboApiError) throw error;
         if (error instanceof Error && error.name === 'AbortError') {
           throw new WeiboApiError(

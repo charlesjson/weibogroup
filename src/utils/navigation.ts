@@ -1,7 +1,8 @@
 import type { Page } from 'playwright';
 import { rootLogger } from '../logger.js';
+import type { Logger } from 'pino';
 
-const log = rootLogger.child({ module: 'navigation' });
+const log: Logger<never, boolean> = rootLogger.child({ module: 'navigation' });
 
 /**
  * Navigate to `url` with retry + backoff for unreliable connections.
@@ -19,13 +20,13 @@ export async function gotoWithRetry(
   shouldStop?: () => boolean,
 ): Promise<void> {
   let lastError: unknown;
-  for (let i = 0; i < attempts; i += 1) {
+  for (let i: number = 0; i < attempts; i += 1) {
     try {
       await page.goto(url, { waitUntil: 'domcontentloaded' });
       return;
-    } catch (error) {
+    } catch (error: unknown) {
       lastError = error;
-      const msg = error instanceof Error ? error.message : String(error);
+      const msg: string = error instanceof Error ? error.message : String(error);
       log.warn({ tag, url, attempt: i + 1, attempts, err: msg }, 'navigation failed, retrying');
       if (shouldStop?.()) throw lastError instanceof Error ? lastError : new Error(String(lastError));
       await sleep(Math.min(3000 * (i + 1), 20000));
@@ -44,7 +45,7 @@ export async function sleepInterruptibly(
   shouldStop?: () => boolean,
   pollMs = 250,
 ): Promise<boolean> {
-  const deadline = Date.now() + ms;
+  const deadline: number = Date.now() + ms;
   while (Date.now() < deadline) {
     if (shouldStop?.()) return false;
     await sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())));

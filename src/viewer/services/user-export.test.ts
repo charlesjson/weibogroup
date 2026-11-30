@@ -2,33 +2,37 @@ import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { join } from 'node:path';
 import { mkdtemp, rm } from 'node:fs/promises';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import FastifyConstructor from 'fastify';
 import type { ChatDatabase } from '../../db/index.js';
 import { createTestDatabase } from '../../db/testing.js';
 import { createAssetCache } from './asset-cache.js';
-import { buildUserMessagesExport } from '../../exports/user-export.js';
+import {
+  buildUserMessagesExport,
+  type UserExportContext,
+  type UserExportResult,
+} from '../../exports/user-export.js';
 import type { ViewerContext } from '../context.js';
 import type { AppConfig } from '../../config.js';
 import { BOOTSTRAP_OWNER_ID } from '../../db/repo/auth.js';
 import { registerApiRoutes } from '../routes/api.js';
 import { generateSessionToken, hashSessionToken, USER_SESSION_COOKIE } from '../../auth/session.js';
 
-const ACCOUNT_ID = 'acc-user-export';
-const GROUP_ID = 'grp-user-export';
-const SENDER_UID = '10001';
-const OTHER_UID = '10002';
+const ACCOUNT_ID = 'acc-user-export' satisfies string;
+const GROUP_ID = 'grp-user-export' satisfies string;
+const SENDER_UID = '10001' satisfies string;
+const OTHER_UID = '10002' satisfies string;
 /** 2026-07-10 03:30:42 UTC = 2026-07-10 11:30:42 Asia/Shanghai */
-const T1 = 1_783_654_242;
-const T2 = T1 + 60;
+const T1 = 1_783_654_242 satisfies number;
+const T2: number = T1 + 60;
 
-const TINY_PNG = Buffer.from(
+const TINY_PNG: Buffer<ArrayBuffer> = Buffer.from(
   '89504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b55' +
     '0000000a49444154789c636800000082008177cd72b60000000049454e44ae426082',
   'hex',
 );
 
-const originalFetch = globalThis.fetch;
+const originalFetch: typeof fetch = globalThis.fetch;
 
 const config = {
   timezone: 'Asia/Shanghai',
@@ -127,7 +131,7 @@ before(async () => {
   db = await createTestDatabase();
   await seed();
   app = FastifyConstructor({ ajv: { customOptions: { removeAdditional: false } } });
-  const sessionToken = generateSessionToken();
+  const sessionToken: string = generateSessionToken();
   await db.auth.register({
     username: 'user-export-test',
     passwordHash: 'test-only',
@@ -168,7 +172,7 @@ describe('buildUserMessagesExport (zip)', () => {
   test('packages markdown plus downloaded images and skips other senders', async () => {
     const fetchedUrls: string[] = [];
     globalThis.fetch = (async (input: RequestInfo | URL) => {
-      const url = String(input instanceof Request ? input.url : input);
+      const url: string = String(input instanceof Request ? input.url : input);
       fetchedUrls.push(url);
       if (url.includes('abc123.jpg') || url.includes('missing.jpg')) return fakeImageResponse(TINY_PNG);
       throw new Error(`unexpected fetch: ${url}`);
@@ -176,7 +180,7 @@ describe('buildUserMessagesExport (zip)', () => {
 
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const JSZip = require('jszip') as typeof import('jszip');
-    const result = await buildUserMessagesExport(
+    const result: Awaited<ReturnType<typeof buildUserMessagesExport>> = await buildUserMessagesExport(
       context,
       {
         accountId: ACCOUNT_ID,
@@ -195,9 +199,9 @@ describe('buildUserMessagesExport (zip)', () => {
     assert.equal(result.assetCount, 2);
     assert.equal(result.failedAssetCount, 0);
 
-    const zip = await JSZip.loadAsync(result.body);
-    const names = Object.keys(zip.files).filter((name) => !zip.files[name]!.dir);
-    const mdName = names.find((name) => name.endsWith('.md'));
+    const zip: Awaited<ReturnType<typeof JSZip.loadAsync>> = await JSZip.loadAsync(result.body);
+    const names: string[] = Object.keys(zip.files).filter((name) => !zip.files[name]!.dir);
+    const mdName: string | undefined = names.find((name) => name.endsWith('.md'));
     assert.ok(mdName, 'zip contains the markdown document');
     assert.equal(
       names.filter((name) => name.startsWith('assets/')).length,
@@ -205,7 +209,7 @@ describe('buildUserMessagesExport (zip)', () => {
       'zip contains both downloaded images',
     );
 
-    const markdown = await zip.file(mdName!)!.async('string');
+    const markdown: string = await zip.file(mdName!)!.async('string');
     assert.match(markdown, /# 小明 的发言记录/);
     assert.match(markdown, /大家好/);
     assert.match(markdown, /看这张图/);
@@ -213,8 +217,8 @@ describe('buildUserMessagesExport (zip)', () => {
     assert.match(markdown, /2026-07-10 11:30:42/);
     assert.match(markdown, /\!\[图片 m-2-1\]\(assets\/m-2-1\.png\)/);
 
-    const assetName = names.find((name) => name.startsWith('assets/m-2-'))!;
-    const assetBody = await zip.file(assetName)!.async('nodebuffer');
+    const assetName: string = names.find((name) => name.startsWith('assets/m-2-'))!;
+    const assetBody: Buffer<ArrayBufferLike> = await zip.file(assetName)!.async('nodebuffer');
     assert.equal(Buffer.compare(Buffer.from(assetBody), TINY_PNG), 0);
   });
 
@@ -246,7 +250,7 @@ describe('buildUserMessagesExport (zip)', () => {
 
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const JSZip = require('jszip') as typeof import('jszip');
-    const result = await buildUserMessagesExport(
+    const result: Awaited<ReturnType<typeof buildUserMessagesExport>> = await buildUserMessagesExport(
       context,
       {
         accountId: ACCOUNT_ID,
@@ -262,9 +266,9 @@ describe('buildUserMessagesExport (zip)', () => {
     // Previously cached images succeed; the fresh URL fails upstream.
     assert.equal(result.assetCount, 2);
     assert.equal(result.failedAssetCount, 1);
-    const zip = await JSZip.loadAsync(result.body);
-    const mdName = Object.keys(zip.files).find((name) => name.endsWith('.md'))!;
-    const markdown = await zip.file(mdName)!.async('string');
+    const zip: Awaited<ReturnType<typeof JSZip.loadAsync>> = await JSZip.loadAsync(result.body);
+    const mdName: string = Object.keys(zip.files).find((name) => name.endsWith('.md'))!;
+    const markdown: string = await zip.file(mdName)!.async('string');
     assert.match(
       markdown,
       /\[图片下载失败: HTTP 404 \(text\/plain;charset=UTF-8\)\]\(https:\/\/wx3\.sinaimg\.cn\/large\/broken-unique\.jpg\)/,
@@ -273,14 +277,14 @@ describe('buildUserMessagesExport (zip)', () => {
   });
 
   test('retries a transient image failure before adding it to the archive', async () => {
-    let attempts = 0;
+    let attempts: number = 0;
     globalThis.fetch = (async () => {
       attempts += 1;
       if (attempts === 1) return new Response('temporary failure', { status: 503 });
       return fakeImageResponse(TINY_PNG);
     }) as typeof fetch;
 
-    const result = await buildUserMessagesExport(
+    const result: Awaited<ReturnType<typeof buildUserMessagesExport>> = await buildUserMessagesExport(
       context,
       {
         accountId: ACCOUNT_ID,
@@ -298,7 +302,7 @@ describe('buildUserMessagesExport (zip)', () => {
     assert.ok(attempts > 1, 'the transient failure was retried');
   });
   test('returns null when the sender has no messages', async () => {
-    const result = await buildUserMessagesExport(
+    const result: Awaited<ReturnType<typeof buildUserMessagesExport>> = await buildUserMessagesExport(
       context,
       {
         accountId: ACCOUNT_ID,
@@ -315,34 +319,49 @@ describe('buildUserMessagesExport (zip)', () => {
 
 describe('GET /api/admin/export/user', () => {
   test('rejects PDF on both direct and background export requests', async () => {
-    const input = { accountId: ACCOUNT_ID, groupId: GROUP_ID, senderUid: SENDER_UID, format: 'pdf' };
-    const direct = await app.inject({
+    const input: { accountId: string; groupId: string; senderUid: string; format: string } = {
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      senderUid: SENDER_UID,
+      format: 'pdf',
+    };
+    const direct: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/export/user?${new URLSearchParams(input)}`,
     });
-    const queued = await app.inject({ method: 'POST', url: '/api/admin/export/jobs/user', payload: input });
+    const queued: LightMyRequestResponse = await app.inject({
+      method: 'POST',
+      url: '/api/admin/export/jobs/user',
+      payload: input,
+    });
     assert.equal(direct.statusCode, 400);
     assert.equal(queued.statusCode, 400);
   });
 
   test('background user export becomes downloadable', async () => {
     globalThis.fetch = (async () => fakeImageResponse(TINY_PNG)) as typeof fetch;
-    const submitted = await app.inject({
+    const submitted: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/export/jobs/user',
       payload: { accountId: ACCOUNT_ID, groupId: GROUP_ID, senderUid: SENDER_UID, format: 'zip' },
     });
     assert.equal(submitted.statusCode, 202);
     const id = submitted.json().job.id as string;
-    let status = '';
-    for (let attempt = 0; attempt < 100; attempt++) {
-      const listed = await app.inject({ method: 'GET', url: '/api/admin/export/jobs' });
+    let status: string = '';
+    for (let attempt: number = 0; attempt < 100; attempt++) {
+      const listed: LightMyRequestResponse = await app.inject({
+        method: 'GET',
+        url: '/api/admin/export/jobs',
+      });
       status = listed.json().jobs.find((job: { id: string }) => job.id === id)?.status ?? '';
       if (status === 'ready' || status === 'failed') break;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     assert.equal(status, 'ready');
-    const downloaded = await app.inject({ method: 'GET', url: `/api/admin/export/jobs/${id}/download` });
+    const downloaded: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: `/api/admin/export/jobs/${id}/download`,
+    });
     assert.equal(downloaded.statusCode, 200);
     assert.match(downloaded.headers['content-type'] ?? '', /application\/zip/);
     assert.equal(downloaded.rawPayload.subarray(0, 2).toString(), 'PK');
@@ -350,7 +369,7 @@ describe('GET /api/admin/export/user', () => {
 
   test('streams the zip attachment with metadata headers', async () => {
     globalThis.fetch = (async () => fakeImageResponse(TINY_PNG)) as typeof fetch;
-    const response = await app.inject({
+    const response: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/export/user?accountId=${ACCOUNT_ID}&groupId=${GROUP_ID}&senderUid=${SENDER_UID}&format=zip`,
     });
@@ -362,7 +381,7 @@ describe('GET /api/admin/export/user', () => {
   });
 
   test('rejects invalid date ranges', async () => {
-    const response = await app.inject({
+    const response: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/export/user?accountId=${ACCOUNT_ID}&groupId=${GROUP_ID}&senderUid=${SENDER_UID}&from=2026-07-20&to=2026-07-10`,
     });
@@ -371,7 +390,7 @@ describe('GET /api/admin/export/user', () => {
   });
 
   test('404 when there are no messages for the sender', async () => {
-    const response = await app.inject({
+    const response: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/export/user?accountId=${ACCOUNT_ID}&groupId=${GROUP_ID}&senderUid=no-such-sender`,
     });
@@ -380,7 +399,7 @@ describe('GET /api/admin/export/user', () => {
   });
 
   test('requires senderUid', async () => {
-    const response = await app.inject({
+    const response: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/export/user?accountId=${ACCOUNT_ID}&groupId=${GROUP_ID}`,
     });
@@ -420,7 +439,7 @@ describe('GET /api/admin/export/user', () => {
     });
 
     globalThis.fetch = (async () => new Response('gone', { status: 404 })) as typeof fetch;
-    const result = await buildUserMessagesExport(
+    const result: Awaited<ReturnType<typeof buildUserMessagesExport>> = await buildUserMessagesExport(
       context,
       {
         accountId: ACCOUNT_ID,
@@ -437,9 +456,9 @@ describe('GET /api/admin/export/user', () => {
     // as the quoted source line.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const JSZip = require('jszip') as typeof import('jszip');
-    const zip = await JSZip.loadAsync(result.body);
-    const mdName = Object.keys(zip.files).find((name) => name.endsWith('.md'))!;
-    const markdown = await zip.file(mdName)!.async('string');
+    const zip: Awaited<ReturnType<typeof JSZip.loadAsync>> = await JSZip.loadAsync(result.body);
+    const mdName: string = Object.keys(zip.files).find((name) => name.endsWith('.md'))!;
+    const markdown: string = await zip.file(mdName)!.async('string');
     assert.match(markdown, /> @真正的被引用人：我新冠后，嗓子长期不舒服，痰多。已经放弃治疗了。/);
     assert.match(markdown, /我新冠后，嗓子长期不舒服，痰多。已经放弃治疗了。/);
     assert.doesNotMatch(markdown, /未知用户：我新冠后/);
@@ -479,7 +498,7 @@ describe('GET /api/admin/export/user', () => {
       rawJson: {},
     });
 
-    const result = await buildUserMessagesExport(
+    const result: Awaited<ReturnType<typeof buildUserMessagesExport>> = await buildUserMessagesExport(
       context,
       {
         accountId: ACCOUNT_ID,
@@ -493,9 +512,9 @@ describe('GET /api/admin/export/user', () => {
     assert.ok(result);
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const JSZip = require('jszip') as typeof import('jszip');
-    const zip = await JSZip.loadAsync(result.body);
-    const mdName = Object.keys(zip.files).find((name) => name.endsWith('.md'))!;
-    const markdown = await zip.file(mdName)!.async('string');
+    const zip: Awaited<ReturnType<typeof JSZip.loadAsync>> = await JSZip.loadAsync(result.body);
+    const mdName: string = Object.keys(zip.files).find((name) => name.endsWith('.md'))!;
+    const markdown: string = await zip.file(mdName)!.async('string');
     assert.match(markdown, /> @引用人：原始被引用内容/);
     assert.doesNotMatch(markdown, /> @tombkeeper：原始被引用内容/);
   });
@@ -511,7 +530,7 @@ describe('GET /api/admin/export/user', () => {
       content: '# User heading\n\n- item\n\n`code`',
       rawJson: {},
     });
-    const result = await buildUserMessagesExport(
+    const result: Awaited<ReturnType<typeof buildUserMessagesExport>> = await buildUserMessagesExport(
       context,
       {
         accountId: ACCOUNT_ID,
@@ -525,9 +544,9 @@ describe('GET /api/admin/export/user', () => {
     assert.ok(result);
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const JSZip = require('jszip') as typeof import('jszip');
-    const zip = await JSZip.loadAsync(result.body);
-    const mdName = Object.keys(zip.files).find((name) => name.endsWith('.md'))!;
-    const markdown = await zip.file(mdName)!.async('string');
+    const zip: Awaited<ReturnType<typeof JSZip.loadAsync>> = await JSZip.loadAsync(result.body);
+    const mdName: string = Object.keys(zip.files).find((name) => name.endsWith('.md'))!;
+    const markdown: string = await zip.file(mdName)!.async('string');
     assert.match(markdown, /```\n# User heading\n\n- item\n\n`code`\n```/);
   });
 
@@ -552,7 +571,7 @@ describe('GET /api/admin/export/user', () => {
       },
       rawJson: {},
     });
-    const result = await buildUserMessagesExport(
+    const result: Awaited<ReturnType<typeof buildUserMessagesExport>> = await buildUserMessagesExport(
       context,
       {
         accountId: ACCOUNT_ID,
@@ -566,9 +585,9 @@ describe('GET /api/admin/export/user', () => {
     assert.ok(result);
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const JSZip = require('jszip') as typeof import('jszip');
-    const zip = await JSZip.loadAsync(result.body);
-    const mdName = Object.keys(zip.files).find((name) => name.endsWith('.md'))!;
-    const markdown = await zip.file(mdName)!.async('string');
+    const zip: Awaited<ReturnType<typeof JSZip.loadAsync>> = await JSZip.loadAsync(result.body);
+    const mdName: string = Object.keys(zip.files).find((name) => name.endsWith('.md'))!;
+    const markdown: string = await zip.file(mdName)!.async('string');
     assert.match(markdown, /> @周冫公奇缘_：原问题第一行\n> \n> 原问题第二行/);
     assert.match(markdown, />> @未知用户：图片/);
     assert.match(markdown, /回复正文/);
@@ -576,7 +595,7 @@ describe('GET /api/admin/export/user', () => {
 });
 
 test('a slow export image does not block free download slots', async () => {
-  for (let i = 0; i < 5; i++) {
+  for (let i: number = 0; i < 5; i++) {
     await db.messages.upsertMessage({
       accountId: ACCOUNT_ID,
       groupId: GROUP_ID,
@@ -605,18 +624,18 @@ test('a slow export image does not block free download slots', async () => {
   const lastStarted = new Promise<void>((resolve) => {
     notifyLast = resolve;
   });
-  let active = 0;
-  let peak = 0;
+  let active: number = 0;
+  let peak: number = 0;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     active++;
     peak = Math.max(peak, active);
-    const url = String(input);
+    const url: string = String(input);
     if (url.includes('concurrent-0.png')) await slow;
     if (url.includes('concurrent-4.png')) notifyLast();
     active--;
     return fakeImageResponse(TINY_PNG);
   }) as typeof fetch;
-  const pending = buildUserMessagesExport(
+  const pending: ReturnType<typeof buildUserMessagesExport> = buildUserMessagesExport(
     context,
     {
       accountId: ACCOUNT_ID,
@@ -640,7 +659,7 @@ test('a slow export image does not block free download slots', async () => {
     clearTimeout(timer);
     releaseSlow();
   }
-  const result = await pending;
+  const result: UserExportResult | null = await pending;
   assert.equal(progressed, true, 'fifth image should start before the slow first image completes');
   assert.ok(peak <= 4, `download concurrency was ${peak}`);
   assert.equal(result?.assetCount, 5);
@@ -648,7 +667,7 @@ test('a slow export image does not block free download slots', async () => {
 });
 
 test('rich exports cap retained images and report skipped assets', async () => {
-  for (let i = 0; i < 5; i++) {
+  for (let i: number = 0; i < 5; i++) {
     await db.messages.upsertMessage({
       accountId: ACCOUNT_ID,
       groupId: GROUP_ID,
@@ -668,7 +687,7 @@ test('rich exports cap retained images and report skipped assets', async () => {
       rawJson: {},
     });
   }
-  const cached = Buffer.alloc(17 * 1024 * 1024);
+  const cached: Buffer<ArrayBuffer> = Buffer.alloc(17 * 1024 * 1024);
   const budgetContext = {
     ...context,
     assetCache: {
@@ -677,8 +696,8 @@ test('rich exports cap retained images and report skipped assets', async () => {
       close: async () => {},
       evictExpired: () => {},
     },
-  };
-  const result = await buildUserMessagesExport(
+  } satisfies UserExportContext;
+  const result: Awaited<ReturnType<typeof buildUserMessagesExport>> = await buildUserMessagesExport(
     budgetContext,
     {
       accountId: ACCOUNT_ID,

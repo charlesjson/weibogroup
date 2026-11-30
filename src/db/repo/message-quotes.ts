@@ -39,7 +39,8 @@ interface QuoteSourceRow {
 }
 
 function quoteSourceFromRow(row: QuoteSourceRow): QuoteSource {
-  const quote = normalizeApiQuote(row.quote) ?? (row.content ? parseQuoteContent(row.content) : null);
+  const quote: ApiQuote | null =
+    normalizeApiQuote(row.quote) ?? (row.content ? parseQuoteContent(row.content) : null);
   return {
     messageId: row.messageId,
     messageTime: row.messageTime,
@@ -67,7 +68,7 @@ function quoteIndexPrefix(value: string): string {
 }
 
 function compareQuoteSourcesDescending(left: QuoteSource, right: QuoteSource): number {
-  const timeDiff = (right.messageTime ?? 0) - (left.messageTime ?? 0);
+  const timeDiff: number = (right.messageTime ?? 0) - (left.messageTime ?? 0);
   if (timeDiff) return timeDiff;
   return compareMessageId(right.messageId, left.messageId) || right.messageId.localeCompare(left.messageId);
 }
@@ -106,11 +107,13 @@ export async function resolveMessageQuotes(
     inserted: boolean;
   };
   const candidates = new Map<string, QuoteCandidate>();
-  const insertedIds = new Set(batch.filter((item) => item.inserted).map((item) => item.messageId));
+  const insertedIds: Set<string> = new Set(
+    batch.filter((item) => item.inserted).map((item) => item.messageId),
+  );
   const pendingSourceIds = new Set<string>();
   const pendingSourceTexts = new Set<string>();
   const collectQuoteReferences = (value: unknown): void => {
-    const root = normalizeApiQuote(value);
+    const root: ApiQuote | null = normalizeApiQuote(value);
     if (!root) return;
     const visit = (node: ApiQuote): void => {
       if (node.messageId) pendingSourceIds.add(node.messageId);
@@ -126,7 +129,7 @@ export async function resolveMessageQuotes(
   // stored quote tree is unresolved or points at a source that was later
   // deleted. Re-crawling that row must validate the stored source tree;
   // restricting this read to changed rows leaves stale arrows permanently.
-  const candidateIds = [
+  const candidateIds: string[] = [
     ...new Set(
       batch
         .filter((item) => item.changed || (item.quote && typeof item.quote === 'object'))
@@ -135,7 +138,7 @@ export async function resolveMessageQuotes(
   ];
 
   const addCandidate = (candidate: QuoteCandidate): void => {
-    const existing = candidates.get(candidate.messageId);
+    const existing: ReturnType<typeof candidates.get> = candidates.get(candidate.messageId);
     candidates.set(
       candidate.messageId,
       existing ? { ...candidate, inserted: existing.inserted || candidate.inserted } : candidate,
@@ -149,7 +152,7 @@ export async function resolveMessageQuotes(
   if (candidateIds.length > 0) {
     candidateRows = await loadQuoteSourceRowsByIds(db, accountId, groupId, candidateIds);
     for (const row of candidateRows) {
-      const quote = normalizeApiQuote(row.quote);
+      const quote: ApiQuote | null = normalizeApiQuote(row.quote);
       if (!quote) continue;
       collectQuoteReferences(row.quote);
       if (quoteNeedsResolution(quote)) {
@@ -168,8 +171,8 @@ export async function resolveMessageQuotes(
   // crawl can update that same row without inserting it again. Treat every
   // changed source as a reverse-link trigger so an unresolved quote is
   // repaired when its deterministic text or sender becomes available.
-  const reverseSources = batch.filter((item) => item.inserted || item.changed);
-  const reverseMatchTexts = [
+  const reverseSources: QuoteResolutionMessage[] = batch.filter((item) => item.inserted || item.changed);
+  const reverseMatchTexts: string[] = [
     ...new Set(reverseSources.flatMap((item) => quoteSourceTexts(item.content, item.quote))),
   ];
   if (reverseMatchTexts.length > 0) {
@@ -177,7 +180,7 @@ export async function resolveMessageQuotes(
     // Common short reply text otherwise pulls hundreds of older quote trees
     // into source expansion and stalls the next realtime acquisition. Keep
     // NULL-time replies: their chronology is checked by message ID instead.
-    const earliestSourceTime = reverseSources.reduce(
+    const earliestSourceTime: number = reverseSources.reduce(
       (earliest, item) => Math.min(earliest, item.messageTime ?? 0),
       Infinity,
     );
@@ -187,8 +190,10 @@ export async function resolveMessageQuotes(
     // and values ending in an ellipsis; the path indexes keep that fallback
     // limited to relevant quote rows, and the JS tree matcher performs the
     // authoritative prefix check.
-    const quoteTextPaths = Array.from({ length: 11 }, (_, depth) => quoteTextPath(depth));
-    const reverseTextPrefixes = [...new Set(reverseMatchTexts.map(quoteIndexPrefix))];
+    const quoteTextPaths: SQL<string | null>[] = Array.from({ length: 11 }, (_, depth) =>
+      quoteTextPath(depth),
+    );
+    const reverseTextPrefixes: string[] = [...new Set(reverseMatchTexts.map(quoteIndexPrefix))];
     const reverseMatchConditions: SQL[] = [
       or(
         ...quoteTextPaths.map(
@@ -200,7 +205,7 @@ export async function resolveMessageQuotes(
         ),
       )!,
     ];
-    const truncatedPrefixPatterns = [
+    const truncatedPrefixPatterns: string[] = [
       ...new Set(
         reverseMatchTexts
           .map((text) => quotePrefix(text))
@@ -223,10 +228,10 @@ export async function resolveMessageQuotes(
         )!,
       );
     }
-    const reverseTextSet = new Set(reverseMatchTexts);
+    const reverseTextSet: Set<string> = new Set(reverseMatchTexts);
     for (const reverseMatch of reverseMatchConditions) {
       checkBudget();
-      const rows = await db
+      const rows: { messageId: string; messageTime: number | null; quote: unknown }[] = await db
         .select({
           messageId: messages.messageId,
           messageTime: messages.messageTime,
@@ -245,7 +250,7 @@ export async function resolveMessageQuotes(
         )
         .execute();
       for (const row of rows) {
-        const quote = normalizeApiQuote(row.quote);
+        const quote: ApiQuote | null = normalizeApiQuote(row.quote);
         if (!quote) continue;
         collectQuoteReferences(row.quote);
         if (!quoteNeedsResolution(quote) || !quoteTreeMatchesTexts(quote, reverseTextSet)) continue;
@@ -263,7 +268,7 @@ export async function resolveMessageQuotes(
   const sourcesByExactText = new Map<string, QuoteSource[]>();
   const sourcesByPrefix = new Map<string, QuoteSource[]>();
   const addSource = (row: QuoteSourceRow): void => {
-    const source = quoteSourceFromRow(row);
+    const source: QuoteSource = quoteSourceFromRow(row);
     // A source loaded by ID and by text is the same logical row. Collect its
     // parsed quote references even when the ID was already seen, then keep a
     // single object in the lookup maps.
@@ -271,13 +276,13 @@ export async function resolveMessageQuotes(
     if (sourcesById.has(source.messageId)) return;
     sourcesById.set(source.messageId, source);
     for (const text of quoteSourceTexts(source.content, source.quote)) {
-      const exact = sourcesByExactText.get(text);
+      const exact: QuoteSource[] | undefined = sourcesByExactText.get(text);
       if (exact) exact.push(source);
       else sourcesByExactText.set(text, [source]);
-      const codePoints = Array.from(text);
-      for (let length = 1; length <= Math.min(2, codePoints.length); length += 1) {
-        const key = codePoints.slice(0, length).join('\u0000');
-        const prefix = sourcesByPrefix.get(key);
+      const codePoints: string[] = Array.from(text);
+      for (let length: number = 1; length <= Math.min(2, codePoints.length); length += 1) {
+        const key: string = codePoints.slice(0, length).join('\u0000');
+        const prefix: QuoteSource[] | undefined = sourcesByPrefix.get(key);
         if (prefix) prefix.push(source);
         else sourcesByPrefix.set(key, [source]);
       }
@@ -293,42 +298,53 @@ export async function resolveMessageQuotes(
   const loadedSourceTextKeys = new Set<string>();
   while (true) {
     checkBudget();
-    const sourceIds = [...pendingSourceIds].filter((id) => !loadedSourceIds.has(id));
+    const sourceIds: string[] = [...pendingSourceIds].filter((id) => !loadedSourceIds.has(id));
     for (const id of sourceIds) loadedSourceIds.add(id);
     if (sourceIds.length > 0) {
-      const rows = await loadQuoteSourceRowsByIds(db, accountId, groupId, sourceIds);
+      const rows: QuoteSourceRow[] = await loadQuoteSourceRowsByIds(db, accountId, groupId, sourceIds);
       for (const row of rows) addSource(row);
     }
 
-    const sourceTexts = [...pendingSourceTexts].filter((text) => {
-      const key = text.endsWith('…') ? `prefix:${text.slice(0, -1)}` : `exact:${text}`;
+    const sourceTexts: string[] = [...pendingSourceTexts].filter((text) => {
+      const key: string = text.endsWith('…') ? `prefix:${text.slice(0, -1)}` : `exact:${text}`;
       return !loadedSourceTextKeys.has(key);
     });
     for (const text of sourceTexts) {
       loadedSourceTextKeys.add(text.endsWith('…') ? `prefix:${text.slice(0, -1)}` : `exact:${text}`);
     }
     if (sourceTexts.length > 0) {
-      const exactTexts = sourceTexts.filter((text) => !text.endsWith('…'));
-      const prefixes = sourceTexts
+      const exactTexts: string[] = sourceTexts.filter((text) => !text.endsWith('…'));
+      const prefixes: string[] = sourceTexts
         .filter((text) => text.endsWith('…'))
         .map((text) => text.slice(0, -1))
         .filter(Boolean);
-      const rows = await loadQuoteSourceRowsByTexts(db, accountId, groupId, exactTexts, prefixes);
+      const rows: QuoteSourceRow[] = await loadQuoteSourceRowsByTexts(
+        db,
+        accountId,
+        groupId,
+        exactTexts,
+        prefixes,
+      );
       for (const row of rows) addSource(row);
     }
 
     if (sourceIds.length === 0 && sourceTexts.length === 0) break;
   }
 
-  let forwardLinked = 0;
-  let reverseLinked = 0;
-  const orderedCandidates = [...candidates.values()].sort((left, right) => {
-    const timeDiff = (left.messageTime ?? 0) - (right.messageTime ?? 0);
+  let forwardLinked: number = 0;
+  let reverseLinked: number = 0;
+  const orderedCandidates: {
+    messageId: string;
+    messageTime: number | null;
+    quote: ApiQuote;
+    inserted: boolean;
+  }[] = [...candidates.values()].sort((left, right) => {
+    const timeDiff: number = (left.messageTime ?? 0) - (right.messageTime ?? 0);
     return timeDiff || compareMessageId(left.messageId, right.messageId);
   });
   for (const candidate of orderedCandidates) {
     checkBudget();
-    const resolved = await resolveQuoteTree(
+    const resolved: Awaited<ReturnType<typeof resolveQuoteTree>> = await resolveQuoteTree(
       candidate.quote,
       {
         messageId: candidate.messageId,
@@ -337,16 +353,18 @@ export async function resolveMessageQuotes(
       {
         findById: async (messageId) => sourcesById.get(messageId),
         findByContent: async (quotedContent, quotedSender, before) => {
-          const sourcePool = quotedContent.endsWith('…')
+          const sourcePool: QuoteSource[] = quotedContent.endsWith('…')
             ? (sourcesByPrefix.get(quotePrefixKey(quotedContent.slice(0, -1))) ?? [])
             : (sourcesByExactText.get(quotedContent) ?? []);
-          const matchingSources = [...new Set(sourcePool)]
+          const matchingSources: QuoteSource[] = [...new Set(sourcePool)]
             .filter((source) => quoteSourcePrecedes(source, before))
             .filter((source) => quoteSourceMatchesContent(source, quotedContent))
             .sort(compareQuoteSourcesDescending)
             .slice(0, 20);
           if (quotedSender) {
-            const senderMatch = matchingSources.find((source) => source.senderName === quotedSender);
+            const senderMatch: QuoteSource | undefined = matchingSources.find(
+              (source) => source.senderName === quotedSender,
+            );
             if (senderMatch) return senderMatch;
           }
           return matchingSources.length === 1 ? matchingSources[0] : undefined;
@@ -354,7 +372,7 @@ export async function resolveMessageQuotes(
       },
     );
     if (!resolved.changed) continue;
-    const updated = await db
+    const updated: { messageId: string }[] = await db
       .update(messages)
       .set({
         quote: resolved.quote,
@@ -380,7 +398,7 @@ export async function resolveMessageQuotes(
 
 function quoteTextPath(depth: number): SQL<string | null> {
   let node: SQL<unknown> = sql`${messages.quote}`;
-  for (let index = 0; index < depth; index += 1) {
+  for (let index: number = 0; index < depth; index += 1) {
     node = sql`${node}->'nested'`;
   }
   return sql`${node}->>'quotedContent'`;
@@ -391,7 +409,7 @@ function quoteTextIndexPrefixPath(path: SQL<string | null>): SQL<string | null> 
 }
 
 function quoteSourceQuery(db: NodePgDatabase<typeof schema>) {
-  const sourceSenderName = sql<string | null>`coalesce(
+  const sourceSenderName: SQL<string | null> = sql<string | null>`coalesce(
       nullif(${messages.senderName}, ''),
       nullif(${users.screenName}, '')
     )`;
@@ -439,12 +457,12 @@ async function loadQuoteSourceRowsByTexts(
   // One large OR/IN expression makes PostgreSQL choose broad scans over the
   // legacy regexp index. Bound each lookup while retaining every candidate;
   // the caller still applies the same chronology/ambiguity checks.
-  const batchSize = 16;
-  const exact = [...new Set(exactTexts.filter(Boolean))];
-  const starts = [...new Set(prefixes.filter(Boolean))];
+  const batchSize = 16 satisfies number;
+  const exact: string[] = [...new Set(exactTexts.filter(Boolean))];
+  const starts: string[] = [...new Set(prefixes.filter(Boolean))];
   if (exact.length + starts.length > batchSize) {
     const rows = new Map<string, QuoteSourceRow>();
-    for (let offset = 0; offset < exact.length; offset += batchSize) {
+    for (let offset: number = 0; offset < exact.length; offset += batchSize) {
       for (const row of await loadQuoteSourceRowsByTexts(
         db,
         accountId,
@@ -454,7 +472,7 @@ async function loadQuoteSourceRowsByTexts(
       ))
         rows.set(row.messageId, row);
     }
-    for (let offset = 0; offset < starts.length; offset += batchSize) {
+    for (let offset: number = 0; offset < starts.length; offset += batchSize) {
       for (const row of await loadQuoteSourceRowsByTexts(
         db,
         accountId,
@@ -466,17 +484,17 @@ async function loadQuoteSourceRowsByTexts(
     }
     return [...rows.values()];
   }
-  const exactValues = [...new Set(exactTexts.filter(Boolean))];
-  const sourcePrefixes = [...new Set(prefixes.filter(Boolean))];
-  const prefixPatterns = sourcePrefixes.map((prefix) => `${escapeLikePattern(prefix)}%`);
+  const exactValues: string[] = [...new Set(exactTexts.filter(Boolean))];
+  const sourcePrefixes: string[] = [...new Set(prefixes.filter(Boolean))];
+  const prefixPatterns: string[] = sourcePrefixes.map((prefix) => `${escapeLikePattern(prefix)}%`);
   if (exactValues.length === 0 && prefixPatterns.length === 0) return [];
-  const exactIndexValues = [...new Set(exactValues.map(quoteIndexPrefix))];
-  const indexedPrefixPatterns = [
+  const exactIndexValues: string[] = [...new Set(exactValues.map(quoteIndexPrefix))];
+  const indexedPrefixPatterns: string[] = [
     ...new Set(sourcePrefixes.map((prefix) => `${escapeLikePattern(quoteIndexPrefix(prefix))}%`)),
   ];
 
-  const sourceVisibleText = sql`${messages.quote}->>'text'`;
-  const legacyVisibleText = legacyQuoteVisibleTextSql(messages.content);
+  const sourceVisibleText: SQL<unknown> = sql`${messages.quote}->>'text'`;
+  const legacyVisibleText: SQL<string> = legacyQuoteVisibleTextSql(messages.content);
   const sourceExpressions: Array<{ expression: SQLWrapper; guard: SQLWrapper }> = [
     { expression: messages.content, guard: sql`${messages.content} IS NOT NULL` },
     {
@@ -506,9 +524,17 @@ async function loadQuoteSourceRowsByTexts(
     for (const pattern of prefixPatterns) {
       matchParts.push(sql`${expression} LIKE ${pattern} ESCAPE '\\'`);
     }
-    const match = and(or(...indexedMatchParts)!, or(...matchParts)!);
+    const match: SQL<unknown> | undefined = and(or(...indexedMatchParts)!, or(...matchParts)!);
     if (!match) continue;
-    const rows = await quoteSourceQuery(db)
+    const rows: {
+      messageId: string;
+      messageTime: number | null;
+      senderName: string | null;
+      senderUid: string | null;
+      content: string | null;
+      visibleText: string | null;
+      quote: unknown;
+    }[] = await quoteSourceQuery(db)
       .where(
         and(
           eq(messages.accountId, accountId),

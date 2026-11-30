@@ -1,17 +1,17 @@
 import { randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
-const SCRYPT_N = 16_384;
-const SCRYPT_R = 8;
-const SCRYPT_P = 1;
-const KEY_LENGTH = 64;
-const MAX_MEMORY = 64 * 1024 * 1024;
+const SCRYPT_N = 16_384 satisfies number;
+const SCRYPT_R = 8 satisfies number;
+const SCRYPT_P = 1 satisfies number;
+const KEY_LENGTH = 64 satisfies number;
+const MAX_MEMORY: number = 64 * 1024 * 1024;
 
-export const MIN_PASSWORD_LENGTH = 12;
-export const MAX_PASSWORD_LENGTH = 256;
-export const MIN_USERNAME_LENGTH = 3;
-export const MAX_USERNAME_LENGTH = 32;
-export const USERNAME_PATTERN = '^[a-z0-9][a-z0-9_.-]{2,31}$';
+export const MIN_PASSWORD_LENGTH = 12 satisfies number;
+export const MAX_PASSWORD_LENGTH = 256 satisfies number;
+export const MIN_USERNAME_LENGTH = 3 satisfies number;
+export const MAX_USERNAME_LENGTH = 32 satisfies number;
+export const USERNAME_PATTERN = '^[a-z0-9][a-z0-9_.-]{2,31}$' satisfies string;
 
-const USERNAME_REGEX = new RegExp(USERNAME_PATTERN);
+const USERNAME_REGEX: RegExp = new RegExp(USERNAME_PATTERN);
 
 export function normalizeUsername(value: string): string {
   return value.trim().toLowerCase();
@@ -42,8 +42,8 @@ async function derive(
 
 export async function hashPassword(password: string): Promise<string> {
   if (!isValidPassword(password)) throw new Error('Password length is invalid');
-  const salt = randomBytes(16);
-  const derived = await derive(password, salt);
+  const salt: NonSharedBuffer = randomBytes(16);
+  const derived: Buffer<ArrayBufferLike> = await derive(password, salt);
   return [
     'scrypt',
     SCRYPT_N,
@@ -55,16 +55,16 @@ export async function hashPassword(password: string): Promise<string> {
 }
 
 export async function verifyPassword(password: string, encoded: string): Promise<boolean> {
-  const [algorithm, rawN, rawR, rawP, salt64, hash64, ...extra] = encoded.split('$');
+  const [algorithm, rawN, rawR, rawP, salt64, hash64, ...extra]: string[] = encoded.split('$');
   if (algorithm !== 'scrypt' || !rawN || !rawR || !rawP || !salt64 || !hash64 || extra.length > 0)
     return false;
-  const n = Number(rawN);
-  const r = Number(rawR);
-  const p = Number(rawP);
+  const n: number = Number(rawN);
+  const r: number = Number(rawR);
+  const p: number = Number(rawP);
   if (n !== SCRYPT_N || r !== SCRYPT_R || p !== SCRYPT_P) return false;
   try {
-    const salt = Buffer.from(salt64, 'base64url');
-    const expected = Buffer.from(hash64, 'base64url');
+    const salt: Buffer<ArrayBuffer> = Buffer.from(salt64, 'base64url');
+    const expected: Buffer<ArrayBuffer> = Buffer.from(hash64, 'base64url');
     if (
       salt.toString('base64url') !== salt64 ||
       expected.toString('base64url') !== hash64 ||
@@ -72,7 +72,7 @@ export async function verifyPassword(password: string, encoded: string): Promise
     ) {
       return false;
     }
-    const actual = await derive(password, salt, n, r, p);
+    const actual: Buffer<ArrayBufferLike> = await derive(password, salt, n, r, p);
     return timingSafeEqual(actual, expected);
   } catch {
     return false;

@@ -1,7 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient, QueryResult } from 'pg';
 import { assetMetadata, unwrapAsset } from '../../weibo/asset-presentation.js';
-import { postBid, postTarget, statusBody, type PostRead, type PostTarget } from '../../weibo/post.js';
+import {
+  postBid,
+  postTarget,
+  statusBody,
+  type PostRead,
+  type PostTarget,
+  type PostBody,
+} from '../../weibo/post.js';
 import { isRecord } from '../../utils/helpers.js';
 
 export interface PostSelector {
@@ -26,7 +33,7 @@ export class PostReadsRepo {
     const args: unknown[] = [owner, input.accountId];
     let filter: string;
     if (direct) {
-      const urls = [direct.url, input.url];
+      const urls: (string | undefined)[] = [direct.url, input.url];
       if (direct.mid) urls.push('https://m.weibo.cn/detail/' + direct.mid);
       args.push(urls, [...urls, direct.mid, direct.mid && postBid(direct.mid)].filter(Boolean));
       filter = '(s.url=ANY($3::text[]) OR s.asset_key=ANY($4::text[]))';
@@ -35,7 +42,7 @@ export class PostReadsRepo {
       filter =
         's.group_id=$3 AND s.message_id=$4 AND s.asset_key=$5 AND ($6::text IS NULL OR s.asset_type=$6)';
     }
-    const result = await this.pool.query(
+    const result: QueryResult = await this.pool.query(
       `SELECT s.asset_type,s.url,s.raw_json,s.title,m.inserted_at FROM message_assets s
       JOIN messages m USING(account_id,group_id,message_id) JOIN accounts a USING(account_id)
       WHERE a.owner_user_id=$1 AND s.account_id=$2 AND m.is_deleted=0 AND ${filter}
@@ -44,14 +51,21 @@ export class PostReadsRepo {
     );
     if (!direct && result.rows.length > 1) throw new Error('AMBIGUOUS_ASSET');
     for (const row of result.rows) {
-      const meta = assetMetadata(row.asset_type, row.raw_json);
-      const raw = isRecord(row.raw_json) ? unwrapAsset(row.raw_json, row.asset_type) : undefined;
-      const body = meta?.kind === 'post' ? statusBody(raw) : undefined;
-      const target = [body?.url, meta?.targetUrl, row.url, ...(meta?.urlAliases ?? [])]
+      const meta: ReturnType<typeof assetMetadata> = assetMetadata(row.asset_type, row.raw_json);
+      const raw: Record<string, unknown> | undefined = isRecord(row.raw_json)
+        ? unwrapAsset(row.raw_json, row.asset_type)
+        : undefined;
+      const body: PostBody | undefined = meta?.kind === 'post' ? statusBody(raw) : undefined;
+      const target: PostTarget | undefined = [
+        body?.url,
+        meta?.targetUrl,
+        row.url,
+        ...(meta?.urlAliases ?? []),
+      ]
         .map((value) => (typeof value === 'string' ? postTarget(value) : undefined))
         .find(Boolean);
       if (!target || (direct?.mid && target.mid !== direct.mid)) continue;
-      const archivedAt = new Date(row.inserted_at * 1000).toISOString();
+      const archivedAt: string = new Date(row.inserted_at * 1000).toISOString();
       return {
         target,
         archivedAt,
@@ -71,16 +85,16 @@ export class PostReadsRepo {
   }
 
   async enqueue(account: string, owner: string, url: string): Promise<string> {
-    const client = await this.pool.connect();
+    const client: PoolClient = await this.pool.connect();
     try {
       await client.query('BEGIN');
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['read-post:' + account]);
       await client.query('DELETE FROM post_reads WHERE expires_at <= extract(epoch from now())::int');
-      const current = await client.query(
+      const current: QueryResult = await client.query(
         "SELECT id FROM post_reads WHERE account_id=$1 AND owner_user_id=$2 AND url=$3 AND status IN ('pending','running')",
         [account, owner, url],
       );
-      const id = current.rows[0]?.id ?? randomUUID();
+      const id: string = current.rows[0]?.id ?? randomUUID();
       if (!current.rowCount) {
         await client.query(
           `INSERT INTO post_reads(id,account_id,owner_user_id,url,status,expires_at)
@@ -90,7 +104,7 @@ export class PostReadsRepo {
       }
       await client.query('COMMIT');
       return id;
-    } catch (error) {
+    } catch (error: unknown) {
       await client.query('ROLLBACK');
       throw error;
     } finally {

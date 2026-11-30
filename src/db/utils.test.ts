@@ -4,7 +4,9 @@ import { parseSearchQuery, SearchQuerySyntaxError } from './utils.js';
 
 describe('parseSearchQuery', () => {
   test('parses quoted terms, escaped quotes, and legacy filters', () => {
-    const parsed = parseSearchQuery('from:"Alice Smith" AND "他说\\"你好\\"" msgtype:img');
+    const parsed: ReturnType<typeof parseSearchQuery> = parseSearchQuery(
+      'from:"Alice Smith" AND "他说\\"你好\\"" msgtype:img',
+    );
     assert.deepEqual(parsed.senderTerms, ['Alice Smith']);
     assert.deepEqual(parsed.textTerms, ['他说"你好"']);
     assert.deepEqual(parsed.mediaTypeFilters, ['img']);
@@ -13,7 +15,7 @@ describe('parseSearchQuery', () => {
   });
 
   test('honors NOT, AND, OR precedence and implicit AND', () => {
-    const parsed = parseSearchQuery('辅酶 OR 养生 AND NOT 牌');
+    const parsed: ReturnType<typeof parseSearchQuery> = parseSearchQuery('辅酶 OR 养生 AND NOT 牌');
     assert.deepEqual(parsed.expression, {
       type: 'or',
       left: { type: 'atom', atom: { kind: 'text', term: '辅酶' } },
@@ -28,7 +30,7 @@ describe('parseSearchQuery', () => {
   });
 
   test('accepts symbolic operators and excludes negated terms from highlights', () => {
-    const parsed = parseSearchQuery('!(辅酶 || 养生) && "牌"');
+    const parsed: ReturnType<typeof parseSearchQuery> = parseSearchQuery('!(辅酶 || 养生) && "牌"');
     assert.deepEqual(parsed.positiveTextTerms, ['牌']);
     assert.deepEqual(parsed.textTerms, ['辅酶', '养生', '牌']);
   });

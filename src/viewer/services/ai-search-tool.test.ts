@@ -34,7 +34,14 @@ function paginatedMessageFixture(
   context: ViewerContext;
   callCount: () => number;
 } {
-  const allMessages = Array.from({ length: 103 }, (_, index) => ({
+  const allMessages: {
+    messageId: string;
+    messageTime: number;
+    accountId: string;
+    groupId: string;
+    senderName: string;
+    content: string;
+  }[] = Array.from({ length: 103 }, (_, index) => ({
     messageId: `${prefix}-${String(index + 1).padStart(3, '0')}`,
     messageTime: 100 + index,
     accountId: scope.accountId,
@@ -42,19 +49,22 @@ function paginatedMessageFixture(
     senderName: '群友',
     content: contentCharacters > 0 ? `${index + 1}:${'长'.repeat(contentCharacters)}` : `发言 ${index + 1}`,
   }));
-  let calls = 0;
+  let calls: number = 0;
   const context: ViewerContext = {
     ...(maxMessages === undefined ? {} : { config: { llm: { maxMessages } } }),
     db: {
       messages: {
         listMessagesPage: async (query: MessagePageQuery) => {
           calls += 1;
-          const startIndex = query.cursor
+          const startIndex: number = query.cursor
             ? allMessages.findIndex((message) => message.messageId === query.cursor?.messageId) + 1
             : 0;
-          const messages = allMessages.slice(startIndex, startIndex + query.limit);
-          const next = allMessages[startIndex + query.limit];
-          const last = messages.at(-1);
+          const messages: ReturnType<typeof allMessages.slice> = allMessages.slice(
+            startIndex,
+            startIndex + query.limit,
+          );
+          const next: (typeof allMessages)[number] = allMessages[startIndex + query.limit];
+          const last: ReturnType<typeof messages.at> = messages.at(-1);
           return {
             messages,
             ...(next && last
@@ -99,8 +109,11 @@ describe('conversation search history policy', () => {
         }),
       },
     } as unknown as ViewerContext;
-    const tool = createConversationSearchTool(scope, context);
-    const result = JSON.parse(
+    const tool: ReturnType<typeof createConversationSearchTool> = createConversationSearchTool(
+      scope,
+      context,
+    );
+    const result: { messages: { search: { highlights: { matchedText: string }[] } }[] } = JSON.parse(
       await tool.execute(JSON.stringify({ query: '(msgtype:hongbao AND foo) OR bar' })),
     );
     assert.deepEqual(
@@ -153,13 +166,19 @@ describe('conversation search history policy', () => {
         },
       },
     } as unknown as ViewerContext;
-    const tool = createConversationSearchTool(scope, context, {
-      rangeMode: 'group-history',
-      defaultRange: 'entire-group-history',
-    });
-    const first = JSON.parse(await tool.execute(JSON.stringify({ query: '主题', limit: 1 })));
+    const tool: ReturnType<typeof createConversationSearchTool> = createConversationSearchTool(
+      scope,
+      context,
+      {
+        rangeMode: 'group-history',
+        defaultRange: 'entire-group-history',
+      },
+    );
+    const first: { hasMore: boolean; nextCursor: string; messages: { messageId: string }[] } = JSON.parse(
+      await tool.execute(JSON.stringify({ query: '主题', limit: 1 })),
+    );
     assert.equal(first.hasMore, true);
-    const second = JSON.parse(
+    const second: { hasMore: boolean; nextCursor: string; messages: { messageId: string }[] } = JSON.parse(
       await tool.execute(JSON.stringify({ query: '主题', limit: 1, cursor: first.nextCursor })),
     );
     assert.equal(second.hasMore, false);
@@ -180,10 +199,14 @@ describe('conversation search history policy', () => {
         },
       },
     } as unknown as ViewerContext;
-    const tool = createConversationMessageCountTool(scope, context, {
-      rangeMode: 'group-history',
-      allowedHistoryRange: { from: '2026-07-02', to: '2026-07-02' },
-    });
+    const tool: ReturnType<typeof createConversationMessageCountTool> = createConversationMessageCountTool(
+      scope,
+      context,
+      {
+        rangeMode: 'group-history',
+        allowedHistoryRange: { from: '2026-07-02', to: '2026-07-02' },
+      },
+    );
 
     assert.equal(tool.definition.function.name, 'count_chat_messages');
     const properties = tool.definition.function.parameters.properties as Record<string, unknown>;
@@ -226,9 +249,13 @@ describe('conversation search history policy', () => {
   });
 
   test('exposes paired dates for model-resolved question history without a pre-approved range', () => {
-    const tool = createConversationSearchTool(scope, unusedContext, {
-      rangeMode: 'group-history',
-    } as ConversationSearchToolOptions);
+    const tool: ReturnType<typeof createConversationSearchTool> = createConversationSearchTool(
+      scope,
+      unusedContext,
+      {
+        rangeMode: 'group-history',
+      } as ConversationSearchToolOptions,
+    );
     const properties = tool.definition.function.parameters.properties as Record<string, unknown>;
 
     assert.ok(properties.from);
@@ -259,10 +286,14 @@ describe('conversation search history policy', () => {
         },
       },
     } as unknown as ViewerContext;
-    const tool = createConversationSearchTool(scope, context, {
-      rangeMode: 'group-history',
-      defaultRange: 'entire-group-history',
-    });
+    const tool: ReturnType<typeof createConversationSearchTool> = createConversationSearchTool(
+      scope,
+      context,
+      {
+        rangeMode: 'group-history',
+        defaultRange: 'entire-group-history',
+      },
+    );
 
     assert.match(tool.definition.function.description, /当前群的整个归档/u);
     const parameters = tool.definition.function.parameters as {
@@ -306,7 +337,11 @@ describe('conversation search history policy', () => {
   });
 
   test('keeps model-resolved history anchored at the selected end date', async () => {
-    const tool = createConversationSearchTool(scope, unusedContext, { rangeMode: 'group-history' });
+    const tool: ReturnType<typeof createConversationSearchTool> = createConversationSearchTool(
+      scope,
+      unusedContext,
+      { rangeMode: 'group-history' },
+    );
     await assert.rejects(
       () => tool.execute('{"from":"2026-07-02","to":"2026-08-02"}'),
       /after the selected history end/iu,
@@ -315,8 +350,17 @@ describe('conversation search history policy', () => {
 
   test('round-trips relevance, mode, and embedding model through an AI cursor', async () => {
     let secondQuery: MessagePageQuery | undefined;
-    let callCount = 0;
-    const execution = {
+    let callCount: number = 0;
+    const execution: {
+      requestedMode: 'hybrid';
+      appliedMode: 'hybrid';
+      semanticApplied: boolean;
+      fallbackReason: null;
+      embeddingModel: string;
+      candidateLimit: number;
+      semanticCandidateCount: number;
+      candidateSetTruncated: boolean;
+    } = {
       requestedMode: 'hybrid' as const,
       appliedMode: 'hybrid' as const,
       semanticApplied: true,
@@ -361,14 +405,18 @@ describe('conversation search history policy', () => {
         },
       },
     } as unknown as ViewerContext;
-    const tool = createConversationSearchTool(scope, context, { rangeMode: 'selected-range' });
+    const tool: ReturnType<typeof createConversationSearchTool> = createConversationSearchTool(
+      scope,
+      context,
+      { rangeMode: 'selected-range' },
+    );
 
     const first = JSON.parse(await tool.execute('{"query":"故障","limit":1}')) as Record<string, unknown>;
     assert.equal(first.ordering, 'relevance_descending');
     assert.equal(first.resultScope, 'bounded_candidate_discovery');
     assert.equal(first.candidateSetTruncated, true);
     assert.deepEqual(first.search, execution);
-    const nextCursor = first.nextCursor;
+    const nextCursor: unknown = first.nextCursor;
     assert.equal(typeof nextCursor, 'string');
 
     await tool.execute(JSON.stringify({ query: '故障', limit: 1, cursor: nextCursor }));
@@ -380,7 +428,7 @@ describe('conversation search history policy', () => {
       position: Record<string, unknown>;
     };
     delete forgedEnvelope.position.relevance;
-    const forgedCursor = Buffer.from(JSON.stringify(forgedEnvelope), 'utf8').toString('base64url');
+    const forgedCursor: string = Buffer.from(JSON.stringify(forgedEnvelope), 'utf8').toString('base64url');
     await assert.rejects(
       () => tool.execute(JSON.stringify({ query: '故障', limit: 1, cursor: forgedCursor })),
       /cursor position is invalid/iu,
@@ -389,7 +437,7 @@ describe('conversation search history policy', () => {
 
   test('keeps sender-only pagination chronological without requiring a relevance cursor', async () => {
     let secondQuery: MessagePageQuery | undefined;
-    let callCount = 0;
+    let callCount: number = 0;
     const context: ViewerContext = {
       db: {
         messages: {
@@ -422,7 +470,10 @@ describe('conversation search history policy', () => {
         },
       },
     } as unknown as ViewerContext;
-    const tool = createConversationSearchTool(scope, context);
+    const tool: ReturnType<typeof createConversationSearchTool> = createConversationSearchTool(
+      scope,
+      context,
+    );
     const first = JSON.parse(await tool.execute('{"sender":"甲","limit":1}')) as Record<string, unknown>;
     assert.equal(first.ordering, 'chronological_ascending');
     assert.equal(first.resultScope, 'chronological_archive_page');
@@ -437,14 +488,18 @@ describe('conversation search history policy', () => {
       position: Record<string, unknown>;
     };
     forgedEnvelope.position.searchMode = 'lexical';
-    const forgedModeCursor = Buffer.from(JSON.stringify(forgedEnvelope), 'utf8').toString('base64url');
+    const forgedModeCursor: string = Buffer.from(JSON.stringify(forgedEnvelope), 'utf8').toString(
+      'base64url',
+    );
     await assert.rejects(
       () => tool.execute(JSON.stringify({ sender: '甲', limit: 1, cursor: forgedModeCursor })),
       /cursor position is invalid/iu,
     );
     forgedEnvelope.position.searchMode = undefined;
     forgedEnvelope.position.messageTime = 2147483648;
-    const forgedTimeCursor = Buffer.from(JSON.stringify(forgedEnvelope), 'utf8').toString('base64url');
+    const forgedTimeCursor: string = Buffer.from(JSON.stringify(forgedEnvelope), 'utf8').toString(
+      'base64url',
+    );
     await assert.rejects(
       () => tool.execute(JSON.stringify({ sender: '甲', limit: 1, cursor: forgedTimeCursor })),
       /cursor position is invalid/iu,
@@ -452,7 +507,13 @@ describe('conversation search history policy', () => {
   });
 
   test('preserves structured quote evidence in search results', async () => {
-    const quote = {
+    const quote: {
+      sender: string;
+      messageId: string;
+      quotedContent: string;
+      text: string;
+      nested: { sender: string; messageId: string; quotedContent: string; text: string; nested: null };
+    } = {
       sender: '某翀要修生养息',
       messageId: '5339789886489154',
       quotedContent: '中间回复',
@@ -486,7 +547,10 @@ describe('conversation search history policy', () => {
         },
       },
     } as unknown as ViewerContext;
-    const tool = createConversationSearchTool(scope, context);
+    const tool: ReturnType<typeof createConversationSearchTool> = createConversationSearchTool(
+      scope,
+      context,
+    );
 
     const result = JSON.parse(await tool.execute('{"sender":"陈陈想吃西瓜","limit":1}')) as {
       messages: Array<{ quote?: typeof quote }>;
@@ -496,11 +560,15 @@ describe('conversation search history policy', () => {
   });
 
   test('collects every chronological page for one sender across an approved five-day range', async () => {
-    const fixture = paginatedMessageFixture('message');
-    const tool = createConversationSearchTool(scope, fixture.context, {
-      rangeMode: 'group-history',
-      allowedHistoryRange: { from: '2026-07-28', to: '2026-08-01' },
-    });
+    const fixture: ReturnType<typeof paginatedMessageFixture> = paginatedMessageFixture('message');
+    const tool: ReturnType<typeof createConversationSearchTool> = createConversationSearchTool(
+      scope,
+      fixture.context,
+      {
+        rangeMode: 'group-history',
+        allowedHistoryRange: { from: '2026-07-28', to: '2026-08-01' },
+      },
+    );
 
     const result = JSON.parse(await tool.execute('{"sender":"群友"}')) as {
       messages: Array<{ messageId: string }>;
@@ -529,11 +597,15 @@ describe('conversation search history policy', () => {
   });
 
   test('does not confuse the transcript sample cap with the search pagination cap', async () => {
-    const fixture = paginatedMessageFixture('capped', 100);
-    const tool = createConversationSearchTool(scope, fixture.context, {
-      rangeMode: 'group-history',
-      allowedHistoryRange: { from: '2026-07-02', to: '2026-07-02' },
-    });
+    const fixture: ReturnType<typeof paginatedMessageFixture> = paginatedMessageFixture('capped', 100);
+    const tool: ReturnType<typeof createConversationSearchTool> = createConversationSearchTool(
+      scope,
+      fixture.context,
+      {
+        rangeMode: 'group-history',
+        allowedHistoryRange: { from: '2026-07-02', to: '2026-07-02' },
+      },
+    );
 
     const result = JSON.parse(await tool.execute('{}')) as {
       messages: Array<{ messageId: string }>;
@@ -555,8 +627,12 @@ describe('conversation search history policy', () => {
   });
 
   test('bounds automatic page output with an exact resumable cursor', async () => {
-    const fixture = paginatedMessageFixture('bounded', undefined, 500);
-    const tool = createConversationSearchTool(
+    const fixture: ReturnType<typeof paginatedMessageFixture> = paginatedMessageFixture(
+      'bounded',
+      undefined,
+      500,
+    );
+    const tool: ReturnType<typeof createConversationSearchTool> = createConversationSearchTool(
       scope,
       fixture.context,
       {
@@ -566,7 +642,7 @@ describe('conversation search history policy', () => {
       { maximumResultCharacters: 5000 },
     );
 
-    const firstSerialized = await tool.execute('{"sender":"群友"}');
+    const firstSerialized: string = await tool.execute('{"sender":"群友"}');
     const first = JSON.parse(firstSerialized) as {
       messages: Array<{ messageId: string }>;
       nextCursor: string | null;
@@ -577,7 +653,7 @@ describe('conversation search history policy', () => {
     assert.equal(typeof first.nextCursor, 'string');
     assert.equal(first.paginationComplete, false);
 
-    const secondSerialized = await tool.execute(
+    const secondSerialized: string = await tool.execute(
       JSON.stringify({
         sender: '群友',
         cursor: first.nextCursor,
@@ -586,7 +662,7 @@ describe('conversation search history policy', () => {
     const second = JSON.parse(secondSerialized) as { messages: Array<{ messageId: string }> };
     assert.ok(secondSerialized.length <= 5000);
     assert.ok(second.messages.length > 0);
-    const expectedSecondId = `bounded-${String(first.messages.length + 1).padStart(3, '0')}`;
+    const expectedSecondId: string = `bounded-${String(first.messages.length + 1).padStart(3, '0')}`;
     assert.equal(second.messages[0]?.messageId, expectedSecondId);
   });
 
@@ -618,7 +694,10 @@ describe('conversation search history policy', () => {
         }),
       },
     } as unknown as ViewerContext;
-    const tool = createConversationSearchTool(scope, context);
+    const tool: ReturnType<typeof createConversationSearchTool> = createConversationSearchTool(
+      scope,
+      context,
+    );
     const result = JSON.parse(await tool.execute('{"query":"fallback"}')) as Record<string, unknown>;
     assert.equal(result.resultScope, 'lexical_relevance_page');
   });

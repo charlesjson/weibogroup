@@ -1,4 +1,4 @@
-import { apiErrorSchema, defineAiRouteContract } from './common.js';
+import { apiErrorSchema, defineAiRouteContract, type RouteContract } from './common.js';
 import { messageResourceKeySchema } from './v1/resources.js';
 import type { MessageResourceKey } from '../../db/repo/messages.js';
 
@@ -120,4 +120,4 @@ export const messagePartContract = defineAiRouteContract('getArchivedMessagePart
       nextCursor: null,
     },
   },
-});
+}) satisfies RouteContract;

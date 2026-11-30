@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createPollerSupervisor, createCommandRegistrar, type PollerConfig } from './poller-supervisor.js';
+import {
+  createPollerSupervisor,
+  createCommandRegistrar,
+  type PollerConfig,
+  type CommandRegistration,
+  type CommandRegistrationResult,
+} from './poller-supervisor.js';
 
 const config = (fingerprint = 'fp-1'): PollerConfig => ({ id: 1, fingerprint });
 
 test('poller supervisor backs off failed starts and does not let refresh bypass nextRetryAt', async () => {
-  let now = 1_000;
-  let starts = 0;
-  const supervisor = createPollerSupervisor({
+  let now: number = 1_000;
+  let starts: number = 0;
+  const supervisor: ReturnType<typeof createPollerSupervisor> = createPollerSupervisor({
     now: () => now,
     start: async () => {
       starts += 1;
@@ -27,9 +33,9 @@ test('poller supervisor backs off failed starts and does not let refresh bypass 
 });
 
 test('fingerprint changes retry immediately and stable starts reset failure count', async () => {
-  let now = 1_000;
-  let starts = 0;
-  const supervisor = createPollerSupervisor({
+  let now: number = 1_000;
+  let starts: number = 0;
+  const supervisor: ReturnType<typeof createPollerSupervisor> = createPollerSupervisor({
     now: () => now,
     start: async () => {
       starts += 1;
@@ -48,9 +54,9 @@ test('fingerprint changes retry immediately and stable starts reset failure coun
 });
 
 test('poller failures back off across immediate crashes until a stable mark', async () => {
-  let now = 1_000;
-  let starts = 0;
-  const supervisor = createPollerSupervisor({
+  let now: number = 1_000;
+  let starts: number = 0;
+  const supervisor: ReturnType<typeof createPollerSupervisor> = createPollerSupervisor({
     now: () => now,
     start: async () => {
       starts += 1;
@@ -84,7 +90,7 @@ test('does not overwrite an immediate launch rejection with active state', async
     stop: async () => undefined,
   });
   await supervisor.refresh([config()]);
-  const state = supervisor.getState(1);
+  const state: ReturnType<typeof supervisor.getState> = supervisor.getState(1);
   assert.equal(state?.state, 'degraded');
   assert.equal(state?.consecutiveFailures, 1);
   assert.match(state?.lastError ?? '', /launch rejected/u);
@@ -99,11 +105,11 @@ test('serializes refreshes and cleans up a start superseded by removal or replac
   const startGate = new Promise<void>((resolve) => {
     releaseStart = resolve;
   });
-  let starts = 0;
-  let concurrentStarts = 0;
-  let maxConcurrentStarts = 0;
-  let stops = 0;
-  const supervisor = createPollerSupervisor({
+  let starts: number = 0;
+  let concurrentStarts: number = 0;
+  let maxConcurrentStarts: number = 0;
+  let stops: number = 0;
+  const supervisor: ReturnType<typeof createPollerSupervisor> = createPollerSupervisor({
     start: async () => {
       starts += 1;
       concurrentStarts += 1;
@@ -117,9 +123,9 @@ test('serializes refreshes and cleans up a start superseded by removal or replac
     },
   });
 
-  const first = supervisor.refresh([config('fp-a')]);
+  const first: Promise<void> = supervisor.refresh([config('fp-a')]);
   await started;
-  const replacement = supervisor.refresh([config('fp-b')]);
+  const replacement: Promise<void> = supervisor.refresh([config('fp-b')]);
   releaseStart?.();
   await Promise.all([first, replacement]);
 
@@ -137,23 +143,23 @@ test('serializes refreshes and cleans up a start superseded by removal or replac
   const secondGate = new Promise<void>((resolve) => {
     releaseSecond = resolve;
   });
-  const serialSupervisor = createPollerSupervisor({
+  const serialSupervisor: ReturnType<typeof createPollerSupervisor> = createPollerSupervisor({
     start: async () => {
       secondStartedResolve?.();
       await secondGate;
     },
     stop: async () => undefined,
   });
-  const queuedA = serialSupervisor.refresh([config('fp-a')]);
+  const queuedA: Promise<void> = serialSupervisor.refresh([config('fp-a')]);
   await secondStarted;
-  const queuedB = serialSupervisor.refresh([]);
+  const queuedB: Promise<void> = serialSupervisor.refresh([]);
   releaseSecond?.();
   await Promise.all([queuedA, queuedB]);
   assert.equal(serialSupervisor.getState(1), undefined);
 });
 
 test('ignores a late stop notification from a replaced fingerprint', async () => {
-  const supervisor = createPollerSupervisor({
+  const supervisor: ReturnType<typeof createPollerSupervisor> = createPollerSupervisor({
     start: async () => undefined,
     stop: async () => undefined,
   });
@@ -165,17 +171,20 @@ test('ignores a late stop notification from a replaced fingerprint', async () =>
 });
 
 test('command registrar deduplicates fingerprints and honors Telegram retry_after', async () => {
-  let now = 10_000;
-  let calls = 0;
-  const registrar = createCommandRegistrar(() => now);
+  let now: number = 10_000;
+  let calls: number = 0;
+  const registrar: ReturnType<typeof createCommandRegistrar> = createCommandRegistrar(() => now);
   const register = async (): Promise<void> => {
     calls += 1;
     if (calls === 1) {
-      const error = Object.assign(new Error('429'), { response: { parameters: { retry_after: 30 } } });
+      const error: Error & { response: { parameters: { retry_after: number } } } = Object.assign(
+        new Error('429'),
+        { response: { parameters: { retry_after: 30 } } },
+      );
       throw error;
     }
   };
-  const commands = [{ command: 'daily', description: 'Daily' }];
+  const commands: { command: string; description: string }[] = [{ command: 'daily', description: 'Daily' }];
   await registrar.register({ botId: 1, botToken: 'token', locale: 'en', commands, register });
   await registrar.register({ botId: 1, botToken: 'token', locale: 'en', commands, register });
   assert.equal(calls, 1);
@@ -188,16 +197,19 @@ test('command registrar deduplicates fingerprints and honors Telegram retry_afte
 });
 
 test('command registrar keeps locale fingerprints independent and retries generic failures', async () => {
-  let now = 10_000;
-  const registrar = createCommandRegistrar(() => now);
+  let now: number = 10_000;
+  const registrar: ReturnType<typeof createCommandRegistrar> = createCommandRegistrar(() => now);
   const calls: string[] = [];
   const register =
-    (locale: string, shouldFail = false) =>
+    (locale: string, shouldFail = false): (() => Promise<void>) =>
     async (): Promise<void> => {
       calls.push(locale);
       if (shouldFail) throw new Error('offline');
     };
-  const command = (locale: string) => ({ command: 'daily', description: locale });
+  const command = (locale: string): { command: string; description: string } => ({
+    command: 'daily',
+    description: locale,
+  });
   await registrar.register({
     botId: 1,
     botToken: 'token',
@@ -228,7 +240,7 @@ test('command registrar keeps locale fingerprints independent and retries generi
   });
   assert.deepEqual(calls, ['default', 'en', 'zh']);
 
-  const failed = registrar.register({
+  const failed: ReturnType<typeof registrar.register> = registrar.register({
     botId: 2,
     botToken: 'token-2',
     locale: 'en',
@@ -256,13 +268,19 @@ test('command registrar keeps locale fingerprints independent and retries generi
 });
 
 test('command registrar coalesces concurrent registration for the same fingerprint', async () => {
-  const registrar = createCommandRegistrar();
-  let calls = 0;
+  const registrar: ReturnType<typeof createCommandRegistrar> = createCommandRegistrar();
+  let calls: number = 0;
   let release: (() => void) | undefined;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const input = {
+  const input: {
+    botId: number;
+    botToken: string;
+    locale: string;
+    commands: { command: string; description: string }[];
+    register: () => Promise<void>;
+  } = {
     botId: 1,
     botToken: 'shared-token',
     locale: 'default',
@@ -272,22 +290,23 @@ test('command registrar coalesces concurrent registration for the same fingerpri
       await gate;
     },
   };
-  const first = registrar.register(input);
-  const second = registrar.register(input);
+  const first: ReturnType<typeof registrar.register> = registrar.register(input);
+  const second: ReturnType<typeof registrar.register> = registrar.register(input);
   await Promise.resolve();
   assert.equal(calls, 1);
   release?.();
-  const [firstResult, secondResult] = await Promise.all([first, second]);
+  const [firstResult, secondResult]: [CommandRegistrationResult, CommandRegistrationResult] =
+    await Promise.all([first, second]);
   assert.equal(firstResult.registered, true);
   assert.equal(secondResult.registered, false);
   assert.equal(secondResult.deduped, true);
 });
 
 test('command registrar releases a stalled in-flight registration into backoff', async () => {
-  let now = 10_000;
-  let calls = 0;
-  let aborted = false;
-  const registrar = createCommandRegistrar(() => now, 5);
+  let now: number = 10_000;
+  let calls: number = 0;
+  let aborted: boolean = false;
+  const registrar: ReturnType<typeof createCommandRegistrar> = createCommandRegistrar(() => now, 5);
   const input = {
     botId: 1,
     botToken: 'stalled-token',
@@ -302,8 +321,8 @@ test('command registrar releases a stalled in-flight registration into backoff',
         }),
       );
     },
-  };
-  const first = await registrar.register(input);
+  } satisfies CommandRegistration;
+  const first: Awaited<ReturnType<typeof registrar.register>> = await registrar.register(input);
   assert.match(first.error ?? '', /timed out/u);
   assert.equal(aborted, true);
   assert.equal(calls, 1);

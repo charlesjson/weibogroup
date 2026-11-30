@@ -8,7 +8,7 @@
  */
 import { chromium, type Frame } from 'playwright';
 
-const HEADED = process.argv.includes('--headed');
+const HEADED: boolean = process.argv.includes('--headed');
 
 // Passed to evaluate() as a STRING so tsx/esbuild never rewrites it (avoids the
 // `__name is not defined` helper injection inside the page context).
@@ -37,21 +37,24 @@ const EXTRACT_EXPR = `(() => {
     qrHint: q('[class*=qr],[class*=QR],[class*=scan],[id*=qr],[id*=QR]').slice(0, 12),
     loginHint: q('[class*=login],[class*=Login],[class*=signin]').slice(0, 12),
   };
-})()`;
+})()` satisfies string;
 
 async function dumpFrame(frame: Frame, label: string): Promise<void> {
   console.log(`\n===== FRAME [${label}] url=${frame.url()} =====`);
-  const info = await frame.evaluate(EXTRACT_EXPR).catch((e) => ({ error: String(e) }));
+  const info: unknown = await frame.evaluate(EXTRACT_EXPR).catch((e) => ({ error: String(e) }));
   console.log(JSON.stringify(info, null, 2));
 }
 
 async function main(): Promise<void> {
-  const browser = await chromium.launch({
+  const browser: Awaited<ReturnType<typeof chromium.launch>> = await chromium.launch({
     headless: !HEADED,
     args: ['--no-sandbox', '--disable-dev-shm-usage'],
   });
-  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' });
-  const page = await ctx.newPage();
+  const ctx: Awaited<ReturnType<typeof browser.newContext>> = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    locale: 'zh-CN',
+  });
+  const page: Awaited<ReturnType<typeof ctx.newPage>> = await ctx.newPage();
 
   for (const url of ['https://weibo.com/', 'https://passport.weibo.com/sso/signin']) {
     console.log(`\n\n#################### NAVIGATE ${url} ####################`);
@@ -65,7 +68,7 @@ async function main(): Promise<void> {
         await dumpFrame(f, 'iframe');
       }
       console.log('\ncookies:', (await ctx.cookies()).map((c) => c.name).join(', '));
-    } catch (e) {
+    } catch (e: unknown) {
       console.log('NAV ERROR', String(e));
     }
   }

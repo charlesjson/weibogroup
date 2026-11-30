@@ -6,12 +6,12 @@ export interface DiscordTargetPreview {
   warning?: string;
 }
 
-const DISCORD_CHANNEL_RE =
+const DISCORD_CHANNEL_RE: RegExp =
   /^https?:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/channels\/([^/]+)\/([^/?#\s]+)/i;
 
 export function resolveDiscordTarget(raw: string): DiscordTargetPreview {
-  const input = raw.trim();
-  const link = input.match(DISCORD_CHANNEL_RE);
+  const input: string = raw.trim();
+  const link: RegExpMatchArray | null = input.match(DISCORD_CHANNEL_RE);
   if (link) {
     return {
       raw: input,
@@ -28,7 +28,9 @@ export function resolveDiscordTargets(lines: string[]): {
   targets: string[];
   previews: DiscordTargetPreview[];
 } {
-  const previews = lines.map(resolveDiscordTarget).filter((item) => item.raw);
-  const targets = Array.from(new Set(previews.filter((item) => item.ok).map((item) => item.chatId)));
+  const previews: DiscordTargetPreview[] = lines.map(resolveDiscordTarget).filter((item) => item.raw);
+  const targets: string[] = Array.from(
+    new Set(previews.filter((item) => item.ok).map((item) => item.chatId)),
+  );
   return { targets, previews };
 }

@@ -61,6 +61,7 @@ import {
   updateAiPromptProfileContract,
   deleteAiPromptProfileContract,
 } from '../contracts/ai.js';
+import type { AiPromptProfile } from '../../db/repo/ai-prompt-profiles.js';
 
 function publicAiAnalysisJob(job: AiAnalysisJob, reused?: boolean): AiAnalysisJobResponse {
   const response: AiAnalysisJobResponse = {
@@ -142,15 +143,19 @@ async function publicAiSummaryScheduleRun(
 }
 
 export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): void {
-  const runtime = new ConversationAnalysisRuntime(context, { sendToolContext: context });
-  const remote = process.env.AI_ANALYSIS_SOCKET ? analysisClient(process.env.AI_ANALYSIS_SOCKET) : undefined;
+  const runtime: ConversationAnalysisRuntime = new ConversationAnalysisRuntime(context, {
+    sendToolContext: context,
+  });
+  const remote: ReturnType<typeof analysisClient> | undefined = process.env.AI_ANALYSIS_SOCKET
+    ? analysisClient(process.env.AI_ANALYSIS_SOCKET)
+    : undefined;
   if (!remote) runtime.start();
-  const submit = remote?.submit ?? submitAiAnalysisJob;
-  const scheduleScheduler = new AiSummaryScheduleScheduler({
+  const submit: typeof submitAiAnalysisJob = remote?.submit ?? submitAiAnalysisJob;
+  const scheduleScheduler: AiSummaryScheduleScheduler = new AiSummaryScheduleScheduler({
     db: context.db,
     submit: async (schedule: AiSummarySchedule, summaryDate: string, scheduleRunId: string) => {
       const llmConfig: ResolvedLlmConfig = await resolveLlmConfig(context);
-      const profile = schedule.promptProfileId
+      const profile: AiPromptProfile | undefined = schedule.promptProfileId
         ? await context.db.aiPromptProfiles.getForOwner(schedule.promptProfileId, schedule.ownerUserId)
         : undefined;
       const submission: AiAnalysisSubmissionResult = await submit({
@@ -219,14 +224,15 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
     {},
     async (request, reply) => {
       try {
-        const profile = await context.db.aiPromptProfiles.create({
-          ownerUserId: requirePrincipal(request).userId,
-          name: request.body.name,
-          promptOverlay: request.body.promptOverlay,
-          isDefault: request.body.isDefault,
-        });
+        const profile: Awaited<ReturnType<typeof context.db.aiPromptProfiles.create>> =
+          await context.db.aiPromptProfiles.create({
+            ownerUserId: requirePrincipal(request).userId,
+            name: request.body.name,
+            promptOverlay: request.body.promptOverlay,
+            isDefault: request.body.isDefault,
+          });
         return reply.code(201).send(publicPromptProfile(profile));
-      } catch (error) {
+      } catch (error: unknown) {
         if (summarizeError(error).code === '23505' || String(error).includes('duplicate'))
           return reply
             .code(409)
@@ -250,17 +256,18 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
     {},
     async (request, reply) => {
       try {
-        const profile = await context.db.aiPromptProfiles.update(
-          request.params.id,
-          requirePrincipal(request).userId,
-          request.body,
-        );
+        const profile: Awaited<ReturnType<typeof context.db.aiPromptProfiles.update>> =
+          await context.db.aiPromptProfiles.update(
+            request.params.id,
+            requirePrincipal(request).userId,
+            request.body,
+          );
         if (!profile)
           return reply
             .code(404)
             .send(createApiError('AI_PROMPT_PROFILE_NOT_FOUND', 'The prompt profile was not found'));
         return publicPromptProfile(profile);
-      } catch (error) {
+      } catch (error: unknown) {
         if (summarizeError(error).code === '23505')
           return reply
             .code(409)
@@ -328,24 +335,25 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
     summarizeUnreadContract,
     {},
     async (request, reply) => {
-      const ownerUserId = requirePrincipal(request).userId;
-      const { accountId, groupId } = request.params;
-      const snapshot = await context.db.groups.unreadSnapshot(
-        ownerUserId,
-        accountId,
-        groupId,
-        HISTORICAL_SUMMARY_MESSAGE_LIMIT,
-      );
+      const ownerUserId: string = requirePrincipal(request).userId;
+      const { accountId, groupId }: AccountGroupParams = request.params;
+      const snapshot: Awaited<ReturnType<typeof context.db.groups.unreadSnapshot>> =
+        await context.db.groups.unreadSnapshot(
+          ownerUserId,
+          accountId,
+          groupId,
+          HISTORICAL_SUMMARY_MESSAGE_LIMIT,
+        );
       if (!snapshot) return reply.code(404).send(createApiError('GROUP_NOT_FOUND', 'Group not found'));
       if (!snapshot.total)
         return reply
           .code(409)
           .send(createApiError('NO_UNREAD_MESSAGES', 'This group has no unread messages'));
-      const timezone = context.config.timezone;
-      const first = snapshot.earliest ?? snapshot.latest ?? Math.floor(Date.now() / 1000);
+      const timezone: string = context.config.timezone;
+      const first: number = snapshot.earliest ?? snapshot.latest ?? Math.floor(Date.now() / 1000);
       // Both workers claim from this durable queue. Persist the exact sampled IDs
       // together with the job before making it available to either worker.
-      const submission = await submitAiAnalysisJob({
+      const submission: AiAnalysisSubmissionResult = await submitAiAnalysisJob({
         body: {
           accountId,
           groupId,
@@ -372,17 +380,18 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
     getUnreadSummaryContract,
     {},
     async (request, reply) => {
-      const summary = await context.db.aiAnalysisJobs.unreadSummaryForOwner(
-        request.params.id,
-        requirePrincipal(request).userId,
-      );
+      const summary: Awaited<ReturnType<typeof context.db.aiAnalysisJobs.unreadSummaryForOwner>> =
+        await context.db.aiAnalysisJobs.unreadSummaryForOwner(
+          request.params.id,
+          requirePrincipal(request).userId,
+        );
       if (!summary)
         return reply.code(404).send(createApiError('AI_ANALYSIS_JOB_NOT_FOUND', 'Unread summary not found'));
-      const { job, throughMessageId } = summary;
-      const result = publicAiAnalysisJob(job);
+      const { job, throughMessageId }: typeof summary = summary;
+      const result: AiAnalysisJobResponse = publicAiAnalysisJob(job);
       result.throughMessageId = throughMessageId;
       if (job.content && job.status === 'succeeded') {
-        const ids = new Set(
+        const ids: Set<string> = new Set(
           messageReferenceSegments(job.content).flatMap((s) => (s.messageId ? [s.messageId] : [])),
         );
         result.citations = Array.from(ids, (messageId) => ({
@@ -401,7 +410,7 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
   registerContractRoute<{ Body: AiConversationBody }>(app, aiSummaryContract, {}, async (request, reply) => {
     const llmConfig: ResolvedLlmConfig = await resolveLlmConfig(context);
     const ownerUserId: string = requirePrincipal(request).userId;
-    const submission = await submit({
+    const submission: AiAnalysisSubmissionResult = await submit({
       body: request.body,
       ownerUserId,
       kind: 'summary',
@@ -418,7 +427,7 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
     const question: string = request.body.question?.trim() ?? '';
     if (!question) return reply.code(400).send(createApiError('QUESTION_REQUIRED', 'question is required'));
     const ownerUserId: string = requirePrincipal(request).userId;
-    const submission = await submit({
+    const submission: AiAnalysisSubmissionResult = await submit({
       body: request.body,
       ownerUserId,
       kind: 'ask',
@@ -460,7 +469,7 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
     {},
     async (request, reply) => {
       const ownerUserId: string = requirePrincipal(request).userId;
-      const group = await context.db.groups.getGroup(
+      const group: Awaited<ReturnType<typeof context.db.groups.getGroup>> = await context.db.groups.getGroup(
         request.body.accountId,
         request.body.groupId,
         ownerUserId,
@@ -488,7 +497,7 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
           .send(createApiError('AI_PROMPT_PROFILE_NOT_FOUND', 'The prompt profile was not found'));
       }
       const now: number = await context.db.groups.currentEpoch();
-      const schedule = await context.db.aiSummarySchedules.create({
+      const schedule: AiSummarySchedule = await context.db.aiSummarySchedules.create({
         ownerUserId,
         accountId: group.accountId,
         groupId: group.groupId,
@@ -508,7 +517,7 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
     {},
     async (request) => {
       const ownerUserId: string = requirePrincipal(request).userId;
-      const schedules = await context.db.aiSummarySchedules.listForOwnerScope({
+      const schedules: AiSummarySchedule[] = await context.db.aiSummarySchedules.listForOwnerScope({
         ownerUserId,
         accountId: request.query.accountId,
         groupId: request.query.groupId,
@@ -607,7 +616,8 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
           );
       }
       const now: number = await context.db.groups.currentEpoch();
-      const run = await context.db.aiSummarySchedules.triggerForOwner(schedule.id, ownerUserId, now);
+      const run: Awaited<ReturnType<typeof context.db.aiSummarySchedules.triggerForOwner>> =
+        await context.db.aiSummarySchedules.triggerForOwner(schedule.id, ownerUserId, now);
       if (!run) {
         return reply
           .code(409)
@@ -619,7 +629,8 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
           );
       }
       await scheduleScheduler.tick(now);
-      const current = await context.db.aiSummarySchedules.getRunForOwner(run.id, ownerUserId);
+      const current: Awaited<ReturnType<typeof context.db.aiSummarySchedules.getRunForOwner>> =
+        await context.db.aiSummarySchedules.getRunForOwner(run.id, ownerUserId);
       return reply.code(202).send(await publicAiSummaryScheduleRun(context, ownerUserId, current ?? run));
     },
   );
@@ -656,16 +667,17 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
         return reply
           .code(404)
           .send(createApiError('AI_SUMMARY_SCHEDULE_NOT_FOUND', 'The summary schedule was not found'));
-      const runs = await context.db.aiSummarySchedules.listRunsForOwner(
-        request.params.id,
-        ownerUserId,
-        request.query.limit ?? 10,
-      );
-      const jobs = await context.db.aiAnalysisJobs.getManyForOwner(
+      const runs: Awaited<ReturnType<typeof context.db.aiSummarySchedules.listRunsForOwner>> =
+        await context.db.aiSummarySchedules.listRunsForOwner(
+          request.params.id,
+          ownerUserId,
+          request.query.limit ?? 10,
+        );
+      const jobs: AiAnalysisJob[] = await context.db.aiAnalysisJobs.getManyForOwner(
         runs.flatMap((run) => (run.jobId ? [run.jobId] : [])),
         ownerUserId,
       );
-      const byId = new Map(jobs.map((job) => [job.id, job]));
+      const byId: Map<string, AiAnalysisJob> = new Map(jobs.map((job) => [job.id, job]));
       return {
         runs: await Promise.all(
           runs.map((run) => publicAiSummaryScheduleRun(context, ownerUserId, run, byId)),

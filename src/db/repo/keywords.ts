@@ -17,7 +17,7 @@ export class KeywordRepo {
     ownerUserId?: string,
     range: { fromTs?: number; toTs?: number } = {},
   ): Promise<Array<{ label: string; count: number }>> {
-    const bucket = messageTimeBucket(period, timezone);
+    const bucket: SQL<string> = messageTimeBucket(period, timezone);
     const conditions: SQL[] = [eq(messages.isDeleted, 0), literalContentCondition(messages.content, keyword)];
     if (accountId) conditions.push(eq(messages.accountId, accountId));
     if (groupId) conditions.push(eq(messages.groupId, groupId));
@@ -33,7 +33,7 @@ export class KeywordRepo {
             .where(eq(accounts.ownerUserId, ownerUserId)),
         ),
       );
-    const rows = await this.db
+    const rows: { label: string; count: number }[] = await this.db
       .select({ label: bucket, count: sql<number>`count(*)::int` })
       .from(messages)
       .where(and(...conditions))

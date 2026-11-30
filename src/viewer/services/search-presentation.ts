@@ -32,8 +32,8 @@ interface SearchHighlightCandidate {
   fields: SearchHighlightField[];
 }
 
-const SNIPPET_MAX_LENGTH = 240;
-const SNIPPET_LEADING_CONTEXT = 80;
+const SNIPPET_MAX_LENGTH = 240 satisfies number;
+const SNIPPET_LEADING_CONTEXT = 80 satisfies number;
 
 function stringField(row: Record<string, unknown>, field: SearchHighlightField): string {
   const value: unknown = row[field];
@@ -267,7 +267,7 @@ export function presentSearchRows(
   rawSearch: string | undefined,
   includeSearchMetadata = true,
 ): Array<Record<string, unknown>> {
-  const parsed =
+  const parsed: ParsedSearchQuery | undefined =
     includeSearchMetadata && rows.length && rawSearch?.trim() ? parseSearchQuery(rawSearch) : undefined;
   return rows.map((row: Record<string, unknown>): Record<string, unknown> => {
     const {
@@ -276,7 +276,7 @@ export function presentSearchRows(
       _lexicalScore: _discardedLexical,
       _semanticScore: _discardedSemantic,
       ...publicFields
-    } = row;
+    }: Record<string, unknown> = row;
     const publicRow: Record<string, unknown> = publicFields;
     return parsed ? { ...publicRow, search: presentParsedSearchMatch(row, parsed) } : publicRow;
   });

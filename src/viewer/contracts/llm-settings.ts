@@ -1,6 +1,6 @@
 import { LLM_PROVIDERS, type LlmProvider } from '../../llm/config.js';
 import { LLM_PROTOCOLS, type LlmTransportProtocol } from '../../llm/protocol.js';
-import { apiErrorSchema, defineRouteContract } from './common.js';
+import { apiErrorSchema, defineRouteContract, type RouteContract } from './common.js';
 
 const providers: readonly LlmProvider[] = LLM_PROVIDERS;
 const providerEnum: string[] = [...providers];
@@ -144,7 +144,7 @@ export const getLlmSettingsContract = defineRouteContract({
   method: 'GET',
   path: '/api/admin/llm-settings',
   schema: { hide: true, response: { 200: llmSettingsResponseSchema, 403: apiErrorSchema } },
-});
+}) satisfies RouteContract;
 
 export const updateLlmSettingsContract = defineRouteContract({
   method: 'PATCH',
@@ -166,7 +166,7 @@ export const updateLlmSettingsContract = defineRouteContract({
     },
     response: { 200: llmSettingsResponseSchema, 400: apiErrorSchema, 403: apiErrorSchema },
   },
-});
+}) satisfies RouteContract;
 
 const savedProfileBodySchema: Record<string, unknown> = {
   type: 'object',
@@ -204,7 +204,7 @@ export const createLlmSavedProfileContract = defineRouteContract({
       404: apiErrorSchema,
     },
   },
-});
+}) satisfies RouteContract;
 
 export const activateLlmSavedProfileContract = defineRouteContract({
   method: 'POST',
@@ -214,7 +214,7 @@ export const activateLlmSavedProfileContract = defineRouteContract({
     params: profileIdParamsSchema,
     response: { 200: llmSettingsResponseSchema, 404: apiErrorSchema, 403: apiErrorSchema },
   },
-});
+}) satisfies RouteContract;
 
 export const deleteLlmSavedProfileContract = defineRouteContract({
   method: 'DELETE',
@@ -224,7 +224,7 @@ export const deleteLlmSavedProfileContract = defineRouteContract({
     params: profileIdParamsSchema,
     response: { 200: llmSettingsResponseSchema, 404: apiErrorSchema, 403: apiErrorSchema },
   },
-});
+}) satisfies RouteContract;
 
 export const listLlmModelsContract = defineRouteContract({
   method: 'POST',
@@ -255,7 +255,7 @@ export const listLlmModelsContract = defineRouteContract({
       502: apiErrorSchema,
     },
   },
-});
+}) satisfies RouteContract;
 
 export const testLlmConnectionContract = defineRouteContract({
   method: 'POST',
@@ -287,7 +287,7 @@ export const testLlmConnectionContract = defineRouteContract({
       502: apiErrorSchema,
     },
   },
-});
+}) satisfies RouteContract;
 
 export const llmSettingsContracts = [
   getLlmSettingsContract,

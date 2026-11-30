@@ -1,5 +1,5 @@
 import type { AppUserRole } from '../../db/repo/auth.js';
-import { defineRouteContract, passwordSchema, usernameSchema } from './common.js';
+import { defineRouteContract, passwordSchema, usernameSchema, type RouteContract } from './common.js';
 
 export interface UserParams {
   userId: string;
@@ -36,7 +36,7 @@ export const listApplicationUsersContract = defineRouteContract({
   method: 'GET',
   path: '/api/admin/application-users',
   schema: { hide: true },
-});
+}) satisfies RouteContract;
 
 export const listSecurityAuditContract = defineRouteContract({
   method: 'GET',
@@ -49,7 +49,7 @@ export const listSecurityAuditContract = defineRouteContract({
       properties: { limit: { type: 'integer', minimum: 1, maximum: 500, default: 200 } },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const createApplicationUserContract = defineRouteContract({
   method: 'POST',
@@ -67,7 +67,7 @@ export const createApplicationUserContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const updateApplicationUserContract = defineRouteContract({
   method: 'PATCH',
@@ -86,7 +86,7 @@ export const updateApplicationUserContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const resetApplicationUserPasswordContract = defineRouteContract({
   method: 'POST',
@@ -101,13 +101,13 @@ export const resetApplicationUserPasswordContract = defineRouteContract({
       properties: { password: passwordSchema },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const revokeApplicationUserSessionsContract = defineRouteContract({
   method: 'POST',
   path: '/api/admin/application-users/:userId/revoke-sessions',
   schema: { hide: true, params: userParamsSchema },
-});
+}) satisfies RouteContract;
 
 export const applicationUserContracts = [
   listApplicationUsersContract,

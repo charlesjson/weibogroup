@@ -7,7 +7,7 @@ import {
   type AiAnalysisJobResponse,
   type AiAnalysisJobStatus,
 } from './ai.js';
-import { apiErrorSchema, defineRouteContract, PG_INTEGER_MAX } from './common.js';
+import { apiErrorSchema, defineRouteContract, PG_INTEGER_MAX, type RouteContract } from './common.js';
 import { messageResourceKeySchema, messageSchema } from './v1/resources.js';
 
 export const TIME_SERIES_PERIODS = ['daily', 'weekly', 'monthly'] as const;
@@ -112,7 +112,7 @@ export const getAdminStatsContract = defineRouteContract({
   method: 'GET',
   path: '/api/admin/stats',
   schema: { querystring: { type: 'object', additionalProperties: false } },
-});
+}) satisfies RouteContract;
 
 export const getAdminUserStatsContract = defineRouteContract({
   method: 'GET',
@@ -124,7 +124,7 @@ export const getAdminUserStatsContract = defineRouteContract({
       properties: { accountId: accountIdSchema, groupId: groupIdSchema },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const getAdminTimeSeriesContract = defineRouteContract({
   method: 'GET',
@@ -136,7 +136,7 @@ export const getAdminTimeSeriesContract = defineRouteContract({
       properties: { period: periodSchema, accountId: accountIdSchema, groupId: groupIdSchema },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const getAdminKeywordStatsContract = defineRouteContract({
   method: 'GET',
@@ -154,7 +154,7 @@ export const getAdminKeywordStatsContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const exportMessagesContract = defineRouteContract({
   method: 'GET',
@@ -190,7 +190,7 @@ export const exportMessagesContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const exportUserMessagesContract = defineRouteContract({
   method: 'GET',
@@ -216,25 +216,25 @@ export const exportUserMessagesContract = defineRouteContract({
       404: apiErrorSchema,
     },
   },
-});
+}) satisfies RouteContract;
 
 export const createMessageExportJobContract = defineRouteContract({
   method: 'POST',
   path: '/api/admin/export/jobs/messages',
   schema: { hide: true, body: exportMessagesContract.schema.querystring },
-});
+}) satisfies RouteContract;
 
 export const createUserExportJobContract = defineRouteContract({
   method: 'POST',
   path: '/api/admin/export/jobs/user',
   schema: { hide: true, body: exportUserMessagesContract.schema.querystring },
-});
+}) satisfies RouteContract;
 
 export const listExportJobsContract = defineRouteContract({
   method: 'GET',
   path: '/api/admin/export/jobs',
   schema: { hide: true },
-});
+}) satisfies RouteContract;
 
 export const downloadExportJobContract = defineRouteContract({
   method: 'GET',
@@ -248,7 +248,7 @@ export const downloadExportJobContract = defineRouteContract({
       properties: { id: { type: 'string', format: 'uuid' } },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const listAdminHistoryJobsContract = defineRouteContract({
   method: 'GET',
@@ -265,7 +265,7 @@ export const listAdminHistoryJobsContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 const adminAiAnalysisJobResponseSchema: Record<string, unknown> = {
   ...aiAnalysisJobResponseSchema,
@@ -319,7 +319,7 @@ export const listAdminAiAnalysisJobsContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const listTrashMessagesContract = defineRouteContract({
   method: 'GET',
@@ -346,7 +346,7 @@ export const listTrashMessagesContract = defineRouteContract({
       400: apiErrorSchema,
     },
   },
-});
+}) satisfies RouteContract;
 
 export const restoreTrashMessagesContract = defineRouteContract({
   method: 'POST',
@@ -364,7 +364,7 @@ export const restoreTrashMessagesContract = defineRouteContract({
       400: apiErrorSchema,
     },
   },
-});
+}) satisfies RouteContract;
 
 export const purgeTrashMessagesContract = defineRouteContract({
   method: 'POST',
@@ -390,7 +390,7 @@ export const purgeTrashMessagesContract = defineRouteContract({
       400: apiErrorSchema,
     },
   },
-});
+}) satisfies RouteContract;
 
 export const deleteMessagesContract = defineRouteContract({
   method: 'DELETE',
@@ -408,13 +408,13 @@ export const deleteMessagesContract = defineRouteContract({
       properties: { groupId: groupIdSchema },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const refetchFidMetadataContract = defineRouteContract({
   method: 'POST',
   path: '/api/admin/refetch-fid-meta',
   schema: {},
-});
+}) satisfies RouteContract;
 
 export const adminContracts = [
   getAdminStatsContract,

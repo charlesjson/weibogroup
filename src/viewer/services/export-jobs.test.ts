@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { EXPORT_RETENTION_MS, ExportJobs, ExportQueueFullError } from './export-jobs.js';
 
 async function waitForReady(jobs: ExportJobs, id: string): Promise<void> {
-  for (let attempt = 0; attempt < 50; attempt++) {
+  for (let attempt: number = 0; attempt < 50; attempt++) {
     if ((await jobs.get(id, 'owner-a'))?.status === 'ready') return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -14,9 +14,9 @@ async function waitForReady(jobs: ExportJobs, id: string): Promise<void> {
 }
 
 test('previously generated PDF artifacts remain downloadable after a restart', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'weibogroup-legacy-pdf-'));
-  const id = '12345678-1234-1234-1234-123456789abc';
-  const body = '%PDF-1.4\nlegacy export';
+  const directory: string = await mkdtemp(join(tmpdir(), 'weibogroup-legacy-pdf-'));
+  const id = '12345678-1234-1234-1234-123456789abc' satisfies string;
+  const body = '%PDF-1.4\nlegacy export' satisfies string;
   await writeFile(
     join(directory, `${id}.json`),
     JSON.stringify({
@@ -37,13 +37,13 @@ test('previously generated PDF artifacts remain downloadable after a restart', a
     }),
   );
   await writeFile(join(directory, `${id}.bin`), body);
-  const jobs = new ExportJobs(directory);
+  const jobs: ExportJobs = new ExportJobs(directory);
   try {
     assert.equal((await jobs.list('owner-a'))[0].format, 'pdf');
     assert.equal(await jobs.open(id, 'owner-b'), null);
-    const download = await jobs.open(id, 'owner-a');
+    const download: Awaited<ReturnType<typeof jobs.open>> = await jobs.open(id, 'owner-a');
     assert.ok(download);
-    let downloaded = '';
+    let downloaded: string = '';
     for await (const chunk of download.stream) downloaded += chunk.toString();
     assert.equal(downloaded, body);
   } finally {
@@ -53,10 +53,10 @@ test('previously generated PDF artifacts remain downloadable after a restart', a
 });
 
 test('export jobs persist, isolate owners, and remove expired files', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'weibogroup-export-test-'));
-  const jobs = new ExportJobs(directory);
+  const directory: string = await mkdtemp(join(tmpdir(), 'weibogroup-export-test-'));
+  const jobs: ExportJobs = new ExportJobs(directory);
   try {
-    const created = await jobs.submit(
+    const created: Awaited<ReturnType<typeof jobs.submit>> = await jobs.submit(
       'owner-a',
       {
         kind: 'messages',
@@ -72,7 +72,7 @@ test('export jobs persist, isolate owners, and remove expired files', async () =
       }),
     );
     await waitForReady(jobs, created.id);
-    const ready = await jobs.get(created.id, 'owner-a');
+    const ready: Awaited<ReturnType<typeof jobs.get>> = await jobs.get(created.id, 'owner-a');
     assert.equal(ready?.filename, 'messages.csv');
     assert.equal(ready?.expiresAt! - ready?.finishedAt!, EXPORT_RETENTION_MS);
     assert.equal(await jobs.get(created.id, 'owner-b'), null);
@@ -80,7 +80,7 @@ test('export jobs persist, isolate owners, and remove expired files', async () =
     assert.equal((await jobs.open(created.id, 'owner-a'))?.job.size, 14);
     await jobs.close();
 
-    const restored = new ExportJobs(directory);
+    const restored: ExportJobs = new ExportJobs(directory);
     try {
       assert.equal((await restored.get(created.id, 'owner-a'))?.status, 'ready');
       assert.deepEqual((await restored.get(created.id, 'owner-a'))?.result, {
@@ -101,10 +101,10 @@ test('export jobs persist, isolate owners, and remove expired files', async () =
 });
 
 test('jobs interrupted by a restart are visible as failed', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'weibogroup-export-interrupted-'));
-  const jobs = new ExportJobs(directory);
+  const directory: string = await mkdtemp(join(tmpdir(), 'weibogroup-export-interrupted-'));
+  const jobs: ExportJobs = new ExportJobs(directory);
   try {
-    const created = await jobs.submit(
+    const created: Awaited<ReturnType<typeof jobs.submit>> = await jobs.submit(
       'owner-a',
       {
         kind: 'user',
@@ -122,9 +122,9 @@ test('jobs interrupted by a restart are visible as failed', async () => {
         }),
     );
     await jobs.close();
-    const restored = new ExportJobs(directory);
+    const restored: ExportJobs = new ExportJobs(directory);
     try {
-      const job = await restored.get(created.id, 'owner-a');
+      const job: Awaited<ReturnType<typeof restored.get>> = await restored.get(created.id, 'owner-a');
       assert.equal(job?.status, 'failed');
       assert.ok(job?.expiresAt);
       assert.equal(await restored.open(created.id, 'owner-a'), null);
@@ -138,15 +138,15 @@ test('jobs interrupted by a restart are visible as failed', async () => {
 });
 
 test('the shared queue enforces its active/pending limit before starting more work', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'weibogroup-export-quota-'));
-  const jobs = new ExportJobs(directory);
+  const directory: string = await mkdtemp(join(tmpdir(), 'weibogroup-export-quota-'));
+  const jobs: ExportJobs = new ExportJobs(directory);
   try {
     const render = (signal: AbortSignal): Promise<never> =>
       new Promise((_, reject) => {
         if (signal.aborted) reject(signal.reason);
         else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
       });
-    for (let index = 0; index < 6; index++) {
+    for (let index: number = 0; index < 6; index++) {
       await jobs.submit('owner-a', { kind: 'messages', accountId: 'a', groupId: 'g', format: 'csv' }, render);
     }
     await assert.rejects(
@@ -163,10 +163,10 @@ test('the shared queue enforces its active/pending limit before starting more wo
 });
 
 test('export jobs accept streamed file artifacts written directly to outputPath without Node buffering', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'weibogroup-export-streamed-'));
-  const jobs = new ExportJobs(directory);
+  const directory: string = await mkdtemp(join(tmpdir(), 'weibogroup-export-streamed-'));
+  const jobs: ExportJobs = new ExportJobs(directory);
   try {
-    const created = await jobs.submit(
+    const created: Awaited<ReturnType<typeof jobs.submit>> = await jobs.submit(
       'owner-a',
       {
         kind: 'messages',
@@ -175,7 +175,7 @@ test('export jobs accept streamed file artifacts written directly to outputPath 
         format: 'xlsx',
       },
       async (_signal, outputPath) => {
-        const payload = 'streamed-xlsx-bytes';
+        const payload = 'streamed-xlsx-bytes' satisfies string;
         await writeFile(outputPath, payload);
         return {
           filePath: outputPath,
@@ -187,12 +187,12 @@ test('export jobs accept streamed file artifacts written directly to outputPath 
       },
     );
     await waitForReady(jobs, created.id);
-    const ready = await jobs.get(created.id, 'owner-a');
+    const ready: Awaited<ReturnType<typeof jobs.get>> = await jobs.get(created.id, 'owner-a');
     assert.equal(ready?.filename, 'messages.xlsx');
     assert.equal(ready?.size, 19);
-    const download = await jobs.open(created.id, 'owner-a');
+    const download: Awaited<ReturnType<typeof jobs.open>> = await jobs.open(created.id, 'owner-a');
     assert.ok(download);
-    let downloaded = '';
+    let downloaded: string = '';
     for await (const chunk of download.stream) downloaded += chunk.toString();
     assert.equal(downloaded, 'streamed-xlsx-bytes');
   } finally {

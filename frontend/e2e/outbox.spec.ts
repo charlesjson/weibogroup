@@ -2,17 +2,20 @@ import { expect, test } from 'playwright/test';
 import { assertMountedWithoutErrors, installMockApi } from './support/mock-api';
 import { createOutbox } from '../src/composables/useOutbox';
 import type { Message } from '../src/types';
+import type { Locator } from 'playwright';
 
 test('shows a send before the response, preserves a new draft and reconciles by ID', async ({ page }) => {
-  const api = await installMockApi(page);
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
   await assertMountedWithoutErrors(page, '/');
   let accept!: () => void;
   const accepted = new Promise<void>((resolve) => {
     accept = resolve;
   });
-  let stored = false;
-  const record = await page.evaluate(async () => {
-    const data = await (await fetch('/api/ui/messages/window?accountId=acc-1&groupId=group-1')).json();
+  let stored: boolean = false;
+  const record: Message = await page.evaluate(async () => {
+    const data: { messages: Message[] } = await (
+      await fetch('/api/ui/messages/window?accountId=acc-1&groupId=group-1')
+    ).json();
     return { ...data.messages[0], messageId: '9999', content: '即时发送测试', quote: null };
   });
   await page.route('**/api/ui/accounts/acc-1/groups/group-1/messages', async (route) => {
@@ -26,10 +29,10 @@ test('shows a send before the response, preserves a new draft and reconciles by 
     if (stored) await route.fulfill({ json: { messages: [record] } });
     else await route.fallback();
   });
-  const composer = page.locator('.composer textarea');
+  const composer: ReturnType<typeof page.locator> = page.locator('.composer textarea');
   await composer.fill('即时发送测试');
   await page.getByRole('button', { name: '发送', exact: true }).click();
-  const local = page.locator('.message').filter({ hasText: '即时发送测试' });
+  const local: Locator = page.locator('.message').filter({ hasText: '即时发送测试' });
   await expect(local).toHaveCount(1);
   await expect(local.locator('.delivery-status')).toHaveAttribute('data-state', 'sending');
   await composer.fill('下一条尚未发送的草稿');
@@ -41,7 +44,7 @@ test('shows a send before the response, preserves a new draft and reconciles by 
   await expect(page.locator('#message-9999')).toBeVisible();
   await expect(local).toHaveCount(1);
   await expect(local.locator('.delivery-status')).toHaveCount(0);
-  const cursors = api
+  const cursors: (string | null)[] = api
     .requestsFor('GET', '/api/ui/messages/window')
     .map((r) => new URL(r.url()).searchParams.get('afterMessageId'));
   expect(cursors.some((c) => c?.startsWith('local-'))).toBe(false);
@@ -50,7 +53,7 @@ test('shows a send before the response, preserves a new draft and reconciles by 
 test('keeps failed messages visible and retries only on explicit action', async ({ page }) => {
   await installMockApi(page);
   await assertMountedWithoutErrors(page, '/');
-  let calls = 0;
+  let calls: number = 0;
   await page.route('**/api/ui/accounts/acc-1/groups/group-1/messages', (route) => {
     calls++;
     return route.fulfill(
@@ -61,7 +64,7 @@ test('keeps failed messages visible and retries only on explicit action', async 
   });
   await page.locator('.composer textarea').fill('失败后保留');
   await page.getByRole('button', { name: '发送', exact: true }).click();
-  const local = page.locator('.message').filter({ hasText: '失败后保留' });
+  const local: Locator = page.locator('.message').filter({ hasText: '失败后保留' });
   await expect(local.locator('.delivery-status')).toHaveAttribute('data-state', 'failed');
   expect(calls).toBe(1);
   await local.getByRole('button', { name: '重试', exact: true }).click();
@@ -71,8 +74,13 @@ test('keeps failed messages visible and retries only on explicit action', async 
 });
 
 test('uncertain delivery is retained and identical text is never used for deduplication', async () => {
-  const outbox = createOutbox(() => undefined);
-  const draft = { accountId: 'a', groupId: 'g', groupName: 'group', content: 'same text' };
+  const outbox: ReturnType<typeof createOutbox> = createOutbox(() => undefined);
+  const draft: { accountId: string; groupId: string; groupName: string; content: string } = {
+    accountId: 'a',
+    groupId: 'g',
+    groupName: 'group',
+    content: 'same text',
+  };
   await expect(
     outbox.send(draft, async () => {
       throw new Error('network lost');
@@ -91,9 +99,9 @@ test('uncertain delivery is retained and identical text is never used for dedupl
 });
 
 test('a synchronization event before the send receipt still reconciles exactly once', async () => {
-  const outbox = createOutbox(() => undefined);
+  const outbox: ReturnType<typeof createOutbox> = createOutbox(() => undefined);
   let accept!: (value: { event: { newestMessageId: string } }) => void;
-  const pending = outbox.send(
+  const pending: Promise<void> = outbox.send(
     { accountId: 'a', groupId: 'g', groupName: 'g', content: 'hello' },
     () =>
       new Promise((resolve) => {
@@ -111,9 +119,9 @@ test('a synchronization event before the send receipt still reconciles exactly o
 
 test('media previews appear during upload and are released on reconciliation', async () => {
   for (const kind of ['image', 'video'] as const) {
-    const outbox = createOutbox(() => undefined);
+    const outbox: ReturnType<typeof createOutbox> = createOutbox(() => undefined);
     let accept!: (receipt: { event: { newestMessageId: string } }) => void;
-    const pending = outbox.send(
+    const pending: Promise<void> = outbox.send(
       {
         accountId: 'a',
         groupId: 'g',
@@ -128,12 +136,12 @@ test('media previews appear during upload and are released on reconciliation', a
           accept = resolve;
         }),
     );
-    const entry = outbox.entries[0]!;
+    const entry: NonNullable<(typeof outbox.entries)[number]> = outbox.entries[0]!;
     expect(entry.localPreview?.url).toMatch(/^blob:/);
     expect(entry.delivery?.state).toBe('sending');
     accept({ event: { newestMessageId: '10' } });
     await pending;
-    const record = { ...entry, messageId: '10', content: 'server text' };
+    const record: Message = { ...entry, messageId: '10', content: 'server text' };
     outbox.hydrate([record]);
     expect(entry.messageId).toMatch(/^local-/);
     expect(entry.content).toBe('server text');

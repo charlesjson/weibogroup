@@ -8,6 +8,7 @@ import { ConversationAnalysisRuntime, promptOperationForJob } from '../../ai-ana
 import { ASK_TEMPLATE_ID } from '../../llm/prompts/ask.js';
 import { SUMMARY_TEMPLATE_ID } from '../../llm/prompts/summary.js';
 import { LEGACY_ASK_ROUTING_TEMPLATE_ID, promptOperationForSnapshot } from '../../llm/prompts/metadata.js';
+import type { LlmConfig } from '../../llm/config.js';
 
 function testContext(
   model: string,
@@ -64,7 +65,7 @@ function testContext(
 describe('resolveLlmConfig model budgets', () => {
   test('caps the default OpenAI model and its dated snapshots at the model output limit', async () => {
     for (const model of ['gpt-4o-mini', 'gpt-4o-mini-2024-07-18']) {
-      const resolved = await resolveLlmConfig(
+      const resolved: Awaited<ReturnType<typeof resolveLlmConfig>> = await resolveLlmConfig(
         testContext(model, {
           maxInputCharacters: 1_050_000,
           maxOutputTokens: 384_000,
@@ -76,7 +77,7 @@ describe('resolveLlmConfig model budgets', () => {
   });
 
   test('applies the active GPT profile model preset', async () => {
-    const resolved = await resolveLlmConfig(
+    const resolved: Awaited<ReturnType<typeof resolveLlmConfig>> = await resolveLlmConfig(
       testContext('gpt-5.6-terra', {
         maxInputCharacters: 1_050_000,
         maxOutputTokens: 384_000,
@@ -87,7 +88,7 @@ describe('resolveLlmConfig model budgets', () => {
   });
 
   test('applies the active DeepSeek profile model preset', async () => {
-    const resolved = await resolveLlmConfig(
+    const resolved: Awaited<ReturnType<typeof resolveLlmConfig>> = await resolveLlmConfig(
       testContext('opencode-go/DeepSeek-V4-Pro', {
         maxInputCharacters: 600_000,
         maxOutputTokens: 100_000,
@@ -98,7 +99,7 @@ describe('resolveLlmConfig model budgets', () => {
   });
 
   test('preserves the legacy unknown-model safety defaults', async () => {
-    const resolved = await resolveLlmConfig(
+    const resolved: Awaited<ReturnType<typeof resolveLlmConfig>> = await resolveLlmConfig(
       testContext('test-model', {
         maxInputCharacters: 1_000_000,
         maxOutputTokens: 100_000,
@@ -139,7 +140,7 @@ describe('persisted prompt template snapshots', () => {
   });
 
   test('routes legacy ask snapshots with the pre-catalog question policy', () => {
-    const job = (question: string) => ({
+    const job = (question: string): Parameters<typeof promptOperationForJob>[0] => ({
       promptTemplateId: LEGACY_ASK_ROUTING_TEMPLATE_ID,
       promptTemplateVersion: 1,
       question,
@@ -164,10 +165,16 @@ describe('persisted prompt template snapshots', () => {
 });
 
 test('a saturated recovery pass resolves configuration once and stops claiming at capacity', async (t) => {
-  const context = testContext('gpt-4o-mini', { maxInputCharacters: 120000, maxOutputTokens: 3000 });
+  const context: AiAnalysisContext = testContext('gpt-4o-mini', {
+    maxInputCharacters: 120000,
+    maxOutputTokens: 3000,
+  });
   context.config.llm.maxConcurrentRequests = 2;
-  let claims = 0;
-  const ensure = t.mock.method(context.db.llmSettings, 'ensure');
+  let claims: number = 0;
+  const ensure: test.Mock<(fallback: LlmConfig) => Promise<LlmSettingsRecord>> = t.mock.method(
+    context.db.llmSettings,
+    'ensure',
+  );
   Object.defineProperty(context.db, 'aiAnalysisJobs', {
     value: {
       requeueStaleJobs: async () => {},
@@ -178,7 +185,7 @@ test('a saturated recovery pass resolves configuration once and stops claiming a
       },
     },
   });
-  const runtime = new ConversationAnalysisRuntime(context);
+  const runtime: ConversationAnalysisRuntime = new ConversationAnalysisRuntime(context);
   runtime.start();
   await new Promise<void>((resolve) => setImmediate(resolve));
   await runtime.close();

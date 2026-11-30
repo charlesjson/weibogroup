@@ -60,20 +60,28 @@ export function createConversationSendTool(
       }
       if (typeof parsed !== 'object' || parsed === null) throw new Error('tool arguments must be an object');
       const record = parsed as Record<string, unknown>;
-      const content = typeof record.content === 'string' ? record.content.trim() : '';
+      const content: string = typeof record.content === 'string' ? record.content.trim() : '';
       if (!content) throw new Error('content must be a non-empty string');
       if (content.length > MAX_MESSAGE_CONTENT_LENGTH) {
         throw new Error(`content exceeds the ${MAX_MESSAGE_CONTENT_LENGTH} character limit`);
       }
       // The account must belong to the requesting user; getAccount with owner
       // returns undefined otherwise and the send is refused.
-      const account = await context.db.accounts.getAccount(scope.accountId, scope.ownerUserId);
+      const account: Record<string, unknown> | undefined = await context.db.accounts.getAccount(
+        scope.accountId,
+        scope.ownerUserId,
+      );
       if (!account) throw new Error('account is not owned by the current user');
       if (!(await beforeSend())) {
         throw new LlmToolAbortError('AI job no longer owns the write lease', 'AI_JOB_LEASE_LOST');
       }
       try {
-        const event = await sendMessage(context, scope.accountId, scope.groupId, content);
+        const event: Awaited<ReturnType<typeof sendMessage>> = await sendMessage(
+          context,
+          scope.accountId,
+          scope.groupId,
+          content,
+        );
         return toolResultText({ ok: true, event });
       } catch {
         // The server may have accepted the message before its acknowledgement

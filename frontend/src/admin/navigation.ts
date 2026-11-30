@@ -109,10 +109,10 @@ const GROUPS: AdminNavigationGroup[] = [
 export type StatisticsSection = 'messages' | 'users' | 'keywords';
 
 export function statisticsSection(pathname: string, search: string): StatisticsSection {
-  const path = pathname.replace(/\/+$/, '');
+  const path: string = pathname.replace(/\/+$/, '');
   if (path === '/admin/userstats') return 'users';
   if (path === '/admin/keywords') return 'keywords';
-  const section = new URLSearchParams(search).get('view');
+  const section: string | null = new URLSearchParams(search).get('view');
   return section === 'users' || section === 'keywords' ? section : 'messages';
 }
 

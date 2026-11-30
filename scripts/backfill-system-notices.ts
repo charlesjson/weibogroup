@@ -7,6 +7,7 @@
  *   npm run db:backfill-system-notices
  */
 import pg from 'pg';
+import type { QueryResult } from 'pg';
 
 const SYSTEM_NOTICE_SQL = `(
   content ~ '^.{1,160} 加入了群$'
@@ -14,7 +15,7 @@ const SYSTEM_NOTICE_SQL = `(
   OR content ~ '^.{1,160} 被管理员禁言[0-9]+(分钟|小时)$'
   OR content ~ '^群主 .+(开启|关闭)了全员禁言$'
   OR content LIKE '%群聊是网络公共空间%'
-)`;
+)` satisfies string;
 
 function databaseUrl(): string {
   return (
@@ -26,8 +27,8 @@ function databaseUrl(): string {
 }
 
 async function main(): Promise<void> {
-  const dryRun = process.argv.includes('--dry-run');
-  const pool = new pg.Pool({ connectionString: databaseUrl() });
+  const dryRun: boolean = process.argv.includes('--dry-run');
+  const pool: pg.Pool = new pg.Pool({ connectionString: databaseUrl() });
   try {
     const candidates = await pool.query<{
       account_id: string;
@@ -50,7 +51,7 @@ async function main(): Promise<void> {
     }
     if (dryRun || candidates.rows.length === 0) return;
 
-    const updated = await pool.query(`
+    const updated: QueryResult = await pool.query(`
       UPDATE messages
       SET is_system = 1,
           message_kind = 'system_notice',

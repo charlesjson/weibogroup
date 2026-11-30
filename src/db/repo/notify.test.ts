@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import type { ChatDatabase } from '../index.js';
 import { createTestDatabase } from '../testing.js';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import type { RuleInput } from './rules.js';
 
 async function createAlertFixture(db: ChatDatabase, suffix: string): Promise<number> {
-  const accountId = `acc-${suffix}`;
-  const groupId = `grp-${suffix}`;
-  const messageId = `msg-${suffix}`;
+  const accountId: string = `acc-${suffix}`;
+  const groupId: string = `grp-${suffix}`;
+  const messageId: string = `msg-${suffix}`;
   await db.accounts.upsertAccount({
     ownerUserId: BOOTSTRAP_OWNER_ID,
     accountId,
@@ -33,7 +33,8 @@ async function createAlertFixture(db: ChatDatabase, suffix: string): Promise<num
     source: 'repo-test',
     payloadJson: JSON.stringify({ content: 'apple banana', messageTime: 100 }),
   });
-  const [event] = await db.alerts.claimPendingAlertEvents(1);
+  const [event]: Awaited<ReturnType<typeof db.alerts.claimPendingAlertEvents>> =
+    await db.alerts.claimPendingAlertEvents(1);
   assert.ok(event);
   return event.id;
 }
@@ -69,8 +70,8 @@ describe('notify db repos', () => {
   });
 
   test('batch rule creation rolls back all rows when a later source account is invalid', async () => {
-    const channelConfigId = await createChannel(db, 'telegram', 'atomic-import');
-    const target = await db.targets.upsertTarget({
+    const channelConfigId: number = await createChannel(db, 'telegram', 'atomic-import');
+    const target: Awaited<ReturnType<typeof db.targets.upsertTarget>> = await db.targets.upsertTarget({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'telegram',
       channelConfigId,
@@ -86,12 +87,15 @@ describe('notify db repos', () => {
     };
     await assert.rejects(db.rules.createRules([valid, { ...valid, sourceAccounts: ['not-owned'] }]));
     assert.deepEqual(await db.rules.listRules({ ownerUserId: BOOTSTRAP_OWNER_ID, channelConfigId }), []);
-    const created = await db.rules.createRules([valid, { ...valid, name: 'second' }]);
+    const created: Awaited<ReturnType<typeof db.rules.createRules>> = await db.rules.createRules([
+      valid,
+      { ...valid, name: 'second' },
+    ]);
     assert.equal(created.length, 2);
   });
 
   test('discord config repo supports create, list, update, enabled filter and delete', async () => {
-    const created = await db.discord.upsertDiscordConfig({
+    const created: { id: number } = await db.discord.upsertDiscordConfig({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       label: 'Discord main',
       botToken: 'secret-token',
@@ -100,7 +104,8 @@ describe('notify db repos', () => {
       defaultTarget: '987654321098765432',
       remarks: 'primary',
     });
-    let rows = await db.discord.listDiscordConfigs();
+    let rows: Awaited<ReturnType<typeof db.discord.listDiscordConfigs>> =
+      await db.discord.listDiscordConfigs();
     assert.ok(rows.some((row) => row.id === created.id && row.applicationId === '123456789012345678'));
     assert.ok(rows.find((row) => row.id === created.id)?.botToken.includes('secret-token'));
 
@@ -124,9 +129,9 @@ describe('notify db repos', () => {
   });
 
   test('deleting a channel removes its live graph and cancels runnable jobs atomically', async () => {
-    const channelConfigId = await createChannel(db, 'telegram', 'delete-lifecycle');
-    const alertEventId = await createAlertFixture(db, 'delete-lifecycle');
-    const target = await db.targets.upsertTarget({
+    const channelConfigId: number = await createChannel(db, 'telegram', 'delete-lifecycle');
+    const alertEventId: number = await createAlertFixture(db, 'delete-lifecycle');
+    const target: Awaited<ReturnType<typeof db.targets.upsertTarget>> = await db.targets.upsertTarget({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'telegram',
       channelConfigId,
@@ -140,7 +145,7 @@ describe('notify db repos', () => {
       userId: 'operator',
       level: 'owner',
     });
-    const rule = await db.rules.createRule({
+    const rule: Awaited<ReturnType<typeof db.rules.createRule>> = await db.rules.createRule({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'telegram',
       channelConfigId,
@@ -171,7 +176,7 @@ describe('notify db repos', () => {
       0,
     );
     assert.equal((await db.rules.listRules({ ownerUserId: BOOTSTRAP_OWNER_ID, channelConfigId })).length, 0);
-    const [job] = await db.rules.listRecentPushJobs({
+    const [job]: Awaited<ReturnType<typeof db.rules.listRecentPushJobs>> = await db.rules.listRecentPushJobs({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'telegram',
       channelConfigId,
@@ -187,9 +192,9 @@ describe('notify db repos', () => {
   });
 
   test('targets repo supports upsert, filters, metadata update and delete', async () => {
-    const telegramChannelId = await createChannel(db, 'telegram', 'targets');
-    const discordChannelId = await createChannel(db, 'discord', 'targets');
-    const created = await db.targets.upsertTarget({
+    const telegramChannelId: number = await createChannel(db, 'telegram', 'targets');
+    const discordChannelId: number = await createChannel(db, 'discord', 'targets');
+    const created: Awaited<ReturnType<typeof db.targets.upsertTarget>> = await db.targets.upsertTarget({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'telegram',
       channelConfigId: telegramChannelId,
@@ -199,7 +204,7 @@ describe('notify db repos', () => {
       username: 'old',
       source: 'manual',
     });
-    const updated = await db.targets.upsertTarget({
+    const updated: Awaited<ReturnType<typeof db.targets.upsertTarget>> = await db.targets.upsertTarget({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'telegram',
       channelConfigId: telegramChannelId,
@@ -209,7 +214,7 @@ describe('notify db repos', () => {
     });
     assert.equal(updated.id, created.id);
 
-    let rows = await db.targets.listTargets({
+    let rows: Awaited<ReturnType<typeof db.targets.listTargets>> = await db.targets.listTargets({
       platform: 'telegram',
       channelConfigId: telegramChannelId,
       q: 'New',
@@ -217,7 +222,7 @@ describe('notify db repos', () => {
     assert.equal(rows.length, 1);
     assert.equal(rows[0].displayName, 'New name');
 
-    const byId = await db.targets.getTarget(created.id);
+    const byId: Awaited<ReturnType<typeof db.targets.getTarget>> = await db.targets.getTarget(created.id);
     assert.equal(byId?.chatId, '-10011');
 
     await db.targets.updateTarget(created.id, { enabled: false, chatType: 'supergroup' }, BOOTSTRAP_OWNER_ID);
@@ -249,7 +254,7 @@ describe('notify db repos', () => {
     assert.equal((await db.targets.getTarget(created.id))?.chatType, '');
     assert.equal((await db.targets.getTarget(created.id))?.enabled, 0);
 
-    const discordTarget = await db.targets.upsertTarget({
+    const discordTarget: Awaited<ReturnType<typeof db.targets.upsertTarget>> = await db.targets.upsertTarget({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'discord',
       channelConfigId: discordChannelId,
@@ -270,27 +275,29 @@ describe('notify db repos', () => {
   });
 
   test('rules reject foreign platforms while allowing routes across same-platform channels', async () => {
-    const ownedChannelId = await createChannel(db, 'telegram', 'scope-owned');
-    const foreignChannelId = await createChannel(db, 'telegram', 'scope-foreign');
-    const discordChannelId = await createChannel(db, 'discord', 'scope-foreign-platform');
-    const ownedTarget = await db.targets.upsertTarget({
+    const ownedChannelId: number = await createChannel(db, 'telegram', 'scope-owned');
+    const foreignChannelId: number = await createChannel(db, 'telegram', 'scope-foreign');
+    const discordChannelId: number = await createChannel(db, 'discord', 'scope-foreign-platform');
+    const ownedTarget: Awaited<ReturnType<typeof db.targets.upsertTarget>> = await db.targets.upsertTarget({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'telegram',
       channelConfigId: ownedChannelId,
       chatId: '-100301',
     });
-    const foreignChannelTarget = await db.targets.upsertTarget({
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-      platform: 'telegram',
-      channelConfigId: foreignChannelId,
-      chatId: '-100302',
-    });
-    const foreignPlatformTarget = await db.targets.upsertTarget({
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-      platform: 'discord',
-      channelConfigId: discordChannelId,
-      chatId: '301301',
-    });
+    const foreignChannelTarget: Awaited<ReturnType<typeof db.targets.upsertTarget>> =
+      await db.targets.upsertTarget({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        platform: 'telegram',
+        channelConfigId: foreignChannelId,
+        chatId: '-100302',
+      });
+    const foreignPlatformTarget: Awaited<ReturnType<typeof db.targets.upsertTarget>> =
+      await db.targets.upsertTarget({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        platform: 'discord',
+        channelConfigId: discordChannelId,
+        chatId: '301301',
+      });
 
     const input: Omit<RuleInput, 'targetId'> = {
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -315,7 +322,7 @@ describe('notify db repos', () => {
       /target.*platform.*channel/i,
     );
 
-    const created = await db.rules.createRule({
+    const created: Awaited<ReturnType<typeof db.rules.createRule>> = await db.rules.createRule({
       ...input,
       targetId: ownedTarget.id,
     });
@@ -330,7 +337,10 @@ describe('notify db repos', () => {
       db.rules.updateRule(created.id, { targetId: foreignPlatformTarget.id }, BOOTSTRAP_OWNER_ID),
       /target.*platform.*channel/i,
     );
-    const [stored] = await db.rules.listRules({ platform: 'telegram', channelConfigId: ownedChannelId });
+    const [stored]: Awaited<ReturnType<typeof db.rules.listRules>> = await db.rules.listRules({
+      platform: 'telegram',
+      channelConfigId: ownedChannelId,
+    });
     assert.deepEqual(
       stored.destinations.map((destination) => destination.targetId).sort((a, b) => a - b),
       [ownedTarget.id, foreignChannelTarget.id].sort((a, b) => a - b),
@@ -338,26 +348,29 @@ describe('notify db repos', () => {
   });
 
   test('matcher loads every enabled rule without waiting on hit history', async () => {
-    const matcherDb = await createTestDatabase({ poolMax: 2 });
-    const pool = (matcherDb as unknown as { pool: Pool }).pool;
+    const matcherDb: ChatDatabase = await createTestDatabase({ poolMax: 2 });
+    const pool: Pool = (matcherDb as unknown as { pool: Pool }).pool;
     try {
       await matcherDb.auth.register({
         username: 'matcher-owner',
         passwordHash: 'test',
         registrationEnabled: true,
       });
-      const foreignOwner = await matcherDb.auth.register({
-        username: 'matcher-foreign',
-        passwordHash: 'test',
-        registrationEnabled: true,
-      });
-      const channelConfigId = await createChannel(matcherDb, 'telegram', 'paged-rules');
-      const target = await matcherDb.targets.upsertTarget({
-        ownerUserId: BOOTSTRAP_OWNER_ID,
-        platform: 'telegram',
-        channelConfigId,
-        chatId: 'paged-chat',
-      });
+      const foreignOwner: Awaited<ReturnType<typeof matcherDb.auth.register>> = await matcherDb.auth.register(
+        {
+          username: 'matcher-foreign',
+          passwordHash: 'test',
+          registrationEnabled: true,
+        },
+      );
+      const channelConfigId: number = await createChannel(matcherDb, 'telegram', 'paged-rules');
+      const target: Awaited<ReturnType<typeof matcherDb.targets.upsertTarget>> =
+        await matcherDb.targets.upsertTarget({
+          ownerUserId: BOOTSTRAP_OWNER_ID,
+          platform: 'telegram',
+          channelConfigId,
+          chatId: 'paged-chat',
+        });
       const inserted = await pool.query<{ id: number }>(
         `
         INSERT INTO monitor_rules (owner_user_id, platform, name, keywords, created_at, updated_at)
@@ -366,7 +379,7 @@ describe('notify db repos', () => {
       `,
         [BOOTSTRAP_OWNER_ID],
       );
-      const ids = inserted.rows.map((row) => row.id).sort((a, b) => b - a);
+      const ids: number[] = inserted.rows.map((row) => row.id).sort((a, b) => b - a);
       await pool.query(
         `
         INSERT INTO monitor_rules (owner_user_id, platform, enabled, created_at, updated_at)
@@ -394,12 +407,13 @@ describe('notify db repos', () => {
       ]);
 
       // A busy historical-hit table must not delay refreshing matcher configuration.
-      const blocker = await pool.connect();
+      const blocker: PoolClient = await pool.connect();
       try {
         await blocker.query('BEGIN');
         await blocker.query('LOCK TABLE rule_hits IN ACCESS EXCLUSIVE MODE');
         await pool.query("SET statement_timeout = '2s'");
-        const rules = await matcherDb.rules.listEnabledRulesForMatcher(BOOTSTRAP_OWNER_ID);
+        const rules: Awaited<ReturnType<typeof matcherDb.rules.listEnabledRulesForMatcher>> =
+          await matcherDb.rules.listEnabledRulesForMatcher(BOOTSTRAP_OWNER_ID);
         assert.deepEqual(
           rules.map((rule) => rule.id),
           ids,
@@ -412,7 +426,7 @@ describe('notify db repos', () => {
         await blocker.query('ROLLBACK');
         blocker.release();
       }
-      const oldest = await matcherDb.rules.listRules({
+      const oldest: Awaited<ReturnType<typeof matcherDb.rules.listRules>> = await matcherDb.rules.listRules({
         ownerUserId: BOOTSTRAP_OWNER_ID,
         enabled: true,
         limit: 1,
@@ -425,8 +439,8 @@ describe('notify db repos', () => {
   });
 
   test('whitelist repo supports grants, scoped lookups and auth-code lifecycle', async () => {
-    const channelConfigId = await createChannel(db, 'telegram', 'whitelist');
-    const grant = await db.whitelist.upsertGrant({
+    const channelConfigId: number = await createChannel(db, 'telegram', 'whitelist');
+    const grant: Awaited<ReturnType<typeof db.whitelist.upsertGrant>> = await db.whitelist.upsertGrant({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'telegram',
       channelConfigId,
@@ -438,7 +452,7 @@ describe('notify db repos', () => {
       source: 'test',
       verifiedAt: 123,
     });
-    const sameGrant = await db.whitelist.upsertGrant({
+    const sameGrant: Awaited<ReturnType<typeof db.whitelist.upsertGrant>> = await db.whitelist.upsertGrant({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'telegram',
       channelConfigId,
@@ -449,17 +463,22 @@ describe('notify db repos', () => {
     });
     assert.equal(sameGrant.id, grant.id);
 
-    let grants = await db.whitelist.listGrants({ platform: 'telegram', channelConfigId, level: 'viewer' });
+    let grants: Awaited<ReturnType<typeof db.whitelist.listGrants>> = await db.whitelist.listGrants({
+      platform: 'telegram',
+      channelConfigId,
+      level: 'viewer',
+    });
     assert.equal(grants.length, 1);
     assert.equal(grants[0].userName, 'Alice Renamed');
     assert.equal((await db.whitelist.getGrant(grant.id))?.chatId, '-10012');
 
-    let enabled = await db.whitelist.findEnabledGrants({
-      platform: 'telegram',
-      channelConfigId,
-      chatId: '-10012',
-      userId: '42',
-    });
+    let enabled: Awaited<ReturnType<typeof db.whitelist.findEnabledGrants>> =
+      await db.whitelist.findEnabledGrants({
+        platform: 'telegram',
+        channelConfigId,
+        chatId: '-10012',
+        userId: '42',
+      });
     assert.equal(enabled.length, 1);
 
     await db.whitelist.updateGrant(grant.id, { enabled: false, level: 'owner' }, BOOTSTRAP_OWNER_ID);
@@ -472,14 +491,15 @@ describe('notify db repos', () => {
     });
     assert.equal(enabled.length, 0);
 
-    const authCode = await db.whitelist.createAuthCode({
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-      code: 'REPO1234',
-      level: 'admin',
-      maxUses: 1,
-      expiresAt: Math.floor(Date.now() / 1000) + 3600,
-      createdBy: 'test',
-    });
+    const authCode: Awaited<ReturnType<typeof db.whitelist.createAuthCode>> =
+      await db.whitelist.createAuthCode({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        code: 'REPO1234',
+        level: 'admin',
+        maxUses: 1,
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        createdBy: 'test',
+      });
     assert.equal((await db.whitelist.getAuthCodeByCode('REPO1234'))?.id, authCode.id);
     assert.ok((await db.whitelist.listAuthCodes()).some((row) => row.id === authCode.id));
     assert.equal(
@@ -494,16 +514,16 @@ describe('notify db repos', () => {
   });
 
   test('rules repo supports CRUD, scoped chat reads, hits and push-job state transitions', async () => {
-    const alertEventId = await createAlertFixture(db, 'rules');
-    const channelConfigId = await createChannel(db, 'telegram', 'rules');
-    const target = await db.targets.upsertTarget({
+    const alertEventId: number = await createAlertFixture(db, 'rules');
+    const channelConfigId: number = await createChannel(db, 'telegram', 'rules');
+    const target: Awaited<ReturnType<typeof db.targets.upsertTarget>> = await db.targets.upsertTarget({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'telegram',
       channelConfigId,
       chatId: '-10013',
       displayName: 'Rule target',
     });
-    const rule = await db.rules.createRule({
+    const rule: Awaited<ReturnType<typeof db.rules.createRule>> = await db.rules.createRule({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'telegram',
       channelConfigId,
@@ -527,12 +547,17 @@ describe('notify db repos', () => {
       /正则规则不能超过 200 个字符/,
     );
 
-    let rules = await db.rules.listRules({ platform: 'telegram', channelConfigId, q: 'Apple' });
+    let rules: Awaited<ReturnType<typeof db.rules.listRules>> = await db.rules.listRules({
+      platform: 'telegram',
+      channelConfigId,
+      q: 'Apple',
+    });
     assert.equal(rules.length, 1);
     assert.equal(rules[0].destinations[0].targetChat, '-10013');
     assert.deepEqual(rules[0].ingestSources, ['realtime', 'latest-poll']);
 
-    const enabledRules = await db.rules.listEnabledRulesForMatcher();
+    const enabledRules: Awaited<ReturnType<typeof db.rules.listEnabledRulesForMatcher>> =
+      await db.rules.listEnabledRulesForMatcher();
     assert.ok(enabledRules.some((row) => row.id === rule.id));
     assert.equal(
       (await db.rules.listRulesForChat({ platform: 'telegram', channelConfigId, chatId: '-10013' })).length,
@@ -562,7 +587,7 @@ describe('notify db repos', () => {
 
     // Editing a rule can reassign its push target (regression: updateRule used to
     // silently drop targetId, so the edit modal's target <select> did nothing).
-    const movedTarget = await db.targets.upsertTarget({
+    const movedTarget: Awaited<ReturnType<typeof db.targets.upsertTarget>> = await db.targets.upsertTarget({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'telegram',
       channelConfigId,
@@ -599,7 +624,7 @@ describe('notify db repos', () => {
     await db.rules.updateRule(rule.id, { enabled: true }, BOOTSTRAP_OWNER_ID);
     await db.rules.updateRule(rule.id, { keywords: ['banana'], enabled: false }, BOOTSTRAP_OWNER_ID);
 
-    const hits = await db.rules.recordRuleHits([
+    const hits: Map<string, number> = await db.rules.recordRuleHits([
       {
         ruleId: rule.id,
         accountId: 'acc-rules',
@@ -611,7 +636,7 @@ describe('notify db repos', () => {
         senderName: 'Sender rules',
       },
     ]);
-    const hitId = hits.get(`${rule.id}\0msg-rules\0banana`);
+    const hitId: number | undefined = hits.get(`${rule.id}\0msg-rules\0banana`);
     assert.ok(hitId);
 
     await db.rules.insertPushJobs([
@@ -640,9 +665,14 @@ describe('notify db repos', () => {
     ]);
     // Throttle activity must see the job while it is still queued, not only
     // after it is sent — otherwise bursts defeat throttleSec entirely.
-    const [storedRule] = await db.rules.listRules({ targetId: movedTarget.id });
+    const [storedRule]: Awaited<ReturnType<typeof db.rules.listRules>> = await db.rules.listRules({
+      targetId: movedTarget.id,
+    });
     assert.ok(await db.rules.getLastPushActivityAtForDestination(storedRule.destinations[0].id));
-    let jobs = await db.rules.claimPushJobs('telegram', 10);
+    let jobs: Awaited<ReturnType<typeof db.rules.claimPushJobs>> = await db.rules.claimPushJobs(
+      'telegram',
+      10,
+    );
     assert.equal(jobs.length, 1);
     assert.equal(jobs[0].status, 'sending');
 
@@ -669,7 +699,7 @@ describe('notify db repos', () => {
       1,
     );
 
-    const cancelRule = await db.rules.createRule({
+    const cancelRule: Awaited<ReturnType<typeof db.rules.createRule>> = await db.rules.createRule({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'telegram',
       channelConfigId,
@@ -691,7 +721,7 @@ describe('notify db repos', () => {
     await db.rules.cancelPushJobs('telegram', channelConfigId);
     assert.equal((await db.rules.listRecentPushJobs({ channelConfigId, status: 'cancelled' })).length, 1);
 
-    const deadRule = await db.rules.createRule({
+    const deadRule: Awaited<ReturnType<typeof db.rules.createRule>> = await db.rules.createRule({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'telegram',
       channelConfigId,
@@ -711,18 +741,18 @@ describe('notify db repos', () => {
       },
     ]);
     jobs = await db.rules.claimPushJobs('telegram', 10);
-    const deadJob = jobs.find((job) => job.ruleId === deadRule.id);
+    const deadJob: (typeof jobs)[number] | undefined = jobs.find((job) => job.ruleId === deadRule.id);
     assert.ok(deadJob);
     await db.rules.markPushJobDead(deadJob.id, deadJob.claimToken!, 'permanent failure');
     assert.equal((await db.rules.listRecentPushJobs({ status: 'dead' })).length, 1);
 
-    const deleteTarget = await db.targets.upsertTarget({
+    const deleteTarget: Awaited<ReturnType<typeof db.targets.upsertTarget>> = await db.targets.upsertTarget({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'telegram',
       channelConfigId,
       chatId: '-delete-rule',
     });
-    const deleteRule = await db.rules.createRule({
+    const deleteRule: Awaited<ReturnType<typeof db.rules.createRule>> = await db.rules.createRule({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'telegram',
       channelConfigId,
@@ -734,16 +764,16 @@ describe('notify db repos', () => {
   });
 
   test('rules repo reports phase-3 stats buckets and recent failures', async () => {
-    const alertEventId = await createAlertFixture(db, 'stats');
-    const channelConfigId = await createChannel(db, 'discord', 'stats');
-    const target = await db.targets.upsertTarget({
+    const alertEventId: number = await createAlertFixture(db, 'stats');
+    const channelConfigId: number = await createChannel(db, 'discord', 'stats');
+    const target: Awaited<ReturnType<typeof db.targets.upsertTarget>> = await db.targets.upsertTarget({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'discord',
       channelConfigId,
       chatId: 'chan-stats',
       displayName: 'stats-room',
     });
-    const rule = await db.rules.createRule({
+    const rule: Awaited<ReturnType<typeof db.rules.createRule>> = await db.rules.createRule({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'discord',
       channelConfigId,
@@ -751,7 +781,7 @@ describe('notify db repos', () => {
       name: 'Stats rule',
       keywords: ['apple'],
     });
-    const hits = await db.rules.recordRuleHits([
+    const hits: Map<string, number> = await db.rules.recordRuleHits([
       {
         ruleId: rule.id,
         accountId: 'acc-stats',
@@ -773,34 +803,48 @@ describe('notify db repos', () => {
         alertJson: '{}',
       },
     ]);
-    const [job] = await db.rules.claimPushJobs('discord', 1);
+    const [job]: Awaited<ReturnType<typeof db.rules.claimPushJobs>> = await db.rules.claimPushJobs(
+      'discord',
+      1,
+    );
     assert.ok(job);
     await db.rules.markPushJobDead(job.id, job.claimToken!, 'discord 403');
 
-    const chats = await db.rules.listChatStats({ platform: 'discord', channelConfigId });
+    const chats: Awaited<ReturnType<typeof db.rules.listChatStats>> = await db.rules.listChatStats({
+      platform: 'discord',
+      channelConfigId,
+    });
     assert.equal(chats.length, 1);
     assert.equal(chats[0].hitCount, 1);
     assert.equal(chats[0].failedCount, 1);
 
-    const rules = await db.rules.listRuleStats({ platform: 'discord', channelConfigId });
+    const rules: Awaited<ReturnType<typeof db.rules.listRuleStats>> = await db.rules.listRuleStats({
+      platform: 'discord',
+      channelConfigId,
+    });
     assert.equal(rules.length, 1);
     assert.equal(rules[0].ruleId, rule.id);
     assert.equal(rules[0].pushCount, 1);
 
-    const keywords = await db.rules.listKeywordStats({ platform: 'discord', channelConfigId });
+    const keywords: Awaited<ReturnType<typeof db.rules.listKeywordStats>> = await db.rules.listKeywordStats({
+      platform: 'discord',
+      channelConfigId,
+    });
     assert.equal(keywords.length, 1);
     assert.equal(keywords[0].keyword, 'apple');
     assert.equal(keywords[0].pushCount, 1);
 
-    const failures = await db.rules.listRecentPushFailures({
-      platform: 'discord',
-      channelConfigId,
-      limit: 5,
-    });
+    const failures: Awaited<ReturnType<typeof db.rules.listRecentPushFailures>> =
+      await db.rules.listRecentPushFailures({
+        platform: 'discord',
+        channelConfigId,
+        limit: 5,
+      });
     assert.equal(failures.length, 1);
     assert.match(failures[0].lastError || '', /403/);
 
-    const recentHits = await db.rules.listRuleHitsForAdmin(rule.id, 5);
+    const recentHits: Awaited<ReturnType<typeof db.rules.listRuleHitsForAdmin>> =
+      await db.rules.listRuleHitsForAdmin(rule.id, 5);
     assert.equal(recentHits.length, 1);
     assert.equal(recentHits[0].matchedKeyword, 'apple');
   });
@@ -835,7 +879,7 @@ describe('notify db repos', () => {
       userId: '44',
     });
 
-    let rows = await db.activity.list({
+    let rows: Awaited<ReturnType<typeof db.activity.list>> = await db.activity.list({
       kind: 'command',
       platform: 'telegram',
       channelConfigId: 14,

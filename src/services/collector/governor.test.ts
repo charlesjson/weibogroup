@@ -11,7 +11,7 @@ import {
 } from './governor.js';
 
 class ManualClock implements GovernorClock {
-  current = 0;
+  current: number = 0;
   sleeps: number[] = [];
 
   now(): number {
@@ -30,8 +30,8 @@ class ManualClock implements GovernorClock {
 
 describe('AccountSessionGovernor', () => {
   test('gateway timings separate rate-limit waits from upstream time, including failures', async () => {
-    const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({
+    const clock: ManualClock = new ManualClock();
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: 'enforce',
       burst: 1,
       refillIntervalMs: 1000,
@@ -41,7 +41,7 @@ describe('AccountSessionGovernor', () => {
     });
     await governor.acquire('job');
     const recorded: Array<{ governorWaitMs: number; upstreamMs: number }> = [];
-    const gateway = withGovernor(
+    const gateway: ReturnType<typeof withGovernor> = withGovernor(
       {
         async queryMessages() {
           clock.advance(75);
@@ -58,8 +58,8 @@ describe('AccountSessionGovernor', () => {
     assert.deepEqual(recorded, [{ governorWaitMs: 1000, upstreamMs: 75 }]);
   });
   test('enforces burst capacity and refills with an injected clock', async () => {
-    const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({
+    const clock: ManualClock = new ManualClock();
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: 'enforce',
       burst: 2,
       refillIntervalMs: 1000,
@@ -75,8 +75,8 @@ describe('AccountSessionGovernor', () => {
   });
 
   test('reserves headroom for latest requests ahead of background work', async () => {
-    const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({
+    const clock: ManualClock = new ManualClock();
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: 'enforce',
       burst: 3,
       refillIntervalMs: 1000,
@@ -92,8 +92,8 @@ describe('AccountSessionGovernor', () => {
   });
 
   test('opens, half-opens and closes the breaker from outcomes', () => {
-    const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({
+    const clock: ManualClock = new ManualClock();
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: 'enforce',
       cooldownBaseMs: 1000,
       cooldownMaxMs: 5000,
@@ -113,8 +113,8 @@ describe('AccountSessionGovernor', () => {
   });
 
   test('malformed opens the breaker on session-bearing paths', async () => {
-    const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({
+    const clock: ManualClock = new ManualClock();
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: 'enforce',
       cooldownBaseMs: 1000,
       cooldownMaxMs: 5000,
@@ -132,8 +132,8 @@ describe('AccountSessionGovernor', () => {
   });
 
   test('best-effort malformed (profile/fid) does not degrade the account or open the breaker', async () => {
-    const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({
+    const clock: ManualClock = new ManualClock();
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: 'enforce',
       cooldownBaseMs: 1000,
       cooldownMaxMs: 5000,
@@ -155,8 +155,8 @@ describe('AccountSessionGovernor', () => {
   });
 
   test('best-effort mode still degrades on a genuine auth/risk-control signal', async () => {
-    const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({
+    const clock: ManualClock = new ManualClock();
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: 'enforce',
       cooldownBaseMs: 1000,
       cooldownMaxMs: 5000,
@@ -178,8 +178,8 @@ describe('AccountSessionGovernor', () => {
   });
 
   test('probe decisions distinguish degraded sessions from needs-login sessions', () => {
-    const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({
+    const clock: ManualClock = new ManualClock();
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: 'observe',
       cooldownBaseMs: 1000,
       cooldownMaxMs: 5000,
@@ -200,8 +200,8 @@ describe('AccountSessionGovernor', () => {
   });
 
   test('needs-login rejects ordinary acquisition until an auth probe succeeds', async () => {
-    const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({
+    const clock: ManualClock = new ManualClock();
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: 'enforce',
       cooldownBaseMs: 1000,
       cooldownMaxMs: 5000,
@@ -219,22 +219,22 @@ describe('AccountSessionGovernor', () => {
     );
     assert.equal(governor.sessionStatus, 'needs-login');
 
-    const result = await governor.executeProbe(async () => 'ok');
+    const result: string = await governor.executeProbe(async () => 'ok');
     assert.equal(result, 'ok');
     assert.equal(governor.sessionStatus, 'degraded');
     assert.equal(governor.breakerState, 'half-open');
   });
 
   test('inconclusive malformed, timeout, HTTP and unknown probes stay transient and keep acquisition available', async () => {
-    const cases = [
+    const cases: { label: string; error: Error }[] = [
       { label: 'malformed', error: new WeiboApiError('primary info probe failed (malformed)', 'malformed') },
       { label: 'timeout', error: new WeiboApiError('primary info probe failed (timeout)', 'timeout') },
       { label: 'http', error: new WeiboApiError('primary info probe failed (http)', 'http') },
       { label: 'unknown', error: new Error('primary info probe failed (unknown)') },
     ];
     for (const { label, error } of cases) {
-      const clock = new ManualClock();
-      const governor = new AccountSessionGovernor({
+      const clock: ManualClock = new ManualClock();
+      const governor: AccountSessionGovernor = new AccountSessionGovernor({
         mode: 'enforce',
         cooldownBaseMs: 1000,
         cooldownMaxMs: 5000,
@@ -261,8 +261,8 @@ describe('AccountSessionGovernor', () => {
   });
 
   test('an explicit auth probe failure still latches needs-login', async () => {
-    const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({
+    const clock: ManualClock = new ManualClock();
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: 'enforce',
       cooldownBaseMs: 1000,
       cooldownMaxMs: 5000,
@@ -284,8 +284,8 @@ describe('AccountSessionGovernor', () => {
   });
 
   test('an explicit risk-control probe remains degraded behind the breaker', async () => {
-    const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({
+    const clock: ManualClock = new ManualClock();
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: 'enforce',
       cooldownBaseMs: 1000,
       cooldownMaxMs: 5000,
@@ -307,8 +307,8 @@ describe('AccountSessionGovernor', () => {
   });
 
   test('rate-limit and degraded states double the refill interval during cooldown', async () => {
-    const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({
+    const clock: ManualClock = new ManualClock();
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: 'enforce',
       burst: 2,
       refillIntervalMs: 1000,
@@ -331,9 +331,17 @@ describe('AccountSessionGovernor', () => {
   });
 
   test('observe mode keeps legacy job cooldowns while enforce exposes dynamic cooldowns', () => {
-    const clock = new ManualClock();
-    const observe = new AccountSessionGovernor({ mode: 'observe', cooldownBaseMs: 42_000, clock });
-    const enforce = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 42_000, clock });
+    const clock: ManualClock = new ManualClock();
+    const observe: AccountSessionGovernor = new AccountSessionGovernor({
+      mode: 'observe',
+      cooldownBaseMs: 42_000,
+      clock,
+    });
+    const enforce: AccountSessionGovernor = new AccountSessionGovernor({
+      mode: 'enforce',
+      cooldownBaseMs: 42_000,
+      clock,
+    });
     observe.recordOutcome('job', 'auth');
     enforce.recordOutcome('job', 'auth');
 
@@ -342,8 +350,12 @@ describe('AccountSessionGovernor', () => {
   });
 
   test('degraded sessions expose doubled queue pacing until the cooldown ends', () => {
-    const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 1000, clock });
+    const clock: ManualClock = new ManualClock();
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
+      mode: 'enforce',
+      cooldownBaseMs: 1000,
+      clock,
+    });
     governor.recordOutcome('job', 'auth');
     governor.recordProbeSuccess();
 
@@ -353,14 +365,14 @@ describe('AccountSessionGovernor', () => {
   });
 
   test('observe mode records requests and outcomes without delaying the gateway', async () => {
-    const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({
+    const clock: ManualClock = new ManualClock();
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: 'observe',
       burst: 1,
       refillIntervalMs: 10_000,
       clock,
     });
-    const gateway = withGovernor(
+    const gateway: ReturnType<typeof withGovernor> = withGovernor(
       new ScriptedWeiboGateway([
         { messages: [rawWeiboMessage('1', 1)] },
         new WeiboApiError('login required', 'auth'),
@@ -371,7 +383,7 @@ describe('AccountSessionGovernor', () => {
 
     assert.equal((await gateway.queryMessages('group-1', '0', 20)).messages?.length, 1);
     await assert.rejects(gateway.queryMessages('group-1', '0', 20), WeiboApiError);
-    const snapshot = governor.snapshot();
+    const snapshot: ReturnType<typeof governor.snapshot> = governor.snapshot();
     assert.equal(snapshot.requestsLastMin, 2);
     assert.equal(snapshot.counters.job.ok, 1);
     assert.equal(snapshot.counters.job.auth, 1);
@@ -379,8 +391,8 @@ describe('AccountSessionGovernor', () => {
   });
 
   test('execute governs non-queryMessages Weibo calls', async () => {
-    const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({ mode: 'observe', clock });
+    const clock: ManualClock = new ManualClock();
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({ mode: 'observe', clock });
 
     await assert.rejects(
       governor.execute('job', async () => {
@@ -389,15 +401,15 @@ describe('AccountSessionGovernor', () => {
       WeiboApiError,
     );
 
-    const snapshot = governor.snapshot();
+    const snapshot: ReturnType<typeof governor.snapshot> = governor.snapshot();
     assert.equal(snapshot.requestsLastMin, 1);
     assert.equal(snapshot.counters.job.auth, 1);
     assert.equal(governor.sessionStatus, 'degraded');
   });
 
   test('external viewer requests are counted and deducted from the next refill window', async () => {
-    const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({
+    const clock: ManualClock = new ManualClock();
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: 'enforce',
       burst: 2,
       refillIntervalMs: 1000,
@@ -408,20 +420,20 @@ describe('AccountSessionGovernor', () => {
 
     governor.recordExternalRequests(2);
 
-    const snapshot = governor.snapshot();
+    const snapshot: ReturnType<typeof governor.snapshot> = governor.snapshot();
     assert.equal(snapshot.requestsLastMin, 2);
     assert.equal(snapshot.counters.command.ok, 2);
     assert.equal((await governor.acquire('command')).waitedMs, 1000);
   });
 
   test('snapshot exposes rolling one-hour crawler activity metrics', () => {
-    const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({ mode: 'observe', clock });
+    const clock: ManualClock = new ManualClock();
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({ mode: 'observe', clock });
 
     governor.recordOutcome('job', 'auth');
     governor.recordPagePersisted(12);
     governor.recordCommandFinished(250);
-    let snapshot = governor.snapshot();
+    let snapshot: ReturnType<typeof governor.snapshot> = governor.snapshot();
     assert.equal(snapshot.counters.job.auth, 1);
     assert.deepEqual(snapshot.metrics, {
       pagesPersisted: 1,
@@ -444,9 +456,9 @@ describe('AccountSessionGovernor', () => {
   });
 
   test('emits the required structured breaker, probe and session events', () => {
-    const clock = new ManualClock();
+    const clock: ManualClock = new ManualClock();
     const events: string[] = [];
-    const governor = new AccountSessionGovernor({
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: 'enforce',
       cooldownBaseMs: 1000,
       cooldownMaxMs: 1000,
@@ -467,9 +479,9 @@ describe('AccountSessionGovernor', () => {
   });
 
   test('a backward wall-clock step re-anchors refill instead of starving the bucket', async () => {
-    const clock = new ManualClock();
+    const clock: ManualClock = new ManualClock();
     clock.current = 8 * 60 * 60 * 1000; // process ran 8h on a wrong (fast) wall clock
-    const governor = new AccountSessionGovernor({
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: 'enforce',
       burst: 2,
       refillIntervalMs: 1000,
@@ -484,14 +496,14 @@ describe('AccountSessionGovernor', () => {
 
     // Pre-fix, refill() clamped elapsed to 0 without re-anchoring lastRefillAt,
     // so this acquire slept until the wall clock caught back up (~8 hours).
-    const { waitedMs } = await governor.acquire('job');
+    const { waitedMs }: Awaited<ReturnType<typeof governor.acquire>> = await governor.acquire('job');
     assert.ok(waitedMs <= 2000, `expected prompt refill after rollback, waited ${waitedMs}ms`);
   });
 
   test('a backward wall-clock step caps pre-step cooldown windows at their maxima', async () => {
-    const clock = new ManualClock();
+    const clock: ManualClock = new ManualClock();
     clock.current = 8 * 60 * 60 * 1000;
-    const governor = new AccountSessionGovernor({
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: 'enforce',
       burst: 2,
       refillIntervalMs: 1000,
@@ -510,13 +522,13 @@ describe('AccountSessionGovernor', () => {
     // window is at most cooldownBaseMs from the corrected clock.
     await governor.acquire('job');
     await governor.acquire('job');
-    const { waitedMs } = await governor.acquire('job');
+    const { waitedMs }: Awaited<ReturnType<typeof governor.acquire>> = await governor.acquire('job');
     assert.ok(waitedMs <= 4000, `expected capped slowdown after rollback, waited ${waitedMs}ms`);
   });
 
   test('acquire aborts promptly when shouldStop triggers during wait', async () => {
-    let stop = false;
-    const governor = new AccountSessionGovernor({
+    let stop: boolean = false;
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: 'enforce',
       burst: 1,
       refillIntervalMs: 10_000,
@@ -525,8 +537,8 @@ describe('AccountSessionGovernor', () => {
       shouldStop: () => stop,
     });
     await governor.acquire('job');
-    const started = Date.now();
-    const timer = setTimeout(() => {
+    const started: number = Date.now();
+    const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
       stop = true;
     }, 30);
     try {
@@ -538,7 +550,7 @@ describe('AccountSessionGovernor', () => {
   });
 
   test('execute aborts with GovernorPausedError if breaker opens while waiting for tokens', async () => {
-    const governor = new AccountSessionGovernor({
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: 'enforce',
       burst: 1,
       refillIntervalMs: 10_000,
@@ -547,8 +559,8 @@ describe('AccountSessionGovernor', () => {
       jitterRatio: 0,
     });
     await governor.acquire('job');
-    const started = Date.now();
-    const timer = setTimeout(() => {
+    const started: number = Date.now();
+    const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
       governor.recordOutcome('latest', 'auth');
     }, 30);
     try {
@@ -560,9 +572,9 @@ describe('AccountSessionGovernor', () => {
   });
 
   test('needs-login blocks direct acquire even after cooldown elapses', async () => {
-    let stop = false;
-    const clock = new ManualClock();
-    const governor = new AccountSessionGovernor({
+    let stop: boolean = false;
+    const clock: ManualClock = new ManualClock();
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: 'enforce',
       cooldownBaseMs: 1000,
       cooldownMaxMs: 5000,
@@ -572,7 +584,7 @@ describe('AccountSessionGovernor', () => {
     });
     governor.recordConfirmedAuthFailure();
     clock.advance(10_000);
-    const originalSleep = clock.sleep.bind(clock);
+    const originalSleep: (ms: number) => Promise<void> = clock.sleep.bind(clock);
     clock.sleep = async (ms) => {
       await originalSleep(ms);
       stop = true;

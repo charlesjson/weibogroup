@@ -17,9 +17,9 @@ describe('application-user credentials', () => {
   });
 
   test('hashes passwords with a random salt and verifies without plaintext storage', async () => {
-    const password = 'correct horse battery staple';
-    const first = await hashPassword(password);
-    const second = await hashPassword(password);
+    const password = 'correct horse battery staple' satisfies string;
+    const first: string = await hashPassword(password);
+    const second: string = await hashPassword(password);
     assert.notEqual(first, second);
     assert.equal(first.includes(password), false);
     assert.equal(await verifyPassword(password, first), true);

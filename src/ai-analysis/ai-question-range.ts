@@ -59,7 +59,7 @@ function normalizedDay(year: string, month: string, day: string): string {
 }
 
 function isValidDay(day: string, timezone: string): boolean {
-  const parsed = parseDayRange(day, day, timezone);
+  const parsed: ReturnType<typeof parseDayRange> = parseDayRange(day, day, timezone);
   return parsed.ok && parsed.fromTs !== undefined && parsed.toTs !== undefined;
 }
 
@@ -76,7 +76,7 @@ function collectExplicitDays(question: string, timezone: string, days: Set<strin
   let invalid: boolean = false;
   for (const pattern of [SEPARATED_DATE_PATTERN, CHINESE_DATE_PATTERN]) {
     for (const match of question.matchAll(pattern)) {
-      const [, year, month, day] = match;
+      const [, year, month, day]: RegExpExecArray = match;
       if (!year || !month || !day) {
         invalid = true;
         continue;

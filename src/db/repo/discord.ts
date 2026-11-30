@@ -133,7 +133,7 @@ export class DiscordRepo {
   }
 
   async getDiscordConfigById(id: number, ownerUserId?: string): Promise<DiscordConfigSecret | undefined> {
-    const rows = await this.db
+    const rows: DiscordConfigSecret[] = await this.db
       .select({
         id: discordConfigs.id,
         ownerUserId: discordConfigs.ownerUserId,
@@ -177,7 +177,7 @@ export class DiscordRepo {
   async upsertDiscordConfig(config: DiscordConfigInput & { id: number }): Promise<{ id: number } | undefined>;
   async upsertDiscordConfig(config: DiscordConfigInput & { id?: undefined }): Promise<{ id: number }>;
   async upsertDiscordConfig(config: DiscordConfigInput): Promise<{ id: number } | undefined> {
-    const now = nowEpochSql;
+    const now: typeof nowEpochSql = nowEpochSql;
     if (config.id != null) {
       return this.db.transaction(async (tx) => {
         if (
@@ -203,7 +203,7 @@ export class DiscordRepo {
         if (config.apiBase !== undefined) update.apiBase = config.apiBase;
         if (config.defaultTarget !== undefined) update.defaultTarget = config.defaultTarget;
         if (config.remarks !== undefined) update.remarks = config.remarks;
-        const [updated] = await tx
+        const [updated]: { id: number }[] = await tx
           .update(discordConfigs)
           .set(update)
           .where(and(eq(discordConfigs.id, config.id!), eq(discordConfigs.ownerUserId, config.ownerUserId)))
@@ -214,7 +214,7 @@ export class DiscordRepo {
     }
 
     return this.db.transaction(async (tx) => {
-      const [row] = await tx
+      const [row]: { id: number }[] = await tx
         .insert(discordConfigs)
         .values({
           ownerUserId: config.ownerUserId,
@@ -247,7 +247,7 @@ export class DiscordRepo {
 
   async deleteDiscordConfig(id: number, ownerUserId: string): Promise<boolean> {
     return this.db.transaction(async (tx) => {
-      const archived = await archiveNotificationChannel(tx, {
+      const archived: boolean = await archiveNotificationChannel(tx, {
         platform: 'discord',
         channelConfigId: id,
         ownerUserId,

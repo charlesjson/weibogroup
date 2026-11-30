@@ -186,7 +186,7 @@ export class TelegramRepo {
         if (bot.apiRoot !== undefined) update.apiRoot = bot.apiRoot;
         if (bot.defaultTarget !== undefined) update.defaultTarget = bot.defaultTarget;
         if (bot.remarks !== undefined) update.remarks = bot.remarks;
-        const [updated] = await tx
+        const [updated]: { id: number }[] = await tx
           .update(telegramBots)
           .set(update)
           .where(and(eq(telegramBots.id, bot.id!), eq(telegramBots.ownerUserId, bot.ownerUserId)))
@@ -196,7 +196,7 @@ export class TelegramRepo {
       });
     }
     return this.db.transaction(async (tx) => {
-      const [row] = await tx
+      const [row]: { id: number }[] = await tx
         .insert(telegramBots)
         .values({
           ownerUserId: bot.ownerUserId,
@@ -250,7 +250,7 @@ export class TelegramRepo {
       }
     | undefined
   > {
-    const rows = await this.db
+    const rows: NonNullable<Awaited<ReturnType<typeof this.getTelegramBotById>>>[] = await this.db
       .select({
         id: telegramBots.id,
         ownerUserId: telegramBots.ownerUserId,
@@ -291,7 +291,7 @@ export class TelegramRepo {
 
   async deleteTelegramBot(id: number, ownerUserId: string): Promise<boolean> {
     return this.db.transaction(async (tx) => {
-      const archived = await archiveNotificationChannel(tx, {
+      const archived: boolean = await archiveNotificationChannel(tx, {
         platform: 'telegram',
         channelConfigId: id,
         ownerUserId,
@@ -335,7 +335,7 @@ export class TelegramRepo {
 
   /** First owner-level private bind becomes the explicit administrator inbox. */
   async setDefaultTargetIfEmpty(id: number, ownerUserId: string, chatId: string): Promise<boolean> {
-    const rows = await this.db
+    const rows: { id: number }[] = await this.db
       .update(telegramBots)
       .set({
         defaultTarget: chatId,

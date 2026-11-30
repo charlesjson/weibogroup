@@ -31,7 +31,11 @@ export function messageReadScopeConditions(
   scope: MessageReadScope,
 ): SQL[] {
   const conditions: SQL[] = [eq(columns.isDeleted, 0)];
-  const ownerCondition = ownedAccountCondition(db, columns.accountId, scope.ownerUserId);
+  const ownerCondition: SQL<unknown> | undefined = ownedAccountCondition(
+    db,
+    columns.accountId,
+    scope.ownerUserId,
+  );
   if (ownerCondition) conditions.push(ownerCondition);
   if (scope.accountId) conditions.push(eq(columns.accountId, scope.accountId));
   if (scope.groupId) conditions.push(eq(columns.groupId, scope.groupId));

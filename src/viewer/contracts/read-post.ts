@@ -1,4 +1,4 @@
-import { apiErrorSchema, defineAiRouteContract } from './common.js';
+import { apiErrorSchema, defineAiRouteContract, type RouteContract } from './common.js';
 
 const identifier = { type: 'string', minLength: 1, maxLength: 512 } as const;
 const nullableString = { anyOf: [{ type: 'string' }, { type: 'null' }] } as const;
@@ -95,4 +95,4 @@ export const readPostContract = defineAiRouteContract('readPost', {
       },
     },
   },
-});
+}) satisfies RouteContract;

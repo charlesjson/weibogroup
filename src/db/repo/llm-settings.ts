@@ -1,7 +1,12 @@
 import { desc, eq } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import type { LlmConfig, LlmProvider } from '../../llm/config.js';
-import { LLM_PROVIDERS, LLM_PROVIDER_PRESETS, resolveLlmProviderApiKey } from '../../llm/config.js';
+import {
+  LLM_PROVIDERS,
+  LLM_PROVIDER_PRESETS,
+  resolveLlmProviderApiKey,
+  type LlmProviderPreset,
+} from '../../llm/config.js';
 import { parseLlmTransportProtocol } from '../../llm/protocol.js';
 import {
   llmSettings,
@@ -81,7 +86,7 @@ function newSavedProfile(input: SaveLlmSavedProfileInput, now: number): LlmSaved
 }
 
 function profileFromPreset(provider: LlmProvider): LlmProviderProfile {
-  const preset = LLM_PROVIDER_PRESETS[provider];
+  const preset: LlmProviderPreset = LLM_PROVIDER_PRESETS[provider];
   return { baseUrl: preset.baseUrl, model: preset.model, protocol: preset.protocol };
 }
 
@@ -118,7 +123,7 @@ function normalizeProfiles(rawProfiles: LlmProviderProfilesJson | null | undefin
 function initialProfiles(fallback: LlmConfig): LlmProviderProfiles {
   const profiles: LlmProviderProfilesJson = {};
   for (const provider of LLM_PROVIDERS) {
-    const preset = LLM_PROVIDER_PRESETS[provider];
+    const preset: LlmProviderPreset = LLM_PROVIDER_PRESETS[provider];
     const environmentApiKey: string | undefined = resolveLlmProviderApiKey(preset);
     profiles[provider] = {
       baseUrl: preset.baseUrl,
@@ -164,14 +169,18 @@ export class LlmSettingsRepo {
   }
 
   async get(): Promise<LlmSettingsRecord | undefined> {
-    const rows = await this.db.select().from(llmSettings).where(eq(llmSettings.id, LLM_SETTINGS_ID)).limit(1);
-    const row = rows[0];
+    const rows: (typeof llmSettings.$inferSelect)[] = await this.db
+      .select()
+      .from(llmSettings)
+      .where(eq(llmSettings.id, LLM_SETTINGS_ID))
+      .limit(1);
+    const row: (typeof rows)[number] = rows[0];
     if (!row) return undefined;
     return this.recordFromRow(row);
   }
 
   async ensure(fallback: LlmConfig): Promise<LlmSettingsRecord> {
-    const current = await this.get();
+    const current: LlmSettingsRecord | undefined = await this.get();
     if (current) return current;
     const profiles: LlmProviderProfiles = initialProfiles(fallback);
     const updatedAt: number = Math.floor(Date.now() / 1000);
@@ -192,7 +201,7 @@ export class LlmSettingsRepo {
   }
 
   async listSavedProfiles(): Promise<LlmSavedProfile[]> {
-    const rows = await this.db
+    const rows: (typeof llmSavedProfiles.$inferSelect)[] = await this.db
       .select()
       .from(llmSavedProfiles)
       .orderBy(desc(llmSavedProfiles.updatedAt), desc(llmSavedProfiles.id));
@@ -202,8 +211,12 @@ export class LlmSettingsRepo {
   }
 
   async getSavedProfile(id: string): Promise<LlmSavedProfile | undefined> {
-    const rows = await this.db.select().from(llmSavedProfiles).where(eq(llmSavedProfiles.id, id)).limit(1);
-    const row = rows[0];
+    const rows: (typeof llmSavedProfiles.$inferSelect)[] = await this.db
+      .select()
+      .from(llmSavedProfiles)
+      .where(eq(llmSavedProfiles.id, id))
+      .limit(1);
+    const row: (typeof rows)[number] = rows[0];
     return row ? this.savedProfileFromRow(row) : undefined;
   }
 
@@ -222,24 +235,24 @@ export class LlmSettingsRepo {
     await this.ensure(fallback);
     return this.db.transaction(async (tx) => {
       const now: number = Math.floor(Date.now() / 1000);
-      const settingRows = await tx
+      const settingRows: (typeof llmSettings.$inferSelect)[] = await tx
         .select()
         .from(llmSettings)
         .where(eq(llmSettings.id, LLM_SETTINGS_ID))
         .limit(1)
         .for('update');
-      const settingRow = settingRows[0];
+      const settingRow: (typeof settingRows)[number] = settingRows[0];
       if (!settingRow) throw new Error('LLM settings row could not be initialized');
       const current: LlmSettingsRecord = this.recordFromRow(settingRow);
       let profile: LlmSavedProfile;
       if (input.profileId) {
-        const profileRows = await tx
+        const profileRows: (typeof llmSavedProfiles.$inferSelect)[] = await tx
           .select()
           .from(llmSavedProfiles)
           .where(eq(llmSavedProfiles.id, input.profileId))
           .limit(1)
           .for('update');
-        const profileRow = profileRows[0];
+        const profileRow: (typeof profileRows)[number] = profileRows[0];
         if (!profileRow) return undefined;
         const existing: LlmSavedProfile = this.savedProfileFromRow(profileRow);
         profile = {
@@ -280,21 +293,21 @@ export class LlmSettingsRepo {
   async activateSavedProfile(fallback: LlmConfig, profileId: string): Promise<LlmSettingsRecord | undefined> {
     await this.ensure(fallback);
     return this.db.transaction(async (tx) => {
-      const settingRows = await tx
+      const settingRows: (typeof llmSettings.$inferSelect)[] = await tx
         .select()
         .from(llmSettings)
         .where(eq(llmSettings.id, LLM_SETTINGS_ID))
         .limit(1)
         .for('update');
-      const settingRow = settingRows[0];
+      const settingRow: (typeof settingRows)[number] = settingRows[0];
       if (!settingRow) throw new Error('LLM settings row could not be initialized');
-      const profileRows = await tx
+      const profileRows: (typeof llmSavedProfiles.$inferSelect)[] = await tx
         .select()
         .from(llmSavedProfiles)
         .where(eq(llmSavedProfiles.id, profileId))
         .limit(1)
         .for('update');
-      const profileRow = profileRows[0];
+      const profileRow: (typeof profileRows)[number] = profileRows[0];
       if (!profileRow) return undefined;
       const current: LlmSettingsRecord = this.recordFromRow(settingRow);
       const profile: LlmSavedProfile = this.savedProfileFromRow(profileRow);
@@ -311,15 +324,15 @@ export class LlmSettingsRepo {
   async deleteSavedProfile(fallback: LlmConfig, profileId: string): Promise<LlmSettingsRecord | undefined> {
     await this.ensure(fallback);
     return this.db.transaction(async (tx) => {
-      const settingRows = await tx
+      const settingRows: (typeof llmSettings.$inferSelect)[] = await tx
         .select()
         .from(llmSettings)
         .where(eq(llmSettings.id, LLM_SETTINGS_ID))
         .limit(1)
         .for('update');
-      const settingRow = settingRows[0];
+      const settingRow: (typeof settingRows)[number] = settingRows[0];
       if (!settingRow) throw new Error('LLM settings row could not be initialized');
-      const deletedRows = await tx
+      const deletedRows: { id: string }[] = await tx
         .delete(llmSavedProfiles)
         .where(eq(llmSavedProfiles.id, profileId))
         .returning({ id: llmSavedProfiles.id });
@@ -341,7 +354,7 @@ export class LlmSettingsRepo {
     mutate: (current: LlmSettingsRecord) => LlmSettingsMutation,
   ): Promise<LlmSettingsRecord | { error: string }> {
     return this.db.transaction(async (tx) => {
-      const transactionDb = tx;
+      const transactionDb: typeof tx = tx;
       const profiles: LlmProviderProfiles = initialProfiles(fallback);
       const updatedAt: number = Math.floor(Date.now() / 1000);
       await transactionDb
@@ -355,13 +368,13 @@ export class LlmSettingsRepo {
         })
         .onConflictDoNothing({ target: llmSettings.id })
         .execute();
-      const rows = await transactionDb
+      const rows: (typeof llmSettings.$inferSelect)[] = await transactionDb
         .select()
         .from(llmSettings)
         .where(eq(llmSettings.id, LLM_SETTINGS_ID))
         .limit(1)
         .for('update');
-      const row = rows[0];
+      const row: (typeof rows)[number] = rows[0];
       if (!row) throw new Error('LLM settings row could not be initialized');
       const current: LlmSettingsRecord = this.recordFromRow(row);
       const result: LlmSettingsMutation = mutate(current);

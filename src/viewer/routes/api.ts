@@ -114,17 +114,17 @@ export async function registerApiRoutes(
   app.setErrorHandler((error, request, reply) => {
     const errorRecord: Record<string, unknown> | undefined = isRecord(error) ? error : undefined;
     if (errorRecord && 'validation' in errorRecord) {
-      const message = error instanceof Error ? error.message : 'Request validation failed';
+      const message: string = error instanceof Error ? error.message : 'Request validation failed';
       return reply.code(400).send({ code: 'INVALID_REQUEST', error: message });
     }
     if (request.url.startsWith('/api/')) {
-      const route = request.routeOptions.url;
-      const category = apiErrorCategory(error);
-      const searchUnavailable =
+      const route: string | undefined = request.routeOptions.url;
+      const category: 'database_unavailable' | 'database_query' | 'unhandled' = apiErrorCategory(error);
+      const searchUnavailable: boolean =
         category === 'database_unavailable' &&
         request.method === 'GET' &&
         (route === '/api/ui/messages' || route === '/api/v1/messages');
-      const statusCode = typeof errorRecord?.statusCode === 'number' ? errorRecord.statusCode : 500;
+      const statusCode: number = typeof errorRecord?.statusCode === 'number' ? errorRecord.statusCode : 500;
       if (statusCode >= 400 && statusCode < 500) {
         return reply.code(statusCode).send({
           code: typeof errorRecord?.code === 'string' ? errorRecord.code : 'REQUEST_FAILED',

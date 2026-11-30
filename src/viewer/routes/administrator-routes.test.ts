@@ -11,9 +11,10 @@ import {
 import { registerApplicationUserRoutes } from './application-users.js';
 import { registerLlmSettingsRoutes } from './llm-settings.js';
 import { registerSemanticSearchRoutes } from './semantic-search.js';
+import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 
 test('administrator routes consistently reject ordinary users before accessing protected services', async (t) => {
-  const app = Fastify();
+  const app = Fastify() satisfies FastifyInstance;
   t.after(() => app.close());
   app.addHook('onRequest', async (request) => {
     request.principal = { userId: 'member', username: 'member', role: 'user', credential: 'session' };
@@ -29,7 +30,7 @@ test('administrator routes consistently reject ordinary users before accessing p
     runSemanticSearchIndexContract,
     reindexSemanticSearchContract,
   ]) {
-    const response = await app.inject({
+    const response: LightMyRequestResponse = await app.inject({
       method: contract.method,
       url: contract.path,
       ...(contract.method === 'POST' ? { payload: {} } : {}),

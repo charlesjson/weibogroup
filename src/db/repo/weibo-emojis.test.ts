@@ -4,7 +4,7 @@ import { createTestDatabase } from '../testing.js';
 
 describe('Weibo emoji repository', () => {
   test('persists image bytes and returns them by filename', async () => {
-    const db = await createTestDatabase();
+    const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
     try {
       await db.emojis.upsert({
         filename: 'ee9092.png',
@@ -13,7 +13,7 @@ describe('Weibo emoji repository', () => {
         data: Buffer.from('png-bytes'),
         fetchedAt: 123,
       });
-      const row = await db.emojis.get('ee9092.png');
+      const row: Awaited<ReturnType<typeof db.emojis.get>> = await db.emojis.get('ee9092.png');
       assert.equal(row?.filename, 'ee9092.png');
       assert.equal(row?.contentType, 'image/png');
       assert.equal(row?.fetchedAt, 123);

@@ -31,7 +31,7 @@ async function importDiscord(): Promise<DiscordModule> {
   try {
     const dynamicImport = new Function('m', 'return import(m)') as (module: string) => Promise<DiscordModule>;
     return await dynamicImport('discord.js');
-  } catch (error) {
+  } catch (error: unknown) {
     throw new Error(
       'discord.js v14 is required for discord-worker: ' +
         (error instanceof Error ? error.message : String(error)),
@@ -78,16 +78,21 @@ export class DiscordProvider implements NotificationProvider {
   }
 
   async validateCredentials(): Promise<{ ok: boolean; error?: string }> {
-    const dispatcher = this.options.proxy ? createDiscordDispatcher(this.options.proxy) : undefined;
+    const dispatcher: Dispatcher | undefined = this.options.proxy
+      ? createDiscordDispatcher(this.options.proxy)
+      : undefined;
     try {
-      const response = await undiciFetch(apiBase(this.options.apiBase || '') + '/users/@me', {
-        headers: { authorization: botAuth(this.options.botToken) },
-        dispatcher,
-        signal: AbortSignal.timeout(30_000),
-      });
+      const response: Awaited<ReturnType<typeof undiciFetch>> = await undiciFetch(
+        apiBase(this.options.apiBase || '') + '/users/@me',
+        {
+          headers: { authorization: botAuth(this.options.botToken) },
+          dispatcher,
+          signal: AbortSignal.timeout(30_000),
+        },
+      );
       if (!response.ok) return { ok: false, error: 'discord ' + response.status };
       return { ok: true };
-    } catch (error) {
+    } catch (error: unknown) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     } finally {
       await dispatcher?.close();
@@ -97,7 +102,7 @@ export class DiscordProvider implements NotificationProvider {
   async resolveChatInput(
     raw: string,
   ): Promise<{ chatId: string; chatType?: string; displayName?: string; username?: string } | null> {
-    const parsed = resolveDiscordTarget(raw);
+    const parsed: ReturnType<typeof resolveDiscordTarget> = resolveDiscordTarget(raw);
     if (!parsed.ok) return null;
     return { chatId: parsed.chatId, chatType: parsed.guildId ? 'guild_text' : '' };
   }
@@ -107,14 +112,14 @@ export class DiscordProvider implements NotificationProvider {
     message: NotificationMessage,
   ): Promise<{ ok: boolean; errorCode?: number; description?: string }> {
     try {
-      const channel = await this.fetchChannel(target.chatId);
+      const channel: Channel | null = await this.fetchChannel(target.chatId);
       if (!channel?.isSendable())
         return { ok: false, errorCode: 404, description: 'discord channel not found or not sendable' };
       await channel.send({ content: message.text.slice(0, 2000), allowedMentions: { parse: [] } });
       return { ok: true };
-    } catch (error) {
+    } catch (error: unknown) {
       const detail = error as { code?: number; status?: number; rawError?: { message?: string } };
-      const errorCode = Number(detail.status || detail.code || 0) || undefined;
+      const errorCode: number | undefined = Number(detail.status || detail.code || 0) || undefined;
       return {
         ok: false,
         errorCode,
@@ -135,8 +140,10 @@ export class DiscordProvider implements NotificationProvider {
 
   async start(): Promise<void> {
     this.discord = await importDiscord();
-    const { Client, GatewayIntentBits, Partials } = this.discord;
-    const dispatcher = this.options.proxy ? createDiscordDispatcher(this.options.proxy) : undefined;
+    const { Client, GatewayIntentBits, Partials }: typeof this.discord = this.discord;
+    const dispatcher: Dispatcher | undefined = this.options.proxy
+      ? createDiscordDispatcher(this.options.proxy)
+      : undefined;
     this.dispatcher = dispatcher;
     const clientOptions: ClientOptions = {
       intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.DirectMessages],
@@ -166,7 +173,7 @@ export class DiscordProvider implements NotificationProvider {
     });
     try {
       await client.login(this.options.botToken);
-    } catch (error) {
+    } catch (error: unknown) {
       client.destroy();
       this.client = undefined;
       await dispatcher?.close();
@@ -189,14 +196,20 @@ export class DiscordProvider implements NotificationProvider {
   }
 
   private slashCommands(): Array<Record<string, unknown>> {
-    const localized = (key: ServerTextKey) => ({
+    const localized = (
+      key: ServerTextKey,
+    ): { description: string; description_localizations: Record<'en-US' | 'zh-CN', string> } => ({
       description: serverText(this.options.locale, key),
       description_localizations: {
         'en-US': serverText('en', key),
         'zh-CN': serverText('zh-CN', key),
       },
     });
-    const option = (name: string, key: ServerTextKey, required = false) => ({
+    const option = (
+      name: string,
+      key: ServerTextKey,
+      required = false,
+    ): ReturnType<typeof localized> & { type: number; name: string; required: boolean } => ({
       type: 3,
       name,
       ...localized(key),
@@ -275,13 +288,14 @@ export class DiscordProvider implements NotificationProvider {
   }
 
   private async backfillTargetMetadata(): Promise<void> {
-    const targets = await this.db.targets.listTargets({
-      platform: 'discord',
-      channelConfigId: this.options.id,
-    });
+    const targets: Awaited<ReturnType<typeof this.db.targets.listTargets>> =
+      await this.db.targets.listTargets({
+        platform: 'discord',
+        channelConfigId: this.options.id,
+      });
     for (const target of targets) {
       try {
-        const channel = await this.fetchChannel(target.chatId);
+        const channel: Channel | null = await this.fetchChannel(target.chatId);
         await this.db.targets.backfillTargetMetadata({
           platform: 'discord',
           channelConfigId: this.options.id,
@@ -307,9 +321,9 @@ export class DiscordProvider implements NotificationProvider {
   }
 
   private async scopeFor(interaction: ChatInputCommandInteraction, write = false): Promise<CommandScope> {
-    const chatId = String(interaction.channelId || '');
-    const userId = String(interaction.user?.id || '');
-    const actorLevel = await getPermission(this.db, {
+    const chatId: string = String(interaction.channelId || '');
+    const userId: string = String(interaction.user?.id || '');
+    const actorLevel: 'viewer' | 'admin' | 'owner' | undefined = await getPermission(this.db, {
       ownerUserId: this.options.ownerUserId,
       platform: 'discord',
       channelConfigId: this.options.id,
@@ -344,15 +358,15 @@ export class DiscordProvider implements NotificationProvider {
 
   private hasGuildBindPermission(interaction: ChatInputCommandInteraction): boolean {
     if (!interaction.guildId) return true;
-    const permissions = interaction.memberPermissions;
+    const permissions: typeof interaction.memberPermissions = interaction.memberPermissions;
     return Boolean(permissions?.has?.('Administrator') || permissions?.has?.('ManageGuild'));
   }
 
   private async bind(interaction: ChatInputCommandInteraction, locale: SupportedLocale): Promise<string> {
     if (!this.hasGuildBindPermission(interaction)) return serverText(locale, 'discord.bind.permission');
-    const code = normalizeAuthCode(this.option(interaction, 'code'));
+    const code: string = normalizeAuthCode(this.option(interaction, 'code'));
     if (!code) return serverText(locale, 'discord.bind.usage');
-    const channel = interaction.channel;
+    const channel: typeof interaction.channel = interaction.channel;
     await this.db.targets.upsertTarget({
       ownerUserId: this.options.ownerUserId,
       platform: 'discord',
@@ -362,7 +376,7 @@ export class DiscordProvider implements NotificationProvider {
       displayName: this.channelDisplayName(channel) || interaction.user.username,
       source: 'bot',
     });
-    const result = await redeemAuthCode(this.db, {
+    const result: Awaited<ReturnType<typeof redeemAuthCode>> = await redeemAuthCode(this.db, {
       ownerUserId: this.options.ownerUserId,
       code,
       platform: 'discord',
@@ -382,9 +396,17 @@ export class DiscordProvider implements NotificationProvider {
   private async handleInteraction(interaction: Interaction): Promise<void> {
     if (!interaction.isChatInputCommand()) return;
     const name: string = interaction.commandName;
-    const writeCommands = new Set(['addrule', 'setrule', 'mute', 'unmute', 'delrule', 'grant', 'revoke']);
-    const scope = await this.scopeFor(interaction, writeCommands.has(name));
-    let text = '';
+    const writeCommands: Set<string> = new Set([
+      'addrule',
+      'setrule',
+      'mute',
+      'unmute',
+      'delrule',
+      'grant',
+      'revoke',
+    ]);
+    const scope: CommandScope = await this.scopeFor(interaction, writeCommands.has(name));
+    let text: string = '';
     if (name === 'bind') text = await this.bind(interaction, scope.locale ?? this.options.locale);
     else if (name === 'help') text = await cmdHelpCore(scope);
     else if (name === 'status') text = await cmdStatusCore(this.db, scope);

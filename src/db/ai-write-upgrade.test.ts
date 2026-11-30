@@ -3,14 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import { resolveTestDatabaseUrl } from './testing.js';
 
 test('write-checkpoint upgrade stops uncertain legacy sends while preserving untouched and read-only jobs', async () => {
-  const connectionString = resolveTestDatabaseUrl();
-  const pool = new Pool({ connectionString, max: 1 });
-  const client = await pool.connect();
-  const schema = `upgrade_${randomUUID().replaceAll('-', '')}`;
+  const connectionString: string = resolveTestDatabaseUrl();
+  const pool: Pool = new Pool({ connectionString, max: 1 });
+  const client: PoolClient = await pool.connect();
+  const schema: string = `upgrade_${randomUUID().replaceAll('-', '')}`;
   try {
     await client.query('BEGIN');
     await client.query(`CREATE SCHEMA "${schema}"`);
@@ -30,12 +30,18 @@ test('write-checkpoint upgrade stops uncertain legacy sends while preserving unt
     await client.query(
       await readFile(resolve(__dirname, '../../drizzle-pg/0065_married_maelstrom.sql'), 'utf8'),
     );
-    const rows = (
+    const rows: {
+      id: string;
+      status: string;
+      claim_token: string | null;
+      error_code: string | null;
+      finished_at: number | null;
+    }[] = (
       await client.query(
         'SELECT id,status,claim_token,error_code,finished_at FROM ai_analysis_jobs ORDER BY id',
       )
     ).rows;
-    const states = Object.fromEntries(rows.map((row) => [row.id, row.status]));
+    const states: Record<string, string> = Object.fromEntries(rows.map((row) => [row.id, row.status]));
     assert.deepEqual(states, {
       finished: 'succeeded',
       fresh: 'queued',

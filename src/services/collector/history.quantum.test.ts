@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 import pino from 'pino';
 import type { ChatDatabase } from '../../db/index.js';
 import { createTestDatabase } from '../../db/testing.js';
-import { WeiboApiError } from '../../weibo/api.js';
+import { WeiboApiError, type WeiboMessage } from '../../weibo/api.js';
 import type { WeiboGateway } from '../../weibo/gateway.js';
 import type { RuntimeAccount } from './types.js';
 import { AccountSessionGovernor, withGovernor } from './governor.js';
@@ -14,10 +14,13 @@ import {
   runHistoryJobQuantum,
   sweepClockSkewedJobs,
   sweepDurationExpiredJobs,
+  type HistoryQuantumContext,
 } from './history.js';
 import { createPublisherStub, rawWeiboMessage, ScriptedWeiboGateway } from '../../testing/fake-weibo.js';
+import type { CrawlSessionRecord, HistoryJobRecord } from '../../db/types.js';
+import type { ProfileSyncBatchOutcome } from './profile-sync-job.js';
 
-const log = pino({ level: 'silent' });
+const log: pino.Logger<never, boolean> = pino({ level: 'silent' });
 const account: RuntimeAccount = {
   ownerUserId: BOOTSTRAP_OWNER_ID,
   id: 'acc-history',
@@ -27,7 +30,7 @@ const account: RuntimeAccount = {
   enabled: true,
 };
 
-const fidQueue = {
+const fidQueue: { enqueue(): void; drain(): Promise<void> } = {
   enqueue() {},
   async drain() {},
 };
@@ -59,7 +62,7 @@ describe('runHistoryJobQuantum characterization', () => {
           };
           return fn(tx) as Promise<T>;
         }),
-    };
+    } satisfies Pick<ChatDatabase, 'groups' | 'messages' | 'alerts' | 'withTransaction'>;
 
     await assert.rejects(
       initSessionAndQueueGapFills(
@@ -94,7 +97,7 @@ describe('runHistoryJobQuantum characterization', () => {
 
   async function assertNextRunDelay(actual: number | undefined, delaySeconds: number): Promise<void> {
     assert.notEqual(actual, undefined);
-    const dbNow = await db.groups.currentEpoch();
+    const dbNow: number = await db.groups.currentEpoch();
     assert.ok(
       actual! >= dbNow + delaySeconds - 5 && actual! <= dbNow + delaySeconds + 5,
       `expected nextRunAt ${actual} to be near DB now ${dbNow} + ${delaySeconds}s`,
@@ -102,7 +105,7 @@ describe('runHistoryJobQuantum characterization', () => {
   }
 
   async function forceHistoryJobDue(jobId: number): Promise<void> {
-    const pool = (
+    const pool: { query: (text: string, values?: unknown[]) => Promise<unknown> } = (
       db as unknown as { pool: { query: (text: string, values?: unknown[]) => Promise<unknown> } }
     ).pool;
     await pool.query(
@@ -112,21 +115,29 @@ describe('runHistoryJobQuantum characterization', () => {
   }
 
   test('catch-up pacing gaps do not admit a long profile batch; profiles resume after catch-up', async () => {
-    const profile = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', { intervalSeconds: 60 });
-    const session = await db.groups.createSession(account.id, 'group-1', '300', '250');
-    const catchup = await db.groups.enqueueCatchupJob({
-      accountId: account.id,
-      groupId: 'group-1',
-      cursorMid: '300',
-      targetMid: '100',
-      requestCount: 20,
-      sessionId: session.id,
+    const profile: HistoryJobRecord = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', {
+      intervalSeconds: 60,
     });
-    const gateway = new ScriptedWeiboGateway([
+    const session: Awaited<ReturnType<typeof db.groups.createSession>> = await db.groups.createSession(
+      account.id,
+      'group-1',
+      '300',
+      '250',
+    );
+    const catchup: Awaited<ReturnType<typeof db.groups.enqueueCatchupJob>> =
+      await db.groups.enqueueCatchupJob({
+        accountId: account.id,
+        groupId: 'group-1',
+        cursorMid: '300',
+        targetMid: '100',
+        requestCount: 20,
+        sessionId: session.id,
+      });
+    const gateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([
       { messages: [rawWeiboMessage('200', 2000)] },
       { messages: [rawWeiboMessage('100', 1000)] },
     ]);
-    let profileCalls = 0;
+    let profileCalls: number = 0;
     const context = {
       ...ctx(gateway),
       catchupIntervalMsRange: [8000, 8000] as const,
@@ -134,7 +145,7 @@ describe('runHistoryJobQuantum characterization', () => {
         profileCalls++;
         return { done: true };
       },
-    };
+    } satisfies HistoryQuantumContext;
     await runHistoryJobQuantum(context);
     assert.equal((await db.groups.getHistoryJob(catchup.id))?.pagesDone, 1);
     assert.equal(await runHistoryJobQuantum(context), 'idle');
@@ -147,21 +158,31 @@ describe('runHistoryJobQuantum characterization', () => {
   });
 
   test('deferred profiles can still be canceled and a paused catch-up does not block enrichment', async () => {
-    const profile = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', { intervalSeconds: 60 });
-    const session = await db.groups.createSession(account.id, 'group-1', '300', '250');
-    const catchup = await db.groups.enqueueCatchupJob({
-      accountId: account.id,
-      groupId: 'group-1',
-      cursorMid: '300',
-      targetMid: '100',
-      requestCount: 20,
-      sessionId: session.id,
+    const profile: HistoryJobRecord = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', {
+      intervalSeconds: 60,
     });
+    const session: Awaited<ReturnType<typeof db.groups.createSession>> = await db.groups.createSession(
+      account.id,
+      'group-1',
+      '300',
+      '250',
+    );
+    const catchup: Awaited<ReturnType<typeof db.groups.enqueueCatchupJob>> =
+      await db.groups.enqueueCatchupJob({
+        accountId: account.id,
+        groupId: 'group-1',
+        cursorMid: '300',
+        targetMid: '100',
+        requestCount: 20,
+        sessionId: session.id,
+      });
     await db.groups.requestCancelHistoryJob(profile.id);
     await runHistoryJobQuantum(ctx(new ScriptedWeiboGateway([])));
     assert.equal((await db.groups.getHistoryJob(profile.id))?.status, 'canceled');
     await db.groups.pauseHistoryJob(catchup.id);
-    const nextProfile = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', { intervalSeconds: 60 });
+    const nextProfile: HistoryJobRecord = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', {
+      intervalSeconds: 60,
+    });
     await runHistoryJobQuantum({
       ...ctx(new ScriptedWeiboGateway([])),
       profileSync: async () => ({ done: true }),
@@ -170,7 +191,12 @@ describe('runHistoryJobQuantum characterization', () => {
   });
 
   test('a catch-up in long retry backoff leaves room for profile work', async () => {
-    const session = await db.groups.createSession(account.id, 'group-1', '300', '250');
+    const session: Awaited<ReturnType<typeof db.groups.createSession>> = await db.groups.createSession(
+      account.id,
+      'group-1',
+      '300',
+      '250',
+    );
     await db.groups.enqueueCatchupJob({
       accountId: account.id,
       groupId: 'group-1',
@@ -180,7 +206,9 @@ describe('runHistoryJobQuantum characterization', () => {
       requestCount: 20,
       nextRunDelaySeconds: 600,
     });
-    const profile = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', { intervalSeconds: 60 });
+    const profile: HistoryJobRecord = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', {
+      intervalSeconds: 60,
+    });
     await runHistoryJobQuantum({
       ...ctx(new ScriptedWeiboGateway([])),
       profileSync: async () => ({ done: true }),
@@ -190,7 +218,7 @@ describe('runHistoryJobQuantum characterization', () => {
 
   test('quantum logs correlate phases and preserve failed request timing without leaking payloads', async () => {
     const records: Array<Record<string, unknown>> = [];
-    const capture = pino(
+    const capture: pino.Logger<never, boolean> = pino(
       { level: 'info' },
       {
         write(line) {
@@ -198,12 +226,14 @@ describe('runHistoryJobQuantum characterization', () => {
         },
       },
     );
-    const job = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 2);
+    const job: HistoryJobRecord = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 2);
     await runHistoryJobQuantum({
       ...ctx(new ScriptedWeiboGateway([{ messages: [rawWeiboMessage('200', 2000)] }])),
       log: capture,
     });
-    const summary = records.find((row) => row.msg === 'collector quantum timing');
+    const summary: Record<string, unknown> | undefined = records.find(
+      (row) => row.msg === 'collector quantum timing',
+    );
     assert.equal(summary?.jobId, job.id);
     assert.equal(summary?.accountId, account.id);
     assert.equal(typeof summary?.claimGeneration, 'number');
@@ -217,7 +247,9 @@ describe('runHistoryJobQuantum characterization', () => {
       ...ctx(new ScriptedWeiboGateway([new Error('private upstream payload')])),
       log: capture,
     });
-    const failure = records.find((row) => row.msg === 'collector quantum timing');
+    const failure: Record<string, unknown> | undefined = records.find(
+      (row) => row.msg === 'collector quantum timing',
+    );
     assert.equal(failure?.failedPhase, 'request');
     assert.equal(failure?.errorType, 'Error');
     assert.equal(typeof failure?.requestMs, 'number');
@@ -225,19 +257,21 @@ describe('runHistoryJobQuantum characterization', () => {
   });
 
   test('claims one page, persists it, and releases the manual job for another quantum', async () => {
-    const job = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 2);
-    const gateway = new ScriptedWeiboGateway([
+    const job: HistoryJobRecord = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 2);
+    const gateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([
       { messages: [rawWeiboMessage('300', 3000), rawWeiboMessage('200', 2000)] },
     ]);
-    const publisher = createPublisherStub();
+    const publisher: ReturnType<typeof createPublisherStub> = createPublisherStub();
 
-    const result = await runHistoryJobQuantum({
+    const result: Awaited<ReturnType<typeof runHistoryJobQuantum>> = await runHistoryJobQuantum({
       ...ctx(gateway),
       publisher,
     });
 
     assert.equal(result, 'processed');
-    const updated = await db.groups.getHistoryJob(job.id);
+    const updated: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(
+      job.id,
+    );
     assert.equal(updated?.status, 'running');
     assert.equal(updated?.pagesDone, 1);
     assert.equal(updated?.fetchedCount, 2);
@@ -245,23 +279,32 @@ describe('runHistoryJobQuantum characterization', () => {
     assert.equal(updated?.cursorMid, '200');
     assert.equal(updated?.leaseOwner, undefined);
 
-    const state = await db.groups.getState(account.id, 'group-1');
+    const state: Awaited<ReturnType<typeof db.groups.getState>> = await db.groups.getState(
+      account.id,
+      'group-1',
+    );
     assert.equal(state.oldestMid, '200');
     assert.ok(state.lastHistoryAt);
     assert.equal(publisher.historyUpdates.length, 2);
   });
 
   test('releases transient failures with exponential retry backoff', async () => {
-    const realNow = Date.now;
+    const realNow: () => number = Date.now;
     Date.now = () => 1_700_000_000_000;
     try {
-      const job = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 1);
-      const gateway = new ScriptedWeiboGateway([new Error('temporary history failure')]);
+      const job: HistoryJobRecord = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 1);
+      const gateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([
+        new Error('temporary history failure'),
+      ]);
 
-      const result = await runHistoryJobQuantum(ctx(gateway));
+      const result: Awaited<ReturnType<typeof runHistoryJobQuantum>> = await runHistoryJobQuantum(
+        ctx(gateway),
+      );
 
       assert.equal(result, 'processed');
-      const updated = await db.groups.getHistoryJob(job.id);
+      const updated: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(
+        job.id,
+      );
       assert.equal(updated?.status, 'running');
       assert.equal(updated?.attempts, 1);
       await assertNextRunDelay(updated?.nextRunAt, 10);
@@ -272,16 +315,22 @@ describe('runHistoryJobQuantum characterization', () => {
   });
 
   test('pauses auth failures without incrementing attempts or failing the job', async () => {
-    const realNow = Date.now;
+    const realNow: () => number = Date.now;
     Date.now = () => 1_700_000_000_000;
     try {
-      const job = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 1);
-      const gateway = new ScriptedWeiboGateway([new WeiboApiError('login required', 'auth')]);
+      const job: HistoryJobRecord = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 1);
+      const gateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([
+        new WeiboApiError('login required', 'auth'),
+      ]);
 
-      const result = await runHistoryJobQuantum(ctx(gateway));
+      const result: Awaited<ReturnType<typeof runHistoryJobQuantum>> = await runHistoryJobQuantum(
+        ctx(gateway),
+      );
 
       assert.equal(result, 'processed');
-      const updated = await db.groups.getHistoryJob(job.id);
+      const updated: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(
+        job.id,
+      );
       assert.equal(updated?.status, 'running');
       assert.equal(updated?.attempts, 0);
       assert.equal(updated?.completionReason, undefined);
@@ -294,16 +343,16 @@ describe('runHistoryJobQuantum characterization', () => {
   });
 
   test('uses the governor cooldown when pausing auth-failed jobs', async () => {
-    const realNow = Date.now;
+    const realNow: () => number = Date.now;
     Date.now = () => 1_700_000_000_000;
     try {
-      const governor = new AccountSessionGovernor({
+      const governor: AccountSessionGovernor = new AccountSessionGovernor({
         mode: 'enforce',
         cooldownBaseMs: 42_000,
         cooldownMaxMs: 120_000,
       });
-      const job = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 1);
-      const gateway = withGovernor(
+      const job: HistoryJobRecord = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 1);
+      const gateway: WeiboGateway = withGovernor(
         new ScriptedWeiboGateway([new WeiboApiError('login required', 'auth')]),
         governor,
         'job',
@@ -311,7 +360,9 @@ describe('runHistoryJobQuantum characterization', () => {
 
       await runHistoryJobQuantum({ ...ctx(gateway), governor });
 
-      const paused = await db.groups.getHistoryJob(job.id);
+      const paused: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(
+        job.id,
+      );
       assert.equal(paused?.attempts, 0);
       await assertNextRunDelay(paused?.nextRunAt, 42);
     } finally {
@@ -320,17 +371,17 @@ describe('runHistoryJobQuantum characterization', () => {
   });
 
   test('needs-login governor state stops job claiming until a successful probe resumes it', async () => {
-    const realNow = Date.now;
-    let nowMs = 1_700_000_000_000;
+    const realNow: () => number = Date.now;
+    let nowMs: number = 1_700_000_000_000;
     Date.now = () => nowMs;
     try {
-      const governor = new AccountSessionGovernor({
+      const governor: AccountSessionGovernor = new AccountSessionGovernor({
         mode: 'observe',
         cooldownBaseMs: 1,
         cooldownMaxMs: 300_000,
       });
-      const authJob = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 1);
-      const authGateway = withGovernor(
+      const authJob: HistoryJobRecord = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 1);
+      const authGateway: WeiboGateway = withGovernor(
         new ScriptedWeiboGateway([new WeiboApiError('login required', 'auth')]),
         governor,
         'job',
@@ -342,7 +393,9 @@ describe('runHistoryJobQuantum characterization', () => {
       await db.accounts.updateSessionStatus(account.id, governor.sessionStatus);
       assert.equal(await db.accounts.getSessionStatus(account.id), 'needs-login');
 
-      const pausedGateway = new ScriptedWeiboGateway([{ messages: [rawWeiboMessage('500', 5000)] }]);
+      const pausedGateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([
+        { messages: [rawWeiboMessage('500', 5000)] },
+      ]);
       assert.equal(await runHistoryJobQuantum({ ...ctx(pausedGateway), governor }), 'idle');
       assert.equal(pausedGateway.requests.length, 0);
       assert.equal((await db.groups.getHistoryJob(authJob.id))?.status, 'running');
@@ -358,13 +411,13 @@ describe('runHistoryJobQuantum characterization', () => {
   });
 
   test('fails permanently after the fifth consecutive page error', async () => {
-    const realNow = Date.now;
-    const timeline = [
+    const realNow: () => number = Date.now;
+    const timeline: number[] = [
       1_700_000_000_000, 1_700_000_011_000, 1_700_000_032_000, 1_700_000_073_000, 1_700_000_154_000,
     ];
     try {
-      const job = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 1);
-      const gateway = new ScriptedWeiboGateway([
+      const job: HistoryJobRecord = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 1);
+      const gateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([
         new Error('boom-1'),
         new Error('boom-2'),
         new Error('boom-3'),
@@ -378,7 +431,9 @@ describe('runHistoryJobQuantum characterization', () => {
         await runHistoryJobQuantum(ctx(gateway));
       }
 
-      const updated = await db.groups.getHistoryJob(job.id);
+      const updated: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(
+        job.id,
+      );
       assert.equal(updated?.status, 'failed');
       assert.equal(updated?.completionReason, 'error');
       assert.match(updated?.error || '', /boom-5/);
@@ -388,36 +443,42 @@ describe('runHistoryJobQuantum characterization', () => {
   });
 
   test('honors operator cancel requests before starting another page', async () => {
-    const job = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 2);
-    const claimed = await db.groups.claimDueHistoryJob(account.id, 'worker#history-test', 120);
+    const job: HistoryJobRecord = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 2);
+    const claimed: Awaited<ReturnType<typeof db.groups.claimDueHistoryJob>> =
+      await db.groups.claimDueHistoryJob(account.id, 'worker#history-test', 120);
     assert.ok(claimed);
-    const canceling = await db.groups.requestCancelHistoryJob(job.id);
+    const canceling: Awaited<ReturnType<typeof db.groups.requestCancelHistoryJob>> =
+      await db.groups.requestCancelHistoryJob(job.id);
     assert.equal(canceling?.status, 'canceling');
 
-    const gateway = new ScriptedWeiboGateway([{ messages: [rawWeiboMessage('300', 3000)] }]);
-    const publisher = createPublisherStub();
-    const result = await runHistoryJobQuantum({
+    const gateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([
+      { messages: [rawWeiboMessage('300', 3000)] },
+    ]);
+    const publisher: ReturnType<typeof createPublisherStub> = createPublisherStub();
+    const result: Awaited<ReturnType<typeof runHistoryJobQuantum>> = await runHistoryJobQuantum({
       ...ctx(gateway),
       publisher,
     });
 
     assert.equal(result, 'processed');
     assert.equal(gateway.requests.length, 0);
-    const updated = await db.groups.getHistoryJob(job.id);
+    const updated: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(
+      job.id,
+    );
     assert.equal(updated?.status, 'canceled');
     assert.equal(updated?.completionReason, 'operator');
     assert.equal(publisher.historyUpdates.length, 1);
   });
 
   test('seals canceling jobs while acquisition is paused for needs-login', async () => {
-    const job = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 2);
+    const job: HistoryJobRecord = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 2);
     await db.groups.claimDueHistoryJob(account.id, 'worker#history-test', 120);
     await db.groups.requestCancelHistoryJob(job.id);
-    const governor = new AccountSessionGovernor({ mode: 'enforce' });
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({ mode: 'enforce' });
     governor.recordOutcome('job', 'auth');
     governor.recordConfirmedAuthFailure();
 
-    const result = await runHistoryJobQuantum({
+    const result: Awaited<ReturnType<typeof runHistoryJobQuantum>> = await runHistoryJobQuantum({
       ...ctx(new ScriptedWeiboGateway([])),
       governor,
     });
@@ -427,9 +488,9 @@ describe('runHistoryJobQuantum characterization', () => {
   });
 
   test('cancel-only quantum leaves ordinary due jobs untouched', async () => {
-    const job = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 1);
+    const job: HistoryJobRecord = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 1);
 
-    const result = await runHistoryJobQuantum({
+    const result: Awaited<ReturnType<typeof runHistoryJobQuantum>> = await runHistoryJobQuantum({
       ...ctx(new ScriptedWeiboGateway([{ messages: [rawWeiboMessage('300', 3000)] }])),
       onlyCanceling: true,
     });
@@ -439,11 +500,24 @@ describe('runHistoryJobQuantum characterization', () => {
   });
 
   test('seals catch-up gaps when the fetched page reaches the target cursor', async () => {
-    const first = await db.groups.createSession(account.id, 'group-1', '150', '100');
-    const second = await db.groups.createSession(account.id, 'group-1', '300', '250');
-    const [gap] = await db.groups.findGaps(account.id, 'group-1');
+    const first: Awaited<ReturnType<typeof db.groups.createSession>> = await db.groups.createSession(
+      account.id,
+      'group-1',
+      '150',
+      '100',
+    );
+    const second: Awaited<ReturnType<typeof db.groups.createSession>> = await db.groups.createSession(
+      account.id,
+      'group-1',
+      '300',
+      '250',
+    );
+    const [gap]: Awaited<ReturnType<typeof db.groups.findGaps>> = await db.groups.findGaps(
+      account.id,
+      'group-1',
+    );
     assert.equal(gap?.sessionId, second.id);
-    const job = await db.groups.enqueueCatchupJob({
+    const job: Awaited<ReturnType<typeof db.groups.enqueueCatchupJob>> = await db.groups.enqueueCatchupJob({
       accountId: account.id,
       groupId: 'group-1',
       cursorMid: gap.cursorMid,
@@ -452,23 +526,28 @@ describe('runHistoryJobQuantum characterization', () => {
       requestCount: 20,
     });
 
-    const gateway = new ScriptedWeiboGateway([
+    const gateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([
       { messages: [rawWeiboMessage('240', 2400), rawWeiboMessage('140', 1400)] },
     ]);
-    const publisher = createPublisherStub();
-    const result = await runHistoryJobQuantum({
+    const publisher: ReturnType<typeof createPublisherStub> = createPublisherStub();
+    const result: Awaited<ReturnType<typeof runHistoryJobQuantum>> = await runHistoryJobQuantum({
       ...ctx(gateway),
       publisher,
     });
 
     assert.equal(result, 'processed');
-    const updated = await db.groups.getHistoryJob(job.id);
+    const updated: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(
+      job.id,
+    );
     assert.equal(updated?.status, 'succeeded');
     assert.equal(updated?.completionReason, 'target-reached');
     assert.equal(updated?.cursorMid, first.sessionNewest);
 
-    const sessions = await db.groups.listSessions(account.id, 'group-1');
-    const latest = sessions.find((session) => session.id === second.id);
+    const sessions: Awaited<ReturnType<typeof db.groups.listSessions>> = await db.groups.listSessions(
+      account.id,
+      'group-1',
+    );
+    const latest: CrawlSessionRecord | undefined = sessions.find((session) => session.id === second.id);
     assert.equal(latest?.sessionOldest, first.sessionNewest);
     assert.ok(latest?.gapFilledAt);
     assert.equal((await db.groups.findGaps(account.id, 'group-1')).length, 0);
@@ -476,13 +555,21 @@ describe('runHistoryJobQuantum characterization', () => {
   });
 
   test('defect 3: an empty catch-up page before target retries instead of falsely succeeding', async () => {
-    const realNow = Date.now;
+    const realNow: () => number = Date.now;
     Date.now = () => 1_700_000_000_000;
     try {
       await db.groups.createSession(account.id, 'group-1', '150', '100');
-      const second = await db.groups.createSession(account.id, 'group-1', '300', '250');
-      const [gap] = await db.groups.findGaps(account.id, 'group-1');
-      const job = await db.groups.enqueueCatchupJob({
+      const second: Awaited<ReturnType<typeof db.groups.createSession>> = await db.groups.createSession(
+        account.id,
+        'group-1',
+        '300',
+        '250',
+      );
+      const [gap]: Awaited<ReturnType<typeof db.groups.findGaps>> = await db.groups.findGaps(
+        account.id,
+        'group-1',
+      );
+      const job: Awaited<ReturnType<typeof db.groups.enqueueCatchupJob>> = await db.groups.enqueueCatchupJob({
         accountId: account.id,
         groupId: 'group-1',
         cursorMid: gap.cursorMid,
@@ -495,13 +582,18 @@ describe('runHistoryJobQuantum characterization', () => {
       // quantum consumes two empty responses.
       await runHistoryJobQuantum(ctx(new ScriptedWeiboGateway([{ messages: [] }, { messages: [] }])));
 
-      const updated = await db.groups.getHistoryJob(job.id);
+      const updated: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(
+        job.id,
+      );
       assert.equal(updated?.status, 'running', 'must retry, not report success');
       assert.equal(updated?.completionReason, undefined);
       assert.equal(updated?.attempts, 1);
       await assertNextRunDelay(updated?.nextRunAt, 10);
       // The gap stays OPEN — no false-success sealing.
-      const gaps = await db.groups.findGaps(account.id, 'group-1');
+      const gaps: Awaited<ReturnType<typeof db.groups.findGaps>> = await db.groups.findGaps(
+        account.id,
+        'group-1',
+      );
       assert.equal(gaps.length, 1);
       assert.equal(gaps[0]?.sessionId, second.id);
     } finally {
@@ -511,9 +603,17 @@ describe('runHistoryJobQuantum characterization', () => {
 
   test('defect 3: repeated empty catch-up pages fail as source-exhausted; reconciler requeues the open gap', async () => {
     await db.groups.createSession(account.id, 'group-1', '150', '100');
-    const second = await db.groups.createSession(account.id, 'group-1', '300', '250');
-    const [gap] = await db.groups.findGaps(account.id, 'group-1');
-    const job = await db.groups.enqueueCatchupJob({
+    const second: Awaited<ReturnType<typeof db.groups.createSession>> = await db.groups.createSession(
+      account.id,
+      'group-1',
+      '300',
+      '250',
+    );
+    const [gap]: Awaited<ReturnType<typeof db.groups.findGaps>> = await db.groups.findGaps(
+      account.id,
+      'group-1',
+    );
+    const job: Awaited<ReturnType<typeof db.groups.enqueueCatchupJob>> = await db.groups.enqueueCatchupJob({
       accountId: account.id,
       groupId: 'group-1',
       cursorMid: gap.cursorMid,
@@ -523,7 +623,7 @@ describe('runHistoryJobQuantum characterization', () => {
     });
 
     // Exhaust the retry budget (HISTORY_JOB_MAX_ATTEMPTS = 5).
-    for (let attempt = 1; attempt <= 5; attempt++) {
+    for (let attempt: number = 1; attempt <= 5; attempt++) {
       if (attempt > 1) await forceHistoryJobDue(job.id);
       await runHistoryJobQuantum(ctx(new ScriptedWeiboGateway([{ messages: [] }, { messages: [] }])));
       if (attempt < 5) {
@@ -535,7 +635,7 @@ describe('runHistoryJobQuantum characterization', () => {
       }
     }
 
-    const failed = await db.groups.getHistoryJob(job.id);
+    const failed: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(job.id);
     assert.equal(failed?.status, 'failed');
     assert.equal(failed?.completionReason, 'source-exhausted');
     // Cursor preserved and the gap is STILL open — nothing was falsely sealed.
@@ -543,25 +643,46 @@ describe('runHistoryJobQuantum characterization', () => {
     assert.equal((await db.groups.findGaps(account.id, 'group-1')).length, 1);
 
     // The continuous reconciler requeues a fresh catch-up for the still-open gap.
-    const publisher = createPublisherStub();
-    const requeued = await reconcileOpenGapCatchups(db, publisher, account.id, 20, log);
+    const publisher: ReturnType<typeof createPublisherStub> = createPublisherStub();
+    const requeued: Awaited<ReturnType<typeof reconcileOpenGapCatchups>> = await reconcileOpenGapCatchups(
+      db,
+      publisher,
+      account.id,
+      20,
+      log,
+    );
     assert.equal(requeued.length, 1);
     assert.notEqual(requeued[0]!.id, job.id);
-    const active = await db.groups.getActiveCatchupJobForSession(second.id);
+    const active: Awaited<ReturnType<typeof db.groups.getActiveCatchupJobForSession>> =
+      await db.groups.getActiveCatchupJobForSession(second.id);
     assert.equal(active?.id, requeued[0]!.id);
     assert.equal(active?.status, 'queued');
     await assertNextRunDelay(active?.nextRunAt, 30);
 
     // A second reconcile pass is idempotent — the queued job counts as active.
-    const again = await reconcileOpenGapCatchups(db, publisher, account.id, 20, log);
+    const again: Awaited<ReturnType<typeof reconcileOpenGapCatchups>> = await reconcileOpenGapCatchups(
+      db,
+      publisher,
+      account.id,
+      20,
+      log,
+    );
     assert.equal(again.length, 0);
   });
 
   test('defect 3: partial history preserves its cursor when the source later exhausts', async () => {
     await db.groups.createSession(account.id, 'group-1', '100', '81');
-    const second = await db.groups.createSession(account.id, 'group-1', '300', '281');
-    const [gap] = await db.groups.findGaps(account.id, 'group-1');
-    const job = await db.groups.enqueueCatchupJob({
+    const second: Awaited<ReturnType<typeof db.groups.createSession>> = await db.groups.createSession(
+      account.id,
+      'group-1',
+      '300',
+      '281',
+    );
+    const [gap]: Awaited<ReturnType<typeof db.groups.findGaps>> = await db.groups.findGaps(
+      account.id,
+      'group-1',
+    );
+    const job: Awaited<ReturnType<typeof db.groups.enqueueCatchupJob>> = await db.groups.enqueueCatchupJob({
       accountId: account.id,
       groupId: 'group-1',
       cursorMid: gap.cursorMid,
@@ -579,12 +700,12 @@ describe('runHistoryJobQuantum characterization', () => {
         ]),
       ),
     );
-    for (let attempt = 0; attempt < 5; attempt++) {
+    for (let attempt: number = 0; attempt < 5; attempt++) {
       await forceHistoryJobDue(job.id);
       await runHistoryJobQuantum(ctx(new ScriptedWeiboGateway([{ messages: [] }, { messages: [] }])));
     }
 
-    const failed = await db.groups.getHistoryJob(job.id);
+    const failed: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(job.id);
     assert.equal(failed?.status, 'failed');
     assert.equal(failed?.completionReason, 'source-exhausted');
     assert.equal(failed?.cursorMid, '240');
@@ -592,16 +713,30 @@ describe('runHistoryJobQuantum characterization', () => {
     assert.equal(failed?.savedCount, 2);
     assert.equal((await db.groups.latestSession(account.id, 'group-1'))?.sessionOldest, '240');
 
-    const requeued = await reconcileOpenGapCatchups(db, createPublisherStub(), account.id, 20, log);
+    const requeued: Awaited<ReturnType<typeof reconcileOpenGapCatchups>> = await reconcileOpenGapCatchups(
+      db,
+      createPublisherStub(),
+      account.id,
+      20,
+      log,
+    );
     assert.equal(requeued[0]?.cursorMid, '240');
     assert.equal(requeued[0]?.sessionId, second.id);
   });
 
   test('defect 2: target completion and gap sealing commit atomically', async () => {
     await db.groups.createSession(account.id, 'group-1', '100', '81');
-    const second = await db.groups.createSession(account.id, 'group-1', '300', '281');
-    const [gap] = await db.groups.findGaps(account.id, 'group-1');
-    const job = await db.groups.enqueueCatchupJob({
+    const second: Awaited<ReturnType<typeof db.groups.createSession>> = await db.groups.createSession(
+      account.id,
+      'group-1',
+      '300',
+      '281',
+    );
+    const [gap]: Awaited<ReturnType<typeof db.groups.findGaps>> = await db.groups.findGaps(
+      account.id,
+      'group-1',
+    );
+    const job: Awaited<ReturnType<typeof db.groups.enqueueCatchupJob>> = await db.groups.enqueueCatchupJob({
       accountId: account.id,
       groupId: 'group-1',
       cursorMid: gap.cursorMid,
@@ -620,7 +755,7 @@ describe('runHistoryJobQuantum characterization', () => {
           };
           return fn(tx) as Promise<T>;
         }),
-    };
+    } satisfies Pick<ChatDatabase, 'groups' | 'messages' | 'alerts' | 'withTransaction'>;
 
     await runHistoryJobQuantum({
       ...ctx(
@@ -633,7 +768,9 @@ describe('runHistoryJobQuantum characterization', () => {
       db: sealFailingDb as never,
     });
 
-    const current = await db.groups.getHistoryJob(job.id);
+    const current: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(
+      job.id,
+    );
     assert.equal(current?.status, 'running', 'terminal write must roll back with the failed seal');
     assert.equal(current?.attempts, 1);
     assert.equal((await db.groups.findGaps(account.id, 'group-1'))[0]?.sessionId, second.id);
@@ -641,9 +778,14 @@ describe('runHistoryJobQuantum characterization', () => {
 
   test('defect 3: a repeated target boundary completes as target-reached, never exhausted', async () => {
     await db.groups.createSession(account.id, 'group-1', '100', '81');
-    const second = await db.groups.createSession(account.id, 'group-1', '300', '281');
+    const second: Awaited<ReturnType<typeof db.groups.createSession>> = await db.groups.createSession(
+      account.id,
+      'group-1',
+      '300',
+      '281',
+    );
     await db.groups.updateSessionOldest(second.id, '100');
-    const job = await db.groups.enqueueCatchupJob({
+    const job: Awaited<ReturnType<typeof db.groups.enqueueCatchupJob>> = await db.groups.enqueueCatchupJob({
       accountId: account.id,
       groupId: 'group-1',
       cursorMid: '100',
@@ -669,7 +811,9 @@ describe('runHistoryJobQuantum characterization', () => {
       ),
     );
 
-    const completed = await db.groups.getHistoryJob(job.id);
+    const completed: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(
+      job.id,
+    );
     assert.equal(completed?.status, 'succeeded');
     assert.equal(completed?.completionReason, 'target-reached');
     assert.equal((await db.groups.findGaps(account.id, 'group-1')).length, 0);
@@ -677,9 +821,17 @@ describe('runHistoryJobQuantum characterization', () => {
 
   test('defect 5: multi-page outage recovery fills every API-visible MID', async () => {
     await db.groups.createSession(account.id, 'group-1', '100', '81');
-    const second = await db.groups.createSession(account.id, 'group-1', '200', '181');
-    const [gap] = await db.groups.findGaps(account.id, 'group-1');
-    const job = await db.groups.enqueueCatchupJob({
+    const second: Awaited<ReturnType<typeof db.groups.createSession>> = await db.groups.createSession(
+      account.id,
+      'group-1',
+      '200',
+      '181',
+    );
+    const [gap]: Awaited<ReturnType<typeof db.groups.findGaps>> = await db.groups.findGaps(
+      account.id,
+      'group-1',
+    );
+    const job: Awaited<ReturnType<typeof db.groups.enqueueCatchupJob>> = await db.groups.enqueueCatchupJob({
       accountId: account.id,
       groupId: 'group-1',
       cursorMid: gap.cursorMid,
@@ -687,47 +839,51 @@ describe('runHistoryJobQuantum characterization', () => {
       sessionId: gap.sessionId,
       requestCount: 20,
     });
-    const pages = [180, 160, 140, 120, 100].map((newest) => ({
+    const pages: { messages: WeiboMessage[] }[] = [180, 160, 140, 120, 100].map((newest) => ({
       messages: Array.from({ length: 20 }, (_, index) =>
         rawWeiboMessage(String(newest - index), (newest - index) * 1000),
       ),
     }));
-    const gateway = new ScriptedWeiboGateway([...pages]);
+    const gateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([...pages]);
 
-    for (let page = 0; page < pages.length; page++) {
+    for (let page: number = 0; page < pages.length; page++) {
       if (page > 0) await forceHistoryJobDue(job.id);
       await runHistoryJobQuantum(ctx(gateway));
       assert.equal(gateway.requests.length, page + 1, `page quantum ${page + 1} must query the API`);
     }
 
-    const completed = await db.groups.getHistoryJob(job.id);
+    const completed: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(
+      job.id,
+    );
     assert.equal(completed?.status, 'succeeded');
     assert.equal(completed?.completionReason, 'target-reached');
     assert.equal((await db.groups.findGaps(account.id, 'group-1')).length, 0);
-    const stored = await db.messages.listMessages({
+    const stored: Record<string, unknown>[] = await db.messages.listMessages({
       accountId: account.id,
       groupId: 'group-1',
       limit: 200,
     });
-    const storedIds = new Set(stored.map((message) => message.messageId));
-    for (let mid = 81; mid <= 180; mid++) {
+    const storedIds: Set<unknown> = new Set(stored.map((message) => message.messageId));
+    for (let mid: number = 81; mid <= 180; mid++) {
       assert.equal(storedIds.has(String(mid)), true, `API-visible MID ${mid} must be stored`);
     }
     assert.equal(second.id, job.sessionId);
   });
 
   test('defect 4: profile-sync resumes batched scrape progress across quanta', async () => {
-    const job = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', { intervalSeconds: 60 });
+    const job: HistoryJobRecord = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', {
+      intervalSeconds: 60,
+    });
     const seen: Array<{ phase: string; index: number; uids: number }> = [];
     const handler = async (
       _group: RuntimeAccount | { id: string; name: string },
       batch: { phase: 'members' | 'scrape'; uids: string[]; index: number },
-    ) => {
+    ): Promise<ProfileSyncBatchOutcome> => {
       seen.push({ phase: batch.phase, index: batch.index, uids: batch.uids.length });
       if (batch.phase === 'members') {
         return { done: false, next: { phase: 'scrape' as const, uids: ['a', 'b', 'c', 'd'], index: 0 } };
       }
-      const nextIndex = batch.index + 2;
+      const nextIndex: number = batch.index + 2;
       if (nextIndex >= batch.uids.length) return { done: true };
       return { done: false, next: { phase: 'scrape' as const, uids: batch.uids, index: nextIndex } };
     };
@@ -738,7 +894,7 @@ describe('runHistoryJobQuantum characterization', () => {
       profileSyncIntervalSeconds: 60,
       profileSync: handler,
     });
-    let cur = await db.groups.getHistoryJob(job.id);
+    let cur: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(job.id);
     assert.equal(cur?.status, 'running');
     assert.equal((cur?.payloadJson as { phase?: string }).phase, 'scrape');
     assert.equal((cur?.payloadJson as { index?: number }).index, 0);
@@ -772,12 +928,15 @@ describe('runHistoryJobQuantum characterization', () => {
       { phase: 'scrape', index: 0, uids: 4 },
       { phase: 'scrape', index: 2, uids: 4 },
     ]);
-    const next = await db.groups.getActiveHistoryJobForKind(account.id, 'group-1', 'profile-sync');
+    const next: Awaited<ReturnType<typeof db.groups.getActiveHistoryJobForKind>> =
+      await db.groups.getActiveHistoryJobForKind(account.id, 'group-1', 'profile-sync');
     assert.equal(next?.status, 'queued');
   });
 
   test('defect 4: profile-sync seals an operator cancellation observed inside a batch', async () => {
-    const job = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', { intervalSeconds: 60 });
+    const job: HistoryJobRecord = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', {
+      intervalSeconds: 60,
+    });
 
     await runHistoryJobQuantum({
       ...ctx(new ScriptedWeiboGateway([])),
@@ -787,20 +946,25 @@ describe('runHistoryJobQuantum characterization', () => {
       },
     });
 
-    const canceled = await db.groups.getHistoryJob(job.id);
+    const canceled: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(
+      job.id,
+    );
     assert.equal(canceled?.status, 'canceled');
     assert.equal(canceled?.completionReason, 'operator');
   });
 
   test('releases unfinished catch-up jobs with the configured pacing floor', async () => {
-    const realNow = Date.now;
+    const realNow: () => number = Date.now;
     Date.now = () => 1_700_000_000_000;
     try {
       await db.groups.createSession(account.id, 'group-1', '150', '100');
       await db.groups.createSession(account.id, 'group-1', '300', '250');
-      const [gap] = await db.groups.findGaps(account.id, 'group-1');
+      const [gap]: Awaited<ReturnType<typeof db.groups.findGaps>> = await db.groups.findGaps(
+        account.id,
+        'group-1',
+      );
       assert.ok(gap);
-      const job = await db.groups.enqueueCatchupJob({
+      const job: Awaited<ReturnType<typeof db.groups.enqueueCatchupJob>> = await db.groups.enqueueCatchupJob({
         accountId: account.id,
         groupId: 'group-1',
         cursorMid: gap.cursorMid,
@@ -808,13 +972,15 @@ describe('runHistoryJobQuantum characterization', () => {
         sessionId: gap.sessionId,
         requestCount: 20,
       });
-      const gateway = new ScriptedWeiboGateway([
+      const gateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([
         { messages: [rawWeiboMessage('240', 2400), rawWeiboMessage('200', 2000)] },
       ]);
 
       await runHistoryJobQuantum({ ...ctx(gateway), catchupIntervalMsRange: [3000, 3000] });
 
-      const updated = await db.groups.getHistoryJob(job.id);
+      const updated: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(
+        job.id,
+      );
       assert.equal(updated?.status, 'running');
       assert.equal(updated?.attempts, 0);
       assert.equal(updated?.cursorMid, '200');
@@ -826,13 +992,16 @@ describe('runHistoryJobQuantum characterization', () => {
   });
 
   test('doubles catch-up queue pacing while the session is degraded', async () => {
-    const realNow = Date.now;
+    const realNow: () => number = Date.now;
     Date.now = () => 1_700_000_000_000;
     try {
       await db.groups.createSession(account.id, 'group-1', '150', '100');
       await db.groups.createSession(account.id, 'group-1', '300', '250');
-      const [gap] = await db.groups.findGaps(account.id, 'group-1');
-      const job = await db.groups.enqueueCatchupJob({
+      const [gap]: Awaited<ReturnType<typeof db.groups.findGaps>> = await db.groups.findGaps(
+        account.id,
+        'group-1',
+      );
+      const job: Awaited<ReturnType<typeof db.groups.enqueueCatchupJob>> = await db.groups.enqueueCatchupJob({
         accountId: account.id,
         groupId: 'group-1',
         cursorMid: gap.cursorMid,
@@ -840,7 +1009,10 @@ describe('runHistoryJobQuantum characterization', () => {
         sessionId: gap.sessionId,
         requestCount: 20,
       });
-      const governor = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 30_000 });
+      const governor: AccountSessionGovernor = new AccountSessionGovernor({
+        mode: 'enforce',
+        cooldownBaseMs: 30_000,
+      });
       governor.recordOutcome('job', 'auth');
       governor.recordProbeSuccess();
 
@@ -861,14 +1033,17 @@ describe('runHistoryJobQuantum characterization', () => {
   });
 
   test('history scheduling uses database time when process wall clock jumps forward', async () => {
-    const realNow = Date.now;
+    const realNow: () => number = Date.now;
     Date.now = () => 10_000_000_000_000;
     try {
       await db.groups.createSession(account.id, 'group-1', '150', '100');
       await db.groups.createSession(account.id, 'group-1', '300', '250');
-      const [gap] = await db.groups.findGaps(account.id, 'group-1');
+      const [gap]: Awaited<ReturnType<typeof db.groups.findGaps>> = await db.groups.findGaps(
+        account.id,
+        'group-1',
+      );
       assert.ok(gap);
-      const job = await db.groups.enqueueCatchupJob({
+      const job: Awaited<ReturnType<typeof db.groups.enqueueCatchupJob>> = await db.groups.enqueueCatchupJob({
         accountId: account.id,
         groupId: 'group-1',
         cursorMid: gap.cursorMid,
@@ -876,13 +1051,15 @@ describe('runHistoryJobQuantum characterization', () => {
         sessionId: gap.sessionId,
         requestCount: 20,
       });
-      const gateway = new ScriptedWeiboGateway([
+      const gateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([
         { messages: [rawWeiboMessage('240', 2400), rawWeiboMessage('200', 2000)] },
       ]);
 
       await runHistoryJobQuantum({ ...ctx(gateway), catchupIntervalMsRange: [3000, 3000] });
 
-      const updated = await db.groups.getHistoryJob(job.id);
+      const updated: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(
+        job.id,
+      );
       await assertNextRunDelay(updated?.nextRunAt, 3);
       assert.ok(updated?.nextRunAt && updated.nextRunAt < 10_000_000_000 - 3600);
     } finally {
@@ -891,17 +1068,20 @@ describe('runHistoryJobQuantum characterization', () => {
   });
 
   test('initial-backfill jobs honor their page budget', async () => {
-    const job = await db.groups.enqueueInitialBackfillJob(account.id, 'group-1', {
-      requestCount: 20,
-      requestedPages: 1,
-    });
-    const gateway = new ScriptedWeiboGateway([
+    const job: Awaited<ReturnType<typeof db.groups.enqueueInitialBackfillJob>> =
+      await db.groups.enqueueInitialBackfillJob(account.id, 'group-1', {
+        requestCount: 20,
+        requestedPages: 1,
+      });
+    const gateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([
       { messages: [rawWeiboMessage('300', 3000), rawWeiboMessage('200', 2000)] },
     ]);
 
     await runHistoryJobQuantum(ctx(gateway));
 
-    const updated = await db.groups.getHistoryJob(job.id);
+    const updated: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(
+      job.id,
+    );
     assert.equal(updated?.status, 'succeeded');
     assert.equal(updated?.jobKind, 'initial-backfill');
     assert.equal(updated?.completionReason, 'page-limit');
@@ -910,11 +1090,13 @@ describe('runHistoryJobQuantum characterization', () => {
   });
 
   test('profile-sync jobs run through the quantum and re-enqueue for the future', async () => {
-    const realNow = Date.now;
+    const realNow: () => number = Date.now;
     Date.now = () => 1_700_000_000_000;
     try {
-      const job = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', { intervalSeconds: 60 });
-      const gateway = new ScriptedWeiboGateway([]);
+      const job: HistoryJobRecord = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', {
+        intervalSeconds: 60,
+      });
+      const gateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([]);
       const synced: string[] = [];
 
       await runHistoryJobQuantum({
@@ -928,10 +1110,13 @@ describe('runHistoryJobQuantum characterization', () => {
 
       assert.deepEqual(synced, ['group-1']);
       assert.equal(gateway.requests.length, 0);
-      const completed = await db.groups.getHistoryJob(job.id);
+      const completed: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(
+        job.id,
+      );
       assert.equal(completed?.status, 'succeeded');
       assert.equal(completed?.completionReason, 'page-limit');
-      const next = await db.groups.getActiveHistoryJobForKind(account.id, 'group-1', 'profile-sync');
+      const next: Awaited<ReturnType<typeof db.groups.getActiveHistoryJobForKind>> =
+        await db.groups.getActiveHistoryJobForKind(account.id, 'group-1', 'profile-sync');
       assert.equal(next?.status, 'queued');
       await assertNextRunDelay(next?.nextRunAt, 60);
     } finally {
@@ -940,10 +1125,12 @@ describe('runHistoryJobQuantum characterization', () => {
   });
 
   test('profile-sync auth failures pause without burning attempts or completing the job', async () => {
-    const realNow = Date.now;
+    const realNow: () => number = Date.now;
     Date.now = () => 1_700_000_000_000;
     try {
-      const job = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', { intervalSeconds: 60 });
+      const job: HistoryJobRecord = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', {
+        intervalSeconds: 60,
+      });
 
       await runHistoryJobQuantum({
         ...ctx(new ScriptedWeiboGateway([])),
@@ -952,7 +1139,9 @@ describe('runHistoryJobQuantum characterization', () => {
         },
       });
 
-      const paused = await db.groups.getHistoryJob(job.id);
+      const paused: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(
+        job.id,
+      );
       assert.equal(paused?.status, 'running');
       assert.equal(paused?.attempts, 0);
       assert.equal(paused?.completionReason, undefined);
@@ -963,13 +1152,15 @@ describe('runHistoryJobQuantum characterization', () => {
   });
 
   test('profile-sync permanent failure still queues the next periodic sync', async () => {
-    const realNow = Date.now;
-    const timeline = [
+    const realNow: () => number = Date.now;
+    const timeline: number[] = [
       1_700_000_000_000, 1_700_000_011_000, 1_700_000_032_000, 1_700_000_073_000, 1_700_000_154_000,
     ];
     try {
       Date.now = () => timeline[0]!;
-      const job = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', { intervalSeconds: 60 });
+      const job: HistoryJobRecord = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', {
+        intervalSeconds: 60,
+      });
       for (const [index, now] of timeline.entries()) {
         if (index > 0) await forceHistoryJobDue(job.id);
         Date.now = () => now;
@@ -982,10 +1173,13 @@ describe('runHistoryJobQuantum characterization', () => {
         });
       }
 
-      const failed = await db.groups.getHistoryJob(job.id);
+      const failed: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(
+        job.id,
+      );
       assert.equal(failed?.status, 'failed');
       assert.equal(failed?.completionReason, 'error');
-      const next = await db.groups.getActiveHistoryJobForKind(account.id, 'group-1', 'profile-sync');
+      const next: Awaited<ReturnType<typeof db.groups.getActiveHistoryJobForKind>> =
+        await db.groups.getActiveHistoryJobForKind(account.id, 'group-1', 'profile-sync');
       assert.equal(next?.status, 'queued');
       await assertNextRunDelay(next?.nextRunAt, 60);
     } finally {
@@ -994,11 +1188,11 @@ describe('runHistoryJobQuantum characterization', () => {
   });
 
   test('retries one empty page with count=30 before declaring history exhausted', async () => {
-    const gateway = new ScriptedWeiboGateway([
+    const gateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([
       { messages: [] },
       { messages: [rawWeiboMessage('300', 3000), rawWeiboMessage('200', 2000)] },
     ]);
-    const job = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 1);
+    const job: HistoryJobRecord = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 1);
 
     await runHistoryJobQuantum(ctx(gateway));
 
@@ -1006,24 +1200,30 @@ describe('runHistoryJobQuantum characterization', () => {
       gateway.requests.map((request) => request.count),
       [20, 30],
     );
-    const updated = await db.groups.getHistoryJob(job.id);
+    const updated: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(
+      job.id,
+    );
     assert.equal(updated?.status, 'succeeded');
     assert.equal(updated?.completionReason, 'page-limit');
     assert.equal(updated?.savedCount, 2);
   });
 
   test('a legacy backfill without a saved cursor still looks up the archive cursor', async () => {
-    const job = await db.groups.enqueueBackfillJob(account.id, 'group-1', { requestCount: 20 });
-    const pool = (db as unknown as { pool: { query: (text: string, values: unknown[]) => Promise<unknown> } })
-      .pool;
+    const job: HistoryJobRecord = await db.groups.enqueueBackfillJob(account.id, 'group-1', {
+      requestCount: 20,
+    });
+    const pool: { query: (text: string, values: unknown[]) => Promise<unknown> } = (
+      db as unknown as { pool: { query: (text: string, values: unknown[]) => Promise<unknown> } }
+    ).pool;
     await pool.query('UPDATE history_jobs SET cursor_mid = NULL WHERE id = $1', [job.id]);
-    const originalOldest = db.messages.oldestMessageId.bind(db.messages);
-    let archiveReads = 0;
+    const originalOldest: (accountId: string, groupId: string) => Promise<string | undefined> =
+      db.messages.oldestMessageId.bind(db.messages);
+    let archiveReads: number = 0;
     db.messages.oldestMessageId = async (...args) => {
       archiveReads++;
       return originalOldest(...args);
     };
-    const gateway = new ScriptedWeiboGateway([{ messages: [] }]);
+    const gateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([{ messages: [] }]);
     await runHistoryJobQuantum(ctx(gateway));
     assert.equal(archiveReads, 1);
     assert.equal(gateway.requests[0]?.maxMid, '0');
@@ -1041,11 +1241,14 @@ describe('runHistoryJobQuantum characterization', () => {
       rawJson: {},
     });
     await db.groups.createSession(account.id, 'group-1', '300', '100');
-    const job = await db.groups.enqueueBackfillJob(account.id, 'group-1', { requestCount: 20 });
-    const gateway = new ScriptedWeiboGateway([{ messages: [] }]);
+    const job: HistoryJobRecord = await db.groups.enqueueBackfillJob(account.id, 'group-1', {
+      requestCount: 20,
+    });
+    const gateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([{ messages: [] }]);
 
-    const originalOldest = db.messages.oldestMessageId.bind(db.messages);
-    let archiveReads = 0;
+    const originalOldest: (accountId: string, groupId: string) => Promise<string | undefined> =
+      db.messages.oldestMessageId.bind(db.messages);
+    let archiveReads: number = 0;
     db.messages.oldestMessageId = async (...args) => {
       archiveReads++;
       return originalOldest(...args);
@@ -1054,7 +1257,9 @@ describe('runHistoryJobQuantum characterization', () => {
     assert.equal(archiveReads, 0, 'durable backfill progress avoids an archive minimum lookup');
 
     assert.equal(gateway.requests[0]?.maxMid, '100');
-    const updated = await db.groups.getHistoryJob(job.id);
+    const updated: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(
+      job.id,
+    );
     assert.equal(updated?.status, 'succeeded');
     assert.equal(updated?.completionReason, 'exhausted');
   });
@@ -1082,11 +1287,12 @@ describe('sweepDurationExpiredJobs', () => {
   // A running, unleased job whose duration budget elapsed while paused is the
   // exact shape that used to linger in 'running' forever behind an open breaker.
   async function makeRunningReleasedJob(durationSeconds: number): Promise<number> {
-    const job = await db.groups.enqueueBackfillJob(account.id, 'group-1', {
+    const job: HistoryJobRecord = await db.groups.enqueueBackfillJob(account.id, 'group-1', {
       requestCount: 20,
       durationSeconds,
     });
-    const claimed = await db.groups.claimDueHistoryJob(account.id, 'worker#sweep-test', 120);
+    const claimed: Awaited<ReturnType<typeof db.groups.claimDueHistoryJob>> =
+      await db.groups.claimDueHistoryJob(account.id, 'worker#sweep-test', 120);
     assert.ok(claimed);
     // Release keeps status='running' but clears the lease — the between-quanta state.
     await db.groups.releaseHistoryJob(
@@ -1098,16 +1304,21 @@ describe('sweepDurationExpiredJobs', () => {
   }
 
   test('finalizes an overdue, unleased running job as succeeded/duration and publishes it', async () => {
-    const jobId = await makeRunningReleasedJob(1);
-    const started = (await db.groups.getHistoryJob(jobId))!.startedAt!;
-    const publisher = createPublisherStub();
-    const now = started + 5; // past the 1s budget
+    const jobId: number = await makeRunningReleasedJob(1);
+    const started: number = (await db.groups.getHistoryJob(jobId))!.startedAt!;
+    const publisher: ReturnType<typeof createPublisherStub> = createPublisherStub();
+    const now: number = started + 5; // past the 1s budget
 
-    const swept = await sweepDurationExpiredJobs(db, publisher, account.id, now);
+    const swept: Awaited<ReturnType<typeof sweepDurationExpiredJobs>> = await sweepDurationExpiredJobs(
+      db,
+      publisher,
+      account.id,
+      now,
+    );
 
     assert.equal(swept.length, 1);
     assert.equal(swept[0]?.id, jobId);
-    const updated = await db.groups.getHistoryJob(jobId);
+    const updated: Awaited<ReturnType<typeof db.groups.getHistoryJob>> = await db.groups.getHistoryJob(jobId);
     assert.equal(updated?.status, 'succeeded');
     assert.equal(updated?.completionReason, 'duration');
     assert.ok((updated?.finishedAt ?? 0) >= started);
@@ -1116,32 +1327,40 @@ describe('sweepDurationExpiredJobs', () => {
   });
 
   test('leaves a running job that is still within its duration budget untouched', async () => {
-    const jobId = await makeRunningReleasedJob(3600);
+    const jobId: number = await makeRunningReleasedJob(3600);
 
-    const swept = await sweepDurationExpiredJobs(db, createPublisherStub(), account.id);
+    const swept: Awaited<ReturnType<typeof sweepDurationExpiredJobs>> = await sweepDurationExpiredJobs(
+      db,
+      createPublisherStub(),
+      account.id,
+    );
 
     assert.equal(swept.length, 0);
     assert.equal((await db.groups.getHistoryJob(jobId))?.status, 'running');
   });
 
   test('leaves an actively-leased overdue job to the quantum (no race)', async () => {
-    const job = await db.groups.enqueueBackfillJob(account.id, 'group-1', {
+    const job: HistoryJobRecord = await db.groups.enqueueBackfillJob(account.id, 'group-1', {
       requestCount: 20,
       durationSeconds: 1,
     });
     // Claim and hold the lease (do not release) — a worker is actively on it.
     await db.groups.claimDueHistoryJob(account.id, 'worker#sweep-test', 120);
-    const now = Math.floor(Date.now() / 1000) + 5; // past the 1s budget, but lease is fresh
+    const now: number = Math.floor(Date.now() / 1000) + 5; // past the 1s budget, but lease is fresh
 
-    const swept = await db.groups.expireOverdueDurationJobs(account.id, now);
+    const swept: Awaited<ReturnType<typeof db.groups.expireOverdueDurationJobs>> =
+      await db.groups.expireOverdueDurationJobs(account.id, now);
 
     assert.equal(swept.length, 0);
     assert.equal((await db.groups.getHistoryJob(job.id))?.status, 'running');
   });
 
   test('ignores jobs with no duration budget', async () => {
-    const job = await db.groups.enqueueBackfillJob(account.id, 'group-1', { requestCount: 20 }); // durationSeconds defaults to 0
-    const claimed = await db.groups.claimDueHistoryJob(account.id, 'worker#sweep-test', 120);
+    const job: HistoryJobRecord = await db.groups.enqueueBackfillJob(account.id, 'group-1', {
+      requestCount: 20,
+    }); // durationSeconds defaults to 0
+    const claimed: Awaited<ReturnType<typeof db.groups.claimDueHistoryJob>> =
+      await db.groups.claimDueHistoryJob(account.id, 'worker#sweep-test', 120);
     assert.ok(claimed);
     await db.groups.releaseHistoryJob(
       job.id,
@@ -1149,7 +1368,11 @@ describe('sweepDurationExpiredJobs', () => {
       { nextRunAt: 0, nextRunDelaySeconds: 6 },
     );
 
-    const swept = await sweepDurationExpiredJobs(db, createPublisherStub(), account.id);
+    const swept: Awaited<ReturnType<typeof sweepDurationExpiredJobs>> = await sweepDurationExpiredJobs(
+      db,
+      createPublisherStub(),
+      account.id,
+    );
 
     assert.equal(swept.length, 0);
     assert.equal((await db.groups.getHistoryJob(job.id))?.status, 'running');
@@ -1177,13 +1400,18 @@ describe('catch-up requeue scheduling', () => {
 
   test('clock-skew repair preserves the reconciler maximum catch-up backoff', async () => {
     await db.groups.createSession(account.id, 'group-1', '150', '100');
-    const openSession = await db.groups.createSession(account.id, 'group-1', '300', '250');
-    const pool = (
+    const openSession: Awaited<ReturnType<typeof db.groups.createSession>> = await db.groups.createSession(
+      account.id,
+      'group-1',
+      '300',
+      '250',
+    );
+    const pool: { query: (text: string, values?: unknown[]) => Promise<unknown> } = (
       db as unknown as { pool: { query: (text: string, values?: unknown[]) => Promise<unknown> } }
     ).pool;
-    const now = await db.groups.currentEpoch();
+    const now: number = await db.groups.currentEpoch();
 
-    for (let index = 0; index < 8; index += 1) {
+    for (let index: number = 0; index < 8; index += 1) {
       await pool.query(
         `INSERT INTO history_jobs (
           account_id, group_id, status, job_kind, request_count, requested_pages,
@@ -1195,11 +1423,22 @@ describe('catch-up requeue scheduling', () => {
       );
     }
 
-    const queued = await reconcileOpenGapCatchups(db, createPublisherStub(), account.id, 20, log);
+    const queued: Awaited<ReturnType<typeof reconcileOpenGapCatchups>> = await reconcileOpenGapCatchups(
+      db,
+      createPublisherStub(),
+      account.id,
+      20,
+      log,
+    );
     assert.equal(queued.length, 1);
     assert.ok((queued[0]?.nextRunAt ?? 0) >= now + 3_800);
 
-    const repaired = await sweepClockSkewedJobs(db, createPublisherStub(), account.id, now);
+    const repaired: Awaited<ReturnType<typeof sweepClockSkewedJobs>> = await sweepClockSkewedJobs(
+      db,
+      createPublisherStub(),
+      account.id,
+      now,
+    );
 
     assert.equal(
       repaired.some((job) => job.id === queued[0]?.id),

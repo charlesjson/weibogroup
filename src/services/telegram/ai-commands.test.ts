@@ -18,7 +18,14 @@ test('parses valid daily date/profile forms and rejects invalid calendar dates',
 });
 
 test('Telegram AI commands select profiles and snapshot a read-only daily submission', async () => {
-  const profiles = [
+  const profiles: {
+    id: string;
+    ownerUserId: string;
+    name: string;
+    promptOverlay: string;
+    version: number;
+    isDefault: boolean;
+  }[] = [
     {
       id: 'p1',
       ownerUserId: 'owner',
@@ -110,11 +117,19 @@ test('Telegram AI commands select profiles and snapshot a read-only daily submis
       },
     },
     groups: { currentEpoch: async () => Math.floor(Date.now() / 1000) },
+  } satisfies {
+    aiPromptProfiles: Partial<
+      Record<keyof ChatDatabase['aiPromptProfiles'], (...args: never[]) => Promise<unknown>>
+    >;
+    aiPublications: Partial<
+      Record<keyof ChatDatabase['aiPublications'], (...args: never[]) => Promise<unknown>>
+    >;
+    groups: Pick<ChatDatabase['groups'], 'currentEpoch'>;
   };
   const fakeDb = fakeDbShape as unknown as ChatDatabase;
   const fakeConfig = { timezone: 'UTC' } as unknown as AppConfig;
   const context = { db: fakeDb, config: fakeConfig } as unknown as AiAnalysisContext;
-  const service = new TelegramAiCommandService(
+  const service: TelegramAiCommandService = new TelegramAiCommandService(
     fakeDb,
     fakeConfig,
     context,
@@ -143,7 +158,7 @@ test('Telegram AI commands select profiles and snapshot a read-only daily submis
       },
     },
   );
-  const listing = await service.profiles({
+  const listing: string = await service.profiles({
     ownerUserId: 'owner',
     channelConfigId: 1,
     chatId: 'chat',
@@ -186,8 +201,8 @@ test('Telegram AI commands select profiles and snapshot a read-only daily submis
     { ownerUserId: 'owner', channelConfigId: 1, chatId: 'chat', locale: 'zh-CN' },
     '2026-08-13 3',
   );
-  const countBeforeInvalid = submissions.length;
-  const invalidResult = await service.daily(
+  const countBeforeInvalid: number = submissions.length;
+  const invalidResult: string = await service.daily(
     { ownerUserId: 'owner', channelConfigId: 1, chatId: 'chat', locale: 'zh-CN' },
     'Missing',
   );
@@ -197,14 +212,14 @@ test('Telegram AI commands select profiles and snapshot a read-only daily submis
     submissions.map((input) => input.promptProfileId),
     ['p2', 'p1', 'p3', 'p3'],
   );
-  const expected = [
+  const expected: { id: string; name: string; version: number; text: string }[] = [
     { id: 'p2', name: 'Selected', version: 3, text: 'selected text' },
     { id: 'p1', name: 'Default', version: 1, text: 'default text' },
     { id: 'p3', name: 'One-time', version: 2, text: 'one-time text' },
     { id: 'p3', name: 'One-time', version: 2, text: 'one-time text' },
   ];
   submissions.forEach((input, index) => {
-    const profile = expected[index]!;
+    const profile: NonNullable<(typeof expected)[number]> = expected[index]!;
     assert.equal(input.allowSend, false);
     assert.equal(input.promptProfileId, profile.id);
     assert.equal(input.promptProfileName, profile.name);

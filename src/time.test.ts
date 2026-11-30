@@ -9,9 +9,15 @@ import {
 } from './time.js';
 
 test('bulk date formatting reuses formatters while preserving timezone and DST', () => {
-  const Original = Intl.DateTimeFormat;
-  let constructions = 0;
-  const spy = mock.method(
+  const Original: Intl.DateTimeFormatConstructor = Intl.DateTimeFormat;
+  let constructions: number = 0;
+  const spy: test.Mock<
+    | Intl.DateTimeFormatConstructor
+    | ((
+        locales?: Intl.LocalesArgument,
+        options?: Intl.DateTimeFormatOptions | undefined,
+      ) => Intl.DateTimeFormat)
+  > = mock.method(
     Intl,
     'DateTimeFormat',
     function (...args: ConstructorParameters<typeof Intl.DateTimeFormat>) {
@@ -20,7 +26,7 @@ test('bulk date formatting reuses formatters while preserving timezone and DST',
     },
   );
   try {
-    for (let i = 0; i < 100; i++) {
+    for (let i: number = 0; i < 100; i++) {
       assert.equal(
         formatZonedDateTime(Date.UTC(2026, 0, 1) / 1000, 'America/New_York'),
         '2025-12-31 19:00:00',
@@ -38,7 +44,7 @@ test('bulk date formatting reuses formatters while preserving timezone and DST',
   }
 });
 
-const TZ = 'Asia/Shanghai'; // fixed UTC+8, no DST
+const TZ = 'Asia/Shanghai' satisfies string; // fixed UTC+8, no DST
 
 function utc(y: number, mo: number, d: number, h: number, mi: number, s: number): number {
   return Date.UTC(y, mo - 1, d, h, mi, s) / 1000;

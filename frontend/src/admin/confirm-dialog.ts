@@ -26,7 +26,7 @@ export type ActiveConfirmDialog =
 export const activeConfirmDialog = ref<ActiveConfirmDialog | null>(null);
 
 function dismissPending(): void {
-  const current = activeConfirmDialog.value;
+  const current: typeof activeConfirmDialog.value = activeConfirmDialog.value;
   if (!current) return;
   activeConfirmDialog.value = null;
   if (current.mode === 'confirm') current.resolve(false);
@@ -63,7 +63,7 @@ export function cancelActiveConfirmDialog(): void {
 }
 
 export function submitActiveConfirmDialog(inputValue = ''): void {
-  const current = activeConfirmDialog.value;
+  const current: typeof activeConfirmDialog.value = activeConfirmDialog.value;
   if (!current) return;
   if (current.mode === 'prompt') {
     if (current.expectedValue !== undefined && inputValue !== current.expectedValue) return;

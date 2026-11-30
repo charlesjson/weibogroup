@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import CalendarDate from '../components/CalendarDate.vue';
 import { computed, ref, watch } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import type { Account, Group } from '../types';
 import AccountGroupFilter from './AccountGroupFilter.vue';
 import ExportJobsList from './ExportJobsList.vue';
@@ -13,19 +13,25 @@ defineProps<{
   accounts: Account[];
   groupsByAccount: Map<string, Group[]>;
 }>();
-const { locale } = useI18n({ useScope: 'global' });
+const { locale }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 
-const accountId = ref('');
-const groupId = ref('');
-const keyword = ref('');
-const fromDate = ref('');
-const toDate = ref('');
+const accountId = ref<string>('');
+const groupId = ref<string>('');
+const keyword = ref<string>('');
+const fromDate = ref<string>('');
+const toDate = ref<string>('');
 const format = ref<'csv' | 'xlsx' | 'json'>('xlsx');
-const exportRefreshKey = ref(0);
+const exportRefreshKey = ref<number>(0);
 const onQueued = (): void => {
   exportRefreshKey.value++;
 };
-const { submitting, feedback, feedbackIsError, clearFeedback, submit } = useExportSubmission(onQueued);
+const {
+  submitting,
+  feedback,
+  feedbackIsError,
+  clearFeedback,
+  submit,
+}: ReturnType<typeof useExportSubmission> = useExportSubmission(onQueued);
 
 watch([accountId, groupId, keyword, fromDate, toDate, format], clearFeedback);
 
@@ -35,7 +41,9 @@ const exportKeywordTerms = computed<string[]>(() =>
     .map((term) => term.trim())
     .filter(Boolean),
 );
-const exportHasFilters = computed(() => Boolean(keyword.value.trim() || fromDate.value || toDate.value));
+const exportHasFilters = computed<boolean>(() =>
+  Boolean(keyword.value.trim() || fromDate.value || toDate.value),
+);
 
 function resetExportFilters(): void {
   keyword.value = '';
@@ -44,12 +52,12 @@ function resetExportFilters(): void {
   format.value = 'xlsx';
 }
 
-const dateRangeInvalid = computed(() =>
+const dateRangeInvalid = computed<boolean>(() =>
   Boolean(fromDate.value && toDate.value && toDate.value < fromDate.value),
 );
 
 async function onSubmit(): Promise<void> {
-  const validationError =
+  const validationError: 'admin.ui.exportRequired' | 'admin.ui.dateRangeInvalid' | undefined =
     !accountId.value || !groupId.value
       ? 'admin.ui.exportRequired'
       : dateRangeInvalid.value
@@ -78,28 +86,28 @@ interface SenderOption {
   msgCount: number;
 }
 
-const userAccountId = ref('');
-const userGroupId = ref('');
-const senderUid = ref('');
-const senderQuery = ref('');
+const userAccountId = ref<string>('');
+const userGroupId = ref<string>('');
+const senderUid = ref<string>('');
+const senderQuery = ref<string>('');
 const senderOptions = ref<SenderOption[]>([]);
-const sendersLoading = ref(false);
-const sendersError = ref('');
-const manualUidMode = ref(false);
-const manualUid = ref('');
-const userFromDate = ref('');
-const userToDate = ref('');
+const sendersLoading = ref<boolean>(false);
+const sendersError = ref<string>('');
+const manualUidMode = ref<boolean>(false);
+const manualUid = ref<string>('');
+const userFromDate = ref<string>('');
+const userToDate = ref<string>('');
 const {
   submitting: userSubmitting,
   feedback: userFeedback,
   feedbackIsError: userFeedbackIsError,
   clearFeedback: clearUserFeedback,
   submit: submitUser,
-} = useExportSubmission(onQueued);
+}: ReturnType<typeof useExportSubmission> = useExportSubmission(onQueued);
 
-let senderLoadGeneration = 0;
+let senderLoadGeneration: number = 0;
 
-const userDateRangeInvalid = computed(() =>
+const userDateRangeInvalid = computed<boolean>(() =>
   Boolean(userFromDate.value && userToDate.value && userToDate.value < userFromDate.value),
 );
 
@@ -109,7 +117,7 @@ const effectiveSenderUid = computed<string>(() => {
 });
 
 const filteredSenders = computed<SenderOption[]>(() => {
-  const query = senderQuery.value.trim().toLowerCase();
+  const query: string = senderQuery.value.trim().toLowerCase();
   if (!query) return senderOptions.value;
   return senderOptions.value.filter(
     (option) =>
@@ -128,9 +136,9 @@ watch([userAccountId, userGroupId], () => {
 watch([senderUid, manualUid, manualUidMode, userFromDate, userToDate], clearUserFeedback);
 
 async function loadSenders(): Promise<void> {
-  const accountId = userAccountId.value;
-  const groupId = userGroupId.value;
-  const generation = ++senderLoadGeneration;
+  const accountId: string = userAccountId.value;
+  const groupId: string = userGroupId.value;
+  const generation: number = ++senderLoadGeneration;
   if (!accountId || !groupId) {
     senderOptions.value = [];
     sendersLoading.value = false;
@@ -139,12 +147,12 @@ async function loadSenders(): Promise<void> {
   sendersLoading.value = true;
   sendersError.value = '';
   try {
-    const params = new URLSearchParams({ accountId });
+    const params: URLSearchParams = new URLSearchParams({ accountId });
     if (groupId) params.set('groupId', groupId);
     const users = await statsUsers<SenderOption>(params);
     if (generation !== senderLoadGeneration) return;
     senderOptions.value = users.filter((user) => user.uid);
-  } catch (error) {
+  } catch (error: unknown) {
     if (generation !== senderLoadGeneration) return;
     senderOptions.value = [];
     sendersError.value = localizedError(error, 'admin.ui.userStatsLoadFailed');
@@ -154,12 +162,16 @@ async function loadSenders(): Promise<void> {
 }
 
 function senderLabel(option: SenderOption): string {
-  const name = option.screenName ?? '';
+  const name: string = option.screenName ?? '';
   return name ? `${name} (${option.uid}) · ${option.msgCount}` : `${option.uid} · ${option.msgCount}`;
 }
 
 async function onUserSubmit(): Promise<void> {
-  const validationError =
+  const validationError:
+    | 'admin.ui.exportRequired'
+    | 'admin.ui.dateRangeInvalid'
+    | 'admin.ui.userExportSenderRequired'
+    | undefined =
     !userAccountId.value || !userGroupId.value
       ? 'admin.ui.exportRequired'
       : !effectiveSenderUid.value

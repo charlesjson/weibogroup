@@ -1,4 +1,4 @@
-import { check, integer, jsonb, pgTable } from 'drizzle-orm/pg-core';
+import { check, integer, jsonb, pgTable, type AnyPgTable } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
 // Migration-only inventory. Removing a feature from runtime must not make the
@@ -15,4 +15,4 @@ export const retainedMarketDataSettings = pgTable(
     check('market_data_settings_singleton_check', sql`${t.id} = 1`),
     check('market_data_settings_enabled_check', sql`${t.enabled} in (0, 1)`),
   ],
-);
+) satisfies AnyPgTable;

@@ -9,11 +9,12 @@ import { MessagesRepo } from './messages.js';
 import { QuoteRepairRepo } from './quote-repairs.js';
 import { persistMessagesAtomically } from '../../services/collector/messages.js';
 import { rawWeiboMessage } from '../../testing/fake-weibo.js';
+import type { QuoteResolutionMessage } from './message-quotes.js';
 
 test('acquisition commits without quote reads; durable repairs survive timeout and restart', async (t) => {
-  const db = await createTestDatabase({ poolMax: 2 });
-  const pool = (db as unknown as { pool: Pool }).pool;
-  const group = { accountId: 'a', id: 'g', name: 'Group' };
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase({ poolMax: 2 });
+  const pool: Pool = (db as unknown as { pool: Pool }).pool;
+  const group: { accountId: string; id: string; name: string } = { accountId: 'a', id: 'g', name: 'Group' };
   try {
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -21,18 +22,19 @@ test('acquisition commits without quote reads; durable repairs survive timeout a
       profileDir: '/tmp/quote-repair',
     });
     await db.groups.upsertGroup('a', 'g', 'Group');
-    const original = MessagesRepo.prototype.resolveQuotesForBatch;
-    let calls = 0;
+    const original: typeof MessagesRepo.prototype.resolveQuotesForBatch =
+      MessagesRepo.prototype.resolveQuotesForBatch;
+    let calls: number = 0;
     const slow = t.mock.method(
       MessagesRepo.prototype,
       'resolveQuotesForBatch',
       async function (this: MessagesRepo, ...args: Parameters<typeof original>) {
         calls++;
-        const repoDb = (this as unknown as { db: NodePgDatabase }).db;
+        const repoDb: NodePgDatabase<Record<string, never>> = (this as unknown as { db: NodePgDatabase }).db;
         await repoDb.execute(sql`SELECT pg_sleep(0.2)`);
         return original.apply(this, args);
       },
-    );
+    ) satisfies typeof MessagesRepo.prototype.resolveQuotesForBatch;
     await persistMessagesAtomically(
       db,
       group,
@@ -47,7 +49,7 @@ test('acquisition commits without quote reads; durable repairs survive timeout a
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM messages')).rows[0].n, 2);
     assert.equal((await db.alerts.claimPendingAlertEvents(10)).length, 2);
     assert.ok((await db.groups.getState('a', 'g')).lastPollAt);
-    const restartedWorker = new QuoteRepairRepo(drizzle(pool));
+    const restartedWorker: QuoteRepairRepo = new QuoteRepairRepo(drizzle(pool));
     assert.deepEqual(await restartedWorker.runBatch(20, 25), { repaired: 0, deferred: 2 });
     assert.equal(calls, 1);
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM messages')).rows[0].n, 2);
@@ -69,8 +71,8 @@ test('acquisition commits without quote reads; durable repairs survive timeout a
 });
 
 test('failed multi-message repair batches split so affordable individual jobs make progress', async (t) => {
-  const db = await createTestDatabase();
-  const pool = (db as unknown as { pool: Pool }).pool;
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
+  const pool: Pool = (db as unknown as { pool: Pool }).pool;
   try {
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -86,7 +88,7 @@ test('failed multi-message repair batches split so affordable individual jobs ma
       MessagesRepo.prototype,
       'resolveQuotesForBatch',
       async (...args: Parameters<MessagesRepo['resolveQuotesForBatch']>) => {
-        const batch = args[2];
+        const batch: QuoteResolutionMessage[] = args[2];
         sizes.push(batch.length);
         if (batch.length > 1) throw new Error('Quote repair time budget exceeded');
         return { forwardLinked: 0, reverseLinked: 0 };
@@ -102,8 +104,8 @@ test('failed multi-message repair batches split so affordable individual jobs ma
 });
 
 test('repair completion cannot erase a newer acquisition request', async (t) => {
-  const db = await createTestDatabase({ poolMax: 2 });
-  const pool = (db as unknown as { pool: Pool }).pool;
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase({ poolMax: 2 });
+  const pool: Pool = (db as unknown as { pool: Pool }).pool;
   try {
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -119,7 +121,8 @@ test('repair completion cannot erase a newer acquisition request', async (t) => 
       content: 'source',
     });
     await db.quoteRepairs.enqueue('a', 'g', ['1']);
-    const original = MessagesRepo.prototype.resolveQuotesForBatch;
+    const original: typeof MessagesRepo.prototype.resolveQuotesForBatch =
+      MessagesRepo.prototype.resolveQuotesForBatch;
     const mock = t.mock.method(
       MessagesRepo.prototype,
       'resolveQuotesForBatch',
@@ -127,7 +130,7 @@ test('repair completion cannot erase a newer acquisition request', async (t) => 
         await db.quoteRepairs.enqueue('a', 'g', ['1']);
         return original.apply(this, args);
       },
-    );
+    ) satisfies typeof MessagesRepo.prototype.resolveQuotesForBatch;
     await db.quoteRepairs.runBatch();
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM quote_repair_jobs')).rows[0].n, 1);
     mock.mock.restore();

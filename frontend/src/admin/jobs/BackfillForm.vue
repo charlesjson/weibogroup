@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import type { Account, Group } from '../../types';
 import { listAccountGroups } from '../../api/accounts';
 import { startBackfill } from '../../api/jobs';
@@ -13,18 +13,18 @@ const emit = defineEmits<{
   started: [];
 }>();
 
-const accountId = ref('');
-const groupId = ref('');
+const accountId = ref<string>('');
+const groupId = ref<string>('');
 const groups = ref<Group[]>([]);
-const busy = ref(false);
-const message = ref('');
-const messageIsError = ref(false);
-const requestCount = ref(20);
-const intervalSeconds = ref(6);
-const durationMinutes = ref(0);
-const { t } = useI18n({ useScope: 'global' });
+const busy = ref<boolean>(false);
+const message = ref<string>('');
+const messageIsError = ref<boolean>(false);
+const requestCount = ref<number>(20);
+const intervalSeconds = ref<number>(6);
+const durationMinutes = ref<number>(0);
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 
-const configValid = computed(
+const configValid = computed<boolean>(
   () =>
     Number.isInteger(requestCount.value) &&
     requestCount.value >= 1 &&
@@ -65,7 +65,7 @@ async function start(): Promise<void> {
     });
     message.value = t('admin.ui.backfillStarted');
     emit('started');
-  } catch (err) {
+  } catch (err: unknown) {
     message.value = localizedError(err, 'admin.ui.startFailed');
     messageIsError.value = true;
   } finally {

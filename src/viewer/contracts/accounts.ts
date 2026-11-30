@@ -69,7 +69,7 @@ export const listManagedAccountsContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const createManagedAccountContract = defineRouteContract({
   method: 'POST',
@@ -86,7 +86,7 @@ export const createManagedAccountContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const updateManagedAccountContract = defineRouteContract({
   method: 'PATCH',
@@ -102,7 +102,7 @@ export const updateManagedAccountContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 function accountLifecycleContract(path: string): RouteContract {
   return defineRouteContract({
@@ -116,10 +116,10 @@ function accountLifecycleContract(path: string): RouteContract {
   });
 }
 
-export const archiveManagedAccountContract = accountLifecycleContract(
+export const archiveManagedAccountContract: RouteContract = accountLifecycleContract(
   '/api/admin/accounts/:accountId/archive',
 );
-export const restoreManagedAccountContract = accountLifecycleContract(
+export const restoreManagedAccountContract: RouteContract = accountLifecycleContract(
   '/api/admin/accounts/:accountId/restore',
 );
 
@@ -157,7 +157,7 @@ export const deleteManagedAccountContract = defineRouteContract({
       409: apiErrorSchema,
     },
   },
-});
+}) satisfies RouteContract;
 
 export const updateGroupTrackingContract = defineRouteContract({
   method: 'PATCH',
@@ -170,7 +170,7 @@ export const updateGroupTrackingContract = defineRouteContract({
     },
     body: { type: 'object', required: ['tracked'], properties: { tracked: { type: 'boolean' } } },
   },
-});
+}) satisfies RouteContract;
 
 export const updateGroupOrderContract = defineRouteContract({
   method: 'PATCH',
@@ -183,7 +183,7 @@ export const updateGroupOrderContract = defineRouteContract({
       properties: { groupIds: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } } },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const updateAccountOrderContract = defineRouteContract({
   method: 'PATCH',
@@ -198,7 +198,7 @@ export const updateAccountOrderContract = defineRouteContract({
     },
     response: { 200: okResponseSchema, 409: apiErrorSchema },
   },
-});
+}) satisfies RouteContract;
 
 export const accountContracts = [
   listManagedAccountsContract,

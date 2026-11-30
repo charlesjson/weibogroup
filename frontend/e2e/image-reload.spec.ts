@@ -1,7 +1,7 @@
 import { expect, test } from 'playwright/test';
 import { installMockApi, messages } from './support/mock-api';
 
-const pixel = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
+const pixel: Buffer<ArrayBuffer> = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
 
 test('retries a failed image, shows loading, and restores its preview without opening the lightbox', async ({
   page,
@@ -25,7 +25,7 @@ test('retries a failed image, shows loading, and restores its preview without op
       }),
   );
   let release: (() => void) | undefined;
-  let requests = 0;
+  let requests: number = 0;
   const retryPending = new Promise<void>((resolve) => {
     release = resolve;
   });
@@ -37,9 +37,12 @@ test('retries a failed image, shows loading, and restores its preview without op
     return route.fulfill({ contentType: 'image/gif', body: pixel });
   });
   await page.goto('/');
-  const message = page.locator('#message-1001');
+  const message: ReturnType<typeof page.locator> = page.locator('#message-1001');
   await expect(message.locator('.asset-missing')).toContainText('图片已过期或不可用');
-  const retry = message.getByRole('button', { name: '重新加载', exact: true });
+  const retry: ReturnType<typeof message.getByRole> = message.getByRole('button', {
+    name: '重新加载',
+    exact: true,
+  });
   await retry.click();
   await expect(retry).toBeDisabled();
   await expect(message.locator('.asset-missing')).toContainText('正在加载图片');
@@ -62,18 +65,21 @@ test('keeps retry available after another failure and changes the request URL fo
     return route.fulfill({ status: 404, body: 'unavailable' });
   });
   await page.goto('/');
-  const message = page.locator('#message-1001');
-  const retry = message.getByRole('button', { name: '重新加载', exact: true });
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const message: ReturnType<typeof page.locator> = page.locator('#message-1001');
+  const retry: ReturnType<typeof message.getByRole> = message.getByRole('button', {
+    name: '重新加载',
+    exact: true,
+  });
+  for (let attempt: number = 0; attempt < 2; attempt++) {
     await expect(retry).toBeEnabled();
-    const count = requestUrls.length;
+    const count: number = requestUrls.length;
     await retry.press('Enter');
     await expect.poll(() => requestUrls.length).toBeGreaterThan(count);
     await expect(retry).toBeEnabled();
     await expect(message.locator('.asset-missing')).toContainText('图片已过期或不可用');
     await expect(page.locator('.lightbox-overlay')).toHaveCount(0);
   }
-  const retries = requestUrls.filter((url) => new URL(url).searchParams.has('refresh'));
+  const retries: string[] = requestUrls.filter((url) => new URL(url).searchParams.has('refresh'));
   expect(retries).toHaveLength(2);
   expect(new Set(retries).size).toBe(2);
 });

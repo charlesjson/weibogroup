@@ -1,5 +1,5 @@
 import { imageQuerySchema } from '../../http/image-payload.js';
-import { apiErrorSchema, defineAiRouteContract } from './common.js';
+import { apiErrorSchema, defineAiRouteContract, type RouteContract } from './common.js';
 export type { MessageImageKey } from '../../http/image-payload.js';
 export const getMessageImageContract = defineAiRouteContract('getMessageImage', {
   method: 'GET',
@@ -56,5 +56,5 @@ export const getMessageImageContract = defineAiRouteContract('getMessageImage', 
       },
     },
   },
-});
+}) satisfies RouteContract;
 export const imageAiContracts = [getMessageImageContract] as const;

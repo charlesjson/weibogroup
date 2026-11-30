@@ -35,7 +35,7 @@ function fakeLeaseDb(overrides: { acquired?: boolean; configId?: string | null }
     async releaseAccountLease(...args: unknown[]) {
       calls.push({ method: 'releaseAccountLease', args });
     },
-  };
+  } satisfies VerificationLeaseDb['accounts'];
   return { db: { accounts }, calls };
 }
 
@@ -49,7 +49,7 @@ describe('verify-range-cookies', () => {
       },
     };
 
-    const cursor = await selectVerificationStartCursor(pool, 'acc', 'group', 1_783_671_999);
+    const cursor: string = await selectVerificationStartCursor(pool, 'acc', 'group', 1_783_671_999);
 
     assert.equal(cursor, 'cursor-above-range');
     assert.deepEqual(calls[0]?.params, ['acc', 'group', 1_783_671_999]);
@@ -69,38 +69,55 @@ describe('verify-range-cookies', () => {
   });
 
   test('acquires the account lease keyed on configId and wires renew/release to the same key+owner', async () => {
-    const { db, calls } = fakeLeaseDb({ configId: 'cfg-1' });
+    const { db, calls }: ReturnType<typeof fakeLeaseDb> = fakeLeaseDb({ configId: 'cfg-1' });
 
-    const lease = await acquireVerificationLease(db, 'acc-1');
+    const lease: Awaited<ReturnType<typeof acquireVerificationLease>> = await acquireVerificationLease(
+      db,
+      'acc-1',
+    );
 
     assert.ok(lease);
     assert.equal(lease.leaseKey, 'cfg-1');
     assert.match(lease.owner, /:verify-range$/);
-    const acquire = calls.find((call) => call.method === 'acquireAccountLease');
+    const acquire: { method: string; args: unknown[] } | undefined = calls.find(
+      (call) => call.method === 'acquireAccountLease',
+    );
     assert.deepEqual(acquire?.args.slice(0, 2), ['cfg-1', lease.owner]);
 
     await lease.renew();
     await lease.release();
-    const renew = calls.find((call) => call.method === 'renewAccountLease');
-    const release = calls.find((call) => call.method === 'releaseAccountLease');
+    const renew: { method: string; args: unknown[] } | undefined = calls.find(
+      (call) => call.method === 'renewAccountLease',
+    );
+    const release: { method: string; args: unknown[] } | undefined = calls.find(
+      (call) => call.method === 'releaseAccountLease',
+    );
     assert.deepEqual(renew?.args.slice(0, 2), ['cfg-1', lease.owner]);
     assert.deepEqual(release?.args, ['cfg-1', lease.owner]);
   });
 
   test('falls back to accountId as the lease key when the account has no configId', async () => {
-    const { db, calls } = fakeLeaseDb({ configId: null });
+    const { db, calls }: ReturnType<typeof fakeLeaseDb> = fakeLeaseDb({ configId: null });
 
-    const lease = await acquireVerificationLease(db, 'acc-2');
+    const lease: Awaited<ReturnType<typeof acquireVerificationLease>> = await acquireVerificationLease(
+      db,
+      'acc-2',
+    );
 
     assert.equal(lease?.leaseKey, 'acc-2');
-    const acquire = calls.find((call) => call.method === 'acquireAccountLease');
+    const acquire: { method: string; args: unknown[] } | undefined = calls.find(
+      (call) => call.method === 'acquireAccountLease',
+    );
     assert.equal(acquire?.args[0], 'acc-2');
   });
 
   test('returns undefined without walking when the lease is held elsewhere', async () => {
-    const { db, calls } = fakeLeaseDb({ acquired: false });
+    const { db, calls }: ReturnType<typeof fakeLeaseDb> = fakeLeaseDb({ acquired: false });
 
-    const lease = await acquireVerificationLease(db, 'acc-3');
+    const lease: Awaited<ReturnType<typeof acquireVerificationLease>> = await acquireVerificationLease(
+      db,
+      'acc-3',
+    );
 
     assert.equal(lease, undefined);
     assert.equal(calls.filter((call) => call.method === 'releaseAccountLease').length, 0);
@@ -118,9 +135,9 @@ describe('verify-range-cookies', () => {
   });
 
   test('retries transient page fetches with backoff and renews the lease between attempts', async () => {
-    let calls = 0;
-    let renewals = 0;
-    const result = await queryPageWithRetry(
+    let calls: number = 0;
+    let renewals: number = 0;
+    const result: string = await queryPageWithRetry(
       async () => {
         calls += 1;
         if (calls < 3) throw new TypeError('fetch failed');
@@ -138,7 +155,7 @@ describe('verify-range-cookies', () => {
   });
 
   test('gives up after exhausting retries and rethrows non-transient errors immediately', async () => {
-    let transientCalls = 0;
+    let transientCalls: number = 0;
     await assert.rejects(
       queryPageWithRetry(
         async () => {
@@ -152,7 +169,7 @@ describe('verify-range-cookies', () => {
     );
     assert.equal(transientCalls, 2);
 
-    let authCalls = 0;
+    let authCalls: number = 0;
     await assert.rejects(
       queryPageWithRetry(
         async () => {
@@ -168,7 +185,7 @@ describe('verify-range-cookies', () => {
   });
 
   test('aborts the retry loop when the lease cannot be renewed during backoff', async () => {
-    let calls = 0;
+    let calls: number = 0;
     await assert.rejects(
       queryPageWithRetry(
         async () => {

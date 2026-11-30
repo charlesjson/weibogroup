@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onBeforeUnmount } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import { localizedError } from '../utils/api';
 import {
   cancelOnboardingSession,
@@ -13,7 +13,7 @@ import {
 
 const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ (e: 'close'): void; (e: 'added', accountId: string): void }>();
-const { t } = useI18n({ useScope: 'global' });
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 
 interface Session {
   id: number;
@@ -38,19 +38,19 @@ interface VerificationPoint {
 type Step = 'choose' | 'sms-phone' | 'progress';
 
 const step = ref<Step>('choose');
-const label = ref('');
-const phone = ref('');
-const code = ref('');
+const label = ref<string>('');
+const phone = ref<string>('');
+const code = ref<string>('');
 const session = ref<Session | null>(null);
-const errorMsg = ref('');
-const busy = ref(false);
+const errorMsg = ref<string>('');
+const busy = ref<boolean>(false);
 const verificationDrag = ref<{ pointerId: number; points: VerificationPoint[]; moved: boolean } | null>(null);
-const nowSec = ref(Math.floor(Date.now() / 1000));
+const nowSec = ref<number>(Math.floor(Date.now() / 1000));
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 let pollController: AbortController | undefined;
 let cooldownTimer: ReturnType<typeof setInterval> | null = null;
 
-const statusText = computed(
+const statusText = computed<Record<string, string>>(
   (): Record<string, string> => ({
     pending: t('admin.ui.onboarding.pending'),
     launching: t('admin.ui.onboarding.launching'),
@@ -64,8 +64,8 @@ const statusText = computed(
   }),
 );
 
-const resendCooldownSeconds = computed(() => {
-  const requestedAt = session.value?.codeRequestedAt ?? 0;
+const resendCooldownSeconds = computed<number>(() => {
+  const requestedAt: number = session.value?.codeRequestedAt ?? 0;
   if (!requestedAt) return 0;
   return Math.max(0, requestedAt + 60 - nowSec.value);
 });
@@ -91,7 +91,7 @@ watch(
   },
 );
 
-const resendLabel = computed(() =>
+const resendLabel = computed<string>(() =>
   resendCooldownSeconds.value > 0
     ? t('admin.ui.onboarding.resendIn', { count: resendCooldownSeconds.value })
     : t('admin.ui.onboarding.resendCode'),
@@ -120,7 +120,7 @@ function reset(): void {
 
 async function startPolling(id: number): Promise<void> {
   stopPolling();
-  const controller = new AbortController();
+  const controller: AbortController = new AbortController();
   pollController = controller;
   const poll = async (): Promise<void> => {
     try {
@@ -134,7 +134,7 @@ async function startPolling(id: number): Promise<void> {
         stopPolling();
         errorMsg.value = statusText.value[data.session.status] || t('admin.ui.onboarding.failed');
       }
-    } catch (err) {
+    } catch (err: unknown) {
       if (!controller.signal.aborted) errorMsg.value = localizedError(err, 'admin.ui.onboarding.failed');
     } finally {
       if (!controller.signal.aborted && props.open) pollTimer = setTimeout(poll, 2000);
@@ -154,7 +154,7 @@ async function beginQr(): Promise<void> {
     session.value = data.session;
     step.value = 'progress';
     await startPolling(data.session.id);
-  } catch (err) {
+  } catch (err: unknown) {
     errorMsg.value = localizedError(err, 'admin.ui.onboarding.failed');
   } finally {
     busy.value = false;
@@ -177,7 +177,7 @@ async function beginSms(): Promise<void> {
     session.value = data.session;
     step.value = 'progress';
     await startPolling(data.session.id);
-  } catch (err) {
+  } catch (err: unknown) {
     errorMsg.value = localizedError(err, 'admin.ui.onboarding.failed');
   } finally {
     busy.value = false;
@@ -194,7 +194,7 @@ async function submitCode(): Promise<void> {
   try {
     await submitOnboardingCode(session.value.id, code.value.trim());
     code.value = '';
-  } catch (err) {
+  } catch (err: unknown) {
     errorMsg.value = localizedError(err, 'admin.ui.onboarding.failed');
   } finally {
     busy.value = false;
@@ -208,7 +208,7 @@ async function resendCode(): Promise<void> {
   try {
     const data = await resendOnboardingCode<{ session: Session }>(session.value.id);
     session.value = data.session;
-  } catch (err) {
+  } catch (err: unknown) {
     errorMsg.value = localizedError(err, 'admin.ui.onboarding.failed');
   } finally {
     busy.value = false;
@@ -218,7 +218,7 @@ async function resendCode(): Promise<void> {
 function verificationPoint(event: PointerEvent): VerificationPoint | null {
   const img = event.currentTarget as HTMLImageElement | null;
   if (!img) return null;
-  const rect = img.getBoundingClientRect();
+  const rect: DOMRect = img.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return null;
   return {
     xRatio: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
@@ -233,7 +233,7 @@ async function submitVerificationAction(action: Record<string, unknown>): Promis
   try {
     const data = await submitOnboardingVerificationAction<{ session: Session }>(session.value.id, action);
     session.value = data.session;
-  } catch (err) {
+  } catch (err: unknown) {
     errorMsg.value = localizedError(err, 'admin.ui.onboarding.failed');
   } finally {
     busy.value = false;
@@ -242,7 +242,7 @@ async function submitVerificationAction(action: Record<string, unknown>): Promis
 
 function onVerificationPointerDown(event: PointerEvent): void {
   if (!session.value || session.value.status !== 'awaiting_verification' || busy.value) return;
-  const point = verificationPoint(event);
+  const point: VerificationPoint | null = verificationPoint(event);
   if (!point) return;
   (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
   verificationDrag.value = { pointerId: event.pointerId, points: [point], moved: false };
@@ -250,12 +250,12 @@ function onVerificationPointerDown(event: PointerEvent): void {
 }
 
 function onVerificationPointerMove(event: PointerEvent): void {
-  const drag = verificationDrag.value;
+  const drag: typeof verificationDrag.value = verificationDrag.value;
   if (!drag || drag.pointerId !== event.pointerId) return;
-  const point = verificationPoint(event);
+  const point: VerificationPoint | null = verificationPoint(event);
   if (!point) return;
-  const last = drag.points[drag.points.length - 1];
-  const dist = Math.hypot(point.xRatio - last.xRatio, point.yRatio - last.yRatio);
+  const last: (typeof drag.points)[number] = drag.points[drag.points.length - 1];
+  const dist: number = Math.hypot(point.xRatio - last.xRatio, point.yRatio - last.yRatio);
   if (dist > 0.004) {
     drag.points.push(point);
     if (Math.hypot(point.xRatio - drag.points[0].xRatio, point.yRatio - drag.points[0].yRatio) > 0.015) {
@@ -266,10 +266,10 @@ function onVerificationPointerMove(event: PointerEvent): void {
 }
 
 async function onVerificationPointerUp(event: PointerEvent): Promise<void> {
-  const drag = verificationDrag.value;
+  const drag: typeof verificationDrag.value = verificationDrag.value;
   if (!drag || drag.pointerId !== event.pointerId) return;
   (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
-  const point = verificationPoint(event);
+  const point: VerificationPoint | null = verificationPoint(event);
   if (point) drag.points.push(point);
   verificationDrag.value = null;
   event.preventDefault();
@@ -277,7 +277,7 @@ async function onVerificationPointerUp(event: PointerEvent): Promise<void> {
   if (drag.moved && drag.points.length >= 2) {
     await submitVerificationAction({ type: 'drag', points: drag.points.slice(0, 80) });
   } else {
-    const click = point ?? drag.points[0];
+    const click: VerificationPoint = point ?? drag.points[0];
     await submitVerificationAction({ type: 'click', xRatio: click.xRatio, yRatio: click.yRatio });
   }
 }
@@ -313,7 +313,7 @@ async function close(): Promise<void> {
 }
 
 async function cancelActiveSession(): Promise<void> {
-  const active = session.value;
+  const active: typeof session.value = session.value;
   if (!active || ['success', 'failed', 'expired', 'canceled'].includes(active.status)) return;
   await cancelOnboardingSession(active.id).catch(() => undefined);
 }

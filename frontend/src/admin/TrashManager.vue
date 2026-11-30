@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import type { Account, Group } from '../types';
 import { listTrash, purgeTrash, restoreTrash, type MessageKey, type TrashMessage } from '../api/trash';
 import { formatNumber, formatTime } from '../utils/format';
@@ -10,20 +10,20 @@ import AccountGroupFilter from './AccountGroupFilter.vue';
 import { requestConfirm } from './confirm-dialog';
 
 const props = defineProps<{ accounts: Account[]; groupsByAccount: Map<string, Group[]> }>();
-const { t } = useI18n({ useScope: 'global' });
-const accountId = ref('');
-const groupId = ref('');
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
+const accountId = ref<string>('');
+const groupId = ref<string>('');
 const messages = ref<TrashMessage[]>([]);
-const total = ref(0);
-const page = ref(0);
-const loading = ref(false);
-const busy = ref(false);
-const errorMsg = ref('');
+const total = ref<number>(0);
+const page = ref<number>(0);
+const loading = ref<boolean>(false);
+const busy = ref<boolean>(false);
+const errorMsg = ref<string>('');
 const selected = ref<Set<string>>(new Set());
-const PAGE_SIZE = 50;
+const PAGE_SIZE = 50 satisfies number;
 
-const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)));
-const allPageSelected = computed(
+const totalPages = computed<number>(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)));
+const allPageSelected = computed<boolean>(
   () => messages.value.length > 0 && messages.value.every((message) => selected.value.has(keyOf(message))),
 );
 
@@ -35,48 +35,49 @@ function asKey(message: TrashMessage): MessageKey {
   return { accountId: message.accountId, groupId: message.groupId, messageId: message.messageId };
 }
 
-const request = createLatestTask({
-  load: (signal) =>
-    listTrash(
-      {
-        accountId: accountId.value || undefined,
-        groupId: groupId.value || undefined,
-        limit: PAGE_SIZE,
-        offset: page.value * PAGE_SIZE,
-      },
-      signal,
-    ),
-  commit: (result) => {
-    messages.value = result.messages;
-    total.value = result.total;
-    if (page.value >= totalPages.value) page.value = totalPages.value - 1;
-  },
-  error: (error) => {
-    messages.value = [];
-    total.value = 0;
-    errorMsg.value = localizedError(error, 'admin.ui.trash.loadFailed');
-  },
-  pending: (value) => {
-    loading.value = value;
-    if (value) {
-      errorMsg.value = '';
-      selected.value = new Set();
-    }
-  },
-});
-const load = request.run;
+const request: { run: () => Promise<void>; refresh: () => Promise<void>; cancel: () => void } =
+  createLatestTask({
+    load: (signal) =>
+      listTrash(
+        {
+          accountId: accountId.value || undefined,
+          groupId: groupId.value || undefined,
+          limit: PAGE_SIZE,
+          offset: page.value * PAGE_SIZE,
+        },
+        signal,
+      ),
+    commit: (result) => {
+      messages.value = result.messages;
+      total.value = result.total;
+      if (page.value >= totalPages.value) page.value = totalPages.value - 1;
+    },
+    error: (error) => {
+      messages.value = [];
+      total.value = 0;
+      errorMsg.value = localizedError(error, 'admin.ui.trash.loadFailed');
+    },
+    pending: (value) => {
+      loading.value = value;
+      if (value) {
+        errorMsg.value = '';
+        selected.value = new Set();
+      }
+    },
+  });
+const load: () => Promise<void> = request.run;
 onUnmounted(request.cancel);
 
 function toggle(message: TrashMessage): void {
-  const next = new Set(selected.value);
-  const key = keyOf(message);
+  const next: Set<string> = new Set(selected.value);
+  const key: string = keyOf(message);
   if (next.has(key)) next.delete(key);
   else next.add(key);
   selected.value = next;
 }
 
 function togglePage(): void {
-  const next = new Set(selected.value);
+  const next: Set<string> = new Set(selected.value);
   for (const message of messages.value) {
     if (allPageSelected.value) next.delete(keyOf(message));
     else next.add(keyOf(message));
@@ -89,13 +90,13 @@ function selectedKeys(): MessageKey[] {
 }
 
 async function restoreSelected(): Promise<void> {
-  const keys = selectedKeys();
+  const keys: MessageKey[] = selectedKeys();
   if (keys.length === 0) return;
   busy.value = true;
   try {
     await restoreTrash({ keys });
     await load();
-  } catch (error) {
+  } catch (error: unknown) {
     errorMsg.value = localizedError(error, 'admin.ui.trash.restoreFailed');
   } finally {
     busy.value = false;
@@ -103,7 +104,7 @@ async function restoreSelected(): Promise<void> {
 }
 
 async function purgeSelected(): Promise<void> {
-  const keys = selectedKeys();
+  const keys: MessageKey[] = selectedKeys();
   if (
     keys.length === 0 ||
     !(await requestConfirm(t('admin.ui.trash.confirmPurgeSelected', { count: keys.length })))
@@ -113,7 +114,7 @@ async function purgeSelected(): Promise<void> {
   try {
     await purgeTrash({ keys });
     await load();
-  } catch (error) {
+  } catch (error: unknown) {
     errorMsg.value = localizedError(error, 'admin.ui.trash.purgeFailed');
   } finally {
     busy.value = false;

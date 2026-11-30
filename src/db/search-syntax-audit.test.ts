@@ -19,10 +19,10 @@ interface Case {
 }
 
 test('search grammar matches an independent truth table across scopes and both page directions', async (t) => {
-  const db = await createTestDatabase();
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
   try {
     const samples: Sample[] = Array.from({ length: 32 }, (_, index) => {
-      const id = index + 1;
+      const id: number = index + 1;
       return {
         id,
         time: id % 7 === 0 ? null : id % 9,
@@ -87,12 +87,18 @@ test('search grammar matches an independent truth table across scopes and both p
       mediaType: 1,
       rawJson: {},
     });
-    const pool = (db as unknown as { pool: { query(text: string): Promise<unknown> } }).pool;
+    const pool: { query(text: string): Promise<unknown> } = (
+      db as unknown as { pool: { query(text: string): Promise<unknown> } }
+    ).pool;
     await pool.query("UPDATE messages SET is_deleted=1 WHERE message_id='deleted'");
-    const text = (term: string) => (row: Sample) =>
-      [row.content, row.uid, row.name, row.profile].some((value) => value?.includes(term));
-    const sender = (term: string) => (row: Sample) =>
-      [row.uid, row.name, row.profile].some((value) => value?.includes(term));
+    const text =
+      (term: string): ((row: Sample) => boolean) =>
+      (row: Sample) =>
+        [row.content, row.uid, row.name, row.profile].some((value) => value?.includes(term));
+    const sender =
+      (term: string): ((row: Sample) => boolean) =>
+      (row: Sample) =>
+        [row.uid, row.name, row.profile].some((value) => value?.includes(term));
     const atoms: Case[] = [
       { query: 'alpha', matches: text('alpha') },
       { query: 'beta', matches: text('beta') },
@@ -152,11 +158,14 @@ test('search grammar matches an independent truth table across scopes and both p
       { query: 'u2', matches: text('u2') },
     ];
     cases.push(...compoundCases);
-    const scopes = [{}, { fromTs: 2, toTs: 6 }];
+    const scopes: ({ fromTs?: undefined; toTs?: undefined } | { fromTs: number; toTs: number })[] = [
+      {},
+      { fromTs: 2, toTs: 6 },
+    ];
     for (const scope of scopes)
       for (const order of ['asc', 'desc'] as const)
         for (const example of cases) {
-          const expected = samples
+          const expected: string[] = samples
             .filter(
               (row) =>
                 example.matches(row) &&
@@ -167,17 +176,18 @@ test('search grammar matches an independent truth table across scopes and both p
             .map((row) => String(row.id));
           const actual: string[] = [];
           let cursor: MessagePageCursor | undefined;
-          for (let pageIndex = 0; pageIndex < 8; pageIndex++) {
-            const page = await db.messages.listMessagesPage({
-              ownerUserId: BOOTSTRAP_OWNER_ID,
-              accountId: 'syntax',
-              groupId: 'group',
-              search: example.query,
-              limit: 5,
-              order,
-              cursor,
-              ...scope,
-            });
+          for (let pageIndex: number = 0; pageIndex < 8; pageIndex++) {
+            const page: Awaited<ReturnType<typeof db.messages.listMessagesPage>> =
+              await db.messages.listMessagesPage({
+                ownerUserId: BOOTSTRAP_OWNER_ID,
+                accountId: 'syntax',
+                groupId: 'group',
+                search: example.query,
+                limit: 5,
+                order,
+                cursor,
+                ...scope,
+              });
             actual.push(...page.messages.map((row) => String(row.messageId)));
             cursor = page.nextCursor;
             if (!cursor) break;
@@ -194,7 +204,7 @@ test('search grammar matches an independent truth table across scopes and both p
     );
     for (const scope of scopes)
       for (const example of [...atoms, ...compoundCases]) {
-        const expected = samples
+        const expected: string[] = samples
           .filter(
             (row) =>
               example.matches(row) &&
@@ -205,17 +215,18 @@ test('search grammar matches an independent truth table across scopes and both p
           .sort();
         const actual: string[] = [];
         let cursor: MessagePageCursor | undefined;
-        for (let pageIndex = 0; pageIndex < 8; pageIndex++) {
-          const page = await db.messages.listMessagesPage({
-            ownerUserId: BOOTSTRAP_OWNER_ID,
-            accountId: 'syntax',
-            groupId: 'group',
-            search: example.query,
-            sort: 'relevance',
-            limit: 5,
-            cursor,
-            ...scope,
-          });
+        for (let pageIndex: number = 0; pageIndex < 8; pageIndex++) {
+          const page: Awaited<ReturnType<typeof db.messages.listMessagesPage>> =
+            await db.messages.listMessagesPage({
+              ownerUserId: BOOTSTRAP_OWNER_ID,
+              accountId: 'syntax',
+              groupId: 'group',
+              search: example.query,
+              sort: 'relevance',
+              limit: 5,
+              cursor,
+              ...scope,
+            });
           actual.push(...page.messages.map((row) => String(row.messageId)));
           cursor = page.nextCursor;
           if (!cursor) break;
@@ -230,13 +241,14 @@ test('search grammar matches an independent truth table across scopes and both p
     t.diagnostic(
       `${(atoms.length + compoundCases.length) * scopes.length} relevance-pagination scenarios also matched, including null fields and deleted-message exclusion`,
     );
-    const forbidden = await db.messages.listMessagesPage({
-      ownerUserId: 'unowned',
-      accountId: 'syntax',
-      groupId: 'group',
-      search: 'NOT missing OR msgtype:img',
-      limit: 100,
-    });
+    const forbidden: Awaited<ReturnType<typeof db.messages.listMessagesPage>> =
+      await db.messages.listMessagesPage({
+        ownerUserId: 'unowned',
+        accountId: 'syntax',
+        groupId: 'group',
+        search: 'NOT missing OR msgtype:img',
+        limit: 100,
+      });
     assert.deepEqual(forbidden.messages, []);
   } finally {
     await db.close();

@@ -1,4 +1,4 @@
-const WEBIM_HANDSHAKE_ENDPOINT = 'https://web.im.weibo.com/im/handshake';
+const WEBIM_HANDSHAKE_ENDPOINT = 'https://web.im.weibo.com/im/handshake' satisfies string;
 
 export interface WebImHttpRequest {
   method: string;

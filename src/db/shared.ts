@@ -1,3 +1,3 @@
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 
-export const nowEpochSql = sql<number>`extract(epoch from now())::int`;
+export const nowEpochSql: SQL<number> = sql<number>`extract(epoch from now())::int`;

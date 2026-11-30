@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
+import { createWriteStream, type Stats } from 'node:fs';
 import { mkdtemp, open, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -31,13 +31,14 @@ import { defaultWeiboUserAgent } from '../../../weibo/browser.js';
 import { cookieHeaderFor } from './cookies.js';
 import { requestWebImHandshake } from './webimTransport.js';
 import { rootLogger } from '../../../logger.js';
+import type { WorkerHeartbeatRecord } from '../../../db/types.js';
 
-const DEFAULT_COMMAND_WAIT_TIMEOUT_MS = 5000;
-const DEFAULT_WEIBO_FETCH_TIMEOUT_MS = Number(process.env.WEIBO_REQUEST_TIMEOUT_MS || 30_000);
-const UPLOAD_WEIBO_FETCH_TIMEOUT_MS = 60_000;
-const HEARTBEAT_STALE_SECONDS = 90;
-const WEBCHAT_ORIGIN = 'https://api.weibo.com';
-const WEBCHAT_REFERER = 'https://api.weibo.com/chat';
+const DEFAULT_COMMAND_WAIT_TIMEOUT_MS = 5000 satisfies number;
+const DEFAULT_WEIBO_FETCH_TIMEOUT_MS: number = Number(process.env.WEIBO_REQUEST_TIMEOUT_MS || 30_000);
+const UPLOAD_WEIBO_FETCH_TIMEOUT_MS = 60_000 satisfies number;
+const HEARTBEAT_STALE_SECONDS = 90 satisfies number;
+const WEBCHAT_ORIGIN = 'https://api.weibo.com' satisfies string;
+const WEBCHAT_REFERER = 'https://api.weibo.com/chat' satisfies string;
 const WEBCHAT_REQUEST_HEADERS = {
   origin: WEBCHAT_ORIGIN,
   'accept-language': 'zh-CN,zh;q=0.9',
@@ -59,8 +60,8 @@ export interface VideoMetadata {
 }
 
 export class InvalidVideoMetadataError extends Error {
-  readonly statusCode = 400;
-  readonly code = 'INVALID_VIDEO_METADATA';
+  readonly statusCode = 400 satisfies number;
+  readonly code = 'INVALID_VIDEO_METADATA' satisfies string;
 
   constructor(message: string) {
     super(message);
@@ -77,7 +78,7 @@ const DEFAULT_WEIBO_TRANSPORT: WeiboTransport = {
     if (requestUrl.href === webImHandshakeUrl().href) {
       return requestWebImHandshake(init);
     }
-    const timeoutMs =
+    const timeoutMs: number =
       typeof init.timeoutMs === 'number' && Number.isFinite(init.timeoutMs) && init.timeoutMs > 0
         ? init.timeoutMs
         : DEFAULT_WEIBO_FETCH_TIMEOUT_MS;
@@ -91,8 +92,8 @@ const DEFAULT_WEIBO_TRANSPORT: WeiboTransport = {
 };
 
 export class CrawlCommandTimeoutError extends Error {
-  readonly statusCode = 504;
-  readonly code = 'CRAWL_COMMAND_TIMEOUT';
+  readonly statusCode = 504 satisfies number;
+  readonly code = 'CRAWL_COMMAND_TIMEOUT' satisfies string;
 
   constructor(message: string) {
     super(message);
@@ -101,7 +102,7 @@ export class CrawlCommandTimeoutError extends Error {
 }
 
 function commandWaitTimeoutMs(): number {
-  const raw = Number(process.env.CRAWL_COMMAND_WAIT_TIMEOUT_MS || DEFAULT_COMMAND_WAIT_TIMEOUT_MS);
+  const raw: number = Number(process.env.CRAWL_COMMAND_WAIT_TIMEOUT_MS || DEFAULT_COMMAND_WAIT_TIMEOUT_MS);
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_COMMAND_WAIT_TIMEOUT_MS;
 }
 
@@ -110,12 +111,16 @@ async function sleep(ms: number): Promise<void> {
 }
 
 async function commandTimeoutHint(context: WeiboClientContext, accountId: string): Promise<string> {
-  const account = await context.db.accounts.getAccount(accountId).catch(() => undefined);
-  const workerKey = String(account?.configId || accountId);
-  const heartbeat = await context.db.heartbeats.getHeartbeat(workerKey).catch(() => undefined);
+  const account: Record<string, unknown> | undefined = await context.db.accounts
+    .getAccount(accountId)
+    .catch(() => undefined);
+  const workerKey: string = String(account?.configId || accountId);
+  const heartbeat: WorkerHeartbeatRecord | undefined = await context.db.heartbeats
+    .getHeartbeat(workerKey)
+    .catch(() => undefined);
   if (!heartbeat) return `no collector heartbeat for ${workerKey}`;
-  const now = Math.floor(Date.now() / 1000);
-  const age = Math.max(0, now - heartbeat.lastBeatAt);
+  const now: number = Math.floor(Date.now() / 1000);
+  const age: number = Math.max(0, now - heartbeat.lastBeatAt);
   if (age > HEARTBEAT_STALE_SECONDS) return `collector heartbeat for ${workerKey} is stale (${age}s old)`;
   return `collector heartbeat for ${workerKey} is ${age}s old; session=${heartbeat.sessionStatus}; breaker=${heartbeat.breakerState}`;
 }
@@ -125,9 +130,10 @@ async function waitForCommandResult(
   commandId: number,
   accountId: string,
 ): Promise<unknown> {
-  const deadline = Date.now() + commandWaitTimeoutMs();
+  const deadline: number = Date.now() + commandWaitTimeoutMs();
   while (Date.now() < deadline) {
-    const command = await context.db.commands.getCommand(commandId);
+    const command: Awaited<ReturnType<typeof context.db.commands.getCommand>> =
+      await context.db.commands.getCommand(commandId);
     if (command?.status === 'succeeded') return command.resultJson;
     if (command?.status === 'expired') {
       throw new CrawlCommandTimeoutError(
@@ -146,8 +152,8 @@ async function waitForCommandResult(
 }
 
 async function recordExternalWeiboRequest(context: WeiboClientContext, accountId: string): Promise<void> {
-  const account = await context.db.accounts.getAccount(accountId);
-  const workerKey = String(account?.configId || accountId);
+  const account: Record<string, unknown> | undefined = await context.db.accounts.getAccount(accountId);
+  const workerKey: string = String(account?.configId || accountId);
   await context.db.heartbeats.recordExternalRequest(workerKey).catch(() => undefined);
 }
 
@@ -163,11 +169,11 @@ export async function fetchWeiboJson(
   init?: WeiboFetchInit,
   transport: WeiboTransport = DEFAULT_WEIBO_TRANSPORT,
 ): Promise<unknown> {
-  const account = await context.db.accounts.getAccount(accountId);
+  const account: Record<string, unknown> | undefined = await context.db.accounts.getAccount(accountId);
   if (!account) throw new Error('Account not found');
   if (account.archivedAt != null) throw new Error('Account is archived');
 
-  const cookie = cookieHeaderFor(account, requestUrl);
+  const cookie: string = cookieHeaderFor(account, requestUrl);
   if (!cookie && !init?.cookieOptional)
     throw new Error('No saved Weibo cookies for this account. Run collector after logging in.');
 
@@ -185,9 +191,9 @@ export async function fetchWeiboJson(
     ...(init?.timeoutMs !== undefined ? { timeoutMs: init.timeoutMs } : {}),
   };
   await recordExternalWeiboRequest(context, accountId);
-  const response = await transport.request(requestUrl, requestInit);
+  const response: WebImHttpResponse = await transport.request(requestUrl, requestInit);
 
-  const raw = await response.text();
+  const raw: string = await response.text();
   let parsed: unknown = null;
   try {
     parsed = raw ? JSON.parse(raw) : null;
@@ -209,7 +215,7 @@ async function fetchWebchatClientId(
   accountId: string,
   transport: WeiboTransport,
 ): Promise<string> {
-  const response = await fetchWeiboJson(
+  const response: unknown = await fetchWeiboJson(
     context,
     accountId,
     webImHandshakeUrl(),
@@ -221,7 +227,7 @@ async function fetchWebchatClientId(
     },
     transport,
   );
-  const handshake = Array.isArray(response) ? response[0] : undefined;
+  const handshake: unknown = Array.isArray(response) ? response[0] : undefined;
   if (
     !isRecord(handshake) ||
     handshake.successful !== true ||
@@ -251,13 +257,14 @@ export async function syncLatestGroupMessages(
   accountId: string,
   groupId: string,
 ): Promise<{ newestMessageId?: string; lastMessageTime?: number }> {
-  const command = await context.db.commands.enqueueCommand({
-    accountId,
-    groupId,
-    kind: 'sync-latest',
-    payloadJson: { count: 20 },
-    ttlSeconds: Math.ceil(commandWaitTimeoutMs() / 1000),
-  });
+  const command: Awaited<ReturnType<typeof context.db.commands.enqueueCommand>> =
+    await context.db.commands.enqueueCommand({
+      accountId,
+      groupId,
+      kind: 'sync-latest',
+      payloadJson: { count: 20 },
+      ttlSeconds: Math.ceil(commandWaitTimeoutMs() / 1000),
+    });
   return (await waitForCommandResult(context, command.id, accountId)) as {
     newestMessageId?: string;
     lastMessageTime?: number;
@@ -295,13 +302,14 @@ export async function fetchOlderGroupMessages(
   groupId: string,
   count: number,
 ): Promise<{ fetched: number; oldestMid?: string; exhausted: boolean }> {
-  const command = await context.db.commands.enqueueCommand({
-    accountId,
-    groupId,
-    kind: 'fetch-older',
-    payloadJson: { count },
-    ttlSeconds: Math.ceil(commandWaitTimeoutMs() / 1000),
-  });
+  const command: Awaited<ReturnType<typeof context.db.commands.enqueueCommand>> =
+    await context.db.commands.enqueueCommand({
+      accountId,
+      groupId,
+      kind: 'fetch-older',
+      payloadJson: { count },
+      ttlSeconds: Math.ceil(commandWaitTimeoutMs() / 1000),
+    });
   return (await waitForCommandResult(context, command.id, accountId)) as {
     fetched: number;
     oldestMid?: string;
@@ -317,9 +325,9 @@ export async function sendGroupTextMessage(
   transport: WeiboTransport = DEFAULT_WEIBO_TRANSPORT,
   onSynced?: SendSyncCallback,
 ): Promise<GroupUpdateEvent> {
-  const clientId = await fetchWebchatClientId(context, accountId, transport);
-  const url = sendMessageUrl();
-  const body = encodeWebForm([
+  const clientId: string = await fetchWebchatClientId(context, accountId, transport);
+  const url: URL = sendMessageUrl();
+  const body: string = encodeWebForm([
     ['setTimeout', '50'],
     ['content', content],
     ['id', groupId],
@@ -364,8 +372,8 @@ export async function recallGroupMessage(
   transport: WeiboTransport = DEFAULT_WEIBO_TRANSPORT,
   onSynced?: SendSyncCallback,
 ): Promise<GroupUpdateEvent> {
-  const url = recallMessageUrl();
-  const body = encodeWebForm([
+  const url: URL = recallMessageUrl();
+  const body: string = encodeWebForm([
     ['gid', groupId],
     ['mid', messageId],
     ['source', WEIBO_SOURCE],
@@ -396,8 +404,8 @@ export async function recallGroupMessage(
   };
 }
 
-const IMAGE_ATTACHMENT_TYPE = 'dm_attachment_pic';
-const VIDEO_ATTACHMENT_TYPE = 'dm_attachment_video';
+const IMAGE_ATTACHMENT_TYPE = 'dm_attachment_pic' satisfies string;
+const VIDEO_ATTACHMENT_TYPE = 'dm_attachment_video' satisfies string;
 
 function describeUploadFailure(response: Record<string, unknown>): string {
   const keys: string = Object.keys(response).sort().join(',') || '(none)';
@@ -416,18 +424,18 @@ function positiveInteger(value: unknown): number | undefined {
 }
 
 async function readMp4Metadata(filePath: string, bytes: number): Promise<VideoMetadata> {
-  const parser = createFile();
-  const handle = await open(filePath, 'r');
+  const parser: ReturnType<typeof createFile> = createFile();
+  const handle: Awaited<ReturnType<typeof open>> = await open(filePath, 'r');
   let metadata: VideoMetadata | undefined;
   parser.onReady = (info): void => {
-    const track = info.videoTracks[0];
+    const track: (typeof info.videoTracks)[number] = info.videoTracks[0];
     const width: number = track?.video?.width ?? track?.track_width ?? 0;
     const height: number = track?.video?.height ?? track?.track_height ?? 0;
     metadata = { width, height, duration: info.timescale > 0 ? info.duration / info.timescale : 0 };
   };
   try {
-    const chunkBytes = 1024 * 1024;
-    for (let offset = 0; offset < bytes && !metadata; offset += chunkBytes) {
+    const chunkBytes: number = 1024 * 1024;
+    for (let offset: number = 0; offset < bytes && !metadata; offset += chunkBytes) {
       const length: number = Math.min(chunkBytes, bytes - offset);
       const chunk: Buffer = Buffer.allocUnsafe(length);
       await handle.read(chunk, 0, length, offset);
@@ -472,10 +480,10 @@ export async function uploadGroupImage(
   fileName: string,
   transport: WeiboTransport = DEFAULT_WEIBO_TRANSPORT,
 ): Promise<string> {
-  const md5 = createHash('md5').update(image).digest('hex');
-  const extprops = JSON.stringify({ uploadType: 3, recipientId: groupId });
+  const md5: string = createHash('md5').update(image).digest('hex');
+  const extprops: string = JSON.stringify({ uploadType: 3, recipientId: groupId });
 
-  const initBody = encodeWebForm([
+  const initBody: string = encodeWebForm([
     ['extprops', extprops],
     ['length', String(image.length)],
     ['name', fileName],
@@ -497,10 +505,10 @@ export async function uploadGroupImage(
     transport,
   );
   const initResult: Record<string, unknown> = isRecord(initResponse) ? initResponse : {};
-  const fileToken = typeof initResult.fileToken === 'string' ? initResult.fileToken : '';
+  const fileToken: string = typeof initResult.fileToken === 'string' ? initResult.fileToken : '';
   if (!fileToken) throw new Error('Weibo upload preflight did not return a file token');
 
-  const form = new FormData();
+  const form: FormData = new FormData();
   form.append('name', fileName);
   form.append('chunk', '0');
   form.append('chunks', '1');
@@ -526,7 +534,7 @@ export async function uploadGroupImage(
     transport,
   );
   const uploadResult: Record<string, unknown> = isRecord(uploadResponse) ? uploadResponse : {};
-  const fid =
+  const fid: string | undefined =
     typeof uploadResult.fid === 'string'
       ? uploadResult.fid
       : uploadResult.fid == null
@@ -548,9 +556,9 @@ export async function sendGroupImageMessage(
   transport: WeiboTransport = DEFAULT_WEIBO_TRANSPORT,
   onSynced?: SendSyncCallback,
 ): Promise<GroupUpdateEvent> {
-  const clientId = await fetchWebchatClientId(context, accountId, transport);
-  const url = sendMessageUrl();
-  const body = encodeWebForm([
+  const clientId: string = await fetchWebchatClientId(context, accountId, transport);
+  const url: URL = sendMessageUrl();
+  const body: string = encodeWebForm([
     ['annotations', JSON.stringify({ webchat: 1, clientid: clientId })],
     ['content', '分享图片'],
     ['fids', fid],
@@ -610,7 +618,7 @@ export async function uploadGroupVideo(
     await rm(tempDir, { recursive: true, force: true });
     throw error;
   }
-  const fileStats = await stat(tempPath);
+  const fileStats: Stats = await stat(tempPath);
   const bytes: number = fileStats.size;
   let resolvedMetadata: VideoMetadata;
   try {
@@ -672,7 +680,7 @@ export async function uploadGroupVideo(
     const chunks: number = Math.max(1, Math.ceil(bytes / pieceLength));
     let fid: string | undefined;
     let lastUploadResult: Record<string, unknown> = {};
-    const handle = await open(tempPath, 'r');
+    const handle: Awaited<ReturnType<typeof open>> = await open(tempPath, 'r');
     try {
       for (let chunk: number = 0; chunk < chunks; chunk += 1) {
         const start: number = chunk * pieceLength;

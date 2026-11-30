@@ -49,4 +49,6 @@ export const PromptCatalog = {
       policy: { id: CONVERSATION_POLICY_ID, version: PROMPT_TEMPLATE_VERSION },
     };
   },
+} satisfies Record<'summary' | 'ask' | 'chunk', (...args: never[]) => PromptComposition> & {
+  system(): string;
 };

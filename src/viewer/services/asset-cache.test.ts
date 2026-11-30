@@ -4,7 +4,7 @@ import { createAssetCache } from './asset-cache.js';
 import type { ChatDatabase } from '../../db/index.js';
 
 test('failed eviction is contained and a later eviction can succeed', async () => {
-  let calls = 0;
+  let calls: number = 0;
   const db = {
     messages: {
       evictExpiredCachedAssets: async () => {
@@ -13,7 +13,7 @@ test('failed eviction is contained and a later eviction can succeed', async () =
       },
     },
   } as unknown as Pick<ChatDatabase, 'messages'>;
-  const cache = await createAssetCache(db, undefined);
+  const cache: Awaited<ReturnType<typeof createAssetCache>> = await createAssetCache(db, undefined);
   cache.evictExpired();
   await new Promise<void>((resolve) => setImmediate(resolve));
   cache.evictExpired();

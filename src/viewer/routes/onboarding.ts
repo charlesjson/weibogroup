@@ -45,12 +45,12 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
     startOnboardingContract,
     {},
     async (request, reply) => {
-      const { mode, label, phone } = request.body;
+      const { mode, label, phone }: StartOnboardingBody = request.body;
       if (mode === 'sms' && !phone) {
         reply.code(400);
         return { error: 'phone is required for SMS onboarding' };
       }
-      const session = await context.db.onboarding.createSession({
+      const session: OnboardingSession = await context.db.onboarding.createSession({
         ownerUserId: requirePrincipal(request).userId,
         mode,
         label,
@@ -66,8 +66,11 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
     getOnboardingContract,
     {},
     async (request, reply) => {
-      const { id } = request.params;
-      const session = await context.db.onboarding.getSession(id, requirePrincipal(request).userId);
+      const { id }: OnboardingIdParams = request.params;
+      const session: OnboardingSession | undefined = await context.db.onboarding.getSession(
+        id,
+        requirePrincipal(request).userId,
+      );
       if (!session) {
         reply.code(404);
         return { error: 'session not found' };
@@ -82,10 +85,10 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
     submitOnboardingCodeContract,
     {},
     async (request, reply) => {
-      const { id } = request.params;
-      const { code } = request.body;
-      const ownerUserId = requirePrincipal(request).userId;
-      const session = await context.db.onboarding.getSession(id, ownerUserId);
+      const { id }: OnboardingIdParams = request.params;
+      const { code }: OnboardingCodeBody = request.body;
+      const ownerUserId: string = requirePrincipal(request).userId;
+      const session: OnboardingSession | undefined = await context.db.onboarding.getSession(id, ownerUserId);
       if (!session) {
         reply.code(404);
         return { error: 'session not found' };
@@ -101,8 +104,11 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
     resendOnboardingCodeContract,
     {},
     async (request, reply) => {
-      const { id } = request.params;
-      const session = await context.db.onboarding.requestSmsResend(id, requirePrincipal(request).userId);
+      const { id }: OnboardingIdParams = request.params;
+      const session: OnboardingSession | undefined = await context.db.onboarding.requestSmsResend(
+        id,
+        requirePrincipal(request).userId,
+      );
       if (!session) {
         reply.code(409);
         return { error: 'SMS code can only be resent while the session is awaiting a code' };
@@ -118,14 +124,14 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
     submitOnboardingVerificationContract,
     {},
     async (request, reply) => {
-      const { id } = request.params;
-      const action = parseVerificationAction(request.body);
+      const { id }: OnboardingIdParams = request.params;
+      const action: ReturnType<typeof parseVerificationAction> = parseVerificationAction(request.body);
       if (!action) {
         reply.code(400);
         return { error: 'invalid verification action' };
       }
-      const ownerUserId = requirePrincipal(request).userId;
-      const existing = await context.db.onboarding.getSession(id, ownerUserId);
+      const ownerUserId: string = requirePrincipal(request).userId;
+      const existing: OnboardingSession | undefined = await context.db.onboarding.getSession(id, ownerUserId);
       if (!existing) {
         reply.code(404);
         return { error: 'session not found' };
@@ -134,7 +140,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
         reply.code(409);
         return { error: 'verification action can only be submitted while awaiting verification' };
       }
-      const session = await context.db.onboarding.setVerificationAction(
+      const session: OnboardingSession | undefined = await context.db.onboarding.setVerificationAction(
         id,
         JSON.stringify(action),
         ownerUserId,
@@ -149,8 +155,8 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
     cancelOnboardingContract,
     {},
     async (request, reply) => {
-      const { id } = request.params;
-      const ownerUserId = requirePrincipal(request).userId;
+      const { id }: OnboardingIdParams = request.params;
+      const ownerUserId: string = requirePrincipal(request).userId;
       if (!(await context.db.onboarding.getSession(id, ownerUserId))) {
         return reply.code(404).send({ error: 'session not found' });
       }

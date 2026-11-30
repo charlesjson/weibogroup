@@ -7,7 +7,7 @@ import { buildAlertEventPayload, parseAlertEventPayload } from './alert-payload.
 
 describe('alert event payload — pure', () => {
   test('build → parse round-trips', () => {
-    const json = buildAlertEventPayload({
+    const json: string = buildAlertEventPayload({
       content: 'hello',
       senderUid: 'u1',
       senderName: 'Sender',
@@ -24,7 +24,9 @@ describe('alert event payload — pure', () => {
   });
 
   test('parse defaults missing/null fields (SQL emits null, TS omits)', () => {
-    const parsed = parseAlertEventPayload('{"content":"x","senderName":null,"messageTime":null}');
+    const parsed: ReturnType<typeof parseAlertEventPayload> = parseAlertEventPayload(
+      '{"content":"x","senderName":null,"messageTime":null}',
+    );
     assert.ok(parsed);
     assert.equal(parsed.content, 'x');
     assert.equal(parsed.senderName, '');
@@ -69,9 +71,10 @@ describe('alert event payload — SQL mirror', () => {
       alertEligible: true,
     });
 
-    const inserted = await db.alerts.backfillAlertEventsFromMessages(10);
+    const inserted: number = await db.alerts.backfillAlertEventsFromMessages(10);
     assert.equal(inserted, 1);
-    const [event] = await db.alerts.listRecentAlertEvents(1);
+    const [event]: Awaited<ReturnType<typeof db.alerts.listRecentAlertEvents>> =
+      await db.alerts.listRecentAlertEvents(1);
     assert.ok(event);
     assert.equal(event.messageId, 'ap-msg');
 
@@ -111,7 +114,7 @@ describe('alert event payload — SQL mirror', () => {
       source: 'backfill',
       alertEligible: false,
     });
-    const inserted = await db.alerts.backfillAlertEventsFromMessages(10);
+    const inserted: number = await db.alerts.backfillAlertEventsFromMessages(10);
     assert.equal(inserted, 0);
   });
 });

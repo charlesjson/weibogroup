@@ -1,7 +1,7 @@
 import { fetchJson, fetchVoid } from '../utils/api';
 
 export const API_TOKEN_SCOPES = ['api:read', 'api:write'] as const;
-export const API_TOKEN_MAX_EXPIRY_SECONDS = 2_147_483_647;
+export const API_TOKEN_MAX_EXPIRY_SECONDS = 2_147_483_647 satisfies number;
 export type ApiTokenScope = (typeof API_TOKEN_SCOPES)[number];
 export type ApiTokenStatus = 'active' | 'expired' | 'revoked';
 
@@ -79,7 +79,10 @@ export async function listApiTokenAudit(
   id: number,
   options: ListApiTokenAuditOptions,
 ): Promise<ListApiTokenAuditResponse> {
-  const params = new URLSearchParams({ limit: String(options.limit), offset: String(options.offset) });
+  const params: URLSearchParams = new URLSearchParams({
+    limit: String(options.limit),
+    offset: String(options.offset),
+  });
   if (options.outcome && options.outcome !== 'all') params.set('outcome', options.outcome);
   if (options.from !== undefined) params.set('from', String(options.from));
   if (options.to !== undefined) params.set('to', String(options.to));

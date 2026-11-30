@@ -12,14 +12,14 @@ export function registerImageReadRoutes(app: FastifyInstance, context: ViewerCon
     resolveQueryRouteContract('external', getMessageImageContract),
     {},
     async (request, reply) => {
-      const controller = new AbortController();
+      const controller: AbortController = new AbortController();
       const abort = (): void => {
         if (!reply.raw.writableFinished) controller.abort(new Error('Image request canceled'));
       };
       request.raw.once('aborted', abort);
       reply.raw.once('close', abort);
       try {
-        const image = await readMessageImage(
+        const image: Awaited<ReturnType<typeof readMessageImage>> = await readMessageImage(
           context,
           requirePrincipal(request).userId,
           request.query,
@@ -35,7 +35,7 @@ export function registerImageReadRoutes(app: FastifyInstance, context: ViewerCon
           .header('x-weibogroup-image-count', image.imageCount)
           .header('x-weibogroup-image-preview', image.preview ? '1' : '0')
           .send(image.data);
-      } catch (error) {
+      } catch (error: unknown) {
         if (error instanceof AssetProxyError)
           return reply
             .code(error.statusCode)

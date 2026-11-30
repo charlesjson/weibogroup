@@ -1,19 +1,19 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import { changePassword, type AuthUser } from '../api/auth';
 import { listSecurityAuditEvents, type SecurityAuditEvent } from '../api/security';
 import { formatTime } from '../utils/format';
 import { localizedError } from '../utils/api';
 
 const props = defineProps<{ currentUser: AuthUser }>();
-const { t } = useI18n({ useScope: 'global' });
-const currentPassword = ref('');
-const newPassword = ref('');
-const confirmPassword = ref('');
-const busy = ref(false);
-const feedback = ref('');
-const failed = ref(false);
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
+const currentPassword = ref<string>('');
+const newPassword = ref<string>('');
+const confirmPassword = ref<string>('');
+const busy = ref<boolean>(false);
+const feedback = ref<string>('');
+const failed = ref<boolean>(false);
 const events = ref<SecurityAuditEvent[]>([]);
 
 function outcomeLabel(outcome: string): string {
@@ -38,7 +38,7 @@ async function submit(): Promise<void> {
     confirmPassword.value = '';
     feedback.value = t('admin.ui.security.passwordChanged');
     if (props.currentUser.role === 'admin') events.value = await listSecurityAuditEvents();
-  } catch (error) {
+  } catch (error: unknown) {
     failed.value = true;
     feedback.value = localizedError(error);
   } finally {
@@ -50,7 +50,7 @@ onMounted(async () => {
   if (props.currentUser.role !== 'admin') return;
   try {
     events.value = await listSecurityAuditEvents();
-  } catch (error) {
+  } catch (error: unknown) {
     failed.value = true;
     feedback.value = localizedError(error);
   }

@@ -3,7 +3,7 @@ export function readUrlState(): {
   groupId: string | null;
   messageId: string | null;
 } {
-  const params = new URLSearchParams(window.location.search);
+  const params: URLSearchParams = new URLSearchParams(window.location.search);
   return {
     accountId: params.get('accountId'),
     groupId: params.get('groupId'),
@@ -16,7 +16,7 @@ export function syncUrlToState(
   groupId: string | null,
   messageId: string | null,
 ): void {
-  const url = new URL(window.location.href);
+  const url: URL = new URL(window.location.href);
   if (accountId) url.searchParams.set('accountId', accountId);
   else url.searchParams.delete('accountId');
   if (groupId) url.searchParams.set('groupId', groupId);
@@ -29,7 +29,7 @@ export function syncUrlToState(
 export function buildMessageUrl(accountId: string, groupId: string, messageId: string): string {
   // AI answers also render in the Admin SPA. Always target the Viewer entry
   // point instead of inheriting a current /admin path.
-  const url = new URL('/', window.location.origin);
+  const url: URL = new URL('/', window.location.origin);
   url.searchParams.set('accountId', accountId);
   url.searchParams.set('groupId', groupId);
   url.searchParams.set('messageId', messageId);

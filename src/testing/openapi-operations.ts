@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import type { FastifyInstance } from 'fastify';
 
-interface Schema {
+export interface Schema {
   description?: string;
   properties?: Record<string, Schema>;
   items?: Schema;
@@ -24,7 +24,7 @@ export function publishedOperations(app: FastifyInstance) {
   const result = new Map<string, Operation & { method: string }>();
   for (const path of Object.values(app.swagger().paths ?? {})) {
     for (const method of ['get', 'post', 'patch', 'delete', 'put'] as const) {
-      const operation = path?.[method];
+      const operation: Operation | undefined = path?.[method];
       if (operation?.operationId) result.set(operation.operationId, { ...(operation as Operation), method });
     }
   }
@@ -32,7 +32,7 @@ export function publishedOperations(app: FastifyInstance) {
 }
 
 export function requireOperation(operations: ReturnType<typeof publishedOperations>, name: string) {
-  const operation = operations.get(name);
+  const operation: ReturnType<typeof operations.get> = operations.get(name);
   assert.ok(operation, `${name} is present in OpenAPI`);
   return operation;
 }

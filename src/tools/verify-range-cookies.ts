@@ -12,9 +12,9 @@ import { WeiboApiError, type WeiboMessage } from '../weibo/api.js';
 import { QUERY_MESSAGES_MAX_COUNT, requireQueryMessagesCount } from '../weibo/urls.js';
 
 function getArg(name: string): string | undefined {
-  const eqArg = process.argv.find((arg) => arg.startsWith(`--${name}=`));
+  const eqArg: string | undefined = process.argv.find((arg) => arg.startsWith(`--${name}=`));
   if (eqArg) return eqArg.slice(name.length + 3);
-  const index = process.argv.indexOf(`--${name}`);
+  const index: number = process.argv.indexOf(`--${name}`);
   return index >= 0 ? process.argv[index + 1] : undefined;
 }
 
@@ -24,7 +24,7 @@ function fmt(epoch: number, timeZone: string): string {
 
 function localDatabaseUrl(databaseUrl: string): string {
   try {
-    const url = new URL(databaseUrl);
+    const url: URL = new URL(databaseUrl);
     if (url.hostname === 'postgres') url.hostname = '127.0.0.1';
     return url.toString();
   } catch {
@@ -56,7 +56,7 @@ export function verificationOutputFilename(
   accountFilter?: string,
   groupFilter?: string,
 ): string {
-  const suffix = [
+  const suffix: string = [
     accountFilter ? `account-${filterFileSlug(accountFilter)}` : '',
     groupFilter ? `group-${filterFileSlug(groupFilter)}` : '',
   ]
@@ -66,7 +66,7 @@ export function verificationOutputFilename(
 }
 
 export function verificationPageSize(raw: string | undefined): number {
-  const value = raw == null || raw.trim() === '' ? QUERY_MESSAGES_MAX_COUNT : Number(raw);
+  const value: number = raw == null || raw.trim() === '' ? QUERY_MESSAGES_MAX_COUNT : Number(raw);
   return requireQueryMessagesCount(value, 'page-size');
 }
 
@@ -106,7 +106,7 @@ class VerificationInterruptedError extends Error {
   }
 }
 
-export const TRANSIENT_RETRY_DELAYS_MS = [10_000, 30_000, 90_000];
+export const TRANSIENT_RETRY_DELAYS_MS: number[] = [10_000, 30_000, 90_000];
 
 /**
  * A page fetch worth retrying: socket-level failures (undici surfaces them as
@@ -127,13 +127,13 @@ export async function queryPageWithRetry<T>(
   delaysMs: readonly number[] = TRANSIENT_RETRY_DELAYS_MS,
   shouldStop?: () => boolean,
 ): Promise<T> {
-  for (let attempt = 0; ; attempt += 1) {
+  for (let attempt: number = 0; ; attempt += 1) {
     try {
       return await fetchPage();
-    } catch (error) {
+    } catch (error: unknown) {
       if (attempt >= delaysMs.length || !isTransientQueryError(error)) throw error;
-      const delay = delaysMs[attempt];
-      const detail = error instanceof Error ? error.message : String(error);
+      const delay: number = delaysMs[attempt];
+      const detail: string = error instanceof Error ? error.message : String(error);
       console.warn(
         `  transient fetch failure (${detail}); retry ${attempt + 1}/${delaysMs.length} in ${Math.round(delay / 1000)}s`,
       );
@@ -157,9 +157,9 @@ interface VerificationStatsRow {
 
 // Same defaults and lease TTL as the CLI history crawler (history-crawl-core.ts):
 // this tool talks to Weibo, so it must hold the account lease and keep human pacing.
-const VERIFY_LEASE_TTL_SECONDS = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
-const DEFAULT_MIN_DELAY_MS = 6_000;
-const DEFAULT_MAX_DELAY_MS = 18_000;
+const VERIFY_LEASE_TTL_SECONDS: number = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
+const DEFAULT_MIN_DELAY_MS = 6_000 satisfies number;
+const DEFAULT_MAX_DELAY_MS = 18_000 satisfies number;
 
 export interface VerificationLeaseDb {
   accounts: {
@@ -186,10 +186,10 @@ export async function acquireVerificationLease(
   db: VerificationLeaseDb,
   accountId: string,
 ): Promise<VerificationLease | undefined> {
-  const account = await db.accounts.getAccount(accountId);
-  const leaseKey = String(account?.configId || accountId);
-  const owner = `${hostname()}#${process.pid}:verify-range`;
-  const acquired = await db.accounts.acquireAccountLease(leaseKey, owner, VERIFY_LEASE_TTL_SECONDS);
+  const account: Awaited<ReturnType<typeof db.accounts.getAccount>> = await db.accounts.getAccount(accountId);
+  const leaseKey: string = String(account?.configId || accountId);
+  const owner: string = `${hostname()}#${process.pid}:verify-range`;
+  const acquired: boolean = await db.accounts.acquireAccountLease(leaseKey, owner, VERIFY_LEASE_TTL_SECONDS);
   if (!acquired) return undefined;
   return {
     leaseKey,
@@ -205,7 +205,7 @@ export async function selectVerificationStartCursor(
   groupId: string,
   toTs: number,
 ): Promise<string> {
-  const startRow = await pool.query(
+  const startRow: Awaited<ReturnType<typeof pool.query>> = await pool.query(
     `SELECT message_id
      FROM messages
      WHERE account_id = $1 AND group_id = $2 AND is_deleted = 0
@@ -218,13 +218,13 @@ export async function selectVerificationStartCursor(
 }
 
 async function main(): Promise<void> {
-  const fromDate = getArg('from');
-  const toDate = getArg('to');
-  const groupFilter = getArg('group');
-  const accountFilter = getArg('account');
-  const pageSize = verificationPageSize(getArg('page-size'));
-  const minDelayMs = Number(getArg('min-delay')) * 1000 || DEFAULT_MIN_DELAY_MS;
-  const maxDelayMs = Math.max(minDelayMs, Number(getArg('max-delay')) * 1000 || DEFAULT_MAX_DELAY_MS);
+  const fromDate: string | undefined = getArg('from');
+  const toDate: string | undefined = getArg('to');
+  const groupFilter: string | undefined = getArg('group');
+  const accountFilter: string | undefined = getArg('account');
+  const pageSize: number = verificationPageSize(getArg('page-size'));
+  const minDelayMs: number = Number(getArg('min-delay')) * 1000 || DEFAULT_MIN_DELAY_MS;
+  const maxDelayMs: number = Math.max(minDelayMs, Number(getArg('max-delay')) * 1000 || DEFAULT_MAX_DELAY_MS);
 
   if (!fromDate || !toDate) {
     throw new Error(
@@ -232,24 +232,24 @@ async function main(): Promise<void> {
     );
   }
 
-  const config = loadConfig();
-  const parsedFromTs = rangeBoundaryEpoch(fromDate, 'start', config.timezone);
-  const parsedToTs = rangeBoundaryEpoch(toDate, 'end', config.timezone);
+  const config: ReturnType<typeof loadConfig> = loadConfig();
+  const parsedFromTs: number | undefined = rangeBoundaryEpoch(fromDate, 'start', config.timezone);
+  const parsedToTs: number | undefined = rangeBoundaryEpoch(toDate, 'end', config.timezone);
   if (parsedFromTs == null || parsedToTs == null || parsedFromTs > parsedToTs) {
     throw new Error(
       'Invalid date range. Use YYYY-MM-DD or "YYYY-MM-DD HH:mm[:ss]" (times in the configured timezone).',
     );
   }
-  const fromTs = parsedFromTs;
-  const toTs = parsedToTs;
+  const fromTs: number = parsedFromTs;
+  const toTs: number = parsedToTs;
 
-  const databaseUrl = localDatabaseUrl(
+  const databaseUrl: string = localDatabaseUrl(
     process.env.WEIBO_CHAT_DB_URL || process.env.DATABASE_URL || config.databaseUrl,
   );
-  const db = await ChatDatabase.open(databaseUrl);
-  const pool = new Pool({ connectionString: databaseUrl });
-  const checkedAtEpoch = Math.floor(Date.now() / 1000);
-  const checkedAt = formatZonedDateTime(checkedAtEpoch, config.timezone);
+  const db: ChatDatabase = await ChatDatabase.open(databaseUrl);
+  const pool: Pool = new Pool({ connectionString: databaseUrl });
+  const checkedAtEpoch: number = Math.floor(Date.now() / 1000);
+  const checkedAt: string = formatZonedDateTime(checkedAtEpoch, config.timezone);
   const results: Array<Record<string, unknown> & VerificationResultSummary> = [];
   let interruptedSignal: NodeJS.Signals | undefined;
   const requestShutdown = (signal: NodeJS.Signals): void => {
@@ -286,12 +286,12 @@ async function main(): Promise<void> {
 
     const rowsByAccount = new Map<string, typeof groupRows.rows>();
     for (const row of groupRows.rows) {
-      const key = String(row.account_id);
+      const key: string = String(row.account_id);
       rowsByAccount.set(key, [...(rowsByAccount.get(key) ?? []), row]);
     }
 
     for (const [accountId, accountGroups] of rowsByAccount) {
-      const lease = await acquireVerificationLease(db, accountId);
+      const lease: VerificationLease | undefined = await acquireVerificationLease(db, accountId);
       if (!lease) {
         console.warn(
           `${accountId}: account lease is held elsewhere (collector or CLI); skipping ${accountGroups.length} group(s)\n`,
@@ -309,11 +309,11 @@ async function main(): Promise<void> {
       }
 
       try {
-        const gateway = createCookieWeiboGateway(db, accountId);
+        const gateway: ReturnType<typeof createCookieWeiboGateway> = createCookieWeiboGateway(db, accountId);
 
         for (const group of accountGroups) {
-          const groupId = String(group.group_id);
-          const groupName = String(group.name);
+          const groupId: string = String(group.group_id);
+          const groupName: string = String(group.name);
 
           const dbStats = await pool.query<VerificationStatsRow>(
             `SELECT count(*)::int AS count, min(message_time) AS first, max(message_time) AS last
@@ -329,8 +329,8 @@ async function main(): Promise<void> {
                AND message_time BETWEEN $3 AND $4`,
             [accountId, groupId, fromTs, toTs],
           );
-          const knownIds = new Set(knownRows.rows.map((row) => String(row.message_id)));
-          let cursor = await selectVerificationStartCursor(
+          const knownIds: Set<string> = new Set(knownRows.rows.map((row) => String(row.message_id)));
+          let cursor: string = await selectVerificationStartCursor(
             {
               query: async (sql: string, params: unknown[]) =>
                 pool.query<{ message_id: string }>(sql, params),
@@ -341,8 +341,8 @@ async function main(): Promise<void> {
           );
           const seenApiIds = new Set<string>();
           const missing: Array<{ id: string; time?: number; senderName?: string; content?: string }> = [];
-          let apiInRange = 0;
-          let pageNo = 0;
+          let apiInRange: number = 0;
+          let pageNo: number = 0;
           let stoppedReason: VerificationStopReason = 'range-start';
 
           console.log(`${groupName} (${accountId}/${groupId})`);
@@ -357,7 +357,7 @@ async function main(): Promise<void> {
               stoppedReason = 'lease-lost';
               break;
             }
-            let page;
+            let page: Awaited<ReturnType<typeof gateway.queryMessages>>;
             try {
               page = await queryPageWithRetry(
                 () => gateway.queryMessages(groupId, cursor, pageSize),
@@ -365,14 +365,14 @@ async function main(): Promise<void> {
                 TRANSIENT_RETRY_DELAYS_MS,
                 () => interruptedSignal !== undefined,
               );
-            } catch (error) {
+            } catch (error: unknown) {
               if (error instanceof VerificationInterruptedError || interruptedSignal) {
                 stoppedReason = 'interrupted';
                 break;
               }
               throw error;
             }
-            const messages = page.messages || [];
+            const messages: WeiboMessage[] = page.messages || [];
             if (messages.length === 0) {
               // An empty page before observing a message older than fromTs does
               // not prove that the requested interval was fully traversed.
@@ -381,12 +381,12 @@ async function main(): Promise<void> {
             }
             pageNo += 1;
 
-            let oldestTime = Number.POSITIVE_INFINITY;
+            let oldestTime: number = Number.POSITIVE_INFINITY;
             for (const message of messages) {
-              const id = messageId(message);
+              const id: string = messageId(message);
               if (!id || seenApiIds.has(id)) continue;
               seenApiIds.add(id);
-              const time = typeof message.time === 'number' ? message.time : 0;
+              const time: number = typeof message.time === 'number' ? message.time : 0;
               if (time > 0) oldestTime = Math.min(oldestTime, time);
               if (time < fromTs || time > toTs) continue;
               apiInRange += 1;
@@ -407,7 +407,9 @@ async function main(): Promise<void> {
               );
             }
             if (Number.isFinite(oldestTime) && oldestTime < fromTs) break;
-            const nextCursor = minMessageId(messages.map((message) => messageId(message)).filter(Boolean));
+            const nextCursor: string | undefined = minMessageId(
+              messages.map((message) => messageId(message)).filter(Boolean),
+            );
             if (!nextCursor || nextCursor === cursor) {
               stoppedReason = 'cursor-stalled';
               break;
@@ -436,7 +438,7 @@ async function main(): Promise<void> {
             missingCount: missing.length,
             stoppedReason,
             missing,
-          };
+          } satisfies Record<string, unknown> & VerificationResultSummary;
           results.push(result);
           console.log(
             `  done: pages=${pageNo}, apiInRange=${apiInRange}, missing=${missing.length}, stop=${stoppedReason}\n`,
@@ -455,8 +457,8 @@ async function main(): Promise<void> {
     await db.close();
   }
 
-  const output = verificationOutputFilename(fromDate, toDate, accountFilter, groupFilter);
-  const temporaryOutput = `${output}.tmp-${process.pid}`;
+  const output: string = verificationOutputFilename(fromDate, toDate, accountFilter, groupFilter);
+  const temporaryOutput: string = `${output}.tmp-${process.pid}`;
   writeFileSync(
     temporaryOutput,
     JSON.stringify(
@@ -467,8 +469,8 @@ async function main(): Promise<void> {
   );
   renameSync(temporaryOutput, output);
 
-  const totalMissing = results.reduce((sum, result) => sum + Number(result.missingCount || 0), 0);
-  const exitCode = verificationExitCode(results);
+  const totalMissing: number = results.reduce((sum, result) => sum + Number(result.missingCount || 0), 0);
+  const exitCode: 0 | 3 | 2 = verificationExitCode(results);
   console.log(`Saved: ${output}`);
   console.log(`Total missing: ${totalMissing}`);
   if (exitCode === 3)

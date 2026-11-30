@@ -6,9 +6,9 @@ import { highlightWeiboSegments } from '../utils/search-highlights';
 import WeiboContentSegments from './WeiboContentSegments.vue';
 
 const props = defineProps<{ asset: Asset; accountId: string }>();
-const coverFailed = ref(false);
-const kind = computed(() => props.asset.metadata?.kind ?? props.asset.assetType);
-const title = computed(
+const coverFailed = ref<boolean>(false);
+const kind = computed<string>(() => props.asset.metadata?.kind ?? props.asset.assetType);
+const title = computed<string>(
   () =>
     props.asset.metadata?.title ||
     props.asset.metadata?.location?.address ||
@@ -18,17 +18,19 @@ const title = computed(
       ? props.asset.title
       : ''),
 );
-const text = computed(() => props.asset.metadata?.text);
-const description = computed(() => props.asset.metadata?.description);
-const target = computed(() => safeAssetLink(props.asset.metadata?.targetUrl || props.asset.url));
-const location = computed(() => props.asset.metadata?.location);
-const mapUrl = computed(() =>
+const text = computed<string | undefined>(() => props.asset.metadata?.text);
+const description = computed<string | undefined>(() => props.asset.metadata?.description);
+const target = computed<string>(() => safeAssetLink(props.asset.metadata?.targetUrl || props.asset.url));
+const location = computed<{ latitude: number; longitude: number; address?: string } | undefined>(
+  () => props.asset.metadata?.location,
+);
+const mapUrl = computed<string>(() =>
   location.value
     ? `https://uri.amap.com/marker?position=${location.value.longitude},${location.value.latitude}&name=${encodeURIComponent(location.value.address || title.value || '位置')}`
     : '',
 );
-const cover = computed(() => safeAssetLink(props.asset.metadata?.thumbnailUrl, false));
-const labelKey = computed(
+const cover = computed<string>(() => safeAssetLink(props.asset.metadata?.thumbnailUrl, false));
+const labelKey = computed<string>(
   () =>
     ({
       card: 'viewer.messageTypeCard',
@@ -41,7 +43,7 @@ const labelKey = computed(
       post: 'viewer.messageTypeWeiboStatus',
     })[kind.value] ?? 'viewer.messageTypeAttachment',
 );
-const icon = computed(() =>
+const icon = computed<'📍' | '🧧' | '☺' | '▣'>(() =>
   kind.value === 'location'
     ? '📍'
     : kind.value === 'red_envelope'

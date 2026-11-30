@@ -25,6 +25,7 @@ import {
 } from './ai-search/policy.js';
 import { compactMessages } from './common.js';
 import { presentSearchRows } from './search-presentation.js';
+import type { SearchMessagesResult } from '../../semantic-search/service.js';
 export type {
   ConversationSearchAllowedHistoryRange,
   ConversationSearchScope,
@@ -42,7 +43,7 @@ const MAX_AUTO_PAGINATED_MESSAGES: number = 20_000;
 function aiToolMessage(row: Record<string, unknown>, timezone: string): Record<string, unknown> {
   const rawContent: string | null = typeof row.content === 'string' ? row.content : null;
   const messageTime: number | null = typeof row.messageTime === 'number' ? row.messageTime : null;
-  const quote = normalizeApiQuote(row.quote);
+  const quote: ReturnType<typeof normalizeApiQuote> = normalizeApiQuote(row.quote);
   const contentTruncated: boolean = rawContent !== null && rawContent.length > SEARCH_TOOL_CONTENT_LIMIT;
   const content: string | null =
     rawContent === null
@@ -107,7 +108,7 @@ export function createConversationSearchTool(
         searchMode,
         cursor,
       };
-      let searchResult;
+      let searchResult: SearchMessagesResult;
       let pagesFetched: number = 1;
       let paginationTruncated: boolean = false;
       if (hasKeyword) {
@@ -122,11 +123,12 @@ export function createConversationSearchTool(
         pagesFetched = 0;
         while (collectedMessages.length < MAX_AUTO_PAGINATED_MESSAGES) {
           const remaining: number = MAX_AUTO_PAGINATED_MESSAGES - collectedMessages.length;
-          const page = await context.db.messages.listMessagesPage({
-            ...query,
-            limit: Math.min(query.limit, remaining),
-            cursor: pageCursor,
-          });
+          const page: Awaited<ReturnType<typeof context.db.messages.listMessagesPage>> =
+            await context.db.messages.listMessagesPage({
+              ...query,
+              limit: Math.min(query.limit, remaining),
+              cursor: pageCursor,
+            });
           pagesFetched += 1;
           collectedMessages.push(...page.messages);
           finalCursor = page.nextCursor;
@@ -166,7 +168,7 @@ export function createConversationSearchTool(
           position,
         });
       const nextCursor: string | null = page.nextCursor ? encodePageCursor(page.nextCursor) : null;
-      const execution = searchResult.execution;
+      const execution: typeof searchResult.execution = searchResult.execution;
       const candidateSetTruncated: boolean = execution?.candidateSetTruncated ?? false;
       const semanticDiscovery: boolean = execution?.semanticApplied === true;
       const serializeResult = (

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, type Ref } from 'vue';
 import {
   resolvedAssetUrl,
   proxiedAssetUrl,
@@ -9,18 +9,25 @@ import {
   retryImageUrl,
 } from '../utils/assets';
 import { useLightbox } from '../composables/useLightbox';
-import { WEIBO_AUDIO_FID_MARKER, WEIBO_MEDIA_CATEGORIES, type Asset, type Message } from '../types';
+import {
+  WEIBO_AUDIO_FID_MARKER,
+  WEIBO_MEDIA_CATEGORIES,
+  type Asset,
+  type Message,
+  type WeiboMessageCategory,
+} from '../types';
 import { presentMessageAssets } from '../utils/asset-presentation';
 import WeiboShareCard from './WeiboShareCard.vue';
 import RichAssetCard from './RichAssetCard.vue';
 import { imageShape, type ImageShape } from '../utils/image-shape';
 import { resolveVideo, type ResolvedVideo } from '../api/assets';
+import type { WeiboShare } from '../utils/weibo-share';
 
 const props = defineProps<{ message: Message; assets: Asset[] }>();
-const presentation = computed(() =>
+const presentation = computed<ReturnType<typeof presentMessageAssets>>(() =>
   presentMessageAssets({ content: props.message.content, assets: props.assets }),
 );
-const shares = computed(
+const shares = computed<WeiboShare[]>(
   () => presentation.value.shares ?? (presentation.value.share ? [presentation.value.share] : []),
 );
 
@@ -28,17 +35,17 @@ const shares = computed(
 // Show a placeholder instead of a broken-image icon.
 const failedKeys = ref<Set<string>>(new Set());
 const reloadingKeys = ref<Set<string>>(new Set());
-const imageRetryTokens = ref(new Map<string, number>());
-let lastRetryToken = 0;
-const imageShapes = ref(new Map<string, ImageShape>());
+const imageRetryTokens: Ref<Map<string, number>> = ref(new Map<string, number>());
+let lastRetryToken: number = 0;
+const imageShapes: Ref<Map<string, ImageShape>> = ref(new Map<string, ImageShape>());
 function finishImageReload(key: string): void {
-  const next = new Set(reloadingKeys.value);
+  const next: Set<string> = new Set(reloadingKeys.value);
   next.delete(key);
   reloadingKeys.value = next;
 }
 function onImageLoad(key: string, event: Event): void {
   if (!(event.target instanceof HTMLImageElement)) return;
-  const next = new Set(failedKeys.value);
+  const next: Set<string> = new Set(failedKeys.value);
   next.delete(key);
   failedKeys.value = next;
   finishImageReload(key);
@@ -53,7 +60,7 @@ function onImageError(key: string): void {
 }
 
 function imageSource(item: ProcessedItem): string {
-  const token = imageRetryTokens.value.get(item.key);
+  const token: number | undefined = imageRetryTokens.value.get(item.key);
   return token ? retryImageUrl(item.displayUrl, token) : item.displayUrl;
 }
 
@@ -61,7 +68,7 @@ function reloadImage(item: ProcessedItem): void {
   if (!item.displayUrl || reloadingKeys.value.has(item.key)) return;
   lastRetryToken = Math.max(Date.now(), lastRetryToken + 1);
   imageRetryTokens.value = new Map(imageRetryTokens.value).set(item.key, lastRetryToken);
-  const shapes = new Map(imageShapes.value);
+  const shapes: Map<string, ImageShape> = new Map(imageShapes.value);
   shapes.delete(item.key);
   imageShapes.value = shapes;
   reloadingKeys.value = new Set(reloadingKeys.value).add(item.key);
@@ -72,7 +79,7 @@ const failedAudioKeys = ref<Set<string>>(new Set());
 const activatedVideos = ref<Set<string>>(new Set());
 const resolvingVideos = ref<Set<string>>(new Set());
 const videoResolveErrors = ref<Set<string>>(new Set());
-const resolvedVideos = ref(new Map<string, ResolvedVideo>());
+const resolvedVideos: Ref<Map<string, ResolvedVideo>> = ref(new Map<string, ResolvedVideo>());
 
 function onVideoError(key: string): void {
   if (failedVideoKeys.value.has(key)) return;
@@ -81,28 +88,31 @@ function onVideoError(key: string): void {
 
 function onVideoCanPlay(key: string): void {
   if (!failedVideoKeys.value.has(key)) return;
-  const next = new Set(failedVideoKeys.value);
+  const next: Set<string> = new Set(failedVideoKeys.value);
   next.delete(key);
   failedVideoKeys.value = next;
 }
 
 async function activateVideo(item: ProcessedItem): Promise<void> {
-  const key = item.key;
+  const key: string = item.key;
   if (activatedVideos.value.has(key) || resolvingVideos.value.has(key)) return;
   if (!item.displayUrl && item.asset.metadata?.videoPageUrl) {
     resolvingVideos.value = new Set(resolvingVideos.value).add(key);
-    const errors = new Set(videoResolveErrors.value);
+    const errors: Set<string> = new Set(videoResolveErrors.value);
     errors.delete(key);
     videoResolveErrors.value = errors;
     try {
-      const result = await resolveVideo(props.message.accountId, item.asset.metadata.videoPageUrl);
+      const result: ResolvedVideo = await resolveVideo(
+        props.message.accountId,
+        item.asset.metadata.videoPageUrl,
+      );
       if (!safeAssetLink(result.videoUrl, false)) throw new Error('No playable video');
       resolvedVideos.value = new Map(resolvedVideos.value).set(key, result);
     } catch {
       videoResolveErrors.value = new Set(videoResolveErrors.value).add(key);
       return;
     } finally {
-      const pending = new Set(resolvingVideos.value);
+      const pending: Set<string> = new Set(resolvingVideos.value);
       pending.delete(key);
       resolvingVideos.value = pending;
     }
@@ -111,7 +121,7 @@ async function activateVideo(item: ProcessedItem): Promise<void> {
 }
 
 function videoSource(item: ProcessedItem): string {
-  const resolved = resolvedVideos.value.get(item.key);
+  const resolved: ReturnType<typeof resolvedVideos.value.get> = resolvedVideos.value.get(item.key);
   return resolved
     ? resolvedAssetUrl({ assetType: 'video', url: resolved.videoUrl }, props.message)
     : item.displayUrl;
@@ -123,15 +133,15 @@ function videoTitle(item: ProcessedItem): string | undefined {
   );
 }
 
-const IMAGE_EXT = /\.(gif|png|jpe?g|webp)(?:[?#].*)?$/i;
-const VIDEO_EXT = /\.(mp4|mov|avi|mkv|webm|flv|m4v)(?:[?#].*)?$/i;
-const AUDIO_EXT = /\.(mp3|aac|wav|m4a|ogg|oga|opus|amr|3gp)(?:[?#].*)?$/i;
-const FILE_EXT = /\.(pdf|doc|docx|xls|xlsx|ppt|pptx|zip|rar|7z|txt|csv)(?:[?#].*)?$/i;
+const IMAGE_EXT: RegExp = /\.(gif|png|jpe?g|webp)(?:[?#].*)?$/i;
+const VIDEO_EXT: RegExp = /\.(mp4|mov|avi|mkv|webm|flv|m4v)(?:[?#].*)?$/i;
+const AUDIO_EXT: RegExp = /\.(mp3|aac|wav|m4a|ogg|oga|opus|amr|3gp)(?:[?#].*)?$/i;
+const FILE_EXT: RegExp = /\.(pdf|doc|docx|xls|xlsx|ppt|pptx|zip|rar|7z|txt|csv)(?:[?#].*)?$/i;
 
 function isImageUrl(url: string): boolean {
   if (IMAGE_EXT.test(url)) return true;
   try {
-    const { hostname } = new URL(url);
+    const { hostname }: URL = new URL(url);
     // Known image-only CDN hostnames — all URLs from these are images
     if (hostname.endsWith('.sinaimg.cn')) return true;
     if (hostname.endsWith('.hdslb.com')) return true;
@@ -149,13 +159,14 @@ function fidFilename(asset: Asset): string {
 function fidCategory(asset: Asset): 'image' | 'video' | 'audio' | 'file' | undefined {
   // Filename metadata describes this attachment; envelope hints describe the
   // whole message and can be wrong for mixed uploads.
-  const name = fidFilename(asset);
+  const name: string = fidFilename(asset);
   if (IMAGE_EXT.test(name)) return 'image';
   if (VIDEO_EXT.test(name)) return 'video';
   if (AUDIO_EXT.test(name)) return 'audio';
   if (FILE_EXT.test(name)) return 'file';
   if (asset.title === WEIBO_AUDIO_FID_MARKER) return 'audio';
-  const hint = props.message.mediaType == null ? undefined : WEIBO_MEDIA_CATEGORIES[props.message.mediaType];
+  const hint: WeiboMessageCategory | undefined =
+    props.message.mediaType == null ? undefined : WEIBO_MEDIA_CATEGORIES[props.message.mediaType];
   return hint === 'image' || hint === 'video' || hint === 'audio' || hint === 'file' ? hint : undefined;
 }
 
@@ -173,9 +184,9 @@ function fidIsFile(asset: Asset): boolean {
 
 function fidIsUnknown(asset: Asset): boolean {
   if (asset.assetType !== 'fid' || fidIsFile(asset) || fidIsVideo(asset) || fidIsAudio(asset)) return false;
-  const name = fidFilename(asset);
+  const name: string = fidFilename(asset);
   if (IMAGE_EXT.test(name)) return false;
-  const category =
+  const category: WeiboMessageCategory | undefined =
     props.message.mediaType == null ? undefined : WEIBO_MEDIA_CATEGORIES[props.message.mediaType];
   // A fid with no extension and no known image category is not safe to send to
   // an <img>; leave it to the message-level unknown-type fallback instead.
@@ -183,12 +194,12 @@ function fidIsUnknown(asset: Asset): boolean {
 }
 
 function fileExt(filename: string): string {
-  const m = filename.match(/\.([a-zA-Z0-9]+)$/);
+  const m: RegExpMatchArray | null = filename.match(/\.([a-zA-Z0-9]+)$/);
   return m ? m[1].toUpperCase() : 'FILE';
 }
 
 function fidDownloadUrl(asset: Asset): string {
-  const base = proxiedAssetUrl(
+  const base: string = proxiedAssetUrl(
     props.message.accountId,
     `https://upload.api.weibo.com/2/mss/msget?fid=${encodeURIComponent(asset.assetKey)}&source=209678993`,
   );
@@ -203,7 +214,7 @@ function fidOpenUrl(asset: Asset): string {
 }
 
 function amrPlaybackUrl(item: Pick<ProcessedItem, 'asset' | 'displayUrl'>): string {
-  const filename = fidFilename(item.asset);
+  const filename: string = fidFilename(item.asset);
   if (item.asset.assetType === 'fid') {
     return fidDirectUrl(props.message.accountId, item.asset.assetKey, {
       filename,
@@ -231,8 +242,8 @@ function assetDownloadUrl(item: ProcessedItem): string {
 
 function friendlyUrl(url: string): string {
   try {
-    const parsed = new URL(url);
-    const path = parsed.pathname.replace(/\/$/, '');
+    const parsed: URL = new URL(url);
+    const path: string = parsed.pathname.replace(/\/$/, '');
     return parsed.hostname.replace(/^www\./, '') + (path || '');
   } catch {
     return url;
@@ -271,12 +282,12 @@ function metadataMedia(asset: Asset): Asset[] {
 }
 
 function durationLabel(asset: Asset, duration = asset.metadata?.durationSeconds): string {
-  const seconds = Math.floor(duration ?? 0);
+  const seconds: number = Math.floor(duration ?? 0);
   return seconds ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : '';
 }
 
 function sizeLabel(asset: Asset): string {
-  const size = asset.metadata?.sizeBytes;
+  const size: number | undefined = asset.metadata?.sizeBytes;
   if (size == null) return '';
   return size >= 1024 ** 2
     ? `${(size / 1024 ** 2).toFixed(1)} MB`
@@ -295,9 +306,9 @@ function isSpecial(item: ProcessedItem): boolean {
   );
 }
 
-const { openLightbox } = useLightbox();
+const { openLightbox }: ReturnType<typeof useLightbox> = useLightbox();
 
-const processed = computed((): ProcessedItem[] => {
+const processed = computed<ProcessedItem[]>((): ProcessedItem[] => {
   const seen = new Set<string>();
   const result: ProcessedItem[] = [];
 
@@ -331,7 +342,7 @@ const processed = computed((): ProcessedItem[] => {
     )
       continue;
 
-    let displayUrl = resolvedAssetUrl(
+    let displayUrl: string = resolvedAssetUrl(
       { ...asset, url: asset.url || asset.metadata?.targetUrl },
       props.message,
     );
@@ -341,14 +352,14 @@ const processed = computed((): ProcessedItem[] => {
     if (asset.assetType === 'fid' && (!displayUrl || !fidIsFile(asset))) {
       displayUrl = fidDirectUrl(props.message.accountId, asset.assetKey);
     }
-    const rawKey = asset.assetType === 'fid' ? asset.assetKey : displayUrl || asset.assetKey;
-    const dedupeKey = asset.metadata?.kind
+    const rawKey: string = asset.assetType === 'fid' ? asset.assetKey : displayUrl || asset.assetKey;
+    const dedupeKey: string = asset.metadata?.kind
       ? `${asset.metadata.kind}:${asset.metadata.targetUrl || asset.metadata.images?.[0] || rawKey}`
       : `${asset.assetType}:${rawKey}:${asset.title ?? ''}`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
 
-    const isImage =
+    const isImage: boolean =
       asset.assetType === 'image' ||
       (asset.assetType === 'fid' &&
         !fidIsFile(asset) &&
@@ -356,18 +367,24 @@ const processed = computed((): ProcessedItem[] => {
         !fidIsAudio(asset) &&
         !fidIsUnknown(asset)) ||
       (asset.assetType !== 'fid' && isImageUrl(asset.url ?? ''));
-    const isAmr =
+    const isAmr: boolean =
       (asset.assetType === 'audio' || (asset.assetType === 'fid' && fidIsAudio(asset))) &&
       isAmrAsset(asset, asset.url ?? displayUrl);
 
-    const item = { asset, displayUrl, playbackUrl: displayUrl, isImage, key: dedupeKey };
+    const item: { asset: Asset; displayUrl: string; playbackUrl: string; isImage: boolean; key: string } = {
+      asset,
+      displayUrl,
+      playbackUrl: displayUrl,
+      isImage,
+      key: dedupeKey,
+    };
     if (isAmr) item.playbackUrl = amrPlaybackUrl(item);
     result.push(item);
   }
   return result;
 });
 
-const fileItems = computed(() =>
+const fileItems = computed<ProcessedItem[]>(() =>
   processed.value.filter(
     (i) =>
       i.displayUrl &&
@@ -376,7 +393,7 @@ const fileItems = computed(() =>
   ),
 );
 
-const videoItems = computed(() =>
+const videoItems = computed<ProcessedItem[]>(() =>
   processed.value.filter(
     (i) =>
       (i.displayUrl || i.asset.metadata?.videoPageUrl) &&
@@ -386,7 +403,7 @@ const videoItems = computed(() =>
   ),
 );
 
-const audioItems = computed(() =>
+const audioItems = computed<ProcessedItem[]>(() =>
   processed.value.filter(
     (i) =>
       i.displayUrl &&
@@ -395,22 +412,26 @@ const audioItems = computed(() =>
   ),
 );
 
-const urlItems = computed(() =>
+const urlItems = computed<ProcessedItem[]>(() =>
   processed.value.filter(
     (i) => !isSpecial(i) && (i.asset.assetType === 'url' || i.asset.assetType === 'scheme'),
   ),
 );
 
-const linkCard = computed(() => {
-  const imgs = urlItems.value.filter((i) => i.isImage);
-  const links = urlItems.value.filter((i) => !i.isImage);
+const linkCard = computed<{
+  thumbnail: ProcessedItem;
+  primaryLink: ProcessedItem;
+  extraLinks: ProcessedItem[];
+} | null>(() => {
+  const imgs: ProcessedItem[] = urlItems.value.filter((i) => i.isImage);
+  const links: ProcessedItem[] = urlItems.value.filter((i) => !i.isImage);
   if (imgs.length === 1 && links.length >= 1) {
     return { thumbnail: imgs[0], primaryLink: links[0], extraLinks: links.slice(1) };
   }
   return null;
 });
 
-const standaloneItems = computed(() => {
+const standaloneItems = computed<ProcessedItem[]>(() => {
   const excludeKeys = new Set<string>([
     ...fileItems.value.map((i) => i.key),
     ...videoItems.value.map((i) => i.key),
@@ -426,13 +447,15 @@ const standaloneItems = computed(() => {
   return processed.value.filter((i) => !excludeKeys.has(i.key));
 });
 
-const specialItems = computed(() => standaloneItems.value.filter(isSpecial));
+const specialItems = computed<ProcessedItem[]>(() => standaloneItems.value.filter(isSpecial));
 
-const regularItems = computed(() => standaloneItems.value.filter((item) => !isSpecial(item)));
+const regularItems = computed<ProcessedItem[]>(() =>
+  standaloneItems.value.filter((item) => !isSpecial(item)),
+);
 
 // ---- video player ----
-const SEEK_SECONDS = 5;
-const VOLUME_STEP = 0.1;
+const SEEK_SECONDS = 5 satisfies number;
+const VOLUME_STEP = 0.1 satisfies number;
 
 function onVideoKeydown(event: KeyboardEvent): void {
   const video = event.target as HTMLVideoElement | null;

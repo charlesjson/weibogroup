@@ -23,7 +23,7 @@ function requestIdentifier(
 ): string | undefined {
   for (const source of [request.params, request.query]) {
     if (!isRecord(source)) continue;
-    const value = source[key];
+    const value: unknown = source[key];
     if (typeof value === 'string' && value && !/[\u0000-\u001f\u007f]/.test(value)) return value;
   }
   return undefined;
@@ -45,7 +45,7 @@ export function registerApiTokenAuthHook(app: FastifyInstance, options: ApiToken
   app.addHook('onRequest', async (request, reply) => {
     if (!request.url.startsWith('/api/v1/')) return;
 
-    const authorization = request.headers.authorization;
+    const authorization: string | undefined = request.headers.authorization;
     if (authorization === undefined) {
       return reply.code(401).send(authError('API_TOKEN_REQUIRED', 'A Bearer API token is required'));
     }
@@ -55,12 +55,13 @@ export function registerApiTokenAuthHook(app: FastifyInstance, options: ApiToken
         .code(401)
         .send(authError('INVALID_API_TOKEN', 'Authorization must use a Bearer API token'));
     }
-    const rawToken = authorization.slice('Bearer '.length);
+    const rawToken: string = authorization.slice('Bearer '.length);
     if (!isApiToken(rawToken)) {
       return reply.code(401).send(authError('INVALID_API_TOKEN', 'The API token is invalid'));
     }
 
-    const token = await options.db.apiTokens.findByHash(hashApiToken(rawToken));
+    const token: Awaited<ReturnType<typeof options.db.apiTokens.findByHash>> =
+      await options.db.apiTokens.findByHash(hashApiToken(rawToken));
     if (!token) {
       return reply.code(401).send(authError('INVALID_API_TOKEN', 'The API token is invalid'));
     }
@@ -75,7 +76,10 @@ export function registerApiTokenAuthHook(app: FastifyInstance, options: ApiToken
       return reply.code(401).send(authError('INVALID_API_TOKEN', 'The API token owner is invalid'));
     }
 
-    const scope = requiredScope(request.method, request.routeOptions.config.apiTokenScope);
+    const scope: 'api:read' | 'api:write' = requiredScope(
+      request.method,
+      request.routeOptions.config.apiTokenScope,
+    );
     if (!token.scopes.includes(scope)) {
       return reply
         .code(403)
@@ -106,7 +110,7 @@ export async function recordApiTokenRequest(
   request: FastifyRequest,
   statusCode: number,
 ): Promise<void> {
-  const audit = request.apiTokenAudit;
+  const audit: typeof request.apiTokenAudit = request.apiTokenAudit;
   if (!audit) return;
   request.apiTokenAudit = undefined;
   const schema = request.routeOptions.schema as { operationId?: unknown } | undefined;
@@ -123,7 +127,7 @@ export async function recordApiTokenRequest(
       durationMs: performance.now() - audit.startedAtMs,
       errorCode: audit.errorCode,
     });
-  } catch (error) {
+  } catch (error: unknown) {
     rootLogger.warn(
       { err: error, tokenId: audit.tokenId, requestId: request.id },
       'API token audit write failed',

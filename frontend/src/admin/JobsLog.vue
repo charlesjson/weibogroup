@@ -4,7 +4,7 @@ import { useWebSocket } from '../composables/useWebSocket';
 // poll, and job cancellation; the start-backfill bar and the table live in
 // ./jobs/* components.
 import { ref, watch, onMounted, onUnmounted, computed } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import type { Account } from '../types';
 import {
   cancelHistoryJob,
@@ -22,28 +22,28 @@ import { localizedError } from '../utils/api';
 
 defineProps<{ accounts: Account[] }>();
 
-const filterAccountId = ref('');
-const filterStatus = ref('all');
+const filterAccountId = ref<string>('');
+const filterStatus = ref<string>('all');
 const jobs = ref<HistoryJobRow[]>([]);
-const total = ref(0);
-const loading = ref(false);
-const errorMsg = ref('');
-const page = ref(0);
-const nowEpoch = ref(Math.floor(Date.now() / 1000));
-const PAGE_SIZE = 50;
-const { t } = useI18n({ useScope: 'global' });
+const total = ref<number>(0);
+const loading = ref<boolean>(false);
+const errorMsg = ref<string>('');
+const page = ref<number>(0);
+const nowEpoch = ref<number>(Math.floor(Date.now() / 1000));
+const PAGE_SIZE = 50 satisfies number;
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 
 const actingIds = ref<Set<number>>(new Set());
-let loadRevision = 0;
+let loadRevision: number = 0;
 
-const hasActiveJobs = computed(() => jobs.value.some((j) => ACTIVE_STATUSES.has(j.status)));
+const hasActiveJobs = computed<boolean>(() => jobs.value.some((j) => ACTIVE_STATUSES.has(j.status)));
 
 async function load(): Promise<void> {
-  const revision = ++loadRevision;
+  const revision: number = ++loadRevision;
   loading.value = true;
   errorMsg.value = '';
   try {
-    const data = await listHistoryJobs({
+    const data: Awaited<ReturnType<typeof listHistoryJobs>> = await listHistoryJobs({
       accountId: filterAccountId.value || undefined,
       status: filterStatus.value,
       limit: PAGE_SIZE,
@@ -52,7 +52,7 @@ async function load(): Promise<void> {
     if (revision !== loadRevision) return;
     jobs.value = data.jobs;
     total.value = data.total;
-  } catch (err) {
+  } catch (err: unknown) {
     if (revision !== loadRevision) return;
     jobs.value = [];
     total.value = 0;
@@ -72,10 +72,10 @@ async function runJobAction(job: HistoryJobRow, action: (id: number) => Promise<
   try {
     await action(job.id);
     await load();
-  } catch (error) {
+  } catch (error: unknown) {
     errorMsg.value = localizedError(error, 'admin.ui.jobActionFailed');
   } finally {
-    const next = new Set(actingIds.value);
+    const next: Set<number> = new Set(actingIds.value);
     next.delete(job.id);
     actingIds.value = next;
   }
@@ -106,14 +106,14 @@ function scheduleRefresh() {
     void load();
   }, 100);
 }
-const liveJobs = useWebSocket(
+const liveJobs: ReturnType<typeof useWebSocket> = useWebSocket(
   (event) => {
     if (
       event.type !== 'history-job-updated' ||
       (filterAccountId.value && event.accountId !== filterAccountId.value)
     )
       return;
-    const row = jobs.value.find((job) => job.id === event.id);
+    const row: (typeof jobs.value)[number] | undefined = jobs.value.find((job) => job.id === event.id);
     if (!row || row.status !== event.status) {
       scheduleRefresh();
       return;
@@ -144,7 +144,7 @@ onUnmounted(() => {
   if (pollTimer) clearInterval(pollTimer);
 });
 
-const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
+const totalPages = (): number => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
 </script>
 
 <template>

@@ -14,7 +14,7 @@ describe('resolveChatTarget', () => {
   });
 
   test('annotated "label (from t.me/x)" extracts the link', () => {
-    const r = resolveChatTarget('客服群 (from t.me/mychannel)');
+    const r: ReturnType<typeof resolveChatTarget> = resolveChatTarget('客服群 (from t.me/mychannel)');
     assert.equal(r.chatId, '@mychannel');
     assert.equal(r.kind, 'username');
     assert.equal(r.raw, '客服群 (from t.me/mychannel)');
@@ -34,7 +34,7 @@ describe('resolveChatTarget', () => {
   });
 
   test('invite links are rejected with a warning', () => {
-    const plus = resolveChatTarget('https://t.me/+AbCdEfGh');
+    const plus: ReturnType<typeof resolveChatTarget> = resolveChatTarget('https://t.me/+AbCdEfGh');
     assert.equal(plus.chatId, null);
     assert.equal(plus.kind, 'invite');
     assert.ok(plus.warning);
@@ -42,7 +42,7 @@ describe('resolveChatTarget', () => {
   });
 
   test('unresolvable label warns', () => {
-    const r = resolveChatTarget('某个用户');
+    const r: ReturnType<typeof resolveChatTarget> = resolveChatTarget('某个用户');
     assert.equal(r.chatId, null);
     assert.equal(r.kind, 'unknown');
     assert.ok(r.warning);
@@ -55,7 +55,7 @@ describe('resolveChatTarget', () => {
 
 describe('resolveTargets', () => {
   test('dedupes and drops unusable lines', () => {
-    const { targets, resolved } = resolveTargets([
+    const { targets, resolved }: ReturnType<typeof resolveTargets> = resolveTargets([
       'https://t.me/chan',
       '@chan',
       '-100999',

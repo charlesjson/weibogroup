@@ -1,27 +1,29 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import type { Account, Group } from '../types';
 import { fallbackAvatar, formatNumber } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
 
 const props = defineProps<{ account: Account; groups?: Group[]; selected: boolean }>();
 const emit = defineEmits<{ (e: 'select'): void }>();
-const { t } = useI18n({ useScope: 'global' });
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 
-const displayName = computed(
+const displayName = computed<string>(
   () => props.account.screenName ?? props.account.label ?? props.account.accountId,
 );
 
-const avatar = computed(
+const avatar = computed<string>(
   () =>
     proxiedAvatarUrl(props.account.accountId, props.account.avatarUrl) || fallbackAvatar(displayName.value),
 );
 
-const trackedCount = computed(() => props.groups?.filter((g) => Number(g.tracked)).length ?? 0);
-const activeCount = computed(() => props.groups?.filter((g) => Number(g.tracked) && g.active).length ?? 0);
+const trackedCount = computed<number>(() => props.groups?.filter((g) => Number(g.tracked)).length ?? 0);
+const activeCount = computed<number>(
+  () => props.groups?.filter((g) => Number(g.tracked) && g.active).length ?? 0,
+);
 
-const status = computed(() => {
+const status = computed<{ cls: string; dot: string; text: string }>(() => {
   if (props.account.archivedAt != null)
     return { cls: 'archived', dot: '◇', text: t('admin.ui.accountArchivedShort') };
   if (Number(props.account.enabled ?? 1) === 0)

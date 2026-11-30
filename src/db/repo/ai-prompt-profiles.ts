@@ -28,8 +28,8 @@ export interface UpdateAiPromptProfileInput {
 }
 
 const normalize = (name: string, overlay: string): { name: string; overlay: string } => {
-  const normalizedName = name.trim();
-  const normalizedOverlay = overlay.trim();
+  const normalizedName: string = name.trim();
+  const normalizedOverlay: string = overlay.trim();
   if (!normalizedName || normalizedName.length > 80)
     throw new Error('prompt profile name must be 1-80 characters');
   if (normalizedOverlay.length > 2000)
@@ -45,7 +45,7 @@ export class AiPromptProfilesRepo {
   constructor(private readonly db: NodePgDatabase<typeof schema>) {}
 
   async listForOwner(ownerUserId: string): Promise<AiPromptProfile[]> {
-    const rows = await this.db
+    const rows: (typeof aiPromptProfiles.$inferSelect)[] = await this.db
       .select()
       .from(aiPromptProfiles)
       .where(eq(aiPromptProfiles.ownerUserId, ownerUserId))
@@ -53,7 +53,7 @@ export class AiPromptProfilesRepo {
     return rows.map(fromRow);
   }
   async getForOwner(id: string, ownerUserId: string): Promise<AiPromptProfile | undefined> {
-    const rows = await this.db
+    const rows: (typeof aiPromptProfiles.$inferSelect)[] = await this.db
       .select()
       .from(aiPromptProfiles)
       .where(and(eq(aiPromptProfiles.id, id), eq(aiPromptProfiles.ownerUserId, ownerUserId)))
@@ -61,7 +61,7 @@ export class AiPromptProfilesRepo {
     return rows[0] ? fromRow(rows[0]) : undefined;
   }
   async findByName(ownerUserId: string, name: string): Promise<AiPromptProfile | undefined> {
-    const rows = await this.db
+    const rows: (typeof aiPromptProfiles.$inferSelect)[] = await this.db
       .select()
       .from(aiPromptProfiles)
       .where(
@@ -74,15 +74,15 @@ export class AiPromptProfilesRepo {
     return rows[0] ? fromRow(rows[0]) : undefined;
   }
   async create(input: CreateAiPromptProfileInput): Promise<AiPromptProfile> {
-    const normalized = normalize(input.name, input.promptOverlay);
+    const normalized: ReturnType<typeof normalize> = normalize(input.name, input.promptOverlay);
     return this.db.transaction(async (tx) => {
-      const now = Math.floor(Date.now() / 1000);
+      const now: number = Math.floor(Date.now() / 1000);
       if (input.isDefault)
         await tx
           .update(aiPromptProfiles)
           .set({ isDefault: 0, updatedAt: now })
           .where(eq(aiPromptProfiles.ownerUserId, input.ownerUserId));
-      const rows = await tx
+      const rows: (typeof aiPromptProfiles.$inferSelect)[] = await tx
         .insert(aiPromptProfiles)
         .values({
           id: randomUUID(),
@@ -105,27 +105,27 @@ export class AiPromptProfilesRepo {
     input: UpdateAiPromptProfileInput,
   ): Promise<AiPromptProfile | undefined> {
     return this.db.transaction(async (tx) => {
-      const existing = await tx
+      const existing: (typeof aiPromptProfiles.$inferSelect)[] = await tx
         .select()
         .from(aiPromptProfiles)
         .where(and(eq(aiPromptProfiles.id, id), eq(aiPromptProfiles.ownerUserId, ownerUserId)))
         .limit(1)
         .for('update');
       if (!existing[0]) return undefined;
-      const name =
+      const name: string =
         input.name === undefined ? existing[0].name : normalize(input.name, existing[0].promptOverlay).name;
-      const overlay =
+      const overlay: string =
         input.promptOverlay === undefined
           ? existing[0].promptOverlay
           : normalize(name, input.promptOverlay).overlay;
-      const overlayChanged = overlay !== existing[0].promptOverlay;
-      const now = Math.floor(Date.now() / 1000);
+      const overlayChanged: boolean = overlay !== existing[0].promptOverlay;
+      const now: number = Math.floor(Date.now() / 1000);
       if (input.isDefault)
         await tx
           .update(aiPromptProfiles)
           .set({ isDefault: 0, updatedAt: now })
           .where(eq(aiPromptProfiles.ownerUserId, ownerUserId));
-      const rows = await tx
+      const rows: (typeof aiPromptProfiles.$inferSelect)[] = await tx
         .update(aiPromptProfiles)
         .set({
           name,
@@ -143,7 +143,7 @@ export class AiPromptProfilesRepo {
     return this.update(id, ownerUserId, { isDefault: true });
   }
   async deleteForOwner(id: string, ownerUserId: string): Promise<boolean> {
-    const rows = await this.db
+    const rows: { id: string }[] = await this.db
       .delete(aiPromptProfiles)
       .where(and(eq(aiPromptProfiles.id, id), eq(aiPromptProfiles.ownerUserId, ownerUserId)))
       .returning({ id: aiPromptProfiles.id });

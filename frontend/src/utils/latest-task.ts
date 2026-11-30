@@ -5,10 +5,10 @@ export function createLatestTask<T>(options: {
   error(error: unknown): void;
   pending?(pending: boolean): void;
 }) {
-  let generation = 0;
+  let generation: number = 0;
   let controller: AbortController | undefined;
   let active: Promise<void> | undefined;
-  let dirty = false;
+  let dirty: boolean = false;
 
   function cancel(): void {
     generation++;
@@ -21,15 +21,15 @@ export function createLatestTask<T>(options: {
 
   function run(): Promise<void> {
     cancel();
-    const ownGeneration = generation;
+    const ownGeneration: number = generation;
     controller = new AbortController();
-    const signal = controller.signal;
+    const signal: AbortSignal = controller.signal;
     options.pending?.(true);
     const execute = async (): Promise<void> => {
       try {
-        const result = await options.load(signal);
+        const result: Awaited<T> = await options.load(signal);
         if (generation === ownGeneration) options.commit(result);
-      } catch (error) {
+      } catch (error: unknown) {
         if (generation === ownGeneration && !signal.aborted) options.error(error);
       } finally {
         if (generation === ownGeneration) {
@@ -43,7 +43,7 @@ export function createLatestTask<T>(options: {
         }
       }
     };
-    const pending = execute();
+    const pending: Promise<void> = execute();
     if (generation === ownGeneration && controller) active = pending;
     return pending;
   }

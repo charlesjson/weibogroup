@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onUnmounted, ref, watch } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import type { Account, Group } from '../types';
 import { createLatestTask } from '../utils/latest-task';
 import { localizedError } from '../utils/api';
@@ -19,18 +19,18 @@ interface UserStat {
   lastMessageTime: number | null;
 }
 
-const filterAccountId = ref('');
-const filterGroupId = ref('');
+const filterAccountId = ref<string>('');
+const filterGroupId = ref<string>('');
 const users = ref<UserStat[]>([]);
-const loading = ref(false);
-const errorMsg = ref('');
-const { t } = useI18n({ useScope: 'global' });
-const REALTIME_REFRESH_DELAY_MS = 100;
+const loading = ref<boolean>(false);
+const errorMsg = ref<string>('');
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
+const REALTIME_REFRESH_DELAY_MS = 100 satisfies number;
 let realtimeRefreshTimer: number | undefined;
 const request = createLatestTask<UserStat[]>({
   load: async (signal) => {
     if (!filterAccountId.value) return [];
-    const params = new URLSearchParams({ accountId: filterAccountId.value });
+    const params: URLSearchParams = new URLSearchParams({ accountId: filterAccountId.value });
     if (filterGroupId.value) params.set('groupId', filterGroupId.value);
     return statsUsers<UserStat>(params, signal);
   },
@@ -46,7 +46,7 @@ const request = createLatestTask<UserStat[]>({
     if (value) errorMsg.value = '';
   },
 });
-const load = request.run;
+const load: () => Promise<void> = request.run;
 
 function cancelRealtimeRefresh(): void {
   if (realtimeRefreshTimer === undefined) return;

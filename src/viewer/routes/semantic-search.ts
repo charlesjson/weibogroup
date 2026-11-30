@@ -15,13 +15,13 @@ export function registerSemanticSearchRoutes(app: FastifyInstance, context: View
 
   registerContractRoute(app, runSemanticSearchIndexContract, {}, async (request, reply) => {
     if (!requireAdministrator(request, reply)) return reply;
-    const indexed = await context.semanticSearch.runIndexBatch();
+    const indexed: number = await context.semanticSearch.runIndexBatch();
     return { indexed, status: await context.semanticSearch.status(requirePrincipal(request).userId) };
   });
 
   registerContractRoute(app, reindexSemanticSearchContract, {}, async (request, reply) => {
     if (!requireAdministrator(request, reply)) return reply;
-    const reset = await context.semanticSearch.resetIndex();
+    const reset: number = await context.semanticSearch.resetIndex();
     return { reset, status: await context.semanticSearch.status(requirePrincipal(request).userId) };
   });
 }

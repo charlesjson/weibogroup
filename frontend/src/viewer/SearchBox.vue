@@ -17,10 +17,18 @@ const emit = defineEmits<{
   (e: 'query-submit', query: string): void;
 }>();
 
-const { query, results, dropdownVisible, searching, searchError, hideDropdown, scheduleSearch } = useSearch();
+const {
+  query,
+  results,
+  dropdownVisible,
+  searching,
+  searchError,
+  hideDropdown,
+  scheduleSearch,
+}: ReturnType<typeof useSearch> = useSearch();
 const inputRef = ref<HTMLInputElement | null>(null);
 const dropdownRef = ref<HTMLElement | null>(null);
-const activeIndex = ref(-1);
+const activeIndex = ref<number>(-1);
 
 watch(
   () => [props.accountId, props.groupId],
@@ -49,14 +57,15 @@ function onFocus(): void {
 }
 
 function moveActive(delta: number): void {
-  const count = results.value.length;
+  const count: number = results.value.length;
   if (!dropdownVisible.value || !count) return;
   if (activeIndex.value < 0) {
     activeIndex.value = delta > 0 ? 0 : count - 1;
   } else {
     activeIndex.value = (activeIndex.value + delta + count) % count;
   }
-  const el = dropdownRef.value?.querySelectorAll<HTMLElement>('.search-result')[activeIndex.value];
+  const el: HTMLElement | undefined =
+    dropdownRef.value?.querySelectorAll<HTMLElement>('.search-result')[activeIndex.value];
   el?.scrollIntoView({ block: 'nearest' });
 }
 
@@ -124,7 +133,7 @@ defineExpose({
 });
 
 function onDocClick(event: MouseEvent): void {
-  const root = inputRef.value?.closest('.search-box');
+  const root: Element | null | undefined = inputRef.value?.closest('.search-box');
   if (!root?.contains(event.target as Node)) hideDropdown();
 }
 

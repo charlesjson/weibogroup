@@ -2,17 +2,18 @@ import { createClient, type RedisClientType } from 'redis';
 import type { ChatDatabase } from '../../db/index.js';
 import type { CachedAsset } from '../../db/types.js';
 import { rootLogger } from '../../logger.js';
+import type { Logger } from 'pino';
 
-const log = rootLogger.child({ module: 'asset-cache' });
+const log: Logger<never, boolean> = rootLogger.child({ module: 'asset-cache' });
 
-const DB_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days in PostgreSQL
-const REDIS_TTL_S = 60 * 60; // 1 hour in Redis
+const DB_TTL_MS: number = 7 * 24 * 60 * 60 * 1000; // 7 days in PostgreSQL
+const REDIS_TTL_S: number = 60 * 60; // 1 hour in Redis
 
 // Strip expiry/signature query params from sinaimg.cn URLs so the same
 // avatar image hits the same cache key even when the signed URL rotates.
 function normalizeCacheKey(rawUrl: string, namespace: string): string {
   try {
-    const parsed = new URL(rawUrl);
+    const parsed: URL = new URL(rawUrl);
     if (parsed.hostname.endsWith('.sinaimg.cn')) {
       return `${namespace}:${parsed.protocol}//${parsed.hostname}${parsed.pathname}`;
     }
@@ -58,7 +59,7 @@ export async function createAssetCache(
       ]);
       redis = client;
       log.info('redis connected for asset caching');
-    } catch (err) {
+    } catch (err: unknown) {
       log.warn(
         { err: err instanceof Error ? err.message : String(err) },
         'redis unavailable, using database cache only',
@@ -69,12 +70,12 @@ export async function createAssetCache(
 
   return {
     async get(rawUrl: string, namespace: string): Promise<CachedAsset | undefined> {
-      const key = normalizeCacheKey(rawUrl, namespace);
+      const key: string = normalizeCacheKey(rawUrl, namespace);
 
       // L1: Redis
       if (redis?.isOpen) {
         try {
-          const raw = await redis.get(`proxy_cache:${key}`);
+          const raw: string | null = await redis.get(`proxy_cache:${key}`);
           if (raw) {
             const parsed = JSON.parse(raw) as { ct: string; d: string; p?: boolean };
             return {
@@ -83,7 +84,7 @@ export async function createAssetCache(
               expiresAt: parsed.p ? null : Date.now() + REDIS_TTL_S * 1000,
             };
           }
-        } catch (err) {
+        } catch (err: unknown) {
           log.warn({ err: err instanceof Error ? err.message : String(err) }, 'redis get error');
         }
       }
@@ -98,10 +99,12 @@ export async function createAssetCache(
       entry: Omit<CachedAsset, 'expiresAt'>,
       options: { permanent?: boolean } = {},
     ): Promise<void> {
-      const key = normalizeCacheKey(rawUrl, namespace);
-      const existing = options.permanent ? undefined : await db.messages.getCachedAsset(key);
-      const permanent = options.permanent || existing?.expiresAt === null;
-      const expiresAt = permanent ? null : Date.now() + DB_TTL_MS;
+      const key: string = normalizeCacheKey(rawUrl, namespace);
+      const existing: CachedAsset | undefined = options.permanent
+        ? undefined
+        : await db.messages.getCachedAsset(key);
+      const permanent: boolean = options.permanent || existing?.expiresAt === null;
+      const expiresAt: number | null = permanent ? null : Date.now() + DB_TTL_MS;
 
       // L2: PostgreSQL (always)
       await db.messages.setCachedAsset(key, { ...entry, expiresAt });
@@ -109,13 +112,13 @@ export async function createAssetCache(
       // L1: Redis (best-effort)
       if (redis?.isOpen) {
         try {
-          const payload = JSON.stringify({
+          const payload: string = JSON.stringify({
             ct: entry.contentType,
             d: entry.data.toString('base64'),
             p: permanent,
           });
           await redis.set(`proxy_cache:${key}`, payload, { EX: REDIS_TTL_S });
-        } catch (err) {
+        } catch (err: unknown) {
           log.warn({ err: err instanceof Error ? err.message : String(err) }, 'redis set error');
         }
       }

@@ -14,7 +14,7 @@ describe('AiSummaryScheduleScheduler', () => {
         ? 'reuses a completed job after schedule submission was interrupted before run bookkeeping'
         : 'reuses a failed job on automatic recovery but creates a new job after explicit manual retry',
       async () => {
-        const db = await createTestDatabase();
+        const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
         try {
           await db.accounts.upsertAccount({
             ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -30,14 +30,15 @@ describe('AiSummaryScheduleScheduler', () => {
             content: 'A message for the daily digest',
             rawJson: {},
           });
-          const schedule = await db.aiSummarySchedules.create({
-            ownerUserId: BOOTSTRAP_OWNER_ID,
-            accountId: 'interrupted-account',
-            groupId: 'interrupted-group',
-            timeZone: 'UTC',
-            scheduledTime: '00:10',
-            nextRunDate: '2026-08-02',
-          });
+          const schedule: Awaited<ReturnType<typeof db.aiSummarySchedules.create>> =
+            await db.aiSummarySchedules.create({
+              ownerUserId: BOOTSTRAP_OWNER_ID,
+              accountId: 'interrupted-account',
+              groupId: 'interrupted-group',
+              timeZone: 'UTC',
+              scheduledTime: '00:10',
+              nextRunDate: '2026-08-02',
+            });
           const llm: ResolvedLlmConfig = {
             enabled: true,
             configured: true,
@@ -58,10 +59,10 @@ describe('AiSummaryScheduleScheduler', () => {
           };
           const context = { db, config: { timezone: 'UTC', llm } } as unknown as AiAnalysisContext;
           const submittedIds: string[] = [];
-          const scheduler = new AiSummaryScheduleScheduler({
+          const scheduler: AiSummaryScheduleScheduler = new AiSummaryScheduleScheduler({
             db,
             submit: async (candidate, summaryDate, scheduleRunId) => {
-              const result = await submitAiAnalysisJob({
+              const result: Awaited<ReturnType<typeof submitAiAnalysisJob>> = await submitAiAnalysisJob({
                 body: {
                   accountId: candidate.accountId,
                   groupId: candidate.groupId,
@@ -84,9 +85,11 @@ describe('AiSummaryScheduleScheduler', () => {
               return { kind: 'submitted', jobId: result.job.id };
             },
           });
-          const atDue = Date.parse('2026-08-02T00:10:00Z') / 1000;
+          const atDue: number = Date.parse('2026-08-02T00:10:00Z') / 1000;
           await scheduler.tick(atDue);
-          const running = await db.aiAnalysisJobs.claim(submittedIds[0]!);
+          const running: Awaited<ReturnType<typeof db.aiAnalysisJobs.claim>> = await db.aiAnalysisJobs.claim(
+            submittedIds[0]!,
+          );
           assert.ok(running?.claimToken);
           if (terminalStatus === 'succeeded') {
             await db.aiAnalysisJobs.succeed(running.id, running.claimToken, {
@@ -107,8 +110,10 @@ describe('AiSummaryScheduleScheduler', () => {
             );
           }
           await scheduler.tick(atDue + 301);
-          const jobs = await db.aiAnalysisJobs.listForOwner(BOOTSTRAP_OWNER_ID);
-          const runs = await db.aiSummarySchedules.listRunsForOwner(schedule.id, BOOTSTRAP_OWNER_ID, 10);
+          const jobs: Awaited<ReturnType<typeof db.aiAnalysisJobs.listForOwner>> =
+            await db.aiAnalysisJobs.listForOwner(BOOTSTRAP_OWNER_ID);
+          const runs: Awaited<ReturnType<typeof db.aiSummarySchedules.listRunsForOwner>> =
+            await db.aiSummarySchedules.listRunsForOwner(schedule.id, BOOTSTRAP_OWNER_ID, 10);
           assert.equal(jobs.total, 1);
           assert.deepEqual(submittedIds, [running.id, running.id]);
           assert.equal(runs.length, 1);
@@ -116,21 +121,20 @@ describe('AiSummaryScheduleScheduler', () => {
           assert.equal(runs[0]?.status, 'submitted');
           assert.equal(jobs.jobs[0]?.status, terminalStatus);
           if (terminalStatus === 'failed') {
-            const retry = await db.aiSummarySchedules.triggerForOwner(
-              schedule.id,
-              BOOTSTRAP_OWNER_ID,
-              atDue + 302,
-            );
+            const retry: Awaited<ReturnType<typeof db.aiSummarySchedules.triggerForOwner>> =
+              await db.aiSummarySchedules.triggerForOwner(schedule.id, BOOTSTRAP_OWNER_ID, atDue + 302);
             assert.equal(retry?.id, runs[0]?.id);
             assert.equal(retry?.status, 'pending');
             await scheduler.tick(atDue + 303);
             assert.equal(submittedIds.length, 3);
             assert.notEqual(submittedIds[2], running.id);
             assert.equal((await db.aiAnalysisJobs.listForOwner(BOOTSTRAP_OWNER_ID)).total, 2);
-            const failedJob = await db.aiAnalysisJobs.getForOwner(running.id, BOOTSTRAP_OWNER_ID);
+            const failedJob: Awaited<ReturnType<typeof db.aiAnalysisJobs.getForOwner>> =
+              await db.aiAnalysisJobs.getForOwner(running.id, BOOTSTRAP_OWNER_ID);
             assert.equal(failedJob?.status, 'failed');
             assert.equal(failedJob?.scheduleRunId, null);
-            const retriedJob = await db.aiAnalysisJobs.findForScheduleRun(retry!.id, BOOTSTRAP_OWNER_ID);
+            const retriedJob: Awaited<ReturnType<typeof db.aiAnalysisJobs.findForScheduleRun>> =
+              await db.aiAnalysisJobs.findForScheduleRun(retry!.id, BOOTSTRAP_OWNER_ID);
             assert.equal(retriedJob?.id, submittedIds[2]);
             assert.equal(retriedJob?.status, 'queued');
           }
@@ -142,7 +146,7 @@ describe('AiSummaryScheduleScheduler', () => {
   }
 
   test('submits exactly one previous-day summary when a daily schedule becomes due', async () => {
-    const db = await createTestDatabase();
+    const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
     try {
       await db.accounts.upsertAccount({
         ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -161,11 +165,11 @@ describe('AiSummaryScheduleScheduler', () => {
       });
 
       const submissions: Array<{ summaryDate: string; prompt: string | null }> = [];
-      const scheduler = new AiSummaryScheduleScheduler({
+      const scheduler: AiSummaryScheduleScheduler = new AiSummaryScheduleScheduler({
         db,
         submit: async (schedule, summaryDate) => {
           submissions.push({ summaryDate, prompt: schedule.prompt });
-          const job = await db.aiAnalysisJobs.create({
+          const job: Awaited<ReturnType<typeof db.aiAnalysisJobs.create>> = await db.aiAnalysisJobs.create({
             ownerUserId: schedule.ownerUserId,
             accountId: schedule.accountId,
             groupId: schedule.groupId,
@@ -179,8 +183,8 @@ describe('AiSummaryScheduleScheduler', () => {
           return { kind: 'submitted', jobId: job.id };
         },
       });
-      const beforeDue = Math.floor(Date.parse('2026-08-02T00:09:00+08:00') / 1000);
-      const atDue = Math.floor(Date.parse('2026-08-02T00:10:00+08:00') / 1000);
+      const beforeDue: number = Math.floor(Date.parse('2026-08-02T00:09:00+08:00') / 1000);
+      const atDue: number = Math.floor(Date.parse('2026-08-02T00:10:00+08:00') / 1000);
 
       await scheduler.tick(beforeDue);
       await scheduler.tick(atDue);
@@ -193,7 +197,7 @@ describe('AiSummaryScheduleScheduler', () => {
   });
 
   test('converges concurrent Viewer ticks on one durable schedule run', async () => {
-    const db = await createTestDatabase({ poolMax: 4 });
+    const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase({ poolMax: 4 });
     try {
       await db.accounts.upsertAccount({
         ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -214,13 +218,13 @@ describe('AiSummaryScheduleScheduler', () => {
         nextRunDate: '2026-08-02',
       });
 
-      let submissionCount = 0;
+      let submissionCount: number = 0;
       const submit = async (
         schedule: { ownerUserId: string; accountId: string; groupId: string },
         summaryDate: string,
-      ) => {
+      ): Promise<{ kind: 'submitted'; jobId: string }> => {
         submissionCount += 1;
-        const job = await db.aiAnalysisJobs.create({
+        const job: Awaited<ReturnType<typeof db.aiAnalysisJobs.create>> = await db.aiAnalysisJobs.create({
           ownerUserId: schedule.ownerUserId,
           accountId: schedule.accountId,
           groupId: schedule.groupId,
@@ -233,9 +237,9 @@ describe('AiSummaryScheduleScheduler', () => {
         });
         return { kind: 'submitted' as const, jobId: job.id };
       };
-      const first = new AiSummaryScheduleScheduler({ db, submit });
-      const second = new AiSummaryScheduleScheduler({ db, submit });
-      const atDue = Math.floor(Date.parse('2026-08-02T00:10:00+08:00') / 1000);
+      const first: AiSummaryScheduleScheduler = new AiSummaryScheduleScheduler({ db, submit });
+      const second: AiSummaryScheduleScheduler = new AiSummaryScheduleScheduler({ db, submit });
+      const atDue: number = Math.floor(Date.parse('2026-08-02T00:10:00+08:00') / 1000);
 
       await Promise.all([first.tick(atDue), second.tick(atDue)]);
 
@@ -246,7 +250,7 @@ describe('AiSummaryScheduleScheduler', () => {
   });
 
   test('catches up all logical days missed while the Viewer was stopped', async () => {
-    const db = await createTestDatabase();
+    const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
     try {
       await db.accounts.upsertAccount({
         ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -258,20 +262,21 @@ describe('AiSummaryScheduleScheduler', () => {
         'catchup-summary-group',
         'Catch-up summary group',
       );
-      const schedule = await db.aiSummarySchedules.create({
-        ownerUserId: BOOTSTRAP_OWNER_ID,
-        accountId: 'catchup-summary-account',
-        groupId: 'catchup-summary-group',
-        timeZone: 'Asia/Shanghai',
-        scheduledTime: '00:10',
-        nextRunDate: '2026-08-01',
-      });
+      const schedule: Awaited<ReturnType<typeof db.aiSummarySchedules.create>> =
+        await db.aiSummarySchedules.create({
+          ownerUserId: BOOTSTRAP_OWNER_ID,
+          accountId: 'catchup-summary-account',
+          groupId: 'catchup-summary-group',
+          timeZone: 'Asia/Shanghai',
+          scheduledTime: '00:10',
+          nextRunDate: '2026-08-01',
+        });
       const submissions: string[] = [];
-      const scheduler = new AiSummaryScheduleScheduler({
+      const scheduler: AiSummaryScheduleScheduler = new AiSummaryScheduleScheduler({
         db,
         submit: async (candidate, summaryDate) => {
           submissions.push(summaryDate);
-          const job = await db.aiAnalysisJobs.create({
+          const job: Awaited<ReturnType<typeof db.aiAnalysisJobs.create>> = await db.aiAnalysisJobs.create({
             ownerUserId: candidate.ownerUserId,
             accountId: candidate.accountId,
             groupId: candidate.groupId,
@@ -285,7 +290,7 @@ describe('AiSummaryScheduleScheduler', () => {
           return { kind: 'submitted', jobId: job.id };
         },
       });
-      const afterRestart = Math.floor(Date.parse('2026-08-02T00:10:00+08:00') / 1000);
+      const afterRestart: number = Math.floor(Date.parse('2026-08-02T00:10:00+08:00') / 1000);
 
       await scheduler.tick(afterRestart);
       await scheduler.tick(afterRestart);
@@ -302,7 +307,7 @@ describe('AiSummaryScheduleScheduler', () => {
   });
 
   test('resumes a submitted digest job left queued by a Viewer restart', async () => {
-    const db = await createTestDatabase();
+    const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
     try {
       await db.accounts.upsertAccount({
         ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -310,18 +315,20 @@ describe('AiSummaryScheduleScheduler', () => {
         profileDir: '/tmp/resume-summary-account',
       });
       await db.groups.upsertGroup('resume-summary-account', 'resume-summary-group', 'Resume summary group');
-      const schedule = await db.aiSummarySchedules.create({
-        ownerUserId: BOOTSTRAP_OWNER_ID,
-        accountId: 'resume-summary-account',
-        groupId: 'resume-summary-group',
-        timeZone: 'Asia/Shanghai',
-        scheduledTime: '00:10',
-        nextRunDate: '2099-01-01',
-      });
-      const now = Math.floor(Date.parse('2026-08-02T00:10:00+08:00') / 1000);
-      const run = await db.aiSummarySchedules.triggerForOwner(schedule.id, BOOTSTRAP_OWNER_ID, now);
+      const schedule: Awaited<ReturnType<typeof db.aiSummarySchedules.create>> =
+        await db.aiSummarySchedules.create({
+          ownerUserId: BOOTSTRAP_OWNER_ID,
+          accountId: 'resume-summary-account',
+          groupId: 'resume-summary-group',
+          timeZone: 'Asia/Shanghai',
+          scheduledTime: '00:10',
+          nextRunDate: '2099-01-01',
+        });
+      const now: number = Math.floor(Date.parse('2026-08-02T00:10:00+08:00') / 1000);
+      const run: Awaited<ReturnType<typeof db.aiSummarySchedules.triggerForOwner>> =
+        await db.aiSummarySchedules.triggerForOwner(schedule.id, BOOTSTRAP_OWNER_ID, now);
       assert.ok(run);
-      const job = await db.aiAnalysisJobs.create({
+      const job: Awaited<ReturnType<typeof db.aiAnalysisJobs.create>> = await db.aiAnalysisJobs.create({
         ownerUserId: BOOTSTRAP_OWNER_ID,
         accountId: schedule.accountId,
         groupId: schedule.groupId,
@@ -336,7 +343,7 @@ describe('AiSummaryScheduleScheduler', () => {
       await db.aiSummarySchedules.markRunSubmitted(run.id, job.id, now);
 
       const resumed: Array<{ jobId: string; ownerUserId: string }> = [];
-      const scheduler = new AiSummaryScheduleScheduler({
+      const scheduler: AiSummaryScheduleScheduler = new AiSummaryScheduleScheduler({
         db,
         submit: async () => ({ kind: 'skipped' as const }),
         resumeSubmittedJob: async (jobId, ownerUserId) => {

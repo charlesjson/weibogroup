@@ -16,49 +16,54 @@ export interface SearchComposable {
 }
 
 export function useSearch(): SearchComposable {
-  const query = ref('');
+  const query: Ref<string> = ref('');
   const results = ref<SearchResult[]>([]);
-  const dropdownVisible = ref(false);
-  const searching = ref(false);
-  const searchError = ref('');
+  const dropdownVisible: Ref<boolean> = ref(false);
+  const searching: Ref<boolean> = ref(false);
+  const searchError: Ref<string> = ref('');
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let lastSearchKey = '';
-  let scope = { accountId: '', groupId: null as string | null, keyword: '' };
+  let lastSearchKey: string = '';
+  let scope: { accountId: string; groupId: string | null; keyword: string } = {
+    accountId: '',
+    groupId: null as string | null,
+    keyword: '',
+  };
   let inFlight: Promise<SearchResult[]> | undefined;
-  const task = createLatestTask({
-    load: async (signal) => {
-      if (inFlight) await inFlight.catch(() => undefined);
-      signal.throwIfAborted();
-      searching.value = true;
-      const params = new URLSearchParams({
-        accountId: scope.accountId,
-        q: scope.keyword,
-        limit: '100',
-        order: 'desc',
-      });
-      if (scope.groupId) params.set('groupId', scope.groupId);
-      inFlight = searchMessages(params, signal);
-      try {
-        return await inFlight;
-      } finally {
-        inFlight = undefined;
-        if (!signal.aborted) searching.value = false;
-      }
-    },
-    commit: (messages) => {
-      searching.value = false;
-      results.value = messages;
-      searchError.value = '';
-      dropdownVisible.value = true;
-    },
-    error: (error) => {
-      searching.value = false;
-      results.value = [];
-      searchError.value = localizedError(error);
-      dropdownVisible.value = true;
-      lastSearchKey = '';
-    },
-  });
+  const task: { run: () => Promise<void>; refresh: () => Promise<void>; cancel: () => void } =
+    createLatestTask({
+      load: async (signal) => {
+        if (inFlight) await inFlight.catch(() => undefined);
+        signal.throwIfAborted();
+        searching.value = true;
+        const params: URLSearchParams = new URLSearchParams({
+          accountId: scope.accountId,
+          q: scope.keyword,
+          limit: '100',
+          order: 'desc',
+        });
+        if (scope.groupId) params.set('groupId', scope.groupId);
+        inFlight = searchMessages(params, signal);
+        try {
+          return await inFlight;
+        } finally {
+          inFlight = undefined;
+          if (!signal.aborted) searching.value = false;
+        }
+      },
+      commit: (messages) => {
+        searching.value = false;
+        results.value = messages;
+        searchError.value = '';
+        dropdownVisible.value = true;
+      },
+      error: (error) => {
+        searching.value = false;
+        results.value = [];
+        searchError.value = localizedError(error);
+        dropdownVisible.value = true;
+        lastSearchKey = '';
+      },
+    });
 
   function cancelTimer(): void {
     if (timer !== null) clearTimeout(timer);
@@ -77,12 +82,12 @@ export function useSearch(): SearchComposable {
 
   async function search(accountId: string, groupId: string | null): Promise<void> {
     cancelTimer();
-    const keyword = query.value.trim();
+    const keyword: string = query.value.trim();
     if (!keyword || !accountId) {
       hideDropdown();
       return;
     }
-    const key = JSON.stringify([accountId, groupId, keyword]);
+    const key: string = JSON.stringify([accountId, groupId, keyword]);
     if (key === lastSearchKey) return;
     lastSearchKey = key;
     scope = { accountId, groupId, keyword };

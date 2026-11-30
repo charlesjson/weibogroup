@@ -61,10 +61,10 @@ function structuredShares(
   const consumed = new Set<Asset>(statuses);
   const usedUrls = new Set<string>();
   const usedPostUrls = new Set<string>();
-  const shares = statuses.map((status) => {
-    const metadata = status.metadata;
-    const statusUrl = metadata?.targetUrl || status.url!;
-    const url = statuses.length === 1 && permalink(content) ? content : statusUrl;
+  const shares: WeiboShare[] = statuses.map((status) => {
+    const metadata: typeof status.metadata = status.metadata;
+    const statusUrl: string = metadata?.targetUrl || status.url!;
+    const url: string = statuses.length === 1 && permalink(content) ? content : statusUrl;
     usedPostUrls.add(url);
     usedPostUrls.add(statusUrl);
     for (const asset of assets) {
@@ -77,18 +77,19 @@ function structuredShares(
         for (const alias of asset.metadata?.urlAliases ?? []) usedPostUrls.add(alias);
       }
     }
-    const images = postMedia(metadata ?? {}, status);
+    const images: Asset[] = postMedia(metadata ?? {}, status);
     images.forEach((image) => {
       if (image.url) usedUrls.add(image.url);
     });
     if (metadata?.thumbnailUrl) usedUrls.add(metadata.thumbnailUrl);
     if (metadata?.videoPageUrl) usedUrls.add(metadata.videoPageUrl);
     const quotes: WeiboShare['quotes'] = [];
-    const forwards = assets.filter(
+    const forwards: Asset[] = assets.filter(
       (asset) => asset !== status && asset.assetType === 'forward' && asset.metadata?.kind === 'post',
     );
-    const original = statuses.length === 1 && forwards.length === 1 ? forwards[0] : undefined;
-    let quote =
+    const original: Asset | undefined =
+      statuses.length === 1 && forwards.length === 1 ? forwards[0] : undefined;
+    let quote: WeiboPost | undefined =
       metadata?.quotedPost ??
       (original
         ? {
@@ -97,8 +98,8 @@ function structuredShares(
             url: original.url ?? undefined,
           }
         : undefined);
-    for (let depth = 0; quote && depth < 4; depth++, quote = quote.quotedPost) {
-      const media = postMedia(quote, status);
+    for (let depth: number = 0; quote && depth < 4; depth++, quote = quote.quotedPost) {
+      const media: Asset[] = postMedia(quote, status);
       media.forEach((image) => {
         if (image.url) usedUrls.add(image.url);
       });
@@ -149,10 +150,10 @@ function structuredShares(
 /** Only status permalinks qualify; profile pages and ordinary links stay as-is. */
 function permalink(value: string | null | undefined): string | null {
   try {
-    const url = new URL(value ?? '');
+    const url: URL = new URL(value ?? '');
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port) return null;
-    const host = url.hostname.replace(/^www\./u, '');
-    const isStatus =
+    const host: string = url.hostname.replace(/^www\./u, '');
+    const isStatus: boolean =
       host === 'weibo.com'
         ? /^\/(?:\d+\/[A-Za-z0-9]+|detail\/[A-Za-z0-9]+)\/?$/u.test(url.pathname)
         : ['m.weibo.cn', 'weibo.cn'].includes(host) &&
@@ -166,7 +167,7 @@ function permalink(value: string | null | undefined): string | null {
 function imageUrl(asset: Asset): boolean {
   if (!asset.url) return false;
   try {
-    const url = new URL(asset.url);
+    const url: URL = new URL(asset.url);
     return (
       ['http:', 'https:'].includes(url.protocol) &&
       (asset.assetType === 'image' ||
@@ -179,14 +180,14 @@ function imageUrl(asset: Asset): boolean {
 }
 
 function visibleTitle(asset: Asset): string {
-  const title = asset.title?.trim().replace(/[\s\u200b]+$/u, '') ?? '';
+  const title: string = asset.title?.trim().replace(/[\s\u200b]+$/u, '') ?? '';
   return title && title !== asset.url && !['card', 'forwarded message'].includes(title) ? title : '';
 }
 
 function authorProfile(asset: Asset): boolean {
   if (!['url', 'scheme'].includes(asset.assetType) || !visibleTitle(asset)) return false;
   try {
-    const url = new URL(asset.url ?? '');
+    const url: URL = new URL(asset.url ?? '');
     return (
       ['http:', 'https:'].includes(url.protocol) &&
       !url.username &&
@@ -211,14 +212,18 @@ export function presentWeiboShare(message: Pick<Message, 'content' | 'assets'>):
   assets: Asset[];
   hideContent: boolean;
 } {
-  const assets = message.assets ?? [];
-  const fallback = { share: null, assets, hideContent: false };
+  const assets: Asset[] = message.assets ?? [];
+  const fallback: { share: null; assets: Asset[]; hideContent: boolean } = {
+    share: null,
+    assets,
+    hideContent: false,
+  };
   // Historical synthetic red/card rows may carry a real post. Metadata is
   // authoritative, while storage keys stay stable for batched asset hydration.
   const postsByUrl = new Map<string, Asset>();
   for (const asset of assets) {
-    const url = asset.metadata?.targetUrl || asset.url;
-    const key = permalink(url);
+    const url: string | null = asset.metadata?.targetUrl || asset.url;
+    const key: string | null = permalink(url);
     if (
       !key ||
       !(
@@ -227,10 +232,10 @@ export function presentWeiboShare(message: Pick<Message, 'content' | 'assets'>):
       )
     )
       continue;
-    const existing = postsByUrl.get(key);
+    const existing: Asset | undefined = postsByUrl.get(key);
     // Keep first-seen post order, but prefer structured data and saved full
     // text over legacy titles or truncated summaries for the same identity.
-    const richer =
+    const richer: boolean =
       asset.metadata?.kind === 'post' &&
       (existing?.metadata?.kind !== 'post' ||
         (existing.metadata.truncated === true &&
@@ -238,29 +243,29 @@ export function presentWeiboShare(message: Pick<Message, 'content' | 'assets'>):
           Boolean(asset.metadata.text?.trim())));
     if (!existing || richer) postsByUrl.set(key, asset);
   }
-  const statuses = [...postsByUrl.values()];
+  const statuses: Asset[] = [...postsByUrl.values()];
   if (!statuses.length)
     statuses.push(
       ...assets.filter(
         (asset) => asset.assetType === 'forward' && asset.metadata?.kind === 'post' && permalink(asset.url),
       ),
     );
-  const content = message.content?.trim() ?? '';
-  const contentPermalink = permalink(content);
-  const cards = assets.filter(
+  const content: string = message.content?.trim() ?? '';
+  const contentPermalink: string | null = permalink(content);
+  const cards: Asset[] = assets.filter(
     (asset) => ['card', 'forward'].includes(asset.assetType) && visibleTitle(asset),
   );
   if (statuses.length && (statuses.length > 1 || statuses.some((asset) => asset.metadata?.kind === 'post')))
     return structuredShares(statuses, assets, content);
   if (!statuses.length && (!contentPermalink || cards.length !== 1)) return fallback;
 
-  const status = statuses[0];
+  const status: Asset = statuses[0];
   // A sole URL in the message envelope is the human-facing permalink; the
   // normalizer also emits /detail/<mid> for the same linked status.
-  const sourceUrl = contentPermalink ? content : status?.url;
+  const sourceUrl: string | null = contentPermalink ? content : status?.url;
   if (!sourceUrl) return fallback;
-  const sourceKey = permalink(sourceUrl);
-  const statusKey = permalink(status?.url);
+  const sourceKey: string | null = permalink(sourceUrl);
+  const statusKey: string | null = permalink(status?.url);
   const consumed = new Set<Asset>();
   const texts = new Set<string>();
   const quotes = new Map<string, { text: string; url: string | null }>();
@@ -275,8 +280,8 @@ export function presentWeiboShare(message: Pick<Message, 'content' | 'assets'>):
       images.set(asset.url!, asset);
       continue;
     }
-    const key = permalink(asset.url);
-    const isAlias = key !== null && (key === sourceKey || key === statusKey);
+    const key: string | null = permalink(asset.url);
+    const isAlias: boolean = key !== null && (key === sourceKey || key === statusKey);
     if (!author && authorProfile(asset)) {
       consumed.add(asset);
       author = visibleTitle(asset);
@@ -290,11 +295,11 @@ export function presentWeiboShare(message: Pick<Message, 'content' | 'assets'>):
     )
       continue;
     consumed.add(asset);
-    const title = visibleTitle(asset);
+    const title: string = visibleTitle(asset);
     // A nested forward/card is the quoted source, not another paragraph of
     // the outer status. Asset storage order is unrelated to reading order.
     if (status && cards.includes(asset) && !isAlias && title !== visibleTitle(status)) {
-      const url = asset.url && /^https?:\/\//iu.test(asset.url) ? asset.url : null;
+      const url: string | null = asset.url && /^https?:\/\//iu.test(asset.url) ? asset.url : null;
       quotes.set(`${url ?? ''}\0${title}`, { text: title, url });
       continue;
     }
@@ -333,15 +338,15 @@ export function presentWeiboShare(message: Pick<Message, 'content' | 'assets'>):
 /** Break the familiar //@name: chain into readable rows, keeping every body. */
 export function splitWeiboReposts(value: string): WeiboRepostLine[] {
   const lines: WeiboRepostLine[] = [];
-  let cursor = 0;
+  let cursor: number = 0;
   let sender: string | null = null;
   for (const match of value.matchAll(/\/\/@([^:：\r\n]{1,80})[:：]/gu)) {
-    const text = value.slice(cursor, match.index).trim();
+    const text: string = value.slice(cursor, match.index).trim();
     if (text || sender) lines.push({ sender, text });
     sender = match[1];
     cursor = match.index + match[0].length;
   }
-  const text = value.slice(cursor).trim();
+  const text: string = value.slice(cursor).trim();
   if (text || sender) lines.push({ sender, text });
   return lines;
 }

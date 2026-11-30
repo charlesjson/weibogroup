@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onUnmounted } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import { createLatestTask } from '../utils/latest-task';
 import { localizedError } from '../utils/api';
 import { statsKeyword } from '../api/admin';
@@ -14,20 +14,23 @@ const props = defineProps<{
   groupsByAccount: Map<string, Group[]>;
 }>();
 
-const keyword = ref('');
+const keyword = ref<string>('');
 const period = ref<TimeSeriesPeriod>('daily');
 const filterAccountId = ref<string>('');
 const filterGroupId = ref<string>('');
 const buckets = ref<TimeSeriesBucket[]>([]);
-const loading = ref(false);
-const errorMsg = ref('');
-const { t } = useI18n({ useScope: 'global' });
+const loading = ref<boolean>(false);
+const errorMsg = ref<string>('');
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 const request = createLatestTask<TimeSeriesBucket[]>({
   load: async (signal) => {
     if (!keyword.value.trim()) return [];
-    const params = new URLSearchParams({ keyword: keyword.value.trim(), period: period.value });
+    const params: URLSearchParams = new URLSearchParams({
+      keyword: keyword.value.trim(),
+      period: period.value,
+    });
     if (filterAccountId.value) params.set('accountId', filterAccountId.value);
     if (filterGroupId.value) params.set('groupId', filterGroupId.value);
     return statsKeyword<TimeSeriesBucket>(params, signal);
@@ -44,7 +47,7 @@ const request = createLatestTask<TimeSeriesBucket[]>({
     if (value) errorMsg.value = '';
   },
 });
-const load = request.run;
+const load: () => Promise<void> = request.run;
 onUnmounted(request.cancel);
 
 function onKeywordInput() {

@@ -51,7 +51,7 @@ function providerServiceBase(baseUrl: string): { url: URL; path: string } {
 }
 
 function providerEndpoint(baseUrl: string, suffix: string): URL {
-  const { url, path } = providerServiceBase(baseUrl);
+  const { url, path }: ReturnType<typeof providerServiceBase> = providerServiceBase(baseUrl);
   url.pathname = `${path}/${suffix}`.replace(/^\/+/, '/');
   return url;
 }
@@ -409,7 +409,7 @@ export function createLlmTransport(options: LlmTransportOptions): LlmTransport {
         };
       }
       if (protocol === 'anthropic-messages') {
-        const converted = anthropicMessages(messages);
+        const converted: ReturnType<typeof anthropicMessages> = anthropicMessages(messages);
         return {
           model,
           ...(converted.system ? { system: converted.system } : {}),

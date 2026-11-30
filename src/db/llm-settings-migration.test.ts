@@ -13,7 +13,7 @@ function rawPool(db: unknown): QueryPool {
 }
 
 test('LLM profile upgrade repairs rows missing a catalog provider without overwriting operator values', async () => {
-  const db = await createTestDatabase();
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
   try {
     const pool: QueryPool = rawPool(db);
     await pool.query(
@@ -37,7 +37,7 @@ test('LLM profile upgrade repairs rows missing a catalog provider without overwr
     const migrationPath: string = path.resolve('drizzle-pg/0056_llm_profile_defaults.sql');
     await pool.query(await fs.readFile(migrationPath, 'utf8'));
 
-    const repaired = await db.llmSettings.get();
+    const repaired: Awaited<ReturnType<typeof db.llmSettings.get>> = await db.llmSettings.get();
     assert.ok(repaired);
     assert.deepEqual(repaired.profiles.opencodego, {
       baseUrl: 'https://opencode.ai/zen/go/v1',
@@ -50,7 +50,9 @@ test('LLM profile upgrade repairs rows missing a catalog provider without overwr
       protocol: 'chat-completions',
       apiKey: 'operator-secret',
     });
-    const raw = await pool.query('SELECT profiles_json FROM llm_settings WHERE id = 1');
+    const raw: Awaited<ReturnType<typeof pool.query>> = await pool.query(
+      'SELECT profiles_json FROM llm_settings WHERE id = 1',
+    );
     const rawProfiles = raw.rows[0]?.profiles_json as { custom?: { futureFlag?: string } } | undefined;
     assert.equal(rawProfiles?.custom?.futureFlag, 'preserve-me');
   } finally {
@@ -59,7 +61,7 @@ test('LLM profile upgrade repairs rows missing a catalog provider without overwr
 });
 
 test('DeepSeek V4-Pro default profile migration upgrades legacy Chat Completions to Responses', async () => {
-  const db = await createTestDatabase();
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
   try {
     const pool: QueryPool = rawPool(db);
     await pool.query(
@@ -90,7 +92,9 @@ test('DeepSeek V4-Pro default profile migration upgrades legacy Chat Completions
     const migrationPath: string = path.resolve('drizzle-pg/0058_deepseek_pro_responses.sql');
     await pool.query(await fs.readFile(migrationPath, 'utf8'));
 
-    const raw = await pool.query('SELECT profiles_json FROM llm_settings WHERE id = 1');
+    const raw: Awaited<ReturnType<typeof pool.query>> = await pool.query(
+      'SELECT profiles_json FROM llm_settings WHERE id = 1',
+    );
     const profiles = raw.rows[0]?.profiles_json as
       | {
           deepseek?: { model?: string; protocol?: string; apiKey?: string };
@@ -108,7 +112,9 @@ test('DeepSeek V4-Pro default profile migration upgrades legacy Chat Completions
       model: 'operator-model',
       protocol: 'chat-completions',
     });
-    const saved = await pool.query("SELECT protocol FROM llm_saved_profiles WHERE id = 'saved-pro'");
+    const saved: Awaited<ReturnType<typeof pool.query>> = await pool.query(
+      "SELECT protocol FROM llm_saved_profiles WHERE id = 'saved-pro'",
+    );
     assert.equal(saved.rows[0]?.protocol, 'chat-completions');
   } finally {
     await db.close();

@@ -54,7 +54,7 @@ function toArray(value: unknown): string[] {
 
 function includesNormalized(values: string[], candidate: string | undefined): boolean {
   if (!candidate) return false;
-  const normalized = candidate.trim().toLowerCase();
+  const normalized: string = candidate.trim().toLowerCase();
   return values.some((value) => value.trim().toLowerCase() === normalized);
 }
 
@@ -69,12 +69,12 @@ function containsMatch(content: string, keyword: string): boolean {
 // Compiled patterns, with `null` marking ones that failed to compile so a bad
 // rule costs one failed `new RegExp` total instead of one per message. Rules
 // churn, so the cache is capped; clearing it is cheap (recompile on demand).
-const REGEX_CACHE_MAX = 500;
+const REGEX_CACHE_MAX = 500 satisfies number;
 const regexCache = new Map<string, RegExp | null>();
 
 function regexMatch(content: string, pattern: string): boolean {
   if (pattern.length > 200) return false;
-  let re = regexCache.get(pattern);
+  let re: RegExp | null | undefined = regexCache.get(pattern);
   if (re === undefined) {
     if (regexCache.size >= REGEX_CACHE_MAX) regexCache.clear();
     try {
@@ -91,7 +91,7 @@ export function matchRuleKeywords(content: string, keywords: string[], matchType
   const matched: string[] = [];
   for (const keyword of keywords) {
     try {
-      const ok =
+      const ok: boolean =
         matchType === 'exact'
           ? exactMatch(content, keyword)
           : matchType === 'regex'
@@ -112,35 +112,35 @@ export function buildRuleMatch(
   payload: RuleAlertPayloadInput,
 ): PreparedRuleMatch | undefined {
   if (rule.enabled !== 1) return undefined;
-  const content = String(payload.content || '').trim();
+  const content: string = String(payload.content || '').trim();
   if (!content) return undefined;
 
-  const ingestSources = toArray(rule.ingestSources);
+  const ingestSources: string[] = toArray(rule.ingestSources);
   if (!ingestSources.includes(event.source)) return undefined;
 
-  const sourceAccounts = toArray(rule.sourceAccounts);
+  const sourceAccounts: string[] = toArray(rule.sourceAccounts);
   if (sourceAccounts.length > 0 && !sourceAccounts.includes(event.accountId)) return undefined;
 
-  const sourceGroups = toArray(rule.sourceGroups);
+  const sourceGroups: string[] = toArray(rule.sourceGroups);
   if (sourceGroups.length > 0 && !sourceGroups.includes(event.groupId)) return undefined;
 
-  const senderUidFilters = toArray(rule.sourceSenderUids);
-  const senderNameFilters = toArray(rule.sourceSenderNames);
-  const hasSenderFilters = senderUidFilters.length > 0 || senderNameFilters.length > 0;
-  const senderUid = String(payload.senderUid || '').trim();
-  const senderMatched =
+  const senderUidFilters: string[] = toArray(rule.sourceSenderUids);
+  const senderNameFilters: string[] = toArray(rule.sourceSenderNames);
+  const hasSenderFilters: boolean = senderUidFilters.length > 0 || senderNameFilters.length > 0;
+  const senderUid: string = String(payload.senderUid || '').trim();
+  const senderMatched: boolean =
     !hasSenderFilters ||
     (senderUid
       ? senderUidFilters.includes(senderUid)
       : includesNormalized(senderNameFilters, payload.senderName));
   if (!senderMatched) return undefined;
 
-  const keywords = toArray(rule.keywords);
-  const matchedKeywords = matchRuleKeywords(content, keywords, rule.matchType);
-  const senderOnlyRule = hasSenderFilters && keywords.length === 0;
+  const keywords: string[] = toArray(rule.keywords);
+  const matchedKeywords: string[] = matchRuleKeywords(content, keywords, rule.matchType);
+  const senderOnlyRule: boolean = hasSenderFilters && keywords.length === 0;
   if (!senderOnlyRule && matchedKeywords.length === 0) return undefined;
 
-  const groupName = String(payload.groupName || event.source || '').trim();
+  const groupName: string = String(payload.groupName || event.source || '').trim();
   return {
     ruleId: rule.id,
     matchedKeywords,
@@ -156,11 +156,11 @@ export function buildRuleMatch(
 }
 
 function parseHourMinute(value: unknown): number | undefined {
-  const text = String(value ?? '').trim();
-  const match = text.match(/^(\d{1,2})(?::(\d{2}))?$/);
+  const text: string = String(value ?? '').trim();
+  const match: RegExpMatchArray | null = text.match(/^(\d{1,2})(?::(\d{2}))?$/);
   if (!match) return undefined;
-  const hour = Number(match[1]);
-  const minute = Number(match[2] || '0');
+  const hour: number = Number(match[1]);
+  const minute: number = Number(match[2] || '0');
   if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return undefined;
   return hour * 60 + minute;
 }
@@ -173,17 +173,17 @@ function isWithinSilentHours(nowMinute: number, from: number, to: number): boole
 
 function minuteOfDay(epochSeconds: number, timeZone?: string): number {
   if (!timeZone) {
-    const now = new Date(epochSeconds * 1000);
+    const now: Date = new Date(epochSeconds * 1000);
     return now.getHours() * 60 + now.getMinutes();
   }
-  const parts = new Intl.DateTimeFormat('en-US', {
+  const parts: Intl.DateTimeFormatPart[] = new Intl.DateTimeFormat('en-US', {
     timeZone,
     hourCycle: 'h23',
     hour: '2-digit',
     minute: '2-digit',
   }).formatToParts(new Date(epochSeconds * 1000));
-  let hour = 0;
-  let minute = 0;
+  let hour: number = 0;
+  let minute: number = 0;
   for (const part of parts) {
     if (part.type === 'hour') hour = Number(part.value);
     else if (part.type === 'minute') minute = Number(part.value);
@@ -192,23 +192,23 @@ function minuteOfDay(epochSeconds: number, timeZone?: string): number {
 }
 
 export function evaluatePushStrategy(input: PushStrategyDecisionInput): PushStrategyDecision {
-  const throttleSec = Number(input.strategy.throttleSec || 0);
+  const throttleSec: number = Number(input.strategy.throttleSec || 0);
   if (throttleSec > 0 && input.lastSentAt && input.nowEpoch - input.lastSentAt < throttleSec) {
     return { allowed: false, reason: 'throttle' };
   }
 
-  const silentFrom = parseHourMinute(input.strategy.silentFrom);
-  const silentTo = parseHourMinute(input.strategy.silentTo);
+  const silentFrom: number | undefined = parseHourMinute(input.strategy.silentFrom);
+  const silentTo: number | undefined = parseHourMinute(input.strategy.silentTo);
   if (silentFrom !== undefined && silentTo !== undefined) {
     // Admins type "静默开始 23:00" as a configured wall-clock time. The
     // matcher container may run in UTC, so process-local Date fields are not a
     // stable source of that wall clock.
-    const nowMinute = input.nowMinuteOfDay ?? minuteOfDay(input.nowEpoch, input.timeZone);
+    const nowMinute: number = input.nowMinuteOfDay ?? minuteOfDay(input.nowEpoch, input.timeZone);
     if (isWithinSilentHours(nowMinute, silentFrom, silentTo))
       return { allowed: false, reason: 'silent_hours' };
   }
 
-  const maxPerHour = Number(input.strategy.maxPerHour || 0);
+  const maxPerHour: number = Number(input.strategy.maxPerHour || 0);
   if (maxPerHour > 0 && (input.sentInCurrentHour || 0) >= maxPerHour) {
     return { allowed: false, reason: 'max_per_hour' };
   }

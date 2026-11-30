@@ -1,7 +1,7 @@
 import { PostReadsRepo } from './repo/post-reads.js';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import { rootLogger } from '../logger.js';
 import * as schema from './schema.js';
 import { AccountsRepo } from './repo/accounts.js';
@@ -32,7 +32,7 @@ import { QuoteRepairRepo } from './repo/quote-repairs.js';
 
 function createPool(connection: string | Pool): Pool {
   if (connection instanceof Pool) return connection;
-  const pool = new Pool({
+  const pool: Pool = new Pool({
     connectionString: connection,
     application_name: `weibogroup-${process.env.SERVICE_NAME || 'app'}`,
     max: Number(process.env.PG_POOL_MAX || 10),
@@ -94,7 +94,7 @@ export class ChatDatabase {
 
   constructor(connection: string | Pool) {
     this.pool = createPool(connection);
-    const db = createDb(this.pool);
+    const db: NodePgDatabase<typeof schema> = createDb(this.pool);
 
     // Create repos in dependency order
     this.auth = new AuthRepo(db);
@@ -126,7 +126,7 @@ export class ChatDatabase {
   }
 
   static async open(connection: string | Pool): Promise<ChatDatabase> {
-    const db = new ChatDatabase(connection);
+    const db: ChatDatabase = new ChatDatabase(connection);
     await db.migrate();
     return db;
   }
@@ -141,13 +141,13 @@ export class ChatDatabase {
    * per-schema test databases to skip required setup.
    */
   private async migrate(): Promise<void> {
-    const migrationsSchema = await getCurrentSchema(this.pool);
+    const migrationsSchema: string = await getCurrentSchema(this.pool);
     // All four services run migrations on startup and Compose starts them
     // concurrently (F6). Serialize behind a session-level advisory lock held on
     // one dedicated connection: the first process migrates, the rest wait and
     // then no-op. The key is arbitrary but must be stable across services.
-    const MIGRATION_LOCK_KEY = 0x7765_6962; // 'weib'
-    const client = await this.pool.connect();
+    const MIGRATION_LOCK_KEY = 0x7765_6962 satisfies number; // 'weib'
+    const client: PoolClient = await this.pool.connect();
     try {
       await client.query('select pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
       // Use the connection holding the lock. Requesting another pool slot here
@@ -173,12 +173,12 @@ export class ChatDatabase {
   async withTransaction<T>(
     fn: (repos: Pick<ChatDatabase, 'messages' | 'groups' | 'alerts' | 'quoteRepairs'>) => Promise<T>,
   ): Promise<T> {
-    const db = createDb(this.pool);
+    const db: NodePgDatabase<typeof schema> = createDb(this.pool);
     return db.transaction(async (tx) => {
-      const messages = new MessagesRepo(tx as NodePgDatabase<typeof schema>);
-      const groups = new GroupsRepo(tx as NodePgDatabase<typeof schema>, messages);
-      const alerts = new AlertRepo(tx as NodePgDatabase<typeof schema>, this.pool);
-      const quoteRepairs = new QuoteRepairRepo(tx as NodePgDatabase<typeof schema>);
+      const messages: MessagesRepo = new MessagesRepo(tx as NodePgDatabase<typeof schema>);
+      const groups: GroupsRepo = new GroupsRepo(tx as NodePgDatabase<typeof schema>, messages);
+      const alerts: AlertRepo = new AlertRepo(tx as NodePgDatabase<typeof schema>, this.pool);
+      const quoteRepairs: QuoteRepairRepo = new QuoteRepairRepo(tx as NodePgDatabase<typeof schema>);
       return fn({ messages, groups, alerts, quoteRepairs });
     });
   }
@@ -194,9 +194,9 @@ export class ChatDatabase {
     ownerUserId: string;
     claimToken: string;
   }): Promise<boolean> {
-    const db = createDb(this.pool);
+    const db: NodePgDatabase<typeof schema> = createDb(this.pool);
     return db.transaction(async (tx) => {
-      const rules = new RulesRepo(tx as NodePgDatabase<typeof schema>);
+      const rules: RulesRepo = new RulesRepo(tx as NodePgDatabase<typeof schema>);
       return rules.beginPushJobDelivery(job);
     });
   }
@@ -208,9 +208,9 @@ export class ChatDatabase {
     channelConfigId: number;
     claimToken: string;
   }): Promise<boolean> {
-    const db = createDb(this.pool);
+    const db: NodePgDatabase<typeof schema> = createDb(this.pool);
     return db.transaction(async (tx) => {
-      const publications = new AiPublicationsRepo(tx as NodePgDatabase<typeof schema>);
+      const publications: AiPublicationsRepo = new AiPublicationsRepo(tx as NodePgDatabase<typeof schema>);
       return publications.beginDelivery(input);
     });
   }
@@ -219,10 +219,10 @@ export class ChatDatabase {
   async withPushJobResult<T>(
     fn: (repos: { rules: RulesRepo; activity: ActivityRepo }) => Promise<T>,
   ): Promise<T> {
-    const db = createDb(this.pool);
+    const db: NodePgDatabase<typeof schema> = createDb(this.pool);
     return db.transaction(async (tx) => {
-      const rules = new RulesRepo(tx as NodePgDatabase<typeof schema>);
-      const activity = new ActivityRepo(tx as NodePgDatabase<typeof schema>);
+      const rules: RulesRepo = new RulesRepo(tx as NodePgDatabase<typeof schema>);
+      const activity: ActivityRepo = new ActivityRepo(tx as NodePgDatabase<typeof schema>);
       return fn({ rules, activity });
     });
   }

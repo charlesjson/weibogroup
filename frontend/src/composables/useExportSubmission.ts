@@ -1,13 +1,13 @@
 import { ref } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import { localizedError } from '../utils/api';
 
 /** Shared lifecycle for submitting an export and updating its history. */
 export function useExportSubmission(onQueued: () => void) {
-  const { t } = useI18n({ useScope: 'global' });
-  const submitting = ref(false);
-  const feedback = ref('');
-  const feedbackIsError = ref(false);
+  const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
+  const submitting = ref<boolean>(false);
+  const feedback = ref<string>('');
+  const feedbackIsError = ref<boolean>(false);
 
   function clearFeedback(): void {
     feedback.value = '';
@@ -27,7 +27,7 @@ export function useExportSubmission(onQueued: () => void) {
       await create();
       onQueued();
       feedback.value = t('admin.ui.exportQueued');
-    } catch (error) {
+    } catch (error: unknown) {
       feedback.value = localizedError(error, 'common.requestFailed');
       feedbackIsError.value = true;
     } finally {

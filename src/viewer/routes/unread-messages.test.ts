@@ -6,26 +6,27 @@ import { apiTokenPrefix, generateApiToken, hashApiToken } from '../../api-token.
 import { registerApiTokenAuthHook } from '../api-token-auth.js';
 import type { ViewerContext } from '../context.js';
 import { registerUnreadMessagesRoute } from './unread-messages.js';
+import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 
 test('read-only agents can page a frozen unread range without an AI provider or a read receipt', async (t) => {
-  const db = await createTestDatabase();
-  const app = Fastify();
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
+  const app = Fastify() satisfies FastifyInstance;
   t.after(async () => {
     await app.close();
     await db.close();
   });
-  const owner = await db.auth.register({
+  const owner: Awaited<ReturnType<typeof db.auth.register>> = await db.auth.register({
     username: 'reader',
     passwordHash: 'fixture',
     registrationEnabled: false,
   });
-  const other = await db.auth.register({
+  const other: Awaited<ReturnType<typeof db.auth.register>> = await db.auth.register({
     username: 'other',
     passwordHash: 'fixture',
     registrationEnabled: true,
   });
   async function auth(userId: string) {
-    const key = generateApiToken();
+    const key: string = generateApiToken();
     await db.apiTokens.create({
       ownerUserId: userId,
       name: 'fixture',
@@ -35,10 +36,10 @@ test('read-only agents can page a frozen unread range without an AI provider or 
     });
     return { authorization: 'Bearer ' + key };
   }
-  const headers = await auth(owner.id),
-    foreign = await auth(other.id);
-  const accountId = 'a',
-    groupId = 'g';
+  const headers: Awaited<ReturnType<typeof auth>> = await auth(owner.id),
+    foreign: Awaited<ReturnType<typeof auth>> = await auth(other.id);
+  const accountId = 'a' satisfies string,
+    groupId = 'g' satisfies string;
   await db.accounts.upsertAccount({
     accountId,
     ownerUserId: owner.id,
@@ -50,13 +51,13 @@ test('read-only agents can page a frozen unread range without an AI provider or 
     db,
     config: { publicBaseUrl: 'https://viewer.example/' },
   } as ViewerContext);
-  const read = (cursor?: string, authHeaders = headers) =>
+  const read = (cursor?: string, authHeaders = headers): Promise<LightMyRequestResponse> =>
     app.inject({
       url: '/api/v1/accounts/a/groups/g/unread-messages',
       query: { limit: '1', ...(cursor ? { cursor } : {}) },
       headers: authHeaders,
     });
-  const empty = await read();
+  const empty: Awaited<ReturnType<typeof read>> = await read();
   assert.deepEqual(empty.json(), {
     messages: [],
     unreadCount: 0,
@@ -65,13 +66,18 @@ test('read-only agents can page a frozen unread range without an AI provider or 
     nextCursor: null,
     missingMessageIds: [],
   });
-  const add = (messageId: string, content = messageId) =>
+  const add = (messageId: string, content = messageId): Promise<{ changed: boolean; inserted: boolean }> =>
     db.messages.upsertMessage({ accountId, groupId, messageId, content, messageTime: 123, rawJson: {} });
   await add('8');
   await add('9', 'first');
   await add('11', '长'.repeat(5000));
   await db.groups.markRead(owner.id, accountId, groupId, '8');
-  const first = (await read()).json();
+  const first: {
+    unreadCount: number;
+    messages: { content: string; citationUrl: string }[];
+    throughMessageId: string;
+    nextCursor: string;
+  } = (await read()).json();
   assert.equal(first.unreadCount, 2);
   assert.equal(first.messages[0].content, 'first');
   assert.equal(new URL(first.messages[0].citationUrl).searchParams.get('messageId'), '9');
@@ -82,13 +88,15 @@ test('read-only agents can page a frozen unread range without an AI provider or 
   await db.groups.markRead(owner.id, accountId, groupId, '12');
   assert.equal((await read(undefined, foreign)).statusCode, 404);
   assert.equal((await read(first.nextCursor, foreign)).statusCode, 409);
-  const last = (await read(first.nextCursor)).json();
+  const last: { messages: { messageId: string; contentTruncated: boolean }[]; nextCursor: string | null } = (
+    await read(first.nextCursor)
+  ).json();
   assert.equal(last.messages[0].messageId, '11');
   assert.equal(last.messages[0].contentTruncated, true);
   assert.equal(last.nextCursor, null);
   assert.deepEqual((await read(first.nextCursor)).json(), last);
   await db.messages.deleteMessages(accountId, groupId, owner.id);
-  const deleted = (await read(first.nextCursor)).json();
+  const deleted: { messages: unknown[]; missingMessageIds: string[] } = (await read(first.nextCursor)).json();
   assert.deepEqual(deleted.messages, []);
   assert.deepEqual(deleted.missingMessageIds, ['11']);
 });

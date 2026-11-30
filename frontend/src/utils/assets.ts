@@ -5,15 +5,15 @@ type AssetOwnerMessage = Pick<Message, 'accountId'>;
 
 /** Change the browser cache key without modifying the proxy's signed source URL. */
 export function retryImageUrl(value: string, token: number): string {
-  const url = new URL(value, 'https://weibogroup.invalid');
-  const proxy = value.startsWith('/api/ui/assets/proxy?');
+  const url: URL = new URL(value, 'https://weibogroup.invalid');
+  const proxy: boolean = value.startsWith('/api/ui/assets/proxy?');
   url.searchParams.set(proxy ? 'refresh' : '_weibogroup_reload', String(token));
   return proxy ? `${url.pathname}${url.search}${url.hash}` : url.href;
 }
 
 export function safeAssetLink(value: string | null | undefined, native = true): string {
   try {
-    const url = new URL(value ?? '');
+    const url: URL = new URL(value ?? '');
     return !url.username &&
       !url.password &&
       (['http:', 'https:'].includes(url.protocol) || (native && url.protocol === 'sinaweibo:'))
@@ -32,7 +32,7 @@ export interface AssetProxyUrlOptions {
 }
 
 export function proxiedAssetUrl(accountId: string, url: string, options: AssetProxyUrlOptions = {}): string {
-  const params = [`accountId=${encodeURIComponent(accountId)}`, `url=${encodeURIComponent(url)}`];
+  const params: string[] = [`accountId=${encodeURIComponent(accountId)}`, `url=${encodeURIComponent(url)}`];
   if (options.filename) params.push(`filename=${encodeURIComponent(options.filename)}`);
   if (options.transcode) params.push(`transcode=${encodeURIComponent(options.transcode)}`);
   if (options.avatar) params.push('avatar=1');
@@ -47,7 +47,7 @@ export function isAmrAsset(asset: ProxyableAsset, url = asset.url ?? ''): boolea
 
 export function shouldProxyAsset(asset: ProxyableAsset, url: string): boolean {
   try {
-    const parsed = new URL(url);
+    const parsed: URL = new URL(url);
     if (asset.assetType === 'fid' || asset.assetType === 'image') return true;
     if (parsed.hostname === 'upload.api.weibo.com') return true;
     if (parsed.hostname.endsWith('.sinaimg.cn')) return true;
@@ -60,7 +60,7 @@ export function shouldProxyAsset(asset: ProxyableAsset, url: string): boolean {
 }
 
 export function resolvedAssetUrl(asset: ProxyableAsset, message: AssetOwnerMessage): string {
-  const url = safeAssetLink(
+  const url: string = safeAssetLink(
     asset.url,
     !['image', 'image_pid', 'audio', 'video', 'fid'].includes(asset.assetType),
   );
@@ -82,7 +82,7 @@ export function fidDirectUrl(
 export function proxiedAvatarUrl(accountId: string, url: string | undefined | null): string {
   if (!url) return '';
   try {
-    const { hostname } = new URL(url);
+    const { hostname }: URL = new URL(url);
     if (hostname.endsWith('.sinaimg.cn') || hostname.endsWith('.weibo.com')) {
       return proxiedAssetUrl(accountId, url, { avatar: true });
     }

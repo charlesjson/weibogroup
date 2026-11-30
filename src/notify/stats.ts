@@ -33,8 +33,8 @@ export function summarizeRows(
 ): ChannelOverviewRow[] {
   const buckets = new Map<string, ChannelOverviewRow>();
   for (const row of rows) {
-    const key = row.platform + ':' + row.channelConfigId;
-    const bucket = buckets.get(key) || {
+    const key: string = row.platform + ':' + row.channelConfigId;
+    const bucket: ChannelOverviewRow = buckets.get(key) || {
       platform: row.platform,
       channelConfigId: row.channelConfigId,
       hitCount: 0,
@@ -67,8 +67,19 @@ export function buildOverview(input: {
   rules: RuleStatsRow[];
   keywords: KeywordStatsRow[];
 }): { totals: OverviewTotals; channels: ChannelOverviewRow[] } {
-  const channels = summarizeRows(input.chats).map((row) => {
-    const rules = uniqueRuleRows(
+  const channels: {
+    hitCount: number;
+    chatCount: number;
+    ruleCount: number;
+    platform: string;
+    channelConfigId: number;
+    successRate: number;
+    pushCount: number;
+    sentCount: number;
+    failedCount: number;
+    deadCount: number;
+  }[] = summarizeRows(input.chats).map((row) => {
+    const rules: RuleStatsRow[] = uniqueRuleRows(
       input.rules.filter(
         (rule) => rule.platform === row.platform && rule.channelConfigId === row.channelConfigId,
       ),
@@ -82,8 +93,21 @@ export function buildOverview(input: {
       ruleCount: rules.length,
     };
   });
-  const rules = uniqueRuleRows(input.rules);
-  const totals = {
+  const rules: RuleStatsRow[] = uniqueRuleRows(input.rules);
+  const totals: {
+    platform: string;
+    channelConfigId: number;
+    hitCount: number;
+    pushCount: number;
+    sentCount: number;
+    failedCount: number;
+    deadCount: number;
+    successRate: number;
+    channelCount: number;
+    chatCount: number;
+    ruleCount: number;
+    keywordCount: number;
+  } = {
     platform: 'all',
     channelConfigId: 0,
     hitCount: rules.reduce((sum, rule) => sum + rule.hitCount, 0),

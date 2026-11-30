@@ -16,7 +16,7 @@ import { getExportService } from '../services/export-service.js';
 import { sendExportDownload } from '../services/export-download.js';
 
 export function registerAiExportRoutes(app: FastifyInstance, context: ViewerContext): void {
-  const service = getExportService(context);
+  const service: ReturnType<typeof getExportService> = getExportService(context);
   registerContractRoute<{ Body: AdminExportQuery }>(
     app,
     resolveQueryRouteContract('external', createMessageExportContract),
@@ -48,7 +48,10 @@ export function registerAiExportRoutes(app: FastifyInstance, context: ViewerCont
     {},
     async (request, reply) => {
       reply.header('cache-control', 'no-store');
-      const job = await service.get(request.params.id, requirePrincipal(request).userId);
+      const job: Awaited<ReturnType<typeof service.get>> = await service.get(
+        request.params.id,
+        requirePrincipal(request).userId,
+      );
       if (!job)
         return reply.code(404).send({ code: 'EXPORT_NOT_FOUND', error: 'Export not found or expired' });
       return { job };
@@ -59,13 +62,13 @@ export function registerAiExportRoutes(app: FastifyInstance, context: ViewerCont
     resolveQueryRouteContract('external', downloadExportFileContract),
     {},
     async (request, reply) => {
-      const owner = requirePrincipal(request).userId;
-      const job = await service.get(request.params.id, owner);
+      const owner: string = requirePrincipal(request).userId;
+      const job: Awaited<ReturnType<typeof service.get>> = await service.get(request.params.id, owner);
       if (!job)
         return reply.code(404).send({ code: 'EXPORT_NOT_FOUND', error: 'Export not found or expired' });
       if (job.status !== 'ready')
         return reply.code(409).send({ code: 'EXPORT_NOT_READY', error: 'The export file is not ready' });
-      const file = await service.open(job.id, owner);
+      const file: Awaited<ReturnType<typeof service.open>> = await service.open(job.id, owner);
       if (!file)
         return reply.code(404).send({ code: 'EXPORT_NOT_FOUND', error: 'Export file is unavailable' });
       return sendExportDownload(

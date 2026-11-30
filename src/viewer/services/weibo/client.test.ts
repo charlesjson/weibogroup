@@ -17,7 +17,7 @@ import {
 import type { WebImHttpRequest } from '../../../weibo/webim.js';
 
 const MP4_METADATA_FIXTURE_BASE64 =
-  'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAARlbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAA+gAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAA490cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAA+gAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAABAAAAAQAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAPoAAAEAAABAAAAAAMHbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAAyAAAAMgBVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAACsm1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAnJzdGJsAAAAvnN0c2QAAAAAAAAAAQAAAK5hdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAABAAEABIAAAASAAAAAAAAAABFUxhdmM2Mi4yOC4xMDIgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAANGF2Y0MBZAAK/+EAF2dkAAqs2V7ARAAAAwAEAAADAMg8SJZYAQAGaOvjyyLA/fj4AAAAABBwYXNwAAAAAQAAAAEAAAAUYnRydAAAAAAAACBoAAAAAAAAABhzdHRzAAAAAAAAAAEAAAAZAAACAAAAABRzdHNzAAAAAAAAAAEAAAABAAAA2GN0dHMAAAAAAAAAGQAAAAEAAAQAAAAAAQAACgAAAAABAAAEAAAAAAEAAAAAAAAAAQAAAgAAAAABAAAKAAAAAAEAAAQAAAAAAQAAAAAAAAABAAACAAAAAAEAAAoAAAAAAQAABAAAAAABAAAAAAAAAAEAAAIAAAAAAQAACgAAAAABAAAEAAAAAAEAAAAAAAAAAQAAAgAAAAABAAAKAAAAAAEAAAQAAAAAAQAAAAAAAAABAAACAAAAAAEAAAoAAAAAAQAABAAAAAABAAAAAAAAAAEAAAIAAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAAZAAAAAQAAAHhzdHN6AAAAAAAAAAAAAAAZAAACxQAAAAwAAAAMAAAADAAAAAwAAAASAAAADgAAAAwAAAAMAAAAEgAAAA4AAAAMAAAADAAAABIAAAAOAAAADAAAAAwAAAASAAAADgAAAAwAAAAMAAAAEgAAAA4AAAAMAAAADAAAABRzdGNvAAAAAAAAAAEAAASVAAAAYnVkdGEAAABabWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAtaWxzdAAAACWpdG9vAAAAHWRhdGEAAAABAAAAAExhdmY2Mi4xMi4xMDIAAAAIZnJlZQAABBVtZGF0AAACrgYF//+q3EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE2NSByMzIyMiBiMzU2MDVhIC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMtMjAyNSAtIGh0dHA6Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFjPTEgcmVmPTMgZGVibG9jaz0xOjA6MCBhbmFseXNlPTB4MzoweDExMyBtZT1oZXggc3VibWU9NyBwc3k9MSBwc3lfcmQ9MS4wMDowLjAwIG1peGVkX3JlZj0xIG1lX3JhbmdlPTE2IGNocm9tYV9tZT0xIHRyZWxsaXM9MSA4eDhkY3Q9MSBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hyb21hX3FwX29mZnNldD0tMiB0aHJlYWRzPTEgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIGNvbnN0cmFpbmVkX2ludHJhPTAgYmZyYW1lcz0zIGJfcHlyYW1pZD0yIGJfYWRhcHQ9MSBiX2JpYXM9MCBkaXJlY3Q9MSB3ZWlnaHRiPTEgb3Blbl9nb3A9MCB3ZWlnaHRwPTIga2V5aW50PTI1MCBrZXlpbnRfbWluPTI1IHNjZW5lY3V0PTQwIGludHJhX3JlZnJlc2g9MCByY19sb29rYWhlYWQ9NDAgcmM9Y3JmIG1idHJlZT0xIGNyZj0yMy4wIHFjb21wPTAuNjAgcXBtaW49MCBxcG1heD02OSBxcHN0ZXA9NCBpcF9yYXRpbz0xLjQwIGFxPTE6MS4wMACAAAAAD2WIhAA7//73Tr8Cm1TCYQAAAAhBmiRsQ7/+4AAAAAhBnkJ4hf/BgQAAAAgBnmF0Qr/EgAAAAAgBnmNqQr/EgQAAAA5BmmhJqEFomUwId//+4QAAAApBnoZFESwv/8GBAAAACAGepXRCv8SBAAAACAGep2pCv8SAAAAADkGarEmoQWyZTAh3//7gAAAACkGeykUVLC//wYEAAAAIAZ7pdEK/xIAAAAAIAZ7rakK/xIAAAAAOQZrwSahBbJlMCG///uEAAAAKQZ8ORRUsL//BgQAAAAgBny10Qr/EgQAAAAgBny9qQr/EgAAAAA5BmzRJqEFsmUwIZ//+4AAAAApBn1JFFSwv/8GBAAAACAGfcXRCv8SAAAAACAGfc2pCv8SAAAAADkGbeEmoQWyZTAhX//7BAAAACkGflkUVLC//wYAAAAAIAZ+1dEK/xIEAAAAIAZ+3akK/xIE=';
+  'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAARlbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAA+gAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAA490cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAA+gAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAABAAAAAQAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAPoAAAEAAABAAAAAAMHbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAAyAAAAMgBVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAACsm1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAnJzdGJsAAAAvnN0c2QAAAAAAAAAAQAAAK5hdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAABAAEABIAAAASAAAAAAAAAABFUxhdmM2Mi4yOC4xMDIgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAANGF2Y0MBZAAK/+EAF2dkAAqs2V7ARAAAAwAEAAADAMg8SJZYAQAGaOvjyyLA/fj4AAAAABBwYXNwAAAAAQAAAAEAAAAUYnRydAAAAAAAACBoAAAAAAAAABhzdHRzAAAAAAAAAAEAAAAZAAACAAAAABRzdHNzAAAAAAAAAAEAAAABAAAA2GN0dHMAAAAAAAAAGQAAAAEAAAQAAAAAAQAACgAAAAABAAAEAAAAAAEAAAAAAAAAAQAAAgAAAAABAAAKAAAAAAEAAAQAAAAAAQAAAAAAAAABAAACAAAAAAEAAAoAAAAAAQAABAAAAAABAAAAAAAAAAEAAAIAAAAAAQAACgAAAAABAAAEAAAAAAEAAAAAAAAAAQAAAgAAAAABAAAKAAAAAAEAAAQAAAAAAQAAAAAAAAABAAACAAAAAAEAAAoAAAAAAQAABAAAAAABAAAAAAAAAAEAAAIAAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAAZAAAAAQAAAHhzdHN6AAAAAAAAAAAAAAAZAAACxQAAAAwAAAAMAAAADAAAAAwAAAASAAAADgAAAAwAAAAMAAAAEgAAAA4AAAAMAAAADAAAABIAAAAOAAAADAAAAAwAAAASAAAADgAAAAwAAAAMAAAAEgAAAA4AAAAMAAAADAAAABRzdGNvAAAAAAAAAAEAAASVAAAAYnVkdGEAAABabWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAtaWxzdAAAACWpdG9vAAAAHWRhdGEAAAABAAAAAExhdmY2Mi4xMi4xMDIAAAAIZnJlZQAABBVtZGF0AAACrgYF//+q3EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE2NSByMzIyMiBiMzU2MDVhIC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMtMjAyNSAtIGh0dHA6Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFjPTEgcmVmPTMgZGVibG9jaz0xOjA6MCBhbmFseXNlPTB4MzoweDExMyBtZT1oZXggc3VibWU9NyBwc3k9MSBwc3lfcmQ9MS4wMDowLjAwIG1peGVkX3JlZj0xIG1lX3JhbmdlPTE2IGNocm9tYV9tZT0xIHRyZWxsaXM9MSA4eDhkY3Q9MSBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hyb21hX3FwX29mZnNldD0tMiB0aHJlYWRzPTEgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIGNvbnN0cmFpbmVkX2ludHJhPTAgYmZyYW1lcz0zIGJfcHlyYW1pZD0yIGJfYWRhcHQ9MSBiX2JpYXM9MCBkaXJlY3Q9MSB3ZWlnaHRiPTEgb3Blbl9nb3A9MCB3ZWlnaHRwPTIga2V5aW50PTI1MCBrZXlpbnRfbWluPTI1IHNjZW5lY3V0PTQwIGludHJhX3JlZnJlc2g9MCByY19sb29rYWhlYWQ9NDAgcmM9Y3JmIG1idHJlZT0xIGNyZj0yMy4wIHFjb21wPTAuNjAgcXBtaW49MCBxcG1heD02OSBxcHN0ZXA9NCBpcF9yYXRpbz0xLjQwIGFxPTE6MS4wMACAAAAAD2WIhAA7//73Tr8Cm1TCYQAAAAhBmiRsQ7/+4AAAAAhBnkJ4hf/BgQAAAAgBnmF0Qr/EgAAAAAgBnmNqQr/EgQAAAA5BmmhJqEFomUwId//+4QAAAApBnoZFESwv/8GBAAAACAGepXRCv8SBAAAACAGep2pCv8SAAAAADkGarEmoQWyZTAh3//7gAAAACkGeykUVLC//wYEAAAAIAZ7pdEK/xIAAAAAIAZ7rakK/xIAAAAAOQZrwSahBbJlMCG///uEAAAAKQZ8ORRUsL//BgQAAAAgBny10Qr/EgQAAAAgBny9qQr/EgAAAAA5BmzRJqEFsmUwIZ//+4AAAAApBn1JFFSwv/8GBAAAACAGfcXRCv8SAAAAACAGfc2pCv8SAAAAADkGbeEmoQWyZTAhX//7BAAAACkGflkUVLC//wYAAAAAIAZ+1dEK/xIEAAAAIAZ+3akK/xIE=' satisfies string;
 
 describe('viewer Weibo client characterization', () => {
   let db: ChatDatabase;
@@ -50,11 +50,18 @@ describe('viewer Weibo client characterization', () => {
   }
 
   test('viewer sync waits for collector command completion', async () => {
-    const pending = syncLatestGroupMessages(context(), 'acc-viewer', 'group-viewer');
+    const pending: ReturnType<typeof syncLatestGroupMessages> = syncLatestGroupMessages(
+      context(),
+      'acc-viewer',
+      'group-viewer',
+    );
     await new Promise((resolve) => setImmediate(resolve));
 
-    let claimed = await db.commands.claimDueCommand('acc-viewer', 'collector#test');
-    for (let i = 0; !claimed && i < 100; i++) {
+    let claimed: Awaited<ReturnType<typeof db.commands.claimDueCommand>> = await db.commands.claimDueCommand(
+      'acc-viewer',
+      'collector#test',
+    );
+    for (let i: number = 0; !claimed && i < 100; i++) {
       await new Promise((resolve) => setTimeout(resolve, 25));
       claimed = await db.commands.claimDueCommand('acc-viewer', 'collector#test');
     }
@@ -69,11 +76,19 @@ describe('viewer Weibo client characterization', () => {
   });
 
   test('viewer fetch older waits for collector command completion', async () => {
-    const pending = fetchOlderGroupMessages(context(), 'acc-viewer', 'group-viewer', 50);
+    const pending: ReturnType<typeof fetchOlderGroupMessages> = fetchOlderGroupMessages(
+      context(),
+      'acc-viewer',
+      'group-viewer',
+      50,
+    );
     await new Promise((resolve) => setImmediate(resolve));
 
-    let claimed = await db.commands.claimDueCommand('acc-viewer', 'collector#test');
-    for (let i = 0; !claimed && i < 100; i++) {
+    let claimed: Awaited<ReturnType<typeof db.commands.claimDueCommand>> = await db.commands.claimDueCommand(
+      'acc-viewer',
+      'collector#test',
+    );
+    for (let i: number = 0; !claimed && i < 100; i++) {
       await new Promise((resolve) => setTimeout(resolve, 25));
       claimed = await db.commands.claimDueCommand('acc-viewer', 'collector#test');
     }
@@ -89,14 +104,14 @@ describe('viewer Weibo client characterization', () => {
   });
 
   test('direct viewer send reports external request usage and broadcasts after background synchronization', async () => {
-    const content =
+    const content: string =
       '「@阿尼亚是安妮亞:「@拱bot:焊电容只是破解的一环」\n' +
       '- - - - - - - - - - - - - - -\n对， 还需要 exploit。」\n' +
       "- - - - - - - - - - - - - - -\n刚犹豫了半天&=+%!'()*";
     const requests: Array<{ url: string; init?: WebImHttpRequest }> = [];
     const transport: WeiboTransport = {
       request: async (input, init) => {
-        const url = input.href;
+        const url: string = input.href;
         requests.push({ url, init });
         if (url === 'https://web.im.weibo.com/im/handshake') {
           return new Response(
@@ -119,7 +134,7 @@ describe('viewer Weibo client characterization', () => {
     };
 
     const synchronizedEvents: Array<{ newestMessageId?: string; lastMessageTime?: number }> = [];
-    const event = await sendGroupTextMessage(
+    const event: Awaited<ReturnType<typeof sendGroupTextMessage>> = await sendGroupTextMessage(
       context(),
       'acc-viewer',
       'group-viewer',
@@ -134,8 +149,11 @@ describe('viewer Weibo client characterization', () => {
     assert.deepEqual(synchronizedEvents, []);
     await new Promise((resolve) => setImmediate(resolve));
 
-    let claimed = await db.commands.claimDueCommand('acc-viewer', 'collector#test');
-    for (let i = 0; !claimed && i < 100; i++) {
+    let claimed: Awaited<ReturnType<typeof db.commands.claimDueCommand>> = await db.commands.claimDueCommand(
+      'acc-viewer',
+      'collector#test',
+    );
+    for (let i: number = 0; !claimed && i < 100; i++) {
       await new Promise((resolve) => setTimeout(resolve, 25));
       claimed = await db.commands.claimDueCommand('acc-viewer', 'collector#test');
     }
@@ -145,7 +163,7 @@ describe('viewer Weibo client characterization', () => {
       lastMessageTime: 7770,
     });
 
-    for (let i = 0; synchronizedEvents.length === 0 && i < 100; i++) {
+    for (let i: number = 0; synchronizedEvents.length === 0 && i < 100; i++) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     assert.deepEqual(synchronizedEvents, [
@@ -158,11 +176,12 @@ describe('viewer Weibo client characterization', () => {
         source: 'viewer-send',
       },
     ]);
-    const heartbeat = await db.heartbeats.getHeartbeat('acc-viewer');
+    const heartbeat: Awaited<ReturnType<typeof db.heartbeats.getHeartbeat>> =
+      await db.heartbeats.getHeartbeat('acc-viewer');
     assert.equal(heartbeat?.externalRequestsPending, 2);
 
     assert.equal(requests.length, 2);
-    const handshake = requests[0];
+    const handshake: (typeof requests)[number] = requests[0];
     assert.equal(handshake.url, 'https://web.im.weibo.com/im/handshake');
     assert.equal(handshake.init?.method, 'POST');
     assert.deepEqual(JSON.parse(String(handshake.init?.body)), [
@@ -182,7 +201,7 @@ describe('viewer Weibo client characterization', () => {
     assert.equal(handshakeHeaders.referer, 'https://api.weibo.com/chat');
     assert.equal(handshakeHeaders.cookie, 'SUB=cookie');
 
-    const sent = requests[1];
+    const sent: (typeof requests)[number] = requests[1];
     assert.equal(sent.url, 'https://api.weibo.com/webim/groupchat/send_message.json');
     assert.equal(sent.init?.method, 'POST');
     assert.equal(
@@ -227,13 +246,20 @@ describe('viewer Weibo client characterization', () => {
         throw new Error(`Unexpected fetch: ${input.href}`);
       },
     };
-    const pending = sendGroupTextMessage(context(), 'acc-viewer', 'group-viewer', 'fast', transport);
-    const outcome = await Promise.race([
+    const pending: ReturnType<typeof sendGroupTextMessage> = sendGroupTextMessage(
+      context(),
+      'acc-viewer',
+      'group-viewer',
+      'fast',
+      transport,
+    );
+    const outcome: 'returned' | 'waiting' = await Promise.race([
       pending.then(() => 'returned' as const),
       new Promise<'waiting'>((resolve) => setTimeout(() => resolve('waiting'), 100)),
     ]);
     if (outcome === 'waiting') {
-      const claimed = await db.commands.claimDueCommand('acc-viewer', 'collector#test');
+      const claimed: Awaited<ReturnType<typeof db.commands.claimDueCommand>> =
+        await db.commands.claimDueCommand('acc-viewer', 'collector#test');
       assert.ok(claimed);
       await db.commands.completeCommand(claimed.id, 'collector#test', { newestMessageId: 'fast-mid' });
       await pending;
@@ -269,7 +295,7 @@ describe('viewer Weibo client characterization', () => {
       },
     };
 
-    const upload = await uploadGroupVideo(
+    const upload: Awaited<ReturnType<typeof uploadGroupVideo>> = await uploadGroupVideo(
       context(),
       'acc-viewer',
       'group-viewer',
@@ -292,7 +318,7 @@ describe('viewer Weibo client characterization', () => {
   });
 
   test('video upload derives metadata when an older browser omits multipart fields', async () => {
-    let initBody = '';
+    let initBody: string = '';
     const transport: WeiboTransport = {
       request: async (input, init) => {
         if (input.pathname.endsWith('/2/multimedia/init.json')) {
@@ -308,7 +334,7 @@ describe('viewer Weibo client characterization', () => {
       },
     };
     const bytes: Buffer = Buffer.from(MP4_METADATA_FIXTURE_BASE64, 'base64');
-    const upload = await uploadGroupVideo(
+    const upload: Awaited<ReturnType<typeof uploadGroupVideo>> = await uploadGroupVideo(
       context(),
       'acc-viewer',
       'group-viewer',
@@ -320,7 +346,7 @@ describe('viewer Weibo client characterization', () => {
     );
     try {
       assert.equal(await upload.send(), 'video-fid');
-      const fields = new URLSearchParams(initBody);
+      const fields: URLSearchParams = new URLSearchParams(initBody);
       const mediaprops = JSON.parse(String(fields.get('mediaprops'))) as {
         width: number;
         height: number;
@@ -334,10 +360,10 @@ describe('viewer Weibo client characterization', () => {
   });
 
   test('viewer command timeout is a 504 with collector heartbeat context', async () => {
-    const previousTimeout = process.env.CRAWL_COMMAND_WAIT_TIMEOUT_MS;
+    const previousTimeout: string | undefined = process.env.CRAWL_COMMAND_WAIT_TIMEOUT_MS;
     process.env.CRAWL_COMMAND_WAIT_TIMEOUT_MS = '20';
     try {
-      const now = Math.floor(Date.now() / 1000);
+      const now: number = Math.floor(Date.now() / 1000);
       await db.heartbeats.upsertHeartbeat({
         workerKey: 'acc-viewer',
         owner: 'collector#stale',
@@ -360,14 +386,19 @@ describe('viewer Weibo client characterization', () => {
   });
 
   test('expired collector commands are reported as 504 timeouts', async () => {
-    const previousTimeout = process.env.CRAWL_COMMAND_WAIT_TIMEOUT_MS;
+    const previousTimeout: string | undefined = process.env.CRAWL_COMMAND_WAIT_TIMEOUT_MS;
     process.env.CRAWL_COMMAND_WAIT_TIMEOUT_MS = '1000';
     try {
-      const pending = syncLatestGroupMessages(context(), 'acc-viewer', 'group-viewer');
+      const pending: ReturnType<typeof syncLatestGroupMessages> = syncLatestGroupMessages(
+        context(),
+        'acc-viewer',
+        'group-viewer',
+      );
       await new Promise((resolve) => setImmediate(resolve));
 
-      let claimed = await db.commands.claimDueCommand('acc-viewer', 'collector#test');
-      for (let i = 0; !claimed && i < 100; i++) {
+      let claimed: Awaited<ReturnType<typeof db.commands.claimDueCommand>> =
+        await db.commands.claimDueCommand('acc-viewer', 'collector#test');
+      for (let i: number = 0; !claimed && i < 100; i++) {
         await new Promise((resolve) => setTimeout(resolve, 25));
         claimed = await db.commands.claimDueCommand('acc-viewer', 'collector#test');
       }

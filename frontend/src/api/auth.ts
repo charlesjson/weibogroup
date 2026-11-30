@@ -24,7 +24,7 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
       notifyAuthenticationRequired: false,
     });
     return result.user;
-  } catch (error) {
+  } catch (error: unknown) {
     if (error instanceof HttpError && error.status === 401) return null;
     throw error;
   }

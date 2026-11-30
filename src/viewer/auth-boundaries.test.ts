@@ -84,7 +84,7 @@ describe('external AI and browser UI auth boundaries', () => {
       registrationEnabled: false,
     });
     apiToken = generateApiToken();
-    const apiTokenRecord = await db.apiTokens.create({
+    const apiTokenRecord: Awaited<ReturnType<typeof db.apiTokens.create>> = await db.apiTokens.create({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       name: 'Boundary read token',
       tokenHash: hashApiToken(apiToken),
@@ -113,7 +113,7 @@ describe('external AI and browser UI auth boundaries', () => {
     await registerApiRoutes(app, context, () => undefined);
     app.get('/ws', async () => ({ ok: true }));
     await app.ready();
-    const sessionToken = generateSessionToken();
+    const sessionToken: string = generateSessionToken();
     await db.auth.createSession({
       userId: BOOTSTRAP_OWNER_ID,
       tokenHash: hashSessionToken(sessionToken),
@@ -128,11 +128,11 @@ describe('external AI and browser UI auth boundaries', () => {
   });
 
   test('requires Bearer credentials on v1 and accepts an API read token', async () => {
-    const anonymous = await app.inject({ method: 'GET', url: '/api/v1/accounts' });
+    const anonymous: LightMyRequestResponse = await app.inject({ method: 'GET', url: '/api/v1/accounts' });
     assert.equal(anonymous.statusCode, 401);
     assert.equal(anonymous.json().code, 'API_TOKEN_REQUIRED');
 
-    const authorized = await app.inject({
+    const authorized: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/v1/accounts',
       headers: { authorization: `Bearer ${apiToken}` },
@@ -141,36 +141,42 @@ describe('external AI and browser UI auth boundaries', () => {
   });
 
   test('requires a registered-user browser session on ui routes', async () => {
-    const auditBefore = await db.apiTokens.get(BOOTSTRAP_OWNER_ID, apiTokenId);
-    const anonymous = await app.inject({ method: 'GET', url: '/api/ui/accounts' });
+    const auditBefore: Awaited<ReturnType<typeof db.apiTokens.get>> = await db.apiTokens.get(
+      BOOTSTRAP_OWNER_ID,
+      apiTokenId,
+    );
+    const anonymous: LightMyRequestResponse = await app.inject({ method: 'GET', url: '/api/ui/accounts' });
     assert.equal(anonymous.statusCode, 401);
     assert.equal(anonymous.json().code, 'AUTHENTICATION_REQUIRED');
 
-    const authorized = await app.inject({
+    const authorized: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/ui/accounts',
       headers: { cookie: sessionCookie },
     });
     assert.equal(authorized.statusCode, 200);
 
-    const anonymousWs = await app.inject({ method: 'GET', url: '/ws' });
+    const anonymousWs: LightMyRequestResponse = await app.inject({ method: 'GET', url: '/ws' });
     assert.equal(anonymousWs.statusCode, 401);
     assert.equal(anonymousWs.json().code, 'AUTHENTICATION_REQUIRED');
 
-    const authorizedWs = await app.inject({
+    const authorizedWs: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/ws',
       headers: { cookie: sessionCookie, origin: 'http://localhost' },
     });
     assert.equal(authorizedWs.statusCode, 200);
-    const rejectedWs = await app.inject({
+    const rejectedWs: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/ws',
       headers: { cookie: sessionCookie, origin: 'https://attacker.invalid' },
     });
     assert.equal(rejectedWs.statusCode, 403);
     assert.equal(rejectedWs.json().code, 'WEBSOCKET_ORIGIN_REJECTED');
-    const auditAfter = await db.apiTokens.get(BOOTSTRAP_OWNER_ID, apiTokenId);
+    const auditAfter: Awaited<ReturnType<typeof db.apiTokens.get>> = await db.apiTokens.get(
+      BOOTSTRAP_OWNER_ID,
+      apiTokenId,
+    );
     assert.equal(auditAfter?.requestCount, auditBefore?.requestCount);
   });
 
@@ -221,11 +227,11 @@ describe('external AI and browser UI auth boundaries', () => {
       { method: 'POST' as const, url: '/api/history/jobs/1/resume' },
       { method: 'POST' as const, url: '/api/history/jobs/1/retry' },
     ]) {
-      const legacy = await app.inject(request);
+      const legacy: LightMyRequestResponse = await app.inject(request);
       assert.equal(legacy.statusCode, 404, `${request.method} ${request.url}`);
     }
 
-    const uiHistory = await app.inject({
+    const uiHistory: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/ui/history/jobs',
       headers: { cookie: sessionCookie },
@@ -233,7 +239,7 @@ describe('external AI and browser UI auth boundaries', () => {
     });
     assert.equal(uiHistory.statusCode, 200);
 
-    const anonymousAdmin = await app.inject({
+    const anonymousAdmin: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/history/jobs/backfill',
       payload: { accountId: 'boundary-account', groupId: 'boundary-group' },
@@ -242,13 +248,13 @@ describe('external AI and browser UI auth boundaries', () => {
   });
 
   test('moves the media proxy behind the ui session boundary', async () => {
-    const legacy = await app.inject({
+    const legacy: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/assets/proxy?accountId=a&url=https%3A%2F%2Fexample.com%2Fx',
     });
     assert.equal(legacy.statusCode, 404);
 
-    const anonymous = await app.inject({
+    const anonymous: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/ui/assets/proxy?accountId=a&url=https%3A%2F%2Fexample.com%2Fx',
     });

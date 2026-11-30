@@ -1,20 +1,20 @@
 import { randomBytes } from 'node:crypto';
-import { createServer } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { chown, link, mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from 'pg';
 
-const services = new Set(['viewer', 'collector', 'discord-worker']);
+const services: Set<string> = new Set(['viewer', 'collector', 'discord-worker']);
 
 async function publishJson(path: string, value: unknown): Promise<void> {
-  const temporary = `${path}.${randomBytes(8).toString('hex')}.tmp`;
+  const temporary: string = `${path}.${randomBytes(8).toString('hex')}.tmp`;
   await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   try {
     // A hard link publishes a complete file without overwriting another
     // service's settings or an imported configuration.
     await link(temporary, path);
-  } catch (error) {
+  } catch (error: unknown) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   } finally {
     await unlink(temporary);
@@ -25,18 +25,18 @@ async function exists(path: string): Promise<boolean> {
   try {
     await stat(path);
     return true;
-  } catch (error) {
+  } catch (error: unknown) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
   }
 }
 
 async function main(): Promise<void> {
-  const service = process.argv[2];
+  const service: string = process.argv[2];
   if (!services.has(service)) throw new Error('Specify a supported LazyCat service');
 
   for (const directory of ['config', 'data', 'profiles', `logs/${service}`]) {
-    const path = join('/app', directory);
+    const path: string = join('/app', directory);
     await mkdir(path, { recursive: true });
     if (process.getuid?.() === 0) await chown(path, 1000, 1000);
   }
@@ -47,7 +47,7 @@ async function main(): Promise<void> {
     process.setuid!(1000);
   }
 
-  const settingsPath = '/app/config/settings.json';
+  const settingsPath = '/app/config/settings.json' satisfies string;
   await publishJson(settingsPath, {
     chatUrl: 'https://api.weibo.com/chat#/chat',
     captureDir: '/app/data/captures',
@@ -74,18 +74,19 @@ async function main(): Promise<void> {
     },
   });
 
-  let stopping = false;
+  let stopping: boolean = false;
   const stop = (): void => {
     stopping = true;
   };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
 
-  const migrationMode = process.env.WEIBOGROUP_MIGRATION_MODE !== 'false';
-  const marker = service === 'viewer' ? '/app/data/.viewer-ready' : '/app/data/.workers-ready';
+  const migrationMode: boolean = process.env.WEIBOGROUP_MIGRATION_MODE !== 'false';
+  const marker: '/app/data/.viewer-ready' | '/app/data/.workers-ready' =
+    service === 'viewer' ? '/app/data/.viewer-ready' : '/app/data/.workers-ready';
   if (migrationMode && !(await exists(marker))) {
     console.log(`[${service}] Waiting for validated data migration`);
-    const waitingServer =
+    const waitingServer: Server<typeof IncomingMessage, typeof ServerResponse> | undefined =
       service === 'viewer'
         ? createServer((request, response) => {
             if (request.url === '/health/ready') {
@@ -111,16 +112,28 @@ async function main(): Promise<void> {
   const savedEnvironment: Record<string, string> = (await exists('/app/config/runtime-env.json'))
     ? JSON.parse(await readFile('/app/config/runtime-env.json', 'utf8'))
     : {};
-  const importedEnvironment = Object.fromEntries(
+  const importedEnvironment: { [k: string]: string } = Object.fromEntries(
     Object.entries(savedEnvironment).filter(
       ([key, value]) =>
         /^(LLM_|EMBEDDING_|SEMANTIC_SEARCH_ENABLED$|REGISTRATION_ENABLED$)/.test(key) &&
         typeof value === 'string',
     ),
   );
-  const password = process.env.PGPASSWORD;
+  const password: string | undefined = process.env.PGPASSWORD;
   if (!password) throw new Error('Missing runtime database password');
-  const config = {
+  const config: {
+    llm: { protocol: string };
+    databaseUrl: string;
+    redisUrl: string;
+    profilesRootDir: string;
+    profileDir: string;
+    captureDir: string;
+    webPort: number;
+    headless: boolean;
+    executablePath: string;
+    chromiumArgs: string[];
+    publicBaseUrl: unknown;
+  } = {
     ...settings,
     llm: { protocol: 'responses', ...(settings.llm as Record<string, unknown> | undefined) },
     // Imported infrastructure endpoints and executable paths belong to the
@@ -136,11 +149,11 @@ async function main(): Promise<void> {
     chromiumArgs: ['--no-sandbox', '--disable-dev-shm-usage'],
     publicBaseUrl: process.env.WEIBOGROUP_PUBLIC_BASE_URL || settings.publicBaseUrl,
   };
-  const runtimePath = `/app/config/runtime-${service}.json`;
+  const runtimePath: string = `/app/config/runtime-${service}.json`;
   await writeFile(runtimePath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
-  let databaseReady = false;
+  let databaseReady: boolean = false;
   while (!stopping && !databaseReady) {
-    const probe = new Client({ connectionString: config.databaseUrl, connectionTimeoutMillis: 2000 });
+    const probe: Client = new Client({ connectionString: config.databaseUrl, connectionTimeoutMillis: 2000 });
     probe.on('error', () => undefined);
     try {
       await probe.connect();

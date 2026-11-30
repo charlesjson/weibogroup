@@ -6,7 +6,7 @@ import { WorkTiming, detectHostSuspendMs } from './work-timing.js';
 
 test('slow phases emit before completion and clear timers on failure', async () => {
   const records: Array<Record<string, unknown>> = [];
-  const log = pino(
+  const log: pino.Logger<never, boolean> = pino(
     {},
     {
       write(line) {
@@ -14,16 +14,16 @@ test('slow phases emit before completion and clear timers on failure', async () 
       },
     },
   ).child({ jobId: 1504 });
-  const timing = new WorkTiming(log, 5);
+  const timing: WorkTiming = new WorkTiming(log, 5);
   let fail!: (error: Error) => void;
-  const work = timing.measure(
+  const work: Promise<unknown> = timing.measure(
     'persist',
     () =>
       new Promise((_, reject) => {
         fail = reject;
       }),
   );
-  const rejected = assert.rejects(work, /secret/);
+  const rejected: Promise<void> = assert.rejects(work, /secret/);
   await delay(20);
   assert.equal(records.length, 1);
   assert.equal(records[0].msg, 'collector phase still running');
@@ -40,7 +40,7 @@ test('slow phases emit before completion and clear timers on failure', async () 
 });
 
 test('host suspend detection separates wall-clock sleep from event-loop delay', () => {
-  const before = { wallMs: 1_000_000, monotonicMs: 50_000 };
+  const before: { wallMs: number; monotonicMs: number } = { wallMs: 1_000_000, monotonicMs: 50_000 };
 
   assert.equal(
     detectHostSuspendMs(

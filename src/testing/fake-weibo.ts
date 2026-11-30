@@ -46,9 +46,9 @@ export class ScriptedWeiboGateway implements WeiboGateway {
   constructor(private readonly steps: GatewayStep[] = []) {}
 
   async queryMessages(groupId: string, maxMid: string, count: number): Promise<QueryMessagesResult> {
-    const request = { groupId, maxMid, count };
+    const request: { groupId: string; maxMid: string; count: number } = { groupId, maxMid, count };
     this.requests.push(request);
-    const step = this.steps.shift();
+    const step: GatewayStep | undefined = this.steps.shift();
     if (!step) return { messages: [] };
     if (step instanceof Error) throw step;
     if (typeof step === 'function') return await step(request);

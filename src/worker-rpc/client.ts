@@ -76,7 +76,7 @@ export interface WorkerExportUserResponse {
 }
 
 export function resolveWorkerSocketPath(analysisSocket?: string): string | undefined {
-  const raw = (analysisSocket ?? process.env.AI_ANALYSIS_SOCKET ?? '').trim();
+  const raw: string = (analysisSocket ?? process.env.AI_ANALYSIS_SOCKET ?? '').trim();
   if (!raw) return undefined;
   return join(dirname(raw), 'worker.sock');
 }
@@ -100,8 +100,8 @@ export class WorkerRpcClient {
         reject(signal.reason ?? new Error('Aborted'));
         return;
       }
-      const body = payload !== undefined ? JSON.stringify(payload) : undefined;
-      const req = http.request(
+      const body: string | undefined = payload !== undefined ? JSON.stringify(payload) : undefined;
+      const req: http.ClientRequest = http.request(
         {
           socketPath: this.socketPath,
           path,
@@ -120,7 +120,7 @@ export class WorkerRpcClient {
           res.on('data', (chunk: Buffer) => chunks.push(chunk));
           res.on('end', () => {
             cleanup();
-            const raw = Buffer.concat(chunks).toString('utf8');
+            const raw: string = Buffer.concat(chunks).toString('utf8');
             let parsed: Record<string, unknown> = {};
             if (raw.trim()) {
               try {
@@ -131,7 +131,7 @@ export class WorkerRpcClient {
               }
             }
             if ((res.statusCode ?? 500) >= 400) {
-              const message =
+              const message: string =
                 typeof parsed.error === 'string' && parsed.error
                   ? parsed.error
                   : `Worker RPC failed (HTTP ${res.statusCode ?? 500})`;
@@ -205,6 +205,6 @@ export class WorkerRpcClient {
 }
 
 export function createWorkerRpcClient(analysisSocket?: string): WorkerRpcClient | undefined {
-  const socketPath = resolveWorkerSocketPath(analysisSocket);
+  const socketPath: string | undefined = resolveWorkerSocketPath(analysisSocket);
   return socketPath ? new WorkerRpcClient(socketPath) : undefined;
 }

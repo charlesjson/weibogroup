@@ -2,20 +2,20 @@ import { expect, test, type Page } from 'playwright/test';
 import { installMockApi, assertMountedWithoutErrors } from './support/mock-api';
 import { TAB_PATHS } from '../src/admin/navigation';
 
-const widths = [1982, 1440, 1280, 1180, 1024, 961, 960, 768, 390, 1440];
+const widths: number[] = [1982, 1440, 1280, 1180, 1024, 961, 960, 768, 390, 1440];
 
 async function overflow(page: Page): Promise<string[]> {
   return page.evaluate(() =>
     Array.from(document.querySelectorAll<HTMLElement>('body *'))
       .filter((el) => {
-        const rect = el.getBoundingClientRect();
+        const rect: DOMRect = el.getBoundingClientRect();
         if (!rect.width || !rect.height || getComputedStyle(el).visibility === 'hidden') return false;
         if (el.closest('.drawer-slot:not(.drawer-open)') && innerWidth <= 960) return false;
         if (el.closest('.admin-sidebar:not(.sidebar-open)') && innerWidth <= 960) return false;
         if (rect.right <= innerWidth + 1 && rect.left >= -1) return false;
         // Tables and other intentionally scrollable regions may be wider internally.
-        for (let parent = el.parentElement; parent; parent = parent.parentElement) {
-          const css = getComputedStyle(parent);
+        for (let parent: HTMLElement | null = el.parentElement; parent; parent = parent.parentElement) {
+          const css: CSSStyleDeclaration = getComputedStyle(parent);
           if (
             parent !== document.body &&
             parent !== document.documentElement &&

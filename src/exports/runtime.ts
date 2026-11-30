@@ -37,12 +37,12 @@ export async function runExportWorker<T extends { body: string | Buffer }>(
   signal?: AbortSignal,
 ): Promise<T> {
   signal?.throwIfAborted();
-  const source = join(__dirname, `${kind}-worker.ts`);
-  const development = existsSync(source);
+  const source: string = join(__dirname, `${kind}-worker.ts`);
+  const development: boolean = existsSync(source);
   // In bundled releases __dirname is dist/app (the composition root).
-  const workerFile = development ? source : join(__dirname, `../exports/${kind}-worker.js`);
+  const workerFile: string = development ? source : join(__dirname, `../exports/${kind}-worker.js`);
   return new Promise<T>((resolve, reject) => {
-    const worker = development
+    const worker: Worker = development
       ? new Worker(`require('tsx/cjs'); require(${JSON.stringify(workerFile)});`, {
           eval: true,
           workerData: input,
@@ -55,7 +55,8 @@ export async function runExportWorker<T extends { body: string | Buffer }>(
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
     worker.once('message', (artifact: T) => {
-      const body = typeof artifact.body === 'string' ? artifact.body : Buffer.from(artifact.body);
+      const body: string | Buffer<ArrayBuffer> =
+        typeof artifact.body === 'string' ? artifact.body : Buffer.from(artifact.body);
       result = { ...artifact, body };
     });
     worker.once('error', reject);

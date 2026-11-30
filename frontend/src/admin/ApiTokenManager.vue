@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import {
   createApiToken,
   destroyApiToken,
@@ -25,14 +25,14 @@ import {
   type SemanticSearchStatus,
 } from '../api/semanticSearch';
 
-const { t } = useI18n({ useScope: 'global' });
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 const tokens = ref<ApiTokenRecord[]>([]);
-const loading = ref(true);
-const listFailed = ref(false);
-const tokenName = ref('');
+const loading = ref<boolean>(true);
+const listFailed = ref<boolean>(false);
+const tokenName = ref<string>('');
 const selectedScopes = ref<ApiTokenScope[]>(['api:read']);
-const expiresLocal = ref('');
-const creating = ref(false);
+const expiresLocal = ref<string>('');
+const creating = ref<boolean>(false);
 type FormErrorKey =
   | 'nameRequired'
   | 'scopeRequired'
@@ -49,17 +49,17 @@ type ActionErrorKey = 'revokeFailed' | 'destroyFailed';
 const actionErrorKey = ref<ActionErrorKey | null>(null);
 const auditToken = ref<ApiTokenRecord | null>(null);
 const auditLogs = ref<ApiTokenAuditRecord[]>([]);
-const auditTotal = ref(0);
-const auditPage = ref(0);
+const auditTotal = ref<number>(0);
+const auditPage = ref<number>(0);
 const auditOutcome = ref<ApiTokenAuditOutcome>('all');
-const auditLoading = ref(false);
-const auditError = ref(false);
-const AUDIT_PAGE_SIZE = 50;
+const auditLoading = ref<boolean>(false);
+const auditError = ref<boolean>(false);
+const AUDIT_PAGE_SIZE = 50 satisfies number;
 const AUDIT_OUTCOMES = ['all', 'success', 'error'] as const satisfies readonly ApiTokenAuditOutcome[];
-let auditRequestSequence = 0;
+let auditRequestSequence: number = 0;
 const semanticStatus = ref<SemanticSearchStatus | null>(null);
-const semanticLoading = ref(true);
-const semanticLoadError = ref(false);
+const semanticLoading = ref<boolean>(true);
+const semanticLoadError = ref<boolean>(false);
 const semanticAction = ref<'run' | 'reindex' | null>(null);
 type SemanticActionError = 'runFailed' | 'reindexFailed';
 const semanticActionError = ref<SemanticActionError | null>(null);
@@ -104,7 +104,7 @@ function percentage(value: number): string {
 
 function duration(value: number | null): string {
   if (value === null) return '—';
-  const fractionDigits = value < 10 ? 2 : value < 100 ? 1 : 0;
+  const fractionDigits: 0 | 1 | 2 = value < 10 ? 2 : value < 100 ? 1 : 0;
   return `${value.toFixed(fractionDigits)} ms`;
 }
 
@@ -155,16 +155,16 @@ async function reindexSemanticIndex(): Promise<void> {
 
 function parseLocalExpiry(value: string): number | undefined {
   if (value === '') return undefined;
-  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value);
+  const match: RegExpExecArray | null = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value);
   if (!match) return undefined;
-  const [, yearText, monthText, dayText, hourText, minuteText, secondText = '0'] = match;
-  const year = Number.parseInt(yearText, 10);
-  const month = Number.parseInt(monthText, 10);
-  const day = Number.parseInt(dayText, 10);
-  const hour = Number.parseInt(hourText, 10);
-  const minute = Number.parseInt(minuteText, 10);
-  const second = Number.parseInt(secondText, 10);
-  const date = new Date(0);
+  const [, yearText, monthText, dayText, hourText, minuteText, secondText = '0']: RegExpExecArray = match;
+  const year: number = Number.parseInt(yearText, 10);
+  const month: number = Number.parseInt(monthText, 10);
+  const day: number = Number.parseInt(dayText, 10);
+  const hour: number = Number.parseInt(hourText, 10);
+  const minute: number = Number.parseInt(minuteText, 10);
+  const second: number = Number.parseInt(secondText, 10);
+  const date: Date = new Date(0);
   date.setFullYear(year, month - 1, day);
   date.setHours(hour, minute, second, 0);
   if (
@@ -176,14 +176,14 @@ function parseLocalExpiry(value: string): number | undefined {
     date.getSeconds() !== second
   )
     return undefined;
-  const epochSeconds = Math.floor(date.getTime() / 1000);
+  const epochSeconds: number = Math.floor(date.getTime() / 1000);
   return Number.isSafeInteger(epochSeconds) ? epochSeconds : undefined;
 }
 
 async function submitToken(): Promise<void> {
   formErrorKey.value = null;
   copyFeedbackKey.value = null;
-  const name = tokenName.value.trim();
+  const name: string = tokenName.value.trim();
   if (!name) {
     formErrorKey.value = 'nameRequired';
     return;
@@ -193,8 +193,8 @@ async function submitToken(): Promise<void> {
     return;
   }
 
-  const hasExpiry = expiresLocal.value !== '';
-  const expiresAt = parseLocalExpiry(expiresLocal.value);
+  const hasExpiry: boolean = expiresLocal.value !== '';
+  const expiresAt: number | undefined = parseLocalExpiry(expiresLocal.value);
   if (hasExpiry && expiresAt === undefined) {
     formErrorKey.value = 'expiryInvalid';
     return;
@@ -213,7 +213,7 @@ async function submitToken(): Promise<void> {
 
   creating.value = true;
   try {
-    const created = await createApiToken(input);
+    const created: Awaited<ReturnType<typeof createApiToken>> = await createApiToken(input);
     createdSecret.value = created.token;
     tokenName.value = '';
     selectedScopes.value = ['api:read'];
@@ -227,7 +227,7 @@ async function submitToken(): Promise<void> {
 }
 
 async function copyCreatedToken(): Promise<void> {
-  const secret = createdSecret.value;
+  const secret: string | null = createdSecret.value;
   if (!secret) return;
   try {
     await copyToClipboard(secret);
@@ -272,13 +272,13 @@ async function destroyToken(token: ApiTokenRecord): Promise<void> {
 }
 
 async function loadAudit(): Promise<void> {
-  const token = auditToken.value;
+  const token: typeof auditToken.value = auditToken.value;
   if (!token) return;
-  const requestSequence = ++auditRequestSequence;
+  const requestSequence: number = ++auditRequestSequence;
   auditLoading.value = true;
   auditError.value = false;
   try {
-    const result = await listApiTokenAudit(token.id, {
+    const result: Awaited<ReturnType<typeof listApiTokenAudit>> = await listApiTokenAudit(token.id, {
       limit: AUDIT_PAGE_SIZE,
       offset: auditPage.value * AUDIT_PAGE_SIZE,
       outcome: auditOutcome.value,

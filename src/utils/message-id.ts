@@ -12,14 +12,14 @@ function isNumericId(value: string): boolean {
 
 /** Compare two message IDs (string or number). Returns <0 when a < b, 0 when equal, >0 when a > b. */
 export function compareMessageId(a: string | number, b: string | number): number {
-  const idA = String(a);
-  const idB = String(b);
-  const numericA = isNumericId(idA);
-  const numericB = isNumericId(idB);
+  const idA: string = String(a);
+  const idB: string = String(b);
+  const numericA: boolean = isNumericId(idA);
+  const numericB: boolean = isNumericId(idB);
 
   if (numericA && numericB) {
-    const bigA = BigInt(idA);
-    const bigB = BigInt(idB);
+    const bigA: bigint = BigInt(idA);
+    const bigB: bigint = BigInt(idB);
     return bigA < bigB ? -1 : bigA > bigB ? 1 : 0;
   }
 
@@ -30,8 +30,8 @@ export function compareMessageId(a: string | number, b: string | number): number
 /** Return the smallest ID from a non-empty array, or undefined when empty. */
 export function minMessageId(ids: (string | number)[]): string | undefined {
   if (!ids.length) return undefined;
-  let best = String(ids[0]);
-  for (let i = 1; i < ids.length; i++) {
+  let best: string = String(ids[0]);
+  for (let i: number = 1; i < ids.length; i++) {
     if (compareMessageId(ids[i], best) < 0) best = String(ids[i]);
   }
   return best;

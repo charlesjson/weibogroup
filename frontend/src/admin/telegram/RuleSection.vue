@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import { formatNumber } from '../../utils/format';
 import type { RuleRow } from './model';
 import { createNotificationLabels } from './labels';
@@ -20,11 +20,11 @@ const emit = defineEmits<{
   toggle: [rule: RuleRow];
   delete: [rule: RuleRow];
 }>();
-const { t } = useI18n({ useScope: 'global' });
-const labels = createNotificationLabels(t);
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
+const labels: ReturnType<typeof createNotificationLabels> = createNotificationLabels(t);
 
 function updateSelection(id: number, selected: boolean): void {
-  const next = new Set(props.selectedIds);
+  const next: Set<number> = new Set(props.selectedIds);
   if (selected) next.add(id);
   else next.delete(id);
   emit('update:selectedIds', [...next]);

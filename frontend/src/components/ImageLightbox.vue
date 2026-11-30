@@ -1,26 +1,26 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { imageShape } from '../utils/image-shape';
+import { imageShape, type ImageShape } from '../utils/image-shape';
 import { formatNumber, formatPercent } from '../utils/format';
 
 const props = defineProps<{ src: string }>();
 const emit = defineEmits<{ close: [] }>();
 const dialog = ref<HTMLDialogElement | null>(null);
 const viewport = ref<HTMLDivElement | null>(null);
-const dimensions = ref({ width: 0, height: 0 });
-const available = ref({ width: 0, height: 0 });
+const dimensions = ref<{ width: number; height: number }>({ width: 0, height: 0 });
+const available = ref<{ width: number; height: number }>({ width: 0, height: 0 });
 const mode = ref<'fit' | 'width' | 'height' | 'actual' | 'zoom'>('fit');
-const zoom = ref(1);
-const failed = ref(false);
+const zoom = ref<number>(1);
+const failed = ref<boolean>(false);
 let observer: ResizeObserver | undefined;
 
-const shape = computed(() => imageShape(dimensions.value.width, dimensions.value.height));
-const fitScale = computed(() => {
-  const { width, height } = dimensions.value;
+const shape = computed<ImageShape>(() => imageShape(dimensions.value.width, dimensions.value.height));
+const fitScale = computed<number>(() => {
+  const { width, height }: typeof dimensions.value = dimensions.value;
   if (!width || !height || !available.value.width || !available.value.height) return 1;
   return Math.min(1, available.value.width / width, available.value.height / height);
 });
-const scale = computed(() => {
+const scale = computed<number>(() => {
   if (mode.value === 'actual') return 1;
   if (mode.value === 'zoom') return zoom.value;
   if (mode.value === 'width' && available.value.width && dimensions.value.width) {
@@ -31,7 +31,7 @@ const scale = computed(() => {
   }
   return fitScale.value;
 });
-const imageStyle = computed(() =>
+const imageStyle = computed<{ width: string; height: string } | undefined>(() =>
   dimensions.value.width
     ? {
         width: `${dimensions.value.width * scale.value}px`,
@@ -51,7 +51,7 @@ function reset(): void {
 watch(() => props.src, reset);
 
 function loaded(event: Event): void {
-  const image = event.target;
+  const image: EventTarget | null = event.target;
   if (!(image instanceof HTMLImageElement)) return;
   dimensions.value = { width: image.naturalWidth, height: image.naturalHeight };
   mode.value = 'fit';
@@ -64,15 +64,15 @@ function setMode(value: 'fit' | 'width' | 'height' | 'actual'): void {
 
 async function zoomBy(factor: number): Promise<void> {
   if (!dimensions.value.width || failed.value) return;
-  const area = viewport.value;
-  const previous = scale.value;
-  const centerX = area ? area.scrollLeft + area.clientWidth / 2 : 0;
-  const centerY = area ? area.scrollTop + area.clientHeight / 2 : 0;
+  const area: HTMLDivElement | null = viewport.value;
+  const previous: number = scale.value;
+  const centerX: number = area ? area.scrollLeft + area.clientWidth / 2 : 0;
+  const centerY: number = area ? area.scrollTop + area.clientHeight / 2 : 0;
   zoom.value = Math.min(8, Math.max(Math.min(0.01, fitScale.value), previous * factor));
   mode.value = 'zoom';
   await nextTick();
   if (area) {
-    const ratio = scale.value / previous;
+    const ratio: number = scale.value / previous;
     area.scrollLeft = centerX * ratio - area.clientWidth / 2;
     area.scrollTop = centerY * ratio - area.clientHeight / 2;
   }

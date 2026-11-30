@@ -11,7 +11,7 @@ import {
   type PushJobRow,
 } from './delivery.js';
 
-const GOOD_ALERT = JSON.stringify({
+const GOOD_ALERT: string = JSON.stringify({
   matchedKeywords: ['apple'],
   senderName: 'Sender',
   content: 'apple pie',
@@ -31,7 +31,7 @@ describe('parseAlertPayload', () => {
   });
 
   test('defaults missing fields on valid JSON', () => {
-    const alert = parseAlertPayload('{}');
+    const alert: ReturnType<typeof parseAlertPayload> = parseAlertPayload('{}');
     assert.ok(alert);
     assert.deepEqual(alert.matchedKeywords, []);
     assert.equal(alert.senderName, '');
@@ -49,7 +49,7 @@ describe('parseAlertPayload', () => {
 
 describe('alert delivery module', () => {
   let db: ChatDatabase;
-  let seq = 0;
+  let seq: number = 0;
 
   before(async () => {
     db = await createTestDatabase({ poolMax: 2 });
@@ -62,10 +62,10 @@ describe('alert delivery module', () => {
   // Each fixture uses a real channel. The database now rejects notification
   // resources that do not belong to a registered Telegram/Discord channel.
   async function makeJob(scenario: string, alertJson: string = GOOD_ALERT): Promise<PushJobRow> {
-    const platform = 'telegram';
-    const channelConfigId = await createTestNotificationChannel(db, platform, scenario);
+    const platform = 'telegram' satisfies string;
+    const channelConfigId: number = await createTestNotificationChannel(db, platform, scenario);
     seq += 1;
-    const suffix = `${scenario}-${seq}`;
+    const suffix: string = `${scenario}-${seq}`;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId: `acc-${suffix}`,
@@ -89,16 +89,17 @@ describe('alert delivery module', () => {
       source: 'delivery-test',
       payloadJson: alertJson,
     });
-    const [event] = await db.alerts.claimPendingAlertEvents(1);
+    const [event]: Awaited<ReturnType<typeof db.alerts.claimPendingAlertEvents>> =
+      await db.alerts.claimPendingAlertEvents(1);
     assert.ok(event);
-    const target = await db.targets.upsertTarget({
+    const target: Awaited<ReturnType<typeof db.targets.upsertTarget>> = await db.targets.upsertTarget({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform,
       channelConfigId,
       chatId: `-${seq}`,
       displayName: `Target ${suffix}`,
     });
-    const rule = await db.rules.createRule({
+    const rule: Awaited<ReturnType<typeof db.rules.createRule>> = await db.rules.createRule({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform,
       channelConfigId,
@@ -118,8 +119,13 @@ describe('alert delivery module', () => {
         alertJson,
       },
     ]);
-    const jobs = await db.rules.claimPushJobs(platform, 100);
-    const job = jobs.find((row) => row.channelConfigId === channelConfigId);
+    const jobs: Awaited<ReturnType<typeof db.rules.claimPushJobs>> = await db.rules.claimPushJobs(
+      platform,
+      100,
+    );
+    const job: (typeof jobs)[number] | undefined = jobs.find(
+      (row) => row.channelConfigId === channelConfigId,
+    );
 
     assert.ok(job);
     return job;
@@ -129,7 +135,7 @@ describe('alert delivery module', () => {
     job: PushJobRow,
     status: string,
   ): Promise<Array<{ attempts: number; lastError: string | null }>> {
-    const rows = await db.rules.listRecentPushJobs({
+    const rows: Awaited<ReturnType<typeof db.rules.listRecentPushJobs>> = await db.rules.listRecentPushJobs({
       platform: job.platform,
       channelConfigId: job.channelConfigId,
       status,
@@ -141,9 +147,9 @@ describe('alert delivery module', () => {
   }
 
   test('successful send marks the job sent and runs onSent', async () => {
-    const job = await makeJob('dlv-ok');
+    const job: Awaited<ReturnType<typeof makeJob>> = await makeJob('dlv-ok');
     const seen: Array<{ chat: string; content: string }> = [];
-    let onSentJobs = 0;
+    let onSentJobs: number = 0;
     const adapter: AlertDeliveryAdapter = {
       platform: 'telegram',
       async send(j, alert) {
@@ -161,7 +167,7 @@ describe('alert delivery module', () => {
   });
 
   test('retryable failure marks the job failed with attempts incremented', async () => {
-    const job = await makeJob('dlv-retry');
+    const job: Awaited<ReturnType<typeof makeJob>> = await makeJob('dlv-retry');
     const adapter: AlertDeliveryAdapter = {
       platform: 'telegram',
       async send() {
@@ -169,14 +175,14 @@ describe('alert delivery module', () => {
       },
     };
     await deliverPushJob(db, adapter, job);
-    const failed = await jobStatus(job, 'failed');
+    const failed: Awaited<ReturnType<typeof jobStatus>> = await jobStatus(job, 'failed');
     assert.equal(failed.length, 1);
     assert.equal(failed[0].attempts, 1);
     assert.match(failed[0].lastError ?? '', /server hiccup/);
   });
 
   test('permanent error code dead-letters via the shared state machine', async () => {
-    const job = await makeJob('dlv-403');
+    const job: Awaited<ReturnType<typeof makeJob>> = await makeJob('dlv-403');
     const adapter: AlertDeliveryAdapter = {
       platform: 'telegram',
       async send() {
@@ -188,7 +194,7 @@ describe('alert delivery module', () => {
   });
 
   test('adapter can force permanent dead-letter without an error code', async () => {
-    const job = await makeJob('dlv-gone');
+    const job: Awaited<ReturnType<typeof makeJob>> = await makeJob('dlv-gone');
     const adapter: AlertDeliveryAdapter = {
       platform: 'telegram',
       async send() {
@@ -196,13 +202,13 @@ describe('alert delivery module', () => {
       },
     };
     await deliverPushJob(db, adapter, job);
-    const dead = await jobStatus(job, 'dead');
+    const dead: Awaited<ReturnType<typeof jobStatus>> = await jobStatus(job, 'dead');
     assert.equal(dead.length, 1);
     assert.match(dead[0].lastError ?? '', /bot not found/);
   });
 
   test('adapter throw is a retryable failure', async () => {
-    const job = await makeJob('dlv-throw');
+    const job: Awaited<ReturnType<typeof makeJob>> = await makeJob('dlv-throw');
     const adapter: AlertDeliveryAdapter = {
       platform: 'telegram',
       async send() {
@@ -210,14 +216,14 @@ describe('alert delivery module', () => {
       },
     };
     await deliverPushJob(db, adapter, job);
-    const failed = await jobStatus(job, 'failed');
+    const failed: Awaited<ReturnType<typeof jobStatus>> = await jobStatus(job, 'failed');
     assert.equal(failed.length, 1);
     assert.match(failed[0].lastError ?? '', /socket reset/);
   });
 
   test('malformed payload dead-letters without calling the adapter', async () => {
-    const job = await makeJob('dlv-badjson', '{broken');
-    let sends = 0;
+    const job: Awaited<ReturnType<typeof makeJob>> = await makeJob('dlv-badjson', '{broken');
+    let sends: number = 0;
     const adapter: AlertDeliveryAdapter = {
       platform: 'telegram',
       async send() {
@@ -227,14 +233,14 @@ describe('alert delivery module', () => {
     };
     await deliverPushJob(db, adapter, job);
     assert.equal(sends, 0);
-    const dead = await jobStatus(job, 'dead');
+    const dead: Awaited<ReturnType<typeof jobStatus>> = await jobStatus(job, 'dead');
     assert.equal(dead.length, 1);
     assert.match(dead[0].lastError ?? '', /malformed alert payload/);
   });
 
   test('an archived channel fences a claimed job before any external send', async () => {
-    const job = await makeJob('dlv-archived-before-send');
-    let sends = 0;
+    const job: Awaited<ReturnType<typeof makeJob>> = await makeJob('dlv-archived-before-send');
+    let sends: number = 0;
     assert.equal(await db.telegram.deleteTelegramBot(job.channelConfigId, BOOTSTRAP_OWNER_ID), true);
     await deliverPushJob(
       db,
@@ -254,7 +260,7 @@ describe('alert delivery module', () => {
   });
 
   test('channel deletion does not hold a database lock across an already-started send', async () => {
-    const job = await makeJob('dlv-delete-race');
+    const job: Awaited<ReturnType<typeof makeJob>> = await makeJob('dlv-delete-race');
     let startSend!: () => void;
     const sendStarted = new Promise<void>((resolve) => {
       startSend = resolve;
@@ -263,7 +269,7 @@ describe('alert delivery module', () => {
     const sendReleased = new Promise<void>((resolve) => {
       releaseSend = resolve;
     });
-    const delivery = deliverPushJob(
+    const delivery: Promise<void> = deliverPushJob(
       db,
       {
         platform: 'telegram',
@@ -277,7 +283,7 @@ describe('alert delivery module', () => {
     );
     await sendStarted;
 
-    const deletion = db.telegram.deleteTelegramBot(job.channelConfigId, BOOTSTRAP_OWNER_ID);
+    const deletion: Promise<boolean> = db.telegram.deleteTelegramBot(job.channelConfigId, BOOTSTRAP_OWNER_ID);
     let deletedBeforeSendFinished: boolean;
     try {
       deletedBeforeSendFinished = await Promise.race([
@@ -296,7 +302,7 @@ describe('alert delivery module', () => {
   });
 
   test('onSent failure is swallowed and the job stays sent', async () => {
-    const job = await makeJob('dlv-hook');
+    const job: Awaited<ReturnType<typeof makeJob>> = await makeJob('dlv-hook');
     const adapter: AlertDeliveryAdapter = {
       platform: 'telegram',
       async send() {
@@ -311,13 +317,13 @@ describe('alert delivery module', () => {
   });
 
   test('pump drains a batch and reports isRunning correctly', async () => {
-    const firstJob = await makeJob('dlv-pump');
-    const secondJob = await makeJob('dlv-pump');
+    const firstJob: Awaited<ReturnType<typeof makeJob>> = await makeJob('dlv-pump');
+    const secondJob: Awaited<ReturnType<typeof makeJob>> = await makeJob('dlv-pump');
     await db.rules.markPushJobFailed(firstJob.id, firstJob.claimToken!, 'requeue for pump', -1);
     await db.rules.markPushJobFailed(secondJob.id, secondJob.claimToken!, 'requeue for pump', -1);
-    let refreshes = 0;
-    let sends = 0;
-    const pump = createPushJobPump({
+    let refreshes: number = 0;
+    let sends: number = 0;
+    const pump: ReturnType<typeof createPushJobPump> = createPushJobPump({
       db,
       adapter: {
         platform: 'telegram',
@@ -340,10 +346,10 @@ describe('alert delivery module', () => {
   });
 
   test('pump respects shutdown unless the run is final', async () => {
-    const job = await makeJob('dlv-shut');
+    const job: Awaited<ReturnType<typeof makeJob>> = await makeJob('dlv-shut');
     await db.rules.markPushJobFailed(job.id, job.claimToken!, 'requeue for pump', -1);
-    let sends = 0;
-    const pump = createPushJobPump({
+    let sends: number = 0;
+    const pump: ReturnType<typeof createPushJobPump> = createPushJobPump({
       db,
       adapter: {
         platform: 'telegram',

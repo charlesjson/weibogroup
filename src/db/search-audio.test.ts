@@ -6,7 +6,7 @@ import type { MessagePageCursor } from './types.js';
 import { WEIBO_AUDIO_FID_MARKER, WEIBO_MEDIA_TYPES } from '../types.js';
 
 test('audio candidates preserve encoded/attachment overlap, scope, null times and Boolean pagination', async () => {
-  const db = await createTestDatabase();
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
   try {
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -16,7 +16,7 @@ test('audio candidates preserve encoded/attachment overlap, scope, null times an
     await db.groups.upsertGroup('audio', 'group', 'Audio');
     await db.groups.upsertGroup('audio', 'outside', 'Outside');
     await db.messages.upsertUser({ accountId: 'audio', uid: 'alice', screenName: 'Alice', rawJson: {} });
-    for (let id = 1; id <= 10; id++) {
+    for (let id: number = 1; id <= 10; id++) {
       await db.messages.upsertMessage({
         accountId: 'audio',
         groupId: 'group',
@@ -63,13 +63,15 @@ test('audio candidates preserve encoded/attachment overlap, scope, null times an
       assetKey: 'outside-voice',
       rawJson: {},
     });
-    const pool = (db as unknown as { pool: { query(text: string): Promise<unknown> } }).pool;
+    const pool: { query(text: string): Promise<unknown> } = (
+      db as unknown as { pool: { query(text: string): Promise<unknown> } }
+    ).pool;
     await pool.query(
       "UPDATE messages SET is_deleted=1 WHERE account_id='audio' AND group_id='group' AND message_id='7'",
     );
-    const audio = (id: number) => id <= 4;
-    const alice = (id: number) => id % 2 === 1;
-    const cases = [
+    const audio = (id: number): boolean => id <= 4;
+    const alice = (id: number): boolean => id % 2 === 1;
+    const cases: { query: string; matches: (id: number) => boolean }[] = [
       { query: 'msgtype:audio', matches: audio },
       { query: 'msgtype:voice', matches: audio },
       { query: 'msgtype:audio OR from:Alice', matches: (id: number) => audio(id) || alice(id) },
@@ -84,7 +86,7 @@ test('audio candidates preserve encoded/attachment overlap, scope, null times an
     for (const fromTs of [undefined, 2])
       for (const order of ['asc', 'desc'] as const)
         for (const example of cases) {
-          const expected = Array.from({ length: 10 }, (_, i) => i + 1)
+          const expected: string[] = Array.from({ length: 10 }, (_, i) => i + 1)
             .filter(
               (id) => id !== 7 && example.matches(id) && (fromTs === undefined || (id !== 4 && id >= fromTs)),
             )
@@ -92,17 +94,18 @@ test('audio candidates preserve encoded/attachment overlap, scope, null times an
             .map(String);
           const actual: string[] = [];
           let cursor: MessagePageCursor | undefined;
-          for (let pageIndex = 0; pageIndex < 6; pageIndex++) {
-            const page = await db.messages.listMessagesPage({
-              ownerUserId: BOOTSTRAP_OWNER_ID,
-              accountId: 'audio',
-              groupId: 'group',
-              search: example.query,
-              limit: 2,
-              order,
-              fromTs,
-              cursor,
-            });
+          for (let pageIndex: number = 0; pageIndex < 6; pageIndex++) {
+            const page: Awaited<ReturnType<typeof db.messages.listMessagesPage>> =
+              await db.messages.listMessagesPage({
+                ownerUserId: BOOTSTRAP_OWNER_ID,
+                accountId: 'audio',
+                groupId: 'group',
+                search: example.query,
+                limit: 2,
+                order,
+                fromTs,
+                cursor,
+              });
             actual.push(...page.messages.map((row) => String(row.messageId)));
             cursor = page.nextCursor;
             if (!cursor) break;

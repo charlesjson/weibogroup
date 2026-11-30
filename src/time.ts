@@ -1,14 +1,14 @@
-const DEFAULT_TIMEZONE = 'Asia/Shanghai';
+const DEFAULT_TIMEZONE = 'Asia/Shanghai' satisfies string;
 
 // Cache formatter configuration, never timestamps or UTC offsets (DST changes).
 const formatters = new Map<string, Intl.DateTimeFormat>();
-const FORMATTER_CACHE_LIMIT = 64;
+const FORMATTER_CACHE_LIMIT = 64 satisfies number;
 
 function dateFormatter(timeZone: string, minute = false): Intl.DateTimeFormat {
-  const key = `${minute ? 'minute' : 'second'}:${timeZone}`;
-  const cached = formatters.get(key);
+  const key: string = `${minute ? 'minute' : 'second'}:${timeZone}`;
+  const cached: Intl.DateTimeFormat | undefined = formatters.get(key);
   if (cached) return cached;
-  const formatter = new Intl.DateTimeFormat(minute ? 'zh-CN' : 'en-US', {
+  const formatter: Intl.DateTimeFormat = new Intl.DateTimeFormat(minute ? 'zh-CN' : 'en-US', {
     timeZone,
     ...(minute ? {} : { hourCycle: 'h23' as const }),
     year: 'numeric',
@@ -24,7 +24,9 @@ function dateFormatter(timeZone: string, minute = false): Intl.DateTimeFormat {
 }
 
 function partsFor(epochSeconds: number, timeZone: string): Record<string, string> {
-  const parts = dateFormatter(timeZone).formatToParts(new Date(epochSeconds * 1000));
+  const parts: Intl.DateTimeFormatPart[] = dateFormatter(timeZone).formatToParts(
+    new Date(epochSeconds * 1000),
+  );
   const out: Record<string, string> = {};
   for (const part of parts) {
     if (part.type !== 'literal') out[part.type] = part.value;
@@ -33,7 +35,7 @@ function partsFor(epochSeconds: number, timeZone: string): Record<string, string
 }
 
 export function formatZonedDateTime(epochSeconds: number, timeZone = DEFAULT_TIMEZONE): string {
-  const parts = partsFor(epochSeconds, timeZone);
+  const parts: Record<string, string> = partsFor(epochSeconds, timeZone);
   return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
 }
 
@@ -47,10 +49,10 @@ export function formatZonedMinute(epochSeconds: number, timeZone: string): strin
  * (i.e. the zone's UTC offset at that instant, DST-aware).
  */
 export function zoneOffsetSeconds(instantMs: number, timeZone: string): number {
-  const parts = dateFormatter(timeZone).formatToParts(new Date(instantMs));
+  const parts: Intl.DateTimeFormatPart[] = dateFormatter(timeZone).formatToParts(new Date(instantMs));
   const at: Record<string, number> = {};
   for (const part of parts) if (part.type !== 'literal') at[part.type] = Number(part.value);
-  const asUtc = Date.UTC(at.year, at.month - 1, at.day, at.hour, at.minute, at.second);
+  const asUtc: number = Date.UTC(at.year, at.month - 1, at.day, at.hour, at.minute, at.second);
   return Math.round((asUtc - instantMs) / 1000);
 }
 
@@ -64,24 +66,24 @@ function zonedWallClockEpoch(
   second: number,
   timeZone: string,
 ): number {
-  const wallUtc = Date.UTC(year, month - 1, day, hour, minute, second);
-  const guess = Math.floor(wallUtc / 1000) - zoneOffsetSeconds(wallUtc, timeZone);
+  const wallUtc: number = Date.UTC(year, month - 1, day, hour, minute, second);
+  const guess: number = Math.floor(wallUtc / 1000) - zoneOffsetSeconds(wallUtc, timeZone);
   return Math.floor(wallUtc / 1000) - zoneOffsetSeconds(guess * 1000, timeZone);
 }
 
 function isValidCalendarDate(year: number, month: number, day: number): boolean {
   if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
   if (month < 1 || month > 12 || day < 1) return false;
-  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  const leap: boolean = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth: number[] = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
   return day <= daysInMonth[month - 1];
 }
 
 /** Resolve `YYYY-MM-DD` to epoch-seconds of the day's start/end wall-clock in `timeZone`. */
 function zonedDayEpoch(day: string, endOfDay: boolean, timeZone: string): number | undefined {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  const match: RegExpExecArray | null = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
   if (!match) return undefined;
-  const [, y, m, d] = match;
+  const [, y, m, d]: RegExpExecArray = match;
   if (!isValidCalendarDate(Number(y), Number(m), Number(d))) return undefined;
   return zonedWallClockEpoch(
     Number(y),
@@ -94,7 +96,7 @@ function zonedDayEpoch(day: string, endOfDay: boolean, timeZone: string): number
   );
 }
 
-const RANGE_BOUNDARY_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/;
+const RANGE_BOUNDARY_RE: RegExp = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/;
 
 /**
  * Resolve a range boundary written as `YYYY-MM-DD`, `YYYY-MM-DD HH:mm[:ss]`,
@@ -110,15 +112,15 @@ export function rangeBoundaryEpoch(
   timeZone: string,
 ): number | undefined {
   if (!input) return undefined;
-  const match = RANGE_BOUNDARY_RE.exec(input.trim());
+  const match: RegExpExecArray | null = RANGE_BOUNDARY_RE.exec(input.trim());
   if (!match) return undefined;
-  const end = boundary === 'end';
-  const [, y, mo, d, h, mi, s] = match;
-  const month = Number(mo);
-  const day = Number(d);
-  const hour = h == null ? (end ? 23 : 0) : Number(h);
-  const minute = mi == null ? (end ? 59 : 0) : Number(mi);
-  const second = s == null ? (end ? 59 : 0) : Number(s);
+  const end: boolean = boundary === 'end';
+  const [, y, mo, d, h, mi, s]: RegExpExecArray = match;
+  const month: number = Number(mo);
+  const day: number = Number(d);
+  const hour: number = h == null ? (end ? 23 : 0) : Number(h);
+  const minute: number = mi == null ? (end ? 59 : 0) : Number(mi);
+  const second: number = s == null ? (end ? 59 : 0) : Number(s);
   if (!isValidCalendarDate(Number(y), month, day)) return undefined;
   if (hour > 23 || minute > 59 || second > 59) return undefined;
   return zonedWallClockEpoch(Number(y), month, day, hour, minute, second, timeZone);
@@ -135,7 +137,7 @@ export function dayEndEpoch(day: string | undefined, timeZone: string): number |
 }
 
 export function currentDayStartEpoch(timeZone = DEFAULT_TIMEZONE): number {
-  const parts = partsFor(Math.floor(Date.now() / 1000), timeZone);
+  const parts: Record<string, string> = partsFor(Math.floor(Date.now() / 1000), timeZone);
   return dayStartEpoch(`${parts.year}-${parts.month}-${parts.day}`, timeZone)!;
 }
 
@@ -153,8 +155,8 @@ export function parseDayRange(
   to: string | undefined,
   timeZone: string,
 ): DayRangeResult {
-  const fromTs = dayStartEpoch(from, timeZone);
-  const toTs = dayEndEpoch(to, timeZone);
+  const fromTs: number | undefined = dayStartEpoch(from, timeZone);
+  const toTs: number | undefined = dayEndEpoch(to, timeZone);
   if ((from !== undefined && fromTs === undefined) || (to !== undefined && toTs === undefined)) {
     return {
       ok: false,

@@ -10,7 +10,7 @@ import { WEIBO_MEDIA_TYPES, WEIBO_MESSAGE_TYPES } from '../weibo/message-types.j
 import { messageReadScopeConditions, type MessageReadScope } from './message-read-scope.js';
 import type { MessagePageCursor, ParsedSearchQuery, SearchAtom, SearchExpression } from './types.js';
 import { linkedShareMetadata, presentAsset } from '../weibo/asset-presentation.js';
-import { WEIBO_AUDIO_FID_MARKER } from '../types.js';
+import { WEIBO_AUDIO_FID_MARKER, type ApiAssetMetadata } from '../types.js';
 import { isIdentityAsset, RED_ENVELOPE_FIELDS, RED_ENVELOPE_OBJECT_TYPES } from '../weibo/payload-shape.js';
 
 // Backward-compatible name for callers that import the lexical-search scope
@@ -64,9 +64,9 @@ function isTokenDelimiter(character: string | undefined): boolean {
 
 function tokenizeSearchQuery(raw: string): SearchToken[] {
   const tokens: SearchToken[] = [];
-  let index = 0;
+  let index: number = 0;
   while (index < raw.length) {
-    const current = raw[index]!;
+    const current: string = raw[index]!;
     if (/\s/u.test(current)) {
       index += 1;
       continue;
@@ -82,7 +82,7 @@ function tokenizeSearchQuery(raw: string): SearchToken[] {
       continue;
     }
     if (current === '&' || current === '|') {
-      const expected = current;
+      const expected: '&' | '|' = current;
       if (raw[index + 1] !== expected) {
         throw new SearchQuerySyntaxError(`expected ${expected}${expected}`);
       }
@@ -96,26 +96,26 @@ function tokenizeSearchQuery(raw: string): SearchToken[] {
       continue;
     }
 
-    const quotedToken = current === '"';
-    let value = '';
-    let consumedQuoted = false;
+    const quotedToken: boolean = current === '"';
+    let value: string = '';
+    let consumedQuoted: boolean = false;
     while (index < raw.length) {
-      const character = raw[index]!;
+      const character: string = raw[index]!;
       if (isTokenDelimiter(character)) {
         break;
       }
       if (character === '"') {
         // A quote may begin a phrase, or complete a quoted from:/msgtype:
         // filter. Other bare/quoted adjacency is ambiguous and rejected.
-        const lowerValue = value.toLowerCase();
+        const lowerValue: string = value.toLowerCase();
         if (consumedQuoted || (value && lowerValue !== 'from:' && lowerValue !== 'msgtype:')) {
           throw new SearchQuerySyntaxError('quoted phrases must be separated from adjacent terms');
         }
         consumedQuoted = true;
         index += 1;
-        let closed = false;
+        let closed: boolean = false;
         while (index < raw.length) {
-          const quoted = raw[index]!;
+          const quoted: string = raw[index]!;
           if (quoted === '"') {
             index += 1;
             closed = true;
@@ -151,8 +151,8 @@ function tokenizeSearchQuery(raw: string): SearchToken[] {
     }
     if (!value && !consumedQuoted) throw new SearchQuerySyntaxError('empty search term');
     if (!value.trim()) throw new SearchQuerySyntaxError('empty search term');
-    const normalized = value.trim();
-    const operator = normalized.toUpperCase();
+    const normalized: string = value.trim();
+    const operator: string = normalized.toUpperCase();
     if (!consumedQuoted && operator === 'AND') tokens.push({ kind: 'and' });
     else if (!consumedQuoted && operator === 'OR') tokens.push({ kind: 'or' });
     else if (!consumedQuoted && operator === 'NOT') tokens.push({ kind: 'not' });
@@ -167,14 +167,14 @@ function startsUnary(token: SearchToken | undefined): boolean {
 
 function parseSearchAtom(value: string, quoted: boolean): SearchAtom {
   if (quoted) return { kind: 'text', term: value };
-  const lower = value.toLowerCase();
+  const lower: string = value.toLowerCase();
   if (lower.startsWith('from:')) {
-    const term = value.slice(5).trim();
+    const term: string = value.slice(5).trim();
     if (!term) throw new SearchQuerySyntaxError('from: requires a sender value');
     return { kind: 'sender', term };
   }
   if (lower.startsWith('msgtype:')) {
-    const filter = value.slice(8).trim().toLowerCase();
+    const filter: string = value.slice(8).trim().toLowerCase();
     if (!filter) throw new SearchQuerySyntaxError('msgtype: requires a media type');
     if (!Object.hasOwn(MSGTYPE_ALIASES, filter)) {
       throw new SearchQuerySyntaxError(`unknown msgtype filter: ${filter}`);
@@ -185,20 +185,20 @@ function parseSearchAtom(value: string, quoted: boolean): SearchAtom {
 }
 
 function parseExpressionTokens(tokens: SearchToken[]): SearchExpression {
-  let cursor = 0;
+  let cursor: number = 0;
   const peek = (): SearchToken | undefined => tokens[cursor];
   const consume = (): SearchToken => {
-    const token = tokens[cursor];
+    const token: SearchToken = tokens[cursor];
     if (!token) throw new SearchQuerySyntaxError('expected a search expression');
     cursor += 1;
     return token;
   };
 
   const parsePrimary = (): SearchExpression => {
-    const token = consume();
+    const token: SearchToken = consume();
     if (token.kind === 'atom') return { type: 'atom', atom: parseSearchAtom(token.value, token.quoted) };
     if (token.kind !== 'leftParen') throw new SearchQuerySyntaxError('expected a search term');
-    const expression = parseOr();
+    const expression: SearchExpression = parseOr();
     if (consume().kind !== 'rightParen') throw new SearchQuerySyntaxError('missing closing parenthesis');
     return expression;
   };
@@ -212,9 +212,9 @@ function parseExpressionTokens(tokens: SearchToken[]): SearchExpression {
   };
 
   const parseAnd = (): SearchExpression => {
-    let expression = parseUnary();
+    let expression: SearchExpression = parseUnary();
     while (true) {
-      const token = peek();
+      const token: SearchToken | undefined = peek();
       if (token?.kind === 'and') {
         consume();
         expression = { type: 'and', left: expression, right: parseUnary() };
@@ -232,7 +232,7 @@ function parseExpressionTokens(tokens: SearchToken[]): SearchExpression {
   };
 
   function parseOr(): SearchExpression {
-    let expression = parseAnd();
+    let expression: SearchExpression = parseAnd();
     while (peek()?.kind === 'or') {
       consume();
       expression = { type: 'or', left: expression, right: parseAnd() };
@@ -241,7 +241,7 @@ function parseExpressionTokens(tokens: SearchToken[]): SearchExpression {
   }
 
   if (!tokens.length) throw new SearchQuerySyntaxError('search query is empty');
-  const expression = parseOr();
+  const expression: SearchExpression = parseOr();
   if (cursor < tokens.length) {
     if (peek()?.kind === 'rightParen') throw new SearchQuerySyntaxError('unexpected closing parenthesis');
     throw new SearchQuerySyntaxError('missing operator between search terms');
@@ -314,7 +314,7 @@ type MessageSearchColumns = {
 };
 
 export function mediaTypeCondition(filter: string, columns: MessageSearchColumns = messages): SQL<unknown> {
-  const category = MSGTYPE_ALIASES[filter];
+  const category: string = MSGTYPE_ALIASES[filter];
   switch (category) {
     case 'image':
       return sql`${columns.mediaType} = ${WEIBO_MEDIA_TYPES.IMAGE}`;
@@ -329,9 +329,9 @@ export function mediaTypeCondition(filter: string, columns: MessageSearchColumns
     case 'red_envelope': {
       // Keep this in sync with hasLinkedSharePayload: code 13 alone includes
       // profiles, webpages and other shares. Explicit packet payloads win.
-      const shareItems = sql`jsonb_array_elements(CASE WHEN jsonb_typeof(${columns.rawJson}->'url_objects') = 'array'
+      const shareItems: SQL<unknown> = sql`jsonb_array_elements(CASE WHEN jsonb_typeof(${columns.rawJson}->'url_objects') = 'array'
         THEN ${columns.rawJson}->'url_objects' ELSE '[]'::jsonb END) AS linked_share(obj)`;
-      const linkedPacket = sql`EXISTS (SELECT 1 FROM ${shareItems} WHERE ${or(
+      const linkedPacket: SQL<unknown> = sql`EXISTS (SELECT 1 FROM ${shareItems} WHERE ${or(
         ...Array.from(
           { length: 4 },
           (_, depth) =>
@@ -341,7 +341,7 @@ export function mediaTypeCondition(filter: string, columns: MessageSearchColumns
             )})`,
         ),
       )})`;
-      const explicitPacket = or(
+      const explicitPacket: SQL<unknown> | undefined = or(
         ...RED_ENVELOPE_FIELDS.map((key) => sql`jsonb_typeof(${columns.rawJson}->${key}) = 'object'`),
         linkedPacket,
       );
@@ -378,15 +378,17 @@ function scopedBigramCandidateKeys(
   bounds?: SearchPageBounds,
   sender?: string,
 ): SQL {
-  const candidate = alias(messages, 'short_text_messages');
+  const candidate = alias(messages, 'short_text_messages') satisfies SQLWrapper;
   // Within one account a UID uniquely identifies a profile. ARRAY lets
   // PostgreSQL combine the UID index with the literal indexes in a BitmapOr.
   const senderMatch = (term: string): SQL => {
     const profileUids = db
       .select({ uid: users.uid })
       .from(users)
-      .where(and(eq(users.accountId, accountId), literalSenderCondition(users.screenName, term)));
-    const historical =
+      .where(
+        and(eq(users.accountId, accountId), literalSenderCondition(users.screenName, term)),
+      ) satisfies SQLWrapper;
+    const historical: SQL<unknown> | undefined =
       Array.from(term).length === 2
         ? sql`${senderBigrams(candidate.senderName, candidate.senderUid)} @> ARRAY[${term}]::text[]`
         : or(
@@ -410,11 +412,11 @@ function scopedBigramCandidateKeys(
         or(literalContentCondition(candidate.content, keyword), senderMatch(keyword)),
         sender === undefined ? undefined : senderMatch(sender),
       ),
-    );
+    ) satisfies SQLWrapper;
   if (!bounds) return keys.getSQL();
   // A small LIMIT otherwise makes PostgreSQL walk the timeline for a rare
   // or absent bigram. Complete the index lookup before choosing the page.
-  const matched = alias(messages, 'short_text_matches');
+  const matched = alias(messages, 'short_text_matches') satisfies SQLWrapper;
   return sql`WITH short_text_matches AS MATERIALIZED (${keys})
     SELECT account_id, group_id, message_id FROM short_text_matches
     ORDER BY ${sql.join(searchPageOrder(matched, bounds), sql`, `)} LIMIT ${bounds.limit}`;
@@ -427,15 +429,15 @@ function searchAtomCandidateKeys(
   pageBounds?: SearchPageBounds,
   { includeTime = false, requiredText }: { includeTime?: boolean; requiredText?: string } = {},
 ): SQL<unknown> {
-  const keyword = atom.kind === 'text' ? atom.term : requiredText;
+  const keyword: string | undefined = atom.kind === 'text' ? atom.term : requiredText;
   if (!includeTime && scope.accountId && keyword && Array.from(keyword).length === 2) {
-    const sender = atom.kind === 'sender' ? atom.term : undefined;
+    const sender: string | undefined = atom.kind === 'sender' ? atom.term : undefined;
     return scopedBigramCandidateKeys(db, scope, scope.accountId, keyword, pageBounds, sender);
   }
-  const pattern = `%${escapeLikePattern(atom.term)}%`;
-  const candidateMessages = alias(messages, 'search_candidate_messages');
-  const canonicalUsers = alias(users, 'canonical_search_users');
-  const scopeConditions = messageReadScopeConditions(db, candidateMessages, scope);
+  const pattern: string = `%${escapeLikePattern(atom.term)}%`;
+  const candidateMessages = alias(messages, 'search_candidate_messages') satisfies SQLWrapper;
+  const canonicalUsers = alias(users, 'canonical_search_users') satisfies SQLWrapper;
+  const scopeConditions: SQL<unknown>[] = messageReadScopeConditions(db, candidateMessages, scope);
   if (requiredText !== undefined) {
     // Check the keyword while reading the sender's messages, before sorting or
     // limiting any branch. Include profile-only hits by account and UID.
@@ -447,7 +449,7 @@ function searchAtomCandidateKeys(
           scope.accountId ? eq(users.accountId, scope.accountId) : undefined,
           literalSenderCondition(users.screenName, requiredText),
         ),
-      );
+      ) satisfies SQLWrapper;
     scopeConditions.push(
       or(
         sql`strpos(${candidateMessages.content}, ${requiredText}) > 0`,
@@ -457,11 +459,11 @@ function searchAtomCandidateKeys(
       )!,
     );
   }
-  const candidateTime = sql`coalesce(${candidateMessages.messageTime}, 0)`;
-  const candidateId = messageIdOrderExpr(candidateMessages.messageId);
+  const candidateTime: SQL<unknown> = sql`coalesce(${candidateMessages.messageTime}, 0)`;
+  const candidateId: SQL<unknown> = messageIdOrderExpr(candidateMessages.messageId);
   if (pageBounds?.cursor) {
-    const cursor = pageBounds.cursor;
-    const comparison = pageBounds.orderDesc ? sql`<` : sql`>`;
+    const cursor: MessagePageCursor = pageBounds.cursor;
+    const comparison: SQL<unknown> = pageBounds.orderDesc ? sql`<` : sql`>`;
     scopeConditions.push(sql`(
       ${candidateTime}, ${candidateId}, ${candidateMessages.messageId},
       ${candidateMessages.accountId}, ${candidateMessages.groupId}
@@ -470,8 +472,8 @@ function searchAtomCandidateKeys(
       ${cursor.accountId}, ${cursor.groupId}
     )`);
   }
-  const direction = pageBounds?.orderDesc ? desc : asc;
-  const candidateOrder = [
+  const direction: typeof asc = pageBounds?.orderDesc ? desc : asc;
+  const candidateOrder: SQL<unknown>[] = [
     candidateTime,
     candidateId,
     candidateMessages.messageId,
@@ -479,17 +481,21 @@ function searchAtomCandidateKeys(
     candidateMessages.groupId,
   ].map((value) => direction(value));
 
-  const projection = (withTime: boolean) => ({
+  const projection = (
+    withTime: boolean,
+  ): Pick<typeof candidateMessages, 'accountId' | 'groupId' | 'messageId'> & {
+    candidateTime?: ReturnType<typeof candidateTime.as>;
+  } => ({
     accountId: candidateMessages.accountId,
     groupId: candidateMessages.groupId,
     messageId: candidateMessages.messageId,
     ...(withTime ? { candidateTime: candidateTime.as('candidate_time') } : {}),
   });
   const directKeys = (withTime: boolean): SQL => {
-    const nameMatch = literalSenderCondition(candidateMessages.senderName, atom.term);
-    const uidMatch = literalSenderCondition(candidateMessages.senderUid, atom.term);
-    const condition = (extra: SQL) => and(...scopeConditions, extra);
-    const select = (extra: SQL) =>
+    const nameMatch: SQL<unknown> = literalSenderCondition(candidateMessages.senderName, atom.term);
+    const uidMatch: SQL<unknown> = literalSenderCondition(candidateMessages.senderUid, atom.term);
+    const condition = (extra: SQL): SQL<unknown> | undefined => and(...scopeConditions, extra);
+    const select = (extra: SQL): SQLWrapper =>
       db.select(projection(withTime)).from(candidateMessages).where(condition(extra));
     const parts: SQL[] = [
       select(and(sql`char_length(${candidateMessages.senderName}) <= 128`, nameMatch)!).getSQL(),
@@ -505,13 +511,13 @@ function searchAtomCandidateKeys(
       sql` UNION `,
     );
   };
-  const directCandidates = directKeys(includeTime);
+  const directCandidates: SQL<unknown> = directKeys(includeTime);
 
   // Canonical profile names live in users rather than messages. Resolve that
   // branch once as a set of message keys. Keeping it uncorrelated prevents the
   // old plan from scanning users again for every candidate message row.
   const canonicalKeys = (withTime: boolean, bounded?: SearchPageBounds): SQL => {
-    const parts = [
+    const parts: SQL<unknown>[] = [
       sql`char_length(${candidateMessages.senderUid}) <= 128`,
       sql`char_length(${candidateMessages.senderUid}) > 128`,
     ].map((lengthCondition) => {
@@ -531,7 +537,7 @@ function searchAtomCandidateKeys(
             lengthCondition,
             sql`${canonicalUsers.screenName} LIKE ${pattern} ESCAPE '\\'`,
           ),
-        );
+        ) satisfies SQLWrapper;
       return bounded
         ? query
             .orderBy(...candidateOrder)
@@ -551,18 +557,18 @@ function searchAtomCandidateKeys(
   // every historical match just to fetch one chronological page.
   let candidates: SQL;
   if (pageBounds) {
-    const directMatches = directKeys(true);
-    const orderDirection = pageBounds.orderDesc ? sql`DESC` : sql`ASC`;
+    const directMatches: SQL<unknown> = directKeys(true);
+    const orderDirection: SQL<unknown> = pageBounds.orderDesc ? sql`DESC` : sql`ASC`;
     // LIMIT on the raw LIKE query can make PostgreSQL prefer the timeline
     // index and scan unrelated recent messages. Materialize only matching
     // skinny keys first so the substring indexes remain effective.
-    const directPage = sql`WITH direct_search_matches AS MATERIALIZED (${directMatches})
+    const directPage: SQL<unknown> = sql`WITH direct_search_matches AS MATERIALIZED (${directMatches})
       SELECT account_id, group_id, message_id FROM direct_search_matches
       ORDER BY candidate_time ${orderDirection},
         ${messageIdOrderExpr(sql`message_id`)} ${orderDirection},
         message_id ${orderDirection}, account_id ${orderDirection}, group_id ${orderDirection}
       LIMIT ${pageBounds.limit}`;
-    const canonicalPage = canonicalKeys(false, pageBounds);
+    const canonicalPage: SQL<unknown> = canonicalKeys(false, pageBounds);
     candidates = sql`(${directPage}) UNION ALL (${canonicalPage})`;
   } else {
     candidates = sql`(${directCandidates}) UNION ALL (${canonicalKeys(includeTime)})`;
@@ -578,7 +584,7 @@ function messageCandidateCondition(candidates: SQL): SQL<unknown> {
 }
 
 function searchCursorCondition(columns: MessageSearchColumns, bounds?: SearchPageBounds): SQL | undefined {
-  const cursor = bounds?.cursor;
+  const cursor = bounds?.cursor satisfies MessagePageCursor | undefined;
   if (!cursor) return undefined;
   return sql`(coalesce(${columns.messageTime}, 0), ${messageIdOrderExpr(columns.messageId)},
     ${columns.messageId}, ${columns.accountId}, ${columns.groupId}) ${bounds.orderDesc ? sql`<` : sql`>`}
@@ -586,7 +592,7 @@ function searchCursorCondition(columns: MessageSearchColumns, bounds?: SearchPag
 }
 
 function searchPageOrder(columns: MessageSearchColumns, bounds: SearchPageBounds): SQL[] {
-  const direction = bounds.orderDesc ? desc : asc;
+  const direction: typeof asc = bounds.orderDesc ? desc : asc;
   return [
     sql`coalesce(${columns.messageTime}, 0)`,
     messageIdOrderExpr(columns.messageId),
@@ -603,9 +609,9 @@ function rowSearchCondition(
   profileName: SQLWrapper,
 ): SQL {
   if (expression.type === 'atom') {
-    const atom = expression.atom;
+    const atom: SearchAtom = expression.atom;
     if (atom.kind === 'mediaType') return sql`coalesce((${mediaTypeCondition(atom.filter, columns)}), FALSE)`;
-    const pattern = `%${escapeLikePattern(atom.term)}%`;
+    const pattern: string = `%${escapeLikePattern(atom.term)}%`;
     const terms: SQLWrapper[] =
       atom.kind === 'text'
         ? [columns.content, columns.senderName, columns.senderUid, profileName]
@@ -616,8 +622,8 @@ function rowSearchCondition(
   }
   if (expression.type === 'not')
     return sql`NOT (${rowSearchCondition(expression.expression, columns, profileName)})`;
-  const left = rowSearchCondition(expression.left, columns, profileName);
-  const right = rowSearchCondition(expression.right, columns, profileName);
+  const left: SQL<unknown> = rowSearchCondition(expression.left, columns, profileName);
+  const right: SQL<unknown> = rowSearchCondition(expression.right, columns, profileName);
   return expression.type === 'and' ? sql`((${left}) AND (${right}))` : sql`((${left}) OR (${right}))`;
 }
 
@@ -628,8 +634,8 @@ function mediaCandidateKeys(
   bounds?: SearchPageBounds,
   includeTime = false,
 ): SQL {
-  const candidate = alias(messages, 'search_media_messages');
-  const scopeConditions = [
+  const candidate = alias(messages, 'search_media_messages') satisfies SQLWrapper;
+  const scopeConditions: (SQL<unknown> | undefined)[] = [
     ...messageReadScopeConditions(db, candidate, scope),
     searchCursorCondition(candidate, bounds),
   ];
@@ -640,12 +646,12 @@ function mediaCandidateKeys(
     ...(includeTime
       ? { candidateTime: sql`coalesce(${candidate.messageTime}, 0)`.as('candidate_time') }
       : {}),
-  };
+  } satisfies Record<string, SQLWrapper>;
   const page = (condition: SQL): SQL => {
     const query = db
       .select(keys)
       .from(candidate)
-      .where(and(...scopeConditions, condition));
+      .where(and(...scopeConditions, condition)) satisfies SQLWrapper;
     return bounds
       ? query
           .orderBy(...searchPageOrder(candidate, bounds))
@@ -657,8 +663,8 @@ function mediaCandidateKeys(
   // Audio is sparse. Resolve its two sources as keys instead of testing every
   // historical message against its attachments. Tuple-IN also deduplicates
   // messages with multiple audio attachments before applying LIMIT.
-  const audioAssets = alias(messageAssets, 'search_audio_assets');
-  const assetConditions = [
+  const audioAssets = alias(messageAssets, 'search_audio_assets') satisfies SQLWrapper;
+  const assetConditions: (SQL<unknown> | undefined)[] = [
     or(
       eq(audioAssets.assetType, 'audio'),
       and(eq(audioAssets.assetType, 'fid'), eq(audioAssets.title, WEIBO_AUDIO_FID_MARKER)),
@@ -673,11 +679,11 @@ function mediaCandidateKeys(
       messageId: audioAssets.messageId,
     })
     .from(audioAssets)
-    .where(and(...assetConditions));
-  const attachments = page(
+    .where(and(...assetConditions)) satisfies SQLWrapper;
+  const attachments: SQL<unknown> = page(
     sql`(${candidate.accountId}, ${candidate.groupId}, ${candidate.messageId}) IN (${assetKeys})`,
   );
-  const encoded = page(eq(candidate.mediaType, WEIBO_MEDIA_TYPES.AUDIO));
+  const encoded: SQL<unknown> = page(eq(candidate.mediaType, WEIBO_MEDIA_TYPES.AUDIO));
   return sql`(${encoded}) UNION ALL (${attachments})`;
 }
 
@@ -695,7 +701,7 @@ function searchAnchor(
 ): SearchAnchor | undefined {
   if (expression.type === 'atom') {
     if (negated) return undefined;
-    const atom = expression.atom;
+    const atom: SearchAtom = expression.atom;
     if (atom.kind === 'mediaType')
       return { keys: mediaCandidateKeys(db, atom.filter, scope, undefined, true), cost: 30 };
     return {
@@ -706,8 +712,8 @@ function searchAnchor(
   if (expression.type === 'not') {
     return searchAnchor(db, expression.expression, scope, !negated);
   }
-  const left = searchAnchor(db, expression.left, scope, negated),
-    right = searchAnchor(db, expression.right, scope, negated);
+  const left: SearchAnchor | undefined = searchAnchor(db, expression.left, scope, negated),
+    right: SearchAnchor | undefined = searchAnchor(db, expression.right, scope, negated);
   // De Morgan's law exposes required positive terms under nested NOT as well.
   if ((expression.type === 'and') !== negated) {
     // Prefer sender/indexable text over short substring operands. All other
@@ -726,9 +732,12 @@ export function expressionCandidateKeys(
   bounds?: SearchPageBounds,
 ): SQL {
   if (expression.type === 'and' && expression.left.type === 'atom' && expression.right.type === 'atom') {
-    const left = expression.left.atom;
-    const right = expression.right.atom;
-    const [sender, keyword] = left.kind === 'sender' ? [left, right] : [right, left];
+    const left: SearchAtom = expression.left.atom;
+    const right: SearchAtom = expression.right.atom;
+    const [sender, keyword]:
+      | [{ kind: 'sender'; term: string }, SearchAtom]
+      | [SearchAtom, { kind: 'text'; term: string } | { kind: 'mediaType'; filter: string }] =
+      left.kind === 'sender' ? [left, right] : [right, left];
     if (sender.kind === 'sender' && keyword.kind === 'text')
       return searchAtomCandidateKeys(db, sender, scope, bounds, { requiredText: keyword.term });
   }
@@ -742,10 +751,10 @@ export function expressionCandidateKeys(
     return sql`(${expressionCandidateKeys(db, expression.left, scope, bounds)}) UNION ALL
       (${expressionCandidateKeys(db, expression.right, scope, bounds)})`;
   }
-  const candidate = alias(messages, 'search_boolean_messages');
-  const profile = alias(users, 'search_boolean_users');
-  const anchor = searchAnchor(db, expression, scope);
-  const conditions = [
+  const candidate = alias(messages, 'search_boolean_messages') satisfies SQLWrapper;
+  const profile = alias(users, 'search_boolean_users') satisfies SQLWrapper;
+  const anchor: SearchAnchor | undefined = searchAnchor(db, expression, scope);
+  const conditions: (SQL<unknown> | undefined)[] = [
     ...messageReadScopeConditions(db, candidate, scope),
     searchCursorCondition(candidate, bounds),
     rowSearchCondition(expression, candidate, profile.screenName),
@@ -754,12 +763,12 @@ export function expressionCandidateKeys(
     accountId: candidate.accountId,
     groupId: candidate.groupId,
     messageId: candidate.messageId,
-  };
+  } satisfies Record<string, SQLWrapper>;
   if (anchor && bounds) {
     // Sort only the skinny positive keys. A lateral OFFSET 0 fence keeps exact
     // row/profile evaluation after that sort, and the ordered nested loop can
     // stop once enough matches pass. No seed LIMIT can discard older matches.
-    const ordered = 'ordered_search_keys';
+    const ordered = 'ordered_search_keys' satisfies string;
     const matched = db
       .select(selection)
       .from(candidate)
@@ -774,14 +783,14 @@ export function expressionCandidateKeys(
           eq(candidate.groupId, sql.raw(`${ordered}.group_id`)),
           eq(candidate.messageId, sql.raw(`${ordered}.message_id`)),
         ),
-      );
-    const direction = bounds.orderDesc ? sql`DESC` : sql`ASC`;
+      ) satisfies SQLWrapper;
+    const direction: SQL<unknown> = bounds.orderDesc ? sql`DESC` : sql`ASC`;
     const keyOrder = (name: string): SQL => sql`${sql.raw(`${name}.candidate_time`)} ${direction},
       ${sql.raw(`${name}.candidate_id_order`)} ${direction},
       ${sql.raw(`${name}.message_id`)} ${direction}, ${sql.raw(`${name}.account_id`)} ${direction},
       ${sql.raw(`${name}.group_id`)} ${direction}`;
-    const cursor = bounds.cursor;
-    const afterCursor = cursor
+    const cursor: MessagePageCursor | undefined = bounds.cursor;
+    const afterCursor: SQL<unknown> = cursor
       ? sql`WHERE (distinct_search_keys.candidate_time,
       distinct_search_keys.candidate_id_order, distinct_search_keys.message_id,
       distinct_search_keys.account_id, distinct_search_keys.group_id) ${bounds.orderDesc ? sql`<` : sql`>`}
@@ -804,8 +813,8 @@ export function expressionCandidateKeys(
     .select(selection)
     .from(candidate)
     .leftJoin(profile, and(eq(profile.accountId, candidate.accountId), eq(profile.uid, candidate.senderUid)))
-    .where(and(...conditions));
-  const selected = bounds
+    .where(and(...conditions)) satisfies SQLWrapper;
+  const selected: SQL<unknown> = bounds
     ? query
         .orderBy(...searchPageOrder(candidate, bounds))
         .limit(bounds.limit)
@@ -867,14 +876,14 @@ export function rankedMessageSource(db: DrizzleDB, keys: SQL): SQL {
         eq(messages.groupId, sql`ranked_message_keys.group_id`),
         eq(messages.messageId, sql`ranked_message_keys.message_id`),
       ),
-    );
+    ) satisfies SQLWrapper;
   return sql`(SELECT ranked_message_rows.* FROM (SELECT DISTINCT account_id, group_id, message_id
     FROM (${keys}) ranked_key_sources) ranked_message_keys
     CROSS JOIN LATERAL (${lookup} OFFSET 0) ranked_message_rows) AS messages`;
 }
 
 export async function first<T>(query: { execute(): Promise<T[]> }): Promise<T | undefined> {
-  const rows = await query.execute();
+  const rows: T[] = await query.execute();
   return rows[0];
 }
 
@@ -883,22 +892,28 @@ export async function assetsForRows(
   rows: Array<Record<string, unknown>>,
 ): Promise<Map<string, Array<Record<string, unknown>>>> {
   const grouped = new Map<string, Array<Record<string, unknown>>>();
-  const linksByMessage = new Map(rows.map((row) => [messageKey(row), linkedShareMetadata(row.rawJson)]));
-  const chunkSize = 500;
-  for (let start = 0; start < rows.length; start += chunkSize) {
-    const chunk = rows.slice(start, start + chunkSize);
+  const linksByMessage: Map<string, ApiAssetMetadata[]> = new Map(
+    rows.map((row) => [messageKey(row), linkedShareMetadata(row.rawJson)]),
+  );
+  const chunkSize = 500 satisfies number;
+  for (let start: number = 0; start < rows.length; start += chunkSize) {
+    const chunk: Record<string, unknown>[] = rows.slice(start, start + chunkSize);
     const scopes = new Map<string, { accountId: string; groupId: string; messageIds: string[] }>();
     for (const row of chunk) {
-      const accountId = String(row.accountId),
-        groupId = String(row.groupId);
-      const key = JSON.stringify([accountId, groupId]);
-      const scope = scopes.get(key) ?? { accountId, groupId, messageIds: [] };
+      const accountId: string = String(row.accountId),
+        groupId: string = String(row.groupId);
+      const key: string = JSON.stringify([accountId, groupId]);
+      const scope: { accountId: string; groupId: string; messageIds: string[] } = scopes.get(key) ?? {
+        accountId,
+        groupId,
+        messageIds: [],
+      };
       scope.messageIds.push(String(row.messageId));
       scopes.set(key, scope);
     }
     // A tuple-IN list expands to one bitmap scan per message in PostgreSQL.
     // Factor the account/group prefix so each scope uses a single ID lookup.
-    const condition = or(
+    const condition: SQL<unknown> = or(
       ...[...scopes.values()].map((scope) =>
         and(
           eq(messageAssets.accountId, scope.accountId),
@@ -924,9 +939,9 @@ export async function assetsForRows(
       .execute()) as unknown as Array<Record<string, unknown>>;
     for (const row of assets) {
       if (isIdentityAsset(row)) continue;
-      const asset = presentAsset(row, linksByMessage.get(messageKey(row)));
-      const key = messageKey(asset);
-      const bucket = grouped.get(key) ?? [];
+      const asset: Record<string, unknown> = presentAsset(row, linksByMessage.get(messageKey(row)));
+      const key: string = messageKey(asset);
+      const bucket: Record<string, unknown>[] = grouped.get(key) ?? [];
       bucket.push(asset);
       grouped.set(key, bucket);
     }
@@ -974,7 +989,7 @@ export async function queryMessages(
   // Select the bounded page before joining profile/group data or reading wide
   // JSON fields. Otherwise a common search term enriches every match before
   // sorting and discarding all but `limit` rows, amplifying cold reads.
-  const rankBeforePagination = !!(options.searchScore && options.orderBy);
+  const rankBeforePagination: boolean = !!(options.searchScore && options.orderBy);
   const scoreCandidates = db
     .select({
       accountId: messages.accountId,
@@ -986,7 +1001,7 @@ export async function queryMessages(
       content: messages.content,
     })
     .from(messages)
-    .where(options.rankCandidateWhere ?? where);
+    .where(options.rankCandidateWhere ?? where) satisfies SQLWrapper;
   const page = db
     .select({
       accountId: sql<string>`${messages.accountId}`.as('account_id'),
@@ -1015,8 +1030,8 @@ export async function queryMessages(
     .orderBy(...order)
     .limit(limit)
     .offset(options.offset ?? 0)
-    .as('message_page');
-  const pageScore = rankBeforePagination ? page.searchScore : options.searchScore;
+    .as('message_page') satisfies SQLWrapper;
+  const pageScore: SQL<number> | undefined = rankBeforePagination ? page.searchScore : options.searchScore;
   const selection: SelectedFields = {
     accountId: messages.accountId,
     groupId: messages.groupId,
@@ -1064,7 +1079,7 @@ export async function hydrateMessageRows(
   rows: Array<Record<string, unknown>>,
 ): Promise<Array<Record<string, unknown>>> {
   if (!rows.length) return [];
-  const assetsByMessage = await assetsForRows(db, rows);
+  const assetsByMessage: Map<string, Record<string, unknown>[]> = await assetsForRows(db, rows);
   return rows.map((row) => {
     return {
       ...row,

@@ -1,5 +1,6 @@
 import type { ViewerContext } from '../context.js';
 import { buildAccountWorkerHealth, HEARTBEAT_STALE_SECONDS } from './crawler-health.js';
+import type { WorkerHeartbeatRecord } from '../../db/types.js';
 
 /** Same owner-scoped health calculation for browser and OpenAPI adapters. */
 export async function collectionStatus(
@@ -7,36 +8,58 @@ export async function collectionStatus(
   ownerUserId: string,
   page: { accountId?: string; limit?: number; offset?: number } = {},
 ) {
-  const [now, accounts] = await Promise.all([
+  const [now, accounts]: [
+    Awaited<ReturnType<typeof context.db.groups.currentEpoch>>,
+    Awaited<ReturnType<typeof context.db.accounts.listCrawlerAccounts>>,
+  ] = await Promise.all([
     context.db.groups.currentEpoch(),
     context.db.accounts.listCrawlerAccounts(ownerUserId, page),
   ]);
-  const accountIds = accounts.map((account) => account.accountId);
-  const workerKeys = accounts.map((account) => account.configId || account.accountId);
-  const [leases, heartbeats, jobAggregates, commandAggregates] = await Promise.all([
+  const accountIds: string[] = accounts.map((account) => account.accountId);
+  const workerKeys: string[] = accounts.map((account) => account.configId || account.accountId);
+  const [leases, heartbeats, jobAggregates, commandAggregates]: [
+    Awaited<ReturnType<typeof context.db.accounts.listAccountLeases>>,
+    Awaited<ReturnType<typeof context.db.heartbeats.listHeartbeats>>,
+    Awaited<ReturnType<typeof context.db.groups.getHistoryJobAggregates>>,
+    Awaited<ReturnType<typeof context.db.commands.getCommandBacklogAggregates>>,
+  ] = await Promise.all([
     context.db.accounts.listAccountLeases(workerKeys),
     context.db.heartbeats.listHeartbeats(workerKeys),
     context.db.groups.getHistoryJobAggregates(now, ownerUserId, accountIds),
     context.db.commands.getCommandBacklogAggregates(accountIds),
   ]);
 
-  const leasesByKey = new Map(leases.map((lease) => [lease.leaseKey, lease]));
-  const workerHealthByAccount = buildAccountWorkerHealth(accounts, heartbeats, now);
-  const jobsByAccount = new Map(jobAggregates.map((stats) => [stats.accountId, stats]));
-  const commandsByAccount = new Map(commandAggregates.map((stats) => [stats.accountId, stats]));
+  const leasesByKey: Map<
+    string,
+    { leaseKey: string; owner: string; expiresAt: number; acquiredAt: number; updatedAt: number }
+  > = new Map(leases.map((lease) => [lease.leaseKey, lease]));
+  const workerHealthByAccount: ReturnType<typeof buildAccountWorkerHealth> = buildAccountWorkerHealth(
+    accounts,
+    heartbeats,
+    now,
+  );
+  const jobsByAccount: Map<
+    string,
+    { accountId: string; queueDepth: number; oldestDueAt: number | null; failedJobs24h: number }
+  > = new Map(jobAggregates.map((stats) => [stats.accountId, stats]));
+  const commandsByAccount: Map<string, { accountId: string; pendingCommands: number }> = new Map(
+    commandAggregates.map((stats) => [stats.accountId, stats]),
+  );
 
   return {
     now,
     staleAfterSeconds: HEARTBEAT_STALE_SECONDS,
     accounts: accounts.map((account) => {
-      const workerHealth = workerHealthByAccount.get(account.accountId);
-      const workerKey = workerHealth?.workerKey ?? account.configId ?? account.accountId;
-      const lease = leasesByKey.get(workerKey);
-      const heartbeat = workerHealth?.heartbeat;
-      const jobs = jobsByAccount.get(account.accountId);
-      const commands = commandsByAccount.get(account.accountId);
-      const leaseActive = Boolean(lease && lease.expiresAt > now);
-      const online = workerHealth?.online ?? false;
+      const workerHealth: ReturnType<typeof workerHealthByAccount.get> = workerHealthByAccount.get(
+        account.accountId,
+      );
+      const workerKey: string = workerHealth?.workerKey ?? account.configId ?? account.accountId;
+      const lease: ReturnType<typeof leasesByKey.get> = leasesByKey.get(workerKey);
+      const heartbeat: WorkerHeartbeatRecord | undefined = workerHealth?.heartbeat;
+      const jobs: ReturnType<typeof jobsByAccount.get> = jobsByAccount.get(account.accountId);
+      const commands: ReturnType<typeof commandsByAccount.get> = commandsByAccount.get(account.accountId);
+      const leaseActive: boolean = Boolean(lease && lease.expiresAt > now);
+      const online: boolean = workerHealth?.online ?? false;
 
       return {
         accountId: account.accountId,

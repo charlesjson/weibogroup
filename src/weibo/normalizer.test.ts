@@ -7,7 +7,14 @@ import { WEIBO_AUDIO_FID_MARKER } from '../types.js';
 
 describe('normalizeMessage asset extraction', () => {
   test('does not extract sender/author homepages, voice intros or coordinates as message attachments', () => {
-    const user = {
+    const user: {
+      idstr: string;
+      screen_name: string;
+      url: string;
+      latitude: number;
+      longitude: number;
+      voice: { audio_url: string };
+    } = {
       idstr: '123',
       screen_name: '作者',
       url: 'https://example.com/personal',
@@ -15,14 +22,14 @@ describe('normalizeMessage asset extraction', () => {
       longitude: 113,
       voice: { audio_url: 'https://example.com/intro.mp3' },
     };
-    const text = normalizeMessage('a', 'g', {
+    const text: ReturnType<typeof normalizeMessage> = normalizeMessage('a', 'g', {
       id: 'text',
       media_type: 0,
       content: '普通文字',
       from_user: user,
     });
     assert.deepEqual(text.assets, []);
-    const post = normalizeMessage('a', 'g', {
+    const post: ReturnType<typeof normalizeMessage> = normalizeMessage('a', 'g', {
       id: 'post',
       media_type: 14,
       url_objects: [{ status: { mid: '123', text: '微博正文', user } }],
@@ -34,7 +41,7 @@ describe('normalizeMessage asset extraction', () => {
   });
 
   test('extracts sparse code-13 cards and posts without false red placeholders', () => {
-    const card = normalizeMessage('a', 'g', {
+    const card: ReturnType<typeof normalizeMessage> = normalizeMessage('a', 'g', {
       id: 'card',
       media_type: 13,
       url_objects: [{ info: { url_long: 'https://example.com/share' } }],
@@ -47,7 +54,7 @@ describe('normalizeMessage asset extraction', () => {
       card.assets.some((asset) => asset.assetType === 'card'),
       true,
     );
-    const wrapped = normalizeMessage('a', 'g', {
+    const wrapped: ReturnType<typeof normalizeMessage> = normalizeMessage('a', 'g', {
       id: 'wrapped',
       media_type: 13,
       url_objects: [
@@ -55,7 +62,7 @@ describe('normalizeMessage asset extraction', () => {
       ],
     });
     assert.equal(wrapped.assets.filter((asset) => asset.assetType === 'card').length, 1);
-    const post = normalizeMessage('a', 'g', {
+    const post: ReturnType<typeof normalizeMessage> = normalizeMessage('a', 'g', {
       id: 'post',
       media_type: 13,
       url_objects: [{ status: { mid: '123', text: '微博正文' } }],
@@ -71,7 +78,7 @@ describe('normalizeMessage asset extraction', () => {
   });
 
   test('recognizes music play URLs and does not invent audio for untyped play URLs', () => {
-    const music = normalizeMessage('a', 'g', {
+    const music: ReturnType<typeof normalizeMessage> = normalizeMessage('a', 'g', {
       id: 'music',
       page_info: { object_type: 'audio', media_info: { play_url: 'https://example.com/stream' } },
     });
@@ -83,7 +90,7 @@ describe('normalizeMessage asset extraction', () => {
       music.assets.some((asset) => asset.assetType === 'video'),
       false,
     );
-    const unknown = normalizeMessage('a', 'g', {
+    const unknown: ReturnType<typeof normalizeMessage> = normalizeMessage('a', 'g', {
       id: 'unknown',
       card_info: { play_url: 'https://example.com/unknown' },
     });
@@ -93,8 +100,8 @@ describe('normalizeMessage asset extraction', () => {
     );
   });
   test('extracts profile shares without generating a false red-envelope placeholder', () => {
-    const source = 'http://weibo.com/u/5464236560';
-    const normalized = normalizeMessage('a', 'g', {
+    const source = 'http://weibo.com/u/5464236560' satisfies string;
+    const normalized: ReturnType<typeof normalizeMessage> = normalizeMessage('a', 'g', {
       id: 'profile',
       type: 321,
       media_type: 13,
@@ -114,14 +121,14 @@ describe('normalizeMessage asset extraction', () => {
     assert.equal(normalized.assets.filter((asset) => asset.assetType === 'card').length, 1);
   });
   test('recognizes mobile voice fids, collection stickers and video play_url', () => {
-    const voice = normalizeMessage('a', 'g', {
+    const voice: ReturnType<typeof normalizeMessage> = normalizeMessage('a', 'g', {
       id: 'voice',
       media_type: 4,
       content: '分享语音',
       fids: ['voice-fid'],
     });
     assert.equal(voice.assets.find((asset) => asset.assetType === 'fid')?.title, WEIBO_AUDIO_FID_MARKER);
-    const sticker = normalizeMessage('a', 'g', {
+    const sticker: ReturnType<typeof normalizeMessage> = normalizeMessage('a', 'g', {
       id: 'sticker',
       media_type: 9,
       url_objects: [
@@ -143,7 +150,7 @@ describe('normalizeMessage asset extraction', () => {
       sticker.assets.some((asset) => asset.assetType === 'sticker'),
       true,
     );
-    const video = normalizeMessage('a', 'g', {
+    const video: ReturnType<typeof normalizeMessage> = normalizeMessage('a', 'g', {
       id: 'video',
       media_type: 10,
       video: { play_url: 'https://example.com/movie.mp4' },
@@ -177,7 +184,7 @@ describe('normalizeMessage asset extraction', () => {
       ],
     };
 
-    const normalized = normalizeMessage('account-1', 'group-1', raw);
+    const normalized: ReturnType<typeof normalizeMessage> = normalizeMessage('account-1', 'group-1', raw);
     assert.equal(
       normalized.assets.some((asset) => asset.assetType === 'image'),
       false,
@@ -195,7 +202,7 @@ describe('normalizeMessage asset extraction', () => {
   });
 
   test('extracts typed attachments and system lifecycle messages', () => {
-    const normalized = normalizeMessage('account-1', 'group-1', {
+    const normalized: ReturnType<typeof normalizeMessage> = normalizeMessage('account-1', 'group-1', {
       id: 'message-typed',
       type: WEIBO_MESSAGE_TYPES.CHAT,
       media_type: WEIBO_MEDIA_TYPES.RED_ENVELOPE,
@@ -208,7 +215,7 @@ describe('normalizeMessage asset extraction', () => {
       true,
     );
 
-    const system = normalizeMessage('account-1', 'group-1', {
+    const system: ReturnType<typeof normalizeMessage> = normalizeMessage('account-1', 'group-1', {
       id: 'message-system',
       type: WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE,
       sub_type: WEIBO_SUB_TYPES.SAFETY_NOTICE,
@@ -220,7 +227,7 @@ describe('normalizeMessage asset extraction', () => {
   });
 
   test('extracts audio, location, card, and forward payloads without dropping raw data', () => {
-    const normalized = normalizeMessage('account-1', 'group-1', {
+    const normalized: ReturnType<typeof normalizeMessage> = normalizeMessage('account-1', 'group-1', {
       id: 'message-rich',
       type: WEIBO_MESSAGE_TYPES.CHAT,
       content: '',
@@ -229,7 +236,7 @@ describe('normalizeMessage asset extraction', () => {
       card_info: { id: 'card-1', title: 'A card', url: 'https://weibo.com/card/1' },
       forward: { mid: 'forward-1', text: 'forwarded text' },
     } as WeiboMessage);
-    const types = normalized.assets.map((asset) => asset.assetType);
+    const types: string[] = normalized.assets.map((asset) => asset.assetType);
     assert.equal(types.includes('audio'), true);
     assert.equal(types.includes('location'), true);
     assert.equal(types.includes('card'), true);
@@ -242,7 +249,7 @@ describe('normalizeMessage asset extraction', () => {
   });
 
   test('handles compact top-level media fields and status ids', () => {
-    const normalized = normalizeMessage('account-1', 'group-1', {
+    const normalized: ReturnType<typeof normalizeMessage> = normalizeMessage('account-1', 'group-1', {
       id: 'message-compact',
       type: WEIBO_MESSAGE_TYPES.CHAT,
       media_type: WEIBO_MEDIA_TYPES.VIDEO,
@@ -261,7 +268,7 @@ describe('normalizeMessage asset extraction', () => {
       true,
     );
 
-    const audio = normalizeMessage('account-1', 'group-1', {
+    const audio: ReturnType<typeof normalizeMessage> = normalizeMessage('account-1', 'group-1', {
       id: 'message-audio-fid',
       type: WEIBO_MESSAGE_TYPES.CHAT,
       content: '语音消息',
@@ -278,7 +285,7 @@ describe('normalizeMessage asset extraction', () => {
       true,
     );
 
-    const nestedAudio = normalizeMessage('account-1', 'group-1', {
+    const nestedAudio: ReturnType<typeof normalizeMessage> = normalizeMessage('account-1', 'group-1', {
       id: 'message-nested-audio',
       type: WEIBO_MESSAGE_TYPES.CHAT,
       content: '语音消息',

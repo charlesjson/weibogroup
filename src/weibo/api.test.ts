@@ -41,7 +41,7 @@ describe('Weibo failure classifier', () => {
   });
 
   test('page-backed query routes HTTP failures through the classifier', async () => {
-    const page = {
+    const page: { evaluate(): Promise<{ ok: boolean; status: number; statusText: string; text: string }> } = {
       async evaluate() {
         return {
           ok: false,
@@ -59,7 +59,7 @@ describe('Weibo failure classifier', () => {
   });
 
   test('transport errors never expose raw upstream response bodies', async () => {
-    const page = {
+    const page: { evaluate(): Promise<{ ok: boolean; status: number; statusText: string; text: string }> } = {
       async evaluate() {
         return {
           ok: false,

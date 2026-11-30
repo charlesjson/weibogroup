@@ -9,19 +9,19 @@ export interface TelegramPublicationBot {
   apiRoot?: string;
 }
 
-const TELEGRAM_TEXT_CHUNK_SIZE = 3400;
+const TELEGRAM_TEXT_CHUNK_SIZE = 3400 satisfies number;
 
 /** Split plain AI text before HTML rendering so citation anchors stay intact. */
 export function splitTelegramPublication(content: string, limit = TELEGRAM_TEXT_CHUNK_SIZE): string[] {
-  const text = content.trim();
+  const text: string = content.trim();
   if (!text) return [''];
   const chunks: string[] = [];
-  let rest = text;
+  let rest: string = text;
   while (rest.length > limit) {
-    const whitespace = Math.max(rest.lastIndexOf('\n', limit), rest.lastIndexOf(' ', limit));
-    let boundary = whitespace < Math.floor(limit * 0.6) ? limit : whitespace + 1;
-    const openCitation = rest.lastIndexOf('[', boundary - 1);
-    const closeCitation = rest.lastIndexOf(']', boundary - 1);
+    const whitespace: number = Math.max(rest.lastIndexOf('\n', limit), rest.lastIndexOf(' ', limit));
+    let boundary: number = whitespace < Math.floor(limit * 0.6) ? limit : whitespace + 1;
+    const openCitation: number = rest.lastIndexOf('[', boundary - 1);
+    const closeCitation: number = rest.lastIndexOf(']', boundary - 1);
     if (openCitation > closeCitation && openCitation > 0) boundary = openCitation;
     chunks.push(rest.slice(0, boundary));
     rest = rest.slice(boundary);
@@ -45,19 +45,22 @@ export function createAiPublicationPump(options: {
   batchSize?: number;
   sendTelegram?: typeof sendTelegramHtml;
 }): AiPublicationPump {
-  let running = false;
-  const sendTelegram = options.sendTelegram ?? sendTelegramHtml;
+  let running: boolean = false;
+  const sendTelegram: typeof sendTelegramHtml = options.sendTelegram ?? sendTelegramHtml;
   return {
     isRunning: () => running,
     async run(): Promise<void> {
       if (running) return;
       running = true;
       try {
-        const publications = await options.db.aiPublications.claimReady('telegram', options.batchSize ?? 20);
+        const publications: Awaited<ReturnType<typeof options.db.aiPublications.claimReady>> =
+          await options.db.aiPublications.claimReady('telegram', options.batchSize ?? 20);
         for (const publication of publications) {
-          const token = publication.claimToken;
+          const token: string | null = publication.claimToken;
           if (!token) continue;
-          const bot = await options.getTelegramBot(publication.channelConfigId);
+          const bot: TelegramPublicationBot | undefined = await options.getTelegramBot(
+            publication.channelConfigId,
+          );
           if (!bot) {
             await options.db.aiPublications.markFailed(
               publication.id,
@@ -67,7 +70,8 @@ export function createAiPublicationPump(options: {
             );
             continue;
           }
-          const job = await options.db.aiAnalysisJobs.getForOwner(publication.jobId, publication.ownerUserId);
+          const job: Awaited<ReturnType<typeof options.db.aiAnalysisJobs.getForOwner>> =
+            await options.db.aiAnalysisJobs.getForOwner(publication.jobId, publication.ownerUserId);
           if (!job || (job.status !== 'succeeded' && job.status !== 'failed')) {
             await options.db.aiPublications.markFailed(
               publication.id,
@@ -77,12 +81,12 @@ export function createAiPublicationPump(options: {
             );
             continue;
           }
-          const content =
+          const content: string =
             job.status === 'succeeded'
               ? job.content || 'AI 分析已完成，但没有返回内容。'
               : `AI 分析失败：${job.error || job.errorCode || '未知错误'}`;
-          const chunks = splitTelegramPublication(content);
-          const accepted = await options.db.beginAiPublicationDelivery({
+          const chunks: string[] = splitTelegramPublication(content);
+          const accepted: boolean = await options.db.beginAiPublicationDelivery({
             id: publication.id,
             ownerUserId: publication.ownerUserId,
             channelConfigId: publication.channelConfigId,
@@ -90,21 +94,26 @@ export function createAiPublicationPump(options: {
           });
           if (!accepted) continue;
           let failure: { errorCode?: number; description?: string } | undefined;
-          let claimLost = false;
-          const firstUnsentChunk = Math.min(publication.nextChunkIndex, chunks.length);
-          for (let index = firstUnsentChunk; index < chunks.length; index += 1) {
-            const prefix = chunks.length > 1 ? `<b>${index + 1}/${chunks.length}</b>\n` : '';
-            const html =
+          let claimLost: boolean = false;
+          const firstUnsentChunk: number = Math.min(publication.nextChunkIndex, chunks.length);
+          for (let index: number = firstUnsentChunk; index < chunks.length; index += 1) {
+            const prefix: string = chunks.length > 1 ? `<b>${index + 1}/${chunks.length}</b>\n` : '';
+            const html: string =
               prefix +
               renderMessageReferencesHtml(chunks[index]!, options.publicBaseUrl, {
                 accountId: job.accountId,
                 groupId: job.groupId,
               });
-            const result = await sendTelegram(bot.botToken, publication.targetChat, html, {
-              proxy: bot.proxy,
-              apiRoot: bot.apiRoot,
-              replyToMessageId: index === 0 ? (publication.replyToMessageId ?? undefined) : undefined,
-            });
+            const result: Awaited<ReturnType<typeof sendTelegram>> = await sendTelegram(
+              bot.botToken,
+              publication.targetChat,
+              html,
+              {
+                proxy: bot.proxy,
+                apiRoot: bot.apiRoot,
+                replyToMessageId: index === 0 ? (publication.replyToMessageId ?? undefined) : undefined,
+              },
+            );
             if (!result.ok) {
               failure = result;
               break;
@@ -119,7 +128,7 @@ export function createAiPublicationPump(options: {
             await options.db.aiPublications.markSent(publication.id, token);
             continue;
           }
-          const permanent = [400, 401, 403, 404].includes(failure.errorCode ?? 0);
+          const permanent: boolean = [400, 401, 403, 404].includes(failure.errorCode ?? 0);
           await options.db.aiPublications.markFailed(
             publication.id,
             token,

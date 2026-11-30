@@ -8,8 +8,8 @@ import { rawWeiboMessage, ScriptedWeiboGateway } from '../../testing/fake-weibo.
 import type { RuntimeAccount } from './types.js';
 import { runCommandQuantum } from './commands.js';
 
-const log = pino({ level: 'silent' });
-const fidQueue = { enqueue() {}, async drain() {} };
+const log: pino.Logger<never, boolean> = pino({ level: 'silent' });
+const fidQueue: { enqueue(): void; drain(): Promise<void> } = { enqueue() {}, async drain() {} };
 const account: RuntimeAccount = {
   ownerUserId: BOOTSTRAP_OWNER_ID,
   id: 'acc-command',
@@ -38,14 +38,16 @@ describe('runCommandQuantum', () => {
   });
 
   test('executes sync-latest commands and stores a result', async () => {
-    const command = await db.commands.enqueueCommand({
+    const command: Awaited<ReturnType<typeof db.commands.enqueueCommand>> = await db.commands.enqueueCommand({
       accountId: account.id,
       groupId: 'group-command',
       kind: 'sync-latest',
     });
-    const gateway = new ScriptedWeiboGateway([{ messages: [rawWeiboMessage('300', 3000)] }]);
+    const gateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([
+      { messages: [rawWeiboMessage('300', 3000)] },
+    ]);
 
-    const result = await runCommandQuantum({
+    const result: Awaited<ReturnType<typeof runCommandQuantum>> = await runCommandQuantum({
       db,
       gateway,
       account,
@@ -56,7 +58,9 @@ describe('runCommandQuantum', () => {
     });
 
     assert.equal(result, 'processed');
-    const updated = await db.commands.getCommand(command.id);
+    const updated: Awaited<ReturnType<typeof db.commands.getCommand>> = await db.commands.getCommand(
+      command.id,
+    );
     assert.equal(updated?.status, 'succeeded');
     assert.deepEqual(updated?.resultJson, { newestMessageId: '300', lastMessageTime: 3000 });
     assert.equal(await db.messages.newestMessageId(account.id, 'group-command'), '300');
@@ -69,7 +73,7 @@ describe('runCommandQuantum', () => {
       kind: 'sync-latest',
       payloadJson: { count: 100 },
     });
-    const gateway = new ScriptedWeiboGateway([{ messages: [] }]);
+    const gateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([{ messages: [] }]);
 
     await runCommandQuantum({
       db,
@@ -96,13 +100,15 @@ describe('runCommandQuantum', () => {
       rawJson: {},
     });
     await db.groups.updateState(account.id, 'group-command', { oldestMid: '100' });
-    const command = await db.commands.enqueueCommand({
+    const command: Awaited<ReturnType<typeof db.commands.enqueueCommand>> = await db.commands.enqueueCommand({
       accountId: account.id,
       groupId: 'group-command',
       kind: 'fetch-older',
       payloadJson: { count: 20 },
     });
-    const gateway = new ScriptedWeiboGateway([{ messages: [rawWeiboMessage('050', 500)] }]);
+    const gateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([
+      { messages: [rawWeiboMessage('050', 500)] },
+    ]);
 
     await runCommandQuantum({
       db,
@@ -114,7 +120,9 @@ describe('runCommandQuantum', () => {
       defaultCount: 20,
     });
 
-    const updated = await db.commands.getCommand(command.id);
+    const updated: Awaited<ReturnType<typeof db.commands.getCommand>> = await db.commands.getCommand(
+      command.id,
+    );
     assert.equal(updated?.status, 'succeeded');
     assert.deepEqual(updated?.resultJson, { fetched: 1, oldestMid: '050', exhausted: false });
     assert.equal((await db.groups.getState(account.id, 'group-command')).oldestMid, '050');
@@ -138,7 +146,7 @@ describe('runCommandQuantum', () => {
       assetType: 'fid',
       assetKey: 'fid-broken',
     });
-    const command = await db.commands.enqueueCommand({
+    const command: Awaited<ReturnType<typeof db.commands.enqueueCommand>> = await db.commands.enqueueCommand({
       accountId: account.id,
       groupId: 'group-command',
       kind: 'repair-fids',

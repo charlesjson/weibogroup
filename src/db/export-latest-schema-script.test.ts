@@ -1,21 +1,21 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-const projectRoot = path.resolve('.');
-const scriptPath = path.join(projectRoot, 'scripts', 'export-latest-schema.sh');
-const journalPath = path.join(projectRoot, 'drizzle-pg', 'meta', '_journal.json');
+const projectRoot: string = path.resolve('.');
+const scriptPath: string = path.join(projectRoot, 'scripts', 'export-latest-schema.sh');
+const journalPath: string = path.join(projectRoot, 'drizzle-pg', 'meta', '_journal.json');
 
 test('schema export rebuilds every migration and writes a restorable Drizzle baseline', () => {
-  const tempRoot = mkdtempSync(path.join(tmpdir(), 'weibogroup-schema-export-'));
+  const tempRoot: string = mkdtempSync(path.join(tmpdir(), 'weibogroup-schema-export-'));
   try {
-    const fakeBin = path.join(tempRoot, 'bin');
-    const dockerPath = path.join(fakeBin, 'docker');
-    const dockerLog = path.join(tempRoot, 'docker.log');
-    const outputPath = path.join(tempRoot, 'schema export.sql');
+    const fakeBin: string = path.join(tempRoot, 'bin');
+    const dockerPath: string = path.join(fakeBin, 'docker');
+    const dockerLog: string = path.join(tempRoot, 'docker.log');
+    const outputPath: string = path.join(tempRoot, 'schema export.sql');
     mkdirSync(fakeBin, { recursive: true });
     writeFileSync(
       dockerPath,
@@ -56,7 +56,7 @@ exit 1
     );
     chmodSync(dockerPath, 0o755);
 
-    const stdout = execFileSync('bash', [scriptPath, outputPath], {
+    const stdout: string = execFileSync('bash', [scriptPath, outputPath], {
       cwd: projectRoot,
       env: {
         ...process.env,
@@ -70,7 +70,7 @@ exit 1
     const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as {
       entries: Array<{ when: number }>;
     };
-    const output = readFileSync(outputPath, 'utf8');
+    const output: string = readFileSync(outputPath, 'utf8');
     assert.match(output, /^\\set ON_ERROR_STOP on\n/);
     assert.match(output, /CREATE TABLE public\.accounts/);
     assert.match(
@@ -79,8 +79,10 @@ exit 1
     );
     assert.match(stdout, /psql -X -v ON_ERROR_STOP=1/);
 
-    const dockerCalls = readFileSync(dockerLog, 'utf8').trim().split('\n');
-    const psqlCalls = dockerCalls.filter((line) => / exec (?:-i )?fake-postgres psql /.test(` ${line} `));
+    const dockerCalls: string[] = readFileSync(dockerLog, 'utf8').trim().split('\n');
+    const psqlCalls: string[] = dockerCalls.filter((line) =>
+      / exec (?:-i )?fake-postgres psql /.test(` ${line} `),
+    );
     assert.equal(psqlCalls.length, journal.entries.length + 1);
     assert.ok(dockerCalls.some((line) => line.includes('createdb -U postgres')));
     assert.ok(dockerCalls.some((line) => line.includes('dropdb -U postgres --if-exists --force')));
@@ -90,11 +92,11 @@ exit 1
 });
 
 test('schema export never drops a database when temporary database creation fails', () => {
-  const tempRoot = mkdtempSync(path.join(tmpdir(), 'weibogroup-schema-export-failure-'));
+  const tempRoot: string = mkdtempSync(path.join(tmpdir(), 'weibogroup-schema-export-failure-'));
   try {
-    const fakeBin = path.join(tempRoot, 'bin');
-    const dockerPath = path.join(fakeBin, 'docker');
-    const dockerLog = path.join(tempRoot, 'docker.log');
+    const fakeBin: string = path.join(tempRoot, 'bin');
+    const dockerPath: string = path.join(fakeBin, 'docker');
+    const dockerLog: string = path.join(tempRoot, 'docker.log');
     mkdirSync(fakeBin, { recursive: true });
     writeFileSync(
       dockerPath,
@@ -109,15 +111,19 @@ exit 0
     );
     chmodSync(dockerPath, 0o755);
 
-    const result = spawnSync('bash', [scriptPath, path.join(tempRoot, 'schema.sql')], {
-      cwd: projectRoot,
-      env: {
-        ...process.env,
-        PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
-        DOCKER_LOG: dockerLog,
+    const result: SpawnSyncReturns<string> = spawnSync(
+      'bash',
+      [scriptPath, path.join(tempRoot, 'schema.sql')],
+      {
+        cwd: projectRoot,
+        env: {
+          ...process.env,
+          PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+          DOCKER_LOG: dockerLog,
+        },
+        encoding: 'utf8',
       },
-      encoding: 'utf8',
-    });
+    );
 
     assert.notEqual(result.status, 0);
     assert.doesNotMatch(readFileSync(dockerLog, 'utf8'), /dropdb/);

@@ -6,10 +6,11 @@ import { BOOTSTRAP_OWNER_ID } from '../../db/ownership.js';
 import { createTestDatabase } from '../../db/testing.js';
 import type { ViewerContext } from '../context.js';
 import { submitAiAnalysisJob } from '../../ai-analysis/ai-analysis-submission.js';
+import type { ExportMessageRow, SampleMessagesOptions } from '../../db/repo/messages.js';
 
 describe('AI analysis submission module', () => {
   test('admits and deduplicates without sampling the full conversation', async () => {
-    const db = await createTestDatabase();
+    const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
     try {
       await db.accounts.upsertAccount({
         ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -26,14 +27,17 @@ describe('AI analysis submission module', () => {
         rawJson: {},
       });
 
-      let sampled = false;
-      const originalSample = db.messages.sampleMessagesAcrossRange.bind(db.messages);
+      let sampled: boolean = false;
+      const originalSample: (
+        opts: SampleMessagesOptions,
+        totalMessageCount: number,
+      ) => Promise<ExportMessageRow[]> = db.messages.sampleMessagesAcrossRange.bind(db.messages);
       db.messages.sampleMessagesAcrossRange = async (...args) => {
         sampled = true;
         return originalSample(...args);
       };
-      let rateLimitCalls = 0;
-      let started = 0;
+      let rateLimitCalls: number = 0;
+      let started: number = 0;
       const context: ViewerContext = {
         db,
         config: { timezone: 'Asia/Shanghai', llm: { maxMessages: 2 } },
@@ -62,13 +66,13 @@ describe('AI analysis submission module', () => {
         maxResponseBytes: 2_097_152,
         maxQueuedJobsPerUser: 2,
       };
-      const body = {
+      const body: { accountId: string; groupId: string; from: string; to: string } = {
         accountId: 'submission-account',
         groupId: 'submission-group',
         from: '1970-01-01',
         to: '1970-01-01',
       };
-      const first = await submitAiAnalysisJob({
+      const first: Awaited<ReturnType<typeof submitAiAnalysisJob>> = await submitAiAnalysisJob({
         body,
         ownerUserId: BOOTSTRAP_OWNER_ID,
         kind: 'summary',
@@ -86,7 +90,7 @@ describe('AI analysis submission module', () => {
       assert.equal(first.job.timeZone, 'Asia/Shanghai');
       assert.equal(sampled, false);
 
-      const duplicate = await submitAiAnalysisJob({
+      const duplicate: Awaited<ReturnType<typeof submitAiAnalysisJob>> = await submitAiAnalysisJob({
         body,
         ownerUserId: BOOTSTRAP_OWNER_ID,
         kind: 'summary',
@@ -104,7 +108,7 @@ describe('AI analysis submission module', () => {
       assert.equal(rateLimitCalls, 1);
       assert.equal(started, 2);
 
-      for (let index = 2; index <= 3; index += 1) {
+      for (let index: number = 2; index <= 3; index += 1) {
         await db.messages.upsertMessage({
           accountId: 'submission-account',
           groupId: 'submission-group',
@@ -114,7 +118,7 @@ describe('AI analysis submission module', () => {
           rawJson: {},
         });
       }
-      const historical = await submitAiAnalysisJob({
+      const historical: Awaited<ReturnType<typeof submitAiAnalysisJob>> = await submitAiAnalysisJob({
         body: {
           accountId: 'submission-account',
           groupId: 'submission-group',

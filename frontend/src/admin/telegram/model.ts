@@ -84,9 +84,9 @@ export interface JobEntry {
 }
 
 export function defaultTemplate(): string {
-  const sender = translate('admin.ui.telegramTemplateSenderSafe');
-  const group = translate('admin.ui.telegramTemplateGroupSafe');
-  const time = translate('admin.ui.telegramTemplateTimeSafe');
+  const sender: string = translate('admin.ui.telegramTemplateSenderSafe');
+  const group: string = translate('admin.ui.telegramTemplateGroupSafe');
+  const time: string = translate('admin.ui.telegramTemplateTimeSafe');
   return `🔔 <b>{{keywords}}</b>\n\n<b>${sender}:</b> {{sender}}\n<b>${group}:</b> {{group}}\n<b>${time}:</b> {{time}}\n\n{{content}}`;
 }
 
@@ -108,7 +108,7 @@ function dedupe(values: string[]): string[] {
   const seen = new Set<string>();
   const next: string[] = [];
   for (const value of values) {
-    const key = value.trim();
+    const key: string = value.trim();
     if (!key || seen.has(key)) continue;
     seen.add(key);
     next.push(key);
@@ -131,12 +131,12 @@ export function parseRouteConditionsInput(value: string): {
   const senderNames: string[] = [];
 
   for (const item of splitMultiValue(value)) {
-    const match = item.match(/^from\s*[:：]\s*(.+)$/i);
+    const match: RegExpMatchArray | null = item.match(/^from\s*[:：]\s*(.+)$/i);
     if (!match) {
       keywords.push(item);
       continue;
     }
-    const sender = match[1].trim();
+    const sender: string = match[1].trim();
     if (!sender) continue;
     if (/^\d+$/.test(sender)) senderUids.push(sender);
     else senderNames.push(sender);
@@ -151,7 +151,7 @@ export function parseRouteConditionsInput(value: string): {
 
 /** Inverse of parseRouteConditionsInput, for populating the edit form. */
 export function composeRouteConditions(route: RouteEntry): string {
-  const items = [
+  const items: string[] = [
     ...splitMultiValue(route.keywords),
     ...splitMultiValue(route.filterSenderUids).map((value) => `from:${value}`),
     ...splitMultiValue(route.filterSenderNames).map((value) => `from:${value}`),
@@ -169,13 +169,13 @@ export function parseAllowlistEntries(raw: string): string[] {
  * username — letters/digits/underscores, with or without the leading `@`.
  */
 export function isValidAllowlistEntry(entry: string): boolean {
-  const t = entry.trim();
+  const t: string = entry.trim();
   return /^-?\d+$/.test(t) || /^@?[A-Za-z][A-Za-z0-9_]{3,31}$/.test(t);
 }
 
 /** Normalize for display/storage: usernames get their `@` back, ids stay as-is. */
 export function normalizeAllowlistEntry(entry: string): string {
-  const t = entry.trim();
+  const t: string = entry.trim();
   if (/^-?\d+$/.test(t)) return t;
   return `@${t.replace(/^@/, '')}`;
 }
@@ -187,10 +187,10 @@ export function normalizeAllowlistEntry(entry: string): string {
  * `-1004326684077` at least reads as a group.
  */
 export function grantChatLabel(grant: GrantRow, fallbackName?: string): string {
-  const name = grant.displayName?.trim() || fallbackName?.trim();
+  const name: string | undefined = grant.displayName?.trim() || fallbackName?.trim();
   if (name) return `${name} (${grant.chatId})`;
-  const isGroup = grant.chatType ? grant.chatType !== 'private' : grant.chatId.startsWith('-');
-  const kind = translate(
+  const isGroup: boolean = grant.chatType ? grant.chatType !== 'private' : grant.chatId.startsWith('-');
+  const kind: string = translate(
     isGroup ? 'admin.ui.telegram.phase1.grantKindGroup' : 'admin.ui.telegram.phase1.grantKindPrivate',
   );
   return `${kind} ${grant.chatId}`;
@@ -199,21 +199,21 @@ export function grantChatLabel(grant: GrantRow, fallbackName?: string): string {
 /** Who the grant applies to: a named user, a bare user id, or the whole chat. */
 export function grantScopeLabel(grant: GrantRow): string {
   if (!grant.userId) return translate('admin.ui.telegram.phase1.grantScopeChat');
-  const name = grant.userName?.trim();
+  const name: string = grant.userName?.trim();
   // Bot /grant stores the id as the name too — treat that as unnamed.
   if (name && name !== grant.userId) return `${name} (${grant.userId})`;
   return translate('admin.ui.telegram.phase1.grantScopeUser', { id: grant.userId });
 }
 
 export function summarize(value: string, emptyText: string): string {
-  const items = splitMultiValue(value);
+  const items: string[] = splitMultiValue(value);
   if (!items.length) return emptyText;
   if (items.length === 1) return items[0];
   return translate('admin.ui.telegram.multipleItems', { first: items[0], count: items.length });
 }
 
 export function summarizeConditions(route: RouteEntry): string {
-  const items = splitMultiValue(composeRouteConditions(route));
+  const items: string[] = splitMultiValue(composeRouteConditions(route));
   if (!items.length) return translate('admin.ui.telegram.globalKeywordsOnly');
   if (items.length === 1) return items[0];
   return translate('admin.ui.telegram.multipleItems', { first: items[0], count: items.length });
@@ -226,9 +226,9 @@ export function jobSummary(job: JobEntry): string {
       groupName?: string;
       content?: string;
     };
-    const sender = payload.senderName || translate('common.unknownSender');
-    const group = payload.groupName || translate('admin.ui.telegram.unknownGroup');
-    const content = String(payload.content || '')
+    const sender: string = payload.senderName || translate('common.unknownSender');
+    const group: string = payload.groupName || translate('admin.ui.telegram.unknownGroup');
+    const content: string = String(payload.content || '')
       .replace(/\s+/g, ' ')
       .trim();
     return `${sender} · ${group} · ${content.slice(0, 48) || translate('admin.ui.telegram.emptyMessage')}`;

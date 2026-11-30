@@ -15,16 +15,16 @@ const emit = defineEmits<{
 }>();
 
 const menuRef = ref<HTMLElement | null>(null);
-const position = ref({ left: props.x, top: props.y });
+const position = ref<{ left: number; top: number }>({ left: props.x, top: props.y });
 
 function updatePosition(): void {
-  const el = menuRef.value;
+  const el: HTMLElement | null = menuRef.value;
   if (!el) {
     position.value = { left: props.x, top: props.y };
     return;
   }
-  const margin = 8;
-  const rect = el.getBoundingClientRect();
+  const margin = 8 satisfies number;
+  const rect: DOMRect = el.getBoundingClientRect();
   position.value = {
     left: Math.min(Math.max(margin, props.x), Math.max(margin, window.innerWidth - rect.width - margin)),
     top: Math.min(Math.max(margin, props.y), Math.max(margin, window.innerHeight - rect.height - margin)),
@@ -38,12 +38,12 @@ function onPointerDown(event: PointerEvent): void {
 }
 
 function focusMenuItem(target: 'first' | 'last' | 'next' | 'prev'): void {
-  const buttons = Array.from(
+  const buttons: HTMLButtonElement[] = Array.from(
     menuRef.value?.querySelectorAll<HTMLButtonElement>('.context-menu-item:not(:disabled)') ?? [],
   );
   if (!buttons.length) return;
   const active = document.activeElement as HTMLButtonElement | null;
-  const index = active ? buttons.indexOf(active) : -1;
+  const index: number = active ? buttons.indexOf(active) : -1;
   if (target === 'first') buttons[0].focus();
   else if (target === 'last') buttons[buttons.length - 1].focus();
   else if (target === 'next') buttons[(index + 1 + buttons.length) % buttons.length].focus();

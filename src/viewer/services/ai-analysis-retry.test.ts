@@ -6,7 +6,12 @@ import type { AppConfig } from '../../config.js';
 import type { ViewerContext } from '../context.js';
 import { ConversationAnalysisRuntime } from '../../ai-analysis/ai-analysis-runtime.js';
 
-const scenarios = {
+const scenarios: {
+  'provider-after-send': string;
+  'provider-before-send': string;
+  'send-acknowledgement': string;
+  'send-acknowledgement-batch': string;
+} = {
   'provider-after-send': 'does not send again after a successful write followed by a provider failure',
   'provider-before-send': 'does not automatically retry an explicit provider HTTP failure',
   'send-acknowledgement': 'stops the model tool loop after a send acknowledgement is lost',
@@ -15,10 +20,10 @@ const scenarios = {
 
 for (const [scenario, title] of Object.entries(scenarios)) {
   test(title, async () => {
-    const sendBeforeFailure = scenario !== 'provider-before-send';
-    const uncertainSend = scenario.startsWith('send-acknowledgement');
-    const db = await createTestDatabase();
-    const originalFetch = globalThis.fetch;
+    const sendBeforeFailure: boolean = scenario !== 'provider-before-send';
+    const uncertainSend: boolean = scenario.startsWith('send-acknowledgement');
+    const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
+    const originalFetch: typeof fetch = globalThis.fetch;
     const llm: AppConfig['llm'] = {
       enabled: true,
       provider: 'custom',
@@ -37,9 +42,9 @@ for (const [scenario, title] of Object.entries(scenarios)) {
       maxQueuedJobsPerUser: 8,
     };
     const context = { db, config: { timezone: 'UTC', llm } } as ViewerContext;
-    let sends = 0;
-    let providerCalls = 0;
-    const runtime = new ConversationAnalysisRuntime(context, {
+    let sends: number = 0;
+    let providerCalls: number = 0;
+    const runtime: ConversationAnalysisRuntime = new ConversationAnalysisRuntime(context, {
       sendToolContext: context,
       sendMessage: async (_context, accountId, groupId) => {
         sends++;
@@ -50,7 +55,7 @@ for (const [scenario, title] of Object.entries(scenarios)) {
     globalThis.fetch = async () => {
       providerCalls++;
       if (sendBeforeFailure && (providerCalls === 1 || (uncertainSend && providerCalls === 2))) {
-        const sendCall = {
+        const sendCall: { id: string; type: string; function: { name: string; arguments: string } } = {
           id: `send-${providerCalls}`,
           type: 'function',
           function: {
@@ -91,7 +96,7 @@ for (const [scenario, title] of Object.entries(scenarios)) {
         profileDir: '/tmp/send-account',
       });
       await db.groups.upsertGroup('send-account', 'send-group', 'Send group');
-      const job = await db.aiAnalysisJobs.create({
+      const job: Awaited<ReturnType<typeof db.aiAnalysisJobs.create>> = await db.aiAnalysisJobs.create({
         ownerUserId: BOOTSTRAP_OWNER_ID,
         accountId: 'send-account',
         groupId: 'send-group',
@@ -105,11 +110,12 @@ for (const [scenario, title] of Object.entries(scenarios)) {
         truncated: false,
       });
       runtime.startJob(job);
-      const deadline = Date.now() + 10000;
+      const deadline: number = Date.now() + 10000;
       while (runtime.isActive(job.id) && Date.now() < deadline)
         await new Promise((resolve) => setTimeout(resolve, 5));
       assert.equal(runtime.isActive(job.id), false);
-      const result = await db.aiAnalysisJobs.getForOwner(job.id, BOOTSTRAP_OWNER_ID);
+      const result: Awaited<ReturnType<typeof db.aiAnalysisJobs.getForOwner>> =
+        await db.aiAnalysisJobs.getForOwner(job.id, BOOTSTRAP_OWNER_ID);
       assert.ok(result);
       assert.equal(sends, sendBeforeFailure ? 1 : 0);
       assert.equal(providerCalls, uncertainSend ? 1 : sendBeforeFailure ? 2 : 1);

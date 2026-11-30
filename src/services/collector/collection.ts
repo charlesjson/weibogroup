@@ -8,6 +8,7 @@ import type { AccountSessionGovernor } from './governor.js';
 import type { ResolvedGroup } from './types.js';
 import { initSessionAndQueueGapFills } from './history.js';
 import { pollLatest } from './messages.js';
+import type { HistoryJobRecord } from '../../db/types.js';
 
 interface CollectionPassContext {
   db: ChatDatabase;
@@ -24,7 +25,7 @@ interface CollectionPassContext {
 export async function runStartupCollectionPass(ctx: CollectionPassContext): Promise<void> {
   for (const group of ctx.groups) {
     if (ctx.shouldStop?.()) return;
-    const gLog = ctx.log.child({ group: group.name });
+    const gLog: import('pino').Logger<never, boolean> = ctx.log.child({ group: group.name });
     await initSessionAndQueueGapFills(
       ctx.db,
       ctx.gateway,
@@ -39,13 +40,14 @@ export async function runStartupCollectionPass(ctx: CollectionPassContext): Prom
       ctx.config.historyScrollPages > 0 &&
       !(await ctx.db.groups.hasCompletedInitialBackfillJob(group.accountId, group.id))
     ) {
-      const job = await ctx.db.groups.enqueueInitialBackfillJob(group.accountId, group.id, {
-        requestCount: ctx.config.queryCount,
-        requestedPages: ctx.config.historyScrollPages,
-      });
+      const job: Awaited<ReturnType<typeof ctx.db.groups.enqueueInitialBackfillJob>> =
+        await ctx.db.groups.enqueueInitialBackfillJob(group.accountId, group.id, {
+          requestCount: ctx.config.queryCount,
+          requestedPages: ctx.config.historyScrollPages,
+        });
       gLog.info({ jobId: job.id, pages: job.requestedPages }, 'initial-backfill job queued');
     }
-    const profileJob = await ctx.db.groups.enqueueProfileSyncJob(group.accountId, group.id);
+    const profileJob: HistoryJobRecord = await ctx.db.groups.enqueueProfileSyncJob(group.accountId, group.id);
     gLog.info({ jobId: profileJob.id }, 'profile-sync job queued');
   }
 }
@@ -53,7 +55,7 @@ export async function runStartupCollectionPass(ctx: CollectionPassContext): Prom
 async function runLatestPollPass(ctx: CollectionPassContext): Promise<void> {
   for (const group of ctx.groups) {
     if (ctx.shouldStop?.()) return;
-    const gLog = ctx.log.child({ group: group.name });
+    const gLog: import('pino').Logger<never, boolean> = ctx.log.child({ group: group.name });
     await pollLatest(
       ctx.db,
       ctx.gateway,

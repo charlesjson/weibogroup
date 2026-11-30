@@ -33,8 +33,8 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
 } {
   const realtimeStateCache = new Map<string, string>();
   const quoteRevisionCache = new Map<string, number>();
-  let hasGroupSnapshot = false;
-  let lastHistoryJobUpdatedAt = 0;
+  let hasGroupSnapshot: boolean = false;
+  let lastHistoryJobUpdatedAt: number = 0;
   let historySignatures = new Map<number, string>();
   const accountLastHeartbeat = new Map<string, number>(); // accountId → ms timestamp
   const socketIdentities = new WeakMap<WebSocket, SocketIdentity>();
@@ -48,14 +48,14 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
     }
   >();
   const subscriptions = new Map<WebSocket, LiveSubscription>();
-  const ACCOUNT_OFFLINE_MS = 90_000;
+  const ACCOUNT_OFFLINE_MS = 90_000 satisfies number;
 
   async function deliver<Key>(
     recipients: Map<WebSocket, Key>,
     activeKeys: Promise<Set<Key>>,
     payload: SocketEvent | GroupWindowEvent | TaskUpdateEvent,
   ): Promise<void> {
-    const active = await activeKeys;
+    const active: Set<Key> = await activeKeys;
     for (const [socket, key] of recipients) {
       if (!active.has(key)) {
         context.websocketClients.delete(socket);
@@ -81,15 +81,20 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
     const summarySockets = new Map<WebSocket, string>();
     const windowSockets = new Map<WebSocket, string>();
     for (const [socket, key] of sockets) {
-      const sub = subscriptions.get(socket)!;
-      const target =
+      const sub: LiveSubscription = subscriptions.get(socket)!;
+      const target: Map<WebSocket, string> =
         sub.accountId === payload.accountId && sub.groupId === payload.groupId
           ? windowSockets
           : summarySockets;
       target.set(socket, key);
     }
-    const [state] = await context.db.groups.listGroupRealtimeStates(payload.accountId, payload.groupId);
-    const read = await context.db.groups.readState(owner, payload.accountId, payload.groupId);
+    const [state]: Awaited<ReturnType<typeof context.db.groups.listGroupRealtimeStates>> =
+      await context.db.groups.listGroupRealtimeStates(payload.accountId, payload.groupId);
+    const read: Awaited<ReturnType<typeof context.db.groups.readState>> = await context.db.groups.readState(
+      owner,
+      payload.accountId,
+      payload.groupId,
+    );
     if (!read) return;
     const summary: GroupWindowEvent = {
       ...payload,
@@ -100,18 +105,20 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
     };
     if (summarySockets.size) await deliverSessions(summarySockets, summary);
     if (!windowSockets.size) return;
-    const previous = new Set([...windowSockets.keys()].map((socket) => deliveredTail.get(socket)));
-    const last = previous.size === 1 ? previous.values().next().value : undefined;
+    const previous: Set<string | undefined> = new Set(
+      [...windowSockets.keys()].map((socket) => deliveredTail.get(socket)),
+    );
+    const last: string | undefined = previous.size === 1 ? previous.values().next().value : undefined;
     // A shared cursor lets one query serve all tabs following the same group.
     // A new subscriber or an edit to existing messages needs an overlapping window.
-    const afterMessageId =
+    const afterMessageId: string | undefined =
       last &&
       state?.newestMessageId !== last &&
       payload.source !== 'quote-repair' &&
       payload.source !== 'viewer-recall'
         ? last
         : undefined;
-    const rows = await context.db.messages.messageWindow({
+    const rows: Record<string, unknown>[] = await context.db.messages.messageWindow({
       accountId: payload.accountId,
       groupId: payload.groupId,
       ownerUserId: owner,
@@ -119,7 +126,7 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
       limit: 21,
     });
     if ((!afterMessageId || rows.length > 0) && !(afterMessageId && rows.length > 20)) {
-      const previousMessageId =
+      const previousMessageId: string | null =
         afterMessageId ?? (rows.length === 21 ? String(rows.shift()!.messageId) : null);
       serializeWindow ??= context.app.serializerCompiler!({
         schema: { type: 'array', items: messageSchema },
@@ -127,12 +134,12 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
         url: '/ws',
         httpStatus: '200',
       });
-      const body = serializeWindow(compactMessages(rows));
+      const body: string = serializeWindow(compactMessages(rows));
       if (Buffer.byteLength(body) <= 256 * 1024) {
         summary.window = { previousMessageId, messages: JSON.parse(body) as ApiMessage[] };
       }
     }
-    const tail = summary.window?.messages.at(-1)?.messageId ?? state?.newestMessageId;
+    const tail: string | undefined = summary.window?.messages.at(-1)?.messageId ?? state?.newestMessageId;
     if (tail) for (const socket of windowSockets.keys()) deliveredTail.set(socket, tail);
     await deliverSessions(windowSockets, summary);
   }
@@ -140,7 +147,7 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
   async function notifyTask(owner: string, event: TaskUpdateEvent) {
     const targets = new Map<WebSocket, string>();
     for (const [socket, sub] of subscriptions) {
-      const identity = socketIdentities.get(socket);
+      const identity: SocketIdentity | undefined = socketIdentities.get(socket);
       if (sub.jobs && identity?.ownerUserId === owner && 'sessionTokenHash' in identity)
         targets.set(socket, identity.sessionTokenHash);
     }
@@ -150,7 +157,7 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
   context.notifyReadPosition = (owner, accountId, groupId, state) => {
     const targets = new Map<WebSocket, string>();
     for (const socket of subscriptions.keys()) {
-      const identity = socketIdentities.get(socket);
+      const identity: SocketIdentity | undefined = socketIdentities.get(socket);
       if (identity?.ownerUserId === owner && 'sessionTokenHash' in identity)
         targets.set(socket, identity.sessionTokenHash);
     }
@@ -165,17 +172,17 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
   };
 
   function startTaskUpdates() {
-    let since = Math.floor(Date.now() / 1000);
+    let since: number = Math.floor(Date.now() / 1000);
     let signatures = new Map<string, string>();
-    let busy = false;
-    const refresh = async () => {
+    let busy: boolean = false;
+    const refresh = async (): Promise<void> => {
       if (busy) return;
       const owners = new Set<string>();
       for (const [socket, sub] of subscriptions) {
-        const identity = socketIdentities.get(socket);
+        const identity: SocketIdentity | undefined = socketIdentities.get(socket);
         if (sub.jobs && identity && 'sessionTokenHash' in identity) owners.add(identity.ownerUserId);
       }
-      const now = Math.floor(Date.now() / 1000);
+      const now: number = Math.floor(Date.now() / 1000);
       if (!owners.size) {
         since = now;
         signatures.clear();
@@ -183,22 +190,20 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
       }
       busy = true;
       try {
-        const rows = await context.db.aiAnalysisJobs.listRealtimeProgress(
-          [...owners],
-          Math.max(0, since - 10),
-        );
+        const rows: Awaited<ReturnType<typeof context.db.aiAnalysisJobs.listRealtimeProgress>> =
+          await context.db.aiAnalysisJobs.listRealtimeProgress([...owners], Math.max(0, since - 10));
         const next = new Map<string, string>();
-        let maxUpdatedAt = 0;
+        let maxUpdatedAt: number = 0;
         for (const { ownerUserId, updatedAt, ...row } of rows) {
           if (typeof updatedAt === 'number' && updatedAt > maxUpdatedAt) maxUpdatedAt = updatedAt;
-          const signature = JSON.stringify(row);
+          const signature: string = JSON.stringify(row);
           next.set(row.id, signature);
           if (signature !== signatures.get(row.id))
             await notifyTask(ownerUserId, { ...row, type: 'task-updated', task: 'ai' });
         }
         signatures = next;
         since = maxUpdatedAt > 0 ? Math.min(now, maxUpdatedAt) : now;
-      } catch (err) {
+      } catch (err: unknown) {
         rootLogger.warn({ err }, 'AI progress refresh failed');
       } finally {
         busy = false;
@@ -212,7 +217,9 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
     // Resolve current ownership on every event, including after account re-registration.
     let ownerUserId: string | undefined;
     if (payload.type !== 'ready') {
-      const account = await context.db.accounts.getAccount(payload.accountId);
+      const account: Record<string, unknown> | undefined = await context.db.accounts.getAccount(
+        payload.accountId,
+      );
       if (typeof account?.ownerUserId !== 'string' || !account.ownerUserId) return;
       ownerUserId = account.ownerUserId;
     }
@@ -221,23 +228,26 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
     const tokens = new Map<WebSocket, number>();
     const liveSessions = new Map<WebSocket, string>();
     for (const socket of context.websocketClients) {
-      const identity = socketIdentities.get(socket);
+      const identity: SocketIdentity | undefined = socketIdentities.get(socket);
       if (!identity || (ownerUserId && identity.ownerUserId !== ownerUserId)) continue;
       if ('sessionTokenHash' in identity) {
-        const targets =
+        const targets: Map<WebSocket, string> =
           subscriptions.has(socket) && payload.type === 'group-updated' ? liveSessions : sessions;
         targets.set(socket, identity.sessionTokenHash);
       } else if (payload.type === 'group-updated') tokens.set(socket, identity.tokenId);
     }
-    const deliveries = [];
+    const deliveries: Promise<void>[] = [];
     if (liveSessions.size && ownerUserId && payload.type === 'group-updated')
       deliveries.push(groupUpdate(payload, ownerUserId, liveSessions));
     if (sessions.size) {
       deliveries.push(deliverSessions(sessions, payload));
     }
     if (tokens.size && ownerUserId && payload.type === 'group-updated') {
-      const active = context.db.apiTokens.activeReadTokenIds(ownerUserId, [...tokens.values()]);
-      const { type, accountId, groupId, newestMessageId, lastMessageTime, source } = payload;
+      const active: Promise<Set<number>> = context.db.apiTokens.activeReadTokenIds(ownerUserId, [
+        ...tokens.values(),
+      ]);
+      const { type, accountId, groupId, newestMessageId, lastMessageTime, source }: GroupUpdateEvent =
+        payload;
       deliveries.push(
         deliver(tokens, active, { type, accountId, groupId, newestMessageId, lastMessageTime, source }),
       );
@@ -248,25 +258,25 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
   async function safelyDispatch(payload: SocketEvent): Promise<void> {
     try {
       await dispatch(payload);
-    } catch (err) {
+    } catch (err: unknown) {
       rootLogger.warn({ err }, 'ws event delivery failed');
     }
   }
 
   function broadcast(payload: SocketEvent): Promise<void> {
     if (payload.type !== 'group-updated') return safelyDispatch(payload);
-    const key = JSON.stringify([payload.accountId, payload.groupId]);
-    const running = groupDispatches.get(key);
+    const key: string = JSON.stringify([payload.accountId, payload.groupId]);
+    const running: ReturnType<typeof groupDispatches.get> = groupDispatches.get(key);
     if (running) {
       // One pending refresh per kind covers a burst without dropping quote or history updates.
-      const kind = ['history-job', 'quote-repair', 'viewer-recall'].includes(payload.source ?? '')
+      const kind: string = ['history-job', 'quote-repair', 'viewer-recall'].includes(payload.source ?? '')
         ? payload.source!
         : 'messages';
       running.pending.set(kind, payload);
       return running.done;
     }
     const pending = new Map<string, GroupUpdateEvent>();
-    const done = (async () => {
+    const done: Promise<void> = (async () => {
       try {
         await safelyDispatch(payload);
         for (const [kind, next] of pending) {
@@ -288,7 +298,7 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
     sendSocket(socket, live ? { type: 'ready', live: true } : { type: 'ready' });
     rootLogger.info({ clients: context.websocketClients.size }, 'ws client connected');
 
-    let alive = true;
+    let alive: boolean = true;
     let heartbeat: NodeJS.Timeout | undefined;
     if (typeof socket.ping === 'function' && typeof socket.terminate === 'function') {
       socket.on('pong', () => {
@@ -309,7 +319,7 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
       heartbeat.unref?.();
     }
 
-    const cleanup = () => {
+    const cleanup = (): void => {
       if (heartbeat) {
         clearInterval(heartbeat);
         heartbeat = undefined;
@@ -331,12 +341,13 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
   async function refreshRealtimeStates(): Promise<void> {
     const nextSeen = new Set<string>();
     for (const row of await context.db.groups.listGroupRealtimeStates()) {
-      const key = `${row.accountId}:${row.groupId}`;
-      const quoteRevision = row.quoteRevision ?? 0;
-      const signature = `${row.newestMessageId ?? ''}|${row.lastMessageTime ?? ''}|${row.messageCount ?? 0}|${quoteRevision}`;
+      const key: string = `${row.accountId}:${row.groupId}`;
+      const quoteRevision: number = row.quoteRevision ?? 0;
+      const signature: string = `${row.newestMessageId ?? ''}|${row.lastMessageTime ?? ''}|${row.messageCount ?? 0}|${quoteRevision}`;
       nextSeen.add(key);
-      const previous = realtimeStateCache.get(key);
-      const quotesChanged = quoteRevisionCache.has(key) && quoteRevisionCache.get(key) !== quoteRevision;
+      const previous: string | undefined = realtimeStateCache.get(key);
+      const quotesChanged: boolean =
+        quoteRevisionCache.has(key) && quoteRevisionCache.get(key) !== quoteRevision;
       quoteRevisionCache.set(key, quoteRevision);
       if (previous === signature) continue;
       realtimeStateCache.set(key, signature);
@@ -361,15 +372,16 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
   }
 
   async function refreshHistoryJobs(): Promise<void> {
-    const since = Math.floor(Date.now() / 1000);
-    const jobs = await context.db.groups.listRecentHistoryJobs(Math.max(0, lastHistoryJobUpdatedAt - 10));
+    const since: number = Math.floor(Date.now() / 1000);
+    const jobs: Awaited<ReturnType<typeof context.db.groups.listRecentHistoryJobs>> =
+      await context.db.groups.listRecentHistoryJobs(Math.max(0, lastHistoryJobUpdatedAt - 10));
     const seen = new Map<number, string>();
-    let maxUpdatedAt = 0;
+    let maxUpdatedAt: number = 0;
     for (const job of jobs) {
       if (typeof job.updatedAt === 'number' && job.updatedAt > maxUpdatedAt) {
         maxUpdatedAt = job.updatedAt;
       }
-      const signature = JSON.stringify([
+      const signature: string = JSON.stringify([
         job.status,
         job.fetchedCount,
         job.savedCount,
@@ -406,7 +418,7 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
     // account-offline watchdog; without Redis it is the primary update path.
     // State-signature caching keeps re-broadcasts cheap and mostly deduplicated.
     startPollingFallback(intervalMs = 2000): NodeJS.Timeout {
-      let refreshing = false;
+      let refreshing: boolean = false;
       const refresh = async (): Promise<void> => {
         if (refreshing) return;
         refreshing = true;
@@ -428,7 +440,7 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
       return setInterval(() => {
         void refresh();
         // Emit offline for accounts whose heartbeat has gone stale.
-        const now = Date.now();
+        const now: number = Date.now();
         for (const [accountId, lastSeen] of accountLastHeartbeat) {
           if (now - lastSeen > ACCOUNT_OFFLINE_MS) {
             accountLastHeartbeat.delete(accountId);

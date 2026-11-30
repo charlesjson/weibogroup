@@ -1,5 +1,6 @@
 import { expect, test, type Page } from 'playwright/test';
 import { openAdminTab, requestJson, respondToConfirmDialog } from './support/mock-api';
+import type { Locator } from 'playwright';
 
 function collectErrors(page: Page): string[] {
   const errors: string[] = [];
@@ -13,7 +14,7 @@ function collectErrors(page: Page): string[] {
 test.describe('notification center', () => {
   test('presents channels, targets, grants and rules as structured entities', async ({ page }) => {
     await openAdminTab(page, '通知系统');
-    const channelCard = page.locator('.channel-card').filter({ hasText: '通知机器人' });
+    const channelCard: Locator = page.locator('.channel-card').filter({ hasText: '通知机器人' });
     await expect(channelCard).toContainText('启用');
     await page.route('**/api/admin/channels/telegram/2/test', (route) =>
       route.fulfill({ json: { ok: false } }),
@@ -29,7 +30,7 @@ test.describe('notification center', () => {
     await expect(page.getByText('访问授权', { exact: true })).toBeVisible();
 
     await page.getByRole('tab', { name: '监控规则' }).click();
-    const ruleCard = page.locator('.rule-card').filter({ hasText: '故障告警' });
+    const ruleCard: Locator = page.locator('.rule-card').filter({ hasText: '故障告警' });
     await expect(ruleCard.locator('.rule-metric strong')).toHaveText('3');
 
     await ruleCard.getByRole('checkbox').check();
@@ -40,7 +41,7 @@ test.describe('notification center', () => {
 
   test('walks every section without killing the pane', async ({ page }) => {
     await openAdminTab(page, '通知系统');
-    const errors = collectErrors(page);
+    const errors: string[] = collectErrors(page);
 
     // Regression: the Targets placeholder starts with a literal @ that used to
     // crash vue-i18n message compilation and unmount the whole <main>.
@@ -59,15 +60,15 @@ test.describe('notification center', () => {
 
   test('channel selector reflects the loaded channel', async ({ page }) => {
     await openAdminTab(page, '通知系统');
-    const channelSelect = page.locator('.panel select').nth(1);
+    const channelSelect: Locator = page.locator('.panel select').nth(1);
     await expect(channelSelect).toHaveValue('2');
     await expect(channelSelect.locator('option:checked')).toHaveText('通知机器人');
   });
 
   test('target deletion asks for confirmation first', async ({ page }) => {
-    const api = await openAdminTab(page, '通知系统');
+    const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, '通知系统');
     await page.getByRole('tab', { name: '推送目标' }).click();
-    const deleteButton = page
+    const deleteButton: Locator = page
       .locator('.allow-chip', { hasText: '8258536521' })
       .getByRole('button', { name: '删除' });
 
@@ -81,10 +82,10 @@ test.describe('notification center', () => {
   });
 
   test('target add parses and posts from the modal', async ({ page }) => {
-    const api = await openAdminTab(page, '通知系统');
+    const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, '通知系统');
     await page.getByRole('tab', { name: '推送目标' }).click();
     await page.getByRole('button', { name: '添加推送目标' }).click();
-    const dialog = page.getByRole('dialog', { name: '添加推送目标' });
+    const dialog: ReturnType<typeof page.getByRole> = page.getByRole('dialog', { name: '添加推送目标' });
     await expect(dialog).toBeVisible();
 
     await dialog.getByPlaceholder(/@用户名/).fill('@tester');
@@ -97,9 +98,9 @@ test.describe('notification center', () => {
   });
 
   test('rule deletion asks for confirmation and shows the rule name', async ({ page }) => {
-    const api = await openAdminTab(page, '通知系统');
+    const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, '通知系统');
     await page.getByRole('tab', { name: '监控规则' }).click();
-    const ruleRow = page.locator('.route-row', { hasText: '故障告警' });
+    const ruleRow: ReturnType<typeof page.locator> = page.locator('.route-row', { hasText: '故障告警' });
 
     await ruleRow.getByRole('button', { name: '删除' }).click();
     await respondToConfirmDialog(page, { expectText: '故障告警' });
@@ -107,10 +108,10 @@ test.describe('notification center', () => {
   });
 
   test('rule create posts from the modal form', async ({ page }) => {
-    const api = await openAdminTab(page, '通知系统');
+    const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, '通知系统');
     await page.getByRole('tab', { name: '监控规则' }).click();
     await page.getByRole('button', { name: '创建规则' }).click();
-    const dialog = page.getByRole('dialog', { name: '创建规则' });
+    const dialog: ReturnType<typeof page.getByRole> = page.getByRole('dialog', { name: '创建规则' });
     await expect(dialog).toBeVisible();
 
     await dialog.getByPlaceholder('规则名').fill('新告警');
@@ -122,7 +123,7 @@ test.describe('notification center', () => {
     await dialog.getByRole('button', { name: '创建规则' }).click();
 
     await expect.poll(() => api.requestsFor('POST', '/api/admin/rules').length).toBe(1);
-    const payload = requestJson(api.requestsFor('POST', '/api/admin/rules')[0]);
+    const payload: Record<string, unknown> = requestJson(api.requestsFor('POST', '/api/admin/rules')[0]);
     const destinations = payload.destinations as Array<{
       targetId: number;
       pushStrategy: Record<string, unknown>;
@@ -136,10 +137,10 @@ test.describe('notification center', () => {
   });
 
   test('rule edit patches from the modal form', async ({ page }) => {
-    const api = await openAdminTab(page, '通知系统');
+    const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, '通知系统');
     await page.getByRole('tab', { name: '监控规则' }).click();
     await page.locator('.route-row', { hasText: '故障告警' }).getByRole('button', { name: '编辑' }).click();
-    const dialog = page.getByRole('dialog', { name: '编辑规则' });
+    const dialog: ReturnType<typeof page.getByRole> = page.getByRole('dialog', { name: '编辑规则' });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByPlaceholder('规则名')).toHaveValue('故障告警');
     await expect(dialog.getByLabel('实时消息')).toBeChecked();
@@ -155,7 +156,7 @@ test.describe('notification center', () => {
     await dialog.getByRole('button', { name: '更新规则' }).click();
 
     await expect.poll(() => api.requestsFor('PATCH', '/api/admin/rules/31').length).toBe(1);
-    const payload = requestJson(api.requestsFor('PATCH', '/api/admin/rules/31')[0]);
+    const payload: Record<string, unknown> = requestJson(api.requestsFor('PATCH', '/api/admin/rules/31')[0]);
     const destinations = payload.destinations as Array<{ targetId: number }>;
     expect(payload.name).toBe('改名告警');
     expect(payload.ingestSources).toEqual(['realtime', 'catchup']);
@@ -164,11 +165,11 @@ test.describe('notification center', () => {
   });
 
   test('disabled targets cannot be newly selected but existing routes can be removed', async ({ page }) => {
-    const api = await openAdminTab(page, '通知系统');
+    const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, '通知系统');
     api.setNotifyTargetEnabled(11, false);
 
-    const channelSelect = page.locator('.panel select').nth(1);
-    const requestsBeforeRefresh = api.requestsFor('GET', '/api/admin/targets').length;
+    const channelSelect: Locator = page.locator('.panel select').nth(1);
+    const requestsBeforeRefresh: number = api.requestsFor('GET', '/api/admin/targets').length;
     await channelSelect.selectOption('3');
     // Channel-only views no longer fetch targets until a section needs them.
     await page.getByRole('tab', { name: '监控规则' }).click();
@@ -176,17 +177,20 @@ test.describe('notification center', () => {
       .poll(() => api.requestsFor('GET', '/api/admin/targets').length)
       .toBeGreaterThan(requestsBeforeRefresh);
     await page.getByRole('button', { name: '创建规则' }).click();
-    const createDialog = page.getByRole('dialog', { name: '创建规则' });
-    const disabledTarget = createDialog.getByLabel(/通知机器人.*测试目标/);
-    const enabledTarget = createDialog.getByLabel(/备用机器人.*备用群/);
+    const createDialog: ReturnType<typeof page.getByRole> = page.getByRole('dialog', { name: '创建规则' });
+    const disabledTarget: ReturnType<typeof createDialog.getByLabel> =
+      createDialog.getByLabel(/通知机器人.*测试目标/);
+    const enabledTarget: ReturnType<typeof createDialog.getByLabel> =
+      createDialog.getByLabel(/备用机器人.*备用群/);
     await expect(disabledTarget).toBeDisabled();
     await expect(disabledTarget).not.toBeChecked();
     await expect(enabledTarget).toBeChecked();
     await createDialog.getByRole('button', { name: '关闭', exact: true }).last().click();
 
     await page.locator('.route-row', { hasText: '故障告警' }).getByRole('button', { name: '编辑' }).click();
-    const editDialog = page.getByRole('dialog', { name: '编辑规则' });
-    const existingDisabledTarget = editDialog.getByLabel(/通知机器人.*测试目标/);
+    const editDialog: ReturnType<typeof page.getByRole> = page.getByRole('dialog', { name: '编辑规则' });
+    const existingDisabledTarget: ReturnType<typeof editDialog.getByLabel> =
+      editDialog.getByLabel(/通知机器人.*测试目标/);
     await expect(existingDisabledTarget).toBeChecked();
     await expect(existingDisabledTarget).toBeEnabled();
     await editDialog.getByLabel(/备用机器人.*备用群/).check();
@@ -194,16 +198,16 @@ test.describe('notification center', () => {
     await editDialog.getByRole('button', { name: '更新规则' }).click();
 
     await expect.poll(() => api.requestsFor('PATCH', '/api/admin/rules/31').length).toBe(1);
-    const payload = requestJson(api.requestsFor('PATCH', '/api/admin/rules/31')[0]);
+    const payload: Record<string, unknown> = requestJson(api.requestsFor('PATCH', '/api/admin/rules/31')[0]);
     const destinations = payload.destinations as Array<{ targetId: number }>;
     expect(destinations.map((destination) => destination.targetId)).toEqual([12]);
   });
 
   test('rule import previews and applies from the modal', async ({ page }) => {
-    const api = await openAdminTab(page, '通知系统');
+    const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, '通知系统');
     await page.getByRole('tab', { name: '监控规则' }).click();
     await page.getByRole('button', { name: '导入规则' }).click();
-    const dialog = page.getByRole('dialog', { name: '导入规则' });
+    const dialog: ReturnType<typeof page.getByRole> = page.getByRole('dialog', { name: '导入规则' });
     await expect(dialog).toBeVisible();
 
     await dialog
@@ -220,10 +224,10 @@ test.describe('notification center', () => {
   });
 
   test('grant add posts from the modal and closes', async ({ page }) => {
-    const api = await openAdminTab(page, '通知系统');
+    const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, '通知系统');
     await page.getByRole('tab', { name: '白名单' }).click();
     await page.getByRole('button', { name: '添加白名单' }).click();
-    const dialog = page.getByRole('dialog', { name: '添加白名单' });
+    const dialog: ReturnType<typeof page.getByRole> = page.getByRole('dialog', { name: '添加白名单' });
     await expect(dialog).toBeVisible();
 
     await dialog.getByPlaceholder('会话 ID').fill('8258536521');
@@ -231,7 +235,7 @@ test.describe('notification center', () => {
     await dialog.getByRole('button', { name: '添加' }).click();
 
     await expect.poll(() => api.requestsFor('POST', '/api/admin/whitelist').length).toBe(1);
-    const payload = requestJson(api.requestsFor('POST', '/api/admin/whitelist')[0]);
+    const payload: Record<string, unknown> = requestJson(api.requestsFor('POST', '/api/admin/whitelist')[0]);
     expect(payload.chatId).toBe('8258536521');
     expect(payload.userId).toBe('999');
     await expect(dialog).toBeHidden();
@@ -254,7 +258,7 @@ test.describe('notification center', () => {
     await page.getByRole('tab', { name: '白名单' }).click();
     await page.locator('.allow-chip', { hasText: '测试目标' }).getByRole('button', { name: '概览' }).click();
 
-    const overview = page.locator('.route-list', { hasText: '白名单概览' });
+    const overview: ReturnType<typeof page.locator> = page.locator('.route-list', { hasText: '白名单概览' });
     await expect(overview).toContainText('测试目标 (8258536521)');
     await expect(overview).toContainText('#31 故障告警');
     await expect(overview).toContainText('关键词：故障');
@@ -263,10 +267,10 @@ test.describe('notification center', () => {
   });
 
   test('auth-code modal stays open after generation and shows the code', async ({ page }) => {
-    const api = await openAdminTab(page, '通知系统');
+    const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, '通知系统');
     await page.getByRole('tab', { name: '白名单' }).click();
     await page.getByRole('button', { name: '生成授权码' }).click();
-    const dialog = page.getByRole('dialog', { name: '生成授权码' });
+    const dialog: ReturnType<typeof page.getByRole> = page.getByRole('dialog', { name: '生成授权码' });
     await expect(dialog).toBeVisible();
 
     await dialog.getByPlaceholder('授权码备注').fill('测试授权');
@@ -279,20 +283,23 @@ test.describe('notification center', () => {
   });
 
   test('channel edit prefills the form and keeps the token when left blank', async ({ page }) => {
-    const api = await openAdminTab(page, '通知系统');
-    const channelRow = page.locator('.route-row', { hasText: '通知机器人' });
+    const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, '通知系统');
+    const channelRow: ReturnType<typeof page.locator> = page.locator('.route-row', { hasText: '通知机器人' });
     await channelRow.getByRole('button', { name: '编辑' }).click();
 
     // The API only returns a masked token, so the edit form must start with an
     // empty token input instead of round-tripping the mask back to the server.
     await expect(page.getByPlaceholder('渠道名称')).toHaveValue('通知机器人');
-    const tokenInput = page.getByPlaceholder('Bot Token（留空则保持不变）');
+    const tokenInput: ReturnType<typeof page.getByPlaceholder> =
+      page.getByPlaceholder('Bot Token（留空则保持不变）');
     await expect(tokenInput).toHaveValue('');
 
     await page.getByPlaceholder('渠道名称').fill('改名机器人');
     await page.getByRole('button', { name: '更新渠道' }).click();
     await expect.poll(() => api.requestsFor('PATCH', '/api/admin/channels/telegram/2').length).toBe(1);
-    const payload = requestJson(api.requestsFor('PATCH', '/api/admin/channels/telegram/2')[0]);
+    const payload: Record<string, unknown> = requestJson(
+      api.requestsFor('PATCH', '/api/admin/channels/telegram/2')[0],
+    );
     expect(payload.label).toBe('改名机器人');
     expect(payload).not.toHaveProperty('botToken');
 
@@ -301,7 +308,7 @@ test.describe('notification center', () => {
   });
 
   test('channel edit sends a replacement token when one is typed', async ({ page }) => {
-    const api = await openAdminTab(page, '通知系统');
+    const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, '通知系统');
     await page.locator('.route-row', { hasText: '通知机器人' }).getByRole('button', { name: '编辑' }).click();
     await page.getByPlaceholder('Bot Token（留空则保持不变）').fill('999:new-token');
     await page.getByRole('button', { name: '更新渠道' }).click();
@@ -314,7 +321,7 @@ test.describe('notification center', () => {
   test('channel modal close discards edit state', async ({ page }) => {
     await openAdminTab(page, '通知系统');
     await page.locator('.route-row', { hasText: '通知机器人' }).getByRole('button', { name: '编辑' }).click();
-    const editDialog = page.getByRole('dialog', { name: '编辑渠道' });
+    const editDialog: ReturnType<typeof page.getByRole> = page.getByRole('dialog', { name: '编辑渠道' });
     await expect(editDialog).toBeVisible();
     await expect(editDialog.getByPlaceholder('渠道名称')).toHaveValue('通知机器人');
 
@@ -322,7 +329,7 @@ test.describe('notification center', () => {
     await expect(editDialog).toBeHidden();
     await page.getByRole('button', { name: '添加渠道' }).click();
 
-    const createDialog = page.getByRole('dialog', { name: '添加渠道' });
+    const createDialog: ReturnType<typeof page.getByRole> = page.getByRole('dialog', { name: '添加渠道' });
     await expect(createDialog).toBeVisible();
     await expect(createDialog.getByPlaceholder('渠道名称')).toHaveValue('');
     await expect(createDialog.getByPlaceholder('Bot Token')).toBeVisible();

@@ -13,7 +13,14 @@ import { createAccountMaintenance } from './maintenance.js';
 import type { LatestTriggerOptions } from './latest-scheduler.js';
 
 let db: ChatDatabase;
-const account = {
+const account: {
+  id: string;
+  configId: string;
+  ownerUserId: string;
+  label: string;
+  profileDir: string;
+  enabled: boolean;
+} = {
   id: 'maintenance',
   configId: 'maintenance',
   ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -60,11 +67,11 @@ function fixture(triggerAll: (reason: string, options?: LatestTriggerOptions) =>
 }
 
 test('maintenance advances heartbeat freshness only after a successful sweep', async (t) => {
-  let now = 0;
+  let now: number = 0;
   t.mock.method(performance, 'now', () => now);
-  let fail = true;
-  let calls = 0;
-  const maintenance = fixture(async () => {
+  let fail: boolean = true;
+  let calls: number = 0;
+  const maintenance: ReturnType<typeof fixture> = fixture(async () => {
     calls++;
     if (fail) throw new Error('partial sweep');
   });
@@ -74,7 +81,7 @@ test('maintenance advances heartbeat freshness only after a successful sweep', a
   fail = false;
   now = 30_000;
   await maintenance.runPass();
-  const successful = maintenance.lastSuccessfulPollAt();
+  const successful: number | undefined = maintenance.lastSuccessfulPollAt();
   assert.equal(typeof successful, 'number');
   fail = true;
   now = 45_000;
@@ -84,13 +91,13 @@ test('maintenance advances heartbeat freshness only after a successful sweep', a
 });
 
 test('maintenance retains suspend recovery across a failed pass and clears it after success', async (t) => {
-  let mono = 0,
-    wall = 1_000_000;
+  let mono: number = 0,
+    wall: number = 1_000_000;
   t.mock.method(performance, 'now', () => mono);
   t.mock.method(Date, 'now', () => wall);
-  let fail = true;
+  let fail: boolean = true;
   const calls: Array<{ reason: string; capture?: boolean }> = [];
-  const maintenance = fixture(async (reason, options) => {
+  const maintenance: ReturnType<typeof fixture> = fixture(async (reason, options) => {
     calls.push({ reason, capture: options?.captureSession });
     if (fail) throw new Error('recovery failed');
   });

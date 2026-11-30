@@ -8,7 +8,7 @@ import {
   type SearchMessagesResult,
 } from '../../semantic-search/service.js';
 import type { ViewerContext } from '../context.js';
-import { createApiError, registerContractRoute } from '../contracts/common.js';
+import { createApiError, registerContractRoute, type ApiErrorBody } from '../contracts/common.js';
 import {
   findFirstMessageInRangeContract,
   getAssetsBatchContract,
@@ -47,7 +47,7 @@ function validateExpressionSearch(
   endpoint: 'messages' | 'timeline',
   rawQuery: string | undefined,
 ): ReturnType<typeof createApiError> | undefined {
-  const reject = (reason: 'blank' | 'syntax', message: string) => {
+  const reject = (reason: 'blank' | 'syntax', message: string): ApiErrorBody => {
     rootLogger.warn({ endpoint, queryLength: rawQuery?.length ?? 0, reason }, 'search query rejected');
     return createApiError('INVALID_SEARCH', message);
   };
@@ -57,7 +57,7 @@ function validateExpressionSearch(
   if (rawQuery?.trim()) {
     try {
       parseSearchQuery(rawQuery);
-    } catch (error) {
+    } catch (error: unknown) {
       if (error instanceof SearchQuerySyntaxError) return reject('syntax', error.message);
       throw error;
     }
@@ -70,8 +70,8 @@ function parseMessagePageQuery(
   range: { fromTs?: number; toTs?: number },
   defaultLimit = 100,
 ): { pageQuery: MessagePageQuery; raw: boolean; cursorScope: MessageCursorScope } {
-  const order = query.order === 'asc' ? 'asc' : 'desc';
-  const sort = query.sort === 'relevance' ? 'relevance' : 'time';
+  const order: 'asc' | 'desc' = query.order === 'asc' ? 'asc' : 'desc';
+  const sort: 'time' | 'relevance' = query.sort === 'relevance' ? 'relevance' : 'time';
   const searchMode: MessageSearchMode =
     query.searchMode === 'semantic' || query.searchMode === 'hybrid' ? query.searchMode : 'lexical';
   const pageQuery: MessagePageQuery = {
@@ -86,7 +86,7 @@ function parseMessagePageQuery(
     sort,
     searchMode,
   };
-  const cursorScope = createMessageCursorScope(
+  const cursorScope: MessageCursorScope = createMessageCursorScope(
     pageQuery,
     query.from ?? null,
     query.to ?? null,
@@ -106,14 +106,17 @@ export function registerMessagesQueryRoutes(
   context: ViewerContext,
   boundary: QueryRouteBoundary,
 ): void {
-  const db = context.db;
+  const db: typeof context.db = context.db;
   registerContractRoute<{ Querystring: MessageListQuery }>(
     app,
     resolveQueryRouteContract(boundary, searchMessagesContract),
     {},
     async (request, reply) => {
-      const query = request.query;
-      const searchError = validateExpressionSearch('messages', query.q);
+      const query: MessageListQuery = request.query;
+      const searchError: ReturnType<typeof validateExpressionSearch> = validateExpressionSearch(
+        'messages',
+        query.q,
+      );
       if (searchError) return reply.code(400).send(searchError);
       if (query.sort === 'relevance' && query.q === undefined) {
         reply.code(400);
@@ -137,12 +140,19 @@ export function registerMessagesQueryRoutes(
         reply.code(400);
         return createApiError('SEARCH_QUERY_REQUIRED', 'q is required for semantic and hybrid searchMode');
       }
-      const scope = parseAccountGroupScope(query.accountId, query.groupId);
+      const scope: ReturnType<typeof parseAccountGroupScope> = parseAccountGroupScope(
+        query.accountId,
+        query.groupId,
+      );
       if (!scope.ok) {
         reply.code(400);
         return createApiError(scope.code, scope.error);
       }
-      const range = parseDayRange(query.from, query.to, context.config.timezone);
+      const range: ReturnType<typeof parseDayRange> = parseDayRange(
+        query.from,
+        query.to,
+        context.config.timezone,
+      );
       if (!range.ok) {
         reply.code(400);
         return createApiError(range.code, range.error);
@@ -162,7 +172,7 @@ export function registerMessagesQueryRoutes(
           parsed.pageQuery,
           parsed.pageQuery.searchMode ?? 'lexical',
         );
-      } catch (error) {
+      } catch (error: unknown) {
         if (error instanceof InvalidSemanticCursorError) {
           rootLogger.warn(
             {
@@ -192,12 +202,12 @@ export function registerMessagesQueryRoutes(
         }
         throw error;
       }
-      const messages = compactMessages(
+      const messages: Record<string, unknown>[] = compactMessages(
         presentSearchRows(result.page.messages, parsed.pageQuery.search, query.includeSearchMetadata),
         parsed.raw,
       );
-      const nextCursor = encodeMessageCursor(result.page.nextCursor, parsed.cursorScope);
-      const searchTruncated = result.execution?.candidateSetTruncated === true;
+      const nextCursor: string | null = encodeMessageCursor(result.page.nextCursor, parsed.cursorScope);
+      const searchTruncated: boolean = result.execution?.candidateSetTruncated === true;
       return {
         messages,
         nextCursor,
@@ -219,11 +229,11 @@ export function registerMessagesQueryRoutes(
       config: { apiTokenScope: 'api:read' },
     },
     async (request) => {
-      const messages = await db.messages.getMessagesByKeys(
+      const messages: Record<string, unknown>[] = await db.messages.getMessagesByKeys(
         request.body.keys,
         requirePrincipal(request).userId,
       );
-      const found = new Set(
+      const found: Set<string> = new Set(
         messages.map(
           (message) =>
             `${String(message.accountId)}\0${String(message.groupId)}\0${String(message.messageId)}`,
@@ -245,8 +255,11 @@ export function registerMessagesQueryRoutes(
       config: { apiTokenScope: 'api:read' },
     },
     async (request) => {
-      const assets = await db.messages.getAssetsByKeys(request.body.keys, requirePrincipal(request).userId);
-      const found = new Set(
+      const assets: Record<string, unknown>[] = await db.messages.getAssetsByKeys(
+        request.body.keys,
+        requirePrincipal(request).userId,
+      );
+      const found: Set<string> = new Set(
         assets.map(
           (asset) =>
             `${String(asset.accountId)}\0${String(asset.groupId)}\0${String(asset.messageId)}` +
@@ -270,8 +283,15 @@ export function registerMessagesQueryRoutes(
     resolveQueryRouteContract(boundary, getMessageContextContract),
     {},
     async (request, reply) => {
-      const { accountId, groupId, messageId, before = 30, after = 30, raw } = request.query;
-      const messages = await db.messages.messageContext({
+      const {
+        accountId,
+        groupId,
+        messageId,
+        before = 30,
+        after = 30,
+        raw,
+      }: MessageContextQuery = request.query;
+      const messages: Record<string, unknown>[] = await db.messages.messageContext({
         accountId,
         groupId,
         messageId,
@@ -303,7 +323,7 @@ export function registerMessagesQueryRoutes(
         afterMessageId,
         afterMessageTime,
         senderUid,
-      } = request.query;
+      }: MessageWindowQuery = request.query;
       if (afterMessageTime !== undefined && !afterMessageId) {
         return reply
           .code(400)
@@ -338,13 +358,13 @@ export function registerMessagesQueryRoutes(
     resolveQueryRouteContract(boundary, findFirstMessageInRangeContract),
     {},
     async (request, reply) => {
-      const { accountId, groupId, from: fromDay, to: toDay } = request.query;
-      const range = parseDayRange(fromDay, toDay, context.config.timezone);
+      const { accountId, groupId, from: fromDay, to: toDay }: MessageJumpQuery = request.query;
+      const range: ReturnType<typeof parseDayRange> = parseDayRange(fromDay, toDay, context.config.timezone);
       if (!range.ok) {
         reply.code(400);
         return createApiError(range.code, range.error);
       }
-      const messageId = await db.messages.findFirstMessageInRange(
+      const messageId: string | undefined = await db.messages.findFirstMessageInRange(
         accountId,
         groupId,
         range.fromTs!,
@@ -360,20 +380,23 @@ export function registerMessagesQueryRoutes(
     resolveQueryRouteContract(boundary, getMessageTimelineContract),
     {},
     async (request, reply) => {
-      const { period, accountId, groupId, senderUid, q, from, to } = request.query;
-      const searchError = validateExpressionSearch('timeline', q);
+      const { period, accountId, groupId, senderUid, q, from, to }: MessageTimelineQuery = request.query;
+      const searchError: ReturnType<typeof validateExpressionSearch> = validateExpressionSearch(
+        'timeline',
+        q,
+      );
       if (searchError) return reply.code(400).send(searchError);
-      const scope = parseAccountGroupScope(accountId, groupId);
+      const scope: ReturnType<typeof parseAccountGroupScope> = parseAccountGroupScope(accountId, groupId);
       if (!scope.ok) {
         reply.code(400);
         return createApiError(scope.code, scope.error);
       }
-      const range = parseDayRange(from, to, context.config.timezone);
+      const range: ReturnType<typeof parseDayRange> = parseDayRange(from, to, context.config.timezone);
       if (!range.ok) {
         reply.code(400);
         return createApiError(range.code, range.error);
       }
-      const p = parseTimeBucketPeriod(period);
+      const p: 'daily' | 'weekly' | 'monthly' = parseTimeBucketPeriod(period);
       return {
         buckets: await db.messages.getMessageTimeSeries(p, accountId, groupId, {
           senderUid,

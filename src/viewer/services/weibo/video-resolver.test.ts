@@ -3,7 +3,7 @@ import { afterEach, test } from 'node:test';
 import { AssetProxyError } from './asset-proxy.js';
 import { resolveWeiboVideo } from './video-resolver.js';
 
-const originalFetch = globalThis.fetch;
+const originalFetch: typeof fetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = originalFetch;
 });
@@ -25,7 +25,7 @@ function context(found = true) {
 test('resolves the actual short-link shape and uses the redirected video ID, not the status fid', async () => {
   const calls: string[] = [];
   globalThis.fetch = async (input, init) => {
-    const url = String(input);
+    const url: string = String(input);
     calls.push(url);
     if (url.startsWith('https://t.cn/')) {
       assert.equal(new Headers(init?.headers).has('cookie'), false);
@@ -53,7 +53,12 @@ test('resolves the actual short-link shape and uses the redirected video ID, not
       },
     });
   };
-  const result = await resolveWeiboVideo(context(), 'a', 'http://t.cn/AXWeNIWW', 'owner');
+  const result: Awaited<ReturnType<typeof resolveWeiboVideo>> = await resolveWeiboVideo(
+    context(),
+    'a',
+    'http://t.cn/AXWeNIWW',
+    'owner',
+  );
   assert.deepEqual(result, {
     videoUrl: 'https://f.video.weibocdn.com/high.mp4?Expires=1',
     title: '微博视频',
@@ -65,7 +70,7 @@ test('resolves the actual short-link shape and uses the redirected video ID, not
 });
 
 test('rejects unowned accounts, arbitrary source URLs and unsafe short-link redirects before fetching them', async () => {
-  let calls = 0;
+  let calls: number = 0;
   globalThis.fetch = async () => {
     calls++;
     return new Response('', { status: 302, headers: { location: 'http://127.0.0.1/private' } });
@@ -87,7 +92,7 @@ test('rejects unowned accounts, arbitrary source URLs and unsafe short-link redi
 });
 
 test('rejects untrusted streams and oversized metadata and does not leak upstream errors', async () => {
-  const page = 'https://video.weibo.com/show?fid=1034:5351098072891420';
+  const page = 'https://video.weibo.com/show?fid=1034:5351098072891420' satisfies string;
   for (const url of ['https://evil.test/video.mp4', 'http://127.0.0.1/video.mp4', 'javascript:alert(1)']) {
     globalThis.fetch = async () =>
       Response.json({ code: '100000', data: { Component_Play_Playinfo: { urls: { HD: url } } } });

@@ -47,12 +47,13 @@ import {
   type TimeSeriesPeriod,
 } from '../contracts/admin.js';
 import type { AiAnalysisJob } from '../../db/repo/ai-analysis-jobs.js';
+import type { HistoryJobStatus } from '../../db/types.js';
 
 function parseTrashTarget(
   body: AdminTrashMutationBody,
 ): { ok: true; target: MessageTrashTarget } | { ok: false; code: string; error: string } {
-  const hasKeys = Array.isArray(body.keys) && body.keys.length > 0;
-  const hasScope = body.accountId !== undefined || body.groupId !== undefined;
+  const hasKeys: boolean = Array.isArray(body.keys) && body.keys.length > 0;
+  const hasScope: boolean = body.accountId !== undefined || body.groupId !== undefined;
   if (hasKeys && hasScope) {
     return { ok: false, code: 'AMBIGUOUS_TRASH_TARGET', error: 'provide keys or an account scope, not both' };
   }
@@ -106,7 +107,7 @@ function publicAdminAiAnalysisJob(job: AiAnalysisJob): AdminAiAnalysisJobRespons
 }
 
 export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext): void {
-  const exportJobs = getExportService(context);
+  const exportJobs: ReturnType<typeof getExportService> = getExportService(context);
   // Stats
   registerContractRoute(app, getAdminStatsContract, {}, async (request) =>
     context.db.messages.getAdminStats(requirePrincipal(request).userId),
@@ -117,8 +118,8 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     getAdminUserStatsContract,
     {},
     async (request, reply) => {
-      const { accountId, groupId } = request.query;
-      const scope = parseAccountGroupScope(accountId, groupId);
+      const { accountId, groupId }: AdminStatsScopeQuery = request.query;
+      const scope: ReturnType<typeof parseAccountGroupScope> = parseAccountGroupScope(accountId, groupId);
       if (!scope.ok) return reply.code(400).send({ code: scope.code, error: scope.error });
       if (!accountId) return { users: [] };
       return {
@@ -134,8 +135,8 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     getAdminTimeSeriesContract,
     {},
     async (request, reply) => {
-      const { period = 'daily', accountId, groupId } = request.query;
-      const scope = parseAccountGroupScope(accountId, groupId);
+      const { period = 'daily', accountId, groupId }: AdminTimeSeriesQuery = request.query;
+      const scope: ReturnType<typeof parseAccountGroupScope> = parseAccountGroupScope(accountId, groupId);
       if (!scope.ok) return reply.code(400).send({ code: scope.code, error: scope.error });
       const p: TimeSeriesPeriod = timeSeriesPeriod(period);
       return {
@@ -152,10 +153,10 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     getAdminKeywordStatsContract,
     {},
     async (request, reply) => {
-      const { keyword, period = 'daily', accountId, groupId } = request.query;
-      const scope = parseAccountGroupScope(accountId, groupId);
+      const { keyword, period = 'daily', accountId, groupId }: AdminKeywordStatsQuery = request.query;
+      const scope: ReturnType<typeof parseAccountGroupScope> = parseAccountGroupScope(accountId, groupId);
       if (!scope.ok) return reply.code(400).send({ code: scope.code, error: scope.error });
-      const normalizedKeyword = keyword?.trim() ?? '';
+      const normalizedKeyword: string = keyword?.trim() ?? '';
       if (!normalizedKeyword) {
         return reply.code(400).send({ code: 'INVALID_KEYWORD', error: 'keyword must not be blank' });
       }
@@ -180,16 +181,20 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     {},
     async (request, reply) =>
       withExportAdmission(reply, async (signal) => {
-        const resolved = resolveMessageExport(request.query, context.config.timezone);
-        if (!resolved.ok) return reply.code(400).send({ code: resolved.code, error: resolved.error });
-        const result = await buildMessageExportArtifact(
-          context,
+        const resolved: ReturnType<typeof resolveMessageExport> = resolveMessageExport(
           request.query,
-          resolved,
-          requirePrincipal(request).userId,
-          signal,
+          context.config.timezone,
         );
-        const { accountId, groupId, from, to, keyword, format = 'csv' } = request.query;
+        if (!resolved.ok) return reply.code(400).send({ code: resolved.code, error: resolved.error });
+        const result: Awaited<ReturnType<typeof buildMessageExportArtifact>> =
+          await buildMessageExportArtifact(
+            context,
+            request.query,
+            resolved,
+            requirePrincipal(request).userId,
+            signal,
+          );
+        const { accountId, groupId, from, to, keyword, format = 'csv' }: AdminExportQuery = request.query;
         rootLogger.info(
           { accountId, groupId, from, to, keyword, format, rows: result.exported.rows.length },
           'export',
@@ -205,10 +210,18 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     {},
     async (request, reply) =>
       withExportAdmission(reply, async (signal) => {
-        const { accountId, groupId, senderUid, from, to, format = 'zip', locale = 'zh-CN' } = request.query;
-        const range = parseDayRange(from, to, context.config.timezone);
+        const {
+          accountId,
+          groupId,
+          senderUid,
+          from,
+          to,
+          format = 'zip',
+          locale = 'zh-CN',
+        }: AdminUserExportQuery = request.query;
+        const range: ReturnType<typeof parseDayRange> = parseDayRange(from, to, context.config.timezone);
         if (!range.ok) return reply.code(400).send({ code: range.code, error: range.error });
-        const result = await buildUserMessagesExport(
+        const result: Awaited<ReturnType<typeof buildUserMessagesExport>> = await buildUserMessagesExport(
           context,
           {
             accountId,
@@ -284,7 +297,10 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     downloadExportJobContract,
     {},
     async (request, reply) => {
-      const result = await exportJobs.open(request.params.id, requirePrincipal(request).userId);
+      const result: Awaited<ReturnType<typeof exportJobs.open>> = await exportJobs.open(
+        request.params.id,
+        requirePrincipal(request).userId,
+      );
       if (!result)
         return reply.code(404).send({ code: 'NOT_FOUND', error: 'Export not found or unavailable' });
       return sendExportDownload(
@@ -304,9 +320,14 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     listAdminHistoryJobsContract,
     {},
     async (request) => {
-      const { accountId, status, limit = 50, offset = 0 } = request.query;
-      const ownerUserId = requirePrincipal(request).userId;
-      const [result, now, accounts, heartbeats] = await Promise.all([
+      const { accountId, status, limit = 50, offset = 0 }: AdminHistoryJobsQuery = request.query;
+      const ownerUserId: string = requirePrincipal(request).userId;
+      const [result, now, accounts, heartbeats]: [
+        Awaited<ReturnType<typeof context.db.groups.listHistoryJobsAdmin>>,
+        Awaited<ReturnType<typeof context.db.groups.currentEpoch>>,
+        Awaited<ReturnType<typeof context.db.accounts.listCrawlerAccounts>>,
+        Awaited<ReturnType<typeof context.db.heartbeats.listHeartbeats>>,
+      ] = await Promise.all([
         context.db.groups.listHistoryJobsAdmin({
           accountId,
           status,
@@ -318,12 +339,16 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
         context.db.accounts.listCrawlerAccounts(ownerUserId),
         context.db.heartbeats.listHeartbeats(),
       ]);
-      const workerHealthByAccount = buildAccountWorkerHealth(accounts, heartbeats, now);
+      const workerHealthByAccount: ReturnType<typeof buildAccountWorkerHealth> = buildAccountWorkerHealth(
+        accounts,
+        heartbeats,
+        now,
+      );
       return {
         ...result,
         jobs: result.jobs.map((job) => {
-          const workerOnline = workerHealthByAccount.get(job.accountId)?.online ?? false;
-          const runtimeStatus =
+          const workerOnline: boolean = workerHealthByAccount.get(job.accountId)?.online ?? false;
+          const runtimeStatus: HistoryJobStatus =
             !workerOnline && (job.status === 'running' || job.status === 'canceling') ? 'paused' : job.status;
           return { ...job, workerOnline, runtimeStatus };
         }),
@@ -336,10 +361,11 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     listAdminAiAnalysisJobsContract,
     {},
     async (request) => {
-      const result = await context.db.aiAnalysisJobs.listForOwner(requirePrincipal(request).userId, {
-        ...request.query,
-        previewContent: true,
-      });
+      const result: Awaited<ReturnType<typeof context.db.aiAnalysisJobs.listForOwner>> =
+        await context.db.aiAnalysisJobs.listForOwner(requirePrincipal(request).userId, {
+          ...request.query,
+          previewContent: true,
+        });
       return {
         total: result.total,
         jobs: result.jobs.map((job) => ({ ...publicAdminAiAnalysisJob(job), contentIsPreview: true })),
@@ -352,16 +378,17 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     listTrashMessagesContract,
     {},
     async (request, reply) => {
-      const { accountId, groupId, limit = 50, offset = 0 } = request.query;
-      const scope = parseAccountGroupScope(accountId, groupId);
+      const { accountId, groupId, limit = 50, offset = 0 }: AdminTrashQuery = request.query;
+      const scope: ReturnType<typeof parseAccountGroupScope> = parseAccountGroupScope(accountId, groupId);
       if (!scope.ok) return reply.code(400).send({ code: scope.code, error: scope.error });
-      const result = await context.db.messages.listDeletedMessages({
-        accountId,
-        groupId,
-        limit,
-        offset,
-        ownerUserId: requirePrincipal(request).userId,
-      });
+      const result: Awaited<ReturnType<typeof context.db.messages.listDeletedMessages>> =
+        await context.db.messages.listDeletedMessages({
+          accountId,
+          groupId,
+          limit,
+          offset,
+          ownerUserId: requirePrincipal(request).userId,
+        });
       return { messages: compactMessages(result.messages), total: result.total };
     },
   );
@@ -371,9 +398,9 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     restoreTrashMessagesContract,
     {},
     async (request, reply) => {
-      const parsed = parseTrashTarget(request.body);
+      const parsed: ReturnType<typeof parseTrashTarget> = parseTrashTarget(request.body);
       if (!parsed.ok) return reply.code(400).send({ code: parsed.code, error: parsed.error });
-      const restored = await context.db.messages.restoreDeletedMessages(
+      const restored: number = await context.db.messages.restoreDeletedMessages(
         parsed.target,
         requirePrincipal(request).userId,
       );
@@ -387,12 +414,10 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     purgeTrashMessagesContract,
     {},
     async (request, reply) => {
-      const parsed = parseTrashTarget(request.body);
+      const parsed: ReturnType<typeof parseTrashTarget> = parseTrashTarget(request.body);
       if (!parsed.ok) return reply.code(400).send({ code: parsed.code, error: parsed.error });
-      const deleted = await context.db.messages.purgeDeletedMessages(
-        parsed.target,
-        requirePrincipal(request).userId,
-      );
+      const deleted: Awaited<ReturnType<typeof context.db.messages.purgeDeletedMessages>> =
+        await context.db.messages.purgeDeletedMessages(parsed.target, requirePrincipal(request).userId);
       rootLogger.info({ deleted }, 'messages permanently purged from trash');
       return { ok: true, deleted };
     },
@@ -404,9 +429,9 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     deleteMessagesContract,
     {},
     async (request) => {
-      const { accountId } = request.params;
-      const { groupId } = request.query;
-      const deleted = await context.db.messages.deleteMessages(
+      const { accountId }: DeleteMessagesParams = request.params;
+      const { groupId }: DeleteMessagesQuery = request.query;
+      const deleted: number = await context.db.messages.deleteMessages(
         accountId,
         groupId,
         requirePrincipal(request).userId,
@@ -417,9 +442,10 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
   );
 
   registerContractRoute(app, refetchFidMetadataContract, {}, async (request) => {
-    const broken = await context.db.messages.listBrokenFidAssets({
-      ownerUserId: requirePrincipal(request).userId,
-    });
+    const broken: Awaited<ReturnType<typeof context.db.messages.listBrokenFidAssets>> =
+      await context.db.messages.listBrokenFidAssets({
+        ownerUserId: requirePrincipal(request).userId,
+      });
     const groups = new Map<string, { accountId: string; groupId: string }>();
     for (const asset of broken) {
       groups.set(`${asset.accountId}:${asset.groupId}`, {

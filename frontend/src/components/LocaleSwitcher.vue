@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import { setLocale, type AppLocale } from '../i18n';
 
-const { locale, t } = useI18n({ useScope: 'global' });
+const { locale, t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 
 function changeLocale(event: Event): void {
   setLocale((event.target as HTMLSelectElement).value as AppLocale);

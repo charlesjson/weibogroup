@@ -26,7 +26,10 @@ export async function listTrash(
   },
   signal?: AbortSignal,
 ): Promise<{ messages: TrashMessage[]; total: number }> {
-  const params = new URLSearchParams({ limit: String(options.limit), offset: String(options.offset) });
+  const params: URLSearchParams = new URLSearchParams({
+    limit: String(options.limit),
+    offset: String(options.offset),
+  });
   if (options.accountId) params.set('accountId', options.accountId);
   if (options.groupId) params.set('groupId', options.groupId);
   const response = await fetchJson<{ messages?: TrashMessage[]; total?: number }>(

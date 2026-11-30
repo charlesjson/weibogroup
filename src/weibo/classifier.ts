@@ -21,7 +21,7 @@ export interface ClassifiableMessage {
 function asNumber(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'string' && value.trim()) {
-    const parsed = Number(value);
+    const parsed: number = Number(value);
     return Number.isFinite(parsed) ? parsed : undefined;
   }
   return undefined;
@@ -43,20 +43,25 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 export function classifyMessage(message: ClassifiableMessage): MessageClassification {
-  const raw = asRecord(message.rawJson);
-  const fromUser = asRecord(raw?.from_user);
-  const senderUid = asString(message.senderUid ?? raw?.from_uid ?? fromUser?.id);
-  const senderName = asString(message.senderName ?? fromUser?.screen_name ?? fromUser?.name);
-  const subType = asNumber(message.subType ?? raw?.sub_type);
-  const content = asString(message.content ?? raw?.content);
-  const messageType = asNumber(message.messageType ?? raw?.type);
-  const template = asString(raw?.template);
-  const contentTemplate = asString(raw?.content_template);
-  const profileUrl = asString(fromUser?.profile_url);
+  const raw: Record<string, unknown> | undefined = asRecord(message.rawJson);
+  const fromUser: Record<string, unknown> | undefined = asRecord(raw?.from_user);
+  const senderUid: string = asString(message.senderUid ?? raw?.from_uid ?? fromUser?.id);
+  const senderName: string = asString(message.senderName ?? fromUser?.screen_name ?? fromUser?.name);
+  const subType: number | undefined = asNumber(message.subType ?? raw?.sub_type);
+  const content: string = asString(message.content ?? raw?.content);
+  const messageType: number | undefined = asNumber(message.messageType ?? raw?.type);
+  const template: string = asString(raw?.template);
+  const contentTemplate: string = asString(raw?.content_template);
+  const profileUrl: string = asString(fromUser?.profile_url);
 
-  const isFansGroupNoticeSender =
+  const isFansGroupNoticeSender: boolean =
     senderUid === '5394206608' || senderName === '粉丝群' || profileUrl === 'fansgroups';
-  const descriptor = describeWeiboMessage({ messageType, subType, content, rawJson: raw });
+  const descriptor: ReturnType<typeof describeWeiboMessage> = describeWeiboMessage({
+    messageType,
+    subType,
+    content,
+    rawJson: raw,
+  });
 
   // Lifecycle envelopes are notices only when their payload carries the
   // corresponding template/content shape. Numeric codes are hints: an
@@ -69,7 +74,7 @@ export function classifyMessage(message: ClassifiableMessage): MessageClassifica
   // system notice type code — even if its content or template happens to
   // contain lifecycle language.
   if (descriptor.isSystem) {
-    const hasRealSender = !isFansGroupNoticeSender && Boolean(senderUid) && Boolean(fromUser);
+    const hasRealSender: boolean = !isFansGroupNoticeSender && Boolean(senderUid) && Boolean(fromUser);
     if (hasRealSender && messageType === WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE) {
       return { isSystem: false, messageKind: 'user_message' };
     }
@@ -78,7 +83,7 @@ export function classifyMessage(message: ClassifiableMessage): MessageClassifica
 
   // Keep the sender-based fallback for callers that provide flattened fields
   // without a from_user object in rawJson (e.g. repository repairs).
-  const isFraudSafetyNotice =
+  const isFraudSafetyNotice: boolean =
     template.includes('谨防诈骗') ||
     contentTemplate.includes('谨防诈骗') ||
     content.includes('谨防诈骗') ||

@@ -1,25 +1,25 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
 import { AUTHENTICATION_REQUIRED_EVENT, localizedError } from '../utils/api';
 import { loginLocation, safeAuthenticationCallback } from '../utils/auth-continuation';
 import { useAuthSession } from './useAuthSession';
 
-const session = useAuthSession();
-const { t } = useI18n({ useScope: 'global' });
-const appVersion = __APP_VERSION__;
-const username = ref('');
-const password = ref('');
-const confirmPassword = ref('');
-const busy = ref(false);
-const error = ref('');
-const registerMode = ref(false);
+const session: ReturnType<typeof useAuthSession> = useAuthSession();
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
+const appVersion: string = __APP_VERSION__;
+const username = ref<string>('');
+const password = ref<string>('');
+const confirmPassword = ref<string>('');
+const busy = ref<boolean>(false);
+const error = ref<string>('');
+const registerMode = ref<boolean>(false);
 
-const setupRequired = computed(() => session.status.value?.setupRequired === true);
-const lazycatSetupRequired = computed(() => session.status.value?.lazycatSetupRequired === true);
-const canRegister = computed(() => session.status.value?.registrationEnabled === true);
-const actionIsRegister = computed(() => setupRequired.value || registerMode.value);
+const setupRequired = computed<boolean>(() => session.status.value?.setupRequired === true);
+const lazycatSetupRequired = computed<boolean>(() => session.status.value?.lazycatSetupRequired === true);
+const canRegister = computed<boolean>(() => session.status.value?.registrationEnabled === true);
+const actionIsRegister = computed<boolean>(() => setupRequired.value || registerMode.value);
 
 function currentRoute(): string {
   return window.location.pathname + window.location.search + window.location.hash;
@@ -59,7 +59,7 @@ async function submit(): Promise<void> {
     password.value = '';
     confirmPassword.value = '';
     continueAfterAuthentication();
-  } catch (cause) {
+  } catch (cause: unknown) {
     error.value = localizedError(cause);
   } finally {
     busy.value = false;

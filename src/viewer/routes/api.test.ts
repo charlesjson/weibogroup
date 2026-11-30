@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { access, mkdtemp, rm } from 'node:fs/promises';
-import Fastify, { type FastifyInstance } from 'fastify';
-import type { Pool } from 'pg';
+import Fastify, { type FastifyInstance, type LightMyRequestResponse } from 'fastify';
+import type { Pool, PoolClient } from 'pg';
 import fastifySwagger from '@fastify/swagger';
 import type { ChatDatabase } from '../../db/index.js';
 import { createTestDatabase } from '../../db/testing.js';
@@ -16,13 +16,18 @@ import { registerApiTokenAuthHook } from '../api-token-auth.js';
 import { AI_BEARER_SECURITY_SCHEME, createOpenApiOptions } from '../openapi.js';
 import { SemanticSearchService } from '../../semantic-search/service.js';
 import type { EmbeddingProvider } from '../../semantic-search/embedding-client.js';
-import { publishedOperations, requireOperation } from '../../testing/openapi-operations.js';
+import { publishedOperations, requireOperation, type Schema } from '../../testing/openapi-operations.js';
 import { generateSessionToken, hashSessionToken, USER_SESSION_COOKIE } from '../../auth/session.js';
 import { BOOTSTRAP_OWNER_ID } from '../../db/repo/auth.js';
 import { stageAccountProfileDirectory } from '../../services/account-profile.js';
 import { buildRuleMatch } from '../../notify/rules.js';
+import type { MatcherRule } from '../../db/repo/rules.js';
+import type { HistoryJobRecord } from '../../db/types.js';
+import type { ExportJob } from '../../exports/types.js';
+import type { ApiAccount, ApiGroup, ApiUserProfile } from '../../types.js';
+import type { ExportService } from '../services/export-service.js';
 
-const originalFetch = globalThis.fetch;
+const originalFetch: typeof fetch = globalThis.fetch;
 
 // Minimal config for a headless API test (no browser / redis).
 const config = {
@@ -111,13 +116,13 @@ describe('viewer API + OpenAPI', () => {
     });
     app = Fastify({ ajv: { customOptions: { removeAdditional: false } } });
     await app.register(fastifySwagger, createOpenApiOptions());
-    const sessionToken = generateSessionToken();
+    const sessionToken: string = generateSessionToken();
     await db.auth.createSession({
       userId: BOOTSTRAP_OWNER_ID,
       tokenHash: hashSessionToken(sessionToken),
       expiresAt: Math.floor(Date.now() / 1000) + 3600,
     });
-    const defaultSessionCookie = `${USER_SESSION_COOKIE}=${sessionToken}`;
+    const defaultSessionCookie: string = `${USER_SESSION_COOKIE}=${sessionToken}`;
     app.addHook('onRequest', async (request) => {
       if (request.headers['x-test-no-auto-auth'] === '1') return;
       if (request.url.startsWith('/api/v1/') && request.headers.authorization === undefined) {
@@ -159,9 +164,9 @@ describe('viewer API + OpenAPI', () => {
   });
 
   async function createAlertEvent(suffix: string): Promise<number> {
-    const accountId = `api-acc-${suffix}`;
-    const groupId = `api-grp-${suffix}`;
-    const messageId = `api-msg-${suffix}`;
+    const accountId: string = `api-acc-${suffix}`;
+    const groupId: string = `api-grp-${suffix}`;
+    const messageId: string = `api-msg-${suffix}`;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -185,7 +190,8 @@ describe('viewer API + OpenAPI', () => {
       source: 'api-test',
       payloadJson: JSON.stringify({ content: 'apple banana', messageTime: 100 }),
     });
-    const [event] = await db.alerts.claimPendingAlertEvents(1);
+    const [event]: Awaited<ReturnType<typeof db.alerts.claimPendingAlertEvents>> =
+      await db.alerts.claimPendingAlertEvents(1);
     assert.ok(event);
     return event.id;
   }
@@ -198,9 +204,10 @@ describe('viewer API + OpenAPI', () => {
       profileDir: `/tmp/${accountId}`,
     });
     await db.groups.upsertGroup(accountId, groupId, 'Paused Job Group');
-    const job = await db.groups.enqueueBackfillJob(accountId, groupId);
-    const owner = `${workerKey}-owner`;
-    const claimed = await db.groups.claimDueHistoryJob(accountId, owner, 120);
+    const job: HistoryJobRecord = await db.groups.enqueueBackfillJob(accountId, groupId);
+    const owner: string = `${workerKey}-owner`;
+    const claimed: Awaited<ReturnType<typeof db.groups.claimDueHistoryJob>> =
+      await db.groups.claimDueHistoryJob(accountId, owner, 120);
     assert.equal(claimed?.id, job.id);
     assert.ok(claimed);
     assert.equal(
@@ -221,7 +228,7 @@ describe('viewer API + OpenAPI', () => {
 
   test('OpenAPI spec exposes canonical v1 query routes', () => {
     const spec = app.swagger() as { paths: Record<string, unknown> };
-    const paths = Object.keys(spec.paths);
+    const paths: string[] = Object.keys(spec.paths);
     assert.ok(paths.includes('/api/v1/accounts'), 'v1 accounts documented');
     assert.ok(paths.includes('/api/v1/messages'), 'v1 messages documented');
     assert.ok(!paths.includes('/api/v1/crawl-status'), 'crawler status is admin-gated, not public v1');
@@ -253,7 +260,7 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('OpenAPI publishes operation semantics for external clients', () => {
-    const operations = publishedOperations(app);
+    const operations: ReturnType<typeof publishedOperations> = publishedOperations(app);
     for (const name of ['getUsersBatch', 'getMessagesBatch', 'getAssetsBatch']) {
       assert.equal(requireOperation(operations, name)['x-mcp-read-only'], true);
     }
@@ -262,15 +269,15 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('member nickname lookup filters before paging, counts only matches and escapes SQL wildcard characters', async () => {
-    const accountId = 'nickname-lookup-account';
-    const groupId = 'nickname-lookup-group';
+    const accountId = 'nickname-lookup-account' satisfies string;
+    const groupId = 'nickname-lookup-group' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
       profileDir: '/tmp/nickname-lookup',
     });
     await db.groups.upsertGroup(accountId, groupId, 'Lookup');
-    const profiles = [
+    const profiles: { uid: string; screenName: string }[] = [
       { uid: 'nickname-u1', screenName: '阿尼亚' },
       { uid: 'nickname-u2', screenName: '阿尼亚是安妮亞' },
       { uid: 'nickname-u3', screenName: 'literal%_name' },
@@ -284,16 +291,16 @@ describe('viewer API + OpenAPI', () => {
       groupId,
       profiles.map((profile) => profile.uid),
     );
-    const memberUrl = `/api/v1/accounts/${accountId}/groups/${groupId}/members`;
-    const first = await app.inject({
+    const memberUrl: '/api/v1/accounts/nickname-lookup-account/groups/nickname-lookup-group/members' = `/api/v1/accounts/${accountId}/groups/${groupId}/members`;
+    const first: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `${memberUrl}?q=${encodeURIComponent('阿尼亚')}&limit=1`,
     });
     assert.equal(first.statusCode, 200);
-    const page = first.json();
+    const page: { members: ApiUserProfile[]; total: number } = first.json();
     assert.equal(page.total, 2);
     assert.equal(page.members.length, 1);
-    const second = (
+    const second: { members: ApiUserProfile[]; total: number } = (
       await app.inject({
         method: 'GET',
         url: `${memberUrl}?q=${encodeURIComponent('阿尼亚')}&limit=1&offset=1`,
@@ -301,7 +308,7 @@ describe('viewer API + OpenAPI', () => {
     ).json();
     assert.equal(second.total, 2);
     assert.notEqual(second.members[0].uid, page.members[0].uid);
-    const literal = (
+    const literal: { members: ApiUserProfile[]; total: number } = (
       await app.inject({ method: 'GET', url: `${memberUrl}?q=${encodeURIComponent('%_')}` })
     ).json();
     assert.deepEqual(
@@ -309,9 +316,11 @@ describe('viewer API + OpenAPI', () => {
       ['nickname-u3'],
     );
     assert.equal(literal.total, 1);
-    const byUid = (await app.inject({ method: 'GET', url: `${memberUrl}?q=NICKNAME-U4` })).json();
+    const byUid: { members: ApiUserProfile[]; total: number } = (
+      await app.inject({ method: 'GET', url: `${memberUrl}?q=NICKNAME-U4` })
+    ).json();
     assert.equal(byUid.members[0].uid, 'nickname-u4');
-    const users = (
+    const users: { users: ApiUserProfile[]; total: number } = (
       await app.inject({ method: 'GET', url: `/api/v1/users?q=${encodeURIComponent('阿尼亚')}` })
     ).json();
     assert.equal(users.total, 2);
@@ -319,12 +328,12 @@ describe('viewer API + OpenAPI', () => {
       users.users.some((user: { uid: string }) => user.uid === 'nickname-hidden'),
       false,
     );
-    const blank = await app.inject({ method: 'GET', url: `${memberUrl}?q=%20%20` });
+    const blank: LightMyRequestResponse = await app.inject({ method: 'GET', url: `${memberUrl}?q=%20%20` });
     assert.equal(blank.statusCode, 400);
   });
 
   test('group-name discovery works across accounts and binds cursors to the name filter', async () => {
-    const accountId = 'group-lookup-account';
+    const accountId = 'group-lookup-account' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -333,16 +342,18 @@ describe('viewer API + OpenAPI', () => {
     await db.groups.upsertGroup(accountId, 'find-g1', 'Lookup Alpha');
     await db.groups.upsertGroup(accountId, 'find-g2', 'Lookup Beta');
     await db.groups.upsertGroup(accountId, 'find-g3', 'Other group');
-    const first = (await app.inject({ method: 'GET', url: '/api/v1/groups?q=lookup&limit=1' })).json();
+    const first: { groups: ApiGroup[]; nextCursor: string | null } = (
+      await app.inject({ method: 'GET', url: '/api/v1/groups?q=lookup&limit=1' })
+    ).json();
     assert.equal(first.groups.length, 1);
     assert.equal(first.groups[0].accountId, accountId);
     assert.ok(first.nextCursor);
-    const next = (
+    const next: { groups: ApiGroup[]; nextCursor: string | null } = (
       await app.inject({ method: 'GET', url: `/api/v1/groups?q=LOOKUP&limit=1&cursor=${first.nextCursor}` })
     ).json();
     assert.equal(next.groups.length, 1);
     assert.notEqual(next.groups[0].groupId, first.groups[0].groupId);
-    const changed = await app.inject({
+    const changed: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/v1/groups?q=other&cursor=${first.nextCursor}`,
     });
@@ -398,46 +409,47 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('describes OpenAPI output fields that control time and completeness claims', () => {
-    const operations = publishedOperations(app);
-    const outputOf = (name: string) => {
-      const schema = requireOperation(operations, name).responses['200'].content?.['application/json']
-        ?.schema;
+    const operations: ReturnType<typeof publishedOperations> = publishedOperations(app);
+    const outputOf = (name: string): Schema => {
+      const schema: Schema | undefined = requireOperation(operations, name).responses['200'].content?.[
+        'application/json'
+      ]?.schema;
       assert.ok(schema, name);
       return schema;
     };
-    const groupOutput = outputOf('listGroups').properties!;
-    const groupItem = groupOutput.groups.items!;
-    const groupFields = groupItem.properties!;
+    const groupOutput: Record<string, Schema> = outputOf('listGroups').properties!;
+    const groupItem: Schema = groupOutput.groups.items!;
+    const groupFields: Record<string, Schema> = groupItem.properties!;
     assert.match(String(groupFields.hasOpenGap.description ?? ''), /incomplete|gap/iu);
     assert.match(String(groupFields.openGapCount.description ?? ''), /unfilled|gap/iu);
     assert.match(String(groupFields.messageCount.description ?? ''), /archived.*incomplete/iu);
     assert.match(String(groupFields.firstMessageTime.description ?? ''), /Unix.*seconds.*not proof/iu);
     assert.match(String(groupFields.lastMessageTime.description ?? ''), /Unix.*seconds.*not proof/iu);
 
-    const messageOutput = outputOf('searchMessages').properties!;
-    const messageItem = messageOutput.messages.items!;
-    const messageFields = messageItem.properties!;
+    const messageOutput: Record<string, Schema> = outputOf('searchMessages').properties!;
+    const messageItem: Schema = messageOutput.messages.items!;
+    const messageFields: Record<string, Schema> = messageItem.properties!;
     assert.match(String(messageFields.messageTime.description ?? ''), /Unix.*seconds/iu);
     assert.match(String(messageOutput.nextCursor.description ?? ''), /null.*complete/iu);
     assert.match(String(messageOutput.search.description ?? ''), /fallback/iu);
 
-    const membersOutput = outputOf('listGroupMembers').properties!;
+    const membersOutput: Record<string, Schema> = outputOf('listGroupMembers').properties!;
     assert.match(String(membersOutput.total.description ?? ''), /scraped profiles/iu);
   });
 
   test('documents query selection and pagination on OpenAPI operations', () => {
-    const operations = publishedOperations(app);
-    const search = requireOperation(operations, 'searchMessages');
+    const operations: ReturnType<typeof publishedOperations> = publishedOperations(app);
+    const search: ReturnType<typeof requireOperation> = requireOperation(operations, 'searchMessages');
     assert.match(search.description ?? '', /one page.*nextCursor as cursor/iu);
     assert.match(search.description ?? '', /raw=0/iu);
     assert.match(search.description ?? '', /hasOpenGap/iu);
-    const parameter = (name: string) =>
+    const parameter = (name: string): string =>
       search.parameters?.find((item) => item.name === name)?.description ?? '';
     assert.match(parameter('order'), /relevance.*desc/iu);
     assert.match(parameter('raw'), /string.*0.*1/iu);
     assert.match(requireOperation(operations, 'getMessageWindow').description, /not.*nextCursor/iu);
     assert.match(requireOperation(operations, 'getKeywordStats').description, /getMessageTimeline/iu);
-    const batch = requireOperation(operations, 'getMessagesBatch');
+    const batch: ReturnType<typeof requireOperation> = requireOperation(operations, 'getMessagesBatch');
     assert.match(
       batch.requestBody?.content['application/json'].schema.properties?.raw.description ?? '',
       /boolean/iu,
@@ -475,7 +487,7 @@ describe('viewer API + OpenAPI', () => {
       components?: { securitySchemes?: Record<string, Record<string, unknown>> };
       paths: Record<string, Record<string, Operation>>;
     };
-    const paths = Object.keys(spec.paths);
+    const paths: string[] = Object.keys(spec.paths);
     assert.ok(
       paths.every((path) => path.startsWith('/api/v1/')),
       'admin/legacy routes are hidden',
@@ -504,9 +516,11 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(spec.servers?.[0]?.url, '/');
     assert.equal(spec.components?.securitySchemes?.[AI_BEARER_SECURITY_SCHEME]?.scheme, 'bearer');
 
-    const operations = Object.values(spec.paths).flatMap((path) => Object.values(path));
+    const operations: (typeof spec.paths)[string][string][] = Object.values(spec.paths).flatMap((path) =>
+      Object.values(path),
+    );
     assert.equal(operations.length, 53, 'AI OpenAPI includes unread message reads');
-    const operationIds = operations.map((operation) => operation.operationId);
+    const operationIds: (string | undefined)[] = operations.map((operation) => operation.operationId);
     assert.ok(
       operationIds.every(
         (operationId): operationId is string => typeof operationId === 'string' && operationId.length > 0,
@@ -577,7 +591,7 @@ describe('viewer API + OpenAPI', () => {
     ] as const) {
       assert.ok(
         operations.every((operation) => {
-          const example = operation.responses?.[status]?.content?.['application/json']?.example;
+          const example: unknown = operation.responses?.[status]?.content?.['application/json']?.example;
           return isRecord(example) && example.code === code;
         }),
         `all AI ${status} responses include a representative ${code} example`,
@@ -602,7 +616,8 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(parameterDefault(spec.paths['/api/v1/messages']?.get, 'raw'), '0');
     assert.equal(parameterDefault(spec.paths['/api/v1/messages/timeline']?.get, 'period'), 'daily');
 
-    const messageOperation = spec.paths['/api/v1/messages']?.get;
+    const messageOperation: (typeof spec.paths)[string]['get'] | undefined =
+      spec.paths['/api/v1/messages']?.get;
     const messageEnvelope = messageOperation?.responses?.['200']?.content?.['application/json']?.schema as
       | {
           required?: string[];
@@ -647,9 +662,9 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('GET /api/v1/accounts returns an array envelope', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/v1/accounts' });
+    const res: LightMyRequestResponse = await app.inject({ method: 'GET', url: '/api/v1/accounts' });
     assert.equal(res.statusCode, 200);
-    const body = res.json();
+    const body: { accounts: ApiAccount[]; nextCursor: string | null } = res.json();
     assert.ok(Array.isArray(body.accounts));
     assert.ok('nextCursor' in body);
     for (const account of body.accounts) {
@@ -657,7 +672,7 @@ describe('viewer API + OpenAPI', () => {
       assert.equal('configId' in account, false);
     }
 
-    const ui = await app.inject({ method: 'GET', url: '/api/ui/accounts' });
+    const ui: LightMyRequestResponse = await app.inject({ method: 'GET', url: '/api/ui/accounts' });
     assert.equal(ui.statusCode, 200);
     for (const account of ui.json().accounts) {
       assert.equal('profileDir' in account, false);
@@ -666,12 +681,14 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('unexpected API failures return a stable error without leaking internals', async () => {
-    const listAccountsPage = db.accounts.listAccountsPage.bind(db.accounts);
+    const listAccountsPage: typeof db.accounts.listAccountsPage = db.accounts.listAccountsPage.bind(
+      db.accounts,
+    );
     db.accounts.listAccountsPage = async () => {
       throw new Error('sensitive SQL query and connection details');
     };
     try {
-      const response = await app.inject({ method: 'GET', url: '/api/v1/accounts' });
+      const response: LightMyRequestResponse = await app.inject({ method: 'GET', url: '/api/v1/accounts' });
       assert.equal(response.statusCode, 500);
       assert.deepEqual(response.json(), {
         code: 'INTERNAL_ERROR',
@@ -684,13 +701,13 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('chat search reports a temporary pool checkout timeout and recovers after a slot is free', async () => {
-    const pool = (db as unknown as { pool: Pool }).pool;
-    const previousTimeout = pool.options.connectionTimeoutMillis;
-    const held = await pool.connect(); // This fixture has a single connection.
-    const url = '/api/ui/messages?' + new URLSearchParams({ q: 'from:tombkeeper 夏天' });
+    const pool: Pool = (db as unknown as { pool: Pool }).pool;
+    const previousTimeout: number | undefined = pool.options.connectionTimeoutMillis;
+    const held: PoolClient = await pool.connect(); // This fixture has a single connection.
+    const url: string = '/api/ui/messages?' + new URLSearchParams({ q: 'from:tombkeeper 夏天' });
     try {
       pool.options.connectionTimeoutMillis = 50;
-      const busy = await app.inject({ method: 'GET', url });
+      const busy: LightMyRequestResponse = await app.inject({ method: 'GET', url });
       assert.equal(busy.statusCode, 503);
       assert.equal(busy.json().code, 'DATABASE_UNAVAILABLE');
       assert.equal(busy.headers['retry-after'], '1');
@@ -702,42 +719,46 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('API tokens are one-time secrets with list, auth, revoke and destroy lifecycle', async () => {
-    const created = await app.inject({
+    const created: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/api-tokens',
       payload: { name: 'AI read token', scopes: ['api:read'] },
     });
     assert.equal(created.statusCode, 201);
-    const createdBody = jsonObject(created);
+    const createdBody: Record<string, unknown> = jsonObject(created);
     assert.equal(typeof createdBody.token, 'string');
     const secret = createdBody.token as string;
     assert.match(secret, /^wg_ai_[A-Za-z0-9_-]{43}$/);
     assert.ok(isRecord(createdBody.record));
-    const record = createdBody.record;
+    const record: Record<string, unknown> = createdBody.record;
     assert.equal(typeof record.id, 'number');
     const tokenId = record.id as number;
 
-    const stored = await db.apiTokens.findByHash(hashApiToken(secret));
+    const stored: Awaited<ReturnType<typeof db.apiTokens.findByHash>> = await db.apiTokens.findByHash(
+      hashApiToken(secret),
+    );
     assert.ok(stored);
     assert.equal(stored.tokenHash, hashApiToken(secret));
     assert.notEqual(stored.tokenHash, secret);
 
-    const listed = await app.inject({ method: 'GET', url: '/api/admin/api-tokens' });
+    const listed: LightMyRequestResponse = await app.inject({ method: 'GET', url: '/api/admin/api-tokens' });
     assert.equal(listed.statusCode, 200);
-    const listedTokens = jsonRows(jsonObject(listed).tokens);
-    const listedToken = listedTokens.find((entry) => entry.id === tokenId);
+    const listedTokens: Record<string, unknown>[] = jsonRows(jsonObject(listed).tokens);
+    const listedToken: Record<string, unknown> | undefined = listedTokens.find(
+      (entry) => entry.id === tokenId,
+    );
     assert.ok(listedToken);
     assert.equal(listedToken.prefix, apiTokenPrefix(secret));
     assert.ok(!('token' in listedToken));
     assert.ok(!('tokenHash' in listedToken));
 
-    const authenticated = await app.inject({
+    const authenticated: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/v1/accounts',
       headers: { authorization: `Bearer ${secret}` },
     });
     assert.equal(authenticated.statusCode, 200);
-    const afterUse = jsonRows(
+    const afterUse: Record<string, unknown> | undefined = jsonRows(
       jsonObject(
         await app.inject({
           method: 'GET',
@@ -751,7 +772,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(afterUse.errorCount, 0);
     assert.equal(afterUse.lastStatusCode, 200);
 
-    const insufficientScope = await app.inject({
+    const insufficientScope: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/v1/test-write',
       headers: { authorization: `Bearer ${secret}` },
@@ -759,38 +780,38 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(insufficientScope.statusCode, 403);
     assert.equal(insufficientScope.json().code, 'API_TOKEN_SCOPE_REQUIRED');
 
-    const invalid = await app.inject({
+    const invalid: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/v1/accounts',
       headers: { authorization: 'Bearer wg_ai_invalid' },
     });
     assert.equal(invalid.statusCode, 401);
 
-    const revoked = await app.inject({
+    const revoked: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: `/api/admin/api-tokens/${tokenId}/revoke`,
     });
     assert.equal(revoked.statusCode, 200);
     assert.equal(jsonObject(revoked).status, 'revoked');
-    const afterRevoke = await app.inject({
+    const afterRevoke: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/v1/accounts',
       headers: { authorization: `Bearer ${secret}` },
     });
     assert.equal(afterRevoke.statusCode, 401);
 
-    const audit = await app.inject({
+    const audit: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/api-tokens/${tokenId}/audit?limit=10`,
     });
     assert.equal(audit.statusCode, 200);
-    const auditBody = jsonObject(audit);
+    const auditBody: Record<string, unknown> = jsonObject(audit);
     assert.equal(auditBody.total, 3);
     assert.ok(isRecord(auditBody.token));
     assert.equal(auditBody.token.requestCount, 3);
     assert.equal(auditBody.token.errorCount, 2);
     assert.equal(auditBody.token.lastStatusCode, 401);
-    const auditLogs = jsonRows(auditBody.logs);
+    const auditLogs: Record<string, unknown>[] = jsonRows(auditBody.logs);
     assert.deepEqual(
       auditLogs.map((entry) => entry.statusCode),
       [401, 403, 200],
@@ -804,7 +825,7 @@ describe('viewer API + OpenAPI', () => {
       ['API_TOKEN_REVOKED', 'API_TOKEN_SCOPE_REQUIRED', undefined],
     );
 
-    const errorAudit = await app.inject({
+    const errorAudit: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/api-tokens/${tokenId}/audit?outcome=error&limit=1&offset=1`,
     });
@@ -812,14 +833,14 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(jsonObject(errorAudit).total, 2);
     assert.equal(jsonRows(jsonObject(errorAudit).logs)[0]?.errorCode, 'API_TOKEN_SCOPE_REQUIRED');
 
-    const invalidAuditRange = await app.inject({
+    const invalidAuditRange: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/api-tokens/${tokenId}/audit?from=20&to=10`,
     });
     assert.equal(invalidAuditRange.statusCode, 400);
     assert.equal(invalidAuditRange.json().code, 'INVALID_AUDIT_RANGE');
 
-    const listedAfterRevoke = jsonRows(
+    const listedAfterRevoke: Record<string, unknown> | undefined = jsonRows(
       jsonObject(
         await app.inject({
           method: 'GET',
@@ -831,12 +852,12 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(listedAfterRevoke.status, 'revoked');
     assert.equal(typeof listedAfterRevoke.revokedAt, 'number');
 
-    const destroyed = await app.inject({
+    const destroyed: LightMyRequestResponse = await app.inject({
       method: 'DELETE',
       url: `/api/admin/api-tokens/${tokenId}`,
     });
     assert.equal(destroyed.statusCode, 204);
-    const afterDestroy = jsonRows(
+    const afterDestroy: Record<string, unknown>[] = jsonRows(
       jsonObject(
         await app.inject({
           method: 'GET',
@@ -848,7 +869,7 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('API token auth always rejects missing tokens and rejects expired tokens', async () => {
-    const protectedApp = Fastify();
+    const protectedApp = Fastify() satisfies FastifyInstance;
     registerApiTokenAuthHook(protectedApp, { db });
     protectedApp.get('/api/v1/probe', async () => ({ ok: true }));
     protectedApp.post('/api/v1/probe', async () => ({ ok: true }));
@@ -857,11 +878,14 @@ describe('viewer API + OpenAPI', () => {
     }));
     await protectedApp.ready();
     try {
-      const missing = await protectedApp.inject({ method: 'GET', url: '/api/v1/probe' });
+      const missing: LightMyRequestResponse = await protectedApp.inject({
+        method: 'GET',
+        url: '/api/v1/probe',
+      });
       assert.equal(missing.statusCode, 401);
       assert.equal(missing.json().code, 'API_TOKEN_REQUIRED');
 
-      const expiredSecret = generateApiToken();
+      const expiredSecret: string = generateApiToken();
       await db.apiTokens.create({
         ownerUserId: BOOTSTRAP_OWNER_ID,
         name: 'Expired token',
@@ -870,7 +894,7 @@ describe('viewer API + OpenAPI', () => {
         scopes: ['api:read'],
         expiresAt: Math.floor(Date.now() / 1000) - 1,
       });
-      const expired = await protectedApp.inject({
+      const expired: LightMyRequestResponse = await protectedApp.inject({
         method: 'GET',
         url: '/api/v1/probe',
         headers: { authorization: `Bearer ${expiredSecret}` },
@@ -878,7 +902,7 @@ describe('viewer API + OpenAPI', () => {
       assert.equal(expired.statusCode, 401);
       assert.equal(expired.json().code, 'API_TOKEN_EXPIRED');
 
-      const readSecret = generateApiToken();
+      const readSecret: string = generateApiToken();
       await db.apiTokens.create({
         ownerUserId: BOOTSTRAP_OWNER_ID,
         name: 'Read batch token',
@@ -886,14 +910,14 @@ describe('viewer API + OpenAPI', () => {
         prefix: apiTokenPrefix(readSecret),
         scopes: ['api:read'],
       });
-      const readPost = await protectedApp.inject({
+      const readPost: LightMyRequestResponse = await protectedApp.inject({
         method: 'POST',
         url: '/api/v1/probe-read',
         headers: { authorization: `Bearer ${readSecret}` },
       });
       assert.equal(readPost.statusCode, 200);
 
-      const writeSecret = generateApiToken();
+      const writeSecret: string = generateApiToken();
       await db.apiTokens.create({
         ownerUserId: BOOTSTRAP_OWNER_ID,
         name: 'Write token',
@@ -901,7 +925,7 @@ describe('viewer API + OpenAPI', () => {
         prefix: apiTokenPrefix(writeSecret),
         scopes: ['api:write'],
       });
-      const write = await protectedApp.inject({
+      const write: LightMyRequestResponse = await protectedApp.inject({
         method: 'POST',
         url: '/api/v1/probe',
         headers: { authorization: `Bearer ${writeSecret}` },
@@ -914,26 +938,35 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('legacy public query aliases are removed', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/accounts' });
+    const res: LightMyRequestResponse = await app.inject({ method: 'GET', url: '/api/accounts' });
     assert.equal(res.statusCode, 404);
-    const groupsRes = await app.inject({ method: 'GET', url: '/api/accounts/a/groups' });
+    const groupsRes: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: '/api/accounts/a/groups',
+    });
     assert.equal(groupsRes.statusCode, 404);
-    const searchRes = await app.inject({ method: 'GET', url: '/api/v1/messages/search?q=x' });
+    const searchRes: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: '/api/v1/messages/search?q=x',
+    });
     assert.equal(searchRes.statusCode, 404);
-    const timeseriesRes = await app.inject({ method: 'GET', url: '/api/v1/analytics/timeseries' });
+    const timeseriesRes: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: '/api/v1/analytics/timeseries',
+    });
     assert.equal(timeseriesRes.statusCode, 404);
   });
 
   test('GET /api/v1/messages accepts filters and returns messages array', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/v1/messages?limit=5' });
+    const res: LightMyRequestResponse = await app.inject({ method: 'GET', url: '/api/v1/messages?limit=5' });
     assert.equal(res.statusCode, 200);
     assert.ok(Array.isArray(res.json().messages));
     assert.ok('nextCursor' in res.json());
   });
 
   test('GET /api/v1/messages preserves structured quote data', async () => {
-    const accountId = 'api-quote-account';
-    const groupId = 'api-quote-group';
+    const accountId = 'api-quote-account' satisfies string;
+    const groupId = 'api-quote-group' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -958,18 +991,18 @@ describe('viewer API + OpenAPI', () => {
       rawJson: {},
     });
 
-    const response = await app.inject({
+    const response: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/v1/messages?accountId=${accountId}&groupId=${groupId}&limit=5`,
     });
     assert.equal(response.statusCode, 200, response.body);
-    const message = response.json().messages[0];
+    const message: { quote: { messageId: string; nested: { text: string } } } = response.json().messages[0];
     assert.equal(message.quote.messageId, '1');
     assert.equal(message.quote.nested.text, 'original');
   });
 
   test('GET /api/v1/messages accepts a date range', async () => {
-    const res = await app.inject({
+    const res: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/v1/messages?from=2026-01-01&to=2026-01-31&senderUid=u1',
     });
@@ -978,7 +1011,7 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('account and group listings use opaque keyset cursors without duplicates', async () => {
-    const accountId = 'api-page-account';
+    const accountId = 'api-page-account' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -1000,9 +1033,12 @@ describe('viewer API + OpenAPI', () => {
     const seenGroups: string[] = [];
     let groupCursor: string | null = null;
     do {
-      const params = new URLSearchParams({ accountId, limit: '1' });
+      const params: URLSearchParams = new URLSearchParams({ accountId, limit: '1' });
       if (groupCursor) params.set('cursor', groupCursor);
-      const response = await app.inject({ method: 'GET', url: `/api/v1/groups?${params}` });
+      const response: LightMyRequestResponse = await app.inject({
+        method: 'GET',
+        url: `/api/v1/groups?${params}`,
+      });
       assert.equal(response.statusCode, 200);
       seenGroups.push(
         ...response.json().groups.map((group: Record<string, unknown>) => String(group.groupId)),
@@ -1011,18 +1047,24 @@ describe('viewer API + OpenAPI', () => {
     } while (groupCursor);
     assert.deepEqual(seenGroups, ['page-a', 'page-b', 'page-c']);
 
-    const firstAccounts = await app.inject({ method: 'GET', url: '/api/v1/accounts?limit=1' });
+    const firstAccounts: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: '/api/v1/accounts?limit=1',
+    });
     assert.equal(firstAccounts.statusCode, 200);
     assert.equal(firstAccounts.json().accounts.length, 1);
     assert.equal(typeof firstAccounts.json().nextCursor, 'string');
-    const invalid = await app.inject({ method: 'GET', url: '/api/v1/accounts?cursor=not-a-cursor' });
+    const invalid: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: '/api/v1/accounts?cursor=not-a-cursor',
+    });
     assert.equal(invalid.statusCode, 400);
     assert.equal(invalid.json().code, 'INVALID_CURSOR');
   });
 
   test('shared-card search highlights use the payload before ordinary responses omit raw JSON', async () => {
-    const accountId = 'api-shared-media-account';
-    const groupId = 'api-shared-media-group';
+    const accountId = 'api-shared-media-account' satisfies string;
+    const groupId = 'api-shared-media-group' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -1038,10 +1080,18 @@ describe('viewer API + OpenAPI', () => {
       rawJson: { url_objects: [{ info: { url_long: 'https://example.com/share' } }] },
     });
     for (const raw of ['0', '1']) {
-      const query = new URLSearchParams({ accountId, groupId, q: '(msgtype:hongbao AND foo) OR bar', raw });
-      const response = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
+      const query: URLSearchParams = new URLSearchParams({
+        accountId,
+        groupId,
+        q: '(msgtype:hongbao AND foo) OR bar',
+        raw,
+      });
+      const response: LightMyRequestResponse = await app.inject({
+        method: 'GET',
+        url: `/api/v1/messages?${query}`,
+      });
       assert.equal(response.statusCode, 200);
-      const row = response.json().messages[0];
+      const row: { search: { highlights: Record<string, unknown>[] } } = response.json().messages[0];
       assert.deepEqual(
         row.search.highlights.map((hit: Record<string, unknown>) => hit.matchedText),
         ['bar'],
@@ -1051,8 +1101,8 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('message search returns relevance, snippet and structured highlights with a stable cursor', async () => {
-    const accountId = 'api-ranked-search-account';
-    const groupId = 'api-ranked-search-group';
+    const accountId = 'api-ranked-search-account' satisfies string;
+    const groupId = 'api-ranked-search-group' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -1074,17 +1124,21 @@ describe('viewer API + OpenAPI', () => {
       });
     }
 
-    const query = new URLSearchParams({
+    const query: URLSearchParams = new URLSearchParams({
       accountId,
       groupId,
       q: 'incident report',
       sort: 'relevance',
       limit: '1',
     });
-    const first = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
+    const first: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: `/api/v1/messages?${query}`,
+    });
     assert.equal(first.statusCode, 200);
     assert.equal(first.json().messages.length, 1);
-    const match = first.json().messages[0].search;
+    const match: { score: number; snippet: string; highlights: Record<string, unknown>[] } =
+      first.json().messages[0].search;
     assert.equal(typeof match.score, 'number');
     assert.match(match.snippet, /incident report/);
     assert.ok(
@@ -1096,31 +1150,40 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(typeof first.json().nextCursor, 'string');
 
     query.set('includeSearchMetadata', 'false');
-    const lean = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
+    const lean: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: `/api/v1/messages?${query}`,
+    });
     assert.equal(lean.statusCode, 200);
     assert.equal(lean.json().messages[0].search, undefined);
     assert.equal(lean.json().messages[0].messageId, first.json().messages[0].messageId);
     assert.equal(lean.json().nextCursor, first.json().nextCursor);
     assert.deepEqual(lean.json().search, first.json().search);
     assert.deepEqual(lean.json().pagination, first.json().pagination);
-    const invalidMetadata = await app.inject({
+    const invalidMetadata: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/v1/messages?${new URLSearchParams({ ...Object.fromEntries(query), includeSearchMetadata: 'invalid' })}`,
     });
     assert.equal(invalidMetadata.statusCode, 400);
 
     query.set('cursor', first.json().nextCursor);
-    const second = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
+    const second: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: `/api/v1/messages?${query}`,
+    });
     assert.equal(second.statusCode, 200);
     assert.equal(second.json().messages.length, 1);
     assert.notEqual(second.json().messages[0].messageId, first.json().messages[0].messageId);
     assert.equal(second.json().nextCursor, null);
 
-    const missingQuery = await app.inject({ method: 'GET', url: '/api/v1/messages?sort=relevance' });
+    const missingQuery: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: '/api/v1/messages?sort=relevance',
+    });
     assert.equal(missingQuery.statusCode, 400);
     assert.equal(missingQuery.json().code, 'SEARCH_QUERY_REQUIRED');
 
-    const fallback = await app.inject({
+    const fallback: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/v1/messages?accountId=${accountId}&groupId=${groupId}&q=incident&sort=relevance&searchMode=hybrid`,
     });
@@ -1138,8 +1201,8 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('semantic message search finds conceptual matches and reports component scores', async () => {
-    const accountId = 'api-semantic-account';
-    const groupId = 'api-semantic-group';
+    const accountId = 'api-semantic-account' satisfies string;
+    const groupId = 'api-semantic-group' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -1168,8 +1231,8 @@ describe('viewer API + OpenAPI', () => {
       embed: async (inputs) =>
         inputs.map((input) => (/vehicle|car|failure/i.test(input) ? unitVector(0) : unitVector(1))),
     };
-    const originalService = context.semanticSearch;
-    const semanticConfig = {
+    const originalService: SemanticSearchService = context.semanticSearch;
+    const semanticConfig: typeof config.semanticSearch = {
       ...config.semanticSearch,
       enabled: true,
       batchSize: 256,
@@ -1177,16 +1240,19 @@ describe('viewer API + OpenAPI', () => {
       candidateLimit: 20,
       model: 'api-test-embedding-model',
     };
-    const workingService = new SemanticSearchService(db, semanticConfig, provider);
+    const workingService: SemanticSearchService = new SemanticSearchService(db, semanticConfig, provider);
     context.semanticSearch = workingService;
     try {
       assert.ok((await context.semanticSearch.runIndexBatch()) >= 2);
-      const adminStatus = await app.inject({ method: 'GET', url: '/api/admin/semantic-search' });
+      const adminStatus: LightMyRequestResponse = await app.inject({
+        method: 'GET',
+        url: '/api/admin/semantic-search',
+      });
       assert.equal(adminStatus.statusCode, 200);
       assert.equal(adminStatus.json().enabled, true);
       assert.equal(adminStatus.json().model, 'api-test-embedding-model');
       assert.ok(adminStatus.json().ready >= 2);
-      const query = new URLSearchParams({
+      const query: URLSearchParams = new URLSearchParams({
         accountId,
         groupId,
         q: 'car failure',
@@ -1194,7 +1260,10 @@ describe('viewer API + OpenAPI', () => {
         searchMode: 'semantic',
         limit: '1',
       });
-      const first = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
+      const first: LightMyRequestResponse = await app.inject({
+        method: 'GET',
+        url: `/api/v1/messages?${query}`,
+      });
       assert.equal(first.statusCode, 200);
       assert.equal(first.json().messages[0].messageId, 'semantic-1');
       assert.deepEqual(first.json().search, {
@@ -1214,7 +1283,10 @@ describe('viewer API + OpenAPI', () => {
       assert.equal(typeof first.json().nextCursor, 'string');
 
       query.set('cursor', first.json().nextCursor);
-      const second = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
+      const second: LightMyRequestResponse = await app.inject({
+        method: 'GET',
+        url: `/api/v1/messages?${query}`,
+      });
       assert.equal(second.statusCode, 200);
       assert.equal(second.json().messages[0].messageId, 'semantic-2');
       assert.equal(second.json().nextCursor, null);
@@ -1224,7 +1296,10 @@ describe('viewer API + OpenAPI', () => {
           throw new Error('temporary provider outage');
         },
       });
-      const unavailable = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
+      const unavailable: LightMyRequestResponse = await app.inject({
+        method: 'GET',
+        url: `/api/v1/messages?${query}`,
+      });
       assert.equal(unavailable.statusCode, 503);
       assert.deepEqual(unavailable.json(), {
         code: 'SEMANTIC_SEARCH_UNAVAILABLE',
@@ -1232,7 +1307,7 @@ describe('viewer API + OpenAPI', () => {
       });
       context.semanticSearch = workingService;
 
-      const invalidMode = await app.inject({
+      const invalidMode: LightMyRequestResponse = await app.inject({
         method: 'GET',
         url: `/api/v1/messages?accountId=${accountId}&groupId=${groupId}&q=test&searchMode=semantic`,
       });
@@ -1244,38 +1319,42 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('message parts reauthorize, preserve batch projection, and detect stale byte offsets', async () => {
-    const key = { accountId: 'part-account', groupId: 'part-group', messageId: 'part-message' };
+    const key: { accountId: string; groupId: string; messageId: string } = {
+      accountId: 'part-account',
+      groupId: 'part-group',
+      messageId: 'part-message',
+    };
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId: key.accountId,
       profileDir: '/tmp/part-test',
     });
     await db.groups.upsertGroup(key.accountId, key.groupId, 'parts');
-    const save = (content: string) =>
+    const save = (content: string): Promise<{ changed: boolean; inserted: boolean }> =>
       db.messages.upsertMessage({ ...key, messageTime: 120, content, rawJson: { marker: true } });
     await save('abc😀结尾');
-    const part = (params: Record<string, string> = {}, headers = {}) =>
+    const part = (params: Record<string, string> = {}, headers = {}): Promise<LightMyRequestResponse> =>
       app.inject({
         method: 'GET',
         url: '/api/v1/messages/part?' + new URLSearchParams({ ...key, partBytes: '4', ...params }),
         headers,
       });
-    const first = await part();
+    const first: Awaited<ReturnType<typeof part>> = await part();
     assert.equal(first.statusCode, 200, first.body);
     assert.equal(first.json().text, 'abc');
-    const cursor = first.json().nextCursor;
-    const second = await part({ cursor });
+    const cursor: string = first.json().nextCursor;
+    const second: Awaited<ReturnType<typeof part>> = await part({ cursor });
     assert.equal(second.json().text, '😀');
     assert.equal(second.json().endByte, 7);
     assert.equal((await part({ cursor, field: 'messageJson' })).statusCode, 409);
     assert.equal((await part({ cursor }, { 'x-test-no-auto-auth': '1' })).statusCode, 401);
     // A second owner cannot read this key even with a valid continuation.
-    const other = await db.auth.register({
+    const other: Awaited<ReturnType<typeof db.auth.register>> = await db.auth.register({
       username: 'part-other',
       passwordHash: 'fixture',
       registrationEnabled: true,
     });
-    const token = generateApiToken();
+    const token: string = generateApiToken();
     await db.apiTokens.create({
       ownerUserId: other.id,
       name: 'part-read',
@@ -1285,12 +1364,16 @@ describe('viewer API + OpenAPI', () => {
     });
     assert.equal((await part({ cursor }, { authorization: 'Bearer ' + token })).statusCode, 404);
     for (const raw of [true, false]) {
-      const batch = await app.inject({
+      const batch: LightMyRequestResponse = await app.inject({
         method: 'POST',
         url: '/api/v1/messages/batch',
         payload: { keys: [key], raw },
       });
-      const json = await part({ field: 'messageJson', raw: String(raw), partBytes: '65536' });
+      const json: Awaited<ReturnType<typeof part>> = await part({
+        field: 'messageJson',
+        raw: String(raw),
+        partBytes: '65536',
+      });
       assert.deepEqual(JSON.parse(json.json().text), batch.json().messages[0]);
     }
     await save('changed');
@@ -1299,10 +1382,10 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('batch read endpoints report found and missing messages, users and assets', async () => {
-    const accountId = 'api-batch-account';
-    const groupId = 'api-batch-group';
-    const messageId = 'api-batch-message';
-    const uid = 'api-batch-user';
+    const accountId = 'api-batch-account' satisfies string;
+    const groupId = 'api-batch-group' satisfies string;
+    const messageId = 'api-batch-message' satisfies string;
+    const uid = 'api-batch-user' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -1329,7 +1412,7 @@ describe('viewer API + OpenAPI', () => {
     await db.users.upsertUserProfile({ uid, screenName: 'Batch User' });
     await db.users.upsertGroupMember(accountId, groupId, uid);
 
-    const messageBatch = await app.inject({
+    const messageBatch: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/v1/messages/batch',
       payload: {
@@ -1349,7 +1432,7 @@ describe('viewer API + OpenAPI', () => {
       ['missing-message'],
     );
 
-    const userBatch = await app.inject({
+    const userBatch: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/v1/users/batch',
       payload: { uids: [uid, 'missing-user'] },
@@ -1361,7 +1444,7 @@ describe('viewer API + OpenAPI', () => {
     );
     assert.deepEqual(userBatch.json().missingUids, ['missing-user']);
 
-    const assetBatch = await app.inject({
+    const assetBatch: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/v1/assets/batch',
       payload: {
@@ -1383,7 +1466,7 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('video resolution requires a viewer session, an owned account and a saved Weibo login', async () => {
-    const other = await db.auth.register({
+    const other: Awaited<ReturnType<typeof db.auth.register>> = await db.auth.register({
       username: 'video-other-owner',
       passwordHash: 'test-only',
       registrationEnabled: true,
@@ -1399,25 +1482,31 @@ describe('viewer API + OpenAPI', () => {
       profileDir: '/tmp/video-own',
       cookiesJson: '[]',
     });
-    const path =
+    const path: string =
       '/api/ui/assets/video?url=' +
       encodeURIComponent('https://video.weibo.com/show?fid=1034:5351098072891420');
-    let fetched = 0;
+    let fetched: number = 0;
     globalThis.fetch = async () => {
       fetched++;
       throw new Error('Unexpected upstream call');
     };
     try {
-      const anonymous = await app.inject({
+      const anonymous: LightMyRequestResponse = await app.inject({
         method: 'GET',
         url: path + '&accountId=video-own-account',
         headers: { 'x-test-no-auto-auth': '1' },
       });
       assert.equal(anonymous.statusCode, 401);
-      const unowned = await app.inject({ method: 'GET', url: path + '&accountId=video-other-account' });
+      const unowned: LightMyRequestResponse = await app.inject({
+        method: 'GET',
+        url: path + '&accountId=video-other-account',
+      });
       assert.equal(unowned.statusCode, 404);
       assert.equal(unowned.json().code, 'ACCOUNT_NOT_FOUND');
-      const own = await app.inject({ method: 'GET', url: path + '&accountId=video-own-account' });
+      const own: LightMyRequestResponse = await app.inject({
+        method: 'GET',
+        url: path + '&accountId=video-own-account',
+      });
       assert.equal(own.statusCode, 400);
       assert.equal(own.json().code, 'VIDEO_COOKIES_REQUIRED');
       assert.equal(fetched, 0);
@@ -1427,9 +1516,9 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('serializes presentation metadata on UI and v1 messages and asset batches without raw asset data', async () => {
-    const accountId = 'rich-asset-account';
-    const groupId = 'rich-asset-group';
-    const messageId = 'rich-asset-message';
+    const accountId = 'rich-asset-account' satisfies string;
+    const groupId = 'rich-asset-group' satisfies string;
+    const messageId = 'rich-asset-message' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -1446,9 +1535,13 @@ describe('viewer API + OpenAPI', () => {
       title: '地点',
       rawJson: { latitude: '23.1', longitude: '113.2', location_address: '广州', cookie: 'private' },
     });
-    const expected = { latitude: 23.1, longitude: 113.2, address: '广州' };
+    const expected: { latitude: number; longitude: number; address: string } = {
+      latitude: 23.1,
+      longitude: 113.2,
+      address: '广州',
+    };
     for (const prefix of ['/api/ui/messages', '/api/v1/messages']) {
-      const response = await app.inject({
+      const response: LightMyRequestResponse = await app.inject({
         method: 'GET',
         url: `${prefix}?accountId=${accountId}&groupId=${groupId}`,
       });
@@ -1456,7 +1549,7 @@ describe('viewer API + OpenAPI', () => {
       assert.deepEqual(response.json().messages[0].assets[0].metadata.location, expected);
       assert.equal(response.body.includes('private'), false);
     }
-    const response = await app.inject({
+    const response: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/v1/assets/batch',
       payload: { keys: [{ accountId, groupId, messageId, assetType: 'location', assetKey: 'loc' }] },
@@ -1467,19 +1560,25 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('captures a legacy filename emoji and serves the durable DB copy', async () => {
-    let fetchCount = 0;
+    let fetchCount: number = 0;
     globalThis.fetch = async (input) => {
       fetchCount += 1;
       assert.equal(String(input), 'https://img.t.sinajs.cn/t3/style/images/common/face/emimage/ee9092.png');
       return new Response('png-bytes', { status: 200, headers: { 'content-type': 'image/png' } });
     };
     try {
-      const first = await app.inject({ method: 'GET', url: '/api/ui/emojis/ee9092.png' });
+      const first: LightMyRequestResponse = await app.inject({
+        method: 'GET',
+        url: '/api/ui/emojis/ee9092.png',
+      });
       assert.equal(first.statusCode, 200, first.body);
       assert.equal(first.headers['content-type'], 'image/png');
       assert.equal(first.body, 'png-bytes');
 
-      const second = await app.inject({ method: 'GET', url: '/api/ui/emojis/ee9092.png' });
+      const second: LightMyRequestResponse = await app.inject({
+        method: 'GET',
+        url: '/api/ui/emojis/ee9092.png',
+      });
       assert.equal(second.statusCode, 200, second.body);
       assert.equal(fetchCount, 1);
       assert.equal((await db.emojis.get('ee9092.png'))?.data.toString(), 'png-bytes');
@@ -1490,8 +1589,8 @@ describe('viewer API + OpenAPI', () => {
 
   test('message cursor includes the full unique ordering key across accounts and groups', async () => {
     for (const suffix of ['a', 'b']) {
-      const accountId = `api-cursor-account-${suffix}`;
-      const groupId = `api-cursor-group-${suffix}`;
+      const accountId: string = `api-cursor-account-${suffix}`;
+      const groupId: string = `api-cursor-group-${suffix}`;
       await db.accounts.upsertAccount({
         ownerUserId: BOOTSTRAP_OWNER_ID,
         accountId,
@@ -1509,13 +1608,16 @@ describe('viewer API + OpenAPI', () => {
       });
     }
 
-    const query = 'q=api-shared-cursor-marker&limit=1&order=asc';
-    const first = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
+    const query = 'q=api-shared-cursor-marker&limit=1&order=asc' satisfies string;
+    const first: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: `/api/v1/messages?${query}`,
+    });
     assert.equal(first.statusCode, 200);
     assert.equal(first.json().messages.length, 1);
     assert.equal(typeof first.json().nextCursor, 'string');
 
-    const second = await app.inject({
+    const second: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/v1/messages?${query}&cursor=${encodeURIComponent(first.json().nextCursor)}`,
     });
@@ -1526,8 +1628,8 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('message cursor remains unique when numeric IDs differ only by leading zeroes', async () => {
-    const accountId = 'api-leading-zero-account';
-    const groupId = 'api-leading-zero-group';
+    const accountId = 'api-leading-zero-account' satisfies string;
+    const groupId = 'api-leading-zero-group' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -1545,22 +1647,28 @@ describe('viewer API + OpenAPI', () => {
       });
     }
 
-    const query = `accountId=${accountId}&groupId=${groupId}&order=asc&limit=1`;
-    const first = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
+    const query: 'accountId=api-leading-zero-account&groupId=api-leading-zero-group&order=asc&limit=1' = `accountId=${accountId}&groupId=${groupId}&order=asc&limit=1`;
+    const first: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: `/api/v1/messages?${query}`,
+    });
     assert.equal(first.statusCode, 200);
     assert.equal(typeof first.json().nextCursor, 'string');
-    const second = await app.inject({
+    const second: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/v1/messages?${query}&cursor=${encodeURIComponent(first.json().nextCursor)}`,
     });
     assert.equal(second.statusCode, 200);
-    const ids = [first.json().messages[0].messageId, second.json().messages[0]?.messageId];
+    const ids: (string | undefined)[] = [
+      first.json().messages[0].messageId,
+      second.json().messages[0]?.messageId,
+    ];
     assert.deepEqual([...ids].sort(), ['01', '1']);
   });
 
   test('message cursor accepts legacy epoch filter keys while issuing timezone-neutral day keys', async () => {
-    const accountId = 'api-cursor-version-account';
-    const groupId = 'api-cursor-version-group';
+    const accountId = 'api-cursor-version-account' satisfies string;
+    const groupId = 'api-cursor-version-group' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -1573,8 +1681,11 @@ describe('viewer API + OpenAPI', () => {
     ] as const) {
       await db.messages.upsertMessage({ accountId, groupId, messageId, messageTime, rawJson: {} });
     }
-    const query = `accountId=${accountId}&groupId=${groupId}&from=2026-07-01&to=2026-07-07&order=asc&limit=1`;
-    const first = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
+    const query: 'accountId=api-cursor-version-account&groupId=api-cursor-version-group&from=2026-07-01&to=2026-07-07&order=asc&limit=1' = `accountId=${accountId}&groupId=${groupId}&from=2026-07-01&to=2026-07-07&order=asc&limit=1`;
+    const first: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: `/api/v1/messages?${query}`,
+    });
     assert.equal(first.statusCode, 200);
     const currentEnvelope: unknown = JSON.parse(
       Buffer.from(first.json().nextCursor as string, 'base64url').toString('utf8'),
@@ -1602,7 +1713,7 @@ describe('viewer API + OpenAPI', () => {
       }),
       'utf8',
     ).toString('base64url');
-    const continued = await app.inject({
+    const continued: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/v1/messages?${query}&cursor=${encodeURIComponent(legacyCursor)}`,
     });
@@ -1611,8 +1722,8 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('message cursor rejects changed filters instead of silently returning the wrong page', async () => {
-    const accountId = 'api-cursor-filter-account';
-    const groupId = 'api-cursor-filter-group';
+    const accountId = 'api-cursor-filter-account' satisfies string;
+    const groupId = 'api-cursor-filter-group' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -1622,12 +1733,12 @@ describe('viewer API + OpenAPI', () => {
     for (const messageId of ['1', '2']) {
       await db.messages.upsertMessage({ accountId, groupId, messageId, messageTime: 1234, rawJson: {} });
     }
-    const first = await app.inject({
+    const first: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/v1/messages?accountId=${accountId}&groupId=${groupId}&order=asc&limit=1`,
     });
     assert.equal(first.statusCode, 200);
-    const changedFilter = await app.inject({
+    const changedFilter: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/v1/messages?accountId=${accountId}&groupId=${groupId}&order=desc&limit=1&cursor=${encodeURIComponent(first.json().nextCursor)}`,
     });
@@ -1636,8 +1747,8 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('message cursor rejects non-integer and out-of-range database timestamps', async () => {
-    const accountId = 'api-cursor-time-account';
-    const groupId = 'api-cursor-time-group';
+    const accountId = 'api-cursor-time-account' satisfies string;
+    const groupId = 'api-cursor-time-group' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -1650,14 +1761,17 @@ describe('viewer API + OpenAPI', () => {
     ] as const) {
       await db.messages.upsertMessage({ accountId, groupId, messageId, messageTime, rawJson: {} });
     }
-    const query = `accountId=${accountId}&groupId=${groupId}&order=asc&limit=1`;
-    const first = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
-    const cursor = jsonObject(first).nextCursor;
+    const query: 'accountId=api-cursor-time-account&groupId=api-cursor-time-group&order=asc&limit=1' = `accountId=${accountId}&groupId=${groupId}&order=asc&limit=1`;
+    const first: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: `/api/v1/messages?${query}`,
+    });
+    const cursor: unknown = jsonObject(first).nextCursor;
     assert.equal(typeof cursor, 'string');
     const decoded: unknown = JSON.parse(Buffer.from(cursor as string, 'base64url').toString('utf8'));
     assert.ok(isRecord(decoded));
     assert.ok(isRecord(decoded.position));
-    const position = decoded.position;
+    const position: Record<string, unknown> = decoded.position;
 
     for (const messageTime of [1.5, 2_147_483_648, -2_147_483_649]) {
       const forgedPayload: Record<string, unknown> = {
@@ -1665,7 +1779,7 @@ describe('viewer API + OpenAPI', () => {
         position: { ...position, messageTime },
       };
       const forged: string = Buffer.from(JSON.stringify(forgedPayload), 'utf8').toString('base64url');
-      const response = await app.inject({
+      const response: LightMyRequestResponse = await app.inject({
         method: 'GET',
         url: `/api/v1/messages?${query}&cursor=${encodeURIComponent(forged)}`,
       });
@@ -1684,7 +1798,7 @@ describe('viewer API + OpenAPI', () => {
     await db.groups.upsertGroup('api-acc-order', 'g-alpha', 'Alpha');
     await db.groups.upsertGroup('api-acc-order', 'g-gamma', 'Gamma');
 
-    const saved = await app.inject({
+    const saved: LightMyRequestResponse = await app.inject({
       method: 'PATCH',
       url: '/api/admin/accounts/api-acc-order/groups/order',
       headers: { 'content-type': 'application/json' },
@@ -1692,7 +1806,10 @@ describe('viewer API + OpenAPI', () => {
     });
     assert.equal(saved.statusCode, 200);
 
-    const listed = await app.inject({ method: 'GET', url: '/api/v1/groups?accountId=api-acc-order' });
+    const listed: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: '/api/v1/groups?accountId=api-acc-order',
+    });
     assert.equal(listed.statusCode, 200);
     assert.deepEqual(
       listed.json().groups.map((group: Record<string, unknown>) => group.groupId),
@@ -1701,7 +1818,7 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('PATCH /api/admin/accounts/order persists account order', async () => {
-    const accountIds = ['api-account-order-a', 'api-account-order-b', 'api-account-order-c'];
+    const accountIds: string[] = ['api-account-order-a', 'api-account-order-b', 'api-account-order-c'];
     for (const accountId of accountIds) {
       await db.accounts.upsertAccount({
         ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -1709,17 +1826,17 @@ describe('viewer API + OpenAPI', () => {
         profileDir: `/tmp/${accountId}`,
       });
     }
-    const currentAccountIds = (await db.accounts.listAccounts({ ownerUserId: BOOTSTRAP_OWNER_ID })).map(
-      (account) => account.accountId,
-    );
-    const requestedAccountIds = [
+    const currentAccountIds: string[] = (
+      await db.accounts.listAccounts({ ownerUserId: BOOTSTRAP_OWNER_ID })
+    ).map((account) => account.accountId);
+    const requestedAccountIds: string[] = [
       'api-account-order-c',
       'api-account-order-a',
       'api-account-order-b',
       ...currentAccountIds.filter((accountId) => !accountIds.includes(accountId)),
     ];
 
-    const saved = await app.inject({
+    const saved: LightMyRequestResponse = await app.inject({
       method: 'PATCH',
       url: '/api/admin/accounts/order',
       headers: { 'content-type': 'application/json' },
@@ -1727,9 +1844,9 @@ describe('viewer API + OpenAPI', () => {
     });
     assert.equal(saved.statusCode, 200);
 
-    const listed = await app.inject({ method: 'GET', url: '/api/ui/accounts' });
+    const listed: LightMyRequestResponse = await app.inject({ method: 'GET', url: '/api/ui/accounts' });
     assert.equal(listed.statusCode, 200);
-    const selected = jsonRows(jsonObject(listed).accounts).filter(
+    const selected: Record<string, unknown>[] = jsonRows(jsonObject(listed).accounts).filter(
       (account) =>
         typeof account.accountId === 'string' && account.accountId.startsWith('api-account-order-'),
     );
@@ -1744,10 +1861,10 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('account order rejects a stale or partial account list', async () => {
-    const accountIds = (await db.accounts.listAccounts({ ownerUserId: BOOTSTRAP_OWNER_ID })).map(
+    const accountIds: string[] = (await db.accounts.listAccounts({ ownerUserId: BOOTSTRAP_OWNER_ID })).map(
       (account) => account.accountId,
     );
-    const saved = await app.inject({
+    const saved: LightMyRequestResponse = await app.inject({
       method: 'PATCH',
       url: '/api/admin/accounts/order',
       headers: { 'content-type': 'application/json' },
@@ -1758,7 +1875,7 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('admin account lifecycle supports archive, restore and permanent deletion', async () => {
-    const accountId = 'api-managed-account';
+    const accountId = 'api-managed-account' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -1773,21 +1890,30 @@ describe('viewer API + OpenAPI', () => {
       rawJson: {},
     });
 
-    const archived = await app.inject({ method: 'POST', url: `/api/admin/accounts/${accountId}/archive` });
+    const archived: LightMyRequestResponse = await app.inject({
+      method: 'POST',
+      url: `/api/admin/accounts/${accountId}/archive`,
+    });
     assert.equal(archived.statusCode, 200);
-    const listedArchived = await app.inject({ method: 'GET', url: '/api/admin/accounts?state=archived' });
-    const archivedRow = jsonRows(jsonObject(listedArchived).accounts).find(
-      (row) => row.accountId === accountId,
-    );
+    const listedArchived: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: '/api/admin/accounts?state=archived',
+    });
+    const archivedRow: Record<string, unknown> | undefined = jsonRows(
+      jsonObject(listedArchived).accounts,
+    ).find((row) => row.accountId === accountId);
     assert.ok(archivedRow);
     assert.equal(typeof archivedRow.archivedAt, 'number');
 
-    const restored = await app.inject({ method: 'POST', url: `/api/admin/accounts/${accountId}/restore` });
+    const restored: LightMyRequestResponse = await app.inject({
+      method: 'POST',
+      url: `/api/admin/accounts/${accountId}/restore`,
+    });
     assert.equal(restored.statusCode, 200);
     assert.equal((await db.accounts.getAccount(accountId))?.archivedAt, null);
 
     await app.inject({ method: 'POST', url: `/api/admin/accounts/${accountId}/archive` });
-    const purged = await app.inject({
+    const purged: LightMyRequestResponse = await app.inject({
       method: 'DELETE',
       url: `/api/admin/accounts/${accountId}?deleteProfile=0`,
     });
@@ -1797,10 +1923,10 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('manual account creation refuses a UID while onboarding holds its lease', async () => {
-    const accountId = 'api-account-create-busy';
+    const accountId = 'api-account-create-busy' satisfies string;
     assert.equal(await db.accounts.acquireAccountLease(accountId, 'onboarding-test-owner', 120), true);
     try {
-      const response = await app.inject({
+      const response: LightMyRequestResponse = await app.inject({
         method: 'POST',
         url: '/api/admin/accounts',
         payload: { accountId, profileDir: `/tmp/${accountId}` },
@@ -1814,12 +1940,13 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('manual account creation discards a committed purge tombstone before claiming its profile path', async () => {
-    const accountId = 'api-account-create-after-crash';
-    const profileDir = await mkdtemp('/tmp/wg-account-create-after-crash-');
-    const staged = await stageAccountProfileDirectory(profileDir, '/tmp');
+    const accountId = 'api-account-create-after-crash' satisfies string;
+    const profileDir: string = await mkdtemp('/tmp/wg-account-create-after-crash-');
+    const staged: Awaited<ReturnType<typeof stageAccountProfileDirectory>> =
+      await stageAccountProfileDirectory(profileDir, '/tmp');
     assert.ok(staged);
 
-    const response = await app.inject({
+    const response: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/accounts',
       payload: { accountId, profileDir },
@@ -1830,7 +1957,7 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('manual account creation enforces direct-child profile paths and resolves concurrent conflicts in the database', async () => {
-    const nested = await app.inject({
+    const nested: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/accounts',
       payload: { accountId: 'api-profile-nested', profileDir: '/tmp/nested/profile' },
@@ -1838,8 +1965,8 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(nested.statusCode, 409);
     assert.equal(nested.json().code, 'PROFILE_PATH_OUTSIDE_ROOT');
 
-    const profileDir = `/tmp/api-profile-race-${Date.now()}`;
-    const responses = await Promise.all([
+    const profileDir: string = `/tmp/api-profile-race-${Date.now()}`;
+    const responses: [LightMyRequestResponse, LightMyRequestResponse] = await Promise.all([
       app.inject({
         method: 'POST',
         url: '/api/admin/accounts',
@@ -1859,8 +1986,8 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('admin message trash lists, restores and purges deleted messages', async () => {
-    const accountId = 'api-trash-account';
-    const groupId = 'api-trash-group';
+    const accountId = 'api-trash-account' satisfies string;
+    const groupId = 'api-trash-group' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -1872,7 +1999,7 @@ describe('viewer API + OpenAPI', () => {
     }
     await db.messages.deleteMessages(accountId, groupId);
 
-    const listed = await app.inject({
+    const listed: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/messages/trash?accountId=${accountId}&groupId=${groupId}`,
     });
@@ -1880,7 +2007,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(listed.json().total, 2);
     assert.equal(typeof listed.json().messages[0].deletedAt, 'number');
 
-    const missingTarget = await app.inject({
+    const missingTarget: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/messages/trash/restore',
       payload: {},
@@ -1888,7 +2015,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(missingTarget.statusCode, 400);
     assert.equal(missingTarget.json().code, 'TRASH_TARGET_REQUIRED');
 
-    const restored = await app.inject({
+    const restored: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/messages/trash/restore',
       payload: { keys: [{ accountId, groupId, messageId: 'api-trash-1' }] },
@@ -1896,7 +2023,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(restored.statusCode, 200);
     assert.equal(restored.json().restored, 1);
 
-    const purged = await app.inject({
+    const purged: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/messages/trash/purge',
       payload: { accountId, groupId },
@@ -1906,24 +2033,31 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('history job API supports pause, resume, retry and manual profile sync', async () => {
-    const accountId = 'api-job-control-account';
-    const groupId = 'api-job-control-group';
+    const accountId = 'api-job-control-account' satisfies string;
+    const groupId = 'api-job-control-group' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
       profileDir: `/tmp/${accountId}`,
     });
     await db.groups.upsertGroup(accountId, groupId, 'Job Control Group');
-    const job = await db.groups.enqueueBackfillJob(accountId, groupId);
+    const job: HistoryJobRecord = await db.groups.enqueueBackfillJob(accountId, groupId);
 
-    const paused = await app.inject({ method: 'POST', url: `/api/admin/history/jobs/${job.id}/pause` });
+    const paused: LightMyRequestResponse = await app.inject({
+      method: 'POST',
+      url: `/api/admin/history/jobs/${job.id}/pause`,
+    });
     assert.equal(paused.statusCode, 200);
     assert.equal(paused.json().job.status, 'paused');
-    const resumed = await app.inject({ method: 'POST', url: `/api/admin/history/jobs/${job.id}/resume` });
+    const resumed: LightMyRequestResponse = await app.inject({
+      method: 'POST',
+      url: `/api/admin/history/jobs/${job.id}/resume`,
+    });
     assert.equal(resumed.statusCode, 200);
     assert.equal(resumed.json().job.status, 'queued');
 
-    const claimed = await db.groups.claimDueHistoryJob(accountId, 'api-job-worker');
+    const claimed: Awaited<ReturnType<typeof db.groups.claimDueHistoryJob>> =
+      await db.groups.claimDueHistoryJob(accountId, 'api-job-worker');
     assert.ok(claimed);
     await db.groups.failHistoryJob(
       job.id,
@@ -1931,11 +2065,14 @@ describe('viewer API + OpenAPI', () => {
       {},
       { owner: 'api-job-worker', claimGeneration: claimed.claimGeneration },
     );
-    const retried = await app.inject({ method: 'POST', url: `/api/admin/history/jobs/${job.id}/retry` });
+    const retried: LightMyRequestResponse = await app.inject({
+      method: 'POST',
+      url: `/api/admin/history/jobs/${job.id}/retry`,
+    });
     assert.equal(retried.statusCode, 200);
     assert.equal(retried.json().job.retryOfJobId, job.id);
 
-    const profileSync = await app.inject({
+    const profileSync: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: `/api/admin/accounts/${accountId}/groups/${groupId}/profile-sync`,
     });
@@ -1944,11 +2081,12 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('GET /api/admin/history-jobs marks running jobs paused when their worker heartbeat is stale', async () => {
-    const accountId = 'api-acc-paused-job';
-    const workerKey = 'cfg-paused-job';
-    const groupId = 'api-grp-paused-job';
-    const job = await createUnleasedRunningBackfill(accountId, workerKey, groupId);
-    const now = await db.groups.currentEpoch();
+    const accountId = 'api-acc-paused-job' satisfies string;
+    const workerKey = 'cfg-paused-job' satisfies string;
+    const groupId = 'api-grp-paused-job' satisfies string;
+    const job: Awaited<ReturnType<typeof createUnleasedRunningBackfill>> =
+      await createUnleasedRunningBackfill(accountId, workerKey, groupId);
+    const now: number = await db.groups.currentEpoch();
     await db.heartbeats.upsertHeartbeat({
       workerKey,
       owner: `${workerKey}-owner`,
@@ -1957,12 +2095,14 @@ describe('viewer API + OpenAPI', () => {
       lastBeatAt: now - 120,
     });
 
-    const res = await app.inject({
+    const res: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/history-jobs?accountId=${accountId}`,
     });
     assert.equal(res.statusCode, 200);
-    const row = jsonRows(jsonObject(res).jobs).find((item) => Number(item.id) === job.id);
+    const row: Record<string, unknown> | undefined = jsonRows(jsonObject(res).jobs).find(
+      (item) => Number(item.id) === job.id,
+    );
     assert.ok(row);
     assert.equal(row.status, 'running');
     assert.equal(row.runtimeStatus, 'paused');
@@ -1971,16 +2111,19 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('GET /api/admin/history-jobs marks running jobs paused when their worker heartbeat is missing', async () => {
-    const accountId = 'api-acc-missing-worker-job';
-    const workerKey = 'cfg-missing-worker-job';
-    const job = await createUnleasedRunningBackfill(accountId, workerKey, 'api-grp-missing-worker-job');
+    const accountId = 'api-acc-missing-worker-job' satisfies string;
+    const workerKey = 'cfg-missing-worker-job' satisfies string;
+    const job: Awaited<ReturnType<typeof createUnleasedRunningBackfill>> =
+      await createUnleasedRunningBackfill(accountId, workerKey, 'api-grp-missing-worker-job');
 
-    const res = await app.inject({
+    const res: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/history-jobs?accountId=${accountId}`,
     });
     assert.equal(res.statusCode, 200);
-    const row = jsonRows(jsonObject(res).jobs).find((item) => Number(item.id) === job.id);
+    const row: Record<string, unknown> | undefined = jsonRows(jsonObject(res).jobs).find(
+      (item) => Number(item.id) === job.id,
+    );
     assert.ok(row);
     assert.equal(row.status, 'running');
     assert.equal(row.runtimeStatus, 'paused');
@@ -2005,25 +2148,31 @@ describe('viewer API + OpenAPI', () => {
       rawJson: {},
     });
 
-    const params = 'accountId=api-acc-window&groupId=api-grp-window';
-    const windowRes = await app.inject({ method: 'GET', url: `/api/v1/messages/window?${params}&limit=5` });
+    const params = 'accountId=api-acc-window&groupId=api-grp-window' satisfies string;
+    const windowRes: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: `/api/v1/messages/window?${params}&limit=5`,
+    });
     assert.equal(windowRes.statusCode, 200);
     assert.equal(windowRes.json().messages[0].messageId, 'api-msg-window');
 
-    const jumpRes = await app.inject({
+    const jumpRes: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/v1/messages/jump?${params}&from=2026-07-05&to=2026-07-05`,
     });
     assert.equal(jumpRes.statusCode, 200);
     assert.equal(jumpRes.json().messageId, 'api-msg-window');
 
-    const legacyRes = await app.inject({ method: 'GET', url: `/api/messages/window?${params}&limit=5` });
+    const legacyRes: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: `/api/messages/window?${params}&limit=5`,
+    });
     assert.equal(legacyRes.statusCode, 404);
   });
 
   test('message windows do not silently skip null-time messages', async () => {
-    const accountId = 'api-null-time-account';
-    const groupId = 'api-null-time-group';
+    const accountId = 'api-null-time-account' satisfies string;
+    const groupId = 'api-null-time-group' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -2045,7 +2194,7 @@ describe('viewer API + OpenAPI', () => {
       });
     }
 
-    const before = await app.inject({
+    const before: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/v1/messages/window?accountId=${accountId}&groupId=${groupId}&beforeMessageId=3&limit=10`,
     });
@@ -2055,7 +2204,7 @@ describe('viewer API + OpenAPI', () => {
       ['1', '2'],
     );
 
-    const after = await app.inject({
+    const after: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/v1/messages/window?accountId=${accountId}&groupId=${groupId}&afterMessageId=1&limit=10`,
     });
@@ -2094,9 +2243,14 @@ describe('viewer API + OpenAPI', () => {
       rawJson: {},
     });
 
-    const groupsRes = await app.inject({ method: 'GET', url: '/api/v1/groups?accountId=api-acc-query' });
+    const groupsRes: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: '/api/v1/groups?accountId=api-acc-query',
+    });
     assert.equal(groupsRes.statusCode, 200);
-    const group = jsonRows(jsonObject(groupsRes).groups).find((row) => row.groupId === 'api-grp-query');
+    const group: Record<string, unknown> | undefined = jsonRows(jsonObject(groupsRes).groups).find(
+      (row) => row.groupId === 'api-grp-query',
+    );
     assert.ok(group);
     assert.equal(group.hasOpenGap, false);
     assert.equal(group.openGapCount, 0);
@@ -2104,25 +2258,25 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(Number(group.firstMessageTime), 1783209600);
     assert.equal(Number(group.lastMessageTime), 1783296000);
 
-    const originalDateNow = Date.now;
+    const originalDateNow: () => number = Date.now;
     try {
       await db.groups.updateState('api-acc-query', 'api-grp-query', { touchLastPollAt: true });
       Date.now = () => originalDateNow() + 8 * 60 * 60 * 1000;
-      const activeGroupsRes = await app.inject({
+      const activeGroupsRes: LightMyRequestResponse = await app.inject({
         method: 'GET',
         url: '/api/v1/groups?accountId=api-acc-query',
       });
       assert.equal(activeGroupsRes.statusCode, 200);
-      const activeGroup = jsonRows(jsonObject(activeGroupsRes).groups).find(
-        (row) => row.groupId === 'api-grp-query',
-      );
+      const activeGroup: Record<string, unknown> | undefined = jsonRows(
+        jsonObject(activeGroupsRes).groups,
+      ).find((row) => row.groupId === 'api-grp-query');
       assert.ok(activeGroup);
       assert.equal(activeGroup.active, true);
     } finally {
       Date.now = originalDateNow;
     }
 
-    const senderRes = await app.inject({
+    const senderRes: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/v1/messages?accountId=api-acc-query&groupId=api-grp-query&senderUid=api-sender-1&limit=10',
     });
@@ -2132,7 +2286,7 @@ describe('viewer API + OpenAPI', () => {
       ['api-msg-query-1'],
     );
 
-    const firstPage = await app.inject({
+    const firstPage: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/v1/messages?accountId=api-acc-query&groupId=api-grp-query&limit=1&order=asc',
     });
@@ -2143,7 +2297,7 @@ describe('viewer API + OpenAPI', () => {
     );
     assert.equal(typeof firstPage.json().nextCursor, 'string');
 
-    const secondPage = await app.inject({
+    const secondPage: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/v1/messages?accountId=api-acc-query&groupId=api-grp-query&limit=1&order=asc&cursor=${encodeURIComponent(firstPage.json().nextCursor)}`,
     });
@@ -2154,19 +2308,22 @@ describe('viewer API + OpenAPI', () => {
     );
     assert.equal(secondPage.json().nextCursor, null);
 
-    const timelineRes = await app.inject({
+    const timelineRes: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/v1/messages/timeline?accountId=api-acc-query&groupId=api-grp-query&q=alpha&from=2026-07-05&to=2026-07-05',
     });
     assert.equal(timelineRes.statusCode, 200);
     assert.deepEqual(timelineRes.json().buckets, [{ label: '2026-07-05', count: 1 }]);
 
-    const statusRes = await app.inject({ method: 'GET', url: '/api/v1/crawl-status' });
+    const statusRes: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: '/api/v1/crawl-status',
+    });
     assert.equal(statusRes.statusCode, 404);
   });
 
   test('GET /api/admin/export?format=json returns JSON', async () => {
-    const res = await app.inject({
+    const res: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/admin/export?accountId=a&groupId=g&format=json',
     });
@@ -2182,7 +2339,7 @@ describe('viewer API + OpenAPI', () => {
       profileDir: '/tmp/async-export-account',
     });
     await db.groups.upsertGroup('async-export-account', 'async-export-group', 'Async export');
-    const submitted = await app.inject({
+    const submitted: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/export/jobs/messages',
       payload: { accountId: 'async-export-account', groupId: 'async-export-group', format: 'json' },
@@ -2190,8 +2347,11 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(submitted.statusCode, 202);
     const id = submitted.json().job.id as string;
     let job: { status: string; expiresAt: number | null } | undefined;
-    for (let attempt = 0; attempt < 50; attempt++) {
-      const listed = await app.inject({ method: 'GET', url: '/api/admin/export/jobs' });
+    for (let attempt: number = 0; attempt < 50; attempt++) {
+      const listed: LightMyRequestResponse = await app.inject({
+        method: 'GET',
+        url: '/api/admin/export/jobs',
+      });
       assert.equal(listed.statusCode, 200);
       job = listed.json().jobs.find((item: { id: string }) => item.id === id);
       if (job?.status === 'ready') break;
@@ -2199,11 +2359,14 @@ describe('viewer API + OpenAPI', () => {
     }
     assert.equal(job?.status, 'ready');
     assert.equal(typeof job.expiresAt, 'number');
-    const downloaded = await app.inject({ method: 'GET', url: `/api/admin/export/jobs/${id}/download` });
+    const downloaded: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: `/api/admin/export/jobs/${id}/download`,
+    });
     assert.equal(downloaded.statusCode, 200);
     assert.match(downloaded.headers['content-disposition'] as string, /attachment/);
     assert.ok(Array.isArray(JSON.parse(downloaded.body)));
-    const unauthenticated = await app.inject({
+    const unauthenticated: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/export/jobs/${id}/download`,
       headers: { 'x-test-no-auto-auth': '1' },
@@ -2212,8 +2375,8 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('AI exports reuse the admin queue and files, enforce owner/scopes, and disclose truncation', async () => {
-    const accountId = 'ai-export-account';
-    const groupId = 'ai-export-group';
+    const accountId = 'ai-export-account' satisfies string;
+    const groupId = 'ai-export-group' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -2235,7 +2398,7 @@ describe('viewer API + OpenAPI', () => {
         rawJson: {},
       });
     }
-    const readonlyToken = generateApiToken();
+    const readonlyToken: string = generateApiToken();
     await db.apiTokens.create({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       name: 'export read',
@@ -2243,20 +2406,20 @@ describe('viewer API + OpenAPI', () => {
       prefix: apiTokenPrefix(readonlyToken),
       scopes: ['api:read'],
     });
-    const readonlyHeaders = { authorization: `Bearer ${readonlyToken}` };
-    const denied = await app.inject({
+    const readonlyHeaders: { authorization: string } = { authorization: `Bearer ${readonlyToken}` };
+    const denied: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/v1/exports/messages',
       headers: readonlyHeaders,
       payload: { accountId, groupId, format: 'csv' },
     });
     assert.equal(denied.statusCode, 403);
-    const other = await db.auth.register({
+    const other: Awaited<ReturnType<typeof db.auth.register>> = await db.auth.register({
       username: 'export-other-user',
       passwordHash: 'test-only-hash',
       registrationEnabled: true,
     });
-    const otherToken = generateApiToken();
+    const otherToken: string = generateApiToken();
     await db.apiTokens.create({
       ownerUserId: other.id,
       name: 'export foreign',
@@ -2264,43 +2427,48 @@ describe('viewer API + OpenAPI', () => {
       prefix: apiTokenPrefix(otherToken),
       scopes: ['api:read', 'api:write'],
     });
-    const otherHeaders = { authorization: `Bearer ${otherToken}` };
-    const foreignCreate = await app.inject({
+    const otherHeaders: { authorization: string } = { authorization: `Bearer ${otherToken}` };
+    const foreignCreate: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/v1/exports/messages',
       headers: otherHeaders,
       payload: { accountId, groupId, format: 'json' },
     });
     assert.equal(foreignCreate.statusCode, 404);
-    const submitted = await app.inject({
+    const submitted: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/v1/exports/messages',
       payload: { accountId, groupId, format: 'json', limit: 1, order: 'desc' },
     });
     assert.equal(submitted.statusCode, 202, submitted.body);
-    const id = submitted.json().job.id;
-    let ready;
-    for (let attempt = 0; attempt < 100; attempt++) {
-      const status = await app.inject({
+    const id: string = submitted.json().job.id;
+    let ready: ExportJob | undefined;
+    for (let attempt: number = 0; attempt < 100; attempt++) {
+      const status: LightMyRequestResponse = await app.inject({
         method: 'GET',
         url: `/api/v1/exports/${id}`,
         headers: readonlyHeaders,
       });
       assert.equal(status.statusCode, 200);
-      ready = status.json().job;
+      ready = status.json<{ job: ExportJob }>().job;
       if (ready.status === 'ready' || ready.status === 'failed') break;
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    assert.equal(ready.status, 'ready');
-    assert.deepEqual(ready.result, { messageCount: 1, rowLimit: 1, truncated: true });
-    const uiList = (await app.inject({ method: 'GET', url: '/api/admin/export/jobs' })).json();
+    assert.equal(ready!.status, 'ready');
+    assert.deepEqual(ready!.result, { messageCount: 1, rowLimit: 1, truncated: true });
+    const uiList: { jobs: ExportJob[] } = (
+      await app.inject({ method: 'GET', url: '/api/admin/export/jobs' })
+    ).json();
     assert.ok(uiList.jobs.some((job: { id: string }) => job.id === id));
-    const fromApi = await app.inject({
+    const fromApi: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/v1/exports/${id}/download`,
       headers: readonlyHeaders,
     });
-    const fromUi = await app.inject({ method: 'GET', url: `/api/admin/export/jobs/${id}/download` });
+    const fromUi: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: `/api/admin/export/jobs/${id}/download`,
+    });
     assert.equal(fromApi.statusCode, 200);
     assert.equal(fromApi.body, fromUi.body, 'UI and API serve the exact same persisted file');
     assert.equal(
@@ -2308,51 +2476,56 @@ describe('viewer API + OpenAPI', () => {
       '2',
       'latest-N export selects newest records before applying the limit',
     );
-    assert.equal(Buffer.byteLength(fromApi.body), ready.size);
+    assert.equal(Buffer.byteLength(fromApi.body), ready!.size);
     assert.match(String(fromApi.headers['content-disposition']), /attachment/);
     assert.equal(fromApi.headers['cache-control'], 'private, no-store');
     for (const suffix of ['', '/download']) {
-      const foreignRead = await app.inject({
+      const foreignRead: LightMyRequestResponse = await app.inject({
         method: 'GET',
         url: `/api/v1/exports/${id}${suffix}`,
         headers: otherHeaders,
       });
       assert.equal(foreignRead.statusCode, 404);
     }
-    const foreignList = (
+    const foreignList: { jobs: ExportJob[] } = (
       await app.inject({ method: 'GET', url: '/api/v1/exports', headers: otherHeaders })
     ).json();
     assert.equal(foreignList.jobs.length, 0);
-    const badDates = await app.inject({
+    const badDates: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/v1/exports/messages',
       payload: { accountId, groupId, from: '2026-11-10', to: '2026-11-04' },
     });
     assert.equal(badDates.statusCode, 400);
     assert.equal(badDates.json().code, 'INVALID_RANGE');
-    const invalidId = await app.inject({
+    const invalidId: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/v1/exports/messages',
       payload: { accountId, groupId, senderUid: ' ' },
     });
     assert.equal(invalidId.statusCode, 400);
-    const unknownQuery = await app.inject({ method: 'GET', url: `/api/v1/exports/${id}?unexpected=1` });
+    const unknownQuery: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: `/api/v1/exports/${id}?unexpected=1`,
+    });
     assert.equal(unknownQuery.statusCode, 400);
-    const failed = await app.inject({
+    const failed: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/v1/exports/user',
       payload: { accountId, groupId, senderUid: 'no-such-export-sender', format: 'zip' },
     });
     assert.equal(failed.statusCode, 202);
-    const failedId = failed.json().job.id;
-    let failedJob;
-    for (let attempt = 0; attempt < 100; attempt++) {
-      failedJob = (await app.inject({ method: 'GET', url: `/api/v1/exports/${failedId}` })).json().job;
+    const failedId: string = failed.json().job.id;
+    let failedJob: ExportJob | undefined;
+    for (let attempt: number = 0; attempt < 100; attempt++) {
+      failedJob = (await app.inject({ method: 'GET', url: `/api/v1/exports/${failedId}` })).json<{
+        job: ExportJob;
+      }>().job;
       if (failedJob.status === 'failed') break;
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    assert.equal(failedJob.status, 'failed');
-    assert.equal(failedJob.errorCode, 'NO_MESSAGES');
+    assert.equal(failedJob!.status, 'failed');
+    assert.equal(failedJob!.errorCode, 'NO_MESSAGES');
     assert.equal(
       (await app.inject({ method: 'GET', url: `/api/v1/exports/${failedId}/download` })).statusCode,
       409,
@@ -2360,7 +2533,7 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('removed word-cloud and answer PDF endpoints are absent from routing and discovery', async () => {
-    const paths = [
+    const paths: string[] = [
       '/api/v1/analytics/wordcloud',
       '/api/ui/analytics/wordcloud',
       '/api/admin/stats/wordcloud',
@@ -2374,7 +2547,7 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('external export creation rejects PDF', async () => {
-    const response = await app.inject({
+    const response: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/v1/exports/user',
       payload: { accountId: 'a', groupId: 'g', senderUid: 'u', format: 'pdf' },
@@ -2383,9 +2556,9 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('all four supported formats are available through the shared export service', async () => {
-    const accountId = 'export-formats-account',
-      groupId = 'formats-g',
-      senderUid = 'formats-user';
+    const accountId = 'export-formats-account' satisfies string,
+      groupId = 'formats-g' satisfies string,
+      senderUid = 'formats-user' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -2402,17 +2575,17 @@ describe('viewer API + OpenAPI', () => {
       content: 'Export text only',
       rawJson: {},
     });
-    const service = context.exportService!;
-    const previousPublicDir = context.publicDir;
+    const service: ExportService = context.exportService!;
+    const previousPublicDir: string = context.publicDir;
     context.publicDir = process.cwd() + '/frontend/public';
     try {
       for (const format of ['csv', 'xlsx', 'json', 'zip'] as const) {
-        const job =
+        const job: ExportJob =
           format === 'zip'
             ? await service.createUser(BOOTSTRAP_OWNER_ID, { accountId, groupId, senderUid, format })
             : await service.createMessages(BOOTSTRAP_OWNER_ID, { accountId, groupId, senderUid, format });
-        let ready;
-        for (let attempt = 0; attempt < 200; attempt++) {
+        let ready: ExportJob | null | undefined;
+        for (let attempt: number = 0; attempt < 200; attempt++) {
           ready = await service.get(job.id, BOOTSTRAP_OWNER_ID);
           if (ready?.status === 'ready' || ready?.status === 'failed') break;
           await new Promise((resolve) => setTimeout(resolve, 20));
@@ -2420,7 +2593,10 @@ describe('viewer API + OpenAPI', () => {
         assert.equal(ready?.status, 'ready', `${format}: ${ready?.errorCode}`);
         assert.equal(ready?.result?.messageCount, 1);
         assert.equal(ready?.result?.truncated, false);
-        const download = await app.inject({ method: 'GET', url: `/api/v1/exports/${job.id}/download` });
+        const download: LightMyRequestResponse = await app.inject({
+          method: 'GET',
+          url: `/api/v1/exports/${job.id}/download`,
+        });
         assert.equal(download.statusCode, 200);
         assert.ok(download.rawPayload.length > 0);
         assert.ok(ready?.filename?.endsWith(`.${format}`));
@@ -2433,8 +2609,8 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('GET /api/admin/export filters message content by keyword', async () => {
-    const accountId = 'api-export-keyword-account';
-    const groupId = 'api-export-keyword-group';
+    const accountId = 'api-export-keyword-account' satisfies string;
+    const groupId = 'api-export-keyword-group' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -2460,7 +2636,7 @@ describe('viewer API + OpenAPI', () => {
       rawJson: {},
     });
 
-    const filtered = await app.inject({
+    const filtered: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/export?accountId=${accountId}&groupId=${groupId}&keyword=needle&format=json`,
     });
@@ -2472,7 +2648,7 @@ describe('viewer API + OpenAPI', () => {
     assert.match(filtered.headers['content-disposition'] as string, /keyword_needle/);
 
     for (const blankKeyword of ['%20', '%2C', '%00']) {
-      const blank = await app.inject({
+      const blank: LightMyRequestResponse = await app.inject({
         method: 'GET',
         url: `/api/admin/export?accountId=${accountId}&groupId=${groupId}&keyword=${blankKeyword}&format=json`,
       });
@@ -2482,18 +2658,18 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('v1 date-filtered routes reject invalid calendar dates and reversed ranges', async () => {
-    const invalidRequests = [
+    const invalidRequests: string[] = [
       '/api/v1/messages?from=2026-02-31',
       '/api/v1/messages/jump?accountId=a&groupId=g&from=2026-02-31&to=2026-03-01',
       '/api/v1/messages/timeline?from=2026-13-01',
     ];
     for (const url of invalidRequests) {
-      const response = await app.inject({ method: 'GET', url });
+      const response: LightMyRequestResponse = await app.inject({ method: 'GET', url });
       assert.equal(response.statusCode, 400, url);
       assert.equal(response.json().code, 'INVALID_DATE', url);
     }
 
-    const reversed = await app.inject({
+    const reversed: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/v1/messages?from=2026-07-10&to=2026-07-01',
     });
@@ -2503,15 +2679,15 @@ describe('viewer API + OpenAPI', () => {
 
   test('admin date filters reject invalid dates instead of dropping the filter', async () => {
     for (const url of ['/api/admin/export?accountId=a&groupId=g&from=2026-02-31']) {
-      const response = await app.inject({ method: 'GET', url });
+      const response: LightMyRequestResponse = await app.inject({ method: 'GET', url });
       assert.equal(response.statusCode, 400, url);
       assert.equal(response.json().code, 'INVALID_DATE', url);
     }
   });
 
   test('timeline and keyword buckets use the configured application timezone', async () => {
-    const accountId = 'api-timezone-account';
-    const groupId = 'api-timezone-group';
+    const accountId = 'api-timezone-account' satisfies string;
+    const groupId = 'api-timezone-group' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -2529,14 +2705,14 @@ describe('viewer API + OpenAPI', () => {
       rawJson: {},
     });
 
-    const timeline = await app.inject({
+    const timeline: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/v1/messages/timeline?accountId=${accountId}&groupId=${groupId}&from=2026-07-05&to=2026-07-05&period=daily`,
     });
     assert.equal(timeline.statusCode, 200);
     assert.deepEqual(timeline.json().buckets, [{ label: '2026-07-05', count: 1 }]);
 
-    const keywords = await app.inject({
+    const keywords: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/v1/analytics/keyword-stats?accountId=${accountId}&groupId=${groupId}&keyword=timezone-boundary-keyword&period=daily`,
     });
@@ -2545,7 +2721,10 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('GET /api/v1/users rejects groupId without its accountId scope', async () => {
-    const response = await app.inject({ method: 'GET', url: '/api/v1/users?groupId=group-without-account' });
+    const response: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: '/api/v1/users?groupId=group-without-account',
+    });
     assert.equal(response.statusCode, 400);
     assert.equal(response.json().code, 'ACCOUNT_ID_REQUIRED');
     assert.equal(
@@ -2556,9 +2735,9 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('group-member total counts only profiles that the endpoint can return', async () => {
-    const accountId = 'api-member-total-account';
-    const groupId = 'api-member-total-group';
-    const profiledUid = 'api-member-profiled';
+    const accountId = 'api-member-total-account' satisfies string;
+    const groupId = 'api-member-total-group' satisfies string;
+    const profiledUid = 'api-member-profiled' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -2569,7 +2748,7 @@ describe('viewer API + OpenAPI', () => {
     await db.users.upsertGroupMember(accountId, groupId, 'api-member-not-yet-scraped');
     await db.users.upsertUserProfile({ uid: profiledUid, screenName: 'Profiled Member' });
 
-    const response = await app.inject({
+    const response: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/v1/accounts/${accountId}/groups/${groupId}/members?limit=1&offset=0`,
     });
@@ -2580,11 +2759,11 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('v1 path identifiers are decoded exactly once', async () => {
-    const user = await app.inject({ method: 'GET', url: '/api/v1/users/%25' });
+    const user: LightMyRequestResponse = await app.inject({ method: 'GET', url: '/api/v1/users/%25' });
     assert.equal(user.statusCode, 404);
     assert.equal(user.json().code, 'USER_NOT_FOUND');
 
-    const members = await app.inject({
+    const members: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/v1/accounts/%25/groups/%25/members',
     });
@@ -2607,7 +2786,7 @@ describe('viewer API + OpenAPI', () => {
       rawJson: {},
     });
 
-    const account = await app.inject({
+    const account: LightMyRequestResponse = await app.inject({
       method: 'PATCH',
       url: '/api/admin/accounts/%25',
       payload: { label: 'Percent account' },
@@ -2616,14 +2795,14 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(account.json().account.accountId, '%');
     assert.equal(account.json().account.label, 'Percent account');
 
-    const group = await app.inject({
+    const group: LightMyRequestResponse = await app.inject({
       method: 'PATCH',
       url: '/api/admin/accounts/%25/groups/%25',
       payload: { tracked: true },
     });
     assert.equal(group.statusCode, 200);
 
-    const deleted = await app.inject({
+    const deleted: LightMyRequestResponse = await app.inject({
       method: 'DELETE',
       url: '/api/admin/accounts/%25/messages?groupId=%25',
     });
@@ -2632,13 +2811,13 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('all account-scoped AI queries reject groupId without accountId', async () => {
-    const requests = [
+    const requests: string[] = [
       '/api/v1/messages?groupId=g',
       '/api/v1/messages/timeline?groupId=g',
       '/api/v1/analytics/keyword-stats?groupId=g&keyword=x',
     ];
     for (const url of requests) {
-      const response = await app.inject({ method: 'GET', url });
+      const response: LightMyRequestResponse = await app.inject({ method: 'GET', url });
       assert.equal(response.statusCode, 400, url);
       assert.equal(response.json().code, 'ACCOUNT_ID_REQUIRED', url);
       assert.equal(response.json().ok, undefined, url);
@@ -2646,7 +2825,7 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('v1 query routes reject ambiguous or empty filters instead of silently broadening them', async () => {
-    const blankKeyword = await app.inject({
+    const blankKeyword: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/v1/analytics/keyword-stats?keyword=%20',
     });
@@ -2654,18 +2833,18 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(blankKeyword.json().code, 'INVALID_KEYWORD');
 
     for (const url of ['/api/v1/messages?q=%20', '/api/v1/messages/timeline?q=%20']) {
-      const blankSearch = await app.inject({ method: 'GET', url });
+      const blankSearch: LightMyRequestResponse = await app.inject({ method: 'GET', url });
       assert.equal(blankSearch.statusCode, 400, url);
       assert.equal(blankSearch.json().code, 'INVALID_SEARCH', url);
     }
 
     for (const url of ['/api/v1/messages?q=foo%20OR', '/api/v1/messages/timeline?q=%28foo']) {
-      const invalidSearch = await app.inject({ method: 'GET', url });
+      const invalidSearch: LightMyRequestResponse = await app.inject({ method: 'GET', url });
       assert.equal(invalidSearch.statusCode, 400, url);
       assert.equal(invalidSearch.json().code, 'INVALID_SEARCH', url);
     }
 
-    const ambiguousWindow = await app.inject({
+    const ambiguousWindow: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/v1/messages/window?accountId=a&groupId=g&beforeMessageId=m1&afterMessageId=m2',
     });
@@ -2686,12 +2865,12 @@ describe('viewer API + OpenAPI', () => {
       '/api/v1/messages/window?accountId=a&groupId=g&senderUid=',
       '/api/v1/messages/window?accountId=a&groupId=g&senderUid=%20',
     ]) {
-      const blankFilter = await app.inject({ method: 'GET', url });
+      const blankFilter: LightMyRequestResponse = await app.inject({ method: 'GET', url });
       assert.equal(blankFilter.statusCode, 400, url);
       assert.equal(blankFilter.json().code, 'INVALID_REQUEST', url);
     }
 
-    const missingContext = await app.inject({
+    const missingContext: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/v1/messages/context?accountId=a&groupId=g&messageId=does-not-exist',
     });
@@ -2705,7 +2884,7 @@ describe('viewer API + OpenAPI', () => {
       '/api/v1/messages?q=%00',
       '/api/v1/analytics/keyword-stats?keyword=%00',
     ]) {
-      const response = await app.inject({ method: 'GET', url });
+      const response: LightMyRequestResponse = await app.inject({ method: 'GET', url });
       assert.equal(response.statusCode, 400, url);
       assert.equal(response.json().code, 'INVALID_REQUEST', url);
       assert.doesNotMatch(response.body, /select |Failed query/i, url);
@@ -2713,12 +2892,12 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('AI offsets reject values outside the database integer boundary', async () => {
-    const unsafeOffset = '999999999999999999999999';
+    const unsafeOffset = '999999999999999999999999' satisfies string;
     for (const url of [
       `/api/v1/users?offset=${unsafeOffset}`,
       `/api/v1/analytics/user-messages?accountId=offset-account&offset=${unsafeOffset}`,
     ]) {
-      const response = await app.inject({ method: 'GET', url });
+      const response: LightMyRequestResponse = await app.inject({ method: 'GET', url });
       assert.equal(response.statusCode, 400, url);
       assert.equal(response.json().code, 'INVALID_REQUEST', url);
     }
@@ -2730,7 +2909,7 @@ describe('viewer API + OpenAPI', () => {
       '/api/v1/analytics/stats?unexpected=1',
       '/api/v1/users?groupID=typo',
     ]) {
-      const response = await app.inject({ method: 'GET', url });
+      const response: LightMyRequestResponse = await app.inject({ method: 'GET', url });
       assert.equal(response.statusCode, 400, url);
       assert.equal(response.json().code, 'INVALID_REQUEST', url);
     }
@@ -2757,7 +2936,7 @@ describe('viewer API + OpenAPI', () => {
       '/api/admin/activity-logs?from=not-an-integer',
       '/api/admin/activity-logs?chatId=',
     ]) {
-      const response = await app.inject({ method: 'GET', url });
+      const response: LightMyRequestResponse = await app.inject({ method: 'GET', url });
       assert.equal(response.statusCode, 400, url);
       assert.equal(response.json().code, 'INVALID_REQUEST', url);
     }
@@ -2765,14 +2944,14 @@ describe('viewer API + OpenAPI', () => {
       '/api/admin/accounts/a/messages?groupID=typo',
       '/api/admin/accounts/a/messages?groupId=',
     ]) {
-      const response = await app.inject({ method: 'DELETE', url });
+      const response: LightMyRequestResponse = await app.inject({ method: 'DELETE', url });
       assert.equal(response.statusCode, 400, url);
       assert.equal(response.json().code, 'INVALID_REQUEST', url);
     }
   });
 
   test('admin notification stats reject reversed epoch ranges', async () => {
-    const response = await app.inject({
+    const response: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/admin/stats/overview?from=2&to=1',
     });
@@ -2781,7 +2960,7 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('admin user stats require accountId when groupId is supplied', async () => {
-    const response = await app.inject({
+    const response: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/admin/stats/users?groupId=group-without-account',
     });
@@ -2791,7 +2970,7 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('admin user stats returns every sender and aggregates account-wide rows', async () => {
-    const accountId = 'api-admin-user-stats';
+    const accountId = 'api-admin-user-stats' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
@@ -2799,7 +2978,7 @@ describe('viewer API + OpenAPI', () => {
     });
     await db.groups.upsertGroup(accountId, 'admin-stats-g1', 'Admin Stats One');
     await db.groups.upsertGroup(accountId, 'admin-stats-g2', 'Admin Stats Two');
-    for (let i = 1; i <= 200; i += 1) {
+    for (let i: number = 1; i <= 200; i += 1) {
       await db.messages.upsertMessage({
         accountId,
         groupId: 'admin-stats-g1',
@@ -2832,7 +3011,7 @@ describe('viewer API + OpenAPI', () => {
       rawJson: {},
     });
 
-    const accountWide = await app.inject({
+    const accountWide: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/stats/users?accountId=${accountId}`,
     });
@@ -2849,14 +3028,14 @@ describe('viewer API + OpenAPI', () => {
       },
     );
 
-    const group = await app.inject({
+    const group: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/stats/users?accountId=${accountId}&groupId=admin-stats-g1`,
     });
     assert.equal(group.statusCode, 200);
-    const groupUser = (group.json().users as Array<Record<string, unknown>>).find(
-      (row) => row.uid === 'shared-sender',
-    );
+    const groupUser: Record<string, unknown> | undefined = (
+      group.json().users as Array<Record<string, unknown>>
+    ).find((row) => row.uid === 'shared-sender');
     assert.deepEqual(groupUser, {
       uid: 'shared-sender',
       screenName: 'Shared Sender',
@@ -2866,15 +3045,15 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('GET /api/v1/analytics/user-messages exposes deterministic pagination', async () => {
-    const accountId = 'api-acc-user-page';
-    const groupId = 'api-grp-user-page';
+    const accountId = 'api-acc-user-page' satisfies string;
+    const groupId = 'api-grp-user-page' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
       profileDir: `/tmp/${accountId}`,
     });
     await db.groups.upsertGroup(accountId, groupId, 'User Page Group');
-    for (let i = 1; i <= 3; i += 1) {
+    for (let i: number = 1; i <= 3; i += 1) {
       await db.messages.upsertMessage({
         accountId,
         groupId,
@@ -2887,7 +3066,7 @@ describe('viewer API + OpenAPI', () => {
       });
     }
 
-    const first = await app.inject({
+    const first: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/v1/analytics/user-messages?accountId=${accountId}&groupId=${groupId}&limit=2&offset=0`,
     });
@@ -2895,7 +3074,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(first.json().users.length, 2);
     assert.equal(first.json().nextOffset, 2);
 
-    const second = await app.inject({
+    const second: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/v1/analytics/user-messages?accountId=${accountId}&groupId=${groupId}&limit=2&offset=2`,
     });
@@ -2905,15 +3084,15 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('export responses disclose truncation metadata', async () => {
-    const accountId = 'api-acc-truncation';
-    const groupId = 'api-grp-truncation';
+    const accountId = 'api-acc-truncation' satisfies string;
+    const groupId = 'api-grp-truncation' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
       profileDir: `/tmp/${accountId}`,
     });
     await db.groups.upsertGroup(accountId, groupId, 'Truncation Group');
-    for (let i = 1; i <= 2; i += 1) {
+    for (let i: number = 1; i <= 2; i += 1) {
       await db.messages.upsertMessage({
         accountId,
         groupId,
@@ -2925,7 +3104,7 @@ describe('viewer API + OpenAPI', () => {
       });
     }
 
-    const exported = await app.inject({
+    const exported: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/export?accountId=${accountId}&groupId=${groupId}&format=json&limit=1`,
     });
@@ -2937,18 +3116,18 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('date-bounded sender ranking and literal keyword counts share strict calendar and deletion filters', async () => {
-    const accountId = 'api-range-ranking';
-    const groupId = 'range-g';
+    const accountId = 'api-range-ranking' satisfies string;
+    const groupId = 'range-g' satisfies string;
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId,
       profileDir: '/tmp/range-ranking',
     });
     await db.groups.upsertGroup(accountId, groupId, 'Range ranking');
-    const before = Date.parse('2026-11-03T23:59:59+08:00') / 1000;
-    const start = Date.parse('2026-11-04T00:00:00+08:00') / 1000;
-    const end = Date.parse('2026-11-10T23:59:59+08:00') / 1000;
-    for (let i = 0; i < 4; i++)
+    const before: number = Date.parse('2026-11-03T23:59:59+08:00') / 1000;
+    const start: number = Date.parse('2026-11-04T00:00:00+08:00') / 1000;
+    const end: number = Date.parse('2026-11-10T23:59:59+08:00') / 1000;
+    for (let i: number = 0; i < 4; i++)
       await db.messages.upsertMessage({
         accountId,
         groupId,
@@ -2975,9 +3154,9 @@ describe('viewer API + OpenAPI', () => {
         content,
         rawJson: {},
       });
-    const scope = `accountId=${accountId}&groupId=${groupId}`;
-    const range = 'from=2026-11-04&to=2026-11-10';
-    const first = await app.inject({
+    const scope: 'accountId=api-range-ranking&groupId=range-g' = `accountId=${accountId}&groupId=${groupId}`;
+    const range = 'from=2026-11-04&to=2026-11-10' satisfies string;
+    const first: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/v1/analytics/user-messages?${scope}&${range}&limit=1`,
     });
@@ -2985,7 +3164,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(first.json().users[0].uid, 'range-b');
     assert.equal(first.json().users[0].msgCount, 2);
     assert.equal(first.json().nextOffset, 1);
-    const last = (
+    const last: { users: { uid: string; msgCount: number }[]; nextOffset: number | null } = (
       await app.inject({
         method: 'GET',
         url: `/api/v1/analytics/user-messages?${scope}&${range}&limit=1&offset=1`,
@@ -2994,12 +3173,12 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(last.users[0].uid, 'range-a');
     assert.equal(last.users[0].msgCount, 1);
     assert.equal(last.nextOffset, null);
-    const full = (
+    const full: { users: { uid: string; msgCount: number }[]; nextOffset: number | null } = (
       await app.inject({ method: 'GET', url: `/api/v1/analytics/user-messages?${scope}&limit=1` })
     ).json();
     assert.equal(full.users[0].uid, 'range-a');
     assert.equal(full.users[0].msgCount, 5);
-    const keyword = (
+    const keyword: { buckets: { count: number }[] } = (
       await app.inject({
         method: 'GET',
         url: `/api/v1/analytics/keyword-stats?${scope}&${range}&keyword=${encodeURIComponent('美股')}`,
@@ -3010,7 +3189,7 @@ describe('viewer API + OpenAPI', () => {
       1,
     );
     for (const endpoint of ['user-messages', 'keyword-stats']) {
-      const invalid = await app.inject({
+      const invalid: LightMyRequestResponse = await app.inject({
         method: 'GET',
         url: `/api/v1/analytics/${endpoint}?${scope}&keyword=x&from=2026-11-10&to=2026-11-04`.replace(
           endpoint === 'user-messages' ? '&keyword=x' : 'unused',
@@ -3023,7 +3202,7 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('POST /api/admin/onboarding creates a session; GET polls it', async () => {
-    const created = await app.inject({
+    const created: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/onboarding',
       payload: { mode: 'qr', label: 'api-test' },
@@ -3032,16 +3211,22 @@ describe('viewer API + OpenAPI', () => {
     const id = created.json().session.id as number;
     assert.ok(id > 0);
 
-    const polled = await app.inject({ method: 'GET', url: `/api/admin/onboarding/${id}` });
+    const polled: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: `/api/admin/onboarding/${id}`,
+    });
     assert.equal(polled.statusCode, 200);
     assert.equal(polled.json().session.status, 'pending');
 
-    const missing = await app.inject({ method: 'GET', url: '/api/admin/onboarding/9999999' });
+    const missing: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: '/api/admin/onboarding/9999999',
+    });
     assert.equal(missing.statusCode, 404);
   });
 
   test('onboarding SMS resend is accepted only while awaiting a code', async () => {
-    const created = await app.inject({
+    const created: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/onboarding',
       payload: { mode: 'sms', phone: '13800138000' },
@@ -3049,19 +3234,26 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(created.statusCode, 200);
     const id = created.json().session.id as number;
 
-    const tooEarly = await app.inject({ method: 'POST', url: `/api/admin/onboarding/${id}/resend-code` });
+    const tooEarly: LightMyRequestResponse = await app.inject({
+      method: 'POST',
+      url: `/api/admin/onboarding/${id}/resend-code`,
+    });
     assert.equal(tooEarly.statusCode, 409);
 
     await db.onboarding.update(id, { status: 'awaiting_code' });
-    const resent = await app.inject({ method: 'POST', url: `/api/admin/onboarding/${id}/resend-code` });
+    const resent: LightMyRequestResponse = await app.inject({
+      method: 'POST',
+      url: `/api/admin/onboarding/${id}/resend-code`,
+    });
     assert.equal(resent.statusCode, 200);
     assert.ok(resent.json().session.smsResendRequestedAt);
   });
 
   test('verification actions reject implicitly coerced coordinates', async () => {
-    const invalidSession = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
+    const invalidSession: Awaited<ReturnType<typeof db.onboarding.createSession>> =
+      await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
     await db.onboarding.update(invalidSession.id, { status: 'awaiting_verification' });
-    const response = await app.inject({
+    const response: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: `/api/admin/onboarding/${invalidSession.id}/verification-action`,
       payload: { type: 'click', xRatio: null, yRatio: '' },
@@ -3069,9 +3261,10 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(response.statusCode, 400);
     assert.equal((await db.onboarding.getSession(invalidSession.id))?.verificationInput, undefined);
 
-    const session = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
+    const session: Awaited<ReturnType<typeof db.onboarding.createSession>> =
+      await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
     await db.onboarding.update(session.id, { status: 'awaiting_verification' });
-    const valid = await app.inject({
+    const valid: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: `/api/admin/onboarding/${session.id}/verification-action`,
       payload: { type: 'click', xRatio: 0.25, yRatio: 0.75 },
@@ -3084,15 +3277,15 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('onboarding session IDs reject values outside the database integer boundary', async () => {
-    const unsafeId = '999999999999999999999999';
-    const url = `/api/admin/onboarding/${unsafeId}`;
-    const response = await app.inject({ method: 'GET', url });
+    const unsafeId = '999999999999999999999999' satisfies string;
+    const url: '/api/admin/onboarding/999999999999999999999999' = `/api/admin/onboarding/${unsafeId}`;
+    const response: LightMyRequestResponse = await app.inject({ method: 'GET', url });
     assert.equal(response.statusCode, 400, url);
     assert.equal(response.json().code, 'INVALID_REQUEST', url);
   });
 
   test('admin auth-code endpoints create, mask, and revoke binding codes', async () => {
-    const created = await app.inject({
+    const created: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/auth-codes',
       payload: { level: 'admin', maxUses: 1 },
@@ -3102,19 +3295,24 @@ describe('viewer API + OpenAPI', () => {
     assert.match(createdBody.code, /^[A-Z2-9]{8}$/);
     assert.ok(createdBody.expiresAt > Math.floor(Date.now() / 1000));
 
-    const listed = await app.inject({ method: 'GET', url: '/api/admin/auth-codes' });
+    const listed: LightMyRequestResponse = await app.inject({ method: 'GET', url: '/api/admin/auth-codes' });
     assert.equal(listed.statusCode, 200);
-    const rows = (listed.json() as { codes: Array<{ id: number; code: string }> }).codes;
-    const row = rows.find((item) => item.id === createdBody.id);
+    const rows: { id: number; code: string }[] = (
+      listed.json() as { codes: Array<{ id: number; code: string }> }
+    ).codes;
+    const row: { id: number; code: string } | undefined = rows.find((item) => item.id === createdBody.id);
     assert.ok(row);
     assert.notEqual(row.code, createdBody.code);
 
-    const revoked = await app.inject({ method: 'DELETE', url: `/api/admin/auth-codes/${createdBody.id}` });
+    const revoked: LightMyRequestResponse = await app.inject({
+      method: 'DELETE',
+      url: `/api/admin/auth-codes/${createdBody.id}`,
+    });
     assert.equal(revoked.statusCode, 200);
   });
 
   test('admin discord config, target and whitelist flow works through notify API', async () => {
-    const created = await app.inject({
+    const created: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/channels',
       payload: {
@@ -3128,7 +3326,10 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(created.statusCode, 200);
     const channelId = created.json().id as number;
 
-    const listed = await app.inject({ method: 'GET', url: '/api/admin/channels?platform=discord' });
+    const listed: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: '/api/admin/channels?platform=discord',
+    });
     assert.equal(listed.statusCode, 200);
     assert.ok(
       listed
@@ -3138,7 +3339,7 @@ describe('viewer API + OpenAPI', () => {
         ),
     );
 
-    const parsed = await app.inject({
+    const parsed: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/targets/parse',
       payload: { platform: 'discord', lines: ['https://discord.com/channels/111/222'] },
@@ -3146,14 +3347,14 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(parsed.statusCode, 200);
     assert.deepEqual(parsed.json().targets, ['222']);
 
-    const target = await app.inject({
+    const target: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/targets',
       payload: { platform: 'discord', channelConfigId: channelId, chatId: '222', source: 'manual' },
     });
     assert.equal(target.statusCode, 200);
 
-    const grant = await app.inject({
+    const grant: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/whitelist',
       payload: {
@@ -3165,7 +3366,7 @@ describe('viewer API + OpenAPI', () => {
       },
     });
     assert.equal(grant.statusCode, 200);
-    const grants = await app.inject({
+    const grants: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/whitelist?platform=discord&channelId=${channelId}`,
     });
@@ -3181,7 +3382,7 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('state-only channel patches preserve existing labels', async () => {
-    const telegram = await app.inject({
+    const telegram: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/channels',
       payload: { platform: 'telegram', label: 'Telegram preserved', botToken: '12345678:telegram-token' },
@@ -3189,7 +3390,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(telegram.statusCode, 200);
     const telegramId = telegram.json().id as number;
 
-    const discord = await app.inject({
+    const discord: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/channels',
       payload: { platform: 'discord', label: 'Discord preserved', botToken: 'discord-token' },
@@ -3218,7 +3419,7 @@ describe('viewer API + OpenAPI', () => {
       200,
     );
 
-    const telegramRows = jsonRows(
+    const telegramRows: Record<string, unknown>[] = jsonRows(
       jsonObject(
         await app.inject({
           method: 'GET',
@@ -3226,7 +3427,7 @@ describe('viewer API + OpenAPI', () => {
         }),
       ).channels,
     );
-    const discordRows = jsonRows(
+    const discordRows: Record<string, unknown>[] = jsonRows(
       jsonObject(
         await app.inject({
           method: 'GET',
@@ -3239,19 +3440,19 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('boolean admin patches never interpret the JSON string "false" as true', async () => {
-    const channel = await app.inject({
+    const channel: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/channels',
       payload: { platform: 'telegram', label: 'Boolean channel', botToken: '12345678:boolean' },
     });
     const channelId = channel.json().id as number;
-    const target = await app.inject({
+    const target: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/targets',
       payload: { platform: 'telegram', channelConfigId: channelId, chatId: '-100-boolean' },
     });
     const targetId = target.json().id as number;
-    const grant = await app.inject({
+    const grant: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/whitelist',
       payload: {
@@ -3294,7 +3495,7 @@ describe('viewer API + OpenAPI', () => {
       200,
     );
 
-    const channels = jsonRows(
+    const channels: Record<string, unknown>[] = jsonRows(
       jsonObject(
         await app.inject({
           method: 'GET',
@@ -3302,7 +3503,7 @@ describe('viewer API + OpenAPI', () => {
         }),
       ).channels,
     );
-    const targets = jsonRows(
+    const targets: Record<string, unknown>[] = jsonRows(
       jsonObject(
         await app.inject({
           method: 'GET',
@@ -3310,7 +3511,7 @@ describe('viewer API + OpenAPI', () => {
         }),
       ).targets,
     );
-    const grants = jsonRows(
+    const grants: Record<string, unknown>[] = jsonRows(
       jsonObject(
         await app.inject({
           method: 'GET',
@@ -3324,7 +3525,10 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('notification resource updates and deletes return 404 for unknown IDs', async () => {
-    const requests = [
+    const requests: (
+      | { method: 'PATCH'; url: string; payload: { enabled: boolean } }
+      | { method: 'DELETE'; url: string; payload?: undefined }
+    )[] = [
       { method: 'PATCH' as const, url: '/api/admin/targets/2147483647', payload: { enabled: false } },
       { method: 'DELETE' as const, url: '/api/admin/targets/2147483647' },
       { method: 'PATCH' as const, url: '/api/admin/whitelist/2147483647', payload: { enabled: false } },
@@ -3333,18 +3537,18 @@ describe('viewer API + OpenAPI', () => {
       { method: 'DELETE' as const, url: '/api/admin/rules/2147483647' },
     ];
     for (const request of requests) {
-      const response = await app.inject(request);
+      const response: LightMyRequestResponse = await app.inject(request);
       assert.equal(response.statusCode, 404, `${request.method} ${request.url}`);
     }
   });
 
   test('legacy channel-anchored creates reject mismatches while patches can move routes across bots', async () => {
-    const firstChannel = await app.inject({
+    const firstChannel: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/channels',
       payload: { platform: 'telegram', label: 'Rule channel A', botToken: '12345678:rule-a' },
     });
-    const secondChannel = await app.inject({
+    const secondChannel: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/channels',
       payload: { platform: 'telegram', label: 'Rule channel B', botToken: '12345678:rule-b' },
@@ -3352,12 +3556,12 @@ describe('viewer API + OpenAPI', () => {
     const firstChannelId = firstChannel.json().id as number;
     const secondChannelId = secondChannel.json().id as number;
 
-    const ownedTarget = await app.inject({
+    const ownedTarget: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/targets',
       payload: { platform: 'telegram', channelConfigId: firstChannelId, chatId: '-100-rule-a' },
     });
-    const foreignTarget = await app.inject({
+    const foreignTarget: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/targets',
       payload: { platform: 'telegram', channelConfigId: secondChannelId, chatId: '-100-rule-b' },
@@ -3365,7 +3569,7 @@ describe('viewer API + OpenAPI', () => {
     const ownedTargetId = ownedTarget.json().id as number;
     const foreignTargetId = foreignTarget.json().id as number;
 
-    const invalidCreate = await app.inject({
+    const invalidCreate: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/rules',
       payload: {
@@ -3379,7 +3583,7 @@ describe('viewer API + OpenAPI', () => {
     });
     assert.equal(invalidCreate.statusCode, 400);
 
-    const validCreate = await app.inject({
+    const validCreate: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/rules',
       payload: {
@@ -3394,14 +3598,14 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(validCreate.statusCode, 200);
     const ruleId = validCreate.json().id as number;
 
-    const crossBotPatch = await app.inject({
+    const crossBotPatch: LightMyRequestResponse = await app.inject({
       method: 'PATCH',
       url: `/api/admin/rules/${ruleId}`,
       payload: { targetId: foreignTargetId },
     });
     assert.equal(crossBotPatch.statusCode, 200);
 
-    const preview = await app.inject({
+    const preview: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/rules/import',
       payload: {
@@ -3420,7 +3624,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(preview.statusCode, 200);
     assert.equal(preview.json().results[0].ok, false);
 
-    const apply = await app.inject({
+    const apply: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/rules/import',
       payload: {
@@ -3439,13 +3643,16 @@ describe('viewer API + OpenAPI', () => {
     });
     assert.equal(apply.statusCode, 400);
 
-    const [stored] = await db.rules.listRules({ platform: 'telegram', targetId: foreignTargetId });
+    const [stored]: Awaited<ReturnType<typeof db.rules.listRules>> = await db.rules.listRules({
+      platform: 'telegram',
+      targetId: foreignTargetId,
+    });
     assert.equal(stored.id, ruleId);
     assert.equal(stored.destinations[0].targetId, foreignTargetId);
   });
 
   test('admin permission writes reject explicit invalid levels without changing grants', async () => {
-    const created = await app.inject({
+    const created: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/whitelist',
       payload: {
@@ -3459,7 +3666,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(created.statusCode, 200);
     const grantId = created.json().id as number;
 
-    const invalidCreate = await app.inject({
+    const invalidCreate: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/whitelist',
       payload: {
@@ -3471,7 +3678,7 @@ describe('viewer API + OpenAPI', () => {
     });
     assert.equal(invalidCreate.statusCode, 400);
 
-    const invalidPatch = await app.inject({
+    const invalidPatch: LightMyRequestResponse = await app.inject({
       method: 'PATCH',
       url: `/api/admin/whitelist/${grantId}`,
       payload: { level: 'superuser' },
@@ -3479,7 +3686,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(invalidPatch.statusCode, 400);
     assert.equal((await db.whitelist.getGrant(grantId))?.level, 'owner');
 
-    const invalidAuthCode = await app.inject({
+    const invalidAuthCode: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/auth-codes',
       payload: { level: 'superuser' },
@@ -3488,7 +3695,7 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('admin notification stats, whitelist overview, and import preview/apply work through notify API', async () => {
-    const channel = await app.inject({
+    const channel: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/channels',
       payload: {
@@ -3500,7 +3707,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(channel.statusCode, 200);
     const channelId = channel.json().id as number;
 
-    const target = await app.inject({
+    const target: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/targets',
       payload: { platform: 'telegram', channelConfigId: channelId, chatId: '-100777', source: 'manual' },
@@ -3508,7 +3715,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(target.statusCode, 200);
     const targetId = target.json().id as number;
 
-    const grant = await app.inject({
+    const grant: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/whitelist',
       payload: {
@@ -3522,7 +3729,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(grant.statusCode, 200);
     const grantId = grant.json().id as number;
 
-    const preview = await app.inject({
+    const preview: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/rules/import',
       payload: {
@@ -3542,7 +3749,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(preview.statusCode, 200);
     assert.equal(preview.json().results[0].ok, true);
 
-    const applied = await app.inject({
+    const applied: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/rules/import',
       payload: {
@@ -3563,7 +3770,10 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(applied.statusCode, 200);
     assert.equal(applied.json().applied, true);
 
-    const [rule] = await db.rules.listRules({ platform: 'telegram', channelConfigId: channelId });
+    const [rule]: Awaited<ReturnType<typeof db.rules.listRules>> = await db.rules.listRules({
+      platform: 'telegram',
+      channelConfigId: channelId,
+    });
     assert.ok(rule);
     assert.deepEqual(rule.ingestSources, ['catchup']);
     await db.accounts.upsertAccount({
@@ -3592,7 +3802,7 @@ describe('viewer API + OpenAPI', () => {
         messageTime: 100,
       },
     ]);
-    const alertEventId = await createAlertEvent('stats');
+    const alertEventId: number = await createAlertEvent('stats');
     await db.rules.insertPushJobs([
       {
         ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -3605,11 +3815,14 @@ describe('viewer API + OpenAPI', () => {
         alertJson: JSON.stringify({ content: 'apple banana' }),
       },
     ]);
-    const [job] = await db.rules.claimPushJobs('telegram', 1);
+    const [job]: Awaited<ReturnType<typeof db.rules.claimPushJobs>> = await db.rules.claimPushJobs(
+      'telegram',
+      1,
+    );
     assert.ok(job);
     await db.rules.markPushJobDead(job.id, job.claimToken!, 'network');
 
-    const overview = await app.inject({
+    const overview: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/stats/overview?platform=telegram&channelId=${channelId}`,
     });
@@ -3619,32 +3832,35 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(overview.json().channels.length, 1);
     assert.equal(overview.json().failures.length, 1);
 
-    const byChat = await app.inject({
+    const byChat: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/stats/by-chat?platform=telegram&channelId=${channelId}`,
     });
     assert.equal(byChat.statusCode, 200);
     assert.equal(byChat.json().buckets[0].chatId, '-100777');
 
-    const byRule = await app.inject({
+    const byRule: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/stats/by-rule?platform=telegram&channelId=${channelId}`,
     });
     assert.equal(byRule.statusCode, 200);
     assert.equal(byRule.json().buckets[0].ruleId, rule.id);
 
-    const byKeyword = await app.inject({
+    const byKeyword: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/stats/by-keyword?platform=telegram&channelId=${channelId}`,
     });
     assert.equal(byKeyword.statusCode, 200);
     assert.equal(byKeyword.json().buckets[0].keyword, 'apple');
 
-    const hits = await app.inject({ method: 'GET', url: `/api/admin/rules/${rule.id}/hits?limit=5` });
+    const hits: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: `/api/admin/rules/${rule.id}/hits?limit=5`,
+    });
     assert.equal(hits.statusCode, 200);
     assert.equal(hits.json().hits.length, 1);
 
-    const grantOverview = await app.inject({
+    const grantOverview: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: `/api/admin/whitelist/${grantId}/overview`,
     });
@@ -3655,12 +3871,12 @@ describe('viewer API + OpenAPI', () => {
   });
 
   async function monitorFixture(suffix: string) {
-    const bot = await db.telegram.upsertTelegramBot({
+    const bot: { id: number } = await db.telegram.upsertTelegramBot({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       label: `Monitor ${suffix}`,
       botToken: `monitor-secret-${suffix}`,
     });
-    const target = await db.targets.upsertTarget({
+    const target: Awaited<ReturnType<typeof db.targets.upsertTarget>> = await db.targets.upsertTarget({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'telegram',
       channelConfigId: bot.id,
@@ -3681,28 +3897,48 @@ describe('viewer API + OpenAPI', () => {
   }
 
   test('monitor API and management UI share rules, routes and the actual matcher', async () => {
-    const { payload, target } = await monitorFixture('shared');
-    const create = await app.inject({ method: 'POST', url: '/api/v1/monitor-rules', payload });
+    const { payload, target }: Awaited<ReturnType<typeof monitorFixture>> = await monitorFixture('shared');
+    const create: LightMyRequestResponse = await app.inject({
+      method: 'POST',
+      url: '/api/v1/monitor-rules',
+      payload,
+    });
     assert.equal(create.statusCode, 201, create.body);
-    const rule = create.json().rule;
+    const rule: {
+      id: number;
+      destinations: { targetId: number; pushStrategy: { throttleSec: number } }[];
+      ingestSources: string[];
+    } = create.json().rule;
     assert.equal(rule.destinations[0].targetId, target.id);
     assert.equal(rule.destinations[0].pushStrategy.throttleSec, 60);
     assert.deepEqual(rule.ingestSources, ['realtime', 'latest-poll']);
     assert.ok(!('ownerUserId' in rule));
-    const ui = await app.inject({ method: 'GET', url: '/api/admin/rules?q=Monitor%20shared' });
+    const ui: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: '/api/admin/rules?q=Monitor%20shared',
+    });
     assert.equal(ui.json().rules[0].id, rule.id);
-    const uiUpdate = await app.inject({
+    const uiUpdate: LightMyRequestResponse = await app.inject({
       method: 'PATCH',
       url: `/api/admin/rules/${rule.id}`,
       payload: { enabled: true, sourceSenderUids: ['watch-uid'] },
     });
     assert.equal(uiUpdate.statusCode, 200, uiUpdate.body);
-    const current = await app.inject({ method: 'GET', url: `/api/v1/monitor-rules/${rule.id}` });
+    const current: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: `/api/v1/monitor-rules/${rule.id}`,
+    });
     assert.equal(current.json().rule.enabled, 1);
-    const matcherRule = (await db.rules.listEnabledRulesForMatcher(BOOTSTRAP_OWNER_ID)).find(
+    const matcherRule: MatcherRule = (await db.rules.listEnabledRulesForMatcher(BOOTSTRAP_OWNER_ID)).find(
       (item) => item.id === rule.id,
     )!;
-    const event = { id: 1, accountId: 'owned', groupId: 'group', messageId: 'message', source: 'realtime' };
+    const event: { id: number; accountId: string; groupId: string; messageId: string; source: string } = {
+      id: 1,
+      accountId: 'owned',
+      groupId: 'group',
+      messageId: 'message',
+      source: 'realtime',
+    };
     assert.deepEqual(
       buildRuleMatch(matcherRule, event, { content: 'APPLE banana', senderUid: 'watch-uid' })
         ?.matchedKeywords,
@@ -3712,7 +3948,7 @@ describe('viewer API + OpenAPI', () => {
       buildRuleMatch(matcherRule, event, { content: 'APPLE banana', senderUid: 'someone-else' }),
       undefined,
     );
-    const update = await app.inject({
+    const update: LightMyRequestResponse = await app.inject({
       method: 'PATCH',
       url: `/api/v1/monitor-rules/${rule.id}`,
       payload: { enabled: false, keywords: [], sourceSenderUids: ['watch-uid'] },
@@ -3724,14 +3960,17 @@ describe('viewer API + OpenAPI', () => {
       target.id,
       'partial patch preserves destinations',
     );
-    const targets = await app.inject({
+    const targets: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/v1/notification-targets?q=Monitor%20target%20shared',
     });
     assert.equal(targets.statusCode, 200, targets.body);
     assert.equal(targets.json().targets[0].id, target.id);
     assert.doesNotMatch(targets.body, /botToken|monitor-secret|ownerUserId/);
-    const deletion = await app.inject({ method: 'DELETE', url: `/api/v1/monitor-rules/${rule.id}` });
+    const deletion: LightMyRequestResponse = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/monitor-rules/${rule.id}`,
+    });
     assert.equal(deletion.statusCode, 200, deletion.body);
     assert.equal(
       (await app.inject({ method: 'GET', url: `/api/v1/monitor-rules/${rule.id}` })).statusCode,
@@ -3740,11 +3979,15 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('monitor writes enforce scopes, ownership and strict input without altering existing rules', async () => {
-    const { payload } = await monitorFixture('scope');
-    const create = await app.inject({ method: 'POST', url: '/api/v1/monitor-rules', payload });
+    const { payload }: Awaited<ReturnType<typeof monitorFixture>> = await monitorFixture('scope');
+    const create: LightMyRequestResponse = await app.inject({
+      method: 'POST',
+      url: '/api/v1/monitor-rules',
+      payload,
+    });
     assert.equal(create.statusCode, 201, create.body);
-    const id = create.json().rule.id;
-    const readToken = generateApiToken();
+    const id: number = create.json().rule.id;
+    const readToken: string = generateApiToken();
     await db.apiTokens.create({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       name: 'monitor read',
@@ -3752,9 +3995,9 @@ describe('viewer API + OpenAPI', () => {
       prefix: apiTokenPrefix(readToken),
       scopes: ['api:read'],
     });
-    const headers = { authorization: `Bearer ${readToken}` };
+    const headers: { authorization: string } = { authorization: `Bearer ${readToken}` };
     for (const method of ['POST', 'PATCH', 'DELETE'] as const) {
-      const response = await app.inject({
+      const response: LightMyRequestResponse = await app.inject({
         method,
         url: method === 'POST' ? '/api/v1/monitor-rules' : `/api/v1/monitor-rules/${id}`,
         headers,
@@ -3762,12 +4005,12 @@ describe('viewer API + OpenAPI', () => {
       });
       assert.equal(response.statusCode, 403, response.body);
     }
-    const other = await db.auth.register({
+    const other: Awaited<ReturnType<typeof db.auth.register>> = await db.auth.register({
       username: 'monitor-other',
       passwordHash: 'test-only',
       registrationEnabled: true,
     });
-    const token = generateApiToken();
+    const token: string = generateApiToken();
     await db.apiTokens.create({
       ownerUserId: other.id,
       name: 'monitor other',
@@ -3775,7 +4018,7 @@ describe('viewer API + OpenAPI', () => {
       prefix: apiTokenPrefix(token),
       scopes: ['api:read', 'api:write'],
     });
-    const foreignHeaders = { authorization: `Bearer ${token}` };
+    const foreignHeaders: { authorization: string } = { authorization: `Bearer ${token}` };
     for (const suffix of ['', '/hits', '/push-jobs']) {
       assert.equal(
         (
@@ -3801,7 +4044,7 @@ describe('viewer API + OpenAPI', () => {
         404,
       );
     }
-    const foreignCreate = await app.inject({
+    const foreignCreate: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/v1/monitor-rules',
       headers: foreignHeaders,
@@ -3828,10 +4071,14 @@ describe('viewer API + OpenAPI', () => {
         destinations: [{ targetId: payload.destinations[0].targetId, pushStrategy: { silentFrom: '23:00' } }],
       },
     ]) {
-      const invalid = await app.inject({ method: 'POST', url: '/api/v1/monitor-rules', payload: bad });
+      const invalid: LightMyRequestResponse = await app.inject({
+        method: 'POST',
+        url: '/api/v1/monitor-rules',
+        payload: bad,
+      });
       assert.equal(invalid.statusCode, 400, invalid.body);
     }
-    const emptyPatch = await app.inject({
+    const emptyPatch: LightMyRequestResponse = await app.inject({
       method: 'PATCH',
       url: `/api/v1/monitor-rules/${id}`,
       payload: { keywords: [] },
@@ -3848,10 +4095,10 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('monitor pages, hit rows and redacted push outcomes have explicit coverage', async () => {
-    const { payload, bot } = await monitorFixture('pages');
+    const { payload, bot }: Awaited<ReturnType<typeof monitorFixture>> = await monitorFixture('pages');
     const ids: number[] = [];
-    for (let index = 0; index < 3; index++) {
-      const created = await app.inject({
+    for (let index: number = 0; index < 3; index++) {
+      const created: LightMyRequestResponse = await app.inject({
         method: 'POST',
         url: '/api/v1/monitor-rules',
         payload: { ...payload, name: `Monitor pages ${index}` },
@@ -3859,10 +4106,13 @@ describe('viewer API + OpenAPI', () => {
       assert.equal(created.statusCode, 201, created.body);
       ids.push(created.json().rule.id);
     }
-    const first = await app.inject({ method: 'GET', url: '/api/v1/monitor-rules?q=Monitor%20pages&limit=2' });
+    const first: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: '/api/v1/monitor-rules?q=Monitor%20pages&limit=2',
+    });
     assert.equal(first.json().rules.length, 2);
     assert.deepEqual(first.json().pagination, { nextOffset: 2, truncated: true });
-    const second = await app.inject({
+    const second: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/v1/monitor-rules?q=Monitor%20pages&limit=2&offset=2',
     });
@@ -3872,7 +4122,7 @@ describe('viewer API + OpenAPI', () => {
       new Set([...first.json().rules, ...second.json().rules].map((item: { id: number }) => item.id)).size,
       3,
     );
-    const eventId = await createAlertEvent('monitor-pages');
+    const eventId: number = await createAlertEvent('monitor-pages');
     await db.rules.recordRuleHits(
       ['apple', 'banana'].map((matchedKeyword) => ({
         ruleId: ids[0],
@@ -3895,19 +4145,31 @@ describe('viewer API + OpenAPI', () => {
         alertJson: '{"content":"private payload"}',
       },
     ]);
-    const hits = await app.inject({ method: 'GET', url: `/api/v1/monitor-rules/${ids[0]}/hits?limit=1` });
+    const hits: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: `/api/v1/monitor-rules/${ids[0]}/hits?limit=1`,
+    });
     assert.equal(hits.statusCode, 200, hits.body);
     assert.equal(hits.json().hits.length, 1);
     assert.equal(hits.json().pagination.nextOffset, 1);
-    const detail = await app.inject({ method: 'GET', url: `/api/v1/monitor-rules/${ids[0]}` });
+    const detail: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: `/api/v1/monitor-rules/${ids[0]}`,
+    });
     assert.equal(detail.json().rule.hitCount, 2, 'two keyword hit rows are not two messages');
-    const pushes = await app.inject({ method: 'GET', url: `/api/v1/monitor-rules/${ids[0]}/push-jobs` });
+    const pushes: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: `/api/v1/monitor-rules/${ids[0]}/push-jobs`,
+    });
     assert.equal(pushes.statusCode, 200, pushes.body);
     assert.equal(pushes.json().jobs.length, 1);
     assert.doesNotMatch(pushes.body, /alertJson|private payload|claimToken|lastError/);
-    const unrelated = await app.inject({ method: 'GET', url: `/api/v1/monitor-rules/${ids[1]}/push-jobs` });
+    const unrelated: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: `/api/v1/monitor-rules/${ids[1]}/push-jobs`,
+    });
     assert.deepEqual(unrelated.json().jobs, []);
-    const operations = publishedOperations(app);
+    const operations: ReturnType<typeof publishedOperations> = publishedOperations(app);
     assert.equal(requireOperation(operations, 'createMonitorRule').method, 'post');
     assert.equal(requireOperation(operations, 'deleteMonitorRule')['x-mcp-destructive'], true);
     assert.equal(requireOperation(operations, 'updateMonitorRule')['x-weibogroup-capability'], 'monitor');

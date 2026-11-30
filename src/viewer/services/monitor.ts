@@ -33,48 +33,51 @@ export class MonitorService {
   constructor(private readonly db: ChatDatabase) {}
 
   async listTargets(ownerUserId: string, query: MonitorListQuery) {
-    const options = listOptions(ownerUserId, query);
-    const rows = await this.db.targets.listTargets(options);
+    const options: ReturnType<typeof listOptions> = listOptions(ownerUserId, query);
+    const rows: Awaited<ReturnType<typeof this.db.targets.listTargets>> =
+      await this.db.targets.listTargets(options);
     return monitorPage('targets', rows, query);
   }
 
   async listRules(ownerUserId: string, query: MonitorListQuery) {
-    const options = listOptions(ownerUserId, query);
-    const rows = await this.db.rules.listRules(options);
+    const options: ReturnType<typeof listOptions> = listOptions(ownerUserId, query);
+    const rows: RuleWithDestinations[] = await this.db.rules.listRules(options);
     return monitorPage('rules', rows, query);
   }
 
   async get(id: number, ownerUserId: string): Promise<RuleWithDestinations> {
     if (!Number.isSafeInteger(id) || id < 1 || id > PG_INTEGER_MAX) throw ruleNotFound();
-    const [rule] = await this.db.rules.listRules({ id, ownerUserId, limit: 1 });
+    const [rule]: RuleWithDestinations[] = await this.db.rules.listRules({ id, ownerUserId, limit: 1 });
     if (!rule) throw ruleNotFound();
     return rule;
   }
 
   async listHits(id: number, ownerUserId: string, query: MonitorPageQuery) {
     await this.get(id, ownerUserId);
-    const { limit = 20, offset = 0 } = query;
-    const rows = await this.db.rules.listRuleHitsForAdmin(id, limit + 1, ownerUserId, offset);
+    const { limit = 20, offset = 0 }: MonitorPageQuery = query;
+    const rows: Awaited<ReturnType<typeof this.db.rules.listRuleHitsForAdmin>> =
+      await this.db.rules.listRuleHitsForAdmin(id, limit + 1, ownerUserId, offset);
     return monitorPage('hits', rows, query);
   }
 
   async listPushJobs(id: number, ownerUserId: string, query: MonitorPageQuery) {
     await this.get(id, ownerUserId);
-    const { limit = 20, offset = 0 } = query;
-    const rows = await this.db.rules.listRecentPushJobs({
-      ownerUserId,
-      ruleId: id,
-      limit: limit + 1,
-      offset,
-    });
+    const { limit = 20, offset = 0 }: MonitorPageQuery = query;
+    const rows: Awaited<ReturnType<typeof this.db.rules.listRecentPushJobs>> =
+      await this.db.rules.listRecentPushJobs({
+        ownerUserId,
+        ruleId: id,
+        limit: limit + 1,
+        offset,
+      });
     return monitorPage('jobs', rows, query);
   }
 
   async create(ownerUserId: string, input: MonitorCreateBody) {
-    const parsed = parseRuleDraft({ ...input });
+    const parsed: ReturnType<typeof parseRuleDraft> = parseRuleDraft({ ...input });
     if (!parsed.ok) throw new MonitorRequestError('INVALID_MONITOR_RULE', parsed.error);
     this.validate({ ...input, ...parsed.value });
-    const created = await this.write(() =>
+    const created: { id: number } = await this.write(() =>
       this.db.rules.createRule({
         ...parsed.value,
         platform: input.platform,
@@ -87,11 +90,11 @@ export class MonitorService {
   }
 
   async update(id: number, ownerUserId: string, input: MonitorPatchBody) {
-    const current = await this.get(id, ownerUserId);
-    const parsed = parseRulePatch({ ...input });
+    const current: RuleWithDestinations = await this.get(id, ownerUserId);
+    const parsed: ReturnType<typeof parseRulePatch> = parseRulePatch({ ...input });
     if (!parsed.ok) throw new MonitorRequestError('INVALID_MONITOR_RULE', parsed.error);
     this.validate({ ...input, ...parsed.value }, current);
-    const updated = await this.write(() =>
+    const updated: boolean = await this.write(() =>
       this.db.rules.updateRule(id, { ...parsed.value, destinations: input.destinations }, ownerUserId),
     );
     if (!updated) throw ruleNotFound();
@@ -105,9 +108,9 @@ export class MonitorService {
   }
 
   private validate(input: MonitorCreateBody | MonitorPatchBody, current?: RuleWithDestinations): void {
-    const keywords = input.keywords ?? current?.keywords ?? [];
-    const matchType = input.matchType ?? current?.matchType ?? 'contains';
-    const error =
+    const keywords: string[] = input.keywords ?? current?.keywords ?? [];
+    const matchType: string = input.matchType ?? current?.matchType ?? 'contains';
+    const error: string | undefined =
       ruleConditionError(
         keywords,
         input.sourceSenderUids ?? current?.sourceSenderUids ?? [],
@@ -130,7 +133,7 @@ export class MonitorService {
         throw new MonitorRequestError('DUPLICATE_MONITOR_TARGET', 'A target can appear only once in a rule');
       }
       for (const destination of input.destinations) {
-        const policy = destination.pushStrategy;
+        const policy: Record<string, unknown> | undefined = destination.pushStrategy;
         if (policy && Boolean(policy.silentFrom) !== Boolean(policy.silentTo)) {
           throw new MonitorRequestError(
             'INVALID_MONITOR_POLICY',
@@ -144,7 +147,7 @@ export class MonitorService {
   private async write<T>(action: () => Promise<T>): Promise<T> {
     try {
       return await action();
-    } catch (error) {
+    } catch (error: unknown) {
       if (error instanceof RuleTargetScopeError)
         throw new MonitorRequestError(
           'MONITOR_TARGET_SCOPE',
@@ -177,7 +180,7 @@ function listOptions(
 
 /** Repositories fetch one lookahead row; the wire response never includes it. */
 function monitorPage<K extends string, T>(key: K, rows: T[], { limit = 20, offset = 0 }: MonitorPageQuery) {
-  const truncated = rows.length > limit;
+  const truncated: boolean = rows.length > limit;
   const items = { [key]: rows.slice(0, limit) } as Record<K, T[]>;
   return {
     ...items,

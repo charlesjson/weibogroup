@@ -13,7 +13,7 @@ function nodes(plan: Plan): Plan[] {
 }
 
 test('selective mixed Boolean searches do not scan the full outer archive', async (t) => {
-  const db = await createTestDatabase();
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
   try {
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -21,7 +21,12 @@ test('selective mixed Boolean searches do not scan the full outer archive', asyn
       profileDir: '/tmp/boolean',
     });
     await db.groups.upsertGroup('boolean', 'group', 'Boolean performance');
-    const pool = (
+    const pool: {
+      query(
+        query: string | { text: string },
+        values?: unknown[],
+      ): Promise<{ rows: Array<Record<string, unknown>> }>;
+    } = (
       db as unknown as {
         pool: {
           query(
@@ -54,10 +59,13 @@ test('selective mixed Boolean searches do not scan the full outer archive', asyn
     await pool.query('ANALYZE messages');
     await pool.query('ANALYZE users');
     await pool.query('ANALYZE message_assets');
-    const original = pool.query.bind(pool);
+    const original: (
+      query: string | { text: string },
+      values?: unknown[],
+    ) => Promise<{ rows: Array<Record<string, unknown>> }> = pool.query.bind(pool);
     let captured: { text: string; values?: unknown[] } | undefined;
     pool.query = async (query, values) => {
-      const text = typeof query === 'string' ? query : query.text;
+      const text: string = typeof query === 'string' ? query : query.text;
       if (text.startsWith('select') && text.includes('from "messages"')) captured = { text, values };
       return original(query, values);
     };
@@ -77,25 +85,29 @@ test('selective mixed Boolean searches do not scan the full outer archive', asyn
       'NOT (NOT alpha OR beta)',
     ]) {
       await t.test(search, async () => {
-        const start = performance.now();
-        const page = await db.messages.listMessagesPage({
-          ownerUserId: BOOTSTRAP_OWNER_ID,
-          accountId: 'boolean',
-          groupId: 'group',
-          search,
-          limit: 120,
-        });
+        const start: number = performance.now();
+        const page: Awaited<ReturnType<typeof db.messages.listMessagesPage>> =
+          await db.messages.listMessagesPage({
+            ownerUserId: BOOTSTRAP_OWNER_ID,
+            accountId: 'boolean',
+            groupId: 'group',
+            search,
+            limit: 120,
+          });
         assert.ok(captured);
-        const result = await original(`EXPLAIN (ANALYZE, FORMAT JSON) ${captured.text}`, captured.values);
-        const plan = (result.rows[0]!['QUERY PLAN'] as Array<{ Plan: Plan }>)[0]!.Plan;
-        const allNodes = nodes(plan);
-        const shortKeyword = search === 'from:tombkeeper 夏天';
-        const scans = allNodes.filter(
+        const result: Awaited<ReturnType<typeof original>> = await original(
+          `EXPLAIN (ANALYZE, FORMAT JSON) ${captured.text}`,
+          captured.values,
+        );
+        const plan: Plan = (result.rows[0]!['QUERY PLAN'] as Array<{ Plan: Plan }>)[0]!.Plan;
+        const allNodes: Plan[] = nodes(plan);
+        const shortKeyword: boolean = search === 'from:tombkeeper 夏天';
+        const scans: Plan[] = allNodes.filter(
           (node) =>
             node['Relation Name'] === 'messages' &&
             (shortKeyword || !String(node.Alias).startsWith('search_candidate_messages')),
         );
-        const inspected = scans.reduce(
+        const inspected: number = scans.reduce(
           (sum, node) =>
             sum +
             (Number(node['Actual Rows']) + Number(node['Rows Removed by Filter'] ?? 0)) *
@@ -116,7 +128,7 @@ test('selective mixed Boolean searches do not scan the full outer archive', asyn
         );
         assert.ok(inspected <= 1500, `${search}: inspected ${inspected} outer rows for a selective page`);
         if (search === 'alpha AND NOT beta' || search === 'NOT (NOT alpha OR beta)') {
-          const residualRows = scans
+          const residualRows: number = scans
             .filter((node) => node.Alias === 'search_boolean_messages')
             .reduce(
               (sum, node) =>
@@ -133,26 +145,30 @@ test('selective mixed Boolean searches do not scan the full outer archive', asyn
       });
     }
     await t.test('relevance scoring does not repeat correlated user lookups', async () => {
-      const page = await db.messages.listMessagesPage({
-        ownerUserId: BOOTSTRAP_OWNER_ID,
-        accountId: 'boolean',
-        groupId: 'group',
-        search: 'alpha OR beta OR gamma',
-        sort: 'relevance',
-        limit: 120,
-      });
+      const page: Awaited<ReturnType<typeof db.messages.listMessagesPage>> =
+        await db.messages.listMessagesPage({
+          ownerUserId: BOOTSTRAP_OWNER_ID,
+          accountId: 'boolean',
+          groupId: 'group',
+          search: 'alpha OR beta OR gamma',
+          sort: 'relevance',
+          limit: 120,
+        });
       assert.equal(page.messages.length, 120);
       assert.ok(
         page.messages.slice(0, 50).every((row) => Number(row.messageId) % 1000 === 1),
         'two matching text terms rank above single-term matches',
       );
       assert.ok(captured);
-      const result = await original(`EXPLAIN (ANALYZE, FORMAT JSON) ${captured.text}`, captured.values);
-      const plan = (result.rows[0]!['QUERY PLAN'] as Array<{ Plan: Plan }>)[0]!.Plan;
-      const profileScans = nodes(plan).filter(
+      const result: Awaited<ReturnType<typeof original>> = await original(
+        `EXPLAIN (ANALYZE, FORMAT JSON) ${captured.text}`,
+        captured.values,
+      );
+      const plan: Plan = (result.rows[0]!['QUERY PLAN'] as Array<{ Plan: Plan }>)[0]!.Plan;
+      const profileScans: Plan[] = nodes(plan).filter(
         (node) => node['Relation Name'] === 'users' && node.Alias === 'users',
       );
-      const inspected = profileScans.reduce(
+      const inspected: number = profileScans.reduce(
         (sum, node) =>
           sum +
           (Number(node['Actual Rows']) + Number(node['Rows Removed by Filter'] ?? 0)) *

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch, type ComputedRef, type Ref } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import {
   createAiSummarySchedule,
   deleteAiSummarySchedule,
@@ -34,7 +34,7 @@ const props = defineProps<{
   groupsByAccount: Map<string, Group[]>;
 }>();
 
-const { t } = useI18n({ useScope: 'global' });
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 
 const accountId: Ref<string> = ref('');
 const groupId: Ref<string> = ref('');
@@ -44,10 +44,10 @@ const schedulePrompt: Ref<string> = ref('');
 const schedulePromptProfileId: Ref<string | null> = ref(null);
 const schedules: Ref<AiSummarySchedule[]> = ref([]);
 const promptProfiles: Ref<AiPromptProfile[]> = ref([]);
-const profileName = ref('');
-const profileOverlay = ref('');
-const profileError = ref('');
-const profileSaving = ref(false);
+const profileName: Ref<string> = ref('');
+const profileOverlay: Ref<string> = ref('');
+const profileError: Ref<string> = ref('');
+const profileSaving: Ref<boolean> = ref(false);
 const profileDrafts = ref<Record<string, { name: string; promptOverlay: string }>>({});
 const scheduleRuns: Ref<Record<string, AiSummaryScheduleRun[]>> = ref({});
 const scheduleRunStates: Ref<Record<string, 'idle' | 'loading' | 'loaded'>> = ref({});
@@ -56,15 +56,15 @@ const loading: Ref<boolean> = ref(false);
 const saving: Ref<boolean> = ref(false);
 const errorMsg: Ref<string> = ref('');
 const expandedRunScheduleIds = new Set<string>();
-let loadRevision = 0;
-let runLoadRevision = 0;
+let loadRevision: number = 0;
+let runLoadRevision: number = 0;
 
 const selectedGroups: ComputedRef<Group[]> = computed(() =>
   accountId.value ? (props.groupsByAccount.get(accountId.value) ?? []) : [],
 );
 
 function accountLabel(id: string): string {
-  const account = props.accounts.find((candidate) => candidate.accountId === id);
+  const account: Account | undefined = props.accounts.find((candidate) => candidate.accountId === id);
   return account?.screenName ?? account?.label ?? id;
 }
 
@@ -81,7 +81,7 @@ async function loadPromptProfiles(): Promise<void> {
         { name: profile.name, promptOverlay: profile.promptOverlay },
       ]),
     );
-  } catch (error) {
+  } catch (error: unknown) {
     profileError.value = localizedError(error, 'admin.ui.aiSchedules.error');
   }
 }
@@ -96,7 +96,7 @@ async function savePromptProfile(): Promise<void> {
     profileName.value = '';
     profileOverlay.value = '';
     await loadPromptProfiles();
-  } catch (error) {
+  } catch (error: unknown) {
     profileError.value = localizedError(error, 'admin.ui.aiSchedules.error');
   } finally {
     profileSaving.value = false;
@@ -107,7 +107,7 @@ async function setPromptDefault(profile: AiPromptProfile): Promise<void> {
     profileSaving.value = true;
     await updateAiPromptProfile(profile.id, { isDefault: true });
     await loadPromptProfiles();
-  } catch (error) {
+  } catch (error: unknown) {
     profileError.value = localizedError(error, 'admin.ui.aiSchedules.error');
   } finally {
     profileSaving.value = false;
@@ -119,14 +119,14 @@ async function removePromptProfile(profile: AiPromptProfile): Promise<void> {
     profileSaving.value = true;
     await deleteAiPromptProfile(profile.id);
     await loadPromptProfiles();
-  } catch (error) {
+  } catch (error: unknown) {
     profileError.value = localizedError(error, 'admin.ui.aiSchedules.error');
   } finally {
     profileSaving.value = false;
   }
 }
 async function editPromptProfile(profile: AiPromptProfile): Promise<void> {
-  const draft = profileDrafts.value[profile.id];
+  const draft: { name: string; promptOverlay: string } = profileDrafts.value[profile.id];
   if (!draft || !draft.name.trim() || profileSaving.value) return;
   try {
     profileSaving.value = true;
@@ -135,7 +135,7 @@ async function editPromptProfile(profile: AiPromptProfile): Promise<void> {
       promptOverlay: draft.promptOverlay.trim(),
     });
     await loadPromptProfiles();
-  } catch (error) {
+  } catch (error: unknown) {
     profileError.value = localizedError(error, 'admin.ui.aiSchedules.error');
   } finally {
     profileSaving.value = false;
@@ -157,7 +157,7 @@ function resetScheduleDrafts(nextSchedules: readonly AiSummarySchedule[]): void 
 }
 
 function retainRunState(nextSchedules: readonly AiSummarySchedule[]): void {
-  const scheduleIds = new Set(nextSchedules.map((schedule) => schedule.id));
+  const scheduleIds: Set<string> = new Set(nextSchedules.map((schedule) => schedule.id));
   scheduleRuns.value = Object.fromEntries(
     Object.entries(scheduleRuns.value).filter(([scheduleId]) => scheduleIds.has(scheduleId)),
   );
@@ -177,7 +177,7 @@ function resetRunState(): void {
 }
 
 async function loadSchedules(): Promise<void> {
-  const revision = ++loadRevision;
+  const revision: number = ++loadRevision;
   errorMsg.value = '';
   if (!accountId.value || !groupId.value) {
     schedules.value = [];
@@ -186,7 +186,7 @@ async function loadSchedules(): Promise<void> {
   }
   loading.value = true;
   try {
-    const nextSchedules = await listAiSummarySchedules(accountId.value, groupId.value);
+    const nextSchedules: AiSummarySchedule[] = await listAiSummarySchedules(accountId.value, groupId.value);
     if (revision !== loadRevision) return;
     schedules.value = nextSchedules;
     resetScheduleDrafts(nextSchedules);
@@ -199,12 +199,12 @@ async function loadSchedules(): Promise<void> {
 }
 
 async function loadScheduleRuns(scheduleId: string, force = false): Promise<void> {
-  const currentState = scheduleRunStates.value[scheduleId] ?? 'idle';
+  const currentState: 'idle' | 'loading' | 'loaded' = scheduleRunStates.value[scheduleId] ?? 'idle';
   if (currentState === 'loading' || (currentState === 'loaded' && !force)) return;
-  const revision = runLoadRevision;
+  const revision: number = runLoadRevision;
   scheduleRunStates.value = { ...scheduleRunStates.value, [scheduleId]: 'loading' };
   try {
-    const runs = await listAiSummaryScheduleRuns(scheduleId);
+    const runs: AiSummaryScheduleRun[] = await listAiSummaryScheduleRuns(scheduleId);
     if (revision !== runLoadRevision) return;
     scheduleRuns.value = { ...scheduleRuns.value, [scheduleId]: runs };
     scheduleRunStates.value = { ...scheduleRunStates.value, [scheduleId]: 'loaded' };
@@ -216,7 +216,7 @@ async function loadScheduleRuns(scheduleId: string, force = false): Promise<void
 }
 
 function onRunsToggle(event: Event, scheduleId: string): void {
-  const details = event.currentTarget;
+  const details: EventTarget | null = event.currentTarget;
   if (!(details instanceof HTMLDetailsElement)) return;
   if (!details.open) {
     expandedRunScheduleIds.delete(scheduleId);
@@ -264,7 +264,7 @@ async function createSchedule(): Promise<void> {
 }
 
 async function saveSchedule(schedule: AiSummarySchedule): Promise<void> {
-  const draft = scheduleDrafts.value[schedule.id];
+  const draft: AiSummaryScheduleDraft = scheduleDrafts.value[schedule.id];
   if (!draft) return;
   await runScheduleMutation(() =>
     updateAiSummarySchedule(schedule.id, {

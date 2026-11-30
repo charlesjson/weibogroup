@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import { formatNumber, formatTime } from '../../utils/format';
 import AdminIcon from '../AdminIcon.vue';
 import type { ChannelRow, Platform } from './model';
@@ -17,7 +17,7 @@ const emit = defineEmits<{
   toggle: [channel: ChannelRow];
   delete: [channel: ChannelRow];
 }>();
-const { t } = useI18n({ useScope: 'global' });
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 const platformLabel = (value: string): string =>
   value === 'telegram' ? 'Telegram' : value === 'discord' ? 'Discord' : value;
 const actionAria = (action: string, name: string): string =>

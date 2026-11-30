@@ -16,7 +16,7 @@ describe('notification channel locale', () => {
   });
 
   test('persists locale on the shared channel lifecycle row', async () => {
-    const created = await db.telegram.upsertTelegramBot({
+    const created: { id: number } = await db.telegram.upsertTelegramBot({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       label: 'English alerts',
       botToken: 'locale-test-token',

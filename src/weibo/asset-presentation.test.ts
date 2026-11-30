@@ -4,7 +4,7 @@ import { assetMetadata, linkedShareMetadata, presentAsset, weiboPlainText } from
 
 test('does not turn explicit media into location or card assets because of incidental fields', () => {
   for (const type of ['fid', 'image', 'audio', 'video', 'file']) {
-    const metadata = assetMetadata(type, {
+    const metadata: ReturnType<typeof assetMetadata> = assetMetadata(type, {
       latitude: 23,
       longitude: 113,
       object_type: 'video',
@@ -17,7 +17,10 @@ test('does not turn explicit media into location or card assets because of incid
 });
 
 test('corrects legacy sparse linked cards and status placeholders without losing their destinations', () => {
-  const card = {
+  const card: {
+    media_type: number;
+    url_objects: { info: { url_long: string }; object: { object: { object_type: string } } }[];
+  } = {
     media_type: 13,
     url_objects: [
       { info: { url_long: 'https://example.com/share' }, object: { object: { object_type: 'webpage' } } },
@@ -27,13 +30,24 @@ test('corrects legacy sparse linked cards and status placeholders without losing
     kind: 'card',
     targetUrl: 'https://example.com/share',
   });
-  const post = { media_type: 13, url_objects: [{ status: { mid: '123', text: '微博正文' } }] };
+  const post: { media_type: number; url_objects: { status: { mid: string; text: string } }[] } = {
+    media_type: 13,
+    url_objects: [{ status: { mid: '123', text: '微博正文' } }],
+  };
   assert.equal(assetMetadata('red_envelope', post)?.kind, 'post');
   assert.equal(presentAsset({ assetType: 'red_envelope', rawJson: post }).assetType, 'red_envelope'); // resource key stays stable
 });
 
 test('presents legacy synthetic red envelopes carrying a user-profile object as profiles', () => {
-  const raw = {
+  const raw: {
+    type: number;
+    media_type: number;
+    content: string;
+    url_objects: {
+      info: { url_long: string };
+      user: { idstr: string; screen_name: string; description: string; verified_contact_mobile: string };
+    }[];
+  } = {
     type: 321,
     media_type: 13,
     content: 'http://weibo.com/u/5464236560',
@@ -49,7 +63,7 @@ test('presents legacy synthetic red envelopes carrying a user-profile object as 
       },
     ],
   };
-  const metadata = assetMetadata('red_envelope', raw);
+  const metadata: ReturnType<typeof assetMetadata> = assetMetadata('red_envelope', raw);
   assert.equal(metadata?.kind, 'profile');
   assert.equal(metadata?.title, '分享的用户');
   assert.equal(metadata?.targetUrl, 'https://weibo.com/u/5464236560');
@@ -76,8 +90,17 @@ test('projects full text, author and quoted pictures without exposing upstream u
       user: { id: 456, screen_name: '原作者' },
       original_pic: 'https://wx1.sinaimg.cn/large/pic.gif',
     },
-  };
-  const asset = presentAsset({ assetType: 'weibo_status', title: '摘要', rawJson: raw });
+  } satisfies {
+    mid: string;
+    text: string;
+    isLongText: boolean;
+    longText: { longTextContent: string };
+  } & Record<string, unknown>;
+  const asset: Record<string, unknown> = presentAsset({
+    assetType: 'weibo_status',
+    title: '摘要',
+    rawJson: raw,
+  });
   assert.equal('rawJson' in asset, false);
   assert.deepEqual(asset.metadata, {
     kind: 'post',
@@ -96,7 +119,7 @@ test('projects full text, author and quoted pictures without exposing upstream u
 });
 
 test('renders the nested collection shape used by media_type=9 stickers', () => {
-  const result = assetMetadata('url', {
+  const result: ReturnType<typeof assetMetadata> = assetMetadata('url', {
     object: {
       object: {
         object_type: 'collection',
@@ -113,7 +136,7 @@ test('renders the nested collection shape used by media_type=9 stickers', () => 
 });
 
 test('exposes a video short link when a shared status contains video metadata but no stream', () => {
-  const result = assetMetadata('weibo_status', {
+  const result: ReturnType<typeof assetMetadata> = assetMetadata('weibo_status', {
     mid: '5351098169952633',
     fid: 5351098079772887,
     biz_ids: [230444],
@@ -128,26 +151,39 @@ test('exposes a video short link when a shared status contains video metadata bu
 });
 
 test('recovers only the matching archived post aliases and keeps asset resource keys stable', () => {
-  const shortUrl = 'http://t.cn/video';
-  const sourceUrl = 'https://weibo.com/123/Ro9Yx7SBN';
-  const status = {
+  const shortUrl = 'http://t.cn/video' satisfies string;
+  const sourceUrl = 'https://weibo.com/123/Ro9Yx7SBN' satisfies string;
+  const status: {
+    mid: string;
+    text: string;
+    user: { idstr: string; screen_name: string; access_token: string };
+  } = {
     mid: '100',
     text: '微博正文',
     user: { idstr: '123', screen_name: '作者', access_token: 'private' },
   };
-  const linkedShares = linkedShareMetadata({
+  const linkedShares: ReturnType<typeof linkedShareMetadata> = linkedShareMetadata({
     url_objects: [
       { url_short: shortUrl, info: { url_long: sourceUrl }, status },
       { url_short: 'http://t.cn/other', status: { mid: '101', text: '另一条微博' } },
     ],
   });
-  const row = {
+  const row: {
+    assetType: string;
+    assetKey: string;
+    url: string;
+    rawJson: {
+      mid: string;
+      text: string;
+      user: { idstr: string; screen_name: string; access_token: string };
+    };
+  } = {
     assetType: 'weibo_status',
     assetKey: '100',
     url: 'https://weibo.com/detail/100',
     rawJson: status,
   };
-  const asset = presentAsset(row, linkedShares);
+  const asset: Record<string, unknown> = presentAsset(row, linkedShares);
   assert.equal(asset.assetType, row.assetType);
   assert.equal(asset.assetKey, row.assetKey);
   assert.equal(asset.url, row.url);
@@ -167,7 +203,7 @@ test('recovers only the matching archived post aliases and keeps asset resource 
 });
 
 test('keeps article URL aliases bounded to explicit navigable link fields', () => {
-  const metadata = assetMetadata('url', {
+  const metadata: ReturnType<typeof assetMetadata> = assetMetadata('url', {
     url_short: 'http://t.cn/article',
     url_ori: 'javascript:alert(1)',
     url_long: 'https://user:password@example.com/private',
@@ -179,7 +215,7 @@ test('keeps article URL aliases bounded to explicit navigable link fields', () =
 });
 
 test('keeps AI cards using a red-envelope code as cards and preserves location_address', () => {
-  const card = assetMetadata('red_envelope', {
+  const card: ReturnType<typeof assetMetadata> = assetMetadata('red_envelope', {
     url_objects: [
       {
         object: {
@@ -217,7 +253,7 @@ test('bounds recursive quotes and text and rejects active HTML and unsafe URLs',
     url: 'data:text/html,bad',
   };
   raw.retweeted_status = raw;
-  const result = assetMetadata('weibo_status', raw);
+  const result: ReturnType<typeof assetMetadata> = assetMetadata('weibo_status', raw);
   assert.equal(result?.text?.length, 20_000);
   assert.equal(result?.truncated, true);
   assert.equal(result?.author?.avatarUrl, undefined);

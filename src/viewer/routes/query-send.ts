@@ -24,9 +24,9 @@ import {
 } from '../services/weibo/client.js';
 import { requirePrincipal } from '../user-auth.js';
 
-const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
-const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
-const MAX_VIDEO_DURATION_SECONDS = 300;
+const MAX_IMAGE_BYTES: number = 25 * 1024 * 1024;
+const MAX_VIDEO_BYTES: number = 100 * 1024 * 1024;
+const MAX_VIDEO_DURATION_SECONDS = 300 satisfies number;
 
 export function registerSendQueryRoutes(
   app: FastifyInstance,
@@ -34,19 +34,26 @@ export function registerSendQueryRoutes(
   boundary: QueryRouteBoundary,
   broadcast: (payload: RealtimeEvent | { type: 'ready' }) => void,
 ): void {
-  const db = context.db;
+  const db: typeof context.db = context.db;
   registerContractRoute<{ Params: AccountGroupParams; Body: SendGroupMessageBody }>(
     app,
     resolveQueryRouteContract(boundary, sendGroupMessageContract),
     {},
     async (request, reply) => {
-      const { accountId, groupId } = request.params;
-      const { content } = request.body;
+      const { accountId, groupId }: AccountGroupParams = request.params;
+      const { content }: SendGroupMessageBody = request.body;
       if (!(await db.accounts.getAccount(accountId, requirePrincipal(request).userId))) {
         return reply.code(404).send(createApiError('ACCOUNT_NOT_FOUND', 'Account not found'));
       }
       rootLogger.info({ accountId, groupId, len: content.length }, 'UI message send');
-      const event = await sendGroupTextMessage(context, accountId, groupId, content, undefined, broadcast);
+      const event: Awaited<ReturnType<typeof sendGroupTextMessage>> = await sendGroupTextMessage(
+        context,
+        accountId,
+        groupId,
+        content,
+        undefined,
+        broadcast,
+      );
       return { ok: true, event };
     },
   );
@@ -56,12 +63,12 @@ export function registerSendQueryRoutes(
     resolveQueryRouteContract(boundary, sendGroupImageContract),
     {},
     async (request, reply) => {
-      const { accountId, groupId } = request.params;
-      const { image, fileName } = request.body;
+      const { accountId, groupId }: AccountGroupParams = request.params;
+      const { image, fileName }: SendGroupImageBody = request.body;
       if (!(await db.accounts.getAccount(accountId, requirePrincipal(request).userId))) {
         return reply.code(404).send(createApiError('ACCOUNT_NOT_FOUND', 'Account not found'));
       }
-      const buffer = Buffer.from(image, 'base64');
+      const buffer: Buffer<ArrayBuffer> = Buffer.from(image, 'base64');
       if (buffer.length === 0) {
         return reply
           .code(400)
@@ -73,8 +80,15 @@ export function registerSendQueryRoutes(
           .send(createApiError('IMAGE_TOO_LARGE', `Image exceeds the ${MAX_IMAGE_BYTES} byte limit`));
       }
       rootLogger.info({ accountId, groupId, bytes: buffer.length, fileName }, 'UI image send');
-      const fid = await uploadGroupImage(context, accountId, groupId, buffer, fileName);
-      const event = await sendGroupImageMessage(context, accountId, groupId, fid, undefined, broadcast);
+      const fid: string = await uploadGroupImage(context, accountId, groupId, buffer, fileName);
+      const event: Awaited<ReturnType<typeof sendGroupImageMessage>> = await sendGroupImageMessage(
+        context,
+        accountId,
+        groupId,
+        fid,
+        undefined,
+        broadcast,
+      );
       return { ok: true, event };
     },
   );
@@ -84,14 +98,14 @@ export function registerSendQueryRoutes(
     resolveQueryRouteContract(boundary, sendGroupVideoContract),
     {},
     async (request, reply) => {
-      const { accountId, groupId } = request.params;
+      const { accountId, groupId }: AccountGroupParams = request.params;
       if (!(await db.accounts.getAccount(accountId, requirePrincipal(request).userId))) {
         return reply.code(404).send(createApiError('ACCOUNT_NOT_FOUND', 'Account not found'));
       }
       if (!request.isMultipart()) {
         return reply.code(400).send(createApiError('INVALID_CONTENT_TYPE', 'Expected multipart/form-data'));
       }
-      const file = await request.file({
+      const file: Awaited<ReturnType<typeof request.file>> = await request.file({
         limits: { files: 1, fields: 3, parts: 4, fileSize: MAX_VIDEO_BYTES },
       });
       if (!file) {
@@ -110,7 +124,7 @@ export function registerSendQueryRoutes(
       const width: number = Number((file.fields.width as { value?: unknown } | undefined)?.value);
       const height: number = Number((file.fields.height as { value?: unknown } | undefined)?.value);
       const duration: number = Number((file.fields.duration as { value?: unknown } | undefined)?.value);
-      const metadata =
+      const metadata: { width: number; height: number; duration: number } | undefined =
         Number.isFinite(width) &&
         width > 0 &&
         Number.isFinite(height) &&
@@ -120,7 +134,7 @@ export function registerSendQueryRoutes(
         duration < MAX_VIDEO_DURATION_SECONDS
           ? { width, height, duration }
           : undefined;
-      const uploaded = await uploadGroupVideo(
+      const uploaded: Awaited<ReturnType<typeof uploadGroupVideo>> = await uploadGroupVideo(
         context,
         accountId,
         groupId,
@@ -131,8 +145,15 @@ export function registerSendQueryRoutes(
       );
       try {
         rootLogger.info({ accountId, groupId, bytes: uploaded.bytes, name: file.filename }, 'UI video send');
-        const fid = await uploaded.send();
-        const event = await sendGroupVideoMessage(context, accountId, groupId, fid, undefined, broadcast);
+        const fid: string = await uploaded.send();
+        const event: Awaited<ReturnType<typeof sendGroupVideoMessage>> = await sendGroupVideoMessage(
+          context,
+          accountId,
+          groupId,
+          fid,
+          undefined,
+          broadcast,
+        );
         return { ok: true, event };
       } finally {
         await uploaded.cleanup();
@@ -145,12 +166,19 @@ export function registerSendQueryRoutes(
     resolveQueryRouteContract(boundary, recallGroupMessageContract),
     {},
     async (request, reply) => {
-      const { accountId, groupId, messageId } = request.params;
+      const { accountId, groupId, messageId }: typeof request.params = request.params;
       if (!(await db.accounts.getAccount(accountId, requirePrincipal(request).userId))) {
         return reply.code(404).send(createApiError('ACCOUNT_NOT_FOUND', 'Account not found'));
       }
       rootLogger.info({ accountId, groupId, messageId }, 'UI message recall');
-      const event = await recallGroupMessage(context, accountId, groupId, messageId, undefined, broadcast);
+      const event: Awaited<ReturnType<typeof recallGroupMessage>> = await recallGroupMessage(
+        context,
+        accountId,
+        groupId,
+        messageId,
+        undefined,
+        broadcast,
+      );
       return { ok: true, event };
     },
   );

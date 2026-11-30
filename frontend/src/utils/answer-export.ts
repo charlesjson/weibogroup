@@ -85,7 +85,7 @@ export function buildAnswerMarkdown(
   labels: Partial<AnswerExportLabels> = {},
 ): string {
   const resolved: ResolvedAnswerDocument = resolveAnswerDocument(document, labels);
-  const { labels: mergedLabels } = resolved;
+  const { labels: mergedLabels }: ResolvedAnswerDocument = resolved;
   return [
     `# ${resolved.title}`,
     '',

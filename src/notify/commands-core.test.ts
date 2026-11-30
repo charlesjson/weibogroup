@@ -18,6 +18,7 @@ import {
   cmdStatsCore,
   type CommandScope,
 } from './commands-core.js';
+import type { RuleWithDestinations } from '../db/repo/rules.js';
 
 describe('command-core permission matrix', () => {
   let db: ChatDatabase;
@@ -64,10 +65,10 @@ describe('command-core permission matrix', () => {
   }
 
   test('owner/admin/viewer/unauthorized matrix for each shared command', async () => {
-    const owner = scope('owner', 'owner');
-    const admin = scope('admin', 'admin');
-    const viewer = scope('viewer', 'viewer');
-    const unauthorized = scope(undefined, 'anon');
+    const owner: CommandScope = scope('owner', 'owner');
+    const admin: CommandScope = scope('admin', 'admin');
+    const viewer: CommandScope = scope('viewer', 'viewer');
+    const unauthorized: CommandScope = scope(undefined, 'anon');
 
     assert.match((await cmdRulesCore(db, owner)).text, /监控规则/);
     assert.match((await cmdRulesCore(db, admin)).text, /监控规则/);
@@ -95,7 +96,7 @@ describe('command-core permission matrix', () => {
   });
 
   test('recent push command formats time in scope timezone', async () => {
-    const viewer = scope('viewer', 'viewer');
+    const viewer: CommandScope = scope('viewer', 'viewer');
     viewer.timeZone = 'Asia/Shanghai';
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -120,15 +121,16 @@ describe('command-core permission matrix', () => {
       source: 'commands-core-test',
       payloadJson: JSON.stringify({ content: 'hello', messageTime: 1783654242 }),
     });
-    const [event] = await db.alerts.claimPendingAlertEvents(1);
+    const [event]: Awaited<ReturnType<typeof db.alerts.claimPendingAlertEvents>> =
+      await db.alerts.claimPendingAlertEvents(1);
     assert.ok(event);
-    const target = await db.targets.upsertTarget({
+    const target: Awaited<ReturnType<typeof db.targets.upsertTarget>> = await db.targets.upsertTarget({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'discord',
       channelConfigId,
       chatId: 'chan-1',
     });
-    const rule = await db.rules.createRule({
+    const rule: Awaited<ReturnType<typeof db.rules.createRule>> = await db.rules.createRule({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'discord',
       channelConfigId,
@@ -154,41 +156,44 @@ describe('command-core permission matrix', () => {
         }),
       },
     ]);
-    const text = await cmdRecentCore(db, viewer, '1');
+    const text: string = await cmdRecentCore(db, viewer, '1');
     assert.match(text, /\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/);
     assert.doesNotMatch(text, /T\d{2}:\d{2}:\d{2}/);
   });
 
   test('admin can monitor a sender UID in the current chat while viewer cannot', async () => {
-    const admin = scope('admin', 'sender-admin');
-    const viewer = scope('viewer', 'sender-viewer');
+    const admin: CommandScope = scope('admin', 'sender-admin');
+    const viewer: CommandScope = scope('viewer', 'sender-viewer');
 
     assert.match(await cmdAddSenderRuleCore(db, viewer, '1823418263'), /权限不足/);
-    const created = await cmdAddSenderRuleCore(db, admin, '1823418263');
+    const created: string = await cmdAddSenderRuleCore(db, admin, '1823418263');
 
     assert.match(created, /已添加.*1823418263/);
-    const rules = await db.rules.listRulesForChat(admin);
-    const senderRule = rules.find((rule) => rule.sourceSenderUids.includes('1823418263'));
+    const rules: Awaited<ReturnType<typeof db.rules.listRulesForChat>> =
+      await db.rules.listRulesForChat(admin);
+    const senderRule: RuleWithDestinations | undefined = rules.find((rule) =>
+      rule.sourceSenderUids.includes('1823418263'),
+    );
     assert.ok(senderRule);
     assert.deepEqual(senderRule.keywords, []);
     assert.equal(senderRule.destinations[0].targetChat, admin.chatId);
   });
 
   test('only owner can globally mutate a rule shared with another chat', async () => {
-    const otherChannelId = await createTestNotificationChannel(db, 'discord', 'commands-shared');
-    const currentTarget = await db.targets.upsertTarget({
+    const otherChannelId: number = await createTestNotificationChannel(db, 'discord', 'commands-shared');
+    const currentTarget: Awaited<ReturnType<typeof db.targets.upsertTarget>> = await db.targets.upsertTarget({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'discord',
       channelConfigId,
       chatId: 'chan-1',
     });
-    const otherTarget = await db.targets.upsertTarget({
+    const otherTarget: Awaited<ReturnType<typeof db.targets.upsertTarget>> = await db.targets.upsertTarget({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'discord',
       channelConfigId: otherChannelId,
       chatId: 'chan-2',
     });
-    const shared = await db.rules.createRule({
+    const shared: Awaited<ReturnType<typeof db.rules.createRule>> = await db.rules.createRule({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'discord',
       keywords: ['shared'],
@@ -198,14 +203,16 @@ describe('command-core permission matrix', () => {
       ],
       createdBy: 'dc:shared-admin',
     });
-    const admin = scope('admin', 'shared-admin');
+    const admin: CommandScope = scope('admin', 'shared-admin');
 
     assert.match(await cmdSetRuleCore(db, admin, `${shared.id} keywords changed`), /owner/);
     assert.match(await cmdSetRuleMutedCore(db, admin, String(shared.id), true), /owner/);
     assert.match(await cmdDelRuleCore(db, admin, String(shared.id)), /owner/);
 
     assert.match(await cmdSetRuleCore(db, admin, `${shared.id} template changed-current-template`), /已更新/);
-    const [afterTemplateEdit] = await db.rules.listRules({ targetId: currentTarget.id });
+    const [afterTemplateEdit]: Awaited<ReturnType<typeof db.rules.listRules>> = await db.rules.listRules({
+      targetId: currentTarget.id,
+    });
     assert.equal(
       afterTemplateEdit.destinations.find((destination) => destination.targetId === currentTarget.id)
         ?.template,
@@ -216,25 +223,25 @@ describe('command-core permission matrix', () => {
       'other-template',
     );
 
-    const owner = scope('owner', 'owner');
+    const owner: CommandScope = scope('owner', 'owner');
     assert.match(await cmdSetRuleCore(db, owner, `${shared.id} keywords changed`), /已更新/);
   });
 
   test('rule card and template edits use the destination for the current chat', async () => {
-    const otherChannelId = await createTestNotificationChannel(db, 'discord', 'commands-card');
-    const currentTarget = await db.targets.upsertTarget({
+    const otherChannelId: number = await createTestNotificationChannel(db, 'discord', 'commands-card');
+    const currentTarget: Awaited<ReturnType<typeof db.targets.upsertTarget>> = await db.targets.upsertTarget({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'discord',
       channelConfigId,
       chatId: 'chan-1',
     });
-    const otherTarget = await db.targets.upsertTarget({
+    const otherTarget: Awaited<ReturnType<typeof db.targets.upsertTarget>> = await db.targets.upsertTarget({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'discord',
       channelConfigId: otherChannelId,
       chatId: 'chan-card',
     });
-    const rule = await db.rules.createRule({
+    const rule: Awaited<ReturnType<typeof db.rules.createRule>> = await db.rules.createRule({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'discord',
       keywords: ['card'],
@@ -250,12 +257,14 @@ describe('command-core permission matrix', () => {
       chatId: 'chan-card',
     };
 
-    const card = await cmdRuleCardCore(db, otherScope, rule.id);
+    const card: Awaited<ReturnType<typeof cmdRuleCardCore>> = await cmdRuleCardCore(db, otherScope, rule.id);
     assert.match(card.text, /other-template/);
     assert.doesNotMatch(card.text, /current-template/);
     await cmdSetRuleCore(db, otherScope, `${rule.id} template changed-other-template`);
 
-    const [stored] = await db.rules.listRules({ targetId: currentTarget.id });
+    const [stored]: Awaited<ReturnType<typeof db.rules.listRules>> = await db.rules.listRules({
+      targetId: currentTarget.id,
+    });
     assert.equal(
       stored.destinations.find((destination) => destination.targetId === currentTarget.id)?.template,
       'current-template',
@@ -267,10 +276,10 @@ describe('command-core permission matrix', () => {
   });
 
   test('shared command copy follows the actor locale', async () => {
-    const english = scope('viewer', 'viewer');
+    const english: CommandScope = scope('viewer', 'viewer');
     english.locale = 'en';
-    const help = await cmdHelpCore(english);
-    const rules = await cmdRulesCore(db, english);
+    const help: string = await cmdHelpCore(english);
+    const rules: Awaited<ReturnType<typeof cmdRulesCore>> = await cmdRulesCore(db, english);
     assert.match(help, /managed by the system/i);
     assert.match(rules.text, /monitoring rules/i);
     assert.doesNotMatch(help + rules.text, /[\u3400-\u9fff]/);

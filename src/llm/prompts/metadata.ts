@@ -6,10 +6,10 @@ export interface PromptOperationMetadata {
   id: string;
   version: number;
 }
-export const PROMPT_TEMPLATE_VERSION = 1;
+export const PROMPT_TEMPLATE_VERSION = 1 satisfies number;
 /** Snapshot marker for pre-catalog ask jobs whose operation was question-routed at runtime. */
-export const LEGACY_ASK_ROUTING_TEMPLATE_ID = 'conversation.legacy-ask-routing.v1';
-export const LEGACY_ASK_ROUTING_TEMPLATE_VERSION = 1;
+export const LEGACY_ASK_ROUTING_TEMPLATE_ID = 'conversation.legacy-ask-routing.v1' satisfies string;
+export const LEGACY_ASK_ROUTING_TEMPLATE_VERSION = 1 satisfies number;
 
 export type PromptSnapshotOperation = AiAnalysisKind | 'legacy-ask-routing';
 

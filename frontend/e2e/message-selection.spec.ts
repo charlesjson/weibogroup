@@ -8,7 +8,7 @@ async function startSelection(page: Page, id = '1004'): Promise<void> {
 }
 
 async function downloadText(download: Download): Promise<string> {
-  const path = await download.path();
+  const path: string = await download.path();
   expect(path).not.toBeNull();
   return readFile(path!, 'utf8');
 }
@@ -27,15 +27,20 @@ test('exports only selected messages in displayed order with media and system no
   await page.getByRole('checkbox', { name: '选择消息 1005', exact: true }).check();
   await expect(page.getByText('已选 4 条消息', { exact: true })).toBeVisible();
   await page.getByRole('combobox', { name: '导出格式' }).selectOption('json');
-  const downloadEvent = page.waitForEvent('download');
+  const downloadEvent: Promise<Download> = page.waitForEvent('download');
   await page.getByRole('button', { name: '导出选中消息', exact: true }).click();
-  const download = await downloadEvent;
+  const download: Download = await downloadEvent;
   expect(download.suggestedFilename()).toBe('messages_group-1_selected_4.json');
-  const rows = JSON.parse(await downloadText(download));
+  const rows: {
+    messageId: string;
+    content: string;
+    quote: { messageId: string } | null;
+    assets: { assetKey: string }[];
+  }[] = JSON.parse(await downloadText(download));
   expect(rows.map((row: { messageId: string }) => row.messageId)).toEqual(['1001', '1003', '1004', '1005']);
   expect(rows[0].assets[0].assetKey).toBe('image-1');
   expect(rows[1].content).toBe('张三加入群聊');
-  expect(rows[3].quote.messageId).toBe('1001');
+  expect(rows[3].quote!.messageId).toBe('1001');
 });
 
 test('toggles selection from the context menu and exports the chosen CSV', async ({ page }) => {
@@ -46,9 +51,9 @@ test('toggles selection from the context menu and exports the chosen CSV', async
   await page.locator('#message-1002').click({ button: 'right' });
   await page.getByRole('menuitem', { name: '选中该消息', exact: true }).click();
   await page.locator('#message-1002').click({ button: 'right' });
-  const downloadEvent = page.waitForEvent('download');
+  const downloadEvent: Promise<Download> = page.waitForEvent('download');
   await page.getByRole('menuitem', { name: '导出选中消息为 CSV' }).click();
-  const csv = await downloadText(await downloadEvent);
+  const csv: string = await downloadText(await downloadEvent);
   expect(csv).toContain('消息 ID,时间,发送者 ID,发送者,消息类型,内容');
   expect(csv).toContain('1002,');
   expect(csv).toContain('这条消息已撤回');
@@ -79,7 +84,7 @@ test('selects loaded messages, cancels and clears selection when navigating', as
 test('preserves selected messages when more history loads', async ({ page }) => {
   await startSelection(page);
   await page.route('**/api/ui/messages/window?*', async (route) => {
-    const url = new URL(route.request().url());
+    const url: URL = new URL(route.request().url());
     if (!url.searchParams.has('beforeMessageId')) return route.fallback();
     return route.fulfill({
       json: {
@@ -104,7 +109,7 @@ test('keeps selection controls within a mobile column and localizes them', async
   await expect(page.getByRole('button', { name: '导出选中消息', exact: true })).toBeVisible();
   expect(
     await page.locator('.selection-toolbar').evaluate((element) => {
-      const rect = element.getBoundingClientRect();
+      const rect: DOMRect = element.getBoundingClientRect();
       return rect.left >= 0 && rect.right <= window.innerWidth && element.scrollWidth <= element.clientWidth;
     }),
   ).toBe(true);
@@ -120,8 +125,12 @@ test('keeps floating scroll buttons clear of the selection toolbar', async ({ pa
     element.scrollTop = 200;
   });
   await expect(page.locator('.scroll-to-top')).toBeVisible();
-  const button = await page.locator('.scroll-to-top').boundingBox();
-  const toolbar = await page.locator('.selection-toolbar').boundingBox();
+  const button: { x: number; y: number; width: number; height: number } | null = await page
+    .locator('.scroll-to-top')
+    .boundingBox();
+  const toolbar: { x: number; y: number; width: number; height: number } | null = await page
+    .locator('.selection-toolbar')
+    .boundingBox();
   expect(button!.y).toBeGreaterThanOrEqual(toolbar!.y + toolbar!.height);
   await page.getByRole('button', { name: '取消多选', exact: true }).click();
   await expect(page.locator('.selection-toolbar')).toHaveCount(0);

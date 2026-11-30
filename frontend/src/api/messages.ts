@@ -34,9 +34,9 @@ export async function listMessages<T extends Message = Message>(
   options?: ApiRequestInit,
   retrySignal = options?.signal,
 ): Promise<MessagePage<T>> {
-  const url = `/api/ui/messages?${params}`;
-  const read = () => fetchJson<Partial<MessagePage<T>>>(url, options);
-  const data = await read().catch(async (error: unknown) => {
+  const url: string = `/api/ui/messages?${params}`;
+  const read = (): Promise<Partial<MessagePage<T>>> => fetchJson<Partial<MessagePage<T>>>(url, options);
+  const data: Partial<MessagePage<T>> = await read().catch(async (error: unknown) => {
     if (
       !params.has('q') ||
       !(error instanceof HttpError) ||
@@ -118,7 +118,7 @@ export async function sendGroupImage(
   image: Blob,
   fileName: string,
 ): Promise<SendReceipt> {
-  const base64 = await blobToBase64(image);
+  const base64: string = await blobToBase64(image);
   return fetchJson(
     `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/image`,
     {
@@ -141,7 +141,7 @@ export async function sendGroupVideo(
   video: File,
   metadata: VideoMetadata,
 ): Promise<SendReceipt> {
-  const formData = new FormData();
+  const formData: FormData = new FormData();
   formData.append('width', String(metadata.width));
   formData.append('height', String(metadata.height));
   formData.append('duration', String(metadata.duration));
@@ -157,9 +157,9 @@ export async function sendGroupVideo(
 
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
-    const reader = new FileReader();
+    const reader: FileReader = new FileReader();
     reader.onload = () => {
-      const result = reader.result;
+      const result: string | ArrayBuffer | null = reader.result;
       if (typeof result === 'string') {
         resolve(result.slice(result.indexOf(',') + 1));
       } else {

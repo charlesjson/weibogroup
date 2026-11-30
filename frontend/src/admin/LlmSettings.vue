@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, type Ref } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import {
   activateLlmSavedProfile,
   createLlmSavedProfile,
@@ -15,11 +15,12 @@ import {
   type LlmTransportProtocol,
   type LlmSavedProfile,
   type LlmSettingsResponse,
+  type LlmProfileResponse,
 } from '../api/llmSettings';
 import { localizedError } from '../utils/api';
 import { requestConfirm } from './confirm-dialog';
 
-const { t } = useI18n({ useScope: 'global' });
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 const settings: Ref<LlmSettingsResponse | null> = ref<LlmSettingsResponse | null>(null);
 const name: Ref<string> = ref<string>('');
 const provider: Ref<LlmProvider> = ref<LlmProvider>('openai');
@@ -65,7 +66,7 @@ function applySettings(response: LlmSettingsResponse, syncForm = true): void {
   const activeProfile: LlmSavedProfile | undefined = response.savedProfiles.find(
     (profile: LlmSavedProfile): boolean => profile.isActive,
   );
-  const currentProfile = activeProfile ?? response.profiles[response.provider];
+  const currentProfile: LlmProfileResponse = activeProfile ?? response.profiles[response.provider];
   editingProfileId.value = null;
   name.value = activeProfile?.name ?? '';
   provider.value = activeProfile?.provider ?? response.provider;
@@ -78,7 +79,7 @@ function applySettings(response: LlmSettingsResponse, syncForm = true): void {
 }
 
 function applyProviderPreset(nextProvider: LlmProvider): void {
-  const profile = settings.value?.profiles[nextProvider];
+  const profile: LlmProfileResponse | undefined = settings.value?.profiles[nextProvider];
   if (!profile) return;
   baseUrl.value = profile.baseUrl;
   model.value = profile.model;

@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, inject, ref, watch } from 'vue';
+import { computed, inject, ref, watch, type Ref } from 'vue';
 import { groupDirectoryKey } from '../composables/group-directory';
 import { localizedError } from '../utils/api';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import type { Account, Group } from '../types';
 
 type OptionLabel = 'allAccounts' | 'selectAccount';
@@ -44,10 +44,11 @@ const emit = defineEmits<{
   'update:groupId': [value: string];
 }>();
 
-const { t } = useI18n({ useScope: 'global' });
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 
-const directory = inject(groupDirectoryKey, undefined);
-const groupError = ref('');
+const directory: { groups: Ref<Map<string, Group[]>>; ensure(accountId: string): Promise<void> } | undefined =
+  inject(groupDirectoryKey, undefined);
+const groupError = ref<string>('');
 watch(
   () => props.accountId,
   async (id) => {
@@ -55,7 +56,7 @@ watch(
     if (!id || !directory) return;
     try {
       await directory.ensure(id);
-    } catch (error) {
+    } catch (error: unknown) {
       if (props.accountId === id) groupError.value = localizedError(error);
     }
   },

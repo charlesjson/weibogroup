@@ -16,12 +16,15 @@ export function registerEmojiRoutes(app: FastifyInstance, context: ViewerContext
       // consistent with the other authenticated UI handlers.
       requirePrincipal(request);
       try {
-        const asset = await getOrFetchWeiboEmoji(context.db.emojis, request.params.filename);
+        const asset: Awaited<ReturnType<typeof getOrFetchWeiboEmoji>> = await getOrFetchWeiboEmoji(
+          context.db.emojis,
+          request.params.filename,
+        );
         return reply
           .header('cache-control', 'public, max-age=31536000, immutable')
           .type(asset.contentType)
           .send(asset.data);
-      } catch (error) {
+      } catch (error: unknown) {
         if (error instanceof WeiboEmojiAssetError) {
           return reply.code(error.statusCode).send({ code: error.code, error: error.message });
         }

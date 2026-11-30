@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
-import Fastify, { type FastifyInstance, type FastifyError } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyError, type LightMyRequestResponse } from 'fastify';
 import type { ChatDatabase } from '../../db/index.js';
 import { createTestDatabase } from '../../db/testing.js';
 import { BOOTSTRAP_OWNER_ID } from '../../db/ownership.js';
@@ -11,28 +11,29 @@ import { createAssetCache, type AssetCache } from '../services/asset-cache.js';
 import type { ViewerContext } from '../context.js';
 import { imageResourceBinding, imageDigest, MAX_ARCHIVE_IMAGE_BYTES } from '../../http/image-payload.js';
 import { archivedImageSources } from '../services/message-images.js';
+import type { CachedAsset } from '../../db/types.js';
 
-const png = Buffer.from(
+const png: Buffer<ArrayBuffer> = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jS1kAAAAASUVORK5CYII=',
   'base64',
 );
-const key = {
+const key: { accountId: string; groupId: string; messageId: string; assetType: string; assetKey: string } = {
   accountId: 'image-account',
   groupId: 'image-group',
   messageId: 'image-message',
   assetType: 'image',
   assetKey: 'fixture',
 };
-const url = 'https://wx1.sinaimg.cn/large/fixture.png';
+const url = 'https://wx1.sinaimg.cn/large/fixture.png' satisfies string;
 describe('owned message image API', () => {
   let db: ChatDatabase,
     app: FastifyInstance,
     cache: AssetCache,
     headers: { authorization: string },
     foreignHeaders: { authorization: string };
-  const route = (params: Record<string, string | number> = { ...key }) =>
+  const route = (params: Record<string, string | number> = { ...key }): string =>
     '/api/v1/messages/image?' + new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
-  const get = (params?: Record<string, string | number>, auth = headers) =>
+  const get = (params?: Record<string, string | number>, auth = headers): Promise<LightMyRequestResponse> =>
     app.inject({ method: 'GET', url: route(params), headers: auth });
   before(async () => {
     db = await createTestDatabase();
@@ -41,13 +42,13 @@ describe('owned message image API', () => {
       passwordHash: 'test-only',
       registrationEnabled: false,
     });
-    const other = await db.auth.register({
+    const other: Awaited<ReturnType<typeof db.auth.register>> = await db.auth.register({
       username: 'image-other',
       passwordHash: 'test-only',
       registrationEnabled: true,
     });
     async function token(ownerUserId: string) {
-      const value = generateApiToken();
+      const value: string = generateApiToken();
       await db.apiTokens.create({
         ownerUserId,
         name: 'image-test',
@@ -97,7 +98,7 @@ describe('owned message image API', () => {
     await db?.close();
   });
   test('read-only token retrieves exact cached raster with identity/integrity headers', async () => {
-    const response = await get();
+    const response: Awaited<ReturnType<typeof get>> = await get();
     assert.equal(response.statusCode, 200, response.body);
     assert.deepEqual(response.rawPayload, png);
     assert.equal(response.headers['content-type'], 'image/png');
@@ -131,19 +132,20 @@ describe('owned message image API', () => {
     assert.equal((await get()).statusCode, 200);
   });
   test('header spoofing, HTML, partial responses and oversized cache entries are rejected', async (t) => {
-    const getCache = t.mock.method(cache, 'get');
+    const getCache: test.Mock<(rawUrl: string, namespace: string) => Promise<CachedAsset | undefined>> =
+      t.mock.method(cache, 'get');
     for (const contentType of ['image/png', 'text/html']) {
       getCache.mock.mockImplementation(async () => ({
         contentType,
         data: Buffer.from('private HTML or upstream secret'),
         expiresAt: Date.now() + 1000,
       }));
-      const response = await get();
+      const response: Awaited<ReturnType<typeof get>> = await get();
       assert.equal(response.statusCode, 415);
       assert.ok(!response.body.includes('private HTML'));
     }
     getCache.mock.mockImplementation(async () => undefined);
-    const upstream = t.mock.method(
+    const upstream: test.Mock<typeof fetch | (() => Promise<Response>)> = t.mock.method(
       globalThis,
       'fetch',
       async () =>
@@ -169,7 +171,7 @@ describe('owned message image API', () => {
     getCache.mock.restore();
   });
   test('picture selection covers FIDs, PIDs, shared posts and explicit thumbnail fallback', () => {
-    const fid = archivedImageSources({
+    const fid: ReturnType<typeof archivedImageSources> = archivedImageSources({
       assetType: 'fid',
       assetKey: 'synthetic-image.png',
       title: 'image.png',

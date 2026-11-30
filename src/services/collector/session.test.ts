@@ -15,7 +15,7 @@ describe('collector session helpers', () => {
   });
 
   test('summarizePrimaryInfo reports shape without exposing nested profile data', () => {
-    const summary = summarizePrimaryInfo({
+    const summary: Record<string, unknown> = summarizePrimaryInfo({
       profile: {
         id: '8014516591',
         screen_name: '陈陈想吃西瓜',
@@ -36,7 +36,10 @@ describe('collector session helpers', () => {
   });
 
   test('summarizePrimaryInfo extracts common error fields', () => {
-    const summary = summarizePrimaryInfo({ error_code: 10001, errmsg: 'auth failed' });
+    const summary: Record<string, unknown> = summarizePrimaryInfo({
+      error_code: 10001,
+      errmsg: 'auth failed',
+    });
     assert.equal(summary.hasProfile, false);
     assert.equal(summary.profileIdPresent, false);
     assert.equal(summary.errorCode, 10001);
@@ -44,7 +47,7 @@ describe('collector session helpers', () => {
   });
 
   test('diffCookies detects added, removed and changed cookies by name + domain', () => {
-    const diff = diffCookies(
+    const diff: ReturnType<typeof diffCookies> = diffCookies(
       [
         { name: 'SUB', domain: '.sina.com.cn', value: 'old' },
         { name: 'XSRF-TOKEN', domain: '.weibo.com', value: 'gone' },

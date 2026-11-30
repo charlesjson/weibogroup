@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, notInArray, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, notInArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
   accounts,
@@ -15,7 +15,7 @@ import { ruleConditionError, ruleIngestSourcesError, ruleKeywordsError } from '.
 import { lockNotificationChannel } from './channel-lifecycle.js';
 
 export type MatchType = 'contains' | 'exact' | 'regex';
-const MATCHER_RULE_PAGE_SIZE = 5000;
+const MATCHER_RULE_PAGE_SIZE = 5000 satisfies number;
 
 export class RuleTargetScopeError extends Error {
   constructor(
@@ -136,7 +136,7 @@ export interface KeywordStatsRow extends NotifyStatsRow {
 // Final DB invariants — same validation table as the intake surfaces
 // (`notify/rule-intake.ts`); the repo just turns findings into throws.
 function assertRuleKeywords(keywords: string[] | undefined, matchType: string | undefined): void {
-  const error = ruleKeywordsError(keywords, matchType);
+  const error: string | undefined = ruleKeywordsError(keywords, matchType);
   if (error) throw new Error(error);
 }
 
@@ -146,12 +146,12 @@ function assertRuleKeywords(keywords: string[] | undefined, matchType: string | 
  * believes it monitors, it silently never matches. Reject it at write time.
  */
 function assertRuleHasCondition(keywords: string[], senderUids: string[], senderNames: string[]): void {
-  const error = ruleConditionError(keywords, senderUids, senderNames);
+  const error: string | undefined = ruleConditionError(keywords, senderUids, senderNames);
   if (error) throw new Error(error);
 }
 
 function assertIngestSources(sources: IngestSource[] | undefined): void {
-  const error = ruleIngestSourcesError(sources);
+  const error: string | undefined = ruleIngestSourcesError(sources);
   if (error) throw new Error(error);
 }
 
@@ -181,7 +181,7 @@ export class RulesRepo {
       (input.targetId == null ? [] : [{ targetId: input.targetId }]);
     const byTarget = new Map<number, RuleDestinationInput>();
     for (const destination of raw) {
-      const targetId = Number(destination.targetId);
+      const targetId: number = Number(destination.targetId);
       if (!Number.isInteger(targetId) || targetId <= 0)
         throw new Error('targetId must be a positive integer');
       byTarget.set(targetId, {
@@ -201,8 +201,8 @@ export class RulesRepo {
     legacyChannelConfigId?: number,
   ): Promise<void> {
     if (destinations.length === 0) throw new Error('at least one notification destination is required');
-    const targetIds = destinations.map((destination) => destination.targetId);
-    const rows = await this.db
+    const targetIds: number[] = destinations.map((destination) => destination.targetId);
+    const rows: { id: number; platform: string; channelConfigId: number }[] = await this.db
       .select({
         id: pushTargets.id,
         platform: pushTargets.platform,
@@ -211,9 +211,11 @@ export class RulesRepo {
       .from(pushTargets)
       .where(and(eq(pushTargets.ownerUserId, ownerUserId), inArray(pushTargets.id, targetIds)))
       .execute();
-    const byId = new Map(rows.map((row) => [row.id, row]));
+    const byId: Map<number, { id: number; platform: string; channelConfigId: number }> = new Map(
+      rows.map((row) => [row.id, row]),
+    );
     for (const targetId of targetIds) {
-      const target = byId.get(targetId);
+      const target: ReturnType<typeof byId.get> = byId.get(targetId);
       if (
         !target ||
         target.platform !== platform ||
@@ -233,8 +235,8 @@ export class RulesRepo {
     accountIds: string[] | undefined,
   ): Promise<void> {
     if (!ownerUserId || !accountIds || accountIds.length === 0) return;
-    const uniqueIds = [...new Set(accountIds)];
-    const rows = await this.db
+    const uniqueIds: string[] = [...new Set(accountIds)];
+    const rows: { accountId: string }[] = await this.db
       .select({ accountId: accounts.accountId })
       .from(accounts)
       .where(and(eq(accounts.ownerUserId, ownerUserId), inArray(accounts.accountId, uniqueIds)));
@@ -249,7 +251,7 @@ export class RulesRepo {
   async createRules(inputs: RuleInput[]): Promise<Array<{ id: number }>> {
     if (inputs.length === 0) return [];
     return this.db.transaction(async (tx) => {
-      const writer = new RulesRepo(tx);
+      const writer: RulesRepo = new RulesRepo(tx);
       const created: Array<{ id: number }> = [];
       for (const input of inputs) created.push(await writer.insertRule(input));
       return created;
@@ -260,7 +262,7 @@ export class RulesRepo {
     assertRuleKeywords(input.keywords, input.matchType);
     assertRuleHasCondition(input.keywords ?? [], input.sourceSenderUids ?? [], input.sourceSenderNames ?? []);
     assertIngestSources(input.ingestSources);
-    const destinations = this.destinationInputs(input);
+    const destinations: RuleDestinationInput[] = this.destinationInputs(input);
     await this.assertDestinationScopes(
       destinations,
       input.platform,
@@ -268,7 +270,7 @@ export class RulesRepo {
       input.channelConfigId,
     );
     await this.assertSourceAccounts(input.ownerUserId, input.sourceAccounts);
-    const [row] = await this.db
+    const [row]: { id: number }[] = await this.db
       .insert(monitorRules)
       .values({
         ownerUserId: input.ownerUserId,
@@ -339,7 +341,7 @@ export class RulesRepo {
     )`);
     if (filters.enabled != null) where.push(eq(monitorRules.enabled, filters.enabled ? 1 : 0));
     if (filters.q?.trim()) {
-      const q = `%${filters.q.trim()}%`;
+      const q: string = `%${filters.q.trim()}%`;
       where.push(sql`(${monitorRules.name} ilike ${q} or ${monitorRules.keywords}::text ilike ${q} or exists (
         select 1 from ${monitorRuleDestinations} destination
         inner join ${pushTargets} target on target.id = destination.target_id
@@ -347,7 +349,7 @@ export class RulesRepo {
       ))`);
     }
 
-    const rows = await this.db
+    const rows: (typeof monitorRules.$inferSelect & { hitCount: number })[] = await this.db
       .select({
         id: monitorRules.id,
         ownerUserId: monitorRules.ownerUserId,
@@ -421,12 +423,12 @@ export class RulesRepo {
       .execute()) as Array<RuleDestination & { ruleId: number }>;
     const destinationsByRule = new Map<number, RuleDestination[]>();
     for (const { ruleId, ...destination } of destinationRows) {
-      const entries = destinationsByRule.get(ruleId) ?? [];
+      const entries: RuleDestination[] = destinationsByRule.get(ruleId) ?? [];
       entries.push(destination);
       destinationsByRule.set(ruleId, entries);
     }
     return rows.map((row) => {
-      const destinations = destinationsByRule.get(row.id) ?? [];
+      const destinations: RuleDestination[] = destinationsByRule.get(row.id) ?? [];
       return {
         ...row,
         destinations,
@@ -436,8 +438,8 @@ export class RulesRepo {
 
   async listEnabledRulesForMatcher(ownerUserId?: string): Promise<MatcherRule[]> {
     const allRules: MatcherRule[] = [];
-    for (let offset = 0; ; offset += MATCHER_RULE_PAGE_SIZE) {
-      const page = await this.db
+    for (let offset: number = 0; ; offset += MATCHER_RULE_PAGE_SIZE) {
+      const page: (typeof monitorRules.$inferSelect)[] = await this.db
         .select()
         .from(monitorRules)
         .where(
@@ -461,7 +463,7 @@ export class RulesRepo {
     channelConfigId: number;
     chatId: string;
   }): Promise<RuleWithDestinations[]> {
-    const rows = await this.listRules({
+    const rows: RuleWithDestinations[] = await this.listRules({
       ownerUserId: scope.ownerUserId,
       platform: scope.platform,
       channelConfigId: scope.channelConfigId,
@@ -482,7 +484,7 @@ export class RulesRepo {
     chatId: string;
     ruleId: number;
   }): Promise<RuleWithDestinations | undefined> {
-    const rows = await this.listRulesForChat(scope);
+    const rows: RuleWithDestinations[] = await this.listRulesForChat(scope);
     return rows.find((row) => row.id === scope.ruleId);
   }
 
@@ -493,7 +495,10 @@ export class RulesRepo {
   ): Promise<boolean> {
     assertRuleKeywords(patch.keywords, patch.matchType);
     assertIngestSources(patch.ingestSources);
-    const [current] = await this.db
+    const [current]: Pick<
+      typeof monitorRules.$inferSelect,
+      'platform' | 'keywords' | 'sourceSenderUids' | 'sourceSenderNames'
+    >[] = await this.db
       .select({
         platform: monitorRules.platform,
         keywords: monitorRules.keywords,
@@ -532,14 +537,16 @@ export class RulesRepo {
     if (patch.ingestSources !== undefined) update.ingestSources = patch.ingestSources;
     if (patch.enabled !== undefined) update.enabled = patch.enabled ? 1 : 0;
     await this.assertSourceAccounts(ownerUserId, patch.sourceAccounts);
-    const replacesDestinations =
+    const replacesDestinations: boolean =
       patch.targetId !== undefined || patch.targetIds !== undefined || patch.destinations !== undefined;
-    const destinationInputs = replacesDestinations ? this.destinationInputs(patch) : [];
+    const destinationInputs: RuleDestinationInput[] = replacesDestinations
+      ? this.destinationInputs(patch)
+      : [];
     if (replacesDestinations)
       await this.assertDestinationScopes(destinationInputs, current.platform, ownerUserId);
 
     return this.db.transaction(async (tx) => {
-      const rows = await tx
+      const rows: { id: number }[] = await tx
         .update(monitorRules)
         .set(update)
         .where(and(eq(monitorRules.id, id), eq(monitorRules.ownerUserId, ownerUserId)))
@@ -547,12 +554,26 @@ export class RulesRepo {
       if (!rows.length) return false;
 
       if (replacesDestinations) {
-        const existing = await tx
+        const existing: (typeof monitorRuleDestinations.$inferSelect)[] = await tx
           .select()
           .from(monitorRuleDestinations)
           .where(eq(monitorRuleDestinations.ruleId, id));
-        const existingByTarget = new Map(existing.map((destination) => [destination.targetId, destination]));
-        const targetIds = destinationInputs.map((destination) => destination.targetId);
+        const existingByTarget: Map<
+          number,
+          {
+            id: number;
+            ownerUserId: string;
+            platform: string;
+            ruleId: number;
+            targetId: number;
+            template: string;
+            pushStrategy: unknown;
+            enabled: number;
+            createdAt: number;
+            updatedAt: number;
+          }
+        > = new Map(existing.map((destination) => [destination.targetId, destination]));
+        const targetIds: number[] = destinationInputs.map((destination) => destination.targetId);
         await tx
           .delete(monitorRuleDestinations)
           .where(
@@ -562,7 +583,9 @@ export class RulesRepo {
             ),
           );
         for (const destination of destinationInputs) {
-          const previous = existingByTarget.get(destination.targetId);
+          const previous: ReturnType<typeof existingByTarget.get> = existingByTarget.get(
+            destination.targetId,
+          );
           await tx
             .insert(monitorRuleDestinations)
             .values({
@@ -603,7 +626,7 @@ export class RulesRepo {
   }
 
   async deleteRule(id: number, ownerUserId: string): Promise<boolean> {
-    const rows = await this.db
+    const rows: { id: number }[] = await this.db
       .delete(monitorRules)
       .where(and(eq(monitorRules.id, id), eq(monitorRules.ownerUserId, ownerUserId)))
       .returning({ id: monitorRules.id });
@@ -624,37 +647,38 @@ export class RulesRepo {
   ): Promise<Map<string, number>> {
     const hitIds = new Map<string, number>();
     if (entries.length === 0) return hitIds;
-    const rows = await this.db
-      .insert(ruleHits)
-      .values(
-        entries.map((entry) => ({
-          ruleId: entry.ruleId,
-          accountId: entry.accountId,
-          groupId: entry.groupId,
-          messageId: entry.messageId,
-          matchedKeyword: entry.matchedKeyword,
-          messageTime: entry.messageTime ?? null,
-          senderUid: entry.senderUid ?? null,
-          senderName: entry.senderName ?? null,
-          createdAt: nowEpochSql,
-        })),
-      )
-      .onConflictDoNothing({
-        target: [
-          ruleHits.ruleId,
-          ruleHits.accountId,
-          ruleHits.groupId,
-          ruleHits.messageId,
-          ruleHits.matchedKeyword,
-        ],
-      })
-      .returning({
-        id: ruleHits.id,
-        ruleId: ruleHits.ruleId,
-        messageId: ruleHits.messageId,
-        matchedKeyword: ruleHits.matchedKeyword,
-      })
-      .execute();
+    const rows: Pick<typeof ruleHits.$inferSelect, 'id' | 'ruleId' | 'messageId' | 'matchedKeyword'>[] =
+      await this.db
+        .insert(ruleHits)
+        .values(
+          entries.map((entry) => ({
+            ruleId: entry.ruleId,
+            accountId: entry.accountId,
+            groupId: entry.groupId,
+            messageId: entry.messageId,
+            matchedKeyword: entry.matchedKeyword,
+            messageTime: entry.messageTime ?? null,
+            senderUid: entry.senderUid ?? null,
+            senderName: entry.senderName ?? null,
+            createdAt: nowEpochSql,
+          })),
+        )
+        .onConflictDoNothing({
+          target: [
+            ruleHits.ruleId,
+            ruleHits.accountId,
+            ruleHits.groupId,
+            ruleHits.messageId,
+            ruleHits.matchedKeyword,
+          ],
+        })
+        .returning({
+          id: ruleHits.id,
+          ruleId: ruleHits.ruleId,
+          messageId: ruleHits.messageId,
+          matchedKeyword: ruleHits.matchedKeyword,
+        })
+        .execute();
     for (const row of rows) hitIds.set(`${row.ruleId}\0${row.messageId}\0${row.matchedKeyword}`, row.id);
     return hitIds;
   }
@@ -677,10 +701,18 @@ export class RulesRepo {
     // Compatibility for internal callers that still describe a job by the
     // immutable delivery snapshot. Resolve it to the durable destination so
     // deduplication and route-level statistics remain correct.
-    const ruleIds = [...new Set(jobs.filter((job) => job.destinationId == null).map((job) => job.ruleId))];
+    const ruleIds: number[] = [
+      ...new Set(jobs.filter((job) => job.destinationId == null).map((job) => job.ruleId)),
+    ];
     const inferred = new Map<string, number>();
     if (ruleIds.length > 0) {
-      const destinations = await this.db
+      const destinations: {
+        id: number;
+        ruleId: number;
+        platform: string;
+        channelConfigId: number;
+        targetChat: string;
+      }[] = await this.db
         .select({
           id: monitorRuleDestinations.id,
           ruleId: monitorRuleDestinations.ruleId,
@@ -698,8 +730,19 @@ export class RulesRepo {
         );
       }
     }
-    const resolvedJobs = jobs.map((job) => {
-      const destinationId =
+    const resolvedJobs: {
+      destinationId: number;
+      ownerUserId: string;
+      alertEventId: number;
+      platform: string;
+      channelConfigId: number;
+      ruleId: number;
+      targetChat: string;
+      ruleHitIds: number[];
+      alertJson: string;
+      template?: string;
+    }[] = jobs.map((job) => {
+      const destinationId: number | undefined =
         job.destinationId ??
         inferred.get(`${job.ruleId}\0${job.platform}\0${job.channelConfigId}\0${job.targetChat}`);
       if (destinationId == null) {
@@ -734,7 +777,7 @@ export class RulesRepo {
   }
 
   async claimPushJobs(platform: string, limit: number): Promise<Array<typeof pushJobs.$inferSelect>> {
-    const staleEpoch = sql`${nowEpochSql} - 900`;
+    const staleEpoch: SQL<unknown> = sql`${nowEpochSql} - 900`;
     // A process may die after an external send starts. Active channels can
     // retry stale work; archived channels cannot, so retire their abandoned
     // jobs instead of leaving them permanently visible as in progress.
@@ -803,7 +846,7 @@ export class RulesRepo {
     claimToken: string;
   }): Promise<boolean> {
     await lockNotificationChannel(this.db, input.platform, input.channelConfigId);
-    const [updated] = await this.db
+    const [updated]: { id: number }[] = await this.db
       .update(pushJobs)
       .set({ status: 'delivering', updatedAt: nowEpochSql })
       .where(
@@ -829,7 +872,7 @@ export class RulesRepo {
   }
 
   async markPushJobSent(id: number, claimToken: string): Promise<boolean> {
-    const [updated] = await this.db
+    const [updated]: { id: number }[] = await this.db
       .update(pushJobs)
       .set({
         status: 'sent',
@@ -857,7 +900,7 @@ export class RulesRepo {
     error: string,
     nextRetryDelaySec: number,
   ): Promise<boolean> {
-    const [updated] = await this.db
+    const [updated]: { id: number }[] = await this.db
       .update(pushJobs)
       .set({
         status: 'failed',
@@ -880,7 +923,7 @@ export class RulesRepo {
   }
 
   async markPushJobDead(id: number, claimToken: string, error: string): Promise<boolean> {
-    const [updated] = await this.db
+    const [updated]: { id: number }[] = await this.db
       .update(pushJobs)
       .set({
         status: 'dead',
@@ -952,7 +995,7 @@ export class RulesRepo {
     chatId: string;
     todayStart: number;
   }): Promise<number> {
-    const rows = await this.db
+    const rows: { count: number }[] = await this.db
       .select({ count: sql<number>`count(*)::int` })
       .from(pushJobs)
       .where(
@@ -969,7 +1012,7 @@ export class RulesRepo {
 
   /** Latest queued/sending/sent activity for one delivery route. */
   async getLastPushActivityAtForDestination(destinationId: number): Promise<number | undefined> {
-    const rows = await this.db
+    const rows: { activityAt: number }[] = await this.db
       .select({ activityAt: sql<number>`coalesce(${pushJobs.sentAt}, ${pushJobs.createdAt})` })
       .from(pushJobs)
       .where(
@@ -985,7 +1028,7 @@ export class RulesRepo {
   }
 
   async countPushesForDestinationSince(destinationId: number, since: number): Promise<number> {
-    const rows = await this.db
+    const rows: { count: number }[] = await this.db
       .select({ count: sql<number>`count(*)::int` })
       .from(pushJobs)
       .where(
@@ -1016,7 +1059,7 @@ export class RulesRepo {
       targetWhere.push(eq(pushTargets.channelConfigId, filters.channelConfigId));
     if (filters.chatId) targetWhere.push(eq(pushTargets.chatId, filters.chatId));
 
-    const hitWhere = ruleHitTimeFilters(filters);
+    const hitWhere: SQL<unknown>[] = ruleHitTimeFilters(filters);
     if (filters.ownerUserId) hitWhere.push(eq(monitorRules.ownerUserId, filters.ownerUserId));
     if (filters.platform) hitWhere.push(eq(monitorRules.platform, filters.platform));
     if (filters.channelConfigId != null)
@@ -1033,9 +1076,9 @@ export class RulesRepo {
       .innerJoin(pushTargets, eq(pushTargets.id, monitorRuleDestinations.targetId))
       .where(hitWhere.length ? and(...hitWhere) : undefined)
       .groupBy(monitorRuleDestinations.targetId)
-      .as('chat_hits');
+      .as('chat_hits') satisfies SQLWrapper;
 
-    const pushWhere = pushJobTimeFilters(filters);
+    const pushWhere: SQL<unknown>[] = pushJobTimeFilters(filters);
     if (filters.ownerUserId) pushWhere.push(eq(pushJobs.ownerUserId, filters.ownerUserId));
     if (filters.platform) pushWhere.push(eq(pushJobs.platform, filters.platform));
     if (filters.channelConfigId != null)
@@ -1055,9 +1098,23 @@ export class RulesRepo {
       .innerJoin(monitorRuleDestinations, eq(monitorRuleDestinations.id, pushJobs.destinationId))
       .where(pushWhere.length ? and(...pushWhere) : undefined)
       .groupBy(monitorRuleDestinations.targetId)
-      .as('chat_pushes');
+      .as('chat_pushes') satisfies SQLWrapper;
 
-    const rows = await this.db
+    const rows: {
+      targetId: number;
+      platform: string;
+      channelConfigId: number;
+      chatId: string;
+      chatType: string;
+      displayName: string;
+      targetEnabled: number;
+      ruleCount: number;
+      hitCount: number;
+      pushCount: number;
+      sentCount: number;
+      failedCount: number;
+      deadCount: number;
+    }[] = await this.db
       .select({
         targetId: pushTargets.id,
         platform: pushTargets.platform,
@@ -1114,7 +1171,7 @@ export class RulesRepo {
     if (filters.channelConfigId != null) where.push(eq(pushTargets.channelConfigId, filters.channelConfigId));
     if (filters.chatId) where.push(eq(pushTargets.chatId, filters.chatId));
 
-    const hitWhere = ruleHitTimeFilters(filters);
+    const hitWhere: SQL<unknown>[] = ruleHitTimeFilters(filters);
     if (filters.ownerUserId) hitWhere.push(eq(monitorRules.ownerUserId, filters.ownerUserId));
     if (filters.platform) hitWhere.push(eq(monitorRules.platform, filters.platform));
     const hitsSubquery = this.db
@@ -1126,9 +1183,9 @@ export class RulesRepo {
       .innerJoin(monitorRules, eq(monitorRules.id, ruleHits.ruleId))
       .where(hitWhere.length ? and(...hitWhere) : undefined)
       .groupBy(ruleHits.ruleId)
-      .as('rule_hits_stats');
+      .as('rule_hits_stats') satisfies SQLWrapper;
 
-    const pushWhere = pushJobTimeFilters(filters);
+    const pushWhere: SQL<unknown>[] = pushJobTimeFilters(filters);
     if (filters.ownerUserId) pushWhere.push(eq(pushJobs.ownerUserId, filters.ownerUserId));
     if (filters.platform) pushWhere.push(eq(pushJobs.platform, filters.platform));
     if (filters.channelConfigId != null)
@@ -1148,9 +1205,24 @@ export class RulesRepo {
       .from(pushJobs)
       .where(pushWhere.length ? and(...pushWhere) : undefined)
       .groupBy(pushJobs.ruleId, pushJobs.destinationId)
-      .as('rule_push_stats');
+      .as('rule_push_stats') satisfies SQLWrapper;
 
-    const rows = await this.db
+    const rows: {
+      ruleId: number;
+      targetId: number;
+      platform: string;
+      channelConfigId: number;
+      chatId: string;
+      ruleName: string;
+      matchType: string;
+      enabled: number;
+      keywords: unknown;
+      hitCount: number;
+      pushCount: number;
+      sentCount: number;
+      failedCount: number;
+      deadCount: number;
+    }[] = await this.db
       .select({
         ruleId: monitorRules.id,
         targetId: monitorRuleDestinations.targetId,
@@ -1202,7 +1274,17 @@ export class RulesRepo {
     if (filters.channelConfigId != null) where.push(eq(pushTargets.channelConfigId, filters.channelConfigId));
     if (filters.chatId) where.push(eq(pushTargets.chatId, filters.chatId));
 
-    const rows = await this.db
+    const rows: {
+      keyword: string;
+      platform: string;
+      channelConfigId: number;
+      ruleCount: number;
+      hitCount: number;
+      pushCount: number;
+      sentCount: number;
+      failedCount: number;
+      deadCount: number;
+    }[] = await this.db
       .select({
         keyword: ruleHits.matchedKeyword,
         platform: monitorRules.platform,

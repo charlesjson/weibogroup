@@ -21,7 +21,7 @@ interface MessageExportContext {
 }
 
 export function resolveMessageExport(input: AdminExportQuery, timeZone: string): ResolvedMessageExport {
-  const range = parseDayRange(input.from, input.to, timeZone);
+  const range: ReturnType<typeof parseDayRange> = parseDayRange(input.from, input.to, timeZone);
   if (!range.ok) return range;
   if (input.keyword !== undefined) {
     if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u.test(input.keyword)) {
@@ -41,19 +41,29 @@ export async function buildMessageExportArtifact(
   ownerUserId: string,
   signal: AbortSignal,
 ): Promise<{ artifact: ExportArtifact; exported: BoundedMessageExport }> {
-  const { accountId, groupId, senderUid, from, to, format = 'csv', limit, locale = 'zh-CN' } = input;
-  const exported = await context.db.messages.exportMessagesResult({
-    ownerUserId,
+  const {
     accountId,
     groupId,
-    from: resolved.fromTs,
-    to: resolved.toTs,
-    keyword: resolved.keyword,
-    limit,
     senderUid,
-    order: input.order,
-  });
-  const artifact = await serializeMessages(
+    from,
+    to,
+    format = 'csv',
+    limit,
+    locale = 'zh-CN',
+  }: AdminExportQuery = input;
+  const exported: Awaited<ReturnType<typeof context.db.messages.exportMessagesResult>> =
+    await context.db.messages.exportMessagesResult({
+      ownerUserId,
+      accountId,
+      groupId,
+      from: resolved.fromTs,
+      to: resolved.toTs,
+      keyword: resolved.keyword,
+      limit,
+      senderUid,
+      order: input.order,
+    });
+  const artifact: ExportArtifact = await serializeMessages(
     exported.rows,
     format,
     exportFilenameBase(groupId, from, to, resolved.keyword) +

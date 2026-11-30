@@ -79,13 +79,13 @@ export const getActiveHistoryJobContract = defineRouteContract({
   method: 'GET',
   path: '/api/ui/history/jobs/active',
   schema: { querystring: accountGroupParamsSchema },
-});
+}) satisfies RouteContract;
 
 export const getHistoryJobContract = defineRouteContract({
   method: 'GET',
   path: '/api/ui/history/jobs/:id',
   schema: { params: jobIdParamsSchema },
-});
+}) satisfies RouteContract;
 
 export const createHistoryJobContract = defineRouteContract({
   method: 'POST',
@@ -103,7 +103,7 @@ export const createHistoryJobContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const createHistoryBackfillContract = defineRouteContract({
   method: 'POST',
@@ -122,13 +122,13 @@ export const createHistoryBackfillContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const cancelHistoryJobContract = defineRouteContract({
   method: 'POST',
   path: '/api/admin/history/jobs/:id/cancel',
   schema: { params: jobIdParamsSchema },
-});
+}) satisfies RouteContract;
 
 function historyJobStateContract(path: string): RouteContract {
   return defineRouteContract({
@@ -142,9 +142,15 @@ function historyJobStateContract(path: string): RouteContract {
   });
 }
 
-export const pauseHistoryJobContract = historyJobStateContract('/api/admin/history/jobs/:id/pause');
-export const resumeHistoryJobContract = historyJobStateContract('/api/admin/history/jobs/:id/resume');
-export const retryHistoryJobContract = historyJobStateContract('/api/admin/history/jobs/:id/retry');
+export const pauseHistoryJobContract: RouteContract = historyJobStateContract(
+  '/api/admin/history/jobs/:id/pause',
+);
+export const resumeHistoryJobContract: RouteContract = historyJobStateContract(
+  '/api/admin/history/jobs/:id/resume',
+);
+export const retryHistoryJobContract: RouteContract = historyJobStateContract(
+  '/api/admin/history/jobs/:id/retry',
+);
 
 export const requestProfileSyncContract = defineRouteContract({
   method: 'POST',
@@ -154,7 +160,7 @@ export const requestProfileSyncContract = defineRouteContract({
     params: accountGroupParamsSchema,
     response: { 200: jobMutationResponseSchema, 404: apiErrorSchema },
   },
-});
+}) satisfies RouteContract;
 
 export const historyContracts = [
   getActiveHistoryJobContract,

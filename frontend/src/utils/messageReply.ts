@@ -1,7 +1,7 @@
 import { MAX_MESSAGE_CONTENT_LENGTH, WEIBO_MEDIA_TYPES, type Message } from '../types';
-const REPLY_SEPARATOR = '- - - - - - - - - - - - - - -';
-const REPLY_SUFFIX = `」\n${REPLY_SEPARATOR}\n`;
-const REPLY_BODY_BUDGET = MAX_MESSAGE_CONTENT_LENGTH - 1 - REPLY_SUFFIX.length;
+const REPLY_SEPARATOR = '- - - - - - - - - - - - - - -' satisfies string;
+const REPLY_SUFFIX: '」\n- - - - - - - - - - - - - - -\n' = `」\n${REPLY_SEPARATOR}\n`;
+const REPLY_BODY_BUDGET: number = MAX_MESSAGE_CONTENT_LENGTH - 1 - REPLY_SUFFIX.length;
 
 export interface ReplyTargetDetails {
   quotedContent: string;
@@ -14,14 +14,14 @@ type ReplySourceMessage = Pick<Message, 'messageId' | 'accountId' | 'groupId'> &
   >;
 
 function isImagePlaceholder(message: ReplySourceMessage, content: string): boolean {
-  const hasImage =
+  const hasImage: boolean | undefined =
     Number(message.mediaType) === WEIBO_MEDIA_TYPES.IMAGE ||
     message.assets?.some((asset) => asset.assetType === 'image');
   return Boolean(hasImage && (!content || content === '分享图片'));
 }
 
 function rawMessageContent(message: ReplySourceMessage): string {
-  const rawContent = message.rawJson?.content;
+  const rawContent: unknown = message.rawJson?.content;
   if (typeof rawContent === 'string' && rawContent) return rawContent;
   return message.content || '';
 }
@@ -31,12 +31,12 @@ export function replyTargetDetails(
   mediaFallback: string,
   imageFallback: string,
 ): ReplyTargetDetails {
-  const content = rawMessageContent(message);
-  const normalizedContent = content.trim();
+  const content: string = rawMessageContent(message);
+  const normalizedContent: string = content.trim();
   // A message's quote sender authored the inner quotation, not this message.
   // Wrap the complete source envelope under its actual author; stripping it
   // would erase a level of the conversation when replying to a reply.
-  const sender = message.senderName?.trim() || message.senderUid?.trim() || '';
+  const sender: string = message.senderName?.trim() || message.senderUid?.trim() || '';
   return {
     quotedContent: isImagePlaceholder(message, normalizedContent)
       ? imageFallback.trim()
@@ -65,8 +65,8 @@ function truncateQuote(content: string, limit: number): string {
 
 /** Build the plain-text quote format emitted by Weibo group-chat replies. */
 export function buildReplyContent(draft: string, details: ReplyTargetDetails): string {
-  const prefix = replyQuotePrefix(details);
-  const quoteBudget = Math.max(0, REPLY_BODY_BUDGET - prefix.length - draft.length);
-  const quotedContent = truncateQuote(details.quotedContent, quoteBudget);
+  const prefix: string = replyQuotePrefix(details);
+  const quoteBudget: number = Math.max(0, REPLY_BODY_BUDGET - prefix.length - draft.length);
+  const quotedContent: string = truncateQuote(details.quotedContent, quoteBudget);
   return `「${prefix}${quotedContent}${REPLY_SUFFIX}${draft}`;
 }

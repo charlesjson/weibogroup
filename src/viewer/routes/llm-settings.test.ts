@@ -42,29 +42,33 @@ function testConfig(): AppConfig {
 }
 
 test('reuses the selected provider key when an earlier preset has the same URL but no key', async () => {
-  const db = await createTestDatabase();
-  const app = Fastify();
+  const db: ChatDatabase = await createTestDatabase();
+  const app = Fastify() satisfies FastifyInstance;
   try {
-    const config = testConfig();
+    const config: AppConfig = testConfig();
     config.llm = { ...config.llm, provider: 'custom', apiKey: 'custom-bootstrap-secret' };
-    const admin = await db.auth.register({
+    const admin: Awaited<ReturnType<typeof db.auth.register>> = await db.auth.register({
       username: 'key-reuse-admin',
       passwordHash: 'test-only-password-hash',
       registrationEnabled: false,
     });
-    const token = generateSessionToken();
+    const token: string = generateSessionToken();
     await db.auth.createSession({
       userId: admin.id,
       tokenHash: hashSessionToken(token),
       expiresAt: Math.floor(Date.now() / 1000) + 3600,
     });
-    const headers = { cookie: `${USER_SESSION_COOKIE}=${token}` };
+    const headers: { cookie: string } = { cookie: `${USER_SESSION_COOKIE}=${token}` };
     registerUserSessionAuthHook(app, db);
     registerLlmSettingsRoutes(app, { app, config, db } as unknown as ViewerContext);
-    const settings = await app.inject({ method: 'GET', url: '/api/admin/llm-settings', headers });
+    const settings: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: '/api/admin/llm-settings',
+      headers,
+    });
     assert.equal(settings.json().profiles.custom.apiKeyConfigured, true);
     assert.equal(settings.json().profiles.openai.apiKeyConfigured, false);
-    const saved = await app.inject({
+    const saved: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/llm-settings/profiles',
       headers,
@@ -87,7 +91,7 @@ test('reuses the selected provider key when an earlier preset has the same URL b
       headers,
       payload: { provider: 'openai', apiKey: 'selected-provider-secret' },
     });
-    const switched = await app.inject({
+    const switched: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/llm-settings/profiles',
       headers,
@@ -137,7 +141,7 @@ describe('LLM settings routes', () => {
       }
       if (request.method === 'POST' && request.url === '/v1/responses') {
         response.setHeader('content-type', 'application/json');
-        let body = '';
+        let body: string = '';
         request.on('data', (chunk: Buffer) => {
           body += chunk.toString('utf8');
         });
@@ -526,7 +530,7 @@ describe('LLM settings routes', () => {
   });
 
   test('accepts a valid reasoning response when the small connection-probe budget is exhausted', async () => {
-    const response = await app.inject({
+    const response: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/llm-settings/test',
       headers: { cookie },

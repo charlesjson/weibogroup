@@ -9,9 +9,9 @@ import type { AccountSessionGovernor } from './governor.js';
 import type { LatestScheduler } from './latest-scheduler.js';
 
 export function recordRealtimeFailure(governor: AccountSessionGovernor, error: unknown): void {
-  const message = error instanceof Error ? error.message : String(error);
-  const statusMatch = message.match(/HTTP\s+(\d{3})/i);
-  const code = classifyWeiboFailure({
+  const message: string = error instanceof Error ? error.message : String(error);
+  const statusMatch: RegExpMatchArray | null = message.match(/HTTP\s+(\d{3})/i);
+  const code: ReturnType<typeof classifyWeiboFailure> = classifyWeiboFailure({
     status: statusMatch ? Number(statusMatch[1]) : undefined,
     rawText: message,
   });
@@ -32,7 +32,7 @@ export async function runRealtimeWorker(
   onRealtimeEvent?: () => void,
   onFailure?: (error: unknown) => void,
 ): Promise<void> {
-  let startupFailures = 0;
+  let startupFailures: number = 0;
 
   // Ownership split:
   // - runRealtimeListener owns Bayeux reconnects and in-page recovery for an
@@ -64,11 +64,11 @@ export async function runRealtimeWorker(
       });
       if (shouldStop() || page.isClosed()) return;
       log.warn('realtime listener exited unexpectedly, restarting');
-    } catch (error) {
+    } catch (error: unknown) {
       if (shouldStop() || page.isClosed()) return;
       onFailure?.(error);
       startupFailures += 1;
-      const backoffMs = expBackoffMs(5_000, startupFailures, 60_000);
+      const backoffMs: number = expBackoffMs(5_000, startupFailures, 60_000);
       log.warn(
         { err: error instanceof Error ? error.message : String(error), startupFailures, backoffMs },
         'realtime worker failed, retrying in background',

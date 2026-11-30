@@ -36,7 +36,7 @@ export interface QuoteTreeResolution {
   linkedCount: number;
 }
 
-export const MAX_QUOTE_TREE_DEPTH = 10;
+export const MAX_QUOTE_TREE_DEPTH = 10 satisfies number;
 
 /**
  * Normalize untrusted persisted quote JSON before recursive consumers inspect
@@ -48,7 +48,7 @@ export function normalizeApiQuote(value: unknown, depth = 0): ApiQuote | null {
   if (depth > MAX_QUOTE_TREE_DEPTH || !value || typeof value !== 'object' || Array.isArray(value))
     return null;
   const candidate = value as Record<string, unknown>;
-  const nestedValue = Object.hasOwn(candidate, 'nested') ? candidate.nested : null;
+  const nestedValue: unknown = Object.hasOwn(candidate, 'nested') ? candidate.nested : null;
   if (
     (typeof candidate.sender !== 'string' && candidate.sender !== null) ||
     typeof candidate.text !== 'string' ||
@@ -79,7 +79,7 @@ export function normalizeApiQuote(value: unknown, depth = 0): ApiQuote | null {
 /** Return the visible reply text of a structured quote source. */
 export function quoteVisibleText(value: unknown): string | undefined {
   if (!value || typeof value !== 'object') return undefined;
-  const text = (value as { text?: unknown }).text;
+  const text: unknown = (value as { text?: unknown }).text;
   return typeof text === 'string' && text ? text : undefined;
 }
 
@@ -89,7 +89,9 @@ export function quoteVisibleText(value: unknown): string | undefined {
  * reverse-link candidate set.
  */
 export function quoteSourceTexts(content: string | null, quote: unknown): string[] {
-  const values = [content, quoteVisibleText(quote)].filter((value): value is string => Boolean(value));
+  const values: string[] = [content, quoteVisibleText(quote)].filter((value): value is string =>
+    Boolean(value),
+  );
   return [...new Set(values)];
 }
 
@@ -119,9 +121,9 @@ export function quoteSourcePrecedes(source: QuoteSource, boundary: QuoteBoundary
 }
 
 function quoteTextMatches(quotedContent: string, candidates: Iterable<string>): boolean {
-  const values = [...candidates];
+  const values: string[] = [...candidates];
   if (quotedContent.endsWith('…')) {
-    const prefix = quotedContent.slice(0, -1);
+    const prefix: string = quotedContent.slice(0, -1);
     if (!prefix) return false;
     return values.some((candidate) => candidate.startsWith(prefix));
   }
@@ -129,7 +131,9 @@ function quoteTextMatches(quotedContent: string, candidates: Iterable<string>): 
 }
 
 export function quoteSourceMatchesContent(source: QuoteSource, quotedContent: string): boolean {
-  const candidates = [source.content, source.visibleText].filter((value): value is string => Boolean(value));
+  const candidates: string[] = [source.content, source.visibleText].filter((value): value is string =>
+    Boolean(value),
+  );
   return quoteTextMatches(quotedContent, candidates);
 }
 
@@ -165,9 +169,13 @@ function mergeSourceQuote(
   if (depth > MAX_QUOTE_TREE_DEPTH) return { quote: current, linkedCount: 0 };
 
   let nested: ApiQuote | null = current?.nested ?? null;
-  let linkedCount = 0;
+  let linkedCount: number = 0;
   if (depth < MAX_QUOTE_TREE_DEPTH && inherited.nested) {
-    const nestedMerge = mergeSourceQuote(current?.nested ?? null, inherited.nested, depth + 1);
+    const nestedMerge: ReturnType<typeof mergeSourceQuote> = mergeSourceQuote(
+      current?.nested ?? null,
+      inherited.nested,
+      depth + 1,
+    );
     nested = nestedMerge.quote;
     linkedCount += nestedMerge.linkedCount;
   }
@@ -177,14 +185,14 @@ function mergeSourceQuote(
     text: current?.text ?? inherited.text,
     nested,
   };
-  const quotedContent = inherited.quotedContent ?? current?.quotedContent;
+  const quotedContent: string | undefined = inherited.quotedContent ?? current?.quotedContent;
   if (quotedContent !== undefined) merged.quotedContent = quotedContent;
-  const messageId = current?.messageId || inherited.messageId;
+  const messageId: string | null | undefined = current?.messageId || inherited.messageId;
   if (messageId !== undefined) {
     merged.messageId = messageId;
     if (!current?.messageId && inherited.messageId) linkedCount += 1;
   }
-  const senderUid = current?.senderUid ?? inherited.senderUid;
+  const senderUid: string | null | undefined = current?.senderUid ?? inherited.senderUid;
   if (senderUid !== undefined) merged.senderUid = senderUid;
   return { quote: merged, linkedCount };
 }
@@ -222,12 +230,12 @@ export async function resolveQuoteTree(
     resolvingSourceIds: ReadonlySet<string>,
   ): Promise<QuoteTreeResolution> {
     let source: QuoteSource | undefined;
-    let changed = false;
-    let linkedCount = 0;
-    let resolvedNode = node;
+    let changed: boolean = false;
+    let linkedCount: number = 0;
+    let resolvedNode: ApiQuote = node;
     if (node.quotedContent && isMediaQuotePlaceholder(node.quotedContent)) {
       if (node.messageId) {
-        const { messageId: _staleMessageId, ...withoutMessageId } = node;
+        const { messageId: _staleMessageId, ...withoutMessageId }: ApiQuote = node;
         resolvedNode = withoutMessageId;
         changed = true;
       }
@@ -238,10 +246,14 @@ export async function resolveQuoteTree(
         // This repairs an ID that points at an older duplicate even when both
         // duplicate messages have the same sender name.
         if (node.quotedContent && !isMediaQuotePlaceholder(node.quotedContent)) {
-          const preferred = await resolver.findByContent(node.quotedContent, node.sender ?? null, before);
+          const preferred: QuoteSource | undefined = await resolver.findByContent(
+            node.quotedContent,
+            node.sender ?? null,
+            before,
+          );
           if (preferred && preferred.messageId !== source.messageId) {
             source = preferred;
-            const { messageId: _staleMessageId, ...withoutMessageId } = resolvedNode;
+            const { messageId: _staleMessageId, ...withoutMessageId }: ApiQuote = resolvedNode;
             resolvedNode = withoutMessageId;
             changed = true;
           }
@@ -250,7 +262,7 @@ export async function resolveQuoteTree(
         source = undefined;
       }
       if (!source) {
-        const { messageId: _staleMessageId, ...withoutMessageId } = resolvedNode;
+        const { messageId: _staleMessageId, ...withoutMessageId }: ApiQuote = resolvedNode;
         resolvedNode = withoutMessageId;
         changed = true;
       }
@@ -284,10 +296,15 @@ export async function resolveQuoteTree(
     }
 
     if (resolvedNode.nested && depth < MAX_QUOTE_TREE_DEPTH) {
-      const nestedBoundary = source
+      const nestedBoundary: QuoteBoundary = source
         ? { messageId: source.messageId, messageTime: source.messageTime }
         : before;
-      const nested = await visit(resolvedNode.nested, nestedBoundary, depth + 1, resolvingSourceIds);
+      const nested: QuoteTreeResolution = await visit(
+        resolvedNode.nested,
+        nestedBoundary,
+        depth + 1,
+        resolvingSourceIds,
+      );
       if (nested.changed) {
         resolvedNode = { ...resolvedNode, nested: nested.quote };
         changed = true;
@@ -296,11 +313,11 @@ export async function resolveQuoteTree(
     }
 
     if (source?.quote && depth < MAX_QUOTE_TREE_DEPTH) {
-      let sourceQuote = source.quote;
+      let sourceQuote: ApiQuote = source.quote;
       if (!resolvingSourceIds.has(source.messageId)) {
-        const nextResolvingSourceIds = new Set(resolvingSourceIds);
+        const nextResolvingSourceIds: Set<string> = new Set(resolvingSourceIds);
         nextResolvingSourceIds.add(source.messageId);
-        const sourceResolution = await visit(
+        const sourceResolution: QuoteTreeResolution = await visit(
           source.quote,
           { messageId: source.messageId, messageTime: source.messageTime },
           depth + 1,
@@ -311,7 +328,11 @@ export async function resolveQuoteTree(
       } else {
         sourceQuote = { ...source.quote, nested: null };
       }
-      const inherited = mergeSourceQuote(resolvedNode.nested, sourceQuote, depth + 1);
+      const inherited: ReturnType<typeof mergeSourceQuote> = mergeSourceQuote(
+        resolvedNode.nested,
+        sourceQuote,
+        depth + 1,
+      );
       if (quoteJson(inherited.quote) !== quoteJson(resolvedNode.nested)) {
         resolvedNode = { ...resolvedNode, nested: inherited.quote };
         changed = true;

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { createClient, type RedisClientType } from 'redis';
 
 import { MemoryAuthRateLimiter, type AuthRateLimiter, type RateLimitResult } from './rate-limiter-core.js';
+import type { ReplyUnion } from '@redis/client/dist/lib/RESP/types.js';
 export type { AuthRateLimiter, RateLimitResult } from './rate-limiter-core.js';
 
 class RedisAuthRateLimiter implements AuthRateLimiter {
@@ -12,15 +13,15 @@ class RedisAuthRateLimiter implements AuthRateLimiter {
   }
 
   async consume(key: string, limit: number, windowSeconds: number): Promise<RateLimitResult> {
-    const redisKey = this.redisKey(key);
-    const result = await this.client
+    const redisKey: string = this.redisKey(key);
+    const result: ReplyUnion[] = await this.client
       .multi()
       .incr(redisKey)
       .expire(redisKey, windowSeconds, 'NX')
       .ttl(redisKey)
       .exec();
-    const count = Number(result[0] ?? 0);
-    const ttl = Number(result[2] ?? windowSeconds);
+    const count: number = Number(result[0] ?? 0);
+    const ttl: number = Number(result[2] ?? windowSeconds);
     return {
       allowed: count <= limit,
       retryAfterSeconds: Math.max(1, ttl > 0 ? ttl : windowSeconds),

@@ -1,8 +1,8 @@
 import { isRecord } from './helpers.js';
 
-export const MAX_OPERATIONAL_ERROR_LENGTH = 2_048;
-const MAX_ERROR_FIELD_LENGTH = 512;
-const MAX_CAUSE_DEPTH = 8;
+export const MAX_OPERATIONAL_ERROR_LENGTH = 2_048 satisfies number;
+const MAX_ERROR_FIELD_LENGTH = 512 satisfies number;
+const MAX_CAUSE_DEPTH = 8 satisfies number;
 const ERROR_SUMMARY_FIELD_KEYS = [
   'code',
   'detail',
@@ -20,13 +20,13 @@ export type ErrorSummary = {
 
 function boundedText(value: unknown, limit = MAX_ERROR_FIELD_LENGTH): string | undefined {
   if (value == null) return undefined;
-  const text = String(value).replace(/\s+/g, ' ').trim();
+  const text: string = String(value).replace(/\s+/g, ' ').trim();
   if (!text) return undefined;
   return text.length <= limit ? text : `${text.slice(0, Math.max(0, limit - 1))}…`;
 }
 
 function safeMessage(value: unknown): string | undefined {
-  const message = boundedText(value);
+  const message: string | undefined = boundedText(value);
   if (!message) return undefined;
   if (/^Failed query:/i.test(message) || /\bparams:/i.test(message)) return 'database query failed';
   return message;
@@ -39,16 +39,18 @@ function errorCause(value: unknown): unknown {
 
 export function summarizeError(error: unknown): ErrorSummary {
   let current: unknown = error;
-  let message = safeMessage(error instanceof Error ? error.message : error) ?? 'unknown error';
+  let message: string = safeMessage(error instanceof Error ? error.message : error) ?? 'unknown error';
   const fields: Omit<ErrorSummary, 'message'> = {};
 
-  for (let depth = 0; current != null && depth < MAX_CAUSE_DEPTH; depth += 1) {
-    const record = isRecord(current) ? current : undefined;
-    const currentMessage = safeMessage(current instanceof Error ? current.message : record?.message);
+  for (let depth: number = 0; current != null && depth < MAX_CAUSE_DEPTH; depth += 1) {
+    const record: Record<string, unknown> | undefined = isRecord(current) ? current : undefined;
+    const currentMessage: string | undefined = safeMessage(
+      current instanceof Error ? current.message : record?.message,
+    );
     // Walk from wrapper to root cause; the deepest useful message wins.
     if (currentMessage && currentMessage !== 'database query failed') message = currentMessage;
     for (const key of ERROR_SUMMARY_FIELD_KEYS) {
-      const value = boundedText(record?.[key]);
+      const value: string | undefined = boundedText(record?.[key]);
       if (value) fields[key] = value;
     }
     current = errorCause(current);
@@ -62,11 +64,11 @@ export function formatErrorSummary(
   summary: ErrorSummary,
   maxLength = MAX_OPERATIONAL_ERROR_LENGTH,
 ): string {
-  const parts = [context, summary.message];
+  const parts: (string | undefined)[] = [context, summary.message];
   for (const key of ERROR_SUMMARY_FIELD_KEYS) {
     if (summary[key]) parts.push(`${key}=${summary[key]}`);
   }
-  const text = parts.filter(Boolean).join(' | ');
+  const text: string = parts.filter(Boolean).join(' | ');
   return text.length <= maxLength ? text : `${text.slice(0, Math.max(0, maxLength - 1))}…`;
 }
 
@@ -85,7 +87,7 @@ export class BoundedOperationalError extends Error {
   readonly constraint?: string;
 
   constructor(context: string, error: unknown) {
-    const summary = summarizeError(error);
+    const summary: ErrorSummary = summarizeError(error);
     super(formatErrorSummary(context, summary));
     this.name = 'BoundedOperationalError';
     this.summary = summary;
@@ -109,7 +111,7 @@ export function errorSummaryLogFields(summary: ErrorSummary): Record<string, str
 }
 
 export function boundOperationalErrorText(value: string): string {
-  const normalized = value.replace(/\s+/g, ' ').trim();
+  const normalized: string = value.replace(/\s+/g, ' ').trim();
   return normalized.length <= MAX_OPERATIONAL_ERROR_LENGTH
     ? normalized
     : `${normalized.slice(0, MAX_OPERATIONAL_ERROR_LENGTH - 1)}…`;

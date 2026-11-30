@@ -74,11 +74,11 @@ export interface UserExportResult {
 // ── Limits ───────────────────────────────────────────────────────────────────
 
 /** Concurrent image fetches during one ZIP export. */
-const IMAGE_FETCH_CONCURRENCY = 4;
-const ZIP_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
-const TOTAL_IMAGE_MAX_BYTES = 64 * 1024 * 1024;
-const IMAGE_FETCH_MAX_ATTEMPTS = 3;
-const IMAGE_FETCH_RETRY_DELAY_MS = 200;
+const IMAGE_FETCH_CONCURRENCY = 4 satisfies number;
+const ZIP_IMAGE_MAX_BYTES: number = 20 * 1024 * 1024;
+const TOTAL_IMAGE_MAX_BYTES: number = 64 * 1024 * 1024;
+const IMAGE_FETCH_MAX_ATTEMPTS = 3 satisfies number;
+const IMAGE_FETCH_RETRY_DELAY_MS = 200 satisfies number;
 
 // ── Filename helpers ─────────────────────────────────────────────────────────
 
@@ -96,18 +96,18 @@ function safeAssetExtension(contentType: string, url: string | null): string {
     'image/bmp': 'bmp',
     'image/avif': 'avif',
   };
-  const fromType = byType[contentType.split(';', 1)[0]!.trim().toLowerCase()];
+  const fromType: string = byType[contentType.split(';', 1)[0]!.trim().toLowerCase()];
   if (fromType) return fromType;
-  const match = url?.match(/\.([a-zA-Z0-9]{2,5})(?:[?#].*)?$/);
+  const match: RegExpMatchArray | null | undefined = url?.match(/\.([a-zA-Z0-9]{2,5})(?:[?#].*)?$/);
   if (match && /^[a-zA-Z0-9]{1,5}$/.test(match[1]!)) return match[1]!.toLowerCase();
   return 'jpg';
 }
 
 // ── Asset classification (mirrors the viewer's AssetRenderer logic) ─────────
 
-const IMAGE_EXT = /\.(gif|png|jpe?g|webp|bmp|avif)(?:[?#].*)?$/i;
-const VIDEO_EXT = /\.(mp4|mov|avi|mkv|webm|flv|m4v)$/i;
-const AUDIO_EXT = /\.(mp3|aac|wav|m4a|ogg|oga|opus|amr|3gp)$/i;
+const IMAGE_EXT: RegExp = /\.(gif|png|jpe?g|webp|bmp|avif)(?:[?#].*)?$/i;
+const VIDEO_EXT: RegExp = /\.(mp4|mov|avi|mkv|webm|flv|m4v)$/i;
+const AUDIO_EXT: RegExp = /\.(mp3|aac|wav|m4a|ogg|oga|opus|amr|3gp)$/i;
 
 interface ClassifiedAsset {
   asset: UserExportMessageAsset;
@@ -117,7 +117,7 @@ interface ClassifiedAsset {
 }
 
 function classifyAsset(asset: UserExportMessageAsset): ClassifiedAsset {
-  const name = asset.title || asset.assetKey || '';
+  const name: string = asset.title || asset.assetKey || '';
   if (asset.assetType === 'image' || (asset.assetType !== 'fid' && asset.url && IMAGE_EXT.test(asset.url))) {
     return { asset, kind: 'image', fetchUrl: asset.url };
   }
@@ -168,7 +168,7 @@ async function resolveQuoteSenders(
   messages: UserExportMessage[],
   ownerUserId: string,
 ): Promise<void> {
-  const keys = [
+  const keys: { accountId: string; groupId: string; messageId: string }[] = [
     ...new Set(
       messages
         .flatMap((message) => quoteNodes(message.quote))
@@ -179,8 +179,9 @@ async function resolveQuoteSenders(
   ].map((messageId) => ({ accountId, groupId, messageId }));
   if (keys.length === 0) return;
 
-  const sourceRows = await context.db.messages.getMessageSendersByKeys(keys, ownerUserId);
-  const senderById = new Map(
+  const sourceRows: Awaited<ReturnType<typeof context.db.messages.getMessageSendersByKeys>> =
+    await context.db.messages.getMessageSendersByKeys(keys, ownerUserId);
+  const senderById: Map<string, string | null> = new Map(
     sourceRows.map((row) => [
       String(row.messageId),
       typeof row.senderName === 'string' && row.senderName.trim()
@@ -200,37 +201,48 @@ async function loadUserExport(
   input: UserExportInput & UserExportResolvedRange,
   ownerUserId: string,
 ): Promise<LoadedExport | null> {
-  const { db } = context;
-  const account = await db.accounts.getAccount(input.accountId, ownerUserId);
-  if (!account) return null;
-  const group = await db.groups.getGroup(input.accountId, input.groupId, ownerUserId);
-  const result = await db.messages.listUserMessagesForExport({
+  const { db }: UserExportContext = context;
+  const account: Record<string, unknown> | undefined = await db.accounts.getAccount(
+    input.accountId,
     ownerUserId,
-    accountId: input.accountId,
-    groupId: input.groupId,
-    senderUid: input.senderUid,
-    from: input.fromTs,
-    to: input.toTs,
-  });
-  const hydrated = result.rows;
+  );
+  if (!account) return null;
+  const group: Awaited<ReturnType<typeof db.groups.getGroup>> = await db.groups.getGroup(
+    input.accountId,
+    input.groupId,
+    ownerUserId,
+  );
+  const result: Awaited<ReturnType<typeof db.messages.listUserMessagesForExport>> =
+    await db.messages.listUserMessagesForExport({
+      ownerUserId,
+      accountId: input.accountId,
+      groupId: input.groupId,
+      senderUid: input.senderUid,
+      from: input.fromTs,
+      to: input.toTs,
+    });
+  const hydrated: Record<string, unknown>[] = result.rows;
   let senderName: string | null = null;
   for (const row of hydrated) {
-    const name = row.senderName;
+    const name: unknown = row.senderName;
     if (typeof name === 'string' && name.trim()) {
       senderName = name;
       break;
     }
   }
   if (!senderName) {
-    const profile = await db.users.getUserProfile(input.senderUid, ownerUserId);
+    const profile: Record<string, unknown> | undefined = await db.users.getUserProfile(
+      input.senderUid,
+      ownerUserId,
+    );
     senderName =
       typeof profile?.screenName === 'string' && profile.screenName.trim() ? profile.screenName : null;
   }
   // Keep quote preparation identical to the browser API: compactMessages uses
   // the persisted normalized tree and only parses legacy envelope text when
   // the quote column is absent.
-  const compacted = compactMessages(hydrated);
-  const messages = compacted.map((row) => ({
+  const compacted: Record<string, unknown>[] = compactMessages(hydrated);
+  const messages: UserExportMessage[] = compacted.map((row) => ({
     messageId: String(row.messageId),
     messageTime: row.messageTime != null ? Number(row.messageTime) : null,
     senderName: row.senderName != null ? String(row.senderName) : null,
@@ -278,9 +290,9 @@ function markdownEscape(text: string): string {
 }
 
 function markdownLiteral(text: string): string {
-  let maxBackticks = 0;
+  let maxBackticks: number = 0;
   for (const match of text.matchAll(/`+/gu)) maxBackticks = Math.max(maxBackticks, match[0].length);
-  const fence = '`'.repeat(Math.max(3, maxBackticks + 1));
+  const fence: string = '`'.repeat(Math.max(3, maxBackticks + 1));
   return `${fence}\n${text}\n${fence}`;
 }
 
@@ -300,21 +312,21 @@ function quoteSenderLabel(sender: string): string {
  */
 function quoteSourceToMarkdown(message: UserExportMessage, locale: SupportedLocale): string {
   const lines: string[] = [];
-  let node = normalizeApiQuote(message.quote);
-  let depth = 0;
+  let node: ApiQuote | null = normalizeApiQuote(message.quote);
+  let depth: number = 0;
   while (node && depth <= 3) {
     // In the wire tree, node.sender names the author of node.nested.text.
     // node.text is the reply text shown as the current message body.
-    const sourceText = node.nested?.text ?? node.quotedContent;
+    const sourceText: string | undefined = node.nested?.text ?? node.quotedContent;
     if (sourceText) {
-      const sender =
+      const sender: string =
         node.sender ||
         node.senderUid ||
         node.nested?.sender ||
         node.nested?.senderUid ||
         serverText(locale, 'userExport.unknownSender');
-      const prefix = '>'.repeat(depth + 1);
-      const sourceLines = sourceText.split('\n');
+      const prefix: string = '>'.repeat(depth + 1);
+      const sourceLines: string[] = sourceText.split('\n');
       lines.push(`${prefix} ${quoteSenderLabel(sender)}：${markdownLiteralInline(sourceLines[0] ?? '')}`);
       for (const continuation of sourceLines.slice(1)) {
         lines.push(`${prefix} ${markdownLiteralInline(continuation)}`);
@@ -328,12 +340,12 @@ function quoteSourceToMarkdown(message: UserExportMessage, locale: SupportedLoca
 
 function quoteSourceToPlainText(message: UserExportMessage, locale: SupportedLocale): string {
   const lines: string[] = [];
-  let node = normalizeApiQuote(message.quote);
-  let depth = 0;
+  let node: ApiQuote | null = normalizeApiQuote(message.quote);
+  let depth: number = 0;
   while (node && depth <= 3) {
-    const sourceText = node.nested?.text ?? node.quotedContent;
+    const sourceText: string | undefined = node.nested?.text ?? node.quotedContent;
     if (sourceText) {
-      const sender =
+      const sender: string =
         node.sender ||
         node.senderUid ||
         node.nested?.sender ||
@@ -354,25 +366,25 @@ function renderMessageMarkdown(
   timeZone: string,
   locale: SupportedLocale,
 ): string {
-  const time =
+  const time: string =
     message.messageTime != null
       ? formatZonedDateTime(message.messageTime, timeZone)
       : serverText(locale, 'userExport.unknownTime');
   const parts: string[] = [];
 
-  const quotedSource = quoteSourceToMarkdown(message, locale);
+  const quotedSource: string = quoteSourceToMarkdown(message, locale);
   if (quotedSource) parts.push(quotedSource);
 
   // For a quote envelope the viewer displays quote.text as the current
   // message body, not the serialized envelope in messages.content.
-  const content = (message.quote?.text ?? message.content ?? '').trim();
+  const content: string = (message.quote?.text ?? message.content ?? '').trim();
   if (content) parts.push(markdownLiteral(content));
 
-  let assetIndex = 0;
+  let assetIndex: number = 0;
   for (const classified of message.assets.map(classifyAsset)) {
     assetIndex += 1;
-    const key = `${message.messageId}:${classified.asset.assetType}:${classified.asset.assetKey}`;
-    const path = imagePaths.get(key);
+    const key: string = `${message.messageId}:${classified.asset.assetType}:${classified.asset.assetKey}`;
+    const path: string | undefined = imagePaths.get(key);
     if (path) {
       parts.push(
         `![${serverText(locale, 'userExport.imageAlt')} ${message.messageId}-${assetIndex}](${path})`,
@@ -380,11 +392,11 @@ function renderMessageMarkdown(
       continue;
     }
     if (classified.kind === 'image') {
-      const url = classified.asset.url ?? classified.fetchUrl;
+      const url: string | null = classified.asset.url ?? classified.fetchUrl;
       if (failedKeys.has(key) || !url) {
-        const reason = failedKeys.get(key);
-        const skipped = reason?.startsWith('SKIPPED:') === true;
-        const label = reason
+        const reason: string | undefined = failedKeys.get(key);
+        const skipped: boolean = reason?.startsWith('SKIPPED:') === true;
+        const label: string = reason
           ? `${serverText(locale, skipped ? 'userExport.imageSkipped' : 'userExport.imageFailed')}: ${reason.replace(/^SKIPPED:\s*/u, '')}`
           : serverText(locale, 'userExport.imageFailed');
         parts.push(`[${label}](${url ?? classified.asset.assetKey})`);
@@ -396,7 +408,7 @@ function renderMessageMarkdown(
       continue;
     }
     if (classified.kind === 'video') {
-      const url = classified.asset.url ?? '';
+      const url: string = classified.asset.url ?? '';
       parts.push(
         url
           ? `[${serverText(locale, 'userExport.videoAttachment')}](${url})`
@@ -405,7 +417,7 @@ function renderMessageMarkdown(
       continue;
     }
     if (classified.kind === 'audio') {
-      const url = classified.asset.url ?? '';
+      const url: string = classified.asset.url ?? '';
       parts.push(
         url
           ? `[${serverText(locale, 'userExport.audioAttachment')}](${url})`
@@ -414,8 +426,8 @@ function renderMessageMarkdown(
       continue;
     }
     if (classified.kind === 'file') {
-      const label = classified.asset.title || classified.asset.assetKey;
-      const url = classified.asset.url ?? '';
+      const label: string = classified.asset.title || classified.asset.assetKey;
+      const url: string = classified.asset.url ?? '';
       parts.push(
         url
           ? `[${serverText(locale, 'userExport.fileAttachment')}: ${label}](${url})`
@@ -428,7 +440,8 @@ function renderMessageMarkdown(
     parts.push(`*${serverText(locale, 'userExport.recalled')}*`);
   }
 
-  const body = parts.filter(Boolean).join('\n\n') || `*${serverText(locale, 'userExport.noTextContent')}*`;
+  const body: string =
+    parts.filter(Boolean).join('\n\n') || `*${serverText(locale, 'userExport.noTextContent')}*`;
   return `#### ${time} · \`${message.messageId}\`\n\n${body}`;
 }
 
@@ -440,11 +453,11 @@ function groupMessagesByDay(
   const groups: Array<{ day: string; messages: UserExportMessage[] }> = [];
   const index = new Map<string, { day: string; messages: UserExportMessage[] }>();
   for (const message of messages) {
-    const day =
+    const day: string =
       message.messageTime != null
         ? formatZonedDateTime(message.messageTime, timeZone).slice(0, 10)
         : serverText(locale, 'userExport.unknownTime');
-    let bucket = index.get(day);
+    let bucket: ReturnType<typeof index.get> = index.get(day);
     if (!bucket) {
       bucket = { day, messages: [] };
       index.set(day, bucket);
@@ -465,8 +478,8 @@ function buildMarkdownDocument(
   stats: { assetCount: number; failedAssetCount: number },
 ): string {
   const lines: string[] = [];
-  const senderLabel = loaded.senderName ?? input.senderUid;
-  const range =
+  const senderLabel: string = loaded.senderName ?? input.senderUid;
+  const range: string =
     input.from || input.to
       ? `${input.from ?? '…'} ~ ${input.to ?? '…'}`
       : serverText(locale, 'userExport.rangeAll');
@@ -511,11 +524,11 @@ interface PlannedImage {
 function planImageFetches(messages: UserExportMessage[]): PlannedImage[] {
   const planned: PlannedImage[] = [];
   for (const message of messages) {
-    let index = 0;
+    let index: number = 0;
     const seen = new Set<string>();
     for (const classified of message.assets.map(classifyAsset)) {
       if (classified.kind !== 'image' || !classified.fetchUrl) continue;
-      const key = `${message.messageId}:${classified.asset.assetType}:${classified.asset.assetKey}`;
+      const key: string = `${message.messageId}:${classified.asset.assetType}:${classified.asset.assetKey}`;
       if (seen.has(key)) continue;
       seen.add(key);
       index += 1;
@@ -544,21 +557,26 @@ async function fetchOneExportImage(
   | { item: PlannedImage; ok: false; reason: string }
 > {
   input.signal?.throwIfAborted();
-  let lastReason = 'unknown error';
-  for (let attempt = 1; attempt <= IMAGE_FETCH_MAX_ATTEMPTS; attempt += 1) {
+  let lastReason: string = 'unknown error';
+  for (let attempt: number = 1; attempt <= IMAGE_FETCH_MAX_ATTEMPTS; attempt += 1) {
     try {
-      const response = await proxyAsset(context, input.accountId, item.fetchUrl, {
-        ownerUserId,
-        signal: input.signal,
-        maxBytes: Math.min(remainingBytes, ZIP_IMAGE_MAX_BYTES),
-      });
-      const contentType = response.headers['content-type'] ?? '';
+      const response: Awaited<ReturnType<typeof proxyAsset>> = await proxyAsset(
+        context,
+        input.accountId,
+        item.fetchUrl,
+        {
+          ownerUserId,
+          signal: input.signal,
+          maxBytes: Math.min(remainingBytes, ZIP_IMAGE_MAX_BYTES),
+        },
+      );
+      const contentType: string = response.headers['content-type'] ?? '';
       if ((response.status === 200 || response.status === 206) && contentType.startsWith('image/')) {
         return { item, ok: true, buffer: response.body, contentType };
       }
       lastReason = `HTTP ${response.status}${contentType ? ` (${contentType})` : ''}`;
       if (!retryableAssetStatus(response.status)) break;
-    } catch (error) {
+    } catch (error: unknown) {
       input.signal?.throwIfAborted();
       lastReason = errorMessage(error);
       if (error && typeof error === 'object' && 'code' in error && error.code === 'ASSET_TOO_LARGE') break;
@@ -579,19 +597,19 @@ async function fetchExportImages(
 ): Promise<{ fetched: Map<string, MarkdownAssetPlan>; failed: Map<string, string> }> {
   const fetched = new Map<string, MarkdownAssetPlan>();
   const failed = new Map<string, string>();
-  let next = 0;
-  let retainedBytes = 0;
+  let next: number = 0;
+  let retainedBytes: number = 0;
   // Keep all four slots useful when one image is slow or retrying. The proxy
   // also enforces a process-wide upstream limit; retries retain their backoff.
   async function worker(): Promise<void> {
     while (next < planned.length) {
       input.signal?.throwIfAborted();
-      const item = planned[next++]!;
+      const item: PlannedImage = planned[next++]!;
       if (retainedBytes >= TOTAL_IMAGE_MAX_BYTES) {
         failed.set(item.key, 'SKIPPED: image budget exceeded');
         continue;
       }
-      const result = await fetchOneExportImage(
+      const result: Awaited<ReturnType<typeof fetchOneExportImage>> = await fetchOneExportImage(
         context,
         input,
         item,
@@ -607,7 +625,7 @@ async function fetchExportImages(
         continue;
       }
       retainedBytes += result.buffer.byteLength;
-      const filename = `${item.message.messageId}-${item.index}.${safeAssetExtension(result.contentType, item.fetchUrl)}`;
+      const filename: string = `${item.message.messageId}-${item.index}.${safeAssetExtension(result.contentType, item.fetchUrl)}`;
       fetched.set(item.key, {
         path: `assets/${filename}`,
         buffer: result.buffer,
@@ -628,13 +646,18 @@ export async function buildUserMessagesExport(
   input: UserExportInput & UserExportResolvedRange,
   ownerUserId: string,
 ): Promise<UserExportResult | null> {
-  const loaded = await loadUserExport(context, input, ownerUserId);
+  const loaded: LoadedExport | null = await loadUserExport(context, input, ownerUserId);
   if (!loaded || loaded.messages.length === 0) return null;
 
   input.signal?.throwIfAborted();
-  const planned = planImageFetches(loaded.messages);
-  const { fetched, failed } = await fetchExportImages(context, input, planned, ownerUserId);
-  const { signal, ...renderInput } = input;
+  const planned: PlannedImage[] = planImageFetches(loaded.messages);
+  const { fetched, failed }: Awaited<ReturnType<typeof fetchExportImages>> = await fetchExportImages(
+    context,
+    input,
+    planned,
+    ownerUserId,
+  );
+  const { signal, ...renderInput }: UserExportInput & UserExportResolvedRange = input;
   return runExportWorker<UserExportResult>(
     'user',
     {
@@ -667,19 +690,21 @@ export async function renderUserExport({
   if (input.format !== 'zip') throw new Error('UNSUPPORTED_EXPORT_FORMAT');
   // Structured cloning transports buffers as Uint8Array.
   for (const plan of fetched.values()) plan.buffer = Buffer.from(plan.buffer);
-  const stem = safeFileStem(
+  const stem: string = safeFileStem(
     `user_${loaded.senderName ?? input.senderUid}_${input.senderUid}_${loaded.groupName}_${input.from ?? 'all'}_${input.to ?? 'now'}`,
   );
 
   const imagePaths = new Map<string, string>();
   const failedKeys = new Map<string, string>();
-  const assetCount = fetched.size;
+  const assetCount: number = fetched.size;
 
   for (const [key, plan] of fetched) imagePaths.set(key, plan.path);
   for (const [key, reason] of failed) failedKeys.set(key, reason);
   const failedAssetReasons: Record<string, number> = {};
   for (const reason of failed.values()) {
-    const category = reason.startsWith('SKIPPED:') ? 'budget' : (reason.split(' ', 1)[0] ?? 'unknown');
+    const category: string = reason.startsWith('SKIPPED:')
+      ? 'budget'
+      : (reason.split(' ', 1)[0] ?? 'unknown');
     failedAssetReasons[category] = (failedAssetReasons[category] ?? 0) + 1;
   }
   if (failed.size > 0) {
@@ -696,19 +721,27 @@ export async function renderUserExport({
     );
   }
 
-  const markdown = buildMarkdownDocument(input, loaded, imagePaths, failedKeys, timeZone, input.locale, {
-    assetCount,
-    failedAssetCount: failed.size,
-  });
+  const markdown: string = buildMarkdownDocument(
+    input,
+    loaded,
+    imagePaths,
+    failedKeys,
+    timeZone,
+    input.locale,
+    {
+      assetCount,
+      failedAssetCount: failed.size,
+    },
+  );
 
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const JSZip = require('jszip') as typeof import('jszip');
-  const zip = new JSZip();
+  const zip: import('jszip') = new JSZip();
   zip.file(`${stem}.md`, markdown);
   for (const plan of fetched.values()) {
     zip.file(plan.path, plan.buffer);
   }
-  const body = await zip.generateAsync({
+  const body: Buffer<ArrayBufferLike> = await zip.generateAsync({
     type: 'nodebuffer',
     compression: 'DEFLATE',
     compressionOptions: { level: 6 },

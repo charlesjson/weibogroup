@@ -1,6 +1,6 @@
 import type { WorkerHeartbeatRecord } from '../../db/types.js';
 
-export const HEARTBEAT_STALE_SECONDS = 90;
+export const HEARTBEAT_STALE_SECONDS = 90 satisfies number;
 
 export function isWorkerHeartbeatOnline(lastBeatAt: number | null | undefined, now: number): boolean {
   return lastBeatAt != null && now - lastBeatAt <= HEARTBEAT_STALE_SECONDS;
@@ -22,11 +22,13 @@ export function buildAccountWorkerHealth(
   heartbeats: readonly WorkerHeartbeatRecord[],
   now: number,
 ): Map<string, AccountWorkerHealth> {
-  const heartbeatByWorker = new Map(heartbeats.map((heartbeat) => [heartbeat.workerKey, heartbeat]));
+  const heartbeatByWorker: Map<string, WorkerHeartbeatRecord> = new Map(
+    heartbeats.map((heartbeat) => [heartbeat.workerKey, heartbeat]),
+  );
   return new Map(
     accounts.map((account) => {
-      const workerKey = account.configId || account.accountId;
-      const heartbeat = heartbeatByWorker.get(workerKey);
+      const workerKey: string = account.configId || account.accountId;
+      const heartbeat: WorkerHeartbeatRecord | undefined = heartbeatByWorker.get(workerKey);
       return [
         account.accountId,
         {

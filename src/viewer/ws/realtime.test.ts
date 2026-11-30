@@ -6,7 +6,7 @@ import type { WebSocket } from 'ws';
 
 test('a committed quote revision broadcasts a repair event without new messages or Redis', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
-  let quoteRevision = 0;
+  let quoteRevision: number = 0;
   const sent: Array<Record<string, unknown>> = [];
   const context = {
     config: {},
@@ -28,9 +28,9 @@ test('a committed quote revision broadcasts a repair event without new messages 
     on() {},
     close() {},
   } as unknown as WebSocket;
-  const broadcaster = createRealtimeBroadcaster(context);
+  const broadcaster: ReturnType<typeof createRealtimeBroadcaster> = createRealtimeBroadcaster(context);
   broadcaster.registerConnection(socket, { ownerUserId: 'owner', sessionTokenHash: 'session' });
-  const timer = broadcaster.startPollingFallback(10);
+  const timer: NodeJS.Timeout = broadcaster.startPollingFallback(10);
   try {
     await new Promise<void>((resolve) => setImmediate(resolve));
     quoteRevision++;
@@ -49,7 +49,7 @@ test('a committed quote revision broadcasts a repair event without new messages 
 test('realtime polling never overlaps a slow refresh and resumes after failure', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   let rejectQuery!: (error: Error) => void;
-  let calls = 0;
+  let calls: number = 0;
   const context = {
     config: {},
     websocketClients: new Set(),
@@ -67,7 +67,7 @@ test('realtime polling never overlaps a slow refresh and resumes after failure',
       },
     },
   } as unknown as ViewerContext;
-  const timer = createRealtimeBroadcaster(context).startPollingFallback(10);
+  const timer: NodeJS.Timeout = createRealtimeBroadcaster(context).startPollingFallback(10);
   try {
     t.mock.timers.tick(50);
     assert.equal(calls, 1);
@@ -82,7 +82,12 @@ test('realtime polling never overlaps a slow refresh and resumes after failure',
 
 test('a group first seen after the polling baseline notifies the connected chat client', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
-  const group = { accountId: 'a', groupId: 'new', newestMessageId: '1', messageCount: 1 };
+  const group: { accountId: string; groupId: string; newestMessageId: string; messageCount: number } = {
+    accountId: 'a',
+    groupId: 'new',
+    newestMessageId: '1',
+    messageCount: 1,
+  };
   const rows: Array<typeof group> = [];
   const context = {
     websocketClients: new Set(),
@@ -98,9 +103,9 @@ test('a group first seen after the polling baseline notifies the connected chat 
     send: (raw: string) => sent.push(JSON.parse(raw)),
     on() {},
   } as unknown as WebSocket;
-  const realtime = createRealtimeBroadcaster(context);
+  const realtime: ReturnType<typeof createRealtimeBroadcaster> = createRealtimeBroadcaster(context);
   realtime.registerConnection(socket, { ownerUserId: 'owner', tokenId: 7 });
-  const timer = realtime.startPollingFallback(10);
+  const timer: NodeJS.Timeout = realtime.startPollingFallback(10);
   t.after(() => clearInterval(timer));
   await new Promise<void>((resolve) => setImmediate(resolve));
   rows.push(group);
@@ -114,7 +119,16 @@ test('a group first seen after the polling baseline notifies the connected chat 
 
 test('AI progress is checked once for subscribed owners and each transition is sent once', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
-  const row = {
+  const row: {
+    ownerUserId: string;
+    id: string;
+    accountId: string;
+    groupId: string;
+    status: string;
+    processedChunks: number;
+    totalChunks: number;
+    updatedAt: number;
+  } = {
     ownerUserId: 'reader',
     id: 'job',
     accountId: 'a',
@@ -124,7 +138,7 @@ test('AI progress is checked once for subscribed owners and each transition is s
     totalChunks: 2,
     updatedAt: 0,
   };
-  let queries = 0;
+  let queries: number = 0;
   const context = {
     websocketClients: new Set(),
     db: {
@@ -138,10 +152,10 @@ test('AI progress is checked once for subscribed owners and each transition is s
       },
     },
   } as unknown as ViewerContext;
-  const api = createRealtimeBroadcaster(context);
-  const timer = api.startTaskUpdates();
+  const api: ReturnType<typeof createRealtimeBroadcaster> = createRealtimeBroadcaster(context);
+  const timer: NodeJS.Timeout = api.startTaskUpdates();
   t.after(() => clearInterval(timer));
-  const tick = async () => {
+  const tick = async (): Promise<void> => {
     t.mock.timers.tick(2000);
     await new Promise<void>((resolve) => setImmediate(resolve));
   };
@@ -175,13 +189,13 @@ test('AI progress is checked once for subscribed owners and each transition is s
 test('heartbeat pings live sockets and terminates unresponsive connections', (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
-  let pings = 0;
-  let terminated = 0;
+  let pings: number = 0;
+  let terminated: number = 0;
   const socket = {
     readyState: 1,
     send() {},
     on(event: string, fn: (...args: unknown[]) => void) {
-      const list = listeners.get(event) ?? [];
+      const list: ((...args: unknown[]) => void)[] = listeners.get(event) ?? [];
       list.push(fn);
       listeners.set(event, list);
     },
@@ -200,7 +214,7 @@ test('heartbeat pings live sockets and terminates unresponsive connections', (t)
     db: {},
   } as unknown as ViewerContext;
 
-  const realtime = createRealtimeBroadcaster(context);
+  const realtime: ReturnType<typeof createRealtimeBroadcaster> = createRealtimeBroadcaster(context);
   realtime.registerConnection(socket, { ownerUserId: 'owner', sessionTokenHash: 's' });
 
   t.mock.timers.tick(30_000);

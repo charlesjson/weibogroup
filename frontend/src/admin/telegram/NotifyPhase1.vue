@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import ModalDialog from '../ModalDialog.vue';
 import { requestConfirm } from '../confirm-dialog';
 import { createLatestTask } from '../../utils/latest-task';
@@ -36,10 +36,10 @@ import RuleSection from './RuleSection.vue';
 import StatsSection from './StatsSection.vue';
 import { createNotificationLabels } from './labels';
 
-const { t, locale } = useI18n({ useScope: 'global' });
-const notificationLabels = createNotificationLabels(t);
-const chatTypeLabel = notificationLabels.chatType;
-const platformLabel = notificationLabels.platform;
+const { t, locale }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
+const notificationLabels: ReturnType<typeof createNotificationLabels> = createNotificationLabels(t);
+const chatTypeLabel: (value: string) => string = notificationLabels.chatType;
+const platformLabel: (value: string) => string = notificationLabels.platform;
 const sections: Array<{ id: SectionId; labelKey: string }> = [
   { id: 'channels', labelKey: 'admin.ui.telegram.phase1.sections.channels' },
   { id: 'targets', labelKey: 'admin.ui.telegram.phase1.sections.targets' },
@@ -59,46 +59,46 @@ const grants = ref<GrantRow[]>([]);
 const rules = ref<RuleRow[]>([]);
 const authCodes = ref<AuthCodeRow[]>([]);
 const logs = ref<LogRow[]>([]);
-const loading = ref(false);
-const busy = ref(false);
-const feedback = ref('');
+const loading = ref<boolean>(false);
+const busy = ref<boolean>(false);
+const feedback = ref<string>('');
 const feedbackTone = ref<'error' | 'ok'>('error');
 
-const channelModalOpen = ref(false);
+const channelModalOpen = ref<boolean>(false);
 const editingChannelId = ref<number | null>(null);
-const channelLabel = ref('');
-const channelToken = ref('');
-const channelApplicationId = ref('');
-const channelApiBase = ref('');
-const channelDefaultTarget = ref('');
-const channelRemarks = ref('');
+const channelLabel = ref<string>('');
+const channelToken = ref<string>('');
+const channelApplicationId = ref<string>('');
+const channelApiBase = ref<string>('');
+const channelDefaultTarget = ref<string>('');
+const channelRemarks = ref<string>('');
 const channelLocale = ref<AppLocale>(locale.value as AppLocale);
 const channelTestState = ref<Record<string, { message: string; tone: 'pending' | 'ok' | 'error' }>>({});
 
-const targetModalOpen = ref(false);
-const targetInput = ref('');
-const grantModalOpen = ref(false);
-const authCodeModalOpen = ref(false);
-const grantChatId = ref('');
-const grantUserId = ref('');
+const targetModalOpen = ref<boolean>(false);
+const targetInput = ref<string>('');
+const grantModalOpen = ref<boolean>(false);
+const authCodeModalOpen = ref<boolean>(false);
+const grantChatId = ref<string>('');
+const grantUserId = ref<string>('');
 const grantLevel = ref<PermissionLevel>('viewer');
 const authLevel = ref<PermissionLevel>('admin');
-const authMaxUses = ref(1);
-const authExpiresHours = ref(24);
-const authNote = ref('');
-const authCode = ref('');
+const authMaxUses = ref<number>(1);
+const authExpiresHours = ref<number>(24);
+const authNote = ref<string>('');
+const authCode = ref<string>('');
 
-const ruleModalOpen = ref(false);
-const importModalOpen = ref(false);
+const ruleModalOpen = ref<boolean>(false);
+const importModalOpen = ref<boolean>(false);
 const editingRuleId = ref<number | null>(null);
 const ruleTargetIds = ref<number[]>([]);
-const ruleName = ref('');
-const ruleKeywords = ref('');
+const ruleName = ref<string>('');
+const ruleKeywords = ref<string>('');
 const ruleMatchType = ref<RuleMatchType>('contains');
-const ruleAccounts = ref('');
-const ruleGroups = ref('');
-const ruleSenderUids = ref('');
-const ruleSenderNames = ref('');
+const ruleAccounts = ref<string>('');
+const ruleGroups = ref<string>('');
+const ruleSenderUids = ref<string>('');
+const ruleSenderNames = ref<string>('');
 const ruleIngestSources = ref<IngestSource[]>(['realtime', 'latest-poll']);
 interface DestinationSettings {
   template: string;
@@ -110,10 +110,10 @@ interface DestinationSettings {
 }
 const ruleDestinationSettings = ref<Record<number, DestinationSettings>>({});
 const selectedRuleIds = ref<number[]>([]);
-const importInput = ref('');
+const importInput = ref<string>('');
 const importPreview = ref<ImportPreviewRow[]>([]);
 
-const ingestSourceOptions = [
+const ingestSourceOptions: { value: string; labelKey: string }[] = [
   { value: 'realtime', labelKey: 'admin.ui.telegram.phase1.ingestRealtime' },
   { value: 'latest-poll', labelKey: 'admin.ui.telegram.phase1.ingestLatestPoll' },
   { value: 'startup', labelKey: 'admin.ui.telegram.phase1.ingestStartup' },
@@ -144,26 +144,26 @@ const whitelistOverview = ref<{
   pushes?: Array<{ id: number; status: string; targetChat: string; createdAt: number }>;
   logs?: LogRow[];
 } | null>(null);
-const visibleFailures = computed(() => failures.value.slice(0, 30));
-const visibleLogs = computed(() => logs.value.slice(0, 30));
+const visibleFailures = computed<typeof failures.value>(() => failures.value.slice(0, 30));
+const visibleLogs = computed<LogRow[]>(() => logs.value.slice(0, 30));
 
 // A rule needs at least one match condition (keyword or sender filter);
 // the backend rejects condition-less rules, so block them client-side too.
-const ruleHasCondition = computed(
+const ruleHasCondition = computed<boolean>(
   () =>
     normalizeList(ruleKeywords.value).length > 0 ||
     normalizeList(ruleSenderUids.value).length > 0 ||
     normalizeList(ruleSenderNames.value).length > 0,
 );
-const ruleHasDestinations = computed(() => ruleTargetIds.value.length > 0);
-const selectedRuleTargets = computed(() =>
+const ruleHasDestinations = computed<boolean>(() => ruleTargetIds.value.length > 0);
+const selectedRuleTargets = computed<typeof allTargets.value>(() =>
   allTargets.value.filter((target) => ruleTargetIds.value.includes(target.id)),
 );
 
-const currentChannels = computed(() =>
+const currentChannels = computed<typeof telegramChannels.value>(() =>
   selectedPlatform.value === 'telegram' ? telegramChannels.value : discordChannels.value,
 );
-const selectedChannel = computed(
+const selectedChannel = computed<(typeof currentChannels.value)[number] | null>(
   () =>
     currentChannels.value.find((row) => row.id === selectedChannelId.value) ??
     currentChannels.value[0] ??
@@ -178,14 +178,18 @@ function channelLabelForTarget(target: TargetRow): string {
 }
 
 function targetLabel(target: TargetRow): string {
-  const chat = target.displayName ? `${target.displayName} (${target.chatId})` : target.chatId;
+  const chat: string = target.displayName ? `${target.displayName} (${target.chatId})` : target.chatId;
   return `${channelLabelForTarget(target)} → ${chat}`;
 }
 
 function destinationLabel(destination: RuleRow['destinations'][number]): string {
-  const target = allTargets.value.find((entry) => entry.id === destination.targetId);
+  const target: (typeof allTargets.value)[number] | undefined = allTargets.value.find(
+    (entry) => entry.id === destination.targetId,
+  );
   if (target) return targetLabel(target);
-  const channel = currentChannels.value.find((entry) => entry.id === destination.channelConfigId);
+  const channel: (typeof currentChannels.value)[number] | undefined = currentChannels.value.find(
+    (entry) => entry.id === destination.channelConfigId,
+  );
   return `${channel?.label || `Bot #${destination.channelConfigId}`} → ${destination.targetChat}`;
 }
 
@@ -210,7 +214,7 @@ watch(
 
 // Grants added manually lack a display name; push targets for the same chat
 // often have one (backfilled from the platform), so reuse it for display.
-const targetNameByChatId = computed(() => {
+const targetNameByChatId = computed<Map<string, string>>(() => {
   const map = new Map<string, string>();
   for (const target of targets.value) {
     if (target.displayName) map.set(target.chatId, target.displayName);
@@ -223,7 +227,7 @@ function grantChatDisplay(grant: GrantRow): string {
 }
 
 /** Run a mutation: busy-gate the UI, surface failure in the feedback line. */
-let refreshFailed = false;
+let refreshFailed: boolean = false;
 async function run(action: () => Promise<void>, success = ''): Promise<boolean> {
   busy.value = true;
   refreshFailed = false;
@@ -232,7 +236,7 @@ async function run(action: () => Promise<void>, success = ''): Promise<boolean> 
     feedback.value = refreshFailed ? t('admin.ui.savedRefreshFailed') : success;
     feedbackTone.value = refreshFailed ? 'error' : 'ok';
     return true;
-  } catch (error) {
+  } catch (error: unknown) {
     feedback.value = localizedError(error);
     feedbackTone.value = 'error';
     return false;
@@ -285,7 +289,19 @@ function resetRuleForm(): void {
 
 function openCreateRule(): void {
   resetRuleForm();
-  const defaultTarget =
+  const defaultTarget:
+    | {
+        id: number;
+        platform: Platform;
+        channelConfigId: number;
+        chatId: string;
+        chatType: string;
+        displayName: string;
+        username: string;
+        source: string;
+        enabled: number;
+      }
+    | undefined =
     targets.value.find((target) => target.enabled === 1) ??
     allTargets.value.find((target) => target.enabled === 1);
   if (defaultTarget) ruleTargetIds.value = [defaultTarget.id];
@@ -333,7 +349,7 @@ function rulePayload(): RuleInput {
   return {
     platform: selectedPlatform.value,
     destinations: ruleTargetIds.value.map((targetId) => {
-      const settings = ensureDestinationSettings(targetId);
+      const settings: DestinationSettings = ensureDestinationSettings(targetId);
       const pushStrategy: Record<string, unknown> = {};
       if (String(settings.throttleSec).trim()) pushStrategy.throttleSec = Number(settings.throttleSec);
       if (String(settings.silentFrom).trim()) pushStrategy.silentFrom = String(settings.silentFrom).trim();
@@ -358,7 +374,7 @@ function rulePayload(): RuleInput {
 }
 
 async function loadChannels(): Promise<void> {
-  const [telegramData, discordData] = await Promise.all([
+  const [telegramData, discordData]: [ChannelRow[], ChannelRow[]] = await Promise.all([
     notifyApi.listChannels('telegram'),
     notifyApi.listChannels('discord'),
   ]);
@@ -400,7 +416,7 @@ const scopedReads = {
   }),
   rules: scopedRead(notifyApi.listRules, (value) => {
     rules.value = value;
-    const ids = new Set(value.map((row) => row.id));
+    const ids: Set<number> = new Set(value.map((row) => row.id));
     selectedRuleIds.value = selectedRuleIds.value.filter((id) => ids.has(id));
   }),
   codes: scopedRead(
@@ -409,7 +425,7 @@ const scopedReads = {
       authCodes.value = value;
     },
   ),
-};
+} satisfies Record<string, ReturnType<typeof scopedRead>>;
 type ScopedRead = keyof typeof scopedReads;
 const sectionReads: Record<SectionId, ScopedRead[]> = {
   channels: [],
@@ -422,33 +438,40 @@ async function loadScopedData(parts = sectionReads[activeSection.value]): Promis
   if (!selectedChannel.value) return;
   await Promise.all(parts.map((part) => scopedReads[part].run()));
 }
-const statsRequest = scopedRead(
-  async (platform, channelId, signal) => {
-    const [overview, chats, ruleData, keywords, activity] = await Promise.all([
-      notifyApi.getStatsOverview(platform, channelId, signal),
-      notifyApi.getStatsBuckets('chat', platform, channelId, signal),
-      notifyApi.getStatsBuckets('rule', platform, channelId, signal),
-      notifyApi.getStatsBuckets('keyword', platform, channelId, signal),
-      notifyApi.listActivityLogs({ platform, limit: 100 }, signal),
-    ]);
-    return {
-      overview,
-      chats,
-      ruleData,
-      keywords,
-      activity: activity.filter((row) => row.platform === platform && row.channelConfigId === channelId),
-    };
-  },
-  ({ overview, chats, ruleData, keywords, activity }) => {
-    overviewTotals.value = overview.totals;
-    channelOverview.value = overview.channels;
-    chatStats.value = chats;
-    ruleStats.value = ruleData;
-    keywordStats.value = keywords;
-    failures.value = overview.failures;
-    logs.value = activity;
-  },
-);
+const statsRequest: { run: () => Promise<void>; refresh: () => Promise<void>; cancel: () => void } =
+  scopedRead(
+    async (platform, channelId, signal) => {
+      const [overview, chats, ruleData, keywords, activity]: [
+        notifyApi.NotifyStatsOverview,
+        StatsRow[],
+        StatsRow[],
+        StatsRow[],
+        LogRow[],
+      ] = await Promise.all([
+        notifyApi.getStatsOverview(platform, channelId, signal),
+        notifyApi.getStatsBuckets('chat', platform, channelId, signal),
+        notifyApi.getStatsBuckets('rule', platform, channelId, signal),
+        notifyApi.getStatsBuckets('keyword', platform, channelId, signal),
+        notifyApi.listActivityLogs({ platform, limit: 100 }, signal),
+      ]);
+      return {
+        overview,
+        chats,
+        ruleData,
+        keywords,
+        activity: activity.filter((row) => row.platform === platform && row.channelConfigId === channelId),
+      };
+    },
+    ({ overview, chats, ruleData, keywords, activity }) => {
+      overviewTotals.value = overview.totals;
+      channelOverview.value = overview.channels;
+      chatStats.value = chats;
+      ruleStats.value = ruleData;
+      keywordStats.value = keywords;
+      failures.value = overview.failures;
+      logs.value = activity;
+    },
+  );
 async function loadStats(): Promise<void> {
   if (selectedChannel.value) await statsRequest.run();
 }
@@ -472,14 +495,14 @@ watch(
 );
 onUnmounted(cancelScopedReads);
 
-let loadGeneration = 0;
+let loadGeneration: number = 0;
 async function guardedLoad(loader: () => Promise<void>): Promise<void> {
-  const generation = ++loadGeneration;
+  const generation: number = ++loadGeneration;
   loading.value = true;
   feedback.value = '';
   try {
     await loader();
-  } catch (error) {
+  } catch (error: unknown) {
     if (generation !== loadGeneration) return;
     feedback.value = localizedError(error);
     feedbackTone.value = 'error';
@@ -511,8 +534,8 @@ async function saveChannel(): Promise<void> {
   // tokens on update), non-blank = replace it. Creating still requires one.
   if (!channelLabel.value.trim()) return;
   if (!editingChannelId.value && !channelToken.value.trim()) return;
-  const editingId = editingChannelId.value;
-  const ok = await run(async () => {
+  const editingId: number | null = editingChannelId.value;
+  const ok: boolean = await run(async () => {
     await notifyApi.saveChannel(editingId, {
       platform: selectedPlatform.value,
       label: channelLabel.value.trim(),
@@ -569,13 +592,16 @@ async function deleteChannel(channel: ChannelRow): Promise<void> {
 }
 
 async function testChannel(channel: ChannelRow): Promise<void> {
-  const key = `${channel.platform}:${channel.id}`;
+  const key: string = `${channel.platform}:${channel.id}`;
   channelTestState.value = {
     ...channelTestState.value,
     [key]: { message: t('admin.ui.telegram.phase1.testing'), tone: 'pending' },
   };
   try {
-    const result = await notifyApi.testChannel(channel.platform, channel.id);
+    const result: Awaited<ReturnType<typeof notifyApi.testChannel>> = await notifyApi.testChannel(
+      channel.platform,
+      channel.id,
+    );
     channelTestState.value = {
       ...channelTestState.value,
       [key]: {
@@ -585,7 +611,7 @@ async function testChannel(channel: ChannelRow): Promise<void> {
         tone: result.ok ? 'ok' : 'error',
       },
     };
-  } catch (error) {
+  } catch (error: unknown) {
     channelTestState.value = {
       ...channelTestState.value,
       [key]: { message: localizedError(error), tone: 'error' },
@@ -594,10 +620,13 @@ async function testChannel(channel: ChannelRow): Promise<void> {
 }
 
 async function addTargetsFromInput(): Promise<void> {
-  const channel = selectedChannel.value;
+  const channel: typeof selectedChannel.value = selectedChannel.value;
   if (!channel || !targetInput.value.trim()) return;
-  const ok = await run(async () => {
-    const parsed = await notifyApi.parseTargets(selectedPlatform.value, normalizeList(targetInput.value));
+  const ok: boolean = await run(async () => {
+    const parsed: string[] = await notifyApi.parseTargets(
+      selectedPlatform.value,
+      normalizeList(targetInput.value),
+    );
     for (const chatId of parsed) {
       await notifyApi.createTarget({
         platform: selectedPlatform.value,
@@ -631,9 +660,9 @@ async function deleteTarget(target: TargetRow): Promise<void> {
 }
 
 async function addGrant(): Promise<void> {
-  const channel = selectedChannel.value;
+  const channel: typeof selectedChannel.value = selectedChannel.value;
   if (!channel || !grantChatId.value.trim()) return;
-  const ok = await run(async () => {
+  const ok: boolean = await run(async () => {
     await notifyApi.createGrant({
       platform: selectedPlatform.value,
       channelConfigId: channel.id,
@@ -689,8 +718,8 @@ async function showGrantOverview(grant: GrantRow): Promise<void> {
 }
 
 async function createAuthCode(): Promise<void> {
-  const ok = await run(async () => {
-    const result = await notifyApi.createAuthCode({
+  const ok: boolean = await run(async () => {
+    const result: Awaited<ReturnType<typeof notifyApi.createAuthCode>> = await notifyApi.createAuthCode({
       level: authLevel.value,
       maxUses: Math.max(1, Number(authMaxUses.value || 1)),
       expiresAt: Math.floor(Date.now() / 1000) + Math.max(1, Number(authExpiresHours.value || 24)) * 3600,
@@ -711,9 +740,9 @@ async function revokeAuthCode(code: AuthCodeRow): Promise<void> {
 }
 
 async function saveRule(): Promise<void> {
-  const payload = rulePayload();
+  const payload: notifyApi.RuleInput = rulePayload();
   if (!payload.destinations?.length) return;
-  const ok = await run(async () => {
+  const ok: boolean = await run(async () => {
     await notifyApi.saveRule(editingRuleId.value, payload);
     await loadScopedData(['rules']);
   }, t('admin.ui.telegram.phase1.saved'));
@@ -762,7 +791,7 @@ async function toggleRule(rule: RuleRow): Promise<void> {
 }
 
 async function deleteRule(rule: RuleRow): Promise<void> {
-  const name = rule.name || rule.keywords.join('、');
+  const name: string = rule.name || rule.keywords.join('、');
   if (!(await requestConfirm(t('admin.ui.telegram.phase1.confirmDeleteRule', { name })))) return;
   await run(async () => {
     await notifyApi.deleteRule(rule.id);
@@ -779,7 +808,7 @@ async function batchRules(action: 'enable' | 'disable' | 'delete'): Promise<void
     ))
   )
     return;
-  const ok = await run(async () => {
+  const ok: boolean = await run(async () => {
     await notifyApi.batchRules(action, selectedRuleIds.value);
     await loadScopedData(['rules']);
   });
@@ -787,7 +816,7 @@ async function batchRules(action: 'enable' | 'disable' | 'delete'): Promise<void
 }
 
 function buildImportRows(): RuleImportRow[] {
-  const channel = selectedChannel.value;
+  const channel: typeof selectedChannel.value = selectedChannel.value;
   if (!channel) return [];
   if (importInput.value.trim().startsWith('[')) {
     const parsed: unknown = JSON.parse(importInput.value);
@@ -809,7 +838,9 @@ function buildImportRows(): RuleImportRow[] {
     .map((line) => line.trim())
     .filter(Boolean)
     .map((line) => {
-      const [chatId, name, keywords, matchType = 'contains'] = line.split(',').map((part) => part.trim());
+      const [chatId, name, keywords, matchType = 'contains']: string[] = line
+        .split(',')
+        .map((part) => part.trim());
       return {
         platform: selectedPlatform.value,
         channelConfigId: channel.id,
@@ -823,14 +854,14 @@ function buildImportRows(): RuleImportRow[] {
 
 async function previewImport(): Promise<void> {
   await run(async () => {
-    const rows = buildImportRows();
+    const rows: notifyApi.RuleImportRow[] = buildImportRows();
     importPreview.value = (await notifyApi.importRules(rows)).results ?? [];
   });
 }
 
 async function applyImport(): Promise<void> {
-  const ok = await run(async () => {
-    const rows = buildImportRows();
+  const ok: boolean = await run(async () => {
+    const rows: notifyApi.RuleImportRow[] = buildImportRows();
     importPreview.value = (await notifyApi.importRules(rows, true)).results ?? [];
     await loadScopedData(['rules']);
   }, t('admin.ui.telegram.phase1.saved'));

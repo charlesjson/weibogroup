@@ -16,20 +16,28 @@
 
 import type { ApiQuote } from '../types.js';
 
-const QUOTE_SEPARATOR = '」\n- - - - - - - - - - - - - - -\n';
+const QUOTE_SEPARATOR = '」\n- - - - - - - - - - - - - - -\n' satisfies string;
 
 /** Quote payloads that are media labels rather than deterministic message text. */
-export const MEDIA_QUOTE_PLACEHOLDERS = new Set(['图片', '文件', '视频', '链接', '微博', '表情', '动画表情']);
+export const MEDIA_QUOTE_PLACEHOLDERS: Set<string> = new Set([
+  '图片',
+  '文件',
+  '视频',
+  '链接',
+  '微博',
+  '表情',
+  '动画表情',
+]);
 
 export function isMediaQuotePlaceholder(value: string): boolean {
   return MEDIA_QUOTE_PLACEHOLDERS.has(value);
 }
 
 /** Match `@sender:` (or the full-width `@sender：`) quote prefix. */
-const SENDER_PREFIX_RE = /^@([^:：]{1,80})[:：]/u;
+const SENDER_PREFIX_RE: RegExp = /^@([^:：]{1,80})[:：]/u;
 
 /** Safety limit to prevent stack overflow on pathological input. */
-const MAX_DEPTH = 10;
+const MAX_DEPTH = 10 satisfies number;
 
 export type ParsedQuote = ApiQuote;
 
@@ -40,15 +48,15 @@ export type ParsedQuote = ApiQuote;
 export function parseQuoteContent(content: string, depth = 0): ParsedQuote | null {
   if (!content.startsWith('「') || depth >= MAX_DEPTH) return null;
 
-  const lastSep = content.lastIndexOf(QUOTE_SEPARATOR);
+  const lastSep: number = content.lastIndexOf(QUOTE_SEPARATOR);
   if (lastSep <= 0) return null;
 
-  const quotedContent = content.substring(1, lastSep);
-  const reply = content.substring(lastSep + QUOTE_SEPARATOR.length);
+  const quotedContent: string = content.substring(1, lastSep);
+  const reply: string = content.substring(lastSep + QUOTE_SEPARATOR.length);
 
   let sender: string | null = null;
-  let remaining = quotedContent;
-  const senderMatch = SENDER_PREFIX_RE.exec(quotedContent);
+  let remaining: string = quotedContent;
+  const senderMatch: RegExpExecArray | null = SENDER_PREFIX_RE.exec(quotedContent);
   if (senderMatch) {
     sender = senderMatch[1];
     remaining = quotedContent.substring(senderMatch[0].length);

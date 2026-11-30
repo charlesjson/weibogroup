@@ -4,7 +4,7 @@ import { createTestDatabase } from './testing.js';
 import { BOOTSTRAP_OWNER_ID } from './ownership.js';
 
 test('large message key lookups stay within query budgets and preserve input order', async () => {
-  const db = await createTestDatabase();
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
   try {
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -22,17 +22,21 @@ test('large message key lookups stay within query budgets and preserve input ord
         content: 'body',
         rawJson: {},
       });
-    const keys = Array.from({ length: 22000 }, (_, i) => ({
-      accountId: 'lookup',
-      groupId: 'g',
-      messageId: String(i),
-    }));
-    const rows = await db.messages.getMessagesByKeys(keys, BOOTSTRAP_OWNER_ID);
+    const keys: { accountId: string; groupId: string; messageId: string }[] = Array.from(
+      { length: 22000 },
+      (_, i) => ({
+        accountId: 'lookup',
+        groupId: 'g',
+        messageId: String(i),
+      }),
+    );
+    const rows: Record<string, unknown>[] = await db.messages.getMessagesByKeys(keys, BOOTSTRAP_OWNER_ID);
     assert.deepEqual(
       rows.map((row) => row.messageId),
       ['0', '21999'],
     );
-    const senders = await db.messages.getMessageSendersByKeys(keys, BOOTSTRAP_OWNER_ID);
+    const senders: Awaited<ReturnType<typeof db.messages.getMessageSendersByKeys>> =
+      await db.messages.getMessageSendersByKeys(keys, BOOTSTRAP_OWNER_ID);
     assert.deepEqual(
       senders.map((row) => row.messageId),
       ['0', '21999'],
@@ -45,7 +49,7 @@ test('large message key lookups stay within query budgets and preserve input ord
 });
 
 test('group counts and indexed times follow duplicate ingestion, deletion, restoration and purge', async () => {
-  const db = await createTestDatabase({ poolMax: 4 });
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase({ poolMax: 4 });
   try {
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -53,7 +57,7 @@ test('group counts and indexed times follow duplicate ingestion, deletion, resto
       profileDir: '/tmp/counts',
     });
     await db.groups.upsertGroup('counts', 'g', 'counts');
-    const save = (id: number) =>
+    const save = (id: number): Promise<{ changed: boolean; inserted: boolean }> =>
       db.messages.upsertMessage({
         accountId: 'counts',
         groupId: 'g',
@@ -65,8 +69,9 @@ test('group counts and indexed times follow duplicate ingestion, deletion, resto
       });
     await Promise.all([save(1), save(2), save(3)]);
     await save(2);
-    const read = async () => (await db.groups.listGroups('counts', BOOTSTRAP_OWNER_ID))[0]!;
-    const assertCounts = async (expected: number) => {
+    const read = async (): Promise<Record<string, unknown>> =>
+      (await db.groups.listGroups('counts', BOOTSTRAP_OWNER_ID))[0]!;
+    const assertCounts = async (expected: number): Promise<void> => {
       assert.equal((await read()).messageCount, expected);
       assert.equal(
         (await db.accounts.listAccounts({ ownerUserId: BOOTSTRAP_OWNER_ID }))[0]?.messageCount,
@@ -90,7 +95,8 @@ test('group counts and indexed times follow duplicate ingestion, deletion, resto
     await db.messages.deleteMessages('counts', 'g', BOOTSTRAP_OWNER_ID);
     await db.messages.purgeDeletedMessages({ accountId: 'counts', groupId: 'g' }, BOOTSTRAP_OWNER_ID);
     await assertCounts(0);
-    const states = await db.groups.listGroupRealtimeStates('counts');
+    const states: Awaited<ReturnType<typeof db.groups.listGroupRealtimeStates>> =
+      await db.groups.listGroupRealtimeStates('counts');
     assert.equal(states[0]?.messageCount, 0);
   } finally {
     await db.close();
@@ -98,7 +104,7 @@ test('group counts and indexed times follow duplicate ingestion, deletion, resto
 });
 
 test('renaming an account cascades its group count without counting messages twice', async () => {
-  const db = await createTestDatabase();
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
   try {
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -106,7 +112,7 @@ test('renaming an account cascades its group count without counting messages twi
       profileDir: '/tmp/rename-count',
     });
     await db.groups.upsertGroup('before', 'g', 'counts');
-    for (let i = 0; i < 3; i++)
+    for (let i: number = 0; i < 3; i++)
       await db.messages.upsertMessage({
         accountId: 'before',
         groupId: 'g',
@@ -115,7 +121,7 @@ test('renaming an account cascades its group count without counting messages twi
         rawJson: {},
       });
     await db.accounts.renameAccount('before', 'after');
-    const assertCounts = async (expected: number) => {
+    const assertCounts = async (expected: number): Promise<void> => {
       assert.equal((await db.groups.listGroups('after', BOOTSTRAP_OWNER_ID))[0]?.messageCount, expected);
       assert.equal(
         (await db.accounts.listAccounts({ ownerUserId: BOOTSTRAP_OWNER_ID }))[0]?.messageCount,

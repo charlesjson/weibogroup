@@ -1,14 +1,19 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, onUnmounted, inject } from 'vue';
-import { outboxKey } from '../composables/useOutbox';
+import { outboxKey, type createOutbox } from '../composables/useOutbox';
 import { useComposer } from '../composables/useComposer';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import { MAX_MESSAGE_CONTENT_LENGTH, type Message } from '../types';
 import { listGroupMembers } from '../api/accounts';
 import { sendGroupMessage, sendGroupImage, sendGroupVideo, type VideoMetadata } from '../api/messages';
 import { weiboEmojiList } from '../utils/weibo-emoji';
 import { localizedError } from '../utils/api';
-import { buildReplyContent, replyDraftLimit, replyTargetDetails } from '../utils/messageReply';
+import {
+  buildReplyContent,
+  replyDraftLimit,
+  replyTargetDetails,
+  type ReplyTargetDetails,
+} from '../utils/messageReply';
 
 const props = defineProps<{
   accountId: string | null;
@@ -22,12 +27,12 @@ const emit = defineEmits<{
   (e: 'cancel-reply'): void;
 }>();
 
-const outbox = inject(outboxKey)!;
-const { value, sending, status, send } = useComposer(
+const outbox: ReturnType<typeof createOutbox> = inject(outboxKey)!;
+const { value, sending, status, send }: ReturnType<typeof useComposer> = useComposer(
   (accountId, groupId, content) => {
-    const target = props.replyTo;
-    const draft = value.value;
-    const quote =
+    const target: Message | null = props.replyTo;
+    const draft: string = value.value;
+    const quote: Parameters<typeof outbox.send>[0]['quote'] =
       target && replyDetails.value
         ? {
             sender: replyDetails.value.sender,
@@ -40,7 +45,11 @@ const { value, sending, status, send } = useComposer(
     return outbox.send(
       { accountId, groupId, groupName: props.groupName, content: value.value, quote },
       async () => {
-        const result = await sendGroupMessage(accountId, groupId, content);
+        const result: Awaited<ReturnType<typeof sendGroupMessage>> = await sendGroupMessage(
+          accountId,
+          groupId,
+          content,
+        );
         if (props.accountId === accountId && props.groupId === groupId) {
           if (value.value === draft) {
             value.value = '';
@@ -53,17 +62,19 @@ const { value, sending, status, send } = useComposer(
   },
   () => `${props.accountId}/${props.groupId}`,
 );
-const { t, locale } = useI18n({ useScope: 'global' });
+const { t, locale }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 const textareaRef = ref<HTMLTextAreaElement | null>(null);
-const enabled = () => Boolean(props.accountId && props.groupId);
-const replyDetails = computed(() =>
+const enabled = (): boolean => Boolean(props.accountId && props.groupId);
+const replyDetails = computed<ReplyTargetDetails | null>(() =>
   props.replyTo
     ? replyTargetDetails(props.replyTo, t('viewer.replyMediaFallback'), t('viewer.replyImageFallback'))
     : null,
 );
-const replySender = computed(() => replyDetails.value?.sender || t('common.unknownSender'));
-const replyPreview = computed(() => replyDetails.value?.quotedContent || t('viewer.replyMediaFallback'));
-const draftMaxLength = computed(() =>
+const replySender = computed<string>(() => replyDetails.value?.sender || t('common.unknownSender'));
+const replyPreview = computed<string>(
+  () => replyDetails.value?.quotedContent || t('viewer.replyMediaFallback'),
+);
+const draftMaxLength = computed<number>(() =>
   replyDetails.value ? replyDraftLimit(replyDetails.value) : MAX_MESSAGE_CONTENT_LENGTH,
 );
 
@@ -77,7 +88,7 @@ watch(
 
 // Personal mentions in Weibo webchat travel in content as "@screenName ".
 const mentionQuery = ref<string | null>(null);
-const mentionIndex = ref(0);
+const mentionIndex = ref<number>(0);
 type MentionCandidate = { uid: string; name: string };
 const mentionCandidates = ref<MentionCandidate[]>([]);
 const mentionStatusLabels = {
@@ -106,7 +117,7 @@ watch([() => props.accountId, () => props.groupId], () => {
 watch(mentionQuery, (query, _, onCleanup) => {
   mentionCandidates.value = [];
   mentionIndex.value = 0;
-  const { accountId, groupId } = props;
+  const { accountId, groupId }: typeof props = props;
   if (query === null || !accountId || !groupId) return;
   if (!query && recentMembers) {
     mentionCandidates.value = recentMembers;
@@ -114,15 +125,20 @@ watch(mentionQuery, (query, _, onCleanup) => {
     return;
   }
   mentionState.value = 'loading';
-  const controller = new AbortController();
-  const timer = setTimeout(
+  const controller: AbortController = new AbortController();
+  const timer: ReturnType<typeof setTimeout> = setTimeout(
     async () => {
-      const params = new URLSearchParams({ limit: '20' });
+      const params: URLSearchParams = new URLSearchParams({ limit: '20' });
       if (query) params.set('q', query);
       try {
-        const { members } = await listGroupMembers(accountId, groupId, params, controller.signal);
+        const { members }: Awaited<ReturnType<typeof listGroupMembers>> = await listGroupMembers(
+          accountId,
+          groupId,
+          params,
+          controller.signal,
+        );
         if (controller.signal.aborted) return;
-        const candidates = members.flatMap(({ uid, screenName }) =>
+        const candidates: { uid: string; name: string }[] = members.flatMap(({ uid, screenName }) =>
           screenName?.trim() ? [{ uid, name: screenName.trim() }] : [],
         );
         if (!query) recentMembers = candidates;
@@ -147,14 +163,14 @@ function currentMention(el: HTMLTextAreaElement): RegExpMatchArray | null {
 }
 
 function refreshMention(): void {
-  const el = textareaRef.value;
+  const el: HTMLTextAreaElement | null = textareaRef.value;
   mentionQuery.value = el ? (currentMention(el)?.[1] ?? null) : null;
 }
 
 function insertDraftText(insert: string, start: number, end: number): boolean {
-  const el = textareaRef.value;
-  const current = el ? el.value : value.value;
-  const next = current.slice(0, start) + insert + current.slice(end);
+  const el: HTMLTextAreaElement | null = textareaRef.value;
+  const current: string = el ? el.value : value.value;
+  const next: string = current.slice(0, start) + insert + current.slice(end);
   if (next.length > draftMaxLength.value) {
     status.value = t('viewer.messageTooLong', { max: draftMaxLength.value });
     el?.focus();
@@ -162,7 +178,7 @@ function insertDraftText(insert: string, start: number, end: number): boolean {
   }
   value.value = next;
   if (el) {
-    const caret = start + insert.length;
+    const caret: number = start + insert.length;
     void nextTick(() => {
       el.focus();
       el.setSelectionRange(caret, caret);
@@ -172,22 +188,22 @@ function insertDraftText(insert: string, start: number, end: number): boolean {
 }
 
 function insertMention(name: string, start: number): void {
-  const el = textareaRef.value;
+  const el: HTMLTextAreaElement | null = textareaRef.value;
   if (!el || !enabled()) return;
-  const prefix = el.value.slice(0, start);
-  const space = /[a-zA-Z0-9_.+%@-]$/u.test(prefix) ? ' ' : '';
+  const prefix: string = el.value.slice(0, start);
+  const space: '' | ' ' = /[a-zA-Z0-9_.+%@-]$/u.test(prefix) ? ' ' : '';
   closeMention();
   insertDraftText(`${space}@${name} `, start, el.selectionEnd);
 }
 
 function selectMention(name: string): void {
-  const el = textareaRef.value;
-  const match = el && currentMention(el);
+  const el: HTMLTextAreaElement | null = textareaRef.value;
+  const match: RegExpMatchArray | null = el && currentMention(el);
   if (match?.index !== undefined && match[1] === mentionQuery.value) insertMention(name, match.index);
 }
 
 function mentionSender(name: string): void {
-  const el = textareaRef.value;
+  const el: HTMLTextAreaElement | null = textareaRef.value;
   if (el) insertMention(name, currentMention(el)?.index ?? el.selectionStart);
 }
 
@@ -200,16 +216,16 @@ function onKeydown(event: KeyboardEvent): void {
       closeMention();
       return;
     }
-    const candidates = mentionCandidates.value;
+    const candidates: typeof mentionCandidates.value = mentionCandidates.value;
     if (candidates.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
       event.preventDefault();
-      const delta = event.key === 'ArrowDown' ? 1 : -1;
+      const delta: 1 | -1 = event.key === 'ArrowDown' ? 1 : -1;
       mentionIndex.value = (mentionIndex.value + delta + candidates.length) % candidates.length;
       mentionList.value?.children[mentionIndex.value]?.scrollIntoView({ block: 'nearest' });
       return;
     }
     if (!event.shiftKey && (event.key === 'Enter' || event.key === 'Tab')) {
-      const candidate = candidates[mentionIndex.value];
+      const candidate: (typeof candidates)[number] = candidates[mentionIndex.value];
       if (candidate) {
         event.preventDefault();
         selectMention(candidate.name);
@@ -241,7 +257,7 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
-const showCharCount = computed(
+const showCharCount = computed<boolean>(
   () =>
     value.value.length > 0 &&
     (value.value.length >= Math.floor(draftMaxLength.value * 0.7) || Boolean(props.replyTo)),
@@ -253,7 +269,7 @@ const charCountState = computed<'normal' | 'warn' | 'limit'>(() => {
 });
 
 function resizeTextarea(): void {
-  const el = textareaRef.value;
+  const el: HTMLTextAreaElement | null = textareaRef.value;
   if (!el) return;
   el.style.height = 'auto';
   el.style.height = `${Math.min(200, Math.max(70, el.scrollHeight))}px`;
@@ -263,8 +279,8 @@ watch(value, () => {
   void nextTick(resizeTextarea);
 });
 
-const isDraggingFile = ref(false);
-let dragDepth = 0;
+const isDraggingFile = ref<boolean>(false);
+let dragDepth: number = 0;
 
 function hasFileTransfer(event: DragEvent): boolean {
   return Array.from(event.dataTransfer?.types ?? []).includes('Files');
@@ -291,7 +307,7 @@ function onDrop(event: DragEvent): void {
   dragDepth = 0;
   isDraggingFile.value = false;
   if (!enabled()) return;
-  const file = event.dataTransfer?.files?.[0];
+  const file: File | undefined = event.dataTransfer?.files?.[0];
   if (!file) return;
   if (file.type.startsWith('image/')) {
     closeMention();
@@ -314,22 +330,22 @@ defineExpose({ focus, mentionSender });
 // Sending an image mirrors the Weibo webchat flow: the backend uploads the
 // image (getting a fid) and then sends it with media_type=1. This UI only
 // collects the local file, previews it, and calls sendGroupImage.
-const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+const MAX_IMAGE_BYTES: number = 25 * 1024 * 1024;
 const pendingImage = ref<{ blob: Blob; fileName: string; previewUrl: string } | null>(null);
-const sendingImage = ref(false);
+const sendingImage = ref<boolean>(false);
 const fileInputRef = ref<HTMLInputElement | null>(null);
 
 function onPickImage(event: Event): void {
   const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
+  const file: File | undefined = input.files?.[0];
   input.value = '';
   if (file) attachImage(file);
 }
 
 function onPaste(event: ClipboardEvent): void {
-  const data = event.clipboardData;
+  const data: DataTransfer | null = event.clipboardData;
   if (!data || !enabled()) return;
-  const file =
+  const file: File | null | undefined =
     Array.from(data.files).find((file) => file.type.startsWith('image/')) ??
     Array.from(data.items)
       .find((item) => item.kind === 'file' && item.type.startsWith('image/'))
@@ -366,9 +382,9 @@ async function sendPendingImage(): Promise<void> {
   if (!enabled() || !pendingImage.value || sendingImage.value || !props.accountId || !props.groupId) return;
   sendingImage.value = true;
   status.value = t('viewer.sendingImage');
-  const image = pendingImage.value;
-  const accountId = props.accountId,
-    groupId = props.groupId;
+  const image: typeof pendingImage.value = pendingImage.value;
+  const accountId: string = props.accountId,
+    groupId: string = props.groupId;
   try {
     await outbox.send(
       {
@@ -386,7 +402,7 @@ async function sendPendingImage(): Promise<void> {
     if (pendingImage.value === image) clearPendingImage();
     status.value = t('viewer.sent');
     emit('sent');
-  } catch (error) {
+  } catch (error: unknown) {
     if (props.accountId === accountId && props.groupId === groupId)
       status.value = t('viewer.sendFailed', { error: localizedError(error) });
   } finally {
@@ -395,7 +411,7 @@ async function sendPendingImage(): Promise<void> {
 }
 
 function outgoingContent(): string {
-  const draft = value.value;
+  const draft: string = value.value;
   return replyDetails.value ? buildReplyContent(draft, replyDetails.value) : draft;
 }
 
@@ -411,10 +427,10 @@ async function submit(): Promise<void> {
     status.value = t('viewer.messageTooLong', { max: draftMaxLength.value });
     return;
   }
-  const accountId = props.accountId,
-    groupId = props.groupId,
-    target = props.replyTo;
-  const sent = await send(accountId!, groupId!, props.groupName, outgoingContent());
+  const accountId: string | null = props.accountId,
+    groupId: string | null = props.groupId,
+    target: Message | null = props.replyTo;
+  const sent: boolean = await send(accountId!, groupId!, props.groupName, outgoingContent());
   if (!sent || props.accountId !== accountId || props.groupId !== groupId) return;
   if (props.replyTo === target && !value.value) emit('cancel-reply');
   emit('sent');
@@ -427,8 +443,8 @@ onUnmounted(() => {
 });
 
 // ── Emoji picker ──────────────────────────────────────────────────────────
-const emojiList = weiboEmojiList();
-const showEmojiPicker = ref(false);
+const emojiList: ReturnType<typeof weiboEmojiList> = weiboEmojiList();
+const showEmojiPicker = ref<boolean>(false);
 
 function onEmojiEscape(event: KeyboardEvent): void {
   if (event.key === 'Escape' && showEmojiPicker.value) {
@@ -448,9 +464,9 @@ function toggleEmojiPicker(): void {
 }
 
 function insertEmoji(code: string): void {
-  const ta = textareaRef.value;
-  const start = ta?.selectionStart ?? value.value.length;
-  const end = ta?.selectionEnd ?? value.value.length;
+  const ta: HTMLTextAreaElement | null = textareaRef.value;
+  const start: number = ta?.selectionStart ?? value.value.length;
+  const end: number = ta?.selectionEnd ?? value.value.length;
   showEmojiPicker.value = false;
   insertDraftText(`[${code}]`, start, end);
 }
@@ -463,7 +479,7 @@ function closeEmojiPicker(): void {
 const videoInputRef = ref<HTMLInputElement | null>(null);
 const pendingVideo = ref<File | null>(null);
 const pendingVideoMetadata = ref<VideoMetadata | null>(null);
-const sendingVideo = ref(false);
+const sendingVideo = ref<boolean>(false);
 
 function readVideoMetadata(file: File): Promise<VideoMetadata> {
   return new Promise((resolve, reject): void => {
@@ -533,10 +549,10 @@ async function sendPendingVideo(): Promise<void> {
     return;
   sendingVideo.value = true;
   status.value = t('viewer.sendingVideo');
-  const video = pendingVideo.value,
-    metadata = pendingVideoMetadata.value;
-  const accountId = props.accountId,
-    groupId = props.groupId;
+  const video: typeof pendingVideo.value = pendingVideo.value,
+    metadata: typeof pendingVideoMetadata.value = pendingVideoMetadata.value;
+  const accountId: string = props.accountId,
+    groupId: string = props.groupId;
   try {
     await outbox.send(
       {
@@ -554,7 +570,7 @@ async function sendPendingVideo(): Promise<void> {
     if (pendingVideo.value === video) clearPendingVideo();
     emit('sent');
     status.value = t('viewer.videoSent');
-  } catch (error) {
+  } catch (error: unknown) {
     if (props.accountId === accountId && props.groupId === groupId)
       status.value = t('viewer.videoSendFailed', { error: localizedError(error) });
   } finally {

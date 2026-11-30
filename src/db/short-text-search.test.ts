@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Pool } from 'pg';
+import type { Pool, QueryResult } from 'pg';
 import { BOOTSTRAP_OWNER_ID } from './ownership.js';
 import { createTestDatabase } from './testing.js';
 
@@ -15,8 +15,8 @@ interface PlanNode {
 const nodes = (node: PlanNode): PlanNode[] => [node, ...(node.Plans ?? []).flatMap(nodes)];
 
 test('short Unicode literals use GIN candidate keys and retain literal wildcard/case semantics', async (t) => {
-  const db = await createTestDatabase();
-  const pool = (db as unknown as { pool: Pool }).pool;
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
+  const pool: Pool = (db as unknown as { pool: Pool }).pool;
   try {
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -24,7 +24,7 @@ test('short Unicode literals use GIN candidate keys and retain literal wildcard/
       profileDir: '/tmp/bigram',
     });
     await db.groups.upsertGroup('bigram', 'g', 'Short text');
-    const fn = await pool.query(
+    const fn: QueryResult = await pool.query(
       "SELECT weibogroup_text_bigrams('美股😊A') AS pairs, weibogroup_text_bigrams('a') AS singleton, weibogroup_text_bigrams('') AS empty",
     );
     assert.deepEqual(new Set(fn.rows[0].pairs), new Set(['美股', '股😊', '😊A']));
@@ -37,35 +37,36 @@ test('short Unicode literals use GIN candidate keys and retain literal wildcard/
         '{}'::jsonb,1,1 FROM generate_series(1,20000) value`);
     await pool.query('ALTER TABLE messages ENABLE TRIGGER USER');
     await pool.query('ANALYZE messages');
-    const original = pool.query.bind(pool);
+    const original: typeof pool.query = pool.query.bind(pool);
     let captured: { text: string; values?: unknown[] } | undefined;
     pool.query = (async (query: string | { text: string }, values?: unknown[]) => {
-      const text = typeof query === 'string' ? query : query.text;
+      const text: string = typeof query === 'string' ? query : query.text;
       if (text.startsWith('select') && text.includes('weibogroup_text_bigrams')) captured = { text, values };
       return original(query, values);
     }) as typeof pool.query;
-    const buckets = await db.keywords.getKeywordTimeSeries(
-      '美股',
-      'daily',
-      'bigram',
-      'g',
-      'Asia/Shanghai',
-      BOOTSTRAP_OWNER_ID,
-    );
+    const buckets: Awaited<ReturnType<typeof db.keywords.getKeywordTimeSeries>> =
+      await db.keywords.getKeywordTimeSeries(
+        '美股',
+        'daily',
+        'bigram',
+        'g',
+        'Asia/Shanghai',
+        BOOTSTRAP_OWNER_ID,
+      );
     pool.query = original;
     assert.equal(
       buckets.reduce((sum, row) => sum + row.count, 0),
       4,
     );
     assert.ok(captured);
-    const result = await pool.query(
+    const result: QueryResult = await pool.query(
       `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${captured.text}`,
       captured.values,
     );
-    const plan = result.rows[0]['QUERY PLAN'][0];
-    const scans = nodes(plan.Plan);
+    const plan: { Plan: PlanNode; 'Execution Time': number } = result.rows[0]['QUERY PLAN'][0];
+    const scans: PlanNode[] = nodes(plan.Plan);
     assert.ok(scans.some((node) => node['Index Name'] === 'idx_messages_content_bigrams'));
-    const inspected = scans
+    const inspected: number = scans
       .filter((node) => node['Relation Name'] === 'messages')
       .reduce(
         (sum, node) =>
@@ -90,14 +91,8 @@ test('short Unicode literals use GIN candidate keys and retain literal wildcard/
     }
     await pool.query("UPDATE messages SET is_deleted=1 WHERE message_id='deleted'");
     for (const term of ['%_', '😊好', 'AI', 'ai']) {
-      const count = await db.keywords.getKeywordTimeSeries(
-        term,
-        'daily',
-        'bigram',
-        'g',
-        'UTC',
-        BOOTSTRAP_OWNER_ID,
-      );
+      const count: Awaited<ReturnType<typeof db.keywords.getKeywordTimeSeries>> =
+        await db.keywords.getKeywordTimeSeries(term, 'daily', 'bigram', 'g', 'UTC', BOOTSTRAP_OWNER_ID);
       assert.equal(
         count.reduce((sum, row) => sum + row.count, 0),
         1,

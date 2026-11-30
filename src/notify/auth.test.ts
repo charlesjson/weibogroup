@@ -15,15 +15,15 @@ describe('notify auth core and whitelist repo', () => {
   });
 
   test('issues and redeems one-time auth codes into scoped grants', async () => {
-    const channelConfigId = await createTestNotificationChannel(db, 'telegram', 'auth-redeem');
-    const code = await issueAuthCode(db, {
+    const channelConfigId: number = await createTestNotificationChannel(db, 'telegram', 'auth-redeem');
+    const code: Awaited<ReturnType<typeof issueAuthCode>> = await issueAuthCode(db, {
       ownerUserId: BOOTSTRAP_OWNER_ID,
       level: 'admin',
     });
     assert.equal(code.code.length, 8);
     assert.notEqual(maskAuthCode(code.code), code.code);
 
-    const result = await redeemAuthCode(db, {
+    const result: Awaited<ReturnType<typeof redeemAuthCode>> = await redeemAuthCode(db, {
       ownerUserId: BOOTSTRAP_OWNER_ID,
       code: code.code,
       platform: 'telegram',
@@ -45,7 +45,7 @@ describe('notify auth core and whitelist repo', () => {
       'admin',
     );
 
-    const reused = await redeemAuthCode(db, {
+    const reused: Awaited<ReturnType<typeof redeemAuthCode>> = await redeemAuthCode(db, {
       ownerUserId: BOOTSTRAP_OWNER_ID,
       code: code.code,
       platform: 'telegram',
@@ -57,7 +57,7 @@ describe('notify auth core and whitelist repo', () => {
   });
 
   test('chat-level grants are read-only defaults', async () => {
-    const channelConfigId = await createTestNotificationChannel(db, 'telegram', 'auth-chat');
+    const channelConfigId: number = await createTestNotificationChannel(db, 'telegram', 'auth-chat');
     await db.whitelist.upsertGrant({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'telegram',

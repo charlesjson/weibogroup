@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { registerContractRoute } from '../contracts/common.js';
-import { apiTokenPrefix, generateApiToken, hashApiToken } from '../../api-token.js';
+import { apiTokenPrefix, generateApiToken, hashApiToken, type ApiTokenRecord } from '../../api-token.js';
 import {
   createApiTokenContract,
   deleteApiTokenContract,
@@ -16,7 +16,7 @@ import { requirePrincipal } from '../user-auth.js';
 
 function parseTokenId(value: string): number | undefined {
   if (!/^[1-9]\d*$/.test(value)) return undefined;
-  const id = Number.parseInt(value, 10);
+  const id: number = Number.parseInt(value, 10);
   return Number.isSafeInteger(id) ? id : undefined;
 }
 
@@ -26,27 +26,28 @@ export function registerApiTokenRoutes(app: FastifyInstance, context: ViewerCont
     createApiTokenContract,
     {},
     async (request, reply) => {
-      const name = request.body.name.trim();
+      const name: string = request.body.name.trim();
       if (!name) {
         return reply.code(400).send({ code: 'INVALID_TOKEN_NAME', error: 'name must not be blank' });
       }
-      const now = Math.floor(Date.now() / 1000);
+      const now: number = Math.floor(Date.now() / 1000);
       if (request.body.expiresAt !== undefined && request.body.expiresAt <= now) {
         return reply
           .code(400)
           .send({ code: 'INVALID_TOKEN_EXPIRY', error: 'expiresAt must be in the future' });
       }
 
-      const token = generateApiToken();
-      const principal = requirePrincipal(request);
-      const record = await context.db.apiTokens.create({
-        ownerUserId: principal.userId,
-        name,
-        tokenHash: hashApiToken(token),
-        prefix: apiTokenPrefix(token),
-        scopes: request.body.scopes,
-        expiresAt: request.body.expiresAt,
-      });
+      const token: string = generateApiToken();
+      const principal: ReturnType<typeof requirePrincipal> = requirePrincipal(request);
+      const record: Awaited<ReturnType<typeof context.db.apiTokens.create>> =
+        await context.db.apiTokens.create({
+          ownerUserId: principal.userId,
+          name,
+          tokenHash: hashApiToken(token),
+          prefix: apiTokenPrefix(token),
+          scopes: request.body.scopes,
+          expiresAt: request.body.expiresAt,
+        });
       return reply.code(201).send({ token, record });
     },
   );
@@ -60,7 +61,7 @@ export function registerApiTokenRoutes(app: FastifyInstance, context: ViewerCont
     getApiTokenAuditContract,
     {},
     async (request, reply) => {
-      const id = parseTokenId(request.params.id);
+      const id: number | undefined = parseTokenId(request.params.id);
       if (id === undefined)
         return reply.code(404).send({ code: 'API_TOKEN_NOT_FOUND', error: 'API token not found' });
       if (
@@ -72,10 +73,14 @@ export function registerApiTokenRoutes(app: FastifyInstance, context: ViewerCont
           .code(400)
           .send({ code: 'INVALID_AUDIT_RANGE', error: 'from must be earlier than or equal to to' });
       }
-      const ownerUserId = requirePrincipal(request).userId;
-      const token = await context.db.apiTokens.get(ownerUserId, id);
+      const ownerUserId: string = requirePrincipal(request).userId;
+      const token: Awaited<ReturnType<typeof context.db.apiTokens.get>> = await context.db.apiTokens.get(
+        ownerUserId,
+        id,
+      );
       if (!token) return reply.code(404).send({ code: 'API_TOKEN_NOT_FOUND', error: 'API token not found' });
-      const result = await context.db.apiTokens.listAuditLogs(ownerUserId, id, request.query);
+      const result: Awaited<ReturnType<typeof context.db.apiTokens.listAuditLogs>> =
+        await context.db.apiTokens.listAuditLogs(ownerUserId, id, request.query);
       return { token, ...result };
     },
   );
@@ -85,8 +90,8 @@ export function registerApiTokenRoutes(app: FastifyInstance, context: ViewerCont
     revokeApiTokenContract,
     {},
     async (request, reply) => {
-      const id = parseTokenId(request.params.id);
-      const token =
+      const id: number | undefined = parseTokenId(request.params.id);
+      const token: ApiTokenRecord | undefined =
         id === undefined
           ? undefined
           : await context.db.apiTokens.revoke(requirePrincipal(request).userId, id);
@@ -100,8 +105,8 @@ export function registerApiTokenRoutes(app: FastifyInstance, context: ViewerCont
     deleteApiTokenContract,
     {},
     async (request, reply) => {
-      const id = parseTokenId(request.params.id);
-      const destroyed =
+      const id: number | undefined = parseTokenId(request.params.id);
+      const destroyed: boolean =
         id !== undefined && (await context.db.apiTokens.destroy(requirePrincipal(request).userId, id));
       if (!destroyed)
         return reply.code(404).send({ code: 'API_TOKEN_NOT_FOUND', error: 'API token not found' });

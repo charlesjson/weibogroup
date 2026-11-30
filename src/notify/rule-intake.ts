@@ -10,7 +10,7 @@ import { normalizeIngestSources, type IngestSource } from './ingest-sources.js';
 export const RULE_MATCH_TYPES = ['contains', 'exact', 'regex'] as const;
 export type RuleMatchType = (typeof RULE_MATCH_TYPES)[number];
 
-export const REGEX_KEYWORD_MAX_LENGTH = 200;
+export const REGEX_KEYWORD_MAX_LENGTH = 200 satisfies number;
 
 export type RuleKeywordsErrorCode = 'regexTooLong';
 
@@ -49,7 +49,7 @@ export function ruleKeywordsError(
   keywords: string[] | undefined,
   matchType: string | undefined,
 ): string | undefined {
-  const code = ruleKeywordsErrorCode(keywords, matchType);
+  const code: 'regexTooLong' | undefined = ruleKeywordsErrorCode(keywords, matchType);
   return code === 'regexTooLong' ? '正则规则不能超过 ' + REGEX_KEYWORD_MAX_LENGTH + ' 个字符' : undefined;
 }
 
@@ -71,7 +71,7 @@ export function ruleConditionError(
 export function ruleIngestSourcesError(sources: readonly string[] | undefined): string | undefined {
   if (sources === undefined) return undefined;
   if (sources.length === 0) return '至少需要选择一个消息来源';
-  const normalized = normalizeIngestSources([...sources], []);
+  const normalized: ReturnType<typeof normalizeIngestSources> = normalizeIngestSources([...sources], []);
   if (normalized.length !== new Set(sources).size) return '包含不支持的消息来源';
   return undefined;
 }
@@ -102,7 +102,8 @@ export function normalizeRuleDestinations(value: unknown): RuleDestinationDraft[
   if (value === undefined) return undefined;
   if (!Array.isArray(value)) return [];
   return value.map((entry) => {
-    const destination = typeof entry === 'object' && entry !== null ? (entry as Record<string, unknown>) : {};
+    const destination: Record<string, unknown> =
+      typeof entry === 'object' && entry !== null ? (entry as Record<string, unknown>) : {};
     return {
       targetId: Number(destination.targetId),
       template: destination.template === undefined ? undefined : String(destination.template),
@@ -149,7 +150,7 @@ export function parseRuleDraft(
   raw: Record<string, unknown>,
   opts: { requireKeywords?: boolean } = {},
 ): RuleIntakeResult<RuleDraft> {
-  const draft = normalizeRuleDraft(raw);
+  const draft: RuleDraft = normalizeRuleDraft(raw);
   if (opts.requireKeywords && draft.keywords.length === 0) return fail('至少需要一个关键词');
   if (
     raw.matchType !== undefined &&
@@ -159,7 +160,7 @@ export function parseRuleDraft(
   ) {
     return fail('matchType 只能是 contains / exact / regex');
   }
-  const error =
+  const error: string | undefined =
     ruleKeywordsError(draft.keywords, draft.matchType) ??
     ruleConditionError(draft.keywords, draft.sourceSenderUids, draft.sourceSenderNames) ??
     ruleIngestSourcesError(draft.ingestSources);
@@ -186,8 +187,8 @@ export function parseRulePatch(raw: Record<string, unknown>): RuleIntakeResult<P
   if (raw.sourceSenderUids !== undefined) patch.sourceSenderUids = splitList(raw.sourceSenderUids);
   if (raw.sourceSenderNames !== undefined) patch.sourceSenderNames = splitList(raw.sourceSenderNames);
   if (raw.ingestSources !== undefined) {
-    const sources = normalizeIngestSources(raw.ingestSources, []);
-    const error = ruleIngestSourcesError(sources);
+    const sources: ReturnType<typeof normalizeIngestSources> = normalizeIngestSources(raw.ingestSources, []);
+    const error: string | undefined = ruleIngestSourcesError(sources);
     if (error) return fail(error);
     patch.ingestSources = sources;
   }
@@ -195,7 +196,7 @@ export function parseRulePatch(raw: Record<string, unknown>): RuleIntakeResult<P
   if (typeof raw.pushStrategy === 'object' && raw.pushStrategy)
     patch.pushStrategy = raw.pushStrategy as Record<string, unknown>;
   if (raw.enabled !== undefined) patch.enabled = Boolean(raw.enabled);
-  const error = ruleKeywordsError(patch.keywords, patch.matchType);
+  const error: string | undefined = ruleKeywordsError(patch.keywords, patch.matchType);
   if (error) return fail(error);
   return { ok: true, value: patch };
 }

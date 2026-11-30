@@ -36,17 +36,17 @@ export async function processAlertEvent(
   log?: Logger,
   timeZone?: string,
 ): Promise<ProcessAlertEventResult> {
-  const payload = parseAlertEventPayload(event.payloadJson);
+  const payload: ReturnType<typeof parseAlertEventPayload> = parseAlertEventPayload(event.payloadJson);
   if (!payload || !payload.content.trim()) {
     await db.alerts.markAlertEventDead(event.id, 'invalid alert payload');
     return { outcome: 'dead', hitCount: 0, pushJobCount: 0, suppressed: [] };
   }
-  const account = await db.accounts.getAccount(event.accountId);
+  const account: Record<string, unknown> | undefined = await db.accounts.getAccount(event.accountId);
   if (!account || typeof account.ownerUserId !== 'string') {
     await db.alerts.markAlertEventDead(event.id, 'alert account owner is missing');
     return { outcome: 'dead', hitCount: 0, pushJobCount: 0, suppressed: [] };
   }
-  const ownerRules = rules.filter((rule) => rule.ownerUserId === account.ownerUserId);
+  const ownerRules: MatcherRule[] = rules.filter((rule) => rule.ownerUserId === account.ownerUserId);
 
   const jobs: Array<{
     ownerUserId: string;
@@ -61,13 +61,13 @@ export async function processAlertEvent(
     template?: string;
   }> = [];
   const suppressed: Array<{ ruleId: number; destinationId: number; reason: string }> = [];
-  let hitCount = 0;
+  let hitCount: number = 0;
 
   for (const rule of ownerRules) {
-    const match = buildRuleMatch(rule, event, payload);
+    const match: ReturnType<typeof buildRuleMatch> = buildRuleMatch(rule, event, payload);
     if (!match) continue;
-    const keywordsForHits = match.matchedKeywords.length > 0 ? match.matchedKeywords : [''];
-    const hitIds = await db.rules.recordRuleHits(
+    const keywordsForHits: string[] = match.matchedKeywords.length > 0 ? match.matchedKeywords : [''];
+    const hitIds: Map<string, number> = await db.rules.recordRuleHits(
       keywordsForHits.map((matchedKeyword) => ({
         ruleId: match.ruleId,
         accountId: event.accountId,
@@ -79,11 +79,11 @@ export async function processAlertEvent(
         senderName: payload.senderName || undefined,
       })),
     );
-    const ruleHitIds = keywordsForHits
+    const ruleHitIds: number[] = keywordsForHits
       .map((keyword) => hitIds.get(match.ruleId + '\0' + event.messageId + '\0' + keyword))
       .filter((value): value is number => typeof value === 'number');
     hitCount += ruleHitIds.length;
-    const alertJson = JSON.stringify({
+    const alertJson: string = JSON.stringify({
       ...match.alert,
       accountId: event.accountId,
       groupId: event.groupId,
@@ -93,9 +93,9 @@ export async function processAlertEvent(
     });
     for (const destination of rule.destinations) {
       if (destination.enabled !== 1 || destination.targetEnabled !== 1) continue;
-      const nowEpoch = Math.floor(Date.now() / 1000);
-      const hourStart = nowEpoch - 3600;
-      const decision = evaluatePushStrategy({
+      const nowEpoch: number = Math.floor(Date.now() / 1000);
+      const hourStart: number = nowEpoch - 3600;
+      const decision: ReturnType<typeof evaluatePushStrategy> = evaluatePushStrategy({
         strategy: destination.pushStrategy || {},
         nowEpoch,
         timeZone,

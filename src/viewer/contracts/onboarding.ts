@@ -1,4 +1,4 @@
-import { defineRouteContract, integerIdParamsSchema } from './common.js';
+import { defineRouteContract, integerIdParamsSchema, type RouteContract } from './common.js';
 
 export interface StartOnboardingBody {
   mode: 'qr' | 'sms';
@@ -30,13 +30,13 @@ export const startOnboardingContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const getOnboardingContract = defineRouteContract({
   method: 'GET',
   path: '/api/admin/onboarding/:id',
   schema: { params: integerIdParamsSchema },
-});
+}) satisfies RouteContract;
 
 export const submitOnboardingCodeContract = defineRouteContract({
   method: 'POST',
@@ -49,13 +49,13 @@ export const submitOnboardingCodeContract = defineRouteContract({
       properties: { code: { type: 'string', pattern: '^\\d{4,8}$' } },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const resendOnboardingCodeContract = defineRouteContract({
   method: 'POST',
   path: '/api/admin/onboarding/:id/resend-code',
   schema: { params: integerIdParamsSchema },
-});
+}) satisfies RouteContract;
 
 export const submitOnboardingVerificationContract = defineRouteContract({
   method: 'POST',
@@ -64,13 +64,13 @@ export const submitOnboardingVerificationContract = defineRouteContract({
     params: integerIdParamsSchema,
     body: { type: 'object', required: ['type'], additionalProperties: true },
   },
-});
+}) satisfies RouteContract;
 
 export const cancelOnboardingContract = defineRouteContract({
   method: 'POST',
   path: '/api/admin/onboarding/:id/cancel',
   schema: { params: integerIdParamsSchema },
-});
+}) satisfies RouteContract;
 
 export const onboardingContracts = [
   startOnboardingContract,

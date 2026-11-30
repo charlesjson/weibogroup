@@ -29,7 +29,7 @@ import {
 import { promptOperationForSnapshot } from '../llm/prompts/metadata.js';
 import type { AiAnalysisContext } from './ai-analysis-context.js';
 import { aiAvailabilityError } from './ai-analysis-submission.js';
-import { resolveQuestionHistoryRange } from './ai-question-range.js';
+import { resolveQuestionHistoryRange, type QuestionHistoryRangeResolution } from './ai-question-range.js';
 import {
   createConversationMessageCountTool,
   createConversationSearchTool,
@@ -39,6 +39,7 @@ import {
   createConversationSendTool,
   type ConversationMessageSender,
 } from '../viewer/services/ai-send-tool.js';
+import type { Logger } from 'pino';
 
 type ConversationAnalysisResponse = ConversationAiResult & { sampledMessageCount: number };
 type ConversationAnalysisOutcome =
@@ -50,20 +51,27 @@ type ConversationOperation = (
   reportProgress?: (progress: ConversationAiProgress) => Promise<void>,
 ) => Promise<ConversationAiResult>;
 
-const SEARCH_RESULT_BUDGET_PARTITIONS = 7;
-const AI_JOB_STALE_AFTER_SECONDS = 300;
-const RECOVERY_INTERVAL_MS = 2_000;
-const HEARTBEAT_INTERVAL_MS = 30_000;
-const RECOVERY_BATCH_SIZE = 50;
+const SEARCH_RESULT_BUDGET_PARTITIONS = 7 satisfies number;
+const AI_JOB_STALE_AFTER_SECONDS = 300 satisfies number;
+const RECOVERY_INTERVAL_MS = 2_000 satisfies number;
+const HEARTBEAT_INTERVAL_MS = 30_000 satisfies number;
+const RECOVERY_BATCH_SIZE = 50 satisfies number;
 
 export function promptOperationForJob(
   job: Pick<AiAnalysisJob, 'promptTemplateId' | 'promptTemplateVersion' | 'question' | 'toDate'>,
   timezone: string,
 ): AiAnalysisJobKind {
-  const snapshot = promptOperationForSnapshot(job.promptTemplateId, job.promptTemplateVersion);
+  const snapshot: ReturnType<typeof promptOperationForSnapshot> = promptOperationForSnapshot(
+    job.promptTemplateId,
+    job.promptTemplateVersion,
+  );
   if (snapshot !== 'legacy-ask-routing') return snapshot;
-  const question = job.question ?? '';
-  const range = resolveQuestionHistoryRange(job.question ?? undefined, job.toDate, timezone);
+  const question: string = job.question ?? '';
+  const range: ReturnType<typeof resolveQuestionHistoryRange> = resolveQuestionHistoryRange(
+    job.question ?? undefined,
+    job.toDate,
+    timezone,
+  );
   return range?.kind === 'approved' &&
     isConversationSummaryQuestion(question) &&
     !isConversationSenderQuestion(question)
@@ -86,8 +94,10 @@ function createConversationAiService(
   config: ResolvedLlmConfig,
   tools: readonly ConversationAiTool[],
 ): ConversationAiService {
-  const outputBudgets = resolveLlmAnalysisOutputBudgets(config.maxOutputTokens);
-  const client = new OpenAiChatClient({
+  const outputBudgets: ReturnType<typeof resolveLlmAnalysisOutputBudgets> = resolveLlmAnalysisOutputBudgets(
+    config.maxOutputTokens,
+  );
+  const client: OpenAiChatClient = new OpenAiChatClient({
     provider: config.provider,
     protocol: config.protocol,
     baseUrl: config.baseUrl,
@@ -112,10 +122,10 @@ function createConversationAiService(
 }
 
 function providerFailure(error: unknown): AiConversationError {
-  const providerError =
+  const providerError: LlmProviderError | LlmToolAbortError | undefined =
     error instanceof LlmProviderError || error instanceof LlmToolAbortError ? error : undefined;
-  const code = providerError?.code ?? 'LLM_PROVIDER_ERROR';
-  const detail = providerError?.message ?? 'The LLM provider did not return a usable answer';
+  const code: string = providerError?.code ?? 'LLM_PROVIDER_ERROR';
+  const detail: string = providerError?.message ?? 'The LLM provider did not return a usable answer';
   return { statusCode: code === 'LLM_PROVIDER_TIMEOUT' ? 504 : 502, body: createApiError(code, detail) };
 }
 
@@ -145,11 +155,11 @@ async function executeConversationAnalysis(options: {
   operation: ConversationOperation;
   reportProgress?: (progress: ConversationAiProgress) => Promise<void>;
 }): Promise<ConversationAnalysisOutcome> {
-  const { requestBody, context, llmConfig, kind, timeZone } = options;
-  const availabilityError = aiAvailabilityError(llmConfig);
+  const { requestBody, context, llmConfig, kind, timeZone }: typeof options = options;
+  const availabilityError: AiConversationError | undefined = aiAvailabilityError(llmConfig);
   if (availabilityError) return { ok: false, error: availabilityError };
   try {
-    const questionRange =
+    const questionRange: QuestionHistoryRangeResolution | undefined =
       kind === 'ask'
         ? resolveQuestionHistoryRange(requestBody.question, requestBody.to, timeZone)
         : undefined;
@@ -157,7 +167,11 @@ async function executeConversationAnalysis(options: {
       questionRange?.kind === 'approved'
         ? { ...requestBody, from: questionRange.range.from, to: questionRange.range.to }
         : requestBody;
-    const historicalSummaryRequest = isHistoricalSummaryRequest(kind, questionRange, requestBody.question);
+    const historicalSummaryRequest: boolean = isHistoricalSummaryRequest(
+      kind,
+      questionRange,
+      requestBody.question,
+    );
     const loaded: LoadedAiConversation | { error: AiConversationError } = await loadAiConversation(
       effectiveRequestBody,
       context,
@@ -177,7 +191,7 @@ async function executeConversationAnalysis(options: {
         },
       };
     }
-    const completeHistoricalSummary =
+    const completeHistoricalSummary: boolean =
       historicalSummaryRequest &&
       (kind === 'summary' || !isConversationSenderQuestion(requestBody.question ?? '')) &&
       loaded.input.sampling === 'complete' &&
@@ -213,7 +227,7 @@ async function executeConversationAnalysis(options: {
         );
       }
     }
-    const result = await options.operation(
+    const result: ConversationAiResult = await options.operation(
       createConversationAiService(llmConfig, tools),
       loaded.input,
       options.reportProgress,
@@ -236,8 +250,8 @@ export interface ConversationAnalysisRuntimeOptions {
 export class ConversationAnalysisRuntime {
   private readonly activeJobIds = new Set<string>();
   private recoveryTimer?: ReturnType<typeof setInterval>;
-  private recovering = false;
-  private closed = false;
+  private recovering: boolean = false;
+  private closed: boolean = false;
 
   constructor(
     private readonly context: AiAnalysisContext,
@@ -285,8 +299,9 @@ export class ConversationAnalysisRuntime {
 
   async resumeJob(job: AiAnalysisJob, nowEpochSeconds?: number): Promise<void> {
     if (job.status === 'running' && !this.isActive(job.id)) {
-      const staleBefore = (nowEpochSeconds ?? Math.floor(Date.now() / 1000)) - AI_JOB_STALE_AFTER_SECONDS;
-      const requeued = await this.context.db.aiAnalysisJobs.requeueStale(
+      const staleBefore: number =
+        (nowEpochSeconds ?? Math.floor(Date.now() / 1000)) - AI_JOB_STALE_AFTER_SECONDS;
+      const requeued: AiAnalysisJob | undefined = await this.context.db.aiAnalysisJobs.requeueStale(
         job.id,
         job.ownerUserId,
         staleBefore,
@@ -301,25 +316,26 @@ export class ConversationAnalysisRuntime {
     if (this.closed || this.recovering) return;
     this.recovering = true;
     try {
-      const now = Math.floor(Date.now() / 1000);
+      const now: number = Math.floor(Date.now() / 1000);
       await this.context.db.aiAnalysisJobs.requeueStaleJobs(
         now - AI_JOB_STALE_AFTER_SECONDS,
         RECOVERY_BATCH_SIZE,
       );
-      const queued = await this.context.db.aiAnalysisJobs.listQueued(
+      const queued: AiAnalysisJob[] = await this.context.db.aiAnalysisJobs.listQueued(
         RECOVERY_BATCH_SIZE,
         Boolean(this.options.sendToolContext),
       );
       if (queued.length === 0) return;
-      const config = await resolveLlmConfig(this.context);
+      const config: ResolvedLlmConfig = await resolveLlmConfig(this.context);
       for (const pending of queued) {
         if (this.closed) break;
         if (this.activeJobIds.has(pending.id)) continue;
-        const claimed = await this.context.db.aiAnalysisJobs.claimWithinGlobalLimit(
-          pending.id,
-          config.maxConcurrentRequests,
-          Boolean(this.options.sendToolContext),
-        );
+        const claimed: AiAnalysisJob | undefined =
+          await this.context.db.aiAnalysisJobs.claimWithinGlobalLimit(
+            pending.id,
+            config.maxConcurrentRequests,
+            Boolean(this.options.sendToolContext),
+          );
         // Either capacity is full or another worker won this row. Both are
         // reasons to yield this pass instead of contending for every queued row.
         if (!claimed) break;
@@ -344,8 +360,8 @@ export class ConversationAnalysisRuntime {
   }
 
   private async run(pending: AiAnalysisJob): Promise<void> {
-    const llmConfig = await resolveLlmConfig(this.context);
-    const job = await this.context.db.aiAnalysisJobs.claimWithinGlobalLimit(
+    const llmConfig: ResolvedLlmConfig = await resolveLlmConfig(this.context);
+    const job: AiAnalysisJob | undefined = await this.context.db.aiAnalysisJobs.claimWithinGlobalLimit(
       pending.id,
       llmConfig.maxConcurrentRequests,
       Boolean(this.options.sendToolContext),
@@ -359,17 +375,20 @@ export class ConversationAnalysisRuntime {
   }
 
   private async runClaimed(job: AiAnalysisJob, llmConfig: ResolvedLlmConfig): Promise<void> {
-    const claimToken = job.claimToken;
+    const claimToken: string | null = job.claimToken;
     if (!claimToken) throw new Error(`AI job ${job.id} was claimed without a lease token`);
-    const heartbeat = setInterval(() => {
+    const heartbeat: NodeJS.Timeout = setInterval(() => {
       void this.context.db.aiAnalysisJobs.touch(job.id, claimToken).catch(() => undefined);
     }, HEARTBEAT_INTERVAL_MS);
     heartbeat.unref?.();
     try {
       await this.executeClaimed(job, llmConfig);
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'The analysis job failed unexpectedly';
-      const current = await this.context.db.aiAnalysisJobs.getForOwner(job.id, job.ownerUserId);
+      const message: string = error instanceof Error ? error.message : 'The analysis job failed unexpectedly';
+      const current: AiAnalysisJob | undefined = await this.context.db.aiAnalysisJobs.getForOwner(
+        job.id,
+        job.ownerUserId,
+      );
       await this.context.db.aiAnalysisJobs.fail(
         job.id,
         claimToken,
@@ -382,9 +401,13 @@ export class ConversationAnalysisRuntime {
   }
 
   private async executeClaimed(job: AiAnalysisJob, llmConfig: ResolvedLlmConfig): Promise<void> {
-    const claimToken = job.claimToken;
+    const claimToken: string | null = job.claimToken;
     if (!claimToken) throw new Error(`AI job ${job.id} has no lease token`);
-    const aiLog = rootLogger.child({ jobId: job.id, kind: job.kind, groupId: job.groupId });
+    const aiLog: Logger<never, boolean> = rootLogger.child({
+      jobId: job.id,
+      kind: job.kind,
+      groupId: job.groupId,
+    });
     const requestBody: AiConversationBody = {
       accountId: job.accountId,
       groupId: job.groupId,
@@ -393,9 +416,9 @@ export class ConversationAnalysisRuntime {
       ...(job.question ? { question: job.question } : {}),
     };
     aiLog.info({ provider: llmConfig.provider, model: llmConfig.model }, 'ai analysis started');
-    const analysisTimeZone = job.timeZone ?? this.context.config.timezone;
-    const promptOperation = promptOperationForJob(job, analysisTimeZone);
-    const reportStyleSummary = promptOperation === 'summary';
+    const analysisTimeZone: string = job.timeZone ?? this.context.config.timezone;
+    const promptOperation: AiAnalysisJobKind = promptOperationForJob(job, analysisTimeZone);
+    const reportStyleSummary: boolean = promptOperation === 'summary';
     const operation: ConversationOperation = reportStyleSummary
       ? (service, input, reportProgress) =>
           service.summarize(
@@ -405,7 +428,7 @@ export class ConversationAnalysisRuntime {
             job.kind !== 'summary',
           )
       : (service, input, reportProgress) => service.ask(input, job.question ?? '', reportProgress);
-    const outcome = await executeConversationAnalysis({
+    const outcome: ConversationAnalysisOutcome = await executeConversationAnalysis({
       requestBody,
       unreadSnapshot: job.unreadSnapshot,
       context: this.context,
@@ -428,7 +451,10 @@ export class ConversationAnalysisRuntime {
       },
     });
     if (!outcome.ok) {
-      const current = await this.context.db.aiAnalysisJobs.getForOwner(job.id, job.ownerUserId);
+      const current: AiAnalysisJob | undefined = await this.context.db.aiAnalysisJobs.getForOwner(
+        job.id,
+        job.ownerUserId,
+      );
       if (current?.writeStartedAt != null) {
         await this.context.db.aiAnalysisJobs.fail(
           job.id,
@@ -439,7 +465,7 @@ export class ConversationAnalysisRuntime {
         return;
       }
       if (this.shouldSoftRetry(outcome.error.body.code) && job.runAttempts < 2) {
-        const requeued = await this.context.db.aiAnalysisJobs.requeueInterrupted(
+        const requeued: AiAnalysisJob | undefined = await this.context.db.aiAnalysisJobs.requeueInterrupted(
           job.id,
           job.ownerUserId,
           claimToken,
@@ -455,8 +481,11 @@ export class ConversationAnalysisRuntime {
       );
       return;
     }
-    const current = await this.context.db.aiAnalysisJobs.getForOwner(job.id, job.ownerUserId);
-    const applied = await this.context.db.aiAnalysisJobs.succeed(job.id, claimToken, {
+    const current: AiAnalysisJob | undefined = await this.context.db.aiAnalysisJobs.getForOwner(
+      job.id,
+      job.ownerUserId,
+    );
+    const applied: boolean = await this.context.db.aiAnalysisJobs.succeed(job.id, claimToken, {
       content: outcome.response.content,
       model: outcome.response.model,
       messageCount: outcome.response.messageCount,
@@ -466,7 +495,10 @@ export class ConversationAnalysisRuntime {
       totalChunks: current?.totalChunks ?? 1,
     });
     if (!applied) return;
-    const succeeded = await this.context.db.aiAnalysisJobs.getForOwner(job.id, job.ownerUserId);
+    const succeeded: AiAnalysisJob | undefined = await this.context.db.aiAnalysisJobs.getForOwner(
+      job.id,
+      job.ownerUserId,
+    );
     if (succeeded) await this.options.onSucceeded?.(succeeded);
   }
 }

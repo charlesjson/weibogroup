@@ -8,6 +8,7 @@ import { registerUserSessionAuthHook } from '../user-auth.js';
 import { registerAuthRoutes } from './auth.js';
 import { hashSessionToken, USER_SESSION_COOKIE } from '../../auth/session.js';
 import { MemoryAuthRateLimiter, type AuthRateLimiter } from '../../auth/rate-limiter-core.js';
+import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 
 function testConfig(registrationEnabled = false): AppConfig {
   return {
@@ -67,8 +68,8 @@ function testConfig(registrationEnabled = false): AppConfig {
 }
 
 async function createAuthApp(registrationEnabled = false, authRateLimiter?: AuthRateLimiter) {
-  const db = await createTestDatabase();
-  const app = Fastify({ trustProxy: 1 });
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
+  const app = Fastify({ trustProxy: 1 }) satisfies FastifyInstance;
   const context = { db, config: testConfig(registrationEnabled), authRateLimiter } as ViewerContext;
   registerUserSessionAuthHook(app, db);
   registerAuthRoutes(app, context);
@@ -77,22 +78,25 @@ async function createAuthApp(registrationEnabled = false, authRateLimiter?: Auth
 }
 
 function cookieFrom(response: { headers: Record<string, string | number | string[] | undefined> }): string {
-  const value = response.headers['set-cookie'];
+  const value: string | number | string[] | undefined = response.headers['set-cookie'];
   assert.equal(typeof value, 'string');
   return String(value).split(';', 1)[0] ?? '';
 }
 
 describe('registered user HTTP authentication', () => {
   test('first registration creates the administrator session without a setup token', async () => {
-    const { app, db } = await createAuthApp();
+    const { app, db }: Awaited<ReturnType<typeof createAuthApp>> = await createAuthApp();
     try {
-      const status = await app.inject({ method: 'GET', url: '/api/auth/status' });
+      const status: LightMyRequestResponse = await app.inject({ method: 'GET', url: '/api/auth/status' });
       assert.deepEqual(status.json(), { setupRequired: true, registrationEnabled: true });
 
-      const unauthenticatedMe = await app.inject({ method: 'GET', url: '/api/auth/me?source=test' });
+      const unauthenticatedMe: LightMyRequestResponse = await app.inject({
+        method: 'GET',
+        url: '/api/auth/me?source=test',
+      });
       assert.equal(unauthenticatedMe.statusCode, 401);
 
-      const registered = await app.inject({
+      const registered: LightMyRequestResponse = await app.inject({
         method: 'POST',
         url: '/api/auth/register',
         payload: { username: 'Admin', password: 'a sufficiently long password' },
@@ -100,21 +104,33 @@ describe('registered user HTTP authentication', () => {
       assert.equal(registered.statusCode, 201);
       assert.equal(registered.json().user.username, 'admin');
       assert.equal(registered.json().user.role, 'admin');
-      const setCookie = String(registered.headers['set-cookie']);
+      const setCookie: string = String(registered.headers['set-cookie']);
       assert.match(setCookie, /^wg_session=/);
       assert.match(setCookie, /HttpOnly/);
       assert.match(setCookie, /SameSite=Lax/);
       assert.doesNotMatch(setCookie, /; Secure/);
 
-      const cookie = cookieFrom(registered);
-      const me = await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie } });
+      const cookie: string = cookieFrom(registered);
+      const me: LightMyRequestResponse = await app.inject({
+        method: 'GET',
+        url: '/api/auth/me',
+        headers: { cookie },
+      });
       assert.equal(me.statusCode, 200);
       assert.equal(me.json().user.role, 'admin');
 
-      const logout = await app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie } });
+      const logout: LightMyRequestResponse = await app.inject({
+        method: 'POST',
+        url: '/api/auth/logout',
+        headers: { cookie },
+      });
       assert.equal(logout.statusCode, 200);
       assert.match(String(logout.headers['set-cookie']), /Max-Age=0/);
-      const revoked = await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie } });
+      const revoked: LightMyRequestResponse = await app.inject({
+        method: 'GET',
+        url: '/api/auth/me',
+        headers: { cookie },
+      });
       assert.equal(revoked.statusCode, 401);
     } finally {
       await app.close();
@@ -123,14 +139,14 @@ describe('registered user HTTP authentication', () => {
   });
 
   test('later registration follows the switch and login rejects a wrong password', async () => {
-    const { app, db } = await createAuthApp(false);
+    const { app, db }: Awaited<ReturnType<typeof createAuthApp>> = await createAuthApp(false);
     try {
       await app.inject({
         method: 'POST',
         url: '/api/auth/register',
         payload: { username: 'admin', password: 'a sufficiently long password' },
       });
-      const disabled = await app.inject({
+      const disabled: LightMyRequestResponse = await app.inject({
         method: 'POST',
         url: '/api/auth/register',
         payload: { username: 'member', password: 'another sufficiently long password' },
@@ -138,14 +154,14 @@ describe('registered user HTTP authentication', () => {
       assert.equal(disabled.statusCode, 403);
       assert.equal(disabled.json().code, 'REGISTRATION_DISABLED');
 
-      const wrongPassword = await app.inject({
+      const wrongPassword: LightMyRequestResponse = await app.inject({
         method: 'POST',
         url: '/api/auth/login',
         payload: { username: 'admin', password: 'this password is incorrect' },
       });
       assert.equal(wrongPassword.statusCode, 401);
 
-      const login = await app.inject({
+      const login: LightMyRequestResponse = await app.inject({
         method: 'POST',
         url: '/api/auth/login',
         headers: { 'x-forwarded-proto': 'https' },
@@ -160,14 +176,14 @@ describe('registered user HTTP authentication', () => {
   });
 
   test('open registration creates ordinary users', async () => {
-    const { app, db } = await createAuthApp(true);
+    const { app, db }: Awaited<ReturnType<typeof createAuthApp>> = await createAuthApp(true);
     try {
       await app.inject({
         method: 'POST',
         url: '/api/auth/register',
         payload: { username: 'admin', password: 'a sufficiently long password' },
       });
-      const registered = await app.inject({
+      const registered: LightMyRequestResponse = await app.inject({
         method: 'POST',
         url: '/api/auth/register',
         payload: { username: 'member', password: 'another sufficiently long password' },
@@ -175,7 +191,7 @@ describe('registered user HTTP authentication', () => {
       assert.equal(registered.statusCode, 201);
       assert.equal(registered.json().user.role, 'user');
 
-      const duplicate = await app.inject({
+      const duplicate: LightMyRequestResponse = await app.inject({
         method: 'POST',
         url: '/api/auth/register',
         payload: { username: 'MEMBER', password: 'yet another sufficiently long password' },
@@ -189,22 +205,22 @@ describe('registered user HTTP authentication', () => {
   });
 
   test('expired sessions cannot authenticate /api/auth/me', async () => {
-    const { app, db } = await createAuthApp();
+    const { app, db }: Awaited<ReturnType<typeof createAuthApp>> = await createAuthApp();
     try {
-      const registered = await app.inject({
+      const registered: LightMyRequestResponse = await app.inject({
         method: 'POST',
         url: '/api/auth/register',
         payload: { username: 'admin', password: 'a sufficiently long password' },
       });
-      const userId = String(registered.json().user.id);
-      const token = 'expired-route-session';
+      const userId: string = String(registered.json().user.id);
+      const token = 'expired-route-session' satisfies string;
       await db.auth.createSession({
         userId,
         tokenHash: hashSessionToken(token),
         expiresAt: Math.floor(Date.now() / 1000) - 1,
       });
 
-      const me = await app.inject({
+      const me: LightMyRequestResponse = await app.inject({
         method: 'GET',
         url: '/api/auth/me',
         headers: { cookie: `${USER_SESSION_COOKIE}=${token}` },
@@ -218,23 +234,23 @@ describe('registered user HTTP authentication', () => {
   });
 
   test('self-service password change preserves the current session and revokes every other session', async () => {
-    const limiter = new MemoryAuthRateLimiter();
-    const { app, db } = await createAuthApp(false, limiter);
+    const limiter: MemoryAuthRateLimiter = new MemoryAuthRateLimiter();
+    const { app, db }: Awaited<ReturnType<typeof createAuthApp>> = await createAuthApp(false, limiter);
     try {
-      const registered = await app.inject({
+      const registered: LightMyRequestResponse = await app.inject({
         method: 'POST',
         url: '/api/auth/register',
         payload: { username: 'admin', password: 'original sufficiently long password' },
       });
-      const firstCookie = cookieFrom(registered);
-      const secondLogin = await app.inject({
+      const firstCookie: string = cookieFrom(registered);
+      const secondLogin: LightMyRequestResponse = await app.inject({
         method: 'POST',
         url: '/api/auth/login',
         payload: { username: 'admin', password: 'original sufficiently long password' },
       });
-      const currentCookie = cookieFrom(secondLogin);
+      const currentCookie: string = cookieFrom(secondLogin);
 
-      const wrongCurrent = await app.inject({
+      const wrongCurrent: LightMyRequestResponse = await app.inject({
         method: 'POST',
         url: '/api/auth/change-password',
         headers: { cookie: currentCookie },
@@ -245,7 +261,7 @@ describe('registered user HTTP authentication', () => {
       });
       assert.equal(wrongCurrent.statusCode, 401);
 
-      const changed = await app.inject({
+      const changed: LightMyRequestResponse = await app.inject({
         method: 'POST',
         url: '/api/auth/change-password',
         headers: { cookie: currentCookie },
@@ -266,20 +282,21 @@ describe('registered user HTTP authentication', () => {
         401,
       );
 
-      const oldLogin = await app.inject({
+      const oldLogin: LightMyRequestResponse = await app.inject({
         method: 'POST',
         url: '/api/auth/login',
         payload: { username: 'admin', password: 'original sufficiently long password' },
       });
       assert.equal(oldLogin.statusCode, 401);
-      const newLogin = await app.inject({
+      const newLogin: LightMyRequestResponse = await app.inject({
         method: 'POST',
         url: '/api/auth/login',
         payload: { username: 'admin', password: 'replacement sufficiently long password' },
       });
       assert.equal(newLogin.statusCode, 200);
 
-      const events = await db.auth.listSecurityEvents();
+      const events: Awaited<ReturnType<typeof db.auth.listSecurityEvents>> =
+        await db.auth.listSecurityEvents();
       assert.ok(
         events.some((event) => event.action === 'user.password.change' && event.outcome === 'failure'),
       );
@@ -294,16 +311,16 @@ describe('registered user HTTP authentication', () => {
   });
 
   test('login throttling returns 429 with Retry-After', async () => {
-    const limiter = new MemoryAuthRateLimiter();
-    const { app, db } = await createAuthApp(false, limiter);
+    const limiter: MemoryAuthRateLimiter = new MemoryAuthRateLimiter();
+    const { app, db }: Awaited<ReturnType<typeof createAuthApp>> = await createAuthApp(false, limiter);
     try {
       await app.inject({
         method: 'POST',
         url: '/api/auth/register',
         payload: { username: 'admin', password: 'a sufficiently long password' },
       });
-      let response;
-      for (let attempt = 0; attempt < 11; attempt += 1) {
+      let response: LightMyRequestResponse | undefined;
+      for (let attempt: number = 0; attempt < 11; attempt += 1) {
         response = await app.inject({
           method: 'POST',
           url: '/api/auth/login',
@@ -321,16 +338,16 @@ describe('registered user HTTP authentication', () => {
   });
 
   test('one-proxy trust ignores a client-prepended address when throttling login', async () => {
-    const limiter = new MemoryAuthRateLimiter();
-    const { app, db } = await createAuthApp(false, limiter);
+    const limiter: MemoryAuthRateLimiter = new MemoryAuthRateLimiter();
+    const { app, db }: Awaited<ReturnType<typeof createAuthApp>> = await createAuthApp(false, limiter);
     try {
       await app.inject({
         method: 'POST',
         url: '/api/auth/register',
         payload: { username: 'admin', password: 'a sufficiently long password' },
       });
-      let response;
-      for (let attempt = 0; attempt < 11; attempt += 1) {
+      let response: LightMyRequestResponse | undefined;
+      for (let attempt: number = 0; attempt < 11; attempt += 1) {
         response = await app.inject({
           method: 'POST',
           url: '/api/auth/login',
@@ -347,17 +364,17 @@ describe('registered user HTTP authentication', () => {
   });
 
   test('password-change verification is throttled per browser session', async () => {
-    const limiter = new MemoryAuthRateLimiter();
-    const { app, db } = await createAuthApp(false, limiter);
+    const limiter: MemoryAuthRateLimiter = new MemoryAuthRateLimiter();
+    const { app, db }: Awaited<ReturnType<typeof createAuthApp>> = await createAuthApp(false, limiter);
     try {
-      const registered = await app.inject({
+      const registered: LightMyRequestResponse = await app.inject({
         method: 'POST',
         url: '/api/auth/register',
         payload: { username: 'admin', password: 'original sufficiently long password' },
       });
-      const cookie = cookieFrom(registered);
-      let response;
-      for (let attempt = 0; attempt < 6; attempt += 1) {
+      const cookie: string = cookieFrom(registered);
+      let response: LightMyRequestResponse | undefined;
+      for (let attempt: number = 0; attempt < 6; attempt += 1) {
         response = await app.inject({
           method: 'POST',
           url: '/api/auth/change-password',

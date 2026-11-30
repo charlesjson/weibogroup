@@ -94,8 +94,14 @@ function semanticFilterExpression(
       : { expression, unsupported: false };
   }
   if (expression.type === 'not' || expression.type === 'or') return { unsupported: true };
-  const left = semanticFilterExpression(expression.left, allowImplicitTextAnd);
-  const right = semanticFilterExpression(expression.right, allowImplicitTextAnd);
+  const left: ReturnType<typeof semanticFilterExpression> = semanticFilterExpression(
+    expression.left,
+    allowImplicitTextAnd,
+  );
+  const right: ReturnType<typeof semanticFilterExpression> = semanticFilterExpression(
+    expression.right,
+    allowImplicitTextAnd,
+  );
   if (left.unsupported || right.unsupported) return { unsupported: true };
   if (allowImplicitTextAnd) return { unsupported: false };
   // A compound AND still has an exact lexical truth condition. Semantic
@@ -106,10 +112,10 @@ function semanticFilterExpression(
   return { expression, unsupported: false };
 }
 
-const RRF_K = 60;
-const QUERY_CACHE_LIMIT = 100;
-const QUERY_CACHE_TTL_MS = 5 * 60 * 1000;
-const EMBEDDING_REQUEST_MAX_CHARACTERS = 120_000;
+const RRF_K = 60 satisfies number;
+const QUERY_CACHE_LIMIT = 100 satisfies number;
+const QUERY_CACHE_TTL_MS: number = 5 * 60 * 1000;
+const EMBEDDING_REQUEST_MAX_CHARACTERS = 120_000 satisfies number;
 
 function candidateKey(candidate: MessageResourceKey): string {
   return `${candidate.accountId}\0${candidate.groupId}\0${candidate.messageId}`;
@@ -122,11 +128,11 @@ function roundScore(value: number): number {
 function compareRankedCandidates(left: RankedCandidate, right: RankedCandidate): number {
   if (left.score !== right.score) return right.score - left.score;
   if (left.messageTime !== right.messageTime) return right.messageTime - left.messageTime;
-  const normalizedId = compareMessageId(right.messageId, left.messageId);
+  const normalizedId: number = compareMessageId(right.messageId, left.messageId);
   if (normalizedId !== 0) return normalizedId;
-  const rawId = right.messageId.localeCompare(left.messageId);
+  const rawId: number = right.messageId.localeCompare(left.messageId);
   if (rawId !== 0) return rawId;
-  const account = right.accountId.localeCompare(left.accountId);
+  const account: number = right.accountId.localeCompare(left.accountId);
   return account !== 0 ? account : right.groupId.localeCompare(left.groupId);
 }
 
@@ -138,7 +144,7 @@ function combineCandidates(
 ): RankedCandidate[] {
   const candidates = new Map<string, RankedCandidate & { lexicalRank?: number; semanticRank?: number }>();
   lexical.forEach((candidate, index) => {
-    const key = candidateKey(candidate);
+    const key: string = candidateKey(candidate);
     candidates.set(key, {
       ...candidate,
       score: 0,
@@ -147,8 +153,8 @@ function combineCandidates(
     });
   });
   semantic.forEach((candidate, index) => {
-    const key = candidateKey(candidate);
-    const existing = candidates.get(key);
+    const key: string = candidateKey(candidate);
+    const existing: ReturnType<typeof candidates.get> = candidates.get(key);
     candidates.set(key, {
       ...(existing ?? candidate),
       messageTime: existing?.messageTime ?? candidate.messageTime,
@@ -160,11 +166,11 @@ function combineCandidates(
     });
   });
 
-  const weightTotal = config.lexicalWeight + config.semanticWeight;
-  const lexicalWeight = config.lexicalWeight / weightTotal;
-  const semanticWeight = config.semanticWeight / weightTotal;
-  const ranked = [...candidates.values()].map((candidate): RankedCandidate => {
-    const score =
+  const weightTotal: number = config.lexicalWeight + config.semanticWeight;
+  const lexicalWeight: number = config.lexicalWeight / weightTotal;
+  const semanticWeight: number = config.semanticWeight / weightTotal;
+  const ranked: RankedCandidate[] = [...candidates.values()].map((candidate): RankedCandidate => {
+    const score: number =
       mode === 'semantic'
         ? (candidate.semanticScore ?? -1)
         : (candidate.lexicalRank ? lexicalWeight / (RRF_K + candidate.lexicalRank) : 0) +
@@ -183,14 +189,14 @@ function combineCandidates(
 }
 
 export class SemanticSearchService {
-  private readonly owner = `semantic-indexer-${randomUUID()}`;
+  private readonly owner: string = `semantic-indexer-${randomUUID()}`;
   private readonly provider?: EmbeddingProvider;
   private readonly queryCache: Map<string, SearchEmbeddingCacheEntry> = new Map();
   private timer?: NodeJS.Timeout;
   private indexRun?: Promise<number>;
-  private closed = false;
+  private closed: boolean = false;
   private lastRunAt: number | null = null;
-  private lastIndexedCount = 0;
+  private lastIndexedCount: number = 0;
   private lastError: string | null = null;
 
   constructor(
@@ -238,16 +244,17 @@ export class SemanticSearchService {
     if (this.closed) return 0;
     if (this.workerClient?.isAvailable()) {
       try {
-        const res = await this.workerClient.semanticRun();
+        const res: Awaited<ReturnType<typeof this.workerClient.semanticRun>> =
+          await this.workerClient.semanticRun();
         if (res.status) {
           this.lastRunAt = res.status.lastRunAt;
           this.lastIndexedCount = res.status.lastIndexedCount;
           this.lastError = res.status.lastError;
         }
         return res.indexed;
-      } catch (error) {
+      } catch (error: unknown) {
         if (!(error instanceof WorkerRpcUnavailableError)) {
-          const message = error instanceof Error ? error.message : String(error);
+          const message: string = error instanceof Error ? error.message : String(error);
           this.lastError = message.slice(0, 500);
           rootLogger.warn({ errorType: errorType(error) }, 'go semantic indexer run failed');
           return 0;
@@ -282,7 +289,7 @@ export class SemanticSearchService {
     if (!this.provider) throw new SemanticSearchUnavailableError('semantic search is not configured');
     const result: number[][] = [];
     let chunk: string[] = [];
-    let chunkCharacters = 0;
+    let chunkCharacters: number = 0;
     const flush = async (): Promise<void> => {
       if (chunk.length === 0) return;
       const embeddings: number[][] = await this.provider!.embed(chunk);
@@ -306,21 +313,22 @@ export class SemanticSearchService {
     this.lastRunAt = Math.floor(Date.now() / 1000);
     try {
       await this.db.messageEmbeddings.reconcilePending(this.config.model, this.config.reconcileLimit);
-      const work = await this.db.messageEmbeddings.claimBatch({
-        owner: this.owner,
-        model: this.config.model,
-        limit: this.config.batchSize,
-        leaseSeconds: Math.max(60, Math.ceil(this.config.requestTimeoutMs / 1000) * 2),
-      });
+      const work: Awaited<ReturnType<typeof this.db.messageEmbeddings.claimBatch>> =
+        await this.db.messageEmbeddings.claimBatch({
+          owner: this.owner,
+          model: this.config.model,
+          limit: this.config.batchSize,
+          leaseSeconds: Math.max(60, Math.ceil(this.config.requestTimeoutMs / 1000) * 2),
+        });
       if (work.length === 0) {
         this.lastIndexedCount = 0;
         return 0;
       }
       try {
-        const validatedEmbeddings = await this.embedIndexTexts(
+        const validatedEmbeddings: number[][] = await this.embedIndexTexts(
           work.map((item) => item.content.trim().slice(0, this.config.maxInputCharacters)),
         );
-        const completed = await this.db.messageEmbeddings.completeBatch(
+        const completed: number = await this.db.messageEmbeddings.completeBatch(
           this.owner,
           this.config.model,
           work.map((item, index) => ({ work: item, embedding: validatedEmbeddings[index]! })),
@@ -328,8 +336,8 @@ export class SemanticSearchService {
         this.lastIndexedCount = completed;
         this.lastError = null;
         return completed;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+      } catch (error: unknown) {
+        const message: string = error instanceof Error ? error.message : String(error);
         await this.db.messageEmbeddings.failBatch(this.owner, work, message);
         this.lastIndexedCount = 0;
         this.lastError = message.slice(0, 500);
@@ -339,8 +347,8 @@ export class SemanticSearchService {
         );
         return 0;
       }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+    } catch (error: unknown) {
+      const message: string = error instanceof Error ? error.message : String(error);
       this.lastIndexedCount = 0;
       this.lastError = message.slice(0, 500);
       rootLogger.warn({ errorType: errorType(error) }, 'semantic indexer tick failed');
@@ -349,13 +357,15 @@ export class SemanticSearchService {
   }
 
   async status(ownerUserId?: string): Promise<SemanticSearchStatus> {
-    const stats = await this.db.messageEmbeddings.stats(this.config.model, ownerUserId);
-    let lastRunAt = this.lastRunAt;
-    let lastIndexedCount = this.lastIndexedCount;
-    let lastError = this.lastError;
+    const stats: Awaited<ReturnType<typeof this.db.messageEmbeddings.stats>> =
+      await this.db.messageEmbeddings.stats(this.config.model, ownerUserId);
+    let lastRunAt: number | null = this.lastRunAt;
+    let lastIndexedCount: number = this.lastIndexedCount;
+    let lastError: string | null = this.lastError;
     if (this.workerClient?.isAvailable()) {
       try {
-        const remote = await this.workerClient.semanticStatus();
+        const remote: Awaited<ReturnType<typeof this.workerClient.semanticStatus>> =
+          await this.workerClient.semanticStatus();
         lastRunAt = remote.lastRunAt;
         lastIndexedCount = remote.lastIndexedCount;
         lastError = remote.lastError;
@@ -383,17 +393,18 @@ export class SemanticSearchService {
         this.queryCache.clear();
         this.lastError = null;
         this.lastIndexedCount = 0;
-        const res = await this.workerClient.semanticReset();
+        const res: Awaited<ReturnType<typeof this.workerClient.semanticReset>> =
+          await this.workerClient.semanticReset();
         return res.reset;
-      } catch (error) {
+      } catch (error: unknown) {
         if (!(error instanceof WorkerRpcUnavailableError)) throw error;
       }
     }
-    const resetRun = (async (): Promise<number> => {
+    const resetRun: Promise<number> = (async (): Promise<number> => {
       this.queryCache.clear();
       this.lastError = null;
       this.lastIndexedCount = 0;
-      const reset = await this.db.messageEmbeddings.reset(this.config.model);
+      const reset: number = await this.db.messageEmbeddings.reset(this.config.model);
       await this.db.messageEmbeddings.reconcilePending(this.config.model, this.config.reconcileLimit);
       return reset;
     })();
@@ -406,7 +417,7 @@ export class SemanticSearchService {
   }
 
   private cacheEmbedding(text: string, embedding: number[]): number[] {
-    const now = Date.now();
+    const now: number = Date.now();
     this.queryCache.delete(text);
     this.queryCache.set(text, { embedding, expiresAt: now + QUERY_CACHE_TTL_MS });
     while (this.queryCache.size > QUERY_CACHE_LIMIT) {
@@ -419,14 +430,16 @@ export class SemanticSearchService {
 
   private async queryEmbedding(text: string): Promise<number[]> {
     if (!this.provider) throw new SemanticSearchUnavailableError('semantic search is not configured');
-    const cached = this.queryCache.get(text);
+    const cached: SearchEmbeddingCacheEntry | undefined = this.queryCache.get(text);
     if (cached && cached.expiresAt > Date.now()) {
       this.queryCache.delete(text);
       this.queryCache.set(text, cached);
       return cached.embedding;
     }
     if (cached) this.queryCache.delete(text);
-    const [embedding] = await this.provider.embed([text.slice(0, this.config.maxInputCharacters)]);
+    const [embedding]: number[][] = await this.provider.embed([
+      text.slice(0, this.config.maxInputCharacters),
+    ]);
     return this.cacheEmbedding(text, this.validateEmbedding(embedding));
   }
 
@@ -435,12 +448,12 @@ export class SemanticSearchService {
     requestedMode: MessageSearchMode,
     fallbackReason: SearchFallbackReason | null,
   ): SearchMessagesResult {
-    const relevance = page.messages.map((row) => ({
+    const relevance: { _lexicalScore?: unknown; _searchMode: string }[] = page.messages.map((row) => ({
       ...row,
       _searchMode: 'lexical',
       ...('_searchScore' in row ? { _lexicalScore: row._searchScore } : {}),
     }));
-    const nextCursor =
+    const nextCursor: MessagePageCursor | undefined =
       page.nextCursor && page.nextCursor.relevance !== undefined
         ? { ...page.nextCursor, searchMode: 'lexical' as const }
         : page.nextCursor;
@@ -495,7 +508,7 @@ export class SemanticSearchService {
       return this.lexicalResult(await this.db.messages.listMessagesPage(query), requestedMode, null);
     }
 
-    const cursorMode = query.cursor?.searchMode;
+    const cursorMode: MessageSearchMode | undefined = query.cursor?.searchMode;
     if (cursorMode === 'lexical') {
       return this.fallbackLexical(query, requestedMode, 'cursor_pinned_lexical');
     }
@@ -513,14 +526,17 @@ export class SemanticSearchService {
     }
 
     const parsed: ParsedSearchQuery = parseSearchQuery(query.search);
-    const semanticText = parsed.positiveTextTerms.join(' ').trim();
+    const semanticText: string = parsed.positiveTextTerms.join(' ').trim();
     if (!semanticText) {
       if (cursorMode) throw new InvalidSemanticCursorError('semantic cursor has no semantic query terms');
       return this.fallbackLexical(query, requestedMode, 'no_semantic_terms');
     }
     const allowImplicitTextAnd: boolean =
       !parsed.hasExplicitOperators && parsed.senderTerms.length === 0 && parsed.mediaTypeFilters.length === 0;
-    const semanticFilters = semanticFilterExpression(parsed.expression, allowImplicitTextAnd);
+    const semanticFilters: ReturnType<typeof semanticFilterExpression> = semanticFilterExpression(
+      parsed.expression,
+      allowImplicitTextAnd,
+    );
     if (semanticFilters.unsupported) {
       if (cursorMode)
         throw new InvalidSemanticCursorError('semantic cursor cannot continue a complex Boolean expression');
@@ -530,18 +546,18 @@ export class SemanticSearchService {
     let embedding: number[];
     try {
       embedding = await this.queryEmbedding(semanticText);
-    } catch (error) {
+    } catch (error: unknown) {
       if (cursorMode) {
         throw new SemanticSearchUnavailableError(error instanceof Error ? error.message : String(error));
       }
       return this.fallbackLexical(query, requestedMode, 'provider_error', error);
     }
 
-    const candidateLimit = Math.max(this.config.candidateLimit, Math.min(query.limit + 1, 1000));
+    const candidateLimit: number = Math.max(this.config.candidateLimit, Math.min(query.limit + 1, 1000));
     // Fetch one look-ahead row so an exact candidate limit can be distinguished
     // from a candidate set that was cut off by the configured bound. The extra
     // row is never exposed as a guarantee of full-archive pagination.
-    const candidateFetchLimit = candidateLimit + 1;
+    const candidateFetchLimit: number = candidateLimit + 1;
     let semanticCandidates: SemanticCandidate[];
     let lexicalCandidates: LexicalMessageCandidate[];
     try {
@@ -563,7 +579,7 @@ export class SemanticSearchService {
           ? this.db.messages.listLexicalSearchCandidates(query, candidateFetchLimit)
           : Promise.resolve([]),
       ]);
-    } catch (error) {
+    } catch (error: unknown) {
       if (cursorMode) {
         throw new SemanticSearchUnavailableError(error instanceof Error ? error.message : String(error));
       }
@@ -584,14 +600,14 @@ export class SemanticSearchService {
       semanticCandidates.length > candidateLimit || lexicalCandidates.length > candidateLimit;
     const boundedSemanticCandidates: SemanticCandidate[] = semanticCandidates.slice(0, candidateLimit);
     const boundedLexicalCandidates: LexicalMessageCandidate[] = lexicalCandidates.slice(0, candidateLimit);
-    const ranked = combineCandidates(
+    const ranked: RankedCandidate[] = combineCandidates(
       boundedLexicalCandidates,
       boundedSemanticCandidates,
       requestedMode,
       this.config,
     );
-    const cursor = query.cursor;
-    const afterCursor =
+    const cursor: MessagePageCursor | undefined = query.cursor;
+    const afterCursor: RankedCandidate[] =
       cursor?.relevance !== undefined
         ? ranked.filter(
             (candidate) =>
@@ -604,11 +620,21 @@ export class SemanticSearchService {
               }) > 0,
           )
         : ranked;
-    const pageCandidates = afterCursor.slice(0, query.limit);
-    const messages = await this.db.messages.getMessagesByKeys(pageCandidates, query.ownerUserId);
-    const scoreByKey = new Map(pageCandidates.map((candidate) => [candidateKey(candidate), candidate]));
-    const pageRows = messages.map((row) => {
-      const score = scoreByKey.get(
+    const pageCandidates: RankedCandidate[] = afterCursor.slice(0, query.limit);
+    const messages: Record<string, unknown>[] = await this.db.messages.getMessagesByKeys(
+      pageCandidates,
+      query.ownerUserId,
+    );
+    const scoreByKey: Map<string, RankedCandidate> = new Map(
+      pageCandidates.map((candidate) => [candidateKey(candidate), candidate]),
+    );
+    const pageRows: {
+      _searchMode: 'semantic' | 'hybrid';
+      _searchScore: number;
+      _lexicalScore: number | undefined;
+      _semanticScore: number | undefined;
+    }[] = messages.map((row) => {
+      const score: RankedCandidate | undefined = scoreByKey.get(
         candidateKey({
           accountId: String(row.accountId),
           groupId: String(row.groupId),
@@ -623,8 +649,8 @@ export class SemanticSearchService {
         _semanticScore: score?.semanticScore,
       };
     });
-    const hasMore = afterCursor.length > pageCandidates.length;
-    const last = pageCandidates.at(-1);
+    const hasMore: boolean = afterCursor.length > pageCandidates.length;
+    const last: RankedCandidate | undefined = pageCandidates.at(-1);
     const nextCursor: MessagePageCursor | undefined =
       hasMore && last
         ? {

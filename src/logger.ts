@@ -7,8 +7,8 @@ export type Logger = pino.Logger;
 let _rootLogger: Logger | undefined;
 
 function createRootLogger(): Logger {
-  const logDir = process.env.LOG_DIR || './logs';
-  const serviceName = process.env.SERVICE_NAME || 'default';
+  const logDir: string = process.env.LOG_DIR || './logs';
+  const serviceName: string = process.env.SERVICE_NAME || 'default';
   const logLevel = (process.env.LOG_LEVEL ?? 'info') as pino.Level;
 
   const streams: pino.StreamEntry[] = [{ level: logLevel, stream: process.stdout }];
@@ -19,16 +19,16 @@ function createRootLogger(): Logger {
   // canonical fallback and is still collected by Docker.
   try {
     mkdirSync(logDir, { recursive: true });
-    const logFile = join(logDir, `${serviceName}.log`);
-    const fd = openSync(logFile, 'a');
+    const logFile: string = join(logDir, `${serviceName}.log`);
+    const fd: number = openSync(logFile, 'a');
     closeSync(fd);
-    const fileStream = createWriteStream(logFile, { flags: 'a' });
+    const fileStream: ReturnType<typeof createWriteStream> = createWriteStream(logFile, { flags: 'a' });
     fileStream.on('error', (error) => {
       process.stderr.write(`[logger] file output disabled: ${error.message}\n`);
     });
     streams.push({ level: logLevel, stream: fileStream });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+  } catch (error: unknown) {
+    const message: string = error instanceof Error ? error.message : String(error);
     process.stderr.write(`[logger] file output unavailable; using stdout only: ${message}\n`);
   }
 

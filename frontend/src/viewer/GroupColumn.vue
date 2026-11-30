@@ -12,11 +12,11 @@ const emit = defineEmits<{
 
 const draggedGroupId = ref<string | null>(null);
 const dropTarget = ref<{ groupId: string; position: 'before' | 'after' } | null>(null);
-const filterText = ref('');
-const showFilter = computed(() => props.groups.length >= 6);
-const isFiltering = computed(() => Boolean(filterText.value.trim()));
-const filteredGroups = computed(() => {
-  const q = filterText.value.trim().toLowerCase();
+const filterText = ref<string>('');
+const showFilter = computed<boolean>(() => props.groups.length >= 6);
+const isFiltering = computed<boolean>(() => Boolean(filterText.value.trim()));
+const filteredGroups = computed<Group[]>(() => {
+  const q: string = filterText.value.trim().toLowerCase();
   if (!q) return props.groups;
   return props.groups.filter((g) => g.name.toLowerCase().includes(q) || g.groupId.toLowerCase().includes(q));
 });
@@ -42,30 +42,31 @@ function onDragStart(event: DragEvent, groupId: string): void {
 }
 
 function onDragOver(event: DragEvent, groupId: string): void {
-  const dragged = draggedGroupId.value;
+  const dragged: string | null = draggedGroupId.value;
   if (!dragged || dragged === groupId) return;
   const row = event.currentTarget as HTMLElement | null;
-  const rect = row?.getBoundingClientRect();
-  const position = rect && event.clientY > rect.top + rect.height / 2 ? 'after' : 'before';
+  const rect: DOMRect | undefined = row?.getBoundingClientRect();
+  const position: 'before' | 'after' =
+    rect && event.clientY > rect.top + rect.height / 2 ? 'after' : 'before';
   dropTarget.value = { groupId, position };
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
 }
 
 function onDrop(groupId: string): void {
-  const dragged = draggedGroupId.value;
-  const target = dropTarget.value;
+  const dragged: string | null = draggedGroupId.value;
+  const target: typeof dropTarget.value = dropTarget.value;
   draggedGroupId.value = null;
   dropTarget.value = null;
   if (!dragged || dragged === groupId) return;
 
-  const groupIds = props.groups.map((group) => group.groupId);
-  const sourceIndex = groupIds.indexOf(dragged);
+  const groupIds: string[] = props.groups.map((group) => group.groupId);
+  const sourceIndex: number = groupIds.indexOf(dragged);
   if (sourceIndex < 0) return;
   groupIds.splice(sourceIndex, 1);
 
-  const targetIndex = groupIds.indexOf(groupId);
+  const targetIndex: number = groupIds.indexOf(groupId);
   if (targetIndex < 0) return;
-  const insertIndex = target?.position === 'after' ? targetIndex + 1 : targetIndex;
+  const insertIndex: number = target?.position === 'after' ? targetIndex + 1 : targetIndex;
   groupIds.splice(insertIndex, 0, dragged);
   emit('reorder', groupIds);
 }

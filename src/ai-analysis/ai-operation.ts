@@ -10,7 +10,11 @@ export function resolveConversationPromptOperation(
   timezone: string,
 ): ConversationOperationKind {
   if (kind === 'summary') return 'summary';
-  const range = resolveQuestionHistoryRange(question, toDate, timezone);
+  const range: ReturnType<typeof resolveQuestionHistoryRange> = resolveQuestionHistoryRange(
+    question,
+    toDate,
+    timezone,
+  );
   return range?.kind === 'approved' &&
     isConversationSummaryQuestion(question ?? '') &&
     !isConversationSenderQuestion(question ?? '')

@@ -1,10 +1,10 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 
 /** Keep voice conversion substantially below the generic proxy body limit. */
-export const MAX_AMR_INPUT_BYTES = 16 * 1024 * 1024;
-export const MAX_MP3_OUTPUT_BYTES = 32 * 1024 * 1024;
-export const AMR_TRANSCODE_TIMEOUT_MS = 30_000;
-export const MAX_CONCURRENT_AMR_TRANSCODES = 2;
+export const MAX_AMR_INPUT_BYTES: number = 16 * 1024 * 1024;
+export const MAX_MP3_OUTPUT_BYTES: number = 32 * 1024 * 1024;
+export const AMR_TRANSCODE_TIMEOUT_MS = 30_000 satisfies number;
+export const MAX_CONCURRENT_AMR_TRANSCODES = 2 satisfies number;
 
 export type AmrTranscodeErrorCode =
   | 'AMR_INPUT_TOO_LARGE'
@@ -39,7 +39,7 @@ export interface AmrTranscodeOptions {
   maxOutputBytes?: number;
 }
 
-let activeTranscodes = 0;
+let activeTranscodes: number = 0;
 
 function safeTimeoutMs(value: number | undefined): number {
   return value !== undefined && Number.isFinite(value) && value > 0 ? value : AMR_TRANSCODE_TIMEOUT_MS;
@@ -62,7 +62,7 @@ function killProcess(child: ReturnType<typeof spawn>): void {
 /** Spawn ffmpeg with stdin/stdout pipes only; no shell or temporary files. */
 export const runFfmpegAmrToMp3: AmrTranscodeRunner = (input, { signal, maxOutputBytes }) =>
   new Promise<Buffer>((resolve, reject) => {
-    const child = spawn(
+    const child: ChildProcessWithoutNullStreams = spawn(
       'ffmpeg',
       [
         '-hide_banner',
@@ -90,8 +90,8 @@ export const runFfmpegAmrToMp3: AmrTranscodeRunner = (input, { signal, maxOutput
     );
 
     const chunks: Buffer[] = [];
-    let totalBytes = 0;
-    let settled = false;
+    let totalBytes: number = 0;
+    let settled: boolean = false;
     let pendingError: AmrTranscodeError | undefined;
 
     const cleanup = (): void => {
@@ -114,7 +114,7 @@ export const runFfmpegAmrToMp3: AmrTranscodeRunner = (input, { signal, maxOutput
 
     child.stdout.on('data', (chunk: Buffer | Uint8Array) => {
       if (settled) return;
-      const output = Buffer.from(chunk);
+      const output: Buffer<ArrayBuffer> = Buffer.from(chunk);
       totalBytes += output.length;
       if (totalBytes > maxOutputBytes) {
         requestStop(new AmrTranscodeError('AMR_OUTPUT_TOO_LARGE', 'Converted audio exceeds the size limit'));
@@ -172,13 +172,13 @@ export async function transcodeAmrToMp3(input: Buffer, options: AmrTranscodeOpti
   }
 
   activeTranscodes += 1;
-  const timeoutMs = safeTimeoutMs(options.timeoutMs);
-  const maxOutputBytes = safeOutputLimit(options.maxOutputBytes);
-  const runner = options.runner ?? runFfmpegAmrToMp3;
-  const controller = new AbortController();
-  let timedOut = false;
+  const timeoutMs: number = safeTimeoutMs(options.timeoutMs);
+  const maxOutputBytes: number = safeOutputLimit(options.maxOutputBytes);
+  const runner: AmrTranscodeRunner = options.runner ?? runFfmpegAmrToMp3;
+  const controller: AbortController = new AbortController();
+  let timedOut: boolean = false;
   let timeout: ReturnType<typeof setTimeout> | undefined;
-  let slotReleased = false;
+  let slotReleased: boolean = false;
   const releaseSlot = (): void => {
     if (slotReleased) return;
     slotReleased = true;
@@ -200,7 +200,7 @@ export async function transcodeAmrToMp3(input: Buffer, options: AmrTranscodeOpti
         reject(new AmrTranscodeError('AMR_TRANSCODE_TIMEOUT', 'AMR audio conversion timed out'));
       }, timeoutMs);
     });
-    const output = await Promise.race([runnerPromise, timeoutPromise]);
+    const output: Buffer<ArrayBufferLike> = await Promise.race([runnerPromise, timeoutPromise]);
     if (output.length > maxOutputBytes) {
       throw new AmrTranscodeError('AMR_OUTPUT_TOO_LARGE', 'Converted audio exceeds the size limit');
     }
@@ -208,7 +208,7 @@ export async function transcodeAmrToMp3(input: Buffer, options: AmrTranscodeOpti
       throw new AmrTranscodeError('AMR_TRANSCODE_FAILED', 'AMR audio conversion failed');
     }
     return output;
-  } catch (error) {
+  } catch (error: unknown) {
     if (timedOut) {
       // Return the timeout to HTTP immediately, but hold the slot until the
       // runner settles so an abort-ignoring child cannot exceed the gate.

@@ -28,20 +28,20 @@ export interface SearchHighlightSource {
 
 // Keep this wire-format delimiter in one place for exact quote offset
 // projection. The fallback path below still handles old/malformed envelopes.
-const QUOTE_SEPARATOR = '」\n- - - - - - - - - - - - - - -\n';
-const QUOTE_SENDER_PREFIX_RE = /^@([^:：]{1,80})[:：]/u;
-const QUOTE_VISIBLE_SENDER_PREFIX_RE = /^「(@[^:：]{1,80})[:：]/u;
+const QUOTE_SEPARATOR = '」\n- - - - - - - - - - - - - - -\n' satisfies string;
+const QUOTE_SENDER_PREFIX_RE: RegExp = /^@([^:：]{1,80})[:：]/u;
+const QUOTE_VISIBLE_SENDER_PREFIX_RE: RegExp = /^「(@[^:：]{1,80})[:：]/u;
 
 /** Return the nested quote's raw source region, when the envelope is intact. */
 export function quoteChildSource(
   source: SearchHighlightSource | undefined,
 ): SearchHighlightSource | undefined {
   if (!source?.rawText) return undefined;
-  const separatorIndex = source.rawText.lastIndexOf(QUOTE_SEPARATOR);
+  const separatorIndex: number = source.rawText.lastIndexOf(QUOTE_SEPARATOR);
   if (separatorIndex <= 0) return undefined;
-  const quotedSection = source.rawText.slice(1, separatorIndex);
-  const senderPrefixLength = QUOTE_SENDER_PREFIX_RE.exec(quotedSection)?.[0].length ?? 0;
-  const childStart = 1 + senderPrefixLength;
+  const quotedSection: string = source.rawText.slice(1, separatorIndex);
+  const senderPrefixLength: number = QUOTE_SENDER_PREFIX_RE.exec(quotedSection)?.[0].length ?? 0;
+  const childStart: number = 1 + senderPrefixLength;
   if (childStart > separatorIndex) return undefined;
   return {
     rawText: source.rawText.slice(childStart, separatorIndex),
@@ -99,7 +99,7 @@ export function projectContentHighlights(
   // unrelated quote levels.
   let sourceRange: { start: number; end: number } | undefined;
   if (source?.rawText) {
-    const localStart =
+    const localStart: number | undefined =
       source.rawText === value
         ? 0
         : source.rawText.endsWith(value)
@@ -136,9 +136,9 @@ export function projectContentHighlights(
   const projected: SearchHighlight[] = [];
   for (const highlight of highlights) {
     if (highlight.field !== 'content' || !highlight.matchedText) continue;
-    let cursor = 0;
+    let cursor: number = 0;
     while (cursor <= value.length - highlight.matchedText.length) {
-      const start = value.indexOf(highlight.matchedText, cursor);
+      const start: number = value.indexOf(highlight.matchedText, cursor);
       if (start < 0) break;
       projected.push({
         ...highlight,
@@ -157,7 +157,7 @@ function normalizedRanges(
   field: SearchHighlight['field'],
 ): NormalizedRange[] {
   if (!value || !highlights?.length) return [];
-  const ranges = highlights
+  const ranges: { start: number; end: number }[] = highlights
     .filter((highlight) => highlight.field === field)
     .map((highlight) => ({
       start: Math.max(0, Math.min(value.length, Math.floor(highlight.start))),
@@ -167,7 +167,7 @@ function normalizedRanges(
     .sort((left, right) => left.start - right.start || left.end - right.end);
   const merged: NormalizedRange[] = [];
   for (const range of ranges) {
-    const previous = merged.at(-1);
+    const previous: NormalizedRange | undefined = merged.at(-1);
     if (previous && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
     else merged.push(range);
   }
@@ -181,10 +181,10 @@ export function highlightTextParts(
   field: SearchHighlight['field'],
 ): HighlightTextPart[] {
   if (!value) return [];
-  const ranges = normalizedRanges(value, highlights, field);
+  const ranges: NormalizedRange[] = normalizedRanges(value, highlights, field);
   if (!ranges.length) return [{ text: value, highlighted: false }];
   const parts: HighlightTextPart[] = [];
-  let cursor = 0;
+  let cursor: number = 0;
   for (const range of ranges) {
     if (range.start > cursor) parts.push({ text: value.slice(cursor, range.start), highlighted: false });
     parts.push({ text: value.slice(Math.max(cursor, range.start), range.end), highlighted: true });
@@ -205,11 +205,11 @@ export function highlightSenderParts(
   senderUid: string | null | undefined,
   highlights: readonly SearchHighlight[] | undefined,
 ): HighlightTextPart[] {
-  const name = senderName || '';
-  const uid = senderUid || '';
-  const nameParts = highlightTextParts(name, highlights, 'senderName');
-  const uidParts = highlightTextParts(uid, highlights, 'senderUid');
-  const uidHighlighted = uidParts.some((part) => part.highlighted);
+  const name: string = senderName || '';
+  const uid: string = senderUid || '';
+  const nameParts: HighlightTextPart[] = highlightTextParts(name, highlights, 'senderName');
+  const uidParts: HighlightTextPart[] = highlightTextParts(uid, highlights, 'senderUid');
+  const uidHighlighted: boolean = uidParts.some((part) => part.highlighted);
   if (!name) return uidParts;
   if (!uid || !uidHighlighted) return nameParts;
   return [...nameParts, { text: ' (', highlighted: false }, ...uidParts, { text: ')', highlighted: false }];
@@ -229,8 +229,8 @@ export function highlightWeiboSegments(
   highlights: readonly SearchHighlight[] | undefined,
 ): HighlightedWeiboSegment[] {
   if (!value) return [];
-  const ranges = normalizedRanges(value, highlights, 'content');
-  const segments = parseWeiboEmojiSegmentsWithRanges(value);
+  const ranges: NormalizedRange[] = normalizedRanges(value, highlights, 'content');
+  const segments: RangedWeiboEmojiSegment[] = parseWeiboEmojiSegmentsWithRanges(value);
   if (!ranges.length) {
     return segments.map(({ sourceStart: _start, sourceEnd: _end, ...segment }) => ({
       ...segment,
@@ -239,21 +239,21 @@ export function highlightWeiboSegments(
   }
   const result: HighlightedWeiboSegment[] = [];
   for (const segment of segments) {
-    const matching = ranges.filter((range) => overlaps(segment, range));
+    const matching: NormalizedRange[] = ranges.filter((range) => overlaps(segment, range));
     if (
       !matching.length ||
       segment.href ||
       segment.img ||
       segment.text.length !== segment.sourceEnd - segment.sourceStart
     ) {
-      const { sourceStart: _start, sourceEnd: _end, ...plain } = segment;
+      const { sourceStart: _start, sourceEnd: _end, ...plain }: RangedWeiboEmojiSegment = segment;
       result.push({ ...plain, highlighted: matching.length > 0 });
       continue;
     }
-    let cursor = segment.sourceStart;
+    let cursor: number = segment.sourceStart;
     for (const range of matching) {
-      const start = Math.max(segment.sourceStart, range.start);
-      const end = Math.min(segment.sourceEnd, range.end);
+      const start: number = Math.max(segment.sourceStart, range.start);
+      const end: number = Math.min(segment.sourceEnd, range.end);
       if (start > cursor) result.push({ text: value.slice(cursor, start), highlighted: false });
       if (end > start) result.push({ text: value.slice(start, end), highlighted: true });
       cursor = Math.max(cursor, end);

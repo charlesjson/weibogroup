@@ -15,8 +15,9 @@ import {
   vector,
   check,
   type AnyPgColumn,
+  type AnyPgTable,
 } from 'drizzle-orm/pg-core';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { messageIdOrderExpr } from './message-order.js';
 import { senderBigrams } from './text-search.js';
 import { legacyQuoteVisibleTextSql } from './quote-index.js';
@@ -29,14 +30,16 @@ import { WEIBO_AUDIO_FID_MARKER } from '../types.js';
 // PostgreSQL B-tree entries cannot contain arbitrarily long text values. The
 // lookup indexes use this bounded prefix and query code keeps the original
 // exact/prefix predicate as the correctness filter.
-export const MESSAGE_TEXT_INDEX_PREFIX_LENGTH = 256;
+export const MESSAGE_TEXT_INDEX_PREFIX_LENGTH = 256 satisfies number;
 
 // Field names are camelCase and map to the existing snake_case columns, so
 // `db.select()` results keep the camelCase keys the API/frontend already read.
 // Integer flags (enabled/tracked/verified/isSystem) stay plain numbers (0/1) —
 // NOT { mode: 'boolean' } — to preserve the exact return shapes consumers expect.
 
-const pgBytea = <TName extends string>(dbName: TName) =>
+const pgBytea = <TName extends string>(
+  dbName: TName,
+): ReturnType<ReturnType<typeof customType<{ data: Buffer; driverData: Buffer }>>> =>
   customType<{ data: Buffer; driverData: Buffer }>({
     dataType() {
       return 'bytea';
@@ -62,7 +65,7 @@ export const appUsers = pgTable(
     check('app_users_status_check', sql`${t.status} in ('pending', 'active', 'disabled')`),
     check('app_users_active_password_check', sql`${t.status} = 'pending' or ${t.passwordHash} is not null`),
   ],
-);
+) satisfies AnyPgTable;
 
 export const externalIdentities = pgTable(
   'external_identities',
@@ -75,7 +78,7 @@ export const externalIdentities = pgTable(
     createdAt: integer('created_at').notNull(),
   },
   (t) => [primaryKey({ columns: [t.issuer, t.subject] }), index('idx_external_identities_user').on(t.userId)],
-);
+) satisfies AnyPgTable;
 
 export interface LlmProviderProfileRecord {
   baseUrl: string;
@@ -110,7 +113,7 @@ export const llmSavedProfiles = pgTable(
       sql`${t.protocol} in ('chat-completions', 'responses', 'anthropic-messages')`,
     ),
   ],
-);
+) satisfies AnyPgTable;
 
 export const llmSettings = pgTable(
   'llm_settings',
@@ -135,7 +138,7 @@ export const llmSettings = pgTable(
       name: 'llm_settings_active_profile_fk',
     }).onDelete('set null'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const aiPromptProfiles = pgTable(
   'ai_prompt_profiles',
@@ -164,7 +167,7 @@ export const aiPromptProfiles = pgTable(
       name: 'ai_prompt_profiles_owner_fk',
     }).onDelete('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const aiAnalysisJobs = pgTable(
   'ai_analysis_jobs',
@@ -246,7 +249,7 @@ export const aiAnalysisJobs = pgTable(
       .onUpdate('cascade')
       .onDelete('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const aiSummarySchedules = pgTable(
   'ai_summary_schedules',
@@ -288,7 +291,7 @@ export const aiSummarySchedules = pgTable(
       .onUpdate('cascade')
       .onDelete('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const aiSummaryScheduleRuns = pgTable(
   'ai_summary_schedule_runs',
@@ -326,7 +329,7 @@ export const aiSummaryScheduleRuns = pgTable(
       name: 'ai_summary_schedule_runs_job_fk',
     }).onDelete('set null'),
   ],
-);
+) satisfies AnyPgTable;
 
 /** Telegram chat -> default Weibo group used by /ask and /daily. */
 export const telegramAiScopes = pgTable(
@@ -363,7 +366,7 @@ export const telegramAiScopes = pgTable(
       .onUpdate('cascade')
       .onDelete('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 /** Durable outbox for AI answers and summaries delivered to chat platforms. */
 export const aiJobPublications = pgTable(
@@ -409,7 +412,7 @@ export const aiJobPublications = pgTable(
       name: 'ai_job_publications_owner_fk',
     }).onDelete('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const userSessions = pgTable(
   'user_sessions',
@@ -431,7 +434,7 @@ export const userSessions = pgTable(
       name: 'user_sessions_user_fk',
     }).onDelete('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const securityAuditEvents = pgTable(
   'security_audit_events',
@@ -463,7 +466,7 @@ export const securityAuditEvents = pgTable(
       name: 'security_audit_target_user_fk',
     }).onDelete('set null'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const apiTokens = pgTable(
   'api_tokens',
@@ -493,7 +496,7 @@ export const apiTokens = pgTable(
       name: 'api_tokens_owner_user_fk',
     }),
   ],
-);
+) satisfies AnyPgTable;
 
 export const apiTokenAuditLogs = pgTable(
   'api_token_audit_logs',
@@ -520,7 +523,7 @@ export const apiTokenAuditLogs = pgTable(
       name: 'api_token_audit_token_fk',
     }).onDelete('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const accounts = pgTable(
   'accounts',
@@ -552,7 +555,7 @@ export const accounts = pgTable(
       .where(sql`${t.configId} is not null`),
     foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'accounts_owner_user_fk' }),
   ],
-);
+) satisfies AnyPgTable;
 
 // Onboarding hand-off between the viewer (creates a request) and the collector
 // (drives the browser login). The collector owns Playwright + the profiles
@@ -603,7 +606,7 @@ export const accountOnboardingSessions = pgTable(
       .onUpdate('cascade')
       .onDelete('set null'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const groups = pgTable(
   'groups',
@@ -627,7 +630,7 @@ export const groups = pgTable(
       .onUpdate('cascade')
       .onDelete('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const groupReadPositions = pgTable(
   'group_read_positions',
@@ -650,7 +653,7 @@ export const groupReadPositions = pgTable(
       .onDelete('cascade')
       .onUpdate('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 /** Exact visible-message count, maintained transactionally by a message trigger. */
 export const groupMessageCounts = pgTable(
@@ -670,7 +673,7 @@ export const groupMessageCounts = pgTable(
       .onDelete('cascade')
       .onUpdate('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const users = pgTable(
   'users',
@@ -694,7 +697,7 @@ export const users = pgTable(
       .onUpdate('cascade')
       .onDelete('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 /** Durable per-group sender counters used by the Admin user-statistics view. */
 export const userMessageStats = pgTable(
@@ -718,7 +721,7 @@ export const userMessageStats = pgTable(
       .onUpdate('cascade')
       .onDelete('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const messages = pgTable(
   'messages',
@@ -844,9 +847,9 @@ export const messages = pgTable(
       )
       .where(sql`${t.content} LIKE '「%'`),
     ...Array.from({ length: 11 }, (_, depth) => {
-      let node = sql`${t.quote}`;
-      for (let index = 0; index < depth; index += 1) node = sql`${node}->'nested'`;
-      const quotedContent = sql`${node}->>'quotedContent'`;
+      let node: SQL<unknown> = sql`${t.quote}`;
+      for (let index: number = 0; index < depth; index += 1) node = sql`${node}->'nested'`;
+      const quotedContent: SQL<unknown> = sql`${node}->>'quotedContent'`;
       return index(`idx_messages_quote_content_depth_${depth}_search`)
         .on(
           t.accountId,
@@ -859,9 +862,9 @@ export const messages = pgTable(
     // prefix. Keep that fallback in a tiny partial index so it never scans all
     // quote-bearing messages.
     ...Array.from({ length: 11 }, (_, depth) => {
-      let node = sql`${t.quote}`;
-      for (let index = 0; index < depth; index += 1) node = sql`${node}->'nested'`;
-      const quotedContent = sql`${node}->>'quotedContent'`;
+      let node: SQL<unknown> = sql`${t.quote}`;
+      for (let index: number = 0; index < depth; index += 1) node = sql`${node}->'nested'`;
+      const quotedContent: SQL<unknown> = sql`${node}->>'quotedContent'`;
       return index(`idx_messages_quote_content_depth_${depth}_truncated_search`)
         .on(
           t.accountId,
@@ -882,7 +885,7 @@ export const messages = pgTable(
       .onUpdate('cascade')
       .onDelete('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 // Derived quote links must not hold the message/outbox acquisition transaction.
 // Re-enqueue increments revision so an older repair cannot erase newer work.
@@ -908,7 +911,7 @@ export const quoteRepairJobs = pgTable(
       .onUpdate('cascade')
       .onDelete('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const messageEmbeddings = pgTable(
   'message_embeddings',
@@ -941,7 +944,7 @@ export const messageEmbeddings = pgTable(
       .onUpdate('cascade')
       .onDelete('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const messageAssets = pgTable(
   'message_assets',
@@ -975,7 +978,7 @@ export const messageAssets = pgTable(
       .onUpdate('cascade')
       .onDelete('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const historyJobs = pgTable(
   'history_jobs',
@@ -1036,7 +1039,7 @@ export const historyJobs = pgTable(
       .onUpdate('cascade')
       .onDelete('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 // Exclusive per-account collector ownership (F1). One row per account; a worker
 // may only drive an account's browser profile while it holds an unexpired lease.
@@ -1048,7 +1051,7 @@ export const accountLeases = pgTable('account_leases', {
   expiresAt: integer('expires_at').notNull(),
   acquiredAt: integer('acquired_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
-});
+}) satisfies AnyPgTable;
 
 // Viewer-to-collector acquisition handoff. Partial active-command uniqueness is
 // defined in migration 0020 because Drizzle schema indexes do not model it here.
@@ -1079,7 +1082,7 @@ export const crawlCommands = pgTable(
       .onUpdate('cascade')
       .onDelete('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const workerHeartbeats = pgTable('worker_heartbeats', {
   workerKey: text('worker_key').primaryKey(),
@@ -1093,7 +1096,7 @@ export const workerHeartbeats = pgTable('worker_heartbeats', {
   externalRequestsPending: integer('external_requests_pending').notNull().default(0),
   countersJson: jsonb('counters_json'),
   updatedAt: integer('updated_at').notNull(),
-});
+}) satisfies AnyPgTable;
 
 export const crawlSessions = pgTable(
   'crawl_sessions',
@@ -1126,7 +1129,7 @@ export const crawlSessions = pgTable(
       .onUpdate('cascade')
       .onDelete('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const userProfiles = pgTable(
   'user_profiles',
@@ -1157,7 +1160,7 @@ export const userProfiles = pgTable(
     updatedAt: integer('updated_at').notNull(),
   },
   (t) => [index('idx_user_profiles_screen_name').on(t.screenName)],
-);
+) satisfies AnyPgTable;
 
 export const groupMembers = pgTable(
   'group_members',
@@ -1179,7 +1182,7 @@ export const groupMembers = pgTable(
       .onUpdate('cascade')
       .onDelete('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const proxyCache = pgTable(
   'proxy_cache',
@@ -1190,7 +1193,7 @@ export const proxyCache = pgTable(
     expiresAt: integer('expires_at'),
   },
   (t) => [index('idx_proxy_cache_expires').on(t.expiresAt)],
-);
+) satisfies AnyPgTable;
 
 /**
  * Emoji images discovered in legacy Weibo message content.
@@ -1216,7 +1219,7 @@ export const weiboEmojiAssets = pgTable(
     ),
     check('weibo_emoji_assets_content_type_check', sql`${t.contentType} in ('image/png', 'image/gif')`),
   ],
-);
+) satisfies AnyPgTable;
 
 export const notificationChannels = pgTable(
   'notification_channels',
@@ -1243,7 +1246,7 @@ export const notificationChannels = pgTable(
       name: 'notification_channels_owner_user_fk',
     }),
   ],
-);
+) satisfies AnyPgTable;
 
 export const telegramBots = pgTable(
   'telegram_bots',
@@ -1272,7 +1275,7 @@ export const telegramBots = pgTable(
       name: 'telegram_bots_owner_user_fk',
     }),
   ],
-);
+) satisfies AnyPgTable;
 
 export const discordConfigs = pgTable(
   'discord_configs',
@@ -1302,7 +1305,7 @@ export const discordConfigs = pgTable(
       name: 'discord_configs_owner_user_fk',
     }),
   ],
-);
+) satisfies AnyPgTable;
 
 // ── Outbox / queue tables (DB-driven alert pipeline) ───────────────────────
 
@@ -1332,7 +1335,7 @@ export const alertEvents = pgTable(
       .onUpdate('cascade')
       .onDelete('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const pushTargets = pgTable(
   'push_targets',
@@ -1371,7 +1374,7 @@ export const pushTargets = pgTable(
       name: 'push_targets_channel_scope_fk',
     }).onUpdate('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const whitelistGrants = pgTable(
   'whitelist_grants',
@@ -1417,7 +1420,7 @@ export const whitelistGrants = pgTable(
       name: 'whitelist_grants_channel_scope_fk',
     }).onUpdate('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const authCodes = pgTable(
   'auth_codes',
@@ -1437,7 +1440,7 @@ export const authCodes = pgTable(
     index('idx_auth_codes_owner').on(t.ownerUserId, t.id),
     foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'auth_codes_owner_user_fk' }),
   ],
-);
+) satisfies AnyPgTable;
 
 export const monitorRules = pgTable(
   'monitor_rules',
@@ -1468,7 +1471,7 @@ export const monitorRules = pgTable(
       name: 'monitor_rules_owner_user_fk',
     }),
   ],
-);
+) satisfies AnyPgTable;
 
 /**
  * Delivery routes are intentionally separate from monitor conditions. A rule
@@ -1510,7 +1513,7 @@ export const monitorRuleDestinations = pgTable(
       .onUpdate('cascade')
       .onDelete('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const ruleHits = pgTable(
   'rule_hits',
@@ -1548,7 +1551,7 @@ export const ruleHits = pgTable(
       .onUpdate('cascade')
       .onDelete('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const pushJobs = pgTable(
   'push_jobs',
@@ -1605,7 +1608,7 @@ export const pushJobs = pgTable(
       name: 'push_jobs_channel_scope_fk',
     }).onUpdate('cascade'),
   ],
-);
+) satisfies AnyPgTable;
 
 export const activityLogs = pgTable(
   'activity_logs',
@@ -1631,7 +1634,7 @@ export const activityLogs = pgTable(
       name: 'activity_logs_owner_user_fk',
     }),
   ],
-);
+) satisfies AnyPgTable;
 
 /** Collector handoff for a single owned post. Expired leases cannot publish results. */
 export const postReads = pgTable(
@@ -1656,4 +1659,4 @@ export const postReads = pgTable(
       .where(sql`${t.status} in ('pending','running')`),
     index('idx_post_reads_expiry').on(t.expiresAt),
   ],
-);
+) satisfies AnyPgTable;

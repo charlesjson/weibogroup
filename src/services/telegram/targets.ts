@@ -28,40 +28,42 @@ export interface ResolvedTarget {
 }
 
 // Telegram usernames: start with a letter, 5–32 chars total, [A-Za-z0-9_].
-const USERNAME_BODY = '[A-Za-z][A-Za-z0-9_]{4,31}';
-const TME_LINK = new RegExp(`(?:https?:\\/\\/)?(?:t(?:elegram)?\\.me)\\/(\\S+)`, 'i');
-const AT_USERNAME = new RegExp(`@(${USERNAME_BODY})`);
+const USERNAME_BODY = '[A-Za-z][A-Za-z0-9_]{4,31}' satisfies string;
+const TME_LINK: RegExp = new RegExp(`(?:https?:\\/\\/)?(?:t(?:elegram)?\\.me)\\/(\\S+)`, 'i');
+const AT_USERNAME: RegExp = new RegExp(`@(${USERNAME_BODY})`);
 
-const INVITE_WARNING = '邀请链接不能作为推送目标：先把 Bot 加入该群/频道，再用其数字 chat id';
-const UNKNOWN_WARNING = '无法识别为频道/群/chat id（推送给用户需填数字 id，且对方需先 /start 这个 Bot）';
+const INVITE_WARNING =
+  '邀请链接不能作为推送目标：先把 Bot 加入该群/频道，再用其数字 chat id' satisfies string;
+const UNKNOWN_WARNING =
+  '无法识别为频道/群/chat id（推送给用户需填数字 id，且对方需先 /start 这个 Bot）' satisfies string;
 
 /** Resolve a single line to a deliverable target. */
 export function resolveChatTarget(raw: string): ResolvedTarget {
-  const trimmed = raw.trim();
+  const trimmed: string = raw.trim();
   if (!trimmed) return { raw, chatId: null, kind: 'empty' };
 
   // 1) A t.me link anywhere wins (covers "label (from t.me/x)").
-  const link = trimmed.match(TME_LINK);
+  const link: RegExpMatchArray | null = trimmed.match(TME_LINK);
   if (link) {
-    const path = link[1].replace(/[)\]>"'.,;]+$/, ''); // strip trailing punctuation like ")"
-    const firstSegment = path.split(/[/?#]/)[0];
+    const path: string = link[1].replace(/[)\]>"'.,;]+$/, ''); // strip trailing punctuation like ")"
+    const firstSegment: string = path.split(/[/?#]/)[0];
     if (firstSegment.startsWith('+') || /^joinchat$/i.test(firstSegment)) {
       return { raw, chatId: null, kind: 'invite', warning: INVITE_WARNING };
     }
-    const name = firstSegment.replace(/^@/, '');
+    const name: string = firstSegment.replace(/^@/, '');
     if (name) return { raw, chatId: `@${name}`, kind: 'username' };
   }
 
   // 2) An explicit @username anywhere (e.g. "label <@name>" / "label - @name").
-  const at = trimmed.match(AT_USERNAME);
+  const at: RegExpMatchArray | null = trimmed.match(AT_USERNAME);
   if (at) return { raw, chatId: `@${at[1]}`, kind: 'username' };
 
   // 3) The whole line (ignoring surrounding spaces) is numeric → a chat id.
-  const compact = trimmed.replace(/\s+/g, '');
+  const compact: string = trimmed.replace(/\s+/g, '');
   if (/^-?\d+$/.test(compact)) return { raw, chatId: compact, kind: 'numeric' };
 
   // 4) A numeric id embedded in a label, e.g. "客服 -1001234567890".
-  const embedded = trimmed.match(/-?\d{6,}/);
+  const embedded: RegExpMatchArray | null = trimmed.match(/-?\d{6,}/);
   if (embedded) return { raw, chatId: embedded[0], kind: 'numeric' };
 
   return { raw, chatId: null, kind: 'unknown', warning: UNKNOWN_WARNING };
@@ -72,7 +74,7 @@ export function resolveChatTarget(raw: string): ResolvedTarget {
  * per-line resolution (for UI preview / warnings).
  */
 export function resolveTargets(lines: string[]): { targets: string[]; resolved: ResolvedTarget[] } {
-  const resolved = lines.map(resolveChatTarget);
+  const resolved: ResolvedTarget[] = lines.map(resolveChatTarget);
   const seen = new Set<string>();
   const targets: string[] = [];
   for (const item of resolved) {

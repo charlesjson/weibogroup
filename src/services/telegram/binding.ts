@@ -37,7 +37,7 @@ export type TelegramBindingResult =
   | { ok: false; reason: 'missing_chat' | 'missing_code' | 'invalid' | 'expired' };
 
 export function telegramBindingChatType(chat?: TelegramBindingChat): string {
-  const type = chat?.type || '';
+  const type: string = chat?.type || '';
   if (type === 'private') return 'user';
   if (type === 'group' || type === 'supergroup') return 'group';
   if (type === 'channel') return 'channel';
@@ -54,20 +54,21 @@ export function telegramBindingDisplayName(chat?: TelegramBindingChat): string {
 }
 
 export async function bindTelegramChat(input: TelegramBindingInput): Promise<TelegramBindingResult> {
-  const code = normalizeAuthCode(input.rawCode);
+  const code: string = normalizeAuthCode(input.rawCode);
   if (!code) return { ok: false, reason: 'missing_code' };
   if (input.chat?.id == null) return { ok: false, reason: 'missing_chat' };
 
-  const chatId = String(input.chat.id);
-  const chatType = telegramBindingChatType(input.chat);
-  const displayName = telegramBindingDisplayName(input.chat);
-  const username = input.chat.username ? '@' + input.chat.username : '';
-  const actorId = input.actor?.id != null ? String(input.actor.id) : '';
-  const userId = chatType === 'channel' ? '' : actorId;
-  const userName = input.actor?.username || '';
-  const bot = await input.db.telegram.getTelegramBotById(input.botId, input.ownerUserId);
+  const chatId: string = String(input.chat.id);
+  const chatType: string = telegramBindingChatType(input.chat);
+  const displayName: string = telegramBindingDisplayName(input.chat);
+  const username: string = input.chat.username ? '@' + input.chat.username : '';
+  const actorId: string = input.actor?.id != null ? String(input.actor.id) : '';
+  const userId: string = chatType === 'channel' ? '' : actorId;
+  const userName: string = input.actor?.username || '';
+  const bot: Awaited<ReturnType<typeof input.db.telegram.getTelegramBotById>> =
+    await input.db.telegram.getTelegramBotById(input.botId, input.ownerUserId);
   if (!bot) return { ok: false, reason: 'invalid' };
-  const ownerUserId = bot.ownerUserId;
+  const ownerUserId: string = bot.ownerUserId;
 
   await input.db.targets.upsertTarget({
     ownerUserId,
@@ -80,7 +81,7 @@ export async function bindTelegramChat(input: TelegramBindingInput): Promise<Tel
     source: 'bot',
   });
 
-  const result = await redeemAuthCode(input.db, {
+  const result: Awaited<ReturnType<typeof redeemAuthCode>> = await redeemAuthCode(input.db, {
     ownerUserId,
     code,
     platform: 'telegram',

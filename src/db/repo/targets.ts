@@ -24,7 +24,7 @@ export class TargetsRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
   async upsertTarget(input: TargetInput): Promise<{ id: number }> {
-    const [row] = await this.db
+    const [row]: { id: number }[] = await this.db
       .insert(pushTargets)
       .values({
         ownerUserId: input.ownerUserId,
@@ -74,7 +74,7 @@ export class TargetsRepo {
     if (filters.channelConfigId != null) where.push(eq(pushTargets.channelConfigId, filters.channelConfigId));
     if (filters.enabled != null) where.push(eq(pushTargets.enabled, filters.enabled ? 1 : 0));
     if (filters.q?.trim()) {
-      const q = `%${filters.q.trim()}%`;
+      const q: string = `%${filters.q.trim()}%`;
       where.push(
         sql`(${pushTargets.chatId} ilike ${q} or ${pushTargets.displayName} ilike ${q} or ${pushTargets.username} ilike ${q})`,
       );
@@ -90,7 +90,7 @@ export class TargetsRepo {
   }
 
   async getTarget(id: number, ownerUserId?: string): Promise<typeof pushTargets.$inferSelect | undefined> {
-    const rows = await this.db
+    const rows: (typeof pushTargets.$inferSelect)[] = await this.db
       .select()
       .from(pushTargets)
       .where(and(eq(pushTargets.id, id), ownerUserId ? eq(pushTargets.ownerUserId, ownerUserId) : undefined))
@@ -107,7 +107,7 @@ export class TargetsRepo {
     if (patch.username !== undefined) update.username = patch.username;
     if (patch.source !== undefined) update.source = patch.source;
     if (patch.enabled !== undefined) update.enabled = patch.enabled ? 1 : 0;
-    const rows = await this.db
+    const rows: { id: number }[] = await this.db
       .update(pushTargets)
       .set(update)
       .where(and(eq(pushTargets.id, id), eq(pushTargets.ownerUserId, ownerUserId)))
@@ -116,7 +116,7 @@ export class TargetsRepo {
   }
 
   async deleteTarget(id: number, ownerUserId: string): Promise<boolean> {
-    const rows = await this.db
+    const rows: { id: number }[] = await this.db
       .delete(pushTargets)
       .where(and(eq(pushTargets.id, id), eq(pushTargets.ownerUserId, ownerUserId)))
       .returning({ id: pushTargets.id });

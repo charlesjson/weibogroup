@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import { alertEvents } from '../schema.js';
@@ -39,7 +39,7 @@ export class AlertRepo {
   // is missing. Wrap the cursor so old eligibility upgrades and late commits
   // are eventually revisited. A restart safely repeats work (outbox is unique).
   async backfillAlertEventsFromMessages(limit: number): Promise<number> {
-    const pageSize = Math.max(1, Math.min(2000, Math.floor(limit)));
+    const pageSize: number = Math.max(1, Math.min(2000, Math.floor(limit)));
     const result = await this.pool.query<{
       inserted_count: number;
       scanned_count: number;
@@ -85,7 +85,7 @@ export class AlertRepo {
     `,
       [...(this.backfillCursor ?? [null, null, null]), pageSize],
     );
-    const page = result.rows[0];
+    const page: (typeof result.rows)[number] = result.rows[0];
     this.backfillCursor = page.scanned_count === pageSize ? (page.cursor ?? undefined) : undefined;
     return page.inserted_count;
   }
@@ -100,7 +100,7 @@ export class AlertRepo {
       payloadJson: string;
     }>
   > {
-    const staleEpoch = sql`${nowEpochSql} - 300`;
+    const staleEpoch: SQL<unknown> = sql`${nowEpochSql} - 300`;
     return this.db
       .update(alertEvents)
       .set({ status: 'processing', claimedAt: nowEpochSql })

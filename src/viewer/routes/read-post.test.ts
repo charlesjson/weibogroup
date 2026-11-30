@@ -9,24 +9,31 @@ import { registerApiTokenAuthHook } from '../api-token-auth.js';
 import { registerPostRoute } from './read-post.js';
 import type { ViewerContext } from '../context.js';
 import type { PostRead } from '../../weibo/post.js';
+import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 
 describe('single post API', () => {
   let db: ChatDatabase, headers: { authorization: string }, foreign: { authorization: string };
-  const app = Fastify();
-  const asset = { accountId: 'a', groupId: 'g', messageId: 'm', assetKey: '123', assetType: 'weibo_status' };
-  const url = 'https://weibo.com/detail/123';
-  const call = (body: Record<string, unknown>, auth = headers) =>
+  const app = Fastify() satisfies FastifyInstance;
+  const asset: {
+    accountId: string;
+    groupId: string;
+    messageId: string;
+    assetKey: string;
+    assetType: string;
+  } = { accountId: 'a', groupId: 'g', messageId: 'm', assetKey: '123', assetType: 'weibo_status' };
+  const url = 'https://weibo.com/detail/123' satisfies string;
+  const call = (body: Record<string, unknown>, auth = headers): Promise<LightMyRequestResponse> =>
     app.inject({ method: 'POST', url: '/api/v1/posts/read', headers: auth, payload: body });
   before(async () => {
     db = await createTestDatabase();
     await db.auth.register({ username: 'post-owner', passwordHash: 'fixture', registrationEnabled: false });
-    const other = await db.auth.register({
+    const other: Awaited<ReturnType<typeof db.auth.register>> = await db.auth.register({
       username: 'post-other',
       passwordHash: 'fixture',
       registrationEnabled: true,
     });
     async function token(user: string) {
-      const v = generateApiToken();
+      const v: string = generateApiToken();
       await db.apiTokens.create({
         ownerUserId: user,
         name: 'fixture',
@@ -56,7 +63,7 @@ describe('single post API', () => {
   });
   test('archive hit works for URL and asset without collector', async () => {
     for (const body of [asset, { accountId: 'a', url }]) {
-      const r = await call(body);
+      const r: Awaited<ReturnType<typeof call>> = await call(body);
       assert.equal(r.statusCode, 200, r.body);
       assert.equal(r.json().source, 'archive');
       assert.equal(r.json().post.text, '原始博文');
@@ -70,12 +77,12 @@ describe('single post API', () => {
     assert.equal((await call({ ...asset, messageId: 'missing' })).statusCode, 404);
   });
   test('concurrent refresh shares one job; result is owner-scoped; failed refresh explicitly falls back', async () => {
-    const reqs = Promise.all([
+    const reqs: Promise<[LightMyRequestResponse, LightMyRequestResponse]> = Promise.all([
       call({ ...asset, refresh: true }),
       call({ accountId: 'a', url, refresh: true }),
     ]);
-    const until = Date.now() + 3000;
-    let job;
+    const until: number = Date.now() + 3000;
+    let job: Awaited<ReturnType<typeof db.postReads.claim>>;
     while (!job && Date.now() < until) {
       await new Promise((r) => setTimeout(r, 30));
       job = await db.postReads.claim('a', owner);
@@ -89,9 +96,9 @@ describe('single post API', () => {
       assert.equal(r.json().complete, false);
       assert.equal(r.json().reason, 'POST_UNAVAILABLE');
     }
-    const pending = call({ accountId: 'a', url: 'https://weibo.com/detail/456' });
+    const pending: ReturnType<typeof call> = call({ accountId: 'a', url: 'https://weibo.com/detail/456' });
     await new Promise((r) => setTimeout(r, 100));
-    const live = await db.postReads.claim('a', owner);
+    const live: Awaited<ReturnType<typeof db.postReads.claim>> = await db.postReads.claim('a', owner);
     assert.ok(live);
     const result: PostRead = {
       source: 'api',

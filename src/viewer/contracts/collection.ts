@@ -1,4 +1,4 @@
-import { defineAiRouteContract, apiErrorSchema, emptyObjectSchema } from './common.js';
+import { defineAiRouteContract, apiErrorSchema, emptyObjectSchema, type RouteContract } from './common.js';
 import {
   historyRequestCountSchema,
   historyPagesSchema,
@@ -35,8 +35,12 @@ export type {
   AccountGroupParams,
   HistoryJobIdParams,
 } from './collection/types.js';
-const errors = { 400: apiErrorSchema, 404: apiErrorSchema, 409: apiErrorSchema };
-const jobResponses = { 200: jobEnvelope, ...errors };
+const errors: Record<400 | 404 | 409, typeof apiErrorSchema> = {
+  400: apiErrorSchema,
+  404: apiErrorSchema,
+  409: apiErrorSchema,
+};
+const jobResponses: typeof errors & { 200: typeof jobEnvelope } = { 200: jobEnvelope, ...errors };
 const write = { 'x-weibogroup-capability': 'collection' } as const;
 const emptyQuery = { querystring: emptyObjectSchema } as const;
 
@@ -56,7 +60,7 @@ export const listHistoryJobsContract = defineAiRouteContract('listHistoryJobs', 
     response: { 200: pageSchema('jobs', historyJobSchema), ...errors },
   },
   examples: { errors: groupErrors, parameters, success: { jobs: [exampleJob], pagination: page } },
-});
+}) satisfies RouteContract;
 export const getHistoryJobContract = defineAiRouteContract('getHistoryJob', {
   method: 'GET',
   path: '/history-jobs/:id',
@@ -70,7 +74,7 @@ export const getHistoryJobContract = defineAiRouteContract('getHistoryJob', {
     response: jobResponses,
   },
   examples: { errors: jobErrors, parameters, success: { job: exampleJob } },
-});
+}) satisfies RouteContract;
 export const getActiveHistoryJobContract = defineAiRouteContract('getActiveHistoryJob', {
   method: 'GET',
   path: '/history-jobs/active',
@@ -86,7 +90,7 @@ export const getActiveHistoryJobContract = defineAiRouteContract('getActiveHisto
     },
   },
   examples: { errors: groupErrors, parameters, success: { job: exampleJob } },
-});
+}) satisfies RouteContract;
 export const createHistoryJobContract = defineAiRouteContract('createHistoryJob', {
   method: 'POST',
   path: '/history-jobs',
@@ -108,7 +112,7 @@ export const createHistoryJobContract = defineAiRouteContract('createHistoryJob'
     response: jobResponses,
   },
   examples: { errors: groupErrors, success: { job: exampleJob } },
-});
+}) satisfies RouteContract;
 export const createHistoryBackfillContract = defineAiRouteContract('createHistoryBackfill', {
   method: 'POST',
   path: '/history-jobs/backfill',
@@ -134,7 +138,7 @@ export const createHistoryBackfillContract = defineAiRouteContract('createHistor
     errors: groupErrors,
     success: { job: { ...exampleJob, jobKind: 'backfill', durationSeconds: 1800, intervalSeconds: 6 } },
   },
-});
+}) satisfies RouteContract;
 function control<const N extends string>(name: N, action: string, summary: string, description: string) {
   return defineAiRouteContract(name, {
     method: 'POST',
@@ -156,25 +160,25 @@ export const pauseHistoryJobContract = control(
   'pause',
   'Pause an owned queued or running crawl task',
   'Pause preserves the task/cursor; a current page may finish. Refresh after a 409 state conflict.',
-);
+) satisfies RouteContract;
 export const resumeHistoryJobContract = control(
   'resumeHistoryJob',
   'resume',
   'Resume an owned paused crawl task',
   'Only paused tasks can resume. The existing collector continues from the saved cursor.',
-);
+) satisfies RouteContract;
 export const cancelHistoryJobContract = control(
   'cancelHistoryJob',
   'cancel',
   'Cancel an owned crawl task',
   'Cancellation is asynchronous for running tasks; poll until canceled. A current page can finish. Prefer pause if the same task should continue later.',
-);
+) satisfies RouteContract;
 export const retryHistoryJobContract = control(
   'retryHistoryJob',
   'retry',
   'Retry an owned failed crawl task',
   'Only failed tasks can retry. The backend creates a replacement task with a new ID and retryOfJobId; follow the returned ID. An already active replacement produces a conflict.',
-);
+) satisfies RouteContract;
 export const requestGroupProfileSyncContract = defineAiRouteContract('requestGroupProfileSync', {
   method: 'POST',
   path: '/accounts/:accountId/groups/:groupId/profile-sync',
@@ -189,7 +193,7 @@ export const requestGroupProfileSyncContract = defineAiRouteContract('requestGro
     response: jobResponses,
   },
   examples: { errors: groupErrors, parameters, success: { job: { ...exampleJob, jobKind: 'profile-sync' } } },
-});
+}) satisfies RouteContract;
 export const getCrawlerStatusContract = defineAiRouteContract('getCrawlerStatus', {
   method: 'GET',
   path: '/collection/status',
@@ -221,7 +225,7 @@ export const getCrawlerStatusContract = defineAiRouteContract('getCrawlerStatus'
     parameters,
     success: { now: 1794355200, staleAfterSeconds: 90, accounts: [], pagination: page },
   },
-});
+}) satisfies RouteContract;
 export const getGroupCollectionStatusContract = defineAiRouteContract('getGroupCollectionStatus', {
   method: 'GET',
   path: '/accounts/:accountId/groups/:groupId/collection-status',
@@ -252,7 +256,7 @@ export const getGroupCollectionStatusContract = defineAiRouteContract('getGroupC
       activeJob: null,
     },
   },
-});
+}) satisfies RouteContract;
 export const collectionAiContracts = [
   listHistoryJobsContract,
   getHistoryJobContract,

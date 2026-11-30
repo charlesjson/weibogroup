@@ -1,9 +1,10 @@
-import { and, asc, eq, inArray, lt, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { accountOnboardingSessions } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 import type { OnboardingMode, OnboardingSession, OnboardingStatus } from '../types.js';
+import type { QueryResult } from 'pg';
 
 /** Statuses that are still in flight (a collector may still be driving them). */
 const ACTIVE_STATUSES: OnboardingStatus[] = [
@@ -105,7 +106,7 @@ export class OnboardingRepo {
             inArray(accountOnboardingSessions.status, ACTIVE_STATUSES),
           ),
         );
-      const rows = await tx
+      const rows: (typeof accountOnboardingSessions.$inferSelect)[] = await tx
         .insert(accountOnboardingSessions)
         .values({
           ownerUserId: input.ownerUserId,
@@ -122,7 +123,7 @@ export class OnboardingRepo {
   }
 
   async getSession(id: number, ownerUserId?: string): Promise<OnboardingSession | undefined> {
-    const rows = await this.db
+    const rows: (typeof accountOnboardingSessions.$inferSelect)[] = await this.db
       .select(COLUMNS)
       .from(accountOnboardingSessions)
       .where(
@@ -136,7 +137,7 @@ export class OnboardingRepo {
   }
 
   async listActiveSessions(): Promise<OnboardingSession[]> {
-    const rows = await this.db
+    const rows: (typeof accountOnboardingSessions.$inferSelect)[] = await this.db
       .select(COLUMNS)
       .from(accountOnboardingSessions)
       .where(inArray(accountOnboardingSessions.status, ACTIVE_STATUSES))
@@ -149,7 +150,7 @@ export class OnboardingRepo {
    * conditional UPDATE so two collector loops can never drive the same login.
    */
   async claimNextPending(): Promise<OnboardingSession | undefined> {
-    const rows = await this.db
+    const rows: (typeof accountOnboardingSessions.$inferSelect)[] = await this.db
       .update(accountOnboardingSessions)
       .set({ status: 'launching', claimedAt: nowEpochSql, updatedAt: nowEpochSql })
       .where(
@@ -206,7 +207,7 @@ export class OnboardingRepo {
   }
 
   async requestSmsResend(id: number, ownerUserId?: string): Promise<OnboardingSession | undefined> {
-    const rows = await this.db
+    const rows: (typeof accountOnboardingSessions.$inferSelect)[] = await this.db
       .update(accountOnboardingSessions)
       .set({ smsResendRequestedAt: nowEpochSql, updatedAt: nowEpochSql })
       .where(
@@ -227,7 +228,7 @@ export class OnboardingRepo {
     actionJson: string,
     ownerUserId?: string,
   ): Promise<OnboardingSession | undefined> {
-    const rows = await this.db
+    const rows: (typeof accountOnboardingSessions.$inferSelect)[] = await this.db
       .update(accountOnboardingSessions)
       .set({ verificationInput: actionJson, updatedAt: nowEpochSql })
       .where(
@@ -260,7 +261,7 @@ export class OnboardingRepo {
    * pending requests and claims left dangling by a crashed collector.
    */
   async expireStale(olderThanEpoch: number): Promise<number> {
-    const result = await this.db
+    const result: QueryResult<never> = await this.db
       .update(accountOnboardingSessions)
       .set({ status: 'expired', error: 'onboarding timed out', updatedAt: nowEpochSql })
       .where(
@@ -278,9 +279,9 @@ export class OnboardingRepo {
 
   /** Expire stale sessions relative to PostgreSQL's own clock (immune to host clock skew). */
   async expireStaleOlderThanSeconds(maxAgeSeconds: number): Promise<number> {
-    const bounded = Math.max(1, Math.floor(maxAgeSeconds));
-    const cutoff = sql<number>`${nowEpochSql} - ${bounded}`;
-    const result = await this.db
+    const bounded: number = Math.max(1, Math.floor(maxAgeSeconds));
+    const cutoff: SQL<number> = sql<number>`${nowEpochSql} - ${bounded}`;
+    const result: QueryResult<never> = await this.db
       .update(accountOnboardingSessions)
       .set({ status: 'expired', error: 'onboarding timed out', updatedAt: nowEpochSql })
       .where(

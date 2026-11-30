@@ -53,11 +53,11 @@ async function persistInTransaction(
   source: IngestSource,
   options: IngestOptions,
 ): Promise<PersistBatchResult> {
-  const live = LIVE_SOURCES.has(source);
-  const silent = options.alertPolicy === 'silent-bulk';
+  const live: boolean = LIVE_SOURCES.has(source);
+  const silent: boolean = options.alertPolicy === 'silent-bulk';
   // alertEligible is the durable crash-recovery flag: an eligible row may be
   // re-injected into the outbox by the matcher's backfill after a crash.
-  const result = await persistBatch(db, group.accountId, group.id, messages, {
+  const result: PersistBatchResult = await persistBatch(db, group.accountId, group.id, messages, {
     source,
     alertEligible: !silent,
     deferQuoteResolution: true,
@@ -72,9 +72,18 @@ async function persistInTransaction(
   // Write alert events into the DB outbox. matcher will consume them and
   // backfill any missed rows if the process crashes mid-batch.
   if (!silent && result.saved > 0) {
-    const alertMessages = messages
+    const alertMessages: {
+      messageId: string;
+      content: string;
+      accountId: string;
+      groupId: string;
+      groupName: string;
+      senderUid: string;
+      senderName: string;
+      messageTime: number | undefined;
+    }[] = messages
       .filter((msg) => {
-        const messageId = extractWeiboMessageId(msg);
+        const messageId: string | undefined = extractWeiboMessageId(msg);
         return messageId !== undefined && result.savedMessageIds.has(messageId);
       })
       .map((msg) => {
@@ -130,17 +139,20 @@ export async function persistMessagesAtomically(
 ): Promise<PersistBatchResult> {
   const avatarsByUid = new Map<string, string>();
   for (const message of messages) {
-    const user = message.from_user;
+    const user: Record<string, unknown> | undefined = message.from_user;
     if (!user) continue;
-    const uid = String(message.from_uid ?? user.idstr ?? user.id ?? '');
-    const url = user.profile_image_url ?? user.avatar_large ?? user.avatar_hd;
+    const uid: string = String(message.from_uid ?? user.idstr ?? user.id ?? '');
+    const url: unknown = user.profile_image_url ?? user.avatar_large ?? user.avatar_hd;
     if (uid && typeof url === 'string') avatarsByUid.set(uid, url);
   }
-  const previousAvatars = await db.messages.getUserAvatarUrls(group.accountId, [...avatarsByUid.keys()]);
-  const previousAvatarByUid = new Map(previousAvatars.map(({ uid, avatarUrl }) => [uid, avatarUrl]));
+  const previousAvatars: Awaited<ReturnType<typeof db.messages.getUserAvatarUrls>> =
+    await db.messages.getUserAvatarUrls(group.accountId, [...avatarsByUid.keys()]);
+  const previousAvatarByUid: Map<string, string | null> = new Map(
+    previousAvatars.map(({ uid, avatarUrl }) => [uid, avatarUrl]),
+  );
 
-  const result = await db.withTransaction(async (tx) => {
-    const persisted = await persistInTransaction(tx, group, messages, source, options);
+  const result: PersistBatchResult = await db.withTransaction(async (tx) => {
+    const persisted: PersistBatchResult = await persistInTransaction(tx, group, messages, source, options);
     await afterPersist?.(tx, persisted);
     return persisted;
   });
@@ -157,11 +169,13 @@ export async function persistMessagesAtomically(
   // transaction connection.
   const avatarDb = db as unknown as Partial<AvatarPrefetchDatabase>;
   if (avatarDb.accounts) {
-    const requests = [...avatarsByUid]
+    const requests: { url: string; refresh: boolean }[] = [...avatarsByUid]
       .map(([uid, url]) => {
-        const previousUrl = previousAvatarByUid.get(uid);
-        const previousKey = previousUrl ? avatarCacheIdentity(group.accountId, previousUrl) : undefined;
-        const nextKey = avatarCacheIdentity(group.accountId, url);
+        const previousUrl: string | null | undefined = previousAvatarByUid.get(uid);
+        const previousKey: string | undefined = previousUrl
+          ? avatarCacheIdentity(group.accountId, previousUrl)
+          : undefined;
+        const nextKey: string | undefined = avatarCacheIdentity(group.accountId, url);
         if (previousKey && nextKey && previousKey === nextKey) return undefined;
         return { url, refresh: Boolean(previousKey && nextKey && previousKey !== nextKey) };
       })
@@ -207,21 +221,32 @@ export async function pollLatest(
   log: Logger,
   governor?: AccountSessionGovernor,
 ): Promise<void> {
-  const result = await gateway.queryMessages(group.id, '0', config.queryCount);
-  const messages = result.messages || [];
+  const result: Awaited<ReturnType<typeof gateway.queryMessages>> = await gateway.queryMessages(
+    group.id,
+    '0',
+    config.queryCount,
+  );
+  const messages: WeiboMessage[] = result.messages || [];
   // Realtime push and fallback-timer polling are the only alert-raising paths.
   const ingestSource: IngestSource = source.startsWith('realtime') ? 'realtime' : 'latest-poll';
-  const p = await persistMessagesAtomically(db, group, messages, fidQueue, ingestSource, async (tx, page) => {
-    if (page.newestMid && page.oldestMid) {
-      await tx.groups.recordLatestPageCoverage(
-        group.accountId,
-        group.id,
-        page.newestMid,
-        page.oldestMid,
-        config.queryCount,
-      );
-    }
-  });
+  const p: PersistBatchResult = await persistMessagesAtomically(
+    db,
+    group,
+    messages,
+    fidQueue,
+    ingestSource,
+    async (tx, page) => {
+      if (page.newestMid && page.oldestMid) {
+        await tx.groups.recordLatestPageCoverage(
+          group.accountId,
+          group.id,
+          page.newestMid,
+          page.oldestMid,
+          config.queryCount,
+        );
+      }
+    },
+  );
   governor?.recordPagePersisted(p.saved);
   log.info(
     {

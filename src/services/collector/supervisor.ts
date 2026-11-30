@@ -30,8 +30,8 @@ export function createAccountSupervisor(opts: {
   restartDelayMs?: number;
   log: Logger;
 }): AccountSupervisor {
-  const { desired, runWorker, globalShouldStop, log } = opts;
-  const restartDelayMs = opts.restartDelayMs ?? 5000;
+  const { desired, runWorker, globalShouldStop, log }: typeof opts = opts;
+  const restartDelayMs: number = opts.restartDelayMs ?? 5000;
   const workers = new Map<string, WorkerHandle>();
 
   function start(account: RuntimeAccount): void {
@@ -40,10 +40,10 @@ export function createAccountSupervisor(opts: {
     // on the mutable id orphaned the map entry (the finally cleanup looked it up
     // under the new id) and let the next reconcile spawn a duplicate worker for
     // the same profile (P0-3).
-    const key = account.configId;
+    const key: string = account.configId;
     const handle: WorkerHandle = { removed: false, done: Promise.resolve() };
     workers.set(key, handle);
-    const shouldStop = () => globalShouldStop() || handle.removed;
+    const shouldStop = (): boolean => globalShouldStop() || handle.removed;
 
     handle.done = (async () => {
       // Per-account crash-recovery loop: restart after a delay unless the account
@@ -52,7 +52,7 @@ export function createAccountSupervisor(opts: {
         try {
           await runWorker(account, shouldStop);
           return;
-        } catch (error) {
+        } catch (error: unknown) {
           log.error(
             { account: account.id, ...errorSummaryLogFields(summarizeError(error)) },
             'account worker crashed — restarting',
@@ -72,14 +72,14 @@ export function createAccountSupervisor(opts: {
     let accounts: RuntimeAccount[];
     try {
       accounts = await desired();
-    } catch (err) {
+    } catch (err: unknown) {
       log.warn(
         { err: err instanceof Error ? err.message : String(err) },
         'supervisor reconcile failed to load accounts',
       );
       return;
     }
-    const wanted = new Set(accounts.map((a) => a.configId));
+    const wanted: Set<string> = new Set(accounts.map((a) => a.configId));
 
     for (const account of accounts) {
       if (!workers.has(account.configId)) {

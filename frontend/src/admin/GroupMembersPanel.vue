@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import type { UserProfile } from '../types';
 import { listGroupMembers } from '../api/accounts';
 import { fallbackAvatar } from '../utils/format';
@@ -10,24 +10,31 @@ import { localizedError } from '../utils/api';
 
 const props = defineProps<{ accountId: string; groupId: string; groupName: string }>();
 
-const PAGE = 50;
+const PAGE = 50 satisfies number;
 const members = ref<UserProfile[]>([]);
-const total = ref(0);
-const offset = ref(0);
-const loading = ref(false);
-const errorMsg = ref('');
+const total = ref<number>(0);
+const offset = ref<number>(0);
+const loading = ref<boolean>(false);
+const errorMsg = ref<string>('');
 const selectedProfile = ref<UserProfile | null>(null);
-const { t, locale } = useI18n({ useScope: 'global' });
+const { t, locale }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 
 async function load(): Promise<void> {
   loading.value = true;
   errorMsg.value = '';
   try {
-    const params = new URLSearchParams({ limit: String(PAGE), offset: String(offset.value) });
-    const data = await listGroupMembers(props.accountId, props.groupId, params);
+    const params: URLSearchParams = new URLSearchParams({
+      limit: String(PAGE),
+      offset: String(offset.value),
+    });
+    const data: Awaited<ReturnType<typeof listGroupMembers>> = await listGroupMembers(
+      props.accountId,
+      props.groupId,
+      params,
+    );
     members.value = data.members;
     total.value = data.total;
-  } catch (err) {
+  } catch (err: unknown) {
     members.value = [];
     total.value = 0;
     errorMsg.value = localizedError(err, 'admin.ui.membersLoadFailed');

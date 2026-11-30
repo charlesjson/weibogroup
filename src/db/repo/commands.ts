@@ -1,9 +1,10 @@
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { crawlCommands } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 import type { CrawlCommandKind, CrawlCommandRecord, CrawlCommandStatus } from '../types.js';
+import type { QueryResult } from 'pg';
 
 function mapCommand(row: Record<string, unknown> | undefined): CrawlCommandRecord | undefined {
   if (!row) return undefined;
@@ -34,14 +35,18 @@ export class CommandsRepo {
     payloadJson?: unknown;
     ttlSeconds?: number;
   }): Promise<CrawlCommandRecord> {
-    const ttlSeconds = Math.max(1, Math.floor(opts.ttlSeconds ?? 15));
+    const ttlSeconds: number = Math.max(1, Math.floor(opts.ttlSeconds ?? 15));
     await this.expireStale();
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const existing = await this.getActiveCommand(opts.accountId, opts.groupId, opts.kind);
+    for (let attempt: number = 0; attempt < 2; attempt++) {
+      const existing: CrawlCommandRecord | undefined = await this.getActiveCommand(
+        opts.accountId,
+        opts.groupId,
+        opts.kind,
+      );
       if (existing) return existing;
 
-      const [inserted] = await this.db
+      const [inserted]: { id: number }[] = await this.db
         .insert(crawlCommands)
         .values({
           accountId: opts.accountId,
@@ -57,7 +62,7 @@ export class CommandsRepo {
         .returning({ id: crawlCommands.id });
 
       if (inserted) {
-        const command = await this.getCommand(Number(inserted.id));
+        const command: CrawlCommandRecord | undefined = await this.getCommand(Number(inserted.id));
         if (command) return command;
       }
 
@@ -66,7 +71,11 @@ export class CommandsRepo {
       await this.expireStale();
     }
 
-    const active = await this.getActiveCommand(opts.accountId, opts.groupId, opts.kind);
+    const active: CrawlCommandRecord | undefined = await this.getActiveCommand(
+      opts.accountId,
+      opts.groupId,
+      opts.kind,
+    );
     if (active) return active;
     throw new Error(`failed to enqueue crawl command ${opts.kind} for ${opts.accountId}/${opts.groupId}`);
   }
@@ -76,7 +85,7 @@ export class CommandsRepo {
     groupId: string,
     kind: CrawlCommandKind,
   ): Promise<CrawlCommandRecord | undefined> {
-    const rows = await this.db
+    const rows: (typeof crawlCommands.$inferSelect)[] = await this.db
       .select()
       .from(crawlCommands)
       .where(
@@ -94,7 +103,7 @@ export class CommandsRepo {
 
   async claimDueCommand(accountId: string, owner: string): Promise<CrawlCommandRecord | undefined> {
     await this.expireStale();
-    const result = await this.db.execute(sql`
+    const result: QueryResult<Record<string, unknown>> = await this.db.execute(sql`
       WITH clock AS (
         SELECT ${nowEpochSql} AS now_epoch
       ), picked AS (
@@ -114,7 +123,7 @@ export class CommandsRepo {
       WHERE id = (SELECT id FROM picked)
       RETURNING id
     `);
-    const id = (result.rows[0] as { id?: number } | undefined)?.id;
+    const id: number | undefined = (result.rows[0] as { id?: number } | undefined)?.id;
     return id == null ? undefined : this.getCommand(Number(id));
   }
 
@@ -137,7 +146,7 @@ export class CommandsRepo {
     resultJson: unknown,
     error: string | null,
   ) {
-    const expired = sql`${crawlCommands.expiresAt} <= ${nowEpochSql}`;
+    const expired: SQL<unknown> = sql`${crawlCommands.expiresAt} <= ${nowEpochSql}`;
     await this.db
       .update(crawlCommands)
       .set({
@@ -158,8 +167,8 @@ export class CommandsRepo {
   }
 
   async expireStale(now?: number): Promise<number> {
-    const nowExpr = now === undefined ? nowEpochSql : sql<number>`${Math.floor(now)}`;
-    const rows = await this.db
+    const nowExpr: SQL<number> = now === undefined ? nowEpochSql : sql<number>`${Math.floor(now)}`;
+    const rows: { id: number }[] = await this.db
       .update(crawlCommands)
       .set({
         status: 'expired',
@@ -180,7 +189,11 @@ export class CommandsRepo {
   }
 
   async getCommand(id: number): Promise<CrawlCommandRecord | undefined> {
-    const rows = await this.db.select().from(crawlCommands).where(eq(crawlCommands.id, id)).limit(1);
+    const rows: (typeof crawlCommands.$inferSelect)[] = await this.db
+      .select()
+      .from(crawlCommands)
+      .where(eq(crawlCommands.id, id))
+      .limit(1);
     return mapCommand(rows[0] as unknown as Record<string, unknown> | undefined);
   }
 
@@ -191,7 +204,7 @@ export class CommandsRepo {
     }>
   > {
     if (accountIds?.length === 0) return [];
-    const result = await this.db.execute(sql`
+    const result: QueryResult<Record<string, unknown>> = await this.db.execute(sql`
       SELECT
         account_id AS "accountId",
         count(*) AS "pendingCommands"

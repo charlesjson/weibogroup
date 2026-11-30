@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
   accounts,
@@ -35,7 +35,7 @@ export class AiPublicationsRepo {
     channelConfigId: number,
     telegramChatId: string,
   ): Promise<TelegramAiScope | undefined> {
-    const rows = await this.db
+    const rows: (typeof telegramAiScopes.$inferSelect)[] = await this.db
       .select()
       .from(telegramAiScopes)
       .where(
@@ -52,55 +52,56 @@ export class AiPublicationsRepo {
   async setTelegramScope(input: TelegramAiScope): Promise<TelegramAiScope | undefined> {
     return this.db.transaction(async (tx): Promise<TelegramAiScope | undefined> => {
       await lockNotificationChannel(tx, 'telegram', input.channelConfigId);
-      const [ownedGroup, activeBot, profile] = await Promise.all([
-        tx
-          .select({ accountId: groups.accountId })
-          .from(groups)
-          .innerJoin(accounts, eq(accounts.accountId, groups.accountId))
-          .where(
-            and(
-              eq(accounts.ownerUserId, input.ownerUserId),
-              eq(groups.accountId, input.accountId),
-              eq(groups.groupId, input.groupId),
-            ),
-          )
-          .limit(1),
-        tx
-          .select({ id: telegramBots.id })
-          .from(telegramBots)
-          .innerJoin(
-            notificationChannels,
-            and(
-              eq(notificationChannels.platform, 'telegram'),
-              eq(notificationChannels.channelConfigId, telegramBots.id),
-              eq(notificationChannels.ownerUserId, telegramBots.ownerUserId),
-            ),
-          )
-          .where(
-            and(
-              eq(telegramBots.id, input.channelConfigId),
-              eq(telegramBots.ownerUserId, input.ownerUserId),
-              eq(telegramBots.enabled, 1),
-              eq(notificationChannels.enabled, 1),
-              sql`${notificationChannels.deletedAt} IS NULL`,
-            ),
-          )
-          .limit(1),
-        input.promptProfileId
-          ? tx
-              .select({ id: aiPromptProfiles.id })
-              .from(aiPromptProfiles)
-              .where(
-                and(
-                  eq(aiPromptProfiles.id, input.promptProfileId),
-                  eq(aiPromptProfiles.ownerUserId, input.ownerUserId),
-                ),
-              )
-              .limit(1)
-          : Promise.resolve([{}]),
-      ]);
+      const [ownedGroup, activeBot, profile]: [{ accountId: string }[], { id: number }[], {}[]] =
+        await Promise.all([
+          tx
+            .select({ accountId: groups.accountId })
+            .from(groups)
+            .innerJoin(accounts, eq(accounts.accountId, groups.accountId))
+            .where(
+              and(
+                eq(accounts.ownerUserId, input.ownerUserId),
+                eq(groups.accountId, input.accountId),
+                eq(groups.groupId, input.groupId),
+              ),
+            )
+            .limit(1),
+          tx
+            .select({ id: telegramBots.id })
+            .from(telegramBots)
+            .innerJoin(
+              notificationChannels,
+              and(
+                eq(notificationChannels.platform, 'telegram'),
+                eq(notificationChannels.channelConfigId, telegramBots.id),
+                eq(notificationChannels.ownerUserId, telegramBots.ownerUserId),
+              ),
+            )
+            .where(
+              and(
+                eq(telegramBots.id, input.channelConfigId),
+                eq(telegramBots.ownerUserId, input.ownerUserId),
+                eq(telegramBots.enabled, 1),
+                eq(notificationChannels.enabled, 1),
+                sql`${notificationChannels.deletedAt} IS NULL`,
+              ),
+            )
+            .limit(1),
+          input.promptProfileId
+            ? tx
+                .select({ id: aiPromptProfiles.id })
+                .from(aiPromptProfiles)
+                .where(
+                  and(
+                    eq(aiPromptProfiles.id, input.promptProfileId),
+                    eq(aiPromptProfiles.ownerUserId, input.ownerUserId),
+                  ),
+                )
+                .limit(1)
+            : Promise.resolve([{}]),
+        ]);
       if (!ownedGroup[0] || !activeBot[0] || (input.promptProfileId && !profile[0])) return undefined;
-      const rows = await tx
+      const rows: (typeof telegramAiScopes.$inferSelect)[] = await tx
         .insert(telegramAiScopes)
         .values({
           ...input,
@@ -131,7 +132,7 @@ export class AiPublicationsRepo {
   }): Promise<AiJobPublication | undefined> {
     return this.db.transaction(async (tx): Promise<AiJobPublication | undefined> => {
       await lockNotificationChannel(tx, 'telegram', input.channelConfigId);
-      const [job, bot] = await Promise.all([
+      const [job, bot]: [{ id: string }[], { id: number }[]] = await Promise.all([
         tx
           .select({ id: aiAnalysisJobs.id })
           .from(aiAnalysisJobs)
@@ -160,7 +161,7 @@ export class AiPublicationsRepo {
           .limit(1),
       ]);
       if (!job[0] || !bot[0]) return undefined;
-      const rows = await tx
+      const rows: (typeof aiJobPublications.$inferSelect)[] = await tx
         .insert(aiJobPublications)
         .values({
           ...input,
@@ -184,7 +185,7 @@ export class AiPublicationsRepo {
   }
 
   async subscribeOwnerTelegramInboxes(jobId: string, ownerUserId: string): Promise<number> {
-    const inboxes = await this.db
+    const inboxes: { channelConfigId: number; targetChat: string }[] = await this.db
       .select({
         channelConfigId: telegramBots.id,
         targetChat: telegramBots.defaultTarget,
@@ -218,7 +219,7 @@ export class AiPublicationsRepo {
           eq(pushTargets.chatType, 'user'),
         ),
       );
-    const inserted = await Promise.all(
+    const inserted: Awaited<ReturnType<typeof this.subscribe>>[] = await Promise.all(
       inboxes.map((inbox) =>
         this.subscribe({
           jobId,
@@ -232,8 +233,8 @@ export class AiPublicationsRepo {
   }
 
   async claimReady(platform: 'telegram', limit: number): Promise<AiJobPublication[]> {
-    const safeLimit = Math.max(1, Math.min(Math.floor(limit), 100));
-    const staleEpoch = sql`${nowEpochSql} - 900`;
+    const safeLimit: number = Math.max(1, Math.min(Math.floor(limit), 100));
+    const staleEpoch: SQL<unknown> = sql`${nowEpochSql} - 900`;
     // A process may die after crossing the delivery fence. If the Bot was
     // removed or disabled meanwhile, retire the abandoned send instead of
     // reclaiming it with stale credentials.
@@ -305,7 +306,7 @@ export class AiPublicationsRepo {
     claimToken: string;
   }): Promise<boolean> {
     await lockNotificationChannel(this.db, 'telegram', input.channelConfigId);
-    const rows = await this.db
+    const rows: { id: number }[] = await this.db
       .update(aiJobPublications)
       .set({
         status: 'delivering',
@@ -334,7 +335,7 @@ export class AiPublicationsRepo {
   }
 
   async markSent(id: number, claimToken: string): Promise<boolean> {
-    const rows = await this.db
+    const rows: { id: number }[] = await this.db
       .update(aiJobPublications)
       .set({
         status: 'sent',
@@ -359,7 +360,7 @@ export class AiPublicationsRepo {
   /** Persist progress after each acknowledged Telegram chunk. */
   async markChunkSent(id: number, claimToken: string, nextChunkIndex: number): Promise<boolean> {
     if (!Number.isSafeInteger(nextChunkIndex) || nextChunkIndex < 1) return false;
-    const rows = await this.db
+    const rows: { id: number }[] = await this.db
       .update(aiJobPublications)
       .set({
         nextChunkIndex,
@@ -378,7 +379,7 @@ export class AiPublicationsRepo {
   }
 
   async markFailed(id: number, claimToken: string, error: string, permanent: boolean): Promise<boolean> {
-    const rows = await this.db
+    const rows: { id: number }[] = await this.db
       .update(aiJobPublications)
       .set({
         status: permanent ? 'dead' : 'failed',

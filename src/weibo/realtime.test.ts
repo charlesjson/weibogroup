@@ -12,9 +12,9 @@ import {
 
 describe('realtime error helpers', () => {
   test('reports listener failures to the account governor boundary', async () => {
-    let stopped = false;
+    let stopped: boolean = false;
     const failures: unknown[] = [];
-    const page = {
+    const page: { isClosed: () => boolean; evaluate: () => Promise<never> } = {
       isClosed: () => false,
       evaluate: async () => {
         throw new Error('login required');
@@ -101,7 +101,7 @@ describe('shouldRecoverRealtimePage', () => {
   });
 
   test('honors recovery cooldown', () => {
-    const lastRecoveryAt = 200_000;
+    const lastRecoveryAt = 200_000 satisfies number;
     assert.equal(shouldRecoverRealtimePage(4, lastRecoveryAt, 250_000), false);
     assert.equal(shouldRecoverRealtimePage(4, lastRecoveryAt, 321_000), true);
   });

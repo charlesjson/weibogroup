@@ -12,11 +12,11 @@ import { createAccountSupervisor } from './collector/supervisor.js';
 import { drainAvatarPrefetch } from './avatar-prefetch.js';
 
 export async function startCollector(argv = process.argv.slice(2)): Promise<void> {
-  const once = argv.includes('--once');
-  const noHistory = argv.includes('--no-history');
-  const headed = argv.includes('--headed') || argv.includes('--debug-browser');
-  const headless = argv.includes('--headless');
-  const config = loadConfig();
+  const once: boolean = argv.includes('--once');
+  const noHistory: boolean = argv.includes('--no-history');
+  const headed: boolean = argv.includes('--headed') || argv.includes('--debug-browser');
+  const headless: boolean = argv.includes('--headless');
+  const config: ReturnType<typeof loadConfig> = loadConfig();
   if (noHistory)
     rootLogger.warn(
       '--no-history is deprecated and is now a no-op; startup deferred work is queued as crawl jobs.',
@@ -34,13 +34,14 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
     },
     'collector starting',
   );
-  const db = await ChatDatabase.open(config.databaseUrl);
-  const publisher = await createEventPublisher(config, (message) =>
-    rootLogger.info({ msg: message }, 'event-bus'),
+  const db: ChatDatabase = await ChatDatabase.open(config.databaseUrl);
+  const publisher: Awaited<ReturnType<typeof createEventPublisher>> = await createEventPublisher(
+    config,
+    (message) => rootLogger.info({ msg: message }, 'event-bus'),
   );
-  let shuttingDown = false;
+  let shuttingDown: boolean = false;
   let shutdownTimer: NodeJS.Timeout | undefined;
-  const stop = (signal: NodeJS.Signals) => {
+  const stop = (signal: NodeJS.Signals): void => {
     if (shuttingDown) return;
     shuttingDown = true;
     rootLogger.info({ signal }, 'collector received shutdown signal');
@@ -53,16 +54,16 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
     );
     shutdownTimer.unref();
   };
-  const onSigint = () => stop('SIGINT');
-  const onSigterm = () => stop('SIGTERM');
+  const onSigint = (): void => stop('SIGINT');
+  const onSigterm = (): void => stop('SIGTERM');
   process.once('SIGINT', onSigint);
   process.once('SIGTERM', onSigterm);
 
-  const stopRepairs = once ? undefined : startQuoteRepairs(db);
+  const stopRepairs: (() => Promise<void>) | undefined = once ? undefined : startQuoteRepairs(db);
   try {
     if (once) {
       // One-shot mode keeps the simple sequential path: no supervisor, no onboarding.
-      const accounts = await loadRuntimeAccounts(db);
+      const accounts: Awaited<ReturnType<typeof loadRuntimeAccounts>> = await loadRuntimeAccounts(db);
       if (!accounts.length) {
         rootLogger.warn('No enabled accounts found in the database; nothing to collect in --once mode.');
         return;
@@ -77,7 +78,7 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
     // Persistent mode: a supervisor keeps one crash-recovery worker per enabled
     // account and reconciles against the DB, so accounts added via onboarding or
     // toggled in the UI start/stop with no process restart.
-    const supervisor = createAccountSupervisor({
+    const supervisor: ReturnType<typeof createAccountSupervisor> = createAccountSupervisor({
       desired: () => loadRuntimeAccounts(db),
       runWorker: (account, shouldStop) => runAccountWorker(db, config, publisher, account, shouldStop),
       globalShouldStop: () => shuttingDown,
@@ -87,7 +88,7 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
     await supervisor.reconcile();
 
     // Drive browser-based account onboarding (QR / SMS) requested from the viewer.
-    const onboardingDone = runOnboardingLoop(
+    const onboardingDone: Promise<void> = runOnboardingLoop(
       db,
       config,
       () => supervisor.reconcile(),

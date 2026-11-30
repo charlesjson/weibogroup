@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import Fastify from 'fastify';
 import { withExportAdmission } from './export-admission.js';
+import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 
 test('export admission rejects concurrent work before loading data and releases after failure', async () => {
-  const app = Fastify();
+  const app = Fastify() satisfies FastifyInstance;
   let entered!: () => void;
   const ready = new Promise<void>((resolve) => {
     entered = resolve;
@@ -13,7 +14,7 @@ test('export admission rejects concurrent work before loading data and releases 
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
-  let loads = 0;
+  let loads: number = 0;
   app.get('/export', async (_request, reply) =>
     withExportAdmission(reply, async () => {
       loads++;
@@ -26,9 +27,9 @@ test('export admission rejects concurrent work before loading data and releases 
     }),
   );
   try {
-    const first = app.inject('/export');
+    const first: Promise<LightMyRequestResponse> = app.inject('/export');
     // inject is thenable and starts on consumption.
-    const firstResult = Promise.resolve(first);
+    const firstResult: Promise<LightMyRequestResponse> = Promise.resolve(first);
     await ready;
     assert.equal((await app.inject('/export')).statusCode, 503);
     assert.equal(loads, 1);

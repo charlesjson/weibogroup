@@ -1,4 +1,4 @@
-import { apiErrorSchema, defineRouteContract } from './common.js';
+import { apiErrorSchema, defineRouteContract, type RouteContract } from './common.js';
 
 export const semanticSearchStatusSchema = {
   type: 'object',
@@ -35,7 +35,7 @@ export const getSemanticSearchStatusContract = defineRouteContract({
   method: 'GET',
   path: '/api/admin/semantic-search',
   schema: { hide: true, response: { 200: semanticSearchStatusSchema } },
-});
+}) satisfies RouteContract;
 
 export const runSemanticSearchIndexContract = defineRouteContract({
   method: 'POST',
@@ -52,7 +52,7 @@ export const runSemanticSearchIndexContract = defineRouteContract({
       403: apiErrorSchema,
     },
   },
-});
+}) satisfies RouteContract;
 
 export const reindexSemanticSearchContract = defineRouteContract({
   method: 'POST',
@@ -69,7 +69,7 @@ export const reindexSemanticSearchContract = defineRouteContract({
       403: apiErrorSchema,
     },
   },
-});
+}) satisfies RouteContract;
 
 export const semanticSearchContracts = [
   getSemanticSearchStatusContract,

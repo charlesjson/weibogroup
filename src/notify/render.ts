@@ -28,11 +28,11 @@ function defaultTelegramAlertText(
   timeZone: string | undefined,
   locale: SupportedLocale,
 ): string {
-  const keywords = alert.matchedKeywords.map((k) => '#' + k).join(' ');
-  const sender = escapeHtml(alert.senderName || serverText(locale, 'common.unknown'));
-  const group = escapeHtml(alert.groupName || serverText(locale, 'common.unknown'));
-  const time = formatTime(alert.messageTime, timeZone);
-  const snippet = escapeHtml(truncate(alert.content, 200));
+  const keywords: string = alert.matchedKeywords.map((k) => '#' + k).join(' ');
+  const sender: string = escapeHtml(alert.senderName || serverText(locale, 'common.unknown'));
+  const group: string = escapeHtml(alert.groupName || serverText(locale, 'common.unknown'));
+  const time: string = formatTime(alert.messageTime, timeZone);
+  const snippet: string = escapeHtml(truncate(alert.content, 200));
 
   return (
     '🔔 <b>' +
@@ -63,7 +63,7 @@ export function renderTelegramAlert(
   timeZone?: string,
   locale: SupportedLocale = 'zh-CN',
 ): string {
-  const raw = template?.trim();
+  const raw: string | undefined = template?.trim();
   if (!raw) return defaultTelegramAlertText(alert, timeZone, locale);
   const values: Record<string, string> = {
     keywords: escapeHtml(alert.matchedKeywords.map((k) => '#' + k).join(' ')),
@@ -87,7 +87,7 @@ function defaultDiscordAlertText(
   timeZone: string | undefined,
   locale: SupportedLocale,
 ): string {
-  const keywords = alert.matchedKeywords.map((k) => '#' + k).join(' ');
+  const keywords: string = alert.matchedKeywords.map((k) => '#' + k).join(' ');
   return truncate(
     [
       '🔔 ' + escapeDiscord(keywords || serverText(locale, 'notification.senderMatch')),
@@ -110,7 +110,7 @@ export function renderDiscordAlert(
   timeZone?: string,
   locale: SupportedLocale = 'zh-CN',
 ): string {
-  const raw = template?.trim();
+  const raw: string | undefined = template?.trim();
   if (!raw) return defaultDiscordAlertText(alert, timeZone, locale);
   const values: Record<string, string> = {
     keywords: escapeDiscord(alert.matchedKeywords.map((k) => '#' + k).join(' ')),

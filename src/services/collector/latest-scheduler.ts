@@ -38,7 +38,11 @@ export async function triggerFallbackPollWithRecovery(
   nowMonoMs: number,
   thresholdMs: number,
 ): Promise<boolean> {
-  const captureSession = shouldCaptureAcquisitionOutage(lastSuccessfulPollMonoMs, nowMonoMs, thresholdMs);
+  const captureSession: boolean = shouldCaptureAcquisitionOutage(
+    lastSuccessfulPollMonoMs,
+    nowMonoMs,
+    thresholdMs,
+  );
   await scheduler.triggerAll('fallback-timer', captureSession ? { captureSession: true } : undefined);
   return captureSession;
 }
@@ -68,7 +72,9 @@ export function createLatestScheduler(
   }
 
   async function refreshGroups(): Promise<void> {
-    const groups = (await db.groups.trackedGroups(accountId)).map((group) => ({
+    const groups: { accountId: string; id: string; name: string }[] = (
+      await db.groups.trackedGroups(accountId)
+    ).map((group) => ({
       accountId,
       id: group.groupId,
       name: group.name,
@@ -92,12 +98,12 @@ export function createLatestScheduler(
 
     // Carry deferred recovery intent into the next turn, but do not let a hot
     // group recursively monopolize triggerAll and the maintenance loop.
-    const deferredCapture = pendingSessionCapture.delete(group.id);
+    const deferredCapture: boolean = pendingSessionCapture.delete(group.id);
     captureSession = captureSession || deferredCapture;
     pending.delete(group.id);
     running.add(group.id);
-    const gLog = log.child({ group: group.name });
-    let accountPaused = false;
+    const gLog: import('pino').Logger<never, boolean> = log.child({ group: group.name });
+    let accountPaused: boolean = false;
     try {
       gLog.info({ reason }, 'latest refresh triggered');
       if (captureSession) {
@@ -108,7 +114,7 @@ export function createLatestScheduler(
       } else {
         await pollLatest(db, gateway, config, publisher, group, reason, fidQueue, gLog, governor);
       }
-    } catch (error) {
+    } catch (error: unknown) {
       // Recovery intent must survive a failed request/transaction, even if the
       // next trigger is an ordinary fallback or realtime refresh.
       if (captureSession) pendingSessionCapture.add(group.id);
@@ -117,7 +123,7 @@ export function createLatestScheduler(
     } finally {
       running.delete(group.id);
       if (!accountPaused && allowQueuedRerun && pending.has(group.id)) {
-        const queuedCapture = pendingSessionCapture.delete(group.id);
+        const queuedCapture: boolean = pendingSessionCapture.delete(group.id);
         await run(group, queuedCapture ? 'resume-recovery-queued' : 'queued-update', queuedCapture, false);
       }
     }
@@ -129,7 +135,7 @@ export function createLatestScheduler(
       return byId.has(groupId);
     },
     async trigger(groupId: string, reason: string, options: LatestTriggerOptions = {}): Promise<void> {
-      const group = byId.get(groupId);
+      const group: ResolvedGroup | undefined = byId.get(groupId);
       if (group) await run(group, reason, options.captureSession);
     },
     async triggerAll(reason: string, options: LatestTriggerOptions = {}): Promise<void> {
@@ -138,7 +144,7 @@ export function createLatestScheduler(
       for (const group of byId.values()) {
         try {
           await run(group, reason, options.captureSession);
-        } catch (error) {
+        } catch (error: unknown) {
           if (accountMustPause(error)) throw error;
           failures.push(error);
           log.warn(

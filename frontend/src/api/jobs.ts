@@ -13,7 +13,10 @@ export async function listHistoryJobs(opts: {
   limit: number;
   offset: number;
 }): Promise<{ jobs: HistoryJobRow[]; total: number }> {
-  const params = new URLSearchParams({ limit: String(opts.limit), offset: String(opts.offset) });
+  const params: URLSearchParams = new URLSearchParams({
+    limit: String(opts.limit),
+    offset: String(opts.offset),
+  });
   if (opts.accountId) params.set('accountId', opts.accountId);
   if (opts.status && opts.status !== 'all') params.set('status', opts.status);
   const data = await fetchJson<{ jobs: HistoryJobRow[]; total: number }>(`/api/admin/history-jobs?${params}`);

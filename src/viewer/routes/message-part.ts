@@ -23,15 +23,22 @@ export function registerMessagePartRoute(app: FastifyInstance, context: ViewerCo
         partBytes = 65536,
         expectedContentHash,
         cursor,
-      } = request.query;
-      const messageKey = { accountId, groupId, messageId };
-      const owner = requirePrincipal(request).userId;
-      const rows = await context.db.messages.getMessagesByKeys([messageKey], owner);
+      }: MessagePartRequest = request.query;
+      const messageKey: { accountId: string; groupId: string; messageId: string } = {
+        accountId,
+        groupId,
+        messageId,
+      };
+      const owner: string = requirePrincipal(request).userId;
+      const rows: Record<string, unknown>[] = await context.db.messages.getMessagesByKeys(
+        [messageKey],
+        owner,
+      );
       reply.header('cache-control', 'private, no-store');
       if (!rows.length)
         return reply.code(404).send(createApiError('MESSAGE_NOT_FOUND', 'Message unavailable'));
-      const content = typeof rows[0].content === 'string' ? rows[0].content : '';
-      const stale = () =>
+      const content: string = typeof rows[0].content === 'string' ? rows[0].content : '';
+      const stale = (): typeof reply =>
         reply.code(409).send(createApiError('MESSAGE_PART_STALE', 'Restart from the first part'));
       if (
         expectedContentHash &&
@@ -39,22 +46,22 @@ export function registerMessagePartRoute(app: FastifyInstance, context: ViewerCo
       )
         return stale();
       // Serialize exactly the public batch representation, including its field allowlist.
-      const text =
+      const text: string =
         field === 'content'
           ? content
           : reply.compileSerializationSchema(messageSchema)(compactMessages(rows, raw)[0]);
-      const bytes = Buffer.from(text, 'utf8');
-      const version = createHash('sha256')
+      const bytes: Buffer<ArrayBuffer> = Buffer.from(text, 'utf8');
+      const version: string = createHash('sha256')
         .update(JSON.stringify([owner, accountId, groupId, messageId, field, raw]))
         .update(bytes)
         .digest('hex')
         .slice(0, 24);
-      const [expectedVersion, offset] = cursor?.split('_') ?? [];
-      const startByte = cursor ? Number(offset) : 0;
-      const continuationByte = (at: number) => (bytes[at] & 0xc0) === 0x80;
+      const [expectedVersion, offset]: string[] = cursor?.split('_') ?? [];
+      const startByte: number = cursor ? Number(offset) : 0;
+      const continuationByte = (at: number): boolean => (bytes[at] & 0xc0) === 0x80;
       if (cursor && (expectedVersion !== version || startByte >= bytes.length || continuationByte(startByte)))
         return stale();
-      let endByte = Math.min(bytes.length, startByte + Math.min(partBytes, 1024 * 1024));
+      let endByte: number = Math.min(bytes.length, startByte + Math.min(partBytes, 1024 * 1024));
       while (endByte < bytes.length && continuationByte(endByte)) endByte--;
       return {
         messageKey,

@@ -31,27 +31,27 @@ const emit = defineEmits<{
 }>();
 
 const containerRef = ref<HTMLElement | null>(null);
-const showScrollToBottom = ref(false);
-const showScrollToTop = ref(false);
+const showScrollToBottom = ref<boolean>(false);
+const showScrollToTop = ref<boolean>(false);
 let prependAnchor: { element: HTMLElement; top: number } | undefined;
 let pendingFocusId: string | null = null;
-let forceBottom = false;
-let wasNearBottom = false;
-let lastTopLoadAt = 0;
-let lastBottomLoadAt = 0;
+let forceBottom: boolean = false;
+let wasNearBottom: boolean = false;
+let lastTopLoadAt: number = 0;
+let lastBottomLoadAt: number = 0;
 let lastBottomMessage: Message | undefined;
 
 function isNearBottom(): boolean {
-  const el = containerRef.value;
+  const el: HTMLElement | null = containerRef.value;
   if (!el) return false;
   return el.scrollTop + el.clientHeight >= el.scrollHeight - 80;
 }
 
 function maybeLoadNewer(el: HTMLElement): void {
-  const tail = props.messages.at(-1);
-  const threshold = props.browsingContext ? Math.max(80, el.clientHeight) : 80;
+  const tail: Message | undefined = props.messages.at(-1);
+  const threshold: number = props.browsingContext ? Math.max(80, el.clientHeight) : 80;
   if (!tail || el.scrollHeight - el.clientHeight - el.scrollTop > threshold) return;
-  const now = Date.now();
+  const now: number = Date.now();
   if (tail === lastBottomMessage && now - lastBottomLoadAt < 800) return;
   lastBottomMessage = tail;
   lastBottomLoadAt = now;
@@ -63,13 +63,13 @@ function isSystemMessage(msg: Message): boolean {
 }
 
 function dateDividerFor(index: number): string {
-  const current = props.messages[index];
+  const current: Message = props.messages[index];
   if (!current?.messageTime) return '';
-  const currentKey = localDayKey(current.messageTime);
+  const currentKey: string = localDayKey(current.messageTime);
   if (!currentKey) return '';
   if (index === 0) return formatDay(current.messageTime);
-  const previous = props.messages[index - 1];
-  const prevKey = localDayKey(previous?.messageTime);
+  const previous: Message = props.messages[index - 1];
+  const prevKey: string = localDayKey(previous?.messageTime);
   return currentKey !== prevKey ? formatDay(current.messageTime) : '';
 }
 
@@ -97,10 +97,10 @@ watch(
     // A context window can end many pages before the live tail.
     wasNearBottom = !context && !wasContext && isNearBottom();
     prependAnchor = undefined;
-    const first = previous[0];
+    const first: Message = previous[0];
     if (first && messages.length > previous.length && messages[0].messageId !== first.messageId) {
       // Measure at render time: the user may scroll while either page is in flight.
-      const selector = `#message-${CSS.escape(first.messageId)}`;
+      const selector: string = `#message-${CSS.escape(first.messageId)}`;
       const element = containerRef.value?.querySelector<HTMLElement>(selector);
       if (element) prependAnchor = { element, top: element.getBoundingClientRect().top };
     }
@@ -112,12 +112,12 @@ watch(
 watch(
   () => props.messages,
   (newMsgs, oldMsgs) => {
-    const el = containerRef.value;
+    const el: HTMLElement | null = containerRef.value;
     if (!el) return;
-    const isGrowing = newMsgs.length > (oldMsgs?.length ?? 0);
+    const isGrowing: boolean = newMsgs.length > (oldMsgs?.length ?? 0);
 
     if (pendingFocusId && newMsgs.length > 0) {
-      const focusId = pendingFocusId;
+      const focusId: string = pendingFocusId;
       pendingFocusId = null;
       emit('focus-consumed');
       requestAnimationFrame(() => {
@@ -140,43 +140,43 @@ watch(
 );
 
 function scrollToBottom(): void {
-  const el = containerRef.value;
+  const el: HTMLElement | null = containerRef.value;
   if (!el) return;
   el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
 }
 
 function scrollToTop(): void {
-  const el = containerRef.value;
+  const el: HTMLElement | null = containerRef.value;
   if (!el) return;
   el.scrollTop = 0;
   emit('load-older');
 }
 
-let frame = 0;
-let interacted = false;
+let frame: number = 0;
+let interacted: boolean = false;
 function observeVisible(): void {
   if (!frame) frame = requestAnimationFrame(reportVisible);
 }
 function reportVisible(): void {
   frame = 0;
-  const el = containerRef.value;
+  const el: HTMLElement | null = containerRef.value;
   if (!el || props.loading || document.hidden || !document.hasFocus() || !el.clientHeight) return;
-  const { top, bottom } = el.getBoundingClientRect();
+  const { top, bottom }: DOMRect = el.getBoundingClientRect();
   const rows = el.querySelectorAll<HTMLElement>('.message-row');
   // Locate the last row reached by the viewport without measuring the whole archive.
-  let low = 0,
-    high = rows.length;
+  let low: number = 0,
+    high: number = rows.length;
   while (low < high) {
-    const mid = Math.floor((low + high) / 2);
+    const mid: number = Math.floor((low + high) / 2);
     if (rows[mid].getBoundingClientRect().top < bottom - 1) low = mid + 1;
     else high = mid;
   }
   let last: Message | undefined;
-  let includesUnread = false;
-  for (let i = low - 1; i >= 0; i--) {
-    const rect = rows[i].getBoundingClientRect();
+  let includesUnread: boolean = false;
+  for (let i: number = low - 1; i >= 0; i--) {
+    const rect: DOMRect = rows[i].getBoundingClientRect();
     if (rect.bottom <= top) break;
-    const msg = props.messages[i];
+    const msg: Message = props.messages[i];
     if (!msg || msg.delivery) continue;
     if (!last && (rect.bottom <= bottom + 1 || rect.top <= top + 1)) last = msg;
     if (msg.messageId === props.firstUnreadId) includesUnread = true;
@@ -220,12 +220,12 @@ watch([() => props.messages, () => props.loading], observeVisible, { flush: 'pos
 
 function onScroll(): void {
   observeVisible();
-  const el = containerRef.value;
+  const el: HTMLElement | null = containerRef.value;
   if (!el) return;
   showScrollToBottom.value = !isNearBottom();
   showScrollToTop.value = el.scrollTop > 80;
   if (el.scrollTop <= 0) {
-    const now = Date.now();
+    const now: number = Date.now();
     if (now - lastTopLoadAt >= 800) {
       lastTopLoadAt = now;
       emit('load-older');
@@ -236,10 +236,10 @@ function onScroll(): void {
 
 function onWheel(event: WheelEvent): void {
   userScroll();
-  const el = containerRef.value;
+  const el: HTMLElement | null = containerRef.value;
   if (!el) return;
   if (event.deltaY < 0 && el.scrollTop <= 0) {
-    const now = Date.now();
+    const now: number = Date.now();
     if (now - lastTopLoadAt >= 800) {
       lastTopLoadAt = now;
       emit('load-older');

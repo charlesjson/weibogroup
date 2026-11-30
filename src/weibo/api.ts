@@ -64,7 +64,7 @@ export class WeiboApiError extends Error {
   }
 }
 
-const DEFAULT_REQUEST_TIMEOUT_MS = Number(process.env.WEIBO_REQUEST_TIMEOUT_MS || 20_000);
+const DEFAULT_REQUEST_TIMEOUT_MS: number = Number(process.env.WEIBO_REQUEST_TIMEOUT_MS || 20_000);
 
 export interface WeiboFailureInput {
   status?: number;
@@ -90,16 +90,16 @@ function lowerFailureText(input: WeiboFailureInput): string {
 }
 
 function failureCode(input: WeiboFailureInput): string | undefined {
-  const body = input.body;
+  const body: unknown = input.body;
   if (!isRecord(body)) return undefined;
-  const raw = body.error_code ?? body.errorCode ?? body.code ?? body.errno;
+  const raw: unknown = body.error_code ?? body.errorCode ?? body.code ?? body.errno;
   return raw == null ? undefined : String(raw);
 }
 
 export function classifyWeiboFailure(input: WeiboFailureInput): WeiboApiErrorCode {
-  const status = input.status;
-  const code = failureCode(input);
-  const text = lowerFailureText(input);
+  const status: number | undefined = input.status;
+  const code: string | undefined = failureCode(input);
+  const text: string = lowerFailureText(input);
 
   if (
     status === 429 ||
@@ -133,21 +133,21 @@ export function assertQueryMessagesResult(
   result: unknown,
 ): asserts result is QueryMessagesResult {
   if (!isRecord(result) || !Array.isArray(result.messages)) {
-    const code = classifyWeiboFailure({ body: result });
+    const code: WeiboApiErrorCode = classifyWeiboFailure({ body: result });
     throw new WeiboApiError(`query_messages for group ${groupId} returned no messages array (${code})`, code);
   }
 }
 
 export function assertPrimaryInfoResult(result: unknown): asserts result is PrimaryInfoResult {
   if (!isRecord(result) || !isRecord(result.profile)) {
-    const code = classifyWeiboFailure({ body: result });
+    const code: WeiboApiErrorCode = classifyWeiboFailure({ body: result });
     throw new WeiboApiError(`primary info response did not include a profile (${code})`, code);
   }
 }
 
 export function assertContactsResult(result: unknown): asserts result is { contacts: unknown[] } {
   if (!isRecord(result) || !Array.isArray(result.contacts)) {
-    const code = classifyWeiboFailure({ body: result });
+    const code: WeiboApiErrorCode = classifyWeiboFailure({ body: result });
     throw new WeiboApiError(`contacts response did not include a contacts array (${code})`, code);
   }
 }
@@ -170,10 +170,10 @@ export async function fetchJsonInPage<T>(
     async ({ requestUrl, timeout }) => {
       // A hung Weibo request must not block the account loop indefinitely — abort
       // in-page after the timeout so the rejection surfaces as a normal error.
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeout);
+      const controller: AbortController = new AbortController();
+      const timer: ReturnType<typeof setTimeout> = setTimeout(() => controller.abort(), timeout);
       try {
-        const response = await fetch(requestUrl, {
+        const response: Response = await fetch(requestUrl, {
           credentials: 'include',
           headers: {
             accept: 'application/json, text/plain, */*',
@@ -187,7 +187,7 @@ export async function fetchJsonInPage<T>(
           statusText: response.statusText,
           text: await response.text(),
         };
-      } catch (error) {
+      } catch (error: unknown) {
         if (error instanceof Error && error.name === 'AbortError') {
           return { ok: false, status: 0, statusText: 'timeout', text: '', timeout: true };
         }
@@ -216,13 +216,17 @@ export async function fetchJsonInPage<T>(
   try {
     parsed = result.text ? JSON.parse(result.text) : null;
   } catch {
-    const code = classifyWeiboFailure({ status: result.status, rawText: result.text });
+    const code: WeiboApiErrorCode = classifyWeiboFailure({ status: result.status, rawText: result.text });
     throw new WeiboApiError(`Weibo returned non-JSON data (HTTP ${result.status}, ${code})`, code);
   }
 
   if (!result.ok) {
-    const input = { status: result.status, body: parsed, rawText: result.text };
-    const code = classifyWeiboFailure(input);
+    const input: { status: number; body: unknown; rawText: string } = {
+      status: result.status,
+      body: parsed,
+      rawText: result.text,
+    };
+    const code: WeiboApiErrorCode = classifyWeiboFailure(input);
     throw new WeiboApiError(`Weibo request failed (HTTP ${result.status}, ${code})`, code);
   }
 
@@ -283,22 +287,22 @@ export async function queryGroupMembers(
   timeoutMs?: number,
 ): Promise<GroupMembersResult> {
   const result = await fetchJsonInPage<unknown>(page, queryGroupMembersUrl(groupId).toString(), timeoutMs);
-  const data = isRecord(result) ? result : {};
+  const data: Record<string, unknown> = isRecord(result) ? result : {};
   // Response may wrap in a 'group' key or be flat
-  const group = isRecord(data.group) ? data.group : data;
+  const group: Record<string, unknown> = isRecord(data.group) ? data.group : data;
   if (
     !Array.isArray(group.member_infos) &&
     !Array.isArray(group.members) &&
     typeof group.member_count !== 'number'
   ) {
-    const code = classifyWeiboFailure({ body: result });
+    const code: WeiboApiErrorCode = classifyWeiboFailure({ body: result });
     throw new WeiboApiError(`group members for group ${groupId} did not include member data (${code})`, code);
   }
   const memberInfos: unknown[] = Array.isArray(group.member_infos) ? group.member_infos : [];
   // Flat list of every member uid — superset of member_infos (some uids carry no info).
   const rawMembers: unknown[] = Array.isArray(group.members) ? group.members : [];
   const allUids: string[] = rawMembers.map((v) => String(v)).filter((v) => v && v !== 'undefined');
-  const memberCount =
+  const memberCount: number =
     typeof group.member_count === 'number'
       ? group.member_count
       : Math.max(memberInfos.length, allUids.length);
@@ -326,15 +330,15 @@ export async function queryUserCareer(page: Page, uid: string): Promise<unknown>
 }
 
 export async function queryFileMeta(page: Page, fid: string): Promise<unknown> {
-  const url = metaQueryUrl(fid);
-  const callback = `__codex_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  const url: URL = metaQueryUrl(fid);
+  const callback: string = `__codex_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   url.searchParams.set('callback', callback);
 
   return page.evaluate(
     ({ requestUrl, callbackName }) =>
       new Promise<unknown>((resolve, reject: (reason?: unknown) => void) => {
-        const script = document.createElement('script');
-        const timeout = window.setTimeout(() => {
+        const script: HTMLScriptElement = document.createElement('script');
+        const timeout: number = window.setTimeout(() => {
           script.remove();
           Reflect.deleteProperty(window, callbackName);
           reject(new Error(`Timed out loading ${requestUrl}`));

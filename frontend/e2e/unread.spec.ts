@@ -1,5 +1,13 @@
 import { expect, test, type Page } from 'playwright/test';
-import { assertMountedWithoutErrors, groups, installMockApi, messages } from './support/mock-api';
+import {
+  assertMountedWithoutErrors,
+  groups,
+  installMockApi,
+  messages,
+  type MockMessage,
+} from './support/mock-api';
+import type { GroupReadState } from '../../src/types';
+import type { Locator } from 'playwright';
 
 function pauseResponse() {
   let release!: () => void;
@@ -8,10 +16,10 @@ function pauseResponse() {
 }
 
 async function installUnreadArchive(page: Page, latest = 160) {
-  const api = await installMockApi(page);
-  let read = 100;
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
+  let read: number = 100;
   const saved: number[] = [];
-  const row = (id: number) => ({
+  const row = (id: number): MockMessage => ({
     ...messages[0],
     messageId: String(id),
     messageTime: id,
@@ -20,7 +28,7 @@ async function installUnreadArchive(page: Page, latest = 160) {
     accountId: 'acc-1',
     groupId: 'group-1',
   });
-  const state = () => ({
+  const state: () => GroupReadState = () => ({
     readMessageId: String(read),
     readMessageTime: read,
     unreadCount: latest - read,
@@ -38,10 +46,10 @@ async function installUnreadArchive(page: Page, latest = 160) {
     }),
   );
   await page.route('**/api/ui/messages/window?*', (route) => {
-    const q = new URL(route.request().url()).searchParams;
-    const after = q.get('afterMessageId');
-    const start = after ? Number(after) + 1 : latest - 7;
-    const count = Math.min(Number(q.get('limit')), Math.max(0, latest - start + 1));
+    const q: URLSearchParams = new URL(route.request().url()).searchParams;
+    const after: string | null = q.get('afterMessageId');
+    const start: number = after ? Number(after) + 1 : latest - 7;
+    const count: number = Math.min(Number(q.get('limit')), Math.max(0, latest - start + 1));
     return route.fulfill({
       json: {
         messages: q.has('beforeMessageId') ? [] : Array.from({ length: count }, (_, i) => row(start + i)),
@@ -49,13 +57,13 @@ async function installUnreadArchive(page: Page, latest = 160) {
     });
   });
   await page.route('**/api/ui/messages/context?*', (route) => {
-    const id = Number(new URL(route.request().url()).searchParams.get('messageId'));
+    const id: number = Number(new URL(route.request().url()).searchParams.get('messageId'));
     return route.fulfill({
       json: { messages: Array.from({ length: 41 }, (_, i) => row(id - 10 + i)), targetMessageId: String(id) },
     });
   });
   await page.route('**/groups/group-1/read-position', (route) => {
-    const id = Number(route.request().postDataJSON().messageId);
+    const id: number = Number(route.request().postDataJSON().messageId);
     read = Math.max(read, id);
     saved.push(id);
     return route.fulfill({ json: state() });
@@ -66,9 +74,10 @@ async function installUnreadArchive(page: Page, latest = 160) {
 test('keeps the saved read position on return, shows sidebar counts and locates the first unread across windows', async ({
   page,
 }) => {
-  const { api, saved, read, append } = await installUnreadArchive(page);
+  const { api, saved, read, append }: Awaited<ReturnType<typeof installUnreadArchive>> =
+    await installUnreadArchive(page);
   await assertMountedWithoutErrors(page, '/');
-  const badge = page.locator('.group-row').filter({ hasText: '产品群' }).locator('.unread-count');
+  const badge: Locator = page.locator('.group-row').filter({ hasText: '产品群' }).locator('.unread-count');
   await expect(badge).toHaveText('60');
   await expect(page.getByRole('button', { name: '跳到第一条未读' })).toBeVisible();
   expect(saved).toEqual([]);
@@ -88,8 +97,8 @@ test('keeps the saved read position on return, shows sidebar counts and locates 
   await expect.poll(() => saved.length).toBeGreaterThan(0);
   expect(read()).toBeGreaterThanOrEqual(101);
   expect(read()).toBeLessThan(160);
-  const firstOnReturn = read() + 1;
-  const latest = append(3);
+  const firstOnReturn: number = read() + 1;
+  const latest: number = append(3);
   await page.reload();
   await expect(badge).toHaveText(String(latest - read()));
   await page.getByRole('button', { name: '跳到第一条未读' }).click();
@@ -98,8 +107,8 @@ test('keeps the saved read position on return, shows sidebar counts and locates 
 
 test('keeps the last visible unread message in place when the next page arrives', async ({ page }) => {
   await installUnreadArchive(page, 400);
-  let requests = 0;
-  const { delayed, release } = pauseResponse();
+  let requests: number = 0;
+  const { delayed, release }: ReturnType<typeof pauseResponse> = pauseResponse();
   await page.route('**/messages/window?*afterMessageId=131&*', async (route) => {
     requests++;
     await delayed;
@@ -109,18 +118,19 @@ test('keeps the last visible unread message in place when the next page arrives'
   await page.getByRole('button', { name: '跳到第一条未读' }).click();
   await expect(page.locator('#message-101')).toBeInViewport();
 
-  const scroller = page.locator('.messages');
-  const remaining = () => scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+  const scroller: ReturnType<typeof page.locator> = page.locator('.messages');
+  const remaining = (): Promise<number> =>
+    scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
   await scroller.hover();
-  const halfScreen = await scroller.evaluate((el) => Math.floor(el.clientHeight / 2));
+  const halfScreen: number = await scroller.evaluate((el) => Math.floor(el.clientHeight / 2));
   await page.mouse.wheel(0, (await remaining()) - halfScreen);
   await expect.poll(() => requests).toBe(1);
   expect(await remaining()).toBeGreaterThan(80);
   await page.mouse.wheel(0, await remaining());
   await expect.poll(remaining).toBeLessThanOrEqual(1);
-  const boundary = page.locator('#message-131');
-  const top = () => boundary.evaluate((el) => el.getBoundingClientRect().top);
-  const before = await top();
+  const boundary: ReturnType<typeof page.locator> = page.locator('#message-131');
+  const top = (): Promise<number> => boundary.evaluate((el) => el.getBoundingClientRect().top);
+  const before: number = await top();
   release();
   await expect(page.locator('#message-211')).toBeAttached();
   expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(1);
@@ -139,34 +149,36 @@ test('keeps the last visible unread message in place when the next page arrives'
 
 test('keeps reading newer messages while an older page is in flight', async ({ page }) => {
   await installUnreadArchive(page, 400);
-  const { delayed, release } = pauseResponse();
-  let loadingOlder = false;
+  const { delayed, release }: ReturnType<typeof pauseResponse> = pauseResponse();
+  let loadingOlder: boolean = false;
   await page.route('**/messages/window?*beforeMessageId=91&*', async (route) => {
     loadingOlder = true;
     await delayed;
-    const previous = { ...messages[0], messageId: '90', messageTime: 90, assets: [] };
+    const previous: MockMessage = { ...messages[0], messageId: '90', messageTime: 90, assets: [] };
     await route.fulfill({ json: { messages: [previous] } });
   });
   await assertMountedWithoutErrors(page, '/');
   await page.getByRole('button', { name: '跳到第一条未读' }).click();
   await expect(page.locator('#message-101')).toBeInViewport();
-  const scroller = page.locator('.messages');
-  const height = await scroller.evaluate((el) => el.scrollHeight);
+  const scroller: ReturnType<typeof page.locator> = page.locator('.messages');
+  const height: number = await scroller.evaluate((el) => el.scrollHeight);
   await scroller.hover();
   await page.mouse.wheel(0, -height);
-  await expect.poll(async () => {
-    await page.mouse.wheel(0, -60);
-    return loadingOlder;
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      await page.mouse.wheel(0, -60);
+      return loadingOlder;
+    })
+    .toBe(true);
   await page.mouse.wheel(0, height);
   await expect(page.locator('#message-211')).toBeAttached();
   try {
     await expect(page.locator('#message-131')).toBeInViewport();
     await page.mouse.wheel(0, 100);
     await expect(page.locator('#message-132')).toBeInViewport();
-    const boundary = page.locator('#message-132');
-    const top = () => boundary.evaluate((el) => el.getBoundingClientRect().top);
-    const before = await top();
+    const boundary: ReturnType<typeof page.locator> = page.locator('#message-132');
+    const top = (): Promise<number> => boundary.evaluate((el) => el.getBoundingClientRect().top);
+    const before: number = await top();
     release();
     await expect(page.locator('#message-90')).toBeAttached();
     expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(1);
@@ -175,9 +187,11 @@ test('keeps reading newer messages while an older page is in flight', async ({ p
   }
 });
 
-test('jumps to the next unread in the viewport while the read receipt is still in flight', async ({ page }) => {
+test('jumps to the next unread in the viewport while the read receipt is still in flight', async ({
+  page,
+}) => {
   await installUnreadArchive(page, 400);
-  const { delayed, release } = pauseResponse();
+  const { delayed, release }: ReturnType<typeof pauseResponse> = pauseResponse();
   const receipts: number[] = [];
   await page.route('**/groups/group-1/read-position', async (route) => {
     receipts.push(Number(route.request().postDataJSON().messageId));
@@ -185,17 +199,17 @@ test('jumps to the next unread in the viewport while the read receipt is still i
     await route.fallback();
   });
   await assertMountedWithoutErrors(page, '/');
-  const jump = page.getByRole('button', { name: '跳到第一条未读' });
+  const jump: ReturnType<typeof page.getByRole> = page.getByRole('button', { name: '跳到第一条未读' });
   await jump.click();
   await expect(page.locator('#message-101')).toBeInViewport();
   await expect.poll(() => receipts.length).toBeGreaterThan(0);
-  const scroller = page.locator('.messages');
+  const scroller: ReturnType<typeof page.locator> = page.locator('.messages');
   await scroller.hover();
   await page.mouse.wheel(0, 300);
   await expect(page.locator('#message-101')).not.toBeInViewport();
-  const next = await scroller.evaluate((el) => {
-    const bottom = el.getBoundingClientRect().bottom;
-    const rows = [...el.querySelectorAll<HTMLElement>('.message-row')];
+  const next: string | undefined = await scroller.evaluate((el) => {
+    const bottom: number = el.getBoundingClientRect().bottom;
+    const rows: HTMLElement[] = [...el.querySelectorAll<HTMLElement>('.message-row')];
     return rows.find((row) => row.getBoundingClientRect().bottom > bottom + 1)?.querySelector('[id]')?.id;
   });
   expect(next).toBeTruthy();
@@ -210,16 +224,16 @@ test('jumps to the next unread in the viewport while the read receipt is still i
 
 test('uses the saved successor when the next unread is outside the loaded window', async ({ page }) => {
   await installUnreadArchive(page, 400);
-  const { delayed, release } = pauseResponse();
+  const { delayed, release }: ReturnType<typeof pauseResponse> = pauseResponse();
   await page.route('**/messages/window?*afterMessageId=131&*', async (route) => {
     await delayed;
     await route.fallback();
   });
   await assertMountedWithoutErrors(page, '/');
-  const jump = page.getByRole('button', { name: '跳到第一条未读' });
+  const jump: ReturnType<typeof page.getByRole> = page.getByRole('button', { name: '跳到第一条未读' });
   await jump.click();
   await expect(page.locator('#message-101')).toBeInViewport();
-  const scroller = page.locator('.messages');
+  const scroller: ReturnType<typeof page.locator> = page.locator('.messages');
   await scroller.hover();
   await page.mouse.wheel(0, await scroller.evaluate((el) => el.scrollHeight));
   await expect
@@ -235,19 +249,19 @@ test('uses the saved successor when the next unread is outside the loaded window
 });
 
 test('merges a live batch by ID and catches up after reconnect', async ({ page }) => {
-  const api = await installMockApi(page);
-  const row = (id: string) => ({
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
+  const row = (id: string): MockMessage => ({
     ...messages[0],
     messageId: id,
     messageTime: Number(id),
     content: '实时 ' + id,
     assets: [],
   });
-  let tail = ['101', '102'];
+  let tail: string[] = ['101', '102'];
   const queries: string[] = [];
   await page.route('**/api/ui/messages/window?*', (route) => {
-    const q = new URL(route.request().url()).searchParams;
-    const after = q.get('afterMessageId') ?? '';
+    const q: URLSearchParams = new URL(route.request().url()).searchParams;
+    const after: string = q.get('afterMessageId') ?? '';
     queries.push(after);
     return route.fulfill({
       json: {
@@ -259,14 +273,20 @@ test('merges a live batch by ID and catches up after reconnect', async ({ page }
   await expect(page.locator('#message-102')).toBeInViewport();
   api.sendWebSocketEvent({ type: 'ready', live: true });
   await expect.poll(() => queries.filter((q) => q === '102').length).toBeGreaterThan(0);
-  const count = queries.length;
-  const livePage = Array.from({ length: 21 }, (_, i) => String(102 + i));
+  const count: number = queries.length;
+  const livePage: string[] = Array.from({ length: 21 }, (_, i) => String(102 + i));
   const delta = {
     type: 'group-updated',
     accountId: 'acc-1',
     groupId: 'group-1',
     messageCount: 3,
     window: { previousMessageId: '101', messages: livePage.map(row) },
+  } satisfies {
+    type: string;
+    accountId: string;
+    groupId: string;
+    messageCount: number;
+    window: { previousMessageId: string; messages: typeof messages };
   };
   api.sendWebSocketEvent(delta);
   api.sendWebSocketEvent(delta);
@@ -291,7 +311,21 @@ test('shows pushed AI progress and fetches the result on completion', async ({ p
     socket.send(JSON.stringify({ type: 'ready', live: true }));
     if (new URL(socket.url()).searchParams.has('jobs')) push = (event) => socket.send(JSON.stringify(event));
   });
-  const job = {
+  const job: {
+    id: string;
+    accountId: string;
+    groupId: string;
+    kind: string;
+    status: string;
+    processedChunks: number;
+    totalChunks: number;
+    messageCount: number;
+    sampledMessageCount: number;
+    usedMessageCount: number;
+    truncated: boolean;
+    model: null;
+    content: null;
+  } = {
     id: 'live-ai',
     accountId: 'acc-1',
     groupId: 'group-1',
@@ -306,8 +340,8 @@ test('shows pushed AI progress and fetches the result on completion', async ({ p
     model: null,
     content: null,
   };
-  let done = false,
-    reads = 0;
+  let done: boolean = false,
+    reads: number = 0;
   await page.route('**/api/ui/ai/context', (route) =>
     route.fulfill({
       json: {
@@ -333,7 +367,15 @@ test('shows pushed AI progress and fetches the result on completion', async ({ p
   await page.getByRole('button', { name: '生成时段总结' }).click();
   await expect.poll(() => Boolean(push)).toBe(true);
   await expect(page.getByText(/0 \/ 4/)).toBeVisible();
-  const progress = {
+  const progress: {
+    type: string;
+    task: string;
+    id: string;
+    accountId: string;
+    groupId: string;
+    processedChunks: number;
+    totalChunks: number;
+  } = {
     type: 'task-updated',
     task: 'ai',
     id: job.id,
@@ -344,7 +386,7 @@ test('shows pushed AI progress and fetches the result on completion', async ({ p
   };
   push!({ ...progress, status: 'running' });
   await expect(page.getByText(/2 \/ 4/)).toBeVisible();
-  const before = reads;
+  const before: number = reads;
   done = true;
   push!({ ...progress, status: 'succeeded', processedChunks: 4 });
   await expect(page.getByText('实时总结结果')).toBeVisible();
@@ -354,7 +396,12 @@ test('shows pushed AI progress and fetches the result on completion', async ({ p
 test('summarizes unread messages and marks only the frozen batch on request', async ({ page }) => {
   await installMockApi(page);
   const saved: string[] = [];
-  const state = { readMessageId: null, readMessageTime: null, unreadCount: 3, firstUnreadMessageId: '901' };
+  const state: {
+    readMessageId: null;
+    readMessageTime: null;
+    unreadCount: number;
+    firstUnreadMessageId: string;
+  } = { readMessageId: null, readMessageTime: null, unreadCount: 3, firstUnreadMessageId: '901' };
   await page.route('**/api/ui/groups?*', (route) =>
     route.fulfill({
       json: {
@@ -363,7 +410,18 @@ test('summarizes unread messages and marks only the frozen batch on request', as
       },
     }),
   );
-  const job = {
+  const job: {
+    id: string;
+    kind: string;
+    status: string;
+    messageCount: number;
+    sampledMessageCount: number;
+    usedMessageCount: number;
+    processedChunks: number;
+    totalChunks: number;
+    throughMessageId: string;
+    truncated: boolean;
+  } = {
     id: 'unread-test',
     kind: 'summary',
     status: 'queued',

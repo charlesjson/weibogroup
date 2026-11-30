@@ -12,7 +12,7 @@ export function isWeiboAssetHost(hostname: string): boolean {
 export function weiboVideoStreamUrl(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 8192) return undefined;
   try {
-    const url = new URL(value.startsWith('//') ? `https:${value}` : value);
+    const url: URL = new URL(value.startsWith('//') ? `https:${value}` : value);
     if (url.protocol === 'http:' && isWeiboAssetHost(url.hostname)) url.protocol = 'https:';
     return url.protocol === 'https:' &&
       !url.port &&
@@ -29,10 +29,10 @@ export function weiboVideoStreamUrl(value: unknown): string | undefined {
 
 export function weiboVideoId(value: string): string | undefined {
   try {
-    const url = new URL(value);
+    const url: URL = new URL(value);
     if (!['http:', 'https:'].includes(url.protocol) || url.port || url.username || url.password)
       return undefined;
-    const id =
+    const id: string | null | undefined =
       url.hostname === 'video.weibo.com' && url.pathname === '/show'
         ? url.searchParams.get('fid')
         : url.hostname === 'weibo.com'
@@ -46,7 +46,7 @@ export function weiboVideoId(value: string): string | undefined {
 
 export function isWeiboShortLink(value: string): boolean {
   try {
-    const url = new URL(value);
+    const url: URL = new URL(value);
     return (
       ['http:', 'https:'].includes(url.protocol) &&
       url.hostname === 't.cn' &&

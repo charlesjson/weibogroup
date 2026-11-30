@@ -5,6 +5,7 @@ import { rootLogger } from '../logger.js';
 import { renderTelegramAlert } from '../notify/render.js';
 import { isRecord } from '../utils/helpers.js';
 import { createAgent, type ProxyConfig } from './telegram/proxy.js';
+import type { ChatFromGetChat, UserFromGetMe } from '@telegraf/types';
 
 export type { ProxyConfig } from './telegram/proxy.js';
 
@@ -50,11 +51,11 @@ interface CachedTelegramClient {
 }
 
 const telegramCache = new Map<string, CachedTelegramClient>();
-const TELEGRAM_CLIENT_CACHE_LIMIT = 64;
-const TELEGRAM_REQUEST_TIMEOUT_MS = 30_000;
+const TELEGRAM_CLIENT_CACHE_LIMIT = 64 satisfies number;
+const TELEGRAM_REQUEST_TIMEOUT_MS = 30_000 satisfies number;
 
 function getTelegramClient(botToken: string, proxy?: ProxyConfig, apiRoot?: string): Telegram {
-  const cacheKey = JSON.stringify({
+  const cacheKey: string = JSON.stringify({
     botToken,
     apiRoot: apiRoot?.trim() || '',
     proxy: proxy
@@ -67,27 +68,30 @@ function getTelegramClient(botToken: string, proxy?: ProxyConfig, apiRoot?: stri
         }
       : null,
   });
-  const cached = telegramCache.get(cacheKey);
+  const cached: CachedTelegramClient | undefined = telegramCache.get(cacheKey);
   if (cached) {
     telegramCache.delete(cacheKey);
     telegramCache.set(cacheKey, cached);
     return cached.client;
   }
-  const agent = proxy ? createAgent(proxy) : undefined;
+  const agent: Agent | undefined = proxy ? createAgent(proxy) : undefined;
   const opts: NonNullable<ConstructorParameters<typeof Telegram>[1]> = {};
   if (agent) opts.agent = agent;
   if (apiRoot?.trim()) opts.apiRoot = apiRoot.trim();
-  const tg = new Telegram(botToken, opts);
+  const tg: Telegram = new Telegram(botToken, opts);
   telegramCache.set(cacheKey, { client: tg, agent });
   while (telegramCache.size > TELEGRAM_CLIENT_CACHE_LIMIT) {
     const oldestKey = telegramCache.keys().next().value as string | undefined;
     if (!oldestKey) break;
-    const oldest = telegramCache.get(oldestKey);
+    const oldest: CachedTelegramClient | undefined = telegramCache.get(oldestKey);
     telegramCache.delete(oldestKey);
     // Let any request already using this client reach its own 30-second
     // deadline before closing pooled proxy sockets.
     if (oldest?.agent) {
-      const retireTimer = setTimeout(() => oldest.agent?.destroy(), TELEGRAM_REQUEST_TIMEOUT_MS + 1000);
+      const retireTimer: ReturnType<typeof setTimeout> = setTimeout(
+        () => oldest.agent?.destroy(),
+        TELEGRAM_REQUEST_TIMEOUT_MS + 1000,
+      );
       retireTimer.unref?.();
     }
   }
@@ -105,10 +109,13 @@ export async function sendTelegramHtml(
     timeoutMs?: number;
   } = {},
 ): Promise<TelegramSendResult> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? TELEGRAM_REQUEST_TIMEOUT_MS);
+  const controller: AbortController = new AbortController();
+  const timer: ReturnType<typeof setTimeout> = setTimeout(
+    () => controller.abort(),
+    options.timeoutMs ?? TELEGRAM_REQUEST_TIMEOUT_MS,
+  );
   try {
-    const tg = getTelegramClient(botToken, options.proxy, options.apiRoot);
+    const tg: Telegram = getTelegramClient(botToken, options.proxy, options.apiRoot);
     await tg.callApi(
       'sendMessage',
       {
@@ -144,8 +151,8 @@ export async function sendTelegramHtml(
 
 export function telegramChatMetadataFromChat(value: unknown): TelegramChatMetadata {
   const chat: Record<string, unknown> = isRecord(value) ? value : {};
-  const rawType = String(chat.type || '');
-  const chatType =
+  const rawType: string = String(chat.type || '');
+  const chatType: string =
     rawType === 'private'
       ? 'user'
       : rawType === 'group' || rawType === 'supergroup'
@@ -153,12 +160,14 @@ export function telegramChatMetadataFromChat(value: unknown): TelegramChatMetada
         : rawType === 'channel'
           ? 'channel'
           : rawType;
-  const username =
+  const username: string =
     typeof chat.username === 'string' && chat.username.trim()
       ? '@' + chat.username.trim().replace(/^@/, '')
       : '';
-  const names = [chat.first_name, chat.last_name].map((value) => String(value || '').trim()).filter(Boolean);
-  const title = String(chat.title || '').trim();
+  const names: string[] = [chat.first_name, chat.last_name]
+    .map((value) => String(value || '').trim())
+    .filter(Boolean);
+  const title: string = String(chat.title || '').trim();
   return {
     chatType,
     displayName: title || names.join(' ') || username,
@@ -172,11 +181,15 @@ export async function fetchTelegramChatMetadata(
   proxy?: ProxyConfig,
   apiRoot?: string,
 ): Promise<TelegramChatMetadata> {
-  const tg = getTelegramClient(botToken, proxy, apiRoot);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10_000);
+  const tg: Telegram = getTelegramClient(botToken, proxy, apiRoot);
+  const controller: AbortController = new AbortController();
+  const timer: ReturnType<typeof setTimeout> = setTimeout(() => controller.abort(), 10_000);
   try {
-    const chat = await tg.callApi('getChat', { chat_id: chatId }, { signal: controller.signal as never });
+    const chat: ChatFromGetChat = await tg.callApi(
+      'getChat',
+      { chat_id: chatId },
+      { signal: controller.signal as never },
+    );
     return telegramChatMetadataFromChat(chat);
   } finally {
     clearTimeout(timer);
@@ -198,10 +211,10 @@ export async function sendTelegramAlert(
   timeZone?: string,
   locale: SupportedLocale = 'zh-CN',
 ): Promise<TelegramSendResult> {
-  const text = renderTelegramAlert(template, alert, timeZone, locale);
+  const text: string = renderTelegramAlert(template, alert, timeZone, locale);
 
   try {
-    const result = await sendTelegramHtml(botToken, chatId, text, { proxy, apiRoot });
+    const result: TelegramSendResult = await sendTelegramHtml(botToken, chatId, text, { proxy, apiRoot });
     if (!result.ok) {
       const error = new Error(result.description || 'Telegram send failed') as Error & {
         response?: { error_code?: number; description?: string };
@@ -221,12 +234,13 @@ export async function sendTelegramAlert(
       'telegram alert sent',
     );
     return { ok: true };
-  } catch (err) {
+  } catch (err: unknown) {
     const detail = err as {
       code?: string;
       response?: { error_code?: number; description?: string };
     };
-    const description = detail.response?.description || (err instanceof Error ? err.message : String(err));
+    const description: string =
+      detail.response?.description || (err instanceof Error ? err.message : String(err));
     rootLogger.warn(
       {
         err,
@@ -254,28 +268,31 @@ export async function validateTelegramBotToken(
   proxy?: ProxyConfig,
   apiRoot?: string,
 ): Promise<TelegramValidationResult> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TELEGRAM_REQUEST_TIMEOUT_MS);
+  const controller: AbortController = new AbortController();
+  const timer: ReturnType<typeof setTimeout> = setTimeout(
+    () => controller.abort(),
+    TELEGRAM_REQUEST_TIMEOUT_MS,
+  );
   try {
-    const tg = getTelegramClient(botToken, proxy, apiRoot);
-    const me = await tg.callApi('getMe', {}, { signal: controller.signal as never });
+    const tg: Telegram = getTelegramClient(botToken, proxy, apiRoot);
+    const me: UserFromGetMe = await tg.callApi('getMe', {}, { signal: controller.signal as never });
     return {
       ok: true,
       botUsername: me.username,
       botName: me.first_name,
     };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+  } catch (err: unknown) {
+    const message: string = err instanceof Error ? err.message : String(err);
     const detail = err as {
       code?: string;
       response?: { error_code?: number; description?: string };
     };
-    const errorCode = detail.response?.error_code;
-    const description = controller.signal.aborted
+    const errorCode: number | undefined = detail.response?.error_code;
+    const description: string = controller.signal.aborted
       ? 'Telegram request timed out'
       : detail.response?.description || message;
-    const lower = `${message} ${description}`.toLowerCase();
-    const isTokenError =
+    const lower: string = `${message} ${description}`.toLowerCase();
+    const isTokenError: boolean =
       errorCode === 401 ||
       lower.includes('unauthorized') ||
       lower.includes('invalid token') ||

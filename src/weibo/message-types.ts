@@ -52,7 +52,7 @@ function rawRecord(input: WeiboMessageTypeInput): Record<string, unknown> {
 function hasAnyField(value: unknown, keys: readonly string[]): boolean {
   if (!isRecord(value)) return false;
   return keys.some((key) => {
-    const candidate = value[key];
+    const candidate: unknown = value[key];
     return candidate != null && candidate !== '';
   });
 }
@@ -80,10 +80,10 @@ function hasNestedCoordinates(value: unknown, depth = 0): boolean {
 }
 
 function isFansGroupSender(raw: Record<string, unknown>): boolean {
-  const fromUser = isRecord(raw.from_user) ? raw.from_user : undefined;
-  const senderUid = asStr(raw.from_uid ?? fromUser?.id);
-  const senderName = asStr(fromUser?.screen_name ?? fromUser?.name);
-  const profileUrl = asStr(fromUser?.profile_url);
+  const fromUser: Record<string, unknown> | undefined = isRecord(raw.from_user) ? raw.from_user : undefined;
+  const senderUid: string | undefined = asStr(raw.from_uid ?? fromUser?.id);
+  const senderName: string | undefined = asStr(fromUser?.screen_name ?? fromUser?.name);
+  const profileUrl: string | undefined = asStr(fromUser?.profile_url);
   return senderUid === '5394206608' || senderName === '粉丝群' || profileUrl === 'fansgroups';
 }
 
@@ -102,31 +102,39 @@ function hasLifecycleLanguage(value: string): boolean {
  * locations, and forwards when their payload contains recognizable fields.
  */
 export function describeWeiboMessage(input: WeiboMessageTypeInput | WeiboMessage): WeiboMessageDescriptor {
-  const raw = rawRecord(input);
-  const messageType = asInt(input.messageType ?? raw.type);
-  const subType = asInt(input.subType ?? raw.sub_type);
-  const mediaType = asInt(input.mediaType ?? raw.media_type);
-  const content = asStr(input.content ?? raw.content) ?? '';
-  const template = asStr(raw.template) ?? '';
-  const contentTemplate = asStr(raw.content_template) ?? '';
-  const knownMessageType =
+  const raw: Record<string, unknown> = rawRecord(input);
+  const messageType: number | undefined = asInt(input.messageType ?? raw.type);
+  const subType: number | undefined = asInt(input.subType ?? raw.sub_type);
+  const mediaType: number | undefined = asInt(input.mediaType ?? raw.media_type);
+  const content: string = asStr(input.content ?? raw.content) ?? '';
+  const template: string = asStr(raw.template) ?? '';
+  const contentTemplate: string = asStr(raw.content_template) ?? '';
+  const knownMessageType: boolean =
     messageType === WEIBO_MESSAGE_TYPES.LEGACY_CHAT ||
     messageType === WEIBO_MESSAGE_TYPES.CHAT ||
     messageType === WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE ||
     messageType === WEIBO_MESSAGE_TYPES.RECALL;
-  const knownSubType = subType === WEIBO_SUB_TYPES.SAFETY_NOTICE;
-  const mediaCategory = mediaType == null ? undefined : WEIBO_MEDIA_CATEGORIES[mediaType];
-  const knownMediaType = mediaCategory !== undefined;
-  const base = { messageType, subType, mediaType, knownMessageType, knownSubType, knownMediaType };
-  const isRecallPlaceholder =
+  const knownSubType: boolean = subType === WEIBO_SUB_TYPES.SAFETY_NOTICE;
+  const mediaCategory: WeiboMessageCategory | undefined =
+    mediaType == null ? undefined : WEIBO_MEDIA_CATEGORIES[mediaType];
+  const knownMediaType: boolean = mediaCategory !== undefined;
+  const base: {
+    messageType: number | undefined;
+    subType: number | undefined;
+    mediaType: number | undefined;
+    knownMessageType: boolean;
+    knownSubType: boolean;
+    knownMediaType: boolean;
+  } = { messageType, subType, mediaType, knownMessageType, knownSubType, knownMediaType };
+  const isRecallPlaceholder: boolean =
     messageType === WEIBO_MESSAGE_TYPES.RECALL &&
     [content, template, contentTemplate].some(hasRecallLanguage);
-  const isLifecycleNotice =
+  const isLifecycleNotice: boolean =
     messageType === WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE &&
     (hasLifecycleLanguage(template) ||
       hasLifecycleLanguage(contentTemplate) ||
       hasLifecycleLanguage(content));
-  const isFansGroupTemplateNotice =
+  const isFansGroupTemplateNotice: boolean =
     isFansGroupSender(raw) &&
     (Boolean(template.trim()) || Boolean(contentTemplate.trim()) || content.includes('谨防诈骗'));
 
@@ -137,8 +145,9 @@ export function describeWeiboMessage(input: WeiboMessageTypeInput | WeiboMessage
   // Linked objects are stronger evidence than the reused red-envelope code,
   // even when upstream omitted the title, cover or a recognized object type.
   if (mediaType === 13 && hasLinkedSharePayload(raw)) {
-    const kinds = linkedObjects(raw).map((item) => assetMetadata('url', item)?.kind);
-    const category = kinds.includes('post')
+    const kinds: ('post' | 'profile' | 'red_envelope' | 'card' | 'location' | 'sticker' | undefined)[] =
+      linkedObjects(raw).map((item) => assetMetadata('url', item)?.kind);
+    const category: 'card' | 'weibo_status' | 'emoticon_card' = kinds.includes('post')
       ? 'weibo_status'
       : kinds.includes('sticker')
         ? 'emoticon_card'
@@ -156,8 +165,8 @@ export function describeWeiboMessage(input: WeiboMessageTypeInput | WeiboMessage
   if (hasNestedField(raw, ['audio_url', 'audioUrl', 'voice_url', 'voiceUrl', 'audio', 'voice'])) {
     return { ...base, category: 'audio', isSystem: false };
   }
-  const hasCoordinates = hasNestedCoordinates(raw);
-  const hasLocationEnvelope = raw.location != null || raw.location_info != null || raw.poi != null;
+  const hasCoordinates: boolean = hasNestedCoordinates(raw);
+  const hasLocationEnvelope: boolean = raw.location != null || raw.location_info != null || raw.poi != null;
   if (hasCoordinates || hasLocationEnvelope) {
     return { ...base, category: 'location', isSystem: false };
   }

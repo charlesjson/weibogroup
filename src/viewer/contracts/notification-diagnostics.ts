@@ -4,6 +4,7 @@ import {
   nullableIntegerSchema as nullableInt,
   nullableStringSchema as nullableText,
   PG_INTEGER_MAX,
+  type RouteContract,
 } from './common.js';
 import { id, pageProperties, pageSchema } from './collection/schemas.js';
 export interface NotificationQuery {
@@ -44,7 +45,7 @@ const filters = {
     description: 'Inclusive epoch seconds; defaults to current server time.',
   },
 } as const;
-const errors = { 400: apiErrorSchema, 404: apiErrorSchema };
+const errors: Record<400 | 404, typeof apiErrorSchema> = { 400: apiErrorSchema, 404: apiErrorSchema };
 const integer = { type: 'integer', minimum: 0 } as const;
 const channel = {
   type: 'object',
@@ -154,13 +155,21 @@ const channelStats = {
   required: Object.keys(channelStatsProperties),
   properties: channelStatsProperties,
 } as const;
-const channelErrors = {
+const channelErrors: { 404: { description: string; example: { code: string; error: string } } } = {
   404: {
     description: 'Unknown notification channel or one owned by another user.',
     example: { code: 'NOTIFICATION_CHANNEL_NOT_FOUND', error: 'Notification channel not found' },
   },
 };
-const parameters = {
+const parameters: {
+  platform: string;
+  channelId: number;
+  from: number;
+  to: number;
+  limit: number;
+  offset: number;
+  status: string;
+} = {
   platform: 'telegram',
   channelId: 1,
   from: 1794268800,
@@ -169,7 +178,7 @@ const parameters = {
   offset: 0,
   status: 'failed',
 };
-const pagination = { nextOffset: null, truncated: false };
+const pagination: { nextOffset: null; truncated: boolean } = { nextOffset: null, truncated: false };
 export const listNotificationChannelsContract = defineAiRouteContract('listNotificationChannels', {
   method: 'GET',
   path: '/notification-channels',
@@ -193,7 +202,7 @@ export const listNotificationChannelsContract = defineAiRouteContract('listNotif
     parameters,
     success: { now: 1794355200, channels: [], pagination },
   },
-});
+}) satisfies RouteContract;
 export const getNotificationStatsContract = defineAiRouteContract('getNotificationStats', {
   method: 'GET',
   path: '/notifications/stats',
@@ -243,7 +252,7 @@ export const getNotificationStatsContract = defineAiRouteContract('getNotificati
       channelsTruncated: false,
     },
   },
-});
+}) satisfies RouteContract;
 export const listNotificationPushJobsContract = defineAiRouteContract('listNotificationPushJobs', {
   method: 'GET',
   path: '/notifications/push-jobs',
@@ -271,7 +280,7 @@ export const listNotificationPushJobsContract = defineAiRouteContract('listNotif
     parameters,
     success: { from: 1794268800, to: 1794355200, jobs: [], pagination },
   },
-});
+}) satisfies RouteContract;
 export const notificationDiagnosticContracts = [
   listNotificationChannelsContract,
   getNotificationStatsContract,

@@ -17,8 +17,8 @@ describe('ApiTokensRepo request audit', () => {
   });
 
   test('records aggregate metrics, filters logs, paginates deterministically and cascades deletion', async () => {
-    const secret = generateApiToken();
-    const token = await db.apiTokens.create({
+    const secret: string = generateApiToken();
+    const token: Awaited<ReturnType<typeof db.apiTokens.create>> = await db.apiTokens.create({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       name: 'Audit test token',
       tokenHash: hashApiToken(secret),
@@ -58,7 +58,10 @@ describe('ApiTokensRepo request audit', () => {
       errorCode: 'INTERNAL_ERROR',
     });
 
-    const aggregate = await db.apiTokens.get(BOOTSTRAP_OWNER_ID, token.id);
+    const aggregate: Awaited<ReturnType<typeof db.apiTokens.get>> = await db.apiTokens.get(
+      BOOTSTRAP_OWNER_ID,
+      token.id,
+    );
     assert.ok(aggregate);
     assert.equal(aggregate.requestCount, 3);
     assert.equal(aggregate.errorCount, 2);
@@ -67,28 +70,35 @@ describe('ApiTokensRepo request audit', () => {
     assert.equal(aggregate.lastStatusCode, 500);
     assert.equal(typeof aggregate.lastUsedAt, 'number');
 
-    const firstPage = await db.apiTokens.listAuditLogs(BOOTSTRAP_OWNER_ID, token.id, { limit: 2 });
+    const firstPage: Awaited<ReturnType<typeof db.apiTokens.listAuditLogs>> =
+      await db.apiTokens.listAuditLogs(BOOTSTRAP_OWNER_ID, token.id, { limit: 2 });
     assert.equal(firstPage.total, 3);
     assert.deepEqual(
       firstPage.logs.map((entry) => entry.requestId),
       ['request-failed', 'request-not-found'],
     );
 
-    const secondPage = await db.apiTokens.listAuditLogs(BOOTSTRAP_OWNER_ID, token.id, {
-      limit: 2,
-      offset: 2,
-    });
+    const secondPage: Awaited<ReturnType<typeof db.apiTokens.listAuditLogs>> =
+      await db.apiTokens.listAuditLogs(BOOTSTRAP_OWNER_ID, token.id, {
+        limit: 2,
+        offset: 2,
+      });
     assert.equal(secondPage.total, 3);
     assert.deepEqual(
       secondPage.logs.map((entry) => entry.requestId),
       ['request-success'],
     );
 
-    const successes = await db.apiTokens.listAuditLogs(BOOTSTRAP_OWNER_ID, token.id, { outcome: 'success' });
+    const successes: Awaited<ReturnType<typeof db.apiTokens.listAuditLogs>> =
+      await db.apiTokens.listAuditLogs(BOOTSTRAP_OWNER_ID, token.id, { outcome: 'success' });
     assert.equal(successes.total, 1);
     assert.equal(successes.logs[0]?.statusCode, 200);
 
-    const errors = await db.apiTokens.listAuditLogs(BOOTSTRAP_OWNER_ID, token.id, { outcome: 'error' });
+    const errors: Awaited<ReturnType<typeof db.apiTokens.listAuditLogs>> = await db.apiTokens.listAuditLogs(
+      BOOTSTRAP_OWNER_ID,
+      token.id,
+      { outcome: 'error' },
+    );
     assert.equal(errors.total, 2);
     assert.deepEqual(
       errors.logs.map((entry) => entry.errorCode),

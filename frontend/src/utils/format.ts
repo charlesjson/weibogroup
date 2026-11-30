@@ -4,9 +4,9 @@ const formatters = new Map<string, Intl.DateTimeFormat>();
 const numberFormatters = new Map<string, Intl.NumberFormat>();
 
 function getDateFormatter(kind: 'datetime' | 'day'): Intl.DateTimeFormat {
-  const locale = i18n.global.locale.value;
-  const key = `${locale}:${kind}`;
-  const cached = formatters.get(key);
+  const locale: 'zh-CN' | 'en' = i18n.global.locale.value;
+  const key: string = `${locale}:${kind}`;
+  const cached: Intl.DateTimeFormat | undefined = formatters.get(key);
   if (cached) return cached;
   const options: Intl.DateTimeFormatOptions =
     kind === 'day'
@@ -20,7 +20,7 @@ function getDateFormatter(kind: 'datetime' | 'day'): Intl.DateTimeFormat {
           second: '2-digit',
           hour12: false,
         };
-  const formatter = new Intl.DateTimeFormat(locale, options);
+  const formatter: Intl.DateTimeFormat = new Intl.DateTimeFormat(locale, options);
   formatters.set(key, formatter);
   return formatter;
 }
@@ -37,13 +37,13 @@ export function formatDay(seconds: number | undefined | null): string {
 
 export function localDayKey(seconds: number | undefined | null): string {
   if (!seconds) return '';
-  const d = new Date(Number(seconds) * 1000);
+  const d: Date = new Date(Number(seconds) * 1000);
   return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 }
 
 export function formatNumber(value: number | bigint): string {
-  const locale = i18n.global.locale.value;
-  let formatter = numberFormatters.get(locale);
+  const locale: 'zh-CN' | 'en' = i18n.global.locale.value;
+  let formatter: Intl.NumberFormat | undefined = numberFormatters.get(locale);
   if (!formatter) {
     formatter = new Intl.NumberFormat(locale);
     numberFormatters.set(locale, formatter);
@@ -52,8 +52,8 @@ export function formatNumber(value: number | bigint): string {
 }
 
 export function formatPercent(value: number | undefined | null): string {
-  const locale = i18n.global.locale.value;
-  let formatter = numberFormatters.get(`${locale}:percent`);
+  const locale: 'zh-CN' | 'en' = i18n.global.locale.value;
+  let formatter: Intl.NumberFormat | undefined = numberFormatters.get(`${locale}:percent`);
   if (!formatter) {
     formatter = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 0 });
     numberFormatters.set(`${locale}:percent`, formatter);
@@ -62,6 +62,6 @@ export function formatPercent(value: number | undefined | null): string {
 }
 
 export function fallbackAvatar(label: string | undefined | null): string {
-  const text = encodeURIComponent((label ?? '?').slice(0, 1));
+  const text: string = encodeURIComponent((label ?? '?').slice(0, 1));
   return `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='84' height='84'%3E%3Crect width='84' height='84' fill='%23dcefe8'/%3E%3Ctext x='42' y='51' text-anchor='middle' font-size='32' fill='%230f6b5c'%3E${text}%3C/text%3E%3C/svg%3E`;
 }

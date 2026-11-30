@@ -34,7 +34,7 @@ describe('createCookieWeiboGateway', () => {
   });
 
   test('uses stored cookies and returns validated message pages', async () => {
-    let requestCookie = '';
+    let requestCookie: string = '';
     globalThis.fetch = async (_url, init) => {
       requestCookie = String((init?.headers as Record<string, string>).cookie || '');
       return new Response(
@@ -54,8 +54,12 @@ describe('createCookieWeiboGateway', () => {
       ) as never;
     };
 
-    const gateway = createCookieWeiboGateway(db, 'acc-gateway');
-    const result = await gateway.queryMessages('group-1', '0', 20);
+    const gateway: ReturnType<typeof createCookieWeiboGateway> = createCookieWeiboGateway(db, 'acc-gateway');
+    const result: Awaited<ReturnType<typeof gateway.queryMessages>> = await gateway.queryMessages(
+      'group-1',
+      '0',
+      20,
+    );
 
     assert.equal(requestCookie, 'SUB=cookie');
     assert.equal(result.messages?.length, 1);
@@ -65,7 +69,7 @@ describe('createCookieWeiboGateway', () => {
     globalThis.fetch = async () =>
       new Response(JSON.stringify({ error: 'login required' }), { status: 200 }) as never;
 
-    const gateway = createCookieWeiboGateway(db, 'acc-gateway');
+    const gateway: ReturnType<typeof createCookieWeiboGateway> = createCookieWeiboGateway(db, 'acc-gateway');
 
     await assert.rejects(
       gateway.queryMessages('group-1', '0', 20),

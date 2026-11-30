@@ -3,9 +3,9 @@ import type { AiSummarySchedule, RunnableAiSummaryScheduleRun } from '../db/repo
 import { rootLogger } from '../logger.js';
 import { addCalendarDays, localScheduleClock } from '../ai-summary-schedules/time.js';
 
-const SCHEDULER_INTERVAL_MS = 60_000;
-const STALE_RUN_SECONDS = 5 * 60;
-const MAX_RUNNABLE_RUNS_PER_TICK = 20;
+const SCHEDULER_INTERVAL_MS = 60_000 satisfies number;
+const STALE_RUN_SECONDS: number = 5 * 60;
+const MAX_RUNNABLE_RUNS_PER_TICK = 20 satisfies number;
 
 export type ScheduledSummarySubmissionResult =
   | { kind: 'submitted'; jobId: string }
@@ -24,7 +24,7 @@ export interface AiSummaryScheduleSchedulerOptions {
 }
 
 function isDue(schedule: AiSummarySchedule, now: number): boolean {
-  const clock = localScheduleClock(now, schedule.timeZone);
+  const clock: ReturnType<typeof localScheduleClock> = localScheduleClock(now, schedule.timeZone);
   return (
     schedule.nextRunDate < clock.date ||
     (schedule.nextRunDate === clock.date && clock.time >= schedule.scheduledTime)
@@ -42,7 +42,7 @@ function retryDelaySeconds(result: Extract<ScheduledSummarySubmissionResult, { k
  */
 export class AiSummaryScheduleScheduler {
   private timer: ReturnType<typeof setInterval> | undefined;
-  private ticking = false;
+  private ticking: boolean = false;
 
   constructor(private readonly options: AiSummaryScheduleSchedulerOptions) {}
 
@@ -79,7 +79,9 @@ export class AiSummaryScheduleScheduler {
       const now: number = atEpochSeconds ?? (await this.options.db.groups.currentEpoch());
       await this.options.db.aiSummarySchedules.requeueStaleRuns(now - STALE_RUN_SECONDS, now);
       if (this.options.resumeSubmittedJob) {
-        const jobs = await this.options.db.aiSummarySchedules.listRecoverableSubmittedJobs(
+        const jobs: Awaited<
+          ReturnType<typeof this.options.db.aiSummarySchedules.listRecoverableSubmittedJobs>
+        > = await this.options.db.aiSummarySchedules.listRecoverableSubmittedJobs(
           now - STALE_RUN_SECONDS,
           MAX_RUNNABLE_RUNS_PER_TICK,
         );
@@ -94,7 +96,7 @@ export class AiSummaryScheduleScheduler {
           }
         }
       }
-      const schedules = await this.options.db.aiSummarySchedules.listEnabled();
+      const schedules: AiSummarySchedule[] = await this.options.db.aiSummarySchedules.listEnabled();
       for (const schedule of schedules) {
         if (!isDue(schedule, now)) continue;
         await this.options.db.aiSummarySchedules.claimDueRun({
@@ -105,7 +107,10 @@ export class AiSummaryScheduleScheduler {
           now,
         });
       }
-      const runs = await this.options.db.aiSummarySchedules.listRunnableRuns(now, MAX_RUNNABLE_RUNS_PER_TICK);
+      const runs: RunnableAiSummaryScheduleRun[] = await this.options.db.aiSummarySchedules.listRunnableRuns(
+        now,
+        MAX_RUNNABLE_RUNS_PER_TICK,
+      );
       for (const candidate of runs) await this.submit(candidate, now);
     } finally {
       this.ticking = false;
@@ -113,10 +118,15 @@ export class AiSummaryScheduleScheduler {
   }
 
   private async submit(candidate: RunnableAiSummaryScheduleRun, now: number): Promise<void> {
-    const claimed = await this.options.db.aiSummarySchedules.claimRunnableRun(candidate.run.id, now);
+    const claimed: Awaited<ReturnType<typeof this.options.db.aiSummarySchedules.claimRunnableRun>> =
+      await this.options.db.aiSummarySchedules.claimRunnableRun(candidate.run.id, now);
     if (!claimed) return;
     try {
-      const result = await this.options.submit(candidate.schedule, claimed.summaryDate, claimed.id);
+      const result: ScheduledSummarySubmissionResult = await this.options.submit(
+        candidate.schedule,
+        claimed.summaryDate,
+        claimed.id,
+      );
       if (result.kind === 'submitted') {
         await this.options.db.aiSummarySchedules.markRunSubmitted(claimed.id, result.jobId, now);
         return;
@@ -132,7 +142,8 @@ export class AiSummaryScheduleScheduler {
         now,
       );
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'The scheduled summary could not be submitted';
+      const message: string =
+        error instanceof Error ? error.message : 'The scheduled summary could not be submitted';
       await this.options.db.aiSummarySchedules.deferRun(claimed.id, message, now + 300, now);
     }
   }

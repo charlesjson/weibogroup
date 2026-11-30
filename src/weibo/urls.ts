@@ -7,8 +7,8 @@
  * (Node-side fetch with stored cookies) use these builders.
  */
 
-export const WEIBO_SOURCE = '209678993';
-export const QUERY_MESSAGES_MAX_COUNT = 50;
+export const WEIBO_SOURCE = '209678993' satisfies string;
+export const QUERY_MESSAGES_MAX_COUNT = 50 satisfies number;
 
 export function requireQueryMessagesCount(count: number, label = 'query_messages count'): number {
   if (!Number.isInteger(count) || count < 1 || count > QUERY_MESSAGES_MAX_COUNT) {
@@ -19,7 +19,7 @@ export function requireQueryMessagesCount(count: number, label = 'query_messages
 
 /** Normalize durable state created before the upstream limit was enforced. */
 export function clampQueryMessagesCount(count: number, fallback = 20): number {
-  const finite = Number.isFinite(count) ? Math.floor(count) : fallback;
+  const finite: number = Number.isFinite(count) ? Math.floor(count) : fallback;
   return Math.max(1, Math.min(finite, QUERY_MESSAGES_MAX_COUNT));
 }
 
@@ -27,7 +27,7 @@ export function clampQueryMessagesCount(count: number, fallback = 20): number {
 
 export function queryMessagesUrl(groupId: string, maxMid: string, count: number): URL {
   requireQueryMessagesCount(count);
-  const url = new URL('https://api.weibo.com/webim/groupchat/query_messages.json');
+  const url: URL = new URL('https://api.weibo.com/webim/groupchat/query_messages.json');
   url.searchParams.set('convert_emoji', '1');
   url.searchParams.set('query_sender', '1');
   url.searchParams.set('count', String(count));
@@ -39,7 +39,7 @@ export function queryMessagesUrl(groupId: string, maxMid: string, count: number)
 }
 
 export function queryContactsUrl(count = 200): URL {
-  const url = new URL('https://api.weibo.com/webim/2/direct_messages/contacts.json');
+  const url: URL = new URL('https://api.weibo.com/webim/2/direct_messages/contacts.json');
   url.searchParams.set('special_source', '3');
   url.searchParams.set('add_virtual_user', '3,4');
   url.searchParams.set('is_include_group', '0');
@@ -52,7 +52,7 @@ export function queryContactsUrl(count = 200): URL {
 }
 
 export function queryPrimaryInfoUrl(): URL {
-  const url = new URL('https://api.weibo.com/webim/query_primary_info.json');
+  const url: URL = new URL('https://api.weibo.com/webim/query_primary_info.json');
   url.searchParams.set('source', WEIBO_SOURCE);
   stamp(url);
   return url;
@@ -60,7 +60,7 @@ export function queryPrimaryInfoUrl(): URL {
 
 /** Query basic group info (name, member count, etc.) without member details. */
 export function queryGroupInfoUrl(groupId: string): URL {
-  const url = new URL('https://api.weibo.com/webim/query_group.json');
+  const url: URL = new URL('https://api.weibo.com/webim/query_group.json');
   url.searchParams.set('is_pc', '1');
   url.searchParams.set('query_member', '1');
   url.searchParams.set('sort_by_jp', '1');
@@ -73,7 +73,7 @@ export function queryGroupInfoUrl(groupId: string): URL {
 
 /** Full member-list query (includes `member_infos` and flat `members` arrays). */
 export function queryGroupMembersUrl(groupId: string): URL {
-  const url = queryGroupInfoUrl(groupId);
+  const url: URL = queryGroupInfoUrl(groupId);
   url.searchParams.set('query_all_member', '1');
   return url;
 }
@@ -93,7 +93,7 @@ export function uploadInitUrl(): URL {
 
 /** Multipart upload of a group-chat attachment; returns the new fid. */
 export function uploadFileUrl(): URL {
-  const url = new URL('https://api.weibo.com/webim/uploadx.json');
+  const url: URL = new URL('https://api.weibo.com/webim/uploadx.json');
   url.searchParams.set('source', WEIBO_SOURCE);
   url.searchParams.set('is_chunk', '1');
   return url;
@@ -110,7 +110,7 @@ export function uploadVideoChunkUrl(): URL {
 // ── User / profile API ───────────────────────────────────────────────────────
 
 export function queryUserShowUrl(uid: string): URL {
-  const url = new URL('https://api.weibo.com/2/users/show.json');
+  const url: URL = new URL('https://api.weibo.com/2/users/show.json');
   url.searchParams.set('uid', uid);
   url.searchParams.set('source', WEIBO_SOURCE);
   stamp(url);
@@ -118,7 +118,7 @@ export function queryUserShowUrl(uid: string): URL {
 }
 
 export function queryUserCareerUrl(uid: string): URL {
-  const url = new URL('https://api.weibo.com/2/profile/career.json');
+  const url: URL = new URL('https://api.weibo.com/2/profile/career.json');
   url.searchParams.set('uid', uid);
   url.searchParams.set('source', WEIBO_SOURCE);
   stamp(url);
@@ -128,7 +128,7 @@ export function queryUserCareerUrl(uid: string): URL {
 // ── Upload / file API ────────────────────────────────────────────────────────
 
 export function metaQueryUrl(fid: string): URL {
-  const url = new URL('https://upload.api.weibo.com/2/mss/meta_query.json');
+  const url: URL = new URL('https://upload.api.weibo.com/2/mss/meta_query.json');
   url.searchParams.set('source', WEIBO_SOURCE);
   url.searchParams.set('fid', fid);
   url.searchParams.set('replace', 'false');

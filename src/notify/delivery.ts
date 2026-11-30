@@ -53,7 +53,15 @@ export async function deliverPushJob(
   log?: Logger,
 ): Promise<void> {
   if (!job.claimToken) return;
-  const base = {
+  const base: {
+    ownerUserId: string;
+    platform: string;
+    channelConfigId: number;
+    chatId: string;
+    jobId: number;
+    claimToken: string;
+    attempts: number;
+  } = {
     ownerUserId: job.ownerUserId,
     platform: adapter.platform,
     channelConfigId: job.channelConfigId,
@@ -62,10 +70,10 @@ export async function deliverPushJob(
     claimToken: job.claimToken,
     attempts: job.attempts,
   };
-  const accepted = await db.beginPushJobDelivery(job as PushJobRow & { claimToken: string });
+  const accepted: boolean = await db.beginPushJobDelivery(job as PushJobRow & { claimToken: string });
   if (!accepted) return;
 
-  const alert = parseAlertPayload(job.alertJson);
+  const alert: NotifyAlert | undefined = parseAlertPayload(job.alertJson);
   let result: PushDeliveryResult;
   if (!alert) {
     result = { ok: false, description: 'malformed alert payload', permanent: true };
@@ -74,16 +82,18 @@ export async function deliverPushJob(
       // Intentionally outside every database transaction: slow providers must
       // not occupy a pool connection or block channel administration.
       result = await adapter.send(job, alert);
-    } catch (error) {
+    } catch (error: unknown) {
       result = { ok: false, description: error instanceof Error ? error.message : String(error) };
     }
   }
-  const applied = await db.withPushJobResult((repos) => applyPushDeliveryResult(repos, { ...base, result }));
+  const applied: boolean = await db.withPushJobResult((repos) =>
+    applyPushDeliveryResult(repos, { ...base, result }),
+  );
   if (!applied) return;
   if (result.ok && adapter.onSent) {
     try {
       await adapter.onSent(job);
-    } catch (error) {
+    } catch (error: unknown) {
       log?.warn(
         {
           err: error instanceof Error ? error.message : String(error),
@@ -113,8 +123,8 @@ export function createPushJobPump(opts: {
   batchSize?: number;
   log?: Logger;
 }): PushJobPump {
-  let running = false;
-  const batchSize = opts.batchSize ?? 50;
+  let running: boolean = false;
+  const batchSize: number = opts.batchSize ?? 50;
   const shuttingDown = (): boolean => opts.isShuttingDown?.() ?? false;
   return {
     isRunning: () => running,
@@ -123,7 +133,8 @@ export function createPushJobPump(opts: {
       running = true;
       try {
         await opts.refresh?.();
-        const jobs = await opts.db.rules.claimPushJobs(opts.adapter.platform, batchSize);
+        const jobs: Awaited<ReturnType<typeof opts.db.rules.claimPushJobs>> =
+          await opts.db.rules.claimPushJobs(opts.adapter.platform, batchSize);
         if (jobs.length > 0)
           opts.log?.info({ count: jobs.length, platform: opts.adapter.platform }, 'claimed push_jobs');
         for (const job of jobs) {

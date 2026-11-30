@@ -28,7 +28,7 @@ export function toProxyConfig(
 }
 
 export function createAgent(proxy: ProxyConfig): Agent {
-  const auth =
+  const auth: string =
     proxy.username && proxy.password
       ? `${encodeURIComponent(proxy.username)}:${encodeURIComponent(proxy.password)}@`
       : proxy.username

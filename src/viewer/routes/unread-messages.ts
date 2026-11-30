@@ -28,15 +28,15 @@ export function registerUnreadMessagesRoute(app: FastifyInstance, context: Viewe
     resolveQueryRouteContract('external', getUnreadMessagesContract),
     {},
     async (request, reply) => {
-      const owner = requirePrincipal(request).userId;
-      const { accountId, groupId } = request.params;
-      const { cursor, limit = 10 } = request.query;
+      const owner: string = requirePrincipal(request).userId;
+      const { accountId, groupId }: AccountGroupParams = request.params;
+      const { cursor, limit = 10 }: UnreadPageQuery = request.query;
       let snapshot: Snapshot;
-      let offset = 0;
+      let offset: number = 0;
       let key: string;
       if (cursor) {
-        const [token, index] = cursor.split('.');
-        const saved = cache.get(token);
+        const [token, index]: string[] = cursor.split('.');
+        const saved: Snapshot | undefined = cache.get(token);
         offset = Number(index);
         if (
           !saved ||
@@ -51,22 +51,46 @@ export function registerUnreadMessagesRoute(app: FastifyInstance, context: Viewe
         snapshot = saved;
         key = token;
       } else {
-        const captured = await context.db.groups.unreadSnapshot(owner, accountId, groupId, 100_000);
+        const captured: Awaited<ReturnType<typeof context.db.groups.unreadSnapshot>> =
+          await context.db.groups.unreadSnapshot(owner, accountId, groupId, 100_000);
         if (!captured) return reply.code(404).send(createApiError('GROUP_NOT_FOUND', 'Group not found'));
         snapshot = { owner, accountId, groupId, ids: captured.ids, total: captured.total };
         key = randomUUID();
       }
 
-      const slice = snapshot.ids.slice(offset, offset + limit);
-      const rows = await context.db.messages.unreadEvidence(owner, accountId, groupId, slice);
-      const byId = new Map(rows.map((row) => [row.messageId, row]));
-      const messages = [];
+      const slice: string[] = snapshot.ids.slice(offset, offset + limit);
+      const rows: Awaited<ReturnType<typeof context.db.messages.unreadEvidence>> =
+        await context.db.messages.unreadEvidence(owner, accountId, groupId, slice);
+      const byId: Map<
+        string,
+        {
+          messageId: string;
+          messageTime: number | null;
+          senderUid: string | null;
+          senderName: string | null;
+          messageKind: string;
+          recalled: unknown;
+          content: string | null;
+          contentTruncated: boolean;
+        }
+      > = new Map(rows.map((row) => [row.messageId, row]));
+      const messages: ((typeof rows)[number] & { citationUrl: string })[] = [];
       const missingMessageIds: string[] = [];
-      let bytes = 0;
+      let bytes: number = 0;
       for (const messageId of slice) {
-        const row = byId.get(messageId);
+        const row: ReturnType<typeof byId.get> = byId.get(messageId);
         if (row) {
-          const item = {
+          const item: {
+            citationUrl: string;
+            messageId: string;
+            messageTime: number | null;
+            senderUid: string | null;
+            senderName: string | null;
+            messageKind: string;
+            recalled: unknown;
+            content: string | null;
+            contentTruncated: boolean;
+          } = {
             ...row,
             citationUrl: buildPublicMessageUrl(context.config.publicBaseUrl, {
               accountId,
@@ -74,14 +98,14 @@ export function registerUnreadMessagesRoute(app: FastifyInstance, context: Viewe
               messageId,
             }),
           };
-          const size = Buffer.byteLength(JSON.stringify(item));
+          const size: number = Buffer.byteLength(JSON.stringify(item));
           if (messages.length && bytes + size > 20_000) break;
           messages.push(item);
           bytes += size;
         } else missingMessageIds.push(messageId);
         offset++;
       }
-      const more = offset < snapshot.ids.length;
+      const more: boolean = offset < snapshot.ids.length;
       if (more && !cursor) cache.set(key, snapshot);
       return {
         messages,

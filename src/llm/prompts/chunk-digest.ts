@@ -1,4 +1,4 @@
-export const CHUNK_DIGEST_TEMPLATE_ID = 'conversation.chunk-digest.v1';
+export const CHUNK_DIGEST_TEMPLATE_ID = 'conversation.chunk-digest.v1' satisfies string;
 
 export function composeChunkDigestInstruction(index: number, total: number, task: string): string {
   return [

@@ -1,5 +1,5 @@
 function fallbackCopyText(text: string): boolean {
-  const textarea = document.createElement('textarea');
+  const textarea: HTMLTextAreaElement = document.createElement('textarea');
   textarea.value = text;
   textarea.setAttribute('readonly', '');
   textarea.style.position = 'fixed';
@@ -7,7 +7,7 @@ function fallbackCopyText(text: string): boolean {
   textarea.style.opacity = '0';
   document.body.appendChild(textarea);
   textarea.select();
-  const copied = document.execCommand('copy');
+  const copied: boolean = document.execCommand('copy');
   textarea.remove();
   return copied;
 }

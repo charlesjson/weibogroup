@@ -124,7 +124,7 @@ export function decodeMessageCursor(
   if (!cursor) return undefined;
   const decoded: unknown = decodeEnvelope(cursor);
   if (!isRecord(decoded)) throw new Error('invalid cursor');
-  const position = decoded.position;
+  const position: unknown = decoded.position;
   const filterMatches: boolean =
     decoded.version === 2
       ? decoded.filterKey === filterKeyForScope(scope, scope.currentFrom, scope.currentTo)
@@ -132,13 +132,13 @@ export function decodeMessageCursor(
         decoded.filterKey === filterKeyForScope(scope, scope.legacyFrom, scope.legacyTo);
   if (!filterMatches || !isRecord(position)) throw new Error('invalid cursor');
 
-  const messageTime = position.messageTime;
-  const messageId = typeof position.messageId === 'string' ? position.messageId : '';
-  const accountId = typeof position.accountId === 'string' ? position.accountId : '';
-  const groupId = typeof position.groupId === 'string' ? position.groupId : '';
-  const relevance = position.relevance;
-  const searchMode = position.searchMode;
-  const embeddingModel = position.embeddingModel;
+  const messageTime: unknown = position.messageTime;
+  const messageId: string = typeof position.messageId === 'string' ? position.messageId : '';
+  const accountId: string = typeof position.accountId === 'string' ? position.accountId : '';
+  const groupId: string = typeof position.groupId === 'string' ? position.groupId : '';
+  const relevance: unknown = position.relevance;
+  const searchMode: unknown = position.searchMode;
+  const embeddingModel: unknown = position.embeddingModel;
   if (
     typeof messageTime !== 'number' ||
     !Number.isInteger(messageTime) ||
@@ -207,9 +207,9 @@ export function encodeAccountCursor(cursor: AccountListCursor | undefined): stri
 
 /** Decode and validate an account list cursor. */
 export function decodeAccountCursor(rawCursor: string | undefined): AccountListCursor | undefined {
-  const position = decodeResourceCursor(rawCursor, 'accounts', 'all');
+  const position: Record<string, unknown> | undefined = decodeResourceCursor(rawCursor, 'accounts', 'all');
   if (!position) return undefined;
-  const displayOrder = position.displayOrder;
+  const displayOrder: unknown = position.displayOrder;
   if (
     (displayOrder !== null &&
       (typeof displayOrder !== 'number' ||
@@ -243,9 +243,13 @@ export function decodeGroupCursor(
   accountId?: string,
   q?: string,
 ): GroupListCursor | undefined {
-  const position = decodeResourceCursor(rawCursor, 'groups', groupCursorFilterKey(accountId, q));
+  const position: Record<string, unknown> | undefined = decodeResourceCursor(
+    rawCursor,
+    'groups',
+    groupCursorFilterKey(accountId, q),
+  );
   if (!position) return undefined;
-  const displayOrder = position.displayOrder;
+  const displayOrder: unknown = position.displayOrder;
   if (
     typeof position.accountId !== 'string' ||
     !position.accountId ||

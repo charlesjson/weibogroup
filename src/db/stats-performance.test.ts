@@ -18,7 +18,7 @@ interface QueryPool {
 }
 
 test('date-scoped sender rankings aggregate indexes before loading profile names', async (t) => {
-  const db = await createTestDatabase();
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
   try {
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -26,7 +26,7 @@ test('date-scoped sender rankings aggregate indexes before loading profile names
       profileDir: '/tmp/stats-perf',
     });
     await db.groups.upsertGroup('stats-perf', 'g', 'Stats performance');
-    const pool = (db as unknown as { pool: QueryPool }).pool;
+    const pool: QueryPool = (db as unknown as { pool: QueryPool }).pool;
     await pool.query(`INSERT INTO users (account_id,uid,screen_name,raw_json,updated_at)
       SELECT 'stats-perf','u'||i,'Canonical '||i,'{}',1 FROM generate_series(0,9) i`);
     await pool.query('ALTER TABLE messages DISABLE TRIGGER USER');
@@ -37,19 +37,23 @@ test('date-scoped sender rankings aggregate indexes before loading profile names
     await pool.query('ALTER TABLE messages ENABLE TRIGGER USER');
     await pool.query('VACUUM ANALYZE messages');
     await pool.query('ANALYZE users');
-    const original = pool.query.bind(pool);
+    const original: (
+      query: string | { text: string },
+      values?: unknown[],
+    ) => Promise<{ rows: Array<Record<string, unknown>> }> = pool.query.bind(pool);
     let captured: { text: string; values?: unknown[] } | undefined;
     pool.query = async (query, values) => {
-      const text = typeof query === 'string' ? query : query.text;
+      const text: string = typeof query === 'string' ? query : query.text;
       if (text.startsWith('select') && text.includes('from "messages"')) captured = { text, values };
       return original(query, values);
     };
-    const page = await db.messages.getUserMessageStats('stats-perf', 'g', {
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-      fromTs: 1,
-      toTs: 20000,
-      limit: 3,
-    });
+    const page: Awaited<ReturnType<typeof db.messages.getUserMessageStats>> =
+      await db.messages.getUserMessageStats('stats-perf', 'g', {
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        fromTs: 1,
+        toTs: 20000,
+        limit: 3,
+      });
     assert.deepEqual(
       page.map((r) => [r.uid, r.msgCount, r.screenName]),
       [
@@ -59,12 +63,12 @@ test('date-scoped sender rankings aggregate indexes before loading profile names
       ],
     );
     assert.ok(captured);
-    const result = await original(
+    const result: Awaited<ReturnType<typeof original>> = await original(
       `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${captured.text}`,
       captured.values,
     );
-    const root = (result.rows[0]['QUERY PLAN'] as Array<{ Plan: Plan }>)[0].Plan;
-    const heapReads = nodes(root)
+    const root: Plan = (result.rows[0]['QUERY PLAN'] as Array<{ Plan: Plan }>)[0].Plan;
+    const heapReads: number = nodes(root)
       .filter((n) => n['Relation Name'] === 'messages')
       .reduce(
         (sum, n) =>

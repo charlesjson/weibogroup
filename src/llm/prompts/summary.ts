@@ -1,12 +1,12 @@
 import { promptSafeJson, TOMBKEEPER_FOCUS_GUIDANCE } from './policy.js';
 
-export const UNREAD_SUMMARY_TASK = [
+export const UNREAD_SUMMARY_TASK: string = [
   '请用中文简明总结这批未读群消息。按话题归纳重要讨论、决定，以及明确需要回复或跟进的事项。',
   '每个要点附上对应的真实 [messageId]。只使用提供的消息；仅在记录明确支持时指出谁需要行动。',
   '如果提供的是抽样记录，请注明覆盖范围。跳过寒暄和重复内容。',
 ].join('\n');
 
-export const SUMMARY_TEMPLATE_ID = 'conversation.summary.v1';
+export const SUMMARY_TEMPLATE_ID = 'conversation.summary.v1' satisfies string;
 
 export function composeSummaryTask(input: {
   customPrompt?: string;
@@ -14,7 +14,7 @@ export function composeSummaryTask(input: {
   hasTombkeeper: boolean;
   tombkeeperNotice?: string;
 }): string {
-  const customPrompt = input.customPrompt?.trim() ?? '';
+  const customPrompt: string = input.customPrompt?.trim() ?? '';
   return [
     '请将这个时间段的群聊记录写成一份可直接阅读的中文日报。',
     '标题、日期、免责声明和归档缺口警告由应用统一添加；不要重复输出它们。',

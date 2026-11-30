@@ -19,9 +19,10 @@ import { SemanticSearchService } from '../semantic-search/service.js';
 import { createAuthRateLimiter } from '../auth/rate-limiter.js';
 import { createLazycatOidc } from '../auth/lazycat-oidc.js';
 import { createWorkerRpcClient } from '../worker-rpc/client.js';
+import type { FastifyInstance } from 'fastify';
 
 export async function startViewer(): Promise<void> {
-  const config = loadConfig();
+  const config: ReturnType<typeof loadConfig> = loadConfig();
   rootLogger.info({ db: databaseLogTarget(config.databaseUrl), port: config.webPort }, 'viewer starting');
 
   const app = Fastify({
@@ -37,12 +38,20 @@ export async function startViewer(): Promise<void> {
     // image limit produces payloads up to ~35 MiB. The default 1 MiB would
     // reject even modest images.
     bodyLimit: 35 * 1024 * 1024,
-  });
-  const db = await ChatDatabase.open(config.databaseUrl);
-  const workerRpc = createWorkerRpcClient();
-  const semanticSearch = new SemanticSearchService(db, config.semanticSearch, undefined, workerRpc);
+  }) satisfies FastifyInstance;
+  const db: ChatDatabase = await ChatDatabase.open(config.databaseUrl);
+  const workerRpc: ReturnType<typeof createWorkerRpcClient> = createWorkerRpcClient();
+  const semanticSearch: SemanticSearchService = new SemanticSearchService(
+    db,
+    config.semanticSearch,
+    undefined,
+    workerRpc,
+  );
   semanticSearch.start();
-  const authRateLimiter = await createAuthRateLimiter(config.redisUrl, config.redisConnectTimeoutMs);
+  const authRateLimiter: Awaited<ReturnType<typeof createAuthRateLimiter>> = await createAuthRateLimiter(
+    config.redisUrl,
+    config.redisConnectTimeoutMs,
+  );
 
   rootLogger.info(
     {
@@ -50,14 +59,18 @@ export async function startViewer(): Promise<void> {
     },
     'initialising asset cache',
   );
-  const assetCache = await createAssetCache(db, config.redisUrl, config.redisConnectTimeoutMs);
+  const assetCache: Awaited<ReturnType<typeof createAssetCache>> = await createAssetCache(
+    db,
+    config.redisUrl,
+    config.redisConnectTimeoutMs,
+  );
   rootLogger.info('asset cache ready');
 
   // Evict stale entries on startup, then daily
   assetCache.evictExpired();
-  const evictInterval = setInterval(() => assetCache.evictExpired(), 24 * 60 * 60 * 1000);
+  const evictInterval: NodeJS.Timeout = setInterval(() => assetCache.evictExpired(), 24 * 60 * 60 * 1000);
   const pruneSessions = (): void => {
-    const cutoff = Math.floor(Date.now() / 1000) - 30 * 24 * 60 * 60;
+    const cutoff: number = Math.floor(Date.now() / 1000) - 30 * 24 * 60 * 60;
     void db.auth.pruneSessions(cutoff).catch((error: unknown) => {
       rootLogger.warn(
         { err: error instanceof Error ? error.message : String(error) },
@@ -66,7 +79,7 @@ export async function startViewer(): Promise<void> {
     });
   };
   pruneSessions();
-  const sessionPruneInterval = setInterval(pruneSessions, 24 * 60 * 60 * 1000);
+  const sessionPruneInterval: NodeJS.Timeout = setInterval(pruneSessions, 24 * 60 * 60 * 1000);
 
   const context: ViewerContext = {
     app,
@@ -109,15 +122,17 @@ export async function startViewer(): Promise<void> {
     },
   });
 
-  const realtime = createRealtimeBroadcaster(context);
+  const realtime: ReturnType<typeof createRealtimeBroadcaster> = createRealtimeBroadcaster(context);
   context.notifyTask = realtime.notifyTask;
-  const taskInterval = realtime.startTaskUpdates();
-  const subscriber = await realtime.startSubscriber();
+  const taskInterval: NodeJS.Timeout = realtime.startTaskUpdates();
+  const subscriber: Awaited<ReturnType<typeof realtime.startSubscriber>> = await realtime.startSubscriber();
   // The DB reconcile always runs (F5). With Redis it drops to a low-rate safety
   // net — Redis remains the low-latency hint path — so a Redis outage that
   // starts *after* boot degrades to eventual consistency instead of silence,
   // and the account-offline watchdog keeps working either way.
-  const realtimeInterval = realtime.startPollingFallback(subscriber.available ? 10_000 : 2000);
+  const realtimeInterval: NodeJS.Timeout = realtime.startPollingFallback(
+    subscriber.available ? 10_000 : 2000,
+  );
   rootLogger.info(
     { mode: subscriber.available ? 'redis-subscriber+db-reconcile' : 'db-polling' },
     'realtime broadcaster ready',
@@ -143,14 +158,14 @@ export async function startViewer(): Promise<void> {
   // Drain gracefully on container stop. Without this, SIGTERM kills the process
   // before the onClose hook runs, leaking the pg pool, WS clients, and the
   // Redis subscriber. `app.close()` triggers the onClose hook above.
-  let shuttingDown = false;
+  let shuttingDown: boolean = false;
   const shutdown = async (signal: string): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
     rootLogger.info({ signal }, 'viewer received shutdown signal');
     try {
       await app.close();
-    } catch (err) {
+    } catch (err: unknown) {
       rootLogger.warn({ err: err instanceof Error ? err.message : String(err) }, 'viewer shutdown error');
     } finally {
       process.exit(0);

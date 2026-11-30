@@ -7,8 +7,8 @@ import { createTestDatabase } from '../../db/testing.js';
 import { createPublisherStub, rawWeiboMessage, ScriptedWeiboGateway } from '../../testing/fake-weibo.js';
 import { runOneShotCollectionPass } from './collection.js';
 
-const log = pino({ level: 'silent' });
-const fidQueue = { enqueue() {}, async drain() {} };
+const log: pino.Logger<never, boolean> = pino({ level: 'silent' });
+const fidQueue: { enqueue(): void; drain(): Promise<void> } = { enqueue() {}, async drain() {} };
 const config = {
   historyScrollPages: 1,
   queryCount: 20,
@@ -32,13 +32,13 @@ describe('collector --once regression', () => {
   });
 
   test('one-shot collection queues deferred startup work and performs one latest poll', async () => {
-    const gateway = new ScriptedWeiboGateway([
+    const gateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([
       { messages: [rawWeiboMessage('300', 3000), rawWeiboMessage('250', 2500)] },
     ]);
-    const latestGateway = new ScriptedWeiboGateway([
+    const latestGateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([
       { messages: [rawWeiboMessage('350', 3500), rawWeiboMessage('300', 3000)] },
     ]);
-    const publisher = createPublisherStub();
+    const publisher: ReturnType<typeof createPublisherStub> = createPublisherStub();
 
     await runOneShotCollectionPass(
       {
@@ -61,14 +61,19 @@ describe('collector --once regression', () => {
       gateway.requests.map((request) => request.maxMid),
       ['0'],
     );
-    const state = await db.groups.getState('acc-once', 'group-once');
+    const state: Awaited<ReturnType<typeof db.groups.getState>> = await db.groups.getState(
+      'acc-once',
+      'group-once',
+    );
     assert.equal(state.oldestMid, '250');
     assert.ok(state.lastPollAt);
     assert.equal(await db.messages.newestMessageId('acc-once', 'group-once'), '350');
-    const initial = await db.groups.getActiveHistoryJobForKind('acc-once', 'group-once', 'initial-backfill');
+    const initial: Awaited<ReturnType<typeof db.groups.getActiveHistoryJobForKind>> =
+      await db.groups.getActiveHistoryJobForKind('acc-once', 'group-once', 'initial-backfill');
     assert.equal(initial?.requestedPages, 1);
     assert.equal(initial?.cursorMid, '250');
-    const profile = await db.groups.getActiveHistoryJobForKind('acc-once', 'group-once', 'profile-sync');
+    const profile: Awaited<ReturnType<typeof db.groups.getActiveHistoryJobForKind>> =
+      await db.groups.getActiveHistoryJobForKind('acc-once', 'group-once', 'profile-sync');
     assert.equal(profile?.status, 'queued');
     assert.equal(profile?.intervalSeconds, 24 * 60 * 60);
   });

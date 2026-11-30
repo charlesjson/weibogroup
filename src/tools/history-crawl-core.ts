@@ -19,14 +19,21 @@ import { persistMessagesAtomically } from '../services/collector/messages.js';
 import { renewAccountLeaseWithFence, type LeaseRenewalState } from '../services/collector/account-runtime.js';
 import { databaseLogTarget } from '../utils/connection-string.js';
 import { requireQueryMessagesCount } from '../weibo/urls.js';
+import type { AccountListItem } from '../db/repo/accounts.js';
 
 export type HistoryCrawlerMode = 'simple' | 'full';
 
-const SIMPLE_PAGE_SIZE = 20;
-const LOGIN_HELP = 'Log in once with: npm run collector:headed -- --once';
-const ACCOUNT_LEASE_TTL_SECONDS = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
+const SIMPLE_PAGE_SIZE = 20 satisfies number;
+const LOGIN_HELP = 'Log in once with: npm run collector:headed -- --once' satisfies string;
+const ACCOUNT_LEASE_TTL_SECONDS: number = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
 
-const DEFAULTS = {
+const DEFAULTS: {
+  MIN_DELAY_MS: number;
+  MAX_DELAY_MS: number;
+  REST_EVERY: number;
+  REST_MIN_MS: number;
+  REST_MAX_MS: number;
+} = {
   MIN_DELAY_MS: 6_000,
   MAX_DELAY_MS: 18_000,
   REST_EVERY: 12,
@@ -95,12 +102,12 @@ export function startAccountLeaseHeartbeat(
     log?: Logger;
   },
 ): LeaseHeartbeatHandle {
-  const now = options.now ?? (() => performance.now());
-  const ttlMs = Math.max(1_000, lease.ttlSeconds * 1000);
-  const intervalMs = options.intervalMs ?? Math.max(5_000, Math.floor(ttlMs / 4));
+  const now: () => number = options.now ?? (() => performance.now());
+  const ttlMs: number = Math.max(1_000, lease.ttlSeconds * 1000);
+  const intervalMs: number = options.intervalMs ?? Math.max(5_000, Math.floor(ttlMs / 4));
   const leaseState: LeaseRenewalState = { leaseHeld: true, lastLeaseOkMonoMs: now() };
-  let lostReported = false;
-  let stopped = false;
+  let lostReported: boolean = false;
+  let stopped: boolean = false;
   let inFlight: Promise<void> | undefined;
 
   const markLost = (reason: string): void => {
@@ -115,7 +122,8 @@ export function startAccountLeaseHeartbeat(
     if (stopped || !leaseState.leaseHeld || inFlight) return;
     inFlight = (async () => {
       try {
-        const outcome = await renewAccountLeaseWithFence(lease.renew, leaseState, ttlMs, now());
+        const outcome: Awaited<ReturnType<typeof renewAccountLeaseWithFence>> =
+          await renewAccountLeaseWithFence(lease.renew, leaseState, ttlMs, now());
         if (outcome.renewed) return;
         if (!leaseState.leaseHeld) {
           markLost(
@@ -138,7 +146,7 @@ export function startAccountLeaseHeartbeat(
     })();
   };
 
-  const timer = setInterval(tick, intervalMs);
+  const timer: NodeJS.Timeout = setInterval(tick, intervalMs);
   timer.unref?.();
 
   return {
@@ -171,8 +179,12 @@ export async function acquireHistoryCrawlerAccountLease(
   target: { accountId: string; leaseKey: string },
   mode: HistoryCrawlerMode,
 ): Promise<AccountLeaseHandle> {
-  const owner = historyCrawlerLeaseOwner(mode);
-  const acquired = await db.accounts.acquireAccountLease(target.leaseKey, owner, ACCOUNT_LEASE_TTL_SECONDS);
+  const owner: string = historyCrawlerLeaseOwner(mode);
+  const acquired: boolean = await db.accounts.acquireAccountLease(
+    target.leaseKey,
+    owner,
+    ACCOUNT_LEASE_TTL_SECONDS,
+  );
   if (!acquired) {
     throw new Error(
       `Account ${target.accountId} is currently leased by the collector; stop the collector or wait for the lease to expire before running the history crawler.`,
@@ -188,9 +200,9 @@ export async function acquireHistoryCrawlerAccountLease(
 }
 
 function getArg(argv: string[], name: string): string | undefined {
-  const eq = argv.find((arg) => arg.startsWith(`--${name}=`));
+  const eq: string | undefined = argv.find((arg) => arg.startsWith(`--${name}=`));
   if (eq) return eq.slice(name.length + 3);
-  const idx = argv.indexOf(`--${name}`);
+  const idx: number = argv.indexOf(`--${name}`);
   return idx >= 0 ? argv[idx + 1] : undefined;
 }
 
@@ -210,10 +222,10 @@ function parseArgs(argv: string[]): Options {
 }
 
 function resolveDatabaseUrl(databaseUrl: string): string {
-  let resolved = process.env.WEIBO_CHAT_DB_URL || process.env.DATABASE_URL || databaseUrl;
+  let resolved: string = process.env.WEIBO_CHAT_DB_URL || process.env.DATABASE_URL || databaseUrl;
   if (!process.env.WEIBO_CHAT_DB_URL && !process.env.DATABASE_URL) {
     try {
-      const parsed = new URL(resolved);
+      const parsed: URL = new URL(resolved);
       if (parsed.hostname === 'postgres') {
         parsed.hostname = '127.0.0.1';
         resolved = parsed.toString();
@@ -242,15 +254,15 @@ function clip(text: string | undefined, max = 48): string {
 
 function logSampleMessages(log: Logger, pageNo: number, messages: WeiboMessage[]): void {
   if (!messages.length) return;
-  const picks = Array.from(
+  const picks: number[] = Array.from(
     new Set(
       [0, Math.floor(messages.length / 2), messages.length - 1].filter(
         (index) => index >= 0 && index < messages.length,
       ),
     ),
   );
-  const lines = picks.map((index) => {
-    const message = messages[index];
+  const lines: string[] = picks.map((index) => {
+    const message: WeiboMessage = messages[index];
     return `  ${fmtTime(Number(message.time || 0))} ${message.from_user?.screen_name || message.from_uid || 'unknown'}: ${clip(String(message.content || ''))}`;
   });
   log.info({ pageNo, samples: lines.join('\n') }, 'history page samples');
@@ -268,7 +280,7 @@ async function persistPage(
   messages: WeiboMessage[],
   previousCursor: string,
 ): Promise<{ saved: number; oldestMid?: string }> {
-  const result = await persistMessagesAtomically(
+  const result: Awaited<ReturnType<typeof persistMessagesAtomically>> = await persistMessagesAtomically(
     db,
     { accountId: target.accountId, id: target.groupId, name: target.groupName },
     messages,
@@ -287,26 +299,26 @@ async function persistPage(
 }
 
 async function resolveTarget(db: ChatDatabase, opts: Options, mode: HistoryCrawlerMode): Promise<Target> {
-  const accounts = await db.accounts.listAccounts();
-  const account = accounts.find((row) => {
+  const accounts: Awaited<ReturnType<typeof db.accounts.listAccounts>> = await db.accounts.listAccounts();
+  const account: AccountListItem | undefined = accounts.find((row) => {
     if (!opts.account) return true;
     return [row.accountId, row.configId, row.label, row.screenName]
       .filter((value) => value != null)
       .some((value) => {
-        const text = String(value);
+        const text: string = String(value);
         return text === opts.account || text.includes(opts.account!);
       });
   });
   if (!account) {
-    const available =
+    const available: string =
       accounts.map((row) => `${row.accountId}${row.label ? ` (${row.label})` : ''}`).join(', ') || '(none)';
     throw new Error(
       `Could not resolve account "${opts.account ?? ''}" from the database. Available: ${available}`,
     );
   }
 
-  const accountId = String(account.accountId);
-  const groups =
+  const accountId: string = String(account.accountId);
+  const groups: { groupId: string; name: string }[] =
     mode === 'simple'
       ? (await db.groups.trackedGroups(accountId)).map((group) => ({
           groupId: group.groupId,
@@ -319,12 +331,12 @@ async function resolveTarget(db: ChatDatabase, opts: Options, mode: HistoryCrawl
   if (!groups.length)
     throw new Error(`No ${mode === 'simple' ? 'tracked ' : ''}groups for account ${accountId}.`);
 
-  const group = groups.find((row) => {
+  const group: { groupId: string; name: string } | undefined = groups.find((row) => {
     if (!opts.group) return true;
     return row.groupId === opts.group || row.name === opts.group || row.name.includes(opts.group);
   });
   if (!group) {
-    const available = groups.map((row) => `${row.groupId} (${row.name})`).join(', ') || '(none)';
+    const available: string = groups.map((row) => `${row.groupId} (${row.name})`).join(', ') || '(none)';
     throw new Error(
       `Could not resolve group "${opts.group ?? ''}" from the database. Available: ${available}`,
     );
@@ -347,7 +359,7 @@ async function prepareSimpleSession(
   page: Page,
   log: Logger,
 ): Promise<void> {
-  const accountRow = await db.accounts.getAccount(target.accountId);
+  const accountRow: Record<string, unknown> | undefined = await db.accounts.getAccount(target.accountId);
   if (accountRow?.cookiesJson) {
     try {
       const cookies = JSON.parse(String(accountRow.cookiesJson)) as Array<Record<string, unknown>>;
@@ -355,7 +367,7 @@ async function prepareSimpleSession(
         await context.addCookies(cookies as unknown as Parameters<BrowserContext['addCookies']>[0]);
         log.info({ count: cookies.length }, 'cookies loaded from DB');
       }
-    } catch (error) {
+    } catch (error: unknown) {
       log.warn(
         { err: error instanceof Error ? error.message : String(error) },
         'failed to parse DB cookies, falling back to profile',
@@ -364,9 +376,9 @@ async function prepareSimpleSession(
   }
 
   await gotoWithRetry(page, config.chatUrl, 6, 'history-crawl');
-  for (let attempt = 0; attempt < 15; attempt += 1) {
+  for (let attempt: number = 0; attempt < 15; attempt += 1) {
     try {
-      const primary = await queryPrimaryInfo(page);
+      const primary: Awaited<ReturnType<typeof queryPrimaryInfo>> = await queryPrimaryInfo(page);
       if (primary?.profile?.id != null) return;
     } catch {
       // SPA may still be loading.
@@ -384,7 +396,7 @@ async function prepareFullSession(
   page: Page,
   shouldStop: () => boolean,
 ): Promise<void> {
-  const origin = new URL(config.chatUrl).origin;
+  const origin: string = new URL(config.chatUrl).origin;
   await gotoWithRetry(page, `${origin}/robots.txt`, 6, 'history', shouldStop);
 }
 
@@ -399,27 +411,30 @@ export async function runHistoryCrawler(
   mode: HistoryCrawlerMode,
   argv = process.argv.slice(2),
 ): Promise<void> {
-  const opts = parseArgs(argv);
-  const config = loadConfig();
-  const log = createLog(mode);
-  const shouldStop = { value: false };
+  const opts: Options = parseArgs(argv);
+  const config: ReturnType<typeof loadConfig> = loadConfig();
+  const log: Logger = createLog(mode);
+  const shouldStop: { value: boolean } = { value: false };
 
   if (opts.headed) config.headless = false;
-  const pageSize = historyCrawlerPageSize(mode, opts.pageSize, config.queryCount);
+  const pageSize: number = historyCrawlerPageSize(mode, opts.pageSize, config.queryCount);
 
-  const databaseUrl = resolveDatabaseUrl(config.databaseUrl);
+  const databaseUrl: string = resolveDatabaseUrl(config.databaseUrl);
   log.info({ databaseUrl: databaseLogTarget(databaseUrl) }, 'connecting');
-  const db = await Database.open(databaseUrl);
-  const target = await resolveTarget(db, opts, mode);
+  const db: ChatDatabase = await Database.open(databaseUrl);
+  const target: Target = await resolveTarget(db, opts, mode);
 
-  const state = await db.groups.getState(target.accountId, target.groupId);
-  let maxMid =
+  const state: Awaited<ReturnType<typeof db.groups.getState>> = await db.groups.getState(
+    target.accountId,
+    target.groupId,
+  );
+  let maxMid: string =
     mode === 'full'
       ? state.oldestMid || (await db.messages.oldestMessageId(target.accountId, target.groupId)) || '0'
       : (await db.messages.oldestMessageId(target.accountId, target.groupId)) || '0';
 
   if (mode === 'simple') {
-    const total =
+    const total: number =
       (await db.groups.listGroups(target.accountId))
         .filter((row) => String(row.groupId) === target.groupId)
         .map((row) => Number(row.messageCount ?? 0))[0] ?? 0;
@@ -478,12 +493,12 @@ export async function runHistoryCrawler(
   let context: BrowserContext | undefined;
   let accountLease: AccountLeaseHandle | undefined;
   let leaseHeartbeat: LeaseHeartbeatHandle | undefined;
-  let totalSaved = 0;
-  let totalFetched = 0;
-  let pageNo = 0;
-  let consecutiveErrors = 0;
-  let pagesSinceRest = 0;
-  let nextRestAt = randInt(Math.max(3, opts.restEvery - 4), opts.restEvery + 4);
+  let totalSaved: number = 0;
+  let totalFetched: number = 0;
+  let pageNo: number = 0;
+  let consecutiveErrors: number = 0;
+  let pagesSinceRest: number = 0;
+  let nextRestAt: number = randInt(Math.max(3, opts.restEvery - 4), opts.restEvery + 4);
   let lastLoggedDate: string | undefined;
 
   try {
@@ -497,10 +512,10 @@ export async function runHistoryCrawler(
     context = await launchWeiboContext(config, target.profileDir, undefined, {
       terminateProfileLockOwner: true,
     });
-    const page = context.pages()[0] ?? (await context.newPage());
+    const page: Page = context.pages()[0] ?? (await context.newPage());
     if (mode === 'simple') await prepareSimpleSession(db, config, target, context, page, log);
     else await prepareFullSession(config, page, () => shouldStop.value);
-    const gateway = createPageWeiboGateway(page);
+    const gateway: ReturnType<typeof createPageWeiboGateway> = createPageWeiboGateway(page);
 
     while (!shouldStop.value) {
       let historyPage: HistoryPageResult;
@@ -512,13 +527,13 @@ export async function runHistoryCrawler(
                 ? 'empty page — retrying with count=30'
                 : 'empty page — attempting one more fetch of 30 messages',
             );
-            const delayMs =
+            const delayMs: number =
               mode === 'simple' ? randInt(2_000, 6_000) : randInt(opts.minDelayMs, opts.maxDelayMs);
             if (!(await sleepInterruptibly(delayMs, () => shouldStop.value))) throw new StopRequestedError();
           },
         });
         consecutiveErrors = 0;
-      } catch (error) {
+      } catch (error: unknown) {
         if (error instanceof StopRequestedError) break;
         if (
           (error as WeiboApiError).name === 'WeiboApiError' &&
@@ -527,7 +542,7 @@ export async function runHistoryCrawler(
           handleMalformedAuthError(error as WeiboApiError, log);
         }
         consecutiveErrors += 1;
-        const backoffMs = linearBackoffMs(15_000, consecutiveErrors, 90_000);
+        const backoffMs: number = linearBackoffMs(15_000, consecutiveErrors, 90_000);
         log.warn(
           { consecutiveErrors, err: error instanceof Error ? error.message : String(error), backoffMs },
           'fetch error — backing off',
@@ -553,17 +568,22 @@ export async function runHistoryCrawler(
         break;
       }
 
-      const persisted = await persistPage(db, target, historyPage.messages, maxMid);
-      const saved = persisted.saved;
-      const oldestMid =
+      const persisted: Awaited<ReturnType<typeof persistPage>> = await persistPage(
+        db,
+        target,
+        historyPage.messages,
+        maxMid,
+      );
+      const saved: number = persisted.saved;
+      const oldestMid: string | undefined =
         persisted.oldestMid ??
         historyPage.oldestMid ??
         minMessageId(historyPage.messages.map((message) => message.id));
-      const times = historyPage.messages
+      const times: number[] = historyPage.messages
         .map((message) => Number(message.time || 0))
         .filter((value) => value > 0);
-      const oldestTime = times.length ? Math.min(...times) : undefined;
-      const newestTime = times.length ? Math.max(...times) : undefined;
+      const oldestTime: number | undefined = times.length ? Math.min(...times) : undefined;
+      const newestTime: number | undefined = times.length ? Math.max(...times) : undefined;
 
       totalFetched += historyPage.messages.length;
       totalSaved += saved;
@@ -583,10 +603,10 @@ export async function runHistoryCrawler(
       );
 
       if (mode === 'full') {
-        const currentDate = fmtDate(oldestTime);
-        const shouldLogSamples = pageNo === 1 || pageNo % 10 === 0 || currentDate !== lastLoggedDate;
+        const currentDate: string = fmtDate(oldestTime);
+        const shouldLogSamples: boolean = pageNo === 1 || pageNo % 10 === 0 || currentDate !== lastLoggedDate;
         if (shouldLogSamples) {
-          const reason =
+          const reason: string =
             pageNo === 1 ? 'start' : currentDate !== lastLoggedDate ? `date=${currentDate}` : 'interval';
           log.info({ reason, pageNo }, 'sample log');
           logSampleMessages(log, pageNo, historyPage.messages);
@@ -612,7 +632,7 @@ export async function runHistoryCrawler(
       if (shouldStop.value) break;
 
       if (pagesSinceRest >= nextRestAt) {
-        const restMs = randInt(opts.restMinMs, opts.restMaxMs);
+        const restMs: number = randInt(opts.restMinMs, opts.restMaxMs);
         log.info({ restSeconds: Math.round(restMs / 1000) }, 'taking a pacing break');
         if (!(await sleepInterruptibly(restMs, () => shouldStop.value))) break;
         pagesSinceRest = 0;

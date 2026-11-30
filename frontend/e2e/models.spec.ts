@@ -21,7 +21,11 @@ import {
 } from '../src/utils/assets';
 import { MAX_MESSAGE_CONTENT_LENGTH } from '../src/types';
 import { buildReplyContent, replyDraftLimit, replyTargetDetails } from '../src/utils/messageReply';
-import { isWeiboDynamicEmojiUrl, parseWeiboEmojiSegments } from '../src/utils/weibo-emoji';
+import {
+  isWeiboDynamicEmojiUrl,
+  parseWeiboEmojiSegments,
+  type WeiboEmojiSegment,
+} from '../src/utils/weibo-emoji';
 import { highlightTextParts, highlightWeiboSegments } from '../src/utils/search-highlights';
 
 const route: RouteEntry = {
@@ -84,7 +88,11 @@ test('job formatting covers empty, seconds, minutes and hours', () => {
 test('asset URL helpers proxy only protected Weibo resources', () => {
   const image = { assetKey: '1', assetType: 'image', url: 'https://wx1.sinaimg.cn/a.jpg' } as const;
   const link = { assetKey: '2', assetType: 'url', url: 'https://example.com/a.jpg' } as const;
-  const message = { messageId: '1', accountId: 'a/b', groupId: 'g' };
+  const message: { messageId: string; accountId: string; groupId: string } = {
+    messageId: '1',
+    accountId: 'a/b',
+    groupId: 'g',
+  };
   expect(shouldProxyAsset(image, image.url)).toBe(true);
   expect(shouldProxyAsset(link, link.url)).toBe(false);
   expect(resolvedAssetUrl(image, message)).toContain('/api/ui/assets/proxy?accountId=a%2Fb');
@@ -93,9 +101,9 @@ test('asset URL helpers proxy only protected Weibo resources', () => {
 });
 
 test('image retries keep account ownership and signed source URLs intact', () => {
-  const signed = 'https://wx1.sinaimg.cn/a.jpg?Expires=1234567890&ssig=a%2Bb%3D';
-  const source = proxiedAssetUrl('a/b', signed);
-  const retry = new URL(retryImageUrl(source, 123), 'https://viewer.example');
+  const signed = 'https://wx1.sinaimg.cn/a.jpg?Expires=1234567890&ssig=a%2Bb%3D' satisfies string;
+  const source: string = proxiedAssetUrl('a/b', signed);
+  const retry: URL = new URL(retryImageUrl(source, 123), 'https://viewer.example');
   expect(retry.searchParams.get('accountId')).toBe('a/b');
   expect(retry.searchParams.get('url')).toBe(signed);
   expect(retry.searchParams.get('refresh')).toBe('123');
@@ -109,7 +117,7 @@ test('asset URL helpers identify AMR filenames and append only the mp3 transcode
     url: 'https://wx1.sinaimg.cn/voice',
     title: 'voice.amr',
   } as const;
-  const playback = proxiedAssetUrl('a', voice.url, {
+  const playback: string = proxiedAssetUrl('a', voice.url, {
     transcode: 'mp3',
     filename: voice.title,
   });
@@ -125,7 +133,7 @@ test('renders legacy Weibo filename emoji tokens from local assets', () => {
     { text: ' 之后' },
   ]);
 
-  const [png, gif, sprint] = parseWeiboEmojiSegments(
+  const [png, gif, sprint]: WeiboEmojiSegment[] = parseWeiboEmojiSegments(
     '[/2018new_haha_org.png][/lxhxiudada_org.gif][/2023_sprint_org.png]',
   ).filter((segment) => segment.img);
   expect(png?.img).toBe('/emoji/2018new_haha_org.png');
@@ -149,7 +157,7 @@ test('renders an unknown legacy filename through the durable emoji endpoint', ()
 
 test('recognizes only Weibo compic links as dynamic emoji image segments', () => {
   const dynamicUrl =
-    'https://photo.weibo.com/h5/comment/compic_id/1022:2305976acf865f8ly1geywlxltceg2074074tbp';
+    'https://photo.weibo.com/h5/comment/compic_id/1022:2305976acf865f8ly1geywlxltceg2074074tbp' satisfies string;
   expect(isWeiboDynamicEmojiUrl(dynamicUrl)).toBe(true);
   expect(isWeiboDynamicEmojiUrl(`${dynamicUrl}?source=chat`)).toBe(false);
   expect(isWeiboDynamicEmojiUrl(`${dynamicUrl}#image`)).toBe(false);
@@ -180,7 +188,9 @@ test('recognizes only Weibo compic links as dynamic emoji image segments', () =>
 });
 
 test('renders search highlights from safe API offsets without injecting markup', () => {
-  const highlights = [{ field: 'content' as const, start: 1, end: 3, matchedText: '辅酶' }];
+  const highlights: { field: 'content'; start: number; end: number; matchedText: string }[] = [
+    { field: 'content' as const, start: 1, end: 3, matchedText: '辅酶' },
+  ];
   expect(highlightTextParts('x辅酶y', highlights, 'content')).toEqual([
     { text: 'x', highlighted: false },
     { text: '辅酶', highlighted: true },
@@ -195,7 +205,7 @@ test('renders search highlights from safe API offsets without injecting markup',
 });
 
 test('message reply formatting matches Weibo and stays within the send limit', () => {
-  const short = replyTargetDetails(
+  const short: ReturnType<typeof replyTargetDetails> = replyTargetDetails(
     {
       messageId: '1',
       accountId: 'a',
@@ -210,7 +220,7 @@ test('message reply formatting matches Weibo and stays within the send limit', (
     '「@张三: 原消息 」\n- - - - - - - - - - - - - - -\n 收到 ',
   );
 
-  const nested = replyTargetDetails(
+  const nested: ReturnType<typeof replyTargetDetails> = replyTargetDetails(
     {
       messageId: 'nested',
       accountId: 'a',
@@ -226,7 +236,7 @@ test('message reply formatting matches Weibo and stays within the send limit', (
       '- - - - - - - - - - - - - - -\n刚犹豫了半天要不要买',
   );
 
-  const image = replyTargetDetails(
+  const image: ReturnType<typeof replyTargetDetails> = replyTargetDetails(
     {
       messageId: '2',
       accountId: 'a',
@@ -242,18 +252,21 @@ test('message reply formatting matches Weibo and stays within the send limit', (
     '「@楼雨晴Lo:图片」\n- - - - - - - - - - - - - - -\n可惜那会没空调',
   );
 
-  const long = { quotedContent: '原'.repeat(MAX_MESSAGE_CONTENT_LENGTH), sender: '张三' };
-  const draft = '回'.repeat(replyDraftLimit(long));
-  const content = buildReplyContent(draft, long);
+  const long: { quotedContent: string; sender: string } = {
+    quotedContent: '原'.repeat(MAX_MESSAGE_CONTENT_LENGTH),
+    sender: '张三',
+  };
+  const draft: string = '回'.repeat(replyDraftLimit(long));
+  const content: string = buildReplyContent(draft, long);
   expect(content).toHaveLength(MAX_MESSAGE_CONTENT_LENGTH);
   expect(content).toContain('「@张三:…」\n- - - - - - - - - - - - - - -\n');
   expect(content.endsWith(draft)).toBe(true);
 });
 
 test('replying to CADgen keeps the message author distinct from the quoted sender and mention', () => {
-  const separator = '\n- - - - - - - - - - - - - - -\n';
-  const content = `「我们都算好的，10后被男女对立荼毒更严重」${separator}@懒大王0916 10后马上就要上大学了…[衰]`;
-  const details = replyTargetDetails(
+  const separator = '\n- - - - - - - - - - - - - - -\n' satisfies string;
+  const content: '「我们都算好的，10后被男女对立荼毒更严重」\n- - - - - - - - - - - - - - -\n@懒大王0916 10后马上就要上大学了…[衰]' = `「我们都算好的，10后被男女对立荼毒更严重」${separator}@懒大王0916 10后马上就要上大学了…[衰]`;
+  const details: ReturnType<typeof replyTargetDetails> = replyTargetDetails(
     {
       messageId: '5341626882852367',
       accountId: 'a',
@@ -271,14 +284,29 @@ test('replying to CADgen keeps the message author distinct from the quoted sende
   expect(buildReplyContent('最早的还要两年吧，一般18岁上大学', details)).toBe(
     `「@CADgen的肉身:${content}」${separator}最早的还要两年吧，一般18岁上大学`,
   );
-  const parsed = parseQuoteContent(buildReplyContent('最早的还要两年吧，一般18岁上大学', details));
+  const parsed: ReturnType<typeof parseQuoteContent> = parseQuoteContent(
+    buildReplyContent('最早的还要两年吧，一般18岁上大学', details),
+  );
   expect(parsed?.sender).toBe('CADgen的肉身');
   expect(parsed?.nested?.text).toBe('@懒大王0916 10后马上就要上大学了…[衰]');
   expect(parsed?.nested?.nested?.text).toBe('我们都算好的，10后被男女对立荼毒更严重');
 });
 
 test('replies to a nested target using its raw JSON quote content', () => {
-  const target = {
+  const target: {
+    messageId: string;
+    accountId: string;
+    groupId: string;
+    senderName: string;
+    content: string;
+    rawJson: { content: string };
+    quote: {
+      sender: string;
+      text: string;
+      quotedContent: string;
+      nested: { sender: null; text: string; nested: null };
+    };
+  } = {
     messageId: 'nested-quote',
     accountId: 'a',
     groupId: 'g',
@@ -304,17 +332,30 @@ test('replies to a nested target using its raw JSON quote content', () => {
       },
     },
   };
-  const draft = '是的，7.31发了，一直没处理，想着把余额捐了，发不出去短信';
-  const expected =
+  const draft = '是的，7.31发了，一直没处理，想着把余额捐了，发不出去短信' satisfies string;
+  const expected: string =
     '「@教皇_28527:「giffgaff有信号发短信发不出去是不是就是被干掉了」\n' +
     '- - - - - - - - - - - - - - -\n' +
     '@教皇_28527 邮箱有发通知吗」\n' +
     '- - - - - - - - - - - - - - -\n' +
     draft;
-  const details = replyTargetDetails(target, '媒体消息', '图片');
+  const details: ReturnType<typeof replyTargetDetails> = replyTargetDetails(target, '媒体消息', '图片');
   expect(buildReplyContent(draft, details)).toBe(expected);
 
-  const fullEnvelopeTarget = {
+  const fullEnvelopeTarget: {
+    quote: {
+      sender: string;
+      text: string;
+      quotedContent: string;
+      nested: { sender: null; text: string; nested: null };
+    };
+    rawJson: { content: string };
+    messageId: string;
+    accountId: string;
+    groupId: string;
+    senderName: string;
+    content: string;
+  } = {
     ...target,
     quote: { ...target.quote, sender: '过期陈陈想吃西瓜' },
     rawJson: {
@@ -330,9 +371,9 @@ test('replies to a nested target using its raw JSON quote content', () => {
 });
 
 test('preserves the mobile nested reply envelope under the actual message author', () => {
-  const separator = '- - - - - - - - - - - - - - -';
-  const mobileReply = '「@筰也的大哥哥:「nihao」\n' + `${separator}\n22」\n${separator}\n222`;
-  const details = replyTargetDetails(
+  const separator = '- - - - - - - - - - - - - - -' satisfies string;
+  const mobileReply: string = '「@筰也的大哥哥:「nihao」\n' + `${separator}\n22」\n${separator}\n222`;
+  const details: ReturnType<typeof replyTargetDetails> = replyTargetDetails(
     {
       messageId: '5330468976203797',
       accountId: 'a',
@@ -354,7 +395,14 @@ test('preserves the mobile nested reply envelope under the actual message author
 });
 
 test('missing author names use their UID, never an inner quoted sender', () => {
-  const target = {
+  const target: {
+    messageId: string;
+    accountId: string;
+    groupId: string;
+    senderUid: string;
+    rawJson: { content: string };
+    quote: { sender: string; text: string; nested: null };
+  } = {
     messageId: '1',
     accountId: 'a',
     groupId: 'g',
@@ -367,9 +415,9 @@ test('missing author names use their UID, never an inner quoted sender', () => {
 });
 
 test('preserves the double-opening raw payload used by mobile message 5330469241753292', () => {
-  const separator = '- - - - - - - - - - - - - - -';
-  const mobileReply = '「「@筰也的大哥哥:nihao」\n' + `${separator}\n22」\n${separator}\n2222`;
-  const details = replyTargetDetails(
+  const separator = '- - - - - - - - - - - - - - -' satisfies string;
+  const mobileReply: string = '「「@筰也的大哥哥:nihao」\n' + `${separator}\n22」\n${separator}\n2222`;
+  const details: ReturnType<typeof replyTargetDetails> = replyTargetDetails(
     {
       messageId: '5330469241753292',
       accountId: 'a',

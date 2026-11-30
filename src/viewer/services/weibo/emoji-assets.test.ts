@@ -3,7 +3,7 @@ import { afterEach, describe, test } from 'node:test';
 import type { StoredWeiboEmojiAsset } from '../../../db/types.js';
 import { getOrFetchWeiboEmoji, WeiboEmojiAssetError } from './emoji-assets.js';
 
-const originalFetch = globalThis.fetch;
+const originalFetch: typeof fetch = globalThis.fetch;
 
 function store(): {
   rows: Map<string, StoredWeiboEmojiAsset>;
@@ -27,16 +27,22 @@ afterEach(() => {
 });
 describe('durable legacy Weibo emoji capture', () => {
   test('fetches an unknown token once and serves the stored bytes thereafter', async () => {
-    const db = store();
-    let fetches = 0;
+    const db: ReturnType<typeof store> = store();
+    let fetches: number = 0;
     globalThis.fetch = async (input) => {
       fetches += 1;
       assert.equal(String(input), 'https://img.t.sinajs.cn/t3/style/images/common/face/emimage/ee9092.png');
       return new Response('png-bytes', { status: 200, headers: { 'content-type': 'image/png' } });
     };
 
-    const first = await getOrFetchWeiboEmoji(db, 'ee9092.png');
-    const second = await getOrFetchWeiboEmoji(db, 'ee9092.png');
+    const first: Awaited<ReturnType<typeof getOrFetchWeiboEmoji>> = await getOrFetchWeiboEmoji(
+      db,
+      'ee9092.png',
+    );
+    const second: Awaited<ReturnType<typeof getOrFetchWeiboEmoji>> = await getOrFetchWeiboEmoji(
+      db,
+      'ee9092.png',
+    );
     assert.equal(first.contentType, 'image/png');
     assert.equal(first.data.toString(), 'png-bytes');
     assert.equal(second.data.toString(), 'png-bytes');
@@ -49,7 +55,7 @@ describe('durable legacy Weibo emoji capture', () => {
   });
 
   test('rejects invalid filenames before making a network request', async () => {
-    let fetches = 0;
+    let fetches: number = 0;
     globalThis.fetch = async () => {
       fetches += 1;
       return new Response('unexpected');
@@ -65,7 +71,7 @@ describe('durable legacy Weibo emoji capture', () => {
   });
 
   test('does not persist a missing upstream emoji', async () => {
-    const db = store();
+    const db: ReturnType<typeof store> = store();
     globalThis.fetch = async () => new Response('missing', { status: 404 });
     await assert.rejects(
       getOrFetchWeiboEmoji(db, 'ee9092.png'),

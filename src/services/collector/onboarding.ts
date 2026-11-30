@@ -7,7 +7,7 @@ import type { AppConfig } from '../../config.js';
 import type { ChatDatabase } from '../../db/index.js';
 import type { OnboardingSession } from '../../db/types.js';
 import { childLogger, type Logger } from '../../logger.js';
-import { queryPrimaryInfo } from '../../weibo/api.js';
+import { queryPrimaryInfo, type PrimaryInfoResult } from '../../weibo/api.js';
 import { launchWeiboContext } from '../../weibo/browser.js';
 import { sleepInterruptibly } from '../../utils/navigation.js';
 import { parseVerificationActionJson, type VerificationAction } from '../verification-action.js';
@@ -19,9 +19,9 @@ import {
   type StagedProfileDirectory,
 } from '../account-profile.js';
 
-const SIGNIN_URL = 'https://passport.weibo.com/sso/signin';
-const QR_SELECTOR = 'img[src*="qr.weibo"]';
-const PHONE_INPUT_SELECTORS = [
+const SIGNIN_URL = 'https://passport.weibo.com/sso/signin' satisfies string;
+const QR_SELECTOR = 'img[src*="qr.weibo"]' satisfies string;
+const PHONE_INPUT_SELECTORS: string[] = [
   'input[placeholder*="手机号"]',
   'input[placeholder*="手机"]',
   'input[type="tel"]',
@@ -29,16 +29,16 @@ const PHONE_INPUT_SELECTORS = [
   'input[name*="mobile" i]',
   'input[node-type*="username" i]',
 ];
-const CODE_INPUT_SELECTORS = [
+const CODE_INPUT_SELECTORS: string[] = [
   'input[placeholder*="验证码"]',
   'input[name*="code" i]',
   'input[node-type*="code" i]',
 ];
-const SEND_CODE_RE = /获取验证码|发送验证码|获取短信验证码|重新发送|重发验证码/;
-const QR_LOGIN_RE = /二维码|扫码登录|扫码|QR/i;
-const HUMAN_VERIFICATION_TEXT_RE =
+const SEND_CODE_RE: RegExp = /获取验证码|发送验证码|获取短信验证码|重新发送|重发验证码/;
+const QR_LOGIN_RE: RegExp = /二维码|扫码登录|扫码|QR/i;
+const HUMAN_VERIFICATION_TEXT_RE: RegExp =
   /人机验证|安全验证|身份验证|请完成验证|请先完成验证|拖动.*滑块|按住.*滑块|滑块验证|captcha|geetest|verify/i;
-const HUMAN_VERIFICATION_SELECTORS = [
+const HUMAN_VERIFICATION_SELECTORS: string[] = [
   'iframe[src*="captcha" i]',
   'iframe[src*="geetest" i]',
   'iframe[src*="verify" i]',
@@ -49,8 +49,8 @@ const HUMAN_VERIFICATION_SELECTORS = [
   '[class*="slider" i]',
   '[class*="verify" i]',
 ];
-const HUMAN_VERIFY_START_RE = /点击.*验证|开始验证|立即验证|安全验证|人机验证|verify|captcha/i;
-const HUMAN_SLIDER_HANDLE_SELECTORS = [
+const HUMAN_VERIFY_START_RE: RegExp = /点击.*验证|开始验证|立即验证|安全验证|人机验证|verify|captcha/i;
+const HUMAN_SLIDER_HANDLE_SELECTORS: string[] = [
   '.geetest_slider_button',
   '.geetest_btn',
   '.geetest_slider .geetest_btn',
@@ -63,7 +63,7 @@ const HUMAN_SLIDER_HANDLE_SELECTORS = [
   '[aria-label*="滑"]',
   '[aria-label*="拖"]',
 ];
-const HUMAN_SLIDER_TRACK_SELECTORS = [
+const HUMAN_SLIDER_TRACK_SELECTORS: string[] = [
   '.geetest_slider',
   '.geetest_slider_track',
   '[class*="slider" i]',
@@ -74,11 +74,11 @@ const HUMAN_SLIDER_TRACK_SELECTORS = [
 ];
 
 // Session lifecycle bounds (ms).
-const OVERALL_TIMEOUT_MS = 4 * 60 * 1000;
-const POLL_INTERVAL_MS = 2500;
-const QR_REFRESH_MS = 90 * 1000;
-const HUMAN_VERIFICATION_MANUAL_TIMEOUT_MS = 3 * 60 * 1000;
-const ACCOUNT_LEASE_TTL_SECONDS = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
+const OVERALL_TIMEOUT_MS: number = 4 * 60 * 1000;
+const POLL_INTERVAL_MS = 2500 satisfies number;
+const QR_REFRESH_MS: number = 90 * 1000;
+const HUMAN_VERIFICATION_MANUAL_TIMEOUT_MS: number = 3 * 60 * 1000;
+const ACCOUNT_LEASE_TTL_SECONDS: number = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
 
 interface AccountLeaseHandle {
   leaseKey: string;
@@ -123,21 +123,21 @@ export async function installOnboardingProfileDirectory<T>(options: {
   profilesRootDir: string;
   commit: () => Promise<T>;
 }): Promise<T> {
-  const { tempDir, finalDir, profilesRootDir, commit } = options;
+  const { tempDir, finalDir, profilesRootDir, commit }: typeof options = options;
   await discardStagedAccountProfiles(finalDir, profilesRootDir);
   const previousBackup: StagedProfileDirectory | undefined = existsSync(finalDir)
     ? await stageAccountProfileDirectory(finalDir, profilesRootDir)
     : undefined;
-  let installed = false;
+  let installed: boolean = false;
   try {
     await rename(tempDir, finalDir);
     installed = true;
-    const result = await commit();
+    const result: Awaited<T> = await commit();
     if (previousBackup) {
       await discardStagedProfileDirectory(previousBackup).catch(() => undefined);
     }
     return result;
-  } catch (error) {
+  } catch (error: unknown) {
     if (installed && existsSync(finalDir)) {
       await rm(finalDir, { recursive: true, force: true }).catch(() => undefined);
     }
@@ -153,10 +153,10 @@ export async function acquireOnboardingProfileSwapLease(
   uid: string,
   sessionId: number,
 ): Promise<AccountLeaseHandle> {
-  const existingAccount = await db.accounts.getAccount(uid);
-  const leaseKey = String(existingAccount?.configId || uid);
-  const owner = `${hostname()}#${process.pid}:onboarding:${sessionId}`;
-  const acquired = await db.accounts.acquireAccountLease(leaseKey, owner, ACCOUNT_LEASE_TTL_SECONDS);
+  const existingAccount: Record<string, unknown> | undefined = await db.accounts.getAccount(uid);
+  const leaseKey: string = String(existingAccount?.configId || uid);
+  const owner: string = `${hostname()}#${process.pid}:onboarding:${sessionId}`;
+  const acquired: boolean = await db.accounts.acquireAccountLease(leaseKey, owner, ACCOUNT_LEASE_TTL_SECONDS);
   if (!acquired) {
     throw new Error(
       `Cannot replace profile for account ${uid}: a collector worker currently holds the account lease. Disable or stop that worker, then retry onboarding.`,
@@ -181,23 +181,25 @@ export async function runOnboardingLoop(
   onReady: OnAccountReady,
   shouldStop: () => boolean,
 ): Promise<void> {
-  const log = childLogger({ module: 'onboarding' });
+  const log: Logger = childLogger({ module: 'onboarding' });
   log.info('onboarding loop started');
   while (!shouldStop()) {
     try {
       // Reap sessions abandoned by a crashed collector or an idle operator.
-      const maxAgeSeconds = Math.ceil(OVERALL_TIMEOUT_MS / 1000);
+      const maxAgeSeconds: number = Math.ceil(OVERALL_TIMEOUT_MS / 1000);
       await db.onboarding.expireStaleOlderThanSeconds(maxAgeSeconds).catch(() => 0);
 
-      const session = await db.onboarding.claimNextPending();
+      const session: OnboardingSession | undefined = await db.onboarding.claimNextPending();
       if (!session) {
         await sleepInterruptibly(2000, shouldStop);
         continue;
       }
       log.info({ id: session.id, mode: session.mode }, 'claimed onboarding session');
       await driveOnboarding({ db, config, onReady }, session, shouldStop, log).catch(async (err: unknown) => {
-        const message = err instanceof Error ? err.message : String(err);
-        const current = await db.onboarding.getSession(session.id).catch(() => undefined);
+        const message: string = err instanceof Error ? err.message : String(err);
+        const current: OnboardingSession | undefined = await db.onboarding
+          .getSession(session.id)
+          .catch(() => undefined);
         if (current?.status === 'canceled') {
           log.info({ id: session.id }, 'onboarding session canceled');
           return;
@@ -205,7 +207,7 @@ export async function runOnboardingLoop(
         log.warn({ id: session.id, err: message }, 'onboarding session failed');
         await db.onboarding.update(session.id, { status: 'failed', error: message }).catch(() => undefined);
       });
-    } catch (err) {
+    } catch (err: unknown) {
       log.warn({ err: err instanceof Error ? err.message : String(err) }, 'onboarding loop error');
       await sleepInterruptibly(3000, shouldStop);
     }
@@ -219,16 +221,16 @@ async function driveOnboarding(
   shouldStop: () => boolean,
   log: Logger,
 ): Promise<void> {
-  const { db, config } = deps;
-  const base = profilesBaseDir(config);
+  const { db, config }: DriveDeps = deps;
+  const base: string = profilesBaseDir(config);
   mkdirSync(base, { recursive: true });
-  const tempDir = join(base, `onboard-${session.id}-${Date.now()}`);
+  const tempDir: string = join(base, `onboard-${session.id}-${Date.now()}`);
 
   let context: BrowserContext | undefined;
   let profileSwapLease: AccountLeaseHandle | undefined;
   try {
     context = await launchWeiboContext(config, tempDir, log);
-    const page = context.pages()[0] || (await context.newPage());
+    const page: Page = context.pages()[0] || (await context.newPage());
     await page.goto(SIGNIN_URL, { waitUntil: 'domcontentloaded', timeout: 30000 });
 
     if (session.mode === 'qr') {
@@ -238,23 +240,38 @@ async function driveOnboarding(
     }
 
     // Poll for authoritative login on a separate page so the QR view is undisturbed.
-    const verifyPage = await context.newPage();
-    const uid = await waitForAuthenticated(db, session, page, verifyPage, shouldStop, log);
+    const verifyPage: Page = await context.newPage();
+    const uid: string | undefined = await waitForAuthenticated(
+      db,
+      session,
+      page,
+      verifyPage,
+      shouldStop,
+      log,
+    );
     if (!uid) throw new Error('login not completed before timeout');
 
-    const primary = await queryPrimaryInfo(verifyPage).catch(() => undefined);
-    const profile = primary?.profile;
-    const cookies = await context.cookies();
+    const primary: PrimaryInfoResult | undefined = await queryPrimaryInfo(verifyPage).catch(() => undefined);
+    const profile:
+      | {
+          [key: string]: unknown;
+          id?: number | string;
+          screen_name?: string;
+          name?: string;
+          profileImageUrl?: string;
+        }
+      | undefined = primary?.profile;
+    const cookies: Awaited<ReturnType<typeof context.cookies>> = await context.cookies();
     await context.close();
     context = undefined;
 
     // Move the freshly-authenticated profile to its permanent, uid-named home.
-    const finalDir = join(base, uid);
+    const finalDir: string = join(base, uid);
     profileSwapLease = await acquireOnboardingProfileSwapLease(db, uid, session.id);
     // The lease is required even for a brand-new UID. Re-check ownership only
     // after acquiring it so two users completing onboarding for the same UID
     // cannot race the profile-directory swap.
-    const existingAccount = await db.accounts.getAccount(uid);
+    const existingAccount: Record<string, unknown> | undefined = await db.accounts.getAccount(uid);
     if (existingAccount && existingAccount.ownerUserId !== session.ownerUserId) {
       throw new Error('this Weibo account already belongs to another registered user');
     }
@@ -263,7 +280,7 @@ async function driveOnboarding(
       finalDir,
       profilesRootDir: config.profilesRootDir,
       commit: async () => {
-        const saved = await db.accounts.upsertAccount({
+        const saved: boolean = await db.accounts.upsertAccount({
           accountId: uid,
           ownerUserId: session.ownerUserId,
           label: session.label || profile?.screen_name || profile?.name || uid,
@@ -311,10 +328,10 @@ async function presentQrCode(
   log: Logger,
 ): Promise<void> {
   await ensureQrLoginVisible(page);
-  const img = page.locator(QR_SELECTOR).first();
+  const img: Locator = page.locator(QR_SELECTOR).first();
   await img.waitFor({ state: 'visible', timeout: 20000 });
   await waitForQrPainted(img);
-  const dataUrl = await captureQr(img);
+  const dataUrl: string = await captureQr(img);
   await db.onboarding.update(session.id, {
     status: 'awaiting_scan',
     qrImage: dataUrl,
@@ -328,7 +345,7 @@ async function presentQrCode(
 }
 
 async function ensureQrLoginVisible(page: Page): Promise<void> {
-  const img = page.locator(QR_SELECTOR).first();
+  const img: Locator = page.locator(QR_SELECTOR).first();
   if (await img.isVisible({ timeout: 1500 }).catch(() => false)) return;
 
   const candidates: Locator[] = [
@@ -351,15 +368,15 @@ async function ensureQrLoginVisible(page: Page): Promise<void> {
  * __name injection in the page context.)
  */
 async function waitForQrPainted(img: import('playwright').Locator): Promise<void> {
-  for (let i = 0; i < 30; i += 1) {
-    const w = await img.evaluate(`(el) => el.naturalWidth || 0`).catch(() => 0);
+  for (let i: number = 0; i < 30; i += 1) {
+    const w: unknown = await img.evaluate(`(el) => el.naturalWidth || 0`).catch(() => 0);
     if (typeof w === 'number' && w >= 100) return;
     await img.page().waitForTimeout(200);
   }
 }
 
 async function captureQr(img: import('playwright').Locator): Promise<string> {
-  const buffer = await img.screenshot({ type: 'png' });
+  const buffer: Buffer<ArrayBufferLike> = await img.screenshot({ type: 'png' });
   return `data:image/png;base64,${buffer.toString('base64')}`;
 }
 
@@ -372,14 +389,20 @@ async function driveSmsLogin(
 ): Promise<void> {
   if (!session.phone) throw new Error('SMS onboarding requires a phone number');
   await fillFirstAvailable(page, PHONE_INPUT_SELECTORS, session.phone, 'phone number');
-  let lastCodeRequestedAt = await requestSmsCodeWithVerification(db, session, page, shouldStop, log);
+  let lastCodeRequestedAt: number | undefined = await requestSmsCodeWithVerification(
+    db,
+    session,
+    page,
+    shouldStop,
+    log,
+  );
   if (lastCodeRequestedAt == null) return;
   log.info({ id: session.id }, 'SMS code requested, awaiting relay');
 
   // Wait for the operator to relay the code via the viewer, then submit.
-  const deadline = Date.now() + OVERALL_TIMEOUT_MS;
+  const deadline: number = Date.now() + OVERALL_TIMEOUT_MS;
   while (Date.now() < deadline && !shouldStop()) {
-    const fresh = await db.onboarding.getSession(session.id);
+    const fresh: OnboardingSession | undefined = await db.onboarding.getSession(session.id);
     if (!fresh || fresh.status === 'canceled') throw new Error('session canceled');
     if (fresh.smsResendRequestedAt && fresh.smsResendRequestedAt > lastCodeRequestedAt) {
       lastCodeRequestedAt = await requestSmsCodeWithVerification(db, session, page, shouldStop, log);
@@ -416,7 +439,7 @@ async function requestSmsCode(
 ): Promise<number> {
   await clickSendCode(page);
   await waitForSmsSendOutcome(db, session, page, shouldStop, log);
-  const now = Math.floor(Date.now() / 1000);
+  const now: number = Math.floor(Date.now() / 1000);
   await db.onboarding.update(session.id, {
     status: 'awaiting_code',
     codeRequestedAt: now,
@@ -436,7 +459,7 @@ async function fillFirstAvailable(
   fieldName: string,
 ): Promise<void> {
   for (const selector of selectors) {
-    const input = page.locator(selector).first();
+    const input: Locator = page.locator(selector).first();
     if (await isUsable(input)) {
       await humanType(input, value);
       return;
@@ -479,8 +502,10 @@ async function humanType(locator: Locator, value: string): Promise<void> {
 
 async function humanClick(locator: Locator, timeout = 5000): Promise<void> {
   await locator.scrollIntoViewIfNeeded({ timeout }).catch(() => undefined);
-  const page = locator.page();
-  const box = await locator.boundingBox({ timeout: 1000 }).catch(() => undefined);
+  const page: Page = locator.page();
+  const box: { x: number; y: number; width: number; height: number } | null | undefined = await locator
+    .boundingBox({ timeout: 1000 })
+    .catch(() => undefined);
   if (box) {
     await page.mouse
       .move(
@@ -510,8 +535,8 @@ async function waitForSmsSendOutcome(
   shouldStop: () => boolean,
   log: Logger,
 ): Promise<void> {
-  const deadline = Date.now() + 6000;
-  let attemptedHumanVerification = false;
+  const deadline: number = Date.now() + 6000;
+  let attemptedHumanVerification: boolean = false;
   while (Date.now() < deadline) {
     if (await hasHumanVerification(page)) {
       if (!attemptedHumanVerification) {
@@ -547,7 +572,7 @@ async function hasHumanVerification(page: Page): Promise<boolean> {
     )
       return true;
   }
-  const bodyText = await page
+  const bodyText: string = await page
     .locator('body')
     .innerText({ timeout: 1000 })
     .catch(() => '');
@@ -570,10 +595,10 @@ async function solveSliderVerification(page: Page): Promise<boolean> {
     }
   }
 
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const handle = await firstVisibleLocator(page, HUMAN_SLIDER_HANDLE_SELECTORS, 900);
+  for (let attempt: number = 0; attempt < 3; attempt += 1) {
+    const handle: Locator | undefined = await firstVisibleLocator(page, HUMAN_SLIDER_HANDLE_SELECTORS, 900);
     if (!handle) break;
-    const dragged = await dragSliderHumanLike(page, handle, attempt);
+    const dragged: boolean = await dragSliderHumanLike(page, handle, attempt);
     if (!dragged) break;
     await page.waitForTimeout(1600 + attempt * 700);
     if (!(await hasHumanVerification(page))) return true;
@@ -589,8 +614,8 @@ async function runManualVerification(
   shouldStop: () => boolean,
   log: Logger,
 ): Promise<boolean> {
-  const deadline = Date.now() + HUMAN_VERIFICATION_MANUAL_TIMEOUT_MS;
-  let lastSnapshotAt = 0;
+  const deadline: number = Date.now() + HUMAN_VERIFICATION_MANUAL_TIMEOUT_MS;
+  let lastSnapshotAt: number = 0;
 
   log.info({ id: session.id }, 'Weibo verification requires operator input');
   while (Date.now() < deadline && !shouldStop()) {
@@ -599,11 +624,11 @@ async function runManualVerification(
       return true;
     }
 
-    const fresh = await db.onboarding.getSession(session.id);
+    const fresh: OnboardingSession | undefined = await db.onboarding.getSession(session.id);
     if (!fresh || fresh.status === 'canceled') throw new Error('session canceled');
 
     if (fresh.verificationInput) {
-      const action = parseVerificationActionJson(fresh.verificationInput);
+      const action: VerificationAction | undefined = parseVerificationActionJson(fresh.verificationInput);
       await db.onboarding.update(session.id, { verificationInput: null }).catch(() => undefined);
       if (action?.type === 'refresh') {
         lastSnapshotAt = 0;
@@ -651,8 +676,8 @@ async function publishManualVerificationSnapshot(
   sessionId: number,
   page: Page,
 ): Promise<void> {
-  const buffer = await page.screenshot({ type: 'png' });
-  const now = Math.floor(Date.now() / 1000);
+  const buffer: Buffer<ArrayBufferLike> = await page.screenshot({ type: 'png' });
+  const now: number = Math.floor(Date.now() / 1000);
   await db.onboarding.update(sessionId, {
     status: 'awaiting_verification',
     verificationImage: `data:image/png;base64,${buffer.toString('base64')}`,
@@ -663,17 +688,17 @@ async function publishManualVerificationSnapshot(
 }
 
 async function applyVerificationAction(page: Page, action: VerificationAction): Promise<void> {
-  const size = await viewportSize(page);
+  const size: Awaited<ReturnType<typeof viewportSize>> = await viewportSize(page);
   if (action.type === 'click') {
-    const x = action.xRatio * size.width;
-    const y = action.yRatio * size.height;
+    const x: number = action.xRatio * size.width;
+    const y: number = action.yRatio * size.height;
     await page.mouse.move(x + randomInt(-1, 1), y + randomInt(-1, 1), { steps: randomInt(4, 9) });
     await page.waitForTimeout(randomInt(80, 220));
     await page.mouse.click(x, y, { delay: randomInt(50, 160) });
     return;
   }
   if (action.type === 'drag') {
-    const points = action.points.map((point) => ({
+    const points: { x: number; y: number }[] = action.points.map((point) => ({
       x: point.xRatio * size.width,
       y: point.yRatio * size.height,
     }));
@@ -702,7 +727,7 @@ async function firstVisibleLocator(
   timeout = 500,
 ): Promise<Locator | undefined> {
   for (const selector of selectors) {
-    const locator = page.locator(selector).first();
+    const locator: Locator = page.locator(selector).first();
     if (await locator.isVisible({ timeout }).catch(() => false)) return locator;
   }
   return undefined;
@@ -710,18 +735,20 @@ async function firstVisibleLocator(
 
 async function dragSliderHumanLike(page: Page, handle: Locator, attempt: number): Promise<boolean> {
   await handle.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => undefined);
-  const handleBox = await handle.boundingBox({ timeout: 1500 }).catch(() => undefined);
+  const handleBox: { x: number; y: number; width: number; height: number } | null | undefined = await handle
+    .boundingBox({ timeout: 1500 })
+    .catch(() => undefined);
   if (!handleBox) return false;
 
-  const trackBox = await bestSliderTrackBox(page, handleBox);
-  const startX = handleBox.x + handleBox.width / 2;
-  const startY = handleBox.y + handleBox.height / 2;
-  const trackRight = trackBox
+  const trackBox: Rect | undefined = await bestSliderTrackBox(page, handleBox);
+  const startX: number = handleBox.x + handleBox.width / 2;
+  const startY: number = handleBox.y + handleBox.height / 2;
+  const trackRight: number = trackBox
     ? trackBox.x + trackBox.width - Math.max(6, handleBox.width * 0.25)
     : startX + 240;
-  const attemptBias = attempt === 0 ? 0 : attempt === 1 ? -10 : 8;
-  const endX = Math.max(startX + 140, Math.min(trackRight + attemptBias, startX + 330));
-  const endY = startY + randomInt(-2, 3);
+  const attemptBias: 0 | 8 | -10 = attempt === 0 ? 0 : attempt === 1 ? -10 : 8;
+  const endX: number = Math.max(startX + 140, Math.min(trackRight + attemptBias, startX + 330));
+  const endY: number = startY + randomInt(-2, 3);
 
   await dragMousePath(page, startX, startY, endX, endY, {
     overshoot: attempt === 1 ? 7 : attempt === 2 ? 12 : 3,
@@ -733,15 +760,17 @@ async function dragSliderHumanLike(page: Page, handle: Locator, attempt: number)
 async function bestSliderTrackBox(page: Page, handleBox: Rect): Promise<Rect | undefined> {
   let best: Rect | undefined;
   for (const selector of HUMAN_SLIDER_TRACK_SELECTORS) {
-    const locators = await page
+    const locators: never[] | Locator[] = await page
       .locator(selector)
       .all()
       .catch(() => []);
     for (const locator of locators.slice(0, 12)) {
       if (!(await locator.isVisible({ timeout: 100 }).catch(() => false))) continue;
-      const box = await locator.boundingBox({ timeout: 200 }).catch(() => undefined);
+      const box: { x: number; y: number; width: number; height: number } | null | undefined = await locator
+        .boundingBox({ timeout: 200 })
+        .catch(() => undefined);
       if (!box) continue;
-      const verticallyAligned =
+      const verticallyAligned: boolean =
         handleBox.y + handleBox.height / 2 >= box.y - 8 &&
         handleBox.y + handleBox.height / 2 <= box.y + box.height + 8;
       if (!verticallyAligned) continue;
@@ -764,16 +793,16 @@ async function dragMousePath(
   await page.waitForTimeout(randomInt(180, 420));
   await page.mouse.down();
 
-  const totalX = endX - startX + options.overshoot;
-  const totalY = endY - startY;
-  let lastX = startX;
-  let lastY = startY;
-  for (let i = 1; i <= options.steps; i += 1) {
-    const t = i / options.steps;
-    const ease = easeOutCubic(t);
-    const jitterY = Math.sin(t * Math.PI * randomInt(2, 4)) * randomInt(0, 2);
-    const x = startX + totalX * ease + randomInt(-1, 2);
-    const y = startY + totalY * ease + jitterY + randomInt(-1, 1);
+  const totalX: number = endX - startX + options.overshoot;
+  const totalY: number = endY - startY;
+  let lastX: number = startX;
+  let lastY: number = startY;
+  for (let i: number = 1; i <= options.steps; i += 1) {
+    const t: number = i / options.steps;
+    const ease: number = easeOutCubic(t);
+    const jitterY: number = Math.sin(t * Math.PI * randomInt(2, 4)) * randomInt(0, 2);
+    const x: number = startX + totalX * ease + randomInt(-1, 2);
+    const y: number = startY + totalY * ease + jitterY + randomInt(-1, 1);
     await page.mouse.move(x, y);
     lastX = x;
     lastY = y;
@@ -808,17 +837,17 @@ async function waitForAuthenticated(
   shouldStop: () => boolean,
   log: Logger,
 ): Promise<string | undefined> {
-  const deadline = Date.now() + OVERALL_TIMEOUT_MS;
-  let nextQrRefreshAt = Date.now() + QR_REFRESH_MS;
+  const deadline: number = Date.now() + OVERALL_TIMEOUT_MS;
+  let nextQrRefreshAt: number = Date.now() + QR_REFRESH_MS;
 
   while (Date.now() < deadline && !shouldStop()) {
-    const fresh = await db.onboarding.getSession(session.id);
+    const fresh: OnboardingSession | undefined = await db.onboarding.getSession(session.id);
     if (!fresh || fresh.status === 'canceled') return undefined;
 
     try {
       await verifyPage.goto('https://api.weibo.com/chat', { waitUntil: 'domcontentloaded', timeout: 15000 });
-      const primary = await queryPrimaryInfo(verifyPage);
-      const id = primary?.profile?.id;
+      const primary: Awaited<ReturnType<typeof queryPrimaryInfo>> = await queryPrimaryInfo(verifyPage);
+      const id: string | number | undefined = primary?.profile?.id;
       if (id != null) return String(id);
     } catch {
       // not logged in yet
@@ -826,7 +855,7 @@ async function waitForAuthenticated(
 
     if (fresh.status === 'awaiting_scan' && Date.now() >= nextQrRefreshAt) {
       nextQrRefreshAt = Date.now() + QR_REFRESH_MS;
-      const img = loginPage.locator(QR_SELECTOR).first();
+      const img: Locator = loginPage.locator(QR_SELECTOR).first();
       if (await img.isVisible().catch(() => false)) {
         await db.onboarding
           .update(session.id, {

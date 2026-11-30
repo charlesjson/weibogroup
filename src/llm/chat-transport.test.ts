@@ -14,7 +14,7 @@ const tool: LlmToolDefinition = {
 
 describe('LLM transport seam', () => {
   test('routes protocols, endpoints, headers, and wire bodies together', () => {
-    const openAi = createLlmTransport({
+    const openAi: ReturnType<typeof createLlmTransport> = createLlmTransport({
       provider: 'openai',
       protocol: 'responses',
       baseUrl: 'https://api.openai.com/v1',
@@ -35,7 +35,7 @@ describe('LLM transport seam', () => {
       reasoning: { effort: 'high' },
     });
 
-    const deepSeekPro = createLlmTransport({
+    const deepSeekPro: ReturnType<typeof createLlmTransport> = createLlmTransport({
       provider: 'deepseek',
       protocol: 'responses',
       baseUrl: 'https://api.deepseek.com/',
@@ -49,7 +49,7 @@ describe('LLM transport seam', () => {
       authorization: 'Bearer deepseek-key',
     });
 
-    const anthropic = createLlmTransport({
+    const anthropic: ReturnType<typeof createLlmTransport> = createLlmTransport({
       provider: 'opencodego',
       protocol: 'anthropic-messages',
       baseUrl: 'https://opencode.ai/zen/go/v1',
@@ -66,7 +66,7 @@ describe('LLM transport seam', () => {
   });
 
   test('normalizes DeepSeek Responses tool continuation metadata', () => {
-    const transport = createLlmTransport({
+    const transport: ReturnType<typeof createLlmTransport> = createLlmTransport({
       provider: 'deepseek',
       protocol: 'responses',
       baseUrl: 'https://api.deepseek.com',
@@ -109,7 +109,7 @@ describe('LLM transport seam', () => {
   });
 
   test('normalizes parser termination across all protocols', () => {
-    const responses = createLlmTransport({
+    const responses: ReturnType<typeof createLlmTransport> = createLlmTransport({
       protocol: 'responses',
       baseUrl: 'https://llm.example/v1',
       model: 'responses-model',
@@ -123,12 +123,12 @@ describe('LLM transport seam', () => {
       'length',
     );
 
-    const chat = createLlmTransport({
+    const chat: ReturnType<typeof createLlmTransport> = createLlmTransport({
       protocol: 'chat-completions',
       baseUrl: 'https://llm.example/v1',
       model: 'chat-model',
     });
-    const chatResponse = chat.parseResponse({
+    const chatResponse: ReturnType<typeof chat.parseResponse> = chat.parseResponse({
       choices: [
         {
           finish_reason: 'length',
@@ -139,7 +139,7 @@ describe('LLM transport seam', () => {
     assert.equal(chatResponse.finishReason, 'length');
     assert.equal(chatResponse.reasoningContent, 'thinking');
 
-    const anthropic = createLlmTransport({
+    const anthropic: ReturnType<typeof createLlmTransport> = createLlmTransport({
       protocol: 'anthropic-messages',
       baseUrl: 'https://llm.example/v1',
       model: 'anthropic-model',

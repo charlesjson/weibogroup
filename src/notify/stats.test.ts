@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { buildOverview, successRate, summarizeRows } from './stats.js';
+import type { ChatStatsRow, KeywordStatsRow, RuleStatsRow } from '../db/repo/rules.js';
 
 describe('notify stats helpers', () => {
   test('successRate handles empty and non-empty push totals', () => {
@@ -9,7 +10,7 @@ describe('notify stats helpers', () => {
   });
 
   test('summarizeRows groups by platform and channelConfigId', () => {
-    const rows = summarizeRows([
+    const rows: ReturnType<typeof summarizeRows> = summarizeRows([
       {
         platform: 'telegram',
         channelConfigId: 1,
@@ -56,7 +57,7 @@ describe('notify stats helpers', () => {
   });
 
   test('buildOverview reports totals and channel counts', () => {
-    const overview = buildOverview({
+    const overview: ReturnType<typeof buildOverview> = buildOverview({
       chats: [
         {
           targetId: 1,
@@ -114,7 +115,12 @@ describe('notify stats helpers', () => {
   });
 
   test('buildOverview counts shared rule hits and rules once globally', () => {
-    const chat = (targetId: number, channelConfigId: number, hitCount: number, pushCount: number) => ({
+    const chat = (
+      targetId: number,
+      channelConfigId: number,
+      hitCount: number,
+      pushCount: number,
+    ): ChatStatsRow => ({
       targetId,
       platform: 'telegram',
       channelConfigId,
@@ -129,7 +135,7 @@ describe('notify stats helpers', () => {
       failedCount: 0,
       deadCount: 0,
     });
-    const rule = (targetId: number, channelConfigId: number) => ({
+    const rule = (targetId: number, channelConfigId: number): RuleStatsRow => ({
       ruleId: 7,
       targetId,
       platform: 'telegram',
@@ -145,7 +151,7 @@ describe('notify stats helpers', () => {
       failedCount: 0,
       deadCount: 0,
     });
-    const keyword = (channelConfigId: number) => ({
+    const keyword = (channelConfigId: number): KeywordStatsRow => ({
       keyword: 'shared-keyword',
       platform: 'telegram',
       channelConfigId,
@@ -157,7 +163,7 @@ describe('notify stats helpers', () => {
       deadCount: 0,
     });
 
-    const overview = buildOverview({
+    const overview: ReturnType<typeof buildOverview> = buildOverview({
       chats: [chat(1, 10, 5, 1), chat(2, 10, 5, 1), chat(3, 11, 5, 1)],
       rules: [rule(1, 10), rule(2, 10), rule(3, 11)],
       keywords: [keyword(10), keyword(11)],

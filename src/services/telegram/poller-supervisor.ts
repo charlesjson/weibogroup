@@ -108,7 +108,7 @@ export function createPollerSupervisor(options: PollerSupervisorOptions): Poller
         // A newer refresh may have removed or replaced this configuration while
         // the asynchronous start was in flight. Clean up the late start rather
         // than allowing an orphaned poller to become active.
-        const currentDesired = latestDesired.get(config.id);
+        const currentDesired: PollerConfig | undefined = latestDesired.get(config.id);
         if (states.get(config.id) !== state || currentDesired?.fingerprint !== config.fingerprint) {
           await options.stop(config.id).catch(() => undefined);
           active.delete(config.id);
@@ -119,7 +119,7 @@ export function createPollerSupervisor(options: PollerSupervisorOptions): Poller
         state.state = 'active';
         state.nextRetryAt = 0;
         state.lastError = null;
-      } catch (error) {
+      } catch (error: unknown) {
         failure(state, error);
       }
     }
@@ -134,7 +134,7 @@ export function createPollerSupervisor(options: PollerSupervisorOptions): Poller
   }
 
   function stopped(id: number, error?: unknown, fingerprint?: string): void {
-    const state = states.get(id);
+    const state: PollerState | undefined = states.get(id);
     if (fingerprint !== undefined && state?.fingerprint !== fingerprint) return;
     active.delete(id);
     if (state && error) failure(state, error);
@@ -142,7 +142,7 @@ export function createPollerSupervisor(options: PollerSupervisorOptions): Poller
   }
 
   function markStable(id: number): void {
-    const state = states.get(id);
+    const state: PollerState | undefined = states.get(id);
     if (!state || !active.has(id)) return;
     state.consecutiveFailures = 0;
     state.nextRetryAt = 0;
@@ -227,7 +227,7 @@ export function createCommandRegistrar(
         }
         entries.set(fingerprint, { retryAt: 0, failures: 0, registered: true });
         return { registered: true, deduped: false, retryAt: 0 };
-      } catch (error) {
+      } catch (error: unknown) {
         const response: { parameters?: { retry_after?: unknown } } | undefined =
           typeof error === 'object' && error !== null && 'response' in error
             ? (error as { response?: { parameters?: { retry_after?: unknown } } }).response
@@ -260,12 +260,12 @@ export function createCommandRegistrar(
     state(
       input: Pick<CommandRegistration, 'botToken' | 'locale' | 'commands'>,
     ): CommandRegistrationResult | undefined {
-      const fingerprint = JSON.stringify({
+      const fingerprint: string = JSON.stringify({
         token: input.botToken,
         locale: input.locale,
         commands: input.commands,
       });
-      const entry = entries.get(fingerprint);
+      const entry: CommandRegistrationState | undefined = entries.get(fingerprint);
       if (!entry) return undefined;
       return { registered: entry.registered, deduped: false, retryAt: entry.retryAt, error: entry.lastError };
     },

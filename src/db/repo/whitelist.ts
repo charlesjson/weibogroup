@@ -36,7 +36,7 @@ export class WhitelistRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
   async upsertGrant(input: GrantInput): Promise<{ id: number }> {
-    const [row] = await this.db
+    const [row]: { id: number }[] = await this.db
       .insert(whitelistGrants)
       .values({
         ownerUserId: input.ownerUserId,
@@ -113,7 +113,7 @@ export class WhitelistRepo {
   }
 
   async getGrant(id: number, ownerUserId?: string): Promise<typeof whitelistGrants.$inferSelect | undefined> {
-    const rows = await this.db
+    const rows: (typeof whitelistGrants.$inferSelect)[] = await this.db
       .select()
       .from(whitelistGrants)
       .where(
@@ -134,7 +134,7 @@ export class WhitelistRepo {
     if (patch.chatType !== undefined) update.chatType = patch.chatType;
     if (patch.displayName !== undefined) update.displayName = patch.displayName;
     if (patch.userName !== undefined) update.userName = patch.userName;
-    const rows = await this.db
+    const rows: { id: number }[] = await this.db
       .update(whitelistGrants)
       .set(update)
       .where(and(eq(whitelistGrants.id, id), eq(whitelistGrants.ownerUserId, ownerUserId)))
@@ -143,7 +143,7 @@ export class WhitelistRepo {
   }
 
   async deleteGrant(id: number, ownerUserId: string): Promise<boolean> {
-    const rows = await this.db
+    const rows: { id: number }[] = await this.db
       .delete(whitelistGrants)
       .where(and(eq(whitelistGrants.id, id), eq(whitelistGrants.ownerUserId, ownerUserId)))
       .returning({ id: whitelistGrants.id });
@@ -157,7 +157,7 @@ export class WhitelistRepo {
     chatId: string;
     userId?: string;
   }): Promise<Array<typeof whitelistGrants.$inferSelect>> {
-    const userId = scope.userId ?? '';
+    const userId: string = scope.userId ?? '';
     return this.db
       .select()
       .from(whitelistGrants)
@@ -183,7 +183,7 @@ export class WhitelistRepo {
     expiresAt: number;
     createdBy?: string;
   }): Promise<typeof authCodes.$inferSelect> {
-    const [row] = await this.db
+    const [row]: (typeof authCodes.$inferSelect)[] = await this.db
       .insert(authCodes)
       .values({
         ownerUserId: input.ownerUserId,
@@ -212,7 +212,12 @@ export class WhitelistRepo {
   }
 
   async getAuthCodeByCode(code: string): Promise<typeof authCodes.$inferSelect | undefined> {
-    const rows = await this.db.select().from(authCodes).where(eq(authCodes.code, code)).limit(1).execute();
+    const rows: (typeof authCodes.$inferSelect)[] = await this.db
+      .select()
+      .from(authCodes)
+      .where(eq(authCodes.code, code))
+      .limit(1)
+      .execute();
     return rows[0];
   }
 
@@ -221,7 +226,7 @@ export class WhitelistRepo {
     now: number,
     ownerUserId?: string,
   ): Promise<typeof authCodes.$inferSelect | undefined> {
-    const [row] = await this.db
+    const [row]: (typeof authCodes.$inferSelect)[] = await this.db
       .update(authCodes)
       .set({ usedCount: sql`${authCodes.usedCount} + 1` })
       .where(
@@ -238,7 +243,7 @@ export class WhitelistRepo {
   }
 
   async revokeAuthCode(id: number, ownerUserId: string): Promise<boolean> {
-    const rows = await this.db
+    const rows: { id: number }[] = await this.db
       .update(authCodes)
       .set({ expiresAt: nowEpochSql })
       .where(and(eq(authCodes.id, id), eq(authCodes.ownerUserId, ownerUserId)))

@@ -87,17 +87,17 @@ function listSeparator(scope: CommandScope): string {
 function display(scope: CommandScope, value: unknown): string {
   if (Array.isArray(value))
     return value.length ? value.join(listSeparator(scope)) : text(scope, 'common.empty');
-  const rendered = String(value ?? '').trim();
+  const rendered: string = String(value ?? '').trim();
   return rendered || text(scope, 'common.empty');
 }
 
 function compact(scope: CommandScope, value: unknown, max = 64): string {
-  const rendered = display(scope, value).replace(/\s+/g, ' ');
+  const rendered: string = display(scope, value).replace(/\s+/g, ' ');
   return rendered.length > max ? rendered.slice(0, max) + '…' : rendered;
 }
 
 function regexKeywordError(scope: CommandScope, keywords: string[], matchType: string): string | undefined {
-  const code = ruleKeywordsErrorCode(keywords, matchType);
+  const code: 'regexTooLong' | undefined = ruleKeywordsErrorCode(keywords, matchType);
   return code === 'regexTooLong'
     ? text(scope, 'command.setRule.regexTooLong', { max: REGEX_KEYWORD_MAX_LENGTH })
     : undefined;
@@ -148,7 +148,7 @@ function fieldLabel(scope: CommandScope, field: string): string {
 }
 
 export async function cmdHelpCore(scope: CommandScope): Promise<string> {
-  const lines = [
+  const lines: string[] = [
     text(scope, 'command.help.managed'),
     text(scope, 'command.help.start'),
     text(scope, 'command.help.bind'),
@@ -183,10 +183,10 @@ export async function cmdHelpCore(scope: CommandScope): Promise<string> {
 }
 
 export async function cmdStatusCore(db: ChatDatabase, scope: CommandScope): Promise<string> {
-  const rules = await db.rules.listRulesForChat(scope);
-  const enabled = rules.filter((rule) => rule.enabled === 1).length;
-  const todayStart = currentDayStartEpoch(scope.timeZone);
-  const pushes = await db.rules.countTodayPushesForChat({ ...scope, todayStart });
+  const rules: RuleWithDestinations[] = await db.rules.listRulesForChat(scope);
+  const enabled: number = rules.filter((rule) => rule.enabled === 1).length;
+  const todayStart: number = currentDayStartEpoch(scope.timeZone);
+  const pushes: number = await db.rules.countTodayPushesForChat({ ...scope, todayStart });
   return [
     text(scope, 'command.status.title'),
     text(scope, 'command.status.rules', { enabled, total: rules.length }),
@@ -195,9 +195,9 @@ export async function cmdStatusCore(db: ChatDatabase, scope: CommandScope): Prom
 }
 
 export async function cmdRulesCore(db: ChatDatabase, scope: CommandScope): Promise<CommandKeyboard> {
-  const denied = requireRead(scope);
+  const denied: string | undefined = requireRead(scope);
   if (denied) return { text: denied, buttons: [] };
-  const rules = await db.rules.listRulesForChat(scope);
+  const rules: RuleWithDestinations[] = await db.rules.listRulesForChat(scope);
   if (rules.length === 0) return { text: text(scope, 'command.rules.empty'), buttons: [] };
   return {
     text: [
@@ -232,11 +232,11 @@ export async function cmdRuleCardCore(
   scope: CommandScope,
   ruleId: number,
 ): Promise<CommandKeyboard> {
-  const denied = requireRead(scope);
+  const denied: string | undefined = requireRead(scope);
   if (denied) return { text: denied, buttons: [] };
-  const rule = await db.rules.getRuleForChat({ ...scope, ruleId });
+  const rule: RuleWithDestinations | undefined = await db.rules.getRuleForChat({ ...scope, ruleId });
   if (!rule) return { text: text(scope, 'command.rule.notFound', { id: ruleId }), buttons: [] };
-  const destination = destinationForScope(rule, scope);
+  const destination: RuleDestination | undefined = destinationForScope(rule, scope);
   return {
     text: [
       '📮 #' + rule.id + ' ' + text(scope, rule.enabled ? 'command.rule.enabled' : 'command.rule.muted'),
@@ -272,12 +272,12 @@ export async function cmdRuleCardCore(
 }
 
 export async function cmdAddRuleCore(db: ChatDatabase, scope: CommandScope, arg: string): Promise<string> {
-  const denied = requireWrite(scope);
+  const denied: string | undefined = requireWrite(scope);
   if (denied) return denied;
-  const keywords = splitList(arg);
+  const keywords: string[] = splitList(arg);
   if (keywords.length === 0) return text(scope, 'command.addRule.usage');
-  const target = await ensureCommandTarget(db, scope);
-  const rule = await db.rules.createRule({
+  const target: Awaited<ReturnType<typeof ensureCommandTarget>> = await ensureCommandTarget(db, scope);
+  const rule: Awaited<ReturnType<typeof db.rules.createRule>> = await db.rules.createRule({
     ownerUserId: scope.ownerUserId,
     platform: scope.platform,
     channelConfigId: scope.channelConfigId,
@@ -299,14 +299,14 @@ export async function cmdAddSenderRuleCore(
   scope: CommandScope,
   arg: string,
 ): Promise<string> {
-  const denied = requireWrite(scope);
+  const denied: string | undefined = requireWrite(scope);
   if (denied) return denied;
-  const match = arg.trim().match(/^(\d+)(?:\s+([\s\S]+))?$/);
+  const match: RegExpMatchArray | null = arg.trim().match(/^(\d+)(?:\s+([\s\S]+))?$/);
   if (!match) return text(scope, 'command.watchUser.usage');
-  const senderUid = match[1];
-  const keywords = splitList(match[2] || '');
-  const target = await ensureCommandTarget(db, scope);
-  const rule = await db.rules.createRule({
+  const senderUid: string = match[1];
+  const keywords: string[] = splitList(match[2] || '');
+  const target: Awaited<ReturnType<typeof ensureCommandTarget>> = await ensureCommandTarget(db, scope);
+  const rule: Awaited<ReturnType<typeof db.rules.createRule>> = await db.rules.createRule({
     ownerUserId: scope.ownerUserId,
     platform: scope.platform,
     channelConfigId: scope.channelConfigId,
@@ -338,27 +338,35 @@ const FIELD_MAP = {
 type FieldName = keyof typeof FIELD_MAP;
 
 export async function cmdSetRuleCore(db: ChatDatabase, scope: CommandScope, arg: string): Promise<string> {
-  const denied = requireWrite(scope);
+  const denied: string | undefined = requireWrite(scope);
   if (denied) return denied;
-  const match = arg.match(/^\s*(\d+)\s+(\S+)(?:\s+([\s\S]+))?\s*$/);
-  const usage = text(scope, 'command.setRule.usage', { fields: Object.keys(FIELD_MAP).join(' / ') });
+  const match: RegExpMatchArray | null = arg.match(/^\s*(\d+)\s+(\S+)(?:\s+([\s\S]+))?\s*$/);
+  const usage: string = text(scope, 'command.setRule.usage', { fields: Object.keys(FIELD_MAP).join(' / ') });
   if (!match) return usage;
-  const ruleId = Number(match[1]);
+  const ruleId: number = Number(match[1]);
   const field = match[2].toLowerCase() as FieldName;
   if (!FIELD_MAP[field]) return text(scope, 'command.setRule.unknownField', { field: match[2], usage });
   if (match[3] == null || !match[3].trim()) return usage;
-  const raw = match[3].trim();
-  const value = raw === '-' ? '' : raw;
-  const rule = await db.rules.getRuleForChat({ ...scope, ruleId });
+  const raw: string = match[3].trim();
+  const value: string = raw === '-' ? '' : raw;
+  const rule: RuleWithDestinations | undefined = await db.rules.getRuleForChat({ ...scope, ruleId });
   if (!rule) return text(scope, 'command.rule.notFound', { id: ruleId });
-  const column = FIELD_MAP[field];
-  const sharedDenied =
+  const column:
+    | 'name'
+    | 'template'
+    | 'keywords'
+    | 'matchType'
+    | 'sourceAccounts'
+    | 'sourceGroups'
+    | 'sourceSenderUids'
+    | 'sourceSenderNames' = FIELD_MAP[field];
+  const sharedDenied: string | undefined =
     column === 'template' ? undefined : requireSharedRuleOwner(scope, rule.destinations.length);
   if (sharedDenied) return sharedDenied;
 
   const patch: Record<string, unknown> = {};
-  const currentDestination = destinationForScope(rule, scope);
-  const previous =
+  const currentDestination: RuleDestination | undefined = destinationForScope(rule, scope);
+  const previous: unknown =
     column === 'template'
       ? currentDestination?.template
       : (rule as unknown as Record<string, unknown>)[column];
@@ -371,12 +379,12 @@ export async function cmdSetRuleCore(db: ChatDatabase, scope: CommandScope, arg:
   ) {
     patch[column] = splitList(value);
     if (column === 'keywords') {
-      const error = regexKeywordError(scope, patch[column] as string[], rule.matchType);
+      const error: string | undefined = regexKeywordError(scope, patch[column] as string[], rule.matchType);
       if (error) return error;
     }
   } else if (column === 'matchType') {
     if (!isRuleMatchType(value)) return text(scope, 'command.setRule.invalidMatchType');
-    const error = regexKeywordError(scope, rule.keywords, value);
+    const error: string | undefined = regexKeywordError(scope, rule.keywords, value);
     if (error) return error;
     patch[column] = value;
   } else {
@@ -405,37 +413,37 @@ export async function cmdSetRuleMutedCore(
   arg: string,
   muted: boolean,
 ): Promise<string> {
-  const denied = requireWrite(scope);
+  const denied: string | undefined = requireWrite(scope);
   if (denied) return denied;
-  const ruleId = Number(arg.trim());
+  const ruleId: number = Number(arg.trim());
   if (!Number.isInteger(ruleId) || ruleId <= 0)
     return text(scope, 'command.toggle.usage', { command: muted ? 'mute' : 'unmute' });
-  const rule = await db.rules.getRuleForChat({ ...scope, ruleId });
+  const rule: RuleWithDestinations | undefined = await db.rules.getRuleForChat({ ...scope, ruleId });
   if (!rule) return text(scope, 'command.rule.notFound', { id: ruleId });
-  const sharedDenied = requireSharedRuleOwner(scope, rule.destinations.length);
+  const sharedDenied: string | undefined = requireSharedRuleOwner(scope, rule.destinations.length);
   if (sharedDenied) return sharedDenied;
   await db.rules.updateRule(ruleId, { enabled: !muted }, scope.ownerUserId);
   return text(scope, muted ? 'command.toggle.muted' : 'command.toggle.unmuted', { id: ruleId });
 }
 
 export async function cmdDelRuleCore(db: ChatDatabase, scope: CommandScope, arg: string): Promise<string> {
-  const denied = requireOwner(scope);
+  const denied: string | undefined = requireOwner(scope);
   if (denied) return denied;
-  const ruleId = Number(arg.trim());
+  const ruleId: number = Number(arg.trim());
   if (!Number.isInteger(ruleId) || ruleId <= 0) return text(scope, 'command.delete.usage');
-  const rule = await db.rules.getRuleForChat({ ...scope, ruleId });
+  const rule: RuleWithDestinations | undefined = await db.rules.getRuleForChat({ ...scope, ruleId });
   if (!rule) return text(scope, 'command.rule.notFound', { id: ruleId });
   await db.rules.deleteRule(ruleId, scope.ownerUserId);
   return text(scope, 'command.delete.success', { id: ruleId });
 }
 
 export async function cmdStatsCore(db: ChatDatabase, scope: CommandScope, arg = ''): Promise<string> {
-  const denied = requireRead(scope);
+  const denied: string | undefined = requireRead(scope);
   if (denied) return denied;
-  const days = Math.min(30, Math.max(1, Number(arg.match(/\d+/)?.[0] || '7')));
-  const since = Math.floor(Date.now() / 1000) - days * 24 * 60 * 60;
-  const rows = await db.rules.listRulesForChat(scope);
-  const pushes = (
+  const days: number = Math.min(30, Math.max(1, Number(arg.match(/\d+/)?.[0] || '7')));
+  const since: number = Math.floor(Date.now() / 1000) - days * 24 * 60 * 60;
+  const rows: RuleWithDestinations[] = await db.rules.listRulesForChat(scope);
+  const pushes: Awaited<ReturnType<typeof db.rules.listRecentPushJobs>> = (
     await db.rules.listRecentPushJobs({
       ownerUserId: scope.ownerUserId,
       platform: scope.platform,
@@ -443,9 +451,9 @@ export async function cmdStatsCore(db: ChatDatabase, scope: CommandScope, arg = 
       limit: 500,
     })
   ).filter((job) => job.targetChat === scope.chatId && job.createdAt >= since);
-  const sent = pushes.filter((job) => job.status === 'sent').length;
-  const failed = pushes.filter((job) => job.status === 'failed' || job.status === 'dead').length;
-  const hits = rows.reduce((sum, row) => sum + Number(row.hitCount || 0), 0);
+  const sent: number = pushes.filter((job) => job.status === 'sent').length;
+  const failed: number = pushes.filter((job) => job.status === 'failed' || job.status === 'dead').length;
+  const hits: number = rows.reduce((sum, row) => sum + Number(row.hitCount || 0), 0);
   return [
     text(scope, 'command.stats.title', { days }),
     text(scope, 'command.stats.rules', { count: rows.length }),
@@ -455,10 +463,10 @@ export async function cmdStatsCore(db: ChatDatabase, scope: CommandScope, arg = 
 }
 
 export async function cmdRecentCore(db: ChatDatabase, scope: CommandScope, arg: string): Promise<string> {
-  const denied = requireRead(scope);
+  const denied: string | undefined = requireRead(scope);
   if (denied) return denied;
-  const limit = Math.min(10, Math.max(1, Number(arg.trim() || '5')));
-  const rows = (
+  const limit: number = Math.min(10, Math.max(1, Number(arg.trim() || '5')));
+  const rows: Awaited<ReturnType<typeof db.rules.listRecentPushJobs>> = (
     await db.rules.listRecentPushJobs({
       ownerUserId: scope.ownerUserId,
       platform: scope.platform,
@@ -484,14 +492,14 @@ export async function cmdRecentCore(db: ChatDatabase, scope: CommandScope, arg: 
 }
 
 export async function cmdGrantCore(db: ChatDatabase, scope: CommandScope, arg: string): Promise<string> {
-  const denied = requireOwner(scope);
+  const denied: string | undefined = requireOwner(scope);
   if (denied) return denied;
-  const match = arg.trim().match(/^(\S+)\s+(owner|admin|viewer)$/i);
+  const match: RegExpMatchArray | null = arg.trim().match(/^(\S+)\s+(owner|admin|viewer)$/i);
   if (!match) return text(scope, 'command.grant.usage');
-  const userId = match[1].replace(/^<@!?(\d+)>$/, '$1').trim();
+  const userId: string = match[1].replace(/^<@!?(\d+)>$/, '$1').trim();
   const level = match[2].toLowerCase() as PermissionLevel;
   if (!userId) return text(scope, 'command.grant.usage');
-  const grant = await db.whitelist.upsertGrant({
+  const grant: Awaited<ReturnType<typeof db.whitelist.upsertGrant>> = await db.whitelist.upsertGrant({
     ownerUserId: scope.ownerUserId,
     platform: scope.platform,
     channelConfigId: scope.channelConfigId,
@@ -507,17 +515,17 @@ export async function cmdGrantCore(db: ChatDatabase, scope: CommandScope, arg: s
 }
 
 export async function cmdRevokeCore(db: ChatDatabase, scope: CommandScope, arg: string): Promise<string> {
-  const denied = requireOwner(scope);
+  const denied: string | undefined = requireOwner(scope);
   if (denied) return denied;
-  const userId = arg.trim().replace(/^<@!?(\d+)>$/, '$1');
+  const userId: string = arg.trim().replace(/^<@!?(\d+)>$/, '$1');
   if (!userId) return text(scope, 'command.revoke.usage');
-  const grants = await db.whitelist.listGrants({
+  const grants: Awaited<ReturnType<typeof db.whitelist.listGrants>> = await db.whitelist.listGrants({
     ownerUserId: scope.ownerUserId,
     platform: scope.platform,
     channelConfigId: scope.channelConfigId,
     chatId: scope.chatId,
   });
-  const grant = grants.find((row) => row.userId === userId);
+  const grant: (typeof grants)[number] | undefined = grants.find((row) => row.userId === userId);
   if (!grant) return text(scope, 'command.revoke.notFound', { userId });
   await db.whitelist.updateGrant(grant.id, { enabled: false }, scope.ownerUserId);
   return text(scope, 'command.revoke.success', { userId });

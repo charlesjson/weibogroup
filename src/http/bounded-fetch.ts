@@ -37,7 +37,7 @@ export interface BoundedFetchResult {
 
 function parseContentLength(value: string | null): number | undefined {
   if (!value || !/^\d+$/.test(value)) return undefined;
-  const parsed = Number(value);
+  const parsed: number = Number(value);
   return Number.isSafeInteger(parsed) ? parsed : undefined;
 }
 
@@ -46,7 +46,7 @@ async function readBoundedResponse(
   maxBytes: number,
   timeoutPromise?: Promise<never>,
 ): Promise<string> {
-  const declaredLength = parseContentLength(response.headers.get('content-length'));
+  const declaredLength: number | undefined = parseContentLength(response.headers.get('content-length'));
   if (declaredLength !== undefined && declaredLength > maxBytes) {
     void response.body?.cancel().catch(() => undefined);
     throw new BoundedFetchError(
@@ -58,15 +58,15 @@ async function readBoundedResponse(
   }
   if (!response.body) return '';
 
-  const reader = response.body.getReader();
+  const reader: ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>> = response.body.getReader();
   const chunks: Uint8Array[] = [];
-  let total = 0;
+  let total: number = 0;
   try {
     while (true) {
-      const readResult = timeoutPromise
+      const readResult: ReadableStreamReadResult<Uint8Array<ArrayBuffer>> = timeoutPromise
         ? await Promise.race([reader.read(), timeoutPromise])
         : await reader.read();
-      const { done, value } = readResult;
+      const { done, value }: ReadableStreamReadResult<Uint8Array<ArrayBuffer>> = readResult;
       if (done) break;
       total += value.byteLength;
       if (total > maxBytes) {
@@ -84,7 +84,7 @@ async function readBoundedResponse(
       chunks.map((chunk) => Buffer.from(chunk)),
       total,
     ).toString('utf8');
-  } catch (error) {
+  } catch (error: unknown) {
     void reader.cancel().catch(() => undefined);
     throw error;
   } finally {
@@ -104,7 +104,7 @@ export async function boundedFetch(
   const hasTimeout: boolean =
     options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0;
   const controller: AbortController | undefined = hasTimeout ? new AbortController() : undefined;
-  let timedOut = false;
+  let timedOut: boolean = false;
   let rejectTimeout: ((reason?: unknown) => void) | undefined;
   const timeoutPromise: Promise<never> | undefined = hasTimeout
     ? new Promise<never>((_resolve, reject) => {
@@ -140,10 +140,14 @@ export async function boundedFetch(
   }
 
   try {
-    const responseText = await readBoundedResponse(response, options.maxResponseBytes, timeoutPromise);
+    const responseText: string = await readBoundedResponse(
+      response,
+      options.maxResponseBytes,
+      timeoutPromise,
+    );
     if (timeout !== undefined) clearTimeout(timeout);
     return { response, responseText };
-  } catch (error) {
+  } catch (error: unknown) {
     if (timeout !== undefined) clearTimeout(timeout);
     if (timedOut) {
       throw new BoundedFetchError(

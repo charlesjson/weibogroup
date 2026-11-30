@@ -27,9 +27,10 @@ function isAllowedAssetHost(assetUrl: URL): boolean {
 
 // Keep this validation at the server boundary even though the browser parser
 // has the same shape check; client-side classification is never trusted.
-const WEIBO_DYNAMIC_EMOJI_PATH_PATTERN = /^\/h5\/comment\/compic_id\/[A-Za-z0-9][A-Za-z0-9:_-]{0,255}$/u;
-const DYNAMIC_EMOJI_IMAGE_PATTERN = /<img\b[^>]*\bsrc\s*=\s*(["'])(.*?)\1/iu;
-const MAX_DYNAMIC_EMOJI_BYTES = 2 * 1024 * 1024;
+const WEIBO_DYNAMIC_EMOJI_PATH_PATTERN: RegExp =
+  /^\/h5\/comment\/compic_id\/[A-Za-z0-9][A-Za-z0-9:_-]{0,255}$/u;
+const DYNAMIC_EMOJI_IMAGE_PATTERN: RegExp = /<img\b[^>]*\bsrc\s*=\s*(["'])(.*?)\1/iu;
+const MAX_DYNAMIC_EMOJI_BYTES: number = 2 * 1024 * 1024;
 
 function isWeiboDynamicEmojiUrl(assetUrl: URL): boolean {
   return (
@@ -57,11 +58,11 @@ function normalizeLegacyAssetProtocol(assetUrl: URL): URL {
   return assetUrl;
 }
 
-const TRANSIENT_STATUSES = new Set([418, 429, 500, 502, 503, 504]);
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-const FETCH_TIMEOUT_MS = 60_000;
-const MAX_REDIRECTS = 3;
-const MAX_ASSET_BYTES = 200 * 1024 * 1024;
+const TRANSIENT_STATUSES: Set<number> = new Set([418, 429, 500, 502, 503, 504]);
+const REDIRECT_STATUSES: Set<number> = new Set([301, 302, 303, 307, 308]);
+const FETCH_TIMEOUT_MS = 60_000 satisfies number;
+const MAX_REDIRECTS = 3 satisfies number;
+const MAX_ASSET_BYTES: number = 200 * 1024 * 1024;
 
 export class AssetProxyError extends Error {
   constructor(
@@ -87,7 +88,7 @@ function validateAssetUrl(assetUrl: URL): void {
 }
 
 function extractDynamicEmojiImageUrl(pageUrl: URL, body: Buffer): URL {
-  const source = DYNAMIC_EMOJI_IMAGE_PATTERN.exec(body.toString('utf8'))?.[2];
+  const source: string | undefined = DYNAMIC_EMOJI_IMAGE_PATTERN.exec(body.toString('utf8'))?.[2];
   if (!source) {
     throw new AssetProxyError(
       'Weibo dynamic emoji page does not contain an image',
@@ -115,7 +116,10 @@ function extractDynamicEmojiImageUrl(pageUrl: URL, body: Buffer): URL {
 }
 
 function isHtmlResponse(response: Response): boolean {
-  const contentType = (response.headers.get('content-type') || '').split(';', 1)[0]!.trim().toLowerCase();
+  const contentType: string = (response.headers.get('content-type') || '')
+    .split(';', 1)[0]!
+    .trim()
+    .toLowerCase();
   return contentType === 'text/html' || contentType === 'application/xhtml+xml';
 }
 
@@ -134,8 +138,8 @@ function parseAssetUrl(rawUrl: string): URL {
 // Bounded-concurrency gate for the complete upstream operation, including body
 // buffering. A handed-over slot remains counted, so timeouts cannot make the
 // active counter drift.
-const MAX_CONCURRENT_FETCHES = 10;
-const FETCH_SLOT_TIMEOUT_MS = 30_000;
+const MAX_CONCURRENT_FETCHES = 10 satisfies number;
+const FETCH_SLOT_TIMEOUT_MS = 30_000 satisfies number;
 
 interface FetchWaiter {
   settled: boolean;
@@ -144,7 +148,7 @@ interface FetchWaiter {
   reject(err: Error): void;
 }
 
-let activeFetches = 0;
+let activeFetches: number = 0;
 const fetchWaiters: FetchWaiter[] = [];
 
 async function acquireFetchSlot(signal?: AbortSignal): Promise<void> {
@@ -173,7 +177,7 @@ async function acquireFetchSlot(signal?: AbortSignal): Promise<void> {
     const remove = (error: Error): void => {
       if (waiter.settled) return;
       waiter.settled = true;
-      const index = fetchWaiters.indexOf(waiter);
+      const index: number = fetchWaiters.indexOf(waiter);
       if (index >= 0) fetchWaiters.splice(index, 1);
       waiter.reject(error);
     };
@@ -191,7 +195,7 @@ async function acquireFetchSlot(signal?: AbortSignal): Promise<void> {
 
 function releaseFetchSlot(): void {
   while (fetchWaiters.length > 0) {
-    const next = fetchWaiters.shift();
+    const next: FetchWaiter | undefined = fetchWaiters.shift();
     if (!next || next.settled) continue;
     next.settled = true;
     clearTimeout(next.timeout);
@@ -202,9 +206,9 @@ function releaseFetchSlot(): void {
 }
 
 async function readBoundedBody(response: Response, maxBytes = MAX_ASSET_BYTES): Promise<Buffer> {
-  const contentLength = response.headers.get('content-length');
+  const contentLength: string | null = response.headers.get('content-length');
   if (contentLength !== null) {
-    const declaredSize = Number.parseInt(contentLength, 10);
+    const declaredSize: number = Number.parseInt(contentLength, 10);
     if (Number.isFinite(declaredSize) && declaredSize > maxBytes) {
       await response.body?.cancel().catch(() => undefined);
       throw new AssetProxyError('Upstream asset exceeds the size limit', 413, 'ASSET_TOO_LARGE');
@@ -213,11 +217,11 @@ async function readBoundedBody(response: Response, maxBytes = MAX_ASSET_BYTES): 
   if (!response.body) return Buffer.alloc(0);
 
   const chunks: Buffer[] = [];
-  let totalBytes = 0;
-  const reader = response.body.getReader();
+  let totalBytes: number = 0;
+  const reader: ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>> = response.body.getReader();
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value }: ReadableStreamReadResult<Uint8Array<ArrayBuffer>> = await reader.read();
       if (done) break;
       totalBytes += value.byteLength;
       if (totalBytes > maxBytes) {
@@ -237,8 +241,8 @@ async function fetchWithRetries(
   headers: Record<string, string>,
   signal: AbortSignal,
 ): Promise<Response> {
-  for (let attempt = 0; ; attempt += 1) {
-    const response = await fetch(assetUrl, { headers, redirect: 'manual', signal });
+  for (let attempt: number = 0; ; attempt += 1) {
+    const response: Response = await fetch(assetUrl, { headers, redirect: 'manual', signal });
     if (attempt >= 2 || response.ok || !TRANSIENT_STATUSES.has(response.status)) return response;
     await response.body?.cancel().catch(() => undefined);
     await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
@@ -263,20 +267,20 @@ async function fetchUpstreamAsset(
     throw new AssetProxyError('Asset proxy is busy', 503, 'ASSET_PROXY_BUSY');
   }
 
-  const controller = new AbortController();
+  const controller: AbortController = new AbortController();
   const abort = (): void => controller.abort();
   signal?.addEventListener('abort', abort, { once: true });
   if (signal?.aborted) controller.abort();
-  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const timeout: ReturnType<typeof setTimeout> = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    let assetUrl = initialUrl;
-    for (let redirects = 0; ; redirects += 1) {
-      const response = await fetchWithRetries(assetUrl, headersForUrl(assetUrl), controller.signal);
+    let assetUrl: URL = initialUrl;
+    for (let redirects: number = 0; ; redirects += 1) {
+      const response: Response = await fetchWithRetries(assetUrl, headersForUrl(assetUrl), controller.signal);
       if (!REDIRECT_STATUSES.has(response.status)) {
         return { response, body: await readBoundedBody(response, maxBytes) };
       }
 
-      const location = response.headers.get('location');
+      const location: string | null = response.headers.get('location');
       await response.body?.cancel().catch(() => undefined);
       if (!location) {
         throw new AssetProxyError('Upstream redirect has no Location header', 502, 'INVALID_ASSET_REDIRECT');
@@ -294,7 +298,7 @@ async function fetchUpstreamAsset(
       validateAssetUrl(redirectedUrl);
       assetUrl = redirectedUrl;
     }
-  } catch (error) {
+  } catch (error: unknown) {
     if (error instanceof AssetProxyError) throw error;
     if (controller.signal.aborted) {
       throw new AssetProxyError('Upstream asset request timed out', 504, 'ASSET_FETCH_TIMEOUT');
@@ -361,31 +365,37 @@ export async function proxyAsset(
   rawUrl: string,
   options: ProxyAssetOptions = {},
 ): Promise<{ status: number; headers: Record<string, string>; body: Buffer }> {
-  const { ownerUserId, rangeHeader, transcode, sourceFilename, refresh } = options;
+  const { ownerUserId, rangeHeader, transcode, sourceFilename, refresh }: ProxyAssetOptions = options;
   options.signal?.throwIfAborted();
-  const maxBytes = Math.min(MAX_ASSET_BYTES, options.maxBytes ?? MAX_ASSET_BYTES);
-  const account = await context.db.accounts.getAccount(accountId, ownerUserId);
+  const maxBytes: number = Math.min(MAX_ASSET_BYTES, options.maxBytes ?? MAX_ASSET_BYTES);
+  const account: Record<string, unknown> | undefined = await context.db.accounts.getAccount(
+    accountId,
+    ownerUserId,
+  );
   if (!account) throw new AssetProxyError('Account not found', 404, 'ACCOUNT_NOT_FOUND');
 
   if (transcode !== undefined && transcode !== 'mp3') {
     throw new AssetProxyError('Asset transcode option is not allowed', 400, 'ASSET_TRANSCODE_NOT_ALLOWED');
   }
-  const assetUrl = parseAssetUrl(rawUrl);
-  const wantsMp3 = transcode === 'mp3';
-  const isPersistentAvatar =
+  const assetUrl: URL = parseAssetUrl(rawUrl);
+  const wantsMp3: boolean = transcode === 'mp3';
+  const isPersistentAvatar: boolean | undefined =
     options.permanentCache &&
     (assetUrl.hostname.endsWith('.sinaimg.cn') || assetUrl.hostname.endsWith('.weibo.com'));
   if (wantsMp3 && !isAmrAssetUrl(assetUrl, sourceFilename)) {
     throw new AssetProxyError('Only AMR audio may be transcoded', 400, 'ASSET_TRANSCODE_NOT_ALLOWED');
   }
-  const cacheable = !wantsMp3 && (isCacheableHost(assetUrl) || isPersistentAvatar);
+  const cacheable: boolean | undefined = !wantsMp3 && (isCacheableHost(assetUrl) || isPersistentAvatar);
   if (cacheable && !refresh) {
-    const cached = await context.assetCache.get(rawUrl, accountId);
+    const cached: Awaited<ReturnType<typeof context.assetCache.get>> = await context.assetCache.get(
+      rawUrl,
+      accountId,
+    );
     if (cached) {
       if (cached.data.byteLength > maxBytes)
         throw new AssetProxyError('Asset exceeds export size limit', 413, 'ASSET_TOO_LARGE');
       if (isPersistentAvatar && cached.expiresAt !== null) {
-        const promotion = context.assetCache.set(
+        const promotion: Promise<void> = context.assetCache.set(
           rawUrl,
           accountId,
           { contentType: cached.contentType, data: cached.data },
@@ -414,7 +424,7 @@ export async function proxyAsset(
   }
 
   const headersForUrl = (requestUrl: URL): Record<string, string> => {
-    const cookie = cookieHeaderFor(account, requestUrl);
+    const cookie: string = cookieHeaderFor(account, requestUrl);
     if (requiresWeiboCookie(requestUrl) && !cookie) {
       throw new AssetProxyError(
         'No saved Weibo cookies for this account. Run collector after logging in.',
@@ -436,7 +446,7 @@ export async function proxyAsset(
     };
   };
 
-  let upstream = await fetchUpstreamAsset(
+  let upstream: BufferedUpstream = await fetchUpstreamAsset(
     assetUrl,
     headersForUrl,
     isWeiboDynamicEmojiUrl(assetUrl) ? MAX_DYNAMIC_EMOJI_BYTES : wantsMp3 ? MAX_AMR_INPUT_BYTES : maxBytes,
@@ -446,7 +456,7 @@ export async function proxyAsset(
   // Resolve only this known shape and only to Sina's image CDN; arbitrary HTML
   // pages and arbitrary image URLs remain ordinary proxy responses/errors.
   if (isWeiboDynamicEmojiUrl(assetUrl) && upstream.response.ok && isHtmlResponse(upstream.response)) {
-    const imageUrl = extractDynamicEmojiImageUrl(assetUrl, upstream.body);
+    const imageUrl: URL = extractDynamicEmojiImageUrl(assetUrl, upstream.body);
     upstream = await fetchUpstreamAsset(
       imageUrl,
       headersForUrl,
@@ -455,18 +465,18 @@ export async function proxyAsset(
     );
   }
 
-  const contentType = upstream.response.headers.get('content-type') || 'application/octet-stream';
-  const isImage = contentType.startsWith('image/');
-  const body = upstream.body;
-  const contentRange = upstream.response.headers.get('content-range');
+  const contentType: string = upstream.response.headers.get('content-type') || 'application/octet-stream';
+  const isImage: boolean = contentType.startsWith('image/');
+  const body: Buffer<ArrayBufferLike> = upstream.body;
+  const contentRange: string | null = upstream.response.headers.get('content-range');
   // Some upstream CDNs (e.g. Weibo msget) return 200 with a content-range
   // header for range requests instead of the standard 206. Treat any response
   // that carries a content-range as partial so the browser <video> element
   // can seek correctly.
-  const isPartial = upstream.response.status === 206 || Boolean(contentRange);
+  const isPartial: boolean = upstream.response.status === 206 || Boolean(contentRange);
 
   if (!upstream.response.ok && !isPartial) {
-    const expired = /20345|does ?not exist/i.test(body.toString('utf8').slice(0, 300));
+    const expired: boolean = /20345|does ?not exist/i.test(body.toString('utf8').slice(0, 300));
     return {
       status: expired ? 404 : upstream.response.status,
       headers: { 'content-type': contentType, 'cache-control': 'no-store' },
@@ -485,7 +495,7 @@ export async function proxyAsset(
     let body: Buffer;
     try {
       body = await transcodeAmrToMp3(upstream.body, { runner: options.transcodeRunner });
-    } catch (error) {
+    } catch (error: unknown) {
       throw mapTranscodeError(error);
     }
     return {
@@ -496,7 +506,7 @@ export async function proxyAsset(
   }
 
   if (cacheable && isImage && !isPartial) {
-    const cacheWrite = context.assetCache.set(
+    const cacheWrite: Promise<void> = context.assetCache.set(
       rawUrl,
       accountId,
       { contentType, data: body },

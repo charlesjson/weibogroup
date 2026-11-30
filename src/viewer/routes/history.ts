@@ -26,7 +26,7 @@ export function registerHistoryRoutes(
   context: ViewerContext,
   broadcast: (payload: RealtimeEvent | { type: 'ready' }) => void,
 ): void {
-  const service = new HistoryJobService(context.db, broadcast);
+  const service: HistoryJobService = new HistoryJobService(context.db, broadcast);
   registerContractRoute<{ Querystring: ActiveHistoryJobQuery }>(
     app,
     getActiveHistoryJobContract,

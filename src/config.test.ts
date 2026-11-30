@@ -14,8 +14,8 @@ import {
 } from './llm/config.js';
 
 function writeConfig(body: Record<string, unknown>): string {
-  const dir = mkdtempSync(join(tmpdir(), 'weibogroup-config-'));
-  const path = join(dir, 'config.json');
+  const dir: string = mkdtempSync(join(tmpdir(), 'weibogroup-config-'));
+  const path: string = join(dir, 'config.json');
   const rawLlm: unknown = body.llm;
   const llm: Record<string, unknown> =
     rawLlm && typeof rawLlm === 'object' && !Array.isArray(rawLlm)
@@ -29,8 +29,8 @@ function writeConfig(body: Record<string, unknown>): string {
 }
 
 function writeConfigWithoutLlmProtocol(body: Record<string, unknown>): string {
-  const dir = mkdtempSync(join(tmpdir(), 'weibogroup-config-'));
-  const path = join(dir, 'config.json');
+  const dir: string = mkdtempSync(join(tmpdir(), 'weibogroup-config-'));
+  const path: string = join(dir, 'config.json');
   writeFileSync(path, JSON.stringify(body));
   return path;
 }
@@ -88,7 +88,7 @@ describe('loadConfig', () => {
   });
 
   test('loads and validates the public browser base URL', () => {
-    const previous = process.env.WEIBOGROUP_PUBLIC_BASE_URL;
+    const previous: string | undefined = process.env.WEIBOGROUP_PUBLIC_BASE_URL;
     try {
       delete process.env.WEIBOGROUP_PUBLIC_BASE_URL;
       assert.equal(loadConfig(writeConfig({ webPort: 9000 })).publicBaseUrl, 'http://localhost:9000/');
@@ -110,7 +110,7 @@ describe('loadConfig', () => {
   });
 
   test('keeps intranet registration open by default and accepts explicit overrides', () => {
-    const previous = process.env.REGISTRATION_ENABLED;
+    const previous: string | undefined = process.env.REGISTRATION_ENABLED;
     try {
       delete process.env.REGISTRATION_ENABLED;
       assert.equal(loadConfig(writeConfig({})).registrationEnabled, true);
@@ -138,14 +138,14 @@ describe('loadConfig', () => {
   });
 
   test('loads typed semantic-search settings and environment overrides', () => {
-    const previousEnabled = process.env.SEMANTIC_SEARCH_ENABLED;
-    const previousBaseUrl = process.env.EMBEDDING_BASE_URL;
-    const previousModel = process.env.EMBEDDING_MODEL;
+    const previousEnabled: string | undefined = process.env.SEMANTIC_SEARCH_ENABLED;
+    const previousBaseUrl: string | undefined = process.env.EMBEDDING_BASE_URL;
+    const previousModel: string | undefined = process.env.EMBEDDING_MODEL;
     try {
       process.env.SEMANTIC_SEARCH_ENABLED = 'true';
       process.env.EMBEDDING_BASE_URL = 'http://embeddings.internal/v1';
       process.env.EMBEDDING_MODEL = 'embedding-model';
-      const config = loadConfig(
+      const config: AppConfig = loadConfig(
         writeConfig({
           semanticSearch: { batchSize: 16, candidateLimit: 300 },
         }),
@@ -309,7 +309,7 @@ describe('loadConfig', () => {
   });
 
   test('rejects unsupported LLM reasoning effort levels', () => {
-    const previous = process.env.LLM_EFFORT;
+    const previous: string | undefined = process.env.LLM_EFFORT;
     try {
       process.env.LLM_EFFORT = 'xhigh';
       assert.throws(() => loadConfig(writeConfig({})), /LLM_EFFORT must be one of low, medium, or high/u);
@@ -320,7 +320,7 @@ describe('loadConfig', () => {
   });
 
   test('rejects unsupported explicit LLM protocols', () => {
-    const previous = process.env.LLM_PROTOCOL;
+    const previous: string | undefined = process.env.LLM_PROTOCOL;
     try {
       process.env.LLM_PROTOCOL = 'legacy-chat';
       assert.throws(() => loadConfig(writeConfig({})), /LLM_PROTOCOL must be one of/u);
@@ -331,7 +331,7 @@ describe('loadConfig', () => {
   });
 
   test('requires an explicit LLM protocol instead of guessing from provider or model', () => {
-    const previous = process.env.LLM_PROTOCOL;
+    const previous: string | undefined = process.env.LLM_PROTOCOL;
     try {
       delete process.env.LLM_PROTOCOL;
       assert.throws(
@@ -363,10 +363,12 @@ describe('loadConfig', () => {
   });
 
   test('prefers WEIBO_CHAT_DB_URL environment override over file databaseUrl', () => {
-    const previous = process.env.WEIBO_CHAT_DB_URL;
+    const previous: string | undefined = process.env.WEIBO_CHAT_DB_URL;
     try {
       process.env.WEIBO_CHAT_DB_URL = 'postgres://env:env@db.internal:5432/envdb';
-      const config = loadConfig(writeConfig({ databaseUrl: 'postgres://file:file@localhost:5432/filedb' }));
+      const config: AppConfig = loadConfig(
+        writeConfig({ databaseUrl: 'postgres://file:file@localhost:5432/filedb' }),
+      );
       assert.equal(config.databaseUrl, 'postgres://env:env@db.internal:5432/envdb');
     } finally {
       if (previous == null) delete process.env.WEIBO_CHAT_DB_URL;

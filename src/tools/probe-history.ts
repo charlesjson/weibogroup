@@ -51,7 +51,7 @@ async function main(): Promise<void> {
       'latest messages',
     );
 
-    const oldest = latestIds[0];
+    const oldest: string | number = latestIds[0];
     if (oldest) {
       const older: Awaited<ReturnType<typeof queryGroupMessages>> = await queryGroupMessages(
         page,

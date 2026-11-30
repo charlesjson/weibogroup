@@ -18,7 +18,7 @@ export function registerAnalyticsQueryRoutes(
   context: ViewerContext,
   boundary: QueryRouteBoundary,
 ): void {
-  const db = context.db;
+  const db: typeof context.db = context.db;
   registerContractRoute(
     app,
     resolveQueryRouteContract(boundary, getPlatformStatsContract),
@@ -31,17 +31,25 @@ export function registerAnalyticsQueryRoutes(
     resolveQueryRouteContract(boundary, listUserMessageStatsContract),
     {},
     async (request, reply) => {
-      const { accountId, groupId, from, to, limit: pageSize = 100, offset: pageOffset = 0 } = request.query;
-      const range = parseDayRange(from, to, context.config.timezone);
+      const {
+        accountId,
+        groupId,
+        from,
+        to,
+        limit: pageSize = 100,
+        offset: pageOffset = 0,
+      }: UserMessageStatsQuery = request.query;
+      const range: ReturnType<typeof parseDayRange> = parseDayRange(from, to, context.config.timezone);
       if (!range.ok) return reply.code(400).send(createApiError(range.code, range.error));
-      const rows = await db.messages.getUserMessageStats(accountId, groupId, {
-        limit: pageSize + 1,
-        offset: pageOffset,
-        ownerUserId: requirePrincipal(request).userId,
-        fromTs: range.fromTs,
-        toTs: range.toTs,
-      });
-      const users = rows.slice(0, pageSize);
+      const rows: Awaited<ReturnType<typeof db.messages.getUserMessageStats>> =
+        await db.messages.getUserMessageStats(accountId, groupId, {
+          limit: pageSize + 1,
+          offset: pageOffset,
+          ownerUserId: requirePrincipal(request).userId,
+          fromTs: range.fromTs,
+          toTs: range.toTs,
+        });
+      const users: ReturnType<typeof rows.slice> = rows.slice(0, pageSize);
       return { users, nextOffset: rows.length > pageSize ? pageOffset + users.length : null };
     },
   );
@@ -51,13 +59,13 @@ export function registerAnalyticsQueryRoutes(
     resolveQueryRouteContract(boundary, getKeywordStatsContract),
     {},
     async (request, reply) => {
-      const { keyword, period, accountId, groupId, from, to } = request.query;
-      const scope = parseAccountGroupScope(accountId, groupId);
+      const { keyword, period, accountId, groupId, from, to }: KeywordStatsQuery = request.query;
+      const scope: ReturnType<typeof parseAccountGroupScope> = parseAccountGroupScope(accountId, groupId);
       if (!scope.ok) {
         reply.code(400);
         return createApiError(scope.code, scope.error);
       }
-      const normalizedKeyword = keyword?.trim() ?? '';
+      const normalizedKeyword: string = keyword?.trim() ?? '';
       if (!normalizedKeyword) {
         reply.code(400);
         return createApiError(
@@ -65,8 +73,8 @@ export function registerAnalyticsQueryRoutes(
           'keyword must contain at least one non-whitespace character',
         );
       }
-      const p = parseTimeBucketPeriod(period);
-      const range = parseDayRange(from, to, context.config.timezone);
+      const p: 'daily' | 'weekly' | 'monthly' = parseTimeBucketPeriod(period);
+      const range: ReturnType<typeof parseDayRange> = parseDayRange(from, to, context.config.timezone);
       if (!range.ok) return reply.code(400).send(createApiError(range.code, range.error));
       return {
         buckets: await db.keywords.getKeywordTimeSeries(

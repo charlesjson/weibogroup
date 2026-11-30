@@ -7,15 +7,17 @@ import {
   requestJson,
   respondToConfirmDialog,
 } from './support/mock-api';
+import type { LlmSettingsResponse } from '../src/api/llmSettings';
+import type { Download, Locator, Request as PlaywrightRequest } from 'playwright';
 
 test('account collection status refreshes automatically without replacing an edited settings draft', async ({
   page,
 }) => {
   await page.clock.install();
-  const api = await installMockApi(page);
-  let active = false;
-  let fail = false;
-  let reads = 0;
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
+  let active: boolean = false;
+  let fail: boolean = false;
+  let reads: number = 0;
   await page.route('**/api/ui/groups?*', async (route) => {
     reads++;
     if (fail) return route.fulfill({ status: 503, json: { error: 'temporary failure' } });
@@ -24,17 +26,17 @@ test('account collection status refreshes automatically without replacing an edi
     });
   });
   await assertMountedWithoutErrors(page, '/admin.html');
-  const badge = page.locator('.group-row').filter({ hasText: '产品群' }).locator('.fetch-badge');
+  const badge: Locator = page.locator('.group-row').filter({ hasText: '产品群' }).locator('.fetch-badge');
   await expect(badge).toHaveText('◌ 待采集');
   await page.locator('.account-settings input[type=text]').first().fill('未保存的备注');
-  const statsReads = api.requestsFor('GET', '/api/admin/stats').length;
+  const statsReads: number = api.requestsFor('GET', '/api/admin/stats').length;
   active = true;
   await page.clock.fastForward(15_000);
   await expect(badge).toHaveText('● 采集中');
   await expect(page.locator('.account-settings input[type=text]').first()).toHaveValue('未保存的备注');
   expect(api.requestsFor('GET', '/api/admin/stats')).toHaveLength(statsReads);
   fail = true;
-  const beforeFailure = reads;
+  const beforeFailure: number = reads;
   await page.clock.fastForward(15_000);
   await expect.poll(() => reads).toBeGreaterThan(beforeFailure);
   await expect(badge).toHaveText('● 采集中');
@@ -48,9 +50,9 @@ test('account status coalesces realtime events and stops refreshes on another ma
   page,
 }) => {
   await page.clock.install();
-  const api = await installMockApi(page);
-  let active = false;
-  let reads = 0;
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
+  let active: boolean = false;
+  let reads: number = 0;
   await page.route('**/api/ui/groups?*', (route) => {
     reads++;
     return route.fulfill({
@@ -58,9 +60,9 @@ test('account status coalesces realtime events and stops refreshes on another ma
     });
   });
   await assertMountedWithoutErrors(page, '/admin.html');
-  const before = reads;
+  const before: number = reads;
   active = true;
-  for (let i = 0; i < 5; i++)
+  for (let i: number = 0; i < 5; i++)
     api.sendWebSocketEvent({ type: 'group-updated', accountId: 'acc-1', groupId: 'group-1' });
   await page.clock.fastForward(1000);
   await expect(page.locator('.group-row').filter({ hasText: '产品群' }).locator('.fetch-badge')).toHaveText(
@@ -68,13 +70,13 @@ test('account status coalesces realtime events and stops refreshes on another ma
   );
   expect(reads).toBe(before + 1);
   await page.getByRole('tab', { name: '数据统计', exact: true }).click();
-  const after = reads;
+  const after: number = reads;
   await page.clock.fastForward(30_000);
   expect(reads).toBe(after);
 });
 
 test('account management toggles tracking, opens members and deletes messages', async ({ page }) => {
-  const api = await installMockApi(page);
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
   await assertMountedWithoutErrors(page, '/admin.html');
   await expect(page.getByText('产品群', { exact: true })).toBeVisible();
 
@@ -109,11 +111,11 @@ test('user database filters users and opens profile details', async ({ page }) =
 });
 
 test('administrator creates and manages registered application users', async ({ page }) => {
-  const api = await openAdminTab(page, '注册用户');
+  const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, '注册用户');
   await expect(page.getByRole('heading', { name: '注册用户管理' })).toBeVisible();
   await expect(page.getByText('member', { exact: true })).toBeVisible();
 
-  const create = page.locator('.create-card');
+  const create: ReturnType<typeof page.locator> = page.locator('.create-card');
   await create.getByPlaceholder('用户名').fill('NewMember');
   await create.getByPlaceholder('初始密码（至少 12 位）').fill('new member password');
   await create.locator('select').selectOption('user');
@@ -126,7 +128,7 @@ test('administrator creates and manages registered application users', async ({ 
   });
   await expect(page.getByRole('heading', { name: 'newmember' })).toBeVisible();
 
-  const editor = page.locator('.editor-card');
+  const editor: ReturnType<typeof page.locator> = page.locator('.editor-card');
   await editor.getByLabel('角色').selectOption('admin');
   await editor.getByLabel('状态').selectOption('disabled');
   await editor.getByRole('button', { name: '保存修改' }).click();
@@ -150,7 +152,7 @@ test('administrator creates and manages registered application users', async ({ 
 });
 
 test('changes the current password and shows administrator security audit events', async ({ page }) => {
-  const api = await openAdminTab(page, '账户安全');
+  const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, '账户安全');
   await expect(page.getByRole('heading', { name: '账户与密码' })).toBeVisible();
   await expect(page.getByText('user.login', { exact: true })).toBeVisible();
   await expect(page.getByText('203.0.113.8', { exact: true })).toBeVisible();
@@ -222,7 +224,7 @@ for (const [path, section, canonical] of [
 }
 
 test('refreshes user activity when the selected group receives a realtime update', async ({ page }) => {
-  const api = await openAdminTab(page, '数据统计');
+  const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, '数据统计');
   await page.getByRole('button', { name: '用户发言', exact: true }).click();
   api.delayNextUserStatsResponse(250);
   await page.locator('.user-stats select').first().selectOption('acc-1');
@@ -248,8 +250,8 @@ test('refreshes user activity when the selected group receives a realtime update
 });
 
 test('queues a selected group CSV and downloads it from export history', async ({ page }) => {
-  const api = await openAdminTab(page, '导出数据');
-  const selects = page.locator('.export-panel select');
+  const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, '导出数据');
+  const selects: ReturnType<typeof page.locator> = page.locator('.export-panel select');
   await selects.nth(0).selectOption('acc-1');
   await selects.nth(1).selectOption('group-1');
   await expect(page.getByText('全部消息', { exact: true })).toBeVisible();
@@ -264,10 +266,12 @@ test('queues a selected group CSV and downloads it from export history', async (
   await page.locator('form.export-panel').first().locator('button[type="submit"]').click();
   await expect(page.getByText('导出任务已提交，完成后可在下方下载。')).toBeVisible();
   await expect(page.getByText('可下载')).toBeVisible();
-  const download = page.waitForEvent('download');
+  const download: Promise<Download> = page.waitForEvent('download');
   await page.getByRole('button', { name: '下载', exact: true }).click();
   expect((await download).suggestedFilename()).toBe('messages.csv');
-  const exportRequest = api.requestsFor('POST', '/api/admin/export/jobs/messages').at(-1);
+  const exportRequest: PlaywrightRequest | undefined = api
+    .requestsFor('POST', '/api/admin/export/jobs/messages')
+    .at(-1);
   expect(exportRequest).toBeDefined();
   expect(exportRequest!.postDataJSON().keyword).toBe('故障');
 });
@@ -275,14 +279,14 @@ test('queues a selected group CSV and downloads it from export history', async (
 test('user exports validate dates, recover after a rejected submission and avoid duplicate requests', async ({
   page,
 }) => {
-  const api = await openAdminTab(page, '导出数据');
-  const form = page.locator('form.export-panel').nth(1);
+  const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, '导出数据');
+  const form: Locator = page.locator('form.export-panel').nth(1);
   await form.locator('select').nth(0).selectOption('acc-1');
   await form.locator('select').nth(1).selectOption('group-1');
   await form.getByRole('button', { name: '手动输入 UID' }).click();
   await form.getByPlaceholder('输入微博 UID').fill('80001');
   await expect(form.getByRole('button', { name: 'PDF 文档' })).toHaveCount(0);
-  const dates = form.locator('.ant-picker input');
+  const dates: ReturnType<typeof form.locator> = form.locator('.ant-picker input');
   await dates.nth(0).click();
   await dates.nth(0).fill('2026-07-10');
   await dates.nth(0).press('Enter');
@@ -298,7 +302,7 @@ test('user exports validate dates, recover after a rejected submission and avoid
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
-  let attempts = 0;
+  let attempts: number = 0;
   await page.route('**/api/admin/export/jobs/user', async (route) => {
     attempts++;
     if (attempts === 1) {
@@ -341,14 +345,14 @@ test('keeps the export controls usable on a narrow viewport', async ({ page }) =
   await installMockApi(page);
   await assertMountedWithoutErrors(page, '/admin.html');
   await page.getByRole('button', { name: '打开导航' }).click();
-  const exportTab = page.getByRole('tab', { name: '导出数据' });
+  const exportTab: ReturnType<typeof page.getByRole> = page.getByRole('tab', { name: '导出数据' });
   await exportTab.scrollIntoViewIfNeeded();
   await exportTab.click();
-  const panel = page.locator('.export-panel').first();
+  const panel: Locator = page.locator('.export-panel').first();
   await expect(panel.locator('.panel-heading')).toBeVisible();
   await expect(panel.getByRole('button', { name: '重置筛选' })).toBeVisible();
   await expect(panel.getByRole('button', { name: /生成 XLSX 导出/ })).toBeVisible();
-  const overflow = await panel.evaluate((element) => element.scrollWidth > element.clientWidth);
+  const overflow: boolean = await panel.evaluate((element) => element.scrollWidth > element.clientWidth);
   expect(overflow).toBe(false);
 });
 
@@ -365,25 +369,27 @@ test('keeps the complete desktop admin menu reachable in a short viewport', asyn
   await installMockApi(page);
   await assertMountedWithoutErrors(page, '/admin.html');
 
-  const sidebar = page.locator('.admin-sidebar');
+  const sidebar: ReturnType<typeof page.locator> = page.locator('.admin-sidebar');
   await expect(page.getByRole('tab', { name: '市场数据' })).toHaveCount(0);
-  const lastTab = page.getByRole('tab', { name: '大模型配置' });
-  const scrolling = await sidebar.evaluate((element) => ({
-    clientHeight: element.clientHeight,
-    scrollHeight: element.scrollHeight,
-    overflowY: getComputedStyle(element).overflowY,
-  }));
+  const lastTab: ReturnType<typeof page.getByRole> = page.getByRole('tab', { name: '大模型配置' });
+  const scrolling: { clientHeight: number; scrollHeight: number; overflowY: string } = await sidebar.evaluate(
+    (element) => ({
+      clientHeight: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+      overflowY: getComputedStyle(element).overflowY,
+    }),
+  );
   expect(scrolling.scrollHeight).toBeGreaterThan(scrolling.clientHeight);
   expect(scrolling.overflowY).toBe('auto');
 
   await lastTab.scrollIntoViewIfNeeded();
-  const lastTabBox = await lastTab.boundingBox();
+  const lastTabBox: Awaited<ReturnType<typeof lastTab.boundingBox>> = await lastTab.boundingBox();
   expect(lastTabBox).not.toBeNull();
   expect(lastTabBox!.y + lastTabBox!.height).toBeLessThanOrEqual(520);
 });
 
 test('opens the AI API token admin page and lists token metadata without its secret', async ({ page }) => {
-  const api = await openAdminTab(page, 'AI API Token');
+  const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, 'AI API Token');
 
   await expect(page).toHaveURL(/\/admin\/api-tokens$/);
   await expect(page.getByText('API 访问', { exact: true })).toBeVisible();
@@ -395,8 +401,8 @@ test('opens the AI API token admin page and lists token metadata without its sec
 });
 
 test('shows API token usage metrics and filters its request audit log', async ({ page }) => {
-  const api = await openAdminTab(page, 'AI API Token');
-  const tokenRow = page.getByRole('row').filter({ hasText: 'Claude 研究助手' });
+  const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, 'AI API Token');
+  const tokenRow: Locator = page.getByRole('row').filter({ hasText: 'Claude 研究助手' });
 
   await expect(tokenRow).toContainText('12');
   await expect(tokenRow).toContainText('8.3%');
@@ -416,7 +422,7 @@ test('shows API token usage metrics and filters its request audit log', async ({
 });
 
 test('shows semantic index coverage and supports run and rebuild controls', async ({ page }) => {
-  const api = await openAdminTab(page, 'AI API Token');
+  const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, 'AI API Token');
 
   await expect(page.getByRole('heading', { name: '语义与混合检索' })).toBeVisible();
   await expect(page.getByText('text-embedding-3-small', { exact: true })).toBeVisible();
@@ -433,7 +439,7 @@ test('shows semantic index coverage and supports run and rebuild controls', asyn
 
 test('fetches selectable LLM models and reuses a saved API key when saving', async ({ page }) => {
   await installMockApi(page);
-  const profileId = '11111111-1111-4111-8111-111111111111';
+  const profileId = '11111111-1111-4111-8111-111111111111' satisfies string;
   const settings = {
     enabled: true,
     provider: 'custom',
@@ -491,7 +497,7 @@ test('fetches selectable LLM models and reuses a saved API key when saving', asy
       },
     ],
     updatedAt: 1_700_000_000,
-  };
+  } satisfies Partial<LlmSettingsResponse> & Record<string, unknown>;
   let modelsRequest: Record<string, unknown> | undefined;
   let saveRequest: Record<string, unknown> | undefined;
   await page.route('**/api/admin/llm-settings', (route) =>
@@ -503,7 +509,7 @@ test('fetches selectable LLM models and reuses a saved API key when saving', asy
   });
   await page.route('**/api/admin/llm-settings/profiles', (route) => {
     saveRequest = requestJson(route.request());
-    const payload = saveRequest;
+    const payload: Record<string, unknown> = saveRequest;
     if (payload.profileId) {
       return route.fulfill({
         json: {
@@ -595,7 +601,7 @@ test.describe('AI API token creation', () => {
 
   test('creates a scoped token and exposes its full value only once', async ({ page }) => {
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-    const api = await openAdminTab(page, 'AI API Token');
+    const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, 'AI API Token');
 
     await page.getByLabel('Token 名称').fill('OpenAI 分析助手');
     await expect(page.getByLabel('读取 API')).toBeChecked();
@@ -610,7 +616,7 @@ test.describe('AI API token creation', () => {
       expiresAt: 1_893_524_640,
     });
 
-    const secret = page.getByText(/^wg_ai_[A-Za-z0-9_-]{43}$/);
+    const secret: ReturnType<typeof page.getByText> = page.getByText(/^wg_ai_[A-Za-z0-9_-]{43}$/);
     await expect(secret).toBeVisible();
     await expect(page.getByText('请立即复制并安全保存，关闭后无法再次查看。')).toBeVisible();
     await page.getByRole('button', { name: '复制 Token' }).click();
@@ -627,8 +633,8 @@ test.describe('AI API token creation', () => {
 });
 
 test('revokes and permanently deletes an AI API token after confirmation', async ({ page }) => {
-  const api = await openAdminTab(page, 'AI API Token');
-  let tokenRow = page.getByRole('row').filter({ hasText: 'Claude 研究助手' });
+  const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, 'AI API Token');
+  let tokenRow: Locator = page.getByRole('row').filter({ hasText: 'Claude 研究助手' });
 
   await tokenRow.getByRole('button', { name: '撤销' }).click();
   await respondToConfirmDialog(page, {
@@ -660,7 +666,7 @@ test('localizes the AI API token management page in English', async ({ page }) =
   await expect(page.getByRole('button', { name: 'Generate token' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Semantic and hybrid search' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Process one batch' })).toBeVisible();
-  const tokenRow = page.getByRole('row').filter({ hasText: 'Claude 研究助手' });
+  const tokenRow: Locator = page.getByRole('row').filter({ hasText: 'Claude 研究助手' });
   await expect(tokenRow.getByText('Active', { exact: true })).toBeVisible();
   await expect(tokenRow.getByRole('button', { name: 'Delete permanently' })).toBeVisible();
 });
@@ -682,7 +688,7 @@ test('localizes token API failures without exposing backend error text', async (
 });
 
 test('rejects empty scopes and unsupported token expiry without broadening the request', async ({ page }) => {
-  const api = await openAdminTab(page, 'AI API Token');
+  const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, 'AI API Token');
   await page.getByLabel('Token 名称').fill('边界校验');
   await page.getByLabel('读取 API').uncheck();
   await page.getByRole('button', { name: '生成 Token' }).click();
@@ -697,7 +703,7 @@ test('rejects empty scopes and unsupported token expiry without broadening the r
 });
 
 test('validates SMS onboarding and submits the verification code', async ({ page }) => {
-  const api = await installMockApi(page);
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
   await assertMountedWithoutErrors(page, '/admin.html');
   await page.getByRole('button', { name: '+ 添加账号' }).click();
   await page.getByRole('button', { name: /短信验证码/ }).click();
@@ -735,7 +741,7 @@ test('statistics keep the newest filter when an older response arrives late', as
     markStarted = resolve;
   });
   await page.route('**/api/admin/stats/timeseries?*', async (route) => {
-    const period = new URL(route.request().url()).searchParams.get('period');
+    const period: string | null = new URL(route.request().url()).searchParams.get('period');
     if (period === 'monthly') {
       markStarted();
       await delayed;

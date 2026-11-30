@@ -7,24 +7,24 @@ const weiboEmojiImages: Record<string, string> = weiboEmojiImagesJson;
 // filename grammar deliberately narrow so arbitrary bracketed text is still
 // rendered as text and the dynamic fallback can only address a single safe
 // file name on the authenticated emoji endpoint.
-const LEGACY_FILENAME_PATTERN = /^\/([A-Za-z0-9][A-Za-z0-9._-]{0,158}\.(?:png|gif))$/iu;
+const LEGACY_FILENAME_PATTERN: RegExp = /^\/([A-Za-z0-9][A-Za-z0-9._-]{0,158}\.(?:png|gif))$/iu;
 const localEmojiImagesByFilename = new Map<string, string>();
 for (const image of Object.values(weiboEmojiImages)) {
-  const filename = image.slice(image.lastIndexOf('/') + 1);
+  const filename: string = image.slice(image.lastIndexOf('/') + 1);
   localEmojiImagesByFilename.set(filename, image);
 }
 
 function resolveWeiboEmojiImage(code: string): string | undefined {
-  const mapped = weiboEmojiImages[code];
+  const mapped: string = weiboEmojiImages[code];
   if (mapped) return mapped;
 
-  const legacyFilename = LEGACY_FILENAME_PATTERN.exec(code)?.[1];
+  const legacyFilename: string | undefined = LEGACY_FILENAME_PATTERN.exec(code)?.[1];
   if (!legacyFilename) return undefined;
 
   // Prefer the bundled pack, then fall back to the authenticated endpoint. The
   // endpoint validates the same filename grammar and stores the fetched bytes
   // in PostgreSQL, so newly encountered legacy codes survive rebuilds.
-  const decodedFilename = (() => {
+  const decodedFilename: string = (() => {
     try {
       return decodeURIComponent(legacyFilename);
     } catch {
@@ -220,12 +220,13 @@ export interface RangedWeiboEmojiSegment extends WeiboEmojiSegment {
 const CONTENT_PATTERN: RegExp = /(https?:\/\/[^\s"'<>）)]+)|\[([^\[\]]{1,160})\]/gu;
 // This browser-side copy intentionally mirrors the proxy boundary. The
 // server must enforce the same allowlist independently of client markup.
-const WEIBO_DYNAMIC_EMOJI_PATH_PATTERN = /^\/h5\/comment\/compic_id\/[A-Za-z0-9][A-Za-z0-9:_-]{0,255}$/u;
+const WEIBO_DYNAMIC_EMOJI_PATH_PATTERN: RegExp =
+  /^\/h5\/comment\/compic_id\/[A-Za-z0-9][A-Za-z0-9:_-]{0,255}$/u;
 
 /** Return whether a URL is the safe Weibo H5 dynamic-emoji form. */
 export function isWeiboDynamicEmojiUrl(value: string): boolean {
   try {
-    const url = new URL(value);
+    const url: URL = new URL(value);
     return (
       (url.protocol === 'https:' || url.protocol === 'http:') &&
       url.hostname === 'photo.weibo.com' &&
@@ -249,11 +250,11 @@ function parseWeiboEmojiSegmentsInternal(
   const push = (segment: WeiboEmojiSegment, start: number, end: number): void => {
     segments.push(includeRanges ? { ...segment, sourceStart: start, sourceEnd: end } : segment);
   };
-  let lastIndex = 0;
+  let lastIndex: number = 0;
   for (const match of text.matchAll(CONTENT_PATTERN)) {
-    const index = match.index!;
+    const index: number = match.index!;
     if (index > lastIndex) push({ text: text.slice(lastIndex, index) }, lastIndex, index);
-    const [full, url, code] = match;
+    const [full, url, code]: RegExpExecArray = match;
     if (url) {
       push(
         isWeiboDynamicEmojiUrl(url)
@@ -265,11 +266,11 @@ function parseWeiboEmojiSegmentsInternal(
       lastIndex = index + full.length;
       continue;
     }
-    const img = resolveWeiboEmojiImage(code);
+    const img: string | undefined = resolveWeiboEmojiImage(code);
     if (img) {
       push({ text: full, img, alt: full }, index, index + full.length);
     } else {
-      const unicode = WEIBO_EMOJI_MAP[code];
+      const unicode: string = WEIBO_EMOJI_MAP[code];
       push({ text: unicode ?? full }, index, index + full.length);
     }
     lastIndex = index + full.length;

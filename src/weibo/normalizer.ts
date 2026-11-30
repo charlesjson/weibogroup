@@ -15,30 +15,30 @@ export interface NormalizedMessage {
   fids: string[];
 }
 
-const urlPattern = /https?:\/\/[^\s"'<>）)]+/g;
+const urlPattern: RegExp = /https?:\/\/[^\s"'<>）)]+/g;
 
 export function extractWeiboMessageId(raw: { id?: unknown; mid?: unknown }): string | undefined {
   return asStr(raw.id ?? raw.mid);
 }
 
 export function normalizeMessage(accountId: string, groupId: string, raw: WeiboMessage): NormalizedMessage {
-  const messageId = extractWeiboMessageId(raw);
+  const messageId: string | undefined = extractWeiboMessageId(raw);
   if (!messageId) {
     throw new Error(`Message is missing id: ${JSON.stringify(raw)}`);
   }
 
-  const fromUser = isRecord(raw.from_user) ? raw.from_user : undefined;
-  const senderUid = asStr(raw.from_uid ?? fromUser?.id);
-  const senderName = asStr(fromUser?.screen_name ?? fromUser?.name);
-  const assets = extractAssets(groupId, messageId, raw);
-  const fids = new Set((raw.fids || []).map((fid) => String(fid)));
+  const fromUser: Record<string, unknown> | undefined = isRecord(raw.from_user) ? raw.from_user : undefined;
+  const senderUid: string | undefined = asStr(raw.from_uid ?? fromUser?.id);
+  const senderName: string | undefined = asStr(fromUser?.screen_name ?? fromUser?.name);
+  const assets: Omit<StoredAsset, 'accountId'>[] = extractAssets(groupId, messageId, raw);
+  const fids: Set<string> = new Set((raw.fids || []).map((fid) => String(fid)));
   // Compact voice payloads sometimes carry only voice.fid rather than the
   // top-level fids array. The extractor keeps it as a canonical fid asset so
   // the normal metadata-repair queue can still enrich it.
   for (const asset of assets) {
     if (asset.assetType === 'fid') fids.add(asset.assetKey);
   }
-  const classification = classifyMessage({
+  const classification: ReturnType<typeof classifyMessage> = classifyMessage({
     senderUid,
     senderName,
     messageType: raw.type,
@@ -74,7 +74,7 @@ export function normalizeMessage(accountId: string, groupId: string, raw: WeiboM
       messageKind: classification.messageKind,
       rawJson: raw,
       quote: (() => {
-        const c = asStr(raw.content);
+        const c: string | undefined = asStr(raw.content);
         return c ? parseQuoteContent(c) : null;
       })(),
     },
@@ -89,18 +89,18 @@ function extractAssets(
   raw: WeiboMessage,
 ): Array<Omit<StoredAsset, 'accountId'>> {
   const assets = new Map<string, Omit<StoredAsset, 'accountId'>>();
-  const descriptor = describeRawWeiboMessage(raw);
+  const descriptor: ReturnType<typeof describeRawWeiboMessage> = describeRawWeiboMessage(raw);
 
   function add(asset: Omit<StoredAsset, 'accountId' | 'groupId' | 'messageId'>): void {
     if (!asset.assetKey) return;
-    const key = `${asset.assetType}:${asset.assetKey}`;
+    const key: string = `${asset.assetType}:${asset.assetKey}`;
     if (!assets.has(key)) {
       assets.set(key, { groupId, messageId, ...asset });
     }
   }
 
   function navigableUrl(value: unknown): string | undefined {
-    const candidate = asStr(value);
+    const candidate: string | undefined = asStr(value);
     if (!candidate) return undefined;
     return /^(?:https?|sinaweibo):\/\//i.test(candidate) ? candidate : undefined;
   }
@@ -108,7 +108,7 @@ function extractAssets(
   function firstUrl(value: unknown, keys: readonly string[]): string | undefined {
     if (!isRecord(value)) return undefined;
     for (const key of keys) {
-      const url = navigableUrl(value[key]);
+      const url: string | undefined = navigableUrl(value[key]);
       if (url) return url;
     }
     return undefined;
@@ -121,7 +121,7 @@ function extractAssets(
 
   // Top-level fids / pids / content URLs — extracted once, not re-visited below.
   for (const fid of raw.fids || []) {
-    const assetKey = String(fid);
+    const assetKey: string = String(fid);
     if (descriptor.category === 'audio') {
       add({
         // Keep the canonical `fid` asset so the existing metadata repair queue
@@ -159,7 +159,7 @@ function extractAssets(
     });
   }
 
-  const MAX_DEPTH = 32; // guards against deeply nested or circular raw JSON
+  const MAX_DEPTH = 32 satisfies number; // guards against deeply nested or circular raw JSON
 
   function visit(
     value: unknown,
@@ -186,15 +186,15 @@ function extractAssets(
     // embeds self-referencing user objects inside a status.user chain).
     if (seen.has(value)) return;
     seen.add(value);
-    const hint =
+    const hint: 'audio' | 'video' | undefined =
       /^(?:voice|audio|audio_info|voice_info)$/u.test(parentKey) ||
       ['audio', 'music', 'voice'].includes(String(value.object_type))
         ? 'audio'
         : /^(?:video|video_info)$/u.test(parentKey) || value.object_type === 'video'
           ? 'video'
           : mediaHint;
-    const metadata = assetMetadata('url', value);
-    const ownsLinkedCard =
+    const metadata: ReturnType<typeof assetMetadata> = assetMetadata('url', value);
+    const ownsLinkedCard: boolean =
       parentKey === 'url_objects' && ['profile', 'card', 'sticker'].includes(metadata?.kind ?? '');
 
     {
@@ -203,10 +203,10 @@ function extractAssets(
       // MSS upload attachments are declared only by the message's top-level
       // `fids` array (handled above). A nested `status.fid` belongs to a linked
       // Weibo status and is not reliably addressable through mss/meta_query.
-      const pid = asStr(value.pid);
-      const originalPic = asStr(value.original_pic);
-      const thumbnailPic = asStr(value.thumbnail_pic);
-      const bmiddlePic = asStr(value.bmiddle_pic);
+      const pid: string | undefined = asStr(value.pid);
+      const originalPic: string | undefined = asStr(value.original_pic);
+      const thumbnailPic: string | undefined = asStr(value.thumbnail_pic);
+      const bmiddlePic: string | undefined = asStr(value.bmiddle_pic);
       // status.pid can be another status ID, not a picture ID. A real picture
       // supplies a CDN URL or an alphanumeric Sina image identifier.
       if ((pid && /[a-z]/iu.test(pid)) || originalPic || thumbnailPic || bmiddlePic) {
@@ -219,7 +219,13 @@ function extractAssets(
         });
       }
 
-      const imageUrl = firstUrl(value, ['image_url', 'imageUrl', 'pic_url', 'cover_url', 'coverUrl']);
+      const imageUrl: string | undefined = firstUrl(value, [
+        'image_url',
+        'imageUrl',
+        'pic_url',
+        'cover_url',
+        'coverUrl',
+      ]);
       if (imageUrl) {
         add({
           assetType: 'image',
@@ -230,18 +236,18 @@ function extractAssets(
         });
       }
 
-      const genericPlayUrl = firstUrl(value, ['play_url', 'playUrl']);
-      const playType =
+      const genericPlayUrl: string | undefined = firstUrl(value, ['play_url', 'playUrl']);
+      const playType: '' | 'audio' | 'video' | undefined =
         genericPlayUrl &&
         (/\.(?:mp4|webm|mov|m4v|flv)(?:$|[?#])/iu.test(genericPlayUrl)
           ? 'video'
           : /\.(?:mp3|aac|wav|m4a|ogg|oga|opus|amr)(?:$|[?#])/iu.test(genericPlayUrl)
             ? 'audio'
             : hint);
-      const audioUrl =
+      const audioUrl: string | undefined =
         firstUrl(value, ['audio_url', 'audioUrl', 'voice_url', 'voiceUrl']) ??
         (playType === 'audio' ? genericPlayUrl : undefined);
-      const audioFid =
+      const audioFid: string | undefined =
         descriptor.category === 'audio' && /^(?:voice|audio|audio_info|voice_info)$/u.test(parentKey)
           ? asStr(value.fid ?? value.fidstr)
           : undefined;
@@ -263,7 +269,7 @@ function extractAssets(
         });
       }
 
-      const videoUrl =
+      const videoUrl: string | undefined =
         firstUrl(value, [
           'video_url',
           'videoUrl',
@@ -285,7 +291,12 @@ function extractAssets(
         });
       }
 
-      const fileUrl = firstUrl(value, ['file_url', 'fileUrl', 'download_url', 'downloadUrl']);
+      const fileUrl: string | undefined = firstUrl(value, [
+        'file_url',
+        'fileUrl',
+        'download_url',
+        'downloadUrl',
+      ]);
       if (fileUrl) {
         add({
           assetType: 'file',
@@ -298,7 +309,12 @@ function extractAssets(
 
       // URL objects frequently expose the resolved target under url_long or
       // url_ori rather than the generic `url` field.
-      const resolvedUrl = firstUrl(value, ['url_long', 'url_ori', 'target_url', 'page_url']);
+      const resolvedUrl: string | undefined = firstUrl(value, [
+        'url_long',
+        'url_ori',
+        'target_url',
+        'page_url',
+      ]);
       if (resolvedUrl) {
         add({
           assetType: 'url',
@@ -309,10 +325,11 @@ function extractAssets(
         });
       }
 
-      const coordinates = payloadCoordinates(value);
+      const coordinates: ReturnType<typeof payloadCoordinates> = payloadCoordinates(value);
       if (coordinates) {
-        const { latitude, longitude } = coordinates;
-        const locationName = recordTitle(value) ?? asStr(value.address ?? value.location) ?? 'location';
+        const { latitude, longitude }: typeof coordinates = coordinates;
+        const locationName: string =
+          recordTitle(value) ?? asStr(value.address ?? value.location) ?? 'location';
         add({
           assetType: 'location',
           assetKey: `${latitude},${longitude}:${locationName}`,
@@ -321,7 +338,7 @@ function extractAssets(
         });
       }
 
-      const cardValue =
+      const cardValue: {} | undefined =
         value.card_info ??
         value.cardInfo ??
         value.page_info ??
@@ -329,8 +346,8 @@ function extractAssets(
         value.template_card ??
         (/^(?:card_info|cardInfo|page_info|pageInfo|template_card)$/u.test(parentKey) ? value : undefined);
       if (!insideLinkedCard && isRecord(cardValue)) {
-        const cardUrl = firstUrl(cardValue, ['url', 'target_url', 'page_url', 'scheme']);
-        const cardTitle = recordTitle(cardValue) ?? 'card';
+        const cardUrl: string | undefined = firstUrl(cardValue, ['url', 'target_url', 'page_url', 'scheme']);
+        const cardTitle: string = recordTitle(cardValue) ?? 'card';
         add({
           assetType: 'card',
           assetKey: asStr(cardValue.id ?? cardValue.card_id ?? cardUrl ?? cardTitle) ?? cardTitle,
@@ -348,7 +365,7 @@ function extractAssets(
           (['card', 'sticker'].includes(metadata?.kind ?? '') &&
             (value.object_type != null || value.emoticon_type != null || parentKey === 'url_objects')))
       ) {
-        const cardUrl = metadata?.targetUrl;
+        const cardUrl: string | undefined = metadata?.targetUrl;
         add({
           assetType: metadata?.kind === 'sticker' ? 'sticker' : 'card',
           assetKey: asStr(value.id ?? value.object_id ?? cardUrl) ?? `${messageId}:card`,
@@ -358,16 +375,16 @@ function extractAssets(
         });
       }
 
-      const forwarded =
+      const forwarded: {} | undefined =
         value.forward ??
         value.forward_info ??
         value.retweeted_status ??
         value.retweet ??
         (/^(?:forward|forward_info|retweeted_status|retweet)$/u.test(parentKey) ? value : undefined);
       if (isRecord(forwarded)) {
-        const forwardedMid = asStr(forwarded.mid ?? forwarded.idstr ?? forwarded.id);
-        const forwardedUrl = firstUrl(forwarded, ['url', 'target_url', 'page_url']);
-        const forwardedTitle = recordTitle(forwarded) ?? 'forwarded message';
+        const forwardedMid: string | undefined = asStr(forwarded.mid ?? forwarded.idstr ?? forwarded.id);
+        const forwardedUrl: string | undefined = firstUrl(forwarded, ['url', 'target_url', 'page_url']);
+        const forwardedTitle: string = recordTitle(forwarded) ?? 'forwarded message';
         add({
           assetType: 'forward',
           assetKey: forwardedMid ?? forwardedUrl ?? forwardedTitle,
@@ -377,7 +394,7 @@ function extractAssets(
         });
       }
 
-      const scheme = navigableUrl(value.scheme);
+      const scheme: string | undefined = navigableUrl(value.scheme);
       if (scheme) {
         add({
           assetType: 'scheme',
@@ -388,7 +405,7 @@ function extractAssets(
         });
       }
 
-      const url = navigableUrl(value.url);
+      const url: string | undefined = navigableUrl(value.url);
       if (url) {
         add({
           assetType: 'url',
@@ -400,9 +417,9 @@ function extractAssets(
       }
 
       if (!isRoot) {
-        const isStatusContext = /^(?:status|url_objects|object|weibo_status)$/u.test(parentKey);
-        const genericStatusId = isStatusContext ? value.id : undefined;
-        const mid = asStr(value.mid ?? value.idstr ?? value.status_id ?? genericStatusId);
+        const isStatusContext: boolean = /^(?:status|url_objects|object|weibo_status)$/u.test(parentKey);
+        const genericStatusId: unknown = isStatusContext ? value.id : undefined;
+        const mid: string | undefined = asStr(value.mid ?? value.idstr ?? value.status_id ?? genericStatusId);
         if (isStatusContext && mid && (value.text || value.text_raw || value.created_at)) {
           add({
             assetType: 'weibo_status',

@@ -5,6 +5,8 @@ import { apiPage } from './api-pagination.js';
 import { ApiRequestError } from './api-errors.js';
 import { isWorkerHeartbeatOnline } from './crawler-health.js';
 import type { NotificationQuery } from '../contracts/notification-diagnostics.js';
+import type { ChatStatsRow, KeywordStatsRow, RuleStatsRow } from '../../db/repo/rules.js';
+import type { WorkerHeartbeatRecord } from '../../db/types.js';
 
 type PushJob = Awaited<ReturnType<ChatDatabase['rules']['listRecentPushJobs']>>[number];
 /** Only fixed categories leave the server; provider exception strings stay private. */
@@ -47,15 +49,18 @@ export class NotificationDiagnostics {
     if (query.channelId !== undefined && !query.platform)
       throw new ApiRequestError('PLATFORM_REQUIRED', 'platform is required with channelId');
     if (query.channelId !== undefined) {
-      const owned =
+      const owned: Awaited<
+        | ReturnType<typeof this.db.telegram.getTelegramBotById>
+        | ReturnType<typeof this.db.discord.getDiscordConfigById>
+      > =
         query.platform === 'telegram'
           ? await this.db.telegram.getTelegramBotById(query.channelId, ownerUserId)
           : await this.db.discord.getDiscordConfigById(query.channelId, ownerUserId);
       if (!owned)
         throw new ApiRequestError('NOTIFICATION_CHANNEL_NOT_FOUND', 'Notification channel not found', 404);
     }
-    const to = query.to ?? (await this.db.groups.currentEpoch());
-    const from = query.from ?? Math.max(0, to - 86400);
+    const to: number = query.to ?? (await this.db.groups.currentEpoch());
+    const from: number = query.from ?? Math.max(0, to - 86400);
     if (from > to || to - from > 31 * 86400)
       throw new ApiRequestError(
         'INVALID_RANGE',
@@ -65,18 +70,36 @@ export class NotificationDiagnostics {
   }
 
   async channels(ownerUserId: string, query: NotificationQuery) {
-    const now = await this.db.groups.currentEpoch();
-    const [telegram, discord, beats] = await Promise.all([
+    const now: number = await this.db.groups.currentEpoch();
+    const [telegram, discord, beats]: [
+      Awaited<ReturnType<typeof this.db.telegram.listTelegramBots>>,
+      Awaited<ReturnType<typeof this.db.discord.listDiscordConfigs>>,
+      Awaited<ReturnType<typeof this.db.heartbeats.listHeartbeats>>,
+    ] = await Promise.all([
       query.platform === 'discord' ? [] : this.db.telegram.listTelegramBots(ownerUserId),
       query.platform === 'telegram' ? [] : this.db.discord.listDiscordConfigs(ownerUserId),
       this.db.heartbeats.listHeartbeats(),
     ]);
-    const rows = [
+    const rows: {
+      id: number;
+      platform: string;
+      label: string;
+      enabled: boolean;
+      credentialConfigured: boolean;
+      proxyConfigured: boolean;
+      pollerState: string;
+      lastBeatAt: number | null;
+      lastPollOkAt: number | null;
+      consecutiveFailures: number;
+      nextRetryAt: number | null;
+    }[] = [
       ...telegram.map((bot) => {
-        const heartbeat = beats.find(
+        const heartbeat: WorkerHeartbeatRecord | undefined = beats.find(
           (beat) => beat.workerKey === `telegram-bot:${bot.id}` && beat.owner === ownerUserId,
         );
-        const counters = isRecord(heartbeat?.countersJson) ? heartbeat.countersJson : {};
+        const counters: Record<string, unknown> = isRecord(heartbeat?.countersJson)
+          ? heartbeat.countersJson
+          : {};
         return {
           id: bot.id,
           platform: 'telegram',
@@ -123,18 +146,18 @@ export class NotificationDiagnostics {
         nextRetryAt: null,
       })),
     ].sort((a, b) => a.platform.localeCompare(b.platform) || a.id - b.id);
-    const offset = query.offset ?? 0;
+    const offset: number = query.offset ?? 0;
     return { now, ...apiPage('channels', rows.slice(offset, offset + (query.limit ?? 20) + 1), query) };
   }
 
   async stats(ownerUserId: string, query: NotificationQuery) {
-    const filters = await this.filters(ownerUserId, query);
-    const [chats, rules, keywords] = await Promise.all([
+    const filters: Awaited<ReturnType<typeof this.filters>> = await this.filters(ownerUserId, query);
+    const [chats, rules, keywords]: [ChatStatsRow[], RuleStatsRow[], KeywordStatsRow[]] = await Promise.all([
       this.db.rules.listChatStats(filters),
       this.db.rules.listRuleStats(filters),
       this.db.rules.listKeywordStats(filters),
     ]);
-    const overview = buildOverview({ chats, rules, keywords });
+    const overview: ReturnType<typeof buildOverview> = buildOverview({ chats, rules, keywords });
     return {
       from: filters.from,
       to: filters.to,
@@ -150,13 +173,14 @@ export class NotificationDiagnostics {
   }
 
   async jobs(ownerUserId: string, query: NotificationQuery) {
-    const filters = await this.filters(ownerUserId, query);
-    const rows = await this.db.rules.listRecentPushJobs({
-      ...filters,
-      status: query.status,
-      limit: (query.limit ?? 20) + 1,
-      offset: query.offset ?? 0,
-    });
+    const filters: Awaited<ReturnType<typeof this.filters>> = await this.filters(ownerUserId, query);
+    const rows: Awaited<ReturnType<typeof this.db.rules.listRecentPushJobs>> =
+      await this.db.rules.listRecentPushJobs({
+        ...filters,
+        status: query.status,
+        limit: (query.limit ?? 20) + 1,
+        offset: query.offset ?? 0,
+      });
     return { from: filters.from, to: filters.to, ...apiPage('jobs', rows.map(presentPushOutcome), query) };
   }
 }

@@ -24,7 +24,11 @@ function testContext(accountOwned = true): ViewerContext {
 
 describe('AI conversation send tool', () => {
   test('exposes a send_chat_message tool with a content parameter', () => {
-    const tool = createConversationSendTool(testContext(), scope, async () => true);
+    const tool: ReturnType<typeof createConversationSendTool> = createConversationSendTool(
+      testContext(),
+      scope,
+      async () => true,
+    );
     assert.equal(tool.definition.function.name, 'send_chat_message');
     const parameters = tool.definition.function.parameters as {
       properties: Record<string, unknown>;
@@ -35,19 +39,31 @@ describe('AI conversation send tool', () => {
   });
 
   test('rejects blank or oversized content before any network call', async () => {
-    const tool = createConversationSendTool(testContext(), scope, async () => true);
+    const tool: ReturnType<typeof createConversationSendTool> = createConversationSendTool(
+      testContext(),
+      scope,
+      async () => true,
+    );
     await assert.rejects(tool.execute(JSON.stringify({ content: '   ' })), /non-empty/);
     await assert.rejects(tool.execute(JSON.stringify({ content: 'x'.repeat(5001) })), /limit/);
   });
 
   test('refuses to send when the account is not owned by the user', async () => {
-    const tool = createConversationSendTool(testContext(false), scope, async () => true);
+    const tool: ReturnType<typeof createConversationSendTool> = createConversationSendTool(
+      testContext(false),
+      scope,
+      async () => true,
+    );
     await assert.rejects(tool.execute(JSON.stringify({ content: 'hello' })), /not owned/);
   });
 
   test('declares the send target as server-fixed in its description', () => {
-    const tool = createConversationSendTool(testContext(), scope, async () => true);
-    const description = tool.definition.function.description ?? '';
+    const tool: ReturnType<typeof createConversationSendTool> = createConversationSendTool(
+      testContext(),
+      scope,
+      async () => true,
+    );
+    const description: string = tool.definition.function.description ?? '';
     assert.match(description, /账号和群组由服务端固定/);
     // No accountId/groupId in the input schema: the model cannot retarget.
     const parameters = tool.definition.function.parameters as { properties: Record<string, unknown> };
@@ -56,8 +72,8 @@ describe('AI conversation send tool', () => {
   });
 
   test('refuses the external send after the job has lost its write lease', async () => {
-    let sends = 0;
-    const tool = createConversationSendTool(
+    let sends: number = 0;
+    const tool: ReturnType<typeof createConversationSendTool> = createConversationSendTool(
       testContext(),
       scope,
       async () => false,

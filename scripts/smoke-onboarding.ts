@@ -12,26 +12,31 @@ import { runOnboardingLoop } from '../src/services/collector/onboarding.js';
 
 async function main(): Promise<void> {
   process.env.WEIBO_PROFILES_DIR ||= '/tmp/wb-smoke-profiles';
-  const config = loadConfig();
+  const config: ReturnType<typeof loadConfig> = loadConfig();
   config.headless = true;
 
-  const db = await createTestDatabase();
-  const session = await db.onboarding.createSession({ mode: 'qr', label: 'smoke' });
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
+  const session: Awaited<ReturnType<typeof db.onboarding.createSession>> = await db.onboarding.createSession({
+    mode: 'qr',
+    label: 'smoke',
+  });
   console.log('created session', session.id);
 
-  let stop = false;
-  const loop = runOnboardingLoop(
+  let stop: boolean = false;
+  const loop: Promise<void> = runOnboardingLoop(
     db,
     config,
     () => {},
     () => stop,
   );
 
-  const deadline = Date.now() + 60_000;
-  let captured = false;
+  const deadline: number = Date.now() + 60_000;
+  let captured: boolean = false;
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 2000));
-    const s = await db.onboarding.getSession(session.id);
+    const s: Awaited<ReturnType<typeof db.onboarding.getSession>> = await db.onboarding.getSession(
+      session.id,
+    );
     console.log('status:', s?.status, 'qr:', s?.qrImage ? `${s.qrImage.length} bytes` : 'none');
     if (s?.qrImage && s.status === 'awaiting_scan') {
       captured = true;

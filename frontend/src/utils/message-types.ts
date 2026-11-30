@@ -18,7 +18,7 @@ export function messageCategory(message: MessageCategoryInput): WeiboMessageCate
     return 'system_notice';
   }
 
-  const assetTypes = new Set((message.assets ?? []).map((asset) => asset.assetType));
+  const assetTypes: Set<string> = new Set((message.assets ?? []).map((asset) => asset.assetType));
   if (
     assetTypes.has('audio') ||
     (message.assets ?? []).some(
@@ -28,7 +28,8 @@ export function messageCategory(message: MessageCategoryInput): WeiboMessageCate
     return 'audio';
   if (assetTypes.has('video')) return 'video';
   if (assetTypes.has('file')) return 'file';
-  const kinds = new Set((message.assets ?? []).map((asset) => asset.metadata?.kind));
+  const kinds: Set<'location' | 'post' | 'card' | 'profile' | 'sticker' | 'red_envelope' | undefined> =
+    new Set((message.assets ?? []).map((asset) => asset.metadata?.kind));
   if (kinds.has('sticker')) return 'emoticon_card';
   if (kinds.has('card') || kinds.has('profile')) return 'card';
   if (kinds.has('post')) return 'weibo_status';
@@ -37,7 +38,8 @@ export function messageCategory(message: MessageCategoryInput): WeiboMessageCate
   if (assetTypes.has('forward')) return 'forward';
   if (assetTypes.has('red_envelope')) return 'red_envelope';
 
-  const mediaCategory = message.mediaType == null ? undefined : WEIBO_MEDIA_CATEGORIES[message.mediaType];
+  const mediaCategory: WeiboMessageCategory | undefined =
+    message.mediaType == null ? undefined : WEIBO_MEDIA_CATEGORIES[message.mediaType];
   return mediaCategory ?? (message.content?.trim() ? 'text' : 'unknown');
 }
 

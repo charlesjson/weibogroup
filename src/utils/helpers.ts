@@ -21,7 +21,7 @@ export function asStr(value: unknown): string | undefined {
 export function asInt(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'string' && value.trim()) {
-    const n = Number(value);
+    const n: number = Number(value);
     return Number.isFinite(n) ? n : undefined;
   }
   return undefined;
@@ -43,13 +43,13 @@ export function asString(value: unknown): string {
  * @param max      — upper bound (inclusive).
  */
 export function parseLimit(rawLimit: unknown, fallback = 1000, max = 5000): number {
-  const limit = Number(rawLimit ?? fallback);
+  const limit: number = Number(rawLimit ?? fallback);
   if (!Number.isFinite(limit)) return fallback;
   return Math.max(1, Math.min(Math.floor(limit), max));
 }
 
 export function parseSafeInt(value: unknown, defaultVal: number): number {
-  const n = Number(value);
+  const n: number = Number(value);
   return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : defaultVal;
 }
 

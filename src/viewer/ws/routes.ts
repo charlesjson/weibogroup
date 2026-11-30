@@ -7,11 +7,11 @@ export function registerRealtimeRoutes(
   realtime: ReturnType<typeof createRealtimeBroadcaster>,
 ): void {
   app.get('/ws', { websocket: true }, (socket, request) => {
-    const principal = request.principal;
+    const principal: typeof request.principal = request.principal;
     if (principal?.credential !== 'session' || !principal.sessionTokenHash) {
       return socket.close(1008, 'Session required');
     }
-    const params = new URL(request.url, 'http://localhost').searchParams;
+    const params: URLSearchParams = new URL(request.url, 'http://localhost').searchParams;
     realtime.registerConnection(
       socket,
       {
@@ -32,7 +32,7 @@ export function registerRealtimeRoutes(
     '/api/v1/chat/ws',
     { websocket: true, config: { apiTokenScope: 'api:read' } },
     (socket, request) => {
-      const principal = request.principal;
+      const principal: typeof request.principal = request.principal;
       if (principal?.credential !== 'api-token') return socket.close(1008, 'API token required');
       socket.on('message', () => socket.close(1008, 'Use HTTP to send chat messages'));
       realtime.registerConnection(socket, { ownerUserId: principal.userId, tokenId: principal.tokenId });

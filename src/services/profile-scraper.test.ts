@@ -27,11 +27,11 @@ describe('profile scraper failure handling', () => {
   });
 
   test('a thousand-member roster fits its deadline with per-query database latency', async (t) => {
-    const members = Array.from({ length: 1000 }, (_, index) => ({
+    const members: { uid: string; screen_name: string }[] = Array.from({ length: 1000 }, (_, index) => ({
       uid: `roster-${index}`,
       screen_name: `Member ${index}`,
     }));
-    const page = {
+    const page: { evaluate(): Promise<{ ok: boolean; status: number; statusText: string; text: string }> } = {
       async evaluate() {
         return {
           ok: true,
@@ -45,9 +45,9 @@ describe('profile scraper failure handling', () => {
         };
       },
     };
-    const pool = (db as unknown as { pool: Pool }).pool;
-    const query = pool.query;
-    let queries = 0;
+    const pool: Pool = (db as unknown as { pool: Pool }).pool;
+    const query: typeof pool.query = pool.query;
+    let queries: number = 0;
     t.mock.method(pool, 'query', async function (this: Pool, ...args: unknown[]) {
       queries++;
       await delay(2);
@@ -83,9 +83,9 @@ describe('profile scraper failure handling', () => {
       screenName: 'Fresh',
       rawJson: { user: { id: 'fresh-profile' } },
     });
-    const pool = (db as unknown as { pool: Pool }).pool;
+    const pool: Pool = (db as unknown as { pool: Pool }).pool;
     await pool.query("UPDATE user_profiles SET scraped_at=1 WHERE uid='old-profile'");
-    const page = {
+    const page: { evaluate(): Promise<{ ok: boolean; status: number; statusText: string; text: string }> } = {
       async evaluate() {
         return {
           ok: true,
@@ -105,7 +105,7 @@ describe('profile scraper failure handling', () => {
       },
     };
 
-    const outcome = await runProfileSyncBatch(
+    const outcome: Awaited<ReturnType<typeof runProfileSyncBatch>> = await runProfileSyncBatch(
       db,
       page as never,
       'acc-prof',
@@ -113,7 +113,7 @@ describe('profile scraper failure handling', () => {
       { phase: 'members', uids: [], index: 0 },
     );
     assert.equal(await db.users.getGroupMemberCount('acc-prof', 'grp-prof'), 4);
-    const old = await db.users.getUserProfile('old-profile');
+    const old: Record<string, unknown> | undefined = await db.users.getUserProfile('old-profile');
     assert.equal(old?.screenName, 'Updated name');
     assert.equal(old?.description, 'Keep biography');
     assert.equal(old?.weiboLevel, 12);
@@ -130,11 +130,11 @@ describe('profile scraper failure handling', () => {
   });
 
   test('canceling between roster writes stops further writes and a retry completes safely', async () => {
-    const members = Array.from({ length: 250 }, (_, index) => ({
+    const members: { uid: string; screen_name: string }[] = Array.from({ length: 250 }, (_, index) => ({
       uid: `cancel-${index}`,
       screen_name: `Member ${index}`,
     }));
-    const page = {
+    const page: { evaluate(): Promise<{ ok: boolean; status: number; statusText: string; text: string }> } = {
       async evaluate() {
         return {
           ok: true,
@@ -148,8 +148,8 @@ describe('profile scraper failure handling', () => {
         };
       },
     };
-    let checks = 0;
-    const outcome = await runProfileSyncBatch(
+    let checks: number = 0;
+    const outcome: Awaited<ReturnType<typeof runProfileSyncBatch>> = await runProfileSyncBatch(
       db,
       page as never,
       'acc-prof',
@@ -162,7 +162,7 @@ describe('profile scraper failure handling', () => {
     assert.equal(await db.users.getGroupMemberCount('acc-prof', 'grp-prof'), 100);
     assert.equal(await db.users.getUserProfile('cancel-0'), undefined);
 
-    const retried = await runProfileSyncBatch(
+    const retried: Awaited<ReturnType<typeof runProfileSyncBatch>> = await runProfileSyncBatch(
       db,
       page as never,
       'acc-prof',
@@ -175,9 +175,9 @@ describe('profile scraper failure handling', () => {
 
   test('transient profile endpoint failures do not mark users as banned or deleted', async () => {
     await db.users.upsertGroupMember('acc-prof', 'grp-prof', 'u-transient');
-    const page = {
+    const page: { evaluate(fn: (uid: string) => Promise<unknown>, uid: string): Promise<unknown> } = {
       async evaluate(fn: (uid: string) => Promise<unknown>, uid: string) {
-        const originalFetch = globalThis.fetch;
+        const originalFetch: typeof fetch = globalThis.fetch;
         globalThis.fetch = async () => new Response('<html>risk control</html>', { status: 200 }) as never;
         try {
           return await fn(uid);
@@ -187,7 +187,11 @@ describe('profile scraper failure handling', () => {
       },
     };
 
-    const result = await scrapeUserProfiles(db, page as never, ['u-transient']);
+    const result: Awaited<ReturnType<typeof scrapeUserProfiles>> = await scrapeUserProfiles(
+      db,
+      page as never,
+      ['u-transient'],
+    );
 
     assert.deepEqual(result, { total: 1, updated: 0, failed: 1, skipped: 0 });
     assert.equal(await db.users.getUserProfile('u-transient'), undefined);
@@ -197,7 +201,7 @@ describe('profile scraper failure handling', () => {
   });
 
   test('degraded sessions double the per-member profile pacing floor', () => {
-    const governor = new AccountSessionGovernor({ mode: 'enforce' });
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({ mode: 'enforce' });
     assert.equal(profileScrapeDelayMs(governor), 350);
     governor.recordOutcome('job', 'auth');
     governor.recordProbeSuccess();
@@ -205,9 +209,9 @@ describe('profile scraper failure handling', () => {
   });
 
   test('governed profile scraping propagates risk-control failures to the job boundary', async () => {
-    const page = {
+    const page: { evaluate(fn: (uid: string) => Promise<unknown>, uid: string): Promise<unknown> } = {
       async evaluate(fn: (uid: string) => Promise<unknown>, uid: string) {
-        const originalFetch = globalThis.fetch;
+        const originalFetch: typeof fetch = globalThis.fetch;
         globalThis.fetch = async () => new Response('<html>安全验证</html>', { status: 200 }) as never;
         try {
           return await fn(uid);
@@ -216,7 +220,7 @@ describe('profile scraper failure handling', () => {
         }
       },
     };
-    const governor = new AccountSessionGovernor({ mode: 'observe' });
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({ mode: 'observe' });
 
     await assert.rejects(
       scrapeUserProfiles(db, page as never, ['u-risk'], undefined, governor),
@@ -226,7 +230,7 @@ describe('profile scraper failure handling', () => {
   });
 
   test('governed member-list auth failures propagate to the job boundary', async () => {
-    const page = {
+    const page: { evaluate(): Promise<{ ok: boolean; status: number; statusText: string; text: string }> } = {
       async evaluate() {
         return {
           ok: true,
@@ -236,7 +240,7 @@ describe('profile scraper failure handling', () => {
         };
       },
     };
-    const governor = new AccountSessionGovernor({ mode: 'observe' });
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({ mode: 'observe' });
 
     await assert.rejects(
       runProfileSyncBatch(
@@ -254,9 +258,9 @@ describe('profile scraper failure handling', () => {
 
   test('explicit not-found profile responses still write the no-retry sentinel', async () => {
     await db.users.upsertGroupMember('acc-prof', 'grp-prof', 'u-deleted');
-    const page = {
+    const page: { evaluate(fn: (uid: string) => Promise<unknown>, uid: string): Promise<unknown> } = {
       async evaluate(fn: (uid: string) => Promise<unknown>, uid: string) {
-        const originalFetch = globalThis.fetch;
+        const originalFetch: typeof fetch = globalThis.fetch;
         globalThis.fetch = async () =>
           new Response(JSON.stringify({ ok: 0, msg: '用户不存在' }), { status: 200 }) as never;
         try {
@@ -267,24 +271,28 @@ describe('profile scraper failure handling', () => {
       },
     };
 
-    const result = await scrapeUserProfiles(db, page as never, ['u-deleted']);
+    const result: Awaited<ReturnType<typeof scrapeUserProfiles>> = await scrapeUserProfiles(
+      db,
+      page as never,
+      ['u-deleted'],
+    );
 
     assert.deepEqual(result, { total: 1, updated: 0, failed: 0, skipped: 1 });
     assert.deepEqual(await db.users.listUidsNeedingProfileScrape('acc-prof', 'grp-prof', Date.now()), []);
   });
 
   test('a profile fetch that never resolves is aborted by its hard deadline', async () => {
-    let aborts = 0;
-    const page = {
+    let aborts: number = 0;
+    const page: { evaluate(fn: (arg: unknown) => Promise<unknown>, arg: unknown): Promise<unknown> } = {
       async evaluate(fn: (arg: unknown) => Promise<unknown>, arg: unknown) {
-        const originalFetch = globalThis.fetch;
+        const originalFetch: typeof fetch = globalThis.fetch;
         globalThis.fetch = (async (_input: unknown, init?: RequestInit) =>
           new Promise((_resolve, reject) => {
             init?.signal?.addEventListener(
               'abort',
               () => {
                 aborts += 1;
-                const error = new Error('aborted');
+                const error: Error = new Error('aborted');
                 error.name = 'AbortError';
                 reject(error);
               },
@@ -299,10 +307,17 @@ describe('profile scraper failure handling', () => {
       },
     };
 
-    const startedAt = Date.now();
-    const result = await scrapeUserProfiles(db, page as never, ['u-hung'], undefined, undefined, {
-      fetchTimeoutMs: 20,
-    });
+    const startedAt: number = Date.now();
+    const result: Awaited<ReturnType<typeof scrapeUserProfiles>> = await scrapeUserProfiles(
+      db,
+      page as never,
+      ['u-hung'],
+      undefined,
+      undefined,
+      {
+        fetchTimeoutMs: 20,
+      },
+    );
 
     assert.deepEqual(result, { total: 1, updated: 0, failed: 1, skipped: 0 });
     assert.ok(aborts >= 1);
@@ -310,8 +325,8 @@ describe('profile scraper failure handling', () => {
   });
 
   test('a profile batch closes a page whose navigation exceeds the lease-safe deadline', async () => {
-    let closeCalls = 0;
-    const profilePage = {
+    let closeCalls: number = 0;
+    const profilePage: { goto(): Promise<never>; waitForTimeout(): Promise<void>; close(): Promise<void> } = {
       async goto() {
         return new Promise<never>(() => undefined);
       },
@@ -320,7 +335,15 @@ describe('profile scraper failure handling', () => {
         closeCalls += 1;
       },
     };
-    const page = {
+    const page: {
+      context(): {
+        newPage(): Promise<{
+          goto(): Promise<never>;
+          waitForTimeout(): Promise<void>;
+          close(): Promise<void>;
+        }>;
+      };
+    } = {
       context() {
         return {
           async newPage() {
@@ -346,8 +369,13 @@ describe('profile scraper failure handling', () => {
   });
 
   test('a timed-out batch persists the completed prefix for the next quantum', async () => {
-    let closed = false;
-    const profilePage = {
+    let closed: boolean = false;
+    const profilePage: {
+      goto(): Promise<void>;
+      waitForTimeout(): Promise<void>;
+      close(): Promise<void>;
+      evaluate(fn: (arg: unknown) => Promise<unknown>, arg: unknown): Promise<unknown>;
+    } = {
       async goto() {},
       async waitForTimeout() {},
       async close() {
@@ -355,10 +383,12 @@ describe('profile scraper failure handling', () => {
       },
       async evaluate(fn: (arg: unknown) => Promise<unknown>, arg: unknown) {
         if (closed) throw new Error('page closed');
-        const originalFetch = globalThis.fetch;
+        const originalFetch: typeof fetch = globalThis.fetch;
         globalThis.fetch = (async (input: RequestInfo | URL) => {
-          const url = String(input);
-          const body = url.includes('/ajax/profile/info')
+          const url: string = String(input);
+          const body:
+            | { ok: number; data: { user: { screen_name: string } } }
+            | { ok: number; data: { user?: undefined } } = url.includes('/ajax/profile/info')
             ? { ok: 1, data: { user: { screen_name: 'User One' } } }
             : { ok: 1, data: {} };
           return new Response(JSON.stringify(body), { status: 200 });
@@ -370,7 +400,7 @@ describe('profile scraper failure handling', () => {
         }
       },
     };
-    const page = {
+    const page: { context(): { newPage(): Promise<typeof profilePage> } } = {
       context() {
         return {
           async newPage() {
@@ -380,7 +410,7 @@ describe('profile scraper failure handling', () => {
       },
     };
 
-    const outcome = await runProfileSyncBatch(
+    const outcome: Awaited<ReturnType<typeof runProfileSyncBatch>> = await runProfileSyncBatch(
       db,
       page as never,
       'acc-prof',
@@ -396,15 +426,15 @@ describe('profile scraper failure handling', () => {
   });
 
   test('governed profile timeouts propagate to the durable job retry boundary', async () => {
-    const page = {
+    const page: { evaluate(fn: (arg: unknown) => Promise<unknown>, arg: unknown): Promise<unknown> } = {
       async evaluate(fn: (arg: unknown) => Promise<unknown>, arg: unknown) {
-        const originalFetch = globalThis.fetch;
+        const originalFetch: typeof fetch = globalThis.fetch;
         globalThis.fetch = (async (_input: unknown, init?: RequestInit) =>
           new Promise((_resolve, reject) => {
             init?.signal?.addEventListener(
               'abort',
               () => {
-                const error = new Error('aborted');
+                const error: Error = new Error('aborted');
                 error.name = 'AbortError';
                 reject(error);
               },
@@ -418,7 +448,7 @@ describe('profile scraper failure handling', () => {
         }
       },
     };
-    const governor = new AccountSessionGovernor({ mode: 'observe' });
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({ mode: 'observe' });
 
     await assert.rejects(
       scrapeUserProfiles(db, page as never, ['u-timeout'], undefined, governor, { fetchTimeoutMs: 20 }),
@@ -427,11 +457,11 @@ describe('profile scraper failure handling', () => {
   });
 
   test('a malformed profile body only fails that UID and does not abort the batch', async () => {
-    const page = {
+    const page: { evaluate(fn: (arg: unknown) => Promise<unknown>, arg: unknown): Promise<unknown> } = {
       async evaluate(fn: (arg: unknown) => Promise<unknown>, arg: unknown) {
-        const originalFetch = globalThis.fetch;
+        const originalFetch: typeof fetch = globalThis.fetch;
         globalThis.fetch = async (input: RequestInfo | URL) => {
-          const url = String(input);
+          const url: string = String(input);
           if (url.includes('uid=u-malformed'))
             return new Response('<html>challenge</html>', { status: 200 }) as never;
           if (url.includes('/ajax/profile/info')) {
@@ -462,9 +492,9 @@ describe('profile scraper failure handling', () => {
         }
       },
     };
-    const governor = new AccountSessionGovernor({ mode: 'observe' });
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({ mode: 'observe' });
 
-    const result = await scrapeUserProfiles(
+    const result: Awaited<ReturnType<typeof scrapeUserProfiles>> = await scrapeUserProfiles(
       db,
       page as never,
       ['u-malformed', 'u-valid'],

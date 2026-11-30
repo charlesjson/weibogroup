@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { useWebSocket } from '../composables/useWebSocket';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import {
   listAdminAiAnalysisJobs,
   getAiAnalysisJob,
   type AiAnalysisJobKind,
   type AiAnalysisJobLogRow,
   type AiAnalysisJobStatus,
+  type AiAnalysisJob,
 } from '../api/ai';
 import { localizedError } from '../utils/api';
 import { formatNumber, formatTime } from '../utils/format';
@@ -22,22 +23,22 @@ import { buildMessageUrl } from '../composables/useUrlState';
 import AiAnswer from '../components/AiAnswer.vue';
 
 const jobs = ref<AiAnalysisJobLogRow[]>([]);
-const total = ref(0);
-const loading = ref(false);
-const errorMsg = ref('');
+const total = ref<number>(0);
+const loading = ref<boolean>(false);
+const errorMsg = ref<string>('');
 const kind = ref<AiAnalysisJobKind | ''>('');
 const status = ref<AiAnalysisJobStatus | ''>('');
-const page = ref(0);
+const page = ref<number>(0);
 const expandedId = ref<string | null>(null);
 const exportingJobId = ref<string | null>(null);
-const PAGE_SIZE = 50;
+const PAGE_SIZE = 50 satisfies number;
 let loadRevision: number = 0;
-const { t } = useI18n({ useScope: 'global' });
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 
-const hasActiveJobs = computed(() =>
+const hasActiveJobs = computed<boolean>(() =>
   jobs.value.some((job) => job.status === 'queued' || job.status === 'running'),
 );
-const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)));
+const totalPages = computed<number>(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)));
 
 function statusLabel(value: AiAnalysisJobStatus): string {
   return t(`admin.ui.aiJobs.status${value[0].toUpperCase()}${value.slice(1)}`);
@@ -62,8 +63,8 @@ function dateRangeValue(fromDate: string, toDate: string, separator: string): st
 }
 
 function resultPreview(job: AiAnalysisJobLogRow): string {
-  const value = job.error ?? job.content ?? '';
-  const normalized = value.replace(/\s+/gu, ' ').trim();
+  const value: string = job.error ?? job.content ?? '';
+  const normalized: string = value.replace(/\s+/gu, ' ').trim();
   return normalized.length > 90 ? `${normalized.slice(0, 90)}…` : normalized || '—';
 }
 
@@ -72,28 +73,34 @@ async function load(): Promise<void> {
   loading.value = true;
   errorMsg.value = '';
   try {
-    const data = await listAdminAiAnalysisJobs({
+    const data: Awaited<ReturnType<typeof listAdminAiAnalysisJobs>> = await listAdminAiAnalysisJobs({
       kind: kind.value || undefined,
       status: status.value || undefined,
       limit: PAGE_SIZE,
       offset: page.value * PAGE_SIZE,
     });
     if (revision !== loadRevision) return;
-    const expanded = jobs.value.find((row) => row.id === expandedId.value);
+    const expanded: (typeof jobs.value)[number] | undefined = jobs.value.find(
+      (row) => row.id === expandedId.value,
+    );
     if (expanded && !expanded.contentIsPreview && ['succeeded', 'failed'].includes(expanded.status)) {
-      const replacement = data.jobs.find((row) => row.id === expanded.id && row.status === expanded.status);
+      const replacement: AiAnalysisJobLogRow | undefined = data.jobs.find(
+        (row) => row.id === expanded.id && row.status === expanded.status,
+      );
       if (replacement) {
         replacement.content = expanded.content;
         replacement.contentIsPreview = false;
       }
     }
     jobs.value = data.jobs;
-    const currentExpanded = jobs.value.find((row) => row.id === expandedId.value);
+    const currentExpanded: (typeof jobs.value)[number] | undefined = jobs.value.find(
+      (row) => row.id === expandedId.value,
+    );
     if (currentExpanded?.contentIsPreview) await ensureFullContent(currentExpanded);
     if (revision !== loadRevision) return;
     total.value = data.total;
     if (expandedId.value && !jobs.value.some((job) => job.id === expandedId.value)) expandedId.value = null;
-  } catch (error) {
+  } catch (error: unknown) {
     if (revision !== loadRevision) return;
     jobs.value = [];
     total.value = 0;
@@ -109,38 +116,38 @@ function setFilter(target: 'kind' | 'status', value: string): void {
   page.value = 0;
 }
 
-let expansionRevision = 0;
+let expansionRevision: number = 0;
 const detailRequests = new Map<string, ReturnType<typeof getAiAnalysisJob>>();
 async function ensureFullContent(job: AiAnalysisJobLogRow): Promise<void> {
   if (!job.contentIsPreview) return;
-  let pending = detailRequests.get(job.id);
+  let pending: ReturnType<typeof detailRequests.get> = detailRequests.get(job.id);
   if (!pending) {
     pending = getAiAnalysisJob(job.id).finally(() => {
       detailRequests.delete(job.id);
     });
     detailRequests.set(job.id, pending);
   }
-  const detail = await pending;
+  const detail: AiAnalysisJob = await pending;
   job.content = detail.content;
   job.contentIsPreview = false;
-  const current = jobs.value.find((row) => row.id === job.id);
+  const current: (typeof jobs.value)[number] | undefined = jobs.value.find((row) => row.id === job.id);
   if (current) {
     current.content = detail.content;
     current.contentIsPreview = false;
   }
 }
 async function toggleExpanded(id: string): Promise<void> {
-  const revision = ++expansionRevision;
+  const revision: number = ++expansionRevision;
   if (expandedId.value === id) {
     expandedId.value = null;
     return;
   }
-  const job = jobs.value.find((row) => row.id === id);
+  const job: (typeof jobs.value)[number] | undefined = jobs.value.find((row) => row.id === id);
   if (!job) return;
   try {
     await ensureFullContent(job);
     if (revision === expansionRevision && jobs.value.some((row) => row.id === id)) expandedId.value = id;
-  } catch (error) {
+  } catch (error: unknown) {
     if (revision === expansionRevision) errorMsg.value = localizedError(error);
   }
 }
@@ -199,7 +206,7 @@ async function exportJob(job: AiAnalysisJobLogRow): Promise<void> {
       type: 'text/markdown;charset=utf-8',
     });
     downloadBlob(blob, exportFilename(job));
-  } catch (error) {
+  } catch (error: unknown) {
     errorMsg.value = localizedError(error, 'admin.ui.aiJobs.exportFailed');
   } finally {
     exportingJobId.value = null;
@@ -221,10 +228,10 @@ function scheduleRefresh() {
     void load();
   }, 100);
 }
-const liveJobs = useWebSocket(
+const liveJobs: ReturnType<typeof useWebSocket> = useWebSocket(
   (event) => {
     if (event.type !== 'task-updated' || event.task !== 'ai') return;
-    const row = jobs.value.find((job) => job.id === event.id);
+    const row: (typeof jobs.value)[number] | undefined = jobs.value.find((job) => job.id === event.id);
     if (!row || row.status !== event.status) {
       scheduleRefresh();
       return;

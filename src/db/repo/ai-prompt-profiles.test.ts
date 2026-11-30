@@ -5,13 +5,13 @@ import { createTestDatabase } from '../testing.js';
 
 describe('AiPromptProfilesRepo', () => {
   test('keeps profiles owner scoped, versions overlay edits, and switches defaults', async () => {
-    const db = await createTestDatabase();
+    const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
     try {
       await db.auth.register({ username: 'prompt-admin', passwordHash: 'hash', registrationEnabled: true });
-      const other = (
+      const other: string = (
         await db.auth.register({ username: 'prompt-other', passwordHash: 'hash', registrationEnabled: true })
       ).id;
-      const first = await db.aiPromptProfiles.create({
+      const first: Awaited<ReturnType<typeof db.aiPromptProfiles.create>> = await db.aiPromptProfiles.create({
         ownerUserId: BOOTSTRAP_OWNER_ID,
         name: 'Daily',
         promptOverlay: 'focus',
@@ -24,28 +24,34 @@ describe('AiPromptProfilesRepo', () => {
           promptOverlay: 'duplicate',
         }),
       );
-      const second = await db.aiPromptProfiles.create({
-        ownerUserId: BOOTSTRAP_OWNER_ID,
-        name: 'Ask',
-        promptOverlay: 'question',
-      });
+      const second: Awaited<ReturnType<typeof db.aiPromptProfiles.create>> = await db.aiPromptProfiles.create(
+        {
+          ownerUserId: BOOTSTRAP_OWNER_ID,
+          name: 'Ask',
+          promptOverlay: 'question',
+        },
+      );
       assert.equal((await db.aiPromptProfiles.listForOwner(other)).length, 0);
       assert.equal(await db.aiPromptProfiles.getForOwner(first.id, other), undefined);
-      const updated = await db.aiPromptProfiles.update(first.id, BOOTSTRAP_OWNER_ID, {
-        promptOverlay: 'new focus',
-      });
+      const updated: Awaited<ReturnType<typeof db.aiPromptProfiles.update>> =
+        await db.aiPromptProfiles.update(first.id, BOOTSTRAP_OWNER_ID, {
+          promptOverlay: 'new focus',
+        });
       assert.equal(updated?.version, 2);
-      const sameOverlay = await db.aiPromptProfiles.update(first.id, BOOTSTRAP_OWNER_ID, {
-        promptOverlay: 'new focus',
-      });
+      const sameOverlay: Awaited<ReturnType<typeof db.aiPromptProfiles.update>> =
+        await db.aiPromptProfiles.update(first.id, BOOTSTRAP_OWNER_ID, {
+          promptOverlay: 'new focus',
+        });
       assert.equal(sameOverlay?.version, 2);
-      const renamedFirst = await db.aiPromptProfiles.update(first.id, BOOTSTRAP_OWNER_ID, {
-        name: 'Daily renamed',
-      });
+      const renamedFirst: Awaited<ReturnType<typeof db.aiPromptProfiles.update>> =
+        await db.aiPromptProfiles.update(first.id, BOOTSTRAP_OWNER_ID, {
+          name: 'Daily renamed',
+        });
       assert.equal(renamedFirst?.version, 2);
-      const renamed = await db.aiPromptProfiles.update(second.id, BOOTSTRAP_OWNER_ID, {
-        name: 'Ask renamed',
-      });
+      const renamed: Awaited<ReturnType<typeof db.aiPromptProfiles.update>> =
+        await db.aiPromptProfiles.update(second.id, BOOTSTRAP_OWNER_ID, {
+          name: 'Ask renamed',
+        });
       assert.equal(renamed?.version, 1);
       await db.aiPromptProfiles.setDefault(second.id, BOOTSTRAP_OWNER_ID);
       assert.equal((await db.aiPromptProfiles.getForOwner(second.id, BOOTSTRAP_OWNER_ID))?.version, 1);
@@ -58,34 +64,37 @@ describe('AiPromptProfilesRepo', () => {
         profileDir: '/tmp/profile-account',
       });
       await db.groups.upsertGroup('profile-account', 'profile-group', 'Profile Group');
-      const bot = await db.telegram.upsertTelegramBot({
+      const bot: { id: number } = await db.telegram.upsertTelegramBot({
         ownerUserId: BOOTSTRAP_OWNER_ID,
         label: 'Profile Bot',
         botToken: 'profile-bot-token',
       });
-      const scope = await db.aiPublications.setTelegramScope({
-        ownerUserId: BOOTSTRAP_OWNER_ID,
-        channelConfigId: bot.id,
-        telegramChatId: 'profile-chat',
-        accountId: 'profile-account',
-        groupId: 'profile-group',
-        promptProfileId: first.id,
-      });
+      const scope: Awaited<ReturnType<typeof db.aiPublications.setTelegramScope>> =
+        await db.aiPublications.setTelegramScope({
+          ownerUserId: BOOTSTRAP_OWNER_ID,
+          channelConfigId: bot.id,
+          telegramChatId: 'profile-chat',
+          accountId: 'profile-account',
+          groupId: 'profile-group',
+          promptProfileId: first.id,
+        });
       assert.equal(scope?.promptProfileId, first.id);
-      const schedule = await db.aiSummarySchedules.create({
-        ownerUserId: BOOTSTRAP_OWNER_ID,
-        accountId: 'profile-account',
-        groupId: 'profile-group',
-        timeZone: 'UTC',
-        scheduledTime: '00:10',
-        nextRunDate: '2099-01-01',
-        promptProfileId: first.id,
-      });
-      const otherProfile = await db.aiPromptProfiles.create({
-        ownerUserId: other,
-        name: 'Other Profile',
-        promptOverlay: 'other',
-      });
+      const schedule: Awaited<ReturnType<typeof db.aiSummarySchedules.create>> =
+        await db.aiSummarySchedules.create({
+          ownerUserId: BOOTSTRAP_OWNER_ID,
+          accountId: 'profile-account',
+          groupId: 'profile-group',
+          timeZone: 'UTC',
+          scheduledTime: '00:10',
+          nextRunDate: '2099-01-01',
+          promptProfileId: first.id,
+        });
+      const otherProfile: Awaited<ReturnType<typeof db.aiPromptProfiles.create>> =
+        await db.aiPromptProfiles.create({
+          ownerUserId: other,
+          name: 'Other Profile',
+          promptOverlay: 'other',
+        });
       await assert.rejects(
         () =>
           db.aiSummarySchedules.create({
@@ -106,15 +115,17 @@ describe('AiPromptProfilesRepo', () => {
           }),
         /prompt profile must be owned/u,
       );
-      const cleared = await db.aiSummarySchedules.updateForOwner(schedule.id, BOOTSTRAP_OWNER_ID, {
-        promptProfileId: null,
-      });
+      const cleared: Awaited<ReturnType<typeof db.aiSummarySchedules.updateForOwner>> =
+        await db.aiSummarySchedules.updateForOwner(schedule.id, BOOTSTRAP_OWNER_ID, {
+          promptProfileId: null,
+        });
       assert.equal(cleared?.promptProfileId, null);
-      const rebound = await db.aiSummarySchedules.updateForOwner(schedule.id, BOOTSTRAP_OWNER_ID, {
-        promptProfileId: first.id,
-      });
+      const rebound: Awaited<ReturnType<typeof db.aiSummarySchedules.updateForOwner>> =
+        await db.aiSummarySchedules.updateForOwner(schedule.id, BOOTSTRAP_OWNER_ID, {
+          promptProfileId: first.id,
+        });
       assert.equal(rebound?.promptProfileId, first.id);
-      const job = await db.aiAnalysisJobs.create({
+      const job: Awaited<ReturnType<typeof db.aiAnalysisJobs.create>> = await db.aiAnalysisJobs.create({
         ownerUserId: BOOTSTRAP_OWNER_ID,
         accountId: 'profile-account',
         groupId: 'profile-group',
@@ -139,7 +150,8 @@ describe('AiPromptProfilesRepo', () => {
           ?.promptProfileId,
         null,
       );
-      const snapshot = await db.aiAnalysisJobs.getForOwner(job.id, BOOTSTRAP_OWNER_ID);
+      const snapshot: Awaited<ReturnType<typeof db.aiAnalysisJobs.getForOwner>> =
+        await db.aiAnalysisJobs.getForOwner(job.id, BOOTSTRAP_OWNER_ID);
       assert.equal(snapshot?.promptProfileId, first.id);
       assert.equal(snapshot?.promptProfileName, first.name);
       assert.equal(snapshot?.summaryPrompt, 'effective profile focus');

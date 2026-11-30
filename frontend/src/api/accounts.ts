@@ -6,7 +6,7 @@ export async function listAccounts(): Promise<Account[]> {
   const accounts: Account[] = [];
   let cursor: string | null = null;
   do {
-    const params = new URLSearchParams({ limit: '500' });
+    const params: URLSearchParams = new URLSearchParams({ limit: '500' });
     if (cursor) params.set('cursor', cursor);
     const page = await fetchJson<{ accounts?: Account[]; nextCursor?: string | null }>(
       `/api/ui/accounts?${params}`,
@@ -20,7 +20,7 @@ export async function listAccounts(): Promise<Account[]> {
 export async function listManagedAccounts(
   state: 'active' | 'archived' | 'all' = 'all',
 ): Promise<ManagedAccount[]> {
-  const params = new URLSearchParams({ state });
+  const params: URLSearchParams = new URLSearchParams({ state });
   return (await fetchJson<{ accounts?: ManagedAccount[] }>(`/api/admin/accounts?${params}`)).accounts ?? [];
 }
 
@@ -33,7 +33,7 @@ export async function restoreAccount(accountId: string): Promise<void> {
 }
 
 export async function permanentlyDeleteAccount(accountId: string, deleteProfile = true): Promise<void> {
-  const params = new URLSearchParams({ deleteProfile: deleteProfile ? '1' : '0' });
+  const params: URLSearchParams = new URLSearchParams({ deleteProfile: deleteProfile ? '1' : '0' });
   await fetchJson(`/api/admin/accounts/${encodeURIComponent(accountId)}?${params}`, { method: 'DELETE' });
 }
 
@@ -48,7 +48,7 @@ export async function listAccountGroups(accountId: string, signal?: AbortSignal)
   const groups: Group[] = [];
   let cursor: string | null = null;
   do {
-    const params = new URLSearchParams({ accountId, limit: '1000' });
+    const params: URLSearchParams = new URLSearchParams({ accountId, limit: '1000' });
     if (cursor) params.set('cursor', cursor);
     const page = await fetchJson<{ groups?: Group[]; nextCursor?: string | null }>(
       `/api/ui/groups?${params}`,
@@ -104,8 +104,8 @@ export async function saveAccountOrder(accountIds: string[]): Promise<void> {
 
 /** Deletes collected messages for a whole account, or one group when given. */
 export async function deleteAccountMessages(accountId: string, groupId?: string | null): Promise<void> {
-  const base = `/api/admin/accounts/${encodeURIComponent(accountId)}/messages`;
-  const path = groupId ? `${base}?groupId=${encodeURIComponent(groupId)}` : base;
+  const base: string = `/api/admin/accounts/${encodeURIComponent(accountId)}/messages`;
+  const path: string = groupId ? `${base}?groupId=${encodeURIComponent(groupId)}` : base;
   await fetchJson(path, { method: 'DELETE' });
 }
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import type { AuthUser } from '../api/auth';
 import { formatTime } from '../utils/format';
 import { localizedError } from '../utils/api';
@@ -17,24 +17,26 @@ import {
 } from '../api/application-users';
 
 const props = defineProps<{ currentUser: AuthUser }>();
-const { t } = useI18n({ useScope: 'global' });
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 const users = ref<ManagedApplicationUser[]>([]);
-const selectedId = ref('');
-const loading = ref(true);
-const busy = ref(false);
-const error = ref('');
-const feedback = ref('');
+const selectedId = ref<string>('');
+const loading = ref<boolean>(true);
+const busy = ref<boolean>(false);
+const error = ref<string>('');
+const feedback = ref<string>('');
 
-const createUsername = ref('');
-const createPassword = ref('');
+const createUsername = ref<string>('');
+const createPassword = ref<string>('');
 const createRole = ref<ApplicationUserRole>('user');
-const editUsername = ref('');
+const editUsername = ref<string>('');
 const editRole = ref<ApplicationUserRole>('user');
 const editStatus = ref<'active' | 'disabled'>('active');
-const replacementPassword = ref('');
+const replacementPassword = ref<string>('');
 
-const selected = computed(() => users.value.find((user) => user.id === selectedId.value) ?? null);
-const editingSelf = computed(() => selected.value?.id === props.currentUser.id);
+const selected = computed<ManagedApplicationUser | null>(
+  () => users.value.find((user) => user.id === selectedId.value) ?? null,
+);
+const editingSelf = computed<boolean>(() => selected.value?.id === props.currentUser.id);
 
 watch(
   selected,
@@ -68,9 +70,9 @@ async function load(preferredId?: string): Promise<void> {
   error.value = '';
   try {
     users.value = await listApplicationUsers();
-    const next = preferredId ?? selectedId.value;
+    const next: string = preferredId ?? selectedId.value;
     selectedId.value = users.value.some((user) => user.id === next) ? next : (users.value[0]?.id ?? '');
-  } catch (cause) {
+  } catch (cause: unknown) {
     error.value = localizedError(cause);
   } finally {
     loading.value = false;
@@ -87,15 +89,17 @@ async function createUser(): Promise<void> {
       password: createPassword.value,
       role: createRole.value,
     });
-    const username = createUsername.value.trim().toLowerCase();
+    const username: string = createUsername.value.trim().toLowerCase();
     createUsername.value = '';
     createPassword.value = '';
     createRole.value = 'user';
     await load();
-    const created = users.value.find((user) => user.username === username);
+    const created: (typeof users.value)[number] | undefined = users.value.find(
+      (user) => user.username === username,
+    );
     if (created) selectedId.value = created.id;
     feedback.value = t('admin.ui.applicationUsers.created');
-  } catch (cause) {
+  } catch (cause: unknown) {
     error.value = localizedError(cause);
   } finally {
     busy.value = false;
@@ -114,7 +118,7 @@ async function saveUser(): Promise<void> {
     });
     await load(selected.value.id);
     feedback.value = t('admin.ui.applicationUsers.saved');
-  } catch (cause) {
+  } catch (cause: unknown) {
     error.value = localizedError(cause);
   } finally {
     busy.value = false;
@@ -136,7 +140,7 @@ async function resetPassword(): Promise<void> {
     replacementPassword.value = '';
     await load(selected.value.id);
     feedback.value = t('admin.ui.applicationUsers.passwordReset');
-  } catch (cause) {
+  } catch (cause: unknown) {
     error.value = localizedError(cause);
   } finally {
     busy.value = false;
@@ -157,7 +161,7 @@ async function revokeSessions(): Promise<void> {
     await revokeApplicationUserSessions(selected.value.id);
     await load(selected.value.id);
     feedback.value = t('admin.ui.applicationUsers.sessionsRevoked');
-  } catch (cause) {
+  } catch (cause: unknown) {
     error.value = localizedError(cause);
   } finally {
     busy.value = false;

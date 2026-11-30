@@ -9,6 +9,7 @@ import {
   watch,
   watchEffect,
   provide,
+  type Ref,
 } from 'vue';
 import { createOutbox, outboxKey } from '../composables/useOutbox';
 import { useI18n } from 'vue-i18n';
@@ -37,8 +38,9 @@ import { formatTime } from '../utils/format';
 import { buildSelectedMessageExport, type SelectedMessageExportFormat } from '../utils/message-export';
 import type { Account, Group, Message, ViewerEvent, SearchResult } from '../types';
 
-const { accounts, loadAccounts, handleAccountStatus, reorderAccounts } = useAccounts();
-const { groups, loadGroups, setTracked, reorderGroups } = useGroups();
+const { accounts, loadAccounts, handleAccountStatus, reorderAccounts }: ReturnType<typeof useAccounts> =
+  useAccounts();
+const { groups, loadGroups, setTracked, reorderGroups }: ReturnType<typeof useGroups> = useGroups();
 const {
   messages,
   newestId,
@@ -52,12 +54,14 @@ const {
   loadNewer,
   refreshQuotes,
   handleHistoryJobUpdate,
-} = useMessages();
-const outbox = createOutbox((id) => accounts.value.find((account) => account.accountId === id));
+}: ReturnType<typeof useMessages> = useMessages();
+const outbox: ReturnType<typeof createOutbox> = createOutbox((id) =>
+  accounts.value.find((account) => account.accountId === id),
+);
 provide(outboxKey, outbox);
 onUnmounted(outbox.dispose);
 watchEffect(() => outbox.reconcile(messages.value));
-const displayedMessages = computed(() => [
+const displayedMessages = computed<Message[]>(() => [
   ...messages.value,
   ...outbox.entries.filter(
     (entry) => entry.accountId === activeAccountId.value && entry.groupId === activeGroupId.value,
@@ -70,8 +74,8 @@ watch(
   },
 );
 
-const { lightboxUrl, closeLightbox } = useLightbox();
-const { t } = useI18n({ useScope: 'global' });
+const { lightboxUrl, closeLightbox }: ReturnType<typeof useLightbox> = useLightbox();
+const { t }: import('vue-i18n').Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 
 const activeAccountId = ref<string | null>(null);
 const activeGroupId = ref<string | null>(null);
@@ -81,12 +85,12 @@ const replyToMessage = ref<Message | null>(null);
 // pane. While the user is typing, SearchBox owns the dropdown query and this
 // separate value keeps realtime/history loading from treating stale pane data
 // as the new search results before Enter is pressed.
-const searchQuery = ref('');
-const pendingSearchQuery = ref('');
-const errorMsg = ref('');
-const accountRailCollapsed = ref(false);
+const searchQuery = ref<string>('');
+const pendingSearchQuery = ref<string>('');
+const errorMsg = ref<string>('');
+const accountRailCollapsed = ref<boolean>(false);
 const mobileNav = ref<'accounts' | 'groups' | null>(null);
-const aiPanelOpen = ref(false);
+const aiPanelOpen = ref<boolean>(false);
 const mainGridRef = ref<HTMLElement | null>(null);
 const {
   desktopCollapsed: aiPanelCollapsed,
@@ -101,15 +105,17 @@ const {
   resetWidth,
   resizeWithKeyboard,
   toggleDesktop,
-} = useAiPanelLayout(mainGridRef);
-const aiPanelExpanded = computed(() => (isNarrow.value ? aiPanelOpen.value : !aiPanelCollapsed.value));
+}: ReturnType<typeof useAiPanelLayout> = useAiPanelLayout(mainGridRef);
+const aiPanelExpanded = computed<boolean>(() =>
+  isNarrow.value ? aiPanelOpen.value : !aiPanelCollapsed.value,
+);
 watch(isNarrow, () => {
   aiPanelOpen.value = false;
 });
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
-let accountLoadGen = 0;
+let accountLoadGen: number = 0;
 // Date lookups resolve before fetchWindow starts, so the message loader cannot discard them.
-let dateJumpGeneration = 0;
+let dateJumpGeneration: number = 0;
 watch(
   [activeAccountId, activeGroupId, focusMessageId, searchQuery, pendingSearchQuery],
   () => {
@@ -121,10 +127,10 @@ const messageListRef = ref<InstanceType<typeof MessageList> | null>(null);
 const topBarRef = ref<InstanceType<typeof TopBar> | null>(null);
 const aiPanelRef = ref<InstanceType<typeof AiPanel> | null>(null);
 const composerRef = ref<InstanceType<typeof Composer> | null>(null);
-const selectionMode = ref(false);
-const selectedMessageIds = ref(new Set<string>());
+const selectionMode = ref<boolean>(false);
+const selectedMessageIds: Ref<Set<string>> = ref(new Set<string>());
 const exportFormat = ref<SelectedMessageExportFormat>('csv');
-const selectedMessages = computed(() =>
+const selectedMessages = computed<Message[]>(() =>
   messages.value.filter(
     (message) => !message.delivery && selectedMessageIds.value.has(String(message.messageId)),
   ),
@@ -143,8 +149,8 @@ function toggleMessageSelection(message: Message): void {
   )
     return;
   selectionMode.value = true;
-  const ids = new Set(selectedMessageIds.value);
-  const id = String(message.messageId);
+  const ids: Set<string> = new Set(selectedMessageIds.value);
+  const id: string = String(message.messageId);
   if (ids.has(id)) ids.delete(id);
   else ids.add(id);
   selectedMessageIds.value = ids;
@@ -158,7 +164,7 @@ function selectLoadedMessages(): void {
 
 function exportSelectedMessages(format: SelectedMessageExportFormat = exportFormat.value): void {
   if (!selectedMessages.value.length) return;
-  const artifact = buildSelectedMessageExport(
+  const artifact: ReturnType<typeof buildSelectedMessageExport> = buildSelectedMessageExport(
     selectedMessages.value,
     format,
     {
@@ -171,10 +177,8 @@ function exportSelectedMessages(format: SelectedMessageExportFormat = exportForm
     },
     formatTime,
   );
-  const filename = `messages_${activeGroupId.value}_selected_${selectedMessages.value.length}`.replace(
-    /[^\w.-]/gu,
-    '_',
-  );
+  const filename: string =
+    `messages_${activeGroupId.value}_selected_${selectedMessages.value.length}`.replace(/[^\w.-]/gu, '_');
   downloadBlob(new Blob([artifact.body], { type: artifact.contentType }), `${filename}.${format}`);
 }
 
@@ -188,7 +192,7 @@ watch(
 );
 // Replaced search/context windows cannot leave invisible messages selected.
 watch(messages, (incoming) => {
-  const available = new Set(incoming.map((message) => String(message.messageId)));
+  const available: Set<string> = new Set(incoming.map((message) => String(message.messageId)));
   selectedMessageIds.value = new Set([...selectedMessageIds.value].filter((id) => available.has(id)));
 });
 
@@ -203,27 +207,27 @@ watch(
     ...outbox.entries.map((entry) => entry.confirmedMessageId ?? ''),
   ],
   (_value, _old, onCleanup) => {
-    const accountId = activeAccountId.value,
-      groupId = activeGroupId.value;
+    const accountId: string | null = activeAccountId.value,
+      groupId: string | null = activeGroupId.value;
     if (!accountId || !groupId || searchQuery.value || pendingSearchQuery.value) return;
-    const ids = outbox.entries
+    const ids: string[] = outbox.entries
       .filter((e) => e.accountId === accountId && e.groupId === groupId)
       .flatMap((e) => (e.confirmedMessageId ? [e.confirmedMessageId] : []));
     if (!ids.length) return;
-    let cancelled = false;
+    let cancelled: boolean = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     onCleanup(() => {
       cancelled = true;
       clearTimeout(timer);
     });
-    const delays = [0, 2000, 4000, 8000, 16000, 30000];
+    const delays: number[] = [0, 2000, 4000, 8000, 16000, 30000];
     const synchronized = new Set<string>();
     async function reconcile(attempt: number) {
       for (const messageId of ids) {
         if (cancelled) return;
         if (synchronized.has(messageId)) continue;
         try {
-          const records = await messageContext(
+          const records: Message[] = await messageContext(
             new URLSearchParams({
               accountId: accountId!,
               groupId: groupId!,
@@ -233,7 +237,7 @@ watch(
             }),
           );
           if (cancelled) return;
-          const exact = records.filter(
+          const exact: Message[] = records.filter(
             (m) => m.messageId === messageId && m.accountId === accountId && m.groupId === groupId,
           );
           if (exact.length) {
@@ -282,7 +286,7 @@ const activeGroup = computed<Group | undefined>(() =>
   groups.value.find((g) => g.groupId === activeGroupId.value),
 );
 
-const readPosition = useGroupReading({
+const readPosition: ReturnType<typeof useGroupReading> = useGroupReading({
   activeGroup,
   groups,
   initialLoading,
@@ -297,10 +301,10 @@ const readPosition = useGroupReading({
   report: (error) => setHint(localizedError(error)),
 });
 
-const topbarTitle = computed(() => activeGroup.value?.name ?? t('viewer.selectGroup'));
-const topbarMeta = computed(() => {
-  const acc = activeAccount.value;
-  const grp = activeGroup.value;
+const topbarTitle = computed<string>(() => activeGroup.value?.name ?? t('viewer.selectGroup'));
+const topbarMeta = computed<string>(() => {
+  const acc: Account | undefined = activeAccount.value;
+  const grp: Group | undefined = activeGroup.value;
   if (!acc || !grp) return '';
   return `${acc.screenName ?? acc.label ?? acc.accountId} · ${t('viewer.messageCount', { count: grp.messageCount ?? 0 })}`;
 });
@@ -309,10 +313,10 @@ function syncToUrl(): void {
   syncUrlToState(activeAccountId.value, activeGroupId.value, focusMessageId.value);
 }
 
-const browsingContext = ref(false);
+const browsingContext = ref<boolean>(false);
 async function loadMessages(options: { focusSearch?: SearchResult['search'] } = {}): Promise<void> {
-  const accountId = activeAccountId.value;
-  const groupId = activeGroupId.value;
+  const accountId: string | null = activeAccountId.value;
+  const groupId: string | null = activeGroupId.value;
   if (!accountId || !groupId) return;
   browsingContext.value = Boolean(focusMessageId.value || searchQuery.value);
   await fetchWindow(accountId, groupId, {
@@ -345,7 +349,7 @@ function clearSearchState(clearInput = true): void {
 }
 
 async function selectAccount(accountId: string): Promise<void> {
-  const gen = ++accountLoadGen;
+  const gen: number = ++accountLoadGen;
   activeAccountId.value = accountId;
   activeGroupId.value = null;
   clearSearchState();
@@ -383,7 +387,7 @@ async function onReturnToLatest(): Promise<void> {
 async function onSetTracked(groupId: string, tracked: boolean): Promise<void> {
   if (!activeAccountId.value) return;
   await setTracked(activeAccountId.value, groupId, tracked);
-  const savedGroupId = activeGroupId.value;
+  const savedGroupId: string | null = activeGroupId.value;
   await refreshAccounts();
   // refreshAccounts may reassign activeGroupId if the group was removed;
   // restore the original selection when the group is still present.
@@ -394,16 +398,16 @@ async function onSetTracked(groupId: string, tracked: boolean): Promise<void> {
 }
 
 async function onReorderGroups(groupIds: string[]): Promise<void> {
-  const accountId = activeAccountId.value;
+  const accountId: string | null = activeAccountId.value;
   if (!accountId) return;
-  const selectedGroupId = activeGroupId.value;
+  const selectedGroupId: string | null = activeGroupId.value;
   try {
     await reorderGroups(accountId, groupIds);
     if (selectedGroupId && groups.value.some((group) => group.groupId === selectedGroupId)) {
       activeGroupId.value = selectedGroupId;
     }
     syncToUrl();
-  } catch (error) {
+  } catch (error: unknown) {
     setHint(t('viewer.groupOrderFailed', { error: localizedError(error) }));
   }
 }
@@ -412,21 +416,21 @@ async function onReorderAccounts(accountIds: string[]): Promise<void> {
   try {
     await reorderAccounts(accountIds);
     syncToUrl();
-  } catch (error) {
+  } catch (error: unknown) {
     setHint(t('viewer.accountOrderFailed', { error: localizedError(error) }));
   }
 }
 
 async function onLoadOlder(): Promise<void> {
-  const accountId = activeAccountId.value;
-  const groupId = activeGroupId.value;
+  const accountId: string | null = activeAccountId.value;
+  const groupId: string | null = activeGroupId.value;
   if (!accountId || !groupId) return;
   await loadOlder(accountId, groupId);
 }
 
 async function onLoadNewer(forceBottom = false): Promise<void> {
-  const accountId = activeAccountId.value;
-  const groupId = activeGroupId.value;
+  const accountId: string | null = activeAccountId.value;
+  const groupId: string | null = activeGroupId.value;
   if (!accountId || !groupId || searchQuery.value || pendingSearchQuery.value) return;
   if (forceBottom) messageListRef.value?.stickToBottom();
   await loadNewer(accountId, groupId);
@@ -478,7 +482,7 @@ async function onNavigateSearch(result: SearchResult): Promise<void> {
 }
 
 function onSearchQueryChange(q: string): void {
-  const trimmed = q.trim();
+  const trimmed: string = q.trim();
   if (trimmed) {
     // Typing only drives the SearchBox dropdown. The potentially expensive
     // full message page is loaded by onSearchQuerySubmit after Enter.
@@ -498,14 +502,14 @@ function onSearchQueryChange(q: string): void {
     reset();
     try {
       await loadMessages();
-    } catch (error) {
+    } catch (error: unknown) {
       setHint(localizedError(error));
     }
   }, 250);
 }
 
 async function onSearchQuerySubmit(q: string): Promise<void> {
-  const trimmed = q.trim();
+  const trimmed: string = q.trim();
   if (!trimmed) return;
   pendingSearchQuery.value = '';
   searchQuery.value = q;
@@ -520,27 +524,27 @@ async function onSearchQuerySubmit(q: string): Promise<void> {
   reset();
   try {
     await loadMessages();
-  } catch (error) {
+  } catch (error: unknown) {
     setHint(localizedError(error), 0);
   }
 }
 
 async function onJumpToDate(date: string): Promise<void> {
-  const generation = ++dateJumpGeneration;
-  const accountId = activeAccountId.value;
-  const groupId = activeGroupId.value;
+  const generation: number = ++dateJumpGeneration;
+  const accountId: string | null = activeAccountId.value;
+  const groupId: string | null = activeGroupId.value;
   if (!accountId || !groupId) return;
 
-  const match = date.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const match: RegExpMatchArray | null = date.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!match) {
     setHint(t('viewer.invalidDate'));
     return;
   }
-  const year = Number(match[1]);
-  const monthIndex = Number(match[2]) - 1;
-  const day = Number(match[3]);
-  const normalizedDate = `${year.toString().padStart(4, '0')}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-  const params = new URLSearchParams({
+  const year: number = Number(match[1]);
+  const monthIndex: number = Number(match[2]) - 1;
+  const day: number = Number(match[3]);
+  const normalizedDate: string = `${year.toString().padStart(4, '0')}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const params: URLSearchParams = new URLSearchParams({
     accountId,
     groupId,
     from: normalizedDate,
@@ -549,7 +553,7 @@ async function onJumpToDate(date: string): Promise<void> {
   let messageId: string | null;
   try {
     messageId = await jumpToMessage(params);
-  } catch (error) {
+  } catch (error: unknown) {
     if (generation !== dateJumpGeneration) return;
     setHint(
       t('viewer.jumpFailed', {
@@ -570,8 +574,8 @@ async function onJumpToDate(date: string): Promise<void> {
 }
 
 async function onJumpToMessageId(messageId: string): Promise<void> {
-  const accountId = activeAccountId.value;
-  const groupId = activeGroupId.value;
+  const accountId: string | null = activeAccountId.value;
+  const groupId: string | null = activeGroupId.value;
   if (!accountId || !groupId) return;
   if (!/^\d+$/u.test(messageId)) {
     setHint(t('viewer.invalidMessageId'));
@@ -583,7 +587,7 @@ async function onJumpToMessageId(messageId: string): Promise<void> {
   reset();
   try {
     await loadMessages();
-  } catch (error) {
+  } catch (error: unknown) {
     focusMessageId.value = null;
     syncToUrl();
     setHint(t('viewer.messageNotFound', { error: localizedError(error) }));
@@ -618,8 +622,16 @@ function closeContextMenu(): void {
 }
 
 function onContextMenuSelect(id: string): void {
-  const menu = contextMenu.value;
-  const item = menu?.items.find((candidate) => candidate.id === id);
+  const menu: typeof contextMenu.value = contextMenu.value;
+  const item:
+    | {
+        id: string;
+        label: string;
+        disabled?: boolean | undefined;
+        danger?: boolean | undefined;
+        action: () => void | Promise<void>;
+      }
+    | undefined = menu?.items.find((candidate) => candidate.id === id);
   closeContextMenu();
   if (!item || item.disabled) return;
   Promise.resolve(item.action()).catch((error) => {
@@ -628,7 +640,7 @@ function onContextMenuSelect(id: string): void {
 }
 
 function onGroupContextMenu(event: MouseEvent, group: Group): void {
-  const tracked = Boolean(Number(group.tracked));
+  const tracked: boolean = Boolean(Number(group.tracked));
   openContextMenu(event, [
     { id: 'open-group', label: t('viewer.openGroup'), action: () => selectGroup(group.groupId) },
     {
@@ -667,8 +679,8 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
   }
   // Selection must be captured now: clicking a menu item collapses it.
   // The copy uses the raw selection (trim only gates whether the item shows).
-  const selection = window.getSelection();
-  const selectedText = selection ? selection.toString() : '';
+  const selection: Selection | null = window.getSelection();
+  const selectedText: string = selection ? selection.toString() : '';
   if (selectedText.trim()) {
     items.push({
       id: 'copy-selected-text',
@@ -686,15 +698,15 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
       id: 'reply-to-message',
       label: t('viewer.replyToMessage'),
       action: async () => {
-        const accountId = message.accountId;
-        const groupId = message.groupId;
+        const accountId: string = message.accountId;
+        const groupId: string = message.groupId;
         const sameScope = (): boolean =>
           activeAccountId.value === accountId && activeGroupId.value === groupId;
-        let replyTarget = message;
-        const hasRawContent = typeof message.rawJson?.content === 'string';
+        let replyTarget: Message = message;
+        const hasRawContent: boolean = typeof message.rawJson?.content === 'string';
         if (message.quote && !hasRawContent) {
           try {
-            const params = new URLSearchParams({
+            const params: URLSearchParams = new URLSearchParams({
               accountId,
               groupId,
               messageId: String(message.messageId),
@@ -702,8 +714,8 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
               after: '0',
               raw: '1',
             });
-            const context = await messageContext(params);
-            const fetched = context.find(
+            const context: Message[] = await messageContext(params);
+            const fetched: Message | undefined = context.find(
               (candidate) => String(candidate.messageId) === String(message.messageId),
             );
             if (fetched) replyTarget = { ...message, ...fetched };
@@ -719,8 +731,8 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
       },
     },
   );
-  const senderName = message.senderName?.trim();
-  const inComposerGroup = () =>
+  const senderName: string | undefined = message.senderName?.trim();
+  const inComposerGroup = (): boolean =>
     message.accountId === activeAccountId.value && message.groupId === activeGroupId.value;
   if (senderName && message.senderUid && inComposerGroup()) {
     items.push({
@@ -741,7 +753,7 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
           await recallMessage(message.accountId, message.groupId, String(message.messageId));
           setHint(t('viewer.recallSuccess'));
           await onLoadNewer(false);
-        } catch (error) {
+        } catch (error: unknown) {
           setHint(t('viewer.recallFailed', { error: localizedError(error) }));
         }
       },
@@ -777,7 +789,7 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
 function isTypingTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   if (!el) return false;
-  const tag = el.tagName;
+  const tag: string = el.tagName;
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
 }
 
@@ -804,7 +816,7 @@ function onGlobalKeydown(event: KeyboardEvent): void {
 }
 
 async function initializeViewer(): Promise<void> {
-  const { accountId, groupId, messageId } = readUrlState();
+  const { accountId, groupId, messageId }: ReturnType<typeof readUrlState> = readUrlState();
   if (accountId) activeAccountId.value = accountId;
   if (groupId) activeGroupId.value = groupId;
   if (messageId) focusMessageId.value = messageId;
@@ -816,13 +828,13 @@ async function loadViewer(): Promise<void> {
   errorMsg.value = '';
   try {
     await initializeViewer();
-  } catch (error) {
+  } catch (error: unknown) {
     errorMsg.value = localizedError(error);
   }
 }
 
-let catchUpPending = false;
-let catchUpRunning = false;
+let catchUpPending: boolean = false;
+let catchUpRunning: boolean = false;
 async function catchUpMessages(): Promise<void> {
   if (browsingContext.value) return;
   catchUpPending = true;
@@ -843,7 +855,7 @@ watch(initialLoading, (loading) => {
   if (!loading && catchUpPending) void catchUpMessages();
 });
 
-const liveUpdates = useWebSocket(
+const liveUpdates: ReturnType<typeof useWebSocket> = useWebSocket(
   (event: ViewerEvent) => {
     if (event.type === 'account-status') {
       handleAccountStatus(event);
@@ -852,11 +864,15 @@ const liveUpdates = useWebSocket(
     if (event.accountId !== activeAccountId.value || event.type === 'task-updated') return;
     if (event.type === 'history-job-updated') {
       if (event.groupId !== activeGroupId.value) return;
-      const outcome = handleHistoryJobUpdate(event, event.accountId, event.groupId);
+      const outcome: ReturnType<typeof handleHistoryJobUpdate> = handleHistoryJobUpdate(
+        event,
+        event.accountId,
+        event.groupId,
+      );
       if (outcome.shouldRefresh) void onLoadOlder();
       return;
     }
-    const group = groups.value.find((g) => g.groupId === event.groupId);
+    const group: Group | undefined = groups.value.find((g) => g.groupId === event.groupId);
     if (group && event.unreadCount !== undefined)
       readPosition.apply(group, event, event.source === 'read-position');
     if (event.source === 'read-position') return;
@@ -869,7 +885,7 @@ const liveUpdates = useWebSocket(
     if (event.groupId !== activeGroupId.value || event.source === 'history-job') return;
     if (event.source === 'quote-repair') void refreshQuotes();
     if (searchQuery.value || pendingSearchQuery.value) return;
-    const delta = event.window;
+    const delta: typeof event.window = event.window;
     if (
       !initialLoading.value &&
       !catchUpRunning &&
@@ -938,13 +954,19 @@ function onSummarizeUnread(): void {
 }
 
 async function markSummaryRead(id: string): Promise<void> {
-  const group = activeGroup.value;
+  const group: Group | undefined = activeGroup.value;
   if (!group) return;
   try {
-    const state = await markGroupRead(group.accountId, group.groupId, id);
-    const current = groups.value.find((g) => g.accountId === group.accountId && g.groupId === group.groupId);
+    const state: Awaited<ReturnType<typeof markGroupRead>> = await markGroupRead(
+      group.accountId,
+      group.groupId,
+      id,
+    );
+    const current: Group | undefined = groups.value.find(
+      (g) => g.accountId === group.accountId && g.groupId === group.groupId,
+    );
     if (current) readPosition.apply(current, state);
-  } catch (error) {
+  } catch (error: unknown) {
     setHint(localizedError(error));
   }
 }

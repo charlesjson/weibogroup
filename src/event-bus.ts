@@ -17,7 +17,7 @@ export interface EventSubscriber {
 }
 
 function createRedis(url: string, onError?: (message: string) => void): RedisClientType {
-  const client = createClient({
+  const client: RedisClientType<{}, {}, {}, 3, {}> = createClient({
     url,
     socket: {
       reconnectStrategy(retries) {
@@ -56,15 +56,15 @@ export async function createEventPublisher(
     };
   }
 
-  let closing = false;
-  const client = createRedis(config.redisUrl, (msg) => {
+  let closing: boolean = false;
+  const client: RedisClientType = createRedis(config.redisUrl, (msg) => {
     if (!closing) onStatus?.(`event publisher ${msg}`);
   });
 
   try {
     await connectWithTimeout(client, config.redisConnectTimeoutMs);
     onStatus?.(`event publisher connected to ${config.redisUrl}`);
-  } catch (error) {
+  } catch (error: unknown) {
     onStatus?.(`event publisher disabled: ${error instanceof Error ? error.message : String(error)}`);
     closing = true;
     client.destroy();
@@ -80,7 +80,7 @@ export async function createEventPublisher(
     if (!client.isOpen) return;
     try {
       await client.publish(config.redisChannel, JSON.stringify(event));
-    } catch (error) {
+    } catch (error: unknown) {
       onStatus?.(
         `event publisher ${label} failed: ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -114,8 +114,8 @@ export async function createEventSubscriber(
     return { available: false, async close() {} };
   }
 
-  let closing = false;
-  const client = createRedis(config.redisUrl, (msg) => {
+  let closing: boolean = false;
+  const client: RedisClientType = createRedis(config.redisUrl, (msg) => {
     if (!closing) onStatus?.(`event subscriber ${msg}`);
   });
 
@@ -136,7 +136,7 @@ export async function createEventSubscriber(
         )
           onEvent(payload);
         if (payload?.type === 'account-status' && payload.accountId) onEvent(payload);
-      } catch (error) {
+      } catch (error: unknown) {
         onStatus?.(
           `event subscriber payload error: ${error instanceof Error ? error.message : String(error)}`,
         );
@@ -150,7 +150,7 @@ export async function createEventSubscriber(
         if (client.isOpen) await client.quit().catch(() => undefined);
       },
     };
-  } catch (error) {
+  } catch (error: unknown) {
     onStatus?.(`event subscriber disabled: ${error instanceof Error ? error.message : String(error)}`);
     closing = true;
     client.destroy();

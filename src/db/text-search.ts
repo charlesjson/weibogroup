@@ -11,14 +11,14 @@ export function senderBigrams(name: AnyPgColumn, uid: AnyPgColumn): SQL {
  * instead of making GIN visit every entry and then fetch the message heap. */
 export function literalSenderCondition(column: AnyPgColumn, term: string): SQL {
   if (!/[\p{L}\p{N}]{3}/u.test(term)) return sql`strpos(${column}, ${term}) > 0`;
-  const pattern = `%${term.replace(/[%_\\]/g, '\\$&')}%`;
+  const pattern: string = `%${term.replace(/[%_\\]/g, '\\$&')}%`;
   return sql`${column} LIKE ${pattern} ESCAPE '\\'`;
 }
 
 /** Exact content-only substring search, with a short-literal GIN prefilter. */
 export function literalContentCondition(column: AnyPgColumn, term: string): SQL {
-  const pattern = `%${term.replace(/[%_\\]/g, '\\$&')}%`;
-  const exact = sql`${column} LIKE ${pattern} ESCAPE '\\'`;
+  const pattern: string = `%${term.replace(/[%_\\]/g, '\\$&')}%`;
+  const exact: SQL<unknown> = sql`${column} LIKE ${pattern} ESCAPE '\\'`;
   // pg_trgm remains effective for longer literals. PostgreSQL splits text by
   // Unicode character, so count code points rather than UTF-16 code units.
   if (Array.from(term).length !== 2) return exact;

@@ -6,10 +6,12 @@ async function panelWidth(page: Page): Promise<number> {
 }
 
 async function dragDivider(page: Page, distance: number): Promise<void> {
-  const divider = await page.getByRole('separator', { name: '调整 AI 助手宽度' }).boundingBox();
+  const divider: { x: number; y: number; width: number; height: number } | null = await page
+    .getByRole('separator', { name: '调整 AI 助手宽度' })
+    .boundingBox();
   expect(divider).not.toBeNull();
-  const x = divider!.x + divider!.width / 2;
-  const y = divider!.y + divider!.height / 2;
+  const x: number = divider!.x + divider!.width / 2;
+  const y: number = divider!.y + divider!.height / 2;
   await page.mouse.move(x, y);
   await page.mouse.down();
   await page.mouse.move(x - distance, y, { steps: 8 });
@@ -42,7 +44,9 @@ test.beforeEach(async ({ page }) => {
 
 test('collapses the desktop assistant and expands it without losing the question draft', async ({ page }) => {
   await page.locator('#ai-question').fill('保留这段提问草稿');
-  const originalChatWidth = await page.locator('.message-column').evaluate((element) => element.clientWidth);
+  const originalChatWidth: number = await page
+    .locator('.message-column')
+    .evaluate((element) => element.clientWidth);
   await page.locator('.ai-panel-collapse').click();
   await expect(page.locator('.ai-panel')).not.toBeVisible();
   await expect(page.locator('.ai-toggle-btn')).toHaveAttribute('aria-expanded', 'false');
@@ -87,7 +91,9 @@ test('bounds resizing and adapts to a smaller window without losing the preferre
 });
 
 test('supports keyboard resizing and localizes the controls', async ({ page }) => {
-  const divider = page.getByRole('separator', { name: '调整 AI 助手宽度' });
+  const divider: ReturnType<typeof page.getByRole> = page.getByRole('separator', {
+    name: '调整 AI 助手宽度',
+  });
   await divider.focus();
   await divider.press('ArrowLeft');
   await expect.poll(() => panelWidth(page)).toBe(376);

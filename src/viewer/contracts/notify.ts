@@ -207,7 +207,8 @@ const channelBodyProperties = {
   remarks: { type: 'string' },
   locale: { type: 'string', enum: ['zh-CN', 'en'] },
 } as const;
-const { platform: _channelPlatformSchema, ...channelPatchProperties } = channelBodyProperties;
+const { platform: _channelPlatformSchema, ...channelPatchProperties }: typeof channelBodyProperties =
+  channelBodyProperties;
 
 const targetBodyProperties = {
   platform: { type: 'string', enum: NOTIFY_PLATFORMS },
@@ -225,7 +226,7 @@ const {
   channelConfigId: _targetChannelConfigSchema,
   channelId: _targetChannelSchema,
   ...targetPatchProperties
-} = targetBodyProperties;
+}: typeof targetBodyProperties = targetBodyProperties;
 
 const grantBodyProperties = {
   platform: { type: 'string', enum: NOTIFY_PLATFORMS },
@@ -246,7 +247,7 @@ const {
   chatId: _grantChatSchema,
   userId: _grantUserSchema,
   ...grantPatchProperties
-} = grantBodyProperties;
+}: typeof grantBodyProperties = grantBodyProperties;
 
 // AJV owns transport-level coercion and primitive validation. Flexible rule
 // arrays/strings are deliberately parsed by notify/rule-intake.ts instead.
@@ -301,12 +302,12 @@ export const listChannelsContract = defineRouteContract({
       properties: { platform: platformQueryProperty },
     },
   },
-});
+}) satisfies RouteContract;
 export const createChannelContract = defineRouteContract({
   method: 'POST',
   path: '/api/admin/channels',
   schema: { body: { type: 'object', additionalProperties: false, properties: channelBodyProperties } },
-});
+}) satisfies RouteContract;
 export const updateChannelContract = defineRouteContract({
   method: 'PATCH',
   path: '/api/admin/channels/:platform/:id',
@@ -314,12 +315,12 @@ export const updateChannelContract = defineRouteContract({
     params: channelParamsSchema,
     body: { type: 'object', additionalProperties: false, properties: channelPatchProperties },
   },
-});
+}) satisfies RouteContract;
 export const deleteChannelContract = defineRouteContract({
   method: 'DELETE',
   path: '/api/admin/channels/:platform/:id',
   schema: { params: channelParamsSchema },
-});
+}) satisfies RouteContract;
 export const testChannelContract = defineRouteContract({
   method: 'POST',
   path: '/api/admin/channels/:platform/:id/test',
@@ -330,7 +331,7 @@ export const testChannelContract = defineRouteContract({
       properties: { platform: { type: 'string' }, id: idSchema },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const listTargetsContract = defineRouteContract({
   method: 'GET',
@@ -347,7 +348,7 @@ export const listTargetsContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 export const createTargetContract = defineRouteContract({
   method: 'POST',
   path: '/api/admin/targets',
@@ -360,7 +361,7 @@ export const createTargetContract = defineRouteContract({
       properties: targetBodyProperties,
     },
   },
-});
+}) satisfies RouteContract;
 export const updateTargetContract = defineRouteContract({
   method: 'PATCH',
   path: '/api/admin/targets/:id',
@@ -368,17 +369,17 @@ export const updateTargetContract = defineRouteContract({
     params: idParamsSchema,
     body: { type: 'object', additionalProperties: false, properties: targetPatchProperties },
   },
-});
+}) satisfies RouteContract;
 export const deleteTargetContract = defineRouteContract({
   method: 'DELETE',
   path: '/api/admin/targets/:id',
   schema: { params: idParamsSchema },
-});
+}) satisfies RouteContract;
 export const parseTargetsContract = defineRouteContract({
   method: 'POST',
   path: '/api/admin/targets/parse',
   schema: { body: {} },
-});
+}) satisfies RouteContract;
 
 export const listWhitelistContract = defineRouteContract({
   method: 'GET',
@@ -396,7 +397,7 @@ export const listWhitelistContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 export const createWhitelistGrantContract = defineRouteContract({
   method: 'POST',
   path: '/api/admin/whitelist',
@@ -409,7 +410,7 @@ export const createWhitelistGrantContract = defineRouteContract({
       properties: grantBodyProperties,
     },
   },
-});
+}) satisfies RouteContract;
 export const updateWhitelistGrantContract = defineRouteContract({
   method: 'PATCH',
   path: '/api/admin/whitelist/:id',
@@ -417,33 +418,33 @@ export const updateWhitelistGrantContract = defineRouteContract({
     params: idParamsSchema,
     body: { type: 'object', additionalProperties: false, properties: grantPatchProperties },
   },
-});
+}) satisfies RouteContract;
 export const deleteWhitelistGrantContract = defineRouteContract({
   method: 'DELETE',
   path: '/api/admin/whitelist/:id',
   schema: { params: idParamsSchema },
-});
+}) satisfies RouteContract;
 export const getWhitelistOverviewContract = defineRouteContract({
   method: 'GET',
   path: '/api/admin/whitelist/:id/overview',
   schema: { params: idParamsSchema, querystring: emptyQuerySchema },
-});
+}) satisfies RouteContract;
 
 export const listAuthCodesContract = defineRouteContract({
   method: 'GET',
   path: '/api/admin/auth-codes',
   schema: { querystring: emptyQuerySchema },
-});
+}) satisfies RouteContract;
 export const createAuthCodeContract = defineRouteContract({
   method: 'POST',
   path: '/api/admin/auth-codes',
   schema: { body: {} },
-});
+}) satisfies RouteContract;
 export const deleteAuthCodeContract = defineRouteContract({
   method: 'DELETE',
   path: '/api/admin/auth-codes/:id',
   schema: { params: idParamsSchema },
-});
+}) satisfies RouteContract;
 
 export const listRulesContract = defineRouteContract({
   method: 'GET',
@@ -462,32 +463,32 @@ export const listRulesContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 export const createRuleContract = defineRouteContract({
   method: 'POST',
   path: '/api/admin/rules',
   schema: { body: createRuleBodySchema },
-});
+}) satisfies RouteContract;
 export const updateRuleContract = defineRouteContract({
   method: 'PATCH',
   path: '/api/admin/rules/:id',
   schema: { params: idParamsSchema, body: updateRuleBodySchema },
-});
+}) satisfies RouteContract;
 export const deleteRuleContract = defineRouteContract({
   method: 'DELETE',
   path: '/api/admin/rules/:id',
   schema: { params: idParamsSchema },
-});
+}) satisfies RouteContract;
 export const batchRulesContract = defineRouteContract({
   method: 'POST',
   path: '/api/admin/rules/batch',
   schema: { body: {} },
-});
+}) satisfies RouteContract;
 export const importRulesContract = defineRouteContract({
   method: 'POST',
   path: '/api/admin/rules/import',
   schema: { body: {} },
-});
+}) satisfies RouteContract;
 export const listRuleHitsContract = defineRouteContract({
   method: 'GET',
   path: '/api/admin/rules/:id/hits',
@@ -499,15 +500,17 @@ export const listRuleHitsContract = defineRouteContract({
       properties: { limit: { type: 'integer', minimum: 1, maximum: 100, default: 20 } },
     },
   },
-});
+}) satisfies RouteContract;
 
 function notifyStatsContract(path: string): RouteContract {
   return defineRouteContract({ method: 'GET', path, schema: { querystring: notifyStatsQuerySchema } });
 }
-export const getNotifyOverviewContract = notifyStatsContract('/api/admin/stats/overview');
-export const getNotifyStatsByChatContract = notifyStatsContract('/api/admin/stats/by-chat');
-export const getNotifyStatsByRuleContract = notifyStatsContract('/api/admin/stats/by-rule');
-export const getNotifyStatsByKeywordContract = notifyStatsContract('/api/admin/stats/by-keyword');
+export const getNotifyOverviewContract: RouteContract = notifyStatsContract('/api/admin/stats/overview');
+export const getNotifyStatsByChatContract: RouteContract = notifyStatsContract('/api/admin/stats/by-chat');
+export const getNotifyStatsByRuleContract: RouteContract = notifyStatsContract('/api/admin/stats/by-rule');
+export const getNotifyStatsByKeywordContract: RouteContract = notifyStatsContract(
+  '/api/admin/stats/by-keyword',
+);
 
 export const listPushJobsContract = defineRouteContract({
   method: 'GET',
@@ -527,7 +530,7 @@ export const listPushJobsContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 export const listActivityLogsContract = defineRouteContract({
   method: 'GET',
   path: '/api/admin/activity-logs',
@@ -546,7 +549,7 @@ export const listActivityLogsContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const notifyContracts = [
   listChannelsContract,

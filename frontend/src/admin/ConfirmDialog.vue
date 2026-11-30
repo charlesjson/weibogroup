@@ -1,18 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import ModalDialog from './ModalDialog.vue';
 import { activeConfirmDialog, cancelActiveConfirmDialog, submitActiveConfirmDialog } from './confirm-dialog';
 
-const { t } = useI18n({ useScope: 'global' });
-const inputValue = ref('');
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
+const inputValue = ref<string>('');
 const inputRef = ref<HTMLInputElement | null>(null);
 
-const title = computed(() => activeConfirmDialog.value?.title || t('common.confirmAction'));
-const confirmLabel = computed(() => activeConfirmDialog.value?.confirmLabel || t('common.confirm'));
-const cancelLabel = computed(() => activeConfirmDialog.value?.cancelLabel || t('common.cancel'));
-const canSubmit = computed(() => {
-  const current = activeConfirmDialog.value;
+const title = computed<string>(() => activeConfirmDialog.value?.title || t('common.confirmAction'));
+const confirmLabel = computed<string>(() => activeConfirmDialog.value?.confirmLabel || t('common.confirm'));
+const cancelLabel = computed<string>(() => activeConfirmDialog.value?.cancelLabel || t('common.cancel'));
+const canSubmit = computed<boolean>(() => {
+  const current: typeof activeConfirmDialog.value = activeConfirmDialog.value;
   if (!current) return false;
   if (current.mode === 'prompt' && current.expectedValue !== undefined) {
     return inputValue.value === current.expectedValue;

@@ -2,12 +2,12 @@
 import { computed } from 'vue';
 import WeiboContentSegments from './WeiboContentSegments.vue';
 import { highlightWeiboSegments } from '../utils/search-highlights';
-import { splitWeiboReposts, type WeiboShare } from '../utils/weibo-share';
+import { splitWeiboReposts, type WeiboShare, type WeiboRepostLine } from '../utils/weibo-share';
 import { proxiedAvatarUrl } from '../utils/assets';
 
 const props = defineProps<{ share: WeiboShare; accountId: string }>();
-const lines = computed(() => props.share.texts.flatMap(splitWeiboReposts));
-const quotes = computed(() =>
+const lines = computed<WeiboRepostLine[]>(() => props.share.texts.flatMap(splitWeiboReposts));
+const quotes = computed<(WeiboShare['quotes'][number] & { lines: WeiboRepostLine[] })[]>(() =>
   props.share.quotes.map((quote) => ({
     ...quote,
     lines: splitWeiboReposts(quote.text),

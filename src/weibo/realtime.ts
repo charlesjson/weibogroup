@@ -50,11 +50,11 @@ export interface RealtimeOptions {
   log?: Logger;
 }
 
-const endpoint = 'https://web.im.weibo.com/im/';
-const handshakeEndpoint = webImHandshakeUrl().href;
-const connectEndpoint = 'https://web.im.weibo.com/im/connect';
-const defaultConnectAdviceTimeoutMs = 60_000;
-const connectTimeoutGraceMs = 5_000;
+const endpoint = 'https://web.im.weibo.com/im/' satisfies string;
+const handshakeEndpoint: string = webImHandshakeUrl().href;
+const connectEndpoint = 'https://web.im.weibo.com/im/connect' satisfies string;
+const defaultConnectAdviceTimeoutMs = 60_000 satisfies number;
+const connectTimeoutGraceMs = 5_000 satisfies number;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -93,15 +93,15 @@ async function postBayeux(
 ): Promise<BayeuxMessage[]> {
   return page.evaluate(
     async ({ requestUrl, requestPayload, requestTimeoutMs }) => {
-      const controller = new AbortController();
-      let didTimeout = false;
-      const timeout = window.setTimeout(() => {
+      const controller: AbortController = new AbortController();
+      let didTimeout: boolean = false;
+      const timeout: number = window.setTimeout(() => {
         didTimeout = true;
         controller.abort();
       }, requestTimeoutMs);
 
       try {
-        const response = await fetch(requestUrl, {
+        const response: Response = await fetch(requestUrl, {
           method: 'POST',
           credentials: 'include',
           headers: {
@@ -117,7 +117,7 @@ async function postBayeux(
         }
 
         return response.json();
-      } catch (error) {
+      } catch (error: unknown) {
         if (didTimeout || controller.signal.aborted) {
           throw new Error(`Bayeux request timed out after ${requestTimeoutMs}ms for ${requestUrl}`);
         }
@@ -152,7 +152,7 @@ export function isNavigationTimeoutError(error: unknown): boolean {
 }
 
 export function computeRealtimeBackoffMs(consecutiveFailures: number, error: unknown): number {
-  const exponentialBackoffMs = expBackoffMs(3_000, Math.min(consecutiveFailures, 5), 60_000);
+  const exponentialBackoffMs: number = expBackoffMs(3_000, Math.min(consecutiveFailures, 5), 60_000);
   if (isDnsResolutionError(error)) return Math.max(exponentialBackoffMs, 30_000);
   return exponentialBackoffMs;
 }
@@ -161,7 +161,7 @@ export function computeRealtimeConnectRequestTimeoutMs(
   configuredTimeoutMs: number,
   serverAdviceTimeoutMs = defaultConnectAdviceTimeoutMs,
 ): number {
-  const advisedTimeoutMs =
+  const advisedTimeoutMs: number =
     Number.isFinite(serverAdviceTimeoutMs) && serverAdviceTimeoutMs > 0
       ? serverAdviceTimeoutMs
       : defaultConnectAdviceTimeoutMs;
@@ -183,9 +183,14 @@ function isClosedTargetError(error: unknown): boolean {
 }
 
 async function handshake(page: Page, timeoutMs: number): Promise<string> {
-  const response = await postBayeux(page, handshakeEndpoint, createWebImHandshakePayload(), timeoutMs);
+  const response: BayeuxMessage[] = await postBayeux(
+    page,
+    handshakeEndpoint,
+    createWebImHandshakePayload(),
+    timeoutMs,
+  );
 
-  const first = response[0];
+  const first: BayeuxMessage = response[0];
   if (!first?.successful || !first.clientId) {
     throw new Error('Bayeux handshake failed');
   }
@@ -194,7 +199,7 @@ async function handshake(page: Page, timeoutMs: number): Promise<string> {
 }
 
 async function subscribe(page: Page, clientId: string, userId: string, timeoutMs: number): Promise<void> {
-  const response = await postBayeux(
+  const response: BayeuxMessage[] = await postBayeux(
     page,
     endpoint,
     [
@@ -219,10 +224,10 @@ function extractGroupEvent(
 ): RealtimeGroupEvent | undefined {
   if (message.data?.type !== 'groupchat') return undefined;
 
-  const gid = message.data.info?.gid;
+  const gid: string | number | undefined = message.data.info?.gid;
   if (gid == null) return undefined;
 
-  const groupId = String(gid);
+  const groupId: string = String(gid);
   if (!isTrackedGroup(groupId)) return undefined;
 
   return {
@@ -235,15 +240,16 @@ function extractGroupEvent(
 }
 
 export async function runRealtimeListener(page: Page, options: RealtimeOptions): Promise<void> {
-  const groupIds = new Set(options.groupIds || []);
-  const isTrackedGroup = options.isTrackedGroup || ((groupId: string) => groupIds.has(groupId));
+  const groupIds: Set<string> = new Set(options.groupIds || []);
+  const isTrackedGroup: (groupId: string) => boolean =
+    options.isTrackedGroup || ((groupId: string) => groupIds.has(groupId));
   const inFlightHandlers = new Set<Promise<void>>();
-  let clientId = '';
-  let nextId = 3;
-  let consecutiveFailures = 0;
-  let totalFailuresSinceLastSuccess = 0;
-  let lastRecoveryAt = 0;
-  let connectAdviceTimeoutMs = defaultConnectAdviceTimeoutMs;
+  let clientId: string = '';
+  let nextId: number = 3;
+  let consecutiveFailures: number = 0;
+  let totalFailuresSinceLastSuccess: number = 0;
+  let lastRecoveryAt: number = 0;
+  let connectAdviceTimeoutMs: number = defaultConnectAdviceTimeoutMs;
 
   while (!options.shouldStop()) {
     if (page.isClosed()) break;
@@ -256,7 +262,7 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
         options.log?.info({ userId: options.userId }, 'realtime subscribed');
       }
 
-      const response = await postBayeux(
+      const response: BayeuxMessage[] = await postBayeux(
         page,
         connectEndpoint,
         [
@@ -271,9 +277,9 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
       );
       nextId += 1;
 
-      let groupEvents = 0;
+      let groupEvents: number = 0;
       for (const message of response) {
-        const event = extractGroupEvent(message, isTrackedGroup);
+        const event: RealtimeGroupEvent | undefined = extractGroupEvent(message, isTrackedGroup);
         if (event) {
           groupEvents += 1;
           dispatchGroupEvent(event, options, inFlightHandlers);
@@ -281,7 +287,9 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
       }
       if (groupEvents > 0) options.log?.info({ count: groupEvents }, 'realtime dispatched group events');
 
-      const advice = response.find((message) => message.channel === '/meta/connect')?.advice;
+      const advice: { interval?: number; timeout?: number; reconnect?: string } | undefined = response.find(
+        (message) => message.channel === '/meta/connect',
+      )?.advice;
       if (typeof advice?.timeout === 'number') connectAdviceTimeoutMs = advice.timeout;
       if (advice?.reconnect === 'handshake') {
         options.log?.info('realtime server requested re-handshake');
@@ -290,14 +298,14 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
       consecutiveFailures = 0;
       totalFailuresSinceLastSuccess = 0;
       if (advice?.interval && !(await sleepInterruptibly(advice.interval, options.shouldStop))) break;
-    } catch (error) {
+    } catch (error: unknown) {
       if (options.shouldStop() || page.isClosed() || isClosedTargetError(error)) break;
       options.onFailure?.(error);
       // This loop owns connect-level retries and page recovery for a live page;
       // the outer worker decides whether to restart the entire listener after we exit.
       consecutiveFailures += 1;
       totalFailuresSinceLastSuccess += 1;
-      const err = errorMessage(error);
+      const err: string = errorMessage(error);
       if (isDnsResolutionError(error)) {
         options.log?.warn({ consecutiveFailures, err }, 'realtime DNS resolution failed, backing off');
       } else if (isTransientRealtimeError(error) || isNavigationTimeoutError(error)) {
@@ -306,15 +314,15 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
         options.log?.warn({ consecutiveFailures, err }, 'realtime connect error');
       }
       clientId = '';
-      const backoffMs = computeRealtimeBackoffMs(consecutiveFailures, error);
-      const now = Date.now();
+      const backoffMs: number = computeRealtimeBackoffMs(consecutiveFailures, error);
+      const now: number = Date.now();
       if (shouldRecoverRealtimePage(consecutiveFailures, lastRecoveryAt, now)) {
         lastRecoveryAt = now;
         options.log?.info(
           { consecutiveFailures, totalFailuresSinceLastSuccess, cooldownMs: 2 * 60_000 },
           'realtime page recovery starting after repeated connect failures',
         );
-        let recoveryFailed = false;
+        let recoveryFailed: boolean = false;
         await (
           options.recoverPage
             ? options.recoverPage()

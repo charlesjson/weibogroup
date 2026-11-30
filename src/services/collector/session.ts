@@ -13,12 +13,12 @@ const collectorLog: Logger = rootLogger.child({ module: 'collector' });
 
 export type CookieEntry = { name?: string; value?: string; domain?: string; expires?: number };
 
-export const randomInt = randInt;
+export const randomInt: typeof randInt = randInt;
 
 function shuffle<T>(items: T[]): T[] {
-  const copy = [...items];
-  for (let i = copy.length - 1; i > 0; i -= 1) {
-    const j = randInt(0, i);
+  const copy: T[] = [...items];
+  for (let i: number = copy.length - 1; i > 0; i -= 1) {
+    const j: number = randInt(0, i);
     [copy[i], copy[j]] = [copy[j], copy[i]];
   }
   return copy;
@@ -29,13 +29,13 @@ export function isChatUiLoggedInText(bodyText: string): boolean {
 }
 
 async function collectWeiboPostUrls(page: Page): Promise<string[]> {
-  const postHrefPatterns = [
+  const postHrefPatterns: RegExp[] = [
     /\/detail\/[A-Za-z0-9]+(?:[/?#]|$)/,
     /\/status\/[A-Za-z0-9]+(?:[/?#]|$)/,
     /\/\d+\/[A-Za-z0-9]+(?:[/?#]|$)/,
   ];
 
-  const patternSources = JSON.stringify(postHrefPatterns.map((r) => r.source));
+  const patternSources: string = JSON.stringify(postHrefPatterns.map((r) => r.source));
   return page.evaluate(`
     (() => {
       var __name = function(fn){ return fn; };
@@ -77,11 +77,11 @@ async function collectWeiboPostUrls(page: Page): Promise<string[]> {
 
 async function browseRandomWeiboPosts(page: Page, log: Logger, shouldStop?: () => boolean): Promise<number> {
   if (shouldStop?.()) return 0;
-  const postUrls = shuffle(await collectWeiboPostUrls(page));
+  const postUrls: string[] = shuffle(await collectWeiboPostUrls(page));
   if (postUrls.length === 0) return 0;
 
-  const visitCount = Math.min(postUrls.length, randomInt(2, 4));
-  let visited = 0;
+  const visitCount: number = Math.min(postUrls.length, randomInt(2, 4));
+  let visited: number = 0;
 
   for (const postUrl of postUrls.slice(0, visitCount)) {
     if (shouldStop?.()) break;
@@ -89,7 +89,7 @@ async function browseRandomWeiboPosts(page: Page, log: Logger, shouldStop?: () =
       await page.goto(postUrl, { waitUntil: 'domcontentloaded', timeout: 15000 });
       visited += 1;
       if (!(await sleepInterruptibly(randomInt(2000, 5000), shouldStop))) break;
-    } catch (error) {
+    } catch (error: unknown) {
       log.warn(
         { err: error instanceof Error ? error.message : String(error), postUrl },
         'random weibo post browse failed',
@@ -139,7 +139,7 @@ async function tryRefreshLoginSession(
 ): Promise<void> {
   try {
     await refreshLoginSession(page, config, shouldStop);
-  } catch (err) {
+  } catch (err: unknown) {
     collectorLog.warn(
       { err: err instanceof Error ? err.message : String(err) },
       'Weibo session refresh during login failed',
@@ -158,7 +158,9 @@ async function tryRefreshLoginSession(
 
 export function summarizePrimaryInfo(primary: unknown): Record<string, unknown> {
   if (!isRecord(primary)) return { shape: typeof primary };
-  const profile = isRecord(primary.profile) ? primary.profile : undefined;
+  const profile: Record<string, unknown> | undefined = isRecord(primary.profile)
+    ? primary.profile
+    : undefined;
   return {
     keys: Object.keys(primary).slice(0, 12),
     hasProfile: Boolean(profile),
@@ -174,18 +176,18 @@ export async function waitForLogin(page: Page, config: AppConfig, shouldStop?: (
 
   // Headless: SPA may take a few seconds to render after navigation, so we retry
   // a handful of times before giving up. Headed: wait up to ~9 min for manual login.
-  const maxRetries = config.headless ? 16 : 180;
-  let silentRefreshAttempted = false;
+  const maxRetries: 16 | 180 = config.headless ? 16 : 180;
+  let silentRefreshAttempted: boolean = false;
 
-  for (let i = 0; i < maxRetries; i += 1) {
+  for (let i: number = 0; i < maxRetries; i += 1) {
     if (shouldStop?.()) throw new Error('Stopped while waiting for Weibo login.');
-    const bodyText = await page
+    const bodyText: string = await page
       .locator('body')
       .innerText({ timeout: 3000 })
       .catch(() => '');
     if (isChatUiLoggedInText(bodyText)) {
       try {
-        const primary = await queryPrimaryInfo(page);
+        const primary: Awaited<ReturnType<typeof queryPrimaryInfo>> = await queryPrimaryInfo(page);
         if (primary?.profile?.id != null) return;
         collectorLog.info({ primary: summarizePrimaryInfo(primary) }, 'chat UI visible but API auth failed');
         if (config.headless && !silentRefreshAttempted) {
@@ -193,7 +195,7 @@ export async function waitForLogin(page: Page, config: AppConfig, shouldStop?: (
           await tryRefreshLoginSession(page, config, shouldStop);
           continue;
         }
-      } catch (err) {
+      } catch (err: unknown) {
         collectorLog.info(
           { err: err instanceof Error ? err.message : String(err) },
           'chat UI visible but API call failed',
@@ -226,9 +228,9 @@ export async function syncAccountProfile(
   log: Logger,
 ): Promise<string | undefined> {
   log.info('syncing account profile');
-  const primary = await queryPrimaryInfo(page);
-  const profile = primary.profile;
-  const uid = profile?.id == null ? undefined : String(profile.id);
+  const primary: Awaited<ReturnType<typeof queryPrimaryInfo>> = await queryPrimaryInfo(page);
+  const profile: typeof primary.profile = primary.profile;
+  const uid: string | undefined = profile?.id == null ? undefined : String(profile.id);
 
   await db.accounts.upsertAccount({
     accountId: account.id,
@@ -255,15 +257,17 @@ export function diffCookies(
   removed: Array<string | undefined>;
   changed: Array<string | undefined>;
 } {
-  const key = (c: CookieEntry) => `${c.name ?? '?'}@${c.domain ?? '?'}`;
-  const storedMap = new Map(storedList.map((c) => [key(c), c]));
-  const currentMap = new Map(currentList.map((c) => [key(c), c]));
+  const key = (c: CookieEntry): string => `${c.name ?? '?'}@${c.domain ?? '?'}`;
+  const storedMap: Map<string, CookieEntry> = new Map(storedList.map((c) => [key(c), c]));
+  const currentMap: Map<string, CookieEntry> = new Map(currentList.map((c) => [key(c), c]));
 
-  const added = currentList.filter((c) => !storedMap.has(key(c))).map((c) => c.name);
-  const removed = storedList.filter((c) => !currentMap.has(key(c))).map((c) => c.name);
-  const changed = currentList
+  const added: (string | undefined)[] = currentList.filter((c) => !storedMap.has(key(c))).map((c) => c.name);
+  const removed: (string | undefined)[] = storedList
+    .filter((c) => !currentMap.has(key(c)))
+    .map((c) => c.name);
+  const changed: (string | undefined)[] = currentList
     .filter((c) => {
-      const prev = storedMap.get(key(c));
+      const prev: CookieEntry | undefined = storedMap.get(key(c));
       return prev && String(prev.value ?? '') !== String(c.value ?? '');
     })
     .map((c) => c.name);
@@ -277,16 +281,16 @@ export async function syncAccountCookies(
   accountId: string,
   log?: Logger,
 ): Promise<void> {
-  const cookies = await context.cookies([
+  const cookies: Awaited<ReturnType<typeof context.cookies>> = await context.cookies([
     'https://weibo.com',
     'https://api.weibo.com',
     'https://upload.api.weibo.com',
     'https://web.im.weibo.com',
   ]);
 
-  const currentJson = JSON.stringify(cookies);
-  const account = await db.accounts.getAccount(accountId);
-  const storedJson = typeof account?.cookiesJson === 'string' ? account.cookiesJson : '';
+  const currentJson: string = JSON.stringify(cookies);
+  const account: Record<string, unknown> | undefined = await db.accounts.getAccount(accountId);
+  const storedJson: string = typeof account?.cookiesJson === 'string' ? account.cookiesJson : '';
 
   if (currentJson === storedJson) return;
 
@@ -303,7 +307,7 @@ export async function syncAccountCookies(
     }
   }
   const currentList: CookieEntry[] = cookies as CookieEntry[];
-  const { added, removed, changed } = diffCookies(storedList, currentList);
+  const { added, removed, changed }: ReturnType<typeof diffCookies> = diffCookies(storedList, currentList);
 
   (log ?? collectorLog).info({ count: cookies.length, added, removed, changed }, '🍪 cookies updated');
 }
@@ -322,10 +326,12 @@ export async function refreshSessionViaWeibo(
     refreshPage = await context.newPage();
     await refreshPage.goto('https://weibo.com', { waitUntil: 'domcontentloaded', timeout: 15000 });
     if (!(await sleepInterruptibly(randomInt(4000, 8000), shouldStop))) return;
-    const browsedPosts = await browseRandomWeiboPosts(refreshPage, log, shouldStop).catch((err: unknown) => {
-      log.warn({ err: err instanceof Error ? err.message : String(err) }, 'random weibo browsing failed');
-      return 0;
-    });
+    const browsedPosts: number = await browseRandomWeiboPosts(refreshPage, log, shouldStop).catch(
+      (err: unknown) => {
+        log.warn({ err: err instanceof Error ? err.message : String(err) }, 'random weibo browsing failed');
+        return 0;
+      },
+    );
     if (shouldStop?.()) return;
     await refreshPage
       .goto('https://weibo.com', { waitUntil: 'domcontentloaded', timeout: 15000 })
@@ -333,7 +339,7 @@ export async function refreshSessionViaWeibo(
     if (!(await sleepInterruptibly(randomInt(6000, 10000), shouldStop))) return;
     await syncAccountCookies(db, context, accountId).catch(() => undefined);
     log.info({ intervalMs, browsedPosts }, 'session refreshed via weibo.com');
-  } catch (err) {
+  } catch (err: unknown) {
     if (!shouldStop?.()) {
       log.warn({ err: err instanceof Error ? err.message : String(err) }, 'session refresh failed');
     }
@@ -389,11 +395,11 @@ export async function recoverSessionAfterProbeFailure(
   try {
     await actions.refreshSession();
     await actions.syncCookies();
-    const primary = await actions.queryPrimaryInfo();
+    const primary: unknown = await actions.queryPrimaryInfo();
     if (!hasAuthenticatedPrimaryProfile(primary)) {
       throw new Error('session recovery profile probe did not return an authenticated profile');
     }
-  } catch (recoveryError) {
+  } catch (recoveryError: unknown) {
     if (recoveryError instanceof WeiboApiError && recoveryError.code === 'auth') {
       governor.recordConfirmedAuthFailure();
       return false;

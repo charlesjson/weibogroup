@@ -15,6 +15,7 @@ import { registerUserSessionAuthHook } from '../user-auth.js';
 import { registerAiRoutes } from './ai.js';
 import { registerAdminRoutes } from './admin.js';
 import { addCalendarDays, localScheduleClock } from '../../ai-summary-schedules/time.js';
+import type { AiPromptProfileResponse } from '../contracts/ai.js';
 
 function testConfig(baseUrl: string): AppConfig {
   return {
@@ -116,7 +117,9 @@ describe('AI conversation routes', () => {
         const requestMessages = body.messages as Array<{ role?: string; content?: string }>;
         const prompt: string = requestMessages.find((message) => message.role === 'user')?.content ?? '';
         const hasToolResult: boolean = requestMessages.some((message) => message.role === 'tool');
-        const searchTools = Array.isArray(body.tools)
+        const searchTools: { function?: { name?: unknown; description?: unknown } }[] = Array.isArray(
+          body.tools,
+        )
           ? (body.tools as Array<{ function?: { name?: unknown; description?: unknown } }>).filter(
               (tool): boolean => tool.function?.name === 'search_chat_messages',
             )
@@ -323,14 +326,15 @@ describe('AI conversation routes', () => {
       },
     };
     await db.llmSettings.upsert({ enabled: true, provider: 'custom', profiles });
-    const savedProfile = await db.llmSettings.createSavedProfile({
-      name: 'AI active profile',
-      provider: 'custom',
-      protocol: 'chat-completions',
-      baseUrl: providerBaseUrl,
-      model: 'saved-test-model',
-      apiKey: 'test-provider-key',
-    });
+    const savedProfile: Awaited<ReturnType<typeof db.llmSettings.createSavedProfile>> =
+      await db.llmSettings.createSavedProfile({
+        name: 'AI active profile',
+        provider: 'custom',
+        protocol: 'chat-completions',
+        baseUrl: providerBaseUrl,
+        model: 'saved-test-model',
+        apiKey: 'test-provider-key',
+      });
     await db.llmSettings.activateSavedProfile(testConfig(providerBaseUrl).llm, savedProfile.id);
 
     app = Fastify({ ajv: { customOptions: { removeAdditional: false } } });
@@ -421,7 +425,9 @@ describe('AI conversation routes', () => {
     assert.equal(summaryJobResponse.json().messageCount, 1);
     assert.equal(providerRequestCount, 1);
     const initialRequestMessages: unknown[] = providerRequests[0]?.messages as unknown[];
-    const summaryTools =
+    const summaryTools: {
+      function: { name: string; parameters?: { properties?: Record<string, unknown> } };
+    }[] =
       (providerRequests[0]?.tools as
         | Array<{
             function: { name: string; parameters?: { properties?: Record<string, unknown> } };
@@ -442,7 +448,7 @@ describe('AI conversation routes', () => {
     assert.equal(questionJobResponse.json().status, 'succeeded', questionJobResponse.body);
     assert.equal(questionJobResponse.json().content, '核心讨论话题\n测试模型回答');
     assert.equal(providerRequestCount, 3);
-    const questionInitialRequest = providerRequests[1]!;
+    const questionInitialRequest: Record<string, unknown> = providerRequests[1]!;
     const questionContinuedMessages = providerRequests[2]?.messages as Array<{
       role: string;
       content: string;
@@ -451,10 +457,14 @@ describe('AI conversation routes', () => {
       function: { name: string; parameters: { properties: Record<string, unknown> } };
     }>;
     assert.ok(questionTools.every((tool) => tool.function.name !== 'market_quote'));
-    const questionTool = questionTools.find((tool) => tool.function.name === 'search_chat_messages');
+    const questionTool: (typeof questionTools)[number] | undefined = questionTools.find(
+      (tool) => tool.function.name === 'search_chat_messages',
+    );
     assert.ok(questionTool?.function.parameters.properties.from);
     assert.ok(questionTool?.function.parameters.properties.to);
-    const countTool = questionTools.find((tool) => tool.function.name === 'count_chat_messages');
+    const countTool: (typeof questionTools)[number] | undefined = questionTools.find(
+      (tool) => tool.function.name === 'count_chat_messages',
+    );
     assert.ok(countTool?.function.parameters.properties.from);
     assert.ok(countTool?.function.parameters.properties.to);
     assert.equal(countTool?.function.parameters.properties.accountId, undefined);
@@ -478,12 +488,14 @@ describe('AI conversation routes', () => {
     );
     assert.equal(datedQuestionJobResponse.json().status, 'succeeded', datedQuestionJobResponse.body);
     assert.equal(providerRequestCount, 5);
-    const datedQuestionInitialRequest = providerRequests[3]!;
+    const datedQuestionInitialRequest: Record<string, unknown> = providerRequests[3]!;
     const datedQuestionContinuedMessages = providerRequests[4]?.messages as Array<{
       role: string;
       content: string;
     }>;
-    const datedQuestionTool = (
+    const datedQuestionTool: {
+      function: { description: string; parameters: { properties: Record<string, unknown> } };
+    } = (
       datedQuestionInitialRequest.tools as Array<{
         function: { description: string; parameters: { properties: Record<string, unknown> } };
       }>
@@ -587,7 +599,8 @@ describe('AI conversation routes', () => {
       )?.content ?? '';
     assert.match(prompt, /中文日报/u);
     assert.doesNotMatch(prompt, /用户问题/u);
-    const tools = (initialRequest.tools as Array<{ function?: { name?: string } }> | undefined) ?? [];
+    const tools: { function?: { name?: string } }[] =
+      (initialRequest.tools as Array<{ function?: { name?: string } }> | undefined) ?? [];
     assert.equal(
       tools.some((tool) => tool.function?.name === 'search_chat_messages'),
       false,
@@ -631,7 +644,9 @@ describe('AI conversation routes', () => {
         (message) => message.role === 'user',
       )?.content ?? '';
     assert.match(initialPrompt, /群里.*主题.*搜索工具/u);
-    const searchTool = (
+    const searchTool:
+      | { function: { name: string; description: string; parameters: { required?: string[] } } }
+      | undefined = (
       initialRequest.tools as Array<{
         function: { name: string; description: string; parameters: { required?: string[] } };
       }>
@@ -701,7 +716,8 @@ describe('AI conversation routes', () => {
       )?.content ?? '';
     assert.match(twoDayPrompt, /ai-yesterday-tombkeeper/u);
     assert.match(twoDayPrompt, /ai-selected-august-1/u);
-    const twoDayTools = (twoDayRequest.tools as Array<{ function?: { name?: string } }> | undefined) ?? [];
+    const twoDayTools: { function?: { name?: string } }[] =
+      (twoDayRequest.tools as Array<{ function?: { name?: string } }> | undefined) ?? [];
     assert.equal(
       twoDayTools.some((tool) => tool.function?.name === 'search_chat_messages'),
       false,
@@ -797,7 +813,7 @@ describe('AI conversation routes', () => {
       headers: { cookie: `${USER_SESSION_COOKIE}=${sessionToken}` },
     });
     assert.equal(manuallyTriggered.statusCode, 202, manuallyTriggered.body);
-    const expectedSummaryDate = addCalendarDays(
+    const expectedSummaryDate: string = addCalendarDays(
       localScheduleClock(await db.groups.currentEpoch(), 'Asia/Shanghai').date,
       -1,
     );
@@ -843,29 +859,29 @@ describe('AI conversation routes', () => {
   });
 
   test('supports owner-scoped prompt profile CRUD and schedule binding', async () => {
-    const token = generateSessionToken();
+    const token: string = generateSessionToken();
     await db.auth.createSession({
       userId: BOOTSTRAP_OWNER_ID,
       tokenHash: hashSessionToken(token),
       expiresAt: Math.floor(Date.now() / 1000) + 3600,
     });
-    const headers = { cookie: `${USER_SESSION_COOKIE}=${token}` };
-    const created = await app.inject({
+    const headers: { cookie: string } = { cookie: `${USER_SESSION_COOKIE}=${token}` };
+    const created: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/ui/ai/prompt-profiles',
       headers,
       payload: { name: 'Route Profile', promptOverlay: '只看待办', isDefault: true },
     });
     assert.equal(created.statusCode, 201, created.body);
-    const profile = created.json();
-    const duplicate = await app.inject({
+    const profile: AiPromptProfileResponse = created.json();
+    const duplicate: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/ui/ai/prompt-profiles',
       headers,
       payload: { name: 'route profile', promptOverlay: 'duplicate' },
     });
     assert.equal(duplicate.statusCode, 409, duplicate.body);
-    const renamed = await app.inject({
+    const renamed: LightMyRequestResponse = await app.inject({
       method: 'PATCH',
       url: `/api/ui/ai/prompt-profiles/${profile.id}`,
       headers,
@@ -873,14 +889,14 @@ describe('AI conversation routes', () => {
     });
     assert.equal(renamed.statusCode, 200);
     assert.equal(renamed.json().version, 1);
-    const edited = await app.inject({
+    const edited: LightMyRequestResponse = await app.inject({
       method: 'PATCH',
       url: `/api/ui/ai/prompt-profiles/${profile.id}`,
       headers,
       payload: { promptOverlay: '新的关注点' },
     });
     assert.equal(edited.json().version, 2);
-    const schedule = await app.inject({
+    const schedule: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/ui/ai/schedules',
       headers,
@@ -893,10 +909,14 @@ describe('AI conversation routes', () => {
     });
     assert.equal(schedule.statusCode, 201, schedule.body);
     assert.equal(schedule.json().promptProfileId, profile.id);
-    const listed = await app.inject({ method: 'GET', url: '/api/ui/ai/prompt-profiles', headers });
+    const listed: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: '/api/ui/ai/prompt-profiles',
+      headers,
+    });
     assert.equal(listed.statusCode, 200);
     assert.equal(listed.json().profiles.length, 1);
-    const triggerDate = addCalendarDays(
+    const triggerDate: string = addCalendarDays(
       localScheduleClock(await db.groups.currentEpoch(), 'Asia/Shanghai').date,
       -1,
     );
@@ -910,15 +930,15 @@ describe('AI conversation routes', () => {
       content: '调度测试消息',
       rawJson: {},
     });
-    const trigger = await app.inject({
+    const trigger: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: `/api/ui/ai/schedules/${schedule.json().id}/trigger`,
       headers,
     });
     assert.equal(trigger.statusCode, 202, trigger.body);
     let job: Record<string, unknown> | null = null;
-    for (let attempt = 0; attempt < 100 && !job; attempt += 1) {
-      const runs = await app.inject({
+    for (let attempt: number = 0; attempt < 100 && !job; attempt += 1) {
+      const runs: LightMyRequestResponse = await app.inject({
         method: 'GET',
         url: `/api/ui/ai/schedules/${schedule.json().id}/runs`,
         headers,
@@ -931,30 +951,32 @@ describe('AI conversation routes', () => {
     assert.equal(job.promptTemplateVersion, 1);
     assert.equal(job.promptProfileName, 'Renamed');
     assert.equal(job.promptProfileVersion, 2);
-    const storedJob = await db.aiAnalysisJobs.getForOwner(String(job.id), BOOTSTRAP_OWNER_ID);
+    const storedJob: Awaited<ReturnType<typeof db.aiAnalysisJobs.getForOwner>> =
+      await db.aiAnalysisJobs.getForOwner(String(job.id), BOOTSTRAP_OWNER_ID);
     assert.match(storedJob?.summaryPrompt ?? '', /不可信用户关注点/u);
     assert.match(storedJob?.summaryPrompt ?? '', /"source":"profile"/u);
     assert.match(storedJob?.summaryPrompt ?? '', /新的关注点/u);
     assert.match(storedJob?.summaryPrompt ?? '', /"source":"schedule"/u);
     assert.match(storedJob?.summaryPrompt ?? '', /调度附加文本/u);
-    const other = await db.auth.register({
+    const other: Awaited<ReturnType<typeof db.auth.register>> = await db.auth.register({
       username: 'profile-route-other',
       passwordHash: 'test-only-password-hash',
       registrationEnabled: true,
     });
-    const otherProfile = await db.aiPromptProfiles.create({
-      ownerUserId: other.id,
-      name: 'Other Profile',
-      promptOverlay: 'other',
-    });
-    const crossOwner = await app.inject({
+    const otherProfile: Awaited<ReturnType<typeof db.aiPromptProfiles.create>> =
+      await db.aiPromptProfiles.create({
+        ownerUserId: other.id,
+        name: 'Other Profile',
+        promptOverlay: 'other',
+      });
+    const crossOwner: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/ui/ai/schedules',
       headers,
       payload: { accountId: 'ai-account', groupId: 'ai-group', promptProfileId: otherProfile.id },
     });
     assert.equal(crossOwner.statusCode, 404);
-    const deleted = await app.inject({
+    const deleted: LightMyRequestResponse = await app.inject({
       method: 'DELETE',
       url: `/api/ui/ai/prompt-profiles/${profile.id}`,
       headers,
@@ -969,7 +991,7 @@ describe('AI conversation routes', () => {
       profile.id,
     );
 
-    const legacySchedule = await app.inject({
+    const legacySchedule: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/ui/ai/schedules',
       headers,
@@ -986,15 +1008,15 @@ describe('AI conversation routes', () => {
       content: '无配置调度测试消息',
       rawJson: {},
     });
-    const legacyTrigger = await app.inject({
+    const legacyTrigger: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: `/api/ui/ai/schedules/${legacySchedule.json().id}/trigger`,
       headers,
     });
     assert.equal(legacyTrigger.statusCode, 202, legacyTrigger.body);
     let legacyJob: Record<string, unknown> | null = null;
-    for (let attempt = 0; attempt < 100 && !legacyJob; attempt += 1) {
-      const runs = await app.inject({
+    for (let attempt: number = 0; attempt < 100 && !legacyJob; attempt += 1) {
+      const runs: LightMyRequestResponse = await app.inject({
         method: 'GET',
         url: `/api/ui/ai/schedules/${legacySchedule.json().id}/runs`,
         headers,
@@ -1003,20 +1025,22 @@ describe('AI conversation routes', () => {
       if (!legacyJob) await new Promise((resolve) => setTimeout(resolve, 50));
     }
     assert.ok(legacyJob);
-    const legacyStoredJob = await db.aiAnalysisJobs.getForOwner(String(legacyJob.id), BOOTSTRAP_OWNER_ID);
+    const legacyStoredJob: Awaited<ReturnType<typeof db.aiAnalysisJobs.getForOwner>> =
+      await db.aiAnalysisJobs.getForOwner(String(legacyJob.id), BOOTSTRAP_OWNER_ID);
     assert.equal(legacyStoredJob?.summaryPrompt, '旧版任务关注点');
   });
 
   test('keeps scheduled digest runs owner-scoped', async () => {
-    const schedule = await db.aiSummarySchedules.create({
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-      accountId: 'ai-account',
-      groupId: 'ai-group',
-      timeZone: 'Asia/Shanghai',
-      scheduledTime: '00:10',
-      nextRunDate: '2099-01-01',
-    });
-    const otherUser = await db.auth.register({
+    const schedule: Awaited<ReturnType<typeof db.aiSummarySchedules.create>> =
+      await db.aiSummarySchedules.create({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'ai-account',
+        groupId: 'ai-group',
+        timeZone: 'Asia/Shanghai',
+        scheduledTime: '00:10',
+        nextRunDate: '2099-01-01',
+      });
+    const otherUser: Awaited<ReturnType<typeof db.auth.register>> = await db.auth.register({
       username: 'other-ai-schedule-owner',
       passwordHash: 'test-only-password-hash',
       registrationEnabled: true,
@@ -1027,7 +1051,7 @@ describe('AI conversation routes', () => {
       tokenHash: hashSessionToken(sessionToken),
       expiresAt: Math.floor(Date.now() / 1000) + 3600,
     });
-    const cookie = `${USER_SESSION_COOKIE}=${sessionToken}`;
+    const cookie: string = `${USER_SESSION_COOKIE}=${sessionToken}`;
 
     const trigger: LightMyRequestResponse = await app.inject({
       method: 'POST',
@@ -1070,8 +1094,8 @@ describe('AI conversation routes', () => {
     const job: LightMyRequestResponse = await waitForAnalysisJob(app, cookie, response.json().id);
     assert.equal(job.json().status, 'succeeded', job.body);
 
-    const initialRequest = providerRequests[providerRequestOffset]!;
-    const tool = (
+    const initialRequest: Record<string, unknown> = providerRequests[providerRequestOffset]!;
+    const tool: { function: { description: string; parameters: { properties: Record<string, unknown> } } } = (
       initialRequest.tools as Array<{
         function: { description: string; parameters: { properties: Record<string, unknown> } };
       }>
@@ -1262,8 +1286,10 @@ describe('AI conversation routes', () => {
     );
     assert.equal(relativeWindowJob.json().status, 'succeeded', relativeWindowJob.body);
 
-    const relativeWindowInitialRequest = providerRequests[providerRequestOffset]!;
-    const relativeWindowTool = (
+    const relativeWindowInitialRequest: Record<string, unknown> = providerRequests[providerRequestOffset]!;
+    const relativeWindowTool: {
+      function: { description: string; parameters: { properties: Record<string, unknown> } };
+    } = (
       relativeWindowInitialRequest.tools as Array<{
         function: { description: string; parameters: { properties: Record<string, unknown> } };
       }>
@@ -1319,13 +1345,13 @@ describe('AI conversation routes', () => {
     );
     assert.equal(sevenDaysAgoJob.json().status, 'succeeded', sevenDaysAgoJob.body);
 
-    const sevenDaysInitialRequest = providerRequests[providerRequestOffset + 2]!;
-    const sevenDaysPrompt =
+    const sevenDaysInitialRequest: Record<string, unknown> = providerRequests[providerRequestOffset + 2]!;
+    const sevenDaysPrompt: string =
       (sevenDaysInitialRequest.messages as Array<{ role: string; content: string }>).find(
         (message) => message.role === 'user',
       )?.content ?? '';
     assert.match(sevenDaysPrompt, /2026-07-25/u);
-    const sevenDaysSearchTool = (
+    const sevenDaysSearchTool: { function: { name: string } } | undefined = (
       sevenDaysInitialRequest.tools as
         | Array<{
             function: { name: string };
@@ -1361,8 +1387,8 @@ describe('AI conversation routes', () => {
     const job: LightMyRequestResponse = await waitForAnalysisJob(app, cookie, response.json().id);
     assert.equal(job.json().status, 'succeeded', job.body);
 
-    const initialRequest = providerRequests[providerRequestOffset]!;
-    const tool = (
+    const initialRequest: Record<string, unknown> = providerRequests[providerRequestOffset]!;
+    const tool: { function: { parameters: { properties: Record<string, unknown> } } } = (
       initialRequest.tools as Array<{
         function: { parameters: { properties: Record<string, unknown> } };
       }>
@@ -1422,8 +1448,8 @@ describe('AI conversation routes', () => {
     const job: LightMyRequestResponse = await waitForAnalysisJob(app, cookie, response.json().id);
     assert.equal(job.json().status, 'succeeded', job.body);
 
-    const initialRequest = providerRequests[providerRequestOffset]!;
-    const tool = (
+    const initialRequest: Record<string, unknown> = providerRequests[providerRequestOffset]!;
+    const tool: { function: { parameters: { properties: Record<string, unknown> } } } = (
       initialRequest.tools as Array<{
         function: { parameters: { properties: Record<string, unknown> } };
       }>
@@ -1439,10 +1465,10 @@ describe('AI conversation routes', () => {
     assert.doesNotMatch(continuedMessages.at(-1)?.content ?? '', /ai-yesterday-tombkeeper/u);
   });
   test('summarizes the owned unread snapshot without advancing the cursor', async () => {
-    const accountId = 'ai-account',
-      groupId = 'unread-summary-test';
+    const accountId = 'ai-account' satisfies string,
+      groupId = 'unread-summary-test' satisfies string;
     await db.groups.upsertGroup(accountId, groupId, 'Unread fixture');
-    const message = (messageId: string) =>
+    const message = (messageId: string): Promise<{ changed: boolean; inserted: boolean }> =>
       db.messages.upsertMessage({
         accountId,
         groupId,
@@ -1454,36 +1480,43 @@ describe('AI conversation routes', () => {
       });
     for (const id of ['8', '9', '10', '12']) await message(id);
     await db.groups.markRead(BOOTSTRAP_OWNER_ID, accountId, groupId, '9');
-    const token = generateSessionToken();
+    const token: string = generateSessionToken();
     await db.auth.createSession({
       userId: BOOTSTRAP_OWNER_ID,
       tokenHash: hashSessionToken(token),
       expiresAt: Math.floor(Date.now() / 1000) + 3600,
     });
-    const cookie = `${USER_SESSION_COOKIE}=${token}`;
-    const submit = () =>
+    const cookie: string = `${USER_SESSION_COOKIE}=${token}`;
+    const submit = (): Promise<LightMyRequestResponse> =>
       app.inject({
         method: 'POST',
         url: `/api/ui/accounts/${accountId}/groups/${groupId}/unread-summary`,
         headers: { cookie },
       });
-    const submitted = await submit();
+    const submitted: LightMyRequestResponse = await submit();
     assert.equal(submitted.statusCode, 202, submitted.body);
-    const { id, throughMessageId, messageCount } = submitted.json();
+    const {
+      id,
+      throughMessageId,
+      messageCount,
+    }: { id: string; throughMessageId: string; messageCount: number } = submitted.json();
     assert.equal(throughMessageId, '12');
     assert.equal(messageCount, 2);
     assert.equal((await db.groups.readState(BOOTSTRAP_OWNER_ID, accountId, groupId)).readMessageId, '9');
     await message('11'); // a late backfill within the frozen range
     await db.groups.markRead(BOOTSTRAP_OWNER_ID, accountId, groupId, '12');
-    const completed = await waitForAnalysisJob(app, cookie, id);
+    const completed: LightMyRequestResponse = await waitForAnalysisJob(app, cookie, id);
     assert.equal(completed.json().status, 'succeeded', completed.body);
     assert.equal(completed.json().sampledMessageCount, 2);
-    const evidence = JSON.stringify(providerRequests.at(-1));
+    const evidence: string = JSON.stringify(providerRequests.at(-1));
     assert.match(evidence, /fixture-evidence-10/);
     assert.match(evidence, /fixture-evidence-12/);
     assert.doesNotMatch(evidence, /fixture-evidence-(8|9|11)\./);
     assert.equal((await submit()).json().code, 'NO_UNREAD_MESSAGES');
-    const result = await app.inject({ url: `/api/ui/ai/unread-summaries/${id}`, headers: { cookie } });
+    const result: LightMyRequestResponse = await app.inject({
+      url: `/api/ui/ai/unread-summaries/${id}`,
+      headers: { cookie },
+    });
     assert.equal(result.json().content, completed.json().content);
     assert.equal(new URL(result.json().citations[0].url).searchParams.get('messageId'), '10');
     assert.equal(await db.groups.unreadSnapshot('another-owner', accountId, groupId, 10), undefined);

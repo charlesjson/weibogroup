@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, type LightMyRequestResponse } from 'fastify';
 import { hashPassword } from '../../auth/password.js';
 import { generateSessionToken, hashSessionToken, USER_SESSION_COOKIE } from '../../auth/session.js';
 import type { ChatDatabase } from '../../db/index.js';
@@ -18,7 +18,7 @@ describe('administrator application-user management', () => {
   let memberCookie: string;
 
   async function sessionCookie(userId: string): Promise<string> {
-    const token = generateSessionToken();
+    const token: string = generateSessionToken();
     await db.auth.createSession({
       userId,
       tokenHash: hashSessionToken(token),
@@ -29,12 +29,12 @@ describe('administrator application-user management', () => {
 
   before(async () => {
     db = await createTestDatabase();
-    const admin = await db.auth.register({
+    const admin: Awaited<ReturnType<typeof db.auth.register>> = await db.auth.register({
       username: 'admin-manager',
       passwordHash: await hashPassword('administrator password'),
       registrationEnabled: false,
     });
-    const member = await db.auth.register({
+    const member: Awaited<ReturnType<typeof db.auth.register>> = await db.auth.register({
       username: 'ordinary-member',
       passwordHash: await hashPassword('ordinary member password'),
       registrationEnabled: true,
@@ -56,14 +56,14 @@ describe('administrator application-user management', () => {
   });
 
   test('ordinary users cannot access registered-user administration', async () => {
-    const response = await app.inject({
+    const response: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/admin/application-users',
       headers: { cookie: memberCookie },
     });
     assert.equal(response.statusCode, 403);
     assert.equal(response.json().code, 'ADMINISTRATOR_REQUIRED');
-    const audit = await app.inject({
+    const audit: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/admin/security-audit',
       headers: { cookie: memberCookie },
@@ -72,18 +72,18 @@ describe('administrator application-user management', () => {
   });
 
   test('administrators create, edit, disable and revoke other users but not themselves', async () => {
-    const headers = { cookie: adminCookie };
-    const created = await app.inject({
+    const headers: { cookie: string } = { cookie: adminCookie };
+    const created: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/application-users',
       headers,
       payload: { username: 'Managed-New', password: 'managed user password', role: 'user' },
     });
     assert.equal(created.statusCode, 201);
-    const createdId = String(created.json().user.id);
+    const createdId: string = String(created.json().user.id);
     assert.equal(created.json().user.username, 'managed-new');
 
-    const duplicate = await app.inject({
+    const duplicate: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: '/api/admin/application-users',
       headers,
@@ -92,8 +92,8 @@ describe('administrator application-user management', () => {
     assert.equal(duplicate.statusCode, 409);
     assert.equal(duplicate.json().code, 'USERNAME_TAKEN');
 
-    const managedCookie = await sessionCookie(createdId);
-    const updated = await app.inject({
+    const managedCookie: string = await sessionCookie(createdId);
+    const updated: LightMyRequestResponse = await app.inject({
       method: 'PATCH',
       url: `/api/admin/application-users/${createdId}`,
       headers,
@@ -102,7 +102,7 @@ describe('administrator application-user management', () => {
     assert.equal(updated.statusCode, 200);
     assert.equal(updated.json().user.role, 'admin');
 
-    const reset = await app.inject({
+    const reset: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: `/api/admin/application-users/${createdId}/reset-password`,
       headers,
@@ -117,8 +117,8 @@ describe('administrator application-user management', () => {
       undefined,
     );
 
-    const replacementCookie = await sessionCookie(createdId);
-    const revoked = await app.inject({
+    const replacementCookie: string = await sessionCookie(createdId);
+    const revoked: LightMyRequestResponse = await app.inject({
       method: 'POST',
       url: `/api/admin/application-users/${createdId}/revoke-sessions`,
       headers,
@@ -132,7 +132,7 @@ describe('administrator application-user management', () => {
       undefined,
     );
 
-    const disabled = await app.inject({
+    const disabled: LightMyRequestResponse = await app.inject({
       method: 'PATCH',
       url: `/api/admin/application-users/${createdId}`,
       headers,
@@ -141,7 +141,7 @@ describe('administrator application-user management', () => {
     assert.equal(disabled.statusCode, 200);
     assert.equal(disabled.json().user.status, 'disabled');
 
-    const listed = await app.inject({
+    const listed: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/admin/application-users',
       headers,
@@ -149,7 +149,7 @@ describe('administrator application-user management', () => {
     assert.equal(listed.statusCode, 200);
     assert.ok(listed.json().users.some((user: { id: string }) => user.id === createdId));
 
-    const selfMutation = await app.inject({
+    const selfMutation: LightMyRequestResponse = await app.inject({
       method: 'PATCH',
       url: `/api/admin/application-users/${adminId}`,
       headers,
@@ -158,13 +158,13 @@ describe('administrator application-user management', () => {
     assert.equal(selfMutation.statusCode, 409);
     assert.equal(selfMutation.json().code, 'SELF_MANAGEMENT_FORBIDDEN');
 
-    const audit = await app.inject({
+    const audit: LightMyRequestResponse = await app.inject({
       method: 'GET',
       url: '/api/admin/security-audit?limit=100',
       headers,
     });
     assert.equal(audit.statusCode, 200);
-    const actions = audit.json().events.map((event: { action: string }) => event.action);
+    const actions: string[] = audit.json().events.map((event: { action: string }) => event.action);
     assert.ok(actions.includes('user.create'));
     assert.ok(actions.includes('user.update'));
     assert.ok(actions.includes('user.password.reset'));

@@ -11,7 +11,7 @@ import {
 
 const user = ref<AuthUser | null>(null);
 const status = ref<AuthStatus | null>(null);
-const checking = ref(true);
+const checking = ref<boolean>(true);
 
 async function refreshStatus(): Promise<void> {
   status.value = await getAuthStatus();

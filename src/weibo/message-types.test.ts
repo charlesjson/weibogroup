@@ -66,7 +66,13 @@ describe('Weibo message type descriptors', () => {
   });
 
   test('does not infer attachments from sender or linked author identity fields', () => {
-    const user = {
+    const user: {
+      idstr: string;
+      screen_name: string;
+      voice: { audio_url: string };
+      latitude: number;
+      longitude: number;
+    } = {
       idstr: '123',
       screen_name: '作者',
       voice: { audio_url: 'https://example.com/intro.mp3' },
@@ -90,7 +96,12 @@ describe('Weibo message type descriptors', () => {
     }
   });
   test('does not classify a user-profile share reusing media_type=13 as a red envelope', () => {
-    const raw = {
+    const raw: {
+      type: number;
+      media_type: number;
+      content: string;
+      url_objects: { info: { url_long: string }; user: { idstr: string; screen_name: string } }[];
+    } = {
       type: 321,
       media_type: 13,
       content: 'http://weibo.com/u/5464236560',
@@ -115,7 +126,7 @@ describe('Weibo message type descriptors', () => {
   });
 
   test('does not classify ordinary payloads that reuse lifecycle numeric codes', () => {
-    const ordinary = describeWeiboMessage({
+    const ordinary: ReturnType<typeof describeWeiboMessage> = describeWeiboMessage({
       messageType: WEIBO_MESSAGE_TYPES.RECALL,
       subType: WEIBO_SUB_TYPES.RECALL_PLACEHOLDER,
       mediaType: WEIBO_MEDIA_TYPES.TEXT,
@@ -125,7 +136,7 @@ describe('Weibo message type descriptors', () => {
     assert.equal(ordinary.category, 'text');
     assert.equal(ordinary.isSystem, false);
 
-    const redEnvelope = describeWeiboMessage({
+    const redEnvelope: ReturnType<typeof describeWeiboMessage> = describeWeiboMessage({
       messageType: WEIBO_MESSAGE_TYPES.CHAT,
       subType: WEIBO_SUB_TYPES.SAFETY_NOTICE,
       mediaType: WEIBO_MEDIA_TYPES.RED_ENVELOPE,
@@ -141,7 +152,7 @@ describe('Weibo message type descriptors', () => {
   });
 
   test('does not treat a non-empty template without lifecycle language as system', () => {
-    const ordinary = describeWeiboMessage({
+    const ordinary: ReturnType<typeof describeWeiboMessage> = describeWeiboMessage({
       messageType: WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE,
       content: '民用流量价格也涨了',
       rawJson: {
@@ -153,7 +164,7 @@ describe('Weibo message type descriptors', () => {
     assert.equal(ordinary.isSystem, false);
     assert.notEqual(ordinary.category, 'system_notice');
 
-    const shareImage = describeWeiboMessage({
+    const shareImage: ReturnType<typeof describeWeiboMessage> = describeWeiboMessage({
       messageType: WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE,
       content: '分享图片',
       rawJson: { type: WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE, template: '分享图片', content: '分享图片' },
@@ -165,7 +176,7 @@ describe('Weibo message type descriptors', () => {
   test('exposes the observed safety subtype as a shared enum', () => {
     assert.equal(WEIBO_SUB_TYPES.SAFETY_NOTICE, 101);
     assert.equal(WEIBO_SUB_TYPES.RECALL_PLACEHOLDER, WEIBO_SUB_TYPES.SAFETY_NOTICE);
-    const descriptor = describeWeiboMessage({
+    const descriptor: ReturnType<typeof describeWeiboMessage> = describeWeiboMessage({
       messageType: WEIBO_MESSAGE_TYPES.CHAT,
       subType: WEIBO_SUB_TYPES.SAFETY_NOTICE,
       mediaType: WEIBO_MEDIA_TYPES.TEXT,
@@ -196,7 +207,7 @@ describe('Weibo message type descriptors', () => {
   });
 
   test('uses payload shape for media codes added by newer clients', () => {
-    const descriptor = describeWeiboMessage({
+    const descriptor: ReturnType<typeof describeWeiboMessage> = describeWeiboMessage({
       messageType: WEIBO_MESSAGE_TYPES.CHAT,
       rawJson: { voice: { audio_url: 'https://upload.api.weibo.com/voice.mp3' } },
     });
@@ -205,14 +216,17 @@ describe('Weibo message type descriptors', () => {
   });
 
   test('keeps unknown codes renderable through an explicit fallback', () => {
-    const descriptor = describeWeiboMessage({ messageType: 999, mediaType: 999 });
+    const descriptor: ReturnType<typeof describeWeiboMessage> = describeWeiboMessage({
+      messageType: 999,
+      mediaType: 999,
+    });
     assert.equal(descriptor.category, 'unknown');
     assert.equal(descriptor.knownMessageType, false);
     assert.equal(descriptor.knownMediaType, false);
   });
 
   test('recognizes the legacy text envelope used by older clients', () => {
-    const descriptor = describeWeiboMessage({
+    const descriptor: ReturnType<typeof describeWeiboMessage> = describeWeiboMessage({
       messageType: WEIBO_MESSAGE_TYPES.LEGACY_CHAT,
       mediaType: WEIBO_MEDIA_TYPES.TEXT,
       content: 'legacy text',

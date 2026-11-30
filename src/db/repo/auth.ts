@@ -8,6 +8,7 @@ import { BOOTSTRAP_OWNER_ID } from '../ownership.js';
 import { summarizeError } from '../../utils/error-summary.js';
 import { rootLogger } from '../../logger.js';
 import { isValidUsername, normalizeUsername } from '../../auth/password.js';
+import type { QueryResult } from 'pg';
 
 export { BOOTSTRAP_OWNER_ID } from '../ownership.js';
 
@@ -62,7 +63,7 @@ export class ExternalIdentityConflictError extends Error {}
 // users. Row locks alone are insufficient when two administrators target each
 // other concurrently because each transaction would otherwise validate a
 // stale actor role before either update commits.
-const ADMIN_MANAGEMENT_LOCK_KEY = 20_260_731;
+const ADMIN_MANAGEMENT_LOCK_KEY = 20_260_731 satisfies number;
 
 function isUsernameConflict(error: unknown): boolean {
   return summarizeError(error).code === '23505';
@@ -84,13 +85,13 @@ export class AuthRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
   async registrationStatus(): Promise<{ setupRequired: boolean; activeUsers: number }> {
-    const rows = await this.db
+    const rows: { activeUsers: number; setupRequired: boolean }[] = await this.db
       .select({
         activeUsers: sql<number>`count(*) FILTER (WHERE ${appUsers.status} = 'active')::int`,
         setupRequired: sql<boolean>`bool_or(${appUsers.id} = ${BOOTSTRAP_OWNER_ID} AND ${appUsers.status} = 'pending')`,
       })
       .from(appUsers);
-    const activeUsers = Number(rows[0]?.activeUsers ?? 0);
+    const activeUsers: number = Number(rows[0]?.activeUsers ?? 0);
     return {
       setupRequired: activeUsers === 0 && Boolean(rows[0]?.setupRequired),
       activeUsers,
@@ -105,7 +106,7 @@ export class AuthRepo {
     try {
       return await this.db.transaction(async (tx) => {
         await tx.execute(sql`SELECT id FROM app_users WHERE id = ${BOOTSTRAP_OWNER_ID} FOR UPDATE`);
-        const statusRows = await tx.execute(sql<{
+        const statusRows: QueryResult<Record<string, unknown>> = await tx.execute(sql<{
           setup_required: boolean;
           active_users: number;
         }>`
@@ -114,11 +115,11 @@ export class AuthRepo {
             count(*) FILTER (WHERE status = 'active')::int AS active_users
           FROM app_users
         `);
-        const status = statusRows.rows[0];
-        const setupRequired = Boolean(status?.setup_required);
-        const activeUsers = Number(status?.active_users ?? 0);
+        const status: Record<string, unknown> = statusRows.rows[0];
+        const setupRequired: boolean = Boolean(status?.setup_required);
+        const activeUsers: number = Number(status?.active_users ?? 0);
         if (setupRequired && activeUsers === 0) {
-          const [row] = await tx
+          const [row]: (typeof appUsers.$inferSelect)[] = await tx
             .update(appUsers)
             .set({
               username: input.username,
@@ -133,7 +134,7 @@ export class AuthRepo {
           return publicUser(row);
         }
         if (!input.registrationEnabled) throw new RegistrationDisabledError('Registration is disabled');
-        const [row] = await tx
+        const [row]: (typeof appUsers.$inferSelect)[] = await tx
           .insert(appUsers)
           .values({
             id: randomUUID(),
@@ -148,7 +149,7 @@ export class AuthRepo {
         if (!row) throw new Error('User insert returned no row');
         return publicUser(row);
       });
-    } catch (error) {
+    } catch (error: unknown) {
       // Drizzle wraps node-postgres failures in DrizzleQueryError, so inspect
       // the cause chain rather than assuming the SQLSTATE is on the top level.
       if (isUsernameConflict(error)) {
@@ -159,7 +160,7 @@ export class AuthRepo {
   }
 
   async findForLogin(username: string): Promise<AuthenticatedUser | undefined> {
-    const [row] = await this.db
+    const [row]: (typeof appUsers.$inferSelect)[] = await this.db
       .select()
       .from(appUsers)
       .where(and(eq(appUsers.username, username), eq(appUsers.status, 'active')))
@@ -169,7 +170,7 @@ export class AuthRepo {
   }
 
   async findCredentialsById(userId: string): Promise<AuthenticatedUser | undefined> {
-    const [row] = await this.db
+    const [row]: (typeof appUsers.$inferSelect)[] = await this.db
       .select()
       .from(appUsers)
       .where(and(eq(appUsers.id, userId), eq(appUsers.status, 'active')))
@@ -179,7 +180,7 @@ export class AuthRepo {
   }
 
   async externalIdentityUserId(issuer: string, subject: string): Promise<string | undefined> {
-    const [row] = await this.db
+    const [row]: { userId: string }[] = await this.db
       .select({ userId: externalIdentities.userId })
       .from(externalIdentities)
       .where(and(eq(externalIdentities.issuer, issuer), eq(externalIdentities.subject, subject)))
@@ -194,13 +195,17 @@ export class AuthRepo {
     expectedPasswordHash: string;
   }): Promise<boolean> {
     return this.db.transaction(async (tx) => {
-      const [user] = await tx.select().from(appUsers).where(eq(appUsers.id, input.userId)).for('update');
+      const [user]: (typeof appUsers.$inferSelect)[] = await tx
+        .select()
+        .from(appUsers)
+        .where(eq(appUsers.id, input.userId))
+        .for('update');
       if (user?.status !== 'active' || user.passwordHash !== input.expectedPasswordHash) return false;
       await tx
         .insert(externalIdentities)
         .values({ issuer: input.issuer, subject: input.subject, userId: user.id, createdAt: nowEpochSql })
         .onConflictDoNothing();
-      const [identity] = await tx
+      const [identity]: (typeof externalIdentities.$inferSelect)[] = await tx
         .select()
         .from(externalIdentities)
         .where(
@@ -223,7 +228,18 @@ export class AuthRepo {
       // Share the bootstrap lock with local registration. Identity creation
       // and account activation commit together, including the first admin.
       await tx.execute(sql`SELECT id FROM app_users WHERE id = ${BOOTSTRAP_OWNER_ID} FOR UPDATE`);
-      const [existing] = await tx
+      const [existing]: {
+        user: {
+          id: string;
+          username: string;
+          passwordHash: string | null;
+          role: string;
+          status: string;
+          lastLoginAt: number | null;
+          createdAt: number;
+          updatedAt: number;
+        };
+      }[] = await tx
         .select({ user: appUsers })
         .from(externalIdentities)
         .innerJoin(appUsers, eq(externalIdentities.userId, appUsers.id))
@@ -231,16 +247,19 @@ export class AuthRepo {
           and(eq(externalIdentities.issuer, input.issuer), eq(externalIdentities.subject, input.subject)),
         );
       if (existing) return publicUser(existing.user);
-      const rows = await tx.execute(sql<{ pending: boolean; active: number }>`SELECT
+      const rows: QueryResult<Record<string, unknown>> = await tx.execute(sql<{
+        pending: boolean;
+        active: number;
+      }>`SELECT
         bool_or(id = ${BOOTSTRAP_OWNER_ID} AND status = 'pending') AS pending,
         count(*) FILTER (WHERE status = 'active')::int AS active FROM app_users`);
-      const bootstrap = Boolean(rows.rows[0]?.pending) && Number(rows.rows[0]?.active ?? 0) === 0;
+      const bootstrap: boolean = Boolean(rows.rows[0]?.pending) && Number(rows.rows[0]?.active ?? 0) === 0;
       if (bootstrap && !input.platformAdministrator) throw new PlatformAdministratorRequiredError();
       if (!bootstrap && !input.registrationEnabled) throw new RegistrationDisabledError();
       // Prefer an unused platform username; a collision receives a new name
       // instead of linking to that password account. Issuer+subject is identity.
-      const preferred = normalizeUsername(input.username || '');
-      const nameInUse = isValidUsername(preferred)
+      const preferred: string = normalizeUsername(input.username || '');
+      const nameInUse: true | { id: string } = isValidUsername(preferred)
         ? (
             await tx
               .select({ id: appUsers.id })
@@ -249,8 +268,8 @@ export class AuthRepo {
               .limit(1)
           )[0]
         : true;
-      const username = !nameInUse ? preferred : `lc.${randomUUID().replaceAll('-', '').slice(0, 24)}`;
-      const [user] = bootstrap
+      const username: string = !nameInUse ? preferred : `lc.${randomUUID().replaceAll('-', '').slice(0, 24)}`;
+      const [user]: (typeof appUsers.$inferSelect)[] = bootstrap
         ? await tx
             .update(appUsers)
             .set({
@@ -305,7 +324,7 @@ export class AuthRepo {
     userAgent?: string;
   }): Promise<AppUserRecord | undefined> {
     return this.db.transaction(async (tx) => {
-      const [row] = await tx
+      const [row]: (typeof appUsers.$inferSelect)[] = await tx
         .select()
         .from(appUsers)
         .where(eq(appUsers.id, input.userId))
@@ -332,7 +351,18 @@ export class AuthRepo {
   }
 
   async resolveSession(tokenHash: string, nowEpoch: number): Promise<AppUserRecord | undefined> {
-    const [row] = await this.db
+    const [row]: {
+      user: {
+        id: string;
+        username: string;
+        passwordHash: string | null;
+        role: string;
+        status: string;
+        lastLoginAt: number | null;
+        createdAt: number;
+        updatedAt: number;
+      };
+    }[] = await this.db
       .select({ user: appUsers })
       .from(userSessions)
       .innerJoin(appUsers, eq(appUsers.id, userSessions.userId))
@@ -356,9 +386,9 @@ export class AuthRepo {
   }
 
   async activeSessionTokenHashes(tokenHashes: string[], nowEpoch: number): Promise<Set<string>> {
-    const uniqueHashes = [...new Set(tokenHashes)];
+    const uniqueHashes: string[] = [...new Set(tokenHashes)];
     if (uniqueHashes.length === 0) return new Set();
-    const rows = await this.db
+    const rows: { tokenHash: string }[] = await this.db
       .select({ tokenHash: userSessions.tokenHash })
       .from(userSessions)
       .innerJoin(appUsers, eq(appUsers.id, userSessions.userId))
@@ -387,7 +417,7 @@ export class AuthRepo {
     currentSessionTokenHash: string;
   }): Promise<boolean> {
     return this.db.transaction(async (tx) => {
-      const [updated] = await tx
+      const [updated]: { id: string }[] = await tx
         .update(appUsers)
         .set({
           passwordHash: input.newPasswordHash,
@@ -417,7 +447,7 @@ export class AuthRepo {
   }
 
   async pruneSessions(cutoffEpoch: number): Promise<number> {
-    const result = await this.db
+    const result: QueryResult<never> = await this.db
       .delete(userSessions)
       .where(
         or(
@@ -448,7 +478,7 @@ export class AuthRepo {
         detailJson: input.detailJson ?? {},
         createdAt: nowEpochSql,
       });
-    } catch (error) {
+    } catch (error: unknown) {
       // Authentication and user-management state changes must not be reported
       // as failed merely because their append-only audit side effect failed.
       rootLogger.warn(
@@ -462,7 +492,7 @@ export class AuthRepo {
   }
 
   async listSecurityEvents(limit = 200): Promise<SecurityAuditRecord[]> {
-    const result = await this.db.execute(sql<{
+    const result: QueryResult<Record<string, unknown>> = await this.db.execute(sql<{
       id: number;
       actorUserId: string | null;
       targetUserId: string | null;
@@ -515,7 +545,7 @@ export class AuthRepo {
   }
 
   async listManagedUsers(nowEpoch: number): Promise<ManagedAppUserRecord[]> {
-    const result = await this.db.execute(sql<{
+    const result: QueryResult<Record<string, unknown>> = await this.db.execute(sql<{
       id: string;
       username: string;
       role: string;
@@ -570,7 +600,7 @@ export class AuthRepo {
     try {
       return await this.db.transaction(async (tx) => {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(${ADMIN_MANAGEMENT_LOCK_KEY})`);
-        const [actor] = await tx
+        const [actor]: { role: string; status: string }[] = await tx
           .select({ role: appUsers.role, status: appUsers.status })
           .from(appUsers)
           .where(eq(appUsers.id, input.actorUserId))
@@ -579,7 +609,7 @@ export class AuthRepo {
         if (actor?.role !== 'admin' || actor.status !== 'active') {
           throw new AdministratorRequiredError('Active administrator role is required');
         }
-        const [row] = await tx
+        const [row]: (typeof appUsers.$inferSelect)[] = await tx
           .insert(appUsers)
           .values({
             id: randomUUID(),
@@ -594,7 +624,7 @@ export class AuthRepo {
         if (!row) throw new Error('Managed user insert returned no row');
         return publicUser(row);
       });
-    } catch (error) {
+    } catch (error: unknown) {
       if (isUsernameConflict(error)) throw new UsernameTakenError('Username is already registered');
       throw error;
     }
@@ -611,7 +641,7 @@ export class AuthRepo {
     try {
       return await this.db.transaction(async (tx) => {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(${ADMIN_MANAGEMENT_LOCK_KEY})`);
-        const [actor] = await tx
+        const [actor]: { role: string; status: string }[] = await tx
           .select({ role: appUsers.role, status: appUsers.status })
           .from(appUsers)
           .where(eq(appUsers.id, actorUserId))
@@ -620,19 +650,19 @@ export class AuthRepo {
         if (actor?.role !== 'admin' || actor.status !== 'active') {
           throw new AdministratorRequiredError('Active administrator role is required');
         }
-        const [existing] = await tx
+        const [existing]: (typeof appUsers.$inferSelect)[] = await tx
           .select()
           .from(appUsers)
           .where(eq(appUsers.id, userId))
           .limit(1)
           .for('update');
         if (!existing) throw new ManagedUserNotFoundError('Managed user not found');
-        const removesActiveAdministrator =
+        const removesActiveAdministrator: boolean =
           existing.role === 'admin' &&
           existing.status === 'active' &&
           (patch.role === 'user' || patch.status === 'disabled');
         if (removesActiveAdministrator) {
-          const [remaining] = await tx
+          const [remaining]: { count: number }[] = await tx
             .select({ count: sql<number>`count(*)::int` })
             .from(appUsers)
             .where(and(eq(appUsers.role, 'admin'), eq(appUsers.status, 'active'), ne(appUsers.id, userId)));
@@ -640,7 +670,7 @@ export class AuthRepo {
             throw new LastAdministratorError('At least one active administrator must remain');
           }
         }
-        const [updated] = await tx
+        const [updated]: (typeof appUsers.$inferSelect)[] = await tx
           .update(appUsers)
           .set({
             ...(patch.username !== undefined ? { username: patch.username } : {}),
@@ -659,7 +689,7 @@ export class AuthRepo {
         }
         return publicUser(updated);
       });
-    } catch (error) {
+    } catch (error: unknown) {
       if (isUsernameConflict(error)) throw new UsernameTakenError('Username is already registered');
       throw error;
     }
@@ -673,7 +703,7 @@ export class AuthRepo {
     }
     await this.db.transaction(async (tx) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(${ADMIN_MANAGEMENT_LOCK_KEY})`);
-      const [actor] = await tx
+      const [actor]: { role: string; status: string }[] = await tx
         .select({ role: appUsers.role, status: appUsers.status })
         .from(appUsers)
         .where(eq(appUsers.id, actorUserId))
@@ -682,7 +712,7 @@ export class AuthRepo {
       if (actor?.role !== 'admin' || actor.status !== 'active') {
         throw new AdministratorRequiredError('Active administrator role is required');
       }
-      const [updated] = await tx
+      const [updated]: { id: string }[] = await tx
         .update(appUsers)
         .set({ passwordHash, updatedAt: nowEpochSql })
         .where(eq(appUsers.id, userId))
@@ -703,7 +733,7 @@ export class AuthRepo {
     }
     await this.db.transaction(async (tx) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(${ADMIN_MANAGEMENT_LOCK_KEY})`);
-      const [actor] = await tx
+      const [actor]: { role: string; status: string }[] = await tx
         .select({ role: appUsers.role, status: appUsers.status })
         .from(appUsers)
         .where(eq(appUsers.id, actorUserId))
@@ -712,7 +742,7 @@ export class AuthRepo {
       if (actor?.role !== 'admin' || actor.status !== 'active') {
         throw new AdministratorRequiredError('Active administrator role is required');
       }
-      const [existing] = await tx
+      const [existing]: { id: string }[] = await tx
         .select({ id: appUsers.id })
         .from(appUsers)
         .where(eq(appUsers.id, userId))

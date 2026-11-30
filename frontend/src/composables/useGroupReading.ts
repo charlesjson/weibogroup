@@ -25,16 +25,16 @@ export function useGroupReading(options: {
   loadContext: (account: string, group: string, id: string) => Promise<void>;
   report: (error: unknown) => void;
 }) {
-  const scope = () => {
-    const g = options.activeGroup.value;
+  const scope = (): string => {
+    const g: Group | undefined = options.activeGroup.value;
     return g ? JSON.stringify([g.accountId, g.groupId]) : '';
   };
   let hold: boolean | undefined;
-  let jumping = false;
+  let jumping: boolean = false;
   let readThrough: Message | undefined;
   let saving: { message: Message; done: Promise<void> } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let generation = 0;
+  let generation: number = 0;
 
   function apply(group: Group, state: Partial<GroupReadState>, progressOnly = false) {
     if (progressOnly && group.readMessageId === state.readMessageId) return;
@@ -56,16 +56,16 @@ export function useGroupReading(options: {
   function flush() {
     clearTimeout(timer);
     timer = undefined;
-    const msg = readThrough;
+    const msg: Message | undefined = readThrough;
     if (!msg) return;
     if (saving?.message === msg) return saving.done;
-    const findGroup = () =>
+    const findGroup = (): Group | undefined =>
       options.groups.value.find((g) => g.accountId === msg.accountId && g.groupId === msg.groupId);
-    const group = findGroup();
+    const group: Group | undefined = findGroup();
     if (group && !aheadOfSaved(msg, group)) return;
-    const done = markGroupRead(msg.accountId, msg.groupId, msg.messageId)
+    const done: Promise<void> = markGroupRead(msg.accountId, msg.groupId, msg.messageId)
       .then((state) => {
-        const group = findGroup();
+        const group: Group | undefined = findGroup();
         if (group) apply(group, state, true);
       })
       .catch((error) => {
@@ -94,7 +94,7 @@ export function useGroupReading(options: {
     { flush: 'sync' },
   );
   function observe(msg: Message, includesUnread: boolean, interacted: boolean) {
-    const group = options.activeGroup.value;
+    const group: Group | undefined = options.activeGroup.value;
     if (
       !group ||
       group.unreadCount === undefined ||
@@ -117,22 +117,22 @@ export function useGroupReading(options: {
     if (!timer) timer = setTimeout(flush, 350);
   }
   async function jump() {
-    const g = options.activeGroup.value;
+    const g: Group | undefined = options.activeGroup.value;
     if (!g || jumping) return;
-    const gen = generation;
+    const gen: number = generation;
     jumping = true;
     try {
-      let id = g.firstUnreadMessageId;
-      const cursor = readThrough;
+      let id: string | null | undefined = g.firstUnreadMessageId;
+      const cursor: Message | undefined = readThrough;
       if (cursor && aheadOfSaved(cursor, g)) {
         // The receipt can still be queued or in flight when the reader clicks again.
-        const rows = options.messages.value;
-        const index = rows.findIndex((m) => m.messageId === cursor.messageId);
+        const rows: Message[] = options.messages.value;
+        const index: number = rows.findIndex((m) => m.messageId === cursor.messageId);
         id = index >= 0 ? rows[index + 1]?.messageId : undefined;
         if (!id) {
           // At a window boundary only the server knows the actual successor.
           await flush();
-          const current = options.activeGroup.value;
+          const current: Group | undefined = options.activeGroup.value;
           if (gen !== generation || !current || aheadOfSaved(cursor, current)) return;
           id = current.firstUnreadMessageId;
         }
@@ -142,7 +142,7 @@ export function useGroupReading(options: {
         await options.loadContext(g.accountId, g.groupId, id);
       await nextTick();
       if (gen === generation && options.reveal(id)) hold = false;
-    } catch (error) {
+    } catch (error: unknown) {
       if (gen === generation) options.report(error);
     } finally {
       if (gen === generation) jumping = false;

@@ -6,10 +6,11 @@ import type { Asset, Message } from '../src/types';
 import { assertMountedWithoutErrors, installMockApi } from './support/mock-api';
 import { presentWeiboShare } from '../src/utils/weibo-share';
 import { messageCategory } from '../src/utils/message-types';
+import type { Locator } from 'playwright';
 
 function message(raw: WeiboMessage): Message {
-  const normalized = normalizeMessage('acc-1', 'group-1', raw);
-  const linkedShares = linkedShareMetadata(raw);
+  const normalized: ReturnType<typeof normalizeMessage> = normalizeMessage('acc-1', 'group-1', raw);
+  const linkedShares: ReturnType<typeof linkedShareMetadata> = linkedShareMetadata(raw);
   return {
     accountId: 'acc-1',
     groupId: 'group-1',
@@ -58,14 +59,14 @@ for (const width of [1440, 390]) {
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
-    const dimensions = [
+    const dimensions: { width: number; height: number }[] = [
       { width: 1200, height: 8000 },
       { width: 8000, height: 1200 },
       { width: 1600, height: 900 },
       { width: 900, height: 1600 },
       { width: 240, height: 120 },
     ];
-    const imageUrl = (index: number) => `https://wx1.sinaimg.cn/large/sizing-${index}.jpg`;
+    const imageUrl = (index: number): string => `https://wx1.sinaimg.cn/large/sizing-${index}.jpg`;
     const rows: Message[] = dimensions.map((_, index) => ({
       ...message({ id: String(5000 + index), media_type: 1, content: '分享图片' }),
       assets: [
@@ -118,23 +119,30 @@ for (const width of [1440, 390]) {
       (route) => route.fulfill({ json: { messages: rows, nextCursor: null } }),
     );
     await page.route('**/api/ui/assets/proxy?**', (route) => {
-      const source = new URL(route.request().url()).searchParams.get('url') ?? '';
-      const index = Number(source.match(/sizing-(\d+)/)?.[1] ?? 0);
-      const size = dimensions[index];
+      const source: string = new URL(route.request().url()).searchParams.get('url') ?? '';
+      const index: number = Number(source.match(/sizing-(\d+)/)?.[1] ?? 0);
+      const size: (typeof dimensions)[number] = dimensions[index];
       return route.fulfill({
         contentType: 'image/svg+xml',
         body: `<svg xmlns="http://www.w3.org/2000/svg" width="${size.width}" height="${size.height}"><rect width="100%" height="100%" fill="#ddd"/><rect y="${size.height - 80}" width="100%" height="80" fill="red"/></svg>`,
       });
     });
     await assertMountedWithoutErrors(page, '/');
-    const images = page.locator('.asset-image');
+    const images: ReturnType<typeof page.locator> = page.locator('.asset-image');
     await expect(images).toHaveCount(10);
     for (const image of await images.all()) {
       await image.scrollIntoViewIfNeeded();
       await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0);
-      const geometry = await image.evaluate((el: HTMLImageElement) => {
-        const style = getComputedStyle(el);
-        const rect = el.getBoundingClientRect();
+      const geometry: {
+        ratio: number;
+        naturalRatio: number;
+        width: number;
+        height: number;
+        maxWidth: number;
+        fit: string;
+      } = await image.evaluate((el: HTMLImageElement) => {
+        const style: CSSStyleDeclaration = getComputedStyle(el);
+        const rect: DOMRect = el.getBoundingClientRect();
         return {
           ratio: el.clientWidth / el.clientHeight,
           naturalRatio: el.naturalWidth / el.naturalHeight,
@@ -161,19 +169,23 @@ for (const width of [1440, 390]) {
 test('renders sparse shared cards and legacy status placeholders without red-envelope cards', async ({
   page,
 }) => {
-  const card = message({
+  const card: Message = message({
     id: '4020',
     media_type: 13,
     url_objects: [
       { info: { url_long: 'https://example.com/share' }, object: { object: { object_type: 'webpage' } } },
     ],
   });
-  const raw = {
+  const raw: {
+    id: string;
+    media_type: number;
+    url_objects: { status: { mid: string; text: string; user: { idstr: string; screen_name: string } } }[];
+  } = {
     id: '4021',
     media_type: 13,
     url_objects: [{ status: { mid: '123', text: '微博正文', user: { idstr: '456', screen_name: '作者' } } }],
   };
-  const post = message(raw);
+  const post: Message = message(raw);
   post.assets.push(
     presentAsset({
       accountId: 'acc-1',
@@ -198,12 +210,12 @@ test('renders sparse shared cards and legacy status placeholders without red-env
 });
 
 test('prefers individual fid filenames over envelope media hints for mixed attachments', async ({ page }) => {
-  const row = message({ id: '4030', media_type: 10, fids: ['photo', 'document', 'voice', 'movie'] });
+  const row: Message = message({ id: '4030', media_type: 10, fids: ['photo', 'document', 'voice', 'movie'] });
   row.assets.forEach((asset, index) => {
     asset.title = ['photo.jpg', 'report.pdf', 'voice.mp3', 'movie.mp4?Expires=1'][index];
   });
   await mount(page, [row]);
-  const rendered = page.locator('#message-4030');
+  const rendered: ReturnType<typeof page.locator> = page.locator('#message-4030');
   await expect(rendered.locator('.asset-image')).toHaveCount(1);
   await expect(rendered.locator('.file-card')).toHaveCount(1);
   await expect(rendered.locator('audio')).toHaveCount(1);
@@ -225,7 +237,7 @@ test('recognizes all observed media codes and structured card overrides', () => 
   ] as const;
   for (const [media_type, expected] of categories)
     expect(messageCategory(message({ id: '1001', media_type }))).toBe(expected);
-  const row = message({
+  const row: Message = message({
     id: '1001',
     media_type: 13,
     url_objects: [
@@ -242,7 +254,7 @@ test('recognizes all observed media codes and structured card overrides', () => 
     ],
   });
   expect(messageCategory(row)).toBe('card');
-  const forward = message({
+  const forward: Message = message({
     id: '1001',
     forward: {
       mid: '100',
@@ -256,8 +268,12 @@ test('recognizes all observed media codes and structured card overrides', () => 
 });
 
 test('renders a profile share with a legacy red-envelope asset as one user card', async ({ page }) => {
-  const source = 'http://weibo.com/u/5464236560';
-  const linked = {
+  const source = 'http://weibo.com/u/5464236560' satisfies string;
+  const linked: {
+    info: { type: number; url_long: string };
+    url_ori: string;
+    user: { idstr: string; screen_name: string; profile_url: string; description: string };
+  } = {
     info: { type: 0, url_long: source },
     url_ori: source,
     user: {
@@ -267,9 +283,19 @@ test('renders a profile share with a legacy red-envelope asset as one user card'
       description: '用户简介',
     },
   };
-  const raw = { id: '4010', type: 321, media_type: 13, content: source, url_objects: [linked] };
-  const row = message(raw);
-  const legacy = {
+  const raw: {
+    id: string;
+    type: number;
+    media_type: number;
+    content: string;
+    url_objects: {
+      info: { type: number; url_long: string };
+      url_ori: string;
+      user: { idstr: string; screen_name: string; profile_url: string; description: string };
+    }[];
+  } = { id: '4010', type: 321, media_type: 13, content: source, url_objects: [linked] };
+  const row: Message = message(raw);
+  const legacy: (typeof row.assets)[number] = {
     accountId: 'acc-1',
     groupId: 'group-1',
     messageId: '4010',
@@ -291,7 +317,7 @@ test('renders a profile share with a legacy red-envelope asset as one user card'
     },
   ];
   await mount(page, [row]);
-  const rendered = page.locator('#message-4010');
+  const rendered: ReturnType<typeof page.locator> = page.locator('#message-4010');
   await expect(rendered).not.toContainText('红包消息');
   await expect(rendered.locator('.rich-profile')).toHaveCount(1);
   await expect(rendered.locator('.rich-profile')).toContainText('分享的用户');
@@ -302,7 +328,7 @@ test('renders a profile share with a legacy red-envelope asset as one user card'
 });
 
 test('plays a short-linked Weibo video on demand inside its shared-post card', async ({ page }) => {
-  const row = message({
+  const row: Message = message({
     id: '4002',
     media_type: 14,
     content: 'http://weibo.com/1401527553/RlrioFL8l',
@@ -318,7 +344,7 @@ test('plays a short-linked Weibo video on demand inside its shared-post card', a
       },
     ],
   });
-  let resolutions = 0;
+  let resolutions: number = 0;
   await mount(page, [row]);
   await page.route('**/api/ui/assets/video?*', (route) => {
     resolutions++;
@@ -327,7 +353,7 @@ test('plays a short-linked Weibo video on demand inside its shared-post card', a
       json: { videoUrl: 'https://f.video.weibocdn.com/high.mp4?Expires=1', title: 'tombkeeper的微博视频' },
     });
   });
-  const card = page.locator('#message-4002 .weibo-share-card');
+  const card: ReturnType<typeof page.locator> = page.locator('#message-4002 .weibo-share-card');
   await expect(card.getByRole('button', { name: '播放视频', exact: true })).toBeVisible();
   expect(resolutions).toBe(0);
   await card.getByRole('button', { name: '播放视频', exact: true }).click();
@@ -335,8 +361,8 @@ test('plays a short-linked Weibo video on demand inside its shared-post card', a
   expect(resolutions).toBe(1);
 });
 
-const shortVideoUrl = 'http://t.cn/AXjtpKYu';
-const sharedVideoUrl = 'https://weibo.com/6068626801/Ro9Yx7SBN';
+const shortVideoUrl = 'http://t.cn/AXjtpKYu' satisfies string;
+const sharedVideoUrl = 'https://weibo.com/6068626801/Ro9Yx7SBN' satisfies string;
 function shortLinkedVideoMessage(): Message {
   return message({
     id: '4004',
@@ -358,8 +384,8 @@ function shortLinkedVideoMessage(): Message {
 }
 
 test('folds the short link and resolved URL into one shared video', () => {
-  const row = shortLinkedVideoMessage();
-  const presentation = presentWeiboShare(row);
+  const row: Message = shortLinkedVideoMessage();
+  const presentation: ReturnType<typeof presentWeiboShare> = presentWeiboShare(row);
   expect(presentation.share?.author).toBe('神龙士力架0517');
   expect(presentation.assets.filter((asset) => asset.url === sharedVideoUrl)).toEqual([]);
   expect(presentation.hideContent).toBe(true);
@@ -367,8 +393,8 @@ test('folds the short link and resolved URL into one shared video', () => {
 
 test('renders a short-linked video without bare URLs outside its share card', async ({ page }, testInfo) => {
   await mount(page, [shortLinkedVideoMessage()]);
-  const rendered = page.locator('#message-4004');
-  const card = rendered.locator('.weibo-share-card');
+  const rendered: ReturnType<typeof page.locator> = page.locator('#message-4004');
+  const card: ReturnType<typeof rendered.locator> = rendered.locator('.weibo-share-card');
   await expect(card).toHaveCount(1);
   await expect(card).toContainText('《摇摆狂潮》');
   await expect(card.getByRole('button', { name: '播放视频', exact: true })).toBeVisible();
@@ -385,7 +411,7 @@ test('renders a short-linked video without bare URLs outside its share card', as
 });
 
 test('keeps a highlighted short link visible above its shared video', async ({ page }) => {
-  const row = shortLinkedVideoMessage();
+  const row: Message = shortLinkedVideoMessage();
   row.search = {
     score: 1,
     mode: 'lexical',
@@ -395,17 +421,17 @@ test('keeps a highlighted short link visible above its shared video', async ({ p
     highlights: [{ field: 'content', start: 0, end: shortVideoUrl.length, matchedText: shortVideoUrl }],
   };
   await mount(page, [row]);
-  const rendered = page.locator('#message-4004');
+  const rendered: ReturnType<typeof page.locator> = page.locator('#message-4004');
   await expect(rendered.locator('.message-content .search-term-highlight')).toHaveText(shortVideoUrl);
   await expect(rendered.locator('.weibo-share-card')).toHaveCount(1);
 });
 
 test('renders article card media once and folds its short and resolved links', async ({ page }, testInfo) => {
-  const shortUrl = 'http://t.cn/AXjbmoB5';
-  const targetUrl = 'http://weibo.com/p/232964b298504c650e86cfe0c04e474dbf5be8';
-  const coverUrl = 'https://wx1.sinaimg.cn/large/article-cover.jpg';
-  const imageUrl = 'https://wx1.sinaimg.cn/large/article-body.jpg';
-  const row = message({
+  const shortUrl = 'http://t.cn/AXjbmoB5' satisfies string;
+  const targetUrl = 'http://weibo.com/p/232964b298504c650e86cfe0c04e474dbf5be8' satisfies string;
+  const coverUrl = 'https://wx1.sinaimg.cn/large/article-cover.jpg' satisfies string;
+  const imageUrl = 'https://wx1.sinaimg.cn/large/article-body.jpg' satisfies string;
+  const row: Message = message({
     id: '4005',
     media_type: 13,
     content: shortUrl,
@@ -426,8 +452,8 @@ test('renders article card media once and folds its short and resolved links', a
     ],
   });
   await mount(page, [row]);
-  const rendered = page.locator('#message-4005');
-  const card = rendered.locator('.rich-card');
+  const rendered: ReturnType<typeof page.locator> = page.locator('#message-4005');
+  const card: ReturnType<typeof rendered.locator> = rendered.locator('.rich-card');
   await expect(card).toHaveCount(1);
   await expect(card.locator('.rich-card-cover')).toBeVisible();
   await expect(card.locator('.asset-image')).toHaveCount(1);
@@ -463,7 +489,7 @@ test('keeps video parsing bounded to one click and offers retry and the original
       ],
     }),
   ]);
-  let calls = 0;
+  let calls: number = 0;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -476,8 +502,11 @@ test('keeps video parsing bounded to one click and offers retry and the original
     }
     return route.fulfill({ json: { videoUrl: 'https://f.video.weibocdn.com/high.mp4' } });
   });
-  const card = page.locator('#message-4003 .weibo-share-card');
-  const button = card.getByRole('button', { name: '播放视频', exact: true });
+  const card: ReturnType<typeof page.locator> = page.locator('#message-4003 .weibo-share-card');
+  const button: ReturnType<typeof card.getByRole> = card.getByRole('button', {
+    name: '播放视频',
+    exact: true,
+  });
   await button.press('Enter');
   await expect(button).toHaveAttribute('aria-disabled', 'true');
   await expect(card).toContainText('正在加载视频');
@@ -497,7 +526,7 @@ test('keeps video parsing bounded to one click and offers retry and the original
 test('renders real mobile voice, collection sticker, location and AI-card shapes', async ({
   page,
 }, testInfo) => {
-  const rows = [
+  const rows: Message[] = [
     message({ id: '1001', media_type: 4, content: '分享语音', fids: ['voice-fid'] }),
     message({
       id: '1002',
@@ -548,7 +577,7 @@ test('renders real mobile voice, collection sticker, location and AI-card shapes
   ];
   await mount(page, rows);
   await expect(page.locator('#message-1001 audio')).toHaveAttribute('src', /fid%3Dvoice-fid/);
-  const sticker = page.locator('#message-1002 .rich-sticker');
+  const sticker: ReturnType<typeof page.locator> = page.locator('#message-1002 .rich-sticker');
   await expect(sticker).toHaveCount(1);
   await expect(sticker).toContainText('开心');
   await expect(sticker.locator('.asset-image')).toHaveCount(1);
@@ -559,13 +588,13 @@ test('renders real mobile voice, collection sticker, location and AI-card shapes
   await sticker.getByRole('button').click();
   await expect(page.locator('.lightbox-overlay')).toBeVisible();
   await page.getByRole('button', { name: '关闭', exact: true }).click();
-  const location = page.locator('#message-1003 .rich-location');
+  const location: ReturnType<typeof page.locator> = page.locator('#message-1003 .rich-location');
   await expect(location).toContainText('广东科学馆');
   await expect(location.getByRole('link', { name: '在地图中查看' })).toHaveAttribute(
     'href',
     /position=113.263281,23.13334/,
   );
-  const card = page.locator('#message-1004 .rich-card');
+  const card: ReturnType<typeof page.locator> = page.locator('#message-1004 .rich-card');
   await expect(card).toHaveCount(1);
   await expect(card).toContainText('今日主题');
   await expect(card).toContainText('这是一段摘要');
@@ -581,7 +610,7 @@ test('renders real mobile voice, collection sticker, location and AI-card shapes
 test('keeps author, full text and each quote image with the correct status in a multi-post message', async ({
   page,
 }) => {
-  const row = message({
+  const row: Message = message({
     id: '2001',
     media_type: 14,
     content: '看看这两条微博',
@@ -614,14 +643,14 @@ test('keeps author, full text and each quote image with the correct status in a 
     ],
   });
   await mount(page, [row]);
-  const cards = page.locator('#message-2001 .weibo-share-card');
+  const cards: ReturnType<typeof page.locator> = page.locator('#message-2001 .weibo-share-card');
   await expect(cards).toHaveCount(2);
   await expect(cards.nth(0)).toContainText('第一条完整正文');
   await expect(cards.nth(0).getByRole('link', { name: '甲作者', exact: true })).toHaveAttribute(
     'href',
     'https://weibo.com/u/123',
   );
-  const quote = cards.nth(0).locator('.share-quote');
+  const quote: Locator = cards.nth(0).locator('.share-quote');
   await expect(quote).toContainText('@原作者');
   await expect(quote).toContainText('当前为原文摘要');
   await expect(quote.locator('.asset-image')).toHaveAttribute('src', /quote.jpg/);
@@ -631,17 +660,17 @@ test('keeps author, full text and each quote image with the correct status in a 
 });
 
 test('shows actionable red envelopes, file sizes, video posters, and media failures', async ({ page }) => {
-  const file = message({
+  const file: Message = message({
     id: '3001',
     media_type: 5,
     file: { file_url: 'https://example.com/report.pdf', name: '报告.pdf', file_size: 2097152 },
   });
-  const audio = message({
+  const audio: Message = message({
     id: '3002',
     media_type: 4,
     voice: { audio_url: 'https://wx1.sinaimg.cn/voice.amr', duration: 61 },
   });
-  const video = message({
+  const video: Message = message({
     id: '3003',
     media_type: 10,
     video: {
@@ -650,7 +679,7 @@ test('shows actionable red envelopes, file sizes, video posters, and media failu
       duration: 125,
     },
   });
-  const red = message({
+  const red: Message = message({
     id: '3004',
     media_type: 13,
     content: '祝福红包',

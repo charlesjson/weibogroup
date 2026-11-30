@@ -13,6 +13,7 @@ import {
   or,
   sql,
   type SQL,
+  type SQLWrapper,
 } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { ownedAccountCondition } from '../account-ownership.js';
@@ -81,33 +82,34 @@ export class MessageEmbeddingsRepo {
 
   /** Materialize bounded pending state rows for new, changed, or newly configured-model messages. */
   async reconcilePending(model: string, limit: number): Promise<number> {
-    const candidates = await this.db
-      .select({
-        accountId: messages.accountId,
-        groupId: messages.groupId,
-        messageId: messages.messageId,
-        sourceRevision: messages.embeddingRevision,
-      })
-      .from(messages)
-      .leftJoin(messageEmbeddings, messageJoinCondition())
-      .where(
-        and(
-          eq(messages.isDeleted, 0),
-          nonBlankContentCondition(),
-          or(
-            isNull(messageEmbeddings.accountId),
-            ne(messageEmbeddings.model, model),
-            sql`${messageEmbeddings.sourceRevision} <> ${messages.embeddingRevision}`,
+    const candidates: { accountId: string; groupId: string; messageId: string; sourceRevision: number }[] =
+      await this.db
+        .select({
+          accountId: messages.accountId,
+          groupId: messages.groupId,
+          messageId: messages.messageId,
+          sourceRevision: messages.embeddingRevision,
+        })
+        .from(messages)
+        .leftJoin(messageEmbeddings, messageJoinCondition())
+        .where(
+          and(
+            eq(messages.isDeleted, 0),
+            nonBlankContentCondition(),
+            or(
+              isNull(messageEmbeddings.accountId),
+              ne(messageEmbeddings.model, model),
+              sql`${messageEmbeddings.sourceRevision} <> ${messages.embeddingRevision}`,
+            ),
           ),
-        ),
-      )
-      .orderBy(
-        desc(messages.updatedAt),
-        desc(messages.accountId),
-        desc(messages.groupId),
-        desc(messages.messageId),
-      )
-      .limit(Math.max(1, limit));
+        )
+        .orderBy(
+          desc(messages.updatedAt),
+          desc(messages.accountId),
+          desc(messages.groupId),
+          desc(messages.messageId),
+        )
+        .limit(Math.max(1, limit));
     if (candidates.length === 0) return 0;
 
     await this.db
@@ -157,8 +159,8 @@ export class MessageEmbeddingsRepo {
     limit: number;
     leaseSeconds: number;
   }): Promise<MessageEmbeddingWorkItem[]> {
-    const now = Math.floor(Date.now() / 1000);
-    const staleClaimBefore = now - options.leaseSeconds;
+    const now: number = Math.floor(Date.now() / 1000);
+    const staleClaimBefore: number = now - options.leaseSeconds;
     const candidates = this.db
       .select({
         accountId: messageEmbeddings.accountId,
@@ -187,9 +189,12 @@ export class MessageEmbeddingsRepo {
       )
       .orderBy(desc(messages.updatedAt), asc(messageEmbeddings.updatedAt))
       .limit(Math.max(1, options.limit))
-      .for('update', { skipLocked: true });
+      .for('update', { skipLocked: true }) satisfies SQLWrapper;
 
-    const claimed = await this.db
+    const claimed: Pick<
+      typeof messageEmbeddings.$inferSelect,
+      'accountId' | 'groupId' | 'messageId' | 'sourceRevision' | 'attemptCount'
+    >[] = await this.db
       .update(messageEmbeddings)
       .set({ status: 'processing', claimedAt: now, claimOwner: options.owner, updatedAt: now })
       .where(
@@ -206,11 +211,17 @@ export class MessageEmbeddingsRepo {
       });
     if (claimed.length === 0) return [];
 
-    const tuples = sql.join(
+    const tuples: SQL<unknown> = sql.join(
       claimed.map((item) => sql`(${item.accountId}, ${item.groupId}, ${item.messageId})`),
       sql`, `,
     );
-    const rows = await this.db
+    const rows: {
+      accountId: string;
+      groupId: string;
+      messageId: string;
+      sourceRevision: number;
+      content: string | null;
+    }[] = await this.db
       .select({
         accountId: messages.accountId,
         groupId: messages.groupId,
@@ -225,11 +236,20 @@ export class MessageEmbeddingsRepo {
           sql`(${messages.accountId}, ${messages.groupId}, ${messages.messageId}) in (${tuples})`,
         ),
       );
-    const contentByKey = new Map(
-      rows.map((row) => [`${row.accountId}\0${row.groupId}\0${row.messageId}`, row]),
-    );
+    const contentByKey: Map<
+      string,
+      {
+        accountId: string;
+        groupId: string;
+        messageId: string;
+        sourceRevision: number;
+        content: string | null;
+      }
+    > = new Map(rows.map((row) => [`${row.accountId}\0${row.groupId}\0${row.messageId}`, row]));
     return claimed.flatMap((item) => {
-      const row = contentByKey.get(`${item.accountId}\0${item.groupId}\0${item.messageId}`);
+      const row: ReturnType<typeof contentByKey.get> = contentByKey.get(
+        `${item.accountId}\0${item.groupId}\0${item.messageId}`,
+      );
       if (!row || row.sourceRevision !== item.sourceRevision || !row.content?.trim()) return [];
       return [{ ...item, content: row.content }];
     });
@@ -243,10 +263,10 @@ export class MessageEmbeddingsRepo {
       embedding: number[];
     }>,
   ): Promise<number> {
-    let completed = 0;
+    let completed: number = 0;
     await this.db.transaction(async (tx) => {
       for (const item of items) {
-        const rows = await tx
+        const rows: { messageId: string }[] = await tx
           .update(messageEmbeddings)
           .set({
             embedding: item.embedding,
@@ -278,13 +298,13 @@ export class MessageEmbeddingsRepo {
   }
 
   async failBatch(owner: string, items: MessageEmbeddingWorkItem[], error: string): Promise<number> {
-    const now = Math.floor(Date.now() / 1000);
-    let failed = 0;
+    const now: number = Math.floor(Date.now() / 1000);
+    let failed: number = 0;
     await this.db.transaction(async (tx) => {
       for (const item of items) {
-        const nextAttempt = item.attemptCount + 1;
-        const retryDelay = Math.min(3600, 5 * 2 ** Math.min(nextAttempt - 1, 10));
-        const rows = await tx
+        const nextAttempt: number = item.attemptCount + 1;
+        const retryDelay: number = Math.min(3600, 5 * 2 ** Math.min(nextAttempt - 1, 10));
+        const rows: { messageId: string }[] = await tx
           .update(messageEmbeddings)
           .set({
             embedding: null,
@@ -338,8 +358,14 @@ export class MessageEmbeddingsRepo {
         );
       }
     }
-    const distance = cosineDistance(messageEmbeddings.embedding, query.embedding);
-    const rows = await this.db.transaction(async (tx) => {
+    const distance: SQL<unknown> = cosineDistance(messageEmbeddings.embedding, query.embedding);
+    const rows: {
+      accountId: string;
+      groupId: string;
+      messageId: string;
+      messageTime: number;
+      semanticScore: number;
+    }[] = await this.db.transaction(async (tx) => {
       await tx.execute(sql`select set_config('hnsw.iterative_scan', 'strict_order', true)`);
       await tx.execute(
         sql`select set_config('hnsw.ef_search', ${String(Math.max(40, Math.min(query.limit * 2, 1000)))}, true)`,
@@ -369,7 +395,7 @@ export class MessageEmbeddingsRepo {
   }
 
   async stats(model: string, ownerUserId?: string): Promise<MessageEmbeddingStats> {
-    const [row] = await this.db
+    const [row]: { eligible: number; ready: number; pending: number; failed: number }[] = await this.db
       .select({
         eligible: sql<number>`count(*)::int`,
         ready: sql<number>`count(*) filter (where
@@ -409,7 +435,7 @@ export class MessageEmbeddingsRepo {
   }
 
   async reset(model: string): Promise<number> {
-    const rows = await this.db
+    const rows: { messageId: string }[] = await this.db
       .update(messageEmbeddings)
       .set({
         model,

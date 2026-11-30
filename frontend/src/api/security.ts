@@ -12,6 +12,6 @@ export interface SecurityAuditEvent {
 }
 
 export async function listSecurityAuditEvents(limit = 200): Promise<SecurityAuditEvent[]> {
-  const params = new URLSearchParams({ limit: String(limit) });
+  const params: URLSearchParams = new URLSearchParams({ limit: String(limit) });
   return (await fetchJson<{ events: SecurityAuditEvent[] }>(`/api/admin/security-audit?${params}`)).events;
 }

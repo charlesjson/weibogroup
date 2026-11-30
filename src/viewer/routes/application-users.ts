@@ -76,7 +76,7 @@ export function registerApplicationUserRoutes(app: FastifyInstance, context: Vie
     {},
     async (request, reply) => {
       if (!requireAdministrator(request, reply)) return reply;
-      const username = normalizeUsername(request.body.username);
+      const username: string = normalizeUsername(request.body.username);
       if (!isValidUsername(username)) {
         return reply.code(400).send({ code: 'INVALID_USERNAME', error: 'Username format is invalid' });
       }
@@ -84,13 +84,14 @@ export function registerApplicationUserRoutes(app: FastifyInstance, context: Vie
         return reply.code(400).send({ code: 'INVALID_PASSWORD', error: 'Password length is invalid' });
       }
       try {
-        const actor = requirePrincipal(request);
-        const user = await context.db.auth.createManagedUser({
-          actorUserId: actor.userId,
-          username,
-          passwordHash: await hashPassword(request.body.password),
-          role: request.body.role ?? 'user',
-        });
+        const actor: ReturnType<typeof requirePrincipal> = requirePrincipal(request);
+        const user: Awaited<ReturnType<typeof context.db.auth.createManagedUser>> =
+          await context.db.auth.createManagedUser({
+            actorUserId: actor.userId,
+            username,
+            passwordHash: await hashPassword(request.body.password),
+            role: request.body.role ?? 'user',
+          });
         await context.db.auth.recordSecurityEvent({
           actorUserId: actor.userId,
           targetUserId: user.id,
@@ -100,7 +101,7 @@ export function registerApplicationUserRoutes(app: FastifyInstance, context: Vie
           detailJson: { username: user.username, role: user.role },
         });
         return reply.code(201).send({ user });
-      } catch (error) {
+      } catch (error: unknown) {
         return managementError(error, reply);
       }
     },
@@ -112,18 +113,18 @@ export function registerApplicationUserRoutes(app: FastifyInstance, context: Vie
     {},
     async (request, reply) => {
       if (!requireAdministrator(request, reply)) return reply;
-      const username =
+      const username: string | undefined =
         request.body.username === undefined ? undefined : normalizeUsername(request.body.username);
       if (username !== undefined && !isValidUsername(username)) {
         return reply.code(400).send({ code: 'INVALID_USERNAME', error: 'Username format is invalid' });
       }
       try {
-        const user = await context.db.auth.updateManagedUser(
-          request.params.userId,
-          requirePrincipal(request).userId,
-          { ...request.body, ...(username !== undefined ? { username } : {}) },
-        );
-        const actor = requirePrincipal(request);
+        const user: Awaited<ReturnType<typeof context.db.auth.updateManagedUser>> =
+          await context.db.auth.updateManagedUser(request.params.userId, requirePrincipal(request).userId, {
+            ...request.body,
+            ...(username !== undefined ? { username } : {}),
+          });
+        const actor: ReturnType<typeof requirePrincipal> = requirePrincipal(request);
         await context.db.auth.recordSecurityEvent({
           actorUserId: actor.userId,
           targetUserId: user.id,
@@ -133,7 +134,7 @@ export function registerApplicationUserRoutes(app: FastifyInstance, context: Vie
           detailJson: { ...request.body },
         });
         return { user };
-      } catch (error) {
+      } catch (error: unknown) {
         return managementError(error, reply);
       }
     },
@@ -154,7 +155,7 @@ export function registerApplicationUserRoutes(app: FastifyInstance, context: Vie
           requirePrincipal(request).userId,
           await hashPassword(request.body.password),
         );
-        const actor = requirePrincipal(request);
+        const actor: ReturnType<typeof requirePrincipal> = requirePrincipal(request);
         await context.db.auth.recordSecurityEvent({
           actorUserId: actor.userId,
           targetUserId: request.params.userId,
@@ -163,7 +164,7 @@ export function registerApplicationUserRoutes(app: FastifyInstance, context: Vie
           userAgent: request.headers['user-agent'],
         });
         return { ok: true };
-      } catch (error) {
+      } catch (error: unknown) {
         return managementError(error, reply);
       }
     },
@@ -180,7 +181,7 @@ export function registerApplicationUserRoutes(app: FastifyInstance, context: Vie
           request.params.userId,
           requirePrincipal(request).userId,
         );
-        const actor = requirePrincipal(request);
+        const actor: ReturnType<typeof requirePrincipal> = requirePrincipal(request);
         await context.db.auth.recordSecurityEvent({
           actorUserId: actor.userId,
           targetUserId: request.params.userId,
@@ -189,7 +190,7 @@ export function registerApplicationUserRoutes(app: FastifyInstance, context: Vie
           userAgent: request.headers['user-agent'],
         });
         return { ok: true };
-      } catch (error) {
+      } catch (error: unknown) {
         return managementError(error, reply);
       }
     },

@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { FastifyInstance } from 'fastify';
 import type { ArchivedPost, PostSelector } from '../../db/repo/post-reads.js';
-import { postTarget, resolvePostTarget } from '../../weibo/post.js';
+import { postTarget, resolvePostTarget, type PostRead, type PostTarget } from '../../weibo/post.js';
 import { createApiError, registerContractRoute } from '../contracts/common.js';
 import { readPostContract } from '../contracts/read-post.js';
 import { resolveQueryRouteContract } from '../contracts/v1/routes.js';
@@ -14,9 +14,9 @@ export function registerPostRoute(app: FastifyInstance, context: ViewerContext):
     resolveQueryRouteContract('external', readPostContract),
     { config: { apiTokenScope: 'api:read' } },
     async (req, reply) => {
-      const input = req.body,
-        owner = requirePrincipal(req).userId;
-      const direct = input.url ? postTarget(input.url) : undefined;
+      const input: PostSelector = req.body,
+        owner: string = requirePrincipal(req).userId;
+      const direct: PostTarget | undefined = input.url ? postTarget(input.url) : undefined;
       if (
         input.url
           ? !direct || input.groupId || input.messageId || input.assetKey || input.assetType
@@ -30,12 +30,15 @@ export function registerPostRoute(app: FastifyInstance, context: ViewerContext):
               'Supply one Weibo status URL or an archived group/message/asset key.',
             ),
           );
-      const account = await context.db.accounts.getAccount(input.accountId, owner);
+      const account: Record<string, unknown> | undefined = await context.db.accounts.getAccount(
+        input.accountId,
+        owner,
+      );
       if (!account) return reply.code(404).send(createApiError('ACCOUNT_NOT_FOUND', 'Account unavailable'));
       let archived: ArchivedPost | undefined;
       try {
         archived = await context.db.postReads.archived(owner, input, direct);
-      } catch (error) {
+      } catch (error: unknown) {
         if (error instanceof Error && error.message === 'AMBIGUOUS_ASSET')
           return reply
             .code(400)
@@ -43,10 +46,14 @@ export function registerPostRoute(app: FastifyInstance, context: ViewerContext):
         throw error;
       }
       if (!input.refresh && archived?.saved?.complete) return archived.saved;
-      const target = archived?.target ?? direct;
+      const target: PostTarget | undefined = archived?.target ?? direct;
       if (!target)
         return reply.code(404).send(createApiError('POST_NOT_FOUND', 'Owned post attachment unavailable'));
-      const incomplete = (code: string) => {
+      const incomplete = (
+        code: string,
+      ):
+        | typeof reply
+        | (Omit<PostRead, 'post'> & { post: PostRead['post'] | null; summary?: string; url: string }) => {
         if (archived?.saved || archived?.summary)
           return {
             source: 'archive',
@@ -58,7 +65,7 @@ export function registerPostRoute(app: FastifyInstance, context: ViewerContext):
             complete: false,
             reason: code,
           };
-        const status =
+        const status: 400 | 503 | 502 | 504 =
           code === 'POST_READ_TIMEOUT'
             ? 504
             : code === 'COLLECTOR_UNAVAILABLE'
@@ -69,18 +76,18 @@ export function registerPostRoute(app: FastifyInstance, context: ViewerContext):
         return reply.code(status).send(createApiError(code, 'The requested live post could not be read'));
       };
       if (!account.enabled || account.archivedAt != null) return incomplete('COLLECTOR_UNAVAILABLE');
-      let canonical = target;
+      let canonical: typeof target = target;
       if (!canonical.mid) {
         try {
           canonical = await resolvePostTarget(canonical.url, Date.now() + 6000);
-        } catch (err) {
+        } catch (err: unknown) {
           return incomplete(
             err instanceof Error && err.message === 'UNSUPPORTED_POST_URL'
               ? 'UNSUPPORTED_POST_URL'
               : 'POST_UNAVAILABLE',
           );
         }
-        const matched = await context.db.postReads.archived(
+        const matched: ArchivedPost | undefined = await context.db.postReads.archived(
           owner,
           { accountId: input.accountId, url: canonical.url },
           canonical,
@@ -88,10 +95,11 @@ export function registerPostRoute(app: FastifyInstance, context: ViewerContext):
         if (!input.refresh && matched?.saved?.complete) return matched.saved;
         archived = matched ?? archived;
       }
-      const id = await context.db.postReads.enqueue(input.accountId, owner, canonical.url);
-      const deadline = Date.now() + 45_000;
+      const id: string = await context.db.postReads.enqueue(input.accountId, owner, canonical.url);
+      const deadline: number = Date.now() + 45_000;
       while (Date.now() < deadline && !reply.raw.destroyed) {
-        const job = await context.db.postReads.result(id, owner);
+        const job: Awaited<ReturnType<typeof context.db.postReads.result>> =
+          await context.db.postReads.result(id, owner);
         if (!job) break;
         if (job.status === 'done') return job.result ?? incomplete(job.error ?? 'POST_UNAVAILABLE');
         await sleep(350);

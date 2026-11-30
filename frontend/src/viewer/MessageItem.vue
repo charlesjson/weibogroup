@@ -26,16 +26,16 @@ const emit = defineEmits<{
   (e: 'context-menu', event: MouseEvent, message: Message): void;
 }>();
 
-const showRecalled = computed(() => Boolean(props.message.isRecalled));
+const showRecalled = computed<boolean>(() => Boolean(props.message.isRecalled));
 const parsedQuote = computed<Quote | null>(() => props.message.quote ?? null);
 const rootQuoteSource = computed<SearchHighlightSource | undefined>(() => {
-  const rawText = props.message.content;
+  const rawText: string | null = props.message.content;
   return parsedQuote.value && rawText ? { rawText, start: 0 } : undefined;
 });
 const quoteNestedSource = computed<SearchHighlightSource | undefined>(() =>
   parsedQuote.value?.nested ? quoteChildSource(rootQuoteSource.value) : undefined,
 );
-const hideContentUrl = computed(
+const hideContentUrl = computed<boolean>(
   () =>
     !parsedQuote.value &&
     presentMessageAssets(props.message).hideContent &&
@@ -53,14 +53,14 @@ function onQuoteSourceClick(messageId: string): void {
 
 const contentSegments = computed<HighlightedWeiboSegment[]>(() => {
   if (parsedQuote.value) {
-    const highlights = projectContentHighlights(
+    const highlights: ReturnType<typeof projectContentHighlights> = projectContentHighlights(
       parsedQuote.value.text,
       props.message.search?.highlights,
       rootQuoteSource.value,
     );
     return highlightWeiboSegments(parsedQuote.value.text, highlights);
   }
-  const raw = props.message.content;
+  const raw: string | null = props.message.content;
   if (!raw || hideContentUrl.value) return [];
   return highlightWeiboSegments(raw, props.message.search?.highlights);
 });
@@ -74,10 +74,10 @@ const quoteSender = computed<string | null>(
   () => parsedQuote.value?.sender || parsedQuote.value?.senderUid || null,
 );
 
-const LONG_PRESS_MS = 500;
-const MOVE_TOLERANCE = 10;
+const LONG_PRESS_MS = 500 satisfies number;
+const MOVE_TOLERANCE = 10 satisfies number;
 let longPressTimer: ReturnType<typeof setTimeout> | null = null;
-let longPressOrigin = { x: 0, y: 0 };
+let longPressOrigin: { x: number; y: number } = { x: 0, y: 0 };
 
 function clearLongPress(): void {
   if (longPressTimer !== null) {
@@ -88,7 +88,7 @@ function clearLongPress(): void {
 
 function onTouchStart(event: TouchEvent): void {
   if (event.touches.length !== 1) return;
-  const touch = event.touches[0];
+  const touch: Touch = event.touches[0];
   longPressOrigin = { x: touch.clientX, y: touch.clientY };
   clearLongPress();
   longPressTimer = setTimeout(() => {
@@ -99,7 +99,7 @@ function onTouchStart(event: TouchEvent): void {
 }
 
 function onTouchMove(event: TouchEvent): void {
-  const touch = event.touches[0];
+  const touch: Touch = event.touches[0];
   if (!touch) return;
   if (
     Math.abs(touch.clientX - longPressOrigin.x) > MOVE_TOLERANCE ||

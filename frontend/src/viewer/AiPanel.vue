@@ -58,7 +58,8 @@ let contextRequestId: number = 0;
 let summaryRequestId: number = 0;
 let questionRequestId: number = 0;
 let analysisPollTimer: ReturnType<typeof setTimeout> | undefined;
-const { rangeModes, rangeMode, anchorDate, selectedRange, changeAnchor } = useAiRange();
+const { rangeModes, rangeMode, anchorDate, selectedRange, changeAnchor }: ReturnType<typeof useAiRange> =
+  useAiRange();
 const hasGroup: ComputedRef<boolean> = computed<boolean>(() => Boolean(props.accountId && props.groupId));
 const aiEnabled: ComputedRef<boolean> = computed<boolean>(
   () => contextData.value?.enabled === true && contextData.value.configured === true,
@@ -148,9 +149,9 @@ function finishAnalysis(job: AiAnalysisJob): void {
   }
 }
 
-const liveJobs = useWebSocket(
+const liveJobs: Ref<boolean> = useWebSocket(
   (event) => {
-    const job = analysisJob.value;
+    const job: AiAnalysisJob | null = analysisJob.value;
     if (
       event.type !== 'task-updated' ||
       event.task !== 'ai' ||
@@ -181,9 +182,9 @@ watch(liveJobs, () => {
     void pollAnalysis(analysisJob.value.id);
   }
 });
-let pollGeneration = 0;
+let pollGeneration: number = 0;
 async function pollAnalysis(jobId: string): Promise<void> {
-  const gen = ++pollGeneration;
+  const gen: number = ++pollGeneration;
   analysisPollError.value = '';
   try {
     const job: AiAnalysisJob = await getAiAnalysisJob(jobId, Boolean(analysisJob.value?.throughMessageId));

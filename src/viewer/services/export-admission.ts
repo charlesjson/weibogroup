@@ -1,13 +1,13 @@
 import type { FastifyReply } from 'fastify';
 
-let activeExports = 0;
+let activeExports: number = 0;
 async function runInExportSlot<T>(run: (signal: AbortSignal) => Promise<T>, source: AbortSignal): Promise<T> {
   source.throwIfAborted();
   activeExports++;
-  const controller = new AbortController();
+  const controller: AbortController = new AbortController();
   const abort = (): void => controller.abort(source.reason);
   source.addEventListener('abort', abort, { once: true });
-  const timeout = setTimeout(
+  const timeout: ReturnType<typeof setTimeout> = setTimeout(
     () => controller.abort(new Error('Export time budget exceeded')),
     10 * 60 * 1000,
   );
@@ -42,7 +42,7 @@ export async function withExportAdmission(
       code: 'EXPORT_BUSY',
       error: 'An export is already running. Please retry shortly.',
     });
-  const controller = new AbortController();
+  const controller: AbortController = new AbortController();
   const close = (): void => {
     if (!reply.raw.writableEnded) controller.abort();
   };

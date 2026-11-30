@@ -8,7 +8,7 @@ import { formatTime } from '../utils/format';
 
 const props = defineProps<{ refreshKey: number }>();
 const jobs = ref<ExportJob[]>([]);
-const errorMessage = ref('');
+const errorMessage = ref<string>('');
 const downloadingJobId = ref<string | null>(null);
 let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 function scheduleRefresh() {
@@ -18,23 +18,23 @@ function scheduleRefresh() {
     void refreshJobs();
   }, 100);
 }
-const liveJobs = useWebSocket(
+const liveJobs: ReturnType<typeof useWebSocket> = useWebSocket(
   (event) => {
     if (event.type === 'task-updated' && event.task === 'export') scheduleRefresh();
   },
   { tasks: true, ready: scheduleRefresh },
 );
 let pollTimer: ReturnType<typeof setInterval> | undefined;
-let refreshGeneration = 0;
+let refreshGeneration: number = 0;
 
 async function refreshJobs(): Promise<void> {
-  const generation = ++refreshGeneration;
+  const generation: number = ++refreshGeneration;
   try {
-    const result = await listExportJobs();
+    const result: ExportJob[] = await listExportJobs();
     if (generation !== refreshGeneration) return;
     jobs.value = result;
     errorMessage.value = '';
-  } catch (error) {
+  } catch (error: unknown) {
     if (generation === refreshGeneration) errorMessage.value = localizedError(error);
   }
 }
@@ -67,9 +67,9 @@ async function download(job: ExportJob): Promise<void> {
   downloadingJobId.value = job.id;
   errorMessage.value = '';
   try {
-    const result = await downloadExportJob(job.id);
+    const result: Awaited<ReturnType<typeof downloadExportJob>> = await downloadExportJob(job.id);
     downloadBlob(result.blob, job.filename ?? `export.${job.format}`);
-  } catch (error) {
+  } catch (error: unknown) {
     errorMessage.value = localizedError(error, 'admin.ui.downloadFailed');
   } finally {
     downloadingJobId.value = null;

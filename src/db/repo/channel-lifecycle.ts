@@ -60,7 +60,7 @@ export async function updateNotificationChannel(
   },
 ): Promise<boolean> {
   await lockNotificationChannel(db, input.platform, input.channelConfigId);
-  const [row] = await db
+  const [row]: { channelConfigId: number }[] = await db
     .update(notificationChannels)
     .set({
       ...(input.enabled === undefined ? {} : { enabled: input.enabled ? 1 : 0 }),
@@ -113,7 +113,7 @@ export async function archiveNotificationChannel(
   },
 ): Promise<boolean> {
   await lockNotificationChannel(db, input.platform, input.channelConfigId);
-  const [archived] = await db
+  const [archived]: { channelConfigId: number }[] = await db
     .update(notificationChannels)
     .set({
       enabled: 0,

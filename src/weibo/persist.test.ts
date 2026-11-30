@@ -14,6 +14,7 @@ import type { WeiboMessage } from '../weibo/api.js';
 import { BoundedOperationalError } from '../utils/error-summary.js';
 import { WEIBO_MEDIA_TYPES } from './message-types.js';
 import { normalizeApiQuote } from './quote-tree.js';
+import type { StoredMessage } from '../db/types.js';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -80,11 +81,11 @@ function rawMsg(
 
 describe('persistBatch', () => {
   test('saves messages and counts new inserts', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
 
-    const result = await persistBatch(db, 'acc1', 'g1', [
+    const result: Awaited<ReturnType<typeof persistBatch>> = await persistBatch(db, 'acc1', 'g1', [
       rawMsg('1', 1000, 'u1', 'Alice', 'hello'),
       rawMsg('2', 2000, 'u2', 'Bob', 'world'),
     ]);
@@ -97,7 +98,7 @@ describe('persistBatch', () => {
   });
 
   test('upsert preserves idempotent semantics (duplicate call does not create duplicate rows)', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
 
@@ -105,10 +106,16 @@ describe('persistBatch', () => {
     await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'a')]);
 
     // Second pass — same message ID, same data
-    const second = await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'a')]);
+    const second: Awaited<ReturnType<typeof persistBatch>> = await persistBatch(db, 'acc1', 'g1', [
+      rawMsg('1', 1000, 'u1', 'Alice', 'a'),
+    ]);
 
     // Only one row should exist (upsert, not duplicate insert)
-    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].messageId, '1');
     assert.equal(second.saved, 0);
@@ -118,16 +125,22 @@ describe('persistBatch', () => {
   });
 
   test('volatile raw message metadata does not turn an unchanged message into a saved update', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
-    const firstUser = {
-      id: 'u1',
-      screen_name: 'Alice',
-      followers_count: 1,
-      profile_image_url: 'https://tvax.example/avatar.jpg?Expires=1&ssig=old',
-    };
-    const secondUser = {
+    const firstUser: { id: string; screen_name: string; followers_count: number; profile_image_url: string } =
+      {
+        id: 'u1',
+        screen_name: 'Alice',
+        followers_count: 1,
+        profile_image_url: 'https://tvax.example/avatar.jpg?Expires=1&ssig=old',
+      };
+    const secondUser: {
+      followers_count: number;
+      profile_image_url: string;
+      id: string;
+      screen_name: string;
+    } = {
       ...firstUser,
       followers_count: 2,
       profile_image_url: 'https://tvax.example/avatar.jpg?Expires=2&ssig=new',
@@ -136,7 +149,7 @@ describe('persistBatch', () => {
     await persistBatch(db, 'acc1', 'g1', [
       rawMsg('1', 1000, 'u1', 'Alice', 'same', { from_user: firstUser }),
     ]);
-    const second = await persistBatch(db, 'acc1', 'g1', [
+    const second: Awaited<ReturnType<typeof persistBatch>> = await persistBatch(db, 'acc1', 'g1', [
       rawMsg('1', 1000, 'u1', 'Alice', 'same', { from_user: secondUser }),
     ]);
 
@@ -145,16 +158,22 @@ describe('persistBatch', () => {
   });
 
   test('volatile user profile signatures do not rewrite an otherwise unchanged user row', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
-    const firstUser = {
-      id: 'u1',
-      screen_name: 'Alice',
-      followers_count: 1,
-      profile_image_url: 'https://tvax.example/avatar.jpg?Expires=1&ssig=old',
-    };
-    const secondUser = {
+    const firstUser: { id: string; screen_name: string; followers_count: number; profile_image_url: string } =
+      {
+        id: 'u1',
+        screen_name: 'Alice',
+        followers_count: 1,
+        profile_image_url: 'https://tvax.example/avatar.jpg?Expires=1&ssig=old',
+      };
+    const secondUser: {
+      profile_image_url: string;
+      id: string;
+      screen_name: string;
+      followers_count: number;
+    } = {
       ...firstUser,
       profile_image_url: 'https://tvax.example/avatar.jpg?Expires=2&ssig=new',
     };
@@ -166,7 +185,7 @@ describe('persistBatch', () => {
     await persistBatch(db, 'acc1', 'g1', [
       rawMsg('1', 1000, 'u1', 'Alice', 'same', { from_user: secondUser }),
     ]);
-    const result = await rawPool(db).query(
+    const result: { rows: Array<Record<string, unknown>> } = await rawPool(db).query(
       "SELECT updated_at FROM users WHERE account_id = 'acc1' AND uid = 'u1'",
     );
 
@@ -175,11 +194,11 @@ describe('persistBatch', () => {
   });
 
   test('a real avatar path change refreshes both the relational URL and user raw JSON', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
-    const firstUrl = 'https://tvax.example/old-avatar.jpg?Expires=1&ssig=old';
-    const secondUrl = 'https://tvax.example/new-avatar.jpg?Expires=2&ssig=new';
+    const firstUrl = 'https://tvax.example/old-avatar.jpg?Expires=1&ssig=old' satisfies string;
+    const secondUrl = 'https://tvax.example/new-avatar.jpg?Expires=2&ssig=new' satisfies string;
 
     await persistBatch(db, 'acc1', 'g1', [
       rawMsg('1', 1000, 'u1', 'Alice', 'same', {
@@ -191,7 +210,7 @@ describe('persistBatch', () => {
         from_user: { id: 'u1', screen_name: 'Alice', profile_image_url: secondUrl },
       }),
     ]);
-    const result = await rawPool(db).query(
+    const result: { rows: Array<Record<string, unknown>> } = await rawPool(db).query(
       "SELECT avatar_url, raw_json FROM users WHERE account_id = 'acc1' AND uid = 'u1'",
     );
 
@@ -201,8 +220,14 @@ describe('persistBatch', () => {
   });
 
   test('deduplicates sender upserts within one API page', async () => {
-    let userUpserts = 0;
-    const db = {
+    let userUpserts: number = 0;
+    const db: {
+      messages: {
+        upsertUser(): Promise<void>;
+        upsertMessage(): Promise<{ changed: boolean; inserted: boolean }>;
+        upsertAsset(): Promise<void>;
+      };
+    } = {
       messages: {
         async upsertUser() {
           userUpserts += 1;
@@ -224,8 +249,16 @@ describe('persistBatch', () => {
   });
 
   test('bounds database errors from user and asset writes', async () => {
-    const rawDatabaseError = new Error('Failed query: insert into users ...\nparams: private-message-body');
-    const userDb = {
+    const rawDatabaseError: Error = new Error(
+      'Failed query: insert into users ...\nparams: private-message-body',
+    );
+    const userDb: {
+      messages: {
+        upsertUser(): Promise<never>;
+        upsertMessage(): Promise<{ changed: boolean; inserted: boolean }>;
+        upsertAsset(): Promise<void>;
+      };
+    } = {
       messages: {
         async upsertUser() {
           throw rawDatabaseError;
@@ -244,7 +277,13 @@ describe('persistBatch', () => {
         !/private-message-body|insert into users/.test(error.message),
     );
 
-    const assetDb = {
+    const assetDb: {
+      messages: {
+        upsertUser(): Promise<void>;
+        upsertMessage(): Promise<{ changed: boolean; inserted: boolean }>;
+        upsertAsset(): Promise<never>;
+      };
+    } = {
       messages: {
         async upsertUser() {},
         async upsertMessage() {
@@ -268,14 +307,18 @@ describe('persistBatch', () => {
   });
 
   test('upsert updates existing message content', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
 
     await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'original')]);
     await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'revised')]);
 
-    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].content, 'revised');
 
@@ -283,14 +326,16 @@ describe('persistBatch', () => {
   });
 
   test('updated fields count as new insert via upsert changes', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
 
     await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'hello')]);
 
     // Different content but same messageId — upsert updates, so changes > 0
-    const result = await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'updated text')]);
+    const result: Awaited<ReturnType<typeof persistBatch>> = await persistBatch(db, 'acc1', 'g1', [
+      rawMsg('1', 1000, 'u1', 'Alice', 'updated text'),
+    ]);
     assert.equal(result.saved, 1);
     assert.deepEqual([...result.savedMessageIds], []);
 
@@ -298,14 +343,18 @@ describe('persistBatch', () => {
   });
 
   test('saves sender users from from_user', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
 
     await persistBatch(db, 'acc1', 'g1', [rawMsg('5', 5000, 'u99', 'Charlie', 'hi')]);
 
     // User data lands in the `users` table — verify via message senderName resolution
-    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].senderUid, 'u99');
     assert.equal(msgs[0].senderName, 'Charlie');
@@ -316,7 +365,7 @@ describe('persistBatch', () => {
 
 describe('persistent user message stats', () => {
   test('increments once, excludes system/deleted rows, and follows sender/time changes', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
 
@@ -339,7 +388,8 @@ describe('persistent user message stats', () => {
       rawJson: {},
     });
 
-    let stats = await db.messages.getUserMessageStats('acc1', 'g1');
+    let stats: Awaited<ReturnType<typeof db.messages.getUserMessageStats>> =
+      await db.messages.getUserMessageStats('acc1', 'g1');
     assert.deepEqual(
       stats.map((row) => [row.uid, row.msgCount, row.lastMessageTime]),
       [
@@ -377,7 +427,7 @@ describe('persistent user message stats', () => {
   });
 
   test('returns more than two hundred senders when no page limit is requested', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
     await rawPool(db).query(`
@@ -388,14 +438,15 @@ describe('persistent user message stats', () => {
       FROM generate_series(1, 201) AS value
     `);
 
-    const stats = await db.messages.getUserMessageStats('acc1', 'g1');
+    const stats: Awaited<ReturnType<typeof db.messages.getUserMessageStats>> =
+      await db.messages.getUserMessageStats('acc1', 'g1');
     assert.equal(stats.length, 201);
     assert.equal((await db.messages.getUserMessageStats('acc1', 'g1', { limit: 10, offset: 10 })).length, 10);
     await db.close();
   });
 
   test('aggregates a sender across groups for account-wide stats', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db, 'acc1', 'g1');
     await seedGroup(db, 'acc1', 'g2');
@@ -409,7 +460,8 @@ describe('persistent user message stats', () => {
       rawMsg('g2-user', 4000, 'g2-user', 'Group Two User', 'four'),
     ]);
 
-    const accountStats = await db.messages.getUserMessageStats('acc1');
+    const accountStats: Awaited<ReturnType<typeof db.messages.getUserMessageStats>> =
+      await db.messages.getUserMessageStats('acc1');
     assert.deepEqual(
       accountStats.map((row) => [row.uid, row.msgCount, row.lastMessageTime]),
       [
@@ -419,7 +471,8 @@ describe('persistent user message stats', () => {
       ],
     );
 
-    const groupStats = await db.messages.getUserMessageStats('acc1', 'g1');
+    const groupStats: Awaited<ReturnType<typeof db.messages.getUserMessageStats>> =
+      await db.messages.getUserMessageStats('acc1', 'g1');
     assert.deepEqual(
       groupStats.map((row) => [row.uid, row.msgCount, row.lastMessageTime]),
       [
@@ -431,7 +484,7 @@ describe('persistent user message stats', () => {
   });
 
   test('scopes sender-name fallback to the selected group', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db, 'acc1', 'g1');
     await seedGroup(db, 'acc1', 'g2');
@@ -457,7 +510,8 @@ describe('persistent user message stats', () => {
       rawJson: {},
     });
 
-    const stats = await db.messages.getUserMessageStats('acc1', 'g1');
+    const stats: Awaited<ReturnType<typeof db.messages.getUserMessageStats>> =
+      await db.messages.getUserMessageStats('acc1', 'g1');
     assert.equal(stats[0]?.screenName, 'Group One Name');
     await db.close();
   });
@@ -465,24 +519,24 @@ describe('persistent user message stats', () => {
 
 describe('persistBatch quote linking', () => {
   test('installs indexed lookup paths for quote resolution', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     try {
-      const indexes = await rawPool(db).query(
+      const indexes: { rows: Array<Record<string, unknown>> } = await rawPool(db).query(
         `SELECT indexname
          FROM pg_indexes
          WHERE schemaname = current_schema()
            AND tablename = 'messages'`,
       );
-      const names = new Set(indexes.rows.map((row) => String(row.indexname)));
+      const names: Set<string> = new Set(indexes.rows.map((row) => String(row.indexname)));
 
       assert.ok(names.has('idx_messages_quote_content_depth_0_search'));
       assert.ok(names.has('idx_messages_quote_text_search'));
       assert.ok(names.has('idx_messages_content_search'));
       assert.ok(names.has('idx_messages_legacy_quote_tail_search'));
-      for (let depth = 1; depth <= 10; depth += 1) {
+      for (let depth: number = 1; depth <= 10; depth += 1) {
         assert.ok(names.has(`idx_messages_quote_content_depth_${depth}_search`));
       }
-      for (let depth = 0; depth <= 10; depth += 1) {
+      for (let depth: number = 0; depth <= 10; depth += 1) {
         assert.ok(names.has(`idx_messages_quote_content_depth_${depth}_truncated_search`));
       }
     } finally {
@@ -491,7 +545,7 @@ describe('persistBatch quote linking', () => {
   });
 
   test('keeps quote candidate plans index-backed on a large history', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     try {
       await seedAccount(db);
       await seedGroup(db);
@@ -502,7 +556,7 @@ describe('persistBatch quote linking', () => {
       `);
       await rawPool(db).query('ANALYZE messages');
 
-      const sourcePlan = await rawPool(db).query(`
+      const sourcePlan: { rows: Array<Record<string, unknown>> } = await rawPool(db).query(`
         EXPLAIN (COSTS OFF)
         SELECT message_id
         FROM messages
@@ -513,7 +567,7 @@ describe('persistBatch quote linking', () => {
           AND content = 'target text'
         LIMIT 20
       `);
-      const reversePlan = await rawPool(db).query(`
+      const reversePlan: { rows: Array<Record<string, unknown>> } = await rawPool(db).query(`
         EXPLAIN (COSTS OFF)
         SELECT message_id
         FROM messages
@@ -523,7 +577,7 @@ describe('persistBatch quote linking', () => {
           AND left(quote->>'quotedContent', 256) = 'target text'
           AND quote->>'quotedContent' = 'target text'
       `);
-      const truncatedReversePlan = await rawPool(db).query(`
+      const truncatedReversePlan: { rows: Array<Record<string, unknown>> } = await rawPool(db).query(`
         EXPLAIN (COSTS OFF)
         SELECT message_id
         FROM messages
@@ -535,9 +589,9 @@ describe('persistBatch quote linking', () => {
           AND quote->>'quotedContent' LIKE 'ta%' ESCAPE '\\'
           AND quote->>'quotedContent' LIKE '%…'
       `);
-      const sourcePlanText = sourcePlan.rows.map((row) => String(row['QUERY PLAN'])).join('\n');
-      const reversePlanText = reversePlan.rows.map((row) => String(row['QUERY PLAN'])).join('\n');
-      const truncatedReversePlanText = truncatedReversePlan.rows
+      const sourcePlanText: string = sourcePlan.rows.map((row) => String(row['QUERY PLAN'])).join('\n');
+      const reversePlanText: string = reversePlan.rows.map((row) => String(row['QUERY PLAN'])).join('\n');
+      const truncatedReversePlanText: string = truncatedReversePlan.rows
         .map((row) => String(row['QUERY PLAN']))
         .join('\n');
       assert.match(sourcePlanText, /idx_messages_content_search/);
@@ -552,7 +606,7 @@ describe('persistBatch quote linking', () => {
   });
 
   test('forward links a new quote to an existing message', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
     await persistBatch(db, 'acc1', 'g1', [rawMsg('100', 1000, 'alice', 'Alice', 'original')]);
@@ -560,8 +614,12 @@ describe('persistBatch quote linking', () => {
       rawMsg('200', 2000, 'bob', 'Bob', '「original」\n- - - - - - - - - - - - - - -\nreply'),
     ]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const reply = rows.find((row) => row.messageId === '200');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const reply: Record<string, unknown> | undefined = rows.find((row) => row.messageId === '200');
     const quote = reply?.quote as { messageId?: string; sender?: string } | undefined;
     assert.equal(quote?.messageId, '100');
     assert.equal(quote?.sender, 'Alice');
@@ -569,14 +627,14 @@ describe('persistBatch quote linking', () => {
   });
 
   test('a new repeated reply does not expand reverse resolution into earlier quote sources', async (t) => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     try {
       await seedAccount(db);
       await seedGroup(db);
-      const sep = '\n- - - - - - - - - - - - - - -\n';
+      const sep = '\n- - - - - - - - - - - - - - -\n' satisfies string;
       const historicalSourceIds = new Set<string>();
-      for (let i = 0; i < 24; i++) {
-        const sourceId = String(100 + i * 2);
+      for (let i: number = 0; i < 24; i++) {
+        const sourceId: string = String(100 + i * 2);
         historicalSourceIds.add(sourceId);
         await db.messages.upsertMessage({
           accountId: 'acc1',
@@ -617,17 +675,20 @@ describe('persistBatch quote linking', () => {
 
       // Observe database reads rather than coupling the test to private helpers.
       const selectedParameters: unknown[] = [];
-      const pool = rawPool(db);
-      const query = pool.query.bind(pool);
+      const pool: ReturnType<typeof rawPool> = rawPool(db);
+      const query: (
+        text: string | { text: string },
+        values?: unknown[],
+      ) => Promise<{ rows: Array<Record<string, unknown>> }> = pool.query.bind(pool);
       const reads = t.mock.method(
         pool,
         'query',
         async (statement: string | { text: string }, values?: unknown[]) => {
-          const text = typeof statement === 'string' ? statement : statement.text;
+          const text: string = typeof statement === 'string' ? statement : statement.text;
           if (/^\s*select\b/iu.test(text)) selectedParameters.push(...(values ?? []));
           return query(statement, values);
         },
-      );
+      ) satisfies { mock: { restore(): void } };
       await persistBatch(db, 'acc1', 'g1', [
         rawMsg('2000', 2000, 'latest', 'Latest', `「fresh original」${sep}renew`),
       ]);
@@ -639,7 +700,11 @@ describe('persistBatch quote linking', () => {
         [],
         'earlier replies cannot reference the new source and must not fan out into historical lookups',
       );
-      const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 100 });
+      const rows: Record<string, unknown>[] = await db.messages.listMessages({
+        accountId: 'acc1',
+        groupId: 'g1',
+        limit: 100,
+      });
       assert.equal(normalizeApiQuote(rows.find((row) => row.messageId === '3000')?.quote)?.messageId, '2000');
       assert.equal(normalizeApiQuote(rows.find((row) => row.messageId === '2000')?.quote)?.messageId, '1000');
     } finally {
@@ -648,7 +713,7 @@ describe('persistBatch quote linking', () => {
   });
 
   test('links to the visible reply text when the quoted source is itself a quote', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
     await persistBatch(db, 'acc1', 'g1', [
@@ -670,8 +735,14 @@ describe('persistBatch quote linking', () => {
       ),
     ]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const reply = rows.find((row) => row.messageId === '5255825947109934');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const reply: Record<string, unknown> | undefined = rows.find(
+      (row) => row.messageId === '5255825947109934',
+    );
     const quote = reply?.quote as { messageId?: string; sender?: string } | undefined;
     assert.equal(quote?.messageId, '5255816578078281');
     assert.equal(quote?.sender, '铜冰鉴43228');
@@ -679,7 +750,7 @@ describe('persistBatch quote linking', () => {
   });
 
   test('inherits a quoted source message quote tree from its visible reply text', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
     await persistBatch(db, 'acc1', 'g1', [rawMsg('100', 1000, 'inner-author', '内层作者', '最初原文')]);
@@ -702,8 +773,12 @@ describe('persistBatch quote linking', () => {
       ),
     ]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const outer = rows.find((row) => row.messageId === '300');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const outer: Record<string, unknown> | undefined = rows.find((row) => row.messageId === '300');
     const quote = outer?.quote as
       | {
           sender?: string;
@@ -723,7 +798,7 @@ describe('persistBatch quote linking', () => {
     assert.equal(quote?.nested?.text, '来源作者的回复');
     assert.equal(quote?.nested?.nested?.text, '最初原文');
 
-    const recrawl = await persistBatch(db, 'acc1', 'g1', [
+    const recrawl: Awaited<ReturnType<typeof persistBatch>> = await persistBatch(db, 'acc1', 'g1', [
       rawMsg(
         '300',
         3000,
@@ -737,7 +812,7 @@ describe('persistBatch quote linking', () => {
   });
 
   test('resolves an outer quote after older quote sources arrive in one newest-first batch', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
     await persistBatch(db, 'acc1', 'g1', [
@@ -758,8 +833,12 @@ describe('persistBatch quote linking', () => {
       rawMsg('100', 1000, 'inner-author', '内层作者', '最初原文'),
     ]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const outer = rows.find((row) => row.messageId === '300');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const outer: Record<string, unknown> | undefined = rows.find((row) => row.messageId === '300');
     const quote = outer?.quote as
       | {
           messageId?: string;
@@ -776,11 +855,11 @@ describe('persistBatch quote linking', () => {
   });
 
   test('recovers a nested quote from a legacy source row without a quote column value', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
     await persistBatch(db, 'acc1', 'g1', [rawMsg('100', 1000, 'inner-author', '内层作者', '最初原文')]);
-    const legacySource = normalizeMessage(
+    const legacySource: StoredMessage = normalizeMessage(
       'acc1',
       'g1',
       rawMsg(
@@ -802,8 +881,12 @@ describe('persistBatch quote linking', () => {
       ),
     ]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const outer = rows.find((row) => row.messageId === '300');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const outer: Record<string, unknown> | undefined = rows.find((row) => row.messageId === '300');
     const quote = outer?.quote as
       | {
           messageId?: string;
@@ -816,15 +899,15 @@ describe('persistBatch quote linking', () => {
   });
 
   test('reconstructs the reported Weibo quote chain from visible reply text', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
     const innermostText =
-      '现在不爬山路了，但得去健身房，以后也有健脑房，不然大概率大部分人类越来越傻，科幻成真了。';
+      '现在不爬山路了，但得去健身房，以后也有健脑房，不然大概率大部分人类越来越傻，科幻成真了。' satisfies string;
     const middleText =
-      '@茴字的1970种写法 想起皮克斯的《机器人总动员》成年人类是圆圆的婴儿形态，每天躺着吃吃喝喝看虚拟视频，完全丧失了身体的行动力和大脑的思考能力，由机器人统治';
+      '@茴字的1970种写法 想起皮克斯的《机器人总动员》成年人类是圆圆的婴儿形态，每天躺着吃吃喝喝看虚拟视频，完全丧失了身体的行动力和大脑的思考能力，由机器人统治' satisfies string;
     const sourceVisibleText =
-      '@endlessummerr- 如果人没有价值，为什么会给你吃饱\n就比如你都没用了，为啥给你工作给你钱？';
+      '@endlessummerr- 如果人没有价值，为什么会给你吃饱\n就比如你都没用了，为啥给你工作给你钱？' satisfies string;
     await persistBatch(db, 'acc1', 'g1', [
       rawMsg(
         '5339789886489154',
@@ -850,8 +933,14 @@ describe('persistBatch quote linking', () => {
       rawMsg('5339744030163769', 1788580000, 'hui', '茴字的1970种写法', innermostText),
     ]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const outer = rows.find((row) => row.messageId === '5339789886489154');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const outer: Record<string, unknown> | undefined = rows.find(
+      (row) => row.messageId === '5339789886489154',
+    );
     const quote = outer?.quote as
       | {
           sender?: string;
@@ -882,12 +971,13 @@ describe('persistBatch quote linking', () => {
   });
 
   test('repairs an existing unlinked quote when the same historical message is crawled again', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
-    const sourceContent = '「微博」\n- - - - - - - - - - - - - - -\n@古拉TE 我靠，你吃不下怎么不打电话叫我吃';
+    const sourceContent =
+      '「微博」\n- - - - - - - - - - - - - - -\n@古拉TE 我靠，你吃不下怎么不打电话叫我吃' satisfies string;
     const quoteContent =
-      '「@古拉TE 我靠，你吃不下怎么不打电话叫我吃」\n- - - - - - - - - - - - - - -\n@小大饼 怕你心疼路费';
+      '「@古拉TE 我靠，你吃不下怎么不打电话叫我吃」\n- - - - - - - - - - - - - - -\n@小大饼 怕你心疼路费' satisfies string;
     await persistBatch(db, 'acc1', 'g1', [
       rawMsg('5329372853833261', 1000, 'source', '古拉TE', sourceContent),
     ]);
@@ -899,7 +989,11 @@ describe('persistBatch quote linking', () => {
       normalizeMessage('acc1', 'g1', rawMsg('5329373655474464', 2000, 'reply', '小大饼', quoteContent))
         .message,
     );
-    const before = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const before: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
     assert.equal(
       (
         before.find((row) => row.messageId === '5329373655474464')?.quote as
@@ -911,7 +1005,11 @@ describe('persistBatch quote linking', () => {
 
     await persistBatch(db, 'acc1', 'g1', [rawMsg('5329373655474464', 2000, 'reply', '小大饼', quoteContent)]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
     const quote = rows.find((row) => row.messageId === '5329373655474464')?.quote as
       | {
           messageId?: string;
@@ -924,11 +1022,11 @@ describe('persistBatch quote linking', () => {
   });
 
   test('resolves sender names and source IDs at every nested quote level', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
-    const innerContent = '这是最里层的原文';
-    const middleContent = `「${innerContent}」\n- - - - - - - - - - - - - - -\n中间回复`;
+    const innerContent = '这是最里层的原文' satisfies string;
+    const middleContent: '「这是最里层的原文」\n- - - - - - - - - - - - - - -\n中间回复' = `「${innerContent}」\n- - - - - - - - - - - - - - -\n中间回复`;
 
     await persistBatch(db, 'acc1', 'g1', [
       rawMsg('100', 1000, '1823418263', '春天小羚羊', innerContent),
@@ -942,8 +1040,12 @@ describe('persistBatch quote linking', () => {
       ),
     ]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const outer = rows.find((row) => row.messageId === '300');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const outer: Record<string, unknown> | undefined = rows.find((row) => row.messageId === '300');
     const quote = outer?.quote as
       | {
           messageId?: string;
@@ -959,7 +1061,7 @@ describe('persistBatch quote linking', () => {
   });
 
   test('reverse links an existing quote when older history arrives later', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
     await persistBatch(db, 'acc1', 'g1', [
@@ -967,14 +1069,18 @@ describe('persistBatch quote linking', () => {
     ]);
     await persistBatch(db, 'acc1', 'g1', [rawMsg('100', 1000, 'alice', 'Alice', 'original')]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const reply = rows.find((row) => row.messageId === '200');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const reply: Record<string, unknown> | undefined = rows.find((row) => row.messageId === '200');
     assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, '100');
     await db.close();
   });
 
   test('links a uniquely matching quote even when its embedded sender is stale', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
     await persistBatch(db, 'acc1', 'g1', [
@@ -990,7 +1096,11 @@ describe('persistBatch quote linking', () => {
       ),
     ]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
     const quote = rows.find((row) => row.messageId === 'reply-renamed')?.quote as
       | {
           messageId?: string;
@@ -1003,10 +1113,10 @@ describe('persistBatch quote linking', () => {
   });
 
   test('repairs a quote when an existing source is later filled with text and sender', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
-    const quoted =
+    const quoted: string =
       '「孕妇款复合维生素比较少出大力出奇迹的款。」\n' +
       '- - - - - - - - - - - - - - -\n' +
       '@茴字的1970种写法 我也发现了，可能给孕妇吃的，制造的时候规矩很多。';
@@ -1026,7 +1136,11 @@ describe('persistBatch quote linking', () => {
       }),
     ]);
 
-    let rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    let rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
     let quote = rows.find((row) => row.messageId === '200')?.quote as
       | { messageId?: string; sender?: string }
       | undefined;
@@ -1049,11 +1163,11 @@ describe('persistBatch quote linking', () => {
   });
 
   test('reverse-links nested quote senders when historical sources arrive one level at a time', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
-    const innerContent = '历史最里层';
-    const middleContent = `「${innerContent}」\n- - - - - - - - - - - - - - -\n历史中间层`;
+    const innerContent = '历史最里层' satisfies string;
+    const middleContent: '「历史最里层」\n- - - - - - - - - - - - - - -\n历史中间层' = `「${innerContent}」\n- - - - - - - - - - - - - - -\n历史中间层`;
 
     await persistBatch(db, 'acc1', 'g1', [
       rawMsg('300', 3000, 'outer', '外层', `「${middleContent}」\n- - - - - - - - - - - - - - -\n外层回复`),
@@ -1061,8 +1175,12 @@ describe('persistBatch quote linking', () => {
     await persistBatch(db, 'acc1', 'g1', [rawMsg('200', 2000, 'middle', '中间', middleContent)]);
     await persistBatch(db, 'acc1', 'g1', [rawMsg('100', 1000, 'inner', '春天小羚羊', innerContent)]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const outer = rows.find((row) => row.messageId === '300');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const outer: Record<string, unknown> | undefined = rows.find((row) => row.messageId === '300');
     const quote = outer?.quote as
       | {
           messageId?: string;
@@ -1078,7 +1196,7 @@ describe('persistBatch quote linking', () => {
   });
 
   test('reverse-links a quote against the visible text of a historical quoted source', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
     await persistBatch(db, 'acc1', 'g1', [
@@ -1094,8 +1212,12 @@ describe('persistBatch quote linking', () => {
       ),
     ]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const outer = rows.find((row) => row.messageId === '300');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const outer: Record<string, unknown> | undefined = rows.find((row) => row.messageId === '300');
     const quote = outer?.quote as { messageId?: string; sender?: string } | undefined;
     assert.equal(quote?.messageId, '200');
     assert.equal(quote?.sender, '春天小羚羊');
@@ -1103,7 +1225,7 @@ describe('persistBatch quote linking', () => {
   });
 
   test('uses the canonical user nickname when the source message row has no sender name', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
     await db.messages.upsertUser({
@@ -1123,9 +1245,13 @@ describe('persistBatch quote linking', () => {
       rawMsg('200', 2000, 'bob', 'Bob', '「original」\n- - - - - - - - - - - - - - -\nreply'),
     ]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
     assert.equal(rows.find((row) => row.messageId === '100')?.senderName, 'Alice');
-    const reply = rows.find((row) => row.messageId === '200');
+    const reply: Record<string, unknown> | undefined = rows.find((row) => row.messageId === '200');
     const quote = reply?.quote as { messageId?: string; sender?: string } | undefined;
     assert.equal(quote?.messageId, '100');
     assert.equal(quote?.sender, 'Alice');
@@ -1133,7 +1259,7 @@ describe('persistBatch quote linking', () => {
   });
 
   test('keeps the source UID available when a quoted sender has no profile name', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
     await persistBatch(db, 'acc1', 'g1', [
@@ -1153,7 +1279,11 @@ describe('persistBatch quote linking', () => {
       ),
     ]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
     const quote = rows.find((row) => row.messageId === '200')?.quote as
       | {
           messageId?: string;
@@ -1206,7 +1336,7 @@ describe('persistBatch quote linking', () => {
   });
 
   test('matches an explicit quote sender against the canonical user nickname', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
     await db.messages.upsertUser({
@@ -1222,8 +1352,12 @@ describe('persistBatch quote linking', () => {
       rawMsg('200', 2000, 'bob', 'Bob', '「@Alice:original」\n- - - - - - - - - - - - - - -\nreply'),
     ]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const reply = rows.find((row) => row.messageId === '200');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const reply: Record<string, unknown> | undefined = rows.find((row) => row.messageId === '200');
     const quote = reply?.quote as { messageId?: string; sender?: string } | undefined;
     assert.equal(quote?.messageId, '100');
     assert.equal(quote?.sender, 'Alice');
@@ -1231,7 +1365,7 @@ describe('persistBatch quote linking', () => {
   });
 
   test('does not create a navigable link to a deleted source message', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
     await persistBatch(db, 'acc1', 'g1', [rawMsg('100', 1000, 'alice', 'Alice', 'original')]);
@@ -1242,17 +1376,21 @@ describe('persistBatch quote linking', () => {
       rawMsg('200', 2000, 'bob', 'Bob', '「@Alice:original」\n- - - - - - - - - - - - - - -\nreply'),
     ]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const reply = rows.find((row) => row.messageId === '200');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const reply: Record<string, unknown> | undefined = rows.find((row) => row.messageId === '200');
     assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, undefined);
     await db.close();
   });
 
   test('removes a stale link when an already-linked source is deleted', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
-    const quoted = '「@Alice:original」\n- - - - - - - - - - - - - - -\nreply';
+    const quoted = '「@Alice:original」\n- - - - - - - - - - - - - - -\nreply' satisfies string;
     await persistBatch(db, 'acc1', 'g1', [rawMsg('100', 1000, 'alice', 'Alice', 'original')]);
     await persistBatch(db, 'acc1', 'g1', [rawMsg('200', 2000, 'bob', 'Bob', quoted)]);
     await rawPool(db).query(
@@ -1262,17 +1400,21 @@ describe('persistBatch quote linking', () => {
 
     await persistBatch(db, 'acc1', 'g1', [rawMsg('200', 2000, 'bob', 'Bob', quoted)]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const reply = rows.find((row) => row.messageId === '200');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const reply: Record<string, unknown> | undefined = rows.find((row) => row.messageId === '200');
     assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, undefined);
     await db.close();
   });
 
   test('removes a source link that points to a later message', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
-    const quoted = '「@Alice:later source」\n- - - - - - - - - - - - - - -\nreply';
+    const quoted = '「@Alice:later source」\n- - - - - - - - - - - - - - -\nreply' satisfies string;
     await persistBatch(db, 'acc1', 'g1', [rawMsg('300', 3000, 'alice', 'Alice', 'later source')]);
     await persistBatch(db, 'acc1', 'g1', [rawMsg('200', 2000, 'bob', 'Bob', quoted)]);
     await rawPool(db).query(
@@ -1282,14 +1424,18 @@ describe('persistBatch quote linking', () => {
 
     await persistBatch(db, 'acc1', 'g1', [rawMsg('200', 2000, 'bob', 'Bob', quoted)]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const reply = rows.find((row) => row.messageId === '200');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const reply: Record<string, unknown> | undefined = rows.find((row) => row.messageId === '200');
     assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, undefined);
     await db.close();
   });
 
   test('reverse-links an explicitly truncated quote when the source arrives from history later', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
     await persistBatch(db, 'acc1', 'g1', [
@@ -1299,14 +1445,18 @@ describe('persistBatch quote linking', () => {
       rawMsg('100', 1000, 'alice', 'Alice', 'original with more historical text'),
     ]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const reply = rows.find((row) => row.messageId === '200');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const reply: Record<string, unknown> | undefined = rows.find((row) => row.messageId === '200');
     assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, '100');
     await db.close();
   });
 
   test('reverse-links a truncated quote whose retained prefix is one character', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
     await persistBatch(db, 'acc1', 'g1', [
@@ -1314,14 +1464,18 @@ describe('persistBatch quote linking', () => {
     ]);
     await persistBatch(db, 'acc1', 'g1', [rawMsg('100', 1000, 'alice', 'Alice', 'abc')]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const reply = rows.find((row) => row.messageId === '200');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const reply: Record<string, unknown> | undefined = rows.find((row) => row.messageId === '200');
     assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, '100');
     await db.close();
   });
 
   test('same-second quote links to the preceding message ID', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
     await persistBatch(db, 'acc1', 'g1', [
@@ -1329,14 +1483,18 @@ describe('persistBatch quote linking', () => {
       rawMsg('200', 1000, 'bob', 'Bob', '「@Alice:same second」\n- - - - - - - - - - - - - - -\nreply'),
     ]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const reply = rows.find((row) => row.messageId === '200');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const reply: Record<string, unknown> | undefined = rows.find((row) => row.messageId === '200');
     assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, '100');
     await db.close();
   });
 
   test('duplicate text uses the quoted sender and nearest preceding message', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
     await persistBatch(db, 'acc1', 'g1', [
@@ -1346,17 +1504,21 @@ describe('persistBatch quote linking', () => {
       rawMsg('200', 2000, 'bob', 'Bob', '「@Alice:好的」\n- - - - - - - - - - - - - - -\nreply'),
     ]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const reply = rows.find((row) => row.messageId === '200');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const reply: Record<string, unknown> | undefined = rows.find((row) => row.messageId === '200');
     assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, '120');
     await db.close();
   });
 
   test('repairs a persisted quote id when the saved source no longer matches sender', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
-    const quoted = '「@Alice:好的」\n- - - - - - - - - - - - - - -\nreply';
+    const quoted = '「@Alice:好的」\n- - - - - - - - - - - - - - -\nreply' satisfies string;
     await persistBatch(db, 'acc1', 'g1', [
       rawMsg('100', 1000, 'alice', 'Alice', '好的'),
       rawMsg('110', 1100, 'bob', 'Bob', '好的'),
@@ -1372,17 +1534,21 @@ describe('persistBatch quote linking', () => {
 
     await persistBatch(db, 'acc1', 'g1', [rawMsg('200', 2000, 'reply', 'Reply', quoted)]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
     const quote = rows.find((row) => row.messageId === '200')?.quote as { messageId?: string } | undefined;
     assert.equal(quote?.messageId, '100');
     await db.close();
   });
 
   test('re-canonicalizes a linked quote to the nearest duplicate source', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
-    const quoted = '「@Alice:好的」\n- - - - - - - - - - - - - - -\nreply';
+    const quoted = '「@Alice:好的」\n- - - - - - - - - - - - - - -\nreply' satisfies string;
     await persistBatch(db, 'acc1', 'g1', [
       rawMsg('100', 1000, 'alice', 'Alice', '好的'),
       rawMsg('110', 1100, 'alice', 'Alice', '好的'),
@@ -1398,23 +1564,32 @@ describe('persistBatch quote linking', () => {
 
     await persistBatch(db, 'acc1', 'g1', [rawMsg('200', 2000, 'reply', 'Reply', quoted)]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
     const quote = rows.find((row) => row.messageId === '200')?.quote as { messageId?: string } | undefined;
     assert.equal(quote?.messageId, '110');
     await db.close();
   });
 
   test('does not force media placeholders to match media or literal-text messages', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
-    const cases = [
+    const cases: (
+      | { placeholder: string; mediaType: 1 }
+      | { placeholder: string; mediaType: 9 }
+      | { placeholder: string; mediaType: 15 }
+      | { placeholder: string; mediaType: 14 }
+    )[] = [
       { placeholder: '图片', mediaType: WEIBO_MEDIA_TYPES.IMAGE },
       { placeholder: '表情', mediaType: WEIBO_MEDIA_TYPES.EMOTICON_CARD },
       { placeholder: '动画表情', mediaType: WEIBO_MEDIA_TYPES.ANIMATED_EMOJI },
       { placeholder: '微博', mediaType: WEIBO_MEDIA_TYPES.WEIBO_STATUS },
     ];
-    let id = 100;
+    let id: number = 100;
     for (const item of cases) {
       await persistBatch(db, 'acc1', 'g1', [
         rawMsg(String(id), id, 'literal', 'Literal', item.placeholder),
@@ -1432,8 +1607,12 @@ describe('persistBatch quote linking', () => {
       id += 100;
     }
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const replies = rows.filter((row) => row.senderName === 'Reply');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const replies: Record<string, unknown>[] = rows.filter((row) => row.senderName === 'Reply');
     assert.equal(replies.length, cases.length);
     for (const reply of replies) {
       assert.equal((reply.quote as { messageId?: string } | undefined)?.messageId, undefined);
@@ -1442,7 +1621,7 @@ describe('persistBatch quote linking', () => {
   });
 
   test('does not reverse-link a media placeholder when media arrives later', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
     await persistBatch(db, 'acc1', 'g1', [
@@ -1452,17 +1631,21 @@ describe('persistBatch quote linking', () => {
       rawMsg('180', 1800, 'hui', '茴字的1970种写法', 'image-source', { media_type: WEIBO_MEDIA_TYPES.IMAGE }),
     ]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const reply = rows.find((row) => row.messageId === '200');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const reply: Record<string, unknown> | undefined = rows.find((row) => row.messageId === '200');
     assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, undefined);
     await db.close();
   });
 
   test('clears a stale source link from a media placeholder on recrawl', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
-    const quoted = '「微博」\n- - - - - - - - - - - - - - -\n继续聊天';
+    const quoted = '「微博」\n- - - - - - - - - - - - - - -\n继续聊天' satisfies string;
     await persistBatch(db, 'acc1', 'g1', [rawMsg('200', 2000, 'bob', 'Bob', quoted)]);
     await rawPool(db).query(
       `UPDATE messages SET quote = jsonb_set(quote, '{messageId}', to_jsonb('100'::text))
@@ -1471,17 +1654,21 @@ describe('persistBatch quote linking', () => {
 
     await persistBatch(db, 'acc1', 'g1', [rawMsg('200', 2000, 'bob', 'Bob', quoted)]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const reply = rows.find((row) => row.messageId === '200');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const reply: Record<string, unknown> | undefined = rows.find((row) => row.messageId === '200');
     assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, undefined);
     await db.close();
   });
 
   test('recrawling a linked quote preserves messageId and remains unchanged', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
-    const quoted = rawMsg(
+    const quoted: WeiboMessage = rawMsg(
       '200',
       2000,
       'bob',
@@ -1490,17 +1677,21 @@ describe('persistBatch quote linking', () => {
     );
     await persistBatch(db, 'acc1', 'g1', [rawMsg('100', 1000, 'alice', 'Alice', 'original')]);
     await persistBatch(db, 'acc1', 'g1', [quoted]);
-    const recrawl = await persistBatch(db, 'acc1', 'g1', [quoted]);
+    const recrawl: Awaited<ReturnType<typeof persistBatch>> = await persistBatch(db, 'acc1', 'g1', [quoted]);
 
-    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
-    const reply = rows.find((row) => row.messageId === '200');
+    const rows: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
+    const reply: Record<string, unknown> | undefined = rows.find((row) => row.messageId === '200');
     assert.equal(recrawl.saved, 0);
     assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, '100');
     await db.close();
   });
 
   test('source sender fallback does not replace an explicit quote sender', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
     await persistBatch(db, 'acc1', 'g1', [rawMsg('100', 1000, 'alice', 'Alice', 'original')]);
@@ -1508,8 +1699,8 @@ describe('persistBatch quote linking', () => {
       rawMsg('200', 2000, 'bob', 'Bob', '「@Alice Alias:original」\n- - - - - - - - - - - - - - -\nreply'),
     ]);
 
-    const pool = rawPool(db);
-    const row = await pool.query(
+    const pool: ReturnType<typeof rawPool> = rawPool(db);
+    const row: Awaited<ReturnType<typeof pool.query>> = await pool.query(
       `SELECT quote FROM messages WHERE account_id='acc1' AND group_id='g1' AND message_id='200'`,
     );
     assert.equal((row.rows[0]?.quote as { sender?: string } | undefined)?.sender, 'Alice Alias');
@@ -1519,7 +1710,7 @@ describe('persistBatch quote linking', () => {
 
 describe('group persistence idempotency', () => {
   test('re-syncing an unchanged contact group does not rewrite its row', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await db.groups.upsertGroup('acc1', 'g1', 'Group', { id: 'g1', type: 2 }, false);
     await rawPool(db).query(
@@ -1527,7 +1718,7 @@ describe('group persistence idempotency', () => {
     );
 
     await db.groups.upsertGroup('acc1', 'g1', 'Group', { id: 'g1', type: 2 }, false);
-    const result = await rawPool(db).query(
+    const result: { rows: Array<Record<string, unknown>> } = await rawPool(db).query(
       "SELECT updated_at FROM groups WHERE account_id = 'acc1' AND group_id = 'g1'",
     );
 
@@ -1536,7 +1727,7 @@ describe('group persistence idempotency', () => {
   });
 
   test('volatile contact counters do not rewrite a group but meaningful metadata still does', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await db.groups.upsertGroup(
       'acc1',
@@ -1570,7 +1761,7 @@ describe('group persistence idempotency', () => {
       },
       false,
     );
-    let result = await rawPool(db).query(
+    let result: { rows: Array<Record<string, unknown>> } = await rawPool(db).query(
       "SELECT updated_at, raw_json FROM groups WHERE account_id = 'acc1' AND group_id = 'g1'",
     );
     assert.equal(Number(result.rows[0]?.updated_at), 123);
@@ -1603,11 +1794,11 @@ describe('group persistence idempotency', () => {
 
 describe('persistBatch ID aggregation', () => {
   test('oldestMid and newestMid with 3 messages', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
 
-    const result = await persistBatch(db, 'acc1', 'g1', [
+    const result: Awaited<ReturnType<typeof persistBatch>> = await persistBatch(db, 'acc1', 'g1', [
       rawMsg('300', 3000, 'u', 'X', 'c'),
       rawMsg('100', 1000, 'u', 'X', 'a'),
       rawMsg('500', 5000, 'u', 'X', 'e'),
@@ -1620,11 +1811,13 @@ describe('persistBatch ID aggregation', () => {
   });
 
   test('single message: oldest == newest', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
 
-    const result = await persistBatch(db, 'acc1', 'g1', [rawMsg('42', 4200, 'u1', 'Alice', 'solo')]);
+    const result: Awaited<ReturnType<typeof persistBatch>> = await persistBatch(db, 'acc1', 'g1', [
+      rawMsg('42', 4200, 'u1', 'Alice', 'solo'),
+    ]);
 
     assert.equal(result.oldestMid, '42');
     assert.equal(result.newestMid, '42');
@@ -1633,11 +1826,11 @@ describe('persistBatch ID aggregation', () => {
   });
 
   test('IDs with mixed numeric and string types', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
 
-    const result = await persistBatch(db, 'acc1', 'g1', [
+    const result: Awaited<ReturnType<typeof persistBatch>> = await persistBatch(db, 'acc1', 'g1', [
       rawMsg(300, 3000, 'u1', 'X', 'x'),
       rawMsg('100', 1000, 'u2', 'Y', 'y'),
     ]);
@@ -1652,11 +1845,11 @@ describe('persistBatch ID aggregation', () => {
 
 describe('persistBatch fidOwners', () => {
   test('collects unique legacy filename emojis for durable capture', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
 
-    const result = await persistBatch(db, 'acc1', 'g1', [
+    const result: Awaited<ReturnType<typeof persistBatch>> = await persistBatch(db, 'acc1', 'g1', [
       rawMsg('emoji-1', 1000, 'u1', 'Alice', 'before [/ee9092.png] after [/ee9092.png]'),
       rawMsg('emoji-2', 2000, 'u2', 'Bob', '[/custom_org.gif]'),
     ]);
@@ -1666,11 +1859,11 @@ describe('persistBatch fidOwners', () => {
   });
 
   test('collects fids with message IDs', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
 
-    const result = await persistBatch(db, 'acc1', 'g1', [
+    const result: Awaited<ReturnType<typeof persistBatch>> = await persistBatch(db, 'acc1', 'g1', [
       rawMsg('1', 1000, 'u1', 'Alice', 'with file', { fids: ['fid_abc', 'fid_xyz'] }),
       rawMsg('2', 2000, 'u2', 'Bob', 'no files'),
       rawMsg('3', 3000, 'u1', 'Alice', 'another file', { fids: ['fid_abc'] }),
@@ -1678,13 +1871,13 @@ describe('persistBatch fidOwners', () => {
 
     assert.equal(result.fidOwners.size, 2);
 
-    const abcOwners = result.fidOwners.get('fid_abc');
+    const abcOwners: Set<string> | undefined = result.fidOwners.get('fid_abc');
     assert.ok(abcOwners);
     assert.equal(abcOwners!.size, 2);
     assert.ok(abcOwners!.has('1'));
     assert.ok(abcOwners!.has('3'));
 
-    const xyzOwners = result.fidOwners.get('fid_xyz');
+    const xyzOwners: Set<string> | undefined = result.fidOwners.get('fid_xyz');
     assert.ok(xyzOwners);
     assert.equal(xyzOwners!.size, 1);
     assert.ok(xyzOwners!.has('1'));
@@ -1693,11 +1886,11 @@ describe('persistBatch fidOwners', () => {
   });
 
   test('empty fids array (no files)', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
 
-    const result = await persistBatch(db, 'acc1', 'g1', [
+    const result: Awaited<ReturnType<typeof persistBatch>> = await persistBatch(db, 'acc1', 'g1', [
       rawMsg('1', 1000, 'u1', 'Alice', 'plain text'),
       rawMsg('2', 2000, 'u2', 'Bob', 'also plain'),
     ]);
@@ -1707,11 +1900,11 @@ describe('persistBatch fidOwners', () => {
   });
 
   test('fidOwner map is empty when fids array is missing', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
 
-    const result = await persistBatch(db, 'acc1', 'g1', [
+    const result: Awaited<ReturnType<typeof persistBatch>> = await persistBatch(db, 'acc1', 'g1', [
       rawMsg('1', 1000, 'u1', 'Alice', 'no fids at all'), // no fids key
     ]);
 
@@ -1724,11 +1917,11 @@ describe('persistBatch fidOwners', () => {
 
 describe('persistBatch edge cases', () => {
   test('empty batch returns 0 saved', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
 
-    const result = await persistBatch(db, 'acc1', 'g1', []);
+    const result: Awaited<ReturnType<typeof persistBatch>> = await persistBatch(db, 'acc1', 'g1', []);
 
     assert.equal(result.saved, 0);
     assert.equal(result.oldestMid, undefined);
@@ -1739,7 +1932,7 @@ describe('persistBatch edge cases', () => {
   });
 
   test('messages with no senderUid still save', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
 
@@ -1750,12 +1943,16 @@ describe('persistBatch edge cases', () => {
       sub_type: 0,
     };
 
-    const result = await persistBatch(db, 'acc1', 'g1', [msg]);
+    const result: Awaited<ReturnType<typeof persistBatch>> = await persistBatch(db, 'acc1', 'g1', [msg]);
     assert.equal(result.saved, 1);
     assert.equal(result.oldestMid, '77');
 
     // Verify the message actually landed in the DB
-    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].messageId, '77');
     assert.equal(msgs[0].content, 'no sender');
@@ -1764,7 +1961,7 @@ describe('persistBatch edge cases', () => {
   });
 
   test('handles system messages (sub_type=101)', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
 
@@ -1777,10 +1974,14 @@ describe('persistBatch edge cases', () => {
       sub_type: 101,
     };
 
-    const result = await persistBatch(db, 'acc1', 'g1', [sysMsg]);
+    const result: Awaited<ReturnType<typeof persistBatch>> = await persistBatch(db, 'acc1', 'g1', [sysMsg]);
     assert.equal(result.saved, 1);
 
-    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].messageKind, 'system_notice');
     assert.equal(Number(msgs[0].isSystem), 1);
@@ -1789,14 +1990,20 @@ describe('persistBatch edge cases', () => {
   });
 
   test('message classification: regular user message is not system', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
 
-    const result = await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'normal message')]);
+    const result: Awaited<ReturnType<typeof persistBatch>> = await persistBatch(db, 'acc1', 'g1', [
+      rawMsg('1', 1000, 'u1', 'Alice', 'normal message'),
+    ]);
 
     assert.equal(result.saved, 1);
-    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
     assert.equal(msgs[0].messageKind, 'user_message');
     assert.equal(Number(msgs[0].isSystem), 0);
 
@@ -1804,11 +2011,11 @@ describe('persistBatch edge cases', () => {
   });
 
   test('mixed batch: system + user messages in one pass', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
 
-    const result = await persistBatch(db, 'acc1', 'g1', [
+    const result: Awaited<ReturnType<typeof persistBatch>> = await persistBatch(db, 'acc1', 'g1', [
       rawMsg('1', 1000, 'u1', 'Alice', 'chat'),
       {
         id: '2',
@@ -1831,7 +2038,7 @@ describe('persistBatch edge cases', () => {
 
 describe('persistBatch DB integrity', () => {
   test('messages are queryable after persistBatch', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
 
@@ -1841,12 +2048,16 @@ describe('persistBatch DB integrity', () => {
       rawMsg('30', 30000, 'u1', 'Alice', 'third'),
     ]);
 
-    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs: Record<string, unknown>[] = await db.messages.listMessages({
+      accountId: 'acc1',
+      groupId: 'g1',
+      limit: 10,
+    });
     assert.equal(msgs.length, 3);
     assert.equal(msgs[0].messageId, '10'); // ASC order
     assert.equal(msgs[2].messageId, '30');
 
-    const alice = msgs.filter((m) => m.senderName === 'Alice');
+    const alice: Record<string, unknown>[] = msgs.filter((m) => m.senderName === 'Alice');
     assert.equal(alice.length, 2);
 
     await db.close();
@@ -1857,7 +2068,7 @@ describe('persistBatch DB integrity', () => {
 
 describe('persistBatch ingest policy', () => {
   test('alert eligibility follows the declared source and only ever upgrades', async () => {
-    const db = await makeDb();
+    const db: ChatDatabase = await makeDb();
     await seedAccount(db);
     await seedGroup(db);
 

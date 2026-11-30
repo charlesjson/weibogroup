@@ -9,9 +9,15 @@ defineProps<{
   section: StatisticsSection;
 }>();
 const emit = defineEmits<{ 'update:section': [section: StatisticsSection] }>();
-const StatsChart = defineAsyncComponent(() => import('./StatsChart.vue'));
-const UserStats = defineAsyncComponent(() => import('./UserStats.vue'));
-const KeywordStats = defineAsyncComponent(() => import('./KeywordStats.vue'));
+const StatsChart: typeof import('./StatsChart.vue').default = defineAsyncComponent(
+  () => import('./StatsChart.vue'),
+);
+const UserStats: typeof import('./UserStats.vue').default = defineAsyncComponent(
+  () => import('./UserStats.vue'),
+);
+const KeywordStats: typeof import('./KeywordStats.vue').default = defineAsyncComponent(
+  () => import('./KeywordStats.vue'),
+);
 const sections = [
   { id: 'messages', label: 'admin.ui.statistics.messages' },
   { id: 'users', label: 'admin.tabs.userstats' },

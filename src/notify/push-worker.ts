@@ -35,7 +35,7 @@ export async function applyPushDeliveryResult(
     return db.rules.markPushJobSent(input.jobId, input.claimToken);
   }
   if (input.permanent ?? input.result.permanent ?? isPermanentDeliveryError(input.result.errorCode)) {
-    const applied = await db.rules.markPushJobDead(
+    const applied: boolean = await db.rules.markPushJobDead(
       input.jobId,
       input.claimToken,
       input.result.description || input.platform + ' ' + (input.result.errorCode || 'permanent failure'),
@@ -52,8 +52,8 @@ export async function applyPushDeliveryResult(
     });
     return true;
   }
-  const delay = retryDelaySec(input.attempts, input.result.errorCode);
-  const applied = await db.rules.markPushJobFailed(
+  const delay: number = retryDelaySec(input.attempts, input.result.errorCode);
+  const applied: boolean = await db.rules.markPushJobFailed(
     input.jobId,
     input.claimToken,
     input.result.description || input.platform + ' send failed',

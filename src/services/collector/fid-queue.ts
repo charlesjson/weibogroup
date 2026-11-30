@@ -17,11 +17,12 @@ export async function enqueueMissingFidRepairs(
   queue: FidWorkQueue,
   groupId?: string,
 ): Promise<number> {
-  const assets = await db.messages.listBrokenFidAssets({ accountId, groupId });
+  const assets: Awaited<ReturnType<typeof db.messages.listBrokenFidAssets>> =
+    await db.messages.listBrokenFidAssets({ accountId, groupId });
   const grouped = new Map<string, { groupId: string; fid: string; messageIds: Set<string> }>();
   for (const asset of assets) {
-    const key = `${asset.groupId}:${asset.assetKey}`;
-    const entry = grouped.get(key) ?? {
+    const key: string = `${asset.groupId}:${asset.assetKey}`;
+    const entry: { groupId: string; fid: string; messageIds: Set<string> } = grouped.get(key) ?? {
       groupId: asset.groupId,
       fid: asset.assetKey,
       messageIds: new Set<string>(),
@@ -57,23 +58,23 @@ export function createFidWorkQueue(
   log: Logger,
   governor?: AccountSessionGovernor,
 ): FidWorkQueue {
-  const MAX_CONCURRENT = 2;
-  const MAX_PENDING = Number(process.env.FID_QUEUE_MAX_PENDING || 500);
-  let active = 0;
-  let stopped = false;
-  let droppedTotal = 0;
+  const MAX_CONCURRENT = 2 satisfies number;
+  const MAX_PENDING: number = Number(process.env.FID_QUEUE_MAX_PENDING || 500);
+  let active: number = 0;
+  let stopped: boolean = false;
+  let droppedTotal: number = 0;
   // Insertion-ordered map = FIFO queue with O(1) dedup/merge by task key.
   const pending = new Map<string, FidTask>();
 
   async function runOne(task: FidTask): Promise<void> {
     try {
-      const meta = governor
+      const meta: unknown = governor
         ? await governor.execute('job', () => queryFileMeta(page, task.fid), { malformedIsTransient: true })
         : await queryFileMeta(page, task.fid);
-      const metaRecord = isRecord(meta) ? meta : {};
+      const metaRecord: Record<string, unknown> = isRecord(meta) ? meta : {};
       // Prefer msget (original file) over msget_thumbnail — the thumbnail
       // endpoint caps at 600px regardless of imageType=origin.
-      const thumbUrl = `https://upload.api.weibo.com/2/mss/msget?fid=${encodeURIComponent(task.fid)}&source=209678993`;
+      const thumbUrl: string = `https://upload.api.weibo.com/2/mss/msget?fid=${encodeURIComponent(task.fid)}&source=209678993`;
       for (const messageId of task.messageIds) {
         await db.messages.upsertAsset({
           accountId: task.accountId,
@@ -86,7 +87,7 @@ export function createFidWorkQueue(
           rawJson: meta,
         });
       }
-    } catch (error) {
+    } catch (error: unknown) {
       log.warn(
         { fid: task.fid, err: error instanceof Error ? error.message : String(error) },
         'failed to fetch fid meta',
@@ -96,9 +97,9 @@ export function createFidWorkQueue(
 
   function next(): void {
     if (active >= MAX_CONCURRENT) return;
-    const entry = pending.entries().next();
+    const entry: IteratorResult<[string, FidTask], undefined> = pending.entries().next();
     if (entry.done) return;
-    const [key, task] = entry.value;
+    const [key, task]: [string, FidTask] = entry.value;
     pending.delete(key);
     active += 1;
     runOne(task).finally(() => {
@@ -110,8 +111,8 @@ export function createFidWorkQueue(
   return {
     enqueue(accountId: string, groupId: string, fid: string, messageIds: Set<string>): void {
       if (stopped) return;
-      const key = `${accountId}:${groupId}:${fid}`;
-      const existing = pending.get(key);
+      const key: string = `${accountId}:${groupId}:${fid}`;
+      const existing: FidTask | undefined = pending.get(key);
       if (existing) {
         // Same asset queued again (re-crawled page): merge message ids, keep position.
         for (const id of messageIds) existing.messageIds.add(id);
@@ -119,7 +120,7 @@ export function createFidWorkQueue(
       }
       if (pending.size >= MAX_PENDING) {
         // Shed the oldest entry; enrichment is retried naturally on re-crawl.
-        const oldestKey = pending.keys().next().value;
+        const oldestKey: string | undefined = pending.keys().next().value;
         if (oldestKey !== undefined) pending.delete(oldestKey);
         droppedTotal += 1;
         if (droppedTotal === 1 || droppedTotal % 100 === 0) {
@@ -134,7 +135,7 @@ export function createFidWorkQueue(
     },
     async drain(maxWaitMs = Number(process.env.FID_QUEUE_DRAIN_TIMEOUT_MS || 15_000)): Promise<void> {
       stopped = true;
-      const deadline = Date.now() + Math.max(0, maxWaitMs);
+      const deadline: number = Date.now() + Math.max(0, maxWaitMs);
       while ((pending.size > 0 || active > 0) && Date.now() < deadline) {
         next();
         await new Promise((resolve) => setTimeout(resolve, 100));

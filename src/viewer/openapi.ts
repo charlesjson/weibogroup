@@ -4,7 +4,7 @@ import { apiErrorSchema, type AiRouteContract } from './contracts/common.js';
 import { aiV1Contracts } from './contracts/v1/routes.js';
 import { isRecord } from '../utils/helpers.js';
 
-export const AI_BEARER_SECURITY_SCHEME = 'aiBearer';
+export const AI_BEARER_SECURITY_SCHEME = 'aiBearer' satisfies string;
 
 type ResponseSchemas = Record<string, unknown>;
 
@@ -38,15 +38,16 @@ function enrichAiOpenApiDocument(document: unknown): void {
   for (const [path, pathValue] of Object.entries(document.paths)) {
     if (!path.startsWith('/api/v1/') || !isRecord(pathValue)) continue;
     for (const method of HTTP_METHODS) {
-      const operation = pathValue[method];
+      const operation: unknown = pathValue[method];
       if (!isRecord(operation)) continue;
-      const operationId = typeof operation.operationId === 'string' ? operation.operationId : '';
-      const contract = contractsByOperationId.get(operationId);
+      const operationId: string = typeof operation.operationId === 'string' ? operation.operationId : '';
+      const contract: AiRouteContract | undefined = contractsByOperationId.get(operationId);
 
       if (Array.isArray(operation.parameters)) {
         for (const parameter of operation.parameters) {
           if (!isRecord(parameter) || typeof parameter.name !== 'string') continue;
-          const example = contract?.examples.parameters?.[parameter.name];
+          const example: string | number | boolean | undefined =
+            contract?.examples.parameters?.[parameter.name];
           if (example !== undefined) parameter.example = example;
         }
       }
@@ -54,11 +55,11 @@ function enrichAiOpenApiDocument(document: unknown): void {
       if (!isRecord(operation.responses)) continue;
       for (const [status, response] of Object.entries(operation.responses)) {
         if (!isRecord(response)) continue;
-        const scope =
+        const scope: 'api:read' | 'api:write' =
           method === 'get' || method === 'head' || operation['x-mcp-read-only'] === true
             ? 'api:read'
             : 'api:write';
-        const responseMetadata =
+        const responseMetadata: { readonly description: string; readonly example: unknown } =
           contract?.examples.errors?.[status] ??
           (status === '403'
             ? {
@@ -76,7 +77,7 @@ function enrichAiOpenApiDocument(document: unknown): void {
             : 'Documented API response.');
 
         if (!isRecord(response.content)) continue;
-        const jsonMedia = response.content['application/json'];
+        const jsonMedia: unknown = response.content['application/json'];
         if (!isRecord(jsonMedia)) continue;
         if (
           /^2\d\d$/.test(status) &&

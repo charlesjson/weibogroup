@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { ChatDatabase } from './index.js';
@@ -19,7 +19,7 @@ function createSchemaName(): string {
 }
 
 function withSearchPath(connectionString: string, schema: string): string {
-  const url = new URL(connectionString);
+  const url: URL = new URL(connectionString);
   // Include public so extensions installed there (e.g. pg_trgm) remain reachable.
   url.searchParams.set('options', `-c search_path=${schema},public`);
   return url.toString();
@@ -31,10 +31,10 @@ async function getCurrentSchema(pool: Pool): Promise<string> {
 }
 
 export async function createTestDatabase(options: { poolMax?: number } = {}): Promise<ChatDatabase> {
-  const connectionString = resolveTestDatabaseUrl();
-  const schema = createSchemaName();
-  const poolMax = Math.max(1, Math.floor(options.poolMax ?? 1));
-  const adminPool = new Pool({ connectionString, max: 1 });
+  const connectionString: string = resolveTestDatabaseUrl();
+  const schema: string = createSchemaName();
+  const poolMax: number = Math.max(1, Math.floor(options.poolMax ?? 1));
+  const adminPool: Pool = new Pool({ connectionString, max: 1 });
   adminPool.on('error', () => {
     /* short-lived pool — errors are benign */
   });
@@ -43,7 +43,7 @@ export async function createTestDatabase(options: { poolMax?: number } = {}): Pr
     // Extensions are database-wide. Creating one in the first temporary
     // schema makes it invisible to other concurrent schemas (and cleanup
     // would drop it). Serialize initialization and keep shared types in public.
-    const client = await adminPool.connect();
+    const client: PoolClient = await adminPool.connect();
     try {
       await client.query('BEGIN');
       await client.query('SELECT pg_advisory_xact_lock(20261001)');
@@ -51,7 +51,7 @@ export async function createTestDatabase(options: { poolMax?: number } = {}): Pr
       await client.query('CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public');
       await client.query(`create schema "${schema}"`);
       await client.query('COMMIT');
-    } catch (error) {
+    } catch (error: unknown) {
       await client.query('ROLLBACK').catch(() => undefined);
       throw error;
     } finally {
@@ -61,8 +61,8 @@ export async function createTestDatabase(options: { poolMax?: number } = {}): Pr
     await adminPool.end().catch(() => undefined);
   }
 
-  const scopedUrl = withSearchPath(connectionString, schema);
-  const pool = new Pool({ connectionString: scopedUrl, min: 1, max: poolMax });
+  const scopedUrl: string = withSearchPath(connectionString, schema);
+  const pool: Pool = new Pool({ connectionString: scopedUrl, min: 1, max: poolMax });
 
   try {
     await pool.query(`set search_path to "${schema}", public`);
@@ -72,13 +72,13 @@ export async function createTestDatabase(options: { poolMax?: number } = {}): Pr
       migrationsFolder: './drizzle-pg',
       migrationsSchema: await getCurrentSchema(pool),
     });
-    const db = new ChatDatabase(pool);
-    const originalClose = db.close.bind(db);
+    const db: ChatDatabase = new ChatDatabase(pool);
+    const originalClose: () => Promise<void> = db.close.bind(db);
     db.close = async (): Promise<void> => {
       try {
         await originalClose();
       } finally {
-        const cleanupPool = new Pool({ connectionString, max: 1 });
+        const cleanupPool: Pool = new Pool({ connectionString, max: 1 });
         cleanupPool.on('error', () => {
           /* short-lived pool — errors are benign */
         });
@@ -90,9 +90,9 @@ export async function createTestDatabase(options: { poolMax?: number } = {}): Pr
       }
     };
     return db;
-  } catch (error) {
+  } catch (error: unknown) {
     await pool.end().catch(() => undefined);
-    const cleanupPool = new Pool({ connectionString, max: 1 });
+    const cleanupPool: Pool = new Pool({ connectionString, max: 1 });
     cleanupPool.on('error', () => {
       /* short-lived pool — errors are benign */
     });

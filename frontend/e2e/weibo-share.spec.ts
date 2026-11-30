@@ -4,13 +4,13 @@ import { presentWeiboShare, splitWeiboReposts } from '../src/utils/weibo-share';
 import { presentMessageAssets } from '../src/utils/asset-presentation';
 import { assertMountedWithoutErrors, installMockApi, messages } from './support/mock-api';
 
-const sourceUrl = 'http://weibo.com/1111681197/Rl6fij8pQ';
-const imageUrl = 'http://wx1.sinaimg.cn/large/583a5a24gy1ihov6yg6rzj20h09mu4qq.jpg';
-const articleUrl = 'http://t.cn/AXWYCKw7';
-const articleBody = `【世相】李春平“世纪骗局”：没有百亿遗产，文物盗卖大案与他有关${articleUrl}`;
-const articleText = `${articleBody} ​`;
+const sourceUrl = 'http://weibo.com/1111681197/Rl6fij8pQ' satisfies string;
+const imageUrl = 'http://wx1.sinaimg.cn/large/583a5a24gy1ihov6yg6rzj20h09mu4qq.jpg' satisfies string;
+const articleUrl = 'http://t.cn/AXWYCKw7' satisfies string;
+const articleBody: '【世相】李春平“世纪骗局”：没有百亿遗产，文物盗卖大案与他有关http://t.cn/AXWYCKw7' = `【世相】李春平“世纪骗局”：没有百亿遗产，文物盗卖大案与他有关${articleUrl}`;
+const articleText: '【世相】李春平“世纪骗局”：没有百亿遗产，文物盗卖大案与他有关http://t.cn/AXWYCKw7 ​' = `${articleBody} ​`;
 const repostText =
-  '//@出版人周筠://@老曲-LQ:外号“大虾米”，住甘家口百万庄一带的50/60后，都知道他的“传奇”是编的//@夏语冰96:听过李春平的传奇故事[允悲][允悲]……';
+  '//@出版人周筠://@老曲-LQ:外号“大虾米”，住甘家口百万庄一带的50/60后，都知道他的“传奇”是编的//@夏语冰96:听过李春平的传奇故事[允悲][允悲]……' satisfies string;
 
 function asset(
   assetType: string,
@@ -21,15 +21,15 @@ function asset(
   return { accountId: 'acc-1', groupId: 'group-1', messageId: '1001', assetType, assetKey, url, title };
 }
 
-const shareAssets = [
+const shareAssets: Asset[] = [
   asset('card', articleUrl, articleText),
   asset('url', imageUrl, imageUrl),
   asset('url', sourceUrl, '老简宁'),
   asset('weibo_status', 'https://weibo.com/detail/1234567890', repostText),
 ];
 
-const authorUrl = 'http://blog.sina.com.cn/u/1480219172';
-const actualShareAssets = [
+const authorUrl = 'http://blog.sina.com.cn/u/1480219172' satisfies string;
+const actualShareAssets: Asset[] = [
   asset('content_url', sourceUrl, sourceUrl),
   asset('forward', 'https://weibo.com/detail/5349850992345488', articleText),
   asset('image', null, null, '5350231694377748'),
@@ -40,9 +40,18 @@ const actualShareAssets = [
 ];
 
 test('prefers structured full posts over duplicate legacy summaries regardless of asset order', () => {
-  const url = 'https://weibo.com/detail/123';
-  const legacy = asset('weibo_status', url, '旧摘要', 'legacy');
-  const rich = {
+  const url = 'https://weibo.com/detail/123' satisfies string;
+  const legacy: Asset = asset('weibo_status', url, '旧摘要', 'legacy');
+  const rich: {
+    metadata: { kind: 'post'; targetUrl: string; text: string; author: { name: string }; images: string[] };
+    accountId: string;
+    groupId: string;
+    messageId: string;
+    assetKey: string;
+    assetType: string;
+    url: string | null;
+    title: string | null;
+  } = {
     ...asset('red_envelope', null, null, 'old-placeholder'),
     metadata: {
       kind: 'post' as const,
@@ -56,12 +65,28 @@ test('prefers structured full posts over duplicate legacy summaries regardless o
     [legacy, rich],
     [rich, legacy],
   ]) {
-    const result = presentWeiboShare({ content: url, assets });
+    const result: ReturnType<typeof presentWeiboShare> = presentWeiboShare({ content: url, assets });
     expect(result.share).toMatchObject({ texts: ['完整正文'], author: '作者' });
     expect(result.share?.images).toHaveLength(1);
     expect(result.assets).toEqual([]);
   }
-  const summary = {
+  const summary: {
+    assetKey: string;
+    metadata: {
+      text: string;
+      truncated: boolean;
+      kind: 'post';
+      targetUrl: string;
+      author: { name: string };
+      images: string[];
+    };
+    accountId: string;
+    groupId: string;
+    messageId: string;
+    assetType: string;
+    url: string | null;
+    title: string | null;
+  } = {
     ...rich,
     assetKey: 'summary',
     metadata: { ...rich.metadata, text: '结构化摘要', truncated: true },
@@ -75,9 +100,12 @@ test('prefers structured full posts over duplicate legacy summaries regardless o
 });
 
 test('reassembles the supplied share while preserving unrelated attachments', () => {
-  const file = asset('file', 'https://example.com/report.pdf', '报告.pdf');
-  const duplicateImage = asset('image', imageUrl, null, 'pic-1');
-  const result = presentWeiboShare({ content: sourceUrl, assets: [...shareAssets, duplicateImage, file] });
+  const file: Asset = asset('file', 'https://example.com/report.pdf', '报告.pdf');
+  const duplicateImage: Asset = asset('image', imageUrl, null, 'pic-1');
+  const result: ReturnType<typeof presentWeiboShare> = presentWeiboShare({
+    content: sourceUrl,
+    assets: [...shareAssets, duplicateImage, file],
+  });
   expect(result.share).toMatchObject({
     url: sourceUrl,
     author: '老简宁',
@@ -91,7 +119,10 @@ test('reassembles the supplied share while preserving unrelated attachments', ()
 });
 
 test('recognizes the author profile and nested original post in the production asset shape', () => {
-  const result = presentWeiboShare({ content: sourceUrl, assets: actualShareAssets });
+  const result: ReturnType<typeof presentWeiboShare> = presentWeiboShare({
+    content: sourceUrl,
+    assets: actualShareAssets,
+  });
   expect(result.share).toMatchObject({
     url: sourceUrl,
     author: '老简宁',
@@ -122,11 +153,17 @@ test('keeps plain links and profiles, and gives multiple statuses separate cards
     'https://weibo.com/1111681197',
     'https://weibo.com.evil.test/111/Rl6fij8pQ',
   ]) {
-    const input = { content, assets: [asset('card', content, '普通卡片')] };
+    const input: { content: string; assets: Asset[] } = {
+      content,
+      assets: [asset('card', content, '普通卡片')],
+    };
     expect(presentWeiboShare(input)).toEqual({ share: null, assets: input.assets, hideContent: false });
   }
-  const assets = [...shareAssets, asset('weibo_status', 'https://weibo.com/detail/222222', '另一条微博')];
-  const result = presentWeiboShare({ content: sourceUrl, assets });
+  const assets: Asset[] = [
+    ...shareAssets,
+    asset('weibo_status', 'https://weibo.com/detail/222222', '另一条微博'),
+  ];
+  const result: ReturnType<typeof presentWeiboShare> = presentWeiboShare({ content: sourceUrl, assets });
   expect(result.shares).toHaveLength(2);
   expect(result.shares?.map((share) => share.texts)).toEqual([[repostText], ['另一条微博']]);
   expect(result.assets).toContain(shareAssets[1]);
@@ -134,11 +171,11 @@ test('keeps plain links and profiles, and gives multiple statuses separate cards
 });
 
 test('preserves a user comment and only folds a standalone permalink', () => {
-  const content = `推荐看看 ${sourceUrl}`;
-  const result = presentWeiboShare({ content, assets: shareAssets });
+  const content: '推荐看看 http://weibo.com/1111681197/Rl6fij8pQ' = `推荐看看 ${sourceUrl}`;
+  const result: ReturnType<typeof presentWeiboShare> = presentWeiboShare({ content, assets: shareAssets });
   expect(result.share).not.toBeNull();
   expect(result.hideContent).toBe(false);
-  const older = presentWeiboShare({
+  const older: ReturnType<typeof presentWeiboShare> = presentWeiboShare({
     content: sourceUrl,
     assets: shareAssets.filter((item) => item.assetType !== 'weibo_status'),
   });
@@ -147,9 +184,9 @@ test('preserves a user comment and only folds a standalone permalink', () => {
 });
 
 test('folds only card-owned links and media while preserving comments and unrelated attachments', () => {
-  const shortUrl = 'http://t.cn/article';
-  const targetUrl = 'https://weibo.com/p/article';
-  const coverUrl = 'https://wx1.sinaimg.cn/large/cover.jpg';
+  const shortUrl = 'http://t.cn/article' satisfies string;
+  const targetUrl = 'https://weibo.com/p/article' satisfies string;
+  const coverUrl = 'https://wx1.sinaimg.cn/large/cover.jpg' satisfies string;
   const card: Asset = {
     ...asset('card', targetUrl, '文章'),
     metadata: {
@@ -160,10 +197,10 @@ test('folds only card-owned links and media while preserving comments and unrela
       images: [imageUrl],
     },
   };
-  const file = asset('file', 'https://example.com/report.pdf', '报告.pdf');
-  const image = asset('image', 'https://wx1.sinaimg.cn/large/unrelated.jpg', null);
-  const link = asset('url', 'https://example.com/related', '补充链接');
-  const assets = [
+  const file: Asset = asset('file', 'https://example.com/report.pdf', '报告.pdf');
+  const image: Asset = asset('image', 'https://wx1.sinaimg.cn/large/unrelated.jpg', null);
+  const link: Asset = asset('url', 'https://example.com/related', '补充链接');
+  const assets: Asset[] = [
     card,
     asset('url', targetUrl, null),
     asset('image', coverUrl, null),
@@ -173,14 +210,14 @@ test('folds only card-owned links and media while preserving comments and unrela
     link,
   ];
   for (const content of [shortUrl, `推荐看看 ${shortUrl}`, 'http://t.cn/unrelated', null]) {
-    const result = presentMessageAssets({ content, assets });
+    const result: ReturnType<typeof presentMessageAssets> = presentMessageAssets({ content, assets });
     expect(result.assets).toEqual([card, file, image, link]);
     expect(result.hideContent).toBe(content === shortUrl);
   }
 });
 
 test('preserves media from an unused legacy summary when the selected full post does not display it', () => {
-  const url = 'https://weibo.com/detail/123';
+  const url = 'https://weibo.com/detail/123' satisfies string;
   const summary: Asset = {
     ...asset('weibo_status', url, '摘要', 'summary'),
     metadata: {
@@ -199,8 +236,11 @@ test('preserves media from an unused legacy summary when the selected full post 
       text: '全文',
     },
   };
-  const image = asset('image', imageUrl, null);
-  const result = presentMessageAssets({ content: url, assets: [summary, full, image] });
+  const image: Asset = asset('image', imageUrl, null);
+  const result: ReturnType<typeof presentMessageAssets> = presentMessageAssets({
+    content: url,
+    assets: [summary, full, image],
+  });
   expect(result.share?.texts).toEqual(['全文']);
   expect(result.share?.images).toEqual([]);
   expect(result.assets).toEqual([image]);
@@ -226,11 +266,11 @@ test('renders forwarding remarks above a distinct original-post quote regardless
   page,
 }, testInfo) => {
   const original =
-    '2025 年初 DeepSeek R1 发布后，举国欢欣，很多单位都把私有化部署 DeepSeek R1 作为政绩，也就随之诞生了“DeepSeek 一体机”行情。很多公司甭管原本是卖啥的，只要有客户关系，都想着做这个生意。\n\n当然，买归买，用归用，大部分单位买了之后主要是放着。\n\n现在看来，放着也没什么不对——如果当初采';
+    '2025 年初 DeepSeek R1 发布后，举国欢欣，很多单位都把私有化部署 DeepSeek R1 作为政绩，也就随之诞生了“DeepSeek 一体机”行情。很多公司甭管原本是卖啥的，只要有客户关系，都想着做这个生意。\n\n当然，买归买，用归用，大部分单位买了之后主要是放着。\n\n现在看来，放着也没什么不对——如果当初采' satisfies string;
   const comment =
-    '有 h20 购买需求的可以联系我，有出售需求的也可以联系我；当然，有 h200 购买需求的可以联系我，有 h200 出售需求的也可以联系我。 h100、b200、b300、pro6000 以及 5090、4090（单卡、双卡、四卡、八卡）收售需求的都可以联系我😊';
-  const originalUrl = 'https://weibo.com/detail/5349850992345488';
-  const assets = [
+    '有 h20 购买需求的可以联系我，有出售需求的也可以联系我；当然，有 h200 购买需求的可以联系我，有 h200 出售需求的也可以联系我。 h100、b200、b300、pro6000 以及 5090、4090（单卡、双卡、四卡、八卡）收售需求的都可以联系我😊' satisfies string;
+  const originalUrl = 'https://weibo.com/detail/5349850992345488' satisfies string;
+  const assets: Asset[] = [
     asset('forward', originalUrl, original),
     asset('weibo_status', 'https://weibo.com/detail/5350289004560586', comment),
   ];
@@ -242,8 +282,8 @@ test('renders forwarding remarks above a distinct original-post quote regardless
     });
   }
   await mountShare(page, sourceUrl, assets);
-  const card = page.locator('.weibo-share-card');
-  const text = await card.innerText();
+  const card: ReturnType<typeof page.locator> = page.locator('.weibo-share-card');
+  const text: string = await card.innerText();
   expect(text.indexOf(comment)).toBeLessThan(text.indexOf(original.split('\n')[0]));
   await expect(card.locator('.share-quote')).toContainText(original);
   await expect(card.locator('.share-quote a[href="' + originalUrl + '"]')).toHaveCount(1);
@@ -260,8 +300,8 @@ test('renders one share card with a compact link, image preview and separate rep
   page,
 }, testInfo) => {
   await mountShare(page);
-  const message = page.locator('#message-1001');
-  const card = message.locator('.weibo-share-card');
+  const message: ReturnType<typeof page.locator> = page.locator('#message-1001');
+  const card: ReturnType<typeof message.locator> = message.locator('.weibo-share-card');
   await expect(card).toHaveCount(1);
   await expect(card).toContainText('李春平“世纪骗局”');
   await expect(card).toContainText('老简宁');
@@ -287,8 +327,8 @@ test('renders one share card with a compact link, image preview and separate rep
     await expect
       .poll(() => card.evaluate((element) => element.scrollWidth <= element.clientWidth + 1))
       .toBe(true);
-    const messageBox = await message.boundingBox();
-    const cardBox = await card.boundingBox();
+    const messageBox: Awaited<ReturnType<typeof message.boundingBox>> = await message.boundingBox();
+    const cardBox: Awaited<ReturnType<typeof card.boundingBox>> = await card.boundingBox();
     expect(cardBox!.x + cardBox!.width).toBeLessThanOrEqual(messageBox!.x + messageBox!.width + 1);
     if (width === 1440 || width === 390)
       await card.screenshot({ path: testInfo.outputPath(`share-${width}.png`) });
@@ -296,7 +336,7 @@ test('renders one share card with a compact link, image preview and separate rep
 });
 
 test('keeps user comments and highlighted source URLs visible beside the card', async ({ page }) => {
-  const content = `推荐看看 ${sourceUrl}`;
+  const content: '推荐看看 http://weibo.com/1111681197/Rl6fij8pQ' = `推荐看看 ${sourceUrl}`;
   await mountShare(page, content);
   await expect(page.locator('#message-1001 .message-content')).toContainText(content);
   await expect(page.locator('.weibo-share-card')).toHaveCount(1);

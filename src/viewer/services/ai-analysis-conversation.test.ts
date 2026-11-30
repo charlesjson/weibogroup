@@ -7,7 +7,7 @@ import { loadAiConversation } from '../../ai-analysis/ai-analysis-conversation.j
 
 describe('loadAiConversation', () => {
   test('uses a scheduled task time zone for day boundaries and search scope', async () => {
-    const db = await createTestDatabase();
+    const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
     try {
       await db.accounts.upsertAccount({
         ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -30,7 +30,7 @@ describe('loadAiConversation', () => {
         config: { timezone: 'Asia/Shanghai', llm: { maxMessages: 50 } },
       } as ViewerContext;
 
-      const loaded = await loadAiConversation(
+      const loaded: Awaited<ReturnType<typeof loadAiConversation>> = await loadAiConversation(
         {
           accountId: 'scheduled-zone-account',
           groupId: 'scheduled-zone-group',

@@ -16,11 +16,11 @@ test('history crawler rejects page sizes above the upstream limit', () => {
 });
 
 test('lease heartbeat renews periodically and signals lease loss on steal or TTL timeout', async () => {
-  let renewals = 0;
+  let renewals: number = 0;
   let lostReason: string | undefined;
-  let fakeNow = 0;
+  let fakeNow: number = 0;
 
-  const heartbeat = startAccountLeaseHeartbeat(
+  const heartbeat: ReturnType<typeof startAccountLeaseHeartbeat> = startAccountLeaseHeartbeat(
     {
       leaseKey: 'cfg-hb',
       ttlSeconds: 1,
@@ -39,7 +39,7 @@ test('lease heartbeat renews periodically and signals lease loss on steal or TTL
     },
   );
   try {
-    for (let i = 0; i < 40 && !lostReason; i++) {
+    for (let i: number = 0; i < 40 && !lostReason; i++) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     assert.equal(renewals, 2);
@@ -50,7 +50,7 @@ test('lease heartbeat renews periodically and signals lease loss on steal or TTL
   }
 
   let errorLostReason: string | undefined;
-  const errorHeartbeat = startAccountLeaseHeartbeat(
+  const errorHeartbeat: ReturnType<typeof startAccountLeaseHeartbeat> = startAccountLeaseHeartbeat(
     {
       leaseKey: 'cfg-err',
       ttlSeconds: 1,
@@ -68,7 +68,7 @@ test('lease heartbeat renews periodically and signals lease loss on steal or TTL
     },
   );
   try {
-    for (let i = 0; i < 40 && !errorLostReason; i++) {
+    for (let i: number = 0; i < 40 && !errorLostReason; i++) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     assert.equal(errorHeartbeat.isLeaseHeld(), false);
@@ -112,11 +112,8 @@ describe('history crawler account lease', () => {
       profileDir: '/tmp/uid-2',
     });
 
-    const lease = await acquireHistoryCrawlerAccountLease(
-      db,
-      { accountId: 'uid-2', leaseKey: 'cfg-2' },
-      'full',
-    );
+    const lease: Awaited<ReturnType<typeof acquireHistoryCrawlerAccountLease>> =
+      await acquireHistoryCrawlerAccountLease(db, { accountId: 'uid-2', leaseKey: 'cfg-2' }, 'full');
     assert.equal(await db.accounts.acquireAccountLease('cfg-2', 'collector', 60), false);
 
     await lease.release();

@@ -2,7 +2,7 @@
 import type { HistoryJobRuntimeStatus, HistoryJobStatus } from '../../types';
 import { formatTime } from '../../utils/format';
 
-export const STATUS_OPTIONS = [
+export const STATUS_OPTIONS: { value: string; labelKey: string }[] = [
   { value: 'all', labelKey: 'admin.ui.jobAll' },
   { value: 'queued', labelKey: 'admin.ui.jobQueued' },
   { value: 'running', labelKey: 'admin.ui.jobRunning' },
@@ -42,7 +42,7 @@ export function fmtTime(ts: number | undefined | null): string {
 
 export function fmtDuration(start: number | undefined, end: number | undefined, nowEpoch: number): string {
   if (!start) return '—';
-  const s = Math.max(0, (end ?? nowEpoch) - start);
+  const s: number = Math.max(0, (end ?? nowEpoch) - start);
   if (s < 60) return `${s}s`;
   if (s < 3600) return `${Math.floor(s / 60)}m${s % 60}s`;
   return `${Math.floor(s / 3600)}h${Math.floor((s % 3600) / 60)}m`;

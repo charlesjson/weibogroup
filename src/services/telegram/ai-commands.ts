@@ -10,6 +10,7 @@ import { ConversationAnalysisRuntime } from '../../ai-analysis/ai-analysis-runti
 import { submitAiAnalysisJob } from '../../ai-analysis/ai-analysis-submission.js';
 import { parseDayRange } from '../../time.js';
 import { composePromptOverlay } from '../../ai-analysis/ai-analysis-submission.js';
+import type { AiPromptProfile } from '../../db/repo/ai-prompt-profiles.js';
 
 type AiCommandScope = Required<Pick<CommandScope, 'ownerUserId' | 'channelConfigId' | 'chatId'>> &
   Pick<CommandScope, 'locale'>;
@@ -19,9 +20,9 @@ export interface DailyCommandArgs {
   profile?: string;
 }
 export function parseDailyCommand(value: string): DailyCommandArgs | { error: true } {
-  const raw = value.trim();
+  const raw: string = value.trim();
   if (!raw) return {};
-  const dateMatch = raw.match(/^(\d{4}-\d{2}-\d{2})(?:\s+([\s\S]+))?$/u);
+  const dateMatch: RegExpMatchArray | null = raw.match(/^(\d{4}-\d{2}-\d{2})(?:\s+([\s\S]+))?$/u);
   if (dateMatch) {
     if (!parseDayRange(dateMatch[1], dateMatch[1], 'UTC').ok) return { error: true };
     return { date: dateMatch[1], profile: dateMatch[2]?.trim() || undefined };
@@ -45,16 +46,14 @@ export class TelegramAiCommandService {
   }
 
   async groups(scope: AiCommandScope): Promise<string> {
-    const groups = await this.db.groups.listOwnedGroupChoices(scope.ownerUserId);
+    const groups: Awaited<ReturnType<typeof this.db.groups.listOwnedGroupChoices>> =
+      await this.db.groups.listOwnedGroupChoices(scope.ownerUserId);
     if (groups.length === 0) return botText(scope.locale, 'telegram.ai.groupsEmpty');
-    const selected = await this.db.aiPublications.getTelegramScope(
-      scope.ownerUserId,
-      scope.channelConfigId,
-      scope.chatId,
-    );
-    const lines = [botText(scope.locale, 'telegram.ai.groupsTitle')];
+    const selected: Awaited<ReturnType<typeof this.db.aiPublications.getTelegramScope>> =
+      await this.db.aiPublications.getTelegramScope(scope.ownerUserId, scope.channelConfigId, scope.chatId);
+    const lines: string[] = [botText(scope.locale, 'telegram.ai.groupsTitle')];
     groups.forEach((group, index) => {
-      const current =
+      const current: '' | ' ✓' =
         selected?.accountId === group.accountId && selected.groupId === group.groupId ? ' ✓' : '';
       lines.push(`${index + 1}. ${group.name} (${group.accountId}/${group.groupId})${current}`);
     });
@@ -62,12 +61,13 @@ export class TelegramAiCommandService {
   }
 
   async useGroup(scope: AiCommandScope, requestedValue: string): Promise<string> {
-    const requested = requestedValue.trim();
+    const requested: string = requestedValue.trim();
     if (!requested) return botText(scope.locale, 'telegram.ai.useGroupUsage');
-    const groups = await this.db.groups.listOwnedGroupChoices(scope.ownerUserId);
-    const index = /^\d+$/u.test(requested) ? Number(requested) - 1 : -1;
-    const normalized = requested.toLocaleLowerCase();
-    const selected =
+    const groups: Awaited<ReturnType<typeof this.db.groups.listOwnedGroupChoices>> =
+      await this.db.groups.listOwnedGroupChoices(scope.ownerUserId);
+    const index: number = /^\d+$/u.test(requested) ? Number(requested) - 1 : -1;
+    const normalized: string = requested.toLocaleLowerCase();
+    const selected: { accountId: string; groupId: string; name: string } | undefined =
       index >= 0
         ? groups[index]
         : groups.find(
@@ -77,27 +77,26 @@ export class TelegramAiCommandService {
               group.name.toLocaleLowerCase() === normalized,
           );
     if (!selected) return botText(scope.locale, 'telegram.ai.groupNotFound');
-    const saved = await this.db.aiPublications.setTelegramScope({
-      ownerUserId: scope.ownerUserId,
-      channelConfigId: scope.channelConfigId,
-      telegramChatId: scope.chatId,
-      accountId: selected.accountId,
-      groupId: selected.groupId,
-    });
+    const saved: Awaited<ReturnType<typeof this.db.aiPublications.setTelegramScope>> =
+      await this.db.aiPublications.setTelegramScope({
+        ownerUserId: scope.ownerUserId,
+        channelConfigId: scope.channelConfigId,
+        telegramChatId: scope.chatId,
+        accountId: selected.accountId,
+        groupId: selected.groupId,
+      });
     return saved
       ? botText(scope.locale, 'telegram.ai.groupSelected', { name: selected.name })
       : botText(scope.locale, 'telegram.ai.groupNotFound');
   }
 
   async profiles(scope: AiCommandScope): Promise<string> {
-    const profiles = await this.db.aiPromptProfiles.listForOwner(scope.ownerUserId);
+    const profiles: Awaited<ReturnType<typeof this.db.aiPromptProfiles.listForOwner>> =
+      await this.db.aiPromptProfiles.listForOwner(scope.ownerUserId);
     if (!profiles.length) return botText(scope.locale, 'telegram.ai.promptsEmpty');
-    const selected = await this.db.aiPublications.getTelegramScope(
-      scope.ownerUserId,
-      scope.channelConfigId,
-      scope.chatId,
-    );
-    const lines = [botText(scope.locale, 'telegram.ai.promptsTitle')];
+    const selected: Awaited<ReturnType<typeof this.db.aiPublications.getTelegramScope>> =
+      await this.db.aiPublications.getTelegramScope(scope.ownerUserId, scope.channelConfigId, scope.chatId);
+    const lines: string[] = [botText(scope.locale, 'telegram.ai.promptsTitle')];
     profiles.forEach((profile, index) =>
       lines.push(`${index + 1}. ${profile.name}${selected?.promptProfileId === profile.id ? ' ✓' : ''}`),
     );
@@ -105,21 +104,19 @@ export class TelegramAiCommandService {
   }
 
   async usePrompt(scope: AiCommandScope, requestedValue: string): Promise<string> {
-    const requested = requestedValue.trim();
+    const requested: string = requestedValue.trim();
     if (!requested) return botText(scope.locale, 'telegram.ai.usePromptUsage');
-    const selected = await this.db.aiPublications.getTelegramScope(
-      scope.ownerUserId,
-      scope.channelConfigId,
-      scope.chatId,
-    );
+    const selected: Awaited<ReturnType<typeof this.db.aiPublications.getTelegramScope>> =
+      await this.db.aiPublications.getTelegramScope(scope.ownerUserId, scope.channelConfigId, scope.chatId);
     if (requested.toLocaleLowerCase() === 'off') {
       if (!selected) return botText(scope.locale, 'telegram.ai.promptCleared');
       await this.db.aiPublications.setTelegramScope({ ...selected, promptProfileId: null });
       return botText(scope.locale, 'telegram.ai.promptCleared');
     }
-    const profiles = await this.db.aiPromptProfiles.listForOwner(scope.ownerUserId);
-    const index = /^\d+$/u.test(requested) ? Number(requested) - 1 : -1;
-    const profile =
+    const profiles: Awaited<ReturnType<typeof this.db.aiPromptProfiles.listForOwner>> =
+      await this.db.aiPromptProfiles.listForOwner(scope.ownerUserId);
+    const index: number = /^\d+$/u.test(requested) ? Number(requested) - 1 : -1;
+    const profile: AiPromptProfile | undefined =
       index >= 0 ? profiles[index] : await this.db.aiPromptProfiles.findByName(scope.ownerUserId, requested);
     if (!profile || !selected) return botText(scope.locale, 'telegram.ai.promptNotFound');
     await this.db.aiPublications.setTelegramScope({ ...selected, promptProfileId: profile.id });
@@ -140,22 +137,23 @@ export class TelegramAiCommandService {
     rawValue: string,
     replyToMessageId?: string,
   ): Promise<string> {
-    const selected = await this.db.aiPublications.getTelegramScope(
-      scope.ownerUserId,
-      scope.channelConfigId,
-      scope.chatId,
-    );
+    const selected: Awaited<ReturnType<typeof this.db.aiPublications.getTelegramScope>> =
+      await this.db.aiPublications.getTelegramScope(scope.ownerUserId, scope.channelConfigId, scope.chatId);
     if (!selected) return botText(scope.locale, 'telegram.ai.noGroup');
-    const raw = rawValue.trim();
+    const raw: string = rawValue.trim();
     if (kind === 'ask' && !raw) return botText(scope.locale, 'telegram.ai.askUsage');
-    const dailyArgs = kind === 'summary' ? parseDailyCommand(raw) : {};
+    const dailyArgs: DailyCommandArgs | { error: true } = kind === 'summary' ? parseDailyCommand(raw) : {};
     if (kind === 'summary' && 'error' in dailyArgs) {
       return botText(scope.locale, 'telegram.ai.dailyUsage');
     }
     const parsedDaily = dailyArgs as DailyCommandArgs;
-    const clock = localScheduleClock(await this.db.groups.currentEpoch(), this.config.timezone);
-    const date = kind === 'summary' ? parsedDaily.date || addCalendarDays(clock.date, -1) : clock.date;
-    const profile =
+    const clock: ReturnType<typeof localScheduleClock> = localScheduleClock(
+      await this.db.groups.currentEpoch(),
+      this.config.timezone,
+    );
+    const date: string =
+      kind === 'summary' ? parsedDaily.date || addCalendarDays(clock.date, -1) : clock.date;
+    const profile: AiPromptProfile | undefined =
       kind === 'summary'
         ? parsedDaily.profile
           ? /^\d+$/u.test(parsedDaily.profile)
@@ -170,8 +168,8 @@ export class TelegramAiCommandService {
         : undefined;
     if (kind === 'summary' && parsedDaily.profile && !profile)
       return botText(scope.locale, 'telegram.ai.promptNotFound');
-    const llmConfig = await this.resolveConfig(this.context);
-    const submission = await this.submitJob({
+    const llmConfig: Awaited<ReturnType<typeof this.resolveConfig>> = await this.resolveConfig(this.context);
+    const submission: Awaited<ReturnType<typeof this.submitJob>> = await this.submitJob({
       body: {
         accountId: selected.accountId,
         groupId: selected.groupId,

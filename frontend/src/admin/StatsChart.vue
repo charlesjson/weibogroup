@@ -17,12 +17,12 @@ const period = ref<TimeSeriesPeriod>('daily');
 const filterAccountId = ref<string>('');
 const filterGroupId = ref<string>('');
 const buckets = ref<TimeSeriesBucket[]>([]);
-const loading = ref(false);
-const errorMsg = ref('');
+const loading = ref<boolean>(false);
+const errorMsg = ref<string>('');
 
 const request = createLatestTask<TimeSeriesBucket[]>({
   load: async (signal) => {
-    const params = new URLSearchParams({ period: period.value });
+    const params: URLSearchParams = new URLSearchParams({ period: period.value });
     if (filterAccountId.value) params.set('accountId', filterAccountId.value);
     if (filterGroupId.value) params.set('groupId', filterGroupId.value);
     return statsTimeseries<TimeSeriesBucket>(params, signal);
@@ -39,7 +39,7 @@ const request = createLatestTask<TimeSeriesBucket[]>({
     if (value) errorMsg.value = '';
   },
 });
-const load = request.run;
+const load: () => Promise<void> = request.run;
 onUnmounted(request.cancel);
 
 watch([period, filterAccountId, filterGroupId], load);

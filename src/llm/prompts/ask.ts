@@ -1,6 +1,6 @@
 import { promptSafeJson, TOMBKEEPER_FOCUS_GUIDANCE } from './policy.js';
 
-export const ASK_TEMPLATE_ID = 'conversation.ask.v1';
+export const ASK_TEMPLATE_ID = 'conversation.ask.v1' satisfies string;
 
 export function composeAskTask(question: string, hasTombkeeper: boolean, tombkeeperNotice = ''): string {
   return [

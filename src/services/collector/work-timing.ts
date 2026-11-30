@@ -3,7 +3,7 @@ import type { Logger } from '../../logger.js';
 
 /** One serial quantum. Durations use a monotonic clock; no payloads or errors are serialized. */
 export class WorkTiming {
-  private readonly started = performance.now();
+  private readonly started: number = performance.now();
   private readonly durations: Record<string, number> = {};
   readonly fields: Record<string, unknown> = {};
 
@@ -13,8 +13,8 @@ export class WorkTiming {
   ) {}
 
   async measure<T>(phase: string, action: () => Promise<T>): Promise<T> {
-    const started = performance.now();
-    const timer = setTimeout(
+    const started: number = performance.now();
+    const timer: ReturnType<typeof setTimeout> = setTimeout(
       () =>
         this.log.warn(
           {
@@ -30,7 +30,7 @@ export class WorkTiming {
     timer.unref();
     try {
       return await action();
-    } catch (error) {
+    } catch (error: unknown) {
       this.fields.failedPhase = phase;
       this.fields.errorType = error instanceof Error ? error.name : typeof error;
       throw error;
@@ -55,7 +55,7 @@ export class WorkTiming {
 }
 
 /** Ignore small wall-clock corrections; a real laptop sleep is much larger. */
-export const HOST_SUSPEND_MIN_DRIFT_MS = Number(process.env.HOST_SUSPEND_MIN_DRIFT_MS || 120_000);
+export const HOST_SUSPEND_MIN_DRIFT_MS: number = Number(process.env.HOST_SUSPEND_MIN_DRIFT_MS || 120_000);
 
 export function monotonicNowMs(): number {
   return performance.now();
@@ -76,9 +76,9 @@ export function detectHostSuspendMs(
   current: ClockSample,
   minDriftMs = HOST_SUSPEND_MIN_DRIFT_MS,
 ): number | undefined {
-  const wallElapsed = current.wallMs - previous.wallMs;
-  const monotonicElapsed = current.monotonicMs - previous.monotonicMs;
+  const wallElapsed: number = current.wallMs - previous.wallMs;
+  const monotonicElapsed: number = current.monotonicMs - previous.monotonicMs;
   if (wallElapsed < 0 || monotonicElapsed < 0) return undefined;
-  const suspendMs = wallElapsed - monotonicElapsed;
+  const suspendMs: number = wallElapsed - monotonicElapsed;
   return suspendMs >= Math.max(1, minDriftMs) ? suspendMs : undefined;
 }

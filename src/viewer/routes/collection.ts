@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { RealtimeEvent } from '../../types.js';
 import type { ViewerContext } from '../context.js';
-import { registerContractRoute } from '../contracts/common.js';
+import { registerContractRoute, type RouteContract } from '../contracts/common.js';
 import { resolveQueryRouteContract } from '../contracts/v1/routes.js';
 import * as contracts from '../contracts/collection.js';
 import { HistoryJobService, presentHistoryJob } from '../services/history-jobs.js';
@@ -9,33 +9,37 @@ import { collectionStatus } from '../services/collection-status.js';
 import { apiPage } from '../services/api-pagination.js';
 import { ApiRequestError } from '../services/api-errors.js';
 import { requirePrincipal } from '../user-auth.js';
+import type { AccountSessionStatus } from '../../db/types.js';
 
 export function registerCollectionApiRoutes(
   app: FastifyInstance,
   context: ViewerContext,
   broadcast: (event: RealtimeEvent) => void,
 ): void {
-  const service = new HistoryJobService(context.db, broadcast);
-  const external = (contract: Parameters<typeof resolveQueryRouteContract>[1]) =>
+  const service: HistoryJobService = new HistoryJobService(context.db, broadcast);
+  const external = (
+    contract: Parameters<typeof resolveQueryRouteContract>[1],
+  ): Omit<RouteContract, 'path'> & { readonly path: string } =>
     resolveQueryRouteContract('external', contract);
   registerContractRoute<{ Querystring: contracts.HistoryJobsQuery }>(
     app,
     external(contracts.listHistoryJobsContract),
     {},
     async (request) => {
-      const query = request.query;
-      const ownerUserId = requirePrincipal(request).userId;
+      const query: contracts.HistoryJobsQuery = request.query;
+      const ownerUserId: string = requirePrincipal(request).userId;
       if (query.groupId && !query.accountId)
         throw new ApiRequestError('ACCOUNT_REQUIRED', 'accountId is required with groupId');
       if (query.accountId && !(await context.db.accounts.getAccount(query.accountId, ownerUserId)))
         throw new ApiRequestError('ACCOUNT_NOT_FOUND', 'Account not found', 404);
       if (query.groupId && query.accountId)
         await service.requireGroup(query.accountId, query.groupId, ownerUserId);
-      const jobs = await context.db.groups.listHistoryJobsPage({
-        ...query,
-        ownerUserId,
-        limit: (query.limit ?? 20) + 1,
-      });
+      const jobs: Awaited<ReturnType<typeof context.db.groups.listHistoryJobsPage>> =
+        await context.db.groups.listHistoryJobsPage({
+          ...query,
+          ownerUserId,
+          limit: (query.limit ?? 20) + 1,
+        });
       return apiPage('jobs', jobs.map(presentHistoryJob), query);
     },
   );
@@ -52,7 +56,7 @@ export function registerCollectionApiRoutes(
     external(contracts.getActiveHistoryJobContract),
     {},
     async (request) => {
-      const job = await service.active(
+      const job: Awaited<ReturnType<typeof service.active>> = await service.active(
         request.query.accountId,
         request.query.groupId,
         requirePrincipal(request).userId,
@@ -112,14 +116,32 @@ export function registerCollectionApiRoutes(
     external(contracts.getCrawlerStatusContract),
     {},
     async (request) => {
-      const owner = requirePrincipal(request).userId;
+      const owner: string = requirePrincipal(request).userId;
       if (request.query.accountId && !(await context.db.accounts.getAccount(request.query.accountId, owner)))
         throw new ApiRequestError('ACCOUNT_NOT_FOUND', 'Account not found', 404);
-      const snapshot = await collectionStatus(context, owner, {
+      const snapshot: Awaited<ReturnType<typeof collectionStatus>> = await collectionStatus(context, owner, {
         ...request.query,
         limit: (request.query.limit ?? 20) + 1,
       });
-      const rows = snapshot.accounts.map((account) => ({
+      const rows: {
+        accountId: string;
+        label: string;
+        screenName: string | null;
+        enabled: boolean;
+        sessionStatus: AccountSessionStatus;
+        sessionCheckedAt: number | null;
+        breakerState: string;
+        online: boolean;
+        workerLeaseActive: boolean;
+        lastBeatAt: number | null;
+        lastRealtimeAt: number | null;
+        lastPollOkAt: number | null;
+        requestsLastMin: number;
+        queueDepth: number;
+        oldestDueAt: number | null;
+        failedJobs24h: number;
+        pendingCommands: number;
+      }[] = snapshot.accounts.map((account) => ({
         accountId: account.accountId,
         label: account.label ?? '',
         screenName: account.screenName ?? null,
@@ -150,11 +172,16 @@ export function registerCollectionApiRoutes(
     external(contracts.getGroupCollectionStatusContract),
     {},
     async (request) => {
-      const { accountId, groupId } = request.params;
-      const owner = requirePrincipal(request).userId;
-      const group = await context.db.groups.getCollectionGroup(accountId, groupId, owner);
+      const { accountId, groupId }: contracts.AccountGroupParams = request.params;
+      const owner: string = requirePrincipal(request).userId;
+      const group: Awaited<ReturnType<typeof context.db.groups.getCollectionGroup>> =
+        await context.db.groups.getCollectionGroup(accountId, groupId, owner);
       if (!group) throw new ApiRequestError('GROUP_NOT_FOUND', 'Group not found', 404);
-      const [state, gaps, active] = await Promise.all([
+      const [state, gaps, active]: [
+        Awaited<ReturnType<typeof context.db.groups.getState>>,
+        Awaited<ReturnType<typeof context.db.groups.getGapSummary>>,
+        Awaited<ReturnType<typeof context.db.groups.getActiveHistoryJob>>,
+      ] = await Promise.all([
         context.db.groups.getState(accountId, groupId),
         context.db.groups.getGapSummary(accountId, groupId, owner),
         context.db.groups.getActiveHistoryJob(accountId, groupId, owner),

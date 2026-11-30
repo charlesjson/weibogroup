@@ -67,7 +67,7 @@ export function registerContractRoute<RouteGeneric extends RouteGenericInterface
     RouteGeneric
   >,
 ): void {
-  const { hide, ...routeOptions } = options;
+  const { hide, ...routeOptions }: ContractRouteOptions = options;
   app.route<RouteGeneric>({
     ...routeOptions,
     method: contract.method,

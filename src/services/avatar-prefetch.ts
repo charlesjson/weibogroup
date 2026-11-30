@@ -3,6 +3,7 @@ import { rootLogger } from '../logger.js';
 import { isWeiboAssetHost } from '../weibo/media-url.js';
 import { createAssetCache, type AssetCache } from '../viewer/services/asset-cache.js';
 import { AssetProxyError, proxyAsset } from '../viewer/services/weibo/asset-proxy.js';
+import type { Logger } from 'pino';
 
 export type AvatarPrefetchDatabase = Pick<ChatDatabase, 'accounts' | 'messages'>;
 
@@ -25,21 +26,21 @@ interface AvatarPrefetchQueue {
   assetCache?: Promise<AssetCache>;
 }
 
-const log = rootLogger.child({ module: 'avatar-prefetch' });
-const AVATAR_PREFETCH_CONCURRENCY = 4;
-const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
-const MAX_PENDING_AVATARS = Math.max(100, Number(process.env.AVATAR_PREFETCH_MAX_PENDING || 2000));
+const log: Logger<never, boolean> = rootLogger.child({ module: 'avatar-prefetch' });
+const AVATAR_PREFETCH_CONCURRENCY = 4 satisfies number;
+const MAX_AVATAR_BYTES: number = 5 * 1024 * 1024;
+const MAX_PENDING_AVATARS: number = Math.max(100, Number(process.env.AVATAR_PREFETCH_MAX_PENDING || 2000));
 const queues = new WeakMap<AvatarPrefetchDatabase, AvatarPrefetchQueue>();
 
 /** Stable per-account cache identity; Sina's rotating signatures don't version the image. */
 export function avatarCacheIdentity(accountId: string, value: string): string | undefined {
   try {
-    const url = new URL(value.startsWith('//') ? `https:${value}` : value);
+    const url: URL = new URL(value.startsWith('//') ? `https:${value}` : value);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port)
       return undefined;
     if (!url.hostname.endsWith('.sinaimg.cn') && !url.hostname.endsWith('.weibo.com')) return undefined;
     if (!isWeiboAssetHost(url.hostname)) return undefined;
-    const keyUrl = url.hostname.endsWith('.sinaimg.cn')
+    const keyUrl: string = url.hostname.endsWith('.sinaimg.cn')
       ? `${url.protocol}//${url.hostname}${url.pathname}`
       : url.href;
     return `${accountId}:${keyUrl}`;
@@ -52,11 +53,11 @@ function normalizedRequest(
   accountId: string,
   request: string | AvatarPrefetchRequest,
 ): AvatarPrefetchItem | undefined {
-  const url = typeof request === 'string' ? request : request.url;
-  const key = avatarCacheIdentity(accountId, url);
+  const url: string = typeof request === 'string' ? request : request.url;
+  const key: string | undefined = avatarCacheIdentity(accountId, url);
   if (!key) return undefined;
   try {
-    const parsed = new URL(url.startsWith('//') ? `https:${url}` : url);
+    const parsed: URL = new URL(url.startsWith('//') ? `https:${url}` : url);
     return {
       key,
       accountId,
@@ -76,15 +77,15 @@ export function scheduleAvatarPrefetch(
   const itemsByKey = new Map<string, AvatarPrefetchItem>();
   for (const request of requests) {
     if (!request) continue;
-    const item = normalizedRequest(accountId, request);
+    const item: AvatarPrefetchItem | undefined = normalizedRequest(accountId, request);
     if (!item) continue;
-    const existing = itemsByKey.get(item.key);
+    const existing: AvatarPrefetchItem | undefined = itemsByKey.get(item.key);
     if (existing) existing.refresh ||= Boolean(item.refresh);
     else itemsByKey.set(item.key, item);
   }
   if (itemsByKey.size === 0) return;
 
-  let queue = queues.get(db);
+  let queue: AvatarPrefetchQueue | undefined = queues.get(db);
   if (!queue) {
     queue = { active: 0, stopped: false, droppedTotal: 0, pending: new Map(), inFlight: new Set() };
     queues.set(db, queue);
@@ -93,13 +94,13 @@ export function scheduleAvatarPrefetch(
 
   for (const item of itemsByKey.values()) {
     if (queue.inFlight.has(item.key)) continue;
-    const existing = queue.pending.get(item.key);
+    const existing: AvatarPrefetchItem | undefined = queue.pending.get(item.key);
     if (existing) {
       existing.refresh ||= Boolean(item.refresh);
       continue;
     }
     if (queue.pending.size >= MAX_PENDING_AVATARS) {
-      const oldestKey = queue.pending.keys().next().value;
+      const oldestKey: string | undefined = queue.pending.keys().next().value;
       if (oldestKey !== undefined) queue.pending.delete(oldestKey);
       queue.droppedTotal += 1;
       if (queue.droppedTotal === 1 || queue.droppedTotal % 200 === 0) {
@@ -116,11 +117,11 @@ export function scheduleAvatarPrefetch(
 
 /** Stop accepting new avatar prefetches and wait up to `maxWaitMs` for in-flight fetches to settle. */
 export async function drainAvatarPrefetch(db: AvatarPrefetchDatabase, maxWaitMs = 5_000): Promise<void> {
-  const queue = queues.get(db);
+  const queue: AvatarPrefetchQueue | undefined = queues.get(db);
   if (!queue) return;
   queue.stopped = true;
   queue.pending.clear();
-  const deadline = Date.now() + Math.max(0, maxWaitMs);
+  const deadline: number = Date.now() + Math.max(0, maxWaitMs);
   while (queue.active > 0 && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
@@ -128,9 +129,9 @@ export async function drainAvatarPrefetch(db: AvatarPrefetchDatabase, maxWaitMs 
 
 function pump(db: AvatarPrefetchDatabase, queue: AvatarPrefetchQueue): void {
   while (!queue.stopped && queue.active < AVATAR_PREFETCH_CONCURRENCY && queue.pending.size > 0) {
-    const first = queue.pending.entries().next();
+    const first: IteratorResult<[string, AvatarPrefetchItem], undefined> = queue.pending.entries().next();
     if (first.done) return;
-    const [key, item] = first.value;
+    const [key, item]: [string, AvatarPrefetchItem] = first.value;
     queue.pending.delete(key);
     queue.inFlight.add(key);
     queue.active++;

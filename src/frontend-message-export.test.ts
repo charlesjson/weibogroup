@@ -5,7 +5,14 @@ import type { ApiMessage } from './types.js';
 
 type TestMessage = ApiMessage & { delivery?: { state: string; retry: () => void } };
 
-const labels = {
+const labels: {
+  messageId: string;
+  time: string;
+  senderUid: string;
+  senderName: string;
+  messageKind: string;
+  content: string;
+} = {
   messageId: '消息 ID',
   time: '时间',
   senderUid: '发送者 ID',
@@ -39,7 +46,7 @@ function message(overrides: Partial<TestMessage> = {}): TestMessage {
 }
 
 test('selected CSV keeps IDs, multiline text, quotes and Unicode intact', () => {
-  const result = buildSelectedMessageExport(
+  const result: ReturnType<typeof buildSelectedMessageExport> = buildSelectedMessageExport(
     [
       message({ content: '中文,"引号"\n第二行' }),
       message({ messageId: '2', messageTime: null, content: null, senderUid: null, senderName: null }),
@@ -59,7 +66,7 @@ test('selected CSV keeps IDs, multiline text, quotes and Unicode intact', () => 
 
 test('selected CSV neutralizes spreadsheet formulas including leading whitespace', () => {
   for (const content of ['=1+1', '+1', '-1', '@SUM(A1)', '\tformula', '\rformula', '  =1+1']) {
-    const result = buildSelectedMessageExport(
+    const result: ReturnType<typeof buildSelectedMessageExport> = buildSelectedMessageExport(
       [message({ content, senderName: '=1' })],
       'csv',
       labels,
@@ -71,8 +78,22 @@ test('selected CSV neutralizes spreadsheet formulas including leading whitespace
 });
 
 test('selected JSON preserves quotes and media metadata without browser-only or raw state', () => {
-  const quote = { sender: '李四', text: '回复', nested: null, messageId: '1', quotedContent: '原文' };
-  const assets = [
+  const quote: { sender: string; text: string; nested: null; messageId: string; quotedContent: string } = {
+    sender: '李四',
+    text: '回复',
+    nested: null,
+    messageId: '1',
+    quotedContent: '原文',
+  };
+  const assets: {
+    accountId: string;
+    groupId: string;
+    messageId: string;
+    assetKey: string;
+    assetType: string;
+    url: string;
+    title: string;
+  }[] = [
     {
       accountId: 'acc-1',
       groupId: 'group-1',
@@ -83,7 +104,7 @@ test('selected JSON preserves quotes and media metadata without browser-only or 
       title: '图片',
     },
   ];
-  const result = buildSelectedMessageExport(
+  const result: ReturnType<typeof buildSelectedMessageExport> = buildSelectedMessageExport(
     [
       message({ messageId: '2', quote, assets, rawJson: { extra: 'raw' } }),
       message({ messageId: '3', delivery: { state: 'sending', retry: () => {} } }),
@@ -93,7 +114,7 @@ test('selected JSON preserves quotes and media metadata without browser-only or 
     labels,
     () => 'time',
   );
-  const rows = JSON.parse(result.body);
+  const rows: (Record<string, unknown> & { messageId: string })[] = JSON.parse(result.body);
   assert.deepEqual(
     rows.map((row: { messageId: string }) => row.messageId),
     ['2', '4'],

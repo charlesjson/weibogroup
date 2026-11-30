@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { buildRuleMatch, evaluatePushStrategy, matchRuleKeywords } from './rules.js';
-import type { RuleWithDestinations } from '../db/repo/rules.js';
+import {
+  buildRuleMatch,
+  evaluatePushStrategy,
+  matchRuleKeywords,
+  type PushStrategyDecision,
+} from './rules.js';
+import type { RuleWithDestinations, MatcherRule } from '../db/repo/rules.js';
 
 const baseRule: RuleWithDestinations = {
   id: 1,
@@ -69,8 +74,8 @@ describe('notify rule engine', () => {
   });
 
   test('silent hours compare wall-clock minutes, including overnight windows', () => {
-    const strategy = { silentFrom: '23:00', silentTo: '07:00' };
-    const at = (hour: number, minute: number) =>
+    const strategy: { silentFrom: string; silentTo: string } = { silentFrom: '23:00', silentTo: '07:00' };
+    const at = (hour: number, minute: number): PushStrategyDecision =>
       evaluatePushStrategy({ strategy, nowEpoch: 0, nowMinuteOfDay: hour * 60 + minute });
     assert.deepEqual(at(23, 30), { allowed: false, reason: 'silent_hours' });
     assert.deepEqual(at(3, 0), { allowed: false, reason: 'silent_hours' });
@@ -79,8 +84,8 @@ describe('notify rule engine', () => {
   });
 
   test('silent hours use the configured IANA timezone instead of the process timezone', () => {
-    const strategy = { silentFrom: '23:00', silentTo: '07:00' };
-    const epoch = Date.UTC(2026, 6, 15, 15, 30, 0) / 1000;
+    const strategy: { silentFrom: string; silentTo: string } = { silentFrom: '23:00', silentTo: '07:00' };
+    const epoch: number = Date.UTC(2026, 6, 15, 15, 30, 0) / 1000;
     assert.deepEqual(evaluatePushStrategy({ strategy, nowEpoch: epoch, timeZone: 'Asia/Shanghai' }), {
       allowed: false,
       reason: 'silent_hours',
@@ -91,8 +96,19 @@ describe('notify rule engine', () => {
   });
 
   test('applies account, group and sender filters', () => {
-    const event = { id: 9, accountId: 'acc', groupId: 'g1', messageId: 'm1', source: 'realtime' };
-    const payload = { content: '苹果', senderUid: 'u1', senderName: 'Alice', groupName: 'Group' };
+    const event: { id: number; accountId: string; groupId: string; messageId: string; source: string } = {
+      id: 9,
+      accountId: 'acc',
+      groupId: 'g1',
+      messageId: 'm1',
+      source: 'realtime',
+    };
+    const payload: { content: string; senderUid: string; senderName: string; groupName: string } = {
+      content: '苹果',
+      senderUid: 'u1',
+      senderName: 'Alice',
+      groupName: 'Group',
+    };
     assert.ok(buildRuleMatch({ ...baseRule, sourceAccounts: ['acc'], sourceGroups: ['g1'] }, event, payload));
     assert.equal(buildRuleMatch({ ...baseRule, sourceAccounts: ['other'] }, event, payload), undefined);
     assert.ok(
@@ -108,13 +124,19 @@ describe('notify rule engine', () => {
   });
 
   test('uses sender names only when the message has no canonical UID', () => {
-    const event = { id: 9, accountId: 'acc', groupId: 'g1', messageId: 'm1', source: 'realtime' };
+    const event: { id: number; accountId: string; groupId: string; messageId: string; source: string } = {
+      id: 9,
+      accountId: 'acc',
+      groupId: 'g1',
+      messageId: 'm1',
+      source: 'realtime',
+    };
     const rule = {
       ...baseRule,
       keywords: [],
       sourceSenderUids: ['u2'],
       sourceSenderNames: ['Alice'],
-    };
+    } satisfies MatcherRule;
 
     assert.equal(
       buildRuleMatch(rule, event, {
@@ -143,14 +165,24 @@ describe('notify rule engine', () => {
   });
 
   test('filters matches by configured ingest source', () => {
-    const payload = { content: '苹果', senderName: 'Alice', groupName: 'Group' };
-    const catchupEvent = { id: 9, accountId: 'acc', groupId: 'g1', messageId: 'm1', source: 'catchup' };
+    const payload: { content: string; senderName: string; groupName: string } = {
+      content: '苹果',
+      senderName: 'Alice',
+      groupName: 'Group',
+    };
+    const catchupEvent: {
+      id: number;
+      accountId: string;
+      groupId: string;
+      messageId: string;
+      source: string;
+    } = { id: 9, accountId: 'acc', groupId: 'g1', messageId: 'm1', source: 'catchup' };
     assert.equal(buildRuleMatch(baseRule, catchupEvent, payload), undefined);
     assert.ok(buildRuleMatch({ ...baseRule, ingestSources: ['realtime', 'catchup'] }, catchupEvent, payload));
   });
 
   test('matching stays independent from the configured delivery destinations', () => {
-    const match = buildRuleMatch(
+    const match: ReturnType<typeof buildRuleMatch> = buildRuleMatch(
       { ...baseRule, destinations: [] },
       { id: 9, accountId: 'acc', groupId: 'g1', messageId: 'm1', source: 'realtime' },
       { content: '苹果', senderName: 'Alice', groupName: 'Group' },

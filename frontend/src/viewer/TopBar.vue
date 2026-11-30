@@ -27,10 +27,10 @@ const emit = defineEmits<{
 }>();
 
 const searchBoxRef = ref<InstanceType<typeof SearchBox> | null>(null);
-const locating = ref(false);
-const jumpDate = ref('');
-const jumpMessageId = ref('');
-const appVersion = __APP_VERSION__;
+const locating = ref<boolean>(false);
+const jumpDate = ref<string>('');
+const jumpMessageId = ref<string>('');
+const appVersion: string = __APP_VERSION__;
 
 watch(
   () => [props.accountId, props.groupId],
@@ -56,7 +56,7 @@ function onJump(date: string): void {
 }
 
 function onJumpToMessageId(): void {
-  const trimmed = jumpMessageId.value.trim();
+  const trimmed: string = jumpMessageId.value.trim();
   if (!trimmed || !props.accountId || !props.groupId) return;
   locating.value = false;
   emit('jump-to-message-id', trimmed);

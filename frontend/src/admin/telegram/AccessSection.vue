@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import { formatNumber, formatTime } from '../../utils/format';
 import { grantScopeLabel, type AuthCodeRow, type GrantRow, type LogRow, type RuleRow } from './model';
 import { createNotificationLabels } from './labels';
@@ -26,8 +26,8 @@ const emit = defineEmits<{
   toggle: [grant: GrantRow];
   delete: [grant: GrantRow];
 }>();
-const { t } = useI18n({ useScope: 'global' });
-const labels = createNotificationLabels(t);
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
+const labels: ReturnType<typeof createNotificationLabels> = createNotificationLabels(t);
 </script>
 
 <template>

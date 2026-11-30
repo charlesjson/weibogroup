@@ -7,8 +7,8 @@
  * control characters here would turn message content into an SSRF/path escape
  * primitive.
  */
-export const WEIBO_EMOJI_FILENAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,158}\.(?:png|gif)$/iu;
-export const WEIBO_EMOJI_TOKEN_PATTERN = /\[\/([A-Za-z0-9][A-Za-z0-9._-]{0,158}\.(?:png|gif))\]/giu;
+export const WEIBO_EMOJI_FILENAME_PATTERN: RegExp = /^[A-Za-z0-9][A-Za-z0-9._-]{0,158}\.(?:png|gif)$/iu;
+export const WEIBO_EMOJI_TOKEN_PATTERN: RegExp = /\[\/([A-Za-z0-9][A-Za-z0-9._-]{0,158}\.(?:png|gif))\]/giu;
 
 export function normalizeWeiboEmojiFilename(filename: string): string | undefined {
   if (!WEIBO_EMOJI_FILENAME_PATTERN.test(filename)) return undefined;
@@ -18,7 +18,7 @@ export function normalizeWeiboEmojiFilename(filename: string): string | undefine
 /** Build the fixed Sina CDN URL used by legacy file-name emoji tokens. */
 export function weiboEmojiAssetUrl(filename: string): URL {
   if (!normalizeWeiboEmojiFilename(filename)) throw new Error('invalid Weibo emoji filename');
-  const url = new URL('https://img.t.sinajs.cn/t3/style/images/common/face/emimage/');
+  const url: URL = new URL('https://img.t.sinajs.cn/t3/style/images/common/face/emimage/');
   url.pathname += encodeURIComponent(filename);
   return url;
 }
@@ -28,7 +28,7 @@ export function extractWeiboEmojiFilenames(text: string | null | undefined): str
   if (!text) return [];
   const filenames = new Set<string>();
   for (const match of text.matchAll(WEIBO_EMOJI_TOKEN_PATTERN)) {
-    const filename = normalizeWeiboEmojiFilename(match[1] ?? '');
+    const filename: string | undefined = normalizeWeiboEmojiFilename(match[1] ?? '');
     if (filename) filenames.add(filename);
   }
   return [...filenames];

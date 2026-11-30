@@ -1,6 +1,6 @@
 import { translate } from '../i18n';
 
-const DEFAULT_TIMEOUT_MS = 30_000;
+const DEFAULT_TIMEOUT_MS = 30_000 satisfies number;
 /**
  * Viewer and admin API routes are protected by the HttpOnly `wg_session`
  * cookie. All calls through this module target the same reverse-proxied app
@@ -9,7 +9,7 @@ const DEFAULT_TIMEOUT_MS = 30_000;
  * from accidentally turning an authenticated request into an anonymous one.
  */
 const API_CREDENTIALS: RequestCredentials = 'include';
-export const AUTHENTICATION_REQUIRED_EVENT = 'weibogroup:authentication-required';
+export const AUTHENTICATION_REQUIRED_EVENT = 'weibogroup:authentication-required' satisfies string;
 
 export type ApiRequestInit = RequestInit & {
   timeoutMs?: number;
@@ -73,11 +73,11 @@ async function withCheckedResponse<T>(
     timeoutMs = DEFAULT_TIMEOUT_MS,
     notifyAuthenticationRequired = true,
     ...fetchOptions
-  } = options ?? {};
+  }: ApiRequestInit = options ?? {};
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const externalSignal = fetchOptions.signal;
+  const controller: AbortController = new AbortController();
+  const timer: ReturnType<typeof setTimeout> = setTimeout(() => controller.abort(), timeoutMs);
+  const externalSignal: AbortSignal | null | undefined = fetchOptions.signal;
   const abortFromCaller = (): void => controller.abort();
   if (externalSignal?.aborted) controller.abort();
   else externalSignal?.addEventListener('abort', abortFromCaller, { once: true });
@@ -91,8 +91,8 @@ async function withCheckedResponse<T>(
     const response: Response = await fetch(url, requestInit);
     if (!response.ok) {
       const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-      const detail = String(body.error || response.statusText);
-      const code = typeof body.code === 'string' ? body.code : undefined;
+      const detail: string = String(body.error || response.statusText);
+      const code: string | undefined = typeof body.code === 'string' ? body.code : undefined;
       if (notifyAuthenticationRequired && response.status === 401 && typeof window !== 'undefined') {
         window.dispatchEvent(new Event(AUTHENTICATION_REQUIRED_EVENT));
       }

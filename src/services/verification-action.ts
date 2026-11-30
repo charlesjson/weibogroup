@@ -20,8 +20,8 @@ export function parseVerificationAction(input: unknown): VerificationAction | un
 
   if (input.type === 'refresh') return { type: 'refresh' };
   if (input.type === 'click') {
-    const xRatio = coordinateRatio(input.xRatio);
-    const yRatio = coordinateRatio(input.yRatio);
+    const xRatio: number | undefined = coordinateRatio(input.xRatio);
+    const yRatio: number | undefined = coordinateRatio(input.yRatio);
     if (xRatio === undefined || yRatio === undefined) return undefined;
     return { type: 'click', xRatio, yRatio };
   }
@@ -31,8 +31,8 @@ export function parseVerificationAction(input: unknown): VerificationAction | un
   const points: VerificationPoint[] = [];
   for (const point of input.points) {
     if (!isRecord(point)) return undefined;
-    const xRatio = coordinateRatio(point.xRatio);
-    const yRatio = coordinateRatio(point.yRatio);
+    const xRatio: number | undefined = coordinateRatio(point.xRatio);
+    const yRatio: number | undefined = coordinateRatio(point.yRatio);
     if (xRatio === undefined || yRatio === undefined) return undefined;
     points.push({ xRatio, yRatio });
   }

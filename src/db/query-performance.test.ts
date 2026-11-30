@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import type { ChatDatabase } from './index.js';
 import { BOOTSTRAP_OWNER_ID } from './ownership.js';
 import { createTestDatabase } from './testing.js';
@@ -29,11 +29,14 @@ async function assertBoundedExtremum(
   read: () => Promise<string | undefined>,
   expected: string,
 ) {
-  const pool = (db as unknown as { pool: QueryPool }).pool;
-  const original = pool.query.bind(pool);
+  const pool: QueryPool = (db as unknown as { pool: QueryPool }).pool;
+  const original: (
+    query: string | { text: string },
+    values?: unknown[],
+  ) => Promise<{ rows: Array<Record<string, unknown>> }> = pool.query.bind(pool);
   let captured: { text: string; values?: unknown[] } | undefined;
   pool.query = async (query, values) => {
-    const text = typeof query === 'string' ? query : query.text;
+    const text: string = typeof query === 'string' ? query : query.text;
     if (text.startsWith('select') && text.includes('from "messages"')) captured = { text, values };
     return original(query, values);
   };
@@ -43,9 +46,12 @@ async function assertBoundedExtremum(
     pool.query = original;
   }
   assert.ok(captured);
-  const result = await pool.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${captured.text}`, captured.values);
-  const plan = (result.rows[0]['QUERY PLAN'] as Array<{ Plan: PlanNode }>)[0].Plan;
-  const inspected = planNodes(plan)
+  const result: Awaited<ReturnType<typeof pool.query>> = await pool.query(
+    `EXPLAIN (ANALYZE, FORMAT JSON) ${captured.text}`,
+    captured.values,
+  );
+  const plan: PlanNode = (result.rows[0]['QUERY PLAN'] as Array<{ Plan: PlanNode }>)[0].Plan;
+  const inspected: number = planNodes(plan)
     .filter((node) => node['Relation Name'] === 'messages')
     .reduce(
       (total, node) =>
@@ -56,8 +62,8 @@ async function assertBoundedExtremum(
 }
 
 test('message ID extrema read bounded rows and account counts do not wait on message history', async () => {
-  const db = await createTestDatabase({ poolMax: 2 });
-  const pool = (db as unknown as { pool: Pool }).pool;
+  const db: ChatDatabase = await createTestDatabase({ poolMax: 2 });
+  const pool: Pool = (db as unknown as { pool: Pool }).pool;
   try {
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -75,7 +81,7 @@ test('message ID extrema read bounded rows and account counts do not wait on mes
     await pool.query(
       "INSERT INTO group_message_counts (account_id, group_id, message_count) VALUES ('perf', 'g', 20000)",
     );
-    const longId = '9'.repeat(45);
+    const longId: string = '9'.repeat(45);
     for (const messageId of ['0001', '1', longId, 'text-id']) {
       await db.messages.upsertMessage({ accountId: 'perf', groupId: 'g', messageId, rawJson: {} });
     }
@@ -87,7 +93,7 @@ test('message ID extrema read bounded rows and account counts do not wait on mes
     await db.messages.restoreDeletedMessages({ accountId: 'perf', groupId: 'g' }, BOOTSTRAP_OWNER_ID);
     await assertBoundedExtremum(db, () => db.messages.newestMessageId('perf', 'g'), 'text-id');
 
-    const blocker = await pool.connect();
+    const blocker: PoolClient = await pool.connect();
     try {
       await blocker.query('BEGIN');
       await blocker.query('LOCK TABLE messages IN ACCESS EXCLUSIVE MODE');

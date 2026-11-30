@@ -1,13 +1,19 @@
 import { compareMessageId } from '@backend/utils/message-id';
 import { ref, onUnmounted, type Ref } from 'vue';
-import { listMessages, messageContext, messageWindow, messagesByKeys } from '../api/messages';
+import {
+  listMessages,
+  messageContext,
+  messageWindow,
+  messagesByKeys,
+  type MessagePage,
+} from '../api/messages';
 import { createLatestTask } from '../utils/latest-task';
 import { requestHistoryPage } from '../api/jobs';
 import type { HistoryJobUpdateEvent, Message, SearchMatch, ScrollSnapshot } from '../types';
 import { translate } from '../i18n';
 
-const INITIAL_LIMIT = 120;
-const PAGE_SIZE = 80;
+const INITIAL_LIMIT = 120 satisfies number;
+const PAGE_SIZE = 80 satisfies number;
 
 export interface LoadOlderResult {
   snapshot: ScrollSnapshot | null;
@@ -47,8 +53,8 @@ export interface MessagesComposable {
 }
 
 function compareMessages(a: Message, b: Message): number {
-  const timeA = Number(a.messageTime ?? 0);
-  const timeB = Number(b.messageTime ?? 0);
+  const timeA: number = Number(a.messageTime ?? 0);
+  const timeB: number = Number(b.messageTime ?? 0);
   if (timeA !== timeB) return timeA - timeB;
   return (
     compareMessageId(a.messageId, b.messageId) ||
@@ -73,37 +79,38 @@ export function useMessages(): MessagesComposable {
   // the generation at its start and discards its result if a switch happened
   // mid-flight — otherwise a slow loadOlder could merge a previous group's
   // messages into the newly-selected group's list.
-  let generation = 0;
+  let generation: number = 0;
   let newerRequest: Promise<boolean> | null = null;
-  let searchController = new AbortController();
+  let searchController: AbortController = new AbortController();
   let hintTimer: ReturnType<typeof setTimeout> | null = null;
   const quoteKey = (message: Message): string =>
     JSON.stringify([message.accountId, message.groupId, message.messageId]);
-  const quoteRefresh = createLatestTask({
-    load: async (signal) => {
-      const keys = messages.value
-        .filter((m) => m.quote)
-        .map(({ accountId, groupId, messageId }) => ({ accountId, groupId, messageId }));
-      const refreshed: Message[] = [];
-      for (let offset = 0; offset < keys.length; offset += 200) {
-        if (signal.aborted) break;
-        refreshed.push(...(await messagesByKeys(keys.slice(offset, offset + 200), signal)));
-      }
-      return refreshed;
-    },
-    commit: (rows) => {
-      const byKey = new Map(rows.map((row) => [quoteKey(row), row]));
-      // Update only derived quotes: preserve loaded history, search highlights,
-      // order and the current scroll position.
-      messages.value = messages.value.map((message) => {
-        const row = byKey.get(quoteKey(message));
-        return row ? { ...message, quote: row.quote } : message;
-      });
-    },
-    error: (error) => {
-      console.error('refresh quotes failed', error);
-    },
-  });
+  const quoteRefresh: { run: () => Promise<void>; refresh: () => Promise<void>; cancel: () => void } =
+    createLatestTask({
+      load: async (signal) => {
+        const keys: { accountId: string; groupId: string; messageId: string }[] = messages.value
+          .filter((m) => m.quote)
+          .map(({ accountId, groupId, messageId }) => ({ accountId, groupId, messageId }));
+        const refreshed: Message[] = [];
+        for (let offset: number = 0; offset < keys.length; offset += 200) {
+          if (signal.aborted) break;
+          refreshed.push(...(await messagesByKeys(keys.slice(offset, offset + 200), signal)));
+        }
+        return refreshed;
+      },
+      commit: (rows) => {
+        const byKey: Map<string, Message> = new Map(rows.map((row) => [quoteKey(row), row]));
+        // Update only derived quotes: preserve loaded history, search highlights,
+        // order and the current scroll position.
+        messages.value = messages.value.map((message) => {
+          const row: Message | undefined = byKey.get(quoteKey(message));
+          return row ? { ...message, quote: row.quote } : message;
+        });
+      },
+      error: (error) => {
+        console.error('refresh quotes failed', error);
+      },
+    });
 
   function reset(): void {
     searchController.abort();
@@ -183,7 +190,7 @@ export function useMessages(): MessagesComposable {
           q: opts.searchQuery,
           limit: String(INITIAL_LIMIT),
         });
-        const data = await listMessages(params, { signal: searchController.signal });
+        const data: MessagePage<Message> = await listMessages(params, { signal: searchController.signal });
         if (gen !== generation) return;
         searchNextCursor.value = data.nextCursor;
         setMessages(data.messages, 'replace');
@@ -216,7 +223,7 @@ export function useMessages(): MessagesComposable {
       const data: Message[] = await messageWindow(params);
       if (gen !== generation) return;
       setMessages(data, 'replace');
-    } catch (error) {
+    } catch (error: unknown) {
       if (gen === generation) throw error;
     } finally {
       // Only clear if no newer load superseded this one (which owns the flag).
@@ -242,7 +249,7 @@ export function useMessages(): MessagesComposable {
           limit: String(PAGE_SIZE),
           cursor: searchNextCursor.value,
         });
-        const data = await listMessages(params, { signal: searchController.signal });
+        const data: MessagePage<Message> = await listMessages(params, { signal: searchController.signal });
         if (gen !== generation) return { snapshot: null };
         searchNextCursor.value = data.nextCursor;
         if (data.messages.length) {
@@ -288,7 +295,7 @@ export function useMessages(): MessagesComposable {
         setMessages(older, 'merge');
         return { snapshot: null };
       }
-    } catch (error) {
+    } catch (error: unknown) {
       console.error('load older history failed', error);
     } finally {
       if (gen === generation) loadingOlder.value = false;
@@ -334,13 +341,13 @@ export function useMessages(): MessagesComposable {
   }
 
   async function loadNewer(accountId: string, groupId: string, catchUp = false): Promise<boolean> {
-    const gen = generation;
+    const gen: number = generation;
     if (newerRequest) {
-      const changed = await newerRequest;
+      const changed: boolean = await newerRequest;
       if (!catchUp || gen !== generation) return changed;
     }
     if (initialLoading.value || gen !== generation) return false;
-    const request = readNewer(accountId, groupId, catchUp);
+    const request: Promise<boolean> = readNewer(accountId, groupId, catchUp);
     newerRequest = request;
     try {
       return await request;
@@ -357,25 +364,25 @@ export function useMessages(): MessagesComposable {
     const gen: number = generation;
     loadingNewer.value = true;
     try {
-      let changed = false;
+      let changed: boolean = false;
       do {
         const anchor: string = newestId.value!;
-        const params = new URLSearchParams({
+        const params: URLSearchParams = new URLSearchParams({
           accountId,
           groupId,
           afterMessageId: anchor,
           limit: String(PAGE_SIZE),
         });
-        const lastTime = messages.value.at(-1)?.messageTime;
+        const lastTime: number | null | undefined = messages.value.at(-1)?.messageTime;
         if (lastTime != null) params.set('afterMessageTime', String(lastTime));
-        const newer = await messageWindow(params);
+        const newer: Message[] = await messageWindow(params);
         if (gen !== generation || !newer.length) return changed;
         setMessages(newer, 'merge');
         changed = true;
         if (newer.length < PAGE_SIZE || newestId.value === anchor) break;
       } while (catchUp);
       return changed;
-    } catch (error) {
+    } catch (error: unknown) {
       console.error('load newer messages failed', error);
     } finally {
       if (gen === generation) loadingNewer.value = false;

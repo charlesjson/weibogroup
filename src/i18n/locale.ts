@@ -2,7 +2,7 @@ export const SUPPORTED_LOCALES = ['zh-CN', 'en'] as const;
 export type SupportedLocale = (typeof SUPPORTED_LOCALES)[number];
 
 export function normalizeLocale(value: unknown, fallback: SupportedLocale = 'zh-CN'): SupportedLocale {
-  const normalized = String(value ?? '')
+  const normalized: string = String(value ?? '')
     .trim()
     .toLowerCase();
   if (normalized === 'en' || normalized.startsWith('en-')) return 'en';

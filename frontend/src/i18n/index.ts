@@ -1,10 +1,10 @@
-import { createI18n } from 'vue-i18n';
+import { createI18n, type I18n } from 'vue-i18n';
 import zhCN from './locales/zh-CN';
 import en from './locales/en';
 
 export type AppLocale = 'zh-CN' | 'en';
 
-const STORAGE_KEY = 'weibogroup-locale';
+const STORAGE_KEY = 'weibogroup-locale' satisfies string;
 
 const messages = {
   'zh-CN': zhCN,
@@ -14,12 +14,12 @@ const messages = {
 function initialLocale(): AppLocale {
   // Import-safe outside the browser (e.g. helpers unit-tested under Node).
   if (typeof localStorage === 'undefined' || typeof navigator === 'undefined') return 'zh-CN';
-  const saved = localStorage.getItem(STORAGE_KEY);
+  const saved: string | null = localStorage.getItem(STORAGE_KEY);
   if (saved === 'zh-CN' || saved === 'en') return saved;
   return navigator.language.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
 }
 
-export const i18n = createI18n({
+export const i18n: I18n<typeof messages, {}, {}, AppLocale, false> = createI18n({
   legacy: false,
   locale: initialLocale(),
   fallbackLocale: 'zh-CN',

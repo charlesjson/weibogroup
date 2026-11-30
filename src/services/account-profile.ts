@@ -18,24 +18,24 @@ export interface StagedProfileDirectory {
 }
 
 function isInsideRoot(rootDir: string, targetDir: string): boolean {
-  const relation = relative(rootDir, targetDir);
+  const relation: string = relative(rootDir, targetDir);
   return relation !== '' && relation !== '..' && !relation.startsWith(`..${sep}`) && !isAbsolute(relation);
 }
 
 function safeProfilePath(profileDir: string, profilesRootDir: string): { root: string; target: string } {
-  const root = resolve(profilesRootDir);
-  const target = resolve(profileDir);
+  const root: string = resolve(profilesRootDir);
+  const target: string = resolve(profileDir);
   if (!isInsideRoot(root, target)) throw new UnsafeProfilePathError(profileDir, profilesRootDir);
   return { root, target };
 }
 
 async function stagedProfileDirectories(target: string): Promise<string[]> {
-  const parent = dirname(target);
-  const prefix = `${basename(target)}.deleting-`;
+  const parent: string = dirname(target);
+  const prefix: string = `${basename(target)}.deleting-`;
   let names: string[];
   try {
     names = await readdir(parent);
-  } catch (error) {
+  } catch (error: unknown) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
   }
@@ -55,14 +55,14 @@ export async function restoreStagedAccountProfile(
   profileDir: string,
   profilesRootDir: string,
 ): Promise<boolean> {
-  const { target } = safeProfilePath(profileDir, profilesRootDir);
+  const { target }: ReturnType<typeof safeProfilePath> = safeProfilePath(profileDir, profilesRootDir);
   try {
     await lstat(target);
     return false;
-  } catch (error) {
+  } catch (error: unknown) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
-  const [candidate, ...obsolete] = await stagedProfileDirectories(target);
+  const [candidate, ...obsolete]: string[] = await stagedProfileDirectories(target);
   if (!candidate) return false;
   await rename(candidate, target);
   await Promise.all(obsolete.map((path) => rm(path, { recursive: true, force: true })));
@@ -74,8 +74,8 @@ export async function discardStagedAccountProfiles(
   profileDir: string,
   profilesRootDir: string,
 ): Promise<number> {
-  const { target } = safeProfilePath(profileDir, profilesRootDir);
-  const staged = await stagedProfileDirectories(target);
+  const { target }: ReturnType<typeof safeProfilePath> = safeProfilePath(profileDir, profilesRootDir);
+  const staged: string[] = await stagedProfileDirectories(target);
   await Promise.all(staged.map((path) => rm(path, { recursive: true, force: true })));
   return staged.length;
 }
@@ -85,10 +85,10 @@ export async function stageAccountProfileDirectory(
   profileDir: string,
   profilesRootDir: string,
 ): Promise<StagedProfileDirectory | undefined> {
-  const { target } = safeProfilePath(profileDir, profilesRootDir);
+  const { target }: ReturnType<typeof safeProfilePath> = safeProfilePath(profileDir, profilesRootDir);
   try {
     await lstat(target);
-  } catch (error) {
+  } catch (error: unknown) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     // A previous purge may have died after rename but before its DB transaction
     // settled. This route holds the lease and a locked live account row, so the
@@ -97,11 +97,11 @@ export async function stageAccountProfileDirectory(
   }
   try {
     await lstat(target);
-  } catch (error) {
+  } catch (error: unknown) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
   }
-  const stagedDir = `${target}.deleting-${Date.now()}-${randomUUID()}`;
+  const stagedDir: string = `${target}.deleting-${Date.now()}-${randomUUID()}`;
   await rename(target, stagedDir);
   return { originalDir: target, stagedDir };
 }

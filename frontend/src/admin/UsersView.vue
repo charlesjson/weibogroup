@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, inject, computed, watch, onMounted, onUnmounted } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { ref, inject, computed, watch, onMounted, onUnmounted, type Ref } from 'vue';
+import { useI18n, type Composer } from 'vue-i18n';
 import type { Account, Group, UserProfile } from '../types';
 import { listAccountGroups, listGroupMembers, listUserProfiles } from '../api/accounts';
 import { formatTime, fallbackAvatar } from '../utils/format';
@@ -12,59 +12,65 @@ import { localizedError } from '../utils/api';
 
 const props = defineProps<{ accounts: Account[] }>();
 
-const selectedAccountId = ref('');
-const selectedGroupId = ref('');
-const searchQuery = ref('');
+const selectedAccountId = ref<string>('');
+const selectedGroupId = ref<string>('');
+const searchQuery = ref<string>('');
 const groups = ref<Group[]>([]);
 const users = ref<UserProfile[]>([]);
-const total = ref(0);
-const offset = ref(0);
-const PAGE = 100;
-const loading = ref(false);
-const errorMsg = ref('');
+const total = ref<number>(0);
+const offset = ref<number>(0);
+const PAGE = 100 satisfies number;
+const loading = ref<boolean>(false);
+const errorMsg = ref<string>('');
 const selectedProfile = ref<UserProfile | null>(null);
-const { t, locale } = useI18n({ useScope: 'global' });
+const { t, locale }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 
-const directory = inject(groupDirectoryKey, undefined);
-const groupRequest = createLatestTask({
-  load: async (signal) => {
-    const id = selectedAccountId.value;
-    if (!id) return [];
-    if (!directory) return listAccountGroups(id, signal);
-    await directory.ensure(id);
-    return directory.groups.value.get(id) ?? [];
-  },
-  commit: (value) => {
-    groups.value = value.filter((g) => Number(g.tracked));
-  },
-  error: (error) => {
-    errorMsg.value = localizedError(error);
-  },
-});
-const userRequest = createLatestTask({
-  load: async (signal) => {
-    const params = new URLSearchParams({ limit: String(PAGE), offset: String(offset.value) });
-    if (selectedAccountId.value) params.set('accountId', selectedAccountId.value);
-    if (selectedGroupId.value) params.set('groupId', selectedGroupId.value);
-    return selectedGroupId.value
-      ? listGroupMembers(selectedAccountId.value, selectedGroupId.value, params, signal)
-      : listUserProfiles(params, signal);
-  },
-  commit: (data) => {
-    users.value = 'members' in data ? data.members : data.users;
-    total.value = data.total;
-  },
-  error: (err) => {
-    users.value = [];
-    total.value = 0;
-    errorMsg.value = localizedError(err, 'admin.ui.usersLoadFailed');
-  },
-  pending: (value) => {
-    loading.value = value;
-    if (value) errorMsg.value = '';
-  },
-});
-const loadUsers = userRequest.run;
+const directory: { groups: Ref<Map<string, Group[]>>; ensure(accountId: string): Promise<void> } | undefined =
+  inject(groupDirectoryKey, undefined);
+const groupRequest: { run: () => Promise<void>; refresh: () => Promise<void>; cancel: () => void } =
+  createLatestTask({
+    load: async (signal) => {
+      const id: string = selectedAccountId.value;
+      if (!id) return [];
+      if (!directory) return listAccountGroups(id, signal);
+      await directory.ensure(id);
+      return directory.groups.value.get(id) ?? [];
+    },
+    commit: (value) => {
+      groups.value = value.filter((g) => Number(g.tracked));
+    },
+    error: (error) => {
+      errorMsg.value = localizedError(error);
+    },
+  });
+const userRequest: { run: () => Promise<void>; refresh: () => Promise<void>; cancel: () => void } =
+  createLatestTask({
+    load: async (signal) => {
+      const params: URLSearchParams = new URLSearchParams({
+        limit: String(PAGE),
+        offset: String(offset.value),
+      });
+      if (selectedAccountId.value) params.set('accountId', selectedAccountId.value);
+      if (selectedGroupId.value) params.set('groupId', selectedGroupId.value);
+      return selectedGroupId.value
+        ? listGroupMembers(selectedAccountId.value, selectedGroupId.value, params, signal)
+        : listUserProfiles(params, signal);
+    },
+    commit: (data) => {
+      users.value = 'members' in data ? data.members : data.users;
+      total.value = data.total;
+    },
+    error: (err) => {
+      users.value = [];
+      total.value = 0;
+      errorMsg.value = localizedError(err, 'admin.ui.usersLoadFailed');
+    },
+    pending: (value) => {
+      loading.value = value;
+      if (value) errorMsg.value = '';
+    },
+  });
+const loadUsers: () => Promise<void> = userRequest.run;
 watch(selectedAccountId, () => {
   selectedGroupId.value = '';
   searchQuery.value = '';
@@ -96,8 +102,8 @@ function nextPage(): void {
   }
 }
 
-const filtered = computed(() => {
-  const q = searchQuery.value.trim().toLowerCase();
+const filtered = computed<UserProfile[]>(() => {
+  const q: string = searchQuery.value.trim().toLowerCase();
   if (!q) return users.value;
   return users.value.filter(
     (u) =>

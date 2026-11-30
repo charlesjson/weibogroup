@@ -36,8 +36,8 @@ test('WEIBO_SOURCE is a non-empty string', () => {
 
 describe('queryMessagesUrl', () => {
   test('builds correct URL with all params', () => {
-    const url = queryMessagesUrl('g123456', '999', 20);
-    const params = getParams(url);
+    const url: URL = queryMessagesUrl('g123456', '999', 20);
+    const params: Record<string, string> = getParams(url);
 
     assert.equal(url.pathname, '/webim/groupchat/query_messages.json');
     assert.equal(params.convert_emoji, '1');
@@ -50,7 +50,7 @@ describe('queryMessagesUrl', () => {
   });
 
   test('works with string maxMid "0"', () => {
-    const url = queryMessagesUrl('g1', '0', 30);
+    const url: URL = queryMessagesUrl('g1', '0', 30);
     assert.equal(getParams(url).max_mid, '0');
     assert.equal(getParams(url).count, '30');
   });
@@ -67,8 +67,8 @@ describe('queryMessagesUrl', () => {
 
 describe('queryContactsUrl', () => {
   test('builds contacts URL with expected params', () => {
-    const url = queryContactsUrl();
-    const params = getParams(url);
+    const url: URL = queryContactsUrl();
+    const params: Record<string, string> = getParams(url);
 
     assert.ok(url.pathname.includes('contacts.json'));
     assert.equal(params.special_source, '3');
@@ -79,7 +79,7 @@ describe('queryContactsUrl', () => {
   });
 
   test('accepts custom count', () => {
-    const url = queryContactsUrl(50);
+    const url: URL = queryContactsUrl(50);
     assert.equal(getParams(url).count, '50');
   });
 });
@@ -87,8 +87,8 @@ describe('queryContactsUrl', () => {
 // ── queryPrimaryInfoUrl ───────────────────────────────────────────────────────
 
 test('queryPrimaryInfoUrl builds correct URL', () => {
-  const url = queryPrimaryInfoUrl();
-  const params = getParams(url);
+  const url: URL = queryPrimaryInfoUrl();
+  const params: Record<string, string> = getParams(url);
 
   assert.ok(url.pathname.includes('query_primary_info.json'));
   assert.equal(params.source, WEIBO_SOURCE);
@@ -99,8 +99,8 @@ test('queryPrimaryInfoUrl builds correct URL', () => {
 
 describe('queryGroupInfoUrl', () => {
   test('builds group info URL without query_all_member', () => {
-    const url = queryGroupInfoUrl('g123');
-    const params = getParams(url);
+    const url: URL = queryGroupInfoUrl('g123');
+    const params: Record<string, string> = getParams(url);
 
     assert.ok(url.pathname.includes('query_group.json'));
     assert.equal(params.is_pc, '1');
@@ -117,8 +117,8 @@ describe('queryGroupInfoUrl', () => {
 
 describe('queryGroupMembersUrl', () => {
   test('extends group info URL with query_all_member=1', () => {
-    const url = queryGroupMembersUrl('g999');
-    const params = getParams(url);
+    const url: URL = queryGroupMembersUrl('g999');
+    const params: Record<string, string> = getParams(url);
 
     assert.equal(params.id, 'g999');
     assert.equal(params.query_all_member, '1');
@@ -129,7 +129,7 @@ describe('queryGroupMembersUrl', () => {
 // ── sendMessageUrl ────────────────────────────────────────────────────────────
 
 test('sendMessageUrl builds correct URL', () => {
-  const url = sendMessageUrl();
+  const url: URL = sendMessageUrl();
   assert.equal(url.href, 'https://api.weibo.com/webim/groupchat/send_message.json');
   assert.deepEqual(getParams(url), {});
   // Does NOT carry groupId — the caller passes it in the POST body.
@@ -138,8 +138,8 @@ test('sendMessageUrl builds correct URL', () => {
 // ── queryUserShowUrl ──────────────────────────────────────────────────────────
 
 test('queryUserShowUrl builds correct URL', () => {
-  const url = queryUserShowUrl('uid123');
-  const params = getParams(url);
+  const url: URL = queryUserShowUrl('uid123');
+  const params: Record<string, string> = getParams(url);
 
   assert.ok(url.pathname.includes('/users/show.json'));
   assert.equal(params.uid, 'uid123');
@@ -150,8 +150,8 @@ test('queryUserShowUrl builds correct URL', () => {
 // ── queryUserCareerUrl ────────────────────────────────────────────────────────
 
 test('queryUserCareerUrl builds correct URL', () => {
-  const url = queryUserCareerUrl('uid456');
-  const params = getParams(url);
+  const url: URL = queryUserCareerUrl('uid456');
+  const params: Record<string, string> = getParams(url);
 
   assert.ok(url.pathname.includes('/profile/career.json'));
   assert.equal(params.uid, 'uid456');
@@ -163,8 +163,8 @@ test('queryUserCareerUrl builds correct URL', () => {
 
 describe('metaQueryUrl', () => {
   test('builds meta_query URL with fid and replace=false', () => {
-    const url = metaQueryUrl('fid_abc');
-    const params = getParams(url);
+    const url: URL = metaQueryUrl('fid_abc');
+    const params: Record<string, string> = getParams(url);
 
     assert.ok(url.pathname.includes('/mss/meta_query.json'));
     assert.equal(params.fid, 'fid_abc');
@@ -174,7 +174,7 @@ describe('metaQueryUrl', () => {
   });
 
   test('does not include t parameter', () => {
-    const url = metaQueryUrl('x');
+    const url: URL = metaQueryUrl('x');
     assert.equal(getParams(url).t, undefined);
   });
 });
@@ -182,13 +182,13 @@ describe('metaQueryUrl', () => {
 // ── URL uniqueness per call ───────────────────────────────────────────────────
 
 test('each call to a stamped URL gets a fresh t value', async () => {
-  const a = queryMessagesUrl('g1', '0', 20);
+  const a: URL = queryMessagesUrl('g1', '0', 20);
   await new Promise((resolve) => setTimeout(resolve, 5));
-  const b = queryMessagesUrl('g1', '0', 20);
+  const b: URL = queryMessagesUrl('g1', '0', 20);
 
   // Two different timestamps (fast machine may produce the same ms though)
   // We at least verify the URLs are structurally identical aside from t
-  const aNoT = a.toString().replace(/[?&]t=\d+/, '');
-  const bNoT = b.toString().replace(/[?&]t=\d+/, '');
+  const aNoT: string = a.toString().replace(/[?&]t=\d+/, '');
+  const bNoT: string = b.toString().replace(/[?&]t=\d+/, '');
   assert.equal(aNoT, bNoT);
 });

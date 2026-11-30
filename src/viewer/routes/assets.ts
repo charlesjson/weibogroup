@@ -25,7 +25,7 @@ export function registerAssetRoutes(app: FastifyInstance, context: ViewerContext
           request.query.url,
           requirePrincipal(request).userId,
         );
-      } catch (error) {
+      } catch (error: unknown) {
         if (error instanceof AssetProxyError)
           return reply.code(error.statusCode).send({ code: error.code, error: error.message });
         return reply.code(502).send({ code: 'VIDEO_UNAVAILABLE', error: 'Video is unavailable' });
@@ -37,10 +37,10 @@ export function registerAssetRoutes(app: FastifyInstance, context: ViewerContext
     proxyAssetContract,
     {},
     async (request, reply) => {
-      const { accountId, url, filename, transcode, avatar, refresh } = request.query;
+      const { accountId, url, filename, transcode, avatar, refresh }: AssetProxyQuery = request.query;
       try {
         const rangeHeader = request.headers.range as string | undefined;
-        const proxied = await proxyAsset(context, accountId, url, {
+        const proxied: Awaited<ReturnType<typeof proxyAsset>> = await proxyAsset(context, accountId, url, {
           ownerUserId: requirePrincipal(request).userId,
           rangeHeader,
           transcode,
@@ -50,15 +50,15 @@ export function registerAssetRoutes(app: FastifyInstance, context: ViewerContext
         });
         for (const [name, value] of Object.entries(proxied.headers)) reply.header(name, value);
         if (filename && !transcode) {
-          const safe = filename.replace(/[^\w一-鿿　-〿＀-￯.\-_ ()[\]]/g, '_');
+          const safe: string = filename.replace(/[^\w一-鿿　-〿＀-￯.\-_ ()[\]]/g, '_');
           reply.header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(safe)}`);
         }
         return reply.code(proxied.status).send(proxied.body);
-      } catch (error) {
+      } catch (error: unknown) {
         if (error instanceof AssetProxyError) {
           return reply.code(error.statusCode).send({ code: error.code, error: error.message });
         }
-        const message = error instanceof Error ? error.message : String(error);
+        const message: string = error instanceof Error ? error.message : String(error);
         return reply.code(500).send({ code: 'ASSET_PROXY_FAILED', error: message });
       }
     },

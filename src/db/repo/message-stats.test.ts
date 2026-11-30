@@ -91,14 +91,16 @@ describe('user message stats have one system-message policy', () => {
     await db?.close();
   });
   test('a full date range matches all-date rankings, names and last-message times', async () => {
-    const all = await db.messages.getUserMessageStats('stats-account', 'g1', {
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-    });
-    const ranged = await db.messages.getUserMessageStats('stats-account', 'g1', {
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-      fromTs: 0,
-      toTs: 1000,
-    });
+    const all: Awaited<ReturnType<typeof db.messages.getUserMessageStats>> =
+      await db.messages.getUserMessageStats('stats-account', 'g1', {
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+      });
+    const ranged: Awaited<ReturnType<typeof db.messages.getUserMessageStats>> =
+      await db.messages.getUserMessageStats('stats-account', 'g1', {
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        fromTs: 0,
+        toTs: 1000,
+      });
     assert.deepEqual(ranged, all);
     assert.equal(
       ranged.reduce((n, r) => n + r.msgCount, 0),
@@ -110,33 +112,43 @@ describe('user message stats have one system-message policy', () => {
     );
   });
   test('account-wide and paginated date ranges retain the same exclusion policy', async () => {
-    const all = await db.messages.getUserMessageStats('stats-account', undefined, {
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-    });
-    const ranged = await db.messages.getUserMessageStats('stats-account', undefined, {
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-      fromTs: 0,
-      toTs: 1000,
-    });
+    const all: Awaited<ReturnType<typeof db.messages.getUserMessageStats>> =
+      await db.messages.getUserMessageStats('stats-account', undefined, {
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+      });
+    const ranged: Awaited<ReturnType<typeof db.messages.getUserMessageStats>> =
+      await db.messages.getUserMessageStats('stats-account', undefined, {
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        fromTs: 0,
+        toTs: 1000,
+      });
     assert.deepEqual(ranged, all);
     assert.equal(ranged.find((r) => r.uid === 'author')?.msgCount, 2);
-    const page = await db.messages.getUserMessageStats('stats-account', 'g1', {
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-      fromTs: 0,
-      toTs: 1000,
-      limit: 1,
-      offset: 1,
-    });
+    const page: Awaited<ReturnType<typeof db.messages.getUserMessageStats>> =
+      await db.messages.getUserMessageStats('stats-account', 'g1', {
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        fromTs: 0,
+        toTs: 1000,
+        limit: 1,
+        offset: 1,
+      });
     assert.equal(page.length, 1);
     assert.equal(page[0].msgCount, 1);
   });
   test('raw timelines retain system records while filtered timelines agree with rankings', async () => {
-    const args = { ownerUserId: BOOTSTRAP_OWNER_ID, fromTs: 0, toTs: 1000, timezone: 'UTC' };
-    const raw = await db.messages.getMessageTimeSeries('daily', 'stats-account', 'g1', args);
-    const chat = await db.messages.getMessageTimeSeries('daily', 'stats-account', 'g1', {
-      ...args,
-      search: 'NOT msgtype:system',
-    });
+    const args: { ownerUserId: string; fromTs: number; toTs: number; timezone: string } = {
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      fromTs: 0,
+      toTs: 1000,
+      timezone: 'UTC',
+    };
+    const raw: Awaited<ReturnType<typeof db.messages.getMessageTimeSeries>> =
+      await db.messages.getMessageTimeSeries('daily', 'stats-account', 'g1', args);
+    const chat: Awaited<ReturnType<typeof db.messages.getMessageTimeSeries>> =
+      await db.messages.getMessageTimeSeries('daily', 'stats-account', 'g1', {
+        ...args,
+        search: 'NOT msgtype:system',
+      });
     assert.equal(
       raw.reduce((n, r) => n + r.count, 0),
       3,
@@ -157,7 +169,7 @@ describe('user message stats have one system-message policy', () => {
 });
 
 test('date rankings retain long UIDs and scope historical name fallbacks to the page and range', async () => {
-  const db = await createTestDatabase();
+  const db: ChatDatabase = await createTestDatabase();
   try {
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -165,7 +177,7 @@ test('date rankings retain long UIDs and scope historical name fallbacks to the 
       profileDir: '/tmp/stats-edge',
     });
     await db.groups.upsertGroup('stats-edge', 'g', 'Stats edge cases');
-    const longUid = 'long-user-'.repeat(300);
+    const longUid: string = 'long-user-'.repeat(300);
     for (const [id, uid, name, time, system] of [
       ['1', 'short', 'In range', 100, false],
       ['2', longUid, 'Long user', 110, false],
@@ -183,11 +195,12 @@ test('date rankings retain long UIDs and scope historical name fallbacks to the 
         isSystem: system,
         rawJson: {},
       });
-    const all = await db.messages.getUserMessageStats('stats-edge', 'g', {
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-      fromTs: 0,
-      toTs: 200,
-    });
+    const all: Awaited<ReturnType<typeof db.messages.getUserMessageStats>> =
+      await db.messages.getUserMessageStats('stats-edge', 'g', {
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        fromTs: 0,
+        toTs: 200,
+      });
     assert.equal(all.length, 2);
     assert.deepEqual(
       all.find((r) => r.uid === longUid),
@@ -207,7 +220,7 @@ test('date rankings retain long UIDs and scope historical name fallbacks to the 
         lastMessageTime: 100,
       },
     );
-    for (let offset = 0; offset < 2; offset++) {
+    for (let offset: number = 0; offset < 2; offset++) {
       assert.deepEqual(
         await db.messages.getUserMessageStats('stats-edge', undefined, {
           ownerUserId: BOOTSTRAP_OWNER_ID,

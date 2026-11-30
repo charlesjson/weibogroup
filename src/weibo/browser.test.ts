@@ -55,13 +55,14 @@ describe('chromium profile lock recovery', () => {
   });
 
   test('removes same-host Singleton files when the owner process is gone', async () => {
-    const profileDir = await makeProfileDir();
+    const profileDir: string = await makeProfileDir();
     try {
       await symlink(`${hostname()}-999999`, join(profileDir, 'SingletonLock'));
       await writeFile(join(profileDir, 'SingletonCookie'), 'cookie');
       await writeFile(join(profileDir, 'SingletonSocket'), 'socket');
 
-      const result = await recoverChromeProfileLock(profileDir, testLog);
+      const result: 'skipped' | 'none' | 'removed-stale-lock' | 'terminated-owner' =
+        await recoverChromeProfileLock(profileDir, testLog);
 
       assert.equal(result, 'removed-stale-lock');
       assert.equal(await exists(join(profileDir, 'SingletonLock')), false);
@@ -73,7 +74,7 @@ describe('chromium profile lock recovery', () => {
   });
 
   test('removes a different-host Singleton lock left by a previous container incarnation', async () => {
-    const profileDir = await makeProfileDir();
+    const profileDir: string = await makeProfileDir();
     try {
       // Docker assigns a fresh container hostname on recreate, so Chrome reports
       // the stale lock as belonging to "another computer". The recorded PID no
@@ -82,7 +83,8 @@ describe('chromium profile lock recovery', () => {
       await writeFile(join(profileDir, 'SingletonCookie'), 'cookie');
       await writeFile(join(profileDir, 'SingletonSocket'), 'socket');
 
-      const result = await recoverChromeProfileLock(profileDir, testLog);
+      const result: 'skipped' | 'none' | 'removed-stale-lock' | 'terminated-owner' =
+        await recoverChromeProfileLock(profileDir, testLog);
 
       assert.equal(result, 'removed-stale-lock');
       assert.equal(await exists(join(profileDir, 'SingletonLock')), false);
@@ -94,7 +96,7 @@ describe('chromium profile lock recovery', () => {
   });
 
   test('keeps a different-host lock when a live local process still holds the profile', async () => {
-    const profileDir = await makeProfileDir();
+    const profileDir: string = await makeProfileDir();
     let owner: ChildProcess | undefined;
     try {
       owner = spawn(
@@ -105,7 +107,8 @@ describe('chromium profile lock recovery', () => {
       assert.ok(owner.pid);
       await symlink(`someotherhost-${owner.pid}`, join(profileDir, 'SingletonLock'));
 
-      const result = await recoverChromeProfileLock(profileDir, testLog);
+      const result: 'skipped' | 'none' | 'removed-stale-lock' | 'terminated-owner' =
+        await recoverChromeProfileLock(profileDir, testLog);
 
       assert.equal(result, 'skipped');
       assert.equal(owner.exitCode, null);
@@ -117,7 +120,7 @@ describe('chromium profile lock recovery', () => {
   });
 
   test('does not terminate a live profile owner unless explicitly allowed', async () => {
-    const profileDir = await makeProfileDir();
+    const profileDir: string = await makeProfileDir();
     let owner: ChildProcess | undefined;
     try {
       owner = spawn(
@@ -128,7 +131,8 @@ describe('chromium profile lock recovery', () => {
       assert.ok(owner.pid);
       await symlink(`${hostname()}-${owner.pid}`, join(profileDir, 'SingletonLock'));
 
-      const result = await recoverChromeProfileLock(profileDir, testLog);
+      const result: 'skipped' | 'none' | 'removed-stale-lock' | 'terminated-owner' =
+        await recoverChromeProfileLock(profileDir, testLog);
 
       assert.equal(result, 'skipped');
       assert.equal(owner.exitCode, null);
@@ -140,7 +144,7 @@ describe('chromium profile lock recovery', () => {
   });
 
   test('terminates an explicitly recoverable same-host profile owner process before removing Singleton files', async () => {
-    const profileDir = await makeProfileDir();
+    const profileDir: string = await makeProfileDir();
     let owner: ChildProcess | undefined;
     try {
       owner = spawn(
@@ -157,7 +161,8 @@ describe('chromium profile lock recovery', () => {
       await writeFile(join(profileDir, 'SingletonCookie'), 'cookie');
       await writeFile(join(profileDir, 'SingletonSocket'), 'socket');
 
-      const result = await recoverChromeProfileLock(profileDir, testLog, { terminateLiveOwner: true });
+      const result: 'skipped' | 'none' | 'removed-stale-lock' | 'terminated-owner' =
+        await recoverChromeProfileLock(profileDir, testLog, { terminateLiveOwner: true });
 
       assert.equal(result, 'terminated-owner');
       await Promise.race([

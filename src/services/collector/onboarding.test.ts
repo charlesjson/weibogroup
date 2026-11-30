@@ -23,7 +23,8 @@ describe('onboarding profile swap lease guard', () => {
   });
 
   test('locks a new UID before its first profile directory is installed', async () => {
-    const lease = await acquireOnboardingProfileSwapLease(db, 'uid-new', 1);
+    const lease: Awaited<ReturnType<typeof acquireOnboardingProfileSwapLease>> =
+      await acquireOnboardingProfileSwapLease(db, 'uid-new', 1);
     assert.equal(lease.leaseKey, 'uid-new');
     await assert.rejects(
       () => acquireOnboardingProfileSwapLease(db, 'uid-new', 2),
@@ -33,7 +34,7 @@ describe('onboarding profile swap lease guard', () => {
   });
 
   test('refuses to replace an account profile while a collector lease is held', async () => {
-    const finalDir = join(tempRoot, 'uid-busy');
+    const finalDir: string = join(tempRoot, 'uid-busy');
     await mkdir(finalDir);
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -50,7 +51,7 @@ describe('onboarding profile swap lease guard', () => {
   });
 
   test('holds and releases the existing account lease while replacing an idle profile', async () => {
-    const finalDir = join(tempRoot, 'uid-idle');
+    const finalDir: string = join(tempRoot, 'uid-idle');
     await mkdir(finalDir);
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -59,7 +60,8 @@ describe('onboarding profile swap lease guard', () => {
       profileDir: finalDir,
     });
 
-    const lease = await acquireOnboardingProfileSwapLease(db, 'uid-idle', 3);
+    const lease: Awaited<ReturnType<typeof acquireOnboardingProfileSwapLease>> =
+      await acquireOnboardingProfileSwapLease(db, 'uid-idle', 3);
     assert.ok(lease);
     assert.equal(lease.leaseKey, 'cfg-idle');
     assert.equal(await db.accounts.acquireAccountLease('cfg-idle', 'collector', 60), false);
@@ -81,8 +83,8 @@ describe('installOnboardingProfileDirectory atomic swap', () => {
   });
 
   test('restores the previous profile directory when DB commit fails', async () => {
-    const finalDir = join(tempRoot, 'uid-existing');
-    const tempDir = join(tempRoot, 'onboard-1');
+    const finalDir: string = join(tempRoot, 'uid-existing');
+    const tempDir: string = join(tempRoot, 'onboard-1');
     await mkdir(finalDir);
     await mkdir(tempDir);
     await writeFile(join(finalDir, 'marker.txt'), 'old-session');
@@ -105,8 +107,8 @@ describe('installOnboardingProfileDirectory atomic swap', () => {
   });
 
   test('replaces the previous profile directory and removes backup on success', async () => {
-    const finalDir = join(tempRoot, 'uid-replace');
-    const tempDir = join(tempRoot, 'onboard-2');
+    const finalDir: string = join(tempRoot, 'uid-replace');
+    const tempDir: string = join(tempRoot, 'onboard-2');
     await mkdir(finalDir);
     await mkdir(tempDir);
     await writeFile(join(finalDir, 'marker.txt'), 'old-session');

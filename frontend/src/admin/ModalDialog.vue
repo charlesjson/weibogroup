@@ -5,7 +5,7 @@
 // focus trap at all. The dialog stays fully controlled: native close attempts
 // (ESC) are cancelled and surfaced as a `close` emit for the parent to act on.
 import { onMounted, ref, watch } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 
 const props = withDefaults(
   defineProps<{
@@ -23,7 +23,7 @@ const emit = defineEmits<{
   (event: 'close'): void;
   (event: 'submit'): void;
 }>();
-const { t } = useI18n({ useScope: 'global' });
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 
 const dialogRef = ref<HTMLDialogElement | null>(null);
 
@@ -32,7 +32,7 @@ function close(): void {
 }
 
 function syncOpenState(open: boolean): void {
-  const dialog = dialogRef.value;
+  const dialog: HTMLDialogElement | null = dialogRef.value;
   if (!dialog) return;
   if (open && !dialog.open) dialog.showModal();
   else if (!open && dialog.open) dialog.close();

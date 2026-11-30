@@ -51,7 +51,7 @@ describe('rule intake — primitives', () => {
   });
 
   test('ruleKeywordsError caps regex keyword length only for regex rules', () => {
-    const long = 'x'.repeat(201);
+    const long: string = 'x'.repeat(201);
     assert.match(ruleKeywordsError([long], 'regex') ?? '', /200/);
     assert.equal(ruleKeywordsError([long], 'contains'), undefined);
     assert.equal(ruleKeywordsError(['x'.repeat(200)], 'regex'), undefined);
@@ -75,7 +75,7 @@ describe('rule intake — primitives', () => {
 
 describe('rule intake — parseRuleDraft', () => {
   test('normalizes a full input', () => {
-    const parsed = parseRuleDraft({
+    const parsed: ReturnType<typeof parseRuleDraft> = parseRuleDraft({
       name: ' My rule ',
       keywords: 'apple, banana',
       matchType: 'exact',
@@ -94,7 +94,7 @@ describe('rule intake — parseRuleDraft', () => {
   });
 
   test('defaults: contains match, default ingest sources, enabled', () => {
-    const parsed = parseRuleDraft({ keywords: ['k'] });
+    const parsed: ReturnType<typeof parseRuleDraft> = parseRuleDraft({ keywords: ['k'] });
     assert.ok(parsed.ok);
     assert.equal(parsed.value.matchType, 'contains');
     assert.deepEqual(parsed.value.ingestSources, ['realtime', 'latest-poll']);
@@ -102,13 +102,16 @@ describe('rule intake — parseRuleDraft', () => {
   });
 
   test('sender-only rules are valid without keywords', () => {
-    const parsed = parseRuleDraft({ sourceSenderUids: ['42'] });
+    const parsed: ReturnType<typeof parseRuleDraft> = parseRuleDraft({ sourceSenderUids: ['42'] });
     assert.ok(parsed.ok);
     assert.deepEqual(parsed.value.keywords, []);
   });
 
   test('requireKeywords mode rejects keyword-less rows', () => {
-    const parsed = parseRuleDraft({ sourceSenderUids: ['42'] }, { requireKeywords: true });
+    const parsed: ReturnType<typeof parseRuleDraft> = parseRuleDraft(
+      { sourceSenderUids: ['42'] },
+      { requireKeywords: true },
+    );
     assert.ok(!parsed.ok);
     assert.match(parsed.error, /关键词/);
   });
@@ -123,13 +126,16 @@ describe('rule intake — parseRuleDraft', () => {
 
 describe('rule intake — parseRulePatch', () => {
   test('only touches fields present in the input', () => {
-    const parsed = parseRulePatch({ enabled: false });
+    const parsed: ReturnType<typeof parseRulePatch> = parseRulePatch({ enabled: false });
     assert.ok(parsed.ok);
     assert.deepEqual(parsed.value, { enabled: false });
   });
 
   test('normalizes list fields and validates matchType', () => {
-    const parsed = parseRulePatch({ keywords: 'a, b', sourceGroups: ['g1'] });
+    const parsed: ReturnType<typeof parseRulePatch> = parseRulePatch({
+      keywords: 'a, b',
+      sourceGroups: ['g1'],
+    });
     assert.ok(parsed.ok);
     assert.deepEqual(parsed.value.keywords, ['a', 'b']);
     assert.deepEqual(parsed.value.sourceGroups, ['g1']);
@@ -137,20 +143,27 @@ describe('rule intake — parseRulePatch', () => {
   });
 
   test('rejects emptying ingest sources', () => {
-    const parsed = parseRulePatch({ ingestSources: [] });
+    const parsed: ReturnType<typeof parseRulePatch> = parseRulePatch({ ingestSources: [] });
     assert.ok(!parsed.ok);
     assert.match(parsed.error, /消息来源/);
   });
 
   test('applies the regex cap when the patch itself carries both fields', () => {
-    const parsed = parseRulePatch({ keywords: ['x'.repeat(201)], matchType: 'regex' });
+    const parsed: ReturnType<typeof parseRulePatch> = parseRulePatch({
+      keywords: ['x'.repeat(201)],
+      matchType: 'regex',
+    });
     assert.ok(!parsed.ok);
   });
 });
 
 describe('rule intake — normalizeRuleDraft', () => {
   test('is lenient: invalid matchType coerces, nothing throws', () => {
-    const draft = normalizeRuleDraft({ matchType: 'bogus', keywords: 42, enabled: '0' });
+    const draft: ReturnType<typeof normalizeRuleDraft> = normalizeRuleDraft({
+      matchType: 'bogus',
+      keywords: 42,
+      enabled: '0',
+    });
     assert.equal(draft.matchType, 'contains');
     assert.deepEqual(draft.keywords, []);
     assert.equal(draft.enabled, false);

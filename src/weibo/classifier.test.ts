@@ -4,7 +4,7 @@ import { classifyMessage } from './classifier.js';
 import { WEIBO_MEDIA_TYPES, WEIBO_MESSAGE_TYPES, WEIBO_SUB_TYPES } from '../types.js';
 
 test('does not turn an ordinary type-344 message into a system notice', () => {
-  const classification = classifyMessage({
+  const classification: ReturnType<typeof classifyMessage> = classifyMessage({
     senderUid: 'ordinary-user',
     senderName: 'Why-so-serious99',
     messageType: WEIBO_MESSAGE_TYPES.RECALL,
@@ -26,7 +26,7 @@ test('does not turn an ordinary type-344 message into a system notice', () => {
 });
 
 test('does not infer a system notice from type-322 without a lifecycle payload', () => {
-  const classification = classifyMessage({
+  const classification: ReturnType<typeof classifyMessage> = classifyMessage({
     messageType: WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE,
     subType: WEIBO_SUB_TYPES.RECALL_PLACEHOLDER,
     content: '「多年湿疹困扰，皮肤经常痒」\n- - - - - - - - - - - - - - -\n湿疹得按湿疹治',
@@ -42,7 +42,7 @@ test('does not infer a system notice from type-322 without a lifecycle payload',
 });
 
 test('does not treat a type-322 message with a non-lifecycle template as system', () => {
-  const classification = classifyMessage({
+  const classification: ReturnType<typeof classifyMessage> = classifyMessage({
     senderUid: 'ordinary-user',
     senderName: '某群友',
     messageType: WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE,
@@ -60,7 +60,7 @@ test('does not treat a type-322 message with a non-lifecycle template as system'
 });
 
 test('does not classify a type-322 message with a real sender as system even with lifecycle language', () => {
-  const classification = classifyMessage({
+  const classification: ReturnType<typeof classifyMessage> = classifyMessage({
     senderUid: 'ordinary-user',
     senderName: '某群友',
     messageType: WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE,
@@ -77,7 +77,7 @@ test('does not classify a type-322 message with a real sender as system even wit
 });
 
 test('still classifies genuine lifecycle notices without a real sender as system', () => {
-  const classification = classifyMessage({
+  const classification: ReturnType<typeof classifyMessage> = classifyMessage({
     messageType: WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE,
     content: '某群友加入了群',
     rawJson: {

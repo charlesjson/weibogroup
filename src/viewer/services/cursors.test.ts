@@ -41,8 +41,8 @@ function scope(sort: 'time' | 'relevance' = 'time'): MessageCursorScope {
 }
 
 test('message cursor round-trips time and relevance positions', () => {
-  const messageScope = scope();
-  const token = required(encodeMessageCursor(message, messageScope));
+  const messageScope: MessageCursorScope = scope();
+  const token: string = required(encodeMessageCursor(message, messageScope));
   assert.deepEqual(decodeMessageCursor(token, messageScope), message);
 
   const relevance: MessagePageCursor = {
@@ -51,13 +51,13 @@ test('message cursor round-trips time and relevance positions', () => {
     searchMode: 'hybrid',
     embeddingModel: 'model-v1',
   };
-  const relevanceScope = scope('relevance');
-  const relevanceToken = required(encodeMessageCursor(relevance, relevanceScope));
+  const relevanceScope: MessageCursorScope = scope('relevance');
+  const relevanceToken: string = required(encodeMessageCursor(relevance, relevanceScope));
   assert.deepEqual(decodeMessageCursor(relevanceToken, relevanceScope), relevance);
 });
 
 test('message cursor rejects malformed tokens and invalid JSON', () => {
-  const messageScope = scope();
+  const messageScope: MessageCursorScope = scope();
   for (const token of ['not-a-cursor', Buffer.from('{"x":', 'utf8').toString('base64url')]) {
     assert.throws(() => decodeMessageCursor(token, messageScope));
   }
@@ -65,7 +65,7 @@ test('message cursor rejects malformed tokens and invalid JSON', () => {
 });
 
 test('resource cursors bind both resource and filter', () => {
-  const accountToken = required(encodeAccountCursor({ displayOrder: 3, accountId: 'a-1' }));
+  const accountToken: string = required(encodeAccountCursor({ displayOrder: 3, accountId: 'a-1' }));
   assert.deepEqual(decodeAccountCursor(accountToken), { displayOrder: 3, accountId: 'a-1' });
   assert.throws(() => decodeGroupCursor(accountToken, 'a-1'));
 
@@ -73,7 +73,7 @@ test('resource cursors bind both resource and filter', () => {
     string,
     unknown
   >;
-  const mismatchedFilter = Buffer.from(
+  const mismatchedFilter: string = Buffer.from(
     JSON.stringify({
       ...accountEnvelope,
       filterKey: 'different',
@@ -81,7 +81,7 @@ test('resource cursors bind both resource and filter', () => {
     'utf8',
   ).toString('base64url');
   assert.throws(() => decodeAccountCursor(mismatchedFilter));
-  const mismatchedResource = Buffer.from(
+  const mismatchedResource: string = Buffer.from(
     JSON.stringify({
       ...accountEnvelope,
       resource: 'groups',
@@ -90,7 +90,7 @@ test('resource cursors bind both resource and filter', () => {
   ).toString('base64url');
   assert.throws(() => decodeAccountCursor(mismatchedResource));
 
-  const groupToken = required(
+  const groupToken: string = required(
     encodeGroupCursor(
       {
         accountId: 'a-1',
@@ -112,9 +112,11 @@ test('resource cursors bind both resource and filter', () => {
 });
 
 test('resource cursors enforce PostgreSQL integer bounds', () => {
-  const accountToken = required(encodeAccountCursor({ displayOrder: 2_147_483_648, accountId: 'a-1' }));
+  const accountToken: string = required(
+    encodeAccountCursor({ displayOrder: 2_147_483_648, accountId: 'a-1' }),
+  );
   assert.throws(() => decodeAccountCursor(accountToken));
-  const groupToken = required(
+  const groupToken: string = required(
     encodeGroupCursor({
       displayOrder: -2_147_483_649,
       accountId: 'a-1',
@@ -126,12 +128,12 @@ test('resource cursors enforce PostgreSQL integer bounds', () => {
 });
 
 test('message cursor enforces PostgreSQL integer timestamp bounds', () => {
-  const messageScope = scope();
+  const messageScope: MessageCursorScope = scope();
   const envelope = JSON.parse(
     Buffer.from(required(encodeMessageCursor(message, messageScope)), 'base64url').toString('utf8'),
   ) as Record<string, unknown>;
   for (const messageTime of [1.5, -2_147_483_649, 2_147_483_648]) {
-    const forged = Buffer.from(
+    const forged: string = Buffer.from(
       JSON.stringify({
         ...envelope,
         position: { ...message, messageTime },
@@ -143,7 +145,7 @@ test('message cursor enforces PostgreSQL integer timestamp bounds', () => {
 });
 
 test('message cursor validates relevance and search mode shape', () => {
-  const relevanceScope = scope('relevance');
+  const relevanceScope: MessageCursorScope = scope('relevance');
   const base = JSON.parse(
     Buffer.from(required(encodeMessageCursor(message, relevanceScope)), 'base64url').toString('utf8'),
   ) as Record<string, unknown>;
@@ -165,11 +167,11 @@ test('message cursor validates relevance and search mode shape', () => {
 });
 
 test('message cursor accepts legacy v1 epoch filter keys', () => {
-  const messageScope = scope();
+  const messageScope: MessageCursorScope = scope();
   const current = JSON.parse(
     Buffer.from(required(encodeMessageCursor(message, messageScope)), 'base64url').toString('utf8'),
   ) as Record<string, unknown>;
-  const legacy = Buffer.from(
+  const legacy: string = Buffer.from(
     JSON.stringify({
       ...current,
       version: 1,

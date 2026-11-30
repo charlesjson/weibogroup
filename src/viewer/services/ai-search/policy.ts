@@ -74,7 +74,7 @@ export function createConversationSearchRangePolicy(
     ) {
       throw new Error('allowed history range must contain from and to');
     }
-    const parsedAllowedRange = parseDayRange(
+    const parsedAllowedRange: ReturnType<typeof parseDayRange> = parseDayRange(
       rawAllowedHistoryRange.from,
       rawAllowedHistoryRange.to,
       timezone,
@@ -290,7 +290,7 @@ export function dateRangeForTool(
   }
   if (hasFrom !== hasTo) throw new Error('from and to must be provided together for history search');
   if (!policy.allowsHistory) throw new Error('history search is not allowed in this scope');
-  const range = parseDayRange(args.from, args.to, scope.timezone);
+  const range: ReturnType<typeof parseDayRange> = parseDayRange(args.from, args.to, scope.timezone);
   if (!range.ok) throw new Error(range.error);
   if (
     policy.allowedHistoryRange !== undefined &&

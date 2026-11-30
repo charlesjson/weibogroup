@@ -5,7 +5,7 @@ import { postTarget, postBid, statusBody, resolvePostTarget } from '../../weibo/
 import { readLivePost } from './read-post.js';
 
 test('normalizes desktop BIDs and mobile MIDs to one post', () => {
-  const mid = '3501756485200075';
+  const mid = '3501756485200075' satisfies string;
   assert.equal(postBid(mid), 'z0JH2lOMb');
   for (const url of [
     'https://weibo.com/123/' + postBid(mid) + '?from=feed',
@@ -48,11 +48,11 @@ test('short links use anonymous requests and validate each hop before following'
   );
   assert.deepEqual(calls, Array(3).fill('https://t.cn/AbC'));
 });
-const pace = <T>(op: () => Promise<T>) => op();
+const pace = <T>(op: () => Promise<T>): Promise<T> => op();
 function mockSession(show: unknown, long: unknown, render?: () => unknown) {
   const urls: string[] = [];
-  let opened = 0,
-    closed = 0;
+  let opened: number = 0,
+    closed: number = 0;
   const context = {
     request: {
       get: async (url: string) => {
@@ -81,8 +81,8 @@ function mockSession(show: unknown, long: unknown, render?: () => unknown) {
   return { context, urls, counts: () => [opened, closed] };
 }
 test('reads long text and nested repost independently, without opening a page', async () => {
-  const text = '长文😀'.repeat(20000);
-  const m = mockSession(
+  const text: string = '长文😀'.repeat(20000);
+  const m: ReturnType<typeof mockSession> = mockSession(
     {
       idstr: '123',
       text_raw: '转发评论',
@@ -90,7 +90,12 @@ test('reads long text and nested repost independently, without opening a page', 
     },
     { data: { longTextContent: text } },
   );
-  const r = await readLivePost(m.context, 'https://weibo.com/detail/123', Date.now() + 5000, pace);
+  const r: Awaited<ReturnType<typeof readLivePost>> = await readLivePost(
+    m.context,
+    'https://weibo.com/detail/123',
+    Date.now() + 5000,
+    pace,
+  );
   assert.equal(r.complete, true);
   assert.equal(r.post.text, '转发评论');
   assert.equal(r.post.quotedPost?.text, text);
@@ -108,8 +113,13 @@ test('page fallback checks the ID and closes only its own page on every exit', a
       false,
     ],
   ] as const) {
-    const m = mockSession({ mid: '999', text: 'unexpected' }, null, render);
-    const read = readLivePost(m.context, 'https://weibo.com/detail/123', Date.now() + 5000, pace);
+    const m: ReturnType<typeof mockSession> = mockSession({ mid: '999', text: 'unexpected' }, null, render);
+    const read: ReturnType<typeof readLivePost> = readLivePost(
+      m.context,
+      'https://weibo.com/detail/123',
+      Date.now() + 5000,
+      pace,
+    );
     if (success) assert.equal((await read).source, 'page');
     else await assert.rejects(read, /POST_UNAVAILABLE/);
     assert.deepEqual(m.counts(), [1, 1]);

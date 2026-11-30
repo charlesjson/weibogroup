@@ -3,9 +3,10 @@ import { connect as connectTls, type TLSSocket } from 'node:tls';
 import { SocksClient } from 'socks';
 import { Agent, ProxyAgent, type Dispatcher, type buildConnector } from 'undici';
 import type { ProxyConfig } from '../../notify/proxy.js';
+import type { LookupAddress } from 'node:dns';
 
 function proxyUrl(proxy: ProxyConfig): URL {
-  const url = new URL('http://localhost');
+  const url: URL = new URL('http://localhost');
   url.hostname = proxy.host;
   url.port = String(proxy.port);
   return url;
@@ -20,7 +21,7 @@ async function connectTlsSocket(
   options: buildConnector.Options,
 ): Promise<TLSSocket> {
   return new Promise<TLSSocket>((resolve, reject: (reason?: unknown) => void) => {
-    const secureSocket = connectTls({
+    const secureSocket: TLSSocket = connectTls({
       socket,
       servername: options.servername || options.hostname,
       ALPNProtocols: ['http/1.1'],
@@ -37,23 +38,24 @@ async function connectThroughSocks(
   // Keep the existing socks5 behavior: resolve the destination locally before
   // asking the proxy to open the connection. This also gives SocksClient a
   // concrete IPv4/IPv6 address for Discord's endpoint.
-  const destination = await lookup(options.hostname);
-  const { socket } = await SocksClient.createConnection({
-    command: 'connect',
-    proxy: {
-      host: proxy.host,
-      port: proxy.port,
-      type: 5,
-      userId: proxy.username,
-      password: proxy.password,
-    },
-    destination: {
-      host: destination.address,
-      port: Number(options.port),
-    },
-    timeout: 30_000,
-    set_tcp_nodelay: true,
-  });
+  const destination: LookupAddress = await lookup(options.hostname);
+  const { socket }: Awaited<ReturnType<typeof SocksClient.createConnection>> =
+    await SocksClient.createConnection({
+      command: 'connect',
+      proxy: {
+        host: proxy.host,
+        port: proxy.port,
+        type: 5,
+        userId: proxy.username,
+        password: proxy.password,
+      },
+      destination: {
+        host: destination.address,
+        port: Number(options.port),
+      },
+      timeout: 30_000,
+      set_tcp_nodelay: true,
+    });
   if (options.protocol !== 'https:') return socket;
   return connectTlsSocket(socket, options);
 }
@@ -61,7 +63,7 @@ async function connectThroughSocks(
 /** Build the Undici transport required by discord.js REST requests. */
 export function createDiscordDispatcher(proxy: ProxyConfig): Dispatcher {
   if (proxy.type === 'http') {
-    const token = proxy.username
+    const token: string | undefined = proxy.username
       ? `Basic ${Buffer.from(`${proxy.username}:${proxy.password ?? ''}`).toString('base64')}`
       : undefined;
     return new ProxyAgent({ uri: proxyUrl(proxy).href, token });

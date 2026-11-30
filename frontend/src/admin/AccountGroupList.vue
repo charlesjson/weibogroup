@@ -22,7 +22,7 @@ function toggleMembers(groupId: string): void {
 async function syncProfiles(groupId: string): Promise<void> {
   if (syncingGroup.value) return;
   syncingGroup.value = groupId;
-  const next = { ...syncFeedback.value };
+  const next: { [x: string]: 'ok' | 'error' } = { ...syncFeedback.value };
   delete next[groupId];
   syncFeedback.value = next;
   try {

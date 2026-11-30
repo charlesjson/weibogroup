@@ -1,4 +1,10 @@
-import { currentPasswordSchema, defineRouteContract, passwordSchema, usernameSchema } from './common.js';
+import {
+  currentPasswordSchema,
+  defineRouteContract,
+  passwordSchema,
+  usernameSchema,
+  type RouteContract,
+} from './common.js';
 
 export interface RegisterBody {
   username: string;
@@ -37,7 +43,7 @@ export const lazycatLoginContract = defineRouteContract({
       properties: { callback: { type: 'string', maxLength: 4096 } },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const lazycatCallbackContract = defineRouteContract({
   method: 'GET',
@@ -58,7 +64,7 @@ export const lazycatCallbackContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 const credentialsBodySchema = {
   type: 'object',
@@ -71,31 +77,31 @@ export const authStatusContract = defineRouteContract({
   method: 'GET',
   path: '/api/auth/status',
   schema: { hide: true },
-});
+}) satisfies RouteContract;
 
 export const registerContract = defineRouteContract({
   method: 'POST',
   path: '/api/auth/register',
   schema: { hide: true, body: credentialsBodySchema },
-});
+}) satisfies RouteContract;
 
 export const loginContract = defineRouteContract({
   method: 'POST',
   path: '/api/auth/login',
   schema: { hide: true, body: credentialsBodySchema },
-});
+}) satisfies RouteContract;
 
 export const currentUserContract = defineRouteContract({
   method: 'GET',
   path: '/api/auth/me',
   schema: { hide: true },
-});
+}) satisfies RouteContract;
 
 export const logoutContract = defineRouteContract({
   method: 'POST',
   path: '/api/auth/logout',
   schema: { hide: true },
-});
+}) satisfies RouteContract;
 
 export const changePasswordContract = defineRouteContract({
   method: 'POST',
@@ -112,7 +118,7 @@ export const changePasswordContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const authContracts = [
   lazycatLoginContract,

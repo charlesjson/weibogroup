@@ -25,9 +25,9 @@ async function expectCompleteImage(page: Page): Promise<void> {
   await expect
     .poll(() =>
       page.locator('.lightbox-img').evaluate((image: HTMLImageElement) => {
-        const rect = image.getBoundingClientRect();
-        const viewport = image.closest('.lightbox-viewport')!;
-        const bounds = viewport.getBoundingClientRect();
+        const rect: DOMRect = image.getBoundingClientRect();
+        const viewport: Element = image.closest('.lightbox-viewport')!;
+        const bounds: DOMRect = viewport.getBoundingClientRect();
         return (
           rect.width > 0 &&
           rect.height > 0 &&
@@ -52,23 +52,23 @@ for (const viewport of [
   }, testInfo) => {
     await page.setViewportSize(viewport);
     await mountImage(page, 1200, 8000);
-    const image = page.locator('.lightbox-img');
+    const image: ReturnType<typeof page.locator> = page.locator('.lightbox-img');
     await expect(page.locator('#message-1001 .long-image-label')).toHaveText('长图');
     await expectCompleteImage(page);
     await page.getByRole('button', { name: '适应宽度', exact: true }).click();
     await expect
       .poll(() => image.evaluate((element) => element.getBoundingClientRect().width))
       .toBeGreaterThan(viewport.width * 0.75);
-    const scroller = page.locator('.lightbox-viewport');
+    const scroller: ReturnType<typeof page.locator> = page.locator('.lightbox-viewport');
     await expect
       .poll(() => scroller.evaluate((element) => element.scrollHeight > element.clientHeight * 2))
       .toBe(true);
     await scroller.evaluate((element) => {
       element.scrollTop = element.scrollHeight;
     });
-    const bottomIsVisible = await image.evaluate((element) => {
-      const imageBottom = element.getBoundingClientRect().bottom;
-      const viewportBottom = element.closest('.lightbox-viewport')!.getBoundingClientRect().bottom;
+    const bottomIsVisible: boolean = await image.evaluate((element) => {
+      const imageBottom: number = element.getBoundingClientRect().bottom;
+      const viewportBottom: number = element.closest('.lightbox-viewport')!.getBoundingClientRect().bottom;
       return imageBottom <= viewportBottom && imageBottom >= viewportBottom - 50;
     });
     expect(bottomIsVisible).toBe(true);
@@ -88,14 +88,14 @@ for (const viewport of [
 test('wide images open completely and can use their height to scroll horizontally', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await mountImage(page, 8000, 1200);
-  const image = page.locator('.lightbox-img');
+  const image: ReturnType<typeof page.locator> = page.locator('.lightbox-img');
   await expect(page.locator('#message-1001 .long-image-label')).toHaveText('横向长图');
   await expectCompleteImage(page);
   await page.getByRole('button', { name: '适应高度', exact: true }).click();
   await expect
     .poll(() => image.evaluate((element) => element.getBoundingClientRect().height))
     .toBeGreaterThan(600);
-  const scroller = page.locator('.lightbox-viewport');
+  const scroller: ReturnType<typeof page.locator> = page.locator('.lightbox-viewport');
   await expect
     .poll(() => scroller.evaluate((element) => element.scrollWidth > element.clientWidth * 2))
     .toBe(true);
@@ -104,8 +104,8 @@ test('wide images open completely and can use their height to scroll horizontall
   });
   expect(
     await image.evaluate((element) => {
-      const imageRight = element.getBoundingClientRect().right;
-      const viewportRight = element.closest('.lightbox-viewport')!.getBoundingClientRect().right;
+      const imageRight: number = element.getBoundingClientRect().right;
+      const viewportRight: number = element.closest('.lightbox-viewport')!.getBoundingClientRect().right;
       return imageRight <= viewportRight && imageRight >= viewportRight - 50;
     }),
   ).toBe(true);
@@ -116,8 +116,8 @@ test('ordinary images support zoom, actual size and keyboard close without chang
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await mountImage(page, 1600, 900);
-  const image = page.locator('.lightbox-img');
-  const initialWidth = await image.evaluate((element) => element.getBoundingClientRect().width);
+  const image: ReturnType<typeof page.locator> = page.locator('.lightbox-img');
+  const initialWidth: number = await image.evaluate((element) => element.getBoundingClientRect().width);
   await page.getByRole('button', { name: '放大图片', exact: true }).click();
   await expect
     .poll(() => image.evaluate((element) => element.getBoundingClientRect().width))
@@ -130,7 +130,7 @@ test('ordinary images support zoom, actual size and keyboard close without chang
   await expect.poll(() => image.evaluate((element) => element.getBoundingClientRect().width)).toBe(1600);
   expect(
     await image.evaluate((element) => {
-      const rect = element.getBoundingClientRect();
+      const rect: DOMRect = element.getBoundingClientRect();
       return rect.width / rect.height;
     }),
   ).toBeCloseTo(1600 / 900, 2);
@@ -149,7 +149,7 @@ test('ordinary images support zoom, actual size and keyboard close without chang
 
 test('small images keep their natural size and reopening resets the previous zoom', async ({ page }) => {
   await mountImage(page, 200, 100);
-  const image = page.locator('.lightbox-img');
+  const image: ReturnType<typeof page.locator> = page.locator('.lightbox-img');
   await expect.poll(() => image.evaluate((element) => element.getBoundingClientRect().width)).toBe(200);
   await page.getByRole('button', { name: '放大图片', exact: true }).click();
   await expect.poll(() => image.evaluate((element) => element.getBoundingClientRect().width)).toBe(250);

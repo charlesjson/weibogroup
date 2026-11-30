@@ -27,9 +27,9 @@ export interface SubmissionReply {
   code?: string;
   error?: string;
 }
-const method = '/weibogroup.analysis.Analysis/Submit';
+const method = '/weibogroup.analysis.Analysis/Submit' satisfies string;
 function definition(): grpc.MethodDefinition<Submission, SubmissionReply> {
-  const pkg = loadSync(resolve('rpc/analysis.proto'));
+  const pkg: ReturnType<typeof loadSync> = loadSync(resolve('rpc/analysis.proto'));
   return (pkg['weibogroup.analysis.Analysis'] as grpc.ServiceDefinition).Submit as grpc.MethodDefinition<
     Submission,
     SubmissionReply
@@ -55,8 +55,8 @@ export function registerSubmission(
   );
 }
 export function analysisClient(socket: string) {
-  const client = new grpc.Client('unix:' + resolve(socket), grpc.credentials.createInsecure());
-  const rpc = definition();
+  const client: grpc.Client = new grpc.Client('unix:' + resolve(socket), grpc.credentials.createInsecure());
+  const rpc: grpc.MethodDefinition<Submission, SubmissionReply> = definition();
   return {
     close: () => client.close(),
     async submit(opts: SubmitAiAnalysisJobOptions): Promise<AiAnalysisSubmissionResult> {
@@ -70,7 +70,7 @@ export function analysisClient(socket: string) {
         promptProfileVersion,
         promptProfileName,
         scheduleRunId,
-      } = opts;
+      }: SubmitAiAnalysisJobOptions = opts;
       const request = {
         ...body,
         ownerUserId,
@@ -83,7 +83,7 @@ export function analysisClient(socket: string) {
         promptProfileName,
         scheduleRunId,
         allowSend: opts.allowSend !== false,
-      };
+      } satisfies Submission;
       const reply = await new Promise<SubmissionReply>((resolveReply) => {
         client.makeUnaryRequest(
           method,
@@ -108,7 +108,8 @@ export function analysisClient(socket: string) {
             body: createApiError(reply.code || 'AI_SERVICE_UNAVAILABLE', reply.error || 'Submission failed'),
           },
         };
-      const job = await opts.context.db.aiAnalysisJobs.getForOwner(reply.jobId, ownerUserId);
+      const job: Awaited<ReturnType<typeof opts.context.db.aiAnalysisJobs.getForOwner>> =
+        await opts.context.db.aiAnalysisJobs.getForOwner(reply.jobId, ownerUserId);
       if (!job) throw new Error('Submitted job is missing');
       return { ok: true, job, reused: Boolean(reply.reused) };
     },

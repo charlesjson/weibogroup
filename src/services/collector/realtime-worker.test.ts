@@ -4,7 +4,7 @@ import { AccountSessionGovernor } from './governor.js';
 import { recordRealtimeFailure } from './realtime-worker.js';
 
 test('realtime auth failures open the account breaker', () => {
-  const governor = new AccountSessionGovernor({ mode: 'observe' });
+  const governor: AccountSessionGovernor = new AccountSessionGovernor({ mode: 'observe' });
 
   recordRealtimeFailure(governor, new Error('HTTP 401 Unauthorized'));
 
@@ -14,7 +14,7 @@ test('realtime auth failures open the account breaker', () => {
 });
 
 test('ordinary realtime network failures remain transient', () => {
-  const governor = new AccountSessionGovernor({ mode: 'observe' });
+  const governor: AccountSessionGovernor = new AccountSessionGovernor({ mode: 'observe' });
 
   recordRealtimeFailure(governor, new Error('net::ERR_NAME_NOT_RESOLVED'));
 

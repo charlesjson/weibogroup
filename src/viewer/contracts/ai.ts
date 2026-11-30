@@ -1,4 +1,4 @@
-import { apiErrorSchema, defineRouteContract } from './common.js';
+import { apiErrorSchema, defineRouteContract, type RouteContract } from './common.js';
 import type { LlmProvider } from '../../llm/config.js';
 
 export interface AiConversationBody {
@@ -344,7 +344,7 @@ export const aiContextContract = defineRouteContract({
       404: apiErrorSchema,
     },
   },
-});
+}) satisfies RouteContract;
 
 export const aiSummaryContract = defineRouteContract({
   method: 'POST',
@@ -361,7 +361,7 @@ export const aiSummaryContract = defineRouteContract({
       429: apiErrorSchema,
     },
   },
-});
+}) satisfies RouteContract;
 
 export const aiAskContract = defineRouteContract({
   method: 'POST',
@@ -378,7 +378,7 @@ export const aiAskContract = defineRouteContract({
       429: apiErrorSchema,
     },
   },
-});
+}) satisfies RouteContract;
 
 export const aiAnalysisJobContract = defineRouteContract({
   method: 'GET',
@@ -388,7 +388,7 @@ export const aiAnalysisJobContract = defineRouteContract({
     params: aiJobIdParamsSchema,
     response: { 200: aiAnalysisJobResponseSchema, 404: apiErrorSchema },
   },
-});
+}) satisfies RouteContract;
 
 const promptProfileResponseSchema: Record<string, unknown> = {
   type: 'object',
@@ -418,7 +418,7 @@ export const listAiPromptProfilesContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 export const createAiPromptProfileContract = defineRouteContract({
   method: 'POST',
   path: '/api/ui/ai/prompt-profiles',
@@ -436,7 +436,7 @@ export const createAiPromptProfileContract = defineRouteContract({
     },
     response: { 201: promptProfileResponseSchema, 400: apiErrorSchema, 409: apiErrorSchema },
   },
-});
+}) satisfies RouteContract;
 export const updateAiPromptProfileContract = defineRouteContract({
   method: 'PATCH',
   path: '/api/ui/ai/prompt-profiles/:id',
@@ -465,7 +465,7 @@ export const updateAiPromptProfileContract = defineRouteContract({
       409: apiErrorSchema,
     },
   },
-});
+}) satisfies RouteContract;
 export const deleteAiPromptProfileContract = defineRouteContract({
   method: 'DELETE',
   path: '/api/ui/ai/prompt-profiles/:id',
@@ -479,7 +479,7 @@ export const deleteAiPromptProfileContract = defineRouteContract({
     },
     response: { 204: { type: 'null' }, 404: apiErrorSchema },
   },
-});
+}) satisfies RouteContract;
 
 export const createAiSummaryScheduleContract = defineRouteContract({
   method: 'POST',
@@ -493,7 +493,7 @@ export const createAiSummaryScheduleContract = defineRouteContract({
       404: apiErrorSchema,
     },
   },
-});
+}) satisfies RouteContract;
 
 export const listAiSummarySchedulesContract = defineRouteContract({
   method: 'GET',
@@ -517,7 +517,7 @@ export const listAiSummarySchedulesContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const updateAiSummaryScheduleContract = defineRouteContract({
   method: 'PATCH',
@@ -528,7 +528,7 @@ export const updateAiSummaryScheduleContract = defineRouteContract({
     body: updateAiSummaryScheduleBodySchema,
     response: { 200: aiSummaryScheduleResponseSchema, 400: apiErrorSchema, 404: apiErrorSchema },
   },
-});
+}) satisfies RouteContract;
 
 export const triggerAiSummaryScheduleContract = defineRouteContract({
   method: 'POST',
@@ -542,7 +542,7 @@ export const triggerAiSummaryScheduleContract = defineRouteContract({
       409: apiErrorSchema,
     },
   },
-});
+}) satisfies RouteContract;
 
 export const deleteAiSummaryScheduleContract = defineRouteContract({
   method: 'DELETE',
@@ -552,7 +552,7 @@ export const deleteAiSummaryScheduleContract = defineRouteContract({
     params: aiSummaryScheduleParamsSchema,
     response: { 204: { type: 'null' }, 404: apiErrorSchema },
   },
-});
+}) satisfies RouteContract;
 
 export const listAiSummaryScheduleRunsContract = defineRouteContract({
   method: 'GET',
@@ -575,7 +575,7 @@ export const listAiSummaryScheduleRunsContract = defineRouteContract({
       404: apiErrorSchema,
     },
   },
-});
+}) satisfies RouteContract;
 
 export const summarizeUnreadContract = defineRouteContract({
   method: 'POST',
@@ -599,7 +599,7 @@ export const summarizeUnreadContract = defineRouteContract({
       503: apiErrorSchema,
     },
   },
-});
+}) satisfies RouteContract;
 export const getUnreadSummaryContract = defineRouteContract({
   method: 'GET',
   path: '/api/ui/ai/unread-summaries/:id',
@@ -608,7 +608,7 @@ export const getUnreadSummaryContract = defineRouteContract({
     params: aiJobIdParamsSchema,
     response: { 200: aiAnalysisJobResponseSchema, 404: apiErrorSchema },
   },
-});
+}) satisfies RouteContract;
 
 export const aiContracts = [
   summarizeUnreadContract,

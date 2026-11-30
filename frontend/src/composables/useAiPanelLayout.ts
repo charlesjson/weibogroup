@@ -1,10 +1,10 @@
 import { computed, onMounted, onUnmounted, ref, watch, type Ref } from 'vue';
 
-const MIN_WIDTH = 260;
-const DEFAULT_WIDTH = 360;
-const MAX_WIDTH = 640;
-const WIDTH_KEY = 'weibogroup:ai-panel-width';
-const COLLAPSED_KEY = 'weibogroup:ai-panel-collapsed';
+const MIN_WIDTH = 260 satisfies number;
+const DEFAULT_WIDTH = 360 satisfies number;
+const MAX_WIDTH = 640 satisfies number;
+const WIDTH_KEY = 'weibogroup:ai-panel-width' satisfies string;
+const COLLAPSED_KEY = 'weibogroup:ai-panel-collapsed' satisfies string;
 
 function readPreference(key: string): string | null {
   try {
@@ -23,25 +23,25 @@ function savePreference(key: string, value: string): void {
 }
 
 export function useAiPanelLayout(container: Ref<HTMLElement | null>) {
-  const savedWidth = Number(readPreference(WIDTH_KEY));
-  const preferredWidth = ref(
+  const savedWidth: number = Number(readPreference(WIDTH_KEY));
+  const preferredWidth: Ref<number> = ref(
     Number.isFinite(savedWidth) && savedWidth >= MIN_WIDTH && savedWidth <= MAX_WIDTH
       ? savedWidth
       : DEFAULT_WIDTH,
   );
-  const desktopCollapsed = ref(readPreference(COLLAPSED_KEY) === 'true');
-  const isNarrow = ref(window.matchMedia('(max-width: 960px)').matches);
-  const maxWidth = ref(MAX_WIDTH);
-  const width = computed(() => Math.min(preferredWidth.value, maxWidth.value));
-  const resizing = ref(false);
+  const desktopCollapsed: Ref<boolean> = ref(readPreference(COLLAPSED_KEY) === 'true');
+  const isNarrow: Ref<boolean> = ref(window.matchMedia('(max-width: 960px)').matches);
+  const maxWidth: Ref<number> = ref(MAX_WIDTH);
+  const width = computed<number>(() => Math.min(preferredWidth.value, maxWidth.value));
+  const resizing: Ref<boolean> = ref(false);
   let observer: ResizeObserver | undefined;
   let media: MediaQueryList | undefined;
   let drag: { pointerId: number; startX: number; startWidth: number; target: HTMLElement } | undefined;
 
   function updateBounds(): void {
-    const element = container.value;
+    const element: HTMLElement | null = container.value;
     if (!element || isNarrow.value) return;
-    const groups = element.querySelector('.group-column');
+    const groups: Element | null = element.querySelector('.group-column');
     // Reserve space for the conversation, including while the account rail animates.
     maxWidth.value = Math.max(
       MIN_WIDTH,
@@ -54,7 +54,7 @@ export function useAiPanelLayout(container: Ref<HTMLElement | null>) {
   }
 
   function finishResize(): void {
-    const current = drag;
+    const current: typeof drag = drag;
     drag = undefined;
     resizing.value = false;
     if (!current) return;
@@ -86,7 +86,7 @@ export function useAiPanelLayout(container: Ref<HTMLElement | null>) {
   }
 
   function resizeWithKeyboard(event: KeyboardEvent): void {
-    const step = event.shiftKey ? 48 : 16;
+    const step: 16 | 48 = event.shiftKey ? 48 : 16;
     switch (event.key) {
       case 'ArrowLeft':
         setWidth(width.value + step);

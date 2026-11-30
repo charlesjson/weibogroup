@@ -5,7 +5,7 @@ import { BOOTSTRAP_OWNER_ID } from './ownership.js';
 import { hasLinkedSharePayload } from '../weibo/payload-shape.js';
 
 test('red-envelope SQL filters agree with shared-payload detection on legacy and malformed data', async () => {
-  const db = await createTestDatabase();
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
   try {
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -13,7 +13,7 @@ test('red-envelope SQL filters agree with shared-payload detection on legacy and
       profileDir: '/tmp/render-audit-test',
     });
     await db.groups.upsertGroup('a', 'g', '测试群');
-    const fixtures = [
+    const fixtures: { id: string; raw: Record<string, unknown> }[] = [
       { id: 'plain-red', raw: {} },
       { id: 'null-links', raw: { url_objects: null } },
       { id: 'empty-links', raw: { url_objects: [null, {}, 'invalid'] } },
@@ -52,18 +52,18 @@ test('red-envelope SQL filters agree with shared-payload detection on legacy and
         rawJson: fixture.raw,
       });
     }
-    const matched = await db.messages.listMessages({
+    const matched: Record<string, unknown>[] = await db.messages.listMessages({
       accountId: 'a',
       groupId: 'g',
       search: 'msgtype:hongbao',
       limit: 100,
     });
-    const expected = fixtures
+    const expected: string[] = fixtures
       .filter((fixture) => !hasLinkedSharePayload(fixture.raw))
       .map((fixture) => fixture.id)
       .sort();
     assert.deepEqual(matched.map((row) => row.messageId).sort(), expected);
-    const excluded = await db.messages.listMessages({
+    const excluded: Record<string, unknown>[] = await db.messages.listMessages({
       accountId: 'a',
       groupId: 'g',
       search: 'NOT msgtype:hongbao',
@@ -82,7 +82,7 @@ test('red-envelope SQL filters agree with shared-payload detection on legacy and
 });
 
 test('both message hydration and batch asset reads hide old sender-profile attachments and correct shared cards', async () => {
-  const db = await createTestDatabase();
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
   try {
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -90,7 +90,10 @@ test('both message hydration and batch asset reads hide old sender-profile attac
       profileDir: '/tmp/render-audit-test',
     });
     await db.groups.upsertGroup('a', 'g', '测试群');
-    const raw = {
+    const raw: {
+      media_type: number;
+      url_objects: { info: { url_long: string }; object: { object: { object_type: string } } }[];
+    } = {
       media_type: 13,
       url_objects: [
         { info: { url_long: 'https://example.com/share' }, object: { object: { object_type: 'webpage' } } },
@@ -103,7 +106,11 @@ test('both message hydration and batch asset reads hide old sender-profile attac
       mediaType: 13,
       rawJson: raw,
     });
-    const common = { accountId: 'a', groupId: 'g', messageId: 'm' };
+    const common: { accountId: string; groupId: string; messageId: string } = {
+      accountId: 'a',
+      groupId: 'g',
+      messageId: 'm',
+    };
     await db.messages.upsertAsset({
       ...common,
       assetType: 'url',
@@ -122,7 +129,7 @@ test('both message hydration and batch asset reads hide old sender-profile attac
     assert.equal(assets.length, 1);
     assert.deepEqual(assets[0].metadata, { kind: 'card', targetUrl: 'https://example.com/share' });
     assert.equal(assets[0].assetType, 'red_envelope'); // preserve batch resource keys
-    const batch = await db.messages.getAssetsByKeys([
+    const batch: Record<string, unknown>[] = await db.messages.getAssetsByKeys([
       { ...common, assetType: 'url', assetKey: 'sender-homepage' },
       { ...common, assetType: 'red_envelope', assetKey: 'legacy-red' },
     ]);

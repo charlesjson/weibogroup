@@ -1,5 +1,6 @@
 import { expect, test, type Page } from 'playwright/test';
 import { assertMountedWithoutErrors, dynamicEmojiUrl, installMockApi } from './support/mock-api';
+import type { Locator, Request as PlaywrightRequest } from 'playwright';
 
 async function startReply(page: Page, messageId = '1001', menuLabel = '回复该消息'): Promise<void> {
   await page.locator(`#message-${messageId}`).click({ button: 'right' });
@@ -18,11 +19,16 @@ test('keeps messages and composer inside their column when the viewport changes'
       .poll(
         async () =>
           page.evaluate(() => {
-            const column = document.querySelector('.message-column')!.getBoundingClientRect();
-            const selectors = ['.composer', '.composer textarea', '.composer-actions', '.messages-wrapper'];
+            const column: DOMRect = document.querySelector('.message-column')!.getBoundingClientRect();
+            const selectors: string[] = [
+              '.composer',
+              '.composer textarea',
+              '.composer-actions',
+              '.messages-wrapper',
+            ];
             return selectors.every((selector) => {
-              const element = document.querySelector(selector)!;
-              const rect = element.getBoundingClientRect();
+              const element: Element = document.querySelector(selector)!;
+              const rect: DOMRect = element.getBoundingClientRect();
               return (
                 rect.left >= column.left - 1 &&
                 rect.right <= column.right + 1 &&
@@ -46,11 +52,12 @@ test('loads accounts, groups, messages, links and recalled state', async ({ page
   await expect(page.getByText('已撤回', { exact: true })).toBeVisible();
   await expect(page.getByText('系统提示', { exact: true })).toBeVisible();
   await expect(page.getByText('张三加入群聊')).toBeVisible();
-  const systemLabel = page.locator('.system-label').first();
-  const systemContent = page.locator('.system-content').first();
+  const systemLabel: Locator = page.locator('.system-label').first();
+  const systemContent: Locator = page.locator('.system-content').first();
   await expect(systemContent).toHaveCSS('white-space', 'nowrap');
-  const systemLabelBox = await systemLabel.boundingBox();
-  const systemContentBox = await systemContent.boundingBox();
+  const systemLabelBox: Awaited<ReturnType<typeof systemLabel.boundingBox>> = await systemLabel.boundingBox();
+  const systemContentBox: Awaited<ReturnType<typeof systemContent.boundingBox>> =
+    await systemContent.boundingBox();
   expect(systemLabelBox).not.toBeNull();
   expect(systemContentBox).not.toBeNull();
   expect(Math.abs(systemLabelBox!.y - systemContentBox!.y)).toBeLessThan(3);
@@ -58,7 +65,7 @@ test('loads accounts, groups, messages, links and recalled state', async ({ page
   await page.getByRole('button', { name: '测试图片' }).click();
   await expect(page.locator('.lightbox-overlay')).toBeVisible();
   await page.getByRole('button', { name: '关闭' }).click();
-  const expandedWorkspaceX = (await page.locator('.workspace').boundingBox())?.x ?? 0;
+  const expandedWorkspaceX: number = (await page.locator('.workspace').boundingBox())?.x ?? 0;
   await page.getByTitle('收起', { exact: true }).click();
   await expect(page.locator('.account-rail')).toHaveClass(/collapsed/);
   await expect(page.locator('.app-shell')).toHaveClass(/rail-collapsed/);
@@ -68,9 +75,11 @@ test('loads accounts, groups, messages, links and recalled state', async ({ page
 });
 
 test('plays AMR audio through the mp3 proxy while original actions stay unchanged', async ({ page }) => {
-  const audio = page.locator('#message-1005 .audio-player');
+  const audio: ReturnType<typeof page.locator> = page.locator('#message-1005 .audio-player');
   await expect(audio).toHaveAttribute('src', /transcode=mp3/);
-  const actions = page.locator('#message-1005 .audio-player-wrap .media-actions a');
+  const actions: ReturnType<typeof page.locator> = page.locator(
+    '#message-1005 .audio-player-wrap .media-actions a',
+  );
   await expect(actions).toHaveCount(2);
   await expect(actions.nth(0)).not.toHaveAttribute('href', /transcode=mp3/);
   await expect(actions.nth(1)).not.toHaveAttribute('href', /transcode=mp3/);
@@ -81,7 +90,7 @@ test('renders a Weibo dynamic emoji through the account-scoped asset proxy', asy
   await installMockApi(page, { includeDynamicEmoji: true });
   await page.reload();
 
-  const link = page.locator('#message-1001 .weibo-dynamic-emoji');
+  const link: ReturnType<typeof page.locator> = page.locator('#message-1001 .weibo-dynamic-emoji');
   await expect(link).toHaveAttribute('href', dynamicEmojiUrl);
   await expect(link.locator('img')).toHaveAttribute('alt', '微博动态表情');
   await expect(link.locator('img')).toHaveAttribute(
@@ -99,7 +108,7 @@ test('renders a Weibo dynamic emoji through the account-scoped asset proxy', asy
 test('keeps the original dynamic emoji URL when its image cannot be loaded', async ({ page }) => {
   await installMockApi(page, { includeDynamicEmoji: true });
   await page.route('**/api/ui/assets/proxy?*', async (route) => {
-    const url = new URL(route.request().url());
+    const url: URL = new URL(route.request().url());
     if (url.searchParams.get('url') === dynamicEmojiUrl) {
       await route.fulfill({ status: 404, body: 'not found' });
       return;
@@ -108,24 +117,26 @@ test('keeps the original dynamic emoji URL when its image cannot be loaded', asy
   });
   await page.reload();
 
-  const link = page.locator('#message-1001 .weibo-dynamic-emoji');
+  const link: ReturnType<typeof page.locator> = page.locator('#message-1001 .weibo-dynamic-emoji');
   await expect(link).toHaveAttribute('href', dynamicEmojiUrl);
   await expect(link.locator('img')).toHaveCount(0);
   await expect(link).toHaveText(dynamicEmojiUrl);
 });
 
 test('renders a quoted sender inline and jumps to the linked source', async ({ page }) => {
-  const quote = page.locator('#message-1005 .message-content > .quote-block');
-  const sender = quote.locator(':scope > .quote-line .quote-sender');
-  const body = quote.locator(':scope > .quote-line .quote-body');
+  const quote: ReturnType<typeof page.locator> = page.locator(
+    '#message-1005 .message-content > .quote-block',
+  );
+  const sender: ReturnType<typeof quote.locator> = quote.locator(':scope > .quote-line .quote-sender');
+  const body: ReturnType<typeof quote.locator> = quote.locator(':scope > .quote-line .quote-body');
 
   await expect(sender).toHaveText('@张三');
   await expect(quote.locator(':scope > .quote-line')).toContainText('@张三：服务运行正常');
   await expect(body).toContainText('服务运行正常 https://example.com');
   await expect(quote.locator('.quote-nested .quote-sender')).toHaveText('@李四');
   await expect(quote.getByRole('button', { name: '跳转到被引用的消息' })).toHaveCount(2);
-  const senderBox = await sender.boundingBox();
-  const bodyBox = await body.boundingBox();
+  const senderBox: Awaited<ReturnType<typeof sender.boundingBox>> = await sender.boundingBox();
+  const bodyBox: Awaited<ReturnType<typeof body.boundingBox>> = await body.boundingBox();
   expect(senderBox).not.toBeNull();
   expect(bodyBox).not.toBeNull();
   expect(Math.abs(senderBox!.y - bodyBox!.y)).toBeLessThan(3);
@@ -138,7 +149,9 @@ test('loads a quoted source through the context window when it is outside the cu
   page,
 }) => {
   await page.goto('/?accountId=acc-1&groupId=group-1&messageId=1005');
-  const quote = page.locator('#message-1005 .message-content > .quote-block');
+  const quote: ReturnType<typeof page.locator> = page.locator(
+    '#message-1005 .message-content > .quote-block',
+  );
   await expect(quote).toBeVisible();
   await expect(page.locator('#message-1001')).toHaveCount(0);
 
@@ -147,8 +160,8 @@ test('loads a quoted source through the context window when it is outside the cu
 });
 
 test('reorders accounts by dragging the account rail', async ({ page }) => {
-  const api = await installMockApi(page);
-  const rows = page.locator('.account-row');
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
+  const rows: ReturnType<typeof page.locator> = page.locator('.account-row');
   await expect(rows).toHaveCount(2);
 
   await rows.nth(1).dragTo(rows.nth(0));
@@ -165,7 +178,7 @@ test('keeps scheduled digest management out of the message viewer', async ({ pag
 });
 
 test('logs in with the shared username and password session', async ({ page }) => {
-  let authenticated = false;
+  let authenticated: boolean = false;
   let submitted: Record<string, unknown> = {};
   await page.route('**/api/auth/me', async (route) => {
     return authenticated
@@ -192,7 +205,7 @@ test('logs in with the shared username and password session', async ({ page }) =
 
   await expect(page.getByRole('heading', { name: '产品群' })).toBeVisible();
   expect(submitted).toEqual({ username: 'viewer', password: 'viewer-password-123' });
-  const browserState = await page.evaluate(() => ({
+  const browserState: { cookie: string; localValues: unknown[] } = await page.evaluate(() => ({
     cookie: document.cookie,
     localValues: Object.values(localStorage),
   }));
@@ -202,7 +215,7 @@ test('logs in with the shared username and password session', async ({ page }) =
 });
 
 test('registers an ordinary intranet user after the administrator exists', async ({ page }) => {
-  let authenticated = false;
+  let authenticated: boolean = false;
   let submitted: Record<string, unknown> = {};
   await page.route('**/api/auth/me', (route) =>
     authenticated
@@ -254,7 +267,7 @@ test('returns to the login gate when the established browser session expires', a
 });
 
 test('first intranet setup registers the administrator without a deployment token', async ({ page }) => {
-  let authenticated = false;
+  let authenticated: boolean = false;
   let submitted: Record<string, unknown> = {};
   await page.route('**/api/auth/me', (route) =>
     authenticated
@@ -289,7 +302,7 @@ test('first intranet setup registers the administrator without a deployment toke
 });
 
 test('searches, navigates to a result and supports Ctrl+F focus', async ({ page }) => {
-  const search = page.getByPlaceholder(/搜索消息/);
+  const search: ReturnType<typeof page.getByPlaceholder> = page.getByPlaceholder(/搜索消息/);
   await expect(search).toBeVisible();
   await expect(search).toHaveAttribute('placeholder', /\|\|/u);
   await page.keyboard.press('Control+f');
@@ -298,13 +311,13 @@ test('searches, navigates to a result and supports Ctrl+F focus', async ({ page 
   await expect(page.getByText('搜索命中的消息')).toBeVisible();
   // The one-shot focus is consumed after rendering the message window. Listen
   // before clicking so a fast response cannot hide the intervening navigation.
-  const navigation = page.waitForURL(/accountId=acc-1.*groupId=group-1.*messageId=1001/);
+  const navigation: Promise<void> = page.waitForURL(/accountId=acc-1.*groupId=group-1.*messageId=1001/);
   await page.getByText('搜索命中的消息').click();
   await navigation;
 });
 
 test('includes the browser session cookie on message search requests', async ({ page }) => {
-  const api = await installMockApi(page);
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
   await page.context().addCookies([
     {
       name: 'wg_session',
@@ -337,7 +350,7 @@ test('includes the browser session cookie on message search requests', async ({ 
     .toBe('include');
   await expect
     .poll(async (): Promise<string> => {
-      const request = api
+      const request: PlaywrightRequest | undefined = api
         .requestsFor('GET', '/api/ui/messages')
         .find((candidate) => new URL(candidate.url()).searchParams.get('q') === '运行');
       if (!request) return '';
@@ -348,7 +361,7 @@ test('includes the browser session cookie on message search requests', async ({ 
 });
 
 test('does not issue duplicate message searches for one input value', async ({ page }) => {
-  const api = await installMockApi(page);
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
   await page.getByPlaceholder(/搜索消息/).fill('辅');
 
   await expect
@@ -362,8 +375,8 @@ test('does not issue duplicate message searches for one input value', async ({ p
 });
 
 test('runs the full message search when the query is submitted', async ({ page }) => {
-  const api = await installMockApi(page);
-  const search = page.getByPlaceholder(/搜索消息/);
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
+  const search: ReturnType<typeof page.getByPlaceholder> = page.getByPlaceholder(/搜索消息/);
   await search.fill('辅');
   await search.press('Enter');
 
@@ -375,10 +388,12 @@ test('runs the full message search when the query is submitted', async ({ page }
           .filter((request) => new URL(request.url()).searchParams.get('q') === '辅').length,
     )
     .toBe(1);
-  const fullSearch = api.requestsFor('GET', '/api/ui/messages').find((request) => {
-    const params = new URL(request.url()).searchParams;
-    return params.get('q') === '辅' && params.get('limit') === '120';
-  });
+  const fullSearch: PlaywrightRequest | undefined = api
+    .requestsFor('GET', '/api/ui/messages')
+    .find((request) => {
+      const params: URLSearchParams = new URL(request.url()).searchParams;
+      return params.get('q') === '辅' && params.get('limit') === '120';
+    });
   expect(fullSearch).toBeDefined();
   expect(new URL(fullSearch!.url()).searchParams.get('order')).toBeNull();
 });
@@ -397,16 +412,16 @@ test('ignores a date jump from the previous group', async ({ page }) => {
     await route.fulfill({ json: { messageId: '1001' } });
   });
 
-  const started = page.waitForRequest('**/api/ui/messages/jump?*');
+  const started: ReturnType<typeof page.waitForRequest> = page.waitForRequest('**/api/ui/messages/jump?*');
   await page.getByRole('button', { name: '定位消息' }).click();
-  const date = page.getByPlaceholder('跳转到指定日期');
+  const date: ReturnType<typeof page.getByPlaceholder> = page.getByPlaceholder('跳转到指定日期');
   await date.click();
   await date.fill('2026-07-01');
   await date.press('Enter');
   await started;
   await page.locator('.group-row').filter({ hasText: '闲聊群' }).click();
   await expect(page.getByRole('heading', { name: '闲聊群' })).toBeVisible();
-  const finished = page.waitForEvent('requestfinished', (request) =>
+  const finished: Promise<PlaywrightRequest> = page.waitForEvent('requestfinished', (request) =>
     request.url().includes('/messages/jump?'),
   );
   release();
@@ -421,18 +436,18 @@ test('ignores a date jump from the previous group', async ({ page }) => {
 });
 
 test('jumps by date and sends a text message', async ({ page }) => {
-  const api = await installMockApi(page);
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
   await page.getByRole('button', { name: '定位消息' }).click();
-  const date = page.getByPlaceholder('跳转到指定日期');
+  const date: ReturnType<typeof page.getByPlaceholder> = page.getByPlaceholder('跳转到指定日期');
   await date.click();
   await date.fill('2026-07-01');
   await date.press('Enter');
   await expect.poll(() => api.requestsFor('GET', '/api/ui/messages/jump').length).toBe(1);
 
-  const composer = page.locator('.composer textarea');
+  const composer: ReturnType<typeof page.locator> = page.locator('.composer textarea');
   await composer.fill('浏览器测试消息');
   await page.getByRole('button', { name: '发送', exact: true }).click();
-  const sendPath = '/api/ui/accounts/acc-1/groups/group-1/messages';
+  const sendPath = '/api/ui/accounts/acc-1/groups/group-1/messages' satisfies string;
   await expect.poll(() => api.requestsFor('POST', sendPath).length).toBe(1);
   expect(api.requestsFor('POST', sendPath)[0].postDataJSON()).toEqual({
     content: '浏览器测试消息',
@@ -441,8 +456,8 @@ test('jumps by date and sends a text message', async ({ page }) => {
 });
 
 test('previews and sends an image from the selected group', async ({ page }) => {
-  const api = await installMockApi(page);
-  const image = Buffer.from(
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
+  const image: Buffer<ArrayBuffer> = Buffer.from(
     '89504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b55' +
       '0000000a49444154789c636800000082008177cd72b60000000049454e44ae426082',
     'hex',
@@ -450,7 +465,7 @@ test('previews and sends an image from the selected group', async ({ page }) => 
   await page.evaluate(() => {
     const state = window as Window & { __revokedObjectUrls?: string[] };
     state.__revokedObjectUrls = [];
-    const revoke = URL.revokeObjectURL.bind(URL);
+    const revoke: (url: string) => void = URL.revokeObjectURL.bind(URL);
     URL.revokeObjectURL = (url: string): void => {
       state.__revokedObjectUrls!.push(url);
       revoke(url);
@@ -464,9 +479,11 @@ test('previews and sends an image from the selected group', async ({ page }) => 
   });
 
   await expect(page.locator('.composer-image-preview img')).toBeVisible();
-  const firstPreviewUrl = await page.locator('.composer-image-preview img').getAttribute('src');
+  const firstPreviewUrl: string | null = await page
+    .locator('.composer-image-preview img')
+    .getAttribute('src');
   expect(firstPreviewUrl).toMatch(/^blob:/u);
-  const sendPath = '/api/ui/accounts/acc-1/groups/group-1/messages/image';
+  const sendPath = '/api/ui/accounts/acc-1/groups/group-1/messages/image' satisfies string;
   expect(api.requestsFor('POST', sendPath)).toHaveLength(0);
 
   await page.locator('input[type="file"][accept="image/*"]').setInputFiles({
@@ -490,7 +507,9 @@ test('previews and sends an image from the selected group', async ({ page }) => 
     buffer: image,
   });
   await expect(page.locator('.composer-image-preview img')).toBeVisible();
-  const sendImageButton = page.locator('.composer-image-preview .image-send');
+  const sendImageButton: ReturnType<typeof page.locator> = page.locator(
+    '.composer-image-preview .image-send',
+  );
   await expect(sendImageButton).toHaveText('发送图片');
   await sendImageButton.click();
 
@@ -514,7 +533,7 @@ test('distinguishes a date-jump request failure from an empty date', async ({ pa
   );
 
   await page.getByRole('button', { name: '定位消息' }).click();
-  const date = page.getByPlaceholder('跳转到指定日期');
+  const date: ReturnType<typeof page.getByPlaceholder> = page.getByPlaceholder('跳转到指定日期');
   await date.click();
   await date.fill('2026-07-01');
   await date.press('Enter');
@@ -524,11 +543,11 @@ test('distinguishes a date-jump request failure from an empty date', async ({ pa
 });
 
 test('replies to a message from its context menu', async ({ page }) => {
-  const api = await installMockApi(page);
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
 
   await startReply(page);
 
-  const composer = page.locator('.composer textarea');
+  const composer: ReturnType<typeof page.locator> = page.locator('.composer textarea');
   expect(api.requestsFor('GET', '/api/ui/messages/context')).toHaveLength(0);
   await expect(page.locator('.composer-reply')).toContainText('张三');
   await expect(page.locator('.composer-reply')).toContainText('服务运行正常 https://example.com');
@@ -548,7 +567,7 @@ test('replies to a message from its context menu', async ({ page }) => {
   await composer.fill(' 收到 ');
   await page.getByRole('button', { name: '发送', exact: true }).click();
 
-  const sendPath = '/api/ui/accounts/acc-1/groups/group-1/messages';
+  const sendPath = '/api/ui/accounts/acc-1/groups/group-1/messages' satisfies string;
   await expect.poll(() => api.requestsFor('POST', sendPath).length).toBe(1);
   expect(api.requestsFor('POST', sendPath)[0].postDataJSON()).toEqual({
     content: '「@张三:服务运行正常 https://example.com」\n- - - - - - - - - - - - - - -\n 收到 ',
@@ -557,12 +576,12 @@ test('replies to a message from its context menu', async ({ page }) => {
 });
 
 test('fetches raw quote content before replying to a nested message', async ({ page }) => {
-  const api = await installMockApi(page);
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
 
   await startReply(page, '1005');
   await expect.poll(() => api.requestsFor('GET', '/api/ui/messages/context').length).toBe(1);
-  const contextRequest = api.requestsFor('GET', '/api/ui/messages/context')[0]!;
-  const contextUrl = new URL(contextRequest.url());
+  const contextRequest: PlaywrightRequest = api.requestsFor('GET', '/api/ui/messages/context')[0]!;
+  const contextUrl: URL = new URL(contextRequest.url());
   expect(contextUrl.searchParams.get('messageId')).toBe('1005');
   expect(contextUrl.searchParams.get('before')).toBe('0');
   expect(contextUrl.searchParams.get('after')).toBe('0');
@@ -572,7 +591,7 @@ test('fetches raw quote content before replying to a nested message', async ({ p
   await page.locator('.composer textarea').fill('再次回复');
   await page.getByRole('button', { name: '发送', exact: true }).click();
 
-  const sendPath = '/api/ui/accounts/acc-1/groups/group-1/messages';
+  const sendPath = '/api/ui/accounts/acc-1/groups/group-1/messages' satisfies string;
   await expect.poll(() => api.requestsFor('POST', sendPath).length).toBe(1);
   expect(api.requestsFor('POST', sendPath)[0]!.postDataJSON()).toEqual({
     content:
@@ -585,7 +604,7 @@ test('fetches raw quote content before replying to a nested message', async ({ p
 });
 
 test('normalizes an image placeholder inside the native sender-prefixed quote', async ({ page }) => {
-  const api = await installMockApi(page);
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
 
   await startReply(page, '1004');
   await expect(page.locator('.composer-reply')).toContainText('楼雨晴Lo');
@@ -593,7 +612,7 @@ test('normalizes an image placeholder inside the native sender-prefixed quote', 
   await page.locator('.composer textarea').fill('可惜那会没空调');
   await page.getByRole('button', { name: '发送', exact: true }).click();
 
-  const sendPath = '/api/ui/accounts/acc-1/groups/group-1/messages';
+  const sendPath = '/api/ui/accounts/acc-1/groups/group-1/messages' satisfies string;
   await expect.poll(() => api.requestsFor('POST', sendPath).length).toBe(1);
   expect(api.requestsFor('POST', sendPath)[0].postDataJSON()).toEqual({
     content: '「@楼雨晴Lo:图片」\n- - - - - - - - - - - - - - -\n可惜那会没空调',
@@ -608,28 +627,28 @@ test('copies mouse-selected text from the message context menu', async ({ page }
   await expect(page.getByRole('menuitem', { name: '复制选中文字' })).toHaveCount(0);
   await page.keyboard.press('Escape');
 
-  const content = page.locator('#message-1001 .message-content');
+  const content: ReturnType<typeof page.locator> = page.locator('#message-1001 .message-content');
   await content.scrollIntoViewIfNeeded();
   // Use the first line of text: the whole content block can wrap on narrower
   // layouts, putting its vertical midpoint on a link or a different line.
-  const box = await content.evaluate((element) => {
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT, {
+  const box: { x: number; y: number; height: number } = await content.evaluate((element) => {
+    const walker: TreeWalker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT, {
       acceptNode: (node) => (node.textContent?.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP),
     });
-    const text = walker.nextNode()!;
-    const range = document.createRange();
+    const text: Node = walker.nextNode()!;
+    const range: Range = document.createRange();
     range.setStart(text, 0);
     range.setEnd(text, Math.min(text.textContent!.length, 8));
-    const rect = range.getClientRects()[0]!;
+    const rect: DOMRect = range.getClientRects()[0]!;
     return { x: rect.x, y: rect.y, height: rect.height };
   });
-  const y = box.y + box.height / 2;
+  const y: number = box.y + box.height / 2;
   await page.mouse.move(box.x + 8, y);
   await page.mouse.down();
   await page.mouse.move(box.x + 120, y, { steps: 12 });
   await page.mouse.up();
 
-  const selectedText = await page.evaluate(() => window.getSelection()?.toString() ?? '');
+  const selectedText: string = await page.evaluate(() => window.getSelection()?.toString() ?? '');
   expect(selectedText.trim()).not.toBe('');
 
   // Right-click inside the selection, on plain text: a Playwright locator click
@@ -657,7 +676,7 @@ test('shows request failures and remains usable at a mobile viewport', async ({ 
     route.fulfill({ status: 500, json: { error: '发送被拒绝' } }),
   );
   await startReply(page);
-  const composer = page.locator('.composer textarea');
+  const composer: ReturnType<typeof page.locator> = page.locator('.composer textarea');
   await composer.fill('失败消息');
   await page.getByRole('button', { name: '发送', exact: true }).click();
   // User-facing errors are localized and do not expose raw backend detail.
@@ -668,8 +687,8 @@ test('shows request failures and remains usable at a mobile viewport', async ({ 
 });
 
 test('keeps AI job errors recoverable and separates retry from status polling', async ({ page }) => {
-  let summaryAttempts = 0;
-  let secondJobPolls = 0;
+  let summaryAttempts: number = 0;
+  let secondJobPolls: number = 0;
   await page.route('**/api/ui/ai/context', (route) =>
     route.fulfill({
       json: {
@@ -733,7 +752,7 @@ test('keeps AI job errors recoverable and separates retry from status polling', 
   );
   await page.route('**/api/ui/ai/jobs/ai-retry-job', (route) => {
     secondJobPolls += 1;
-    const succeeded = secondJobPolls > 1;
+    const succeeded: boolean = secondJobPolls > 1;
     return route.fulfill({
       json: {
         id: 'ai-retry-job',
@@ -756,7 +775,7 @@ test('keeps AI job errors recoverable and separates retry from status polling', 
   await page.reload();
   await page.waitForLoadState('networkidle');
 
-  const summaryButton = page.getByRole('button', { name: '生成时段总结' });
+  const summaryButton: ReturnType<typeof page.getByRole> = page.getByRole('button', { name: '生成时段总结' });
   await expect(summaryButton).toBeEnabled();
   await summaryButton.click();
   await expect(page.getByRole('button', { name: '重试分析' })).toBeVisible();
@@ -771,8 +790,8 @@ test('keeps AI job errors recoverable and separates retry from status polling', 
 });
 
 test('chat search distinguishes an empty group result from a failed request', async ({ page }) => {
-  const search = page.getByPlaceholder(/搜索消息/);
-  const status = page.locator('.search-dropdown [role="status"]');
+  const search: ReturnType<typeof page.getByPlaceholder> = page.getByPlaceholder(/搜索消息/);
+  const status: ReturnType<typeof page.locator> = page.locator('.search-dropdown [role="status"]');
   await page.route('**/api/ui/messages?*', (route) =>
     route.fulfill({ json: { messages: [], nextCursor: null } }),
   );
@@ -785,13 +804,13 @@ test('chat search distinguishes an empty group result from a failed request', as
 });
 
 test('a submitted chat search retries once after the database becomes available', async ({ page }) => {
-  let attempts = 0;
+  let attempts: number = 0;
   await page.route('**/api/ui/messages?*', (route) => {
     attempts++;
     if (attempts === 1) return route.fulfill({ status: 503, json: { code: 'DATABASE_UNAVAILABLE' } });
     return route.fallback();
   });
-  const search = page.getByPlaceholder(/搜索消息/);
+  const search: ReturnType<typeof page.getByPlaceholder> = page.getByPlaceholder(/搜索消息/);
   await search.fill('from:tombkeeper 夏天');
   await search.press('Enter');
   await expect.poll(() => attempts).toBe(2);
@@ -806,12 +825,12 @@ test('a slow preview runs only the latest queued query when it finishes', async 
     release = resolve;
   });
   await page.route('**/api/ui/messages?*', async (route) => {
-    const q = new URL(route.request().url()).searchParams.get('q')!;
+    const q: string = new URL(route.request().url()).searchParams.get('q')!;
     queries.push(q);
     if (queries.length === 1) await gate;
     await route.fulfill({ json: { messages: [], nextCursor: null } });
   });
-  const search = page.getByPlaceholder(/搜索消息/);
+  const search: ReturnType<typeof page.getByPlaceholder> = page.getByPlaceholder(/搜索消息/);
   try {
     await search.fill('from:tombkeeper');
     await page.clock.fastForward(250);
@@ -828,12 +847,12 @@ test('a slow preview runs only the latest queued query when it finishes', async 
 });
 
 test('persistent database pressure leaves an error in the chat pane after one retry', async ({ page }) => {
-  let attempts = 0;
+  let attempts: number = 0;
   await page.route('**/api/ui/messages?*', (route) => {
     attempts++;
     return route.fulfill({ status: 503, json: { code: 'DATABASE_UNAVAILABLE' } });
   });
-  const search = page.getByPlaceholder(/搜索消息/);
+  const search: ReturnType<typeof page.getByPlaceholder> = page.getByPlaceholder(/搜索消息/);
   await search.fill('from:tombkeeper 夏天');
   await search.press('Enter');
   await expect(page.locator('.history-hint')).toHaveText('暂时无法连接数据库，请稍后重试搜索。');
@@ -842,7 +861,7 @@ test('persistent database pressure leaves an error in the chat pane after one re
 });
 
 test('editing a query immediately clears suggestions during the next debounce', async ({ page }) => {
-  const search = page.getByPlaceholder(/搜索消息/);
+  const search: ReturnType<typeof page.getByPlaceholder> = page.getByPlaceholder(/搜索消息/);
   await search.fill('运行');
   await expect(page.getByText('搜索命中的消息')).toBeVisible();
   await page.clock.install();
@@ -857,10 +876,11 @@ test('editing a query immediately clears suggestions during the next debounce', 
 test('a response from the previous query cannot reopen suggestions during debounce', async ({ page }) => {
   await page.clock.install();
   await page.evaluate(() => {
-    const original = window.fetch.bind(window);
+    const original: ((input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) & typeof fetch =
+      window.fetch.bind(window);
     window.fetch = async (input, init) => {
-      const response = await original(input, init);
-      const url = new URL(input instanceof Request ? input.url : String(input), location.origin);
+      const response: Response = await original(input, init);
+      const url: URL = new URL(input instanceof Request ? input.url : String(input), location.origin);
       if (url.pathname === '/api/ui/messages' && url.searchParams.get('q') === 'old-query') {
         await new Promise<void>((resolve) => {
           (window as Window & { releaseOldSearch?: () => void }).releaseOldSearch = resolve;
@@ -869,7 +889,7 @@ test('a response from the previous query cannot reopen suggestions during deboun
       return response;
     };
   });
-  const search = page.getByPlaceholder(/搜索消息/);
+  const search: ReturnType<typeof page.getByPlaceholder> = page.getByPlaceholder(/搜索消息/);
   await search.fill('old-query');
   await page.clock.fastForward(250);
   await expect

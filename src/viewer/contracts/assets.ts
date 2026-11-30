@@ -1,4 +1,4 @@
-import { defineRouteContract } from './common.js';
+import { defineRouteContract, type RouteContract } from './common.js';
 
 export interface AssetProxyQuery {
   accountId: string;
@@ -29,7 +29,7 @@ export const proxyAssetContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export interface VideoResolveQuery {
   accountId: string;
@@ -49,6 +49,6 @@ export const resolveVideoContract = defineRouteContract({
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const assetContracts = [proxyAssetContract, resolveVideoContract] as const;

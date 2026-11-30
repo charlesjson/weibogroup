@@ -4,17 +4,17 @@ import type { ChatDatabase } from '../db/index.js';
 import { createAiPublicationPump, splitTelegramPublication } from './ai-publication-service.js';
 
 test('splitTelegramPublication preserves citations at chunk boundaries', () => {
-  const content = `${'a'.repeat(18)} [123456789] ${'b'.repeat(18)}`;
-  const chunks = splitTelegramPublication(content, 25);
+  const content: string = `${'a'.repeat(18)} [123456789] ${'b'.repeat(18)}`;
+  const chunks: string[] = splitTelegramPublication(content, 25);
   assert.equal(chunks.join(''), content);
   assert.ok(chunks.every((chunk) => !chunk.includes('[') || chunk.includes(']')));
 });
 
 describe('AI publication pump', () => {
   test('resumes after the last acknowledged Telegram chunk', async () => {
-    let status = 'queued';
-    let nextChunkIndex = 0;
-    let claimNumber = 0;
+    let status: string = 'queued';
+    let nextChunkIndex: number = 0;
+    let claimNumber: number = 0;
     const db = {
       aiPublications: {
         claimReady: async () => {
@@ -61,8 +61,8 @@ describe('AI publication pump', () => {
       },
     } as unknown as ChatDatabase;
     const sent: string[] = [];
-    let failSecondChunkOnce = true;
-    const pump = createAiPublicationPump({
+    let failSecondChunkOnce: boolean = true;
+    const pump: ReturnType<typeof createAiPublicationPump> = createAiPublicationPump({
       db,
       publicBaseUrl: 'https://viewer.example/',
       getTelegramBot: () => ({ botToken: 'token' }),

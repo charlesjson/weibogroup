@@ -6,7 +6,7 @@ import type { ChatDatabase } from './index.js';
 import type { MessagePageCursor } from './types.js';
 
 async function fixture(): Promise<ChatDatabase> {
-  const db = await createTestDatabase();
+  const db: ChatDatabase = await createTestDatabase();
   await db.accounts.upsertAccount({
     ownerUserId: BOOTSTRAP_OWNER_ID,
     accountId: 'search-pages',
@@ -15,7 +15,7 @@ async function fixture(): Promise<ChatDatabase> {
   await db.groups.upsertGroup('search-pages', 'group', 'Search pages');
   await db.messages.upsertUser({ accountId: 'search-pages', uid: 'u1', screenName: 'needle', rawJson: {} });
   await db.messages.upsertUser({ accountId: 'search-pages', uid: 'u2', screenName: 'Other', rawJson: {} });
-  for (let id = 1; id <= 40; id++) {
+  for (let id: number = 1; id <= 40; id++) {
     await db.messages.upsertMessage({
       accountId: 'search-pages',
       groupId: 'group',
@@ -31,43 +31,45 @@ async function fixture(): Promise<ChatDatabase> {
 }
 
 test('single-term pages keep direct/profile overlap, both cursor directions and date bounds', async () => {
-  const db = await fixture();
+  const db: ChatDatabase = await fixture();
   try {
     for (const search of ['needle', 'from:needle']) {
       for (const order of ['asc', 'desc'] as const) {
         const ids: string[] = [];
         let cursor: MessagePageCursor | undefined;
-        for (let pageNumber = 0; pageNumber < 12; pageNumber++) {
-          const page = await db.messages.listMessagesPage({
-            ownerUserId: BOOTSTRAP_OWNER_ID,
-            accountId: 'search-pages',
-            groupId: 'group',
-            search,
-            order,
-            limit: 4,
-            cursor,
-          });
+        for (let pageNumber: number = 0; pageNumber < 12; pageNumber++) {
+          const page: Awaited<ReturnType<typeof db.messages.listMessagesPage>> =
+            await db.messages.listMessagesPage({
+              ownerUserId: BOOTSTRAP_OWNER_ID,
+              accountId: 'search-pages',
+              groupId: 'group',
+              search,
+              order,
+              limit: 4,
+              cursor,
+            });
           ids.push(...page.messages.map((message) => String(message.messageId)));
           cursor = page.nextCursor;
           if (!cursor) break;
         }
         assert.equal(cursor, undefined, 'pagination must terminate');
-        const expected = Array.from({ length: 40 }, (_, index) => index + 1).filter(
+        const expected: number[] = Array.from({ length: 40 }, (_, index) => index + 1).filter(
           (id) => id % 2 === 0 || (search === 'needle' && id <= 10),
         );
         if (order === 'desc') expected.reverse();
         assert.deepEqual(ids, expected.map(String));
       }
     }
-    const bounded = await db.messages.listMessagesPage({
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-      accountId: 'search-pages',
-      groupId: 'group',
-      search: 'needle',
-      fromTs: 15,
-      toTs: 25,
-      limit: 4,
-    });
+    const bounded: Awaited<ReturnType<typeof db.messages.listMessagesPage>> =
+      await db.messages.listMessagesPage({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'search-pages',
+        groupId: 'group',
+        search: 'needle',
+        fromTs: 15,
+        toTs: 25,
+        limit: 4,
+      });
     assert.deepEqual(
       bounded.messages.map((message) => message.messageId),
       ['24', '22', '20', '18'],
@@ -78,27 +80,29 @@ test('single-term pages keep direct/profile overlap, both cursor directions and 
 });
 
 test('candidate limits do not discard older AND matches or relevance-ranked results', async () => {
-  const db = await fixture();
+  const db: ChatDatabase = await fixture();
   try {
-    const conjunction = await db.messages.listMessagesPage({
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-      accountId: 'search-pages',
-      groupId: 'group',
-      search: 'alpha AND beta',
-      limit: 3,
-    });
+    const conjunction: Awaited<ReturnType<typeof db.messages.listMessagesPage>> =
+      await db.messages.listMessagesPage({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'search-pages',
+        groupId: 'group',
+        search: 'alpha AND beta',
+        limit: 3,
+      });
     assert.deepEqual(
       conjunction.messages.map((message) => message.messageId),
       ['10', '9', '8'],
     );
-    const ranked = await db.messages.listMessagesPage({
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-      accountId: 'search-pages',
-      groupId: 'group',
-      search: 'alpha',
-      sort: 'relevance',
-      limit: 3,
-    });
+    const ranked: Awaited<ReturnType<typeof db.messages.listMessagesPage>> =
+      await db.messages.listMessagesPage({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'search-pages',
+        groupId: 'group',
+        search: 'alpha',
+        sort: 'relevance',
+        limit: 3,
+      });
     assert.equal(ranked.messages[0]?.messageId, '1');
     assert.ok(Number(ranked.messages[0]?._searchScore) > Number(ranked.messages[1]?._searchScore));
   } finally {
@@ -107,7 +111,7 @@ test('candidate limits do not discard older AND matches or relevance-ranked resu
 });
 
 test('sender OR pages terminate without repeating either branch in both directions', async () => {
-  const db = await fixture();
+  const db: ChatDatabase = await fixture();
   try {
     for (const search of [
       'from:needle OR from:Other',
@@ -118,22 +122,23 @@ test('sender OR pages terminate without repeating either branch in both directio
       for (const order of ['asc', 'desc'] as const) {
         const actual: string[] = [];
         let cursor: MessagePageCursor | undefined;
-        for (let attempt = 0; attempt < 15; attempt++) {
-          const page = await db.messages.listMessagesPage({
-            ownerUserId: BOOTSTRAP_OWNER_ID,
-            accountId: 'search-pages',
-            groupId: 'group',
-            search,
-            order,
-            limit: 4,
-            cursor,
-          });
+        for (let attempt: number = 0; attempt < 15; attempt++) {
+          const page: Awaited<ReturnType<typeof db.messages.listMessagesPage>> =
+            await db.messages.listMessagesPage({
+              ownerUserId: BOOTSTRAP_OWNER_ID,
+              accountId: 'search-pages',
+              groupId: 'group',
+              search,
+              order,
+              limit: 4,
+              cursor,
+            });
           actual.push(...page.messages.map((message) => String(message.messageId)));
           cursor = page.nextCursor;
           if (!cursor) break;
         }
         assert.equal(cursor, undefined, `${search} must terminate (${order})`);
-        const expected = Array.from({ length: 40 }, (_, index) => index + 1).filter((id) =>
+        const expected: number[] = Array.from({ length: 40 }, (_, index) => index + 1).filter((id) =>
           search.includes('AND beta') && !search.includes('(alpha')
             ? id <= 10 || id > 25
             : search.includes('(alpha')
@@ -150,7 +155,7 @@ test('sender OR pages terminate without repeating either branch in both directio
 });
 
 test('mixed OR applies account, group and date guards to both branches', async () => {
-  const db = await fixture();
+  const db: ChatDatabase = await fixture();
   try {
     await db.groups.upsertGroup('search-pages', 'outside', 'Outside group');
     await db.accounts.upsertAccount({
@@ -177,29 +182,33 @@ test('mixed OR applies account, group and date guards to both branches', async (
         rawJson: {},
       });
     }
-    const page = await db.messages.listMessagesPage({
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-      accountId: 'search-pages',
-      groupId: 'group',
-      fromTs: 15,
-      toTs: 25,
-      search: 'from:needle OR msgtype:img',
-      limit: 4,
-    });
+    const page: Awaited<ReturnType<typeof db.messages.listMessagesPage>> = await db.messages.listMessagesPage(
+      {
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'search-pages',
+        groupId: 'group',
+        fromTs: 15,
+        toTs: 25,
+        search: 'from:needle OR msgtype:img',
+        limit: 4,
+      },
+    );
     assert.deepEqual(
       page.messages.map((message) => message.messageId),
       ['24', '22', '20', '18'],
     );
-    const next = await db.messages.listMessagesPage({
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-      accountId: 'search-pages',
-      groupId: 'group',
-      fromTs: 15,
-      toTs: 25,
-      search: 'from:needle OR msgtype:img',
-      limit: 4,
-      cursor: page.nextCursor,
-    });
+    const next: Awaited<ReturnType<typeof db.messages.listMessagesPage>> = await db.messages.listMessagesPage(
+      {
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'search-pages',
+        groupId: 'group',
+        fromTs: 15,
+        toTs: 25,
+        search: 'from:needle OR msgtype:img',
+        limit: 4,
+        cursor: page.nextCursor,
+      },
+    );
     assert.deepEqual(
       next.messages.map((message) => message.messageId),
       ['17', '16'],

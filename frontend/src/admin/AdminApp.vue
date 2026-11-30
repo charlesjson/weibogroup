@@ -9,7 +9,7 @@ import {
   watch,
   watchEffect,
 } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import AccountCard from './AccountCard.vue';
 import AccountGroupList from './AccountGroupList.vue';
 import ConfirmDialog from './ConfirmDialog.vue';
@@ -44,53 +44,81 @@ import {
   statisticsSection,
   type StatisticsSection,
   type TabId,
+  type AdminNavigationGroup,
+  type AdminNavigationItem,
 } from './navigation';
 
-const AddAccountModal = defineAsyncComponent(() => import('./AddAccountModal.vue'));
-const UsersView = defineAsyncComponent(() => import('./UsersView.vue'));
-const StatisticsView = defineAsyncComponent(() => import('./StatisticsView.vue'));
-const ExportPanel = defineAsyncComponent(() => import('./ExportPanel.vue'));
-const JobsLog = defineAsyncComponent(() => import('./JobsLog.vue'));
-const AiSummarySchedules = defineAsyncComponent(() => import('./AiSummarySchedules.vue'));
-const AiJobsLog = defineAsyncComponent(() => import('./AiJobsLog.vue'));
-const NotificationCenter = defineAsyncComponent(() => import('./NotificationCenter.vue'));
-const ApiTokenManager = defineAsyncComponent(() => import('./ApiTokenManager.vue'));
-const LlmSettings = defineAsyncComponent(() => import('./LlmSettings.vue'));
-const ApplicationUserManager = defineAsyncComponent(() => import('./ApplicationUserManager.vue'));
-const AccountSecurity = defineAsyncComponent(() => import('./AccountSecurity.vue'));
-const TrashManager = defineAsyncComponent(() => import('./TrashManager.vue'));
+const AddAccountModal: typeof import('./AddAccountModal.vue').default = defineAsyncComponent(
+  () => import('./AddAccountModal.vue'),
+);
+const UsersView: typeof import('./UsersView.vue').default = defineAsyncComponent(
+  () => import('./UsersView.vue'),
+);
+const StatisticsView: typeof import('./StatisticsView.vue').default = defineAsyncComponent(
+  () => import('./StatisticsView.vue'),
+);
+const ExportPanel: typeof import('./ExportPanel.vue').default = defineAsyncComponent(
+  () => import('./ExportPanel.vue'),
+);
+const JobsLog: typeof import('./JobsLog.vue').default = defineAsyncComponent(() => import('./JobsLog.vue'));
+const AiSummarySchedules: typeof import('./AiSummarySchedules.vue').default = defineAsyncComponent(
+  () => import('./AiSummarySchedules.vue'),
+);
+const AiJobsLog: typeof import('./AiJobsLog.vue').default = defineAsyncComponent(
+  () => import('./AiJobsLog.vue'),
+);
+const NotificationCenter: typeof import('./NotificationCenter.vue').default = defineAsyncComponent(
+  () => import('./NotificationCenter.vue'),
+);
+const ApiTokenManager: typeof import('./ApiTokenManager.vue').default = defineAsyncComponent(
+  () => import('./ApiTokenManager.vue'),
+);
+const LlmSettings: typeof import('./LlmSettings.vue').default = defineAsyncComponent(
+  () => import('./LlmSettings.vue'),
+);
+const ApplicationUserManager: typeof import('./ApplicationUserManager.vue').default = defineAsyncComponent(
+  () => import('./ApplicationUserManager.vue'),
+);
+const AccountSecurity: typeof import('./AccountSecurity.vue').default = defineAsyncComponent(
+  () => import('./AccountSecurity.vue'),
+);
+const TrashManager: typeof import('./TrashManager.vue').default = defineAsyncComponent(
+  () => import('./TrashManager.vue'),
+);
 
 const props = defineProps<{ currentUser: AuthUser }>();
 
 const accounts = ref<ManagedAccount[]>([]);
 const groupsByAccount = ref<Map<string, Group[]>>(new Map());
 const stats = ref<AdminStats | null>(null);
-const errorMsg = ref('');
-const { t } = useI18n({ useScope: 'global' });
-const appVersion = __APP_VERSION__;
+const errorMsg = ref<string>('');
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
+const appVersion: string = __APP_VERSION__;
 const PATH_TABS = new Map<string, TabId>(
   Object.entries(TAB_PATHS).map(([tab, path]) => [path, tab as TabId]),
 );
-const NAV_GROUPS = computed(() => navigationFor(props.currentUser.role));
-const TABS = computed(() => NAV_GROUPS.value.flatMap((group) => group.items));
+const NAV_GROUPS = computed<AdminNavigationGroup[]>(() => navigationFor(props.currentUser.role));
+const TABS = computed<AdminNavigationItem[]>(() => NAV_GROUPS.value.flatMap((group) => group.items));
 function isLazyTab(tab: TabId): boolean {
   return Boolean(navigationItem(tab).lazy);
 }
 const activeTab = ref<TabId>(tabFromPath(window.location.pathname));
-const activeStatisticsSection = ref(statisticsSection(window.location.pathname, window.location.search));
-const sidebarOpen = ref(false);
-const selectedAccountId = ref('');
-const showAddAccount = ref(false);
-const accountEditLabel = ref('');
-const accountEditProfileDir = ref('');
-const accountEditEnabled = ref(true);
-const accountEditBusy = ref(false);
-const accountEditFeedback = ref('');
-const accountEditFailed = ref(false);
-const accountLifecycleBusy = ref(false);
-const accountLifecycleFeedback = ref('');
-const accountLifecycleFailed = ref(false);
-const adminDataLoaded = ref(false);
+const activeStatisticsSection = ref<StatisticsSection>(
+  statisticsSection(window.location.pathname, window.location.search),
+);
+const sidebarOpen = ref<boolean>(false);
+const selectedAccountId = ref<string>('');
+const showAddAccount = ref<boolean>(false);
+const accountEditLabel = ref<string>('');
+const accountEditProfileDir = ref<string>('');
+const accountEditEnabled = ref<boolean>(true);
+const accountEditBusy = ref<boolean>(false);
+const accountEditFeedback = ref<string>('');
+const accountEditFailed = ref<boolean>(false);
+const accountLifecycleBusy = ref<boolean>(false);
+const accountLifecycleFeedback = ref<string>('');
+const accountLifecycleFailed = ref<boolean>(false);
+const adminDataLoaded = ref<boolean>(false);
 let adminDataRequest: Promise<void> | null = null;
 const groupRequests = new Map<string, Promise<void>>();
 
@@ -103,10 +131,10 @@ function isAdminRootPath(normalized: string): boolean {
 }
 
 function tabFromPath(pathname: string): TabId {
-  const normalized = normalizeAdminPath(pathname);
+  const normalized: string = normalizeAdminPath(pathname);
   if (isAdminRootPath(normalized)) return DEFAULT_TAB;
   if (normalized === '/admin/userstats' || normalized === '/admin/keywords') return 'stats';
-  const tab = PATH_TABS.get(normalized) ?? DEFAULT_TAB;
+  const tab: TabId = PATH_TABS.get(normalized) ?? DEFAULT_TAB;
   return isAdminOnlyTab(tab) && props.currentUser.role !== 'admin' ? DEFAULT_TAB : tab;
 }
 
@@ -117,8 +145,8 @@ function tabHref(tab: TabId): string {
 function setActiveTab(tab: TabId, mode: 'push' | 'replace' | 'silent' = 'push'): void {
   activeTab.value = tab;
   if (mode === 'silent') return;
-  const path = tabHref(tab);
-  const current = window.location.pathname + window.location.search + window.location.hash;
+  const path: string = tabHref(tab);
+  const current: string = window.location.pathname + window.location.search + window.location.hash;
   if (current === path) return;
   window.history[mode === 'replace' ? 'replaceState' : 'pushState']({ adminTab: tab }, '', path);
 }
@@ -147,26 +175,30 @@ function onGlobalKeydown(event: KeyboardEvent): void {
 }
 
 function onTabKeydown(e: KeyboardEvent, tab: TabId): void {
-  const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
+  const keys: string[] = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
   if (!keys.includes(e.key)) return;
   e.preventDefault();
-  const index = TABS.value.findIndex((item) => item.id === tab);
-  let next = index;
+  const index: number = TABS.value.findIndex((item) => item.id === tab);
+  let next: number = index;
   if (e.key === 'ArrowDown') next = (index + 1) % TABS.value.length;
   else if (e.key === 'ArrowUp') next = (index - 1 + TABS.value.length) % TABS.value.length;
   else if (e.key === 'Home') next = 0;
   else if (e.key === 'End') next = TABS.value.length - 1;
   setActiveTab(TABS.value[next].id);
-  const el = document.querySelectorAll<HTMLElement>('.tab-bar .tab-btn')[next];
+  const el: HTMLElement = document.querySelectorAll<HTMLElement>('.tab-bar .tab-btn')[next];
   el?.focus();
 }
 
-const selectedAccount = computed(
+const selectedAccount = computed<ManagedAccount | null>(
   () => accounts.value.find((a) => a.accountId === selectedAccountId.value) ?? null,
 );
-const activeAccounts = computed(() => accounts.value.filter((account) => account.archivedAt == null));
-const archivedAccounts = computed(() => accounts.value.filter((account) => account.archivedAt != null));
-const selectedGroups = computed(() =>
+const activeAccounts = computed<ManagedAccount[]>(() =>
+  accounts.value.filter((account) => account.archivedAt == null),
+);
+const archivedAccounts = computed<ManagedAccount[]>(() =>
+  accounts.value.filter((account) => account.archivedAt != null),
+);
+const selectedGroups = computed<Group[]>(() =>
   selectedAccountId.value ? (groupsByAccount.value.get(selectedAccountId.value) ?? []) : [],
 );
 
@@ -174,19 +206,20 @@ const selectedGroups = computed(() =>
 // would reset the settings draft through watch(selectedAccount).
 let statusPollTimer: number | undefined;
 let statusEventTimer: number | undefined;
-let groupMutationBusy = false;
-const statusRefresh = createLatestTask({
-  load: async (signal) => {
-    const accountId = selectedAccountId.value;
-    return { accountId, groups: await listAccountGroups(accountId, signal) };
-  },
-  commit: ({ accountId, groups }) => {
-    groupsByAccount.value.set(accountId, groups);
-  },
-  error: () => {
-    /* Preserve the last good state; the next timer/event retries. */
-  },
-});
+let groupMutationBusy: boolean = false;
+const statusRefresh: { run: () => Promise<void>; refresh: () => Promise<void>; cancel: () => void } =
+  createLatestTask({
+    load: async (signal) => {
+      const accountId: string = selectedAccountId.value;
+      return { accountId, groups: await listAccountGroups(accountId, signal) };
+    },
+    commit: ({ accountId, groups }) => {
+      groupsByAccount.value.set(accountId, groups);
+    },
+    error: () => {
+      /* Preserve the last good state; the next timer/event retries. */
+    },
+  });
 function canRefreshStatus(): boolean {
   return (
     activeTab.value === 'accounts' &&
@@ -243,9 +276,9 @@ async function loadGroups(account: Account): Promise<void> {
 }
 async function ensureGroups(accountId: string): Promise<void> {
   if (!accountId || groupsByAccount.value.has(accountId)) return;
-  const pending = groupRequests.get(accountId);
+  const pending: Promise<void> | undefined = groupRequests.get(accountId);
   if (pending) return pending;
-  const request = listAccountGroups(accountId)
+  const request: Promise<void> = listAccountGroups(accountId)
     .then((groups) => {
       groupsByAccount.value.set(accountId, groups);
     })
@@ -269,7 +302,10 @@ async function loadAll(): Promise<void> {
 }
 
 async function loadAccountsAndStats(): Promise<void> {
-  const [accountData, statsData] = await Promise.all([listManagedAccounts('all'), getAdminStats()]);
+  const [accountData, statsData]: [ManagedAccount[], AdminStats] = await Promise.all([
+    listManagedAccounts('all'),
+    getAdminStats(),
+  ]);
   accounts.value = accountData;
   stats.value = statsData;
   if (!selectedAccount.value)
@@ -280,7 +316,7 @@ async function loadAccountsAndStats(): Promise<void> {
 async function loadAdminDataOnce(): Promise<void> {
   if (adminDataLoaded.value) return;
   if (adminDataRequest) return adminDataRequest;
-  const request = loadAccountsAndStats()
+  const request: Promise<void> = loadAccountsAndStats()
     .then(() => {
       adminDataLoaded.value = true;
     })
@@ -295,7 +331,7 @@ async function loadAdminDataForActiveTab(): Promise<void> {
   try {
     await loadAdminDataOnce();
     if (activeTab.value === 'accounts') await ensureGroups(selectedAccountId.value);
-  } catch (error) {
+  } catch (error: unknown) {
     if (isLazyTab(activeTab.value)) return;
     errorMsg.value = localizedError(error);
   }
@@ -313,7 +349,9 @@ async function onSetTracked(accountId: string, groupId: string, tracked: boolean
   cancelStatusRefresh();
   try {
     await setGroupTracked(accountId, groupId, tracked);
-    const account = accounts.value.find((a) => a.accountId === accountId);
+    const account: (typeof accounts.value)[number] | undefined = accounts.value.find(
+      (a) => a.accountId === accountId,
+    );
     if (account) await loadGroups(account);
     groupsByAccount.value = new Map(groupsByAccount.value);
   } finally {
@@ -322,7 +360,7 @@ async function onSetTracked(accountId: string, groupId: string, tracked: boolean
 }
 
 async function saveSelectedAccount(): Promise<void> {
-  const account = selectedAccount.value;
+  const account: typeof selectedAccount.value = selectedAccount.value;
   if (!account || account.archivedAt != null) return;
   accountEditBusy.value = true;
   accountEditFeedback.value = '';
@@ -336,7 +374,7 @@ async function saveSelectedAccount(): Promise<void> {
     await loadAccountsAndStats();
     selectedAccountId.value = account.accountId;
     accountEditFeedback.value = t('admin.ui.accountSaved');
-  } catch (error) {
+  } catch (error: unknown) {
     accountEditFeedback.value = localizedError(error, 'admin.ui.accountSaveFailed');
     accountEditFailed.value = true;
   } finally {
@@ -353,9 +391,9 @@ async function runAccountLifecycleAction(
   accountLifecycleFeedback.value = '';
   accountLifecycleFailed.value = false;
   try {
-    const feedback = await task();
+    const feedback: string | void = await task();
     if (feedback) accountLifecycleFeedback.value = feedback;
-  } catch (error) {
+  } catch (error: unknown) {
     accountLifecycleFailed.value = true;
     accountLifecycleFeedback.value = localizedError(error, fallbackErrorKey);
   } finally {
@@ -364,9 +402,9 @@ async function runAccountLifecycleAction(
 }
 
 async function archiveSelectedAccount(): Promise<void> {
-  const account = selectedAccount.value;
+  const account: typeof selectedAccount.value = selectedAccount.value;
   if (!account || account.archivedAt != null) return;
-  const label = account.screenName ?? account.label ?? account.accountId;
+  const label: string = account.screenName ?? account.label ?? account.accountId;
   if (!(await requestConfirm(t('admin.ui.confirmArchiveAccount', { label })))) return;
   await runAccountLifecycleAction(async () => {
     await archiveAccount(account.accountId);
@@ -377,7 +415,7 @@ async function archiveSelectedAccount(): Promise<void> {
 }
 
 async function restoreSelectedAccount(): Promise<void> {
-  const account = selectedAccount.value;
+  const account: typeof selectedAccount.value = selectedAccount.value;
   if (!account || account.archivedAt == null) return;
   await runAccountLifecycleAction(async () => {
     await restoreAccount(account.accountId);
@@ -388,9 +426,9 @@ async function restoreSelectedAccount(): Promise<void> {
 }
 
 async function permanentlyDeleteSelectedAccount(): Promise<void> {
-  const account = selectedAccount.value;
+  const account: typeof selectedAccount.value = selectedAccount.value;
   if (!account || account.archivedAt == null) return;
-  const confirmation = await requestPrompt({
+  const confirmation: string | null = await requestPrompt({
     message: t('admin.ui.confirmPermanentAccountDelete', { accountId: account.accountId }),
     placeholder: account.accountId,
     expectedValue: account.accountId,
@@ -405,8 +443,10 @@ async function permanentlyDeleteSelectedAccount(): Promise<void> {
 }
 
 async function onDeleteMessages(accountId: string, groupId: string | null): Promise<void> {
-  const account = accounts.value.find((a) => a.accountId === accountId);
-  const label = groupId
+  const account: (typeof accounts.value)[number] | undefined = accounts.value.find(
+    (a) => a.accountId === accountId,
+  );
+  const label: string = groupId
     ? (groupsByAccount.value.get(accountId)?.find((g) => g.groupId === groupId)?.name ?? groupId)
     : (account?.screenName ?? account?.label ?? accountId);
   if (!(await requestConfirm(t('admin.confirmDelete', { label })))) return;
@@ -422,12 +462,12 @@ async function onDeleteMessages(accountId: string, groupId: string | null): Prom
 onMounted(async () => {
   statusPollTimer = window.setInterval(refreshStatus, 15_000);
   document.addEventListener('visibilitychange', onStatusVisibility);
-  const mountedTab = tabFromPath(window.location.pathname);
-  const normalizedPath = normalizeAdminPath(window.location.pathname);
-  const requestedTab = PATH_TABS.get(normalizedPath);
-  const administratorTabDenied =
+  const mountedTab: TabId = tabFromPath(window.location.pathname);
+  const normalizedPath: string = normalizeAdminPath(window.location.pathname);
+  const requestedTab: TabId | undefined = PATH_TABS.get(normalizedPath);
+  const administratorTabDenied: boolean =
     requestedTab != null && isAdminOnlyTab(requestedTab) && props.currentUser.role !== 'admin';
-  const shouldReplacePath =
+  const shouldReplacePath: boolean =
     isAdminRootPath(normalizedPath) || !PATH_TABS.has(normalizedPath) || administratorTabDenied;
   setActiveTab(mountedTab, shouldReplacePath ? 'replace' : 'silent');
   window.addEventListener('popstate', syncTabFromLocation);

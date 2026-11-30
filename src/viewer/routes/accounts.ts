@@ -35,15 +35,15 @@ import {
 import { requirePrincipal } from '../user-auth.js';
 import { summarizeError } from '../../utils/error-summary.js';
 
-const ACCOUNT_MUTATION_LEASE_TTL_SECONDS = 300;
+const ACCOUNT_MUTATION_LEASE_TTL_SECONDS = 300 satisfies number;
 
 async function profilePathError(
   context: ViewerContext,
   profileDir: string,
   accountId: string,
 ): Promise<{ error?: { code: string; error: string }; canonicalPath?: string }> {
-  const root = resolve(context.config.profilesRootDir);
-  const target = resolve(profileDir);
+  const root: string = resolve(context.config.profilesRootDir);
+  const target: string = resolve(profileDir);
   // New path assignments are always one canonical directory directly under
   // profilesRootDir. This turns overlap into exact equality, which the unique
   // database index can enforce even across concurrent users.
@@ -55,10 +55,11 @@ async function profilePathError(
       },
     };
   }
-  const allAccounts = await context.db.accounts.listAccounts({ state: 'all' });
+  const allAccounts: Awaited<ReturnType<typeof context.db.accounts.listAccounts>> =
+    await context.db.accounts.listAccounts({ state: 'all' });
   for (const account of allAccounts) {
     if (account.accountId === accountId) continue;
-    const other = resolve(account.profileDir);
+    const other: string = resolve(account.profileDir);
     if (target === other || other.startsWith(`${target}/`) || target.startsWith(`${other}/`)) {
       return {
         error: { code: 'PROFILE_PATH_CONFLICT', error: 'profileDir overlaps another Weibo account profile' },
@@ -69,7 +70,7 @@ async function profilePathError(
 }
 
 function isProfilePathConflict(error: unknown): boolean {
-  const summary = summarizeError(error);
+  const summary: ReturnType<typeof summarizeError> = summarizeError(error);
   return summary.code === '23505' && summary.constraint === 'uq_accounts_profile_dir';
 }
 
@@ -96,9 +97,9 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     createManagedAccountContract,
     {},
     async (request, reply) => {
-      const { accountId, profileDir, label, enabled } = request.body;
-      const ownerUserId = requirePrincipal(request).userId;
-      const existing = await context.db.accounts.getAccount(accountId);
+      const { accountId, profileDir, label, enabled }: CreateAccountBody = request.body;
+      const ownerUserId: string = requirePrincipal(request).userId;
+      const existing: Record<string, unknown> | undefined = await context.db.accounts.getAccount(accountId);
       if (existing?.ownerUserId === ownerUserId && existing.archivedAt != null) {
         return reply.code(409).send({
           code: 'ACCOUNT_ARCHIVED',
@@ -115,7 +116,7 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
       // Onboarding swaps the browser profile under a lease keyed by the eventual
       // Weibo UID. Manual creation must use the same key so the two paths cannot
       // install or claim one UID concurrently.
-      const createLeaseOwner = `viewer-create:${randomUUID()}`;
+      const createLeaseOwner: string = `viewer-create:${randomUUID()}`;
       if (
         !(await context.db.accounts.acquireAccountLease(
           accountId,
@@ -131,7 +132,7 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
       try {
         // Re-check after acquiring the lease: another creator may have committed
         // between the optimistic read above and our lease acquisition.
-        const claimed = await context.db.accounts.getAccount(accountId);
+        const claimed: Record<string, unknown> | undefined = await context.db.accounts.getAccount(accountId);
         if (claimed?.ownerUserId === ownerUserId && claimed.archivedAt != null) {
           return reply.code(409).send({
             code: 'ACCOUNT_ARCHIVED',
@@ -145,9 +146,13 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
           });
         }
 
-        const pathCheck = await profilePathError(context, profileDir, accountId);
+        const pathCheck: Awaited<ReturnType<typeof profilePathError>> = await profilePathError(
+          context,
+          profileDir,
+          accountId,
+        );
         if (pathCheck.error) return reply.code(409).send(pathCheck.error);
-        const canonicalProfileDir = pathCheck.canonicalPath!;
+        const canonicalProfileDir: string = pathCheck.canonicalPath!;
         // A committed purge can leave only its hidden tombstone if the viewer
         // crashes before cleanup. Since this creator now owns the UID lease and
         // no account row exists, remove that old owner's profile before claim.
@@ -161,7 +166,7 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
             profileDir: canonicalProfileDir,
             enabled: enabled !== false,
           });
-        } catch (error) {
+        } catch (error: unknown) {
           if (isProfilePathConflict(error)) {
             return reply.code(409).send({
               code: 'PROFILE_PATH_CONFLICT',
@@ -188,19 +193,26 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     updateManagedAccountContract,
     {},
     async (request, reply) => {
-      const { accountId } = request.params;
-      const ownerUserId = requirePrincipal(request).userId;
-      const existing = await context.db.accounts.getAccount(accountId, ownerUserId);
+      const { accountId }: AccountParams = request.params;
+      const ownerUserId: string = requirePrincipal(request).userId;
+      const existing: Record<string, unknown> | undefined = await context.db.accounts.getAccount(
+        accountId,
+        ownerUserId,
+      );
       if (!existing) return reply.code(404).send({ code: 'ACCOUNT_NOT_FOUND', error: 'Account not found' });
       if (existing.archivedAt != null) {
         return reply
           .code(409)
           .send({ code: 'ACCOUNT_ARCHIVED', error: 'Restore the account before editing it' });
       }
-      const body = request.body;
+      const body: UpdateAccountBody = request.body;
       let canonicalProfileDir: string | undefined;
       if (body.profileDir !== undefined) {
-        const pathCheck = await profilePathError(context, body.profileDir, accountId);
+        const pathCheck: Awaited<ReturnType<typeof profilePathError>> = await profilePathError(
+          context,
+          body.profileDir,
+          accountId,
+        );
         if (pathCheck.error) return reply.code(409).send(pathCheck.error);
         canonicalProfileDir = pathCheck.canonicalPath;
       }
@@ -214,7 +226,7 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
           },
           ownerUserId,
         );
-      } catch (error) {
+      } catch (error: unknown) {
         if (isProfilePathConflict(error)) {
           return reply.code(409).send({
             code: 'PROFILE_PATH_CONFLICT',
@@ -232,7 +244,7 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     archiveManagedAccountContract,
     {},
     async (request, reply) => {
-      const account = await context.db.accounts.archiveAccount(
+      const account: Record<string, unknown> | undefined = await context.db.accounts.archiveAccount(
         request.params.accountId,
         requirePrincipal(request).userId,
       );
@@ -247,7 +259,7 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     restoreManagedAccountContract,
     {},
     async (request, reply) => {
-      const account = await context.db.accounts.restoreAccount(
+      const account: Record<string, unknown> | undefined = await context.db.accounts.restoreAccount(
         request.params.accountId,
         requirePrincipal(request).userId,
       );
@@ -263,19 +275,24 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     deleteManagedAccountContract,
     {},
     async (request, reply) => {
-      const { accountId } = request.params;
-      const ownerUserId = requirePrincipal(request).userId;
-      const account = await context.db.accounts.getAccount(accountId, ownerUserId);
+      const { accountId }: AccountParams = request.params;
+      const ownerUserId: string = requirePrincipal(request).userId;
+      const account: Record<string, unknown> | undefined = await context.db.accounts.getAccount(
+        accountId,
+        ownerUserId,
+      );
       if (!account) return reply.code(404).send({ code: 'ACCOUNT_NOT_FOUND', error: 'Account not found' });
       if (account.archivedAt == null) {
         return reply
           .code(409)
           .send({ code: 'ACCOUNT_NOT_ARCHIVED', error: 'Archive the account before permanent deletion' });
       }
-      const workerKey =
+      const workerKey: string =
         typeof account.configId === 'string' && account.configId ? account.configId : accountId;
-      const now = await context.db.groups.currentEpoch();
-      const activeLease = (await context.db.accounts.listAccountLeases()).find(
+      const now: number = await context.db.groups.currentEpoch();
+      const activeLease:
+        | { leaseKey: string; owner: string; expiresAt: number; acquiredAt: number; updatedAt: number }
+        | undefined = (await context.db.accounts.listAccountLeases()).find(
         (lease) => (lease.leaseKey === workerKey || lease.leaseKey === accountId) && lease.expiresAt > now,
       );
       if (activeLease) {
@@ -285,7 +302,7 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
         });
       }
 
-      const purgeLeaseOwner = `viewer-purge:${randomUUID()}`;
+      const purgeLeaseOwner: string = `viewer-purge:${randomUUID()}`;
       if (
         !(await context.db.accounts.acquireAccountLease(
           workerKey,
@@ -300,16 +317,17 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
       }
 
       let stagedProfile: StagedProfileDirectory | undefined;
-      let purgeCommitted = false;
+      let purgeCommitted: boolean = false;
       try {
-        const result = await context.db.accounts.purgeAccount(accountId, ownerUserId, async (claimed) => {
-          if ((request.query.deleteProfile ?? '1') === '1') {
-            stagedProfile = await stageAccountProfileDirectory(
-              String(claimed.profileDir),
-              context.config.profilesRootDir,
-            );
-          }
-        });
+        const result: Awaited<ReturnType<typeof context.db.accounts.purgeAccount>> =
+          await context.db.accounts.purgeAccount(accountId, ownerUserId, async (claimed) => {
+            if ((request.query.deleteProfile ?? '1') === '1') {
+              stagedProfile = await stageAccountProfileDirectory(
+                String(claimed.profileDir),
+                context.config.profilesRootDir,
+              );
+            }
+          });
         if (!result) return reply.code(404).send({ code: 'ACCOUNT_NOT_FOUND', error: 'Account not found' });
         purgeCommitted = true;
         if (stagedProfile) {
@@ -320,13 +338,13 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
             );
           });
         }
-        const profileRemoved = Boolean(stagedProfile);
+        const profileRemoved: boolean = Boolean(stagedProfile);
         rootLogger.info(
           { accountId, profileRemoved, deleted: result.deleted },
           'account permanently deleted',
         );
         return { ok: true, profileRemoved, result };
-      } catch (error) {
+      } catch (error: unknown) {
         if (error instanceof UnsafeProfilePathError) {
           return reply.code(409).send({
             code: 'PROFILE_PATH_OUTSIDE_ROOT',
@@ -354,8 +372,8 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     updateGroupTrackingContract,
     {},
     async (request, reply) => {
-      const { accountId, groupId } = request.params;
-      const ownerUserId = requirePrincipal(request).userId;
+      const { accountId, groupId }: AccountGroupParams = request.params;
+      const ownerUserId: string = requirePrincipal(request).userId;
       await context.db.groups.setGroupTracked(accountId, groupId, request.body.tracked, ownerUserId);
       if (!(await context.db.groups.getGroup(accountId, groupId, ownerUserId))) {
         return reply.code(404).send({ code: 'GROUP_NOT_FOUND', error: 'Group not found' });
@@ -385,9 +403,9 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     updateGroupOrderContract,
     {},
     async (request, reply) => {
-      const { accountId } = request.params;
-      const { groupIds } = request.body;
-      const ownerUserId = requirePrincipal(request).userId;
+      const { accountId }: AccountParams = request.params;
+      const { groupIds }: GroupOrderBody = request.body;
+      const ownerUserId: string = requirePrincipal(request).userId;
       if (!(await context.db.accounts.getAccount(accountId, ownerUserId))) {
         return reply.code(404).send({ code: 'ACCOUNT_NOT_FOUND', error: 'Account not found' });
       }
@@ -401,7 +419,7 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     updateAccountOrderContract,
     {},
     async (request, reply) => {
-      const saved = await context.db.accounts.setAccountOrder(
+      const saved: boolean = await context.db.accounts.setAccountOrder(
         request.body.accountIds,
         requirePrincipal(request).userId,
       );

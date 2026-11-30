@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { repairGroup, type Row } from '../../scripts/repair-quote-relations.js';
 import { parseQuoteContent } from '../weibo/quote-parser.js';
 
-const sep = '\n- - - - - - - - - - - - - - -\n';
+const sep = '\n- - - - - - - - - - - - - - -\n' satisfies string;
 function row(id: string, sender: string, content: string): Row {
   return {
     account_id: 'a',
@@ -24,9 +24,9 @@ function fixture(): Row[] {
   ];
 }
 test('repairs nested author and links without changing raw text; repeat is idempotent', () => {
-  const rows = fixture();
-  const result = repairGroup(rows);
-  const change = result.changes.find((c) => c.messageId === '3')!;
+  const rows: Row[] = fixture();
+  const result: ReturnType<typeof repairGroup> = repairGroup(rows);
+  const change: (typeof result.changes)[number] = result.changes.find((c) => c.messageId === '3')!;
   assert.equal(change.after.sender, 'CADgen');
   assert.equal(change.after.messageId, '2');
   assert.equal(change.after.nested?.sender, '懒大王');
@@ -37,9 +37,9 @@ test('repairs nested author and links without changing raw text; repeat is idemp
   assert.match(rows[2]!.content!, /^「@懒大王:/);
 });
 test('does not rewrite historical nicknames or guess ambiguous duplicates', () => {
-  const rows = [row('1', '新昵称', '原话'), row('2', '我', `「@旧昵称:原话」${sep}回复`)];
+  const rows: Row[] = [row('1', '新昵称', '原话'), row('2', '我', `「@旧昵称:原话」${sep}回复`)];
   assert.equal(repairGroup(rows).changes.length, 0);
-  const duplicate = fixture();
+  const duplicate: Row[] = fixture();
   duplicate.unshift({ ...duplicate[1]!, message_id: '0', message_time: 0 });
   assert.equal(repairGroup(duplicate).changes.find((c) => c.messageId === '3')?.after.sender, '懒大王');
 });

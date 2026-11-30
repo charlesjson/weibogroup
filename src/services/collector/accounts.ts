@@ -8,9 +8,16 @@ import type { RuntimeAccount } from './types.js';
 import { BoundedOperationalError } from '../../utils/error-summary.js';
 
 export async function loadRuntimeAccounts(db: ChatDatabase): Promise<RuntimeAccount[]> {
-  const accounts = (await db.accounts.listEnabledAccounts()).map((row) => {
-    const id = String(row.accountId);
-    const configId = String(row.configId || row.accountId);
+  const accounts: {
+    id: string;
+    ownerUserId: string;
+    configId: string;
+    label: string;
+    profileDir: string;
+    enabled: boolean;
+  }[] = (await db.accounts.listEnabledAccounts()).map((row) => {
+    const id: string = String(row.accountId);
+    const configId: string = String(row.configId || row.accountId);
     return {
       id,
       ownerUserId: String(row.ownerUserId),
@@ -32,7 +39,7 @@ export async function syncContactGroups(
   governor?: AccountSessionGovernor,
 ): Promise<void> {
   log.info('syncing contact groups');
-  const contacts = governor
+  const contacts: unknown = governor
     ? await governor.execute('job', () => queryContacts(page, 200))
     : await queryContacts(page, 200);
   if (!isRecord(contacts) || !Array.isArray(contacts.contacts)) {
@@ -40,23 +47,23 @@ export async function syncContactGroups(
     return;
   }
 
-  let groupCount = 0;
+  let groupCount: number = 0;
   try {
     const contactList: unknown[] = contacts.contacts;
     for (const contact of contactList) {
       if (!isRecord(contact) || !isRecord(contact.user)) continue;
-      const user = contact.user;
-      const id = user.idstr ?? user.id;
-      const name = user.name ?? user.screen_name;
-      const isGroupConversation = Number(user.type) === 2;
+      const user: Record<string, unknown> = contact.user;
+      const id: unknown = user.idstr ?? user.id;
+      const name: unknown = user.name ?? user.screen_name;
+      const isGroupConversation: boolean = Number(user.type) === 2;
       if (id == null || name == null || !isGroupConversation) continue;
       await db.groups.upsertGroup(account.id, String(id), String(name), user, false);
       groupCount += 1;
     }
 
-    const pruned = await db.messages.pruneNonGroupConversations(account.id);
+    const pruned: number = await db.messages.pruneNonGroupConversations(account.id);
     log.info({ groupCount, pruned }, 'contact groups synced');
-  } catch (error) {
+  } catch (error: unknown) {
     throw new BoundedOperationalError(`contact group persistence failed for ${account.id}`, error);
   }
 }

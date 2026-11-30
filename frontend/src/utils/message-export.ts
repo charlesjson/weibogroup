@@ -28,7 +28,7 @@ export interface MessageExportLabels {
 }
 
 function csvCell(value: string | null | undefined): string {
-  let text = value ?? '';
+  let text: string = value ?? '';
   // Keep chat text as data when a spreadsheet opens the CSV.
   if (/^\s*[=+\-@\t\r]/u.test(text)) text = `'${text}`;
   return /[",\r\n]/u.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
@@ -41,9 +41,22 @@ export function buildSelectedMessageExport(
   labels: MessageExportLabels,
   formatTime: (seconds: number | null) => string,
 ): { body: string; contentType: string } {
-  const persisted = messages.filter((message) => !message.delivery);
+  const persisted: SelectedMessageExportInput[] = messages.filter((message) => !message.delivery);
   if (format === 'json') {
-    const rows = persisted.map((message) => ({
+    const rows: {
+      messageId: string;
+      accountId: string;
+      groupId: string;
+      groupName: string | null;
+      messageTime: number | null;
+      senderUid: string | null;
+      senderName: string | null;
+      messageKind: string;
+      content: string | null;
+      isRecalled: boolean;
+      assets: unknown[];
+      quote: {} | null;
+    }[] = persisted.map((message) => ({
       messageId: message.messageId,
       accountId: message.accountId,
       groupId: message.groupId,
@@ -59,7 +72,7 @@ export function buildSelectedMessageExport(
     }));
     return { body: JSON.stringify(rows, null, 2), contentType: 'application/json;charset=utf-8' };
   }
-  const rows = [
+  const rows: (string | null)[][] = [
     [labels.messageId, labels.time, labels.senderUid, labels.senderName, labels.messageKind, labels.content],
     ...persisted.map((message) => [
       message.messageId,

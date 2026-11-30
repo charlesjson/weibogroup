@@ -5,6 +5,7 @@ import zh from 'ant-design-vue/es/date-picker/locale/zh_CN';
 import type { Dayjs } from 'dayjs';
 import 'dayjs/locale/zh-cn';
 import { useI18n } from 'vue-i18n';
+import type { Ref } from 'vue';
 
 const model = defineModel<string>({ required: true });
 const props = withDefaults(
@@ -16,14 +17,14 @@ const props = withDefaults(
   }>(),
   { allowClear: true },
 );
-const { locale } = useI18n();
+const { locale }: { locale: Ref<string> } = useI18n();
 
 function updateDate(value: string | Dayjs | null | undefined) {
   model.value = typeof value === 'string' ? value : (value?.format('YYYY-MM-DD') ?? '');
 }
 
 function disabledDate(day: Dayjs) {
-  const value = day.format('YYYY-MM-DD');
+  const value: string = day.format('YYYY-MM-DD');
   return Boolean((props.min && value < props.min) || (props.max && value > props.max));
 }
 </script>

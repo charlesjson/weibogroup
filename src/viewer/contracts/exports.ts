@@ -4,6 +4,7 @@ import {
   emptyObjectSchema,
   nullableIntegerSchema,
   nullableStringSchema,
+  type RouteContract,
 } from './common.js';
 import { exportMessagesContract, exportUserMessagesContract } from './admin.js';
 
@@ -92,7 +93,21 @@ const jobEnvelope = {
   required: ['job'],
   properties: { job: exportJobSchema },
 } as const;
-const example = {
+const example: {
+  id: string;
+  kind: string;
+  accountId: string;
+  groupId: string;
+  format: string;
+  status: string;
+  createdAt: number;
+  finishedAt: null;
+  expiresAt: null;
+  filename: null;
+  contentType: null;
+  size: null;
+  errorCode: null;
+} = {
   id: '12345678-1234-1234-1234-123456789abc',
   kind: 'messages',
   accountId: 'account-id',
@@ -154,7 +169,7 @@ export const createMessageExportContract = defineAiRouteContract('createMessageE
     response: { 202: jobEnvelope, 400: apiErrorSchema, 404: apiErrorSchema, 429: apiErrorSchema },
   },
   examples: { success: { job: example }, errors: queueErrors },
-});
+}) satisfies RouteContract;
 export const createUserExportContract = defineAiRouteContract('createUserExport', {
   method: 'POST',
   path: '/exports/user',
@@ -177,7 +192,7 @@ export const createUserExportContract = defineAiRouteContract('createUserExport'
     response: { 202: jobEnvelope, 400: apiErrorSchema, 404: apiErrorSchema, 429: apiErrorSchema },
   },
   examples: { success: { job: { ...example, kind: 'user', format: 'zip' } }, errors: queueErrors },
-});
+}) satisfies RouteContract;
 export const listExportJobsContract = defineAiRouteContract('listExportJobs', {
   method: 'GET',
   path: '/exports',
@@ -197,7 +212,7 @@ export const listExportJobsContract = defineAiRouteContract('listExportJobs', {
     },
   },
   examples: { success: { jobs: [example] } },
-});
+}) satisfies RouteContract;
 export const getExportJobContract = defineAiRouteContract('getExportJob', {
   method: 'GET',
   path: '/exports/:id',
@@ -211,7 +226,7 @@ export const getExportJobContract = defineAiRouteContract('getExportJob', {
     response: { 200: jobEnvelope, 404: apiErrorSchema },
   },
   examples: { parameters: { id: example.id }, success: { job: example }, errors: jobErrors },
-});
+}) satisfies RouteContract;
 export const downloadExportFileContract = defineAiRouteContract('downloadExportFile', {
   method: 'GET',
   path: '/exports/:id/download',
@@ -235,7 +250,7 @@ export const downloadExportFileContract = defineAiRouteContract('downloadExportF
       },
     },
   },
-});
+}) satisfies RouteContract;
 export const exportAiContracts = [
   createMessageExportContract,
   createUserExportContract,

@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue';
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import type { UserProfile } from '../types';
 import { formatTime, fallbackAvatar } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
 
 const props = defineProps<{ profile: UserProfile; accountId: string }>();
 const emit = defineEmits<{ (e: 'close'): void }>();
-const { t, locale } = useI18n({ useScope: 'global' });
+const { t, locale }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 
 const boxRef = ref<HTMLElement | null>(null);
 let previouslyFocused: HTMLElement | null = null;
@@ -30,22 +30,22 @@ onUnmounted(() => {
   previouslyFocused?.focus?.();
 });
 
-const avatar = computed(
+const avatar = computed<string>(
   () =>
     proxiedAvatarUrl(props.accountId, props.profile.avatarHdUrl ?? props.profile.avatarUrl) ||
     fallbackAvatar(props.profile.screenName),
 );
 
-const genderLabel = computed(() => {
-  const g = props.profile.gender;
+const genderLabel = computed<string>(() => {
+  const g: string | null = props.profile.gender;
   if (g === 'm') return t('admin.ui.male');
   if (g === 'f') return t('admin.ui.female');
   return g || '-';
 });
 
-const verifiedLabel = computed(() => {
+const verifiedLabel = computed<string | null>(() => {
   if (!props.profile.verified) return null;
-  const type = props.profile.verifiedType;
+  const type: number | null = props.profile.verifiedType;
   if (type === 0) return t('admin.ui.individualVerification');
   if (type === 2 || type === 3) return t('admin.ui.organizationVerification');
   if (type === 220) return t('admin.ui.governmentVerification');
@@ -65,8 +65,12 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
-const education = computed(() => parseJson(props.profile.education).filter(isRecord));
-const workExperience = computed(() => parseJson(props.profile.workExperience).filter(isRecord));
+const education = computed<Record<string, unknown>[]>(() =>
+  parseJson(props.profile.education).filter(isRecord),
+);
+const workExperience = computed<Record<string, unknown>[]>(() =>
+  parseJson(props.profile.workExperience).filter(isRecord),
+);
 
 function fmt(n: number | undefined): string {
   if (n == null) return '-';

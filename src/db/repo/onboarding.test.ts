@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import type { ChatDatabase } from '../index.js';
 import { createTestDatabase } from '../testing.js';
+import type { OnboardingSession } from '../types.js';
 
 describe('OnboardingRepo', () => {
   // Each test gets an isolated schema so onboarding rows never leak between them.
@@ -15,7 +16,7 @@ describe('OnboardingRepo', () => {
   });
 
   test('createSession round-trips and defaults to pending', async () => {
-    const s = await db.onboarding.createSession({
+    const s: Awaited<ReturnType<typeof db.onboarding.createSession>> = await db.onboarding.createSession({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       mode: 'qr',
       label: 'test-acct',
@@ -23,16 +24,24 @@ describe('OnboardingRepo', () => {
     assert.equal(s.status, 'pending');
     assert.equal(s.mode, 'qr');
     assert.equal(s.label, 'test-acct');
-    const fetched = await db.onboarding.getSession(s.id);
+    const fetched: Awaited<ReturnType<typeof db.onboarding.getSession>> = await db.onboarding.getSession(
+      s.id,
+    );
     assert.equal(fetched?.id, s.id);
   });
 
   test('a new owner session supersedes the previous active session', async () => {
-    const first = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
-    const second = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
+    const first: Awaited<ReturnType<typeof db.onboarding.createSession>> = await db.onboarding.createSession({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      mode: 'qr',
+    });
+    const second: Awaited<ReturnType<typeof db.onboarding.createSession>> = await db.onboarding.createSession(
+      { ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' },
+    );
 
     assert.equal((await db.onboarding.getSession(first.id))?.status, 'canceled');
-    const claimed = await db.onboarding.claimNextPending();
+    const claimed: Awaited<ReturnType<typeof db.onboarding.claimNextPending>> =
+      await db.onboarding.claimNextPending();
     assert.equal(claimed?.id, second.id);
     assert.equal(claimed?.status, 'launching');
     assert.ok(claimed?.claimedAt);
@@ -40,20 +49,23 @@ describe('OnboardingRepo', () => {
   });
 
   test('concurrent owner sessions leave only the newest active', async () => {
-    const sessions = await Promise.all([
+    const sessions: [OnboardingSession, OnboardingSession] = await Promise.all([
       db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' }),
       db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'sms', phone: '13800000000' }),
     ]);
 
-    const active = await db.onboarding.listActiveSessions();
+    const active: Awaited<ReturnType<typeof db.onboarding.listActiveSessions>> =
+      await db.onboarding.listActiveSessions();
     assert.equal(active.length, 1);
     assert.ok(sessions.some((session) => session.id === active[0]?.id));
-    const stored = await Promise.all(sessions.map((session) => db.onboarding.getSession(session.id)));
+    const stored: (OnboardingSession | undefined)[] = await Promise.all(
+      sessions.map((session) => db.onboarding.getSession(session.id)),
+    );
     assert.equal(stored.filter((session) => session?.status === 'canceled').length, 1);
   });
 
   test('SMS code relay is stored then cleared on consume', async () => {
-    const s = await db.onboarding.createSession({
+    const s: Awaited<ReturnType<typeof db.onboarding.createSession>> = await db.onboarding.createSession({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       mode: 'sms',
       phone: '13800000000',
@@ -66,25 +78,29 @@ describe('OnboardingRepo', () => {
   });
 
   test('SMS resend can be requested only while awaiting a code', async () => {
-    const sms = await db.onboarding.createSession({
+    const sms: Awaited<ReturnType<typeof db.onboarding.createSession>> = await db.onboarding.createSession({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       mode: 'sms',
       phone: '13800000000',
     });
-    const qr = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
+    const qr: Awaited<ReturnType<typeof db.onboarding.createSession>> = await db.onboarding.createSession({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      mode: 'qr',
+    });
 
     assert.equal(await db.onboarding.requestSmsResend(sms.id), undefined);
     await db.onboarding.update(sms.id, { status: 'awaiting_code' });
     await db.onboarding.update(qr.id, { status: 'awaiting_scan' });
 
-    const requested = await db.onboarding.requestSmsResend(sms.id);
+    const requested: Awaited<ReturnType<typeof db.onboarding.requestSmsResend>> =
+      await db.onboarding.requestSmsResend(sms.id);
     assert.ok(requested?.smsResendRequestedAt);
     assert.equal(requested.status, 'awaiting_code');
     assert.equal(await db.onboarding.requestSmsResend(qr.id), undefined);
   });
 
   test('manual verification action is stored only while awaiting verification', async () => {
-    const s = await db.onboarding.createSession({
+    const s: Awaited<ReturnType<typeof db.onboarding.createSession>> = await db.onboarding.createSession({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       mode: 'sms',
       phone: '13800000000',
@@ -100,40 +116,47 @@ describe('OnboardingRepo', () => {
       verificationPrompt: 'click',
       verificationRequestedAt: 123,
     });
-    const updated = await db.onboarding.setVerificationAction(
-      s.id,
-      '{"type":"click","xRatio":0.5,"yRatio":0.5}',
-    );
+    const updated: Awaited<ReturnType<typeof db.onboarding.setVerificationAction>> =
+      await db.onboarding.setVerificationAction(s.id, '{"type":"click","xRatio":0.5,"yRatio":0.5}');
     assert.equal(updated?.status, 'awaiting_verification');
     assert.equal(updated?.verificationInput, '{"type":"click","xRatio":0.5,"yRatio":0.5}');
     assert.equal(updated?.verificationImage, 'data:image/png;base64,AA==');
   });
 
   test('success update records the resolved account', async () => {
-    const s = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
+    const s: Awaited<ReturnType<typeof db.onboarding.createSession>> = await db.onboarding.createSession({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      mode: 'qr',
+    });
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId: '999',
       profileDir: '/p/999',
     });
     await db.onboarding.update(s.id, { status: 'success', accountId: '999', profileDir: '/p/999' });
-    const done = await db.onboarding.getSession(s.id);
+    const done: Awaited<ReturnType<typeof db.onboarding.getSession>> = await db.onboarding.getSession(s.id);
     assert.equal(done?.status, 'success');
     assert.equal(done?.accountId, '999');
   });
 
   test('canceled sessions are not claimable', async () => {
-    const s = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
+    const s: Awaited<ReturnType<typeof db.onboarding.createSession>> = await db.onboarding.createSession({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      mode: 'qr',
+    });
     await db.onboarding.cancel(s.id);
     assert.equal((await db.onboarding.getSession(s.id))?.status, 'canceled');
     assert.equal(await db.onboarding.claimNextPending(), undefined);
   });
 
   test('expireStale expires in-flight sessions older than the cutoff', async () => {
-    const s = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
+    const s: Awaited<ReturnType<typeof db.onboarding.createSession>> = await db.onboarding.createSession({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      mode: 'qr',
+    });
     // Cutoff far in the future so the just-created row counts as stale.
-    const future = Math.floor(Date.now() / 1000) + 3600;
-    const count = await db.onboarding.expireStale(future);
+    const future: number = Math.floor(Date.now() / 1000) + 3600;
+    const count: number = await db.onboarding.expireStale(future);
     assert.ok(count >= 1);
     assert.equal((await db.onboarding.getSession(s.id))?.status, 'expired');
   });

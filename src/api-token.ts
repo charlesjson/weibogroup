@@ -4,10 +4,10 @@ export const API_TOKEN_SCOPES = ['api:read', 'api:write'] as const;
 export type ApiTokenScope = (typeof API_TOKEN_SCOPES)[number];
 export type ApiTokenStatus = 'active' | 'expired' | 'revoked';
 
-const API_TOKEN_PREFIX = 'wg_ai_';
-const API_TOKEN_RANDOM_BYTES = 32;
-const API_TOKEN_VISIBLE_RANDOM_CHARS = 8;
-const API_TOKEN_PATTERN = /^wg_ai_[A-Za-z0-9_-]{43}$/;
+const API_TOKEN_PREFIX = 'wg_ai_' satisfies string;
+const API_TOKEN_RANDOM_BYTES = 32 satisfies number;
+const API_TOKEN_VISIBLE_RANDOM_CHARS = 8 satisfies number;
+const API_TOKEN_PATTERN: RegExp = /^wg_ai_[A-Za-z0-9_-]{43}$/;
 
 export interface ApiTokenRecord {
   id: number;

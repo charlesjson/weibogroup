@@ -12,8 +12,8 @@ export interface MessageReferenceSegment {
   messageId?: string;
 }
 
-const CITATION_PATTERN = /\[([0-9]+(?:[，,\s|｜]+[0-9]+)*)\]/gu;
-const CITATION_ID_PATTERN = /[0-9]+/gu;
+const CITATION_PATTERN: RegExp = /\[([0-9]+(?:[，,\s|｜]+[0-9]+)*)\]/gu;
+const CITATION_ID_PATTERN: RegExp = /[0-9]+/gu;
 
 export function normalizePublicBaseUrl(value: string): string {
   let url: URL;
@@ -32,7 +32,7 @@ export function normalizePublicBaseUrl(value: string): string {
 }
 
 export function buildPublicMessageUrl(publicBaseUrl: string, reference: MessageReference): string {
-  const url = new URL(normalizePublicBaseUrl(publicBaseUrl));
+  const url: URL = new URL(normalizePublicBaseUrl(publicBaseUrl));
   url.searchParams.set('accountId', reference.accountId);
   url.searchParams.set('groupId', reference.groupId);
   url.searchParams.set('messageId', reference.messageId);
@@ -41,25 +41,25 @@ export function buildPublicMessageUrl(publicBaseUrl: string, reference: MessageR
 
 function appendText(segments: MessageReferenceSegment[], text: string): void {
   if (!text) return;
-  const previous = segments.at(-1);
+  const previous: MessageReferenceSegment | undefined = segments.at(-1);
   if (previous && previous.messageId === undefined) previous.text += text;
   else segments.push({ text });
 }
 
 export function messageReferenceSegments(content: string): MessageReferenceSegment[] {
   const segments: MessageReferenceSegment[] = [];
-  let cursor = 0;
+  let cursor: number = 0;
   for (const citation of content.matchAll(CITATION_PATTERN)) {
-    const full = citation[0];
-    const body = citation[1] ?? '';
-    const start = citation.index;
+    const full: string = citation[0];
+    const body: string = citation[1] ?? '';
+    const start: number = citation.index;
     appendText(segments, content.slice(cursor, start));
-    const ids = [...body.matchAll(CITATION_ID_PATTERN)];
+    const ids: RegExpExecArray[] = [...body.matchAll(CITATION_ID_PATTERN)];
     if (ids.length === 1) {
       segments.push({ text: full, messageId: ids[0]![0] });
     } else {
       appendText(segments, '[');
-      let bodyCursor = 0;
+      let bodyCursor: number = 0;
       for (const id of ids) {
         appendText(segments, body.slice(bodyCursor, id.index));
         segments.push({ text: id[0], messageId: id[0] });
@@ -89,9 +89,9 @@ export function renderMessageReferencesHtml(
 ): string {
   return messageReferenceSegments(content)
     .map((segment): string => {
-      const text = escapeHtml(segment.text);
+      const text: string = escapeHtml(segment.text);
       if (!segment.messageId) return text;
-      const href = buildPublicMessageUrl(publicBaseUrl, { ...scope, messageId: segment.messageId });
+      const href: string = buildPublicMessageUrl(publicBaseUrl, { ...scope, messageId: segment.messageId });
       return `<a href="${escapeHtml(href)}">${text}</a>`;
     })
     .join('');
@@ -115,9 +115,9 @@ export function renderMessageReferencesMarkdown(
     const body: string = citation[1] ?? '';
     const start: number = citation.index ?? 0;
     out += content.slice(cursor, start);
-    const ids = [...body.matchAll(CITATION_ID_PATTERN)];
+    const ids: RegExpExecArray[] = [...body.matchAll(CITATION_ID_PATTERN)];
     if (ids.length === 1) {
-      const id = ids[0]![0];
+      const id: string = ids[0]![0];
       out += `[[${id}]](${buildHref(id)})`;
     } else if (ids.length > 0) {
       out += '[';

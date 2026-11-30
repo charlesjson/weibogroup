@@ -17,13 +17,17 @@ export class HistoryJobService {
   async get(id: number, ownerUserId: string): Promise<HistoryJobRecord> {
     if (!Number.isSafeInteger(id) || id < 1 || id > PG_INTEGER_MAX)
       throw new ApiRequestError('HISTORY_JOB_NOT_FOUND', 'History job not found', 404);
-    const job = await this.db.groups.getHistoryJob(id, ownerUserId);
+    const job: HistoryJobRecord | undefined = await this.db.groups.getHistoryJob(id, ownerUserId);
     if (!job) throw new ApiRequestError('HISTORY_JOB_NOT_FOUND', 'History job not found', 404);
     return job;
   }
 
   async requireGroup(accountId: string, groupId: string, ownerUserId: string) {
-    const group = await this.db.groups.getGroup(accountId, groupId, ownerUserId);
+    const group: Awaited<ReturnType<typeof this.db.groups.getGroup>> = await this.db.groups.getGroup(
+      accountId,
+      groupId,
+      ownerUserId,
+    );
     if (!group) throw new ApiRequestError('GROUP_NOT_FOUND', 'Group not found', 404);
     return group;
   }
@@ -34,7 +38,7 @@ export class HistoryJobService {
   }
 
   async createPages(input: HistoryJobBody, ownerUserId: string) {
-    const job = await this.db.groups.enqueueHistoryJob(
+    const job: HistoryJobRecord | undefined = await this.db.groups.enqueueHistoryJob(
       input.accountId,
       input.groupId,
       input.count ?? 20,
@@ -45,7 +49,7 @@ export class HistoryJobService {
   }
 
   async createBackfill(input: BackfillJobBody, ownerUserId: string) {
-    const job = await this.db.groups.enqueueBackfillJob(
+    const job: HistoryJobRecord | undefined = await this.db.groups.enqueueBackfillJob(
       input.accountId,
       input.groupId,
       {
@@ -63,7 +67,7 @@ export class HistoryJobService {
   }
 
   async control(id: number, ownerUserId: string, action: HistoryAction) {
-    const current = await this.get(id, ownerUserId);
+    const current: HistoryJobRecord = await this.get(id, ownerUserId);
     let job: HistoryJobRecord | undefined;
     if (action === 'pause') {
       if (current.status !== 'queued' && current.status !== 'running')
@@ -76,7 +80,7 @@ export class HistoryJobService {
     } else if (action === 'retry') {
       if (current.status !== 'failed')
         throw new ApiRequestError('HISTORY_JOB_NOT_RETRYABLE', `Cannot retry a ${current.status} job`, 409);
-      const active =
+      const active: HistoryJobRecord | undefined =
         current.jobKind === 'catchup' && current.sessionId !== undefined
           ? await this.db.groups.getActiveCatchupJobForSession(current.sessionId)
           : await this.db.groups.getActiveHistoryJobForKind(

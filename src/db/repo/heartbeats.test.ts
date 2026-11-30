@@ -50,7 +50,8 @@ describe('crawler session status and worker heartbeats', () => {
       countersJson: { job: { auth: 1 }, latest: { ok: 2 }, command: {} },
     });
 
-    const row = await db.heartbeats.getHeartbeat('cfg-heartbeat');
+    const row: Awaited<ReturnType<typeof db.heartbeats.getHeartbeat>> =
+      await db.heartbeats.getHeartbeat('cfg-heartbeat');
     assert.equal(row?.sessionStatus, 'degraded');
     assert.equal(row?.breakerState, 'half-open');
     assert.equal(row?.lastBeatAt, 1_700_000_030);
@@ -62,7 +63,7 @@ describe('crawler session status and worker heartbeats', () => {
   });
 
   test('touchLastRealtimeAt writes realtime timestamp from database time', async () => {
-    const before = await db.groups.currentEpoch();
+    const before: number = await db.groups.currentEpoch();
     await db.heartbeats.upsertHeartbeat({
       workerKey: 'cfg-realtime-touch',
       owner: 'host#1',
@@ -72,16 +73,17 @@ describe('crawler session status and worker heartbeats', () => {
       lastRealtimeAt: 9_999_999_999,
       touchLastRealtimeAt: true,
     });
-    const after = await db.groups.currentEpoch();
+    const after: number = await db.groups.currentEpoch();
 
-    const row = await db.heartbeats.getHeartbeat('cfg-realtime-touch');
+    const row: Awaited<ReturnType<typeof db.heartbeats.getHeartbeat>> =
+      await db.heartbeats.getHeartbeat('cfg-realtime-touch');
     assert.ok(row?.lastRealtimeAt);
     assert.ok(row.lastRealtimeAt >= before);
     assert.ok(row.lastRealtimeAt <= after);
   });
 
   test('touchLastPollOkAt writes poll health timestamp from database time', async () => {
-    const before = await db.groups.currentEpoch();
+    const before: number = await db.groups.currentEpoch();
     await db.heartbeats.upsertHeartbeat({
       workerKey: 'cfg-poll-touch',
       owner: 'host#1',
@@ -91,9 +93,10 @@ describe('crawler session status and worker heartbeats', () => {
       lastPollOkAt: 9_999_999_999,
       touchLastPollOkAt: true,
     });
-    const after = await db.groups.currentEpoch();
+    const after: number = await db.groups.currentEpoch();
 
-    const row = await db.heartbeats.getHeartbeat('cfg-poll-touch');
+    const row: Awaited<ReturnType<typeof db.heartbeats.getHeartbeat>> =
+      await db.heartbeats.getHeartbeat('cfg-poll-touch');
     assert.ok(row?.lastPollOkAt);
     assert.ok(row.lastPollOkAt >= before);
     assert.ok(row.lastPollOkAt <= after);
@@ -103,7 +106,8 @@ describe('crawler session status and worker heartbeats', () => {
     await db.heartbeats.recordExternalRequest('cfg-heartbeat', 1_700_000_000);
     await db.heartbeats.recordExternalRequest('cfg-heartbeat', 1_700_000_001);
 
-    let row = await db.heartbeats.getHeartbeat('cfg-heartbeat');
+    let row: Awaited<ReturnType<typeof db.heartbeats.getHeartbeat>> =
+      await db.heartbeats.getHeartbeat('cfg-heartbeat');
     assert.equal(row?.externalRequestsPending, 2);
     assert.equal(row?.lastBeatAt, 0);
 

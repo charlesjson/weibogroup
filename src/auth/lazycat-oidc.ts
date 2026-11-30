@@ -3,9 +3,9 @@ import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { cookieValue } from './session.js';
 import { safeAuthenticationCallback } from './continuation.js';
 
-export const OIDC_FLOW_COOKIE = 'wg_oidc_flow';
-export const OIDC_LINK_COOKIE = 'wg_oidc_link';
-const MAX_AGE = 600;
+export const OIDC_FLOW_COOKIE = 'wg_oidc_flow' satisfies string;
+export const OIDC_LINK_COOKIE = 'wg_oidc_link' satisfies string;
+const MAX_AGE = 600 satisfies number;
 
 interface Identity {
   issuer: string;
@@ -51,23 +51,29 @@ export class LazycatOidc {
   }
 
   private seal(value: object, purpose: 'flow' | 'link'): string {
-    const payload = Buffer.from(
+    const payload: string = Buffer.from(
       JSON.stringify({ ...value, purpose, expires: Math.floor(Date.now() / 1000) + MAX_AGE }),
     ).toString('base64url');
-    const signature = createHmac('sha256', this.options.clientSecret).update(payload).digest('base64url');
+    const signature: string = createHmac('sha256', this.options.clientSecret)
+      .update(payload)
+      .digest('base64url');
     return `${payload}.${signature}`;
   }
 
   private unseal<T>(value: string | undefined, purpose: 'flow' | 'link'): T | undefined {
     if (!value || value.length > 4096) return undefined;
-    const parts = value.split('.');
+    const parts: string[] = value.split('.');
     if (parts.length !== 2) return undefined;
-    const [payload, signature] = parts;
-    const expected = createHmac('sha256', this.options.clientSecret).update(payload).digest();
-    const supplied = Buffer.from(signature, 'base64url');
+    const [payload, signature]: string[] = parts;
+    const expected: NonSharedBuffer = createHmac('sha256', this.options.clientSecret)
+      .update(payload)
+      .digest();
+    const supplied: Buffer<ArrayBuffer> = Buffer.from(signature, 'base64url');
     if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) return undefined;
     try {
-      const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+      const decoded: T & { purpose: string; expires: number } = JSON.parse(
+        Buffer.from(payload, 'base64url').toString('utf8'),
+      );
       if (decoded.purpose !== purpose) return undefined;
       if (!Number.isInteger(decoded.expires) || decoded.expires <= Date.now() / 1000) return undefined;
       return decoded;
@@ -82,7 +88,7 @@ export class LazycatOidc {
 
   private async discover(): Promise<Discovery> {
     this.discovery ??= (async () => {
-      const response = await fetch(
+      const response: Response = await fetch(
         `${this.options.issuer.replace(/\/$/, '')}/.well-known/openid-configuration`,
         {
           redirect: 'error',
@@ -93,7 +99,7 @@ export class LazycatOidc {
       const document = (await response.json()) as Discovery;
       if (document.issuer !== this.options.issuer) throw new Error('OIDC issuer mismatch');
       for (const endpoint of [document.authorization_endpoint, document.token_endpoint, document.jwks_uri]) {
-        const url = new URL(endpoint);
+        const url: URL = new URL(endpoint);
         if (url.origin !== new URL(this.options.issuer).origin) throw new Error('Unexpected OIDC endpoint');
       }
       this.jwks = createRemoteJWKSet(new URL(document.jwks_uri));
@@ -101,21 +107,21 @@ export class LazycatOidc {
     })();
     try {
       return await this.discovery;
-    } catch (error) {
+    } catch (error: unknown) {
       this.discovery = undefined;
       throw error;
     }
   }
 
   async start(callback: unknown): Promise<{ location: string; cookie: string }> {
-    const discovery = await this.discover();
+    const discovery: Discovery = await this.discover();
     const flow: Flow = {
       state: randomBytes(32).toString('base64url'),
       nonce: randomBytes(32).toString('base64url'),
       verifier: randomBytes(32).toString('base64url'),
       callback: safeAuthenticationCallback(callback),
     };
-    const location = new URL(discovery.authorization_endpoint);
+    const location: URL = new URL(discovery.authorization_endpoint);
     location.search = new URLSearchParams({
       response_type: 'code',
       client_id: this.options.clientId,
@@ -145,8 +151,8 @@ export class LazycatOidc {
       state !== flow.state
     )
       throw new Error('Invalid OIDC state');
-    const discovery = await this.discover();
-    const response = await fetch(discovery.token_endpoint, {
+    const discovery: Discovery = await this.discover();
+    const response: Response = await fetch(discovery.token_endpoint, {
       method: 'POST',
       redirect: 'error',
       signal: AbortSignal.timeout(10000),
@@ -164,13 +170,14 @@ export class LazycatOidc {
     if (!response.ok) throw new Error('OIDC token exchange failed');
     const tokens = (await response.json()) as { id_token?: unknown };
     if (typeof tokens.id_token !== 'string') throw new Error('Missing OIDC identity token');
-    const { payload } = await jwtVerify(tokens.id_token, this.jwks!, {
-      issuer: this.options.issuer,
-      audience: this.options.clientId,
-      algorithms: ['RS256'],
-      requiredClaims: ['sub', 'exp', 'iat'],
-      maxTokenAge: '10m',
-    });
+    const { payload }: { payload: import('jose', { with: { 'resolution-mode': 'import' } }).JWTPayload } =
+      await jwtVerify(tokens.id_token, this.jwks!, {
+        issuer: this.options.issuer,
+        audience: this.options.clientId,
+        algorithms: ['RS256'],
+        requiredClaims: ['sub', 'exp', 'iat'],
+        maxTokenAge: '10m',
+      });
     if (payload.nonce !== flow.nonce || typeof payload.sub !== 'string' || !payload.sub)
       throw new Error('OIDC nonce or subject mismatch');
     if (payload.azp !== undefined && payload.azp !== this.options.clientId)

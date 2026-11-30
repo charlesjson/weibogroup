@@ -13,15 +13,18 @@ export async function resolveBrowserSession(
   request: FastifyRequest,
   db: ChatDatabase,
 ): Promise<ResolvedBrowserSession | undefined> {
-  const token = cookieValue(request.headers.cookie, USER_SESSION_COOKIE);
+  const token: string | undefined = cookieValue(request.headers.cookie, USER_SESSION_COOKIE);
   if (!token) return undefined;
-  const tokenHash = hashSessionToken(token);
-  const user = await db.auth.resolveSession(tokenHash, Math.floor(Date.now() / 1000));
+  const tokenHash: string = hashSessionToken(token);
+  const user: Awaited<ReturnType<typeof db.auth.resolveSession>> = await db.auth.resolveSession(
+    tokenHash,
+    Math.floor(Date.now() / 1000),
+  );
   return user ? { user, tokenHash } : undefined;
 }
 
 function requiresBrowserIdentity(url: string): boolean {
-  const pathname = url.split('?', 1)[0];
+  const pathname: string = url.split('?', 1)[0];
   return (
     pathname.startsWith('/api/ui/') ||
     pathname.startsWith('/api/admin/') ||
@@ -37,13 +40,14 @@ function firstHeader(value: string | string[] | undefined): string | undefined {
 }
 
 export function expectedRequestOrigin(request: FastifyRequest): string | undefined {
-  const protocol =
+  const protocol: string =
     firstHeader(request.headers['x-forwarded-proto'])?.split(',')[0]?.trim() || request.protocol;
-  let host = firstHeader(request.headers['x-forwarded-host'])?.split(',')[0]?.trim() || request.headers.host;
-  const port = firstHeader(request.headers['x-forwarded-port'])?.split(',')[0]?.trim();
+  let host: string | undefined =
+    firstHeader(request.headers['x-forwarded-host'])?.split(',')[0]?.trim() || request.headers.host;
+  const port: string | undefined = firstHeader(request.headers['x-forwarded-port'])?.split(',')[0]?.trim();
   if (!host) return undefined;
-  const hostHasPort = host.startsWith('[') ? host.includes(']:') : /:\d+$/.test(host);
-  const defaultPort = protocol === 'https' ? '443' : '80';
+  const hostHasPort: boolean = host.startsWith('[') ? host.includes(']:') : /:\d+$/.test(host);
+  const defaultPort: '443' | '80' = protocol === 'https' ? '443' : '80';
   if (!hostHasPort && port && port !== defaultPort) host = `${host}:${port}`;
   try {
     return new URL(`${protocol}://${host}`).origin;
@@ -53,8 +57,8 @@ export function expectedRequestOrigin(request: FastifyRequest): string | undefin
 }
 
 export function hasAllowedWebSocketOrigin(request: FastifyRequest): boolean {
-  const origin = request.headers.origin;
-  const expected = expectedRequestOrigin(request);
+  const origin: string | undefined = request.headers.origin;
+  const expected: string | undefined = expectedRequestOrigin(request);
   if (!origin || !expected) return false;
   try {
     return new URL(origin).origin === expected;
@@ -83,7 +87,7 @@ export function registerUserSessionAuthHook(app: FastifyInstance, db: ChatDataba
   app.addHook('onRequest', async (request, reply) => {
     if (!requiresBrowserIdentity(request.url)) return;
     const sessionToken: string | undefined = cookieValue(request.headers.cookie, USER_SESSION_COOKIE);
-    const session = await resolveBrowserSession(request, db);
+    const session: ResolvedBrowserSession | undefined = await resolveBrowserSession(request, db);
     if (!session) {
       rootLogger.warn(
         {

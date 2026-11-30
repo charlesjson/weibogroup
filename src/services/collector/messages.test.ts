@@ -36,9 +36,9 @@ describe('atomic message ingest policy characterization', () => {
 
   test('maps every collector ingest source to the expected alert outbox behavior', async () => {
     for (const [index, entry] of SOURCES.entries()) {
-      const groupId = `group-policy-${index + 1}`;
+      const groupId: string = `group-policy-${index + 1}`;
       await db.groups.upsertGroup('acc-policy', groupId, `Policy Group ${index + 1}`);
-      const result = await persistMessagesAtomically(
+      const result: Awaited<ReturnType<typeof persistMessagesAtomically>> = await persistMessagesAtomically(
         db,
         { accountId: 'acc-policy', id: groupId, name: `Policy Group ${index + 1}` },
         [rawWeiboMessage(`mid-${index + 1}`, 1_000 + index)],
@@ -47,18 +47,22 @@ describe('atomic message ingest policy characterization', () => {
       );
 
       assert.equal(result.saved, 1, `saved count for ${entry.source}`);
-      const claimed = await db.alerts.claimPendingAlertEvents(10);
+      const claimed: Awaited<ReturnType<typeof db.alerts.claimPendingAlertEvents>> =
+        await db.alerts.claimPendingAlertEvents(10);
       assert.equal(claimed.length, 1, `alert_events rows for ${entry.source}`);
       assert.equal(claimed[0]?.messageId, `mid-${index + 1}`);
       assert.equal(claimed[0]?.source, entry.source);
-      const state = await db.groups.getState('acc-policy', groupId);
+      const state: Awaited<ReturnType<typeof db.groups.getState>> = await db.groups.getState(
+        'acc-policy',
+        groupId,
+      );
       assert.equal(Boolean(state.lastPollAt), entry.live, `lastPollAt for ${entry.source}`);
     }
   });
 
   test('silent-bulk policy persists rows non-eligible and skips the outbox', async () => {
     await db.groups.upsertGroup('acc-policy', 'group-bulk', 'Bulk Group');
-    const result = await persistMessagesAtomically(
+    const result: Awaited<ReturnType<typeof persistMessagesAtomically>> = await persistMessagesAtomically(
       db,
       { accountId: 'acc-policy', id: 'group-bulk', name: 'Bulk Group' },
       [rawWeiboMessage('bulk-1', 2000)],
@@ -100,13 +104,17 @@ describe('atomic message ingest policy characterization', () => {
 
   test('FID enrichment is queued once after commit and never for a rolled-back page', async () => {
     const queued: string[] = [];
-    const queue = {
+    const queue: { enqueue(_account: string, _group: string, fid: string): void; drain(): Promise<void> } = {
       enqueue(_account: string, _group: string, fid: string) {
         queued.push(fid);
       },
       async drain() {},
     };
-    const group = { accountId: 'acc-policy', id: 'group-policy', name: 'Policy Group' };
+    const group: { accountId: string; id: string; name: string } = {
+      accountId: 'acc-policy',
+      id: 'group-policy',
+      name: 'Policy Group',
+    };
     await persistMessagesAtomically(
       db,
       group,
@@ -136,12 +144,14 @@ describe('atomic message ingest policy characterization', () => {
   });
 
   test('multi-message persist sequences alert inserts', async () => {
-    const originalTransaction = db.withTransaction.bind(db);
-    let inFlight = 0;
-    let maxInFlight = 0;
+    const originalTransaction: <T>(
+      fn: (repos: Pick<ChatDatabase, 'messages' | 'groups' | 'alerts' | 'quoteRepairs'>) => Promise<T>,
+    ) => Promise<T> = db.withTransaction.bind(db);
+    let inFlight: number = 0;
+    let maxInFlight: number = 0;
     db.withTransaction = (action) =>
       originalTransaction(async (tx) => {
-        const insertAlert = tx.alerts.insertAlertEvent.bind(tx.alerts);
+        const insertAlert: typeof tx.alerts.insertAlertEvent = tx.alerts.insertAlertEvent.bind(tx.alerts);
         tx.alerts.insertAlertEvent = async (input) => {
           inFlight += 1;
           maxInFlight = Math.max(maxInFlight, inFlight);

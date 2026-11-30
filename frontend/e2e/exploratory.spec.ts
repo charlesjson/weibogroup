@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from 'playwright/test';
 import { installMockApi } from './support/mock-api';
 
 function random(seed: number): () => number {
-  let state = seed >>> 0;
+  let state: number = seed >>> 0;
   return () => {
     state = (state * 1_664_525 + 1_013_904_223) >>> 0;
     return state / 0x1_0000_0000;
@@ -10,19 +10,21 @@ function random(seed: number): () => number {
 }
 
 async function interact(control: Locator, valueIndex: number): Promise<string> {
-  const info = await control.evaluate((element) => ({
-    tag: element.tagName.toLowerCase(),
-    type: (element as HTMLInputElement).type || '',
-    text: (element.textContent || '').trim().slice(0, 30),
-    disabled: (element as HTMLButtonElement).disabled,
-  }));
+  const info: { tag: string; type: string; text: string; disabled: boolean } = await control.evaluate(
+    (element) => ({
+      tag: element.tagName.toLowerCase(),
+      type: (element as HTMLInputElement).type || '',
+      text: (element.textContent || '').trim().slice(0, 30),
+      disabled: (element as HTMLButtonElement).disabled,
+    }),
+  );
   if (info.disabled) return `skip disabled ${info.tag} ${info.text}`;
 
   // Every verb gets a short timeout: controls behind an open modal <dialog>
   // are visible but inert, and an unbounded wait there would eat the whole
   // test budget. Failures surface as transient and the monkey moves on.
   if (info.tag === 'select') {
-    const values = await control
+    const values: string[] = await control
       .locator('option:not(:disabled)')
       .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value));
     if (values.length) await control.selectOption(values[valueIndex % values.length], { timeout: 2_000 });
@@ -56,19 +58,21 @@ async function monkey(page: Page, url: string, seed: number, steps: number): Pro
   await page.goto(url);
   await page.waitForLoadState('networkidle');
 
-  const next = random(seed);
-  for (let step = 0; step < steps; step += 1) {
+  const next: () => number = random(seed);
+  for (let step: number = 0; step < steps; step += 1) {
     // A modal <dialog> makes the rest of the page inert; only controls inside
     // it are reachable — mirror that, like a real user would.
-    const openDialog = page.locator('dialog[open]');
-    const scope = (await openDialog.count()) > 0 ? openDialog : page.locator('body');
-    const controls = scope.locator('button:visible, select:visible, input:visible, textarea:visible');
-    const count = await controls.count();
+    const openDialog: Locator = page.locator('dialog[open]');
+    const scope: Locator = (await openDialog.count()) > 0 ? openDialog : page.locator('body');
+    const controls: Locator = scope.locator(
+      'button:visible, select:visible, input:visible, textarea:visible',
+    );
+    const count: number = await controls.count();
     expect(count, `no controls after actions:\n${actions.join('\n')}`).toBeGreaterThan(0);
-    const index = Math.floor(next() * count);
+    const index: number = Math.floor(next() * count);
     try {
       actions.push(`${step + 1}. ${await interact(controls.nth(index), Math.floor(next() * 100))}`);
-    } catch (error) {
+    } catch (error: unknown) {
       // A click can legitimately replace its own component. Detached-element
       // races are retried on the next step; browser/Vue errors remain fatal.
       actions.push(

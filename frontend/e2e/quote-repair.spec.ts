@@ -1,9 +1,9 @@
 import { expect, test } from 'playwright/test';
-import { assertMountedWithoutErrors, installMockApi, messages } from './support/mock-api';
+import { assertMountedWithoutErrors, installMockApi, messages, type MockMessage } from './support/mock-api';
 
 test('background quote repairs update already visible replies without a new message', async ({ page }) => {
-  const api = await installMockApi(page);
-  const rows = [
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
+  const rows: MockMessage[] = [
     messages[0],
     {
       ...messages[1],
@@ -18,10 +18,10 @@ test('background quote repairs update already visible replies without a new mess
     },
   ];
   await page.route('**/api/ui/messages/window?*', (route) => {
-    const newer = new URL(route.request().url()).searchParams.has('afterMessageId');
+    const newer: boolean = new URL(route.request().url()).searchParams.has('afterMessageId');
     return route.fulfill({ json: { messages: newer ? [] : rows } });
   });
-  let batchReads = 0;
+  let batchReads: number = 0;
   await page.route('**/api/ui/messages/batch', (route) => {
     batchReads++;
     expect(route.request().postDataJSON()).toEqual({

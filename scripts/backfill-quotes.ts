@@ -25,14 +25,16 @@ import {
   type QuoteBoundary,
   type QuoteSource,
 } from '../src/weibo/quote-tree.js';
+import type { QueryResult } from 'pg';
 
-const BATCH_SIZE = 500;
-const MEDIA_QUOTE_PLACEHOLDERS_SQL = "'图片', '文件', '视频', '链接', '微博', '表情', '动画表情'";
+const BATCH_SIZE = 500 satisfies number;
+const MEDIA_QUOTE_PLACEHOLDERS_SQL =
+  "'图片', '文件', '视频', '链接', '微博', '表情', '动画表情'" satisfies string;
 const USAGE = `Usage: npm run db:backfill-quotes -- [--account-id ID] [--group-id ID] [--message-id ID]...
 
 Without scope flags every eligible message is scanned. Scope flags may be
 combined; repeat --message-id (or use --message-id=ID) to target several rows.
-`;
+` satisfies string;
 
 interface BackfillScope {
   accountId?: string;
@@ -57,19 +59,21 @@ export function parseArgs(argv: readonly string[]): CliOptions {
   let accountId: string | undefined;
   let groupId: string | undefined;
   const messageIds: string[] = [];
-  let help = false;
+  let help: boolean = false;
 
-  for (let index = 0; index < argv.length; index++) {
-    const argument = argv[index];
+  for (let index: number = 0; index < argv.length; index++) {
+    const argument: string = argv[index];
     if (argument === '--help' || argument === '-h') {
       help = true;
       continue;
     }
 
-    const match = /^(--account-id|--group-id|--message-id)(?:=(.*))?$/u.exec(argument);
+    const match: RegExpExecArray | null = /^(--account-id|--group-id|--message-id)(?:=(.*))?$/u.exec(
+      argument,
+    );
     if (!match) throw new Error(`Unknown argument: ${argument}\n${USAGE}`);
 
-    let value = match[2];
+    let value: string = match[2];
     if (value === undefined) {
       value = argv[++index];
     }
@@ -93,7 +97,7 @@ export function parseArgs(argv: readonly string[]): CliOptions {
 }
 
 function describeScope(scope: BackfillScope): string {
-  const parts = [
+  const parts: string[] = [
     scope.accountId ? `account=${scope.accountId}` : undefined,
     scope.groupId ? `group=${scope.groupId}` : undefined,
     scope.messageIds.length > 0 ? `messageIds=${scope.messageIds.join(',')}` : undefined,
@@ -120,7 +124,7 @@ function sourceQuoteFromRow(row: Pick<SourceRow, 'quote' | 'content'>): ApiQuote
 }
 
 function sourceFromRow(row: SourceRow): QuoteSource {
-  const quote = sourceQuoteFromRow(row);
+  const quote: ApiQuote | null = sourceQuoteFromRow(row);
   return {
     messageId: row.message_id,
     messageTime: row.message_time,
@@ -136,7 +140,7 @@ function sourceFromRow(row: SourceRow): QuoteSource {
 // are numeric strings larger than Number.MAX_SAFE_INTEGER, so plain text
 // comparison is not a valid chronology tie-breaker.
 function messageIdOrderSql(column: string): string {
-  const normalizedNumeric = `coalesce(nullif(ltrim(${column}::text, '0'), ''), '0')`;
+  const normalizedNumeric: string = `coalesce(nullif(ltrim(${column}::text, '0'), ''), '0')`;
   return `CASE
     WHEN ${column}::text <> '' AND translate(${column}::text, '0123456789', '') = ''
     THEN '0:' || lpad(length(${normalizedNumeric})::text, 10, '0') || ':' || ${normalizedNumeric}
@@ -170,7 +174,7 @@ async function findMessageSource(
   `,
     [accountId, groupId, messageId],
   );
-  const row = result.rows[0];
+  const row: SourceRow = result.rows[0];
   return row ? sourceFromRow(row) : undefined;
 }
 
@@ -182,11 +186,11 @@ async function findQuotedMessage(
   quotedSender: string | null,
   before: QuoteBoundary,
 ): Promise<QuoteSource | undefined> {
-  const isPrefix = quotedContent.endsWith('…');
-  const contentValue = isPrefix ? `${escapeLike(quotedContent.slice(0, -1))}%` : quotedContent;
+  const isPrefix: boolean = quotedContent.endsWith('…');
+  const contentValue: string = isPrefix ? `${escapeLike(quotedContent.slice(0, -1))}%` : quotedContent;
   const legacyVisibleText =
-    "regexp_replace(source.content, '^.*」' || chr(10) || '- - - - - - - - - - - - - - -' || chr(10), '', 's')";
-  const contentCondition = isPrefix
+    "regexp_replace(source.content, '^.*」' || chr(10) || '- - - - - - - - - - - - - - -' || chr(10), '', 's')" satisfies string;
+  const contentCondition: string = isPrefix
     ? `(source.content LIKE $3 ESCAPE '\\' OR source.quote->>'text' LIKE $3 ESCAPE '\\' OR (
          source.content LIKE '「%'
          AND ${legacyVisibleText} LIKE $3 ESCAPE '\\'
@@ -196,7 +200,7 @@ async function findQuotedMessage(
          AND ${legacyVisibleText} = $3
        ))`;
   const params: unknown[] = [accountId, groupId, contentValue, before.messageTime ?? 0, before.messageId];
-  const chronologyCondition =
+  const chronologyCondition: string =
     before.messageTime == null
       ? `${messageIdOrderSql('source.message_id')} < ${messageIdOrderSql('$5')}`
       : `(
@@ -206,7 +210,7 @@ async function findQuotedMessage(
           AND ${messageIdOrderSql('source.message_id')} < ${messageIdOrderSql('$5')}
         )
       )`;
-  let query = `
+  let query: string = `
     SELECT source.message_id, source.message_time,
            coalesce(nullif(source.sender_name, ''), nullif(source_user.screen_name, '')) AS sender_name,
            source.sender_uid,
@@ -236,13 +240,13 @@ async function findQuotedMessage(
      LIMIT 20
   `;
   const result = await client.query<SourceRow>(query, params);
-  const matchingRows = result.rows.filter((row) =>
+  const matchingRows: SourceRow[] = result.rows.filter((row) =>
     quoteSourceMatchesContent(sourceFromRow(row), quotedContent),
   );
-  const senderMatch = quotedSender
+  const senderMatch: SourceRow | undefined = quotedSender
     ? matchingRows.find((candidate) => candidate.sender_name === quotedSender)
     : undefined;
-  const row = senderMatch ?? (matchingRows.length === 1 ? matchingRows[0] : undefined);
+  const row: SourceRow | undefined = senderMatch ?? (matchingRows.length === 1 ? matchingRows[0] : undefined);
   return row ? sourceFromRow(row) : undefined;
 }
 
@@ -257,7 +261,7 @@ async function updateQuote(
   },
   nextQuote: unknown,
 ): Promise<boolean> {
-  const result = await client.query(
+  const result: QueryResult = await client.query(
     `UPDATE messages
      SET quote = $1, updated_at = EXTRACT(EPOCH FROM now())::int
     WHERE account_id = $2
@@ -304,16 +308,16 @@ function sourceKey(accountId: string, groupId: string): string {
 
 function addSourceText(index: SourceIndex, text: string | null, source: IndexedSource): void {
   if (!text) return;
-  const values = index.byText.get(text) ?? [];
+  const values: IndexedSource[] = index.byText.get(text) ?? [];
   values.push(source);
   index.byText.set(text, values);
 }
 
 async function loadSourceIndex(client: pg.Client, accountId: string, groupId: string): Promise<SourceIndex> {
-  const key = sourceKey(accountId, groupId);
-  const existing = sourceIndexes.get(key);
+  const key: string = sourceKey(accountId, groupId);
+  const existing: Promise<SourceIndex> | undefined = sourceIndexes.get(key);
   if (existing) return existing;
-  const loading = client
+  const loading: Promise<SourceIndex> = client
     .query<SourceRow>(
       `
     SELECT source.message_id, source.message_time,
@@ -332,7 +336,7 @@ async function loadSourceIndex(client: pg.Client, accountId: string, groupId: st
     .then((result): SourceIndex => {
       const index: SourceIndex = { byId: new Map(), byText: new Map() };
       for (const row of result.rows) {
-        const sourceRow = sourceFromRow(row);
+        const sourceRow: QuoteSource = sourceFromRow(row);
         const source: IndexedSource = {
           accountId,
           groupId,
@@ -353,10 +357,10 @@ function refreshIndexedSourceQuote(
   row: BackfillRow,
   quote: ReturnType<typeof normalizeApiQuote>,
 ): void {
-  const source = index.byId.get(row.message_id);
+  const source: IndexedSource | undefined = index.byId.get(row.message_id);
   if (!source) return;
   for (const [text, sources] of index.byText) {
-    const retained = sources.filter((candidate) => candidate.messageId !== source.messageId);
+    const retained: IndexedSource[] = sources.filter((candidate) => candidate.messageId !== source.messageId);
     if (retained.length === 0) index.byText.delete(text);
     else if (retained.length !== sources.length) index.byText.set(text, retained);
   }
@@ -368,8 +372,8 @@ function refreshIndexedSourceQuote(
 
 function sourcePrecedes(source: QuoteSource, before: QuoteBoundary): boolean {
   if (source.messageId === before.messageId) return false;
-  const sourceTime = source.messageTime ?? 0;
-  const beforeTime = before.messageTime ?? 0;
+  const sourceTime: number = source.messageTime ?? 0;
+  const beforeTime: number = before.messageTime ?? 0;
   return (
     sourceTime < beforeTime ||
     (sourceTime === beforeTime && compareMessageId(source.messageId, before.messageId) < 0)
@@ -381,7 +385,7 @@ function findIndexedSource(
   messageId: string,
   before: QuoteBoundary,
 ): QuoteSource | undefined {
-  const source = index.byId.get(messageId);
+  const source: IndexedSource | undefined = index.byId.get(messageId);
   return source && sourcePrecedes(source, before) ? source : undefined;
 }
 
@@ -391,27 +395,29 @@ function findIndexedQuotedSource(
   quotedSender: string | null,
   before: QuoteBoundary,
 ): QuoteSource | undefined {
-  const prefix = quotedContent.endsWith('…') ? quotedContent.slice(0, -1) : null;
-  const candidates = (
+  const prefix: string | null = quotedContent.endsWith('…') ? quotedContent.slice(0, -1) : null;
+  const candidates: IndexedSource[] = (
     prefix
       ? [...index.byText.entries()]
           .filter(([text]) => text.startsWith(prefix))
           .flatMap(([, sources]) => sources)
       : (index.byText.get(quotedContent) ?? [])
   ).filter((source) => sourcePrecedes(source, before));
-  const unique = new Map(candidates.map((source) => [source.messageId, source]));
-  const ordered = [...unique.values()].sort((a, b) => {
-    const timeDiff = (b.messageTime ?? 0) - (a.messageTime ?? 0);
+  const unique: Map<string, IndexedSource> = new Map(candidates.map((source) => [source.messageId, source]));
+  const ordered: IndexedSource[] = [...unique.values()].sort((a, b) => {
+    const timeDiff: number = (b.messageTime ?? 0) - (a.messageTime ?? 0);
     return timeDiff || compareMessageId(b.messageId, a.messageId);
   });
-  const senderMatch = quotedSender ? ordered.find((source) => source.senderName === quotedSender) : undefined;
+  const senderMatch: IndexedSource | undefined = quotedSender
+    ? ordered.find((source) => source.senderName === quotedSender)
+    : undefined;
   return senderMatch ?? (ordered.length === 1 ? ordered[0] : undefined);
 }
 
 /** Preserve SQL NULL when binding the observed quote for the CAS predicate. */
 function quoteCasValue(quote: unknown, quoteIsSqlNull = quote === null): string | null {
   if (quoteIsSqlNull) return null;
-  const serialized = JSON.stringify(quote);
+  const serialized: string = JSON.stringify(quote);
   return serialized === undefined ? null : serialized;
 }
 
@@ -456,10 +462,10 @@ function buildBatchQuery(
   where.push('is_deleted = 0');
 
   if (cursor) {
-    const cursorAccount = bind(cursor.accountId);
-    const cursorGroup = bind(cursor.groupId);
-    const cursorTime = bind(cursor.messageTime);
-    const cursorMessageId = bind(cursor.messageId);
+    const cursorAccount: string = bind(cursor.accountId);
+    const cursorGroup: string = bind(cursor.groupId);
+    const cursorTime: string = bind(cursor.messageTime);
+    const cursorMessageId: string = bind(cursor.messageId);
     where.push(`(
       (account_id, group_id, coalesce(message_time, 0), ${messageIdOrderSql('message_id')}, message_id)
       > (${cursorAccount}, ${cursorGroup}, ${cursorTime}, ${messageIdOrderSql(cursorMessageId)}, ${cursorMessageId})
@@ -481,31 +487,31 @@ function buildBatchQuery(
 }
 
 async function main(): Promise<void> {
-  const { help, scope } = parseArgs(process.argv.slice(2));
+  const { help, scope }: CliOptions = parseArgs(process.argv.slice(2));
   if (help) {
     console.log(USAGE);
     return;
   }
 
-  const connectionString =
+  const connectionString: string =
     process.env.WEIBO_CHAT_DB_URL ??
     process.env.DATABASE_URL ??
     'postgres://postgres:postgres@localhost:5432/weibogroup';
-  const client = new pg.Client({ connectionString });
+  const client: pg.Client = new pg.Client({ connectionString });
   console.log('backfill scope:', describeScope(scope));
   await client.connect();
   console.log('connected to', connectionString);
 
   try {
-    const column = await client.query(`
+    const column: QueryResult = await client.query(`
       SELECT 1 FROM information_schema.columns
       WHERE table_schema = current_schema() AND table_name = 'messages' AND column_name = 'quote'
     `);
     if (column.rowCount !== 1) throw new Error('messages.quote is missing; run database migrations first');
 
-    let totalUpdated = 0;
-    let totalProcessed = 0;
-    let totalLinked = 0;
+    let totalUpdated: number = 0;
+    let totalProcessed: number = 0;
+    let totalLinked: number = 0;
     let cursor: BackfillCursor | undefined;
 
     for (;;) {
@@ -516,9 +522,9 @@ async function main(): Promise<void> {
       await client.query('BEGIN');
       let rows: BackfillRow[];
       try {
-        const claim = buildBatchQuery(scope, cursor);
+        const claim: ReturnType<typeof buildBatchQuery> = buildBatchQuery(scope, cursor);
         ({ rows } = await client.query<BackfillRow>(claim.text, claim.values));
-      } catch (error) {
+      } catch (error: unknown) {
         await client.query('ROLLBACK').catch(() => undefined);
         throw error;
       }
@@ -531,9 +537,9 @@ async function main(): Promise<void> {
       try {
         for (const row of rows) {
           totalProcessed++;
-          const reparsed = row.content == null ? null : parseQuoteContent(row.content);
-          const stored = normalizeApiQuote(row.quote);
-          const parsed = stored ?? reparsed;
+          const reparsed: ApiQuote | null = row.content == null ? null : parseQuoteContent(row.content);
+          const stored: ApiQuote | null = normalizeApiQuote(row.quote);
+          const parsed: ApiQuote | null = stored ?? reparsed;
           if (!parsed) {
             if (row.quote !== null) {
               if (await updateQuote(client, row, null)) totalUpdated++;
@@ -542,8 +548,8 @@ async function main(): Promise<void> {
           }
 
           if (quoteNeedsResolution(parsed)) {
-            const sourceIndex = await loadSourceIndex(client, row.account_id, row.group_id);
-            const resolved = await resolveQuoteTree(
+            const sourceIndex: SourceIndex = await loadSourceIndex(client, row.account_id, row.group_id);
+            const resolved: Awaited<ReturnType<typeof resolveQuoteTree>> = await resolveQuoteTree(
               parsed,
               {
                 messageId: row.message_id,
@@ -573,12 +579,12 @@ async function main(): Promise<void> {
           }
         }
         await client.query('COMMIT');
-      } catch (error) {
+      } catch (error: unknown) {
         await client.query('ROLLBACK').catch(() => undefined);
         throw error;
       }
 
-      const last = rows.at(-1)!;
+      const last: BackfillRow = rows.at(-1)!;
       cursor = {
         accountId: last.account_id,
         groupId: last.group_id,

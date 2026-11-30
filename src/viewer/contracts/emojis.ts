@@ -1,4 +1,4 @@
-import { defineRouteContract } from './common.js';
+import { defineRouteContract, type RouteContract } from './common.js';
 
 export interface WeiboEmojiParams {
   filename: string;
@@ -25,6 +25,6 @@ export const getWeiboEmojiContract = defineRouteContract({
       404: { type: 'object', properties: { code: { type: 'string' }, error: { type: 'string' } } },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const emojiContracts = [getWeiboEmojiContract] as const;

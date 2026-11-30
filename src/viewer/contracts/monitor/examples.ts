@@ -1,3 +1,4 @@
+import type { RuleWithDestinations } from '../../../db/repo/rules.js';
 export const exampleRule = {
   id: 1,
   platform: 'telegram',
@@ -26,9 +27,16 @@ export const exampleRule = {
   createdAt: 1794355200,
   updatedAt: 1794355200,
   hitCount: 0,
-};
+} satisfies Partial<RuleWithDestinations> & Record<string, unknown>;
 
-export const parameterExamples = {
+export const parameterExamples: {
+  id: string;
+  platform: string;
+  q: string;
+  enabled: string;
+  limit: number;
+  offset: number;
+} = {
   id: '1',
   platform: 'telegram',
   q: 'Example',
@@ -37,7 +45,7 @@ export const parameterExamples = {
   offset: 0,
 };
 
-export const errorExamples = {
+export const errorExamples: { 404: { description: string; example: { code: string; error: string } } } = {
   404: {
     description: 'Unknown rule or one belonging to another owner.',
     example: { code: 'RULE_NOT_FOUND', error: 'Monitor rule not found' },

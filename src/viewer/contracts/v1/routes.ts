@@ -7,7 +7,12 @@ import { collectionAiContracts } from '../collection.js';
 import { notificationDiagnosticContracts } from '../notification-diagnostics.js';
 import type { MessageSearchMode } from '../../../db/types.js';
 import type { AssetResourceKey, MessageResourceKey } from '../../../db/repo/messages.js';
-import { MAX_MESSAGE_CONTENT_LENGTH } from '../../../types.js';
+import {
+  MAX_MESSAGE_CONTENT_LENGTH,
+  type ApiGroup,
+  type ApiMessage,
+  type ApiUserProfile,
+} from '../../../types.js';
 import {
   apiErrorSchema,
   defineAiRouteContract,
@@ -155,9 +160,9 @@ export interface AssetBatchBody {
   keys: AssetResourceKey[];
 }
 
-export const NO_CONTROL_CHARACTERS_PATTERN = '^[^\\u0000-\\u001F\\u007F]*$';
+export const NO_CONTROL_CHARACTERS_PATTERN = '^[^\\u0000-\\u001F\\u007F]*$' satisfies string;
 export const SAFE_IDENTIFIER_PATTERN =
-  '^(?!\\.{1,2}$)(?=[^\\u0000-\\u001F\\u007F]*\\S)[^\\u0000-\\u001F\\u007F]+$';
+  '^(?!\\.{1,2}$)(?=[^\\u0000-\\u001F\\u007F]*\\S)[^\\u0000-\\u001F\\u007F]+$' satisfies string;
 
 const nameLookupSchema = {
   type: 'string',
@@ -293,7 +298,7 @@ export const messageQueryProperties = {
   },
 } as const;
 
-const DEFAULT_MESSAGE_CURSOR_EXAMPLE = Buffer.from(
+const DEFAULT_MESSAGE_CURSOR_EXAMPLE: string = Buffer.from(
   JSON.stringify({
     version: 2,
     position: {
@@ -314,7 +319,7 @@ const DEFAULT_MESSAGE_CURSOR_EXAMPLE = Buffer.from(
   }),
   'utf8',
 ).toString('base64url');
-const DEFAULT_ACCOUNT_CURSOR_EXAMPLE = Buffer.from(
+const DEFAULT_ACCOUNT_CURSOR_EXAMPLE: string = Buffer.from(
   JSON.stringify({
     version: 1,
     resource: 'accounts',
@@ -323,7 +328,7 @@ const DEFAULT_ACCOUNT_CURSOR_EXAMPLE = Buffer.from(
   }),
   'utf8',
 ).toString('base64url');
-const DEFAULT_GROUP_CURSOR_EXAMPLE = Buffer.from(
+const DEFAULT_GROUP_CURSOR_EXAMPLE: string = Buffer.from(
   JSON.stringify({
     version: 1,
     resource: 'groups',
@@ -369,7 +374,18 @@ function parameterExamples(...names: ExampleName[]): Record<string, string | num
   return Object.fromEntries(names.map((name) => [name, exampleValues[name]]));
 }
 
-const accountExample = {
+const accountExample: {
+  accountId: string;
+  label: string;
+  uid: string;
+  screenName: string;
+  avatarUrl: null;
+  enabled: boolean;
+  archivedAt: null;
+  displayOrder: number;
+  groupCount: number;
+  messageCount: number;
+} = {
   accountId: 'account-id',
   label: 'Research account',
   uid: '1234567890',
@@ -397,7 +413,7 @@ const groupExample = {
   active: true,
   openGapCount: 0,
   hasOpenGap: false,
-};
+} satisfies Partial<ApiGroup>;
 const userExample = {
   uid: '1234567890',
   screenName: 'Example user',
@@ -422,7 +438,7 @@ const userExample = {
   verifiedReason: null,
   scrapedAt: 1_751_846_400,
   updatedAt: 1_751_846_400,
-};
+} satisfies Partial<ApiUserProfile>;
 const messageExample = {
   accountId: 'account-id',
   groupId: 'group-id',
@@ -442,7 +458,7 @@ const messageExample = {
   isSystem: false,
   messageKind: 'user',
   assets: [],
-};
+} satisfies Partial<ApiMessage>;
 const searchMessageExample = {
   ...messageExample,
   search: {
@@ -453,7 +469,7 @@ const searchMessageExample = {
     snippet: 'Example archived message',
     highlights: [{ field: 'content', start: 0, end: 7, matchedText: 'Example' }],
   },
-};
+} satisfies Partial<ApiMessage>;
 
 export const listAccountsContract = defineAiRouteContract('listAccounts', {
   method: 'GET',
@@ -497,7 +513,7 @@ export const listAccountsContract = defineAiRouteContract('listAccounts', {
     parameters: { ...parameterExamples('limit'), cursor: DEFAULT_ACCOUNT_CURSOR_EXAMPLE },
     success: { accounts: [accountExample], nextCursor: null },
   },
-});
+}) satisfies RouteContract;
 
 export const listGroupsContract = defineAiRouteContract('listGroups', {
   method: 'GET',
@@ -554,7 +570,7 @@ export const listGroupsContract = defineAiRouteContract('listGroups', {
     },
     success: { groups: [groupExample], nextCursor: null },
   },
-});
+}) satisfies RouteContract;
 
 export const markGroupReadContract = defineAiRouteContract('markGroupRead', {
   method: 'POST',
@@ -602,7 +618,7 @@ export const markGroupReadContract = defineAiRouteContract('markGroupRead', {
       firstUnreadMessageId: null,
     },
   },
-});
+}) satisfies RouteContract;
 
 export const listGroupMembersContract = defineAiRouteContract('listGroupMembers', {
   method: 'GET',
@@ -653,7 +669,7 @@ export const listGroupMembersContract = defineAiRouteContract('listGroupMembers'
     parameters: { ...parameterExamples('accountId', 'groupId', 'limit', 'offset'), q: 'Example' },
     success: { members: [userExample], total: 1 },
   },
-});
+}) satisfies RouteContract;
 
 export const listUsersContract = defineAiRouteContract('listUsers', {
   method: 'GET',
@@ -697,7 +713,7 @@ export const listUsersContract = defineAiRouteContract('listUsers', {
     parameters: { ...parameterExamples('accountId', 'groupId', 'limit', 'offset'), q: 'Example' },
     success: { users: [userExample], total: 1 },
   },
-});
+}) satisfies RouteContract;
 
 export const getUsersBatchContract = defineAiRouteContract('getUsersBatch', {
   method: 'POST',
@@ -736,7 +752,7 @@ export const getUsersBatchContract = defineAiRouteContract('getUsersBatch', {
     },
   },
   examples: { success: { users: [userExample], missingUids: [] } },
-});
+}) satisfies RouteContract;
 
 export const getUserProfileContract = defineAiRouteContract('getUserProfile', {
   method: 'GET',
@@ -771,7 +787,7 @@ export const getUserProfileContract = defineAiRouteContract('getUserProfile', {
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const searchMessagesContract = defineAiRouteContract('searchMessages', {
   method: 'GET',
@@ -826,7 +842,7 @@ export const searchMessagesContract = defineAiRouteContract('searchMessages', {
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const getMessagesBatchContract = defineAiRouteContract('getMessagesBatch', {
   method: 'POST',
@@ -871,7 +887,7 @@ export const getMessagesBatchContract = defineAiRouteContract('getMessagesBatch'
     },
   },
   examples: { success: { messages: [messageExample], missing: [] } },
-});
+}) satisfies RouteContract;
 
 export const getAssetsBatchContract = defineAiRouteContract('getAssetsBatch', {
   method: 'POST',
@@ -910,7 +926,7 @@ export const getAssetsBatchContract = defineAiRouteContract('getAssetsBatch', {
     },
   },
   examples: { success: { assets: [], missing: [] } },
-});
+}) satisfies RouteContract;
 
 export const getMessageContextContract = defineAiRouteContract('getMessageContext', {
   method: 'GET',
@@ -973,7 +989,7 @@ export const getMessageContextContract = defineAiRouteContract('getMessageContex
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const getMessageWindowContract = defineAiRouteContract('getMessageWindow', {
   method: 'GET',
@@ -1032,7 +1048,7 @@ export const getMessageWindowContract = defineAiRouteContract('getMessageWindow'
     ),
     success: { messages: [messageExample] },
   },
-});
+}) satisfies RouteContract;
 
 export const findFirstMessageInRangeContract = defineAiRouteContract('findFirstMessageInRange', {
   method: 'GET',
@@ -1067,7 +1083,7 @@ export const findFirstMessageInRangeContract = defineAiRouteContract('findFirstM
     parameters: parameterExamples('accountId', 'groupId', 'from', 'to'),
     success: { messageId: messageExample.messageId },
   },
-});
+}) satisfies RouteContract;
 
 export const getMessageTimelineContract = defineAiRouteContract('getMessageTimeline', {
   method: 'GET',
@@ -1103,7 +1119,7 @@ export const getMessageTimelineContract = defineAiRouteContract('getMessageTimel
     parameters: parameterExamples('period', 'accountId', 'groupId', 'senderUid', 'q', 'from', 'to'),
     success: { buckets: [{ label: '2026-07-01', count: 42 }] },
   },
-});
+}) satisfies RouteContract;
 
 export const sendGroupMessageContract = defineAiRouteContract('sendGroupMessage', {
   method: 'POST',
@@ -1149,7 +1165,7 @@ export const sendGroupMessageContract = defineAiRouteContract('sendGroupMessage'
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const sendGroupImageContract = defineAiRouteContract('sendGroupImage', {
   method: 'POST',
@@ -1197,7 +1213,7 @@ export const sendGroupImageContract = defineAiRouteContract('sendGroupImage', {
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const sendGroupVideoContract = defineAiRouteContract('sendGroupVideo', {
   method: 'POST',
@@ -1250,7 +1266,7 @@ export const sendGroupVideoContract = defineAiRouteContract('sendGroupVideo', {
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const recallGroupMessageContract = defineAiRouteContract('recallGroupMessage', {
   method: 'POST',
@@ -1295,7 +1311,7 @@ export const recallGroupMessageContract = defineAiRouteContract('recallGroupMess
       },
     },
   },
-});
+}) satisfies RouteContract;
 
 export const getPlatformStatsContract = defineAiRouteContract('getPlatformStats', {
   method: 'GET',
@@ -1321,7 +1337,7 @@ export const getPlatformStatsContract = defineAiRouteContract('getPlatformStats'
     },
   },
   examples: { success: { trackedGroups: 1, totalMessages: 42, scrapedUsers: 10, totalMembers: 12 } },
-});
+}) satisfies RouteContract;
 
 export const listUserMessageStatsContract = defineAiRouteContract('listUserMessageStats', {
   method: 'GET',
@@ -1371,7 +1387,7 @@ export const listUserMessageStatsContract = defineAiRouteContract('listUserMessa
       nextOffset: null,
     },
   },
-});
+}) satisfies RouteContract;
 
 export const getKeywordStatsContract = defineAiRouteContract('getKeywordStats', {
   method: 'GET',
@@ -1406,7 +1422,7 @@ export const getKeywordStatsContract = defineAiRouteContract('getKeywordStats', 
     parameters: parameterExamples('keyword', 'period', 'accountId', 'groupId', 'from', 'to'),
     success: { buckets: [{ label: '2026-07-01', count: 3 }] },
   },
-});
+}) satisfies RouteContract;
 
 export const v1Contracts = [
   listAccountsContract,

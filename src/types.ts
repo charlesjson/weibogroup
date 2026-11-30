@@ -73,7 +73,7 @@ export type RealtimeEvent = GroupUpdateEvent | HistoryJobUpdateEvent | AccountSt
 
 // ── API response shapes (shared subset) ───────────────────────────────────────
 
-export const MAX_MESSAGE_CONTENT_LENGTH = 5000;
+export const MAX_MESSAGE_CONTENT_LENGTH = 5000 satisfies number;
 
 /**
  * Numeric message codes emitted by the Weibo web-im group-chat API.
@@ -107,7 +107,7 @@ export const WEIBO_SUB_TYPES = {
 } as const;
 
 /** Internal title marker used until the fid metadata queue returns a filename. */
-export const WEIBO_AUDIO_FID_MARKER = '__weibo_audio__';
+export const WEIBO_AUDIO_FID_MARKER = '__weibo_audio__' satisfies string;
 
 export type WeiboMessageTypeCode = (typeof WEIBO_MESSAGE_TYPES)[keyof typeof WEIBO_MESSAGE_TYPES];
 export type WeiboSubTypeCode = (typeof WEIBO_SUB_TYPES)[keyof typeof WEIBO_SUB_TYPES];

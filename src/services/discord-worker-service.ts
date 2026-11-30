@@ -4,6 +4,7 @@ import { rootLogger } from '../logger.js';
 import { createPushJobPump, type AlertDeliveryAdapter } from '../notify/delivery.js';
 import { discordProviderFromRow, type DiscordProvider } from './discord/provider.js';
 import { databaseLogTarget } from '../utils/connection-string.js';
+import type { Logger } from 'pino';
 
 interface DiscordConfigCacheEntry {
   id: number;
@@ -23,9 +24,9 @@ type EnabledDiscordConfigRow = Awaited<
 >[number];
 
 export async function startDiscordWorker(): Promise<void> {
-  const config = loadConfig();
-  const db = await ChatDatabase.open(config.databaseUrl);
-  const log = rootLogger.child({ component: 'discord-worker' });
+  const config: ReturnType<typeof loadConfig> = loadConfig();
+  const db: ChatDatabase = await ChatDatabase.open(config.databaseUrl);
+  const log: Logger<never, boolean> = rootLogger.child({ component: 'discord-worker' });
   log.info({ db: databaseLogTarget(config.databaseUrl) }, 'discord worker starting');
 
   const clients = new Map<number, DiscordConfigCacheEntry>();
@@ -35,8 +36,8 @@ export async function startDiscordWorker(): Promise<void> {
   const startingTokenOwners = new Map<string, number>();
   const tokenOwners = new Map<string, number>();
   let configCache = new Map<number, DiscordConfigCacheEntry>();
-  let shuttingDown = false;
-  let refreshingClients = false;
+  let shuttingDown: boolean = false;
+  let refreshingClients: boolean = false;
 
   function configFingerprint(row: EnabledDiscordConfigRow): string {
     return JSON.stringify({
@@ -56,11 +57,12 @@ export async function startDiscordWorker(): Promise<void> {
   async function refreshConfigCache(): Promise<
     Awaited<ReturnType<ChatDatabase['discord']['listEnabledDiscordConfigs']>>
   > {
-    const rows = await db.discord.listEnabledDiscordConfigs();
+    const rows: Awaited<ReturnType<typeof db.discord.listEnabledDiscordConfigs>> =
+      await db.discord.listEnabledDiscordConfigs();
     const next = new Map<number, DiscordConfigCacheEntry>();
     for (const row of rows) {
-      const fingerprint = configFingerprint(row);
-      const existing = configCache.get(row.id);
+      const fingerprint: string = configFingerprint(row);
+      const existing: DiscordConfigCacheEntry | undefined = configCache.get(row.id);
       next.set(
         row.id,
         existing && existing.fingerprint === fingerprint
@@ -79,8 +81,9 @@ export async function startDiscordWorker(): Promise<void> {
   }
 
   async function startClient(row: EnabledDiscordConfigRow): Promise<void> {
-    const fingerprint = configFingerprint(row);
-    const tokenOwner = tokenOwners.get(row.botToken) ?? startingTokenOwners.get(row.botToken);
+    const fingerprint: string = configFingerprint(row);
+    const tokenOwner: number | undefined =
+      tokenOwners.get(row.botToken) ?? startingTokenOwners.get(row.botToken);
     if (tokenOwner != null) {
       log.warn(
         { configId: row.id, ownerConfigId: tokenOwner, label: row.label },
@@ -90,8 +93,8 @@ export async function startDiscordWorker(): Promise<void> {
     }
     if (startingClients.has(row.id)) return;
 
-    const cached = configCache.get(row.id);
-    const provider =
+    const cached: DiscordConfigCacheEntry | undefined = configCache.get(row.id);
+    const provider: DiscordProvider =
       cached?.fingerprint === fingerprint
         ? cached.provider
         : discordProviderFromRow(db, row, config.timezone);
@@ -99,8 +102,8 @@ export async function startDiscordWorker(): Promise<void> {
     startingTokenOwners.set(row.botToken, row.id);
     try {
       await provider.start();
-      const current = configCache.get(row.id);
-      const owner = tokenOwners.get(row.botToken);
+      const current: DiscordConfigCacheEntry | undefined = configCache.get(row.id);
+      const owner: number | undefined = tokenOwners.get(row.botToken);
       if (
         shuttingDown ||
         !current ||
@@ -117,7 +120,7 @@ export async function startDiscordWorker(): Promise<void> {
       clients.set(row.id, { id: row.id, label: row.label, botToken: row.botToken, fingerprint, provider });
       tokenOwners.set(row.botToken, row.id);
       log.info({ configId: row.id, label: row.label }, 'discord worker gateway client started');
-    } catch (error) {
+    } catch (error: unknown) {
       log.error(
         { err: error, configId: row.id, label: row.label },
         'discord worker gateway client failed to start',
@@ -129,7 +132,7 @@ export async function startDiscordWorker(): Promise<void> {
   }
 
   async function stopClient(configId: number): Promise<void> {
-    const entry = clients.get(configId);
+    const entry: DiscordConfigCacheEntry | undefined = clients.get(configId);
     if (!entry) return;
     tokenOwners.delete(entry.botToken);
     await entry.provider.stop?.().catch(() => undefined);
@@ -140,9 +143,9 @@ export async function startDiscordWorker(): Promise<void> {
     if (refreshingClients || shuttingDown) return;
     refreshingClients = true;
     try {
-      const rows = await refreshConfigCache();
+      const rows: Awaited<ReturnType<typeof refreshConfigCache>> = await refreshConfigCache();
       if (shuttingDown) return;
-      const desired = new Map(rows.map((row) => [row.id, configFingerprint(row)]));
+      const desired: Map<number, string> = new Map(rows.map((row) => [row.id, configFingerprint(row)]));
       for (const [configId, entry] of clients) {
         if (desired.get(configId) !== entry.fingerprint) await stopClient(configId);
       }
@@ -159,7 +162,7 @@ export async function startDiscordWorker(): Promise<void> {
   const deliveryAdapter: AlertDeliveryAdapter = {
     platform: 'discord',
     async send(job, alert) {
-      const entry = configCache.get(job.channelConfigId);
+      const entry: DiscordConfigCacheEntry | undefined = configCache.get(job.channelConfigId);
       if (!entry) return { ok: false, permanent: true, description: 'discord config not found or disabled' };
       return entry.provider.sendAlert(
         { platform: 'discord', channelConfigId: job.channelConfigId, chatId: job.targetChat },
@@ -169,7 +172,7 @@ export async function startDiscordWorker(): Promise<void> {
     },
   };
 
-  const pump = createPushJobPump({
+  const pump: ReturnType<typeof createPushJobPump> = createPushJobPump({
     db,
     adapter: deliveryAdapter,
     refresh: refreshConfigCache,
@@ -178,7 +181,7 @@ export async function startDiscordWorker(): Promise<void> {
   });
 
   await refreshClients();
-  const pollerRefreshLoop = setInterval(() => {
+  const pollerRefreshLoop: NodeJS.Timeout = setInterval(() => {
     refreshClients().catch((error: unknown) => {
       log.error(
         { err: error instanceof Error ? error.message : String(error) },
@@ -186,7 +189,7 @@ export async function startDiscordWorker(): Promise<void> {
       );
     });
   }, 10_000);
-  const sendLoop = setInterval(() => {
+  const sendLoop: NodeJS.Timeout = setInterval(() => {
     pump.run().catch((error: unknown) => {
       log.error(
         { err: error instanceof Error ? error.message : String(error) },
@@ -202,7 +205,7 @@ export async function startDiscordWorker(): Promise<void> {
     clearInterval(sendLoop);
     clearInterval(pollerRefreshLoop);
     log.info({ signal }, 'discord worker shutting down');
-    const waitDeadline = Date.now() + 15_000;
+    const waitDeadline: number = Date.now() + 15_000;
     while (pump.isRunning() && Date.now() < waitDeadline) {
       await new Promise((r) => setTimeout(r, 100));
     }

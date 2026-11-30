@@ -5,7 +5,7 @@ import { BOOTSTRAP_OWNER_ID } from '../ownership.js';
 
 describe('AiSummarySchedulesRepo manual trigger recovery', () => {
   test('requeues a same-day trigger after its submitted AI job failed', async () => {
-    const db = await createTestDatabase();
+    const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
     try {
       await db.accounts.upsertAccount({
         ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -13,20 +13,23 @@ describe('AiSummarySchedulesRepo manual trigger recovery', () => {
         profileDir: '/tmp/schedule-retry-account',
       });
       await db.groups.upsertGroup('schedule-retry-account', 'schedule-retry-group', 'Schedule Retry Group');
-      const schedule = await db.aiSummarySchedules.create({
-        ownerUserId: BOOTSTRAP_OWNER_ID,
-        accountId: 'schedule-retry-account',
-        groupId: 'schedule-retry-group',
-        timeZone: 'Asia/Shanghai',
-        scheduledTime: '00:10',
-        nextRunDate: '2099-01-01',
-      });
-      const now = Math.floor(Date.parse('2026-08-10T12:00:00+08:00') / 1000);
-      const first = await db.aiSummarySchedules.triggerForOwner(schedule.id, BOOTSTRAP_OWNER_ID, now);
+      const schedule: Awaited<ReturnType<typeof db.aiSummarySchedules.create>> =
+        await db.aiSummarySchedules.create({
+          ownerUserId: BOOTSTRAP_OWNER_ID,
+          accountId: 'schedule-retry-account',
+          groupId: 'schedule-retry-group',
+          timeZone: 'Asia/Shanghai',
+          scheduledTime: '00:10',
+          nextRunDate: '2099-01-01',
+        });
+      const now: number = Math.floor(Date.parse('2026-08-10T12:00:00+08:00') / 1000);
+      const first: Awaited<ReturnType<typeof db.aiSummarySchedules.triggerForOwner>> =
+        await db.aiSummarySchedules.triggerForOwner(schedule.id, BOOTSTRAP_OWNER_ID, now);
       assert.ok(first);
-      const claimed = await db.aiSummarySchedules.claimRunnableRun(first.id, now);
+      const claimed: Awaited<ReturnType<typeof db.aiSummarySchedules.claimRunnableRun>> =
+        await db.aiSummarySchedules.claimRunnableRun(first.id, now);
       assert.ok(claimed);
-      const job = await db.aiAnalysisJobs.create({
+      const job: Awaited<ReturnType<typeof db.aiAnalysisJobs.create>> = await db.aiAnalysisJobs.create({
         ownerUserId: BOOTSTRAP_OWNER_ID,
         accountId: 'schedule-retry-account',
         groupId: 'schedule-retry-group',
@@ -37,7 +40,9 @@ describe('AiSummarySchedulesRepo manual trigger recovery', () => {
         sampledMessageCount: 1,
         truncated: false,
       });
-      const running = await db.aiAnalysisJobs.claim(job.id);
+      const running: Awaited<ReturnType<typeof db.aiAnalysisJobs.claim>> = await db.aiAnalysisJobs.claim(
+        job.id,
+      );
       assert.ok(running);
       assert.ok(running.claimToken);
       await db.aiAnalysisJobs.fail(
@@ -48,7 +53,8 @@ describe('AiSummarySchedulesRepo manual trigger recovery', () => {
       );
       await db.aiSummarySchedules.markRunSubmitted(first.id, job.id, now);
 
-      const retry = await db.aiSummarySchedules.triggerForOwner(schedule.id, BOOTSTRAP_OWNER_ID, now + 1);
+      const retry: Awaited<ReturnType<typeof db.aiSummarySchedules.triggerForOwner>> =
+        await db.aiSummarySchedules.triggerForOwner(schedule.id, BOOTSTRAP_OWNER_ID, now + 1);
       assert.ok(retry);
       assert.equal(retry.id, first.id);
       assert.equal(retry.status, 'pending');

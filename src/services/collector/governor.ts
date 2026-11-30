@@ -118,10 +118,10 @@ export class AccountSessionGovernor {
   private lastRefillAt: number;
   private breaker: BreakerState = 'closed';
   private status: AccountSessionStatus = 'unknown';
-  private cooldownUntil = 0;
-  private degradedUntil = 0;
-  private rateLimitUntil = 0;
-  private breakerTrips = 0;
+  private cooldownUntil: number = 0;
+  private degradedUntil: number = 0;
+  private rateLimitUntil: number = 0;
+  private breakerTrips: number = 0;
   private recoveryToken: SessionRecoveryToken | undefined;
   private readonly requestTimes: number[] = [];
   private readonly outcomeEvents: Array<{
@@ -189,7 +189,7 @@ export class AccountSessionGovernor {
     this.refreshBreaker();
     if (this.status !== 'degraded' || this.breaker !== 'half-open') return undefined;
 
-    const token = Symbol('session-recovery');
+    const token: ReturnType<typeof Symbol> = Symbol('session-recovery');
     this.recoveryToken = token;
     this.breaker = 'open';
     // Pause acquisition while the browser refresh and profile validation run.
@@ -241,26 +241,26 @@ export class AccountSessionGovernor {
     requestClass: GovernorRequestClass,
     options: { abortOnPause?: boolean; allowWhenNeedsLogin?: boolean; shouldStop?: () => boolean } = {},
   ): Promise<{ waitedMs: number }> {
-    const stopCheck = options.shouldStop ?? this.shouldStop;
-    const abortOnPause = options.abortOnPause ?? false;
-    const allowWhenNeedsLogin = options.allowWhenNeedsLogin ?? false;
+    const stopCheck: (() => boolean) | undefined = options.shouldStop ?? this.shouldStop;
+    const abortOnPause: boolean = options.abortOnPause ?? false;
+    const allowWhenNeedsLogin: boolean = options.allowWhenNeedsLogin ?? false;
     if (stopCheck?.()) throw new GovernorAbortedError();
-    const now = this.clock.now();
+    const now: number = this.clock.now();
     this.requestTimes.push(now);
     this.pruneRequestTimes(now);
     if (this.mode === 'observe') return { waitedMs: 0 };
 
-    let waitedMs = 0;
+    let waitedMs: number = 0;
     for (;;) {
       if (stopCheck?.()) throw new GovernorAbortedError();
       if (abortOnPause && this.shouldPauseBackgroundWork()) {
         throw new GovernorPausedError(this.status, this.breaker);
       }
       this.refill();
-      const delay = this.delayMs(requestClass, allowWhenNeedsLogin);
+      const delay: number = this.delayMs(requestClass, allowWhenNeedsLogin);
       if (delay <= 0) break;
-      const jittered = this.withJitter(delay);
-      const slept = await this.sleepInterruptible(jittered, stopCheck, abortOnPause);
+      const jittered: number = this.withJitter(delay);
+      const slept: number = await this.sleepInterruptible(jittered, stopCheck, abortOnPause);
       waitedMs += slept;
     }
     this.tokens = Math.max(0, this.tokens - 1);
@@ -276,15 +276,15 @@ export class AccountSessionGovernor {
       await this.clock.sleep(ms);
       return ms;
     }
-    const started = this.clock.now();
-    const target = started + Math.max(0, ms);
-    const pollMs = 250;
+    const started: number = this.clock.now();
+    const target: number = started + Math.max(0, ms);
+    const pollMs = 250 satisfies number;
     while (this.clock.now() < target) {
       if (stopCheck?.()) throw new GovernorAbortedError();
       if (abortOnPause && this.shouldPauseBackgroundWork()) {
         throw new GovernorPausedError(this.status, this.breaker);
       }
-      const remaining = target - this.clock.now();
+      const remaining: number = target - this.clock.now();
       if (remaining <= 0) break;
       await this.clock.sleep(Math.min(pollMs, remaining));
     }
@@ -302,14 +302,14 @@ export class AccountSessionGovernor {
     if (this.shouldPauseBackgroundWork()) {
       throw new GovernorPausedError(this.status, this.breaker);
     }
-    const started = this.clock.now();
+    const started: number = this.clock.now();
     await this.acquire(requestClass, { abortOnPause: true });
-    const acquired = this.clock.now();
+    const acquired: number = this.clock.now();
     try {
-      const result = await operation();
+      const result: Awaited<T> = await operation();
       this.recordOutcome(requestClass, 'ok');
       return result;
-    } catch (error) {
+    } catch (error: unknown) {
       this.recordError(requestClass, error, options.malformedIsTransient);
       throw error;
     } finally {
@@ -323,13 +323,14 @@ export class AccountSessionGovernor {
   async executeProbe<T>(operation: () => Promise<T>): Promise<T> {
     await this.acquire('job', { abortOnPause: false, allowWhenNeedsLogin: true });
     try {
-      const result = await operation();
+      const result: Awaited<T> = await operation();
       this.incrementOutcome('job', 'ok');
       this.recordProbeSuccess();
       return result;
-    } catch (error) {
-      const code = error instanceof Error ? (error as { code?: WeiboApiErrorCode }).code : undefined;
-      const outcome = probeOutcomeFromErrorCode(code);
+    } catch (error: unknown) {
+      const code: WeiboApiErrorCode | undefined =
+        error instanceof Error ? (error as { code?: WeiboApiErrorCode }).code : undefined;
+      const outcome: GovernorOutcome = probeOutcomeFromErrorCode(code);
       this.incrementOutcome('job', outcome);
       this.recordProbeFailure(code, outcome);
       throw error;
@@ -357,15 +358,16 @@ export class AccountSessionGovernor {
   }
 
   recordError(requestClass: GovernorRequestClass, error: unknown, malformedIsTransient = false): void {
-    const code = error instanceof Error ? (error as { code?: WeiboApiErrorCode }).code : undefined;
+    const code: WeiboApiErrorCode | undefined =
+      error instanceof Error ? (error as { code?: WeiboApiErrorCode }).code : undefined;
     this.recordOutcome(requestClass, outcomeFromErrorCode(code, malformedIsTransient));
   }
 
   recordExternalRequests(count: number, requestClass: GovernorRequestClass = 'command'): void {
-    const bounded = Math.max(0, Math.min(Math.floor(count), 1000));
+    const bounded: number = Math.max(0, Math.min(Math.floor(count), 1000));
     if (bounded <= 0) return;
-    const now = this.clock.now();
-    for (let i = 0; i < bounded; i++) this.requestTimes.push(now);
+    const now: number = this.clock.now();
+    for (let i: number = 0; i < bounded; i++) this.requestTimes.push(now);
     this.pruneRequestTimes(now);
     this.incrementOutcome(requestClass, 'ok', bounded);
     if (this.mode === 'enforce') {
@@ -451,10 +453,10 @@ export class AccountSessionGovernor {
   }
 
   snapshot(): GovernorSnapshot {
-    const now = this.clock.now();
+    const now: number = this.clock.now();
     this.pruneRequestTimes(now);
     this.pruneHourlyEvents(now);
-    const counters = emptyCounters();
+    const counters: Record<GovernorRequestClass, Partial<Record<GovernorOutcome, number>>> = emptyCounters();
     for (const event of this.outcomeEvents) {
       counters[event.requestClass][event.outcome] =
         (counters[event.requestClass][event.outcome] ?? 0) + event.count;
@@ -484,8 +486,8 @@ export class AccountSessionGovernor {
 
   private openBreaker(): void {
     this.breaker = 'open';
-    const exponent = Math.min(this.breakerTrips, 8);
-    const cooldown = Math.min(this.cooldownBaseMs * 2 ** exponent, this.cooldownMaxMs);
+    const exponent: number = Math.min(this.breakerTrips, 8);
+    const cooldown: number = Math.min(this.cooldownBaseMs * 2 ** exponent, this.cooldownMaxMs);
     this.breakerTrips += 1;
     this.activityEvents.push({
       at: this.clock.now(),
@@ -556,7 +558,7 @@ export class AccountSessionGovernor {
   }
 
   private refill(): void {
-    const now = this.clock.now();
+    const now: number = this.clock.now();
     if (now < this.lastRefillAt) {
       // The clock stepped backward (only possible with an injected wall clock).
       // Re-anchor instead of waiting for the clock to catch up, and cap every
@@ -568,7 +570,7 @@ export class AccountSessionGovernor {
       this.degradedUntil = Math.min(this.degradedUntil, now + this.cooldownBaseMs);
       return;
     }
-    const elapsed = now - this.lastRefillAt;
+    const elapsed: number = now - this.lastRefillAt;
     if (elapsed <= 0) return;
     this.tokens = Math.min(this.capacity, this.tokens + elapsed / this.effectiveRefillIntervalMs(now));
     this.lastRefillAt = now;
@@ -580,31 +582,32 @@ export class AccountSessionGovernor {
       return Math.max(this.cooldownBaseMs, this.cooldownUntil - this.clock.now());
     }
     if (this.breaker === 'open') return Math.max(0, this.cooldownUntil - this.clock.now());
-    const commandHeadroom = this.latestHeadroom > 0 && this.capacity >= 3 ? 1 : 0;
-    const floor =
+    const commandHeadroom: 0 | 1 = this.latestHeadroom > 0 && this.capacity >= 3 ? 1 : 0;
+    const floor: number =
       requestClass === 'latest'
         ? 0
         : requestClass === 'command'
           ? this.latestHeadroom
           : this.latestHeadroom + commandHeadroom;
-    const required = floor + 1;
+    const required: number = floor + 1;
     if (this.tokens >= required) return 0;
     return Math.ceil((required - this.tokens) * this.effectiveRefillIntervalMs(this.clock.now()));
   }
 
   private effectiveRefillIntervalMs(now: number): number {
-    const slowed = now < this.rateLimitUntil || (this.status === 'degraded' && now < this.degradedUntil);
+    const slowed: boolean =
+      now < this.rateLimitUntil || (this.status === 'degraded' && now < this.degradedUntil);
     return this.refillIntervalMs * (slowed ? 2 : 1);
   }
 
   private withJitter(ms: number): number {
     if (this.jitterRatio <= 0) return ms;
-    const factor = 1 + (this.random() * 2 - 1) * this.jitterRatio;
+    const factor: number = 1 + (this.random() * 2 - 1) * this.jitterRatio;
     return Math.max(1, Math.round(ms * factor));
   }
 
   private pruneRequestTimes(now: number): void {
-    const cutoff = now - 60_000;
+    const cutoff: number = now - 60_000;
     while (this.requestTimes.length && this.requestTimes[0] < cutoff) this.requestTimes.shift();
   }
 
@@ -615,7 +618,7 @@ export class AccountSessionGovernor {
 
   private setStatus(status: AccountSessionStatus): void {
     if (this.status === status) return;
-    const previous = this.status;
+    const previous: AccountSessionStatus = this.status;
     this.status = status;
     this.emitEvent('session.status_changed', { previous, sessionStatus: status });
   }
@@ -633,7 +636,7 @@ export class AccountSessionGovernor {
   }
 
   private pruneHourlyEvents(now: number): void {
-    const cutoff = now - 60 * 60 * 1000;
+    const cutoff: number = now - 60 * 60 * 1000;
     while (this.outcomeEvents.length && this.outcomeEvents[0].at < cutoff) this.outcomeEvents.shift();
     while (this.activityEvents.length && this.activityEvents[0].at < cutoff) this.activityEvents.shift();
   }

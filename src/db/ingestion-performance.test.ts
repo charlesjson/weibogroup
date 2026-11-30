@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Pool } from 'pg';
+import type { Pool, QueryResult } from 'pg';
 import { createTestDatabase } from './testing.js';
 import { BOOTSTRAP_OWNER_ID } from './ownership.js';
 import { sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 
 test('outbox reconciliation bounds inspected messages even when no events are missing', async () => {
-  const db = await createTestDatabase();
-  const pool = (db as unknown as { pool: Pool }).pool;
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
+  const pool: Pool = (db as unknown as { pool: Pool }).pool;
   try {
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -25,8 +25,8 @@ test('outbox reconciliation bounds inspected messages even when no events are mi
       SELECT account_id, group_id, message_id, 'latest-poll', '{}', 'done', 1 FROM messages`);
     await pool.query('VACUUM ANALYZE messages');
     await pool.query('ANALYZE alert_events');
-    const original = pool.query.bind(pool);
-    let inspected = 0;
+    const original: typeof pool.query = pool.query.bind(pool);
+    let inspected: number = 0;
     const messageScanTypes = new Set<string>();
     // Inspect the real reconciliation statement, not a hand-written lookalike.
     const visit = (node: Record<string, any>): void => {
@@ -38,7 +38,7 @@ test('outbox reconciliation bounds inspected messages even when no events are mi
     };
     pool.query = (async (query: string, values?: unknown[]) => {
       if (typeof query === 'string' && /INSERT INTO alert_events/.test(query)) {
-        const result = await original(`EXPLAIN (ANALYZE, FORMAT JSON) ${query}`, values);
+        const result: QueryResult = await original(`EXPLAIN (ANALYZE, FORMAT JSON) ${query}`, values);
         visit(result.rows[0]['QUERY PLAN'][0].Plan);
       }
       return original(query, values);
@@ -60,8 +60,8 @@ test('outbox reconciliation bounds inspected messages even when no events are mi
 });
 
 test('partial asset observations do not rewrite unchanged retained metadata', async () => {
-  const db = await createTestDatabase();
-  const pool = (db as unknown as { pool: Pool }).pool;
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
+  const pool: Pool = (db as unknown as { pool: Pool }).pool;
   try {
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -70,16 +70,25 @@ test('partial asset observations do not rewrite unchanged retained metadata', as
     });
     await db.groups.upsertGroup('assets', 'g', 'Assets');
     await db.messages.upsertMessage({ accountId: 'assets', groupId: 'g', messageId: '1', rawJson: {} });
-    const asset = { accountId: 'assets', groupId: 'g', messageId: '1', assetType: 'image', assetKey: 'a' };
+    const asset: {
+      accountId: string;
+      groupId: string;
+      messageId: string;
+      assetType: string;
+      assetKey: string;
+    } = { accountId: 'assets', groupId: 'g', messageId: '1', assetType: 'image', assetKey: 'a' };
     await db.messages.upsertAsset({
       ...asset,
       url: 'https://example.com/a.jpg',
       title: 'image',
       rawJson: { size: 100 },
     });
-    const before = (await pool.query('SELECT xmin::text AS revision FROM message_assets')).rows[0].revision;
+    const before: string = (await pool.query('SELECT xmin::text AS revision FROM message_assets')).rows[0]
+      .revision;
     await db.messages.upsertAsset(asset);
-    const after = (await pool.query('SELECT xmin::text AS revision, url, title FROM message_assets')).rows[0];
+    const after: { revision: string; url: string; title: string } = (
+      await pool.query('SELECT xmin::text AS revision, url, title FROM message_assets')
+    ).rows[0];
     assert.equal(after.revision, before, 'null incoming metadata must not create a new row version/WAL');
     assert.equal(after.title, 'image');
     await db.messages.upsertAsset({ ...asset, title: 'new title' });
@@ -90,7 +99,7 @@ test('partial asset observations do not rewrite unchanged retained metadata', as
 });
 
 test('bounded outbox pages advance, wrap, and recover old eligibility upgrades', async () => {
-  const db = await createTestDatabase();
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
   try {
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -98,7 +107,7 @@ test('bounded outbox pages advance, wrap, and recover old eligibility upgrades',
       profileDir: '/tmp/outbox-sweep',
     });
     await db.groups.upsertGroup('sweep', 'g', 'Sweep');
-    for (let i = 0; i < 8; i++)
+    for (let i: number = 0; i < 8; i++)
       await db.messages.upsertMessage({
         accountId: 'sweep',
         groupId: 'g',
@@ -126,7 +135,7 @@ test('bounded outbox pages advance, wrap, and recover old eligibility upgrades',
 });
 
 test('last successful poll records the statement time, not the transaction start', async () => {
-  const db = await createTestDatabase();
+  const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
   try {
     await db.accounts.upsertAccount({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -134,9 +143,11 @@ test('last successful poll records the statement time, not the transaction start
       profileDir: '/tmp/ingest-clock',
     });
     await db.groups.upsertGroup('clock', 'g', 'Clock');
-    let started = 0;
+    let started: number = 0;
     await db.withTransaction(async (tx) => {
-      const connection = (tx.messages as unknown as { db: NodePgDatabase }).db;
+      const connection: NodePgDatabase<Record<string, never>> = (
+        tx.messages as unknown as { db: NodePgDatabase }
+      ).db;
       started = Number(
         (await connection.execute(sql`SELECT extract(epoch FROM now())::int AS epoch`)).rows[0].epoch,
       );

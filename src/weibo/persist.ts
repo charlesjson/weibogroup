@@ -17,8 +17,9 @@ import { rootLogger } from '../logger.js';
 import type { WeiboMessage } from './api.js';
 import { BoundedOperationalError } from '../utils/error-summary.js';
 import { extractWeiboEmojiFilenames } from './emoji.js';
+import type { Logger } from 'pino';
 
-const log = rootLogger.child({ module: 'persist' });
+const log: Logger<never, boolean> = rootLogger.child({ module: 'persist' });
 
 export interface PersistBatchResult {
   /** Number of messages inserted or updated (0 for unchanged rows). */
@@ -48,7 +49,7 @@ export interface IngestPolicy {
 async function boundedDatabaseWrite<T>(context: string, write: () => Promise<T>): Promise<T> {
   try {
     return await write();
-  } catch (error) {
+  } catch (error: unknown) {
     throw new BoundedOperationalError(context, error);
   }
 }
@@ -71,7 +72,7 @@ export async function persistBatch(
   rawMessages: WeiboMessage[],
   ingest: IngestPolicy = { source: 'unknown', alertEligible: false },
 ): Promise<PersistBatchResult> {
-  let saved = 0;
+  let saved: number = 0;
   const savedMessageIds = new Set<string>();
   const fidOwners = new Map<string, Set<string>>();
   const emojiFilenames = new Set<string>();
@@ -97,7 +98,7 @@ export async function persistBatch(
     let normalized: NormalizedMessage;
     try {
       normalized = normalizeMessage(accountId, groupId, raw);
-    } catch (error) {
+    } catch (error: unknown) {
       log.warn(
         { accountId, groupId, err: error instanceof Error ? error.message : String(error) },
         'skipping un-normalizable message',
@@ -120,7 +121,7 @@ export async function persistBatch(
   for (const normalized of normalizedMessages) {
     normalized.message.source = ingest.source;
     normalized.message.alertEligible = ingest.alertEligible;
-    const write = await boundedDatabaseWrite(
+    const write: { changed: boolean; inserted: boolean } = await boundedDatabaseWrite(
       `persistBatch upsertMessage failed for ${accountId}/${groupId}/${normalized.message.messageId}`,
       () => db.messages.upsertMessage(normalized.message),
     );
@@ -147,11 +148,11 @@ export async function persistBatch(
       );
     }
 
-    const mid = normalized.message.messageId;
+    const mid: string = normalized.message.messageId;
     if (!newestMid || compareMessageId(mid, newestMid) > 0) newestMid = mid;
     if (!oldestMid || compareMessageId(mid, oldestMid) < 0) oldestMid = mid;
 
-    const t = normalized.message.messageTime;
+    const t: number | undefined = normalized.message.messageTime;
     if (typeof t === 'number' && (!lastMessageTime || t > lastMessageTime)) lastMessageTime = t;
 
     for (const fid of normalized.fids) {
@@ -182,7 +183,7 @@ export async function persistBatch(
     } else {
       try {
         await db.messages.resolveQuotesForBatch(accountId, groupId, quoteBatch);
-      } catch (error) {
+      } catch (error: unknown) {
         log.warn(
           { accountId, groupId, err: error instanceof Error ? error.message : String(error) },
           'quote resolution failed for batch',

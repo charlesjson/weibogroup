@@ -1,6 +1,6 @@
-const DEFAULT_CALLBACK = '/';
-const LOGIN_PATH = '/login';
-const CALLBACK_BASE = 'https://weibogroup.invalid';
+const DEFAULT_CALLBACK = '/' satisfies string;
+const LOGIN_PATH = '/login' satisfies string;
+const CALLBACK_BASE = 'https://weibogroup.invalid' satisfies string;
 
 /**
  * Accept only a same-origin path. This value crosses a redirect seam, so it
@@ -9,7 +9,7 @@ const CALLBACK_BASE = 'https://weibogroup.invalid';
  */
 export function safeAuthenticationCallback(value: unknown): string {
   if (typeof value !== 'string') return DEFAULT_CALLBACK;
-  const candidate = value.trim();
+  const candidate: string = value.trim();
   if (!candidate.startsWith('/') || candidate.startsWith('//')) return DEFAULT_CALLBACK;
   if (candidate.includes('\\') || /[\u0000-\u001f\u007f]/u.test(candidate)) return DEFAULT_CALLBACK;
   let parsed: URL;
@@ -25,7 +25,7 @@ export function safeAuthenticationCallback(value: unknown): string {
 }
 
 export function loginLocation(callback: unknown): string {
-  const safeCallback = safeAuthenticationCallback(callback);
-  const params = new URLSearchParams({ callback: safeCallback });
+  const safeCallback: string = safeAuthenticationCallback(callback);
+  const params: URLSearchParams = new URLSearchParams({ callback: safeCallback });
   return `${LOGIN_PATH}?${params.toString()}`;
 }

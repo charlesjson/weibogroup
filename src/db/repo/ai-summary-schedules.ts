@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lt, lte, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
@@ -124,7 +124,7 @@ export class AiSummarySchedulesRepo {
 
   async create(input: CreateAiSummaryScheduleInput): Promise<AiSummarySchedule> {
     return this.db.transaction(async (tx) => {
-      const ownedGroup = await tx
+      const ownedGroup: { accountId: string }[] = await tx
         .select({ accountId: groups.accountId })
         .from(groups)
         .innerJoin(accounts, eq(groups.accountId, accounts.accountId))
@@ -137,9 +137,9 @@ export class AiSummarySchedulesRepo {
         )
         .limit(1);
       if (!ownedGroup[0]) throw new Error('AI summary schedules must reference a group owned by their owner');
-      const promptProfileId = input.promptProfileId ?? null;
+      const promptProfileId: string | null = input.promptProfileId ?? null;
       if (promptProfileId !== null) {
-        const ownedProfile = await tx
+        const ownedProfile: { id: string }[] = await tx
           .select({ id: aiPromptProfiles.id })
           .from(aiPromptProfiles)
           .where(
@@ -161,16 +161,19 @@ export class AiSummarySchedulesRepo {
         promptProfileId,
         createdAt: now,
         updatedAt: now,
-      };
-      const inserted = await tx.insert(aiSummarySchedules).values(row).returning();
-      const created = inserted[0];
+      } satisfies typeof aiSummarySchedules.$inferInsert;
+      const inserted: (typeof aiSummarySchedules.$inferSelect)[] = await tx
+        .insert(aiSummarySchedules)
+        .values(row)
+        .returning();
+      const created: (typeof inserted)[number] = inserted[0];
       if (!created) throw new Error('failed to create AI summary schedule');
       return fromRow(created);
     });
   }
 
   async getForOwner(id: string, ownerUserId: string): Promise<AiSummarySchedule | undefined> {
-    const rows = await this.db
+    const rows: (typeof aiSummarySchedules.$inferSelect)[] = await this.db
       .select()
       .from(aiSummarySchedules)
       .where(and(eq(aiSummarySchedules.id, id), eq(aiSummarySchedules.ownerUserId, ownerUserId)))
@@ -179,7 +182,7 @@ export class AiSummarySchedulesRepo {
   }
 
   async listForOwner(ownerUserId: string): Promise<AiSummarySchedule[]> {
-    const rows = await this.db
+    const rows: (typeof aiSummarySchedules.$inferSelect)[] = await this.db
       .select()
       .from(aiSummarySchedules)
       .where(eq(aiSummarySchedules.ownerUserId, ownerUserId))
@@ -196,7 +199,7 @@ export class AiSummarySchedulesRepo {
     accountId?: string;
     groupId?: string;
   }): Promise<AiSummarySchedule[]> {
-    const rows = await this.db
+    const rows: (typeof aiSummarySchedules.$inferSelect)[] = await this.db
       .select()
       .from(aiSummarySchedules)
       .where(
@@ -220,7 +223,7 @@ export class AiSummarySchedulesRepo {
     input: UpdateAiSummaryScheduleInput,
   ): Promise<AiSummarySchedule | undefined> {
     return this.db.transaction(async (tx) => {
-      const existing = await tx
+      const existing: (typeof aiSummarySchedules.$inferSelect)[] = await tx
         .select()
         .from(aiSummarySchedules)
         .where(and(eq(aiSummarySchedules.id, id), eq(aiSummarySchedules.ownerUserId, ownerUserId)))
@@ -228,7 +231,7 @@ export class AiSummarySchedulesRepo {
         .for('update');
       if (!existing[0]) return undefined;
       if (input.promptProfileId !== undefined && input.promptProfileId !== null) {
-        const ownedProfile = await tx
+        const ownedProfile: { id: string }[] = await tx
           .select({ id: aiPromptProfiles.id })
           .from(aiPromptProfiles)
           .where(
@@ -248,7 +251,7 @@ export class AiSummarySchedulesRepo {
       if (input.prompt !== undefined) changes.prompt = input.prompt;
       if (input.promptProfileId !== undefined) changes.promptProfileId = input.promptProfileId;
       if (input.nextRunDate !== undefined) changes.nextRunDate = input.nextRunDate;
-      const rows = await tx
+      const rows: (typeof aiSummarySchedules.$inferSelect)[] = await tx
         .update(aiSummarySchedules)
         .set(changes)
         .where(and(eq(aiSummarySchedules.id, id), eq(aiSummarySchedules.ownerUserId, ownerUserId)))
@@ -258,7 +261,7 @@ export class AiSummarySchedulesRepo {
   }
 
   async deleteForOwner(id: string, ownerUserId: string): Promise<boolean> {
-    const rows = await this.db
+    const rows: { id: string }[] = await this.db
       .delete(aiSummarySchedules)
       .where(and(eq(aiSummarySchedules.id, id), eq(aiSummarySchedules.ownerUserId, ownerUserId)))
       .returning({ id: aiSummarySchedules.id });
@@ -266,7 +269,7 @@ export class AiSummarySchedulesRepo {
   }
 
   async listEnabled(): Promise<AiSummarySchedule[]> {
-    const rows = await this.db
+    const rows: (typeof aiSummarySchedules.$inferSelect)[] = await this.db
       .select()
       .from(aiSummarySchedules)
       .where(eq(aiSummarySchedules.enabled, 1))
@@ -285,7 +288,7 @@ export class AiSummarySchedulesRepo {
    */
   async claimDueRun(input: DueScheduleRunInput): Promise<AiSummaryScheduleRun | undefined> {
     return this.db.transaction(async (tx): Promise<AiSummaryScheduleRun | undefined> => {
-      const schedules = await tx
+      const schedules: (typeof aiSummarySchedules.$inferSelect)[] = await tx
         .select()
         .from(aiSummarySchedules)
         .where(
@@ -298,7 +301,7 @@ export class AiSummarySchedulesRepo {
         .limit(1)
         .for('update');
       if (!schedules[0]) return undefined;
-      const inserted = await tx
+      const inserted: (typeof aiSummaryScheduleRuns.$inferSelect)[] = await tx
         .insert(aiSummaryScheduleRuns)
         .values({
           id: randomUUID(),
@@ -315,7 +318,7 @@ export class AiSummarySchedulesRepo {
           target: [aiSummaryScheduleRuns.scheduleId, aiSummaryScheduleRuns.runDate],
         })
         .returning();
-      const run = inserted[0];
+      const run: (typeof inserted)[number] = inserted[0];
       // A manual trigger can already have recorded this logical day. Advance
       // the schedule cursor in that case too, otherwise a later catch-up tick
       // would retry the same run date forever.
@@ -339,7 +342,7 @@ export class AiSummarySchedulesRepo {
     now: number,
   ): Promise<AiSummaryScheduleRun | undefined> {
     return this.db.transaction(async (tx): Promise<AiSummaryScheduleRun | undefined> => {
-      const schedules = await tx
+      const schedules: (typeof aiSummarySchedules.$inferSelect)[] = await tx
         .select()
         .from(aiSummarySchedules)
         .where(
@@ -351,10 +354,10 @@ export class AiSummarySchedulesRepo {
         )
         .limit(1)
         .for('update');
-      const schedule = schedules[0];
+      const schedule: (typeof schedules)[number] = schedules[0];
       if (!schedule) return undefined;
-      const local = localScheduleClock(now, schedule.timeZone);
-      const inserted = await tx
+      const local: ReturnType<typeof localScheduleClock> = localScheduleClock(now, schedule.timeZone);
+      const inserted: (typeof aiSummaryScheduleRuns.$inferSelect)[] = await tx
         .insert(aiSummaryScheduleRuns)
         .values({
           id: randomUUID(),
@@ -371,7 +374,19 @@ export class AiSummarySchedulesRepo {
           target: [aiSummaryScheduleRuns.scheduleId, aiSummaryScheduleRuns.runDate],
         })
         .returning();
-      const run =
+      const run: {
+        error: string | null;
+        jobId: string | null;
+        id: string;
+        status: string;
+        attempts: number;
+        createdAt: number;
+        updatedAt: number;
+        scheduleId: string;
+        runDate: string;
+        summaryDate: string;
+        nextAttemptAt: number;
+      } =
         inserted[0] ??
         (
           await tx
@@ -391,7 +406,7 @@ export class AiSummarySchedulesRepo {
         // submitted analysis job reached a terminal failure. Keep the one
         // logical run row (the schedule/date uniqueness fence) but detach the
         // failed job so the scheduler can submit a fresh analysis job.
-        const submittedJob = run.jobId
+        const submittedJob: { status: string } | undefined = run.jobId
           ? (
               await tx
                 .select({ status: aiAnalysisJobs.status })
@@ -401,7 +416,7 @@ export class AiSummarySchedulesRepo {
             )[0]
           : undefined;
         if (!submittedJob || submittedJob.status === 'failed') {
-          const reset = await tx
+          const reset: (typeof aiSummaryScheduleRuns.$inferSelect)[] = await tx
             .update(aiSummaryScheduleRuns)
             .set({
               status: 'pending',
@@ -448,7 +463,10 @@ export class AiSummarySchedulesRepo {
 
   async listRunnableRuns(now: number, limit: number): Promise<RunnableAiSummaryScheduleRun[]> {
     const safeLimit: number = Math.max(1, Math.min(Math.floor(limit), 100));
-    const rows = await this.db
+    const rows: {
+      schedule: typeof aiSummarySchedules.$inferSelect;
+      run: typeof aiSummaryScheduleRuns.$inferSelect;
+    }[] = await this.db
       .select({ schedule: aiSummarySchedules, run: aiSummaryScheduleRuns })
       .from(aiSummaryScheduleRuns)
       .innerJoin(aiSummarySchedules, eq(aiSummaryScheduleRuns.scheduleId, aiSummarySchedules.id))
@@ -472,8 +490,8 @@ export class AiSummarySchedulesRepo {
     const activeScheduleIds = this.db
       .select({ id: aiSummarySchedules.id })
       .from(aiSummarySchedules)
-      .where(eq(aiSummarySchedules.enabled, 1));
-    const rows = await this.db
+      .where(eq(aiSummarySchedules.enabled, 1)) satisfies SQLWrapper;
+    const rows: (typeof aiSummaryScheduleRuns.$inferSelect)[] = await this.db
       .update(aiSummaryScheduleRuns)
       .set({
         status: 'running',
@@ -531,7 +549,7 @@ export class AiSummarySchedulesRepo {
   }
 
   async requeueStaleRuns(staleBefore: number, now: number): Promise<number> {
-    const rows = await this.db
+    const rows: { id: string }[] = await this.db
       .update(aiSummaryScheduleRuns)
       .set({
         status: 'pending',
@@ -556,7 +574,7 @@ export class AiSummarySchedulesRepo {
     limit: number,
   ): Promise<RecoverableAiSummaryScheduleJob[]> {
     const safeLimit: number = Math.max(1, Math.min(Math.floor(limit), 100));
-    const rows = await this.db
+    const rows: { jobId: string; ownerUserId: string }[] = await this.db
       .select({
         jobId: aiAnalysisJobs.id,
         ownerUserId: aiAnalysisJobs.ownerUserId,
@@ -597,7 +615,21 @@ export class AiSummarySchedulesRepo {
   }
 
   async getRunForOwner(id: string, ownerUserId: string): Promise<AiSummaryScheduleRun | undefined> {
-    const rows = await this.db
+    const rows: {
+      run: {
+        id: string;
+        scheduleId: string;
+        runDate: string;
+        summaryDate: string;
+        status: string;
+        jobId: string | null;
+        attempts: number;
+        nextAttemptAt: number;
+        error: string | null;
+        createdAt: number;
+        updatedAt: number;
+      };
+    }[] = await this.db
       .select({ run: aiSummaryScheduleRuns })
       .from(aiSummaryScheduleRuns)
       .innerJoin(aiSummarySchedules, eq(aiSummaryScheduleRuns.scheduleId, aiSummarySchedules.id))
@@ -612,7 +644,21 @@ export class AiSummarySchedulesRepo {
     limit: number,
   ): Promise<AiSummaryScheduleRun[]> {
     const safeLimit: number = Math.max(1, Math.min(Math.floor(limit), 100));
-    const rows = await this.db
+    const rows: {
+      run: {
+        id: string;
+        scheduleId: string;
+        runDate: string;
+        summaryDate: string;
+        status: string;
+        jobId: string | null;
+        attempts: number;
+        nextAttemptAt: number;
+        error: string | null;
+        createdAt: number;
+        updatedAt: number;
+      };
+    }[] = await this.db
       .select({ run: aiSummaryScheduleRuns })
       .from(aiSummaryScheduleRuns)
       .innerJoin(aiSummarySchedules, eq(aiSummaryScheduleRuns.scheduleId, aiSummarySchedules.id))

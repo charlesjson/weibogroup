@@ -24,8 +24,8 @@ export class EmbeddingProviderError extends Error {
 }
 
 function embeddingsEndpoint(baseUrl: string): URL {
-  const url = new URL(baseUrl);
-  const normalizedPath = url.pathname.replace(/\/+$/, '');
+  const url: URL = new URL(baseUrl);
+  const normalizedPath: string = url.pathname.replace(/\/+$/, '');
   url.pathname = normalizedPath.endsWith('/embeddings')
     ? normalizedPath
     : `${normalizedPath}/embeddings`.replace(/^\/+/, '/');
@@ -38,7 +38,7 @@ function parseEmbedding(value: unknown, dimensions: number, index: number): numb
       `embedding ${index} has ${Array.isArray(value) ? value.length : 'invalid'} dimensions; expected ${dimensions}`,
     );
   }
-  const embedding = value.map((entry) => (typeof entry === 'number' ? entry : Number.NaN));
+  const embedding: number[] = value.map((entry) => (typeof entry === 'number' ? entry : Number.NaN));
   if (!embedding.every(Number.isFinite)) {
     throw new EmbeddingProviderError(`embedding ${index} contains a non-finite value`);
   }
@@ -78,15 +78,15 @@ export class OpenAiEmbeddingClient implements EmbeddingProvider {
         }),
         signal: AbortSignal.timeout(this.options.timeoutMs),
       });
-    } catch (error) {
+    } catch (error: unknown) {
       throw new EmbeddingProviderError(
         `embedding request failed: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
 
-    const text = await response.text();
+    const text: string = await response.text();
     if (!response.ok) {
-      const detail = text.replace(/\s+/g, ' ').trim().slice(0, 300);
+      const detail: string = text.replace(/\s+/g, ' ').trim().slice(0, 300);
       throw new EmbeddingProviderError(
         `embedding provider returned HTTP ${response.status}${detail ? `: ${detail}` : ''}`,
         response.status,

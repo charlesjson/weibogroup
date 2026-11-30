@@ -2,13 +2,13 @@ import { randomInt } from 'node:crypto';
 import type { ChatDatabase } from '../db/index.js';
 import { isPermissionLevel, type PermissionLevel } from '../db/repo/whitelist.js';
 
-const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789' satisfies string;
 const LEVEL_RANK: Record<PermissionLevel, number> = { viewer: 1, admin: 2, owner: 3 };
-const DEFAULT_AUTH_CODE_TTL_SECONDS = 24 * 60 * 60;
+const DEFAULT_AUTH_CODE_TTL_SECONDS: number = 24 * 60 * 60;
 
 export function generateAuthCode(length = 8): string {
-  let out = '';
-  for (let i = 0; i < length; i += 1) out += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
+  let out: string = '';
+  for (let i: number = 0; i < length; i += 1) out += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
   return out;
 }
 
@@ -44,19 +44,19 @@ export async function issueAuthCode(
     createdBy?: string;
   },
 ): Promise<{ id: number; code: string; level: string; expiresAt: number }> {
-  const now = Math.floor(Date.now() / 1000);
-  const requestedExpiresAt = Math.floor(Number(input.expiresAt));
-  const expiresAt =
+  const now: number = Math.floor(Date.now() / 1000);
+  const requestedExpiresAt: number = Math.floor(Number(input.expiresAt));
+  const expiresAt: number =
     Number.isFinite(requestedExpiresAt) && requestedExpiresAt > now
       ? requestedExpiresAt
       : now + DEFAULT_AUTH_CODE_TTL_SECONDS;
   const level: PermissionLevel = isPermissionLevel(input.level) ? input.level : 'admin';
-  const requestedMaxUses = Math.floor(Number(input.maxUses ?? 1));
-  const maxUses = Number.isFinite(requestedMaxUses) && requestedMaxUses > 0 ? requestedMaxUses : 1;
-  for (let attempts = 0; attempts < 5; attempts += 1) {
-    const code = generateAuthCode();
+  const requestedMaxUses: number = Math.floor(Number(input.maxUses ?? 1));
+  const maxUses: number = Number.isFinite(requestedMaxUses) && requestedMaxUses > 0 ? requestedMaxUses : 1;
+  for (let attempts: number = 0; attempts < 5; attempts += 1) {
+    const code: string = generateAuthCode();
     try {
-      const row = await db.whitelist.createAuthCode({
+      const row: Awaited<ReturnType<typeof db.whitelist.createAuthCode>> = await db.whitelist.createAuthCode({
         ownerUserId: input.ownerUserId,
         code,
         level,
@@ -66,7 +66,7 @@ export async function issueAuthCode(
         createdBy: input.createdBy ?? 'admin',
       });
       return { id: row.id, code, level: row.level, expiresAt: row.expiresAt };
-    } catch (error) {
+    } catch (error: unknown) {
       if (attempts === 4) throw error;
     }
   }
@@ -91,12 +91,16 @@ export async function redeemAuthCode(
   | { ok: true; level: PermissionLevel; grantId: number; authCodeId: number }
   | { ok: false; reason: 'invalid' | 'expired' }
 > {
-  const code = normalizeAuthCode(input.code);
-  const now = Math.floor(Date.now() / 1000);
-  const codeRow = await db.whitelist.redeemAuthCode(code, now, input.ownerUserId);
+  const code: string = normalizeAuthCode(input.code);
+  const now: number = Math.floor(Date.now() / 1000);
+  const codeRow: Awaited<ReturnType<typeof db.whitelist.redeemAuthCode>> = await db.whitelist.redeemAuthCode(
+    code,
+    now,
+    input.ownerUserId,
+  );
   if (!codeRow) return { ok: false, reason: 'invalid' };
   const level: PermissionLevel = isPermissionLevel(codeRow.level) ? codeRow.level : 'viewer';
-  const grant = await db.whitelist.upsertGrant({
+  const grant: Awaited<ReturnType<typeof db.whitelist.upsertGrant>> = await db.whitelist.upsertGrant({
     ownerUserId: codeRow.ownerUserId,
     platform: input.platform,
     channelConfigId: input.channelConfigId,
@@ -135,7 +139,8 @@ export async function getPermission(
     write?: boolean;
   },
 ): Promise<PermissionLevel | undefined> {
-  const rows = await db.whitelist.findEnabledGrants(scope);
+  const rows: Awaited<ReturnType<typeof db.whitelist.findEnabledGrants>> =
+    await db.whitelist.findEnabledGrants(scope);
   const levels: PermissionLevel[] = [];
   for (const row of rows) {
     const level: PermissionLevel = isPermissionLevel(row.level) ? row.level : 'viewer';

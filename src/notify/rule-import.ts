@@ -1,7 +1,7 @@
 import type { ChatDatabase } from '../db/index.js';
 import type { MatchType as RuleMatchType } from '../db/repo/rules.js';
 import type { IngestSource } from './ingest-sources.js';
-import { parseRuleDraft, normalizeRuleDraft } from './rule-intake.js';
+import { parseRuleDraft, normalizeRuleDraft, type RuleDraft } from './rule-intake.js';
 
 export interface RuleImportValidation {
   index: number;
@@ -33,17 +33,19 @@ export async function validateImportRows(
   const targetsById = new Map<number, ReturnType<typeof db.targets.getTarget>>();
   const targetsByAddress = new Map<string, ReturnType<typeof db.targets.listTargets>>();
   const sourceAccounts = new Map<string, ReturnType<typeof db.accounts.getAccount>>();
-  for (let index = 0; index < rows.length; index += 1) {
-    const row = rows[index] || {};
-    const platform = String(row.platform || 'telegram');
-    const channelConfigId = Number(row.channelConfigId ?? row.channelId ?? 0);
-    const requestedTargetId = Number(row.targetId ?? 0);
-    const chatId = String(row.chatId || '').trim();
+  for (let index: number = 0; index < rows.length; index += 1) {
+    const row: Record<string, unknown> = rows[index] || {};
+    const platform: string = String(row.platform || 'telegram');
+    const channelConfigId: number = Number(row.channelConfigId ?? row.channelId ?? 0);
+    const requestedTargetId: number = Number(row.targetId ?? 0);
+    const chatId: string = String(row.chatId || '').trim();
     // Field validation is the intake module's job; this function only owns row
     // addressing (platform / channel / target resolution). Invalid rows still
     // render a lenient draft so the preview table has values to show.
-    const parsed = parseRuleDraft(row as Record<string, unknown>, { requireKeywords: true });
-    const draft = parsed.ok ? parsed.value : normalizeRuleDraft(row as Record<string, unknown>);
+    const parsed: ReturnType<typeof parseRuleDraft> = parseRuleDraft(row as Record<string, unknown>, {
+      requireKeywords: true,
+    });
+    const draft: RuleDraft = parsed.ok ? parsed.value : normalizeRuleDraft(row as Record<string, unknown>);
     const result: RuleImportValidation = {
       index,
       ok: false,
@@ -70,31 +72,59 @@ export async function validateImportRows(
     else if (!requestedTargetId && !chatId) result.error = '缺少 targetId 或 chatId';
     else if (!parsed.ok) result.error = parsed.error;
     if (!result.error && result.targetId) {
-      let pending = targetsById.get(result.targetId);
+      let pending: ReturnType<typeof targetsById.get> = targetsById.get(result.targetId);
       if (!pending) {
         pending = db.targets.getTarget(result.targetId, ownerUserId);
         targetsById.set(result.targetId, pending);
       }
-      const target = await pending;
+      const target:
+        | {
+            ownerUserId: string;
+            enabled: number;
+            username: string;
+            id: number;
+            channelConfigId: number;
+            platform: string;
+            createdAt: number;
+            updatedAt: number;
+            source: string;
+            chatId: string;
+            chatType: string;
+            displayName: string;
+          }
+        | undefined = await pending;
       if (!target || target.platform !== platform || target.channelConfigId !== channelConfigId) {
         result.error = '推送目标不属于指定的平台和渠道';
       }
     }
     if (!result.error && !result.targetId) {
-      const key = JSON.stringify([platform, channelConfigId, chatId]);
-      let pending = targetsByAddress.get(key);
+      const key: string = JSON.stringify([platform, channelConfigId, chatId]);
+      let pending: ReturnType<typeof targetsByAddress.get> = targetsByAddress.get(key);
       if (!pending) {
         pending = db.targets.listTargets({ ownerUserId, platform, channelConfigId, q: chatId });
         targetsByAddress.set(key, pending);
       }
-      const targets = await pending;
-      const target = targets.find((entry) => entry.chatId === chatId);
+      const targets: {
+        ownerUserId: string;
+        enabled: number;
+        username: string;
+        id: number;
+        channelConfigId: number;
+        platform: string;
+        createdAt: number;
+        updatedAt: number;
+        source: string;
+        chatId: string;
+        chatType: string;
+        displayName: string;
+      }[] = await pending;
+      const target: (typeof targets)[number] | undefined = targets.find((entry) => entry.chatId === chatId);
       if (!target) result.error = '未找到匹配的推送目标';
       else result.targetId = target.id;
     }
     if (!result.error)
       for (const accountId of result.sourceAccounts) {
-        let pending = sourceAccounts.get(accountId);
+        let pending: Promise<Record<string, unknown> | undefined> | undefined = sourceAccounts.get(accountId);
         if (!pending) {
           pending = db.accounts.getAccount(accountId, ownerUserId);
           sourceAccounts.set(accountId, pending);

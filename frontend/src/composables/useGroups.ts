@@ -17,7 +17,7 @@ export function useGroups(): GroupsComposable {
     // A socket ready frame can arrive during initial selection. Both callers
     // must see the loaded directory before choosing an active group.
     if (pending?.accountId === accountId) return pending.request;
-    const request = listAccountGroups(accountId)
+    const request: Promise<void> = listAccountGroups(accountId)
       .then((result) => {
         if (pending?.request === request) groups.value = result;
       })
@@ -46,7 +46,7 @@ export function useGroups(): GroupsComposable {
         accountId,
         groups.value.map((group) => group.groupId),
       );
-    } catch (error) {
+    } catch (error: unknown) {
       groups.value = previous;
       throw error;
     }

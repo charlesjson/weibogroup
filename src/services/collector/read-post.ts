@@ -1,4 +1,4 @@
-import type { BrowserContext, Page } from 'playwright';
+import type { BrowserContext, Page, APIResponse, JSHandle } from 'playwright';
 import type { PostReadsRepo } from '../../db/repo/post-reads.js';
 import { isRecord } from '../../utils/helpers.js';
 import { postBid, resolvePostTarget, statusBody, statusMid, type PostRead } from '../../weibo/post.js';
@@ -7,12 +7,12 @@ import type { AccountSessionGovernor } from './governor.js';
 type Pace = <T>(op: () => Promise<T>) => Promise<T>;
 
 function remaining(deadline: number, cap = 8000): number {
-  const ms = deadline - Date.now();
+  const ms: number = deadline - Date.now();
   if (ms <= 0) throw new Error('POST_READ_TIMEOUT');
   return Math.max(1, Math.min(ms, cap));
 }
 async function jsonFrom(context: BrowserContext, url: string, deadline: number): Promise<unknown> {
-  const response = await context.request.get(url, {
+  const response: Awaited<ReturnType<typeof context.request.get>> = await context.request.get(url, {
     maxRedirects: 0,
     timeout: remaining(deadline),
     headers: { accept: 'application/json', referer: 'https://weibo.com/' },
@@ -30,13 +30,13 @@ async function expand(
   pace: Pace,
   depth = 0,
 ): Promise<void> {
-  const mid = statusMid(raw);
+  const mid: string | undefined = statusMid(raw);
   if (!mid || depth > 3) return;
   if (
     (raw.isLongText || raw.is_long_text || raw.truncated) &&
     !(isRecord(raw.longText) && raw.longText.longTextContent)
   ) {
-    const result = await pace(() =>
+    const result: unknown = await pace(() =>
       jsonFrom(context, 'https://weibo.com/ajax/statuses/longtext?id=' + mid, deadline),
     ).catch(() => undefined);
     if (
@@ -53,16 +53,16 @@ async function expand(
 // Read only the main post. Feed/timeline cards, recommendations, and the
 // quoted post's own text cannot act as evidence for the outer post.
 async function renderedStatus(page: Page, mid: string, deadline: number): Promise<unknown> {
-  const url = 'https://m.weibo.cn/detail/' + mid;
+  const url: string = 'https://m.weibo.cn/detail/' + mid;
   await page.routeWebSocket('**/*', (socket) => socket.close());
   await page.addInitScript(() => {
     window.open = () => null;
   });
   await page.route('**/*', async (route) => {
-    const req = route.request(),
-      dest = new URL(req.url());
-    const staticHost = dest.hostname === 'h5.sinaimg.cn' || dest.hostname === 'h5.sinaimg.com';
-    const allow =
+    const req: ReturnType<typeof route.request> = route.request(),
+      dest: URL = new URL(req.url());
+    const staticHost: boolean = dest.hostname === 'h5.sinaimg.cn' || dest.hostname === 'h5.sinaimg.com';
+    const allow: boolean =
       dest.protocol === 'https:' &&
       !dest.port &&
       !dest.username &&
@@ -77,7 +77,7 @@ async function renderedStatus(page: Page, mid: string, deadline: number): Promis
       return;
     }
     // Page routes do not intercept a redirected request a second time.
-    const response = await Promise.resolve()
+    const response: APIResponse | undefined = await Promise.resolve()
       .then(() => route.fetch({ maxRedirects: 0, timeout: remaining(deadline) }))
       .catch(() => undefined);
     try {
@@ -90,17 +90,17 @@ async function renderedStatus(page: Page, mid: string, deadline: number): Promis
     }
   });
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: remaining(deadline) });
-  const handle = await page.waitForFunction(
+  const handle: JSHandle<false | Record<string, unknown>> = await page.waitForFunction(
     (id) => {
       const win = window as Window & { $render_data?: Array<{ status?: Record<string, unknown> }> };
-      const embedded = win.$render_data?.find(
+      const embedded: Record<string, unknown> | undefined = win.$render_data?.find(
         (item) => String(item.status?.idstr ?? item.status?.mid ?? item.status?.id) === id,
       )?.status;
       if (embedded) return embedded;
-      const card = document.querySelector(
+      const card: Element | null = document.querySelector(
         'article .weibo-main, .weibo-detail .weibo-main, .card.m-panel.card9 .weibo-main',
       );
-      const body = card?.querySelector('.weibo-og .weibo-text');
+      const body: Element | null | undefined = card?.querySelector('.weibo-og .weibo-text');
       if (!card || !body || document.querySelectorAll('.weibo-main').length !== 1) return false;
       const linked = card.querySelector<HTMLAnchorElement>('a.time, a.weibo-time');
       if (!linked || !['/status/' + id, '/detail/' + id].includes(new URL(linked.href).pathname))
@@ -130,12 +130,16 @@ export async function readLivePost(
   deadline: number,
   pace: Pace,
 ): Promise<PostRead> {
-  const target = await resolvePostTarget(input, deadline, (url, init) => pace(() => fetch(url, init)));
-  const mid = target.mid!;
-  const direct = await pace(() =>
+  const target: Awaited<ReturnType<typeof resolvePostTarget>> = await resolvePostTarget(
+    input,
+    deadline,
+    (url, init) => pace(() => fetch(url, init)),
+  );
+  const mid: string = target.mid!;
+  const direct: unknown = await pace(() =>
     jsonFrom(context, 'https://weibo.com/ajax/statuses/show?id=' + postBid(mid), deadline),
   ).catch(() => undefined);
-  let found = statusBody(direct, mid);
+  let found: ReturnType<typeof statusBody> = statusBody(direct, mid);
   if (found && isRecord(direct)) {
     await expand(context, direct, deadline, pace);
     found = statusBody(direct, mid);
@@ -146,11 +150,11 @@ export async function readLivePost(
   try {
     remaining(deadline);
     page = await context.newPage();
-    const activePage = page;
-    const raw = await pace(() => renderedStatus(activePage, mid, deadline));
+    const activePage: Page = page;
+    const raw: unknown = await pace(() => renderedStatus(activePage, mid, deadline));
     if (isRecord(raw) && statusMid(raw) === mid) {
       await expand(context, raw, deadline, pace);
-      const rendered = statusBody(raw, mid);
+      const rendered: ReturnType<typeof statusBody> = statusBody(raw, mid);
       if (rendered && (rendered.complete || !found || rendered.text.length >= found.text.length))
         return {
           post: rendered,
@@ -183,18 +187,18 @@ export async function runPostRead(
   owner: string,
   governor: AccountSessionGovernor,
 ): Promise<'idle' | 'processed'> {
-  const job = await repo.claim(account, owner);
+  const job: Awaited<ReturnType<typeof repo.claim>> = await repo.claim(account, owner);
   if (!job) return 'idle';
   let result: PostRead | null = null,
     error: string | null = null;
-  const deadlineMs =
+  const deadlineMs: number =
     typeof job.remainingSeconds === 'number'
       ? Date.now() + Math.max(0, job.remainingSeconds) * 1000 - 500
       : job.expiresAt * 1000 - 500;
   try {
     result = await readLivePost(context, job.url, deadlineMs, (op) => governor.execute('command', op));
-  } catch (e) {
-    const code = e instanceof Error ? e.message : '';
+  } catch (e: unknown) {
+    const code: string = e instanceof Error ? e.message : '';
     error = ['POST_READ_TIMEOUT', 'UNSUPPORTED_POST_URL'].includes(code) ? code : 'POST_UNAVAILABLE';
   }
   await repo.finish(job.id, owner, result, error);

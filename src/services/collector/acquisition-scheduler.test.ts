@@ -1,15 +1,23 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AccountSessionGovernor } from './governor.js';
-import { createFairAcquisitionScheduler } from './acquisition-scheduler.js';
+import { createFairAcquisitionScheduler, type WorkQuantumResult } from './acquisition-scheduler.js';
 
 test('fair acquisition tick pauses commands/jobs at needs-login and resumes after probe success', async () => {
-  const governor = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 1, cooldownMaxMs: 1 });
+  const governor: AccountSessionGovernor = new AccountSessionGovernor({
+    mode: 'enforce',
+    cooldownBaseMs: 1,
+    cooldownMaxMs: 1,
+  });
   governor.recordOutcome('job', 'auth');
   governor.recordConfirmedAuthFailure();
-  let commandCalls = 0;
-  let historyCalls = 0;
-  const callbacks = {
+  let commandCalls: number = 0;
+  let historyCalls: number = 0;
+  const callbacks: {
+    runCanceling: () => Promise<'idle'>;
+    runCommand: () => Promise<'processed'>;
+    runHistory: () => Promise<'processed'>;
+  } = {
     runCanceling: async () => 'idle' as const,
     runCommand: async () => {
       commandCalls += 1;
@@ -21,7 +29,10 @@ test('fair acquisition tick pauses commands/jobs at needs-login and resumes afte
     },
   };
 
-  const scheduler = createFairAcquisitionScheduler(governor, callbacks);
+  const scheduler: ReturnType<typeof createFairAcquisitionScheduler> = createFairAcquisitionScheduler(
+    governor,
+    callbacks,
+  );
   assert.equal(await scheduler.runTick(), 'idle');
   assert.equal(commandCalls, 0);
   assert.equal(historyCalls, 0);
@@ -34,8 +45,8 @@ test('fair acquisition tick pauses commands/jobs at needs-login and resumes afte
 });
 
 test('fair acquisition tick seals cancellations before commands', async () => {
-  const governor = new AccountSessionGovernor({ mode: 'enforce' });
-  let commandCalls = 0;
+  const governor: AccountSessionGovernor = new AccountSessionGovernor({ mode: 'enforce' });
+  let commandCalls: number = 0;
 
   assert.equal(
     await createFairAcquisitionScheduler(governor, {
@@ -52,9 +63,13 @@ test('fair acquisition tick seals cancellations before commands', async () => {
 });
 
 test('continuous ready commands leave a bounded share of ticks for history', async () => {
-  const governor = new AccountSessionGovernor({ mode: 'enforce' });
+  const governor: AccountSessionGovernor = new AccountSessionGovernor({ mode: 'enforce' });
   const turns: string[] = [];
-  const callbacks = {
+  const callbacks: {
+    runCanceling: () => Promise<'idle'>;
+    runCommand: () => Promise<'processed'>;
+    runHistory: () => Promise<'processed'>;
+  } = {
     runCanceling: async () => 'idle' as const,
     runCommand: async () => {
       turns.push('command');
@@ -65,60 +80,69 @@ test('continuous ready commands leave a bounded share of ticks for history', asy
       return 'processed' as const;
     },
   };
-  const scheduler = createFairAcquisitionScheduler(governor, callbacks);
-  for (let tick = 0; tick < 30; tick++) await scheduler.runTick();
+  const scheduler: ReturnType<typeof createFairAcquisitionScheduler> = createFairAcquisitionScheduler(
+    governor,
+    callbacks,
+  );
+  for (let tick: number = 0; tick < 30; tick++) await scheduler.runTick();
   assert.deepEqual(turns, Array.from({ length: 10 }, () => ['command', 'command', 'history']).flat());
 });
 
 test('an idle queue yields its slot immediately and due history retains priority', async () => {
-  const governor = new AccountSessionGovernor({ mode: 'enforce' });
+  const governor: AccountSessionGovernor = new AccountSessionGovernor({ mode: 'enforce' });
   const turns: string[] = [];
-  let historyReady = false;
-  let commandReady = true;
-  const scheduler = createFairAcquisitionScheduler(governor, {
-    runCanceling: async () => 'idle',
-    runCommand: async () => {
-      if (!commandReady) return 'idle';
-      turns.push('command');
-      return 'processed';
+  let historyReady: boolean = false;
+  let commandReady: boolean = true;
+  const scheduler: ReturnType<typeof createFairAcquisitionScheduler> = createFairAcquisitionScheduler(
+    governor,
+    {
+      runCanceling: async () => 'idle',
+      runCommand: async () => {
+        if (!commandReady) return 'idle';
+        turns.push('command');
+        return 'processed';
+      },
+      runHistory: async () => {
+        if (!historyReady) return 'idle';
+        turns.push('history');
+        return 'processed';
+      },
     },
-    runHistory: async () => {
-      if (!historyReady) return 'idle';
-      turns.push('history');
-      return 'processed';
-    },
-  });
-  for (let tick = 0; tick < 6; tick++) assert.equal(await scheduler.runTick(), 'processed');
+  );
+  for (let tick: number = 0; tick < 6; tick++) assert.equal(await scheduler.runTick(), 'processed');
   assert.deepEqual(turns, Array(6).fill('command'));
   historyReady = true;
   await scheduler.runTick();
   assert.equal(turns.at(-1), 'history');
   commandReady = false;
-  for (let tick = 0; tick < 3; tick++) assert.equal(await scheduler.runTick(), 'processed');
+  for (let tick: number = 0; tick < 3; tick++) assert.equal(await scheduler.runTick(), 'processed');
   assert.deepEqual(turns.slice(-4), Array(4).fill('history'));
   historyReady = false;
   assert.equal(await scheduler.runTick(), 'idle');
 });
 
 test("cancellations and governor pauses preserve an account's owed history turn", async () => {
-  const governor = new AccountSessionGovernor({ mode: 'enforce' });
+  const governor: AccountSessionGovernor = new AccountSessionGovernor({ mode: 'enforce' });
   const turns: string[] = [];
-  let canceling = false;
-  const scheduler = createFairAcquisitionScheduler(governor, {
-    runCanceling: async () => {
-      if (!canceling) return 'idle';
-      turns.push('cancel');
-      return 'processed';
+  let canceling: boolean = false;
+  const scheduler: ReturnType<typeof createFairAcquisitionScheduler> = createFairAcquisitionScheduler(
+    governor,
+    {
+      runCanceling: async () => {
+        if (!canceling) return 'idle';
+        turns.push('cancel');
+        return 'processed';
+      },
+      runCommand: async () => {
+        turns.push('command');
+        return 'processed';
+      },
+      runHistory: async () => {
+        turns.push('history');
+        return 'processed';
+      },
     },
-    runCommand: async () => {
-      turns.push('command');
-      return 'processed';
-    },
-    runHistory: async () => {
-      turns.push('history');
-      return 'processed';
-    },
-  });
+  );
   await scheduler.runTick();
   await scheduler.runTick();
   governor.setSessionStatus('needs-login');
@@ -133,7 +157,7 @@ test("cancellations and governor pauses preserve an account's owed history turn"
 
 test('fairness state belongs to each account independently', async () => {
   const turns: string[] = [];
-  const createScheduler = (account: string) =>
+  const createScheduler = (account: string): { runTick(): Promise<WorkQuantumResult> } =>
     createFairAcquisitionScheduler(new AccountSessionGovernor(), {
       runCanceling: async () => 'idle',
       runCommand: async () => {
@@ -145,8 +169,8 @@ test('fairness state belongs to each account independently', async () => {
         return 'processed';
       },
     });
-  const first = createScheduler('first');
-  const second = createScheduler('second');
+  const first: ReturnType<typeof createScheduler> = createScheduler('first');
+  const second: ReturnType<typeof createScheduler> = createScheduler('second');
   await first.runTick();
   await first.runTick();
   await second.runTick();

@@ -48,10 +48,10 @@ export interface ApiTokenAuditRecord extends ApiTokenAuditInput {
 }
 
 function mapStoredToken(row: ApiTokenRow): StoredApiToken {
-  const requestCount = row.requestCount;
-  const errorCount = row.errorCount;
-  const totalDurationMs = row.totalDurationMs;
-  const base = {
+  const requestCount: number = row.requestCount;
+  const errorCount: number = row.errorCount;
+  const totalDurationMs: number = row.totalDurationMs;
+  const base: Omit<StoredApiToken, 'ownerUserId' | 'tokenHash' | 'status'> = {
     id: row.id,
     name: row.name,
     prefix: row.prefix,
@@ -75,7 +75,7 @@ function mapStoredToken(row: ApiTokenRow): StoredApiToken {
 }
 
 function publicToken(row: ApiTokenRow): ApiTokenRecord {
-  const { tokenHash: _tokenHash, ownerUserId: _ownerUserId, ...record } = mapStoredToken(row);
+  const { tokenHash: _tokenHash, ownerUserId: _ownerUserId, ...record }: StoredApiToken = mapStoredToken(row);
   return record;
 }
 
@@ -83,7 +83,7 @@ export class ApiTokensRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
   async create(input: CreateApiTokenInput): Promise<ApiTokenRecord> {
-    const [row] = await this.db
+    const [row]: (typeof apiTokens.$inferSelect)[] = await this.db
       .insert(apiTokens)
       .values({
         ownerUserId: input.ownerUserId,
@@ -100,7 +100,7 @@ export class ApiTokensRepo {
   }
 
   async list(ownerUserId: string): Promise<ApiTokenRecord[]> {
-    const rows = await this.db
+    const rows: (typeof apiTokens.$inferSelect)[] = await this.db
       .select()
       .from(apiTokens)
       .where(eq(apiTokens.ownerUserId, ownerUserId))
@@ -109,7 +109,7 @@ export class ApiTokensRepo {
   }
 
   async get(ownerUserId: string, id: number): Promise<ApiTokenRecord | undefined> {
-    const [row] = await this.db
+    const [row]: (typeof apiTokens.$inferSelect)[] = await this.db
       .select()
       .from(apiTokens)
       .where(and(eq(apiTokens.ownerUserId, ownerUserId), eq(apiTokens.id, id)))
@@ -119,12 +119,13 @@ export class ApiTokensRepo {
 
   /** Internal authentication lookup. Callers must never serialize this record. */
   async findByHash(tokenHash: string): Promise<StoredApiToken | undefined> {
-    const [row] = await this.db
-      .select({ token: apiTokens, owner: appUsers })
-      .from(apiTokens)
-      .innerJoin(appUsers, eq(appUsers.id, apiTokens.ownerUserId))
-      .where(and(eq(apiTokens.tokenHash, tokenHash), eq(appUsers.status, 'active')))
-      .limit(1);
+    const [row]: { token: typeof apiTokens.$inferSelect; owner: typeof appUsers.$inferSelect }[] =
+      await this.db
+        .select({ token: apiTokens, owner: appUsers })
+        .from(apiTokens)
+        .innerJoin(appUsers, eq(appUsers.id, apiTokens.ownerUserId))
+        .where(and(eq(apiTokens.tokenHash, tokenHash), eq(appUsers.status, 'active')))
+        .limit(1);
     if (!row) return undefined;
     return {
       ...mapStoredToken(row.token),
@@ -135,7 +136,7 @@ export class ApiTokensRepo {
 
   /** Recheck established chat connections before delivering an owner's event. */
   async activeReadTokenIds(ownerUserId: string, tokenIds: number[]): Promise<Set<number>> {
-    const rows = await this.db
+    const rows: { id: number }[] = await this.db
       .select({ id: apiTokens.id })
       .from(apiTokens)
       .innerJoin(appUsers, eq(appUsers.id, apiTokens.ownerUserId))
@@ -154,10 +155,10 @@ export class ApiTokensRepo {
 
   /** Persist one completed API call and update the token's cheap summary counters atomically. */
   async recordRequest(input: ApiTokenAuditInput): Promise<void> {
-    const durationMs = Number.isFinite(input.durationMs)
+    const durationMs: number = Number.isFinite(input.durationMs)
       ? Math.max(0, Math.min(Math.round(input.durationMs), 2_147_483_647))
       : 0;
-    const statusCode =
+    const statusCode: number =
       Number.isInteger(input.statusCode) && input.statusCode >= 100 && input.statusCode <= 599
         ? input.statusCode
         : 500;
@@ -199,8 +200,8 @@ export class ApiTokensRepo {
       outcome?: 'all' | 'success' | 'error';
     } = {},
   ): Promise<{ logs: ApiTokenAuditRecord[]; total: number }> {
-    const limit = Math.max(1, Math.min(Math.floor(options.limit ?? 50), 200));
-    const offset = Math.max(0, Math.floor(options.offset ?? 0));
+    const limit: number = Math.max(1, Math.min(Math.floor(options.limit ?? 50), 200));
+    const offset: number = Math.max(0, Math.floor(options.offset ?? 0));
     const conditions: SQL[] = [
       eq(apiTokenAuditLogs.tokenId, tokenId),
       eq(apiTokens.ownerUserId, ownerUserId),
@@ -209,22 +210,23 @@ export class ApiTokensRepo {
     if (options.to !== undefined) conditions.push(lte(apiTokenAuditLogs.createdAt, options.to));
     if (options.outcome === 'success') conditions.push(lt(apiTokenAuditLogs.statusCode, 400));
     if (options.outcome === 'error') conditions.push(gte(apiTokenAuditLogs.statusCode, 400));
-    const where = and(...conditions);
-    const [countRows, rows] = await Promise.all([
-      this.db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(apiTokenAuditLogs)
-        .innerJoin(apiTokens, eq(apiTokens.id, apiTokenAuditLogs.tokenId))
-        .where(where),
-      this.db
-        .select({ audit: apiTokenAuditLogs })
-        .from(apiTokenAuditLogs)
-        .innerJoin(apiTokens, eq(apiTokens.id, apiTokenAuditLogs.tokenId))
-        .where(where)
-        .orderBy(desc(apiTokenAuditLogs.createdAt), desc(apiTokenAuditLogs.id))
-        .limit(limit)
-        .offset(offset),
-    ]);
+    const where: SQL<unknown> | undefined = and(...conditions);
+    const [countRows, rows]: [{ count: number }[], { audit: typeof apiTokenAuditLogs.$inferSelect }[]] =
+      await Promise.all([
+        this.db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(apiTokenAuditLogs)
+          .innerJoin(apiTokens, eq(apiTokens.id, apiTokenAuditLogs.tokenId))
+          .where(where),
+        this.db
+          .select({ audit: apiTokenAuditLogs })
+          .from(apiTokenAuditLogs)
+          .innerJoin(apiTokens, eq(apiTokens.id, apiTokenAuditLogs.tokenId))
+          .where(where)
+          .orderBy(desc(apiTokenAuditLogs.createdAt), desc(apiTokenAuditLogs.id))
+          .limit(limit)
+          .offset(offset),
+      ]);
     return {
       logs: rows.map(({ audit: row }) => ({
         id: row.id,
@@ -245,7 +247,7 @@ export class ApiTokensRepo {
   }
 
   async revoke(ownerUserId: string, id: number): Promise<ApiTokenRecord | undefined> {
-    const [row] = await this.db
+    const [row]: (typeof apiTokens.$inferSelect)[] = await this.db
       .update(apiTokens)
       .set({ revokedAt: sql<number>`coalesce(${apiTokens.revokedAt}, extract(epoch from now())::integer)` })
       .where(and(eq(apiTokens.ownerUserId, ownerUserId), eq(apiTokens.id, id)))
@@ -254,7 +256,7 @@ export class ApiTokensRepo {
   }
 
   async destroy(ownerUserId: string, id: number): Promise<boolean> {
-    const rows = await this.db
+    const rows: { id: number }[] = await this.db
       .delete(apiTokens)
       .where(and(eq(apiTokens.ownerUserId, ownerUserId), eq(apiTokens.id, id)))
       .returning({ id: apiTokens.id });

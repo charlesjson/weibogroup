@@ -81,7 +81,7 @@ function resolveConfigPath(envPath?: string): string {
   if (envPath && existsSync(envPath)) return envPath;
 
   // Search in order: config/config.yaml (Docker), config.yaml (local), then fail.
-  const candidates = ['config/config.yaml', 'config.yaml'];
+  const candidates: string[] = ['config/config.yaml', 'config.yaml'];
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate;
   }
@@ -100,8 +100,8 @@ function parseBooleanSetting(value: unknown, name: string): boolean | undefined 
 }
 
 export function loadConfig(path?: string): AppConfig {
-  const resolved = resolveConfigPath(path ?? process.env.WEIBO_CHAT_CONFIG);
-  const text = readFileSync(resolved, 'utf8');
+  const resolved: string = resolveConfigPath(path ?? process.env.WEIBO_CHAT_CONFIG);
+  const text: string = readFileSync(resolved, 'utf8');
   const raw = (resolved.endsWith('.json') ? JSON.parse(text) : loadYaml(text)) as Partial<AppConfig> & {
     accounts?: unknown;
     targetGroups?: unknown;
@@ -116,20 +116,20 @@ export function loadConfig(path?: string): AppConfig {
     );
   }
 
-  const rawCatchupRange = raw.catchupIntervalMsRange;
+  const rawCatchupRange: [number, number] | undefined = raw.catchupIntervalMsRange;
   const catchupIntervalMsRange: [number, number] =
     Array.isArray(rawCatchupRange) && rawCatchupRange.length >= 2
       ? [Number(rawCatchupRange[0]), Number(rawCatchupRange[1])]
       : [3000, 8000];
   const rawSemanticSearch = (raw.semanticSearch ?? {}) as Partial<SemanticSearchConfig>;
-  const registrationEnabled =
+  const registrationEnabled: boolean =
     parseBooleanSetting(
       process.env.REGISTRATION_ENABLED !== undefined
         ? process.env.REGISTRATION_ENABLED
         : raw.registrationEnabled,
       'REGISTRATION_ENABLED',
     ) ?? true;
-  const semanticSearchEnabled =
+  const semanticSearchEnabled: boolean =
     parseBooleanSetting(
       process.env.SEMANTIC_SEARCH_ENABLED !== undefined
         ? process.env.SEMANTIC_SEARCH_ENABLED
@@ -336,7 +336,7 @@ export function loadConfig(path?: string): AppConfig {
     );
   }
   try {
-    const embeddingUrl = new URL(result.semanticSearch.baseUrl);
+    const embeddingUrl: URL = new URL(result.semanticSearch.baseUrl);
     if (embeddingUrl.protocol !== 'http:' && embeddingUrl.protocol !== 'https:')
       throw new Error('unsupported protocol');
   } catch {

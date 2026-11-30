@@ -23,18 +23,18 @@ export interface OutgoingDraft {
 export function createOutbox(accountFor: (id: string) => Account | undefined) {
   const entries = reactive<Message[]>([]);
   const urls = new Map<string, string>();
-  let disposed = false;
+  let disposed: boolean = false;
   function remove(message: Message) {
-    const index = entries.indexOf(message);
+    const index: number = entries.indexOf(message);
     if (index >= 0) entries.splice(index, 1);
-    const url = urls.get(message.messageId);
+    const url: string | undefined = urls.get(message.messageId);
     if (url) URL.revokeObjectURL(url);
     urls.delete(message.messageId);
   }
   async function send(draft: OutgoingDraft, request: () => Promise<SendReceipt>): Promise<void> {
-    const account = accountFor(draft.accountId);
-    const id = `local-${crypto.randomUUID()}`;
-    const url = draft.file ? URL.createObjectURL(draft.file) : undefined;
+    const account: Account | undefined = accountFor(draft.accountId);
+    const id: string = `local-${crypto.randomUUID()}`;
+    const url: string | undefined = draft.file ? URL.createObjectURL(draft.file) : undefined;
     if (url) urls.set(id, url);
     const message = reactive<Message>({
       messageId: id,
@@ -58,7 +58,7 @@ export function createOutbox(accountFor: (id: string) => Account | undefined) {
       quote: draft.quote,
       localPreview: url ? { url, kind: draft.kind!, name: draft.fileName ?? '' } : undefined,
     });
-    let running = false;
+    let running: boolean = false;
     async function attempt(): Promise<void> {
       if (running || disposed) return;
       running = true;
@@ -69,12 +69,12 @@ export function createOutbox(accountFor: (id: string) => Account | undefined) {
         },
       };
       try {
-        const result = await request();
+        const result: SendReceipt = await request();
         if (disposed) return;
-        const mid = result.event?.newestMessageId;
+        const mid: string | undefined = result.event?.newestMessageId;
         message.confirmedMessageId = mid && /^\d+$/.test(mid) ? mid : undefined;
         message.delivery.state = 'sent';
-      } catch (error) {
+      } catch (error: unknown) {
         if (!disposed) {
           // A timeout/5xx may arrive after Weibo accepted the write. Never
           // silently retry a non-idempotent send or claim definite failure.
@@ -106,7 +106,7 @@ export function createOutbox(accountFor: (id: string) => Account | undefined) {
   }
   function hydrate(records: Message[]) {
     for (const entry of entries) {
-      const record = records.find(
+      const record: Message | undefined = records.find(
         (m) =>
           m.accountId === entry.accountId &&
           m.groupId === entry.groupId &&
@@ -118,7 +118,7 @@ export function createOutbox(accountFor: (id: string) => Account | undefined) {
           delivery: entry.delivery,
           localPreview: undefined,
         });
-        const url = urls.get(entry.messageId);
+        const url: string | undefined = urls.get(entry.messageId);
         if (url) URL.revokeObjectURL(url);
         urls.delete(entry.messageId);
       }

@@ -1,9 +1,10 @@
-import { asc, eq, inArray, sql } from 'drizzle-orm';
+import { asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { workerHeartbeats } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 import type { WorkerHeartbeatRecord } from '../types.js';
+import type { QueryResult } from 'pg';
 
 function mapHeartbeat(row: Record<string, unknown> | undefined): WorkerHeartbeatRecord | undefined {
   if (!row) return undefined;
@@ -38,8 +39,12 @@ export class HeartbeatsRepo {
     requestsLastMin?: number;
     countersJson?: unknown;
   }): Promise<void> {
-    const lastRealtimeAt = record.touchLastRealtimeAt ? nowEpochSql : (record.lastRealtimeAt ?? null);
-    const lastPollOkAt = record.touchLastPollOkAt ? nowEpochSql : (record.lastPollOkAt ?? null);
+    const lastRealtimeAt: number | SQL<number> | null = record.touchLastRealtimeAt
+      ? nowEpochSql
+      : (record.lastRealtimeAt ?? null);
+    const lastPollOkAt: number | SQL<number> | null = record.touchLastPollOkAt
+      ? nowEpochSql
+      : (record.lastPollOkAt ?? null);
     await this.db
       .insert(workerHeartbeats)
       .values({
@@ -80,7 +85,7 @@ export class HeartbeatsRepo {
   }
 
   async getHeartbeat(workerKey: string): Promise<WorkerHeartbeatRecord | undefined> {
-    const rows = await this.db
+    const rows: (typeof workerHeartbeats.$inferSelect)[] = await this.db
       .select()
       .from(workerHeartbeats)
       .where(eq(workerHeartbeats.workerKey, workerKey))
@@ -112,8 +117,8 @@ export class HeartbeatsRepo {
   }
 
   async consumeExternalRequests(workerKey: string, now?: number): Promise<number> {
-    const updatedAt = now ?? nowEpochSql;
-    const result = await this.db.execute(sql`
+    const updatedAt: number | SQL<number> = now ?? nowEpochSql;
+    const result: QueryResult<Record<string, unknown>> = await this.db.execute(sql`
       WITH locked AS (
         SELECT external_requests_pending
         FROM worker_heartbeats
@@ -132,7 +137,7 @@ export class HeartbeatsRepo {
 
   async listHeartbeats(keys?: string[]): Promise<WorkerHeartbeatRecord[]> {
     if (keys?.length === 0) return [];
-    const rows = await this.db
+    const rows: (typeof workerHeartbeats.$inferSelect)[] = await this.db
       .select()
       .from(workerHeartbeats)
       .where(keys ? inArray(workerHeartbeats.workerKey, keys) : undefined)

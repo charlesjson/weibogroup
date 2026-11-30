@@ -37,8 +37,8 @@ export function useComposer(
       return false;
     }
     sending.value = true;
-    const draft = value.value;
-    const scope = currentScope();
+    const draft: string = value.value;
+    const scope: string = currentScope();
     status.value = translate('viewer.sending');
     try {
       await sendRequest(accountId, groupId, content);
@@ -47,7 +47,7 @@ export function useComposer(
         status.value = translate('viewer.sent');
       }
       return true;
-    } catch (error) {
+    } catch (error: unknown) {
       if (currentScope() === scope)
         status.value = translate('viewer.sendFailed', { error: localizedError(error) });
       return false;

@@ -5,6 +5,7 @@ import type { SemanticSearchConfig } from '../config.js';
 import { createTestDatabase } from '../db/testing.js';
 import type { EmbeddingProvider } from './embedding-client.js';
 import { SemanticSearchService } from './service.js';
+import type { SemanticCandidate, SemanticCandidateQuery } from '../db/repo/message-embeddings.js';
 
 const config: SemanticSearchConfig = {
   enabled: true,
@@ -28,7 +29,7 @@ function unitVector(dimension: number): number[] {
 class DeterministicProvider implements EmbeddingProvider {
   async embed(inputs: string[]): Promise<number[][]> {
     return inputs.map((input) => {
-      const normalized = input.toLowerCase();
+      const normalized: string = input.toLowerCase();
       if (/vehicle|car|failure/.test(normalized)) return unitVector(0);
       if (/lunch|menu/.test(normalized)) return unitVector(1);
       return unitVector(2);
@@ -38,7 +39,7 @@ class DeterministicProvider implements EmbeddingProvider {
 
 describe('SemanticSearchService', () => {
   test('indexes messages, retrieves conceptual matches and excludes stale vectors', async () => {
-    const db = await createTestDatabase();
+    const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
     try {
       await db.accounts.upsertAccount({
         ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -63,13 +64,17 @@ describe('SemanticSearchService', () => {
         rawJson: {},
       });
 
-      const service = new SemanticSearchService(db, config, new DeterministicProvider());
+      const service: SemanticSearchService = new SemanticSearchService(
+        db,
+        config,
+        new DeterministicProvider(),
+      );
       assert.equal(await service.runIndexBatch(), 2);
-      const status = await service.status();
+      const status: Awaited<ReturnType<typeof service.status>> = await service.status();
       assert.equal(status.ready, 2);
       assert.equal(status.coverage, 1);
 
-      const result = await service.searchMessages(
+      const result: Awaited<ReturnType<typeof service.searchMessages>> = await service.searchMessages(
         {
           accountId: 'semantic-account',
           groupId: 'semantic-group',
@@ -87,7 +92,7 @@ describe('SemanticSearchService', () => {
       assert.equal(result.page.messages[0]?._semanticScore, 1);
       assert.equal(result.page.nextCursor?.searchMode, 'semantic');
 
-      const hybrid = await service.searchMessages(
+      const hybrid: Awaited<ReturnType<typeof service.searchMessages>> = await service.searchMessages(
         {
           accountId: 'semantic-account',
           groupId: 'semantic-group',
@@ -113,14 +118,15 @@ describe('SemanticSearchService', () => {
         content: 'The vehicle stopped working on the highway',
         rawJson: { refreshed: true },
       });
-      const metadataOnlyUpdate = await db.messageEmbeddings.searchCandidates({
-        accountId: 'semantic-account',
-        groupId: 'semantic-group',
-        senderTerms: [],
-        model: config.model,
-        embedding: unitVector(0),
-        limit: 20,
-      });
+      const metadataOnlyUpdate: Awaited<ReturnType<typeof db.messageEmbeddings.searchCandidates>> =
+        await db.messageEmbeddings.searchCandidates({
+          accountId: 'semantic-account',
+          groupId: 'semantic-group',
+          senderTerms: [],
+          model: config.model,
+          embedding: unitVector(0),
+          limit: 20,
+        });
       assert.ok(metadataOnlyUpdate.some((candidate) => candidate.messageId === '1'));
 
       await db.messages.upsertMessage({
@@ -131,22 +137,24 @@ describe('SemanticSearchService', () => {
         content: 'Database maintenance completed',
         rawJson: {},
       });
-      const staleExcluded = await db.messageEmbeddings.searchCandidates({
-        accountId: 'semantic-account',
-        groupId: 'semantic-group',
-        senderTerms: [],
-        model: config.model,
-        embedding: unitVector(0),
-        limit: 20,
-      });
+      const staleExcluded: Awaited<ReturnType<typeof db.messageEmbeddings.searchCandidates>> =
+        await db.messageEmbeddings.searchCandidates({
+          accountId: 'semantic-account',
+          groupId: 'semantic-group',
+          senderTerms: [],
+          model: config.model,
+          embedding: unitVector(0),
+          limit: 20,
+        });
       assert.ok(!staleExcluded.some((candidate) => candidate.messageId === '1'));
 
-      const searchCandidates = db.messageEmbeddings.searchCandidates.bind(db.messageEmbeddings);
+      const searchCandidates: (query: SemanticCandidateQuery) => Promise<SemanticCandidate[]> =
+        db.messageEmbeddings.searchCandidates.bind(db.messageEmbeddings);
       db.messageEmbeddings.searchCandidates = async () => {
         throw new Error('vector index unavailable');
       };
       try {
-        const fallback = await service.searchMessages(
+        const fallback: Awaited<ReturnType<typeof service.searchMessages>> = await service.searchMessages(
           {
             accountId: 'semantic-account',
             groupId: 'semantic-group',
@@ -170,7 +178,7 @@ describe('SemanticSearchService', () => {
   });
 
   test('records provider failures and retries without exposing stale embeddings', async () => {
-    const db = await createTestDatabase();
+    const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
     try {
       await db.accounts.upsertAccount({
         ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -190,9 +198,9 @@ describe('SemanticSearchService', () => {
           throw new Error('provider secret failure detail');
         },
       };
-      const service = new SemanticSearchService(db, config, provider);
+      const service: SemanticSearchService = new SemanticSearchService(db, config, provider);
       assert.equal(await service.runIndexBatch(), 0);
-      const status = await service.status();
+      const status: Awaited<ReturnType<typeof service.status>> = await service.status();
       assert.equal(status.failed, 1);
       assert.match(status.lastError ?? '', /provider secret failure detail/);
       assert.equal(await service.runIndexBatch(), 0);
@@ -216,7 +224,7 @@ describe('SemanticSearchService', () => {
   });
 
   test('reports when semantic ranking is limited to a bounded candidate window', async () => {
-    const db = await createTestDatabase();
+    const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
     try {
       await db.accounts.upsertAccount({
         ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -224,7 +232,7 @@ describe('SemanticSearchService', () => {
         profileDir: '/tmp/bounded-account',
       });
       await db.groups.upsertGroup('bounded-account', 'bounded-group', 'Bounded Group');
-      for (let index = 0; index < 21; index += 1) {
+      for (let index: number = 0; index < 21; index += 1) {
         await db.messages.upsertMessage({
           accountId: 'bounded-account',
           groupId: 'bounded-group',
@@ -234,14 +242,14 @@ describe('SemanticSearchService', () => {
           rawJson: {},
         });
       }
-      const service = new SemanticSearchService(
+      const service: SemanticSearchService = new SemanticSearchService(
         db,
         { ...config, batchSize: 32 },
         new DeterministicProvider(),
       );
       assert.equal(await service.runIndexBatch(), 21);
 
-      const result = await service.searchMessages(
+      const result: Awaited<ReturnType<typeof service.searchMessages>> = await service.searchMessages(
         {
           accountId: 'bounded-account',
           groupId: 'bounded-group',
@@ -263,7 +271,7 @@ describe('SemanticSearchService', () => {
   });
 
   test('keeps Boolean AND terms as an exact candidate predicate in semantic mode', async () => {
-    const db = await createTestDatabase();
+    const db: Awaited<ReturnType<typeof createTestDatabase>> = await createTestDatabase();
     try {
       await db.accounts.upsertAccount({
         ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -296,13 +304,13 @@ describe('SemanticSearchService', () => {
         rawJson: {},
       });
 
-      const service = new SemanticSearchService(
+      const service: SemanticSearchService = new SemanticSearchService(
         db,
         { ...config, candidateLimit: 20 },
         new DeterministicProvider(),
       );
       assert.equal(await service.runIndexBatch(), 3);
-      const result = await service.searchMessages(
+      const result: Awaited<ReturnType<typeof service.searchMessages>> = await service.searchMessages(
         {
           accountId: 'boolean-account',
           groupId: 'boolean-group',

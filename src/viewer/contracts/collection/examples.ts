@@ -1,3 +1,4 @@
+import type { ApiHistoryJob } from '../../../types.js';
 export const exampleJob = {
   id: 1,
   accountId: 'account-id',
@@ -24,8 +25,17 @@ export const exampleJob = {
   finishedAt: null,
   updatedAt: 1794355200,
   errorCode: null,
-};
-export const parameters = {
+} satisfies Pick<ApiHistoryJob, 'id' | 'accountId' | 'groupId' | 'status' | 'jobKind'> &
+  Record<string, unknown>;
+export const parameters: {
+  accountId: string;
+  groupId: string;
+  id: string;
+  limit: number;
+  offset: number;
+  status: string;
+  jobKind: string;
+} = {
   accountId: 'account-id',
   groupId: 'group-id',
   id: '1',
@@ -34,8 +44,11 @@ export const parameters = {
   status: 'queued',
   jobKind: 'manual',
 };
-export const page = { nextOffset: null, truncated: false };
-export const groupErrors = {
+export const page: { nextOffset: null; truncated: boolean } = { nextOffset: null, truncated: false };
+export const groupErrors: {
+  404: { description: string; example: { code: string; error: string } };
+  409: { description: string; example: { code: string; error: string } };
+} = {
   404: {
     description: 'Unknown group or a group owned by another user.',
     example: { code: 'GROUP_NOT_FOUND', error: 'Group not found' },
@@ -45,14 +58,20 @@ export const groupErrors = {
     example: { code: 'HISTORY_JOB_STATE_CHANGED', error: 'History job state changed; refresh and retry' },
   },
 };
-export const jobErrors = {
+export const jobErrors: {
+  404: { description: string; example: { code: string; error: string } };
+  409: { description: string; example: { code: string; error: string } };
+} = {
   ...groupErrors,
   404: {
     description: 'Unknown task or a task owned by another user.',
     example: { code: 'HISTORY_JOB_NOT_FOUND', error: 'History job not found' },
   },
 };
-export const accountErrors = {
+export const accountErrors: {
+  404: { description: string; example: { code: string; error: string } };
+  409: { description: string; example: { code: string; error: string } };
+} = {
   ...groupErrors,
   404: {
     description: 'Unknown account or an account owned by another user.',

@@ -15,7 +15,7 @@ interface MemoryEntry {
 }
 
 export class MemoryAuthRateLimiter implements AuthRateLimiter {
-  private nextExpiry = Infinity;
+  private nextExpiry: number = Infinity;
   private readonly entries = new Map<string, MemoryEntry>();
 
   constructor(
@@ -24,8 +24,8 @@ export class MemoryAuthRateLimiter implements AuthRateLimiter {
   ) {}
 
   async consume(key: string, limit: number, windowSeconds: number): Promise<RateLimitResult> {
-    const now = this.now();
-    const existing = this.entries.get(key);
+    const now: number = this.now();
+    const existing: MemoryEntry | undefined = this.entries.get(key);
     if (!existing && this.entries.size >= this.maxKeys) {
       if (now >= this.nextExpiry) this.prune(now);
       if (this.entries.size >= this.maxKeys)
@@ -34,7 +34,7 @@ export class MemoryAuthRateLimiter implements AuthRateLimiter {
           retryAfterSeconds: Math.max(1, Math.ceil((this.nextExpiry - now) / 1000)),
         };
     }
-    const entry =
+    const entry: MemoryEntry =
       !existing || existing.expiresAt <= now ? { count: 0, expiresAt: now + windowSeconds * 1000 } : existing;
     this.nextExpiry = Math.min(this.nextExpiry, entry.expiresAt);
     entry.count += 1;

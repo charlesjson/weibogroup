@@ -52,11 +52,15 @@ export async function inspectAiConversation(
   timeZone: string = context.config.timezone,
   unreadSnapshot?: UnreadSnapshot | null,
 ): Promise<AiConversationInspection | { error: AiConversationError }> {
-  const range = parseDayRange(requestBody.from, requestBody.to, timeZone);
+  const range: ReturnType<typeof parseDayRange> = parseDayRange(requestBody.from, requestBody.to, timeZone);
   if (!range.ok) {
     return { error: { statusCode: 400, body: createApiError(range.code, range.error) } };
   }
-  const group = await context.db.groups.getGroup(requestBody.accountId, requestBody.groupId, ownerUserId);
+  const group: Awaited<ReturnType<typeof context.db.groups.getGroup>> = await context.db.groups.getGroup(
+    requestBody.accountId,
+    requestBody.groupId,
+    ownerUserId,
+  );
   if (!group) {
     return {
       error: {
@@ -88,7 +92,7 @@ export async function loadAiConversation(
   timeZone: string = context.config.timezone,
   options: LoadAiConversationOptions = {},
 ): Promise<LoadedAiConversation | { error: AiConversationError }> {
-  const inspection = await inspectAiConversation(
+  const inspection: Awaited<ReturnType<typeof inspectAiConversation>> = await inspectAiConversation(
     requestBody,
     context,
     ownerUserId,

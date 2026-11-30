@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 import { join } from 'node:path';
 
-const projectRoot = process.cwd();
-const script = readFileSync(join(projectRoot, 'scripts', 'backfill-quotes.ts'), 'utf8');
+const projectRoot: string = process.cwd();
+const script: string = readFileSync(join(projectRoot, 'scripts', 'backfill-quotes.ts'), 'utf8');
 
 describe('quote backfill script', () => {
   test('claims rows and uses compare-and-swap writes for concurrent/idempotent runs', () => {

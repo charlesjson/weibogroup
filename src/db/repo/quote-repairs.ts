@@ -6,10 +6,11 @@ import { nowEpochSql } from '../shared.js';
 import { MessagesRepo } from './messages.js';
 import { rootLogger } from '../../logger.js';
 import { summarizeError } from '../../utils/error-summary.js';
+import type { QueryResult } from 'pg';
 
-const CLAIM_LEASE_SECONDS = 30;
-const BASE_BACKOFF_SECONDS = 60;
-const MAX_BACKOFF_EXPONENT = 6; // 60 * 2^6 = 3840s (~64 min)
+const CLAIM_LEASE_SECONDS = 30 satisfies number;
+const BASE_BACKOFF_SECONDS = 60 satisfies number;
+const MAX_BACKOFF_EXPONENT = 6 satisfies number; // 60 * 2^6 = 3840s (~64 min)
 
 interface ClaimedQuoteRepairJob {
   id: number;
@@ -26,7 +27,7 @@ export class QuoteRepairRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
   async enqueue(accountId: string, groupId: string, messageIds: string[]): Promise<void> {
-    const ids = [...new Set(messageIds)];
+    const ids: string[] = [...new Set(messageIds)];
     if (ids.length === 0) return;
     await this.db
       .insert(quoteRepairJobs)
@@ -46,11 +47,11 @@ export class QuoteRepairRepo {
   }
 
   async runBatch(limit = 20, budgetMs = 1500): Promise<{ repaired: number; deferred: number }> {
-    const batchLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const batchLimit: number = Math.max(1, Math.min(100, Math.floor(limit)));
     // Short atomic claim with SKIP LOCKED prevents concurrent collectors from
     // doing duplicate work while still releasing row locks before expensive
     // quote reads (so concurrent enqueue() updates on revision never deadlock).
-    const claimed = await this.db.execute(sql`
+    const claimed: QueryResult<Record<string, unknown>> = await this.db.execute(sql`
       WITH clock AS (
         SELECT ${nowEpochSql} AS now_epoch
       ), picked AS (
@@ -87,24 +88,27 @@ export class QuoteRepairRepo {
     for (const job of jobs) {
       // Split failed batches into individual jobs. Otherwise a batch whose
       // combined cost exceeds the budget could retry forever without progress.
-      const key = JSON.stringify([job.accountId, job.groupId, job.attempts > 0 ? job.id : null]);
-      const batch = groups.get(key) ?? [];
+      const key: string = JSON.stringify([job.accountId, job.groupId, job.attempts > 0 ? job.id : null]);
+      const batch: ClaimedQuoteRepairJob[] = groups.get(key) ?? [];
       batch.push(job);
       groups.set(key, batch);
     }
-    let repaired = 0;
-    let deferred = 0;
-    const tickDeadline = performance.now() + 5000;
+    let repaired: number = 0;
+    let deferred: number = 0;
+    const tickDeadline: number = performance.now() + 5000;
     const processedBatches = new Set<ClaimedQuoteRepairJob[]>();
     for (const batch of groups.values()) {
       if (performance.now() >= tickDeadline) break;
       processedBatches.add(batch);
-      const { accountId, groupId } = batch[0];
+      const { accountId, groupId }: ClaimedQuoteRepairJob = batch[0];
       try {
         await this.db.transaction(async (tx) => {
-          const budget = Math.max(1, Math.min(5000, Math.floor(budgetMs)));
+          const budget: number = Math.max(1, Math.min(5000, Math.floor(budgetMs)));
           await tx.execute(sql`SELECT set_config('statement_timeout', ${`${budget}ms`}, true)`);
-          const rows = await tx
+          const rows: Pick<
+            typeof messages.$inferSelect,
+            'messageId' | 'content' | 'messageTime' | 'quote'
+          >[] = await tx
             .select({
               messageId: messages.messageId,
               content: messages.content,
@@ -123,13 +127,14 @@ export class QuoteRepairRepo {
                 ),
               ),
             );
-          const repo = new MessagesRepo(tx as unknown as NodePgDatabase<typeof schema>);
-          const result = await repo.resolveQuotesForBatch(
-            accountId,
-            groupId,
-            rows.map((row) => ({ ...row, inserted: false, changed: true })),
-            performance.now() + budget,
-          );
+          const repo: MessagesRepo = new MessagesRepo(tx as unknown as NodePgDatabase<typeof schema>);
+          const result: Awaited<ReturnType<typeof repo.resolveQuotesForBatch>> =
+            await repo.resolveQuotesForBatch(
+              accountId,
+              groupId,
+              rows.map((row) => ({ ...row, inserted: false, changed: true })),
+              performance.now() + budget,
+            );
           if (result.forwardLinked + result.reverseLinked > 0) {
             // A durable version lets viewer's existing reconciliation notify
             // clients even without Redis, or after a process restart.
@@ -142,7 +147,7 @@ export class QuoteRepairRepo {
           // acquisition may re-enqueue; its revision must survive this worker
           // and become immediately eligible on the next batch.
           for (const job of batch) {
-            const deleted = await tx
+            const deleted: { id: number }[] = await tx
               .delete(quoteRepairJobs)
               .where(and(eq(quoteRepairJobs.id, job.id), eq(quoteRepairJobs.revision, job.revision)))
               .returning({ id: quoteRepairJobs.id });
@@ -157,7 +162,7 @@ export class QuoteRepairRepo {
           }
         });
         repaired += batch.length;
-      } catch (error) {
+      } catch (error: unknown) {
         // Exponential backoff (60s, 120s, 240s, ... capped at ~64 min) keeps a
         // persistently failing/expensive row from burning every tick's budget.
         await this.db
@@ -176,7 +181,7 @@ export class QuoteRepairRepo {
         rootLogger.warn({ accountId, groupId, error: summarizeError(error) }, 'quote repair deferred');
       }
     }
-    const unprocessedIds = [...groups.values()]
+    const unprocessedIds: number[] = [...groups.values()]
       .filter((batch) => !processedBatches.has(batch))
       .flatMap((batch) => batch.map((job) => job.id));
     if (unprocessedIds.length > 0) {

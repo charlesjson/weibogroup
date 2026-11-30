@@ -186,7 +186,7 @@ export async function askAboutMessages(
 }
 
 export async function getAiAnalysisJob(id: string, unread = false): Promise<AiAnalysisJob> {
-  const route = unread ? 'unread-summaries' : 'jobs';
+  const route: 'jobs' | 'unread-summaries' = unread ? 'unread-summaries' : 'jobs';
   return fetchJson<AiAnalysisJob>(`/api/ui/ai/${route}/${encodeURIComponent(id)}`);
 }
 
@@ -196,7 +196,10 @@ export async function listAdminAiAnalysisJobs(opts: {
   limit: number;
   offset: number;
 }): Promise<{ jobs: AiAnalysisJobLogRow[]; total: number }> {
-  const params = new URLSearchParams({ limit: String(opts.limit), offset: String(opts.offset) });
+  const params: URLSearchParams = new URLSearchParams({
+    limit: String(opts.limit),
+    offset: String(opts.offset),
+  });
   if (opts.kind) params.set('kind', opts.kind);
   if (opts.status) params.set('status', opts.status);
   return fetchJson<{ jobs: AiAnalysisJobLogRow[]; total: number }>(`/api/admin/ai-jobs?${params.toString()}`);
@@ -216,7 +219,7 @@ export async function listAiSummarySchedules(
   accountId: string,
   groupId: string,
 ): Promise<AiSummarySchedule[]> {
-  const query = new URLSearchParams({ accountId, groupId });
+  const query: URLSearchParams = new URLSearchParams({ accountId, groupId });
   const response = await fetchJson<{ schedules: AiSummarySchedule[] }>(
     `/api/ui/ai/schedules?${query.toString()}`,
   );

@@ -13,7 +13,7 @@ describe('telegram auth-code binding', () => {
 
   before(async () => {
     db = await createTestDatabase();
-    const bot = await db.telegram.upsertTelegramBot({
+    const bot: { id: number } = await db.telegram.upsertTelegramBot({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       label: 'bind-bot',
       botToken: 'token',
@@ -26,11 +26,11 @@ describe('telegram auth-code binding', () => {
   });
 
   test('binds a private user chat to a target and user grant', async () => {
-    const issued = await issueAuthCode(db, {
+    const issued: Awaited<ReturnType<typeof issueAuthCode>> = await issueAuthCode(db, {
       ownerUserId: BOOTSTRAP_OWNER_ID,
       level: 'admin',
     });
-    const result = await bindTelegramChat({
+    const result: Awaited<ReturnType<typeof bindTelegramChat>> = await bindTelegramChat({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       db,
       botId,
@@ -42,7 +42,10 @@ describe('telegram auth-code binding', () => {
     assert.equal(result.ok, true);
     assert.equal(result.ok && result.chatType, 'user');
 
-    const targets = await db.targets.listTargets({ platform: 'telegram', channelConfigId: botId });
+    const targets: Awaited<ReturnType<typeof db.targets.listTargets>> = await db.targets.listTargets({
+      platform: 'telegram',
+      channelConfigId: botId,
+    });
     assert.ok(
       targets.some(
         (target) => target.chatId === '42' && target.chatType === 'user' && target.displayName === 'Alice',
@@ -62,11 +65,11 @@ describe('telegram auth-code binding', () => {
   });
 
   test('binds a group as a push target and gives the actor write access', async () => {
-    const issued = await issueAuthCode(db, {
+    const issued: Awaited<ReturnType<typeof issueAuthCode>> = await issueAuthCode(db, {
       ownerUserId: BOOTSTRAP_OWNER_ID,
       level: 'admin',
     });
-    const result = await bindTelegramChat({
+    const result: Awaited<ReturnType<typeof bindTelegramChat>> = await bindTelegramChat({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       db,
       botId,
@@ -78,7 +81,10 @@ describe('telegram auth-code binding', () => {
     assert.equal(result.ok, true);
     assert.equal(result.ok && result.chatType, 'group');
 
-    const targets = await db.targets.listTargets({ platform: 'telegram', channelConfigId: botId });
+    const targets: Awaited<ReturnType<typeof db.targets.listTargets>> = await db.targets.listTargets({
+      platform: 'telegram',
+      channelConfigId: botId,
+    });
     assert.ok(
       targets.some(
         (target) =>
@@ -86,7 +92,7 @@ describe('telegram auth-code binding', () => {
       ),
     );
 
-    const grants = await db.whitelist.listGrants({
+    const grants: Awaited<ReturnType<typeof db.whitelist.listGrants>> = await db.whitelist.listGrants({
       platform: 'telegram',
       channelConfigId: botId,
       chatId: '-100123',
@@ -129,11 +135,11 @@ describe('telegram auth-code binding', () => {
   });
 
   test('rejects missing and reused authorization codes', async () => {
-    const issued = await issueAuthCode(db, {
+    const issued: Awaited<ReturnType<typeof issueAuthCode>> = await issueAuthCode(db, {
       ownerUserId: BOOTSTRAP_OWNER_ID,
       level: 'viewer',
     });
-    const first = await bindTelegramChat({
+    const first: Awaited<ReturnType<typeof bindTelegramChat>> = await bindTelegramChat({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       db,
       botId,
@@ -142,7 +148,7 @@ describe('telegram auth-code binding', () => {
     });
     assert.equal(first.ok, true);
 
-    const reused = await bindTelegramChat({
+    const reused: Awaited<ReturnType<typeof bindTelegramChat>> = await bindTelegramChat({
       ownerUserId: BOOTSTRAP_OWNER_ID,
       db,
       botId,

@@ -32,7 +32,7 @@ import {
 import { requirePrincipal } from '../user-auth.js';
 
 function textField(row: Record<string, unknown>, key: string): string | undefined {
-  const value = row[key];
+  const value: unknown = row[key];
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
@@ -42,18 +42,19 @@ async function addGroupCrawlHealth(
   accountId?: string,
   ownerUserId?: string,
 ): Promise<Array<Record<string, unknown>>> {
-  const [gapCounts, nowEpoch] = await Promise.all([
-    context.db.groups.getOpenGapCounts(accountId, ownerUserId),
-    context.db.groups.currentEpoch(),
-  ]);
+  const [gapCounts, nowEpoch]: [{ accountId: string; groupId: string; openGapCount: number }[], number] =
+    await Promise.all([
+      context.db.groups.getOpenGapCounts(accountId, ownerUserId),
+      context.db.groups.currentEpoch(),
+    ]);
   const openGapsByGroup: Map<string, number> = new Map<string, number>(
     gapCounts.map((gap) => [`${gap.accountId}\0${gap.groupId}`, gap.openGapCount]),
   );
   return withActiveFlag(context, rows, nowEpoch).map((row) => {
-    const aid = textField(row, 'accountId');
-    const gid = textField(row, 'groupId');
+    const aid: string | undefined = textField(row, 'accountId');
+    const gid: string | undefined = textField(row, 'groupId');
     if (!aid || !gid) return { ...row, openGapCount: 0, hasOpenGap: false };
-    const openGapCount = openGapsByGroup.get(`${aid}\0${gid}`) ?? 0;
+    const openGapCount: number = openGapsByGroup.get(`${aid}\0${gid}`) ?? 0;
     return {
       ...row,
       tracked: row.tracked === true || row.tracked === 1,
@@ -68,7 +69,7 @@ export function registerAccountsQueryRoutes(
   context: ViewerContext,
   boundary: QueryRouteBoundary,
 ): void {
-  const db = context.db;
+  const db: typeof context.db = context.db;
   registerContractRoute<{ Querystring: CursorPaginationQuery }>(
     app,
     resolveQueryRouteContract(boundary, listAccountsContract),
@@ -81,11 +82,12 @@ export function registerAccountsQueryRoutes(
         reply.code(400);
         return createApiError('INVALID_CURSOR', 'cursor is not a valid account-page cursor');
       }
-      const page = await db.accounts.listAccountsPage({
-        limit: request.query.limit ?? 100,
-        cursor,
-        ownerUserId: requirePrincipal(request).userId,
-      });
+      const page: Awaited<ReturnType<typeof db.accounts.listAccountsPage>> =
+        await db.accounts.listAccountsPage({
+          limit: request.query.limit ?? 100,
+          cursor,
+          ownerUserId: requirePrincipal(request).userId,
+        });
       return {
         accounts: page.accounts.map(({ configId: _configId, profileDir: _profileDir, ...account }) => ({
           ...account,
@@ -101,7 +103,7 @@ export function registerAccountsQueryRoutes(
     resolveQueryRouteContract(boundary, listGroupsContract),
     {},
     async (request, reply) => {
-      const { accountId, limit = 200, q } = request.query;
+      const { accountId, limit = 200, q }: GroupListRequestQuery = request.query;
       let cursor: GroupListCursor | undefined;
       try {
         cursor = decodeGroupCursor(request.query.cursor, accountId, q);
@@ -109,8 +111,14 @@ export function registerAccountsQueryRoutes(
         reply.code(400);
         return createApiError('INVALID_CURSOR', 'cursor is not a valid group-page cursor for these filters');
       }
-      const ownerUserId = requirePrincipal(request).userId;
-      const page = await db.groups.listGroupsPage({ accountId, q, limit, cursor, ownerUserId });
+      const ownerUserId: string = requirePrincipal(request).userId;
+      const page: Awaited<ReturnType<typeof db.groups.listGroupsPage>> = await db.groups.listGroupsPage({
+        accountId,
+        q,
+        limit,
+        cursor,
+        ownerUserId,
+      });
       return {
         groups: await addGroupCrawlHealth(context, page.groups, accountId, ownerUserId),
         nextCursor: encodeGroupCursor(page.nextCursor, accountId, q),
@@ -123,12 +131,21 @@ export function registerAccountsQueryRoutes(
     resolveQueryRouteContract(boundary, markGroupReadContract),
     {},
     async (request, reply) => {
-      const { accountId, groupId } = request.params;
-      const owner = requirePrincipal(request).userId;
-      const marked = await db.groups.markRead(owner, accountId, groupId, request.body.messageId);
+      const { accountId, groupId }: AccountGroupParams = request.params;
+      const owner: string = requirePrincipal(request).userId;
+      const marked: Awaited<ReturnType<typeof db.groups.markRead>> = await db.groups.markRead(
+        owner,
+        accountId,
+        groupId,
+        request.body.messageId,
+      );
       if (!marked?.found)
         return reply.code(404).send(createApiError('MESSAGE_NOT_FOUND', 'Message not found'));
-      const state = await db.groups.readState(owner, accountId, groupId);
+      const state: Awaited<ReturnType<typeof db.groups.readState>> = await db.groups.readState(
+        owner,
+        accountId,
+        groupId,
+      );
       if (!state) return reply.code(404).send(createApiError('GROUP_NOT_FOUND', 'Group not found'));
       if (marked.advanced) context.notifyReadPosition?.(owner, accountId, groupId, state);
       return state;
@@ -140,14 +157,21 @@ export function registerAccountsQueryRoutes(
     resolveQueryRouteContract(boundary, listGroupMembersContract),
     {},
     async (request) => {
-      const { accountId, groupId } = request.params;
-      const { limit = 200, offset = 0, q } = request.query;
-      const ownerUserId = requirePrincipal(request).userId;
-      const members = await db.users.listUserProfiles({ accountId, groupId, limit, offset, ownerUserId, q });
+      const { accountId, groupId }: AccountGroupParams = request.params;
+      const { limit = 200, offset = 0, q }: MemberListQuery = request.query;
+      const ownerUserId: string = requirePrincipal(request).userId;
+      const members: Record<string, unknown>[] = await db.users.listUserProfiles({
+        accountId,
+        groupId,
+        limit,
+        offset,
+        ownerUserId,
+        q,
+      });
       // This endpoint lists scraped profiles, not raw membership rows. Keep the
       // advertised total in the same result domain so clients do not keep paging
       // for members that cannot appear until their profile has been scraped.
-      const total = await db.users.countUserProfiles({ accountId, groupId, ownerUserId, q });
+      const total: number = await db.users.countUserProfiles({ accountId, groupId, ownerUserId, q });
       return { members, total };
     },
   );
@@ -157,19 +181,24 @@ export function registerAccountsQueryRoutes(
     resolveQueryRouteContract(boundary, listUsersContract),
     {},
     async (request, reply) => {
-      const { accountId, groupId, limit = 200, offset = 0, q } = request.query;
-      const scope = parseAccountGroupScope(accountId, groupId);
+      const { accountId, groupId, limit = 200, offset = 0, q }: UserListQuery = request.query;
+      const scope: ReturnType<typeof parseAccountGroupScope> = parseAccountGroupScope(accountId, groupId);
       if (!scope.ok) {
         reply.code(400);
         return createApiError(scope.code, scope.error);
       }
-      const opts = { accountId, groupId, q, ownerUserId: requirePrincipal(request).userId };
-      const users = await db.users.listUserProfiles({
+      const opts: {
+        accountId: string | undefined;
+        groupId: string | undefined;
+        q: string | undefined;
+        ownerUserId: string;
+      } = { accountId, groupId, q, ownerUserId: requirePrincipal(request).userId };
+      const users: Record<string, unknown>[] = await db.users.listUserProfiles({
         ...opts,
         limit,
         offset,
       });
-      const total = await db.users.countUserProfiles(opts);
+      const total: number = await db.users.countUserProfiles(opts);
       return { users, total };
     },
   );
@@ -181,8 +210,11 @@ export function registerAccountsQueryRoutes(
       config: { apiTokenScope: 'api:read' },
     },
     async (request) => {
-      const users = await db.users.getUserProfilesByUids(request.body.uids, requirePrincipal(request).userId);
-      const found = new Set(users.map((user) => String(user.uid)));
+      const users: Record<string, unknown>[] = await db.users.getUserProfilesByUids(
+        request.body.uids,
+        requirePrincipal(request).userId,
+      );
+      const found: Set<string> = new Set(users.map((user) => String(user.uid)));
       return { users, missingUids: request.body.uids.filter((uid) => !found.has(uid)) };
     },
   );
@@ -192,8 +224,11 @@ export function registerAccountsQueryRoutes(
     resolveQueryRouteContract(boundary, getUserProfileContract),
     {},
     async (request, reply) => {
-      const { uid } = request.params;
-      const profile = await db.users.getUserProfile(uid, requirePrincipal(request).userId);
+      const { uid }: UserParams = request.params;
+      const profile: Record<string, unknown> | undefined = await db.users.getUserProfile(
+        uid,
+        requirePrincipal(request).userId,
+      );
       if (!profile) {
         reply.code(404);
         return createApiError('USER_NOT_FOUND', 'User not found');

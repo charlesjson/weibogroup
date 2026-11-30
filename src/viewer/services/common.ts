@@ -13,9 +13,9 @@ export function withActiveFlag(
   rows: Array<Record<string, unknown>>,
   nowEpoch: number,
 ): Array<Record<string, unknown>> {
-  const activeWindow = Math.max(60, Math.ceil((context.config.pollIntervalMs * 3) / 1000));
+  const activeWindow: number = Math.max(60, Math.ceil((context.config.pollIntervalMs * 3) / 1000));
   return rows.map((row) => {
-    const lastPollAt = Number(row.lastPollAt || 0);
+    const lastPollAt: number = Number(row.lastPollAt || 0);
     return {
       ...row,
       active: Number(row.tracked) === 1 && lastPollAt > 0 && nowEpoch - lastPollAt <= activeWindow,

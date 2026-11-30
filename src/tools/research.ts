@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Page, Response, WebSocket } from 'playwright';
+import type { Page, Response, WebSocket, Locator } from 'playwright';
 import { launchWeiboContext } from '../weibo/browser.js';
 import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
@@ -21,8 +21,8 @@ interface CaptureEvent {
   wsPayload?: string;
 }
 
-const staticExtensions = /\.(?:js|css|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|map)(?:[?#].*)?$/i;
-const interestingUrl = /(chat|message|msg|im|direct|api|ajax|group|conversation|weibo\.com|sina)/i;
+const staticExtensions: RegExp = /\.(?:js|css|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|map)(?:[?#].*)?$/i;
+const interestingUrl: RegExp = /(chat|message|msg|im|direct|api|ajax|group|conversation|weibo\.com|sina)/i;
 
 function now(): string {
   return new Date().toISOString();
@@ -39,13 +39,13 @@ function shouldCaptureUrl(url: string): boolean {
 async function responsePayload(
   response: Response,
 ): Promise<Pick<CaptureEvent, 'responseJson' | 'responseText'>> {
-  const contentType = response.headers()['content-type'] || '';
+  const contentType: string = response.headers()['content-type'] || '';
 
   try {
     if (contentType.includes('json') || /(?:^|[?&])(?:callback|__rnd|_)=/.test(response.url())) {
-      const text = await response.text();
-      const trimmed = text.trim();
-      const jsonText =
+      const text: string = await response.text();
+      const trimmed: string = text.trim();
+      const jsonText: string =
         trimmed.startsWith('{') || trimmed.startsWith('[')
           ? trimmed
           : trimmed.replace(/^[^(]*\(/, '').replace(/\);\s*$/, '');
@@ -68,7 +68,7 @@ async function responsePayload(
 
 function attachCapture(page: Page, events: CaptureEvent[]): void {
   page.on('request', (request) => {
-    const url = request.url();
+    const url: string = request.url();
     if (!shouldCaptureUrl(url)) return;
 
     events.push({
@@ -81,7 +81,7 @@ function attachCapture(page: Page, events: CaptureEvent[]): void {
   });
 
   page.on('response', async (response) => {
-    const url = response.url();
+    const url: string = response.url();
     if (!shouldCaptureUrl(url)) return;
 
     events.push({
@@ -118,8 +118,8 @@ function attachCapture(page: Page, events: CaptureEvent[]): void {
 }
 
 async function waitForLogin(page: Page): Promise<void> {
-  for (let i = 0; i < 120; i += 1) {
-    const text = await page
+  for (let i: number = 0; i < 120; i += 1) {
+    const text: string = await page
       .locator('body')
       .innerText({ timeout: 2000 })
       .catch(() => '');
@@ -130,23 +130,23 @@ async function waitForLogin(page: Page): Promise<void> {
 }
 
 async function clickTargetGroup(page: Page, groupName: string): Promise<boolean> {
-  const exact = page.getByText(groupName, { exact: true }).first();
+  const exact: Locator = page.getByText(groupName, { exact: true }).first();
   if (await exact.count()) {
     await exact.click({ timeout: 5000 }).catch(() => undefined);
     return true;
   }
 
-  const fuzzy = page.getByText(groupName).first();
+  const fuzzy: Locator = page.getByText(groupName).first();
   if (await fuzzy.count()) {
     await fuzzy.click({ timeout: 5000 }).catch(() => undefined);
     return true;
   }
 
-  const searchBox = page.locator('input, textarea').filter({ hasText: '' }).first();
+  const searchBox: Locator = page.locator('input, textarea').filter({ hasText: '' }).first();
   if (await searchBox.count()) {
     await searchBox.fill(groupName).catch(() => undefined);
     await page.waitForTimeout(2000);
-    const result = page.getByText(groupName).first();
+    const result: Locator = page.getByText(groupName).first();
     if (await result.count()) {
       await result.click({ timeout: 5000 }).catch(() => undefined);
       return true;
@@ -157,18 +157,22 @@ async function clickTargetGroup(page: Page, groupName: string): Promise<boolean>
 }
 
 async function main(): Promise<void> {
-  const config = loadConfig();
+  const config: ReturnType<typeof loadConfig> = loadConfig();
   mkdirSync(config.captureDir, { recursive: true });
-  const db = await ChatDatabase.open(config.databaseUrl);
-  const accounts = await db.accounts.listAccounts();
-  const account = accounts[0];
+  const db: ChatDatabase = await ChatDatabase.open(config.databaseUrl);
+  const accounts: Awaited<ReturnType<typeof db.accounts.listAccounts>> = await db.accounts.listAccounts();
+  const account: (typeof accounts)[number] = accounts[0];
   if (!account) throw new Error('No accounts in database. Add an account from the admin UI first.');
-  const accountId = String(account.accountId);
-  const trackedGroups = await db.groups.trackedGroups(accountId);
+  const accountId: string = String(account.accountId);
+  const trackedGroups: Awaited<ReturnType<typeof db.groups.trackedGroups>> =
+    await db.groups.trackedGroups(accountId);
 
   const events: CaptureEvent[] = [];
-  const context = await launchWeiboContext(config, String(account.profileDir || config.profileDir));
-  const page = context.pages()[0] || (await context.newPage());
+  const context: Awaited<ReturnType<typeof launchWeiboContext>> = await launchWeiboContext(
+    config,
+    String(account.profileDir || config.profileDir),
+  );
+  const page: Page = context.pages()[0] || (await context.newPage());
   attachCapture(page, events);
 
   await page.goto(config.chatUrl, { waitUntil: 'domcontentloaded' });
@@ -177,17 +181,17 @@ async function main(): Promise<void> {
   await page.waitForTimeout(5000);
 
   for (const group of trackedGroups) {
-    const selected = await clickTargetGroup(page, group.name);
+    const selected: boolean = await clickTargetGroup(page, group.name);
     log.info({ groupName: group.name, selected }, selected ? 'selected group' : 'could not find group');
     await page.waitForTimeout(10_000);
   }
 
-  const bodyText = await page
+  const bodyText: string = await page
     .locator('body')
     .innerText({ timeout: 5000 })
     .catch(() => '');
-  const title = await page.title().catch(() => '');
-  const capturePath = join(config.captureDir, `weibo-chat-${Date.now()}.json`);
+  const title: string = await page.title().catch(() => '');
+  const capturePath: string = join(config.captureDir, `weibo-chat-${Date.now()}.json`);
   writeFileSync(
     capturePath,
     JSON.stringify({ title, url: page.url(), bodyText: safeText(bodyText), events }, null, 2),
@@ -196,7 +200,7 @@ async function main(): Promise<void> {
   log.info('browser remains open, press Ctrl+C to stop');
 
   process.on('SIGINT', async () => {
-    const finalPath = join(config.captureDir, `weibo-chat-final-${Date.now()}.json`);
+    const finalPath: string = join(config.captureDir, `weibo-chat-final-${Date.now()}.json`);
     writeFileSync(
       finalPath,
       JSON.stringify({ title: await page.title().catch(() => ''), url: page.url(), events }, null, 2),

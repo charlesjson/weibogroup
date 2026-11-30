@@ -1,4 +1,6 @@
 import { expect, type Page, type Request } from 'playwright/test';
+import type { RuleRow } from '../../src/api/notify-types';
+import type { Asset, Message } from '../../src/types';
 
 export interface MockApi {
   requests: Request[];
@@ -119,15 +121,29 @@ export function requestJson(request: Request): Record<string, unknown> {
   return payload;
 }
 
-const MESSAGE_COUNT = 5;
-const GENERATED_API_TOKEN = `wg_ai_${'Z'.repeat(43)}`;
+const MESSAGE_COUNT = 5 satisfies number;
+const GENERATED_API_TOKEN: string = `wg_ai_${'Z'.repeat(43)}`;
 
 function mockApiTokenScopes(value: unknown): MockApiTokenScope[] {
   if (!Array.isArray(value)) return [];
   return value.filter((scope): scope is MockApiTokenScope => scope === 'api:read' || scope === 'api:write');
 }
 
-export const account = {
+export const account: {
+  accountId: string;
+  label: string;
+  screenName: string;
+  groupCount: number;
+  configId: null;
+  profileDir: string;
+  uid: string;
+  avatarUrl: null;
+  enabled: boolean;
+  archivedAt: null;
+  displayOrder: number;
+  messageCount: number;
+  online: boolean;
+} = {
   accountId: 'acc-1',
   label: '测试账号',
   screenName: '测试账号',
@@ -161,7 +177,16 @@ function createPublicAccounts(): PublicAccount[] {
   ];
 }
 
-const securityAuditEvents = [
+const securityAuditEvents: {
+  id: number;
+  actorUsername: string;
+  targetUsername: string;
+  action: string;
+  outcome: string;
+  ipAddress: string;
+  detailJson: {};
+  createdAt: number;
+}[] = [
   {
     id: 701,
     actorUsername: 'admin',
@@ -174,7 +199,24 @@ const securityAuditEvents = [
   },
 ];
 
-export const groups = [
+export const groups: (
+  | {
+      groupId: string;
+      name: string;
+      tracked: number;
+      active: boolean;
+      messageCount: number;
+      lastMessageTime: number;
+    }
+  | {
+      groupId: string;
+      name: string;
+      tracked: number;
+      active: boolean;
+      messageCount: number;
+      lastMessageTime?: undefined;
+    }
+)[] = [
   {
     groupId: 'group-1',
     name: '产品群',
@@ -186,7 +228,18 @@ export const groups = [
   { groupId: 'group-2', name: '闲聊群', tracked: 0, active: false, messageCount: 0 },
 ];
 
-export const user = {
+export const user: {
+  uid: string;
+  screenName: string;
+  gender: string;
+  location: string;
+  followersCount: number;
+  friendsCount: number;
+  weiboLevel: number;
+  verified: number;
+  verifiedReason: string;
+  scrapedAt: number;
+} = {
   uid: '80001',
   screenName: '张三',
   gender: 'm',
@@ -200,9 +253,17 @@ export const user = {
 };
 
 export const dynamicEmojiUrl =
-  'https://photo.weibo.com/h5/comment/compic_id/1022:2305976acf865f8ly1geywlxltceg2074074tbp';
+  'https://photo.weibo.com/h5/comment/compic_id/1022:2305976acf865f8ly1geywlxltceg2074074tbp' satisfies string;
 
-export const messages = [
+// Fixtures include the legacy numeric flags and partial records returned by older archives.
+export type MockMessage = Pick<Message, 'accountId' | 'groupId' | 'messageId' | 'content'> &
+  Partial<Omit<Message, 'isSystem' | 'isRecalled' | 'assets'>> & {
+    isSystem?: number | boolean;
+    isRecalled?: number | boolean;
+    assets?: Partial<Asset>[];
+  };
+
+export const messages: MockMessage[] = [
   {
     messageId: '1001',
     accountId: 'acc-1',
@@ -336,7 +397,15 @@ const apiTokenAuditFixture: MockApiTokenAuditRecord[] = [
   },
 ];
 
-export const notifyChannel = {
+export const notifyChannel: {
+  id: number;
+  platform: string;
+  label: string;
+  botToken: string;
+  enabled: number;
+  defaultTarget: string;
+  remarks: string;
+} = {
   id: 2,
   platform: 'telegram',
   label: '通知机器人',
@@ -346,7 +415,15 @@ export const notifyChannel = {
   remarks: '',
 };
 
-export const notifyChannelB = {
+export const notifyChannelB: {
+  id: number;
+  platform: string;
+  label: string;
+  botToken: string;
+  enabled: number;
+  defaultTarget: string;
+  remarks: string;
+} = {
   id: 3,
   platform: 'telegram',
   label: '备用机器人',
@@ -356,7 +433,17 @@ export const notifyChannelB = {
   remarks: '',
 };
 
-export const notifyTarget = {
+export const notifyTarget: {
+  id: number;
+  platform: string;
+  channelConfigId: number;
+  chatId: string;
+  chatType: string;
+  displayName: string;
+  username: string;
+  source: string;
+  enabled: number;
+} = {
   id: 11,
   platform: 'telegram',
   channelConfigId: 2,
@@ -368,7 +455,17 @@ export const notifyTarget = {
   enabled: 1,
 };
 
-export const notifyTargetB = {
+export const notifyTargetB: {
+  id: number;
+  platform: string;
+  channelConfigId: number;
+  chatId: string;
+  chatType: string;
+  displayName: string;
+  username: string;
+  source: string;
+  enabled: number;
+} = {
   id: 12,
   platform: 'telegram',
   channelConfigId: 3,
@@ -380,7 +477,19 @@ export const notifyTargetB = {
   enabled: 1,
 };
 
-export const notifyGrant = {
+export const notifyGrant: {
+  id: number;
+  platform: string;
+  channelConfigId: number;
+  chatId: string;
+  chatType: string;
+  displayName: string;
+  userId: string;
+  userName: string;
+  level: string;
+  source: string;
+  enabled: number;
+} = {
   id: 21,
   platform: 'telegram',
   channelConfigId: 2,
@@ -396,7 +505,19 @@ export const notifyGrant = {
 
 // Manually-added group grant without any name metadata — exercises the
 // typed-id fallback (群组 -100…) in the whitelist display.
-export const notifyGrantGroup = {
+export const notifyGrantGroup: {
+  id: number;
+  platform: string;
+  channelConfigId: number;
+  chatId: string;
+  chatType: string;
+  displayName: string;
+  userId: string;
+  userName: string;
+  level: string;
+  source: string;
+  enabled: number;
+} = {
   id: 22,
   platform: 'telegram',
   channelConfigId: 2,
@@ -441,9 +562,17 @@ export const notifyRule = {
       pushStrategy: {},
     },
   ],
-};
+} satisfies Partial<RuleRow> & Record<string, unknown>;
 
-export const notifyAuthCode = {
+export const notifyAuthCode: {
+  id: number;
+  code: string;
+  level: string;
+  note: string;
+  maxUses: number;
+  usedCount: number;
+  expiresAt: number;
+} = {
   id: 41,
   code: 'AUTH-1234',
   level: 'admin',
@@ -476,12 +605,23 @@ function dynamicEmojiMessages() {
 export async function installMockApi(page: Page, options: MockApiOptions = {}): Promise<MockApi> {
   const requests: Request[] = [];
   const exportJobs: Array<Record<string, unknown>> = [];
-  const fixtureMessages = options.includeDynamicEmoji ? dynamicEmojiMessages() : messages;
-  const publicAccounts = createPublicAccounts();
-  let authenticated = true;
-  let userStatsMessageCount = 9;
-  let nextUserStatsResponseDelayMs = 0;
-  const notifyTargets = [{ ...notifyTarget }, { ...notifyTargetB }];
+  const fixtureMessages: typeof messages | ReturnType<typeof dynamicEmojiMessages> =
+    options.includeDynamicEmoji ? dynamicEmojiMessages() : messages;
+  const publicAccounts: PublicAccount[] = createPublicAccounts();
+  let authenticated: boolean = true;
+  let userStatsMessageCount: number = 9;
+  let nextUserStatsResponseDelayMs: number = 0;
+  const notifyTargets: {
+    id: number;
+    platform: string;
+    channelConfigId: number;
+    chatId: string;
+    chatType: string;
+    displayName: string;
+    username: string;
+    source: string;
+    enabled: number;
+  }[] = [{ ...notifyTarget }, { ...notifyTargetB }];
   const apiTokens: MockApiTokenRecord[] = [{ ...apiTokenFixture, scopes: [...apiTokenFixture.scopes] }];
   const applicationUsers: MockApplicationUser[] = [
     {
@@ -536,9 +676,9 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
     socket.onMessage(() => undefined);
   });
   await page.route('**/*', async (route) => {
-    const request = route.request();
-    const url = new URL(request.url());
-    const path = url.pathname;
+    const request: Request = route.request();
+    const url: URL = new URL(request.url());
+    const path: string = url.pathname;
     // Browser behavior tests should not depend on a public font CDN.
     if (url.hostname === 'fonts.googleapis.com') {
       return route.fulfill({ contentType: 'text/css', body: '' });
@@ -579,7 +719,7 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       return route.fulfill({ json: { users: applicationUsers } });
     }
     if (path === '/api/admin/application-users' && request.method() === 'POST') {
-      const payload = requestJson(request);
+      const payload: Record<string, unknown> = requestJson(request);
       const created: MockApplicationUser = {
         id: `mock-user-${applicationUsers.length + 1}`,
         username: String(payload.username ?? '')
@@ -601,13 +741,15 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
     if (path === '/api/admin/security-audit' && request.method() === 'GET') {
       return route.fulfill({ json: { events: securityAuditEvents } });
     }
-    const applicationUserMatch = /^\/api\/admin\/application-users\/([^/]+)$/.exec(path);
+    const applicationUserMatch: RegExpExecArray | null = /^\/api\/admin\/application-users\/([^/]+)$/.exec(
+      path,
+    );
     if (applicationUserMatch && request.method() === 'PATCH') {
-      const managed = applicationUsers.find(
+      const managed: MockApplicationUser | undefined = applicationUsers.find(
         (candidate) => candidate.id === decodeURIComponent(applicationUserMatch[1]),
       );
       if (!managed) return route.fulfill({ status: 404, json: { code: 'APPLICATION_USER_NOT_FOUND' } });
-      const payload = requestJson(request);
+      const payload: Record<string, unknown> = requestJson(request);
       if (typeof payload.username === 'string') managed.username = payload.username;
       if (payload.role === 'admin' || payload.role === 'user') managed.role = payload.role;
       if (payload.status === 'active' || payload.status === 'disabled') {
@@ -617,10 +759,10 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       managed.updatedAt = 1_700_000_800;
       return route.fulfill({ json: { user: managed } });
     }
-    const userSecurityMatch =
+    const userSecurityMatch: RegExpExecArray | null =
       /^\/api\/admin\/application-users\/([^/]+)\/(reset-password|revoke-sessions)$/.exec(path);
     if (userSecurityMatch && request.method() === 'POST') {
-      const managed = applicationUsers.find(
+      const managed: MockApplicationUser | undefined = applicationUsers.find(
         (candidate) => candidate.id === decodeURIComponent(userSecurityMatch[1]),
       );
       if (!managed) return route.fulfill({ status: 404, json: { code: 'APPLICATION_USER_NOT_FOUND' } });
@@ -631,15 +773,19 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
     if (path === '/api/ui/accounts')
       return route.fulfill({ json: { accounts: publicAccounts, nextCursor: null } });
     if (path === '/api/admin/accounts/order' && request.method() === 'PATCH') {
-      const payload = requestJson(request);
-      const orderedIds = Array.isArray(payload.accountIds)
+      const payload: Record<string, unknown> = requestJson(request);
+      const orderedIds: string[] = Array.isArray(payload.accountIds)
         ? payload.accountIds.filter((value): value is string => typeof value === 'string')
         : [];
-      const byId = new Map(publicAccounts.map((candidate) => [candidate.accountId, candidate]));
-      const ordered = orderedIds
+      const byId: Map<string, PublicAccount> = new Map(
+        publicAccounts.map((candidate) => [candidate.accountId, candidate]),
+      );
+      const ordered: PublicAccount[] = orderedIds
         .map((accountId) => byId.get(accountId))
         .filter((candidate): candidate is PublicAccount => Boolean(candidate));
-      const missing = publicAccounts.filter((candidate) => !orderedIds.includes(candidate.accountId));
+      const missing: PublicAccount[] = publicAccounts.filter(
+        (candidate) => !orderedIds.includes(candidate.accountId),
+      );
       publicAccounts.splice(0, publicAccounts.length, ...[...ordered, ...missing]);
       return route.fulfill({ json: { ok: true } });
     }
@@ -647,9 +793,10 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       return route.fulfill({ json: { profiles: aiPromptProfiles } });
     }
     if (path === '/api/ui/ai/prompt-profiles' && request.method() === 'POST') {
-      const payload = requestJson(request);
-      const name = typeof payload.name === 'string' ? payload.name.trim() : '';
-      const promptOverlay = typeof payload.promptOverlay === 'string' ? payload.promptOverlay.trim() : '';
+      const payload: Record<string, unknown> = requestJson(request);
+      const name: string = typeof payload.name === 'string' ? payload.name.trim() : '';
+      const promptOverlay: string =
+        typeof payload.promptOverlay === 'string' ? payload.promptOverlay.trim() : '';
       if (!name)
         return route.fulfill({
           status: 400,
@@ -664,7 +811,7 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
           },
         });
       }
-      const now = 1_700_000_000 + aiPromptProfiles.length;
+      const now: number = 1_700_000_000 + aiPromptProfiles.length;
       const profile: MockAiPromptProfile = {
         id: `profile-${aiPromptProfiles.length + 1}`,
         name,
@@ -680,9 +827,11 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       aiPromptProfiles.push(profile);
       return route.fulfill({ status: 201, json: profile });
     }
-    const aiPromptProfileMatch = /^\/api\/ui\/ai\/prompt-profiles\/([^/]+)$/.exec(path);
+    const aiPromptProfileMatch: RegExpExecArray | null = /^\/api\/ui\/ai\/prompt-profiles\/([^/]+)$/.exec(
+      path,
+    );
     if (aiPromptProfileMatch) {
-      const profile = aiPromptProfiles.find(
+      const profile: MockAiPromptProfile | undefined = aiPromptProfiles.find(
         (entry) => entry.id === decodeURIComponent(aiPromptProfileMatch[1] ?? ''),
       );
       if (!profile)
@@ -691,9 +840,9 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
           json: { code: 'AI_PROMPT_PROFILE_NOT_FOUND', error: 'not found' },
         });
       if (request.method() === 'PATCH') {
-        const payload = requestJson(request);
+        const payload: Record<string, unknown> = requestJson(request);
         if (typeof payload.name === 'string') {
-          const name = payload.name.trim();
+          const name: string = payload.name.trim();
           if (!name)
             return route.fulfill({
               status: 400,
@@ -716,7 +865,7 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
           profile.name = name;
         }
         if (typeof payload.promptOverlay === 'string') {
-          const promptOverlay = payload.promptOverlay.trim();
+          const promptOverlay: string = payload.promptOverlay.trim();
           if (promptOverlay !== profile.promptOverlay) {
             profile.promptOverlay = promptOverlay;
             profile.version += 1;
@@ -742,8 +891,8 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       }
     }
     if (path === '/api/ui/ai/schedules' && request.method() === 'GET') {
-      const accountId = url.searchParams.get('accountId');
-      const groupId = url.searchParams.get('groupId');
+      const accountId: string | null = url.searchParams.get('accountId');
+      const groupId: string | null = url.searchParams.get('groupId');
       return route.fulfill({
         json: {
           schedules: aiSummarySchedules.filter(
@@ -754,7 +903,7 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       });
     }
     if (path === '/api/ui/ai/schedules' && request.method() === 'POST') {
-      const payload = requestJson(request);
+      const payload: Record<string, unknown> = requestJson(request);
       const schedule: MockAiSummarySchedule = {
         id: `schedule-${aiSummarySchedules.length + 1}`,
         accountId: String(payload.accountId ?? ''),
@@ -775,9 +924,11 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       aiSummarySchedules.push(schedule);
       return route.fulfill({ status: 201, json: schedule });
     }
-    const aiScheduleRunsMatch = /^\/api\/ui\/ai\/schedules\/([^/]+)\/runs$/.exec(path);
+    const aiScheduleRunsMatch: RegExpExecArray | null = /^\/api\/ui\/ai\/schedules\/([^/]+)\/runs$/.exec(
+      path,
+    );
     if (aiScheduleRunsMatch && request.method() === 'GET') {
-      const schedule = aiSummarySchedules.find(
+      const schedule: MockAiSummarySchedule | undefined = aiSummarySchedules.find(
         (entry) => entry.id === decodeURIComponent(aiScheduleRunsMatch[1] ?? ''),
       );
       return schedule
@@ -786,9 +937,10 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
           })
         : route.fulfill({ status: 404, json: { code: 'AI_SUMMARY_SCHEDULE_NOT_FOUND', error: 'not found' } });
     }
-    const aiScheduleTriggerMatch = /^\/api\/ui\/ai\/schedules\/([^/]+)\/trigger$/.exec(path);
+    const aiScheduleTriggerMatch: RegExpExecArray | null =
+      /^\/api\/ui\/ai\/schedules\/([^/]+)\/trigger$/.exec(path);
     if (aiScheduleTriggerMatch && request.method() === 'POST') {
-      const schedule = aiSummarySchedules.find(
+      const schedule: MockAiSummarySchedule | undefined = aiSummarySchedules.find(
         (entry) => entry.id === decodeURIComponent(aiScheduleTriggerMatch[1] ?? ''),
       );
       if (!schedule)
@@ -801,7 +953,7 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
           status: 409,
           json: { code: 'AI_SUMMARY_SCHEDULE_DISABLED', error: 'disabled' },
         });
-      const existing = aiSummaryScheduleRuns.find(
+      const existing: MockAiSummaryScheduleRun | undefined = aiSummaryScheduleRuns.find(
         (run) => run.scheduleId === schedule.id && run.runDate === '2026-08-02',
       );
       if (existing) return route.fulfill({ status: 202, json: existing });
@@ -818,9 +970,9 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       aiSummaryScheduleRuns.push(run);
       return route.fulfill({ status: 202, json: run });
     }
-    const aiScheduleMatch = /^\/api\/ui\/ai\/schedules\/([^/]+)$/.exec(path);
+    const aiScheduleMatch: RegExpExecArray | null = /^\/api\/ui\/ai\/schedules\/([^/]+)$/.exec(path);
     if (aiScheduleMatch) {
-      const schedule = aiSummarySchedules.find(
+      const schedule: MockAiSummarySchedule | undefined = aiSummarySchedules.find(
         (entry) => entry.id === decodeURIComponent(aiScheduleMatch[1] ?? ''),
       );
       if (!schedule)
@@ -829,7 +981,7 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
           json: { code: 'AI_SUMMARY_SCHEDULE_NOT_FOUND', error: 'not found' },
         });
       if (request.method() === 'PATCH') {
-        const payload = requestJson(request);
+        const payload: Record<string, unknown> = requestJson(request);
         if (typeof payload.enabled === 'boolean') schedule.enabled = payload.enabled;
         if (typeof payload.time === 'string') schedule.time = payload.time;
         if (typeof payload.timezone === 'string') schedule.timezone = payload.timezone;
@@ -862,7 +1014,7 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       return route.fulfill({ json: { tokens: apiTokens } });
     }
     if (path === '/api/admin/api-tokens' && request.method() === 'POST') {
-      const payload = requestJson(request);
+      const payload: Record<string, unknown> = requestJson(request);
       const record: MockApiTokenRecord = {
         id: 92,
         name: typeof payload.name === 'string' ? payload.name : '',
@@ -905,33 +1057,33 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       semanticStatus.lastError = null;
       return route.fulfill({ json: { reset: 1000, status: semanticStatus } });
     }
-    const auditTokenMatch = /^\/api\/admin\/api-tokens\/(\d+)\/audit$/.exec(path);
+    const auditTokenMatch: RegExpExecArray | null = /^\/api\/admin\/api-tokens\/(\d+)\/audit$/.exec(path);
     if (auditTokenMatch && request.method() === 'GET') {
-      const tokenId = Number.parseInt(auditTokenMatch[1], 10);
-      const token = apiTokens.find((candidate) => candidate.id === tokenId);
+      const tokenId: number = Number.parseInt(auditTokenMatch[1], 10);
+      const token: MockApiTokenRecord | undefined = apiTokens.find((candidate) => candidate.id === tokenId);
       if (!token)
         return route.fulfill({
           status: 404,
           json: { code: 'API_TOKEN_NOT_FOUND', error: 'API token not found' },
         });
-      const outcome = url.searchParams.get('outcome');
-      const filtered = apiTokenAuditFixture
+      const outcome: string | null = url.searchParams.get('outcome');
+      const filtered: MockApiTokenAuditRecord[] = apiTokenAuditFixture
         .filter((entry) => entry.tokenId === tokenId)
         .filter((entry) => {
           if (outcome === 'success') return entry.statusCode < 400;
           if (outcome === 'error') return entry.statusCode >= 400;
           return true;
         });
-      const offset = Number.parseInt(url.searchParams.get('offset') ?? '0', 10);
-      const limit = Number.parseInt(url.searchParams.get('limit') ?? '50', 10);
+      const offset: number = Number.parseInt(url.searchParams.get('offset') ?? '0', 10);
+      const limit: number = Number.parseInt(url.searchParams.get('limit') ?? '50', 10);
       return route.fulfill({
         json: { token, logs: filtered.slice(offset, offset + limit), total: filtered.length },
       });
     }
-    const revokeTokenMatch = /^\/api\/admin\/api-tokens\/(\d+)\/revoke$/.exec(path);
+    const revokeTokenMatch: RegExpExecArray | null = /^\/api\/admin\/api-tokens\/(\d+)\/revoke$/.exec(path);
     if (revokeTokenMatch && request.method() === 'POST') {
-      const tokenId = Number.parseInt(revokeTokenMatch[1], 10);
-      const token = apiTokens.find((candidate) => candidate.id === tokenId);
+      const tokenId: number = Number.parseInt(revokeTokenMatch[1], 10);
+      const token: MockApiTokenRecord | undefined = apiTokens.find((candidate) => candidate.id === tokenId);
       if (!token)
         return route.fulfill({
           status: 404,
@@ -941,10 +1093,10 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       token.revokedAt = 1_700_000_600;
       return route.fulfill({ json: token });
     }
-    const deleteTokenMatch = /^\/api\/admin\/api-tokens\/(\d+)$/.exec(path);
+    const deleteTokenMatch: RegExpExecArray | null = /^\/api\/admin\/api-tokens\/(\d+)$/.exec(path);
     if (deleteTokenMatch && request.method() === 'DELETE') {
-      const tokenId = Number.parseInt(deleteTokenMatch[1], 10);
-      const tokenIndex = apiTokens.findIndex((candidate) => candidate.id === tokenId);
+      const tokenId: number = Number.parseInt(deleteTokenMatch[1], 10);
+      const tokenIndex: number = apiTokens.findIndex((candidate) => candidate.id === tokenId);
       if (tokenIndex < 0)
         return route.fulfill({
           status: 404,
@@ -959,14 +1111,14 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       return route.fulfill({ json: { members: [user], total: 1 } });
     }
     if (path === '/api/ui/messages') {
-      const includeRaw = url.searchParams.get('raw') === '1';
-      const visibleMessages = includeRaw
+      const includeRaw: boolean = url.searchParams.get('raw') === '1';
+      const visibleMessages: MockMessage[] = includeRaw
         ? fixtureMessages
         : fixtureMessages.map(({ rawJson: _rawJson, ...message }) => message);
       // The search dropdown sends order=desc + limit=100 — give it the marker
       // fixture; the main pane's full search (submitted with Enter) gets the
       // normal messages, so the marker stays unique for the dropdown assertion.
-      const isSearchDropdown =
+      const isSearchDropdown: boolean | '' | null =
         url.searchParams.get('q') &&
         url.searchParams.get('order') === 'desc' &&
         url.searchParams.get('limit') === '100';
@@ -978,8 +1130,8 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       return route.fulfill({ json: { messages: visibleMessages, nextCursor: null } });
     }
     if (path === '/api/ui/messages/window' || path === '/api/ui/messages/context') {
-      const includeRaw = url.searchParams.get('raw') === '1';
-      const visibleMessages = includeRaw
+      const includeRaw: boolean = url.searchParams.get('raw') === '1';
+      const visibleMessages: MockMessage[] = includeRaw
         ? fixtureMessages
         : fixtureMessages.map(({ rawJson: _rawJson, ...message }) => message);
       if (path === '/api/ui/messages/context' && url.searchParams.get('messageId') === '1005') {
@@ -1006,8 +1158,8 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       return route.fulfill({ json: { buckets: [{ label: '2026-07-02', count: 2 }] } });
     }
     if (path === '/api/admin/stats/users') {
-      const messageCount = userStatsMessageCount;
-      const delayMs = nextUserStatsResponseDelayMs;
+      const messageCount: number = userStatsMessageCount;
+      const delayMs: number = nextUserStatsResponseDelayMs;
       nextUserStatsResponseDelayMs = 0;
       if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
       return route.fulfill({
@@ -1109,7 +1261,7 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
     }
     if (path === '/api/admin/telegram-bots') return route.fulfill({ json: { bots: [] } });
     if (path === '/api/admin/channels') {
-      const platform = url.searchParams.get('platform');
+      const platform: string | null = url.searchParams.get('platform');
       return route.fulfill({
         json: { channels: platform === 'telegram' ? [notifyChannel, notifyChannelB] : [] },
       });
@@ -1161,7 +1313,7 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       return route.fulfill({ json: { buckets: [] } });
     }
     if (path === '/api/admin/onboarding' && request.method() === 'POST') {
-      const rawMode = requestJson(request).mode;
+      const rawMode: unknown = requestJson(request).mode;
       const mode: 'qr' | 'sms' = rawMode === 'sms' ? 'sms' : 'qr';
       return route.fulfill({
         json: {
@@ -1221,8 +1373,21 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       (path === '/api/admin/export/jobs/messages' || path === '/api/admin/export/jobs/user') &&
       request.method() === 'POST'
     ) {
-      const input = requestJson(request);
-      const job = {
+      const input: Record<string, unknown> = requestJson(request);
+      const job: {
+        id: string;
+        kind: string;
+        accountId: unknown;
+        groupId: unknown;
+        format: unknown;
+        status: string;
+        createdAt: number;
+        finishedAt: number;
+        expiresAt: number;
+        filename: string;
+        size: number;
+        errorCode: null;
+      } = {
         id: `00000000-0000-4000-8000-${String(exportJobs.length + 1).padStart(12, '0')}`,
         kind: path.endsWith('/user') ? 'user' : 'messages',
         accountId: input.accountId,
@@ -1273,7 +1438,9 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       userStatsMessageCount = count;
     },
     setNotifyTargetEnabled(targetId, enabled) {
-      const target = notifyTargets.find((entry) => entry.id === targetId);
+      const target: (typeof notifyTargets)[number] | undefined = notifyTargets.find(
+        (entry) => entry.id === targetId,
+      );
       if (target) target.enabled = enabled ? 1 : 0;
     },
     sendWebSocketEvent(event) {
@@ -1295,7 +1462,7 @@ export async function assertMountedWithoutErrors(page: Page, url: string): Promi
 }
 
 export async function openAdminTab(page: Page, name: string): Promise<MockApi> {
-  const api = await installMockApi(page);
+  const api: MockApi = await installMockApi(page);
   await assertMountedWithoutErrors(page, '/admin.html');
   await page.getByRole('tab', { name }).click();
   return api;
@@ -1309,7 +1476,7 @@ export async function respondToConfirmDialog(
     input?: string;
   } = {},
 ): Promise<void> {
-  const dialog = page.getByRole('dialog', { name: '确认操作' });
+  const dialog: ReturnType<typeof page.getByRole> = page.getByRole('dialog', { name: '确认操作' });
   await expect(dialog).toBeVisible();
   if (options.expectText !== undefined) {
     await expect(dialog).toContainText(options.expectText);
@@ -1317,7 +1484,7 @@ export async function respondToConfirmDialog(
   if (options.input !== undefined) {
     await dialog.locator('input').fill(options.input);
   }
-  const buttonName = options.action === 'cancel' ? '取消' : '确认';
+  const buttonName: '取消' | '确认' = options.action === 'cancel' ? '取消' : '确认';
   await dialog.getByRole('button', { name: buttonName, exact: true }).click();
   await expect(dialog).toBeHidden();
 }

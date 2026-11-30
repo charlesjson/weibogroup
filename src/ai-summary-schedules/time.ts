@@ -1,4 +1,4 @@
-export const DEFAULT_DAILY_SUMMARY_TIME = '00:10';
+export const DEFAULT_DAILY_SUMMARY_TIME = '00:10' satisfies string;
 
 export interface LocalScheduleClock {
   date: string;
@@ -6,7 +6,7 @@ export interface LocalScheduleClock {
 }
 
 function partsFor(epochSeconds: number, timeZone: string): Record<string, string> {
-  const parts = new Intl.DateTimeFormat('en-US', {
+  const parts: Intl.DateTimeFormatPart[] = new Intl.DateTimeFormat('en-US', {
     timeZone,
     hourCycle: 'h23',
     year: 'numeric',
@@ -22,11 +22,11 @@ function partsFor(epochSeconds: number, timeZone: string): Record<string, string
 
 /** Calendar arithmetic over a YYYY-MM-DD civil date, independent of local machine time. */
 export function addCalendarDays(date: string, days: number): string {
-  const parsed = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(date);
+  const parsed: RegExpExecArray | null = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(date);
   if (!parsed || !Number.isSafeInteger(days))
     throw new Error('date must be YYYY-MM-DD and days must be an integer');
-  const [, year, month, day] = parsed;
-  const instant = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day) + days));
+  const [, year, month, day]: RegExpExecArray = parsed;
+  const instant: Date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day) + days));
   return [
     String(instant.getUTCFullYear()).padStart(4, '0'),
     String(instant.getUTCMonth() + 1).padStart(2, '0'),
@@ -48,12 +48,12 @@ export function isDailyTime(value: string): boolean {
 }
 
 export function localScheduleClock(epochSeconds: number, timeZone: string): LocalScheduleClock {
-  const parts = partsFor(epochSeconds, timeZone);
+  const parts: Record<string, string> = partsFor(epochSeconds, timeZone);
   return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
 }
 
 /** The first local day a new/edited schedule may run. Equal time means tomorrow. */
 export function initialNextRunDate(epochSeconds: number, timeZone: string, scheduledTime: string): string {
-  const local = localScheduleClock(epochSeconds, timeZone);
+  const local: LocalScheduleClock = localScheduleClock(epochSeconds, timeZone);
   return local.time >= scheduledTime ? addCalendarDays(local.date, 1) : local.date;
 }

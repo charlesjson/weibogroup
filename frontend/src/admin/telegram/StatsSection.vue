@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useI18n } from 'vue-i18n';
+import { useI18n, type Composer } from 'vue-i18n';
 import { formatNumber, formatPercent, formatTime } from '../../utils/format';
 import type { ChannelOverviewRow, LogRow, OverviewTotals, StatsRow } from './model';
 import { createNotificationLabels, formatStatsRatio, statsLabel } from './labels';
@@ -21,8 +21,8 @@ defineProps<{
   logs: LogRow[];
   visibleLogs: LogRow[];
 }>();
-const { t } = useI18n({ useScope: 'global' });
-const labels = createNotificationLabels(t);
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
+const labels: ReturnType<typeof createNotificationLabels> = createNotificationLabels(t);
 </script>
 
 <template>

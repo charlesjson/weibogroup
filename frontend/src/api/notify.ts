@@ -137,7 +137,7 @@ export async function listActivityLogs(
   options: { platform?: Platform; limit: number },
   signal?: AbortSignal,
 ): Promise<LogRow[]> {
-  const params = new URLSearchParams({ limit: String(options.limit) });
+  const params: URLSearchParams = new URLSearchParams({ limit: String(options.limit) });
   if (options.platform) params.set('platform', options.platform);
   return (await fetchJson<{ logs: LogRow[] }>(`/api/admin/activity-logs?${params}`, { signal })).logs ?? [];
 }

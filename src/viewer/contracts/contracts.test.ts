@@ -32,17 +32,21 @@ describe('viewer HTTP contracts', () => {
       browserBackfill.schema.body.properties.intervalSeconds,
       apiBackfill.schema.body.properties.intervalSeconds,
     );
-    const browserDuration = browserBackfill.schema.body.properties.durationMinutes;
-    const apiDuration = apiBackfill.schema.body.properties.durationMinutes;
+    const browserDuration: typeof browserBackfill.schema.body.properties.durationMinutes =
+      browserBackfill.schema.body.properties.durationMinutes;
+    const apiDuration: typeof apiBackfill.schema.body.properties.durationMinutes =
+      apiBackfill.schema.body.properties.durationMinutes;
     assert.equal(browserDuration.default, 0);
     assert.equal(apiDuration.default, 30);
     assert.deepEqual({ ...browserDuration, default: 30 }, apiDuration);
   });
   test('registered method/path pairs and AI operationIds are unique', () => {
-    const routeKeys = viewerRouteRegistrations.map((contract) => `${contract.method} ${contract.path}`);
+    const routeKeys: string[] = viewerRouteRegistrations.map(
+      (contract) => `${contract.method} ${contract.path}`,
+    );
     assert.equal(new Set(routeKeys).size, routeKeys.length);
 
-    const operationIds = aiV1Contracts.map((contract) => contract.operationId);
+    const operationIds: string[] = aiV1Contracts.map((contract) => contract.operationId);
     assert.equal(operationIds.length, 53);
     assert.equal(new Set(operationIds).size, operationIds.length);
   });
@@ -52,7 +56,7 @@ describe('viewer HTTP contracts', () => {
       const contractSchema: FastifySchema = contract.schema;
       assert.equal(contractSchema.operationId, contract.operationId, contract.operationId);
       for (const requestPart of ['params', 'querystring', 'body'] as const) {
-        const requestSchema = schemaObject(contractSchema[requestPart]);
+        const requestSchema: Record<string, unknown> | undefined = schemaObject(contractSchema[requestPart]);
         if (requestSchema?.type === 'object') {
           assert.equal(
             requestSchema.additionalProperties,
@@ -61,7 +65,7 @@ describe('viewer HTTP contracts', () => {
           );
         }
       }
-      const responses = schemaObject(contractSchema.response);
+      const responses: Record<string, unknown> | undefined = schemaObject(contractSchema.response);
       assert.ok(
         Object.keys(responses ?? {}).some((status) => /^2\d\d$/.test(status)),
         `${contract.operationId} must declare a success response`,
@@ -82,12 +86,12 @@ describe('viewer HTTP contracts', () => {
   });
 
   test('production route adapters do not redeclare paths or inline schemas', async () => {
-    const routeDir = join(process.cwd(), 'src', 'viewer', 'routes');
-    const files = (await readdir(routeDir)).filter(
+    const routeDir: string = join(process.cwd(), 'src', 'viewer', 'routes');
+    const files: string[] = (await readdir(routeDir)).filter(
       (name) => name.endsWith('.ts') && !name.endsWith('.test.ts'),
     );
     for (const file of files) {
-      const source = await readFile(join(routeDir, file), 'utf8');
+      const source: string = await readFile(join(routeDir, file), 'utf8');
       assert.doesNotMatch(source, /\bschema\s*:/, `${file} contains a route schema option`);
       assert.doesNotMatch(
         source,

@@ -8,9 +8,9 @@ function vector(value: number): number[] {
 
 describe('OpenAiEmbeddingClient', () => {
   test('sends a typed OpenAI-compatible batch request and restores provider index order', async () => {
-    let requestUrl = '';
+    let requestUrl: string = '';
     let requestInit: RequestInit | undefined;
-    const client = new OpenAiEmbeddingClient({
+    const client: OpenAiEmbeddingClient = new OpenAiEmbeddingClient({
       baseUrl: 'https://embeddings.example/v1/',
       apiKey: 'secret',
       model: 'embedding-model',
@@ -31,7 +31,7 @@ describe('OpenAiEmbeddingClient', () => {
       },
     });
 
-    const result = await client.embed(['first', 'second']);
+    const result: number[][] = await client.embed(['first', 'second']);
     assert.equal(requestUrl, 'https://embeddings.example/v1/embeddings');
     assert.equal((requestInit?.headers as Record<string, string>).authorization, 'Bearer secret');
     assert.deepEqual(JSON.parse(String(requestInit?.body)), {
@@ -50,7 +50,7 @@ describe('OpenAiEmbeddingClient', () => {
       { data: [{ index: 0, embedding: Array.from({ length: 1536 }, () => 0) }] },
       { data: [{ index: 4, embedding: vector(1) }] },
     ]) {
-      const client = new OpenAiEmbeddingClient({
+      const client: OpenAiEmbeddingClient = new OpenAiEmbeddingClient({
         baseUrl: 'https://embeddings.example/v1',
         model: 'model',
         dimensions: 1536,
@@ -62,7 +62,7 @@ describe('OpenAiEmbeddingClient', () => {
   });
 
   test('returns bounded provider errors without requiring an API key', async () => {
-    const client = new OpenAiEmbeddingClient({
+    const client: OpenAiEmbeddingClient = new OpenAiEmbeddingClient({
       baseUrl: 'http://localhost:11434/v1/embeddings',
       model: 'model',
       dimensions: 1536,

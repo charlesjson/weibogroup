@@ -4,12 +4,15 @@ import { presentSearchMatch, presentSearchRows } from './search-presentation.js'
 
 describe('search presentation', () => {
   test('page presentation retains row-specific Boolean branches and supports lean results', () => {
-    const rows = [
+    const rows: (
+      | { content: string; _searchScore: number; _semanticScore?: undefined }
+      | { content: string; _searchScore: number; _semanticScore: number }
+    )[] = [
       { content: 'foo', _searchScore: 2 },
       { content: 'bar baz', _searchScore: 1, _semanticScore: 0.5 },
     ];
-    const query = 'foo OR (bar AND baz)';
-    const presented = presentSearchRows(rows, query);
+    const query = 'foo OR (bar AND baz)' satisfies string;
+    const presented: Record<string, unknown>[] = presentSearchRows(rows, query);
     assert.deepEqual(
       presented.map((row) => row.search),
       rows.map((row) => presentSearchMatch(row, query)),
@@ -21,7 +24,7 @@ describe('search presentation', () => {
       [{ info: { url_long: 'https://example.com/share' } }],
       [{ status: { mid: '123', text: 'foo' } }],
     ]) {
-      const match = presentSearchMatch(
+      const match: ReturnType<typeof presentSearchMatch> = presentSearchMatch(
         { content: 'foo bar', mediaType: 13, rawJson: { url_objects } },
         '(msgtype:hongbao AND foo) OR bar',
       );
@@ -39,13 +42,13 @@ describe('search presentation', () => {
     );
   });
   test('returns plain-text snippets and offsets into original fields', () => {
-    const row = {
+    const row: { content: string; senderName: string; senderUid: string; _searchScore: number } = {
       content: `${'x'.repeat(100)}incident report${'y'.repeat(200)}`,
       senderName: 'Incident Owner',
       senderUid: 'uid-1',
       _searchScore: 4.123456789,
     };
-    const match = presentSearchMatch(row, 'incident report');
+    const match: ReturnType<typeof presentSearchMatch> = presentSearchMatch(row, 'incident report');
     assert.equal(match.score, 4.123457);
     assert.equal(match.mode, 'lexical');
     assert.equal(match.lexicalScore, 4.123457);
@@ -65,12 +68,15 @@ describe('search presentation', () => {
   });
 
   test('strips internal score columns and omits metadata without a query', () => {
-    const [row] = presentSearchRows([{ messageId: '1', _searchScore: 3 }], undefined);
+    const [row]: Record<string, unknown>[] = presentSearchRows(
+      [{ messageId: '1', _searchScore: 3 }],
+      undefined,
+    );
     assert.deepEqual(row, { messageId: '1' });
   });
 
   test('from terms highlight sender fields without treating from: as content', () => {
-    const match = presentSearchMatch(
+    const match: ReturnType<typeof presentSearchMatch> = presentSearchMatch(
       { content: 'hello', senderName: 'Alice', senderUid: '42' },
       'from:Alice',
     );
@@ -85,7 +91,7 @@ describe('search presentation', () => {
   });
 
   test('exposes semantic and hybrid component scores without inventing lexical highlights', () => {
-    const match = presentSearchMatch(
+    const match: ReturnType<typeof presentSearchMatch> = presentSearchMatch(
       {
         content: 'The vehicle stopped working',
         _searchMode: 'semantic',
@@ -102,7 +108,10 @@ describe('search presentation', () => {
   });
 
   test('highlights only positive branches of a boolean expression', () => {
-    const match = presentSearchMatch({ content: '辅酶和牌，排除其他' }, '辅酶 AND 牌 NOT 养生');
+    const match: ReturnType<typeof presentSearchMatch> = presentSearchMatch(
+      { content: '辅酶和牌，排除其他' },
+      '辅酶 AND 牌 NOT 养生',
+    );
     assert.deepEqual(
       match.highlights.map((highlight) => highlight.matchedText),
       ['辅酶', '牌'],
@@ -110,7 +119,10 @@ describe('search presentation', () => {
   });
 
   test('highlights only the matched OR branch when another AND branch is incomplete', () => {
-    const match = presentSearchMatch({ content: 'foo bar' }, 'foo OR (bar AND baz)');
+    const match: ReturnType<typeof presentSearchMatch> = presentSearchMatch(
+      { content: 'foo bar' },
+      'foo OR (bar AND baz)',
+    );
     assert.deepEqual(
       match.highlights.map((highlight) => highlight.matchedText),
       ['foo'],
@@ -139,7 +151,7 @@ describe('search presentation', () => {
   });
 
   test('evaluates media filters without treating their names as text', () => {
-    const match = presentSearchMatch(
+    const match: ReturnType<typeof presentSearchMatch> = presentSearchMatch(
       { content: 'image attachment', mediaType: 1 },
       'msgtype:image OR attachment',
     );

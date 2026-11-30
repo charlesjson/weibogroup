@@ -14,7 +14,11 @@ describe('discord target parser', () => {
   });
 
   test('deduplicates parsed targets and reports warnings', () => {
-    const result = resolveDiscordTargets(['https://discord.com/channels/111/222', '222', 'bad']);
+    const result: ReturnType<typeof resolveDiscordTargets> = resolveDiscordTargets([
+      'https://discord.com/channels/111/222',
+      '222',
+      'bad',
+    ]);
     assert.deepEqual(result.targets, ['222']);
     assert.equal(result.previews.find((row) => row.raw === 'bad')?.ok, false);
   });

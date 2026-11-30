@@ -14,7 +14,7 @@ import { runProfileSyncBatch } from '../profile-scraper.js';
 import { syncContactGroups } from './accounts.js';
 import { createFairAcquisitionScheduler, type WorkQuantumResult } from './acquisition-scheduler.js';
 import { runOneShotCollectionPass, runStartupCollectionPass } from './collection.js';
-import { runCommandQuantum } from './commands.js';
+import { runCommandQuantum, type CommandQuantumContext, type CommandQuantumResult } from './commands.js';
 import { createFidWorkQueue, enqueueMissingFidRepairs, type FidWorkQueue } from './fid-queue.js';
 import { AccountSessionGovernor, withGovernor } from './governor.js';
 import {
@@ -24,6 +24,7 @@ import {
   sweepDurationExpiredJobs,
   type ProfileSyncBatchControls,
   type ProfileSyncProgress,
+  type HistoryQuantumContext,
 } from './history.js';
 import { createLatestScheduler } from './latest-scheduler.js';
 import { createAccountMaintenance } from './maintenance.js';
@@ -33,11 +34,11 @@ import type { ResolvedGroup, RuntimeAccount } from './types.js';
 import { monotonicNowMs, WorkTiming } from './work-timing.js';
 
 /** Account lease TTL; renewed on the heartbeat cadence (30 s), so ~4 missed beats free the account. */
-const ACCOUNT_LEASE_TTL_SECONDS = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
-const WATCHDOG_INTERVAL_MS = 30_000;
+const ACCOUNT_LEASE_TTL_SECONDS: number = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
+const WATCHDOG_INTERVAL_MS = 30_000 satisfies number;
 
 /** Stable identity of this collector process for account + job leases. */
-const WORKER_OWNER = `${hostname()}#${process.pid}`;
+const WORKER_OWNER: string = `${hostname()}#${process.pid}`;
 
 export interface LeaseRenewalState {
   leaseHeld: boolean;
@@ -57,7 +58,7 @@ export async function renewAccountLeaseWithFence(
   nowMonoMs = monotonicNowMs(),
 ): Promise<{ renewed: boolean; expiredLocally: boolean; error?: unknown }> {
   try {
-    const ok = await renew();
+    const ok: boolean = await renew();
     if (ok) {
       state.leaseHeld = true;
       state.lastLeaseOkMonoMs = nowMonoMs;
@@ -65,8 +66,8 @@ export async function renewAccountLeaseWithFence(
     }
     state.leaseHeld = false;
     return { renewed: false, expiredLocally: false };
-  } catch (error) {
-    const elapsed = nowMonoMs - state.lastLeaseOkMonoMs;
+  } catch (error: unknown) {
+    const elapsed: number = nowMonoMs - state.lastLeaseOkMonoMs;
     if (elapsed >= Math.max(1, ttlMs)) {
       state.leaseHeld = false;
       return { renewed: false, expiredLocally: true, error };
@@ -111,7 +112,8 @@ export async function runIndependentWatchdog(options: {
   runPass: () => Promise<void>;
   sleep?: (ms: number, shouldStop: () => boolean) => Promise<unknown>;
 }): Promise<void> {
-  const sleep = options.sleep ?? sleepInterruptibly;
+  const sleep: ((ms: number, shouldStop: () => boolean) => Promise<unknown>) | typeof sleepInterruptibly =
+    options.sleep ?? sleepInterruptibly;
   while (!options.shouldStop()) {
     await options.runPass();
     await sleep(options.intervalMs, options.shouldStop);
@@ -126,7 +128,7 @@ export async function runAccountWorker(
   shouldStop: () => boolean,
   options: { runOnce?: boolean } = {},
 ): Promise<void> {
-  const log = childLogger({ account: account.label || account.id });
+  const log: ReturnType<typeof childLogger> = childLogger({ account: account.label || account.id });
   let context: BrowserContext | undefined;
   let realtimePage: Page | undefined;
   let profilePage: Page | undefined;
@@ -135,25 +137,25 @@ export async function runAccountWorker(
   let maintenance:
     | { runPass(): Promise<void>; lastSuccessfulPollAt(): number | undefined; stop(): Promise<void> }
     | undefined;
-  let stopWatchdog = false;
-  let stopRealtime = false;
+  let stopWatchdog: boolean = false;
+  let stopRealtime: boolean = false;
   let fidQueue: FidWorkQueue | undefined;
-  let effectiveAccountId = account.id;
+  let effectiveAccountId: string = account.id;
 
   // Exclusive ownership before touching the browser profile (F1): a second
   // collector process — or a not-yet-dead predecessor during a rolling deploy —
   // must skip the account instead of corrupting its Chromium profile or
   // double-crawling. Keyed on configId because account.id mutates after login.
-  const leaseKey = account.configId;
+  const leaseKey: string = account.configId;
   if (!(await db.accounts.acquireAccountLease(leaseKey, WORKER_OWNER, ACCOUNT_LEASE_TTL_SECONDS))) {
     log.warn({ leaseKey }, 'account is leased by another collector; skipping this round');
     return;
   }
-  const leaseTtlMs = ACCOUNT_LEASE_TTL_SECONDS * 1000;
+  const leaseTtlMs: number = ACCOUNT_LEASE_TTL_SECONDS * 1000;
   const leaseState: LeaseRenewalState = { leaseHeld: true, lastLeaseOkMonoMs: monotonicNowMs() };
-  const workerShouldStop = () => shouldStop() || !leaseState.leaseHeld;
+  const workerShouldStop = (): boolean => shouldStop() || !leaseState.leaseHeld;
   const renewLease = async (phase: string): Promise<boolean> => {
-    const outcome = await renewAccountLeaseWithFence(
+    const outcome: Awaited<ReturnType<typeof renewAccountLeaseWithFence>> = await renewAccountLeaseWithFence(
       () => db.accounts.renewAccountLease(leaseKey, WORKER_OWNER, ACCOUNT_LEASE_TTL_SECONDS),
       leaseState,
       leaseTtlMs,
@@ -215,14 +217,14 @@ export async function runAccountWorker(
       log.warn('restored an account profile left staged by an interrupted purge');
     }
     context = await launchWeiboContext(config, account.profileDir, log, { terminateProfileLockOwner: true });
-    const ctx = context;
-    const page = ctx.pages()[0] || (await ctx.newPage());
+    const ctx: BrowserContext = context;
+    const page: Page = ctx.pages()[0] || (await ctx.newPage());
     log.info('waiting for login');
     await waitForLogin(page, config, workerShouldStop);
     if (!leaseState.leaseHeld) throw new Error('account lease lost while waiting for login');
     log.info('login confirmed');
     await syncAccountCookies(db, context, account.id, log);
-    const governor = new AccountSessionGovernor({
+    const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: config.governorMode,
       burst: config.weiboRateLimit.burst,
       refillIntervalMs: config.weiboRateLimit.intervalMs,
@@ -230,20 +232,22 @@ export async function runAccountWorker(
       onEvent: (event, fields) => log.info(fields, event),
     });
     governor.setSessionStatus('active');
-    const userId = await governor.execute('job', () => syncAccountProfile(db, page, account, log));
+    const userId: string | undefined = await governor.execute('job', () =>
+      syncAccountProfile(db, page, account, log),
+    );
     if (userId && userId !== effectiveAccountId) {
       log.info({ oldId: effectiveAccountId, newId: userId }, 'account id updated from profile');
       await db.accounts.renameAccount(effectiveAccountId, userId);
       effectiveAccountId = userId;
     }
-    const runtimeAccount =
+    const runtimeAccount: RuntimeAccount =
       effectiveAccountId === account.id ? account : { ...account, id: effectiveAccountId };
     await syncContactGroups(db, page, runtimeAccount, log, governor);
     try {
-      const avatarUrls = await db.users.listAccountGroupMemberAvatarUrls(effectiveAccountId);
+      const avatarUrls: string[] = await db.users.listAccountGroupMemberAvatarUrls(effectiveAccountId);
       scheduleAvatarPrefetch(db, effectiveAccountId, avatarUrls);
       log.info({ count: avatarUrls.length }, 'existing group member avatars queued for persistent caching');
-    } catch (error) {
+    } catch (error: unknown) {
       log.warn(
         { errorType: error instanceof Error ? error.name : typeof error },
         'could not queue existing group member avatars',
@@ -261,17 +265,17 @@ export async function runAccountWorker(
     // Bounded fid-metadata queue — shared across all groups under this account so
     // every batch enqueues work into the same semaphore-guarded consumer.
     fidQueue = createFidWorkQueue(db, page, log, governor);
-    const queuedFidRepairs = await enqueueMissingFidRepairs(db, effectiveAccountId, fidQueue);
+    const queuedFidRepairs: number = await enqueueMissingFidRepairs(db, effectiveAccountId, fidQueue);
     if (queuedFidRepairs > 0)
       log.info({ queued: queuedFidRepairs }, 'missing fid metadata queued for governed repair');
 
     // Share one account request budget across latest polls, commands and jobs.
-    const baseGateway = createPageWeiboGateway(page);
-    const latestGateway = withGovernor(baseGateway, governor, 'latest');
-    const commandGateway = withGovernor(baseGateway, governor, 'command');
-    const jobGateway = withGovernor(baseGateway, governor, 'job');
+    const baseGateway: ReturnType<typeof createPageWeiboGateway> = createPageWeiboGateway(page);
+    const latestGateway: ReturnType<typeof withGovernor> = withGovernor(baseGateway, governor, 'latest');
+    const commandGateway: ReturnType<typeof withGovernor> = withGovernor(baseGateway, governor, 'command');
+    const jobGateway: ReturnType<typeof withGovernor> = withGovernor(baseGateway, governor, 'job');
 
-    const scheduler = createLatestScheduler(
+    const scheduler: ReturnType<typeof createLatestScheduler> = createLatestScheduler(
       db,
       latestGateway,
       config,
@@ -282,7 +286,7 @@ export async function runAccountWorker(
       governor,
     );
     await scheduler.refreshGroups();
-    const groups = scheduler.groups();
+    const groups: ResolvedGroup[] = scheduler.groups();
     log.info({ count: groups.length }, 'tracking groups');
     const collection = {
       db,
@@ -294,7 +298,7 @@ export async function runAccountWorker(
       log,
       shouldStop: workerShouldStop,
       governor,
-    };
+    } satisfies Parameters<typeof runStartupCollectionPass>[0];
     if (options.runOnce) {
       await runOneShotCollectionPass(collection, latestGateway);
       return;
@@ -302,11 +306,11 @@ export async function runAccountWorker(
     await runStartupCollectionPass(collection);
     if (!leaseState.leaseHeld) return;
 
-    let realtimeSeenSinceHeartbeat = false;
+    let realtimeSeenSinceHeartbeat: boolean = false;
     if (config.realtimeEnabled && userId) {
       log.info('starting realtime listener in background');
       realtimePage = await context.newPage();
-      const activeRealtimePage = realtimePage;
+      const activeRealtimePage: Page = realtimePage;
       realtimeDone = runRealtimeWorker(
         activeRealtimePage,
         config,
@@ -321,8 +325,8 @@ export async function runAccountWorker(
       );
     }
 
-    const PROFILE_SYNC_INTERVAL_SECONDS = 24 * 60 * 60;
-    const activeMaintenance = createAccountMaintenance({
+    const PROFILE_SYNC_INTERVAL_SECONDS: number = 24 * 60 * 60;
+    const activeMaintenance: ReturnType<typeof createAccountMaintenance> = createAccountMaintenance({
       db,
       config,
       context: ctx,
@@ -357,7 +361,7 @@ export async function runAccountWorker(
         if (!(await renewLease('watchdog'))) {
           return;
         }
-        const externalRequests = await db.heartbeats
+        const externalRequests: number = await db.heartbeats
           .consumeExternalRequests(leaseKey)
           .catch((err: unknown) => {
             log.warn(
@@ -367,8 +371,8 @@ export async function runAccountWorker(
             return 0;
           });
         governor.recordExternalRequests(externalRequests);
-        const snapshot = governor.snapshot();
-        const touchLastRealtimeAt = realtimeSeenSinceHeartbeat;
+        const snapshot: ReturnType<typeof governor.snapshot> = governor.snapshot();
+        const touchLastRealtimeAt: boolean = realtimeSeenSinceHeartbeat;
         try {
           await db.heartbeats.upsertHeartbeat({
             workerKey: leaseKey,
@@ -381,7 +385,7 @@ export async function runAccountWorker(
             countersJson: { requests: snapshot.counters, ...snapshot.metrics },
           });
           if (touchLastRealtimeAt) realtimeSeenSinceHeartbeat = false;
-        } catch (err) {
+        } catch (err: unknown) {
           log.warn(
             { err: err instanceof Error ? err.message : String(err) },
             'worker heartbeat write failed',
@@ -395,28 +399,36 @@ export async function runAccountWorker(
         // elapsed while it was paused (e.g. an open breaker stopped the quantum
         // that would normally enforce it). Breaker-independent by construction.
         try {
-          const swept = await sweepDurationExpiredJobs(db, publisher, effectiveAccountId);
+          const swept: Awaited<ReturnType<typeof sweepDurationExpiredJobs>> = await sweepDurationExpiredJobs(
+            db,
+            publisher,
+            effectiveAccountId,
+          );
           if (swept.length > 0) {
             log.info(
               { jobIds: swept.map((job) => job.id) },
               'history jobs finalized by duration budget (swept)',
             );
           }
-        } catch (err) {
+        } catch (err: unknown) {
           log.warn({ err: err instanceof Error ? err.message : String(err) }, 'duration-budget sweep failed');
         }
 
         // Clock-anomaly backstop: repair active jobs stamped under a wrong host
         // clock (future created/started/next-run, far-future leases).
         try {
-          const repaired = await sweepClockSkewedJobs(db, publisher, effectiveAccountId);
+          const repaired: Awaited<ReturnType<typeof sweepClockSkewedJobs>> = await sweepClockSkewedJobs(
+            db,
+            publisher,
+            effectiveAccountId,
+          );
           if (repaired.length > 0) {
             log.warn(
               { jobIds: repaired.map((job) => job.id) },
               'history jobs repaired after clock anomaly (swept)',
             );
           }
-        } catch (err) {
+        } catch (err: unknown) {
           log.warn({ err: err instanceof Error ? err.message : String(err) }, 'clock-skew sweep failed');
         }
 
@@ -425,20 +437,15 @@ export async function runAccountWorker(
         // heals a gap after a source-exhausted / failed / never-requeued
         // catch-up, independent of startup gap discovery.
         try {
-          const requeued = await reconcileOpenGapCatchups(
-            db,
-            publisher,
-            effectiveAccountId,
-            config.queryCount,
-            log,
-          );
+          const requeued: Awaited<ReturnType<typeof reconcileOpenGapCatchups>> =
+            await reconcileOpenGapCatchups(db, publisher, effectiveAccountId, config.queryCount, log);
           if (requeued.length > 0) {
             log.warn({ jobIds: requeued.map((job) => job.id) }, 'open gaps requeued by reconciler');
           }
-        } catch (err) {
+        } catch (err: unknown) {
           log.warn({ err: err instanceof Error ? err.message : String(err) }, 'gap reconciler failed');
         }
-      } catch (err) {
+      } catch (err: unknown) {
         log.warn({ err: err instanceof Error ? err.message : String(err) }, 'watchdog pass failed');
       }
     };
@@ -470,7 +477,7 @@ export async function runAccountWorker(
             ...controls,
             acquireWeiboPage: async () => {
               if (profilePage && !profilePage.isClosed()) {
-                const currentUrl = profilePage.url();
+                const currentUrl: string = profilePage.url();
                 if (currentUrl.startsWith('https://weibo.com')) return profilePage;
               }
               await profilePage?.close().catch(() => undefined);
@@ -484,13 +491,13 @@ export async function runAccountWorker(
             },
             releaseWeiboPage: async (broken: boolean) => {
               if (!broken) return;
-              const closing = profilePage;
+              const closing: Page | undefined = profilePage;
               profilePage = undefined;
               await closing?.close().catch(() => undefined);
             },
           },
         ),
-    };
+    } satisfies HistoryQuantumContext;
     const commandCtx = {
       db,
       gateway: commandGateway,
@@ -500,38 +507,38 @@ export async function runAccountWorker(
       log,
       defaultCount: config.queryCount,
       governor,
-    };
+    } satisfies CommandQuantumContext;
     const quantumFailure =
-      (message: string) =>
+      (message: string): ((error: unknown) => WorkQuantumResult) =>
       (error: unknown): WorkQuantumResult => {
         log.warn({ err: error instanceof Error ? error.message : String(error) }, message);
         return 'idle';
       };
-    let preferPost = false;
-    const readPost = () =>
+    let preferPost: boolean = false;
+    const readPost = (): Promise<'processed' | 'idle'> =>
       runPostRead(db.postReads, ctx, effectiveAccountId, runtimeAccount.ownerUserId, governor);
-    const readCommand = () => runCommandQuantum(commandCtx);
-    const acquisitionScheduler = createFairAcquisitionScheduler(governor, {
-      runCanceling: () =>
-        runHistoryJobQuantum({ ...historyCtx, onlyCanceling: true }).catch(
-          quantumFailure('history cancellation quantum error'),
-        ),
-      runCommand: async () => {
-        const [first, second] = preferPost
-          ? ([readPost, readCommand] as const)
-          : ([readCommand, readPost] as const);
-        preferPost = !preferPost;
-        return (await first().catch(quantumFailure('command quantum error'))) === 'processed'
-          ? 'processed'
-          : second().catch(quantumFailure('command quantum error'));
-      },
-      runHistory: () => runHistoryJobQuantum(historyCtx).catch(quantumFailure('history quantum error')),
-    });
+    const readCommand = (): Promise<CommandQuantumResult> => runCommandQuantum(commandCtx);
+    const acquisitionScheduler: ReturnType<typeof createFairAcquisitionScheduler> =
+      createFairAcquisitionScheduler(governor, {
+        runCanceling: () =>
+          runHistoryJobQuantum({ ...historyCtx, onlyCanceling: true }).catch(
+            quantumFailure('history cancellation quantum error'),
+          ),
+        runCommand: async () => {
+          const [first, second]: [() => Promise<'processed' | 'idle'>, () => Promise<CommandQuantumResult>] =
+            preferPost ? ([readPost, readCommand] as const) : ([readCommand, readPost] as const);
+          preferPost = !preferPost;
+          return (await first().catch(quantumFailure('command quantum error'))) === 'processed'
+            ? 'processed'
+            : second().catch(quantumFailure('command quantum error'));
+        },
+        runHistory: () => runHistoryJobQuantum(historyCtx).catch(quantumFailure('history quantum error')),
+      });
     while (!workerShouldStop()) {
-      const quantum = await acquisitionScheduler.runTick();
+      const quantum: WorkQuantumResult = await acquisitionScheduler.runTick();
       if (workerShouldStop()) break;
 
-      const maintenanceTiming = new WorkTiming(
+      const maintenanceTiming: WorkTiming = new WorkTiming(
         log.child({ accountId: effectiveAccountId, workKind: 'maintenance' }),
       );
       try {
