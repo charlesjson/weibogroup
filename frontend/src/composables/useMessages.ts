@@ -286,7 +286,7 @@ export function useMessages(): MessagesComposable {
       if (older.length) {
         historyHint.value = '';
         setMessages(older, 'merge');
-        return { snapshot: null }; // caller captures snapshot before calling loadOlder
+        return { snapshot: null };
       }
     } catch (error) {
       console.error('load older history failed', error);

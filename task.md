@@ -7452,3 +7452,16 @@ after UI installation is required to load the new tool schemas/instructions.
 - [x] 运行 `npm run typecheck`、`npm run build`、`i18n-contract.test.ts` 与全部受影响的 Playwright E2E 套件验证。
 
 已完成。全量检查 `frontend/src/` 已无任何 `window.confirm` / `window.prompt` / `confirm(` / `prompt(` 残留；`npm run typecheck`、`npm run build`、`i18n-contract.test.ts`（6/6）以及 72 项 Playwright Chromium E2E 测试（`admin-core`、`admin-operations`、`notify-center`、`responsive`、`exploratory`）全部通过。
+
+## 未读消息跨页滚动（2026-11-30）
+
+点击第一条未读后，向下跨分页边界时需要连续看到下一条消息。入口在 `frontend/src/composables/useGroupReading.ts:111`，分页触发与视口更新在 `frontend/src/viewer/MessageList.vue:89`、`:204`，续页请求在 `frontend/src/composables/useMessages.ts:336`。
+
+- [x] 用 Chromium 和可控的分页响应复现滚轮跨页，记录响应前后同一条消息的位置。
+- [x] 根据复现结果修正上下文阅读时的分页触发和定位，保留实时消息跟随、显式跳转和已读上报的语义。
+- [x] 验证慢请求、连续翻页和最新消息跟随，运行相关端到端测试及类型检查。
+- [x] 加入重复点击的回归测试，在阅读进度延迟保存时核对下一条未读的定位。
+
+旧版在追加 80 条消息时将视口推到新页末尾，原先可见的最后一条移动了 6039 像素。历史窗口现在提前一屏请求续页，追加时保留当前位置。同时加载更早消息时，以插入前的消息位置补偿高度变化。重复点击未读按钮会即时读取可见进度，优先定位列表中的下一条。跨页时使用已读回执返回的消息 ID。
+
+验证通过。57 项相关 Chromium 端到端测试通过，未读套件的 8 项测试另外连续运行两轮通过。类型检查与前端生产构建通过。

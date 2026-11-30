@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { ref, watch, onMounted, onUnmounted, nextTick } from 'vue';
+import { ref, watch, onMounted, onUnmounted } from 'vue';
 import MessageItem from './MessageItem.vue';
 import SystemMessage from './SystemMessage.vue';
 import { formatDay, localDayKey } from '../utils/format';
-import type { Message, ScrollSnapshot } from '../types';
+import type { Message } from '../types';
 
 const props = defineProps<{
   messages: Message[];
@@ -33,12 +33,13 @@ const emit = defineEmits<{
 const containerRef = ref<HTMLElement | null>(null);
 const showScrollToBottom = ref(false);
 const showScrollToTop = ref(false);
-let scrollSnapshot: ScrollSnapshot | null = null;
+let prependAnchor: { element: HTMLElement; top: number } | undefined;
 let pendingFocusId: string | null = null;
 let forceBottom = false;
 let wasNearBottom = false;
 let lastTopLoadAt = 0;
 let lastBottomLoadAt = 0;
+let lastBottomMessage: Message | undefined;
 
 function isNearBottom(): boolean {
   const el = containerRef.value;
@@ -46,10 +47,15 @@ function isNearBottom(): boolean {
   return el.scrollTop + el.clientHeight >= el.scrollHeight - 80;
 }
 
-function captureSnapshot(): ScrollSnapshot | null {
-  const el = containerRef.value;
-  if (!el || !el.childElementCount || isNearBottom()) return null;
-  return { previousHeight: el.scrollHeight, previousTop: el.scrollTop };
+function maybeLoadNewer(el: HTMLElement): void {
+  const tail = props.messages.at(-1);
+  const threshold = props.browsingContext ? Math.max(80, el.clientHeight) : 80;
+  if (!tail || el.scrollHeight - el.clientHeight - el.scrollTop > threshold) return;
+  const now = Date.now();
+  if (tail === lastBottomMessage && now - lastBottomLoadAt < 800) return;
+  lastBottomMessage = tail;
+  lastBottomLoadAt = now;
+  emit('load-newer');
 }
 
 function isSystemMessage(msg: Message): boolean {
@@ -86,9 +92,18 @@ watch(
 
 // Capture scroll state BEFORE DOM update
 watch(
-  () => props.messages,
-  () => {
-    wasNearBottom = !scrollSnapshot && !pendingFocusId && isNearBottom();
+  [() => props.messages, () => props.browsingContext],
+  ([messages, context], [previous, wasContext]) => {
+    // A context window can end many pages before the live tail.
+    wasNearBottom = !context && !wasContext && isNearBottom();
+    prependAnchor = undefined;
+    const first = previous[0];
+    if (first && messages.length > previous.length && messages[0].messageId !== first.messageId) {
+      // Measure at render time: the user may scroll while either page is in flight.
+      const selector = `#message-${CSS.escape(first.messageId)}`;
+      const element = containerRef.value?.querySelector<HTMLElement>(selector);
+      if (element) prependAnchor = { element, top: element.getBoundingClientRect().top };
+    }
   },
   { flush: 'pre' },
 );
@@ -113,14 +128,13 @@ watch(
           setTimeout(() => target.classList.remove('message-highlight'), 3000);
         }
       });
-    } else if (scrollSnapshot) {
-      const snap = scrollSnapshot;
-      scrollSnapshot = null;
-      el.scrollTop = Math.max(0, el.scrollHeight - snap.previousHeight + snap.previousTop);
+    } else if (!forceBottom && prependAnchor && el.contains(prependAnchor.element)) {
+      el.scrollTop += prependAnchor.element.getBoundingClientRect().top - prependAnchor.top;
     } else if (forceBottom || (wasNearBottom && isGrowing)) {
       forceBottom = false;
       el.scrollTop = el.scrollHeight;
     }
+    prependAnchor = undefined;
   },
   { flush: 'post' },
 );
@@ -134,7 +148,6 @@ function scrollToBottom(): void {
 function scrollToTop(): void {
   const el = containerRef.value;
   if (!el) return;
-  scrollSnapshot = captureSnapshot();
   el.scrollTop = 0;
   emit('load-older');
 }
@@ -142,34 +155,40 @@ function scrollToTop(): void {
 let frame = 0;
 let interacted = false;
 function observeVisible(): void {
-  if (frame) cancelAnimationFrame(frame);
-  frame = requestAnimationFrame(() => {
-    frame = 0;
-    const el = containerRef.value;
-    if (!el || props.loading || document.hidden || !document.hasFocus() || !el.clientHeight) return;
-    const { top, bottom } = el.getBoundingClientRect();
-    const rows = el.querySelectorAll<HTMLElement>('.message-row');
-    // Locate the last row reached by the viewport without measuring the whole archive.
-    let low = 0,
-      high = rows.length;
-    while (low < high) {
-      const mid = Math.floor((low + high) / 2);
-      if (rows[mid].getBoundingClientRect().top < bottom - 1) low = mid + 1;
-      else high = mid;
-    }
-    let last: Message | undefined;
-    let includesUnread = false;
-    for (let i = low - 1; i >= 0; i--) {
-      const rect = rows[i].getBoundingClientRect();
-      if (rect.bottom <= top) break;
-      const msg = props.messages[i];
-      if (!msg || msg.delivery) continue;
-      if (!last && (rect.bottom <= bottom + 1 || rect.top <= top + 1)) last = msg;
-      if (msg.messageId === props.firstUnreadId) includesUnread = true;
-    }
-    if (last) emit('read-visible', last, includesUnread, interacted);
-    interacted = false;
-  });
+  if (!frame) frame = requestAnimationFrame(reportVisible);
+}
+function reportVisible(): void {
+  frame = 0;
+  const el = containerRef.value;
+  if (!el || props.loading || document.hidden || !document.hasFocus() || !el.clientHeight) return;
+  const { top, bottom } = el.getBoundingClientRect();
+  const rows = el.querySelectorAll<HTMLElement>('.message-row');
+  // Locate the last row reached by the viewport without measuring the whole archive.
+  let low = 0,
+    high = rows.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (rows[mid].getBoundingClientRect().top < bottom - 1) low = mid + 1;
+    else high = mid;
+  }
+  let last: Message | undefined;
+  let includesUnread = false;
+  for (let i = low - 1; i >= 0; i--) {
+    const rect = rows[i].getBoundingClientRect();
+    if (rect.bottom <= top) break;
+    const msg = props.messages[i];
+    if (!msg || msg.delivery) continue;
+    if (!last && (rect.bottom <= bottom + 1 || rect.top <= top + 1)) last = msg;
+    if (msg.messageId === props.firstUnreadId) includesUnread = true;
+  }
+  if (last) emit('read-visible', last, includesUnread, interacted);
+  interacted = false;
+}
+
+function jumpToUnread(): void {
+  cancelAnimationFrame(frame);
+  reportVisible();
+  emit('jump-unread');
 }
 function userScroll(): void {
   interacted = true;
@@ -209,17 +228,10 @@ function onScroll(): void {
     const now = Date.now();
     if (now - lastTopLoadAt >= 800) {
       lastTopLoadAt = now;
-      scrollSnapshot = captureSnapshot();
       emit('load-older');
     }
   }
-  if (isNearBottom()) {
-    const now = Date.now();
-    if (now - lastBottomLoadAt >= 800) {
-      lastBottomLoadAt = now;
-      emit('load-newer');
-    }
-  }
+  maybeLoadNewer(el);
 }
 
 function onWheel(event: WheelEvent): void {
@@ -230,24 +242,17 @@ function onWheel(event: WheelEvent): void {
     const now = Date.now();
     if (now - lastTopLoadAt >= 800) {
       lastTopLoadAt = now;
-      scrollSnapshot = captureSnapshot();
       emit('load-older');
     }
   }
-  if (event.deltaY > 0 && isNearBottom()) {
-    const now = Date.now();
-    if (now - lastBottomLoadAt >= 800) {
-      lastBottomLoadAt = now;
-      emit('load-newer');
-    }
-  }
+  if (event.deltaY > 0) maybeLoadNewer(el);
 }
 
 function stickToBottom(): void {
   forceBottom = true;
 }
 
-defineExpose({ captureSnapshot, stickToBottom, revealUnread });
+defineExpose({ stickToBottom, revealUnread });
 </script>
 
 <template>
@@ -314,7 +319,7 @@ defineExpose({ captureSnapshot, stickToBottom, revealUnread });
           {{ $t('viewer.backToLatest') }}
         </button>
         <div v-if="firstUnreadId" class="unread-actions">
-          <button type="button" @click="emit('jump-unread')">{{ $t('viewer.firstUnread') }}</button>
+          <button type="button" @click="jumpToUnread">{{ $t('viewer.firstUnread') }}</button>
           <button type="button" :disabled="summaryBusy" @click="emit('summarize-unread')">
             {{ $t('viewer.summarizeUnread') }}
           </button>
