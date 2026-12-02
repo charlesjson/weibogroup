@@ -26,6 +26,7 @@ export type OnboardingStatus =
   | 'pending'
   | 'launching'
   | 'awaiting_scan'
+  | 'awaiting_confirm'
   | 'awaiting_code'
   | 'awaiting_verification'
   | 'success'

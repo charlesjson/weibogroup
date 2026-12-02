@@ -28,6 +28,8 @@ const status = computed<{ cls: string; dot: string; text: string }>(() => {
     return { cls: 'archived', dot: '◇', text: t('admin.ui.accountArchivedShort') };
   if (Number(props.account.enabled ?? 1) === 0)
     return { cls: 'off', dot: '○', text: t('admin.ui.telegram.disabled') };
+  if (props.account.sessionStatus === 'needs-login')
+    return { cls: 'off', dot: '○', text: t('admin.ui.onboarding.needsLogin') };
   if (!props.groups) return { cls: 'idle', dot: '◌', text: t('common.unknown') };
   if (activeCount.value > 0)
     return { cls: 'live', dot: '●', text: t('admin.ui.activeCollecting', { count: activeCount.value }) };

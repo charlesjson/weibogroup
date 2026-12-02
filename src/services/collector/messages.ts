@@ -1,3 +1,4 @@
+import { collectorMedia } from '../../weibo/go-session.js';
 import type { AppConfig } from '../../config.js';
 import type { ChatDatabase } from '../../db/index.js';
 import { rootLogger, type Logger } from '../../logger.js';
@@ -36,6 +37,10 @@ const collectorLog: Logger = rootLogger.child({ module: 'collector' });
 const LIVE_SOURCES: ReadonlySet<IngestSource> = new Set(['realtime', 'latest-poll']);
 
 export interface IngestOptions {
+  /** A single publication or targeted repair is never continuous page coverage. */
+  pushOnly?: boolean;
+  /** Delayed publications must not overwrite a canonical row already read by REST. */
+  insertOnly?: boolean;
   /**
    * 'standard' (default): rows are alert-eligible and enter the matcher outbox;
    * which sources actually alert is per-rule policy (rule.ingestSources).
@@ -53,7 +58,6 @@ async function persistInTransaction(
   source: IngestSource,
   options: IngestOptions,
 ): Promise<PersistBatchResult> {
-  const live: boolean = LIVE_SOURCES.has(source);
   const silent: boolean = options.alertPolicy === 'silent-bulk';
   // alertEligible is the durable crash-recovery flag: an eligible row may be
   // re-injected into the outbox by the matcher's backfill after a crash.
@@ -61,13 +65,8 @@ async function persistInTransaction(
     source,
     alertEligible: !silent,
     deferQuoteResolution: true,
+    insertOnly: options.insertOnly,
   });
-
-  if (live) {
-    await db.groups.updateState(group.accountId, group.id, {
-      touchLastPollAt: true,
-    });
-  }
 
   // Write alert events into the DB outbox. matcher will consume them and
   // backfill any missed rows if the process crashes mid-batch.
@@ -154,6 +153,9 @@ export async function persistMessagesAtomically(
   const result: PersistBatchResult = await db.withTransaction(async (tx) => {
     const persisted: PersistBatchResult = await persistInTransaction(tx, group, messages, source, options);
     await afterPersist?.(tx, persisted);
+    if (!options.pushOnly && LIVE_SOURCES.has(source) && persisted.newestMid) {
+      await tx.groups.updateState(group.accountId, group.id, { touchLastPollAt: true });
+    }
     return persisted;
   });
 
@@ -161,7 +163,7 @@ export async function persistMessagesAtomically(
   // returns. Capture bytes through the parent database instead of issuing
   // asynchronous work against a released transaction client.
   if (db.emojis && result.emojiFilenames.size > 0) {
-    void prefetchWeiboEmojiAssets(db.emojis, result.emojiFilenames);
+    void prefetchWeiboEmojiAssets(db.emojis, result.emojiFilenames, collectorMedia(db, group.accountId));
   }
 
   // Profile images arrive with messages before the next roster/profile scrape.

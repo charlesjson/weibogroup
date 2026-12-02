@@ -702,23 +702,30 @@ test('rejects empty scopes and unsupported token expiry without broadening the r
   expect(api.requestsFor('POST', '/api/admin/api-tokens')).toHaveLength(0);
 });
 
-test('validates SMS onboarding and submits the verification code', async ({ page }) => {
-  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
+test('QR onboarding shows mobile confirmation and offers a fresh code after expiry', async ({ page }) => {
+  const api = await installMockApi(page);
+  let state = 'awaiting_confirm';
+  await page.route('**/api/admin/onboarding/55', (route) =>
+    route.fulfill({
+      json: {
+        session: {
+          id: 55,
+          mode: 'qr',
+          status: state,
+          qrImage: null,
+          accountId: null,
+          error: null,
+        },
+      },
+    }),
+  );
   await assertMountedWithoutErrors(page, '/admin.html');
   await page.getByRole('button', { name: '+ 添加账号' }).click();
-  await page.getByRole('button', { name: /短信验证码/ }).click();
-  await page.getByRole('button', { name: '发送验证码' }).click();
-  await expect(page.getByText('请输入有效手机号')).toBeVisible();
-  await page.getByPlaceholder('11 位手机号').fill('13800138000');
-  await page.getByRole('button', { name: '发送验证码' }).click();
-  await expect(page.getByText('请输入短信验证码')).toBeVisible();
-  await page.getByRole('button', { name: '重新发送' }).click();
-  await expect.poll(() => api.requestsFor('POST', '/api/admin/onboarding/55/resend-code').length).toBe(1);
-  await page.getByRole('button', { name: '提交验证码' }).click();
-  await expect(page.getByText('请输入验证码')).toBeVisible();
-  await page.getByPlaceholder('收到的验证码').fill('123456');
-  await page.getByRole('button', { name: '提交验证码' }).click();
-  await expect.poll(() => api.requestsFor('POST', '/api/admin/onboarding/55/code').length).toBe(1);
+  await page.getByRole('button', { name: /扫码登录/ }).click();
+  await expect(page.getByText('等待在微博 App 中确认')).toBeVisible();
+  state = 'expired';
+  await page.getByRole('button', { name: '重新获取二维码' }).click();
+  await expect.poll(() => api.requestsFor('POST', '/api/admin/onboarding').length).toBe(2);
 });
 
 test('renders the initial API error instead of a blank admin shell', async ({ page }) => {

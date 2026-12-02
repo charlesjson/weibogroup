@@ -1,4 +1,4 @@
-import type { Page } from 'playwright';
+import type { WeiboReader } from '../../weibo/api.js';
 import { ChatDatabase } from '../../db/index.js';
 import type { Logger } from '../../logger.js';
 import { queryFileMeta } from '../../weibo/api.js';
@@ -54,7 +54,7 @@ interface FidTask {
  */
 export function createFidWorkQueue(
   db: ChatDatabase,
-  page: Page,
+  page: WeiboReader,
   log: Logger,
   governor?: AccountSessionGovernor,
 ): FidWorkQueue {

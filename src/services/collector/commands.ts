@@ -140,6 +140,8 @@ export async function runCommandQuantum(ctx: CommandQuantumContext): Promise<Com
             }
           },
         );
+      if (!persisted.oldestMid || persisted.oldestMid === maxMid)
+        throw new Error('History cursor did not advance; completeness is unknown');
       ctx.governor?.recordPagePersisted(persisted.saved);
       await ctx.db.commands.completeCommand(command.id, ctx.owner, {
         fetched: messages.length,

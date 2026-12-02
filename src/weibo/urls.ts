@@ -7,6 +7,12 @@
  * (Node-side fetch with stored cookies) use these builders.
  */
 
+export function weiboHttpUserAgent(): string {
+  return (
+    process.env.WEIBO_BROWSER_USER_AGENT ||
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36'
+  );
+}
 export const WEIBO_SOURCE = '209678993' satisfies string;
 export const QUERY_MESSAGES_MAX_COUNT = 50 satisfies number;
 

@@ -7,6 +7,7 @@
  * profile/career.json) returned 403 / 502 for most users and are no longer used.
  */
 import type { Page } from 'playwright';
+import type { WeiboReader } from '../weibo/api.js';
 import { performance } from 'node:perf_hooks';
 import type { ChatDatabase } from '../db/index.js';
 import { rootLogger, type Logger } from '../logger.js';
@@ -138,10 +139,30 @@ class ProfileNotFoundError extends Error {
  * weibo.com domain).  Returns {user, career} — each may be empty on failure.
  */
 async function fetchProfileFromWeibo(
-  weiboPage: Page,
+  weiboPage: WeiboReader,
   uid: string,
   timeoutMs = PROFILE_FETCH_TIMEOUT_MS,
 ): Promise<{ user: WeiboAjaxUser; career: WeiboAjaxCareer }> {
+  if ('get' in weiboPage) {
+    const query = '?uid=' + encodeURIComponent(uid);
+    const [info, detail] = await Promise.all(
+      ['info', 'detail'].map((path) =>
+        weiboPage.get<Record<string, unknown>>('https://weibo.com/ajax/profile/' + path + query, timeoutMs),
+      ),
+    );
+    for (const body of [info, detail]) {
+      if (!isRecord(body)) throw new WeiboApiError('Malformed profile', 'malformed');
+      if (body.ok === 0 || body.ok === false) {
+        if (/not.?found|deleted|不存在|已注销|用户不存在/i.test(String(body.msg ?? '')))
+          return { user: {}, career: { _notFound: true } as WeiboAjaxCareer };
+        throw new WeiboApiError('Profile request refused', classifyWeiboFailure({ body }));
+      }
+      if (!isRecord(body.data)) throw new WeiboApiError('Missing profile data', 'malformed');
+    }
+    const infoData = info.data as Record<string, unknown>;
+    if (!isRecord(infoData.user)) throw new WeiboApiError('Missing user profile', 'malformed');
+    return { user: infoData.user, career: detail.data as WeiboAjaxCareer };
+  }
   type Envelope =
     | { ok: true; user: WeiboAjaxUser; career: WeiboAjaxCareer }
     | { ok: false; status: number; body?: unknown; rawText?: string };
@@ -306,7 +327,7 @@ export interface MemberSyncOptions {
 
 export async function syncGroupMemberList(
   db: ChatDatabase,
-  page: Page,
+  page: WeiboReader,
   accountId: string,
   groupId: string,
   governor?: AccountSessionGovernor,
@@ -434,7 +455,7 @@ class ProfileSyncCanceledError extends Error {
  */
 export async function scrapeUserProfiles(
   db: ChatDatabase,
-  weiboPage: Page,
+  weiboPage: WeiboReader,
   uids: string[],
   onProgress?: (done: number, total: number) => void,
   governor?: AccountSessionGovernor,
@@ -528,7 +549,7 @@ export async function scrapeUserProfiles(
  */
 export async function runProfileSyncBatch(
   db: ChatDatabase,
-  page: Page,
+  page: WeiboReader,
   accountId: string,
   group: { id: string; name: string },
   batch: ProfileSyncProgress,
@@ -580,7 +601,7 @@ export async function runProfileSyncBatch(
   const batchUids: string[] = batch.uids.slice(batch.index, batch.index + PROFILE_SCRAPE_BATCH);
   if (batchUids.length === 0) return { done: true };
 
-  let weiboPage: Page | undefined;
+  let weiboPage: WeiboReader | undefined;
   const usesReusablePage: boolean = typeof controls?.acquireWeiboPage === 'function';
   let pageBroken: boolean = false;
   let processed: number = 0;
@@ -588,7 +609,9 @@ export async function runProfileSyncBatch(
   try {
     await withDeadline(
       (async () => {
-        if (usesReusablePage) {
+        if ('get' in page) {
+          weiboPage = page;
+        } else if (usesReusablePage) {
           weiboPage = await controls!.acquireWeiboPage!();
         } else {
           weiboPage = await page.context().newPage();
@@ -618,7 +641,7 @@ export async function runProfileSyncBatch(
       async () => {
         deadlineController.abort();
         pageBroken = true;
-        if (!usesReusablePage) await weiboPage?.close();
+        if (!usesReusablePage && weiboPage && 'close' in weiboPage) await weiboPage.close();
         else await controls?.releaseWeiboPage?.(true);
       },
     );
@@ -651,8 +674,8 @@ export async function runProfileSyncBatch(
   } finally {
     if (usesReusablePage) {
       await controls?.releaseWeiboPage?.(pageBroken).catch(() => undefined);
-    } else {
-      await weiboPage?.close().catch(() => undefined);
+    } else if (weiboPage && 'close' in weiboPage) {
+      await weiboPage.close().catch(() => undefined);
     }
   }
 

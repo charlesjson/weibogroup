@@ -35,7 +35,7 @@ test('watchdog maintenance keeps running while an acquisition quantum is blocked
   await acquisition;
 });
 
-test('shutdown closes realtimePage before awaiting realtimeDone so long-polls abort immediately', async () => {
+test('shutdown closes session before awaiting realtimeDone so WebIM reads abort immediately', async () => {
   const order: string[] = [];
   let releaseLongPoll!: () => void;
   const realtimeDone: Promise<void> = new Promise<void>((resolve) => {
@@ -46,18 +46,15 @@ test('shutdown closes realtimePage before awaiting realtimeDone so long-polls ab
 
   await shutdownAccountRuntimeResources({
     stopFlags: () => order.push('stopFlags'),
-    closeRealtimePage: async () => {
-      order.push('closeRealtimePage');
-      // Simulates closing the page aborting the in-page 65 s Bayeux fetch.
+    closeSession: async () => {
+      order.push('closeSession');
+      // Closing the session interrupts an outstanding WebIM read.
       releaseLongPoll();
     },
     realtimeDone,
-    closeContext: async () => {
-      order.push('closeContext');
-    },
   });
 
-  assert.deepEqual(order, ['stopFlags', 'closeRealtimePage', 'realtimeDone', 'closeContext']);
+  assert.deepEqual(order, ['stopFlags', 'closeSession', 'realtimeDone']);
 });
 
 test('renewAccountLeaseWithFence retains lease during brief DB errors and drops it past local TTL', async () => {

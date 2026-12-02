@@ -4,6 +4,7 @@ import { isRecord } from '../../utils/helpers.js';
 import { postBid, resolvePostTarget, statusBody, statusMid, type PostRead } from '../../weibo/post.js';
 import type { AccountSessionGovernor } from './governor.js';
 
+type PostSession = BrowserContext | Pick<import('../../weibo/go-session.js').GoSession, 'get' | 'asset'>;
 type Pace = <T>(op: () => Promise<T>) => Promise<T>;
 
 function remaining(deadline: number, cap = 8000): number {
@@ -11,7 +12,8 @@ function remaining(deadline: number, cap = 8000): number {
   if (ms <= 0) throw new Error('POST_READ_TIMEOUT');
   return Math.max(1, Math.min(ms, cap));
 }
-async function jsonFrom(context: BrowserContext, url: string, deadline: number): Promise<unknown> {
+async function jsonFrom(context: PostSession, url: string, deadline: number): Promise<unknown> {
+  if ('get' in context) return context.get(url, remaining(deadline));
   const response: Awaited<ReturnType<typeof context.request.get>> = await context.request.get(url, {
     maxRedirects: 0,
     timeout: remaining(deadline),
@@ -24,7 +26,7 @@ async function jsonFrom(context: BrowserContext, url: string, deadline: number):
   }
 }
 async function expand(
-  context: BrowserContext,
+  context: PostSession,
   raw: Record<string, unknown>,
   deadline: number,
   pace: Pace,
@@ -125,7 +127,7 @@ async function renderedStatus(page: Page, mid: string, deadline: number): Promis
 }
 
 export async function readLivePost(
-  context: BrowserContext,
+  context: PostSession,
   input: string,
   deadline: number,
   pace: Pace,
@@ -133,7 +135,12 @@ export async function readLivePost(
   const target: Awaited<ReturnType<typeof resolvePostTarget>> = await resolvePostTarget(
     input,
     deadline,
-    (url, init) => pace(() => fetch(url, init)),
+    (url, init) =>
+      pace(() =>
+        'asset' in context
+          ? context.asset(new URL(String(url)), 1, false, remaining(deadline))
+          : fetch(url, init),
+      ),
   );
   const mid: string = target.mid!;
   const direct: unknown = await pace(() =>
@@ -147,28 +154,29 @@ export async function readLivePost(
       return { post: found, complete: true, source: 'api', readAt: new Date().toISOString() };
   }
   let page: Page | undefined;
-  try {
-    remaining(deadline);
-    page = await context.newPage();
-    const activePage: Page = page;
-    const raw: unknown = await pace(() => renderedStatus(activePage, mid, deadline));
-    if (isRecord(raw) && statusMid(raw) === mid) {
-      await expand(context, raw, deadline, pace);
-      const rendered: ReturnType<typeof statusBody> = statusBody(raw, mid);
-      if (rendered && (rendered.complete || !found || rendered.text.length >= found.text.length))
-        return {
-          post: rendered,
-          complete: rendered.complete,
-          source: 'page',
-          readAt: new Date().toISOString(),
-          ...(!rendered.complete ? { reason: 'POST_PARTIAL' } : {}),
-        };
+  if (!('get' in context))
+    try {
+      remaining(deadline);
+      page = await context.newPage();
+      const activePage: Page = page;
+      const raw: unknown = await pace(() => renderedStatus(activePage, mid, deadline));
+      if (isRecord(raw) && statusMid(raw) === mid) {
+        await expand(context, raw, deadline, pace);
+        const rendered: ReturnType<typeof statusBody> = statusBody(raw, mid);
+        if (rendered && (rendered.complete || !found || rendered.text.length >= found.text.length))
+          return {
+            post: rendered,
+            complete: rendered.complete,
+            source: 'page',
+            readAt: new Date().toISOString(),
+            ...(!rendered.complete ? { reason: 'POST_PARTIAL' } : {}),
+          };
+      }
+    } catch {
+      /* Retain verified structured evidence if rendering fails. */
+    } finally {
+      await page?.close().catch(() => undefined);
     }
-  } catch {
-    /* Retain verified structured evidence if rendering fails. */
-  } finally {
-    await page?.close().catch(() => undefined);
-  }
   if (found)
     return {
       post: found,
@@ -182,7 +190,7 @@ export async function readLivePost(
 
 export async function runPostRead(
   repo: PostReadsRepo,
-  context: BrowserContext,
+  context: PostSession,
   account: string,
   owner: string,
   governor: AccountSessionGovernor,

@@ -130,7 +130,6 @@ async function main(): Promise<void> {
     captureDir: string;
     webPort: number;
     headless: boolean;
-    executablePath: string;
     chromiumArgs: string[];
     publicBaseUrl: unknown;
   } = {
@@ -145,7 +144,6 @@ async function main(): Promise<void> {
     captureDir: '/app/data/captures',
     webPort: 8787,
     headless: true,
-    executablePath: '/usr/bin/google-chrome-stable',
     chromiumArgs: ['--no-sandbox', '--disable-dev-shm-usage'],
     publicBaseUrl: process.env.WEIBOGROUP_PUBLIC_BASE_URL || settings.publicBaseUrl,
   };

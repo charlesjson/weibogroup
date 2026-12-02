@@ -2,13 +2,23 @@
 import { execFileSync } from 'node:child_process';
 const image = process.argv[2];
 if (!image) throw new Error('Specify the built runtime image');
-const check = String.raw`
+const baseCheck = String.raw`
 // Match the initializer's root-to-node transition. A numeric Docker --user
 // alone supplies the correct home automatically and misses this failure mode.
 process.setgid(1000);
 process.setuid(1000);
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
+assert.ok(fs.statSync('/etc/ssl/certs/ca-certificates.crt').size > 0,'Go HTTPS requires system roots');
+assert.ok(fs.statSync('/app/dist/app/collector.js').isFile());
+const worker = require('node:child_process').spawnSync('/app/dist/bin/weibogroup-collector-api', [], {
+  input: '{"id":1,"op":"get"}\n', encoding:'utf8'
+});
+assert.equal(worker.status,0);
+assert.equal(JSON.parse(worker.stdout).error,'malformed');
+assert.equal(fs.existsSync('/usr/bin/google-chrome-stable'),false);
+`;
+const runtimeCheck = String.raw`
 for (const directory of ['src','frontend','scripts','tests','.git','backups']) {
   assert.equal(fs.existsSync('/app/' + directory), false, directory + ' must not be in runtime');
 }
@@ -49,16 +59,13 @@ require('pg'); require('@fastify/static'); require('telegraf'); require('discord
     loaded: { messages: [message], truncated: false, accountLabel: 'a', groupName: 'g', senderName: '测试' },
     timeZone: 'Asia/Shanghai', fetched: new Map(), failed: new Map() });
   assert.equal(Buffer.from(document.body).subarray(0, 2).toString(), 'PK');
-  const { chromium } = require('playwright');
-  const browser = await chromium.launch({ executablePath: process.env.WEIBO_CHROME_EXECUTABLE,
-    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
-  const page = await browser.newPage();
-  await page.setContent('<h1>Compiled runtime</h1>');
-  assert.equal(await page.locator('h1').textContent(), 'Compiled runtime');
-  await browser.close();
-  console.log('PASS: compiled bundles, no application sources/maps/secrets/dev dependencies, certificate, XLSX/ZIP workers, and Chrome');
+  console.log('PASS: compiled services, exports and browser-free Go collector');
+
 })().catch(error => { console.error(error); process.exitCode=1; });
 `;
+const check =
+  baseCheck +
+  (process.argv[3] === '--collector' ? "console.log('PASS: Go collector and TLS roots');" : runtimeCheck);
 execFileSync(
   'docker',
   [

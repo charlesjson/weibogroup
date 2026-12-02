@@ -277,6 +277,7 @@ export interface ApiMessage {
 }
 
 export interface ApiAccount {
+  sessionStatus?: string;
   accountId: string;
   label: string | null;
   uid: string | null;

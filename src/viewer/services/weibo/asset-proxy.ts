@@ -1,7 +1,8 @@
+import type { AssetReader } from '../../../weibo/go-session.js';
 import type { ChatDatabase } from '../../../db/index.js';
 import type { AssetCache } from '../asset-cache.js';
 import { isWeiboAssetHost } from '../../../weibo/media-url.js';
-import { defaultWeiboUserAgent } from '../../../weibo/browser.js';
+import { weiboHttpUserAgent } from '../../../weibo/urls.js';
 
 export interface AssetProxyContext {
   db: Pick<ChatDatabase, 'accounts'>;
@@ -240,9 +241,13 @@ async function fetchWithRetries(
   assetUrl: URL,
   headers: Record<string, string>,
   signal: AbortSignal,
+  collectorRequest?: () => Promise<Response>,
 ): Promise<Response> {
   for (let attempt: number = 0; ; attempt += 1) {
-    const response: Response = await fetch(assetUrl, { headers, redirect: 'manual', signal });
+    const response: Response = collectorRequest
+      ? await collectorRequest()
+      : await fetch(assetUrl, { headers, redirect: 'manual', signal });
+    signal.throwIfAborted();
     if (attempt >= 2 || response.ok || !TRANSIENT_STATUSES.has(response.status)) return response;
     await response.body?.cancel().catch(() => undefined);
     await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
@@ -259,6 +264,8 @@ async function fetchUpstreamAsset(
   headersForUrl: (url: URL) => Record<string, string>,
   maxBytes = MAX_ASSET_BYTES,
   signal?: AbortSignal,
+  readAsset?: AssetReader,
+  refresh?: boolean,
 ): Promise<BufferedUpstream> {
   try {
     await acquireFetchSlot(signal);
@@ -275,7 +282,12 @@ async function fetchUpstreamAsset(
   try {
     let assetUrl: URL = initialUrl;
     for (let redirects: number = 0; ; redirects += 1) {
-      const response: Response = await fetchWithRetries(assetUrl, headersForUrl(assetUrl), controller.signal);
+      const response: Response = await fetchWithRetries(
+        assetUrl,
+        readAsset ? {} : headersForUrl(assetUrl),
+        controller.signal,
+        readAsset ? () => readAsset(assetUrl, maxBytes, refresh, FETCH_TIMEOUT_MS) : undefined,
+      );
       if (!REDIRECT_STATUSES.has(response.status)) {
         return { response, body: await readBoundedBody(response, maxBytes) };
       }
@@ -323,6 +335,7 @@ function isAmrAssetUrl(assetUrl: URL, sourceFilename?: string): boolean {
 }
 
 export interface ProxyAssetOptions {
+  readAsset?: AssetReader;
   permanentCache?: boolean;
   awaitCacheWrite?: boolean;
   refresh?: boolean;
@@ -436,7 +449,7 @@ export async function proxyAsset(
       ...(cookie ? { cookie } : {}),
       referer: 'https://api.weibo.com/chat',
       origin: 'https://api.weibo.com',
-      'user-agent': defaultWeiboUserAgent(),
+      'user-agent': weiboHttpUserAgent(),
       accept: '*/*',
       'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
       'sec-fetch-mode': 'no-cors',
@@ -451,6 +464,8 @@ export async function proxyAsset(
     headersForUrl,
     isWeiboDynamicEmojiUrl(assetUrl) ? MAX_DYNAMIC_EMOJI_BYTES : wantsMp3 ? MAX_AMR_INPUT_BYTES : maxBytes,
     options.signal,
+    options.readAsset,
+    refresh,
   );
   // The H5 compic endpoint is an HTML wrapper around the actual animated GIF.
   // Resolve only this known shape and only to Sina's image CDN; arbitrary HTML
@@ -462,6 +477,8 @@ export async function proxyAsset(
       headersForUrl,
       Math.min(maxBytes, MAX_DYNAMIC_EMOJI_BYTES),
       options.signal,
+      options.readAsset,
+      refresh,
     );
   }
 

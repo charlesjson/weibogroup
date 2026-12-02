@@ -1,10 +1,9 @@
-import type { Page } from 'playwright';
-import { launchWeiboContext } from '../weibo/browser.js';
+import { restoreAccount } from '../weibo/go-session.js';
 import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { rootLogger, type Logger } from '../logger.js';
 import { queryGroupMessages } from '../weibo/api.js';
-import { gotoWithRetry } from '../utils/navigation.js';
+import { minMessageId } from '../utils/message-id.js';
 
 const log: Logger = rootLogger.child({ module: 'probe-history' });
 
@@ -23,16 +22,8 @@ async function main(): Promise<void> {
       `No tracked groups for account ${accountId}. Enable group tracking in the admin UI first.`,
     );
 
-  const context: Awaited<ReturnType<typeof launchWeiboContext>> = await launchWeiboContext(
-    { ...config, headless: true },
-    String(account.profileDir || config.profileDir),
-  );
+  const { session: page } = await restoreAccount(db, accountId);
   try {
-    const page: Page = context.pages()[0] || (await context.newPage());
-    const origin: string = new URL(config.chatUrl).origin;
-    await gotoWithRetry(page, `${origin}/robots.txt`, 6, 'probe-history');
-    await page.waitForTimeout(3000);
-
     const latest: Awaited<ReturnType<typeof queryGroupMessages>> = await queryGroupMessages(
       page,
       group.groupId,
@@ -51,7 +42,7 @@ async function main(): Promise<void> {
       'latest messages',
     );
 
-    const oldest: string | number = latestIds[0];
+    const oldest = minMessageId(latestIds);
     if (oldest) {
       const older: Awaited<ReturnType<typeof queryGroupMessages>> = await queryGroupMessages(
         page,
@@ -72,7 +63,7 @@ async function main(): Promise<void> {
       );
     }
   } finally {
-    await context.close();
+    await page.close();
     await db.close();
   }
 }

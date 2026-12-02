@@ -313,7 +313,27 @@ export class MessagesRepo {
       .execute();
   }
 
-  async upsertMessage(message: StoredMessage): Promise<{ changed: boolean; inserted: boolean }> {
+  async markRecalled(accountId: string, groupId: string, ids: string[]): Promise<number> {
+    if (!ids.length) return 0;
+    const rows = await this.db
+      .update(messages)
+      .set({ isRecalled: 1, updatedAt: nowEpochSql })
+      .where(
+        and(
+          eq(messages.accountId, accountId),
+          eq(messages.groupId, groupId),
+          inArray(messages.messageId, ids),
+          eq(messages.isRecalled, 0),
+        ),
+      )
+      .returning({ id: messages.messageId });
+    return rows.length;
+  }
+
+  async upsertMessage(
+    message: StoredMessage,
+    insertOnly = false,
+  ): Promise<{ changed: boolean; inserted: boolean }> {
     const classification: ReturnType<typeof classifyMessage> = classifyMessage(message);
     const isSystem: boolean = message.isSystem ?? classification.isSystem;
     const messageKind: MessageKind = message.messageKind ?? classification.messageKind;
@@ -349,30 +369,35 @@ export class MessagesRepo {
         END
       ELSE excluded.quote
     END`;
-    const result: { inserted: boolean }[] = await this.db
-      .insert(messages)
-      .values({
-        accountId: message.accountId,
-        groupId: message.groupId,
-        messageId: message.messageId,
-        messageTime: message.messageTime ?? null,
-        senderUid: message.senderUid ?? null,
-        senderName: message.senderName ?? null,
-        content: message.content ?? null,
-        messageType: message.messageType ?? null,
-        subType: message.subType ?? null,
-        mediaType: message.mediaType ?? null,
-        recallStatus: message.recallStatus ?? null,
-        isRecalled: isRecalled ? 1 : 0,
-        isSystem: isSystem ? 1 : 0,
-        messageKind,
-        source: message.source ?? 'unknown',
-        alertEligible: message.alertEligible ? 1 : 0,
-        rawJson: message.rawJson,
-        quote: message.quote ?? null,
-        insertedAt: nowEpochSql,
-        updatedAt: nowEpochSql,
-      })
+    const insert = this.db.insert(messages).values({
+      accountId: message.accountId,
+      groupId: message.groupId,
+      messageId: message.messageId,
+      messageTime: message.messageTime ?? null,
+      senderUid: message.senderUid ?? null,
+      senderName: message.senderName ?? null,
+      content: message.content ?? null,
+      messageType: message.messageType ?? null,
+      subType: message.subType ?? null,
+      mediaType: message.mediaType ?? null,
+      recallStatus: message.recallStatus ?? null,
+      isRecalled: isRecalled ? 1 : 0,
+      isSystem: isSystem ? 1 : 0,
+      messageKind,
+      source: message.source ?? 'unknown',
+      alertEligible: message.alertEligible ? 1 : 0,
+      rawJson: message.rawJson,
+      quote: message.quote ?? null,
+      insertedAt: nowEpochSql,
+      updatedAt: nowEpochSql,
+    });
+    if (insertOnly) {
+      const inserted = await insert
+        .onConflictDoNothing({ target: [messages.accountId, messages.groupId, messages.messageId] })
+        .returning({ id: messages.messageId });
+      return { changed: inserted.length > 0, inserted: inserted.length > 0 };
+    }
+    const result: { inserted: boolean }[] = await insert
       .onConflictDoUpdate({
         target: [messages.accountId, messages.groupId, messages.messageId],
         set: {

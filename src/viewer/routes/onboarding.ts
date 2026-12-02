@@ -24,7 +24,8 @@ function toDto(s: OnboardingSession): Record<string, unknown> {
     label: s.label,
     mode: s.mode,
     status: s.status,
-    qrImage: s.qrImage ?? null,
+    qrImage:
+      s.status === 'awaiting_scan' && Number(s.qrExpiresAt) > Date.now() / 1000 ? (s.qrImage ?? null) : null,
     qrExpiresAt: s.qrExpiresAt ?? null,
     verificationImage: s.verificationImage ?? null,
     verificationPrompt: s.verificationPrompt ?? null,
@@ -45,10 +46,11 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
     startOnboardingContract,
     {},
     async (request, reply) => {
+      reply.header('Cache-Control', 'no-store');
       const { mode, label, phone }: StartOnboardingBody = request.body;
-      if (mode === 'sms' && !phone) {
+      if (mode === 'sms') {
         reply.code(400);
-        return { error: 'phone is required for SMS onboarding' };
+        return { error: 'Use QR login and confirm in the Weibo app' };
       }
       const session: OnboardingSession = await context.db.onboarding.createSession({
         ownerUserId: requirePrincipal(request).userId,
@@ -66,6 +68,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
     getOnboardingContract,
     {},
     async (request, reply) => {
+      reply.header('Cache-Control', 'no-store');
       const { id }: OnboardingIdParams = request.params;
       const session: OnboardingSession | undefined = await context.db.onboarding.getSession(
         id,

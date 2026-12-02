@@ -1,4 +1,4 @@
-import type { Page } from 'playwright';
+import type { WeiboReader } from '../../weibo/api.js';
 import type { ChatDatabase } from '../../db/index.js';
 import { rootLogger, type Logger } from '../../logger.js';
 import { queryContacts } from '../../weibo/api.js';
@@ -15,7 +15,7 @@ export async function loadRuntimeAccounts(db: ChatDatabase): Promise<RuntimeAcco
     label: string;
     profileDir: string;
     enabled: boolean;
-  }[] = (await db.accounts.listEnabledAccounts()).map((row) => {
+  }[] = (await db.accounts.listEnabledAccounts(true)).map((row) => {
     const id: string = String(row.accountId);
     const configId: string = String(row.configId || row.accountId);
     return {
@@ -33,7 +33,7 @@ export async function loadRuntimeAccounts(db: ChatDatabase): Promise<RuntimeAcco
 
 export async function syncContactGroups(
   db: ChatDatabase,
-  page: Page,
+  page: WeiboReader,
   account: RuntimeAccount,
   log: Logger,
   governor?: AccountSessionGovernor,

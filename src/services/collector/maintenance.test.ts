@@ -45,13 +45,7 @@ function fixture(triggerAll: (reason: string, options?: LatestTriggerOptions) =>
     db,
     account,
     config: { pollIntervalMs: 15_000, contactSyncIntervalMs: 1_000_000_000 } as AppConfig,
-    // No browser or upstream I/O: an unavailable refresh page is a supported session-refresh failure.
-    context: {
-      cookies: async () => [],
-      newPage: async () => {
-        throw new Error('refresh page unavailable');
-      },
-    } as unknown as BrowserContext,
+    verify: async () => ({}),
     page: { evaluate: async () => ({ contacts: [] }) } as unknown as Page,
     scheduler: {
       triggerAll,

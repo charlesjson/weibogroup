@@ -14,22 +14,19 @@ import { drainAvatarPrefetch } from './avatar-prefetch.js';
 export async function startCollector(argv = process.argv.slice(2)): Promise<void> {
   const once: boolean = argv.includes('--once');
   const noHistory: boolean = argv.includes('--no-history');
-  const headed: boolean = argv.includes('--headed') || argv.includes('--debug-browser');
-  const headless: boolean = argv.includes('--headless');
   const config: ReturnType<typeof loadConfig> = loadConfig();
   if (noHistory)
     rootLogger.warn(
       '--no-history is deprecated and is now a no-op; startup deferred work is queued as crawl jobs.',
     );
   if (once) config.realtimeEnabled = false;
-  if (headed && headless) throw new Error('Use only one of --headed or --headless.');
-  if (headed) config.headless = false;
-  if (headless) config.headless = true;
+  if (argv.includes('--headed') || argv.includes('--debug-browser'))
+    rootLogger.warn('Collector uses the Go API. Use account management for QR login.');
 
   rootLogger.info(
     {
       db: databaseLogTarget(config.databaseUrl),
-      headless: config.headless,
+      transport: 'go-api',
       realtime: config.realtimeEnabled,
     },
     'collector starting',
@@ -87,7 +84,7 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
 
     await supervisor.reconcile();
 
-    // Drive browser-based account onboarding (QR / SMS) requested from the viewer.
+    // Drive owner-scoped QR onboarding requested from the viewer.
     const onboardingDone: Promise<void> = runOnboardingLoop(
       db,
       config,

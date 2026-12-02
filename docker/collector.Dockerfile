@@ -1,3 +1,11 @@
+FROM golang:1.26-alpine AS collector-api
+WORKDIR /build
+COPY go.mod go.sum ./
+ARG GOPROXY
+COPY collectorapi ./collectorapi
+COPY src/weibo/certs ./src/weibo/certs
+RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o /collector-api ./collectorapi
+
 FROM node:22-bookworm-slim AS builder
 WORKDIR /app
 
@@ -12,6 +20,8 @@ RUN npm prune --omit=dev
 
 FROM node:22-bookworm-slim
 WORKDIR /app
+# Go uses the operating system trust store for Passport, REST and WebIM.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 
 # The builder has already produced the bundle and pruned dev-only packages, so
 # the runtime avoids a second network-dependent npm install and does not carry
@@ -19,23 +29,7 @@ WORKDIR /app
 COPY --from=builder --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package.json ./
 
-# Keep the real Chrome stable channel used by the collector, but do not carry
-# Playwright's all-browser base image (which is several GB). Install Chrome
-# through its apt repository with `--no-install-recommends`; Playwright's
-# installer uses apt's default recommendations and pulls a full desktop/tool
-# stack into an otherwise slim runtime image.
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates curl && \
-    install -d -m 0755 /etc/apt/keyrings && \
-    curl -fsSL https://dl.google.com/linux/linux_signing_key.pub \
-      -o /etc/apt/keyrings/google-chrome.asc && \
-    printf '%s\n' \
-      'deb [arch=amd64 signed-by=/etc/apt/keyrings/google-chrome.asc] https://dl.google.com/linux/chrome/deb/ stable main' \
-      > /etc/apt/sources.list.d/google-chrome.list && \
-    apt-get update && \
-    apt-get install -y --no-install-recommends google-chrome-stable fonts-wqy-zenhei && \
-    apt-get purge -y --auto-remove curl && \
-    rm -rf /var/lib/apt/lists/* /var/cache/apt/* /root/.cache /tmp/*
+COPY --from=collector-api /collector-api /app/dist/bin/weibogroup-collector-api
 
 COPY --chown=node:node drizzle-pg/*.sql ./drizzle-pg/
 COPY --chown=node:node drizzle-pg/meta/_journal.json ./drizzle-pg/meta/_journal.json

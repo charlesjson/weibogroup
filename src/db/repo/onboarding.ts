@@ -4,6 +4,8 @@ import { accountOnboardingSessions } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 import type { OnboardingMode, OnboardingSession, OnboardingStatus } from '../types.js';
+import { AccountsRepo } from './accounts.js';
+import type { StoredAccount } from '../types.js';
 import type { QueryResult } from 'pg';
 
 /** Statuses that are still in flight (a collector may still be driving them). */
@@ -11,6 +13,7 @@ const ACTIVE_STATUSES: OnboardingStatus[] = [
   'pending',
   'launching',
   'awaiting_scan',
+  'awaiting_confirm',
   'awaiting_code',
   'awaiting_verification',
 ];
@@ -99,7 +102,7 @@ export class OnboardingRepo {
       );
       await tx
         .update(accountOnboardingSessions)
-        .set({ status: 'canceled', updatedAt: nowEpochSql })
+        .set({ status: 'canceled', qrImage: null, qrExpiresAt: null, updatedAt: nowEpochSql })
         .where(
           and(
             eq(accountOnboardingSessions.ownerUserId, input.ownerUserId),
@@ -169,6 +172,37 @@ export class OnboardingRepo {
     return mapRow(rows[0]);
   }
 
+  async completeQr(id: number, account: StoredAccount, cookies: unknown[]): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      const claimed = await tx
+        .select({ id: accountOnboardingSessions.id })
+        .from(accountOnboardingSessions)
+        .where(
+          and(
+            eq(accountOnboardingSessions.id, id),
+            eq(accountOnboardingSessions.ownerUserId, account.ownerUserId),
+            inArray(accountOnboardingSessions.status, ['awaiting_scan', 'awaiting_confirm']),
+            sql`${accountOnboardingSessions.qrExpiresAt} > ${nowEpochSql}`,
+          ),
+        )
+        .for('update');
+      if (!claimed.length) return false;
+      const repo = new AccountsRepo(tx);
+      if (!(await repo.upsertAccount(account))) throw new Error('UID_TAKEN');
+      await repo.updateAccountCookies(account.accountId, cookies);
+      await repo.updateSessionStatus(account.accountId, 'active');
+      await new OnboardingRepo(tx).update(id, {
+        status: 'success',
+        accountId: account.accountId,
+        profileDir: account.profileDir,
+        qrImage: null,
+        qrExpiresAt: null,
+        error: null,
+      });
+      return true;
+    });
+  }
+
   async update(id: number, patch: OnboardingUpdate): Promise<void> {
     const set: Record<string, unknown> = { updatedAt: nowEpochSql };
     if (patch.status !== undefined) set.status = patch.status;
@@ -188,7 +222,9 @@ export class OnboardingRepo {
     await this.db
       .update(accountOnboardingSessions)
       .set(set)
-      .where(eq(accountOnboardingSessions.id, id))
+      .where(
+        and(eq(accountOnboardingSessions.id, id), inArray(accountOnboardingSessions.status, ACTIVE_STATUSES)),
+      )
       .execute();
   }
 
@@ -245,7 +281,7 @@ export class OnboardingRepo {
   async cancel(id: number, ownerUserId?: string): Promise<void> {
     await this.db
       .update(accountOnboardingSessions)
-      .set({ status: 'canceled', updatedAt: nowEpochSql })
+      .set({ status: 'canceled', qrImage: null, qrExpiresAt: null, updatedAt: nowEpochSql })
       .where(
         and(
           eq(accountOnboardingSessions.id, id),
@@ -263,7 +299,13 @@ export class OnboardingRepo {
   async expireStale(olderThanEpoch: number): Promise<number> {
     const result: QueryResult<never> = await this.db
       .update(accountOnboardingSessions)
-      .set({ status: 'expired', error: 'onboarding timed out', updatedAt: nowEpochSql })
+      .set({
+        status: 'expired',
+        qrImage: null,
+        qrExpiresAt: null,
+        error: 'onboarding timed out',
+        updatedAt: nowEpochSql,
+      })
       .where(
         and(
           inArray(accountOnboardingSessions.status, ACTIVE_STATUSES),
@@ -283,7 +325,13 @@ export class OnboardingRepo {
     const cutoff: SQL<number> = sql<number>`${nowEpochSql} - ${bounded}`;
     const result: QueryResult<never> = await this.db
       .update(accountOnboardingSessions)
-      .set({ status: 'expired', error: 'onboarding timed out', updatedAt: nowEpochSql })
+      .set({
+        status: 'expired',
+        qrImage: null,
+        qrExpiresAt: null,
+        error: 'onboarding timed out',
+        updatedAt: nowEpochSql,
+      })
       .where(
         and(
           inArray(accountOnboardingSessions.status, ACTIVE_STATUSES),

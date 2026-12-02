@@ -8,6 +8,36 @@
 4. 核对联系人、成员、资料、FID、微博正文、历史工具和分发镜像。替换常规浏览器入口，保留 PostgreSQL、事件总线和前端协议。无 API 证据的正文返回部分或不可用。
 5. 用本地 HTTP/WebSocket、临时 PG 和构建后的入口验证轮换、重启、租户隔离、扫码、乱序/重放和缺页。真实手机确认及线上协议兼容性单列。切换前停旧 collector，保留数据库备份、旧镜像和旧 profiles；停止新版再用旧镜像接回原卷。新增 API 登录的账户回滚到旧浏览器版本时可能要重新扫码。
 
+## 实施与验证记录
+
+采集服务仍从 `src/app/collector.ts` 启动。每个持有 PG 租约的账户使用一个 `collectorapi/` 进程和一对私有管道。Go 访问 Passport、群清单、消息、成员资料、FID、短链和媒体。TypeScript 沿用 PG 任务、公平调度、限流、历史覆盖、缓存与通知 outbox。扫码尝试使用独立 Cookie jar，成功绑定和归属检查同事务提交。新会话兼容旧 PG 格式，旧 profiles 卷留作回滚。
+
+WebIM 先握手，向 `report.json` 上报会话并绑定 clientId，再订阅已验证的本人 UID。优先使用 WebSocket，升级不可用时支持 Bayeux HTTP 长轮询。已对照公开网页客户端 `app.15b59f04.js` 中的 WebIM 地址、本人频道、report、primary_info 和 query_messages 调用，以及 WeiboChatDesk 的结构与协议说明。支持完整推送直写、精确 MID 定点复查、撤回目标更新、重连对账和原有定时补洞。只有 REST 页推进连续覆盖，过期登录停止采集。[微博聊天客户端](https://api.weibo.com/chat) · [参考协议 78e4e13](https://github.com/jerrywang95/WeiboChatDesk/blob/78e4e13/docs/REALTIME-PROTOCOL.md)
+
+### 本机验收
+
+测试连接独立的一次性 pgvector/PG16 容器，地址通过 `WEIBO_CHAT_TEST_DATABASE_URL` 指定。联测使用临时生成的凭据和本地 HTTP/WebSocket。替换上游的能力仅编译在 Go 测试二进制内。实际命令与结果如下。
+
+| 检查 | 结果 |
+| --- | --- |
+| `go test -count=1 ./...`，`go vet ./collectorapi`，`go test -race -count=1 ./collectorapi` | 通过。覆盖扫码状态/到期、回调来源、UID 验证、Cookie 作用域/轮换/删除、长轮询降级和拒绝响应 |
+| `npm test` | 开发期间完整后端回归 1172/1172。后续针对变更路径分批复跑，见下文 |
+| `node --import tsx --test src/services/collector/go-integration.test.ts` | 通过。真实进程边界、扫码入库、会话重启、同群多账号隔离、WebIM 上报订阅、乱序/重放、连续边界不被推送推进、断线多页补齐、撤回和会话失效 |
+| `node --import tsx --test src/db/repo/onboarding.test.ts` | 10/10。含过期、取消后迟到的确认和跨用户提交被拒 |
+| `node --import tsx --test --test-concurrency=2 src/services/collector/{go-integration,history.quantum,onboarding,commands}.test.ts src/services/profile-scraper.test.ts src/db/repo/onboarding.test.ts src/viewer/routes/api.test.ts` | 该轮 155/155 |
+| `node --import tsx --test --test-concurrency=2 src/services/collector/{go-integration,account-runtime,history,maintenance,messages,onboarding,commands}.test.ts src/viewer/services/weibo/{emoji-assets,client,asset-proxy}.test.ts src/tools/{history-crawl-core,verify-range-cookies}.test.ts src/weibo/api.test.ts` | 该轮 80/80 |
+| `npm run typecheck`、`npm run build:all`、`npx --no-install playwright test frontend/e2e/admin-core.spec.ts -g 'QR onboarding'` | 通过。页面按上游状态显示手机确认并在过期后重新申请 |
+| `docker build -f docker/collector.Dockerfile .`，`docker build -f docker/lazycat.Dockerfile .`，同一 Dockerfile 的 `--target standalone` | 三种本地镜像均成功。首次构建访问 Go 模块代理遇到 EOF，随后以 `--network host --build-arg GOPROXY=http://127.0.0.1:38546` 提供本机缓存的两个已锁定模块 |
+| `node scripts/lazycat/verify-image.mjs <独立采集镜像> --collector` 和 `node scripts/lazycat/verify-image.mjs <懒猫运行镜像>` | 通过。独立镜像补回系统 CA 后，在临时 PG 中申请真实微博二维码达到 awaiting_scan，验证图片和有效期，只输出状态。容器内进程为 Node 和 Go。standalone 镜像的 collector --once 正常退出 |
+
+### 上线与回退
+
+1. 记录旧镜像 digest 并备份 PG，保留原 profiles 卷。停旧 collector，等待账户租约释放，启动新镜像指向同一 PG。保留群跟踪、历史断点和通知规则。
+2. 检查 UID 与账户状态、WebIM 订阅、下一次 REST 对账和 catch-up 任务。显示登录失效时，用原应用用户在管理页重新扫码。旧账户只有浏览器资料而没有有效 PG Cookie 时同样需要扫码。
+3. 回退时先停新 collector，再用旧镜像连接同一 PG 和旧 profiles 卷。此次没有数据库迁移。原浏览器会话已失效或仅在 API 版本创建的账户，可能需要在旧版重新登录。优先保留切换期间已采到的消息。
+4. 真实账号还需本人手机确认、额外验证、在线群的真实推送、媒体和撤回验收。已验证匿名发码与待扫码状态。正文接口只能提供部分文本时返回部分或不可用。没有执行真实账号登录、部署、LPK 发布、镜像推送或合并。
+
+
 ---
 
 # Go Worker Migration: Discord Worker, Streaming Exports, and Semantic Embedding Indexer (2026-11-28)

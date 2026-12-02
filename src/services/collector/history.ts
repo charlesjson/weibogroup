@@ -676,16 +676,7 @@ async function runClaimedHistoryJobQuantum(
         });
         return 'processed';
       }
-      await finish({
-        fetchedCount,
-        savedCount,
-        exhausted: true,
-        cursorMid: p.oldestMid || cursor,
-        pagesDone,
-        completionReason: 'exhausted',
-        lastMessageTime: p.lastMessageTime,
-      });
-      return 'processed';
+      throw new Error('History cursor did not advance; completeness is unknown');
     }
 
     // Catch-up jobs stop when they reach (or pass) the target session's newest mid.

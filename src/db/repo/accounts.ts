@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNotNull, isNull, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
   accountLeases,
@@ -22,6 +22,7 @@ import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 import type { AccountSessionStatus, StoredAccount } from '../types.js';
 import type { QueryResult } from 'pg';
+import type { PrimaryInfoResult } from '../../weibo/api.js';
 
 export interface AccountListItem {
   accountId: string;
@@ -186,6 +187,54 @@ export class AccountsRepo {
     }));
   }
 
+  async refreshVerifiedProfile(
+    accountId: string,
+    owner: string,
+    uid: string,
+    primary: PrimaryInfoResult,
+  ): Promise<boolean> {
+    const profile = primary.profile!;
+    const rows = await this.db
+      .update(accounts)
+      .set({
+        uid,
+        screenName: profile.screen_name || profile.name,
+        avatarUrl: profile.profileImageUrl,
+        rawJson: primary,
+        updatedAt: nowEpochSql,
+      })
+      .where(
+        and(
+          eq(accounts.accountId, accountId),
+          eq(accounts.ownerUserId, owner),
+          eq(accounts.enabled, 1),
+          isNull(accounts.archivedAt),
+        ),
+      )
+      .returning({ id: accounts.accountId });
+    return rows.length === 1;
+  }
+
+  async rotateCookies(
+    accountId: string,
+    owner: string,
+    previous: string | null,
+    next: string,
+  ): Promise<boolean> {
+    const rows = await this.db
+      .update(accounts)
+      .set({ cookiesJson: next, updatedAt: nowEpochSql })
+      .where(
+        and(
+          eq(accounts.accountId, accountId),
+          eq(accounts.ownerUserId, owner),
+          previous === null ? isNull(accounts.cookiesJson) : eq(accounts.cookiesJson, previous),
+        ),
+      )
+      .returning({ id: accounts.accountId });
+    return rows.length === 1;
+  }
+
   async updateAccountCookies(accountId: string, cookies: unknown): Promise<void> {
     await this.db
       .update(accounts)
@@ -299,6 +348,7 @@ export class AccountsRepo {
         enabled: accounts.enabled,
         archivedAt: accounts.archivedAt,
         displayOrder: accounts.displayOrder,
+        sessionStatus: accounts.sessionStatus,
         groupCount: sql<number>`coalesce(${groupCounts.count}, 0)::int`,
         messageCount: sql<number>`coalesce(${messageCounts.count}, 0)::int`,
       })
@@ -400,7 +450,7 @@ export class AccountsRepo {
    * no group/message count joins, enabled accounts only. `listAccounts` stays
    * the management-oriented query for the admin UI.
    */
-  async listEnabledAccounts(): Promise<
+  async listEnabledAccounts(collectibleOnly = false): Promise<
     Array<{
       accountId: string;
       ownerUserId: string;
@@ -422,9 +472,29 @@ export class AccountsRepo {
         enabled: accounts.enabled,
       })
       .from(accounts)
-      .where(and(eq(accounts.enabled, 1), isNull(accounts.archivedAt)))
+      .where(
+        and(
+          eq(accounts.enabled, 1),
+          isNull(accounts.archivedAt),
+          collectibleOnly ? sql`${accounts.sessionStatus} <> 'needs-login'` : undefined,
+        ),
+      )
       .orderBy(asc(accounts.accountId))
       .execute();
+  }
+
+  async accountForVerifiedUid(uid: string) {
+    const rows = await this.db
+      .select({
+        accountId: accounts.accountId,
+        ownerUserId: accounts.ownerUserId,
+        profileDir: accounts.profileDir,
+      })
+      .from(accounts)
+      .where(or(eq(accounts.uid, uid), eq(accounts.accountId, uid)))
+      .limit(2);
+    if (rows.length > 1) throw new Error('UID_TAKEN');
+    return rows[0];
   }
 
   async getAccount(accountId: string, ownerUserId?: string): Promise<Record<string, unknown> | undefined> {
