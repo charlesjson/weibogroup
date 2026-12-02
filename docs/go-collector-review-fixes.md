@@ -1,5 +1,36 @@
 # Go 采集器复核记录
 
+## 第二轮修复
+
+本轮从 `d151274acc7894f371ca837fed35ad7c8d327b4f` 开发，完整实现提交为 **`41fd2c2b736b215a19abf74350470094b433546a`**。首次开发基线仍为 `882ee8388895be28ac9069198bbef397afe664d2`。后续提交仅记录验收结果。
+
+| 项 | 复现、修复与实际断言 |
+| --- | --- |
+| 1 · 同 MID 撤回 | `messages.ts` 将 344 撤回占位写为单独的来源标志。遇到已有 MID，撤回只升级撤回标志和告警资格；普通推送可以补全占位。测试组合两种到达顺序、原文来自 REST 或推送、撤回来自 REST 或 331/344 推送、存在或缺少 sub_type=101。16 组 PG 行均保留作者 42、原始发送时间、正文、原始 JSON 和已撤回状态；每个账户/群/MID 只有一个 outbox 事件。 |
+| 2 · MID 0 | `message-id.ts`、`api.ts`、`history-walk.ts` 和范围持久化统一使用正整数消息 ID。字符串大整数保持精确，0 只作请求哨兵。90–92 与 110–112 中间回填收到 [0,108,109]，PG 仍有原缺口和可重试任务，消息数仍为 6，未报告 target-reached。 |
+| 3 · 别名与 UID | 手动新建与扫码新建共用 `AccountsRepo.insertNewAccount`。同一事务按序锁定账号 ID 和 UID 并检查两列；旧别名通过相同规则刷新。0082 先存 alias/91001，升级后经实际管理路由从同主和异主创建 91001 均返回 409。另测手动创建与扫码并发、数值账号与不同主键的别名并发。每次只产生一条绑定；原账号仍能通过身份 API 恢复并定向重扫。 |
+| 4 · 重扫取消 | `AddAccountModal.vue` 在显式关闭时等待创建完成，停止旧轮询，等待服务端返回与尝试 ID 匹配的终态。真实 Chromium 弹窗接隔离 PG 的 onboarding 路由，第一次取消返回 503，弹窗保持可见、Cookie 不变，异主取消返回 404。第二次请求在途时重复 Escape 不会再发取消；成功取消后迟到的同 UID 确认被拒。另一次测试让手机先完成确认，界面明确显示会话已更新。 |
+| 5 · 历史 CLI | `history-crawl-core.ts` 两次读到空页后查询已知缺口。0082 升级测试先生成两个真实 REST 区间，再从独立 CLI 进程只读到 90、90；输出 `{"outcome":"incomplete-gaps","openGaps":1}`，退出 3。继续由已有 catch-up 任务补齐；没有误报全部完成。 |
+| 6 · 旧空群 | 0082 直接插入 (0,0)，运行实际迁移与编译路径对应的 collector --once，受控服务返回 90–92，覆盖下沿成为 90、缺口数为 0。0084 将目标明确为 0 的旧活动任务标为失败并解除租约，不再重试。启动快照和普通轮询都忽略空覆盖前驱。 |
+| 7 · 满载与恢复 | `webim-inbox.ts` 在 PG 保存受跟踪群的原始事件，再由 `webim-stream.ts` 按群轮转处理，每次只取一个载荷。重复包按账户、群、规范化事件摘要去重；入库提交后才确认消费。首包 256 个持续失败事件、次包含 4 条重放和一条健康群消息；健康群先取得进展，积压记录 256 条。重开 DB 与消费循环后逐条恢复，先前积压的撤回真正作用于稍后到达的 MID 42。单条连续失败 12 次后保留记录并写入错误日志，停止自动尝试；已暂停的记录不会进入可消费索引。 |
+| 8 · 媒体完整性 | 直接复用 `normalizer.ts` 的附件提取器检查推送证据，检查时关闭仅供展示的占位。无正文 url_objects、voice.fid 和顶层 FID 均直写，实际 PG 附件键匹配链接或对应 FID。仅有 annotations.unread_count 的图片走目标 MID 的 REST 补读，再保存取得的 FID。 |
+| 9 · 身份页 | `collectorapi/session.go` 在 primary-info 响应解析失败时，针对有限前缀识别登录 HTML 或验证页面。实际账户 worker 分别收到 200、403 的明确登录页，均写入 needs-login；未知 HTML、额外验证、临时 502 分别保留 malformed、risk-control、http，并写入 degraded。 |
+
+上述后端复现在 [round-two.test.ts](../src/services/collector/round-two.test.ts)；浏览器与 PostgreSQL 组合测试在 [account-rescan-cancel.spec.ts](../frontend/e2e/account-rescan-cancel.spec.ts)。运行浏览器组合测试时必须显式指定测试数据库。
+
+### 第二轮验证结果
+
+临时 PG16 上的 `npm test` **1189/1189**，无跳过；专题 collector 回归 **24/24**。显式指定测试库运行 `npx --no-install playwright test frontend/e2e/admin-core.spec.ts frontend/e2e/account-rescan-cancel.spec.ts --workers=2`，Chromium **31/31**。另行复跑取消竞态与 PG 交互测试 **1/1**。`go test -count=1 ./...`、`go test -race -count=1 ./collectorapi`、`go vet ./collectorapi`、`npm run typecheck`、`npm run build:all` 和 `npm run db:check` 均通过。构建完成后未部署。
+
+### 升级与运行边界
+
+- **无法从 0083 中既有的非零下沿推断过去已经误封的缺口。** 0084 不会依据消息行最小值、相邻 MID 差值或单条推送猜测连续性，也不改写这类历史区间。有独立上游证据时才可针对相应账号和群核对或补读。只有明确无效的零目标任务会自动终止。
+- WebIM 收件箱依赖可写的 PostgreSQL。数据库暂时不可用时，在内存内保留当前受上游帧大小限制的包，等待提交。已提交事件可跨进程恢复；断电前尚未交给数据库的事件仍依赖重连及周期 REST 对账。
+- 对已保留的失败事件，查 `webim_inbox` 的 `account_id`、`group_id`、`id`、`attempts` 与 `next_at` 即可定位，无需打印消息载荷。确认原因修复后，可在目标实例用参数化 SQL 定向重排一条记录：`UPDATE webim_inbox SET attempts=0,next_at=0 WHERE account_id=$1 AND group_id=$2 AND id=$3 AND attempts=12`。重放仍走原有幂等事务。
+- 这轮没有连接本机运行库或线上部署。真实手机扫码、上游额外验证、真实自然推送及撤回仍待用户在通过独立复核的版本上验收。上一版的实机结果只适用于当时送审提交。
+
+## 首轮修复（历史记录）
+
 本地分支 `admin/go-api-collector`。原始开发基线为 `882ee8388895be28ac9069198bbef397afe664d2`，本轮修复从首轮送审提交 `2b50a9ec8d97570035a5c612ec8a9ba32b7f007d` 开始。复核时可以分别查看首轮提交至新 HEAD 的修复差异，以及原始基线至新 HEAD 的完整差异。
 
 ## 逐项核对
@@ -27,7 +58,7 @@
 
 迁移 `drizzle-pg/0083_collector_sessions_and_coverage.sql` 增加撤回目标表、群最近成功轮询时间、扫码目标与会话代际。已有账号从代际 0 开始。回退之前先停止新扫码申请并取消正在进行的尝试，避免旧采集器接手只能由新版解释的重扫请求。旧镜像可以使用原数据库及配置卷。
 
-本轮使用模拟手机确认和本地 HTTP/WebSocket，真实手机扫码、额外验证及真实自然推送入库仍属人工验收。上一轮在原送审提交验证过真实已有 Cookie 恢复、目标群读取和订阅；本轮没有访问该部署或运行库。WebIM 失败事件的即时重试保存在当前进程内，已提交的撤回、消息、断点和通知 outbox 保存在 PostgreSQL；进程重启后的漏推补读依赖原有 REST 对账。
+本轮使用模拟手机确认和本地 HTTP/WebSocket，真实手机扫码、额外验证及真实自然推送入库仍属人工验收。上一轮在原送审提交验证过真实已有 Cookie 恢复、目标群读取和订阅；本轮没有访问该部署或运行库。首轮版本的 WebIM 失败事件即时重试保存在当前进程内，已提交的撤回、消息、断点和通知 outbox 保存在 PostgreSQL；进程重启后的漏推补读依赖原有 REST 对账。
 
 ## 验证命令
 
