@@ -1,3 +1,15 @@
+# Go API 采集切换计划（2026-12-02）
+
+基线为本地 dev 的 `882ee8388895be28ac9069198bbef397afe664d2`。默认入口 `src/app/collector.ts:4` 调用账户 supervisor，`src/services/collector/account-runtime.ts:125` 持租约驱动采集，`onboarding.ts:185` 领取登录任务。PG 的 accounts.cookies_json 保存账户 Cookie，现有消息事务负责去重、通知 outbox 与引用修复。
+
+1. 在已有 Go 模块增加账户专属子进程。通过私有标准输入输出传递请求、结果和 Cookie，登录临时进程只用于一次扫码。先校验 primary_info 的 UID，再开放该账户的 API 和 WebIM。保留原 PG Cookie 格式与 profiles 卷。
+2. 微博 Passport 二维码 image/check 负责扫码状态，手机确认后仅访问预期 HTTPS 来源并用聊天身份接口验明 UID。Viewer 沿用用户所有权检查和短时二维码展示。额外验证交给用户。
+3. 对照 WeiboChatDesk 78e4e13 的 REALTIME-PROTOCOL、live.py 和本仓库的 urls.ts。Go 负责 HTTP、JSON 精度、WebSocket 握手、上报及本人频道订阅；TS 负责受跟踪群、任务限流、消息校验、幂等入库与范围合并。完整推送单独入库，连续覆盖只由历史 REST 证明。重连和周期对账继续补洞。
+4. 核对联系人、成员、资料、FID、微博正文、历史工具和分发镜像。替换常规浏览器入口，保留 PostgreSQL、事件总线和前端协议。无 API 证据的正文返回部分或不可用。
+5. 用本地 HTTP/WebSocket、临时 PG 和构建后的入口验证轮换、重启、租户隔离、扫码、乱序/重放和缺页。真实手机确认及线上协议兼容性单列。切换前停旧 collector，保留数据库备份、旧镜像和旧 profiles；停止新版再用旧镜像接回原卷。新增 API 登录的账户回滚到旧浏览器版本时可能要重新扫码。
+
+---
+
 # Go Worker Migration: Discord Worker, Streaming Exports, and Semantic Embedding Indexer (2026-11-28)
 
 ## Scope and design
