@@ -46,6 +46,10 @@ test('shutdown closes session before awaiting realtimeDone so WebIM reads abort 
 
   await shutdownAccountRuntimeResources({
     stopFlags: () => order.push('stopFlags'),
+    drainFidQueue: async () => {
+      await Promise.resolve();
+      order.push('fid metadata saved');
+    },
     closeSession: async () => {
       order.push('closeSession');
       // Closing the session interrupts an outstanding WebIM read.
@@ -54,7 +58,7 @@ test('shutdown closes session before awaiting realtimeDone so WebIM reads abort 
     realtimeDone,
   });
 
-  assert.deepEqual(order, ['stopFlags', 'closeSession', 'realtimeDone']);
+  assert.deepEqual(order, ['stopFlags', 'fid metadata saved', 'closeSession', 'realtimeDone']);
 });
 
 test('renewAccountLeaseWithFence retains lease during brief DB errors and drops it past local TTL', async () => {

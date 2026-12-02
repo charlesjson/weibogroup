@@ -168,14 +168,14 @@ function createLog(mode: HistoryCrawlerMode): Logger {
   return rootLogger.child({ module: mode === 'full' ? 'history' : 'history-crawl' });
 }
 
-export function historyCrawlerLeaseOwner(mode: HistoryCrawlerMode): string {
+export function historyCrawlerLeaseOwner(mode: HistoryCrawlerMode | 'probe'): string {
   return `${hostname()}#${process.pid}:history-crawler:${mode}`;
 }
 
 export async function acquireHistoryCrawlerAccountLease(
   db: ChatDatabase,
   target: { accountId: string; leaseKey: string },
-  mode: HistoryCrawlerMode,
+  mode: HistoryCrawlerMode | 'probe',
 ): Promise<AccountLeaseHandle> {
   const owner: string = historyCrawlerLeaseOwner(mode);
   const acquired: boolean = await db.accounts.acquireAccountLease(
@@ -277,6 +277,7 @@ async function persistPage(
   target: Target,
   messages: WeiboMessage[],
   previousCursor: string,
+  count: number,
 ): Promise<{ saved: number; oldestMid?: string }> {
   const result: Awaited<ReturnType<typeof persistMessagesAtomically>> = await persistMessagesAtomically(
     db,
@@ -286,9 +287,14 @@ async function persistPage(
     'backfill',
     async (tx, persisted) => {
       if (persisted.oldestMid && persisted.oldestMid !== previousCursor) {
-        await tx.groups.advanceOldestMid(target.accountId, target.groupId, persisted.oldestMid, {
-          touchLastHistoryAt: true,
-        });
+        await tx.groups.recordHistoryPage(
+          target.accountId,
+          target.groupId,
+          previousCursor,
+          persisted.newestMid!,
+          persisted.oldestMid,
+          count,
+        );
       }
     },
     { alertPolicy: 'silent-bulk' },
@@ -373,14 +379,7 @@ export async function runHistoryCrawler(
   const db: ChatDatabase = await Database.open(databaseUrl);
   const target: Target = await resolveTarget(db, opts, mode);
 
-  const state: Awaited<ReturnType<typeof db.groups.getState>> = await db.groups.getState(
-    target.accountId,
-    target.groupId,
-  );
-  let maxMid: string =
-    mode === 'full'
-      ? state.oldestMid || (await db.messages.oldestMessageId(target.accountId, target.groupId)) || '0'
-      : (await db.messages.oldestMessageId(target.accountId, target.groupId)) || '0';
+  let maxMid = await db.groups.historyCursor(target.accountId, target.groupId);
 
   if (mode === 'simple') {
     const total: number =
@@ -459,7 +458,8 @@ export async function runHistoryCrawler(
         shouldStop.value = true;
       },
     });
-    context = (await restoreAccount(db, target.accountId)).session;
+    const restored = await restoreAccount(db, target.accountId, undefined, accountLease);
+    context = restored.session;
     detachMedia = attachCollectorMedia(db, target.accountId, context);
     const gateway = createWeiboGateway(context);
 
@@ -482,7 +482,12 @@ export async function runHistoryCrawler(
       } catch (error: unknown) {
         if (error instanceof StopRequestedError) break;
         if (context.expired) {
-          await db.accounts.updateSessionStatus(target.accountId, 'needs-login');
+          await db.accounts.updateSessionStatus(
+            target.accountId,
+            'needs-login',
+            undefined,
+            restored.generation,
+          );
           throw error;
         }
         if (
@@ -523,6 +528,7 @@ export async function runHistoryCrawler(
         target,
         historyPage.messages,
         maxMid,
+        pageSize,
       );
       const saved: number = persisted.saved;
       const oldestMid: string | undefined =

@@ -53,7 +53,14 @@ export interface PrimaryInfoResult {
   [key: string]: unknown;
 }
 
-export type WeiboApiErrorCode = 'auth' | 'rate-limit' | 'risk-control' | 'malformed' | 'http' | 'timeout';
+export type WeiboApiErrorCode =
+  | 'auth'
+  | 'permission'
+  | 'rate-limit'
+  | 'risk-control'
+  | 'malformed'
+  | 'http'
+  | 'timeout';
 
 /** Distinguishable Weibo transport/parse failure so callers can tell an auth /
  *  rate-limit / risk-control response apart from a genuine "no more data" page. */
@@ -138,18 +145,25 @@ export function assertQueryMessagesResult(
     !isRecord(result) ||
     !Array.isArray(result.messages) ||
     result.result === false ||
-    result.error_code != null ||
+    result.error_code != null
+  ) {
+    const code = classifyWeiboFailure({ body: result });
+    throw new WeiboApiError(
+      `query_messages for group ${groupId} returned an invalid envelope (${code})`,
+      code,
+    );
+  }
+  if (
     result.messages.some(
       (m) =>
         !isRecord(m) ||
+        (m.content != null && typeof m.content !== 'string') ||
         (typeof (m.id ?? m.mid) === 'number' && !Number.isSafeInteger(m.id ?? m.mid)) ||
         !/^\d+$/.test(String(m.id ?? m.mid ?? '')) ||
         (m.gid != null && String(m.gid) !== groupId),
     )
-  ) {
-    const code: WeiboApiErrorCode = classifyWeiboFailure({ body: result });
-    throw new WeiboApiError(`query_messages for group ${groupId} returned no messages array (${code})`, code);
-  }
+  )
+    throw new WeiboApiError(`Invalid message row for group ${groupId}`, 'malformed');
 }
 
 export function assertPrimaryInfoResult(result: unknown): asserts result is PrimaryInfoResult {

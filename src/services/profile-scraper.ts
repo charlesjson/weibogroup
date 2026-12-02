@@ -474,6 +474,7 @@ export async function scrapeUserProfiles(
             malformedIsTransient: true,
           })
         : await fetchProfileFromWeibo(weiboPage, uid, options.fetchTimeoutMs);
+      if (await options.shouldCancel?.()) throw new ProfileSyncCanceledError();
       const profile: Record<string, unknown> = mapProfile(uid, user, career);
       const previousProfile: Record<string, unknown> | undefined = options.accountId
         ? await db.users.getUserProfile(uid)
@@ -602,7 +603,8 @@ export async function runProfileSyncBatch(
   if (batchUids.length === 0) return { done: true };
 
   let weiboPage: WeiboReader | undefined;
-  const usesReusablePage: boolean = typeof controls?.acquireWeiboPage === 'function';
+  let ownedPage: Page | undefined;
+  const usesReusablePage: boolean = !('get' in page) && typeof controls?.acquireWeiboPage === 'function';
   let pageBroken: boolean = false;
   let processed: number = 0;
   const deadlineController: AbortController = new AbortController();
@@ -614,7 +616,8 @@ export async function runProfileSyncBatch(
         } else if (usesReusablePage) {
           weiboPage = await controls!.acquireWeiboPage!();
         } else {
-          weiboPage = await page.context().newPage();
+          ownedPage = await page.context().newPage();
+          weiboPage = ownedPage;
           await weiboPage.goto('https://weibo.com', {
             waitUntil: 'domcontentloaded',
             timeout: Math.min(PROFILE_NAVIGATION_TIMEOUT_MS, quantumDeadlineMs),
@@ -641,8 +644,8 @@ export async function runProfileSyncBatch(
       async () => {
         deadlineController.abort();
         pageBroken = true;
-        if (!usesReusablePage && weiboPage && 'close' in weiboPage) await weiboPage.close();
-        else await controls?.releaseWeiboPage?.(true);
+        if (usesReusablePage) await controls?.releaseWeiboPage?.(true);
+        else await ownedPage?.close();
       },
     );
   } catch (error: unknown) {
@@ -674,8 +677,8 @@ export async function runProfileSyncBatch(
   } finally {
     if (usesReusablePage) {
       await controls?.releaseWeiboPage?.(pageBroken).catch(() => undefined);
-    } else if (weiboPage && 'close' in weiboPage) {
-      await weiboPage.close().catch(() => undefined);
+    } else {
+      await ownedPage?.close().catch(() => undefined);
     }
   }
 

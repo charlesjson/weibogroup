@@ -539,6 +539,7 @@ export const accounts = pgTable(
     rawJson: jsonb('raw_json'),
     cookiesJson: text('cookies_json'),
     configId: text('config_id'),
+    sessionGeneration: integer('session_generation').notNull().default(0),
     sessionStatus: text('session_status').notNull().default('unknown'),
     sessionCheckedAt: integer('session_checked_at'),
     archivedAt: integer('archived_at'),
@@ -566,6 +567,11 @@ export const accountOnboardingSessions = pgTable(
   {
     id: serial('id').primaryKey(),
     ownerUserId: text('owner_user_id').notNull(),
+    targetAccountId: text('target_account_id').references(() => accounts.accountId, {
+      onDelete: 'cascade',
+      onUpdate: 'cascade',
+    }),
+    targetUid: text('target_uid'),
     label: text('label').notNull().default(''),
     // 'qr' (scan) or 'sms' (phone + relayed verification code).
     mode: text('mode').notNull().default('qr'),
@@ -615,6 +621,7 @@ export const groups = pgTable(
     groupId: text('group_id').notNull(),
     name: text('name').notNull(),
     tracked: integer('tracked').notNull().default(1),
+    lastPollAt: integer('last_poll_at'),
     quoteRevision: bigint('quote_revision', { mode: 'number' }).notNull().default(0),
     displayOrder: integer('display_order'),
     rawJson: jsonb('raw_json'),
@@ -631,6 +638,26 @@ export const groups = pgTable(
       .onDelete('cascade'),
   ],
 ) satisfies AnyPgTable;
+
+/** Durable WebIM recall targets, including originals not yet present in local history. */
+export const messageRecalls = pgTable(
+  'message_recalls',
+  {
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    messageId: text('message_id').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.accountId, t.groupId, t.messageId] }),
+    foreignKey({
+      columns: [t.accountId, t.groupId],
+      foreignColumns: [groups.accountId, groups.groupId],
+      name: 'message_recalls_group_fk',
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+  ],
+);
 
 export const groupReadPositions = pgTable(
   'group_read_positions',

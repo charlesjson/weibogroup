@@ -83,16 +83,22 @@ export interface AccountRuntimeShutdownHandles {
   realtimeDone?: Promise<void>;
 }
 
-/** Close the Go transport first to interrupt blocked WebIM reads before joining the loops. */
-export async function shutdownAccountRuntimeResources(handles: AccountRuntimeShutdownHandles): Promise<void> {
+/** Drain bounded attachment reads, then interrupt the outstanding WebIM read and join the loops. */
+export async function shutdownAccountRuntimeResources(
+  handles: AccountRuntimeShutdownHandles,
+): Promise<boolean> {
   handles.stopFlags();
+  const drained = await (handles.drainFidQueue?.() ?? Promise.resolve()).then(
+    () => true,
+    () => false,
+  );
   await handles.closeSession?.().catch(() => undefined);
   await Promise.allSettled([
     handles.watchdogDone?.catch(() => undefined),
     handles.stopMaintenance?.().catch(() => undefined),
-    handles.drainFidQueue?.().catch(() => undefined),
     handles.realtimeDone?.catch(() => undefined),
   ]);
+  return drained;
 }
 
 export async function runIndependentWatchdog(options: {
@@ -109,6 +115,14 @@ export async function runIndependentWatchdog(options: {
   }
 }
 
+export type AccountRunResult =
+  | 'collected'
+  | 'leased'
+  | 'needs-login'
+  | 'already-needs-login'
+  | 'account-changed'
+  | 'interrupted'
+  | 'no-groups';
 export async function runAccountWorker(
   db: ChatDatabase,
   config: AppConfig,
@@ -116,9 +130,10 @@ export async function runAccountWorker(
   account: RuntimeAccount,
   shouldStop: () => boolean,
   options: { runOnce?: boolean } = {},
-): Promise<void> {
+): Promise<AccountRunResult> {
   const log: ReturnType<typeof childLogger> = childLogger({ account: account.label || account.id });
   let detachMedia: (() => void) | undefined;
+  let generation = account.sessionGeneration ?? 0;
   let session: GoSession | undefined;
   let realtimeDone: Promise<void> | undefined;
   let watchdogDone: Promise<void> | undefined;
@@ -134,7 +149,7 @@ export async function runAccountWorker(
   const leaseKey: string = account.configId;
   if (!(await db.accounts.acquireAccountLease(leaseKey, WORKER_OWNER, ACCOUNT_LEASE_TTL_SECONDS))) {
     log.warn({ leaseKey }, 'account is leased by another collector; skipping this round');
-    return;
+    return 'leased';
   }
   const leaseTtlMs: number = ACCOUNT_LEASE_TTL_SECONDS * 1000;
   const leaseState: LeaseRenewalState = { leaseHeld: true, lastLeaseOkMonoMs: monotonicNowMs() };
@@ -189,8 +204,12 @@ export async function runAccountWorker(
   });
 
   try {
-    if ((await db.accounts.getSessionStatus(account.id)) === 'needs-login') return;
-    const restored = await restoreAccount(db, account.id, account.ownerUserId);
+    if ((await db.accounts.getSessionStatus(account.id)) === 'needs-login') return 'already-needs-login';
+    const restored = await restoreAccount(db, account.id, account.ownerUserId, {
+      leaseKey,
+      owner: WORKER_OWNER,
+    });
+    generation = restored.generation;
     session = restored.session;
     detachMedia = attachCollectorMedia(db, account.id, session);
     const api = session;
@@ -202,13 +221,19 @@ export async function runAccountWorker(
       onEvent: (event, fields) => log.info(fields, event),
     });
     governor.setSessionStatus('active');
-    const runtimeAccount = account;
+    const runtimeAccount = { ...account, sessionGeneration: generation };
     const profile = restored.primary.profile!;
     const userId = String(profile.id);
     if (
-      !(await db.accounts.refreshVerifiedProfile(account.id, account.ownerUserId, userId, restored.primary))
+      !(await db.accounts.refreshVerifiedProfile(
+        account.id,
+        account.ownerUserId,
+        userId,
+        restored.primary,
+        generation,
+      ))
     )
-      return;
+      return 'account-changed';
     await syncContactGroups(db, api, runtimeAccount, log, governor);
     try {
       const avatarUrls: string[] = await db.users.listAccountGroupMemberAvatarUrls(effectiveAccountId);
@@ -220,7 +245,9 @@ export async function runAccountWorker(
         'could not queue existing group member avatars',
       );
     }
-    await db.accounts.updateSessionStatus(effectiveAccountId, 'active').catch(() => undefined);
+    await db.accounts
+      .updateSessionStatus(effectiveAccountId, 'active', undefined, generation)
+      .catch(() => undefined);
     await publisher.publishAccountStatus({
       type: 'account-status',
       accountId: effectiveAccountId,
@@ -267,11 +294,12 @@ export async function runAccountWorker(
       governor,
     } satisfies Parameters<typeof runStartupCollectionPass>[0];
     if (options.runOnce) {
+      if (!groups.length) return 'no-groups';
       await runOneShotCollectionPass(collection, latestGateway);
-      return;
+      return workerShouldStop() ? 'interrupted' : 'collected';
     }
     await runStartupCollectionPass(collection);
-    if (!leaseState.leaseHeld) return;
+    if (!leaseState.leaseHeld) return 'interrupted';
 
     let realtimeSeenSinceHeartbeat: boolean = false;
     if (config.realtimeEnabled && userId) {
@@ -362,7 +390,7 @@ export async function runAccountWorker(
           );
         }
         await db.accounts
-          .updateSessionStatus(effectiveAccountId, snapshot.sessionStatus)
+          .updateSessionStatus(effectiveAccountId, snapshot.sessionStatus, undefined, generation)
           .catch(() => undefined);
 
         // Duration-budget backstop: finalize any running job whose deadline
@@ -496,13 +524,19 @@ export async function runAccountWorker(
       }
       await sleepInterruptibly(quantum === 'processed' ? 200 : 1000, workerShouldStop);
     }
+    return 'interrupted';
   } catch (error) {
-    if (error instanceof WeiboApiError && error.code === 'auth') {
-      if (leaseState.leaseHeld) await db.accounts.updateSessionStatus(effectiveAccountId, 'needs-login');
+    if (error instanceof WeiboApiError && error.code === 'auth' && (!session || session.expired)) {
+      if (leaseState.leaseHeld)
+        await db.accounts.updateSessionStatus(effectiveAccountId, 'needs-login', undefined, generation);
       log.warn('微博会话失效，请在账户管理中重新扫码');
-    } else throw error;
+      return 'needs-login';
+    }
+    if (error instanceof WeiboApiError && leaseState.leaseHeld)
+      await db.accounts.updateSessionStatus(effectiveAccountId, 'degraded', undefined, generation);
+    throw error;
   } finally {
-    await shutdownAccountRuntimeResources({
+    const drained = await shutdownAccountRuntimeResources({
       stopFlags: () => {
         stopRealtime = true;
         stopWatchdog = true;
@@ -515,12 +549,14 @@ export async function runAccountWorker(
     });
     detachMedia?.();
     if (session?.expired && leaseState.leaseHeld)
-      await db.accounts.updateSessionStatus(effectiveAccountId, 'needs-login');
+      await db.accounts.updateSessionStatus(effectiveAccountId, 'needs-login', undefined, generation);
     await publisher
       .publishAccountStatus({ type: 'account-status', accountId: effectiveAccountId, online: false })
       .catch(() => undefined);
     if (leaseState.leaseHeld)
       await db.accounts.releaseAccountLease(leaseKey, WORKER_OWNER).catch(() => undefined);
     log.info('session offline');
+    if (!drained && options.runOnce)
+      throw new Error('Attachment enrichment incomplete; repair queued on next account run');
   }
 }

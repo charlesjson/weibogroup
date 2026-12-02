@@ -549,8 +549,9 @@ again. If Weibo requests additional verification, complete it in the app. The
 collector verifies the chat UID before binding the session to the signed-in owner.
 
 The collector restores scoped cookies from PostgreSQL and stores server rotations
-there. A disabled or expired session stops collection. Scan again using the same
-application user. Local collector commands build the Go helper, so development
+there. A disabled or expired session stops collection. Use **重新扫码** on the
+existing account card with the same application user. Local collector commands
+build the Go helper, so development
 requires Go. Both collector runtime images already contain the binary.
 
 ### Persistent collection
@@ -560,6 +561,10 @@ npm run collector              # run forever with realtime + polling
 npm run collector:once         # one startup pass, queue deferred jobs, one latest poll, then exit
 npm run collector:latest       # compatibility alias for the one-shot latest pass
 ```
+
+One-shot mode logs an outcome for each enabled account. Exit code 0 means all
+accounts completed collection, 1 indicates at least one failure, and 2 means
+collection was skipped or interrupted without a new failure.
 
 Profile sync and initial backfill are durable `history_jobs` kinds. Startup enqueues them; the collector executes them through the same lease/retry/pacing machinery as manual history jobs.
 

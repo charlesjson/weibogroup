@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { weiboFailureFixtures } from '../../testing/fake-weibo.js';
 import { loadConfig } from '../../config.js';
 import { BOOTSTRAP_OWNER_ID } from '../../db/ownership.js';
 import { createTestDatabase } from '../../db/testing.js';
@@ -45,7 +46,8 @@ test('QR to WebIM and paged recovery through the account worker', { timeout: 900
     time: 1700000000 + i,
     type: 321,
     content: 'fixture ' + i,
-    media_type: 0,
+    media_type: i === 2 ? 1 : 0,
+    ...(i === 2 ? { fids: ['4321'] } : {}),
     from_uid: '123',
     from_user: { id: 123, screen_name: 'Fixture' },
   });
@@ -59,7 +61,9 @@ test('QR to WebIM and paged recovery through the account worker', { timeout: 900
     latest = 2,
     expire = false,
     rotated = false,
-    restRequests = 0;
+    restRequests = 0,
+    identityReads = 0,
+    profileReads = 0;
   const reports = new Map<string, string>();
   const server = createServer(async (req, res) => {
     const url = new URL(req.url!, 'http://fixture.invalid');
@@ -87,7 +91,12 @@ test('QR to WebIM and paged recovery through the account worker', { timeout: 900
       url.pathname === '/webim/query_primary_info.json'
     )
       return json({ profile: { id: second } });
-    if (expire || req.headers.cookie !== `fixture=${credential}`) return res.writeHead(401).end();
+    if (url.pathname === '/webim/query_primary_info.json') identityReads++;
+    if (expire) {
+      res.statusCode = 403;
+      return json(weiboFailureFixtures.authExpired);
+    }
+    if (req.headers.cookie !== `fixture=${credential}`) return res.writeHead(401).end();
     switch (url.pathname) {
       case '/webim/query_primary_info.json':
         return json({ profile: { id: uid, screen_name: 'Fixture' } });
@@ -102,7 +111,23 @@ test('QR to WebIM and paged recovery through the account worker', { timeout: 900
         }
         return json({ contacts: [{ user: { id: gid, type: 2, name: 'Fixture group' } }] });
       case '/webim/query_group.json':
-        return json({ group: { members: [], member_infos: [], member_count: 0 } });
+        return json({
+          group: {
+            members: ['123'],
+            member_infos: [{ uid: 123, screen_name: 'Fixture member' }],
+            member_count: 1,
+          },
+        });
+      case '/ajax/profile/info':
+        profileReads++;
+        return json({ ok: 1, data: { user: { id: 123, screen_name: 'Fixture member' } } });
+      case '/ajax/profile/detail':
+        return json({ ok: 1, data: { description: 'Fixture detail' } });
+      case '/ajax/statuses/show':
+        return res.writeHead(401).end();
+      case '/2/mss/meta_query.json':
+        await delay(250);
+        return json({ filename: 'last-page.png' });
       case '/webim/groupchat/query_messages.json': {
         restRequests++;
         if (url.searchParams.get('id') !== gid) return res.writeHead(403).end();
@@ -211,6 +236,15 @@ test('QR to WebIM and paged recovery through the account worker', { timeout: 900
   await db.groups.upsertGroup(uid, gid, 'Fixture group');
   const account = { id: uid, configId: uid, ownerUserId, label: uid, profileDir: root, enabled: true };
   const publisher = createPublisherStub();
+  assert.equal(
+    await runAccountWorker(db, config, publisher, account, () => false, { runOnce: true }),
+    'collected',
+  );
+  const enriched = await db.messages.listMessages({ accountId: uid, groupId: gid, limit: 10 });
+  assert.ok(
+    enriched.some((m) => Array.isArray(m.assets) && m.assets.some((a) => a.title === 'last-page.png')),
+    'one-shot drains the final page before closing the child',
+  );
   let stopWorker = false;
   const worker = runAccountWorker(db, config, publisher, account, () => stopWorker);
   try {
@@ -246,6 +280,16 @@ test('QR to WebIM and paged recovery through the account worker', { timeout: 900
     }[];
     assert.ok(saved.some((c) => c.name === retained.name && c.partitionKey === retained.partitionKey));
     const restart = await restoreAccount(db, uid, ownerUserId);
+    const beforeVerify = identityReads;
+    await assert.rejects(restart.session.get('https://weibo.com/ajax/statuses/show?id=xxx'), {
+      code: 'permission',
+    });
+    assert.equal(restart.session.expired, false);
+    await restart.session.verify();
+    assert.ok(
+      identityReads >= beforeVerify + 2,
+      'refusal triggered a real primary-info probe and later verification still works',
+    );
     await restart.session.close();
     await db.accounts.upsertAccount({
       accountId: second,
@@ -278,6 +322,10 @@ test('QR to WebIM and paged recovery through the account worker', { timeout: 900
       ]),
     );
     await until(() => publisher.groupUpdates.some((e) => e.source === 'realtime-recall'), 'recall event');
+    await until(
+      async () => profileReads > 0 && Boolean((await db.users.getUserProfile('123'))?.screenName),
+      'real nonempty profile sync',
+    );
     expire = true;
     active!.send(wire([{ channel: '/im/' + uid, data: { type: 'groupchat', info: { gid } } }]));
     await until(
@@ -288,4 +336,29 @@ test('QR to WebIM and paged recovery through the account worker', { timeout: 900
     stopWorker = true;
     await worker;
   }
+  // The expired account must be recoverable from its own card with the same
+  // UID, leaving its group and archived messages in place.
+  expire = false;
+  const rescan = await db.onboarding.createSession({ ownerUserId, targetAccountId: uid, mode: 'qr' });
+  let stopRescan = false;
+  const rescanLoop = runOnboardingLoop(
+    db,
+    config,
+    () => {
+      stopRescan = true;
+    },
+    () => stopRescan,
+  );
+  try {
+    await until(() => stopRescan, 'confirmed targeted rescan');
+  } finally {
+    stopRescan = true;
+    await rescanLoop;
+  }
+  assert.equal((await db.onboarding.getSession(rescan.id))?.status, 'success');
+  assert.equal((await db.accounts.getAccount(uid))?.sessionGeneration, 1);
+  assert.equal((await db.groups.trackedGroups(uid)).length, 1);
+  assert.equal(await db.messages.countMessages({ accountId: uid, groupId: gid }), 9);
+  const relogged = await restoreAccount(db, uid, ownerUserId);
+  await relogged.session.close();
 });

@@ -76,16 +76,11 @@ func (s *session) call(ctx context.Context, method, raw, body string) ([]byte, *
 		return nil, nil, network
 	}
 	defer resp.Body.Close()
-	switch resp.StatusCode {
-	case 401:
-		return nil, resp, auth
-	case 403:
-		return nil, resp, risk
-	case 429:
-		return nil, resp, failure("rate-limit")
-	}
 	if resp.StatusCode >= 400 {
-		return nil, resp, network
+		// Error bodies may contain an HTML challenge or JSON error envelope.
+		// Classify a bounded prefix locally; never return upstream content.
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+		return nil, resp, refusal(resp.StatusCode, b)
 	}
 	const limit = 8 << 20
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
@@ -93,6 +88,30 @@ func (s *session) call(ctx context.Context, method, raw, body string) ([]byte, *
 		return nil, resp, network
 	}
 	return b, resp, nil
+}
+func refusal(status int, body []byte) error {
+	if status == 429 {
+		return failure("rate-limit")
+	}
+	if v, e := parse(body); e == nil {
+		if classified := upstreamError(object(v)); classified != nil && classified != network {
+			return classified
+		}
+	}
+	if status == 401 || status == 403 {
+		msg := strings.ToLower(string(body))
+		switch {
+		case strings.Contains(msg, "captcha") || strings.Contains(msg, "安全验证") || strings.Contains(msg, "visitor/visitor"):
+			return risk
+		case strings.Contains(msg, "rate limit") || strings.Contains(msg, "频繁"):
+			return failure("rate-limit")
+		case status == 401 || strings.Contains(msg, "login required") || strings.Contains(msg, "请先登录") || strings.Contains(msg, "未登录"):
+			return auth
+		default:
+			return failure("permission")
+		}
+	}
+	return network
 }
 func parse(b []byte) (any, error) {
 	d := json.NewDecoder(bytes.NewReader(b))
@@ -152,8 +171,16 @@ func (s *session) get(ctx context.Context, raw string) (any, error) {
 	}
 	if r.StatusCode >= 300 {
 		loc, _ := r.Location()
-		if loc != nil && loc.Hostname() == "passport.weibo.com" {
-			return nil, auth
+		if loc != nil && (loc.Hostname() == "passport.weibo.com" || loc.Hostname() == "passport.weibo.cn") {
+			path := strings.ToLower(loc.Path)
+			switch {
+			case strings.Contains(path, "visitor") || strings.Contains(path, "captcha") || strings.Contains(path, "verify"):
+				return nil, risk
+			case strings.Contains(path, "signin") || strings.Contains(path, "login"):
+				return nil, auth
+			default:
+				return nil, failure("permission")
+			}
 		}
 		return nil, network
 	}

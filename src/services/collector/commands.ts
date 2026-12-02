@@ -103,12 +103,7 @@ export async function runCommandQuantum(ctx: CommandQuantumContext): Promise<Com
 
     if (command.kind === 'fetch-older') {
       const count: number = payloadCount(command, ctx.defaultCount);
-      const state: Awaited<ReturnType<typeof ctx.db.groups.getState>> = await ctx.db.groups.getState(
-        group.accountId,
-        group.id,
-      );
-      const maxMid: string =
-        state.oldestMid || (await ctx.db.messages.oldestMessageId(group.accountId, group.id)) || '0';
+      const maxMid = await ctx.db.groups.historyCursor(group.accountId, group.id);
       const page: Awaited<ReturnType<typeof fetchHistoryPage>> = await fetchHistoryPage(
         ctx.gateway,
         group.id,
@@ -134,9 +129,14 @@ export async function runCommandQuantum(ctx: CommandQuantumContext): Promise<Com
           'viewer-older',
           async (tx, result) => {
             if (result.oldestMid && result.oldestMid !== maxMid) {
-              await tx.groups.advanceOldestMid(group.accountId, group.id, result.oldestMid, {
-                touchLastHistoryAt: true,
-              });
+              await tx.groups.recordHistoryPage(
+                group.accountId,
+                group.id,
+                maxMid,
+                result.newestMid!,
+                result.oldestMid,
+                count,
+              );
             }
           },
         );

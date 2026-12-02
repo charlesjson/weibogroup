@@ -702,6 +702,22 @@ test('rejects empty scopes and unsupported token expiry without broadening the r
   expect(api.requestsFor('POST', '/api/admin/api-tokens')).toHaveLength(0);
 });
 
+test('account card rescan displays and submits the selected account without creating an add attempt', async ({
+  page,
+}) => {
+  const api = await installMockApi(page);
+  await assertMountedWithoutErrors(page, '/admin.html');
+  await page.getByRole('button', { name: '重新扫码 · 测试账号' }).click();
+  const modal = page.getByRole('dialog', { name: '重新扫码' });
+  await expect(modal.getByText('重新扫码 · 测试账号 (10001)')).toBeVisible();
+  await modal.getByRole('button', { name: /扫码登录/ }).click();
+  await expect.poll(() => api.requestsFor('POST', '/api/admin/onboarding').length).toBe(1);
+  expect(requestJson(api.requestsFor('POST', '/api/admin/onboarding')[0])).toEqual({
+    mode: 'qr',
+    targetAccountId: 'acc-1',
+  });
+});
+
 test('QR onboarding shows mobile confirmation and offers a fresh code after expiry', async ({ page }) => {
   const api = await installMockApi(page);
   let state = 'awaiting_confirm';

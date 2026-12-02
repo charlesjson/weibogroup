@@ -582,6 +582,13 @@
       "when": 1795743532503,
       "tag": "0082_unread_summary_snapshot",
       "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1796218278079,
+      "tag": "0083_collector_sessions_and_coverage",
+      "breakpoints": true
     }
   ]
 }

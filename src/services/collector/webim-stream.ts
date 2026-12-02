@@ -25,40 +25,36 @@ export function pushMessage(data: Record<string, unknown>): WeiboMessage | undef
   // For ordinary messages, require the sender and the actual text/asset payload.
   // A REST-shaped notice/recall is usable when it identifies its own row and
   // carries its template/recall marker. A bare target ID is only a refresh hint.
-  const type = Number(data.sub_type ?? info.type);
-  if ([322, 323, 324, 331, 333, 335, 337, 499].includes(type)) {
+  const eventType = Number(data.sub_type ?? info.type);
+  const type = Number(info.type ?? eventType);
+  if ([322, 323, 324, 331, 333, 335, 337, 344, 499].includes(eventType)) {
     if (
       !(
         (typeof info.content === 'string' && info.content) ||
         (typeof info.template === 'string' && info.template) ||
         (typeof info.content_template === 'string' && info.content_template) ||
-        (type === 331 && info.recall_status)
+        (eventType === 331 && info.recall_status)
       )
     )
       return undefined;
     return { ...info, id: String(info.id), type };
   }
-  if (typeof info.media_type === 'number' && info.media_type !== 0) {
+  if (
+    eventType !== 321 ||
+    !info.from_uid ||
+    !isRecord(info.from_user) ||
+    typeof info.media_type !== 'number' ||
+    (info.content != null && typeof info.content !== 'string')
+  )
+    return undefined;
+  if (info.media_type !== 0) {
     const hasAsset =
       [info.fids, info.pids, info.pic_infos].some((values) => Array.isArray(values) && values.length > 0) ||
       (isRecord(info.data) && Object.keys(info.data).length > 0) ||
       (isRecord(info.annotations) && Object.keys(info.annotations).length > 0);
     if (!hasAsset) return undefined;
-  }
-  if (
-    type !== 321 ||
-    !info.from_uid ||
-    !isRecord(info.from_user) ||
-    typeof info.media_type !== 'number' ||
-    typeof info.content !== 'string' ||
-    !(
-      info.content ||
-      (Array.isArray(info.fids) && info.fids.length) ||
-      (Array.isArray(info.pids) && info.pids.length)
-    )
-  )
-    return undefined;
-  return { ...info, id: String(info.id), type: typeof info.type === 'number' ? info.type : 321 };
+  } else if (!info.content) return undefined;
+  return { ...info, id: String(info.id), type };
 }
 
 export async function persistPublication(
@@ -73,12 +69,18 @@ export async function persistPublication(
   if (!isRecord(info)) return false;
   const id = String(info.id ?? '');
   const recalled =
-    Number(data.sub_type) === 331 && Array.isArray(info.ids)
-      ? [...new Set(info.ids.map(String).filter((v) => /^[1-9]\d{0,29}$/.test(v)))]
+    Number(data.sub_type ?? info.type) === 331
+      ? [
+          ...new Set(
+            (Array.isArray(info.ids) ? info.ids : [info.ids])
+              .map(String)
+              .filter((v) => /^[1-9]\d{0,29}$/.test(v)),
+          ),
+        ]
       : [];
   let message = pushMessage(data);
-  const fromPush = Boolean(message);
-  if (!message && /^[1-9]\d{0,29}$/.test(id)) {
+  const fromPush = Boolean(message && message.type !== 344);
+  if (!message && !recalled.length && /^[1-9]\d{0,29}$/.test(id)) {
     // A delayed hint can already be older than the latest page. Read across
     // its exact MID, retaining only the matching row and no range coverage.
     const page = await gateway.queryMessages(group.id, (BigInt(id) + 1n).toString(), 2);
@@ -110,7 +112,7 @@ export async function persistPublication(
         });
     }
   }
-  return Boolean(message);
+  return Boolean(message || recalled.length);
 }
 
 export async function consumePush(
@@ -122,31 +124,65 @@ export async function consumePush(
   seen: () => void,
   log: Logger,
 ): Promise<void> {
-  let failures = 0;
-  while (!shouldStop()) {
-    if (governor.shouldPauseBackgroundWork()) {
-      await sleepInterruptibly(1500, shouldStop);
-      continue;
-    }
+  const retries: Array<{ event: Record<string, unknown>; groupId: string; attempt: number; due: number }> =
+    [];
+  let finished = false;
+  const stopped = () => finished || shouldStop();
+  async function handle(gid: string, event: Record<string, unknown>, attempt: number) {
+    if (!scheduler.has(gid) || stopped()) return;
     try {
-      const packet = await session.next();
-      if (shouldStop()) break;
-      if (packet.connected) await scheduler.triggerAll('webim-connect');
-      for (const event of packet.events || []) {
-        if (shouldStop()) break;
-        if (!isRecord(event) || !isRecord(event.info)) continue;
-        const gid = String(event.info.gid ?? '');
-        if (!scheduler.has(gid)) continue;
-        seen();
-        if (!(await apply(gid, event))) await scheduler.trigger(gid, 'realtime-hint');
-      }
-      if (packet.events) failures = 0;
+      if (!(await apply(gid, event))) await scheduler.trigger(gid, 'realtime-hint');
     } catch (error) {
-      if (shouldStop()) break;
+      if (stopped()) return;
       governor.recordError('latest', error);
-      const delay = Math.min(120000, 3000 * 2 ** Math.min(failures++, 6));
-      log.warn({ retryMs: delay }, 'WebIM interrupted; REST reconciliation remains scheduled');
-      await sleepInterruptibly(delay, shouldStop);
+      const delay = Math.min(60000, 1000 * 2 ** Math.min(attempt, 6));
+      retries.push({ event, groupId: gid, attempt: attempt + 1, due: Date.now() + delay });
+      log.warn({ retryMs: delay }, 'WebIM event handling failed; scheduled replay');
     }
+  }
+  // Keep retries moving even when next() is waiting on a silent socket. Apply
+  // backpressure at a packet boundary; each packet is size-limited by Go.
+  const retryDone = (async () => {
+    while (!stopped()) {
+      const i = retries.findIndex((r) => r.due <= Date.now());
+      if (i < 0 || governor.shouldPauseBackgroundWork()) {
+        await sleepInterruptibly(250, stopped);
+        continue;
+      }
+      const [r] = retries.splice(i, 1);
+      await handle(r.groupId, r.event, r.attempt);
+    }
+  })();
+  let failures = 0;
+  try {
+    while (!stopped()) {
+      if (governor.shouldPauseBackgroundWork() || retries.length >= 256) {
+        await sleepInterruptibly(250, stopped);
+        continue;
+      }
+      try {
+        const packet = await session.next();
+        if (stopped()) break;
+        for (const event of packet.events || []) {
+          if (stopped()) break;
+          if (!isRecord(event) || !isRecord(event.info)) continue;
+          const gid = String(event.info.gid ?? '');
+          if (!scheduler.has(gid)) continue;
+          seen();
+          await handle(gid, event, 0);
+        }
+        if (packet.connected) await scheduler.triggerAll('webim-connect');
+        if (packet.events) failures = 0;
+      } catch (error) {
+        if (stopped()) break;
+        governor.recordError('latest', error);
+        const delay = Math.min(120000, 3000 * 2 ** Math.min(failures++, 6));
+        log.warn({ retryMs: delay }, 'WebIM interrupted; REST reconciliation remains scheduled');
+        await sleepInterruptibly(delay, stopped);
+      }
+    }
+  } finally {
+    finished = true;
+    await retryDone;
   }
 }

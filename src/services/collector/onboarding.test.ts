@@ -1,64 +1,106 @@
-import { BOOTSTRAP_OWNER_ID } from '../../db/ownership.js';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, beforeEach, describe, test } from 'node:test';
-import type { ChatDatabase } from '../../db/index.js';
+import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
 import { createTestDatabase } from '../../db/testing.js';
-import { acquireLoginLease } from './onboarding.js';
+import { BOOTSTRAP_OWNER_ID as owner } from '../../db/ownership.js';
 
-describe('onboarding session lease guard', () => {
-  let db: ChatDatabase;
-  let tempRoot: string;
-
-  beforeEach(async () => {
-    db = await createTestDatabase();
-    tempRoot = await mkdtemp(join(tmpdir(), 'weibogroup-onboarding-'));
+test('targeted QR replacement is atomic and survives concurrent attempts and stale rotations', async (t) => {
+  const db = await createTestDatabase({ poolMax: 3 });
+  t.after(() => db.close());
+  const other = await db.auth
+    .register({ username: 'admin-one', passwordHash: 'unused', registrationEnabled: true })
+    .then(() =>
+      db.auth.register({ username: 'owner-two', passwordHash: 'unused', registrationEnabled: true }),
+    );
+  const uid = '14801',
+    otherUid = '14802',
+    accountId = 'first-alias';
+  const account = {
+    accountId,
+    uid,
+    ownerUserId: owner,
+    label: 'preserve',
+    profileDir: '/first-profile',
+    enabled: false,
+    configId: 'stable',
+  };
+  const fresh = [{ name: 'fixture', value: randomUUID() }],
+    old = [{ name: 'fixture', value: randomUUID() }];
+  await db.accounts.upsertAccount(account);
+  await db.accounts.updateAccountCookies(accountId, old);
+  await db.accounts.upsertAccount({
+    accountId: otherUid,
+    uid: otherUid,
+    ownerUserId: other.id,
+    profileDir: '/second',
   });
-
-  afterEach(async () => {
-    await db.close();
-    await rm(tempRoot, { recursive: true, force: true });
-  });
-
-  test('locks a new UID before its first session is installed', async () => {
-    const lease: Awaited<ReturnType<typeof acquireLoginLease>> = await acquireLoginLease(db, 'uid-new', 1);
-    assert.equal(lease.leaseKey, 'uid-new');
-    await assert.rejects(() => acquireLoginLease(db, 'uid-new', 2), /currently holds the account lease/);
-    await lease.release();
-  });
-
-  test('refuses to replace an account session while a collector lease is held', async () => {
-    const finalDir: string = join(tempRoot, 'uid-busy');
-    await mkdir(finalDir);
-    await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-      accountId: 'uid-busy',
-      configId: 'cfg-busy',
-      profileDir: finalDir,
+  await db.groups.upsertGroup(accountId, '3', 'original', true);
+  await db.messages.upsertMessage({ accountId, groupId: '3', messageId: '77', rawJson: {} });
+  const row = () => db.accounts.getAccount(accountId, owner);
+  async function awaiting(targetAccountId?: string) {
+    const task = await db.onboarding.createSession({ ownerUserId: owner, targetAccountId, mode: 'qr' });
+    assert.equal(task.targetAccountId, targetAccountId);
+    await db.onboarding.update(task.id, {
+      status: 'awaiting_confirm',
+      qrExpiresAt: (await db.groups.currentEpoch()) + 90,
     });
-    assert.equal(await db.accounts.acquireAccountLease('cfg-busy', 'collector', 60), true);
-
-    await assert.rejects(() => acquireLoginLease(db, 'uid-busy', 2), /currently holds the account lease/);
-  });
-
-  test('holds and releases the existing account lease while replacing an idle session', async () => {
-    const finalDir: string = join(tempRoot, 'uid-idle');
-    await mkdir(finalDir);
-    await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-      accountId: 'uid-idle',
-      configId: 'cfg-idle',
-      profileDir: finalDir,
+    return task.id;
+  }
+  const initial = await row();
+  await assert.rejects(
+    db.onboarding.createSession({ ownerUserId: other.id, targetAccountId: accountId, mode: 'qr' }),
+    /TARGET_NOT_FOUND/,
+  );
+  const addition = await awaiting();
+  await assert.rejects(db.onboarding.completeQr(addition, account, fresh), /USE_RESCAN/);
+  const wrong = await awaiting(accountId);
+  await assert.rejects(db.onboarding.completeQr(wrong, { ...account, uid: otherUid }, fresh), /UID_MISMATCH/);
+  assert.equal(await db.onboarding.completeQr(wrong, { ...account, ownerUserId: other.id }, fresh), false);
+  const expired = await awaiting(accountId);
+  await db.onboarding.update(expired, { qrExpiresAt: 1 });
+  assert.equal(await db.onboarding.completeQr(expired, account, fresh), false);
+  const canceled = await awaiting(accountId);
+  await db.onboarding.cancel(canceled, owner);
+  assert.equal(await db.onboarding.completeQr(canceled, account, fresh), false);
+  const [a, b] = await Promise.all([
+    db.onboarding.createSession({ ownerUserId: owner, targetAccountId: accountId, mode: 'qr' }),
+    db.onboarding.createSession({ ownerUserId: owner, targetAccountId: accountId, mode: 'qr' }),
+  ]);
+  const latest = await db.onboarding.getSession(a.id);
+  const [active, stale] = latest?.status === 'pending' ? [a, b] : [b, a];
+  for (const attempt of [stale, active])
+    await db.onboarding.update(attempt.id, {
+      status: 'awaiting_confirm',
+      qrExpiresAt: (await db.groups.currentEpoch()) + 60,
     });
-
-    const lease: Awaited<ReturnType<typeof acquireLoginLease>> = await acquireLoginLease(db, 'uid-idle', 3);
-    assert.ok(lease);
-    assert.equal(lease.leaseKey, 'cfg-idle');
-    assert.equal(await db.accounts.acquireAccountLease('cfg-idle', 'collector', 60), false);
-
-    await lease.release();
-    assert.equal(await db.accounts.acquireAccountLease('cfg-idle', 'collector', 60), true);
-  });
+  assert.deepEqual(await row(), initial);
+  assert.equal(await db.onboarding.completeQr(stale.id, account, fresh), false);
+  const rotated = JSON.stringify([{ name: 'fixture', value: randomUUID() }]);
+  assert.equal(await db.accounts.rotateCookies(accountId, owner, JSON.stringify(old), rotated, 0), true);
+  // An online collector may hold the account lease throughout confirmation.
+  assert.equal(await db.accounts.acquireAccountLease('stable', 'worker', 60), true);
+  assert.equal(
+    await db.onboarding.completeQr(
+      active.id,
+      { ...account, label: 'new', profileDir: '/wrong', enabled: true },
+      fresh,
+    ),
+    true,
+  );
+  assert.equal(await db.onboarding.completeQr(active.id, account, old), false);
+  assert.equal(await db.onboarding.completeQr(stale.id, account, old), false);
+  assert.equal(await db.accounts.rotateCookies(accountId, owner, rotated, '[]', 0), false);
+  assert.equal(await db.accounts.rotateCookies(accountId, owner, JSON.stringify(fresh), '[]', 0), false);
+  await db.accounts.updateSessionStatus(accountId, 'needs-login', undefined, 0);
+  const saved = await row();
+  assert.equal(saved?.cookiesJson, JSON.stringify(fresh));
+  assert.equal(saved?.sessionGeneration, 1);
+  assert.equal(await db.accounts.getSessionStatus(accountId), 'active');
+  assert.equal(saved?.enabled, 0);
+  assert.equal(saved?.label, 'preserve');
+  assert.equal(saved?.profileDir, '/first-profile');
+  assert.equal(saved?.configId, 'stable');
+  assert.equal((await db.groups.trackedGroups(accountId)).length, 1);
+  assert.equal(await db.messages.countMessages({ accountId, groupId: '3' }), 1);
+  assert.equal((await db.accounts.getAccount(otherUid, other.id))?.cookiesJson, null);
 });

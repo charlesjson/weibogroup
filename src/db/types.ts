@@ -35,6 +35,8 @@ export type OnboardingStatus =
   | 'canceled';
 
 export interface OnboardingSession {
+  targetAccountId?: string;
+  targetUid?: string;
   id: number;
   ownerUserId: string;
   label: string;

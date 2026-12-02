@@ -151,10 +151,12 @@ export async function persistMessagesAtomically(
   );
 
   const result: PersistBatchResult = await db.withTransaction(async (tx) => {
+    // Serialize recall marks and originals before either transaction takes its read snapshot.
+    await tx.groups.lockCoverageGroup(group.accountId, group.id);
     const persisted: PersistBatchResult = await persistInTransaction(tx, group, messages, source, options);
     await afterPersist?.(tx, persisted);
-    if (!options.pushOnly && LIVE_SOURCES.has(source) && persisted.newestMid) {
-      await tx.groups.updateState(group.accountId, group.id, { touchLastPollAt: true });
+    if (!options.pushOnly && LIVE_SOURCES.has(source)) {
+      await tx.groups.touchLastPoll(group.accountId, group.id);
     }
     return persisted;
   });

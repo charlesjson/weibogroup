@@ -40,12 +40,16 @@ afterEach(async () => {
   await db.close();
 });
 
-function fixture(triggerAll: (reason: string, options?: LatestTriggerOptions) => Promise<void>) {
+function fixture(
+  triggerAll: (reason: string, options?: LatestTriggerOptions) => Promise<void>,
+  governor = new AccountSessionGovernor({ mode: 'observe' }),
+  verify = async () => ({}),
+) {
   return createAccountMaintenance({
     db,
     account,
     config: { pollIntervalMs: 15_000, contactSyncIntervalMs: 1_000_000_000 } as AppConfig,
-    verify: async () => ({}),
+    verify,
     page: { evaluate: async () => ({ contacts: [] }) } as unknown as Page,
     scheduler: {
       triggerAll,
@@ -54,7 +58,7 @@ function fixture(triggerAll: (reason: string, options?: LatestTriggerOptions) =>
       has: () => false,
       groups: () => [],
     },
-    governor: new AccountSessionGovernor({ mode: 'observe' }),
+    governor,
     publisher: createPublisherStub(),
     log: pino({ level: 'silent' }),
   });
@@ -106,4 +110,26 @@ test('maintenance retains suspend recovery across a failed pass and clears it af
   await maintenance.runPass();
   assert.deepEqual(calls, Array(2).fill({ reason: 'resume-recovery', capture: true }));
   assert.equal(typeof maintenance.lastSuccessfulPollAt(), 'number');
+});
+
+test('a healthy twenty-minute identity check keeps normal pacing', async (t) => {
+  let now = 0,
+    checks = 0;
+  t.mock.method(performance, 'now', () => now);
+  const governor = new AccountSessionGovernor({ mode: 'enforce' });
+  governor.setSessionStatus('active');
+  const maintenance = fixture(
+    async () => {},
+    governor,
+    async () => {
+      checks++;
+      return {};
+    },
+  );
+  now = 20 * 60_000 + 1;
+  await maintenance.runPass();
+  assert.equal(checks, 1);
+  assert.equal(governor.sessionStatus, 'active');
+  assert.equal(governor.breakerState, 'closed');
+  assert.equal(governor.queuePacingMultiplier(), 1);
 });

@@ -142,12 +142,20 @@ export function createAccountMaintenance(options: {
     ) {
       nextSessionRefreshAt = now + SESSION_REFRESH_INTERVAL_MS;
       try {
-        await governor.executeProbe(verify);
+        if (governor.shouldProbe()) await governor.executeProbe(verify);
+        else await governor.execute('job', verify);
       } catch {
         log.warn({ sessionStatus: governor.sessionStatus }, 'account identity probe failed');
       }
       const sessionStatus = governor.sessionStatus;
-      await db.accounts.updateSessionStatus(effectiveAccountId, sessionStatus).catch(() => undefined);
+      await db.accounts
+        .updateSessionStatus(
+          effectiveAccountId,
+          sessionStatus,
+          undefined,
+          runtimeAccount.sessionGeneration ?? 0,
+        )
+        .catch(() => undefined);
       await publisher
         .publishAccountStatus({
           type: 'account-status',

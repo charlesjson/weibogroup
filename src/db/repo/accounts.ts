@@ -113,11 +113,17 @@ export class AccountsRepo {
     accountId: string,
     status: AccountSessionStatus,
     checkedAt?: number,
+    generation?: number,
   ): Promise<void> {
     await this.db
       .update(accounts)
       .set({ sessionStatus: status, sessionCheckedAt: checkedAt ?? nowEpochSql, updatedAt: nowEpochSql })
-      .where(eq(accounts.accountId, accountId))
+      .where(
+        and(
+          eq(accounts.accountId, accountId),
+          generation === undefined ? undefined : eq(accounts.sessionGeneration, generation),
+        ),
+      )
       .execute();
   }
 
@@ -192,6 +198,7 @@ export class AccountsRepo {
     owner: string,
     uid: string,
     primary: PrimaryInfoResult,
+    generation?: number,
   ): Promise<boolean> {
     const profile = primary.profile!;
     const rows = await this.db
@@ -208,6 +215,7 @@ export class AccountsRepo {
           eq(accounts.accountId, accountId),
           eq(accounts.ownerUserId, owner),
           eq(accounts.enabled, 1),
+          generation === undefined ? undefined : eq(accounts.sessionGeneration, generation),
           isNull(accounts.archivedAt),
         ),
       )
@@ -220,6 +228,8 @@ export class AccountsRepo {
     owner: string,
     previous: string | null,
     next: string,
+    generation?: number,
+    lease?: { leaseKey: string; owner: string },
   ): Promise<boolean> {
     const rows = await this.db
       .update(accounts)
@@ -228,6 +238,11 @@ export class AccountsRepo {
         and(
           eq(accounts.accountId, accountId),
           eq(accounts.ownerUserId, owner),
+          generation === undefined ? undefined : eq(accounts.sessionGeneration, generation),
+          lease
+            ? sql`exists(select 1 from ${accountLeases} where ${accountLeases.accountId}=${lease.leaseKey}
+            and ${accountLeases.owner}=${lease.owner} and ${accountLeases.expiresAt}>${nowEpochSql})`
+            : undefined,
           previous === null ? isNull(accounts.cookiesJson) : eq(accounts.cookiesJson, previous),
         ),
       )
@@ -459,6 +474,7 @@ export class AccountsRepo {
       screenName: string | null;
       profileDir: string;
       enabled: number;
+      sessionGeneration: number;
     }>
   > {
     return this.db
@@ -470,6 +486,7 @@ export class AccountsRepo {
         screenName: accounts.screenName,
         profileDir: accounts.profileDir,
         enabled: accounts.enabled,
+        sessionGeneration: accounts.sessionGeneration,
       })
       .from(accounts)
       .where(
@@ -522,6 +539,7 @@ export class AccountsRepo {
         avatarUrl: accounts.avatarUrl,
         enabled: accounts.enabled,
         archivedAt: accounts.archivedAt,
+        sessionGeneration: accounts.sessionGeneration,
         cookiesJson: accounts.cookiesJson,
       })
       .from(accounts)

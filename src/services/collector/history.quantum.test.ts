@@ -1208,7 +1208,7 @@ describe('runHistoryJobQuantum characterization', () => {
     assert.equal(updated?.savedCount, 2);
   });
 
-  test('a legacy backfill without a saved cursor still looks up the archive cursor', async () => {
+  test('a legacy backfill without REST coverage starts at the latest page', async () => {
     const job: HistoryJobRecord = await db.groups.enqueueBackfillJob(account.id, 'group-1', {
       requestCount: 20,
     });
@@ -1225,7 +1225,7 @@ describe('runHistoryJobQuantum characterization', () => {
     };
     const gateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([{ messages: [] }]);
     await runHistoryJobQuantum(ctx(gateway));
-    assert.equal(archiveReads, 1);
+    assert.equal(archiveReads, 0);
     assert.equal(gateway.requests[0]?.maxMid, '0');
   });
 

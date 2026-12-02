@@ -102,7 +102,7 @@ export class ChatDatabase {
     this.messageEmbeddings = new MessageEmbeddingsRepo(db);
     this.messages = new MessagesRepo(db);
     this.accounts = new AccountsRepo(db);
-    this.groups = new GroupsRepo(db, this.messages);
+    this.groups = new GroupsRepo(db);
     this.users = new UsersRepo(db);
     this.keywords = new KeywordRepo(db);
     this.telegram = new TelegramRepo(db);
@@ -176,7 +176,7 @@ export class ChatDatabase {
     const db: NodePgDatabase<typeof schema> = createDb(this.pool);
     return db.transaction(async (tx) => {
       const messages: MessagesRepo = new MessagesRepo(tx as NodePgDatabase<typeof schema>);
-      const groups: GroupsRepo = new GroupsRepo(tx as NodePgDatabase<typeof schema>, messages);
+      const groups: GroupsRepo = new GroupsRepo(tx as NodePgDatabase<typeof schema>);
       const alerts: AlertRepo = new AlertRepo(tx as NodePgDatabase<typeof schema>, this.pool);
       const quoteRepairs: QuoteRepairRepo = new QuoteRepairRepo(tx as NodePgDatabase<typeof schema>);
       return fn({ messages, groups, alerts, quoteRepairs });

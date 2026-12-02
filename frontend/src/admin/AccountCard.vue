@@ -6,7 +6,7 @@ import { fallbackAvatar, formatNumber } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
 
 const props = defineProps<{ account: Account; groups?: Group[]; selected: boolean }>();
-const emit = defineEmits<{ (e: 'select'): void }>();
+const emit = defineEmits<{ (e: 'select'): void; (e: 'rescan'): void }>();
 const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 
 const displayName = computed<string>(
@@ -40,25 +40,48 @@ const status = computed<{ cls: string; dot: string; text: string }>(() => {
 </script>
 
 <template>
-  <button type="button" class="account-card" :class="{ selected }" @click="emit('select')">
-    <img class="card-avatar" :src="avatar" :alt="displayName" />
-    <div class="card-body">
-      <div class="card-name">{{ displayName }}</div>
-      <div class="card-id">{{ account.accountId }}</div>
-      <div class="card-stats">
-        <span>{{ $t('admin.ui.groupStat', { groups: account.groupCount ?? groups?.length ?? '—' }) }}</span>
-        <span class="dot-sep">·</span>
-        <span>{{ $t('admin.ui.messageStat', { messages: formatNumber(account.messageCount ?? 0) }) }}</span>
+  <div class="account-card-actions">
+    <button type="button" class="account-card" :class="{ selected }" @click="emit('select')">
+      <img class="card-avatar" :src="avatar" :alt="displayName" />
+      <div class="card-body">
+        <div class="card-name">{{ displayName }}</div>
+        <div class="card-id">{{ account.accountId }}</div>
+        <div class="card-stats">
+          <span>{{ $t('admin.ui.groupStat', { groups: account.groupCount ?? groups?.length ?? '—' }) }}</span>
+          <span class="dot-sep">·</span>
+          <span>{{ $t('admin.ui.messageStat', { messages: formatNumber(account.messageCount ?? 0) }) }}</span>
+        </div>
       </div>
-    </div>
-    <span class="card-status" :class="status.cls">
-      <span class="status-dot">{{ status.dot }}</span
-      >{{ status.text }}
-    </span>
-  </button>
+      <span class="card-status" :class="status.cls">
+        <span class="status-dot">{{ status.dot }}</span
+        >{{ status.text }}
+      </span>
+    </button>
+    <button
+      type="button"
+      class="rescan"
+      :aria-label="$t('admin.ui.onboarding.rescanTarget', { account: displayName })"
+      @click="emit('rescan')"
+    >
+      {{ $t('admin.ui.onboarding.rescan') }}
+    </button>
+  </div>
 </template>
 
 <style scoped>
+.account-card-actions {
+  display: grid;
+  gap: 4px;
+}
+.rescan {
+  justify-self: start;
+  padding: 5px 10px;
+  color: var(--color-accent);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
 .account-card {
   display: grid;
   grid-template-columns: auto 1fr;

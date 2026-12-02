@@ -5,7 +5,7 @@ import pino from 'pino';
 import type { ChatDatabase } from '../../db/index.js';
 import { createTestDatabase } from '../../db/testing.js';
 import { createDeferred } from '../../testing/fake-weibo.js';
-import { createFidWorkQueue } from './fid-queue.js';
+import { createFidWorkQueue, enqueueMissingFidRepairs } from './fid-queue.js';
 
 const log: pino.Logger<never, boolean> = pino({ level: 'silent' });
 
@@ -109,7 +109,7 @@ describe('FidWorkQueue characterization', () => {
     queue.enqueue('acc-fid', 'group-fid', 'fid-keep-2', new Set(['msg-4']));
     gateOne.resolve({ filename: 'active-1' });
     gateTwo.resolve({ filename: 'active-2' });
-    await queue.drain(1_000);
+    await assert.rejects(queue.drain(1_000), /enrichment incomplete/);
 
     const messages: Record<string, unknown>[] = await db.messages.listMessages({
       accountId: 'acc-fid',
@@ -136,6 +136,32 @@ describe('FidWorkQueue characterization', () => {
     );
   });
 
+  test('unresolved FID metadata fails the drain and is repaired from durable message assets on restart', async () => {
+    const key = {
+      accountId: 'acc-fid',
+      groupId: 'group-fid',
+      messageId: 'msg-1',
+      assetKey: 'p-1',
+      assetType: 'fid',
+    };
+    await db.messages.upsertAsset({ ...key, rawJson: { fid: 'p-1' } });
+    const broken = createFidWorkQueue(
+      db,
+      createMetaPage(async () => ({})),
+      log,
+    );
+    assert.equal(await enqueueMissingFidRepairs(db, 'acc-fid', broken), 1);
+    await assert.rejects(broken.drain(), /enrichment incomplete/);
+    const retry = createFidWorkQueue(
+      db,
+      createMetaPage(async () => ({ filename: 'recovered.png' })),
+      log,
+    );
+    assert.equal(await enqueueMissingFidRepairs(db, 'acc-fid', retry), 1);
+    await retry.drain();
+    assert.equal((await db.messages.listBrokenFidAssets({ accountId: 'acc-fid' })).length, 0);
+  });
+
   test('drain stops at its deadline and discards leftover pending work', async () => {
     const activeOne = createDeferred<unknown>();
     const activeTwo = createDeferred<unknown>();
@@ -149,7 +175,7 @@ describe('FidWorkQueue characterization', () => {
     queue.enqueue('acc-fid', 'group-fid', 'fid-active-1', new Set(['msg-1']));
     queue.enqueue('acc-fid', 'group-fid', 'fid-active-2', new Set(['msg-2']));
     queue.enqueue('acc-fid', 'group-fid', 'fid-pending', new Set(['msg-3']));
-    await queue.drain(0);
+    await assert.rejects(queue.drain(0), /deadline/);
     activeOne.resolve({ filename: 'active-1' });
     activeTwo.resolve({ filename: 'active-2' });
     await new Promise((resolve) => setTimeout(resolve, 25));

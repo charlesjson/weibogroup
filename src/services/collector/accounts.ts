@@ -7,21 +7,18 @@ import type { AccountSessionGovernor } from './governor.js';
 import type { RuntimeAccount } from './types.js';
 import { BoundedOperationalError } from '../../utils/error-summary.js';
 
-export async function loadRuntimeAccounts(db: ChatDatabase): Promise<RuntimeAccount[]> {
-  const accounts: {
-    id: string;
-    ownerUserId: string;
-    configId: string;
-    label: string;
-    profileDir: string;
-    enabled: boolean;
-  }[] = (await db.accounts.listEnabledAccounts(true)).map((row) => {
+export async function loadRuntimeAccounts(
+  db: ChatDatabase,
+  collectibleOnly = true,
+): Promise<RuntimeAccount[]> {
+  const accounts: RuntimeAccount[] = (await db.accounts.listEnabledAccounts(collectibleOnly)).map((row) => {
     const id: string = String(row.accountId);
     const configId: string = String(row.configId || row.accountId);
     return {
       id,
       ownerUserId: String(row.ownerUserId),
       configId,
+      sessionGeneration: row.sessionGeneration,
       label: String(row.screenName || row.label || id),
       profileDir: String(row.profileDir || `.weibo-profile-${id}`),
       enabled: true,

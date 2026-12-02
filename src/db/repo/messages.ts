@@ -31,6 +31,7 @@ import {
   groupMessageCounts,
   groups,
   messageAssets,
+  messageRecalls,
   messages,
   proxyCache,
   userMessageStats,
@@ -315,6 +316,10 @@ export class MessagesRepo {
 
   async markRecalled(accountId: string, groupId: string, ids: string[]): Promise<number> {
     if (!ids.length) return 0;
+    await this.db
+      .insert(messageRecalls)
+      .values(ids.map((messageId) => ({ accountId, groupId, messageId })))
+      .onConflictDoNothing();
     const rows = await this.db
       .update(messages)
       .set({ isRecalled: 1, updatedAt: nowEpochSql })
@@ -381,7 +386,11 @@ export class MessagesRepo {
       subType: message.subType ?? null,
       mediaType: message.mediaType ?? null,
       recallStatus: message.recallStatus ?? null,
-      isRecalled: isRecalled ? 1 : 0,
+      isRecalled: isRecalled
+        ? 1
+        : sql`case when exists(select 1 from ${messageRecalls}
+        where ${messageRecalls.accountId}=${message.accountId} and ${messageRecalls.groupId}=${message.groupId}
+        and ${messageRecalls.messageId}=${message.messageId}) then 1 else 0 end`,
       isSystem: isSystem ? 1 : 0,
       messageKind,
       source: message.source ?? 'unknown',

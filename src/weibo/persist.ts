@@ -93,20 +93,12 @@ export async function persistBatch(
   const usersByUid = new Map<string, NonNullable<NormalizedMessage['user']>>();
 
   for (const raw of rawMessages) {
-    // A single malformed message (missing id, unexpected shape) must not abort
-    // the whole page — that would stall the cursor and wedge the crawler into
-    // re-fetching the same page forever. Skip and log instead.
     let normalized: NormalizedMessage;
     try {
       normalized = normalizeMessage(accountId, groupId, raw);
-    } catch (error: unknown) {
-      log.warn(
-        { accountId, groupId, err: error instanceof Error ? error.message : String(error) },
-        'skipping un-normalizable message',
-      );
-      continue;
+    } catch {
+      throw new Error('Could not normalize a message; retry the entire page');
     }
-
     normalizedMessages.push(normalized);
     if (normalized.user) usersByUid.set(normalized.user.uid, normalized.user);
   }

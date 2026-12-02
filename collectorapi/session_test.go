@@ -231,3 +231,28 @@ func TestDenialsAndMalformedData(t *testing.T) {
 		}
 	}
 }
+
+func TestIdentityRefusalsRemainDistinct(t *testing.T) {
+	cases := []struct {
+		status int
+		body   string
+		want   error
+	}{
+		{403, `{"error":"login required","error_code":100002,"msg":"请先登录"}`, auth},
+		{403, "login required", auth},
+		{403, `{"ok":0,"msg":"系统检测到您的帐号存在异常，请完成安全验证"}`, risk},
+		{403, `{"error":"rate limit exceeded","error_code":10023}`, failure("rate-limit")},
+		{429, "retry", failure("rate-limit")},
+		{403, "forbidden", failure("permission")},
+		{502, "upstream unavailable", network},
+	}
+	for _, tc := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(tc.status); w.Write([]byte(tc.body)) }))
+		s := newSession(localTransport{strings.TrimPrefix(srv.URL, "http://")}, nil)
+		_, e := s.verify(context.Background(), "123")
+		srv.Close()
+		if e != tc.want {
+			t.Fatalf("HTTP %d: got %v expected %v", tc.status, e, tc.want)
+		}
+	}
+}

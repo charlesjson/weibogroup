@@ -20,6 +20,7 @@ export type QrResult =
   | { state: 'confirmed'; primary: PrimaryInfoResult; cookies: unknown[] };
 
 interface Reply {
+  expired?: boolean;
   id: number;
   result?: unknown;
   error?: WeiboApiErrorCode;
@@ -62,7 +63,7 @@ export class GoSession implements ApiReader {
       }
       const pending = this.pending.get(reply.id);
       if (!pending) return;
-      if (reply.error === 'auth') this.expired = true;
+      if (reply.expired) this.expired = true;
       if (reply.cookies && this.saveCookies) {
         const cookies = reply.cookies;
         this.saves = this.saves.then(() => this.saveCookies!(cookies));
@@ -137,7 +138,12 @@ export class GoSession implements ApiReader {
   }
 }
 
-export async function restoreAccount(db: ChatDatabase, accountId: string, owner?: string) {
+export async function restoreAccount(
+  db: ChatDatabase,
+  accountId: string,
+  owner?: string,
+  lease?: { leaseKey: string; owner: string },
+) {
   const row = await db.accounts.getAccount(accountId, owner);
   if (!row) throw new Error('Account unavailable');
   let previous = row.cookiesJson == null ? null : String(row.cookiesJson);
@@ -165,13 +171,22 @@ export async function restoreAccount(db: ChatDatabase, accountId: string, owner?
   if (!scoped.length) throw new WeiboApiError('Account needs QR login', 'auth');
   const session = new GoSession(async (cookies) => {
     const next = JSON.stringify([...preserved, ...cookies]);
-    if (!(await db.accounts.rotateCookies(accountId, String(row.ownerUserId), previous, next)))
+    if (
+      !(await db.accounts.rotateCookies(
+        accountId,
+        String(row.ownerUserId),
+        previous,
+        next,
+        Number(row.sessionGeneration),
+        lease,
+      ))
+    )
       throw new Error('Account session replaced');
     previous = next;
   });
   try {
     const primary = await session.restore(uid, scoped);
-    return { session, primary };
+    return { session, primary, generation: Number(row.sessionGeneration) };
   } catch (error) {
     await session.close();
     throw error;

@@ -23,6 +23,7 @@ type request struct {
 	Timeout  int            `json:"timeout"`
 }
 type reply struct {
+	Expired  bool            `json:"expired,omitempty"`
 	ID       int             `json:"id"`
 	Result   any             `json:"result,omitempty"`
 	Error    string          `json:"error,omitempty"`
@@ -84,10 +85,22 @@ func serve(s *session, input io.Reader, output io.Writer) {
 		default:
 			err = malformed
 		}
-		if err == auth {
-			s.expired.Store(true)
+		if err == auth && s.uid != "" && !s.expired.Load() {
+			if q.Op != "verify" {
+				// A rejection by an auxiliary API or WebIM is scoped to that operation.
+				// Only the primary chat identity can invalidate the account.
+				_, probeErr := s.verify(ctx, s.uid)
+				if probeErr == nil {
+					err = failure("permission")
+				} else {
+					err = probeErr
+				}
+			}
+			if err == auth {
+				s.expired.Store(true)
+			}
 		}
-		r := reply{ID: q.ID, Result: result}
+		r := reply{ID: q.ID, Result: result, Expired: s.expired.Load()}
 		if err != nil {
 			r.Error = err.Error()
 		}

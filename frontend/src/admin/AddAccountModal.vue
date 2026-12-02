@@ -4,7 +4,13 @@ import { useI18n, type Composer } from 'vue-i18n';
 import { localizedError } from '../utils/api';
 import { cancelOnboardingSession, createOnboardingSession, getOnboardingSession } from '../api/admin';
 
-const props = defineProps<{ open: boolean }>();
+const props = defineProps<{
+  open: boolean;
+  target?: { accountId: string; screenName: string | null; label: string | null; uid: string | null } | null;
+}>();
+const title = computed(() =>
+  props.target ? t('admin.ui.onboarding.rescan') : t('admin.ui.onboarding.title'),
+);
 const emit = defineEmits<{ (e: 'close'): void; (e: 'added', accountId: string): void }>();
 const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 
@@ -94,6 +100,8 @@ async function startPolling(id: number): Promise<void> {
         if (data.session.status === 'failed') {
           const reasons: Record<string, string> = {
             MANUAL_VERIFICATION: 'manualVerification',
+            UID_MISMATCH: 'uidMismatch',
+            USE_RESCAN: 'useRescan',
             UID_TAKEN: 'uidTaken',
             ACCOUNT_BUSY: 'accountBusy',
           };
@@ -116,7 +124,7 @@ async function beginQr(): Promise<void> {
   try {
     const data = await createOnboardingSession<{ session: Session }>({
       mode: 'qr',
-      label: label.value.trim(),
+      ...(props.target ? { targetAccountId: props.target.accountId } : { label: label.value.trim() }),
     });
     if (attempt !== generation || !props.open) {
       await cancelOnboardingSession(data.session.id);
@@ -173,16 +181,27 @@ onBeforeUnmount(() => {
 
 <template>
   <div v-if="open" class="modal-overlay" @click.self="close">
-    <div class="modal" role="dialog" aria-modal="true" :aria-label="$t('admin.ui.onboarding.title')">
+    <div class="modal" role="dialog" aria-modal="true" :aria-label="title">
       <header class="modal-head">
-        <h2>{{ $t('admin.ui.onboarding.title') }}</h2>
+        <h2>{{ title }}</h2>
         <button class="icon-btn" type="button" :aria-label="$t('common.close')" @click="close">✕</button>
       </header>
 
       <form class="modal-body" @submit.prevent="beginQr">
+        <p v-if="target">
+          {{
+            $t('admin.ui.onboarding.rescanTarget', {
+              account:
+                (target.screenName || target.label || target.accountId) +
+                ' (' +
+                (target.uid || target.accountId) +
+                ')',
+            })
+          }}
+        </p>
         <!-- Step 1: choose method -->
         <template v-if="!session">
-          <label class="field">
+          <label v-if="!target" class="field">
             <span class="field-label">{{ $t('admin.ui.onboarding.label') }}</span>
             <input
               v-model="label"

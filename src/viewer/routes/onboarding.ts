@@ -21,6 +21,7 @@ import {
 function toDto(s: OnboardingSession): Record<string, unknown> {
   return {
     id: s.id,
+    targetAccountId: s.targetAccountId ?? null,
     label: s.label,
     mode: s.mode,
     status: s.status,
@@ -47,18 +48,27 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
     {},
     async (request, reply) => {
       reply.header('Cache-Control', 'no-store');
-      const { mode, label, phone }: StartOnboardingBody = request.body;
+      const { mode, label, phone, targetAccountId }: StartOnboardingBody = request.body;
       if (mode === 'sms') {
         reply.code(400);
         return { error: 'Use QR login and confirm in the Weibo app' };
       }
-      const session: OnboardingSession = await context.db.onboarding.createSession({
-        ownerUserId: requirePrincipal(request).userId,
-        mode,
-        label,
-        phone,
-      });
-      return { session: toDto(session) };
+      try {
+        const session = await context.db.onboarding.createSession({
+          ownerUserId: requirePrincipal(request).userId,
+          mode,
+          label,
+          phone,
+          targetAccountId,
+        });
+        return { session: toDto(session) };
+      } catch (error) {
+        if (error instanceof Error && error.message === 'TARGET_NOT_FOUND')
+          return reply.code(404).send({ error: 'account not found' });
+        if (error instanceof Error && error.message === 'TARGET_UID_UNKNOWN')
+          return reply.code(409).send({ error: 'Account has no verified UID' });
+        throw error;
+      }
     },
   );
 

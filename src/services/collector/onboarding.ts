@@ -1,4 +1,3 @@
-import { hostname } from 'node:os';
 import { resolve } from 'node:path';
 import type { AppConfig } from '../../config.js';
 import type { ChatDatabase } from '../../db/index.js';
@@ -8,30 +7,7 @@ import { GoSession } from '../../weibo/go-session.js';
 import { WeiboApiError } from '../../weibo/api.js';
 import { sleepInterruptibly } from '../../utils/navigation.js';
 
-const ACCOUNT_LEASE_TTL_SECONDS = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
 export type OnAccountReady = (accountId: string) => void | Promise<void>;
-
-export async function acquireLoginLease(
-  db: ChatDatabase,
-  uid: string,
-  sessionId: number,
-): Promise<{ leaseKey: string; owner: string; release(): Promise<void> }> {
-  const existingAccount: Record<string, unknown> | undefined = await db.accounts.getAccount(uid);
-  const leaseKey: string = String(existingAccount?.configId || uid);
-  const owner: string = `${hostname()}#${process.pid}:onboarding:${sessionId}`;
-  const acquired: boolean = await db.accounts.acquireAccountLease(leaseKey, owner, ACCOUNT_LEASE_TTL_SECONDS);
-  if (!acquired) {
-    throw new Error(
-      `A collector worker currently holds the account lease. Disable collection temporarily and scan again.`,
-    );
-  }
-
-  return {
-    leaseKey,
-    owner,
-    release: () => db.accounts.releaseAccountLease(leaseKey, owner),
-  };
-}
 
 async function driveQr(db: ChatDatabase, config: AppConfig, task: OnboardingSession, stop: () => boolean) {
   if (task.mode !== 'qr') throw new Error('QR_REQUIRED');
@@ -53,31 +29,23 @@ async function driveQr(db: ChatDatabase, config: AppConfig, task: OnboardingSess
       if (result.state === 'confirmed') {
         const profile = result.primary.profile!;
         const uid = String(profile.id);
-        const existing = await db.accounts.accountForVerifiedUid(uid);
-        if (existing && existing.ownerUserId !== task.ownerUserId) throw new Error('UID_TAKEN');
-        const accountId = existing?.accountId ?? uid;
-        const lease = await acquireLoginLease(db, accountId, task.id);
-        try {
-          const saved = await db.onboarding.completeQr(
-            task.id,
-            {
-              accountId,
-              uid,
-              ownerUserId: task.ownerUserId,
-              label: task.label || profile.screen_name || uid,
-              profileDir: existing?.profileDir ?? resolve(config.profilesRootDir, uid),
-              screenName: profile.screen_name || profile.name,
-              avatarUrl: profile.profileImageUrl,
-              rawJson: result.primary,
-            },
-            result.cookies,
-          );
-          if (saved) return accountId;
-          await db.onboarding.update(task.id, { status: 'expired', qrImage: null });
-          return;
-        } finally {
-          await lease.release();
-        }
+        const saved = await db.onboarding.completeQr(
+          task.id,
+          {
+            accountId: uid,
+            uid,
+            ownerUserId: task.ownerUserId,
+            label: task.label || profile.screen_name || uid,
+            profileDir: resolve(config.profilesRootDir, uid),
+            screenName: profile.screen_name || profile.name,
+            avatarUrl: profile.profileImageUrl,
+            rawJson: result.primary,
+          },
+          result.cookies,
+        );
+        if (saved) return task.targetAccountId || uid;
+        await db.onboarding.update(task.id, { status: 'expired', qrImage: null });
+        return;
       }
       if (result.state !== active.status)
         await db.onboarding.update(task.id, { status: result.state, qrImage: null });
@@ -105,14 +73,17 @@ export async function runOnboardingLoop(
           id = await driveQr(db, config, task, stop);
         } catch (err) {
           // DB/HTTP exceptions may contain parameters; expose only bounded reasons.
+          if (err instanceof Error && err.message === 'QR_EXPIRED') {
+            await db.onboarding.update(task.id, { status: 'expired', qrImage: null });
+            continue;
+          }
           const reason =
             err instanceof WeiboApiError && err.code === 'risk-control'
               ? 'MANUAL_VERIFICATION'
-              : err instanceof Error && err.message === 'UID_TAKEN'
-                ? 'UID_TAKEN'
-                : err instanceof Error && err.message.includes('currently holds')
-                  ? 'ACCOUNT_BUSY'
-                  : 'QR_UNAVAILABLE';
+              : err instanceof Error &&
+                  ['UID_TAKEN', 'UID_MISMATCH', 'USE_RESCAN', 'ACCOUNT_BUSY'].includes(err.message)
+                ? err.message
+                : 'QR_UNAVAILABLE';
           await db.onboarding.update(task.id, { status: 'failed', qrImage: null, error: reason });
           log.warn(
             { id: task.id, reason, api: err instanceof WeiboApiError ? err.code : undefined },

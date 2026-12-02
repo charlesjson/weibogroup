@@ -311,7 +311,7 @@ async function main(): Promise<void> {
 
       let session: GoSession | undefined;
       try {
-        session = (await restoreAccount(db, accountId)).session;
+        session = (await restoreAccount(db, accountId, undefined, lease)).session;
         const gateway = createWeiboGateway(session);
 
         for (const group of accountGroups) {
