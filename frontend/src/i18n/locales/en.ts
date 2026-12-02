@@ -657,6 +657,10 @@ export default {
         title: 'Add Weibo account',
         label: 'Label (optional)',
         labelPlaceholder: 'Name this account',
+        cancelUnconfirmed:
+          'Cancellation has not been confirmed. The QR code may still be valid. Retry cancellation.',
+        retryCancel: 'Retry cancellation',
+        confirmedBeforeCancel: 'Login completed before cancellation. The account session was updated.',
         qrLogin: 'QR code',
         qrHelp: 'Scan with the Weibo app',
         smsLogin: 'SMS code',

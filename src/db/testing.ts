@@ -30,7 +30,9 @@ async function getCurrentSchema(pool: Pool): Promise<string> {
   return result.rows[0]?.current_schema || 'public';
 }
 
-export async function createTestDatabase(options: { poolMax?: number } = {}): Promise<ChatDatabase> {
+export async function createTestDatabase(
+  options: { poolMax?: number; migrationsFolder?: string } = {},
+): Promise<ChatDatabase> {
   const connectionString: string = resolveTestDatabaseUrl();
   const schema: string = createSchemaName();
   const poolMax: number = Math.max(1, Math.floor(options.poolMax ?? 1));
@@ -69,7 +71,7 @@ export async function createTestDatabase(options: { poolMax?: number } = {}): Pr
     // Keep the migration journal inside the same schema as the test tables so
     // each isolated test database is migrated independently.
     await migrate(drizzle(pool), {
-      migrationsFolder: './drizzle-pg',
+      migrationsFolder: options.migrationsFolder ?? './drizzle-pg',
       migrationsSchema: await getCurrentSchema(pool),
     });
     const db: ChatDatabase = new ChatDatabase(pool);

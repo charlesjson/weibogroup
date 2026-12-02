@@ -45,6 +45,7 @@ export interface IngestPolicy {
   alertEligible: boolean;
   deferQuoteResolution?: boolean;
   insertOnly?: boolean;
+  recallPlaceholder?: boolean;
 }
 
 async function boundedDatabaseWrite<T>(context: string, write: () => Promise<T>): Promise<T> {
@@ -116,9 +117,9 @@ export async function persistBatch(
     normalized.message.alertEligible = ingest.alertEligible;
     const write: { changed: boolean; inserted: boolean } = await boundedDatabaseWrite(
       `persistBatch upsertMessage failed for ${accountId}/${groupId}/${normalized.message.messageId}`,
-      () => db.messages.upsertMessage(normalized.message, ingest.insertOnly),
+      () => db.messages.upsertMessage(normalized.message, ingest.insertOnly, ingest.recallPlaceholder),
     );
-    if (ingest.insertOnly && !write.inserted) continue;
+    if (ingest.insertOnly && !write.changed) continue;
     if (write.changed) {
       saved += 1;
       if (write.inserted) savedMessageIds.add(normalized.message.messageId);

@@ -113,6 +113,12 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
         });
       }
 
+      if (await context.db.accounts.accountForVerifiedUid(accountId))
+        return reply.code(409).send({
+          code: 'ACCOUNT_ALREADY_OWNED',
+          error: 'This Weibo identity is already bound',
+        });
+
       // Onboarding swaps the browser profile under a lease keyed by the eventual
       // Weibo UID. Manual creation must use the same key so the two paths cannot
       // install or claim one UID concurrently.
@@ -159,7 +165,7 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
         await discardStagedAccountProfiles(canonicalProfileDir, context.config.profilesRootDir);
         let saved: boolean;
         try {
-          saved = await context.db.accounts.upsertAccount({
+          saved = await context.db.accounts.insertNewAccount({
             accountId,
             ownerUserId,
             label: label || accountId,

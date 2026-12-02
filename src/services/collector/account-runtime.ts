@@ -304,22 +304,25 @@ export async function runAccountWorker(
     let realtimeSeenSinceHeartbeat: boolean = false;
     if (config.realtimeEnabled && userId) {
       log.info('starting realtime listener in background');
+      const repairGateway = withGovernor(baseGateway, governor, 'latest', { malformedIsTransient: true });
       realtimeDone = consumePush(
         api,
         scheduler,
         governor,
         async (gid, event) => {
-          const group = scheduler.groups().find((group) => group.id === gid);
-          if (!group || workerShouldStop()) return true;
           const tracked = await db.groups.getCollectionGroup(account.id, gid, account.ownerUserId);
-          if (!tracked?.tracked || workerShouldStop()) return true;
-          return persistPublication(db, publisher, latestGateway, group, fidQueue, event);
+          if (workerShouldStop()) throw new Error('Account worker stopped before inbox delivery');
+          if (!tracked?.tracked) return true;
+          const group = { accountId: account.id, id: gid, name: tracked.name };
+          return persistPublication(db, publisher, repairGateway, group, fidQueue, event);
         },
         () => stopRealtime || workerShouldStop(),
         () => {
           realtimeSeenSinceHeartbeat = true;
         },
         log,
+        db.webimInbox,
+        effectiveAccountId,
       );
     }
 

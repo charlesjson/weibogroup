@@ -639,7 +639,35 @@ export const groups = pgTable(
   ],
 ) satisfies AnyPgTable;
 
-/** Durable WebIM recall targets, including originals not yet present in local history. */
+/** Durable account-scoped incoming publications, acknowledged only after persistence. */
+export const WEBIM_MAX_ATTEMPTS = 12;
+export const webimInbox = pgTable(
+  'webim_inbox',
+  {
+    id: bigserial('id', { mode: 'bigint' }).primaryKey(),
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    digest: text('digest').notNull(),
+    payload: text('payload').notNull(),
+    attempts: integer('attempts').notNull().default(0),
+    nextAt: integer('next_at').notNull().default(0),
+  },
+  (t) => [
+    uniqueIndex('uq_webim_inbox_event').on(t.accountId, t.groupId, t.digest),
+    index('idx_webim_inbox_due')
+      .on(t.accountId, t.groupId, t.nextAt, t.id)
+      .where(sql`attempts < ${sql.raw(String(WEBIM_MAX_ATTEMPTS))}`),
+    foreignKey({
+      columns: [t.accountId, t.groupId],
+      foreignColumns: [groups.accountId, groups.groupId],
+      name: 'webim_inbox_group_fk',
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+  ],
+);
+
+/** Durable recall targets, including originals not yet present in local history. */
 export const messageRecalls = pgTable(
   'message_recalls',
   {
@@ -764,6 +792,7 @@ export const messages = pgTable(
     subType: integer('sub_type'),
     mediaType: integer('media_type'),
     recallStatus: integer('recall_status'),
+    recallPlaceholder: integer('recall_placeholder').notNull().default(0),
     isRecalled: integer('is_recalled').notNull().default(0),
     isSystem: integer('is_system').notNull().default(0),
     isDeleted: integer('is_deleted').notNull().default(0),

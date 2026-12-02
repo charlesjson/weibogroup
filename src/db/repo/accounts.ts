@@ -70,10 +70,31 @@ export interface AccountPurgeResult {
 export class AccountsRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
+  /** Manual creation, QR creation and legacy alias writers share the identity
+   * namespace. Lock all keys in the same order before checking either column. */
+  async insertNewAccount(account: StoredAccount): Promise<boolean> {
+    return this.writeAccount(account, false);
+  }
   async upsertAccount(account: StoredAccount): Promise<boolean> {
-    const rows: { accountId: string }[] = await this.db
-      .insert(accounts)
-      .values({
+    return this.writeAccount(account, true);
+  }
+
+  private async writeAccount(account: StoredAccount, allowRefresh: boolean): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      const keys = [...new Set([account.accountId, ...(account.uid ? [account.uid] : [])])].sort();
+      for (const key of keys)
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${'weibogroup:weibo-uid:' + key}))`);
+      const owners = await tx
+        .select({ id: accounts.accountId, owner: accounts.ownerUserId })
+        .from(accounts)
+        .where(or(inArray(accounts.accountId, keys), inArray(accounts.uid, keys)));
+      if (
+        owners.some(
+          (row) => !allowRefresh || row.id !== account.accountId || row.owner !== account.ownerUserId,
+        )
+      )
+        return false;
+      const insert = tx.insert(accounts).values({
         accountId: account.accountId,
         ownerUserId: account.ownerUserId,
         configId: account.configId ?? null,
@@ -86,27 +107,41 @@ export class AccountsRepo {
         rawJson: account.rawJson ?? null,
         archivedAt: account.archivedAt ?? null,
         updatedAt: nowEpochSql,
-      })
-      .onConflictDoUpdate({
-        target: accounts.accountId,
-        set: {
-          configId: sql`coalesce(excluded.config_id, accounts.config_id)`,
-          label: sql`coalesce(excluded.label, accounts.label)`,
-          profileDir: sql`excluded.profile_dir`,
-          uid: sql`coalesce(excluded.uid, accounts.uid)`,
-          screenName: sql`coalesce(excluded.screen_name, accounts.screen_name)`,
-          avatarUrl: sql`coalesce(excluded.avatar_url, accounts.avatar_url)`,
-          enabled: sql`excluded.enabled`,
-          rawJson: sql`coalesce(excluded.raw_json, accounts.raw_json)`,
-          updatedAt: nowEpochSql,
-        },
-        // A user-originated onboarding/create may refresh its own account but
-        // must never mutate an account already claimed by another user.
-        ...(account.ownerUserId ? { setWhere: eq(accounts.ownerUserId, account.ownerUserId) } : {}),
-      })
-      .returning({ accountId: accounts.accountId })
-      .execute();
-    return rows.length > 0;
+        ...(account.cookiesJson != null ? { cookiesJson: JSON.stringify(account.cookiesJson) } : {}),
+        ...(account.sessionStatus
+          ? { sessionStatus: account.sessionStatus, sessionCheckedAt: nowEpochSql }
+          : {}),
+      });
+      if (!allowRefresh)
+        return (
+          (
+            await insert
+              .onConflictDoNothing({ target: accounts.accountId })
+              .returning({ id: accounts.accountId })
+          ).length === 1
+        );
+      const rows = await insert
+        .onConflictDoUpdate({
+          target: accounts.accountId,
+          set: {
+            configId: sql`coalesce(excluded.config_id, accounts.config_id)`,
+            label: sql`coalesce(excluded.label, accounts.label)`,
+            profileDir: sql`excluded.profile_dir`,
+            uid: sql`coalesce(excluded.uid, accounts.uid)`,
+            screenName: sql`coalesce(excluded.screen_name, accounts.screen_name)`,
+            avatarUrl: sql`coalesce(excluded.avatar_url, accounts.avatar_url)`,
+            enabled: sql`excluded.enabled`,
+            rawJson: sql`coalesce(excluded.raw_json, accounts.raw_json)`,
+            updatedAt: nowEpochSql,
+          },
+          // A user-originated onboarding/create may refresh its own account but
+          // must never mutate an account already claimed by another user.
+          ...(account.ownerUserId ? { setWhere: eq(accounts.ownerUserId, account.ownerUserId) } : {}),
+        })
+        .returning({ accountId: accounts.accountId })
+        .execute();
+      return rows.length > 0;
+    });
   }
 
   async updateSessionStatus(

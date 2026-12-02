@@ -91,6 +91,9 @@ function hasRecallLanguage(value: string): boolean {
   return /撤回[\s\S]{0,20}消息/u.test(value) || /\brecall(?:ed)?\b/iu.test(value);
 }
 
+export function isRecallNotice(type: number | undefined, ...parts: string[]): boolean {
+  return type === WEIBO_MESSAGE_TYPES.RECALL && parts.some(hasRecallLanguage);
+}
 function hasLifecycleLanguage(value: string): boolean {
   return /(?:加入|退出|离开|移出|禁言|管理员|群主).*(?:群|成员|消息)/u.test(value);
 }
@@ -126,9 +129,7 @@ export function describeWeiboMessage(input: WeiboMessageTypeInput | WeiboMessage
     knownSubType: boolean;
     knownMediaType: boolean;
   } = { messageType, subType, mediaType, knownMessageType, knownSubType, knownMediaType };
-  const isRecallPlaceholder: boolean =
-    messageType === WEIBO_MESSAGE_TYPES.RECALL &&
-    [content, template, contentTemplate].some(hasRecallLanguage);
+  const isRecallPlaceholder: boolean = isRecallNotice(messageType, content, template, contentTemplate);
   const isLifecycleNotice: boolean =
     messageType === WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE &&
     (hasLifecycleLanguage(template) ||

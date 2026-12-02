@@ -82,7 +82,7 @@ describe('atomic message ingest policy characterization', () => {
       persistMessagesAtomically(
         db,
         { accountId: 'acc-policy', id: 'group-policy', name: 'Policy Group' },
-        [rawWeiboMessage('atomic-1', 1000)],
+        [rawWeiboMessage('401', 1000)],
         undefined,
         'realtime',
         async (tx, result) => {

@@ -99,6 +99,9 @@ func refusal(status int, body []byte) error {
 		}
 	}
 	if status == 401 || status == 403 {
+		if classified := identityPageError(body); classified != malformed {
+			return classified
+		}
 		msg := strings.ToLower(string(body))
 		switch {
 		case strings.Contains(msg, "captcha") || strings.Contains(msg, "安全验证") || strings.Contains(msg, "visitor/visitor"):
@@ -197,6 +200,9 @@ func (s *session) get(ctx context.Context, raw string) (any, error) {
 	}
 	v, e := parse(b)
 	if e != nil {
+		if u.Host == "api.weibo.com" && u.Path == "/webim/query_primary_info.json" && r.StatusCode == 200 {
+			return nil, identityPageError(b)
+		}
 		return nil, e
 	}
 	if err := upstreamError(object(v)); err != nil {
@@ -207,6 +213,27 @@ func (s *session) get(ctx context.Context, raw string) (any, error) {
 		}
 	}
 	return v, nil
+}
+
+// Only identity verification may interpret an HTML login page as expiry.
+func identityPageError(body []byte) error {
+	if len(body) > 16<<10 {
+		body = body[:16<<10]
+	}
+	page := strings.ToLower(strings.TrimSpace(string(body)))
+	if !strings.HasPrefix(page, "<") {
+		return malformed
+	}
+	switch {
+	case strings.Contains(page, "captcha"), strings.Contains(page, "安全验证"), strings.Contains(page, "visitor/visitor"):
+		return risk
+	case strings.Contains(page, "login required"), strings.Contains(page, "请先登录"), strings.Contains(page, "未登录"),
+		strings.Contains(page, "<title>登录 - 微博</title>"), strings.Contains(page, "<title>微博登录</title>"),
+		strings.Contains(page, "passport.weibo.com/sso/signin") && (strings.Contains(page, "location.replace") || strings.Contains(page, "http-equiv=")):
+		return auth
+	default:
+		return malformed
+	}
 }
 func upstreamError(m obj) error {
 	if m == nil {

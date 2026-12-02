@@ -83,10 +83,11 @@ export function normalizeMessage(accountId: string, groupId: string, raw: WeiboM
   };
 }
 
-function extractAssets(
+export function extractAssets(
   groupId: string,
   messageId: string,
   raw: WeiboMessage,
+  includePlaceholders = true,
 ): Array<Omit<StoredAsset, 'accountId'>> {
   const assets = new Map<string, Omit<StoredAsset, 'accountId'>>();
   const descriptor: ReturnType<typeof describeRawWeiboMessage> = describeRawWeiboMessage(raw);
@@ -150,7 +151,7 @@ function extractAssets(
   // Red-envelope messages do not expose a downloadable asset, but retaining a
   // typed placeholder lets the viewer render a meaningful card instead of a
   // bare numeric media_type marker.
-  if (descriptor.category === 'red_envelope') {
+  if (includePlaceholders && descriptor.category === 'red_envelope') {
     add({
       assetType: 'red_envelope',
       assetKey: `${messageId}:red-envelope`,
@@ -459,6 +460,7 @@ function extractAssets(
     }
   }
 
+  if (!includePlaceholders) return [...assets.values()];
   // Ensure a known media envelope with no nested URL still has a semantic
   // placeholder. This is especially useful for clients that send a location,
   // card, or voice payload as compact scalar fields.

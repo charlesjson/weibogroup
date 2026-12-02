@@ -170,11 +170,11 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
     async (request, reply) => {
       const { id }: OnboardingIdParams = request.params;
       const ownerUserId: string = requirePrincipal(request).userId;
-      if (!(await context.db.onboarding.getSession(id, ownerUserId))) {
-        return reply.code(404).send({ error: 'session not found' });
-      }
       await context.db.onboarding.cancel(id, ownerUserId);
-      return { ok: true };
+      const session = await context.db.onboarding.getSession(id, ownerUserId);
+      if (!session) return reply.code(404).send({ error: 'session not found' });
+      reply.header('Cache-Control', 'no-store');
+      return { ok: true, session: toDto(session) };
     },
   );
 }

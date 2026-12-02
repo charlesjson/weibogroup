@@ -515,11 +515,10 @@ export async function runHistoryCrawler(
       }
 
       if (!historyPage.messages.length) {
-        log.info(
-          mode === 'simple'
-            ? 'no more messages — history fully crawled!'
-            : 'no more messages — history fully crawled for this group',
-        );
+        const gaps = await db.groups.findGaps(target.accountId, target.groupId);
+        const outcome = gaps.length ? 'incomplete-gaps' : 'exhausted';
+        console.log(JSON.stringify({ outcome, openGaps: gaps.length }));
+        if (gaps.length) process.exitCode = 3;
         break;
       }
 
@@ -589,6 +588,10 @@ export async function runHistoryCrawler(
         if (!(await sleepInterruptibly(randInt(opts.minDelayMs, opts.maxDelayMs), () => shouldStop.value)))
           break;
       }
+    }
+    if (shouldStop.value) {
+      process.exitCode = 3;
+      console.log(JSON.stringify({ outcome: 'interrupted' }));
     }
   } finally {
     log.info(

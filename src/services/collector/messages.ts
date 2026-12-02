@@ -41,6 +41,7 @@ export interface IngestOptions {
   pushOnly?: boolean;
   /** Delayed publications must not overwrite a canonical row already read by REST. */
   insertOnly?: boolean;
+  recallPlaceholder?: boolean;
   /**
    * 'standard' (default): rows are alert-eligible and enter the matcher outbox;
    * which sources actually alert is per-rule policy (rule.ingestSources).
@@ -66,6 +67,7 @@ async function persistInTransaction(
     alertEligible: !silent,
     deferQuoteResolution: true,
     insertOnly: options.insertOnly,
+    recallPlaceholder: options.recallPlaceholder,
   });
 
   // Write alert events into the DB outbox. matcher will consume them and

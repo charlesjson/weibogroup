@@ -13,7 +13,7 @@ import {
   type SQLWrapper,
 } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { compareMessageId } from '../../utils/message-id.js';
+import { assertMessageRange, compareMessageId, isMessageId } from '../../utils/message-id.js';
 import { boundOperationalErrorText } from '../../utils/error-summary.js';
 import { requireQueryMessagesCount } from '../../weibo/urls.js';
 import {
@@ -592,8 +592,13 @@ export class GroupsRepo {
 
   /** Narrow owner-scoped projection for collection diagnostics. */
   async getCollectionGroup(accountId: string, groupId: string, ownerUserId: string) {
-    const [row]: { accountId: string; groupId: string; tracked: number }[] = await this.db
-      .select({ accountId: groups.accountId, groupId: groups.groupId, tracked: groups.tracked })
+    const [row] = await this.db
+      .select({
+        accountId: groups.accountId,
+        groupId: groups.groupId,
+        tracked: groups.tracked,
+        name: groups.name,
+      })
       .from(groups)
       .innerJoin(accounts, eq(accounts.accountId, groups.accountId))
       .where(
@@ -643,10 +648,24 @@ export class GroupsRepo {
     sessionOldest: string,
   ): Promise<CrawlSessionRecord> {
     await this.lockCoverageGroup(accountId, groupId);
-    const prev: CrawlSessionRecord | undefined = await this.latestSession(accountId, groupId);
-    const gapFilledAt: SQL<number> | null =
-      !prev || compareMessageId(sessionOldest, prev.sessionNewest) <= 0 ? nowEpochSql : null;
-
+    assertMessageRange(sessionNewest, sessionOldest);
+    const latest = await this.latestSession(accountId, groupId);
+    const empty = latest?.sessionNewest === '0' && latest.sessionOldest === '0';
+    const previous = empty
+      ? (await this.listSessions(accountId, groupId))
+          .filter((s) => isMessageId(s.sessionNewest) && isMessageId(s.sessionOldest))
+          .at(-1)
+      : latest;
+    const gapFilledAt =
+      !previous || compareMessageId(sessionOldest, previous.sessionNewest) <= 0 ? nowEpochSql : null;
+    if (empty) {
+      const [row] = await this.db
+        .update(crawlSessions)
+        .set({ sessionNewest, sessionOldest, gapFilledAt, updatedAt: nowEpochSql })
+        .where(eq(crawlSessions.id, latest.id))
+        .returning();
+      return mapCrawlSessionRow(row as unknown as Record<string, unknown>)!;
+    }
     const [inserted]: (typeof crawlSessions.$inferSelect)[] = await this.db
       .insert(crawlSessions)
       .values({
@@ -682,18 +701,15 @@ export class GroupsRepo {
     oldest: string,
     requestCount: number,
   ): Promise<void> {
-    if (compareMessageId(oldest, newest) > 0) throw new Error('Invalid latest page coverage');
+    assertMessageRange(newest, oldest);
     await this.lockCoverageGroup(accountId, groupId);
     const session: CrawlSessionRecord | undefined = await this.latestSession(accountId, groupId);
-    if (!session) {
-      await this.createSession(accountId, groupId, newest, oldest);
-      return;
-    }
-    if (session.sessionNewest === '0' || session.sessionOldest === '0') {
-      await this.db
-        .update(crawlSessions)
-        .set({ sessionNewest: newest, sessionOldest: oldest, updatedAt: nowEpochSql })
-        .where(eq(crawlSessions.id, session.id));
+    if (!session || (session.sessionNewest === '0' && session.sessionOldest === '0')) {
+      const materialized = await this.createSession(accountId, groupId, newest, oldest);
+      if (materialized.gapFilledAt == null) {
+        const gap = (await this.findGaps(accountId, groupId)).find((g) => g.sessionId === materialized.id);
+        if (gap) await this.enqueueCatchupJob({ accountId, groupId, ...gap, requestCount });
+      }
       return;
     }
     // Delayed/duplicate responses must never regress or split newer coverage.
@@ -720,6 +736,7 @@ export class GroupsRepo {
   }
 
   async updateSessionOldest(sessionId: number, sessionOldest: string): Promise<void> {
+    if (!isMessageId(sessionOldest)) throw new Error('Invalid history MID');
     await this.db
       .update(crawlSessions)
       .set({
@@ -766,7 +783,9 @@ export class GroupsRepo {
   }
 
   async findGaps(accountId: string, groupId: string): Promise<GapRecord[]> {
-    const sessions: CrawlSessionRecord[] = await this.listSessions(accountId, groupId);
+    const sessions = (await this.listSessions(accountId, groupId)).filter(
+      (s) => isMessageId(s.sessionNewest) && isMessageId(s.sessionOldest),
+    );
     const gaps: GapRecord[] = [];
     for (let i: number = 1; i < sessions.length; i++) {
       if (sessions[i].gapFilledAt == null) {
@@ -789,6 +808,7 @@ export class GroupsRepo {
         FROM crawl_sessions s
         INNER JOIN accounts a ON a.account_id = s.account_id
         WHERE s.account_id = ${accountId} AND s.group_id = ${groupId} AND a.owner_user_id = ${ownerUserId}
+          AND s.session_newest <> '0' AND s.session_oldest <> '0'
       ), gaps AS (
         SELECT "sessionId", "cursorMid", "targetMid" FROM ordered
         WHERE "targetMid" IS NOT NULL AND gap_filled_at IS NULL
@@ -818,6 +838,7 @@ export class GroupsRepo {
         INNER JOIN accounts a ON a.account_id = s.account_id
         WHERE (${accountFilter}::text IS NULL OR s.account_id = ${accountFilter})
           AND (${ownerUserId ?? null}::text IS NULL OR a.owner_user_id = ${ownerUserId ?? null})
+          AND s.session_newest <> '0' AND s.session_oldest <> '0'
       ) sessions
       WHERE rn > 1 AND gap_filled_at IS NULL
       GROUP BY account_id, group_id
@@ -858,6 +879,9 @@ export class GroupsRepo {
     oldest: string,
     count: number,
   ): Promise<void> {
+    assertMessageRange(newest, oldest);
+    if (from !== '0' && (!isMessageId(from) || compareMessageId(newest, from) > 0))
+      throw new Error('Invalid history page cursor');
     if (from === '0') {
       await this.recordLatestPageCoverage(accountId, groupId, newest, oldest, count);
       const session = await this.latestSession(accountId, groupId);
@@ -937,6 +961,7 @@ export class GroupsRepo {
     oldestMid: string,
     patch: { touchLastHistoryAt?: boolean } = {},
   ): Promise<void> {
+    if (oldestMid != null && !isMessageId(oldestMid)) throw new Error('Invalid history MID');
     const session: CrawlSessionRecord = await this.ensureStateSession(accountId, groupId, oldestMid);
     await this.db
       .update(crawlSessions)
@@ -954,8 +979,12 @@ export class GroupsRepo {
   }
 
   async resetCrawlCursor(accountId: string, groupId: string, oldestMid?: string): Promise<void> {
-    const session: CrawlSessionRecord = await this.ensureStateSession(accountId, groupId, oldestMid);
-    const resetTo: string = oldestMid ?? session.sessionOldest;
+    // Without an existing boundary there is no cursor to reset.
+    if (oldestMid === undefined) return;
+    if (!isMessageId(oldestMid)) throw new Error('Invalid history MID');
+    const session = await this.ensureStateSession(accountId, groupId, oldestMid);
+    assertMessageRange(session.sessionNewest, oldestMid);
+    const resetTo = oldestMid;
     await this.db
       .update(crawlSessions)
       .set({ sessionOldest: resetTo, updatedAt: nowEpochSql })
@@ -968,6 +997,19 @@ export class GroupsRepo {
     groupId: string,
     patch: { oldestMid?: string; touchLastHistoryAt?: boolean; touchLastPollAt?: boolean },
   ): Promise<void> {
+    if (patch.oldestMid == null) {
+      if (patch.touchLastHistoryAt) {
+        const latest = await this.latestSession(accountId, groupId);
+        if (latest)
+          await this.db
+            .update(crawlSessions)
+            .set({ lastHistoryAt: nowEpochSql, updatedAt: nowEpochSql })
+            .where(eq(crawlSessions.id, latest.id));
+      }
+      if (patch.touchLastPollAt) await this.touchLastPoll(accountId, groupId);
+      return;
+    }
+    if (!isMessageId(patch.oldestMid)) throw new Error('Invalid history MID');
     const session: CrawlSessionRecord = await this.ensureStateSession(accountId, groupId, patch.oldestMid);
 
     if (patch.oldestMid == null && !patch.touchLastHistoryAt && !patch.touchLastPollAt) return;
@@ -1388,6 +1430,7 @@ export class GroupsRepo {
     requestCount: number;
     nextRunDelaySeconds?: number;
   }): Promise<HistoryJobRecord> {
+    assertMessageRange(opts.cursorMid, opts.targetMid);
     // The reconciler backs off requeues of a gap the upstream keeps starving, so a
     // permanently-unavailable gap retries forever but cheaply (defect 3/5).
     const nextRunAt: SQL<number> =
@@ -1471,7 +1514,7 @@ export class GroupsRepo {
           gap_filled_at,
           row_number() OVER (PARTITION BY account_id, group_id ORDER BY id ASC) AS rn
         FROM crawl_sessions
-        WHERE account_id = ${accountId}
+        WHERE account_id = ${accountId} AND session_newest <> '0' AND session_oldest <> '0'
       ) sessions
       WHERE rn > 1 AND gap_filled_at IS NULL
     `);

@@ -155,7 +155,11 @@ test('complete media needs no caption and inner REST notice and recall types sur
   assert.equal(pushMessage({ sub_type: 321, info: { ...media, fids: [] } }), undefined);
 });
 
-test('a failed publication is retried while later events in the same packet still apply', async () => {
+test('a failed publication is retried while later events in the same packet still apply', async (t) => {
+  const db = await createTestDatabase();
+  t.after(() => db.close());
+  await db.accounts.upsertAccount({ accountId: account.id, ownerUserId: owner, profileDir: '/webim' });
+  await db.groups.upsertGroup(account.id, '7', 'group');
   let stop = false,
     reads = 0;
   const calls: string[] = [];
@@ -185,6 +189,8 @@ test('a failed publication is retried while later events in the same packet stil
     () => stop,
     () => {},
     log,
+    db.webimInbox,
+    account.id,
   );
   assert.deepEqual(calls, ['321', '331', '321']);
 });

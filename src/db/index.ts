@@ -1,3 +1,4 @@
+import { WebImInboxRepo } from './repo/webim-inbox.js';
 import { PostReadsRepo } from './repo/post-reads.js';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
@@ -71,6 +72,7 @@ export class ChatDatabase {
   readonly groups: GroupsRepo;
   readonly keywords: KeywordRepo;
   readonly messages: MessagesRepo;
+  readonly webimInbox: WebImInboxRepo;
   readonly onboarding: OnboardingRepo;
   readonly telegram: TelegramRepo;
   readonly discord: DiscordRepo;
@@ -101,6 +103,7 @@ export class ChatDatabase {
     this.apiTokens = new ApiTokensRepo(db);
     this.messageEmbeddings = new MessageEmbeddingsRepo(db);
     this.messages = new MessagesRepo(db);
+    this.webimInbox = new WebImInboxRepo(db);
     this.accounts = new AccountsRepo(db);
     this.groups = new GroupsRepo(db);
     this.users = new UsersRepo(db);

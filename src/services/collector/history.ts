@@ -6,7 +6,7 @@ import type { HistoryJobRecord } from '../../db/types.js';
 import type { Logger } from '../../logger.js';
 import type { WeiboGateway } from '../../weibo/gateway.js';
 import { fetchHistoryPage, type HistoryPageResult } from '../../weibo/history-walk.js';
-import { compareMessageId } from '../../utils/message-id.js';
+import { compareMessageId, isMessageId } from '../../utils/message-id.js';
 import type { EventPublisher } from '../../event-bus.js';
 import type { FidWorkQueue } from './fid-queue.js';
 import type { AccountSessionGovernor } from './governor.js';
@@ -55,7 +55,7 @@ export function historyFutureScheduleGraceSeconds(): number {
 }
 
 export function shouldStopCatchupAt(oldestMid: string, targetMid: string | undefined): boolean {
-  return Boolean(targetMid && compareMessageId(oldestMid, targetMid) <= 0);
+  return isMessageId(oldestMid) && isMessageId(targetMid) && compareMessageId(oldestMid, targetMid) <= 0;
 }
 
 export function historyJobDeadlineMs(

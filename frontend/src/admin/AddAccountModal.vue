@@ -27,6 +27,9 @@ const label = ref('');
 const session = ref<Session | null>(null);
 const errorMsg = ref('');
 const busy = ref(false);
+const closing = ref(false);
+const cancellationFailed = ref(false);
+let creating: Promise<void> | undefined;
 let generation = 0;
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 let pollController: AbortController | undefined;
@@ -81,6 +84,8 @@ function reset(): void {
   session.value = null;
   errorMsg.value = '';
   busy.value = false;
+  closing.value = false;
+  cancellationFailed.value = false;
 }
 
 async function startPolling(id: number): Promise<void> {
@@ -117,7 +122,14 @@ async function startPolling(id: number): Promise<void> {
   pollTimer = setTimeout(poll, 2000);
 }
 
-async function beginQr(): Promise<void> {
+function beginQr(): Promise<void> | undefined {
+  if (busy.value || closing.value || cancellationFailed.value) return;
+  creating = createQr().finally(() => {
+    creating = undefined;
+  });
+  return creating;
+}
+async function createQr(): Promise<void> {
   const attempt = ++generation;
   busy.value = true;
   errorMsg.value = '';
@@ -131,7 +143,7 @@ async function beginQr(): Promise<void> {
       return;
     }
     session.value = data.session;
-    await startPolling(data.session.id);
+    if (!closing.value) await startPolling(data.session.id);
   } catch (err: unknown) {
     errorMsg.value = localizedError(err, 'admin.ui.onboarding.failed');
   } finally {
@@ -140,18 +152,42 @@ async function beginQr(): Promise<void> {
 }
 
 async function close(): Promise<void> {
+  if (closing.value) return;
+  closing.value = true;
   stopPolling();
-  await cancelActiveSession();
-  reset();
-  emit('close');
+  try {
+    await creating;
+    if (!props.open) return;
+    const active = session.value;
+    if (active && !terminal(active.status)) {
+      const { session: confirmed } = await cancelOnboardingSession<{ session: Session }>(active.id);
+      if (!props.open || session.value?.id !== active.id) return;
+      if (confirmed?.id !== active.id || !terminal(confirmed.status)) throw new Error('unconfirmed');
+      session.value = confirmed;
+      if (confirmed.status === 'success') {
+        cancellationFailed.value = false;
+        errorMsg.value = t('admin.ui.onboarding.confirmedBeforeCancel');
+        return;
+      }
+    }
+    if (session.value?.status === 'success' && session.value.accountId)
+      emit('added', session.value.accountId);
+    else emit('close');
+    reset();
+  } catch {
+    cancellationFailed.value = true;
+    errorMsg.value = t('admin.ui.onboarding.cancelUnconfirmed');
+  } finally {
+    closing.value = false;
+  }
 }
-
-async function cancelActiveSession(): Promise<void> {
-  const active: typeof session.value = session.value;
-  if (!active || ['success', 'failed', 'expired', 'canceled'].includes(active.status)) return;
-  await cancelOnboardingSession(active.id).catch(() => undefined);
+function terminal(status: string) {
+  return ['success', 'failed', 'expired', 'canceled'].includes(status);
 }
-
+function cleanupAttempt() {
+  const active = session.value;
+  if (active && !terminal(active.status)) void cancelOnboardingSession(active.id).catch(() => undefined);
+}
 function onModalKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape' && props.open) {
     event.preventDefault();
@@ -166,7 +202,7 @@ watch(
       window.addEventListener('keydown', onModalKeydown);
     } else {
       window.removeEventListener('keydown', onModalKeydown);
-      void cancelActiveSession();
+      cleanupAttempt();
       reset();
     }
   },
@@ -175,7 +211,7 @@ watch(
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onModalKeydown);
   stopPolling();
-  void cancelActiveSession();
+  cleanupAttempt();
 });
 </script>
 
@@ -184,7 +220,15 @@ onBeforeUnmount(() => {
     <div class="modal" role="dialog" aria-modal="true" :aria-label="title">
       <header class="modal-head">
         <h2>{{ title }}</h2>
-        <button class="icon-btn" type="button" :aria-label="$t('common.close')" @click="close">✕</button>
+        <button
+          class="icon-btn"
+          type="button"
+          :aria-label="$t('common.close')"
+          :disabled="closing"
+          @click="close"
+        >
+          ✕
+        </button>
       </header>
 
       <form class="modal-body" @submit.prevent="beginQr">
@@ -212,7 +256,12 @@ onBeforeUnmount(() => {
             />
           </label>
           <div class="method-grid">
-            <button class="method-card" type="button" :disabled="busy" @click="beginQr">
+            <button
+              class="method-card"
+              type="button"
+              :disabled="busy || closing || cancellationFailed"
+              @click="beginQr"
+            >
               <div class="method-icon">▦</div>
               <div class="method-title">{{ $t('admin.ui.onboarding.qrLogin') }}</div>
               <div class="method-sub">{{ $t('admin.ui.onboarding.qrHelp') }}</div>
@@ -240,7 +289,7 @@ onBeforeUnmount(() => {
               v-else-if="['failed', 'expired', 'canceled'].includes(displayStatus)"
               class="primary-btn"
               type="button"
-              :disabled="busy"
+              :disabled="busy || closing || cancellationFailed"
               @click="beginQr"
             >
               {{ $t('admin.ui.onboarding.retryQr') }}
@@ -251,6 +300,15 @@ onBeforeUnmount(() => {
           </div>
         </template>
 
+        <button
+          v-if="cancellationFailed"
+          type="button"
+          class="primary-btn"
+          :disabled="closing"
+          @click="close"
+        >
+          {{ $t('admin.ui.onboarding.retryCancel') }}
+        </button>
         <p v-if="errorMsg" class="error" role="alert" aria-live="assertive">{{ errorMsg }}</p>
       </form>
     </div>

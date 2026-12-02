@@ -259,25 +259,15 @@ export class OnboardingRepo {
         // configuration. Stage a new binding under the same transaction fence.
         const leaseOwner = 'qr-create:' + id;
         if (!(await accountsRepo.acquireAccountLease(uid, leaseOwner, 120))) throw new Error('ACCOUNT_BUSY');
-        const inserted = await tx
-          .insert(accounts)
-          .values({
-            accountId: uid,
-            ownerUserId: account.ownerUserId,
-            uid,
-            label: account.label,
-            profileDir,
-            screenName: account.screenName,
-            avatarUrl: account.avatarUrl,
-            rawJson: account.rawJson,
-            cookiesJson: JSON.stringify(cookies),
-            sessionStatus: 'active',
-            sessionCheckedAt: nowEpochSql,
-            updatedAt: nowEpochSql,
-          })
-          .onConflictDoNothing()
-          .returning({ id: accounts.accountId });
-        if (!inserted.length) throw new Error('UID_TAKEN');
+        const inserted = await accountsRepo.insertNewAccount({
+          ...account,
+          accountId: uid,
+          uid,
+          profileDir,
+          cookiesJson: cookies,
+          sessionStatus: 'active',
+        });
+        if (!inserted) throw new Error('UID_TAKEN');
         await accountsRepo.releaseAccountLease(uid, leaseOwner);
       }
       const completed = await tx

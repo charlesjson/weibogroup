@@ -110,6 +110,6 @@ export async function submitOnboardingVerificationAction<T>(
   });
 }
 
-export async function cancelOnboardingSession(id: number): Promise<void> {
-  await fetchJson(`/api/admin/onboarding/${id}/cancel`, { method: 'POST' });
+export async function cancelOnboardingSession<T = unknown>(id: number): Promise<T> {
+  return fetchJson<T>(`/api/admin/onboarding/${id}/cancel`, { method: 'POST' });
 }

@@ -1,3 +1,4 @@
+import { isMessageId } from '../utils/message-id.js';
 import type { Page } from 'playwright';
 import type { ApiReader } from './go-session.js';
 export type WeiboReader = Page | ApiReader;
@@ -158,8 +159,7 @@ export function assertQueryMessagesResult(
       (m) =>
         !isRecord(m) ||
         (m.content != null && typeof m.content !== 'string') ||
-        (typeof (m.id ?? m.mid) === 'number' && !Number.isSafeInteger(m.id ?? m.mid)) ||
-        !/^\d+$/.test(String(m.id ?? m.mid ?? '')) ||
+        !isMessageId(m.id ?? m.mid) ||
         (m.gid != null && String(m.gid) !== groupId),
     )
   )

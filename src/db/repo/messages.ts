@@ -19,7 +19,7 @@ import type { ApiQuote } from '../../types.js';
 import { compareMessageId } from '../../utils/message-id.js';
 import { presentAsset } from '../../weibo/asset-presentation.js';
 import { classifyMessage, type MessageKind } from '../../weibo/classifier.js';
-import { WEIBO_MESSAGE_TYPES, WEIBO_SUB_TYPES } from '../../weibo/message-types.js';
+import { WEIBO_MESSAGE_TYPES, isRecallNotice } from '../../weibo/message-types.js';
 import { isIdentityAsset } from '../../weibo/payload-shape.js';
 import { parseQuoteContent } from '../../weibo/quote-parser.js';
 import { normalizeApiQuote } from '../../weibo/quote-tree.js';
@@ -67,8 +67,6 @@ import {
 } from '../utils.js';
 import { resolveMessageQuotes, type QuoteResolutionMessage } from './message-quotes.js';
 import type { QueryResult } from 'pg';
-
-const RECALL_PLACEHOLDER_PATTERN = '%撤回了一条消息%' satisfies string;
 
 // Hard ceiling on rows materialized by exportMessages. Protects against OOM when a wide
 // date range is requested on a high-traffic group (export downloads).
@@ -182,62 +180,6 @@ export interface LexicalMessageCandidate {
   lexicalScore: number;
 }
 
-function isRecallPlaceholderMessage(
-  message: Pick<StoredMessage, 'messageType' | 'subType' | 'recallStatus' | 'content'>,
-): boolean {
-  return (
-    message.messageType === WEIBO_MESSAGE_TYPES.RECALL &&
-    message.subType === WEIBO_SUB_TYPES.RECALL_PLACEHOLDER &&
-    (message.recallStatus ?? 0) === 0 &&
-    (message.content ?? '').includes('撤回了一条消息')
-  );
-}
-
-// True when the incoming (excluded) row is a Weibo recall placeholder.
-const incomingIsRecallPlaceholder: SQL = sql`
-  excluded.message_type = ${WEIBO_MESSAGE_TYPES.RECALL}
-  AND excluded.sub_type = ${WEIBO_SUB_TYPES.RECALL_PLACEHOLDER}
-  AND coalesce(excluded.recall_status, 0) = 0
-  AND coalesce(excluded.content, '') LIKE ${RECALL_PLACEHOLDER_PATTERN}
-`;
-
-// True when the stored row has real user content worth preserving (non-empty, not already
-// a recall placeholder).  Used together with incomingIsRecallPlaceholder to guard fields
-// that should survive a recall event.
-const existingContentIsPreservable: SQL = sql`
-  coalesce(${messages.content}, '') <> ''
-  AND coalesce(${messages.content}, '') NOT LIKE ${RECALL_PLACEHOLDER_PATTERN}
-`;
-
-const incomingPreservesExistingContent: SQL = sql`
-  ${incomingIsRecallPlaceholder} AND ${existingContentIsPreservable}
-`;
-
-// The raw payload is the only copy of some media/metadata details that are not
-// projected into relational columns. A recall envelope is a state change for
-// the existing message, not a replacement payload, so keep the prior raw
-// document whenever one already exists.
-const incomingPreservesExistingRaw: SQL = sql`
-  ${incomingIsRecallPlaceholder} AND ${messages.rawJson} IS NOT NULL
-`;
-
-// Classification columns a recall envelope must not clobber when it lands on an
-// existing real user message (the row keeps its user classification).
-const resolvedIncomingIsSystem: SQL = sql`
-  CASE
-    WHEN ${incomingPreservesExistingContent}
-    THEN ${messages.isSystem}
-    ELSE excluded.is_system
-  END
-`;
-const resolvedIncomingMessageKind: SQL = sql`
-  CASE
-    WHEN ${incomingPreservesExistingContent}
-    THEN ${messages.messageKind}
-    ELSE excluded.message_kind
-  END
-`;
-
 const incomingAvatarIsMeaningfullyDifferent: SQL = sql`
   excluded.avatar_url IS NOT NULL
   AND (
@@ -338,11 +280,21 @@ export class MessagesRepo {
   async upsertMessage(
     message: StoredMessage,
     insertOnly = false,
+    envelopeRecall = false,
   ): Promise<{ changed: boolean; inserted: boolean }> {
     const classification: ReturnType<typeof classifyMessage> = classifyMessage(message);
     const isSystem: boolean = message.isSystem ?? classification.isSystem;
     const messageKind: MessageKind = message.messageKind ?? classification.messageKind;
-    const isRecalled: boolean = message.isRecalled ?? isRecallPlaceholderMessage(message);
+    const raw = message.rawJson as { template?: unknown; content_template?: unknown } | null;
+    const placeholder =
+      (envelopeRecall && message.messageType === WEIBO_MESSAGE_TYPES.RECALL) ||
+      isRecallNotice(
+        message.messageType ?? undefined,
+        message.content ?? '',
+        String(raw?.template ?? ''),
+        String(raw?.content_template ?? ''),
+      );
+    const isRecalled = placeholder || message.isRecalled;
     const effectiveIncomingQuote: SQL<unknown> = sql`CASE
       WHEN ${messages.quote}->>'messageId' IS NOT NULL
         AND ${messages.quote}->>'quotedContent' IS NOT DISTINCT FROM excluded.quote->>'quotedContent'
@@ -386,6 +338,7 @@ export class MessagesRepo {
       subType: message.subType ?? null,
       mediaType: message.mediaType ?? null,
       recallStatus: message.recallStatus ?? null,
+      recallPlaceholder: placeholder ? 1 : 0,
       isRecalled: isRecalled
         ? 1
         : sql`case when exists(select 1 from ${messageRecalls}
@@ -400,11 +353,21 @@ export class MessagesRepo {
       insertedAt: nowEpochSql,
       updatedAt: nowEpochSql,
     });
-    if (insertOnly) {
-      const inserted = await insert
-        .onConflictDoNothing({ target: [messages.accountId, messages.groupId, messages.messageId] })
-        .returning({ id: messages.messageId });
-      return { changed: inserted.length > 0, inserted: inserted.length > 0 };
+    if (placeholder) {
+      // A recall describes a state transition. Never replace the author's
+      // data, original timestamp, message kind, raw payload or resolved quote.
+      const rows = await insert
+        .onConflictDoUpdate({
+          target: [messages.accountId, messages.groupId, messages.messageId],
+          set: {
+            isRecalled: 1,
+            alertEligible: sql`greatest(${messages.alertEligible},excluded.alert_eligible)`,
+            updatedAt: nowEpochSql,
+          },
+          setWhere: sql`${messages.isRecalled}=0 OR excluded.alert_eligible>${messages.alertEligible}`,
+        })
+        .returning({ inserted: sql<boolean>`xmax=0` });
+      return { changed: rows.length > 0, inserted: rows[0]?.inserted ?? false };
     }
     const result: { inserted: boolean }[] = await insert
       .onConflictDoUpdate({
@@ -413,96 +376,36 @@ export class MessagesRepo {
           messageTime: sql`excluded.message_time`,
           senderUid: sql`excluded.sender_uid`,
           senderName: sql`excluded.sender_name`,
-          content: sql`
-            CASE
-              WHEN ${incomingPreservesExistingContent}
-              THEN ${messages.content}
-              ELSE excluded.content
-            END
-          `,
-          messageType: sql`
-            CASE
-              WHEN ${incomingPreservesExistingContent}
-              THEN ${messages.messageType}
-              ELSE excluded.message_type
-            END
-          `,
-          subType: sql`
-            CASE
-              WHEN ${incomingPreservesExistingContent}
-              THEN ${messages.subType}
-              ELSE excluded.sub_type
-            END
-          `,
-          mediaType: sql`
-            CASE
-              WHEN ${incomingPreservesExistingContent}
-              THEN ${messages.mediaType}
-              ELSE excluded.media_type
-            END
-          `,
+          content: sql`excluded.content`,
+          messageType: sql`excluded.message_type`,
+          subType: sql`excluded.sub_type`,
+          mediaType: sql`excluded.media_type`,
           recallStatus: sql`excluded.recall_status`,
-          isRecalled: sql`
-            CASE
-              WHEN ${incomingIsRecallPlaceholder}
-              THEN 1
-              ELSE ${messages.isRecalled}
-            END
-          `,
-          // A recall envelope over an existing real message keeps the original
-          // user classification too — the row still is that user message.
-          isSystem: sql`${resolvedIncomingIsSystem}`,
-          messageKind: sql`${resolvedIncomingMessageKind}`,
-          // Provenance keeps the first writer; eligibility only upgrades (a later
-          // realtime sighting may enable alerts, a re-crawl must never disable them).
+          recallPlaceholder: 0,
+          isRecalled: sql`greatest(${messages.isRecalled},excluded.is_recalled)`,
+          isSystem: sql`excluded.is_system`,
+          messageKind: sql`excluded.message_kind`,
           alertEligible: sql`GREATEST(${messages.alertEligible}, excluded.alert_eligible)`,
-          rawJson: sql`
-            CASE
-              WHEN ${incomingPreservesExistingRaw}
-              THEN ${messages.rawJson}
-              ELSE excluded.raw_json
-            END
-          `,
+          rawJson: sql`excluded.raw_json`,
           quote: effectiveIncomingQuote,
           embeddingRevision: sql`
             CASE
-              WHEN NOT (${incomingPreservesExistingContent})
-                AND coalesce(${messages.content}::text, '__null__') <> coalesce(excluded.content::text, '__null__')
+              WHEN coalesce(${messages.content}::text, '__null__') <> coalesce(excluded.content::text, '__null__')
               THEN ${messages.embeddingRevision} + 1
               ELSE ${messages.embeddingRevision}
             END
           `,
           updatedAt: nowEpochSql,
         },
-        setWhere: sql`
-          coalesce(${messages.messageTime}::text, '__null__') <> coalesce(excluded.message_time::text, '__null__')
-          OR coalesce(${messages.senderUid}::text, '__null__') <> coalesce(excluded.sender_uid::text, '__null__')
-          OR coalesce(${messages.senderName}::text, '__null__') <> coalesce(excluded.sender_name::text, '__null__')
-          OR (
-            NOT (${incomingPreservesExistingContent})
-            AND coalesce(${messages.content}::text, '__null__') <> coalesce(excluded.content::text, '__null__')
-          )
-          OR (
-            NOT (${incomingPreservesExistingContent})
-            AND coalesce(${messages.messageType}::text, '__null__') <> coalesce(excluded.message_type::text, '__null__')
-          )
-          OR (
-            NOT (${incomingPreservesExistingContent})
-            AND coalesce(${messages.subType}::text, '__null__') <> coalesce(excluded.sub_type::text, '__null__')
-          )
-          OR (
-            NOT (${incomingPreservesExistingContent})
-            AND coalesce(${messages.mediaType}::text, '__null__') <> coalesce(excluded.media_type::text, '__null__')
-          )
-          OR coalesce(${messages.recallStatus}::text, '__null__') <> coalesce(excluded.recall_status::text, '__null__')
-          OR coalesce((${resolvedIncomingIsSystem})::text, '__null__') <> coalesce(${messages.isSystem}::text, '__null__')
-          OR coalesce((${resolvedIncomingMessageKind})::text, '__null__') <> coalesce(${messages.messageKind}::text, '__null__')
-          OR coalesce(${messages.quote}::text, '__null__') <> coalesce((${effectiveIncomingQuote})::text, '__null__')
-          -- raw_json contains volatile sender/profile metadata. It is refreshed
-          -- whenever a stable message field changes, but raw-only differences do
-          -- not make an otherwise identical API page a database update.
-          OR (${incomingIsRecallPlaceholder} AND ${messages.isRecalled} = 0)
-          OR excluded.alert_eligible > ${messages.alertEligible}
+        setWhere: sql`(${!insertOnly} OR ${messages.recallPlaceholder}=1) AND (
+          ${messages.recallPlaceholder}=1
+          OR ROW(${messages.messageTime},${messages.senderUid},${messages.senderName},${messages.content},
+             ${messages.messageType},${messages.subType},${messages.mediaType},${messages.recallStatus},${messages.isSystem},${messages.messageKind})
+            IS DISTINCT FROM ROW(excluded.message_time,excluded.sender_uid,excluded.sender_name,excluded.content,
+             excluded.message_type,excluded.sub_type,excluded.media_type,excluded.recall_status,excluded.is_system,excluded.message_kind)
+          OR ${messages.quote} IS DISTINCT FROM (${effectiveIncomingQuote})
+          OR excluded.is_recalled > ${messages.isRecalled}
+          OR excluded.alert_eligible > ${messages.alertEligible})
         `,
       })
       .returning({ inserted: sql<boolean>`xmax = 0` })

@@ -1,3 +1,5 @@
+import { isMessageId } from '../../utils/message-id.js';
+import { extractAssets } from '../../weibo/normalizer.js';
 import type { GoSession } from '../../weibo/go-session.js';
 import type { WeiboMessage } from '../../weibo/api.js';
 import { isRecord } from '../../utils/helpers.js';
@@ -16,7 +18,7 @@ export function pushMessage(data: Record<string, unknown>): WeiboMessage | undef
   const info = data.info;
   if (
     !isRecord(info) ||
-    !/^\d+$/.test(String(info.id ?? '')) ||
+    !isMessageId(info.id) ||
     !/^\d+$/.test(String(info.gid ?? '')) ||
     typeof info.time !== 'number' ||
     info.time <= 0
@@ -27,6 +29,7 @@ export function pushMessage(data: Record<string, unknown>): WeiboMessage | undef
   // carries its template/recall marker. A bare target ID is only a refresh hint.
   const eventType = Number(data.sub_type ?? info.type);
   const type = Number(info.type ?? eventType);
+  if (!Number.isSafeInteger(type)) return undefined;
   if ([322, 323, 324, 331, 333, 335, 337, 344, 499].includes(eventType)) {
     if (
       !(
@@ -47,14 +50,11 @@ export function pushMessage(data: Record<string, unknown>): WeiboMessage | undef
     (info.content != null && typeof info.content !== 'string')
   )
     return undefined;
+  const message = { ...info, id: String(info.id), type };
   if (info.media_type !== 0) {
-    const hasAsset =
-      [info.fids, info.pids, info.pic_infos].some((values) => Array.isArray(values) && values.length > 0) ||
-      (isRecord(info.data) && Object.keys(info.data).length > 0) ||
-      (isRecord(info.annotations) && Object.keys(info.annotations).length > 0);
-    if (!hasAsset) return undefined;
+    if (!extractAssets(String(info.gid), message.id, message, false).length) return undefined;
   } else if (!info.content) return undefined;
-  return { ...info, id: String(info.id), type };
+  return message;
 }
 
 export async function persistPublication(
@@ -70,17 +70,11 @@ export async function persistPublication(
   const id = String(info.id ?? '');
   const recalled =
     Number(data.sub_type ?? info.type) === 331
-      ? [
-          ...new Set(
-            (Array.isArray(info.ids) ? info.ids : [info.ids])
-              .map(String)
-              .filter((v) => /^[1-9]\d{0,29}$/.test(v)),
-          ),
-        ]
+      ? [...new Set((Array.isArray(info.ids) ? info.ids : [info.ids]).filter(isMessageId).map(String))]
       : [];
   let message = pushMessage(data);
   const fromPush = Boolean(message && message.type !== 344);
-  if (!message && !recalled.length && /^[1-9]\d{0,29}$/.test(id)) {
+  if (!message && !recalled.length && isMessageId(info.id)) {
     // A delayed hint can already be older than the latest page. Read across
     // its exact MID, retaining only the matching row and no range coverage.
     const page = await gateway.queryMessages(group.id, (BigInt(id) + 1n).toString(), 2);
@@ -97,7 +91,11 @@ export async function persistPublication(
       async (tx) => {
         changes = await tx.messages.markRecalled(group.accountId, group.id, recalled);
       },
-      { pushOnly: true, insertOnly: fromPush },
+      {
+        pushOnly: true,
+        insertOnly: fromPush,
+        recallPlaceholder: message?.type === 344 && Number(data.sub_type) === 331,
+      },
     );
     if (result.saved) await publishLatestUpdate(publisher, group, result, 'realtime');
     else if (changes) {
@@ -123,53 +121,75 @@ export async function consumePush(
   shouldStop: () => boolean,
   seen: () => void,
   log: Logger,
+  inbox: ChatDatabase['webimInbox'],
+  accountId: string,
 ): Promise<void> {
-  const retries: Array<{ event: Record<string, unknown>; groupId: string; attempt: number; due: number }> =
-    [];
   let finished = false;
   const stopped = () => finished || shouldStop();
-  async function handle(gid: string, event: Record<string, unknown>, attempt: number) {
-    if (!scheduler.has(gid) || stopped()) return;
-    try {
-      if (!(await apply(gid, event))) await scheduler.trigger(gid, 'realtime-hint');
-    } catch (error) {
-      if (stopped()) return;
-      governor.recordError('latest', error);
-      const delay = Math.min(60000, 1000 * 2 ** Math.min(attempt, 6));
-      retries.push({ event, groupId: gid, attempt: attempt + 1, due: Date.now() + delay });
-      log.warn({ retryMs: delay }, 'WebIM event handling failed; scheduled replay');
-    }
-  }
-  // Keep retries moving even when next() is waiting on a silent socket. Apply
-  // backpressure at a packet boundary; each packet is size-limited by Go.
-  const retryDone = (async () => {
+  const drain = (async () => {
+    let previous = '';
     while (!stopped()) {
-      const i = retries.findIndex((r) => r.due <= Date.now());
-      if (i < 0 || governor.shouldPauseBackgroundWork()) {
+      if (governor.shouldPauseBackgroundWork()) {
         await sleepInterruptibly(250, stopped);
         continue;
       }
-      const [r] = retries.splice(i, 1);
-      await handle(r.groupId, r.event, r.attempt);
+      try {
+        const row = await inbox.next(accountId, previous);
+        if (!row) {
+          await sleepInterruptibly(250, stopped);
+          continue;
+        }
+        previous = row.groupId;
+        try {
+          if (!(await apply(row.groupId, row.payload))) {
+            if (!scheduler.has(row.groupId)) await scheduler.refreshGroups();
+            await scheduler.trigger(row.groupId, 'realtime-hint');
+          }
+        } catch (error) {
+          if (stopped()) break;
+          governor.recordError('latest', error, true);
+          const held = await inbox.defer(accountId, row.id, row.attempts);
+          if (held)
+            log.error(
+              { inboxId: row.id, attempts: row.attempts + 1 },
+              'WebIM event held for operator replay',
+            );
+          else log.warn({ attempt: row.attempts + 1 }, 'WebIM event deferred in PostgreSQL');
+          await sleepInterruptibly(50, stopped);
+          continue;
+        }
+        await inbox.acknowledge(accountId, row.id);
+      } catch {
+        if (!stopped()) log.warn('WebIM inbox temporarily unavailable');
+        await sleepInterruptibly(1000, stopped);
+      }
     }
   })();
   let failures = 0;
   try {
     while (!stopped()) {
-      if (governor.shouldPauseBackgroundWork() || retries.length >= 256) {
+      if (governor.shouldPauseBackgroundWork()) {
         await sleepInterruptibly(250, stopped);
         continue;
       }
       try {
         const packet = await session.next();
         if (stopped()) break;
+        const events: Record<string, unknown>[] = [];
         for (const event of packet.events || []) {
-          if (stopped()) break;
           if (!isRecord(event) || !isRecord(event.info)) continue;
-          const gid = String(event.info.gid ?? '');
-          if (!scheduler.has(gid)) continue;
-          seen();
-          await handle(gid, event, 0);
+          events.push({ type: event.type, sub_type: event.sub_type, info: event.info });
+        }
+        // If PG is unavailable, retain this single size-limited packet until
+        // its commit. Handler failures never stop the socket from reading.
+        while (events.length && !stopped()) {
+          try {
+            if (await inbox.stage(accountId, events)) seen();
+            break;
+          } catch {
+            log.warn('WebIM packet awaiting durable storage');
+            await sleepInterruptibly(1000, stopped);
+          }
         }
         if (packet.connected) await scheduler.triggerAll('webim-connect');
         if (packet.events) failures = 0;
@@ -183,6 +203,6 @@ export async function consumePush(
     }
   } finally {
     finished = true;
-    await retryDone;
+    await drain;
   }
 }

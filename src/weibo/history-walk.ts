@@ -1,7 +1,7 @@
 import type { WeiboMessage } from './api.js';
 import type { WeiboGateway } from './gateway.js';
 import { extractWeiboMessageId } from './normalizer.js';
-import { compareMessageId, minMessageId } from '../utils/message-id.js';
+import { compareMessageId, isMessageId, minMessageId } from '../utils/message-id.js';
 
 export interface HistoryPageResult {
   messages: WeiboMessage[];
@@ -41,6 +41,7 @@ export async function fetchHistoryPage(
     messages = result.messages || [];
   }
 
+  if (messages.some((m) => !isMessageId(m?.id ?? m?.mid))) throw new Error('Invalid MID in history page');
   const oldestMid: string | undefined = minMessageId(
     messages.map((message) => extractWeiboMessageId(message)).filter((id): id is string => id != null),
   );
