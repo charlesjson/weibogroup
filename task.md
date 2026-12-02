@@ -7453,6 +7453,14 @@ after UI installation is required to load the new tool schemas/instructions.
 
 已完成。全量检查 `frontend/src/` 已无任何 `window.confirm` / `window.prompt` / `confirm(` / `prompt(` 残留；`npm run typecheck`、`npm run build`、`i18n-contract.test.ts`（6/6）以及 72 项 Playwright Chromium E2E 测试（`admin-core`、`admin-operations`、`notify-center`、`responsive`、`exploratory`）全部通过。
 
+## 懒猫 1.0.36 原地升级（2026-11-28）
+
+以 dev 提交 `7b8ec2e` 为基线，按 `lzc-build.yml:6` 构建四个 amd64 镜像。按 `docs/LAZYCAT.md:30` 在隔离目录生成现有 chestnut 实例的升级包，沿用迁移模式与持久目录。安装前校验包内镜像、清单和版本，安装后核对实际运行镜像、服务健康、数据库迁移和采集状态。
+
+已安装并启动 1.0.36。目标 chestnut 运行 lzcos 1.6.2+fix.4，CLI 为 2.0.9。官方 package、manifest、build、deploy-params、lpk-format 和 compose-override 六份原文校准成功，本次使用的功能与本地说明一致。升级包 `release/weibogroup-1.0.36-upgrade.lpk` 共 579,817,984 字节，SHA-256 为 `d4700f4349ecf44c2c44e1438b56e68efb60220c39f42b3a72de4ec4c0a85be0`。
+
+构建使用锁定依赖的本地缓存。镜像检查、类型检查、迁移元数据检查和独立 PostgreSQL 下的三个 Go 服务测试通过。设备端 8 个容器运行且重启计数均为零，五个业务容器的镜像与升级包一致。数据库已完成 0082 迁移，保留 2 个账号、4 个群。Viewer 就绪和登录页均返回 200，未登录请求账号接口返回 401，微服入口返回 307。
+
 ## 未读消息跨页滚动（2026-11-30）
 
 点击第一条未读后，向下跨分页边界时需要连续看到下一条消息。入口在 `frontend/src/composables/useGroupReading.ts:111`，分页触发与视口更新在 `frontend/src/viewer/MessageList.vue:89`、`:204`，续页请求在 `frontend/src/composables/useMessages.ts:336`。
