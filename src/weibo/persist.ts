@@ -10,8 +10,10 @@
  * from new code; go through the ingest module so alert policy stays in one place.
  */
 
+import { WEIBO_MEDIA_TYPES } from '../types.js';
+import { recallTargetIds } from './message-types.js';
 import type { ChatDatabase } from '../db/index.js';
-import { normalizeMessage, type NormalizedMessage } from './normalizer.js';
+import { IMAGE_ASSET_TYPES, normalizeMessage, type NormalizedMessage } from './normalizer.js';
 import { compareMessageId } from '../utils/message-id.js';
 import { rootLogger } from '../logger.js';
 import type { WeiboMessage } from './api.js';
@@ -46,6 +48,7 @@ export interface IngestPolicy {
   deferQuoteResolution?: boolean;
   insertOnly?: boolean;
   recallPlaceholder?: boolean;
+  onAlertMessage?: (message: NormalizedMessage['message']) => Promise<void>;
 }
 
 async function boundedDatabaseWrite<T>(context: string, write: () => Promise<T>): Promise<T> {
@@ -115,15 +118,36 @@ export async function persistBatch(
   for (const normalized of normalizedMessages) {
     normalized.message.source = ingest.source;
     normalized.message.alertEligible = ingest.alertEligible;
-    const write: { changed: boolean; inserted: boolean } = await boundedDatabaseWrite(
+    const write = await boundedDatabaseWrite(
       `persistBatch upsertMessage failed for ${accountId}/${groupId}/${normalized.message.messageId}`,
       () => db.messages.upsertMessage(normalized.message, ingest.insertOnly, ingest.recallPlaceholder),
     );
-    if (ingest.insertOnly && !write.changed) continue;
+    const { messageId: mid, mediaType } = normalized.message;
+    if (ingest.insertOnly && !write.changed) {
+      // A REST page or an older collector may already have stored a caption-only
+      // image. A delayed push can supply the missing attachment, never author/text.
+      if (mediaType !== WEIBO_MEDIA_TYPES.IMAGE || write.placeholder) continue;
+      const stored = await db.messages.publicationState(accountId, groupId, mid);
+      if (stored?.mediaType !== WEIBO_MEDIA_TYPES.IMAGE || stored.hasImage) continue;
+      normalized.assets = normalized.assets.filter((asset) => IMAGE_ASSET_TYPES.includes(asset.assetType));
+    }
     if (write.changed) {
       saved += 1;
       if (write.inserted) savedMessageIds.add(normalized.message.messageId);
     }
+
+    if (ingest.recallPlaceholder === undefined && [331, 344].includes(normalized.message.messageType ?? 0)) {
+      const targets = recallTargetIds((normalized.message.rawJson as WeiboMessage).ids);
+      if (targets.length) await db.messages.markRecalled(accountId, groupId, targets);
+    }
+    if (!newestMid || compareMessageId(mid, newestMid) > 0) newestMid = mid;
+    if (!oldestMid || compareMessageId(mid, oldestMid) < 0) oldestMid = mid;
+
+    const t: number | undefined = normalized.message.messageTime;
+    if (typeof t === 'number' && (!lastMessageTime || t > lastMessageTime)) lastMessageTime = t;
+
+    if (write.placeholder) continue;
+    if (write.firstOriginal && ingest.alertEligible) await ingest.onAlertMessage?.(normalized.message);
 
     // Track for quote resolution: forward (this message quotes someone) and
     // reverse (this message is newly inserted and might be quoted by others).
@@ -142,13 +166,6 @@ export async function persistBatch(
         () => db.messages.upsertAsset(asset),
       );
     }
-
-    const mid: string = normalized.message.messageId;
-    if (!newestMid || compareMessageId(mid, newestMid) > 0) newestMid = mid;
-    if (!oldestMid || compareMessageId(mid, oldestMid) < 0) oldestMid = mid;
-
-    const t: number | undefined = normalized.message.messageTime;
-    if (typeof t === 'number' && (!lastMessageTime || t > lastMessageTime)) lastMessageTime = t;
 
     for (const fid of normalized.fids) {
       if (!fidOwners.has(fid)) fidOwners.set(fid, new Set());

@@ -3,7 +3,7 @@ import { classifyMessage } from './classifier.js';
 import type { WeiboMessage } from './api.js';
 import { asInt, asStr, isRecord } from '../utils/helpers.js';
 import { describeRawWeiboMessage } from './message-types.js';
-import { WEIBO_AUDIO_FID_MARKER } from '../types.js';
+import { WEIBO_AUDIO_FID_MARKER, WEIBO_MEDIA_TYPES } from '../types.js';
 import { parseQuoteContent } from './quote-parser.js';
 import { assetMetadata } from './asset-presentation.js';
 import { IDENTITY_FIELDS, payloadCoordinates } from './payload-shape.js';
@@ -28,7 +28,7 @@ export function normalizeMessage(accountId: string, groupId: string, raw: WeiboM
   }
 
   const fromUser: Record<string, unknown> | undefined = isRecord(raw.from_user) ? raw.from_user : undefined;
-  const senderUid: string | undefined = asStr(raw.from_uid ?? fromUser?.id);
+  const senderUid: string | undefined = asStr(raw.from_uid ?? fromUser?.idstr ?? fromUser?.id);
   const senderName: string | undefined = asStr(fromUser?.screen_name ?? fromUser?.name);
   const assets: Omit<StoredAsset, 'accountId'>[] = extractAssets(groupId, messageId, raw);
   const fids: Set<string> = new Set((raw.fids || []).map((fid) => String(fid)));
@@ -81,6 +81,15 @@ export function normalizeMessage(accountId: string, groupId: string, raw: WeiboM
     assets: assets.map((asset) => ({ ...asset, accountId })),
     fids: [...fids],
   };
+}
+
+export const IMAGE_ASSET_TYPES = ['fid', 'image', 'image_pid'];
+
+export function hasPublicationMedia(raw: WeiboMessage): boolean {
+  const assets = extractAssets(String(raw.gid ?? ''), String(raw.id), raw, false);
+  if (raw.media_type === WEIBO_MEDIA_TYPES.IMAGE)
+    return assets.some((asset) => IMAGE_ASSET_TYPES.includes(asset.assetType));
+  return assets.length > 0;
 }
 
 export function extractAssets(

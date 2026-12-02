@@ -10,6 +10,8 @@ import {
   uniqueIndex,
   serial,
   bigserial,
+  timestamp,
+  boolean,
   customType,
   foreignKey,
   vector,
@@ -622,6 +624,8 @@ export const groups = pgTable(
     name: text('name').notNull(),
     tracked: integer('tracked').notNull().default(1),
     lastPollAt: integer('last_poll_at'),
+    webimServedAt: timestamp('webim_served_at', { withTimezone: true }),
+    webimServedRetry: boolean('webim_served_retry').notNull().default(false),
     quoteRevision: bigint('quote_revision', { mode: 'number' }).notNull().default(0),
     displayOrder: integer('display_order'),
     rawJson: jsonb('raw_json'),
@@ -655,7 +659,7 @@ export const webimInbox = pgTable(
   (t) => [
     uniqueIndex('uq_webim_inbox_event').on(t.accountId, t.groupId, t.digest),
     index('idx_webim_inbox_due')
-      .on(t.accountId, t.groupId, t.nextAt, t.id)
+      .on(t.accountId, t.groupId, sql`(${t.attempts} > 0)`, t.nextAt, t.id)
       .where(sql`attempts < ${sql.raw(String(WEBIM_MAX_ATTEMPTS))}`),
     foreignKey({
       columns: [t.accountId, t.groupId],

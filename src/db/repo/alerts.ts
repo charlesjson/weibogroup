@@ -30,7 +30,20 @@ export class AlertRepo {
         status: 'pending',
         createdAt: nowEpochSql,
       })
-      .onConflictDoNothing()
+      .onConflictDoUpdate({
+        target: [alertEvents.accountId, alertEvents.groupId, alertEvents.messageId],
+        // 0085 fences a legacy notice already claimed or processed by a matcher.
+        // Reuse that event ID when the real author and body finally arrive.
+        set: {
+          source: event.source,
+          payloadJson: event.payloadJson,
+          status: 'pending',
+          claimedAt: null,
+          processedAt: null,
+          error: null,
+        },
+        setWhere: eq(alertEvents.status, 'awaiting-original'),
+      })
       .execute();
   }
 

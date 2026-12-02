@@ -1,3 +1,6 @@
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { Pool, type PoolClient } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
@@ -104,6 +107,24 @@ export async function createTestDatabase(
       await cleanupPool.end().catch(() => undefined);
     }
     throw error;
+  }
+}
+
+/** Build an actual older schema to exercise its forward migration with data. */
+export async function createTestDatabaseThrough(lastMigration: number): Promise<ChatDatabase> {
+  const dir = mkdtempSync(join(tmpdir(), 'collector-migrations-'));
+  try {
+    const journal = JSON.parse(readFileSync('drizzle-pg/meta/_journal.json', 'utf8')) as {
+      entries: { idx: number; tag: string }[];
+    };
+    journal.entries = journal.entries.filter((entry) => entry.idx <= lastMigration);
+    mkdirSync(join(dir, 'meta'));
+    writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify(journal));
+    for (const entry of journal.entries)
+      symlinkSync(resolve('drizzle-pg', entry.tag + '.sql'), join(dir, entry.tag + '.sql'));
+    return await createTestDatabase({ poolMax: 3, migrationsFolder: dir });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 

@@ -43,18 +43,31 @@ export class WebImInboxRepo {
     return result.rowCount ?? 0;
   }
 
-  async next(accountId: string, previousGroup: string): Promise<InboxEvent | undefined> {
-    // Round-robin across groups; within a group untouched rows precede retries.
-    // Fetch only one payload, regardless of the number or size of failed events.
+  async next(accountId: string): Promise<InboxEvent | undefined> {
+    // One leased consumer per account. Persist each group's last turn so a
+    // restart cannot reset either group rotation or the fresh/retry alternation.
+    // Only index heads participate in arbitration; load the winning payload once.
     const result = await this.db.execute<Omit<InboxEvent, 'payload'> & { payload: string }>(sql`
-      SELECT h.id::text,h.group_id AS "groupId",h.payload,h.attempts
-      FROM groups g CROSS JOIN LATERAL (
-        SELECT i.id,i.group_id,i.payload,i.attempts FROM webim_inbox i
-        WHERE i.account_id=g.account_id AND i.group_id=g.group_id AND i.attempts < ${sql.raw(String(WEBIM_MAX_ATTEMPTS))} AND i.next_at<=floor(extract(epoch from statement_timestamp()))::int
-        ORDER BY i.next_at,i.id LIMIT 1
-      ) h
-      WHERE g.account_id=${accountId} AND g.tracked=1
-      ORDER BY g.group_id<=${previousGroup},g.group_id LIMIT 1`);
+      WITH choice AS MATERIALIZED (
+        SELECT g.account_id,g.group_id,head.id,head.retry
+        FROM groups g CROSS JOIN LATERAL (
+          SELECT i.id,lane.retry FROM (VALUES (NOT g.webim_served_retry),(g.webim_served_retry)) AS lane(retry)
+          CROSS JOIN LATERAL (
+            SELECT id FROM webim_inbox
+            WHERE account_id=g.account_id AND group_id=g.group_id AND (attempts>0)=lane.retry
+              AND attempts < ${sql.raw(String(WEBIM_MAX_ATTEMPTS))}
+              AND next_at<=floor(extract(epoch from statement_timestamp()))::int
+            ORDER BY next_at,id LIMIT 1
+          ) i ORDER BY lane.retry=g.webim_served_retry LIMIT 1
+        ) head
+        WHERE g.account_id=${accountId} AND g.tracked=1
+        ORDER BY g.webim_served_at NULLS FIRST,g.group_id LIMIT 1
+      ), served AS (
+        UPDATE groups g SET webim_served_at=clock_timestamp(),webim_served_retry=c.retry
+        FROM choice c WHERE g.account_id=c.account_id AND g.group_id=c.group_id RETURNING c.id
+      )
+      SELECT i.id::text,i.group_id AS "groupId",i.payload,i.attempts
+      FROM served JOIN webim_inbox i ON i.id=served.id`);
     const row = result.rows[0];
     return row ? { ...row, payload: JSON.parse(row.payload) as Record<string, unknown> } : undefined;
   }
@@ -64,8 +77,10 @@ export class WebImInboxRepo {
       .delete(webimInbox)
       .where(and(eq(webimInbox.accountId, accountId), eq(webimInbox.id, BigInt(id))));
   }
-  async defer(accountId: string, id: string, attempts: number): Promise<boolean> {
-    const n = Math.min(WEBIM_MAX_ATTEMPTS, attempts + 1);
+  async defer(accountId: string, id: string, attempts: number, targetMissing = false): Promise<boolean> {
+    // A valid target may become visible after an arbitrarily long delay.
+    // Saturate its backoff but keep it eligible; hard failures retain the hold.
+    const n = Math.min(targetMissing ? WEBIM_MAX_ATTEMPTS - 1 : WEBIM_MAX_ATTEMPTS, attempts + 1);
     const seconds = Math.min(3600, 2 ** (n - 1));
     await this.db
       .update(webimInbox)

@@ -4,7 +4,6 @@ import type { ChatDatabase } from '../../db/index.js';
 import { rootLogger, type Logger } from '../../logger.js';
 import type { WeiboMessage } from '../../weibo/api.js';
 import type { WeiboGateway } from '../../weibo/gateway.js';
-import { extractWeiboMessageId } from '../../weibo/normalizer.js';
 import { persistBatch, type PersistBatchResult } from '../../weibo/persist.js';
 import type { EventPublisher } from '../../event-bus.js';
 import type { FidWorkQueue } from './fid-queue.js';
@@ -25,7 +24,7 @@ type IngestDb = Pick<ChatDatabase, 'messages' | 'groups' | 'alerts' | 'quoteRepa
 type TransactionalIngestDb = Pick<ChatDatabase, 'messages' | 'groups' | 'alerts' | 'withTransaction'> &
   Partial<Pick<ChatDatabase, 'emojis'>>;
 
-const collectorLog: Logger = rootLogger.child({ module: 'collector' });
+const collectorLog = rootLogger.child({ module: 'collector' });
 
 /**
  * Sources that count as a liveness signal (refresh lastPollAt). Note this is
@@ -62,70 +61,34 @@ async function persistInTransaction(
   const silent: boolean = options.alertPolicy === 'silent-bulk';
   // alertEligible is the durable crash-recovery flag: an eligible row may be
   // re-injected into the outbox by the matcher's backfill after a crash.
-  const result: PersistBatchResult = await persistBatch(db, group.accountId, group.id, messages, {
+  let queuedAlerts = 0;
+  const result = await persistBatch(db, group.accountId, group.id, messages, {
     source,
     alertEligible: !silent,
     deferQuoteResolution: true,
     insertOnly: options.insertOnly,
     recallPlaceholder: options.recallPlaceholder,
-  });
-
-  // Write alert events into the DB outbox. matcher will consume them and
-  // backfill any missed rows if the process crashes mid-batch.
-  if (!silent && result.saved > 0) {
-    const alertMessages: {
-      messageId: string;
-      content: string;
-      accountId: string;
-      groupId: string;
-      groupName: string;
-      senderUid: string;
-      senderName: string;
-      messageTime: number | undefined;
-    }[] = messages
-      .filter((msg) => {
-        const messageId: string | undefined = extractWeiboMessageId(msg);
-        return messageId !== undefined && result.savedMessageIds.has(messageId);
-      })
-      .map((msg) => {
-        const fromUser = msg.from_user as Record<string, unknown> | undefined;
-        return {
-          messageId: extractWeiboMessageId(msg) ?? '',
-          content: String(msg.content || ''),
-          accountId: group.accountId,
-          groupId: group.id,
+    // Called for the concrete original being written, even when it completes
+    // an existing placeholder or shares a REST batch with its own recall.
+    onAlertMessage: async (message) => {
+      await db.alerts.insertAlertEvent({
+        accountId: group.accountId,
+        groupId: group.id,
+        messageId: message.messageId,
+        source,
+        payloadJson: buildAlertEventPayload({
+          content: message.content ?? '',
+          senderUid: message.senderUid ?? '',
+          senderName: message.senderName ?? message.senderUid ?? '',
+          messageTime: message.messageTime,
           groupName: group.name,
-          senderUid: String(msg.from_uid ?? fromUser?.idstr ?? fromUser?.id ?? ''),
-          senderName: String(fromUser?.screen_name ?? fromUser?.name ?? msg.from_uid ?? ''),
-          messageTime: typeof msg.time === 'number' ? msg.time : undefined,
-        };
+        }),
       });
-    if (alertMessages.length > 0) {
-      // withTransaction() gives every repo the same pg Client. Concurrent
-      // client.query() calls are deprecated (and unsupported in pg 9), so keep
-      // outbox writes in the same explicit sequence as the message writes.
-      for (const msg of alertMessages) {
-        await db.alerts.insertAlertEvent({
-          accountId: group.accountId,
-          groupId: group.id,
-          messageId: msg.messageId,
-          source,
-          payloadJson: buildAlertEventPayload({
-            content: msg.content,
-            senderUid: msg.senderUid,
-            senderName: msg.senderName,
-            messageTime: msg.messageTime,
-            groupName: group.name,
-          }),
-        });
-      }
-      collectorLog.info(
-        { groupId: group.id, inserted: alertMessages.length },
-        'collector queued alert_events',
-      );
-    }
-  }
-
+      queuedAlerts++;
+    },
+  });
+  if (queuedAlerts)
+    collectorLog.info({ groupId: group.id, inserted: queuedAlerts }, 'collector queued alert_events');
   return result;
 }
 

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createServer } from 'node:http';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
@@ -12,7 +12,7 @@ import { Pool } from 'pg';
 import Fastify from 'fastify';
 import pino from 'pino';
 import { ChatDatabase } from '../../db/index.js';
-import { createTestDatabase } from '../../db/testing.js';
+import { createTestDatabase, createTestDatabaseThrough } from '../../db/testing.js';
 import { BOOTSTRAP_OWNER_ID as owner } from '../../db/ownership.js';
 import { assertQueryMessagesResult, WeiboApiError } from '../../weibo/api.js';
 import { restoreAccount } from '../../weibo/go-session.js';
@@ -73,7 +73,7 @@ test('same-MID recall preserves original author, timestamp and payload in both o
       for (const viaRest of [true, false])
         for (const recallRest of [true, false]) {
           const id = String(++n),
-            original = real(id);
+            original = { ...real(id), media_type: 1, fids: ['996'] };
           const notice = {
             id,
             gid: '7',
@@ -81,10 +81,20 @@ test('same-MID recall preserves original author, timestamp and payload in both o
             type: 344,
             sub_type: sub,
             content: '某人撤回了一条消息',
+            fids: ['notice-only'],
           };
           const saveOriginal = () =>
             viaRest
-              ? pollLatest(db, query(id), config, publisher, group, 'timer', fidQueue, log)
+              ? pollLatest(
+                  db,
+                  new ScriptedWeiboGateway([{ messages: [original] }]),
+                  config,
+                  publisher,
+                  group,
+                  'timer',
+                  fidQueue,
+                  log,
+                )
               : persistPublication(db, publisher, unused, group, fidQueue, { sub_type: 321, info: original });
           const saveRecall = () =>
             recallRest
@@ -127,6 +137,28 @@ test('same-MID recall preserves original author, timestamp and payload in both o
             ],
             ['42', 'Author', 1711111111, 'original body', 1, 0, 321, 'original body'],
           );
+          const params = [group.accountId, '7', id];
+          const assets = await poolOf(db).query(
+            'select asset_type,asset_key from message_assets where (account_id,group_id,message_id)=($1,$2,$3)',
+            params,
+          );
+          assert.deepEqual(assets.rows, [{ asset_type: 'fid', asset_key: '996' }]);
+          const events = await poolOf(db).query(
+            'select source,payload_json::jsonb as payload from alert_events where (account_id,group_id,message_id)=($1,$2,$3)',
+            params,
+          );
+          assert.deepEqual(events.rows, [
+            {
+              source: viaRest ? 'latest-poll' : 'realtime',
+              payload: {
+                content: original.content,
+                senderUid: '42',
+                senderName: 'Author',
+                messageTime: original.time,
+                groupName: group.name,
+              },
+            },
+          ]);
         }
   await pollLatest(
     db,
@@ -194,7 +226,7 @@ test('attachment evidence shared with the normalizer gates direct publication', 
   for (const m of media) {
     assert.equal(
       await persistPublication(db, publisher, unused, group, fidQueue, { sub_type: 321, info: m }),
-      true,
+      'processed',
     );
     const rows = (
       await poolOf(db).query(
@@ -256,7 +288,7 @@ test('a full packet of persistent failures cannot block the next healthy group; 
       }
       await persistPublication(db, publisher, unused, { ...group, id: gid }, fidQueue, e);
       healthy = true;
-      return true;
+      return 'processed';
     },
     () => healthy || Date.now() >= deadline,
     () => {},
@@ -275,7 +307,7 @@ test('a full packet of persistent failures cannot block the next healthy group; 
   ).rows[0];
   assert.equal(await db.webimInbox.defer(account.id, String(held.id), 11), true);
   await poolOf(db).query('update webim_inbox set next_at=0 where id=$1', [held.id]);
-  assert.notEqual((await db.webimInbox.next(account.id, ''))?.id, String(held.id));
+  assert.notEqual((await db.webimInbox.next(account.id))?.id, String(held.id));
   await poolOf(db).query('update webim_inbox set attempts=0 where account_id=$1 and id=$2', [
     account.id,
     held.id,
@@ -299,7 +331,7 @@ test('a full packet of persistent failures cannot block the next healthy group; 
     async (gid, e) => {
       await persistPublication(reopened, publisher, unused, { ...group, id: gid }, fidQueue, e);
       recovered++;
-      return true;
+      return 'processed';
     },
     () => recovered === 256 || Date.now() >= deadline,
     () => {},
@@ -322,15 +354,7 @@ test(
   async (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'collector-0082-'));
     t.after(() => rmSync(dir, { force: true, recursive: true }));
-    const journal = JSON.parse(readFileSync('drizzle-pg/meta/_journal.json', 'utf8')) as {
-      entries: { idx: number; tag: string }[];
-    };
-    journal.entries = journal.entries.filter((x) => x.idx <= 82);
-    mkdirSync(join(dir, 'meta'));
-    writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify(journal));
-    for (const e of journal.entries)
-      symlinkSync(resolve('drizzle-pg', e.tag + '.sql'), join(dir, e.tag + '.sql'));
-    const old = await createTestDatabase({ poolMax: 3, migrationsFolder: dir });
+    const old = await createTestDatabaseThrough(82);
     t.after(() => old.close());
     const seed = poolOf(old);
     const uid = '91001',

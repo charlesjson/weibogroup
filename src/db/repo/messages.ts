@@ -16,10 +16,11 @@ import {
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { alias } from 'drizzle-orm/pg-core';
 import type { ApiQuote } from '../../types.js';
+import { IMAGE_ASSET_TYPES } from '../../weibo/normalizer.js';
 import { compareMessageId } from '../../utils/message-id.js';
 import { presentAsset } from '../../weibo/asset-presentation.js';
 import { classifyMessage, type MessageKind } from '../../weibo/classifier.js';
-import { WEIBO_MESSAGE_TYPES, isRecallNotice } from '../../weibo/message-types.js';
+import { WEIBO_MESSAGE_TYPES, isRecallNotice, recallTargetIds } from '../../weibo/message-types.js';
 import { isIdentityAsset } from '../../weibo/payload-shape.js';
 import { parseQuoteContent } from '../../weibo/quote-parser.js';
 import { normalizeApiQuote } from '../../weibo/quote-tree.js';
@@ -277,23 +278,50 @@ export class MessagesRepo {
     return rows.length;
   }
 
+  /** Evidence for an exact publication, including image attachments added after the row. */
+  async publicationState(accountId: string, groupId: string, messageId: string) {
+    const [row] = await this.db
+      .select({
+        mediaType: messages.mediaType,
+        hasImage: sql<boolean>`exists(select 1 from ${messageAssets}
+        where ${messageAssets.accountId}=${accountId} and ${messageAssets.groupId}=${groupId}
+        and ${messageAssets.messageId}=${messageId} and ${inArray(messageAssets.assetType, IMAGE_ASSET_TYPES)})`,
+      })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.accountId, accountId),
+          eq(messages.groupId, groupId),
+          eq(messages.messageId, messageId),
+          eq(messages.recallPlaceholder, 0),
+        ),
+      );
+    return row;
+  }
+
   async upsertMessage(
     message: StoredMessage,
     insertOnly = false,
-    envelopeRecall = false,
-  ): Promise<{ changed: boolean; inserted: boolean }> {
+    envelopePlaceholder?: boolean,
+  ): Promise<{ changed: boolean; inserted: boolean; placeholder: boolean; firstOriginal: boolean }> {
     const classification: ReturnType<typeof classifyMessage> = classifyMessage(message);
     const isSystem: boolean = message.isSystem ?? classification.isSystem;
     const messageKind: MessageKind = message.messageKind ?? classification.messageKind;
-    const raw = message.rawJson as { template?: unknown; content_template?: unknown } | null;
+    const raw = message.rawJson as { template?: unknown; content_template?: unknown; ids?: unknown } | null;
+    const targets =
+      message.messageType === 331 || message.messageType === WEIBO_MESSAGE_TYPES.RECALL
+        ? recallTargetIds(raw?.ids)
+        : [];
     const placeholder =
-      (envelopeRecall && message.messageType === WEIBO_MESSAGE_TYPES.RECALL) ||
-      isRecallNotice(
-        message.messageType ?? undefined,
-        message.content ?? '',
-        String(raw?.template ?? ''),
-        String(raw?.content_template ?? ''),
-      );
+      envelopePlaceholder ??
+      (targets.length > 0
+        ? targets.includes(message.messageId)
+        : isRecallNotice(
+            message.messageType,
+            message.content ?? '',
+            String(raw?.template ?? ''),
+            String(raw?.content_template ?? ''),
+          ));
     const isRecalled = placeholder || message.isRecalled;
     const effectiveIncomingQuote: SQL<unknown> = sql`CASE
       WHEN ${messages.quote}->>'messageId' IS NOT NULL
@@ -344,10 +372,10 @@ export class MessagesRepo {
         : sql`case when exists(select 1 from ${messageRecalls}
         where ${messageRecalls.accountId}=${message.accountId} and ${messageRecalls.groupId}=${message.groupId}
         and ${messageRecalls.messageId}=${message.messageId}) then 1 else 0 end`,
-      isSystem: isSystem ? 1 : 0,
-      messageKind,
+      isSystem: placeholder || targets.length || isSystem ? 1 : 0,
+      messageKind: placeholder || targets.length ? 'system_notice' : messageKind,
       source: message.source ?? 'unknown',
-      alertEligible: message.alertEligible ? 1 : 0,
+      alertEligible: !placeholder && message.alertEligible ? 1 : 0,
       rawJson: message.rawJson,
       quote: message.quote ?? null,
       insertedAt: nowEpochSql,
@@ -361,15 +389,19 @@ export class MessagesRepo {
           target: [messages.accountId, messages.groupId, messages.messageId],
           set: {
             isRecalled: 1,
-            alertEligible: sql`greatest(${messages.alertEligible},excluded.alert_eligible)`,
             updatedAt: nowEpochSql,
           },
-          setWhere: sql`${messages.isRecalled}=0 OR excluded.alert_eligible>${messages.alertEligible}`,
+          setWhere: sql`${messages.isRecalled}=0`,
         })
         .returning({ inserted: sql<boolean>`xmax=0` });
-      return { changed: rows.length > 0, inserted: rows[0]?.inserted ?? false };
+      return {
+        changed: rows.length > 0,
+        inserted: rows[0]?.inserted ?? false,
+        placeholder,
+        firstOriginal: false,
+      };
     }
-    const result: { inserted: boolean }[] = await insert
+    const result = await insert
       .onConflictDoUpdate({
         target: [messages.accountId, messages.groupId, messages.messageId],
         set: {
@@ -382,6 +414,7 @@ export class MessagesRepo {
           mediaType: sql`excluded.media_type`,
           recallStatus: sql`excluded.recall_status`,
           recallPlaceholder: 0,
+          source: sql`case when ${messages.recallPlaceholder}=1 then excluded.source else ${messages.source} end`,
           isRecalled: sql`greatest(${messages.isRecalled},excluded.is_recalled)`,
           isSystem: sql`excluded.is_system`,
           messageKind: sql`excluded.message_kind`,
@@ -408,11 +441,25 @@ export class MessagesRepo {
           OR excluded.alert_eligible > ${messages.alertEligible})
         `,
       })
-      .returning({ inserted: sql<boolean>`xmax = 0` })
+      // PostgreSQL 16 RETURNING exposes the new row. The scalar subquery
+      // reads the statement snapshot (before this write). Ingest already
+      // holds the group lock, including when both versions share a REST page.
+      .returning({
+        inserted: sql<boolean>`xmax = 0`,
+        firstOriginal: sql<boolean>`case when xmax=0 then true else exists (
+          select 1 from messages prior where prior.account_id=${message.accountId}
+          and prior.group_id=${message.groupId} and prior.message_id=${message.messageId}
+          and prior.recall_placeholder=1) end`,
+      })
       .execute();
 
     const row: (typeof result)[number] = result[0];
-    return { changed: Boolean(row), inserted: Boolean(row?.inserted) };
+    return {
+      changed: Boolean(row),
+      inserted: Boolean(row?.inserted),
+      placeholder,
+      firstOriginal: Boolean(row?.firstOriginal),
+    };
   }
 
   /** Resolve quote evidence through the shared batch repair implementation. */

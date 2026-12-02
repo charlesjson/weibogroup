@@ -184,7 +184,7 @@ test('a failed publication is retried while later events in the same packet stil
       calls.push(String(event.sub_type));
       if (calls.length === 1) throw new Error('temporary database failure');
       if (calls.length === 3) stop = true;
-      return true;
+      return 'processed';
     },
     () => stop,
     () => {},

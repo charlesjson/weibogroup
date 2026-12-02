@@ -4,6 +4,7 @@ import {
   WEIBO_SUB_TYPES,
   type WeiboMessageCategory,
 } from '../types.js';
+import { isMessageId } from '../utils/message-id.js';
 import { asInt, asStr, isRecord } from '../utils/helpers.js';
 import type { WeiboMessage } from './api.js';
 import { assetMetadata } from './asset-presentation.js';
@@ -94,6 +95,10 @@ function hasRecallLanguage(value: string): boolean {
 export function isRecallNotice(type: number | undefined, ...parts: string[]): boolean {
   return type === WEIBO_MESSAGE_TYPES.RECALL && parts.some(hasRecallLanguage);
 }
+export function recallTargetIds(value: unknown): string[] {
+  return [...new Set((Array.isArray(value) ? value : [value]).filter(isMessageId).map(String))];
+}
+
 function hasLifecycleLanguage(value: string): boolean {
   return /(?:加入|退出|离开|移出|禁言|管理员|群主).*(?:群|成员|消息)/u.test(value);
 }

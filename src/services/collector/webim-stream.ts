@@ -1,5 +1,7 @@
 import { isMessageId } from '../../utils/message-id.js';
-import { extractAssets } from '../../weibo/normalizer.js';
+import { WEIBO_MEDIA_TYPES } from '../../types.js';
+import { recallTargetIds } from '../../weibo/message-types.js';
+import { hasPublicationMedia } from '../../weibo/normalizer.js';
 import type { GoSession } from '../../weibo/go-session.js';
 import type { WeiboMessage } from '../../weibo/api.js';
 import { isRecord } from '../../utils/helpers.js';
@@ -52,10 +54,12 @@ export function pushMessage(data: Record<string, unknown>): WeiboMessage | undef
     return undefined;
   const message = { ...info, id: String(info.id), type };
   if (info.media_type !== 0) {
-    if (!extractAssets(String(info.gid), message.id, message, false).length) return undefined;
+    if (!hasPublicationMedia(message)) return undefined;
   } else if (!info.content) return undefined;
   return message;
 }
+
+type PublicationResult = 'processed' | 'refresh' | 'target-missing';
 
 export async function persistPublication(
   db: ChatDatabase,
@@ -64,21 +68,30 @@ export async function persistPublication(
   group: ResolvedGroup,
   fidQueue: FidWorkQueue | undefined,
   data: Record<string, unknown>,
-): Promise<boolean> {
+): Promise<PublicationResult> {
   const info = data.info;
-  if (!isRecord(info)) return false;
+  if (!isRecord(info)) return 'refresh';
   const id = String(info.id ?? '');
-  const recalled =
-    Number(data.sub_type ?? info.type) === 331
-      ? [...new Set((Array.isArray(info.ids) ? info.ids : [info.ids]).filter(isMessageId).map(String))]
-      : [];
+  const recallEvent = Number(data.sub_type ?? info.type) === 331;
+  const recalled = recallEvent ? recallTargetIds(info.ids) : [];
   let message = pushMessage(data);
-  const fromPush = Boolean(message && message.type !== 344);
+  const fromPush = Boolean(message);
   if (!message && !recalled.length && isMessageId(info.id)) {
     // A delayed hint can already be older than the latest page. Read across
     // its exact MID, retaining only the matching row and no range coverage.
+    const stored = await db.messages.publicationState(group.accountId, group.id, id);
+    const expectsImage =
+      info.media_type === WEIBO_MEDIA_TYPES.IMAGE || stored?.mediaType === WEIBO_MEDIA_TYPES.IMAGE;
+    if (stored && (!expectsImage || (stored.mediaType === WEIBO_MEDIA_TYPES.IMAGE && stored.hasImage)))
+      return 'processed';
     const page = await gateway.queryMessages(group.id, (BigInt(id) + 1n).toString(), 2);
     message = page.messages?.find((m) => String(m.id ?? m.mid) === id);
+    if (
+      !message ||
+      ((message.media_type === WEIBO_MEDIA_TYPES.IMAGE || expectsImage) &&
+        !hasPublicationMedia({ ...message, media_type: WEIBO_MEDIA_TYPES.IMAGE }))
+    )
+      return 'target-missing';
   }
   let changes = 0;
   if (message || recalled.length) {
@@ -94,7 +107,12 @@ export async function persistPublication(
       {
         pushOnly: true,
         insertOnly: fromPush,
-        recallPlaceholder: message?.type === 344 && Number(data.sub_type) === 331,
+        recallPlaceholder:
+          fromPush && recallEvent
+            ? recalled.length > 0
+              ? recalled.includes(id)
+              : message?.type === 344
+            : undefined,
       },
     );
     if (result.saved) await publishLatestUpdate(publisher, group, result, 'realtime');
@@ -110,14 +128,14 @@ export async function persistPublication(
         });
     }
   }
-  return Boolean(message || recalled.length);
+  return message || recalled.length ? 'processed' : 'refresh';
 }
 
 export async function consumePush(
   session: GoSession,
   scheduler: LatestScheduler,
   governor: AccountSessionGovernor,
-  apply: (groupId: string, event: Record<string, unknown>) => Promise<boolean>,
+  apply: (groupId: string, event: Record<string, unknown>) => Promise<PublicationResult>,
   shouldStop: () => boolean,
   seen: () => void,
   log: Logger,
@@ -127,23 +145,26 @@ export async function consumePush(
   let finished = false;
   const stopped = () => finished || shouldStop();
   const drain = (async () => {
-    let previous = '';
     while (!stopped()) {
       if (governor.shouldPauseBackgroundWork()) {
         await sleepInterruptibly(250, stopped);
         continue;
       }
       try {
-        const row = await inbox.next(accountId, previous);
+        const row = await inbox.next(accountId);
         if (!row) {
           await sleepInterruptibly(250, stopped);
           continue;
         }
-        previous = row.groupId;
         try {
-          if (!(await apply(row.groupId, row.payload))) {
+          const outcome = await apply(row.groupId, row.payload);
+          if (outcome === 'refresh' || (outcome === 'target-missing' && row.attempts === 0)) {
             if (!scheduler.has(row.groupId)) await scheduler.refreshGroups();
             await scheduler.trigger(row.groupId, 'realtime-hint');
+          }
+          if (outcome === 'target-missing') {
+            await inbox.defer(accountId, row.id, row.attempts, true);
+            continue;
           }
         } catch (error) {
           if (stopped()) break;

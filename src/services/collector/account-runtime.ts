@@ -312,7 +312,7 @@ export async function runAccountWorker(
         async (gid, event) => {
           const tracked = await db.groups.getCollectionGroup(account.id, gid, account.ownerUserId);
           if (workerShouldStop()) throw new Error('Account worker stopped before inbox delivery');
-          if (!tracked?.tracked) return true;
+          if (!tracked?.tracked) return 'processed';
           const group = { accountId: account.id, id: gid, name: tracked.name };
           return persistPublication(db, publisher, repairGateway, group, fidQueue, event);
         },
