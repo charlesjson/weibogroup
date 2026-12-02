@@ -1,5 +1,62 @@
 # Go 采集器复核记录
 
+## 第三轮修复与复核入口
+
+分支为 `admin/go-api-collector`。精确基线为 `04ad2de682a25617fe8a6cdc46d80d601a4118c7`，其直接子提交 **`c2ac975c3319197911ca11b8d693fc4be627be2f`** 包含实现、0085 迁移和回归测试。随后的文档提交记录验收结果。
+
+在基线上运行新增的五项复现时，Go matcher 消费了 MID 20 的撤回正文和时间，MID 22 的作者仍为 NULL，精确补读失败后收件箱为空，MID 23 只有网页链接，持续进入的新行和重启使旧事件得不到处理机会。
+
+| 评审项 | 修复后的持久结果与断言 |
+| --- | --- |
+| P1 · 原文告警 | 同 MID 占位的 `alert_eligible=0`。生产 Go matcher 的 backfill、claim、process 在原文之前运行一次，事务写入原文但尚未提交时又运行一次，两次均读不到可消费的告警。注入回滚后，库中仍只有撤回占位。重开采集连接，并发写入原文、撤回与重复原文后，MID 20 的唯一 outbox 载荷为正文 `original origin_keyword`、作者 `42 / Author`、原发送时间 `1711111111`。先收原文的 MID 21 结果相同。实际 matcher 重启后再次处理，两条 MID 各有且仅有一条 `origin_keyword` 规则命中和一条指向模拟目的地的推送任务，任务正文、作者、时间、关键词均相符。 |
+| P1 · 撤回目标 | 外层 331 的明确目标列表决定事件自己的 MID 是否为占位。数字 `id=22, ids=[22]` 缺少内层类型时，随后 321 原文可补全该行。8 个组合覆盖同 MID、独立事件 MID、两种到达顺序及内层类型缺失或为 344。核对了原文 JSON、作者、原时间、撤回标记、FID 996 和原文告警。独立事件保留自己的撤回正文、事件时间和独立告警。原有 16 组 REST / 推送与 sub_type 组合逐组核对了实际附件与告警的来源和载荷。同页同时含两种版本时也覆盖了两种顺序。 |
+| P1 · 定点重试 | 已有 REST 区间 18–22 但没有 MID 20。模拟精确游标 21 只返回 19，游标 0 只返回 99、100。实际收件箱仍保留同一条目标 20 和退避时间，重复包不会重置它。重新打开连接，只重读 21。持续不可见时退避饱和在 1024 秒，期间没有可消费行。上游随后返回 20，提交正确载荷后才删除收件箱行。再次收到相同提示可从本地精确消息确认，无额外上游请求。无 MID 提示仍触发普通刷新，实际保存了 MID 101。 |
+| P2 · 图片附件 | MID 23 的图片说明含普通网页 URL，精确页暂时为空。随后两次推送同一 FID 后，PG 中只有一条图片原文，原始 JSON 含 `fids=['996']`。附件分别为 `content_url` 和 `fid=996`，只有一份告警和一次群更新。另测已由 REST 归档的说明行，可由迟到的推送补入 FID 997，保留已存正文及告警。其他 MID 的 FID 不能充当本条的附件证据。原有 `voice.fid`、`url_objects`、顶层 FID 三种推送均验证了各自的附件键。 |
+| P2 · 公平调度 | 数据库记录每个群最近获选的时间和上次获选的队列。就绪群轮流取得处理机会。同群两类都就绪时，到期重试和新事件各占每两个群内轮次的一次。回归在每轮投递两个群的新消息，交替重开连接，并让事件 1 持续失败且重新到期。12 轮中两群各获 6 轮，忙群完成新 MID 2、3、4，另三轮处理事件 1。另一群完成 102–107。恢复后继续加入新行，事件 1 在至多四个全局轮次内取得原文并写出正确告警。原有 256 条失败积压、健康群及重启恢复用例也通过。 |
+
+完整断言见 [第三轮采集回归](../src/services/collector/round-three.test.ts)、[原 16 组及满载回归](../src/services/collector/round-two.test.ts) 和 [Go matcher 测试入口](../matcher/collector_fixture_test.go)。目标页、重放与到达顺序由脚本上游控制。专题套件还运行账户 worker、独立 Go 采集进程和本地 HTTP/WebSocket 上游。通知验证截至数据库中的推送任务。
+
+### 0084 升级边界
+
+0085 根据旧行保存的明确目标，校正同 MID 占位、独立事件和撤回标记。旧占位上已经存在的 outbox 转成 `awaiting-original` 并撤销领取。原文抵达时，在消息事务中复用原事件 ID。对于原文已恢复、旧告警仍存无作者撤回正文的可识别情形，迁移从消息行重建载荷。隔离库从实际 0084 模式升级，覆盖已消费和已领取的槽位。最终三个 MID 各有一个正确载荷、一条作者 42 的原文命中和一条正确待推任务，三条旧撤回任务保留为已取消。
+
+历史上已经交给外部渠道或已经送达的通知无法撤回。库内缺少可识别撤回证据时，无法自动重建当时的告警。旧版已经删除的收件箱行也需要再次看到目标 MID 才能恢复。真实账号、运行库、线上自然推送与外部送达均未参与本轮验证。
+
+### 第三轮验证结果
+
+在实现提交 `c2ac975c3319197911ca11b8d693fc4be627be2f` 上，使用两个临时 PostgreSQL 16.14 实例分别复跑专题和全量。采集专题 **27/27**，TypeScript 后端全量 **1196/1196**，两次均无跳过。Go 全模块测试、collectorapi 和 matcher 的竞态测试及 vet、前后端类型检查、完整构建和迁移检查均通过。构建出的独立 matcher 还在一个空测试库上正常启动并退出，库中实际存在 86 条迁移记录和 0085 的两个群调度字段。本轮五项的隔离验收均已完成。
+
+### 隔离复跑
+
+从仓库根目录使用当前分支的锁定依赖。`npm ci` 可在无依赖的检出目录安装它们。下面的命令在 Bash 中启动一个全新 PG16，随机分配本机回环端口，并将测试与子进程的数据库连接都指向该实例。
+
+```bash
+set -euo pipefail
+review_pg=$(docker run -d --rm --tmpfs /var/lib/postgresql/data:rw,size=3g \
+  -p 127.0.0.1::5432 -e POSTGRES_DB=collector_test -e POSTGRES_HOST_AUTH_METHOD=trust \
+  pgvector/pgvector:0.8.5-pg16-bookworm)
+trap 'docker stop "$review_pg" >/dev/null' EXIT
+review_port=$(docker port "$review_pg" 5432/tcp)
+export WEIBO_CHAT_TEST_DATABASE_URL="postgres://postgres@${review_port}/collector_test"
+export WEIBO_CHAT_DB_URL="$WEIBO_CHAT_TEST_DATABASE_URL"
+until docker exec "$review_pg" pg_isready -h 127.0.0.1 -U postgres -d collector_test >/dev/null; do sleep 1; done
+
+node --import tsx --test --test-concurrency=1 \
+  src/services/collector/{round-three,round-two,go-integration,publications,messages}.test.ts
+npm test
+go test -count=1 ./...
+go test -race -count=1 ./collectorapi ./matcher
+go vet ./collectorapi ./matcher
+npm run typecheck
+npm run build:all
+npm run db:check
+
+review_head=$(git rev-parse HEAD)
+review_ref=$(git -C /opt/code/weibogroup rev-parse refs/heads/admin/go-api-collector)
+printf 'workspace %s\nmain ref  %s\n' "$review_head" "$review_ref"
+test "$review_head" = "$review_ref"
+```
+
 ## 第二轮修复
 
 本轮从 `d151274acc7894f371ca837fed35ad7c8d327b4f` 开发，完整实现提交为 **`41fd2c2b736b215a19abf74350470094b433546a`**。首次开发基线仍为 `882ee8388895be28ac9069198bbef397afe664d2`。后续提交仅记录验收结果。
