@@ -5,6 +5,7 @@ import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { Pool } from 'pg';
+import { createClient } from 'redis';
 import { binary, child, database, reference, sandbox, success, testUrl, until } from './support';
 
 test(
@@ -17,6 +18,10 @@ test(
       peer = binary(dir, 'peer', './contracts/support/archive-peer');
     symlinkSync(resolve('public'), join(release, 'public'));
     const inspector = new Pool({ connectionString: testUrl(), max: 1 });
+    const redisUrl = process.env.WEIBO_CHAT_TEST_REDIS_URL;
+    assert.ok(redisUrl, 'set a dedicated Redis URL');
+    const redis = createClient({ url: redisUrl });
+    await redis.connect();
     try {
       const cases = [
         ['exact-first', 'json', true],
@@ -34,6 +39,15 @@ test(
         ['redis-disabled', 'yaml', true],
         ['redis-file', 'json', true],
         ['redis-unset', 'json', true],
+        ['bare-tag', 'yaml', false],
+        ['duplicate-flat', 'yaml', false],
+        ['duplicate-nested', 'yaml', false],
+        ['distinct-flat', 'yaml', true],
+        ['distinct-nested', 'yaml', true],
+        ['redis-binary', 'yaml', true],
+        ['redis-string', 'yaml', true],
+        ['long-s', 'json', false],
+        ['unicode-minus', 'json', true],
       ] as const;
       for (const [name, format, valid] of cases) {
         await t.test(name, async (scenario) => {
@@ -46,17 +60,20 @@ test(
             assert.ok(address && typeof address === 'object');
             const port = address.port;
             await new Promise<void>((ok) => listener.close(() => ok()));
-            const base = { llm: { protocol: 'responses' }, webPort: port };
+            const channel = 'pr2:' + a.name;
+            const enabled = name === 'redis-file' || name === 'redis-string';
+            const subscriberCount = async () => Number((await redis.pubSubNumSub(channel))[channel]);
+            const base = { llm: { protocol: 'responses' }, webPort: port, redisChannel: channel };
             const fields =
               name === 'exact-last'
                 ? { DatabaseUrl: b.url, databaseUrl: a.url }
                 : { databaseUrl: a.url, DatabaseUrl: b.url };
-            const redisUrl = process.env.WEIBO_CHAT_TEST_REDIS_URL;
-            assert.ok(redisUrl, 'set a dedicated Redis URL');
             const jsonFields: Record<string, object> = {
               'zone-lower': { timezone: 'asia/shanghai' },
               'zone-cst': { timezone: 'CST' },
               'zone-factory': { timezone: 'Factory' },
+              'long-s': { timezone: 'CſT' },
+              'unicode-minus': { timezone: '−05:30' },
               'encoded-dots': { publicBaseUrl: 'https://host.invalid/app/%2e/foo/%2E%2e/viewer' },
               'missing-host': { chatUrl: 'http://' },
               'redis-file': { redisUrl },
@@ -68,17 +85,24 @@ test(
               count050: 'queryCount: 050',
               count060: 'queryCount: 060',
               'redis-disabled': 'redisUrl: false',
+              'bare-tag': 'queryCount: ! 050',
+              'duplicate-flat': '1000000: first\n"1000000": second',
+              'distinct-flat': '1000000: first\n"1e+06": second',
+              'duplicate-nested': 'extra: {1000000: first, "1000000": second}',
+              'distinct-nested': 'extra: {1000000: first, "1e+06": second}',
+              'redis-string': 'redisUrl: ' + JSON.stringify(redisUrl),
+              'redis-binary': 'redisUrl: !!binary ' + Buffer.from(redisUrl).toString('base64'),
             };
             const body =
               format === 'json'
                 ? JSON.stringify({ ...base, ...fields, ...jsonFields[name] })
-                : `databaseUrl: ${a.url}\nwebPort: ${port}\nllm: {protocol: responses}\n${yamlFields[name]}\n`;
+                : `databaseUrl: ${a.url}\nwebPort: ${port}\nredisChannel: ${channel}\nllm: {protocol: responses}\n${yamlFields[name]}\n`;
             const file = join(dir, name + '-' + runtime + '.' + format);
             writeFileSync(file, body);
             const env = {
               WEIBO_CHAT_CONFIG: file,
               LOG_LEVEL: 'info',
-              REDIS_URL: name === 'redis-file' ? 'redis://127.0.0.1:1' : redisUrl,
+              REDIS_URL: enabled ? 'redis://127.0.0.1:1' : redisUrl,
             };
             // Neither DB has been connected to since CREATE DATABASE.
             const sessions = async () =>
@@ -119,8 +143,10 @@ test(
                 if (name.startsWith('redis-'))
                   assert.match(
                     proc.stdout(),
-                    name === 'redis-file' ? /"mode":"redis-subscriber\+db-reconcile"/ : /"mode":"db-polling"/,
+                    enabled ? /"mode":"redis-subscriber\+db-reconcile"/ : /"mode":"db-polling"/,
                   );
+                if (name.startsWith('redis-'))
+                  assert.equal(await subscriberCount(), enabled ? 1 : 0, 'actual TS subscriptions');
                 proc.proc.kill('SIGTERM');
               }
               const result = await proc.done;
@@ -178,17 +204,19 @@ test(
                   ['2023-12-31 18:00', '2024-06-30 19:00', -21600, -18000],
                 );
               if (name.startsWith('redis-') && runtime === 'go') {
-                assert.equal(go.redisUrl, name === 'redis-file' ? redisUrl : undefined);
+                assert.equal(go.redisUrl, enabled ? redisUrl : undefined);
                 const subscriber = child(peer, ['subscribe'], dir, env);
                 try {
-                  if (name === 'redis-file') {
+                  if (enabled) {
                     await until(() => subscriber.stdout().includes('subscribed'), 'Go Redis subscription');
+                    assert.equal(await subscriberCount(), 1, 'actual Go subscription');
                     subscriber.proc.kill('SIGTERM');
                     await success(subscriber);
                   } else {
                     const closed = await subscriber.done;
                     assert.equal(closed.code, 1);
                     assert.match(closed.stderr, /redisUrl is not configured/);
+                    assert.equal(await subscriberCount(), 0, 'disabled Go subscription');
                   }
                 } finally {
                   subscriber.proc.kill('SIGKILL');
@@ -200,6 +228,7 @@ test(
         });
       }
     } finally {
+      await redis.quit();
       await inspector.end();
     }
   },

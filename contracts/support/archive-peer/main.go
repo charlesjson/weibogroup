@@ -40,6 +40,38 @@ func writeConfig(out *json.Encoder, cfg workerconfig.Application) error {
 
 func run(ctx context.Context) error {
 	out := json.NewEncoder(os.Stdout)
+	if len(os.Args) > 1 && os.Args[1] == "times" {
+		var cases []struct {
+			Path   string
+			Epochs []int64
+		}
+		if err := json.NewDecoder(os.Stdin).Decode(&cases); err != nil {
+			return err
+		}
+		for _, sample := range cases {
+			cfg, err := workerconfig.LoadApplication(sample.Path)
+			if err != nil {
+				if err := out.Encode(nil); err != nil {
+					return err
+				}
+				continue
+			}
+			rule, err := cfg.Location()
+			if err != nil {
+				return err
+			}
+			var values [][]any
+			for _, epoch := range sample.Epochs {
+				local := time.Unix(epoch, 0).In(rule)
+				_, offset := local.Zone()
+				values = append(values, []any{local.Format("2006-01-02 15:04:05"), offset})
+			}
+			if err := out.Encode([]any{cfg.Timezone, rule.String(), values}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	if len(os.Args) > 1 && os.Args[1] == "configs" {
 		for _, path := range os.Args[2:] {
 			cfg, err := workerconfig.LoadApplication(path)

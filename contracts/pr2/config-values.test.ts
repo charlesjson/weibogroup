@@ -218,3 +218,64 @@ test('only a nonblank file string selects application Redis, regardless of REDIS
   await compare(t, samples, { REDIS_URL: '' });
   await compare(t, samples, { REDIS_URL: 'redis://env.invalid:6380' });
 });
+
+test('released JS mapping key coercion, non-specific tags and binary scalar types survive YAML construction', async (t) => {
+  const cases: [string, string, number | null][] = [
+    ['bare count', 'queryCount: ! 050', null],
+    ['bare decimal', 'queryCount: ! 5e1', null],
+    ['anchor before bare tag', 'value: &n ! 050\nqueryCount: *n', null],
+    ['tag before anchor', 'value: ! &n 050\nqueryCount: *n', null],
+    ['anchor before tag on next line', 'value: &n\n  # separator\n  ! 050\nqueryCount: *n', null],
+    ['verbatim non-specific tag', 'queryCount: !<!> 050', null],
+    ['bare tagged empty', 'queryCount: !', 20],
+    ['tag-looking string', 'profileDir: "! 050"', 20],
+    ['no conversion of quoted key', 'metadata: {050: a, "050": b}', 20],
+    ['duplicate decimal', '1000000: first\n"1000000": second', null],
+    ['distinct decimal', '1000000: first\n"1e+06": second', 20],
+    ['duplicate exponent', 'metadata: {1e6: a, "1000000": b}', null],
+    ['different exponents as text', 'metadata: {1e6: a, "1e6": b}', 20],
+    ['decimal at 1e-6', 'metadata: {0.000001: a, "0.000001": b}', null],
+    ['exponent at 1e-7', 'metadata: {0.0000001: a, "1e-7": b}', null],
+    ['exponent padding differs', 'metadata: {0.0000001: a, "1e-07": b}', 20],
+    ['exponent at 1e21', 'metadata: {1000000000000000000000: a, "1e+21": b}', null],
+    ['large integer rounds to double', 'metadata: {9007199254740993: a, "9007199254740992": b}', null],
+    ['negative zero key', 'metadata: {-0: a, "0": b}', null],
+    ['bare tag key', 'metadata: {! 050: a, "050": b}', null],
+    ['numeric vs bare key', 'metadata: {0x32: a, ! 050: b}', 20],
+    ['alias key', 'k: &k 1000000\nmetadata: {*k: a, "1000000": b}', null],
+    ['boolean key', 'metadata: {true: a, "true": b}', null],
+    [
+      'merged property may be overridden',
+      'defaults: &base {1000000: a}\nmetadata: {<<: *base, "1000000": b}',
+      20,
+    ],
+    [
+      'merged property overridden twice',
+      'defaults: &base {1000000: a}\nmetadata: {<<: *base, "1000000": b, 1e6: c}',
+      null,
+    ],
+    ['typed array key', 'metadata: {!!binary YQ==: a, "97": b}', null],
+    ['typed array key differs from text', 'metadata: {!!binary YQ==: a, "a": b}', 20],
+    ['array key', 'metadata: { [1, 2]: a, "1,2": b}', null],
+    ['object key', 'metadata: { {a: 1}: first, "[object Object]": second}', null],
+    ['binary count', 'queryCount: !!binary NTA=', null],
+    ['malformed binary', 'redisUrl: !!binary "!AA="', null],
+    ['binary not string', 'redisUrl: !!binary cmVkaXM6Ly9maWxlLzA=', 20],
+    ['binary via alias', 'blob: &b !!binary cmVkaXM6Ly9maWxlLzA=\nredisUrl: *b', 20],
+    ['binary in merge', 'base: &b {redisUrl: !!binary cmVkaXM6Ly9maWxlLzA=}\n<<: *b', 20],
+    ['explicit string of base64 text', 'redisUrl: !!str cmVkaXM6Ly9maWxlLzA=', 20],
+  ];
+  await compare(
+    t,
+    cases.map(([name, yaml, want]) => ({
+      name,
+      yaml,
+      check: (v) => {
+        assert.equal(v?.queryCount ?? null, want, name);
+        if (name.startsWith('binary ') && want !== null) assert.equal(v?.redisUrl, undefined, name);
+        if (name.startsWith('explicit string')) assert.equal(v?.redisUrl, 'cmVkaXM6Ly9maWxlLzA=');
+      },
+    })),
+    { REDIS_URL: 'redis://ignored.invalid' },
+  );
+});
