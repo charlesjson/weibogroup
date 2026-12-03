@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode"
 
 	whatwg "github.com/nlnwa/whatwg-url/url"
 	"gopkg.in/yaml.v3"
@@ -49,10 +48,12 @@ func firstNonempty(values ...string) string {
 	return ""
 }
 
-// The released JS String.trim includes BOM and excludes NEL.
-func trimJS(s string) string {
-	return strings.TrimFunc(s, func(r rune) bool { return r == '\uFEFF' || (r != '\u0085' && unicode.IsSpace(r)) })
-}
+// ECMAScript WhiteSpace and LineTerminator, as accepted by the reference
+// runtime. This cutset is independent of the Go toolchain's Unicode tables.
+const jsWhitespace = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005" +
+	"\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+
+func trimJS(s string) string { return strings.Trim(s, jsWhitespace) }
 
 // The TS defaults for these string fields use || rather than ??.
 func selectedString(value any, fallback string) (string, bool) {

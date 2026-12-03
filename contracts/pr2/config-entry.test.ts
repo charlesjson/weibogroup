@@ -56,6 +56,7 @@ test(
         ['str-port', 'yaml', true],
         ['hex-port', 'yaml', true],
         ['hex-no-base', 'yaml', false],
+        ['fractional-listener', 'yaml', false],
         ['db-binary-env', 'yaml', true],
         ['db-binary-unset', 'yaml', false],
         ['db-binary-empty', 'yaml', false],
@@ -121,13 +122,16 @@ test(
               'quoted-port': '"0' + port + '"',
               'str-port': '!!str ' + port,
               'hex-port': '"0x' + port.toString(16) + '"',
+              'fractional-listener': '"' + port + '.5"',
               'hex-no-base': '"0x' + port.toString(16) + '"',
             };
             const body =
               format === 'json'
                 ? JSON.stringify({ ...base, ...fields, ...jsonFields[name] })
                 : `databaseUrl: ${fileDB}\nwebPort: ${portScalar[name] ?? port}\nredisChannel: ${channel}\nllm: {protocol: responses}\n${yamlFields[name] ?? ''}\n` +
-                  (name === 'hex-port' ? 'publicBaseUrl: https://fixture.invalid/\n' : '') +
+                  (name === 'hex-port' || name === 'fractional-listener'
+                    ? 'publicBaseUrl: https://fixture.invalid/\n'
+                    : '') +
                   (name === 'db-invalid-doc-env' ? '---\nwebPort: 1\n' : '');
             const file = join(dir, name + '-' + runtime + '.' + format);
             writeFileSync(file, body);
@@ -200,7 +204,7 @@ test(
               proc.proc.kill('SIGKILL');
             }
             for (const [db, expectedRows] of [
-              [a, valid ? 89 : 0],
+              [a, valid || (name === 'fractional-listener' && runtime === 'ts') ? 89 : 0],
               [b, 0],
             ] as const) {
               const sql = new Pool({ connectionString: db.url, max: 1 });
