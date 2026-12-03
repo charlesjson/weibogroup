@@ -2,6 +2,55 @@
 
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。以下 PR 均为拟议，本次只记录计划。下方既有记录仍对应各自的历史版本。
 
+## 实绩｜PR 1 实施基线与契约（2026-12-03，待独立评审）
+
+实施分支为 `admin/go-backend`。从 `/opt/code/weibogroup` 核实 dev 与 `origin/dev` 同为 `74cfa6b589bf9540557a371e28a1f94a58a97dd7`，已上线采集分支为 `4562a69811a357ccfaeed47022d85ceba522f381`，merge-base 为 `882ee8388895be28ac9069198bbef397afe664d2`，两侧独有提交数为 1 和 13。
+
+| 提交 | 复核范围 |
+| --- | --- |
+| `a8fd9a61911763503a9d450794b9224c6e34cfc2` | 从 dev 合入已放行采集分支，保留其原始提交、0083–0088 SQL、快照、journal 和旧版升级夹具。保留 dev 的 1.0.36 及升级记录。 |
+| **`da46f471bffe73f376f57590b79a790c16fc1c7a`** | 合入计划 `63461affa23b1b834d4ce43b2913f27bba465be8` 后的**实施基线及回退点**。相对已上线 SHA，仅 `package.yml` 和 `task.md` 有差异。 |
+| `53a3dfa2a868627a4b9e12bf433b5e563ef86b03` | 两个 Vue 入口与浏览器测试使用前端 DTO、精确 MID 比较、引用链接、登录回跳及冻结的媒体和扫码数据。 |
+| `5c58bfd3d4783771b7d4dde79441387afe7ef970` | 增加协议、CLI、数据库升级的可执行对照，Viewer 的 Swagger 注册由生产与测试共用。 |
+| **`3c219d1c2dcf2deef21a120597ff8c302b418450`** | 增加旧端纯函数样本，固定扫码夹具时钟。下表的最终候选代码 SHA。此后的本批记录提交仅更新本文。 |
+
+### 契约输入与预期
+
+`contracts/` 的预期在隔离的 4562a698 上采集或由固定的协议断言核实。常规重放只读预期文件。两端均使用合成账号和同组号的归属数据，含同秒、超过 JS 安全整数的相邻 MID。覆盖范围如下。
+
+- **HTTP / OpenAPI**。真实 Fastify 注册回调捕获 291 个 method/path（含 94 个隐式 HEAD），逐项发送匿名请求并对照状态、响应类型及响应体。在 `/api/docs/json` 读取 Swagger 实际输出，核对 53 个公开操作的路径、operationId、状态码和规范摘要，以及整份规范的规范化 SHA-256。14 个指定请求另测浏览器会话与只读 token、跨属主查询/批取/下载、写操作拒绝、空值、排序、旧游标续页、重定向及带 UTF-8 文件名的 CSV 下载字节。影子路由使用独立 PG schema 和导出目录，停用分析执行器、计划调度及 token 访问回写。既有 `auth-boundaries`、`tenant-isolation` 和路由套件继续检验鉴权、PG 故障时的 503/Retry-After 等行为。
+- **WS / Redis**。两个真实回环 WS 对照握手拒绝、ready、带订阅的浏览器窗口与 token 提示帧、跨属主过滤、重连、撤销和关闭码/原因。独立 Redis 上分别以默认与自定义频道交叉检查原始 JSON 发布和实际订阅解码，覆盖三种事件、无效 JSON 与无效任务 ID。
+- **Analysis**。运行构建出的 Go worker，校验 `service.sock`、`worker.sock` 的目录与 socket 权限、旧 proto 字段号、默认值、实际 Submit 拒绝、接收与运行中复用；模型请求由回环服务接住。控制 socket 测 health、semantic status/run/reset、两种导出、错误方法/路径/请求体。打开 CSV、JSON、XLSX 和用户 Markdown ZIP，核对 BOM、公式转义、时区、精确 ID、行/成员/正文、跨属主空集、返回大小和临时文件清理。
+- **配置 / CLI / 升级**。独立进程验证 YAML/JSON 搜索顺序、显式路径和逐键环境覆盖（含 Redis URL 的文件行为）、默认时区、路径和超时。经旧 Go 采集测试传输把真实 CLI 的上游指向回环，测 collector `--once --no-history` 的 0/1/2、verify-range 的 0/1/2/3/130、SIGINT、输出流、报告名及 JSON。用种过账号、Cookie、原消息和大 MID 的 0082 schema 连续迁移两次，对照 89 行账本、最后六条哈希/时间、属主与代际。全量套件另实际执行 `round-six.test.ts` 的 11 条历史路径，包含较早的 0085–0087 和回环投递次数断言。
+- **前端边界**。`frontend/e2e/support/mock-api.ts` 和媒体夹具的 `../../src` 解析到 `frontend/src`。真实扫码路由的六个 HTTP 交换在浏览器重放，拟真 503、重试在途、取消成功及确认先于取消都经过 UI；同一份交换另在真实路由与 PG 上核对返回体、属主 404、被取消后的迟到确认和原 Cookie/刷新 Cookie。原始时间归一为固定时钟。浏览器组合的嵌套引用和旧解析器共用文本，图片、文件、语音、分享卡片 E2E 使用发布版场景的呈现 DTO。
+
+### 隔离实测与复核入口
+
+PG 为 `pgvector/pgvector:0.8.5-pg16-bookworm`（16.14，vector 0.8.5），Redis 为 `redis:7.4-alpine`（7.4.11）。临时容器仅绑定回环，数据库和文件独立于运行中的实例。Node 26.13.1、npm 12.2.3、Go 1.27.4、Playwright 1.60.0、Electron 45.4.1。依赖从本机对应版本的安装目录复制，构建和测试均在本批工作区或临时目录完成。
+
+| 命令或入口 | 4562a698 基线 | 3c219d1 候选 |
+| --- | --- | --- |
+| `npm run build:all` / `npm run db:check` | 通过；89 个迁移，末尾 0088 | 通过；同一迁移树 |
+| `npm test` | 1,229 通过，0 跳过/失败 | 1,231 通过，0 跳过/失败 |
+| 新契约的 `node --import tsx --test --test-concurrency=1 'contracts/*.test.ts'` | 复制同一套重放器与夹具到固定版本临时工作区，6/6 通过 | `npm run test:contracts`，6/6 通过，0 跳过 |
+| 候选整体 `npm run typecheck`；仅客户端验收 | 基线另跑原媒体 16 项及真实扫码浏览器场景取得样本 | 整体 typecheck 通过。归档副本移走根 `src` 后，前端和 E2E 两个 tsconfig 均通过，`npm run build` 产出两个非空 HTML。Playwright 全量 193/193（Chromium，4 workers，0 retry/skip）。Electron 使用独立 user-data-dir，从壳的连接入口打开已构建页面，确认 WebContentsView 中 `.app-shell` 与 `.admin-shell` 均已挂载。 |
+
+前两次使用关闭同步提交等写入优化的临时 PG 时，基线和候选的 `stats-performance.test.ts` 都观测到 20,000 条堆读取，超过原断言的 100 条上限。基线单跑也出现过此结果。切换到镜像默认 PG 参数后两端重新执行全量测试；具体单一参数的因果关系未作判定，默认参数下两端该项均为零条堆读取。开发过程中一次运行跨过正在修改的 package.json，tsx 报 JSON 解析错误；最终结果取自固定代码的独立检出。浏览器初次更换本机端口时发现三个书签断言硬编码 5173，已改为相对 baseURL；一次并发全量出现两个搜索防抖时间断言失败，最终全量无重试通过。
+
+独立评审可从主目录核对分支并查看两个差异范围。
+
+```sh
+git -C /opt/code/weibogroup rev-parse dev admin/go-api-collector admin/go-backend-plan admin/go-backend
+git -C /opt/code/weibogroup diff --stat 4562a698 da46f471
+git -C /opt/code/weibogroup diff da46f471..admin/go-backend
+```
+
+重放时对独立 PG16/pgvector 显式设置 `WEIBO_CHAT_TEST_DATABASE_URL` 和同值的 `WEIBO_CHAT_DB_URL`，并设置 `WEIBO_CHAT_TEST_REDIS_URL` 指向独占 Redis（Pub/Sub 频道跨逻辑库）。在独立检出内运行 `npm run build:all && npm run db:check && npm test && npm run test:contracts`。基线检出只需复制候选 `contracts/` 后按表中 Node 命令重放。客户端在候选归档的独立目录移走根 `src/`，运行 `tsc -p frontend/tsconfig.json --noEmit`、`tsc -p frontend/e2e/tsconfig.json --noEmit`（使用本地 node_modules/.bin）、`npm run build`、`CI=1 npm run test:frontend -- --workers=4 --retries=0`；`node contracts/desktop-smoke.cjs` 使用 desktop 依赖中的 Electron，也可用 `ELECTRON_BIN` 指定 45.4.1。浏览器运行配置屏蔽外部域名，服务与上游夹具均绑定回环，桌面身份和空目录由 HTTP 夹具提供。
+
+本机本轮原始日志位于 `/tmp/wg-pr1-a07/`，基线见 `base-default*.log`、`base-replay.log`，固定候选见 `verified-*.log`。
+
+回退点 da46f471 已在独立检出重建两个 Vue 入口与后台构建物，并重跑迁移检查和原 auth-boundaries。可在该 SHA 接回原别名、扫码测试及 TS 入口。此次未切流量、发布镜像或使用生产数据库；真实账号扫码、运行实例交接留在后续获批批次。
+
 ## 当前已有｜基线与入口
 
 `/opt/code/weibogroup` 的 `dev` 和本计划分支的起点均为 `74cfa6b589bf9540557a371e28a1f94a58a97dd7`。**行为基准是本机已上线的 `admin/go-api-collector@4562a69811a357ccfaeed47022d85ceba522f381`**。共同祖先为 `882ee8388895be28ac9069198bbef397afe664d2`；规划时 `git rev-list --left-right --count dev...admin/go-api-collector` 为 `1 13`。dev 独有提交将 `package.yml:2` 从 1.0.35 升到 1.0.36，并在 `task.md` 记录懒猫升级。除注明 dev 的位置，本文源码和测试锚点均按 **4562a698** 读取，例如 `git show 4562a698:src/services/collector-service.ts | nl -ba`。下文的验收条件均待实施，不以历史记录代替候选版本实测。
