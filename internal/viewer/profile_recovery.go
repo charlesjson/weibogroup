@@ -5,21 +5,18 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
+
 	"io"
-	"log"
+
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
-	"github.com/lib/pq"
 )
 
-// A marker is synced before the old profile is renamed. Its sibling tombstone
-// keeps the released Viewer's naming convention. No credentials are journaled.
+// Read-only compatibility with files written by 8362f3f. New intents live in PG.
 const markerPrefix = ".wg-purge-"
 
 type removal struct {
@@ -42,19 +39,6 @@ func markerFilename(name string) bool {
 	id, ok = strings.CutSuffix(id, ".json")
 	return ok && len(id) == 36 && uuid.Validate(id) == nil
 }
-func isRecoveryPath(name string) bool {
-	if markerFilename(name) {
-		return true
-	}
-	i := strings.LastIndex(name, ".deleting-")
-	if i < 0 {
-		return false
-	}
-	stamp, id, ok := strings.Cut(name[i+len(".deleting-"):], "-")
-	_, err := strconv.ParseInt(stamp, 10, 64)
-	return ok && err == nil && uuid.Validate(id) == nil
-}
-
 func (m removal) marker() string { return markerPrefix + m.ID + ".json" }
 func (m removal) hidden() string {
 	return m.Path + ".deleting-" + strconv.FormatInt(m.Stamp, 10) + "-" + m.ID
@@ -72,29 +56,6 @@ func syncDir(root *os.Root, dir string) error {
 	defer f.Close()
 	return f.Sync()
 }
-func (m removal) save(root *os.Root) error {
-	tmp := m.marker() + ".tmp"
-	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return err
-	}
-	defer root.Remove(tmp)
-	err = json.NewEncoder(f).Encode(m)
-	if err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err = root.Rename(tmp, m.marker()); err != nil {
-		return err
-	}
-	return syncDir(root, ".")
-}
 
 type purgeOutcome string
 
@@ -106,43 +67,29 @@ const (
 
 var pendingProfile = apiError{503, "PROFILE_RECOVERY_PENDING", "Profile recovery is pending; retry the account operation"}
 
-func commitOutcome(err error) purgeOutcome {
-	if err == nil {
-		return committed
+// Only pre-0089 markers use an XID. Record a committed legacy deletion
+// before removing its marker, so a later bare retry cannot delete a replacement.
+func (s *Server) settleLegacyRemoval(ctx context.Context, root *os.Root, m removal) error {
+	var status sql.NullString
+	err := s.db.QueryRowContext(ctx, `select pg_xact_status($1::xid8) from pg_database where datname=current_database() and oid=$2`, m.XID, m.DatabaseOID).Scan(&status)
+	if err != nil {
+		return err
 	}
-	var pg *pq.Error
-	if errors.Is(err, pq.ErrInFailedTransaction) || errors.As(err, &pg) && pg.Severity == "ERROR" && pg.Code.Class() != "08" && pg.Code != "40003" {
-		return aborted
-	}
-	return uncertain
-}
-
-// Never touch the live name for a committed delete. An aborted delete may
-// restore only to an absent name for the original locked account row. xmin
-// prevents attaching a previous owner's data to a replacement row even when
-// account ID, owner and profile path are all reused.
-func (s *Server) settleRemoval(ctx context.Context, root *os.Root, m removal, outcome purgeOutcome) (purgeOutcome, error) {
-	if outcome == committed {
-		return outcome, m.finish(root, true)
-	}
-	err := transaction(ctx, s.db, func(tx *sql.Tx) error {
-		if outcome == uncertain {
-			var status sql.NullString
-			if err := tx.QueryRowContext(ctx, "select pg_xact_status($1::xid8) from pg_database where datname=current_database() and oid=$2", m.XID, m.DatabaseOID).Scan(&status); err != nil {
-				return err
-			}
-			switch purgeOutcome(status.String) {
-			case committed:
-				outcome = committed
-				return m.finish(root, true)
-			case aborted:
-				outcome = aborted
-			default:
-				return pendingProfile
-			}
+	switch purgeOutcome(status.String) {
+	case committed:
+		_, err = s.db.ExecContext(ctx, `insert into viewer_account_purges(operation_id,owner_user_id,account_id,profile_dir,stamp,result,settled)
+                    values($1,$2,$3,$4,$5,'{"ok":true,"profileRemoved":true}',true) on conflict do nothing`, m.ID, m.Owner, m.Account, filepath.Join(root.Name(), m.Path), m.Stamp)
+		if err != nil {
+			return err
 		}
-		var owner, profile, version string
-		err := tx.QueryRowContext(ctx, "select owner_user_id,profile_dir,xmin::text from accounts where account_id=$1 for update", m.Account).Scan(&owner, &profile, &version)
+		return m.finish(root, true)
+	case aborted:
+	default:
+		return pendingProfile
+	}
+	return transaction(ctx, s.db, func(tx *sql.Tx) error {
+		var owner, profile, version, initial string
+		err := tx.QueryRowContext(ctx, "select a.owner_user_id,a.profile_dir,a.xmin::text,i.initial_xmin from accounts a join viewer_account_instances i using(account_id) where account_id=$1 for update of a", m.Account).Scan(&owner, &profile, &version, &initial)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -159,7 +106,7 @@ func (s *Server) settleRemoval(ctx context.Context, root *os.Root, m removal, ou
 		if err != nil {
 			return err
 		}
-		if owner != m.Owner || version != m.RowVersion || live != target {
+		if owner != m.Owner || (version != m.RowVersion && initial != m.RowVersion) || live != target {
 			return pendingProfile
 		}
 		if _, err := root.Lstat(m.Path); !errors.Is(err, os.ErrNotExist) {
@@ -176,7 +123,6 @@ func (s *Server) settleRemoval(ctx context.Context, root *os.Root, m removal, ou
 		}
 		return m.finish(root, false)
 	})
-	return outcome, err
 }
 func (m removal) finish(root *os.Root, discard bool) error {
 	if discard {
@@ -211,10 +157,52 @@ func readRemoval(root *os.Root, name string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, limit+1))
 }
 
+// A damaged pre-upgrade record contains no trustworthy account ID. Its UUID
+// still identifies a staged sibling of a particular profile, if one exists.
+func checkDamagedMarker(root *os.Root, marker, path string) error {
+	if path == "" {
+		return nil
+	}
+	rel, err := filepath.Rel(root.Name(), path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return err
+	}
+	if rel == marker {
+		info, err := root.Lstat(marker)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return pendingProfile
+		}
+	}
+	dir, err := root.Open(filepath.Dir(rel))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		return err
+	}
+	id := strings.TrimSuffix(strings.TrimPrefix(marker, markerPrefix), ".json")
+	for _, name := range names {
+		suffix, ok := strings.CutPrefix(name, filepath.Base(rel)+".deleting-")
+		stamp, candidate, found := strings.Cut(suffix, "-")
+		if _, e := strconv.ParseInt(stamp, 10, 64); ok && found && candidate == id && e == nil {
+			return pendingProfile
+		}
+	}
+	return nil
+}
+
 // Account lifecycle operations retry durable intents after a failed status
 // lookup or a process restart. The root index also locates a committed delete
 // whose account row (and original profile_dir) no longer exists.
-func (s *Server) pendingRemovals(ctx context.Context, owner, id, path string, settle bool) error {
+func (s *Server) pendingLegacyRemovals(ctx context.Context, owner, id, path string, settle bool) error {
 	base, err := filepath.Abs(s.cfg.ProfilesRootDir)
 	if err != nil {
 		return err
@@ -248,12 +236,15 @@ func (s *Server) pendingRemovals(ctx context.Context, owner, id, path string, se
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			if err != nil {
-				return err
-			}
 			var m removal
-			if json.Unmarshal(data, &m) != nil || !m.valid(name) {
-				return fmt.Errorf("invalid profile recovery marker")
+			if err != nil || json.Unmarshal(data, &m) != nil || !m.valid(name) {
+				if err := checkDamagedMarker(root, name, path); err != nil {
+					return err
+				}
+				continue
+			}
+			if path == filepath.Join(base, name) || path == filepath.Join(base, m.hidden()) {
+				return pendingProfile
 			}
 			if !(id == m.Account && owner == m.Owner) && filepath.Join(base, m.Path) != path {
 				continue
@@ -261,7 +252,7 @@ func (s *Server) pendingRemovals(ctx context.Context, owner, id, path string, se
 			if !settle {
 				return pendingProfile
 			}
-			if _, err := s.settleRemoval(ctx, root, m, uncertain); err != nil {
+			if err := s.settleLegacyRemoval(ctx, root, m); err != nil {
 				return pendingProfile
 			}
 		}
@@ -272,16 +263,4 @@ func (s *Server) pendingRemovals(ctx context.Context, owner, id, path string, se
 			return e
 		}
 	}
-}
-
-// After an ambiguous commit the original connection and request context may
-// be unusable. A later retry uses the same marker if PG is unavailable now.
-func (s *Server) completeRemoval(root *os.Root, m removal, outcome purgeOutcome) (purgeOutcome, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	settled, err := s.settleRemoval(ctx, root, m, outcome)
-	if err != nil {
-		log.Printf("profile purge reconciliation pending: %T", err)
-	}
-	return settled, err
 }

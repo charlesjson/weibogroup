@@ -37,11 +37,21 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 	id := r.PathValue("accountId")
 	ctx := r.Context()
 	if r.routeMethod == "GET" {
-		rows, err := s.rows(ctx, `select a.account_id "accountId",a.config_id "configId",a.label,a.profile_dir "profileDir",a.uid,a.screen_name "screenName",a.avatar_url "avatarUrl",a.enabled<>0 enabled,
+		rows, err := s.rows(ctx, `select (select i.instance_id from viewer_account_instances i where i.account_id=a.account_id and exists(select 1 from viewer_account_purges p where p.account_id=a.account_id and p.owner_user_id=a.owner_user_id and p.result is not null)) "purgeConfirmation",a.account_id "accountId",a.config_id "configId",a.label,a.profile_dir "profileDir",a.uid,a.screen_name "screenName",a.avatar_url "avatarUrl",a.enabled<>0 enabled,
  a.archived_at "archivedAt",a.display_order "displayOrder",a.session_status "sessionStatus",
  (select count(*) from groups g where g.account_id=a.account_id) "groupCount",(select coalesce(sum(message_count),0) from group_message_counts c where c.account_id=a.account_id) "messageCount"
  from accounts a where owner_user_id=$1 and case $2::text when 'active' then archived_at is null when 'archived' then archived_at is not null else true end order by display_order nulls last,account_id`, r.owner, r.q.Get("state"))
+		for _, a := range rows {
+			if a["purgeConfirmation"] == nil {
+				delete(a, "purgeConfirmation")
+			}
+		}
 		return object{"accounts": rows}, err
+	}
+	if r.routeMethod == "DELETE" {
+		if result, err := s.previousPurge(r, id); result != nil || err != nil {
+			return result, err
+		}
 	}
 	// Reconcile before taking transaction locks. Recheck under the row/path
 	// lock below in case a competing purge staged its profile in the meantime.
@@ -50,7 +60,7 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 		if key == "" {
 			key = txt(r.body["accountId"])
 		}
-		if err := s.pendingRemovals(ctx, r.owner, key, txt(r.body["profileDir"]), true); err != nil {
+		if err := s.reconcileAccount(ctx, r.owner, key, txt(r.body["profileDir"])); err != nil {
 			return nil, err
 		}
 	}
@@ -138,7 +148,7 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 			if err != nil {
 				return err
 			}
-			if err := s.pendingRemovals(ctx, r.owner, id, txt(acct["profileDir"]), false); err != nil {
+			if err := s.guardPending(ctx, tx, r.owner, id, txt(acct["profileDir"]), ""); err != nil {
 				return err
 			}
 			switch {
@@ -209,13 +219,19 @@ func (s *Server) checkProfile(ctx context.Context, tx *sql.Tx, value, id, owner 
 	if filepath.Dir(path) != root || path == root {
 		return "", apiError{409, "PROFILE_PATH_OUTSIDE_ROOT", "profileDir must be a direct child of profilesRootDir"}
 	}
-	if isRecoveryPath(filepath.Base(path)) {
-		return "", apiError{409, "PROFILE_PATH_CONFLICT", "profileDir is reserved for account recovery"}
-	}
 	if _, err = tx.ExecContext(ctx, "select pg_advisory_xact_lock(hashtext($1))", "weibogroup:profile:"+path); err != nil {
 		return "", err
 	}
-	if err = s.pendingRemovals(ctx, owner, id, path, false); err != nil {
+	// Old-style tombstone names are legal profile names. Reserve only the
+	// actual staged path while this particular operation still owns it.
+	var staged bool
+	if err = tx.QueryRowContext(ctx, `select exists(select 1 from viewer_account_purges where not settled and stamp>0 and profile_dir||'.deleting-'||stamp::text||'-'||operation_id::text=$1)`, path).Scan(&staged); err != nil {
+		return "", err
+	}
+	if staged {
+		return "", apiError{409, "PROFILE_PATH_CONFLICT", "Profile is staged for an account operation"}
+	}
+	if err = s.guardPending(ctx, tx, owner, id, path, ""); err != nil {
 		return "", err
 	}
 	rows, err := tx.QueryContext(ctx, "select profile_dir from accounts where account_id<>$1", id)

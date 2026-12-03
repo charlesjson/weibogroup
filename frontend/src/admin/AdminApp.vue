@@ -441,7 +441,7 @@ async function permanentlyDeleteSelectedAccount(): Promise<void> {
   });
   if (confirmation !== account.accountId) return;
   await runAccountLifecycleAction(async () => {
-    await permanentlyDeleteAccount(account.accountId, true);
+    await permanentlyDeleteAccount(account.accountId, true, account.purgeConfirmation);
     selectedAccountId.value = '';
     await loadAll();
   }, 'admin.ui.accountDeleteFailed');

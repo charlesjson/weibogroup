@@ -286,6 +286,7 @@ export interface ApiAccount {
 }
 
 export interface ManagedApiAccount extends ApiAccount {
+  purgeConfirmation?: string;
   configId: string | null;
   profileDir: string;
 }

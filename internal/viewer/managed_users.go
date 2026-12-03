@@ -33,7 +33,7 @@ func (s *Server) manageUsers(r *request) (any, error) {
 		return nil, apiError{409, "SELF_MANAGEMENT_FORBIDDEN", "Use the normal account controls instead of mutating the current administrator here"}
 	}
 	name, hasName := r.body["username"]
-	if hasName {
+	if hasName && (create || r.routeMethod == "PATCH") {
 		name = normalizeName(txt(name))
 		if !usernamePattern.MatchString(txt(name)) {
 			return nil, apiError{400, "INVALID_USERNAME", "Username format is invalid"}

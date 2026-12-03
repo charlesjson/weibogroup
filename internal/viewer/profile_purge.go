@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -94,41 +95,56 @@ func (s *Server) purge(r *request, id string) (result any, retErr error) {
 	ctx := r.Context()
 	var root *os.Root
 	var name string
-	var intent *removal
-	outcome := aborted
+	m, err := s.startPurge(r, id)
+	if err != nil {
+		return nil, err
+	}
+	var stagedProfile bool
+	defer func() {
+		if root != nil {
+			root.Close()
+		}
+		c, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		state, e := s.settlePurge(c, m.id)
+		if e != nil {
+			log.Printf("profile purge %s reconciliation pending (%T)", m.id, e)
+		}
+		if state == committed {
+			retErr = nil
+		} else if e != nil && retErr != nil {
+			retErr = pendingProfile
+		}
+	}()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		// Release the transaction before recovery; PG_POOL_MAX=1 is supported.
-		_ = tx.Rollback()
-		if root == nil {
-			return
-		}
-		defer root.Close()
-		if intent != nil {
-			state, err := s.completeRemoval(root, *intent, outcome)
-			if state == committed {
-				retErr = nil
-			} else if err != nil {
-				retErr = pendingProfile
-			}
-		}
-	}()
-	var profile, worker, version string
+	defer tx.Rollback()
+	var exists bool
+	if err = tx.QueryRowContext(ctx, "select true from viewer_account_purges where operation_id=$1 and result is null for update", m.id).Scan(&exists); err != nil {
+		return nil, pendingProfile
+	}
+	var profile, worker, instance string
 	var archived sql.NullInt64
-	err = tx.QueryRowContext(ctx, "select profile_dir,coalesce(nullif(config_id,''),account_id),archived_at,xmin::text from accounts where account_id=$1 and owner_user_id=$2 for update", id, r.owner).Scan(&profile, &worker, &archived, &version)
+	err = tx.QueryRowContext(ctx, "select a.profile_dir,coalesce(nullif(a.config_id,''),a.account_id),a.archived_at,i.instance_id from accounts a join viewer_account_instances i using(account_id) where a.account_id=$1 and a.owner_user_id=$2 for update of a", id, r.owner).Scan(&profile, &worker, &archived, &instance)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, accountMissing
 	}
 	if err != nil {
 		return nil, err
 	}
+	abs, err := filepath.Abs(profile)
+	if err != nil {
+		return nil, err
+	}
+	if instance != m.instance || abs != m.profile {
+		return nil, apiError{409, "ACCOUNT_INSTANCE_CHANGED", "Reload the archived account and confirm its deletion again"}
+	}
 	if !archived.Valid {
 		return nil, apiError{409, "ACCOUNT_NOT_ARCHIVED", "Archive the account before permanent deletion"}
 	}
-	if err = s.pendingRemovals(ctx, r.owner, id, profile, false); err != nil {
+	if err = s.guardPending(ctx, tx, r.owner, id, profile, m.id); err != nil {
 		return nil, err
 	}
 	var busy bool
@@ -145,7 +161,7 @@ func (s *Server) purge(r *request, id string) (result any, retErr error) {
 		}
 		return nil, err
 	}
-	if r.q.Get("deleteProfile") != "0" {
+	if m.stamp != 0 {
 		root, name, err = s.profileRoot(profile)
 		if err != nil {
 			return nil, err
@@ -170,19 +186,10 @@ func (s *Server) purge(r *request, id string) (result any, retErr error) {
 				}
 			}
 			if err == nil {
-				var xid string
-				var databaseOID uint32
-				if err = tx.QueryRowContext(ctx, "select pg_current_xact_id()::text,oid from pg_database where datname=current_database()").Scan(&xid, &databaseOID); err != nil {
+				if err = root.Rename(name, m.hidden(name)); err != nil {
 					return nil, err
 				}
-				m := removal{ID: uuid.NewString(), XID: xid, DatabaseOID: databaseOID, RowVersion: version, Account: id, Owner: r.owner, Path: name, Stamp: time.Now().UnixMilli()}
-				if err = m.save(root); err != nil {
-					return nil, err
-				}
-				intent = &m
-				if err = root.Rename(name, m.hidden()); err != nil {
-					return nil, err
-				}
+				stagedProfile = true
 				if err = syncDir(root, filepath.Dir(name)); err != nil {
 					return nil, err
 				}
@@ -206,10 +213,11 @@ func (s *Server) purge(r *request, id string) (result any, retErr error) {
 	if err = purgeAccountReferences(ctx, tx, id, worker, r.owner); err != nil {
 		return nil, err
 	}
-	result = object{"ok": true, "profileRemoved": intent != nil, "result": object{"accountId": id, "deleted": counts}}
-	err = tx.Commit()
-	outcome = commitOutcome(err)
-	return result, err
+	result = object{"ok": true, "profileRemoved": stagedProfile, "result": object{"accountId": id, "deleted": counts}}
+	if _, err = tx.ExecContext(ctx, "update viewer_account_purges set result=$2 where operation_id=$1", m.id, string(jsonBytes(result))); err != nil {
+		return nil, err
+	}
+	return result, tx.Commit()
 }
 
 func purgeAccountReferences(ctx context.Context, tx *sql.Tx, id, worker, owner string) error {

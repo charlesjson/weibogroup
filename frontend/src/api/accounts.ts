@@ -32,9 +32,16 @@ export async function restoreAccount(accountId: string): Promise<void> {
   await fetchJson(`/api/admin/accounts/${encodeURIComponent(accountId)}/restore`, { method: 'POST' });
 }
 
-export async function permanentlyDeleteAccount(accountId: string, deleteProfile = true): Promise<void> {
+export async function permanentlyDeleteAccount(
+  accountId: string,
+  deleteProfile = true,
+  confirmation?: string,
+): Promise<void> {
   const params: URLSearchParams = new URLSearchParams({ deleteProfile: deleteProfile ? '1' : '0' });
-  await fetchJson(`/api/admin/accounts/${encodeURIComponent(accountId)}?${params}`, { method: 'DELETE' });
+  await fetchJson(`/api/admin/accounts/${encodeURIComponent(accountId)}?${params}`, {
+    method: 'DELETE',
+    headers: confirmation ? { 'If-Match': JSON.stringify(confirmation) } : undefined,
+  });
 }
 
 export async function requestProfileSync(accountId: string, groupId: string): Promise<void> {
