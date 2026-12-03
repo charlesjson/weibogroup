@@ -1,7 +1,7 @@
 package workerconfig
 
 import (
-	_ "embed"
+	"embed"
 	"errors"
 	"regexp"
 	"strconv"
@@ -10,12 +10,15 @@ import (
 	_ "time/tzdata"
 )
 
-// ICU matches registered zone names case-insensitively. Keep the spelling
-// from the config on Application, and resolve rules using Go's IANA data.
+// Each row is an Intl-accepted name, optionally followed by a tab and its
+// resolved IANA rules. The original spelling remains on Application.
 //
-//go:generate sh -c "unzip -Z1 $GOROOT/lib/time/zoneinfo.zip | LC_ALL=C sort > zone-names.txt"
+//go:generate node ../../scripts/generate-intl-zones.mjs
 //go:embed zone-names.txt
 var zoneNames string
+
+//go:embed icu-zones/SystemV/*
+var supplementalZones embed.FS
 
 var fixedOffset = regexp.MustCompile(`^([+-])([0-9]{2})(?::?([0-9]{2}))?$`)
 
@@ -32,10 +35,20 @@ func (cfg Application) Location() (*time.Location, error) {
 			return time.FixedZone(name, seconds), nil
 		}
 	}
-	for canonical := range strings.Lines(zoneNames) {
-		canonical = strings.TrimSpace(canonical)
-		if strings.EqualFold(canonical, name) {
-			return time.LoadLocation(canonical)
+	for line := range strings.Lines(zoneNames) {
+		id, rule, mapped := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		if strings.EqualFold(id, name) {
+			if !mapped {
+				rule = id
+			}
+			if strings.HasPrefix(rule, "SystemV/") {
+				data, err := supplementalZones.ReadFile("icu-zones/" + rule)
+				if err != nil {
+					return nil, err
+				}
+				return time.LoadLocationFromTZData(rule, data)
+			}
+			return time.LoadLocation(rule)
 		}
 	}
 	return nil, errors.New("invalid timezone")

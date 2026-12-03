@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode"
 
 	whatwg "github.com/nlnwa/whatwg-url/url"
 	"gopkg.in/yaml.v3"
@@ -80,7 +81,6 @@ func LoadApplication(path string) (Application, error) {
 		"realtimeConnectTimeoutMs": &cfg.RealtimeConnectTimeoutMS,
 		"historyScrollPages":       &cfg.HistoryScrollPages,
 		"queryCount":               &cfg.QueryCount,
-		"redisUrl":                 &cfg.RedisURL,
 		"redisChannel":             &cfg.RedisChannel,
 		"redisConnectTimeoutMs":    &cfg.RedisConnectTimeoutMS,
 	}
@@ -125,7 +125,10 @@ func LoadApplication(path string) (Application, error) {
 	if err != nil {
 		return cfg, err
 	}
-	if strings.TrimSpace(cfg.RedisURL) == "" {
+	cfg.RedisURL, _ = doc["redisUrl"].(string)
+	// ECMAScript trim includes BOM but excludes NEL. Keep the original
+	// nonblank string, as loadConfig does, and never substitute REDIS_URL.
+	if strings.TrimFunc(cfg.RedisURL, func(r rune) bool { return r == '\uFEFF' || (r != '\u0085' && unicode.IsSpace(r)) }) == "" {
 		cfg.RedisURL = ""
 	}
 	if strings.TrimSpace(cfg.RedisChannel) == "" {
@@ -169,11 +172,16 @@ func applicationDocument(explicit string) (map[string]any, error) {
 			err = json.Unmarshal(data, &doc)
 		} else {
 			dec := yaml.NewDecoder(bytes.NewReader(data))
-			err = dec.Decode(&doc)
+			var root yaml.Node
+			err = dec.Decode(&root)
 			if err == nil {
 				var extra yaml.Node
 				if dec.Decode(&extra) != io.EOF {
 					return nil, errors.New("expected one YAML document")
+				}
+				err = resolveApplicationNumbers(&root)
+				if err == nil {
+					err = root.Decode(&doc)
 				}
 			}
 		}
