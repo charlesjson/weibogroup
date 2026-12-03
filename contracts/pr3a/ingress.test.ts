@@ -52,13 +52,17 @@ test('one confirmed client hop reaches legacy login auditing and Redis rate acco
   assert.ok(address && typeof address === 'object');
   const gateway = 'http://127.0.0.1:' + address.port;
   const hosts = [prefix + '2', prefix + '3'];
-  const key = (ip: string) =>
-    'weibogroup:auth-limit:' +
-    createHash('sha256')
-      .update('login:ip:' + ip)
-      .digest('hex');
+  const key = (logicalKey: string) =>
+    'weibogroup:auth-limit:' + createHash('sha256').update(logicalKey).digest('hex');
   const login = async (base: string, ip: string, tag: string, expectedIP: string) => {
-    const before = Number(await redis.get(key(expectedIP)));
+    const ipKey = key('login:ip:' + expectedIP);
+    const userKey = key('login:user:' + expectedIP + ':reader');
+    const otherUserKey = key('login:user:' + expectedIP + ':other-reader');
+    const before = Number(await redis.get(ipKey));
+    // Successful logins clear the matching username/IP bucket. Start both
+    // synthetic buckets at one prior attempt to make that reset observable.
+    await redis.set(userKey, '1', { EX: 60 });
+    await redis.set(otherUserKey, '1', { EX: 60 });
     const status = await new Promise<number>((resolve, reject) => {
       const req = http.request(
         base + '/api/auth/login',
@@ -83,7 +87,9 @@ test('one confirmed client hop reaches legacy login auditing and Redis rate acco
       )
     ).rows;
     assert.deepEqual(audit, [{ ip_address: expectedIP }], tag);
-    assert.equal(Number(await redis.get(key(expectedIP))), before + 1, tag + ' rate key');
+    assert.equal(Number(await redis.get(ipKey)), before + 1, tag + ' rate key');
+    assert.equal(await redis.get(userKey), null, tag + ' resets this username/IP');
+    assert.equal(await redis.get(otherUserKey), '1', tag + ' preserves the other username/IP');
   };
   try {
     for (const mode of ['direct', 'legacy', 'messages', 'untrusted'] as const) {
