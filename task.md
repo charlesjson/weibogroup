@@ -2,6 +2,47 @@
 
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。下文保留获批计划及其逐批实绩。下方既有记录仍对应各自的历史版本。
 
+## 3a 分号查询、Unicode 游标与 JSON BOM 复验（2026-12-04，待原评审复核）
+
+起点为 `c3f4191221542e50d82ef413054164ce1af82945`，实现为 `1c9326c52b40493eb093ac2895fd0ea3eb431591`，完整验收代码为 `bba0f45c977e629defaa0b2bca36628873fe02ca`。对照使用上线 `4562a69811a357ccfaeed47022d85ceba522f381` 实际启动的 Viewer 和它签发的 api:read token。两端查询各自的隔离 PG 克隆。全旧和混合模式把未选的消息路由转给同一个旧 Viewer。
+
+| 项目 | 正常 HTTP 对照 | 修复前的实测 |
+| --- | --- | --- |
+| 分号查询 | 在旧端直达、Go 全旧转发、混合转发（Go 仅接 directory）和原生 Go 四条路径分别发送字面 `alpha;beta` 与编码 `alpha%3Bbeta`。逐一比较状态、完整 JSON、适用响应头和响应字节数，包括账号/群、limit=1、搜索元数据、分页和续页游标。own/shared 的两种拼写均返回 200、空数组、lexical 和空游标。first/empty 的首尾两页按序返回 MID 1002、1001，命中高亮为 alpha;beta。另有同群无关 MID 1003 和另一群匹配 MID 9999 检查筛选边界。 | c3f4191 在全旧、混合和原生 Go 都丢失字面分号所在的 q 字段。空页得到 MID 4，有命中时首条变为 1003，search 均为 null。编码版本正常。b973b77 的全旧和混合转发两种拼写均与旧端相同。 |
+| 目录游标 | 在同一属主、账号下设置两个含目标字符的群名。逐项解码两端的真实首屏游标，对照固定旧端键值，再分别携旧游标访问 Go、携 Go 游标访问旧端。ΟΣ → ος，ʰΣ（U+02B0、U+03A3）→ ʰσ，𐵐（U+10D50）→ 𐵰（U+10D70）。这六次跨端续页均为 200，完整两页的群 ID 为 empty、shared，末页游标为 null。 | c3f4191 的 ΟΣ 继续通过。另两例分别生成 ʰς 和未转换的 U+10D50，旧→Go 及 Go→旧均为 400。 |
+| 批查正文 BOM（另列既有差异） | 经真实 /api/v1/users/batch 发送 UTF-8 字节。普通 application/json 和带 charset 的大小写变体下，普通 JSON 与单个起始 EF BB BF 前缀均 200。相同凭据只看到 own，other 仍在 missingUids。BOM 处在合法 UID 字符串内时保留其原值。裸空正文保留 EMPTY_JSON_BODY，只有 BOM、两个 BOM、空格后 BOM、坏 JSON 和 BOM 后坏 JSON 均为原 400 错误体。匿名发送坏正文仍先得到 401。 | b973b77 和 c3f4191 对标准 application/json 的合法 BOM 正文均实际返回 400 / FST_ERR_CTP_INVALID_JSON_BODY。c3f4191 已接受普通大小写媒体类型，仍拒绝其 BOM 正文。 |
+
+**实现与数据来源。** Fastify 把分号视为查询数据。Go 在转发请求副本进入标准 ReverseProxy 清洗前把字面分号编码为 %3B，原生查询使用同一解释。既有的无效转义处理、可信入口 IP 清单和转发头重写仍由原路径执行。JSON 读取先检查授权、媒体类型、长度和裸空正文，再按旧端 secure-json-parse 的行为仅剥去开头的一份 UTF-8 BOM。
+
+群名筛选继续使用 PG 的 ILIKE。游标绑定的目录键使用编入 Go 的 Unicode 17.0 表。生成器固定 Node 26.13.1、ICU 78.3 和 Unicode 17.0，从该运行时的 String.prototype.toLowerCase 枚举单标量映射及多码点展开，并提取 Cased 和 Case_Ignorable 属性。Final_Sigma 同时考察前后文，先跳过 Case_Ignorable，包括同时具有 Cased 属性的字符。运行时无需 Node 或主机 Unicode 表。生成说明在 `scripts/generate-js-lowercase.mjs`，数据许可见 `scripts/icu/LICENSE`。
+
+独立的旧 Node 预期对全部 1,112,064 个 Unicode 标量逐一调用完整字符串的 toLowerCase，覆盖单字符和四种前后文。Go 用同一输入独立转换并检验固定 SHA-256 `b058bd52116ee5385f7ed6fbf13ed3b0f35acae1cee709a9f5d670e2498bff50`。离线重生成的表文件摘要为 `a99424404fa3135e20b1d9ff00fafec97b0092d639ff501fe94a5939ff0d1d50`，与提交内容相同。
+
+**独立复跑。** 沿用下节的回环 PG16.14/pgvector 0.8.5、Redis 7.4.11、对应测试环境变量、Playwright Chromium 和固定 Git 历史。普通与 race 先后运行，端口 53141 留给已有监听移交用例。计划专题的专用 PG 开启 jsonlog、logging_collector 与 auto_explain，具体选项见下节。
+
+```sh
+git -C /opt/code/weibogroup diff c3f4191..admin/go-backend
+go generate ./internal/jsvalue && git diff --exit-code -- internal/jsvalue/lowercase_tables.go
+go test -count=1 ./internal/jsvalue
+npm run build:viewer:go
+node --import tsx --test contracts/pr3a/edges.test.ts
+npm run test:pr3a && npm run test:pr3a:plans
+GOFLAGS=-race npm run test:pr3a && npm run test:pr3a:plans
+npm run build:all && npm run typecheck && npm run db:check
+npm run test:contracts && npm run test:pr2 && GOFLAGS=-race npm run test:pr2
+node --import tsx --test --test-concurrency=1 src/db/short-text-search.test.ts src/db/search-boolean-performance.test.ts src/db/search-pagination.test.ts
+go build ./... && go vet ./... && go test -count=1 ./... && go test -race -count=1 ./...
+npm test
+```
+
+负对照可独立检出 c3f4191，构建 `go build -o /tmp/viewer-before ./cmd/weibogroup-viewer`，然后回到候选工作区运行 `WEIBO_CHAT_TEST_VIEWER_BIN=/tmp/viewer-before node --import tsx --test contracts/pr3a/edges.test.ts`。同一套 31 个测试节点在该版本 18 过、13 个按预期失败（含父用例）。Go 全旧切回继续用 `-groups legacy -legacy-url <回环旧端>`，可信前置代理按原先的 `-trusted-ingress` 精确 IP 配置。3a 整批回退点为 `b72686e9b39df49bd6ec376ce52bc040a5fdaeaf`。
+
+**实测结果。** 3a 普通与 race 各 **63/63**，均保留上轮 159 组逐响应比较和新增的分号、游标、BOM 专项。可信入口、全旧和混合模式下的登录 IP 审计、Redis IP 计数和用户名/IP 桶重置、双属主访问边界、Chromium、WS、切回及小数端口对照均通过。实际查询计划普通与 race 各 **9/9**，PG 短词、布尔搜索与分页 **20/20**。另外复用了原评审的 20,000 条消息、200 条发送者资料四页夹具，按群和属主全域的两端完整响应均对齐，MID 顺序为 20000、15000、10000、5000。该数据上旧端全域 relevance 访问 40,010 条消息行，Go 访问 4 行，扩展对照 **9/9**。
+
+第一阶段冻结契约 **7/7**，PR 2 普通与 race 各 **61/61**，全量后端 **1,231/1,231**，这些 Node 套件均零跳过。build:all、build:viewer:go、类型检查、89 项迁移元数据和 Go build/vet 均通过。Go 单测普通与 race 各 **38 过、4 个既有条件夹具跳过、0 失败**。下节记录的 worker 退出后瞬时剩余 PG 会话，以及旧 TS 采集命令等待期间的 504，此轮对应测试均通过。两次历史失败的精确触发时序仍未确定。
+
+验证仅在独立回环服务和合成数据上执行，3b 等原评审放行。原始记录在 `/tmp/wg-3a-r2/`。正常回放见 `final-pr3a.log`、`final-pr3a-race.log`、`final-plans*.log`、`full-pages.log` 和 `full.log`，负对照见 `final-before.log`、`final-b973.log`。Unicode 重生成结果见 `regenerate.log` 和 Go 单测 JSON 日志。
+
 ## 3a 独立评审修复（2026-12-04，待原评审复核）
 
 本轮起点为 `b973b777a05463539ff6df78264950600756b92c`，上线 TS 对照为 `4562a69811a357ccfaeed47022d85ceba522f381`，3a 整批回退点为已放行的 `b72686e9b39df49bd6ec376ce52bc040a5fdaeaf`。Go 修复在 `107066a`，HTTP 与 PG 计划验收在 `f4fecb5`，短词与代理边界补验在 `204bc61`、`267b523`，最终验收代码为 `84c68f526ef0b6e945cd76d54bb3a397154555a5`。原 41 个方法入口和路由组归属见下一节。此次调整了纯词法查询的选择条件和 Go 到旧端的转发方式。
