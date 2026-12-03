@@ -161,17 +161,7 @@ func (s *Server) messages(r *request) (any, error) {
 
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/timeline"):
-		format := "YYYY-MM-DD"
-		switch get("period") {
-		case "weekly":
-			format = `IYYY-"W"IW`
-		case "monthly":
-			format = "YYYY-MM"
-		}
-		tz := f.args.add(s.cfg.Timezone)
-		query := "select label,count(*) count from(select to_char(to_timestamp(m.message_time) at time zone " + tz + ",'" + format + "') label," + f.score + " score" + messageFrom + " where " + f.where + ") t where label is not null group by label order by label"
-		rows, err := s.rows(r.Context(), query, f.args...)
-		return object{"buckets": rows}, err
+		return s.buckets(r, f)
 	case strings.HasSuffix(r.URL.Path, "/jump"):
 		var id string
 		err := s.db.QueryRowContext(r.Context(), "select m.message_id"+messageFrom+" where "+f.where+" order by "+orderMID+" limit 1", f.args...).Scan(&id)
@@ -345,4 +335,18 @@ func validPosition(p object, ranked bool) bool {
 		return !hasModel
 	}
 	return (mode == "semantic" || mode == "hybrid") && txt(model) != ""
+}
+
+func (s *Server) buckets(r *request, f selection) (any, error) {
+	format := "YYYY-MM-DD"
+	switch r.q.Get("period") {
+	case "weekly":
+		format = `IYYY-"W"IW`
+	case "monthly":
+		format = "YYYY-MM"
+	}
+	tz := f.args.add(s.cfg.Timezone)
+	query := "select label,count(*) count from(select to_char(to_timestamp(m.message_time) at time zone " + tz + ",'" + format + "') label," + f.score + " score" + messageFrom + " where " + f.where + ") t where label is not null group by label order by label"
+	rows, err := s.rows(r.Context(), query, f.args...)
+	return object{"buckets": rows}, err
 }

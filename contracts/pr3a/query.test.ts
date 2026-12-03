@@ -471,6 +471,25 @@ test(
         await pair('/api/ui/messages?accountId=own&limit=0x2', own.session);
         await pair('/api/v1/messages?groupId=shared&sort=relevance&q=%20', read, 400);
       });
+      await t.test(
+        'aggregate reads use the caller’s data and preserve literal versus expression filters',
+        async () => {
+          for (const prefix of ['/api/ui', '/api/v1']) {
+            const credential = prefix.endsWith('ui') ? own.session : read;
+            for (const p of [
+              '/analytics/stats',
+              '/analytics/user-messages?accountId=first&limit=1',
+              '/analytics/user-messages' + group + '&from=2023-11-14&to=2023-11-15',
+              '/analytics/user-messages?accountId=other',
+              '/analytics/keyword-stats' + group + '&keyword=alpha',
+              '/analytics/keyword-stats' + group + '&keyword=alpha%20OR%20reply&period=weekly',
+            ]) {
+              await pair(prefix + p, credential);
+            }
+            await pair(prefix + '/analytics/keyword-stats?keyword=%20', credential, 400);
+          }
+        },
+      );
       await t.test('unread snapshot cursor remains owner-bound and read-only', async () => {
         const p = '/api/v1/accounts/own/groups/shared/unread-messages?limit=1';
         let a = await call(ts.base, p, read),
@@ -485,6 +504,8 @@ test(
           assert.deepEqual({ ...b.body, nextCursor: null }, { ...a.body, nextCursor: null });
           ids.push(...b.body.messages.map((v: Data) => v.messageId));
           if (!ac) break;
+          assert.equal((await call(ts.base, p + '&cursor=' + bc, read)).status, 409);
+          assert.equal((await call(go.base, p + '&cursor=' + ac, read)).status, 409);
           assert.equal((await call(go.base, p + '&cursor=' + bc, other)).status, 409);
           a = await call(ts.base, p + '&cursor=' + ac, read);
           b = await call(go.base, p + '&cursor=' + bc, read);

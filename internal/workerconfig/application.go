@@ -20,6 +20,7 @@ import (
 // Application is the shared configuration of the archive viewer and collector.
 // Load continues to implement the distinct file/env/LazyCat rules of the three existing workers.
 type Application struct {
+	ViewerListenPort string `json:"-" yaml:"-"`
 	// Only used to keep configured vector queries on their existing handler until 3d.
 	ViewerSemanticEnabled bool   `json:"-" yaml:"-"`
 	ViewerEmbeddingModel  string `json:"-" yaml:"-"`
@@ -212,6 +213,12 @@ func loadApplication(path string, viewer bool) (Application, error) {
 	cfg.WebPort, portText, err = listenPort(doc["webPort"], viewer)
 	if err != nil {
 		return cfg, err
+	}
+	if viewer {
+		cfg.ViewerListenPort = strconv.Itoa(cfg.WebPort)
+		if cfg.WebPort == 0 {
+			cfg.ViewerListenPort = portText
+		}
 	}
 	public := firstNonempty(os.Getenv("WEIBOGROUP_PUBLIC_BASE_URL"), cfg.PublicBaseURL, "http://localhost:"+portText)
 	cfg.PublicBaseURL, err = normalizePublicURL(public)

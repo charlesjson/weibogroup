@@ -107,6 +107,9 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, public, docs 
 			s.route("directory", "GET", p+path, fn)
 		}
 		s.route("directory", "POST", p+"/users/batch", s.users)
+		for _, path := range []string{"/analytics/stats", "/analytics/user-messages", "/analytics/keyword-stats"} {
+			s.route("messages", "GET", p+path, s.analytics)
+		}
 		for _, path := range []string{"/messages", "/messages/window", "/messages/context", "/messages/jump", "/messages/timeline"} {
 			s.route("messages", "GET", p+path, s.messages)
 		}

@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"strconv"
 	"syscall"
 	"time"
 
@@ -69,14 +68,11 @@ func run(ctx context.Context) error {
 		defer db.SQL.Close()
 		pool = db.SQL
 	}
-	if cfg.WebPort == 0 {
-		return errors.New("listen: invalid fractional TCP port")
-	}
 	handler, err := viewer.New(pool, cfg, *groups, *legacy, *public, *docs, *shadow)
 	if err != nil {
 		return err
 	}
-	listener, err := net.Listen("tcp", net.JoinHostPort(*host, strconv.Itoa(cfg.WebPort)))
+	listener, err := net.Listen("tcp", net.JoinHostPort(*host, cfg.ViewerListenPort))
 	if err != nil {
 		return err
 	}

@@ -64,10 +64,18 @@ test('Go and released Viewer agree on configuration failure versus late listener
               );
             }
             const migrated = scalar === 'tagged' || explicit;
-            assert.equal((await sessions(a.name)) > 0, migrated);
-            assert.equal(await sessions(b.name), 0);
-            assert.equal(await ledger(a.url), migrated ? 89 : 0);
-            assert.equal(await ledger(b.url), 0);
+            const aConnections = await sessions(a.name),
+              bConnections = await sessions(b.name);
+            const aRows = await ledger(a.url),
+              bRows = await ledger(b.url);
+            assert.equal(aConnections > 0, migrated);
+            assert.equal(bConnections, 0);
+            assert.equal(aRows, migrated ? 89 : 0);
+            assert.equal(bRows, 0);
+            st.diagnostic(
+              `exit=${result.code} sessions A/B=${aConnections}/${bConnections} ledger A/B=${aRows}/${bRows}`,
+            );
+            if (kind === 'go' && scalar !== 'tagged' && explicit) assert.match(result.stderr, /listen tcp/);
             writeFileSync(file, yaml(String(port)));
             for (const next of kind === 'go' ? (['go', 'ts'] as const) : (['ts'] as const)) {
               const p = launch(next, file, root);
