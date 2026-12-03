@@ -72,7 +72,8 @@ test(
   async (t) => {
     const dir = sandbox(t, 'pr2-storage-'),
       deployed = reference(dir, '4562a69811a357ccfaeed47022d85ceba522f381'),
-      early = reference(dir, '74cfa6b589bf9540557a371e28a1f94a58a97dd7');
+      early = reference(dir, '74cfa6b589bf9540557a371e28a1f94a58a97dd7'),
+      rollback = reference(dir, '48f8c4fc29e80749e0ba5139851436f7cf6471ec');
     const migrate = binary(dir, 'migrate', './cmd/weibogroup-migrate'),
       peer = binary(dir, 'peer', './contracts/support/archive-peer');
     const ts = (url: string, script = openTS, cwd = process.cwd()) =>
@@ -106,9 +107,10 @@ test(
     // Stop during actual DDL, after 0083 starts and before the journal can commit.
     const observer = new Pool({ connectionString: old.url, max: 2 });
     try {
-      for (const runtime of ['go', 'ts']) {
+      for (const runtime of ['go', 'ts', 'ts-crash']) {
         const guard = await observer.connect();
         let p: Child | undefined;
+        let holding = true;
         try {
           await guard.query('begin');
           await guard.query('lock table push_jobs in access exclusive mode');
@@ -122,6 +124,7 @@ test(
             'blocked migration DDL',
           );
           if (runtime === 'go') p.proc.kill('SIGTERM');
+          else if (runtime === 'ts-crash') p.proc.kill('SIGKILL');
           else
             assert.equal(
               (
@@ -133,6 +136,20 @@ test(
             );
           const stopped = await p.done;
           assert.notEqual(stopped.code, 0);
+          if (runtime === 'ts-crash') {
+            assert.equal(stopped.signal, 'SIGKILL');
+            // PostgreSQL may detect a dead client only when it resumes I/O.
+            // Release the injected table blocker, then observe actual session lock release.
+            await guard.query('rollback');
+            holding = false;
+          }
+          await until(
+            async () =>
+              Boolean(
+                (await guard.query('select pg_try_advisory_xact_lock($1) ok', [0x77656962])).rows[0].ok,
+              ),
+            'interrupted migration releases advisory lock',
+          );
           assert.equal(
             (await observer.query('select count(*)::int n from __drizzle_migrations')).rows[0].n,
             83,
@@ -141,10 +158,9 @@ test(
             (await observer.query("select to_regclass('message_recalls') created")).rows[0].created,
             null,
           );
-          assert.ok((await guard.query('select pg_try_advisory_xact_lock($1) ok', [0x77656962])).rows[0].ok);
         } finally {
           p?.proc.kill('SIGKILL');
-          await guard.query('rollback');
+          if (holding) await guard.query('rollback');
           guard.release();
         }
       }
@@ -204,7 +220,12 @@ test(
         }
         assert.deepEqual(await snapshot(target.url, name === 'empty', canonical), referenceState);
         const before = await snapshot(target.url, false, canonical);
-        for (const open of [go, ts, () => ts(target.url, openTS, deployed)]) {
+        for (const open of [
+          go,
+          ts,
+          () => ts(target.url, openTS, rollback),
+          () => ts(target.url, openTS, deployed),
+        ]) {
           await success(open(target.url));
           assert.deepEqual(await snapshot(target.url, false, canonical), before);
         }
@@ -292,8 +313,8 @@ test(
           assert.match(failed.stdout, /read uncommitted revision on tx/);
           assert.match(failed.stderr, /duplicate key/);
           assert.deepEqual(await snapshot(target.url, false, canonical), before);
-          // Both TS versions can still authenticate and read the same outstanding work.
-          for (const root of [deployed, resolve('.')])
+          // The deployed, rollback and candidate TS versions can still authenticate and read the same outstanding work.
+          for (const root of [deployed, rollback, resolve('.')])
             assert.deepEqual(JSON.parse(await success(ts(target.url, readBack, root))), [
               true,
               'legacy-owner',
