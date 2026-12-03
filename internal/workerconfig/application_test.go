@@ -3,6 +3,7 @@ package workerconfig
 import (
 	"os"
 	"testing"
+	"time"
 )
 
 func TestApplicationConfig(t *testing.T) {
@@ -62,5 +63,23 @@ func TestWorkerConfigRemainsIndependent(t *testing.T) {
 	c, err = Load("WEIBOGROUP_LAZYCAT_MATCHER")
 	if err != nil || c.DatabaseURL != "postgresql://postgres:local@fixture:5432/weibogroup" {
 		t.Fatalf("worker LazyCat: %+v %v", c, err)
+	}
+}
+
+func TestSystemVTransitions(t *testing.T) {
+	// ICU SystemV/CST6CDT observed the 1974 emergency DST rule, but did
+	// not adopt Chicago's post-2007 March switch.
+	loc, err := (Application{Config: Config{Timezone: "SystemV/CST6CDT"}}).Location()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct {
+		epoch  int64
+		offset int
+	}{{128908800, -5 * 3600}, {1710892800, -6 * 3600}} {
+		_, offset := time.Unix(want.epoch, 0).In(loc).Zone()
+		if offset != want.offset {
+			t.Errorf("epoch %d: offset %d, want %d", want.epoch, offset, want.offset)
+		}
 	}
 }

@@ -9,7 +9,7 @@ import { binary, child, database, reference, sandbox, success, testUrl, until } 
 
 test(
   'released Viewer and migration CLI select only the exact configured DB and reject invalid files before connecting',
-  { timeout: 120000 },
+  { timeout: 240000 },
   async (t) => {
     const dir = sandbox(t, 'pr2-entry-'),
       release = reference(dir, '4562a69811a357ccfaeed47022d85ceba522f381'),
@@ -27,6 +27,13 @@ test(
         ['encoded-dots', 'json', true],
         ['missing-host', 'json', false],
         ['fractional-count', 'yaml', false],
+        ['count050', 'yaml', true],
+        ['count060', 'yaml', false],
+        ['zone-cst', 'json', true],
+        ['zone-factory', 'json', false],
+        ['redis-disabled', 'yaml', true],
+        ['redis-file', 'json', true],
+        ['redis-unset', 'json', true],
       ] as const;
       for (const [name, format, valid] of cases) {
         await t.test(name, async (scenario) => {
@@ -44,29 +51,35 @@ test(
               name === 'exact-last'
                 ? { DatabaseUrl: b.url, databaseUrl: a.url }
                 : { databaseUrl: a.url, DatabaseUrl: b.url };
-            let body = JSON.stringify({
-              ...base,
-              ...fields,
-              ...(name === 'zone-lower'
-                ? { timezone: 'asia/shanghai' }
-                : name === 'encoded-dots'
-                  ? { publicBaseUrl: 'https://host.invalid/app/%2e/foo/%2E%2e/viewer' }
-                  : name === 'missing-host'
-                    ? { chatUrl: 'http://' }
-                    : {}),
-            });
-            if (format === 'yaml') {
-              body =
-                `databaseUrl: ${a.url}\nwebPort: ${port}\nllm: {protocol: responses}\n` +
-                (name === 'two-documents'
-                  ? `---\ndatabaseUrl: ${b.url}\n`
-                  : name === 'zone-offset'
-                    ? 'timezone: "+08:00"\n'
-                    : 'queryCount: 20.75\n');
-            }
+            const redisUrl = process.env.WEIBO_CHAT_TEST_REDIS_URL;
+            assert.ok(redisUrl, 'set a dedicated Redis URL');
+            const jsonFields: Record<string, object> = {
+              'zone-lower': { timezone: 'asia/shanghai' },
+              'zone-cst': { timezone: 'CST' },
+              'zone-factory': { timezone: 'Factory' },
+              'encoded-dots': { publicBaseUrl: 'https://host.invalid/app/%2e/foo/%2E%2e/viewer' },
+              'missing-host': { chatUrl: 'http://' },
+              'redis-file': { redisUrl },
+            };
+            const yamlFields: Record<string, string> = {
+              'two-documents': `---\ndatabaseUrl: ${b.url}`,
+              'zone-offset': 'timezone: "+08:00"',
+              'fractional-count': 'queryCount: 20.75',
+              count050: 'queryCount: 050',
+              count060: 'queryCount: 060',
+              'redis-disabled': 'redisUrl: false',
+            };
+            const body =
+              format === 'json'
+                ? JSON.stringify({ ...base, ...fields, ...jsonFields[name] })
+                : `databaseUrl: ${a.url}\nwebPort: ${port}\nllm: {protocol: responses}\n${yamlFields[name]}\n`;
             const file = join(dir, name + '-' + runtime + '.' + format);
             writeFileSync(file, body);
-            const env = { WEIBO_CHAT_CONFIG: file, LOG_LEVEL: 'info' };
+            const env = {
+              WEIBO_CHAT_CONFIG: file,
+              LOG_LEVEL: 'info',
+              REDIS_URL: name === 'redis-file' ? 'redis://127.0.0.1:1' : redisUrl,
+            };
             // Neither DB has been connected to since CREATE DATABASE.
             const sessions = async () =>
               (
@@ -103,6 +116,11 @@ test(
                 });
                 assert.equal(response.status, 200);
                 await response.arrayBuffer();
+                if (name.startsWith('redis-'))
+                  assert.match(
+                    proc.stdout(),
+                    name === 'redis-file' ? /"mode":"redis-subscriber\+db-reconcile"/ : /"mode":"db-polling"/,
+                  );
                 proc.proc.kill('SIGTERM');
               }
               const result = await proc.done;
@@ -152,6 +170,29 @@ test(
                 assert.equal(go.timezone, name === 'zone-lower' ? 'asia/shanghai' : '+08:00');
                 assert.equal(go.winter, '2024-01-01 08:00');
                 assert.equal(go.summer, '2024-07-01 08:00');
+              }
+              if (name === 'count050') assert.equal(go.queryCount, 50);
+              if (name === 'zone-cst')
+                assert.deepEqual(
+                  [go.winter, go.summer, go.winterOffset, go.summerOffset],
+                  ['2023-12-31 18:00', '2024-06-30 19:00', -21600, -18000],
+                );
+              if (name.startsWith('redis-') && runtime === 'go') {
+                assert.equal(go.redisUrl, name === 'redis-file' ? redisUrl : undefined);
+                const subscriber = child(peer, ['subscribe'], dir, env);
+                try {
+                  if (name === 'redis-file') {
+                    await until(() => subscriber.stdout().includes('subscribed'), 'Go Redis subscription');
+                    subscriber.proc.kill('SIGTERM');
+                    await success(subscriber);
+                  } else {
+                    const closed = await subscriber.done;
+                    assert.equal(closed.code, 1);
+                    assert.match(closed.stderr, /redisUrl is not configured/);
+                  }
+                } finally {
+                  subscriber.proc.kill('SIGKILL');
+                }
               }
               if (name === 'encoded-dots') assert.equal(go.publicBaseUrl, 'https://host.invalid/app/viewer/');
             }

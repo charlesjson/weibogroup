@@ -19,7 +19,41 @@ import (
 	"weibogroup/internal/workerconfig"
 )
 
+func writeConfig(out *json.Encoder, cfg workerconfig.Application) error {
+	zone, err := cfg.Location()
+	if err != nil {
+		return err
+	}
+	winter, summer := time.Unix(1704067200, 0).In(zone), time.Unix(1719792000, 0).In(zone)
+	_, w := winter.Zone()
+	_, s := summer.Zone()
+	const layout = "2006-01-02 15:04"
+	return out.Encode(struct {
+		workerconfig.Application
+		Rule         string `json:"rule"`
+		Winter       string `json:"winter"`
+		Summer       string `json:"summer"`
+		WinterOffset int    `json:"winterOffset"`
+		SummerOffset int    `json:"summerOffset"`
+	}{cfg, zone.String(), winter.Format(layout), summer.Format(layout), w, s})
+}
+
 func run(ctx context.Context) error {
+	out := json.NewEncoder(os.Stdout)
+	if len(os.Args) > 1 && os.Args[1] == "configs" {
+		for _, path := range os.Args[2:] {
+			cfg, err := workerconfig.LoadApplication(path)
+			if err != nil {
+				err = out.Encode(nil)
+			} else {
+				err = writeConfig(out, cfg)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	path := ""
 	if len(os.Args) == 3 && os.Args[1] == "config" {
 		path = os.Args[2]
@@ -31,17 +65,8 @@ func run(ctx context.Context) error {
 	if len(os.Args) < 2 {
 		return errors.New("missing peer mode")
 	}
-	out := json.NewEncoder(os.Stdout)
 	if os.Args[1] == "config" {
-		zone, err := cfg.Location()
-		if err != nil {
-			return err
-		}
-		return out.Encode(struct {
-			workerconfig.Application
-			Winter string `json:"winter"`
-			Summer string `json:"summer"`
-		}{cfg, time.Unix(1704067200, 0).In(zone).Format("2006-01-02 15:04"), time.Unix(1719792000, 0).In(zone).Format("2006-01-02 15:04")})
+		return writeConfig(out, cfg)
 	}
 	bus, err := realtime.New(cfg)
 	if err != nil {
