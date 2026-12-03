@@ -33,7 +33,15 @@ func run(ctx context.Context) error {
 	}
 	out := json.NewEncoder(os.Stdout)
 	if os.Args[1] == "config" {
-		return out.Encode(cfg)
+		zone, err := cfg.Location()
+		if err != nil {
+			return err
+		}
+		return out.Encode(struct {
+			workerconfig.Application
+			Winter string `json:"winter"`
+			Summer string `json:"summer"`
+		}{cfg, time.Unix(1704067200, 0).In(zone).Format("2006-01-02 15:04"), time.Unix(1719792000, 0).In(zone).Format("2006-01-02 15:04")})
 	}
 	bus, err := realtime.New(cfg)
 	if err != nil {
@@ -73,12 +81,19 @@ func run(ctx context.Context) error {
 			}
 		}
 		return nil
-	case "watch", "transaction", "commit":
+	case "watch", "state", "transaction", "commit":
 		db, err := archive.Open(ctx, cfg.DatabaseURL, "contract-peer", nil)
 		if err != nil {
 			return err
 		}
 		defer db.SQL.Close()
+		if os.Args[1] == "state" {
+			state, err := archive.ReadGroupState(ctx, db.ORM, "legacy-owner", "alias", "7")
+			if err != nil {
+				return err
+			}
+			return out.Encode(state)
+		}
 		if os.Args[1] == "commit" {
 			if len(os.Args) != 3 {
 				return errors.New("commit expects a fixture MID")
@@ -96,7 +111,7 @@ func run(ctx context.Context) error {
 				}
 			}
 			return bus.WatchGroup(ctx, db.ORM, "legacy-owner", "alias", "7", interval, func(s archive.GroupState) error {
-				return out.Encode([]any{s.Found, s.MessageCount, s.NewestMessageID.String, s.LastMessageTime.Int64, s.QuoteRevision})
+				return out.Encode([]any{s.Found, s.MessageCount, s.NewestMessageID.String, s.LastMessageTime.Int64, s.QuoteRevision, s.TailRecalled})
 			})
 		}
 		// Use a single pool slot. Repositories must see this uncommitted write

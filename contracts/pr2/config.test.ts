@@ -51,10 +51,24 @@ test('Go application configuration agrees with the released TS loader on the sha
   );
   writeFileSync(join(dir, 'bad.json'), 'webPort: 9010');
   writeFileSync(join(dir, 'bad-zone.yaml'), 'timezone: This/DoesNotExist');
+  writeFileSync(
+    join(dir, 'case.json'),
+    JSON.stringify({
+      webPort: 9012,
+      WebPort: 9040,
+      pollIntervalMs: 1500.5,
+      llm: { protocol: 'responses', Protocol: 'ignored' },
+    }),
+  );
+  writeFileSync(join(dir, 'empty.yaml'), '# no document\n');
   const script = `const c=require(${JSON.stringify(join(old, 'src/config.ts'))}).loadConfig(process.argv[1]);console.log(JSON.stringify(c))`;
   for (const [path, env, ok] of [
     [null, {}, true],
     ['missing', {}, true],
+    ['case.json', {}, true],
+    ['empty.yaml', {}, false],
+    [null, { WEIBOGROUP_PUBLIC_BASE_URL: 'https://[0:0:0:0:0:0:0:1]:443/app' }, true],
+    [null, { WEIBOGROUP_PUBLIC_BASE_URL: 'http://127.1/app/%2e/' }, true],
     [null, { WEIBO_CHAT_CONFIG: 'config.yaml' }, true],
     ['explicit.json', { WEIBO_CHAT_CONFIG: 'config.yaml', REDIS_URL: 'redis://ignored' }, true],
     [

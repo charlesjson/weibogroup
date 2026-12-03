@@ -7,10 +7,11 @@ import { test, type TestContext } from 'node:test';
 import { createClient } from 'redis';
 import { WebSocket } from 'ws';
 import { ChatDatabase } from '../../src/db';
+import { poolOf } from '../../src/testing/collector-matcher';
 import { loadConfig } from '../../src/config';
 import { createEventPublisher, createEventSubscriber } from '../../src/event-bus';
 import { generateSessionToken, hashSessionToken } from '../../src/auth/session';
-import { binary, child, config, database, sandbox, success, until, type Child } from './support';
+import { binary, child, config, database, reference, sandbox, success, until, type Child } from './support';
 
 const frames = [
   {
@@ -237,7 +238,7 @@ test(
       t.after(() => ws.terminate());
       await until(() => updates[0]?.type === 'ready', 'browser subscription');
       const watch = managed(t, child(peer, ['watch'], dir, env));
-      const state = (mid: string, n: number) => [true, n, mid, 1700000000, 0];
+      const state = (mid: string, n: number) => [true, n, mid, 1700000000, 0, false];
       await until(() => collect(watch).length > 0, 'initial PG checkpoint');
       assert.deepEqual(collect(watch), [state(a, 1)]);
       const subscribers = async () => Number((await inspector.pubSubNumSub(channel))[channel]);
@@ -343,3 +344,234 @@ test(
     }
   },
 );
+
+test(
+  'subscription acknowledgements reconcile missed commits and same-MID recalls before the one-hour PG poll',
+  { timeout: 70000 },
+  async (t) => {
+    const dir = sandbox(t, 'pr2-recover-'),
+      old = reference(dir, '4562a69811a357ccfaeed47022d85ceba522f381'),
+      peer = binary(dir, 'peer', './contracts/support/archive-peer'),
+      target = await database(t),
+      pipe = await relay(t, redisURL());
+    symlinkSync(resolve('public'), join(old, 'public'));
+    const free = createServer().listen(0, '127.0.0.1');
+    await once(free, 'listening');
+    const addr = free.address();
+    assert.ok(addr && typeof addr === 'object');
+    const port = addr.port;
+    await new Promise<void>((ok) => free.close(() => ok()));
+    const channel = 'archive:recall:' + target.name;
+    const path = config(dir, target.url, {
+      redisUrl: pipe.url,
+      redisChannel: channel,
+      webPort: port,
+      redisConnectTimeoutMs: 250,
+    });
+    const inspector = createClient({ url: redisURL() });
+    await inspector.connect();
+    const subscribers = async () => Number((await inspector.pubSubNumSub(channel))[channel]);
+    const db = await ChatDatabase.open(target.url);
+    const env = { WEIBO_CHAT_CONFIG: path };
+    try {
+      const owner = await db.auth.register({
+        username: 'owner',
+        passwordHash: 'fixture',
+        registrationEnabled: true,
+      });
+      const token = generateSessionToken();
+      await db.auth.createSession({
+        userId: owner.id,
+        tokenHash: hashSessionToken(token),
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      });
+      await db.accounts.upsertAccount({
+        accountId: 'alias',
+        ownerUserId: owner.id,
+        uid: '91001',
+        profileDir: '/fixture',
+      });
+      await db.groups.upsertGroup('alias', '7', 'Archive');
+      const foreign = await db.auth.register({
+        username: 'other-owner',
+        passwordHash: 'fixture',
+        registrationEnabled: true,
+      });
+      await db.accounts.upsertAccount({
+        accountId: 'foreign',
+        ownerUserId: foreign.id,
+        profileDir: '/fixture/other',
+      });
+      await db.groups.upsertGroup('foreign', '7', 'Other archive');
+      const insert = (messageId: string, accountId = 'alias') =>
+        db.messages.upsertMessage({
+          accountId,
+          groupId: '7',
+          messageId,
+          messageTime: 1700000000,
+          content: 'fixture',
+          rawJson: {},
+        });
+      const a = '9007199254740992',
+        b = '9007199254740993',
+        c = '9007199254740994',
+        d = '9007199254740995';
+      const recall = async (mid: string, expected: number, accountId = 'alias') => {
+        const result = await success(
+          child(
+            process.execPath,
+            [
+              '--import',
+              'tsx',
+              '-e',
+              `const {ChatDatabase}=require('./src/db/index.ts');(async()=>{const db=await ChatDatabase.open(process.env.WEIBO_CHAT_DB_URL);try{console.log(await db.messages.markRecalled(process.argv[2],'7',[process.argv[1]]))}finally{await db.close()}})().catch(e=>{console.error(e);process.exitCode=1})`,
+              mid,
+              accountId,
+            ],
+            old,
+            { WEIBO_CHAT_DB_URL: target.url },
+          ),
+        );
+        assert.equal(Number(result.trim()), expected);
+      };
+      const publish = async (mid: string, source: string, count = 1, accountId = 'alias') => {
+        const p = child(peer, ['publish'], dir, env);
+        p.proc.stdin.end(
+          Array(count)
+            .fill(JSON.stringify({ ...frames[0], accountId, newestMessageId: mid, source }))
+            .join('\n') + '\n',
+        );
+        await success(p);
+      };
+      await insert(a);
+      const viewer = managed(
+        t,
+        child(
+          process.execPath,
+          [
+            '--require',
+            resolve('contracts/support/loopback-listen.cjs'),
+            '--import',
+            'tsx',
+            'src/app/viewer.ts',
+          ],
+          old,
+          { ...env, LOG_LEVEL: 'info' },
+        ),
+      );
+      await until(() => viewer.stdout().includes('viewer listening'), 'released Viewer ready');
+      const base = 'http://127.0.0.1:' + port;
+      const socket = new WebSocket(base.replace('http:', 'ws:') + '/ws?live=1&accountId=alias&groupId=7', {
+        headers: { cookie: 'wg_session=' + token, origin: base },
+      });
+      const wsFrames: any[] = [];
+      socket.on('message', (data) => wsFrames.push(JSON.parse(data.toString())));
+      t.after(() => socket.terminate());
+      await until(() => wsFrames[0]?.type === 'ready', 'released browser ready');
+      const visible = (mid: string, source: string, recalled: boolean) =>
+        wsFrames.some(
+          (e) =>
+            e.source === source &&
+            e.window?.messages.some((m: any) => m.messageId === mid && m.isRecalled === recalled),
+        );
+      pipe.setOnline(false);
+      await until(async () => (await subscribers()) === 0, 'initial Redis outage');
+      const watch = managed(t, child(peer, ['watch', '1h'], dir, env));
+      const states: any[] = [];
+      const expectState = async (mid: string, n: number, recalled = false) => {
+        states.push([true, n, mid, 1700000000, 0, recalled]);
+        await until(
+          () => collect(watch).length >= states.length,
+          'Go checkpoint ' + mid + ' recalled=' + recalled,
+          5000,
+        );
+        assert.deepEqual(collect(watch), states);
+      };
+      await expectState(a, 1);
+      await insert(b); // No publication. The first successful subscribe must reconcile this gap.
+      pipe.setOnline(true);
+      await until(async () => (await subscribers()) === 2, 'offline-start subscriptions recover', 7000);
+      await expectState(b, 2);
+      await publish(b, 'poll');
+      await until(() => visible(b, 'poll', false), 'released TS original message');
+      await insert(b, 'foreign');
+      await recall(b, 1, 'foreign');
+      await publish(b, 'foreign-recall', 1, 'foreign');
+      const own = JSON.parse(await success(child(peer, ['state'], dir, env)));
+      assert.equal(own.TailRecalled, false, 'foreign recall cannot change the owned tail');
+      await recall(b, 1);
+      await publish(b, 'realtime-recall');
+      await expectState(b, 2, true);
+      await until(() => visible(b, 'realtime-recall', true), 'released TS recalled message');
+      await recall(b, 0);
+      await publish(b, 'realtime-recall', 2);
+      await insert(c);
+      await publish(c, 'poll');
+      await expectState(c, 3);
+      await until(() => visible(c, 'poll', false), 'released TS second original');
+      pipe.setOnline(false);
+      await until(async () => (await subscribers()) === 0, 'subscribers disconnected');
+      await recall(c, 1);
+      pipe.setOnline(true);
+      await until(async () => (await subscribers()) === 2, 'reconnected subscriptions');
+      // No additional Redis hint: the reconnect acknowledgement itself must wake Go.
+      await expectState(c, 3, true);
+      await publish(c, 'realtime-recall', 2);
+      await until(() => visible(c, 'realtime-recall', true), 'released TS second recall after hint');
+      await insert(d);
+      await publish(d, 'poll');
+      await expectState(d, 4);
+      assert.ok(wsFrames.every((e) => e.accountId !== 'foreign'));
+      socket.close();
+      await once(socket, 'close');
+      await stop(watch);
+      await stop(viewer);
+      await until(async () => (await subscribers()) === 0, 'released subscriptions');
+    } finally {
+      await db.close();
+      await inspector.quit();
+    }
+  },
+);
+
+test('durable tail fingerprint uses the visible ordering index without scanning the message archive', async (t) => {
+  const dir = sandbox(t, 'pr2-tail-plan-'),
+    target = await database(t),
+    peer = binary(dir, 'peer', './contracts/support/archive-peer');
+  const path = config(dir, target.url);
+  const db = await ChatDatabase.open(target.url);
+  const sql = poolOf(db);
+  try {
+    await db.accounts.upsertAccount({
+      accountId: 'alias',
+      ownerUserId: 'legacy-owner',
+      uid: '91001',
+      profileDir: '/fixture',
+    });
+    await db.groups.upsertGroup('alias', '7', 'Archive');
+    await sql.query(`insert into messages(account_id,group_id,message_id,message_time,content,raw_json,inserted_at,updated_at)
+        select 'alias','7',(9007199254740992::bigint+n)::text,1700000000,'sample','{}',1,1 from generate_series(1,4096) n`);
+    await sql.query('analyze messages');
+    await sql.query('select pg_stat_force_next_flush()');
+    const stats = async () =>
+      (
+        await sql.query(`select seq_tup_read::int as heap,
+       (select idx_scan::int from pg_stat_user_indexes where indexrelname='idx_messages_visible_order') as tails,
+       (select sum(idx_tup_read)::int from pg_stat_user_indexes where relname='messages') as entries
+       from pg_stat_user_tables where relname='messages'`)
+      ).rows[0];
+    const before = await stats();
+    const state = JSON.parse(await success(child(peer, ['state'], dir, { WEIBO_CHAT_CONFIG: path })));
+    assert.equal(state.NewestMessageID.String, '9007199254745088');
+    assert.equal(state.MessageCount, 4096);
+    await until(async () => (await stats()).tails > before.tails, 'tail index scan recorded');
+    const after = await stats();
+    assert.equal(after.heap, before.heap, 'sequential message rows read');
+    assert.ok(after.entries - before.entries < 10, 'index entries read: ' + (after.entries - before.entries));
+    t.diagnostic(
+      '4096 messages: ' + (after.entries - before.entries) + ' index entries, zero sequential rows',
+    );
+  } finally {
+    await db.close();
+  }
+});
