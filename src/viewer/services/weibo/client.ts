@@ -27,7 +27,7 @@ import {
   type WebImHttpResponse,
 } from '../../../weibo/webim.js';
 import { isRecord } from '../../../utils/helpers.js';
-import { defaultWeiboUserAgent } from '../../../weibo/browser.js';
+import { weiboHttpUserAgent } from '../../../weibo/urls.js';
 import { cookieHeaderFor } from './cookies.js';
 import { requestWebImHandshake } from './webimTransport.js';
 import { rootLogger } from '../../../logger.js';
@@ -182,7 +182,7 @@ export async function fetchWeiboJson(
     headers: {
       ...(cookie ? { cookie } : {}),
       referer: WEBCHAT_REFERER,
-      'user-agent': defaultWeiboUserAgent(),
+      'user-agent': weiboHttpUserAgent(),
       accept: 'application/json, text/plain, */*',
       ...(init?.contentType ? { 'content-type': init.contentType } : {}),
       ...init?.headers,

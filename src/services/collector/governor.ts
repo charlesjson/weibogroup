@@ -646,10 +646,12 @@ export function withGovernor(
   gateway: WeiboGateway,
   governor: AccountSessionGovernor,
   requestClass: GovernorRequestClass,
+  options: { malformedIsTransient?: boolean } = {},
 ): WeiboGateway {
   return {
     async queryMessages(groupId, maxMid, count, onTiming) {
       return governor.execute(requestClass, () => gateway.queryMessages(groupId, maxMid, count), {
+        ...options,
         onTiming,
       });
     },

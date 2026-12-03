@@ -7,7 +7,8 @@ import { formatZonedDateTime, rangeBoundaryEpoch } from '../time.js';
 import { minMessageId } from '../utils/message-id.js';
 import { sleepInterruptibly } from '../utils/navigation.js';
 import { randInt } from '../utils/random.js';
-import { createCookieWeiboGateway } from '../weibo/gateway.js';
+import { restoreAccount, type GoSession } from '../weibo/go-session.js';
+import { createWeiboGateway } from '../weibo/gateway.js';
 import { WeiboApiError, type WeiboMessage } from '../weibo/api.js';
 import { QUERY_MESSAGES_MAX_COUNT, requireQueryMessagesCount } from '../weibo/urls.js';
 
@@ -308,8 +309,10 @@ async function main(): Promise<void> {
         continue;
       }
 
+      let session: GoSession | undefined;
       try {
-        const gateway: ReturnType<typeof createCookieWeiboGateway> = createCookieWeiboGateway(db, accountId);
+        session = (await restoreAccount(db, accountId, undefined, lease)).session;
+        const gateway = createWeiboGateway(session);
 
         for (const group of accountGroups) {
           const groupId: string = String(group.group_id);
@@ -446,6 +449,7 @@ async function main(): Promise<void> {
           if (interruptedSignal) break;
         }
       } finally {
+        await session?.close();
         await lease.release().catch(() => undefined);
       }
       if (interruptedSignal) break;

@@ -1,19 +1,17 @@
 import { hostname } from 'node:os';
 import { performance } from 'node:perf_hooks';
-import type { BrowserContext, Page } from 'playwright';
+import { attachCollectorMedia, restoreAccount, type GoSession } from '../weibo/go-session.js';
 import type { ChatDatabase } from '../db/index.js';
 import type { Logger } from '../logger.js';
 import type { WeiboMessage, WeiboApiError } from '../weibo/api.js';
-import { launchWeiboContext } from '../weibo/browser.js';
 import { loadConfig } from '../config.js';
 import { ChatDatabase as Database } from '../db/index.js';
 import { rootLogger } from '../logger.js';
-import { queryPrimaryInfo } from '../weibo/api.js';
-import { createPageWeiboGateway } from '../weibo/gateway.js';
+import { createWeiboGateway } from '../weibo/gateway.js';
 import { fetchHistoryPage, type HistoryPageResult } from '../weibo/history-walk.js';
 import { linearBackoffMs } from '../utils/backoff.js';
 import { minMessageId } from '../utils/message-id.js';
-import { gotoWithRetry, sleepInterruptibly } from '../utils/navigation.js';
+import { sleepInterruptibly } from '../utils/navigation.js';
 import { randInt } from '../utils/random.js';
 import { persistMessagesAtomically } from '../services/collector/messages.js';
 import { renewAccountLeaseWithFence, type LeaseRenewalState } from '../services/collector/account-runtime.js';
@@ -24,7 +22,7 @@ import type { AccountListItem } from '../db/repo/accounts.js';
 export type HistoryCrawlerMode = 'simple' | 'full';
 
 const SIMPLE_PAGE_SIZE = 20 satisfies number;
-const LOGIN_HELP = 'Log in once with: npm run collector:headed -- --once' satisfies string;
+const LOGIN_HELP = 'Log in using the QR code in Account Management' satisfies string;
 const ACCOUNT_LEASE_TTL_SECONDS: number = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
 
 const DEFAULTS: {
@@ -170,14 +168,14 @@ function createLog(mode: HistoryCrawlerMode): Logger {
   return rootLogger.child({ module: mode === 'full' ? 'history' : 'history-crawl' });
 }
 
-export function historyCrawlerLeaseOwner(mode: HistoryCrawlerMode): string {
+export function historyCrawlerLeaseOwner(mode: HistoryCrawlerMode | 'probe'): string {
   return `${hostname()}#${process.pid}:history-crawler:${mode}`;
 }
 
 export async function acquireHistoryCrawlerAccountLease(
   db: ChatDatabase,
   target: { accountId: string; leaseKey: string },
-  mode: HistoryCrawlerMode,
+  mode: HistoryCrawlerMode | 'probe',
 ): Promise<AccountLeaseHandle> {
   const owner: string = historyCrawlerLeaseOwner(mode);
   const acquired: boolean = await db.accounts.acquireAccountLease(
@@ -279,6 +277,7 @@ async function persistPage(
   target: Target,
   messages: WeiboMessage[],
   previousCursor: string,
+  count: number,
 ): Promise<{ saved: number; oldestMid?: string }> {
   const result: Awaited<ReturnType<typeof persistMessagesAtomically>> = await persistMessagesAtomically(
     db,
@@ -288,9 +287,14 @@ async function persistPage(
     'backfill',
     async (tx, persisted) => {
       if (persisted.oldestMid && persisted.oldestMid !== previousCursor) {
-        await tx.groups.advanceOldestMid(target.accountId, target.groupId, persisted.oldestMid, {
-          touchLastHistoryAt: true,
-        });
+        await tx.groups.recordHistoryPage(
+          target.accountId,
+          target.groupId,
+          previousCursor,
+          persisted.newestMid!,
+          persisted.oldestMid,
+          count,
+        );
       }
     },
     { alertPolicy: 'silent-bulk' },
@@ -351,55 +355,6 @@ async function resolveTarget(db: ChatDatabase, opts: Options, mode: HistoryCrawl
   };
 }
 
-async function prepareSimpleSession(
-  db: ChatDatabase,
-  config: ReturnType<typeof loadConfig>,
-  target: Target,
-  context: BrowserContext,
-  page: Page,
-  log: Logger,
-): Promise<void> {
-  const accountRow: Record<string, unknown> | undefined = await db.accounts.getAccount(target.accountId);
-  if (accountRow?.cookiesJson) {
-    try {
-      const cookies = JSON.parse(String(accountRow.cookiesJson)) as Array<Record<string, unknown>>;
-      if (cookies.length > 0) {
-        await context.addCookies(cookies as unknown as Parameters<BrowserContext['addCookies']>[0]);
-        log.info({ count: cookies.length }, 'cookies loaded from DB');
-      }
-    } catch (error: unknown) {
-      log.warn(
-        { err: error instanceof Error ? error.message : String(error) },
-        'failed to parse DB cookies, falling back to profile',
-      );
-    }
-  }
-
-  await gotoWithRetry(page, config.chatUrl, 6, 'history-crawl');
-  for (let attempt: number = 0; attempt < 15; attempt += 1) {
-    try {
-      const primary: Awaited<ReturnType<typeof queryPrimaryInfo>> = await queryPrimaryInfo(page);
-      if (primary?.profile?.id != null) return;
-    } catch {
-      // SPA may still be loading.
-    }
-    if (attempt === 14) {
-      log.error(LOGIN_HELP);
-      throw new Error('Session invalid. Run collector:headed to log in first.');
-    }
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-  }
-}
-
-async function prepareFullSession(
-  config: ReturnType<typeof loadConfig>,
-  page: Page,
-  shouldStop: () => boolean,
-): Promise<void> {
-  const origin: string = new URL(config.chatUrl).origin;
-  await gotoWithRetry(page, `${origin}/robots.txt`, 6, 'history', shouldStop);
-}
-
 function handleMalformedAuthError(error: WeiboApiError, log: Logger): never {
   log.error({ err: error.message }, 'session invalid for history crawl');
   log.error(LOGIN_HELP);
@@ -424,14 +379,7 @@ export async function runHistoryCrawler(
   const db: ChatDatabase = await Database.open(databaseUrl);
   const target: Target = await resolveTarget(db, opts, mode);
 
-  const state: Awaited<ReturnType<typeof db.groups.getState>> = await db.groups.getState(
-    target.accountId,
-    target.groupId,
-  );
-  let maxMid: string =
-    mode === 'full'
-      ? state.oldestMid || (await db.messages.oldestMessageId(target.accountId, target.groupId)) || '0'
-      : (await db.messages.oldestMessageId(target.accountId, target.groupId)) || '0';
+  let maxMid = await db.groups.historyCursor(target.accountId, target.groupId);
 
   if (mode === 'simple') {
     const total: number =
@@ -490,7 +438,8 @@ export async function runHistoryCrawler(
   process.on('SIGINT', () => onSignal('SIGINT'));
   process.on('SIGTERM', () => onSignal('SIGTERM'));
 
-  let context: BrowserContext | undefined;
+  let detachMedia: (() => void) | undefined;
+  let context: GoSession | undefined;
   let accountLease: AccountLeaseHandle | undefined;
   let leaseHeartbeat: LeaseHeartbeatHandle | undefined;
   let totalSaved: number = 0;
@@ -509,13 +458,10 @@ export async function runHistoryCrawler(
         shouldStop.value = true;
       },
     });
-    context = await launchWeiboContext(config, target.profileDir, undefined, {
-      terminateProfileLockOwner: true,
-    });
-    const page: Page = context.pages()[0] ?? (await context.newPage());
-    if (mode === 'simple') await prepareSimpleSession(db, config, target, context, page, log);
-    else await prepareFullSession(config, page, () => shouldStop.value);
-    const gateway: ReturnType<typeof createPageWeiboGateway> = createPageWeiboGateway(page);
+    const restored = await restoreAccount(db, target.accountId, undefined, accountLease);
+    context = restored.session;
+    detachMedia = attachCollectorMedia(db, target.accountId, context);
+    const gateway = createWeiboGateway(context);
 
     while (!shouldStop.value) {
       let historyPage: HistoryPageResult;
@@ -535,6 +481,15 @@ export async function runHistoryCrawler(
         consecutiveErrors = 0;
       } catch (error: unknown) {
         if (error instanceof StopRequestedError) break;
+        if (context.expired) {
+          await db.accounts.updateSessionStatus(
+            target.accountId,
+            'needs-login',
+            undefined,
+            restored.generation,
+          );
+          throw error;
+        }
         if (
           (error as WeiboApiError).name === 'WeiboApiError' &&
           (error as WeiboApiError).code === 'malformed'
@@ -553,18 +508,17 @@ export async function runHistoryCrawler(
               ? 'too many consecutive errors — stopping'
               : 'too many consecutive errors — stopping. Re-run later to resume.',
           );
-          break;
+          throw new Error('History stopped after repeated upstream failures');
         }
         if (!(await sleepInterruptibly(backoffMs, () => shouldStop.value))) break;
         continue;
       }
 
       if (!historyPage.messages.length) {
-        log.info(
-          mode === 'simple'
-            ? 'no more messages — history fully crawled!'
-            : 'no more messages — history fully crawled for this group',
-        );
+        const gaps = await db.groups.findGaps(target.accountId, target.groupId);
+        const outcome = gaps.length ? 'incomplete-gaps' : 'exhausted';
+        console.log(JSON.stringify({ outcome, openGaps: gaps.length }));
+        if (gaps.length) process.exitCode = 3;
         break;
       }
 
@@ -573,6 +527,7 @@ export async function runHistoryCrawler(
         target,
         historyPage.messages,
         maxMid,
+        pageSize,
       );
       const saved: number = persisted.saved;
       const oldestMid: string | undefined =
@@ -615,15 +570,7 @@ export async function runHistoryCrawler(
       }
 
       if (!oldestMid || oldestMid === maxMid) {
-        log.info(
-          mode === 'simple'
-            ? 'reached the earliest available message — history fully crawled'
-            : 'reached the earliest available message — history fully crawled',
-        );
-        await db.groups.advanceOldestMid(target.accountId, target.groupId, oldestMid ?? maxMid, {
-          touchLastHistoryAt: true,
-        });
-        break;
+        throw new Error('History cursor did not advance; resume from the saved cursor later');
       }
 
       // Cursor advance already happened inside the persist transaction.
@@ -642,12 +589,17 @@ export async function runHistoryCrawler(
           break;
       }
     }
+    if (shouldStop.value) {
+      process.exitCode = 3;
+      console.log(JSON.stringify({ outcome: 'interrupted' }));
+    }
   } finally {
     log.info(
       { pageNo, totalSaved, totalFetched, cursorMid: maxMid },
       mode === 'simple' ? 'history crawl finished' : 'history crawl done',
     );
     await leaseHeartbeat?.stop().catch(() => undefined);
+    detachMedia?.();
     await context?.close().catch(() => undefined);
     if (!leaseHeartbeat || leaseHeartbeat.isLeaseHeld()) {
       await accountLease?.release().catch(() => undefined);

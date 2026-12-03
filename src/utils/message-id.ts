@@ -6,6 +6,17 @@
  * truth for message ID comparison — no other file should call `BigInt(id)` directly.
  */
 
+/** An upstream message MID is positive; zero is only a pagination request sentinel. */
+export function isMessageId(value: unknown): value is string | number {
+  return typeof value === 'number'
+    ? Number.isSafeInteger(value) && value > 0
+    : typeof value === 'string' && /^[1-9]\d{0,29}$/.test(value);
+}
+export function assertMessageRange(newest: string, oldest: string): void {
+  if (!isMessageId(newest) || !isMessageId(oldest) || compareMessageId(oldest, newest) > 0)
+    throw new Error('Invalid message coverage range');
+}
+
 function isNumericId(value: string): boolean {
   return /^\d+$/.test(value);
 }

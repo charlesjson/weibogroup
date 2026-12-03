@@ -1,9 +1,11 @@
 import { and, asc, eq, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { accountOnboardingSessions } from '../schema.js';
+import { accountOnboardingSessions, accounts } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 import type { OnboardingMode, OnboardingSession, OnboardingStatus } from '../types.js';
+import { AccountsRepo } from './accounts.js';
+import type { StoredAccount } from '../types.js';
 import type { QueryResult } from 'pg';
 
 /** Statuses that are still in flight (a collector may still be driving them). */
@@ -11,6 +13,7 @@ const ACTIVE_STATUSES: OnboardingStatus[] = [
   'pending',
   'launching',
   'awaiting_scan',
+  'awaiting_confirm',
   'awaiting_code',
   'awaiting_verification',
 ];
@@ -19,6 +22,8 @@ function mapRow(row: Record<string, unknown> | undefined): OnboardingSession | u
   if (!row) return undefined;
   return {
     id: Number(row.id),
+    targetAccountId: row.targetAccountId == null ? undefined : String(row.targetAccountId),
+    targetUid: row.targetUid == null ? undefined : String(row.targetUid),
     ownerUserId: String(row.ownerUserId),
     label: String(row.label ?? ''),
     mode: String(row.mode ?? 'qr') as OnboardingMode,
@@ -45,6 +50,8 @@ function mapRow(row: Record<string, unknown> | undefined): OnboardingSession | u
 
 const COLUMNS = {
   id: accountOnboardingSessions.id,
+  targetAccountId: accountOnboardingSessions.targetAccountId,
+  targetUid: accountOnboardingSessions.targetUid,
   ownerUserId: accountOnboardingSessions.ownerUserId,
   label: accountOnboardingSessions.label,
   mode: accountOnboardingSessions.mode,
@@ -89,6 +96,7 @@ export class OnboardingRepo {
 
   async createSession(input: {
     ownerUserId: string;
+    targetAccountId?: string;
     label?: string;
     mode: OnboardingMode;
     phone?: string;
@@ -97,9 +105,22 @@ export class OnboardingRepo {
       await tx.execute(
         sql`select pg_advisory_xact_lock(hashtext(${`weibogroup:onboarding:${input.ownerUserId}`}))`,
       );
+      let targetUid: string | undefined;
+      if (input.targetAccountId !== undefined) {
+        const [target] = await tx
+          .select({ uid: accounts.uid, id: accounts.accountId })
+          .from(accounts)
+          .where(
+            and(eq(accounts.accountId, input.targetAccountId), eq(accounts.ownerUserId, input.ownerUserId)),
+          )
+          .for('share');
+        if (!target) throw new Error('TARGET_NOT_FOUND');
+        targetUid = target.uid || target.id;
+        if (!/^[1-9]\d*$/.test(targetUid)) throw new Error('TARGET_UID_UNKNOWN');
+      }
       await tx
         .update(accountOnboardingSessions)
-        .set({ status: 'canceled', updatedAt: nowEpochSql })
+        .set({ status: 'canceled', qrImage: null, qrExpiresAt: null, updatedAt: nowEpochSql })
         .where(
           and(
             eq(accountOnboardingSessions.ownerUserId, input.ownerUserId),
@@ -110,6 +131,8 @@ export class OnboardingRepo {
         .insert(accountOnboardingSessions)
         .values({
           ownerUserId: input.ownerUserId,
+          targetAccountId: input.targetAccountId,
+          targetUid,
           label: input.label ?? '',
           mode: input.mode,
           phone: input.phone ?? null,
@@ -169,6 +192,107 @@ export class OnboardingRepo {
     return mapRow(rows[0]);
   }
 
+  async completeQr(id: number, account: StoredAccount, cookies: unknown[]): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      // Serialize a new attempt with the final commit of the preceding attempt.
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtext(${'weibogroup:onboarding:' + account.ownerUserId}))`,
+      );
+      const claimed = await tx
+        .select({
+          target: accountOnboardingSessions.targetAccountId,
+          uid: accountOnboardingSessions.targetUid,
+        })
+        .from(accountOnboardingSessions)
+        .where(
+          and(
+            eq(accountOnboardingSessions.id, id),
+            eq(accountOnboardingSessions.ownerUserId, account.ownerUserId),
+            inArray(accountOnboardingSessions.status, ['awaiting_scan', 'awaiting_confirm']),
+            sql`${accountOnboardingSessions.qrExpiresAt} > extract(epoch from clock_timestamp())`,
+          ),
+        )
+        .for('update');
+      if (!claimed.length) return false;
+      const uid = account.uid;
+      if (!uid || !/^[1-9]\d*$/.test(uid)) throw new Error('UID_MISMATCH');
+      if (claimed[0].target != null && claimed[0].uid !== uid) throw new Error('UID_MISMATCH');
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${'weibogroup:weibo-uid:' + uid}))`);
+      const accountsRepo = new AccountsRepo(tx);
+      const existing = await accountsRepo.accountForVerifiedUid(uid);
+      if (!cookies.length) throw new Error('QR_UNAVAILABLE');
+      let accountId = uid,
+        profileDir = account.profileDir;
+      if (claimed[0].target != null) {
+        if (
+          !existing ||
+          existing.accountId !== claimed[0].target ||
+          existing.ownerUserId !== account.ownerUserId
+        )
+          throw new Error('UID_MISMATCH');
+        accountId = existing.accountId;
+        profileDir = existing.profileDir;
+        // Reauthentication changes credentials only. Generation fences late
+        // cookie rotations and auth failures from a worker using the old jar.
+        const replaced = await tx
+          .update(accounts)
+          .set({
+            cookiesJson: JSON.stringify(cookies),
+            sessionGeneration: sql`${accounts.sessionGeneration}+1`,
+            sessionStatus: 'active',
+            sessionCheckedAt: nowEpochSql,
+            updatedAt: nowEpochSql,
+          })
+          .where(
+            and(
+              eq(accounts.accountId, accountId),
+              eq(accounts.ownerUserId, account.ownerUserId),
+              sql`coalesce(nullif(${accounts.uid},''),${accounts.accountId})=${uid}`,
+            ),
+          )
+          .returning({ id: accounts.accountId });
+        if (!replaced.length) throw new Error('UID_MISMATCH');
+      } else {
+        if (existing)
+          throw new Error(existing.ownerUserId === account.ownerUserId ? 'USE_RESCAN' : 'UID_TAKEN');
+        // Manual account creation takes this UID lease before installing its
+        // configuration. Stage a new binding under the same transaction fence.
+        const leaseOwner = 'qr-create:' + id;
+        if (!(await accountsRepo.acquireAccountLease(uid, leaseOwner, 120))) throw new Error('ACCOUNT_BUSY');
+        const inserted = await accountsRepo.insertNewAccount({
+          ...account,
+          accountId: uid,
+          uid,
+          profileDir,
+          cookiesJson: cookies,
+          sessionStatus: 'active',
+        });
+        if (!inserted) throw new Error('UID_TAKEN');
+        await accountsRepo.releaseAccountLease(uid, leaseOwner);
+      }
+      const completed = await tx
+        .update(accountOnboardingSessions)
+        .set({
+          status: 'success',
+          accountId,
+          profileDir,
+          qrImage: null,
+          qrExpiresAt: null,
+          error: null,
+          updatedAt: nowEpochSql,
+        })
+        .where(
+          and(
+            eq(accountOnboardingSessions.id, id),
+            sql`${accountOnboardingSessions.qrExpiresAt} > extract(epoch from clock_timestamp())`,
+          ),
+        )
+        .returning({ id: accountOnboardingSessions.id });
+      if (!completed.length) throw new Error('QR_EXPIRED');
+      return true;
+    });
+  }
+
   async update(id: number, patch: OnboardingUpdate): Promise<void> {
     const set: Record<string, unknown> = { updatedAt: nowEpochSql };
     if (patch.status !== undefined) set.status = patch.status;
@@ -188,7 +312,9 @@ export class OnboardingRepo {
     await this.db
       .update(accountOnboardingSessions)
       .set(set)
-      .where(eq(accountOnboardingSessions.id, id))
+      .where(
+        and(eq(accountOnboardingSessions.id, id), inArray(accountOnboardingSessions.status, ACTIVE_STATUSES)),
+      )
       .execute();
   }
 
@@ -245,7 +371,7 @@ export class OnboardingRepo {
   async cancel(id: number, ownerUserId?: string): Promise<void> {
     await this.db
       .update(accountOnboardingSessions)
-      .set({ status: 'canceled', updatedAt: nowEpochSql })
+      .set({ status: 'canceled', qrImage: null, qrExpiresAt: null, updatedAt: nowEpochSql })
       .where(
         and(
           eq(accountOnboardingSessions.id, id),
@@ -263,7 +389,13 @@ export class OnboardingRepo {
   async expireStale(olderThanEpoch: number): Promise<number> {
     const result: QueryResult<never> = await this.db
       .update(accountOnboardingSessions)
-      .set({ status: 'expired', error: 'onboarding timed out', updatedAt: nowEpochSql })
+      .set({
+        status: 'expired',
+        qrImage: null,
+        qrExpiresAt: null,
+        error: 'onboarding timed out',
+        updatedAt: nowEpochSql,
+      })
       .where(
         and(
           inArray(accountOnboardingSessions.status, ACTIVE_STATUSES),
@@ -283,7 +415,13 @@ export class OnboardingRepo {
     const cutoff: SQL<number> = sql<number>`${nowEpochSql} - ${bounded}`;
     const result: QueryResult<never> = await this.db
       .update(accountOnboardingSessions)
-      .set({ status: 'expired', error: 'onboarding timed out', updatedAt: nowEpochSql })
+      .set({
+        status: 'expired',
+        qrImage: null,
+        qrExpiresAt: null,
+        error: 'onboarding timed out',
+        updatedAt: nowEpochSql,
+      })
       .where(
         and(
           inArray(accountOnboardingSessions.status, ACTIVE_STATUSES),

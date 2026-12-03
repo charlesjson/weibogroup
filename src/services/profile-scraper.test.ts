@@ -324,6 +324,29 @@ describe('profile scraper failure handling', () => {
     assert.ok(Date.now() - startedAt < 1_000, 'abort must bound the hung fetch');
   });
 
+  test('a timed-out batch never closes a borrowed account API reader', async () => {
+    let closes = 0;
+    const reader = {
+      close: async () => {
+        closes++;
+      },
+      get: async () => new Promise<never>(() => {}),
+    };
+    await assert.rejects(
+      runProfileSyncBatch(
+        db,
+        reader,
+        'acc-prof',
+        { id: 'grp-prof', name: 'Group' },
+        { phase: 'scrape', uids: ['123'], index: 0 },
+        undefined,
+        { deadlineMs: 30, shouldCancel: async () => false },
+      ),
+      /deadline|timed out/i,
+    );
+    assert.equal(closes, 0);
+  });
+
   test('a profile batch closes a page whose navigation exceeds the lease-safe deadline', async () => {
     let closeCalls: number = 0;
     const profilePage: { goto(): Promise<never>; waitForTimeout(): Promise<void>; close(): Promise<void> } = {

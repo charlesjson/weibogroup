@@ -1,3 +1,4 @@
+import { WebImInboxRepo } from './repo/webim-inbox.js';
 import { PostReadsRepo } from './repo/post-reads.js';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
@@ -71,6 +72,7 @@ export class ChatDatabase {
   readonly groups: GroupsRepo;
   readonly keywords: KeywordRepo;
   readonly messages: MessagesRepo;
+  readonly webimInbox: WebImInboxRepo;
   readonly onboarding: OnboardingRepo;
   readonly telegram: TelegramRepo;
   readonly discord: DiscordRepo;
@@ -101,8 +103,9 @@ export class ChatDatabase {
     this.apiTokens = new ApiTokensRepo(db);
     this.messageEmbeddings = new MessageEmbeddingsRepo(db);
     this.messages = new MessagesRepo(db);
+    this.webimInbox = new WebImInboxRepo(db);
     this.accounts = new AccountsRepo(db);
-    this.groups = new GroupsRepo(db, this.messages);
+    this.groups = new GroupsRepo(db);
     this.users = new UsersRepo(db);
     this.keywords = new KeywordRepo(db);
     this.telegram = new TelegramRepo(db);
@@ -176,7 +179,7 @@ export class ChatDatabase {
     const db: NodePgDatabase<typeof schema> = createDb(this.pool);
     return db.transaction(async (tx) => {
       const messages: MessagesRepo = new MessagesRepo(tx as NodePgDatabase<typeof schema>);
-      const groups: GroupsRepo = new GroupsRepo(tx as NodePgDatabase<typeof schema>, messages);
+      const groups: GroupsRepo = new GroupsRepo(tx as NodePgDatabase<typeof schema>);
       const alerts: AlertRepo = new AlertRepo(tx as NodePgDatabase<typeof schema>, this.pool);
       const quoteRepairs: QuoteRepairRepo = new QuoteRepairRepo(tx as NodePgDatabase<typeof schema>);
       return fn({ messages, groups, alerts, quoteRepairs });

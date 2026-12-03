@@ -1,3 +1,4 @@
+import { INGEST_SOURCES } from './ingest-sources.js';
 import type { MatcherRule } from '../db/repo/rules.js';
 
 export interface RuleAlertEventInput {
@@ -116,7 +117,11 @@ export function buildRuleMatch(
   if (!content) return undefined;
 
   const ingestSources: string[] = toArray(rule.ingestSources);
-  if (!ingestSources.includes(event.source)) return undefined;
+  const acceptsSource =
+    event.source === 'unknown'
+      ? INGEST_SOURCES.every((source) => ingestSources.includes(source))
+      : ingestSources.includes(event.source);
+  if (!acceptsSource) return undefined;
 
   const sourceAccounts: string[] = toArray(rule.sourceAccounts);
   if (sourceAccounts.length > 0 && !sourceAccounts.includes(event.accountId)) return undefined;

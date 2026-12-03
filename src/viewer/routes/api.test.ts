@@ -3225,28 +3225,14 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(missing.statusCode, 404);
   });
 
-  test('onboarding SMS resend is accepted only while awaiting a code', async () => {
-    const created: LightMyRequestResponse = await app.inject({
+  test('API collector directs SMS login requests to QR onboarding', async () => {
+    const response = await app.inject({
       method: 'POST',
       url: '/api/admin/onboarding',
-      payload: { mode: 'sms', phone: '13800138000' },
+      payload: { mode: 'sms' },
     });
-    assert.equal(created.statusCode, 200);
-    const id = created.json().session.id as number;
-
-    const tooEarly: LightMyRequestResponse = await app.inject({
-      method: 'POST',
-      url: `/api/admin/onboarding/${id}/resend-code`,
-    });
-    assert.equal(tooEarly.statusCode, 409);
-
-    await db.onboarding.update(id, { status: 'awaiting_code' });
-    const resent: LightMyRequestResponse = await app.inject({
-      method: 'POST',
-      url: `/api/admin/onboarding/${id}/resend-code`,
-    });
-    assert.equal(resent.statusCode, 200);
-    assert.ok(resent.json().session.smsResendRequestedAt);
+    assert.equal(response.statusCode, 400);
+    assert.match(response.json().error, /QR/);
   });
 
   test('verification actions reject implicitly coerced coordinates', async () => {

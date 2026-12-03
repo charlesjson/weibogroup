@@ -26,6 +26,7 @@ export type OnboardingStatus =
   | 'pending'
   | 'launching'
   | 'awaiting_scan'
+  | 'awaiting_confirm'
   | 'awaiting_code'
   | 'awaiting_verification'
   | 'success'
@@ -34,6 +35,8 @@ export type OnboardingStatus =
   | 'canceled';
 
 export interface OnboardingSession {
+  targetAccountId?: string;
+  targetUid?: string;
   id: number;
   ownerUserId: string;
   label: string;

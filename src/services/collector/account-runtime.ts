@@ -1,14 +1,14 @@
 import { runPostRead } from './read-post.js';
 import { hostname } from 'node:os';
-import type { BrowserContext, Page } from 'playwright';
+import { attachCollectorMedia, restoreAccount, type GoSession } from '../../weibo/go-session.js';
+import { WeiboApiError } from '../../weibo/api.js';
+import { consumePush, persistPublication } from './webim-stream.js';
 import type { AppConfig } from '../../config.js';
 import type { ChatDatabase } from '../../db/index.js';
 import type { EventPublisher } from '../../event-bus.js';
 import { childLogger } from '../../logger.js';
 import { sleepInterruptibly } from '../../utils/navigation.js';
-import { launchWeiboContext } from '../../weibo/browser.js';
-import { createPageWeiboGateway } from '../../weibo/gateway.js';
-import { restoreStagedAccountProfile } from '../account-profile.js';
+import { createWeiboGateway } from '../../weibo/gateway.js';
 import { scheduleAvatarPrefetch } from '../avatar-prefetch.js';
 import { runProfileSyncBatch } from '../profile-scraper.js';
 import { syncContactGroups } from './accounts.js';
@@ -28,8 +28,6 @@ import {
 } from './history.js';
 import { createLatestScheduler } from './latest-scheduler.js';
 import { createAccountMaintenance } from './maintenance.js';
-import { recordRealtimeFailure, runRealtimeWorker } from './realtime-worker.js';
-import { syncAccountCookies, syncAccountProfile, waitForLogin } from './session.js';
 import type { ResolvedGroup, RuntimeAccount } from './types.js';
 import { monotonicNowMs, WorkTiming } from './work-timing.js';
 
@@ -78,32 +76,29 @@ export async function renewAccountLeaseWithFence(
 
 export interface AccountRuntimeShutdownHandles {
   stopFlags: () => void;
-  closeRealtimePage?: () => Promise<void>;
-  closeProfilePage?: () => Promise<void>;
+  closeSession?: () => Promise<void>;
   stopMaintenance?: () => Promise<void>;
   watchdogDone?: Promise<void>;
   drainFidQueue?: () => Promise<void>;
   realtimeDone?: Promise<void>;
-  closeContext?: () => Promise<void>;
 }
 
-/**
- * Close the realtime page BEFORE awaiting `realtimeDone`: the Bayeux
- * `/im/connect` long-poll fetch stays open in-page for up to 65 s and cannot
- * see Node's `stopRealtime` flag. Closing the page aborts it immediately so
- * shutdown drains within the grace period instead of hitting SIGKILL.
- */
-export async function shutdownAccountRuntimeResources(handles: AccountRuntimeShutdownHandles): Promise<void> {
+/** Drain bounded attachment reads, then interrupt the outstanding WebIM read and join the loops. */
+export async function shutdownAccountRuntimeResources(
+  handles: AccountRuntimeShutdownHandles,
+): Promise<boolean> {
   handles.stopFlags();
-  await handles.closeRealtimePage?.().catch(() => undefined);
-  await handles.closeProfilePage?.().catch(() => undefined);
+  const drained = await (handles.drainFidQueue?.() ?? Promise.resolve()).then(
+    () => true,
+    () => false,
+  );
+  await handles.closeSession?.().catch(() => undefined);
   await Promise.allSettled([
     handles.watchdogDone?.catch(() => undefined),
     handles.stopMaintenance?.().catch(() => undefined),
-    handles.drainFidQueue?.().catch(() => undefined),
     handles.realtimeDone?.catch(() => undefined),
   ]);
-  await handles.closeContext?.().catch(() => undefined);
+  return drained;
 }
 
 export async function runIndependentWatchdog(options: {
@@ -120,6 +115,14 @@ export async function runIndependentWatchdog(options: {
   }
 }
 
+export type AccountRunResult =
+  | 'collected'
+  | 'leased'
+  | 'needs-login'
+  | 'already-needs-login'
+  | 'account-changed'
+  | 'interrupted'
+  | 'no-groups';
 export async function runAccountWorker(
   db: ChatDatabase,
   config: AppConfig,
@@ -127,11 +130,11 @@ export async function runAccountWorker(
   account: RuntimeAccount,
   shouldStop: () => boolean,
   options: { runOnce?: boolean } = {},
-): Promise<void> {
+): Promise<AccountRunResult> {
   const log: ReturnType<typeof childLogger> = childLogger({ account: account.label || account.id });
-  let context: BrowserContext | undefined;
-  let realtimePage: Page | undefined;
-  let profilePage: Page | undefined;
+  let detachMedia: (() => void) | undefined;
+  let generation = account.sessionGeneration ?? 0;
+  let session: GoSession | undefined;
   let realtimeDone: Promise<void> | undefined;
   let watchdogDone: Promise<void> | undefined;
   let maintenance:
@@ -140,20 +143,18 @@ export async function runAccountWorker(
   let stopWatchdog: boolean = false;
   let stopRealtime: boolean = false;
   let fidQueue: FidWorkQueue | undefined;
-  let effectiveAccountId: string = account.id;
+  const effectiveAccountId: string = account.id;
 
-  // Exclusive ownership before touching the browser profile (F1): a second
-  // collector process — or a not-yet-dead predecessor during a rolling deploy —
-  // must skip the account instead of corrupting its Chromium profile or
-  // double-crawling. Keyed on configId because account.id mutates after login.
+  // Share the existing lease key with the old collector across rolling upgrades.
   const leaseKey: string = account.configId;
   if (!(await db.accounts.acquireAccountLease(leaseKey, WORKER_OWNER, ACCOUNT_LEASE_TTL_SECONDS))) {
     log.warn({ leaseKey }, 'account is leased by another collector; skipping this round');
-    return;
+    return 'leased';
   }
   const leaseTtlMs: number = ACCOUNT_LEASE_TTL_SECONDS * 1000;
   const leaseState: LeaseRenewalState = { leaseHeld: true, lastLeaseOkMonoMs: monotonicNowMs() };
-  const workerShouldStop = (): boolean => shouldStop() || !leaseState.leaseHeld;
+  const workerShouldStop = (): boolean =>
+    shouldStop() || !leaseState.leaseHeld || Boolean(session?.expired || session?.closed);
   const renewLease = async (phase: string): Promise<boolean> => {
     const outcome: Awaited<ReturnType<typeof renewAccountLeaseWithFence>> = await renewAccountLeaseWithFence(
       () => db.accounts.renewAccountLease(leaseKey, WORKER_OWNER, ACCOUNT_LEASE_TTL_SECONDS),
@@ -184,7 +185,7 @@ export async function runAccountWorker(
     }
     return leaseState.leaseHeld;
   };
-  // Start renewing immediately: browser launch/login and the startup snapshot can
+  // Start renewing immediately: identity verification and the startup snapshot can
   // themselves exceed the account TTL. The pass is upgraded to the full
   // heartbeat/reconciliation watchdog once the authenticated runtime is ready.
   let watchdogPass: () => Promise<void> = async () => {
@@ -203,27 +204,15 @@ export async function runAccountWorker(
   });
 
   try {
-    if (
-      await restoreStagedAccountProfile(account.profileDir, config.profilesRootDir).catch(
-        (error: unknown) => {
-          log.warn(
-            { err: error instanceof Error ? error.message : String(error) },
-            'staged account profile recovery failed',
-          );
-          return false;
-        },
-      )
-    ) {
-      log.warn('restored an account profile left staged by an interrupted purge');
-    }
-    context = await launchWeiboContext(config, account.profileDir, log, { terminateProfileLockOwner: true });
-    const ctx: BrowserContext = context;
-    const page: Page = ctx.pages()[0] || (await ctx.newPage());
-    log.info('waiting for login');
-    await waitForLogin(page, config, workerShouldStop);
-    if (!leaseState.leaseHeld) throw new Error('account lease lost while waiting for login');
-    log.info('login confirmed');
-    await syncAccountCookies(db, context, account.id, log);
+    if ((await db.accounts.getSessionStatus(account.id)) === 'needs-login') return 'already-needs-login';
+    const restored = await restoreAccount(db, account.id, account.ownerUserId, {
+      leaseKey,
+      owner: WORKER_OWNER,
+    });
+    generation = restored.generation;
+    session = restored.session;
+    detachMedia = attachCollectorMedia(db, account.id, session);
+    const api = session;
     const governor: AccountSessionGovernor = new AccountSessionGovernor({
       mode: config.governorMode,
       burst: config.weiboRateLimit.burst,
@@ -232,17 +221,20 @@ export async function runAccountWorker(
       onEvent: (event, fields) => log.info(fields, event),
     });
     governor.setSessionStatus('active');
-    const userId: string | undefined = await governor.execute('job', () =>
-      syncAccountProfile(db, page, account, log),
-    );
-    if (userId && userId !== effectiveAccountId) {
-      log.info({ oldId: effectiveAccountId, newId: userId }, 'account id updated from profile');
-      await db.accounts.renameAccount(effectiveAccountId, userId);
-      effectiveAccountId = userId;
-    }
-    const runtimeAccount: RuntimeAccount =
-      effectiveAccountId === account.id ? account : { ...account, id: effectiveAccountId };
-    await syncContactGroups(db, page, runtimeAccount, log, governor);
+    const runtimeAccount = { ...account, sessionGeneration: generation };
+    const profile = restored.primary.profile!;
+    const userId = String(profile.id);
+    if (
+      !(await db.accounts.refreshVerifiedProfile(
+        account.id,
+        account.ownerUserId,
+        userId,
+        restored.primary,
+        generation,
+      ))
+    )
+      return 'account-changed';
+    await syncContactGroups(db, api, runtimeAccount, log, governor);
     try {
       const avatarUrls: string[] = await db.users.listAccountGroupMemberAvatarUrls(effectiveAccountId);
       scheduleAvatarPrefetch(db, effectiveAccountId, avatarUrls);
@@ -253,7 +245,9 @@ export async function runAccountWorker(
         'could not queue existing group member avatars',
       );
     }
-    await db.accounts.updateSessionStatus(effectiveAccountId, 'active').catch(() => undefined);
+    await db.accounts
+      .updateSessionStatus(effectiveAccountId, 'active', undefined, generation)
+      .catch(() => undefined);
     await publisher.publishAccountStatus({
       type: 'account-status',
       accountId: effectiveAccountId,
@@ -264,13 +258,13 @@ export async function runAccountWorker(
 
     // Bounded fid-metadata queue — shared across all groups under this account so
     // every batch enqueues work into the same semaphore-guarded consumer.
-    fidQueue = createFidWorkQueue(db, page, log, governor);
+    fidQueue = createFidWorkQueue(db, api, log, governor);
     const queuedFidRepairs: number = await enqueueMissingFidRepairs(db, effectiveAccountId, fidQueue);
     if (queuedFidRepairs > 0)
       log.info({ queued: queuedFidRepairs }, 'missing fid metadata queued for governed repair');
 
     // Share one account request budget across latest polls, commands and jobs.
-    const baseGateway: ReturnType<typeof createPageWeiboGateway> = createPageWeiboGateway(page);
+    const baseGateway: ReturnType<typeof createWeiboGateway> = createWeiboGateway(api);
     const latestGateway: ReturnType<typeof withGovernor> = withGovernor(baseGateway, governor, 'latest');
     const commandGateway: ReturnType<typeof withGovernor> = withGovernor(baseGateway, governor, 'command');
     const jobGateway: ReturnType<typeof withGovernor> = withGovernor(baseGateway, governor, 'job');
@@ -300,28 +294,35 @@ export async function runAccountWorker(
       governor,
     } satisfies Parameters<typeof runStartupCollectionPass>[0];
     if (options.runOnce) {
+      if (!groups.length) return 'no-groups';
       await runOneShotCollectionPass(collection, latestGateway);
-      return;
+      return workerShouldStop() ? 'interrupted' : 'collected';
     }
     await runStartupCollectionPass(collection);
-    if (!leaseState.leaseHeld) return;
+    if (!leaseState.leaseHeld) return 'interrupted';
 
     let realtimeSeenSinceHeartbeat: boolean = false;
     if (config.realtimeEnabled && userId) {
       log.info('starting realtime listener in background');
-      realtimePage = await context.newPage();
-      const activeRealtimePage: Page = realtimePage;
-      realtimeDone = runRealtimeWorker(
-        activeRealtimePage,
-        config,
-        userId,
+      const repairGateway = withGovernor(baseGateway, governor, 'latest', { malformedIsTransient: true });
+      realtimeDone = consumePush(
+        api,
         scheduler,
+        governor,
+        async (gid, event) => {
+          const tracked = await db.groups.getCollectionGroup(account.id, gid, account.ownerUserId);
+          if (workerShouldStop()) throw new Error('Account worker stopped before inbox delivery');
+          if (!tracked?.tracked) return 'processed';
+          const group = { accountId: account.id, id: gid, name: tracked.name };
+          return persistPublication(db, publisher, repairGateway, group, fidQueue, event);
+        },
         () => stopRealtime || workerShouldStop(),
-        log,
         () => {
           realtimeSeenSinceHeartbeat = true;
         },
-        (error) => recordRealtimeFailure(governor, error),
+        log,
+        db.webimInbox,
+        effectiveAccountId,
       );
     }
 
@@ -329,8 +330,8 @@ export async function runAccountWorker(
     const activeMaintenance: ReturnType<typeof createAccountMaintenance> = createAccountMaintenance({
       db,
       config,
-      context: ctx,
-      page,
+      verify: () => api.verify(),
+      page: api,
       account: runtimeAccount,
       scheduler,
       governor,
@@ -342,9 +343,9 @@ export async function runAccountWorker(
 
     // Independent watchdog (defects 4/5/6): heartbeat, account-lease renewal, and
     // the DB-only reconcilers run on their OWN timer as a separate concurrent task,
-    // so a slow/stalled acquisition quantum — a wedged profile sync, a hung browser
+    // so a slow/stalled acquisition quantum — a wedged profile sync, a hung upstream
     // op — can never starve the very machinery that detects and repairs it. None of
-    // this work touches the browser page, so it stays live while the main loop is
+    // this work uses the upstream session, so it stays live while the main loop is
     // blocked on Weibo I/O.
     const runWatchdogPass = async (): Promise<void> => {
       try {
@@ -392,7 +393,7 @@ export async function runAccountWorker(
           );
         }
         await db.accounts
-          .updateSessionStatus(effectiveAccountId, snapshot.sessionStatus)
+          .updateSessionStatus(effectiveAccountId, snapshot.sessionStatus, undefined, generation)
           .catch(() => undefined);
 
         // Duration-budget backstop: finalize any running job whose deadline
@@ -468,34 +469,12 @@ export async function runAccountWorker(
       profileSync: (group: ResolvedGroup, batch: ProfileSyncProgress, controls: ProfileSyncBatchControls) =>
         runProfileSyncBatch(
           db,
-          page,
+          api,
           effectiveAccountId,
           { id: group.id, name: group.name },
           batch,
           governor,
-          {
-            ...controls,
-            acquireWeiboPage: async () => {
-              if (profilePage && !profilePage.isClosed()) {
-                const currentUrl: string = profilePage.url();
-                if (currentUrl.startsWith('https://weibo.com')) return profilePage;
-              }
-              await profilePage?.close().catch(() => undefined);
-              profilePage = await ctx.newPage();
-              await profilePage.goto('https://weibo.com', {
-                waitUntil: 'domcontentloaded',
-                timeout: Math.min(20_000, controls.deadlineMs),
-              });
-              await sleepInterruptibly(1000, workerShouldStop);
-              return profilePage;
-            },
-            releaseWeiboPage: async (broken: boolean) => {
-              if (!broken) return;
-              const closing: Page | undefined = profilePage;
-              profilePage = undefined;
-              await closing?.close().catch(() => undefined);
-            },
-          },
+          controls,
         ),
     } satisfies HistoryQuantumContext;
     const commandCtx = {
@@ -516,7 +495,7 @@ export async function runAccountWorker(
       };
     let preferPost: boolean = false;
     const readPost = (): Promise<'processed' | 'idle'> =>
-      runPostRead(db.postReads, ctx, effectiveAccountId, runtimeAccount.ownerUserId, governor);
+      runPostRead(db.postReads, api, effectiveAccountId, runtimeAccount.ownerUserId, governor);
     const readCommand = (): Promise<CommandQuantumResult> => runCommandQuantum(commandCtx);
     const acquisitionScheduler: ReturnType<typeof createFairAcquisitionScheduler> =
       createFairAcquisitionScheduler(governor, {
@@ -548,25 +527,39 @@ export async function runAccountWorker(
       }
       await sleepInterruptibly(quantum === 'processed' ? 200 : 1000, workerShouldStop);
     }
+    return 'interrupted';
+  } catch (error) {
+    if (error instanceof WeiboApiError && error.code === 'auth' && (!session || session.expired)) {
+      if (leaseState.leaseHeld)
+        await db.accounts.updateSessionStatus(effectiveAccountId, 'needs-login', undefined, generation);
+      log.warn('微博会话失效，请在账户管理中重新扫码');
+      return 'needs-login';
+    }
+    if (error instanceof WeiboApiError && leaseState.leaseHeld)
+      await db.accounts.updateSessionStatus(effectiveAccountId, 'degraded', undefined, generation);
+    throw error;
   } finally {
-    await shutdownAccountRuntimeResources({
+    const drained = await shutdownAccountRuntimeResources({
       stopFlags: () => {
         stopRealtime = true;
         stopWatchdog = true;
       },
-      closeRealtimePage: realtimePage ? () => realtimePage!.close() : undefined,
-      closeProfilePage: profilePage ? () => profilePage!.close() : undefined,
+      closeSession: session ? () => session!.close() : undefined,
       stopMaintenance: maintenance ? () => maintenance!.stop() : undefined,
       watchdogDone,
       drainFidQueue: fidQueue ? () => fidQueue!.drain() : undefined,
       realtimeDone,
-      closeContext: context ? () => context!.close() : undefined,
     });
+    detachMedia?.();
+    if (session?.expired && leaseState.leaseHeld)
+      await db.accounts.updateSessionStatus(effectiveAccountId, 'needs-login', undefined, generation);
     await publisher
       .publishAccountStatus({ type: 'account-status', accountId: effectiveAccountId, online: false })
       .catch(() => undefined);
     if (leaseState.leaseHeld)
       await db.accounts.releaseAccountLease(leaseKey, WORKER_OWNER).catch(() => undefined);
     log.info('session offline');
+    if (!drained && options.runOnce)
+      throw new Error('Attachment enrichment incomplete; repair queued on next account run');
   }
 }

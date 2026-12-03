@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNotNull, isNull, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
   accountLeases,
@@ -22,6 +22,7 @@ import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 import type { AccountSessionStatus, StoredAccount } from '../types.js';
 import type { QueryResult } from 'pg';
+import type { PrimaryInfoResult } from '../../weibo/api.js';
 
 export interface AccountListItem {
   accountId: string;
@@ -69,10 +70,31 @@ export interface AccountPurgeResult {
 export class AccountsRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
+  /** Manual creation, QR creation and legacy alias writers share the identity
+   * namespace. Lock all keys in the same order before checking either column. */
+  async insertNewAccount(account: StoredAccount): Promise<boolean> {
+    return this.writeAccount(account, false);
+  }
   async upsertAccount(account: StoredAccount): Promise<boolean> {
-    const rows: { accountId: string }[] = await this.db
-      .insert(accounts)
-      .values({
+    return this.writeAccount(account, true);
+  }
+
+  private async writeAccount(account: StoredAccount, allowRefresh: boolean): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      const keys = [...new Set([account.accountId, ...(account.uid ? [account.uid] : [])])].sort();
+      for (const key of keys)
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${'weibogroup:weibo-uid:' + key}))`);
+      const owners = await tx
+        .select({ id: accounts.accountId, owner: accounts.ownerUserId })
+        .from(accounts)
+        .where(or(inArray(accounts.accountId, keys), inArray(accounts.uid, keys)));
+      if (
+        owners.some(
+          (row) => !allowRefresh || row.id !== account.accountId || row.owner !== account.ownerUserId,
+        )
+      )
+        return false;
+      const insert = tx.insert(accounts).values({
         accountId: account.accountId,
         ownerUserId: account.ownerUserId,
         configId: account.configId ?? null,
@@ -85,38 +107,58 @@ export class AccountsRepo {
         rawJson: account.rawJson ?? null,
         archivedAt: account.archivedAt ?? null,
         updatedAt: nowEpochSql,
-      })
-      .onConflictDoUpdate({
-        target: accounts.accountId,
-        set: {
-          configId: sql`coalesce(excluded.config_id, accounts.config_id)`,
-          label: sql`coalesce(excluded.label, accounts.label)`,
-          profileDir: sql`excluded.profile_dir`,
-          uid: sql`coalesce(excluded.uid, accounts.uid)`,
-          screenName: sql`coalesce(excluded.screen_name, accounts.screen_name)`,
-          avatarUrl: sql`coalesce(excluded.avatar_url, accounts.avatar_url)`,
-          enabled: sql`excluded.enabled`,
-          rawJson: sql`coalesce(excluded.raw_json, accounts.raw_json)`,
-          updatedAt: nowEpochSql,
-        },
-        // A user-originated onboarding/create may refresh its own account but
-        // must never mutate an account already claimed by another user.
-        ...(account.ownerUserId ? { setWhere: eq(accounts.ownerUserId, account.ownerUserId) } : {}),
-      })
-      .returning({ accountId: accounts.accountId })
-      .execute();
-    return rows.length > 0;
+        ...(account.cookiesJson != null ? { cookiesJson: JSON.stringify(account.cookiesJson) } : {}),
+        ...(account.sessionStatus
+          ? { sessionStatus: account.sessionStatus, sessionCheckedAt: nowEpochSql }
+          : {}),
+      });
+      if (!allowRefresh)
+        return (
+          (
+            await insert
+              .onConflictDoNothing({ target: accounts.accountId })
+              .returning({ id: accounts.accountId })
+          ).length === 1
+        );
+      const rows = await insert
+        .onConflictDoUpdate({
+          target: accounts.accountId,
+          set: {
+            configId: sql`coalesce(excluded.config_id, accounts.config_id)`,
+            label: sql`coalesce(excluded.label, accounts.label)`,
+            profileDir: sql`excluded.profile_dir`,
+            uid: sql`coalesce(excluded.uid, accounts.uid)`,
+            screenName: sql`coalesce(excluded.screen_name, accounts.screen_name)`,
+            avatarUrl: sql`coalesce(excluded.avatar_url, accounts.avatar_url)`,
+            enabled: sql`excluded.enabled`,
+            rawJson: sql`coalesce(excluded.raw_json, accounts.raw_json)`,
+            updatedAt: nowEpochSql,
+          },
+          // A user-originated onboarding/create may refresh its own account but
+          // must never mutate an account already claimed by another user.
+          ...(account.ownerUserId ? { setWhere: eq(accounts.ownerUserId, account.ownerUserId) } : {}),
+        })
+        .returning({ accountId: accounts.accountId })
+        .execute();
+      return rows.length > 0;
+    });
   }
 
   async updateSessionStatus(
     accountId: string,
     status: AccountSessionStatus,
     checkedAt?: number,
+    generation?: number,
   ): Promise<void> {
     await this.db
       .update(accounts)
       .set({ sessionStatus: status, sessionCheckedAt: checkedAt ?? nowEpochSql, updatedAt: nowEpochSql })
-      .where(eq(accounts.accountId, accountId))
+      .where(
+        and(
+          eq(accounts.accountId, accountId),
+          generation === undefined ? undefined : eq(accounts.sessionGeneration, generation),
+        ),
+      )
       .execute();
   }
 
@@ -184,6 +226,63 @@ export class AccountsRepo {
       sessionStatus: String(row.sessionStatus || 'unknown') as AccountSessionStatus,
       sessionCheckedAt: row.sessionCheckedAt == null ? null : Number(row.sessionCheckedAt),
     }));
+  }
+
+  async refreshVerifiedProfile(
+    accountId: string,
+    owner: string,
+    uid: string,
+    primary: PrimaryInfoResult,
+    generation?: number,
+  ): Promise<boolean> {
+    const profile = primary.profile!;
+    const rows = await this.db
+      .update(accounts)
+      .set({
+        uid,
+        screenName: profile.screen_name || profile.name,
+        avatarUrl: profile.profileImageUrl,
+        rawJson: primary,
+        updatedAt: nowEpochSql,
+      })
+      .where(
+        and(
+          eq(accounts.accountId, accountId),
+          eq(accounts.ownerUserId, owner),
+          eq(accounts.enabled, 1),
+          generation === undefined ? undefined : eq(accounts.sessionGeneration, generation),
+          isNull(accounts.archivedAt),
+        ),
+      )
+      .returning({ id: accounts.accountId });
+    return rows.length === 1;
+  }
+
+  async rotateCookies(
+    accountId: string,
+    owner: string,
+    previous: string | null,
+    next: string,
+    generation?: number,
+    lease?: { leaseKey: string; owner: string },
+  ): Promise<boolean> {
+    const rows = await this.db
+      .update(accounts)
+      .set({ cookiesJson: next, updatedAt: nowEpochSql })
+      .where(
+        and(
+          eq(accounts.accountId, accountId),
+          eq(accounts.ownerUserId, owner),
+          generation === undefined ? undefined : eq(accounts.sessionGeneration, generation),
+          lease
+            ? sql`exists(select 1 from ${accountLeases} where ${accountLeases.accountId}=${lease.leaseKey}
+            and ${accountLeases.owner}=${lease.owner} and ${accountLeases.expiresAt}>${nowEpochSql})`
+            : undefined,
+          previous === null ? isNull(accounts.cookiesJson) : eq(accounts.cookiesJson, previous),
+        ),
+      )
+      .returning({ id: accounts.accountId });
+    return rows.length === 1;
   }
 
   async updateAccountCookies(accountId: string, cookies: unknown): Promise<void> {
@@ -299,6 +398,7 @@ export class AccountsRepo {
         enabled: accounts.enabled,
         archivedAt: accounts.archivedAt,
         displayOrder: accounts.displayOrder,
+        sessionStatus: accounts.sessionStatus,
         groupCount: sql<number>`coalesce(${groupCounts.count}, 0)::int`,
         messageCount: sql<number>`coalesce(${messageCounts.count}, 0)::int`,
       })
@@ -400,7 +500,7 @@ export class AccountsRepo {
    * no group/message count joins, enabled accounts only. `listAccounts` stays
    * the management-oriented query for the admin UI.
    */
-  async listEnabledAccounts(): Promise<
+  async listEnabledAccounts(collectibleOnly = false): Promise<
     Array<{
       accountId: string;
       ownerUserId: string;
@@ -409,6 +509,7 @@ export class AccountsRepo {
       screenName: string | null;
       profileDir: string;
       enabled: number;
+      sessionGeneration: number;
     }>
   > {
     return this.db
@@ -420,11 +521,32 @@ export class AccountsRepo {
         screenName: accounts.screenName,
         profileDir: accounts.profileDir,
         enabled: accounts.enabled,
+        sessionGeneration: accounts.sessionGeneration,
       })
       .from(accounts)
-      .where(and(eq(accounts.enabled, 1), isNull(accounts.archivedAt)))
+      .where(
+        and(
+          eq(accounts.enabled, 1),
+          isNull(accounts.archivedAt),
+          collectibleOnly ? sql`${accounts.sessionStatus} <> 'needs-login'` : undefined,
+        ),
+      )
       .orderBy(asc(accounts.accountId))
       .execute();
+  }
+
+  async accountForVerifiedUid(uid: string) {
+    const rows = await this.db
+      .select({
+        accountId: accounts.accountId,
+        ownerUserId: accounts.ownerUserId,
+        profileDir: accounts.profileDir,
+      })
+      .from(accounts)
+      .where(or(eq(accounts.uid, uid), eq(accounts.accountId, uid)))
+      .limit(2);
+    if (rows.length > 1) throw new Error('UID_TAKEN');
+    return rows[0];
   }
 
   async getAccount(accountId: string, ownerUserId?: string): Promise<Record<string, unknown> | undefined> {
@@ -452,6 +574,7 @@ export class AccountsRepo {
         avatarUrl: accounts.avatarUrl,
         enabled: accounts.enabled,
         archivedAt: accounts.archivedAt,
+        sessionGeneration: accounts.sessionGeneration,
         cookiesJson: accounts.cookiesJson,
       })
       .from(accounts)

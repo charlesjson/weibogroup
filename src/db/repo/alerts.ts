@@ -30,8 +30,50 @@ export class AlertRepo {
         status: 'pending',
         createdAt: nowEpochSql,
       })
-      .onConflictDoNothing()
+      .onConflictDoUpdate({
+        target: [alertEvents.accountId, alertEvents.groupId, alertEvents.messageId],
+        // 0085 fences a legacy notice already claimed or processed by a matcher.
+        // Reuse that event ID when the real author and body finally arrive.
+        set: {
+          source: event.source,
+          payloadJson: event.payloadJson,
+          status: 'pending',
+          claimedAt: null,
+          processedAt: null,
+          error: null,
+        },
+        setWhere: sql`${alertEvents.status}='awaiting-original' and exists(select 1 from messages m
+            where (m.account_id,m.group_id,m.message_id)=(excluded.account_id,excluded.group_id,excluded.message_id)
+              and m.is_deleted=0 and m.recall_placeholder=0 and m.alert_eligible=1)`,
+      })
       .execute();
+  }
+
+  /** Normal rereads can supply the missing author/body after the upgrade.
+   * Inspect only the observed MIDs. The SQL function rechecks the message
+   * and event under lock and records the old payload before waking the slot. */
+  async repairEmptyRecallOriginals(
+    accountId: string,
+    groupId: string,
+    ids: string[],
+    newlyEligible: string[],
+    source: string,
+  ): Promise<void> {
+    if (!ids.length) return;
+    const observed = newlyEligible.length
+      ? sql`CASE WHEN a.message_id IN (${sql.join(
+          newlyEligible.map((id) => sql`${id}`),
+          sql`,`,
+        )}) THEN ${source}::text END`
+      : sql`NULL::text`;
+    await this.db.execute(sql`SELECT repair_empty_recall_original(a.id,${observed})
+      FROM alert_events a JOIN messages m USING(account_id,group_id,message_id)
+      WHERE a.account_id=${accountId} AND a.group_id=${groupId} AND a.message_id IN (${sql.join(
+        ids.map((id) => sql`${id}`),
+        sql`,`,
+      )})
+        AND m.is_recalled=1 AND m.recall_placeholder=0 AND m.alert_eligible=1
+        AND (a.status='awaiting-original' OR (a.status='dead' AND a.error='invalid alert payload'))`);
   }
 
   // Scan a bounded input page in primary-key order BEFORE testing for missing

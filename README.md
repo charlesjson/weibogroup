@@ -1,6 +1,6 @@
 # Weibo Group Chat Platform
 
-TypeScript + Playwright + PostgreSQL platform for archiving and browsing Weibo group chat messages.
+Go + TypeScript + PostgreSQL platform for archiving and browsing Weibo group chat messages.
 
 ## Architecture
 
@@ -9,7 +9,7 @@ persisted-but-rebuildable realtime/cache helper:
 
 | Service | Description |
 |---------|-------------|
-| `collector` | Playwright ingestion — owns leased Weibo sessions, executes paced crawl jobs/commands, normalizes messages, writes PostgreSQL |
+| `collector` | Go WebIM / HTTP transport and TypeScript ingestion — owns leased Weibo sessions, executes paced crawl jobs/commands, normalizes messages, writes PostgreSQL |
 | `matcher` | Consumes `alert_events`, evaluates chat-scoped `monitor_rules`, writes `rule_hits` and `push_jobs` |
 | `telegram-worker` | Polls Telegram commands/auth flow and consumes Telegram `push_jobs` for delivery |
 | `analysis-worker` | Go binary in a single-file scratch image. Accepts analysis jobs over a private gRPC Unix socket and executes durable PostgreSQL jobs |
@@ -48,7 +48,7 @@ flowchart LR
     end
 
     subgraph Pipeline["Pipeline"]
-        COL["collector<br/>Playwright + ingestion"]
+        COL["collector<br/>Go API + ingestion"]
         MAT["matcher<br/>monitor_rules matching"]
         TGW["telegram-worker<br/>Telegram auth + delivery"]
         DCW["discord-worker<br/>Discord auth + delivery"]
@@ -197,7 +197,7 @@ npm install
 cp config.example.yaml config.yaml
 ```
 
-The browser login profile lives in `.weibo-profile/`. Keep it to preserve session state.
+Collector sessions are restored from account-scoped Cookie records in PostgreSQL. Retain existing profile volumes for rollback.
 
 ### Maintenance cleanup
 
@@ -541,30 +541,18 @@ cannot evade those limits with a prepended `X-Forwarded-For` value.
 
 ## Run
 
-### First login (recommended: admin UI)
+### First login
 
-Start the viewer + collector, open `http://localhost:8787/admin`, and click
-**添加账号**. Log in by **QR scan** (Weibo App) or **phone + SMS code** in the
-modal — the collector performs the browser login headlessly, stores the profile
-in the `weibo-profiles` volume, and begins monitoring the account with no
-restart. No `config.yaml` account entry or pre-existing profile directory is
-required.
+Start Viewer and Collector, open the account manager and choose **添加账号 → 扫码登录**.
+Scan with the Weibo app and confirm on the phone. An expired code can be requested
+again. If Weibo requests additional verification, complete it in the app. The
+collector verifies the chat UID before binding the session to the signed-in owner.
 
-The collector intentionally drives one login browser at a time. Starting a new
-QR or SMS login automatically cancels that user's previous unfinished login;
-closing or leaving the modal also cancels it on a best-effort basis. A session
-should therefore advance beyond `pending` once the current browser flow exits,
-instead of waiting behind an abandoned QR scan.
-
-<details>
-<summary>Legacy manual login (optional)</summary>
-
-```bash
-npm run collector:headed -- --once
-```
-
-Complete login in the browser window. Cookies are saved to the profile directory.
-</details>
+The collector restores scoped cookies from PostgreSQL and stores server rotations
+there. A disabled or expired session stops collection. Use **重新扫码** on the
+existing account card with the same application user. Local collector commands
+build the Go helper, so development
+requires Go. Both collector runtime images already contain the binary.
 
 ### Persistent collection
 
@@ -573,6 +561,10 @@ npm run collector              # run forever with realtime + polling
 npm run collector:once         # one startup pass, queue deferred jobs, one latest poll, then exit
 npm run collector:latest       # compatibility alias for the one-shot latest pass
 ```
+
+One-shot mode logs an outcome for each enabled account. Exit code 0 means all
+accounts completed collection, 1 indicates at least one failure, and 2 means
+collection was skipped or interrupted without a new failure.
 
 Profile sync and initial backfill are durable `history_jobs` kinds. Startup enqueues them; the collector executes them through the same lease/retry/pacing machinery as manual history jobs.
 
@@ -589,7 +581,7 @@ Open `http://localhost:8787`.
 
 `collector-service.ts` owns process startup, shared connections, supervision and
 shutdown. Each account runs through `collector/account-runtime.ts`, which owns
-its browser, lease, governor, realtime listener and watchdog lifetime.
+its Go session, lease, governor, realtime listener and watchdog lifetime.
 
 ```mermaid
 flowchart TD
@@ -652,7 +644,7 @@ leased account instead of double-driving its browser profile.
 
 Viewer-triggered reads use the same acquisition plane: "sync latest" and "load
 older" create `crawl_commands` rows, and the collector executes them through the
-leased browser session and governor. The viewer still sends interactive group
+leased API session and governor. The viewer still sends interactive group
 messages directly, records that direct Weibo usage for approximate governor
 accounting, then asks the collector to refresh the latest page.
 
@@ -685,7 +677,6 @@ Crawls backwards from the oldest known message, with randomized pacing:
 ```bash
 npm run history                # auto-picks first account + group
 npm run history -- --dry-run   # show status without crawling
-npm run history -- --headed    # visible browser (for debugging)
 npm run history -- --min-delay 2 --max-delay 5 --rest-every 8 --rest-min 20 --rest-max 40
 ```
 
@@ -1063,7 +1054,7 @@ docker compose up -d --build
 
 | Service | Port / Notes |
 |---------|-------------|
-| `collector` | Headless Chromium + Playwright |
+| `collector` | Node.js scheduler + Go API worker |
 | `viewer` | HTTP + WebSocket on `:8787` |
 | `postgres` | `127.0.0.1:5432` |
 | `redis` | Internal only |
@@ -1135,7 +1126,6 @@ Tests connect to the database specified by `WEIBO_CHAT_TEST_DATABASE_URL` (defau
 
 ## Server Notes
 
-- Production servers: `headless: true`.
 - Login on a GUI machine first, then copy the profile directory.
 - `chromiumArgs: ["--no-sandbox"]` is required when running as root.
 - Transient `AbortError`, `Failed to fetch`, and Bayeux request timeouts are reconnect events, not message loss.

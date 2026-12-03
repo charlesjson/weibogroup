@@ -108,6 +108,11 @@ const activeStatisticsSection = ref<StatisticsSection>(
 );
 const sidebarOpen = ref<boolean>(false);
 const selectedAccountId = ref<string>('');
+const rescanTarget = ref<Account | null>(null);
+function openLogin(target: Account | null = null) {
+  rescanTarget.value = target;
+  showAddAccount.value = true;
+}
 const showAddAccount = ref<boolean>(false);
 const accountEditLabel = ref<string>('');
 const accountEditProfileDir = ref<string>('');
@@ -576,7 +581,7 @@ watch(activeTab, (tab) => {
         <div v-if="activeTab === 'accounts'" class="sidebar-card">
           <div class="sidebar-title">{{ $t('admin.addAccount') }}</div>
           <div class="sidebar-copy">{{ $t('admin.addAccountHelp') }}</div>
-          <button type="button" class="add-account-btn" @click="showAddAccount = true">
+          <button type="button" class="add-account-btn" @click="openLogin()">
             {{ $t('admin.addAccountButton') }}
           </button>
         </div>
@@ -604,6 +609,7 @@ watch(activeTab, (tab) => {
                   :groups="groupsByAccount.get(account.accountId)"
                   :selected="account.accountId === selectedAccountId"
                   @select="selectedAccountId = account.accountId"
+                  @rescan="openLogin(account)"
                 />
               </div>
               <div v-if="archivedAccounts.length" class="archived-accounts">
@@ -616,6 +622,7 @@ watch(activeTab, (tab) => {
                     :groups="[]"
                     :selected="account.accountId === selectedAccountId"
                     @select="selectedAccountId = account.accountId"
+                    @rescan="openLogin(account)"
                   />
                 </div>
               </div>
@@ -794,7 +801,12 @@ watch(activeTab, (tab) => {
       </main>
     </div>
 
-    <AddAccountModal :open="showAddAccount" @close="showAddAccount = false" @added="onAccountAdded" />
+    <AddAccountModal
+      :target="rescanTarget"
+      :open="showAddAccount"
+      @close="showAddAccount = false"
+      @added="onAccountAdded"
+    />
     <ConfirmDialog />
   </div>
 </template>

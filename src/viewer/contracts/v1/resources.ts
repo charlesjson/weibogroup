@@ -235,6 +235,7 @@ export const managedAccountSchema = {
   required: [...accountSchema.required, 'configId', 'profileDir'],
   properties: {
     ...accountSchema.properties,
+    sessionStatus: { type: 'string' },
     configId: nullableString,
     profileDir: { type: 'string' },
   },

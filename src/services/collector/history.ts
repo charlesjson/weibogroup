@@ -6,7 +6,7 @@ import type { HistoryJobRecord } from '../../db/types.js';
 import type { Logger } from '../../logger.js';
 import type { WeiboGateway } from '../../weibo/gateway.js';
 import { fetchHistoryPage, type HistoryPageResult } from '../../weibo/history-walk.js';
-import { compareMessageId } from '../../utils/message-id.js';
+import { compareMessageId, isMessageId } from '../../utils/message-id.js';
 import type { EventPublisher } from '../../event-bus.js';
 import type { FidWorkQueue } from './fid-queue.js';
 import type { AccountSessionGovernor } from './governor.js';
@@ -55,7 +55,7 @@ export function historyFutureScheduleGraceSeconds(): number {
 }
 
 export function shouldStopCatchupAt(oldestMid: string, targetMid: string | undefined): boolean {
-  return Boolean(targetMid && compareMessageId(oldestMid, targetMid) <= 0);
+  return isMessageId(oldestMid) && isMessageId(targetMid) && compareMessageId(oldestMid, targetMid) <= 0;
 }
 
 export function historyJobDeadlineMs(
@@ -86,7 +86,12 @@ export async function initSessionAndQueueGapFills(
     config.queryCount,
   );
   const messages: WeiboMessage[] = result.messages || [];
-  if (!messages.length) return;
+  if (!messages.length) {
+    await db.withTransaction(async (tx) => {
+      await tx.groups.touchLastPoll(group.accountId, group.id);
+    });
+    return;
+  }
 
   // Save the first page and its crawl-session boundary atomically. A crash must
   // never leave persisted startup messages without the session used for gap detection.
@@ -544,24 +549,10 @@ async function runClaimedHistoryJobQuantum(
     jobLog.info({ cursor: job.cursorMid }, 'history job started');
   }
 
-  // Resolve the page cursor. Backfills clamp to the true oldest stored message so
-  // a stale job cursor can never re-fetch already-archived pages.
-  let cursor: string | undefined = job.cursorMid;
-  if (isBackfillLike(job.jobKind) || !cursor) {
-    const state: Awaited<ReturnType<typeof db.groups.getState>> = await db.groups.getState(
-      account.id,
-      group.id,
-    );
-    cursor =
-      cursor && state.oldestMid && isBackfillLike(job.jobKind)
-        ? compareMessageId(cursor, state.oldestMid) <= 0
-          ? cursor
-          : state.oldestMid
-        : cursor || state.oldestMid;
-  }
-  // Established cursors already define the next page. Only a fresh task needs
-  // an archive lookup; catchup progress does not need a crawl-state read either.
-  cursor ||= (await db.messages.oldestMessageId(account.id, group.id)) || '0';
+  // Legacy pending jobs may point to an isolated archive row. Resolve every
+  // backward read from durable REST coverage, even after a process restart.
+  const cursor =
+    job.jobKind === 'catchup' ? job.cursorMid || '0' : await db.groups.historyCursor(account.id, group.id);
 
   // A prior quantum may have durably advanced the cursor/session to the target
   // and then lost its lease before the fenced terminal transition. Do not ask
@@ -636,9 +627,14 @@ async function runClaimedHistoryJobQuantum(
               );
             }
           } else {
-            await tx.groups.advanceOldestMid(group.accountId, group.id, persisted.oldestMid, {
-              touchLastHistoryAt: true,
-            });
+            await tx.groups.recordHistoryPage(
+              group.accountId,
+              group.id,
+              cursor,
+              persisted.newestMid!,
+              persisted.oldestMid,
+              requestCount,
+            );
           }
         },
       ),
@@ -676,16 +672,7 @@ async function runClaimedHistoryJobQuantum(
         });
         return 'processed';
       }
-      await finish({
-        fetchedCount,
-        savedCount,
-        exhausted: true,
-        cursorMid: p.oldestMid || cursor,
-        pagesDone,
-        completionReason: 'exhausted',
-        lastMessageTime: p.lastMessageTime,
-      });
-      return 'processed';
+      throw new Error('History cursor did not advance; completeness is unknown');
     }
 
     // Catch-up jobs stop when they reach (or pass) the target session's newest mid.

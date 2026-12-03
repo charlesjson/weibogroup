@@ -1,9 +1,10 @@
+import { extractWeiboMessageId } from '../../weibo/normalizer.js';
+import { collectorMedia } from '../../weibo/go-session.js';
 import type { AppConfig } from '../../config.js';
 import type { ChatDatabase } from '../../db/index.js';
 import { rootLogger, type Logger } from '../../logger.js';
 import type { WeiboMessage } from '../../weibo/api.js';
 import type { WeiboGateway } from '../../weibo/gateway.js';
-import { extractWeiboMessageId } from '../../weibo/normalizer.js';
 import { persistBatch, type PersistBatchResult } from '../../weibo/persist.js';
 import type { EventPublisher } from '../../event-bus.js';
 import type { FidWorkQueue } from './fid-queue.js';
@@ -24,7 +25,7 @@ type IngestDb = Pick<ChatDatabase, 'messages' | 'groups' | 'alerts' | 'quoteRepa
 type TransactionalIngestDb = Pick<ChatDatabase, 'messages' | 'groups' | 'alerts' | 'withTransaction'> &
   Partial<Pick<ChatDatabase, 'emojis'>>;
 
-const collectorLog: Logger = rootLogger.child({ module: 'collector' });
+const collectorLog = rootLogger.child({ module: 'collector' });
 
 /**
  * Sources that count as a liveness signal (refresh lastPollAt). Note this is
@@ -36,6 +37,11 @@ const collectorLog: Logger = rootLogger.child({ module: 'collector' });
 const LIVE_SOURCES: ReadonlySet<IngestSource> = new Set(['realtime', 'latest-poll']);
 
 export interface IngestOptions {
+  /** A single publication or targeted repair is never continuous page coverage. */
+  pushOnly?: boolean;
+  /** Delayed publications must not overwrite a canonical row already read by REST. */
+  insertOnly?: boolean;
+  recallPlaceholder?: boolean;
   /**
    * 'standard' (default): rows are alert-eligible and enter the matcher outbox;
    * which sources actually alert is per-rule policy (rule.ingestSources).
@@ -53,78 +59,49 @@ async function persistInTransaction(
   source: IngestSource,
   options: IngestOptions,
 ): Promise<PersistBatchResult> {
-  const live: boolean = LIVE_SOURCES.has(source);
   const silent: boolean = options.alertPolicy === 'silent-bulk';
   // alertEligible is the durable crash-recovery flag: an eligible row may be
   // re-injected into the outbox by the matcher's backfill after a crash.
-  const result: PersistBatchResult = await persistBatch(db, group.accountId, group.id, messages, {
+  const eligible: Parameters<IngestDb['alerts']['insertAlertEvent']>[0][] = [];
+  const result = await persistBatch(db, group.accountId, group.id, messages, {
     source,
     alertEligible: !silent,
     deferQuoteResolution: true,
-  });
-
-  if (live) {
-    await db.groups.updateState(group.accountId, group.id, {
-      touchLastPollAt: true,
-    });
-  }
-
-  // Write alert events into the DB outbox. matcher will consume them and
-  // backfill any missed rows if the process crashes mid-batch.
-  if (!silent && result.saved > 0) {
-    const alertMessages: {
-      messageId: string;
-      content: string;
-      accountId: string;
-      groupId: string;
-      groupName: string;
-      senderUid: string;
-      senderName: string;
-      messageTime: number | undefined;
-    }[] = messages
-      .filter((msg) => {
-        const messageId: string | undefined = extractWeiboMessageId(msg);
-        return messageId !== undefined && result.savedMessageIds.has(messageId);
-      })
-      .map((msg) => {
-        const fromUser = msg.from_user as Record<string, unknown> | undefined;
-        return {
-          messageId: extractWeiboMessageId(msg) ?? '',
-          content: String(msg.content || ''),
-          accountId: group.accountId,
-          groupId: group.id,
+    insertOnly: options.insertOnly,
+    recallPlaceholder: options.recallPlaceholder,
+    // Queue only the visible original that first gained eligibility. Replays
+    // which only promote an archived row supply its stored author and text.
+    onAlertMessage: async (message) => {
+      eligible.push({
+        accountId: group.accountId,
+        groupId: group.id,
+        messageId: message.messageId,
+        source,
+        payloadJson: buildAlertEventPayload({
+          content: message.content ?? '',
+          senderUid: message.senderUid ?? '',
+          senderName: message.senderName ?? message.senderUid ?? '',
+          messageTime: message.messageTime,
           groupName: group.name,
-          senderUid: String(msg.from_uid ?? fromUser?.idstr ?? fromUser?.id ?? ''),
-          senderName: String(fromUser?.screen_name ?? fromUser?.name ?? msg.from_uid ?? ''),
-          messageTime: typeof msg.time === 'number' ? msg.time : undefined,
-        };
+        }),
       });
-    if (alertMessages.length > 0) {
-      // withTransaction() gives every repo the same pg Client. Concurrent
-      // client.query() calls are deprecated (and unsupported in pg 9), so keep
-      // outbox writes in the same explicit sequence as the message writes.
-      for (const msg of alertMessages) {
-        await db.alerts.insertAlertEvent({
-          accountId: group.accountId,
-          groupId: group.id,
-          messageId: msg.messageId,
-          source,
-          payloadJson: buildAlertEventPayload({
-            content: msg.content,
-            senderUid: msg.senderUid,
-            senderName: msg.senderName,
-            messageTime: msg.messageTime,
-            groupName: group.name,
-          }),
-        });
-      }
-      collectorLog.info(
-        { groupId: group.id, inserted: alertMessages.length },
-        'collector queued alert_events',
-      );
-    }
+    },
+  });
+  if (!silent) {
+    // Preserve the old payload before normal event insertion can overwrite
+    // an awaiting slot. Only this transaction's first eligible observation
+    // supplies provenance; an unchanged original reread cannot establish it.
+    await db.alerts.repairEmptyRecallOriginals(
+      group.accountId,
+      group.id,
+      messages.map(extractWeiboMessageId).filter((id): id is string => id !== undefined),
+      eligible.map((e) => e.messageId),
+      source,
+    );
+    for (const event of eligible) await db.alerts.insertAlertEvent(event);
   }
-
+  if (eligible.length)
+    collectorLog.info({ groupId: group.id, inserted: eligible.length }, 'collector queued alert_events');
   return result;
 }
 
@@ -152,8 +129,13 @@ export async function persistMessagesAtomically(
   );
 
   const result: PersistBatchResult = await db.withTransaction(async (tx) => {
+    // Serialize recall marks and originals before either transaction takes its read snapshot.
+    await tx.groups.lockCoverageGroup(group.accountId, group.id);
     const persisted: PersistBatchResult = await persistInTransaction(tx, group, messages, source, options);
     await afterPersist?.(tx, persisted);
+    if (!options.pushOnly && LIVE_SOURCES.has(source)) {
+      await tx.groups.touchLastPoll(group.accountId, group.id);
+    }
     return persisted;
   });
 
@@ -161,7 +143,7 @@ export async function persistMessagesAtomically(
   // returns. Capture bytes through the parent database instead of issuing
   // asynchronous work against a released transaction client.
   if (db.emojis && result.emojiFilenames.size > 0) {
-    void prefetchWeiboEmojiAssets(db.emojis, result.emojiFilenames);
+    void prefetchWeiboEmojiAssets(db.emojis, result.emojiFilenames, collectorMedia(db, group.accountId));
   }
 
   // Profile images arrive with messages before the next roster/profile scrape.

@@ -1,54 +1,17 @@
-# Weibo Login Flow — Recon Notes
+# 微博账户扫码与会话
 
-Captured by `scripts/analyze-login.ts` (headless Chromium against live weibo.com, 2026-07).
-These are the selectors and signals the collector onboarding flow drives.
+首次绑定使用管理页的“添加账号”。已绑定账号使用各自账户卡的“重新扫码”，弹窗显示目标名称和 UID。Viewer 用当前应用用户的 ID 创建、查询和取消 onboarding。Collector 从 PG 领取请求，为这次扫码启动独立的 Go 子进程。二维码以短时图片展示，登录票据、Cookie 和回调地址只在服务端流转。
 
-## Entry point
+| 上游信号 | 管理页行为 |
+| --- | --- |
+| Passport 返回二维码图片和 qrid，检查返回 50114001 | 显示二维码并等待扫码 |
+| 50114002 | 提示用微博 App 确认 |
+| 50114003、50114004、50114015 或本地 90 秒上限 | 清除二维码，可重新获取 |
+| 20000000 并返回登录地址 | 后端访问受限的微博/新浪 HTTPS 来源，再读取聊天身份 |
+| 明确要求额外验证 | 提示在微博 App 中完成验证后重试 |
 
-- `https://weibo.com/` redirects to `…/newlogin?…&openLoginLayer=0` and only shows a
-  **登录/注册** button — the login panel is NOT auto-opened. Do **not** scrape login here.
-- **Use `https://passport.weibo.com/sso/signin` directly** — title `登录 - 微博`, login UI present.
+2026-12-02 核对了 Passport 登录页面加载的 login-LnJ2gZQP.js。其二维码组件向同源的 `/sso/v2/qrcode/image` 和 `/sso/v2/qrcode/check` 发 GET，确认后访问返回的地址。Go 客户端匿名请求已取得图片并观察到未扫码状态。真实手机确认后的回调链与额外验证页面仍需人工验收。[微博 Passport](https://passport.weibo.com/sso/signin)
 
-## Login methods on the passport page
+后端用 `query_primary_info.json` 核实手机确认后的 UID。“添加账号”若遇到已绑定 UID，会提示从原账户卡重新扫码。重扫开始时服务器记录当前应用用户、目标账户和已知 UID；只有相同 UID、所有者匹配且仍有效的尝试能提交。成功时在同一个 PG 事务替换 Cookie、更新登录状态和会话版本。在线采集随后用新版本重启。取消、过期、错扫或已被新二维码取代的尝试都保留原登录态。禁用和归档状态、群跟踪、任务及历史数据继续保留。显式关闭扫码弹窗时会等待后端确认取消。如果网络请求失败，弹窗保留并显示重试按钮，旧码仍可能有效。如果手机确认先于取消提交，弹窗显示登录已成功。
 
-The page is built with atomic/utility CSS classes (`w-full`, `py-3`, `bg-brand`) that are
-**not stable selectors**. Anchor on semantic attributes instead:
-
-### 1. QR scan (PRIMARY — reliable, no anti-bot)
-- QR is a plain image: `img[src*="qr.weibo"]` (src like
-  `https://v2.qr.weibo.cn/inf/gen?api_key=…&data=https%3A%2F%2Fpassport.weibo.cn%2Fsignin%2F`).
-- Capture for the UI via **element screenshot → base64 PNG** (works headless; it's just an `<img>`).
-- The QR encodes a static signin URL; scanning it in the Weibo mobile app authorizes the session.
-- No canvas involved.
-
-### 2. Phone + SMS code (SECONDARY — needs code relay)
-- Phone input: `input[placeholder="手机号"]`
-- SMS code input: `input[placeholder="验证码"]`
-- Country code dropdown: `#dropdownDefaultButton` (defaults to `+86`)
-- Submit: a `button` whose text is `登录/注册`
-- A "获取验证码" (send code) control appears near the code input after a valid phone is entered —
-  discover it at runtime (text match) rather than hard-coding.
-- There is also a WeChat login option (`wechat.png`) — out of scope.
-
-> NOTE: username/**password** is not the default surface — the passport page defaults to
-> phone+SMS. The onboarding "second method" is therefore **SMS code relay**, matching the
-> `code_input` session column. (A password tab may exist behind another toggle but is not
-> the reliable path.)
-
-## Authoritative login signal
-
-- **Guests already receive `SUB`/`SUBP` cookies** on first visit, so cookie presence is NOT a
-  login signal (false positive).
-- Verify login the way `scripts/weibo-login.ts` / `src/services/collector/session.ts` already do:
-  navigate to `https://api.weibo.com/chat#/chat`, then call
-  `https://api.weibo.com/webim/query_primary_info.json?source=…` and require
-  `data.profile.id` — that id is the account UID used everywhere else.
-
-## Implications for onboarding
-
-1. Launch a persistent context in a fresh profile dir, go to `passport.weibo.com/sso/signin`.
-2. Grab the QR `<img>` → base64 → surface to the Add Account modal.
-3. Poll for the authoritative chat-API signal; on success capture the UID, move the profile dir
-   to `/app/profiles/<uid>`, upsert the account, and hand off to the account supervisor.
-4. For SMS mode: fill phone, trigger send-code, surface `awaiting_2fa`, consume the relayed
-   `code_input`, submit, then the same success path.
+采集子进程恢复 `accounts.cookies_json`，在收到对应 UID 后才访问群。旧格式保留 domain、path、secure、httpOnly、expires 与 sameSite。服务端更新和删除的 Cookie 按请求响应写回，比较旧版本以防覆盖已替换的会话。确认失效后停止采集，管理页提示重新扫码。保留旧 profiles 卷供旧镜像回滚；只有浏览器资料而未保存 Cookie 的账户需要重新扫码。API 版通过扫码登录，手机内的验证由账号本人完成。

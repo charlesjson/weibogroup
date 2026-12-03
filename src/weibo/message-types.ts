@@ -4,6 +4,7 @@ import {
   WEIBO_SUB_TYPES,
   type WeiboMessageCategory,
 } from '../types.js';
+import { isMessageId } from '../utils/message-id.js';
 import { asInt, asStr, isRecord } from '../utils/helpers.js';
 import type { WeiboMessage } from './api.js';
 import { assetMetadata } from './asset-presentation.js';
@@ -91,6 +92,13 @@ function hasRecallLanguage(value: string): boolean {
   return /撤回[\s\S]{0,20}消息/u.test(value) || /\brecall(?:ed)?\b/iu.test(value);
 }
 
+export function isRecallNotice(type: number | undefined, ...parts: string[]): boolean {
+  return type === WEIBO_MESSAGE_TYPES.RECALL && parts.some(hasRecallLanguage);
+}
+export function recallTargetIds(value: unknown): string[] {
+  return [...new Set((Array.isArray(value) ? value : [value]).filter(isMessageId).map(String))];
+}
+
 function hasLifecycleLanguage(value: string): boolean {
   return /(?:加入|退出|离开|移出|禁言|管理员|群主).*(?:群|成员|消息)/u.test(value);
 }
@@ -126,9 +134,7 @@ export function describeWeiboMessage(input: WeiboMessageTypeInput | WeiboMessage
     knownSubType: boolean;
     knownMediaType: boolean;
   } = { messageType, subType, mediaType, knownMessageType, knownSubType, knownMediaType };
-  const isRecallPlaceholder: boolean =
-    messageType === WEIBO_MESSAGE_TYPES.RECALL &&
-    [content, template, contentTemplate].some(hasRecallLanguage);
+  const isRecallPlaceholder: boolean = isRecallNotice(messageType, content, template, contentTemplate);
   const isLifecycleNotice: boolean =
     messageType === WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE &&
     (hasLifecycleLanguage(template) ||

@@ -68,6 +68,11 @@ async function main() {
   if (!existsSync(outdir)) await mkdir(outdir, { recursive: true });
 
   // Docker builds the native worker in its own Go stage.
+  if (existsSync('collectorapi/main.go')) {
+    execFileSync('go', ['build', '-trimpath', '-o', 'dist/bin/weibogroup-collector-api', './collectorapi'], {
+      stdio: 'inherit',
+    });
+  }
   if (existsSync('matcher/main.go')) {
     execFileSync('go', ['-C', 'matcher', 'build', '-trimpath', '-o', '../dist/bin/weibogroup-matcher', '.'], {
       stdio: 'inherit',

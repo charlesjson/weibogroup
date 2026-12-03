@@ -1,6 +1,7 @@
 import type { Logger } from '../../logger.js';
 import { sleepInterruptibly } from '../../utils/navigation.js';
 import { errorSummaryLogFields, summarizeError } from '../../utils/error-summary.js';
+import { WeiboApiError } from '../../weibo/api.js';
 import type { RuntimeAccount } from './types.js';
 
 export interface AccountSupervisor {
@@ -13,6 +14,7 @@ export interface AccountSupervisor {
 }
 
 interface WorkerHandle {
+  generation: number;
   removed: boolean;
   done: Promise<void>;
 }
@@ -23,9 +25,15 @@ interface WorkerHandle {
  * added by onboarding (or re-enabled in the UI) get a worker with no restart,
  * and disabled accounts have their worker stopped.
  */
+export function workerRestartDelay(error: unknown, attempts: number, baseMs: number): number {
+  const upstreamPause =
+    error instanceof WeiboApiError && ['permission', 'rate-limit', 'risk-control'].includes(error.code);
+  return Math.min(300_000, Math.max(baseMs, upstreamPause ? 60_000 : 0) * 2 ** Math.min(6, attempts));
+}
+
 export function createAccountSupervisor(opts: {
   desired: () => Promise<RuntimeAccount[]>;
-  runWorker: (account: RuntimeAccount, shouldStop: () => boolean) => Promise<void>;
+  runWorker: (account: RuntimeAccount, shouldStop: () => boolean) => Promise<unknown>;
   globalShouldStop: () => boolean;
   restartDelayMs?: number;
   log: Logger;
@@ -41,13 +49,18 @@ export function createAccountSupervisor(opts: {
     // under the new id) and let the next reconcile spawn a duplicate worker for
     // the same profile (P0-3).
     const key: string = account.configId;
-    const handle: WorkerHandle = { removed: false, done: Promise.resolve() };
+    const handle: WorkerHandle = {
+      generation: account.sessionGeneration ?? 0,
+      removed: false,
+      done: Promise.resolve(),
+    };
     workers.set(key, handle);
     const shouldStop = (): boolean => globalShouldStop() || handle.removed;
 
     handle.done = (async () => {
       // Per-account crash-recovery loop: restart after a delay unless the account
       // was removed (disabled) or the whole collector is shutting down.
+      let attempts = 0;
       while (!shouldStop()) {
         try {
           await runWorker(account, shouldStop);
@@ -57,7 +70,8 @@ export function createAccountSupervisor(opts: {
             { account: account.id, ...errorSummaryLogFields(summarizeError(error)) },
             'account worker crashed — restarting',
           );
-          if (!shouldStop()) await sleepInterruptibly(restartDelayMs, shouldStop);
+          if (!shouldStop())
+            await sleepInterruptibly(workerRestartDelay(error, attempts++, restartDelayMs), shouldStop);
         }
       }
     })().finally(() => {
@@ -82,7 +96,12 @@ export function createAccountSupervisor(opts: {
     const wanted: Set<string> = new Set(accounts.map((a) => a.configId));
 
     for (const account of accounts) {
-      if (!workers.has(account.configId)) {
+      const old = workers.get(account.configId);
+      if (old && old.generation !== (account.sessionGeneration ?? 0)) {
+        old.removed = true;
+        await old.done;
+      }
+      if (!workers.has(account.configId) && !globalShouldStop()) {
         log.info({ account: account.id, key: account.configId }, 'supervisor starting account worker');
         start(account);
       }

@@ -1,4 +1,4 @@
-import type { Page } from 'playwright';
+import type { WeiboReader } from './api.js';
 import type { ChatDatabase } from '../db/index.js';
 import {
   assertQueryMessagesResult,
@@ -7,20 +7,11 @@ import {
   type QueryMessagesResult,
   WeiboApiError,
 } from './api.js';
-import { defaultWeiboUserAgent } from './browser.js';
+import { weiboHttpUserAgent } from './urls.js';
 import { cookieHeaderFor } from './cookies.js';
 import { queryMessagesUrl } from './urls.js';
 
-/**
- * Narrow transport boundary between crawler logic and the Weibo web session.
- *
- * The history quantum and latest-poll pipelines depend on this interface rather
- * than on a raw Playwright `Page`, so scheduling/persistence logic is testable
- * without a browser and the transport (in-page fetch today) can change without
- * touching the crawler. Timeouts and response validation live below this
- * boundary (`fetchJsonInPage` + `queryGroupMessages`, P0-4); callers only see
- * a valid page or a typed `WeiboApiError`.
- */
+/** Account-scoped history reads used by the job, command and latest schedulers. */
 export interface WeiboGateway {
   queryMessages(
     groupId: string,
@@ -30,12 +21,14 @@ export interface WeiboGateway {
   ): Promise<QueryMessagesResult>;
 }
 
-/** Production implementation backed by the account's logged-in Playwright page. */
-export function createPageWeiboGateway(page: Page): WeiboGateway {
+/** Shared page validation for the Go collector and explicit browser diagnostics. */
+export function createWeiboGateway(page: WeiboReader): WeiboGateway {
   return {
     queryMessages: (groupId, maxMid, count) => queryGroupMessages(page, groupId, maxMid, count),
   };
 }
+
+export const createPageWeiboGateway = createWeiboGateway;
 
 const DEFAULT_REQUEST_TIMEOUT_MS: number = Number(process.env.WEIBO_REQUEST_TIMEOUT_MS || 20_000);
 
@@ -62,7 +55,7 @@ export function createCookieWeiboGateway(db: CookieGatewayDb, accountId: string)
           headers: {
             cookie,
             referer: 'https://api.weibo.com/chat',
-            'user-agent': defaultWeiboUserAgent(),
+            'user-agent': weiboHttpUserAgent(),
             accept: 'application/json, text/plain, */*',
           },
           signal: controller.signal,

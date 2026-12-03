@@ -2,6 +2,7 @@ import { defineRouteContract, integerIdParamsSchema, type RouteContract } from '
 
 export interface StartOnboardingBody {
   mode: 'qr' | 'sms';
+  targetAccountId?: string;
   label?: string;
   phone?: string;
 }
@@ -26,6 +27,7 @@ export const startOnboardingContract = defineRouteContract({
       properties: {
         mode: { type: 'string', enum: ['qr', 'sms'] },
         label: { type: 'string' },
+        targetAccountId: { type: 'string', minLength: 1, maxLength: 128 },
         phone: { type: 'string', pattern: '^\\d{6,20}$' },
       },
     },

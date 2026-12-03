@@ -1,3 +1,11 @@
+FROM golang:1.26-alpine AS collector-api
+WORKDIR /build
+COPY go.mod go.sum ./
+ARG GOPROXY
+COPY collectorapi ./collectorapi
+COPY src/weibo/certs ./src/weibo/certs
+RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o /collector-api ./collectorapi
+
 FROM node:22-bookworm-slim AS source
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -17,15 +25,8 @@ RUN RELEASE_BUILD=1 WEIBOGROUP_EDITION=standalone npm run build:server
 
 FROM node:22-bookworm-slim AS runtime-base
 WORKDIR /app
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-wqy-zenhei \
-    && install -d -m 0755 /etc/apt/keyrings \
-    && curl -fsSL https://dl.google.com/linux/linux_signing_key.pub -o /etc/apt/keyrings/google-chrome.asc \
-    && printf '%s\n' 'deb [arch=amd64 signed-by=/etc/apt/keyrings/google-chrome.asc] https://dl.google.com/linux/chrome/deb/ stable main' > /etc/apt/sources.list.d/google-chrome.list \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends google-chrome-stable \
-    && apt-get purge -y --auto-remove curl \
-    && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /root/.cache /tmp/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg fonts-wqy-zenhei && rm -rf /var/lib/apt/lists/*
+COPY --from=collector-api /collector-api /app/dist/bin/weibogroup-collector-api
 COPY rpc/analysis.proto ./rpc/analysis.proto
 COPY --from=builder --chown=node:node /app/node_modules ./node_modules
 COPY --from=builder --chown=node:node /app/dist/app/collector.js /app/dist/app/discord-worker.js ./dist/app/
@@ -42,7 +43,6 @@ RUN printf '%s\n' '{"type":"commonjs"}' > package.json \
 ENV NODE_ENV=production \
     TZ=Asia/Shanghai \
     WEIBO_PROFILES_DIR=/app/profiles \
-    WEIBO_CHROME_EXECUTABLE=/usr/bin/google-chrome-stable \
     WEIBO_WEBIM_CA_PATH=/app/resources/certs/geotrust-g2-tls-cn-rsa4096-sha256-2022-ca1.pem
 EXPOSE 8787
 FROM runtime-base AS standalone

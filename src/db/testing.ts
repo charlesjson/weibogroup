@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { Pool, type PoolClient } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
@@ -30,7 +34,9 @@ async function getCurrentSchema(pool: Pool): Promise<string> {
   return result.rows[0]?.current_schema || 'public';
 }
 
-export async function createTestDatabase(options: { poolMax?: number } = {}): Promise<ChatDatabase> {
+export async function createTestDatabase(
+  options: { poolMax?: number; migrationsFolder?: string } = {},
+): Promise<ChatDatabase> {
   const connectionString: string = resolveTestDatabaseUrl();
   const schema: string = createSchemaName();
   const poolMax: number = Math.max(1, Math.floor(options.poolMax ?? 1));
@@ -69,7 +75,7 @@ export async function createTestDatabase(options: { poolMax?: number } = {}): Pr
     // Keep the migration journal inside the same schema as the test tables so
     // each isolated test database is migrated independently.
     await migrate(drizzle(pool), {
-      migrationsFolder: './drizzle-pg',
+      migrationsFolder: options.migrationsFolder ?? './drizzle-pg',
       migrationsSchema: await getCurrentSchema(pool),
     });
     const db: ChatDatabase = new ChatDatabase(pool);
@@ -103,6 +109,63 @@ export async function createTestDatabase(options: { poolMax?: number } = {}): Pr
     }
     throw error;
   }
+}
+
+type MigrationRevision = 'current' | 'c0fd9d9' | 'd48c91e' | 'df7b40a';
+
+/** Build an actual older schema to exercise its forward migration with data. */
+async function withTestMigrationHistory<T>(
+  lastMigration: number,
+  revision: MigrationRevision,
+  run: (dir: string) => Promise<T>,
+): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), 'collector-migrations-'));
+  try {
+    const journal = JSON.parse(readFileSync('drizzle-pg/meta/_journal.json', 'utf8')) as {
+      entries: { idx: number; tag: string }[];
+    };
+    journal.entries = journal.entries.filter((entry) => entry.idx <= lastMigration);
+    mkdirSync(join(dir, 'meta'));
+    writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify(journal));
+    for (const entry of journal.entries) {
+      if (revision === 'df7b40a' && (entry.idx === 86 || entry.idx === 87)) {
+        const file = entry.tag + '.sql';
+        writeFileSync(
+          join(dir, file),
+          execFileSync('git', ['show', 'df7b40adcae32206d4c4a0af1edc95a380776cfb:drizzle-pg/' + file]),
+        );
+        continue;
+      }
+      const frozen =
+        (revision === 'c0fd9d9' && entry.idx === 85) ||
+        (revision === 'd48c91e' && (entry.idx === 85 || entry.idx === 86));
+      const source = frozen
+        ? resolve('src/testing/fixtures', entry.tag + '_' + revision + '.sql')
+        : resolve('drizzle-pg', entry.tag + '.sql');
+      symlinkSync(source, join(dir, entry.tag + '.sql'));
+    }
+    return await run(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export function createTestDatabaseThrough(
+  lastMigration: number,
+  revision: MigrationRevision = 'current',
+): Promise<ChatDatabase> {
+  return withTestMigrationHistory(lastMigration, revision, (dir) =>
+    createTestDatabase({ poolMax: 3, migrationsFolder: dir }),
+  );
+}
+export async function migrateTestDatabaseThrough(
+  pool: Pool,
+  lastMigration: number,
+  revision: MigrationRevision = 'current',
+): Promise<void> {
+  await withTestMigrationHistory(lastMigration, revision, async (dir) => {
+    await migrate(drizzle(pool), { migrationsFolder: dir, migrationsSchema: await getCurrentSchema(pool) });
+  });
 }
 
 export async function createTestNotificationChannel(

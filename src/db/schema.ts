@@ -10,6 +10,8 @@ import {
   uniqueIndex,
   serial,
   bigserial,
+  timestamp,
+  boolean,
   customType,
   foreignKey,
   vector,
@@ -539,6 +541,7 @@ export const accounts = pgTable(
     rawJson: jsonb('raw_json'),
     cookiesJson: text('cookies_json'),
     configId: text('config_id'),
+    sessionGeneration: integer('session_generation').notNull().default(0),
     sessionStatus: text('session_status').notNull().default('unknown'),
     sessionCheckedAt: integer('session_checked_at'),
     archivedAt: integer('archived_at'),
@@ -566,6 +569,11 @@ export const accountOnboardingSessions = pgTable(
   {
     id: serial('id').primaryKey(),
     ownerUserId: text('owner_user_id').notNull(),
+    targetAccountId: text('target_account_id').references(() => accounts.accountId, {
+      onDelete: 'cascade',
+      onUpdate: 'cascade',
+    }),
+    targetUid: text('target_uid'),
     label: text('label').notNull().default(''),
     // 'qr' (scan) or 'sms' (phone + relayed verification code).
     mode: text('mode').notNull().default('qr'),
@@ -615,6 +623,9 @@ export const groups = pgTable(
     groupId: text('group_id').notNull(),
     name: text('name').notNull(),
     tracked: integer('tracked').notNull().default(1),
+    lastPollAt: integer('last_poll_at'),
+    webimServedAt: timestamp('webim_served_at', { withTimezone: true }),
+    webimServedRetry: boolean('webim_served_retry').notNull().default(false),
     quoteRevision: bigint('quote_revision', { mode: 'number' }).notNull().default(0),
     displayOrder: integer('display_order'),
     rawJson: jsonb('raw_json'),
@@ -631,6 +642,55 @@ export const groups = pgTable(
       .onDelete('cascade'),
   ],
 ) satisfies AnyPgTable;
+
+/** Durable account-scoped incoming publications, acknowledged only after persistence. */
+export const WEBIM_MAX_ATTEMPTS = 12;
+export const webimInbox = pgTable(
+  'webim_inbox',
+  {
+    id: bigserial('id', { mode: 'bigint' }).primaryKey(),
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    digest: text('digest').notNull(),
+    payload: text('payload').notNull(),
+    attempts: integer('attempts').notNull().default(0),
+    targetMisses: integer('target_misses').notNull().default(0),
+    nextAt: integer('next_at').notNull().default(0),
+  },
+  (t) => [
+    uniqueIndex('uq_webim_inbox_event').on(t.accountId, t.groupId, t.digest),
+    index('idx_webim_inbox_due')
+      .on(t.accountId, t.groupId, sql`(${t.attempts} > 0 OR ${t.targetMisses} > 0)`, t.nextAt, t.id)
+      .where(sql`attempts < ${sql.raw(String(WEBIM_MAX_ATTEMPTS))}`),
+    foreignKey({
+      columns: [t.accountId, t.groupId],
+      foreignColumns: [groups.accountId, groups.groupId],
+      name: 'webim_inbox_group_fk',
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+  ],
+);
+
+/** Durable recall targets, including originals not yet present in local history. */
+export const messageRecalls = pgTable(
+  'message_recalls',
+  {
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    messageId: text('message_id').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.accountId, t.groupId, t.messageId] }),
+    foreignKey({
+      columns: [t.accountId, t.groupId],
+      foreignColumns: [groups.accountId, groups.groupId],
+      name: 'message_recalls_group_fk',
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+  ],
+);
 
 export const groupReadPositions = pgTable(
   'group_read_positions',
@@ -737,6 +797,7 @@ export const messages = pgTable(
     subType: integer('sub_type'),
     mediaType: integer('media_type'),
     recallStatus: integer('recall_status'),
+    recallPlaceholder: integer('recall_placeholder').notNull().default(0),
     isRecalled: integer('is_recalled').notNull().default(0),
     isSystem: integer('is_system').notNull().default(0),
     isDeleted: integer('is_deleted').notNull().default(0),
@@ -1337,6 +1398,14 @@ export const alertEvents = pgTable(
   ],
 ) satisfies AnyPgTable;
 
+/** Snapshot of a legacy empty recall outbox, before it is reused for the original. */
+export const recallEventRepairs = pgTable('recall_event_repairs', {
+  alertEventId: integer('alert_event_id')
+    .primaryKey()
+    .references(() => alertEvents.id, { onDelete: 'cascade' }),
+  priorState: jsonb('prior_state').notNull(),
+});
+
 export const pushTargets = pgTable(
   'push_targets',
   {
@@ -1565,6 +1634,7 @@ export const pushJobs = pgTable(
     destinationId: integer('destination_id'),
     targetChat: text('target_chat').notNull(),
     ruleHitIds: integer('rule_hit_ids').array().notNull().default([]),
+    recallRepair: jsonb('recall_repair'),
     alertJson: text('alert_json').notNull(),
     template: text('template'),
     status: text('status').notNull().default('queued'),

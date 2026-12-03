@@ -107,7 +107,7 @@ describe('runCommandQuantum', () => {
       payloadJson: { count: 20 },
     });
     const gateway: ScriptedWeiboGateway = new ScriptedWeiboGateway([
-      { messages: [rawWeiboMessage('050', 500)] },
+      { messages: [rawWeiboMessage('50', 500)] },
     ]);
 
     await runCommandQuantum({
@@ -124,8 +124,8 @@ describe('runCommandQuantum', () => {
       command.id,
     );
     assert.equal(updated?.status, 'succeeded');
-    assert.deepEqual(updated?.resultJson, { fetched: 1, oldestMid: '050', exhausted: false });
-    assert.equal((await db.groups.getState(account.id, 'group-command')).oldestMid, '050');
+    assert.deepEqual(updated?.resultJson, { fetched: 1, oldestMid: '50', exhausted: false });
+    assert.equal((await db.groups.getState(account.id, 'group-command')).oldestMid, '50');
     assert.deepEqual(
       gateway.requests.map((request) => request.maxMid),
       ['100'],

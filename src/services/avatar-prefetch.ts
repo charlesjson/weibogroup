@@ -1,3 +1,4 @@
+import { collectorMedia, type AssetReader } from '../weibo/go-session.js';
 import type { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
 import { isWeiboAssetHost } from '../weibo/media-url.js';
@@ -13,6 +14,7 @@ export interface AvatarPrefetchRequest {
 }
 
 interface AvatarPrefetchItem extends AvatarPrefetchRequest {
+  readAsset?: AssetReader;
   key: string;
   accountId: string;
 }
@@ -79,6 +81,7 @@ export function scheduleAvatarPrefetch(
     if (!request) continue;
     const item: AvatarPrefetchItem | undefined = normalizedRequest(accountId, request);
     if (!item) continue;
+    item.readAsset = collectorMedia(db, accountId);
     const existing: AvatarPrefetchItem | undefined = itemsByKey.get(item.key);
     if (existing) existing.refresh ||= Boolean(item.refresh);
     else itemsByKey.set(item.key, item);
@@ -139,6 +142,7 @@ function pump(db: AvatarPrefetchDatabase, queue: AvatarPrefetchQueue): void {
     void queue.assetCache
       .then((assetCache) =>
         proxyAsset({ db, assetCache }, item.accountId, item.url, {
+          readAsset: item.readAsset,
           permanentCache: true,
           awaitCacheWrite: true,
           maxBytes: MAX_AVATAR_BYTES,

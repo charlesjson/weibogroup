@@ -1,4 +1,5 @@
 export interface RuntimeAccount {
+  sessionGeneration?: number;
   id: string;
   ownerUserId: string;
   configId: string;

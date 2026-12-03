@@ -1,4 +1,4 @@
-import type { Page } from 'playwright';
+import type { WeiboReader } from '../../weibo/api.js';
 import { ChatDatabase } from '../../db/index.js';
 import type { Logger } from '../../logger.js';
 import { queryFileMeta } from '../../weibo/api.js';
@@ -54,7 +54,7 @@ interface FidTask {
  */
 export function createFidWorkQueue(
   db: ChatDatabase,
-  page: Page,
+  page: WeiboReader,
   log: Logger,
   governor?: AccountSessionGovernor,
 ): FidWorkQueue {
@@ -62,6 +62,7 @@ export function createFidWorkQueue(
   const MAX_PENDING: number = Number(process.env.FID_QUEUE_MAX_PENDING || 500);
   let active: number = 0;
   let stopped: boolean = false;
+  let failedTotal = 0;
   let droppedTotal: number = 0;
   // Insertion-ordered map = FIFO queue with O(1) dedup/merge by task key.
   const pending = new Map<string, FidTask>();
@@ -71,7 +72,8 @@ export function createFidWorkQueue(
       const meta: unknown = governor
         ? await governor.execute('job', () => queryFileMeta(page, task.fid), { malformedIsTransient: true })
         : await queryFileMeta(page, task.fid);
-      const metaRecord: Record<string, unknown> = isRecord(meta) ? meta : {};
+      if (!isRecord(meta) || typeof meta.filename !== 'string' || !meta.filename.trim())
+        throw new Error('FID response has no filename');
       // Prefer msget (original file) over msget_thumbnail — the thumbnail
       // endpoint caps at 600px regardless of imageType=origin.
       const thumbUrl: string = `https://upload.api.weibo.com/2/mss/msget?fid=${encodeURIComponent(task.fid)}&source=209678993`;
@@ -83,11 +85,12 @@ export function createFidWorkQueue(
           assetType: 'fid',
           assetKey: task.fid,
           url: thumbUrl,
-          title: String(metaRecord.filename ?? task.fid),
+          title: meta.filename,
           rawJson: meta,
         });
       }
     } catch (error: unknown) {
+      failedTotal++;
       log.warn(
         { fid: task.fid, err: error instanceof Error ? error.message : String(error) },
         'failed to fetch fid meta',
@@ -143,7 +146,10 @@ export function createFidWorkQueue(
       if (pending.size > 0 || active > 0) {
         log.warn({ pending: pending.size, active }, 'fid queue drain deadline reached; discarding leftovers');
         pending.clear();
+        throw new Error('Attachment drain deadline reached; missing metadata will be retried');
       }
+      if (failedTotal || droppedTotal)
+        throw new Error('Attachment enrichment incomplete; missing metadata will be retried');
     },
   };
 }

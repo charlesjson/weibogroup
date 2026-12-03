@@ -6,30 +6,36 @@ import { rootLogger } from '../logger.js';
 import { sleepInterruptibly } from '../utils/navigation.js';
 import { databaseLogTarget } from '../utils/connection-string.js';
 import { loadRuntimeAccounts } from './collector/accounts.js';
-import { runAccountWorker } from './collector/account-runtime.js';
+import { runAccountWorker, type AccountRunResult } from './collector/account-runtime.js';
 import { runOnboardingLoop } from './collector/onboarding.js';
 import { createAccountSupervisor } from './collector/supervisor.js';
 import { drainAvatarPrefetch } from './avatar-prefetch.js';
 
-export async function startCollector(argv = process.argv.slice(2)): Promise<void> {
+export interface OneShotResult {
+  accountId: string;
+  outcome: AccountRunResult | 'failed';
+}
+export function oneShotExitCode(results: OneShotResult[]): number {
+  if (results.some((r) => r.outcome === 'failed' || r.outcome === 'needs-login')) return 1;
+  if (!results.length || results.some((r) => r.outcome !== 'collected')) return 2;
+  return 0;
+}
+export async function startCollector(argv = process.argv.slice(2)): Promise<void | OneShotResult[]> {
   const once: boolean = argv.includes('--once');
   const noHistory: boolean = argv.includes('--no-history');
-  const headed: boolean = argv.includes('--headed') || argv.includes('--debug-browser');
-  const headless: boolean = argv.includes('--headless');
   const config: ReturnType<typeof loadConfig> = loadConfig();
   if (noHistory)
     rootLogger.warn(
       '--no-history is deprecated and is now a no-op; startup deferred work is queued as crawl jobs.',
     );
   if (once) config.realtimeEnabled = false;
-  if (headed && headless) throw new Error('Use only one of --headed or --headless.');
-  if (headed) config.headless = false;
-  if (headless) config.headless = true;
+  if (argv.includes('--headed') || argv.includes('--debug-browser'))
+    rootLogger.warn('Collector uses the Go API. Use account management for QR login.');
 
   rootLogger.info(
     {
       db: databaseLogTarget(config.databaseUrl),
-      headless: config.headless,
+      transport: 'go-api',
       realtime: config.realtimeEnabled,
     },
     'collector starting',
@@ -48,7 +54,7 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
     shutdownTimer = setTimeout(
       () => {
         rootLogger.warn({ signal }, 'collector shutdown timed out; exiting');
-        process.exit(0);
+        process.exit(once ? 2 : 0);
       },
       Number(process.env.SHUTDOWN_TIMEOUT_MS || 25_000),
     );
@@ -63,16 +69,29 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
   try {
     if (once) {
       // One-shot mode keeps the simple sequential path: no supervisor, no onboarding.
-      const accounts: Awaited<ReturnType<typeof loadRuntimeAccounts>> = await loadRuntimeAccounts(db);
+      const accounts: Awaited<ReturnType<typeof loadRuntimeAccounts>> = await loadRuntimeAccounts(db, false);
       if (!accounts.length) {
         rootLogger.warn('No enabled accounts found in the database; nothing to collect in --once mode.');
-        return;
+        return [];
       }
+      const results: OneShotResult[] = [];
       for (const account of accounts) {
-        if (shuttingDown) break;
-        await runAccountWorker(db, config, publisher, account, () => shuttingDown, { runOnce: true });
+        let outcome: OneShotResult['outcome'];
+        try {
+          outcome = shuttingDown
+            ? 'interrupted'
+            : await runAccountWorker(db, config, publisher, account, () => shuttingDown, { runOnce: true });
+        } catch (error) {
+          outcome = 'failed';
+          rootLogger.warn(
+            { accountId: account.id, errorType: error instanceof Error ? error.name : 'unknown' },
+            'one-shot account failed',
+          );
+        }
+        rootLogger.info({ accountId: account.id, outcome }, 'one-shot account result');
+        results.push({ accountId: account.id, outcome });
       }
-      return;
+      return results;
     }
 
     // Persistent mode: a supervisor keeps one crash-recovery worker per enabled
@@ -87,7 +106,7 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
 
     await supervisor.reconcile();
 
-    // Drive browser-based account onboarding (QR / SMS) requested from the viewer.
+    // Drive owner-scoped QR onboarding requested from the viewer.
     const onboardingDone: Promise<void> = runOnboardingLoop(
       db,
       config,

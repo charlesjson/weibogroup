@@ -1,4 +1,7 @@
+import { isMessageId } from '../utils/message-id.js';
 import type { Page } from 'playwright';
+import type { ApiReader } from './go-session.js';
+export type WeiboReader = Page | ApiReader;
 import {
   queryMessagesUrl,
   queryContactsUrl,
@@ -51,7 +54,14 @@ export interface PrimaryInfoResult {
   [key: string]: unknown;
 }
 
-export type WeiboApiErrorCode = 'auth' | 'rate-limit' | 'risk-control' | 'malformed' | 'http' | 'timeout';
+export type WeiboApiErrorCode =
+  | 'auth'
+  | 'permission'
+  | 'rate-limit'
+  | 'risk-control'
+  | 'malformed'
+  | 'http'
+  | 'timeout';
 
 /** Distinguishable Weibo transport/parse failure so callers can tell an auth /
  *  rate-limit / risk-control response apart from a genuine "no more data" page. */
@@ -132,10 +142,28 @@ export function assertQueryMessagesResult(
   groupId: string,
   result: unknown,
 ): asserts result is QueryMessagesResult {
-  if (!isRecord(result) || !Array.isArray(result.messages)) {
-    const code: WeiboApiErrorCode = classifyWeiboFailure({ body: result });
-    throw new WeiboApiError(`query_messages for group ${groupId} returned no messages array (${code})`, code);
+  if (
+    !isRecord(result) ||
+    !Array.isArray(result.messages) ||
+    result.result === false ||
+    result.error_code != null
+  ) {
+    const code = classifyWeiboFailure({ body: result });
+    throw new WeiboApiError(
+      `query_messages for group ${groupId} returned an invalid envelope (${code})`,
+      code,
+    );
   }
+  if (
+    result.messages.some(
+      (m) =>
+        !isRecord(m) ||
+        (m.content != null && typeof m.content !== 'string') ||
+        !isMessageId(m.id ?? m.mid) ||
+        (m.gid != null && String(m.gid) !== groupId),
+    )
+  )
+    throw new WeiboApiError(`Invalid message row for group ${groupId}`, 'malformed');
 }
 
 export function assertPrimaryInfoResult(result: unknown): asserts result is PrimaryInfoResult {
@@ -162,10 +190,11 @@ interface PageFetchResult {
 }
 
 export async function fetchJsonInPage<T>(
-  page: Page,
+  page: WeiboReader,
   url: string,
   timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
 ): Promise<T> {
+  if ('get' in page) return page.get<T>(url, timeoutMs);
   const result = (await page.evaluate(
     async ({ requestUrl, timeout }) => {
       // A hung Weibo request must not block the account loop indefinitely — abort
@@ -234,7 +263,7 @@ export async function fetchJsonInPage<T>(
 }
 
 export async function queryGroupMessages(
-  page: Page,
+  page: WeiboReader,
   groupId: string,
   maxMid: string,
   count: number,
@@ -251,19 +280,19 @@ export async function queryGroupMessages(
   return result;
 }
 
-export async function queryContacts(page: Page, count = 200): Promise<unknown> {
+export async function queryContacts(page: WeiboReader, count = 200): Promise<unknown> {
   const result = await fetchJsonInPage<unknown>(page, queryContactsUrl(count).toString());
   assertContactsResult(result);
   return result;
 }
 
-export async function queryPrimaryInfo(page: Page): Promise<PrimaryInfoResult> {
+export async function queryPrimaryInfo(page: WeiboReader): Promise<PrimaryInfoResult> {
   const result = await fetchJsonInPage<unknown>(page, queryPrimaryInfoUrl().toString());
   assertPrimaryInfoResult(result);
   return result;
 }
 
-export async function queryGroupInfo(page: Page, groupId: string): Promise<unknown> {
+export async function queryGroupInfo(page: WeiboReader, groupId: string): Promise<unknown> {
   return fetchJsonInPage<unknown>(page, queryGroupInfoUrl(groupId).toString());
 }
 
@@ -282,7 +311,7 @@ export interface GroupMembersResult {
 }
 
 export async function queryGroupMembers(
-  page: Page,
+  page: WeiboReader,
   groupId: string,
   timeoutMs?: number,
 ): Promise<GroupMembersResult> {
@@ -321,16 +350,20 @@ export async function queryGroupMembers(
   return { memberCount, members, allUids };
 }
 
-export async function queryUserShow(page: Page, uid: string): Promise<unknown> {
+export async function queryUserShow(page: WeiboReader, uid: string): Promise<unknown> {
   return fetchJsonInPage<unknown>(page, queryUserShowUrl(uid).toString());
 }
 
-export async function queryUserCareer(page: Page, uid: string): Promise<unknown> {
+export async function queryUserCareer(page: WeiboReader, uid: string): Promise<unknown> {
   return fetchJsonInPage<unknown>(page, queryUserCareerUrl(uid).toString());
 }
 
-export async function queryFileMeta(page: Page, fid: string): Promise<unknown> {
+export async function queryFileMeta(page: WeiboReader, fid: string): Promise<unknown> {
   const url: URL = metaQueryUrl(fid);
+  if ('get' in page) {
+    url.searchParams.set('callback', 'weiboMeta');
+    return page.get(url.href, 15000);
+  }
   const callback: string = `__codex_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   url.searchParams.set('callback', callback);
 

@@ -64,6 +64,28 @@ describe('OnboardingRepo', () => {
     assert.equal(stored.filter((session) => session?.status === 'canceled').length, 1);
   });
 
+  test('an expired, canceled or differently owned QR cannot install an account session', async () => {
+    const account = { accountId: '70101', ownerUserId: BOOTSTRAP_OWNER_ID, profileDir: '/unused/70101' };
+    const start = () => db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
+    const expired = await start();
+    await db.onboarding.update(expired.id, { status: 'awaiting_confirm', qrExpiresAt: 1 });
+    assert.equal(await db.onboarding.completeQr(expired.id, account, []), false);
+    const canceled = await start();
+    await db.onboarding.update(canceled.id, {
+      status: 'awaiting_confirm',
+      qrExpiresAt: (await db.groups.currentEpoch()) + 60,
+    });
+    assert.equal(
+      await db.onboarding.completeQr(canceled.id, { ...account, ownerUserId: 'another-owner' }, []),
+      false,
+    );
+    await db.onboarding.cancel(canceled.id, BOOTSTRAP_OWNER_ID);
+    await db.onboarding.update(canceled.id, { status: 'awaiting_confirm' });
+    assert.equal(await db.onboarding.completeQr(canceled.id, account, []), false);
+    assert.equal((await db.onboarding.getSession(canceled.id))?.status, 'canceled');
+    assert.equal(await db.accounts.getAccount(account.accountId), undefined);
+  });
+
   test('SMS code relay is stored then cleared on consume', async () => {
     const s: Awaited<ReturnType<typeof db.onboarding.createSession>> = await db.onboarding.createSession({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -83,19 +105,19 @@ describe('OnboardingRepo', () => {
       mode: 'sms',
       phone: '13800000000',
     });
-    const qr: Awaited<ReturnType<typeof db.onboarding.createSession>> = await db.onboarding.createSession({
-      ownerUserId: BOOTSTRAP_OWNER_ID,
-      mode: 'qr',
-    });
 
     assert.equal(await db.onboarding.requestSmsResend(sms.id), undefined);
     await db.onboarding.update(sms.id, { status: 'awaiting_code' });
-    await db.onboarding.update(qr.id, { status: 'awaiting_scan' });
 
     const requested: Awaited<ReturnType<typeof db.onboarding.requestSmsResend>> =
       await db.onboarding.requestSmsResend(sms.id);
     assert.ok(requested?.smsResendRequestedAt);
     assert.equal(requested.status, 'awaiting_code');
+    const qr: Awaited<ReturnType<typeof db.onboarding.createSession>> = await db.onboarding.createSession({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      mode: 'qr',
+    });
+    await db.onboarding.update(qr.id, { status: 'awaiting_scan' });
     assert.equal(await db.onboarding.requestSmsResend(qr.id), undefined);
   });
 

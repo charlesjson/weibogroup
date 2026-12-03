@@ -21,10 +21,12 @@ import {
 function toDto(s: OnboardingSession): Record<string, unknown> {
   return {
     id: s.id,
+    targetAccountId: s.targetAccountId ?? null,
     label: s.label,
     mode: s.mode,
     status: s.status,
-    qrImage: s.qrImage ?? null,
+    qrImage:
+      s.status === 'awaiting_scan' && Number(s.qrExpiresAt) > Date.now() / 1000 ? (s.qrImage ?? null) : null,
     qrExpiresAt: s.qrExpiresAt ?? null,
     verificationImage: s.verificationImage ?? null,
     verificationPrompt: s.verificationPrompt ?? null,
@@ -45,18 +47,28 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
     startOnboardingContract,
     {},
     async (request, reply) => {
-      const { mode, label, phone }: StartOnboardingBody = request.body;
-      if (mode === 'sms' && !phone) {
+      reply.header('Cache-Control', 'no-store');
+      const { mode, label, phone, targetAccountId }: StartOnboardingBody = request.body;
+      if (mode === 'sms') {
         reply.code(400);
-        return { error: 'phone is required for SMS onboarding' };
+        return { error: 'Use QR login and confirm in the Weibo app' };
       }
-      const session: OnboardingSession = await context.db.onboarding.createSession({
-        ownerUserId: requirePrincipal(request).userId,
-        mode,
-        label,
-        phone,
-      });
-      return { session: toDto(session) };
+      try {
+        const session = await context.db.onboarding.createSession({
+          ownerUserId: requirePrincipal(request).userId,
+          mode,
+          label,
+          phone,
+          targetAccountId,
+        });
+        return { session: toDto(session) };
+      } catch (error) {
+        if (error instanceof Error && error.message === 'TARGET_NOT_FOUND')
+          return reply.code(404).send({ error: 'account not found' });
+        if (error instanceof Error && error.message === 'TARGET_UID_UNKNOWN')
+          return reply.code(409).send({ error: 'Account has no verified UID' });
+        throw error;
+      }
     },
   );
 
@@ -66,6 +78,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
     getOnboardingContract,
     {},
     async (request, reply) => {
+      reply.header('Cache-Control', 'no-store');
       const { id }: OnboardingIdParams = request.params;
       const session: OnboardingSession | undefined = await context.db.onboarding.getSession(
         id,
@@ -157,11 +170,11 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
     async (request, reply) => {
       const { id }: OnboardingIdParams = request.params;
       const ownerUserId: string = requirePrincipal(request).userId;
-      if (!(await context.db.onboarding.getSession(id, ownerUserId))) {
-        return reply.code(404).send({ error: 'session not found' });
-      }
       await context.db.onboarding.cancel(id, ownerUserId);
-      return { ok: true };
+      const session = await context.db.onboarding.getSession(id, ownerUserId);
+      if (!session) return reply.code(404).send({ error: 'session not found' });
+      reply.header('Cache-Control', 'no-store');
+      return { ok: true, session: toDto(session) };
     },
   );
 }

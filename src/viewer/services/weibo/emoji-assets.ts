@@ -1,3 +1,4 @@
+import type { AssetReader } from '../../../weibo/go-session.js';
 import type { StoredWeiboEmojiAsset } from '../../../db/types.js';
 import { normalizeWeiboEmojiFilename, weiboEmojiAssetUrl } from '../../../weibo/emoji.js';
 import { rootLogger } from '../../../logger.js';
@@ -96,7 +97,11 @@ async function readEmojiBody(response: Response): Promise<Buffer> {
   return Buffer.concat(chunks, totalBytes);
 }
 
-async function fetchAndStore(store: EmojiAssetStore, filename: string): Promise<ServedWeiboEmoji> {
+async function fetchAndStore(
+  store: EmojiAssetStore,
+  filename: string,
+  readAsset?: AssetReader,
+): Promise<ServedWeiboEmoji> {
   const cached: StoredWeiboEmojiAsset | undefined = await store.get(filename);
   if (cached) {
     return { filename: cached.filename, contentType: cached.contentType, data: cached.data };
@@ -107,15 +112,17 @@ async function fetchAndStore(store: EmojiAssetStore, filename: string): Promise<
   const timeout: ReturnType<typeof setTimeout> = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   let response: Response;
   try {
-    response = await fetch(sourceUrl, {
-      redirect: 'error',
-      headers: {
-        accept: 'image/png,image/gif;q=0.9,*/*;q=0.1',
-        referer: 'https://weibo.com/',
-        'user-agent': 'weibogroup-emoji-fetcher',
-      },
-      signal: controller.signal,
-    });
+    response = readAsset
+      ? await readAsset(sourceUrl, MAX_EMOJI_BYTES, false, FETCH_TIMEOUT_MS)
+      : await fetch(sourceUrl, {
+          redirect: 'error',
+          headers: {
+            accept: 'image/png,image/gif;q=0.9,*/*;q=0.1',
+            referer: 'https://weibo.com/',
+            'user-agent': 'weibogroup-emoji-fetcher',
+          },
+          signal: controller.signal,
+        });
   } catch {
     if (controller.signal.aborted) {
       throw new WeiboEmojiAssetError('Emoji CDN request timed out', 504, 'EMOJI_FETCH_TIMEOUT');
@@ -141,7 +148,11 @@ async function fetchAndStore(store: EmojiAssetStore, filename: string): Promise<
 }
 
 /** Fetch an emoji once and persist its bytes for all future renders. */
-export function getOrFetchWeiboEmoji(store: EmojiAssetStore, filename: string): Promise<ServedWeiboEmoji> {
+export function getOrFetchWeiboEmoji(
+  store: EmojiAssetStore,
+  filename: string,
+  readAsset?: AssetReader,
+): Promise<ServedWeiboEmoji> {
   const normalized: string | undefined = normalizeWeiboEmojiFilename(filename);
   if (!normalized) {
     return Promise.reject(
@@ -153,7 +164,7 @@ export function getOrFetchWeiboEmoji(store: EmojiAssetStore, filename: string): 
   const existing: Promise<ServedWeiboEmoji> | undefined = inFlight.get(normalized);
   if (existing) return existing;
 
-  const pending: Promise<ServedWeiboEmoji> = fetchAndStore(store, normalized).finally(() => {
+  const pending: Promise<ServedWeiboEmoji> = fetchAndStore(store, normalized, readAsset).finally(() => {
     if (inFlight.get(normalized) === pending) inFlight.delete(normalized);
   });
   inFlight.set(normalized, pending);
@@ -164,6 +175,7 @@ export function getOrFetchWeiboEmoji(store: EmojiAssetStore, filename: string): 
 export async function prefetchWeiboEmojiAssets(
   store: EmojiAssetStore,
   filenames: Iterable<string>,
+  readAsset?: AssetReader,
 ): Promise<void> {
   const unique: string[] = [...new Set(filenames)];
   if (unique.length === 0) return;
@@ -174,7 +186,7 @@ export async function prefetchWeiboEmojiAssets(
       if (!item) return;
       const [index, filename]: [number, string] = item;
       try {
-        await getOrFetchWeiboEmoji(store, filename);
+        await getOrFetchWeiboEmoji(store, filename, readAsset);
       } catch (error: unknown) {
         log.warn(
           { filename: unique[index], err: error instanceof Error ? error.message : String(error) },

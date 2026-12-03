@@ -16,8 +16,6 @@ npm run history -- --dry-run
 # 开始爬取（每次运行自动续传）
 WEIBO_CHAT_DB_URL=postgres://postgres:postgres@127.0.0.1:5432/weibogroup npm run history
 
-# 可见浏览器窗口（调试用）
-npm run history -- --headed
 ```
 
 随时按 **Ctrl+C** 停止。程序会先处理完当前页并保存游标，然后再退出。
@@ -25,8 +23,7 @@ npm run history -- --headed
 ## 快速开始（完整版）
 
 ```bash
-# 第一次运行：先确保已经登录（会打开真实浏览器窗口）
-npm run collector:headed -- --once
+# 首次使用先在管理页添加账号，用微博 App 扫码确认。
 
 # 开始爬取（之后每次运行都会自动续传）
 npm run history:full -- --account <id-or-label> --group <id-or-name>
@@ -34,11 +31,11 @@ npm run history:full -- --account <id-or-label> --group <id-or-name>
 
 ## 工作原理
 
-1. 使用已保存的登录配置，在无头浏览器中打开微博聊天来源页面，以确保 API 调用所需的会话 Cookie 有效。
+1. 在账户租约内从 PostgreSQL 恢复 Cookie，由 Go 客户端校验聊天 UID。
 2. 调用 `query_messages.json?max_mid=<cursor>`，抓取比当前游标更早的一页消息。
 3. 将这一页写入 PostgreSQL，并通过会话游标（`crawl_sessions.session_oldest`）推进续传位置。
 4. 在抓取下一页之前随机休眠一段时间。
-5. 当 API 返回空页（表示历史已抓完）或你按下 `Ctrl+C` 时停止。
+5. 当 API 连续返回两个有效空页或你按下 `Ctrl+C` 时停止。
 
 下次运行时，程序会从数据库读取游标，并从上次精确中断的位置继续分页，即使中途发生崩溃或系统重启也不受影响。
 
@@ -89,17 +86,11 @@ npm run history:full -- --group 4761715839862414
 
 - **Ctrl+C**（或 `kill <pid>`）：当前页会先处理完，游标会被保存，随后程序干净退出，不会丢数据。
 - **重新运行**：程序会从数据库中的 `crawl_sessions.session_oldest` 读取游标，并自动继续爬取。
-- **历史已抓完**：当 API 返回空页时，爬虫会打印完成信息并退出。游标会停留在当前已知的最早消息 id。
+- 两次有效查询均为空时，CLI 检查已知区间。输出 `{"outcome":"exhausted","openGaps":0}` 表示已读到可见历史起点且没有已知缺口。若已有区间之间仍有缺口，输出 `incomplete-gaps` 和缺口数，退出码为 3。中断也以 3 退出，进度保留在 PostgreSQL。
 
 ## 前置条件
 
-1. **先登录**：爬虫会复用 `collector` 的 Playwright 浏览器配置。如果你还没有登录，或者会话已经过期，请运行：
-
-   ```bash
-   npm run collector:headed -- --once
-   ```
-
-   在弹出的 Chromium 窗口中完成微博登录。浏览器配置会保存到配置中的 `profileDir`，之后所有无头运行都会复用它。
+1. **先登录**。在账户管理页扫码确认，确保该账户的登录状态有效。
 
 2. **数据库中已有该群**：如果这个群从未被抓取过，请先至少运行一次 collector，以创建对应的群记录：
 
