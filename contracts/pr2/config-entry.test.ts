@@ -99,7 +99,7 @@ test(
                 : `databaseUrl: ${a.url}\nwebPort: ${port}\nredisChannel: ${channel}\nllm: {protocol: responses}\n${yamlFields[name]}\n`;
             const file = join(dir, name + '-' + runtime + '.' + format);
             writeFileSync(file, body);
-            const env = {
+            const env: NodeJS.ProcessEnv = {
               WEIBO_CHAT_CONFIG: file,
               LOG_LEVEL: 'info',
               REDIS_URL: enabled ? 'redis://127.0.0.1:1' : redisUrl,
@@ -113,7 +113,7 @@ test(
                 )
               ).rows;
             const before = await sessions();
-            const proc =
+            const proc: ReturnType<typeof child> =
               runtime === 'ts'
                 ? child(
                     process.execPath,
