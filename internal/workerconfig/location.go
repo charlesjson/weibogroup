@@ -29,7 +29,7 @@ var ruleArchive = sync.OnceValues(func() (*zip.Reader, error) {
 var fixedOffset = regexp.MustCompile(`^([+−-])([0-9]{2})(?::?([0-9]{2}))?$`)
 
 func (cfg Application) Location() (*time.Location, error) {
-	name := cfg.Timezone
+	name := trimJS(cfg.Timezone)
 	if m := fixedOffset.FindStringSubmatch(name); m != nil {
 		h, _ := strconv.Atoi(m[2])
 		minute, _ := strconv.Atoi(m[3])

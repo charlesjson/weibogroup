@@ -6,7 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"math/big"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -45,6 +49,107 @@ func firstNonempty(values ...string) string {
 	return ""
 }
 
+// The released JS String.trim includes BOM and excludes NEL.
+func trimJS(s string) string {
+	return strings.TrimFunc(s, func(r rune) bool { return r == '\uFEFF' || (r != '\u0085' && unicode.IsSpace(r)) })
+}
+
+// The TS defaults for these string fields use || rather than ??.
+func selectedString(value any, fallback string) (string, bool) {
+	if !jsTruthy(value) {
+		return fallback, true
+	}
+	s, ok := value.(string)
+	return s, ok
+}
+
+func jsTruthy(value any) bool {
+	switch v := value.(type) {
+	case nil:
+		return false
+	case bool:
+		return v
+	case string:
+		return v != ""
+	case float64:
+		return v != 0 && !math.IsNaN(v)
+	default:
+		return true
+	}
+}
+
+var decimalNumber = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
+
+// The listener, timeouts and relational guards consume numeric scalar values.
+// queryCount and contactSyncIntervalMs instead require Number.isInteger.
+func scalarNumber(value any) (float64, bool) {
+	switch v := value.(type) {
+	case float64:
+		return v, !math.IsNaN(v) && !math.IsInf(v, 0)
+	case bool:
+		if v {
+			return 1, true
+		}
+		return 0, true
+	case string:
+		s := trimJS(v)
+		if s == "" {
+			return 0, true
+		}
+		if decimalNumber.MatchString(s) {
+			n, err := strconv.ParseFloat(s, 64)
+			return n, err == nil
+		}
+		if len(s) < 3 || s[0] != '0' {
+			return 0, false
+		}
+		var base int
+		switch s[1] {
+		case 'b', 'B':
+			base = 2
+		case 'o', 'O':
+			base = 8
+		case 'x', 'X':
+			base = 16
+		default:
+			return 0, false
+		}
+		if s[2] == '+' || s[2] == '-' {
+			return 0, false
+		}
+		n, ok := new(big.Int).SetString(s[2:], base)
+		if !ok {
+			return 0, false
+		}
+		f, _ := n.Float64()
+		return f, !math.IsInf(f, 0)
+	default:
+		return 0, false
+	}
+}
+
+// Keep the source spelling separately: the default public URL interpolates it
+// before Node converts the listener port.
+func listenPort(raw any) (int, string, error) {
+	if raw == nil {
+		return 8787, "8787", nil
+	}
+	var text string
+	switch v := raw.(type) {
+	case float64:
+		text = strconv.FormatFloat(v, 'f', -1, 64)
+	case string:
+		text = v
+	default:
+		return 0, "", errors.New("invalid webPort")
+	}
+	n, ok := scalarNumber(raw)
+	if !ok || n < 1 || n > 65535 || math.Trunc(n) != n {
+		return 0, "", errors.New("invalid webPort")
+	}
+	return int(n), text, nil
+}
+
 // LoadApplication uses the explicit path (or WEIBO_CHAT_CONFIG), then the same
 // relative fallback paths as the released TS entry points. Paths in the file
 // remain relative to the process working directory.
@@ -64,38 +169,43 @@ func LoadApplication(path string) (Application, error) {
 	if err != nil {
 		return cfg, err
 	}
-	// Decode only exact, published keys. encoding/json's struct lookup folds
-	// case; go-yaml's direct int decoding silently truncates fractions.
-	fields := map[string]any{
-		"databaseUrl":              &cfg.DatabaseURL,
-		"webPort":                  &cfg.WebPort,
-		"chatUrl":                  &cfg.ChatURL,
-		"profileDir":               &cfg.ProfileDir,
-		"captureDir":               &cfg.CaptureDir,
-		"pollIntervalMs":           &cfg.PollIntervalMS,
-		"contactSyncIntervalMs":    &cfg.ContactSyncIntervalMS,
-		"realtimeEnabled":          &cfg.RealtimeEnabled,
-		"realtimeConnectTimeoutMs": &cfg.RealtimeConnectTimeoutMS,
-		"historyScrollPages":       &cfg.HistoryScrollPages,
-		"queryCount":               &cfg.QueryCount,
-		"redisConnectTimeoutMs":    &cfg.RedisConnectTimeoutMS,
-	}
 	// The released loader ignores non-string values for these optional fields.
 	cfg.Timezone, _ = doc["timezone"].(string)
 	cfg.ProfilesRootDir, _ = doc["profilesRootDir"].(string)
 	cfg.PublicBaseURL, _ = doc["publicBaseUrl"].(string)
 	cfg.RedisChannel, _ = doc["redisChannel"].(string)
-	for key, target := range fields {
-		if value := doc[key]; value != nil {
-			switch value.(type) {
-			case map[string]any, []any, yamlBinary:
-				return cfg, fmt.Errorf("invalid %s", key)
+	for _, field := range []struct {
+		key      string
+		target   *int
+		min, max float64
+	}{
+		{"queryCount", &cfg.QueryCount, 1, 50},
+		{"contactSyncIntervalMs", &cfg.ContactSyncIntervalMS, 60000, 86400000},
+	} {
+		if raw := doc[field.key]; raw != nil {
+			n, ok := raw.(float64)
+			if !ok || !(n >= field.min && n <= field.max && n == math.Trunc(n)) {
+				return cfg, fmt.Errorf("invalid %s", field.key)
 			}
-			data, err := json.Marshal(value)
-			if err != nil || json.Unmarshal(data, target) != nil {
-				return cfg, fmt.Errorf("invalid %s", key)
-			}
+			*field.target = int(n)
 		}
+	}
+	for key, target := range map[string]*float64{
+		"pollIntervalMs":           &cfg.PollIntervalMS,
+		"historyScrollPages":       &cfg.HistoryScrollPages,
+		"realtimeConnectTimeoutMs": &cfg.RealtimeConnectTimeoutMS,
+		"redisConnectTimeoutMs":    &cfg.RedisConnectTimeoutMS,
+	} {
+		if value := doc[key]; value != nil {
+			n, ok := scalarNumber(value)
+			if !ok {
+				return cfg, fmt.Errorf("invalid %s", key)
+			}
+			*target = n
+		}
+	}
+	if value := doc["realtimeEnabled"]; value != nil {
+		cfg.RealtimeEnabled = jsTruthy(value)
 	}
 	if doc["accounts"] != nil || doc["targetGroups"] != nil {
 		return cfg, errors.New("static accounts/targetGroups config is no longer supported")
@@ -110,22 +220,38 @@ func LoadApplication(path string) (Application, error) {
 	default:
 		return cfg, errors.New("LLM_PROTOCOL or llm.protocol must specify a supported protocol")
 	}
-	cfg.DatabaseURL = firstNonempty(os.Getenv("WEIBO_CHAT_DB_URL"), cfg.DatabaseURL, defaultDatabaseURL)
-	cfg.Timezone = firstNonempty(strings.TrimSpace(cfg.Timezone), defaultTimezone)
+	cfg.DatabaseURL = os.Getenv("WEIBO_CHAT_DB_URL")
+	if cfg.DatabaseURL == "" {
+		var ok bool
+		cfg.DatabaseURL, ok = selectedString(doc["databaseUrl"], defaultDatabaseURL)
+		if !ok {
+			return cfg, errors.New("invalid databaseUrl")
+		}
+	}
+	cfg.Timezone = firstNonempty(trimJS(cfg.Timezone), defaultTimezone)
 	if _, err := cfg.Location(); err != nil {
 		return cfg, errors.New("invalid timezone")
 	}
-	cfg.ProfilesRootDir = firstNonempty(os.Getenv("WEIBO_PROFILES_DIR"), strings.TrimSpace(cfg.ProfilesRootDir), "profiles")
-	cfg.ProfileDir = firstNonempty(cfg.ProfileDir, ".weibo-profile")
-	cfg.CaptureDir = firstNonempty(cfg.CaptureDir, "captures")
-	cfg.ChatURL = firstNonempty(cfg.ChatURL, "https://api.weibo.com/chat#/chat")
+	cfg.ProfilesRootDir = firstNonempty(os.Getenv("WEIBO_PROFILES_DIR"), trimJS(cfg.ProfilesRootDir), "profiles")
+	var ok bool
+	if cfg.ProfileDir, ok = selectedString(doc["profileDir"], ".weibo-profile"); !ok {
+		return cfg, errors.New("invalid profileDir")
+	}
+	if cfg.CaptureDir, ok = selectedString(doc["captureDir"], "captures"); !ok {
+		return cfg, errors.New("invalid captureDir")
+	}
+	if cfg.ChatURL, ok = selectedString(doc["chatUrl"], "https://api.weibo.com/chat#/chat"); !ok {
+		return cfg, errors.New("invalid chatUrl")
+	}
 	if _, err := whatwg.Parse(cfg.ChatURL); err != nil {
 		return cfg, errors.New("invalid chatUrl")
 	}
-	if cfg.WebPort < 1 || cfg.WebPort > 65535 {
-		return cfg, errors.New("invalid webPort")
+	var portText string
+	cfg.WebPort, portText, err = listenPort(doc["webPort"])
+	if err != nil {
+		return cfg, err
 	}
-	public := firstNonempty(os.Getenv("WEIBOGROUP_PUBLIC_BASE_URL"), cfg.PublicBaseURL, fmt.Sprintf("http://localhost:%d", cfg.WebPort))
+	public := firstNonempty(os.Getenv("WEIBOGROUP_PUBLIC_BASE_URL"), cfg.PublicBaseURL, "http://localhost:"+portText)
 	cfg.PublicBaseURL, err = normalizePublicURL(public)
 	if err != nil {
 		return cfg, err
@@ -133,10 +259,10 @@ func LoadApplication(path string) (Application, error) {
 	cfg.RedisURL, _ = doc["redisUrl"].(string)
 	// ECMAScript trim includes BOM but excludes NEL. Keep the original
 	// nonblank string, as loadConfig does, and never substitute REDIS_URL.
-	if strings.TrimFunc(cfg.RedisURL, func(r rune) bool { return r == '\uFEFF' || (r != '\u0085' && unicode.IsSpace(r)) }) == "" {
+	if trimJS(cfg.RedisURL) == "" {
 		cfg.RedisURL = ""
 	}
-	if strings.TrimSpace(cfg.RedisChannel) == "" {
+	if trimJS(cfg.RedisChannel) == "" {
 		cfg.RedisChannel = DefaultRedisChannel
 	}
 	registration := doc["registrationEnabled"]
@@ -151,10 +277,7 @@ func LoadApplication(path string) (Application, error) {
 	default:
 		return cfg, errors.New("REGISTRATION_ENABLED must be one of true, false, 1, or 0")
 	}
-	if cfg.QueryCount < 1 || cfg.QueryCount > 50 {
-		return cfg, errors.New("invalid queryCount")
-	}
-	if cfg.PollIntervalMS < 1000 || cfg.RealtimeConnectTimeoutMS < 1000 || cfg.ContactSyncIntervalMS < 60000 || cfg.ContactSyncIntervalMS > 86400000 {
+	if cfg.PollIntervalMS < 1000 || cfg.RealtimeConnectTimeoutMS < 1000 {
 		return cfg, errors.New("invalid collector interval or timeout")
 	}
 	return cfg, nil
@@ -196,7 +319,7 @@ func applicationDocument(explicit string) (map[string]any, error) {
 }
 
 func normalizePublicURL(value string) (string, error) {
-	u, err := whatwg.Parse(strings.TrimSpace(value))
+	u, err := whatwg.Parse(trimJS(value))
 	if err != nil || (u.Scheme() != "http" && u.Scheme() != "https") || u.Username() != "" || u.Password() != "" || u.Search() != "" || u.Hash() != "" {
 		return "", errors.New("invalid publicBaseUrl")
 	}
