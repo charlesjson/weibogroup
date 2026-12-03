@@ -69,7 +69,15 @@ test('replays browser rescan responses and fences late confirmation against the 
     assert.ok(
       Number.isSafeInteger(actual.session.updatedAt) && actual.session.updatedAt >= actual.session.createdAt,
     );
-    if (session.qrExpiresAt !== null) assert.ok(actual.session.qrExpiresAt > actual.session.updatedAt);
+    const stored = await db.onboarding.getSession(session.id, owner.id);
+    assert.ok(stored);
+    assert.equal(actual.session.createdAt, stored.createdAt);
+    assert.equal(actual.session.updatedAt, stored.updatedAt);
+    assert.equal(actual.session.qrExpiresAt, stored.qrExpiresAt ?? null);
+    if (session.qrExpiresAt !== null) {
+      const now = await db.groups.currentEpoch();
+      assert.ok(actual.session.qrExpiresAt > now && actual.session.qrExpiresAt <= now + 60);
+    }
     for (const field of ['createdAt', 'updatedAt', 'qrExpiresAt']) {
       if (session[field] !== null) actual.session[field] = session[field];
     }

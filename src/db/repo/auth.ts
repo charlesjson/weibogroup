@@ -350,7 +350,7 @@ export class AuthRepo {
     });
   }
 
-  async resolveSession(tokenHash: string, nowEpoch: number): Promise<AppUserRecord | undefined> {
+  async lookupSession(tokenHash: string, nowEpoch: number): Promise<AppUserRecord | undefined> {
     const [row]: {
       user: {
         id: string;
@@ -375,14 +375,19 @@ export class AuthRepo {
         ),
       )
       .limit(1);
-    if (!row) return undefined;
+    return row ? publicUser(row.user) : undefined;
+  }
+
+  async resolveSession(tokenHash: string, nowEpoch: number): Promise<AppUserRecord | undefined> {
+    const user = await this.lookupSession(tokenHash, nowEpoch);
+    if (!user) return undefined;
     // Viewer polling can resolve the same session many times per minute. Keep
     // last-seen useful without generating WAL on every read request.
     await this.db
       .update(userSessions)
       .set({ lastSeenAt: nowEpoch })
       .where(and(eq(userSessions.tokenHash, tokenHash), lt(userSessions.lastSeenAt, nowEpoch - 60)));
-    return publicUser(row.user);
+    return user;
   }
 
   async activeSessionTokenHashes(tokenHashes: string[], nowEpoch: number): Promise<Set<string>> {

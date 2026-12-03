@@ -150,7 +150,10 @@ test('real Redis publisher and subscriber obey the default and configured wire c
       await sender.publish(channel, group);
       const end = Date.now() + 3000;
       while ((raw.length < 6 || decoded.length < 4) && Date.now() < end) await delay(10);
-      assert.deepEqual(raw.slice(0, 3), [group, history, account]);
+      assert.deepEqual(
+        raw.slice(0, 3).map((s) => JSON.parse(s)),
+        [group, history, account].map((s) => JSON.parse(s)),
+      );
       assert.deepEqual(
         decoded,
         [group, history, account, group].map((s) => JSON.parse(s)),

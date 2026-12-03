@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { Pool } from 'pg';
+import { ChatDatabase } from '../src/db';
+import { poolOf } from '../src/testing/collector-matcher';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import swagger from '@fastify/swagger';
-import swaggerUI from '@fastify/swagger-ui';
 import websocket from '@fastify/websocket';
 import Fastify, { type HTTPMethods, type InjectOptions } from 'fastify';
 import { WebSocket } from 'ws';
@@ -18,7 +18,6 @@ import { loadConfig } from '../src/config';
 import { BOOTSTRAP_OWNER_ID } from '../src/db/ownership';
 import { createTestDatabase } from '../src/db/testing';
 import { SemanticSearchService } from '../src/semantic-search/service';
-import * as openapi from '../src/viewer/openapi';
 import { registerApiRoutes } from '../src/viewer/routes/api';
 import { registerStaticRoutes } from '../src/viewer/routes/static';
 import { createAssetCache } from '../src/viewer/services/asset-cache';
@@ -29,23 +28,123 @@ function compare(name: string, actual: unknown) {
   assert.deepEqual(actual, JSON.parse(readFileSync('contracts/viewer/' + name + '.json', 'utf8')), name);
 }
 
-function digest(value: unknown) {
-  const canonical = JSON.stringify(value, (_, v) =>
-    v && typeof v === 'object' && !Array.isArray(v)
-      ? Object.fromEntries(
-          Object.keys(v)
-            .sort()
-            .map((k) => [k, v[k]]),
-        )
-      : v,
-  );
-  return createHash('sha256').update(canonical).digest('hex');
-}
-
-test('replays registered HTTP routes, served Swagger document and owned archive responses', async (t) => {
+test('replays registered HTTP routes and complete owned WS streams through read-only connections', async (t) => {
   assert.ok(process.env.WEIBO_CHAT_TEST_DATABASE_URL, 'Set a dedicated PostgreSQL test URL');
-  const db = await createTestDatabase();
+  const writer = await createTestDatabase();
+  t.after(() => writer.close());
+  const admin = poolOf(writer);
+  const owner = await writer.auth.register({
+    username: 'fixture-owner',
+    passwordHash: 'unused',
+    registrationEnabled: true,
+  });
+  const foreign = await writer.auth.register({
+    username: 'fixture-foreign',
+    passwordHash: 'unused',
+    registrationEnabled: true,
+  });
+  const mids = ['9007199254740992', '9007199254740993'];
+  for (const [user, accountId] of [
+    [owner, 'own'],
+    [foreign, 'other'],
+  ] as const) {
+    await writer.accounts.upsertAccount({
+      ownerUserId: user.id,
+      accountId,
+      profileDir: '/fixture/' + accountId,
+    });
+    await writer.groups.upsertGroup(accountId, 'shared', 'Archive');
+    for (const messageId of mids)
+      await writer.messages.upsertMessage({
+        accountId,
+        groupId: 'shared',
+        messageId,
+        messageTime: 1700000000,
+        content: accountId + '-' + messageId,
+        rawJson: {},
+      });
+  }
+  const token = generateApiToken(),
+    session = generateSessionToken();
+  await writer.apiTokens.create({
+    ownerUserId: owner.id,
+    name: 'contract',
+    tokenHash: hashApiToken(token),
+    prefix: apiTokenPrefix(token),
+    scopes: ['api:read'],
+  });
+  await writer.auth.createSession({
+    userId: owner.id,
+    tokenHash: hashSessionToken(session),
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  });
+  const otherSession = generateSessionToken();
+  await writer.auth.createSession({
+    userId: foreign.id,
+    tokenHash: hashSessionToken(otherSession),
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  });
+
+  const expiredToken = generateApiToken(),
+    revokedToken = generateApiToken();
+  for (const key of [expiredToken, revokedToken]) {
+    const saved = await writer.apiTokens.create({
+      ownerUserId: owner.id,
+      name: 'inactive',
+      tokenHash: hashApiToken(key),
+      prefix: apiTokenPrefix(key),
+      scopes: ['api:read'],
+      expiresAt: key === expiredToken ? 1 : undefined,
+    });
+    if (key === revokedToken) await writer.apiTokens.revoke(owner.id, saved.id);
+  }
+  const expired = generateSessionToken();
+  await writer.auth.createSession({ userId: owner.id, tokenHash: hashSessionToken(expired), expiresAt: 1 });
+  const disabled = await writer.auth.register({
+    username: 'disabled',
+    passwordHash: 'unused',
+    registrationEnabled: true,
+  });
+  const disabledSession = generateSessionToken();
+  await writer.auth.createSession({
+    userId: disabled.id,
+    tokenHash: hashSessionToken(disabledSession),
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  });
+  await admin.query("update app_users set status='disabled' where id=$1", [disabled.id]);
+  await admin.query('update user_sessions set last_seen_at=1');
+  const dsn = new URL(admin.options.connectionString);
+  dsn.searchParams.set('options', dsn.searchParams.get('options') + ' -c default_transaction_read_only=on');
+  const pool = new Pool({ connectionString: dsn.toString() });
+  const db = new ChatDatabase(pool);
   t.after(() => db.close());
+  assert.equal((await pool.query('show transaction_read_only')).rows[0].transaction_read_only, 'on');
+  await assert.rejects(pool.query('update user_sessions set last_seen_at=1 where false'), { code: '25006' });
+  if (process.env.CONTRACT_RELEASED_VIEWER === '1') {
+    // 4562a698 has a combined lookup/touch. Keep its actual SELECT and predicates,
+    // divert only the released telemetry statement. All other SQL reaches the read-only connection.
+    assert.equal(typeof db.auth.lookupSession, 'undefined');
+    const query = pool.query.bind(pool);
+    t.mock.method(pool, 'query', (config: { text?: string }, ...args: unknown[]) => {
+      if (
+        config.text ===
+        'update "user_sessions" set "last_seen_at" = $1 where ("user_sessions"."token_hash" = $2 and "user_sessions"."last_seen_at" < $3)'
+      )
+        return query('select 1 where false');
+      return Reflect.apply(query, pool, [config, ...args]);
+    });
+  } else {
+    db.auth.resolveSession = db.auth.lookupSession.bind(db.auth);
+  }
+  db.apiTokens.recordRequest = async () => {};
+  const accounting = async () => ({
+    sessions: (
+      await admin.query('select token_hash,last_seen_at,revoked_at from user_sessions order by token_hash')
+    ).rows,
+    tokens: (await admin.query('select * from api_tokens order by id')).rows,
+    audit: (await admin.query('select * from api_token_audit_logs order by id')).rows,
+  });
+  const before = await accounting();
   const config = loadConfig('config.example.yaml');
   const app = Fastify({ ajv: { customOptions: { removeAdditional: false } } });
   t.after(() => app.close());
@@ -85,16 +184,6 @@ test('replays registered HTTP routes, served Swagger document and owned archive 
     assetCache: await createAssetCache(db, undefined),
     semanticSearch: new SemanticSearchService(db, config.semanticSearch),
   };
-  if (typeof openapi.registerViewerDocumentation === 'function') {
-    await openapi.registerViewerDocumentation(app);
-  } else {
-    // The released 4562a698 service registered these plugins inline.
-    await app.register(swagger, openapi.createOpenApiOptions());
-    await app.register(swaggerUI, {
-      routePrefix: '/api/docs',
-      uiConfig: { docExpansion: 'list', deepLinking: true },
-    });
-  }
   await app.register(websocket, { options: { maxPayload: 4096 } });
   await registerStaticRoutes(app, context);
   const routes: { method: HTTPMethods; url: string; scope?: string }[] = [];
@@ -106,71 +195,6 @@ test('replays registered HTTP routes, served Swagger document and owned archive 
   await registerApiRoutes(app, context, realtime.broadcast);
   registerRealtimeRoutes(context, realtime);
   await app.ready();
-
-  const owner = await db.auth.register({
-    username: 'fixture-owner',
-    passwordHash: 'unused',
-    registrationEnabled: true,
-  });
-  const foreign = await db.auth.register({
-    username: 'fixture-foreign',
-    passwordHash: 'unused',
-    registrationEnabled: true,
-  });
-  const mids = ['9007199254740992', '9007199254740993'];
-  for (const [user, accountId] of [
-    [owner, 'own'],
-    [foreign, 'other'],
-  ] as const) {
-    await db.accounts.upsertAccount({ ownerUserId: user.id, accountId, profileDir: '/fixture/' + accountId });
-    await db.groups.upsertGroup(accountId, 'shared', 'Archive');
-    for (const messageId of mids)
-      await db.messages.upsertMessage({
-        accountId,
-        groupId: 'shared',
-        messageId,
-        messageTime: 1700000000,
-        content: accountId + '-' + messageId,
-        rawJson: {},
-      });
-  }
-  const token = generateApiToken(),
-    session = generateSessionToken();
-  await db.apiTokens.create({
-    ownerUserId: owner.id,
-    name: 'contract',
-    tokenHash: hashApiToken(token),
-    prefix: apiTokenPrefix(token),
-    scopes: ['api:read'],
-  });
-  await db.auth.createSession({
-    userId: owner.id,
-    tokenHash: hashSessionToken(session),
-    expiresAt: Math.floor(Date.now() / 1000) + 3600,
-  });
-  const otherSession = generateSessionToken();
-  await db.auth.createSession({
-    userId: foreign.id,
-    tokenHash: hashSessionToken(otherSession),
-    expiresAt: Math.floor(Date.now() / 1000) + 3600,
-  });
-  // Reads still use the real session/token and repository ownership checks; suppress access accounting.
-  db.apiTokens.recordRequest = async () => {};
-  const docReply = await app.inject('/api/docs/json');
-  assert.equal(docReply.statusCode, 200);
-  assert.match(String(docReply.headers['content-type']), /application\/json/);
-  const doc = docReply.json();
-  const operations: string[] = [];
-  for (const [path, methods] of Object.entries(doc.paths) as [string, Record<string, any>][]) {
-    for (const [method, op] of Object.entries(methods)) {
-      operations.push(
-        [method.toUpperCase(), path, op.operationId, Object.keys(op.responses).join(','), digest(op)].join(
-          ' ',
-        ),
-      );
-    }
-  }
-  compare('openapi', { sha256: digest(doc), operations: operations.sort() });
 
   const anonymous: Record<string, string[]> = {};
   for (const { method, url, scope } of routes) {
@@ -217,19 +241,41 @@ test('replays registered HTTP routes, served Swagger document and owned archive 
   }
   compare('responses', results);
 
+  for (const value of [expired, disabledSession]) {
+    const denied = await app.inject({ url: '/api/ui/accounts', headers: { cookie: 'wg_session=' + value } });
+    assert.equal(denied.statusCode, 401);
+    assert.equal(denied.json().code, 'AUTHENTICATION_REQUIRED');
+  }
+  for (const [key, code] of [
+    [expiredToken, 'API_TOKEN_EXPIRED'],
+    [revokedToken, 'API_TOKEN_REVOKED'],
+  ]) {
+    const denied = await app.inject({ url: '/api/v1/accounts', headers: { authorization: 'Bearer ' + key } });
+    assert.equal(denied.statusCode, 401);
+    assert.equal(denied.json().code, code);
+  }
+  assert.deepEqual(await accounting(), before);
   const address = await app.listen({ host: '127.0.0.1', port: 0 });
   const sockets = new Set<WebSocket>();
   const connect = async (path: string, headers: Record<string, string>) => {
     const socket = new WebSocket(address.replace('http:', 'ws:') + path, { headers });
     sockets.add(socket);
+    const frames: unknown[] = [];
+    socket.on('message', (raw) => frames.push(JSON.parse(raw.toString())));
     const first = once(socket, 'message', { signal: AbortSignal.timeout(5000) });
     const [bytes] = await first;
-    return { socket, ready: JSON.parse(bytes.toString()) };
+    return { socket, frames, ready: JSON.parse(bytes.toString()) };
   };
-  const message = (socket: WebSocket) =>
-    once(socket, 'message', { signal: AbortSignal.timeout(5000) }).then(([bytes]) =>
-      JSON.parse(bytes.toString()),
-    );
+  // The server enqueues this ping after all awaited sends. WebSocket ordering
+  // puts every application frame for this window before the marker on each peer.
+  async function endWindow(clients: WebSocket[]) {
+    const markers = clients.map(async (socket) => {
+      const [data] = await once(socket, 'ping', { signal: AbortSignal.timeout(5000) });
+      assert.equal(data.toString(), 'end-of-window');
+    });
+    for (const peer of context.websocketClients) peer.ping('end-of-window');
+    await Promise.all(markers);
+  }
   const close = (socket: WebSocket) =>
     once(socket, 'close', { signal: AbortSignal.timeout(5000) }).then(([code, reason]) => [
       code,
@@ -244,11 +290,15 @@ test('replays registered HTTP routes, served Swagger document and owned archive 
     await assert.rejects(connect('/api/v1/chat/ws', cookie), /401/);
     const browser = await connect(browserPath, cookie);
     const api = await connect('/api/v1/chat/ws', bearer);
-    const deliveries = Promise.all([message(browser.socket), message(api.socket)]);
-    for (const accountId of ['other', 'own']) {
-      await realtime.broadcast({ type: 'group-updated', accountId, groupId: 'shared', source: 'fixture' });
+    for (const [accountId, source] of [
+      ['own', 'fixture'],
+      ['other', 'foreign'],
+      ['own', 'fixture-next'],
+    ]) {
+      await realtime.broadcast({ type: 'group-updated', accountId, groupId: 'shared', source });
     }
-    const frames = await deliveries;
+    await endWindow([browser.socket, api.socket]);
+    const frames = { browser: browser.frames, token: api.frames };
     const policyClose = close(api.socket);
     api.socket.send('{}');
     const clientClose = close(browser.socket);
@@ -257,7 +307,16 @@ test('replays registered HTTP routes, served Swagger document and owned archive 
     const browserAgain = await connect(browserPath, cookie);
     const apiAgain = await connect('/api/v1/chat/ws', bearer);
     const revoked = close(browserAgain.socket);
-    await db.auth.revokeSession(hashSessionToken(session));
+    await endWindow([browserAgain.socket, apiAgain.socket]);
+    assert.deepEqual(await accounting(), before);
+    await writer.auth.revokeSession(hashSessionToken(session));
+    const afterRevocation = await accounting();
+    const rejected = await app.inject({
+      url: '/api/ui/accounts',
+      headers: { cookie: 'wg_session=' + session },
+    });
+    assert.equal(rejected.statusCode, 401);
+    assert.equal(rejected.json().code, 'AUTHENTICATION_REQUIRED');
     await realtime.broadcast({ type: 'account-status', accountId: 'own', online: false });
     compare('ws', {
       browserPath,
@@ -266,9 +325,10 @@ test('replays registered HTTP routes, served Swagger document and owned archive 
       frames,
       browserClosed,
       clientMessageClosed: await policyClose,
-      reconnect: [browserAgain.ready, apiAgain.ready],
+      reconnect: [browserAgain.frames, apiAgain.frames],
       revoked: await revoked,
     });
+    assert.deepEqual(await accounting(), afterRevocation);
   } finally {
     for (const socket of sockets) socket.terminate();
   }

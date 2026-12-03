@@ -182,7 +182,7 @@ test('Analysis.Submit and worker.sock speak the released protocols and write int
           groupName: 'Archive',
           stem: 'archive',
           locale: 'en',
-          timeZone: 'UTC',
+          timeZone: 'Asia/Shanghai',
           outputPath,
         }),
       );

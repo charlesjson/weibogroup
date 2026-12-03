@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { createTestDatabaseThrough, migrateTestDatabaseThrough } from '../src/db/testing';
+import { createTestDatabaseThrough } from '../src/db/testing';
+import { ChatDatabase } from '../src/db';
 import { poolOf } from '../src/testing/collector-matcher';
 
 test('0082 archive upgrades to the deployed 0088 ledger and opens again with identical account and message keys', async (t) => {
@@ -17,16 +19,36 @@ test('0082 archive upgrades to the deployed 0088 ledger and opens again with ide
   await pool.query(`INSERT INTO messages(account_id,group_id,message_id,message_time,content,raw_json,inserted_at,updated_at)
     VALUES ('alias','7','9007199254740993',1700000000,'original','{}',1,1)`);
   for (let pass = 0; pass < 2; pass++) {
-    await migrateTestDatabaseThrough(pool, 88);
-    const ledger = await pool.query('select hash,created_at from __drizzle_migrations order by created_at');
-    assert.equal(ledger.rowCount, 89);
-    const account = await pool.query(
-      'select account_id,owner_user_id,uid,profile_dir,cookies_json,session_generation from accounts',
-    );
-    const messages = await pool.query(
-      'select account_id,group_id,message_id,message_time,content from messages',
-    );
-    const actual = { tail: ledger.rows.slice(-6), account: account.rows, messages: messages.rows };
-    assert.deepEqual(actual, JSON.parse(readFileSync('contracts/db/upgraded-0082.json', 'utf8')));
+    const opened = await ChatDatabase.open(pool.options.connectionString);
+    try {
+      const restarted = poolOf(opened);
+      const ledger = await restarted.query(
+        'select hash,created_at from __drizzle_migrations order by created_at',
+      );
+      assert.equal(ledger.rowCount, 89);
+      const account = await restarted.query(
+        'select account_id,owner_user_id,uid,profile_dir,cookies_json,session_generation from accounts',
+      );
+      const messages = await restarted.query(
+        'select account_id,group_id,message_id,message_time,content from messages',
+      );
+      const objects = await restarted.query(`select
+      to_regclass('message_recalls') is not null as recalls,
+      to_regclass('webim_inbox') is not null as inbox,
+      exists(select 1 from pg_constraint where conrelid='push_jobs'::regclass and
+        conname='uq_push_jobs_alert_destination' and pg_get_constraintdef(oid)='UNIQUE (alert_event_id, destination_id)') as slot,
+      exists(select 1 from information_schema.columns where table_schema=current_schema()
+        and table_name='push_jobs' and column_name='recall_repair' and data_type='jsonb') as repair`);
+      assert.deepEqual(objects.rows, [{ recalls: true, inbox: true, slot: true, repair: true }]);
+      const actual = {
+        ledgerSha256: createHash('sha256').update(JSON.stringify(ledger.rows)).digest('hex'),
+        tail: ledger.rows.slice(-6),
+        account: account.rows,
+        messages: messages.rows,
+      };
+      assert.deepEqual(actual, JSON.parse(readFileSync('contracts/db/upgraded-0082.json', 'utf8')));
+    } finally {
+      await opened.close();
+    }
   }
 });

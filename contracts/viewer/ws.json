@@ -10,74 +10,151 @@
       "type": "ready"
     }
   ],
-  "frames": [
-    {
-      "type": "group-updated",
-      "accountId": "own",
-      "groupId": "shared",
-      "source": "fixture",
-      "readMessageId": null,
-      "readMessageTime": null,
-      "unreadCount": 2,
-      "firstUnreadMessageId": "9007199254740992",
-      "messageCount": 2,
-      "newestMessageId": "9007199254740993",
-      "lastMessageTime": 1700000000,
-      "window": {
-        "previousMessageId": null,
-        "messages": [
-          {
-            "accountId": "own",
-            "groupId": "shared",
-            "groupName": "Archive",
-            "messageId": "9007199254740992",
-            "messageTime": 1700000000,
-            "senderUid": null,
-            "senderName": null,
-            "senderAvatarUrl": null,
-            "senderProfileUrl": null,
-            "content": "own-9007199254740992",
-            "messageType": null,
-            "subType": null,
-            "mediaType": null,
-            "recallStatus": null,
-            "isRecalled": false,
-            "isSystem": false,
-            "messageKind": "user_message",
-            "assets": [],
-            "quote": null
-          },
-          {
-            "accountId": "own",
-            "groupId": "shared",
-            "groupName": "Archive",
-            "messageId": "9007199254740993",
-            "messageTime": 1700000000,
-            "senderUid": null,
-            "senderName": null,
-            "senderAvatarUrl": null,
-            "senderProfileUrl": null,
-            "content": "own-9007199254740993",
-            "messageType": null,
-            "subType": null,
-            "mediaType": null,
-            "recallStatus": null,
-            "isRecalled": false,
-            "isSystem": false,
-            "messageKind": "user_message",
-            "assets": [],
-            "quote": null
-          }
-        ]
+  "frames": {
+    "browser": [
+      {
+        "type": "ready",
+        "live": true
+      },
+      {
+        "type": "group-updated",
+        "accountId": "own",
+        "groupId": "shared",
+        "source": "fixture",
+        "readMessageId": null,
+        "readMessageTime": null,
+        "unreadCount": 2,
+        "firstUnreadMessageId": "9007199254740992",
+        "messageCount": 2,
+        "newestMessageId": "9007199254740993",
+        "lastMessageTime": 1700000000,
+        "window": {
+          "previousMessageId": null,
+          "messages": [
+            {
+              "accountId": "own",
+              "groupId": "shared",
+              "groupName": "Archive",
+              "messageId": "9007199254740992",
+              "messageTime": 1700000000,
+              "senderUid": null,
+              "senderName": null,
+              "senderAvatarUrl": null,
+              "senderProfileUrl": null,
+              "content": "own-9007199254740992",
+              "messageType": null,
+              "subType": null,
+              "mediaType": null,
+              "recallStatus": null,
+              "isRecalled": false,
+              "isSystem": false,
+              "messageKind": "user_message",
+              "assets": [],
+              "quote": null
+            },
+            {
+              "accountId": "own",
+              "groupId": "shared",
+              "groupName": "Archive",
+              "messageId": "9007199254740993",
+              "messageTime": 1700000000,
+              "senderUid": null,
+              "senderName": null,
+              "senderAvatarUrl": null,
+              "senderProfileUrl": null,
+              "content": "own-9007199254740993",
+              "messageType": null,
+              "subType": null,
+              "mediaType": null,
+              "recallStatus": null,
+              "isRecalled": false,
+              "isSystem": false,
+              "messageKind": "user_message",
+              "assets": [],
+              "quote": null
+            }
+          ]
+        }
+      },
+      {
+        "type": "group-updated",
+        "accountId": "own",
+        "groupId": "shared",
+        "source": "fixture-next",
+        "readMessageId": null,
+        "readMessageTime": null,
+        "unreadCount": 2,
+        "firstUnreadMessageId": "9007199254740992",
+        "messageCount": 2,
+        "newestMessageId": "9007199254740993",
+        "lastMessageTime": 1700000000,
+        "window": {
+          "previousMessageId": null,
+          "messages": [
+            {
+              "accountId": "own",
+              "groupId": "shared",
+              "groupName": "Archive",
+              "messageId": "9007199254740992",
+              "messageTime": 1700000000,
+              "senderUid": null,
+              "senderName": null,
+              "senderAvatarUrl": null,
+              "senderProfileUrl": null,
+              "content": "own-9007199254740992",
+              "messageType": null,
+              "subType": null,
+              "mediaType": null,
+              "recallStatus": null,
+              "isRecalled": false,
+              "isSystem": false,
+              "messageKind": "user_message",
+              "assets": [],
+              "quote": null
+            },
+            {
+              "accountId": "own",
+              "groupId": "shared",
+              "groupName": "Archive",
+              "messageId": "9007199254740993",
+              "messageTime": 1700000000,
+              "senderUid": null,
+              "senderName": null,
+              "senderAvatarUrl": null,
+              "senderProfileUrl": null,
+              "content": "own-9007199254740993",
+              "messageType": null,
+              "subType": null,
+              "mediaType": null,
+              "recallStatus": null,
+              "isRecalled": false,
+              "isSystem": false,
+              "messageKind": "user_message",
+              "assets": [],
+              "quote": null
+            }
+          ]
+        }
       }
-    },
-    {
-      "type": "group-updated",
-      "accountId": "own",
-      "groupId": "shared",
-      "source": "fixture"
-    }
-  ],
+    ],
+    "token": [
+      {
+        "type": "ready"
+      },
+      {
+        "type": "group-updated",
+        "accountId": "own",
+        "groupId": "shared",
+        "source": "fixture"
+      },
+      {
+        "type": "group-updated",
+        "accountId": "own",
+        "groupId": "shared",
+        "source": "fixture-next"
+      }
+    ]
+  },
   "browserClosed": [
     1000,
     "fixture"
@@ -87,13 +164,17 @@
     "Use HTTP to send chat messages"
   ],
   "reconnect": [
-    {
-      "type": "ready",
-      "live": true
-    },
-    {
-      "type": "ready"
-    }
+    [
+      {
+        "type": "ready",
+        "live": true
+      }
+    ],
+    [
+      {
+        "type": "ready"
+      }
+    ]
   ],
   "revoked": [
     1008,
