@@ -1,6 +1,7 @@
 package viewer
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -81,6 +82,8 @@ func (c contract) validate(r *request) error {
 			return apiError{400, "FST_ERR_CTP_EMPTY_JSON_BODY", "Body cannot be empty when content-type is set to 'application/json'"}
 		}
 		var payload any
+		// The released JSON parser consumes exactly one initial UTF-8 BOM.
+		data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 		if err = json.Unmarshal(data, &payload); err != nil {
 			return apiError{400, "FST_ERR_CTP_INVALID_JSON_BODY", "Body is not valid JSON but content-type is set to 'application/json'"}
 		}

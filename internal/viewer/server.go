@@ -134,9 +134,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Configured vector search belongs to the legacy semantic service until its
 	// RPC migration. Lexical reads always run in the selected native group.
 	if s.cfg.ViewerSemanticEnabled && s.fallback != nil && (r.Method == "GET" || r.Method == "HEAD") && (r.URL.Path == "/api/ui/messages" || r.URL.Path == "/api/v1/messages") {
-		mode := r.URL.Query().Get("searchMode")
+		q := viewerQuery(r.URL)
+		mode := q.Get("searchMode")
 		if mode == "semantic" || mode == "hybrid" {
-			if requiresVectorService(r.URL.Query()) {
+			if requiresVectorService(q) {
 				s.fallback.ServeHTTP(w, r)
 				return
 			}
@@ -181,7 +182,7 @@ func (s *Server) route(group, method, path string, fn endpoint) {
 	}
 	s.mux.HandleFunc(method+" "+path, func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		req := &request{Request: r, q: r.URL.Query(), w: w}
+		req := &request{Request: r, q: viewerQuery(r.URL), w: w}
 		id, err := s.authorize(req)
 		var result any
 		if err == nil {

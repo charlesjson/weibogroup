@@ -54,7 +54,7 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", htmlCache)
 		if path == "/login" {
 			if owner != "" {
-				redirect(w, callback(r.URL.Query().Get("callback")))
+				redirect(w, callback(viewerQuery(r.URL).Get("callback")))
 				return
 			}
 		} else if owner == "" {

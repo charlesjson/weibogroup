@@ -7,9 +7,6 @@ import (
 	"strconv"
 	"strings"
 
-	"golang.org/x/text/cases"
-	"golang.org/x/text/language"
-
 	"weibogroup/internal/jsvalue"
 	"weibogroup/internal/models"
 )
@@ -104,7 +101,7 @@ func (s *Server) groupList(r *request) (any, error) {
 	account, q := r.q.Get("accountId"), r.q.Get("q")
 	bind := []any{opt(account)}
 	if r.q.Has("q") {
-		bind = append(bind, cases.Lower(language.Und).String(jsvalue.Trim(q)))
+		bind = append(bind, jsvalue.Lower(jsvalue.Trim(q)))
 	}
 	key := string(jsonBytes(bind))
 	p, err := resourceCursor(r.q.Get("cursor"), "groups", key)
