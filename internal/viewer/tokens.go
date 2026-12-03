@@ -10,7 +10,7 @@ import (
 	"weibogroup/internal/jsvalue"
 )
 
-const tokenFields = `id,name,prefix,scopes,expires_at "expiresAt",last_used_at "lastUsedAt",revoked_at "revokedAt",
+const tokenFields = `id,name,prefix,array(select x from jsonb_array_elements_text(scopes) with ordinality v(x,n) where x in ('api:read','api:write') group by x order by min(n)) scopes,expires_at "expiresAt",last_used_at "lastUsedAt",revoked_at "revokedAt",
  case when revoked_at is not null then 'revoked' when expires_at<=floor(extract(epoch from now())) then 'expired' else 'active' end status,
  request_count "requestCount",error_count "errorCount",coalesce(error_count::float8/nullif(request_count,0),0) "errorRate",
  round(total_duration_ms::numeric/nullif(request_count,0),2) "averageDurationMs",last_status_code "lastStatusCode",created_at "createdAt"`

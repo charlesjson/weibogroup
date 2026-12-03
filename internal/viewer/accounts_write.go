@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+
 	"weibogroup/internal/jsvalue"
 )
 
@@ -31,6 +32,7 @@ func orderedIDs(v any) []string {
 	}
 	return unique
 }
+
 func (s *Server) manageAccounts(r *request) (any, error) {
 	id := r.PathValue("accountId")
 	ctx := r.Context()
@@ -74,10 +76,7 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 			if label == "" {
 				label = id
 			}
-			lease := "viewer-create:" + uuid.NewString()
-			if err := acquireMutation(ctx, tx, id, lease); err != nil {
-				return err
-			}
+			// The collector locks the verified UID before it claims this lease.
 			if _, err := tx.ExecContext(ctx, "select pg_advisory_xact_lock(hashtext($1))", "weibogroup:weibo-uid:"+id); err != nil {
 				return err
 			}
@@ -94,6 +93,10 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 				return alreadyOwned
 			}
 			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			lease := "viewer-create:" + uuid.NewString()
+			if err := acquireMutation(ctx, tx, id, lease); err != nil {
 				return err
 			}
 			path, err := s.checkProfile(ctx, tx, txt(r.body["profileDir"]), id)
@@ -154,7 +157,7 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 					return err
 				}
 			}
-			_, err = tx.ExecContext(ctx, "update accounts set label=coalesce($2,label),profile_dir=coalesce($3,profile_dir),enabled=coalesce($4::boolean::int,enabled),updated_at="+epoch+" where account_id=$1", id, r.body["label"], path, r.body["enabled"])
+			_, err = tx.ExecContext(ctx, "update accounts set label=$2,profile_dir=coalesce($3,profile_dir),enabled=coalesce($4::boolean::int,enabled),updated_at="+epoch+" where account_id=$1", id, opt(jsvalue.Trim(txt(r.body["label"]))), path, r.body["enabled"])
 			if err != nil {
 				return err
 			}
@@ -168,6 +171,7 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 	}
 	return result, err
 }
+
 func acquireMutation(ctx context.Context, tx *sql.Tx, key, owner string) error {
 	res, err := tx.ExecContext(ctx, "insert into account_leases(account_id,owner,expires_at,acquired_at,updated_at) values($1,$2,"+epoch+"+300,"+epoch+","+epoch+") on conflict(account_id) do update set owner=excluded.owner,expires_at=excluded.expires_at,acquired_at=excluded.acquired_at,updated_at=excluded.updated_at where account_leases.expires_at<="+epoch+" or account_leases.expires_at>"+epoch+"+3000", key, owner)
 	if err != nil {
@@ -178,6 +182,7 @@ func acquireMutation(ctx context.Context, tx *sql.Tx, key, owner string) error {
 	}
 	return nil
 }
+
 func (s *Server) checkProfile(ctx context.Context, tx *sql.Tx, value, id string) (string, error) {
 	root, err := filepath.Abs(s.cfg.ProfilesRootDir)
 	if err != nil {
@@ -213,6 +218,7 @@ func (s *Server) checkProfile(ctx context.Context, tx *sql.Tx, value, id string)
 	}
 	return path, rows.Err()
 }
+
 func (s *Server) track(r *request, tx *sql.Tx, id, g string) error {
 	ctx := r.Context()
 	tracked := r.body["tracked"] == true

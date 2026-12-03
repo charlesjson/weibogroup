@@ -17,8 +17,19 @@ import (
 
 	"github.com/google/uuid"
 	"golang.org/x/crypto/scrypt"
+
 	"weibogroup/internal/jsvalue"
 )
+
+// scrypt uses about 16 MiB per derivation. Bound concurrent KDF work as the
+// released Node worker pool does, independently of how many clients connect.
+var passwordSlots = make(chan struct{}, 4)
+
+func derivePassword(password string, salt []byte) ([]byte, error) {
+	passwordSlots <- struct{}{}
+	defer func() { <-passwordSlots }()
+	return scrypt.Key([]byte(password), salt, 16384, 8, 1, 64)
+}
 
 const sessionAge = 7 * 24 * 60 * 60
 const dummyHash = "scrypt$16384$8$1$d2VpYm9ncm91cC1kdW1teQ$naW9Hv9bnEvF_MhABNRdqQVSFtV2uquKCsj2qW-kL1DzuGWgw5lN9spH2FQxZxZdMbww73KW6S8_NhmDm_emGw"
@@ -33,25 +44,33 @@ func passwordValid(p string) bool { n := len(utf16.Encode([]rune(p))); return n 
 func passwordHash(p string) (string, error) {
 	salt := make([]byte, 16)
 	rand.Read(salt)
-	key, err := scrypt.Key([]byte(p), salt, 16384, 8, 1, 64)
+	key, err := derivePassword(p, salt)
 	if err != nil {
 		return "", err
 	}
 	return "scrypt$16384$8$1$" + enc.EncodeToString(salt) + "$" + enc.EncodeToString(key), nil
 }
+
 func passwordMatches(p, encoded string) bool {
 	parts := strings.Split(encoded, "$")
-	if len(parts) != 6 || strings.Join(parts[:4], "$") != "scrypt$16384$8$1" {
+	if len(parts) != 6 || parts[0] != "scrypt" {
 		return false
+	}
+	for i, want := range []float64{16384, 8, 1} {
+		n, ok := jsvalue.Number(parts[i+1])
+		if !ok || n != want {
+			return false
+		}
 	}
 	salt, e := enc.Strict().DecodeString(parts[4])
 	want, e2 := enc.Strict().DecodeString(parts[5])
 	if e != nil || e2 != nil || len(salt) == 0 || len(want) != 64 || enc.EncodeToString(salt) != parts[4] || enc.EncodeToString(want) != parts[5] {
 		return false
 	}
-	got, e := scrypt.Key([]byte(p), salt, 16384, 8, 1, 64)
+	got, e := derivePassword(p, salt)
 	return e == nil && subtle.ConstantTimeCompare(got, want) == 1
 }
+
 func normalizeName(s string) string { return jsvalue.Lower(jsvalue.Trim(s)) }
 func publicUser(u object) object {
 	return object{"id": u["id"], "username": u["username"], "role": u["role"]}
@@ -70,6 +89,7 @@ func sessionCookie(token string, secure bool) string {
 	}
 	return c
 }
+
 func (s *Server) event(r *request, actor, target, action, outcome string, detail object) {
 	if detail == nil {
 		detail = object{}
@@ -80,6 +100,7 @@ func (s *Server) event(r *request, actor, target, action, outcome string, detail
 		log.Printf("security audit %s failed: %T", action, err)
 	}
 }
+
 func (s *Server) limited(r *request, key string, n, window int) (any, error) {
 	retry, err := s.limiter.consume(r.Context(), key, n, window)
 	if err != nil || retry == 0 {
@@ -89,15 +110,18 @@ func (s *Server) limited(r *request, key string, n, window int) (any, error) {
 	r.w.Header().Set("Retry-After", strconv.Itoa(retry))
 	return object{"code": "RATE_LIMITED", "error": "Too many authentication attempts", "retryAfter": retry}, nil
 }
+
 func setupRequired(ctx context.Context, q queryer) (bool, error) {
 	var needed bool
 	err := q.QueryRowContext(ctx, `select coalesce(bool_or(id=$1 and status='pending'),false) and count(*) filter(where status='active')=0 from app_users`, bootstrap).Scan(&needed)
 	return needed, err
 }
+
 func lockBootstrap(ctx context.Context, tx *sql.Tx) error {
 	var id string
 	return tx.QueryRowContext(ctx, "select id from app_users where id=$1 for update", bootstrap).Scan(&id)
 }
+
 func (s *Server) createUser(ctx context.Context, tx *sql.Tx, name, hash string, initial bool) (object, error) {
 	id := uuid.NewString()
 	var err error
@@ -118,16 +142,19 @@ func (s *Server) createUser(ctx context.Context, tx *sql.Tx, name, hash string, 
 	}
 	return row(ctx, tx, "select "+userFields+" from app_users where id=$1", id)
 }
+
 func insertSession(r *request, tx *sql.Tx, id, token string) error {
 	_, err := tx.ExecContext(r.Context(), "insert into user_sessions(user_id,token_hash,expires_at,last_seen_at,created_at,user_agent) values($1,$2,$3,"+epoch+","+epoch+",$4)", id, digest(token), time.Now().Unix()+sessionAge, opt(r.UserAgent()))
 	return err
 }
+
 func (s *Server) cookies(r *request, token string) {
 	r.w.Header().Add("Set-Cookie", sessionCookie(token, s.secure(r.Request)))
 	if s.oidc != nil {
 		r.w.Header().Add("Set-Cookie", oidcCookie("wg_oidc_link", "", 0))
 	}
 }
+
 func (s *Server) identity(r *request) (any, error) {
 	ctx := r.Context()
 	ip, _ := s.ingress.client(r.Request)
@@ -236,14 +263,8 @@ func (s *Server) identity(r *request) (any, error) {
 				return err
 			}
 		}
-		if pending != nil {
-			base, _ := url.Parse(s.cfg.PublicBaseURL)
-			if r.Header.Get("Origin") != base.Scheme+"://"+base.Host {
-				return apiError{403, "", "Unable to link LazyCat identity to this account"}
-			}
-			if err := linkIdentity(ctx, tx, *pending, txt(user["id"])); err != nil {
-				return err
-			}
+		if register {
+			return nil
 		}
 		return insertSession(r, tx, txt(user["id"]), token)
 	})
@@ -256,6 +277,28 @@ func (s *Server) identity(r *request) (any, error) {
 		return nil, err
 	}
 	id := txt(user["id"])
+	if pending != nil {
+		err = s.bindPending(r, *pending, id, hash)
+		if err != nil {
+			if register {
+				return nil, errors.New("unable to bind registered identity")
+			}
+			if _, revokeErr := s.db.ExecContext(ctx, "update user_sessions set revoked_at="+epoch+" where token_hash=$1 and revoked_at is null", digest(token)); revokeErr != nil {
+				return nil, revokeErr
+			}
+			r.w.Header().Set("Set-Cookie", sessionCookie("", s.secure(r.Request)))
+			var conflict apiError
+			if errors.As(err, &conflict) && conflict.status == 409 {
+				return nil, conflict
+			}
+			return nil, apiError{403, "", "Unable to link LazyCat identity to this account"}
+		}
+	}
+	if register {
+		if err := transaction(ctx, s.db, func(tx *sql.Tx) error { return insertSession(r, tx, id, token) }); err != nil {
+			return nil, err
+		}
+	}
 	s.cookies(r, token)
 	action := "user.login"
 	if register {
@@ -270,6 +313,7 @@ func (s *Server) identity(r *request) (any, error) {
 	s.event(r, id, id, action, "success", nil)
 	return object{"user": publicUser(user)}, nil
 }
+
 func (s *Server) changePassword(r *request) (any, error) {
 	ctx := r.Context()
 	current := digest(literalCookie(r.Request, "wg_session"))
@@ -315,4 +359,19 @@ func (s *Server) changePassword(r *request) (any, error) {
 	s.event(r, r.owner, r.owner, "user.password.change", "success", nil)
 	s.limiter.reset(ctx, key)
 	return object{"ok": true}, nil
+}
+
+func (s *Server) bindPending(r *request, i oidcIdentity, id, expected string) error {
+	base, _ := url.Parse(s.cfg.PublicBaseURL)
+	if r.Header.Get("Origin") != base.Scheme+"://"+base.Host {
+		return errors.New("cross-origin identity binding")
+	}
+	return transaction(r.Context(), s.db, func(tx *sql.Tx) error {
+		var active string
+		err := tx.QueryRowContext(r.Context(), "select id from app_users where id=$1 and status='active' and password_hash=$2 for update", id, expected).Scan(&active)
+		if err != nil {
+			return err
+		}
+		return linkIdentity(r.Context(), tx, i, active)
+	})
 }

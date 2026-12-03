@@ -50,6 +50,7 @@ func verification(input object) object {
 	}
 	return nil
 }
+
 func (s *Server) onboarding(r *request) (any, error) {
 	id := r.PathValue("id")
 	ctx := r.Context()

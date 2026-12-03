@@ -5,9 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"github.com/lib/pq"
+	"log"
 	"net/http"
 	"strings"
+	"time"
+
+	"github.com/lib/pq"
 )
 
 const epoch = "extract(epoch from now())::int"
@@ -25,38 +28,57 @@ func (s *Server) registerManagement() {
 			s.route("identity", "GET", "/auth/lazycat/login", s.oidcStart)
 			s.route("identity", "GET", "/auth/lazycat/callback", s.oidcCallback)
 		}
-		for _, op := range []string{"GET status", "POST register", "POST login", "GET me", "POST logout", "POST change-password"} {
-			method, path, _ := strings.Cut(op, " ")
-			s.route("identity", method, "/api/auth/"+path, s.identity)
-		}
-		for _, op := range []string{"POST api-tokens", "GET api-tokens", "GET api-tokens/{id}/audit", "POST api-tokens/{id}/revoke", "DELETE api-tokens/{id}"} {
-			method, path, _ := strings.Cut(op, " ")
-			s.route("identity", method, "/api/admin/"+path, s.tokens)
-		}
-		for _, op := range []string{"GET security-audit", "GET application-users", "POST application-users", "PATCH application-users/{userId}", "POST application-users/{userId}/reset-password", "POST application-users/{userId}/revoke-sessions"} {
-			method, path, _ := strings.Cut(op, " ")
-			s.route("identity", method, "/api/admin/"+path, s.manageUsers)
-		}
+		s.route("identity", "GET", "/api/auth/status", s.identity)
+		s.route("identity", "POST", "/api/auth/register", s.identity)
+		s.route("identity", "POST", "/api/auth/login", s.identity)
+		s.route("identity", "GET", "/api/auth/me", s.identity)
+		s.route("identity", "POST", "/api/auth/logout", s.identity)
+		s.route("identity", "POST", "/api/auth/change-password", s.identity)
+		s.route("identity", "POST", "/api/admin/api-tokens", s.tokens)
+		s.route("identity", "GET", "/api/admin/api-tokens", s.tokens)
+		s.route("identity", "GET", "/api/admin/api-tokens/{id}/audit", s.tokens)
+		s.route("identity", "POST", "/api/admin/api-tokens/{id}/revoke", s.tokens)
+		s.route("identity", "DELETE", "/api/admin/api-tokens/{id}", s.tokens)
+		s.route("identity", "GET", "/api/admin/security-audit", s.manageUsers)
+		s.route("identity", "GET", "/api/admin/application-users", s.manageUsers)
+		s.route("identity", "POST", "/api/admin/application-users", s.manageUsers)
+		s.route("identity", "PATCH", "/api/admin/application-users/{userId}", s.manageUsers)
+		s.route("identity", "POST", "/api/admin/application-users/{userId}/reset-password", s.manageUsers)
+		s.route("identity", "POST", "/api/admin/application-users/{userId}/revoke-sessions", s.manageUsers)
 	}
 	if s.groups["account-management"] {
-		for _, op := range []string{"GET accounts", "POST accounts", "PATCH accounts/{accountId}", "POST accounts/{accountId}/archive", "POST accounts/{accountId}/restore", "DELETE accounts/{accountId}", "PATCH accounts/{accountId}/groups/{groupId}", "PATCH accounts/{accountId}/groups/order", "PATCH accounts/order"} {
-			m, p, _ := strings.Cut(op, " ")
-			s.route("account-management", m, "/api/admin/"+p, s.manageAccounts)
-		}
-		for _, op := range []string{"POST onboarding", "GET onboarding/{id}", "POST onboarding/{id}/code", "POST onboarding/{id}/cancel", "POST onboarding/{id}/resend-code", "POST onboarding/{id}/verification-action"} {
-			m, p, _ := strings.Cut(op, " ")
-			s.route("account-management", m, "/api/admin/"+p, s.onboarding)
-		}
+		s.route("account-management", "GET", "/api/admin/accounts", s.manageAccounts)
+		s.route("account-management", "POST", "/api/admin/accounts", s.manageAccounts)
+		s.route("account-management", "PATCH", "/api/admin/accounts/{accountId}", s.manageAccounts)
+		s.route("account-management", "POST", "/api/admin/accounts/{accountId}/archive", s.manageAccounts)
+		s.route("account-management", "POST", "/api/admin/accounts/{accountId}/restore", s.manageAccounts)
+		s.route("account-management", "DELETE", "/api/admin/accounts/{accountId}", s.manageAccounts)
+		s.route("account-management", "PATCH", "/api/admin/accounts/{accountId}/groups/{groupId}", s.manageAccounts)
+		s.route("account-management", "PATCH", "/api/admin/accounts/{accountId}/groups/order", s.manageAccounts)
+		s.route("account-management", "PATCH", "/api/admin/accounts/order", s.manageAccounts)
+		s.route("account-management", "POST", "/api/admin/onboarding", s.onboarding)
+		s.route("account-management", "GET", "/api/admin/onboarding/{id}", s.onboarding)
+		s.route("account-management", "POST", "/api/admin/onboarding/{id}/code", s.onboarding)
+		s.route("account-management", "POST", "/api/admin/onboarding/{id}/resend-code", s.onboarding)
+		s.route("account-management", "POST", "/api/admin/onboarding/{id}/verification-action", s.onboarding)
+		s.route("account-management", "POST", "/api/admin/onboarding/{id}/cancel", s.onboarding)
+		s.route("account-management", "GET", "/api/admin/stats", s.analytics)
 		s.route("account-management", "POST", "/api/admin/refetch-fid-meta", s.repairFIDs)
 		s.route("account-management", "GET", "/api/admin/crawler/status", s.queueStatus)
 		s.route("account-management", "GET", "/api/v1/collection/status", s.queueStatus)
 	}
 }
+
 func (s *Server) Close() {
+	if s.stopPrune != nil {
+		s.stopPrune()
+		<-s.pruneDone
+	}
 	if s.limiter != nil {
 		s.limiter.close()
 	}
 }
+
 func transaction(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -83,11 +105,35 @@ func row(ctx context.Context, q queryer, statement string, args ...any) (object,
 	err = json.Unmarshal(data, &v)
 	return v, err
 }
+
 func constraint(err error, name string) bool {
 	var pg *pq.Error
 	return errors.As(err, &pg) && pg.Code == "23505" && (name == "" || pg.Constraint == name)
 }
+
 func (s *Server) secure(r *http.Request) bool {
 	_, trusted := s.ingress.client(r)
 	return r.TLS != nil || trusted && strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]) == "https"
+}
+
+func (s *Server) startSessionPruning() {
+	ctx, cancel := context.WithCancel(context.Background())
+	s.stopPrune = cancel
+	s.pruneDone = make(chan struct{})
+	go func() {
+		defer close(s.pruneDone)
+		timer := time.NewTicker(24 * time.Hour)
+		defer timer.Stop()
+		for {
+			_, err := s.db.ExecContext(ctx, "delete from user_sessions where expires_at<$1 or revoked_at<$1", time.Now().Unix()-30*86400)
+			if err != nil && ctx.Err() == nil {
+				log.Printf("session pruning failed: %T", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+			}
+		}
+	}()
 }

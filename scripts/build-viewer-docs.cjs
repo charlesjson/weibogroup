@@ -51,6 +51,7 @@ async function build(dir) {
     ...hidden('accounts').accountContracts,
     ...hidden('onboarding').onboardingContracts,
     hidden('admin').refetchFidMetadataContract,
+    hidden('admin').getAdminStatsContract,
     hidden('crawler-status').crawlerStatusContract,
   ]) {
     const { querystring, params, body } = contract.schema;

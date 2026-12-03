@@ -35,6 +35,7 @@ func (s *Server) profileRoot(path string) (*os.Root, string, error) {
 	}
 	return root, rel, err
 }
+
 func staged(root *os.Root, path string) ([]string, error) {
 	parent := filepath.Dir(path)
 	dir, err := root.Open(parent)
@@ -64,6 +65,7 @@ func staged(root *os.Root, path string) ([]string, error) {
 	sort.Sort(sort.Reverse(sort.StringSlice(found)))
 	return found, nil
 }
+
 func (s *Server) cleanStaged(path string) error {
 	root, name, err := s.profileRoot(path)
 	if err != nil || root == nil {
@@ -81,6 +83,7 @@ func (s *Server) cleanStaged(path string) error {
 	}
 	return nil
 }
+
 func (s *Server) purge(r *request, id string) (any, error) {
 	ctx := r.Context()
 	var root *os.Root
@@ -189,6 +192,7 @@ func (s *Server) purge(r *request, id string) (any, error) {
 	committed = true
 	return result, nil
 }
+
 func purgeAccountReferences(ctx context.Context, tx *sql.Tx, id, worker, owner string) error {
 	for _, q := range []struct {
 		sql  string

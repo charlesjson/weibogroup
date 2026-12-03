@@ -47,6 +47,8 @@ type Server struct {
 	ingress           ingressPeers
 	limiter           *authLimiter
 	oidc              *issuerClient
+	stopPrune         context.CancelFunc
+	pruneDone         chan struct{}
 }
 type request struct {
 	*http.Request
@@ -145,6 +147,7 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 	}
 	if s.groups["identity"] {
 		s.limiter = newAuthLimiter(cfg)
+		s.startSessionPruning()
 	}
 	return s, nil
 }
@@ -176,6 +179,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if get && s.groups["static"] && !strings.HasPrefix(path, "/api/") && !strings.HasPrefix(path, "/auth/") && path != "/ws" && !strings.HasPrefix(path, "/health/") {
 		s.static(w, r)
+		return
+	}
+	if s.groups["identity"] && s.oidc == nil && (path == "/auth/lazycat/login" || path == "/auth/lazycat/callback") {
+		fileMissing(w, true)
 		return
 	}
 	if s.fallback != nil {
@@ -218,7 +225,7 @@ func (s *Server) route(group, method, path string, fn endpoint) {
 		if err != nil {
 			var ae apiError
 			if !errors.As(err, &ae) {
-				log.Printf("read %s failed: %T", path, err)
+				log.Printf("viewer %s failed: %T", path, err)
 				ae = apiError{500, "INTERNAL_ERROR", "Internal server error"}
 				if r.Method == "GET" && (path == "/api/ui/messages" || path == "/api/v1/messages") && databaseUnavailable(err) {
 					ae = apiError{503, "DATABASE_UNAVAILABLE", "Message search is temporarily unavailable"}

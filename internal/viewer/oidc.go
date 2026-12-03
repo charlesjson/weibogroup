@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +41,9 @@ type issuerClient struct {
 	provision                    bool
 	mu                           sync.Mutex
 	document                     *discovery
+	keysMu                       sync.Mutex
+	keysAt                       time.Time
+	keys                         []jose.JSONWebKey
 	client                       http.Client
 }
 
@@ -55,6 +59,7 @@ func newIssuer(public string) (*issuerClient, error) {
 	}
 	return &issuerClient{issuer: issuer, id: id, secret: secret, redirect: base.ResolveReference(&url.URL{Path: "/auth/lazycat/callback"}).String(), provision: os.Getenv("WEIBOGROUP_MIGRATION_MODE") == "false", client: http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
+
 func (o *issuerClient) fetch(req *http.Request, v any) error {
 	res, err := o.client.Do(req)
 	if err != nil {
@@ -66,6 +71,7 @@ func (o *issuerClient) fetch(req *http.Request, v any) error {
 	}
 	return json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(v)
 }
+
 func (o *issuerClient) discover(ctx context.Context) (*discovery, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -93,9 +99,11 @@ func (o *issuerClient) discover(ctx context.Context) (*discovery, error) {
 	o.document = &doc
 	return &doc, nil
 }
+
 func oidcCookie(name, value string, age int) string {
 	return name + "=" + value + "; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=" + string(jsonBytes(age))
 }
+
 func (o *issuerClient) seal(v object, purpose string) string {
 	v["purpose"] = purpose
 	v["expires"] = time.Now().Unix() + oidcAge
@@ -104,6 +112,7 @@ func (o *issuerClient) seal(v object, purpose string) string {
 	mac.Write([]byte(payload))
 	return payload + "." + enc.EncodeToString(mac.Sum(nil))
 }
+
 func (o *issuerClient) open(value, purpose string) object {
 	if len(value) > 4096 {
 		return nil
@@ -129,6 +138,7 @@ func (o *issuerClient) open(value, purpose string) object {
 	}
 	return v
 }
+
 func (o *issuerClient) pending(r *request) *oidcIdentity {
 	v := o.open(literalCookie(r.Request, "wg_oidc_link"), "link")
 	if txt(v["issuer"]) != o.issuer || txt(v["subject"]) == "" {
@@ -136,6 +146,7 @@ func (o *issuerClient) pending(r *request) *oidcIdentity {
 	}
 	return &oidcIdentity{Issuer: o.issuer, Subject: txt(v["subject"])}
 }
+
 func (s *Server) oidcStart(r *request) (any, error) {
 	o := s.oidc
 	doc, err := o.discover(r.Context())
@@ -152,10 +163,12 @@ func (s *Server) oidcStart(r *request) (any, error) {
 	r.w.Header().Set("Location", u.String())
 	return nil, nil
 }
+
 func jsURI(s string) string {
 	v := strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
 	return strings.NewReplacer("%21", "!", "%27", "'", "%28", "(", "%29", ")", "%2A", "*").Replace(v)
 }
+
 func (o *issuerClient) complete(r *request) (*oidcIdentity, string, error) {
 	flow := o.open(literalCookie(r.Request, "wg_oidc_flow"), "flow")
 	invalid := errors.New("invalid OIDC flow")
@@ -183,43 +196,41 @@ func (o *issuerClient) complete(r *request) (*oidcIdentity, string, error) {
 	if err != nil {
 		return nil, "", invalid
 	}
-	req, err = http.NewRequestWithContext(r.Context(), "GET", doc.Keys, nil)
+	keys, err := o.signingKeys(r.Context(), doc.Keys, signed.Headers[0].KeyID)
 	if err != nil {
 		return nil, "", err
 	}
-	var keys jose.JSONWebKeySet
-	if err = o.fetch(req, &keys); err != nil {
-		return nil, "", err
-	}
 	var c jwt.Claims
-	var custom struct {
-		Nonce    string   `json:"nonce"`
-		Azp      *string  `json:"azp"`
-		Username string   `json:"preferred_username"`
-		Groups   []string `json:"groups"`
-	}
+	var custom object
 	valid := false
-	for _, key := range keys.Keys {
-		if !key.IsPublic() || key.Use != "" && key.Use != "sig" || key.Algorithm != "" && key.Algorithm != "RS256" || signed.Headers[0].KeyID != "" && signed.Headers[0].KeyID != key.KeyID {
-			continue
-		}
+	for _, key := range keys {
 		if signed.Claims(key.Key, &c, &custom) == nil {
 			valid = true
 			break
 		}
 	}
 	now := time.Now()
-	if !valid || c.ValidateWithLeeway(jwt.Expected{Issuer: o.issuer, AnyAudience: jwt.Audience{o.id}, Time: now}, 0) != nil || c.Expiry == nil || c.Expiry.Time().Unix() <= now.Unix() || c.IssuedAt == nil || now.Unix()-c.IssuedAt.Time().Unix() > 600 || c.Subject == "" || custom.Nonce != flow["nonce"] || custom.Azp != nil && *custom.Azp != o.id || len(c.Audience) > 1 && custom.Azp == nil {
+	if !valid || c.Subject == "" || c.Expiry == nil || c.IssuedAt == nil || c.Expiry.Time().Unix() <= now.Unix() || now.Unix()-c.IssuedAt.Time().Unix() > oidcAge {
 		return nil, "", invalid
 	}
-	identity := &oidcIdentity{Issuer: o.issuer, Subject: c.Subject, Username: custom.Username}
-	for _, g := range custom.Groups {
-		if g == "ADMIN" {
-			identity.Administrator = true
+	if c.ValidateWithLeeway(jwt.Expected{Issuer: o.issuer, AnyAudience: jwt.Audience{o.id}, Time: now}, 0) != nil || custom["nonce"] != flow["nonce"] {
+		return nil, "", invalid
+	}
+	azp, hasAzp := custom["azp"]
+	if (hasAzp || len(c.Audience) > 1) && azp != o.id {
+		return nil, "", invalid
+	}
+	identity := &oidcIdentity{Issuer: o.issuer, Subject: c.Subject, Username: txt(custom["preferred_username"])}
+	if groups, ok := custom["groups"].([]any); ok {
+		for _, g := range groups {
+			if g == "ADMIN" {
+				identity.Administrator = true
+			}
 		}
 	}
 	return identity, callback(txt(flow["callback"])), nil
 }
+
 func linkIdentity(ctx context.Context, tx *sql.Tx, i oidcIdentity, id string) error {
 	_, err := tx.ExecContext(ctx, "insert into external_identities(issuer,subject,user_id,created_at) values($1,$2,$3,"+epoch+") on conflict do nothing", i.Issuer, i.Subject, id)
 	if err != nil {
@@ -234,6 +245,7 @@ func linkIdentity(ctx context.Context, tx *sql.Tx, i oidcIdentity, id string) er
 	}
 	return nil
 }
+
 func (s *Server) oidcCallback(r *request) (any, error) {
 	o := s.oidc
 	r.w.Header().Set("Cache-Control", "no-store")
@@ -306,6 +318,9 @@ func (s *Server) oidcCallback(r *request) (any, error) {
 	if err != nil {
 		var e apiError
 		if errors.As(err, &e) && e.status == 403 {
+			if e.message == "Account registration is unavailable for this identity" {
+				r.w.Header().Set("Set-Cookie", flowExpired)
+			}
 			return nil, e
 		}
 		r.w.Header().Set("Set-Cookie", flowExpired)
@@ -331,4 +346,51 @@ func (s *Server) oidcCallback(r *request) (any, error) {
 	}
 	s.event(r, id, id, "user.login.lazycat", "success", nil)
 	return nil, nil
+}
+
+// Match the released remote-JWKS cache: ten-minute freshness and a
+// thirty-second cooldown before refreshing an unknown key identifier.
+func (o *issuerClient) signingKeys(ctx context.Context, endpoint, kid string) ([]jose.JSONWebKey, error) {
+	o.keysMu.Lock()
+	defer o.keysMu.Unlock()
+	match := func() []jose.JSONWebKey {
+		var out []jose.JSONWebKey
+		for _, key := range o.keys {
+			if kid == "" || kid == key.KeyID {
+				out = append(out, key)
+			}
+		}
+		return out
+	}
+	if time.Since(o.keysAt) < 10*time.Minute {
+		found := match()
+		if len(found) > 0 || time.Since(o.keysAt) < 30*time.Second {
+			return found, nil
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	var doc struct{ Keys []json.RawMessage }
+	if err = o.fetch(req, &doc); err != nil {
+		return nil, err
+	}
+	var keys []jose.JSONWebKey
+	for _, raw := range doc.Keys {
+		var desc struct {
+			Kty, Use, Alg string
+			Ops           []string `json:"key_ops"`
+		}
+		if json.Unmarshal(raw, &desc) != nil || desc.Kty != "RSA" || desc.Use != "" && desc.Use != "sig" || desc.Alg != "" && desc.Alg != "RS256" || desc.Ops != nil && !slices.Contains(desc.Ops, "verify") {
+			continue
+		}
+		var key jose.JSONWebKey
+		if json.Unmarshal(raw, &key) == nil && key.Valid() && key.IsPublic() {
+			keys = append(keys, key)
+		}
+	}
+	o.keys = keys
+	o.keysAt = time.Now()
+	return match(), nil
 }

@@ -1,4 +1,4 @@
-// The transitional viewer can own selected read routes while the remaining
+// The transitional viewer can own selected read and write routes while the remaining
 // routes are served by an explicitly configured legacy viewer.
 package main
 
@@ -25,7 +25,7 @@ func run(ctx context.Context) error {
 	config := flag.String("config", "", "application config file")
 	host := flag.String("host", "127.0.0.1", "listener interface")
 	groups := flag.String("groups", "health,static,docs,directory,history,messages,unread", "comma-separated Go route groups, or legacy")
-	ingress := flag.String("trusted-ingress", "", "comma-separated immediate ingress IP addresses for legacy forwarding")
+	ingress := flag.String("trusted-ingress", "", "comma-separated immediate ingress IPs trusted for client identity and protocol")
 	legacy := flag.String("legacy-url", "", "upstream for unselected routes")
 	shadow := flag.Bool("shadow", false, "suppress credential accounting on Go read requests")
 	public := flag.String("public", "public", "built frontend directory")

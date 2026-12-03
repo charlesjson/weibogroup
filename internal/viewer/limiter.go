@@ -2,10 +2,12 @@ package viewer
 
 import (
 	"context"
-	"github.com/redis/go-redis/v9"
 	"math"
 	"sync"
 	"time"
+
+	"github.com/redis/go-redis/v9"
+
 	"weibogroup/internal/workerconfig"
 )
 
@@ -23,6 +25,8 @@ func newAuthLimiter(cfg workerconfig.Application) *authLimiter {
 	l := &authLimiter{memory: map[string]authWindow{}}
 	if cfg.RedisURL != "" {
 		if opts, err := redis.ParseURL(cfg.RedisURL); err == nil {
+			opts.MaxRetries = -1
+			opts.ContextTimeoutEnabled = true
 			c := redis.NewClient(opts)
 			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.RedisConnectTimeoutMS)*time.Millisecond)
 			defer cancel()
@@ -35,11 +39,13 @@ func newAuthLimiter(cfg workerconfig.Application) *authLimiter {
 	}
 	return l
 }
+
 func (l *authLimiter) close() {
 	if l.client != nil {
 		l.client.Close()
 	}
 }
+
 func (l *authLimiter) consume(ctx context.Context, key string, limit, seconds int) (int, error) {
 	if l.client != nil {
 		k := "weibogroup:auth-limit:" + digest(key)
@@ -82,6 +88,7 @@ func (l *authLimiter) consume(ctx context.Context, key string, limit, seconds in
 	}
 	return 0, nil
 }
+
 func (l *authLimiter) reset(ctx context.Context, key string) {
 	if l.client != nil {
 		l.client.Del(ctx, "weibogroup:auth-limit:"+digest(key))
