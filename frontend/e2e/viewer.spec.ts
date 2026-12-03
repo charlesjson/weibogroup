@@ -864,7 +864,8 @@ test('editing a query immediately clears suggestions during the next debounce', 
   const search: ReturnType<typeof page.getByPlaceholder> = page.getByPlaceholder(/搜索消息/);
   await search.fill('运行');
   await expect(page.getByText('搜索命中的消息')).toBeVisible();
-  await page.clock.install();
+  await page.clock.install({ time: '2026-01-01T00:00:00Z' });
+  await page.clock.pauseAt('2026-01-01T00:01:00Z');
   await search.fill('新的查询');
   await expect(page.locator('.search-dropdown')).toHaveCount(0);
   await page.clock.fastForward(249);
@@ -874,7 +875,8 @@ test('editing a query immediately clears suggestions during the next debounce', 
 });
 
 test('a response from the previous query cannot reopen suggestions during debounce', async ({ page }) => {
-  await page.clock.install();
+  await page.clock.install({ time: '2026-01-01T00:00:00Z' });
+  await page.clock.pauseAt('2026-01-01T00:01:00Z');
   await page.evaluate(() => {
     const original: ((input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) & typeof fetch =
       window.fetch.bind(window);

@@ -165,6 +165,7 @@ test('built Viewer serves released Swagger and the configured LazyCat routes', a
       snapshots[enabled ? 'enabled' : 'disabled'] = snapshot;
       if (enabled) {
         const start = await get('/auth/lazycat/login?callback=%2Fadmin');
+        assert.equal(start.status, 302, 'enabled GET /auth/lazycat/login');
         const grant = provider.issue(start.headers.get('location')!);
         const flowCookie = start.headers.getSetCookie()[0];
         assert.match(flowCookie, /^wg_oidc_flow=.+;.*HttpOnly/);
