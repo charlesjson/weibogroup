@@ -7,7 +7,7 @@ CREATE INDEX "idx_webim_inbox_due" ON "webim_inbox" USING btree ("account_id","g
 -- recover their composition. Keep the deadline and grant these hints one new,
 -- bounded error budget (including previously held mixed histories).
 UPDATE webim_inbox SET attempts=0 WHERE attempts>0
-  AND CASE WHEN payload IS JSON OBJECT THEN (payload::json#>>'{info,id}') ~ '^[1-9][0-9]{0,29}$' ELSE false END;
+  AND CASE WHEN pg_input_is_valid(payload,'jsonb') AND payload IS JSON OBJECT THEN (payload::json#>>'{info,id}') ~ '^[1-9][0-9]{0,29}$' ELSE false END;
 --> statement-breakpoint
 -- c0fd9d9 could already have detached an old job. Its exact event-id marker
 -- survives even after its former error/hit list has been overwritten.
@@ -21,7 +21,7 @@ SELECT j.*,a.id AS event_id FROM push_jobs j JOIN alert_events a
  ON j.last_error='Superseded recall placeholder event ' || a.id
 JOIN accounts owner ON owner.account_id=a.account_id AND owner.owner_user_id=j.owner_user_id
 WHERE j.alert_event_id IS NULL AND j.status='cancelled' AND j.last_error LIKE 'Superseded recall placeholder event %'
- AND CASE WHEN j.alert_json IS JSON OBJECT THEN (j.alert_json::json->>'accountId', j.alert_json::json->>'groupId',j.alert_json::json->>'messageId')
+ AND CASE WHEN pg_input_is_valid(j.alert_json,'jsonb') AND j.alert_json IS JSON OBJECT THEN (j.alert_json::json->>'accountId', j.alert_json::json->>'groupId',j.alert_json::json->>'messageId')
        =(a.account_id,a.group_id,a.message_id) ELSE false END;
 --> statement-breakpoint
 CREATE INDEX ON recall_jobs_before(event_id);
@@ -34,7 +34,7 @@ CREATE TEMP TABLE recall_slots ON COMMIT DROP AS
 WITH candidates AS (
  SELECT a.id,a.account_id,a.group_id,a.message_id,a.status,a.source,a.payload_json,m.content,m.sender_uid,m.message_time,
         m.is_deleted,m.is_recalled,m.recall_placeholder,m.alert_eligible,
-        CASE WHEN a.payload_json IS JSON OBJECT THEN a.payload_json::json END AS p
+        CASE WHEN pg_input_is_valid(a.payload_json,'jsonb') AND a.payload_json IS JSON OBJECT THEN a.payload_json::json END AS p
  FROM alert_events a JOIN messages m USING(account_id,group_id,message_id)
  WHERE a.status='awaiting-original' OR m.recall_placeholder=1 OR m.is_recalled=1
 ), evidence AS (
@@ -55,7 +55,7 @@ FROM evidence e WHERE e.status='awaiting-original' OR e.recall_placeholder=1
       WHERE hash='82be5ac6dddbddaccdd6e5c551ba0d8c7499044999659f520699e9a11e27c9df'))
    OR e.notice OR EXISTS (
      SELECT 1 FROM recall_jobs_before j WHERE j.event_id=e.id AND (j.alert_event_id IS NULL
-       OR CASE WHEN j.alert_json IS JSON OBJECT THEN
+       OR CASE WHEN pg_input_is_valid(j.alert_json,'jsonb') AND j.alert_json IS JSON OBJECT THEN
         (j.alert_json::json->>'content') ~* '(撤回.{0,20}消息|\mrecall(ed)?\M)'
         AND (j.alert_json::json->>'content') IS DISTINCT FROM e.content ELSE false END));
 --> statement-breakpoint
@@ -68,7 +68,7 @@ WHERE (a.account_id,a.group_id,a.message_id)=(m.account_id,m.group_id,m.message_
   AND m.is_recalled=1 AND m.recall_placeholder=0 AND m.source IS DISTINCT FROM a.source
   AND a.source IN ('realtime','latest-poll','startup','catchup','backfill','manual-history','viewer-sync','viewer-older')
   AND NOT EXISTS(SELECT 1 FROM recall_slots r WHERE r.id=a.id)
-  AND CASE WHEN a.payload_json IS JSON OBJECT THEN a.payload_json::json->>'content'=m.content
+  AND CASE WHEN pg_input_is_valid(a.payload_json,'jsonb') AND a.payload_json IS JSON OBJECT THEN a.payload_json::json->>'content'=m.content
     AND a.payload_json::json->>'senderUid'=m.sender_uid AND a.payload_json::json->>'messageTime'=m.message_time::text
     ELSE false END;
 --> statement-breakpoint
@@ -83,10 +83,9 @@ UPDATE messages m SET source=r.original_source FROM recall_slots r
 WHERE (m.account_id,m.group_id,m.message_id)=(r.account_id,r.group_id,r.message_id)
   AND m.recall_placeholder=0 AND m.source IS DISTINCT FROM r.original_source;
 --> statement-breakpoint
--- Worker.finish records every failed provider attempt; transport errors and
--- ambiguous 5xx results cannot establish non-delivery. A first permanent dead
--- rejection is final before any successful delivery, a retryable 429 is an
--- explicit refusal only when all previous attempts have corresponding evidence.
+-- Only a pristine pre-claim queue slot proves the provider was never called.
+-- A lost success writeback followed by lease reclaim leaves the same attempts
+-- and final rejection logs as a job that only failed. Keep those slots blocked.
 WITH failures AS (
  SELECT l.owner_user_id,l.platform,l.channel_config_id,l.chat_id,l.detail_json->>'jobId' AS job_id,
    count(*) AS n,bool_and(coalesce(l.detail_json->>'errorCode','')='429') AS rejected
@@ -96,9 +95,19 @@ WITH failures AS (
  GROUP BY l.owner_user_id,l.platform,l.channel_config_id,l.chat_id,l.detail_json->>'jobId'
 ), evidence AS (
  SELECT j.*,coalesce(f.n,0) AS failed_records,coalesce(f.rejected,false) AS all_429,CASE WHEN j.sent_at IS NOT NULL OR j.status='sent' THEN 'delivered'
-   WHEN (j.attempts=coalesce(f.n,0) AND coalesce(f.rejected,true)) AND
-      (j.status IN ('queued','dead') OR (j.status='failed' AND f.n>0)
-        OR (j.alert_event_id IS NULL AND j.status='cancelled' AND j.claimed_at IS NULL))
+   -- Disabling a channel can turn a reclaimed 'sending' job back into
+   -- 'queued'. Require the channel's last change to predate the outbox
+   -- event itself. Both timestamps come from PostgreSQL, with second precision.
+   WHEN EXISTS (SELECT 1 FROM notification_channels ch JOIN alert_events a ON a.id=j.event_id
+       WHERE (ch.owner_user_id,ch.platform,ch.channel_config_id)=(j.owner_user_id,j.platform,j.channel_config_id)
+         AND ch.updated_at<a.created_at)
+     AND j.attempts=0 AND j.claimed_at IS NULL AND j.claim_token IS NULL AND coalesce(f.n,0)=0
+     AND ((j.status='queued' AND j.last_error IS NULL) OR
+       -- Frozen 0085 detached only queued, failed, or sending. Failed increments
+       -- attempts; sending has a claim timestamp which that migration preserved.
+       (j.status='cancelled' AND j.alert_event_id IS NULL
+        AND j.last_error='Superseded recall placeholder event ' || j.event_id
+        AND EXISTS(SELECT 1 FROM __drizzle_migrations WHERE hash='82be5ac6dddbddaccdd6e5c551ba0d8c7499044999659f520699e9a11e27c9df')))
       THEN 'undelivered'
    ELSE 'unknown' END AS outcome
  FROM recall_jobs_before j JOIN recall_slots r ON r.id=j.event_id
@@ -118,11 +127,11 @@ FROM evidence e WHERE e.id=j.id;
 -- Restore one blocking destination slot if historical 0085 detached it while
 -- delivery was uncertain. Never duplicate a destination already acknowledged.
 WITH retained AS (
- SELECT DISTINCT ON ((j.recall_repair->>'eventId')::bigint,j.destination_id)
-   j.id,(j.recall_repair->>'eventId')::bigint event_id,j.destination_id
- FROM push_jobs j WHERE j.alert_event_id IS NULL AND j.recall_repair->>'outcome' IN ('unknown','delivered')
+ SELECT DISTINCT ON (r.id,j.destination_id) j.id,r.id AS event_id,j.destination_id
+ FROM push_jobs j JOIN recall_slots r ON j.recall_repair->>'eventId'=r.id::text
+ WHERE j.alert_event_id IS NULL AND j.recall_repair->>'outcome' IN ('unknown','delivered')
    AND j.destination_id IS NOT NULL
- ORDER BY (j.recall_repair->>'eventId')::bigint,j.destination_id,(j.recall_repair->>'outcome'='delivered') DESC,j.id
+ ORDER BY r.id,j.destination_id,(j.recall_repair->>'outcome'='delivered') DESC,j.id
 )
 UPDATE push_jobs j SET alert_event_id=r.event_id FROM retained r WHERE j.id=r.id
  AND NOT EXISTS(SELECT 1 FROM push_jobs held WHERE held.alert_event_id=r.event_id AND held.destination_id=r.destination_id);

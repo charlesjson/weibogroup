@@ -1398,6 +1398,14 @@ export const alertEvents = pgTable(
   ],
 ) satisfies AnyPgTable;
 
+/** Snapshot of a legacy empty recall outbox, before it is reused for the original. */
+export const recallEventRepairs = pgTable('recall_event_repairs', {
+  alertEventId: integer('alert_event_id')
+    .primaryKey()
+    .references(() => alertEvents.id, { onDelete: 'cascade' }),
+  priorState: jsonb('prior_state').notNull(),
+});
+
 export const pushTargets = pgTable(
   'push_targets',
   {

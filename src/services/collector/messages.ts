@@ -1,3 +1,4 @@
+import { extractWeiboMessageId } from '../../weibo/normalizer.js';
 import { collectorMedia } from '../../weibo/go-session.js';
 import type { AppConfig } from '../../config.js';
 import type { ChatDatabase } from '../../db/index.js';
@@ -61,7 +62,7 @@ async function persistInTransaction(
   const silent: boolean = options.alertPolicy === 'silent-bulk';
   // alertEligible is the durable crash-recovery flag: an eligible row may be
   // re-injected into the outbox by the matcher's backfill after a crash.
-  let queuedAlerts = 0;
+  const eligible: Parameters<IngestDb['alerts']['insertAlertEvent']>[0][] = [];
   const result = await persistBatch(db, group.accountId, group.id, messages, {
     source,
     alertEligible: !silent,
@@ -71,7 +72,7 @@ async function persistInTransaction(
     // Queue only the visible original that first gained eligibility. Replays
     // which only promote an archived row supply its stored author and text.
     onAlertMessage: async (message) => {
-      await db.alerts.insertAlertEvent({
+      eligible.push({
         accountId: group.accountId,
         groupId: group.id,
         messageId: message.messageId,
@@ -84,11 +85,23 @@ async function persistInTransaction(
           groupName: group.name,
         }),
       });
-      queuedAlerts++;
     },
   });
-  if (queuedAlerts)
-    collectorLog.info({ groupId: group.id, inserted: queuedAlerts }, 'collector queued alert_events');
+  if (!silent) {
+    // Preserve the old payload before normal event insertion can overwrite
+    // an awaiting slot. Only this transaction's first eligible observation
+    // supplies provenance; an unchanged original reread cannot establish it.
+    await db.alerts.repairEmptyRecallOriginals(
+      group.accountId,
+      group.id,
+      messages.map(extractWeiboMessageId).filter((id): id is string => id !== undefined),
+      eligible.map((e) => e.messageId),
+      source,
+    );
+    for (const event of eligible) await db.alerts.insertAlertEvent(event);
+  }
+  if (eligible.length)
+    collectorLog.info({ groupId: group.id, inserted: eligible.length }, 'collector queued alert_events');
   return result;
 }
 

@@ -44,7 +44,7 @@ const wrong = {
 const fidQueue = { enqueue() {}, async drain() {} };
 const log = pino({ level: 'silent' });
 async function oldDb(t: TestContext, version: number, historic = false) {
-  const db = await createTestDatabaseThrough(version, historic);
+  const db = await createTestDatabaseThrough(version, historic ? 'c0fd9d9' : 'current');
   t.after(() => db.close());
   const p = poolOf(db);
   await p.query(
@@ -110,6 +110,8 @@ for (const historic of [false, true]) {
     const rt = await monitorRule(db, 'origin_keyword', ['42'], ['realtime']);
     const cu = await monitorRule(db, 'origin_keyword', ['42'], ['catchup']);
     const unrestricted = await monitorRule(db, 'origin_keyword', ['42'], [...INGEST_SOURCES]);
+    // These fixture channels were configured before the first event.
+    await p.query('update notification_channels set created_at=1,updated_at=1');
     await legacy(db, '20');
     consume();
     assert.equal(await db.messages.deleteMessages('test', '7', owner), 1);
@@ -129,7 +131,7 @@ for (const historic of [false, true]) {
     ]);
     assert.equal((await p.query('select count(*)::int n from push_jobs')).rows[0].n, 0);
     if (historic) {
-      await migrateTestDatabaseThrough(p, 85, true);
+      await migrateTestDatabaseThrough(p, 85, 'c0fd9d9');
       consume();
       assert.deepEqual(
         (await p.query("select rule_id from rule_hits where message_id='21' order by rule_id")).rows.map(
@@ -362,6 +364,8 @@ for (const historic of [false, true]) {
       p = poolOf(db),
       consume = matcherPass(t, db);
     const rule = await monitorRule(db, ['撤回', 'origin_keyword'], [], [...INGEST_SOURCES]);
+    // These fixture channels were configured before the first event.
+    await p.query('update notification_channels set created_at=1,updated_at=1');
     const scenarios: Record<string, string[]> = {
       '40': ['dead'],
       '41': ['limited'],
@@ -369,14 +373,15 @@ for (const historic of [false, true]) {
       '43': ['timeout'],
       '44': ['in-flight'],
       '45': ['timeout', 'dead'],
+      '46': [], // pristine queued control, never crossed the provider fence
     };
     for (const mid of Object.keys(scenarios)) await legacy(db, mid);
     consume();
     const jobs = (await p.query("select id,alert_json::json->>'messageId' mid from push_jobs")).rows;
-    assert.equal(jobs.length, 6);
+    assert.equal(jobs.length, 7);
     deliverResults(t, db, Object.fromEntries(jobs.map((j) => [j.id, scenarios[j.mid]])));
     if (historic) {
-      await migrateTestDatabaseThrough(p, 85, true);
+      await migrateTestDatabaseThrough(p, 85, 'c0fd9d9');
       consume();
     }
     const updated = await upgrade(t, db);
@@ -388,11 +393,11 @@ for (const historic of [false, true]) {
         [notice],
       )
     ).rows;
-    assert.equal(oldJobs.length, 6);
+    assert.equal(oldJobs.length, 7);
     for (const j of oldJobs) {
       assert.equal(j.body, notice);
       assert.equal(j.rule_id, rule.id);
-      const definite = ['40', '41'].includes(j.mid);
+      const definite = j.mid === '46';
       assert.equal(j.audit.outcome, definite ? 'undelivered' : j.mid === '42' ? 'delivered' : 'unknown');
       assert.equal(j.alert_event_id === null, definite);
       assert.ok(j.audit.eventId);
@@ -407,7 +412,7 @@ for (const historic of [false, true]) {
     const active = (
       await p.query("select rule_id,alert_json::jsonb alert from push_jobs where status='queued' order by id")
     ).rows;
-    assert.deepEqual(active.map((j) => j.alert.messageId).sort(), ['40', '41']);
+    assert.deepEqual(active.map((j) => j.alert.messageId).sort(), ['46']);
     for (const j of active) {
       assert.equal(j.rule_id, rule.id);
       assert.equal(j.alert.senderName, 'Author');
@@ -418,7 +423,7 @@ for (const historic of [false, true]) {
     assert.equal(
       (await p.query("select count(*)::int n from rule_hits where matched_keyword='origin_keyword'")).rows[0]
         .n,
-      6,
+      7,
     );
     const countBeforeReplay = (await p.query('select count(*)::int n from push_jobs')).rows[0].n;
     for (const id of Object.keys(scenarios))
@@ -537,7 +542,7 @@ test(
       const deadline = Date.now() + 20000;
       while (!started && child.exitCode === null && Date.now() < deadline) await delay(25);
       assert.ok(started);
-      assert.equal((await p.query('select count(*)::int n from __drizzle_migrations')).rows[0].n, 87);
+      assert.equal((await p.query('select count(*)::int n from __drizzle_migrations')).rows[0].n, 88);
       assert.equal(
         (
           await p.query(

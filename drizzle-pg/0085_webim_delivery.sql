@@ -38,7 +38,7 @@ UPDATE alert_events a SET status='awaiting-original',claimed_at=NULL,processed_a
 FROM messages m WHERE (a.account_id,a.group_id,a.message_id)=(m.account_id,m.group_id,m.message_id)
   AND (m.recall_placeholder=1 OR (m.is_recalled=1 AND m.alert_eligible=1
     AND m.sender_uid IS NOT NULL AND m.content IS NOT NULL
-    AND CASE WHEN a.payload_json IS JSON OBJECT THEN
+    AND CASE WHEN pg_input_is_valid(a.payload_json,'jsonb') AND a.payload_json IS JSON OBJECT THEN
       coalesce(a.payload_json::json->>'senderUid','')=''
       AND (a.payload_json::json->>'content') ~* '(撤回.{0,20}消息|\mrecall(ed)?\M)'
       AND (a.payload_json::json->>'content') IS DISTINCT FROM m.content
