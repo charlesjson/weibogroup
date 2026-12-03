@@ -2,6 +2,53 @@
 
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。以下 PR 均为拟议，本次只记录计划。下方既有记录仍对应各自的历史版本。
 
+## PR 1 独立评审修复实绩（2026-12-03，待复审）
+
+上一轮评审提交为 `efd009e696938eaafdac3b778e56c78669d64abe`。实施基线和整批回退点仍为 `da46f471bffe73f376f57590b79a790c16fc1c7a`。修复代码为 `cf89f660efebd25b08673b6d31581e8ce308345e`，浏览器时钟与启动断言补充为 `e25a1cb733b4b4648bdb29aadbc3a457650f7b67`。复审范围为 `efd009e..admin/go-backend`。
+
+| 评审项 | 固定旧版 4562a698 与候选的正常结果 | 独立临时检出中的反例 |
+| --- | --- | --- |
+| 构建后的 Viewer、Swagger 和 OIDC | 实际启动 `dist/app/viewer.js`。两种配置的 `/api/docs/json` 均返回 200，整份文档和 53 个操作摘要匹配。未配置 OIDC 时登录和回调的 GET/HEAD 均为 404；配置后登录为 302，缺授权的回调为 401。核对 `/api/auth/status` 的三个 SSO 字段，使用回环 HTTPS 提供方走完授权码、PKCE、回调和管理员会话。 | 取消构建物里的 Swagger 注册，实际响应 404；忽略 OIDC 配置，启用场景实际登录返回 404，均被检出。 |
+| 查询只读、会话与 token | 准备、过期、禁用和撤销使用写连接。路由和 WS 只得到单独的只读连接池，测试核 `transaction_read_only=on` 和 SQLSTATE 25006。把 last_seen_at 先置 1，已登录、禁用/过期/撤销凭据、跨属主、WS 重连均按旧行为响应；比较查询前后所有会话时间/撤销状态、token 行及访问审计。正常启动的 Viewer 另实际验证登录会话刷新 last_seen_at、token 请求计数加一且写一条审计。 | 给影子查找加回 UPDATE 后已登录查询返回 500；去掉正常 Viewer 的会话时间更新后，生产启动测试发现时间仍为 1。 |
+| collector 两种参数 | 在两份同等初始 schema 分别运行 `--once` 和 `--once --no-history`，两者退出 0，实际写入群 7 的 MID `100`、`9007199254740993`，覆盖区间相同。`initial-backfill` 游标 100，30 页、每页 20 条；同时产生 `profile-sync`。逐字段比较属主账号范围、群、状态、游标和任务参数，见 `contracts/cli/once.json`。 | 只给带兼容参数的单次采集跳过启动阶段，缺少预期任务；直接报告 collected 而不执行采集，消息、范围和任务均缺失。 |
+| 扫码过期时间 | 真实路由逐字段比 PG 创建/更新时间和可空的原始 qrExpiresAt，再用 PG 秒时钟验证本次签发的 60 秒窗口。保留跨属主 404、取消、迟到确认和 Cookie 断言。 | 仅将响应 qrExpiresAt 乘 1000，观察到 13 位与数据库 10 位整数不相等。 |
+| Analysis 导出 | 真正的 `worker.sock`，worker 默认 UTC，请求明确 Asia/Shanghai。CSV 和 XLSX 单元格为 2023-11-15 06:13:20，ZIP 的 Markdown 日期标题为 11-15 且正文为 06:13:20。JSON 的原始 epoch 仍为 1700000000。 | 分别重新编译忽略消息导出、用户导出请求时区的 Go worker。前者 CSV/XLSX 回到 11-14 22:13:20，后者 ZIP 标题与正文回到前一日，各自失败。 |
+| Redis | 默认和自定义频道均按到达顺序比较解码后的字段、类型和精确 MID，发布端与订阅端分别观测。 | 所有 JSON 键逆序仍通过；布尔变字符串、事件类型变更、交换前两个事件的顺序分别失败。 |
+| 浏览器回环复跑 | 仓库提供 `playwright.loopback.config.ts`。浏览器外部请求交本地拒绝代理，Vite 关闭 API/WS 转发。隐藏根 src 后两种 tsconfig、两个 Vue 入口构建、桌面双入口挂载和 193 个 Chromium 用例通过，0 重试。 | 额外检查保留域名及文档网段 IP，两者在 Chromium 实际连接的对端均为 127.0.0.1:19174，响应 403。 |
+| 历史库生产升级与重启 | helper 建 0082 后填充账号、Cookie 和 MID。随后两次通过正常 `ChatDatabase.open` 各自打开并关闭连接。逐次比较 89 行账本的摘要、最后六个哈希/时间、撤回与收件箱表、投递修复字段和唯一约束，以及业务行。 | 去掉生产 open 中的 migrate 调用，首次打开仍为 83 条账本，断言要求 89。 |
+| WS 完整帧序列 | 从握手即收集全部帧，依次广播本属主、其他属主和本属主的事件；等待服务端发送的有序 ping 标记。浏览器和 token 的序列各为 ready 加两条本属主事件，另核订阅窗口和重连、撤销、关闭。 | 仅复制浏览器窗口帧、仅复制 token 提示帧两个变体，分别被对应连接的完整数组断言检出。 |
+| verify-range 终端汇总 | 完整匹配唯一的 Total missing 行，和持久 JSON 的缺口计数之和、实际退出码一起检查。gap 为 1/退出 2，complete 为 0/退出 0，证据不足与中断继续覆盖 3/130。 | 保留 JSON 和退出逻辑，只把终端行改成恒为 0，gap 的完整行断言失败。 |
+
+**验证环境与边界。** 使用独占 PG 16.14/pgvector 0.8.5 和 Redis 7.4.11；负向实验另用私有检出与数据库。正常启动测试运行构建后的实际进程和默认记账，临时目录只链接编译产物所需的静态页、证书和迁移，测试预加载脚本只把监听地址限制为 127.0.0.1。启用场景给 Viewer 单独信任临时签发的回环 TLS 证书。OIDC 首次登录前 setupRequired 为 true，登录后为 false；用于归属对照的影子库已预置两位用户。
+
+影子 Viewer 单独挂载真实路由，停用调度和 token 写后审计。候选正常 resolveSession 与影子复用同一 lookupSession 查询，只有正常访问执行记账。旧版没有分离的查找方法，重放 4562a698 时显式设置 `CONTRACT_RELEASED_VIEWER=1`，在测试连接边界仅将旧版那一条精确匹配的 last_seen_at 更新替换为无副作用查询；实际认证 SELECT 和其他 SQL 仍在只读库执行。实际启动测试和生产入口均不使用这个适配器。基线夹具的采集及反例变更没有进入候选服务。真实外部 OIDC、实际微博、部署和流量交接留在后续批次。
+
+**复跑。** 从 `/opt/code/weibogroup` 用 `git rev-parse dev admin/go-api-collector admin/go-backend` 核对指针，`git diff efd009e..admin/go-backend` 查看修复。对测试专用的 PG/Redis 设置 `WEIBO_CHAT_TEST_DATABASE_URL`、同值的 `WEIBO_CHAT_DB_URL`、`WEIBO_CHAT_TEST_REDIS_URL`。在候选独立检出运行以下命令。
+
+```sh
+npm run typecheck && npm run build:all && npm run db:check
+npm run test:contracts
+npm test
+```
+
+在 4562a698 的独立检出先构建旧版，仅复制候选 `contracts/`，用 `CONTRACT_RELEASED_VIEWER=1 node --import tsx --test --test-concurrency=1 'contracts/*.test.ts'` 重放同一套断言。另把新增的 `src/viewer/routes/onboarding.test.ts` 复制到旧检出同路径，即可重放真实扫码路由。运行旧版浏览器用例时一并复制 `playwright.loopback.config.ts`。
+
+在候选归档的临时副本中移走根 src/，保留 contracts/、配置和本地依赖，再执行以下命令。
+
+```sh
+test ! -e src
+node_modules/.bin/tsc -p frontend/tsconfig.json --noEmit
+node_modules/.bin/tsc -p frontend/e2e/tsconfig.json --noEmit
+npm run build && test -s public/index.html && test -s public/admin.html
+CI=1 npm run test:frontend -- --config=playwright.loopback.config.ts --workers=4 --retries=0
+node contracts/desktop-smoke.cjs
+```
+
+复现反例时另开临时检出和独占测试实例，保留 contracts/ 下的预期。修改 Viewer、collector 或 verify-range 后先执行 `npm run build:all` 再分别运行 `node --import tsx --test contracts/viewer-startup.test.ts` 或 `node --import tsx --test contracts/cli.test.ts`。两种时区变异分别在 analysisworker/export.go 和 export_user.go 中改为使用 w.zone，执行 `go build -trimpath -o dist/bin/weibogroup-analysis-worker ./analysisworker` 后跑 contracts/analysis.test.ts。其他变异直接用同一 Node 命令跑 contracts/viewer.test.ts、contracts/config-redis.test.ts、contracts/migrations.test.ts 或 src/viewer/routes/onboarding.test.ts。
+
+旧版与候选 typecheck、build:all 和 db:check 均通过（89 个迁移）。两端新协议重放各 7/7，旧版原扫码/媒体/模型/Viewer 浏览器场景 67/67。全量 npm test 在固定旧端为 1,229/1,229，在 cf89f66 为 1,231/1,231，均无失败、取消或跳过；e25a1cb 的后端源码和全量后端测试与 cf89f66 相同，该 SHA 额外复跑受影响源码套件 23/23 及协议 7/7。候选首次全浏览器复跑为 192/193，旧的搜索防抖测试在运行中的时钟上额外推进 249ms，实时时间会跨过 250ms；暂停虚拟时钟后两条场景各连跑 5 次通过，全套 193/193。负向实验初次仅跳过常驻 collector 的启动调用，单次运行如实仍通过；把变异施加到实际的 runOneShotCollectionPass 后，两种跳过错误均被检出。原始日志保存在本机 `/tmp/wg-pr1-r2/`，其中 `mut-*.log` 为逐项反例，`final-replay.log`、`old-final-replay.log`、`e2e-final.log` 为正常复跑。
+
+
 ## 实绩｜PR 1 实施基线与契约（2026-12-03，待独立评审）
 
 实施分支为 `admin/go-backend`。从 `/opt/code/weibogroup` 核实 dev 与 `origin/dev` 同为 `74cfa6b589bf9540557a371e28a1f94a58a97dd7`，已上线采集分支为 `4562a69811a357ccfaeed47022d85ceba522f381`，merge-base 为 `882ee8388895be28ac9069198bbef397afe664d2`，两侧独有提交数为 1 和 13。
@@ -45,7 +92,7 @@ git -C /opt/code/weibogroup diff --stat 4562a698 da46f471
 git -C /opt/code/weibogroup diff da46f471..admin/go-backend
 ```
 
-重放时对独立 PG16/pgvector 显式设置 `WEIBO_CHAT_TEST_DATABASE_URL` 和同值的 `WEIBO_CHAT_DB_URL`，并设置 `WEIBO_CHAT_TEST_REDIS_URL` 指向独占 Redis（Pub/Sub 频道跨逻辑库）。在独立检出内运行 `npm run build:all && npm run db:check && npm test && npm run test:contracts`。基线检出只需复制候选 `contracts/` 后按表中 Node 命令重放。客户端在候选归档的独立目录移走根 `src/`，运行 `tsc -p frontend/tsconfig.json --noEmit`、`tsc -p frontend/e2e/tsconfig.json --noEmit`（使用本地 node_modules/.bin）、`npm run build`、`CI=1 npm run test:frontend -- --workers=4 --retries=0`；`node contracts/desktop-smoke.cjs` 使用 desktop 依赖中的 Electron，也可用 `ELECTRON_BIN` 指定 45.4.1。浏览器运行配置屏蔽外部域名，服务与上游夹具均绑定回环，桌面身份和空目录由 HTTP 夹具提供。
+本表为首次送审版本的实绩。当前修复版的旧端影子连接参数和浏览器回环复跑命令见文首「PR 1 独立评审修复实绩」。
 
 本机本轮原始日志位于 `/tmp/wg-pr1-a07/`，基线见 `base-default*.log`、`base-replay.log`，固定候选见 `verified-*.log`。
 
