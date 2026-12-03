@@ -2,6 +2,36 @@
 
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。下文保留获批计划及其逐批实绩。下方既有记录仍对应各自的历史版本。
 
+## PR 2 独立评审修复（2026-12-03，待原评审复核）
+
+阶段基线为 `48f8c4fc29e80749e0ba5139851436f7cf6471ec`。本轮从 `be42870bb52cb615d1c53a5735f217cbc8e61a60` 起修复五项发现，生产改动在 `dc26fce`，固定验收代码为 `ac8fb7304576afa67900a842ec427113ffa68740`。可从 `/opt/code/weibogroup` 查看 `be42870..admin/go-backend`。本轮未切换流量或改动历史 SQL。
+
+| 项目 | 原复现 | 本轮可观察结果 |
+| --- | --- | --- |
+| 精确配置键与单个 YAML 文档 | 同一 JSON 先列 databaseUrl=A、再列 DatabaseUrl=B，旧 Viewer 写 A，原 Go CLI 写 B。多文档 YAML 在旧端被拒绝，原 CLI 仍迁移了第一份文档的库。 | 新加载器只从原始映射取确切键名，YAML 解析后要求文档流结束。实际运行固定 4562a698 的 Viewer 与候选迁移 CLI，每个进程各用全新的 A/B 两库。两种键顺序均使 A 出现 89 行账本、B 无账本。无效输入的两端退出码均为 1，A/B 都无新增 PG 会话，也无账本。 |
+| 已承接字段的解析及运行 | 原 Go 拒绝 `asia/shanghai`、`+08:00`，接受无主机的 `http://`，把 YAML 查询数 20.75 截为 20，且未处理公开链接中的编码点段。 | 保留 TS 输出的时区原拼写，`Application.Location()` 按不区分大小写的 IANA 名或 ISO 偏移返回可用的 Go 时区。两种输入均在旧 Viewer 返回 200，CLI 成功迁移且退出 0；冬夏时间样本均与旧 Intl 对齐到 08:00。整数查询数严格校验，缺主机 HTTP URL 和 20.75 均在开库前被拒绝。客户端 URL 解析使用 WHATWG 实现；旧端与 Go 均把 `https://host.invalid/app/%2e/foo/%2E%2e/viewer` 规范为 `https://host.invalid/app/viewer/`。共享字段对照另覆盖分数轮询毫秒、IPv6、IPv4 短地址及空文档。已有 Go worker 继续使用原 Load(lazyFlag)。 |
+| Redis 首连、重订与快照之间的缺口 | 原 Go 在 watch 1h 离线启动时会等一小时才重试。连接中断后即使已重新订阅，期间落库的数据也须再收一条提示才可见。 | 首连失败独立以 1 秒间隔重试。订阅层保留初次及重新 SUBSCRIBE 的确认，观察器每次获确认即唤醒有属主约束的 PG 查询。回环代理真实断开 TCP，在一小时 PG 轮询下，离线启动后、订阅成功前新增的 MID，以及运行中断线后产生的撤回，分别在首订、重订后可见；这两个补读窗口均未发送额外提示。 |
+| 同一尾 MID 的持久变更 | 原 Go 的四项签名在同一尾 MID 被撤回后完全相同，无法给出回调；旧 TS 的带窗口 WS 在提示后可看到 false→true。 | 通过索引定位最新可见行，在同一 SQL 快照中读撤回标志，并对尾行的内容、种类、发送者、撤回及引用呈现字段作指纹。使用 4562a698 的真实 markRecalled、原 Viewer 和真实 Redis。通知原消息后，旧端 WS 与 Go 均看到同 MID 的撤回；重复撤回写入返回 0，同一持久状态的重复提示不增加 Go 回调。另一属主同群号、同 MID 的撤回不改变本账号尾行。第二个 MID 离线撤回后，Go 重订主动补读，旧 TS 的窗口在明确发送提示后检验。4,096 条同秒消息的隔离库实际执行 ReadGroupState，只读两个消息索引项、零顺序扫描消息行。 |
+| 迁移取消和提交状态 | 原 CLI 在 PG 握手或提交后 GORM 自动 Ping 的回复被扣住时，发 SIGTERM 后 2.2 秒仍在等待。 | 为建池阶段的 TCP 连接和连接后的协议 I/O 绑定取消；先给 lib/pq 的正常 CancelRequest 留 500ms，再中断未完成的 I/O，开库成功则解开启动上下文。GORM 复用迁移后的池且关闭自动 Ping。真实 PG 代理始终扣住指定回复：握手阶段 SIGTERM 后普通模式 514ms 退出 1、context canceled，无账本；扣住服务端 COMMIT 成功回复时同样 514ms 退出 1，但独立 SQL 已看到 89 行。两次均实际确认代理两端连接消失、PG 无残留会话、锁可重领。另将 COMMIT/ReadyForQuery 正常交付后扣住任何后续回复，CLI 无额外往返即退出 0。取消时应以实际账本判定有无提交。 |
+
+**验收与边界。** 在专用 PostgreSQL 16.14/pgvector 0.8.5 和 Redis 7.4.11 的回环环境执行。PR 2 普通和 race peer 套件各 **24/24**，零失败、取消或跳过；race peer 下握手及 COMMIT 回复被扣时各 513ms 退出。单连接池、DDL 中断回滚、TS 强杀后释放锁、两个旧 0088 克隆账本和旧版本接回都通过。旧 TS WS 是提示驱动的窗口输出，重复提示可产生重复帧；Go 接口对照的是经 PG 证实的当前群状态。这里的指纹覆盖当前可见尾行和原有群级签名，不作为全群编辑事件的持久流水。旧 TS 的 PUBLISH 在关闭时可能悬停是评审另行观察到的既有边界，本轮未改 TS Redis 代码。6b 的约 50 万条真实脱敏消息快照仍须在本机切换前回放、对账和演练回退。
+
+独立临时检出中恢复「等待一小时再首连」「忽略重订确认」「沿用原四项持久签名」三个错误，各自触发对应测试失败。另在 be42870 上跑本轮信号对照，握手与 COMMIT 两个场景都超出 2.2 秒 SIGTERM 上限，阻断提交后额外往返的场景也超时。初建测试代理逐帧转发时遇到小包合并造成的超时，已关闭两条回环连接的 Nagle 后再测。上述新增用例均使用隔离库和合成业务数据。
+
+**复核命令。** 为当前检出设置专用 `WEIBO_CHAT_TEST_DATABASE_URL` 与 `WEIBO_CHAT_TEST_REDIS_URL`，并给 WEIBO_CHAT_DB_URL、REDIS_URL 赋同值；PG 角色应有 CREATEDB、扩展和活动监视权限。需要固定历史 Git 对象、原 npm 依赖、Go/CGO；新增 WHATWG URL 依赖已锁定在 go.mod/go.sum，沿用项目的 Go 版本要求。旧端由契约从固定 SHA 提取。普通与 race 协议套件使用同一 Redis 时按顺序运行。
+
+```sh
+git -C /opt/code/weibogroup rev-parse dev admin/go-api-collector admin/go-backend
+git -C /opt/code/weibogroup diff be42870..admin/go-backend
+npm run build:all && npm run typecheck && npm run db:check
+npm run test:pr2 && GOFLAGS=-race npm run test:pr2 && npm run test:contracts
+go build ./... && go vet ./... && go test -count=1 ./... && go test -race -count=1 ./...
+npm test
+```
+
+定向入口是 `contracts/pr2/config-entry.test.ts`（真实选库、状态和账本）、`config.test.ts`（两端字段）、`realtime.test.ts`（断线、撤回与索引计数）及 `migrate-signal.test.ts`（真实 PG 回复与取消），均可用 `node --import tsx --test contracts/pr2/<文件>` 单跑。固定代码 ac8fb73 的 build:all、typecheck、db:check（89 个迁移）、Go build/vet 均通过。前阶段契约 **7/7**，全量后端 **1,231/1,231**，均零失败、取消及跳过。普通和 race Go 套件分别 **33 个通过、4 个既有条件夹具跳过、0 失败**；四个入口仍是下节列明的 matcher/通知夹具，在全量 TS 集成场景中另行驱动。此次没有复跑浏览器全套，前端、桌面壳和部署清单无改动。 原始日志位于本机 `/tmp/wg-pr2-fix/` 的 `final-pr2.log`、`final-race-pr2.log`、`final-pr1.log`、`full.log`、`old-cancel.log`、`mut-*.log`。阶段 3a 等待本批原评审放行。
+
+
 ## PR 2 共用配置、迁移和数据契约（2026-12-03，待独立评审）
 
 原 PR 评审已放行第一阶段完整 HEAD `48f8c4fc29e80749e0ba5139851436f7cf6471ec`。它是 PR 2 的起点和回退点。生产实现位于 `131e167`，跨语言验收从 `46ed09c` 起，`8d1c007` 补充了历史任务补读及 Go 订阅唤醒断言，最终验证代码为 `e93dceb91af504f970a6a67e43465592f5d0809c`。本批在 `admin/go-backend` 上累进，没有部署或切换服务流量。
