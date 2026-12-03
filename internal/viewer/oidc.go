@@ -20,6 +20,7 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/uuid"
+	whatwg "github.com/nlnwa/whatwg-url/url"
 )
 
 const oidcAge = 600
@@ -89,12 +90,17 @@ func (o *issuerClient) discover(ctx context.Context) (*discovery, error) {
 	if doc.Issuer != o.issuer {
 		return nil, errors.New("issuer mismatch")
 	}
-	origin, _ := url.Parse(o.issuer)
-	for _, ep := range []string{doc.Authorize, doc.Token, doc.Keys} {
-		u, err := url.Parse(ep)
-		if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, origin.Host) || u.User != nil {
+	origin, err := whatwg.Parse(o.issuer)
+	if err != nil {
+		return nil, errors.New("invalid issuer URL")
+	}
+	for _, ep := range []*string{&doc.Authorize, &doc.Token, &doc.Keys} {
+		u, err := whatwg.Parse(*ep)
+		if err != nil || u.Scheme() != "https" || u.Host() != origin.Host() || u.Username() != "" || u.Password() != "" {
 			return nil, errors.New("invalid provider endpoint")
 		}
+		// Use the same canonical HTTPS endpoint for the check and the request.
+		*ep = u.Href(false)
 	}
 	o.document = &doc
 	return &doc, nil

@@ -51,6 +51,7 @@ type Server struct {
 	pruneDone         chan struct{}
 }
 type request struct {
+	routeMethod string // Registered GET also handles wire HEAD; audit keeps the wire method.
 	*http.Request
 	owner  string
 	status int
@@ -211,7 +212,7 @@ func (s *Server) route(group, method, path string, fn endpoint) {
 	}
 	s.mux.HandleFunc(method+" "+path, func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		req := &request{Request: r, q: viewerQuery(r.URL), w: w}
+		req := &request{Request: r, routeMethod: method, q: viewerQuery(r.URL), w: w}
 		id, err := s.authorize(req)
 		var result any
 		if err == nil {

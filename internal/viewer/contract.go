@@ -33,6 +33,12 @@ type contract struct {
 }
 
 func (c contract) validate(r *request) error {
+	if r.routeMethod != "GET" {
+		err := parseWriteBody(r)
+		if err != nil {
+			return err
+		}
+	}
 	if c.Params != nil {
 		values := object{}
 		for k := range c.Params.Properties {
@@ -68,33 +74,6 @@ func (c contract) validate(r *request) error {
 		}
 	}
 	if c.Body != nil {
-		// Fastify dispatches by the bare type even for unrecognized parameters.
-		header, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
-		mediaType, _, err := mime.ParseMediaType(header)
-		if err != nil || mediaType != "application/json" && mediaType != "text/plain" {
-			return apiError{415, "FST_ERR_CTP_INVALID_MEDIA_TYPE", "Unsupported Media Type"}
-		}
-		const max = 35 << 20
-		data, err := io.ReadAll(io.LimitReader(r.Body, max+1))
-		if err != nil {
-			return err
-		}
-		if len(data) > max {
-			return apiError{413, "FST_ERR_CTP_BODY_TOO_LARGE", "Request body is too large"}
-		}
-		if mediaType == "text/plain" {
-			return invalid("body must be object")
-		}
-		if len(data) == 0 {
-			return apiError{400, "FST_ERR_CTP_EMPTY_JSON_BODY", "Body cannot be empty when content-type is set to 'application/json'"}
-		}
-		var payload any
-		// The released JSON parser consumes exactly one initial UTF-8 BOM.
-		data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
-		if err = json.Unmarshal(data, &payload); err != nil {
-			return apiError{400, "FST_ERR_CTP_INVALID_JSON_BODY", "Body is not valid JSON but content-type is set to 'application/json'"}
-		}
-		r.body, _ = payload.(object)
 		return c.Body.check(r.body, "body")
 	}
 	return nil
@@ -241,4 +220,70 @@ func (s schema) coerce(v any) any {
 		}
 	}
 	return v
+}
+
+func parseWriteBody(r *request) error {
+	// Fastify dispatches by the bare type even for unrecognized parameters.
+	if _, declared := r.Header["Content-Type"]; !declared && r.ContentLength == 0 && len(r.TransferEncoding) == 0 {
+		return nil
+	}
+	header, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+	mediaType, _, err := mime.ParseMediaType(header)
+	// The registered multipart plugin leaves body unset.
+	if err == nil && mediaType == "multipart/form-data" {
+		return nil
+	}
+	if err != nil || mediaType != "application/json" && mediaType != "text/plain" {
+		return apiError{415, "FST_ERR_CTP_INVALID_MEDIA_TYPE", "Unsupported Media Type"}
+	}
+	const max = 35 << 20
+	data, err := io.ReadAll(io.LimitReader(r.Body, max+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > max {
+		return apiError{413, "FST_ERR_CTP_BODY_TOO_LARGE", "Request body is too large"}
+	}
+	if mediaType == "text/plain" {
+		return nil
+	}
+	if len(data) == 0 {
+		return apiError{400, "FST_ERR_CTP_EMPTY_JSON_BODY", "Body cannot be empty when content-type is set to 'application/json'"}
+	}
+	var payload any
+	// The released JSON parser consumes exactly one initial UTF-8 BOM.
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	if err = json.Unmarshal(data, &payload); err != nil || forbiddenJSONProperty(payload) {
+		return apiError{400, "FST_ERR_CTP_INVALID_JSON_BODY", "Body is not valid JSON but content-type is set to 'application/json'"}
+	}
+	r.body, _ = payload.(object)
+	return nil
+}
+
+// Fastify's secure-json-parse rejects these properties before schema validation,
+// including for routes without a body schema.
+func forbiddenJSONProperty(v any) bool {
+	switch x := v.(type) {
+	case map[string]any:
+		if _, ok := x["__proto__"]; ok {
+			return true
+		}
+		if ctor, ok := x["constructor"].(map[string]any); ok {
+			if _, ok := ctor["prototype"]; ok {
+				return true
+			}
+		}
+		for _, child := range x {
+			if forbiddenJSONProperty(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range x {
+			if forbiddenJSONProperty(child) {
+				return true
+			}
+		}
+	}
+	return false
 }

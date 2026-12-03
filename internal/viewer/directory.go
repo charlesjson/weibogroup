@@ -169,7 +169,7 @@ func (s *Server) users(r *request) (any, error) {
 		}
 		return object{"user": rows[0]}, nil
 	}
-	if r.Method == "POST" {
+	if r.routeMethod == "POST" {
 		uids := r.body["uids"].([]any)
 		rows, err := s.rows(r.Context(), "select "+profileFields+profileScope+" and p.uid in(select jsonb_array_elements_text($2::jsonb))", r.owner, string(jsonBytes(uids)))
 		if err != nil {

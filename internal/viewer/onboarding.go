@@ -61,7 +61,7 @@ func (s *Server) onboarding(r *request) (any, error) {
 		}
 		return v, e
 	}
-	if r.Method == "GET" {
+	if r.routeMethod == "GET" {
 		r.w.Header().Set("Cache-Control", "no-store")
 		v, e := read(s.db, id)
 		return object{"session": v}, e

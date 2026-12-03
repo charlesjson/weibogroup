@@ -86,13 +86,9 @@ func run(ctx context.Context) error {
 	case err := <-done:
 		return err
 	case <-ctx.Done():
-		drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := server.Shutdown(drain); err != nil {
-			server.Close()
-			return err
-		}
-		return nil
+		// Stop accepting first and let admitted handlers finish their database
+		// transactions and responses. The cutover waits for process exit.
+		return server.Shutdown(context.Background())
 	}
 }
 func main() {

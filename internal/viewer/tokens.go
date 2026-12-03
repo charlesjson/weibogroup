@@ -20,7 +20,7 @@ func (s *Server) tokens(r *request) (any, error) {
 	id := r.PathValue("id")
 	absent := apiError{404, "API_TOKEN_NOT_FOUND", "API token not found"}
 	if id == "" {
-		if r.Method == "GET" {
+		if r.routeMethod == "GET" {
 			list, err := s.rows(ctx, "select "+tokenFields+" from api_tokens where owner_user_id=$1 order by created_at desc,id desc", r.owner)
 			return object{"tokens": list}, err
 		}
@@ -45,7 +45,7 @@ func (s *Server) tokens(r *request) (any, error) {
 	if err != nil || n < 1 {
 		return nil, absent
 	}
-	if r.Method == "DELETE" {
+	if r.routeMethod == "DELETE" {
 		res, err := s.db.ExecContext(ctx, "delete from api_tokens where id=$1 and owner_user_id=$2", n, r.owner)
 		if err != nil {
 			return nil, err
@@ -56,7 +56,7 @@ func (s *Server) tokens(r *request) (any, error) {
 		r.status = 204
 		return nil, nil
 	}
-	if r.Method == "POST" {
+	if r.routeMethod == "POST" {
 		var data []byte
 		err := s.db.QueryRowContext(ctx, `with saved as(update api_tokens set revoked_at=coalesce(revoked_at,`+epoch+`) where id=$1 and owner_user_id=$2 returning *) select row_to_json(v) from(select `+tokenFields+` from saved) v`, n, r.owner).Scan(&data)
 		if errors.Is(err, sql.ErrNoRows) {

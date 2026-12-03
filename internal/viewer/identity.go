@@ -300,17 +300,19 @@ func (s *Server) identity(r *request) (any, error) {
 		}
 	}
 	s.cookies(r, token)
+	var detail object
 	action := "user.login"
 	if register {
 		r.status = 201
 		action = "user.register"
+		detail = object{"role": user["role"]}
 	} else {
 		s.limiter.reset(ctx, "login:user:"+ip+":"+name)
 	}
 	if pending != nil {
 		s.event(r, id, id, "user.link.lazycat", "success", nil)
 	}
-	s.event(r, id, id, action, "success", nil)
+	s.event(r, id, id, action, "success", detail)
 	return object{"user": publicUser(user)}, nil
 }
 

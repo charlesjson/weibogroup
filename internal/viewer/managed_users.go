@@ -17,7 +17,7 @@ func (s *Server) manageUsers(r *request) (any, error) {
 	if !admin {
 		return nil, apiError{403, "ADMINISTRATOR_REQUIRED", "Administrator role is required"}
 	}
-	if r.Method == "GET" {
+	if r.routeMethod == "GET" {
 		if strings.HasSuffix(r.URL.Path, "security-audit") {
 			events, err := s.rows(ctx, `select e.id,e.actor_user_id "actorUserId",e.target_user_id "targetUserId",a.username "actorUsername",t.username "targetUsername",e.action,e.outcome,e.ip_address "ipAddress",e.user_agent "userAgent",e.detail_json "detailJson",e.created_at "createdAt" from security_audit_events e left join app_users a on a.id=e.actor_user_id left join app_users t on t.id=e.target_user_id order by e.created_at desc,e.id desc limit $1`, r.num("limit", 200))
 			return object{"events": events}, err
