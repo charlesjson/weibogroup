@@ -10,7 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/http/httputil"
+
 	"net/url"
 	"os"
 	"path/filepath"
@@ -54,7 +54,7 @@ type request struct {
 }
 type endpoint func(*request) (any, error)
 
-func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, public, docs string, shadow bool) (*Server, error) {
+func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, public, docs string, shadow bool) (*Server, error) {
 	s := &Server{db: db, cfg: cfg, groups: map[string]bool{}, mux: http.NewServeMux(), public: public, docs: docs, shadow: shadow}
 	var err error
 	s.location, err = cfg.Location()
@@ -81,7 +81,10 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, public, docs 
 		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
 			return nil, errors.New("invalid legacy-url")
 		}
-		s.fallback = httputil.NewSingleHostReverseProxy(u)
+		s.fallback, err = legacyProxy(u, ingress)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if len(s.groups) > 0 && (s.groups["directory"] || s.groups["messages"] || s.groups["unread"] || s.groups["history"]) {
 		data, err := os.ReadFile(filepath.Join(docs, "requests.json"))
@@ -133,8 +136,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.ViewerSemanticEnabled && s.fallback != nil && (r.Method == "GET" || r.Method == "HEAD") && (r.URL.Path == "/api/ui/messages" || r.URL.Path == "/api/v1/messages") {
 		mode := r.URL.Query().Get("searchMode")
 		if mode == "semantic" || mode == "hybrid" {
-			s.fallback.ServeHTTP(w, r)
-			return
+			if requiresVectorService(r.URL.Query()) {
+				s.fallback.ServeHTTP(w, r)
+				return
+			}
 		}
 	}
 	// Use only actual matches. Go's ServeMux may otherwise redirect a write or

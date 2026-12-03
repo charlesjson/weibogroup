@@ -226,6 +226,31 @@ func scalarID(v any) string {
 	return ""
 }
 
+func postID(v any) string {
+	var id string
+	switch value := v.(type) {
+	case string:
+		id = bounded(jsvalue.Trim(value), 80)
+	case float64:
+		if math.Trunc(value) != value || math.Abs(value) > 9007199254740991 {
+			return ""
+		}
+		id = scalarID(value)
+	}
+	if !safeIdentifier.MatchString(id) {
+		return ""
+	}
+	return id
+}
+func firstObject(o object, keys []string) object {
+	for _, key := range keys {
+		if value := obj(o[key]); value != nil {
+			return value
+		}
+	}
+	return nil
+}
+
 func allDigits(s string) bool { return s != "" && strings.Trim(s, "0123456789") == "" }
 func post(o object, depth int) object {
 	long := first(o, "long_text", "long_text_content")
@@ -238,8 +263,8 @@ func post(o object, depth int) object {
 	}
 	m := object{"text": body}
 	u := firstURL(o, false, "url", "page_url")
-	if mid := first(o, "mid", "idstr", "id"); u == "" && mid != nil && safeIdentifier.MatchString(scalarID(mid)) {
-		u = "https://weibo.com/detail/" + scalarID(mid)
+	if mid := postID(first(o, "mid", "idstr", "id")); u == "" && mid != "" {
+		u = "https://weibo.com/detail/" + mid
 	}
 	put(m, "url", u)
 	if a := author(obj(o["user"])); a != nil {
@@ -358,7 +383,7 @@ func metadata(kind string, raw object) object {
 		o, l = links[0], links[0]
 	}
 	wrappers := map[string][]string{"location": {"location", "location_info", "poi"}, "card": {"card_info", "cardInfo", "page_info", "pageInfo", "template_card"}, "forward": {"forward", "forward_info", "retweeted_status", "retweet"}, "red_envelope": {"red_envelope", "redpacket", "red_packet"}}
-	if wrap := obj(first(raw, wrappers[kind]...)); wrap != nil {
+	if wrap := firstObject(raw, wrappers[kind]); wrap != nil {
 		o = wrap
 	} else {
 		if status := obj(o["status"]); status != nil && slices.Contains([]string{"url", "card", "red_envelope"}, kind) {

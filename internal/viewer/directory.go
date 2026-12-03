@@ -7,6 +7,9 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/text/cases"
+	"golang.org/x/text/language"
+
 	"weibogroup/internal/jsvalue"
 	"weibogroup/internal/models"
 )
@@ -101,7 +104,7 @@ func (s *Server) groupList(r *request) (any, error) {
 	account, q := r.q.Get("accountId"), r.q.Get("q")
 	bind := []any{opt(account)}
 	if r.q.Has("q") {
-		bind = append(bind, strings.ToLower(jsvalue.Trim(q)))
+		bind = append(bind, cases.Lower(language.Und).String(jsvalue.Trim(q)))
 	}
 	key := string(jsonBytes(bind))
 	p, err := resourceCursor(r.q.Get("cursor"), "groups", key)
@@ -158,19 +161,9 @@ const profileFields = `
  p.verified_reason "verifiedReason",p.scraped_at "scrapedAt",p.updated_at "updatedAt"`
 
 func (s *Server) users(r *request) (any, error) {
-	account, group := r.q.Get("accountId"), r.q.Get("groupId")
-	kind := "users"
-	if r.PathValue("groupId") != "" {
-		account, group = r.PathValue("accountId"), r.PathValue("groupId")
-		kind = "members"
-	}
-	if err := scope(account, group); err != nil {
-		return nil, err
-	}
-	from := ` from user_profiles p join (select gm.uid,max(gm.last_seen_at) seen from group_members gm join accounts a on a.account_id=gm.account_id where a.owner_user_id=$1 and ($2::text is null or gm.account_id=$2) and ($3::text is null or gm.group_id=$3) group by gm.uid) m on m.uid=p.uid where (p.uid ilike $4 or p.screen_name ilike $4)`
-	args := []any{r.owner, opt(account), opt(group), like(r.q.Get("q"))}
+	const profileScope = ` from user_profiles p where exists(select 1 from group_members gm join accounts a on a.account_id=gm.account_id where a.owner_user_id=$1 and gm.uid=p.uid)`
 	if uid := r.PathValue("uid"); uid != "" {
-		rows, err := s.rows(r.Context(), "select "+profileFields+from+" and p.uid=$5", append(args, uid)...)
+		rows, err := s.rows(r.Context(), "select "+profileFields+profileScope+" and p.uid=$2", r.owner, uid)
 		if err != nil {
 			return nil, err
 		}
@@ -181,7 +174,7 @@ func (s *Server) users(r *request) (any, error) {
 	}
 	if r.Method == "POST" {
 		uids := r.body["uids"].([]any)
-		rows, err := s.rows(r.Context(), "select "+profileFields+from+" and p.uid in(select jsonb_array_elements_text($5::jsonb))", append(args, string(jsonBytes(uids)))...)
+		rows, err := s.rows(r.Context(), "select "+profileFields+profileScope+" and p.uid in(select jsonb_array_elements_text($2::jsonb))", r.owner, string(jsonBytes(uids)))
 		if err != nil {
 			return nil, err
 		}
@@ -200,6 +193,17 @@ func (s *Server) users(r *request) (any, error) {
 		}
 		return object{"users": found, "missingUids": missing}, nil
 	}
+	account, group := r.q.Get("accountId"), r.q.Get("groupId")
+	kind := "users"
+	if r.PathValue("groupId") != "" {
+		account, group = r.PathValue("accountId"), r.PathValue("groupId")
+		kind = "members"
+	}
+	if err := scope(account, group); err != nil {
+		return nil, err
+	}
+	from := ` from user_profiles p join (select gm.uid,max(gm.last_seen_at) seen from group_members gm join accounts a on a.account_id=gm.account_id where a.owner_user_id=$1 and ($2::text is null or gm.account_id=$2) and ($3::text is null or gm.group_id=$3) group by gm.uid) m on m.uid=p.uid where (p.uid ilike $4 or p.screen_name ilike $4)`
+	args := []any{r.owner, opt(account), opt(group), like(r.q.Get("q"))}
 	var count int
 	if err := s.db.QueryRowContext(r.Context(), "select count(*)"+from, args...).Scan(&count); err != nil {
 		return nil, err

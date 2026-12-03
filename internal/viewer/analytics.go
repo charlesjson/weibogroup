@@ -2,6 +2,7 @@ package viewer
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"weibogroup/internal/jsvalue"
 )
@@ -32,7 +33,12 @@ func (s *Server) analytics(r *request) (any, error) {
 		return nil, err
 	}
 	if keywordRoute {
-		f.where += " and m.content like " + f.args.add(like(keyword))
+		pattern := f.args.add(like(keyword))
+		term := ""
+		if utf8.RuneCountInString(keyword) == 2 {
+			term = f.args.add(keyword)
+		}
+		f.where += " and " + contentPredicate(keyword, pattern, term)
 		return s.buckets(r, f)
 	}
 	limit, offset := r.num("limit", 100), r.num("offset", 0)

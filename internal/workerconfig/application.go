@@ -249,6 +249,9 @@ func loadApplication(path string, viewer bool) (Application, error) {
 		}
 		model, _ := semantic["model"].(string)
 		cfg.ViewerEmbeddingModel = jsvalue.Trim(firstNonempty(os.Getenv("EMBEDDING_MODEL"), model, "text-embedding-3-small"))
+		if cfg.ViewerEmbeddingModel == "" {
+			return cfg, errors.New("semanticSearch.model must not be blank")
+		}
 	}
 	registration := doc["registrationEnabled"]
 	if v, ok := os.LookupEnv("REGISTRATION_ENABLED"); ok {

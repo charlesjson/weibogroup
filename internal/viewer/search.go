@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"weibogroup/internal/jsvalue"
 )
@@ -187,19 +188,81 @@ func parseSearch(q string) (*expr, error) {
 }
 
 const audioSQL = `(m.media_type=4 or exists(select 1 from message_assets ma where ma.account_id=m.account_id and ma.group_id=m.group_id and ma.message_id=m.message_id and (ma.asset_type='audio' or (ma.asset_type='fid' and ma.title='__weibo_audio__'))))`
-const packetSQL = `m.media_type=13 and (jsonb_typeof(m.raw_json->'red_envelope')='object' or jsonb_typeof(m.raw_json->'redpacket')='object' or jsonb_typeof(m.raw_json->'red_packet')='object' or not exists(select 1 from jsonb_array_elements(case when jsonb_typeof(m.raw_json->'url_objects')='array' then m.raw_json->'url_objects' else '[]'::jsonb end) v where jsonb_typeof(v)='object' and v<>'{}'::jsonb) or jsonb_path_exists(coalesce(m.raw_json,'{}'),'$.url_objects[*].**{0 to 3}.object_type ? (@ == "redpacket" || @ == "red_packet" || @ == "red_envelope")'))`
+const shareItems = `jsonb_array_elements(case when jsonb_typeof(m.raw_json->'url_objects')='array' then m.raw_json->'url_objects' else '[]'::jsonb end) item`
+const packetKinds = `('red_envelope','redpacket','red_packet')`
+
+// Keep these four object-chain levels in step with isPacket and the released SQL.
+const packetSQL = `m.media_type=13 and (jsonb_typeof(m.raw_json->'red_envelope')='object' or jsonb_typeof(m.raw_json->'redpacket')='object' or jsonb_typeof(m.raw_json->'red_packet')='object'
+ or not exists(select 1 from ` + shareItems + ` where jsonb_typeof(item)='object' and item<>'{}'::jsonb)
+ or exists(select 1 from ` + shareItems + ` where item->>'object_type' in ` + packetKinds + `
+ or item#>>'{object,object_type}' in ` + packetKinds + ` or item#>>'{object,object,object_type}' in ` + packetKinds + ` or item#>>'{object,object,object,object_type}' in ` + packetKinds + `))`
 
 var mediaSQL = map[string]string{"image": "m.media_type=1", "img": "m.media_type=1", "video": "m.media_type=10", "file": "m.media_type=5", "audio": audioSQL, "voice": audioSQL, "link": "m.media_type=11", "url": "m.media_type=11", "emoticon": "m.media_type in (9,15)", "emoji": "m.media_type in (9,15)", "text": "coalesce(m.media_type,0)=0", "system": "m.is_system=1", "system_notice": "m.is_system=1", "recall": "m.message_type=344", "red_envelope": packetSQL, "redenvelope": packetSQL, "hongbao": packetSQL}
 
 type bindings []any
 
 func (b *bindings) add(x any) string { *b = append(*b, x); return fmt.Sprintf("$%d", len(*b)) }
-func (e *expr) condition(b *bindings, positive bool, scores *[]string) string {
+func contentPredicate(term, pattern, param string) string {
+	exact := "m.content like " + pattern
+	if utf8.RuneCountInString(term) == 2 {
+		return "(weibogroup_text_bigrams(m.content) @> array[" + param + "]::text[] and " + exact + ")"
+	}
+	return exact
+}
+
+// As in scopedBigramCandidateKeys, known profile names resolve to a small
+// UID array before the message scan. This permits a BitmapOr over all three
+// candidate indexes. Sender names and UID matches remain account-local.
+func shortCandidates(a atom, account, pattern, term string, b *bindings) string {
+	// With no account filter a UID can occur in multiple accounts. Restrict
+	// the candidate UID array to the owner, and recheck the joined profile
+	// so a matching name in one account does not qualify another account's row.
+	profiles := "select p.uid from users p join accounts pa using(account_id) where pa.owner_user_id=$1"
+	if account != "" {
+		profiles += " and p.account_id=" + b.add(account)
+	}
+	profiles += " and strpos(p.screen_name," + term + ")>0"
+	named := "m.sender_uid=any(array(" + profiles + "))"
+	historical := "(weibogroup_text_bigrams(m.sender_name)||weibogroup_text_bigrams(m.sender_uid)) @> array[" + term + "]::text[]"
+	sender := "(" + historical + " or " + named + ")"
+	if account == "" {
+		sender = "(" + sender + " and (" + historical + " or u.screen_name like " + pattern + "))"
+	}
+
+	if a.kind == "sender" {
+		return sender
+	}
+	return "(" + contentPredicate(a.term, pattern, term) + " or " + sender + ")"
+}
+func (e *expr) semanticTerms(positive bool) (text, complex bool) {
+	if e.op == "" {
+		return positive && e.atom.kind == "text", false
+	}
+	if e.op == "not" {
+		text, _ = e.left.semanticTerms(!positive)
+		return text, true
+	}
+	lt, lc := e.left.semanticTerms(positive)
+	rt, rc := e.right.semanticTerms(positive)
+	return lt || rt, lc || rc || e.op == "or"
+}
+func (e *expr) fallbackReason() string {
+	text, complex := e.semanticTerms(true)
+	if !text {
+		return "no_semantic_terms"
+	}
+	if complex {
+		return "complex_expression"
+	}
+	return ""
+}
+
+func (e *expr) condition(b *bindings, account string, positive bool, scores *[]string) string {
 	switch e.op {
 	case "and", "or":
-		return "(" + e.left.condition(b, positive, scores) + " " + e.op + " " + e.right.condition(b, positive, scores) + ")"
+		return "(" + e.left.condition(b, account, positive, scores) + " " + e.op + " " + e.right.condition(b, account, positive, scores) + ")"
 	case "not":
-		return "(not " + e.left.condition(b, !positive, scores) + ")"
+		return "(not " + e.left.condition(b, account, !positive, scores) + ")"
 	}
 	a := e.atom
 	if a.kind == "media" {
@@ -214,7 +277,8 @@ func (e *expr) condition(b *bindings, positive bool, scores *[]string) string {
 	tests, points, sims := []string{}, []string{}, []string{}
 	pattern := b.add(like(a.term))
 	term := ""
-	if positive {
+	shortTerm := utf8.RuneCountInString(a.term) == 2
+	if positive || shortTerm {
 		term = b.add(a.term)
 	}
 	for i, f := range fields {
@@ -228,6 +292,13 @@ func (e *expr) condition(b *bindings, positive bool, scores *[]string) string {
 	}
 	if positive {
 		*scores = append(*scores, "("+strings.Join(points, "+")+"+greatest("+strings.Join(sims, ",")+"))")
+	}
+	if shortTerm {
+		filter := shortCandidates(a, account, pattern, term, b)
+		if !positive {
+			return "coalesce(" + filter + ",false)"
+		}
+		return filter
 	}
 	return "(" + strings.Join(tests, " or ") + ")"
 }

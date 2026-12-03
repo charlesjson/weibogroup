@@ -3,6 +3,7 @@ package viewer
 import (
 	"database/sql"
 	"errors"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -41,7 +42,7 @@ func (s *Server) selection(r *request) (selection, error) {
 		}
 		f.expr = e
 		scores := []string{}
-		f.where += " and " + e.condition(&f.args, true, &scores)
+		f.where += " and " + e.condition(&f.args, get("accountId"), true, &scores)
 		if len(scores) > 0 {
 			f.score = "round((" + strings.Join(scores, "+") + ")::numeric,6)::double precision"
 		}
@@ -240,6 +241,9 @@ func (s *Server) messages(r *request) (any, error) {
 	var reason any
 	if mode != "lexical" {
 		reason = "not_configured"
+		if s.cfg.ViewerSemanticEnabled {
+			reason = f.expr.fallbackReason()
+		}
 	}
 	if cursor := get("cursor"); cursor != "" {
 		e, p, ok := unpack(cursor)
@@ -260,6 +264,12 @@ func (s *Server) messages(r *request) (any, error) {
 			return nil, apiError{400, "INVALID_CURSOR", "search cursor embedding model no longer matches the server configuration"}
 		}
 		if semantic && mode != "lexical" {
+			if reason == "no_semantic_terms" {
+				return nil, apiError{400, "INVALID_CURSOR", "semantic cursor has no semantic query terms"}
+			}
+			if reason == "complex_expression" {
+				return nil, apiError{400, "INVALID_CURSOR", "semantic cursor cannot continue a complex Boolean expression"}
+			}
 			return nil, apiError{503, "SEMANTIC_SEARCH_UNAVAILABLE", "Semantic search is temporarily unavailable; retry this cursor later"}
 		}
 		op := "<"
@@ -268,7 +278,7 @@ func (s *Server) messages(r *request) (any, error) {
 		}
 		f.boundary(op, p["messageTime"], p["messageId"], p["accountId"], p["groupId"], p["relevance"])
 	}
-	if mode != "lexical" && s.cfg.ViewerSemanticEnabled && reason != "cursor_pinned_lexical" {
+	if mode != "lexical" && reason == "" {
 		return nil, apiError{503, "SEMANTIC_SEARCH_UNAVAILABLE", "Semantic search is temporarily unavailable; retry this cursor later"}
 	}
 	limit := r.num("limit", 100)
@@ -349,4 +359,27 @@ func (s *Server) buckets(r *request, f selection) (any, error) {
 	query := "select label,count(*) count from(select to_char(to_timestamp(m.message_time) at time zone " + tz + ",'" + format + "') label," + f.score + " score" + messageFrom + " where " + f.where + ") t where label is not null group by label order by label"
 	rows, err := s.rows(r.Context(), query, f.args...)
 	return object{"buckets": rows}, err
+}
+
+// Eligible semantic/hybrid requests that cannot use vector ranking stay on the
+// native lexical path. Validation and cursor binding still run in messages.
+func requiresVectorService(q url.Values) bool {
+	if q.Get("sort") != "relevance" || q.Get("order") == "asc" {
+		return false
+	}
+	text := q.Get("q")
+	if len(text) > 2000 {
+		return false
+	}
+	if c := q.Get("cursor"); c != "" {
+		if len(c) > 4096 {
+			return false
+		}
+		_, p, ok := unpack(c)
+		if !ok || p["searchMode"] == "lexical" {
+			return false
+		}
+	}
+	e, err := parseSearch(text)
+	return err == nil && e.fallbackReason() == ""
 }

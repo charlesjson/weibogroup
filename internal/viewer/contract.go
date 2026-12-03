@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"mime"
 	"regexp"
 	"slices"
 	"strconv"
@@ -59,8 +60,11 @@ func (c contract) validate(r *request) error {
 		}
 	}
 	if c.Body != nil {
-		if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
-			return apiError{415, "FST_ERR_CTP_INVALID_MEDIA_TYPE", "Unsupported Media Type: " + r.Header.Get("Content-Type")}
+		// Fastify dispatches by the bare type even for unrecognized parameters.
+		header, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+		mediaType, _, err := mime.ParseMediaType(header)
+		if err != nil || mediaType != "application/json" && mediaType != "text/plain" {
+			return apiError{415, "FST_ERR_CTP_INVALID_MEDIA_TYPE", "Unsupported Media Type"}
 		}
 		const max = 35 << 20
 		data, err := io.ReadAll(io.LimitReader(r.Body, max+1))
@@ -70,9 +74,17 @@ func (c contract) validate(r *request) error {
 		if len(data) > max {
 			return apiError{413, "FST_ERR_CTP_BODY_TOO_LARGE", "Request body is too large"}
 		}
-		if err = json.Unmarshal(data, &r.body); err != nil {
+		if mediaType == "text/plain" {
+			return invalid("body must be object")
+		}
+		if len(data) == 0 {
+			return apiError{400, "FST_ERR_CTP_EMPTY_JSON_BODY", "Body cannot be empty when content-type is set to 'application/json'"}
+		}
+		var payload any
+		if err = json.Unmarshal(data, &payload); err != nil {
 			return apiError{400, "FST_ERR_CTP_INVALID_JSON_BODY", "Body is not valid JSON but content-type is set to 'application/json'"}
 		}
+		r.body, _ = payload.(object)
 		return c.Body.check(r.body, "body")
 	}
 	return nil

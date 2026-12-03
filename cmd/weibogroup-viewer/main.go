@@ -25,6 +25,7 @@ func run(ctx context.Context) error {
 	config := flag.String("config", "", "application config file")
 	host := flag.String("host", "127.0.0.1", "listener interface")
 	groups := flag.String("groups", "health,static,docs,directory,history,messages,unread", "comma-separated Go route groups, or legacy")
+	ingress := flag.String("trusted-ingress", "", "comma-separated immediate ingress IP addresses for legacy forwarding")
 	legacy := flag.String("legacy-url", "", "upstream for unselected routes")
 	shadow := flag.Bool("shadow", false, "suppress credential accounting on Go read requests")
 	public := flag.String("public", "public", "built frontend directory")
@@ -68,7 +69,7 @@ func run(ctx context.Context) error {
 		defer db.SQL.Close()
 		pool = db.SQL
 	}
-	handler, err := viewer.New(pool, cfg, *groups, *legacy, *public, *docs, *shadow)
+	handler, err := viewer.New(pool, cfg, *groups, *legacy, *ingress, *public, *docs, *shadow)
 	if err != nil {
 		return err
 	}
