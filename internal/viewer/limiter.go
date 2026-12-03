@@ -2,6 +2,7 @@ package viewer
 
 import (
 	"context"
+	"errors"
 	"math"
 	"sync"
 	"time"
@@ -21,23 +22,25 @@ type authLimiter struct {
 	client *redis.Client
 }
 
-func newAuthLimiter(cfg workerconfig.Application) *authLimiter {
+func newAuthLimiter(cfg workerconfig.Application) (*authLimiter, error) {
 	l := &authLimiter{memory: map[string]authWindow{}}
 	if cfg.RedisURL != "" {
-		if opts, err := redis.ParseURL(cfg.RedisURL); err == nil {
-			opts.MaxRetries = -1
-			opts.ContextTimeoutEnabled = true
-			c := redis.NewClient(opts)
-			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.RedisConnectTimeoutMS)*time.Millisecond)
-			defer cancel()
-			if c.Ping(ctx).Err() == nil {
-				l.client = c
-			} else {
-				c.Close()
-			}
+		opts, err := redis.ParseURL(cfg.RedisURL)
+		if err != nil {
+			return nil, errors.New("invalid Redis URL for authentication limiter")
+		}
+		opts.MaxRetries = -1
+		opts.ContextTimeoutEnabled = true
+		c := redis.NewClient(opts)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.RedisConnectTimeoutMS)*time.Millisecond)
+		defer cancel()
+		if c.Ping(ctx).Err() == nil {
+			l.client = c
+		} else {
+			c.Close()
 		}
 	}
-	return l
+	return l, nil
 }
 
 func (l *authLimiter) close() {

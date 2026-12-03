@@ -146,7 +146,10 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 		return nil, s.registrationError
 	}
 	if s.groups["identity"] {
-		s.limiter = newAuthLimiter(cfg)
+		s.limiter, err = newAuthLimiter(cfg)
+		if err != nil {
+			return nil, err
+		}
 		s.startSessionPruning()
 	}
 	return s, nil

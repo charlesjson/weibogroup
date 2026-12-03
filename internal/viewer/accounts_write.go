@@ -48,7 +48,7 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 	}
 	var result any = object{"ok": true}
 	err := transaction(ctx, s.db, func(tx *sql.Tx) error {
-		if r.URL.Path == "/api/admin/accounts/order" {
+		if r.Pattern == "PATCH /api/admin/accounts/order" {
 			ids := orderedIDs(r.body["accountIds"])
 			var current []string
 			err := tx.QueryRowContext(ctx, "select coalesce(array_agg(account_id),array[]::text[]) from(select account_id from accounts where owner_user_id=$1 and archived_at is null order by account_id for update) v", r.owner).Scan(pq.Array(&current))
@@ -119,7 +119,7 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 				if r.PathValue("groupId") != "" {
 					return apiError{404, "GROUP_NOT_FOUND", "Group not found"}
 				}
-				if strings.HasSuffix(r.URL.Path, "/restore") {
+				if r.Pattern == "POST /api/admin/accounts/{accountId}/restore" {
 					return apiError{404, "ACCOUNT_NOT_FOUND", "Archived account not found"}
 				}
 				return accountMissing
@@ -130,17 +130,17 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 			switch {
 			case r.PathValue("groupId") != "":
 				return s.track(r, tx, id, r.PathValue("groupId"))
-			case strings.HasSuffix(r.URL.Path, "/groups/order"):
+			case r.Pattern == "PATCH /api/admin/accounts/{accountId}/groups/order":
 				_, err = tx.ExecContext(ctx, "update groups g set display_order=v.n-1,updated_at="+epoch+" from unnest($2::text[]) with ordinality v(id,n) where g.account_id=$1 and g.group_id=v.id", id, pq.Array(orderedIDs(r.body["groupIds"])))
 				return err
-			case strings.HasSuffix(r.URL.Path, "/archive"):
+			case r.Pattern == "POST /api/admin/accounts/{accountId}/archive":
 				for _, statement := range []string{"update accounts set enabled=0,archived_at=coalesce(archived_at," + epoch + "),updated_at=" + epoch + " where account_id=$1", "update history_jobs set status='canceled',completion_reason='operator',finished_at=" + epoch + ",paused_at=null,lease_owner=null,lease_expires_at=null,updated_at=" + epoch + " where account_id=$1 and status in ('queued','running','paused','canceling')", "update crawl_commands set status='expired',error='account archived',updated_at=" + epoch + " where account_id=$1 and status in ('pending','running')"} {
 					if _, err := tx.ExecContext(ctx, statement, id); err != nil {
 						return err
 					}
 				}
 				return nil
-			case strings.HasSuffix(r.URL.Path, "/restore"):
+			case r.Pattern == "POST /api/admin/accounts/{accountId}/restore":
 				if acct["archivedAt"] == nil {
 					return apiError{404, "ACCOUNT_NOT_FOUND", "Archived account not found"}
 				}

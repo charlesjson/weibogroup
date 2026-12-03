@@ -2,6 +2,7 @@ package viewer
 
 import (
 	"context"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -50,5 +51,26 @@ func TestCredentialFormatAndLength(t *testing.T) {
 	}
 	if !passwordValid(strings.Repeat("😀", 128)) || passwordValid(strings.Repeat("😀", 129)) {
 		t.Fatal("password bounds must use UTF-16 units")
+	}
+}
+
+func TestNativeCookieProtocolUsesConfirmedIngress(t *testing.T) {
+	peers, err := parseIngress("127.0.0.4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Server{ingress: peers}
+	for _, tc := range []struct {
+		peer, scheme string
+		want         bool
+	}{
+		{"127.0.0.4:80", "http, https", true}, {"127.0.0.4:80", "https, http", false}, {"127.0.0.5:80", "https", false},
+	} {
+		r := httptest.NewRequest("GET", "http://app.example.invalid/", nil)
+		r.RemoteAddr = tc.peer
+		r.Header.Set("X-Forwarded-Proto", tc.scheme)
+		if got := s.secure(r); got != tc.want {
+			t.Errorf("%s %s: secure=%v", tc.peer, tc.scheme, got)
+		}
 	}
 }

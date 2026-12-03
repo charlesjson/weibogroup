@@ -27,8 +27,8 @@ func (s *Server) manageUsers(r *request) (any, error) {
 	}
 	id := r.PathValue("userId")
 	create := id == ""
-	reset := strings.HasSuffix(r.URL.Path, "/reset-password")
-	revoke := strings.HasSuffix(r.URL.Path, "/revoke-sessions")
+	reset := r.Pattern == "POST /api/admin/application-users/{userId}/reset-password"
+	revoke := r.Pattern == "POST /api/admin/application-users/{userId}/revoke-sessions"
 	if id == r.owner {
 		return nil, apiError{409, "SELF_MANAGEMENT_FORBIDDEN", "Use the normal account controls instead of mutating the current administrator here"}
 	}

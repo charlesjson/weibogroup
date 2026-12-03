@@ -19,6 +19,10 @@ func (s *Server) repairFIDs(r *request) (any, error) {
 				return err
 			}
 		}
+		if err = rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
 		if err = rows.Close(); err != nil {
 			return err
 		}

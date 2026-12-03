@@ -113,7 +113,10 @@ func constraint(err error, name string) bool {
 
 func (s *Server) secure(r *http.Request) bool {
 	_, trusted := s.ingress.client(r)
-	return r.TLS != nil || trusted && strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]) == "https"
+	if scheme := strings.Join(r.Header.Values("X-Forwarded-Proto"), ","); trusted && scheme != "" {
+		return strings.TrimSpace(scheme[strings.LastIndexByte(scheme, ',')+1:]) == "https"
+	}
+	return r.TLS != nil
 }
 
 func (s *Server) startSessionPruning() {

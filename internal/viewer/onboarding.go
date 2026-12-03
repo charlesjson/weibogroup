@@ -109,7 +109,6 @@ func (s *Server) onboarding(r *request) (any, error) {
 			switch r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:] {
 			case "cancel":
 				res, err = tx.ExecContext(ctx, "update account_onboarding_sessions set status='canceled',qr_image=null,qr_expires_at=null,updated_at="+epoch+" where id=$1 and owner_user_id=$2 and status in "+qrActive, id, r.owner)
-				r.w.Header().Set("Cache-Control", "no-store")
 				ok = true
 			case "code":
 				res, err = tx.ExecContext(ctx, "update account_onboarding_sessions set code_input=$3,updated_at="+epoch+" where id=$1 and owner_user_id=$2", id, r.owner, r.body["code"])
@@ -158,6 +157,9 @@ func (s *Server) onboarding(r *request) (any, error) {
 		result["ok"] = true
 	}
 	if dto != nil {
+		if ok {
+			r.w.Header().Set("Cache-Control", "no-store")
+		}
 		result["session"] = dto
 	}
 	return result, nil

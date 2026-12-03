@@ -200,20 +200,42 @@ func (o *issuerClient) complete(r *request) (*oidcIdentity, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	var c jwt.Claims
 	var custom object
 	valid := false
 	for _, key := range keys {
-		if signed.Claims(key.Key, &c, &custom) == nil {
+		if signed.Claims(key.Key, &custom) == nil {
 			valid = true
 			break
 		}
 	}
-	now := time.Now()
-	if !valid || c.Subject == "" || c.Expiry == nil || c.IssuedAt == nil || c.Expiry.Time().Unix() <= now.Unix() || now.Unix()-c.IssuedAt.Time().Unix() > oidcAge {
+	if !valid {
 		return nil, "", invalid
 	}
-	if c.ValidateWithLeeway(jwt.Expected{Issuer: o.issuer, AnyAudience: jwt.Audience{o.id}, Time: now}, 0) != nil || custom["nonce"] != flow["nonce"] {
+	// Claim names are case-sensitive in the released JS verifier. Decode
+	// only exact registered names with go-jose before validating them.
+	registered := object{}
+	for _, k := range []string{"iss", "sub", "aud", "iat", "exp", "nbf"} {
+		if value, present := custom[k]; present {
+			registered[k] = value
+		}
+	}
+	var c jwt.Claims
+	if json.Unmarshal(jsonBytes(registered), &c) != nil {
+		return nil, "", invalid
+	}
+	now := time.Now().Unix()
+	issued, issuedOK := custom["iat"].(float64)
+	expiry, expiryOK := custom["exp"].(float64)
+	if !issuedOK || !expiryOK || expiry <= float64(now) || issued > float64(now) || float64(now)-issued > oidcAge || c.Subject == "" {
+		return nil, "", invalid
+	}
+	if before, ok := custom["nbf"]; ok {
+		n, ok := before.(float64)
+		if !ok || n > float64(now) {
+			return nil, "", invalid
+		}
+	}
+	if c.ValidateWithLeeway(jwt.Expected{Issuer: o.issuer, AnyAudience: jwt.Audience{o.id}, Time: time.Unix(now, 0)}, 0) != nil || custom["nonce"] != flow["nonce"] {
 		return nil, "", invalid
 	}
 	azp, hasAzp := custom["azp"]
