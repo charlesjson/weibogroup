@@ -22,7 +22,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	migrations "weibogroup/drizzle-pg"
+	"weibogroup/internal/archive"
 	"weibogroup/internal/models"
 	"weibogroup/internal/workerconfig"
 )
@@ -209,33 +209,19 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	db, err := workerconfig.OpenDB(cfg.DatabaseURL, "matcher")
-	if err != nil {
-		return err
-	}
-	defer db.Close()
 	zone, err := time.LoadLocation(cfg.Timezone)
 	if err != nil {
 		return errors.New("invalid matcher timezone")
 	}
-	for {
-		if err = migrations.Apply(ctx, db); err == nil {
-			break
-		}
+	opened, err := archive.Open(ctx, cfg.DatabaseURL, "matcher", func(err error) { logFailure("database migration", 0, err) })
+	if err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
-		logFailure("database migration", 0, err)
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(2 * time.Second):
-		}
-	}
-	gdb, err := workerconfig.OpenGorm(db)
-	if err != nil {
 		return err
 	}
+	defer opened.SQL.Close()
+	gdb := opened.ORM
 	var tasks sync.WaitGroup
 	tasks.Add(2)
 	go func() { defer tasks.Done(); periodic(ctx, "backfill", 5*time.Second, backfill(gdb)) }()

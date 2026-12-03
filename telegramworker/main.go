@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 	_ "time/tzdata"
-	migrations "weibogroup/drizzle-pg"
+	"weibogroup/internal/archive"
 	"weibogroup/internal/workerconfig"
 )
 
@@ -52,18 +52,11 @@ func run(ctx context.Context) error {
 	if !strings.HasSuffix(link.Path, "/") {
 		link.Path += "/"
 	}
-	db, err := workerconfig.OpenDB(cfg.DatabaseURL, "telegram-worker")
+	opened, err := archive.Open(ctx, cfg.DatabaseURL, "telegram-worker", func(error) { slog.Warn("waiting for database migrations") })
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	for ctx.Err() == nil {
-		if err = migrations.Apply(ctx, db); err == nil {
-			break
-		}
-		slog.Warn("waiting for database migrations")
-		pause(ctx, 2*time.Second)
-	}
+	defer opened.SQL.Close()
 	socket := os.Getenv("AI_ANALYSIS_SOCKET")
 	if socket == "" {
 		socket = "./data/analysis-rpc/service.sock"
@@ -77,11 +70,7 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer rpc.Close()
-	gdb, err := workerconfig.OpenGorm(db)
-	if err != nil {
-		return err
-	}
-	w := &worker{db: gdb, zone: zone, publicURL: link, analysis: rpc}
+	w := &worker{db: opened.ORM, zone: zone, publicURL: link, analysis: rpc}
 	var wg sync.WaitGroup
 	for _, q := range []queue{pushes, publications, discordPushes} {
 		wg.Add(1)

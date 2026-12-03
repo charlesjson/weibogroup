@@ -1,3 +1,4 @@
+import { closeRedis } from './utils/close-redis.js';
 import { createClient, type RedisClientType } from 'redis';
 import type { AppConfig } from './config.js';
 import type { GroupUpdateEvent, HistoryJobUpdateEvent, AccountStatusEvent, RealtimeEvent } from './types.js';
@@ -99,7 +100,7 @@ export async function createEventPublisher(
     },
     async close(): Promise<void> {
       closing = true;
-      if (client.isOpen) await client.quit().catch(() => undefined);
+      await closeRedis(client);
     },
   };
 }
@@ -147,7 +148,7 @@ export async function createEventSubscriber(
       available: true,
       async close(): Promise<void> {
         closing = true;
-        if (client.isOpen) await client.quit().catch(() => undefined);
+        await closeRedis(client);
       },
     };
   } catch (error: unknown) {

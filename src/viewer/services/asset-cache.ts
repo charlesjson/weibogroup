@@ -1,3 +1,4 @@
+import { closeRedis } from '../../utils/close-redis.js';
 import { createClient, type RedisClientType } from 'redis';
 import type { ChatDatabase } from '../../db/index.js';
 import type { CachedAsset } from '../../db/types.js';
@@ -139,7 +140,7 @@ export async function createAssetCache(
     },
 
     async close(): Promise<void> {
-      if (redis?.isOpen) await redis.quit().catch(() => undefined);
+      await closeRedis(redis);
     },
   };
 }

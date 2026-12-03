@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 	_ "time/tzdata"
-	migrations "weibogroup/drizzle-pg"
+	"weibogroup/internal/archive"
 	"weibogroup/internal/models"
 	"weibogroup/internal/workerconfig"
 	pb "weibogroup/rpc"
@@ -206,27 +206,14 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	db, err := workerconfig.OpenDB(cfg.DatabaseURL, "analysis-worker")
+	opened, err := archive.Open(ctx, cfg.DatabaseURL, "analysis-worker", func(error) {})
 	if err != nil {
 		return err
 	}
+	db, gdb := opened.SQL, opened.ORM
 	defer db.Close()
-	for {
-		if err = migrations.Apply(ctx, db); err == nil {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(2 * time.Second):
-		}
-	}
 	if err = env.LLM.seed(ctx, db); err != nil {
 		return errors.New("cannot initialize model settings")
-	}
-	gdb, err := workerconfig.OpenGorm(db)
-	if err != nil {
-		return err
 	}
 	w := worker{
 		db:       db,

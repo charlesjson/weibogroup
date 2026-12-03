@@ -23,7 +23,7 @@ type record struct {
 	Quote                   object
 }
 
-const idKey = `(CASE WHEN m.message_id<>'' AND translate(m.message_id,'0123456789','')='' THEN '0:'||lpad(length(coalesce(nullif(ltrim(m.message_id,'0'),''),'0'))::text,10,'0')||':'||coalesce(nullif(ltrim(m.message_id,'0'),''),'0') ELSE '1:'||m.message_id END)`
+const idKey = models.MessageIDOrder
 
 func orderBy(desc bool) string {
 	d := " ASC"

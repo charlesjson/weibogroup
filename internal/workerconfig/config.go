@@ -16,17 +16,22 @@ import (
 )
 
 type Config struct {
-	DatabaseURL   string `yaml:"databaseUrl"`
-	PublicBaseURL string `yaml:"publicBaseUrl"`
-	WebPort       int    `yaml:"webPort"`
-	Timezone      string `yaml:"timezone"`
+	DatabaseURL   string `yaml:"databaseUrl" json:"databaseUrl"`
+	PublicBaseURL string `yaml:"publicBaseUrl" json:"publicBaseUrl"`
+	WebPort       int    `yaml:"webPort" json:"webPort"`
+	Timezone      string `yaml:"timezone" json:"timezone"`
 }
+
+var configPaths = [...]string{"config/config.yaml", "config.yaml"}
+
+const defaultDatabaseURL = "postgres://postgres:postgres@localhost:5432/weibogroup"
+const defaultTimezone = "Asia/Shanghai"
 
 func Load(lazyFlag string) (Config, error) {
 	cfg := Config{}
 	path := os.Getenv("WEIBO_CHAT_CONFIG")
 	if path == "" && os.Getenv("WEIBO_CHAT_DB_URL") == "" {
-		for _, candidate := range []string{"config/config.yaml", "config.yaml"} {
+		for _, candidate := range configPaths {
 			if _, err := os.Stat(candidate); err == nil {
 				path = candidate
 				break
@@ -58,11 +63,11 @@ func Load(lazyFlag string) (Config, error) {
 		if path == "" {
 			return cfg, errors.New("set WEIBO_CHAT_CONFIG or WEIBO_CHAT_DB_URL")
 		}
-		cfg.DatabaseURL = "postgres://postgres:postgres@localhost:5432/weibogroup"
+		cfg.DatabaseURL = defaultDatabaseURL
 	}
 	cfg.Timezone = strings.TrimSpace(cfg.Timezone)
 	if cfg.Timezone == "" {
-		cfg.Timezone = "Asia/Shanghai"
+		cfg.Timezone = defaultTimezone
 	}
 	return cfg, nil
 }

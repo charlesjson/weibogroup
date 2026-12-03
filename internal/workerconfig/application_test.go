@@ -1,0 +1,66 @@
+package workerconfig
+
+import (
+	"os"
+	"testing"
+)
+
+func TestApplicationConfig(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, k := range []string{"WEIBO_CHAT_CONFIG", "WEIBO_CHAT_DB_URL", "WEIBO_PROFILES_DIR", "WEIBOGROUP_PUBLIC_BASE_URL"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("LLM_PROTOCOL", "responses")
+	t.Setenv("REGISTRATION_ENABLED", "true")
+	if err := os.Mkdir("config", 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(name, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("config.yaml", "webPort: 9001")
+	write("config/config.yaml", "webPort: 9002\ntimezone: UTC\nredisChannel: archive\nredisConnectTimeoutMs: 1200\n")
+	c, err := LoadApplication("missing.yaml")
+	if err != nil || c.WebPort != 9002 || c.Timezone != "UTC" || c.RedisChannel != "archive" || c.RedisConnectTimeoutMS != 1200 || c.RealtimeConnectTimeoutMS != 30000 || c.DatabaseURL != defaultDatabaseURL || !c.RegistrationEnabled || c.PublicBaseURL != "http://localhost:9002/" {
+		t.Fatalf("fallback: %+v %v", c, err)
+	}
+	t.Setenv("WEIBO_CHAT_CONFIG", "config.yaml")
+	write("fixture.json", `{"webPort":9003,"profilesRootDir":"file-profiles","captureDir":"relative-captures","databaseUrl":"postgres://file/fixture","redisUrl":"redis://file:6379","registrationEnabled":true}`)
+	t.Setenv("WEIBO_CHAT_DB_URL", "postgres://env/fixture")
+	t.Setenv("WEIBO_PROFILES_DIR", "env-profiles")
+	t.Setenv("REGISTRATION_ENABLED", "0")
+	t.Setenv("WEIBOGROUP_PUBLIC_BASE_URL", "https://archive.invalid/path")
+	t.Setenv("REDIS_URL", "redis://ignored:6380")
+	c, err = LoadApplication("fixture.json")
+	if err != nil || c.WebPort != 9003 || c.Timezone != "Asia/Shanghai" || c.ProfilesRootDir != "env-profiles" || c.CaptureDir != "relative-captures" || c.DatabaseURL != "postgres://env/fixture" || c.RegistrationEnabled || c.RedisURL != "redis://file:6379" || c.RedisChannel != DefaultRedisChannel || c.PublicBaseURL != "https://archive.invalid/path/" {
+		t.Fatalf("explicit: %+v %v", c, err)
+	}
+	t.Setenv("REGISTRATION_ENABLED", "maybe")
+	if _, err = LoadApplication(""); err == nil {
+		t.Fatal("invalid registration accepted")
+	}
+}
+
+func TestWorkerConfigRemainsIndependent(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("WEIBO_CHAT_CONFIG", "config.yaml")
+	t.Setenv("WEIBO_CHAT_DB_URL", "postgres://env/worker")
+	t.Setenv("WEIBOGROUP_LAZYCAT_MATCHER", "")
+	if err := os.WriteFile("config.yaml", []byte("databaseUrl: postgres://file/worker\ntimezone: UTC"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load("WEIBOGROUP_LAZYCAT_MATCHER")
+	if err != nil || c.DatabaseURL != "postgres://file/worker" || c.Timezone != "UTC" {
+		t.Fatalf("worker file: %+v %v", c, err)
+	}
+	t.Setenv("WEIBOGROUP_LAZYCAT_MATCHER", "1")
+	t.Setenv("PGHOST", "fixture")
+	t.Setenv("PGPASSWORD", "local")
+	c, err = Load("WEIBOGROUP_LAZYCAT_MATCHER")
+	if err != nil || c.DatabaseURL != "postgresql://postgres:local@fixture:5432/weibogroup" {
+		t.Fatalf("worker LazyCat: %+v %v", c, err)
+	}
+}

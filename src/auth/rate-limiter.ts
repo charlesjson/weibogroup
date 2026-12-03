@@ -1,3 +1,4 @@
+import { closeRedis } from '../utils/close-redis.js';
 import { createHash } from 'node:crypto';
 import { createClient, type RedisClientType } from 'redis';
 
@@ -33,7 +34,7 @@ class RedisAuthRateLimiter implements AuthRateLimiter {
   }
 
   async close(): Promise<void> {
-    if (this.client.isOpen) await this.client.quit().catch(() => undefined);
+    await closeRedis(this.client);
   }
 }
 

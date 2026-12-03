@@ -50,8 +50,8 @@ function createDb(pool: Pool): NodePgDatabase<typeof schema> {
   return drizzle(pool, { schema });
 }
 
-async function getCurrentSchema(pool: Pool): Promise<string> {
-  const result = await pool.query<{ current_schema: string }>('select current_schema()');
+async function getCurrentSchema(client: PoolClient): Promise<string> {
+  const result = await client.query<{ current_schema: string }>('select current_schema()');
   return result.rows[0]?.current_schema || 'public';
 }
 
@@ -130,8 +130,14 @@ export class ChatDatabase {
 
   static async open(connection: string | Pool): Promise<ChatDatabase> {
     const db: ChatDatabase = new ChatDatabase(connection);
-    await db.migrate();
-    return db;
+    try {
+      await db.migrate();
+      return db;
+    } catch (error) {
+      // Failure gives the caller no handle to an internally created pool.
+      if (typeof connection === 'string') await db.close();
+      throw error;
+    }
   }
 
   /**
@@ -144,7 +150,6 @@ export class ChatDatabase {
    * per-schema test databases to skip required setup.
    */
   private async migrate(): Promise<void> {
-    const migrationsSchema: string = await getCurrentSchema(this.pool);
     // All four services run migrations on startup and Compose starts them
     // concurrently (F6). Serialize behind a session-level advisory lock held on
     // one dedicated connection: the first process migrates, the rest wait and
@@ -153,6 +158,7 @@ export class ChatDatabase {
     const client: PoolClient = await this.pool.connect();
     try {
       await client.query('select pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
+      const migrationsSchema = await getCurrentSchema(client);
       // Use the connection holding the lock. Requesting another pool slot here
       // deadlocks startup when max=1 (and needlessly consumes two otherwise).
       await migrate(drizzle(client, { schema }), {
@@ -160,8 +166,12 @@ export class ChatDatabase {
         migrationsSchema,
       });
     } finally {
-      await client.query('select pg_advisory_unlock($1)', [MIGRATION_LOCK_KEY]).catch(() => undefined);
-      client.release();
+      // An unconfirmed unlock must not return a possibly locked session to the pool.
+      const discard = await client.query('select pg_advisory_unlock($1)', [MIGRATION_LOCK_KEY]).then(
+        () => false,
+        () => true,
+      );
+      client.release(discard);
     }
   }
 
