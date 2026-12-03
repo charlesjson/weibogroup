@@ -180,6 +180,17 @@ test(
                 )
               ).rows[0].count,
             );
+          // These routes consume usernames; revoke-sessions consumes only the target ID.
+          for (const invalidName of [
+            await req('/api/auth/register', 'POST', { username: 'bad name', password: pw }),
+            await req(
+              '/api/admin/application-users/' + ordinary.id,
+              'PATCH',
+              { username: 'bad name' },
+              adminCookie,
+            ),
+          ])
+            assert.equal(check(invalidName, 400).code, 'INVALID_USERNAME');
           const beforeRevoke = await active();
           assert.ok(beforeRevoke > 0);
           const broken = await fetch(v.base + revoke, {
@@ -190,9 +201,20 @@ test(
           assert.equal(broken.status, 400);
           assert.equal((await broken.json()).code, 'FST_ERR_CTP_INVALID_JSON_BODY');
           assert.equal(await active(), beforeRevoke);
+          check(await req('/api/auth/me', 'GET', undefined, keep), 200);
           check(await req(revoke, 'POST', { username: '', extra: true }, adminCookie), 200);
           assert.equal(await active(), 0);
           check(await req('/api/auth/me', 'GET', undefined, keep), 401);
+          check(await req('/api/auth/me', 'GET', undefined, adminCookie), 200);
+          const again = await req('/api/auth/login', 'POST', {
+            username: ordinary.username,
+            password: newPass,
+          });
+          check(again, 200);
+          assert.equal(await active(), 1);
+          check(await req(revoke, 'POST', undefined, adminCookie), 200);
+          assert.equal(await active(), 0);
+          check(await req('/api/auth/me', 'GET', undefined, { cookie: cookie(again) }), 401);
           const reset = password();
           check(
             await req(

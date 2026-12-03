@@ -195,6 +195,17 @@ test(
             );
             mkdirSync(path);
             writeFileSync(join(path, 'data'), 'original bytes');
+            const seedMessages = async (mids: string[], content: string) => {
+              await p.query("insert into groups(account_id,group_id,name,updated_at) values($1,'7',$2,1)", [
+                id,
+                content,
+              ]);
+              await p.query(
+                "insert into messages(account_id,group_id,message_id,message_time,content,raw_json,inserted_at,updated_at) select $1,'7',mid,1,$2,'{}',1,1 from unnest($3::text[]) mid",
+                [id, content, mids],
+              );
+            };
+            await seedMessages(['9007199254740992', '9007199254740993'], 'original');
             check(await req(route + '/archive', 'POST'), 200);
             gate.arm('committed');
             const late = req(route, 'DELETE');
@@ -228,6 +239,7 @@ test(
               );
               mkdirSync(path);
               writeFileSync(join(path, 'data'), 'replacement bytes');
+              await seedMessages(['9007199254740994'], 'replacement');
               check(await request(peer.base, route + '/archive', 'POST', undefined, h), 200);
             } finally {
               await peer.stop();
@@ -253,6 +265,27 @@ test(
               );
               assert.equal(replay.result.accountId, id);
               assert.equal(replay.profileRemoved, true);
+              assert.deepEqual(replay.result.deleted, {
+                ruleHits: 0,
+                alertEvents: 0,
+                assets: 0,
+                messages: 2,
+                members: 0,
+                historyJobs: 0,
+                crawlSessions: 0,
+                crawlCommands: 0,
+                users: 0,
+                groups: 1,
+              });
+              assert.deepEqual(
+                (
+                  await p.query(
+                    'select m.message_id,m.content,g.name from messages m join groups g using(account_id,group_id) where m.account_id=$1',
+                    [id],
+                  )
+                ).rows,
+                [{ message_id: '9007199254740994', content: 'replacement', name: 'replacement' }],
+              );
               assert.deepEqual(await snapshot(), before);
               assert.equal(readFileSync(join(path, 'data'), 'utf8'), 'replacement bytes');
             }
