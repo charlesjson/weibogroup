@@ -63,7 +63,7 @@ type Bus struct {
 // New does not require Redis to be online at startup. With no redisUrl,
 // publishing is disabled and group observers use only their PG reconciliation.
 func New(cfg workerconfig.Application) (*Bus, error) {
-	b := &Bus{channel: cfg.RedisChannel, timeout: time.Duration(cfg.RedisConnectTimeoutMS) * time.Millisecond}
+	b := &Bus{channel: cfg.RedisChannel, timeout: time.Duration(cfg.RedisConnectTimeoutMS * float64(time.Millisecond))}
 	if cfg.RedisURL == "" {
 		return b, nil
 	}
@@ -106,6 +106,9 @@ func (b *Bus) Publish(ctx context.Context, event Event) error {
 
 type Subscription struct {
 	Events <-chan Event
+	// Ready signals a confirmed initial subscription or re-subscription. Multiple
+	// confirmations can coalesce; consumers should read the current PG state.
+	Ready  <-chan struct{}
 	cancel context.CancelFunc
 	done   <-chan struct{}
 }
@@ -133,20 +136,36 @@ func (b *Bus) Subscribe(ctx context.Context) (*Subscription, error) {
 	}
 	lifetime, stop := context.WithCancel(ctx)
 	events := make(chan Event)
+	ready := make(chan struct{}, 1)
+	ready <- struct{}{}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer close(events)
+		defer close(ready)
 		defer sub.Close()
 		defer stop()
-		messages := sub.Channel()
+		messages := sub.ChannelWithSubscriptions()
 		for {
 			select {
 			case <-lifetime.Done():
 				return
-			case msg, ok := <-messages:
+			case item, ok := <-messages:
 				if !ok {
 					return
+				}
+				if ack, ok := item.(*redis.Subscription); ok {
+					if ack.Kind == "subscribe" && ack.Channel == b.channel {
+						select {
+						case ready <- struct{}{}:
+						default:
+						}
+					}
+					continue
+				}
+				msg, ok := item.(*redis.Message)
+				if !ok {
+					continue
 				}
 				var e Event
 				if msg.Channel != b.channel || json.Unmarshal([]byte(msg.Payload), &e) != nil || !e.valid() {
@@ -160,5 +179,5 @@ func (b *Bus) Subscribe(ctx context.Context) (*Subscription, error) {
 			}
 		}
 	}()
-	return &Subscription{Events: events, cancel: stop, done: done}, nil
+	return &Subscription{Events: events, Ready: ready, cancel: stop, done: done}, nil
 }

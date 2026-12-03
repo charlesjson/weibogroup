@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	_ "github.com/lib/pq"
 	"net"
 	"net/url"
 	"os"
@@ -12,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lib/pq"
 	"gopkg.in/yaml.v3"
 )
 
@@ -100,6 +100,10 @@ func Wait(ctx context.Context, lazyFlag string) error {
 }
 
 func OpenDB(dsn, service string) (*sql.DB, error) {
+	return openPool(dsn, service, nil)
+}
+
+func openPool(dsn, service string, dialer pq.Dialer) (*sql.DB, error) {
 	u, err := url.Parse(dsn)
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
 		return nil, errors.New("invalid database configuration")
@@ -112,10 +116,14 @@ func OpenDB(dsn, service string) (*sql.DB, error) {
 		params.Set("application_name", "weibogroup-"+service)
 	}
 	u.RawQuery = params.Encode()
-	db, err := sql.Open("postgres", u.String())
+	connector, err := pq.NewConnector(u.String())
 	if err != nil {
 		return nil, errors.New("invalid PostgreSQL settings")
 	}
+	if dialer != nil {
+		connector.Dialer(dialer)
+	}
+	db := sql.OpenDB(connector)
 	maxConn, _ := strconv.Atoi(os.Getenv("PG_POOL_MAX"))
 	if maxConn <= 0 {
 		maxConn = 10

@@ -1,18 +1,15 @@
 package workerconfig
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/url"
+	"io"
 	"os"
-	"strconv"
 	"strings"
-	"time"
-	_ "time/tzdata"
 
-	"golang.org/x/net/idna"
+	whatwg "github.com/nlnwa/whatwg-url/url"
 	"gopkg.in/yaml.v3"
 )
 
@@ -20,20 +17,20 @@ import (
 // Load continues to implement the distinct file/env/LazyCat rules of the three existing workers.
 type Application struct {
 	Config                   `yaml:",inline"`
-	ChatURL                  string `json:"chatUrl" yaml:"chatUrl"`
-	ProfileDir               string `json:"profileDir" yaml:"profileDir"`
-	ProfilesRootDir          string `json:"profilesRootDir" yaml:"profilesRootDir"`
-	CaptureDir               string `json:"captureDir" yaml:"captureDir"`
-	PollIntervalMS           int    `json:"pollIntervalMs" yaml:"pollIntervalMs"`
-	ContactSyncIntervalMS    int    `json:"contactSyncIntervalMs" yaml:"contactSyncIntervalMs"`
-	RealtimeEnabled          bool   `json:"realtimeEnabled" yaml:"realtimeEnabled"`
-	RealtimeConnectTimeoutMS int    `json:"realtimeConnectTimeoutMs" yaml:"realtimeConnectTimeoutMs"`
-	HistoryScrollPages       int    `json:"historyScrollPages" yaml:"historyScrollPages"`
-	QueryCount               int    `json:"queryCount" yaml:"queryCount"`
-	RedisURL                 string `json:"redisUrl,omitempty" yaml:"redisUrl"`
-	RedisChannel             string `json:"redisChannel" yaml:"redisChannel"`
-	RedisConnectTimeoutMS    int    `json:"redisConnectTimeoutMs" yaml:"redisConnectTimeoutMs"`
-	RegistrationEnabled      bool   `json:"registrationEnabled" yaml:"-"`
+	ChatURL                  string  `json:"chatUrl" yaml:"chatUrl"`
+	ProfileDir               string  `json:"profileDir" yaml:"profileDir"`
+	ProfilesRootDir          string  `json:"profilesRootDir" yaml:"profilesRootDir"`
+	CaptureDir               string  `json:"captureDir" yaml:"captureDir"`
+	PollIntervalMS           float64 `json:"pollIntervalMs" yaml:"pollIntervalMs"`
+	ContactSyncIntervalMS    int     `json:"contactSyncIntervalMs" yaml:"contactSyncIntervalMs"`
+	RealtimeEnabled          bool    `json:"realtimeEnabled" yaml:"realtimeEnabled"`
+	RealtimeConnectTimeoutMS float64 `json:"realtimeConnectTimeoutMs" yaml:"realtimeConnectTimeoutMs"`
+	HistoryScrollPages       float64 `json:"historyScrollPages" yaml:"historyScrollPages"`
+	QueryCount               int     `json:"queryCount" yaml:"queryCount"`
+	RedisURL                 string  `json:"redisUrl,omitempty" yaml:"redisUrl"`
+	RedisChannel             string  `json:"redisChannel" yaml:"redisChannel"`
+	RedisConnectTimeoutMS    float64 `json:"redisConnectTimeoutMs" yaml:"redisConnectTimeoutMs"`
+	RegistrationEnabled      bool    `json:"registrationEnabled" yaml:"-"`
 }
 
 const DefaultRedisChannel = "weibogroup:group-updates"
@@ -62,46 +59,44 @@ func LoadApplication(path string) (Application, error) {
 		RedisConnectTimeoutMS:    2000,
 		RegistrationEnabled:      true,
 	}
-	var raw struct {
-		Application  `yaml:",inline"`
-		Registration any `json:"registrationEnabled" yaml:"registrationEnabled"`
-		Accounts     any `json:"accounts" yaml:"accounts"`
-		TargetGroups any `json:"targetGroups" yaml:"targetGroups"`
-		LLM          struct {
-			Protocol string `json:"protocol" yaml:"protocol"`
-		} `json:"llm" yaml:"llm"`
+	doc, err := applicationDocument(firstNonempty(path, os.Getenv("WEIBO_CHAT_CONFIG")))
+	if err != nil {
+		return cfg, err
 	}
-	raw.Application = cfg
-	found := false
-	for _, name := range append([]string{firstNonempty(path, os.Getenv("WEIBO_CHAT_CONFIG"))}, configPaths[:]...) {
-		if name == "" {
-			continue
-		}
-		data, err := os.ReadFile(name)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return cfg, fmt.Errorf("read config: %w", err)
-		}
-		if strings.HasSuffix(name, ".json") {
-			err = json.Unmarshal(data, &raw)
-		} else {
-			err = yaml.Unmarshal(data, &raw)
-		}
-		if err != nil {
-			return cfg, errors.New("invalid application configuration")
-		}
-		found = true
-		break
+	// Decode only exact, published keys. encoding/json's struct lookup folds
+	// case; go-yaml's direct int decoding silently truncates fractions.
+	fields := map[string]any{
+		"databaseUrl":              &cfg.DatabaseURL,
+		"timezone":                 &cfg.Timezone,
+		"webPort":                  &cfg.WebPort,
+		"publicBaseUrl":            &cfg.PublicBaseURL,
+		"chatUrl":                  &cfg.ChatURL,
+		"profileDir":               &cfg.ProfileDir,
+		"profilesRootDir":          &cfg.ProfilesRootDir,
+		"captureDir":               &cfg.CaptureDir,
+		"pollIntervalMs":           &cfg.PollIntervalMS,
+		"contactSyncIntervalMs":    &cfg.ContactSyncIntervalMS,
+		"realtimeEnabled":          &cfg.RealtimeEnabled,
+		"realtimeConnectTimeoutMs": &cfg.RealtimeConnectTimeoutMS,
+		"historyScrollPages":       &cfg.HistoryScrollPages,
+		"queryCount":               &cfg.QueryCount,
+		"redisUrl":                 &cfg.RedisURL,
+		"redisChannel":             &cfg.RedisChannel,
+		"redisConnectTimeoutMs":    &cfg.RedisConnectTimeoutMS,
 	}
-	if !found {
-		return cfg, errors.New("no application config file found")
+	for key, target := range fields {
+		if value := doc[key]; value != nil {
+			data, err := json.Marshal(value)
+			if err != nil || json.Unmarshal(data, target) != nil {
+				return cfg, fmt.Errorf("invalid %s", key)
+			}
+		}
 	}
-	if raw.Accounts != nil || raw.TargetGroups != nil {
+	if doc["accounts"] != nil || doc["targetGroups"] != nil {
 		return cfg, errors.New("static accounts/targetGroups config is no longer supported")
 	}
-	protocol := raw.LLM.Protocol
+	llm, _ := doc["llm"].(map[string]any)
+	protocol, _ := llm["protocol"].(string)
 	if v, ok := os.LookupEnv("LLM_PROTOCOL"); ok {
 		protocol = v
 	}
@@ -110,24 +105,22 @@ func LoadApplication(path string) (Application, error) {
 	default:
 		return cfg, errors.New("LLM_PROTOCOL or llm.protocol must specify a supported protocol")
 	}
-	cfg = raw.Application
 	cfg.DatabaseURL = firstNonempty(os.Getenv("WEIBO_CHAT_DB_URL"), cfg.DatabaseURL, defaultDatabaseURL)
 	cfg.Timezone = firstNonempty(strings.TrimSpace(cfg.Timezone), defaultTimezone)
-	if _, err := time.LoadLocation(cfg.Timezone); err != nil || cfg.Timezone == "Local" {
+	if _, err := cfg.Location(); err != nil {
 		return cfg, errors.New("invalid timezone")
 	}
 	cfg.ProfilesRootDir = firstNonempty(os.Getenv("WEIBO_PROFILES_DIR"), strings.TrimSpace(cfg.ProfilesRootDir), "profiles")
 	cfg.ProfileDir = firstNonempty(cfg.ProfileDir, ".weibo-profile")
 	cfg.CaptureDir = firstNonempty(cfg.CaptureDir, "captures")
 	cfg.ChatURL = firstNonempty(cfg.ChatURL, "https://api.weibo.com/chat#/chat")
-	if u, err := url.Parse(cfg.ChatURL); err != nil || !u.IsAbs() {
+	if _, err := whatwg.Parse(cfg.ChatURL); err != nil {
 		return cfg, errors.New("invalid chatUrl")
 	}
 	if cfg.WebPort < 1 || cfg.WebPort > 65535 {
 		return cfg, errors.New("invalid webPort")
 	}
 	public := firstNonempty(os.Getenv("WEIBOGROUP_PUBLIC_BASE_URL"), cfg.PublicBaseURL, fmt.Sprintf("http://localhost:%d", cfg.WebPort))
-	var err error
 	cfg.PublicBaseURL, err = normalizePublicURL(public)
 	if err != nil {
 		return cfg, err
@@ -138,7 +131,7 @@ func LoadApplication(path string) (Application, error) {
 	if strings.TrimSpace(cfg.RedisChannel) == "" {
 		cfg.RedisChannel = DefaultRedisChannel
 	}
-	registration := raw.Registration
+	registration := doc["registrationEnabled"]
 	if v, ok := os.LookupEnv("REGISTRATION_ENABLED"); ok {
 		registration = v
 	}
@@ -159,41 +152,46 @@ func LoadApplication(path string) (Application, error) {
 	return cfg, nil
 }
 
+func applicationDocument(explicit string) (map[string]any, error) {
+	for _, name := range append([]string{explicit}, configPaths[:]...) {
+		if name == "" {
+			continue
+		}
+		data, err := os.ReadFile(name)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read config: %w", err)
+		}
+		var doc map[string]any
+		if strings.HasSuffix(name, ".json") {
+			err = json.Unmarshal(data, &doc)
+		} else {
+			dec := yaml.NewDecoder(bytes.NewReader(data))
+			err = dec.Decode(&doc)
+			if err == nil {
+				var extra yaml.Node
+				if dec.Decode(&extra) != io.EOF {
+					return nil, errors.New("expected one YAML document")
+				}
+			}
+		}
+		if err != nil || doc == nil {
+			return nil, errors.New("invalid application configuration")
+		}
+		return doc, nil
+	}
+	return nil, errors.New("no application config file found")
+}
+
 func normalizePublicURL(value string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(value))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	u, err := whatwg.Parse(strings.TrimSpace(value))
+	if err != nil || (u.Scheme() != "http" && u.Scheme() != "https") || u.Username() != "" || u.Password() != "" || u.Search() != "" || u.Hash() != "" {
 		return "", errors.New("invalid publicBaseUrl")
 	}
-	host := strings.ToLower(u.Hostname())
-	if !strings.Contains(host, ":") {
-		host, err = idna.Lookup.ToASCII(host)
-		if err != nil {
-			return "", errors.New("invalid publicBaseUrl host")
-		}
+	if path := u.Pathname(); !strings.HasSuffix(path, "/") {
+		u.SetPathname(path + "/")
 	}
-	port := u.Port()
-	if port != "" {
-		number, err := strconv.ParseUint(port, 10, 16)
-		if err != nil {
-			return "", errors.New("invalid publicBaseUrl port")
-		}
-		port = strconv.FormatUint(number, 10)
-	}
-	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
-		port = ""
-	}
-	if port != "" {
-		u.Host = net.JoinHostPort(host, port)
-	} else if strings.Contains(host, ":") {
-		u.Host = "[" + host + "]"
-	} else {
-		u.Host = host
-	}
-	escaped := u.EscapedPath()
-	if !strings.HasSuffix(escaped, "/") {
-		escaped += "/"
-	}
-	u.Path, _ = url.PathUnescape(escaped)
-	u.RawPath = escaped
-	return u.ResolveReference(&url.URL{Path: u.Path, RawPath: u.RawPath}).String(), nil
+	return u.Href(false), nil
 }

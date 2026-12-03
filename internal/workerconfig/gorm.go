@@ -15,6 +15,7 @@ func OpenGorm(sqlDB *sql.DB) (*gorm.DB, error) {
 		Conn:                 sqlDB,
 		PreferSimpleProtocol: true,
 	}), &gorm.Config{
+		DisableAutomaticPing:   true, // archive startup has already committed on this pool.
 		SkipDefaultTransaction: true,
 		Logger:                 logger.Default.LogMode(logger.Silent),
 	})

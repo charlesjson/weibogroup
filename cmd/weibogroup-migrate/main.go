@@ -23,7 +23,11 @@ func run(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	return db.SQL.Close()
+	err = db.SQL.Close()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 func main() {

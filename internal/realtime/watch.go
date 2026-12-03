@@ -22,7 +22,7 @@ func (b *Bus) WatchGroup(ctx context.Context, db *gorm.DB, owner, account, group
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			b.followHints(subctx, account, group, interval, wake)
+			b.followHints(subctx, account, group, wake)
 		}()
 		defer func() { cancel(); <-done }()
 	}
@@ -50,7 +50,7 @@ func (b *Bus) WatchGroup(ctx context.Context, db *gorm.DB, owner, account, group
 	}
 }
 
-func (b *Bus) followHints(ctx context.Context, account, group string, retry time.Duration, wake chan<- struct{}) {
+func (b *Bus) followHints(ctx context.Context, account, group string, wake chan<- struct{}) {
 	notify := func() {
 		select {
 		case wake <- struct{}{}:
@@ -60,10 +60,23 @@ func (b *Bus) followHints(ctx context.Context, account, group string, retry time
 	for ctx.Err() == nil {
 		sub, err := b.Subscribe(ctx)
 		if err == nil {
-			notify() // Re-read after the first subscription handshake.
-			for e := range sub.Events {
-				if e.Type == GroupUpdated && e.AccountID == account && e.GroupID == group {
+			events, ready := sub.Events, sub.Ready
+			for events != nil {
+				select {
+				case _, ok := <-ready:
+					if !ok {
+						ready = nil
+						continue
+					}
 					notify()
+				case e, ok := <-events:
+					if !ok {
+						events = nil
+						continue
+					}
+					if e.Type == GroupUpdated && e.AccountID == account && e.GroupID == group {
+						notify()
+					}
 				}
 			}
 			sub.Close()
@@ -71,7 +84,7 @@ func (b *Bus) followHints(ctx context.Context, account, group string, retry time
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(retry):
+		case <-time.After(time.Second):
 		}
 	}
 }
