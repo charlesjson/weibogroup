@@ -51,6 +51,13 @@ test('released and Go readers agree on cursor casing, asset types, search execut
   values('own','shared',$1,100,13,'Reader','two words',$2,1,1)`,
         [String(i + 1), raw],
       );
+    await pool.query(
+      "insert into users(account_id,uid,screen_name,raw_json,updated_at) values('own','u','星辰','{}',1),('first','u','Another','{}',1)",
+    );
+    await pool.query("update messages set sender_uid='u' where account_id='own' and message_id='1'");
+    await pool.query(
+      "insert into messages(account_id,group_id,message_id,message_time,sender_uid,content,raw_json,inserted_at,updated_at) values('first','shared','5',100,'u','literal%_value','{}',1,1)",
+    );
     for (const [key, kind, json] of [
       ['unsafe', 'forward', '{"forward":{"mid":9007199254740993,"text":"note"}}'],
       ['safe', 'forward', '{"forward":{"mid":9007199254740991,"text":"note"}}'],
@@ -114,6 +121,24 @@ test('released and Go readers agree on cursor casing, asset types, search execut
         );
       }
     });
+    await t.test(
+      'two-codepoint sender, profile and escaped wildcard matches stay inside their account scope',
+      async () => {
+        for (const [scope, q, ids] of [
+          ['', '星辰', ['1']],
+          ['', '%_', ['5']],
+          ['accountId=own&', 'from:星辰', ['1']],
+          ['accountId=own&', 'NOT from:星辰', ['2', '3', '4']],
+          ['accountId=first&', '星辰', []],
+        ] as const) {
+          const page = await pair('/api/v1/messages?' + scope + 'order=asc&q=' + encodeURIComponent(q));
+          assert.deepEqual(
+            page.messages.map((m: any) => m.messageId),
+            ids,
+          );
+        }
+      },
+    );
     const assets = async (type: string, keys: string[]) =>
       (
         await pair('/api/v1/assets/batch', 200, {
@@ -182,15 +207,25 @@ test('released and Go readers agree on cursor casing, asset types, search execut
           const next = await pair(path + '&cursor=' + page.nextCursor);
           assert.equal(next.search.fallbackReason, 'cursor_pinned_lexical');
         }
+        const all = await pair(
+          '/api/v1/messages?accountId=own&groupId=shared&sort=relevance&searchMode=hybrid&q=from:Reader',
+        );
+        assert.equal(all.messages.length, 4);
+        assert.equal(all.nextCursor, null);
+        assert.equal(all.search.fallbackReason, 'no_semantic_terms');
         const plain = '/api/v1/messages?accountId=own&sort=relevance&searchMode=hybrid&q=words';
         assert.equal((await call(go.base, plain, token)).status, 503);
       },
     );
     await t.test('batch inputs use the parsed media type', async () => {
-      for (const [type, status] of [
+      for (const [type, status, input] of [
         ['Application/JSON; charset=utf-8', 200],
         ['APPLICATION/JSON; CHARSET="UTF-8"; profile="example"', 200],
         ['application/json; x=test', 200],
+        ['application/json; unrecognized', 200],
+        ['application/json', 400, ''],
+        ['application/json', 400, '{'],
+        ['application/json', 400, 'true'],
         ['application/json-extra', 415],
         ['application/problem+json', 415],
         ['text/plain; charset=utf-8', 400],
@@ -200,7 +235,7 @@ test('released and Go readers agree on cursor casing, asset types, search execut
             const res = await fetch(v.base + '/api/v1/users/batch', {
               method: 'POST',
               headers: { ...token, 'content-type': type },
-              body: '{"uids":["own"]}',
+              body: input ?? '{"uids":["own"]}',
             });
             return { status: res.status, body: await res.json() };
           }),

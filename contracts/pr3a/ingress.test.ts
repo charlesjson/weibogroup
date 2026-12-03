@@ -23,7 +23,9 @@ test('one confirmed client hop reaches legacy login auditing and Redis rate acco
   let target = ts.base;
   // Same topology as nginx.conf: append the downstream socket's address and
   // overwrite the forwarded host/protocol. The Go listener pins this TCP peer.
-  const ingressIP = '127.0.0.4';
+  const run = randomBytes(2);
+  const prefix = '127.' + run[0] + '.' + run[1] + '.';
+  const ingressIP = prefix + '4';
   const server = http.createServer((incoming, outgoing) => {
     const headers = {
       ...incoming.headers,
@@ -49,8 +51,7 @@ test('one confirmed client hop reaches legacy login auditing and Redis rate acco
   const address = server.address();
   assert.ok(address && typeof address === 'object');
   const gateway = 'http://127.0.0.1:' + address.port;
-  const run = randomBytes(2);
-  const hosts = [2, 3].map((n) => '127.' + run[0] + '.' + run[1] + '.' + n);
+  const hosts = [prefix + '2', prefix + '3'];
   const key = (ip: string) =>
     'weibogroup:auth-limit:' +
     createHash('sha256')
@@ -101,6 +102,9 @@ test('one confirmed client hop reaches legacy login auditing and Redis rate acco
         for (const ip of hosts) {
           await login(gateway, ip, 'pr3a-' + mode + '-' + ip, mode === 'untrusted' ? ingressIP : ip);
         }
+        t.diagnostic(
+          mode + ' socket clients ' + hosts.join(', ') + '; audit and Redis login:ip counters matched',
+        );
         // A connection straight to the Go listener still uses its actual socket address.
         if (mode === 'legacy') await login(target, hosts[0], 'pr3a-direct-client-' + hosts[0], hosts[0]);
       } finally {

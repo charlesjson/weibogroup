@@ -224,11 +224,9 @@ func shortCandidates(a atom, account, pattern, term string, b *bindings) string 
 	profiles += " and strpos(p.screen_name," + term + ")>0"
 	named := "m.sender_uid=any(array(" + profiles + "))"
 	historical := "(weibogroup_text_bigrams(m.sender_name)||weibogroup_text_bigrams(m.sender_uid)) @> array[" + term + "]::text[]"
-	sender := "(" + historical + " or " + named + ")"
-	if account == "" {
-		sender = "(" + sender + " and (" + historical + " or u.screen_name like " + pattern + "))"
-	}
-
+	// The bigram indexes supply candidates; keep the same literal tests for
+	// both historical and profile names, including within a negated expression.
+	sender := "((" + historical + " or " + named + ") and (m.sender_name like " + pattern + " or m.sender_uid like " + pattern + " or u.screen_name like " + pattern + "))"
 	if a.kind == "sender" {
 		return sender
 	}

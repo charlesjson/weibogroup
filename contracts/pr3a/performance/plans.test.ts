@@ -3,9 +3,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Pool } from 'pg';
-import { database, sandbox, testUrl, until } from '../pr2/support';
-import { start, oldTree, freePort } from './process';
-import { call, issue } from './http';
+import { database, sandbox, testUrl, until } from '../../pr2/support';
+import { start, oldTree, freePort } from '../process';
+import { call, issue } from '../http';
 
 type Node = {
   'Node Type': string;
