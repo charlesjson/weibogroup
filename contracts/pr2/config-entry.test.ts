@@ -154,6 +154,8 @@ test(
                 )
               ).rows;
             const before = await sessions();
+            // The released Viewer validates this numeric string only in listen(), after migrating.
+            const openedA = valid || (name === 'fractional-listener' && runtime === 'ts');
             const proc: ReturnType<typeof child> =
               runtime === 'ts'
                 ? child(
@@ -193,7 +195,7 @@ test(
               const result = await proc.done;
               assert.equal(result.code, valid ? 0 : 1, name + ': ' + result.stderr + ' ' + result.stdout);
               const after = await sessions();
-              if (!valid) assert.deepEqual(after, before, 'invalid configuration opened a PG session');
+              if (!openedA) assert.deepEqual(after, before, 'invalid configuration opened a PG session');
               else
                 assert.deepEqual(
                   after.find((row) => row.datname === b.name),
@@ -204,7 +206,7 @@ test(
               proc.proc.kill('SIGKILL');
             }
             for (const [db, expectedRows] of [
-              [a, valid || (name === 'fractional-listener' && runtime === 'ts') ? 89 : 0],
+              [a, openedA ? 89 : 0],
               [b, 0],
             ] as const) {
               const sql = new Pool({ connectionString: db.url, max: 1 });
