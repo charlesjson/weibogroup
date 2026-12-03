@@ -1,8 +1,4 @@
-// ── Shared wire-format types ──────────────────────────────────────────────────
-// These types cross the network boundary (WebSocket / HTTP API), so they are the
-// single source of truth imported by both backend (`src/`) and frontend
-// (`frontend/src/`).  Keep them dependency-free — no imports from db.ts, no
-// Drizzle types, no Node builtins.
+// Wire types emitted by the TypeScript viewer. Client DTOs live in frontend/src/api/wire.ts.
 
 // ── Realtime events (WebSocket broadcast) ─────────────────────────────────────
 

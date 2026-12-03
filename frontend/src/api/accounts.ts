@@ -133,7 +133,7 @@ export async function listUserProfiles(
 }
 
 export function markGroupRead(accountId: string, groupId: string, messageId: string) {
-  return fetchJson<import('@backend/types').GroupReadState>(
+  return fetchJson<import('./wire').GroupReadState>(
     `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/read-position`,
     {
       method: 'POST',

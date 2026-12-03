@@ -1,5 +1,5 @@
 import { expect, test } from 'playwright/test';
-import { parseQuoteContent } from '../../src/weibo/quote-parser';
+import reply from '../../contracts/viewer/nested-reply.json';
 import {
   composeRouteConditions,
   jobSummary,
@@ -281,15 +281,7 @@ test('replying to CADgen keeps the message author distinct from the quoted sende
   );
   expect(details.sender).toBe('CADgen的肉身');
   expect(details.quotedContent).toBe(content);
-  expect(buildReplyContent('最早的还要两年吧，一般18岁上大学', details)).toBe(
-    `「@CADgen的肉身:${content}」${separator}最早的还要两年吧，一般18岁上大学`,
-  );
-  const parsed: ReturnType<typeof parseQuoteContent> = parseQuoteContent(
-    buildReplyContent('最早的还要两年吧，一般18岁上大学', details),
-  );
-  expect(parsed?.sender).toBe('CADgen的肉身');
-  expect(parsed?.nested?.text).toBe('@懒大王0916 10后马上就要上大学了…[衰]');
-  expect(parsed?.nested?.nested?.text).toBe('我们都算好的，10后被男女对立荼毒更严重');
+  expect(buildReplyContent('最早的还要两年吧，一般18岁上大学', details)).toBe(reply.content);
 });
 
 test('replies to a nested target using its raw JSON quote content', () => {

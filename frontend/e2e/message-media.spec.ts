@@ -1,48 +1,10 @@
 import { expect, test, type Page } from 'playwright/test';
-import { normalizeMessage } from '../../src/weibo/normalizer';
-import { assetMetadata, linkedShareMetadata, presentAsset } from '../../src/weibo/asset-presentation';
-import type { WeiboMessage } from '../../src/weibo/api';
-import type { Asset, Message } from '../src/types';
+import { plainMessage, mediaMessage } from './fixtures/media-messages';
+import type { Message } from '../src/types';
 import { assertMountedWithoutErrors, installMockApi } from './support/mock-api';
 import { presentWeiboShare } from '../src/utils/weibo-share';
 import { messageCategory } from '../src/utils/message-types';
 import type { Locator } from 'playwright';
-
-function message(raw: WeiboMessage): Message {
-  const normalized: ReturnType<typeof normalizeMessage> = normalizeMessage('acc-1', 'group-1', raw);
-  const linkedShares: ReturnType<typeof linkedShareMetadata> = linkedShareMetadata(raw);
-  return {
-    accountId: 'acc-1',
-    groupId: 'group-1',
-    groupName: '产品群',
-    messageId: String(raw.id),
-    content: raw.content ?? null,
-    messageTime: normalized.message.messageTime ?? 1_700_000_100,
-    senderUid: normalized.message.senderUid ?? '80001',
-    senderName: normalized.message.senderName ?? '张三',
-    senderAvatarUrl: null,
-    senderProfileUrl: null,
-    messageType: normalized.message.messageType ?? null,
-    subType: normalized.message.subType ?? null,
-    mediaType: normalized.message.mediaType ?? null,
-    recallStatus: normalized.message.recallStatus ?? null,
-    isSystem: normalized.message.isSystem ?? false,
-    messageKind: normalized.message.messageKind ?? 'user_message',
-    isRecalled: false,
-    assets: normalized.assets.map(
-      (asset): Asset => ({
-        accountId: asset.accountId,
-        groupId: asset.groupId,
-        messageId: asset.messageId,
-        assetType: asset.assetType,
-        assetKey: asset.assetKey,
-        title: asset.title ?? null,
-        url: asset.url ?? null,
-        metadata: assetMetadata(asset.assetType, asset.rawJson, linkedShares),
-      }),
-    ),
-  };
-}
 
 async function mount(page: Page, rows: Message[]): Promise<void> {
   await installMockApi(page);
@@ -68,7 +30,10 @@ for (const width of [1440, 390]) {
     ];
     const imageUrl = (index: number): string => `https://wx1.sinaimg.cn/large/sizing-${index}.jpg`;
     const rows: Message[] = dimensions.map((_, index) => ({
-      ...message({ id: String(5000 + index), media_type: 1, content: '分享图片' }),
+      ...plainMessage,
+      messageId: String(5000 + index),
+      mediaType: 1,
+      content: '分享图片',
       assets: [
         {
           accountId: 'acc-1',
@@ -81,38 +46,7 @@ for (const width of [1440, 390]) {
         },
       ],
     }));
-    rows.push(message({ id: '5010', media_type: 1, fids: ['sizing-fid'] }));
-    rows.push(
-      message({
-        id: '5011',
-        media_type: 14,
-        url_objects: [
-          {
-            status: {
-              mid: '101',
-              text: '多图微博',
-              pic_infos: [{ original_pic: imageUrl(0) }, { original_pic: imageUrl(1) }],
-              retweeted_status: { mid: '102', text: '引用微博', original_pic: imageUrl(0) },
-            },
-          },
-        ],
-      }),
-    );
-    rows.push(
-      message({
-        id: '5012',
-        media_type: 14,
-        url_objects: [
-          {
-            status: {
-              mid: '103',
-              text: '单图微博',
-              original_pic: imageUrl(0),
-            },
-          },
-        ],
-      }),
-    );
+    rows.push(mediaMessage('5010'), mediaMessage('5011'), mediaMessage('5012'));
     await installMockApi(page);
     await page.route(
       (url) => ['/api/ui/messages', '/api/ui/messages/window'].includes(url.pathname),
@@ -169,36 +103,7 @@ for (const width of [1440, 390]) {
 test('renders sparse shared cards and legacy status placeholders without red-envelope cards', async ({
   page,
 }) => {
-  const card: Message = message({
-    id: '4020',
-    media_type: 13,
-    url_objects: [
-      { info: { url_long: 'https://example.com/share' }, object: { object: { object_type: 'webpage' } } },
-    ],
-  });
-  const raw: {
-    id: string;
-    media_type: number;
-    url_objects: { status: { mid: string; text: string; user: { idstr: string; screen_name: string } } }[];
-  } = {
-    id: '4021',
-    media_type: 13,
-    url_objects: [{ status: { mid: '123', text: '微博正文', user: { idstr: '456', screen_name: '作者' } } }],
-  };
-  const post: Message = message(raw);
-  post.assets.push(
-    presentAsset({
-      accountId: 'acc-1',
-      groupId: 'group-1',
-      messageId: '4021',
-      assetType: 'red_envelope',
-      assetKey: 'legacy',
-      title: null,
-      url: null,
-      rawJson: raw,
-    }) as unknown as Asset,
-  );
-  await mount(page, [card, post]);
+  await mount(page, [mediaMessage('4020'), mediaMessage('4021')]);
   await expect(page.locator('#message-4020')).not.toContainText('红包消息');
   await expect(page.locator('#message-4020 .rich-card')).toHaveCount(1);
   await expect(page.locator('#message-4020').getByRole('link', { name: '打开原文件' })).toHaveAttribute(
@@ -210,11 +115,7 @@ test('renders sparse shared cards and legacy status placeholders without red-env
 });
 
 test('prefers individual fid filenames over envelope media hints for mixed attachments', async ({ page }) => {
-  const row: Message = message({ id: '4030', media_type: 10, fids: ['photo', 'document', 'voice', 'movie'] });
-  row.assets.forEach((asset, index) => {
-    asset.title = ['photo.jpg', 'report.pdf', 'voice.mp3', 'movie.mp4?Expires=1'][index];
-  });
-  await mount(page, [row]);
+  await mount(page, [mediaMessage('4030')]);
   const rendered: ReturnType<typeof page.locator> = page.locator('#message-4030');
   await expect(rendered.locator('.asset-image')).toHaveCount(1);
   await expect(rendered.locator('.file-card')).toHaveCount(1);
@@ -236,87 +137,16 @@ test('recognizes all observed media codes and structured card overrides', () => 
     [15, 'animated_emoji'],
   ] as const;
   for (const [media_type, expected] of categories)
-    expect(messageCategory(message({ id: '1001', media_type }))).toBe(expected);
-  const row: Message = message({
-    id: '1001',
-    media_type: 13,
-    url_objects: [
-      {
-        object: {
-          object: {
-            object_type: 'ai_summary',
-            title_main: '主题',
-            summary: '摘要',
-            target_url: 'https://weibo.com/p/123',
-          },
-        },
-      },
-    ],
-  });
+    expect(messageCategory({ ...plainMessage, mediaType: media_type })).toBe(expected);
+  const row = mediaMessage('aiCard');
   expect(messageCategory(row)).toBe('card');
-  const forward: Message = message({
-    id: '1001',
-    forward: {
-      mid: '100',
-      text: '摘要',
-      longText: { longTextContent: '完整正文' },
-      user: { idstr: '123', screen_name: '作者' },
-    },
-  });
+  const forward = mediaMessage('forward');
   expect(presentWeiboShare(forward).share).toMatchObject({ texts: ['完整正文'], author: '作者' });
   expect(presentWeiboShare(forward).share?.quotes).toEqual([]);
 });
 
 test('renders a profile share with a legacy red-envelope asset as one user card', async ({ page }) => {
-  const source = 'http://weibo.com/u/5464236560' satisfies string;
-  const linked: {
-    info: { type: number; url_long: string };
-    url_ori: string;
-    user: { idstr: string; screen_name: string; profile_url: string; description: string };
-  } = {
-    info: { type: 0, url_long: source },
-    url_ori: source,
-    user: {
-      idstr: '5464236560',
-      screen_name: '分享的用户',
-      profile_url: 'u/5464236560',
-      description: '用户简介',
-    },
-  };
-  const raw: {
-    id: string;
-    type: number;
-    media_type: number;
-    content: string;
-    url_objects: {
-      info: { type: number; url_long: string };
-      url_ori: string;
-      user: { idstr: string; screen_name: string; profile_url: string; description: string };
-    }[];
-  } = { id: '4010', type: 321, media_type: 13, content: source, url_objects: [linked] };
-  const row: Message = message(raw);
-  const legacy: (typeof row.assets)[number] = {
-    accountId: 'acc-1',
-    groupId: 'group-1',
-    messageId: '4010',
-    assetType: 'red_envelope',
-    assetKey: '4010:red-envelope',
-    title: source,
-    url: null,
-    metadata: assetMetadata('red_envelope', raw),
-  };
-  row.assets = [
-    legacy,
-    {
-      ...legacy,
-      assetType: 'url',
-      assetKey: source,
-      url: source,
-      title: null,
-      metadata: assetMetadata('url', linked),
-    },
-  ];
-  await mount(page, [row]);
+  await mount(page, [mediaMessage('4010')]);
   const rendered: ReturnType<typeof page.locator> = page.locator('#message-4010');
   await expect(rendered).not.toContainText('红包消息');
   await expect(rendered.locator('.rich-profile')).toHaveCount(1);
@@ -328,22 +158,7 @@ test('renders a profile share with a legacy red-envelope asset as one user card'
 });
 
 test('plays a short-linked Weibo video on demand inside its shared-post card', async ({ page }) => {
-  const row: Message = message({
-    id: '4002',
-    media_type: 14,
-    content: 'http://weibo.com/1401527553/RlrioFL8l',
-    url_objects: [
-      {
-        status: {
-          mid: '5351098169952633',
-          fid: 5351098079772887,
-          biz_ids: [230444],
-          text: '贾志国终于暴露了本性…… http://t.cn/AXWeNIWW ​',
-          user: { screen_name: 'tombkeeper', idstr: '1401527553' },
-        },
-      },
-    ],
-  });
+  const row = mediaMessage('4002');
   let resolutions: number = 0;
   await mount(page, [row]);
   await page.route('**/api/ui/assets/video?*', (route) => {
@@ -364,23 +179,7 @@ test('plays a short-linked Weibo video on demand inside its shared-post card', a
 const shortVideoUrl = 'http://t.cn/AXjtpKYu' satisfies string;
 const sharedVideoUrl = 'https://weibo.com/6068626801/Ro9Yx7SBN' satisfies string;
 function shortLinkedVideoMessage(): Message {
-  return message({
-    id: '4004',
-    media_type: 14,
-    content: shortVideoUrl,
-    url_objects: [
-      {
-        url_short: shortVideoUrl,
-        info: { url_long: sharedVideoUrl },
-        status: {
-          mid: '1234567890',
-          biz_ids: [230444],
-          text: '《摇摆狂潮》\n\n（素材来源于网络，侵权删除）\nBGM：My Promise—Earth, Wind & Fire http://t.cn/AXWeNIWW',
-          user: { idstr: '6068626801', screen_name: '神龙士力架0517' },
-        },
-      },
-    ],
-  });
+  return mediaMessage('4004');
 }
 
 test('folds the short link and resolved URL into one shared video', () => {
@@ -427,31 +226,7 @@ test('keeps a highlighted short link visible above its shared video', async ({ p
 });
 
 test('renders article card media once and folds its short and resolved links', async ({ page }, testInfo) => {
-  const shortUrl = 'http://t.cn/AXjbmoB5' satisfies string;
-  const targetUrl = 'http://weibo.com/p/232964b298504c650e86cfe0c04e474dbf5be8' satisfies string;
-  const coverUrl = 'https://wx1.sinaimg.cn/large/article-cover.jpg' satisfies string;
-  const imageUrl = 'https://wx1.sinaimg.cn/large/article-body.jpg' satisfies string;
-  const row: Message = message({
-    id: '4005',
-    media_type: 13,
-    content: shortUrl,
-    url_objects: [
-      {
-        url_short: shortUrl,
-        info: { url_long: targetUrl },
-        object: {
-          object: {
-            object_type: 'article',
-            title: '澎湃新闻三问问界被删',
-            description: '10月23日，澎湃新闻发布文章。',
-            thumbnail_pic: coverUrl,
-            images: [{ url: imageUrl }],
-          },
-        },
-      },
-    ],
-  });
-  await mount(page, [row]);
+  await mount(page, [mediaMessage('4005')]);
   const rendered: ReturnType<typeof page.locator> = page.locator('#message-4005');
   const card: ReturnType<typeof rendered.locator> = rendered.locator('.rich-card');
   await expect(card).toHaveCount(1);
@@ -473,22 +248,7 @@ test('renders article card media once and folds its short and resolved links', a
 test('keeps video parsing bounded to one click and offers retry and the original page after a failure', async ({
   page,
 }) => {
-  await mount(page, [
-    message({
-      id: '4003',
-      media_type: 14,
-      content: 'https://weibo.com/detail/101',
-      url_objects: [
-        {
-          status: {
-            mid: '101',
-            biz_ids: [230444],
-            text: '视频 http://t.cn/AXWeNIWW',
-          },
-        },
-      ],
-    }),
-  ]);
+  await mount(page, [mediaMessage('4003')]);
   let calls: number = 0;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
@@ -526,56 +286,12 @@ test('keeps video parsing bounded to one click and offers retry and the original
 test('renders real mobile voice, collection sticker, location and AI-card shapes', async ({
   page,
 }, testInfo) => {
-  const rows: Message[] = [
-    message({ id: '1001', media_type: 4, content: '分享语音', fids: ['voice-fid'] }),
-    message({
-      id: '1002',
-      media_type: 9,
-      content: 'http://t.cn/sticker',
-      url_objects: [
-        {
-          object: {
-            object: {
-              id: 'sticker-1',
-              object_type: 'collection',
-              gif_name: '开心',
-              emoticon_type: '1',
-              pic_ids: ['6acf865f8ly1gez0zyvh3tg2074074415'],
-              target_url: 'https://photo.weibo.com/sticker',
-            },
-          },
-        },
-      ],
-    }),
-    message({
-      id: '1003',
-      media_type: 0,
-      content: '分享位置',
-      latitude: '23.13334',
-      longitude: '113.263281',
-      location_address: '广东科学馆',
-    }),
-    message({
-      id: '1004',
-      media_type: 13,
-      content: 'http://t.cn/ai',
-      url_objects: [
-        {
-          object: {
-            object: {
-              id: 'ai-1',
-              object_type: 'ai_summary',
-              title_main: '今日主题',
-              summary: '这是一段摘要',
-              image: { url: 'https://wx1.sinaimg.cn/cover.jpg' },
-              target_url: 'https://weibo.com/p/123',
-            },
-          },
-        },
-      ],
-    }),
-  ];
-  await mount(page, rows);
+  await mount(page, [
+    mediaMessage('voice'),
+    mediaMessage('1002'),
+    mediaMessage('1003'),
+    mediaMessage('1004'),
+  ]);
   await expect(page.locator('#message-1001 audio')).toHaveAttribute('src', /fid%3Dvoice-fid/);
   const sticker: ReturnType<typeof page.locator> = page.locator('#message-1002 .rich-sticker');
   await expect(sticker).toHaveCount(1);
@@ -610,39 +326,7 @@ test('renders real mobile voice, collection sticker, location and AI-card shapes
 test('keeps author, full text and each quote image with the correct status in a multi-post message', async ({
   page,
 }) => {
-  const row: Message = message({
-    id: '2001',
-    media_type: 14,
-    content: '看看这两条微博',
-    url_objects: [
-      {
-        status: {
-          mid: '101',
-          text: '摘要',
-          isLongText: true,
-          longText: { longTextContent: '第一条完整正文<br>第二行' },
-          user: { screen_name: '甲作者', idstr: '123' },
-          original_pic: 'https://wx1.sinaimg.cn/large/root.jpg',
-          retweeted_status: {
-            mid: '103',
-            text: '引用摘要',
-            isLongText: true,
-            user: { screen_name: '原作者', idstr: '456' },
-            original_pic: 'https://wx1.sinaimg.cn/large/quote.jpg',
-          },
-        },
-      },
-      {
-        status: {
-          mid: '102',
-          text: '第二条正文',
-          user: { screen_name: '乙作者', idstr: '789' },
-          original_pic: 'https://wx1.sinaimg.cn/large/second.jpg',
-        },
-      },
-    ],
-  });
-  await mount(page, [row]);
+  await mount(page, [mediaMessage('2001')]);
   const cards: ReturnType<typeof page.locator> = page.locator('#message-2001 .weibo-share-card');
   await expect(cards).toHaveCount(2);
   await expect(cards.nth(0)).toContainText('第一条完整正文');
@@ -660,32 +344,7 @@ test('keeps author, full text and each quote image with the correct status in a 
 });
 
 test('shows actionable red envelopes, file sizes, video posters, and media failures', async ({ page }) => {
-  const file: Message = message({
-    id: '3001',
-    media_type: 5,
-    file: { file_url: 'https://example.com/report.pdf', name: '报告.pdf', file_size: 2097152 },
-  });
-  const audio: Message = message({
-    id: '3002',
-    media_type: 4,
-    voice: { audio_url: 'https://wx1.sinaimg.cn/voice.amr', duration: 61 },
-  });
-  const video: Message = message({
-    id: '3003',
-    media_type: 10,
-    video: {
-      play_url: 'https://wx1.sinaimg.cn/video.mp4',
-      cover_url: 'https://wx1.sinaimg.cn/poster.jpg',
-      duration: 125,
-    },
-  });
-  const red: Message = message({
-    id: '3004',
-    media_type: 13,
-    content: '祝福红包',
-    red_envelope: { target_url: 'sinaweibo://redpacket?id=123', description: '恭喜发财' },
-  });
-  await mount(page, [file, audio, video, red]);
+  await mount(page, [mediaMessage('3001'), mediaMessage('3002'), mediaMessage('3003'), mediaMessage('3004')]);
   await expect(page.locator('#message-3001 .file-card')).toContainText('2.0 MB');
   await expect(page.locator('#message-3002 .media-meta')).toContainText('1:01');
   await page.locator('#message-3002 audio').evaluate((el) => el.dispatchEvent(new Event('error')));
@@ -707,7 +366,9 @@ test('keeps unknown files downloadable and incomplete or unsafe assets visible w
   page,
 }) => {
   const row: Message = {
-    ...message({ id: '4001', media_type: 999 }),
+    ...plainMessage,
+    messageId: '4001',
+    mediaType: 999,
     assets: [
       {
         accountId: 'acc-1',
@@ -743,6 +404,6 @@ test('keeps unknown files downloadable and incomplete or unsafe assets visible w
   await expect(page.locator('#message-4001 .rich-card')).toContainText('附件内容暂不可用');
   await expect(page.locator('#message-4001 .asset-missing')).toBeVisible();
   await expect(page.locator('a[href^="javascript:"]')).toHaveCount(0);
-  await mount(page, [message({ id: '1001', media_type: 999 })]);
+  await mount(page, [{ ...plainMessage, mediaType: 999 }]);
   await expect(page.locator('#message-1001')).toContainText('未知消息类型');
 });

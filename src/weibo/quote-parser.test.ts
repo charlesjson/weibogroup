@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parseQuoteContent } from './quote-parser.js';
 import { normalizeApiQuote, quoteSourceMatchesContent, quoteTreeMatchesTexts } from './quote-tree.js';
@@ -134,4 +135,12 @@ test('does not treat a bare ellipsis as an unbounded quote prefix', () => {
 
   assert.equal(quoteSourceMatchesContent(source, '…'), false);
   assert.equal(quoteTreeMatchesTexts(quote, new Set(['some source text'])), false);
+});
+
+test('decodes the nested CADgen reply sent by the browser', () => {
+  const { content } = JSON.parse(readFileSync('contracts/viewer/nested-reply.json', 'utf8'));
+  const quote = parseQuoteContent(content);
+  assert.equal(quote?.sender, 'CADgen的肉身');
+  assert.equal(quote?.nested?.text, '@懒大王0916 10后马上就要上大学了…[衰]');
+  assert.equal(quote?.nested?.nested?.text, '我们都算好的，10后被男女对立荼毒更严重');
 });

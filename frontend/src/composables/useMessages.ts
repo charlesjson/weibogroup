@@ -1,4 +1,4 @@
-import { compareMessageId } from '@backend/utils/message-id';
+import { compareMessageId } from '../utils/message-id';
 import { ref, onUnmounted, type Ref } from 'vue';
 import {
   listMessages,

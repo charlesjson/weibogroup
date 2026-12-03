@@ -29,12 +29,6 @@ export default defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
   },
-  resolve: {
-    alias: {
-      // Resolve shared backend types and browser-safe helpers.
-      '@backend': resolve(__dirname, 'src'),
-    },
-  },
   plugins: [
     tailwindcss(),
     vue(),

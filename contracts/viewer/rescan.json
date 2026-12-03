@@ -1,0 +1,166 @@
+[
+  {
+    "method": "POST",
+    "url": "/api/admin/onboarding",
+    "payload": {
+      "mode": "qr",
+      "targetAccountId": "acc-1"
+    },
+    "body": {
+      "session": {
+        "id": 1,
+        "targetAccountId": "acc-1",
+        "label": "",
+        "mode": "qr",
+        "status": "pending",
+        "qrImage": null,
+        "qrExpiresAt": null,
+        "verificationImage": null,
+        "verificationPrompt": null,
+        "verificationRequestedAt": null,
+        "accountId": null,
+        "error": null,
+        "codeRequestedAt": null,
+        "smsResendRequestedAt": null,
+        "createdAt": 1900000000,
+        "updatedAt": 1900000000
+      }
+    },
+    "status": 200
+  },
+  {
+    "method": "GET",
+    "url": "/api/admin/onboarding/1",
+    "payload": null,
+    "body": {
+      "session": {
+        "id": 1,
+        "targetAccountId": "acc-1",
+        "label": "",
+        "mode": "qr",
+        "status": "awaiting_confirm",
+        "qrImage": null,
+        "qrExpiresAt": 1900000060,
+        "verificationImage": null,
+        "verificationPrompt": null,
+        "verificationRequestedAt": null,
+        "accountId": null,
+        "error": null,
+        "codeRequestedAt": null,
+        "smsResendRequestedAt": null,
+        "createdAt": 1900000000,
+        "updatedAt": 1900000000
+      }
+    },
+    "status": 200
+  },
+  {
+    "method": "POST",
+    "url": "/api/admin/onboarding/1/cancel",
+    "payload": null,
+    "body": {
+      "ok": true,
+      "session": {
+        "id": 1,
+        "targetAccountId": "acc-1",
+        "label": "",
+        "mode": "qr",
+        "status": "canceled",
+        "qrImage": null,
+        "qrExpiresAt": null,
+        "verificationImage": null,
+        "verificationPrompt": null,
+        "verificationRequestedAt": null,
+        "accountId": null,
+        "error": null,
+        "codeRequestedAt": null,
+        "smsResendRequestedAt": null,
+        "createdAt": 1900000000,
+        "updatedAt": 1900000002
+      }
+    },
+    "status": 200
+  },
+  {
+    "method": "POST",
+    "url": "/api/admin/onboarding",
+    "payload": {
+      "mode": "qr",
+      "targetAccountId": "acc-1"
+    },
+    "body": {
+      "session": {
+        "id": 2,
+        "targetAccountId": "acc-1",
+        "label": "",
+        "mode": "qr",
+        "status": "pending",
+        "qrImage": null,
+        "qrExpiresAt": null,
+        "verificationImage": null,
+        "verificationPrompt": null,
+        "verificationRequestedAt": null,
+        "accountId": null,
+        "error": null,
+        "codeRequestedAt": null,
+        "smsResendRequestedAt": null,
+        "createdAt": 1900000002,
+        "updatedAt": 1900000002
+      }
+    },
+    "status": 200
+  },
+  {
+    "method": "GET",
+    "url": "/api/admin/onboarding/2",
+    "payload": null,
+    "body": {
+      "session": {
+        "id": 2,
+        "targetAccountId": "acc-1",
+        "label": "",
+        "mode": "qr",
+        "status": "awaiting_confirm",
+        "qrImage": null,
+        "qrExpiresAt": 1900000062,
+        "verificationImage": null,
+        "verificationPrompt": null,
+        "verificationRequestedAt": null,
+        "accountId": null,
+        "error": null,
+        "codeRequestedAt": null,
+        "smsResendRequestedAt": null,
+        "createdAt": 1900000002,
+        "updatedAt": 1900000002
+      }
+    },
+    "status": 200
+  },
+  {
+    "method": "POST",
+    "url": "/api/admin/onboarding/2/cancel",
+    "payload": null,
+    "body": {
+      "ok": true,
+      "session": {
+        "id": 2,
+        "targetAccountId": "acc-1",
+        "label": "",
+        "mode": "qr",
+        "status": "success",
+        "qrImage": null,
+        "qrExpiresAt": null,
+        "verificationImage": null,
+        "verificationPrompt": null,
+        "verificationRequestedAt": null,
+        "accountId": "acc-1",
+        "error": null,
+        "codeRequestedAt": null,
+        "smsResendRequestedAt": null,
+        "createdAt": 1900000002,
+        "updatedAt": 1900000005
+      }
+    },
+    "status": 200
+  }
+]

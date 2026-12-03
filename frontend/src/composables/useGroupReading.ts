@@ -1,6 +1,6 @@
 import { nextTick, onMounted, onBeforeUnmount, watch, type Ref } from 'vue';
-import type { GroupReadState } from '@backend/types';
-import { compareMessageId } from '@backend/utils/message-id';
+import type { GroupReadState } from '../api/wire';
+import { compareMessageId } from '../utils/message-id';
 import { markGroupRead } from '../api/accounts';
 import type { Group, Message } from '../types';
 

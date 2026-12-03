@@ -1,8 +1,8 @@
-// Shared wire-format types come from the backend. Viewer-only types live here.
+// Add local presentation state to the HTTP and WebSocket DTOs.
 
-import type { ApiMessage, ApiSearchHighlight, ApiSearchMatch, ApiSearchMode } from '@backend/types';
+import type { ApiMessage, ApiSearchHighlight, ApiSearchMatch, ApiSearchMode } from './api/wire';
 
-export { MAX_MESSAGE_CONTENT_LENGTH } from '@backend/types';
+export { MAX_MESSAGE_CONTENT_LENGTH } from './api/wire';
 export {
   WEIBO_MEDIA_TYPES,
   WEIBO_MEDIA_CATEGORIES,
@@ -13,7 +13,7 @@ export {
   type WeiboMediaTypeCode,
   type WeiboMessageTypeCode,
   type WeiboSubTypeCode,
-} from '@backend/types';
+} from './api/wire';
 
 export type {
   GroupUpdateEvent,
@@ -34,7 +34,7 @@ export type {
   ApiHistoryJob as HistoryJob,
   ApiUserProfile as UserProfile,
   ApiAdminStats as AdminStats,
-} from '@backend/types';
+} from './api/wire';
 
 export type Message = ApiMessage & {
   delivery?: import('./composables/useOutbox').Delivery;

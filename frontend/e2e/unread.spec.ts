@@ -6,7 +6,7 @@ import {
   messages,
   type MockMessage,
 } from './support/mock-api';
-import type { GroupReadState } from '../../src/types';
+import type { GroupReadState } from '../src/api/wire';
 import type { Locator } from 'playwright';
 
 function pauseResponse() {

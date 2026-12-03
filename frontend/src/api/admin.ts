@@ -1,8 +1,8 @@
 // Typed client for admin analytics, exports, and account onboarding.
 import { fetchBlob, fetchJson, type BlobResponse } from '../utils/api';
-import type { ExportJob } from '@backend/exports/types';
+import type { ExportJob } from './wire';
 
-export type { ExportJob } from '@backend/exports/types';
+export type { ExportJob } from './wire';
 
 const JSON_HEADERS = { 'content-type': 'application/json' } as const;
 

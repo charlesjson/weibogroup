@@ -206,7 +206,7 @@ for (const [path, section, canonical] of [
   test(`opens and reloads statistics bookmark ${path}`, async ({ page }) => {
     await installMockApi(page);
     await assertMountedWithoutErrors(page, path);
-    await expect(page).toHaveURL(`http://127.0.0.1:5173${canonical}`);
+    await expect(page).toHaveURL(canonical);
     await expect(page.getByRole('tab', { name: '数据统计', exact: true })).toHaveAttribute(
       'aria-selected',
       'true',
