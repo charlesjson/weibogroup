@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { connect } from 'node:net';
 import { database, sandbox, until } from '../pr2/support';
 import { oldTree, start, freePort } from '../pr3a/process';
-import { check, cookie, password, request } from './http';
+import { check, cookie, password, request, groups } from './http';
 
 test('drained group cutovers have one actual writer per HTTP operation on the shared archive', async (t) => {
   const dir = sandbox(t, 'pr3b-cutover-'),
