@@ -2,7 +2,64 @@
 
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。下文保留获批计划及其逐批实绩。下方既有记录仍对应各自的历史版本。
 
-## 3a 分号查询、Unicode 游标与 JSON BOM 复验（2026-12-04，待原评审复核）
+## 3b　Go Viewer 身份与账号管理（2026-12-04，待原 PR 评审）
+
+原评审已放行 3a 完整提交 `e50600671d26e08c05d641b648349a516f70cb0e`。这是 3b 的起点与整批回退点。线上行为对照继续使用 `4562a69811a357ccfaeed47022d85ceba522f381`。身份与应用用户写口从 `561971e` 起，账号、扫码和命令队列从 `b9b52d5` 起，绑定失败处理、凭据失效与缓存见 `7aea4de` 及 `f2dea6a`。跨语言、浏览器和切回用例从 `1f97853` 起。最终验收代码为 `8d0bd90bb4d221dfa718afb6fabde5556f0f575e`。此批仅在隔离服务中运行。
+
+### 开关与原生接口
+
+`cmd/weibogroup-viewer` 增加两个独立写路由组，默认选择仍为 3a 读组。显式加入 identity 或 account-management 即可分组交接，写组要求正常数据库连接。只读影子模式继续服务读组。在 `internal/viewer/management.go` 有完整方法注册，延用旧路由的请求 schema 和共用迁移入口。下表 38 个方法中，两个 OIDC GET 仅在启用 OIDC 时注册。GET 同时支持 HEAD。
+
+| 组 | 正常 HTTP 入口 | 资格及作用 |
+| --- | --- | --- |
+| identity | GET /api/auth/status、/api/auth/me。POST /api/auth/register、/api/auth/login、/api/auth/logout、/api/auth/change-password | 状态、注册和登录是公开入口，余项要求有效 wg_session。首次注册锁定原 bootstrap 用户行，关闭注册后仍允许一次初始化。 |
+| identity | GET /auth/lazycat/login、/auth/lazycat/callback | 使用实际 issuer discovery、HTTPS、授权码、PKCE S256 和 RS256 核验。流程与待绑定 Cookie 共用旧端的 HMAC 格式、用途和十分钟有效期。平台首次初始化要求验证后的 ADMIN 组。迁移模式通过同源本地密码登录绑定 issuer+subject。 |
+| identity | GET/POST /api/admin/api-tokens。GET /api/admin/api-tokens/:id/audit。POST /api/admin/api-tokens/:id/revoke。DELETE /api/admin/api-tokens/:id | 会话用户仅管理本人 token。创建时返回一次原始 token，哈希、前缀、范围、到期、使用计数与逐请求审计写入原表。 |
+| identity | GET/POST /api/admin/application-users。PATCH /api/admin/application-users/:userId。POST /api/admin/application-users/:userId/reset-password、/api/admin/application-users/:userId/revoke-sessions。GET /api/admin/security-audit | 这些入口要求应用管理员。变更在原管理事务锁内重查操作者角色，禁止管理员在该入口修改自身，禁用、重置或撤会话可即时生效。 |
+| account-management | GET/POST /api/admin/accounts。PATCH/DELETE /api/admin/accounts/:accountId。POST /api/admin/accounts/:accountId/archive、/api/admin/accounts/:accountId/restore。PATCH /api/admin/accounts/order | 按当前会话属主管理微博账号。普通用户可管自己的账号，应用管理员访问他人的微博账号仍受属主约束。永久删除要求已归档且旧 worker 租约已释放，与旧归档统计、级联记录和 profile 暂存名兼容。 |
+| account-management | PATCH /api/admin/accounts/:accountId/groups/:groupId、/api/admin/accounts/:accountId/groups/order。GET /api/admin/stats | 自己的群可启停跟踪和排序。启用时按原页预算与已有 REST 游标提交 initial-backfill、profile-sync，PG 活跃作业唯一性避免重复入队。stats 复用 3a 的属主内聚合，供账号卡启动。 |
+| account-management | POST /api/admin/onboarding。GET /api/admin/onboarding/:id。POST /api/admin/onboarding/:id/code、/resend-code、/verification-action、/cancel（后三个同属该尝试路径） | 创建和替代尝试持有原按属主命名的事务锁，锁读定向账号、保存目标账号与已知 UID。二维码到期以 PG 秒值返回。历史验证码/人工验证输入仍按原状态传递。旧 collector 继续负责领取、确认、替换凭据与推进账号代际。 |
+| account-management | POST /api/admin/refetch-fid-meta。GET /api/admin/crawler/status、/api/v1/collection/status | 旧版实际独立命令提交入口按所属账号/群合并 repair-fids，TTL 为 300 秒。状态入口返回属主的 pendingCommands，外部 v1 投影要求 api:read 并省略租约持有者。旧公开 HTTP 没有通用的按命令 ID 任意入队或读结果端点。完成结果由原队列记录和旧 collector 写回。 |
+
+本地密码沿用 scrypt 参数 N=16384、r=8、p=1、64 字节结果和原 base64url 格式。wg_session 的 Cookie 为 Path=/、HttpOnly、SameSite=Lax、Max-Age=604800，可信 HTTPS 有 Secure。依据 3a 的精确入口 IP 选取来源地址及协议。Redis 认证限流复用原键名、计数、首次 TTL 和成功后的用户/IP 桶重置，旧配置的进程内回退继续生效。安全审计写入原 PG 表。清理会话按原 30 天保留期在启动及每天运行。Go OIDC 使用锁定的 go-jose/v4 验签、issuer/audience/azp、nonce 和时间校验，并复用已冻结的安全回跳。未设置完整 OIDC 配置或 standalone 模式时保留关闭状态。
+
+### 隔离验收和实际接回
+
+- **身份。** 真实上线 TS 和独立 Go 在同一 PG 上分两轮轮换，分别由 TS/Go 签发，其对端读取、改密、撤权限或签发新凭据，再切回首端验证。核对 Cookie 属性、PG 存储摘要、盐及过期秒数、旧密码失败、新密码成功、改密保留当前会话并撤其他会话。还验证尚在库内的过期会话、撤销与到期 token、只读/只写 token 的 200/401/403、失败审计计数、按属主 404、删除后失效、429 与 Retry-After。在关闭注册的两端分别发出三个并发注册，结果均为一个 201 和两个 403，唯一管理员是旧 bootstrap 行。两个管理员并发互降角色时，仅一个请求提交，持续保留一个有效管理员。
+- **OIDC。** 使用原 TLS 回环提供方及其独立登记的客户端/redirect URI。两种方向分别在发出跳转后停掉签发端，将流 Cookie 和授权码交给对端。核对 scope、PKCE、state、nonce、issuer、audience、azp、过期和授权码单次兑换。验证首次平台管理员、普通平台身份同名不合并、不安全回跳归根路径，以及迁移模式的同源密码绑定。旧端签的待绑定 Cookie 可交给 Go，反向也可用。错误来源或凭据不会建立错误的身份映射。
+- **账号与队列。** 两名属主包含同群 ID、同大 MID 的记录。并发创建同一账号为 200/409。跟踪同一群两次只产生一条 initial-backfill 和一条 profile-sync。两次并发修复提交针对自己的两个账号，实际只留下两条 pending 命令，各自 TTL 为 300 秒。Viewer 切回后，四个独立旧 collector 进程在 PG 上同时等候，两两竞争一个账号的命令。放锁后每个账号一方 processed、一方 idle，两个 FID 各触发一次回环元数据读取，旧 FidWorkQueue 修复两条资产，原命令 ID 各自写成 succeeded。另验证归档将尚未领取的命令标为 expired、取消排队作业，恢复账号时保持禁用。存活租约阻止永久删除。故意使删除事务回滚后，账号及其 profile 文件均恢复。提交后只清理本账号。库外历史 profile 用 deleteProfile=0 仅清理账号记录。
+- **扫码与浏览器。** Chromium 从正常 Go /admin.html 进入账号卡并提交目标账号，HTTP 和查询均无旧端代理。固定 4562a69 的 runOnboardingLoop、GoSession 管道协议、completeQr、代际条件更新直接操作同一 PG，只有二维码上游使用本地合成应答。分别验证并发替代、另一属主拒绝、取消时上游已收到检查请求、到期及错 UID。上述失败均未推进绑定。两个账号各正确确认一次后代际均从 0 到 1，标签/profile 仍指向原账号。旧代际的 cookie 回写被拒，旧代际的 needs-login 回写不影响新状态。对历史 SMS/人工验证行另使用两个物理克隆比较 TS/Go 的状态、DTO、Cache-Control、原始时间和持久输入。
+- **单写口切回。** 真实混合网关在同一回环端口按 identity → account-management → legacy 重启。用 PG 插入触发器记录实际应用连接名，依次观测 Go 写 user_sessions、旧端写 accounts、Go 写 api_tokens、旧端写 user_sessions、Go 写 accounts。最后一次原生 HTTP 写已在 PG 等锁，向 Go 发 SIGTERM 并确认监听停止后放锁，已接收请求返回 200，进程排空退出，才在相同端口启动全旧转发。已登录会话、原生签发的写 token、刚提交的账号和历史作业均可接续，迁移账本仍是 89 行。正常直连测试不配置 legacy-url，因此已迁写口的成功响应只能来自被选的实现。
+
+### 独立复跑、切换和剩余切片
+
+沿用 3a 的回环 PG16/pgvector、专用 Redis、可建库并查看本角色活动的测试角色、原 Git 对象、锁定 npm 依赖、Go/CGO 和 Playwright Chromium。OIDC 回放需 openssl，计划专题需要原专用 PG 的 jsonlog 与 auto_explain。显式设置 WEIBO_CHAT_TEST_DATABASE_URL、WEIBO_CHAT_TEST_REDIS_URL，WEIBO_CHAT_DB_URL 和 REDIS_URL 取相应测试地址，53141 空闲。回放生成合成口令、会话与客户端密钥。运行报告只记录字段语义、计数和状态。
+
+```sh
+git -C /opt/code/weibogroup diff e506006..admin/go-backend
+npm run build:all && npm run typecheck && npm run db:check
+npm run test:pr3b && GOFLAGS=-race npm run test:pr3b
+npm run test:pr3a && npm run test:pr3a:plans
+GOFLAGS=-race npm run test:pr3a && npm run test:pr3a:plans
+npm run test:contracts && npm run test:pr2 && GOFLAGS=-race npm run test:pr2
+go build ./... && go vet ./... && go test -count=1 ./... && go test -race -count=1 ./...
+npm run test:frontend -- --config=playwright.loopback.config.ts --workers=2 account-rescan-cancel.spec.ts admin-core.spec.ts admin-operations.spec.ts
+npm test
+```
+
+启动使用 `npm run build:viewer:go` 产生的二进制与资源。例如在回环使用以下选择。-trusted-ingress 指向 Go 实际看到的专用可信前置代理 IP。直连时省略。两端保持同一个 PG、Redis 和 profilesRootDir，解析历史相对路径时也要使用对应工作目录。OIDC 交接使用同一 issuer、客户端凭据及 publicBaseUrl。
+
+```sh
+dist/bin/weibogroup-viewer -config /path/to/isolated-go.yaml -groups health,static,docs,directory,history,messages,unread,identity,account-management -legacy-url http://127.0.0.1:18787
+```
+
+逐组回退时，先停接并排空当前网关，再从 -groups 中去掉要交还的组并重启，或用 -groups legacy 将整个入口指回原 Viewer。已提交的用户、会话、尝试、命令与已确认的删除均留在同一库，旧 collector 继续消费。发送消息后的 sync-latest、历史任务写操作、WS 与媒体属于 3c，AI、向量执行与导出属于 3d。未引入新迁移、部署变更或实际账号流量。当前证据覆盖合成身份、回环提供方和 Chromium，真实平台/微博流量及大规模交接仍依计划后续验收。
+
+**结果。** 从干净的 8d0bd90 检出构建普通和 race 二进制，Go 构建信息均为该完整 SHA、vcs.modified=false。3b 普通、race 各 **14/14**，包含两方向凭据与队列交接、两个并发管理员、阻塞写入时的排空、两种 OIDC 签发方向、历史尝试输入和真实账号卡扫码。3a 普通、race 各 **63/63**，各保留 159 组逐响应比较。实际查询计划各 **9/9**。PR 1 **7/7**，PR 2 普通、race 各 **61/61**，完整 TS 后端 **1,231/1,231**，上述套件均零跳过。相关既有 Chromium E2E **38/38**。这 38 项使用原前端夹具，另有上述直连 Go 且由旧 collector 驱动的浏览器实测。上述两个历史间歇用例本轮均通过。
+
+build:all、build:viewer:go、typecheck、db:check（89 个迁移）、Go build/vet 均通过。Go 普通及 race 单测各 **41 过、4 个原有条件夹具跳过、0 失败**。条件入口仍为 TestCollectorMatcherPass、TestRecallRepairDeliveryResults、TestRecallRepairLostAcknowledgement 和 TestRecallUpgradeQueue。实现期间修正了测试 SQL 的同名列限定和角色用例的导入，并据真实对照补齐账号卡所需 stats、账号更新的标签处理、无效绑定的 Cookie 清理及取消响应头。本机原始记录在 `/tmp/wg-pr3b/`，独立复核优先查看 `accepted-3b-native.log`、`accepted-3b-race.log`、`accepted-3a-*.log`、`accepted-plans-*.log`、`e2e.log`、`full.log` 和 `final-go*.jsonl`。
+
+## 3a 分号查询、Unicode 游标与 JSON BOM 复验（2026-12-04，已随 e506006 放行）
 
 起点为 `c3f4191221542e50d82ef413054164ce1af82945`，实现为 `1c9326c52b40493eb093ac2895fd0ea3eb431591`，完整验收代码为 `bba0f45c977e629defaa0b2bca36628873fe02ca`。对照使用上线 `4562a69811a357ccfaeed47022d85ceba522f381` 实际启动的 Viewer 和它签发的 api:read token。两端查询各自的隔离 PG 克隆。全旧和混合模式把未选的消息路由转给同一个旧 Viewer。
 
@@ -43,7 +100,7 @@ npm test
 
 验证仅在独立回环服务和合成数据上执行，3b 等原评审放行。原始记录在 `/tmp/wg-3a-r2/`。正常回放见 `final-pr3a.log`、`final-pr3a-race.log`、`final-plans*.log`、`full-pages.log` 和 `full.log`，负对照见 `final-before.log`、`final-b973.log`。Unicode 重生成结果见 `regenerate.log` 和 Go 单测 JSON 日志。
 
-## 3a 独立评审修复（2026-12-04，待原评审复核）
+## 3a 独立评审修复（2026-12-04，已随 e506006 放行）
 
 本轮起点为 `b973b777a05463539ff6df78264950600756b92c`，上线 TS 对照为 `4562a69811a357ccfaeed47022d85ceba522f381`，3a 整批回退点为已放行的 `b72686e9b39df49bd6ec376ce52bc040a5fdaeaf`。Go 修复在 `107066a`，HTTP 与 PG 计划验收在 `f4fecb5`，短词与代理边界补验在 `204bc61`、`267b523`，最终验收代码为 `84c68f526ef0b6e945cd76d54bb3a397154555a5`。原 41 个方法入口和路由组归属见下一节。此次调整了纯词法查询的选择条件和 Go 到旧端的转发方式。
 
@@ -90,7 +147,7 @@ npm test
 
 本轮使用合成数据和仅绑定回环的服务。阶段 3b 等同一评审放行。本机日志在 `/tmp/wg-3a-r1/`，包括 `fixed-native.log`、`fixed-race.log`、`fixed-plans-{native,race}.log`、实际计划 `executed-plans.jsonl`、原版重放 `accepted-before.log`、`model-comparison.log` 和 `before-model.log`。既有套件的两次运行见 `pr2-race.log`、`retry-pr2-race.log`、`full.log`、`retry-full.log`。
 
-## 3a　Go Viewer 查询（2026-12-04，待原 PR 评审）
+## 3a　Go Viewer 查询（2026-12-04，已随 e506006 放行）
 
 原 PR 评审已放行第二阶段完整提交 `b72686e9b39df49bd6ec376ce52bc040a5fdaeaf`。它是 3a 的起点及回退点。只读服务实现从 `f56cf9a` 起，双端进程回放在 `8a6a428`，外部历史任务字段白名单和游标校验见 `9d19102`。公开统计及实际监听路径见 `4d8f91b`，签发夹具隔离见 `18a32e7`。最终验收代码为 `b001c4d24f0bce4564c0c2edeea75a2128197760`。旧端取已上线的 `4562a69811a357ccfaeed47022d85ceba522f381`。本批只在回环启动，3b 等原评审放行。
 
