@@ -88,7 +88,14 @@ func run(ctx context.Context) error {
 			})
 		}
 		if os.Args[1] == "watch" {
-			return bus.WatchGroup(ctx, db.ORM, "legacy-owner", "alias", "7", 250*time.Millisecond, func(s archive.GroupState) error {
+			interval := 250 * time.Millisecond
+			if len(os.Args) == 3 {
+				interval, err = time.ParseDuration(os.Args[2])
+				if err != nil {
+					return err
+				}
+			}
+			return bus.WatchGroup(ctx, db.ORM, "legacy-owner", "alias", "7", interval, func(s archive.GroupState) error {
 				return out.Encode([]any{s.Found, s.MessageCount, s.NewestMessageID.String, s.LastMessageTime.Int64, s.QuoteRevision})
 			})
 		}

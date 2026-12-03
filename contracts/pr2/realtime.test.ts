@@ -251,6 +251,10 @@ test(
         return p.done;
       };
       await insert(b);
+      const pendingJob = await db.groups.enqueueInitialBackfillJob('alias', '7', {
+        requestCount: 20,
+        requestedPages: 3,
+      });
       assert.notEqual((await publish(b)).code, 0, 'isolated publisher must fail during outage');
       await until(() => collect(watch).length === 2, 'Go PG catch-up');
       assert.deepEqual(collect(watch)[1], state(b, 2));
@@ -261,6 +265,14 @@ test(
           ),
         'actual viewer PG catch-up',
         22000,
+      );
+      await until(
+        () =>
+          updates.some(
+            (e) => e.type === 'history-job-updated' && e.id === pendingJob.id && e.status === 'queued',
+          ),
+        'PG recovery of history job while Redis is down',
+        15000,
       );
       pipe.setOnline(true);
       await until(async () => (await subscribers()) === 2, 'Redis re-subscription', 15000);
@@ -300,6 +312,26 @@ test(
       pipe.setOnline(true);
       await until(async () => (await subscribers()) === 2, 'initially-offline observer recovers', 15000);
       await stop(restarted);
+      // A one-hour poll cannot explain two successive prompt checkpoints.
+      const hints = managed(t, child(peer, ['watch', '1h'], dir, env));
+      await until(() => collect(hints).length === 1, 'initial long-poll state');
+      await until(async () => (await subscribers()) === 2, 'long-poll watcher subscription');
+      const expected = [state(d, 4)];
+      for (const [mid, count] of [
+        ['9007199254740996', 5],
+        ['9007199254740997', 6],
+      ] as const) {
+        await commit(mid);
+        assert.equal((await publish(mid)).code, 0);
+        expected.push(state(mid, count));
+        await until(
+          () => collect(hints).length >= expected.length,
+          'Redis wakes Go reader before its next PG poll',
+          3000,
+        );
+      }
+      assert.deepEqual(collect(hints), expected);
+      await stop(hints);
       pipe.setOnline(false);
       await until(async () => (await subscribers()) === 0, 'final outage before TS shutdown');
       ws.close();
