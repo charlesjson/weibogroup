@@ -289,6 +289,7 @@ test(
             [read, 401],
             [former, 401],
             [past, 401],
+            [{ cookie: 'wg_session="' + own.session.cookie.slice(11) + '"' }, 401],
             [foreign.session, 200],
           ] as const)
             await pair('/api/ui/accounts', cred, status);

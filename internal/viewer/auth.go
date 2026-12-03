@@ -12,18 +12,29 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"weibogroup/internal/jsvalue"
 )
 
 func digest(s string) string { b := sha256.Sum256([]byte(s)); return hex.EncodeToString(b[:]) }
 func (s *Server) session(r *http.Request) (string, error) {
-	c, err := r.Cookie("wg_session")
-	if err != nil || c.Value == "" {
+	// Keep the first named cookie and hash its literal value, as the issuer does.
+	// net/http's Cookie helper would strip quotes before the hash.
+	var token string
+	for _, part := range strings.Split(strings.Join(r.Header.Values("Cookie"), ";"), ";") {
+		k, v, _ := strings.Cut(jsvalue.Trim(part), "=")
+		if k == "wg_session" {
+			token = v
+			break
+		}
+	}
+	if token == "" {
 		return "", nil
 	}
 	var owner string
-	hash := digest(c.Value)
+	hash := digest(token)
 	now := time.Now().Unix()
-	err = s.db.QueryRowContext(r.Context(), `select u.id from user_sessions s join app_users u on u.id=s.user_id
+	err := s.db.QueryRowContext(r.Context(), `select u.id from user_sessions s join app_users u on u.id=s.user_id
  where s.token_hash=$1 and s.revoked_at is null and s.expires_at>$2 and u.status='active'`, hash, now).Scan(&owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
