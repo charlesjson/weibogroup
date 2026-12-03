@@ -73,6 +73,7 @@ test('released Intl and static Go convert transition boundaries in separate root
     'ＣＳＴ',
     '＋05:00',
   ];
+  for (const name of Intl.supportedValuesOf('timeZone')) if (!names.includes(name)) names.push(name);
   const instants = [
     '2026-12-03T07:30:00Z',
     '2026-11-01T08:59:59Z',
@@ -117,6 +118,18 @@ test('released Intl and static Go convert transition boundaries in separate root
       ['2026-03-08 03:00:00', -25200],
     ]);
   }
+  assert.deepEqual(ts[names.indexOf('America/Coyhaique')][2].slice(5, 7), [
+    ['2025-04-05 23:59:59', -10800],
+    ['2025-04-06 00:00:00', -10800],
+  ]);
+  assert.deepEqual(ts[names.indexOf('America/Santiago')][2].slice(5, 7), [
+    ['2025-04-05 23:59:59', -10800],
+    ['2025-04-05 23:00:00', -14400],
+  ]);
+  assert.deepEqual(ts[names.indexOf('Asia/Almaty')][2].slice(8, 10), [
+    ['2024-02-29 23:59:59', 21600],
+    ['2024-02-29 23:00:00', 18000],
+  ]);
   assert.equal(candidate[names.indexOf('CſT')], null);
   assert.deepEqual(candidate[names.indexOf('−05:30')].slice(1), ts[names.indexOf('-05:30')].slice(1));
   t.diagnostic(names.length + ' identifiers, ' + instants.length + ' UTC instants, two minimal roots');
