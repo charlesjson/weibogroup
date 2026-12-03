@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -126,6 +127,9 @@ func (s *Server) settlePurge(ctx context.Context, id string) (purgeOutcome, erro
 		if err != nil {
 			return err
 		}
+		if m.stamp < 0 || !filepath.IsAbs(m.profile) || filepath.Clean(m.profile) != m.profile || m.owner == "" || m.account == "" {
+			return pendingProfile
+		}
 		if done {
 			state = committed
 		} else {
@@ -150,16 +154,7 @@ func (s *Server) settlePurge(ctx context.Context, id string) (purgeOutcome, erro
 			_, err = root.Lstat(hidden)
 			if err == nil {
 				if done {
-					// A released writer may have explicitly registered this old-style
-					// tombstone name. Never clean a currently bound profile.
-					var bound bool
-					if err = tx.QueryRowContext(ctx, "select exists(select 1 from accounts where profile_dir=$1)", filepath.Join(root.Name(), hidden)).Scan(&bound); err != nil {
-						return err
-					}
-					if bound {
-						return pendingProfile
-					}
-					if err = root.RemoveAll(hidden); err != nil {
+					if err = discardStaged(ctx, tx, root, hidden); err != nil {
 						return err
 					}
 				} else {
@@ -194,6 +189,38 @@ func (s *Server) settlePurge(ctx context.Context, id string) (purgeOutcome, erro
 		return err
 	})
 	return state, err
+}
+
+// Protect a historical directory name already claimed as a live profile.
+// An older writer can persist relative paths; compare them as the Viewer does.
+func discardStaged(ctx context.Context, tx *sql.Tx, root *os.Root, hidden string) error {
+	rows, err := tx.QueryContext(ctx, "select profile_dir from accounts")
+	if err != nil {
+		return err
+	}
+	target := filepath.Join(root.Name(), hidden)
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			rows.Close()
+			return err
+		}
+		path, err = filepath.Abs(path)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		if path == target || strings.HasPrefix(path, target+string(filepath.Separator)) || strings.HasPrefix(target, path+string(filepath.Separator)) {
+			rows.Close()
+			return pendingProfile
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	return root.RemoveAll(hidden)
 }
 
 func (s *Server) reconcileAccount(ctx context.Context, owner, id, path string) error {

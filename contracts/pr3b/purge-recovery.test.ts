@@ -335,6 +335,53 @@ test(
             assert.equal(existsSync(path), false);
           },
         );
+      await t.test(
+        'a damaged pending PG record preserves the staged profile and unrelated writes',
+        async () => {
+          const id = 'damaged',
+            path = join(profiles, id),
+            route = '/api/admin/accounts/' + id;
+          check(await req('/api/admin/accounts', 'POST', { accountId: id, profileDir: path }), 200);
+          mkdirSync(path);
+          writeFileSync(join(path, 'data'), 'retained bytes');
+          check(await req(route + '/archive', 'POST'), 200);
+          gate.arm('aborted');
+          const reply = req(route, 'DELETE');
+          await until(() => gate.pid() > 0, 'rollback window');
+          gate.disconnect(true);
+          check(await reply, 503);
+          await v.stop();
+          const row = (
+            await p.query(
+              'select operation_id,stamp from viewer_account_purges where account_id=$1 and not settled',
+              [id],
+            )
+          ).rows[0];
+          const hidden = path + '.deleting-' + row.stamp + '-' + row.operation_id;
+          // An operator can inspect the record and restore its correct value; recovery never guesses.
+          await p.query('update viewer_account_purges set stamp=-1 where operation_id=$1', [
+            row.operation_id,
+          ]);
+          gate.online();
+          v = await boot();
+          check(await req(route + '/restore', 'POST'), 503);
+          check(
+            await req('/api/admin/accounts', 'POST', {
+              accountId: 'unrelated',
+              profileDir: join(profiles, 'unrelated'),
+            }),
+            200,
+          );
+          assert.equal(readFileSync(join(hidden, 'data'), 'utf8'), 'retained bytes');
+          assert.equal(existsSync(path), false);
+          await p.query('update viewer_account_purges set stamp=$2 where operation_id=$1', [
+            row.operation_id,
+            row.stamp,
+          ]);
+          check(await req(route + '/restore', 'POST'), 200);
+          assert.equal(readFileSync(join(path, 'data'), 'utf8'), 'retained bytes');
+        },
+      );
       await t.test('late cleanup leaves a new binding and its files untouched', async () => {
         const id = 'rebinding',
           path = join(profiles, id),

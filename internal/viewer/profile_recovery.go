@@ -82,7 +82,19 @@ func (s *Server) settleLegacyRemoval(ctx context.Context, root *os.Root, m remov
 		if err != nil {
 			return err
 		}
-		return m.finish(root, true)
+		return transaction(ctx, s.db, func(tx *sql.Tx) error {
+			if _, err := root.Lstat(m.hidden()); err == nil {
+				if err = discardStaged(ctx, tx, root, m.hidden()); err != nil {
+					return err
+				}
+				if err = syncDir(root, filepath.Dir(m.Path)); err != nil {
+					return err
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			return m.finish(root)
+		})
 	case aborted:
 	default:
 		return pendingProfile
@@ -98,7 +110,7 @@ func (s *Server) settleLegacyRemoval(ctx context.Context, root *os.Root, m remov
 			return err
 		}
 		if _, err := root.Lstat(m.hidden()); errors.Is(err, os.ErrNotExist) {
-			return m.finish(root, false)
+			return m.finish(root)
 		} else if err != nil {
 			return err
 		}
@@ -121,18 +133,10 @@ func (s *Server) settleLegacyRemoval(ctx context.Context, root *os.Root, m remov
 		if err := syncDir(root, filepath.Dir(m.Path)); err != nil {
 			return err
 		}
-		return m.finish(root, false)
+		return m.finish(root)
 	})
 }
-func (m removal) finish(root *os.Root, discard bool) error {
-	if discard {
-		if err := root.RemoveAll(m.hidden()); err != nil {
-			return err
-		}
-		if err := syncDir(root, filepath.Dir(m.Path)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
+func (m removal) finish(root *os.Root) error {
 	if err := root.Remove(m.marker()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
