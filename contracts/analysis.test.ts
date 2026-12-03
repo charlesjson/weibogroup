@@ -166,46 +166,50 @@ test('Analysis.Submit and worker.sock speak the released protocols and write int
       exchanges.push({ method: verb, path, ...(await http(verb, path, body)) });
     }
     const files: Record<string, unknown> = {};
-    for (const format of ['csv', 'json', 'xlsx', 'zip', 'foreign']) {
-      const outputPath = join(dir, 'archive.' + format);
-      const user = format === 'zip';
-      const r = await http(
-        'POST',
-        user ? '/exports/user' : '/exports/messages',
-        JSON.stringify({
-          ownerUserId: format === 'foreign' ? 'other' : owner.id,
-          accountId: 'own',
-          groupId: 'shared',
-          format: format === 'foreign' ? 'json' : format,
-          senderUid: '7',
-          senderName: 'Seven',
-          groupName: 'Archive',
-          stem: 'archive',
-          locale: 'en',
-          timeZone: 'Asia/Shanghai',
-          outputPath,
-        }),
-      );
-      assert.equal(r.status, 200, JSON.stringify(r));
-      assert.equal(r.body.size, statSync(outputPath).size);
-      assert.ok(!existsSync(outputPath + '.tmp'));
-      const bytes = readFileSync(outputPath);
-      const { size, ...metadata } = r.body;
-      let contents: unknown = bytes.toString('utf8');
-      if (format === 'xlsx') {
-        const book = XLSX.read(bytes);
-        contents = {
-          sheets: book.SheetNames,
-          rows: XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1 }),
-        };
-      } else if (user) {
-        const zip = await JSZip.loadAsync(bytes);
-        contents = {
-          members: Object.keys(zip.files).sort(),
-          markdown: await zip.file('archive.md')!.async('string'),
-        };
+    for (const timeZone of ['UTC', 'Asia/Shanghai']) {
+      const artifacts: Record<string, unknown> = {};
+      for (const format of ['csv', 'json', 'xlsx', 'zip', 'foreign']) {
+        const outputPath = join(dir, timeZone.replace('/', '-') + '.' + format);
+        const user = format === 'zip';
+        const r = await http(
+          'POST',
+          user ? '/exports/user' : '/exports/messages',
+          JSON.stringify({
+            ownerUserId: format === 'foreign' ? 'other' : owner.id,
+            accountId: 'own',
+            groupId: 'shared',
+            format: format === 'foreign' ? 'json' : format,
+            senderUid: '7',
+            senderName: 'Seven',
+            groupName: 'Archive',
+            stem: 'archive',
+            locale: 'en',
+            timeZone,
+            outputPath,
+          }),
+        );
+        assert.equal(r.status, 200, JSON.stringify(r));
+        assert.equal(r.body.size, statSync(outputPath).size);
+        assert.ok(!existsSync(outputPath + '.tmp'));
+        const bytes = readFileSync(outputPath);
+        const { size, ...metadata } = r.body;
+        let contents: unknown = bytes.toString('utf8');
+        if (format === 'xlsx') {
+          const book = XLSX.read(bytes);
+          contents = {
+            sheets: book.SheetNames,
+            rows: XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1 }),
+          };
+        } else if (user) {
+          const zip = await JSZip.loadAsync(bytes);
+          contents = {
+            members: Object.keys(zip.files).sort(),
+            markdown: await zip.file('archive.md')!.async('string'),
+          };
+        }
+        artifacts[format] = { metadata, contents };
       }
-      files[format] = { metadata, contents };
+      files[timeZone] = artifacts;
     }
     const actual = { exchanges, files };
     assert.deepEqual(actual, JSON.parse(readFileSync('contracts/analysis/control.json', 'utf8')));

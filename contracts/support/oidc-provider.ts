@@ -6,7 +6,11 @@ import { exportJWK, generateKeyPair, SignJWT, type JWTPayload } from 'jose';
 
 export const clientId = 'test-client' satisfies string;
 export const clientSecret = 'test-oidc-secret' satisfies string;
-export async function startOidcProvider(origin: string, tls?: ServerOptions) {
+// Provider-side registration for this synthetic client.
+const redirectUri = 'https://app.example.invalid/auth/lazycat/callback';
+const scopes = new Set(['openid', 'profile', 'groups']);
+
+export async function startOidcProvider(tls?: ServerOptions) {
   let issuer: string;
   let privateKey: CryptoKey;
   let publicJwk: Awaited<ReturnType<typeof exportJWK>>;
@@ -35,7 +39,7 @@ export async function startOidcProvider(origin: string, tls?: ServerOptions) {
         !grant ||
         request.headers.authorization !==
           `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}` ||
-        form.get('redirect_uri') !== `${origin}/auth/lazycat/callback` ||
+        form.get('redirect_uri') !== redirectUri ||
         createHash('sha256')
           .update(form.get('code_verifier') || '')
           .digest('base64url') !== grant.challenge
@@ -61,8 +65,21 @@ export async function startOidcProvider(origin: string, tls?: ServerOptions) {
   };
   const provider = tls ? createSecureServer(tls, handler) : createServer(handler);
 
+  function verifyAuthorizationRequest(location: string): URLSearchParams {
+    const url = new URL(location);
+    assert.equal(url.origin + url.pathname, issuer + '/authorize', 'authorization endpoint');
+    const query = url.searchParams;
+    assert.deepEqual(query.getAll('client_id'), [clientId], 'authorization client_id');
+    assert.deepEqual(query.getAll('redirect_uri'), [redirectUri], 'registered redirect_uri');
+    assert.deepEqual(query.getAll('response_type'), ['code'], 'authorization response_type');
+    const scope = query.getAll('scope');
+    assert.equal(scope.length, 1, 'one authorization scope parameter');
+    assert.deepEqual(new Set(scope[0].split(' ').filter(Boolean)), scopes, 'authorization scope set');
+    return query;
+  }
+
   function issue(location: string, claims: JWTPayload = {}): { code: string; state: string } {
-    const query: URLSearchParams = new URL(location).searchParams;
+    const query = verifyAuthorizationRequest(location);
     assert.equal(query.get('code_challenge_method'), 'S256');
     const code: ReturnType<typeof randomUUID> = randomUUID();
     grants.set(code, { challenge: query.get('code_challenge')!, nonce: query.get('nonce')!, claims });
@@ -77,6 +94,7 @@ export async function startOidcProvider(origin: string, tls?: ServerOptions) {
   issuer = `${tls ? 'https' : 'http'}://127.0.0.1:${address.port}`;
   return {
     issuer,
+    verifyAuthorizationRequest,
     issue,
     close: () => new Promise<void>((ok, fail) => provider.close((err) => (err ? fail(err) : ok()))),
   };

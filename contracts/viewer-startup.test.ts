@@ -58,7 +58,7 @@ test('built Viewer serves released Swagger and the configured LazyCat routes', a
     { stdio: 'ignore' },
   );
   const publicBaseUrl = 'https://app.example.invalid';
-  const provider = await startOidcProvider(publicBaseUrl, {
+  const provider = await startOidcProvider({
     cert: readFileSync(cert),
     key: readFileSync(key),
   });
@@ -152,7 +152,7 @@ test('built Viewer serves released Swagger and the configured LazyCat routes', a
         for (const method of ['GET', 'HEAD']) {
           const r = await get(path, method);
           const redirect = r.headers.get('location');
-          if (redirect) assert.equal(new URL(redirect).origin, provider.issuer);
+          if (redirect) provider.verifyAuthorizationRequest(redirect);
           routes.push({
             method,
             path,

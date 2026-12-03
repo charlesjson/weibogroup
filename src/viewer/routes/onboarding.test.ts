@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import Fastify from 'fastify';
+import { poolOf } from '../../testing/collector-matcher.js';
 import { createTestDatabase } from '../../db/testing.js';
 import type { ViewerContext } from '../context.js';
 import { registerOnboardingRoutes } from './onboarding.js';
@@ -36,12 +37,14 @@ test('replays browser rescan responses and fences late confirmation against the 
   });
   registerOnboardingRoutes(app, { db } as ViewerContext);
   const trace = JSON.parse(readFileSync('contracts/viewer/rescan.json', 'utf8'));
+  const startedAt = await db.groups.currentEpoch();
   for (const step of trace) {
     const session = step.body.session;
-    if (step.method === 'GET') {
+    const expectedExpiry = step.method === 'GET' ? (await db.groups.currentEpoch()) + 60 : null;
+    if (expectedExpiry !== null) {
       await db.onboarding.update(session.id, {
         status: 'awaiting_confirm',
-        qrExpiresAt: (await db.groups.currentEpoch()) + 60,
+        qrExpiresAt: expectedExpiry,
       });
     }
     if (step.url.endsWith('/cancel')) {
@@ -64,20 +67,28 @@ test('replays browser rescan responses and fences late confirmation against the 
     assert.equal(response.statusCode, step.status);
     assert.equal(response.headers['cache-control'], 'no-store');
     const actual = response.json();
-    // The DB assigns epoch seconds. Compare their type and order before normalizing the clock.
-    assert.ok(Number.isSafeInteger(actual.session.createdAt) && actual.session.createdAt > 0);
-    assert.ok(
-      Number.isSafeInteger(actual.session.updatedAt) && actual.session.updatedAt >= actual.session.createdAt,
+    // Read the persisted columns directly: the route obtains its DTO through getSession().
+    const {
+      rows: [stored],
+    } = await poolOf(db).query(
+      `select qr_expires_at, created_at, updated_at, extract(epoch from now())::int as observed_at
+       from account_onboarding_sessions where id = $1 and owner_user_id = $2`,
+      [session.id, owner.id],
     );
-    const stored = await db.onboarding.getSession(session.id, owner.id);
     assert.ok(stored);
-    assert.equal(actual.session.createdAt, stored.createdAt);
-    assert.equal(actual.session.updatedAt, stored.updatedAt);
-    assert.equal(actual.session.qrExpiresAt, stored.qrExpiresAt ?? null);
-    if (session.qrExpiresAt !== null) {
-      const now = await db.groups.currentEpoch();
-      assert.ok(actual.session.qrExpiresAt > now && actual.session.qrExpiresAt <= now + 60);
-    }
+    assert.ok(Number.isSafeInteger(stored.created_at) && stored.created_at > 0);
+    assert.ok(Number.isSafeInteger(stored.updated_at));
+    assert.equal(stored.qr_expires_at, expectedExpiry, 'persisted expiry matches fixture seconds');
+    assert.equal(actual.session.qrExpiresAt, stored.qr_expires_at, 'HTTP expiry matches raw PG seconds');
+    assert.equal(actual.session.createdAt, stored.created_at, 'HTTP creation time matches raw PG seconds');
+    assert.equal(actual.session.updatedAt, stored.updated_at, 'HTTP update time matches raw PG seconds');
+    assert.ok(
+      startedAt <= stored.created_at &&
+        stored.created_at <= stored.updated_at &&
+        stored.updated_at <= stored.observed_at,
+    );
+    if (expectedExpiry !== null)
+      assert.ok(expectedExpiry > stored.observed_at && expectedExpiry <= stored.observed_at + 60);
     for (const field of ['createdAt', 'updatedAt', 'qrExpiresAt']) {
       if (session[field] !== null) actual.session[field] = session[field];
     }

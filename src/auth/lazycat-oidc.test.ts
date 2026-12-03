@@ -33,7 +33,7 @@ function cookieHeader(value: unknown): string {
 }
 
 before(async () => {
-  provider = await startOidcProvider(origin);
+  provider = await startOidcProvider();
   ({ issuer, issue } = provider);
 });
 after(() => provider.close());

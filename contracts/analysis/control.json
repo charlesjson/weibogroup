@@ -94,78 +94,155 @@
     }
   ],
   "files": {
-    "csv": {
-      "metadata": {
-        "rowCount": 1,
-        "truncated": false,
-        "limit": 100000
+    "UTC": {
+      "csv": {
+        "metadata": {
+          "rowCount": 1,
+          "truncated": false,
+          "limit": 100000
+        },
+        "contents": "﻿Message ID,Time,Sender UID,Sender name,Message type,Content\n9007199254740993,2023-11-14 22:13:20,7,,user_message,\"'=formula, sample\"\n"
       },
-      "contents": "﻿Message ID,Time,Sender UID,Sender name,Message type,Content\n9007199254740993,2023-11-15 06:13:20,7,,user_message,\"'=formula, sample\"\n"
-    },
-    "json": {
-      "metadata": {
-        "rowCount": 1,
-        "truncated": false,
-        "limit": 100000
+      "json": {
+        "metadata": {
+          "rowCount": 1,
+          "truncated": false,
+          "limit": 100000
+        },
+        "contents": "[{\"messageId\":\"9007199254740993\",\"messageTime\":1700000000,\"senderUid\":\"7\",\"senderName\":null,\"content\":\"=formula, sample\",\"messageKind\":\"user_message\"}]"
       },
-      "contents": "[{\"messageId\":\"9007199254740993\",\"messageTime\":1700000000,\"senderUid\":\"7\",\"senderName\":null,\"content\":\"=formula, sample\",\"messageKind\":\"user_message\"}]"
-    },
-    "xlsx": {
-      "metadata": {
-        "rowCount": 1,
-        "truncated": false,
-        "limit": 100000
-      },
-      "contents": {
-        "sheets": [
-          "Messages"
-        ],
-        "rows": [
-          [
-            "Message ID",
-            "Time",
-            "Sender UID",
-            "Sender name",
-            "Message type",
-            "Content"
+      "xlsx": {
+        "metadata": {
+          "rowCount": 1,
+          "truncated": false,
+          "limit": 100000
+        },
+        "contents": {
+          "sheets": [
+            "Messages"
           ],
-          [
-            "9007199254740993",
-            "2023-11-15 06:13:20",
-            "7",
-            "",
-            "user_message",
-            "=formula, sample"
+          "rows": [
+            [
+              "Message ID",
+              "Time",
+              "Sender UID",
+              "Sender name",
+              "Message type",
+              "Content"
+            ],
+            [
+              "9007199254740993",
+              "2023-11-14 22:13:20",
+              "7",
+              "",
+              "user_message",
+              "=formula, sample"
+            ]
           ]
-        ]
-      }
-    },
-    "zip": {
-      "metadata": {
-        "rowCount": 1,
-        "truncated": false,
-        "limit": 100000,
-        "assets": {
-          "total": 0,
-          "downloaded": 0,
-          "failed": 0,
-          "skipped": 0
         }
       },
-      "contents": {
-        "members": [
-          "archive.md"
-        ],
-        "markdown": "# Messages by Seven\n\n- Sender: Seven (UID: 7)\n- Account: own\n- Group: Archive\n- Date range: All time\n- Messages: 1\n\n## 2023-11-15\n\n#### 2023-11-15 06:13:20 · `9007199254740993`\n\n```\n=formula, sample\n```\n\n"
+      "zip": {
+        "metadata": {
+          "rowCount": 1,
+          "truncated": false,
+          "limit": 100000,
+          "assets": {
+            "total": 0,
+            "downloaded": 0,
+            "failed": 0,
+            "skipped": 0
+          }
+        },
+        "contents": {
+          "members": [
+            "archive.md"
+          ],
+          "markdown": "# Messages by Seven\n\n- Sender: Seven (UID: 7)\n- Account: own\n- Group: Archive\n- Date range: All time\n- Messages: 1\n\n## 2023-11-14\n\n#### 2023-11-14 22:13:20 · `9007199254740993`\n\n```\n=formula, sample\n```\n\n"
+        }
+      },
+      "foreign": {
+        "metadata": {
+          "rowCount": 0,
+          "truncated": false,
+          "limit": 100000
+        },
+        "contents": "[]"
       }
     },
-    "foreign": {
-      "metadata": {
-        "rowCount": 0,
-        "truncated": false,
-        "limit": 100000
+    "Asia/Shanghai": {
+      "csv": {
+        "metadata": {
+          "rowCount": 1,
+          "truncated": false,
+          "limit": 100000
+        },
+        "contents": "﻿Message ID,Time,Sender UID,Sender name,Message type,Content\n9007199254740993,2023-11-15 06:13:20,7,,user_message,\"'=formula, sample\"\n"
       },
-      "contents": "[]"
+      "json": {
+        "metadata": {
+          "rowCount": 1,
+          "truncated": false,
+          "limit": 100000
+        },
+        "contents": "[{\"messageId\":\"9007199254740993\",\"messageTime\":1700000000,\"senderUid\":\"7\",\"senderName\":null,\"content\":\"=formula, sample\",\"messageKind\":\"user_message\"}]"
+      },
+      "xlsx": {
+        "metadata": {
+          "rowCount": 1,
+          "truncated": false,
+          "limit": 100000
+        },
+        "contents": {
+          "sheets": [
+            "Messages"
+          ],
+          "rows": [
+            [
+              "Message ID",
+              "Time",
+              "Sender UID",
+              "Sender name",
+              "Message type",
+              "Content"
+            ],
+            [
+              "9007199254740993",
+              "2023-11-15 06:13:20",
+              "7",
+              "",
+              "user_message",
+              "=formula, sample"
+            ]
+          ]
+        }
+      },
+      "zip": {
+        "metadata": {
+          "rowCount": 1,
+          "truncated": false,
+          "limit": 100000,
+          "assets": {
+            "total": 0,
+            "downloaded": 0,
+            "failed": 0,
+            "skipped": 0
+          }
+        },
+        "contents": {
+          "members": [
+            "archive.md"
+          ],
+          "markdown": "# Messages by Seven\n\n- Sender: Seven (UID: 7)\n- Account: own\n- Group: Archive\n- Date range: All time\n- Messages: 1\n\n## 2023-11-15\n\n#### 2023-11-15 06:13:20 · `9007199254740993`\n\n```\n=formula, sample\n```\n\n"
+        }
+      },
+      "foreign": {
+        "metadata": {
+          "rowCount": 0,
+          "truncated": false,
+          "limit": 100000
+        },
+        "contents": "[]"
+      }
     }
   }
 }
