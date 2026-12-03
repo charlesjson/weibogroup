@@ -215,6 +215,10 @@ test(
             'fixture-file',
           );
           assert.equal(check(await req('/api/admin/refetch-fid-meta', 'POST'), 200).queued, 0);
+          await pool.query(
+            "update message_assets set url=null where account_id='10001' and asset_type='fid'",
+          );
+          assert.equal(check(await req(repair, 'POST'), 200).queued, 1);
           check(await req('/api/admin/accounts/10001', 'DELETE'), 409);
           check(await req('/api/admin/accounts/10001/archive', 'POST'), 200);
           check(await req('/api/admin/accounts/10001', 'PATCH', { label: 'archived' }), 409);
@@ -225,6 +229,14 @@ test(
               )
             ).rows[0].n,
             2,
+          );
+          assert.deepEqual(
+            (
+              await pool.query(
+                "select status,error from crawl_commands where account_id='10001' order by id desc limit 1",
+              )
+            ).rows,
+            [{ status: 'expired', error: 'account archived' }],
           );
           check(await req('/api/admin/accounts/10001/restore', 'POST'), 200);
           assert.equal(
@@ -254,7 +266,7 @@ test(
           const purge = check(await req('/api/admin/accounts/10001', 'DELETE'), 200);
           assert.equal(purge.profileRemoved, true);
           assert.equal(purge.result.deleted.messages, 1);
-          assert.equal(purge.result.deleted.crawlCommands, 1);
+          assert.equal(purge.result.deleted.crawlCommands, 2);
           assert.ok(!existsSync(profile));
           assert.equal(
             (await pool.query("select count(*)::int n from messages where account_id='20001'")).rows[0].n,

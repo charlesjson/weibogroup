@@ -64,6 +64,7 @@ test('identical signed sessions and historical verification states produce match
   };
   try {
     const id = (await pair('', 200, { mode: 'qr', label: 'Fixture' })).session.id;
+    assert.equal((await pair('/' + id + '.0', 200, undefined, own, 'GET')).session.id, id);
     await pair('/' + id + '/code', 404, { code: '456789' }, other);
     await pair('/' + id + '/cancel', 404, undefined, other);
     await pair('/' + id + '/resend-code', 409);

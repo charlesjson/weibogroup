@@ -41,6 +41,11 @@ func (c contract) validate(r *request) error {
 		if err := c.Params.check(values, "params"); err != nil {
 			return err
 		}
+		for k, v := range values {
+			if n, ok := v.(float64); ok {
+				r.SetPathValue(k, strconv.FormatFloat(n, 'f', -1, 64))
+			}
+		}
 	}
 	if c.Querystring != nil {
 		values := object{}
