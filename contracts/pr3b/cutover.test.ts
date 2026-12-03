@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Pool } from 'pg';
 import { join } from 'node:path';
-import { database, sandbox } from '../pr2/support';
+import { connect } from 'node:net';
+import { database, sandbox, until } from '../pr2/support';
 import { oldTree, start, freePort } from '../pr3a/process';
 import { check, cookie, password, request } from './http';
 
@@ -56,20 +57,56 @@ test('drained group cutovers have one actual writer per HTTP operation on the sh
     check(await request(go.base, '/api/auth/me', 'GET', undefined, h), 200);
     const login = await request(go.base, '/api/auth/login', 'POST', { username: 'cutover', password: pw });
     check(login, 200);
-    await create('202');
+    // Verify an in-flight native write is drained at SIGTERM before
+    // rebinding the same ingress port to the released writer.
+    const lock = await sql.connect();
+    let draining: Promise<void> | undefined;
+    let accepted: Promise<unknown> | undefined;
+    try {
+      await lock.query('begin');
+      await lock.query('lock table accounts in access exclusive mode');
+      accepted = create('202');
+      await until(
+        async () =>
+          Boolean(
+            (
+              await sql.query(
+                "select 1 from pg_locks l join pg_stat_activity a using(pid) where a.datname=current_database() and a.application_name='cutover-go' and l.relation='accounts'::regclass and not l.granted",
+              )
+            ).rowCount,
+          ),
+        'native HTTP write reached the database',
+      );
+      draining = go.stop();
+      await until(
+        () =>
+          new Promise<boolean>((resolve) => {
+            const socket = connect({ host: '127.0.0.1', port });
+            socket.once('connect', () => {
+              socket.destroy();
+              resolve(false);
+            });
+            socket.once('error', (err: NodeJS.ErrnoException) => resolve(err.code === 'ECONNREFUSED'));
+          }),
+        'listener closed while accepted SQL still waits',
+      );
+    } finally {
+      await lock.query('rollback');
+      lock.release();
+    }
+    await accepted;
+    await draining;
+    go = await startGroup('legacy');
     check(await request(go.base, '/api/admin/accounts', 'GET', undefined, { cookie: cookie(login) }), 200);
     await sql.query(
       "insert into groups(account_id,group_id,name,updated_at) values('202','shared','Shared',1)",
     );
-    // Profile sync is a 3c write route still owned by the old Viewer.
     check(
       await request(go.base, '/api/v1/accounts/202/groups/shared/profile-sync', 'POST', undefined, {
         authorization: 'Bearer ' + token,
       }),
       200,
     );
-    await go.stop();
-    go = await startGroup('legacy');
     assert.deepEqual(
       check(await request(go.base, '/api/admin/accounts', 'GET', undefined, h), 200).accounts.map(
         (a: any) => a.accountId,
@@ -136,6 +173,65 @@ test('closed registration admits exactly one bootstrap administrator under concu
       });
     } finally {
       await s.stop();
+    }
+  }
+});
+
+test('simultaneous administrator changes recheck the actor in the serialized management transaction', async (t) => {
+  const dir = sandbox(t, 'pr3b-roles-'),
+    release = oldTree(dir);
+  for (const kind of ['ts', 'go'] as const) {
+    const db = await database(t),
+      pool = new Pool({ connectionString: db.url }),
+      v = await start(
+        t,
+        kind,
+        dir,
+        kind === 'ts' ? release : dir,
+        db.url,
+        await freePort(),
+        kind === 'go' ? groups : [],
+        { redisUrl: false },
+      );
+    try {
+      const pw = password(),
+        a = await request(v.base, '/api/auth/register', 'POST', { username: 'admin-a', password: pw });
+      const A = check(a, 201).user,
+        hA = { cookie: cookie(a) };
+      const B = check(
+        await request(
+          v.base,
+          '/api/admin/application-users',
+          'POST',
+          { username: 'admin-b', password: pw, role: 'admin' },
+          hA,
+        ),
+        201,
+      ).user;
+      const login = await request(v.base, '/api/auth/login', 'POST', { username: 'admin-b', password: pw });
+      check(login, 200);
+      const hB = { cookie: cookie(login) };
+      const updates = await Promise.all(
+        [
+          [B.id, hA],
+          [A.id, hB],
+        ].map(([id, h]) =>
+          request(v.base, '/api/admin/application-users/' + id, 'PATCH', { role: 'user' }, h),
+        ),
+      );
+      assert.deepEqual(updates.map((r) => r.status).sort(), [200, 403]);
+      assert.equal(
+        (await pool.query("select count(*)::int n from app_users where status='active' and role='admin'"))
+          .rows[0].n,
+        1,
+      );
+      const reads = await Promise.all(
+        [hA, hB].map((h) => request(v.base, '/api/admin/security-audit', 'GET', undefined, h)),
+      );
+      assert.deepEqual(reads.map((r) => r.status).sort(), [200, 403]);
+    } finally {
+      await v.stop();
+      await pool.end();
     }
   }
 });

@@ -61,6 +61,15 @@ test(
             await req('/api/admin/api-tokens', 'POST', { name: 'read', scopes: ['api:read'] }),
             201,
           ).token;
+          // A valid account ID can also be the name of a lifecycle action.
+          check(await create('archive'), 200);
+          assert.equal(
+            check(await req('/api/admin/accounts/archive', 'PATCH', { label: 'Renamed' }), 200).account
+              .archivedAt,
+            null,
+          );
+          check(await req('/api/admin/accounts/archive/archive', 'POST'), 200);
+          check(await req('/api/admin/accounts/archive?deleteProfile=0', 'DELETE'), 200);
           const firstCreate = await Promise.all([create('10001'), create('10001')]);
           assert.deepEqual(firstCreate.map((r) => r.status).sort(), [200, 409]);
           check(await create('10002'), 200);

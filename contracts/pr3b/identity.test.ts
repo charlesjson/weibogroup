@@ -80,8 +80,29 @@ test(
             write = await issue(['api:write'], initial),
             expired = await issue(['api:read'], initial, Math.floor(Date.now() / 1000) + 5000);
           await sql.query('update api_tokens set expires_at=1 where id=$1', [expired.id]);
+          const expiring = await req('/api/auth/login', 'POST', {
+            username: ordinary.username,
+            password: pw,
+          });
+          check(expiring, 200);
+          const expiredSession = { cookie: cookie(expiring) };
+          const expiredHash = createHash('sha256').update(expiredSession.cookie.slice(11)).digest('hex');
+          await sql.query(
+            'update user_sessions set expires_at=floor(extract(epoch from now()))::int-1 where token_hash=$1',
+            [expiredHash],
+          );
           await v.stop();
           v = await launch(next);
+          check(await req('/api/auth/me', 'GET', undefined, expiredSession), 401);
+          assert.equal(
+            (
+              await sql.query(
+                'select count(*)::int n from user_sessions where token_hash=$1 and revoked_at is null',
+                [expiredHash],
+              )
+            ).rows[0].n,
+            1,
+          );
           assert.deepEqual(check(await req('/api/auth/me', 'GET', undefined, initial), 200).user, ordinary);
           check(await req('/api/v1/accounts', 'GET', undefined, read.h), 200);
           assert.equal(
@@ -204,6 +225,23 @@ test(
               .update('login:user:' + ip + ':' + ordinary.username)
               .digest('hex');
           assert.equal(await redis.get(userKey), null);
+          // Each token deletion is owner-scoped and immediately visible through the public API.
+          check(await req('/api/admin/api-tokens/' + newToken.id, 'DELETE', undefined, adminCookie), 404);
+          const validUser = await req('/api/auth/login', 'POST', {
+            username: ordinary.username,
+            password: newPass,
+          });
+          check(validUser, 200);
+          check(
+            await req('/api/admin/api-tokens/' + newToken.id, 'DELETE', undefined, {
+              cookie: cookie(validUser),
+            }),
+            204,
+          );
+          assert.equal(
+            check(await req('/api/v1/accounts', 'GET', undefined, newToken.h), 401).code,
+            'INVALID_API_TOKEN',
+          );
           // The next request is still a normal HTTP login. Pin this isolated bucket at its limit.
           await redis.set(ipKey, '100', { EX: 60 });
           const limited = await req('/api/auth/login', 'POST', {
