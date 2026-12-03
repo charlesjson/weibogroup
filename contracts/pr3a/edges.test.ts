@@ -26,7 +26,7 @@ test('released and Go readers agree on cursor casing, asset types, search execut
         [account, owner],
       );
       await pool.query(
-        "insert into groups(account_id,group_id,name,updated_at) values($1,'shared','ΟΣ shared',10)",
+        "insert into groups(account_id,group_id,name,updated_at) values($1,'shared','ΟΣ ʰΣ 𐵐 shared',10)",
         [account],
       );
       await pool.query(
@@ -36,8 +36,16 @@ test('released and Go readers agree on cursor casing, asset types, search execut
       await pool.query("insert into group_members values($1,'shared',$1,1,10)", [account]);
     }
     await pool.query(
-      "insert into groups(account_id,group_id,name,updated_at) values('own','empty','ΟΣ empty',10)",
+      "insert into groups(account_id,group_id,name,updated_at) values('own','empty','ΟΣ ʰΣ 𐵐 empty',10)",
     );
+    await pool.query(
+      "insert into groups(account_id,group_id,name,updated_at) values('first','empty','Another group',10)",
+    );
+    await pool.query(`insert into messages(account_id,group_id,message_id,message_time,sender_uid,content,raw_json,inserted_at,updated_at) values
+        ('first','empty','1001',100,'fixture','alpha;beta','{}',1,1),
+        ('first','empty','1002',100,'fixture','alpha;beta','{}',1,1),
+        ('first','empty','1003',100,'fixture','unfiltered marker','{}',1,1),
+        ('first','shared','9999',100,'fixture','alpha;beta','{}',1,1)`);
     const flagged = { object_type: 'redpacket' };
     const samples = [
       { url_objects: [{ status: flagged }] },
@@ -103,24 +111,119 @@ test('released and Go readers agree on cursor casing, asset types, search execut
     return a.body;
   };
   try {
-    await t.test('Greek final sigma filter keys continue on either reader', async () => {
-      const path = '/api/v1/groups?accountId=own&q=' + encodeURIComponent('ΟΣ') + '&limit=1';
-      const [a, b] = await Promise.all([ts, go].map((v) => call(v.base, path, token)));
-      for (const [response, opposite] of [
-        [a, go],
-        [b, ts],
-      ] as const) {
-        assert.equal(response.status, 200);
-        const cursor = response.body.nextCursor;
-        assert.equal(JSON.parse(Buffer.from(cursor, 'base64url').toString()).filterKey, '["own","ος"]');
-        const next = await call(opposite.base, path + '&cursor=' + cursor, token);
-        assert.equal(next.status, 200);
-        assert.deepEqual(
-          [response.body.groups[0].groupId, next.body.groups[0].groupId, next.body.nextCursor],
-          ['empty', 'shared', null],
+    // Expected keys come from the fixed released runtime. The opposite HTTP
+    // reader must accept the cursor, return the remaining ID and terminate.
+    for (const [query, lower] of [
+      ['ΟΣ', 'ος'],
+      ['ʰΣ', 'ʰσ'],
+      ['𐵐', '𐵰'],
+    ] as const) {
+      await t.test('cross-reader directory cursor for ' + query, async () => {
+        const path = '/api/v1/groups?accountId=own&q=' + encodeURIComponent(query) + '&limit=1';
+        const [a, b] = await Promise.all([ts, go].map((v) => call(v.base, path, token)));
+        for (const page of [a, b]) {
+          assert.equal(page.status, 200);
+          assert.ok(page.body.nextCursor);
+        }
+        const [onGo, onOld] = await Promise.all([
+          call(go.base, path + '&cursor=' + a.body.nextCursor, token),
+          call(ts.base, path + '&cursor=' + b.body.nextCursor, token),
+        ]);
+        const keys = [a, b].map(
+          (page) => JSON.parse(Buffer.from(page.body.nextCursor, 'base64url').toString()).filterKey,
         );
-      }
-    });
+        t.diagnostic(
+          query +
+            ' filter keys ' +
+            JSON.stringify(keys) +
+            '; continuation status ' +
+            onGo.status +
+            '/' +
+            onOld.status,
+        );
+        assert.deepEqual(keys, [JSON.stringify(['own', lower]), JSON.stringify(['own', lower])]);
+        assert.deepEqual(a, b);
+        assert.deepEqual(onGo, onOld);
+        for (const [page, next] of [
+          [a, onGo],
+          [b, onOld],
+        ]) {
+          assert.equal(next.status, 200);
+          assert.deepEqual(
+            [...page.body.groups, ...next.body.groups].map((g) => g.groupId),
+            ['empty', 'shared'],
+          );
+          assert.equal(next.body.nextCursor, null);
+        }
+      });
+    }
+    await t.test(
+      'literal and encoded semicolons keep the authorized search filters through each route selection',
+      async (scenario) => {
+        const legacy = await start(t, 'go', dir, dir, candidate.url, await freePort(), [
+          '-groups',
+          'legacy',
+          '-legacy-url',
+          ts.base,
+        ]);
+        const mixed = await start(t, 'go', dir, dir, candidate.url, await freePort(), [
+          '-groups',
+          'directory',
+          '-legacy-url',
+          ts.base,
+        ]);
+        try {
+          for (const groupId of ['shared', 'empty']) {
+            const accountId = groupId === 'empty' ? 'first' : 'own';
+            const path = '/api/v1/messages?accountId=' + accountId + '&groupId=' + groupId + '&limit=1';
+            const reference = await call(ts.base, path + '&q=alpha%3Bbeta', token);
+            assert.equal(reference.status, 200);
+            assert.equal(reference.body.search.appliedMode, 'lexical');
+            assert.deepEqual(
+              reference.body.messages.map((m: any) => m.messageId),
+              groupId === 'empty' ? ['1002'] : [],
+            );
+            if (groupId === 'empty') {
+              assert.ok(reference.body.nextCursor);
+              assert.ok(
+                reference.body.messages[0].search.highlights.some(
+                  (hit: any) => hit.matchedText === 'alpha;beta',
+                ),
+              );
+            } else {
+              assert.equal(reference.body.nextCursor, null);
+            }
+            for (const spelling of ['alpha;beta', 'alpha%3Bbeta']) {
+              const url = path + '&q=' + spelling;
+              for (const [mode, ep] of [
+                ['direct', ts],
+                ['all legacy', legacy],
+                ['mixed', mixed],
+                ['native', go],
+              ] as const) {
+                await scenario.test(mode + ' ' + url, async () => {
+                  const actual = await call(ep.base, url, token);
+                  assert.deepEqual(actual, reference, mode + ' ' + url);
+                  if (reference.body.nextCursor) {
+                    const cont = url + '&cursor=' + reference.body.nextCursor;
+                    const next = await call(ep.base, cont, token);
+                    assert.deepEqual(next, await call(ts.base, cont, token), mode + ' next page');
+                    assert.deepEqual(
+                      next.body.messages.map((m: any) => m.messageId),
+                      ['1001'],
+                    );
+                    assert.equal(next.body.nextCursor, null);
+                  }
+                });
+              }
+            }
+          }
+        } finally {
+          await mixed.stop();
+          await legacy.stop();
+        }
+      },
+    );
     await t.test(
       'two-codepoint sender, profile and escaped wildcard matches stay inside their account scope',
       async () => {
@@ -244,6 +347,57 @@ test('released and Go readers agree on cursor casing, asset types, search execut
         assert.deepEqual(both[1], both[0], type);
       }
     });
+    await t.test(
+      'the JSON batch parser consumes one leading UTF-8 BOM after authorization',
+      async (scenario) => {
+        const input = '{"uids":["own","other"]}';
+        const batch = async (base: string, type: string, text: string, cred: Record<string, string>) => {
+          const res = await fetch(base + '/api/v1/users/batch', {
+            method: 'POST',
+            headers: { ...cred, 'content-type': type },
+            body: Buffer.from(text, 'utf8'),
+          });
+          return { status: res.status, type: res.headers.get('content-type'), body: await res.json() };
+        };
+        const expected = await batch(ts.base, 'application/json', input, token);
+        assert.equal(expected.status, 200);
+        assert.deepEqual(
+          expected.body.users.map((u: any) => u.uid),
+          ['own'],
+        );
+        assert.deepEqual(expected.body.missingUids, ['other']);
+        for (const type of ['application/json', 'Application/JSON; charset=utf-8']) {
+          await scenario.test(type, async () => {
+            for (const text of [input, '\ufeff' + input]) {
+              for (const ep of [ts, go]) assert.deepEqual(await batch(ep.base, type, text, token), expected);
+            }
+            for (const [text, code] of [
+              ['', 'FST_ERR_CTP_EMPTY_JSON_BODY'],
+              ['{', 'FST_ERR_CTP_INVALID_JSON_BODY'],
+              ['\ufeff{', 'FST_ERR_CTP_INVALID_JSON_BODY'],
+              ['\ufeff', 'FST_ERR_CTP_INVALID_JSON_BODY'],
+              ['\ufeff\ufeff' + input, 'FST_ERR_CTP_INVALID_JSON_BODY'],
+              [' \ufeff' + input, 'FST_ERR_CTP_INVALID_JSON_BODY'],
+            ]) {
+              const [a, b] = await Promise.all([ts, go].map((ep) => batch(ep.base, type, text, token)));
+              assert.equal(a.status, 400);
+              assert.equal(a.body.code, code);
+              assert.deepEqual(b, a);
+            }
+            const internal = JSON.stringify({ uids: ['\ufeffown'] });
+            const [oldData, newData] = await Promise.all(
+              [ts, go].map((ep) => batch(ep.base, type, internal, token)),
+            );
+            assert.equal(oldData.status, 200);
+            assert.deepEqual(oldData.body.missingUids, ['\ufeffown']);
+            assert.deepEqual(newData, oldData);
+            const [a, b] = await Promise.all([ts, go].map((ep) => batch(ep.base, type, '\ufeff{', {})));
+            assert.equal(a.status, 401);
+            assert.deepEqual(b, a);
+          });
+        }
+      },
+    );
     await t.test('UID details and batch reads use the owner, while list filters remain active', async () => {
       for (const filter of ['accountId=first', 'groupId=absent', 'q=missing']) {
         assert.equal((await pair('/api/v1/users/own?' + filter)).user.uid, 'own');
