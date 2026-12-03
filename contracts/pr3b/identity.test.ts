@@ -170,15 +170,28 @@ test(
             await req('/api/auth/login', 'POST', { username: ordinary.username, password: newPass }),
             200,
           );
-          check(
-            await req(
-              '/api/admin/application-users/' + ordinary.id + '/revoke-sessions',
-              'POST',
-              undefined,
-              adminCookie,
-            ),
-            200,
-          );
+          const revoke = '/api/admin/application-users/' + ordinary.id + '/revoke-sessions';
+          const active = async () =>
+            Number(
+              (
+                await sql.query(
+                  'select count(*) from user_sessions where user_id=$1 and revoked_at is null and expires_at>extract(epoch from now())',
+                  [ordinary.id],
+                )
+              ).rows[0].count,
+            );
+          const beforeRevoke = await active();
+          assert.ok(beforeRevoke > 0);
+          const broken = await fetch(v.base + revoke, {
+            method: 'POST',
+            headers: { ...meta, ...adminCookie, 'Content-Type': 'application/json' },
+            body: '{',
+          });
+          assert.equal(broken.status, 400);
+          assert.equal((await broken.json()).code, 'FST_ERR_CTP_INVALID_JSON_BODY');
+          assert.equal(await active(), beforeRevoke);
+          check(await req(revoke, 'POST', { username: '', extra: true }, adminCookie), 200);
+          assert.equal(await active(), 0);
           check(await req('/api/auth/me', 'GET', undefined, keep), 401);
           const reset = password();
           check(

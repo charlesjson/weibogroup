@@ -3,11 +3,12 @@ import { test } from 'node:test';
 import { createServer, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import { join } from 'node:path';
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { writeFileSync, mkdirSync, readFileSync, existsSync } from 'node:fs';
 import { Pool } from 'pg';
 import { chromium } from 'playwright';
 import { database, sandbox, child, success, until } from '../pr2/support';
 import { freePort, oldTree, start } from '../pr3a/process';
+import { commitGate } from './commit-gate';
 import { request, cookie, check, password, groups } from './http';
 
 test(
@@ -67,7 +68,9 @@ test(
       [own.id],
     );
     await v.stop();
-    v = await start(t, 'go', dir, dir, db.url, port, groups, config);
+    const gate = await commitGate(db.url);
+    const go = () => start(t, 'go', dir, dir, gate.url, port, groups, config);
+    v = await go();
     const prefix = '/api/admin/onboarding';
     const create = async (id: string) =>
       check(await req(prefix, 'POST', { mode: 'qr', targetAccountId: id }), 200).session.id as number;
@@ -125,15 +128,13 @@ test(
       await until(() => pending.length > 0, 'waiting upstream QR check', 8000);
     };
     const confirm = (uid: string) =>
-      pending
-        .shift()!
-        .end(
-          JSON.stringify({
-            state: 'confirmed',
-            primary: { profile: { id: uid, screen_name: 'fixture' } },
-            cookies: [{ name: 'fixture', value: 'synthetic-' + uid }],
-          }),
-        );
+      pending.shift()!.end(
+        JSON.stringify({
+          state: 'confirmed',
+          primary: { profile: { id: uid, screen_name: 'fixture' } },
+          cookies: [{ name: 'fixture', value: 'synthetic-' + uid }],
+        }),
+      );
     const inspect = async (id: string) =>
       (
         await pool.query(
@@ -191,7 +192,42 @@ test(
       ]) {
         const qr = await create(id);
         await claim(qr);
-        confirm(uid);
+        if (id === 'a') {
+          const path = join(profiles, id),
+            route = '/api/admin/accounts/' + id;
+          mkdirSync(path, { recursive: true });
+          writeFileSync(join(path, 'retained'), 'original profile');
+          check(await req(route + '/archive', 'POST'), 200);
+          const identity = async () =>
+            (
+              await pool.query(
+                'select a.xmin::text ver,i.instance_id,a.session_generation generation from accounts a join viewer_account_instances i using(account_id) where account_id=$1',
+                [id],
+              )
+            ).rows[0];
+          const before = await identity();
+          gate.arm('aborted');
+          const purge = req(route, 'DELETE');
+          await until(() => gate.pid() > 0, 'purge transaction disconnected before commit');
+          gate.disconnect(true);
+          check(await purge, 503);
+          await v.stop();
+          assert.equal(existsSync(path), false);
+          confirm(uid);
+          await until(
+            async () => (await identity()).generation === 1,
+            'released collector completed original rescan while Go stopped',
+          );
+          const after = await identity();
+          assert.notEqual(before.ver, after.ver);
+          assert.equal(before.instance_id, after.instance_id);
+          gate.online();
+          v = await go();
+          check(await req(route + '/restore', 'POST'), 200);
+          assert.equal(readFileSync(join(path, 'retained'), 'utf8'), 'original profile');
+        } else {
+          confirm(uid);
+        }
         await until(
           async () => (await state(qr)).status === 'success',
           'old collector completed targeted attempt',
@@ -229,6 +265,7 @@ test(
         await success(legacy);
       } finally {
         await v.stop();
+        await gate.close();
         await pool.end();
         origin.close();
         await once(origin, 'close');

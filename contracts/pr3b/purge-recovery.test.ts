@@ -1,118 +1,14 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { commitGate } from './commit-gate';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { connect, createServer, type Socket } from 'node:net';
 import { test } from 'node:test';
 import { Pool } from 'pg';
+import { chromium } from 'playwright';
 import { database, sandbox, until } from '../pr2/support';
-import { freePort, start } from '../pr3a/process';
+import { freePort, start, oldTree } from '../pr3a/process';
 import { request, check, cookie, password, groups } from './http';
 
-// The relay handles real length-delimited PG frames. It can withhold COMMIT
-// itself or its server-side CommandComplete. Only the purge connection is cut.
-async function commitGate(dsn: string) {
-  const u = new URL(dsn),
-    upstream = { port: Number(u.port), host: u.hostname },
-    live = new Set<Socket>();
-  let fault: '' | 'aborted' | 'committed' = '',
-    offline = false,
-    pid = 0,
-    waiting: Socket | undefined;
-  const server = createServer((front) => {
-    if (offline) {
-      front.destroy();
-      return;
-    }
-    const back = connect(upstream);
-    for (const s of [front, back]) {
-      live.add(s);
-      s.on('error', () => {});
-      s.on('close', () => live.delete(s));
-      s.setNoDelay(true);
-    }
-    let startup = true,
-      hold = false,
-      backendPid = 0,
-      toDB = Buffer.alloc(0),
-      toClient = Buffer.alloc(0);
-    const cut = () => {
-      hold = true;
-      pid = backendPid;
-      waiting = front;
-      fault = '';
-      back.destroy();
-    };
-    front.once('close', () => back.destroy());
-    back.once('close', () => {
-      if (!hold) front.destroy();
-    });
-    front.on('data', (chunk: Buffer) => {
-      toDB = Buffer.concat([toDB, chunk]);
-      while (!hold && toDB.length >= (startup ? 4 : 5)) {
-        const n = startup ? toDB.readUInt32BE(0) : toDB.readUInt32BE(1) + 1;
-        if (toDB.length < n) return;
-        const frame = toDB.subarray(0, n);
-        toDB = toDB.subarray(n);
-        if (
-          !startup &&
-          fault === 'aborted' &&
-          frame[0] === 81 &&
-          frame.subarray(5).toString() === 'COMMIT\0'
-        ) {
-          cut();
-          return;
-        }
-        startup = false;
-        back.write(frame);
-      }
-    });
-    back.on('data', (chunk: Buffer) => {
-      toClient = Buffer.concat([toClient, chunk]);
-      while (!hold && toClient.length >= 5) {
-        const n = toClient.readUInt32BE(1) + 1;
-        if (toClient.length < n) return;
-        const frame = toClient.subarray(0, n);
-        toClient = toClient.subarray(n);
-        if (frame[0] === 75) backendPid = frame.readUInt32BE(5);
-        if (fault === 'committed' && frame[0] === 67 && frame.subarray(5).toString() === 'COMMIT\0') {
-          cut();
-          return;
-        }
-        front.write(frame);
-      }
-    });
-  });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const a = server.address();
-  assert.ok(a && typeof a === 'object');
-  u.hostname = '127.0.0.1';
-  u.port = String(a.port);
-  u.searchParams.set('sslmode', 'disable');
-  u.searchParams.set('connect_timeout', '2');
-  return {
-    url: u.href,
-    arm(outcome: typeof fault) {
-      pid = 0;
-      fault = outcome;
-    },
-    pid: () => pid,
-    disconnect(unavailable: boolean) {
-      assert.ok(waiting);
-      offline = unavailable;
-      waiting.destroy();
-      waiting = undefined;
-    },
-    online() {
-      offline = false;
-    },
-    async close() {
-      for (const s of live) s.destroy();
-      await new Promise<void>((ok) => server.close(() => ok()));
-    },
-  };
-}
 test(
   'the purge journal follows the exact PG transaction across lost replies and restarts',
   { timeout: 90000 },
@@ -282,6 +178,130 @@ test(
           );
         },
       );
+      for (const writer of ['go', 'ts'] as const)
+        await t.test(
+          writer + ' recreates and archives the same binding before a DELETE retry',
+          async (sub) => {
+            const id = 'retry-' + writer,
+              path = join(profiles, id),
+              route = '/api/admin/accounts/' + id;
+            check(
+              await req('/api/admin/accounts', 'POST', {
+                accountId: id,
+                label: 'original',
+                profileDir: path,
+              }),
+              200,
+            );
+            mkdirSync(path);
+            writeFileSync(join(path, 'data'), 'original bytes');
+            check(await req(route + '/archive', 'POST'), 200);
+            gate.arm('committed');
+            const late = req(route, 'DELETE');
+            await until(() => gate.pid() > 0, 'purge commit acknowledged by PG');
+            gate.disconnect(true);
+            const pending = await late;
+            check(pending, 503);
+            const original = pending.headers.get('etag');
+            assert.ok(original);
+            await v.stop();
+            const peer = await start(
+              sub,
+              writer,
+              dir,
+              writer === 'ts' ? oldTree(dir) : dir,
+              db.url,
+              await freePort(),
+              writer === 'ts' ? [] : groups,
+              { profilesRootDir: profiles, redisUrl: false },
+            );
+            try {
+              check(
+                await request(
+                  peer.base,
+                  '/api/admin/accounts',
+                  'POST',
+                  { accountId: id, label: 'replacement', profileDir: path },
+                  h,
+                ),
+                200,
+              );
+              mkdirSync(path);
+              writeFileSync(join(path, 'data'), 'replacement bytes');
+              check(await request(peer.base, route + '/archive', 'POST', undefined, h), 200);
+            } finally {
+              await peer.stop();
+            }
+            const snapshot = async () =>
+              (
+                await p.query(
+                  'select to_jsonb(a) account,i.instance_id from accounts a join viewer_account_instances i using(account_id) where account_id=$1',
+                  [id],
+                )
+              ).rows;
+            const before = await snapshot();
+            assert.equal(before.length, 1);
+            gate.online();
+            v = await boot();
+            for (let i = 0; i < 2; i++) {
+              const ambiguous = await req(route, 'DELETE');
+              check(ambiguous, 409);
+              assert.equal(ambiguous.data.code, 'ACCOUNT_INSTANCE_CHANGED');
+              const replay = check(
+                await request(v.base, route, 'DELETE', undefined, { ...h, 'If-Match': original }),
+                200,
+              );
+              assert.equal(replay.result.accountId, id);
+              assert.equal(replay.profileRemoved, true);
+              assert.deepEqual(await snapshot(), before);
+              assert.equal(readFileSync(join(path, 'data'), 'utf8'), 'replacement bytes');
+            }
+            const listed = check(await req('/api/admin/accounts?state=archived'), 200).accounts.find(
+              (a: any) => a.accountId === id,
+            );
+            assert.equal(listed.purgeConfirmation, before[0].instance_id);
+            if (writer === 'go') {
+              const browser = await chromium.launch({ headless: true });
+              try {
+                const page = await browser.newPage();
+                await page.route('**/*', (r) =>
+                  new URL(r.request().url()).origin === v.base ? r.continue() : r.abort(),
+                );
+                await page
+                  .context()
+                  .addCookies([
+                    { name: 'wg_session', value: h.cookie.slice('wg_session='.length), url: v.base },
+                  ]);
+                await page.goto(v.base + '/admin.html');
+                await page.locator('.archived-accounts .account-card').filter({ hasText: id }).click();
+                await page.getByRole('button', { name: '永久删除账号' }).click();
+                await page.getByPlaceholder(id, { exact: true }).fill(id);
+                const sent = page.waitForResponse(
+                  (r) => new URL(r.url()).pathname === route && r.request().method() === 'DELETE',
+                );
+                await page.locator('button[form="admin-confirm-dialog-form"]').click();
+                const response = await sent;
+                assert.equal(response.status(), 200);
+                assert.equal(
+                  await response.request().headerValue('if-match'),
+                  JSON.stringify(listed.purgeConfirmation),
+                );
+              } finally {
+                await browser.close();
+              }
+            } else {
+              check(
+                await request(v.base, route, 'DELETE', undefined, {
+                  ...h,
+                  'If-Match': JSON.stringify(listed.purgeConfirmation),
+                }),
+                200,
+              );
+            }
+            assert.deepEqual(await snapshot(), []);
+            assert.equal(existsSync(path), false);
+          },
+        );
       await t.test('late cleanup leaves a new binding and its files untouched', async () => {
         const id = 'rebinding',
           path = join(profiles, id),
