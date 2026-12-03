@@ -11,6 +11,7 @@ test('503 keeps rescan visible until cancellation is acknowledged, including con
   const wait = new Promise<void>((resolve) => {
     release = resolve;
   });
+  await page.clock.setFixedTime(trace[0].body.session.createdAt * 1000);
   await installMockApi(page);
   await page.route('**/api/admin/onboarding**', async (route) => {
     const req = route.request();

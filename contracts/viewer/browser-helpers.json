@@ -1,0 +1,63 @@
+{
+  "messageIds": [
+    "9007199254740993",
+    "0008",
+    "9007199254740992",
+    "10",
+    "pending"
+  ],
+  "sorted": [
+    "0008",
+    "10",
+    "9007199254740992",
+    "9007199254740993",
+    "pending"
+  ],
+  "text": "原文 [9007199254740993，9007199254740992] 和 [10]",
+  "segments": [
+    {
+      "text": "原文 ["
+    },
+    {
+      "text": "9007199254740993",
+      "messageId": "9007199254740993"
+    },
+    {
+      "text": "，"
+    },
+    {
+      "text": "9007199254740992",
+      "messageId": "9007199254740992"
+    },
+    {
+      "text": "] 和 "
+    },
+    {
+      "text": "[10]",
+      "messageId": "10"
+    }
+  ],
+  "markdown": "原文 [[9007199254740993](/messages/9007199254740993)，[9007199254740992](/messages/9007199254740992)] 和 [[10]](/messages/10)",
+  "callbacks": [
+    {
+      "input": "/admin/stats?view=users#row",
+      "safe": "/admin/stats?view=users#row",
+      "login": "/login?callback=%2Fadmin%2Fstats%3Fview%3Dusers%23row"
+    },
+    {
+      "input": "//elsewhere.invalid",
+      "safe": "/",
+      "login": "/login?callback=%2F"
+    },
+    {
+      "input": "/login",
+      "safe": "/",
+      "login": "/login?callback=%2F"
+    },
+    {
+      "input": "/%5C%5Celsewhere.invalid",
+      "safe": "/",
+      "login": "/login?callback=%2F"
+    }
+  ]
+}

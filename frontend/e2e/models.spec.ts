@@ -1,4 +1,8 @@
 import { expect, test } from 'playwright/test';
+import helpers from '../../contracts/viewer/browser-helpers.json';
+import { compareMessageId } from '../src/utils/message-id';
+import { messageReferenceSegments, renderMessageReferencesMarkdown } from '../src/utils/message-links';
+import { safeAuthenticationCallback, loginLocation } from '../src/utils/auth-continuation';
 import reply from '../../contracts/viewer/nested-reply.json';
 import {
   composeRouteConditions,
@@ -44,6 +48,16 @@ const route: RouteEntry = {
   createdAt: 1,
   updatedAt: 1,
 };
+
+test('preserves released MID ordering, citations and saved login callbacks', () => {
+  expect([...helpers.messageIds].sort(compareMessageId)).toEqual(helpers.sorted);
+  expect(messageReferenceSegments(helpers.text)).toEqual(helpers.segments);
+  expect(renderMessageReferencesMarkdown(helpers.text, (id) => '/messages/' + id)).toBe(helpers.markdown);
+  for (const { input, safe, login } of helpers.callbacks) {
+    expect(safeAuthenticationCallback(input)).toBe(safe);
+    expect(loginLocation(input)).toBe(login);
+  }
+});
 
 test('telegram model parses, deduplicates and composes route conditions', () => {
   expect(splitMultiValue(' a, b\na ')).toEqual(['a', 'b', 'a']);
