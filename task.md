@@ -1,8 +1,59 @@
 # 当前计划｜除前端外，将 TypeScript 后端迁至 Go（2026-12-03）
 
-**交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。以下 PR 均为拟议，本次只记录计划。下方既有记录仍对应各自的历史版本。
+**交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。下文保留获批计划及其逐批实绩。下方既有记录仍对应各自的历史版本。
 
-## PR 1 统一复核的三项补验（2026-12-03，待原评审复核）
+## PR 2 共用配置、迁移和数据契约（2026-12-03，待独立评审）
+
+原 PR 评审已放行第一阶段完整 HEAD `48f8c4fc29e80749e0ba5139851436f7cf6471ec`。它是 PR 2 的起点和回退点。生产实现位于 `131e167`，跨语言验收从 `46ed09c` 起，`8d1c007` 补充了历史任务补读及 Go 订阅唤醒断言，最终验证代码为 `e93dceb91af504f970a6a67e43465592f5d0809c`。本批在 `admin/go-backend` 上累进，没有部署或切换服务流量。
+
+### 实现与边界
+
+- **配置。** `internal/workerconfig.LoadApplication` 供后续 Viewer、collector 及新建的 `cmd/weibogroup-migrate` 使用。显式路径或 `WEIBO_CHAT_CONFIG` 存在时优先读取，否则依次找工作目录中的 config/config.yaml、config.yaml；.json 按 JSON 解析。覆盖 databaseUrl、timezone、webPort、publicBaseUrl、chatUrl、profileDir、profilesRootDir、captureDir、pollIntervalMs、contactSyncIntervalMs、realtimeEnabled、realtimeConnectTimeoutMs、historyScrollPages、queryCount、registrationEnabled、redisUrl、redisChannel 和 redisConnectTimeoutMs。保留旧配置要求显式指定受支持 LLM 协议的前置检查。相对目录保持相对，WEIBO_CHAT_DB_URL、WEIBO_PROFILES_DIR、WEIBOGROUP_PUBLIC_BASE_URL、REGISTRATION_ENABLED 按旧 Viewer/collector 规则覆盖；其 Redis URL 来自文件。默认 UTC+8 的 IANA 名为 Asia/Shanghai，默认频道为 weibogroup:group-updates。配置专题将同一组文件、环境交给 4562a698 的实际 TS 加载器与 Go 接口，核对结果和拒绝样例。
+- **已有 worker。** matcher、统一通知和 analysis 的原 Load(lazyFlag)、LazyCat 凭据和各自的环境优先级继续生效。例如显式 worker 配置文件中的 databaseUrl 优先于 WEIBO_CHAT_DB_URL，LazyCat 模式仍由 PGHOST/PGPASSWORD 构造连接。三者共用 `internal/archive.Open`，复用现有 lib/pq 连接池、GORM、嵌入式迁移及 2 秒迁移重试。迁移命令遇错返回，支持 SIGINT/SIGTERM。`PG_POOL_MAX` 仍控制原 Go 池大小。TS 在持锁连接上选当前 schema，打开失败时关闭自建池，释放会话锁未获确认则丢弃连接。
+- **事务。** SQL 与 GORM 共用已迁移的连接池。事务通过 GORM 的 Transaction 传递同一 tx；`archive.ReadGroupState` 接受该 handle，以一个 PG 快照核属主，读群计数、最新 MID、最后可见时间和引用修订号。精确 MID 排序与原 analysis 导出复用同一表达式。没有更改历史 SQL、journal 或快照。
+- **实时。** `internal/realtime.Bus` 实现 group-updated、history-job-updated、account-status JSON 发布与订阅。ID 保持原协议类型，MID 始终是字符串，可选零值与 false 可显式传输。`WatchGroup` 在启动、定时和匹配的提示到来时读取 PG，以持久状态变化驱动回调。Redis 重连在单独的 goroutine，不阻塞 PG 对账。旧 TS Viewer 继续全局轮询群和任务；断连中的 TS Redis 客户端在关闭时中止重连，已就绪客户端按驱动的 close 语义排空队列。
+- **后续切片。** 3a 承接 Viewer 查询与 HTTP 路由，3b/3c 承接身份、写入和 WS。Go 的群状态是有属主约束的数据接口；未把全局历史任务或账号在线状态迁成 Go Viewer。在线心跳仍是瞬时提示。模型配置的完整 provider/预算、搜索/分析运行策略、旧浏览器选项、collector 治理/退避参数及其业务行为按对应功能切片迁移。原 worker 的专属配置和 TS 池的连接/空闲超时选项仍走原入口。
+
+### 数据库、接回与故障实绩
+
+协调者确认本批采用固定旧程序生成的两份 **0088 物理克隆**。业务行、账号、凭据和投递目的地均为合成数据；PostgreSQL 在独立实例上用 CREATE DATABASE ... TEMPLATE 复制完整数据库。账本摘要按 created_at 排序，序列化 89 对 hash、created_at 后取 SHA-256。对每个场景同时比较候选前后及重开的 12 张业务表行数和整行内容摘要。
+
+| 实际来源 | 0088 账本 SHA-256 | 并发启动与旧版接回 |
+| --- | --- | --- |
+| `4562a69811a357ccfaeed47022d85ceba522f381` 从空库迁到 0088，再写入合成业务行并创建物理克隆。绑定代际 7，有已送达和结果未知的历史投递审计。 | `050f8811bda3c6749780d91aeb12160cbea6a646751bad5964b69977273a5121` | 先在 PG 观察两个 Go 迁移进程和一个候选 TS 进程同时等待 0x77656962，再放锁。三者成功打开，之后 Go、候选 TS、放行点 48f8c4fc 和上线 4562a698 分别重新连接，账本、行和业务键一致。旧版登录凭据、会话、token 和未完成任务可读。 |
+| `74cfa6b589bf9540557a371e28a1f94a58a97dd7` 建到 0082 并种入业务行，`d48c91ee37c7ea853ed1ea704ff7b136630bd175` 实际执行当时的 SQL 至 0086，再由 `4562a698` 升至 0088 后物理克隆。保留早期 0085/0086 的哈希，原绑定升级后代际 0。 | `e5718151a58dcbf7f274617fbd599746b55b245ceab619f81a89fc2e0ba88924` | 同一组 3 个进程并发打开，随后依次以 Go、候选 TS、48f8c4fc、4562a698 重开。历史哈希保持原值；两版旧 TS 均验证旧 scrypt、会话和 token 所有者，读回同一运行中任务，且无法以该属主看到另一账号。 |
+
+- 空库及正在升级的 0082 也分别与旧 TS 升级参考库比较。检查同秒相邻 MID `9007199254740992/3`、账号属主与 Cookie、租约 owner/期限、任务游标/目标/领取代际/续跑时间和命令到期时间。两条历史投递继续占用事件 51/52 与目的地 44 的业务键，其中已发送记录保留 sent_at，取消记录保留尝试次数。
+- 全部开库进程都以池上限 1 运行。在 0082→0088 的实际迁移期间持有 push_jobs 表锁，等 SQL 已进入 DDL 后分别向 Go 发 SIGTERM、取消 TS 的 PG 查询，以及 SIGKILL TS。对被杀客户端先释放注入的表锁，让 PG 能继续 I/O 并识别断连。三种场景均确认锁可重领、账本仍为 83 行、0083 创建的表不存在，然后重新执行迁移。业务事务另在同一 tx 中写入并读到 revision 73，再触发重复键失败，库内摘要恢复到事务前值。
+- 实际 matcher、统一通知、analysis 和 TS 在非 public schema 的同一把迁移锁上排队两轮。两轮各自完成启动，通知进程实际访问命名 schema 的队列；该 schema 有 89 行账本，public 中专设的哨兵账本保持原值，关闭后 PG 无遗留业务连接。
+- 专用 Redis 两种频道上均做 TS 发/Go 收、Go 发/TS 收，按顺序比较三种事件、零计数、false、空字符串与大 MID，且验证无效类型后正常帧仍能到达。切断参与者到 Redis 的 TCP 连接后确认订阅数降为零，丢失提示时 Go 从 PG 补读状态，真实 TS Viewer 以 db-poll 从 PG 补到新消息和新历史任务。恢复后再次收到 Go 提示；重复发布两次，同一状态只触发一次 Go 回调，REST 窗口中的业务消息各一条。另在离线时重启 Go、恢复订阅，并用一小时轮询间隔观察两次及时更新，证明由 Redis 唤醒读库。TS 与 Go 进程均能通过 SIGTERM 退出并释放订阅。
+- 首轮的测试代理错误转连自身，修正为分别保存上游与本地监听地址。真实断线复跑还发现 TS Viewer 关停时 QUIT 卡在重连队列，修复后在再次断线时正常退出。通知 worker 的启动检查从短暂的最后一条 SQL 文本改为观测实际队列表锁等待。
+
+### 独立复跑及回退
+
+需要本机 Node/npm、匹配的 node_modules、Go/CGO 工具链和上述固定 Git 历史。测试实例为 PG 16.14/pgvector 0.8.5 与 Redis 7.4.11，均仅发布到 127.0.0.1，PG 使用镜像默认提交参数。测试角色能创建和删除测试数据库、创建扩展、查看本角色的活动并取消故障注入的查询。为 WEIBO_CHAT_TEST_DATABASE_URL 和 WEIBO_CHAT_TEST_REDIS_URL 指向专用实例，同步设置 WEIBO_CHAT_DB_URL 和 REDIS_URL。Redis 频道跨逻辑库，协议套件依次运行。
+
+```sh
+git -C /opt/code/weibogroup rev-parse dev admin/go-api-collector admin/go-backend
+git -C /opt/code/weibogroup diff 48f8c4fc..admin/go-backend
+npm run build:all && npm run typecheck && npm run db:check
+go build ./... && go vet ./...
+go test -count=1 ./...
+go test -race -count=1 ./...
+npm run test:contracts
+npm run test:pr2
+GOFLAGS=-race npm run test:pr2
+npm test
+```
+
+单独验证迁移入口可用 `go build -o /tmp/weibogroup-migrate ./cmd/weibogroup-migrate` 后运行 `/tmp/weibogroup-migrate -config <隔离配置路径>`。PR 2 套件自行创建/清理临时库并构建测试 peer。附加的 GOFLAGS=-race 为套件构建的 Go peer 和迁移 CLI 开启竞态检测；三个既有 worker 及 Viewer 使用 build:all 构建物。
+
+**本次结果。** Node 26.13.1、npm 12.2.3、Go 1.27.4（Linux amd64）。build:all、typecheck、db:check（89 个迁移）、go build 和 go vet 均通过。PR 2 普通与 race peer 重放在 e93dceb 上各 **9/9**，零跳过、失败或取消；PR 1 冻结契约 **7/7**。独立固定检出 46ed09c 的全量 npm test **1,231/1,231**，零跳过、失败或取消，之后两次提交仅调整 PR 2 验收驱动。普通和 race 下的 go test ./... 各有 **33 个用例通过、4 个既有夹具入口按条件跳过、0 失败**。这些入口为 TestCollectorMatcherPass、TestRecallRepairDeliveryResults、TestRecallRepairLostAcknowledgement、TestRecallUpgradeQueue，分别只在 TS 送入隔离 schema、投递目标及预期副作用时实际执行；本次全量 npm test 的相应采集/通知集成用例（含 round-four、round-five、round-six）已实际运行并检查业务行与回环接收结果。本批未重跑前端 E2E；前端、桌面壳、部署清单及历史 SQL 与放行基线一致。原始日志在本机 `/tmp/wg-pr2/`，见 `end-pr2.log`、`end-pr2-race.log`、`verified-pr1.log`、`verified-full.log`、`verified-go.jsonl` 和 `verified-race.jsonl`。
+
+回退使用 `48f8c4fc`，已上线 TS 接回参考为 `4562a698`。本阶段没有新 schema 或在线 Go writer，可关闭 Go 观察器、停止新迁移入口，在同一兼容 PG 上重启上一版。若迁移中断，等待在途事务回滚和锁释放后重新打开。**6b 的上线门槛仍为实际脱敏的约 50 万条消息快照**，须在本机切换前完成回放、逐业务键对账和回退演练。上述两份合成 0088 克隆仅覆盖本批兼容性范围。
+
+
+## PR 1 统一复核的三项补验（2026-12-03，已随 48f8c4fc 放行）
 
 本轮起点为 `b54aae281b389d16c830794f69c96c9a597933eb`，契约修复提交为 `25826a574ef0aa2cd6e69533f3586788dd61f0fe`。改动限于测试、合成客户端注册和固定输出夹具。复核范围为 `b54aae2..admin/go-backend`。
 
@@ -24,7 +75,7 @@ CI=1 npm run test:frontend -- --config=playwright.loopback.config.ts --workers=1
 
 旧端在 4562a698 的独立检出中构建。复制候选的 contracts/、新增的 `src/viewer/routes/onboarding.test.ts` 和 `playwright.loopback.config.ts` 到对应路径，使用相同命令，并为 Node 重放设置 `CONTRACT_RELEASED_VIEWER=1`（下节说明旧版影子适配）。保留旧端自己的 OIDC 源码测试。单项复查可将 Node 命令缩小至 `contracts/viewer-startup.test.ts`、`src/viewer/routes/onboarding.test.ts` 或 `contracts/analysis.test.ts`。负向复查在另一个检出中只改被测行为，保留固定夹具。OIDC 改 `dist/app/viewer.js` 中构造授权 URL 的单一参数，扫码改仓储映射、路由或写入其一；Go 导出每次只改 `analysisworker/export.go` 或 `analysisworker/export_user.go` 的 zone 选择，用 `go build -trimpath -o dist/bin/weibogroup-analysis-worker ./analysisworker` 重建后跑对应套件。本机记录在 `/tmp/wg-pr1-r3/`，正常日志为 `old-tests.log` 和 `candidate-tests.log`，每项变异和预期断言见 `probes.py`、`probe-summary.log` 及 `probe-*.log`。
 
-## PR 1 独立评审修复实绩（2026-12-03，待复审）
+## PR 1 独立评审修复实绩（2026-12-03，历史送审记录）
 
 上一轮评审提交为 `efd009e696938eaafdac3b778e56c78669d64abe`。实施基线和整批回退点仍为 `da46f471bffe73f376f57590b79a790c16fc1c7a`。修复代码为 `cf89f660efebd25b08673b6d31581e8ce308345e`，浏览器时钟与启动断言补充为 `e25a1cb733b4b4648bdb29aadbc3a457650f7b67`。复审范围为 `efd009e..admin/go-backend`。
 
@@ -71,7 +122,7 @@ node contracts/desktop-smoke.cjs
 旧版与候选 typecheck、build:all 和 db:check 均通过（89 个迁移）。两端新协议重放各 7/7，旧版原扫码/媒体/模型/Viewer 浏览器场景 67/67。全量 npm test 在固定旧端为 1,229/1,229，在 cf89f66 为 1,231/1,231，均无失败、取消或跳过；e25a1cb 的后端源码和全量后端测试与 cf89f66 相同，该 SHA 额外复跑受影响源码套件 23/23 及协议 7/7。候选首次全浏览器复跑为 192/193，旧的搜索防抖测试在运行中的时钟上额外推进 249ms，实时时间会跨过 250ms；暂停虚拟时钟后两条场景各连跑 5 次通过，全套 193/193。负向实验初次仅跳过常驻 collector 的启动调用，单次运行如实仍通过；把变异施加到实际的 runOneShotCollectionPass 后，两种跳过错误均被检出。原始日志保存在本机 `/tmp/wg-pr1-r2/`，其中 `mut-*.log` 为逐项反例，`final-replay.log`、`old-final-replay.log`、`e2e-final.log` 为正常复跑。
 
 
-## 实绩｜PR 1 实施基线与契约（2026-12-03，待独立评审）
+## 实绩｜PR 1 实施基线与契约（2026-12-03，首次送审记录）
 
 实施分支为 `admin/go-backend`。从 `/opt/code/weibogroup` 核实 dev 与 `origin/dev` 同为 `74cfa6b589bf9540557a371e28a1f94a58a97dd7`，已上线采集分支为 `4562a69811a357ccfaeed47022d85ceba522f381`，merge-base 为 `882ee8388895be28ac9069198bbef397afe664d2`，两侧独有提交数为 1 和 13。
 
