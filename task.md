@@ -2,6 +2,39 @@
 
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。下文保留获批计划及其逐批实绩。下方既有记录仍对应各自的历史版本。
 
+## PR 2 具名时区规则与 YAML 类型复核实绩（2026-12-03 至 12-04，待原评审复核）
+
+本轮起点为 `1717cd9ae427d92dbf0f8070346604b979478f1f`，生产修复在 `e37bf3f2b32e7068642d5d1d6c2ad4688999611c` 和 `b7874854bcb67864956781f6ad11b7c592d62dd7`，最终验收代码为 `409d60ff70b738b7ba02369d4a1f89e88d2eb38f`。复核范围为 `1717cd9..admin/go-backend`。第一阶段放行点及本阶段回退点仍为 `48f8c4fc29e80749e0ba5139851436f7cf6471ec`。
+
+| 评审项 | 使用 4562a698 的旧端与候选观察 | 对照证据 |
+| --- | --- | --- |
+| 具名时区的实际转换 | Go 从编入二进制的固定 TZif 规则读取所有 637 个接受名称对应的 458 个规则目标。静态 Go 程序和旧 Node/ICU 分别放在独立最小根目录，均无系统 zoneinfo、GOROOT 或有效 ZONEINFO，Go 根目录也无 Node。对 428 个标识、12 个 UTC 时刻逐项比接受结果、规则、当地日期时间及偏移。Canada/Pacific 与 America/Vancouver 在 `2026-12-03T07:30Z` 同为 **2026-12-02 23:30:00、−08:00**。覆盖温哥华春秋切换前后 1 秒、Coyhaique 与 Santiago 分流、Asunción 和 Almaty 的规则变更。ASCII 混合大小写、CST/PST/JST、SystemV 和固定偏移继续通过。CſT 被拒绝，Unicode 减号 −05:30 与 ASCII -05:30 相同。 | 原 Go 的最小环境回放曾为温哥华返回次日 00:30、−07:00。实际复跑 1717cd9 CLI，长 s 误获 89 行账本，Unicode 减号误遭拒绝。修复后，旧 Viewer 与候选 CLI 的长 s 场景均在首次 PG 连接前退出 1，减号场景正常启动、账本 89 行。临时改用宿主/Go 时区规则、恢复 Unicode EqualFold 匹配、去掉 Unicode 减号处理，三个变体各自触发最小根目录断言。 |
+| 非特定标签与属性名 | 利用 YAML 解析器给出的节点起点恢复非特定 ! 的标量语义，包括标签与锚点交换顺序、注释换行及显式空节点。先按固定 js-yaml 4.2.0 的标量类型建立值，再对映射键作属性名转换。有限数字使用 ECMAScript 十进制/指数切换阈值，处理负零，显式重复键在每一层独立检测。平面与嵌套用例的 `1000000` 和 `"1000000"` 均重复，将字符串改为 `"1e+06"` 则是不同键。回放还覆盖流式映射、数值精度边界、别名、合并覆盖及显式字符串。 | 原 CLI 用 `queryCount: ! 050` 或含重复数值键的配置均退出 0 并写入 89 行，反而拒绝了两个不同的键。新 CLI 和真实旧 Viewer 在前两种输入上都退出 1，两份隔离 A/B 库都无新增 PG 会话及账本；两个不同键时旧端返回 HTTP 200、CLI 退出 0、仅 A 有 89 行。忽略非特定标签的变体和恢复 Go 科学计数格式判重的变体分别失败。 |
+| !!binary 与 Redis | 在标量阶段将 !!binary 构造为独立字节值，区分字符串、引号、别名及合并映射。按旧端的 typeof 规则读取可选字符串字段；文件中普通非空白 Redis URL 仍覆盖冲突环境值。真实专用 Redis 通过 PUBSUB NUMSUB 统计各用例的独占频道。同一可用 URL 作为二进制输入时，旧 Viewer 进入 db-polling、迁移 CLI 成功、Go 订阅器报告禁用，两端各为 **0 订阅**；作为普通字符串时，两端各为 **1 订阅**。false、缺省及之前的环境组合继续通过。 | 同属 0088 的隔离库中，1717cd9 与候选 CLI 对两种 Redis 配置均退出 0；1717cd9 订阅器对二进制/普通串实际为 1/1，候选为 0/1。新增用例覆盖二进制别名、合并、数字字节属性名、非标量标签和无效 base64。临时把二进制转回字符串时断言失败。 |
+
+**数据与校验。** 规则输入为 IANA tzdata 2026a 的公共领域 rearguard 源，配合 Unicode ICU 78.3 的 SystemV 补充数据及其许可。制作源文件时校验上游压缩包，生成器校验 compact source 和 ICU 补充文件的固定 SHA-256，使用固定 Node 26.13.1/ICU 78.3 选择规则名，zic 2026f 编译，锁定的 JSZip 按排序和固定时间戳生成归档。IANA 发布包摘要 `77b541725937bb53bd92bd484c0b43bec8545e2d3431ee01f04ef8f2203ba2b7`；独立从发布包重建的 tzdata.zi 摘要 `a3524afb1ad642b919ee40ebc09085c004f013b6343b6264ad7feabd26d75962`；离线重生成的 intl-zones.zip 摘要 `7c3088d69baa748679b234e131275a418ba27f79aa07d4acaa25dcafff362b53`。另以 ICU 78.3 本身的 zoneinfo64 资源 `726b7eecf58a39bc0c9b61ba1b140bbac0f1d3d08d0d89d9d0f26ca27ad0a6a8` 独立检查归档内所有规则的显式历史转换，共 **39,608 个边界偏移全部一致**。未来重复规则另用实际 Intl 与 Go 最小根目录用例检验。来源、授权、构建和更新步骤见 `scripts/icu/README.md`。[IANA 2026a](https://data.iana.org/time-zones/releases/tzdata2026a.tar.gz) · [ICU 78.3 的转换数据](https://github.com/unicode-org/icu/blob/release-78.3/icu4c/source/data/misc/zoneinfo64.txt)
+
+**复跑。** 使用回环专用 PostgreSQL 16.14/pgvector 0.8.5 和 Redis 7.4.11，按后文设置 WEIBO_CHAT_TEST_DATABASE_URL、WEIBO_CHAT_DB_URL、WEIBO_CHAT_TEST_REDIS_URL、REDIS_URL。需要原 Git 历史、Go/CGO 和本地 npm 依赖。最小根目录测试还需 Linux 的 unshare 用户命名空间、chroot、ldd 和 readelf。验证器只在审计时使用可预先下载的固定 ICU 资源，服务启动不读取外部规则文件。
+
+```sh
+git -C /opt/code/weibogroup rev-parse admin/go-backend
+git -C /opt/code/weibogroup diff 1717cd9..admin/go-backend
+go generate ./internal/workerconfig
+git diff --exit-code -- internal/workerconfig/zone-names.txt internal/workerconfig/intl-zones.zip
+sha256sum internal/workerconfig/intl-zones.zip
+python3 scripts/verify-icu-history.py /path/to/zoneinfo64.txt
+npm run build:all && npm run typecheck && npm run db:check
+node --import tsx --test --test-concurrency=1 contracts/pr2/config-values.test.ts contracts/pr2/config-entry.test.ts contracts/pr2/zone-rules.test.ts
+npm run test:pr2 && GOFLAGS=-race npm run test:pr2 && npm run test:contracts
+go build ./... && go vet ./... && go test -count=1 ./... && go test -race -count=1 ./...
+npm test
+```
+
+固定验收提交 409d60f 的 PR 2 普通及 race peer 套件各 **45/45**，零失败、取消或跳过。保留了原 33 组数字、647 组时区与 36 组 Redis 文件/环境对照，另增 37 组 YAML 类型与键值样本（13 接受、24 按预期拒绝）。最小根目录覆盖 428 个标识与 12 个 UTC 时刻；六个刻意恢复错误行为的变体均在对应断言处失败。第一阶段冻结契约 **7/7**，全量后端最终复跑 **1,231/1,231**，均零跳过。类型、构建、89 个迁移元数据、Go build/vet 全部通过。普通与 race Go 单测各 **34 过、4 个既有条件夹具跳过、0 失败**；这四个采集/通知入口仍由 TS 全量测试另行驱动。最终一次提交只补强审计脚本与最小根目录用例，生产实现与上述构建、全量回归的代码一致。
+
+首次额外全后端运行有 1 个既有用户资料分页用例的夹具前提失败：分开写入的资料跨过秒边界，updatedAt 有两个值，用例要求所有值相等。在新的隔离库完整复跑通过，本轮没有改动该测试或生产 TS 代码。最小根目录初次仅复制动态库的解析路径，未保留 ELF 声明的解释器路径；已改为按 readelf 的实际路径复制，两份根目录回放通过。未重跑浏览器全套，未改前端、部署清单或迁移 SQL。本轮验证范围为已承接的配置字段、列出的类型与转换边界，以及此前已通过的 PR 2/PR 1 契约；不代替 6b 的真实脱敏规模演练。正常、原版和负对照见本机 `/tmp/wg-pr2-wire/` 的 `ship-pr2.log`、`ship-race.log`、`final-pr1.log`、`final-full.log`、`verify-icu.log`、`cli-probes.log` 和 `mut-*.log`。3a 等待原评审放行。
+
+
 ## PR 2 配置兼容三项补验（2026-12-03，待原评审复核）
 
 上轮独立评审已关闭 JSON 精确选库与 YAML 单文档、Redis 首连/重订补读、同尾 MID 撤回、迁移取消四项。本轮复核范围为 `d8757280028ca280bb7718fef75da97c1b2c4aba..admin/go-backend`。生产修复在 `85a4cf487f16d0ea0df86c0ce7b40088a445fc3e`，对照测试在 `31559de74916cd3be94dd19ce085837b1b63df01`，最终测试代码为 `4bbc81d95f410da52b646c7eeeccd811d44152c2`。整阶段基线、回退点仍为 `48f8c4fc29e80749e0ba5139851436f7cf6471ec`。
