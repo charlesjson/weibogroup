@@ -2,6 +2,35 @@
 
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。下文保留获批计划及其逐批实绩。下方既有记录仍对应各自的历史版本。
 
+## PR 2 配置兼容三项补验（2026-12-03，待原评审复核）
+
+上轮独立评审已关闭 JSON 精确选库与 YAML 单文档、Redis 首连/重订补读、同尾 MID 撤回、迁移取消四项。本轮复核范围为 `d8757280028ca280bb7718fef75da97c1b2c4aba..admin/go-backend`。生产修复在 `85a4cf487f16d0ea0df86c0ce7b40088a445fc3e`，对照测试在 `31559de74916cd3be94dd19ce085837b1b63df01`，最终测试代码为 `4bbc81d95f410da52b646c7eeeccd811d44152c2`。整阶段基线、回退点仍为 `48f8c4fc29e80749e0ba5139851436f7cf6471ec`。
+
+| 项目 | 固定旧端与候选的实测 | 原实现或独立反例 |
+| --- | --- | --- |
+| YAML 数字 | 在 go-yaml 解码映射前，按原始标量的引号、显式标签和 js-yaml 4.2.0 的 int/float 语法确定数值，再应用字段校验。原始 `050`、`0o62`、`0x32`、`+0b110010` 均为 50，`060` 为 60，超过 queryCount 上限。`"050"` 和 `!!str 050` 是字符串，无法作为查询数；`!!int "050"` 可以。与 4562a698 的真实 loadConfig 对照 33 组，13 组通过、20 组按预期拒绝，包含锚点、符号、边界、非整数与指数形式。 | d875728 实际 CLI 读 060 退出 0，留下 89 行；新 CLI 与旧 Viewer 在独立 A/B 库均于建连前退出 1，两库都无账本。050 的旧 Viewer 返回 200，新 CLI 退出 0 并迁移正确的 A 库。临时绕过标量解析，050 变成 40；忽略引号，则错误接受字符串。两种变体分别触发断言。 |
+| 时区规则 | 647 组输入在固定旧端和 Go 逐项比较接受/拒绝、配置原拼写、具名时区的有效规则名，以及同一冬夏时刻的 UTC 偏移和本地日期时间。两端各接受 643、拒绝 4。CST 映射 America/Chicago，冬夏分别为 −06:00/−05:00；PST 为洛杉矶 −08:00/−07:00，JST 为东京 +09:00/+09:00。覆盖 EST、IST、ACT、NST、PNT、大小写 IANA、固定偏移及 SystemV。Factory 与 Etc/Unknown 在参考 Intl 下被拒绝。 | d875728 CLI 拒绝 CST、却在 Factory 下迁入 89 行；修复后两结果反转，与上线 Viewer 实际就绪或退出一致。Factory 退出前无新增 PG 会话。将 CST 恒写为 −06:00 的变体在夏季断言失败，恢复接受 Factory 的变体在接受性断言失败。 |
+| 可选 Redis URL | 按旧 TS 的 typeof 与 trim 判定：只有文件中非空白字符串才启用，保留原字符串；布尔 false、null、缺省和空白均禁用。对 REDIS_URL 未设、空串、非空且冲突三种环境各核 12 个文件值，含字符串 `"false"` 与布尔 false 的差异。真实旧 Viewer 在 false 和缺省时以 db-polling 就绪，文件指向专用 Redis 时以 redis-subscriber+db-reconcile 就绪；Go 迁移成功，Go 订阅器在前两种配置报告禁用，在后一种实际订阅成功。 | d875728 实际 CLI 以 invalid redisUrl 退出 1、未建库；新 CLI 在 false 下退出 0、账本 89 行。临时恢复严格字符串解码、或将 REDIS_URL 作为应用覆盖，两种变体各自失败。原 matcher、统一通知和 analysis 的独立 worker 加载方式继续使用原入口。 |
+
+**映射来源与更新。** `scripts/generate-intl-zones.mjs` 固定 Node 26.13.1、ICU 78.3、tz 2026a，从 IANA 名、参考 Intl 的主名称和固定 ICU 补充表的 Zone/Link 构造候选集，逐名以 Intl 的接受结果和 resolvedOptions().timeZone 生成表。额外核对本机同版本 ICU 的 ucal_openTimeZones 枚举，未发现漏掉的可接受名称。表内有 637 个名称，其中 179 行显式记录目标规则。普通目标用 Go IANA 规则，13 个现代 IANA 数据未收录的 SystemV 名称使用 zic 编译的对应 ICU 规则文件；另以 1974 年特殊 DST 和 2024 年三月边界核对，避免将它们近似为现代美国规则。Go 运行只使用 Go 时区库和嵌入数据。独立的 CGO_ENABLED=0 迁移程序在 PATH=/nonexistent 下以 CST、050、redisUrl:false 配置完成了 89 个迁移。
+
+生成时需要与参考一致的 Node/ICU、Go 工具链、unzip 和 zic。本机 zic 为 2026f，关于历史 min 年的提示不影响 ICU 源中 1901 年的显式规则边界。`go generate ./internal/workerconfig` 后检查 `git diff --exit-code -- internal/workerconfig/zone-names.txt internal/workerconfig/icu-zones`，已验证重生成没有差异。升级参考版本时需复核脚本中的版本、上游源摘要和矩阵差异；普通 Go 构建不运行生成器。仓库保留了原始补充表及 Unicode 许可。[ICU 78.3 补充时区源](https://github.com/unicode-org/icu/blob/release-78.3/icu4c/source/tools/tzcode/icuzones)
+
+**复跑入口。** 使用独立回环 PG16/pgvector 和 Redis，显式设置 WEIBO_CHAT_TEST_DATABASE_URL 和 WEIBO_CHAT_TEST_REDIS_URL，WEIBO_CHAT_DB_URL、REDIS_URL 赋对应测试值。测试从固定 4562a698 的 Git 对象取旧端 src/config.ts 和实际 Viewer，并使用该版本锁定的 js-yaml 4.2.0。相关命令如下。
+
+```sh
+git -C /opt/code/weibogroup rev-parse admin/go-backend
+git -C /opt/code/weibogroup diff d875728..admin/go-backend
+npm run build:all && npm run typecheck && npm run db:check
+node --import tsx --test --test-concurrency=1 contracts/pr2/config-values.test.ts contracts/pr2/config-entry.test.ts
+npm run test:pr2 && GOFLAGS=-race npm run test:pr2 && npm run test:contracts
+go build ./... && go vet ./... && go test -count=1 ./... && go test -race -count=1 ./...
+npm test
+```
+
+PR 2 最终普通和 race peer 套件各 **34/34**，前阶段冻结契约 **7/7**，全量后端 **1,231/1,231**，均零失败、取消或跳过。最后一次测试提交仅扩充了 Redis 环境矩阵；两种 PR 2 套件均在该提交重跑。类型检查、build:all、89 个迁移检查、Go build/vet 均通过。普通与 race Go 套件各 **34 过、4 个既有条件夹具跳过、0 失败**，这四个采集/通知夹具由 TS 全量集成场景另行驱动。上述六个临时错误变体全部触发了预期断言。 原始日志在 `/tmp/wg-pr2-config/` 下，见 `entry-repro.log`、`values-final.log`、`mutations.log`、`pr2-final.log`、`pr2-race-final.log`、`pr1.log` 和 `full.log`。本轮没有改动部署、前端或迁移 SQL，也未复跑浏览器全套。既有 TS Redis PUBLISH 关停边界与 6b 约 50 万条真实脱敏消息快照门槛仍按前轮记录执行；3a 等待原评审放行。
+
+
 ## PR 2 独立评审修复（2026-12-03，待原评审复核）
 
 阶段基线为 `48f8c4fc29e80749e0ba5139851436f7cf6471ec`。本轮从 `be42870bb52cb615d1c53a5735f217cbc8e61a60` 起修复五项发现，生产改动在 `dc26fce`，固定验收代码为 `ac8fb7304576afa67900a842ec427113ffa68740`。可从 `/opt/code/weibogroup` 查看 `be42870..admin/go-backend`。本轮未切换流量或改动历史 SQL。
