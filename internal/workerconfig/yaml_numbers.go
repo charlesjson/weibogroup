@@ -19,17 +19,9 @@ var (
 	jsSpecialFloat = regexp.MustCompile(`^(?:[+-]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$`)
 )
 
-// Normalize original scalar lexemes before go-yaml constructs Go values.
-// Keeping the node tree preserves quoting, explicit tags, anchors and merges.
-func resolveApplicationNumbers(n *yaml.Node) error {
-	if n.Kind != yaml.ScalarNode {
-		for _, child := range n.Content {
-			if err := resolveApplicationNumbers(child); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
+// Resolve a value according to js-yaml's number schema. Map keys are coerced
+// separately, after resolution, using JavaScript property-name formatting.
+func resolveApplicationNumber(n *yaml.Node) error {
 	numeric := n.Tag == "!!int" || n.Tag == "!!float"
 	explicit := n.Style&yaml.TaggedStyle != 0
 	if explicit && !numeric {

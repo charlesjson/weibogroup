@@ -68,12 +68,9 @@ func LoadApplication(path string) (Application, error) {
 	// case; go-yaml's direct int decoding silently truncates fractions.
 	fields := map[string]any{
 		"databaseUrl":              &cfg.DatabaseURL,
-		"timezone":                 &cfg.Timezone,
 		"webPort":                  &cfg.WebPort,
-		"publicBaseUrl":            &cfg.PublicBaseURL,
 		"chatUrl":                  &cfg.ChatURL,
 		"profileDir":               &cfg.ProfileDir,
-		"profilesRootDir":          &cfg.ProfilesRootDir,
 		"captureDir":               &cfg.CaptureDir,
 		"pollIntervalMs":           &cfg.PollIntervalMS,
 		"contactSyncIntervalMs":    &cfg.ContactSyncIntervalMS,
@@ -81,11 +78,19 @@ func LoadApplication(path string) (Application, error) {
 		"realtimeConnectTimeoutMs": &cfg.RealtimeConnectTimeoutMS,
 		"historyScrollPages":       &cfg.HistoryScrollPages,
 		"queryCount":               &cfg.QueryCount,
-		"redisChannel":             &cfg.RedisChannel,
 		"redisConnectTimeoutMs":    &cfg.RedisConnectTimeoutMS,
 	}
+	// The released loader ignores non-string values for these optional fields.
+	cfg.Timezone, _ = doc["timezone"].(string)
+	cfg.ProfilesRootDir, _ = doc["profilesRootDir"].(string)
+	cfg.PublicBaseURL, _ = doc["publicBaseUrl"].(string)
+	cfg.RedisChannel, _ = doc["redisChannel"].(string)
 	for key, target := range fields {
 		if value := doc[key]; value != nil {
+			switch value.(type) {
+			case map[string]any, []any, yamlBinary:
+				return cfg, fmt.Errorf("invalid %s", key)
+			}
 			data, err := json.Marshal(value)
 			if err != nil || json.Unmarshal(data, target) != nil {
 				return cfg, fmt.Errorf("invalid %s", key)
@@ -179,10 +184,7 @@ func applicationDocument(explicit string) (map[string]any, error) {
 				if dec.Decode(&extra) != io.EOF {
 					return nil, errors.New("expected one YAML document")
 				}
-				err = resolveApplicationNumbers(&root)
-				if err == nil {
-					err = root.Decode(&doc)
-				}
+				doc, err = applicationYAML(&root, data)
 			}
 		}
 		if err != nil || doc == nil {
