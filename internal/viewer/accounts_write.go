@@ -36,14 +36,25 @@ func orderedIDs(v any) []string {
 func (s *Server) manageAccounts(r *request) (any, error) {
 	id := r.PathValue("accountId")
 	ctx := r.Context()
-	if r.Method == "GET" {
+	if r.routeMethod == "GET" {
 		rows, err := s.rows(ctx, `select a.account_id "accountId",a.config_id "configId",a.label,a.profile_dir "profileDir",a.uid,a.screen_name "screenName",a.avatar_url "avatarUrl",a.enabled<>0 enabled,
  a.archived_at "archivedAt",a.display_order "displayOrder",a.session_status "sessionStatus",
  (select count(*) from groups g where g.account_id=a.account_id) "groupCount",(select coalesce(sum(message_count),0) from group_message_counts c where c.account_id=a.account_id) "messageCount"
  from accounts a where owner_user_id=$1 and case $2::text when 'active' then archived_at is null when 'archived' then archived_at is not null else true end order by display_order nulls last,account_id`, r.owner, r.q.Get("state"))
 		return object{"accounts": rows}, err
 	}
-	if r.Method == "DELETE" {
+	// Reconcile before taking transaction locks. Recheck under the row/path
+	// lock below in case a competing purge staged its profile in the meantime.
+	if id != "" || r.routeMethod == "POST" {
+		key := id
+		if key == "" {
+			key = txt(r.body["accountId"])
+		}
+		if err := s.pendingRemovals(ctx, r.owner, key, txt(r.body["profileDir"]), true); err != nil {
+			return nil, err
+		}
+	}
+	if r.routeMethod == "DELETE" {
 		return s.purge(r, id)
 	}
 	var result any = object{"ok": true}
@@ -99,7 +110,7 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 			if err := acquireMutation(ctx, tx, id, lease); err != nil {
 				return err
 			}
-			path, err := s.checkProfile(ctx, tx, txt(r.body["profileDir"]), id)
+			path, err := s.checkProfile(ctx, tx, txt(r.body["profileDir"]), id, r.owner)
 			if err != nil {
 				return err
 			}
@@ -127,6 +138,9 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 			if err != nil {
 				return err
 			}
+			if err := s.pendingRemovals(ctx, r.owner, id, txt(acct["profileDir"]), false); err != nil {
+				return err
+			}
 			switch {
 			case r.PathValue("groupId") != "":
 				return s.track(r, tx, id, r.PathValue("groupId"))
@@ -152,7 +166,7 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 			}
 			var path any
 			if raw, ok := r.body["profileDir"]; ok {
-				path, err = s.checkProfile(ctx, tx, txt(raw), id)
+				path, err = s.checkProfile(ctx, tx, txt(raw), id, r.owner)
 				if err != nil {
 					return err
 				}
@@ -183,7 +197,7 @@ func acquireMutation(ctx context.Context, tx *sql.Tx, key, owner string) error {
 	return nil
 }
 
-func (s *Server) checkProfile(ctx context.Context, tx *sql.Tx, value, id string) (string, error) {
+func (s *Server) checkProfile(ctx context.Context, tx *sql.Tx, value, id, owner string) (string, error) {
 	root, err := filepath.Abs(s.cfg.ProfilesRootDir)
 	if err != nil {
 		return "", err
@@ -195,7 +209,13 @@ func (s *Server) checkProfile(ctx context.Context, tx *sql.Tx, value, id string)
 	if filepath.Dir(path) != root || path == root {
 		return "", apiError{409, "PROFILE_PATH_OUTSIDE_ROOT", "profileDir must be a direct child of profilesRootDir"}
 	}
+	if isRecoveryPath(filepath.Base(path)) {
+		return "", apiError{409, "PROFILE_PATH_CONFLICT", "profileDir is reserved for account recovery"}
+	}
 	if _, err = tx.ExecContext(ctx, "select pg_advisory_xact_lock(hashtext($1))", "weibogroup:profile:"+path); err != nil {
+		return "", err
+	}
+	if err = s.pendingRemovals(ctx, owner, id, path, false); err != nil {
 		return "", err
 	}
 	rows, err := tx.QueryContext(ctx, "select profile_dir from accounts where account_id<>$1", id)
@@ -234,8 +254,8 @@ func (s *Server) track(r *request, tx *sql.Tx, id, g string) error {
 	}
 	if pages := int(math.Floor(s.cfg.HistoryScrollPages)); s.cfg.HistoryScrollPages > 0 {
 		pages = max(1, min(10000, pages))
-		_, err = tx.ExecContext(ctx, `insert into history_jobs(account_id,group_id,status,job_kind,request_count,requested_pages,interval_seconds,cursor_mid,payload_json,created_at,updated_at,next_run_at)
- select $1,$2,'queued','initial-backfill',$3,$4,6,coalesce((select session_oldest from crawl_sessions where account_id=$1 and group_id=$2 and session_newest<>'0' and session_oldest<>'0' order by `+midOrder("session_oldest")+`,id limit 1),'0'),jsonb_build_object('pageBudget',$4::int),`+epoch+","+epoch+","+epoch+` where not exists(select 1 from history_jobs where account_id=$1 and group_id=$2 and job_kind='initial-backfill' and status in ('succeeded','running','paused','queued','canceling')) on conflict do nothing`, id, g, s.cfg.QueryCount, pages)
+		_, err = tx.ExecContext(ctx, `insert into history_jobs(account_id,group_id,status,job_kind,request_count,requested_pages,interval_seconds,cursor_mid,payload_json,created_at,updated_at)
+ select $1,$2,'queued','initial-backfill',$3,$4,6,coalesce((select session_oldest from crawl_sessions where account_id=$1 and group_id=$2 and session_newest<>'0' and session_oldest<>'0' order by `+midOrder("session_oldest")+`,id limit 1),'0'),jsonb_build_object('pageBudget',$4::int),`+epoch+","+epoch+` where not exists(select 1 from history_jobs where account_id=$1 and group_id=$2 and job_kind='initial-backfill' and status in ('succeeded','running','paused','queued','canceling')) on conflict do nothing`, id, g, s.cfg.QueryCount, pages)
 		if err != nil {
 			return err
 		}
