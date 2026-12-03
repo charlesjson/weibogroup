@@ -196,6 +196,7 @@ test('only a nonblank file string selects application Redis, regardless of REDIS
   const samples: Sample[] = [
     ['missing', 'llm: {protocol: responses}', undefined],
     ['false', 'redisUrl: false', undefined],
+    ['quoted false', 'redisUrl: "false"', 'false'],
     ['null', 'redisUrl: null', undefined],
     ['empty', 'redisUrl: ""', undefined],
     ['spaces', 'redisUrl: "   "', undefined],
@@ -213,5 +214,7 @@ test('only a nonblank file string selects application Redis, regardless of REDIS
       assert.equal(v.redisUrl, want, name);
     },
   }));
+  await compare(t, samples);
+  await compare(t, samples, { REDIS_URL: '' });
   await compare(t, samples, { REDIS_URL: 'redis://env.invalid:6380' });
 });
