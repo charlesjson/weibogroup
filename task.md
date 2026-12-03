@@ -2,6 +2,58 @@
 
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。下文保留获批计划及其逐批实绩。下方既有记录仍对应各自的历史版本。
 
+## PR 2 启动配置字段复核（2026-12-04，待原评审放行）
+
+本轮在 `admin/go-backend` 修复从 `392062626c3c6032ae8b582eebb88eee248afca6` 发现的三个启动差异。旧端统一取已上线的 `4562a69811a357ccfaeed47022d85ceba522f381`。实现见 `7f5a10e`、`aee8b0e`，完整验收代码为 `29959c07f6b63e7afa1bdb60bf5bd0166ddfbbbc`。本轮可退回 `3920626`，整阶段回退点为已放行的 `48f8c4fc29e80749e0ba5139851436f7cf6471ec`。原评审已关闭具名时区转换规则、YAML 映射键以及 Redis 二进制标量的原例。
+
+| 配置与观察点 | 上线 Viewer 和候选迁移 CLI 的实际结果 | 修复前 CLI 的负对照 |
+| --- | --- | --- |
+| 时区首尾空白 | 共用加载器与 Location 均用固定的 ECMAScript trim 字符集。U+0085 在偏移前或后时，两端退出 1，专库 A/B 均为 0 个会话、无账本。两端的 U+FEFF 被移除，Unicode 减号的有效规则为 `-05:30`，偏移 −19,800 秒。UTC 元旦零时对应当地 2023-12-31 18:30。旧 Viewer 返回 HTTP 200，CLI 退出 0，仅 A 有 89 行。 | 对同一带前缀的时区，3920626 实际接纳 U+0085，在 A 写入 89 行，却拒绝带 U+FEFF 的配置。 |
+| 端口与计数 | `webPort: ! 53141` 解析得到有效 TCP 端口 53141。单独运行固定旧 Viewer，53141 端口的 /api/auth/status 实际返回 200。该进程和候选 CLI 分别在独立库留下 89 行。自动化重放另用回环临时端口检查普通整数、带前导零的引号串、`!!str` 和 `!`，均在指定端口返回 HTTP 200。CLI 的同一加载接口给出相同整数，退出 0，A 有 89 行、B 无连接。默认 publicBaseUrl 插入原始端口拼写，带 0x 的字符串在提供独立 base URL 时可用，默认 URL 时两端均拒绝。裸 `queryCount: 050` 得 50，`queryCount: ! 050` 在两端都被拒绝。 | 3920626 读取 `webPort: ! 53141` 在连接前退出 1，原样拒绝字符串查询数的对照继续通过。 |
+| 数据库来源 | 两端先解析整个文件，非空 WEIBO_CHAT_DB_URL 选定 A 时，文件里编码 B 地址的 !!binary 不参与选库。旧 Viewer 就绪、Go CLI 退出 0，只有 A 建立会话并写入 89 行。无覆盖或空环境时两端均拒绝该二进制值。普通文件 URL 配空环境仍可启动。文件/环境给出不同的合法 URL 时只迁环境库。即使环境地址有效，重复 YAML 文档仍在连接前失败。 | 3920626 在有效环境覆盖下仍拒绝文件里的二进制值，A/B 均无连接和账本。对无环境覆盖的二进制值，修复前后均拒绝。 |
+
+**有界差分。** `contracts/pr2/config-fields.test.ts` 用已上线代码的实际 loadConfig 生成预期，124 行输入覆盖全部 18 个已承接字段。用例保留 TS 原值，并在适用字段对照数值消费或布尔条件的结果。例中 TS 保留端口字符串 `"09002"` 与 realtimeEnabled 字符串 `"false"`，消费者分别得到 9002 与 true。文件来源组合包括环境缺省、冲突覆盖与空环境回退。除 U+0085 外，还逐一在两端重放 JS 的 25 个空白或换行字符。
+
+| 字段 | 选择、转换与验证 |
+| --- | --- |
+| databaseUrl、profilesRootDir、publicBaseUrl | 非空环境值优先。数据库检查实际选中值。文件的 profilesRootDir 取 JS trim 后的目录，环境目录保留原文。选定的 publicBaseUrl 经 trim 和 WHATWG URL 规范化。 |
+| timezone、redisUrl、redisChannel | 文件字符串按 JS trim 判断。时区保存清理后的值，再查偏移或具名规则。Redis 的非空白 URL 和频道保留原文，其余禁用或用默认频道。应用 Redis URL 由文件决定。 |
+| chatUrl、profileDir、captureDir | 文件使用 JS 的逻辑或回退。选择后的 chatUrl 校验绝对 URL，目录保留路径文本。 |
+| webPort、queryCount、contactSyncIntervalMs | 端口接受数字或可转换的整数字符串，保留构造默认 URL 所用的原拼写。两个计数字段按旧端的原始数值类型、整数性及各自区间校验。 |
+| pollIntervalMs、historyScrollPages、redisConnectTimeoutMs、realtimeConnectTimeoutMs | 缺省或 null 使用原默认值。已比较有限数值、分数及代表性可转数字符串在数值上下文中的结果。有最小值的间隔继续校验。 |
+| registrationEnabled、realtimeEnabled | 注册开关以环境变量是否存在决定来源，严格解析旧端的布尔拼写。实时开关使用文件值，在条件判断时按 JS 真值处理。 |
+
+**可观察边界。** 在显式给出合法 publicBaseUrl 时，小数端口字符串能通过旧 TS 加载器和开库。旧 Viewer 随后监听失败，退出 1，A 留有 89 行。候选迁移 CLI 在开库前拒绝，退出 1，A/B 都无账本。此差异由入口用例单独断言。对弱类型数值，本矩阵覆盖上述有效值及数值消费，后续 collector 的调度仍需核对，尤其是旧 JS 中字符串间隔参与加法可能产生拼接。现阶段验证了实际旧 Viewer 与新迁移 CLI。Go Viewer 路由属于 3a。
+
+**独立复跑。** 使用 Node 26.13.1、已安装的锁定 npm 依赖、Go 1.27.4/CGO、含 4562a698 的 Git 历史，以及可运行现有最小根目录测试的 Linux 环境。PG 16.14/pgvector 0.8.5 与 Redis 7.4.11 仅绑定回环，PG 角色可创建测试库、读取连接统计及创建扩展。分别设置 WEIBO_CHAT_TEST_DATABASE_URL 和 WEIBO_CHAT_TEST_REDIS_URL 为专用实例。WEIBO_CHAT_DB_URL 和 REDIS_URL 指向对应测试地址。顺序执行即可复用同一测试实例。并行普通/race 需各自的 Redis 实例及 PG 测试库。
+
+```sh
+git -C /opt/code/weibogroup diff 3920626..admin/go-backend
+npm run build:all && npm run typecheck && npm run db:check
+node --import tsx --test --test-concurrency=1 contracts/pr2/config-fields.test.ts contracts/pr2/config-entry.test.ts
+npm run test:pr2 && GOFLAGS=-race npm run test:pr2 && npm run test:contracts
+go build ./... && go vet ./... && go test -count=1 ./... && go test -race -count=1 ./...
+npm test
+```
+
+用修复前代码重放同一批断言，可在候选工作区运行下列命令。公开资源使用 build:all 的输出。该负对照预期返回非零。
+
+```sh
+probe=$(mktemp -d)
+git worktree add --detach "$probe/before" 3920626
+cp contracts/pr2/config-{fields,entry}.test.ts "$probe/before/contracts/pr2/"
+ln -s "$PWD/node_modules" "$probe/before/node_modules"
+ln -s "$PWD/public" "$probe/before/public"
+(cd "$probe/before" && node --import tsx --test --test-concurrency=1 contracts/pr2/config-fields.test.ts contracts/pr2/config-entry.test.ts)
+git worktree remove --force "$probe/before"
+```
+
+**实测结果。** PR 2 普通及 race peer 各通过 61/61，均零失败、取消或跳过，包含 39 个真实启动场景，每个场景各运行一次旧 Viewer 和候选 CLI，各自使用独立的 A/B 空库。保留 33 组数字、647 组时区、36 组 Redis 值与来源、37 组 YAML 类型/键，以及 428 个标识 × 12 个时刻的最小根目录回放。将新断言原样放入 3920626，41 个测试节点中 31 过、10 个按预期失败（8 个真实入口子场景、其父用例和字段矩阵），零跳过。另分别构建修复前后 CLI 独立重放，在 U+0085、U+FEFF、字符串端口和数据库覆盖四个探针上，退出状态和 A 库账本均翻转。B 的新增会话和账本始终为零。
+
+第一阶段冻结契约 **7/7**，全量 npm test **1,231/1,231**，均零跳过。全量测试在本轮首次构建后启动，本轮后续变更为等效的固定 trim 字符表及小数端口回放，最终验收代码另跑了两套 PR 2、冻结契约、build:all、typecheck、db:check（89 个迁移）、Go build/vet。普通和 race Go 单测各 **34 过、4 个既有夹具入口条件跳过、0 失败**。这四个入口是 TestCollectorMatcherPass、TestRecallRepairDeliveryResults、TestRecallRepairLostAcknowledgement 和 TestRecallUpgradeQueue，全量 npm test 已运行对应集成场景。本次全量回放中的分页夹具通过。浏览器 E2E 沿用已放行阶段的证据。本轮仅使用合成数据和隔离服务，3a 待本阶段独立评审放行。
+
+本机原始日志在 `/tmp/wg-pr2-fields/`。候选见 `ship-pr2.log`、`ship-race.log`、`ship-pr1.log`、`ship-go*.jsonl` 和 `full.log`，负对照见 `prior-replay.log` 和 `negative.log`，固定 53141 端口见 `fixed-port.log`。
+
 ## PR 2 具名时区规则与 YAML 类型复核实绩（2026-12-03 至 12-04，待原评审复核）
 
 本轮起点为 `1717cd9ae427d92dbf0f8070346604b979478f1f`，生产修复在 `e37bf3f2b32e7068642d5d1d6c2ad4688999611c` 和 `b7874854bcb67864956781f6ad11b7c592d62dd7`，最终验收代码为 `409d60ff70b738b7ba02369d4a1f89e88d2eb38f`。复核范围为 `1717cd9..admin/go-backend`。第一阶段放行点及本阶段回退点仍为 `48f8c4fc29e80749e0ba5139851436f7cf6471ec`。
