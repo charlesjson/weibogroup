@@ -46,7 +46,7 @@ test('both real HTTP readers use indexed two-character candidates before relevan
     } finally {
       await pool.end();
     }
-    let expected: unknown[] | undefined;
+    const released = new Map<string, unknown[]>();
     const logFile = (await admin.query("select pg_current_logfile('jsonlog') f")).rows[0].f;
     assert.ok(logFile, 'enable PG logging_collector and jsonlog for actual HTTP plan capture');
     for (const kind of ['ts', 'go'] as const) {
@@ -70,68 +70,83 @@ test('both real HTTP readers use indexed two-character candidates before relevan
         { redisUrl: false },
       );
       try {
-        const offset = (await admin.query('select (pg_stat_file($1)).size n', [logFile])).rows[0].n;
-        const base = '?accountId=own&groupId=bench&';
-        const kw = encodeURIComponent('美股');
-        const stats = await call(
-          probe.base,
-          '/api/v1/analytics/keyword-stats' + base + 'keyword=' + kw,
-          read,
-        );
-        const search = await call(
-          probe.base,
-          '/api/v1/messages' + base + 'q=' + kw + '&sort=relevance&limit=1',
-          read,
-        );
-        assert.equal(stats.status, 200);
-        assert.equal(search.status, 200);
-        assert.equal(stats.body.buckets[0].count, 4);
-        assert.ok(search.body.nextCursor);
-        if (expected) assert.deepEqual([stats.body, search.body], expected);
-        else expected = [stats.body, search.body];
-        const plans = new Map<string, Node>();
-        await until(async () => {
-          const log = (await admin.query('select pg_read_file($1,$2,8388608) data', [logFile, offset]))
-            .rows[0].data;
-          for (const line of log.split('\n').slice(0, -1)) {
-            const entry = JSON.parse(line);
-            if (entry.dbname !== db.name) continue;
-            const payload = entry.message.split('  plan:\n')[1];
-            if (!payload) continue;
-            const doc = JSON.parse(payload);
-            if (!doc['Query Parameters']?.includes('美股')) continue;
-            plans.set(doc['Query Text'].includes('to_char(') ? 'keyword' : 'rank', doc.Plan);
-          }
-          return plans.size === 2;
-        }, 'both executed archive query plans');
-        for (const [endpoint, plan] of plans) {
-          await t.test(kind + ' ' + endpoint + ' uses GIN candidates', () => {
-            const scans = nodes(plan);
-            const indexes = scans.map((n) => n['Index Name']).filter(Boolean);
-            const inspected = scans
-              .filter((n) => n['Relation Name'] === 'messages')
-              .reduce(
-                (n, p) =>
-                  n +
-                  (p['Actual Rows'] +
-                    (p['Rows Removed by Filter'] ?? 0) +
-                    (p['Rows Removed by Index Recheck'] ?? 0)) *
-                    p['Actual Loops'],
-                0,
+        for (const [scope, base] of [
+          ['group', '?accountId=own&groupId=bench&'],
+          ['owner', '?'],
+        ] as const) {
+          const offset = (await admin.query('select (pg_stat_file($1)).size n', [logFile])).rows[0].n;
+          const kw = encodeURIComponent('美股');
+          const stats = await call(
+            probe.base,
+            '/api/v1/analytics/keyword-stats' + base + 'keyword=' + kw,
+            read,
+          );
+          const search = await call(
+            probe.base,
+            '/api/v1/messages' + base + 'q=' + kw + '&sort=relevance&limit=1',
+            read,
+          );
+          assert.equal(stats.status, 200);
+          assert.equal(search.status, 200);
+          assert.equal(stats.body.buckets[0].count, 4);
+          assert.ok(search.body.nextCursor);
+          if (kind === 'ts') released.set(scope, [stats.body, search.body]);
+          else assert.deepEqual([stats.body, search.body], released.get(scope));
+          const plans = new Map<string, Node>();
+          await until(async () => {
+            const log = (await admin.query('select pg_read_file($1,$2,8388608) data', [logFile, offset]))
+              .rows[0].data;
+            for (const line of log.split('\n').slice(0, -1)) {
+              const entry = JSON.parse(line);
+              if (entry.dbname !== db.name) continue;
+              const payload = entry.message.split('  plan:\n')[1];
+              if (!payload) continue;
+              const doc = JSON.parse(payload);
+              if (!doc['Query Parameters']?.includes('美股')) continue;
+              plans.set(doc['Query Text'].includes('to_char(') ? 'keyword' : 'rank', doc.Plan);
+            }
+            return plans.size === 2;
+          }, 'both executed archive query plans');
+          for (const [endpoint, plan] of plans) {
+            await t.test(kind + ' ' + scope + ' ' + endpoint + ' uses GIN candidates', () => {
+              const scans = nodes(plan);
+              const indexes = scans.map((n) => n['Index Name']).filter(Boolean);
+              const inspected = scans
+                .filter((n) => n['Relation Name'] === 'messages')
+                .reduce(
+                  (n, p) =>
+                    n +
+                    (p['Actual Rows'] +
+                      (p['Rows Removed by Filter'] ?? 0) +
+                      (p['Rows Removed by Index Recheck'] ?? 0)) *
+                      p['Actual Loops'],
+                  0,
+                );
+              t.diagnostic(
+                kind +
+                  ' ' +
+                  scope +
+                  ' ' +
+                  endpoint +
+                  ': heap rows ' +
+                  inspected +
+                  ', indexes ' +
+                  indexes.join(', '),
               );
-            t.diagnostic(
-              kind + ' ' + endpoint + ': heap rows ' + inspected + ', indexes ' + indexes.join(', '),
-            );
-            assert.ok(
-              indexes.includes('idx_messages_content_bigrams'),
-              kind + ' ' + endpoint + ' content GIN',
-            );
-            assert.ok(
-              inspected <= (endpoint === 'keyword' ? 8 : 16),
-              'actual message heap visits ' + inspected,
-            );
-            if (endpoint === 'rank') assert.ok(indexes.includes('idx_messages_sender_bigrams'));
-          });
+              assert.ok(
+                indexes.includes('idx_messages_content_bigrams'),
+                kind + ' ' + scope + ' ' + endpoint + ' content GIN',
+              );
+              assert.ok(
+                inspected <= (endpoint === 'keyword' ? 8 : 16),
+                'actual message heap visits ' + inspected,
+              );
+              // The released owner-wide rank uses covering sender indexes rather than
+              // the account-scoped sender GIN. Both must retain the bounded row budget.
+              if (endpoint === 'rank' && (kind === 'go' || scope === 'group'))
+                assert.ok(indexes.includes('idx_messages_sender_bigrams'));
+            });
+          }
         }
       } finally {
         await probe.stop();
