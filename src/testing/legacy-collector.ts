@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { TestContext } from 'node:test';
@@ -18,10 +19,10 @@ function extractRevision(t: TestContext, revision: string, paths: string[]) {
   return dir;
 }
 
-/** Compile the deployed provider/lease code with only a local test driver added. */
-export function historicalDeliveryWorker(t: TestContext) {
-  const dir = extractRevision(t, deployed0082, [
-    'telegramworker',
+/** Compile the deployed Go service with only its local test driver added. */
+export function historicalWorker(t: TestContext, pkg: 'telegramworker' | 'matcher', revision = deployed0082) {
+  const dir = extractRevision(t, revision, [
+    pkg,
     'internal',
     'rpc',
     'go.mod',
@@ -30,18 +31,36 @@ export function historicalDeliveryWorker(t: TestContext) {
     'drizzle-pg/*.sql',
     'drizzle-pg/meta/_journal.json',
   ]);
-  const driver = 'telegramworker/recall_fixture_test.go';
+  const driver =
+    pkg === 'matcher' ? 'matcher/collector_fixture_test.go' : 'telegramworker/recall_fixture_test.go';
   copyFileSync(resolve(driver), join(dir, driver));
   const exe = join(dir, 'worker.test');
-  execFileSync('go', ['test', '-c', '-o', exe, './telegramworker'], { cwd: dir });
+  execFileSync('go', ['test', '-c', '-o', exe, './' + pkg], { cwd: dir });
   return exe;
+}
+
+function nodeSource(t: TestContext, revision: string) {
+  const dir = extractRevision(t, revision, ['src', 'package.json', 'tsconfig.json']);
+  symlinkSync(resolve('node_modules'), join(dir, 'node_modules'), 'dir');
+  return dir;
+}
+
+export function historicalChannelUpdater(t: TestContext) {
+  const requireOld = createRequire(join(nodeSource(t, deployed0082), 'package.json'));
+  const lifecycle: typeof import('../db/repo/channel-lifecycle.js') = requireOld(
+    './src/db/repo/channel-lifecycle.ts',
+  );
+  return lifecycle.updateNotificationChannel;
 }
 
 /** Run the actual collector writers against only this test's isolated schema. */
 export function historicalWriter(t: TestContext, revision: string, db: ChatDatabase) {
-  const dir = extractRevision(t, revision, ['src', 'package.json', 'tsconfig.json']);
-  symlinkSync(resolve('node_modules'), join(dir, 'node_modules'), 'dir');
-  return (operation: 'notice' | 'original' | 'incomplete-original' | 'inbox') =>
+  const dir = nodeSource(t, revision);
+  return (
+    operation: 'notice' | 'notice-text' | 'original' | 'incomplete-original' | 'inbox',
+    mid?: string,
+    content?: string,
+  ) =>
     execFileSync(
       process.execPath,
       [
@@ -63,18 +82,20 @@ export function historicalWriter(t: TestContext, revision: string, db: ChatDatab
           await db.webimInbox.defer('fixture',row.id,row.attempts);
         }
       }else{
-        for(const id of ['20','21','22']){
-          if(process.argv[1]==='notice'){
+        for(const id of process.argv[2] ? [process.argv[2]] : ['20','21','22']){
+          if(process.argv[1]==='notice'||process.argv[1]==='notice-text'){
             if(id!=='22')await persistPublication(db,createPublisherStub(),new ScriptedWeiboGateway(),group,undefined,
-              {sub_type:331,info:{id,gid:'7',type:344,ids:[id],time:1711119999,template:'某人撤回了一条消息'}});
+              {sub_type:331,info:{id,gid:'7',type:344,ids:[id],time:1711119999,template:'某人撤回了一条消息',...(process.argv[1]==='notice-text'?{content:process.argv[3]}:{})}});
             else await persistMessagesAtomically(db,group,[{id,gid:'7',type:321,time:1711119999,content:''}],undefined,'realtime');
           }else if(process.argv[1]==='incomplete-original')await persistMessagesAtomically(db,group,[{id,gid:'7',type:321,time:1711111111,content:''}],undefined,'catchup');
-          else await persistMessagesAtomically(db,group,[{id,gid:'7',type:321,time:1711111111,from_uid:'42',from_user:{id:'42',screen_name:'Author'},content:'origin_keyword'}],undefined,'catchup');
+          else await persistMessagesAtomically(db,group,[{id,gid:'7',type:321,time:1711111111,from_uid:'42',from_user:{id:'42',screen_name:'Author'},content:process.argv[3]||'origin_keyword'}],undefined,'catchup');
         }
       }
     })().finally(()=>db.close()).catch(e=>{console.error(e.name);process.exitCode=1});
   `,
         operation,
+        mid ?? '',
+        content ?? '',
       ],
       {
         cwd: dir,

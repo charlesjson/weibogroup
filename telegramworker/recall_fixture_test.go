@@ -207,3 +207,49 @@ func TestRecallRepairLostAcknowledgement(t *testing.T) {
 		t.Fatal("incorrect external side effects")
 	}
 }
+
+// The caller runs one loopback provider for the whole upgrade and deliberately
+// aborts the success writeback with a database trigger before expiring the lease.
+func TestRecallUpgradeQueue(t *testing.T) {
+	dsn := os.Getenv("COLLECTOR_FIXTURE_SCHEMA_URL")
+	if dsn == "" {
+		t.Skip("isolated upgrade fixture")
+	}
+	sqlDB, err := workerconfig.OpenDB(dsn, "recall-upgrade-queue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	db, err := workerconfig.OpenGorm(sqlDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	w := worker{db: db, zone: time.UTC}
+	q := queue{platform: "telegram", table: "push_jobs", limit: 16}
+	if os.Getenv("RECALL_FIXTURE_OPERATION") == "drain" {
+		if err = w.drain(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	id, err := strconv.ParseInt(os.Getenv("RECALL_FIXTURE_JOB_ID"), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, ok, err := w.claimOne(ctx, q, "telegram")
+	if err != nil || !ok || first.id != id {
+		t.Fatalf("initial claim: %v", err)
+	}
+	if err = w.deliver(ctx, q, first); err == nil || !strings.Contains(err.Error(), "fixture lost writeback") {
+		t.Fatalf("expected failed success writeback, got %v", err)
+	}
+	res := db.Exec("UPDATE push_jobs SET claimed_at=extract(epoch from now())::int-901 WHERE id=? AND status='delivering'", id)
+	if res.Error != nil || res.RowsAffected != 1 {
+		t.Fatal("expected stale delivery")
+	}
+	next, ok, err := w.claimOne(ctx, q, "telegram")
+	if err != nil || !ok || next.id != id || next.token == first.token {
+		t.Fatalf("reclaim: %v", err)
+	}
+}

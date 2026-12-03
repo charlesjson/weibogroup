@@ -83,9 +83,9 @@ UPDATE messages m SET source=r.original_source FROM recall_slots r
 WHERE (m.account_id,m.group_id,m.message_id)=(r.account_id,r.group_id,r.message_id)
   AND m.recall_placeholder=0 AND m.source IS DISTINCT FROM r.original_source;
 --> statement-breakpoint
--- Only a pristine pre-claim queue slot proves the provider was never called.
--- A lost success writeback followed by lease reclaim leaves the same attempts
--- and final rejection logs as a job that only failed. Keep those slots blocked.
+-- No legacy queue row recorded every delivery start. A stale lease can be
+-- reclaimed after success and returned to queued by an older transaction.
+-- Retain the destination slot regardless of the final error or timestamps.
 WITH failures AS (
  SELECT l.owner_user_id,l.platform,l.channel_config_id,l.chat_id,l.detail_json->>'jobId' AS job_id,
    count(*) AS n,bool_and(coalesce(l.detail_json->>'errorCode','')='429') AS rejected
@@ -95,20 +95,6 @@ WITH failures AS (
  GROUP BY l.owner_user_id,l.platform,l.channel_config_id,l.chat_id,l.detail_json->>'jobId'
 ), evidence AS (
  SELECT j.*,coalesce(f.n,0) AS failed_records,coalesce(f.rejected,false) AS all_429,CASE WHEN j.sent_at IS NOT NULL OR j.status='sent' THEN 'delivered'
-   -- Disabling a channel can turn a reclaimed 'sending' job back into
-   -- 'queued'. Require the channel's last change to predate the outbox
-   -- event itself. Both timestamps come from PostgreSQL, with second precision.
-   WHEN EXISTS (SELECT 1 FROM notification_channels ch JOIN alert_events a ON a.id=j.event_id
-       WHERE (ch.owner_user_id,ch.platform,ch.channel_config_id)=(j.owner_user_id,j.platform,j.channel_config_id)
-         AND ch.updated_at<a.created_at)
-     AND j.attempts=0 AND j.claimed_at IS NULL AND j.claim_token IS NULL AND coalesce(f.n,0)=0
-     AND ((j.status='queued' AND j.last_error IS NULL) OR
-       -- Frozen 0085 detached only queued, failed, or sending. Failed increments
-       -- attempts; sending has a claim timestamp which that migration preserved.
-       (j.status='cancelled' AND j.alert_event_id IS NULL
-        AND j.last_error='Superseded recall placeholder event ' || j.event_id
-        AND EXISTS(SELECT 1 FROM __drizzle_migrations WHERE hash='82be5ac6dddbddaccdd6e5c551ba0d8c7499044999659f520699e9a11e27c9df')))
-      THEN 'undelivered'
    ELSE 'unknown' END AS outcome
  FROM recall_jobs_before j JOIN recall_slots r ON r.id=j.event_id
  LEFT JOIN failures f ON f.owner_user_id=j.owner_user_id AND f.platform=j.platform
@@ -120,7 +106,6 @@ UPDATE push_jobs j SET
   'lastError',e.last_error,'ruleHitIds',e.rule_hit_ids,'claimedAt',e.claimed_at,'updatedAt',e.updated_at,
   'ruleHits',coalesce((SELECT jsonb_agg(to_jsonb(h)) FROM rule_hits h WHERE h.id=ANY(e.rule_hit_ids)),'[]'::jsonb)),
  status=CASE WHEN e.outcome='delivered' THEN 'sent' ELSE 'cancelled' END,
- alert_event_id=CASE WHEN e.outcome='undelivered' THEN NULL ELSE j.alert_event_id END,
  rule_hit_ids='{}',claim_token=NULL,claimed_at=NULL,next_retry_at=NULL,updated_at=extract(epoch from now())::int
 FROM evidence e WHERE e.id=j.id;
 --> statement-breakpoint

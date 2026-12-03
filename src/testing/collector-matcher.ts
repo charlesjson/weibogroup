@@ -1,4 +1,6 @@
-import { execFileSync } from 'node:child_process';
+import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -43,4 +45,42 @@ export async function monitorRule(
     sourceSenderUids,
     ingestSources,
   });
+}
+
+export async function bootMatcher(t: TestContext, db: ChatDatabase, bin: string) {
+  const d = mkdtempSync(join(tmpdir(), 'matcher-log-'));
+  t.after(() => rmSync(d, { recursive: true, force: true }));
+  const child = spawn(bin, [], {
+    env: {
+      ...process.env,
+      WEIBO_CHAT_DB_URL: poolOf(db).options.connectionString,
+      WEIBO_CHAT_CONFIG: '',
+      WEIBOGROUP_LAZYCAT_MATCHER: '',
+      LOG_DIR: d,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let started = false;
+  const closed = new Promise((r) => child.once('close', r));
+  child.stdout.on('data', (buf) => {
+    if (String(buf).includes('matcher starting')) started = true;
+  });
+  child.stderr.resume();
+  try {
+    const deadline = Date.now() + 12000;
+    while (!started && child.exitCode == null && Date.now() < deadline) await delay(30);
+    assert.ok(started, 'production matcher completed migrations');
+    // A claim commits before its match. Wait for the actual tick before
+    // shutting down; otherwise a normal five-minute lease remains active.
+    while (
+      (await poolOf(db).query("select 1 from alert_events where status in ('pending','processing') limit 1"))
+        .rowCount
+    ) {
+      assert.ok(child.exitCode == null && Date.now() < deadline, 'matcher did not finish processing');
+      await delay(30);
+    }
+  } finally {
+    child.kill('SIGTERM');
+    assert.equal(await closed, 0);
+  }
 }

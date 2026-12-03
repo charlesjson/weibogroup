@@ -1,17 +1,16 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
 import { ChatDatabase } from '../../db/index.js';
 import { BOOTSTRAP_OWNER_ID as owner } from '../../db/ownership.js';
 import { createTestDatabaseThrough, migrateTestDatabaseThrough } from '../../db/testing.js';
 import { INGEST_SOURCES } from '../../notify/ingest-sources.js';
-import { matcherPass, monitorRule, poolOf } from '../../testing/collector-matcher.js';
-import { deployed0082, historicalDeliveryWorker, historicalWriter } from '../../testing/legacy-collector.js';
+import { bootMatcher, matcherPass, monitorRule, poolOf } from '../../testing/collector-matcher.js';
+import { deployed0082, historicalWorker, historicalWriter } from '../../testing/legacy-collector.js';
 import { createPublisherStub, ScriptedWeiboGateway } from '../../testing/fake-weibo.js';
 import { persistPublication } from './webim-stream.js';
 import { persistMessagesAtomically } from './messages.js';
@@ -51,34 +50,6 @@ function binary(t: TestContext, pkg: string, isTest = false) {
   const exe = join(d, 'worker');
   execFileSync('go', [...(isTest ? ['test', '-c'] : ['build']), '-o', exe, './' + pkg]);
   return exe;
-}
-async function boot(t: TestContext, db: ChatDatabase, bin: string) {
-  const d = mkdtempSync(join(tmpdir(), 'matcher-log-'));
-  t.after(() => rmSync(d, { recursive: true, force: true }));
-  const child = spawn(bin, [], {
-    env: {
-      ...process.env,
-      WEIBO_CHAT_DB_URL: poolOf(db).options.connectionString,
-      WEIBO_CHAT_CONFIG: '',
-      WEIBOGROUP_LAZYCAT_MATCHER: '',
-      LOG_DIR: d,
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let started = false;
-  const closed = new Promise((r) => child.once('close', r));
-  child.stdout.on('data', (buf) => {
-    if (String(buf).includes('matcher starting')) started = true;
-  });
-  child.stderr.resume();
-  try {
-    const deadline = Date.now() + 12000;
-    while (!started && child.exitCode == null && Date.now() < deadline) await delay(30);
-    assert.ok(started, 'production matcher completed migrations');
-  } finally {
-    child.kill('SIGTERM');
-    assert.equal(await closed, 0);
-  }
 }
 for (const frozen of [false, true]) {
   test(`0082 template-only notice and original written by deployed collector recover the dead outbox (${frozen ? 'already ran historical 0086' : 'direct upgrade'})`, async (t) => {
@@ -205,11 +176,11 @@ for (const entry of ['Node', 'Go']) {
     assert.equal((await p.query('select count(*)::int n from __drizzle_migrations')).rows[0].n, 86);
     const bin = entry === 'Go' ? binary(t, 'matcher') : '';
     for (let i = 0; i < 2; i++) {
-      if (bin) await boot(t, db, bin);
+      if (bin) await bootMatcher(t, db, bin);
       else await open(t, db);
     }
     const fresh = await open(t, db);
-    assert.equal((await p.query('select count(*)::int n from __drizzle_migrations')).rows[0].n, 88);
+    assert.equal((await p.query('select count(*)::int n from __drizzle_migrations')).rows[0].n, 89);
     const [retained, healthy] = (await rows()).rows;
     assert.deepEqual(retained, bad);
     assert.equal(healthy.attempts, 0);
@@ -242,7 +213,7 @@ async function seedDeliveries(db: ChatDatabase) {
     p = poolOf(db);
   // These fixture channels were configured before the first event.
   await p.query('update notification_channels set created_at=1,updated_at=1');
-  for (const id of ['40', '41', '42', '46']) {
+  for (const id of ['40', '41', '42', '46', '47']) {
     const m = origin(id);
     await p.query(
       `insert into messages(account_id,group_id,message_id,message_time,sender_uid,sender_name,content,message_type,
@@ -255,7 +226,7 @@ async function seedDeliveries(db: ChatDatabase) {
       groupId: '7',
       messageId: id,
       source: 'realtime',
-      payloadJson: JSON.stringify(stale),
+      payloadJson: JSON.stringify(id === '47' ? { ...stale, content: '' } : stale),
     });
   }
   return rule.id;
@@ -274,7 +245,7 @@ for (const start of ['0084', 'frozen0085', 'frozen0086', 'd48c0086']) {
       jobs.map((j) => j.mid),
       ['40', '41', '42', '46'],
     );
-    const exe = historicalDeliveryWorker(t);
+    const exe = historicalWorker(t, 'telegramworker');
     for (const [n, code] of [
       [0, 403],
       [1, 429],
@@ -346,7 +317,7 @@ for (const start of ['0084', 'frozen0085', 'frozen0086', 'd48c0086']) {
     ).rows;
     assert.equal(active.length, 1);
     assert.equal(active[0].rule_id, rule);
-    assert.equal(active[0].alert.messageId, '46');
+    assert.equal(active[0].alert.messageId, '47');
     assert.equal(active[0].alert.content, 'origin_keyword');
     assert.deepEqual(active[0].alert.matchedKeywords, ['origin_keyword']);
     assert.equal(active[0].alert.senderName, 'Author');
@@ -357,9 +328,13 @@ for (const start of ['0084', 'frozen0085', 'frozen0086', 'd48c0086']) {
           "select message_id,rule_id,sender_uid from rule_hits where matched_keyword='origin_keyword' order by message_id",
         )
       ).rows,
-      jobs.map((j) => ({ message_id: j.mid, rule_id: rule, sender_uid: '42' })),
+      [...jobs.map((j) => j.mid), '47'].map((message_id) => ({
+        message_id,
+        rule_id: rule,
+        sender_uid: '42',
+      })),
     );
-    for (const [idx, expect] of ['unknown', 'unknown', 'delivered', 'undelivered'].entries()) {
+    for (const [idx, expect] of ['unknown', 'unknown', 'delivered', 'unknown'].entries()) {
       const j = jobs[idx];
       const [old] = (
         await p.query(
@@ -375,10 +350,7 @@ for (const start of ['0084', 'frozen0085', 'frozen0086', 'd48c0086']) {
         ])
       ).rows;
       assert.equal(reserved.length, 1);
-      assert.equal(
-        reserved[0].status,
-        idx === 3 ? 'queued' : idx === 2 || (idx === 1 && applied86) ? 'sent' : 'cancelled',
-      );
+      assert.equal(reserved[0].status, idx === 2 || (idx === 1 && applied86) ? 'sent' : 'cancelled');
     }
     execFileSync(binary(t, 'telegramworker', true), ['-test.run=^TestRecallRepairLostAcknowledgement$'], {
       encoding: 'utf8',
@@ -412,7 +384,7 @@ for (const previous86 of [false, true]) {
     const job = (
       await p.query('select id,alert_event_id,channel_config_id from push_jobs order by id limit 1')
     ).rows[0];
-    execFileSync(historicalDeliveryWorker(t), ['-test.run=^TestRecallRepairLostAcknowledgement$'], {
+    execFileSync(historicalWorker(t, 'telegramworker'), ['-test.run=^TestRecallRepairLostAcknowledgement$'], {
       env: {
         ...process.env,
         COLLECTOR_FIXTURE_SCHEMA_URL: p.options.connectionString,

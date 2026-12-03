@@ -187,7 +187,7 @@ for (const historic of [false, true]) {
           "select alert_json::json->>'messageId' mid,alert_json::json->>'content' body from push_jobs where status='queued' and alert_json::json->>'messageId'<>'24'",
         )
       ).rows,
-      [{ mid: '21', body: original('21').content }],
+      historic ? [] : [{ mid: '21', body: original('21').content }],
     );
     assert.equal(
       (await p.query("select source from messages where message_id='24'")).rows[0].source,
@@ -373,9 +373,13 @@ for (const historic of [false, true]) {
       '43': ['timeout'],
       '44': ['in-flight'],
       '45': ['timeout', 'dead'],
-      '46': [], // pristine queued control, never crossed the provider fence
+      '46': [], // indistinguishable from a reclaimed job returned to queued
     };
-    for (const mid of Object.keys(scenarios)) await legacy(db, mid);
+    for (const mid of [...Object.keys(scenarios), '47']) await legacy(db, mid);
+    // The legacy matcher rejects an empty event before creating any delivery.
+    await p.query("update alert_events set payload_json=$1 where message_id='47'", [
+      JSON.stringify({ ...wrong, content: '' }),
+    ]);
     consume();
     const jobs = (await p.query("select id,alert_json::json->>'messageId' mid from push_jobs")).rows;
     assert.equal(jobs.length, 7);
@@ -397,9 +401,12 @@ for (const historic of [false, true]) {
     for (const j of oldJobs) {
       assert.equal(j.body, notice);
       assert.equal(j.rule_id, rule.id);
-      const definite = j.mid === '46';
-      assert.equal(j.audit.outcome, definite ? 'undelivered' : j.mid === '42' ? 'delivered' : 'unknown');
-      assert.equal(j.alert_event_id === null, definite);
+      assert.equal(j.audit.outcome, j.mid === '42' ? 'delivered' : 'unknown');
+      const holders = await p.query(
+        'select status from push_jobs where alert_event_id=$1 and destination_id=(select destination_id from push_jobs where id=$2)',
+        [j.audit.eventId, j.id],
+      );
+      assert.deepEqual(holders.rows, [{ status: j.mid === '42' ? 'sent' : 'cancelled' }]);
       assert.ok(j.audit.eventId);
       assert.deepEqual(j.rule_hit_ids, [], 'archived hit IDs live in the audit snapshot');
       if (!historic || ['40', '42', '44', '45'].includes(j.mid)) {
@@ -412,7 +419,7 @@ for (const historic of [false, true]) {
     const active = (
       await p.query("select rule_id,alert_json::jsonb alert from push_jobs where status='queued' order by id")
     ).rows;
-    assert.deepEqual(active.map((j) => j.alert.messageId).sort(), ['46']);
+    assert.deepEqual(active.map((j) => j.alert.messageId).sort(), ['47']);
     for (const j of active) {
       assert.equal(j.rule_id, rule.id);
       assert.equal(j.alert.senderName, 'Author');
@@ -423,7 +430,7 @@ for (const historic of [false, true]) {
     assert.equal(
       (await p.query("select count(*)::int n from rule_hits where matched_keyword='origin_keyword'")).rows[0]
         .n,
-      7,
+      8,
     );
     const countBeforeReplay = (await p.query('select count(*)::int n from push_jobs')).rows[0].n;
     for (const id of Object.keys(scenarios))
@@ -542,7 +549,7 @@ test(
       const deadline = Date.now() + 20000;
       while (!started && child.exitCode === null && Date.now() < deadline) await delay(25);
       assert.ok(started);
-      assert.equal((await p.query('select count(*)::int n from __drizzle_migrations')).rows[0].n, 88);
+      assert.equal((await p.query('select count(*)::int n from __drizzle_migrations')).rows[0].n, 89);
       assert.equal(
         (
           await p.query(

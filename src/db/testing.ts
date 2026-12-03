@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -110,7 +111,7 @@ export async function createTestDatabase(
   }
 }
 
-type MigrationRevision = 'current' | 'c0fd9d9' | 'd48c91e';
+type MigrationRevision = 'current' | 'c0fd9d9' | 'd48c91e' | 'df7b40a';
 
 /** Build an actual older schema to exercise its forward migration with data. */
 async function withTestMigrationHistory<T>(
@@ -127,6 +128,14 @@ async function withTestMigrationHistory<T>(
     mkdirSync(join(dir, 'meta'));
     writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify(journal));
     for (const entry of journal.entries) {
+      if (revision === 'df7b40a' && (entry.idx === 86 || entry.idx === 87)) {
+        const file = entry.tag + '.sql';
+        writeFileSync(
+          join(dir, file),
+          execFileSync('git', ['show', 'df7b40adcae32206d4c4a0af1edc95a380776cfb:drizzle-pg/' + file]),
+        );
+        continue;
+      }
       const frozen =
         (revision === 'c0fd9d9' && entry.idx === 85) ||
         (revision === 'd48c91e' && (entry.idx === 85 || entry.idx === 86));
