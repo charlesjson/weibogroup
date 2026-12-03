@@ -1,3 +1,97 @@
+# 当前计划｜除前端外，将 TypeScript 后端迁至 Go（2026-12-03）
+
+**交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。以下 PR 均为拟议，本次只记录计划。下方既有记录仍对应各自的历史版本。
+
+## 当前已有｜基线与入口
+
+`/opt/code/weibogroup` 的 `dev` 和本计划分支的起点均为 `74cfa6b589bf9540557a371e28a1f94a58a97dd7`。**行为基准是本机已上线的 `admin/go-api-collector@4562a69811a357ccfaeed47022d85ceba522f381`**。共同祖先为 `882ee8388895be28ac9069198bbef397afe664d2`；规划时 `git rev-list --left-right --count dev...admin/go-api-collector` 为 `1 13`。dev 独有提交将 `package.yml:2` 从 1.0.35 升到 1.0.36，并在 `task.md` 记录懒猫升级。除注明 dev 的位置，本文源码和测试锚点均按 **4562a698** 读取，例如 `git show 4562a698:src/services/collector-service.ts | nl -ba`。下文的验收条件均待实施，不以历史记录代替候选版本实测。
+
+| 当前入口 | 职责与边界 | 核对位置 |
+| --- | --- | --- |
+| `src/app/viewer.ts:4` | Node/Fastify 提供静态页、浏览器和外部 API、登录、WS、导出管理、AI 调度和后台定时器。 | `src/services/viewer-service.ts:24`、`src/viewer/routes/api.ts:159`、`src/viewer/routes/ai.ts:145` |
+| `src/app/collector.ts:4` | TS supervisor 持有账号租约，调度入库、账号命令与历史任务。每个账号和每次扫码各有独立 Go 子进程，经私有 stdin/stdout 通信；Go 已负责微博 HTTP、Cookie jar、Passport 扫码、WebIM 和媒体读取。 | `src/services/collector-service.ts:23`、`src/services/collector/onboarding.ts:14`、`src/weibo/go-session.ts:32`、`collectorapi/main.go:34`、`collectorapi/session.go:273`、`collectorapi/live.go:145`、`collectorapi/assets.go:13` |
+| `src/app/discord-worker.ts:4` | 可单独启动的 TS Discord 客户端和投递进程，仍有 npm 命令、构建产物和旧镜像。现有 Compose/懒猫配置由统一 Go worker 同时服务 Telegram、Discord。 | `src/services/discord-worker-service.ts:26`、`package.json:15`、`docker/telegram.Dockerfile:30`、`telegramworker/main.go:24`、`telegramworker/discord_gateway.go:43` |
+| `src/app/lazycat-init.ts:34` | 懒猫运行镜像入口建目录和配置、降权、等待迁移标记和 PG，再 exec 所选服务；兼容列表含旧 Discord。matcher、通知与 analysis 已各有 Go 入口和镜像。 | `src/app/lazycat-init.ts:8`、`:84`、`:167`，`matcher/main.go:199`、`analysisworker/main.go:192`、`lzc-build.yml:6` |
+| 线程、子进程与 RPC | 导出有 `message-worker`、`user-worker` 两个 Node worker_threads 入口，音频另起 ffmpeg。analysis 在 `service.sock` 提供 gRPC `Analysis.Submit`，同目录 `worker.sock` 提供 HTTP 的 health、semantic status/run/reset、exports messages/user。Viewer 仍有本地执行/回退路径。 | `scripts/build-server.mjs:8`、`src/exports/runtime.ts:46`、`src/viewer/services/weibo/amr-transcoder.ts:63`、`rpc/analysis.proto:4`、`analysisworker/main.go:257`、`analysisworker/worker_http.go:23`、`src/worker-rpc/client.ts:78`、`src/viewer/services/export-service.ts:125` |
+| 开发、离线和发行 | npm 提供 collector/scrape、viewer/web、history、verify-range、research 等别名。esbuild 另列四个 app、两个导出线程和三个 tools；直接执行的探针和维护脚本见 PR 5b。采集相关三种发行镜像为独立 collector、懒猫 runtime、standalone。Compose 另建独立 viewer 和三个 Go worker，HUB 使用预构建标签。 | `package.json:7`、`:42`、`scripts/build-server.mjs:8`、`docker/collector.Dockerfile:47`、`docker/lazycat.Dockerfile:48`、`:56`、`docker/viewer.Dockerfile:36`、`docker/compose.hub.yaml:42` |
+
+## 拟议｜分支、契约与持久化
+
+每个 PR（含字母子批）单独评审、验证和回退。依赖为 **1 → 2 → 3a → 3b → 3c → 3d**；采集在 2 后按 **4a → 4b → 4c** 展开。账号写入的端到端交接须同时通过 3b 和 4c。5a、5b 可在所需的事务、身份和 RPC 切片通过后验证。待上述各批就绪，再做发行 6a、本机交接 6b、清理 6c。每批记录基准 SHA、候选 SHA、夹具版本、实测结果和恢复到上一批的证据。
+
+**PR 1　合并实施基线，冻结外部行为，切开前端依赖。** 实施时从最新核准的 dev 开独立分支，重新核对 merge-base 和两侧独有提交，吸收已放行采集分支的代码、0083–0088、冻结夹具及各轮修复。按含义合并 `package.yml`、`task.md` 并保留 dev 独有内容。对比两侧文件和旧库升级结果，记录共同实施基线 SHA。
+
+- 建立可执行的契约样本。遍历 `src/viewer/routes/api.ts:105` 的全部注册项、`src/viewer/openapi.ts:119` 及 `src/services/viewer-service.ts:98` 的 Swagger 产物。记录 method/path、鉴权、错误体/状态码、头、空值、排序游标、下载格式，以及浏览器 `/ws` 和 token `/api/v1/chat/ws` 的握手、订阅、重连、关闭帧（`src/viewer/ws/routes.ts:9`、`:32`）。只读影子实例关调度、写后钩子及外部调用，受保护查询始终检查属主。
+- 固定 Redis 默认频道 `weibogroup:group-updates`、自定义频道与 `group-updated`、`history-job-updated`、`account-status` 三种 JSON 事件（`src/config.ts:283`、`src/types.ts:19`、`src/event-bus.ts:45`、`:107`）。分别冻结 gRPC 字段号、默认值、错误/复用标志，以及控制 socket 的 HTTP 方法、路径、文件约定、权限和错误。收录 YAML/JSON 与环境变量的实际优先级、时区、超时、路径、信号、stdout/stderr 和退出码。如 collector `--once` 的 0/1/2、`--no-history` 的兼容空操作（`src/services/collector-service.ts:18`）；`verify-range` 完整无缺口 0、有缺口 2、证据不足 3，致命 1、中断 130（`src/tools/verify-range-cookies.ts:89`、`:484`）。
+- 按 OpenAPI/事件契约生成或维护客户端 DTO，前端持有长度/媒体常量、精确 MID 比较、消息链接和登录回跳等纯函数。核 `vite.config.ts:35`、`frontend/tsconfig.json:14`、`frontend/src/types.ts:3`、`frontend/src/composables/useMessages.ts:1`、`frontend/src/utils/message-links.ts:7`、`frontend/src/utils/auth-continuation.ts:2`。E2E 中的 normalizer、资产呈现、引用解析、直接 Fastify/DB 测试改为冻结数据或隔离 Go 服务的 HTTP 夹具（`frontend/e2e/message-media.spec.ts:2`、`frontend/e2e/models.spec.ts:2`、`frontend/e2e/account-rescan-cancel.spec.ts:7`）。逐个解析相对路径的真实目标；`frontend/e2e/support/mock-api.ts:2` 的 `../../src` 指向前端自身。
+- 完成标志：在固定 SHA 的隔离工作区先用 `npm run build:all`、`npm run db:check`、`npm test` 取得 TS 基线，使用单独的 PG16/Redis；用 `src/viewer/auth-boundaries.test.ts:206` 验 OpenAPI 可见性，保存可重放的输入与预期输出。移开根 `src/` 后两个 Vue 入口仍能独立 typecheck 和 Vite build，桌面壳可加载页面。前端/E2E 独立改造可用冻结的 HTTP/帧夹具，在 Go 入口就位后补实服务场景。每个后端 PR 把相应 TS 行为断言移植为 Go 测试或协议/SQL 夹具，记录对应关系。回退可恢复旧 alias、构建和入口，本批不切流量。
+
+**PR 2　共用配置、迁移和数据契约。** 复用 `drizzle-pg/embed.go:16` 的 SQL/journal、`:33` 的事务、`:39` 的同键 advisory lock、`:46` 的当前 schema 账本和 `:70` 的哈希写入。TS 在 `src/db/index.ts:146` 用专用连接持同键会话锁（`0x77656962`）。复用 `internal/workerconfig/config.go:25`、`:70`、`:97` 及 `internal/workerconfig/gorm.go:13`，按切片与 `src/config.ts:102` 对照补齐 Viewer/collector 配置。PG repo 按用例迁移，传递同一个事务；Redis 按事件加 publisher/subscriber。保留 Redis 的低时延提示和 Viewer 常驻的 PG 补偿（`src/services/viewer-service.ts:125`）。
+
+- 以已部署 `0088_preserve_recall_delivery_slots` 为下限（`drizzle-pg/meta/_journal.json:625`、`drizzle-pg/0088_preserve_recall_delivery_slots.sql:1`）。保留 schema、journal 时间/哈希、账号/属主标识、MID 精度、密码/会话/token、Cookie 和代际、任务租约/到期时间/断点、投递占位及回执。需要新 schema 时单提兼容性的增量 SQL、索引和 journal，以新旧程序均可继续读写为条件。
+- 验收：空 PG16/pgvector、脱敏 0088 旧库副本、较早历史夹具，分别让 TS 和多个 Go 进程并发开库，再各启动一次。比账本、锁释放、关键行与业务键，也验单连接池、中断回滚、重复启动及升级前后同一组登录和任务。依据 `src/db/migration-connection.test.ts:7`、`src/services/collector/round-five.test.ts:149`、`src/services/collector/round-six.test.ts:28`。分别测 TS 发/Go 收、Go 发/TS 收，断 Redis 后从 PG 补齐。账本无重复、旧版本可接回、隔离 PG 用例确实执行后完成。失败停候选，上一版复用兼容库；整库恢复按 6b。
+
+## 拟议｜Viewer 按路由交接
+
+按路由组保留可逆的入口选择。在同一快照的两份隔离副本上比较旧/新输出。每组对齐授权、响应体、错误和资源归属后才选 Go；副作用只交给当前写入者。表中所有者指迁移后承担职责的模块。
+
+| 批次与所有者 | 最小交付与当前证据 | 完成标志与失败回退 |
+| --- | --- | --- |
+| **3a　Go viewer 查询** | 先 `/health/ready`、静态资源、文档，再迁只读账号/群目录、群历史、未读、消息/引用/附件、过滤和搜索。保持 `/api/ui` 与 `/api/v1` 的访问边界，保留时间/相关性排序、双向分页和旧游标。入口在 `src/viewer/routes/static.ts:17`、`src/viewer/routes/v1.ts:13`、`src/viewer/routes/query-messages.ts:104`、`src/viewer/contracts/crawler-status.ts:10`。 | 以匿名、两位属主和 token 在同一数据集分页，核 401/403/404、空页、末页、同秒及超 JS 安全整数的大 MID；只读对照响应与顺序。验 `src/db/search-pagination.test.ts:33`、`src/viewer/services/cursors.test.ts:169`、`src/utils/message-id.test.ts:35`。失败把该读路由指回旧 viewer。 |
+| **3b　Go viewer 身份与账号管理** | 登录、注册/引导管理员、登出、改密/失效、限流、懒猫 OIDC 与绑定、Cookie、API token 创建/撤销/范围及审计；账号 CRUD、跟踪、定向扫码创建/取消、账号命令入队与查询。Viewer 核属主和角色，collector 领取执行。入口在 `src/auth/password.ts:43`、`src/auth/session.ts:23`、`src/auth/lazycat-oidc.ts:116`、`src/viewer/user-auth.ts:86`、`src/viewer/api-token-auth.ts:44`、`src/viewer/routes/accounts.ts:77`、`src/viewer/routes/onboarding.ts:43`。 | 验旧 scrypt 串、旧 `wg_session`、旧 token 可用，新凭据可被旧端识别；核 Cookie 属性/期限、OIDC state/nonce/回跳、改密/过期/撤销、跨属主拒绝。两账号同群数据隔离，命令有效执行一次。用 `src/viewer/tenant-isolation.test.ts:273`、`src/db/repo/onboarding.test.ts:67` 和身份路由套件。逐组停接、排空再切回旧写口，保留会话与入队命令。 |
+| **3c　Go viewer 写入、实时与媒体** | 接管发消息/附件、撤回、已读、跟踪与历史任务控制、通知规则/目标和管理命令；媒体代理、缓存、图片/视频和音频转码归 viewer。两个 WS 入口保留订阅归属、事件和关闭语义。入口在 `src/viewer/routes/query-send.ts:31`、`src/viewer/routes/history.ts:24`、`src/viewer/routes/assets.ts:14`、`src/viewer/routes/notify.ts:173`、`src/viewer/ws/realtime.ts:26`。 | 对照重复请求、断线补读、会话失效、越权订阅、Redis 中断、慢消费者、媒体 URL/范围/内容类型及 ffmpeg 超时。用 `src/viewer/ws/realtime.test.ts:7`、`:189` 和浏览器媒体/发件箱场景。失败关闭新写入口与 WS，排空发送/命令，客户端重连旧路由；结果不明的发送按持久记录核对。 |
+| **3d　Go viewer 管理任务，Go analysis 执行** | viewer 负责导出准入、属主、状态/下载，analysis 负责 CSV/XLSX/JSON 流式文件与用户 Markdown/图片 ZIP。viewer 负责 AI、语义搜索 HTTP、计划任务领取/提交；`Analysis.Submit` 对接 AI 执行，`worker.sock` 对接语义索引/导出。旧任务/产物可读。入口在 `src/viewer/services/export-jobs.ts:23`、`src/viewer/services/export-service.ts:37`、`src/viewer/routes/ai.ts:149`、`src/ai-analysis/ai-summary-scheduler.ts:43`、`src/semantic-search/service.ts:222`、`analysisworker/worker_http.go:30`。 | 打开四种产物，核 BOM/公式防护、行数顺序、ZIP 成员/图片、超限/中断清理和跨用户下载拒绝。测搜索排序、索引重置、同日计划去重、权限、RPC 断开。对照 `analysisworker/export_test.go:18`、`:66`、`analysisworker/worker_test.go:78` 与 TS 用例。无 socket 的受支持形态须具等价 Go 执行入口；验证单一调度者后才退役线程与 TS fallback。回退先停新调度、排空或交还未开始任务，共用产物目录和既有 worker。 |
+
+## 拟议｜Collector 按账号交接
+
+**PR 4a　账号会话和扫码。** 复用 `collectorapi/session.go:287` 的二维码流程、`collectorapi/cookies.go:113` 的 Cookie 快照及私管道协议。Go 接回 `src/weibo/go-session.ts:141` 的绑定、旧 Cookie 兼容/轮换和 `src/services/collector/onboarding.ts:14` 的扫码生命周期。每次扫码独立 jar；校验应用属主、目标账号、预期 UID、当前尝试与期限，按 `src/db/repo/onboarding.ts:195` 原子绑定，重扫成功递增 session generation；`src/db/repo/accounts.ts:261` 的旧代际或 Cookie 比较失败即放弃回写。先交付隔离会话/扫码驱动，保留 TS 管理入口。用 `collectorapi/session_test.go:42`、`:131`、`src/services/collector/onboarding.test.ts:7`、`frontend/e2e/account-rescan-cancel.spec.ts:12` 测 A/B、错 UID、替代尝试、取消、过期、迟到确认和并发轮换。完成标志是只更新目标卡、另一卡及原有效 Cookie 完整。失败取消在途尝试、排空该账号驱动，由旧入口接回当前代际。
+
+**PR 4b　消息写入、撤回、匹配与投递边界。** Go 写入器接 `src/weibo/persist.ts:73` 和 `src/services/collector/messages.ts:108`。规范化内容、引用、附件/FID、资料与原始精度；同账号/群/MID 的原文和撤回按既有次序加锁，消息/资产关系、持久修复工作、合格的 `alert_events` outbox、REST 页覆盖与断点按原事务提交。头像/表情等提交后工作保持原时序。保留普通与静默批量回填的告警资格差异。WebIM 先按账号持久化 inbox，成功提交后 ack，崩溃可重放，精确补读未命中保留到期时间（`src/services/collector/webim-stream.ts:134`、`src/db/repo/webim-inbox.ts:47`）。matcher 继续负责 claim、命中和唯一投递槽（`matcher/events.go:29`、`:95`、`:346`），通知 worker 负责带租约的发送与结果回写（`telegramworker/queue.go:184`、`:413`）。
+
+- 完成标志：在隔离 PG 和回环提供方输入 WS/REST 同一事件、撤回先到/后到、同 MID 重写、回执丢失、旧租约重领及重复回放。在 stage、写入、commit/ack 和发送/回写之间注入停机。比对原文、附件、撤回证据、覆盖、outbox、规则命中、每个事件/目的地的唯一槽及实际接收次数。应送达目标恰好收到一条告警；不确定的历史投递保留 0088 槽位和审计，禁止因迁移重发。对照 `src/services/collector/round-three.test.ts:65`、`src/services/collector/round-four.test.ts:443`、`src/services/collector/round-six.test.ts:28`、`telegramworker/recall_fixture_test.go:81`。失败停 Go 写入、排空事务与外发，旧进程接同一 inbox/outbox，保留去重键和回执。
+
+**PR 4c　Supervisor、历史调度与维护。** 将 `src/services/collector/supervisor.ts:45` 的稳定 configId 和代际交接、`src/services/collector/account-runtime.ts:52` 的续租栅栏与独立 watchdog、`src/services/collector/acquisition-scheduler.ts:6` 的公平调度、`src/services/collector/history.ts:300` 的任务量子迁入 Go。含 WebIM 握手/上报/本人频道/长轮询、重连 REST 对账、latest、手工/深度/缺口回填、边界与断点、任务租约/暂停/取消/恢复、账号命令、成员/资料、头像/FID 队列、引用修复与清理（`src/services/collector/maintenance.ts:19`、`src/services/collector/profile-sync-job.ts:78`、`src/services/collector/quote-repair-loop.ts:6`）。只有成功的 REST 页推进连续覆盖；缺页、哨兵 MID 和稀疏推送均不得封洞。
+
+- 保留双层退避。请求层按账号减慢令牌补充、熔断与恢复，队列层按退化状态延迟下一次领取（`src/services/collector/governor.ts:450`、`:597`、`src/services/collector/history.ts:710`）；当前倍数行为可用 `src/services/collector/governor.test.ts:309`、`:352` 重放。同时保留页失败重试和终态缺口重排的独立上限（`src/services/collector/history-job.ts:16`、`src/services/collector/history.ts:220`）、受限账号重启与 WebIM 断线退避（`src/services/collector/supervisor.ts:28`、`src/services/collector/webim-stream.ts:228`）。inbox 将目标尚不可见与连续异常分别计数，前者间隔最高 1024 秒，后者连续 12 次留待人工处理（`src/db/repo/webim-inbox.ts:81`、`docs/go-collector-review-fixes.md:95`）。以假时钟和相同上游响应比较请求节奏、状态、预算和到期时间；吞吐、限流或匹配规则调整另提 PR。
+- 完成标志：可控 HTTP/WS/长轮询下断网、杀进程、换代和丢租约，再从 PG 续上。对照 `src/services/collector/go-integration.test.ts:31`、`src/services/collector/publications.test.ts:35`、`:85`、`:265`、`src/services/collector/history.quantum.test.ts:117`；比较 REST 覆盖、游标、下一任务、账号状态和新消息唯一键。进入 6b 前，先证明每个账号只有一个采集写入者；先停并排空旧账号 worker，确认释放/到期与代际栅栏后才启用 Go。失败按相反方向交接，保留期间的数据库写入。
+
+## 拟议｜其余后台、发行和最终审计
+
+**PR 5a　验收三个 Go worker，退役遗留 Discord。** 复用 matcher、统一 Telegram/Discord 和 analysis，给剩余 TS 调用者换 Go 接口。按 `src/services/discord-worker-service.ts:26` 与 `telegramworker/discord_gateway.go:186` 对照网关鉴权/重连/心跳、命令注册/响应、绑定/授权、租户范围、多机器人、规则/目标解析、管理端凭据校验、代理、渲染、队列重试和回执；同时回归 Telegram 轮询、AI 命令、matcher 历史补偿。用 `telegramworker/discord_test.go:68`、`:133`、`matcher/claim_test.go:14`、`analysisworker/worker_test.go:122` 和回环提供方比命令清单、持久状态与外发次数。通过后撤旧 npm 命令、旧 Discord 镜像与 init 支持。回退先停并排空当前网关/发送者，确认同一 token、目的地和队列只交给一个消费者，再按原分工恢复上一版。
+
+**PR 5b　CLI、离线作业和运维工具。** 逐入口记录调用者、输入/输出、退出码、租约、幂等与替代命令。在同一输入的独立副本上比较，再更新运维说明和调用点。
+
+| 归属 | 本批处理 | 验证入口 |
+| --- | --- | --- |
+| Go 后台命令 | 承接历史抓取 simple/full、历史探针、范围与 Cookie 核对、引用/系统通知回填、引用关系修复、matcher 对账。历史工具的认证失败为 2，发现缺口或中断为 3（`src/tools/history-crawl-core.ts:361`、`:521`、`:593`）。保留各自支持的 dry-run/apply、筛选、报告、限速/中断、账号被占用与续跑行为。 | `src/tools/history-crawl.ts:4`、`src/tools/history-crawl-core.ts:175`、`src/tools/probe-history.ts:11`、`src/tools/verify-range-cookies.ts:186`、`scripts/backfill-quotes.ts:489`、`scripts/backfill-system-notices.ts:29`、`scripts/repair-quote-relations.ts:120`、`scripts/verify-matcher-parity.ts:10` |
+| 发布、备份与维护 | 替换 esbuild server、Drizzle 生成/检查、schema 导出、备份/恢复、索引准备、镜像验证/冒烟/打包各处对 Node 的依赖。可由 Go/SQL/系统工具完成的包装保留，测试旧备份、幂等、恢复顺序及错误码。 | `scripts/build-server.mjs:66`、`package.json:23`、`scripts/export-latest-schema.sh:44`、`scripts/dump-db.sh:7`、`scripts/lazycat/backup.mjs:67`、`scripts/lazycat/restore.mjs:95`、`scripts/lazycat/prepare-short-text-index.mjs:12`、`scripts/lazycat/verify-image.mjs:39`、`scripts/lazycat/smoke.mjs:63`、`scripts/lazycat/release.mjs:56`、`build.sh:35` |
+| 测试或研究 | 保留有生产诊断价值的扫码冒烟、AI API 探针、quote benchmark，以 Go 黑盒验收/基准替代。冻结旧版本结果和 SQL/payload，Go 测试独立读取。核对 `src/tools/research.ts:159`、`scripts/analyze-login.ts:48`、`scripts/weibo-login.ts:3` 的文档和调用者；仍承担运维职责的能力移入 Go，其余退役。 | `scripts/smoke-onboarding.ts:13`、`scripts/qa/ai-api-probe.mjs:1`、`scripts/benchmark-quote-lookups.ts:9`、`src/testing/legacy-collector.ts:1`、`src/testing/fixtures/` |
+| 前端工具 | 保留 Vue/Vite、浏览器 E2E、桌面打包及浏览器资产生成。核 `scripts/fetch-weibo-emojis.mjs` 等的输入和消费者，把纯前端步骤移到客户端构建流程。 | `vite.config.ts:65`、`frontend/e2e/tsconfig.json:1`、`desktop/package.json:1` |
+
+完成标志是隔离库故障重试后数据/报告一致，CLI 可直接从 Go 二进制运行，备份可在临时库恢复。回退按命令逐一恢复旧工具，部分执行的批次从持久进度接续。维护命令与在线采集遵守同一账号租约。
+
+**PR 6a　逐入口替换发行镜像与健康检查。** 在本地构建、加载并启动隔离项目，按表验收。保存旧 digest、配置和卷挂载清单。按镜像实现 Go 原生 readiness 命令或从容器外执行 HTTP/DB 探测，记录等待依赖时失败、真正就绪后成功的退出状态。失败可从本地缓存按 digest 逐服务退回。
+
+| 发行与入口 | 本机完成标志 |
+| --- | --- |
+| 独立 collector / viewer / 三个 Go worker | 按 `docker/collector.Dockerfile:47`、`docker/viewer.Dockerfile:36` 及 `docker/matcher.Dockerfile:15`、`docker/telegram-worker.Dockerfile:15`、`docker/analysis-worker.Dockerfile:16` 构建运行。分别测 collector 默认/once、viewer 静态/登录/ready/WS 与转码、matcher 消费、通知回环投递、analysis 两个 socket 及共享产物。保留 TLS CA、ffmpeg 等实际依赖，逐项核二进制、退出码和 SIGTERM。 |
+| 懒猫 runtime / init | 以 `lzc-manifest.yml:45`、`:69`、`:89`、`:105`、`:124` 及 `lzc-build.yml:29` 核 viewer、collector、matcher、通知、analysis 的用户、卷和 socket 权限。新装、导入旧数据分测。init 仅处理所需根目录、降至 1000:1000、设 0600 配置且保留已有设置；迁移模式缺 `.viewer-ready` 时查看等待页/ready 503，缺 `.workers-ready` 时 worker 待命。有标记且 DB 可用后转就绪，另测关闭迁移模式、信号退出、并发启动（`src/app/lazycat-init.ts:38`、`:84`、`:150`）。 |
+| standalone / Compose / HUB | 构建 `docker/lazycat.Dockerfile:48` 的 standalone target；用 `docker/standalone.yaml:1` 验公共地址、该版本的登录形态、默认 viewer 和覆盖命令的 collector。源码 Compose 与 HUB 清单分别渲染，并用本地镜像覆盖测试。替换 `docker-compose.yml:75`、`:108`、`:110`、`docker/compose.hub.yaml:59`、`:68` 的 Node 命令/探针；验证 viewer 的 HTTP 状态、PG/Redis health、worker 心跳/积压及 RPC、nginx 转发、重启与停机宽限。校验 HUB 引用的镜像入口和打包标签。 |
+
+**PR 6b　本机交接与回退演练。** 先验候选镜像和健康探针，记录切换前 PG 一致性快照、schema/journal、时间点、业务表水位、账号代际/租约、每群 REST 区间/游标、队列/外发回执、产物/配置和原 profiles 卷。用脱敏的 **50 万级消息快照** 分别恢复到隔离 PG，同一段录制上游依次喂给 TS、Go；Redis、socket、输出目录及回环提供方独立。比较各账号/群的 ID 集、消息/附件摘要、撤回、历史进度、搜索分页、未读、事件/目的地键与实际接收数。记录行数、耗时、资源峰值与基准差异。先做禁止副作用的只读对照，再核受控写回放，差异逐项归因。
+
+- 随后的两张账号卡由账号持有人配合在本机逐一实测。A 全部通过才动 B。停旧入口接新请求/领新任务，等在途请求、PG 事务、WebIM 批、Cookie 轮换、外发结束；发送结果不明保留审计和槽位。确认旧进程已停、旧租约已释放或到期且旧代际不可再写，再启 Go 指向同一持久库和原卷。过渡期的切换开关须按账号约束两端；全局 QR 领取、资料/修复及投递消费者各指定唯一负责人。切换账号只允许一个采集写入者和一组外发消费者，另一卡持续原进度。
+- 在原账号卡发起定向扫码，验本人确认、UID、Cookie 轮换、重启恢复、在线新消息、媒体/撤回、下一次 REST 对账及历史任务递进。两卡的错扫、取消、过期、迟到确认和跨账号写入均核原绑定未变。比对切换前后及重启后的消息键、缺口、断点、在途队列和回环目标收到的同一告警次数。旧 backlog 可续、水位相接、新消息无漏重、同一事件每目标一次，两卡分别留验收记录。真实账号验收待执行。
+- 任一路由、账号、目标出现差异，先摘流、停新领取并排空，隔离异常任务，记录切换窗口内新增消息、凭据代际、job 与投递回执。优先让先前镜像接回**当前兼容库**，从持久游标补读核账。若必须恢复升级前快照，先停所有写入，另存当前完整库与文件，在隔离库恢复旧快照，按业务键、代际和依赖顺序合并窗口增量。核对消息、任务租约、外发回执和不确定槽位，防止重复投递或覆盖新 Cookie。验证数据及旧程序回接均成功再恢复服务；无法证明窗口数据完整时保留原库和隔离现场。评审批次、镜像推送和线上发布另行安排。
+
+**PR 6c　删除 TS 后端，证明终态。** 6b 验收齐全后，移除 TS 后端实现、旧 TS 后端测试/启动脚本、esbuild 服务端 bundle、DB/队列的 JS 后备路径及后台 npm 依赖，保留中立格式夹具。根 `src/weibo/certs/embed.go` 仍属于 Go 的 TLS 资源链，先迁到 Go 包并核证书和镜像 TLS。每个拟删入口须有 Go 测试/黑盒证据或经确认的退役记录。清理单独成提交，回退可恢复上批代码/镜像。
+
+1. 用 `git ls-files '*.ts' '*.tsx' '*.mts' '*.cts' '*.js' '*.mjs' '*.cjs'` 为受控文件标出消费者，只接受网页/桌面客户端、前端构建或浏览器测试。再从 package scripts、发布脚本、Compose/HUB/LPK、Docker 的 FROM/COPY/ENTRYPOINT/CMD/healthcheck 逆向追到运行文件。审阅 `git grep -nE 'tsx|ts-node|worker_threads|@backend|dist/(app|exports|tools)/|node[[:space:]]+-e|build-server'` 的每个命中，检查间接 shell 调用、动态 import、打包后的 JS、镜像内 node/node_modules。
+2. 在仅有 Go 工具链、隔离 PG16/pgvector、Redis、回环提供方及所需系统工具的环境中，显式配置 `WEIBO_CHAT_TEST_DATABASE_URL` 并校验 DB 可用与测试跳过项。现有 `matcher/collector_fixture_test.go:15`、`telegramworker/recall_fixture_test.go:81` 依赖外部夹具条件；把现由 TS 驱动的建库、喂事件和回环响应移入 Go 测试驱动，逐场景核真实执行数。运行 `go build ./...`、`go test -count=1 ./...` 和 `go test -race -count=1 ./...`。从真实入口验证迁移、后台 CLI、API/RPC、采集、任务、通知和恢复；去掉 Node/npm/tsx 及旧 TS 源码后仍全绿。另起客户端环境独立 typecheck、Vite build，执行桌面冒烟和指向隔离 Go 服务的 Playwright E2E。
+3. 检查每个最终后台镜像的文件系统、配置、健康探针和实际进程树，覆盖 init、子进程、定时作业和 CLI。从干净卷、旧卷各启动一次，在无 Node 的最终运行层完成 6a 矩阵和交接回归。提交镜像 digest、入口清单、契约差异结果、DB 对账及回退记录。全部后台能力可独立运行后关闭迁移。
+
+---
+
 ## 第六轮投递升级修复
 
 从 `df7b40adcae32206d4c4a0af1edc95a380776cfb` 开始。0086 的投递分类和 0087 的槽位修复采用了频道与事件时间的先后，频道停用使用 PostgreSQL 事务起始时间。旧库没有按领取代际记录外部请求的完整流水。
