@@ -259,6 +259,8 @@ test('released JS mapping key coercion, non-specific tags and binary scalar type
     ['array key', 'metadata: { [1, 2]: a, "1,2": b}', null],
     ['object key', 'metadata: { {a: 1}: first, "[object Object]": second}', null],
     ['binary count', 'queryCount: !!binary NTA=', null],
+    ['binary mapping rejected', 'redisUrl: !!binary {}', null],
+    ['binary sequence rejected', 'redisUrl: !!binary [YQ==]', null],
     ['malformed binary', 'redisUrl: !!binary "!AA="', null],
     ['binary not string', 'redisUrl: !!binary cmVkaXM6Ly9maWxlLzA=', 20],
     ['binary via alias', 'blob: &b !!binary cmVkaXM6Ly9maWxlLzA=\nredisUrl: *b', 20],

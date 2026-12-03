@@ -8,7 +8,6 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
@@ -19,7 +18,7 @@ import (
 type yamlBinary struct{ bytes []byte }
 
 type yamlDocument struct {
-	source   string
+	source   []rune
 	lines    []int
 	done     map[*yaml.Node]any
 	visiting map[*yaml.Node]bool
@@ -28,8 +27,8 @@ type yamlDocument struct {
 func applicationYAML(root *yaml.Node, data []byte) (map[string]any, error) {
 	// go-yaml counts characters in its start marks, with CRLF as one line break.
 	src := strings.TrimPrefix(strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n").Replace(string(data)), "\uFEFF")
-	d := yamlDocument{source: src, lines: []int{0}, done: make(map[*yaml.Node]any), visiting: make(map[*yaml.Node]bool)}
-	for i, c := range src {
+	d := yamlDocument{source: []rune(src), lines: []int{0}, done: make(map[*yaml.Node]any), visiting: make(map[*yaml.Node]bool)}
+	for i, c := range d.source {
 		if c == '\n' {
 			d.lines = append(d.lines, i+1)
 		}
@@ -52,22 +51,27 @@ func (d *yamlDocument) nonSpecific(n *yaml.Node) bool {
 	if n.Style&yaml.TaggedStyle != 0 || n.Line < 1 || n.Line > len(d.lines) {
 		return false
 	}
-	s := d.source[d.lines[n.Line-1]:]
-	for i := 1; i < n.Column && s != ""; i++ {
-		_, w := utf8.DecodeRuneInString(s)
-		s = s[w:]
+	pos := d.lines[n.Line-1] + n.Column - 1
+	if pos < 0 || pos >= len(d.source) {
+		return false
 	}
-	if n.Anchor != "" && strings.HasPrefix(s, "&"+n.Anchor) {
-		s = s[len(n.Anchor)+1:]
-		for {
-			s = strings.TrimLeft(s, " \t\n")
-			if !strings.HasPrefix(s, "#") {
-				break
+	if n.Anchor != "" && d.source[pos] == '&' {
+		pos += 1 + len([]rune(n.Anchor))
+		for pos < len(d.source) {
+			switch d.source[pos] {
+			case ' ', '\t', '\n':
+				pos++
+			case '#':
+				for pos < len(d.source) && d.source[pos] != '\n' {
+					pos++
+				}
+			default:
+				return d.source[pos] == '!'
 			}
-			_, s, _ = strings.Cut(s, "\n")
 		}
 	}
-	return strings.HasPrefix(s, "!")
+	return pos < len(d.source) && d.source[pos] == '!'
+
 }
 
 func (d *yamlDocument) value(n *yaml.Node, depth int) (any, error) {
@@ -76,6 +80,9 @@ func (d *yamlDocument) value(n *yaml.Node, depth int) (any, error) {
 	}
 	if n == nil || d.visiting[n] || depth > 100 {
 		return nil, errors.New("invalid or deeply nested YAML reference")
+	}
+	if n.Tag == "!!binary" && n.Kind != yaml.ScalarNode {
+		return nil, errors.New("expected a scalar for !!binary")
 	}
 	d.visiting[n] = true
 	defer delete(d.visiting, n)
