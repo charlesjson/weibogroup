@@ -2,7 +2,93 @@
 
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。下文保留获批计划及其逐批实绩。下方既有记录仍对应各自的历史版本。
 
-## PR 2 启动配置字段复核（2026-12-04，待原评审放行）
+## 3a　Go Viewer 查询（2026-12-04，待原 PR 评审）
+
+原 PR 评审已放行第二阶段完整提交 `b72686e9b39df49bd6ec376ce52bc040a5fdaeaf`。它是 3a 的起点及回退点。只读服务实现从 `f56cf9a` 起，双端进程回放在 `8a6a428`，外部历史任务字段白名单和游标校验见 `9d19102`。公开统计及实际监听路径见 `4d8f91b`，签发夹具隔离见 `18a32e7`。最终验收代码为 `b001c4d24f0bce4564c0c2edeea75a2128197760`。旧端取已上线的 `4562a69811a357ccfaeed47022d85ceba522f381`。本批只在回环启动，3b 等原评审放行。
+
+### 路由归属和构建物
+
+`npm run build:viewer:go` 生成两个 Vite 入口、`dist/bin/weibogroup-viewer` 和 `dist/viewer-docs/`。文档随构建从现用外部路由注册及 Swagger 插件导出。运行 Go 服务需要静态资源和文档目录。进程回放用绝对路径启动 Go 二进制，并将其 PATH 设为 /nonexistent。Go 自行验证凭据、查询 PG 并编码响应。正常启动使用第二阶段的配置、单连接池和嵌入式迁移，MID 排序复用归档已有的无损表达式。
+
+下表中的“双前缀”各指 `/api/ui` 和 `/api/v1`。前者使用 wg_session，后者使用带 api:read 的 Bearer token，含表内只读 POST。GET 路由也接受 HEAD。表内共 41 个带方法的健康与 API 入口，另有静态页、文档及其资源。
+
+| Go 路由组 | 方法与正常入口 | 行为 |
+| --- | --- | --- |
+| health | GET /health/live、/health/ready | 后者实际探测 PG。断开数据库连接时 live 仍为 200，ready 为 503，恢复后 ready 回到 200。 |
+| static | GET /、/index.html、/login、/admin、/admin/、/admin.html、/admin/*，以及 public 下的文件 | 浏览器入口先核会话，登录页保留安全回跳。HTML 禁止缓存，带哈希的资源可长期缓存，支持 HEAD、Range 和条件请求。 |
+| docs | GET /api/docs、/api/docs/、/api/docs/json、/api/docs/yaml、/api/docs/static/* | 匿名可见。两个相对路径不同的 HTML 入口、初始化脚本、外部 OpenAPI 文档与旧端逐项对照。静态资源根目录和请求校验清单分开。 |
+| directory | 双前缀 GET /accounts、/groups、/accounts/:accountId/groups/:groupId/members、/users、/users/:uid，以及 POST /users/batch | 账号/群目录使用旧 keyset 游标。群含未读位置、数量、首条未读及采集缺口。成员与用户资料按可见成员关系查询。 |
+| history | UI GET /history/jobs/active、/history/jobs/:id。v1 GET /history-jobs、/history-jobs/active、/history-jobs/:id | v1 的公开投影、空字段及分页独立于 UI 作业记录。两者均限制属主。 |
+| messages | 双前缀 GET /messages、/messages/context、/messages/window、/messages/jump、/messages/timeline。双前缀 POST /messages/batch、/assets/batch。v1 另有 GET /messages/part | 查询内容、引用、附件元数据与撤回状态，可读取 raw 字段或分段正文。词法查询处理时间/相关性排序、AND/OR/NOT、引号、发送者和媒体筛选。日期、发送者和账号/群条件均在库中应用。 |
+| messages | 双前缀 GET /analytics/stats、/analytics/user-messages、/analytics/keyword-stats | 归属内的归档总量、发送者计数和字面关键词统计。日期桶与消息时间线共用。 |
+| unread | v1 GET /accounts/:accountId/groups/:groupId/unread-messages | 缓存受属主约束的未读 ID 快照，逐页重读当前可见正文和引用 URL。快照游标保持原有进程内生命周期，跨进程继续会返回 409，客户端从第一页重读。 |
+
+**其余入口。** 配置 `-legacy-url` 后，未选组及其他路由交给指定旧 Viewer。登录、凭据签发与管理、管理账号和定向扫码沿用旧身份入口。发送、撤回、标已读、历史任务控制、媒体代理、通知、WS 继续由原处理器负责。导出、AI、管理、采集状态与计划任务仍使用旧入口。启用向量服务时，semantic/hybrid 模式交给旧端，语义 HTTP 与 worker RPC 在获批计划的 3d 接管。独立 Go 读端在向量服务未配置时保留原有词法降级，已配置但缺少上游时向需要向量执行的请求返回 503。独立服务上未注册的 API 响应 404。既有 API 方法清单见 `contracts/viewer/anonymous.json`，Go 的精确注册见 `internal/viewer/server.go`。
+
+### 隔离实测与切回证据
+
+使用 PG 16.14/pgvector 0.8.5 与 Redis 7.4.11。准备进程使用旧 Viewer 自带的进程内限流，其注册、登录、创建 token 路由实际签发两个用户的凭据，之后写入同名群、跨账号相同 MID、空群、已删除/撤回消息、引用回复、嵌套转发附件与历史任务。关闭准备进程后，PG 从该数据制作两份物理克隆。旧 Viewer 正常访问其副本并执行正常记账。Go 影子程序在另一份已迁移克隆上使用 PG 强制只读连接，启动时确认 transaction_read_only，查询前后逐行比较会话、token 和审计数量。正常 Go 模式另验 token 记账。两端使用同一套构建的前端资源。
+
+- **读取与隔离。** 159 组完整 HTTP 比较核状态、响应体、内容类型、缓存及回跳等适用响应头。另验 Swagger 静态文件和网页 HEAD 的长度、ETag、Last-Modified、206 和 304。有效会话只能进入 UI，有效 token 可进入 v1，写专用 token 读请求返回 403。过期/撤销凭据为 401。另一属主的消息列表为空，显式消息上下文、历史详情和未读群返回 404。批量请求保留缺失键。影子查询前后记账相同，正常请求写入带 operation_id 的审计行。
+- **消息序列。** 同一秒有相邻 MID 9007199254740992 与 9007199254740993，另含空时间、9/10 以及两条相邻 28 位 MID。按升降序完整遍历，在旧/新端互用续页游标，检查无漏页、无重复、空页、末页、已删除锚点可用的时间位置，以及日期绑定的 v1 旧游标。40 条搜索消息覆盖历史发送名、当前资料名和正文明中重叠，两种方向遍历 OR/AND 组合，相关性首位另有独立断言。校验原始字段、引用、撤回、附件过滤、UTF-8 分段内容及摘要，未读快照逐页与旧端比较。同一已读位置下其他属主不能重用快照。
+- **切换。** 同一回环端口依次选择 Go、legacy、仅 messages、再选全部 Go。两库故意设置不同账号标签及一条不同正文来标记实际处理者。全旧选择即使 Go 端配置了不可达 PG 也能读旧库。混合组从旧端读目录，从候选库读窗口。最后 Chromium 从正常 /?accountId=own&groupId=shared 页面加载 JS、读取正常窗口 URL，并呈现目标回复。未迁 WS 透传由旧端返回 ready。只读 token 访问旧发送入口得到 403。另对两份专库分别禁止新连接并断开旧连接，检查 live、ready、恢复和退出。
+- **负对照。** 在隔离构建的 Go overlay 中仅把共享 MID 排序表达式替换成纯文本排序。原样执行 query.test.ts，群目录首条未读及不同位数 MID 的消息顺序两处断言失败。11 个测试节点中 8 过、3 失败（含父用例），零跳过。候选通过相同断言。早期双端回放还检出了整数参数被重新格式化为科学计数导致 afterMessageTime 错位、文档 YAML 注册顺序、群名筛选和红包类型表达式差异，均已修正。
+
+**实际端口与账本。** 每个旧端与 Go 场景各自新建 A/B 空库，池上限 1，在读取账本之前先从管理连接观察 pg_stat_database.sessions。数值和字符串小数分别运行，表中为每端实测。
+
+| 文件端口与公开 URL | 监听及退出 | PG 新会话 A/B | 迁移账本 A/B |
+| --- | --- | --- | --- |
+| 数值小数或引号小数，使用默认公开 URL | 默认 URL 含非法端口，配置阶段退出 1，HTTP 无法连接 | 0/0 | 0/0 |
+| 同上，显式给出有效公开 URL | 开库迁移后监听失败，退出 1，HTTP 无法连接。Go 的实际 net.Listen 返回错误 | 1/0 | 89/0 |
+| YAML 显式非特定标签 webPort: ! 53141 | 两端均在回环 53141 实际返回 ready 200，收到 SIGTERM 后退出 0 | 1/0 | 89/0 |
+
+每个 Go 场景随后写回合法整数端口，实启 Go、关闭，再由已上线 TS 在同库同端口接回，最终仍为 89 行。PR 2 的迁移 CLI 继续在配置阶段拒绝小数。
+
+### 独立复跑与回退
+
+需要仓库 Git 历史、锁定的 npm 依赖、Node 26.13.1、Go 1.27.4/CGO、Playwright 对应的 Chromium。PR 2 最小根目录用例还需要其原有 Linux 工具。为下列命令设置 WEIBO_CHAT_TEST_DATABASE_URL、WEIBO_CHAT_TEST_REDIS_URL，指向只绑定回环的专用 PG16/pgvector 和 Redis，另将 WEIBO_CHAT_DB_URL、REDIS_URL 设为对应测试地址。PG 角色需可建库、物理克隆、临时禁止连接和终止本角色会话。53141 需空闲。两套 3a 顺序执行。
+
+```sh
+git -C /opt/code/weibogroup diff b72686e..admin/go-backend
+npm run build:all && npm run typecheck && npm run db:check
+npm run test:pr3a && GOFLAGS=-race npm run test:pr3a
+npm run test:pr2 && GOFLAGS=-race npm run test:pr2 && npm run test:contracts
+go build ./... && go vet ./... && go test -count=1 ./... && go test -race -count=1 ./...
+npm test
+```
+
+单独启动可用下列命令。配置中的 webPort 是此独立 Go 入口的端口，旧 Viewer 使用另一个端口。如果需要全量切回，可停止 Go 后将路由直接指回原 Viewer，也可在相同 Go 监听端口用 -groups legacy -legacy-url 重启，在该选择下由旧 Viewer 开库。仅回退某组时，从 -groups 清单中去掉对应组。无需撤销迁移或拷贝消息。
+
+```sh
+npm run build:viewer:go
+dist/bin/weibogroup-viewer -config /path/to/isolated-go.yaml -host 127.0.0.1 -shadow
+# 单独进程启动混合组，旧 Viewer 先在指定地址监听
+dist/bin/weibogroup-viewer -config /path/to/isolated-go.yaml -groups health,static,docs,messages -legacy-url http://127.0.0.1:18787
+```
+
+独立负对照可通过 Go 的构建 overlay 在临时目录重现。以下命令只改变测试二进制采用的 MID 排序，此组断言预期失败。
+
+```sh
+probe=$(mktemp -d)
+printf 'package models\nconst MessageIDOrder = "m.message_id"\n' > "$probe/order.go"
+python3 - "$PWD" "$probe" <<'PYOVERLAY'
+import json, pathlib, sys
+repo, out = map(pathlib.Path, sys.argv[1:])
+(out / "overlay.json").write_text(json.dumps({"Replace": {
+    str(repo / "internal/models/message_order.go"): str(out / "order.go")
+}}))
+PYOVERLAY
+go build -overlay "$probe/overlay.json" -o "$probe/viewer" ./cmd/weibogroup-viewer
+WEIBO_CHAT_TEST_VIEWER_BIN="$probe/viewer" node --import tsx --test contracts/pr3a/query.test.ts
+```
+
+**结果。** 最终代码 b001c4d 上，3a 普通及 race 各 **22/22**，各含 159 组逐响应对照、未读快照遍历、浏览器及切回检查，零失败、取消或跳过。PR 2 普通及 race peer 各 **61/61**，第一阶段冻结契约 **7/7**。开发期间的全量后端 npm test **1,231/1,231**，这三套既有 Node 验收均零跳过。最终 build:all、typecheck、db:check（89 个迁移）、Go build/vet 通过。Go 普通及 race 单测各 **36 过、4 个既有条件夹具跳过、0 失败**。条件入口为 TestCollectorMatcherPass、TestRecallRepairDeliveryResults、TestRecallRepairLostAcknowledgement、TestRecallUpgradeQueue，全量 TS 集成套件另行驱动对应场景。
+
+另用 CGO_ENABLED=0 构建最终 Go 入口，在独立 chroot 中只放 Go 程序、配置及两份静态资源目录。空库迁移至 89 行，ready、登录页和文档 JSON 各返回 200，匿名 UI 目录返回 401，SIGTERM 后退出 0。反复复跑曾触发准备进程共享的 Redis 注册限额（429）。准备进程改用每轮独立的旧版进程内限流后，普通和 race 均通过。同一轮还用新增的带引号 Cookie 用例检出了先前 Go 包去引号后误接纳的差异，最终 Go 按旧端字面值计算哈希，此输入两端均为 401。
+
+本次切回实测覆盖重新监听后的新请求。浏览器实测使用 Chromium，完整跨浏览器和桌面壳沿用前阶段证据。数据为合成归档，真实脱敏约 50 万条消息的规模回放与本机流量交接留在 6b。本机原始日志位于 `/tmp/wg-pr3a/`，见 `accepted-pr3a.log`、`accepted-pr3a-race.log`、`final-negative.log`、`package.log`、`ship-pr2*.log`、`ship-pr1.log`、`full.log`、`accepted-go*.jsonl`。
+
+## PR 2 启动配置字段复核（2026-12-04，已随 b72686e 放行）
 
 本轮在 `admin/go-backend` 修复从 `392062626c3c6032ae8b582eebb88eee248afca6` 发现的三个启动差异。旧端统一取已上线的 `4562a69811a357ccfaeed47022d85ceba522f381`。实现见 `7f5a10e`、`aee8b0e`，完整验收代码为 `29959c07f6b63e7afa1bdb60bf5bd0166ddfbbbc`。本轮可退回 `3920626`，整阶段回退点为已放行的 `48f8c4fc29e80749e0ba5139851436f7cf6471ec`。原评审已关闭具名时区转换规则、YAML 映射键以及 Redis 二进制标量的原例。
 
