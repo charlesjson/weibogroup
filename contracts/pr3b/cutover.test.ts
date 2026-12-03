@@ -131,7 +131,7 @@ test('drained group cutovers have one actual writer per HTTP operation on the sh
       ).rows[0].n,
       1,
     );
-    assert.equal((await sql.query('select count(*)::int n from __drizzle_migrations')).rows[0].n, 89);
+    assert.equal((await sql.query('select count(*)::int n from __drizzle_migrations')).rows[0].n, 90);
   } finally {
     await go.stop();
     await old.stop();

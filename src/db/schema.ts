@@ -1,5 +1,6 @@
 import {
   pgTable,
+  uuid,
   text,
   integer,
   bigint,
@@ -559,6 +560,37 @@ export const accounts = pgTable(
     foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'accounts_owner_user_fk' }),
   ],
 ) satisfies AnyPgTable;
+
+// The FK ties an instance to one physical account lifetime, including writes
+// from released collectors and Viewers that do not know about these tables.
+export const viewerAccountInstances = pgTable('viewer_account_instances', {
+  accountId: text('account_id')
+    .primaryKey()
+    .references(() => accounts.accountId, { onDelete: 'cascade', onUpdate: 'cascade' }),
+  instanceId: uuid('instance_id').notNull().defaultRandom(),
+  initialXmin: text('initial_xmin').notNull(),
+});
+
+// Retained receipts distinguish a replay from a later account using the same ID.
+export const viewerAccountPurges = pgTable(
+  'viewer_account_purges',
+  {
+    operationId: uuid('operation_id').primaryKey(),
+    instanceId: uuid('instance_id'),
+    owner: text('owner_user_id').notNull(),
+    account: text('account_id').notNull(),
+    profile: text('profile_dir').notNull(),
+    stamp: bigint('stamp', { mode: 'number' }).notNull(),
+    result: jsonb('result'),
+    settled: boolean('settled').notNull().default(false),
+  },
+  (t) => [
+    index('idx_viewer_purges_owner_account').on(t.owner, t.account),
+    index('idx_viewer_purges_pending_profile')
+      .on(t.profile)
+      .where(sql`not settled`),
+  ],
+);
 
 // Onboarding hand-off between the viewer (creates a request) and the collector
 // (drives the browser login). The collector owns Playwright + the profiles

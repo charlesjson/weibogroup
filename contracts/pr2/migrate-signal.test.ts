@@ -107,7 +107,7 @@ test(
             assert.equal(gate.blocked(), false, 'additional post-commit round trip');
           } else {
             await until(gate.blocked, 'real PostgreSQL reply held: ' + stage);
-            assert.equal(await count(), stage === 'handshake' ? 0 : 89);
+            assert.equal(await count(), stage === 'handshake' ? 0 : 90);
             const start = Date.now();
             p.proc.kill('SIGTERM');
             await until(() => p.proc.exitCode !== null, 'SIGTERM interrupts blocked ' + stage, 2200);
@@ -117,7 +117,7 @@ test(
             sub.diagnostic(stage + ' canceled in ' + (Date.now() - start) + 'ms');
           }
           await until(() => gate.connections() === 0, 'client and upstream sockets closed');
-          assert.equal(await count(), stage === 'handshake' ? 0 : 89);
+          assert.equal(await count(), stage === 'handshake' ? 0 : 90);
           assert.equal(
             (await pool.query('select pg_try_advisory_xact_lock($1) released', [0x77656962])).rows[0]
               .released,

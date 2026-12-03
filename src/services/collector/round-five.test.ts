@@ -180,7 +180,7 @@ for (const entry of ['Node', 'Go']) {
       else await open(t, db);
     }
     const fresh = await open(t, db);
-    assert.equal((await p.query('select count(*)::int n from __drizzle_migrations')).rows[0].n, 89);
+    assert.equal((await p.query('select count(*)::int n from __drizzle_migrations')).rows[0].n, 90);
     const [retained, healthy] = (await rows()).rows;
     assert.deepEqual(retained, bad);
     assert.equal(healthy.attempts, 0);

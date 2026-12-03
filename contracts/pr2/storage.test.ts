@@ -19,13 +19,18 @@ const readBack = `const {ChatDatabase}=require('./src/db/index.ts'),{verifyPassw
   console.log(JSON.stringify([await verifyPassword('fixture-password',u.passwordHash),s.id,j.accountId,j.cursorMid,j.status,j.leaseExpiresAt,key.ownerUserId,key.scopes,foreign??null]));
 } finally {await db.close()}})().catch(e=>{console.error(e);process.exitCode=1})`;
 
-async function snapshot(url: string, fresh = false, canonical = true) {
+async function snapshot(url: string, fresh = false, canonical = true, upgraded = true) {
   const p = new Pool({ connectionString: url, max: 1 });
   try {
     const ledger = (await p.query('select hash,created_at from __drizzle_migrations order by created_at'))
       .rows;
     const expected = JSON.parse(readFileSync('contracts/db/upgraded-0082.json', 'utf8'));
-    assert.equal(ledger.length, 89);
+    assert.equal(ledger.length, upgraded ? 90 : 89);
+    if (upgraded)
+      assert.deepEqual(ledger.pop(), {
+        hash: 'de897704b929dc00cb18d377ca75eb4e06f646587347bb859af2f83623199655',
+        created_at: '1796332234957',
+      });
     const ledgerHash = createHash('sha256').update(JSON.stringify(ledger)).digest('hex');
     // Independently calculated from d48c91e through 0086 and 4562a69 for 0087–0088.
     const shippedHash = 'e5718151a58dcbf7f274617fbd599746b55b245ceab619f81a89fc2e0ba88924';
@@ -33,7 +38,7 @@ async function snapshot(url: string, fresh = false, canonical = true) {
     const releasedJournal = JSON.parse(readFileSync('drizzle-pg/meta/_journal.json', 'utf8')).entries;
     assert.deepEqual(
       ledger.map((row) => Number(row.created_at)),
-      releasedJournal.map((e: { when: number }) => e.when),
+      releasedJournal.slice(0, 89).map((e: { when: number }) => e.when),
     );
     assert.ok(ledger.every((row) => /^[0-9a-f]{64}$/.test(row.hash)));
     const data: Record<string, unknown> = { ledgerHash };
@@ -186,7 +191,7 @@ test(
     for (const [name, target, expected] of cases) {
       await t.test(name, async (scenario) => {
         const canonical = name !== 'shipped-0088';
-        const referenceState = await snapshot(expected.url, name === 'empty', canonical);
+        const referenceState = await snapshot(expected.url, name === 'empty', canonical, false);
         const gate = new Pool({ connectionString: target.url, max: 1 }),
           children: Child[] = [];
         try {

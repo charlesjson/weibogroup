@@ -25,7 +25,11 @@ test('0082 archive upgrades to the deployed 0088 ledger and opens again with ide
       const ledger = await restarted.query(
         'select hash,created_at from __drizzle_migrations order by created_at',
       );
-      assert.equal(ledger.rowCount, 89);
+      assert.equal(ledger.rowCount, 90);
+      assert.deepEqual(ledger.rows[89], {
+        hash: 'de897704b929dc00cb18d377ca75eb4e06f646587347bb859af2f83623199655',
+        created_at: '1796332234957',
+      });
       const account = await restarted.query(
         'select account_id,owner_user_id,uid,profile_dir,cookies_json,session_generation from accounts',
       );
@@ -41,8 +45,10 @@ test('0082 archive upgrades to the deployed 0088 ledger and opens again with ide
         and table_name='push_jobs' and column_name='recall_repair' and data_type='jsonb') as repair`);
       assert.deepEqual(objects.rows, [{ recalls: true, inbox: true, slot: true, repair: true }]);
       const actual = {
-        ledgerSha256: createHash('sha256').update(JSON.stringify(ledger.rows)).digest('hex'),
-        tail: ledger.rows.slice(-6),
+        ledgerSha256: createHash('sha256')
+          .update(JSON.stringify(ledger.rows.slice(0, 89)))
+          .digest('hex'),
+        tail: ledger.rows.slice(83, 89),
         account: account.rows,
         messages: messages.rows,
       };

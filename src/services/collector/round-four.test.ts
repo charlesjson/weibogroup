@@ -549,7 +549,7 @@ test(
       const deadline = Date.now() + 20000;
       while (!started && child.exitCode === null && Date.now() < deadline) await delay(25);
       assert.ok(started);
-      assert.equal((await p.query('select count(*)::int n from __drizzle_migrations')).rows[0].n, 89);
+      assert.equal((await p.query('select count(*)::int n from __drizzle_migrations')).rows[0].n, 90);
       assert.equal(
         (
           await p.query(
