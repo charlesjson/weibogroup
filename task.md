@@ -2,6 +2,59 @@
 
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。下文保留获批计划及其逐批实绩。下方既有记录仍对应各自的历史版本。
 
+## 3b 独立评审修复（2026-12-04，待原评审复核）
+
+本轮从 `0d45ec309f1574bf12703fbce893623d05530f78` 起。行为对照固定为 `4562a69811a357ccfaeed47022d85ceba522f381`，整批回退点为已放行的 `e50600671d26e08c05d641b648349a516f70cb0e`。生产代码分为 `69eb296`、`338a289` 两个提交，双端回放及容器入口截至 `629ceff25eafa3ba27e026e6270d3df5b69aea4a`。路由组及所有权见下节。正常写请求均由被测进程直接处理，沿用同一套授权、数据库和 HTTP 入口。
+
+| 项目 | 上线 TS 与修复版 Go 的真实观察 | 修复前 Go 的对照 |
+| --- | --- | --- |
+| 已归档账号删除 | 在 accounts 上安装延迟到 COMMIT 的约束触发器。DELETE 均为 500，账号仍为 archived，原路径文件内容逐字相同，暂存目录为零。随后通过 HTTP restore、PATCH 和列表读取重新启用该账号。另保留原有 SQL 语句执行失败的回滚用例。 | DELETE 同为 500，账号行保留，但原路径文件缺失，留下一个暂存目录。 |
+| SIGTERM 排空 | 先在 PG 观察到账号创建的未授锁请求，再发 TERM。TCP 新连接被拒后继续持锁 11.5 秒，此时进程仍在。放锁后客户端收到 200 和账号 ID，进程退出 0；旧 Viewer 在同一端口、同一 PG 用原会话读到恰好一条新账号。Linux 容器内对 PID 1 执行同一试验并使用 `docker stop --timeout=-1`，同样通过。 | 放锁前进程已退出 1，客户端连接中断；PG 和旧 Viewer 均为零条。 |
+| OIDC 默认 443 | 回环 TLS 提供方分别使用「issuer 隐式、三个端点显式」和反向拼写。每组均由 TS 和 Go 分别发起，再交另一端完成回调，登录与回调均为 302，最终 /me 为 200 且身份正确。专用 CONNECT 中继仅连接夹具的 TLS 端口；证书、issuer 声明值、客户端登记、签名、state、nonce、PKCE 和 redirect 校验仍实际生效。 | Go 发起为 503；TS 发起后交 Go 回调为 401。 |
+| 声明 JSON 的写请求 | 空 JSON 登出为 400，错误码 FST_ERR_CTP_EMPTY_JSON_BODY，随后 /me 仍为 200。损坏 JSON（含 BOM 情形）为 400，未授权请求优先 401；错误正文不会归档账号。单 BOM 加有效正文可归档，无 Content-Type 的正常登出为 200，随后 /me 为 401。保留 3a 批查的媒体类型、BOM 及错误正文对照。 | 空 JSON 登出为 200，随后 /me 为 401。 |
+| 首次跟踪 | 同账号先有一项同级回填（到期值 1）。新增 initial-backfill 的原始 next_run_at 为 0，状态 oldestDueAt 为 0；固定旧 collector 实际领取新群。profile-sync 维持当时的 epoch 秒，间隔 86400 秒。 | 新回填写入当前秒，oldestDueAt 为 1，旧 collector 先领取原群。 |
+| 列表 HEAD | 从注册的读取方法分派。对 token、token 审计、应用用户、安全审计、账号等 9 个端点分别比 GET/HEAD，状态 200、Content-Type/Length 和缓存头相同，HEAD 正文为空。PG 触发器确认两种方法均未增删改四张列表业务表。受保护会话仍记 last_seen_at，另用 token 对 v1 状态发 HEAD，审计原始方法为 HEAD、状态为 200。 | token、应用用户、安全审计三个列表为 400，账号列表为 409。 |
+| 注册审计 | 允许注册时并发三个请求，由初始化锁授予一个 admin 和两个 user；再注册一名普通用户。审计端点及 PG 里的 actor、target 和 detail_json.role 对应每个用户的实际持久角色。 | 注册成功，detail_json 为 {}。 |
+
+**提交结果未知时的文件处理。** 在挪动文件前先落盘并同步恢复记录，其中只有数据库 OID、事务 xid8、原账号行 xmin、属主、相对路径和操作标识。收到明确回滚时，在原账号行与 profile 路径锁下恢复；Linux 用原子 no-replace rename。COMMIT 回复丢失时通过独立连接读取 PG16 的 pg_xact_status，进程重启后对该账号重试也可处理。已提交只清理该操作唯一的暂存名。未提交只还原到原行的空路径。同名替代行或已占用的目录均保全；未知、在途或无法连库返回 503 PROFILE_RECOVERY_PENDING。已确认提交后若磁盘清理失败，保留记录供重试。文件需与原 PG 集群、数据库及 profilesRootDir 成对使用。若事务历史已不可查询、目录冲突持续、或平台缺少原子恢复操作，保留两份数据，交由操作者核实。
+
+`contracts/pr3b/purge-recovery.test.ts` 在真实 PG 协议上分别截断 待发送的 COMMIT 和 PG 已确认但尚未到达客户端的回复。独立连接先确认原事务后端已结束、账号行实际存在或缺失，再释放客户端连接。可即时查证时观察到 500 并还原原文件，或 200 并清理已提交文件；无法重连时两类均为 503。重启后实际读取原字节，或清完旧暂存后重新创建。另验原路径已有新文件、账号同名同属主但行已替换、以及成功删除的回复尚未到达时新建账号，这三种情况下均没有错置或删除新文件。该组故障试验针对 Go 恢复协议，旧 TS 的确定回滚和正常提交另由 HTTP 对照。两侧均使用单连接池。
+
+**复跑。** 使用独立回环 PG16.14/pgvector 0.8.5、Redis 7.4.11；四个数据库/Redis 环境变量的用途见下节。PG 角色需能建临时数据库并读性能日志，启用 logging_collector 和 jsonlog；OIDC 夹具使用 openssl 与支持环境代理的 Node 26，浏览器使用 Playwright Chromium。所有凭据及文件内容均由测试生成。以下按顺序运行；独立性能测试继续使用本轮 Go 二进制。Docker 附加实测需要本机已有 redis:7.4-alpine 镜像，容器只挂载测试目录、构建的静态资源与二进制。
+
+```sh
+git -C /opt/code/weibogroup diff 0d45ec3..admin/go-backend
+npm run build:all && npm run typecheck && npm run db:check
+npm run test:pr3b && GOFLAGS=-race npm run test:pr3b
+npm run test:pr3a && npm run test:pr3a:plans
+GOFLAGS=-race npm run test:pr3a && npm run test:pr3a:plans
+npm run test:contracts && npm run test:pr2
+GOFLAGS=-race npm run test:pr2
+go build ./... && go vet ./... && go test -count=1 ./... && go test -race -count=1 ./...
+npm run test:frontend -- --config=playwright.loopback.config.ts --workers=2 account-rescan-cancel.spec.ts admin-core.spec.ts admin-operations.spec.ts
+npm test
+CGO_ENABLED=0 go build -trimpath -o dist/bin/weibogroup-viewer-static ./cmd/weibogroup-viewer
+WEIBO_CHAT_TEST_VIEWER_BIN="$PWD/contracts/pr3b/container-viewer.sh" node --import tsx --test contracts/pr3b/drain.test.ts
+```
+
+负对照可在一次性目录中检出原候选，构建其二进制，然后从当前仓库运行同一套断言。预期旧 Go 断言失败；运行器也计入失败子测试的父级。
+
+```sh
+replay=$(mktemp -d)
+git worktree add --detach "$replay/base" 0d45ec309f1574bf12703fbce893623d05530f78
+(cd "$replay/base" && go build -o "$replay/viewer" ./cmd/weibogroup-viewer)
+WEIBO_CHAT_TEST_VIEWER_BIN="$replay/viewer" node --import tsx --test --test-concurrency=1 contracts/pr3b/responses.test.ts contracts/pr3b/drain.test.ts contracts/pr3b/oidc-origin.test.ts
+git worktree remove "$replay/base"
+```
+
+**切回条件。** 网关先停止将新写请求送往待排空进程，保留已受理的上游连接。向独立 Go 容器发送 TERM 并等待其完成，可用 `docker stop --timeout=-1 <待排空Viewer>`，确认退出码为 0；核对客户端响应、PG 实际提交，确认 profilesRootDir 下的 `.wg-purge-*.json` 都已处理，再将该组交回同库旧 Viewer。PG 一直不放锁时，排空会继续等待，可在 PG 查明阻塞事务。生产 Compose 的 viewer 尚未指定 stop_grace_period，其他 worker 的 35/70 秒不适用于 Viewer。网关 nginx/nginx.conf 的一小时超时属于 WS，普通 API 继承上级超时；交接前应核实有效的上游、网关及客户端超时，覆盖预计持锁窗口，并保持原连接至响应完成。以同一写请求的结果和对应账户记录核实超时响应后再决定是否重试。此次实测为回环 HTTP、旧端进程及一次性 Go 容器；线上网关、服务和流量继续使用既有部署。
+
+**运行结果。** 3b 普通与 race 各 **62/62**，Docker 停机对照 **3/3**。两份 3b 二进制构建信息均为 `2678db0`、vcs.modified=false，容器使用的静态版为 `629ceff`、vcs.modified=false。3a 普通与 race 各 **63/63**（各含 159 个实际 HTTP 响应对照），对应查询计划各 **9/9**。第一阶段冻结契约 **7/7**，完整 TS 测试 **1231/1231**，相关 Chromium E2E **38/38**；这些套件零跳过。build:all、build:viewer:go、typecheck、db:check（89 项）、Go build/vet 均成功。Go 普通与 race 各 **41 通过、4 项原有条件夹具跳过**，名称见下节历史实绩。
+
+PR 2 race **61/61**。PR 2 普通三次均 **60/61**、零跳过。唯一失败在 `contracts/pr2/realtime.test.ts` 的一小时轮询/撤回用例结尾：消息对照与 Go 观察者退出已通过，固定 4562a69 的 TS Viewer 在断 Redis 后收到了 SIGTERM 并输出 shutting down，30 秒仍未退出，由原测试看门狗结束。独立检出本轮修改前的 0d45ec3，在同一专用环境单跑该用例同样失败；具体悬停的内部调用未确定。复跑入口为 `node --import tsx --test --test-name-pattern='subscription acknowledgements' contracts/pr2/realtime.test.ts`。其余阶段历史时序记录继续保留。
+
+本机工件在 `/tmp/wg-3b-r1/`。核对七项可读 `before.log`、`before-responses.log`、`accepted-3b.log`、`accepted-3b-race.log` 与 `accepted-container.log`；PR 2 普通失败与旧候选复现分别见 `peer-final.log` 和 `peer-base.log`。3c 待原评审放行。
+
 ## 3b　Go Viewer 身份与账号管理（2026-12-04，待原 PR 评审）
 
 原评审已放行 3a 完整提交 `e50600671d26e08c05d641b648349a516f70cb0e`。这是 3b 的起点与整批回退点。线上行为对照继续使用 `4562a69811a357ccfaeed47022d85ceba522f381`。身份与应用用户写口从 `561971e` 起，账号、扫码和命令队列从 `b9b52d5` 起，绑定失败处理、凭据失效与缓存见 `7aea4de` 及 `f2dea6a`。跨语言、浏览器和切回用例从 `1f97853` 起。最终验收代码为 `8d0bd90bb4d221dfa718afb6fabde5556f0f575e`。此批仅在隔离服务中运行。
