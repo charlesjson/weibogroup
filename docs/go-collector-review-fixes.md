@@ -1,6 +1,42 @@
 # Go 采集器复核记录
 
-## 第四轮修复与复核入口
+## 第五轮升级修复
+
+本轮基线为 `d48c91ee37c7ea853ed1ea704ff7b136630bd175`。实现提交为 `cab54b65f48004d08870e397d332b8287859c154`。复现使用已部署的 0082 采集代码、历史升级 SQL、独立的 PostgreSQL 16、生产 Go matcher 和仅监听回环的模拟投递服务。
+
+| 旧数据和操作 | 升级与重放的业务结果 |
+| --- | --- |
+| 0082 实际采集入口先收到含 `template`、无 `content` 的撤回，matcher 将空载荷记为 dead。catchup 随后写入 MID 20 的原文。 | 0087 按同一账户、群和 MID 修复原事件。审计保存旧载荷、错误和状态。matcher 看到原文、作者 42 和原发送时间，记录一次不限来源规则命中，排一项正确推送。原文来源保留为 `unknown`，realtime-only 和 catchup-only 规则命中数均为 0。软删除对照和普通 dead 对照推送数为 0。另一例在升级后经正常重读才补齐原文，事务回滚时事件和审计同时回滚。 |
+| 历史写入器将含转义 `\u0000` 的消息与一条可用消息放入 WebIM 收件箱，均有一次退避。冻结的 0086 在 PostgreSQL 返回 `22P05` 时整次迁移回滚。 | 0085、0086 在提取旧文本字段前检查 PostgreSQL 能否转换为 jsonb。Node 的 `ChatDatabase.open` 和生产 Go matcher 各从 0085 起连续启动两次，账本均到达 0087，共 88 项。坏行的 ID、原始文本、摘要、计数和期限逐项一致，健康目标重置异常预算后实际写入消息并确认。另测旧告警载荷和投递载荷相同的 Unicode 边界。 |
+| 旧投递 worker 向回环提供方发出成功请求，数据库触发器故意使发送结果回写失败。租约重领后分别收到 403、429，另有成功、原始排队和重领时停用频道的对照。 | 前两项各发生过一次外部成功。即使末次为 dead 且 attempts=0，或 failed 且只留一条 429，升级仍保留事件/目的地唯一键并记 `unknown`。重领后退回 queued 同样保留。确认送达项保持 sent。满足未送达证据的原始排队项释放一次，由 matcher 创建正确原文任务，当前 worker 连续消费两次，模拟提供方只收到一次正确原文。 |
+
+0086 在升级途中保存旧投递状态。0087 还会校正已执行旧版 0086 的判断，保留原判定和旧载荷。如果错误释放的目的地已有替代任务，迁移会停止尚可取消的任务；已经在旧版本实际发出的请求是外部副作用，已确认送达的替代任务和审计都会保留。测试覆盖直接从 0084 升级、先执行冻结的 `c0fd9d9` 版 0085，再执行或跳过旧 0086，以及完整执行冻结的 `d48c91e` 版 0085、0086。
+
+对可能被重领的任务，单次 HTTP 拒绝、空发送时间和尝试数均不能还原此前的外部结果。旧未发送对照同时具有原始 queued 状态、空错误和租约、零尝试、无失败记录，以及频道最后变更早于此事件的数据库时间。冻结 0085 曾解除关联的任务另核对该版本的迁移哈希和任务上的原事件标记。频道停用可使已重领任务返回 queued；当频道时间与事件同秒或更晚时保留为 `unknown`。投递历史缺证的代价是部分目的地无法自动补发。无法解析的历史文本仍可供排查。
+
+### 独立复跑
+
+在含上述提交历史的本地检出中安装仓库依赖，设置 `WEIBO_CHAT_TEST_DATABASE_URL` 指向专用、支持 pgvector 的 PG16 测试实例。每例独立建 schema 并在结束时删除，历史 TypeScript 和投递 worker 在临时目录从 Git 归档运行。以下命令从仓库根目录执行。
+
+```sh
+node --import tsx --test src/services/collector/round-five.test.ts
+node --import tsx --test --test-concurrency=1 src/services/collector/{publications,round-two,round-three,round-four,round-five}.test.ts src/notify/*test.ts
+npm test
+go test -count=1 ./...
+go test -race -count=1 ./collectorapi ./matcher ./telegramworker
+go vet ./collectorapi ./matcher ./telegramworker
+npm run typecheck
+npm run build:all
+npm run db:check
+```
+
+新增第五轮回归 **13/13**，包含此前返回错误判定的两条频道重领用例。上述升级与通知专题 **113/113**，后端全量 **1217/1217**，均无跳过。Go 全模块、三个相关包竞态检测及 vet、TypeScript 类型检查、完整构建和迁移检查均通过。两套隔离 PG 最终的临时测试 schema 计数均为 0，测试实例已移除。
+
+本轮使用历史版本代码与合成数据演练升级。生产规模下的迁移锁持有时间、真实提供方的历史投递结果及实际运行库升级仍待部署阶段核对；真实手机号扫码不在本轮验证范围内。
+
+## 第四轮修复与复核入口（历史版本）
+
+本节投递分类记录提交 `efdacd8` 的当时结果。部署和复核请使用上方第五轮的分类。
 
 本轮基线为 `c0fd9d9865ecf737c58a21e1e0675e028d32917e`，实现提交为 **`efdacd868d44761f2a71066f31955d7c77961238`**。后续文档提交补充验收结果。可复跑的行为断言见 [第四轮回归](../src/services/collector/round-four.test.ts)。
 
