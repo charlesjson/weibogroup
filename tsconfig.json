@@ -8,5 +8,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "contracts/*.test.ts"]
+  "include": ["src/**/*.ts", "contracts/**/*.test.ts"]
 }

@@ -1,0 +1,134 @@
+// Test peer for the cross-language contracts. Only cmd/weibogroup-migrate
+// is an operational command; this peer receives synthetic events on stdin.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"gorm.io/gorm"
+	"weibogroup/internal/archive"
+	"weibogroup/internal/realtime"
+	"weibogroup/internal/workerconfig"
+)
+
+func run(ctx context.Context) error {
+	path := ""
+	if len(os.Args) == 3 && os.Args[1] == "config" {
+		path = os.Args[2]
+	}
+	cfg, err := workerconfig.LoadApplication(path)
+	if err != nil {
+		return err
+	}
+	if len(os.Args) < 2 {
+		return errors.New("missing peer mode")
+	}
+	out := json.NewEncoder(os.Stdout)
+	if os.Args[1] == "config" {
+		return out.Encode(cfg)
+	}
+	bus, err := realtime.New(cfg)
+	if err != nil {
+		return err
+	}
+	defer bus.Close()
+	switch os.Args[1] {
+	case "publish":
+		dec := json.NewDecoder(os.Stdin)
+		for {
+			var event realtime.Event
+			if err := dec.Decode(&event); err != nil {
+				if errors.Is(err, io.EOF) {
+					return nil
+				}
+				return err
+			}
+			if err := bus.Publish(ctx, event); err != nil {
+				return err
+			}
+			if err := out.Encode("published"); err != nil {
+				return err
+			}
+		}
+	case "subscribe":
+		sub, err := bus.Subscribe(ctx)
+		if err != nil {
+			return err
+		}
+		defer sub.Close()
+		if err := out.Encode("subscribed"); err != nil {
+			return err
+		}
+		for event := range sub.Events {
+			if err := out.Encode(event); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "watch", "transaction", "commit":
+		db, err := archive.Open(ctx, cfg.DatabaseURL, "contract-peer", nil)
+		if err != nil {
+			return err
+		}
+		defer db.SQL.Close()
+		if os.Args[1] == "commit" {
+			if len(os.Args) != 3 {
+				return errors.New("commit expects a fixture MID")
+			}
+			return db.ORM.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				return tx.Exec("INSERT INTO messages(account_id,group_id,message_id,message_time,content,raw_json,inserted_at,updated_at) VALUES('alias','7',?,1700000000,'fixture','{}',1,1)", os.Args[2]).Error
+			})
+		}
+		if os.Args[1] == "watch" {
+			return bus.WatchGroup(ctx, db.ORM, "legacy-owner", "alias", "7", 250*time.Millisecond, func(s archive.GroupState) error {
+				return out.Encode([]any{s.Found, s.MessageCount, s.NewestMessageID.String, s.LastMessageTime.Int64, s.QuoteRevision})
+			})
+		}
+		// Use a single pool slot. Repositories must see this uncommitted write
+		// on tx; a query routed back through the root pool would time out.
+		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		err = db.ORM.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec("UPDATE groups SET quote_revision=73 WHERE account_id='alias' AND group_id='7'").Error; err != nil {
+				return err
+			}
+			state, err := archive.ReadGroupState(ctx, tx, "legacy-owner", "alias", "7")
+			if err != nil {
+				return err
+			}
+			if !state.Found || state.QuoteRevision != 73 {
+				return errors.New("transactional read missed write")
+			}
+			foreign, err := archive.ReadGroupState(ctx, tx, "other-owner", "alias", "7")
+			if err != nil {
+				return err
+			}
+			if foreign.Found {
+				return errors.New("foreign owner can observe group")
+			}
+			if err := out.Encode("read uncommitted revision on tx"); err != nil {
+				return err
+			}
+			return tx.Exec("INSERT INTO groups(account_id,group_id,name,updated_at) VALUES('alias','7','duplicate',1)").Error
+		})
+		return err
+	default:
+		return fmt.Errorf("unknown peer mode %q", os.Args[1])
+	}
+}
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
