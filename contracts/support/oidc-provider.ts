@@ -10,7 +10,10 @@ export const clientSecret = 'test-oidc-secret' satisfies string;
 const redirectUri = 'https://app.example.invalid/auth/lazycat/callback';
 const scopes = new Set(['openid', 'profile', 'groups']);
 
-export async function startOidcProvider(tls?: ServerOptions) {
+export async function startOidcProvider(
+  tls?: ServerOptions,
+  origins?: { issuer: string; endpoints: string },
+) {
   let issuer: string;
   let privateKey: CryptoKey;
   let publicJwk: Awaited<ReturnType<typeof exportJWK>>;
@@ -21,9 +24,9 @@ export async function startOidcProvider(tls?: ServerOptions) {
       response.end(
         JSON.stringify({
           issuer,
-          authorization_endpoint: `${issuer}/authorize`,
-          token_endpoint: `${issuer}/token`,
-          jwks_uri: `${issuer}/keys`,
+          authorization_endpoint: `${origins?.endpoints ?? issuer}/authorize`,
+          token_endpoint: `${origins?.endpoints ?? issuer}/token`,
+          jwks_uri: `${origins?.endpoints ?? issuer}/keys`,
         }),
       );
     } else if (request.url === '/keys') {
@@ -67,7 +70,7 @@ export async function startOidcProvider(tls?: ServerOptions) {
 
   function verifyAuthorizationRequest(location: string): URLSearchParams {
     const url = new URL(location);
-    assert.equal(url.origin + url.pathname, issuer + '/authorize', 'authorization endpoint');
+    assert.equal(url.origin + url.pathname, new URL('/authorize', issuer).href, 'authorization endpoint');
     const query = url.searchParams;
     assert.deepEqual(query.getAll('client_id'), [clientId], 'authorization client_id');
     assert.deepEqual(query.getAll('redirect_uri'), [redirectUri], 'registered redirect_uri');
@@ -91,9 +94,10 @@ export async function startOidcProvider(tls?: ServerOptions) {
   await new Promise<void>((accept) => provider.listen(0, '127.0.0.1', accept));
   const address: ReturnType<typeof provider.address> = provider.address();
   assert.ok(address && typeof address === 'object');
-  issuer = `${tls ? 'https' : 'http'}://127.0.0.1:${address.port}`;
+  issuer = origins?.issuer ?? `${tls ? 'https' : 'http'}://127.0.0.1:${address.port}`;
   return {
     issuer,
+    port: address.port,
     verifyAuthorizationRequest,
     issue,
     close: () => new Promise<void>((ok, fail) => provider.close((err) => (err ? fail(err) : ok()))),
