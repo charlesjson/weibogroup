@@ -2,6 +2,28 @@
 
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。以下 PR 均为拟议，本次只记录计划。下方既有记录仍对应各自的历史版本。
 
+## PR 1 统一复核的三项补验（2026-12-03，待原评审复核）
+
+本轮起点为 `b54aae281b389d16c830794f69c96c9a597933eb`，契约修复提交为 `25826a574ef0aa2cd6e69533f3586788dd61f0fe`。改动限于测试、合成客户端注册和固定输出夹具。复核范围为 `b54aae2..admin/go-backend`。
+
+| 复核项及断言位置（25826a5） | 4562a698 和候选的正常重放 | 隔离副本的对照结果 |
+| --- | --- | --- |
+| OIDC 授权请求，`contracts/support/oidc-provider.ts:68`、`contracts/viewer-startup.test.ts:155`、`:169` | 实际构建的 Viewer 发出授权跳转。回环 HTTPS 提供方按自己的注册核对唯一的 client_id、完整 redirect_uri、response_type 和 scope 参数。注册值为 `test-client`、`https://app.example.invalid/auth/lazycat/callback`、`code`，scope 集合为 openid、profile、groups。GET/HEAD 跳转均经校验，签发 code 前再校验一次。原 PKCE、回调和最终管理员身份断言均通过。 | 在 Viewer 构建物中仅改发送到授权端的参数。未注册的 client_id、同源但路径错误的 redirect_uri、错误的 response_type、缺少 groups、额外增加 scope 五个变体，分别在相应参数断言失败。仅将 scope 改序为 `groups openid profile`，完整登录仍通过。 |
+| 扫码原始秒值，`src/viewer/routes/onboarding.test.ts:45`、`:73`、`:81` | 对每次等待确认记录夹具设置的绝对到期秒值。在每步真实 Fastify 路由返回后，以 id 和 owner_user_id 直接查询 PG 的 qr_expires_at、created_at、updated_at。先比写入预期与原始列，再比原始列与 HTTP 响应，最后才归一化可变时钟。创建/更新时间还需为整数且处在本次测试的 PG 时钟区间内。非等待步骤核对 null，取消竞争、迟到确认和属主断言继续通过。 | 仅将仓储读取映射的到期值提前 30 秒，HTTP 与原始列不等；仅把路由输出秒乘 1000，同一断言失败。另仅把仓储更新写入值提前 30 秒，原始列与夹具预期不等。 |
+| 双时区导出，`contracts/analysis.test.ts:34`、`:169`、`:215` | 同一 Go worker 默认 UTC，同一个 MID `9007199254740993` 经真实 worker.sock 顺序请求 UTC 和 Asia/Shanghai，分别打开独立输出文件。CSV 与 XLSX 单元格分别为 `2023-11-14 22:13:20` 和 `2023-11-15 06:13:20`。用户 ZIP 中 Markdown 的日期标题和正文时间分别对齐这两天。UTC 预期取自 efd009e 的原固定文件，上海预期取自 b54aae2 的固定文件，均保存在 `contracts/analysis/control.json`。 | 消息、用户两种导出分别编译两个错误变体。忽略请求并使用默认 UTC 会破坏上海结果，恒定使用上海则破坏 UTC 结果；消息路径的差异同时反映在 CSV 和 XLSX，用户路径出现在 ZIP 的日期标题和正文，四个变体均失败。 |
+
+**实测范围。** 专用 PG 16.14/pgvector 及 Redis 7.4.11 仅绑定回环，固定旧端与候选使用独立数据库，变异使用第三份数据库。两端 typecheck、build:all、db:check（89 个迁移）均通过。协议 7 项、真实扫码路由和 OIDC 源码套件合计每端 14/14，通过且无跳过、取消。另以仓库回环配置各跑一次原有扫码取消浏览器场景，两端各 1/1，零重试。扫码服务端本项使用 Fastify inject 驱动真实注册路由和序列化；浏览器分别执行旧端原有场景及候选冻结交换。此次未重跑整套后端与浏览器回归，上轮统一评审的全量结果对应 b54aae2。本轮不涉及部署或第三方真实账户。
+
+**独立复跑。** 从主目录执行 `git -C /opt/code/weibogroup rev-parse admin/go-backend` 和 `git -C /opt/code/weibogroup diff b54aae2..admin/go-backend`。在每份独立检出中设置测试专用的 `WEIBO_CHAT_TEST_DATABASE_URL`、同值 `WEIBO_CHAT_DB_URL` 及独占 `WEIBO_CHAT_TEST_REDIS_URL`，避免同时在同一 Redis 频道跑两套重放。候选命令如下。
+
+```sh
+npm run typecheck && npm run build:all && npm run db:check
+node --import tsx --test --test-concurrency=1 'contracts/*.test.ts' src/viewer/routes/onboarding.test.ts src/auth/lazycat-oidc.test.ts
+CI=1 npm run test:frontend -- --config=playwright.loopback.config.ts --workers=1 --retries=0 account-rescan-cancel.spec.ts
+```
+
+旧端在 4562a698 的独立检出中构建。复制候选的 contracts/、新增的 `src/viewer/routes/onboarding.test.ts` 和 `playwright.loopback.config.ts` 到对应路径，使用相同命令，并为 Node 重放设置 `CONTRACT_RELEASED_VIEWER=1`（下节说明旧版影子适配）。保留旧端自己的 OIDC 源码测试。单项复查可将 Node 命令缩小至 `contracts/viewer-startup.test.ts`、`src/viewer/routes/onboarding.test.ts` 或 `contracts/analysis.test.ts`。负向复查在另一个检出中只改被测行为，保留固定夹具。OIDC 改 `dist/app/viewer.js` 中构造授权 URL 的单一参数，扫码改仓储映射、路由或写入其一；Go 导出每次只改 `analysisworker/export.go` 或 `analysisworker/export_user.go` 的 zone 选择，用 `go build -trimpath -o dist/bin/weibogroup-analysis-worker ./analysisworker` 重建后跑对应套件。本机记录在 `/tmp/wg-pr1-r3/`，正常日志为 `old-tests.log` 和 `candidate-tests.log`，每项变异和预期断言见 `probes.py`、`probe-summary.log` 及 `probe-*.log`。
+
 ## PR 1 独立评审修复实绩（2026-12-03，待复审）
 
 上一轮评审提交为 `efd009e696938eaafdac3b778e56c78669d64abe`。实施基线和整批回退点仍为 `da46f471bffe73f376f57590b79a790c16fc1c7a`。修复代码为 `cf89f660efebd25b08673b6d31581e8ce308345e`，浏览器时钟与启动断言补充为 `e25a1cb733b4b4648bdb29aadbc3a457650f7b67`。复审范围为 `efd009e..admin/go-backend`。
