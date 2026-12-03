@@ -1,0 +1,219 @@
+package viewer
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"weibogroup/internal/jsvalue"
+)
+
+type schema struct {
+	Type, Pattern                            string
+	Properties                               map[string]schema
+	Required, Enum, PropertyNames            []string
+	Minimum, Maximum                         *int
+	MinLength, MaxLength, MinItems, MaxItems int
+	UniqueItems                              bool
+	Items                                    *schema
+}
+type contract struct {
+	Params, Querystring, Body *schema
+	OperationID               string
+}
+
+func (c contract) validate(r *request) error {
+	if c.Params != nil {
+		values := object{}
+		for k := range c.Params.Properties {
+			values[k] = r.PathValue(k)
+		}
+		if err := c.Params.check(values, "params"); err != nil {
+			return err
+		}
+	}
+	if c.Querystring != nil {
+		values := object{}
+		for k, vs := range r.q {
+			if len(vs) == 1 {
+				values[k] = vs[0]
+			} else {
+				values[k] = vs
+			}
+		}
+		if err := c.Querystring.check(values, "querystring"); err != nil {
+			return err
+		}
+		for k, v := range values {
+			if n, ok := v.(float64); ok {
+				r.q.Set(k, strconv.FormatFloat(n, 'f', -1, 64))
+			} else {
+				r.q.Set(k, fmt.Sprint(v))
+			}
+		}
+	}
+	if c.Body != nil {
+		if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			return apiError{415, "FST_ERR_CTP_INVALID_MEDIA_TYPE", "Unsupported Media Type: " + r.Header.Get("Content-Type")}
+		}
+		const max = 35 << 20
+		data, err := io.ReadAll(io.LimitReader(r.Body, max+1))
+		if err != nil {
+			return err
+		}
+		if len(data) > max {
+			return apiError{413, "FST_ERR_CTP_BODY_TOO_LARGE", "Request body is too large"}
+		}
+		if err = json.Unmarshal(data, &r.body); err != nil {
+			return apiError{400, "FST_ERR_CTP_INVALID_JSON_BODY", "Body is not valid JSON but content-type is set to 'application/json'"}
+		}
+		return c.Body.check(r.body, "body")
+	}
+	return nil
+}
+
+func (s schema) check(v any, path string) error {
+	fail := func(msg string) error { return invalid(path + " " + msg) }
+	switch s.Type {
+	case "object":
+		o, ok := v.(object)
+		if !ok || o == nil {
+			return fail("must be object")
+		}
+		for _, k := range s.Required {
+			if _, ok := o[k]; !ok {
+				return fail("must have required property '" + k + "'")
+			}
+		}
+		for k := range o {
+			if _, ok := s.Properties[k]; !ok {
+				return fail("must NOT have additional properties")
+			}
+		}
+		for _, k := range s.PropertyNames {
+			value, exists := o[k]
+			if !exists {
+				continue
+			}
+			child := s.Properties[k]
+			value = child.coerce(value)
+			if err := child.check(value, path+"/"+k); err != nil {
+				return err
+			}
+			o[k] = value
+		}
+	case "array":
+		a, ok := v.([]any)
+		if !ok {
+			return fail("must be array")
+		}
+		if len(a) < s.MinItems {
+			return fail(fmt.Sprintf("must NOT have fewer than %d items", s.MinItems))
+		}
+		if s.MaxItems > 0 && len(a) > s.MaxItems {
+			return fail(fmt.Sprintf("must NOT have more than %d items", s.MaxItems))
+		}
+		used := map[string]int{}
+		for i, item := range a {
+			item = s.Items.coerce(item)
+			a[i] = item
+			if err := s.Items.check(item, fmt.Sprintf("%s/%d", path, i)); err != nil {
+				return err
+			}
+			if s.UniqueItems {
+				k := string(jsonBytes(item))
+				if prev, ok := used[k]; ok {
+					return fail(fmt.Sprintf("must NOT have duplicate items (items ## %d and %d are identical)", i, prev))
+				}
+				used[k] = i
+			}
+		}
+	case "integer":
+		n, ok := v.(float64)
+		if !ok || math.Trunc(n) != n {
+			return fail("must be integer")
+		}
+		if s.Minimum != nil && n < float64(*s.Minimum) {
+			return fail(fmt.Sprintf("must be >= %d", *s.Minimum))
+		}
+		if s.Maximum != nil && n > float64(*s.Maximum) {
+			return fail(fmt.Sprintf("must be <= %d", *s.Maximum))
+		}
+	case "boolean":
+		if _, ok := v.(bool); !ok {
+			return fail("must be boolean")
+		}
+	case "string":
+		t, ok := v.(string)
+		if !ok {
+			return fail("must be string")
+		}
+		n := utf8.RuneCountInString(t)
+		if n < s.MinLength {
+			return fail(fmt.Sprintf("must NOT have fewer than %d characters", s.MinLength))
+		}
+		if s.MaxLength > 0 && n > s.MaxLength {
+			return fail(fmt.Sprintf("must NOT have more than %d characters", s.MaxLength))
+		}
+		if s.Pattern != "" {
+			match := false
+			if strings.HasPrefix(s.Pattern, "^(?") {
+				match = (!strings.HasPrefix(s.Pattern, "^(?!") || t != "." && t != "..") && jsvalue.Trim(t) != "" && strings.IndexFunc(t, func(c rune) bool { return c < 32 || c == 127 }) < 0
+			} else {
+				match, _ = regexp.MatchString(strings.ReplaceAll(s.Pattern, `\u00`, `\x`), t)
+			}
+			if !match {
+				return fail(`must match pattern "` + s.Pattern + `"`)
+			}
+		}
+		if len(s.Enum) > 0 && !slices.Contains(s.Enum, t) {
+			return fail("must be equal to one of the allowed values")
+		}
+	}
+	return nil
+}
+
+// Fastify configures AJV with coerceTypes=array. Validation must see the
+// converted value in both query parameters and read-only batch payloads.
+func (s schema) coerce(v any) any {
+	if a, ok := v.([]any); ok && len(a) == 1 && s.Type != "array" {
+		v = a[0]
+	}
+	switch s.Type {
+	case "array":
+		switch v.(type) {
+		case string, float64, bool, nil:
+			return []any{v}
+		}
+	case "string":
+		switch x := v.(type) {
+		case nil:
+			return ""
+		case float64, bool:
+			return string(jsonBytes(x))
+		}
+	case "integer":
+		if v == nil {
+			return float64(0)
+		}
+		if v != "" {
+			if n, ok := jsvalue.Number(v); ok {
+				return n
+			}
+		}
+	case "boolean":
+		switch v {
+		case nil, "false", float64(0):
+			return false
+		case "true", float64(1):
+			return true
+		}
+	}
+	return v
+}

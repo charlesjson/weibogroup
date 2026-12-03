@@ -5,21 +5,25 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"gopkg.in/yaml.v3"
 	"io"
 	"math"
-	"math/big"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 
 	whatwg "github.com/nlnwa/whatwg-url/url"
-	"gopkg.in/yaml.v3"
+
+	"weibogroup/internal/jsvalue"
 )
 
 // Application is the shared configuration of the archive viewer and collector.
 // Load continues to implement the distinct file/env/LazyCat rules of the three existing workers.
 type Application struct {
+	// Only used to keep configured vector queries on their existing handler until 3d.
+	ViewerSemanticEnabled bool   `json:"-" yaml:"-"`
+	ViewerEmbeddingModel  string `json:"-" yaml:"-"`
+
 	Config                   `yaml:",inline"`
 	ChatURL                  string  `json:"chatUrl" yaml:"chatUrl"`
 	ProfileDir               string  `json:"profileDir" yaml:"profileDir"`
@@ -48,13 +52,6 @@ func firstNonempty(values ...string) string {
 	return ""
 }
 
-// ECMAScript WhiteSpace and LineTerminator, as accepted by the reference
-// runtime. This cutset is independent of the Go toolchain's Unicode tables.
-const jsWhitespace = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005" +
-	"\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
-
-func trimJS(s string) string { return strings.Trim(s, jsWhitespace) }
-
 // The TS defaults for these string fields use || rather than ??.
 func selectedString(value any, fallback string) (string, bool) {
 	if !jsTruthy(value) {
@@ -79,59 +76,9 @@ func jsTruthy(value any) bool {
 	}
 }
 
-var decimalNumber = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
-
-// The listener, timeouts and relational guards consume numeric scalar values.
-// queryCount and contactSyncIntervalMs instead require Number.isInteger.
-func scalarNumber(value any) (float64, bool) {
-	switch v := value.(type) {
-	case float64:
-		return v, !math.IsNaN(v) && !math.IsInf(v, 0)
-	case bool:
-		if v {
-			return 1, true
-		}
-		return 0, true
-	case string:
-		s := trimJS(v)
-		if s == "" {
-			return 0, true
-		}
-		if decimalNumber.MatchString(s) {
-			n, err := strconv.ParseFloat(s, 64)
-			return n, err == nil
-		}
-		if len(s) < 3 || s[0] != '0' {
-			return 0, false
-		}
-		var base int
-		switch s[1] {
-		case 'b', 'B':
-			base = 2
-		case 'o', 'O':
-			base = 8
-		case 'x', 'X':
-			base = 16
-		default:
-			return 0, false
-		}
-		if s[2] == '+' || s[2] == '-' {
-			return 0, false
-		}
-		n, ok := new(big.Int).SetString(s[2:], base)
-		if !ok {
-			return 0, false
-		}
-		f, _ := n.Float64()
-		return f, !math.IsInf(f, 0)
-	default:
-		return 0, false
-	}
-}
-
 // Keep the source spelling separately: the default public URL interpolates it
 // before Node converts the listener port.
-func listenPort(raw any) (int, string, error) {
+func listenPort(raw any, deferFraction bool) (int, string, error) {
 	if raw == nil {
 		return 8787, "8787", nil
 	}
@@ -144,8 +91,14 @@ func listenPort(raw any) (int, string, error) {
 	default:
 		return 0, "", errors.New("invalid webPort")
 	}
-	n, ok := scalarNumber(raw)
-	if !ok || n < 1 || n > 65535 || math.Trunc(n) != n {
+	n, ok := jsvalue.Number(raw)
+	if !ok || n < 1 || n > 65535 {
+		return 0, "", errors.New("invalid webPort")
+	}
+	if math.Trunc(n) != n {
+		if deferFraction {
+			return 0, text, nil
+		}
 		return 0, "", errors.New("invalid webPort")
 	}
 	return int(n), text, nil
@@ -155,6 +108,14 @@ func listenPort(raw any) (int, string, error) {
 // relative fallback paths as the released TS entry points. Paths in the file
 // remain relative to the process working directory.
 func LoadApplication(path string) (Application, error) {
+	return loadApplication(path, false)
+}
+
+// LoadViewer preserves the deployed startup sequence: a fractional TCP port
+// with an explicit valid public URL fails at listen time, after migration.
+func LoadViewer(path string) (Application, error) { return loadApplication(path, true) }
+
+func loadApplication(path string, viewer bool) (Application, error) {
 	cfg := Application{
 		Config:                   Config{WebPort: 8787},
 		PollIntervalMS:           15000,
@@ -198,7 +159,7 @@ func LoadApplication(path string) (Application, error) {
 		"redisConnectTimeoutMs":    &cfg.RedisConnectTimeoutMS,
 	} {
 		if value := doc[key]; value != nil {
-			n, ok := scalarNumber(value)
+			n, ok := jsvalue.Number(value)
 			if !ok {
 				return cfg, fmt.Errorf("invalid %s", key)
 			}
@@ -229,11 +190,11 @@ func LoadApplication(path string) (Application, error) {
 			return cfg, errors.New("invalid databaseUrl")
 		}
 	}
-	cfg.Timezone = firstNonempty(trimJS(cfg.Timezone), defaultTimezone)
+	cfg.Timezone = firstNonempty(jsvalue.Trim(cfg.Timezone), defaultTimezone)
 	if _, err := cfg.Location(); err != nil {
 		return cfg, errors.New("invalid timezone")
 	}
-	cfg.ProfilesRootDir = firstNonempty(os.Getenv("WEIBO_PROFILES_DIR"), trimJS(cfg.ProfilesRootDir), "profiles")
+	cfg.ProfilesRootDir = firstNonempty(os.Getenv("WEIBO_PROFILES_DIR"), jsvalue.Trim(cfg.ProfilesRootDir), "profiles")
 	var ok bool
 	if cfg.ProfileDir, ok = selectedString(doc["profileDir"], ".weibo-profile"); !ok {
 		return cfg, errors.New("invalid profileDir")
@@ -248,7 +209,7 @@ func LoadApplication(path string) (Application, error) {
 		return cfg, errors.New("invalid chatUrl")
 	}
 	var portText string
-	cfg.WebPort, portText, err = listenPort(doc["webPort"])
+	cfg.WebPort, portText, err = listenPort(doc["webPort"], viewer)
 	if err != nil {
 		return cfg, err
 	}
@@ -260,11 +221,27 @@ func LoadApplication(path string) (Application, error) {
 	cfg.RedisURL, _ = doc["redisUrl"].(string)
 	// ECMAScript trim includes BOM but excludes NEL. Keep the original
 	// nonblank string, as loadConfig does, and never substitute REDIS_URL.
-	if trimJS(cfg.RedisURL) == "" {
+	if jsvalue.Trim(cfg.RedisURL) == "" {
 		cfg.RedisURL = ""
 	}
-	if trimJS(cfg.RedisChannel) == "" {
+	if jsvalue.Trim(cfg.RedisChannel) == "" {
 		cfg.RedisChannel = DefaultRedisChannel
+	}
+	if viewer {
+		semantic, _ := doc["semanticSearch"].(map[string]any)
+		enabled := semantic["enabled"]
+		if env, ok := os.LookupEnv("SEMANTIC_SEARCH_ENABLED"); ok {
+			enabled = env
+		}
+		switch enabled {
+		case true, float64(1), "true", "1":
+			cfg.ViewerSemanticEnabled = true
+		case nil, false, float64(0), "0", "false":
+		default:
+			return cfg, errors.New("SEMANTIC_SEARCH_ENABLED must be one of true, false, 1, or 0")
+		}
+		model, _ := semantic["model"].(string)
+		cfg.ViewerEmbeddingModel = jsvalue.Trim(firstNonempty(os.Getenv("EMBEDDING_MODEL"), model, "text-embedding-3-small"))
 	}
 	registration := doc["registrationEnabled"]
 	if v, ok := os.LookupEnv("REGISTRATION_ENABLED"); ok {
@@ -320,7 +297,7 @@ func applicationDocument(explicit string) (map[string]any, error) {
 }
 
 func normalizePublicURL(value string) (string, error) {
-	u, err := whatwg.Parse(trimJS(value))
+	u, err := whatwg.Parse(jsvalue.Trim(value))
 	if err != nil || (u.Scheme() != "http" && u.Scheme() != "https") || u.Username() != "" || u.Password() != "" || u.Search() != "" || u.Hash() != "" {
 		return "", errors.New("invalid publicBaseUrl")
 	}

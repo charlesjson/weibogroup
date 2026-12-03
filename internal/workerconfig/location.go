@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"weibogroup/internal/jsvalue"
 )
 
 // Each row is an Intl-accepted name and, for aliases, its resolved rule.
@@ -29,7 +31,7 @@ var ruleArchive = sync.OnceValues(func() (*zip.Reader, error) {
 var fixedOffset = regexp.MustCompile(`^([+−-])([0-9]{2})(?::?([0-9]{2}))?$`)
 
 func (cfg Application) Location() (*time.Location, error) {
-	name := trimJS(cfg.Timezone)
+	name := jsvalue.Trim(cfg.Timezone)
 	if m := fixedOffset.FindStringSubmatch(name); m != nil {
 		h, _ := strconv.Atoi(m[2])
 		minute, _ := strconv.Atoi(m[3])
