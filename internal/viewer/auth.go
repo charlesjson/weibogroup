@@ -17,17 +17,17 @@ import (
 )
 
 func digest(s string) string { b := sha256.Sum256([]byte(s)); return hex.EncodeToString(b[:]) }
-func (s *Server) session(r *http.Request) (string, error) {
-	// Keep the first named cookie and hash its literal value, as the issuer does.
-	// net/http's Cookie helper would strip quotes before the hash.
-	var token string
+func literalCookie(r *http.Request, name string) string {
 	for _, part := range strings.Split(strings.Join(r.Header.Values("Cookie"), ";"), ";") {
 		k, v, _ := strings.Cut(jsvalue.Trim(part), "=")
-		if k == "wg_session" {
-			token = v
-			break
+		if k == name {
+			return v
 		}
 	}
+	return ""
+}
+func (s *Server) session(r *http.Request) (string, error) {
+	token := literalCookie(r, "wg_session")
 	if token == "" {
 		return "", nil
 	}
@@ -48,7 +48,11 @@ func (s *Server) session(r *http.Request) (string, error) {
 var tokenPattern = regexp.MustCompile(`^wg_ai_[A-Za-z0-9_-]{43}$`)
 
 func (s *Server) authorize(r *request) (int, error) {
-	if strings.HasPrefix(r.URL.Path, "/api/ui/") {
+	switch r.URL.Path {
+	case "/api/auth/status", "/api/auth/login", "/api/auth/register", "/auth/lazycat/login", "/auth/lazycat/callback":
+		return 0, nil
+	}
+	if !strings.HasPrefix(r.URL.Path, "/api/v1/") {
 		owner, err := s.session(r.Request)
 		if err == nil && owner == "" {
 			err = apiError{401, "AUTHENTICATION_REQUIRED", "A valid user session is required"}

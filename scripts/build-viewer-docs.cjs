@@ -43,6 +43,23 @@ async function build(dir) {
   routes('read-post').registerPostRoute(app, context);
   routes('v1').registerQueryRoutes(app, context, undefined, 'external');
   routes('history').registerHistoryRoutes(app, context);
+  const hidden = (name) => require('../src/viewer/contracts/' + name + '.ts');
+  for (const contract of [
+    ...hidden('auth').authContracts,
+    ...hidden('api-tokens').apiTokenContracts,
+    ...hidden('application-users').applicationUserContracts,
+    ...hidden('accounts').accountContracts,
+    ...hidden('onboarding').onboardingContracts,
+    hidden('admin').refetchFidMetadataContract,
+    hidden('crawler-status').crawlerStatusContract,
+  ]) {
+    const { querystring, params, body } = contract.schema;
+    schemas[contract.method + ' ' + contract.path] = {
+      querystring: requestSchema(querystring),
+      params: requestSchema(params),
+      body: requestSchema(body),
+    };
+  }
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'requests.json'), JSON.stringify(schemas));
   const assets = join(dirname(require.resolve('@fastify/swagger-ui/package.json')), 'static');

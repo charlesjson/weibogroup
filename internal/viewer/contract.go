@@ -23,6 +23,8 @@ type schema struct {
 	Minimum, Maximum                         *int
 	MinLength, MaxLength, MinItems, MaxItems int
 	UniqueItems                              bool
+	AdditionalProperties                     *bool
+	MinProperties                            int
 	Items                                    *schema
 }
 type contract struct {
@@ -101,13 +103,16 @@ func (s schema) check(v any, path string) error {
 		if !ok || o == nil {
 			return fail("must be object")
 		}
+		if len(o) < s.MinProperties {
+			return fail(fmt.Sprintf("must NOT have fewer than %d properties", s.MinProperties))
+		}
 		for _, k := range s.Required {
 			if _, ok := o[k]; !ok {
 				return fail("must have required property '" + k + "'")
 			}
 		}
 		for k := range o {
-			if _, ok := s.Properties[k]; !ok {
+			if _, ok := s.Properties[k]; !ok && s.AdditionalProperties != nil && !*s.AdditionalProperties {
 				return fail("must NOT have additional properties")
 			}
 		}

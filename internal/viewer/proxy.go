@@ -22,8 +22,10 @@ func viewerQuery(u *url.URL) url.Values {
 // The old Viewer trusts precisely one proxy hop. Nginx appends its actual
 // client to XFF. Collapse that last hop only when the immediate TCP peer is
 // an explicitly configured ingress; otherwise forward the socket peer.
-func legacyProxy(target *url.URL, ingress string) (http.Handler, error) {
-	trusted := map[netip.Addr]bool{}
+type ingressPeers map[netip.Addr]bool
+
+func parseIngress(ingress string) (ingressPeers, error) {
+	trusted := ingressPeers{}
 	if ingress != "" {
 		for _, raw := range strings.Split(ingress, ",") {
 			ip, err := netip.ParseAddr(strings.TrimSpace(raw))
@@ -33,20 +35,35 @@ func legacyProxy(target *url.URL, ingress string) (http.Handler, error) {
 			trusted[ip.Unmap()] = true
 		}
 	}
+	return trusted, nil
+}
+func (t ingressPeers) client(r *http.Request) (string, bool) {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	ip, _ := netip.ParseAddr(host)
+	if !t[ip.Unmap()] {
+		return host, false
+	}
+	chain := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	if client, err := netip.ParseAddr(strings.TrimSpace(chain[len(chain)-1])); err == nil {
+		return client.String(), true
+	}
+	return host, true
+}
+func legacyProxy(target *url.URL, ingress string) (http.Handler, error) {
+	trusted, err := parseIngress(ingress)
+	if err != nil {
+		return nil, err
+	}
 	proxy := &httputil.ReverseProxy{Rewrite: func(p *httputil.ProxyRequest) {
 		p.SetURL(target)
 		p.Out.Host = p.In.Host
 		p.SetXForwarded()
-		peer, _, _ := net.SplitHostPort(p.In.RemoteAddr)
-		ip, _ := netip.ParseAddr(peer)
+		client, confirmed := trusted.client(p.In)
 		p.Out.Header.Del("X-Forwarded-Port")
-		if !trusted[ip.Unmap()] {
+		if !confirmed {
 			return
 		}
-		chain := strings.Split(strings.Join(p.In.Header.Values("X-Forwarded-For"), ","), ",")
-		if client, err := netip.ParseAddr(strings.TrimSpace(chain[len(chain)-1])); err == nil {
-			p.Out.Header.Set("X-Forwarded-For", client.String())
-		}
+		p.Out.Header.Set("X-Forwarded-For", client)
 		for _, name := range []string{"X-Forwarded-Proto", "X-Forwarded-Host", "X-Forwarded-Port"} {
 			if v := p.In.Header.Get(name); v != "" {
 				p.Out.Header.Set(name, v)

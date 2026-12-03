@@ -44,13 +44,17 @@ type Server struct {
 	schemas           map[string]contract
 	registrationError error
 	unread            unreadCache
+	ingress           ingressPeers
+	limiter           *authLimiter
+	oidc              *issuerClient
 }
 type request struct {
 	*http.Request
-	owner string
-	q     url.Values
-	body  object
-	w     http.ResponseWriter
+	owner  string
+	status int
+	q      url.Values
+	body   object
+	w      http.ResponseWriter
 }
 type endpoint func(*request) (any, error)
 
@@ -63,12 +67,20 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 	}
 	for _, g := range strings.Split(groups, ",") {
 		switch g {
-		case "health", "docs", "static", "directory", "history", "messages", "unread":
+		case "identity", "account-management", "health", "docs", "static", "directory", "history", "messages", "unread":
 			s.groups[g] = true
 		case "legacy":
 		default:
 			return nil, fmt.Errorf("unknown route group %q", g)
 		}
+	}
+	writes := s.groups["identity"] || s.groups["account-management"]
+	if shadow && writes {
+		return nil, errors.New("shadow mode requires read-only route groups")
+	}
+	s.ingress, err = parseIngress(ingress)
+	if err != nil {
+		return nil, err
 	}
 	if groups == "legacy" && legacy == "" {
 		return nil, errors.New("legacy route selection requires -legacy-url")
@@ -86,7 +98,7 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 			return nil, err
 		}
 	}
-	if len(s.groups) > 0 && (s.groups["directory"] || s.groups["messages"] || s.groups["unread"] || s.groups["history"]) {
+	if writes || (s.groups["directory"] || s.groups["messages"] || s.groups["unread"] || s.groups["history"]) {
 		data, err := os.ReadFile(filepath.Join(docs, "requests.json"))
 		if err != nil {
 			return nil, err
@@ -127,7 +139,14 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 	}
 	s.route("history", "GET", "/api/ui/history/jobs/active", s.history)
 	s.route("history", "GET", "/api/ui/history/jobs/{id}", s.history)
-	return s, s.registrationError
+	s.registerManagement()
+	if s.registrationError != nil {
+		return nil, s.registrationError
+	}
+	if s.groups["identity"] {
+		s.limiter = newAuthLimiter(cfg)
+	}
+	return s, nil
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -191,7 +210,10 @@ func (s *Server) route(group, method, path string, fn endpoint) {
 		if err == nil {
 			result, err = fn(req)
 		}
-		status := 200
+		status := req.status
+		if status == 0 {
+			status = 200
+		}
 		code := ""
 		if err != nil {
 			var ae apiError
@@ -204,10 +226,17 @@ func (s *Server) route(group, method, path string, fn endpoint) {
 				}
 			}
 			status, code = ae.status, ae.code
-			result = object{"code": code, "error": ae.message}
+			result = object{"error": ae.message}
+			if code != "" {
+				result.(object)["code"] = code
+			}
 		}
 		if id != 0 && !s.shadow {
 			s.audit(req, id, strings.NewReplacer("{", ":", "}", "").Replace(path), c.OperationID, status, code, time.Since(start))
+		}
+		if status == 204 || status == 302 {
+			w.WriteHeader(status)
+			return
 		}
 		send(w, status, result)
 	})

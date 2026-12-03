@@ -73,6 +73,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	defer handler.Close()
 	listener, err := net.Listen("tcp", net.JoinHostPort(*host, cfg.ViewerListenPort))
 	if err != nil {
 		return err
