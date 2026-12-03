@@ -38,6 +38,19 @@ func (s *Server) registerManagement() {
 			s.route("identity", method, "/api/admin/"+path, s.manageUsers)
 		}
 	}
+	if s.groups["account-management"] {
+		for _, op := range []string{"GET accounts", "POST accounts", "PATCH accounts/{accountId}", "POST accounts/{accountId}/archive", "POST accounts/{accountId}/restore", "DELETE accounts/{accountId}", "PATCH accounts/{accountId}/groups/{groupId}", "PATCH accounts/{accountId}/groups/order", "PATCH accounts/order"} {
+			m, p, _ := strings.Cut(op, " ")
+			s.route("account-management", m, "/api/admin/"+p, s.manageAccounts)
+		}
+		for _, op := range []string{"POST onboarding", "GET onboarding/{id}", "POST onboarding/{id}/code", "POST onboarding/{id}/cancel", "POST onboarding/{id}/resend-code", "POST onboarding/{id}/verification-action"} {
+			m, p, _ := strings.Cut(op, " ")
+			s.route("account-management", m, "/api/admin/"+p, s.onboarding)
+		}
+		s.route("account-management", "POST", "/api/admin/refetch-fid-meta", s.repairFIDs)
+		s.route("account-management", "GET", "/api/admin/crawler/status", s.queueStatus)
+		s.route("account-management", "GET", "/api/v1/collection/status", s.queueStatus)
+	}
 }
 func (s *Server) Close() {
 	if s.limiter != nil {
