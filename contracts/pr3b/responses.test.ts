@@ -280,9 +280,13 @@ test('released and candidate management endpoints preserve write outcomes and ac
               ['\ufeff{', 'FST_ERR_CTP_INVALID_JSON_BODY'],
             ]) {
               const r = await raw('/api/auth/logout', body);
+              const reply = await r.json();
+              const me = await get('/api/auth/me');
+              if (body === '')
+                run.diagnostic('declared empty JSON logout=' + r.status + ', subsequent /me=' + me.status);
               assert.equal(r.status, 400);
-              assert.equal((await r.json()).code, code);
-              check(await get('/api/auth/me'), 200);
+              assert.equal(reply.code, code);
+              check(me, 200);
             }
             const anon = await raw('/api/auth/logout', '', {});
             assert.equal(anon.status, 401);
