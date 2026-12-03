@@ -10,6 +10,7 @@ type InboxEvent = {
   groupId: string;
   payload: Record<string, unknown>;
   attempts: number;
+  targetMisses: number;
 };
 
 /** One leased account consumes this inbox. Commit the idempotent ingestion
@@ -54,7 +55,7 @@ export class WebImInboxRepo {
           SELECT i.id,lane.retry FROM (VALUES (NOT g.webim_served_retry),(g.webim_served_retry)) AS lane(retry)
           CROSS JOIN LATERAL (
             SELECT id FROM webim_inbox
-            WHERE account_id=g.account_id AND group_id=g.group_id AND (attempts>0)=lane.retry
+            WHERE account_id=g.account_id AND group_id=g.group_id AND (attempts>0 OR target_misses>0)=lane.retry
               AND attempts < ${sql.raw(String(WEBIM_MAX_ATTEMPTS))}
               AND next_at<=floor(extract(epoch from statement_timestamp()))::int
             ORDER BY next_at,id LIMIT 1
@@ -66,7 +67,7 @@ export class WebImInboxRepo {
         UPDATE groups g SET webim_served_at=clock_timestamp(),webim_served_retry=c.retry
         FROM choice c WHERE g.account_id=c.account_id AND g.group_id=c.group_id RETURNING c.id
       )
-      SELECT i.id::text,i.group_id AS "groupId",i.payload,i.attempts
+      SELECT i.id::text,i.group_id AS "groupId",i.payload,i.attempts,i.target_misses AS "targetMisses"
       FROM served JOIN webim_inbox i ON i.id=served.id`);
     const row = result.rows[0];
     return row ? { ...row, payload: JSON.parse(row.payload) as Record<string, unknown> } : undefined;
@@ -77,21 +78,34 @@ export class WebImInboxRepo {
       .delete(webimInbox)
       .where(and(eq(webimInbox.accountId, accountId), eq(webimInbox.id, BigInt(id))));
   }
-  async defer(accountId: string, id: string, attempts: number, targetMissing = false): Promise<boolean> {
-    // A valid target may become visible after an arbitrarily long delay.
-    // Saturate its backoff but keep it eligible; hard failures retain the hold.
-    const n = Math.min(targetMissing ? WEBIM_MAX_ATTEMPTS - 1 : WEBIM_MAX_ATTEMPTS, attempts + 1);
-    const seconds = Math.min(3600, 2 ** (n - 1));
-    await this.db
+  async defer(
+    accountId: string,
+    id: string,
+    attempts: number,
+    targetMissing = false,
+    targetMisses = 0,
+  ): Promise<boolean> {
+    // A valid but not-yet-visible original interrupts a run of exceptions.
+    // Conversely, a timeout neither consumes nor erases the visibility budget.
+    const failures = targetMissing ? 0 : Math.min(WEBIM_MAX_ATTEMPTS, attempts + 1);
+    const misses = targetMissing ? Math.min(11, targetMisses + 1) : targetMisses;
+    const seconds = Math.min(3600, 2 ** ((targetMissing ? misses : failures) - 1));
+    const applied = await this.db
       .update(webimInbox)
-      .set({ attempts: n, nextAt: sql`ceil(extract(epoch from clock_timestamp())+${seconds})::int` })
+      .set({
+        attempts: failures,
+        targetMisses: misses,
+        nextAt: sql`ceil(extract(epoch from clock_timestamp())+${seconds})::int`,
+      })
       .where(
         and(
           eq(webimInbox.accountId, accountId),
           eq(webimInbox.id, BigInt(id)),
           eq(webimInbox.attempts, attempts),
+          eq(webimInbox.targetMisses, targetMisses),
         ),
-      );
-    return n >= WEBIM_MAX_ATTEMPTS;
+      )
+      .returning({ id: webimInbox.id });
+    return applied.length > 0 && failures >= WEBIM_MAX_ATTEMPTS;
   }
 }

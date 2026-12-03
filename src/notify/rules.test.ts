@@ -1,3 +1,4 @@
+import { INGEST_SOURCES } from './ingest-sources.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
@@ -181,6 +182,21 @@ describe('notify rule engine', () => {
     assert.ok(buildRuleMatch({ ...baseRule, ingestSources: ['realtime', 'catchup'] }, catchupEvent, payload));
   });
 
+  test('only an unrestricted source selection accepts an original with unknown provenance', () => {
+    const e = { id: 1, accountId: 'acc', groupId: 'g1', messageId: '20', source: 'unknown' };
+    for (const sources of [[], ['realtime'], ['catchup']] as const)
+      assert.equal(
+        buildRuleMatch({ ...baseRule, ingestSources: [...sources] }, e, { content: '苹果' }),
+        undefined,
+      );
+    assert.ok(
+      buildRuleMatch({ ...baseRule, ingestSources: [...INGEST_SOURCES] }, e, {
+        content: '苹果',
+        senderName: 'Alice',
+        groupName: 'Group',
+      }),
+    );
+  });
   test('matching stays independent from the configured delivery destinations', () => {
     const match: ReturnType<typeof buildRuleMatch> = buildRuleMatch(
       { ...baseRule, destinations: [] },

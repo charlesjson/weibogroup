@@ -126,7 +126,7 @@ func backfill(gdb *gorm.DB) func(context.Context) error {
 				Select("m.account_id, m.group_id, m.message_id, m.source, m.content, m.sender_uid, coalesce(m.sender_name, u.screen_name) AS sender_name, m.message_time, g.name AS group_name, m.inserted_at").
 				Joins("LEFT JOIN groups AS g ON g.account_id = m.account_id AND g.group_id = m.group_id").
 				Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid").
-				Where("(m.account_id, m.group_id, m.message_id) IN ?", tuples).
+				Where("(m.account_id, m.group_id, m.message_id) IN ? AND m.is_deleted=0 AND m.alert_eligible=1", tuples).
 				Scan(&rows).Error; err != nil {
 				return err
 			}

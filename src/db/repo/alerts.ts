@@ -42,7 +42,9 @@ export class AlertRepo {
           processedAt: null,
           error: null,
         },
-        setWhere: eq(alertEvents.status, 'awaiting-original'),
+        setWhere: sql`${alertEvents.status}='awaiting-original' and exists(select 1 from messages m
+            where (m.account_id,m.group_id,m.message_id)=(excluded.account_id,excluded.group_id,excluded.message_id)
+              and m.is_deleted=0 and m.recall_placeholder=0 and m.alert_eligible=1)`,
       })
       .execute();
   }

@@ -147,7 +147,8 @@ export async function persistBatch(
     if (typeof t === 'number' && (!lastMessageTime || t > lastMessageTime)) lastMessageTime = t;
 
     if (write.placeholder) continue;
-    if (write.firstOriginal && ingest.alertEligible) await ingest.onAlertMessage?.(normalized.message);
+    if (write.newlyAlertable && ingest.alertEligible)
+      await ingest.onAlertMessage?.({ ...normalized.message, ...write.canonical });
 
     // Track for quote resolution: forward (this message quotes someone) and
     // reverse (this message is newly inserted and might be quoted by others).

@@ -68,8 +68,8 @@ async function persistInTransaction(
     deferQuoteResolution: true,
     insertOnly: options.insertOnly,
     recallPlaceholder: options.recallPlaceholder,
-    // Called for the concrete original being written, even when it completes
-    // an existing placeholder or shares a REST batch with its own recall.
+    // Queue only the visible original that first gained eligibility. Replays
+    // which only promote an archived row supply its stored author and text.
     onAlertMessage: async (message) => {
       await db.alerts.insertAlertEvent({
         accountId: group.accountId,

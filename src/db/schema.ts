@@ -654,12 +654,13 @@ export const webimInbox = pgTable(
     digest: text('digest').notNull(),
     payload: text('payload').notNull(),
     attempts: integer('attempts').notNull().default(0),
+    targetMisses: integer('target_misses').notNull().default(0),
     nextAt: integer('next_at').notNull().default(0),
   },
   (t) => [
     uniqueIndex('uq_webim_inbox_event').on(t.accountId, t.groupId, t.digest),
     index('idx_webim_inbox_due')
-      .on(t.accountId, t.groupId, sql`(${t.attempts} > 0)`, t.nextAt, t.id)
+      .on(t.accountId, t.groupId, sql`(${t.attempts} > 0 OR ${t.targetMisses} > 0)`, t.nextAt, t.id)
       .where(sql`attempts < ${sql.raw(String(WEBIM_MAX_ATTEMPTS))}`),
     foreignKey({
       columns: [t.accountId, t.groupId],
@@ -1625,6 +1626,7 @@ export const pushJobs = pgTable(
     destinationId: integer('destination_id'),
     targetChat: text('target_chat').notNull(),
     ruleHitIds: integer('rule_hit_ids').array().notNull().default([]),
+    recallRepair: jsonb('recall_repair'),
     alertJson: text('alert_json').notNull(),
     template: text('template'),
     status: text('status').notNull().default('queued'),

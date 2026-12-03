@@ -158,18 +158,29 @@ export async function consumePush(
         }
         try {
           const outcome = await apply(row.groupId, row.payload);
-          if (outcome === 'refresh' || (outcome === 'target-missing' && row.attempts === 0)) {
+          if (outcome === 'target-missing') {
+            await inbox.defer(accountId, row.id, row.attempts, true, row.targetMisses);
+            // A valid exact read with no target has its own retry deadline.
+            // Failure of the optional first latest-page sweep is not another
+            // failed attempt at that target.
+            if (!row.targetMisses)
+              try {
+                if (!scheduler.has(row.groupId)) await scheduler.refreshGroups();
+                await scheduler.trigger(row.groupId, 'realtime-hint');
+              } catch (error) {
+                governor.recordError('latest', error, true);
+                log.warn('Latest sweep failed; exact target remains scheduled');
+              }
+            continue;
+          }
+          if (outcome === 'refresh') {
             if (!scheduler.has(row.groupId)) await scheduler.refreshGroups();
             await scheduler.trigger(row.groupId, 'realtime-hint');
-          }
-          if (outcome === 'target-missing') {
-            await inbox.defer(accountId, row.id, row.attempts, true);
-            continue;
           }
         } catch (error) {
           if (stopped()) break;
           governor.recordError('latest', error, true);
-          const held = await inbox.defer(accountId, row.id, row.attempts);
+          const held = await inbox.defer(accountId, row.id, row.attempts, false, row.targetMisses);
           if (held)
             log.error(
               { inboxId: row.id, attempts: row.attempts + 1 },

@@ -303,7 +303,13 @@ export class MessagesRepo {
     message: StoredMessage,
     insertOnly = false,
     envelopePlaceholder?: boolean,
-  ): Promise<{ changed: boolean; inserted: boolean; placeholder: boolean; firstOriginal: boolean }> {
+  ): Promise<{
+    changed: boolean;
+    inserted: boolean;
+    placeholder: boolean;
+    newlyAlertable: boolean;
+    canonical?: Partial<StoredMessage>;
+  }> {
     const classification: ReturnType<typeof classifyMessage> = classifyMessage(message);
     const isSystem: boolean = message.isSystem ?? classification.isSystem;
     const messageKind: MessageKind = message.messageKind ?? classification.messageKind;
@@ -398,7 +404,7 @@ export class MessagesRepo {
         changed: rows.length > 0,
         inserted: rows[0]?.inserted ?? false,
         placeholder,
-        firstOriginal: false,
+        newlyAlertable: false,
       };
     }
     const result = await insert
@@ -414,11 +420,11 @@ export class MessagesRepo {
           mediaType: sql`excluded.media_type`,
           recallStatus: sql`excluded.recall_status`,
           recallPlaceholder: 0,
-          source: sql`case when ${messages.recallPlaceholder}=1 then excluded.source else ${messages.source} end`,
+          source: sql`case when ${messages.recallPlaceholder}=1 or (excluded.alert_eligible>${messages.alertEligible} and ${messages.isDeleted}=0) then excluded.source else ${messages.source} end`,
           isRecalled: sql`greatest(${messages.isRecalled},excluded.is_recalled)`,
           isSystem: sql`excluded.is_system`,
           messageKind: sql`excluded.message_kind`,
-          alertEligible: sql`GREATEST(${messages.alertEligible}, excluded.alert_eligible)`,
+          alertEligible: sql`case when ${messages.isDeleted}=0 then greatest(${messages.alertEligible},excluded.alert_eligible) else ${messages.alertEligible} end`,
           rawJson: sql`excluded.raw_json`,
           quote: effectiveIncomingQuote,
           embeddingRevision: sql`
@@ -438,7 +444,7 @@ export class MessagesRepo {
              excluded.message_type,excluded.sub_type,excluded.media_type,excluded.recall_status,excluded.is_system,excluded.message_kind)
           OR ${messages.quote} IS DISTINCT FROM (${effectiveIncomingQuote})
           OR excluded.is_recalled > ${messages.isRecalled}
-          OR excluded.alert_eligible > ${messages.alertEligible})
+          OR (excluded.alert_eligible > ${messages.alertEligible} AND ${messages.isDeleted}=0))
         `,
       })
       // PostgreSQL 16 RETURNING exposes the new row. The scalar subquery
@@ -446,19 +452,54 @@ export class MessagesRepo {
       // holds the group lock, including when both versions share a REST page.
       .returning({
         inserted: sql<boolean>`xmax = 0`,
-        firstOriginal: sql<boolean>`case when xmax=0 then true else exists (
+        newlyAlertable: sql<boolean>`is_deleted=0 AND alert_eligible=1 AND (xmax=0 OR exists (
           select 1 from messages prior where prior.account_id=${message.accountId}
           and prior.group_id=${message.groupId} and prior.message_id=${message.messageId}
-          and prior.recall_placeholder=1) end`,
+          and (prior.recall_placeholder=1 OR prior.alert_eligible=0)))`,
       })
       .execute();
 
     const row: (typeof result)[number] = result[0];
+    if (!row && insertOnly && message.alertEligible) {
+      // Preserve the stored original when a push promotes a silent import.
+      const [promoted] = await this.db
+        .update(messages)
+        .set({ alertEligible: 1, source: message.source ?? 'unknown', updatedAt: nowEpochSql })
+        .where(
+          and(
+            eq(messages.accountId, message.accountId),
+            eq(messages.groupId, message.groupId),
+            eq(messages.messageId, message.messageId),
+            eq(messages.isDeleted, 0),
+            eq(messages.recallPlaceholder, 0),
+            eq(messages.alertEligible, 0),
+          ),
+        )
+        .returning({
+          content: messages.content,
+          senderUid: messages.senderUid,
+          senderName: messages.senderName,
+          messageTime: messages.messageTime,
+        });
+      if (promoted)
+        return {
+          changed: true,
+          inserted: false,
+          placeholder: false,
+          newlyAlertable: true,
+          canonical: {
+            content: promoted.content ?? undefined,
+            senderUid: promoted.senderUid ?? undefined,
+            senderName: promoted.senderName ?? undefined,
+            messageTime: promoted.messageTime ?? undefined,
+          },
+        };
+    }
     return {
       changed: Boolean(row),
       inserted: Boolean(row?.inserted),
       placeholder,
-      firstOriginal: Boolean(row?.firstOriginal),
+      newlyAlertable: Boolean(row?.newlyAlertable),
     };
   }
 

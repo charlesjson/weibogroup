@@ -1,19 +1,13 @@
+import { INGEST_SOURCES } from '../../notify/ingest-sources.js';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { matcherPass, monitorRule, poolOf } from '../../testing/collector-matcher.js';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Pool } from 'pg';
 import pino from 'pino';
 import { ChatDatabase } from '../../db/index.js';
 import { BOOTSTRAP_OWNER_ID as owner } from '../../db/ownership.js';
-import {
-  createTestDatabase,
-  createTestDatabaseThrough,
-  createTestNotificationChannel,
-} from '../../db/testing.js';
+import { createTestDatabase, createTestDatabaseThrough } from '../../db/testing.js';
 import { loadConfig } from '../../config.js';
 import { createPublisherStub, ScriptedWeiboGateway } from '../../testing/fake-weibo.js';
 import { AccountSessionGovernor } from './governor.js';
@@ -47,8 +41,6 @@ const payload = {
 const log = pino({ level: 'silent' });
 const config = loadConfig('config.example.yaml');
 const fidQueue = { enqueue() {}, async drain() {} };
-const poolOf = (db: ChatDatabase) =>
-  (db as unknown as { pool: Pool & { options: { connectionString: string } } }).pool;
 async function fixture(t: TestContext) {
   const db = await createTestDatabase({ poolMax: 5 });
   t.after(() => db.close());
@@ -69,35 +61,6 @@ const alerts = async (db: ChatDatabase, id: string) =>
       id,
     ])
   ).rows.map((r) => r.payload);
-
-function matcherPass(t: TestContext, db: ChatDatabase) {
-  const dir = mkdtempSync(join(tmpdir(), 'collector-matcher-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const bin = join(dir, 'matcher.test');
-  execFileSync('go', ['test', '-c', '-o', bin, './matcher']);
-  return () =>
-    execFileSync(bin, ['-test.run=^TestCollectorMatcherPass$'], {
-      env: { ...process.env, COLLECTOR_FIXTURE_SCHEMA_URL: poolOf(db).options.connectionString },
-    });
-}
-
-async function monitorRule(db: ChatDatabase, keyword = 'origin_keyword', sourceSenderUids = ['42']) {
-  const channelConfigId = await createTestNotificationChannel(db, 'telegram', 'matcher-fixture');
-  const { id: targetId } = await db.targets.upsertTarget({
-    ownerUserId: owner,
-    platform: 'telegram',
-    channelConfigId,
-    chatId: 'fixture-chat',
-  });
-  return db.rules.createRule({
-    ownerUserId: owner,
-    platform: 'telegram',
-    channelConfigId,
-    targetId,
-    keywords: [keyword],
-    sourceSenderUids,
-  });
-}
 
 test('matcher before the original, restart, concurrent replay and original-first control', async (t) => {
   const db = await fixture(t);
@@ -250,7 +213,8 @@ test('target missed by exact read and latest stays durable until visible after r
     const scheduler = createLatestScheduler(conn, gateway, config, publisher, fidQueue, group.accountId, log);
     await scheduler.refreshGroups();
     const state = async () =>
-      (await poolOf(conn).query('select id,attempts,next_at from webim_inbox order by id')).rows;
+      (await poolOf(conn).query('select id,attempts,target_misses,next_at from webim_inbox order by id'))
+        .rows;
     const before = await state();
     assert.equal(before.length, 1);
     let stop = false;
@@ -260,7 +224,12 @@ test('target missed by exact read and latest stays durable until visible after r
         next: async () => {
           while (Date.now() < until) {
             const [row] = await state();
-            if (!row || row.attempts !== before[0].attempts || row.next_at !== before[0].next_at) {
+            if (
+              !row ||
+              row.attempts !== before[0].attempts ||
+              row.target_misses !== before[0].target_misses ||
+              row.next_at !== before[0].next_at
+            ) {
               stop = true;
               break;
             }
@@ -304,10 +273,11 @@ test('target missed by exact read and latest stays durable until visible after r
     first.requests.map((r) => r.maxMid),
     ['21', '0'],
   );
-  const queued = () => poolOf(db).query('select id, attempts,next_at,payload from webim_inbox');
+  const queued = () => poolOf(db).query('select id, attempts,target_misses,next_at,payload from webim_inbox');
   const [pending] = (await queued()).rows;
   assert.deepEqual(JSON.parse(pending?.payload ?? 'null'), hint);
-  assert.equal(pending.attempts, 1);
+  assert.equal(pending.attempts, 0);
+  assert.equal(pending.target_misses, 1);
   assert.deepEqual(
     (await poolOf(db).query('select message_id,content from messages order by message_id')).rows,
     [
@@ -323,7 +293,7 @@ test('target missed by exact read and latest stays durable until visible after r
   await poolOf(db).query('update webim_inbox set next_at=1');
   // After many misses the target remains scheduled, with no latest-page
   // refresh or work before its durable backoff expires.
-  await poolOf(db).query('update webim_inbox set attempts=11');
+  await poolOf(db).query('update webim_inbox set target_misses=11');
   const late = new ScriptedWeiboGateway([{ messages: [original('19')] }]);
   await drain(resumed, late);
   assert.deepEqual(
@@ -489,7 +459,7 @@ test('0084 consumed and leased notice slots recover on upgrade, including alread
   });
   // Insert the legacy rows using the 0084 column set.
   await pool.query("insert into groups(account_id,group_id,name,updated_at) values('fixture','7','Group',1)");
-  const originRule = await monitorRule(old);
+  const originRule = await monitorRule(old, 'origin_keyword', ['42'], [...INGEST_SOURCES]);
   await monitorRule(old, '撤回', []);
   const consume = matcherPass(t, old);
   const bad = {

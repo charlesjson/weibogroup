@@ -111,7 +111,11 @@ export async function createTestDatabase(
 }
 
 /** Build an actual older schema to exercise its forward migration with data. */
-export async function createTestDatabaseThrough(lastMigration: number): Promise<ChatDatabase> {
+async function withTestMigrationHistory<T>(
+  lastMigration: number,
+  historical0085: boolean,
+  run: (dir: string) => Promise<T>,
+): Promise<T> {
   const dir = mkdtempSync(join(tmpdir(), 'collector-migrations-'));
   try {
     const journal = JSON.parse(readFileSync('drizzle-pg/meta/_journal.json', 'utf8')) as {
@@ -121,11 +125,34 @@ export async function createTestDatabaseThrough(lastMigration: number): Promise<
     mkdirSync(join(dir, 'meta'));
     writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify(journal));
     for (const entry of journal.entries)
-      symlinkSync(resolve('drizzle-pg', entry.tag + '.sql'), join(dir, entry.tag + '.sql'));
-    return await createTestDatabase({ poolMax: 3, migrationsFolder: dir });
+      symlinkSync(
+        historical0085 && entry.idx === 85
+          ? resolve('src/testing/fixtures/0085_webim_delivery_c0fd9d9.sql')
+          : resolve('drizzle-pg', entry.tag + '.sql'),
+        join(dir, entry.tag + '.sql'),
+      );
+    return await run(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+export function createTestDatabaseThrough(
+  lastMigration: number,
+  historical0085 = false,
+): Promise<ChatDatabase> {
+  return withTestMigrationHistory(lastMigration, historical0085, (dir) =>
+    createTestDatabase({ poolMax: 3, migrationsFolder: dir }),
+  );
+}
+export async function migrateTestDatabaseThrough(
+  pool: Pool,
+  lastMigration: number,
+  historical0085 = false,
+): Promise<void> {
+  await withTestMigrationHistory(lastMigration, historical0085, async (dir) => {
+    await migrate(drizzle(pool), { migrationsFolder: dir, migrationsSchema: await getCurrentSchema(pool) });
+  });
 }
 
 export async function createTestNotificationChannel(

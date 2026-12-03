@@ -94,9 +94,23 @@ func clean(values []string) []string {
 	return out
 }
 
+// A legacy original without provenance can only satisfy a rule that allows
+// every selectable source. Empty or partial allow-lists remain restrictive.
+func allowsSource(sources []string, source string) bool {
+	if source != "unknown" {
+		return slices.Contains(sources, source)
+	}
+	for _, s := range []string{"realtime", "latest-poll", "startup", "catchup", "backfill", "manual-history", "viewer-sync", "viewer-older"} {
+		if !slices.Contains(sources, s) {
+			return false
+		}
+	}
+	return true
+}
+
 // nil means no match. An empty slice is a successful sender-only match.
 func (r rule) match(e event, p payload, regex *regexEngine) []string {
-	if !slices.Contains(r.IngestSources, e.Source) || len(r.SourceAccounts) > 0 && !slices.Contains(r.SourceAccounts, e.Account) || len(r.SourceGroups) > 0 && !slices.Contains(r.SourceGroups, e.Group) {
+	if !allowsSource(r.IngestSources, e.Source) || len(r.SourceAccounts) > 0 && !slices.Contains(r.SourceAccounts, e.Account) || len(r.SourceGroups) > 0 && !slices.Contains(r.SourceGroups, e.Group) {
 		return nil
 	}
 	bySender := len(r.SourceSenderUids)+len(r.SourceSenderNames) > 0

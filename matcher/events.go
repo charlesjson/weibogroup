@@ -94,6 +94,14 @@ func (w *worker) tick(ctx context.Context) error {
 
 func (w *worker) process(ctx context.Context, c claim) error {
 	return w.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Match ingestion's lock order (message before outbox) and revalidate
+		// deletion through the same transaction as the destination insert.
+		var visibility struct{ IsDeleted int }
+		if err := tx.Table("messages AS m").Select("m.is_deleted").
+			Joins("JOIN alert_events a USING(account_id,group_id,message_id)").Where("a.id=?", c.ID).
+			Clauses(clause.Locking{Strength: "SHARE", Table: clause.Table{Name: "m"}}).Limit(1).Find(&visibility).Error; err != nil {
+			return err
+		}
 		var row struct {
 			ID          int     `gorm:"column:id"`
 			AccountID   string  `gorm:"column:account_id"`
@@ -122,6 +130,10 @@ func (w *worker) process(ctx context.Context, c claim) error {
 		}
 		if row.OwnerUserID != nil {
 			e.Owner = *row.OwnerUserID
+		}
+		if visibility.IsDeleted != 0 {
+			return tx.Model(&models.AlertEvent{}).Where("id=?", c.ID).
+				Updates(map[string]any{"status": "suppressed-deleted", "claimed_at": nil, "processed_at": models.NowEpochExpr()}).Error
 		}
 		p := parsePayload(row.PayloadJSON)
 		var reason string

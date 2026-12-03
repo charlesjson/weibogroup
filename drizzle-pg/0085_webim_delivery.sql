@@ -43,24 +43,6 @@ FROM messages m WHERE (a.account_id,a.group_id,a.message_id)=(m.account_id,m.gro
       AND (a.payload_json::json->>'content') ~* '(撤回.{0,20}消息|\mrecall(ed)?\M)'
       AND (a.payload_json::json->>'content') IS DISTINCT FROM m.content
       ELSE false END));
---> statement-breakpoint
--- Revoke undelivered work from the erroneous match and release its unique
--- destination slot. Keep the superseded job and any external delivery history.
-UPDATE push_jobs j SET status='cancelled',claim_token=NULL,alert_event_id=NULL,rule_hit_ids='{}',
-  last_error='Superseded recall placeholder event ' || a.id,updated_at=extract(epoch from now())::int
-FROM alert_events a WHERE a.status='awaiting-original' AND j.alert_event_id=a.id
-  AND j.status IN ('queued','failed','sending');
---> statement-breakpoint
--- Re-evaluate hits from the notice; retain those referenced by a delivery
--- that already crossed the send boundary.
-DELETE FROM rule_hits h USING alert_events a
-WHERE a.status='awaiting-original'
-  AND (h.account_id,h.group_id,h.message_id)=(a.account_id,a.group_id,a.message_id)
-  AND NOT EXISTS(SELECT 1 FROM push_jobs j WHERE j.alert_event_id=a.id AND h.id=ANY(j.rule_hit_ids));
---> statement-breakpoint
-UPDATE alert_events a SET status='pending',source=m.source,
-  payload_json=json_build_object('content',m.content,'senderUid',m.sender_uid,
-    'senderName',coalesce(m.sender_name,m.sender_uid),'messageTime',m.message_time,'groupName',g.name)::text
-FROM messages m JOIN groups g USING(account_id,group_id)
-WHERE a.status='awaiting-original' AND m.recall_placeholder=0
-  AND (a.account_id,a.group_id,a.message_id)=(m.account_id,m.group_id,m.message_id);
+-- 0086 consumes these fenced slots. Leave the original delivery states and
+-- failure evidence intact until it can classify each destination. Databases
+-- which already ran the c0fd9d9 version of 0085 are handled there as well.
