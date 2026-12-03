@@ -213,9 +213,7 @@ const jobFields = `
  j.request_count "requestCount",j.requested_pages "requestedPages",
  j.interval_seconds "intervalSeconds",j.duration_seconds "durationSeconds",
  j.fetched_count "fetchedCount",j.saved_count "savedCount",j.exhausted<>0 exhausted,
- j.cursor_mid "cursorMid",j.target_mid "targetMid",j.session_id "sessionId",
- j.payload_json "payloadJson",j.error,j.lease_owner "leaseOwner",
- j.lease_expires_at "leaseExpiresAt",j.claim_generation "claimGeneration",
+ j.cursor_mid "cursorMid",j.target_mid "targetMid",
  j.next_run_at "nextRunAt",j.attempts,j.pages_done "pagesDone",
  j.completion_reason "completionReason",j.paused_at "pausedAt",j.retry_of_job_id "retryOfJobId",
  j.created_at "createdAt",j.started_at "startedAt",j.finished_at "finishedAt",
@@ -225,7 +223,11 @@ func (s *Server) history(r *request) (any, error) {
 	fields := jobFields
 	external := strings.HasPrefix(r.URL.Path, "/api/v1/")
 	if external {
-		fields = strings.Replace(fields, `j.session_id "sessionId",j.payload_json "payloadJson",j.error,j.lease_owner "leaseOwner",j.lease_expires_at "leaseExpiresAt",j.claim_generation "claimGeneration"`, `case when j.completion_reason='source-exhausted' then 'HISTORY_SOURCE_EXHAUSTED' when j.status='failed' then 'HISTORY_JOB_FAILED' end "errorCode"`, 1)
+		fields += `,case when j.completion_reason='source-exhausted' then 'HISTORY_SOURCE_EXHAUSTED'
+         when j.status='failed' then 'HISTORY_JOB_FAILED' end "errorCode"`
+	} else {
+		fields += `,j.session_id "sessionId",j.payload_json "payloadJson",j.error,
+        j.lease_owner "leaseOwner",j.lease_expires_at "leaseExpiresAt",j.claim_generation "claimGeneration"`
 	}
 	base := "select " + fields + " from history_jobs j join accounts a on a.account_id=j.account_id where a.owner_user_id=$1"
 	args := []any{r.owner}

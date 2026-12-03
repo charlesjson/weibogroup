@@ -253,12 +253,11 @@ func (s *Server) messages(r *request) (any, error) {
 	}
 	if cursor := get("cursor"); cursor != "" {
 		e, p, ok := unpack(cursor)
-		_, hasRank := p["relevance"]
-		_, scoreOK := p["relevance"].(float64)
-		sm, hasMode := p["searchMode"]
-		emb, hasModel := p["embeddingModel"]
+		sm := p["searchMode"]
+		emb := p["embeddingModel"]
 		semantic := sm == "semantic" || sm == "hybrid"
-		if !ok || !(e.Version == 2 && e.Filter == key || e.Version == 1 && e.Filter == filter(f.from, f.to)) || !cursorInt(p["messageTime"]) || txt(p["messageId"]) == "" || txt(p["accountId"]) == "" || txt(p["groupId"]) == "" || rank && !scoreOK || !rank && (hasRank || hasMode || hasModel) || hasMode && sm != "lexical" && !semantic || semantic && txt(emb) == "" || !semantic && hasModel {
+		matchesFilter := e.Version == 2 && e.Filter == key || e.Version == 1 && e.Filter == filter(f.from, f.to)
+		if !ok || !matchesFilter || !validPosition(p, rank) {
 			return nil, apiError{400, "INVALID_CURSOR", "cursor is not a valid message-page cursor"}
 		}
 		if mode != "lexical" && sm == "lexical" {
@@ -327,4 +326,23 @@ func (s *Server) messages(r *request) (any, error) {
 		}
 	}
 	return object{"messages": removeScore(rows), "nextCursor": next, "search": execution, "pagination": object{"complete": next == nil, "pagesFetched": 1, "returnedMessageCount": len(rows), "truncated": false}}, nil
+}
+
+func validPosition(p object, ranked bool) bool {
+	if !cursorInt(p["messageTime"]) || txt(p["messageId"]) == "" || txt(p["accountId"]) == "" || txt(p["groupId"]) == "" {
+		return false
+	}
+	score, hasScore := p["relevance"]
+	mode, hasMode := p["searchMode"]
+	model, hasModel := p["embeddingModel"]
+	if !ranked {
+		return !hasScore && !hasMode && !hasModel
+	}
+	if _, ok := score.(float64); !ok {
+		return false
+	}
+	if !hasMode || mode == "lexical" {
+		return !hasModel
+	}
+	return (mode == "semantic" || mode == "hybrid") && txt(model) != ""
 }
