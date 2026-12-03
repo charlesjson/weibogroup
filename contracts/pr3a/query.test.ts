@@ -69,7 +69,9 @@ test(
     const dir = sandbox(t, 'pr3a-query-'),
       release = oldTree(dir),
       seed = await database(t);
-    const setup = await start(t, 'ts', dir, release, seed.url, await freePort());
+    // The signer gets a fresh, supported in-process limiter per fixture. The
+    // actual side-by-side readers still use the dedicated Redis instance.
+    const setup = await start(t, 'ts', dir, release, seed.url, await freePort(), [], { redisUrl: false });
     const own = await issue(setup.base, 'reader'),
       foreign = await issue(setup.base, 'second-reader');
     const read = await own.token(['api:read']),
@@ -394,6 +396,8 @@ test(
             '/messages/window' + group + '&beforeMessageId=' + mids[3],
             '/messages/window' + group + '&afterMessageId=' + mids[1],
             '/messages/window' + group + '&afterMessageTime=1700000000&afterMessageId=' + mids[3],
+            '/messages/window' + group + '&afterMessageId=deleted',
+            '/messages/window' + group + '&afterMessageTime=0&afterMessageId=deleted',
             '/messages/context' + group + '&messageId=' + mids[2] + '&before=1&after=1&raw=1',
           ])
             await pair('/api/v1' + p, read);
