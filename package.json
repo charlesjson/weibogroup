@@ -36,6 +36,7 @@
     "test": "env -u NODE -u npm_node_execpath node --import tsx --test --test-concurrency=1 --test-reporter=spec \"src/**/*.test.ts\"",
     "build:viewer:go": "vite build && node --import tsx scripts/build-viewer-docs.cjs && go build -trimpath -o dist/bin/weibogroup-viewer ./cmd/weibogroup-viewer",
     "test:pr3a:plans": "node --import tsx --test contracts/pr3a/performance/plans.test.ts",
+    "test:pr3b": "npm run build:viewer:go && node --import tsx --test --test-concurrency=1 \"contracts/pr3b/*.test.ts\"",
     "test:pr3a": "npm run build:viewer:go && node --import tsx --test --test-concurrency=1 \"contracts/pr3a/*.test.ts\"",
     "test:pr2": "node --import tsx --test --test-concurrency=1 \"contracts/pr2/*.test.ts\"",
     "test:contracts": "node --import tsx --test --test-concurrency=1 \"contracts/*.test.ts\"",

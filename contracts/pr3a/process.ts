@@ -19,8 +19,14 @@ export function oldTree(dir: string) {
   symlinkSync(resolve('public'), join(root, 'public'));
   return root;
 }
-export function launch(kind: 'ts' | 'go', file: string, root: string, args: string[] = []) {
-  const env = { WEIBO_CHAT_CONFIG: file, WEIBOGROUP_EDITION: 'standalone', LOG_LEVEL: 'info' };
+export function launch(
+  kind: 'ts' | 'go',
+  file: string,
+  root: string,
+  args: string[] = [],
+  extraEnv: NodeJS.ProcessEnv = {},
+) {
+  const env = { WEIBO_CHAT_CONFIG: file, WEIBOGROUP_EDITION: 'standalone', LOG_LEVEL: 'info', ...extraEnv };
   if (kind === 'ts')
     return child(
       process.execPath,
@@ -44,6 +50,7 @@ export async function start(
   port: number,
   args: string[] = [],
   extraConfig: Record<string, unknown> = {},
+  extraEnv: NodeJS.ProcessEnv = {},
 ) {
   const file = join(dir, kind + '-' + port + '.json');
   writeFileSync(
@@ -58,7 +65,7 @@ export async function start(
       ...extraConfig,
     }),
   );
-  const p = launch(kind, file, root, args);
+  const p = launch(kind, file, root, args, extraEnv);
   const stop = async () => {
     if (p.proc.exitCode === null && p.proc.signalCode === null) p.proc.kill('SIGTERM');
     const res = await p.done;
