@@ -1,0 +1,171 @@
+{
+  "exchanges": [
+    {
+      "method": "GET",
+      "path": "/health",
+      "status": 200,
+      "type": "application/json",
+      "body": {
+        "ok": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/health",
+      "status": 405,
+      "type": "text/plain; charset=utf-8",
+      "body": "Method Not Allowed\n"
+    },
+    {
+      "method": "GET",
+      "path": "/semantic/status",
+      "status": 200,
+      "type": "application/json",
+      "body": {
+        "enabled": false,
+        "configured": false,
+        "model": "text-embedding-3-small",
+        "dimensions": 1536,
+        "lastRunAt": null,
+        "lastIndexedCount": 0,
+        "lastError": null
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/semantic/run",
+      "status": 200,
+      "type": "application/json",
+      "body": {
+        "indexed": 0,
+        "status": {
+          "enabled": false,
+          "configured": false,
+          "model": "text-embedding-3-small",
+          "dimensions": 1536,
+          "lastRunAt": null,
+          "lastIndexedCount": 0,
+          "lastError": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/semantic/reset",
+      "status": 200,
+      "type": "application/json",
+      "body": {
+        "reset": 0,
+        "status": {
+          "enabled": false,
+          "configured": false,
+          "model": "text-embedding-3-small",
+          "dimensions": 1536,
+          "lastRunAt": null,
+          "lastIndexedCount": 0,
+          "lastError": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/exports/messages",
+      "status": 400,
+      "type": "application/json",
+      "body": {
+        "error": "invalid request body"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/exports/user",
+      "status": 500,
+      "type": "application/json",
+      "body": {
+        "error": "ownerUserId, accountId, groupId, and senderUid are required"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/missing",
+      "status": 404,
+      "type": "text/plain; charset=utf-8",
+      "body": "404 page not found\n"
+    }
+  ],
+  "files": {
+    "csv": {
+      "metadata": {
+        "rowCount": 1,
+        "truncated": false,
+        "limit": 100000
+      },
+      "contents": "﻿Message ID,Time,Sender UID,Sender name,Message type,Content\n9007199254740993,2023-11-14 22:13:20,7,,user_message,\"'=formula, sample\"\n"
+    },
+    "json": {
+      "metadata": {
+        "rowCount": 1,
+        "truncated": false,
+        "limit": 100000
+      },
+      "contents": "[{\"messageId\":\"9007199254740993\",\"messageTime\":1700000000,\"senderUid\":\"7\",\"senderName\":null,\"content\":\"=formula, sample\",\"messageKind\":\"user_message\"}]"
+    },
+    "xlsx": {
+      "metadata": {
+        "rowCount": 1,
+        "truncated": false,
+        "limit": 100000
+      },
+      "contents": {
+        "sheets": [
+          "Messages"
+        ],
+        "rows": [
+          [
+            "Message ID",
+            "Time",
+            "Sender UID",
+            "Sender name",
+            "Message type",
+            "Content"
+          ],
+          [
+            "9007199254740993",
+            "2023-11-14 22:13:20",
+            "7",
+            "",
+            "user_message",
+            "=formula, sample"
+          ]
+        ]
+      }
+    },
+    "zip": {
+      "metadata": {
+        "rowCount": 1,
+        "truncated": false,
+        "limit": 100000,
+        "assets": {
+          "total": 0,
+          "downloaded": 0,
+          "failed": 0,
+          "skipped": 0
+        }
+      },
+      "contents": {
+        "members": [
+          "archive.md"
+        ],
+        "markdown": "# Messages by Seven\n\n- Sender: Seven (UID: 7)\n- Account: own\n- Group: Archive\n- Date range: All time\n- Messages: 1\n\n## 2023-11-14\n\n#### 2023-11-14 22:13:20 · `9007199254740993`\n\n```\n=formula, sample\n```\n\n"
+      }
+    },
+    "foreign": {
+      "metadata": {
+        "rowCount": 0,
+        "truncated": false,
+        "limit": 100000
+      },
+      "contents": "[]"
+    }
+  }
+}

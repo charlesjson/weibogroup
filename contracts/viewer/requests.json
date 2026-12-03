@@ -1,0 +1,16 @@
+[
+  {"method": "GET", "url": "/api/ui/accounts", "credential": "session"},
+  {"method": "GET", "url": "/api/v1/accounts", "credential": "read"},
+  {"method": "GET", "url": "/api/ui/messages?accountId=other&groupId=shared", "credential": "session"},
+  {"method": "GET", "url": "/api/v1/messages?accountId=own&groupId=shared&limit=1", "credential": "read"},
+  {"method": "GET", "url": "/api/v1/messages?accountId=own&groupId=shared&limit=1&cursor=eyJ2ZXJzaW9uIjoyLCJwb3NpdGlvbiI6eyJtZXNzYWdlVGltZSI6MTcwMDAwMDAwMCwibWVzc2FnZUlkIjoiOTAwNzE5OTI1NDc0MDk5MyIsImFjY291bnRJZCI6Im93biIsImdyb3VwSWQiOiJzaGFyZWQifSwiZmlsdGVyS2V5IjoiW1wib3duXCIsXCJzaGFyZWRcIixudWxsLG51bGwsbnVsbCxudWxsLFwiZGVzY1wiXSJ9", "credential": "read"},
+  {"method": "GET", "url": "/api/v1/messages?accountId=own&groupId=shared&limit=1&cursor=invalid", "credential": "read"},
+  {"method": "GET", "url": "/api/v1/messages/window?accountId=own&groupId=shared&afterMessageId=9007199254740993", "credential": "read"},
+  {"method": "POST", "url": "/api/v1/messages/batch", "credential": "read", "payload": {"keys": [{"accountId": "other", "groupId": "shared", "messageId": "9007199254740992"}]}},
+  {"method": "POST", "url": "/api/v1/accounts/own/groups/shared/messages", "credential": "read", "payload": {"content": "denied"}},
+  {"method": "GET", "url": "/api/v1/accounts", "credential": "session"},
+  {"method": "GET", "url": "/api/ui/accounts", "credential": "read"},
+  {"method": "GET", "url": "/admin", "credential": "anonymous"},
+  {"method": "GET", "url": "/api/v1/exports/10000000-0000-4000-8000-000000000001/download", "credential": "read"},
+  {"method": "GET", "url": "/api/admin/export/jobs/10000000-0000-4000-8000-000000000001/download", "credential": "foreign"}
+]

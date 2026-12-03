@@ -34,6 +34,7 @@
     "preanalysis-worker": "go build -trimpath -o dist/bin/weibogroup-analysis-worker ./analysisworker",
     "analysis-worker": "./dist/bin/weibogroup-analysis-worker",
     "test": "env -u NODE -u npm_node_execpath node --import tsx --test --test-concurrency=1 --test-reporter=spec \"src/**/*.test.ts\"",
+    "test:contracts": "node --import tsx --test --test-concurrency=1 \"contracts/*.test.ts\"",
     "test:frontend": "playwright test",
     "typecheck": "tsc --noEmit && tsc -p frontend/tsconfig.json --noEmit && tsc -p frontend/e2e/tsconfig.json --noEmit",
     "viewer": "tsx src/app/viewer.ts",

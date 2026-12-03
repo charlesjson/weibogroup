@@ -1,0 +1,47 @@
+{
+  "tail": [
+    {
+      "hash": "787816c4460ca2dee34bb9a9ed1897075919ea0ad3951ba0ae95bf0817e6f6a8",
+      "created_at": "1796218278079"
+    },
+    {
+      "hash": "68c529475af2b1faff3c6fc0c7130271e2c9bfbd2ec4ec9efb2a44ae95b1a84a",
+      "created_at": "1796224540779"
+    },
+    {
+      "hash": "8b82fe029fc362fe8d3939a535391fc09e896ae73411bcc1146022bd36e87eac",
+      "created_at": "1796227082858"
+    },
+    {
+      "hash": "d44f9df8edd2ebabeac569a5312c9b71b4311d68c079d5b95742a5a868a9e49f",
+      "created_at": "1796275792202"
+    },
+    {
+      "hash": "6cf19fd816abd1fd63abbb0f5e4458f6b1b0918498ccd4bb7e91b0efea704b00",
+      "created_at": "1796280696493"
+    },
+    {
+      "hash": "fe611e53ed925253c8eb743be7c30dd8d51b5787e21d94bf1c5a26042be9cead",
+      "created_at": "1796285164340"
+    }
+  ],
+  "account": [
+    {
+      "account_id": "alias",
+      "owner_user_id": "legacy-owner",
+      "uid": "91001",
+      "profile_dir": "/fixture",
+      "cookies_json": "[{\"name\":\"fixture\",\"value\":\"local\"}]",
+      "session_generation": 0
+    }
+  ],
+  "messages": [
+    {
+      "account_id": "alias",
+      "group_id": "7",
+      "message_id": "9007199254740993",
+      "message_time": 1700000000,
+      "content": "original"
+    }
+  ]
+}

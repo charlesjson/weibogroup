@@ -1,8 +1,6 @@
 import { join } from 'node:path';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
-import fastifySwagger from '@fastify/swagger';
-import fastifySwaggerUi from '@fastify/swagger-ui';
 import fastifyWebsocket from '@fastify/websocket';
 import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
@@ -13,7 +11,7 @@ import { registerStaticRoutes } from '../viewer/routes/static.js';
 import type { ViewerContext } from '../viewer/context.js';
 import { createRealtimeBroadcaster } from '../viewer/ws/realtime.js';
 import { registerRealtimeRoutes } from '../viewer/ws/routes.js';
-import { createOpenApiOptions } from '../viewer/openapi.js';
+import { registerViewerDocumentation } from '../viewer/openapi.js';
 import { connectionLogTarget, databaseLogTarget } from '../utils/connection-string.js';
 import { SemanticSearchService } from '../semantic-search/service.js';
 import { createAuthRateLimiter } from '../auth/rate-limiter.js';
@@ -96,11 +94,7 @@ export async function startViewer(): Promise<void> {
 
   // OpenAPI must be registered before the route modules so the external
   // /api/v1 contract is captured from its JSON schemas. UI lives at /api/docs.
-  await app.register(fastifySwagger, createOpenApiOptions());
-  await app.register(fastifySwaggerUi, {
-    routePrefix: '/api/docs',
-    uiConfig: { docExpansion: 'list', deepLinking: true },
-  });
+  await registerViewerDocumentation(app);
 
   await app.register(fastifyWebsocket, { options: { maxPayload: 4096 } });
   // Page authentication must be installed before @fastify/static registers

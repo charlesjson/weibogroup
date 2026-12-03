@@ -1,5 +1,6 @@
-import type fastifySwagger = require('@fastify/swagger');
-import type { FastifySchema } from 'fastify';
+import fastifySwagger = require('@fastify/swagger');
+import fastifySwaggerUi from '@fastify/swagger-ui';
+import type { FastifySchema, FastifyInstance } from 'fastify';
 import { apiErrorSchema, type AiRouteContract } from './contracts/common.js';
 import { aiV1Contracts } from './contracts/v1/routes.js';
 import { isRecord } from '../utils/helpers.js';
@@ -169,4 +170,12 @@ export function createOpenApiOptions(): fastifySwagger.FastifyDynamicSwaggerOpti
       return documentObject.swaggerObject;
     },
   };
+}
+
+export async function registerViewerDocumentation(app: FastifyInstance): Promise<void> {
+  await app.register(fastifySwagger, createOpenApiOptions());
+  await app.register(fastifySwaggerUi, {
+    routePrefix: '/api/docs',
+    uiConfig: { docExpansion: 'list', deepLinking: true },
+  });
 }
