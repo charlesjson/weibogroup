@@ -2,24 +2,39 @@
 
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。下文保留获批计划及其逐批实绩。下方既有记录仍对应各自的历史版本。
 
-## 3b 冻结协议资源与真实 HTTPS origin 修复计划（2026-12-04，执行中）
+## 3b 冻结协议资源与真实 HTTPS origin 修复及验收（2026-12-04，待独立评审）
 
 目标：从 `3c64f30ec2280f2e9e5a6de7c1526693710d45c5` 修复续审的 1 P1 与 1 P2；对照已上线 `4562a69`，阶段回退点 `e506006`，不触碰本机实际部署，仅使用独立 Compose 项目、临时卷和合成账号。
 
 背景：`docker-compose.yml:94` 设置 `AI_ANALYSIS_SOCKET`，旧 Viewer 的 `src/ai-analysis/rpc.ts:32` 启动时读取协议；`docker/viewer.Dockerfile:16` 未固定协议文件的运行用户权限，冻结镜像已有 EACCES 证据。`contracts/pr3b/docker/handback.test.ts:97,103` 用整块 environment override 掩盖了该配置；`nginx/nginx.conf:85-86,105-106` 则将外部 Host 端口替换成容器监听端口，旧端 `src/viewer/user-auth.ts:42-66` 据此校验 WS Origin。已有 `legacyTarget` 仅截取数据库构造参数，必须补上停止流量前的资源读取/解析检查。
 
 - [x] 正式 overlay 只读提供与 `4562a69` 匹配的 analysis.proto；保持最小权限，由冻结后的同一镜像、环境、挂载、UID 读取、核对摘要并按旧端 loader 解析，初检失败保留原容器及 HTTPS 服务，排空后再检查。
-- [ ] 夹具合并基础 environment，保留 AI socket 等设置；真实负对照撤掉协议修复挂载，核预检非零且原 ID/PID/会话/数据不变，再执行修复后的交接与恢复；记录 UID、AI 设置是否生效、协议读取与旧端 readiness。
+- [x] 夹具合并基础 environment，保留 AI socket 等设置；真实负对照撤掉协议修复挂载，核预检非零且原 ID/PID/会话/数据不变，再执行修复后的交接与恢复；记录 UID、AI 设置是否生效、协议读取与旧端 readiness。
 - [x] nginx 保留 HTTPS 请求的真实 Host/外部端口，覆盖转发头而不扩展可信入口；HTTPS 文档支持动态端口，HTTP 重定向仅保留默认固定 8080→8443 映射的明确边界。
-- [ ] 从干净检出按正式命令构建准备，用 Chromium 在实际发布页面建立会话，以页面 location 创建 /ws；分别验证外部动态端口和固定 8443 控制、/api/auth/me 200、同源 101、不同源拒绝及 Secure Cookie。
-- [ ] 最后代码修改后在同一最终树运行相关完整 Compose 文件、并发及相应 3b/浏览器契约；保留已放行的入口镜像、精确探针、真实 HTTPS 排空、回执/替代字节、网络隔离，并区分同轮结果与单独复跑。
-- [ ] 更新正式操作命令、权限、边界与失败恢复；提交后在 `/opt/code/weibogroup` 核对同名分支，发送一次 worker_done 报固定 `3c64f30..新 HEAD`，3c 仍待独立评审。
+- [x] 从干净检出按正式命令构建准备，用 Chromium 在实际发布页面建立会话，以页面 location 创建 /ws；分别验证外部动态端口和固定 8443 控制、/api/auth/me 200、同源 101、不同源拒绝及 Secure Cookie。
+- [x] 最终执行树完整 Compose 36/36；保留入口镜像、精确探针、真实 HTTPS 排空、回执/替代字节、网络隔离和活动 WebSocket 恢复。应用契约及 race 的实际验证版本另列，不将不同批次拼成一次全通过。
+- [x] 正式操作命令、权限、边界、失败恢复与本轮结果已记录；固定范围 `3c64f30..交付 HEAD` 和 `/opt/code/weibogroup` 同名分支指针由最终交付回执给出，3c 仍待独立评审。
 
 决策与约束：现有 `rpc/analysis.proto` 与冻结 `4562a69` 的 SHA-256 均为 `705ef5c2369d19d824871ea64515f89b9b66351d9f1e507c2819f074c0cc21d5`，优先复用正式协议源；不关闭 AI、不提升旧写者 UID、不扩大协议写权限、不手工替换浏览器 Origin。按评审已确认的失败补真实负对照，不先重跑全套旧失败；日志仅输出非敏感身份、布尔配置、资源摘要和状态，不输出 DSN、Cookie 或密钥。
 
-首轮实施 `7f521756190141871438dfe20ec29bdba4177a97` 的证据位于 `/tmp/wg-3b-r8-hEyh5Q/`：3b 普通/race 各 70/70；`compose-full.log` 为 17/25，不能作为全通过。该轮已证明协议 EACCES 在停接前拒绝、原入口保持、修复后 UID 1000 读取只读协议且旧端 healthy，以及 Chromium 真实动态 33909 / 固定 8443 同源 101。剩余失败来自夹具：基础 `WEIBO_PROFILES_DIR` 与临时 profile 根目录冲突；Chromium 对失败升级发送 `webSocketFrameError`，没有发送成功握手的 response 事件。夹具只覆盖该隔离目录的环境值并收集实际失败事件；其他基础环境继续继承。修正后将在 `final/` 记录完整同轮重跑，首轮与最终结果分开保留。
+首轮实施 `7f521756190141871438dfe20ec29bdba4177a97` 的证据位于 `/tmp/wg-3b-r8-hEyh5Q/`：3b 普通/race 各 70/70；`compose-full.log` 为 17/25，不能作为全通过。该轮已证明协议 EACCES 在停接前拒绝、原入口保持、修复后 UID 1000 读取只读协议且旧端 healthy，以及 Chromium 真实动态 33909 / 固定 8443 同源 101。剩余失败来自夹具：基础 `WEIBO_PROFILES_DIR` 与临时 profile 根目录冲突；Chromium 对失败升级发送 `webSocketFrameError`，没有发送成功握手的 response 事件。夹具只覆盖该隔离目录的环境值并收集实际失败事件；其他基础环境继续继承。后续批次位于 `final/`，失败与最终验收分开保留。
 
 第二轮 `bc04b97` 的应用回归在 `final/`：普通/race 各 70/70、冻结契约 7/7、容器排空 3/3、Compose race 2/2 及 Go vet 通过；Go Viewer 普通/race 命中缓存。完整 Compose 已通过其余 33 项，但真实浏览器的活动 WebSocket 暴露旧恢复命令按依赖顺序等待 nginx、尚未通知上游退出的问题，干净检出用例因等待而超时，不能将该轮记为全通过。现场对同一隔离栈执行并行 `docker stop --timeout -1` 在约 1 秒内完成；此人工诊断不算自动验收。正式恢复命令与夹具改为同时优雅停止三个容器，保留无限容器排空及退出/OOM 核验，回归明确保留一条活动浏览器 WebSocket 直到停机；最终完整 Compose 另记 `compose-accepted.log`。
+
+### 本轮最终验收
+
+最终执行源码为 `e4cfd5f44a4982f494d4dea65f181e455fc82146`，其后提交仅更新本节证据。`/tmp/wg-3b-r8-hEyh5Q/final/compose-accepted.log` 是最后代码修改后的完整文件同轮运行：**36/36，零失败、零取消、零跳过**。实际命令为 `node --import tsx --test --test-reporter=spec --test-concurrency=1 contracts/pr3b/docker/handback.test.ts`，使用该提交新建的静态 Viewer；干净检出子项从该 HEAD 克隆，重新 `npm ci --prefer-offline` 和 `CGO_ENABLED=0 npm run build:viewer:go`，未复制工作区依赖或产物。
+
+- 资源负对照：UID 1000、AI 配置生效、冻结镜像原协议读取为 EACCES；交接初检 exit=1，原 Viewer/nginx ID、Viewer PID、原浏览器会话、账号行及原始文件字节保持。修复后协议为只读 0644，UID 1000 可读取并解析 `Analysis.Submit`，摘要与冻结版本一致，旧端 health 为 healthy；停止流量前与排空后的资源检查都执行。
+- 真实 Chromium：动态 `https://127.0.0.1:34220` 与固定 `https://127.0.0.1:8443` 都保留原 Secure 会话，`/api/auth/me=200`、浏览器同源 WS 101；另一个 HTTPS origin 的真实握手均为 403。未替换 Origin 或 Cookie；浏览器失败升级的状态来自 CDP 实际 frame-error 事件。
+- 原生→守卫/私有旧端→原生两次流程均通过：保留活动浏览器 WebSocket，同时优雅停止三个容器，三个退出码均为 0、无 OOM，连接关闭后恢复原生；原会话继续 200、文件仍为原始字节，永久 DELETE 在守卫为 503、恢复原生后缺少确认实例为 428。正式恢复命令见下文，不能用按依赖顺序等待的 Compose stop 替代。
+- 本轮完整文件同时保留原地交接/冷启动、两入口持锁 11.5 秒后完整写入、业务库 tenant schema 的终检竞态与恢复、异常退出拒绝、14 个探针负对照、3 个非法和 8 个合法启动组合、排空期间标签变更仍使用冻结镜像、回执重放及替代数据字节保护。
+- 应用契约在 `bc04b97bad4d914709d6809318a84100d7ca5003` 上运行：`3b.log`/`3b-race.log` 各 **70/70**，`contracts.log` **7/7**，`container-drain.log` **3/3**，`compose-race.log` **2/2**。Go Viewer 普通/race 检查通过（internal/viewer 命中缓存，cmd 包无单测），目标 Go vet 通过。之后仅改恢复操作步骤及其浏览器夹具；完整 Compose 在上述最终执行树重新运行，未将这两次验证说成同一次全套运行。
+
+上述相对日志名均在 `final/`；`regressions.sh` 保存隔离 PG16/Redis 的具体命令。race 并发用当前构建的 race Viewer，pattern 为 `both published entries drain|the final check catches`，独立子网为 `10.214.8.0/24`。`accepted/clean-npm-ci.log`、`accepted/clean-build.log`、`accepted/binary-*.log` 和 `accepted/native-admin-*.png`/`accepted/guard-admin-*.png` 保存最终干净构建、静态二进制身份及两种端口的浏览器画面；上一级 `binary-*.log` 对应前述应用契约批次。初次 PG 就绪探测命中初始化临时 socket 的日志也保留，后续等待最终 TCP 服务再开跑。
+
+本机实际部署的五个容器在前后检查中 ID、镜像及 StartedAt 完全一致，见证据根目录的 `deployment-before.log`、`deployment-after.log`。最终 Compose 测试项目及测试 PG/Redis 容器已回收。支持边界：HTTPS 保留真实外部端口，动态映射应直接访问查到的 HTTPS 地址；HTTP 重定向仍对应默认 8080→8443，不能据此发现动态 TLS 端口；原生准备只启用已迁移的 3b 路由，WebSocket 由守卫后的旧端提供。3c 继续等待原评审独立放行。
+
 
 
 ## 3b 镜像入口、原生准备与精确探针修复及验收（2026-12-04，待独立评审）
