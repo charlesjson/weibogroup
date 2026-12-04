@@ -1,5 +1,30 @@
 # Go Viewer 3c：入口、验证与切回
 
+## 原评审八项修复（从 b44598f 接续）
+
+本节覆盖初版说明中相应旧行为。修复 base 为 `b44598fbf39e418c2b70c4ccdd34ae5b5df9e207`，行为对照仍是 `4562a69811a357ccfaeed47022d85ceba522f381`，整批应用回退点仍是 `334a6b04846fd13d7e1b17481ac71401f06cd361`。本轮实现树和最终实绩在 task.md 记录，证据为 `/tmp/wg-3c-r1/`。 完整普通/race 契约在 `5f2fbe5` 固定二进制各 18/18；最终实现 `b1f83d6da0ddb8addc129bed93fa028ccf01aaf1` 仅将正则改为直接构造，相关普通/race 对照各 3/3、目标 Go 普通/race/vet 通过。PR2 storage 5/5、PR3a ports 20/20、E2E 40/40。配置入口矩阵超过原父时限，保留失败并用不修改断言/超时的 CLI 尾部补跑覆盖全部 39 场景，详情见 task.md 和 coverage JSON，不声称单轮全文件通过。
+
+1. **不能让第一次带键发送进入无幂等协议的旧写者。** 公开代理先用与 ReverseProxy 相同的 `SetURL` 计算实际转发地址，再判断普通发送路由（包括上游 base path）。所有转发到旧端的带键发送均明确返回 `503 LEGACY_KEYED_SEND_UNAVAILABLE` / `X-Send-State: not-accepted`，不要求回执表已有该键；既无回执，也无上游调用。前端将此情况标为可重试的未受理失败。真实浏览器覆盖 legacy → 同键重试 → 混合模式重启 → 原生 Go 同键成功一次 → 新键的新消息；原有无键旧协议不因此获得幂等保证。
+2. **八个 token 入口补齐。** `GET /api/v1/notification-targets`；`GET/POST /api/v1/monitor-rules`；`GET/PATCH/DELETE /api/v1/monitor-rules/{id}`；`GET .../{id}/hits`、`GET .../{id}/push-jobs` 均原生。保留 api:read/api:write、属主 404、分页、201 创建、字段白名单和已有删除/FK结果。详情和分页不泄露 owner/createdBy、原始投递体、错误或 claim token。外部严格规则验证使用固定版本的纯 Go [Goja RegExp 构造器](https://github.com/dop251/goja)，只传入模式值、仅编译不执行匹配，保留 Go 1.25 和无 Node 原生运行边界；测试包含 lookbehind 和 Unicode 分隔符。当前清单为 **55 个 method/path**，测试移开旧上游逐个确认归属。
+3. **明确零外发的本地失败不留下 unknown。** Cookie 前置检查在持久受理之前；已受理后但尚未开始任何提供方请求的本地失败记为 `not-sent`。同键、同载荷可用条件更新重新受理，且不进入 handoff 的未结算门槛；任何可能已到达提供方的失败仍保持 unknown。验证缺 Cookie 时计数和未结算回执均为零，补齐后同键只成功一次。
+4. **成功回执先于账号当前状态重放。** 先校验请求方身份/范围、键、操作和载荷摘要，读取其自己的成功回执；账号归档后仍返回原响应，既不读新 Cookie，也不外发。不同载荷 409、他人 404；新键发送仍检查账号当前归档状态。
+5. **恢复 collector 的外部请求预算。** 每次真正调用提供方前，按账号 `config_id || account_id` 原 worker key 原子增加 `external_requests_pending`，涵盖握手、文本、上传预检、图片、每个 MP4 分片和撤回；重放和本地未受理不增加。真实回环次数与 PG 累计逐项相符；固定旧 collector repo 消费计数后交原 governor，验证 requestsLastMin、预算等待和第二次消费为零。
+6. **导出进度增加持久跨进程接口，不迁移执行。** TS `ExportJobs` 在原子写入原 metadata 时保存有界 `realtimeTransitions`，提交后才更新内存轨迹和广播，公开 DTO 不含该字段。原生 `jobs=1` 从共享 metadata 读取已提交 queued/running/ready，按属主及当前账号归属过滤；重连只回放当前状态，旧端清理后不再发送。默认目录同旧服务的 `data/exports`，不同 cwd 使用 `-legacy-export-dir` 指向同一个可信共享目录。完整阶段轨迹要求 TS writer 带本轮这一个持久化适配；未经适配的 4562a69 或历史无轨迹文件只能提供当前状态，不能凭空补历史阶段。测试先以冻结旧端取得真实 CSV/WS 对照，再只为同一旧执行器安装该适配，通过混合入口创建 CSV，核字节、两边帧、双属主、重连和过期清理。Go 不领取或执行导出任务，3d 仍负责执行迁移。
+7. **共享缓存写入协议。** 原生读取仍以 PG 为准；刷新/永久化写入先失效原 Redis `proxy_cache:<account>:<url>`，再提交 PG，再写兼容 `{ct,d,p}` 与一小时 TTL。PG 保留永久头像标志。配置共享 Redis 时，不能先失效旧 L1 的写入返回 503 且不改 PG，不能声称刷新成功；Redis 不可用时这一写入可用性边界是明确的。验证旧端缓存红图 → Go 刷新蓝图 → 重启旧端仍读蓝图，另一账号仍读红图，源站总调用三次，PG/Redis 字节均匹配。
+8. **0090 断言补齐，不改旧账本。** PR2 storage/config-entry/worker-startup/migrate-signal 和 PR3a ports 更新实际总数为 91。仍独立核前 89 条原冻结摘要和时间，再核第 90 条 0089 的固定哈希/时间，最后单独核第 91 条 0090；没有改历史 SQL 或扩大冻结前缀来掩盖变更。PR2 storage 与 PR3a ports 分别独立执行，并覆盖并发/重复开库和旧端接回。
+
+未来归属明确保留：渠道凭据、白名单、授权码、通知统计/诊断归 Viewer 通知管理补充切片，read-post 归 Viewer 引用读取补充切片，须在退役 TS 前另行排期验收；不由 3d 导出/AI 执行迁移隐式接管，也不计入本批原生清单。
+
+配置矩阵尾部复跑可按已通过名单构造 `--test-skip-pattern`：本轮排除的 26 个场景保存在 `/tmp/wg-3c-r1/config-entry-excluded.json`，对应普通 Node CLI 筛选，不改变测试实现。根 typecheck 仍只有已独立确认的三处 3b ES2023 lib 诊断；兼容 lib 和两份前端 tsconfig 通过。
+
+复跑新增回归：`contracts/pr3c/review-send.test.ts`、`monitor.test.ts`、`cache-handoff.test.ts`、`export-progress.test.ts` 和扩充后的 `media.test.ts`；完整 3c 命令仍适用。缓存测试要求专用 Redis；普通/race 并行时分别使用独立 Redis DB，避免认证限流和缓存夹具互扰。旧冻结二进制上的失败日志为 send-red、monitor-red、cache-red、export-red；最终日志和固定二进制以 task.md 为准。
+
+回退本轮修复时仍应保留新的公开入口拒绝策略，或先关闭所有带键发送，不能直接撤回到 b44598f 的“只拦已存在键”代理。TS metadata 新字段是兼容增量，不删除回执、缓存或任务文件；执行仍归 TS，Go 只观察状态。3d 尚未启动，现有本机部署没有变更。
+
+---
+
+以下保留初次 3c 交付记录，已被上面的修复覆盖之处不再作为当前行为承诺。
+
 本批接续已放行的 3b；固定 base/代码回退点为 `334a6b04846fd13d7e1b17481ac71401f06cd361`，旧端行为对照为 `4562a69811a357ccfaeed47022d85ceba522f381`。只准备供同一 PR 独立评审的切片，没有切换本机部署，也没有开始 3d。
 
 ## 实际原生入口

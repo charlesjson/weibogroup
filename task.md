@@ -3,6 +3,40 @@
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。下文保留获批计划及其逐批实绩。下方既有记录仍对应各自的历史版本。
 
 
+
+## 3c 原评审八项修复（2026-12-04，待原评审复验）
+
+本轮固定修复 base 为 `b44598fbf39e418c2b70c4ccdd34ae5b5df9e207`，行为基准 `4562a69811a357ccfaeed47022d85ceba522f381`，整批应用回退点仍为 `334a6b04846fd13d7e1b17481ac71401f06cd361`。3b 已放行及其已知浏览器注册偶发超时记录不变；没有开始 3d，也没有切换现有部署。
+
+- [x] 公开入口按 `ReverseProxy.SetURL` 后的实际目标判断带键发送，包括上游 base path 和混合路由；无法保证幂等语义的旧写口一律 503 明确未受理，不再只保护已有回执键。浏览器 legacy 首发/同键重试/重启混合入口均为零外发；切回原生同键成功一次，随后新键新消息成功一次。
+- [x] 补齐 `/api/v1/notification-targets` 和 `/api/v1/monitor-rules` 的 8 个真实入口，含详情、创建/修改/删除、hits 和 push-jobs；对照 token scope、属主 404、公开投影、分页、状态和持久结果，移开旧上游复验。当前原生清单 **55 个 method/path**；HEAD 同样按读处理。
+- [x] 缺 Cookie 等确定零外发失败不产生阻塞 unknown；尚未尝试任何外部请求的受理失败记 `not-sent`，同键同载荷可重新受理。实际可能已外发仍保守 unknown；填入凭据后原键成功一次。
+- [x] 请求资格及键/操作/载荷校验之后，先重放自己的成功回执，再检查新发送的账号状态。归档后成功重放不外发；不同载荷 409、跨属主 404，新键仍拒绝归档账号。
+- [x] 每次实际提供方请求恢复原 worker key 的 `external_requests_pending` 记账，覆盖握手、文本、图片、MP4 每个分片和撤回；回执重放不增加。固定旧 collector repo 的消费次数与回环请求一致，交原 governor 后影响 requestsLastMin 和预算等待，二次消费为零。
+- [x] 只给 TS 导出执行器增加原子 metadata 状态轨迹，Go `jobs=1` 读取共享目录的持久轨迹；真实 CSV 的旧/新订阅均见 queued/running/ready，核双属主、重连当前状态和过期清理。Go 没有领取或执行导出，完整轨迹要求部署这一 TS 持久化适配；未适配旧文件只提供当前快照，不编造历史阶段。
+- [x] Go 刷新先失效原 Redis L1，再提交 PG 并写兼容 Redis 值/TTL，按账号隔离。旧端红图 → Go 蓝图刷新 → 旧端重启仍蓝图，另一账号仍红图；PG/Redis 字节与三次源站调用相符。无法先失效共享 L1 时拒绝缓存写入，不假报刷新成功。
+- [x] 补齐 0090 导致的 PR2 storage/config-entry/worker-startup/migrate-signal 与 PR3a ports 总数断言。前 89 条冻结摘要和时间加第 90 条 0089 的独立固定对，完整保护原前 90 条；第 91 条 0090 单独核哈希/时间。没有修改旧 SQL、journal 或冻结数据。
+
+实现说明、8 入口明细、共享导出目录/TS 适配要求、缓存故障边界及后续路由归属见 [3c 说明](docs/go-viewer-3c.md)。渠道凭据、白名单/授权码及通知统计/诊断归 Viewer 通知管理补充切片，read-post 归 Viewer 引用读取补充切片，另行排期且须在 TS 退役前完成，不由 3d 隐式接管。
+
+### 本轮验证
+
+证据 `/tmp/wg-3c-r1/`。完整 3c 普通/race 使用固定 `5f2fbe58d98196e1a0261cfab5d5ee84c39ffce7` 二进制，各 **18/18**，零失败/取消/跳过；最终仅将正则校验改为直接传值调用 Goja RegExp 构造器，实现树为 `b1f83d6da0ddb8addc129bed93fa028ccf01aaf1`，其正常/race token 入口定向对照各 **3/3**，并通过目标 Go 普通/race（count=1）和 vet。未把这些不同批次拼成一次执行。
+
+| 检查 | 结果 / 日志 |
+| --- | --- |
+| 首次 legacy 带键发送、本地零外发失败 | 旧二进制 `send-red.log` 两项失败准确命中；修复后 `send-green.log` 2/2，完整浏览器/归档重放/预算在 media 对照及全量 18 项内。 |
+| token 通知入口 | `monitor-red.log` 旧 Go 404；修复后 `monitor-green.log`、`monitor-head.log`、`monitor-values.log`、`monitor-race-final.log` 各次对应 3/3。 |
+| 共享缓存与导出状态 | `cache-red.log` 旧 Go 留下红色 L1；`export-red.log` 旧 Go 收不到导出状态；`cache-green.log`、`export-green.log` 各 1/1，另纳入普通/race 全量。 |
+| PR2 storage 独立复跑 | `storage.log` **5/5**；空库、历史/脱敏旧库、并发及重复开库、旧端接回。 |
+| PR3a ports 独立复跑 | `ports.log` **20/20**；Go 91 条、冻结旧 TS 89 条及无连接失败分支均准确。 |
+| 受影响旧套件 | `old-affected.log` 中矩阵之外 **17/17** 通过（冻结契约、迁移信号、worker 启动和原 ExportJobs）；config-entry 的原 360 秒父超时在并行及单独运行中均触发，未修改时限。`config-entry-serial.log` 有 27 场景通过；CLI 排除已通过 26 场景后，`config-entry-tail.log` 实际另跑 13 场景、含父项 **14/14**。`config-entry-coverage.json` 核对两次并集 **39/39**、无缺项；其中 bom-edges 重复执行一次，不称为单轮全文件通过。 |
+| 浏览器 E2E | `e2e.log` **40/40**（outbox、notify-center、message-media）；真实 Go/旧服务的 HTTPS 浏览器链另外纳入 media 对照。 |
+| 类型/构建 | Viewer 与 CGO_ENABLED=0 构建通过；兼容 ES2024 lib 的后端/契约类型检查通过，根 typecheck 的原有 3b Promise.withResolvers / ES2023 lib 诊断按原基线记录，不称其通过。 |
+
+回退不能恢复 b44598f 的“只拦已有键”入口：应保留本轮公开拒绝策略，或先停止带键发送。保留回执/会话/队列/缓存和兼容 metadata；先停准入/WS、排空受理请求与原 worker 工作，未知发送仍按持久结果对账。原生 3c、受保护旧写口和 TS 导出适配需按说明配对，不做裸旧写口旁路。完整阶段轨迹不能由 4562a69 的一次性内存广播保证。本轮全部验证使用专用 PG/Redis、临时文件、合成账号和回环提供方，没有真实外发；专用测试 PG/Redis 已回收；现有五个部署容器 ID、镜像、StartedAt 与上一批交付记录一致。最终 SHA 与 /opt/code/weibogroup 的同名指针在交付回执核验。
+
+
 ## 3c Go Viewer 写入、实时与媒体（2026-12-04，已实施，待独立评审）
 
 **3b 已由指定 PR 评审放行。** 已知的浏览器注册偶发超时仍记录为夹具稳定性边界，原测试文件完整重跑通过；下方历史 3b “待评审”标题保留当时记录，当前状态以本节为准。本批固定 base/代码回退点为 `334a6b04846fd13d7e1b17481ac71401f06cd361`，旧 TS 行为基准为 `4562a69811a357ccfaeed47022d85ceba522f381`；未开始 3d。
