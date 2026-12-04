@@ -2,6 +2,22 @@
 
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。下文保留获批计划及其逐批实绩。下方既有记录仍对应各自的历史版本。
 
+## 3b 续审修复与实际接回（2026-12-04，待原评审复核）
+
+本轮从已核实的 `7f6223dd74a696815677b6e4c363e3ad2b11f83d` 起，修复续审发现的两条 P1 与一条 P2。行为对照仍为 `4562a69811a357ccfaeed47022d85ceba522f381`，整批回退点 `e50600671d26e08c05d641b648349a516f70cb0e`。生产代码与前端为 `87b802b`，双端回放用例为 `574a336`，Docker 接回夹具为 `5ab9ca7`。评审原始日志在 `/tmp/wg-review-7f6-YkpnVZ/`（continued-router、continued-rollback、continued-scope、continued-stamp），其负对照即修复前 7f6223d 的实测误删。
+
+| 续审发现 | 修复后的实际观察 |
+| --- | --- |
+| P1 切回旧端后，已结算删除的原 ETag 重试仍会删掉新实例 | 交接期公开入口一律失败关闭：`-handback`、`legacy`、`identity` 三种路由选择下，对 settled、pending、fresh 三类账号 × 裸请求与原 ETag 两种凭据，DELETE 全部 503 `ACCOUNT_PURGE_UNAVAILABLE`；替代账号行、群、大 MID 消息、实例 UUID 与新 profile 字节逐项保持，回执状态不变。未结算对照保持 `committed=true, settled=false`，待原生 Go 回口处理。切回原生 Go 后，settled/pending 带原 ETag 重放均 200 返回原回执（1 群 1 消息计数）并结算，替代数据仍保持；他属主持同一 If-Match 为 404。回退二进制 `e506006` 收到 `-handback` 直接退出码 2，不会成为公开守卫。 |
+| P1 切换前打开的确认框会误删替代账号 | 按原评审方法完整重放：Chromium 在原生 Go 上打开新确认框（绑定当时显示的实例），旧 TS 删除重建并归档同名账号，切回 Go 提交旧框，浏览器实际发送原 If-Match，返回 412 `ACCOUNT_INSTANCE_CHANGED`，替代行与文件保持；交接期由旧端页面打开的确认框（上线前端不发 If-Match）提交得 428 `ACCOUNT_INSTANCE_REQUIRED`；两次切换后的迟到请求同样 428/412。展示当前实例再明确删除的正常控制为 200，行清零且文件清理。裸 DELETE 一律 428 且不产生回执。服务端在删除事务 `for update of a` 行锁下复核实例、属主、路径与归档状态。 |
+| P2 恢复记录时间值合法但偏 1 ms 时误报恢复成功 | 真实回滚留下暂存后，把待恢复记录的 stamp 改为 -1、0、原值+1 ms：restore 均 503 `PROFILE_RECOVERY_PENDING`，记录保持 `settled=false` 且被改值原样保留，归档不解除，暂存目录原字节保留、原路径不出现；同属主无关账号写请求 200。操作员还原正确 stamp 后 restore 200 取回原字节。零值 profile（纯数据库删除）下同操作 UUID 的暂存物同样视为矛盾证据而保留。 |
+
+**接回入口的失败关闭。** `-handback` 启动参数只允许 legacy 路由组，代理在转发前拦截 `DELETE /api/admin/accounts/:id`，返回 503 并保留其余方法原样转交；条件删除不再透传给不识别 If-Match 的旧 TS。`docker/compose.viewer-handback.yaml` 让发布的 Viewer 端口与 nginx 继续指向带守卫的静态二进制，`viewer-rollback`（上线镜像）作为私有写者不发布任何端口。Compose 实测：发布 Viewer 与 HTTPS nginx 两个入口的裸/带 ETag DELETE 均 503，私有写者零发布端口，替代账号、消息与文件字节保持，回执 `settled+committed`，`/api/auth/me` 经守卫仍 200。永久删除在交接期有意整体关闭：回执重放等待原生 Go 回口，或由操作员用原生 Go 处理后仍可返回原结果。
+
+**确认与回执协议。** 归档账号列表现在为每一行返回 `purgeConfirmation`（当前实例 UUID），不再限于已有历史回执的账号；前端确认框把该值作为 If-Match 提交，缺失实例标识时提示刷新重新确认，不会静默取最新实例替代旧确认。`previousPurge` 要求唯一且格式合法的带引号 If-Match：匹配已提交回执即返回原结果（未结算先结算），不匹配则进入 `purge`，由 `startPurge` 在删除事务内以行锁复核实例。实例复用 0089 的 `viewer_account_instances`、回执表与触发器，无新迁移。
+
+**复跑。** 在隔离 PG16/pgvector、Redis、两位合成属主与真实临时 profile 上运行。本轮（`5ab9ca7`）实绩：3b 普通与 race 各 **70/70**（含双端回放与 Docker 停接），Docker 接回夹具 **1/1**，typecheck、db:check（90 项）、Go build/vet 均通过，Go 单测普通 38 通过、4 项原有条件夹具跳过，race 全部通过，PR 2 race **61/61**。中断前同树实绩（`87b802b`+`574a336` 内容）：3a 普通/race 各 **63/63**、计划 **9/9**、冻结契约 **7/7**、完整 TS 后端 **1231/1231**、相关 Chromium **38/38**、PR 2 普通 **61/61**、build:all 通过。日志在 `/tmp/wg-3b-r4/`（compose、3b、3b-race、3a-race、plans-race、pr2-race、gotest、gotest-race、drain、typecheck、dbcheck）与 `/tmp/wg-3b-r3/`（first、handoff、3a、plans、pr1、pr2、frontend、full）。静态二进制构建信息 `5ab9ca7`、vcs.modified=false，SHA-256 `50c4cbceb380e3db70a4180dc60f999695484ccbad00ab05bf2b8509cbf8b42d`，Compose 复跑即用该二进制。本机实际部署（`/opt/code/weibogroup` 的 dev 工作区与 `weibogroup-*` 容器）未改动；仅清理了本轮一次性测试容器。
+
 ## 3b 同名账号删除、恢复和撤会话复验（2026-12-04，待原评审复核）
 
 本轮起点 `8362f3f3362ff23046d22035e470fa0f7e9a77e5`，固定上线程序 `4562a69811a357ccfaeed47022d85ceba522f381`，整批 3b 路由回退点 `e50600671d26e08c05d641b648349a516f70cb0e`。迁移及账本断言在 `f3c699b`，Viewer、前端重新确认及撤会话修复在 `f96df3c`，真实交接及升级用例见 `1f995ab`、`32ea6d8`、`73be3ad`。原七项已由原评审独立确认，本轮保留这些用例及 Docker 停接步骤。
