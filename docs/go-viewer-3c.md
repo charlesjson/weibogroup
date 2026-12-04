@@ -1,5 +1,33 @@
 # Go Viewer 3c：入口、验证与切回
 
+## 事项 42：瞬时验证与中断后重跑（a100d98 接续）
+
+固定 base 为 `a100d98df523f3ddc5a3d652831f19f6f948d4dc`，冻结业务端仍为 4562a69，阶段回退点仍为334a6b0。本节更新以下历史记录的相应边界；没有新增业务迁移入口或进入3d。原反例保留在 `/var/tmp/wg-review-a100-joyCCx`，本轮证据在 `/var/tmp/wg-3c-r7`。
+
+业务媒体连接的身份验证发生临时错误后，保持未获准状态，并在同一连接上以100ms起步、上限1秒退避重新执行 INFO/CLIENT INFO。每次验证仍有配置的 Redis 超时，关闭/新连接代次会撤销旧定时器；不会重试业务写命令。缓存命令在真正入队时及回复时核验已批准的连接代次，覆盖中间等待 PG 的窗口。实例/DB不符同样拒绝操作，自动复验不意味着接受新的目标。
+
+是否需要缓存不再只按主机判断。已有有效 PG 图片缓存的读取/刷新仍要求已核验 Redis；PG 无记录的资源可以继续请求源站，由冻结处理链根据实际 Content-Type 与 partial 状态决定是否写图片缓存。真实图片写入始终需要缓存批准和原有事务/条件发布，失败不降级为 PG-only；不入缓存的视频 Range 在只有业务 Redis 离线时可返回原206、范围及字节，不产生 PG/L1 缓存体。尚无缓存记录的新图片在识别响应类型之前可能访问源站，之后缓存不可用则拒绝完成，不能声称所有离线媒体请求都零上游调用。
+
+私有探针在 Docker 创建前，把项目scope、原交接operation、独立探针名和service写入0700私有目录下的0600记录并同步；相同身份也写在容器labels。正式重跑取得原项目锁后只回收记录与labels完全匹配且已停止的one-off，使用容器ID、非force删除并确认消失；活跃探针、其他项目或身份不能确认的资源不会误删。真正服务的选择明确排除one-off，失败收尾停止所有实际服务容器并核对非运行、非OOM、退出0，不能把“未找到容器”或stop失败说成已排空。记录不含配置；结果仍只经私有文件/docker cp传输，不进入探针stdio或Docker日志。
+
+探针记录与未完成journal应随同一私有状态目录保存。清理失败会保留可重跑记录；运行中的探针待停止后在下一次正式重跑回收。项目锁与旧控制器队列排空前提不变：不能让另一个控制器或尚可能执行的旧Docker创建/部署命令在交接期间重新创建写者。旧版本未登记身份的one-off不会仅凭名字被自动删除；升级前须按既有旧控制器排空条件核实其归属并清理，不能伪造新记录扩大回收范围。
+
+退休分页与公开守卫使用相同的同代判断：裸legacy代际及其带事务号的fence均已封存。同一pending操作重试继续验证，但不回写裸代际或删除已经由批准TS填入的L1。已accepted记录在所有相关容器（包括已停止容器）移除、无挂载/operation引用后可以保留历史journal而归档旧快照，下一交接建立新操作；pending或仍被引用的资源继续完整性校验。脚本不会自动删除任何快照，归档前仍须核查引用。
+
+独立复跑（先静态构建候选，沿用已有专用镜像、Docker与回环测试要求）：
+
+```sh
+CGO_ENABLED=0 npm run build:viewer:go
+export WEIBO_CHAT_TEST_STATIC_VIEWER_BIN="$PWD/dist/bin/weibogroup-viewer"
+node --import tsx --test --test-concurrency=1 contracts/pr3b/docker/cache-revalidation.test.ts contracts/pr3b/docker/cache-transport.test.ts
+node --import tsx --test --test-concurrency=1 contracts/pr3b/docker/probe-interrupt.test.ts contracts/pr3b/docker/retirement-token.test.ts contracts/pr3b/docker/completed-archive.test.ts
+node --import tsx --test --test-concurrency=1 contracts/pr3b/docker/cache-lifecycle.test.ts contracts/pr3b/docker/publication.test.ts
+```
+
+每个并行Compose批次应使用不同的 WG_HANDBACK_SUBNET 及配套 guard/ingress/trusted IP。运行实现固定为d9cac9d，之后a25132e/1391f59仅增强断言并修正Docker短ID故障匹配；缓存与私密性3/3、探针/token恢复批2/3（归档业务成功但故障夹具未命中）、修正夹具后的归档独立1/1，最终普通/race完整3c各18/18、旧套件87/87通过，首次网络变化失败及独立复跑详见task.md，不合并批次计数；进程与同步故障测试不等于物理断电、生产负载或真实提供方验证。回退继续保留守卫、批准目标、pending操作及回执，不直接开放裸冻结写口。
+
+---
+
 ## 事项 42：业务缓存连接与持久资源发布（a7ee72c 接续）
 
 固定 base 为 `a7ee72c9d46d00d438575e6fac4516920aabef3e`；本节覆盖以下历史说明中的对应行为，冻结业务仍为 4562a69，阶段回退点仍为 334a6b0。没有增加原生业务入口或开始 3d。
