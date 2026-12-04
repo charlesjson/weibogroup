@@ -1,14 +1,47 @@
-## 3c Go Viewer 写入、实时与媒体（2026-12-04，实施中）
-
-3b 已由指定 PR 评审放行；本批固定起点与回退点为 `334a6b04846fd13d7e1b17481ac71401f06cd361`，旧 TS 行为基准为 `4562a69811a357ccfaeed47022d85ceba522f381`。3b 浏览器注册曾偶发超时，原测试文件完整重跑通过；这是已知夹具稳定性边界，不改写历史失败记录。3d 导出、AI 与语义调度仍待本批独立评审后实施。
-
-本批路由归属：3a 的 `history` 保持只读；3b 的 `account-management` 保持账号 CRUD、群跟踪/排序、onboarding、修复 FID 命令及 crawler/collection 状态。3c 新增路由组按实际实现登记，不把 legacy 转发计入原生。旧发送入口在 Viewer 直接执行上游调用，只有发送后 `sync-latest` 入 collector 队列；结果未知不能依据 HTTP 重试再次外发，须补持久受理与交接证据。
-
-验证尚未完成，本节将随实现记录独立复跑入口、实际执行与未覆盖项。本机部署不切流量；所有运行仅使用临时目录、隔离 PG/Redis 与合成提供方。
-
 # 当前计划｜除前端外，将 TypeScript 后端迁至 Go（2026-12-03）
 
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。下文保留获批计划及其逐批实绩。下方既有记录仍对应各自的历史版本。
+
+
+## 3c Go Viewer 写入、实时与媒体（2026-12-04，已实施，待独立评审）
+
+**3b 已由指定 PR 评审放行。** 已知的浏览器注册偶发超时仍记录为夹具稳定性边界，原测试文件完整重跑通过；下方历史 3b “待评审”标题保留当时记录，当前状态以本节为准。本批固定 base/代码回退点为 `334a6b04846fd13d7e1b17481ac71401f06cd361`，旧 TS 行为基准为 `4562a69811a357ccfaeed47022d85ceba522f381`；未开始 3d。
+
+最终执行代码为 `13bbb1bd52dc10cd10888b87f22ec76c7fc624f6`。本节及配套说明是其后的文档补充；最终交付 HEAD 和 `/opt/code/weibogroup` 同名分支指针在交付回执中核验。普通/race 使用固定的 `/tmp/wg-3c-evidence/viewer-final` 和 `viewer-final-race`，测试期间不覆盖二进制；`validated-source.txt`、`binaries-final.log` 记录代码树与摘要。构建元信息的 modified=true 来自当时唯一未提交的说明文档，并非未提交实现。
+
+- [x] 盘点固定旧端的 method、权限、参数与处理链；[原生清单](contracts/pr3c/native-routes.json) 只列 **47 个确由 Go 处理的入口**，并由真实 HTTP 加旧端边界计数器逐项验证。详见 [3c 入口、复跑与回退说明](docs/go-viewer-3c.md)。
+- [x] 新增 `chat-write`、`read-state`、`history-control`、`notification-rules`、`notification-targets`、`message-management`、`media`、`realtime` 可逆路由组；保留 3b `account-management` 的账号/群跟踪与排序、onboarding、FID 修复命令和 crawler/collection status，保留 3a `history` 只读归属。
+- [x] 0090 兼容增量保存发送受理、摘要和结果；前端同一发件箱条目复用请求键。成功结果重放、不同内容冲突、结果未知/强杀后拒绝盲发；成功回执与原 collector 补读队列一起提交。两个旧 collector 竞争得到一 processed/一 idle、一次实际补读；到期命令两 idle、零补读。通知规则经现有 matcher/worker 形成一条 push job、一次实际投递，重放事件不增加投递。
+- [x] 图片/视频代理、缓存、视频解析、AMR→MP3、精确归档图片及持久表情原生化；核对所有权、软删、上游范围、Range/Content-Type、图片绑定/digest、冷热/刷新缓存、字节限额、真实 MP4 元数据回退与真实 ffmpeg。Go 子进程、等待槽和临时文件有定向释放检查。
+- [x] 原生浏览器和 token WS；PG 对账覆盖同 MID 撤回、附件修复与新消息并发出现的情况，仍保留正常增量窗口。核对两个合成属主、重复提示、Redis 真断线/重连、凭据撤销、慢消费者、关闭、同端口接回旧 WS，以及 Go 已读/历史写入送达旧 WS 的逐组交接。
+- [x] 实际 Chromium 通过动态 HTTPS 同源入口完成原生 WSS、发件箱发送、按精确大 MID 合成入库回声消除乐观行、未知发送的同键重试，以及消息图片加载；未改写浏览器 Origin。SIGTERM 先停止新准入，再关闭 WS 并排空已受理 HTTP；上游已受理后的 SIGKILL 只留下持久未结算回执，重启无重复发送。
+
+### 验证记录
+
+证据根目录 `/tmp/wg-3c-evidence/`；全部只使用独立 PG16/pgvector、独立 Redis、临时目录/端口、合成身份和回环提供方，没有真实外发。
+
+| 检查 | 本轮结果与证据 |
+| --- | --- |
+| 3c 固定普通 Go 入口 / race 入口 | **11/11、11/11**，零失败、取消、跳过；`3c-final.log`、`3c-race-final.log`。使用最终代码 13bbb1b 和固定二进制复跑整个文件集合。 |
+| Go 普通 / race / vet | 目标包通过，使用 `-count=1`；cmd 包无单测，由真实入口契约覆盖。`go-final.log`、`go-race-final.log`、`vet.log`。 |
+| 冻结契约 | **7/7**；`frozen-fixed-final.log`。保留 0088 冻结前缀及 0089 哈希，新增 0090 后明确验证账本 91 条与新哈希。 |
+| 3b 回归 | **70/70**，`3b-immutable-final.log` 使用最终固定二进制；最后停机修正后另有 `drain-final.log` **3/3**，11.5 秒锁等待后 HTTP 200、退出 0、业务行 1、旧端可见行 1。 |
+| 旧 Go schema/升级兼容 | `schema-compat-final.log` **4/4**；补齐请求 schema 的 enum 打包兼容，旧 Go 可读取扩充后的请求资源。 |
+| 既有 Compose 定向交接 | `compose-fixed-final.log` **2/2**：真实 in-place 交接与最终未结算回执拦截。它验证既有 3b 准备/交接流程兼容，不是 3c 的发布切流许可；没有声称重跑整个 Compose 文件。 |
+| Chromium E2E | `e2e.log` **43/43**（outbox、composer、message-media、notify-center）；本批实际 Go HTTPS/WSS/图片/发件箱另在 media 契约执行，截图 `native-browser.png`。 |
+| 构建、迁移与类型 | Viewer 构建、db:check 和两份前端 tsconfig 通过。根 `npm run typecheck` 仍有既有 3b 三处 Promise.withResolvers / ES2023 lib 不匹配；未改编译目标，另用 `tsc --noEmit --lib ES2024,DOM,DOM.Iterable` 完整检查后端及契约通过。 |
+
+实际失败与修复没有合并成一次通过：`3b-regression.log` 和 `frozen.log` 留存早期账本条数与旧 Go enum 解码失败；`drain-before-listener-fix.log` 留存请求成功但重复关闭监听器导致退出 1；`3c-before-cold-worker-fix.log` 留存冷启动测试进程错过默认五秒命令期限。最后一项夹具显式使用已有的 30 秒超时配置，并另测真正到期的命令零调用；没有放宽生产默认期限。通知空值/导入语义与上游空格编码的最终对照 `parity-final.log` 为 **6/6**，之后又纳入最终普通/race 全文件集合。
+
+### 边界与回退
+
+原生清单不包含仍由旧端处理的渠道凭据、白名单/授权码、通知统计/诊断、read-post、导出、AI 和语义调度；转发不算原生。3d 必须等本批同一 PR 的独立评审放行。
+
+发送默认仍由 Viewer 执行，补读交既有 collector；没有创建另一个后台微博写者。未知发送不自动判为失败或重放，本批没有自动对账 UI，也不宣称提供方 exactly-once。Go 对一个已受理发送增加三分钟总生命周期和两个并发槽；原生媒体共享旧 PG 缓存，但没有 Redis L1 字节缓存。PG 实时对账使用有界末尾窗口，不是持久事件日志或全历史变更订阅。上述取舍均需在本批评审中确认。
+
+切回先停新写与 WS，排空已受理请求并让既有 worker 结算队列；保留会话、Cookie、任务、回执和缓存。`-handoff-status` 的 sendUnsettled 并入原 unsettled 门槛；未结算发送会阻止完整交接。新守卫阻止已受理请求键转发至不识别该协议的旧端。直接换回 base 二进制会失去这层新保护，必须先按持久回执和提供方历史对账，不能通过删回执或换新键盲发；0090 表无需删除。具体步骤和只读 SQL 见配套说明。
+
+没有修改或重启现有本机部署。`deployment-unchanged.log` 记录五个既有容器，其 StartedAt 均早于本轮；本轮只创建/回收测试容器，专用 PG/Redis 与 Compose 测试项目均已回收，检查没有遗留 `viewer-video-*` 临时目录。未执行真实账号采集/发送、生产容量或长期 soak、设备部署、3d 导出/AI 任务，也未声称覆盖全部 CDN 格式。
 
 ## 3b 冻结协议资源与真实 HTTPS origin 修复及验收（2026-12-04，待独立评审）
 
