@@ -15,6 +15,10 @@ networks:
 
 services:
   viewer:
+    image: ${WG_VIEWER_RUNTIME_IMAGE:-${WG_ROLLBACK_VIEWER_IMAGE:?set the reviewed runtime image}}
+    build: !reset null
+    entrypoint: []
+    user: "${WG_VIEWER_UID:-1000}:${WG_VIEWER_GID:-1000}"
     command:
       - /app/bin/handback-viewer
       - -handback
@@ -42,6 +46,9 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      - ${WG_VIEWER_CONFIG_DIR:-./config}:/app/config:ro
+      - ${WG_VIEWER_DATA_DIR:-./data}:/app/data
+      - ${WG_VIEWER_LOG_DIR:-./logs/viewer}:/app/logs
 
   viewer-rollback:
     extends:
@@ -50,6 +57,11 @@ services:
     image: ${WG_ROLLBACK_VIEWER_IMAGE:?set the private released Viewer image}
     build: !reset null
     ports: !reset []
+    user: "${WG_VIEWER_UID:-1000}:${WG_VIEWER_GID:-1000}"
+    volumes:
+      - ${WG_VIEWER_CONFIG_DIR:-./config}:/app/config:ro
+      - ${WG_VIEWER_DATA_DIR:-./data}:/app/data
+      - ${WG_VIEWER_LOG_DIR:-./logs/viewer}:/app/logs
     # No handback membership: only the guard reaches this writer over the
     # shared application network; nginx never shares a network with it.
 

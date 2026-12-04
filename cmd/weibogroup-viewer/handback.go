@@ -39,7 +39,14 @@ func composeOutput(args ...string) ([]byte, error) {
 }
 
 type containerState struct {
-	ID           string `json:"Id"`
+	ID     string `json:"Id"`
+	Image  string
+	Path   string
+	Args   []string
+	Config struct {
+		Entrypoint, Cmd []string
+		WorkingDir      string
+	}
 	RestartCount int
 	State        struct {
 		Running, OOMKilled bool
@@ -192,11 +199,10 @@ func guardProbe(url string) error {
 	}
 	defer res.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(res.Body, 65537))
-	var reply struct {
-		Code string `json:"code"`
-	}
+	var reply map[string]json.RawMessage
+	var code string
 	if err != nil || len(body) > 65536 || res.StatusCode != http.StatusServiceUnavailable ||
-		json.Unmarshal(body, &reply) != nil || reply.Code != "ACCOUNT_PURGE_UNAVAILABLE" {
+		json.Unmarshal(body, &reply) != nil || json.Unmarshal(reply["code"], &code) != nil || code != "ACCOUNT_PURGE_UNAVAILABLE" {
 		return errors.New("guard probe requires HTTP 503 and JSON code ACCOUNT_PURGE_UNAVAILABLE")
 	}
 	return nil
@@ -244,26 +250,11 @@ func composeHandback() (result error) {
 	if _, err := composeOutput("config", "--quiet"); err != nil {
 		return errors.New("invalid Compose configuration")
 	}
-	// Only the reviewed released entrypoint is supported by the read-only
-	// loader probe. A custom wrapper must not silently evade target verification.
-	config, err := composeOutput("config", "--format", "json")
-	var model struct {
-		Services map[string]struct {
-			Command    []string
-			Entrypoint []string
-			Image      string
-		}
+	plan, err := freezeHandback()
+	if err != nil {
+		return err
 	}
-	if err != nil || json.Unmarshal(config, &model) != nil {
-		return errors.New("cannot inspect Compose configuration")
-	}
-	legacy := model.Services["viewer-rollback"]
-	if !reflect.DeepEqual(legacy.Command, []string{"node", "dist/app/viewer.js"}) || len(legacy.Entrypoint) != 0 || legacy.Image != os.Getenv("WG_ROLLBACK_VIEWER_IMAGE") {
-		return errors.New("unsupported released writer entrypoint or image")
-	}
-	if _, err := dockerOutput("image", "inspect", legacy.Image); err != nil {
-		return errors.New("released image is unavailable locally")
-	}
+	defer plan.close()
 	viewerID, err := serviceID("viewer")
 	if err != nil || viewerID == "" {
 		return errors.New("a running protected native Viewer is required")
@@ -290,6 +281,7 @@ func composeHandback() (result error) {
 	if initial.Mode != "native" && initial.Mode != "guard" {
 		return errors.New("unprotected original writer")
 	}
+	fmt.Printf("preflight: original container=%s image=%s mode=%s\n", viewerID, viewerBefore.Image, initial.Mode)
 	fmt.Printf("preflight: unsettled=%d\n", initial.Unsettled)
 	if initial.Unsettled != 0 {
 		return errors.New("unsettled receipts: settle with the protected native Viewer before handback")
@@ -433,6 +425,11 @@ func composeHandback() (result error) {
 	fmt.Println("HTTPS entry: HTTP 503 ACCOUNT_PURGE_UNAVAILABLE")
 	if _, err := composeOutput("up", "-d", "--pull", "never", "--no-build", "--no-deps", "--wait", "viewer-rollback"); err != nil {
 		return errors.New("private released writer startup failed")
+	}
+	for _, service := range []string{"viewer", "nginx", "viewer-rollback"} {
+		if err := plan.verifyRunning(service); err != nil {
+			return err
+		}
 	}
 	if err := guardProbe(directURL); err != nil {
 		return fmt.Errorf("final published Viewer: %w", err)

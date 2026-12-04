@@ -2,6 +2,119 @@
 
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。下文保留获批计划及其逐批实绩。下方既有记录仍对应各自的历史版本。
 
+## 3b 镜像入口、原生准备与精确探针修复计划（2026-12-04，执行中）
+
+目标：从 `303bbaafaa1107efbce6fb7265cb776c5828ceed` 关闭续审剩余 1 P1、2 P2；对照旧业务镜像 `4562a69`，应用回退点 `e506006`。只用唯一命名的隔离 Compose 项目、PG16 测试卷、合成身份及临时文件，保留现有部署和此前排空/回执/可信入口行为。
+
+已确认原因：`cmd/weibogroup-viewer/handback.go:249-266` 只检查 Compose 的 command/entrypoint，没有核对镜像继承的默认入口；`:121-123` 的独立探测命令覆盖入口，不能证明实际入口；`:195-199` 的结构体 JSON 解码忽略键名大小写。`contracts/pr3b/docker/handback.test.ts:50-64` 私自补出原生命令和 docs 挂载，仓库缺少对应正式准备配置。
+
+- [ ] 在停接前冻结 Compose 配置及服务镜像 ID；用 Docker/Compose 创建但不启动临时容器，取得继承、覆盖、清空后的真实 Entrypoint/Cmd，拒绝不支持入口；独立 DB 探针与最终启动共用不可变镜像，并核验最终容器 Image、Entrypoint/Cmd、Path/Args。
+- [ ] 交付原生 Viewer Compose overlay，包含静态二进制、前端、docs、配置、权限、handoff-dir 与精确可信入口；记录干净检出构建、初始化、校验、切回及恢复命令；真实测试改用正式 overlay，夹具仅提供隔离资源与合成配置。
+- [ ] guardProbe 只接受顶层精确小写 code 的字符串值与 HTTP 503；两入口覆盖大小写错误、错状态/值、维护页和正确响应，保留最终失败关闭。
+- [ ] 实际回放仅改变镜像默认入口但无 Compose 覆盖的评审输入，核失败时原容器 ID、HTTPS 会话和数据保持；覆盖标准镜像、合法覆盖/清空、已有 Compose 非法入口及切换期间标签变化。
+- [ ] 在干净检出执行正式构建和准备→原生身份证明→HTTPS 写入/会话/WS→交接→恢复；复跑相关 Compose、并发和 3b/受影响契约，记录不可变镜像、进程、HTTP、数据/文件及实测次数。
+- [ ] 提交后从 `/opt/code/weibogroup` 核对 `admin/go-backend`，以固定 `303bbaa..新 HEAD` 和证据发送一次 worker_done；3c 等待原评审放行。
+
+验收边界已由任务指定为真实 Docker/Compose、仓库交付命令和双入口 HTTP，沿用既有 PG/文件断言；按评审已确认的失败和上述代码证据补回归，不重复运行旧失败版本。故障注入只落在测试栈；不输出 DSN、口令、Cookie 或完整 Compose 配置。
+
+### 干净检出的原生准备、交接与恢复
+
+前提：Linux、Go 1.25+、Node 22+、npm、Docker/Compose（支持 `!override`、`docker stop --signal` 和无限等待），以及本地已核验的旧业务镜像。原生进程由静态 Go 二进制运行，临时复用旧镜像的运行时/健康检查工具；本批只选择已验收的 3b 路由，未发布其余迁移范围。以下例子只创建独立测试项目，固定 `COMPOSE_PROJECT_NAME`，显式选择服务，不对现有部署执行任何命令。
+
+```sh
+git clone --branch admin/go-backend /opt/code/weibogroup ./weibogroup-native
+cd weibogroup-native
+npm ci --prefer-offline
+CGO_ENABLED=0 npm run build:viewer:go
+umask 077
+export COMPOSE_PROJECT_NAME="wg-native-$(date +%s)"
+export WG_ROLLBACK_VIEWER_IMAGE="$(docker image inspect --format '{{.Id}}' weibogroup-viewer:go-api-4562a69811a3)"
+export WG_VIEWER_RUNTIME_IMAGE="$WG_ROLLBACK_VIEWER_IMAGE"
+export WG_HANDBACK_BINARY="$PWD/dist/bin/weibogroup-viewer"
+export WG_VIEWER_PUBLIC_DIR="$PWD/public" WG_VIEWER_DOCS_DIR="$PWD/dist/viewer-docs"
+export WG_VIEWER_CONFIG_DIR="$PWD/config" WG_VIEWER_DATA_DIR="$PWD/data" WG_VIEWER_LOG_DIR="$PWD/logs/viewer"
+export WG_VIEWER_UID="$(id -u)" WG_VIEWER_GID="$(id -g)"
+mkdir -p "$WG_VIEWER_CONFIG_DIR" "$WG_VIEWER_DATA_DIR" "$WG_VIEWER_LOG_DIR" nginx/certs
+cat > "$WG_VIEWER_CONFIG_DIR/config.yaml" <<'YAML'
+webPort: 8787
+databaseUrl: postgres://postgres:postgres@postgres:5432/weibogroup
+redisUrl: redis://redis:6379
+profilesRootDir: /app/profiles
+registrationEnabled: true
+llm:
+  protocol: responses
+YAML
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
+  -addext subjectAltName=IP:127.0.0.1 -keyout nginx/certs/server.key -out nginx/certs/server.crt
+cat > isolated.yaml <<'YAML'
+services:
+  postgres:
+    ports: !override ["127.0.0.1::5432"]
+  viewer:
+    ports: !override ["127.0.0.1::8787"]
+    environment:
+      WEIBOGROUP_EDITION: standalone
+  viewer-rollback:
+    image: ${WG_ROLLBACK_VIEWER_IMAGE}
+    environment:
+      WEIBOGROUP_EDITION: standalone
+  nginx:
+    ports: !override ["127.0.0.1::8443"]
+YAML
+export WG_NATIVE_COMPOSE_FILE=docker-compose.yml:docker/compose.viewer-native.yaml:isolated.yaml
+export WG_GUARD_COMPOSE_FILE=docker-compose.yml:docker/compose.viewer-handback.yaml:isolated.yaml
+export COMPOSE_FILE="$WG_NATIVE_COMPOSE_FILE"
+docker compose config --quiet
+docker compose pull postgres redis nginx
+docker compose up -d --pull never --no-build --wait postgres redis
+# Only initializes ownership of these fresh project's mount roots, not recursively.
+docker compose run --rm --no-deps --user 0:0 --entrypoint sh viewer -c \
+  'chown "$1:$2" /app/profiles /app/data /app/logs' sh "$WG_VIEWER_UID" "$WG_VIEWER_GID"
+docker compose run --rm --no-deps --entrypoint sh viewer -c \
+  'test -x /app/bin/native-viewer && test -r /app/public/admin.html && test -r /app/dist/viewer-docs/requests.json && test -r /app/config/config.yaml && test -w /app/profiles && test -w /app/data && test -w /app/logs'
+docker compose up -d --pull never --no-build --wait viewer nginx
+WG_NATIVE_ID="$(docker compose ps -q viewer)"
+docker exec "$WG_NATIVE_ID" /app/bin/native-viewer -handoff-status -handoff-dir /tmp/weibogroup-viewer-handoff \
+  | jq -e '.mode == "native" and .phase == "serving" and .unsettled == 0'
+docker inspect --format '{{.Image}} {{.Path}} {{json .Args}}' "$WG_NATIVE_ID"
+WG_HTTPS="https://$(docker compose port nginx 8443)"
+curl --fail --cacert nginx/certs/server.crt "$WG_HTTPS/admin.html" -o /dev/null
+curl --fail --cacert nginx/certs/server.crt "$WG_HTTPS/api/docs/json" -o /dev/null
+```
+
+构建输出、配置及证书都来自该干净检出；正式 `compose.viewer-native.yaml` 提供进程命令、二进制/前端/docs 挂载、用户、handoff-dir 和可信入口，隔离文件只设置测试资源。该例子的数据库口令只用于独立测试卷。已有数据卷不可照抄初始化或清理步骤，应保持原 UID/GID、配置和 PG/profile 卷；两个 overlay 使用同一组 `WG_VIEWER_*` 目录。默认 handback 子网已占用时，为该项目同时设置 `WG_HANDBACK_SUBNET`、`WG_HANDBACK_INGRESS_IP`、`WG_HANDBACK_GUARD_IP`、`WG_TRUSTED_INGRESS`，最后一个必须等于专属 nginx 地址。
+
+通过浏览器打开上述 HTTPS 地址注册合成用户、建立会话及创建账号后，再执行交接；真实测试同时验证 Secure Cookie、写入与文件，并在守卫接回旧业务端后验证 WebSocket 101。原生准备入口只运行本批已迁移路由，尚未迁移的 WebSocket 不在原生模式提供。交接前保留原 ETag 与配置，不能取新实例标识替代旧确认：
+
+```sh
+export COMPOSE_FILE="$WG_GUARD_COMPOSE_FILE"
+sh docker/handback.sh
+# Only a successful script result admits the private writer and reports success.
+docker compose ps
+```
+
+脚本在停接前创建不启动的独立容器，让 Docker/Compose 解析真实入口。支持解析后为 `node dist/app/viewer.js` 的直接入口或标准 `docker-entrypoint.sh` 包装；继承到其他入口或没有有效命令时先拒绝。继承、null 与空值均以实际创建出的容器启动向量为准；本机 Docker/Compose 对空 command 仍可继承镜像 Cmd，故不按配置表面值判定。支持显式清空镜像入口并提供合法 command，或把 node 放入 entrypoint 配合合法参数。配置与三服务镜像 ID 固定在私有 0700 临时目录、0600 文件中，所有预检、终检及启动共用该快照，退出即清除；Compose 已转义的输出直接重放，避免再次转义改变字面量 `$`。运行后再次核验镜像与旧写者启动向量，日志仅打印身份与计数。
+
+恢复分两种情况。初检失败保留原运行入口，修正配置后重跑；停接后终检失败且原容器尚存时，保持 nginx 停止，检查异常退出原因，通过 `docker start "$WG_NATIVE_ID"` 恢复其直接发布的受保护原生入口并结算。已切到守卫/私有写者时按以下步骤停完旧写者，再用正式原生 overlay 恢复，始终保留数据卷：
+
+```sh
+export COMPOSE_FILE="$WG_GUARD_COMPOSE_FILE"
+WG_GUARD_IDS="$(docker compose ps -q nginx viewer viewer-rollback)"
+docker compose stop --timeout=-1 nginx viewer viewer-rollback
+docker inspect --format '{{.Name}} {{json .State}}' $WG_GUARD_IDS
+# Require exited, ExitCode 0 and OOMKilled false for all three; otherwise investigate first.
+export COMPOSE_FILE="$WG_NATIVE_COMPOSE_FILE"
+docker compose up -d --pull never --no-build --force-recreate --wait --remove-orphans viewer nginx
+WG_NATIVE_ID="$(docker compose ps -q viewer)"
+docker exec "$WG_NATIVE_ID" /app/bin/native-viewer -handoff-status -handoff-dir /tmp/weibogroup-viewer-handoff \
+  | jq -e '.mode == "native" and .phase == "serving"'
+# Re-read the published port, verify the old session and bytes, then settle/retry using the original ETag.
+docker compose port nginx 8443
+```
+
+每次恢复或重建后重新读取动态发布端口。异常退出或未结算操作未解决前，不启动其他旧入口；只有独立演练结束且确认不含用户数据后，才对该测试项目执行 `docker compose down --volumes --remove-orphans`。干净检出回归为 `node --import tsx --test --test-name-pattern 'a clean checkout' contracts/pr3b/docker/handback.test.ts`，它克隆已提交 HEAD、从无依赖/产物状态构建并使用上述正式 overlay，不复制工作区产物。
+
+
 ## 3b 五项 Compose 交接修复与验收（2026-12-04，待独立评审）
 
 目标：从 `e39e03539946039ecaf3b454129a46c97942bce5` 修复双入口排空、排空后终检、有效数据库/schema、一致的退出码判定及严格保护探针；保留专属 handback 网络和默认 HTTPS 信任范围，3c 仍等待独立评审放行。

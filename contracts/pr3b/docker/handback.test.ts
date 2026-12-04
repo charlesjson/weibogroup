@@ -10,11 +10,12 @@ import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { type IncomingHttpHeaders, request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { connect as tlsConnect } from 'node:tls';
 import { type TestContext, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Pool } from 'pg';
+import { chromium } from 'playwright';
 import { sandbox, until } from '../../pr2/support';
 import { request, check, cookie, password, displayedPurge } from '../http';
 
@@ -32,52 +33,8 @@ interface Fixture {
   env: NodeJS.ProcessEnv;
 }
 
-function writeFixture(
-  file: string,
-  fixture: Fixture,
-  mounts: string[],
-  settings: object,
-  user: string,
-  nativeCommand: boolean,
-  certs: string,
-) {
-  const shared = `services:
-  postgres:
-    ports: !override ["127.0.0.1::5432"]
-  redis:
-    image: redis:7.4-alpine
-`;
-  const viewerMounts = JSON.stringify([
-    ...mounts,
-    fixture.binary + (nativeCommand ? ':/app/bin/native-viewer:ro' : ':/app/bin/handback-viewer:ro'),
-    // The native selection serves the built OpenAPI documents; handback does not.
-    ...(nativeCommand ? [resolve('dist/viewer-docs') + ':/app/dist/viewer-docs:ro'] : []),
-  ]);
-  writeFileSync(
-    file,
-    shared +
-      `  viewer:
-    image: ${fixture.image}
-    build: !reset null
-${nativeCommand ? '    command: ["/app/bin/native-viewer", "-host", "0.0.0.0", "-config", "/app/config/config.yaml", "-handoff-dir", "/tmp/weibogroup-viewer-handoff", "-groups", "identity,account-management,directory,health,static,docs,messages,history,unread"]\n' : ''}    ports: !override ["127.0.0.1::8787"]
-    volumes: !override ${viewerMounts}
-    environment: !override ${JSON.stringify(settings)}
-    user: "${user}"
-  viewer-rollback:
-    image: ${fixture.image}
-    build: !reset null
-    ports: !reset []
-    volumes: !override ${JSON.stringify(mounts)}
-    environment: !override ${JSON.stringify(settings)}
-    user: "${user}"
-  nginx:
-    ports: !override ["127.0.0.1::8443"]
-    volumes: !override ${JSON.stringify([resolve('nginx/nginx.conf') + ':/etc/nginx/conf.d/default.conf:ro', certs + ':/etc/nginx/certs:ro'])}
-`,
-  );
-}
 
-function buildFixture(t: TestContext) {
+function buildFixture(t: TestContext, sourceRoot = resolve('.'), nativeBinary?: string, namedProfiles = false) {
   // Compose must tear down before the shared sandbox removes the fixtures:
   // this hook is registered before sandbox() registers its own removal.
   let teardown: (() => void) | undefined;
@@ -88,6 +45,7 @@ function buildFixture(t: TestContext) {
     profiles = join(dir, 'profiles');
   mkdirSync(certs);
   mkdirSync(profiles);
+  for (const name of ['config', 'data', 'logs']) mkdirSync(join(dir, name));
   const cert = join(certs, 'server.crt');
   execFileSync(
     'openssl',
@@ -112,29 +70,48 @@ function buildFixture(t: TestContext) {
   );
   const image = process.env.WG_ROLLBACK_VIEWER_IMAGE || 'weibogroup-viewer:go-api-4562a69811a3';
   const binary = resolve(
-    process.env.WEIBO_CHAT_TEST_STATIC_VIEWER_BIN || 'dist/bin/weibogroup-viewer-static',
+    nativeBinary || process.env.WEIBO_CHAT_TEST_STATIC_VIEWER_BIN || 'dist/bin/weibogroup-viewer-static',
   );
   const fixture: Fixture = {
     cert,
     image,
     binary,
-    env: { ...process.env, WG_HANDBACK_BINARY: binary, WG_ROLLBACK_VIEWER_IMAGE: image },
+    env: { ...process.env, WG_HANDBACK_BINARY: binary, WG_ROLLBACK_VIEWER_IMAGE: image,
+      WG_VIEWER_RUNTIME_IMAGE: image, WG_VIEWER_UID: String(process.getuid!()), WG_VIEWER_GID: String(process.getgid!()),
+      WG_VIEWER_CONFIG_DIR: join(dir, 'config'), WG_VIEWER_DATA_DIR: join(dir, 'data'), WG_VIEWER_LOG_DIR: join(dir, 'logs'),
+      WG_VIEWER_PUBLIC_DIR: join(sourceRoot, 'public'), WG_VIEWER_DOCS_DIR: join(sourceRoot, 'dist/viewer-docs') },
   };
-  const config = join(dir, 'config.json'),
-    native = join(dir, 'native.yaml'),
+  const config = join(dir, 'config', 'config.yaml'),
     yaml = join(dir, 'handback.yaml');
-  const mounts = [config + ':/app/config/config.yaml:ro', profiles + ':' + profiles];
-  const settings = { WEIBOGROUP_EDITION: 'standalone', LOG_DIR: '/tmp/logs', REGISTRATION_ENABLED: 'true' };
-  const user = process.getuid!() + ':' + process.getgid!();
-  writeFixture(native, fixture, mounts, settings, user, true, certs);
-  writeFixture(yaml, fixture, mounts, settings, user, false, certs);
+  const mounts = namedProfiles ? [] : [profiles + ':' + profiles];
+  const settings = { WEIBOGROUP_EDITION: 'standalone', LOG_DIR: '/tmp/logs', REGISTRATION_ENABLED: 'true', WG_HANDOFF_LITERAL: 'before$$after' };
+  // Resource overrides only: the shipped overlays own process and asset setup.
+  writeFileSync(yaml, `services:
+  postgres:
+    ports: !override ["127.0.0.1::5432"]
+  redis:
+    image: redis:7.4-alpine
+  viewer:
+    ports: !override ["127.0.0.1::8787"]
+    volumes: ${JSON.stringify(mounts)}
+    environment: !override ${JSON.stringify(settings)}
+  viewer-rollback:
+    image: \${WG_ROLLBACK_VIEWER_IMAGE}
+    build: !reset null
+    ports: !reset []
+    volumes: ${JSON.stringify(mounts)}
+    environment: !override ${JSON.stringify(settings)}
+  nginx:
+    ports: !override ["127.0.0.1::8443"]
+    volumes: !override ${JSON.stringify([join(sourceRoot, 'nginx/nginx.conf') + ':/etc/nginx/conf.d/default.conf:ro', certs + ':/etc/nginx/certs:ro'])}
+`);
   writeFileSync(
     config,
     JSON.stringify({
       webPort: 8787,
       databaseUrl: 'postgres://postgres:postgres@postgres:5432/weibogroup',
       redisUrl: 'redis://redis:6379',
-      profilesRootDir: profiles,
+      profilesRootDir: namedProfiles ? '/app/profiles' : profiles,
       llm: { protocol: 'responses' },
       registrationEnabled: true,
     }),
@@ -145,11 +122,11 @@ function buildFixture(t: TestContext) {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
-  const root = resolve('docker-compose.yml');
-  const overlay = resolve('docker/compose.viewer-handback.yaml');
+  const root = join(sourceRoot, 'docker-compose.yml');
+  const overlay = join(sourceRoot, 'docker/compose.viewer-handback.yaml');
   // Include the overlay so its dedicated network is always removed too.
   teardown = () => run([root, overlay, yaml], 'down', '--volumes', '--remove-orphans', '--timeout', '15');
-  return { project, profiles, cert, fixture, native, yaml, run, root, overlay, dir, config };
+  return { project, profiles, cert, fixture, native: [join(sourceRoot, 'docker/compose.viewer-native.yaml'), yaml], yaml, run, root, overlay, dir, config };
 }
 
 // Attribute order in Set-Cookie is not fixed; match the Secure attribute itself.
@@ -209,12 +186,12 @@ test(
     const ctx = buildFixture(t);
     const { run, root, overlay, native, yaml, fixture } = ctx;
     const files = [root, overlay, yaml];
-    run([root, native], 'up', '-d', '--pull', 'never', '--no-build', '--wait', 'postgres', 'redis');
-    const dsn = 'postgres://postgres:postgres@' + run([root, native], 'port', 'postgres', '5432') + '/weibogroup',
+    run([root, ...native], 'up', '-d', '--pull', 'never', '--no-build', '--wait', 'postgres', 'redis');
+    const dsn = 'postgres://postgres:postgres@' + run([root, ...native], 'port', 'postgres', '5432') + '/weibogroup',
       pg = new Pool({ connectionString: dsn });
     try {
-      run([root, native], 'up', '-d', '--pull', 'never', '--no-build', '--wait', 'viewer', 'nginx');
-      const direct = 'http://' + run([root, native], 'port', 'viewer', '8787');
+      run([root, ...native], 'up', '-d', '--pull', 'never', '--no-build', '--wait', 'viewer', 'nginx');
+      const direct = 'http://' + run([root, ...native], 'port', 'viewer', '8787');
       const registration = await request(direct, '/api/auth/register', 'POST', {
         username: 'owner',
         password: password(),
@@ -263,7 +240,7 @@ test(
       assert.match(script, /drained viewer [0-9a-f]+ wait=0 exit=0/);
       assert.match(script, /handback complete/);
 
-      const viewerPort = run(files, 'port', 'viewer', '8787').split(':')[1];
+      const viewerPort = () => run(files, 'port', 'viewer', '8787').split(':')[1];
       // docker reassigns dynamic published ports across restarts; re-read it
       // whenever nginx or the guard is restarted or recreated.
       const nginxPort = () => run(files, 'port', 'nginx', '8443').split(':')[1];
@@ -340,7 +317,7 @@ test(
       // Both published entries close permanent deletion during handback.
       for (const auth of [h, confirmed]) {
         assert.equal(
-          check(await request('http://127.0.0.1:' + viewerPort, route, 'DELETE', undefined, auth), 503).code,
+          check(await request('http://127.0.0.1:' + viewerPort(), route, 'DELETE', undefined, auth), 503).code,
           'ACCOUNT_PURGE_UNAVAILABLE',
         );
         const tlsReply = await https(fixture, 'DELETE', tlsBase() + route, auth);
@@ -398,7 +375,7 @@ test(
       // Direct connection and spoofed forwarded headers keep the old rules.
       check(
         await request(
-          'http://127.0.0.1:' + viewerPort,
+          'http://127.0.0.1:' + viewerPort(),
           '/api/auth/login',
           'POST',
           { username: 'spoof', password: 'wrong-password-for-audit' },
@@ -407,7 +384,7 @@ test(
         401,
       );
       check(
-        await request('http://127.0.0.1:' + viewerPort, '/api/auth/login', 'POST', {
+        await request('http://127.0.0.1:' + viewerPort(), '/api/auth/login', 'POST', {
           username: 'direct',
           password: 'wrong-password-for-audit',
         }, h),
@@ -416,7 +393,7 @@ test(
       assert.equal(await auditIp('spoof'), await auditIp('direct'));
       assert.notEqual(await auditIp('spoof'), '9.9.9.9');
       assert.notEqual(await auditIp('spoof'), '10.213.7.5');
-      const directRegister = await request('http://127.0.0.1:' + viewerPort, '/api/auth/register', 'POST', {
+      const directRegister = await request('http://127.0.0.1:' + viewerPort(), '/api/auth/register', 'POST', {
         username: 'plainuser',
         password: password(),
       });
@@ -473,8 +450,8 @@ test(
 
       // Back to the native Viewer: the settled receipt replays with its
       // original result, and bare retries ask for the displayed instance.
-      run([root, native], 'up', '-d', '--pull', 'never', '--no-build', '--force-recreate', '--wait', '--remove-orphans', 'viewer', 'nginx');
-      const nativeBase = 'http://' + run([root, native], 'port', 'viewer', '8787');
+      run([root, ...native], 'up', '-d', '--pull', 'never', '--no-build', '--force-recreate', '--wait', '--remove-orphans', 'viewer', 'nginx');
+      const nativeBase = 'http://' + run([root, ...native], 'port', 'viewer', '8787');
       assert.equal(
         check(await request(nativeBase, route, 'DELETE', undefined, h), 428).code,
         'ACCOUNT_INSTANCE_REQUIRED',
@@ -495,7 +472,7 @@ test(
           await https(
             fixture,
             'GET',
-            'https://127.0.0.1:' + run([root, native], 'port', 'nginx', '8443').split(':')[1] + '/api/auth/status',
+            'https://127.0.0.1:' + run([root, ...native], 'port', 'nginx', '8443').split(':')[1] + '/api/auth/status',
             {},
           )
         ).status,
@@ -550,7 +527,7 @@ interface ComposeFixture {
   profiles: string;
   cert: string;
   fixture: Fixture;
-  native: string;
+  native: string[];
   yaml: string;
   root: string;
   overlay: string;
@@ -561,7 +538,8 @@ interface ComposeFixture {
 interface HandbackResult { code: number | null; text: string }
 interface HandbackJob { done: Promise<HandbackResult>; text: () => string }
 function handback(ctx: ComposeFixture, extraFiles: string[] = []): HandbackJob {
-  const proc = spawn('sh', [resolve('docker/handback.sh')], {
+  const proc = spawn('sh', [join(dirname(ctx.root), 'docker/handback.sh')], {
+    cwd: dirname(ctx.root),
     env: { ...ctx.fixture.env, COMPOSE_PROJECT_NAME: ctx.project,
       COMPOSE_FILE: [ctx.root, ctx.overlay, ctx.yaml, ...extraFiles].join(':') },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -596,7 +574,7 @@ const noLegacy = (ctx: ComposeFixture) => {
   if (ids) assert.equal(inspect(ids).State.Running, false, 'private writer must not be active');
 };
 async function register(ctx: ComposeFixture, username = 'owner') {
-  const base = 'http://' + ctx.run([ctx.root, ctx.native], 'port', 'viewer', '8787');
+  const base = 'http://' + ctx.run([ctx.root, ...ctx.native], 'port', 'viewer', '8787');
   const res = await request(base, '/api/auth/register', 'POST', { username, password: password() });
   check(res, 201);
   return { base, h: { cookie: cookie(res) } };
@@ -607,7 +585,7 @@ function record(t: TestContext, label: string, result: { code: number | null; te
 }
 
 test('both published entries drain PG-blocked writes beyond ten seconds with complete replies', { timeout: 180000 }, async (t) => {
-  const ctx = buildFixture(t), native = [ctx.root, ctx.native];
+  const ctx = buildFixture(t), native = [ctx.root, ...ctx.native];
   ctx.run(native, 'up', '-d', '--pull', 'never', '--no-build', '--wait', 'postgres', 'redis', 'viewer', 'nginx');
   const pg = new Pool({ connectionString: 'postgres://postgres:postgres@' + ctx.run(native, 'port', 'postgres', '5432') + '/weibogroup' });
   const lock = await pg.connect();
@@ -665,7 +643,7 @@ test('both published entries drain PG-blocked writes beyond ten seconds with com
 });
 
 test('the final check catches a newly registered purge in the effective business database and schema', { timeout: 240000 }, async (t) => {
-  const ctx = buildFixture(t), native = [ctx.root, ctx.native];
+  const ctx = buildFixture(t), native = [ctx.root, ...ctx.native];
   ctx.run(native, 'up', '-d', '--pull', 'never', '--no-build', '--wait', 'postgres', 'redis');
   const host = ctx.run(native, 'port', 'postgres', '5432');
   const admin = new Pool({ connectionString: 'postgres://postgres:postgres@' + host + '/weibogroup' });
@@ -750,7 +728,7 @@ test('the final check catches a newly registered purge in the effective business
 });
 
 test('nonzero native and nginx exits block the private writer', { timeout: 240000 }, async (t) => {
-  const ctx = buildFixture(t), native = [ctx.root, ctx.native];
+  const ctx = buildFixture(t), native = [ctx.root, ...ctx.native];
   const wrapper = join(ctx.dir, 'exit17.cjs'), wrapYaml = join(ctx.dir, 'exit17.yaml');
   writeFileSync(wrapper, `const {spawn}=require('child_process'); const p=spawn('/app/bin/native-viewer',process.argv.slice(2),{stdio:'inherit'}); process.on('SIGTERM',()=>p.kill('SIGTERM')); p.on('exit',()=>process.exit(17));`);
   writeFileSync(wrapYaml, `services:\n  viewer:\n    command: ["node", "/tmp/exit17.cjs", "-host", "0.0.0.0", "-config", "/app/config/config.yaml", "-handoff-dir", "/tmp/weibogroup-viewer-handoff", "-groups", "identity,account-management,health,static,docs,directory,history,messages,unread"]\n    volumes:\n      - ${JSON.stringify(wrapper + ':/tmp/exit17.cjs:ro')}\n`);
@@ -783,7 +761,7 @@ test('nonzero native and nginx exits block the private writer', { timeout: 24000
 });
 
 test('both real entry probes reject wrong status, code, maintenance bodies and network errors', { timeout: 600000 }, async (t) => {
-  const ctx = buildFixture(t), native = [ctx.root, ctx.native];
+  const ctx = buildFixture(t), native = [ctx.root, ...ctx.native];
   ctx.run(native, 'up', '-d', '--pull', 'never', '--no-build', '--wait', 'postgres', 'redis');
   // A candidate facade runs the real guard with its local status channel, but
   // corrupts the published probe reply. The private writer must never start.
@@ -793,11 +771,11 @@ test('both real entry probes reject wrong status, code, maintenance bodies and n
     const p=spawn('/app/bin/handback-viewer',['-handback','-host','0.0.0.0','-config','/tmp/facade.json','-handoff-dir','/tmp/weibogroup-viewer-handoff','-legacy-url','http://viewer-rollback:8787'],{stdio:'inherit'});
     const counts={viewer:0,https:0};
     const server=http.createServer((req,res)=>{if(req.method==='DELETE'){const entry=req.headers['x-forwarded-proto']==='https'?'https':'viewer';counts[entry]++;let mode=process.env.PROBE_FAULT;
-      if(mode.startsWith('final-'))mode=mode==='final-'+entry&&counts[entry]>1?'code':'good';
-      if(mode==='network'){res.destroy();return;}res.writeHead(mode==='status'?200:503,{'content-type':'application/json'});res.end(mode==='code'?'{"code":"MAINTENANCE"}':mode==='html'?'<html>ACCOUNT_PURGE_UNAVAILABLE</html>':'{"code":"ACCOUNT_PURGE_UNAVAILABLE"}');return;}
+      if(mode.startsWith('final-'))mode=mode==='final-'+entry&&counts[entry]>1?'case':'good';
+      if(mode==='network'){res.destroy();return;}res.writeHead(mode==='status'?200:503,{'content-type':'application/json'});res.end(mode==='code'?'{"code":"MAINTENANCE"}':mode==='case'?'{"Code":"ACCOUNT_PURGE_UNAVAILABLE"}':mode==='number'?'{"code":503}':mode==='html'?'<html>ACCOUNT_PURGE_UNAVAILABLE</html>':'{"code":"ACCOUNT_PURGE_UNAVAILABLE"}');return;}
       const q=http.request({host:'127.0.0.1',port:8788,path:req.url,method:req.method,headers:req.headers},r=>{res.writeHead(r.statusCode,r.headers);r.pipe(res);});q.on('error',()=>{res.writeHead(502);res.end();});req.pipe(q);});server.listen(8787,'0.0.0.0');
     process.on('SIGTERM',()=>{server.close();p.kill('SIGTERM');});p.on('exit',code=>process.exit(code));`);
-  for (const entry of ['viewer', 'https'] as const) for (const fault of ['status', 'code', 'html', 'network'] as const) {
+  for (const entry of ['viewer', 'https'] as const) for (const fault of ['status', 'code', 'case', 'number', 'html', 'network'] as const) {
     await t.test(entry + ':' + fault, async (st) => {
       ctx.run(native, 'up', '-d', '--pull', 'never', '--no-build', '--force-recreate', '--wait', 'viewer', 'nginx');
       const faultYaml = join(ctx.dir, 'fault.yaml');
@@ -805,7 +783,7 @@ test('both real entry probes reject wrong status, code, maintenance bodies and n
         writeFileSync(faultYaml, `services:\n  viewer:\n    command: ["node", "/tmp/facade.cjs"]\n    environment:\n      PROBE_FAULT: ${fault}\n    volumes:\n      - ${JSON.stringify(facade + ':/tmp/facade.cjs:ro')}\n`);
       } else {
         const nginx = join(ctx.dir, 'fault.conf');
-        const response = fault === 'status' ? `return 200 '{"code":"ACCOUNT_PURGE_UNAVAILABLE"}';` : fault === 'code' ? `return 503 '{"code":"MAINTENANCE"}';` : fault === 'html' ? `return 503 '<html>ACCOUNT_PURGE_UNAVAILABLE</html>';` : 'return 444;';
+        const response = fault === 'status' ? `return 200 '{"code":"ACCOUNT_PURGE_UNAVAILABLE"}';` : fault === 'code' ? `return 503 '{"code":"MAINTENANCE"}';` : fault === 'case' ? `return 503 '{"Code":"ACCOUNT_PURGE_UNAVAILABLE"}';` : fault === 'number' ? `return 503 '{"code":503}';` : fault === 'html' ? `return 503 '<html>ACCOUNT_PURGE_UNAVAILABLE</html>';` : 'return 444;';
         writeFileSync(nginx, readFileSync(resolve('nginx/nginx.conf'), 'utf8').replace('    location / {\n        proxy_pass http://viewer;', `    location = /api/admin/accounts/handback-probe { ${response} }\n    location / {\n        proxy_pass http://viewer;`));
         writeFileSync(faultYaml, `services:\n  nginx:\n    volumes:\n      - ${JSON.stringify(nginx + ':/etc/nginx/conf.d/default.conf:ro')}\n`);
       }
@@ -833,5 +811,183 @@ test('both real entry probes reject wrong status, code, maintenance bodies and n
       assert.ok(id, service + ' was created');
       assert.equal(inspect(id).State.Running, false, service + ' closed after final failure');
     }
+  });
+});
+
+test('image defaults and Compose launch overrides are checked before admission closes', { timeout: 480000 }, async (t) => {
+  const ctx = buildFixture(t), native = [ctx.root, ...ctx.native];
+  const badImage = ctx.project + '-entry:bad';
+  const dockerfile = join(ctx.dir, 'Dockerfile');
+  writeFileSync(dockerfile, `FROM ${ctx.fixture.image}\nENTRYPOINT ["sh","-c","exit 77"]\n`);
+  execFileSync('docker', ['build', '--pull=false', '--network=none', '-q', '-t', badImage, ctx.dir], { stdio: 'pipe' });
+  t.after(() => execFileSync('docker', ['image', 'rm', badImage], { stdio: 'pipe' }));
+  ctx.run(native, 'up', '-d', '--pull', 'never', '--no-build', '--wait', 'postgres', 'redis', 'viewer', 'nginx');
+  const tlsBase = () => 'https://' + ctx.run(native, 'port', 'nginx', '8443');
+  const registered = await https(ctx.fixture, 'POST', tlsBase() + '/api/auth/register', { 'content-type': 'application/json' }, JSON.stringify({ username: 'owner', password: password() }));
+  assert.equal(registered.status, 201);
+  assert.ok(secureSession(registered.cookies));
+  const h = { cookie: registered.cookies[0].split(';')[0] };
+  assert.equal((await https(ctx.fixture, 'POST', tlsBase() + '/api/admin/accounts', { ...h, 'content-type': 'application/json' }, JSON.stringify({ accountId: 'preserved', profileDir: join(ctx.profiles, 'preserved') }))).status, 200);
+  const originalViewer = ctx.run(native, 'ps', '-q', 'viewer'), originalNginx = ctx.run(native, 'ps', '-q', 'nginx');
+  const originalPID = inspect(originalViewer).State.Pid;
+  const override = join(ctx.dir, 'launch.yaml');
+  for (const [label, image, options] of [
+    ['inherited custom image entrypoint', badImage, ''],
+    ['null inherits custom image entrypoint', badImage, '    entrypoint: null\n'],
+    ['custom Compose entrypoint', ctx.fixture.image, '    entrypoint: ["sh", "-c", "exit 77"]\n'],
+  ]) await t.test(label, async (st) => {
+    ctx.fixture.env.WG_ROLLBACK_VIEWER_IMAGE = image;
+    writeFileSync(override, `services:\n  viewer-rollback:\n${options || '    restart: "no"\n'}`);
+    const result = await handback(ctx, [override]).done;
+    record(st, label, result);
+    assert.notEqual(result.code, 0);
+    assert.ok(!result.text.includes('draining:') && !result.text.includes('handback complete'));
+    assert.equal(ctx.run(native, 'ps', '-q', 'viewer'), originalViewer);
+    assert.equal(ctx.run(native, 'ps', '-q', 'nginx'), originalNginx);
+    assert.equal(inspect(originalViewer).State.Pid, originalPID);
+    assert.equal((await https(ctx.fixture, 'GET', tlsBase() + '/api/auth/me', h)).status, 200);
+    assert.equal(JSON.parse((await https(ctx.fixture, 'GET', tlsBase() + '/api/admin/accounts', h)).text).accounts.length, 1);
+    noLegacy(ctx);
+  });
+  for (const [label, image, options] of [
+    ['inherited standard image command', ctx.fixture.image, '    command: null\n'],
+    ['empty command list', ctx.fixture.image, '    command: []\n'],
+    ['empty command string', ctx.fixture.image, '    command: ""\n'],
+    ['cleared entrypoint and inherited image command', ctx.fixture.image, '    entrypoint: []\n    command: null\n'],
+    ['empty entrypoint list overrides custom image', badImage, '    entrypoint: []\n'],
+    ['empty entrypoint string overrides custom image', badImage, '    entrypoint: ""\n'],
+    ['explicit node entrypoint and command', badImage, '    entrypoint: ["node"]\n    command: ["dist/app/viewer.js"]\n'],
+    ['entrypoint supplies the entire command', badImage, '    entrypoint: ["node", "dist/app/viewer.js"]\n    command: []\n'],
+  ]) await t.test(label, async (st) => {
+    ctx.fixture.env.WG_ROLLBACK_VIEWER_IMAGE = image;
+    writeFileSync(override, `services:\n  viewer-rollback:\n${options}`);
+    const result = await handback(ctx, [override]).done;
+    record(st, label, result);
+    assert.equal(result.code, 0, result.text);
+    const old = inspect(ctx.run([ctx.root, ctx.overlay, ctx.yaml], 'ps', '-q', 'viewer-rollback'));
+    assert.equal(old.Image, execFileSync('docker', ['image', 'inspect', '--format', '{{.Id}}', image], { encoding: 'utf8' }).trim());
+    assert.ok(old.Config.Env.includes('WG_HANDOFF_LITERAL=before$after'), 'snapshot preserves literal dollar values');
+    st.diagnostic('actual released image=' + old.Image + ' path=' + old.Path + ' args=' + JSON.stringify(old.Args));
+    const port = 'https://' + ctx.run([ctx.root, ctx.overlay, ctx.yaml], 'port', 'nginx', '8443');
+    assert.equal((await https(ctx.fixture, 'GET', port + '/api/auth/me', h)).status, 200);
+    for (const base of [port, 'http://' + ctx.run([ctx.root, ctx.overlay, ctx.yaml], 'port', 'viewer', '8787')]) {
+      const reply = base.startsWith('https:') ? await https(ctx.fixture, 'DELETE', base + '/api/admin/accounts/preserved', h) : await request(base, '/api/admin/accounts/preserved', 'DELETE', undefined, h);
+      assert.equal(reply.status, 503);
+    }
+    ctx.run([ctx.root, ctx.overlay, ctx.yaml], 'stop', '--timeout', '-1', 'viewer-rollback');
+    ctx.run(native, 'up', '-d', '--pull', 'never', '--no-build', '--force-recreate', '--wait', '--remove-orphans', 'viewer', 'nginx');
+  });
+});
+
+test('a tag change during drain cannot replace the image selected by preflight', { timeout: 180000 }, async (t) => {
+  const ctx = buildFixture(t), native = [ctx.root, ...ctx.native];
+  const tag = ctx.project + '-pinned:rollback', replacement = ctx.project + '-pinned:replacement';
+  execFileSync('docker', ['tag', ctx.fixture.image, tag]);
+  writeFileSync(join(ctx.dir, 'Dockerfile'), `FROM ${ctx.fixture.image}\nENTRYPOINT ["sh","-c","exit 77"]\n`);
+  execFileSync('docker', ['build', '--pull=false', '--network=none', '-q', '-t', replacement, ctx.dir], { stdio: 'pipe' });
+  t.after(() => execFileSync('docker', ['image', 'rm', tag, replacement], { stdio: 'pipe' }));
+  const originalImage = execFileSync('docker', ['image', 'inspect', '--format', '{{.Id}}', tag], { encoding: 'utf8' }).trim();
+  ctx.fixture.env.WG_ROLLBACK_VIEWER_IMAGE = tag;
+  ctx.run(native, 'up', '-d', '--pull', 'never', '--no-build', '--wait', 'postgres', 'redis', 'viewer', 'nginx');
+  const pg = new Pool({ connectionString: 'postgres://postgres:postgres@' + ctx.run(native, 'port', 'postgres', '5432') + '/weibogroup' });
+  const lock = await pg.connect();
+  let job: HandbackJob | undefined;
+  try {
+    const { base, h } = await register(ctx);
+    await lock.query('begin'); await lock.query('lock table accounts in access exclusive mode');
+    const reply = fetch(base + '/api/admin/accounts', { method: 'POST', headers: { ...h, 'content-type': 'application/json' }, body: JSON.stringify({ accountId: 'pinned', profileDir: join(ctx.profiles, 'pinned') }), signal: AbortSignal.timeout(60000) });
+    await until(async () => (await pg.query("select exists(select 1 from pg_locks where relation='accounts'::regclass and not granted) waiting")).rows[0].waiting, 'write entered PG');
+    job = handback(ctx);
+    await until(() => job!.text().includes('draining:'), 'image selection completed');
+    execFileSync('docker', ['tag', replacement, tag]);
+    await lock.query('rollback');
+    const response = await reply; assert.equal(response.status, 200); await response.arrayBuffer();
+    const result = await job.done; record(t, 'tag changed after preflight', result);
+    assert.equal(result.code, 0, result.text);
+    const old = inspect(ctx.run([ctx.root, ctx.overlay, ctx.yaml], 'ps', '-q', 'viewer-rollback'));
+    assert.equal(old.Image, originalImage);
+    assert.equal((await pg.query("select count(*)::int n from accounts where account_id='pinned'")).rows[0].n, 1);
+    t.diagnostic('actual released image stayed ' + old.Image + ' process=' + old.Path + ' ' + old.Args.join(' '));
+  } finally { await lock.query('rollback').catch(() => {}); lock.release(); if (job) await job.done; await pg.end(); }
+});
+
+test('a clean checkout builds and prepares the shipped native entry, then hands back and recovers', { timeout: 600000 }, async (t) => {
+  const checkout = sandbox(t, 'pr3b-native-clean-');
+  execFileSync('git', ['clone', '--quiet', '--shared', resolve('.'), checkout], { stdio: 'pipe' });
+  // Run after committing the implementation: no generated assets, dependencies
+  // or uncommitted files are copied from the working checkout.
+  assert.equal(existsSync(join(checkout, 'node_modules')), false);
+  assert.equal(existsSync(join(checkout, 'dist/bin/weibogroup-viewer')), false);
+  assert.equal(existsSync(join(checkout, 'public/admin.html')), false);
+  const evidence = process.env.WEIBO_HANDOFF_EVIDENCE_DIR || checkout;
+  const buildOptions = { cwd: checkout, env: { ...process.env, CGO_ENABLED: '0' }, timeout: 180000, maxBuffer: 16 * 1024 * 1024 };
+  writeFileSync(join(evidence, 'clean-npm-ci.log'), execFileSync('npm', ['ci', '--prefer-offline'], buildOptions));
+  writeFileSync(join(evidence, 'clean-build.log'), execFileSync('npm', ['run', 'build:viewer:go'], buildOptions));
+  const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: checkout, encoding: 'utf8' }).trim();
+  t.diagnostic('clean source revision=' + revision + '; npm ci and static build:viewer:go completed');
+  await t.test('the documented preparation, HTTPS, handback and recovery commands work', async (st) => {
+    const ctx = buildFixture(st, checkout, join(checkout, 'dist/bin/weibogroup-viewer'), true);
+    const native = [ctx.root, ...ctx.native], guarded = [ctx.root, ctx.overlay, ctx.yaml];
+    ctx.run(native, 'config', '--quiet');
+    ctx.run(native, 'up', '-d', '--pull', 'never', '--no-build', '--wait', 'postgres', 'redis');
+    ctx.run(native, 'run', '--rm', '--no-deps', '--user', '0:0', '--entrypoint', 'sh', 'viewer', '-c', 'chown "$1:$2" /app/profiles /app/data /app/logs', 'sh', String(process.getuid!()), String(process.getgid!()));
+    ctx.run(native, 'run', '--rm', '--no-deps', '--entrypoint', 'sh', 'viewer', '-c', 'test -x /app/bin/native-viewer && test -r /app/public/admin.html && test -r /app/dist/viewer-docs/requests.json && test -r /app/config/config.yaml && test -w /app/profiles && test -w /app/data && test -w /app/logs');
+    ctx.run(native, 'up', '-d', '--pull', 'never', '--no-build', '--wait', 'viewer', 'nginx');
+    const viewerId = ctx.run(native, 'ps', '-q', 'viewer');
+    const state = JSON.parse(execFileSync('docker', ['exec', viewerId, '/app/bin/native-viewer', '-handoff-status', '-handoff-dir', '/tmp/weibogroup-viewer-handoff'], { encoding: 'utf8' }));
+    assert.equal(state.mode, 'native');
+    assert.equal(state.phase, 'serving');
+    assert.equal(inspect(viewerId).Path, '/app/bin/native-viewer');
+    assert.equal(execFileSync('docker', ['exec', viewerId, 'stat', '-c', '%a', '/tmp/weibogroup-viewer-handoff'], { encoding: 'utf8' }).trim(), '700');
+    const processes = execFileSync('docker', ['top', viewerId, '-eo', 'comm,args'], { encoding: 'utf8' });
+    assert.match(processes, /\/app\/bin\/native-viewer/);
+    assert.doesNotMatch(processes, /node dist\/app\/viewer\.js/);
+    st.diagnostic('native image=' + inspect(viewerId).Image + '\n' + processes);
+    let tlsBase = 'https://' + ctx.run(native, 'port', 'nginx', '8443');
+    const html = await https(ctx.fixture, 'GET', tlsBase + '/admin.html', {});
+    assert.equal(html.status, 200);
+    const asset = html.text.match(/src="(\/assets\/[^\"]+\.js)"/);
+    assert.ok(asset);
+    assert.equal((await https(ctx.fixture, 'GET', tlsBase + asset[1], {})).status, 200);
+    const docs = await https(ctx.fixture, 'GET', tlsBase + '/api/docs/json', {});
+    assert.equal(docs.status, 200);
+    assert.match(JSON.parse(docs.text).openapi, /^3\./);
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ ignoreHTTPSErrors: true });
+      await page.route('**/*', (route) => new URL(route.request().url()).origin === tlsBase ? route.continue() : route.abort());
+      await page.goto(tlsBase + '/admin.html');
+      await page.locator('input[type="password"]').first().waitFor();
+      await page.screenshot({ path: join(evidence, 'native-admin.png') });
+    } finally { await browser.close(); }
+    const registration = await https(ctx.fixture, 'POST', tlsBase + '/api/auth/register', { 'content-type': 'application/json' }, JSON.stringify({ username: 'cleanowner', password: password() }));
+    assert.equal(registration.status, 201); assert.ok(secureSession(registration.cookies));
+    const h = { cookie: registration.cookies[0].split(';')[0] };
+    const route = '/api/admin/accounts/clean';
+    assert.equal((await https(ctx.fixture, 'POST', tlsBase + '/api/admin/accounts', { ...h, 'content-type': 'application/json' }, JSON.stringify({ accountId: 'clean', profileDir: '/app/profiles/clean' }))).status, 200);
+    execFileSync('docker', ['exec', viewerId, 'sh', '-c', 'mkdir /app/profiles/clean && printf original > /app/profiles/clean/bytes']);
+    const result = await handback(ctx).done; record(st, 'clean preparation handback', result);
+    assert.equal(result.code, 0, result.text);
+    for (const service of ['viewer', 'nginx', 'viewer-rollback']) {
+      const id = ctx.run(guarded, 'ps', '-q', service), object = inspect(id);
+      st.diagnostic('guarded ' + service + ' image=' + object.Image + ' process=' + object.Path + ' ' + object.Args.join(' '));
+    }
+    tlsBase = 'https://' + ctx.run(guarded, 'port', 'nginx', '8443');
+    assert.equal((await https(ctx.fixture, 'GET', tlsBase + '/api/auth/me', h)).status, 200);
+    assert.equal(JSON.parse((await https(ctx.fixture, 'GET', tlsBase + '/api/admin/accounts', h)).text).accounts[0].accountId, 'clean');
+    assert.equal((await https(ctx.fixture, 'DELETE', tlsBase + route, h)).status, 503);
+    assert.equal(await wsStatus(ctx.fixture, new URL(tlsBase).port, 'https://127.0.0.1:8443', h.cookie), 101);
+    const ids = ['nginx', 'viewer', 'viewer-rollback'].map((service) => ctx.run(guarded, 'ps', '-q', service));
+    ctx.run(guarded, 'stop', '--timeout', '-1', 'nginx', 'viewer', 'viewer-rollback');
+    for (const id of ids) { assert.equal(inspect(id).State.ExitCode, 0); assert.equal(inspect(id).State.Running, false); }
+    ctx.run(native, 'up', '-d', '--pull', 'never', '--no-build', '--force-recreate', '--wait', '--remove-orphans', 'viewer', 'nginx');
+    const restoredId = ctx.run(native, 'ps', '-q', 'viewer');
+    assert.equal(inspect(restoredId).Path, '/app/bin/native-viewer');
+    tlsBase = 'https://' + ctx.run(native, 'port', 'nginx', '8443');
+    assert.equal((await https(ctx.fixture, 'GET', tlsBase + '/api/auth/me', h)).status, 200);
+    assert.equal((await https(ctx.fixture, 'DELETE', tlsBase + route, h)).status, 428);
+    assert.equal(execFileSync('docker', ['exec', restoredId, 'cat', '/app/profiles/clean/bytes'], { encoding: 'utf8' }), 'original');
+    noLegacy(ctx);
+    st.diagnostic('native → guard/private TS → native: HTTPS sessions preserved, write 200 exactly once, DELETE 503 then 428, bytes original; guarded legacy WS 101');
   });
 });
