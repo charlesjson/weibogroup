@@ -70,14 +70,14 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 	}
 	for _, g := range strings.Split(groups, ",") {
 		switch g {
-		case "identity", "account-management", "health", "docs", "static", "directory", "history", "messages", "unread":
+		case "identity", "account-management", "read-state", "history-control", "health", "docs", "static", "directory", "history", "messages", "unread":
 			s.groups[g] = true
 		case "legacy":
 		default:
 			return nil, fmt.Errorf("unknown route group %q", g)
 		}
 	}
-	writes := s.groups["identity"] || s.groups["account-management"]
+	writes := s.groups["identity"] || s.groups["account-management"] || s.groups["read-state"] || s.groups["history-control"]
 	if shadow && writes {
 		return nil, errors.New("shadow mode requires read-only route groups")
 	}
@@ -143,6 +143,7 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 	s.route("history", "GET", "/api/ui/history/jobs/active", s.history)
 	s.route("history", "GET", "/api/ui/history/jobs/{id}", s.history)
 	s.registerManagement()
+	s.registerCollectionWrites()
 	if s.registrationError != nil {
 		return nil, s.registrationError
 	}
@@ -201,7 +202,7 @@ func (s *Server) route(group, method, path string, fn endpoint) {
 		return
 	}
 	schemaPath := strings.Replace(path, "/api/ui/", "/api/v1/", 1)
-	if group == "history" {
+	if group == "history" || group == "history-control" {
 		schemaPath = path
 	}
 	schemaPath = strings.NewReplacer("{", ":", "}", "").Replace(schemaPath)

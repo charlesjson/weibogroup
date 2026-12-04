@@ -74,8 +74,12 @@ func (s *Server) authorize(r *request) (int, error) {
 	}
 	var id int
 	var revoked, expired, read bool
-	err := s.db.QueryRowContext(r.Context(), `select t.id,u.id,t.revoked_at is not null,coalesce(t.expires_at<=$2,false),t.scopes @> '["api:read"]'::jsonb
- from api_tokens t join app_users u on t.owner_user_id=u.id where u.status='active' and t.token_hash=$1`, digest(token), time.Now().Unix()).Scan(&id, &r.owner, &revoked, &expired, &read)
+	scope := "api:read"
+	if r.Method != "GET" && r.Method != "HEAD" && r.URL.Path != "/api/v1/users/batch" && r.URL.Path != "/api/v1/messages/batch" && r.URL.Path != "/api/v1/assets/batch" {
+		scope = "api:write"
+	}
+	err := s.db.QueryRowContext(r.Context(), `select t.id,u.id,t.revoked_at is not null,coalesce(t.expires_at<=$2,false),t.scopes ? $3
+ from api_tokens t join app_users u on t.owner_user_id=u.id where u.status='active' and t.token_hash=$1`, digest(token), time.Now().Unix(), scope).Scan(&id, &r.owner, &revoked, &expired, &read)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, unknown
 	}
@@ -88,7 +92,7 @@ func (s *Server) authorize(r *request) (int, error) {
 	case expired:
 		return id, apiError{401, "API_TOKEN_EXPIRED", "The API token has expired"}
 	case !read:
-		return id, apiError{403, "API_TOKEN_SCOPE_REQUIRED", "The API token requires the api:read scope"}
+		return id, apiError{403, "API_TOKEN_SCOPE_REQUIRED", "The API token requires the " + scope + " scope"}
 	}
 	return id, nil
 }
