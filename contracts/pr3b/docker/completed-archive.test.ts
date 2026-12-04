@@ -14,8 +14,9 @@ test('private probe channel, raw YAML and durable publication survive controlled
  const ctx=buildFixture(t),native=[ctx.root,...ctx.native],guarded=[ctx.root,ctx.overlay,ctx.yaml];
  const marker='SYNTHETIC_PRIVATE_'+randomUUID(),cfg=JSON.parse(readFileSync(ctx.config,'utf8'));cfg.metadata={sample:Number.NaN,credential:marker};
  const text='# retain exact bytes and format\n'+dump(cfg);writeFileSync(ctx.config,text);
- const wrapper=join(ctx.dir,'wrapper'),audit=join(ctx.dir,'probe-audit.jsonl'),failCopy=join(ctx.dir,'fail-copy'),killAfter=join(ctx.dir,'kill-after-journal'),real=execFileSync('which',['docker'],{encoding:'utf8'}).trim();mkdirSync(wrapper);
+ const archiveRace=join(ctx.dir,'archive-race'),wrapper=join(ctx.dir,'wrapper'),audit=join(ctx.dir,'probe-audit.jsonl'),failCopy=join(ctx.dir,'fail-copy'),killAfter=join(ctx.dir,'kill-after-journal'),real=execFileSync('which',['docker'],{encoding:'utf8'}).trim();mkdirSync(wrapper);
  writeFileSync(join(wrapper,'docker'),'#!'+process.execPath+'\n'+`const fs=require('fs'),cp=require('child_process'),a=process.argv.slice(2);const real=${JSON.stringify(real)},audit=${JSON.stringify(audit)};
+ if(a[0]==='inspect'&&fs.existsSync(${JSON.stringify(archiveRace)})&&a[1]===fs.readFileSync(${JSON.stringify(archiveRace)},'utf8')){cp.spawnSync(real,['rm',a[1]],{stdio:'ignore'});fs.unlinkSync(${JSON.stringify(archiveRace)})}
  if(a[0]==='cp'&&a[1]?.startsWith('wg-target-')&&fs.existsSync(${JSON.stringify(failCopy)})){fs.unlinkSync(${JSON.stringify(failCopy)});process.exit(1)}
  if(a.includes('up')&&a.at(-1)==='viewer'&&fs.existsSync(${JSON.stringify(killAfter)})){fs.unlinkSync(${JSON.stringify(killAfter)});process.kill(process.ppid,'SIGKILL');process.exit(1)}
  if(a[0]==='rm'){const name=a.at(-1),identity=cp.spawnSync(real,['inspect','--format','{{ index .Config.Labels \"org.weibogroup.handoff.probe.identity\" }}',name],{encoding:'utf8'});if(identity.status===0&&identity.stdout.trim().startsWith('wg-target-')){const logs=cp.spawnSync(real,['logs',name],{encoding:'utf8'});fs.appendFileSync(audit,JSON.stringify({kind:'logs',stdout:logs.stdout,stderr:logs.stderr})+'\\n')}}
@@ -46,10 +47,11 @@ test('private probe channel, raw YAML and durable publication survive controlled
  const remainingReferences=services.filter(id=>(inspect(id) as any).Mounts.some((v:any)=>v.Source?.startsWith(final.directory+'/'))).length;assert.equal(remainingReferences,0);
  const moved=join(ctx.dir,'completed-snapshot-archive');
  renameSync(final.directory,moved);
+ const victim=execFileSync(real,['create','--label','com.docker.compose.project='+ctx.project+'-unrelated','--entrypoint','true',inspect(ctx.run(native,'ps','-q','viewer')).Image],{encoding:'utf8'}).trim();t.after(()=>{spawnSync(real,['rm','-f',victim],{stdio:'ignore'})});writeFileSync(archiveRace,victim);
  const checked=await handback(ctx).done;record(t,'new operation after archiving unmounted completed resources',checked);
  assert.equal(checked.code,0,checked.text);
  const tlsAfter='https://'+ctx.run(native,'port','nginx','8443');const me=await https(ctx.fixture,'GET',tlsAfter+'/api/auth/me',h);
- const next=JSON.parse(readFileSync(journalFile,'utf8'));assert.equal(next.accepted,true);assert.notEqual(next.original.instance,final.original.instance);assert.notEqual(next.directory,final.directory);assert.equal(me.status,200);assert.equal(existsSync(final.directory),false);
+ const next=JSON.parse(readFileSync(journalFile,'utf8'));assert.equal(next.accepted,true);assert.notEqual(next.original.instance,final.original.instance);assert.notEqual(next.directory,final.directory);assert.equal(me.status,200);assert.equal(existsSync(final.directory),false);assert.equal(existsSync(archiveRace),false);assert.notEqual(spawnSync(real,['inspect',victim],{stdio:'ignore'}).status,0);
  t.diagnostic('completed unreferenced snapshot archived; journal retained; next operation accepted with a new snapshot, original session 200');
 
 });

@@ -146,6 +146,12 @@ var snapshotReferences = func(directory, operation string) (bool, error) {
 	for _, id := range strings.Fields(string(ids)) {
 		data, err := dockerOutput("inspect", id)
 		if err != nil {
+			// Unrelated projects may disappear during this read-only scan.
+			// Only a confirmed absence is safe to ignore.
+			remaining, lookupErr := dockerOutput("ps", "-aq", "--filter", "id="+id)
+			if lookupErr == nil && len(remaining) == 0 {
+				continue
+			}
 			return false, err
 		}
 		var states []struct {
