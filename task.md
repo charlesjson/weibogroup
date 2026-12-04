@@ -4,6 +4,34 @@
 
 
 
+## 3c 事项 42：业务连接、私有快照及同步发布补修（2026-12-05，待同一评审）
+
+固定 base `a7ee72c9d46d00d438575e6fac4516920aabef3e`，运行实现候选 `b7f21bdbf8c49b0fe5cb1be735c4cc7f24e5c3eb`（76bd711 主修复，b7f21bd 保持非缓存路径及安全恢复），bbb9561 仅补强双写者 HTTP 断言；随后仅更新交付文档。冻结业务仍为 4562a69，阶段业务回退点仍为 334a6b0，原评审目录 `/var/tmp/wg-review-a7-bP58T8` 未改动；3d 未开始。
+
+- [x] 冻结 TS 的实际业务 Redis 客户端在首次连接、重连和重启核验批准实例/DB；缓存不可确认则暂停图片刷新，不永久降级为 PG-only。PG 键锁、先失效后持久提交和带事务令牌的发布保持 PG/L1 顺序，公开读取按 PG 核对缓存。
+- [x] Go 与 TS 探针均走私有文件传输；禁止配置或可逆编码进入探针输出与 Docker 日志。成功/失败分支使用合成标记，未采集真实凭据。原 YAML 字节保留，含无关 `.nan` 的正常配置可交接。
+- [x] 停接门槛查询运行中 Viewer 当前未结算数，恢复原生仍保留原操作身份；同代原生初始化排队，不与真正退休的独占租约混淆。
+- [x] 完整资源逐文件同步、目录/祖先同步、manifest 核对完成后才同步并原子发布 journal；重试核对资源摘要，保留引用中的快照。受控同步错误、引用损坏和协调器终止有回归，未冒称真实断电测试。
+
+证据 `/var/tmp/wg-3c-r6`。普通/race 固定二进制元信息均为 b7f21bd、modified=false，见 binaries-final.log；以下测试仅专用 PG/Redis、合成账号/图片和回环提供方，生产容器未替换；deployment-before/after.log 中现有 Viewer/nginx/PG/Redis 的 ID、镜像、启动时间完全一致，隔离服务已清理。
+
+| 验证 | 实绩与边界 |
+| --- | --- |
+| 业务连接/当前回执/并发写者 | `lifecycle-final.log` **5/5**，零失败/取消/跳过：实际具名媒体连接首次接管、重启瞬断、在线断连各通过，源站每场景5次；在线故障时零新增调用、PG/L1不变，恢复/重启均绿图、另一账号红。当前未结算1/原记录0在停接前拒绝，HTTPS200、unknown与operation保留；两个原生写者无需失败重启即共同HTTP200。 |
+| 私有通道/同步发布 | `publication-dev.log` **1/1**：私有复制失败在停接前拒绝；journal 发布后协调器被杀；原命令恢复同 operation/资源目录、原会话 200，合成标记及整份编码未进入探针输出/Docker 日志；原 `.nan` YAML 字节一致。 |
+| 完整退休状态机 | `retirement-final.log` **5/5**，零失败/取消/跳过：迟到初始化、3201条/12ms退休与同操作恢复、TS改PG终检拒绝、BEGIN响应扣留（11170ms退出并释放后端/租约）及超过30秒长批次重试、探测后退休/启动两个配置变更窗口；HTTP/PG/L1、其他账号/应用、真实CSV worker兼容对照保留。 |
+| 正式干净检出 | `clean-final.log` **3/3**（一个父用例和两个子用例），npm ci/静态构建固定 b7f21bd，资源缺失/权限/无效/版本不符在停接前拒绝，原 HTTPS 会话与正常写入保留，两向恢复、动态同源 WSS101/跨源403；未运行 handback.test.ts 的所有其他父用例。 |
+| 迟到发布/noeviction | `fence-final.log` **1/1**，正式旧 Go 超时蓝图、正常排空后交接冻结 TS 刷绿，再放行旧命令，PG/L1/HTTP 仍绿、另一账号红、无关键保留；不兼容逐出策略在停接前拒绝。 |
+| 完整 3c | `3c-final.log` **18/18**、`3c-race-final.log` **18/18**，零失败/取消/跳过；包含真实 Chromium 发件箱/媒体、两类导出、WS、单/双 Go 及超时缓存回归。 |
+| 受影响旧套件 | `old-final.log` **87/87**（3b70、根冻结7、迁移信号4、worker启动1、ExportJobs5），零失败/取消/跳过。 |
+| Go/类型 | workerconfig/viewer/realtime/cmd 普通/race count=1 及 vet 通过；兼容 ES2024 lib 和两份前端 tsconfig 通过；根 typecheck 仅既有 handback.test.ts:198/216/1130 三处 Promise.withResolvers/ES2023 诊断。 |
+
+首次开发用例 `cache-lifecycle-dev.log` 为 **2/3**：重启和在线断连通过，首次接管连接失败后的夹具直接重跑被既有“私有 TS 非零退出不得视为排空”门槛拒绝。未放松排空规则；夹具改为正式 native overlay 恢复受保护原生后再交接，完整最终批另记。`cache-dev.log` **1/1** 为早期普通媒体交接对照，不与最终批拼接。文件同步故障由 cmd 单元测试执行（资源、资源目录、journal文件、发布目录四个阶段），进程测试验证的是已发布记录完整性及恢复，不能证明硬件断电行为。
+
+复跑入口见 `docs/go-viewer-3c.md` 本轮节。回退仍使用正式 handback.sh、两份 overlay、批准的私有资源及原 journal；不能只把二进制回到334a6b0后开放裸旧写口。实际业务 Redis 初次失败时保持关闭，恢复原生并复用 pending 操作；存在 unknown/accepted 回执则先对账，禁止换键重发。旧版无 manifest 的 pending 记录不自动升级，须保留原工具完成或按安全恢复步骤处理；不删除记录、仍被挂载的快照或历史 fence。此前旧控制器队列排空、noeviction、单主拓扑、PG快照恢复和资源回收边界保持，真实外发/生产切换/物理断电及3d均未执行。
+
+---
+
 ## 3c 事项 42：交接状态机闭环（2026-12-05，待同一评审）
 
 固定 base `acf29cdb5c35624b00adc908dfd1484485f7193b`，冻结业务端仍为 4562a69，阶段业务回退点仍为 334a6b0。原评审反例 `/var/tmp/wg-review-acf-KAGbFP/init.log`、`final-pg.log`、`completed-retry.log` 保持原样。最终代码候选 c85f54d（Go状态机最后修改于8987b3a，冻结启动适配最后修改于5e4ebde），各验证版本见下表；其后仅更新说明文档，最终送审SHA在交付回执核验；没有开始3d。

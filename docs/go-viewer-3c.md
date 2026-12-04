@@ -1,5 +1,33 @@
 # Go Viewer 3c：入口、验证与切回
 
+## 事项 42：业务缓存连接与持久资源发布（a7ee72c 接续）
+
+固定 base 为 `a7ee72c9d46d00d438575e6fac4516920aabef3e`；本节覆盖以下历史说明中的对应行为，冻结业务仍为 4562a69，阶段回退点仍为 334a6b0。没有增加原生业务入口或开始 3d。
+
+冻结 TS 的批准启动适配现在替换实际 asset-cache 工厂，业务 Redis 客户端命名为 `weibogroup-approved-media`；每次连接与重连在该客户端核验实例和逻辑 DB。初次验证失败不启用 PG-only 降级，运行中连接不可用时缓存图片刷新返回 503，账号授权与 URL 检查仍先执行，非缓存媒体保持原处理链。恢复后先以 PG 为准核对/修复 L1，再提供缓存响应。每次写入先在 PG 键锁内取得单调事务令牌，并确认 Redis 条件失效，再提交 PG、条件发布 L1；过期发布不能覆盖新令牌。与 Go 一样使用现有精确账号/URL 键和内容格式，master/fence 仍为 noeviction 下的永久交接元数据。
+
+这不是允许裸冻结 TS 绕过守卫运行：正式 handback 使用固定 bundle 摘要、批准 PG/Redis、运行时适配及私有配置快照。初次实际业务连接失败可能留下退出 1 的私有 TS；原命令不会把它冒充正常排空。恢复连接后可用正式 native overlay 恢复受保护原生服务，再以同一 pending 操作重试交接；不得删除 journal 或裸开旧写口。Redis 实例更换仍需新的批准流程，不因为网络恢复就忽略身份变化。
+
+配置探针通过容器内 0700 目录中的 0600 文件返回结果，协调器经 Docker 文件复制通道读取后移除探针容器；配置及其可逆编码不经 stdout/stderr，冻结探针子进程的输出也被抑制。YAML 快照保留实际加载文件的原始字节及扩展格式，合法的无关 `.nan` 不再经过 JSON 重编码。私有目录仍含凭据，不能作为普通日志归档。
+
+恢复原生后的停接门槛使用当前 Viewer 报告的未结算数；原始排空证明只用于保持操作身份，不覆盖当前的准入事实。原生初始化另用短期 initializer advisory lock 排队；同代写者可共同就绪，真正退休仍须取得原媒体代际的独占租约。
+
+发布顺序为逐文件写入/fsync/关闭，完成 compose 和运行时资源，核对资源摘要并同步资源目录及其祖先，然后写入/fsync 临时 journal、原子 rename、同步 journal 目录。恢复时验证 manifest，资源缺失或变化即拒绝。被引用的快照在成功后仍保留；仅在相关容器移除、操作不再 pending 且不存在引用后才能回收。旧版缺少 manifest 的 pending 操作不自动升级，须保留原候选完成或安全恢复，不能删除记录绕过校验。
+
+独立入口（先静态构建候选，专用镜像与环境要求沿用下节）：
+
+```sh
+CGO_ENABLED=0 npm run build:viewer:go
+export WEIBO_CHAT_TEST_STATIC_VIEWER_BIN="$PWD/dist/bin/weibogroup-viewer"
+node --import tsx --test --test-concurrency=1 contracts/pr3b/docker/cache-lifecycle.test.ts contracts/pr3b/docker/current-receipt.test.ts contracts/pr3b/docker/native-cohort.test.ts contracts/pr3b/docker/publication.test.ts
+node --import tsx --test --test-concurrency=1 contracts/pr3b/docker/retirement.test.ts
+go test -count=1 ./internal/workerconfig ./internal/viewer ./internal/realtime ./cmd/weibogroup-viewer
+```
+
+本轮运行实现为 `b7f21bdbf8c49b0fe5cb1be735c4cc7f24e5c3eb`，bbb9561 只补强并发写者 HTTP 断言；证据在 `/var/tmp/wg-3c-r6`。完整生命周期5/5、退休5/5、私有发布1/1、干净检出选中场景3/3、迟到发布选中场景1/1；3c普通/race各18/18、受影响旧套件87/87通过，首次失败和独立执行批次见 task.md。故障覆盖实际进程终止、文件同步返回错误和引用资源损坏；没有进行真实断电、磁盘控制器失效或生产快照恢复实验，持久保证仍依赖文件系统兑现 fsync/rename。旧控制器队列排空、单主 PG/Redis、应用精确键范围和此前迟到命令边界不变。
+
+---
+
 ## 事项 42：完整交接状态机补修（acf29cd 接续）
 
 本节覆盖下方历史版本的对应行为，固定 base 为 `acf29cdb5c35624b00adc908dfd1484485f7193b`，冻结业务仍为 4562a69，阶段回退点仍为 334a6b0。此次统一修复初始化迟到、目标配置探测/执行窗口、容器替换后的操作身份和 BEGIN 等待；没有迁移新的业务入口或开始 3d。固定提交与首次/复跑记录见 task.md。
