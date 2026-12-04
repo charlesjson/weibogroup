@@ -2,6 +2,21 @@
 
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。下文保留获批计划及其逐批实绩。下方既有记录仍对应各自的历史版本。
 
+## 3b Compose 接回入口与可信入口复核修复（2026-12-04，待原评审复核）
+
+本轮从 `92b08a69d26695dcdc254b89965cc82a5ef83ff1` 起，修复续审在实际 Compose 交接上的一条 P1 与一条 P2。对照 `4562a69811a357ccfaeed47022d85ceba522f381`，回退点 `e50600671d26e08c05d641b648349a516f70cb0e`。旧确认框与文件恢复原例保留并继续通过。评审原始日志在 `/tmp/wg-review-92b-Uw3jLn/`（verdict 及 inplace/compose/extended 系列），其负对照即 92b08a6 的实测错路。
+
+**P1 原地切回的上游混淆。** 评审复现：已有原生 Go Viewer 与 nginx 运行时，候选 overlay 的 `up -d --wait nginx` 沿用 nginx 容器，其启动时缓存的上游 `10.201.5.4:8787` 恰被私有 TS 重新占用，HTTPS 就绪检查仍返回 200 而实际后端已是无守卫的旧端。修复分三层，均落在迁移分支与隔离测试栈：
+
+1. **网络结构**（`docker/compose.viewer-handback.yaml`）：定义专属 `handback` 网络（默认 `10.213.7.0/24`，`WG_HANDBACK_SUBNET` 可整体覆盖）；nginx 只挂该网络并固定 `WG_HANDBACK_INGRESS_IP`（默认 `10.213.7.5`）；守卫同时挂 default（PG/Redis/私有写者）与 handback（固定 `WG_HANDBACK_GUARD_IP`，默认 `10.213.7.10`）；私有 `viewer-rollback` 只挂 default。nginx 与私有写者不共享任何网络：名称互相不可解析、地址不可路由，旧地址复用不可能命中私有 TS。Docker 的按共享网络端点解析使 nginx 对 `viewer` 只解析到守卫的 handback 地址（实测 `getent hosts viewer` 恰为该 IP，且不等于私有写者地址）。
+2. **一体交接流程**（`docker/handback.sh`，实际执行的命令）：预检（`compose config --quiet`、守卫二进制存在可执行、回退镜像在本地、`viewer_account_purges where not settled` 为零，非零要求先用原生 Go 结算）→ 阻断（`compose stop --timeout 10 nginx`，公开入口拒连）→ 排空（`docker stop --timeout=-1` 当前 Viewer，打印退出码）→ 切换（`compose up -d --pull never --no-build --wait viewer viewer-rollback`）→ 守卫核验（对发布 Viewer 端口的未认证 DELETE 必须返回 503 `ACCOUNT_PURGE_UNAVAILABLE`；裸 TS 是 401，其余一律失败）→ 重建（`compose up -d --force-recreate --wait nginx`，强制重建以挂载新网络并重新解析）→ 恢复判定（对实际 HTTPS 入口重复同一功能探针，通过才算恢复；失败则再停 nginx 并退出非零）。就绪 200 不作为证据。任何失败路径 nginx 保持停止：入口拒绝连接而非指向无守卫后端；中途重跑幂等。
+3. **实测**（`contracts/pr3b/docker/handback.test.ts`，隔离 Compose、合成身份、临时 profile）：原生 Viewer 在位时注册属主、建号归档并以原生 If-Match 完成删除（回执 settled+committed），随后运行脚本：排空退出码 0、输出 handback complete。结构核验：nginx 网络恰为 `<project>_handback`；viewer-rollback 零发布端口且不在 handback；从 nginx `getent hosts viewer-rollback` 以非零退出失败。行为核验：经 HTTPS 由私有 TS 重建同属主同 ID 同路径替代账号（1 行 1 群 1 大 MID 消息、文件字节 replacement）；发布 Viewer 与 HTTPS 两入口 × 裸/原 ETag DELETE 均 503，快照逐项保持、回执不变，`/api/auth/me` 200。评审的裸 `up -d --wait nginx` 误用命令复跑后 HTTPS 探针仍为守卫 503。完整重跑一次脚本同样安全完成。守卫二进制指错时预检退出码 2，运行中的原生入口不受影响继续应答 200。回到原生 Go（`--remove-orphans` 移除私有写者）：裸 DELETE 428 `ACCOUNT_INSTANCE_REQUIRED`，原 ETag 重放 200 返回原回执（1 群 1 消息），替代数据保持。冷启动对照：全新项目按 overlay 启动，两入口 503、Secure 会话、私有写者零发布端口。
+
+**P2 默认可信入口。** overlay 默认 `-trusted-ingress ${WG_TRUSTED_INGRESS:-10.213.7.5}`，即 nginx 在专属网络上的固定地址；可信转发头范围精确为这一个地址。来源是同一文件的 handback 网络 ipam 子网与 nginx 静态 `ipv4_address`（与 `WG_TRUSTED_INGRESS` 默认值同处一处定义，覆盖时需与子网一致）。实测（默认值启动，不设任何 WG_* 环境变量）：经实际 HTTPS 入口注册 201，`wg_session` 带 `Secure`；失败登录在 `security_audit_events` 记录 handback 网关 IP（真实客户端经 nginx 追加），不是 nginx 自身地址；已登录同源 WS 握手 101（Origin 匹配 X-Forwarded-Proto/Host/Port 推导值），错误 Origin 403 `WEBSOCKET_ORIGIN_REJECTED`。nginx 重启与守卫 `--force-recreate` 后上述全部复验通过（Docker 重启会重分配动态发布端口，测试每次重读实际端口）。原有约定保持：直连注册的会话不带 `Secure`；直连携带伪造 `X-Forwarded-For: 9.9.9.9` 的失败登录记录真实套接字对端，与不带头的直连一致且不等于伪造值。
+
+**复跑。** 本轮实绩（HEAD `3773078`）：Compose 原地切回 **2/2**（含重跑与预检失败路径，88.5 s）、冷启动对照同套；3b 普通与 race 各 **70/70**，冻结契约 **7/7**，容器排空 **3/3**，typecheck、Go build/vet 通过。静态二进制构建信息 `3773078`、vcs.modified=false，SHA-256 `62b78bab66bcfad82e1cf466220d7157e8ae890afc73ac5ab5a6358df8878f58`，Compose 复跑即用该二进制。日志在 `/tmp/wg-3b-r5/`（compose、3b、3b-race、contracts、drain、typecheck、govet、static-vcs）。隔离 PG/Redis 为一次性容器 `wg-3br5-pg`/`wg-3br5-redis`；本机实际部署（`/opt/code/weibogroup` 的 dev 工作区与 `weibogroup-*` 容器）未改动。交接命令的生产入口：在部署检出内 `WG_HANDBACK_BINARY=<静态二进制> WG_ROLLBACK_VIEWER_IMAGE=<回退镜像> COMPOSE_FILE=docker-compose.yml:docker/compose.viewer-handback.yaml COMPOSE_PROJECT_NAME=<项目> sh docker/handback.sh`；恢复服务的条件是脚本末尾 HTTPS 功能探针通过，而非任何就绪检查。
+
+
 ## 3b 续审修复与实际接回（2026-12-04，待原评审复核）
 
 本轮从已核实的 `7f6223dd74a696815677b6e4c363e3ad2b11f83d` 起，修复续审发现的两条 P1 与一条 P2。行为对照仍为 `4562a69811a357ccfaeed47022d85ceba522f381`，整批回退点 `e50600671d26e08c05d641b648349a516f70cb0e`。生产代码与前端为 `87b802b`，双端回放用例为 `574a336`，Docker 接回夹具为 `5ab9ca7`。评审原始日志在 `/tmp/wg-review-7f6-YkpnVZ/`（continued-router、continued-rollback、continued-scope、continued-stamp），其负对照即修复前 7f6223d 的实测误删。
