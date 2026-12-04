@@ -131,11 +131,12 @@ func run(ctx context.Context) error {
 	case <-ctx.Done():
 		handler.StopAdmission()
 		server.SetKeepAlivesEnabled(false)
-		_ = listener.Close()
+		drained := make(chan error, 1)
+		go func() { drained <- server.Shutdown(context.Background()) }()
 		handler.StopRealtime()
 		// Stop accepting first and let admitted handlers finish their database
 		// transactions and responses. The cutover waits for process exit.
-		if err := server.Shutdown(context.Background()); err != nil {
+		if err := <-drained; err != nil {
 			return err
 		}
 		if handoffState != nil {
