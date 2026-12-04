@@ -96,7 +96,7 @@ func defaultText(v any, fallback string) string {
 }
 
 func (s *Server) notifyTargets(r *request) (any, error) {
-	if r.Method == "GET" {
+	if r.routeMethod == "GET" {
 		args := bindings{}
 		where := notifyFilter(r, "", &args)
 		if c := r.q.Get("channelId"); c != "" {
@@ -316,12 +316,12 @@ func normalizeRule(raw object, patch bool) (object, string) {
 }
 
 func (s *Server) notifyRules(r *request) (any, error) {
-	if r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/hits") {
+	if r.routeMethod == "GET" && strings.HasSuffix(r.URL.Path, "/hits") {
 		rows, err := s.rows(r.Context(), `select h.id,h.account_id,h.group_id,h.message_id,h.matched_keyword,h.message_time,h.sender_uid,h.sender_name,h.created_at from rule_hits h join monitor_rules r on r.id=h.rule_id where r.owner_user_id=$1 and h.rule_id=$2 order by h.created_at desc,h.id desc limit $3`, r.owner, r.PathValue("id"), r.num("limit", 20))
 		id, _ := strconv.Atoi(r.PathValue("id"))
 		return object{"hits": camelObjects(rows), "ruleId": id}, err
 	}
-	if r.Method == "GET" {
+	if r.routeMethod == "GET" {
 		args := bindings{}
 		where := notifyFilter(r, "r.", &args)
 		if r.filterRuleID > 0 {

@@ -51,6 +51,7 @@ func (s *Server) getMonitor(r *request, id int) (object, error) {
 	copy := *r
 	copy.Request = r.Request.Clone(r.Context())
 	copy.Method = "GET"
+	copy.routeMethod = "GET"
 	copy.URL.Path = "/api/admin/rules"
 	copy.q = url.Values{"limit": {"1"}}
 	copy.filterRuleID = id
@@ -117,7 +118,7 @@ func (s *Server) monitor(r *request) (any, error) {
 			return nil, err
 		}
 	}
-	if r.Method == "GET" {
+	if r.routeMethod == "GET" {
 		if strings.HasSuffix(r.URL.Path, "/hits") {
 			rows, err := s.rows(r.Context(), `select h.id,h.account_id "accountId",h.group_id "groupId",h.message_id "messageId",h.matched_keyword "matchedKeyword",h.message_time "messageTime",h.sender_uid "senderUid",h.sender_name "senderName",h.created_at "createdAt" from rule_hits h join monitor_rules m on m.id=h.rule_id where m.owner_user_id=$1 and h.rule_id=$2 order by h.created_at desc,h.id desc limit $3 offset $4`, r.owner, id, r.num("limit", 20)+1, r.num("offset", 0))
 			return monitorPage(r, "hits", rows), err

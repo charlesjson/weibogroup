@@ -26,6 +26,8 @@ test('all eight monitor routes execute without a legacy upstream and match scope
    assert.equal((await pool.query('select created_by from monitor_rules where id=$1',[rule.id])).rows[0].created_by,'api');
    const path='/monitor-rules/'+rule.id;
    assert.equal(check(await req(path),200).rule.id,rule.id);
+   for(const endpoint of ['/notification-targets','/monitor-rules',path,path+'/hits',path+'/push-jobs']){const head=await fetch(v.base+'/api/v1'+endpoint,{method:'HEAD',headers:a.auth});assert.equal(head.status,200);assert.equal(await head.text(),'')}
+
    for(const suffix of ['', '/hits','/push-jobs'])check(await req(path+suffix,'GET',undefined,b.auth),404);
    check(await req(path,'PATCH',{enabled:false},b.auth),404);check(await req(path,'DELETE',undefined,b.auth),404);
    check(await req('/monitor-rules','POST',{...input,matchType:'regex',keywords:['[']}),400);
