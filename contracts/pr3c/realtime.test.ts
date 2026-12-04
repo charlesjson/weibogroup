@@ -90,10 +90,16 @@ test('native browser and token sockets isolate owners, deduplicate Redis hints, 
     assert.equal((await aa.close)[0], 1008);
     await v.stop();
     assert.equal((await bb.close)[0], 1001);
-    const legacy = await start(t, 'ts', dir, oldTree(dir), db.url, Number(new URL(v.base).port), [], { profilesRootDir: dir, redisUrl: false });
+    const legacy = await start(t, 'ts', dir, oldTree(dir), db.url, Number(new URL(v.base).port), [], { profilesRootDir: dir, redisUrl: process.env.WEIBO_CHAT_TEST_REDIS_URL, redisChannel: channel });
     const reconnected = await open('/ws?live=1&accountId=300&groupId=200', { ...b, origin: legacy.base }, legacy.base);
     await pool.query("insert into messages(account_id,group_id,message_id,message_time,content,raw_json,inserted_at,updated_at) values('300','200','1',100,'legacy reconnect','{}',1,1)");
     await until(() => reconnected.frames.some(frame => frame.type === 'group-updated' && frame.accountId === '300'), 'released service frame after handback');
+    const writer = await start(t, 'go', dir, dir, db.url, await freePort(), ['-groups', 'health,read-state,history-control', '-legacy-url', legacy.base], { profilesRootDir: dir, redisUrl: process.env.WEIBO_CHAT_TEST_REDIS_URL, redisChannel: channel });
+    check(await request(writer.base, '/api/ui/accounts/300/groups/200/read-position', 'POST', { messageId: '1' }, b), 200);
+    await until(() => reconnected.frames.some(frame => frame.source === 'read-position' && frame.readMessageId === '1'), 'Go read write reaches released WS owner');
+    const history = check(await request(writer.base, '/api/ui/history/jobs', 'POST', { accountId: '300', groupId: '200' }, b), 200).job;
+    await until(() => reconnected.frames.some(frame => frame.type === 'history-job-updated' && frame.id === history.id), 'Go history write reaches released WS owner');
+    await writer.stop();
     await legacy.stop();
   }
   finally {

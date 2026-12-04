@@ -44,10 +44,7 @@ type realtimePeer struct {
 }
 
 func (s *Server) startRealtime() error {
-	bus, err := realtime.New(s.cfg)
-	if err != nil {
-		return err
-	}
+	bus := s.events.bus
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &viewerRealtime{ctx: ctx, cancel: cancel, bus: bus, peers: map[*realtimePeer]bool{}, done: make(chan struct{})}
 	s.realtime = h
@@ -92,7 +89,6 @@ func (s *Server) StopRealtime() {
 		h.mu.Unlock()
 		h.wg.Wait()
 		<-h.done
-		h.bus.Close()
 	}
 }
 

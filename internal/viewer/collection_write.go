@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"weibogroup/internal/realtime"
 )
 
 func (s *Server) registerCollectionWrites() {
@@ -37,8 +38,9 @@ func readState(ctx context.Context, db queryer, owner, account, group string) (o
 func (s *Server) markRead(r *request) (any, error) {
 	a, g := r.PathValue("accountId"), r.PathValue("groupId")
 	var state object
+	var advanced bool
 	err := transaction(r.Context(), s.db, func(tx *sql.Tx) error {
-		var found, advanced bool
+		var found bool
 		err := tx.QueryRowContext(r.Context(), `with candidate as (
  select a.owner_user_id,m.account_id,m.group_id,m.message_id,coalesce(m.message_time,0) message_time
  from messages m join accounts a on a.account_id=m.account_id
@@ -59,6 +61,10 @@ func (s *Server) markRead(r *request) (any, error) {
 		}
 		return err
 	})
+	if err == nil && advanced {
+		source := "read-position"
+		s.emit(realtime.Event{Type: realtime.GroupUpdated, AccountID: a, GroupID: g, Source: &source})
+	}
 	return state, err
 }
 
@@ -180,6 +186,9 @@ func (s *Server) controlHistory(r *request) (any, error) {
 	result, err := s.history(&read)
 	if err == nil && !strings.HasPrefix(r.URL.Path, "/api/v1/") {
 		result.(object)["ok"] = true
+	}
+	if err == nil {
+		s.publishHistory(r, id)
 	}
 	return result, err
 }

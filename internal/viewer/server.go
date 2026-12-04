@@ -50,6 +50,7 @@ type Server struct {
 	stopPrune         context.CancelFunc
 	pruneDone         chan struct{}
 	realtime          *viewerRealtime
+	events            *viewerEvents
 	media             *mediaProxy
 	chatSlots         chan struct{}
 }
@@ -168,6 +169,12 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 			return nil, err
 		}
 		s.startSessionPruning()
+	}
+	if s.groups["read-state"] || s.groups["history-control"] || s.groups["realtime"] {
+		if err := s.startEvents(); err != nil {
+			s.Close()
+			return nil, err
+		}
 	}
 	if s.groups["realtime"] {
 		if shadow {

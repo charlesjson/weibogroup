@@ -71,6 +71,9 @@ func (s *Server) registerManagement() {
 
 func (s *Server) Close() {
 	s.StopRealtime()
+	if s.events != nil {
+		s.events.close()
+	}
 	if s.media != nil {
 		s.media.close()
 	}

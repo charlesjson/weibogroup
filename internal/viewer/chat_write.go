@@ -167,7 +167,7 @@ func (s *Server) chatWrite(r *request) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	provider := &chatProvider{cookies: cookies, client: &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	provider := &chatProvider{cookies: cookies, client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	var event object
 	event, err = provider.perform(ctx, a, g, operation, txt(r.body["content"]), r.PathValue("messageId"), attachment)
 	result := object{"ok": true, "event": event}
@@ -188,7 +188,7 @@ func (s *Server) chatWrite(r *request) (any, error) {
 			if _, e := tx.ExecContext(finish, `update crawl_commands set status='expired',error=case when status='running' then 'command expired before collector completed it' else 'command expired before collector claimed it' end,updated_at=`+epoch+` where account_id=$1 and group_id=$2 and kind='sync-latest' and status in ('pending','running') and expires_at<=`+epoch, a, g); e != nil {
 				return e
 			}
-			_, e := tx.ExecContext(finish, `insert into crawl_commands(account_id,group_id,kind,status,payload_json,expires_at,created_at,updated_at) select g.account_id,g.group_id,'sync-latest','pending','{"count":20}',`+epoch+`+5,`+epoch+`,`+epoch+` from groups g join accounts a using(account_id) where g.account_id=$1 and g.group_id=$2 and a.owner_user_id=$3 on conflict do nothing`, a, g, r.owner)
+			_, e := tx.ExecContext(finish, `insert into crawl_commands(account_id,group_id,kind,status,payload_json,expires_at,created_at,updated_at) select g.account_id,g.group_id,'sync-latest','pending','{"count":20}',`+epoch+`+$4::int,`+epoch+`,`+epoch+` from groups g join accounts a using(account_id) where g.account_id=$1 and g.group_id=$2 and a.owner_user_id=$3 on conflict do nothing`, a, g, r.owner, int64(math.Ceil(viewerRequestTimeout("CRAWL_COMMAND_WAIT_TIMEOUT_MS", 5*time.Second).Seconds())))
 			return e
 		}
 		return nil
@@ -303,6 +303,12 @@ func (p *chatProvider) call(ctx context.Context, target string, body io.Reader, 
 	if err != nil {
 		return nil, err
 	}
+	timeout := viewerRequestTimeout("WEIBO_REQUEST_TIMEOUT_MS", 30*time.Second)
+	if strings.HasSuffix(u.Path, "/uploadx.json") || strings.HasSuffix(u.Path, "/upload.json") {
+		timeout = 60 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "POST", target, body)
 	if err != nil {
 		return nil, err
@@ -496,4 +502,11 @@ func (p *chatProvider) upload(ctx context.Context, g string, u *chatUpload) (str
 		return "", errors.New("missing video fid")
 	}
 	return fid, nil
+}
+
+func viewerRequestTimeout(name string, fallback time.Duration) time.Duration {
+	if value, err := strconv.ParseFloat(os.Getenv(name), 64); err == nil && value > 0 && value <= math.MaxInt32 {
+		return time.Duration(value * float64(time.Millisecond))
+	}
+	return fallback
 }
