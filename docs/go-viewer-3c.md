@@ -1,5 +1,57 @@
 # Go Viewer 3c：入口、验证与切回
 
+## 交接资源与缓存代际补修（ad5cc97 接续）
+
+本节覆盖下方历史交付中对应的交接行为。固定 base 为 `ad5cc9750f407b0b7a289700441d0fc91a84c171`，冻结旧业务端仍为 `4562a69811a357ccfaeed47022d85ceba522f381`，阶段回退点仍为 `334a6b04846fd13d7e1b17481ac71401f06cd361`；最终实现树 `e868323`，送审 HEAD 在 task.md/交付回执核验。本轮没有迁移新业务入口、改迁移账本或启动 3d。
+
+### 随守卫交付的请求 schema
+
+正式 `compose.viewer-handback.yaml` 现在和 native overlay 一样只读挂载 `WG_VIEWER_DOCS_DIR` 到 `/app/dist/viewer-docs`，并显式指定 `-docs`。`scripts/build-viewer-docs.cjs` 同时生成请求 JSON 和编译进候选 Go 的摘要常量；正常启动与 `-check-resources` 使用同一 JSON/contract 解析函数，要求非空、合法且 SHA-256 与候选一致。不能只放一个能被 JSON.parse 接受的占位文件，也不能用另一版生成资源替代。
+
+`docker/handback.sh` 在任何 stop 之前，以已固定镜像的实际 UID、环境、命令、配置和挂载运行检查容器；该容器不发布端口、没有依赖启动，只将网络地址改为临时地址，避免与正在服务的守卫固定 IP 冲突。检查记录实际 UID、schema SHA 和候选可执行文件 SHA。后者与协调程序自身 `/proc/self/exe` 的固定摘要比较，而不是在排空后重新接受已被替换的宿主文件；排空完成后再检查一次，正常守卫启动仍执行同一校验。资源缺失、权限不符、无效 JSON 或版本不符在预检时返回失败，原 HTTPS 和原生写者继续服务。
+
+干净检出测试自行 `npm ci`、静态构建，从仓库的两个正式 overlay 准备并原地运行仓库的 handback.sh；没有夹具补加 schema 挂载。它分别移走文件、设为不可读、写入无效 JSON 和另一份合法 JSON，核对未进入 draining、原容器/HTTPS 会话继续可用、原生账号 PATCH 仍成功；恢复文件后正常交接，保留会话、旧写者提交和两向恢复。较广的 in-place 用例保留真实 HTTP/PG/文件结果，网络检查采用网络成员关系、IPv4 解析、nginx 配置、实际已建立的守卫 TCP 连接、私有 TS 地址不可达及公开入口的功能响应；不再把 Docker DNS 返回的某个外部 IPv6 AAAA 当成私有写者可达的证据。
+
+### 正常交接中的媒体屏障
+
+新 Go 媒体写者持有应用库/当前 schema 范围的 PG shared advisory lease；每次持久写入事务还取得 shared transaction lock。正式交接在原 HTTP/WS 停接且所有原进程 exit=0 之后、任何旧写者启动之前，运行同一个候选容器的 `-retire-media-generation`。它必须取得 exclusive lock：其他受保护的 Go 媒体写者仍在线或有事务未结束，就拒绝交接，旧刷新口不开放。专用连接失效后，原写者的 lease 检查失败，不可依靠连接池重连悄悄恢复旧资格。兼容 ad5cc97 的未注册旧 Go 仅按正式 Compose 原 writer 的退出证明处理；不能在项目外遗留未升级且未排空的旧媒体写者。
+
+Redis 为该数据库/schema 保存一个随机代际键 `proxy_cache_generation:<sha256(database:schema)>`。Go 的失效与发布 Lua 都先校验自己的代际，再按 xid8 排序同代写入。交接用比较并替换切换到全新的 `legacy:<UUID>`，重复调用、结果未知后的重试都不重新使用旧令牌；恢复原生时再生成新的 `native:<UUID>`。旧版本只认识数字 xid 的命令，由每个原缓存键对应的长字符串 fence 封住，既无法等值发布，也无法用较短数字覆盖 fence。
+
+批量交接只处理本库 `proxy_cache` 中精确列出的键，不使用 FLUSHDB，也不扫描账号前缀去碰同账号 ID 的其他应用数据。没有 PG 记录的首次失效命令也受保护：正式旧入口在通过鉴权和属主/资产校验后、交给 TS 之前，为该次实际缓存键建立当前代际 fence；只在第一次封存时失效 L1，后续热缓存仍按旧端顺序读取。外部归档图片使用既有资产来源解析取得精确键。若 master 代际缺失/改变、lease 不可用或 Redis 屏障无法确认，旧媒体入口返回 `503 MEDIA_HANDOFF_UNCONFIRMED`，不把请求交给 TS；普通会话/其他旧业务不据此伪报下线。裸 overlay 未建立代际时也不能直接开启不受保护的媒体写入。
+
+Redis 必须允许预检读取 `maxmemory-policy` 并保持 `noeviction`，否则交接在停接前失败。当前缓存 JSON 仍为冻结 TS 的 `{ct,d,p}`，缓存值仍是一小时 TTL；代际与 fence 没有 TTL。每个数据库/schema 一个 master，每个实际受保护缓存键一个 fence，没有按代际累积整套键。本轮不自动回收这些永久小元数据：只删 fence 可能让仍在外部中转队列的旧数字命令复活。只有在旧客户端、其凭据/连接和所有可能保存旧命令的转发路径已彻底退役，且所有相关写者都已停止后，才可以按该应用的精确键清理；与其他应用共享 Redis DB 时更不能按账号前缀删键。两个应用若使用相同账号和同 URL，冻结 TS 原键格式本身不能隔离，必须使用不同 Redis DB/实例。
+
+PG 快照恢复也必须先停止所有相关写者，用原数据库/schema 身份执行代际退休并保留 Redis 屏障，再恢复/核对目标并重新开启原生代际；不能把 xid 当作跨恢复的永久版本。改变数据库/schema 名或恢复 Redis 快照时，先封存原命名空间，重建屏障并重新运行正常检查，不能直接清空元数据后开放旧刷新。涉及私有 TS 的再次交接或反向从 TS 恢复 Go 时，先停公共准入、排空守卫和私有 TS，确认 TS 的异步缓存写入已完成，再启动 native overlay；本轮不声称冻结 TS 的未确认裸 Redis SET 已获得 Go Lua fencing，存在未确认 TS 外部队列时不得恢复竞争写者。
+
+### 实际时序、复跑与记录
+
+`contracts/pr3b/docker/handback.test.ts` 新增真实流程：从固定 ad5cc97 构建旧 Go，红图预热两个账号，再让蓝图发布超时（HTTP 503）；正常 handback.sh 等旧进程 exit=0，随后冻结 TS 经正式守卫刷新绿图 200，确认 PG/Redis 后才释放旧蓝图命令并等 Redis 实际回应。最终 PG、Redis、旧 TS GET 均为绿，另一账号仍红；源站总调用四次，恢复原生后的显式刷新成为第五次。重复交接换新代际、丢失代际时拒绝刷新、同账号另一应用的键以及普通无关数据不变均有断言。另一个选择器把迟到操作换成“从未落过 PG/fence 的首次失效”，单独复跑并单独记录。
+
+测试源站只在本机回环 HTTPS 上提供合成 PNG，CONNECT/Redis 中转仅绑定本机 Docker bridge 以供隔离容器访问；没有真实微博外发。转发器必须保持 Node 事件循环可运行，真实 Compose 启停使用异步子进程；同步阻塞造成的探索失败不计入产品结论。provider preload 只代理合成主机，不劫持容器自身 healthcheck。旧 TS 异步写 L1 后，测试等待确认绿色缓存才放行迟到命令，没有用固定 sleep 假定其完成。
+
+```sh
+# 先提供专用 WEIBO_CHAT_TEST_DATABASE_URL / WEIBO_CHAT_TEST_REDIS_URL。
+CGO_ENABLED=0 npm run build:viewer:go
+WEIBO_CHAT_TEST_STATIC_VIEWER_BIN="$PWD/dist/bin/weibogroup-viewer" \
+  node --import tsx --test --test-concurrency=1 contracts/pr3b/docker/handback.test.ts
+# 单独时序；与全文件实绩分列。
+WEIBO_CHAT_TEST_STATIC_VIEWER_BIN="$PWD/dist/bin/weibogroup-viewer" \
+  WEIBO_HANDOFF_LATE_CACHE=invalidation node --import tsx --test \
+  --test-name-pattern='formal handback fences' contracts/pr3b/docker/handback.test.ts
+node --import tsx --test --test-concurrency=1 'contracts/pr3c/*.test.ts'
+go build -race -trimpath -o /tmp/viewer-3c-race ./cmd/weibogroup-viewer
+WEIBO_CHAT_TEST_VIEWER_BIN=/tmp/viewer-3c-race \
+  node --import tsx --test --test-concurrency=1 'contracts/pr3c/*.test.ts'
+```
+
+正式 Compose 测试按文件串行运行，避免默认 handback 子网重叠；供应商资源可测试替换，schema/可执行文件/启动命令仍来自正式 overlay。设置 `WEIBO_HANDOFF_EVIDENCE_DIR` 保存干净构建日志。重启清空了早先 `/tmp/wg-3c-r3` 证据；重启后的实绩放在 `/var/tmp/wg-3c-r3`，与此前手工挂载/探索诊断分开，具体版本、全文件与单独复跑计数见 task.md。
+
+回退仍以 334a6b0 为阶段业务回退点，使用当前资源完整且保留屏障的公开守卫承接冻结 TS；不得直接换成缺失 schema 或不识别代际的旧守卫而开放缓存/带键发送。保留回执、队列、缓存和 fence；无法完成介质屏障就保持入口关闭并恢复受保护原生服务。现有本机部署未切流，3d 继续等待本轮原评审放行。
+
+---
+
+
 ## 第二轮独立评审修复（8bb5398 接续）
 
 本节为当前行为，覆盖下面两轮历史记录中的同名部分。固定修复 base 是 `8bb53987f9fd33cfda3543a91afa826309bf3835`，最终实现树是 `a59078332a9ebc1ed265ba218ca0ca152555885d`；旧 TS 对照仍为 `4562a69811a357ccfaeed47022d85ceba522f381`，整批应用回退点仍为 `334a6b04846fd13d7e1b17481ac71401f06cd361`。三个实现提交分别为 `cd56d68`、`9b456e7`、`a590783`，其后只更新说明文档。没有改变原生入口归属（仍为 55 个 method/path）、0090 及此前账本，也没有接管导出执行或开始 3d。
