@@ -18,7 +18,7 @@ export async function pgBeginGate(host:string,port:number,listenHost:string){
     }
     if(pending.length<5)return;const n=pending.readInt32BE(1)+1;if(pending.length<n)return;
     const frame=pending.subarray(0,n);pending=pending.subarray(n);
-    if(armed&&application==='weibogroup-viewer-media-handoff'&&frame[0]===81&&frame.subarray(5,-1).toString().trim().toUpperCase()==='BEGIN'){armed=false;remote.unpipe(client);remote.once('data',()=>{held=true;heldAt=Date.now()});remote.write(frame);continue}
+    if(armed&&application==='weibogroup-viewer-media-handoff'&&frame[0]===81&&frame.subarray(5,-1).toString().trim().toUpperCase()==='BEGIN'){armed=false;remote.unpipe(client);remote.once('data',()=>{held=true;heldAt=Date.now()});remote.resume();remote.write(frame);continue}
     remote.write(frame);
    }
   });

@@ -23,13 +23,7 @@ const handoffDir = "/tmp/weibogroup-viewer-handoff"
 // search_path. Table OIDs disambiguate schemas even when their names look alike.
 // Implicit pg_temp namespaces are connection-local migration residue; exclude
 // them from the schema list. Resolved table OIDs still detect temporary shadows.
-const handoffQuery = `select jsonb_build_array(inet_server_addr()::text, inet_server_port(),
- current_database(), (select oid from pg_database where datname=current_database()),
- session_user, current_user, current_setting('search_path'), current_schemas(false),
- 'accounts'::regclass::oid, 'viewer_account_instances'::regclass::oid,
- c.oid, n.nspname) as target, (select count(*) from viewer_account_purges where not settled) as unsettled
- from pg_class c join pg_namespace n on n.oid=c.relnamespace
- where c.oid='viewer_account_purges'::regclass`
+const handoffQuery = viewer.ApprovedStoreQuery
 
 type handoffReport struct {
 	Redis         *viewer.RedisBinding `json:"redis"`

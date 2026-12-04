@@ -4,10 +4,6 @@ const fs=require('node:fs'),Module=require('node:module'),crypto=require('node:c
 const approval=JSON.parse(fs.readFileSync(process.env.WG_HANDOFF_APPROVAL_FILE,'utf8'));
 const OriginalPool=pg.Pool;
 async function verify(options){
- const client=new pg.Client(options);
- try{await client.connect();await client.query('begin read only');const result=await client.query(approval.query);await client.query('rollback');
- if(JSON.stringify(result.rows[0].target)!==JSON.stringify(approval.original.target))throw new Error('PG approval mismatch');
- }finally{await client.end()}
  const cfg=globalThis.__handoffRuntimeConfig;if(!cfg)throw new Error('missing runtime configuration');
  let binding={enabled:false,runId:'',db:0};
  if(cfg.redisUrl){const redis=require('redis').createClient({url:cfg.redisUrl,socket:{connectTimeout:cfg.redisConnectTimeoutMs,reconnectStrategy:false}});redis.on('error',()=>{});
@@ -16,9 +12,13 @@ async function verify(options){
  }finally{redis.destroy()}}
  const expected=approval.original.redis;if(!expected||binding.enabled!==expected.enabled||binding.runId!==expected.runId||binding.db!==expected.db)throw new Error('Redis approval mismatch');
 }
+async function verifyPG(client){
+ await client.query('begin read only');try{const result=await client.query(approval.query);if(JSON.stringify(result.rows[0].target)!==JSON.stringify(approval.original.target))throw new Error('PG approval mismatch')}finally{await client.query('rollback')}
+}
+const verifiedClients=new WeakSet();
 pg.Pool=class extends OriginalPool {
  constructor(options){super(options);this.approved=verify(options).catch(()=>{throw new Error('HANDOFF_TARGET_UNAPPROVED')});this.approved.catch(()=>{})}
- connect(callback){const pending=this.approved.then(()=>super.connect());if(callback){pending.then(c=>callback(null,c,c.release.bind(c)),error=>callback(error));return}return pending}
+ connect(callback){const pending=this.approved.then(()=>super.connect()).then(async client=>{if(!verifiedClients.has(client)){try{await verifyPG(client);verifiedClients.add(client)}catch(error){client.release(error);throw new Error("HANDOFF_TARGET_UNAPPROVED")}}return client});if(callback){pending.then(c=>callback(null,c,c.release.bind(c)),error=>callback(error));return}return pending}
 };
 const originalLoader=Module._extensions['.js'];
 Module._extensions['.js']=(module,filename)=>{

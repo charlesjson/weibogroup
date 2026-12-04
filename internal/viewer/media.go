@@ -458,6 +458,22 @@ func (m *mediaProxy) configureCache(cfg workerconfig.Application) error {
 	if m.cacheTimeout <= 0 {
 		m.cacheTimeout = time.Second
 	}
+	approved, err := readStoreApproval()
+	if err != nil {
+		return err
+	}
+	if approved != nil {
+		opt.OnConnect = func(ctx context.Context, conn *redis.Conn) error {
+			actual, err := inspectRedisConnection(ctx, conn)
+			if err != nil {
+				return err
+			}
+			if *actual != *approved.Original.Redis {
+				return errors.New("execution Redis identity differs from approval")
+			}
+			return nil
+		}
+	}
 	opt.ContextTimeoutEnabled = true
 	opt.DialTimeout = m.cacheTimeout
 	opt.MaxRetries = -1

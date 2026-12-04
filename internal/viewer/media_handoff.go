@@ -2,7 +2,6 @@ package viewer
 
 import (
 	"context"
-	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
@@ -18,7 +17,7 @@ import (
 
 const mediaGenerationLock = `hashtextextended(current_database()||':'||current_schema()||':viewer-media-generation',739032)`
 
-func mediaScope(ctx context.Context, db *sql.DB) (string, error) {
+func mediaScope(ctx context.Context, db queryer) (string, error) {
 	var scope string
 	err := db.QueryRowContext(ctx, `select current_database()||':'||current_schema()`).Scan(&scope)
 	return "proxy_cache_generation:" + digest(scope), err
@@ -175,6 +174,13 @@ func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkO
 		return err
 	}
 	defer lease.Close()
+	if err = checkApprovedPG(control, lease); err != nil {
+		return err
+	}
+	key, err = mediaScope(control, lease)
+	if err != nil {
+		return err
+	}
 	var acquired bool
 	if err = lease.QueryRowContext(control, `select pg_try_advisory_lock(`+mediaGenerationLock+`)`).Scan(&acquired); err != nil || !acquired {
 		return errors.New("media writers are still active; legacy refresh must remain closed")
