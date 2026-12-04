@@ -19,6 +19,8 @@
 
 首轮实施 `7f521756190141871438dfe20ec29bdba4177a97` 的证据位于 `/tmp/wg-3b-r8-hEyh5Q/`：3b 普通/race 各 70/70；`compose-full.log` 为 17/25，不能作为全通过。该轮已证明协议 EACCES 在停接前拒绝、原入口保持、修复后 UID 1000 读取只读协议且旧端 healthy，以及 Chromium 真实动态 33909 / 固定 8443 同源 101。剩余失败来自夹具：基础 `WEIBO_PROFILES_DIR` 与临时 profile 根目录冲突；Chromium 对失败升级发送 `webSocketFrameError`，没有发送成功握手的 response 事件。夹具只覆盖该隔离目录的环境值并收集实际失败事件；其他基础环境继续继承。修正后将在 `final/` 记录完整同轮重跑，首轮与最终结果分开保留。
 
+第二轮 `bc04b97` 的应用回归在 `final/`：普通/race 各 70/70、冻结契约 7/7、容器排空 3/3、Compose race 2/2 及 Go vet 通过；Go Viewer 普通/race 命中缓存。完整 Compose 已通过其余 33 项，但真实浏览器的活动 WebSocket 暴露旧恢复命令按依赖顺序等待 nginx、尚未通知上游退出的问题，干净检出用例因等待而超时，不能将该轮记为全通过。现场对同一隔离栈执行并行 `docker stop --timeout -1` 在约 1 秒内完成；此人工诊断不算自动验收。正式恢复命令与夹具改为同时优雅停止三个容器，保留无限容器排空及退出/OOM 核验，回归明确保留一条活动浏览器 WebSocket 直到停机；最终完整 Compose 另记 `compose-accepted.log`。
+
 
 ## 3b 镜像入口、原生准备与精确探针修复及验收（2026-12-04，待独立评审）
 
@@ -120,12 +122,12 @@ docker compose ps
 
 在原服务停接前，脚本先以旧端实际 UID 读取协议、核验冻结摘要并用该镜像的 proto loader 解析 `Analysis.Submit`，同时检查数据库目标；排空后以同一快照重复资源与目标检查，才允许启动旧写者。协议缺失、不可读、摘要不匹配或不能解析均明确拒绝。初检拒绝时原生容器、PID、nginx、会话及数据保留；资源变更造成终检拒绝时保持已关闭的入口，按下述恢复步骤处理。
 
-恢复分两种情况。初检失败保留原运行入口，修正配置后重跑；停接后终检失败且原容器尚存时，保持 nginx 停止，检查异常退出原因，通过 `docker start "$WG_NATIVE_ID"` 恢复其直接发布的受保护原生入口并结算。已切到守卫/私有写者时按以下步骤停完旧写者，再用正式原生 overlay 恢复，始终保留数据卷：
+恢复分两种情况。初检失败保留原运行入口，修正配置后重跑；停接后终检失败且原容器尚存时，保持 nginx 停止，检查异常退出原因，通过 `docker start "$WG_NATIVE_ID"` 恢复其直接发布的受保护原生入口并结算。已切到守卫/私有写者时，先取三个容器 ID，用 Docker 同时发送各容器的优雅停止信号并无限等待；Compose 按依赖顺序停止会让 nginx 等待仍连接上游的浏览器 WebSocket。全部干净退出后，再用正式原生 overlay 恢复，始终保留数据卷：
 
 ```sh
 export COMPOSE_FILE="$WG_GUARD_COMPOSE_FILE"
 WG_GUARD_IDS="$(docker compose ps -q nginx viewer viewer-rollback)"
-docker compose stop --timeout=-1 nginx viewer viewer-rollback
+docker stop --timeout=-1 $WG_GUARD_IDS
 docker inspect --format '{{.Name}} {{json .State}}' $WG_GUARD_IDS
 # Require exited, ExitCode 0 and OOMKilled false for all three; otherwise investigate first.
 export COMPOSE_FILE="$WG_NATIVE_COMPOSE_FILE"

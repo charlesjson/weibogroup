@@ -1099,9 +1099,26 @@ test('a clean checkout builds and prepares the shipped native entry, then hands 
         const closed = once(foreign, 'close');
         foreign.closeAllConnections(); foreign.close(); await closed;
       }
+      const liveSocket = await page.evaluateHandle(() => {
+        const result = Promise.withResolvers<WebSocket>();
+        const url = new URL('/ws', location.href); url.protocol = 'wss:';
+        const socket = new WebSocket(url);
+        socket.onopen = () => result.resolve(socket);
+        socket.onerror = () => result.reject(new Error('recovery WebSocket failed'));
+        return result.promise;
+      });
       const ids = ['nginx', 'viewer', 'viewer-rollback'].map((service) => ctx.run(guarded, 'ps', '-q', service));
-      ctx.run(guarded, 'stop', '--timeout', '-1', 'nginx', 'viewer', 'viewer-rollback');
-      for (const id of ids) { assert.equal(inspect(id).State.ExitCode, 0); assert.equal(inspect(id).State.Running, false); }
+      // Docker stops these IDs concurrently. Compose waits for nginx before
+      // signalling its upstreams, leaving live browser sockets open indefinitely.
+      // Only the test client has a deadline; container drain remains unlimited.
+      execFileSync('docker', ['stop', '--timeout', '-1', ...ids], { timeout: 30000 });
+      for (const id of ids) {
+        const state = inspect(id).State;
+        assert.equal(state.ExitCode, 0); assert.equal(state.Running, false); assert.equal(state.OOMKilled, false);
+      }
+      await page.waitForFunction((socket) => socket.readyState === WebSocket.CLOSED, liveSocket);
+      await liveSocket.dispose();
+      st.diagnostic('parallel recovery: nginx, guard and private writer exited 0; live browser WebSocket closed');
       ctx.run(native, 'up', '-d', '--pull', 'never', '--no-build', '--force-recreate', '--wait', '--remove-orphans', 'viewer', 'nginx');
       const restoredId = ctx.run(native, 'ps', '-q', 'viewer');
       assert.equal(inspect(restoredId).Path, '/app/bin/native-viewer');
