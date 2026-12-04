@@ -50,6 +50,7 @@ async function build(dir) {
     ...hidden('application-users').applicationUserContracts,
     ...hidden('accounts').accountContracts,
     ...hidden('onboarding').onboardingContracts,
+	...hidden('assets').assetContracts,
     hidden('admin').refetchFidMetadataContract,
     hidden('admin').getAdminStatsContract,
     hidden('crawler-status').crawlerStatusContract,

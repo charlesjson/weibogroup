@@ -70,6 +70,7 @@ func (s *Server) registerManagement() {
 }
 
 func (s *Server) Close() {
+	s.StopRealtime()
 	if s.stopPrune != nil {
 		s.stopPrune()
 		<-s.pruneDone

@@ -49,6 +49,8 @@ type Server struct {
 	oidc              *issuerClient
 	stopPrune         context.CancelFunc
 	pruneDone         chan struct{}
+	realtime          *viewerRealtime
+	media             *mediaProxy
 }
 type request struct {
 	routeMethod string // Registered GET also handles wire HEAD; audit keeps the wire method.
@@ -70,7 +72,7 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 	}
 	for _, g := range strings.Split(groups, ",") {
 		switch g {
-		case "identity", "account-management", "read-state", "history-control", "health", "docs", "static", "directory", "history", "messages", "unread":
+		case "identity", "account-management", "read-state", "history-control", "realtime", "media", "health", "docs", "static", "directory", "history", "messages", "unread":
 			s.groups[g] = true
 		case "legacy":
 		default:
@@ -101,7 +103,7 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 			return nil, err
 		}
 	}
-	if writes || (s.groups["directory"] || s.groups["messages"] || s.groups["unread"] || s.groups["history"]) {
+	if writes || (s.groups["directory"] || s.groups["messages"] || s.groups["unread"] || s.groups["history"] || s.groups["media"]) {
 		data, err := os.ReadFile(filepath.Join(docs, "requests.json"))
 		if err != nil {
 			return nil, err
@@ -144,6 +146,22 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 	s.route("history", "GET", "/api/ui/history/jobs/{id}", s.history)
 	s.registerManagement()
 	s.registerCollectionWrites()
+	if s.groups["media"] {
+		if shadow {
+			return nil, errors.New("shadow mode cannot fetch media")
+		}
+		s.media = newMediaProxy()
+		s.route("media", "GET", "/api/ui/assets/proxy", s.proxyMedia)
+		s.route("media", "GET", "/api/ui/assets/video", s.resolveVideo)
+	}
+	if s.groups["realtime"] {
+		if shadow {
+			return nil, errors.New("shadow mode cannot own realtime connections")
+		}
+		if err := s.startRealtime(); err != nil {
+			return nil, err
+		}
+	}
 	if s.registrationError != nil {
 		return nil, s.registrationError
 	}
@@ -202,7 +220,7 @@ func (s *Server) route(group, method, path string, fn endpoint) {
 		return
 	}
 	schemaPath := strings.Replace(path, "/api/ui/", "/api/v1/", 1)
-	if group == "history" || group == "history-control" {
+	if group == "history" || group == "history-control" || group == "media" {
 		schemaPath = path
 	}
 	schemaPath = strings.NewReplacer("{", ":", "}", "").Replace(schemaPath)
@@ -248,6 +266,17 @@ func (s *Server) route(group, method, path string, fn endpoint) {
 		}
 		if status == 204 || status == 302 {
 			w.WriteHeader(status)
+			return
+		}
+		if raw, ok := result.(mediaReply); ok {
+			for name, value := range raw.headers {
+				w.Header().Set(name, value)
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(raw.body)))
+			w.WriteHeader(raw.status)
+			if r.Method != "HEAD" {
+				_, _ = w.Write(raw.body)
+			}
 			return
 		}
 		send(w, status, result)

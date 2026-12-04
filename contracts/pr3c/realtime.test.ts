@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {once} from 'node:events';
+import {setTimeout as delay} from 'node:timers/promises';
+import {Pool} from 'pg';
+import WebSocket from 'ws';
+import {createClient} from 'redis';
+import {database,sandbox,until} from '../pr2/support';
+import {freePort,start} from '../pr3a/process';
+import {request,check,cookie,password,groups} from '../pr3b/http';
+
+test('native browser and token sockets isolate owners, deduplicate Redis hints, reconcile PG, revoke and close', {timeout:60000},async t=>{
+ assert.ok(process.env.WEIBO_CHAT_TEST_REDIS_URL,'dedicated Redis required');
+ const dir=sandbox(t,'pr3c-ws-'),db=await database(t),pool=new Pool({connectionString:db.url});
+ const channel='pr3c-'+db.name,redis=createClient({url:process.env.WEIBO_CHAT_TEST_REDIS_URL});
+ await redis.connect();
+ const sockets:WebSocket[]=[];
+ try {
+ const v=await start(t,'go',dir,dir,db.url,await freePort(),['-groups',groups[1]+',read-state,history-control,realtime'],{profilesRootDir:dir,redisChannel:channel});
+ const pw=password();
+ const user=async (username:string,id:string)=>{
+ const res=await request(v.base,'/api/auth/register','POST',{username,password:pw});check(res,201);
+ const h={cookie:cookie(res)};
+ check(await request(v.base,'/api/admin/accounts','POST',{accountId:id,profileDir:dir+'/'+id},h),200);
+ await pool.query('insert into groups(account_id,group_id,name,updated_at) values($1,\'200\',\'fixture\',1)',[id]);
+ return h;
+ };
+ const a=await user('alice','100'),b=await user('bob','300');
+ const tokenRes=check(await request(v.base,'/api/admin/api-tokens','POST',{name:'socket',scopes:['api:read']},a),201);
+ async function open(path:string,headers:Record<string,string>){
+ const ws=new WebSocket(v.base.replace('http:','ws:')+path,{headers});sockets.push(ws);
+ const frames:any[]=[];ws.on('message',b=>frames.push(JSON.parse(b.toString())));
+ const close=once(ws,'close');
+ await once(ws,'open');await until(()=>frames.length>0,'ready');assert.equal(frames[0].type,'ready');
+ return {ws,frames,close};
+ }
+ const aa=await open('/ws?live=1&accountId=100&groupId=200',{...a,origin:v.base});
+ const bb=await open('/ws?live=1&accountId=100&groupId=200',{...b,origin:v.base});
+ const tok=await open('/api/v1/chat/ws',{authorization:'Bearer '+tokenRes.token});
+ await pool.query("insert into messages(account_id,group_id,message_id,message_time,content,raw_json,inserted_at,updated_at) values('100','200','9007199254740993',100,'one','{}',1,1)");
+ for(let i=0;i<5;i++)await redis.publish(channel,JSON.stringify({type:'group-updated',accountId:'100',groupId:'200',source:'fixture'}));
+ await until(()=>aa.frames.length>1&&tok.frames.length>1,'owner frames');
+ assert.equal(aa.frames[1].window.messages[0].messageId,'9007199254740993');
+ assert.equal(tok.frames[1].window,undefined);
+ await delay(2300);assert.equal(aa.frames.length,2);assert.equal(bb.frames.length,1);assert.equal(tok.frames.length,2);
+ check(await request(v.base,'/api/ui/accounts/100/groups/200/read-position','POST',{messageId:'9007199254740993'},a),200);
+ await until(()=>aa.frames.some(f=>f.source==='read-position'),'read position');
+ assert.equal(aa.frames.at(-1).unreadCount,0);
+ await pool.query("update messages set content='edited',updated_at=2 where account_id='100'");
+ await pool.query("update groups set quote_revision=quote_revision+1 where account_id='100'");
+ await until(()=>aa.frames.length===4,'PG reconcile without hint');
+ assert.equal(aa.frames[3].window.messages[0].content,'edited');
+ check(await request(v.base,'/api/admin/api-tokens/'+tokenRes.record.id+'/revoke','POST',undefined,a),200);
+ assert.equal((await tok.close)[0],1008);
+ check(await request(v.base,'/api/auth/logout','POST',undefined,a),200);
+ assert.equal((await aa.close)[0],1008);
+ await v.stop();assert.equal((await bb.close)[0],1001);
+ }finally{for(const ws of sockets)ws.terminate();await redis.quit();await pool.end();}
+});

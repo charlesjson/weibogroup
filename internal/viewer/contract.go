@@ -19,7 +19,8 @@ import (
 type schema struct {
 	Type, Pattern                            string
 	Properties                               map[string]schema
-	Required, Enum, PropertyNames            []string
+	Required, PropertyNames                  []string
+	Enum                                     []any
 	Minimum, Maximum                         *int
 	MinLength, MaxLength, MinItems, MaxItems int
 	UniqueItems                              bool
@@ -176,9 +177,9 @@ func (s schema) check(v any, path string) error {
 				return fail(`must match pattern "` + s.Pattern + `"`)
 			}
 		}
-		if len(s.Enum) > 0 && !slices.Contains(s.Enum, t) {
-			return fail("must be equal to one of the allowed values")
-		}
+	}
+	if len(s.Enum) > 0 && !slices.Contains(s.Enum, v) {
+		return fail("must be equal to one of the allowed values")
 	}
 	return nil
 }

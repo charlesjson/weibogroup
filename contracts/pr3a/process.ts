@@ -38,7 +38,7 @@ export function launch(
     resolve(extraEnv.WEIBO_CHAT_TEST_VIEWER_BIN || process.env.WEIBO_CHAT_TEST_VIEWER_BIN || 'dist/bin/weibogroup-viewer'),
     ['-config', file, '-public', resolve('public'), '-docs', resolve('dist/viewer-docs'), ...args],
     root,
-    { ...env, PATH: '/nonexistent' },
+    { ...env, PATH: extraEnv.WEIBO_CHAT_TEST_PATH ?? '/nonexistent' },
   );
 }
 export async function start(
