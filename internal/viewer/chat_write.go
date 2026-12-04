@@ -61,23 +61,8 @@ func (s *Server) guardSendReceipt(w http.ResponseWriter, r *http.Request) bool {
 		send(w, ae.status, object{"code": ae.code, "error": ae.message})
 		return true
 	}
-	var table sql.NullString
-	err = s.db.QueryRowContext(r.Context(), "select to_regclass('viewer_send_receipts')::text").Scan(&table)
-	if err == nil && !table.Valid {
-		return false
-	}
-	var exists bool
-	if err == nil {
-		err = s.db.QueryRowContext(r.Context(), "select exists(select 1 from viewer_send_receipts where owner_user_id=$1 and request_key=$2)", req.owner, key).Scan(&exists)
-	}
-	if err != nil {
-		send(w, 503, object{"code": "SEND_RECEIPT_UNAVAILABLE", "error": "Cannot check saved send receipt"})
-		return true
-	}
-	if !exists {
-		return false
-	}
-	send(w, 503, object{"code": "SEND_RECEIPT_REQUIRES_RECONCILIATION", "error": "This send was accepted by the previous writer; reconcile its saved receipt before sending again"})
+	w.Header().Set("X-Send-State", "not-accepted")
+	send(w, 503, object{"code": "LEGACY_KEYED_SEND_UNAVAILABLE", "error": "This writer cannot safely accept keyed sends; retry the same key after the native writer is available"})
 	return true
 }
 
@@ -90,18 +75,7 @@ type chatUpload struct {
 
 func (s *Server) chatWrite(r *request) (any, error) {
 	a, g := r.PathValue("accountId"), r.PathValue("groupId")
-	var cookies string
-	var archived bool
-	err := s.db.QueryRowContext(r.Context(), `select coalesce(cookies_json,''),archived_at is not null from accounts where owner_user_id=$1 and account_id=$2`, r.owner, a).Scan(&cookies, &archived)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, accountMissing
-	}
-	if err != nil {
-		return nil, err
-	}
-	if archived {
-		return nil, errors.New("account is archived")
-	}
+	var err error
 	operation := "text"
 	var attachment *chatUpload
 	if strings.HasSuffix(r.URL.Path, "/image") {
@@ -141,33 +115,57 @@ func (s *Server) chatWrite(r *request) (any, error) {
 		hashInput = append(hashInput, attachment.name, digest(string(attachment.data)), attachment.width, attachment.height, attachment.duration)
 	}
 	hash := digest(string(jsonBytes(hashInput)))
+	r.w.Header().Set("Idempotency-Key", key)
+	if result, handled, err := s.replaySend(r, key, hash); handled || err != nil {
+		return result, err
+	}
+	var cookies, workerKey string
+	var archived bool
+	err = s.db.QueryRowContext(r.Context(), `select coalesce(cookies_json,''),archived_at is not null,coalesce(nullif(config_id,''),account_id) from accounts where owner_user_id=$1 and account_id=$2`, r.owner, a).Scan(&cookies, &archived, &workerKey)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, accountMissing
+	}
+	if err != nil {
+		return nil, err
+	}
+	if archived {
+		return nil, errors.New("account is archived")
+	}
+	hosts := []string{"https://api.weibo.com/webim/groupchat/send_message.json"}
+	if operation != "recall" {
+		hosts = append(hosts, "https://web.im.weibo.com/im/handshake")
+	}
+	if operation == "recall" {
+		hosts = []string{"https://api.weibo.com/webim/groupchat/recall.json"}
+	}
+	if operation == "image" {
+		hosts = append(hosts, "https://api.weibo.com/webim/fileplatform/init.json", "https://api.weibo.com/webim/uploadx.json")
+	}
+	if operation == "video" {
+		hosts = append(hosts, "https://api.weibo.com/webim/2/multimedia/init.json")
+	}
+	for _, host := range hosts {
+		u, _ := url.Parse(host)
+		if mediaCookies(cookies, u) == "" {
+			return nil, apiError{500, "SEND_NOT_SENT", "Saved Weibo credentials are required before sending"}
+		}
+	}
+
 	// Admission is durable before any provider call. An in-progress receipt is
 	// never replayed, including after a crash or a lost result commit.
 	var inserted string
-	err = s.db.QueryRowContext(r.Context(), `insert into viewer_send_receipts(owner_user_id,request_key,account_id,group_id,request_hash,operation,state,created_at,updated_at) values($1,$2,$3,$4,$5,$6,'accepted',`+epoch+`,`+epoch+`) on conflict do nothing returning request_key`, r.owner, key, a, g, hash, operation).Scan(&inserted)
+	err = s.db.QueryRowContext(r.Context(), `insert into viewer_send_receipts(owner_user_id,request_key,account_id,group_id,request_hash,operation,state,created_at,updated_at) values($1,$2,$3,$4,$5,$6,'accepted',`+epoch+`,`+epoch+`) on conflict(owner_user_id,request_key) do update set state='accepted',result=null,status_code=null,updated_at=`+epoch+` where viewer_send_receipts.state='not-sent' and viewer_send_receipts.request_hash=excluded.request_hash returning request_key`, r.owner, key, a, g, hash, operation).Scan(&inserted)
 	r.w.Header().Set("Idempotency-Key", key)
 	if errors.Is(err, sql.ErrNoRows) {
-		var previous, state string
-		var result []byte
-		var status sql.NullInt64
-		if err = s.db.QueryRowContext(r.Context(), `select request_hash,state,result,status_code from viewer_send_receipts where owner_user_id=$1 and request_key=$2`, r.owner, key).Scan(&previous, &state, &result, &status); err != nil {
-			return nil, err
-		}
-		if previous != hash {
-			return nil, apiError{409, "SEND_REQUEST_CONFLICT", "Idempotency key was already used for a different request"}
-		}
-		if state == "succeeded" || state == "failed" {
-			r.status = int(status.Int64)
-			return json.RawMessage(result), nil
-		}
-		return nil, apiError{503, "SEND_RESULT_UNKNOWN", "Send was accepted; reconcile the saved receipt before attempting another delivery"}
+		result, _, err := s.replaySend(r, key, hash)
+		return result, err
 	}
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	provider := &chatProvider{cookies: cookies, client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	provider := &chatProvider{db: s.db, workerKey: workerKey, cookies: cookies, client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	var event object
 	event, err = provider.perform(ctx, a, g, operation, txt(r.body["content"]), r.PathValue("messageId"), attachment)
 	result := object{"ok": true, "event": event}
@@ -176,6 +174,11 @@ func (s *Server) chatWrite(r *request) (any, error) {
 		state, status = "unknown", 500
 		result = object{"code": "INTERNAL_ERROR", "error": "Internal server error"}
 		r.w.Header().Set("X-Send-State", "unknown")
+		if !provider.attempted {
+			state = "not-sent"
+			result = object{"code": "SEND_NOT_SENT", "error": "Send failed before any provider request"}
+			r.w.Header().Set("X-Send-State", "not-sent")
+		}
 	}
 	// Keep successful acceptance and the collector's refresh command together.
 	finish, cancelFinish := context.WithTimeout(context.Background(), 10*time.Second)
@@ -199,6 +202,30 @@ func (s *Server) chatWrite(r *request) (any, error) {
 	r.status = status
 	return result, nil
 }
+func (s *Server) replaySend(r *request, key, hash string) (any, bool, error) {
+	var previous, state string
+	var result []byte
+	var status sql.NullInt64
+	err := s.db.QueryRowContext(r.Context(), `select request_hash,state,result,status_code from viewer_send_receipts where owner_user_id=$1 and request_key=$2`, r.owner, key).Scan(&previous, &state, &result, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, true, err
+	}
+	if previous != hash {
+		return nil, true, apiError{409, "SEND_REQUEST_CONFLICT", "Idempotency key was already used for a different request"}
+	}
+	if state == "succeeded" || state == "failed" {
+		r.status = int(status.Int64)
+		return json.RawMessage(result), true, nil
+	}
+	if state == "not-sent" {
+		return nil, false, nil
+	}
+	return nil, true, apiError{503, "SEND_RESULT_UNKNOWN", "Send was accepted; reconcile the saved receipt before attempting another delivery"}
+}
+
 func readChatVideo(r *request) (*chatUpload, error) {
 	if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
 		return nil, apiError{400, "INVALID_CONTENT_TYPE", "Expected multipart/form-data"}
@@ -294,8 +321,11 @@ func readChatVideo(r *request) (*chatUpload, error) {
 }
 
 type chatProvider struct {
-	cookies string
-	client  *http.Client
+	db        *sql.DB
+	workerKey string
+	attempted bool
+	cookies   string
+	client    *http.Client
 }
 
 func (p *chatProvider) call(ctx context.Context, target string, body io.Reader, contentType string, headers map[string]string) (any, error) {
@@ -348,6 +378,12 @@ func (p *chatProvider) call(ctx context.Context, target string, body io.Reader, 
 		copy.Transport = transport
 		client = &copy
 	}
+	if p.db != nil {
+		if _, err := p.db.ExecContext(ctx, `insert into worker_heartbeats(worker_key,owner,session_status,breaker_state,last_beat_at,requests_last_min,external_requests_pending,updated_at) values($1,'external','unknown','closed',0,0,1,`+epoch+`) on conflict(worker_key) do update set external_requests_pending=worker_heartbeats.external_requests_pending+1,updated_at=excluded.updated_at`, p.workerKey); err != nil {
+			return nil, err
+		}
+	}
+	p.attempted = true
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err

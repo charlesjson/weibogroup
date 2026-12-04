@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httputil"
 
 	"net/url"
 	"os"
@@ -104,7 +105,16 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
 			return nil, errors.New("invalid legacy-url")
 		}
-		s.fallback, err = legacyProxy(u, ingress)
+		var proxy http.Handler
+		proxy, err = legacyProxy(u, ingress)
+		s.fallback = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mapped := &httputil.ProxyRequest{In: r, Out: r.Clone(r.Context())}
+			mapped.SetURL(u)
+			if s.guardSendReceipt(w, mapped.Out) {
+				return
+			}
+			proxy.ServeHTTP(w, r)
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -237,9 +247,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.fallback != nil {
-		if s.guardSendReceipt(w, r) {
-			return
-		}
 		s.fallback.ServeHTTP(w, r)
 		return
 	}

@@ -79,7 +79,7 @@ export function createOutbox(accountFor: (id: string) => Account | undefined) {
           // A timeout/5xx may arrive after Weibo accepted the write. Never
           // silently retry a non-idempotent send or claim definite failure.
           message.delivery.state =
-            error instanceof HttpError && error.status >= 400 && error.status < 500 ? 'failed' : 'unknown';
+            error instanceof HttpError && ((error.status >= 400 && error.status < 500) || error.code === 'SEND_NOT_SENT' || error.code === 'LEGACY_KEYED_SEND_UNAVAILABLE') ? 'failed' : 'unknown';
           message.delivery.error = localizedError(error);
         }
         throw error;

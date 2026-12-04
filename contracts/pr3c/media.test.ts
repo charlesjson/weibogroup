@@ -21,9 +21,10 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
   execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=black:s=16x16:d=0.2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', clipPath]);
   const clip = readFileSync(clipPath);
   const amr = Buffer.concat([Buffer.from('#!AMR\n'), ...Array.from({ length: 50 }, () => Buffer.concat([Buffer.from([4]), Buffer.alloc(12)]))]);
-  let calls = 0, sends = 0, collectorCalls = 0;
+  let calls = 0, sends = 0, collectorCalls = 0, providerCalls = 0;
   const upstream = httpsServer({ key: readFileSync(certificateKey), cert: readFileSync(cert) }, (req, res) => {
     calls++;
+    if (/\/im\/handshake|\/(?:init|uploadx|upload|send_message|recall)\.json/.test(req.url!)) providerCalls++;
     if (req.url === '/oversize.png') { res.setHeader('content-type', 'image/png'); res.setHeader('content-length', 20 * 1024 * 1024 + 1); res.end(); return; }
     if (req.url === '/collector') {
       collectorCalls++;
@@ -53,7 +54,7 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
       req.on('end', () => { sends++; if (new URLSearchParams(body).get('content') === 'hello world') assert.match(body, /content=hello%20world/); if (new URLSearchParams(body).get('content') === 'unknown') {
         res.destroy();
         return;
-      } res.setHeader('content-type', 'application/json'); const complete = () => res.end('{"mid":"9007199254740993"}'); if (new URLSearchParams(body).get('content') === 'slow')
+      } res.setHeader('content-type', 'application/json'); const complete = () => res.end(JSON.stringify({mid:new URLSearchParams(body).get('content')==='legacy to native'?'9007199254740990':new URLSearchParams(body).get('content')==='new after handoff'?'9007199254740991':'9007199254740993'})); if (new URLSearchParams(body).get('content') === 'slow')
         setTimeout(complete, 500);
       else
         complete(); });
@@ -111,7 +112,7 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
   try {
     for (const kind of ['ts', 'go'] as const)
       await t.test(kind, async (st) => {
-        const db = await database(st), pool = new Pool({ connectionString: db.url });
+        const db = await database(st), pool = new Pool({ connectionString: db.url }), budgetStart = providerCalls;
         try {
           const legacyForGo = kind === 'go' ? await start(st, 'ts', dir, old, db.url, await freePort(), [], { profilesRootDir: dir, redisUrl: false }, { SSL_CERT_FILE: cert, HTTPS_PROXY: proxyURL, CRAWL_COMMAND_WAIT_TIMEOUT_MS: '30000', NODE_EXTRA_CA_CERTS: cert, NODE_OPTIONS: '--require ' + preload }) : undefined;
           const v = await start(st, kind, dir, kind === 'ts' ? old : dir, db.url, await freePort(), kind === 'go' ? ['-groups', groups[1] + ',media,chat-write,read-state,history-control,realtime', '-trusted-ingress', '127.0.0.1', '-legacy-url', legacyForGo!.base] : [], { profilesRootDir: dir, redisUrl: false }, { SSL_CERT_FILE: cert, HTTPS_PROXY: proxyURL, CRAWL_COMMAND_WAIT_TIMEOUT_MS: '30000', NODE_EXTRA_CA_CERTS: cert, NODE_OPTIONS: kind === 'ts' ? '--require ' + preload : undefined, WEIBO_CHAT_TEST_PATH: process.env.PATH });
@@ -123,7 +124,12 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
           check(b, 201);
           const foreign = { cookie: cookie(b) };
           check(await request(v.base, '/api/admin/accounts', 'POST', { accountId: '100', profileDir: dir + '/profile-' + kind }, h), 200);
-          await pool.query('update accounts set cookies_json=$1 where account_id=\'100\'', [JSON.stringify([{ name: 'synthetic', value: 'test', domain: '.weibo.com', path: '/' }])]);
+          if(kind==='go'){
+            const beforeLocal=providerCalls;
+            check(await request(v.base,'/api/ui/accounts/100/groups/200/messages','POST',{content:'hello world'},{...h,'Idempotency-Key':'stable-send-go'}),500);
+            assert.equal(providerCalls,beforeLocal);assert.equal((await pool.query('select count(*)::int n from viewer_send_receipts')).rows[0].n,0);
+          }
+          await pool.query('update accounts set cookies_json=$1,config_id=\'cfg-100\' where account_id=\'100\'', [JSON.stringify([{ name: 'synthetic', value: 'test', domain: '.weibo.com', path: '/' }])]);
           const proxyPath = (url: string, extra: Record<string, string> = {}) => '/api/ui/assets/proxy?' + new URLSearchParams({ accountId: '100', url, ...extra });
           const image = proxyPath('https://fixture.sinaimg.cn/image.png');
           check(await request(v.base, image, 'GET', undefined, foreign), 404);
@@ -181,11 +187,12 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
           let runCollector: ((expectedProcessed?: boolean) => Promise<void>) | undefined;
           const send = '/api/ui/accounts/100/groups/200/messages';
           const key = 'stable-send-' + kind;
+          const budget = async()=>assert.equal((await pool.query("select external_requests_pending from worker_heartbeats where worker_key='cfg-100'")).rows[0].external_requests_pending,providerCalls-budgetStart);
           const beforeSend = sends;
           const receipt = check(await request(v.base, send, 'POST', { content: 'hello world' }, { ...h, 'Idempotency-Key': key }), 200);
           assert.equal(receipt.event.source, 'viewer-send');
           const again = check(await request(v.base, send, 'POST', { content: 'hello world' }, { ...h, 'Idempotency-Key': key }), 200);
-          assert.equal(sends, beforeSend + (kind === 'go' ? 1 : 2));
+          assert.equal(sends, beforeSend + (kind === 'go' ? 1 : 2));await budget();
           if (kind === 'go') {
             assert.equal(receipt.event.newestMessageId, '9007199254740993');
             assert.deepEqual(again, receipt);
@@ -209,7 +216,7 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
             await pool.query("insert into crawl_commands(account_id,group_id,kind,status,expires_at,created_at,updated_at) values('100','200','sync-latest','pending',extract(epoch from now())::int-1,1,1)");
             await runCollector(false);
           }
-          check(await request(v.base, send + '/image', 'POST', { image: Buffer.from('synthetic').toString('base64'), fileName: 'image.png' }, h), 200);
+          check(await request(v.base, send + '/image', 'POST', { image: Buffer.from('synthetic').toString('base64'), fileName: 'image.png' }, h), 200);await budget();
           const form = new FormData();
           form.append('width', '320');
           form.append('height', '200');
@@ -217,13 +224,13 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
           form.append('video', new Blob([Buffer.from('synthetic video')], { type: 'video/mp4' }), 'video.mp4');
           const vr = await fetch(v.base + send + '/video', { method: 'POST', headers: h, body: form });
           assert.equal(vr.status, 200, vr.status === 200 ? '' : await vr.text());
-          await vr.text();
+          await vr.text();await budget();
           const withoutMetadata = new FormData();
           withoutMetadata.append('video', new Blob([clip], { type: 'video/mp4' }), 'clip.mp4');
           const probed = await fetch(v.base + send + '/video', { method: 'POST', headers: h, body: withoutMetadata });
           assert.equal(probed.status, 200, probed.status === 200 ? '' : await probed.text());
-          await probed.text();
-          check(await request(v.base, send + '/9007199254740993/recall', 'POST', undefined, h), 200);
+          await probed.text();await budget();
+          check(await request(v.base, send + '/9007199254740993/recall', 'POST', undefined, h), 200);await budget();
           if (kind === 'go') {
             const headers = { ...h, 'Idempotency-Key': 'unknown-result' };
             check(await request(v.base, send, 'POST', { content: 'unknown' }, headers), 500);
@@ -244,9 +251,9 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
           if (kind === 'go') {
             // Exercise the built page through an actual dynamic HTTPS ingress. Browser
             // Origin is produced by Chromium and is never replaced by the fixture.
-            const target = new URL(v.base), gatewaySockets = new Set<import('node:stream').Duplex>();
+            let routedBase=v.base, target=new URL(v.base);const gatewaySockets = new Set<import('node:stream').Duplex>();
             const gateway = httpsServer({ key: readFileSync(certificateKey), cert: readFileSync(cert) }, (req, res) => {
-              const upstream = httpRequest(v.base + req.url, { method: req.method, headers: { ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': req.headers.host! } }, response => { res.writeHead(response.statusCode!, response.headers); response.pipe(res); });
+              const upstream = httpRequest(routedBase + req.url, { method: req.method, headers: { ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': req.headers.host! } }, response => { res.writeHead(response.statusCode!, response.headers); response.pipe(res); });
               upstream.on('error', () => res.destroy());
               req.pipe(upstream);
             });
@@ -274,7 +281,28 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
               page.on('websocket', ws => { assert.ok(ws.url().startsWith('wss://127.0.0.1:' + address.port + '/ws')); ws.on('framereceived', frame => frames.push(JSON.parse(String(frame.payload)))); });
               page.on('request', req => { if (req.method() === 'POST' && new URL(req.url()).pathname === send)
                 browserKeys.push(req.headers()['idempotency-key']); });
+              const gatePort=await freePort();
+              let gate=await start(st,'go',dir,dir,db.url,gatePort,['-groups','legacy','-legacy-url',legacyForGo!.base,'-trusted-ingress','127.0.0.1'],{profilesRootDir:dir,redisUrl:false});
+              routedBase=gate.base;target=new URL(gate.base);
               await page.goto(browserBase + '/?accountId=100&groupId=200');
+              const beforeLegacy=sends;
+              await page.locator('.composer textarea').fill('legacy to native');await page.locator('.composer .send-button').click();await page.locator('.delivery-status[data-state="failed"]').waitFor();
+              const firstKey=browserKeys[0];
+              let rejected=page.waitForResponse(response=>new URL(response.url()).pathname===send&&response.status()===503);
+              await page.locator('.delivery-status button').click();await rejected;assert.equal(browserKeys[1],firstKey);assert.equal(sends,beforeLegacy);
+              await gate.stop();gate=await start(st,'go',dir,dir,db.url,gatePort,['-groups','identity','-legacy-url',legacyForGo!.base,'-trusted-ingress','127.0.0.1'],{profilesRootDir:dir,redisUrl:false});
+              rejected=page.waitForResponse(response=>new URL(response.url()).pathname===send&&response.status()===503);await page.locator('.delivery-status button').click();await rejected;assert.equal(browserKeys[2],firstKey);assert.equal(sends,beforeLegacy);
+              assert.equal((await pool.query('select count(*)::int n from viewer_send_receipts where request_key=$1',[firstKey])).rows[0].n,0);
+              routedBase=v.base;target=new URL(v.base);await gate.stop();
+              const admitted=page.waitForResponse(response=>new URL(response.url()).pathname===send&&response.status()===200);await page.locator('.delivery-status button').click();await admitted;assert.equal(browserKeys[3],firstKey);assert.equal(sends,beforeLegacy+1);
+              await page.locator('.composer textarea').fill('new after handoff');const fresh=page.waitForResponse(response=>new URL(response.url()).pathname===send&&response.status()===200);await page.locator('.composer .send-button').click();await fresh;assert.notEqual(browserKeys[4],firstKey);assert.equal(sends,beforeLegacy+2);
+              await pool.query("insert into messages(account_id,group_id,message_id,message_time,content,raw_json,inserted_at,updated_at) values('100','200','9007199254740990',98,'legacy to native','{}',1,1),('100','200','9007199254740991',99,'new after handoff','{}',1,1)");
+              await page.waitForFunction(()=>document.querySelector('.delivery-status')===null);browserKeys.length=0;
+              await page.locator('#message-9007199254740991').waitFor({state:'attached'});
+              await pool.query("delete from messages where account_id='100' and message_id in ('9007199254740990','9007199254740991')");
+              await page.reload();
+
+
               await page.locator('.composer textarea').fill('browser-native');
               await page.locator('.composer .send-button').click();
               await page.locator('.delivery-status[data-state="sent"]').waitFor();
@@ -310,6 +338,20 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
               await new Promise<void>(r => gateway.close(() => r()));
             }
           }
+          await budget();
+          if(kind==='go'){
+            const beforeReplay=providerCalls;
+            check(await request(v.base,'/api/admin/accounts/100/archive','POST',undefined,h),200);
+            assert.deepEqual(check(await request(v.base,send,'POST',{content:'hello world'},{...h,'Idempotency-Key':key}),200),receipt);
+            check(await request(v.base,send,'POST',{content:'other'},{...h,'Idempotency-Key':key}),409);
+            check(await request(v.base,send,'POST',{content:'hello world'},{...foreign,'Idempotency-Key':key}),404);
+            check(await request(v.base,send,'POST',{content:'new'},{...h,'Idempotency-Key':'archived-new'}),500);
+            assert.equal(providerCalls,beforeReplay);
+            check(await request(v.base,'/api/admin/accounts/100/restore','POST',undefined,h),200);
+          }
+          const consume=`(async()=>{const {ChatDatabase}=require('./src/db/index.ts');const {AccountSessionGovernor}=require('./src/services/collector/governor.ts');const db=await ChatDatabase.open(process.env.TEST_DSN);try{const count=await db.heartbeats.consumeExternalRequests('cfg-100');let now=0;const governor=new AccountSessionGovernor({mode:'enforce',burst:2,refillIntervalMs:1000,latestHeadroom:0,jitterRatio:0,clock:{now:()=>now,sleep:async ms=>{now+=ms}}});governor.recordExternalRequests(count);const snapshot=governor.snapshot();const grant=await governor.acquire('command');console.log(JSON.stringify({count,requests:snapshot.requestsLastMin,waited:grant.waitedMs,second:await db.heartbeats.consumeExternalRequests('cfg-100')}))}finally{await db.close()}})().catch(()=>{process.exitCode=1})`;
+          const counted=JSON.parse(await success(child(process.execPath,['--import','tsx','-e',consume],old,{TEST_DSN:db.url})));
+          assert.equal(counted.count,providerCalls-budgetStart);assert.equal(counted.requests,counted.count);assert.ok(counted.waited>0);assert.equal(counted.second,0);
           await v.stop();
           if (legacyForGo)
             await legacyForGo.stop();
