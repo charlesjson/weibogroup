@@ -3,6 +3,7 @@ package viewer
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,11 +26,14 @@ func mediaScope(ctx context.Context, db *sql.DB) (string, error) {
 
 const openMediaGeneration = `
 local current=redis.call('GET',KEYS[1])
-if not current or string.sub(current,1,7)=='legacy:' or string.sub(current,1,9)=='retiring:' then
- current=ARGV[1];redis.call('SET',KEYS[1],current)
-end
-return current`
+if (current or '')~=ARGV[3] or (redis.call('GET',KEYS[2]) or '')~=ARGV[4] then return '' end
+if ARGV[2]=='first' then redis.call('SET',KEYS[1],ARGV[1]);return ARGV[1] end
+if current and string.sub(current,1,7)=='native:' then return current end
+return ''`
 const beginMediaRetirement = `
+local observedMaster=redis.call('GET',KEYS[1])
+local observedCheckpoint=redis.call('GET',KEYS[2])
+if (observedMaster or '')~=ARGV[5] or (observedCheckpoint or '')~=ARGV[6] then return '' end
 local raw=redis.call('GET',KEYS[2])
 if raw then
  local prior=cjson.decode(raw)
@@ -87,15 +91,43 @@ func (m *mediaProxy) joinGeneration(cfg workerconfig.Application) error {
 	if err != nil {
 		return err
 	}
-	var acquired bool
-	if err = m.leaseConn.QueryRowContext(ctx, `select pg_try_advisory_lock_shared(`+mediaGenerationLock+`)`).Scan(&acquired); err != nil || !acquired {
-		return errors.New("media handoff is in progress")
+	var first, shared bool
+	if err = m.leaseConn.QueryRowContext(ctx, `select pg_try_advisory_lock(`+mediaGenerationLock+`)`).Scan(&first); err != nil {
+		return err
+	}
+	if !first {
+		if err = m.leaseConn.QueryRowContext(ctx, `select pg_try_advisory_lock_shared(`+mediaGenerationLock+`)`).Scan(&shared); err != nil || !shared {
+			return errors.New("media handoff is in progress")
+		}
 	}
 	deadline, stop := context.WithTimeout(ctx, m.cacheTimeout)
 	defer stop()
-	m.generation, err = m.cache.Eval(deadline, openMediaGeneration, []string{m.generationKey}, "native:"+uuid.NewString()).Text()
+	keys := []string{m.generationKey, m.generationKey + ":retirement"}
+	observed, err := m.cache.MGet(deadline, keys...).Result()
+	if err != nil {
+		return err
+	}
+	value := func(v any) string {
+		if v == nil {
+			return ""
+		}
+		return v.(string)
+	}
+	mode := "peer"
+	if first {
+		mode = "first"
+	}
+	m.generation, err = m.cache.Eval(deadline, openMediaGeneration, keys, "native:"+uuid.NewString(), mode, value(observed[0]), value(observed[1])).Text()
 	if err != nil || !strings.HasPrefix(m.generation, "native:") {
 		return errors.New("media generation cannot be opened")
+	}
+	if first {
+		if _, err = m.leaseConn.ExecContext(ctx, `select pg_advisory_lock_shared(`+mediaGenerationLock+`)`); err != nil {
+			return err
+		}
+		if _, err = m.leaseConn.ExecContext(ctx, `select pg_advisory_unlock(`+mediaGenerationLock+`)`); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -110,11 +142,13 @@ func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkO
 		fmt.Println("media handoff: Redis disabled")
 		return nil
 	}
-	db, err := workerconfig.OpenDB(cfg.DatabaseURL, "viewer-media-handoff")
+	db, watch, err := workerconfig.OpenStepPool(cfg.DatabaseURL, "viewer-media-handoff")
 	if err != nil {
 		return err
 	}
 	defer db.Close()
+	stopWireControl := watch(control)
+	defer stopWireControl()
 	db.SetMaxOpenConns(1)
 	m := newMediaProxy()
 	if err = m.configureCache(cfg); err != nil {
@@ -147,12 +181,32 @@ func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkO
 	}
 	// PG-only producers (e.g. collector avatar prefetch) do not own the Go
 	// media lease. Freeze their writes during each attempt as well.
-	tx, err := lease.BeginTx(ctx, nil)
+	// Bound BEGIN itself, without imposing that deadline on the lifetime of
+	// the whole paged transaction. Always clean up an unknown BEGIN result.
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		stopWire := watch(cleanup)
+		defer stopWire()
+		defer cancel()
+		if _, err := lease.ExecContext(cleanup, "ROLLBACK"); err != nil {
+			_ = lease.Raw(func(any) error { return driver.ErrBadConn })
+		}
+	}()
+	stopWireControl()
+	begin, cancelBegin := context.WithTimeout(ctx, 10*time.Second)
+	stopBegin := watch(begin)
+	_, err = lease.ExecContext(begin, "BEGIN")
+	stopBegin()
+	cancelBegin()
 	if err != nil {
-		return err
+		return errors.New("media archive BEGIN did not complete within its step deadline")
 	}
-	defer tx.Rollback()
-	if _, err = tx.ExecContext(control, `lock table proxy_cache in share mode`); err != nil {
+	lockStep, cancelLock := context.WithTimeout(ctx, 10*time.Second)
+	stopLock := watch(lockStep)
+	_, err = lease.ExecContext(lockStep, `lock table proxy_cache in share mode`)
+	stopLock()
+	cancelLock()
+	if err != nil {
 		return errors.New("media archive cannot be stabilized")
 	}
 	if operation == "" {
@@ -161,10 +215,21 @@ func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkO
 	nonce := uuid.NewString()
 	checkpoint := key + ":retirement"
 	step, cancel := context.WithTimeout(ctx, 10*time.Second)
-	raw, err := m.cache.Eval(step, beginMediaRetirement, []string{key, checkpoint}, operation, "retiring:"+nonce, "legacy:"+nonce, uuid.NewString()).Text()
-	cancel()
+	observed, err := m.cache.MGet(step, key, checkpoint).Result()
 	if err != nil {
-		return errors.New("media retirement checkpoint unavailable")
+		cancel()
+		return errors.New("media retirement state unavailable")
+	}
+	value := func(v any) string {
+		if v == nil {
+			return ""
+		}
+		return v.(string)
+	}
+	raw, err := m.cache.Eval(step, beginMediaRetirement, []string{key, checkpoint}, operation, "retiring:"+nonce, "legacy:"+nonce, uuid.NewString(), value(observed[0]), value(observed[1])).Text()
+	cancel()
+	if err != nil || raw == "" {
+		return errors.New("media retirement checkpoint unavailable or changed")
 	}
 	var state mediaRetirement
 	if json.Unmarshal([]byte(raw), &state) != nil {
@@ -177,8 +242,10 @@ func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkO
 	// advances with its fences, so a lost response replays no destructive work.
 	for !state.Complete {
 		step, cancel = context.WithTimeout(ctx, 10*time.Second)
-		rows, err := tx.QueryContext(step, `select cache_key from proxy_cache where ($1::text is null or cache_key>$1) order by cache_key limit 128`, state.Cursor)
+		stopWire := watch(step)
+		rows, err := lease.QueryContext(step, `select cache_key from proxy_cache where ($1::text is null or cache_key>$1) order by cache_key limit 128`, state.Cursor)
 		if err != nil {
+			stopWire()
 			cancel()
 			return errors.New("media retirement page unavailable")
 		}
@@ -204,6 +271,7 @@ func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkO
 		}
 		rows.Close()
 		if err != nil {
+			stopWire()
 			cancel()
 			return errors.New("media retirement page unreadable")
 		}
@@ -227,6 +295,7 @@ func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkO
 		}
 		saved := string(jsonBytes(next))
 		applied, err := m.cache.Eval(step, script, keys, state.Generation, raw, state.Legacy, saved).Int()
+		stopWire()
 		cancel()
 		if err != nil || applied != 1 {
 			return errors.New("media retirement interrupted; retry the same stopped handoff to resume")

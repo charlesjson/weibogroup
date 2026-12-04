@@ -36,6 +36,7 @@ func run(ctx context.Context) error {
 	docs := flag.String("docs", "dist/viewer-docs", "built OpenAPI and Swagger UI directory")
 	handoff := flag.Bool("handoff", false, "perform the checked Compose handback (docker/handback.sh)")
 	stateDir := flag.String("handoff-dir", "", "private local handoff control and final drain report directory")
+	targetProbe := flag.Bool("handoff-target", false, "report the observed PG/Redis target and private configuration snapshot")
 	redisBinding := flag.Bool("redis-binding", false, "report effective Redis instance and logical DB without writes")
 	retirementID := flag.String("media-retirement-id", "", "stable handoff operation identity for resumable retirement")
 	checkMedia := flag.Bool("check-media-handoff", false, "check shared media cache handoff resources")
@@ -58,8 +59,14 @@ func run(ctx context.Context) error {
 		}
 		*groups = "legacy"
 	}
+	if *targetProbe {
+		return printHandoffTarget(ctx, *config)
+	}
 	cfg, err := workerconfig.LoadViewer(*config)
 	if err != nil {
+		return err
+	}
+	if err := verifyHandoffApproval(ctx, cfg, *retirementID); err != nil {
 		return err
 	}
 	if *redisBinding {

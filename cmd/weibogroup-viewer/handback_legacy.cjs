@@ -33,7 +33,7 @@ pg.Pool = class {
       await client.query('rollback');
       await client.end();
       const redis=await redisBinding(globalThis.__handoffConfig);
-      console.log('HANDBACK_TARGET=' + JSON.stringify({ ...result.rows[0], resources,redis }));
+      console.log('HANDBACK_TARGET=' + JSON.stringify({ ...result.rows[0], resources,redis,config:globalThis.__handoffRaw }));
       originalExit(0);
     })().catch(fail);
     // Stop the original startup before it receives a pool or starts migrations.
@@ -58,7 +58,7 @@ try {
  if(source.split(marker).length!==2)fail();
  // Capture the actual frozen loader result; no second parser or guessed env
  // precedence. The original Pool interception still prevents all migrations.
- const instrumented=source.replace(marker,`const originalHandoffLoader=loadConfig;loadConfig=(...args)=>{const cfg=originalHandoffLoader(...args);globalThis.__handoffConfig=cfg;return cfg};`+marker);
+ const instrumented=source.replace(marker,`const originalHandoffLoader=loadConfig;loadConfig=(...args)=>{const read=fs.readFileSync;let captured;fs.readFileSync=(name,...options)=>{const result=read(name,...options);if(typeof result==='string')captured={path:require('node:path').resolve(String(name)),data:Buffer.from(result).toString('base64'),format:String(name).endsWith('.json')?'json':'yaml'};return result};try{const cfg=originalHandoffLoader(...args);if(!captured)throw new Error('missing configuration snapshot');globalThis.__handoffRaw=captured;globalThis.__handoffConfig=cfg;return cfg}finally{fs.readFileSync=read}};`+marker);
  const loaded=new Module(file,module);loaded.filename=file;loaded.paths=Module._nodeModulePaths(process.cwd()+'/dist/app');loaded._compile(instrumented,file);
 }
 catch (error) { if (!checking || error.message !== marker) fail(); }

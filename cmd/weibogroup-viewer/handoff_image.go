@@ -14,12 +14,15 @@ import (
 // Compose's resolved model is already escaped for replay. It contains
 // credentials: keep it private and delete it on exit. Log only image IDs.
 type handbackPlan struct {
-	dir, originalFiles string
-	images             map[string]string
-	legacy             containerState
-	guardCommand       []string
-	binaryDigest       string
-	retirementID       string
+	dir, originalFiles                          string
+	images                                      map[string]string
+	legacy                                      containerState
+	guardCommand                                []string
+	binaryDigest                                string
+	retirementID                                string
+	model                                       map[string]any
+	requestedFile, approvedFile, stateDirectory string
+	requestedCommand                            []string
 }
 
 func (p *handbackPlan) close() {
@@ -123,7 +126,10 @@ func freezeHandback() (_ *handbackPlan, result error) {
 	}
 	probeGuard["networks"] = nets
 	services["viewer-handoff-check"] = probeGuard
+	p.model = model
+	p.requestedCommand = append([]string(nil), p.guardCommand...)
 	file := filepath.Join(p.dir, "compose.json")
+	p.requestedFile = file
 	if err := writeCompose(file, model); err != nil {
 		return nil, err
 	}
@@ -178,7 +184,7 @@ func (p *handbackPlan) verifyRunning(service string) error {
 	if err != nil || !state.State.Running || state.Image != p.images[service] {
 		return fmt.Errorf("%s is not running the pinned image", service)
 	}
-	if service == "viewer-rollback" && (state.Path != p.legacy.Path || !reflect.DeepEqual(state.Args, p.legacy.Args) || !reflect.DeepEqual(state.Config, p.legacy.Config)) {
+	if service == "viewer-rollback" && (state.Path != p.legacy.Path || !reflect.DeepEqual(state.Args, p.legacy.Args) || !reflect.DeepEqual(state.Config.Entrypoint, p.legacy.Config.Entrypoint) || !reflect.DeepEqual(state.Config.Cmd, p.legacy.Config.Cmd) || state.Config.WorkingDir != p.legacy.Config.WorkingDir) {
 		return errors.New("released writer launch configuration differs from preflight")
 	}
 	fmt.Printf("running %s container=%s image=%s\n", service, id, state.Image)

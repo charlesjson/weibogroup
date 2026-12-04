@@ -47,6 +47,7 @@ type containerState struct {
 	Config struct {
 		Entrypoint, Cmd []string
 		WorkingDir      string
+		Labels          map[string]string
 	}
 	RestartCount int
 	State        struct {
@@ -126,7 +127,7 @@ func targetDifference(a, b json.RawMessage) string {
 	return strings.Join(differences, ", ")
 }
 
-func legacyTarget() (json.RawMessage, *viewer.RedisBinding, error) {
+func legacyObserved() (handoffTarget, error) {
 	data, err := composeOutput("run", "--rm", "--no-deps", "-T", "-e", "WG_HANDOFF_QUERY="+handoffQuery,
 		"--entrypoint", "node", "viewer-rollback", "-e", legacyTargetScript)
 	if err == nil {
@@ -134,6 +135,7 @@ func legacyTarget() (json.RawMessage, *viewer.RedisBinding, error) {
 			if strings.HasPrefix(line, "HANDBACK_TARGET=") {
 				var result struct {
 					Target    json.RawMessage      `json:"target"`
+					Config    configSnapshot       `json:"config"`
 					Redis     *viewer.RedisBinding `json:"redis"`
 					Resources struct {
 						UID            *int   `json:"uid"`
@@ -143,12 +145,17 @@ func legacyTarget() (json.RawMessage, *viewer.RedisBinding, error) {
 				}
 				if json.Unmarshal([]byte(strings.TrimPrefix(line, "HANDBACK_TARGET=")), &result) == nil && len(result.Target) != 0 && result.Resources.UID != nil {
 					fmt.Printf("released resources: uid=%d analysis=%t protocol_sha256=%s\n", *result.Resources.UID, result.Resources.Analysis, result.Resources.ProtocolSHA256)
-					return result.Target, result.Redis, nil
+					return handoffTarget{result.Target, result.Redis, result.Config}, nil
 				}
 			}
 		}
 	}
-	return nil, nil, errors.New("released writer resources or database target cannot be verified; no writer was started")
+	return handoffTarget{}, errors.New("released writer resources or database target cannot be verified; no writer was started")
+}
+
+func legacyTarget() (json.RawMessage, *viewer.RedisBinding, error) {
+	out, err := legacyObserved()
+	return out.Target, out.Redis, err
 }
 
 func stopAndWait(service, id, signal string, before containerState) error {
@@ -263,6 +270,15 @@ func composeHandback() (result error) {
 		return err
 	}
 	defer plan.close()
+	plan.stateDirectory, err = handbackStateDirectory()
+	if err != nil {
+		return err
+	}
+	journal, err := readHandoffJournal(plan.stateDirectory)
+	if err != nil {
+		return err
+	}
+
 	viewerID, err := serviceID("viewer")
 	if err != nil || viewerID == "" {
 		return errors.New("a running protected native Viewer is required")
@@ -299,6 +315,21 @@ func composeHandback() (result error) {
 	if err != nil {
 		return err
 	}
+	currentProof := initial
+	if journal != nil {
+		if currentProof.Mode == "native" && currentProof.Instance != journal.Original.Instance {
+			journal = nil
+		} else {
+			if viewerID != journal.ViewerID && viewerBefore.Config.Labels[operationLabel] != journal.Original.Instance {
+				return errors.New("replacement does not belong to pending handoff")
+			}
+			if !sameTarget(currentProof.Target, journal.Original.Target) || currentProof.Redis == nil || journal.Original.Redis == nil || *currentProof.Redis != *journal.Original.Redis {
+				return errors.New("pending handoff target differs from current entry")
+			}
+			initial = journal.Original
+			fmt.Println("resuming: retained original operation " + initial.Instance)
+		}
+	}
 	if initial.Mode != "native" && initial.Mode != "guard" {
 		return errors.New("unprotected original writer")
 	}
@@ -311,7 +342,7 @@ func composeHandback() (result error) {
 	if err != nil {
 		return err
 	}
-	if rollbackID != "" && initial.Mode != "guard" {
+	if rollbackID != "" && currentProof.Mode != "guard" {
 		old, err := inspectContainer(rollbackID)
 		if err != nil || old.State.Running {
 			return errors.New("a legacy writer is already active beside the native Viewer")
@@ -333,6 +364,34 @@ func composeHandback() (result error) {
 	if err := plan.mediaHandoff(true); err != nil {
 		return err
 	}
+	guardObserved, legacyObservation, err := plan.requestedTargets(initial)
+	if err != nil {
+		return err
+	}
+	freshOperation := journal == nil
+	if journal == nil {
+		journal = &handbackJournal{Version: 1, Scope: journalScope(), Original: initial, ViewerID: viewerID, Images: plan.images, Binary: plan.binaryDigest}
+	}
+	if err = plan.pinApproved(journal, guardObserved, legacyObservation); err != nil {
+		return err
+	}
+	if err = plan.checkGuardResources(); err != nil {
+		return err
+	}
+	approvedGuard, err := plan.guardTarget()
+	if err != nil {
+		return err
+	}
+	if err = matchHandoffTarget(initial, approvedGuard); err != nil {
+		return err
+	}
+	approvedLegacy, err := legacyObserved()
+	if err != nil {
+		return err
+	}
+	if err = matchHandoffTarget(initial, approvedLegacy); err != nil {
+		return err
+	}
 	fmt.Println("preflight: effective native and released database targets match")
 
 	// Fire both stops before waiting for either. nginx receives QUIT, not TERM;
@@ -350,7 +409,7 @@ func composeHandback() (result error) {
 		if viewerErr != nil {
 			return viewerErr
 		}
-		if rollbackID != "" && initial.Mode == "guard" {
+		if rollbackID != "" && currentProof.Mode == "guard" {
 			before, err := inspectContainer(rollbackID)
 			if err != nil {
 				return err
@@ -369,7 +428,7 @@ func composeHandback() (result error) {
 	if err != nil {
 		return err
 	}
-	if final.Redis == nil || initial.Redis == nil || *final.Redis != *initial.Redis || final.Instance != initial.Instance || final.Mode != initial.Mode || !sameTarget(initial.Target, final.Target) {
+	if final.Redis == nil || initial.Redis == nil || *final.Redis != *initial.Redis || final.Instance != currentProof.Instance || final.Mode != currentProof.Mode || !sameTarget(initial.Target, final.Target) {
 		return errors.New("final drain proof does not belong to the checked original writer")
 	}
 	fmt.Printf("final: unsettled=%d\n", final.Unsettled)
@@ -397,6 +456,20 @@ func composeHandback() (result error) {
 	if err := plan.checkRedisBinding(final.Redis, legacyRedis); err != nil {
 		return err
 	}
+	guardObserved, legacyObservation, err = plan.requestedTargets(initial)
+	if err != nil {
+		return err
+	}
+	if freshOperation {
+		journal.Original = final
+	}
+	if err = plan.pinApproved(journal, guardObserved, legacyObservation); err != nil {
+		return err
+	}
+	if err = saveHandoffJournal(plan.stateDirectory, journal); err != nil {
+		return err
+	}
+	final = journal.Original
 	plan.retirementID = initial.Instance
 	if err := plan.mediaHandoff(false); err != nil {
 		return err
@@ -470,14 +543,20 @@ func composeHandback() (result error) {
 		return fmt.Errorf("HTTPS entry: %w", err)
 	}
 	fmt.Println("HTTPS entry: HTTP 503 ACCOUNT_PURGE_UNAVAILABLE")
-	_, legacyRedis, err = legacyTarget()
+	target, legacyRedis, err = legacyTarget()
 	if err != nil {
 		return err
 	}
 	if err := plan.checkRedisBinding(final.Redis, legacyRedis); err != nil {
 		return err
 	}
-	if _, err := composeOutput("up", "-d", "--pull", "never", "--no-build", "--no-deps", "--wait", "viewer-rollback"); err != nil {
+	if !sameTarget(final.Target, target) {
+		return errors.New("released PG target changed before admission")
+	}
+	if _, _, err = plan.requestedTargets(final); err != nil {
+		return err
+	}
+	if _, err := composeOutput("up", "-d", "--pull", "never", "--no-build", "--no-deps", "--force-recreate", "--wait", "viewer-rollback"); err != nil {
 		return errors.New("private released writer startup failed")
 	}
 	for _, service := range []string{"viewer", "nginx", "viewer-rollback"} {
@@ -490,6 +569,10 @@ func composeHandback() (result error) {
 	}
 	if err := guardProbe(httpsURL); err != nil {
 		return fmt.Errorf("final HTTPS entry: %w", err)
+	}
+	journal.Accepted = true
+	if err = saveHandoffJournal(plan.stateDirectory, journal); err != nil {
+		return err
 	}
 	fmt.Println("handback complete: public entry serves through the guarded Viewer")
 	return nil

@@ -80,7 +80,7 @@ function buildFixture(t: TestContext, sourceRoot = resolve('.'), nativeBinary?: 
     cert,
     image,
     binary,
-    env: { ...process.env, WG_HANDBACK_BINARY: binary, WG_ROLLBACK_VIEWER_IMAGE: image,
+    env: { ...process.env, WG_HANDBACK_STATE_DIR:join(dir,'handoff-state'), WG_HANDBACK_BINARY: binary, WG_ROLLBACK_VIEWER_IMAGE: image,
       WG_VIEWER_RUNTIME_IMAGE: image, WG_VIEWER_UID: String(process.getuid!()), WG_VIEWER_GID: String(process.getgid!()),
       WG_VIEWER_CONFIG_DIR: join(dir, 'config'), WG_VIEWER_DATA_DIR: join(dir, 'data'), WG_VIEWER_LOG_DIR: join(dir, 'logs'),
       WG_VIEWER_PUBLIC_DIR: join(sourceRoot, 'public'), WG_VIEWER_DOCS_DIR: join(sourceRoot, 'dist/viewer-docs') },
@@ -827,7 +827,7 @@ test('both real entry probes reject wrong status, code, maintenance bodies and n
   // corrupts the published probe reply. The private writer must never start.
   const facade = join(ctx.dir, 'facade.cjs');
   writeFileSync(facade, `const fs=require('fs'),http=require('http'),{spawn,execFileSync}=require('child_process');
-    const check=process.argv.slice(2).find(x=>['-check-resources','-check-media-handoff','-retire-media-generation','-redis-binding'].includes(x));
+    const check=process.argv.slice(2).find(x=>['-check-resources','-check-media-handoff','-retire-media-generation','-redis-binding','-handoff-target'].includes(x));
     if(check){execFileSync('/app/bin/handback-viewer',['-config','/app/config/config.yaml','-docs','/app/dist/viewer-docs',...process.argv.slice(2)],{stdio:'inherit'});process.exit(0)}
     const cfg=JSON.parse(fs.readFileSync('/app/config/config.yaml'));cfg.webPort=8788;fs.writeFileSync('/tmp/facade.json',JSON.stringify(cfg));
     const p=spawn('/app/bin/handback-viewer',['-handback','-host','0.0.0.0','-config','/tmp/facade.json','-handoff-dir','/tmp/weibogroup-viewer-handoff','-legacy-url','http://viewer-rollback:8787'],{stdio:'inherit'});

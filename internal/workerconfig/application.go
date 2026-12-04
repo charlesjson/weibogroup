@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -117,6 +118,29 @@ func LoadApplication(path string) (Application, error) {
 func LoadViewer(path string) (Application, error) { return loadApplication(path, true) }
 
 func loadApplication(path string, viewer bool) (Application, error) {
+	doc, err := applicationDocument(firstNonempty(path, os.Getenv("WEIBO_CHAT_CONFIG")))
+	if err != nil {
+		return Application{}, err
+	}
+	return decodeApplication(doc, viewer)
+}
+
+// Snapshot and validate one observed document; do not re-read a mutable mount.
+func CaptureViewerDocument(path string) (Application, json.RawMessage, string, error) {
+	doc, name, err := applicationDocumentSnapshot(firstNonempty(path, os.Getenv("WEIBO_CHAT_CONFIG")))
+	if err != nil {
+		return Application{}, nil, "", err
+	}
+	cfg, err := decodeApplication(doc, true)
+	if err != nil {
+		return cfg, nil, "", err
+	}
+	raw, err := json.Marshal(doc)
+	absolute, _ := filepath.Abs(name)
+	return cfg, raw, absolute, err
+}
+func decodeApplication(doc map[string]any, viewer bool) (Application, error) {
+	var err error
 	cfg := Application{
 		Config:                   Config{WebPort: 8787},
 		PollIntervalMS:           15000,
@@ -127,10 +151,6 @@ func loadApplication(path string, viewer bool) (Application, error) {
 		QueryCount:               20,
 		RedisConnectTimeoutMS:    2000,
 		RegistrationEnabled:      true,
-	}
-	doc, err := applicationDocument(firstNonempty(path, os.Getenv("WEIBO_CHAT_CONFIG")))
-	if err != nil {
-		return cfg, err
 	}
 	// The released loader ignores non-string values for these optional fields.
 	cfg.Timezone, _ = doc["timezone"].(string)
@@ -272,6 +292,10 @@ func loadApplication(path string, viewer bool) (Application, error) {
 }
 
 func applicationDocument(explicit string) (map[string]any, error) {
+	doc, _, err := applicationDocumentSnapshot(explicit)
+	return doc, err
+}
+func applicationDocumentSnapshot(explicit string) (map[string]any, string, error) {
 	for _, name := range append([]string{explicit}, configPaths[:]...) {
 		if name == "" {
 			continue
@@ -281,7 +305,7 @@ func applicationDocument(explicit string) (map[string]any, error) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("read config: %w", err)
+			return nil, "", fmt.Errorf("read config: %w", err)
 		}
 		var doc map[string]any
 		if strings.HasSuffix(name, ".json") {
@@ -293,17 +317,17 @@ func applicationDocument(explicit string) (map[string]any, error) {
 			if err == nil {
 				var extra yaml.Node
 				if dec.Decode(&extra) != io.EOF {
-					return nil, errors.New("expected one YAML document")
+					return nil, "", errors.New("expected one YAML document")
 				}
 				doc, err = applicationYAML(&root, data)
 			}
 		}
 		if err != nil || doc == nil {
-			return nil, errors.New("invalid application configuration")
+			return nil, "", errors.New("invalid application configuration")
 		}
-		return doc, nil
+		return doc, name, nil
 	}
-	return nil, errors.New("no application config file found")
+	return nil, "", errors.New("no application config file found")
 }
 
 func normalizePublicURL(value string) (string, error) {
