@@ -30,7 +30,7 @@ test('private probe channel, raw YAML and durable publication survive controlled
  const resumed=await handback(ctx).done;record(t,'recover fully published resources',resumed);assert.equal(resumed.code,0,resumed.text);
  const final=JSON.parse(readFileSync(journalFile,'utf8'));assert.equal(final.original.instance,journal.original.instance);assert.equal(final.directory,journal.directory);assert.equal(final.accepted,true);
  for(const name of Object.keys(journal.resources))assert.ok(existsSync(join(journal.directory,name)));
- const evidence=readFileSync(audit,'utf8');assert.ok(evidence.includes('"kind":"logs"'));assert.ok(evidence.includes('"kind":"probe"'));assert.equal(evidence.includes(marker),false);assert.equal(evidence.includes(Buffer.from(text).toString('base64')),false);assert.equal(resumed.text.includes(marker),false);assert.equal(refused.text.includes(marker),false);
+ const evidence=readFileSync(audit,'utf8');assert.ok(evidence.includes('"kind":"logs"'));assert.ok(evidence.includes('"kind":"probe"'));assert.equal(evidence.includes(marker),false);assert.equal(evidence.includes(Buffer.from(marker).toString('base64')),false);assert.equal(evidence.includes(Buffer.from(text).toString('base64')),false);assert.equal(resumed.text.includes(marker),false);assert.equal(refused.text.includes(marker),false);
  assert.equal((await https(ctx.fixture,'GET','https://'+ctx.run(guarded,'port','nginx','8443')+'/api/auth/me',h)).status,200);
  t.diagnostic('synthetic marker absent from probe stdout/stderr and Docker logs in success/failure; raw .nan YAML preserved; controller kill after journal leaves complete referenced resources, retry retains operation and session');
 });

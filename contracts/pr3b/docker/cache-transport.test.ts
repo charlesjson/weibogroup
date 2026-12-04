@@ -35,6 +35,14 @@ test('real media admission on an in-flight reset and uncached video range', {tim
   paused=false;gate.dropReplyWhen(()=>false);
   await until(async()=>{try{const r=await fetch(base+f.path('100'),{headers:f.h});await r.arrayBuffer();return r.status===200}catch{return false}},'cache connection recovered',30000);
   const recovered=await range();assert.equal(recovered.status,206);
+  // Lose the reply after a real image publication has executed. Preserve the
+  // committed image and reconcile on the reconnected business client.
+  let publicationLost=false;f.green();const beforeImage=f.calls();
+  gate.dropReplyWhen(parts=>{if(publicationLost||parts[0]?.toString().toUpperCase()!=='EVAL'||!parts.some(part=>part.includes(Buffer.from(f.colors[2]!.toString('base64')))))return false;publicationLost=true;return true});
+  const image=await fetch(base+f.path('100',true),{headers:f.h});await image.arrayBuffer();assert.equal(image.status,503);assert.equal(publicationLost,true);assert.equal(f.calls(),beforeImage+1);gate.dropReplyWhen(()=>false);
+  assert.ok((await pg.query('select data from proxy_cache where cache_key=$1',['100:'+f.url])).rows[0].data.equals(f.colors[2]));assert.ok(Buffer.from(JSON.parse((await raw.get('proxy_cache:100:'+f.url))!).d,'base64').equals(f.colors[2]));
+  await until(async()=>{const r=await fetch(base+f.path('100'),{headers:f.h});const b=Buffer.from(await r.arrayBuffer());return r.status===200&&b.equals(f.colors[2])},'committed image remains coherent after publication reply loss',30000);assert.equal(f.calls(),beforeImage+1);
+  t.diagnostic('in-flight image publication reply lost: HTTP503, PG/L1 green, same-client recovery GET200 with no extra source call');
   t.diagnostic(JSON.stringify({rangeBefore:good,rangeDuring:offline,rangeAfter:recovered,inflightResetHTTP:x.status,inflightCode:firstError,sourceCallsDuringOutage:calls1-calls0,rangePGCacheRows:await rows(),otherApp:await raw.get('unrelated:business')}));
  }finally{for(const sock of sockets)sock.destroy();await new Promise<void>(r=>proxy.close(()=>r()));await gate.close()}
 });
