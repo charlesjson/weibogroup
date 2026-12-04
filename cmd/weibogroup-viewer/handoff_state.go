@@ -30,12 +30,13 @@ const handoffQuery = `select jsonb_build_array(inet_server_addr()::text, inet_se
  where c.oid='viewer_account_purges'::regclass`
 
 type handoffReport struct {
-	Version   int             `json:"version"`
-	Instance  string          `json:"instance"`
-	Mode      string          `json:"mode"`
-	Phase     string          `json:"phase"`
-	Target    json.RawMessage `json:"target"`
-	Unsettled int64           `json:"unsettled"`
+	Version       int             `json:"version"`
+	Instance      string          `json:"instance"`
+	Mode          string          `json:"mode"`
+	Phase         string          `json:"phase"`
+	Target        json.RawMessage `json:"target"`
+	Unsettled     int64           `json:"unsettled"`
+	SendUnsettled int64           `json:"sendUnsettled"`
 }
 
 type handoffState struct {
@@ -52,6 +53,20 @@ func (s *handoffState) report(phase string) (handoffReport, error) {
 	defer cancel()
 	if err := s.pool.QueryRowContext(ctx, handoffQuery).Scan(&r.Target, &r.Unsettled); err != nil {
 		return r, errors.New("handoff database check failed (connection details withheld)")
+	}
+	// The previous application can read the additive schema, but cannot settle
+	// accepted/uncertain sends. Keep the existing preflight/final gate closed
+	// until their provider outcome has been reconciled. Older 0089 databases
+	// remain readable by this guard without running a migration in legacy mode.
+	var receipts sql.NullString
+	if err := s.pool.QueryRowContext(ctx, "select to_regclass('viewer_send_receipts')::text").Scan(&receipts); err != nil {
+		return r, errors.New("handoff send receipt check failed")
+	}
+	if receipts.Valid {
+		if err := s.pool.QueryRowContext(ctx, "select count(*) from viewer_send_receipts where state in ('accepted','unknown')").Scan(&r.SendUnsettled); err != nil {
+			return r, errors.New("handoff send receipt check failed")
+		}
+		r.Unsettled += r.SendUnsettled
 	}
 	return r, nil
 }

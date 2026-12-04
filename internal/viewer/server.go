@@ -51,6 +51,7 @@ type Server struct {
 	pruneDone         chan struct{}
 	realtime          *viewerRealtime
 	media             *mediaProxy
+	chatSlots         chan struct{}
 }
 type request struct {
 	includeDeleted bool
@@ -65,7 +66,7 @@ type request struct {
 type endpoint func(*request) (any, error)
 
 func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, public, docs string, shadow bool) (*Server, error) {
-	s := &Server{db: db, cfg: cfg, groups: map[string]bool{}, mux: http.NewServeMux(), public: public, docs: docs, shadow: shadow}
+	s := &Server{db: db, cfg: cfg, groups: map[string]bool{}, mux: http.NewServeMux(), public: public, docs: docs, shadow: shadow, chatSlots: make(chan struct{}, 2)}
 	var err error
 	s.location, err = cfg.Location()
 	if err != nil {
@@ -158,14 +159,6 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 		s.route("media", "GET", "/api/ui/assets/proxy", s.proxyMedia)
 		s.route("media", "GET", "/api/ui/assets/video", s.resolveVideo)
 	}
-	if s.groups["realtime"] {
-		if shadow {
-			return nil, errors.New("shadow mode cannot own realtime connections")
-		}
-		if err := s.startRealtime(); err != nil {
-			return nil, err
-		}
-	}
 	if s.registrationError != nil {
 		return nil, s.registrationError
 	}
@@ -175,6 +168,19 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 			return nil, err
 		}
 		s.startSessionPruning()
+	}
+	if s.groups["realtime"] {
+		if shadow {
+			s.Close()
+			return nil, errors.New("shadow mode cannot own realtime connections")
+		}
+		if err := s.startRealtime(); err != nil {
+			s.Close()
+			return nil, err
+		}
+	}
+	if s.media != nil {
+		s.media.startPruning(db)
 	}
 	return s, nil
 }
@@ -240,6 +246,14 @@ func (s *Server) route(group, method, path string, fn endpoint) {
 		start := time.Now()
 		req := &request{Request: r, routeMethod: method, q: viewerQuery(r.URL), w: w}
 		id, err := s.authorize(req)
+		if err == nil && group == "chat-write" {
+			select {
+			case s.chatSlots <- struct{}{}:
+				defer func() { <-s.chatSlots }()
+			default:
+				err = apiError{503, "SEND_BUSY", "Message sender is busy"}
+			}
+		}
 		var result any
 		if err == nil {
 			err = c.validate(req)

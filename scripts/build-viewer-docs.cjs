@@ -15,6 +15,8 @@ function requestSchema(schema) {
       Object.entries(properties).map(([key, value]) => [key, requestSchema(value)]),
     );
   }
+  // Earlier Go readers decode enum as []string; retain that packaging ABI.
+  if (Array.isArray(rest.enum)) rest.enum = rest.enum.map(String);
   if (items) rest.items = requestSchema(items);
   return rest;
 }

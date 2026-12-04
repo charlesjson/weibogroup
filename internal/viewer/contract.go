@@ -195,7 +195,9 @@ func (s schema) check(v any, path string) error {
 			}
 		}
 	}
-	if len(s.Enum) > 0 && !slices.Contains(s.Enum, v) {
+	if len(s.Enum) > 0 && !slices.ContainsFunc(s.Enum, func(value any) bool {
+		return value == v || (s.Type == "integer" || s.Type == "number") && fmt.Sprint(value) == fmt.Sprint(v)
+	}) {
 		return fail("must be equal to one of the allowed values")
 	}
 	return nil

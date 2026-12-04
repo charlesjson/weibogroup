@@ -26,17 +26,21 @@ type viewerRealtime struct {
 	wg     sync.WaitGroup
 }
 type realtimePeer struct {
-	s              *Server
-	socket         *websocket.Conn
-	owner, session string
-	token          int
-	live           bool
-	account, group string
-	hints          chan realtime.Event
-	states         map[string]string
-	reads          map[string]string
-	jobs           map[string]string
-	tails          map[string]string
+	s                *Server
+	socket           *websocket.Conn
+	owner, session   string
+	token            int
+	live             bool
+	account, group   string
+	hints            chan realtime.Event
+	states           map[string]string
+	reads            map[string]string
+	jobs             map[string]string
+	tails            map[string]string
+	quotes           map[string]string
+	tasks            map[string]string
+	taskSubscription bool
+	accountStates    map[string]string
 }
 
 func (s *Server) startRealtime() error {
@@ -153,7 +157,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	p := &realtimePeer{s: s, socket: ws, owner: req.owner, token: id, session: digest(literalCookie(r, "wg_session")), live: req.q.Get("live") == "1" && id == 0, account: req.q.Get("accountId"), group: req.q.Get("groupId"), hints: make(chan realtime.Event, 32), states: map[string]string{}, reads: map[string]string{}, jobs: map[string]string{}, tails: map[string]string{}}
+	p := &realtimePeer{s: s, socket: ws, owner: req.owner, token: id, session: digest(literalCookie(r, "wg_session")), live: req.q.Get("live") == "1" && id == 0, account: req.q.Get("accountId"), group: req.q.Get("groupId"), hints: make(chan realtime.Event, 32), states: map[string]string{}, reads: map[string]string{}, jobs: map[string]string{}, tails: map[string]string{}, quotes: map[string]string{}, tasks: map[string]string{}, accountStates: map[string]string{}, taskSubscription: req.q.Get("live") == "1" && req.q.Get("jobs") == "1" && id == 0}
 	h.peers[p] = true
 	h.wg.Add(1)
 	go func() {
@@ -274,10 +278,17 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 		sig := string(jsonBytes([]any{g["newestMessageId"], g["lastMessageTime"], g["messageCount"], g["quoteRevision"]}))
 		read := txt(g["readMessageId"])
 		next[key], reads[key] = sig, read
-		if initial || (p.states[key] == sig && (!p.live || p.reads[key] == read)) {
+		quote := string(jsonBytes(g["quoteRevision"]))
+		quoteChanged := p.quotes[key] != "" && p.quotes[key] != quote
+		p.quotes[key] = quote
+		force := hint != nil && hint.AccountID == a && hint.GroupID == b && hint.Source != nil && (*hint.Source == "viewer-recall" || *hint.Source == "quote-repair" || *hint.Source == "history-job")
+		if initial || (!force && p.states[key] == sig && (!p.live || p.reads[key] == read)) {
 			continue
 		}
 		event := object{"type": "group-updated", "accountId": a, "groupId": b, "source": "db-poll"}
+		if quoteChanged {
+			event["source"] = "quote-repair"
+		}
 		if g["newestMessageId"] != nil {
 			event["newestMessageId"] = g["newestMessageId"]
 		}
@@ -299,7 +310,7 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 				event[k] = v
 			}
 			event["messageCount"] = g["messageCount"]
-			if p.states[key] == sig {
+			if !force && p.states[key] == sig && p.reads[key] != read {
 				event["source"] = "read-position"
 			} else if p.account == a && p.group == b {
 				q := url.Values{"accountId": {a}, "groupId": {b}, "limit": {"21"}}
@@ -357,6 +368,44 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 		}
 	}
 	p.jobs = nextJobs
+	if p.taskSubscription && !initial {
+		tasks, err := p.s.rows(ctx, `select id,account_id "accountId",group_id "groupId",status,processed_chunks "processedChunks",total_chunks "totalChunks" from ai_analysis_jobs where owner_user_id=$1 and updated_at>=`+epoch+`-30 order by updated_at,id`, p.owner)
+		if err != nil {
+			return err
+		}
+		next := map[string]string{}
+		for _, task := range tasks {
+			key := txt(task["id"])
+			sig := string(jsonBytes(task))
+			next[key] = sig
+			if p.tasks[key] == sig {
+				continue
+			}
+			task["type"], task["task"] = "task-updated", "ai"
+			if err := p.send(task); err != nil {
+				return err
+			}
+		}
+		p.tasks = next
+	}
+	health, err := p.s.rows(ctx, `select a.account_id "accountId",coalesce(`+epoch+`-h.last_beat_at<=90,false) online,a.session_status "sessionStatus" from accounts a left join worker_heartbeats h on h.worker_key=coalesce(nullif(a.config_id,''),a.account_id) where a.owner_user_id=$1`, p.owner)
+	if err != nil {
+		return err
+	}
+	nextAccounts := map[string]string{}
+	for _, account := range health {
+		key := txt(account["accountId"])
+		sig := string(jsonBytes(account))
+		nextAccounts[key] = sig
+		if initial || p.accountStates[key] == sig {
+			continue
+		}
+		account["type"] = "account-status"
+		if err := p.send(account); err != nil {
+			return err
+		}
+	}
+	p.accountStates = nextAccounts
 	if hint != nil && hint.Type == realtime.AccountStatus {
 		var owned bool
 		if err := p.s.db.QueryRowContext(ctx, "select exists(select 1 from accounts where owner_user_id=$1 and account_id=$2)", p.owner, hint.AccountID).Scan(&owned); err != nil {

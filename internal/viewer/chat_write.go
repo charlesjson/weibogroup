@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -11,6 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -21,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"weibogroup/src/weibo/certs"
 
 	"github.com/google/uuid"
 )
@@ -101,10 +106,13 @@ func (s *Server) chatWrite(r *request) (any, error) {
 	var attachment *chatUpload
 	if strings.HasSuffix(r.URL.Path, "/image") {
 		operation = "image"
-		data, e := base64.StdEncoding.DecodeString(txt(r.body["image"]))
-		if e != nil {
-			data, e = base64.RawStdEncoding.DecodeString(strings.TrimRight(txt(r.body["image"]), "="))
+		encoded, _, _ := strings.Cut(txt(r.body["image"]), "=")
+		encoded = regexp.MustCompile(`[^A-Za-z0-9+/_-]`).ReplaceAllString(encoded, "")
+		encoded = strings.NewReplacer("-", "+", "_", "/").Replace(encoded)
+		if len(encoded)%4 == 1 {
+			encoded = encoded[:len(encoded)-1]
 		}
+		data, e := base64.RawStdEncoding.DecodeString(encoded)
 		if e != nil || len(data) == 0 {
 			return nil, apiError{400, "INVALID_IMAGE", "Image payload is empty or not valid base64"}
 		}
@@ -165,8 +173,9 @@ func (s *Server) chatWrite(r *request) (any, error) {
 	result := object{"ok": true, "event": event}
 	state, status := "succeeded", 200
 	if err != nil {
-		state, status = "unknown", 502
-		result = object{"code": "SEND_RESULT_UNKNOWN", "error": "Send result is unknown; reconcile the saved receipt before attempting another delivery"}
+		state, status = "unknown", 500
+		result = object{"code": "INTERNAL_ERROR", "error": "Internal server error"}
+		r.w.Header().Set("X-Send-State", "unknown")
 	}
 	// Keep successful acceptance and the collector's refresh command together.
 	finish, cancelFinish := context.WithTimeout(context.Background(), 10*time.Second)
@@ -176,7 +185,10 @@ func (s *Server) chatWrite(r *request) (any, error) {
 			return e
 		}
 		if state == "succeeded" {
-			_, e := tx.ExecContext(finish, `insert into crawl_commands(account_id,group_id,kind,status,payload_json,expires_at,created_at,updated_at) select g.account_id,g.group_id,'sync-latest','pending','{"count":20}',`+epoch+`+30,`+epoch+`,`+epoch+` from groups g join accounts a using(account_id) where g.account_id=$1 and g.group_id=$2 and a.owner_user_id=$3 on conflict do nothing`, a, g, r.owner)
+			if _, e := tx.ExecContext(finish, `update crawl_commands set status='expired',error=case when status='running' then 'command expired before collector completed it' else 'command expired before collector claimed it' end,updated_at=`+epoch+` where account_id=$1 and group_id=$2 and kind='sync-latest' and status in ('pending','running') and expires_at<=`+epoch, a, g); e != nil {
+				return e
+			}
+			_, e := tx.ExecContext(finish, `insert into crawl_commands(account_id,group_id,kind,status,payload_json,expires_at,created_at,updated_at) select g.account_id,g.group_id,'sync-latest','pending','{"count":20}',`+epoch+`+5,`+epoch+`,`+epoch+` from groups g join accounts a using(account_id) where g.account_id=$1 and g.group_id=$2 and a.owner_user_id=$3 on conflict do nothing`, a, g, r.owner)
 			return e
 		}
 		return nil
@@ -188,7 +200,7 @@ func (s *Server) chatWrite(r *request) (any, error) {
 	return result, nil
 }
 func readChatVideo(r *request) (*chatUpload, error) {
-	if !strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+	if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
 		return nil, apiError{400, "INVALID_CONTENT_TYPE", "Expected multipart/form-data"}
 	}
 	r.Body = http.MaxBytesReader(r.w, r.Body, 101*1024*1024)
@@ -223,7 +235,8 @@ func readChatVideo(r *request) (*chatUpload, error) {
 		if upload != nil {
 			return nil, apiError{413, "FST_FILES_LIMIT", "reach files limit"}
 		}
-		if part.FormName() != "video" || part.Header.Get("Content-Type") != "video/mp4" || !strings.HasSuffix(strings.ToLower(part.FileName()), ".mp4") {
+		partType, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
+		if part.FormName() != "video" || partType != "video/mp4" || !strings.HasSuffix(strings.ToLower(part.FileName()), ".mp4") {
 			return nil, apiError{400, "INVALID_VIDEO", "Weibo chat only supports MP4 video files"}
 		}
 		data, e := io.ReadAll(io.LimitReader(part, 100*1024*1024+1))
@@ -242,7 +255,7 @@ func readChatVideo(r *request) (*chatUpload, error) {
 	if upload == nil {
 		return nil, apiError{400, "NO_FILE", "No video file provided"}
 	}
-	if !(upload.width > 0 && upload.height > 0 && upload.duration > 0 && upload.duration < 300) {
+	if !(!math.IsInf(upload.width, 0) && !math.IsInf(upload.height, 0) && upload.width > 0 && upload.height > 0 && upload.duration > 0 && upload.duration < 300) {
 		// ffprobe reads a private seekable file, under the same bounded lifetime as
 		// ffmpeg; supplied metadata retains the released fast path.
 		dir, e := os.MkdirTemp("", "viewer-video-")
@@ -274,7 +287,7 @@ func readChatVideo(r *request) (*chatUpload, error) {
 			upload.duration, _ = strconv.ParseFloat(info.Format.Duration, 64)
 		}
 	}
-	if !(upload.width > 0 && upload.height > 0 && upload.duration > 0 && upload.duration < 300) {
+	if !(!math.IsInf(upload.width, 0) && !math.IsInf(upload.height, 0) && upload.width > 0 && upload.height > 0 && upload.duration > 0 && upload.duration < 300) {
 		return nil, apiError{400, "INVALID_VIDEO_METADATA", "Video metadata is invalid or duration is at least 5 minutes"}
 	}
 	return upload, nil
@@ -306,7 +319,30 @@ func (p *chatProvider) call(ctx context.Context, target string, body io.Reader, 
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := p.client.Do(req)
+	client := p.client
+	if u.Hostname() == "web.im.weibo.com" {
+		roots, e := x509.SystemCertPool()
+		if e != nil {
+			return nil, e
+		}
+		pem := certs.WebIM
+		if path := os.Getenv("WEIBO_WEBIM_CA_PATH"); path != "" {
+			pem, e = os.ReadFile(path)
+			if e != nil {
+				return nil, e
+			}
+		}
+		if !roots.AppendCertsFromPEM(pem) {
+			return nil, errors.New("invalid WebIM CA")
+		}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+		defer transport.CloseIdleConnections()
+		copy := *p.client
+		copy.Transport = transport
+		client = &copy
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -437,7 +473,7 @@ func (p *chatProvider) upload(ctx context.Context, g string, u *chatUpload) (str
 	if auth == "" || piece <= 0 {
 		return "", errors.New("invalid video upload parameters")
 	}
-	chunks := (len(u.data) + piece - 1) / piece
+	chunks := max(1, (len(u.data)+piece-1)/piece)
 	fid := ""
 	for i := 0; i < chunks; i++ {
 		start := i * piece

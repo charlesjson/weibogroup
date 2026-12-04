@@ -25,6 +25,18 @@ func (s *Server) importNotifyRules(r *request) (any, error) {
 		if tid > 0 {
 			draft["targetId"] = tid
 		}
+		fields := map[string]bool{}
+		for _, key := range []string{"index", "ok", "platform", "channelConfigId", "chatId", "targetId", "name", "keywords", "matchType", "sourceAccounts", "sourceGroups", "sourceSenderUids", "sourceSenderNames", "ingestSources", "template", "pushStrategy", "enabled"} {
+			fields[key] = true
+		}
+		for key := range draft {
+			if !fields[key] {
+				delete(draft, key)
+			}
+		}
+		if draft["matchType"] != "contains" && draft["matchType"] != "exact" && draft["matchType"] != "regex" {
+			draft["matchType"] = "contains"
+		}
 		switch {
 		case platform != "telegram" && platform != "discord":
 			message = "不支持的平台"

@@ -54,8 +54,10 @@ test('keeps failed messages visible and retries only on explicit action', async 
   await installMockApi(page);
   await assertMountedWithoutErrors(page, '/');
   let calls: number = 0;
+  const requestKeys: string[] = [];
   await page.route('**/api/ui/accounts/acc-1/groups/group-1/messages', (route) => {
     calls++;
+    requestKeys.push(route.request().headers()['idempotency-key']);
     return route.fulfill(
       calls === 1
         ? { status: 429, json: { error: 'limited' } }
@@ -70,6 +72,8 @@ test('keeps failed messages visible and retries only on explicit action', async 
   await local.getByRole('button', { name: '重试', exact: true }).click();
   await expect(local.locator('.delivery-status')).toHaveAttribute('data-state', 'sent');
   expect(calls).toBe(2);
+  expect(requestKeys[0]).toMatch(/^local-/);
+  expect(requestKeys[1]).toBe(requestKeys[0]);
   await expect(local).toHaveCount(1);
 });
 

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -32,6 +33,8 @@ type mediaProxy struct {
 	videoSlots                 chan struct{}
 	transcodeTimeout           time.Duration
 	ffmpeg                     string
+	stopPrune                  context.CancelFunc
+	pruneDone                  chan struct{}
 }
 
 func newMediaProxy() *mediaProxy {
@@ -46,6 +49,9 @@ func mediaURL(raw string) (*url.URL, error) {
 		return nil, apiError{400, "INVALID_ASSET_URL", "Asset URL is invalid"}
 	}
 	u.Host = strings.ToLower(u.Host)
+	if u.Scheme == "http" && u.Port() == "80" {
+		u.Host = u.Hostname()
+	}
 	if u.Scheme == "http" && allowedMediaHost(u.Hostname()) {
 		u.Scheme = "https"
 	}
@@ -238,7 +244,7 @@ var filenameUnsafe = regexp.MustCompile(`[^\w一-鿿　-〿＀-￯.\-_ ()\[\]]`)
 
 func mediaDownload(r *request, v mediaReply) mediaReply {
 	if name := r.q.Get("filename"); name != "" && r.q.Get("transcode") == "" {
-		v.headers["content-disposition"] = "attachment; filename*=UTF-8''" + strings.ReplaceAll(url.QueryEscape(filenameUnsafe.ReplaceAllString(name, "_")), "+", "%20")
+		v.headers["content-disposition"] = "attachment; filename*=UTF-8''" + strings.NewReplacer("+", "%20", "%28", "(", "%29", ")").Replace(url.QueryEscape(filenameUnsafe.ReplaceAllString(name, "_")))
 	}
 	return v
 }
@@ -386,4 +392,32 @@ func (m *mediaProxy) transcode(parent context.Context, input []byte) ([]byte, er
 		return nil, apiError{502, "ASSET_TRANSCODE_FAILED", "AMR audio conversion failed"}
 	}
 	return out.Bytes(), nil
+}
+
+func (m *mediaProxy) startPruning(db *sql.DB) {
+	ctx, cancel := context.WithCancel(context.Background())
+	m.stopPrune = cancel
+	m.pruneDone = make(chan struct{})
+	go func() {
+		defer close(m.pruneDone)
+		tick := time.NewTicker(24 * time.Hour)
+		defer tick.Stop()
+		for {
+			_, err := db.ExecContext(ctx, "delete from proxy_cache where expires_at<="+epoch)
+			if err != nil && ctx.Err() == nil {
+				log.Printf("media cache pruning failed: %T", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+}
+func (m *mediaProxy) close() {
+	if m.stopPrune != nil {
+		m.stopPrune()
+		<-m.pruneDone
+	}
 }

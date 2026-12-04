@@ -81,5 +81,5 @@ export async function start(
     20000,
   );
   assert.equal(p.proc.exitCode, null, p.stderr() + p.stdout());
-  return { base: 'http://127.0.0.1:' + port, stop };
+  return { base: 'http://127.0.0.1:' + port, stop, proc: p.proc };
 }

@@ -25,10 +25,14 @@ test('0082 archive upgrades to the deployed 0088 ledger and opens again with ide
       const ledger = await restarted.query(
         'select hash,created_at from __drizzle_migrations order by created_at',
       );
-      assert.equal(ledger.rowCount, 90);
+      assert.equal(ledger.rowCount, 91);
       assert.deepEqual(ledger.rows[89], {
         hash: 'de897704b929dc00cb18d377ca75eb4e06f646587347bb859af2f83623199655',
         created_at: '1796332234957',
+      });
+      assert.deepEqual(ledger.rows[90], {
+        hash: '1b64ead34c5efd894927333f8c7961acfe83ec87d640f502f70d8b2391fd4911',
+        created_at: '1796379552752',
       });
       const account = await restarted.query(
         'select account_id,owner_user_id,uid,profile_dir,cookies_json,session_generation from accounts',

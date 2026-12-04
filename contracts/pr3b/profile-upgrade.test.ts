@@ -83,7 +83,7 @@ test('0089 reconciles pending on-disk records left by the previous Go writer', a
           await v.stop();
         }
         v = await start(st, 'go', dir, dir, db.url, await freePort(), groups, config);
-        assert.equal((await p.query('select count(*)::int n from __drizzle_migrations')).rows[0].n, 90);
+        assert.equal((await p.query('select count(*)::int n from __drizzle_migrations')).rows[0].n, 91);
         if (outcome === 'aborted') {
           // The migration captures the original row version; later updates retain this evidence.
           await p.query('update accounts set updated_at=updated_at+1 where account_id=$1', [id]);

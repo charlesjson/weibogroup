@@ -71,6 +71,9 @@ func (s *Server) registerManagement() {
 
 func (s *Server) Close() {
 	s.StopRealtime()
+	if s.media != nil {
+		s.media.close()
+	}
 	if s.stopPrune != nil {
 		s.stopPrune()
 		<-s.pruneDone
