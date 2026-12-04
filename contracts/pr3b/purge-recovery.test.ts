@@ -7,7 +7,7 @@ import { Pool } from 'pg';
 import { chromium } from 'playwright';
 import { database, sandbox, until } from '../pr2/support';
 import { freePort, start, oldTree } from '../pr3a/process';
-import { request, check, cookie, password, groups } from './http';
+import { displayedPurge, request, check, cookie, password, groups } from './http';
 
 test(
   'the purge journal follows the exact PG transaction across lost replies and restarts',
@@ -56,8 +56,9 @@ test(
               mkdirSync(path);
               writeFileSync(join(path, 'original'), 'retained ' + id);
               check(await req(route + '/archive', 'POST'), 200);
+              const confirmed = await displayedPurge(v.base, id, h);
               gate.arm(outcome);
-              const response = req(route, 'DELETE');
+              const response = request(v.base, route, 'DELETE', undefined, confirmed);
               await until(() => gate.pid() > 0, 'PG cut at purge COMMIT');
               await until(
                 async () =>
@@ -85,7 +86,7 @@ test(
                 gate.online();
                 v = await boot();
                 if (outcome === 'committed') {
-                  check(await req(route, 'DELETE'), 404);
+                  check(await request(v.base, route, 'DELETE', undefined, confirmed), 200);
                   assert.ok(!existsSync(join(profiles, hidden)));
                   check(
                     await req('/api/admin/accounts', 'POST', {
@@ -137,8 +138,9 @@ test(
           mkdirSync(path);
           writeFileSync(join(path, 'original'), 'first generation');
           check(await req(route + '/archive', 'POST'), 200);
+          const confirmed = await displayedPurge(v.base, id, h);
           gate.arm('aborted');
-          const late = req(route, 'DELETE');
+          const late = request(v.base, route, 'DELETE', undefined, confirmed);
           await until(() => gate.pid() > 0, 'interrupted purge');
           await until(
             async () =>
@@ -207,8 +209,9 @@ test(
             };
             await seedMessages(['9007199254740992', '9007199254740993'], 'original');
             check(await req(route + '/archive', 'POST'), 200);
+            const confirmed = await displayedPurge(v.base, id, h);
             gate.arm('committed');
-            const late = req(route, 'DELETE');
+            const late = request(v.base, route, 'DELETE', undefined, confirmed);
             await until(() => gate.pid() > 0, 'purge commit acknowledged by PG');
             gate.disconnect(true);
             const pending = await late;
@@ -257,8 +260,8 @@ test(
             v = await boot();
             for (let i = 0; i < 2; i++) {
               const ambiguous = await req(route, 'DELETE');
-              check(ambiguous, 409);
-              assert.equal(ambiguous.data.code, 'ACCOUNT_INSTANCE_CHANGED');
+              check(ambiguous, 428);
+              assert.equal(ambiguous.data.code, 'ACCOUNT_INSTANCE_REQUIRED');
               const replay = check(
                 await request(v.base, route, 'DELETE', undefined, { ...h, 'If-Match': original }),
                 200,
@@ -345,8 +348,9 @@ test(
           mkdirSync(path);
           writeFileSync(join(path, 'data'), 'retained bytes');
           check(await req(route + '/archive', 'POST'), 200);
+          const confirmed = await displayedPurge(v.base, id, h);
           gate.arm('aborted');
-          const reply = req(route, 'DELETE');
+          const reply = request(v.base, route, 'DELETE', undefined, confirmed);
           await until(() => gate.pid() > 0, 'rollback window');
           gate.disconnect(true);
           check(await reply, 503);
@@ -359,12 +363,26 @@ test(
           ).rows[0];
           const hidden = path + '.deleting-' + row.stamp + '-' + row.operation_id;
           // An operator can inspect the record and restore its correct value; recovery never guesses.
-          await p.query('update viewer_account_purges set stamp=-1 where operation_id=$1', [
-            row.operation_id,
-          ]);
           gate.online();
           v = await boot();
-          check(await req(route + '/restore', 'POST'), 503);
+          for (const stamp of [-1n, 0n, BigInt(row.stamp) + 1n]) {
+            await p.query('update viewer_account_purges set stamp=$2 where operation_id=$1', [
+              row.operation_id,
+              String(stamp),
+            ]);
+            assert.equal(check(await req(route + '/restore', 'POST'), 503).code, 'PROFILE_RECOVERY_PENDING');
+            assert.deepEqual(
+              (
+                await p.query(
+                  'select p.settled,p.stamp,a.archived_at is not null as archived from viewer_account_purges p join accounts a using(account_id) where operation_id=$1',
+                  [row.operation_id],
+                )
+              ).rows,
+              [{ settled: false, stamp: String(stamp), archived: true }],
+            );
+            assert.equal(readFileSync(join(hidden, 'data'), 'utf8'), 'retained bytes');
+            assert.equal(existsSync(path), false);
+          }
           check(
             await req('/api/admin/accounts', 'POST', {
               accountId: 'unrelated',
@@ -396,8 +414,9 @@ test(
         mkdirSync(path);
         writeFileSync(join(path, 'original'), 'old bytes');
         check(await req(route + '/archive', 'POST'), 200);
+        const confirmed = await displayedPurge(v.base, id, h);
         gate.arm('committed');
-        const late = req(route, 'DELETE');
+        const late = request(v.base, route, 'DELETE', undefined, confirmed);
         await until(() => gate.pid() > 0, 'original purge committed, reply held');
         const other = await start(t, 'go', dir, dir, db.url, await freePort(), groups, {
           profilesRootDir: profiles,

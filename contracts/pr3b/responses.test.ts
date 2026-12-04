@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { readFileSync, existsSync, mkdirSync, writeFileSync, readdirSync } from 'node:fs';
 import { database, sandbox, child, success } from '../pr2/support';
 import { oldTree, freePort, start } from '../pr3a/process';
-import { cookie, request, groups, check, password } from './http';
+import { cookie, request, groups, check, password, displayedPurge } from './http';
 test('released and candidate management endpoints preserve write outcomes and access accounting', async (t) => {
   const dir = sandbox(t, 'pr3b-results-'),
     release = oldTree(dir);
@@ -231,7 +231,16 @@ test('released and candidate management endpoints preserve write outcomes and ac
             await p.query(
               "create function reject_commit() returns trigger language plpgsql as $$begin raise exception 'fixture deferred rejection' using errcode='23514';end$$;create constraint trigger stop_purge after delete on accounts deferrable initially deferred for each row execute function reject_commit()",
             );
-            check(await request(v.base, '/api/admin/accounts/' + account, 'DELETE', undefined, h), 500);
+            check(
+              await request(
+                v.base,
+                '/api/admin/accounts/' + account,
+                'DELETE',
+                undefined,
+                kind === 'go' ? await displayedPurge(v.base, account, h) : h,
+              ),
+              500,
+            );
             assert.deepEqual(
               (
                 await p.query(

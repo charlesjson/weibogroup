@@ -33,3 +33,15 @@ export function cookie(res: Reply, name = 'wg_session') {
   assert.ok(field, 'missing ' + name + ' cookie');
   return field.split(';')[0];
 }
+
+// Capture the instance from the archived row as displayed, before submitting
+// or holding a request. Callers retain these same headers across handovers.
+export async function displayedPurge(base: string, id: string, auth: Record<string, string>) {
+  const rows = check(
+    await request(base, '/api/admin/accounts?state=archived', 'GET', undefined, auth),
+    200,
+  ).accounts;
+  const token = rows.find((a: { accountId: string }) => a.accountId === id)?.purgeConfirmation;
+  assert.equal(typeof token, 'string', 'the archived account must expose its instance');
+  return { ...auth, 'If-Match': JSON.stringify(token) };
+}

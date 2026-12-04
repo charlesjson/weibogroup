@@ -8,7 +8,7 @@ import { Pool } from 'pg';
 import { database, sandbox, until } from '../pr2/support';
 import { start, freePort, oldTree } from '../pr3a/process';
 import { commitGate } from './commit-gate';
-import { request, password, groups, check, cookie } from './http';
+import { displayedPurge, request, password, groups, check, cookie } from './http';
 
 test('0089 reconciles pending on-disk records left by the previous Go writer', async (t) => {
   const dir = sandbox(t, 'pr3b-upgrade-'),
@@ -91,16 +91,10 @@ test('0089 reconciles pending on-disk records left by the previous Go writer', a
           assert.equal(readFileSync(join(path, 'file'), 'utf8'), 'pre-upgrade content');
         } else {
           const stale = await req(route, 'DELETE');
-          check(stale, 409);
-          assert.equal(stale.data.code, 'ACCOUNT_INSTANCE_CHANGED');
+          check(stale, 428);
+          assert.equal(stale.data.code, 'ACCOUNT_INSTANCE_REQUIRED');
           assert.equal(readFileSync(join(path, 'file'), 'utf8'), 'released replacement');
-          check(
-            await request(v.base, route, 'DELETE', undefined, {
-              ...h,
-              'If-Match': stale.headers.get('etag')!,
-            }),
-            200,
-          );
+          check(await request(v.base, route, 'DELETE', undefined, await displayedPurge(v.base, id, h)), 200);
         }
         assert.ok(!readdirSync(profiles).some((n) => n.startsWith('.wg-purge-')));
       } finally {

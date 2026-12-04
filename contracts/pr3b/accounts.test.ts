@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import { Pool } from 'pg';
 import { database, sandbox, child, success, until } from '../pr2/support';
 import { freePort, oldTree, start } from '../pr3a/process';
-import { request, cookie, check, password, groups } from './http';
+import { displayedPurge, request, cookie, check, password, groups } from './http';
 
 test(
   'owner-scoped account management hands committed commands to the released collector and preserves profile lifecycle',
@@ -38,6 +38,7 @@ test(
             profilesRootDir: profiles,
             redisUrl: false,
           });
+        let native = first === 'go';
         let v = await launch(first);
         const pw = password();
         const newUser = async (name: string) => {
@@ -50,6 +51,14 @@ test(
             own = await newUser('operator');
           const req = (path: string, method = 'GET', b?: unknown, h: Record<string, string> = own.h) =>
             request(v.base, path, method, b, h);
+          const confirmedDelete = async (id: string, query = '') =>
+            request(
+              v.base,
+              '/api/admin/accounts/' + id + query,
+              'DELETE',
+              undefined,
+              native ? await displayedPurge(v.base, id, own.h) : own.h,
+            );
           const create = (id: string, h = own.h) =>
             req(
               '/api/admin/accounts',
@@ -69,7 +78,7 @@ test(
             null,
           );
           check(await req('/api/admin/accounts/archive/archive', 'POST'), 200);
-          check(await req('/api/admin/accounts/archive?deleteProfile=0', 'DELETE'), 200);
+          check(await confirmedDelete('archive', '?deleteProfile=0'), 200);
           const firstCreate = await Promise.all([create('10001'), create('10001')]);
           assert.deepEqual(firstCreate.map((r) => r.status).sort(), [200, 409]);
           check(await create('10002'), 200);
@@ -139,6 +148,7 @@ test(
           );
           await v.stop();
           v = await launch(first === 'go' ? 'ts' : 'go');
+          native = !native;
           const owned = check(await req('/api/admin/crawler/status'), 200).accounts;
           assert.equal(owned.find((x: any) => x.accountId === '10001').pendingCommands, 1);
           assert.ok(owned.every((x: any) => x.accountId !== '20001'));
@@ -219,7 +229,7 @@ test(
             "update message_assets set url=null where account_id='10001' and asset_type='fid'",
           );
           assert.equal(check(await req(repair, 'POST'), 200).queued, 1);
-          check(await req('/api/admin/accounts/10001', 'DELETE'), 409);
+          check(await req('/api/admin/accounts/10001', 'DELETE'), native ? 428 : 409);
           check(await req('/api/admin/accounts/10001/archive', 'POST'), 200);
           check(await req('/api/admin/accounts/10001', 'PATCH', { label: 'archived' }), 409);
           assert.equal(
@@ -248,7 +258,7 @@ test(
           await pool.query(
             "insert into account_leases(account_id,owner,expires_at,acquired_at,updated_at) values('10001','worker',extract(epoch from now())::int+60,1,1)",
           );
-          check(await req('/api/admin/accounts/10001', 'DELETE'), 409);
+          check(await confirmedDelete('10001'), 409);
           await pool.query('delete from account_leases');
           const profile = join(profiles, first + '-10001');
           mkdirSync(profile);
@@ -256,14 +266,14 @@ test(
           await pool.query(
             "create function hold_purge() returns trigger language plpgsql as $$begin raise exception 'test rollback';end$$;create trigger hold_purge before delete on accounts for each row execute function hold_purge()",
           );
-          check(await req('/api/admin/accounts/10001', 'DELETE'), 500);
+          check(await confirmedDelete('10001'), 500);
           assert.ok(existsSync(join(profile, 'owned')));
           assert.equal(
             (await pool.query("select count(*)::int n from accounts where account_id='10001'")).rows[0].n,
             1,
           );
           await pool.query('drop trigger hold_purge on accounts');
-          const purge = check(await req('/api/admin/accounts/10001', 'DELETE'), 200);
+          const purge = check(await confirmedDelete('10001'), 200);
           assert.equal(purge.profileRemoved, true);
           assert.equal(purge.result.deleted.messages, 1);
           assert.equal(purge.result.deleted.crawlCommands, 2);
@@ -279,12 +289,9 @@ test(
           writeFileSync(join(outside, 'owned'), 'fixture');
           await pool.query("update accounts set profile_dir=$1 where account_id='10002'", [outside]);
           check(await req('/api/admin/accounts/10002/archive', 'POST'), 200);
-          check(await req('/api/admin/accounts/10002', 'DELETE'), 409);
+          check(await confirmedDelete('10002'), 409);
           assert.ok(existsSync(join(outside, 'owned')));
-          assert.equal(
-            check(await req('/api/admin/accounts/10002?deleteProfile=0', 'DELETE'), 200).profileRemoved,
-            false,
-          );
+          assert.equal(check(await confirmedDelete('10002', '?deleteProfile=0'), 200).profileRemoved, false);
           assert.ok(existsSync(join(outside, 'owned')));
         } finally {
           await v.stop();

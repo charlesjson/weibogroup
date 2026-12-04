@@ -9,7 +9,7 @@ import { chromium } from 'playwright';
 import { database, sandbox, child, success, until } from '../pr2/support';
 import { freePort, oldTree, start } from '../pr3a/process';
 import { commitGate } from './commit-gate';
-import { request, cookie, check, password, groups } from './http';
+import { displayedPurge, request, cookie, check, password, groups } from './http';
 
 test(
   'the account card starts a targeted Go attempt and the shipped collector fences late, mismatched and expired confirmations',
@@ -206,8 +206,9 @@ test(
               )
             ).rows[0];
           const before = await identity();
+          const confirmed = await displayedPurge(v.base, id, own.h);
           gate.arm('aborted');
-          const purge = req(route, 'DELETE');
+          const purge = request(v.base, route, 'DELETE', undefined, confirmed);
           await until(() => gate.pid() > 0, 'purge transaction disconnected before commit');
           gate.disconnect(true);
           check(await purge, 503);
