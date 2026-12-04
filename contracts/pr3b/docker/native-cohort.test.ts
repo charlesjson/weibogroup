@@ -32,7 +32,7 @@ test('concurrent native recovery with one shared media generation',{timeout:2200
   await until(()=>leader.msg().includes('viewer listening'),'leader ready');
   assert.equal(during,null,'peer must wait for native initialization rather than exit');let restarted=second;await until(()=>restarted.msg().includes('viewer listening'),'peer ready');
   const get=async(port:number)=>(await fetch('http://127.0.0.1:'+port+'/api/auth/me',{headers:f.h})).status;
-  const peerFailure=second.msg().includes('media handoff is in progress');assert.equal(peerFailure,false);
+  const peerFailure=second.msg().includes('media handoff is in progress');assert.equal(peerFailure,false);assert.equal(await get(leader.port),200);assert.equal(await get(second.port),200);assert.ok((await raw.get(master))?.startsWith('native:'));
   t.diagnostic(JSON.stringify({peerExitWhileInitializing:during,peerReportedHandoff:peerFailure,leaderHTTP:await get(leader.port),peerHTTPAfterRetry:await get(restarted.port),nativeGeneration:(await raw.get(master))?.startsWith('native:'),retirementInProgress:!!(await raw.get(master+':retirement'))}));
   await f.relay.release();
  }finally{for(const p of processes)if(p.exitCode===null)p.kill('SIGTERM');await gate.close()}
