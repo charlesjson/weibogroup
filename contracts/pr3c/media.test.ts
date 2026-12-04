@@ -280,6 +280,12 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
               await page.locator('.delivery-status[data-state="sent"]').waitFor();
               assert.match(browserKeys[0], /^local-/);
               await until(() => frames.some(frame => frame.type === 'ready' && frame.live === true), 'native HTTPS browser WS ready');
+              // A synthetic collector echo goes through the actual Go window and WSS
+              // serializer; the browser must replace the optimistic row by exact MID.
+              await pool.query("insert into messages(account_id,group_id,message_id,message_time,content,raw_json,inserted_at,updated_at) values('100','200','9007199254740993',extract(epoch from now())::int,'browser-native','{}',1,1)");
+              await page.locator('#message-9007199254740993').waitFor();
+              await page.waitForFunction(() => document.querySelector('.delivery-status') === null);
+
               await pool.query("insert into messages(account_id,group_id,message_id,message_time,content,raw_json,inserted_at,updated_at) values('100','200','9007199254740995',100,'browser image','{}',1,1)");
               await pool.query("insert into message_assets(account_id,group_id,message_id,asset_type,asset_key,url,raw_json,updated_at) values('100','200','9007199254740995','image','browser-image','https://fixture.sinaimg.cn/image.png','{}',1)");
               const rendered = page.locator('img[src*="/api/ui/assets/proxy"]').first();
@@ -287,6 +293,14 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
               await page.waitForFunction(() => Array.from(document.querySelectorAll('img')).some(image => image.src.includes('/api/ui/assets/proxy') && image.naturalWidth === 1));
               if (process.env.WEIBO_3C_EVIDENCE_DIR)
                 await page.screenshot({ path: join(process.env.WEIBO_3C_EVIDENCE_DIR, 'native-browser.png'), fullPage: true });
+              await page.locator('.composer textarea').fill('unknown');
+              const uncertain = page.waitForResponse(response => new URL(response.url()).pathname === send && response.status() === 500);
+              await page.locator('.composer .send-button').click();await uncertain;
+              await page.locator('.delivery-status[data-state="unknown"]').waitFor();
+              const acceptedUnknown = sends;
+              const retry = page.waitForResponse(response => new URL(response.url()).pathname === send && response.status() === 503);
+              await page.locator('.delivery-status[data-state="unknown"] button').click();await retry;
+              assert.equal(browserKeys[1], browserKeys[2]);assert.equal(sends, acceptedUnknown);
               await context.close();
             }
             finally {
@@ -322,8 +336,8 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
             const receiptStateDir = join(dir, 'send-handoff');
             const restarted = await start(st, 'go', dir, dir, db.url, await freePort(), ['-groups', groups[1] + ',chat-write', '-handoff-dir', receiptStateDir], { redisUrl: false, profilesRootDir: dir }, { SSL_CERT_FILE: cert, HTTPS_PROXY: proxyURL, CRAWL_COMMAND_WAIT_TIMEOUT_MS: '30000' });
             const state = JSON.parse(execFileSync(resolve(process.env.WEIBO_CHAT_TEST_VIEWER_BIN || 'dist/bin/weibogroup-viewer'), ['-handoff-status', '-handoff-dir', receiptStateDir], { encoding: 'utf8' }));
-            assert.equal(state.sendUnsettled, 2);
-            assert.equal(state.unsettled, 2);
+            assert.equal(state.sendUnsettled, 3);
+            assert.equal(state.unsettled, 3);
             check(await request(restarted.base, send, 'POST', { content: 'hello' }, { ...h, 'Idempotency-Key': key }), 200);
             check(await request(restarted.base, send, 'POST', { content: 'slow' }, { ...h, 'Idempotency-Key': 'crash-result' }), 503);
             check(await request(restarted.base, send, 'POST', { content: 'unknown' }, { ...h, 'Idempotency-Key': 'unknown-result' }), 503);
