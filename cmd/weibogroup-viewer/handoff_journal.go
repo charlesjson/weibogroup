@@ -18,14 +18,16 @@ var handbackRuntime string
 const operationLabel = "org.weibogroup.handoff.operation"
 
 type handbackJournal struct {
-	Scope     string            `json:"scope"`
-	Version   int               `json:"version"`
-	Original  handoffReport     `json:"original"`
-	ViewerID  string            `json:"viewerId"`
-	Directory string            `json:"directory"`
-	Images    map[string]string `json:"images"`
-	Binary    string            `json:"binary"`
-	Accepted  bool              `json:"accepted"`
+	Scope        string            `json:"scope"`
+	Version      int               `json:"version"`
+	LastDrain    handoffReport     `json:"lastDrain"`
+	LastViewerID string            `json:"lastViewerId"`
+	Original     handoffReport     `json:"original"`
+	ViewerID     string            `json:"viewerId"`
+	Directory    string            `json:"directory"`
+	Images       map[string]string `json:"images"`
+	Binary       string            `json:"binary"`
+	Accepted     bool              `json:"accepted"`
 }
 
 func journalScope() string {

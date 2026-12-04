@@ -36,7 +36,11 @@ if (observedMaster or '')~=ARGV[5] or (observedCheckpoint or '')~=ARGV[6] then r
 local raw=redis.call('GET',KEYS[2])
 if raw then
  local prior=cjson.decode(raw)
- if prior.operation==ARGV[1] and (redis.call('GET',KEYS[1])==prior.generation or (prior.complete and redis.call('GET',KEYS[1])==prior.legacy)) then
+ local current=redis.call('GET',KEYS[1])
+ if prior.operation==ARGV[1] and (current==prior.generation or (prior.complete and current==prior.legacy) or (current and string.sub(current,1,7)=='native:')) then
+  if current and string.sub(current,1,7)=='native:' then
+   prior.generation=ARGV[2];prior.complete=false;prior.phase='seal';prior.cursor=cjson.null;prior.count=0;redis.call('SET',KEYS[1],ARGV[2])
+  end
   if prior.complete then
    prior.generation=ARGV[2];prior.complete=false;prior.phase='verify';redis.call('SET',KEYS[1],ARGV[2])
   end

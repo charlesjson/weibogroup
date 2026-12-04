@@ -317,18 +317,14 @@ func composeHandback() (result error) {
 	}
 	currentProof := initial
 	if journal != nil {
-		if currentProof.Mode == "native" && currentProof.Instance != journal.Original.Instance {
-			journal = nil
-		} else {
-			if viewerID != journal.ViewerID && viewerBefore.Config.Labels[operationLabel] != journal.Original.Instance {
-				return errors.New("replacement does not belong to pending handoff")
-			}
-			if !sameTarget(currentProof.Target, journal.Original.Target) || currentProof.Redis == nil || journal.Original.Redis == nil || *currentProof.Redis != *journal.Original.Redis {
-				return errors.New("pending handoff target differs from current entry")
-			}
-			initial = journal.Original
-			fmt.Println("resuming: retained original operation " + initial.Instance)
+		if viewerID != journal.ViewerID && currentProof.Mode != "native" && viewerBefore.Config.Labels[operationLabel] != journal.Original.Instance {
+			return errors.New("replacement does not belong to pending handoff")
 		}
+		if !sameTarget(currentProof.Target, journal.Original.Target) || currentProof.Redis == nil || journal.Original.Redis == nil || *currentProof.Redis != *journal.Original.Redis {
+			return errors.New("pending handoff target differs from current entry")
+		}
+		initial = journal.Original
+		fmt.Println("resuming: retained original operation " + initial.Instance)
 	}
 	if initial.Mode != "native" && initial.Mode != "guard" {
 		return errors.New("unprotected original writer")
@@ -466,6 +462,8 @@ func composeHandback() (result error) {
 	if err = plan.pinApproved(journal, guardObserved, legacyObservation); err != nil {
 		return err
 	}
+	journal.LastDrain = final
+	journal.LastViewerID = viewerID
 	if err = saveHandoffJournal(plan.stateDirectory, journal); err != nil {
 		return err
 	}

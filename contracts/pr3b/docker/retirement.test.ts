@@ -55,6 +55,11 @@ test('PG changes during retirement reject admission and retain the original oper
   await dockerText(['start',replacement]);
   await until(async()=>{try{return JSON.parse(await dockerText(['exec',replacement,'/app/bin/handback-viewer','-handoff-status','-handoff-dir','/tmp/weibogroup-viewer-handoff'])).phase==='serving'}catch{return false}},'restarted guard');
   await f.arun([...f.guarded,f.transport,overlay],'stop','--timeout','-1','viewer');assert.equal(inspect(replacement).State.ExitCode,0);
+  // Recover the protected native entry too, then drain it again. Its new
+  // process identity must not replace the unaccepted operation's authority.
+  await f.arun([...f.native,f.transport],'up','-d','--pull','never','--no-build','--force-recreate','--wait','--remove-orphans','viewer','nginx');
+  assert.equal((await https(ctx.fixture,'GET','https://'+ctx.run(f.native,'port','nginx','8443')+'/api/auth/me',f.h)).status,200);
+  await f.arun(f.native,'stop','--timeout','-1','nginx','viewer');
   const refill=JSON.stringify({ct:'image/png',d:f.colors[0].toString('base64'),p:true,proof:'refill'});await raw.set('proxy_cache:'+keys[0],refill);
   writeFileSync(config,JSON.stringify(f.cfg));const retry=await handback(ctx,[f.transport,overlay]).done;record(t,'retry after replacement restart',retry);assert.equal(retry.code,0,retry.text);
   const after=JSON.parse((await raw.get(master+':retirement'))!);assert.equal(after.operation,cp.operation);assert.equal(after.legacy,cp.legacy);assert.equal(await raw.get('proxy_cache:'+keys[0]),refill);
