@@ -13,8 +13,6 @@ import (
 	"net/http/httputil"
 
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -123,11 +121,8 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 		}
 	}
 	if (db != nil && legacy != "") || writes || (s.groups["directory"] || s.groups["messages"] || s.groups["unread"] || s.groups["history"] || s.groups["media"]) {
-		data, err := os.ReadFile(filepath.Join(docs, "requests.json"))
+		s.schemas, err = loadRequestContracts(docs)
 		if err != nil {
-			return nil, err
-		}
-		if err = json.Unmarshal(data, &s.schemas); err != nil {
 			return nil, err
 		}
 	}

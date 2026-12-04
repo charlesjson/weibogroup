@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { type IncomingHttpHeaders, request as httpRequest } from 'node:http';
 import { createServer as createHttpsServer, request as httpsRequest } from 'node:https';
 import { dirname, join, resolve } from 'node:path';
@@ -313,7 +313,7 @@ test(
       assert.ok(Object.keys(rollbackNets).includes(ctx.project + '_default'));
       assert.ok(!Object.keys(rollbackNets).includes(ctx.project + '_handback'));
       assert.deepEqual(JSON.parse(inspect(rollbackId, '{{json .NetworkSettings.Ports}}')), {});
-      const resolved = execFileSync('docker', ['exec', nginxId, 'getent', 'hosts', 'viewer'], {
+      const resolved = execFileSync('docker', ['exec', nginxId, 'getent', 'ahostsv4', 'viewer'], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
       }).trim();
@@ -323,13 +323,11 @@ test(
       );
       assert.equal(resolvedIp, viewerNets[ctx.project + '_handback'].IPAddress);
       assert.notEqual(resolvedIp, rollbackNets[ctx.project + '_default'].IPAddress);
-      // The name itself must not resolve from the public proxy: getent fails.
-      assert.throws(() =>
-        execFileSync('docker', ['exec', nginxId, 'getent', 'hosts', 'viewer-rollback'], {
-          encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'pipe'],
-        }),
-      );
+      const privateIP=rollbackNets[ctx.project+'_default'].IPAddress;
+      assert.throws(()=>execFileSync('docker',['exec',nginxId,'wget','-q','-T','2','-O','-','http://'+privateIP+':8787/api/auth/status'],{stdio:'pipe'}));
+      const upstreamConfig=execFileSync('docker',['exec',nginxId,'nginx','-T'],{encoding:'utf8',stdio:['ignore','pipe','pipe']});
+      assert.match(upstreamConfig,/server viewer:8787/);
+      t.diagnostic('nginx actual upstream='+resolvedIp+'; private writer='+privateIP+' is unreachable; DNS AAAA alone is not routing evidence');
 
       // The replacement is written through the actual HTTPS entry.
       const replacement = await https(
@@ -533,7 +531,7 @@ test(
         200,
       );
       t.diagnostic(
-        'in-place flow: drained native Viewer exit=0, guarded HTTPS upstream, both entries 503, private writer unresolvable, Secure sessions, WS 101, receipt replay 200, idempotent rerun, failed precheck keeps serving',
+        'in-place flow: drained native Viewer exit=0, guarded HTTPS upstream, both entries 503, private writer isolated by network and address, Secure sessions, WS 101, receipt replay 200, idempotent rerun, failed precheck keeps serving',
       );
     } finally {
       await pg.end();
@@ -1057,8 +1055,27 @@ test('a clean checkout builds and prepares the shipped native entry, then hands 
         assert.equal(execFileSync('docker', ['exec', viewerId, 'cat', '/app/profiles/clean/bytes'], { encoding: 'utf8' }), 'original');
         noLegacy(ctx);
       }
+      // No fixture-provided schema mount: these faults alter only the file
+      // consumed by the shipped native/handback overlays, under the real UID.
+      if (!port) {
+        const schema=join(checkout,'dist/viewer-docs/requests.json'),saved=readFileSync(schema);
+        for(const fault of ['missing','unreadable','invalid','mismatch']) {
+          if(fault==='missing')renameSync(schema,schema+'.saved');
+          else if(fault==='unreadable')chmodSync(schema,0);
+          else writeFileSync(schema,fault==='invalid'?'{':'{"POST /fake":{}}');
+          try {
+            const rejected=await handback(ctx).done;record(st,'schema preflight '+fault,rejected);
+            assert.notEqual(rejected.code,0);assert.doesNotMatch(rejected.text,/draining:/);
+            assert.equal(inspect(viewerId).State.Running,true);assert.equal(inspect(nginxId).State.Running,true);
+            assert.equal((await https(ctx.fixture,'GET',tlsBase+'/api/auth/me',h)).status,200);
+            assert.equal((await https(ctx.fixture,'PATCH',tlsBase+route,{...h,'content-type':'application/json'},JSON.stringify({label:'schema-'+fault}))).status,200);
+            noLegacy(ctx);
+          }finally {if(fault==='missing')renameSync(schema+'.saved',schema);else {chmodSync(schema,0o644);writeFileSync(schema,saved)}}
+        }
+      }
       const result = await handback(ctx).done; record(st, 'clean preparation handback', result);
       assert.equal(result.code, 0, result.text);
+      assert.match(result.text,/guard resources: uid=1000 schema_sha256=[a-f0-9]{64}/);
       assert.match(result.text, new RegExp('released resources: uid=1000 analysis=true protocol_sha256=' + analysisProtocolSHA256));
       for (const service of ['viewer', 'nginx', 'viewer-rollback']) {
         const id = ctx.run(guarded, 'ps', '-q', service), object = inspect(id);

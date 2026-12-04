@@ -28,6 +28,8 @@ services:
       - 0.0.0.0
       - -config
       - /app/config/config.yaml
+      - -docs
+      - /app/dist/viewer-docs
       - -legacy-url
       - http://viewer-rollback:8787
       - -trusted-ingress
@@ -43,6 +45,12 @@ services:
       - type: bind
         source: ${WG_HANDBACK_BINARY:?set the reviewed static Viewer binary}
         target: /app/bin/handback-viewer
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${WG_VIEWER_DOCS_DIR:-./dist/viewer-docs}
+        target: /app/dist/viewer-docs
         read_only: true
         bind:
           create_host_path: false

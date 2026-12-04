@@ -17,6 +17,7 @@ type handbackPlan struct {
 	dir, originalFiles string
 	images             map[string]string
 	legacy             containerState
+	guardCommand       []string
 }
 
 func (p *handbackPlan) close() {
@@ -85,6 +86,18 @@ func freezeHandback() (_ *handbackPlan, result error) {
 		}
 		p.images[name] = id
 		service["image"] = id
+	}
+	guard := services["viewer"].(map[string]any)
+	raw, ok := guard["command"].([]any)
+	if !ok || len(raw) == 0 {
+		return nil, errors.New("guard command must be explicit")
+	}
+	for _, arg := range raw {
+		value, ok := arg.(string)
+		if !ok {
+			return nil, errors.New("invalid guard command")
+		}
+		p.guardCommand = append(p.guardCommand, value)
 	}
 	file := filepath.Join(p.dir, "compose.json")
 	if err := writeCompose(file, model); err != nil {

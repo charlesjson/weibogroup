@@ -2,11 +2,16 @@ package viewer
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"mime"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -307,3 +312,22 @@ func forbiddenJSONProperty(v any) bool {
 	}
 	return false
 }
+
+// Both startup and the pre-drain container probe use this parser and the
+// digest compiled from the candidate's generated contracts.
+func loadRequestContracts(dir string) (map[string]contract, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "requests.json"))
+	if err != nil {
+		return nil, errors.New("request schema is not readable")
+	}
+	var contracts map[string]contract
+	if json.Unmarshal(data, &contracts) != nil || len(contracts) == 0 {
+		return nil, errors.New("invalid request schema")
+	}
+	hash := sha256.Sum256(data)
+	if hex.EncodeToString(hash[:]) != RequestSchemaSHA256 {
+		return nil, errors.New("request schema does not match candidate")
+	}
+	return contracts, nil
+}
+func CheckRequestResources(dir string) error { _, err := loadRequestContracts(dir); return err }

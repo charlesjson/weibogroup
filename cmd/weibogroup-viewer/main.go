@@ -35,8 +35,12 @@ func run(ctx context.Context) error {
 	docs := flag.String("docs", "dist/viewer-docs", "built OpenAPI and Swagger UI directory")
 	handoff := flag.Bool("handoff", false, "perform the checked Compose handback (docker/handback.sh)")
 	stateDir := flag.String("handoff-dir", "", "private local handoff control and final drain report directory")
+	checkResources := flag.Bool("check-resources", false, "validate candidate request resources without opening a listener")
 	status := flag.Bool("handoff-status", false, "read the local running Viewer's handoff status and exit")
 	flag.Parse()
+	if *checkResources {
+		return printGuardResources(*docs)
+	}
 	if *handoff {
 		return composeHandback()
 	}

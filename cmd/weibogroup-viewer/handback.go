@@ -19,6 +19,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"weibogroup/internal/viewer"
 )
 
 //go:embed handback_legacy.cjs
@@ -132,7 +133,7 @@ func legacyTarget() (json.RawMessage, error) {
 		for _, line := range strings.Split(string(data), "\n") {
 			if strings.HasPrefix(line, "HANDBACK_TARGET=") {
 				var result struct {
-					Target json.RawMessage `json:"target"`
+					Target    json.RawMessage `json:"target"`
 					Resources struct {
 						UID            *int   `json:"uid"`
 						Analysis       bool   `json:"analysisEnabled"`
@@ -309,6 +310,9 @@ func composeHandback() (result error) {
 	if !sameTarget(initial.Target, target) {
 		return errors.New("released writer database/role/search_path/table identity differs from native Viewer: " + targetDifference(initial.Target, target))
 	}
+	if err := plan.checkGuardResources(); err != nil {
+		return err
+	}
 	fmt.Println("preflight: effective native and released database targets match")
 
 	// Fire both stops before waiting for either. nginx receives QUIT, not TERM;
@@ -360,6 +364,9 @@ func composeHandback() (result error) {
 		}
 	}
 
+	if err := plan.checkGuardResources(); err != nil {
+		return err
+	}
 	// No old writer runs until BOTH real published entries pass their guard
 	// probes. --no-deps is essential: Compose must not start the private TS as
 	// an implicit dependency before the proof is complete.
@@ -445,4 +452,47 @@ func composeHandback() (result error) {
 	}
 	fmt.Println("handback complete: public entry serves through the guarded Viewer")
 	return nil
+}
+
+func executableSHA256(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	hash := sha256.Sum256(data)
+	return fmt.Sprintf("%x", hash), nil
+}
+func printGuardResources(docs string) error {
+	if err := viewer.CheckRequestResources(docs); err != nil {
+		return err
+	}
+	path, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	binary, err := executableSHA256(path)
+	if err != nil {
+		return err
+	}
+	data, _ := json.Marshal(map[string]any{"uid": os.Getuid(), "schema": viewer.RequestSchemaSHA256, "binary": binary})
+	fmt.Println("GUARD_RESOURCES=" + string(data))
+	return nil
+}
+func (p *handbackPlan) checkGuardResources() error {
+	args := append([]string{"run", "--rm", "--no-deps", "-T", "viewer"}, p.guardCommand...)
+	data, err := composeOutput(append(args, "-check-resources")...)
+	expected, hashErr := executableSHA256(os.Getenv("WG_HANDBACK_BINARY"))
+	if err == nil && hashErr == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			var facts struct {
+				UID            *int `json:"uid"`
+				Schema, Binary string
+			}
+			if strings.HasPrefix(line, "GUARD_RESOURCES=") && json.Unmarshal([]byte(strings.TrimPrefix(line, "GUARD_RESOURCES=")), &facts) == nil && facts.UID != nil && facts.Schema == viewer.RequestSchemaSHA256 && facts.Binary == expected {
+				fmt.Printf("guard resources: uid=%d schema_sha256=%s binary_sha256=%s\n", *facts.UID, facts.Schema, facts.Binary)
+				return nil
+			}
+		}
+	}
+	return errors.New("guard request resources cannot be verified with the candidate image, UID, command and mounts")
 }
