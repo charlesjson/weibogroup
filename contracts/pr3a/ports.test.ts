@@ -70,7 +70,7 @@ test('Go and released Viewer agree on configuration failure versus late listener
               bRows = await ledger(b.url);
             assert.equal(aConnections > 0, migrated);
             assert.equal(bConnections, 0);
-            assert.equal(aRows, migrated ? (kind === 'go' ? 90 : 89) : 0);
+            assert.equal(aRows, migrated ? (kind === 'go' ? 91 : 89) : 0);
             assert.equal(bRows, 0);
             st.diagnostic(
               `exit=${result.code} sessions A/B=${aConnections}/${bConnections} ledger A/B=${aRows}/${bRows}`,
@@ -91,7 +91,7 @@ test('Go and released Viewer agree on configuration failure versus late listener
                 p.proc.kill('SIGKILL');
               }
             }
-            assert.equal(await ledger(a.url), kind === 'go' ? 90 : 89);
+            assert.equal(await ledger(a.url), kind === 'go' ? 91 : 89);
           } finally {
             proc.proc.kill('SIGKILL');
           }
@@ -156,7 +156,7 @@ test('blank effective embedding model rejects Viewer startup before the first co
               if (opened)
                 assert.equal(
                   (await pool.query('select count(*)::int n from __drizzle_migrations')).rows[0].n,
-                  kind === 'go' ? 90 : 89,
+                  kind === 'go' ? 91 : 89,
                 );
             } finally {
               await pool.end();

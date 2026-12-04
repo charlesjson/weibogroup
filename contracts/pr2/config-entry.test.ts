@@ -206,7 +206,7 @@ test(
               proc.proc.kill('SIGKILL');
             }
             for (const [db, expectedRows] of [
-              [a, openedA ? (runtime === 'go' ? 90 : 89) : 0],
+              [a, openedA ? (runtime === 'go' ? 91 : 89) : 0],
               [b, 0],
             ] as const) {
               const sql = new Pool({ connectionString: db.url, max: 1 });

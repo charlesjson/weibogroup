@@ -78,7 +78,7 @@ test(
           ]);
           assert.equal(
             (await p.query('select count(*)::int n from handoff.__drizzle_migrations')).rows[0].n,
-            90,
+            91,
           );
           assert.equal((await p.query("select to_regclass('public.accounts') wrong")).rows[0].wrong, null);
           for (const w of workers) w.proc.kill('SIGTERM');
