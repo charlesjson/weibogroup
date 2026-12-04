@@ -33,19 +33,30 @@ const beginMediaRetirement = `
 local raw=redis.call('GET',KEYS[2])
 if raw then
  local prior=cjson.decode(raw)
- if prior.operation==ARGV[1] and (redis.call('GET',KEYS[1])==prior.generation or (prior.complete and redis.call('GET',KEYS[1])==prior.legacy)) then return raw end
+ if prior.operation==ARGV[1] and (redis.call('GET',KEYS[1])==prior.generation or (prior.complete and redis.call('GET',KEYS[1])==prior.legacy)) then
+  if prior.complete then
+   prior.generation=ARGV[2];prior.complete=false;prior.phase='verify';redis.call('SET',KEYS[1],ARGV[2])
+  end
+  if prior.phase=='verify' then prior.cursor=cjson.null;prior.count=0 end
+  prior.attempt=ARGV[4];raw=cjson.encode(prior);redis.call('SET',KEYS[2],raw)
+  return raw
+ end
 end
-local state=cjson.encode({operation=ARGV[1],generation=ARGV[2],legacy=ARGV[3],cursor=cjson.null,count=0,complete=false})
+local state=cjson.encode({operation=ARGV[1],generation=ARGV[2],legacy=ARGV[3],cursor=cjson.null,count=0,complete=false,phase="seal",attempt=ARGV[4]})
 redis.call('SET',KEYS[1],ARGV[2]);redis.call('SET',KEYS[2],state);return state`
 const sealMediaBatch = `
 if redis.call('GET',KEYS[1])~=ARGV[1] or redis.call('GET',KEYS[2])~=ARGV[2] then return 0 end
-for i=3,#KEYS,2 do redis.call('SET',KEYS[i],ARGV[3]);redis.call('DEL',KEYS[i+1]) end
+for i=3,#KEYS,2 do
+ if redis.call('GET',KEYS[i])~=ARGV[3] then redis.call('SET',KEYS[i],ARGV[3]);redis.call('DEL',KEYS[i+1]) end
+end
 redis.call('SET',KEYS[2],ARGV[4]);return 1`
 const finishMediaRetirement = `
 if redis.call('GET',KEYS[1])~=ARGV[1] or redis.call('GET',KEYS[2])~=ARGV[2] then return 0 end
 redis.call('SET',KEYS[1],ARGV[3]);redis.call('SET',KEYS[2],ARGV[4]);return 1`
 
 type mediaRetirement struct {
+	Attempt    string  `json:"attempt"`
+	Phase      string  `json:"phase"`
 	Operation  string  `json:"operation"`
 	Generation string  `json:"generation"`
 	Legacy     string  `json:"legacy"`
@@ -134,13 +145,23 @@ func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkO
 	if err = lease.QueryRowContext(control, `select pg_try_advisory_lock(`+mediaGenerationLock+`)`).Scan(&acquired); err != nil || !acquired {
 		return errors.New("media writers are still active; legacy refresh must remain closed")
 	}
+	// PG-only producers (e.g. collector avatar prefetch) do not own the Go
+	// media lease. Freeze their writes during each attempt as well.
+	tx, err := lease.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(control, `lock table proxy_cache in share mode`); err != nil {
+		return errors.New("media archive cannot be stabilized")
+	}
 	if operation == "" {
 		operation = uuid.NewString()
 	}
 	nonce := uuid.NewString()
 	checkpoint := key + ":retirement"
 	step, cancel := context.WithTimeout(ctx, 10*time.Second)
-	raw, err := m.cache.Eval(step, beginMediaRetirement, []string{key, checkpoint}, operation, "retiring:"+nonce, "legacy:"+nonce).Text()
+	raw, err := m.cache.Eval(step, beginMediaRetirement, []string{key, checkpoint}, operation, "retiring:"+nonce, "legacy:"+nonce, uuid.NewString()).Text()
 	cancel()
 	if err != nil {
 		return errors.New("media retirement checkpoint unavailable")
@@ -149,11 +170,14 @@ func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkO
 	if json.Unmarshal([]byte(raw), &state) != nil {
 		return errors.New("invalid media retirement checkpoint")
 	}
+	if state.Phase == "" {
+		state.Phase = "seal"
+	}
 	// One bounded SQL page and one atomic Redis batch per step. The checkpoint
 	// advances with its fences, so a lost response replays no destructive work.
 	for !state.Complete {
 		step, cancel = context.WithTimeout(ctx, 10*time.Second)
-		rows, err := lease.QueryContext(step, `select cache_key from proxy_cache where ($1::text is null or cache_key>$1) order by cache_key limit 128`, state.Cursor)
+		rows, err := tx.QueryContext(step, `select cache_key from proxy_cache where ($1::text is null or cache_key>$1) order by cache_key limit 128`, state.Cursor)
 		if err != nil {
 			cancel()
 			return errors.New("media retirement page unavailable")
@@ -186,8 +210,17 @@ func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkO
 		next := state
 		script := sealMediaBatch
 		if count == 0 {
-			next.Complete = true
-			script = finishMediaRetirement
+			if state.Phase == "seal" {
+				// Recovery may have added keys before the saved cursor. A
+				// complete, idempotent verification pass covers the locked
+				// current archive before publishing legacy admission.
+				next.Phase = "verify"
+				next.Cursor = nil
+				next.Count = 0
+			} else {
+				next.Complete = true
+				script = finishMediaRetirement
+			}
 		} else {
 			next.Cursor = &last
 			next.Count += count

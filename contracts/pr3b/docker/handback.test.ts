@@ -1257,7 +1257,7 @@ test('formal handback fences a prior Go process delayed Redis publication before
    await pg.query("insert into proxy_cache(cache_key,content_type,data,expires_at) select '100:bulk-'||lpad(i::text,5,'0'),'image/png',$1,null from generate_series(1,3199) i",[colors[0]]);
    const bulkKeys=(await pg.query('select cache_key from proxy_cache order by cache_key')).rows.map(r=>r.cache_key);assert.equal(bulkKeys.length,3201);
    for(const k of bulkKeys)await raw.set('proxy_cache:'+k,JSON.stringify({ct:'image/png',d:colors[0].toString('base64'),p:true}));
-   const pgDigest=(await pg.query("select md5(string_agg(to_jsonb(t)::text,'' order by cache_key)) digest from proxy_cache t")).rows[0].digest;
+   let pgDigest=(await pg.query("select md5(string_agg(to_jsonb(t)::text,'' order by cache_key)) digest from proxy_cache t")).rows[0].digest;
    await raw.configSet('maxmemory-policy','allkeys-lru');
    try {const refused=await handback(ctx,[transport]).done;assert.notEqual(refused.code,0);assert.doesNotMatch(refused.text,/draining:/);assert.equal(inspect(nativeID).State.Running,true);assert.equal((await https(ctx.fixture,'GET',nativeTLS+'/api/auth/me',h)).status,200)}finally{await raw.configSet('maxmemory-policy','noeviction')}
    relay.setEvalDelay(12);let batches=0;
@@ -1272,6 +1272,15 @@ test('formal handback fences a prior Go process delayed Redis publication before
    // Keep the same 12ms delay. Normal handback resumes the stopped original;
    // no native restart and no manual per-key repair or generation reset.
    t.diagnostic('partial checkpoint count='+checkpoint.count+' generation='+checkpoint.generation+'; retry retains 12ms per EVAL');
+   if(process.env.WEIBO_HANDOFF_ARCHIVE_MUTATION==='1'){
+    // A PG-only producer changed an unprocessed key while the failed attempt
+    // was stopped. It now sorts before the saved cursor; verification must
+    // still seal it without touching the neighboring application's key.
+    await pg.query("update proxy_cache set cache_key='100:000-late-avatar' where cache_key='100:bulk-03199'");
+    bulkKeys[bulkKeys.indexOf('100:bulk-03199')]='100:000-late-avatar';
+    pgDigest=(await pg.query("select md5(string_agg(to_jsonb(t)::text,'' order by cache_key)) digest from proxy_cache t")).rows[0].digest;
+    t.diagnostic('PG-only producer moved one unprocessed key before the saved cursor; archive remains 3201 rows');
+   }
    (ctx as any).retirementCheckpoint={master,...checkpoint,bulkKeys,pgDigest};
   }
   const result=await handback(ctx,[transport,...bindingFiles]).done;record(t,'media generation handback',result);assert.equal(result.code,0,result.text);if(process.env.WEIBO_HANDOFF_BULK==='1')assert.match(result.text,/resuming: using original final drain proof/);else assert.match(result.text,/drained viewer .* wait=0 exit=0/);assert.match(result.text,/media handoff: retired generation=legacy:/);
