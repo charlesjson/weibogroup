@@ -472,11 +472,7 @@ func printGuardResources(docs string) error {
 	if err := viewer.CheckRequestResources(docs); err != nil {
 		return err
 	}
-	path, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	binary, err := executableSHA256(path)
+	binary, err := executableSHA256("/proc/self/exe")
 	if err != nil {
 		return err
 	}
@@ -487,14 +483,11 @@ func printGuardResources(docs string) error {
 func (p *handbackPlan) checkGuardResources() error {
 	args := append([]string{"run", "--rm", "--no-deps", "-T", "viewer-handoff-check"}, p.guardCommand...)
 	data, err := composeOutput(append(args, "-check-resources")...)
-	expected, hashErr := executableSHA256(os.Getenv("WG_HANDBACK_BINARY"))
+	expected := p.binaryDigest
 	if err != nil {
 		return errors.New("guard resource probe execution failed before drain")
 	}
-	if hashErr != nil {
-		return errors.New("guard host executable cannot be read before drain")
-	}
-	if err == nil && hashErr == nil {
+	if err == nil {
 		for _, line := range strings.Split(string(data), "\n") {
 			var facts struct {
 				UID            *int `json:"uid"`

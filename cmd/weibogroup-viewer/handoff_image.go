@@ -18,6 +18,7 @@ type handbackPlan struct {
 	images             map[string]string
 	legacy             containerState
 	guardCommand       []string
+	binaryDigest       string
 }
 
 func (p *handbackPlan) close() {
@@ -56,6 +57,10 @@ func freezeHandback() (_ *handbackPlan, result error) {
 		return nil, errors.New("unsupported released writer image")
 	}
 	p := &handbackPlan{originalFiles: os.Getenv("COMPOSE_FILE"), images: make(map[string]string, 3)}
+	p.binaryDigest, err = executableSHA256("/proc/self/exe")
+	if err != nil {
+		return nil, errors.New("cannot fingerprint running handoff candidate")
+	}
 	p.dir, err = os.MkdirTemp("", "wg-handoff-")
 	if err != nil {
 		return nil, errors.New("cannot create private handback workspace")
