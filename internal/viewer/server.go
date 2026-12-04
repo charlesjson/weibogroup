@@ -42,6 +42,7 @@ type Server struct {
 	fallback          http.Handler
 	mux               *http.ServeMux
 	public, docs      string
+	exportDirectory   string
 	shadow            bool
 	schemas           map[string]contract
 	registrationError error

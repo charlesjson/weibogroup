@@ -14,6 +14,7 @@ const MAX_ARTIFACT_BYTES: number = 512 * 1024 * 1024;
 
 interface StoredJob extends ExportJob {
   ownerUserId: string;
+  realtimeTransitions?: Array<{ status: ExportJob['status']; at: number }>;
 }
 export class ExportQueueFullError extends Error {
   readonly statusCode = 429 satisfies number;
@@ -57,6 +58,9 @@ export class ExportJobs {
   }
 
   private async save(job: StoredJob): Promise<void> {
+    const transitions = Array.isArray(job.realtimeTransitions) ? job.realtimeTransitions.slice(-31) : [];
+    if (transitions.at(-1)?.status !== job.status) transitions.push({ status: job.status, at: Date.now() });
+    job.realtimeTransitions = transitions;
     const temporary: string = join(this.directory, `${job.id}.${randomUUID()}.tmp`);
     try {
       await writeFile(temporary, JSON.stringify(job), { mode: 0o600 });
@@ -199,7 +203,7 @@ export class ExportJobs {
   }
 
   private publicJob(job: StoredJob): ExportJob {
-    const { ownerUserId: _ownerUserId, ...result }: StoredJob = job;
+    const { ownerUserId: _ownerUserId, realtimeTransitions: _transitions, ...result }: StoredJob = job;
     return result;
   }
 

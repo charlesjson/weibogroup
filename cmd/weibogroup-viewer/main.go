@@ -31,6 +31,7 @@ func run(ctx context.Context) error {
 	legacy := flag.String("legacy-url", "", "upstream for unselected routes")
 	shadow := flag.Bool("shadow", false, "suppress credential accounting on Go read requests")
 	public := flag.String("public", "public", "built frontend directory")
+	exportDirectory := flag.String("legacy-export-dir", "data/exports", "shared legacy export metadata directory for native jobs WS")
 	docs := flag.String("docs", "dist/viewer-docs", "built OpenAPI and Swagger UI directory")
 	handoff := flag.Bool("handoff", false, "perform the checked Compose handback (docker/handback.sh)")
 	stateDir := flag.String("handoff-dir", "", "private local handoff control and final drain report directory")
@@ -117,6 +118,11 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer handler.Close()
+	if *exportDirectory != "" {
+		if err := handler.SetLegacyExportDirectory(*exportDirectory); err != nil {
+			return err
+		}
+	}
 	listener, err := net.Listen("tcp", net.JoinHostPort(*host, cfg.ViewerListenPort))
 	if err != nil {
 		return err

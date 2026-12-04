@@ -1,0 +1,122 @@
+package viewer
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"time"
+)
+
+var exportMetadataName = regexp.MustCompile(`^[0-9a-f-]{36}\.json$`)
+
+func (s *Server) SetLegacyExportDirectory(dir string) error {
+	path, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		s.exportDirectory = path
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0002 != 0 {
+		return errors.New("legacy export directory must be a trusted directory")
+	}
+	s.exportDirectory = path
+	return nil
+}
+func (p *realtimePeer) exportProgress(ctx context.Context, initial bool) error {
+	if p.s.exportDirectory == "" {
+		return nil
+	}
+	info, err := os.Lstat(p.s.exportDirectory)
+	if os.IsNotExist(err) {
+		p.exports = map[string]int{}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0002 != 0 {
+		return errors.New("unsafe export metadata directory")
+	}
+	entries, err := os.ReadDir(p.s.exportDirectory)
+	if err != nil {
+		return err
+	}
+	next := map[string]int{}
+	for _, entry := range entries {
+		if !exportMetadataName.MatchString(entry.Name()) || !entry.Type().IsRegular() {
+			continue
+		}
+		file, err := os.Open(filepath.Join(p.s.exportDirectory, entry.Name()))
+		if err != nil {
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(file, 64*1024+1))
+		file.Close()
+		if err != nil || len(data) > 64*1024 {
+			continue
+		}
+		var job struct {
+			ID          string `json:"id"`
+			Owner       string `json:"ownerUserId"`
+			Account     string `json:"accountId"`
+			Group       string `json:"groupId"`
+			Status      string `json:"status"`
+			Expires     *int64 `json:"expiresAt"`
+			Transitions []struct {
+				Status string `json:"status"`
+				At     int64  `json:"at"`
+			} `json:"realtimeTransitions"`
+		}
+		if json.Unmarshal(data, &job) != nil || job.ID+".json" != entry.Name() || job.Owner != p.owner || job.Expires != nil && *job.Expires <= time.Now().UnixMilli() {
+			continue
+		}
+		var owned bool
+		if err := p.s.db.QueryRowContext(ctx, "select exists(select 1 from accounts where account_id=$1 and owner_user_id=$2)", job.Account, p.owner).Scan(&owned); err != nil {
+			return err
+		}
+		if !owned {
+			continue
+		}
+		states := []string{}
+		for _, transition := range job.Transitions {
+			states = append(states, transition.Status)
+		}
+		if len(states) == 0 {
+			states = append(states, job.Status)
+		}
+		offset, seen := p.exports[job.ID]
+		if initial {
+			next[job.ID] = len(states) - 1
+			continue
+		}
+		if !seen {
+			offset = 0
+		}
+		if offset > len(states) {
+			offset = 0
+		}
+		for _, status := range states[offset:] {
+			switch status {
+			case "queued", "running", "ready", "failed":
+			default:
+				continue
+			}
+			if err := p.send(object{"type": "task-updated", "task": "export", "id": job.ID, "accountId": job.Account, "groupId": job.Group, "status": status}); err != nil {
+				return err
+			}
+		}
+		next[job.ID] = len(states)
+	}
+	p.exports = next
+	return nil
+}

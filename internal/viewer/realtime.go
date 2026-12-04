@@ -42,6 +42,7 @@ type realtimePeer struct {
 	windows          map[string]object
 	tasks            map[string]string
 	taskSubscription bool
+	exports          map[string]int
 	accountStates    map[string]string
 }
 
@@ -165,7 +166,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	p := &realtimePeer{s: s, socket: ws, owner: req.owner, token: id, session: digest(literalCookie(r, "wg_session")), live: req.q.Get("live") == "1" && id == 0, account: req.q.Get("accountId"), group: req.q.Get("groupId"), hints: make(chan realtime.Event, 32), states: map[string]string{}, reads: map[string]string{}, jobs: map[string]string{}, tails: map[string]string{}, quotes: map[string]string{}, windows: map[string]object{}, tasks: map[string]string{}, accountStates: map[string]string{}, taskSubscription: req.q.Get("live") == "1" && req.q.Get("jobs") == "1" && id == 0}
+	p := &realtimePeer{s: s, socket: ws, owner: req.owner, token: id, session: digest(literalCookie(r, "wg_session")), live: req.q.Get("live") == "1" && id == 0, account: req.q.Get("accountId"), group: req.q.Get("groupId"), hints: make(chan realtime.Event, 32), states: map[string]string{}, reads: map[string]string{}, jobs: map[string]string{}, tails: map[string]string{}, quotes: map[string]string{}, windows: map[string]object{}, tasks: map[string]string{}, exports: map[string]int{}, accountStates: map[string]string{}, taskSubscription: req.q.Get("live") == "1" && req.q.Get("jobs") == "1" && id == 0}
 	h.peers[p] = true
 	h.wg.Add(1)
 	go func() {
@@ -420,6 +421,11 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 			}
 		}
 		p.tasks = next
+	}
+	if p.taskSubscription {
+		if err := p.exportProgress(ctx, initial); err != nil {
+			return err
+		}
 	}
 	health, err := p.s.rows(ctx, `select a.account_id "accountId",coalesce(`+epoch+`-h.last_beat_at<=90,false) online,a.session_status "sessionStatus" from accounts a left join worker_heartbeats h on h.worker_key=coalesce(nullif(a.config_id,''),a.account_id) where a.owner_user_id=$1`, p.owner)
 	if err != nil {
