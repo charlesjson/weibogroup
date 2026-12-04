@@ -111,8 +111,8 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
       await t.test(kind, async (st) => {
         const db = await database(st), pool = new Pool({ connectionString: db.url });
         try {
-          const legacyForGo = kind === 'go' ? await start(st, 'ts', dir, old, db.url, await freePort(), [], { profilesRootDir: dir, redisUrl: false }, { SSL_CERT_FILE: cert, HTTPS_PROXY: proxyURL, NODE_EXTRA_CA_CERTS: cert, NODE_OPTIONS: '--require ' + preload }) : undefined;
-          const v = await start(st, kind, dir, kind === 'ts' ? old : dir, db.url, await freePort(), kind === 'go' ? ['-groups', groups[1] + ',media,chat-write,read-state,history-control,realtime', '-trusted-ingress', '127.0.0.1', '-legacy-url', legacyForGo!.base] : [], { profilesRootDir: dir, redisUrl: false }, { SSL_CERT_FILE: cert, HTTPS_PROXY: proxyURL, NODE_EXTRA_CA_CERTS: cert, NODE_OPTIONS: kind === 'ts' ? '--require ' + preload : undefined, WEIBO_CHAT_TEST_PATH: process.env.PATH });
+          const legacyForGo = kind === 'go' ? await start(st, 'ts', dir, old, db.url, await freePort(), [], { profilesRootDir: dir, redisUrl: false }, { SSL_CERT_FILE: cert, HTTPS_PROXY: proxyURL, CRAWL_COMMAND_WAIT_TIMEOUT_MS: '30000', NODE_EXTRA_CA_CERTS: cert, NODE_OPTIONS: '--require ' + preload }) : undefined;
+          const v = await start(st, kind, dir, kind === 'ts' ? old : dir, db.url, await freePort(), kind === 'go' ? ['-groups', groups[1] + ',media,chat-write,read-state,history-control,realtime', '-trusted-ingress', '127.0.0.1', '-legacy-url', legacyForGo!.base] : [], { profilesRootDir: dir, redisUrl: false }, { SSL_CERT_FILE: cert, HTTPS_PROXY: proxyURL, CRAWL_COMMAND_WAIT_TIMEOUT_MS: '30000', NODE_EXTRA_CA_CERTS: cert, NODE_OPTIONS: kind === 'ts' ? '--require ' + preload : undefined, WEIBO_CHAT_TEST_PATH: process.env.PATH });
           const pw = password();
           const a = await request(v.base, '/api/auth/register', 'POST', { username: 'alice', password: pw });
           check(a, 201);
@@ -153,7 +153,7 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
           check(await request(v.base, proxyPath('https://foreign.invalid/image'), 'GET', undefined, h), 400);
           assert.equal((await pool.query('select count(*)::int n from proxy_cache')).rows[0].n, 1);
           await pool.query("insert into groups(account_id,group_id,name,updated_at) values('100','200','fixture',1)");
-          let runCollector: (() => Promise<void>) | undefined;
+          let runCollector: ((expectedProcessed?: boolean) => Promise<void>) | undefined;
           const send = '/api/ui/accounts/100/groups/200/messages';
           const key = 'stable-send-' + kind;
           const beforeSend = sends;
@@ -168,19 +168,21 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
           }
           if (kind === 'go') {
             const quantum = `(async()=>{const {ChatDatabase}=require('./src/db/index.ts');const db=await ChatDatabase.open(process.env.TEST_DSN);try{const {runCommandQuantum}=require('./src/services/collector/commands.ts');const state=await runCommandQuantum({db,log:require('pino')({enabled:false}),fidQueue:{enqueue(){}},gateway:{queryMessages:async()=>{const r=await fetch('https://fixture.sinaimg.cn/collector');return r.json()}},account:{id:'100'},defaultCount:20,owner:process.env.WORKER});console.log(state)}finally{await db.close()}})().catch(e=>{console.error(e.message);process.exitCode=1})`;
-            runCollector = async () => {
+            runCollector = async (expectedProcessed = true) => {
               const previous = collectorCalls;
-              const workers = ['one', 'two'].map(worker => child(process.execPath, ['--import', 'tsx', '-e', quantum], old, { TEST_DSN: db.url, WORKER: worker, SSL_CERT_FILE: cert, HTTPS_PROXY: proxyURL, NODE_EXTRA_CA_CERTS: cert, NODE_OPTIONS: '--require ' + preload, WEIBO_CHAT_CONFIG: join(dir, 'go-' + new URL(v.base).port + '.json') }));
+              const workers = ['one', 'two'].map(worker => child(process.execPath, ['--import', 'tsx', '-e', quantum], old, { TEST_DSN: db.url, WORKER: worker, SSL_CERT_FILE: cert, HTTPS_PROXY: proxyURL, CRAWL_COMMAND_WAIT_TIMEOUT_MS: '30000', NODE_EXTRA_CA_CERTS: cert, NODE_OPTIONS: '--require ' + preload, WEIBO_CHAT_CONFIG: join(dir, 'go-' + new URL(v.base).port + '.json') }));
               try {
-                assert.deepEqual((await Promise.all(workers.map(success))).map(v => v.trim()).sort(), ['idle', 'processed']);
-                assert.equal(collectorCalls, previous + 1);
-                assert.equal((await pool.query("select status from crawl_commands where kind='sync-latest' order by id desc limit 1")).rows[0].status, 'succeeded');
+                assert.deepEqual((await Promise.all(workers.map(success))).map(v => v.trim()).sort(), expectedProcessed ? ['idle', 'processed'] : ['idle', 'idle']);
+                assert.equal(collectorCalls, previous + Number(expectedProcessed));
+                assert.equal((await pool.query("select status from crawl_commands where kind='sync-latest' order by id desc limit 1")).rows[0].status, expectedProcessed ? 'succeeded' : 'expired');
               }
               finally {
                 workers.forEach(worker => worker.proc.kill('SIGKILL'));
               }
             };
             await runCollector();
+            await pool.query("insert into crawl_commands(account_id,group_id,kind,status,expires_at,created_at,updated_at) values('100','200','sync-latest','pending',extract(epoch from now())::int-1,1,1)");
+            await runCollector(false);
           }
           check(await request(v.base, send + '/image', 'POST', { image: Buffer.from('synthetic').toString('base64'), fileName: 'image.png' }, h), 200);
           const form = new FormData();
@@ -273,7 +275,7 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
           if (legacyForGo)
             await legacyForGo.stop();
           if (kind === 'go') {
-            const draining = await start(st, 'go', dir, dir, db.url, await freePort(), ['-groups', groups[1] + ',chat-write'], { redisUrl: false, profilesRootDir: dir }, { SSL_CERT_FILE: cert, HTTPS_PROXY: proxyURL });
+            const draining = await start(st, 'go', dir, dir, db.url, await freePort(), ['-groups', groups[1] + ',chat-write'], { redisUrl: false, profilesRootDir: dir }, { SSL_CERT_FILE: cert, HTTPS_PROXY: proxyURL, CRAWL_COMMAND_WAIT_TIMEOUT_MS: '30000' });
             const beforeDrain = sends;
             const accepted = request(draining.base, send, 'POST', { content: 'slow' }, { ...h, 'Idempotency-Key': 'drain-result' });
             await until(() => sends > beforeDrain, 'accepted before SIGTERM');
@@ -283,7 +285,7 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
             assert.equal((await pool.query("select state from viewer_send_receipts where request_key='drain-result'")).rows[0].state, 'succeeded');
             assert.equal(sends, beforeDrain + 1);
             await runCollector!();
-            const crashing = await start(st, 'go', dir, dir, db.url, await freePort(), ['-groups', groups[1] + ',chat-write'], { redisUrl: false, profilesRootDir: dir }, { SSL_CERT_FILE: cert, HTTPS_PROXY: proxyURL });
+            const crashing = await start(st, 'go', dir, dir, db.url, await freePort(), ['-groups', groups[1] + ',chat-write'], { redisUrl: false, profilesRootDir: dir }, { SSL_CERT_FILE: cert, HTTPS_PROXY: proxyURL, CRAWL_COMMAND_WAIT_TIMEOUT_MS: '30000' });
             const beforeCrash = sends;
             const interrupted = fetch(crashing.base + send, { method: 'POST', headers: { ...h, 'content-type': 'application/json', 'Idempotency-Key': 'crash-result' }, body: JSON.stringify({ content: 'slow' }) }).catch(() => undefined);
             await until(() => sends > beforeCrash, 'upstream accepted before crash');
@@ -293,7 +295,7 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
             assert.equal((await pool.query("select state from viewer_send_receipts where request_key='crash-result'")).rows[0].state, 'accepted');
             const prior = sends;
             const receiptStateDir = join(dir, 'send-handoff');
-            const restarted = await start(st, 'go', dir, dir, db.url, await freePort(), ['-groups', groups[1] + ',chat-write', '-handoff-dir', receiptStateDir], { redisUrl: false, profilesRootDir: dir }, { SSL_CERT_FILE: cert, HTTPS_PROXY: proxyURL });
+            const restarted = await start(st, 'go', dir, dir, db.url, await freePort(), ['-groups', groups[1] + ',chat-write', '-handoff-dir', receiptStateDir], { redisUrl: false, profilesRootDir: dir }, { SSL_CERT_FILE: cert, HTTPS_PROXY: proxyURL, CRAWL_COMMAND_WAIT_TIMEOUT_MS: '30000' });
             const state = JSON.parse(execFileSync(resolve(process.env.WEIBO_CHAT_TEST_VIEWER_BIN || 'dist/bin/weibogroup-viewer'), ['-handoff-status', '-handoff-dir', receiptStateDir], { encoding: 'utf8' }));
             assert.equal(state.sendUnsettled, 2);
             assert.equal(state.unsettled, 2);
@@ -302,7 +304,7 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
             check(await request(restarted.base, send, 'POST', { content: 'unknown' }, { ...h, 'Idempotency-Key': 'unknown-result' }), 503);
             assert.equal(sends, prior);
             await restarted.stop();
-            const legacy = await start(st, 'ts', dir, old, db.url, await freePort(), [], { redisUrl: false, profilesRootDir: dir }, { SSL_CERT_FILE: cert, HTTPS_PROXY: proxyURL, NODE_EXTRA_CA_CERTS: cert, NODE_OPTIONS: '--require ' + preload });
+            const legacy = await start(st, 'ts', dir, old, db.url, await freePort(), [], { redisUrl: false, profilesRootDir: dir }, { SSL_CERT_FILE: cert, HTTPS_PROXY: proxyURL, CRAWL_COMMAND_WAIT_TIMEOUT_MS: '30000', NODE_EXTRA_CA_CERTS: cert, NODE_OPTIONS: '--require ' + preload });
             const guard = await start(st, 'go', dir, dir, db.url, await freePort(), ['-groups', 'legacy', '-legacy-url', legacy.base], { redisUrl: false, profilesRootDir: dir });
             check(await request(guard.base, send, 'POST', { content: 'unknown' }, { ...h, 'Idempotency-Key': 'unknown-result' }), 503);
             check(await request(guard.base, send, 'POST', { content: 'hello' }, { ...h, 'Idempotency-Key': key }), 503);
