@@ -1,5 +1,45 @@
 # Go Viewer 3c：入口、验证与切回
 
+## 事项 42：完整交接状态机补修（acf29cd 接续）
+
+本节覆盖下方历史版本的对应行为，固定 base 为 `acf29cdb5c35624b00adc908dfd1484485f7193b`，冻结业务仍为 4562a69，阶段回退点仍为 334a6b0。此次统一修复初始化迟到、目标配置探测/执行窗口、容器替换后的操作身份和 BEGIN 等待；没有迁移新的业务入口或开始 3d。固定提交与首次/复跑记录见 task.md。
+
+**初始化也是条件更新。** 调用方用一次 MGET 观察 master 与检查点的原值，初始化 Lua 先比较这对原值，只有完全一致才创建或恢复退休。迟到初始化不能根据执行时的新状态把已经完成的交接重新变为 retiring。原生新 cohort 取得独占资格后也以观察值 CAS 建立新代际，再降为共享租约；同 cohort 的其他写者只加入现有代际。该做法让正常原生恢复也改变旧控制命令赖以生效的状态。
+
+**探测结果绑定实际执行。** 原生、候选守卫和冻结 TS 都核对实际 PG 的服务器/库/角色/schema/表身份，以及 Redis 实例 run_id 和连接所选 DB；开放旧 TS 前不再丢弃 PG 探测结果。一次加载观察到的配置文档被保存为私有只读快照：Go 复用同一配置解析结果，TS 捕获冻结 loader 真正读取的原字节和格式。Compose 已解析环境、镜像与启动向量同样固定，实际退休、守卫和旧 TS 都使用批准快照。原配置挂载若在探测后改变，不能重定向它们。
+
+批准目标另存于私有文件。Go 在退休实际 PG 连接上检查身份，Redis 每次新连接的 OnConnect 都核验实例/DB；守卫执行进程也验证批准目标。冻结 TS 使用只适配已核准 bundle 的启动包装：原命令和业务 handler 不变，配置只加载一次，实际 pg.Pool 客户端交给业务前核验；主 Viewer 核验实际配置选中的 Redis。继承 NODE_OPTIONS 的导出 worker 仍可使用核准 PG，不要求它加载 Viewer 的主入口配置。新进程不会仅靠“另一个探针曾成功”获得写入资格。
+
+为了明确处理用户仍在改变原配置的情况，终检也重新读取当前请求配置：分批期间只把 TS 的 PG 切到副本会被拒绝，公开入口不交出错误归档。即使修改恰好发生在该检查之后、实际 TS 启动之前，进程读取的也是批准快照，真实 HTTP 仍指向原库。使用副本中不同账号标签及两库摘要分别验证，不凭连接字符串相似作结论。
+
+**原证明跨容器保留。** 每个项目有持久私有日志，保存原写者最终排空证明、原操作 ID、最近一次排空证明、批准的配置/启动快照及是否已确认 TS 接管。替换守卫带原操作标签；守卫重启，或同目标下恢复受保护原生后再次排空，都不替换未完成操作的原始身份。Redis 检查点关联该操作并保留目标 fence 代际，重跑不会因新容器的 instance 而删除已回填 L1。只有私有 TS 通过健康与启动身份检查、两处公开入口完成终检后，日志才标记 accepted；下一次正常交接才开始新周期。
+
+设置 `WG_HANDBACK_STATE_DIR` 可指定持久目录；默认在当前操作用户的配置目录 `weibogroup-handback/<DOCKER_HOST与项目摘要>`。目录必须 0700，日志原子写入并 fsync；快照可能含配置凭据，不输出到普通日志。必须为每个 Docker daemon/context 与项目使用独立目录，原命令重试要保留它。容器仍会从快照启动，**成功后也不能立即删除快照**；只在相关容器已移除、没有 pending 操作后，才可按明确操作目录归档/回收。不通过删除 journal 或重建相同令牌来“修复”失败。
+
+**BEGIN 的期限独立于整个退休。** 退休在固定连接上使用独立限时 BEGIN，再执行限时表锁、分页与 Redis 批次；不把 BEGIN 的 10 秒 context 作为长事务的总寿命。新增传输层看护先允许 lib/pq 发 CancelRequest，500ms 后仍等不到协议响应就关闭该步骤的连接；步骤结束即解除看护，不会误杀后续步骤。未知 BEGIN 结果也会清理/丢弃连接。文档中的 10 秒是取消触发点，退出还包括有界传输清理和 Docker 收尾，本轮实测约 11.1–11.3 秒。
+
+运行证据包含实际 BEGIN 已执行、响应被扣留（PG 为 idle in transaction）：命令超时，后端和 advisory lease 消失，原命令可重试；另将每次 EVAL 延迟增加到 700ms，使整个 3201 条退休累计超过 30 秒仍成功，证明没有重新引入整库截止。规定的 3201 条/12ms 场景、迟到蓝图、原会话、另一账号及无关应用数据对照仍保留。
+
+### 独立复跑
+
+新用例使用正式 Compose 和 handback.sh，临时 PG/Redis、合成数据与本机提供方。共享夹具在 retirement-fixture/media，测试入口如下（需要已有专用镜像、Go、Node、Docker、ffmpeg、OpenSSL）：
+
+```sh
+CGO_ENABLED=0 npm run build:viewer:go
+export WEIBO_CHAT_TEST_STATIC_VIEWER_BIN="$PWD/dist/bin/weibogroup-viewer"
+node --import tsx --test --test-concurrency=1 contracts/pr3b/docker/retirement.test.ts
+# 可分别选择：a delayed initialization / PG changes during /
+# BEGIN has / approved snapshots
+node --import tsx --test --test-name-pattern='BEGIN has' contracts/pr3b/docker/retirement.test.ts
+```
+
+源码发现也补了进程证据：Docker 调用包装器在退休执行和 TS 启动的最后一刻改原挂载，真实操作仍使用核准库；真实 CSV 导出/下载用于核验冻结 worker 兼容性。测试代理仅绑定本机 Docker bridge，源站在 loopback HTTPS；不接触真实微博。新日志在 `/var/tmp/wg-3c-r5`，原评审证据 `/var/tmp/wg-review-acf-KAGbFP` 未修改。
+
+边界：只支持已核准冻结 bundle、固定单主 PG/Redis 拓扑和可读取身份的权限；没有声称对任意重写协议的代理或恶意篡改私有批准目录安全。身份/资源不能确认时保持关闭。旧版本发出的无条件控制脚本无法被新脚本追溯改写，升级前须处理那些旧控制命令；本轮迟到反例验证的是新候选较早调用被延迟后的行为。阶段回退仍须保留新的公开保护层、持久证明及原回执，不能恢复裸旧写口；3d 继续等待评审。
+
+---
+
+
 ## 事项 42：Redis 三方绑定与可恢复批量退休（ed6f0c2 接续）
 
 固定 base 为 `ed6f0c2aa80ad3f90f9289a0c39af824aec23c29`，行为对照仍为冻结 TS 4562a69。实现记录从 `402ed6a` 开始，最终候选为 `af5f370`（运行时代码最后修改在 `08433e0`）；本节覆盖之前只检查候选 Redis、逐键退休和固定整库 30 秒截止的描述。阶段业务回退点仍为 334a6b0，没有修改 SQL 迁移或开始 3d。

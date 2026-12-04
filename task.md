@@ -4,6 +4,38 @@
 
 
 
+## 3c 事项 42：交接状态机闭环（2026-12-05，待同一评审）
+
+固定 base `acf29cdb5c35624b00adc908dfd1484485f7193b`，冻结业务端仍为 4562a69，阶段业务回退点仍为 334a6b0。原评审反例 `/var/tmp/wg-review-acf-KAGbFP/init.log`、`final-pg.log`、`completed-retry.log` 保持原样。最终代码候选 c85f54d（Go状态机最后修改于8987b3a，冻结启动适配最后修改于5e4ebde），各验证版本见下表；其后仅更新说明文档，最终送审SHA在交付回执核验；没有开始3d。
+
+- [x] 退休初始化按调用时一次 MGET 观察到的 master/检查点对 CAS，迟到初始化不根据较新的完成状态重新开启退休；原生 cohort 开代同样用观察值条件更新，首次写者建新代、同 cohort 其余写者加入。
+- [x] PG 身份/schema 与 Redis 实例/逻辑库三方都校验，终检不丢弃 TS PG 身份；批准配置保存为私有只读快照。Go 退休的实际 PG 连接与 Redis OnConnect 核验，冻结 TS 的实际池客户端在业务查询前核验；源码发现的“探测后改挂载”窗口用实际进程测试覆盖。
+- [x] 原写者最终证明、原操作 ID、最近排空证明、批准启动快照和接管状态持久保存，直到私有 TS 确认接管才标记 accepted。守卫替换/重启和受保护原生恢复后重跑都沿用未完成操作、目标 fence 和有效回填 L1。
+- [x] BEGIN 本身使用独立步骤期限，传输看护在取消后最多再给 CancelRequest 500ms，然后关闭未响应连接；不让 BEGIN 的 context 约束整个长事务。真实已执行 BEGIN 的回包被扣留后，超时退出、PG 后端/租约释放和重试完成均有运行证据。
+
+实现提交 `135a1b6`、`d4e66f4`、`8987b3a`；`5e4ebde` 补冻结导出 worker 的批准 PG 兼容性，`c85f54d` 修正该新增回归使用的旧端 job 集合查询。原生入口仍55项，SQL账本未改，导出执行仍归 TS。持久目录、批准快照的凭据保护/回收及支持边界见 [3c 说明当前节](docs/go-viewer-3c.md)。
+
+### 实际执行与证据
+
+新证据 `/var/tmp/wg-3c-r5/`。所有服务均隔离，账号/PNG/数据库副本为合成数据，提供方在本机；未访问真实微博或切换现部署。每条选中场景与首次失败、重跑分列，不把不同版本拼成一次全文件成功。
+
+| 检查 | 结果 / 范围 |
+| --- | --- |
+| 迟到初始化 | `init-execution.log` **1/1**（d4e66f4）：3201/12ms 正常退休完成，PG/L1绿后释放最初初始化并等 Redis 回应；master/checkpoint 不变，公开 GET 连续200绿、会话200、另一账号红、源站4次。 |
+| 最终 PG 变更及原操作恢复 | `journal-persistent.log` **1/1**（8987b3a）：分批时仅把 TS 改到PG副本，终检拒绝且未启TS；替换守卫重启后，再恢复/排空受保护原生，重跑仍保留原操作/fence及回填L1，HTTP原库标签、两库数据符合预期。 |
+| 探测与执行窗口 | `journal-snapshots-execution.log` 中对应两个场景通过（d4e66f4；该命令共3/3）：Docker调用包装器在退休执行、实际TS启动的最后时刻改挂载，退休仍处理批准原库、复制库不变；最终HTTP只返回原库标签。 |
+| BEGIN 与长事务 | `begin-execution.log` **1/1**（d4e66f4）：BEGIN已经执行，PG为idle in transaction但回应被扣留；约11313ms内退出，后端/租约释放；保留3201行，随后每EVAL700ms、累计超过30秒的退休成功。规定12ms的大归档条件在其余退休场景继续验证。 |
+| 最后原生恢复改动后的完整3c | `3c-persistent.log` **18/18**、`3c-persistent-race.log` **18/18**（8987b3a），零失败/取消/跳过；之后只修改冻结Node启动适配及其CSV回归，没有改变Go业务实现。 |
+| 受影响旧套件 | `old-persistent.log` **87/87**（3b70、根冻结7、迁移信号4、worker启动1、ExportJobs5），8987b3a，零失败/取消/跳过。 |
+| 干净检出/浏览器/schema | `clean-persistent.log` **3/3**，8987b3a原干净检出用例父项及动态/固定8443均通过，真实构建、预检失败保持服务、会话/WS、恢复原生均保留。 |
+| 冻结TS实际CSV导出 | `writer-export-rerun.log` **1/1**：5e4ebde二进制、c85f54d回归；正常POST创建、集合查询至ready、实际CSV下载含原库记录，同时公开HTTP仍指向原库、副本不变。 |
+| Go/类型 | workerconfig/viewer/realtime/cmd普通/race count=1、vet通过；兼容ES2024 lib类型检查通过。根typecheck仍是已知三处Promise.withResolvers/ES2023 lib诊断，不声称根脚本通过。 |
+
+首次/探索结果：`state-dev.log` 初始化场景通过，第二场景因夹具用 Compose start 触发尚未启用的 TS 依赖而失败；改用实际容器异步启动、异步控制查询后 `journal-dev.log` 1/1。`begin-dev.log` 扣留BEGIN发送前的运行通过；改为已执行回复扣留后，`begin-final.log` 首次因夹具 unpipe 后暂停读取而未报告门闩，原失败保留，修正 resume 后 `begin-response-rerun.log` 1/1，再由 `begin-execution.log` 固定提交复验。`writer-export.log` 首次误查询旧端不存在的 job 详情路径；改查真实 job 集合后单列复跑结果，不降低业务断言。
+
+本轮未重跑完整37项Compose故障集合、独立前端44项、配置矩阵全文件或真实物理快照恢复；先前实绩仍只属于当时版本。部署前后容器ID/镜像/StartedAt只读快照一致，测试项目及专用PG/Redis已回收；主仓库分支指针在交付回执核验。回退须保留已批准配置、持久原证明和屏障；不能删日志/快照或改用裸旧写者强行通过。旧版本已发送的无条件控制脚本不在新CAS的追溯保护范围，升级前须处置；新候选较早调用的迟到行为已按评审时序验证。
+
+
 ## 3c 事项 42：Redis 绑定与批量退休补修（2026-12-05，待同一评审）
 
 固定 base `ed6f0c2aa80ad3f90f9289a0c39af824aec23c29`；冻结 TS 行为基准 4562a69，阶段回退点 334a6b0。最终验证候选 `af5f3708c048fd9d745fa402dd5f4418530cc6a6`，运行时代码最后修改于 `08433e0`，之后仅完善回归诊断；最终送审 HEAD 和 `/opt/code/weibogroup` 指针另在交付回执核验。事项 42 的三个原始证据文件保持原样：`/var/tmp/wg-review-ed6-6AmkdD/binding.log`、`recovery-2.log`、`snapshot-3.log`；不将原评审控制组当成本轮执行。
