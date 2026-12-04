@@ -50,7 +50,7 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
     if (req.url?.includes('/send_message.json')) {
       let body = '';
       req.on('data', b => body += b);
-      req.on('end', () => { sends++; if (new URLSearchParams(body).get('content') === 'unknown') {
+      req.on('end', () => { sends++; if (new URLSearchParams(body).get('content') === 'hello world') assert.match(body, /content=hello%20world/); if (new URLSearchParams(body).get('content') === 'unknown') {
         res.destroy();
         return;
       } res.setHeader('content-type', 'application/json'); const complete = () => res.end('{"mid":"9007199254740993"}'); if (new URLSearchParams(body).get('content') === 'slow')
@@ -182,9 +182,9 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
           const send = '/api/ui/accounts/100/groups/200/messages';
           const key = 'stable-send-' + kind;
           const beforeSend = sends;
-          const receipt = check(await request(v.base, send, 'POST', { content: 'hello' }, { ...h, 'Idempotency-Key': key }), 200);
+          const receipt = check(await request(v.base, send, 'POST', { content: 'hello world' }, { ...h, 'Idempotency-Key': key }), 200);
           assert.equal(receipt.event.source, 'viewer-send');
-          const again = check(await request(v.base, send, 'POST', { content: 'hello' }, { ...h, 'Idempotency-Key': key }), 200);
+          const again = check(await request(v.base, send, 'POST', { content: 'hello world' }, { ...h, 'Idempotency-Key': key }), 200);
           assert.equal(sends, beforeSend + (kind === 'go' ? 1 : 2));
           if (kind === 'go') {
             assert.equal(receipt.event.newestMessageId, '9007199254740993');
@@ -338,7 +338,7 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
             const state = JSON.parse(execFileSync(resolve(process.env.WEIBO_CHAT_TEST_VIEWER_BIN || 'dist/bin/weibogroup-viewer'), ['-handoff-status', '-handoff-dir', receiptStateDir], { encoding: 'utf8' }));
             assert.equal(state.sendUnsettled, 3);
             assert.equal(state.unsettled, 3);
-            check(await request(restarted.base, send, 'POST', { content: 'hello' }, { ...h, 'Idempotency-Key': key }), 200);
+            check(await request(restarted.base, send, 'POST', { content: 'hello world' }, { ...h, 'Idempotency-Key': key }), 200);
             check(await request(restarted.base, send, 'POST', { content: 'slow' }, { ...h, 'Idempotency-Key': 'crash-result' }), 503);
             check(await request(restarted.base, send, 'POST', { content: 'unknown' }, { ...h, 'Idempotency-Key': 'unknown-result' }), 503);
             assert.equal(sends, prior);
@@ -346,7 +346,7 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
             const legacy = await start(st, 'ts', dir, old, db.url, await freePort(), [], { redisUrl: false, profilesRootDir: dir }, { SSL_CERT_FILE: cert, HTTPS_PROXY: proxyURL, CRAWL_COMMAND_WAIT_TIMEOUT_MS: '30000', NODE_EXTRA_CA_CERTS: cert, NODE_OPTIONS: '--require ' + preload });
             const guard = await start(st, 'go', dir, dir, db.url, await freePort(), ['-groups', 'legacy', '-legacy-url', legacy.base], { redisUrl: false, profilesRootDir: dir });
             check(await request(guard.base, send, 'POST', { content: 'unknown' }, { ...h, 'Idempotency-Key': 'unknown-result' }), 503);
-            check(await request(guard.base, send, 'POST', { content: 'hello' }, { ...h, 'Idempotency-Key': key }), 503);
+            check(await request(guard.base, send, 'POST', { content: 'hello world' }, { ...h, 'Idempotency-Key': key }), 503);
             assert.equal(sends, prior);
             await guard.stop();
             await legacy.stop();

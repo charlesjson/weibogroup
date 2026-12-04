@@ -167,7 +167,7 @@ func (s *Server) notifyTargets(r *request) (any, error) {
 		// Delivery is exclusively owned by the existing notification worker. This
 		// transaction changes addressing and records the operator action only.
 		err := tx.QueryRowContext(r.Context(), `insert into push_targets(owner_user_id,platform,channel_config_id,chat_id,chat_type,display_name,username,source,enabled,created_at,updated_at)
-   values($1,$2,$3,$4,$5,$6,$7,$8,$9,`+epoch+`,`+epoch+`) on conflict(platform,channel_config_id,chat_id) do update set chat_type=coalesce(nullif(excluded.chat_type,''),push_targets.chat_type),display_name=coalesce(nullif(excluded.display_name,''),push_targets.display_name),username=coalesce(nullif(excluded.username,''),push_targets.username),source=case when push_targets.source='bot' then push_targets.source else excluded.source end,enabled=excluded.enabled,updated_at=`+epoch+` where push_targets.owner_user_id=$1 returning id`, r.owner, platform, channel, r.body["chatId"], txt(r.body["chatType"]), txt(r.body["displayName"]), txt(r.body["username"]), defaultText(r.body["source"], "manual"), enabledInt(r.body["enabled"])).Scan(&id)
+   values($1,$2,$3,$4,$5,$6,$7,$8,$9,`+epoch+`,`+epoch+`) on conflict(platform,channel_config_id,chat_id) do update set chat_type=coalesce(nullif(excluded.chat_type,''),push_targets.chat_type),display_name=coalesce(nullif(excluded.display_name,''),push_targets.display_name),username=coalesce(nullif(excluded.username,''),push_targets.username),source=case when push_targets.source='bot' then push_targets.source else excluded.source end,enabled=excluded.enabled,updated_at=`+epoch+` where push_targets.owner_user_id=$1 returning id`, r.owner, platform, channel, r.body["chatId"], txt(r.body["chatType"]), txt(r.body["displayName"]), txt(r.body["username"]), targetSource(r.body), enabledInt(r.body["enabled"])).Scan(&id)
 		if err != nil {
 			return err
 		}
@@ -183,6 +183,40 @@ func (s *Server) notifyTargets(r *request) (any, error) {
 var errNotifyChannel = errors.New("notification channel missing")
 var errNotifyTarget = errors.New("推送目标不属于指定的平台和渠道")
 var errNotifySource = errors.New("来源微博账户不属于当前用户")
+
+func targetSource(body object) string {
+	if value, ok := body["source"]; ok {
+		return txt(value)
+	}
+	return "manual"
+}
+func notifyString(value any) string {
+	switch v := value.(type) {
+	case nil:
+		return "null"
+	case string:
+		return v
+	case float64, bool:
+		return string(jsonBytes(v))
+	case object:
+		return "[object Object]"
+	case []any:
+		parts := make([]string, len(v))
+		for i, item := range v {
+			if item != nil {
+				parts[i] = notifyString(item)
+			}
+		}
+		return strings.Join(parts, ",")
+	}
+	return fmt.Sprint(value)
+}
+func nullableNotifyString(value any) string {
+	if value == nil {
+		return ""
+	}
+	return notifyString(value)
+}
 
 func splitNotifyList(v any) []string {
 	values := []any{}
@@ -200,7 +234,7 @@ func splitNotifyList(v any) []string {
 	}
 	out := []string{}
 	for _, v := range values {
-		if s := jsvalue.Trim(fmt.Sprint(v)); s != "" {
+		if s := jsvalue.Trim(notifyString(v)); s != "" {
 			out = append(out, s)
 		}
 	}
@@ -214,62 +248,72 @@ func normalizeRule(raw object, patch bool) (object, string) {
 	for k, v := range raw {
 		out[k] = v
 	}
-	if !patch || raw["name"] != nil {
-		out["name"] = jsvalue.Trim(txt(raw["name"]))
+	if _, exists := raw["name"]; !patch || exists {
+		out["name"] = jsvalue.Trim(nullableNotifyString(raw["name"]))
 	}
-	for _, k := range []string{"keywords", "sourceAccounts", "sourceGroups", "sourceSenderUids", "sourceSenderNames"} {
-		if !patch || raw[k] != nil {
-			out[k] = splitNotifyList(raw[k])
+	for _, key := range []string{"keywords", "sourceAccounts", "sourceGroups", "sourceSenderUids", "sourceSenderNames"} {
+		if _, exists := raw[key]; !patch || exists {
+			out[key] = splitNotifyList(raw[key])
 		}
 	}
-	match := defaultText(raw["matchType"], "contains")
+	match := "contains"
+	message := ""
+	if value, exists := raw["matchType"]; exists && value != nil && value != "" {
+		text, ok := value.(string)
+		if ok && (text == "contains" || text == "exact" || text == "regex") {
+			match = text
+		} else {
+			message = "matchType 只能是 contains / exact / regex"
+		}
+	}
 	if !patch {
 		out["matchType"] = match
 	}
-	if match != "contains" && match != "exact" && match != "regex" {
-		return out, "matchType 只能是 contains / exact / regex"
-	}
-	if match == "regex" {
-		for _, k := range splitNotifyList(out["keywords"]) {
-			if len(utf16.Encode([]rune(k))) > 200 {
-				return out, "正则规则不能超过 200 个字符"
+	if message == "" && match == "regex" {
+		for _, keyword := range splitNotifyList(out["keywords"]) {
+			if len(utf16.Encode([]rune(keyword))) > 200 {
+				message = "正则规则不能超过 200 个字符"
+				break
 			}
 		}
 	}
-	if !patch && len(splitNotifyList(out["keywords"]))+len(splitNotifyList(out["sourceSenderUids"]))+len(splitNotifyList(out["sourceSenderNames"])) == 0 {
-		return out, "关键词与发送者过滤不能同时为空"
+	if message == "" && !patch && len(splitNotifyList(out["keywords"]))+len(splitNotifyList(out["sourceSenderUids"]))+len(splitNotifyList(out["sourceSenderNames"])) == 0 {
+		message = "关键词与发送者过滤不能同时为空"
 	}
-	if !patch || raw["ingestSources"] != nil {
+	if _, exists := raw["ingestSources"]; !patch || exists {
 		sources := []string{"realtime", "latest-poll"}
+		if patch {
+			sources = []string{}
+		}
 		if values, ok := raw["ingestSources"].([]any); ok {
 			sources = []string{}
 			seen := map[string]bool{}
 			for _, v := range values {
-				s := fmt.Sprint(v)
-				if ingestSources[s] && !seen[s] {
-					sources = append(sources, s)
-					seen[s] = true
+				source := notifyString(v)
+				if ingestSources[source] && !seen[source] {
+					sources = append(sources, source)
+					seen[source] = true
 				}
 			}
-		} else if patch {
-			sources = []string{}
 		}
 		out["ingestSources"] = sources
-		if len(sources) == 0 {
-			return out, "至少需要选择一个消息来源"
+		if message == "" && len(sources) == 0 {
+			message = "至少需要选择一个消息来源"
 		}
 	}
 	if !patch {
-		if out["template"] == nil {
-			out["template"] = ""
-		}
-		if out["pushStrategy"] == nil {
+		out["template"] = nullableNotifyString(raw["template"])
+		switch raw["pushStrategy"].(type) {
+		case object, []any:
+			out["pushStrategy"] = raw["pushStrategy"]
+		default:
 			out["pushStrategy"] = object{}
 		}
 		out["enabled"] = raw["enabled"] != false && raw["enabled"] != float64(0) && raw["enabled"] != "0"
 	}
-	return out, ""
+	return out, message
 }
+
 func (s *Server) notifyRules(r *request) (any, error) {
 	if r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/hits") {
 		rows, err := s.rows(r.Context(), `select h.id,h.account_id,h.group_id,h.message_id,h.matched_keyword,h.message_time,h.sender_uid,h.sender_name,h.created_at from rule_hits h join monitor_rules r on r.id=h.rule_id where r.owner_user_id=$1 and h.rule_id=$2 order by h.created_at desc,h.id desc limit $3`, r.owner, r.PathValue("id"), r.num("limit", 20))

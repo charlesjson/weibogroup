@@ -28,6 +28,8 @@ test('notification targets and rule transactions match old HTTP, retain worker r
         check(await createTarget('foreign', other), 404);
         const first = check(await createTarget('-100123456'), 200).id, second = check(await createTarget('-100987654'), 200).id;
         assert.equal(check(await createTarget('-100123456'), 200).id, first);
+        check(await req('/api/admin/targets', 'POST', {platform:'telegram',channelConfigId:channel,chatId:'-100123456',chatType:'channel',displayName:'fixture',source:''}),200);
+        assert.equal(check(await req('/api/admin/targets'),200).targets.find((entry:any)=>entry.id===first).source,'');
         assert.equal(check(await req('/api/admin/targets'), 200).targets.length, 2);
         assert.equal(check(await req('/api/admin/targets', 'GET', undefined, b), 200).targets.length, 0);
         check(await req('/api/admin/targets/' + first, 'PATCH', { displayName: 'other' }, b), 404);
@@ -40,6 +42,11 @@ test('notification targets and rule transactions match old HTTP, retain worker r
         assert.deepEqual(value.keywords, ['alpha', 'beta']);
         assert.equal(value.destinations.length, 2);
         const destination = value.destinations.find((d: any) => d.targetId === first).id;
+        check(await req('/api/admin/rules/'+created,'PATCH',{keywords:null}),500);
+        assert.deepEqual(check(await read(),200).rules[0].keywords,['alpha','beta']);
+        const invalidImport=check(await req('/api/admin/rules/import','POST',{rows:[{platform:'telegram',channelConfigId:channel,targetId:first,keywords:'gamma',matchType:7}],apply:true}),400);
+        assert.equal(invalidImport.results[0].matchType,'contains');
+        assert.deepEqual(invalidImport.results[0].ingestSources,['realtime','latest-poll']);
         check(await req('/api/admin/rules/' + created, 'PATCH', { targetIds: [first], template: 'updated' }), 200);
         const updated = check(await read(), 200).rules[0];
         assert.equal(updated.destinations.length, 1);
