@@ -4,7 +4,10 @@ const fs=require('node:fs'),Module=require('node:module'),crypto=require('node:c
 const approval=JSON.parse(fs.readFileSync(process.env.WG_HANDOFF_APPROVAL_FILE,'utf8'));
 const OriginalPool=pg.Pool;
 async function verify(options){
- const cfg=globalThis.__handoffRuntimeConfig;if(!cfg)throw new Error('missing runtime configuration');
+ // Worker threads inherit NODE_OPTIONS but do not load the Viewer entry.
+ // Their actual PG clients are still checked below; only the main Viewer
+ // constructs the shared Redis asset cache from this captured configuration.
+ const cfg=globalThis.__handoffRuntimeConfig;if(!cfg)return;
  let binding={enabled:false,runId:'',db:0};
  if(cfg.redisUrl){const redis=require('redis').createClient({url:cfg.redisUrl,socket:{connectTimeout:cfg.redisConnectTimeoutMs,reconnectStrategy:false}});redis.on('error',()=>{});
  try{await redis.connect();const info=await redis.sendCommand(['INFO','server']),detail=await redis.sendCommand(['CLIENT','INFO']);

@@ -115,7 +115,14 @@ for(const window of ['retire','writer'] as const)test('approved snapshots surviv
    assert.equal(JSON.parse((await raw.get(master+':retirement'))!).operation,state.operation);
   }else assert.equal(result.code,0,result.text);
   const response=await https(ctx.fixture,'GET','https://'+ctx.run(f.guarded,'port','nginx','8443')+'/api/admin/accounts',f.h);assert.equal(response.status,200);assert.equal(JSON.parse(response.text).accounts.find((a:any)=>a.accountId==='100').label,'approved-original');
-  assert.equal((await copy.query("select label from accounts where account_id='100'")).rows[0].label,'must-not-serve-copy');await f.relay.release();
+  assert.equal((await copy.query("select label from accounts where account_id='100'")).rows[0].label,'must-not-serve-copy');
+  if(window==='writer'){
+   await pg.query("insert into groups(account_id,group_id,name,updated_at) values('100','200','export',1)");await pg.query("insert into messages(account_id,group_id,message_id,message_time,content,raw_json,inserted_at,updated_at) values('100','200','1',1,'approved export fixture','{}',1,1)");
+   const base='https://'+ctx.run(f.guarded,'port','nginx','8443');const submitted=await https(ctx.fixture,'POST',base+'/api/admin/export/jobs/messages',{...f.h,'content-type':'application/json'},JSON.stringify({accountId:'100',groupId:'200',format:'csv',locale:'en'}));assert.equal(submitted.status,202);const id=JSON.parse(submitted.text).job.id;
+   await until(async()=>{const result=await https(ctx.fixture,'GET',base+'/api/admin/export/jobs/'+id,f.h);const job=JSON.parse(result.text).job;if(job.status==='failed')assert.fail('approved export worker failed: '+job.errorCode);return job.status==='ready'},'real TS export through approved pool');
+   const csv=await https(ctx.fixture,'GET',base+'/api/admin/export/jobs/'+id+'/download',f.h);assert.equal(csv.status,200);assert.match(csv.text,/approved export fixture/);
+  }
+  await f.relay.release();
   t.diagnostic(window+': approved original PG was used; copy unchanged; public HTTP original; mutable file did not redirect retirement or startup');
  }finally{await copy.end()}
 });
