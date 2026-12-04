@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/singleflight"
 	"io"
 	"log"
@@ -17,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"weibogroup/internal/workerconfig"
 )
 
 const maxAssetBytes = 200 * 1024 * 1024
@@ -29,6 +32,8 @@ type mediaReply struct {
 	body    []byte
 }
 type mediaProxy struct {
+	cache                      *redis.Client
+	cacheTimeout               time.Duration
 	emojiFlight                singleflight.Group
 	client                     *http.Client
 	fetchSlots, transcodeSlots chan struct{}
@@ -146,7 +151,9 @@ func (s *Server) proxyMedia(r *request) (any, error) {
 				return nil, apiError{413, "ASSET_TOO_LARGE", "Asset exceeds export size limit"}
 			}
 			if permanent && expiry.Valid {
-				_, _ = s.db.ExecContext(r.Context(), "update proxy_cache set expires_at=null where cache_key=$1", key)
+				if err := s.storeMedia(r.Context(), key, ct, data, nil); err != nil {
+					return nil, err
+				}
 			}
 			return mediaDownload(r, mediaReply{200, map[string]string{"content-type": ct, "cache-control": "private, max-age=3600"}, data}), nil
 		}
@@ -225,8 +232,7 @@ func (s *Server) proxyMedia(r *request) (any, error) {
 		if permanent {
 			expiry = nil
 		}
-		_, err = s.db.ExecContext(r.Context(), `insert into proxy_cache(cache_key,content_type,data,expires_at) values($1,$2,$3,$4) on conflict(cache_key) do update set content_type=excluded.content_type,data=excluded.data,expires_at=case when proxy_cache.expires_at is null then null else excluded.expires_at end`, key, ct, upstream.body, expiry)
-		if err != nil && r.Context().Err() != nil {
+		if err = s.storeMedia(r.Context(), key, ct, upstream.body, expiry); err != nil {
 			return nil, err
 		}
 	}
@@ -422,8 +428,56 @@ func (m *mediaProxy) startPruning(db *sql.DB) {
 	}()
 }
 func (m *mediaProxy) close() {
+	if m.cache != nil {
+		m.cache.Close()
+	}
 	if m.stopPrune != nil {
 		m.stopPrune()
 		<-m.pruneDone
 	}
+}
+
+func (m *mediaProxy) configureCache(cfg workerconfig.Application) error {
+	if cfg.RedisURL == "" {
+		return nil
+	}
+	opt, err := redis.ParseURL(cfg.RedisURL)
+	if err != nil {
+		return err
+	}
+	m.cacheTimeout = time.Duration(cfg.RedisConnectTimeoutMS * float64(time.Millisecond))
+	if m.cacheTimeout <= 0 {
+		m.cacheTimeout = time.Second
+	}
+	opt.ContextTimeoutEnabled = true
+	opt.DialTimeout = m.cacheTimeout
+	opt.MaxRetries = -1
+	m.cache = redis.NewClient(opt)
+	return nil
+}
+func (s *Server) storeMedia(ctx context.Context, key, ct string, data []byte, expiry any) error {
+	// Invalidate L1 before changing PG. A failed invalidation cannot publish a
+	// successful refresh whose legacy readers still receive the stale L1 value.
+	if s.media.cache != nil {
+		deadline, cancel := context.WithTimeout(ctx, s.media.cacheTimeout)
+		err := s.media.cache.Del(deadline, "proxy_cache:"+key).Err()
+		cancel()
+		if err != nil {
+			return apiError{503, "ASSET_CACHE_UNAVAILABLE", "Shared media cache is unavailable"}
+		}
+	}
+	var savedExpiry sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `insert into proxy_cache(cache_key,content_type,data,expires_at) values($1,$2,$3,$4) on conflict(cache_key) do update set content_type=excluded.content_type,data=excluded.data,expires_at=case when proxy_cache.expires_at is null then null else excluded.expires_at end returning expires_at`, key, ct, data, expiry).Scan(&savedExpiry)
+	if err != nil {
+		return err
+	}
+	if s.media.cache != nil {
+		deadline, cancel := context.WithTimeout(ctx, s.media.cacheTimeout)
+		defer cancel()
+		payload := jsonBytes(object{"ct": ct, "d": base64.StdEncoding.EncodeToString(data), "p": !savedExpiry.Valid})
+		if err := s.media.cache.Set(deadline, "proxy_cache:"+key, payload, time.Hour).Err(); err != nil {
+			return apiError{503, "ASSET_CACHE_UNAVAILABLE", "Shared media cache is unavailable"}
+		}
+	}
+	return nil
 }

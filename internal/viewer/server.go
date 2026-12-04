@@ -171,6 +171,9 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 			return nil, errors.New("shadow mode cannot fetch media")
 		}
 		s.media = newMediaProxy()
+		if err := s.media.configureCache(cfg); err != nil {
+			return nil, err
+		}
 		s.route("media", "GET", "/api/ui/assets/proxy", s.proxyMedia)
 		s.route("media", "GET", "/api/ui/assets/video", s.resolveVideo)
 		s.route("media", "GET", "/api/v1/messages/image", s.messageImage)
