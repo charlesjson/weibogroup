@@ -19,6 +19,7 @@ type handbackPlan struct {
 	legacy             containerState
 	guardCommand       []string
 	binaryDigest       string
+	retirementID       string
 }
 
 func (p *handbackPlan) close() {

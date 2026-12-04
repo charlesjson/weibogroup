@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+	"weibogroup/internal/viewer"
+	"weibogroup/internal/workerconfig"
 )
 
 const handoffDir = "/tmp/weibogroup-viewer-handoff"
@@ -30,16 +32,19 @@ const handoffQuery = `select jsonb_build_array(inet_server_addr()::text, inet_se
  where c.oid='viewer_account_purges'::regclass`
 
 type handoffReport struct {
-	Version       int             `json:"version"`
-	Instance      string          `json:"instance"`
-	Mode          string          `json:"mode"`
-	Phase         string          `json:"phase"`
-	Target        json.RawMessage `json:"target"`
-	Unsettled     int64           `json:"unsettled"`
-	SendUnsettled int64           `json:"sendUnsettled"`
+	Redis         *viewer.RedisBinding `json:"redis"`
+	Version       int                  `json:"version"`
+	Instance      string               `json:"instance"`
+	Mode          string               `json:"mode"`
+	Phase         string               `json:"phase"`
+	Target        json.RawMessage      `json:"target"`
+	Unsettled     int64                `json:"unsettled"`
+	SendUnsettled int64                `json:"sendUnsettled"`
 }
 
 type handoffState struct {
+	cfg      workerconfig.Application
+	redis    *viewer.RedisBinding
 	dir      string
 	pool     *sql.DB
 	instance string
@@ -51,6 +56,11 @@ func (s *handoffState) report(phase string) (handoffReport, error) {
 	r := handoffReport{Version: 1, Instance: s.instance, Mode: s.mode, Phase: phase}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	current, err := viewer.InspectRedisBinding(ctx, s.cfg)
+	if err != nil || s.redis == nil || *current != *s.redis {
+		return r, errors.New("original Redis binding is unavailable or changed; restore the protected native entry")
+	}
+	r.Redis = current
 	if err := s.pool.QueryRowContext(ctx, handoffQuery).Scan(&r.Target, &r.Unsettled); err != nil {
 		return r, errors.New("handoff database check failed (connection details withheld)")
 	}
@@ -71,7 +81,7 @@ func (s *handoffState) report(phase string) (handoffReport, error) {
 	return r, nil
 }
 
-func startHandoffState(dir, mode string, pool *sql.DB) (*handoffState, error) {
+func startHandoffState(dir, mode string, pool *sql.DB, cfg workerconfig.Application) (*handoffState, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, errors.New("cannot create private handoff directory")
 	}
@@ -89,7 +99,10 @@ func startHandoffState(dir, mode string, pool *sql.DB) (*handoffState, error) {
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, err
 	}
-	s := &handoffState{dir: dir, pool: pool, instance: hex.EncodeToString(nonce[:]), mode: mode}
+	probeCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	binding, _ := viewer.InspectRedisBinding(probeCtx, cfg)
+	stop()
+	s := &handoffState{cfg: cfg, redis: binding, dir: dir, pool: pool, instance: hex.EncodeToString(nonce[:]), mode: mode}
 	listener, err := net.Listen("unix", filepath.Join(dir, "control.sock"))
 	if err != nil {
 		return nil, errors.New("cannot open private handoff control socket")

@@ -827,8 +827,8 @@ test('both real entry probes reject wrong status, code, maintenance bodies and n
   // corrupts the published probe reply. The private writer must never start.
   const facade = join(ctx.dir, 'facade.cjs');
   writeFileSync(facade, `const fs=require('fs'),http=require('http'),{spawn,execFileSync}=require('child_process');
-    const check=process.argv.slice(2).find(x=>['-check-resources','-check-media-handoff','-retire-media-generation'].includes(x));
-    if(check){execFileSync('/app/bin/handback-viewer',['-config','/app/config/config.yaml','-docs','/app/dist/viewer-docs',check],{stdio:'inherit'});process.exit(0)}
+    const check=process.argv.slice(2).find(x=>['-check-resources','-check-media-handoff','-retire-media-generation','-redis-binding'].includes(x));
+    if(check){execFileSync('/app/bin/handback-viewer',['-config','/app/config/config.yaml','-docs','/app/dist/viewer-docs',...process.argv.slice(2)],{stdio:'inherit'});process.exit(0)}
     const cfg=JSON.parse(fs.readFileSync('/app/config/config.yaml'));cfg.webPort=8788;fs.writeFileSync('/tmp/facade.json',JSON.stringify(cfg));
     const p=spawn('/app/bin/handback-viewer',['-handback','-host','0.0.0.0','-config','/tmp/facade.json','-handoff-dir','/tmp/weibogroup-viewer-handoff','-legacy-url','http://viewer-rollback:8787'],{stdio:'inherit'});
     const counts={viewer:0,https:0};
@@ -1200,8 +1200,76 @@ test('formal handback fences a prior Go process delayed Redis publication before
   color=1;if(invalidation)url+='-first.png';relay.arm(parts=>invalidation?parts[0]?.toString().toUpperCase()==='EVAL'&&parts[1]?.toString().includes("redis.call('DEL'"):parts.some(part=>part.includes(Buffer.from(colors[1].toString('base64')))));
   const delayed=fetch(direct+path('100',true),{headers:h});await until(()=>relay.held,'old publication queued');assert.equal((await delayed).status,503);
   const prior=(await pg.query('select data from proxy_cache where cache_key=$1',['100:'+url])).rows[0];if(invalidation)assert.equal(prior,undefined);else assert.ok(prior.data.equals(colors[1]));
+  // Old writers cannot prove their in-memory Redis configuration. They must
+  // be drained/upgraded first, while their delayed Redis command remains held.
   ctx.fixture.env.WG_HANDBACK_BINARY=candidate;
-  const result=await handback(ctx,[transport]).done;record(t,'media generation handback',result);assert.equal(result.code,0,result.text);assert.match(result.text,/drained viewer .* wait=0 exit=0/);assert.match(result.text,/media handoff: retired generation=legacy:/);
+  const unsupported=await handback(ctx,[transport]).done;assert.notEqual(unsupported.code,0);assert.doesNotMatch(unsupported.text,/draining:/);
+  const oldWriter=ctx.run(native,'ps','-q','viewer');
+  await arun([...native,transport],'stop','--timeout','-1','nginx','viewer');assert.equal(inspect(oldWriter).State.ExitCode,0);
+  ctx.fixture.env.WG_HANDBACK_BINARY=candidate;
+  await arun([...native,transport],'up','-d','--pull','never','--no-build','--force-recreate','--wait','viewer','nginx');
+  const nativeID=ctx.run(native,'ps','-q','viewer'),nativeNginx=ctx.run(native,'ps','-q','nginx'),nativeTLS='https://'+ctx.run(native,'port','nginx','8443');
+  const bindingFiles:string[]=[];
+  if(process.env.WEIBO_HANDOFF_BINDING==='1'){
+   const otherService=join(ctx.dir,'redis-other.yaml');writeFileSync(otherService,'services:\n  redis-other:\n    image: redis:7.4-alpine\n');
+   await arun([...native,otherService],'up','-d','--pull','never','--no-build','redis-other');
+   const otherID=ctx.run([...native,otherService],'ps','-q','redis-other'),otherIP=inspect(otherID).NetworkSettings.Networks[ctx.project+'_default'].IPAddress;
+   const db1=createClient({url:redisURL+'/1'}),other=createClient({url:'redis://'+otherIP+':6379'});await db1.connect();await other.connect();
+   try {
+    for(const c of [db1,other]){await c.set('proxy_cache:100:'+url,'other business cache');await c.set('unrelated','keep')}
+    const nativeBefore=await raw.get('proxy_cache:100:'+url),masterKeys=(await raw.keys('proxy_cache_generation:*')).sort(),masters=await Promise.all(masterKeys.map(k=>raw.get(k)));
+    for(const [service,target,label] of [['viewer',relay.url+'/1','guard DB1'],['both',relay.url+'/1','guard and TS DB1, original DB0'],['viewer-rollback',relay.url+'/1','TS effective config DB1'],['viewer','redis://redis-other:6379','guard other instance DB0'],['viewer-rollback','redis://redis-other:6379','TS other instance DB0']] as const){
+     const configFile=join(fixtures,'wrong.json');writeFileSync(configFile,JSON.stringify({...cfg,redisUrl:target}));
+     const override=join(ctx.dir,'wrong.yaml');
+     writeFileSync(override,'services:\n'+(service==='both'?['viewer','viewer-rollback']:[service]).map(name=>'  '+name+':\n'+(name==='viewer'?'    volumes: '+JSON.stringify([configFile+':/app/config/config.yaml:ro'])+'\n':'    environment:\n      WEIBO_CHAT_CONFIG: /fixture/wrong.json\n')).join(''));
+     const refused=await handback(ctx,[transport,otherService,override]).done;record(t,label,refused);assert.notEqual(refused.code,0);assert.match(refused.text,/Redis instance or logical DB differs/);assert.doesNotMatch(refused.text,/draining:/);
+     assert.equal(ctx.run(native,'ps','-q','viewer'),nativeID);assert.equal(ctx.run(native,'ps','-q','nginx'),nativeNginx);assert.equal(inspect(nativeID).State.Running,true);
+     assert.equal((await https(ctx.fixture,'GET',nativeTLS+'/api/auth/me',h)).status,200);
+     assert.equal(await raw.get('proxy_cache:100:'+url),nativeBefore);assert.deepEqual(await Promise.all(masterKeys.map(k=>raw.get(k))),masters);
+     for(const c of [db1,other]){assert.equal(await c.get('proxy_cache:100:'+url),'other business cache');assert.equal(await c.get('unrelated'),'keep');assert.deepEqual(await c.keys('proxy_cache_generation:*'),[])}
+     const pgRow=(await pg.query('select data from proxy_cache where cache_key=$1',['100:'+url])).rows[0];if(invalidation)assert.equal(pgRow,undefined);else assert.ok(pgRow.data.equals(colors[1]));
+    }
+    const savedConfig=readFileSync(ctx.config);
+    try {writeFileSync(ctx.config,JSON.stringify({...cfg,redisUrl:relay.url+'/1'}));
+     const refused=await handback(ctx,[transport]).done;record(t,'disk changed after native startup',refused);assert.notEqual(refused.code,0);assert.match(refused.text,/Redis instance or logical DB differs/);assert.doesNotMatch(refused.text,/draining:/);assert.equal((await https(ctx.fixture,'GET',nativeTLS+'/api/auth/me',h)).status,200);
+    }finally{writeFileSync(ctx.config,savedConfig)}
+    // Change only the TS-selected config after the first proof and while an
+    // accepted native write holds draining open. The second proof must fail.
+    const lateConfig=join(fixtures,'late.json'),lateYaml=join(ctx.dir,'late.yaml');writeFileSync(lateConfig,JSON.stringify(cfg));writeFileSync(lateYaml,'services:\n  viewer-rollback:\n    environment:\n      WEIBO_CHAT_CONFIG: /fixture/late.json\n');
+    const locker=await pg.connect();await locker.query('begin');await locker.query("select account_id from accounts where account_id='100' for update");
+    const pending=request('http://'+ctx.run(native,'port','viewer','8787'),'/api/admin/accounts/100','PATCH',{label:'accepted before late Redis mismatch'},h);
+    let lateJob:HandbackJob|undefined;
+    try {await until(async()=>Boolean((await pg.query("select 1 from pg_stat_activity where datname=current_database() and wait_event_type='Lock' and application_name='weibogroup-viewer'")).rowCount),'native write blocked');
+     lateJob=handback(ctx,[transport,lateYaml]);await until(()=>lateJob!.text().includes('draining:'),'matching first binding proof',30000);writeFileSync(lateConfig,JSON.stringify({...cfg,redisUrl:relay.url+'/1'}));
+    }finally{await locker.query('rollback');locker.release()}
+    check(await pending,200);const lateResult=await lateJob!.done;record(t,'TS binding changed during drain',lateResult);assert.notEqual(lateResult.code,0);assert.match(lateResult.text,/Redis instance or logical DB differs/);noLegacy(ctx);assert.equal(inspect(nativeID).State.Running,false);
+    await arun([...native,transport],'up','-d','--pull','never','--no-build','--force-recreate','--wait','viewer','nginx');
+    assert.equal((await https(ctx.fixture,'GET','https://'+ctx.run(native,'port','nginx','8443')+'/api/auth/me',h)).status,200);
+    // Alias and explicit DB0 are equivalent; REDIS_URL is intentionally not a
+    // viewer config override in either actual loader.
+    const alias=join(fixtures,'alias.json');writeFileSync(alias,JSON.stringify({...cfg,redisUrl:'redis://redis:6379/0'}));
+    const aliasYaml=join(ctx.dir,'alias.yaml');writeFileSync(aliasYaml,'services:\n'+['viewer','viewer-rollback'].map(name=>'  '+name+':\n    volumes: '+JSON.stringify([alias+':/app/config/config.yaml:ro'])+'\n    environment:\n      REDIS_URL: redis://redis-other:6379/1\n').join(''));bindingFiles.push(otherService,aliasYaml);
+   }finally{await db1.quit();await other.quit()}
+  }
+  if(process.env.WEIBO_HANDOFF_BULK==='1'){
+   // Two existing real images plus 3199 synthetic archive entries = 3201.
+   await pg.query("insert into proxy_cache(cache_key,content_type,data,expires_at) select '100:bulk-'||lpad(i::text,5,'0'),'image/png',$1,null from generate_series(1,3199) i",[colors[0]]);
+   const bulkKeys=(await pg.query('select cache_key from proxy_cache order by cache_key')).rows.map(r=>r.cache_key);assert.equal(bulkKeys.length,3201);
+   for(const k of bulkKeys)await raw.set('proxy_cache:'+k,JSON.stringify({ct:'image/png',d:colors[0].toString('base64'),p:true}));
+   relay.setEvalDelay(12);let batches=0;
+   relay.rejectWhen(parts=>{if(parts[0]?.toString().toUpperCase()==='EVAL'&&parts[1]?.toString().includes('for i=3,#KEYS,2'))return ++batches===7;return false});
+   const failed=await handback(ctx,[transport]).done;record(t,'3201 partial retirement',failed);assert.notEqual(failed.code,0);noLegacy(ctx);
+   assert.equal(inspect(nativeID).State.Status,'exited');assert.equal(inspect(nativeNginx).State.Status,'exited');
+   const master=(await raw.keys('proxy_cache_generation:*')).find(k=>!k.endsWith(':retirement'))!;
+   const checkpoint=JSON.parse((await raw.get(master+':retirement'))!);assert.equal(checkpoint.complete,false);assert.equal(checkpoint.count,768);assert.equal(await raw.get(master),checkpoint.generation);
+   assert.equal(await raw.get(untouched),'other-app');relay.rejectWhen(()=>false);
+   // Keep the same 12ms delay. Normal handback resumes the stopped original;
+   // no native restart and no manual per-key repair or generation reset.
+   t.diagnostic('partial checkpoint count='+checkpoint.count+' generation='+checkpoint.generation+'; retry retains 12ms per EVAL');
+   (ctx as any).retirementCheckpoint={master,...checkpoint,bulkKeys,pgDigest:(await pg.query("select md5(string_agg(to_jsonb(t)::text,'' order by cache_key)) digest from proxy_cache t")).rows[0].digest};
+  }
+  const result=await handback(ctx,[transport,...bindingFiles]).done;record(t,'media generation handback',result);assert.equal(result.code,0,result.text);if(process.env.WEIBO_HANDOFF_BULK==='1')assert.match(result.text,/resuming: using original final drain proof/);else assert.match(result.text,/drained viewer .* wait=0 exit=0/);assert.match(result.text,/media handoff: retired generation=legacy:/);
+  if(process.env.WEIBO_HANDOFF_BULK==='1'){const saved=(ctx as any).retirementCheckpoint,done=JSON.parse((await raw.get(saved.master+':retirement'))!);assert.equal(done.generation,saved.generation);assert.equal(done.complete,true);assert.equal(done.count,3201);assert.equal((await pg.query("select md5(string_agg(to_jsonb(t)::text,'' order by cache_key)) digest from proxy_cache t")).rows[0].digest,saved.pgDigest);assert.equal(await raw.get(saved.master),done.legacy);for(const k of saved.bulkKeys)assert.equal(await raw.get('proxy_cache_fence:'+k),done.legacy);t.diagnostic('3201/3201 fences verified, same generation resumed and complete; PG rows unchanged')}
   const tls='https://'+ctx.run(guarded,'port','nginx','8443');
   // Frozen TS is now the actual handler, through the official guard and HTTPS.
   // The binary-safe HTTP client uses the real published guard port; HTTPS is
@@ -1217,9 +1285,9 @@ test('formal handback fences a prior Go process delayed Redis publication before
   assert.equal(await raw.get(untouched),'other-app');assert.equal(await raw.get('unrelated:business'),'keep');
   const rejected=await https(ctx.fixture,'POST',tls+'/api/ui/accounts/100/groups/200/messages',{...h,'content-type':'application/json','Idempotency-Key':'first-legacy'},JSON.stringify({content:'must not dispatch'}));assert.equal(rejected.status,503);assert.equal(JSON.parse(rejected.text).code,'LEGACY_KEYED_SEND_UNAVAILABLE');assert.equal(calls,4);
   assert.equal((await https(ctx.fixture,'GET',tls+'/api/auth/me',h)).status,200);
-  const generations=await raw.keys('proxy_cache_generation:*');assert.equal(generations.length,1);await raw.del(generations[0]);
+  const generations=(await raw.keys('proxy_cache_generation:*')).filter(k=>!k.endsWith(':retirement'));assert.equal(generations.length,1);await raw.del(generations[0]);
   const blocked=await fetch(legacy+path('100',true),{headers:h});assert.equal(blocked.status,503);assert.equal((await blocked.json()).code,'MEDIA_HANDOFF_UNCONFIRMED');assert.equal(calls,4);
-  const rerun=await handback(ctx,[transport]).done;record(t,'duplicate media handback',rerun);assert.equal(rerun.code,0,rerun.text);
+  const rerun=await handback(ctx,[transport,...bindingFiles]).done;record(t,'duplicate media handback',rerun);assert.equal(rerun.code,0,rerun.text);
   const firstGeneration=result.text.match(/retired generation=(legacy:[a-f0-9-]+)/)![1],secondGeneration=rerun.text.match(/retired generation=(legacy:[a-f0-9-]+)/)![1];assert.notEqual(firstGeneration,secondGeneration);
   // Recovery drains the private TS writer before selecting native groups.
   await arun(guarded,'stop','--timeout','-1','nginx','viewer','viewer-rollback');

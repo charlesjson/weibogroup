@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -35,6 +36,8 @@ func run(ctx context.Context) error {
 	docs := flag.String("docs", "dist/viewer-docs", "built OpenAPI and Swagger UI directory")
 	handoff := flag.Bool("handoff", false, "perform the checked Compose handback (docker/handback.sh)")
 	stateDir := flag.String("handoff-dir", "", "private local handoff control and final drain report directory")
+	redisBinding := flag.Bool("redis-binding", false, "report effective Redis instance and logical DB without writes")
+	retirementID := flag.String("media-retirement-id", "", "stable handoff operation identity for resumable retirement")
 	checkMedia := flag.Bool("check-media-handoff", false, "check shared media cache handoff resources")
 	retireMedia := flag.Bool("retire-media-generation", false, "retire drained media writers before releasing legacy refreshes")
 	checkResources := flag.Bool("check-resources", false, "validate candidate request resources without opening a listener")
@@ -59,10 +62,19 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if *checkMedia || *retireMedia {
-		bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
+	if *redisBinding {
+		bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		return viewer.CheckMediaHandoff(bounded, cfg, *checkMedia)
+		binding, err := viewer.InspectRedisBinding(bounded, cfg)
+		if err != nil {
+			return err
+		}
+		data, _ := json.Marshal(binding)
+		fmt.Println("REDIS_BINDING=" + string(data))
+		return nil
+	}
+	if *checkMedia || *retireMedia {
+		return viewer.CheckMediaHandoff(ctx, cfg, *checkMedia, *retirementID)
 	}
 	var pool *sql.DB
 	if *shadow {
@@ -118,7 +130,7 @@ func run(ctx context.Context) error {
 			}
 			mode = "guard"
 		}
-		handoffState, err = startHandoffState(*stateDir, mode, pool)
+		handoffState, err = startHandoffState(*stateDir, mode, pool, cfg)
 		if err != nil {
 			return err
 		}

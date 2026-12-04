@@ -32,7 +32,8 @@ pg.Pool = class {
       const result = await client.query(process.env.WG_HANDOFF_QUERY);
       await client.query('rollback');
       await client.end();
-      console.log('HANDBACK_TARGET=' + JSON.stringify({ ...result.rows[0], resources }));
+      const redis=await redisBinding(globalThis.__handoffConfig);
+      console.log('HANDBACK_TARGET=' + JSON.stringify({ ...result.rows[0], resources,redis }));
       originalExit(0);
     })().catch(fail);
     // Stop the original startup before it receives a pool or starts migrations.
@@ -40,5 +41,24 @@ pg.Pool = class {
   }
 };
 setTimeout(fail, 12000).unref();
-try { require(process.cwd() + '/dist/app/viewer.js'); }
+async function redisBinding(config) {
+ if(!config)throw new Error('missing actual config');
+ if(!config.redisUrl)return {enabled:false,runId:'',db:0};
+ const client=require('redis').createClient({url:config.redisUrl,socket:{connectTimeout:config.redisConnectTimeoutMs,reconnectStrategy:false}});client.on('error',()=>{});
+ try {await client.connect();const info=await client.sendCommand(['INFO','server']),detail=await client.sendCommand(['CLIENT','INFO']);
+ const runId=/^run_id:([a-f0-9]{40})\r?$/m.exec(info)?.[1],db=/(?:^| )db=(\d+)(?: |$)/.exec(detail)?.[1];
+ if(!runId||db===undefined)throw new Error('unverifiable Redis binding');return {enabled:true,runId,db:Number(db)};
+ }finally{client.destroy()}
+}
+try {
+ const fs=require('node:fs'),Module=require('node:module'),file=process.cwd()+'/dist/app/viewer.js';
+ const source=fs.readFileSync(file,'utf8'),hash=require('node:crypto').createHash('sha256').update(source).digest('hex');
+ if(hash!=='4eef8a3017a37df2493900597f8349e94bc173ff383d1970ec8a849765119360')fail();
+ const marker='startViewer().catch((error) => {';
+ if(source.split(marker).length!==2)fail();
+ // Capture the actual frozen loader result; no second parser or guessed env
+ // precedence. The original Pool interception still prevents all migrations.
+ const instrumented=source.replace(marker,`const originalHandoffLoader=loadConfig;loadConfig=(...args)=>{const cfg=originalHandoffLoader(...args);globalThis.__handoffConfig=cfg;return cfg};`+marker);
+ const loaded=new Module(file,module);loaded.filename=file;loaded.paths=Module._nodeModulePaths(process.cwd()+'/dist/app');loaded._compile(instrumented,file);
+}
 catch (error) { if (!checking || error.message !== marker) fail(); }

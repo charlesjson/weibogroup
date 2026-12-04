@@ -126,14 +126,15 @@ func targetDifference(a, b json.RawMessage) string {
 	return strings.Join(differences, ", ")
 }
 
-func legacyTarget() (json.RawMessage, error) {
+func legacyTarget() (json.RawMessage, *viewer.RedisBinding, error) {
 	data, err := composeOutput("run", "--rm", "--no-deps", "-T", "-e", "WG_HANDOFF_QUERY="+handoffQuery,
 		"--entrypoint", "node", "viewer-rollback", "-e", legacyTargetScript)
 	if err == nil {
 		for _, line := range strings.Split(string(data), "\n") {
 			if strings.HasPrefix(line, "HANDBACK_TARGET=") {
 				var result struct {
-					Target    json.RawMessage `json:"target"`
+					Target    json.RawMessage      `json:"target"`
+					Redis     *viewer.RedisBinding `json:"redis"`
 					Resources struct {
 						UID            *int   `json:"uid"`
 						Analysis       bool   `json:"analysisEnabled"`
@@ -142,12 +143,12 @@ func legacyTarget() (json.RawMessage, error) {
 				}
 				if json.Unmarshal([]byte(strings.TrimPrefix(line, "HANDBACK_TARGET=")), &result) == nil && len(result.Target) != 0 && result.Resources.UID != nil {
 					fmt.Printf("released resources: uid=%d analysis=%t protocol_sha256=%s\n", *result.Resources.UID, result.Resources.Analysis, result.Resources.ProtocolSHA256)
-					return result.Target, nil
+					return result.Target, result.Redis, nil
 				}
 			}
 		}
 	}
-	return nil, errors.New("released writer resources or database target cannot be verified; no writer was started")
+	return nil, nil, errors.New("released writer resources or database target cannot be verified; no writer was started")
 }
 
 func stopAndWait(service, id, signal string, before containerState) error {
@@ -271,17 +272,30 @@ func composeHandback() (result error) {
 		return errors.New("the original nginx container is required")
 	}
 	viewerBefore, err := inspectContainer(viewerID)
-	if err != nil || !viewerBefore.State.Running {
+	if err != nil {
+		return err
+	}
+	resuming := !viewerBefore.State.Running
+	if resuming && (viewerBefore.State.Status != "exited" || viewerBefore.State.ExitCode != 0 || viewerBefore.State.OOMKilled) {
 		return errors.New("restore the protected native Viewer before retrying handback")
 	}
 	nginxBefore, err := inspectContainer(nginxID)
 	if err != nil {
 		return err
 	}
-	if _, err := dockerOutput("cp", os.Getenv("WG_HANDBACK_BINARY"), viewerID+":"+handoffDir+"/client"); err != nil {
-		return errors.New("native handoff control is unavailable; upgrade the native Viewer before handback")
+	var initial handoffReport
+	if resuming {
+		if nginxBefore.State.Running || nginxBefore.State.ExitCode != 0 {
+			return errors.New("resumable handoff requires both original entries stopped cleanly")
+		}
+		initial, err = finalReport(viewerID)
+		fmt.Println("resuming: using original final drain proof")
+	} else {
+		if _, err = dockerOutput("cp", os.Getenv("WG_HANDBACK_BINARY"), viewerID+":"+handoffDir+"/client"); err != nil {
+			return errors.New("native handoff control unavailable")
+		}
+		initial, err = liveReport(viewerID)
 	}
-	initial, err := liveReport(viewerID)
 	if err != nil {
 		return err
 	}
@@ -303,7 +317,7 @@ func composeHandback() (result error) {
 			return errors.New("a legacy writer is already active beside the native Viewer")
 		}
 	}
-	target, err := legacyTarget()
+	target, legacyRedis, err := legacyTarget()
 	if err != nil {
 		return err
 	}
@@ -311,6 +325,9 @@ func composeHandback() (result error) {
 		return errors.New("released writer database/role/search_path/table identity differs from native Viewer: " + targetDifference(initial.Target, target))
 	}
 	if err := plan.checkGuardResources(); err != nil {
+		return err
+	}
+	if err := plan.checkRedisBinding(initial.Redis, legacyRedis); err != nil {
 		return err
 	}
 	if err := plan.mediaHandoff(true); err != nil {
@@ -321,31 +338,38 @@ func composeHandback() (result error) {
 	// Fire both stops before waiting for either. nginx receives QUIT, not TERM;
 	// Docker has no force-kill deadline, and disables automatic restart for the
 	// manual stop. The Go listener closes while existing handlers keep running.
-	fmt.Println("draining: stop admission on both published entries")
-	nginxDone, viewerDone := make(chan error, 1), make(chan error, 1)
-	go func() { nginxDone <- stopAndWait("nginx", nginxID, "SIGQUIT", nginxBefore) }()
-	go func() { viewerDone <- stopAndWait("viewer", viewerID, "SIGTERM", viewerBefore) }()
-	nginxErr, viewerErr := <-nginxDone, <-viewerDone
-	if nginxErr != nil {
-		return nginxErr
-	}
-	if viewerErr != nil {
-		return viewerErr
-	}
-	if rollbackID != "" && initial.Mode == "guard" {
-		before, err := inspectContainer(rollbackID)
-		if err != nil {
-			return err
+	if !resuming {
+		fmt.Println("draining: stop admission on both published entries")
+		nginxDone, viewerDone := make(chan error, 1), make(chan error, 1)
+		go func() { nginxDone <- stopAndWait("nginx", nginxID, "SIGQUIT", nginxBefore) }()
+		go func() { viewerDone <- stopAndWait("viewer", viewerID, "SIGTERM", viewerBefore) }()
+		nginxErr, viewerErr := <-nginxDone, <-viewerDone
+		if nginxErr != nil {
+			return nginxErr
 		}
-		if err := stopAndWait("viewer-rollback", rollbackID, "SIGTERM", before); err != nil {
-			return err
+		if viewerErr != nil {
+			return viewerErr
+		}
+		if rollbackID != "" && initial.Mode == "guard" {
+			before, err := inspectContainer(rollbackID)
+			if err != nil {
+				return err
+			}
+			if err := stopAndWait("viewer-rollback", rollbackID, "SIGTERM", before); err != nil {
+				return err
+			}
+		}
+	} else if rollbackID != "" {
+		old, e := inspectContainer(rollbackID)
+		if e != nil || old.State.Running || old.State.ExitCode != 0 {
+			return errors.New("legacy writer is not drained")
 		}
 	}
 	final, err := finalReport(viewerID)
 	if err != nil {
 		return err
 	}
-	if final.Instance != initial.Instance || final.Mode != initial.Mode || !sameTarget(initial.Target, final.Target) {
+	if final.Redis == nil || initial.Redis == nil || *final.Redis != *initial.Redis || final.Instance != initial.Instance || final.Mode != initial.Mode || !sameTarget(initial.Target, final.Target) {
 		return errors.New("final drain proof does not belong to the checked original writer")
 	}
 	fmt.Printf("final: unsettled=%d\n", final.Unsettled)
@@ -354,7 +378,7 @@ func composeHandback() (result error) {
 	}
 	// Re-run the released loader check after draining too; file or environment
 	// changes during draining must not silently select another database/schema.
-	target, err = legacyTarget()
+	target, legacyRedis, err = legacyTarget()
 	if err != nil {
 		return err
 	}
@@ -370,6 +394,10 @@ func composeHandback() (result error) {
 	if err := plan.checkGuardResources(); err != nil {
 		return err
 	}
+	if err := plan.checkRedisBinding(final.Redis, legacyRedis); err != nil {
+		return err
+	}
+	plan.retirementID = initial.Instance
 	if err := plan.mediaHandoff(false); err != nil {
 		return err
 	}
@@ -412,7 +440,7 @@ func composeHandback() (result error) {
 			var state handoffReport
 			state, err = liveReport(guardID)
 			if err == nil {
-				if state.Mode != "guard" || !sameTarget(final.Target, state.Target) || state.Unsettled != 0 {
+				if state.Redis == nil || final.Redis == nil || *state.Redis != *final.Redis || state.Mode != "guard" || !sameTarget(final.Target, state.Target) || state.Unsettled != 0 {
 					return errors.New("candidate is not the guard for the checked native target")
 				}
 				break
@@ -442,6 +470,13 @@ func composeHandback() (result error) {
 		return fmt.Errorf("HTTPS entry: %w", err)
 	}
 	fmt.Println("HTTPS entry: HTTP 503 ACCOUNT_PURGE_UNAVAILABLE")
+	_, legacyRedis, err = legacyTarget()
+	if err != nil {
+		return err
+	}
+	if err := plan.checkRedisBinding(final.Redis, legacyRedis); err != nil {
+		return err
+	}
 	if _, err := composeOutput("up", "-d", "--pull", "never", "--no-build", "--no-deps", "--wait", "viewer-rollback"); err != nil {
 		return errors.New("private released writer startup failed")
 	}
@@ -508,10 +543,31 @@ func (p *handbackPlan) mediaHandoff(checkOnly bool) error {
 		flag = "-check-media-handoff"
 	}
 	args := append([]string{"run", "--rm", "--no-deps", "-T", "viewer-handoff-check"}, p.guardCommand...)
-	out, err := composeOutput(append(args, flag)...)
+	out, err := composeOutput(append(args, flag, "-media-retirement-id", p.retirementID)...)
 	if err != nil {
 		return errors.New("media cache handoff not confirmed; keep legacy refresh closed")
 	}
 	fmt.Println(string(out))
 	return nil
+}
+
+func (p *handbackPlan) checkRedisBinding(original, released *viewer.RedisBinding) error {
+	if original == nil || released == nil {
+		return errors.New("original or released Redis binding unavailable; upgrade the protected native writer before handback")
+	}
+	args := append([]string{"run", "--rm", "--no-deps", "-T", "viewer-handoff-check"}, p.guardCommand...)
+	out, err := composeOutput(append(args, "-redis-binding")...)
+	if err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			var candidate viewer.RedisBinding
+			if strings.HasPrefix(line, "REDIS_BINDING=") && json.Unmarshal([]byte(strings.TrimPrefix(line, "REDIS_BINDING=")), &candidate) == nil {
+				if candidate != *original || candidate != *released {
+					return errors.New("Redis instance or logical DB differs between original, candidate guard and released writer")
+				}
+				fmt.Printf("Redis binding: original=guard=released enabled=%t run_id=%s db=%d\n", candidate.Enabled, candidate.RunID, candidate.DB)
+				return nil
+			}
+		}
+	}
+	return errors.New("candidate Redis binding cannot be verified")
 }

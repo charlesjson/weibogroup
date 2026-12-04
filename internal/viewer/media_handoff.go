@@ -3,6 +3,7 @@ package viewer
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -24,16 +25,34 @@ func mediaScope(ctx context.Context, db *sql.DB) (string, error) {
 
 const openMediaGeneration = `
 local current=redis.call('GET',KEYS[1])
-if not current or string.sub(current,1,7)=='legacy:' then
+if not current or string.sub(current,1,7)=='legacy:' or string.sub(current,1,9)=='retiring:' then
  current=ARGV[1];redis.call('SET',KEYS[1],current)
 end
 return current`
-const retireMediaGeneration = `
-if redis.call('GET',KEYS[1]) ~= ARGV[1] then return 0 end
-redis.call('SET',KEYS[1],ARGV[2]);return 1`
-const sealLegacyMediaKey = `
-if redis.call('GET',KEYS[1]) ~= ARGV[1] then return 0 end
-redis.call('SET',KEYS[2],ARGV[1]);redis.call('DEL',KEYS[3]);return 1`
+const beginMediaRetirement = `
+local raw=redis.call('GET',KEYS[2])
+if raw then
+ local prior=cjson.decode(raw)
+ if prior.operation==ARGV[1] and (redis.call('GET',KEYS[1])==prior.generation or (prior.complete and redis.call('GET',KEYS[1])==prior.legacy)) then return raw end
+end
+local state=cjson.encode({operation=ARGV[1],generation=ARGV[2],legacy=ARGV[3],cursor=cjson.null,count=0,complete=false})
+redis.call('SET',KEYS[1],ARGV[2]);redis.call('SET',KEYS[2],state);return state`
+const sealMediaBatch = `
+if redis.call('GET',KEYS[1])~=ARGV[1] or redis.call('GET',KEYS[2])~=ARGV[2] then return 0 end
+for i=3,#KEYS,2 do redis.call('SET',KEYS[i],ARGV[3]);redis.call('DEL',KEYS[i+1]) end
+redis.call('SET',KEYS[2],ARGV[4]);return 1`
+const finishMediaRetirement = `
+if redis.call('GET',KEYS[1])~=ARGV[1] or redis.call('GET',KEYS[2])~=ARGV[2] then return 0 end
+redis.call('SET',KEYS[1],ARGV[3]);redis.call('SET',KEYS[2],ARGV[4]);return 1`
+
+type mediaRetirement struct {
+	Operation  string  `json:"operation"`
+	Generation string  `json:"generation"`
+	Legacy     string  `json:"legacy"`
+	Cursor     *string `json:"cursor"`
+	Count      int     `json:"count"`
+	Complete   bool    `json:"complete"`
+}
 
 // A separate one-connection pool holds the process lease without consuming the
 // application pool. Handoff takes the exclusive counterpart after HTTP drain.
@@ -73,7 +92,9 @@ func (m *mediaProxy) joinGeneration(cfg workerconfig.Application) error {
 // Called by the candidate container before admission stops (checkOnly), and
 // again after all original HTTP writers have drained (exclusive retirement).
 // It never applies a migration or starts a listener/provider request.
-func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkOnly bool) error {
+func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkOnly bool, operation string) error {
+	control, stopControl := context.WithTimeout(ctx, 10*time.Second)
+	defer stopControl()
 	if cfg.RedisURL == "" {
 		fmt.Println("media handoff: Redis disabled")
 		return nil
@@ -89,14 +110,14 @@ func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkO
 		return err
 	}
 	defer m.cache.Close()
-	key, err := mediaScope(ctx, db)
+	key, err := mediaScope(control, db)
 	if err != nil {
 		return errors.New("media handoff database scope unavailable")
 	}
-	if err = m.cache.Ping(ctx).Err(); err != nil {
+	if err = m.cache.Ping(control).Err(); err != nil {
 		return errors.New("media handoff Redis unavailable")
 	}
-	policy, err := m.cache.ConfigGet(ctx, "maxmemory-policy").Result()
+	policy, err := m.cache.ConfigGet(control, "maxmemory-policy").Result()
 	if err != nil || policy["maxmemory-policy"] != "noeviction" {
 		return errors.New("media handoff requires verified Redis noeviction policy")
 	}
@@ -104,63 +125,83 @@ func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkO
 		fmt.Println("media handoff: scope verified " + key)
 		return nil
 	}
+	lease, err := db.Conn(control)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
 	var acquired bool
-	if err = db.QueryRowContext(ctx, `select pg_try_advisory_lock(`+mediaGenerationLock+`)`).Scan(&acquired); err != nil || !acquired {
+	if err = lease.QueryRowContext(control, `select pg_try_advisory_lock(`+mediaGenerationLock+`)`).Scan(&acquired); err != nil || !acquired {
 		return errors.New("media writers are still active; legacy refresh must remain closed")
 	}
-	// UUIDs are never reconstructed from PG snapshots or a counter. A retried
-	// retirement cannot resurrect a prior generation, even after a lost reply.
-	current, err := m.cache.Get(ctx, key).Result()
-	if err != nil && !errors.Is(err, redis.Nil) {
-		return errors.New("media generation unavailable")
+	if operation == "" {
+		operation = uuid.NewString()
 	}
-	if current == "" {
-		current = "native:" + uuid.NewString()
-		if err = m.cache.SetNX(ctx, key, current, 0).Err(); err != nil {
-			return err
-		}
-		current, err = m.cache.Get(ctx, key).Result()
+	nonce := uuid.NewString()
+	checkpoint := key + ":retirement"
+	step, cancel := context.WithTimeout(ctx, 10*time.Second)
+	raw, err := m.cache.Eval(step, beginMediaRetirement, []string{key, checkpoint}, operation, "retiring:"+nonce, "legacy:"+nonce).Text()
+	cancel()
+	if err != nil {
+		return errors.New("media retirement checkpoint unavailable")
+	}
+	var state mediaRetirement
+	if json.Unmarshal([]byte(raw), &state) != nil {
+		return errors.New("invalid media retirement checkpoint")
+	}
+	// One bounded SQL page and one atomic Redis batch per step. The checkpoint
+	// advances with its fences, so a lost response replays no destructive work.
+	for !state.Complete {
+		step, cancel = context.WithTimeout(ctx, 10*time.Second)
+		rows, err := lease.QueryContext(step, `select cache_key from proxy_cache where ($1::text is null or cache_key>$1) order by cache_key limit 128`, state.Cursor)
 		if err != nil {
-			return err
+			cancel()
+			return errors.New("media retirement page unavailable")
 		}
-	}
-	generation := "legacy:" + uuid.NewString()
-	accepted, err := m.cache.Eval(ctx, retireMediaGeneration, []string{key}, current, generation).Int()
-	if err != nil || accepted != 1 {
-		return errors.New("media generation retirement not confirmed")
-	}
-	// Legacy keys are globally account-qualified. Enumerate only this archive's
-	// exact PG keys. Unknown first-write keys are sealed by the guarded request
-	// before TS can fill them; scanning account prefixes could touch another app.
-	keys := map[string]bool{}
-	rows, err := db.QueryContext(ctx, `select cache_key from proxy_cache`)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var k string
-		if err = rows.Scan(&k); err != nil {
-			rows.Close()
-			return err
+		keys := []string{key, checkpoint}
+		last := ""
+		count := 0
+		size := 0
+		for rows.Next() {
+			var cacheKey string
+			if err = rows.Scan(&cacheKey); err != nil {
+				break
+			}
+			keys = append(keys, "proxy_cache_fence:"+cacheKey, "proxy_cache:"+cacheKey)
+			last = cacheKey
+			count++
+			size += len(cacheKey) * 2
+			if size >= 256*1024 {
+				break
+			}
 		}
-		keys[k] = true
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	for k := range keys {
-		sealed, err := m.cache.Eval(ctx, sealLegacyMediaKey, []string{key, "proxy_cache_fence:" + k, "proxy_cache:" + k}, generation).Int()
-		if err != nil || sealed != 1 {
-			return errors.New("legacy media cache barrier not confirmed")
+		if err == nil {
+			err = rows.Err()
 		}
+		rows.Close()
+		if err != nil {
+			cancel()
+			return errors.New("media retirement page unreadable")
+		}
+		next := state
+		script := sealMediaBatch
+		if count == 0 {
+			next.Complete = true
+			script = finishMediaRetirement
+		} else {
+			next.Cursor = &last
+			next.Count += count
+		}
+		saved := string(jsonBytes(next))
+		applied, err := m.cache.Eval(step, script, keys, state.Generation, raw, state.Legacy, saved).Int()
+		cancel()
+		if err != nil || applied != 1 {
+			return errors.New("media retirement interrupted; retry the same stopped handoff to resume")
+		}
+		raw = saved
+		state = next
 	}
-	actual, err := m.cache.Get(ctx, key).Result()
-	if err != nil || actual != generation {
-		return errors.New("media generation changed during retirement")
-	}
-	fmt.Printf("media handoff: retired generation=%s sealed_keys=%d scope=%s\n", generation, len(keys), key)
+	fmt.Printf("media handoff: retired generation=%s sealed_keys=%d scope=%s operation=%s complete=true\n", state.Legacy, state.Count, key, state.Operation)
 	return nil
 }
 
