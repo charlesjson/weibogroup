@@ -92,12 +92,13 @@ export async function sendGroupMessage(
   accountId: string,
   groupId: string,
   content: string,
+  requestKey?: string,
 ): Promise<SendReceipt> {
   return fetchJson(
     `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages`,
     {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...(requestKey ? {'Idempotency-Key': requestKey} : {}) },
       body: JSON.stringify({ content }),
     },
   );
@@ -117,13 +118,14 @@ export async function sendGroupImage(
   groupId: string,
   image: Blob,
   fileName: string,
+  requestKey?: string,
 ): Promise<SendReceipt> {
   const base64: string = await blobToBase64(image);
   return fetchJson(
     `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/image`,
     {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...(requestKey ? {'Idempotency-Key': requestKey} : {}) },
       body: JSON.stringify({ image: base64, fileName }),
     },
   );
@@ -140,6 +142,7 @@ export async function sendGroupVideo(
   groupId: string,
   video: File,
   metadata: VideoMetadata,
+  requestKey?: string,
 ): Promise<SendReceipt> {
   const formData: FormData = new FormData();
   formData.append('width', String(metadata.width));
@@ -150,6 +153,7 @@ export async function sendGroupVideo(
     `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/video`,
     {
       method: 'POST',
+      headers: requestKey ? {'Idempotency-Key':requestKey} : undefined,
       body: formData,
     },
   );

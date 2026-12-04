@@ -1,0 +1,463 @@
+package viewer
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+func (s *Server) registerChatWrites() {
+	for _, prefix := range []string{"/api/ui", "/api/v1"} {
+		for _, suffix := range []string{"", "/image", "/video", "/{messageId}/recall"} {
+			s.route("chat-write", "POST", prefix+"/accounts/{accountId}/groups/{groupId}/messages"+suffix, s.chatWrite)
+		}
+	}
+}
+
+var requestKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+var chatWritePath = regexp.MustCompile(`^/api/(ui|v1)/accounts/[^/]+/groups/[^/]+/messages(?:/image|/video|/[^/]+/recall)?$`)
+
+// Released TS has no receipt protocol. A native retry may never fall through
+// to it after a route-group switch, even when the receipt is still uncertain.
+func (s *Server) guardSendReceipt(w http.ResponseWriter, r *http.Request) bool {
+	key := r.Header.Get("Idempotency-Key")
+	if r.Method != "POST" || key == "" || !chatWritePath.MatchString(r.URL.Path) {
+		return false
+	}
+	if s.db == nil {
+		send(w, 503, object{"code": "SEND_RECEIPT_UNAVAILABLE", "error": "Cannot check saved send receipt"})
+		return true
+	}
+	req := &request{Request: r, routeMethod: "POST", q: viewerQuery(r.URL), w: w}
+	_, err := s.authorize(req)
+	if err != nil {
+		ae := apiError{500, "INTERNAL_ERROR", "Internal server error"}
+		errors.As(err, &ae)
+		send(w, ae.status, object{"code": ae.code, "error": ae.message})
+		return true
+	}
+	var table sql.NullString
+	err = s.db.QueryRowContext(r.Context(), "select to_regclass('viewer_send_receipts')::text").Scan(&table)
+	if err == nil && !table.Valid {
+		return false
+	}
+	var exists bool
+	if err == nil {
+		err = s.db.QueryRowContext(r.Context(), "select exists(select 1 from viewer_send_receipts where owner_user_id=$1 and request_key=$2)", req.owner, key).Scan(&exists)
+	}
+	if err != nil {
+		send(w, 503, object{"code": "SEND_RECEIPT_UNAVAILABLE", "error": "Cannot check saved send receipt"})
+		return true
+	}
+	if !exists {
+		return false
+	}
+	send(w, 503, object{"code": "SEND_RECEIPT_REQUIRES_RECONCILIATION", "error": "This send was accepted by the previous writer; reconcile its saved receipt before sending again"})
+	return true
+}
+
+type chatUpload struct {
+	data                    []byte
+	name                    string
+	video                   bool
+	width, height, duration float64
+}
+
+func (s *Server) chatWrite(r *request) (any, error) {
+	a, g := r.PathValue("accountId"), r.PathValue("groupId")
+	var cookies string
+	var archived bool
+	err := s.db.QueryRowContext(r.Context(), `select coalesce(cookies_json,''),archived_at is not null from accounts where owner_user_id=$1 and account_id=$2`, r.owner, a).Scan(&cookies, &archived)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, accountMissing
+	}
+	if err != nil {
+		return nil, err
+	}
+	if archived {
+		return nil, errors.New("account is archived")
+	}
+	operation := "text"
+	var attachment *chatUpload
+	if strings.HasSuffix(r.URL.Path, "/image") {
+		operation = "image"
+		data, e := base64.StdEncoding.DecodeString(txt(r.body["image"]))
+		if e != nil {
+			data, e = base64.RawStdEncoding.DecodeString(strings.TrimRight(txt(r.body["image"]), "="))
+		}
+		if e != nil || len(data) == 0 {
+			return nil, apiError{400, "INVALID_IMAGE", "Image payload is empty or not valid base64"}
+		}
+		if len(data) > 25*1024*1024 {
+			return nil, apiError{413, "IMAGE_TOO_LARGE", "Image exceeds the 26214400 byte limit"}
+		}
+		attachment = &chatUpload{data: data, name: txt(r.body["fileName"])}
+	} else if strings.HasSuffix(r.URL.Path, "/video") {
+		operation = "video"
+		attachment, err = readChatVideo(r)
+		if err != nil {
+			return nil, err
+		}
+	} else if r.PathValue("messageId") != "" {
+		operation = "recall"
+	}
+	key := r.Header.Get("Idempotency-Key")
+	if key == "" {
+		key = uuid.NewString()
+	}
+	if !requestKeyPattern.MatchString(key) {
+		return nil, invalid("Idempotency-Key must contain 1 to 128 letters, digits, underscores or hyphens")
+	}
+	hashInput := []any{a, g, operation, r.body, r.PathValue("messageId")}
+	if attachment != nil {
+		hashInput = append(hashInput, attachment.name, digest(string(attachment.data)), attachment.width, attachment.height, attachment.duration)
+	}
+	hash := digest(string(jsonBytes(hashInput)))
+	// Admission is durable before any provider call. An in-progress receipt is
+	// never replayed, including after a crash or a lost result commit.
+	var inserted string
+	err = s.db.QueryRowContext(r.Context(), `insert into viewer_send_receipts(owner_user_id,request_key,account_id,group_id,request_hash,operation,state,created_at,updated_at) values($1,$2,$3,$4,$5,$6,'accepted',`+epoch+`,`+epoch+`) on conflict do nothing returning request_key`, r.owner, key, a, g, hash, operation).Scan(&inserted)
+	r.w.Header().Set("Idempotency-Key", key)
+	if errors.Is(err, sql.ErrNoRows) {
+		var previous, state string
+		var result []byte
+		var status sql.NullInt64
+		if err = s.db.QueryRowContext(r.Context(), `select request_hash,state,result,status_code from viewer_send_receipts where owner_user_id=$1 and request_key=$2`, r.owner, key).Scan(&previous, &state, &result, &status); err != nil {
+			return nil, err
+		}
+		if previous != hash {
+			return nil, apiError{409, "SEND_REQUEST_CONFLICT", "Idempotency key was already used for a different request"}
+		}
+		if state == "succeeded" || state == "failed" {
+			r.status = int(status.Int64)
+			return json.RawMessage(result), nil
+		}
+		return nil, apiError{503, "SEND_RESULT_UNKNOWN", "Send was accepted; reconcile the saved receipt before attempting another delivery"}
+	}
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	provider := &chatProvider{cookies: cookies, client: &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	var event object
+	event, err = provider.perform(ctx, a, g, operation, txt(r.body["content"]), r.PathValue("messageId"), attachment)
+	result := object{"ok": true, "event": event}
+	state, status := "succeeded", 200
+	if err != nil {
+		state, status = "unknown", 502
+		result = object{"code": "SEND_RESULT_UNKNOWN", "error": "Send result is unknown; reconcile the saved receipt before attempting another delivery"}
+	}
+	// Keep successful acceptance and the collector's refresh command together.
+	finish, cancelFinish := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelFinish()
+	commitErr := transaction(finish, s.db, func(tx *sql.Tx) error {
+		if _, e := tx.ExecContext(finish, `update viewer_send_receipts set state=$3,result=$4::jsonb,status_code=$5,updated_at=`+epoch+` where owner_user_id=$1 and request_key=$2`, r.owner, key, state, string(jsonBytes(result)), status); e != nil {
+			return e
+		}
+		if state == "succeeded" {
+			_, e := tx.ExecContext(finish, `insert into crawl_commands(account_id,group_id,kind,status,payload_json,expires_at,created_at,updated_at) select g.account_id,g.group_id,'sync-latest','pending','{"count":20}',`+epoch+`+30,`+epoch+`,`+epoch+` from groups g join accounts a using(account_id) where g.account_id=$1 and g.group_id=$2 and a.owner_user_id=$3 on conflict do nothing`, a, g, r.owner)
+			return e
+		}
+		return nil
+	})
+	if commitErr != nil {
+		return nil, apiError{503, "SEND_RESULT_UNKNOWN", "Send result could not be committed; reconcile before attempting another delivery"}
+	}
+	r.status = status
+	return result, nil
+}
+func readChatVideo(r *request) (*chatUpload, error) {
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+		return nil, apiError{400, "INVALID_CONTENT_TYPE", "Expected multipart/form-data"}
+	}
+	r.Body = http.MaxBytesReader(r.w, r.Body, 101*1024*1024)
+	reader, err := r.MultipartReader()
+	if err != nil {
+		return nil, apiError{400, "INVALID_CONTENT_TYPE", "Expected multipart/form-data"}
+	}
+	fields := map[string]string{}
+	var upload *chatUpload
+	parts := 0
+	for {
+		part, e := reader.NextPart()
+		if e == io.EOF {
+			break
+		}
+		if e != nil {
+			return nil, e
+		}
+		parts++
+		if parts > 4 {
+			return nil, apiError{413, "FST_PARTS_LIMIT", "reach parts limit"}
+		}
+		if part.FileName() == "" {
+			b, e := io.ReadAll(io.LimitReader(part, 1025))
+			part.Close()
+			if e != nil || len(b) > 1024 {
+				return nil, invalid("Video metadata field is too large")
+			}
+			fields[part.FormName()] = string(b)
+			continue
+		}
+		if upload != nil {
+			return nil, apiError{413, "FST_FILES_LIMIT", "reach files limit"}
+		}
+		if part.FormName() != "video" || part.Header.Get("Content-Type") != "video/mp4" || !strings.HasSuffix(strings.ToLower(part.FileName()), ".mp4") {
+			return nil, apiError{400, "INVALID_VIDEO", "Weibo chat only supports MP4 video files"}
+		}
+		data, e := io.ReadAll(io.LimitReader(part, 100*1024*1024+1))
+		part.Close()
+		if e != nil {
+			return nil, e
+		}
+		if len(data) > 100*1024*1024 {
+			return nil, apiError{413, "FST_REQ_FILE_TOO_LARGE", "request file too large"}
+		}
+		upload = &chatUpload{data: data, name: filepath.Base(part.FileName()), video: true}
+		upload.width, _ = strconv.ParseFloat(fields["width"], 64)
+		upload.height, _ = strconv.ParseFloat(fields["height"], 64)
+		upload.duration, _ = strconv.ParseFloat(fields["duration"], 64)
+	}
+	if upload == nil {
+		return nil, apiError{400, "NO_FILE", "No video file provided"}
+	}
+	if !(upload.width > 0 && upload.height > 0 && upload.duration > 0 && upload.duration < 300) {
+		// ffprobe reads a private seekable file, under the same bounded lifetime as
+		// ffmpeg; supplied metadata retains the released fast path.
+		dir, e := os.MkdirTemp("", "viewer-video-")
+		if e != nil {
+			return nil, e
+		}
+		defer os.RemoveAll(dir)
+		file := filepath.Join(dir, "video.mp4")
+		if e = os.WriteFile(file, upload.data, 0600); e != nil {
+			return nil, e
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration", "-of", "json", file)
+		out := &cappedOutput{limit: 64 * 1024, cancel: cancel}
+		cmd.Stdout = out
+		cmd.Stderr = io.Discard
+		cmd.WaitDelay = time.Second
+		if cmd.Run() != nil {
+			return nil, apiError{400, "INVALID_VIDEO_METADATA", "Could not read MP4 metadata"}
+		}
+		var info struct {
+			Streams []struct{ Width, Height float64 }
+			Format  struct{ Duration string }
+		}
+		if json.Unmarshal(out.Bytes(), &info) == nil && len(info.Streams) > 0 {
+			upload.width = info.Streams[0].Width
+			upload.height = info.Streams[0].Height
+			upload.duration, _ = strconv.ParseFloat(info.Format.Duration, 64)
+		}
+	}
+	if !(upload.width > 0 && upload.height > 0 && upload.duration > 0 && upload.duration < 300) {
+		return nil, apiError{400, "INVALID_VIDEO_METADATA", "Video metadata is invalid or duration is at least 5 minutes"}
+	}
+	return upload, nil
+}
+
+type chatProvider struct {
+	cookies string
+	client  *http.Client
+}
+
+func (p *chatProvider) call(ctx context.Context, target string, body io.Reader, contentType string, headers map[string]string) (any, error) {
+	u, err := url.Parse(target)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", target, body)
+	if err != nil {
+		return nil, err
+	}
+	cookie := mediaCookies(p.cookies, u)
+	if cookie == "" && u.Hostname() != "up.video.weibocdn.com" {
+		return nil, errors.New("missing saved cookies")
+	}
+	for k, v := range map[string]string{"Cookie": cookie, "Referer": "https://api.weibo.com/chat", "Origin": "https://api.weibo.com", "User-Agent": mediaUserAgent(), "Accept": "application/json, text/plain, */*", "Accept-Language": "zh-CN,zh;q=0.9", "Content-Type": contentType} {
+		if v != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024+1))
+	if err != nil || len(data) > 2*1024*1024 {
+		return nil, errors.New("invalid provider response")
+	}
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || decoder.Decode(&value) != nil {
+		return nil, errors.New("provider request failed")
+	}
+	if object, ok := value.(map[string]any); ok && (object["error"] != nil || object["error_code"] != nil) {
+		return nil, errors.New("provider rejected request")
+	}
+	return value, nil
+}
+func (p *chatProvider) form(ctx context.Context, target string, fields url.Values) (object, error) {
+	result, err := p.call(ctx, target, strings.NewReader(fields.Encode()), "application/x-www-form-urlencoded", nil)
+	value, _ := result.(map[string]any)
+	return value, err
+}
+func (p *chatProvider) perform(ctx context.Context, a, g, operation, content, mid string, upload *chatUpload) (object, error) {
+	event := object{"type": "group-updated", "accountId": a, "groupId": g, "source": "viewer-send"}
+	if operation == "recall" {
+		_, err := p.form(ctx, "https://api.weibo.com/webim/groupchat/recall.json", url.Values{"gid": {g}, "mid": {mid}, "source": {"209678993"}})
+		event["source"] = "viewer-recall"
+		return event, err
+	}
+	fid := ""
+	if upload != nil {
+		var err error
+		fid, err = p.upload(ctx, g, upload)
+		if err != nil {
+			return nil, err
+		}
+	}
+	handshake, err := p.call(ctx, "https://web.im.weibo.com/im/handshake", strings.NewReader(`[{"id":"1","version":"1.0","minimumVersion":"1.0","channel":"/meta/handshake","supportedConnectionTypes":["long-polling","callback-polling"],"advice":{"timeout":60000,"interval":0}}]`), "application/json;charset=UTF-8", nil)
+	if err != nil {
+		return nil, err
+	}
+	items, ok := handshake.([]any)
+	if !ok || len(items) == 0 {
+		return nil, errors.New("invalid handshake")
+	}
+	first, _ := items[0].(map[string]any)
+	if first["successful"] != true || txt(first["clientId"]) == "" {
+		return nil, errors.New("invalid handshake")
+	}
+	annotations := object{"webchat": 1, "clientid": first["clientId"]}
+	fields := url.Values{"setTimeout": {"50"}, "content": {content}, "id": {g}, "media_type": {"0"}, "is_encoded": {"0"}, "source": {"209678993"}}
+	if upload != nil {
+		fields.Del("setTimeout")
+		fields.Del("is_encoded")
+		fields.Set("fids", fid)
+		fields.Set("return_detail", "1")
+		fields.Set("content", "分享图片")
+		fields.Set("media_type", "1")
+		if upload.video {
+			fields.Set("content", "分享视频")
+			fields.Set("media_type", "10")
+			annotations["video_pic_fid"] = ""
+		}
+	}
+	fields.Set("annotations", string(jsonBytes(annotations)))
+	result, err := p.form(ctx, "https://api.weibo.com/webim/groupchat/send_message.json", fields)
+	if err != nil {
+		return nil, err
+	}
+	if result["mid"] != nil {
+		event["newestMessageId"] = fmt.Sprint(result["mid"])
+	}
+	return event, nil
+}
+func md5Hex(b []byte) string { sum := md5.Sum(b); return hex.EncodeToString(sum[:]) }
+func (p *chatProvider) upload(ctx context.Context, g string, u *chatUpload) (string, error) {
+	checksum := md5Hex(u.data)
+	fields := url.Values{"extprops": {string(jsonBytes(object{"uploadType": 3, "recipientId": g}))}, "length": {strconv.Itoa(len(u.data))}, "name": {u.name}, "type": {"dm_attachment_pic"}, "md5": {checksum}, "check": {checksum}, "source": {"209678993"}}
+	endpoint := "https://api.weibo.com/webim/fileplatform/init.json"
+	if u.video {
+		endpoint = "https://api.weibo.com/webim/2/multimedia/init.json"
+		fields.Set("type", "dm_attachment_video")
+		fields.Set("mediaprops", string(jsonBytes(object{"raw_md5": checksum, "video_type": "dm_video", "screenshot": 1, "width": u.width, "height": u.height, "duration": u.duration, "dm_video_props": object{"togid": g, "touid": 0, "gid": 0}})))
+	}
+	init, err := p.form(ctx, endpoint, fields)
+	if err != nil {
+		return "", err
+	}
+	token := txt(init["fileToken"])
+	if token == "" {
+		return "", errors.New("missing file token")
+	}
+	common := url.Values{"name": {u.name}, "chunk": {"0"}, "chunks": {"1"}, "source": {"209678993"}, "filelength": {""}, "filecheck": {""}, "filetoken": {token}, "startloc": {"0"}, "selectId": {g}, "percent": {""}}
+	if !u.video {
+		var buffer bytes.Buffer
+		writer := multipart.NewWriter(&buffer)
+		for k, v := range common {
+			if err = writer.WriteField(k, v[0]); err != nil {
+				return "", err
+			}
+		}
+		file, e := writer.CreateFormFile("file", u.name)
+		if e != nil {
+			return "", e
+		}
+		if _, e = file.Write(u.data); e != nil {
+			return "", e
+		}
+		writer.Close()
+		result, e := p.call(ctx, "https://api.weibo.com/webim/uploadx.json?source=209678993&is_chunk=1", &buffer, writer.FormDataContentType(), nil)
+		if e != nil {
+			return "", e
+		}
+		obj, _ := result.(map[string]any)
+		if obj["fid"] == nil {
+			return "", errors.New("missing fid")
+		}
+		return fmt.Sprint(obj["fid"]), nil
+	}
+	auth := txt(init["auth"])
+	piece, _ := strconv.Atoi(fmt.Sprint(init["pieceSplitLength"]))
+	if piece <= 0 {
+		piece, _ = strconv.Atoi(fmt.Sprint(init["length"]))
+		piece *= 1024
+	}
+	if auth == "" || piece <= 0 {
+		return "", errors.New("invalid video upload parameters")
+	}
+	chunks := (len(u.data) + piece - 1) / piece
+	fid := ""
+	for i := 0; i < chunks; i++ {
+		start := i * piece
+		data := u.data[start:min(len(u.data), start+piece)]
+		common.Set("chunk", strconv.Itoa(i))
+		common.Set("chunks", strconv.Itoa(chunks))
+		common.Set("startloc", strconv.Itoa(start))
+		common.Set("check", checksum)
+		common.Set("sectioncheck", md5Hex(data))
+		result, e := p.call(ctx, "https://up.video.weibocdn.com/2/multimedia/upload.json?"+common.Encode(), bytes.NewReader(data), "", map[string]string{"X-Up-Auth": auth})
+		if e != nil {
+			return "", e
+		}
+		obj, _ := result.(map[string]any)
+		if obj["fid"] != nil {
+			fid = fmt.Sprint(obj["fid"])
+		}
+	}
+	if fid == "" {
+		return "", errors.New("missing video fid")
+	}
+	return fid, nil
+}

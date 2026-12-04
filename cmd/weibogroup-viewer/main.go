@@ -85,6 +85,14 @@ func run(ctx context.Context) error {
 		}
 		defer db.SQL.Close()
 		pool = db.SQL
+	} else {
+		// The rollback guard reads native send receipts before forwarding a retry
+		// to the released writer. It never applies migrations in legacy mode.
+		pool, err = workerconfig.OpenDB(cfg.DatabaseURL, "viewer-handback")
+		if err != nil {
+			return err
+		}
+		defer pool.Close()
 	}
 	var handoffState *handoffState
 	if *stateDir != "" {
@@ -97,11 +105,6 @@ func run(ctx context.Context) error {
 				return errors.New("handoff requires -handback for legacy routes")
 			}
 			mode = "guard"
-			pool, err = workerconfig.OpenDB(cfg.DatabaseURL, "viewer-handoff")
-			if err != nil {
-				return err
-			}
-			defer pool.Close()
 		}
 		handoffState, err = startHandoffState(*stateDir, mode, pool)
 		if err != nil {

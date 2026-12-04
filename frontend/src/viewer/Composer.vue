@@ -44,11 +44,12 @@ const { value, sending, status, send }: ReturnType<typeof useComposer> = useComp
         : undefined;
     return outbox.send(
       { accountId, groupId, groupName: props.groupName, content: value.value, quote },
-      async () => {
+      async (requestKey) => {
         const result: Awaited<ReturnType<typeof sendGroupMessage>> = await sendGroupMessage(
           accountId,
           groupId,
           content,
+          requestKey,
         );
         if (props.accountId === accountId && props.groupId === groupId) {
           if (value.value === draft) {
@@ -396,7 +397,7 @@ async function sendPendingImage(): Promise<void> {
         fileName: image.fileName,
         kind: 'image',
       },
-      () => sendGroupImage(accountId, groupId, image.blob, image.fileName),
+      (requestKey) => sendGroupImage(accountId, groupId, image.blob, image.fileName, requestKey),
     );
     if (props.accountId !== accountId || props.groupId !== groupId) return;
     if (pendingImage.value === image) clearPendingImage();
@@ -564,7 +565,7 @@ async function sendPendingVideo(): Promise<void> {
         fileName: video.name,
         kind: 'video',
       },
-      () => sendGroupVideo(accountId, groupId, video, metadata),
+      (requestKey) => sendGroupVideo(accountId, groupId, video, metadata, requestKey),
     );
     if (props.accountId !== accountId || props.groupId !== groupId) return;
     if (pendingVideo.value === video) clearPendingVideo();

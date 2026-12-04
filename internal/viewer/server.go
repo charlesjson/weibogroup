@@ -72,14 +72,14 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 	}
 	for _, g := range strings.Split(groups, ",") {
 		switch g {
-		case "identity", "account-management", "read-state", "history-control", "realtime", "media", "health", "docs", "static", "directory", "history", "messages", "unread":
+		case "identity", "account-management", "read-state", "history-control", "chat-write", "realtime", "media", "health", "docs", "static", "directory", "history", "messages", "unread":
 			s.groups[g] = true
 		case "legacy":
 		default:
 			return nil, fmt.Errorf("unknown route group %q", g)
 		}
 	}
-	writes := s.groups["identity"] || s.groups["account-management"] || s.groups["read-state"] || s.groups["history-control"]
+	writes := s.groups["identity"] || s.groups["account-management"] || s.groups["read-state"] || s.groups["history-control"] || s.groups["chat-write"]
 	if shadow && writes {
 		return nil, errors.New("shadow mode requires read-only route groups")
 	}
@@ -146,6 +146,7 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 	s.route("history", "GET", "/api/ui/history/jobs/{id}", s.history)
 	s.registerManagement()
 	s.registerCollectionWrites()
+	s.registerChatWrites()
 	if s.groups["media"] {
 		if shadow {
 			return nil, errors.New("shadow mode cannot fetch media")
@@ -209,6 +210,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.fallback != nil {
+		if s.guardSendReceipt(w, r) {
+			return
+		}
 		s.fallback.ServeHTTP(w, r)
 		return
 	}

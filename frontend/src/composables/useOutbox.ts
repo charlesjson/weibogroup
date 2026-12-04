@@ -31,7 +31,7 @@ export function createOutbox(accountFor: (id: string) => Account | undefined) {
     if (url) URL.revokeObjectURL(url);
     urls.delete(message.messageId);
   }
-  async function send(draft: OutgoingDraft, request: () => Promise<SendReceipt>): Promise<void> {
+  async function send(draft: OutgoingDraft, request: (requestKey: string) => Promise<SendReceipt>): Promise<void> {
     const account: Account | undefined = accountFor(draft.accountId);
     const id: string = `local-${crypto.randomUUID()}`;
     const url: string | undefined = draft.file ? URL.createObjectURL(draft.file) : undefined;
@@ -69,7 +69,7 @@ export function createOutbox(accountFor: (id: string) => Account | undefined) {
         },
       };
       try {
-        const result: SendReceipt = await request();
+        const result: SendReceipt = await request(id);
         if (disposed) return;
         const mid: string | undefined = result.event?.newestMessageId;
         message.confirmedMessageId = mid && /^\d+$/.test(mid) ? mid : undefined;
