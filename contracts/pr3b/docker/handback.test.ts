@@ -1243,6 +1243,7 @@ test('formal handback fences a prior Go process delayed Redis publication before
      lateJob=handback(ctx,[transport,lateYaml]);await until(()=>lateJob!.text().includes('draining:'),'matching first binding proof',30000);writeFileSync(lateConfig,JSON.stringify({...cfg,redisUrl:relay.url+'/1'}));
     }finally{await locker.query('rollback');locker.release()}
     check(await pending,200);const lateResult=await lateJob!.done;record(t,'TS binding changed during drain',lateResult);assert.notEqual(lateResult.code,0);assert.match(lateResult.text,/Redis instance or logical DB differs/);noLegacy(ctx);assert.equal(inspect(nativeID).State.Running,false);
+    assert.deepEqual(await Promise.all(masterKeys.map(k=>raw.get(k))),masters);for(const c of [db1,other]){assert.equal(await c.get('proxy_cache:100:'+url),'other business cache');assert.equal(await c.get('unrelated'),'keep')}
     await arun([...native,transport],'up','-d','--pull','never','--no-build','--force-recreate','--wait','viewer','nginx');
     assert.equal((await https(ctx.fixture,'GET','https://'+ctx.run(native,'port','nginx','8443')+'/api/auth/me',h)).status,200);
     // Alias and explicit DB0 are equivalent; REDIS_URL is intentionally not a
