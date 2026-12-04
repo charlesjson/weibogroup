@@ -350,6 +350,7 @@ func composeHandback() (result error) {
 	if initial.Mode != "native" && initial.Mode != "guard" {
 		return errors.New("unprotected original writer")
 	}
+	probeOperation = initial.Instance
 	fmt.Printf("preflight: original container=%s image=%s mode=%s\n", viewerID, viewerBefore.Image, initial.Mode)
 	fmt.Printf("preflight: unsettled=%d\n", currentProof.Unsettled)
 	if currentProof.Unsettled != 0 {

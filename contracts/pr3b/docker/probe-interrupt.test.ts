@@ -24,10 +24,14 @@ test('interrupted private probes are collected, one-offs remain isolated and fai
  try{
   const lost=await handback(ctx).done;assert.notEqual(lost.code,0);own=readFileSync(nameFile,'utf8');assert.equal(inspect(own).State.Running,false);
   const image=inspect(own).Image;
+  const registry=join(ctx.fixture.env.WG_HANDBACK_STATE_DIR!,'probes'),owned=JSON.parse(readFileSync(join(registry,own+'.json'),'utf8'));
+  assert.equal(inspect(own).Config.Labels['org.weibogroup.handoff.probe.operation'],owned.operation);
+  const nativeID=ctx.run(native,'ps','-q','viewer'),proof=JSON.parse(execFileSync(real,['exec',nativeID,'/app/bin/native-viewer','-handoff-status','-handoff-dir','/tmp/weibogroup-viewer-handoff'],{encoding:'utf8'}));assert.equal(owned.operation,proof.instance);
+  const activeName='wg-target-'+randomUUID(),activeRecord={...owned,identity:activeName};writeFileSync(join(registry,activeName+'.json'),JSON.stringify(activeRecord),{mode:0o600});
   // Running one-off in this project and stopped one-off in another project are not writers or abandoned owned probes.
-  for(const [project,active] of [[ctx.project,true],[ctx.project+'-other',false]] as const){const args=['run','-d','--label','com.docker.compose.project='+project,'--label','com.docker.compose.service=viewer-rollback','--label','com.docker.compose.oneoff=True','--entrypoint','sh',image,'-c',active?'sleep 300':'exit 0'];extras.push(execFileSync(real,args,{encoding:'utf8'}).trim())}
+  for(const [project,active] of [[ctx.project,true],[ctx.project+'-other',false]] as const){const args=['run','-d',...(active?['--name',activeName,'--label','org.weibogroup.handoff.probe.scope='+owned.scope,'--label','org.weibogroup.handoff.probe.operation='+owned.operation,'--label','org.weibogroup.handoff.probe.identity='+activeName]:[]),'--label','com.docker.compose.project='+project,'--label','com.docker.compose.service=viewer-rollback','--label','com.docker.compose.oneoff=True','--entrypoint','sh',image,'-c',active?'sleep 300':'exit 0'];extras.push(execFileSync(real,args,{encoding:'utf8'}).trim())}
   const retry=await handback(ctx).done;record(t,'normal retry after killed probe transfer',retry);assert.equal(retry.code,0,retry.text);
-  assert.notEqual(spawnSync(real,['inspect',own],{stdio:'ignore'}).status,0);assert.equal(inspect(extras[0]!).State.Running,true);assert.equal(inspect(extras[1]!).Config.Labels['com.docker.compose.project'],ctx.project+'-other');
+  assert.notEqual(spawnSync(real,['inspect',own],{stdio:'ignore'}).status,0);assert.equal(inspect(extras[0]!).State.Running,true);assert.ok(existsSync(join(registry,activeName+'.json')));assert.equal(inspect(extras[1]!).Config.Labels['com.docker.compose.project'],ctx.project+'-other');
   const services=['viewer','nginx','viewer-rollback'];
   const ids=services.map(s=>execFileSync(real,['ps','-aq','--filter','label=com.docker.compose.project='+ctx.project,'--filter','label=com.docker.compose.service='+s,'--filter','label=com.docker.compose.oneoff=False'],{encoding:'utf8'}).trim());assert.ok(ids.every(Boolean));
   await Promise.all(ids.map(async id=>{const p=spawn(real,['stop','--timeout','-1',id],{stdio:'ignore'});assert.equal((await once(p,'close'))[0],0)}));

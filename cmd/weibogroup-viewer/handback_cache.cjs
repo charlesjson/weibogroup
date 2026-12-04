@@ -30,7 +30,7 @@ module.exports=async function approvedCache(db,url,timeout,approval){
  try{await bounded(client.connect());await validation;if(verified!==epoch||!client.isReady)throw unavailable()}catch{closed=true;invalidate();clearTimeout(reconnect);if(client.isOpen)client.destroy();throw unavailable()}
  // Check at enqueue, after any intervening PG await, and again at reply. Never
  // retry a business command: only the read-only identity proof is retried.
- async function command(send){const current=epoch;if(closed||!client.isReady||verified!==current)throw unavailable();const result=await bounded(send(),current);if(closed||current!==epoch||verified!==current||!client.isReady)throw unavailable();return result}
+ async function command(send){const current=epoch;if(closed||!client.isReady||verified!==current)throw unavailable();try{const result=await bounded(send(),current);if(closed||current!==epoch||verified!==current||!client.isReady)throw unavailable();return result}catch{throw unavailable()}}
  const pool=db.pool;if(!pool?.connect){closed=true;client.destroy();throw unavailable()}
  const connection=await pool.connect();let scope;
  try{scope=(await connection.query("select current_database()||':'||current_schema() scope")).rows[0].scope}finally{connection.release()}
