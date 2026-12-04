@@ -1,5 +1,50 @@
 # Go Viewer 3c：入口、验证与切回
 
+## 事项 42：Redis 三方绑定与可恢复批量退休（ed6f0c2 接续）
+
+固定 base 为 `ed6f0c2aa80ad3f90f9289a0c39af824aec23c29`，行为对照仍为冻结 TS 4562a69。实现记录从 `402ed6a` 开始，最终候选为 `af5f370`（运行时代码最后修改在 `08433e0`）；本节覆盖之前只检查候选 Redis、逐键退休和固定整库 30 秒截止的描述。阶段业务回退点仍为 334a6b0，没有修改 SQL 迁移或开始 3d。
+
+### 三个实际配置都要指向同一个缓存
+
+比较项是 Redis `INFO server` 的 `run_id` 和同一实际连接的 `CLIENT INFO` 所选 DB，另外区分显式禁用 Redis。比较不依赖 URL 字符串、密码、DNS 名称或端口转发的表面一致：同实例别名和 `/0` 可通过，同实例 DB0/DB1、不同实例同 DB 都拒绝。
+
+原生进程在启动时保存有效配置与 Redis 身份，控制报告使用该内存配置并核对身份仍一致；修改磁盘文件不能把正在运行的原写者冒充成新配置。候选守卫通过正式检查服务的真实命令、环境、UID、挂载加载配置。冻结 TS 的只读探针在固定 bundle 的实际 `loadConfig` 返回处捕获结果，仍在原 Pool 拦截点阻止迁移/监听/写业务数据，再用其镜像内 Redis 客户端查询所选实例/DB；没有另写一份配置优先级解析器。该适配固定校验 4562a69 bundle SHA-256 `4eef8a3017a37df2493900597f8349e94bc173ff383d1970ec8a849765119360`，其他 bundle 不猜测加载方式。
+
+三方比较在停接前、排空后退休前、以及启动私有 TS 前执行；已启动候选守卫的控制报告也须与原写者一致。首次不一致不执行 stop、不退休任何键，既有会话/写者继续可用；排空期间发生不一致则保持入口关闭，不能启动旧写者。需要 Redis 允许只读的 INFO/CLIENT INFO 及既有 CONFIG GET 检查，无法证明身份就拒绝。实例重启/更换或读不到绑定同样不是可忽略的告警。
+
+**旧原生进程没有运行期绑定报告时，不再重读其磁盘配置后猜测。** 交接会在停接前拒绝；先按既有排空约束正常停止旧进程，核退出与持久回执，以同一业务配置原位启动带绑定报告的新原生进程，再执行 handback。回归保留了真实 ad5cc97 Go 的超时蓝图命令：旧进程退出 0、受保护原生原位升级后，才由新流程核对三方并交给冻结 TS，旧命令直到 TS 绿图落定才放行。
+
+### 分页、原子检查点和最终核验
+
+每页最多 128 个精确 PG 缓存键，累计键字节达到 256 KiB 即提前切页；用原主键顺序推进，不把全库键加载进 Go map。每步 SQL/Redis 操作有 10 秒截止，不再给整库退休套一个会使大归档永远重跑的 30 秒总期限。Redis 一次 Lua 批量处理该页，同时推进检查点，已在当前目标 fence 中的键不会被重复删除 L1。
+
+检查点位于本应用 master 的 `:retirement` 伴随键，保存原进程 instance 对应的操作 ID、目标 fence 代际、阶段、游标、计数及尝试 nonce。未完成时 master 为 `retiring:*`，旧媒体入口不获准开放。批次回包丢失后，下一次从已落定的检查点继续；每次尝试使用新 nonce，旧尝试的迟到脚本不能因为游标再次相同而重新生效。完成回复丢失也可恢复：保留目标 fence 代际，以新的临时退休令牌重新核验，不重复清掉已封存后回填的有效缓存。
+
+Go 写者的进程/事务租约保留；每次退休尝试另外取得 `proxy_cache` 的 SHARE 表锁，暂时阻塞 collector 头像预取等 PG-only 缓存写入，不锁其他业务表。恢复游标之后始终再从头核验一遍稳定的当前归档，覆盖中断期间移到游标之前的新键；核验阶段若中断，下一次重新完整核验。全部当前键确认后，才原子发布 legacy master 和完成标记。未来新键仍由既有旧入口逐键封存保护。
+
+`docker/handback.sh` 现在可直接恢复同一组**已正常退出的原容器**：保留 final drain proof，重新验证 PG、Redis 三方绑定、资源、未结算数和原容器状态，再以同一操作 ID 续跑。无需先重启原生、降延迟或手工重置单个键。若选择恢复原生服务，其新 instance/代际会使旧检查点失去资格；之后的交接按新操作安全开始。Redis 实例/PG 身份变更不能沿用旧证明。保留每个应用的一个 master、一个检查点和历史精确-key fence；完成状态被下一操作覆盖，不按批次累积永久记录，也不扫描账号前缀清理其他应用。
+
+### 复验范围与边界
+
+证据 `/var/tmp/wg-3c-r4`；事项 42 原反例保留在 `/var/tmp/wg-review-ed6-6AmkdD`，没有改写或把原评审控制组当成本轮实绩。新测试核对：六种停接前错配/运行后改文件、排空中 TS 改库、同实例别名和无效 REDIS_URL 环境变量不覆盖文件；前置拒绝时原容器/HTTPS 会话、原 PG 字节及两边缓存数据不变。两实例和 DB0/DB1 都是专用服务，探针只记录身份，不打印连接凭据。
+
+3201 条与每个 EVAL 12ms 的代理条件始终保留。故障注入分别覆盖批次执行前拒绝、批次已提交但回复丢失、最终完成标记已提交但回复丢失；最终核对所有 fence、PG 摘要、同账号另一应用键、旧 TS 实际 GET 和源站调用。另在中断期间把一个未处理键移到游标之前，归档仍为 3201 条，恢复后仍全部封存。正常 fresh 操作及同条件重试都能完成；同配置的蓝→绿迟到写对照、另一账号红图和原生恢复仍保留。
+
+```sh
+CGO_ENABLED=0 npm run build:viewer:go
+export WEIBO_CHAT_TEST_STATIC_VIEWER_BIN="$PWD/dist/bin/weibogroup-viewer"
+# 各选中场景是独立运行，不与全文件计数混合。
+WEIBO_HANDOFF_BINDING=1 node --import tsx --test --test-name-pattern='formal handback fences' contracts/pr3b/docker/handback.test.ts
+WEIBO_HANDOFF_BULK=1 node --import tsx --test --test-name-pattern='formal handback fences' contracts/pr3b/docker/handback.test.ts
+WEIBO_HANDOFF_BULK=1 WEIBO_HANDOFF_LOST_ACK=1 WEIBO_HANDOFF_ARCHIVE_MUTATION=1 node --import tsx --test --test-name-pattern='formal handback fences' contracts/pr3b/docker/handback.test.ts
+WEIBO_HANDOFF_BULK=1 WEIBO_HANDOFF_LOST_FINISH=1 node --import tsx --test --test-name-pattern='formal handback fences' contracts/pr3b/docker/handback.test.ts
+```
+
+并行隔离项目必须配置不同的正式 handback 子网变量；浏览器干净检出宜单独运行，保留既有偶发注册等待问题的原失败与独立重跑。具体版本、实跑/未跑及计数见 task.md。本轮不宣称多主/负载均衡 Redis、任意未知 TS bundle、跨 Redis 重启沿用旧证明、外部未排空写者、真实生产快照恢复或未知冻结 TS 裸 SET 已获得新保证；这些情况不能绕过正常身份/排空步骤开放旧缓存口。
+
+---
+
+
 ## 交接资源与缓存代际补修（ad5cc97 接续）
 
 本节覆盖下方历史交付中对应的交接行为。固定 base 为 `ad5cc9750f407b0b7a289700441d0fc91a84c171`，冻结旧业务端仍为 `4562a69811a357ccfaeed47022d85ceba522f381`，阶段回退点仍为 `334a6b04846fd13d7e1b17481ac71401f06cd361`；最终实现树 `e868323`，送审 HEAD 在 task.md/交付回执核验。本轮没有迁移新业务入口、改迁移账本或启动 3d。
