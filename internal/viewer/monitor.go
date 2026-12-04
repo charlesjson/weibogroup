@@ -83,7 +83,7 @@ func monitorValidate(draft, current object) error {
 			if len(utf16.Encode([]rune(keyword))) > 200 {
 				return apiError{400, "INVALID_MONITOR_RULE", "正则规则不能超过 200 个字符"}
 			}
-			if _, err := vm.RunString("new RegExp(" + string(jsonBytes(keyword)) + ",'i')"); err != nil {
+			if _, err := vm.New(vm.Get("RegExp"), vm.ToValue(keyword), vm.ToValue("i")); err != nil {
 				return apiError{400, "INVALID_MONITOR_REGEX", "A keyword is not a valid regular expression"}
 			}
 		}

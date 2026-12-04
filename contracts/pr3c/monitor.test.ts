@@ -32,6 +32,7 @@ test('all eight monitor routes execute without a legacy upstream and match scope
    check(await req(path,'PATCH',{enabled:false},b.auth),404);check(await req(path,'DELETE',undefined,b.auth),404);
    check(await req('/monitor-rules','POST',{...input,matchType:'regex',keywords:['[']}),400);
    check(await req('/monitor-rules','POST',{...input,matchType:'regex',keywords:['(?<=a)b']}),201);
+   check(await req('/monitor-rules','POST',{...input,matchType:'regex',keywords:['a\u2028b']}),201);
    assert.equal(check(await req(path,'PATCH',{keywords:[]}),400).code,'INVALID_MONITOR_RULE');
    assert.equal(check(await req(path,'PATCH',{destinations:[{targetId:target},{targetId:target}]}),400).code,'DUPLICATE_MONITOR_TARGET');
    assert.equal(check(await req(path,'PATCH',{destinations:[{targetId:target,pushStrategy:{silentFrom:'01:00'}}]}),400).code,'INVALID_MONITOR_POLICY');
