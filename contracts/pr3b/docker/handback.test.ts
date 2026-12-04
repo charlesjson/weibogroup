@@ -1262,11 +1262,11 @@ test('formal handback fences a prior Go process delayed Redis publication before
    try {const refused=await handback(ctx,[transport]).done;assert.notEqual(refused.code,0);assert.doesNotMatch(refused.text,/draining:/);assert.equal(inspect(nativeID).State.Running,true);assert.equal((await https(ctx.fixture,'GET',nativeTLS+'/api/auth/me',h)).status,200)}finally{await raw.configSet('maxmemory-policy','noeviction')}
    relay.setEvalDelay(12);let batches=0;
    const failBatch=(parts:Buffer[])=>{if(parts[0]?.toString().toUpperCase()==='EVAL'&&parts[1]?.toString().includes('for i=3,#KEYS,2'))return ++batches===7;return false};
-   if(process.env.WEIBO_HANDOFF_LOST_ACK==='1')relay.dropReplyWhen(failBatch);else relay.rejectWhen(failBatch);
+   if(process.env.WEIBO_HANDOFF_LOST_FINISH==='1')relay.dropReplyWhen(parts=>parts[0]?.toString().toUpperCase()==='EVAL'&&parts[1]?.toString().includes("redis.call('SET',KEYS[1],ARGV[3])"));else if(process.env.WEIBO_HANDOFF_LOST_ACK==='1')relay.dropReplyWhen(failBatch);else relay.rejectWhen(failBatch);
    const failed=await handback(ctx,[transport]).done;record(t,'3201 partial retirement',failed);assert.notEqual(failed.code,0);noLegacy(ctx);
    assert.equal(inspect(nativeID).State.Status,'exited');assert.equal(inspect(nativeNginx).State.Status,'exited');
    const master=(await raw.keys('proxy_cache_generation:*')).find(k=>!k.endsWith(':retirement'))!;
-   const checkpoint=JSON.parse((await raw.get(master+':retirement'))!);assert.equal(checkpoint.complete,false);assert.equal(checkpoint.count,process.env.WEIBO_HANDOFF_LOST_ACK==='1'?896:768);assert.equal(await raw.get(master),checkpoint.generation);
+   const checkpoint=JSON.parse((await raw.get(master+':retirement'))!);assert.equal(checkpoint.complete,process.env.WEIBO_HANDOFF_LOST_FINISH==='1');assert.equal(checkpoint.count,process.env.WEIBO_HANDOFF_LOST_FINISH==='1'?3201:process.env.WEIBO_HANDOFF_LOST_ACK==='1'?896:768);assert.equal(await raw.get(master),checkpoint.complete?checkpoint.legacy:checkpoint.generation);
    assert.equal(await raw.get(untouched),'other-app');relay.rejectWhen(()=>false);relay.dropReplyWhen(()=>false);
    assert.equal((await pg.query("select md5(string_agg(to_jsonb(t)::text,'' order by cache_key)) digest from proxy_cache t")).rows[0].digest,pgDigest);
    // Keep the same 12ms delay. Normal handback resumes the stopped original;
@@ -1281,10 +1281,11 @@ test('formal handback fences a prior Go process delayed Redis publication before
     pgDigest=(await pg.query("select md5(string_agg(to_jsonb(t)::text,'' order by cache_key)) digest from proxy_cache t")).rows[0].digest;
     t.diagnostic('PG-only producer moved one unprocessed key before the saved cursor; archive remains 3201 rows');
    }
-   (ctx as any).retirementCheckpoint={master,...checkpoint,bulkKeys,pgDigest};
+   const alreadySealed='proxy_cache:'+bulkKeys.find(k=>k==='100:bulk-00001')!,replayValue=JSON.stringify({ct:'image/png',d:colors[0].toString('base64'),p:true,proof:'cache-refilled-after-checkpoint'});await raw.set(alreadySealed,replayValue);
+   (ctx as any).retirementCheckpoint={master,...checkpoint,bulkKeys,pgDigest,alreadySealed,replayValue};
   }
   const result=await handback(ctx,[transport,...bindingFiles]).done;record(t,'media generation handback',result);assert.equal(result.code,0,result.text);if(process.env.WEIBO_HANDOFF_BULK==='1')assert.match(result.text,/resuming: using original final drain proof/);else assert.match(result.text,/drained viewer .* wait=0 exit=0/);assert.match(result.text,/media handoff: retired generation=legacy:/);
-  if(process.env.WEIBO_HANDOFF_BULK==='1'){const saved=(ctx as any).retirementCheckpoint,done=JSON.parse((await raw.get(saved.master+':retirement'))!);assert.equal(done.generation,saved.generation);assert.equal(done.complete,true);assert.equal(done.count,3201);assert.equal((await pg.query("select md5(string_agg(to_jsonb(t)::text,'' order by cache_key)) digest from proxy_cache t")).rows[0].digest,saved.pgDigest);assert.equal(await raw.get(saved.master),done.legacy);for(const k of saved.bulkKeys)assert.equal(await raw.get('proxy_cache_fence:'+k),done.legacy);t.diagnostic('3201/3201 fences verified, same generation resumed and complete; PG rows unchanged')}
+  if(process.env.WEIBO_HANDOFF_BULK==='1'){const saved=(ctx as any).retirementCheckpoint,done=JSON.parse((await raw.get(saved.master+':retirement'))!);if(!saved.complete)assert.equal(done.generation,saved.generation);assert.equal(done.legacy,saved.legacy);assert.notEqual(done.attempt,saved.attempt);assert.equal(await raw.get(saved.alreadySealed),saved.replayValue);assert.equal(done.complete,true);assert.equal(done.count,3201);assert.equal((await pg.query("select md5(string_agg(to_jsonb(t)::text,'' order by cache_key)) digest from proxy_cache t")).rows[0].digest,saved.pgDigest);assert.equal(await raw.get(saved.master),done.legacy);for(const k of saved.bulkKeys)assert.equal(await raw.get('proxy_cache_fence:'+k),done.legacy);t.diagnostic('3201/3201 fences verified, same generation resumed and complete; PG rows unchanged')}
   const tls='https://'+ctx.run(guarded,'port','nginx','8443');
   // Frozen TS is now the actual handler, through the official guard and HTTPS.
   // The binary-safe HTTP client uses the real published guard port; HTTPS is
