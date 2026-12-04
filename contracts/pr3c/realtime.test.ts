@@ -73,6 +73,14 @@ test('native browser and token sockets isolate owners, deduplicate Redis hints, 
     await until(() => aa.frames.length === 4, 'PG reconcile without hint');
     assert.equal(aa.frames[3].window.messages[0].content, 'edited');
     assert.equal(aa.frames[3].source, 'quote-repair');
+    await pool.query("update messages set is_recalled=1 where account_id='100'");
+    await until(() => aa.frames.some(frame => frame.window?.messages.some((message: any) => message.isRecalled)), 'same-MID recall reconciles without a hint or quote revision');
+    const beforeAsset = aa.frames.length;
+    await pool.query("insert into message_assets(account_id,group_id,message_id,asset_type,asset_key,url,raw_json,updated_at) values('100','200','9007199254740993','image','repaired','https://fixture.sinaimg.cn/repair.png','{}',1)");
+    for (let i=0;i<5;i++) await redis.publish(channel, JSON.stringify({type:'group-updated',accountId:'100',groupId:'200',source:'fid-repair'}));
+    await until(() => aa.frames.some(frame => frame.window?.messages.some((message: any) => message.assets?.some((asset: any) => asset.assetKey === 'repaired'))), 'same-MID asset repair reaches the live window');
+    await delay(2300);assert.equal(aa.frames.length, beforeAsset+1);
+
     relayOnline = false;
     for (const socket of relaySockets)
       socket.destroy();

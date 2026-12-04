@@ -260,6 +260,16 @@ func (p *realtimePeer) run(parent context.Context) {
 	}
 }
 
+// Hash only the bounded live window. Count/tail/quote-revision alone misses
+// a same-MID recall or an asset repair, so duplicate-hint coalescing must also
+// compare the presentation state actually sent to the browser.
+var realtimeWindowRevision = `(select md5(coalesce(jsonb_agg(to_jsonb(recent) order by recent.message_time desc,` + midOrder("recent.message_id") + ` desc,recent.message_id desc)::text,'[]')) from (
+ select coalesce(m.message_time,0) message_time,m.message_id,m.content,m.message_kind,m.message_type,m.sub_type,m.media_type,m.sender_uid,m.sender_name,m.recall_status,m.is_recalled,m.is_system,m.quote,m.raw_json,u.screen_name,u.avatar_url,u.profile_url,
+ (select md5(coalesce(jsonb_agg(jsonb_build_array(ma.asset_type,ma.asset_key,ma.url,ma.title,ma.raw_json) order by ma.asset_type,ma.id)::text,'[]')) from message_assets ma where ma.account_id=m.account_id and ma.group_id=m.group_id and ma.message_id=m.message_id) asset_revision
+ from messages m left join users u on u.account_id=m.account_id and u.uid=m.sender_uid
+ where m.account_id=g.account_id and m.group_id=g.group_id and m.is_deleted=0
+ order by coalesce(m.message_time,0) desc,` + midOrder("m.message_id") + ` desc,m.message_id desc limit 21) recent)`
+
 func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realtime.Event) error {
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
@@ -271,7 +281,7 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 		p.close(1008, "Credential no longer active")
 		return context.Canceled
 	}
-	rows, err := p.s.rows(ctx, `select g.account_id "accountId",g.group_id "groupId",g.quote_revision "quoteRevision",coalesce(c.message_count,0) "messageCount",rp.message_id "readMessageId",
+	rows, err := p.s.rows(ctx, `select g.account_id "accountId",g.group_id "groupId",g.quote_revision "quoteRevision",coalesce(c.message_count,0) "messageCount",rp.message_id "readMessageId",`+realtimeWindowRevision+` "windowRevision",
  (select max(m.message_time) from messages m where m.account_id=g.account_id and m.group_id=g.group_id and m.is_deleted=0) "lastMessageTime",
  (select m.message_id from messages m where m.account_id=g.account_id and m.group_id=g.group_id and m.is_deleted=0 order by coalesce(m.message_time,0) desc,`+midOrder("m.message_id")+` desc,m.message_id desc limit 1) "newestMessageId"`+groupJoin+`
  left join group_message_counts c on c.account_id=g.account_id and c.group_id=g.group_id where a.owner_user_id=$1 order by g.account_id,g.group_id`, p.owner)
@@ -282,7 +292,7 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 	for _, g := range rows {
 		a, b := txt(g["accountId"]), txt(g["groupId"])
 		key := string(jsonBytes([]string{a, b}))
-		sig := string(jsonBytes([]any{g["newestMessageId"], g["lastMessageTime"], g["messageCount"], g["quoteRevision"]}))
+		sig := string(jsonBytes([]any{g["newestMessageId"], g["lastMessageTime"], g["messageCount"], g["quoteRevision"], g["windowRevision"]}))
 		read := txt(g["readMessageId"])
 		next[key], reads[key] = sig, read
 		quote := string(jsonBytes(g["quoteRevision"]))
