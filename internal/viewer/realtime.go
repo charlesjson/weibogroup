@@ -39,6 +39,7 @@ type realtimePeer struct {
 	jobs             map[string]string
 	tails            map[string]string
 	quotes           map[string]string
+	windows          map[string]object
 	tasks            map[string]string
 	taskSubscription bool
 	accountStates    map[string]string
@@ -164,7 +165,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	p := &realtimePeer{s: s, socket: ws, owner: req.owner, token: id, session: digest(literalCookie(r, "wg_session")), live: req.q.Get("live") == "1" && id == 0, account: req.q.Get("accountId"), group: req.q.Get("groupId"), hints: make(chan realtime.Event, 32), states: map[string]string{}, reads: map[string]string{}, jobs: map[string]string{}, tails: map[string]string{}, quotes: map[string]string{}, tasks: map[string]string{}, accountStates: map[string]string{}, taskSubscription: req.q.Get("live") == "1" && req.q.Get("jobs") == "1" && id == 0}
+	p := &realtimePeer{s: s, socket: ws, owner: req.owner, token: id, session: digest(literalCookie(r, "wg_session")), live: req.q.Get("live") == "1" && id == 0, account: req.q.Get("accountId"), group: req.q.Get("groupId"), hints: make(chan realtime.Event, 32), states: map[string]string{}, reads: map[string]string{}, jobs: map[string]string{}, tails: map[string]string{}, quotes: map[string]string{}, windows: map[string]object{}, tasks: map[string]string{}, accountStates: map[string]string{}, taskSubscription: req.q.Get("live") == "1" && req.q.Get("jobs") == "1" && id == 0}
 	h.peers[p] = true
 	h.wg.Add(1)
 	go func() {
@@ -263,7 +264,7 @@ func (p *realtimePeer) run(parent context.Context) {
 // Hash only the bounded live window. Count/tail/quote-revision alone misses
 // a same-MID recall or an asset repair, so duplicate-hint coalescing must also
 // compare the presentation state actually sent to the browser.
-var realtimeWindowRevision = `(select md5(coalesce(jsonb_agg(to_jsonb(recent) order by recent.message_time desc,` + midOrder("recent.message_id") + ` desc,recent.message_id desc)::text,'[]')) from (
+var realtimeWindowRevision = `(select coalesce(jsonb_object_agg(recent.message_id,md5(to_jsonb(recent)::text)),'{}'::jsonb) from (
  select coalesce(m.message_time,0) message_time,m.message_id,m.content,m.message_kind,m.message_type,m.sub_type,m.media_type,m.sender_uid,m.sender_name,m.recall_status,m.is_recalled,m.is_system,m.quote,m.raw_json,u.screen_name,u.avatar_url,u.profile_url,
  (select md5(coalesce(jsonb_agg(jsonb_build_array(ma.asset_type,ma.asset_key,ma.url,ma.title,ma.raw_json) order by ma.asset_type,ma.id)::text,'[]')) from message_assets ma where ma.account_id=m.account_id and ma.group_id=m.group_id and ma.message_id=m.message_id) asset_revision
  from messages m left join users u on u.account_id=m.account_id and u.uid=m.sender_uid
@@ -298,22 +299,31 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 		quote := string(jsonBytes(g["quoteRevision"]))
 		quoteChanged := p.quotes[key] != "" && p.quotes[key] != quote
 		p.quotes[key] = quote
+		window := obj(g["windowRevision"])
+		edited := false
+		for id, revision := range window {
+			if previous, ok := p.windows[key][id]; ok && previous != revision {
+				edited = true
+				break
+			}
+		}
+		p.windows[key] = window
 		force := hint != nil && hint.AccountID == a && hint.GroupID == b && hint.Source != nil && (*hint.Source == "viewer-recall" || *hint.Source == "quote-repair" || *hint.Source == "history-job")
 		if initial || (!force && p.states[key] == sig && (!p.live || p.reads[key] == read)) {
 			continue
 		}
 		event := object{"type": "group-updated", "accountId": a, "groupId": b, "source": "db-poll"}
-		if quoteChanged {
-			event["source"] = "quote-repair"
-		}
 		if g["newestMessageId"] != nil {
 			event["newestMessageId"] = g["newestMessageId"]
 		}
 		if g["lastMessageTime"] != nil {
 			event["lastMessageTime"] = g["lastMessageTime"]
 		}
-		if hint != nil && hint.Type == realtime.GroupUpdated && hint.AccountID == a && hint.GroupID == b && hint.Source != nil {
+		if hint != nil && hint.Type == realtime.GroupUpdated && hint.AccountID == a && hint.GroupID == b && hint.Source != nil && *hint.Source != "read-position" {
 			event["source"] = *hint.Source
+		}
+		if quoteChanged {
+			event["source"] = "quote-repair"
 		}
 		if p.live {
 			state, err := readState(ctx, p.s.db, p.owner, a, b)
@@ -332,7 +342,7 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 			} else if p.account == a && p.group == b {
 				q := url.Values{"accountId": {a}, "groupId": {b}, "limit": {"21"}}
 				previous := p.tails[key]
-				if previous != "" && previous != txt(g["newestMessageId"]) && event["source"] != "viewer-recall" && event["source"] != "quote-repair" {
+				if !edited && previous != "" && previous != txt(g["newestMessageId"]) && event["source"] != "viewer-recall" && event["source"] != "quote-repair" {
 					q.Set("afterMessageId", previous)
 				}
 				r := &request{Request: (&http.Request{URL: &url.URL{Path: "/api/ui/messages/window"}}).WithContext(ctx), owner: p.owner, q: q}
@@ -356,6 +366,12 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 		}
 		if err := p.send(event); err != nil {
 			return err
+		}
+	}
+	for key := range p.windows {
+		if _, ok := next[key]; !ok {
+			delete(p.windows, key)
+			delete(p.quotes, key)
 		}
 	}
 	p.states, p.reads = next, reads

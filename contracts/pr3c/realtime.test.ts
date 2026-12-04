@@ -73,7 +73,7 @@ test('native browser and token sockets isolate owners, deduplicate Redis hints, 
     await until(() => aa.frames.length === 4, 'PG reconcile without hint');
     assert.equal(aa.frames[3].window.messages[0].content, 'edited');
     assert.equal(aa.frames[3].source, 'quote-repair');
-    await pool.query("update messages set is_recalled=1 where account_id='100'");
+    await pool.query("with recalled as(update messages set is_recalled=1 where account_id='100' returning message_id) insert into messages(account_id,group_id,message_id,message_time,content,raw_json,inserted_at,updated_at) select '100','200','9007199254740994',101,'new with recall','{}',1,1 from recalled limit 1");
     await until(() => aa.frames.some(frame => frame.window?.messages.some((message: any) => message.isRecalled)), 'same-MID recall reconciles without a hint or quote revision');
     const beforeAsset = aa.frames.length;
     await pool.query("insert into message_assets(account_id,group_id,message_id,asset_type,asset_key,url,raw_json,updated_at) values('100','200','9007199254740993','image','repaired','https://fixture.sinaimg.cn/repair.png','{}',1)");
@@ -85,8 +85,8 @@ test('native browser and token sockets isolate owners, deduplicate Redis hints, 
     for (const socket of relaySockets)
       socket.destroy();
     await until(async () => Number((await redis.sendCommand(['PUBSUB', 'NUMSUB', channel]) as any[])[1]) === 0, 'Redis disconnection');
-    await pool.query("insert into messages(account_id,group_id,message_id,message_time,content,raw_json,inserted_at,updated_at) values('100','200','9007199254740994',101,'offline','{}',2,2)");
-    await until(() => aa.frames.some(f => f.newestMessageId === '9007199254740994'), 'PG frame with Redis offline');
+    await pool.query("insert into messages(account_id,group_id,message_id,message_time,content,raw_json,inserted_at,updated_at) values('100','200','9007199254740995',102,'offline','{}',2,2)");
+    await until(() => aa.frames.some(f => f.newestMessageId === '9007199254740995'), 'PG frame with Redis offline');
     assert.equal(bb.frames.length, 1);
     relayOnline = true;
     await until(async () => Number((await redis.sendCommand(['PUBSUB', 'NUMSUB', channel]) as any[])[1]) > 0, 'Redis resubscription');
