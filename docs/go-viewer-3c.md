@@ -1,5 +1,57 @@
 # Go Viewer 3c：入口、验证与切回
 
+## 第二轮独立评审修复（8bb5398 接续）
+
+本节为当前行为，覆盖下面两轮历史记录中的同名部分。固定修复 base 是 `8bb53987f9fd33cfda3543a91afa826309bf3835`，最终实现树是 `a59078332a9ebc1ed265ba218ca0ca152555885d`；旧 TS 对照仍为 `4562a69811a357ccfaeed47022d85ceba522f381`，整批应用回退点仍为 `334a6b04846fd13d7e1b17481ac71401f06cd361`。三个实现提交分别为 `cd56d68`、`9b456e7`、`a590783`，其后只更新说明文档。没有改变原生入口归属（仍为 55 个 method/path）、0090 及此前账本，也没有接管导出执行或开始 3d。
+
+### 发送：重试准入与原消息结果分开处理
+
+公开入口仍以实际转发 URL（包括 base path）判断旧写口，但先按当前会话/token scope、同属主、同键、同操作/载荷摘要读取持久回执。成功时直接返回保存的原 200 响应；`accepted/unknown` 返回 `503 SEND_RESULT_UNKNOWN`，不再次调用提供方；不同载荷 409、外属主 404、只读 token 403。无已受理回执的新键、或确知未发送的键，才返回 `503 LEGACY_KEYED_SEND_UNAVAILABLE` 与 `X-Send-State: not-accepted`。查证失败返回暂不可查的错误，不能把它解释为未投递。守卫复用原请求校验、上传限制和两个并发槽；全旧路由组也需保留生成的 `requests.json`，以相同规则核对摘要。
+
+发件箱保存条目重试前的状态：已有 unknown 的条目不会因本次被拒绝（包括凭据/冲突错误）变成 failed；已有 sent 同样不倒退。已知成功的原响应恢复 sent，并按精确 MID 对账；首次明确未受理的新键仍显示 failed，重试保持原键。本轮没有增加页面重载后恢复发件箱的持久存储；“重启”测试是服务进程重启、浏览器原条目和请求键继续存在。真正 unknown 仍需提供方历史/持久记录对账，不能换键盲发。
+
+`media.test.ts` 的 Chromium 从动态 HTTPS 同源入口正常发送；两条合成消息由提供方接受且 PG 回执已经 succeeded，网关只把成功回包改为 504。浏览器先显示 unknown，再经全旧/混合入口同键重试恢复 sent；另一个真实断连 unknown 在两次切回和原生重启后仍 unknown。两条成功消息总共两次投递、两个合成 collector 回声，后续核对零新增投递；同时核对已有预算、缺 Cookie、归档重放、token scope、属主/载荷冲突、base path、SIGTERM/SIGKILL 和旧端接回。旧二进制反例见 `send-export-red.log`；全旧错误代码确为旧的 `LEGACY_KEYED_SEND_UNAVAILABLE`。前端另有拒绝重试保持 unknown 的直接回归。
+
+### 导出：区分状态快照与持久轨迹
+
+对于冻结 4562a69 的无轨迹 metadata，Go 按上次实际观察到的 `status` 去重，值变化即发帧，不再拿恒定的数组长度 1 当作进度。持续订阅能观察 queued 后的 ready，重复轮询不重复同一状态；没有观察到的 running 不会被猜测或补造。持久轨迹适配仍按轨迹偏移发送完整 queued/running/ready，属主及当前账号归属校验、重连只发当前状态、过期清理保持不变。
+
+`export-progress.test.ts` 用冻结 TS 实际 HTTP 创建 CSV；只在测试进程的文件系统 rename 边界暂缓 queued→running 的原子替换，源码仍来自固定 4562a69，解除 I/O 门闩后使用原 renderer 生成并下载。Go 无需重连即见 queued/ready，两次以上轮询不重复、外属主零帧，下载字节与旧端一致。之后仅向同一旧源码树安装既有 metadata 适配，再核旧/Go 的三个完整阶段、CSV 字节、重连和清理。旧二进制 `export-red.log` 在已看到 queued 后明确等待终态超时；最初尝试用 messages 表锁阻塞 renderer 也阻塞了 WS 读模型，该夹具结果不作为此反例，记录在 `send-export-red.log`。Go 继续只观察可信共享目录，不执行导出。
+
+### 媒体：PG 排序与 Redis 条件发布
+
+刷新按账号+规范 URL 取得 PG 事务 advisory lock，持锁时才分配 `pg_current_xact_id()` 的 xid8 顺序号。Redis Lua 先比较十进制字符串顺序号，在独立 `proxy_cache_fence:<account>:<url>` 更新最新序号并失效旧 `proxy_cache`；成功后提交 PG，发布时仅在序号仍匹配的情况下写原 `{ct,d,p}` 格式与一小时 TTL。事务锁保证跨进程的持久写入顺序，条件发布保证较早的 Redis 命令即使晚到也不能覆盖新值；Lua 用长度/字典序比较，避免浮点数精度问题。被更新版本取代的发布是成功的空操作，HTTP 可以返回该请求自己的图，但最终存储以最后提交者为准。
+
+- 失效未确认：事务回滚并返回 503；迟到失效若落在较新序号之后不再删除新图。
+- PG 已提交而发布超时：返回 503，PG 保留已提交图；下一次正常刷新可重试，迟到旧发布不覆盖它。Redis 没有值时旧 TS 仍按原顺序回源 PG。
+- fence 不设 TTL，以免任意迟到命令在 fence 到期后复活；每个曾写入的账号/URL 增加一个小的 Redis 元数据键，本轮未实现自动回收。恢复旧 PG 快照、整体清理 fence 或混用旧 Go 发布者时，需要先排空所有写者，再成对清理该环境的 L1/fence 并重新建立缓存；不能在活跃写入时只删除 fence。
+- 验证范围是遵守本协议的一个或两个 Go 写者及随后重启的冻结旧 TS 读取。未声称冻结 TS 自身的异步缓存写入已获得 fencing；滚动交接需排空旧缓存写者，不能让未适配 TS/旧 Go 与新 Go 竞争刷新同一键。
+
+`cache-handoff.test.ts` 先由旧 TS 为两个账号缓存红图，Go 蓝图刷新、重启旧端读取，基线仍为三次源站请求；然后以蓝图/绿图控制较早发布迟到，分别运行单进程、双进程、发布超时和失效超时。每种场景恰好两次源站请求，HTTP 分别为 200/200 或 503/200；等待 Redis 对迟到命令真正答复后，原始 PG/Redis 均为绿图，重启旧 TS HTTP 也是绿图，另一账号仍为红图，无额外源站请求。`cache-red.log` 和 `cache-two-red.log` 在固定旧 Go 上分别证明单/双进程会留下旧 Redis 图。测试转发器修正过断连后读取暂停的问题，中止的探索运行 `fixes-green-2.log` 不算全套通过。
+
+### 独立复跑与回退
+
+依赖/隔离要求沿用下文。使用专用 PG16/pgvector、Redis；下面所有命令都针对最终实现源码，普通/race 可串行运行。证据目录为 `/tmp/wg-3c-r2/`，固定二进制为 `viewer-final`、`viewer-final-race`；其构建版本记录在 `binary-final.log`，实现 SHA 记录在 `validated-source.txt`。
+
+```sh
+npm run build:viewer:go
+node --import tsx --test --test-concurrency=1 'contracts/pr3c/*.test.ts'
+go build -race -trimpath -o /tmp/viewer-3c-r2-race ./cmd/weibogroup-viewer
+WEIBO_CHAT_TEST_VIEWER_BIN=/tmp/viewer-3c-r2-race node --import tsx --test --test-concurrency=1 'contracts/pr3c/*.test.ts'
+# 三个反例均有单文件入口；缓存可单独选择一个乱序/故障场景。
+node --import tsx --test contracts/pr3c/media.test.ts
+node --import tsx --test contracts/pr3c/export-progress.test.ts
+WEIBO_3C_CACHE_CASE=two-process node --import tsx --test contracts/pr3c/cache-handoff.test.ts
+# WEIBO_3C_CACHE_CASE 另支持 one-process / publication-timeout / invalidation-timeout。
+```
+
+最终实现树的普通/race 3c 各 **18/18**、3b **70/70**、PR2 storage **5/5**、PR3a ports **20/20**、冻结/受影响旧套件 **17/17**、浏览器 E2E **44/44**，均零失败/取消/跳过；Go 目标包普通/race（count=1）和 vet 通过。具体日志和探索失败见 task.md 本轮表；根 typecheck 的三个既有 Promise.withResolvers / ES2023 lib 诊断保留，不把兼容 lib 检查冒充根脚本通过。没有改动现有本机部署、没有真实外发、没有生产容量/长时间 soak 验证。
+
+切回先停新发送/WS/刷新并排空请求、已有 collector/worker 命令，保留 PG 回执和消息/任务记录；公开入口保留本轮回执核对和旧写口拒绝能力，浏览器继续携原键核对。直接换回 8bb5398 会恢复错误的客户端失败判定，直接换回 334a6b0 会失去发送保护；若必须全二进制回退，先停带键写口并完成持久对账，不开放裸旧写口。数据库无需倒迁 0090；缓存写者排空后才能停止 fencing 协议或清理 L1/fence，导出共享 metadata 保留。3d 仍待同一 PR 复核放行。
+
+---
+
+
 ## 原评审八项修复（从 b44598f 接续）
 
 本节覆盖初版说明中相应旧行为。修复 base 为 `b44598fbf39e418c2b70c4ccdd34ae5b5df9e207`，行为对照仍是 `4562a69811a357ccfaeed47022d85ceba522f381`，整批应用回退点仍是 `334a6b04846fd13d7e1b17481ac71401f06cd361`。本轮实现树和最终实绩在 task.md 记录，证据为 `/tmp/wg-3c-r1/`。 完整普通/race 契约在 `5f2fbe5` 固定二进制各 18/18；最终实现 `b1f83d6da0ddb8addc129bed93fa028ccf01aaf1` 仅将正则改为直接构造，相关普通/race 对照各 3/3、目标 Go 普通/race/vet 通过。PR2 storage 5/5、PR3a ports 20/20、E2E 40/40。配置入口矩阵超过原父时限，保留失败并用不修改断言/超时的 CLI 尾部补跑覆盖全部 39 场景，详情见 task.md 和 coverage JSON，不声称单轮全文件通过。

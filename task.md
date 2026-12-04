@@ -4,6 +4,39 @@
 
 
 
+## 3c 第二轮独立评审三项修复（2026-12-04，待原评审复核）
+
+本轮固定 base 为 `8bb53987f9fd33cfda3543a91afa826309bf3835`，旧端行为基准 `4562a69811a357ccfaeed47022d85ceba522f381`，整批应用回退点 `334a6b04846fd13d7e1b17481ac71401f06cd361`。3b 已放行及浏览器注册偶发超时的历史记录不变；上轮 token 接口、本地零外发失败、归档回执、预算和 0090 账本已获独立确认，本轮继续保留并复跑相应断言。3d 未开始，现部署未切换。
+
+最终实现树为 `a59078332a9ebc1ed265ba218ca0ca152555885d`，之后仅更新本文件和配套说明。实现小提交：`cd56d68` 回执切回/发件箱；`9b456e7` 无轨迹导出状态；`a590783` 跨进程媒体发布顺序。最终交付文档 HEAD 另在 worker_done 回传并从 `/opt/code/weibogroup` 核同名分支指针。
+
+- [x] P1：回执守卫使用最终实际转发路由和相同请求校验，已有同属主/同载荷成功回执兑现原响应，unknown/accepted 保留原状态；只拒绝未受理的新键，不外发。浏览器不把拒绝本次重试解释为原消息失败。真实 HTTPS Chromium 覆盖提供方接受且 succeeded 已提交、仅网关丢成功回包（504）的两条消息，经全旧和混合入口恢复 sent、两次总投递与两条精确 MID 回声；另一个真实 unknown 经切回/重启/恢复原生仍 unknown、零新增投递。跨属主 404、载荷冲突 409、只读 token 403、base path 和首次新键拒绝保持验证。
+- [x] P2：没有轨迹字段的冻结旧 TS metadata 按实际状态值变化发帧，重复轮询不重发。用文件系统 I/O 门闩保持真实 CSV queued，解除后持续订阅见终态、下载字节相同；不编造可能未观察到的 running。带既有持久化适配的旧 TS 仍与 Go 收到完整三阶段，保留双属主、重连、清理。执行器仍为 TS。
+- [x] P2：PG per-key 事务锁与 xid8 顺序号排序多个 Go 写者；Redis 失效/发布均用独立 fence 条件执行，兼容旧 `{ct,d,p}` 与读取顺序。同进程、双进程、发布超时、失效超时各控制蓝图命令迟于绿图，到 Redis 已实际答复后，PG/Redis 和重启旧 TS 都是最终绿图，另一账号仍红图。每场景两次源站调用；正常 200/200，故障 503/200；旧 L1 不被迟到命令重新覆盖。
+
+详情、独立复跑和回退步骤见 [3c 说明本轮节](docs/go-viewer-3c.md)。原生清单仍为 55 项，渠道凭据/白名单/授权码/通知诊断和 read-post 的后续归属沿用前轮；没有把代理、导出执行或 AI 宣称为本轮原生。
+
+### 最终实现树验证
+
+证据目录 `/tmp/wg-3c-r2/`。固定普通/race 二进制的构建记录均为 `vcs.revision=a59078332a9ebc1ed265ba218ca0ca152555885d`、`vcs.modified=false`；`validated-source.txt`、`binary-final.log` 保留元信息。每个数据库契约独立建库，普通/race 使用专用 Redis 的不同 DB；测试仅合成身份、临时文件、回环 TLS 提供方。
+
+| 检查 | 实际结果 / 证据 |
+| --- | --- |
+| 三项反例 | `send-export-red.log` 的发送反例命中错误 legacy 错误码；修正仅阻塞测试 I/O 的导出夹具后，`export-red.log` 命中 queued 后无法看到终态；`cache-red.log`、`cache-two-red.log` 分别命中单/双 Go 的旧 Redis 图。用上一轮 `viewer-b1` 固定二进制，b1→8bb 只含文档（`red-baseline-source-scope.log`），不是把新实现改坏来造红。 |
+| 3c 普通 / race 完整契约 | `3c-final.log` **18/18**、`3c-race-final.log` **18/18**，各零失败/取消/跳过；均为同一最终实现树、完整文件集合，未拼接定向运行。 |
+| Go 单测 / race / vet | 目标 `internal/viewer`、`internal/realtime`、`cmd/weibogroup-viewer` 普通/race count=1 通过，cmd 无单元测试但实际进程契约覆盖；`go-final.log`、`go-race-final.log`、`vet-final.log`。 |
+| 浏览器 | `e2e-final.log` **44/44**：outbox、composer、message-media、notify-center；真实 Go+冻结旧端+HTTPS 网关的 Chromium 链另包含在两套 3c media 对照内。 |
+| PR2 storage | `storage-final.log` **5/5**，前 90 条冻结哈希/时间加第 91 条 0090、并发/重复开库与旧端接回；本轮 drizzle-pg 无差异。 |
+| PR3a ports | `ports-final.log` **20/20**，Go 91 条、固定旧 TS 89 条，启动失败/零连接与旧端接回分支均通过。 |
+| 3b 跨版本回归 | `3b-final.log` **70/70**，零失败/取消/跳过；真实新旧进程的身份、OIDC、账号/磁盘生命周期、排空和分组交接。 |
+| 冻结及受影响旧套件 | `old-affected-final.log` **17/17**：根冻结契约 7、PR2 migrate-signal 4、worker-startup 1、原 ExportJobs 5；零失败/取消/跳过。 |
+| 类型与构建 | `build-final.log` 构建通过；兼容 ES2024 lib 和两份前端 tsconfig 均通过（`typecheck-compatible.log`）。根 `npm run typecheck` 仍为原 handback.test.ts 194/212/1103 三处 Promise.withResolvers / ES2023 lib 诊断，见 `typecheck-baseline.log`，不称根脚本通过。 |
+
+探索阶段 `fixes-green.log` 暴露全旧组未加载校验定义，已修复；`fixes-green-2.log` 中缓存转发器在已断开连接上暂停读而被人工终止，不算全套通过，修正转发器后四场景独立通过，再纳入最终普通/race 全量。没有降低断言或放宽超时。配置入口完整矩阵、本机 Compose/发布验收、真实外发、生产负载与长时间 soak 本轮未跑；前轮矩阵超时与分批覆盖记录保留，不挪作本轮实绩。
+
+回退先停新准入/WS/媒体刷新并排空已受理请求与 worker 队列，保留持久回执、消息和导出 metadata；公开入口保留本轮回执核对与旧写口拒绝能力，否则先关闭带键写口并对账，不能直接开放裸旧服务。真正 unknown 不自动判成失败或换键重发。Redis fence 无自动 TTL/回收，每个缓存键增加一条小元数据；旧 TS/旧 Go 未适配缓存写者不在本协议内，交接要先排空它们，整体清理 L1/fence 或恢复旧 PG 快照也必须在排空后进行。本轮服务重启测试保留浏览器会话中原发件箱条目，未实现页面重载后的发件箱持久化。现有本机五个部署容器的 ID/镜像/StartedAt 前后对照完全一致（`deployment-before.log` / `deployment-after.log`）；专用 PG/Redis 在完成验证后回收，分支指针最终核验在交付回执记录。
+
+
 ## 3c 原评审八项修复（2026-12-04，待原评审复验）
 
 本轮固定修复 base 为 `b44598fbf39e418c2b70c4ccdd34ae5b5df9e207`，行为基准 `4562a69811a357ccfaeed47022d85ceba522f381`，整批应用回退点仍为 `334a6b04846fd13d7e1b17481ac71401f06cd361`。3b 已放行及其已知浏览器注册偶发超时记录不变；没有开始 3d，也没有切换现有部署。
