@@ -23,7 +23,7 @@ services:
       - -handoff-dir
       - /tmp/weibogroup-viewer-handoff
       - -groups
-      - identity,account-management,directory,health,static,docs,messages,history,unread
+      - ${WG_VIEWER_GROUPS:-identity,account-management,directory,health,static,docs,messages,history,unread}
       - -public
       - /app/public
       - -docs

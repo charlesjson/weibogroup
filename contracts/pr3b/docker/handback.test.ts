@@ -5,6 +5,10 @@
 // static Viewer.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import {createServer as createHttpServer} from 'node:http';
+import {connect as tcpConnect} from 'node:net';
+import {createClient} from 'redis';
+import {redisGate} from '../../pr3c/redis-gate';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
@@ -818,7 +822,9 @@ test('both real entry probes reject wrong status, code, maintenance bodies and n
   // A candidate facade runs the real guard with its local status channel, but
   // corrupts the published probe reply. The private writer must never start.
   const facade = join(ctx.dir, 'facade.cjs');
-  writeFileSync(facade, `const fs=require('fs'),http=require('http'),{spawn}=require('child_process');
+  writeFileSync(facade, `const fs=require('fs'),http=require('http'),{spawn,execFileSync}=require('child_process');
+    const check=process.argv.slice(2).find(x=>['-check-resources','-check-media-handoff','-retire-media-generation'].includes(x));
+    if(check){execFileSync('/app/bin/handback-viewer',['-config','/app/config/config.yaml','-docs','/app/dist/viewer-docs',check],{stdio:'inherit'});process.exit(0)}
     const cfg=JSON.parse(fs.readFileSync('/app/config/config.yaml'));cfg.webPort=8788;fs.writeFileSync('/tmp/facade.json',JSON.stringify(cfg));
     const p=spawn('/app/bin/handback-viewer',['-handback','-host','0.0.0.0','-config','/tmp/facade.json','-handoff-dir','/tmp/weibogroup-viewer-handoff','-legacy-url','http://viewer-rollback:8787'],{stdio:'inherit'});
     const counts={viewer:0,https:0};
@@ -1148,4 +1154,73 @@ test('a clean checkout builds and prepares the shipped native entry, then hands 
       st.diagnostic('native → guard/private TS → native: original browser session and bytes retained; AI environment inherited; DELETE 503 then 428');
     } finally { await browser.close(); }
   });
+});
+
+test('formal handback fences a prior Go process delayed Redis publication before frozen TS refreshes', {timeout:300000}, async t=>{
+ const ctx=buildFixture(t),candidate=ctx.fixture.binary,invalidation=process.env.WEIBO_HANDOFF_LATE_CACHE==='invalidation';
+ const arun=async(files:string[],...args:string[])=>{const child=spawn('docker',['compose','-p',ctx.project,...files.flatMap(f=>['-f',f]),...args],{env:ctx.fixture.env,stdio:['ignore','pipe','pipe']});let output='';child.stdout.on('data',c=>output+=c);child.stderr.on('data',c=>output+=c);const [code]=await once(child,'close');assert.equal(code,0,output)};
+
+ const previousRoot=join(ctx.dir,'previous');mkdirSync(previousRoot);
+ execFileSync('tar',['-xf','-','-C',previousRoot],{input:execFileSync('git',['archive','ad5cc9750f407b0b7a289700441d0fc91a84c171'],{maxBuffer:64*1024*1024})});
+ const previous=join(ctx.dir,'viewer-previous');execFileSync('go',['build','-trimpath','-o',previous,'./cmd/weibogroup-viewer'],{cwd:previousRoot,env:{...process.env,CGO_ENABLED:'0'},stdio:'pipe'});
+ ctx.fixture.env.WG_HANDBACK_BINARY=previous;
+ ctx.fixture.env.WG_VIEWER_GROUPS='identity,account-management,directory,health,static,docs,messages,history,unread,media';
+ const native=[ctx.root,...ctx.native],guarded=[ctx.root,ctx.overlay,ctx.yaml];
+ ctx.run(native,'up','-d','--pull','never','--no-build','--wait','postgres','redis');
+ const pg=new Pool({connectionString:'postgres://postgres:postgres@'+ctx.run(native,'port','postgres','5432')+'/weibogroup'});
+ const bridge=JSON.parse(execFileSync('docker',['network','inspect','bridge','-f','{{json .IPAM.Config}}'],{encoding:'utf8'}))[0].Gateway;
+ // The relay binds only the local Docker bridge; its target is the project's
+ // private Redis. Provider HTTPS remains on loopback behind the CONNECT relay.
+ const redisId=ctx.run(native,'ps','-q','redis'),redisNet=inspect(redisId).NetworkSettings.Networks[ctx.project+'_default'].IPAddress;
+ const redisURL='redis://'+redisNet+':6379',raw=createClient({url:redisURL});await raw.connect();
+ const relay=await redisGate(redisURL,bridge);
+ const fixtures=join(ctx.dir,'provider');mkdirSync(fixtures);
+ const cert=join(fixtures,'cert.pem'),key=join(fixtures,'key.pem');
+ execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-keyout',key,'-out',cert,'-days','1','-subj','/CN=fixture.sinaimg.cn','-addext','subjectAltName=DNS:fixture.sinaimg.cn'],{stdio:'ignore'});
+ const colors:Buffer[]=[];for(const color of ['red','blue','green']){const file=join(fixtures,color+'.png');execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-f','lavfi','-i','color='+color+':s=16x16','-frames:v','1',file]);colors.push(readFileSync(file))}
+ let color=0,calls=0;const source=createHttpsServer({key:readFileSync(key),cert:readFileSync(cert)},(_q,res)=>{calls++;res.setHeader('content-type','image/png');res.end(colors[color])}).listen(0,'127.0.0.1');await once(source,'listening');const sa=source.address();assert.ok(sa&&typeof sa==='object');
+ const tunnels=new Set<import('node:stream').Duplex>();const proxy=createHttpServer();
+ proxy.on('connect',(req,client,head)=>{assert.equal(req.url,'fixture.sinaimg.cn:443');const remote=tcpConnect(sa.port,'127.0.0.1');tunnels.add(client);tunnels.add(remote);remote.on('connect',()=>{client.write('HTTP/1.1 200 Connection Established\r\n\r\n');if(head.length)remote.write(head);client.pipe(remote);remote.pipe(client)});remote.on('error',()=>client.destroy());client.on('error',()=>remote.destroy());remote.on('close',()=>client.destroy());client.on('close',()=>remote.destroy())});proxy.listen(0,bridge);await once(proxy,'listening');const pa=proxy.address();assert.ok(pa&&typeof pa==='object');
+ writeFileSync(join(fixtures,'proxy.cjs'),`const u=require('/app/node_modules/undici');const p=new u.ProxyAgent({uri:process.env.HTTPS_PROXY,requestTls:{ca:require('fs').readFileSync(process.env.SSL_CERT_FILE)}});const f=u.fetch;u.fetch=(a,b)=>new URL(String(a)).hostname==='fixture.sinaimg.cn'?f(a,{...b,dispatcher:p}):f(a,b);globalThis.fetch=u.fetch`);
+ const transport=join(ctx.dir,'transport.yaml'),environment={HTTPS_PROXY:'http://'+bridge+':'+pa.port,SSL_CERT_FILE:'/fixture/cert.pem',NODE_EXTRA_CA_CERTS:'/fixture/cert.pem',NODE_OPTIONS:'--require /fixture/proxy.cjs'};
+ writeFileSync(transport,'services:\n'+['viewer','viewer-rollback'].map(name=>'  '+name+':\n    volumes: '+JSON.stringify([fixtures+':/fixture:ro'])+'\n    environment: '+JSON.stringify(environment)+'\n').join(''));
+ const cfg=JSON.parse(readFileSync(ctx.config,'utf8'));cfg.redisUrl=relay.url;cfg.redisConnectTimeoutMs=300;writeFileSync(ctx.config,JSON.stringify(cfg));
+ try {
+  await arun([...native,transport],'up','-d','--pull','never','--no-build','--wait','viewer','nginx');
+  const direct='http://'+ctx.run(native,'port','viewer','8787');const reg=await request(direct,'/api/auth/register','POST',{username:'cache-owner',password:password()});check(reg,201);const h={cookie:cookie(reg)};
+  for(const id of ['100','300'])check(await request(direct,'/api/admin/accounts','POST',{accountId:id,profileDir:ctx.profiles+'/'+id},h),200);
+  const initialURL='https://fixture.sinaimg.cn/'+ctx.project+'.png';let url=initialURL;const path=(id:string,refresh=false)=>'/api/ui/assets/proxy?'+new URLSearchParams({accountId:id,url:id==='100'?url:initialURL,...refresh?{refresh:'1'}:{}});
+  const bytes=async(base:string,id:string,refresh=false)=>{const response=await fetch(base+path(id,refresh),{headers:h});assert.equal(response.status,200);return Buffer.from(await response.arrayBuffer())};
+  for(const id of ['100','300'])assert.ok((await bytes(direct,id)).equals(colors[0]));
+  const untouched='proxy_cache_fence:unrelated:keep';await raw.set(untouched,'other-app');await raw.set('unrelated:business','keep');
+  color=1;if(invalidation)url+='-first.png';relay.arm(parts=>invalidation?parts[0]?.toString().toUpperCase()==='EVAL'&&parts[1]?.toString().includes("redis.call('DEL'"):parts.some(part=>part.includes(Buffer.from(colors[1].toString('base64')))));
+  const delayed=fetch(direct+path('100',true),{headers:h});await until(()=>relay.held,'old publication queued');assert.equal((await delayed).status,503);
+  const prior=(await pg.query('select data from proxy_cache where cache_key=$1',['100:'+url])).rows[0];if(invalidation)assert.equal(prior,undefined);else assert.ok(prior.data.equals(colors[1]));
+  ctx.fixture.env.WG_HANDBACK_BINARY=candidate;
+  const result=await handback(ctx,[transport]).done;record(t,'media generation handback',result);assert.equal(result.code,0,result.text);assert.match(result.text,/drained viewer .* wait=0 exit=0/);assert.match(result.text,/media handoff: retired generation=legacy:/);
+  const tls='https://'+ctx.run(guarded,'port','nginx','8443');
+  // Frozen TS is now the actual handler, through the official guard and HTTPS.
+  // The binary-safe HTTP client uses the real published guard port; HTTPS is
+  // separately checked for authentication and keyed-write rejection below.
+  const legacy='http://'+ctx.run(guarded,'port','viewer','8787');color=2;assert.ok((await bytes(legacy,'100',true)).equals(colors[2]));
+  const cacheKey='proxy_cache:100:'+url;
+  await until(async()=>{const value=await raw.get(cacheKey);return Boolean(value&&Buffer.from(JSON.parse(value).d,'base64').equals(colors[2]))},'frozen TS L1 green before releasing old command');
+  assert.ok(Buffer.from(JSON.parse((await raw.get(cacheKey))!).d,'base64').equals(colors[2]));
+  await relay.release(); // Redis actually answered the command from the exited Go.
+  assert.ok((await pg.query('select data from proxy_cache where cache_key=$1',['100:'+url])).rows[0].data.equals(colors[2]));
+  assert.ok(Buffer.from(JSON.parse((await raw.get(cacheKey))!).d,'base64').equals(colors[2]));
+  assert.ok((await bytes(legacy,'100')).equals(colors[2]));assert.ok((await bytes(legacy,'300')).equals(colors[0]));assert.equal(calls,4);
+  assert.equal(await raw.get(untouched),'other-app');assert.equal(await raw.get('unrelated:business'),'keep');
+  const rejected=await https(ctx.fixture,'POST',tls+'/api/ui/accounts/100/groups/200/messages',{...h,'content-type':'application/json','Idempotency-Key':'first-legacy'},JSON.stringify({content:'must not dispatch'}));assert.equal(rejected.status,503);assert.equal(JSON.parse(rejected.text).code,'LEGACY_KEYED_SEND_UNAVAILABLE');assert.equal(calls,4);
+  assert.equal((await https(ctx.fixture,'GET',tls+'/api/auth/me',h)).status,200);
+  const generations=await raw.keys('proxy_cache_generation:*');assert.equal(generations.length,1);await raw.del(generations[0]);
+  const blocked=await fetch(legacy+path('100',true),{headers:h});assert.equal(blocked.status,503);assert.equal((await blocked.json()).code,'MEDIA_HANDOFF_UNCONFIRMED');assert.equal(calls,4);
+  const rerun=await handback(ctx,[transport]).done;record(t,'duplicate media handback',rerun);assert.equal(rerun.code,0,rerun.text);
+  const firstGeneration=result.text.match(/retired generation=(legacy:[a-f0-9-]+)/)![1],secondGeneration=rerun.text.match(/retired generation=(legacy:[a-f0-9-]+)/)![1];assert.notEqual(firstGeneration,secondGeneration);
+  // Recovery drains the private TS writer before selecting native groups.
+  await arun(guarded,'stop','--timeout','-1','nginx','viewer','viewer-rollback');
+  await arun([...native,transport],'up','-d','--pull','never','--no-build','--wait','--remove-orphans','viewer','nginx');
+  const restored='http://'+ctx.run(native,'port','viewer','8787');assert.ok((await bytes(restored,'100',true)).equals(colors[2]));assert.equal(calls,5);
+  t.diagnostic((invalidation?'late first invalidation':'late publication')+': old Go blue HTTP=503 exit=0; frozen TS green HTTP=200; late Redis reply drained; PG/L1/GET green, other account red; provider=4, native recovery=5; duplicate handback changes generation and unrelated keys unchanged');
+ }finally{await pg.end();await raw.quit();await relay.close();for(const s of tunnels)s.destroy();await Promise.all([new Promise<void>(r=>proxy.close(()=>r())),new Promise<void>(r=>source.close(()=>r()))])}
 });

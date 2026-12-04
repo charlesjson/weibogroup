@@ -4,7 +4,7 @@ import {once} from 'node:events';
 
 // RESP command relay: delays only a selected cache publication, never a reply
 // or the other writer. The delayed bytes can arrive after the caller timed out.
-export async function redisGate(url:string) {
+export async function redisGate(url:string,listenHost='127.0.0.1') {
  const target=new URL(url),sockets=new Set<Socket>();
  let select:(parts:Buffer[])=>boolean=()=>false,held:(()=>Promise<void>)|undefined;
  const server=createServer(client=>{
@@ -22,7 +22,7 @@ export async function redisGate(url:string) {
     else remote.write(bytes);
    }
   });
- }).listen(0,'127.0.0.1');await once(server,'listening');const a=server.address();assert.ok(a&&typeof a==='object');
- const gated=new URL(url);gated.hostname='127.0.0.1';gated.port=String(a.port);
+ }).listen(0,listenHost);await once(server,'listening');const a=server.address();assert.ok(a&&typeof a==='object');
+ const gated=new URL(url);gated.hostname=listenHost;gated.port=String(a.port);
  return{url:gated.toString(),arm(predicate:(parts:Buffer[])=>boolean){assert.equal(held,undefined);select=predicate},get held(){return Boolean(held)},release(){assert.ok(held);const release=held;held=undefined;return release()},async close(){for(const s of sockets)s.destroy();await new Promise<void>(r=>server.close(()=>r()))}};
 }

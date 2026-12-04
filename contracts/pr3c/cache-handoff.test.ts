@@ -10,7 +10,7 @@ import {once} from 'node:events';
 import {redisGate} from './redis-gate';
 import {Pool} from 'pg';
 import {createClient} from 'redis';
-import {database,sandbox,until} from '../pr2/support';
+import {database,sandbox,until,child} from '../pr2/support';
 import {oldTree,start,freePort} from '../pr3a/process';
 import {request,check,cookie,password,groups} from '../pr3b/http';
 
@@ -47,6 +47,10 @@ test('legacy red cache, native blue refresh, and legacy restart share coherent o
    const opts={...cfg,redisUrl:relay.url,redisConnectTimeoutMs:mode.endsWith('timeout')?300:10000};
    const first=await start(t,'go',dir,dir,db.url,await freePort(),['-groups',groups[1]+',media'],opts,env);
    const second=mode==='one-process'?first:await start(t,'go',dir,dir,db.url,await freePort(),['-groups',groups[1]+',media'],opts,env);
+   if(mode==='two-process'){
+    const probe=child(resolve(process.env.WEIBO_CHAT_TEST_VIEWER_BIN||'dist/bin/weibogroup-viewer'),['-retire-media-generation','-config',join(dir,'go-'+new URL(first.base).port+'.json')],dir,{});
+    const result=await probe.done;assert.equal(result.code,1);assert.match(result.stderr,/media writers are still active/);
+   }
    const prior:number=calls;const previousData:Buffer=(await pool.query('select data from proxy_cache where cache_key=$1',['100:'+url])).rows[0].data;color=1;
    relay.arm(parts=>mode==='invalidation-timeout'?parts[0]?.toString().toUpperCase()==='EVAL'&&parts[1]?.toString().includes("redis.call('DEL'"):parts.some(part=>part.includes(Buffer.from(colors[1].toString('base64')))));
    const refresh=fetch(first.base+path('100')+'&refresh=1',{headers:a});

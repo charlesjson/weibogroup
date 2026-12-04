@@ -70,6 +70,9 @@ func (s *Server) registerManagement() {
 }
 
 func (s *Server) Close() {
+	if s.legacyMedia != nil {
+		s.legacyMedia.close()
+	}
 	s.StopRealtime()
 	if s.events != nil {
 		s.events.close()

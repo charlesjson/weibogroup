@@ -53,6 +53,7 @@ type Server struct {
 	realtime          *viewerRealtime
 	events            *viewerEvents
 	media             *mediaProxy
+	legacyMedia       *mediaProxy
 	chatSlots         chan struct{}
 	draining          atomic.Bool
 }
@@ -111,6 +112,9 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 		s.fallback = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			mapped := &httputil.ProxyRequest{In: r, Out: r.Clone(r.Context())}
 			mapped.SetURL(u)
+			if s.guardLegacyMedia(w, mapped.Out) {
+				return
+			}
 			if s.guardSendReceipt(w, mapped.Out) {
 				return
 			}
@@ -203,6 +207,10 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 		}
 	}
 	if s.media != nil {
+		if err := s.media.joinGeneration(cfg); err != nil {
+			s.Close()
+			return nil, err
+		}
 		s.media.startPruning(db)
 	}
 	return s, nil

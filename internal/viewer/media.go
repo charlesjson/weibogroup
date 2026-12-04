@@ -33,6 +33,9 @@ type mediaReply struct {
 }
 type mediaProxy struct {
 	cache                      *redis.Client
+	lease                      *sql.DB
+	leaseConn                  *sql.Conn
+	generationKey, generation  string
 	cacheTimeout               time.Duration
 	emojiFlight                singleflight.Group
 	client                     *http.Client
@@ -428,6 +431,12 @@ func (m *mediaProxy) startPruning(db *sql.DB) {
 	}()
 }
 func (m *mediaProxy) close() {
+	if m.leaseConn != nil {
+		m.leaseConn.Close()
+	}
+	if m.lease != nil {
+		m.lease.Close()
+	}
 	if m.cache != nil {
 		m.cache.Close()
 	}
@@ -460,25 +469,35 @@ func (m *mediaProxy) configureCache(cfg workerconfig.Application) error {
 // while holding the per-key transaction lock, ordering concurrent writers even
 // across processes. Compare decimal strings (Lua numbers lose xid precision).
 const invalidateMediaCache = `
+if redis.call('GET', KEYS[3]) ~= ARGV[2] then return 0 end
 local prior = redis.call('GET', KEYS[2])
 local token = ARGV[1]
-if prior and (#prior > #token or (#prior == #token and prior > token)) then return 0 end
+if prior and string.sub(prior,1,#ARGV[2]) == ARGV[2] and (#prior > #token or (#prior == #token and prior > token)) then return 0 end
 redis.call('SET', KEYS[2], token)
 redis.call('DEL', KEYS[1])
 return 1`
 const publishMediaCache = `
+if redis.call('GET', KEYS[3]) ~= ARGV[3] then return 0 end
 if redis.call('GET', KEYS[2]) ~= ARGV[1] then return 0 end
 redis.call('SET', KEYS[1], ARGV[2], 'EX', 3600)
 return 1`
 
 func (s *Server) storeMedia(ctx context.Context, key, ct string, data []byte, expiry any) error {
+	if s.media.leaseConn != nil {
+		if err := s.media.leaseConn.PingContext(ctx); err != nil {
+			return apiError{503, "ASSET_CACHE_UNAVAILABLE", "Media writer lease is unavailable"}
+		}
+	}
 	var savedExpiry sql.NullInt64
 	var token string
-	cacheKeys := []string{"proxy_cache:" + key, "proxy_cache_fence:" + key}
+	cacheKeys := []string{"proxy_cache:" + key, "proxy_cache_fence:" + key, s.media.generationKey}
 	cacheError := apiError{503, "ASSET_CACHE_UNAVAILABLE", "Shared media cache is unavailable"}
 	// The lock also covers first insertion. Do not hold a DB transaction while
 	// publishing: a timed-out Redis command can still arrive after the next writer.
 	err := transaction(ctx, s.db, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `select pg_advisory_xact_lock_shared(`+mediaGenerationLock+`)`); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 739031))`, key); err != nil {
 			return err
 		}
@@ -486,8 +505,9 @@ func (s *Server) storeMedia(ctx context.Context, key, ct string, data []byte, ex
 			if err := tx.QueryRowContext(ctx, `select pg_current_xact_id()::text`).Scan(&token); err != nil {
 				return err
 			}
+			token = s.media.generation + "|" + token
 			deadline, cancel := context.WithTimeout(ctx, s.media.cacheTimeout)
-			accepted, err := s.media.cache.Eval(deadline, invalidateMediaCache, cacheKeys, token).Int()
+			accepted, err := s.media.cache.Eval(deadline, invalidateMediaCache, cacheKeys, token, s.media.generation).Int()
 			cancel()
 			if err != nil || accepted != 1 {
 				return cacheError
@@ -504,7 +524,7 @@ func (s *Server) storeMedia(ctx context.Context, key, ct string, data []byte, ex
 		payload := jsonBytes(object{"ct": ct, "d": base64.StdEncoding.EncodeToString(data), "p": !savedExpiry.Valid})
 		// A superseded publication is a successful no-op. Invalidation's monotonic
 		// comparison also fences commands that arrive late after a timeout/rollback.
-		if err := s.media.cache.Eval(deadline, publishMediaCache, cacheKeys, token, payload).Err(); err != nil {
+		if err := s.media.cache.Eval(deadline, publishMediaCache, cacheKeys, token, payload, s.media.generation).Err(); err != nil {
 			return cacheError
 		}
 	}

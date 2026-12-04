@@ -35,6 +35,8 @@ func run(ctx context.Context) error {
 	docs := flag.String("docs", "dist/viewer-docs", "built OpenAPI and Swagger UI directory")
 	handoff := flag.Bool("handoff", false, "perform the checked Compose handback (docker/handback.sh)")
 	stateDir := flag.String("handoff-dir", "", "private local handoff control and final drain report directory")
+	checkMedia := flag.Bool("check-media-handoff", false, "check shared media cache handoff resources")
+	retireMedia := flag.Bool("retire-media-generation", false, "retire drained media writers before releasing legacy refreshes")
 	checkResources := flag.Bool("check-resources", false, "validate candidate request resources without opening a listener")
 	status := flag.Bool("handoff-status", false, "read the local running Viewer's handoff status and exit")
 	flag.Parse()
@@ -56,6 +58,11 @@ func run(ctx context.Context) error {
 	cfg, err := workerconfig.LoadViewer(*config)
 	if err != nil {
 		return err
+	}
+	if *checkMedia || *retireMedia {
+		bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		return viewer.CheckMediaHandoff(bounded, cfg, *checkMedia)
 	}
 	var pool *sql.DB
 	if *shadow {
@@ -122,6 +129,11 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer handler.Close()
+	if *handback {
+		if err := handler.SetLegacyMediaGuard(cfg); err != nil {
+			return err
+		}
+	}
 	if *exportDirectory != "" {
 		if err := handler.SetLegacyExportDirectory(*exportDirectory); err != nil {
 			return err

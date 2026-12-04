@@ -313,6 +313,9 @@ func composeHandback() (result error) {
 	if err := plan.checkGuardResources(); err != nil {
 		return err
 	}
+	if err := plan.mediaHandoff(true); err != nil {
+		return err
+	}
 	fmt.Println("preflight: effective native and released database targets match")
 
 	// Fire both stops before waiting for either. nginx receives QUIT, not TERM;
@@ -365,6 +368,9 @@ func composeHandback() (result error) {
 	}
 
 	if err := plan.checkGuardResources(); err != nil {
+		return err
+	}
+	if err := plan.mediaHandoff(false); err != nil {
 		return err
 	}
 	// No old writer runs until BOTH real published entries pass their guard
@@ -479,9 +485,15 @@ func printGuardResources(docs string) error {
 	return nil
 }
 func (p *handbackPlan) checkGuardResources() error {
-	args := append([]string{"run", "--rm", "--no-deps", "-T", "viewer"}, p.guardCommand...)
+	args := append([]string{"run", "--rm", "--no-deps", "-T", "viewer-handoff-check"}, p.guardCommand...)
 	data, err := composeOutput(append(args, "-check-resources")...)
 	expected, hashErr := executableSHA256(os.Getenv("WG_HANDBACK_BINARY"))
+	if err != nil {
+		return errors.New("guard resource probe execution failed before drain")
+	}
+	if hashErr != nil {
+		return errors.New("guard host executable cannot be read before drain")
+	}
 	if err == nil && hashErr == nil {
 		for _, line := range strings.Split(string(data), "\n") {
 			var facts struct {
@@ -494,5 +506,19 @@ func (p *handbackPlan) checkGuardResources() error {
 			}
 		}
 	}
-	return errors.New("guard request resources cannot be verified with the candidate image, UID, command and mounts")
+	return fmt.Errorf("guard resource probe did not match candidate (output_bytes=%d)", len(data))
+}
+
+func (p *handbackPlan) mediaHandoff(checkOnly bool) error {
+	flag := "-retire-media-generation"
+	if checkOnly {
+		flag = "-check-media-handoff"
+	}
+	args := append([]string{"run", "--rm", "--no-deps", "-T", "viewer-handoff-check"}, p.guardCommand...)
+	out, err := composeOutput(append(args, flag)...)
+	if err != nil {
+		return errors.New("media cache handoff not confirmed; keep legacy refresh closed")
+	}
+	fmt.Println(string(out))
+	return nil
 }

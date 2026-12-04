@@ -99,6 +99,24 @@ func freezeHandback() (_ *handbackPlan, result error) {
 		}
 		p.guardCommand = append(p.guardCommand, value)
 	}
+	// A one-off resource probe cannot claim the serving guard's fixed IP.
+	// Keep its image, UID, env, launch vector and mounts byte-for-byte; only
+	// remove published ports/dependencies and use ephemeral network addresses.
+	probeGuard := map[string]any{}
+	for k, v := range guard {
+		probeGuard[k] = v
+	}
+	delete(probeGuard, "ports")
+	delete(probeGuard, "depends_on")
+	delete(probeGuard, "container_name")
+	nets := map[string]any{}
+	if actual, ok := guard["networks"].(map[string]any); ok {
+		for name := range actual {
+			nets[name] = nil
+		}
+	}
+	probeGuard["networks"] = nets
+	services["viewer-handoff-check"] = probeGuard
 	file := filepath.Join(p.dir, "compose.json")
 	if err := writeCompose(file, model); err != nil {
 		return nil, err
