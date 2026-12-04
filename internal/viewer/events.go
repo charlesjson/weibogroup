@@ -43,7 +43,7 @@ func (s *Server) startEvents() error {
 func (s *Server) emit(event realtime.Event) {
 	if h := s.realtime; h != nil {
 		h.mu.Lock()
-		if h.ctx.Err() == nil {
+		if !h.stopping && h.ctx.Err() == nil {
 			for peer := range h.peers {
 				select {
 				case peer.hints <- event:

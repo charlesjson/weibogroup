@@ -17,13 +17,14 @@ import (
 )
 
 type viewerRealtime struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	bus    *realtime.Bus
-	mu     sync.Mutex
-	peers  map[*realtimePeer]bool
-	done   chan struct{}
-	wg     sync.WaitGroup
+	ctx      context.Context
+	cancel   context.CancelFunc
+	bus      *realtime.Bus
+	mu       sync.Mutex
+	stopping bool
+	peers    map[*realtimePeer]bool
+	done     chan struct{}
+	wg       sync.WaitGroup
 }
 type realtimePeer struct {
 	s                *Server
@@ -82,7 +83,7 @@ func (s *Server) startRealtime() error {
 func (s *Server) StopRealtime() {
 	if h := s.realtime; h != nil {
 		h.mu.Lock()
-		h.cancel()
+		h.stopping = true
 		peers := make([]*realtimePeer, 0, len(h.peers))
 		for p := range h.peers {
 			peers = append(peers, p)
@@ -93,8 +94,11 @@ func (s *Server) StopRealtime() {
 			closing.Add(1)
 			go func() { defer closing.Done(); p.close(1001, "Server shutting down") }()
 		}
-		h.wg.Wait()
 		closing.Wait()
+		// Send the close control frame before canceling peer contexts. Otherwise
+		// an idle peer can observe cancellation and close TCP before code 1001.
+		h.cancel()
+		h.wg.Wait()
 		<-h.done
 	}
 }
@@ -151,7 +155,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	h := s.realtime
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.ctx.Err() != nil {
+	if h.stopping || h.ctx.Err() != nil {
 		send(w, 503, object{"error": "Server shutting down"})
 		return
 	}
