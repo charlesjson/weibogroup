@@ -1240,8 +1240,8 @@ test('formal handback fences a prior Go process delayed Redis publication before
     const pending=request('http://'+ctx.run(native,'port','viewer','8787'),'/api/admin/accounts/100','PATCH',{label:'accepted before late Redis mismatch'},h);
     let lateJob:HandbackJob|undefined;
     try {await until(async()=>Boolean((await pg.query("select 1 from pg_stat_activity where datname=current_database() and wait_event_type='Lock' and application_name='weibogroup-viewer'")).rowCount),'native write blocked');
-     lateJob=handback(ctx,[transport,lateYaml]);await until(()=>lateJob!.text().includes('draining:'),'matching first binding proof',30000);writeFileSync(lateConfig,JSON.stringify({...cfg,redisUrl:relay.url+'/1'}));
-    }finally{await locker.query('rollback');locker.release()}
+     lateJob=handback(ctx,[transport,lateYaml]);let early:HandbackResult|undefined;void lateJob.done.then(value=>{early=value});await until(()=>lateJob!.text().includes('draining:')||Boolean(early),'matching first binding proof',30000);assert.match(lateJob.text(),/draining:/,lateJob.text());writeFileSync(lateConfig,JSON.stringify({...cfg,redisUrl:relay.url+'/1'}));
+    }finally{await locker.query('rollback');locker.release();await pending.catch(()=>undefined)}
     check(await pending,200);const lateResult=await lateJob!.done;record(t,'TS binding changed during drain',lateResult);assert.notEqual(lateResult.code,0);assert.match(lateResult.text,/Redis instance or logical DB differs/);noLegacy(ctx);assert.equal(inspect(nativeID).State.Running,false);
     assert.deepEqual(await Promise.all(masterKeys.map(k=>raw.get(k))),masters);for(const c of [db1,other]){assert.equal(await c.get('proxy_cache:100:'+url),'other business cache');assert.equal(await c.get('unrelated'),'keep')}
     await arun([...native,transport],'up','-d','--pull','never','--no-build','--force-recreate','--wait','viewer','nginx');
