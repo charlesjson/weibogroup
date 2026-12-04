@@ -10,13 +10,13 @@ import {buildFixture,handback,https,inspect,record} from './retirement-fixture';
 import {request,check,cookie,password} from '../http';
 async function arun(ctx:ReturnType<typeof buildFixture>,files:string[],...args:string[]){const p=spawn('docker',['compose','-p',ctx.project,...files.flatMap(f=>['-f',f]),...args],{env:ctx.fixture.env,stdio:['ignore','pipe','pipe']});let out='';p.stdout.on('data',c=>out+=c);p.stderr.on('data',c=>out+=c);const [code]=await once(p,'close');assert.equal(code,0,out)}
 
-test('private probe channel, raw YAML and durable publication survive controlled failure',{timeout:300000},async t=>{
+test('completed unreferenced snapshots permit a new handback without losing protected resources',{timeout:300000},async t=>{
  const ctx=buildFixture(t),native=[ctx.root,...ctx.native],guarded=[ctx.root,ctx.overlay,ctx.yaml];
  const marker='SYNTHETIC_PRIVATE_'+randomUUID(),cfg=JSON.parse(readFileSync(ctx.config,'utf8'));cfg.metadata={sample:Number.NaN,credential:marker};
  const text='# retain exact bytes and format\n'+dump(cfg);writeFileSync(ctx.config,text);
  const archiveRace=join(ctx.dir,'archive-race'),wrapper=join(ctx.dir,'wrapper'),audit=join(ctx.dir,'probe-audit.jsonl'),failCopy=join(ctx.dir,'fail-copy'),killAfter=join(ctx.dir,'kill-after-journal'),real=execFileSync('which',['docker'],{encoding:'utf8'}).trim();mkdirSync(wrapper);
  writeFileSync(join(wrapper,'docker'),'#!'+process.execPath+'\n'+`const fs=require('fs'),cp=require('child_process'),a=process.argv.slice(2);const real=${JSON.stringify(real)},audit=${JSON.stringify(audit)};
- if(a[0]==='inspect'&&fs.existsSync(${JSON.stringify(archiveRace)})&&a[1]===fs.readFileSync(${JSON.stringify(archiveRace)},'utf8')){cp.spawnSync(real,['rm',a[1]],{stdio:'ignore'});fs.unlinkSync(${JSON.stringify(archiveRace)})}
+ if(a[0]==='inspect'&&fs.existsSync(${JSON.stringify(archiveRace)})&&a[1]&&fs.readFileSync(${JSON.stringify(archiveRace)},'utf8').startsWith(a[1])){cp.spawnSync(real,['rm',a[1]],{stdio:'ignore'});fs.unlinkSync(${JSON.stringify(archiveRace)})}
  if(a[0]==='cp'&&a[1]?.startsWith('wg-target-')&&fs.existsSync(${JSON.stringify(failCopy)})){fs.unlinkSync(${JSON.stringify(failCopy)});process.exit(1)}
  if(a.includes('up')&&a.at(-1)==='viewer'&&fs.existsSync(${JSON.stringify(killAfter)})){fs.unlinkSync(${JSON.stringify(killAfter)});process.kill(process.ppid,'SIGKILL');process.exit(1)}
  if(a[0]==='rm'){const name=a.at(-1),identity=cp.spawnSync(real,['inspect','--format','{{ index .Config.Labels \"org.weibogroup.handoff.probe.identity\" }}',name],{encoding:'utf8'});if(identity.status===0&&identity.stdout.trim().startsWith('wg-target-')){const logs=cp.spawnSync(real,['logs',name],{encoding:'utf8'});fs.appendFileSync(audit,JSON.stringify({kind:'logs',stdout:logs.stdout,stderr:logs.stderr})+'\\n')}}
