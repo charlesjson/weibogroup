@@ -327,6 +327,10 @@ test(
       );
       assert.equal(resolvedIp, viewerNets[ctx.project + '_handback'].IPAddress);
       assert.notEqual(resolvedIp, rollbackNets[ctx.project + '_default'].IPAddress);
+      const sockets=execFileSync('docker',['exec',nginxId,'cat','/proc/net/tcp'],{encoding:'utf8'});
+      const upstreamHex=resolvedIp.split('.').reverse().map(n=>Number(n).toString(16).padStart(2,'0')).join('').toUpperCase()+':2253';
+      assert.ok(sockets.split('\n').some(line=>{const fields=line.trim().split(/\s+/);return fields[2]===upstreamHex&&fields[3]==='01'}),'nginx has an established connection to the actual guard');
+
       const privateIP=rollbackNets[ctx.project+'_default'].IPAddress;
       assert.throws(()=>execFileSync('docker',['exec',nginxId,'wget','-q','-T','2','-O','-','http://'+privateIP+':8787/api/auth/status'],{stdio:'pipe'}));
       const upstreamConfig=execFileSync('docker',['exec',nginxId,'nginx','-T'],{encoding:'utf8',stdio:['ignore','pipe','pipe']});
@@ -1192,7 +1196,7 @@ test('formal handback fences a prior Go process delayed Redis publication before
   const initialURL='https://fixture.sinaimg.cn/'+ctx.project+'.png';let url=initialURL;const path=(id:string,refresh=false)=>'/api/ui/assets/proxy?'+new URLSearchParams({accountId:id,url:id==='100'?url:initialURL,...refresh?{refresh:'1'}:{}});
   const bytes=async(base:string,id:string,refresh=false)=>{const response=await fetch(base+path(id,refresh),{headers:h});assert.equal(response.status,200);return Buffer.from(await response.arrayBuffer())};
   for(const id of ['100','300'])assert.ok((await bytes(direct,id)).equals(colors[0]));
-  const untouched='proxy_cache_fence:unrelated:keep';await raw.set(untouched,'other-app');await raw.set('unrelated:business','keep');
+  const untouched='proxy_cache_fence:100:https://other-application.test/keep.png';await raw.set(untouched,'other-app');await raw.set('unrelated:business','keep');
   color=1;if(invalidation)url+='-first.png';relay.arm(parts=>invalidation?parts[0]?.toString().toUpperCase()==='EVAL'&&parts[1]?.toString().includes("redis.call('DEL'"):parts.some(part=>part.includes(Buffer.from(colors[1].toString('base64')))));
   const delayed=fetch(direct+path('100',true),{headers:h});await until(()=>relay.held,'old publication queued');assert.equal((await delayed).status,503);
   const prior=(await pg.query('select data from proxy_cache where cache_key=$1',['100:'+url])).rows[0];if(invalidation)assert.equal(prior,undefined);else assert.ok(prior.data.equals(colors[1]));

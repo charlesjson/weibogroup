@@ -130,9 +130,9 @@ func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkO
 		return errors.New("media generation retirement not confirmed")
 	}
 	// Legacy keys are globally account-qualified. Enumerate only this archive's
-	// keys, including a rolled-back first insertion whose fence exists in Redis.
+	// exact PG keys. Unknown first-write keys are sealed by the guarded request
+	// before TS can fill them; scanning account prefixes could touch another app.
 	keys := map[string]bool{}
-	accounts := []string{}
 	rows, err := db.QueryContext(ctx, `select cache_key from proxy_cache`)
 	if err != nil {
 		return err
@@ -149,43 +149,6 @@ func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkO
 	rows.Close()
 	if err != nil {
 		return err
-	}
-	rows, err = db.QueryContext(ctx, `select account_id from accounts`)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var a string
-		if err = rows.Scan(&a); err != nil {
-			rows.Close()
-			return err
-		}
-		accounts = append(accounts, a+":")
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	var cursor uint64
-	for {
-		var found []string
-		found, cursor, err = m.cache.Scan(ctx, cursor, "proxy_cache_fence:*", 128).Result()
-		if err != nil {
-			return err
-		}
-		for _, f := range found {
-			k := strings.TrimPrefix(f, "proxy_cache_fence:")
-			for _, prefix := range accounts {
-				if strings.HasPrefix(k, prefix) {
-					keys[k] = true
-					break
-				}
-			}
-		}
-		if cursor == 0 {
-			break
-		}
 	}
 	for k := range keys {
 		sealed, err := m.cache.Eval(ctx, sealLegacyMediaKey, []string{key, "proxy_cache_fence:" + k, "proxy_cache:" + k}, generation).Int()
