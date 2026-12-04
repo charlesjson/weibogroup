@@ -944,7 +944,10 @@ test('a clean checkout builds and prepares the shipped native entry, then hands 
     assert.doesNotMatch(processes, /node dist\/app\/viewer\.js/);
     st.diagnostic('native image=' + inspect(viewerId).Image + '\n' + processes);
     let tlsBase = 'https://' + ctx.run(native, 'port', 'nginx', '8443');
-    const html = await https(ctx.fixture, 'GET', tlsBase + '/admin.html', {});
+    const anonymousAdmin = await https(ctx.fixture, 'GET', tlsBase + '/admin.html', {});
+    assert.equal(anonymousAdmin.status, 302);
+    assert.equal(anonymousAdmin.headers.location, '/login?callback=%2Fadmin.html');
+    const html = await https(ctx.fixture, 'GET', tlsBase + '/login', {});
     assert.equal(html.status, 200);
     const asset = html.text.match(/src="(\/assets\/[^\"]+\.js)"/);
     assert.ok(asset);
@@ -958,11 +961,12 @@ test('a clean checkout builds and prepares the shipped native entry, then hands 
       await page.route('**/*', (route) => new URL(route.request().url()).origin === tlsBase ? route.continue() : route.abort());
       await page.goto(tlsBase + '/admin.html');
       await page.locator('input[type="password"]').first().waitFor();
-      await page.screenshot({ path: join(evidence, 'native-admin.png') });
+      await page.screenshot({ path: join(evidence, 'native-login.png') });
     } finally { await browser.close(); }
     const registration = await https(ctx.fixture, 'POST', tlsBase + '/api/auth/register', { 'content-type': 'application/json' }, JSON.stringify({ username: 'cleanowner', password: password() }));
     assert.equal(registration.status, 201); assert.ok(secureSession(registration.cookies));
     const h = { cookie: registration.cookies[0].split(';')[0] };
+    assert.equal((await https(ctx.fixture, 'GET', tlsBase + '/admin.html', h)).status, 200);
     const route = '/api/admin/accounts/clean';
     assert.equal((await https(ctx.fixture, 'POST', tlsBase + '/api/admin/accounts', { ...h, 'content-type': 'application/json' }, JSON.stringify({ accountId: 'clean', profileDir: '/app/profiles/clean' }))).status, 200);
     execFileSync('docker', ['exec', viewerId, 'sh', '-c', 'mkdir /app/profiles/clean && printf original > /app/profiles/clean/bytes']);

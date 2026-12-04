@@ -78,7 +78,7 @@ docker exec "$WG_NATIVE_ID" /app/bin/native-viewer -handoff-status -handoff-dir 
   | jq -e '.mode == "native" and .phase == "serving" and .unsettled == 0'
 docker inspect --format '{{.Image}} {{.Path}} {{json .Args}}' "$WG_NATIVE_ID"
 WG_HTTPS="https://$(docker compose port nginx 8443)"
-curl --fail --cacert nginx/certs/server.crt "$WG_HTTPS/admin.html" -o /dev/null
+curl --fail --location --cacert nginx/certs/server.crt "$WG_HTTPS/admin.html" -o /dev/null
 curl --fail --cacert nginx/certs/server.crt "$WG_HTTPS/api/docs/json" -o /dev/null
 ```
 
