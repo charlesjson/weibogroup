@@ -193,6 +193,41 @@
       "path": "/api/admin/rules/{id}/hits"
     },
     {
+      "group": "notification-rules",
+      "method": "GET",
+      "path": "/api/v1/monitor-rules"
+    },
+    {
+      "group": "notification-rules",
+      "method": "POST",
+      "path": "/api/v1/monitor-rules"
+    },
+    {
+      "group": "notification-rules",
+      "method": "DELETE",
+      "path": "/api/v1/monitor-rules/{id}"
+    },
+    {
+      "group": "notification-rules",
+      "method": "GET",
+      "path": "/api/v1/monitor-rules/{id}"
+    },
+    {
+      "group": "notification-rules",
+      "method": "PATCH",
+      "path": "/api/v1/monitor-rules/{id}"
+    },
+    {
+      "group": "notification-rules",
+      "method": "GET",
+      "path": "/api/v1/monitor-rules/{id}/hits"
+    },
+    {
+      "group": "notification-rules",
+      "method": "GET",
+      "path": "/api/v1/monitor-rules/{id}/push-jobs"
+    },
+    {
       "group": "notification-targets",
       "method": "GET",
       "path": "/api/admin/targets"
@@ -218,6 +253,11 @@
       "path": "/api/admin/targets/{id}"
     },
     {
+      "group": "notification-targets",
+      "method": "GET",
+      "path": "/api/v1/notification-targets"
+    },
+    {
       "group": "read-state",
       "method": "POST",
       "path": "/api/ui/accounts/{accountId}/groups/{groupId}/read-position"
@@ -237,5 +277,6 @@
       "method": "GET",
       "path": "/ws"
     }
-  ]
+  ],
+  "reviewBase": "b44598fbf39e418c2b70c4ccdd34ae5b5df9e207"
 }

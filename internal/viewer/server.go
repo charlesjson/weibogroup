@@ -58,6 +58,7 @@ type Server struct {
 	draining          atomic.Bool
 }
 type request struct {
+	filterRuleID   int
 	includeDeleted bool
 	mediaLimit     int
 	routeMethod    string // Registered GET also handles wire HEAD; audit keeps the wire method.

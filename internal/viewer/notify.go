@@ -19,6 +19,7 @@ import (
 )
 
 func (s *Server) registerNotificationWrites() {
+	s.registerMonitor()
 	for _, resource := range []string{"targets", "rules"} {
 		group := "notification-" + resource
 		fn := s.notifyTargets
@@ -105,7 +106,7 @@ func (s *Server) notifyTargets(r *request) (any, error) {
 			p := args.add("%" + q + "%")
 			where += " and (chat_id ilike " + p + " or display_name ilike " + p + " or username ilike " + p + ")"
 		}
-		rows, err := s.rows(r.Context(), "select * from push_targets where "+where+" order by platform,channel_config_id,chat_id", args...)
+		rows, err := s.rows(r.Context(), "select * from push_targets where "+where+" order by platform,channel_config_id,chat_id limit "+args.add(r.num("limit", 2147483647))+" offset "+args.add(r.num("offset", 0)), args...)
 		return object{"targets": camelObjects(rows)}, err
 	}
 	if r.Method == "PATCH" || r.Method == "DELETE" {
@@ -323,6 +324,9 @@ func (s *Server) notifyRules(r *request) (any, error) {
 	if r.Method == "GET" {
 		args := bindings{}
 		where := notifyFilter(r, "r.", &args)
+		if r.filterRuleID > 0 {
+			where += " and r.id=" + args.add(r.filterRuleID)
+		}
 		if c := r.q.Get("channelId"); c != "" {
 			where += " and exists(select 1 from monitor_rule_destinations d join push_targets t on t.id=d.target_id where d.rule_id=r.id and t.channel_config_id=" + args.add(c) + ")"
 		}
@@ -333,7 +337,7 @@ func (s *Server) notifyRules(r *request) (any, error) {
 			p := args.add("%" + q + "%")
 			where += " and (r.name ilike " + p + " or r.keywords::text ilike " + p + " or exists(select 1 from monitor_rule_destinations d join push_targets t on t.id=d.target_id where d.rule_id=r.id and t.chat_id ilike " + p + "))"
 		}
-		rows, err := s.rows(r.Context(), `select r.*,(select count(*) from rule_hits h where h.rule_id=r.id) hit_count,coalesce((select jsonb_agg(x order by "channelConfigId","targetChat",id) from(select d.id,d.target_id "targetId",d.platform,t.channel_config_id "channelConfigId",t.chat_id "targetChat",t.enabled "targetEnabled",d.enabled,d.template,d.push_strategy "pushStrategy" from monitor_rule_destinations d join push_targets t on t.id=d.target_id where d.rule_id=r.id)x),'[]'::jsonb) destinations from monitor_rules r where `+where+" order by r.created_at desc,r.id desc limit "+args.add(r.num("limit", 200)), args...)
+		rows, err := s.rows(r.Context(), `select r.*,(select count(*) from rule_hits h where h.rule_id=r.id) hit_count,coalesce((select jsonb_agg(x order by "channelConfigId","targetChat",id) from(select d.id,d.target_id "targetId",d.platform,t.channel_config_id "channelConfigId",t.chat_id "targetChat",t.enabled "targetEnabled",d.enabled,d.template,d.push_strategy "pushStrategy" from monitor_rule_destinations d join push_targets t on t.id=d.target_id where d.rule_id=r.id)x),'[]'::jsonb) destinations from monitor_rules r where `+where+" order by r.created_at desc,r.id desc limit "+args.add(r.num("limit", 200))+" offset "+args.add(r.num("offset", 0)), args...)
 		return object{"rules": camelObjects(rows)}, err
 	}
 	if strings.HasSuffix(r.URL.Path, "/batch") {
@@ -401,7 +405,7 @@ func (s *Server) notifyRules(r *request) (any, error) {
 	}
 	return result, err
 }
-func writeNotifyRule(ctx context.Context, tx *sql.Tx, owner string, id int, draft object) (int, error) {
+func writeNotifyRule(ctx context.Context, tx *sql.Tx, owner string, id int, draft object, origin ...string) (int, error) {
 	patch := id != 0
 	platform := defaultText(draft["platform"], "telegram")
 	if patch {
@@ -505,7 +509,11 @@ func writeNotifyRule(ctx context.Context, tx *sql.Tx, owner string, id int, draf
 		}
 	}
 	if !patch {
-		names, values := []string{"owner_user_id", "platform", "created_by", "created_at", "updated_at"}, []string{"$1", "$2", "'admin'", epoch, epoch}
+		createdBy := "'admin'"
+		if len(origin) == 1 && origin[0] == "api" {
+			createdBy = "'api'"
+		}
+		names, values := []string{"owner_user_id", "platform", "created_by", "created_at", "updated_at"}, []string{"$1", "$2", createdBy, epoch, epoch}
 		for _, set := range sets {
 			k, v, _ := strings.Cut(set, "=")
 			names = append(names, k)
