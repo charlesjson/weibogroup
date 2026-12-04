@@ -34,7 +34,7 @@ for(const phase of ['admission','restart','live'] as const)test('approved busine
    const journal=JSON.parse(readFileSync(join(ctx.fixture.env.WG_HANDBACK_STATE_DIR!,'journal.json'),'utf8'));assert.equal(journal.accepted,false);
   }
   const result=await job.done;record(t,'business cache '+phase,result);
-  if(result.code!==0){assert.equal(phase,'admission');await until(()=>Date.now()>blockedUntil,'outage ended');const retry=await handback(ctx,[f.transport,overlay]).done;assert.equal(retry.code,0,retry.text)}
+  if(result.code!==0){assert.equal(phase,'admission');await until(()=>Date.now()>blockedUntil,'outage ended');await f.arun([...f.native,f.transport],'up','-d','--pull','never','--no-build','--force-recreate','--wait','--remove-orphans','viewer','nginx');const retry=await handback(ctx,[f.transport,overlay]).done;assert.equal(retry.code,0,retry.text)}
   const id=ctx.run(f.guarded,'ps','-q','viewer-rollback'),base='http://'+ctx.run(f.guarded,'port','viewer','8787'),tls='https://'+ctx.run(f.guarded,'port','nginx','8443'),key='proxy_cache:100:'+f.url;
   const l1=async()=>{const v=await raw.get(key);return v?Buffer.from(JSON.parse(v).d,'base64'):Buffer.alloc(0)};
   await until(async()=>(await raw.clientList()).some(c=>c.name==='weibogroup-approved-media'&&c.db===0),'actual business client connected',45000);

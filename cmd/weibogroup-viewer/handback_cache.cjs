@@ -6,7 +6,8 @@ const reserve=`if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end
 local prior=redis.call('GET',KEYS[2]);local token=ARGV[2]
 if prior and string.sub(prior,1,#ARGV[1]+1)==ARGV[1]..'|' and (#prior>#token or (#prior==#token and prior>token)) then return 0 end
 redis.call('SET',KEYS[2],token);redis.call('DEL',KEYS[3]);return 1`;
-const publish=`if redis.call('GET',KEYS[1])~=ARGV[1] or redis.call('GET',KEYS[2])~=ARGV[2] then return 0 end
+const publish=`if redis.call('GET',KEYS[1])~=ARGV[1] then return -1 end
+if redis.call('GET',KEYS[2])~=ARGV[2] then return 0 end
 redis.call('SET',KEYS[3],ARGV[3],'EX',3600);return 1`;
 module.exports=async function approvedCache(db,url,timeout,approval){
  const client=require('redis').createClient({url,name:'weibogroup-approved-media',disableOfflineQueue:true,socket:{connectTimeout:timeout,reconnectStrategy:attempt=>Math.min(100*attempt,1000)}});
@@ -33,7 +34,7 @@ module.exports=async function approvedCache(db,url,timeout,approval){
  function payload(row){return JSON.stringify({ct:row.content_type,d:row.data.toString('base64'),p:row.expires_at===null})}
  async function locked(cacheKey,work){await ready();const c=await pool.connect();let committed=false;try{await c.query('begin');await c.query('select pg_advisory_xact_lock(hashtextextended($1,739031))',[cacheKey]);const result=await work(c,async()=>{await c.query('commit');committed=true});return result}finally{if(!committed)await c.query('rollback').catch(()=>{});c.release()}}
  async function prepare(c,cacheKey){await ready();const id=(await c.query('select pg_current_xact_id()::text id')).rows[0].id,token=generation+'|'+id,keys=[master,'proxy_cache_fence:'+cacheKey,'proxy_cache:'+cacheKey];if(await bounded(client.eval(reserve,{keys,arguments:[generation,token]}))!==1)throw unavailable();return {keys,token}}
- async function save(claim,row){await ready();await bounded(client.eval(publish,{keys:claim.keys,arguments:[generation,claim.token,payload(row)]}))}
+ async function save(claim,row){await ready();if(await bounded(client.eval(publish,{keys:claim.keys,arguments:[generation,claim.token,payload(row)]}))<0)throw unavailable()}
  return {
   requireReady:ready,
   async get(url,namespace){return locked(key(url,namespace),async(c,commit)=>{
