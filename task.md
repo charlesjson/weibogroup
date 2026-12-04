@@ -2,6 +2,53 @@
 
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。下文保留获批计划及其逐批实绩。下方既有记录仍对应各自的历史版本。
 
+## 3b 同名账号删除、恢复和撤会话复验（2026-12-04，待原评审复核）
+
+本轮起点 `8362f3f3362ff23046d22035e470fa0f7e9a77e5`，固定上线程序 `4562a69811a357ccfaeed47022d85ceba522f381`，整批 3b 路由回退点 `e50600671d26e08c05d641b648349a516f70cb0e`。迁移及账本断言在 `f3c699b`，Viewer、前端重新确认及撤会话修复在 `f96df3c`，真实交接及升级用例见 `1f995ab`、`32ea6d8`、`73be3ad`。原七项已由原评审独立确认，本轮保留这些用例及 Docker 停接步骤。
+
+| 正常入口及故障窗口 | 实际观察 |
+| --- | --- |
+| DELETE 成功提交，回复丢失，Go 暂时无法重连 | 客户端先收到 503 和原实例的 ETag。原写进程停止，分别由第二个 Go 和旧 TS 为同一属主创建同 ID、同路径的账号，写入不同内容并归档。重启后，连续两次无条件重放均为 409 ACCOUNT_INSTANCE_CHANGED。用原 ETag 重放均为 200，两条原消息、一个原群的删除计数与首次提交一致。逐项核对替代账号的完整 PG 行、实例 UUID、新群和大 MID 消息，以及新 profile 的字节都保持一致。对替代账号重新确认后可删除；其中一次由 Chromium 实际打开归档账号卡，输入账号 ID，检查发送的新 If-Match、HTTP 200、最终零账号行和文件清理。修复前独立二进制在同一场景的无条件重放返回 200，替代行及新文件都被删除。 |
+| DELETE 回滚后，旧 collector 完成已在途的定向扫码 | 先通过 Go 发起扫码，等旧 collector 已向回环上游查询，再归档、截断提交、断开恢复连接并停止 Go。旧 collector 此时确认身份并写回原账号，尝试成功，代际从 0 到 1，xmin 改变，实例 UUID 相同。重启 Go，HTTP restore 返回 200，原路径恢复原字节；旧 Viewer 可用原会话读回账号。此前 8362f3f 的相同旧 collector 实测同样完成扫码，但两次 restore 都为 503。独立的真正替代行、路径被占用、明确提交失败、提交回复迟到等控制也仍在回放中。 |
+| 管理员 POST revoke-sessions | 旧 TS 与 Go 对包含空 username 和额外字段的合法 JSON 均返回 200，目标 /me 为 401，PG 有效会话数为 0，管理员自身会话仍为 200。损坏正文先返回 400 FST_ERR_CTP_INVALID_JSON_BODY，PG 有效会话数保持原值，目标 /me 为 200。重新登录后用空的无类型请求可正常撤销。注册和修改用户名仍拒绝非法名称。旧候选对多余 username 返回 400 INVALID_USERNAME，目标 /me 为 200，有效会话数为 1。 |
+| 历史目录名、坏记录与升级 | 4562a69 登记形如 `.wg-purge-<UUID>.json` 的直接子目录。Go 能读取并修改这个账号，另一属主也能登记同样格式的新目录；独立的历史暂存格式目录名同样可用。人为截断旧记录后，仅有匹配暂存目录的账号 restore 为 503，同一属主的其他账号以及另一属主的管理操作成功，坏记录、原字节和暂存文件原样保留。另损坏一项 PG 待恢复记录的时间值，关联操作为 503，不相关的创建成功；还原该值后 restore 取回原文件。分别用真正的 8362f3f 进程留下已提交及已回滚的旧文件记录，再升级到 0089。已提交的旧删除完成登记并保护旧 TS 重建的账号；回滚的原账号在升级后 UPDATE 仍可还原。 |
+
+**0089 与重试协议。** 0089 原地为已有账号登记 UUID，并捕获迁移当时的 xmin 以读取旧记录；账号表本身不需要重写。旧程序的 INSERT 由 PG 触发器自动登记新实例。UPDATE 和旧 collector 写入凭据不会换实例，DELETE 与实例行由外键同时提交或回滚。新日志存于 `viewer_account_purges`，按属主/账号及路径定位，每个操作有独立 UUID。移动目录前先持久化意图，删除事务先锁该记录，再次核对实例、属主、路径及归档状态，并将返回值与业务删除一起提交。恢复进程锁同一记录判定最终状态。已回滚的删除只还原到原实例的空路径。成功删除的回执持续保留，使跨连接、跨重启的重放能返回原结果。记录中没有口令、会话、Cookie 或消息正文。
+
+原生 `DELETE /api/admin/accounts/:id` 的 ETag 标识本次针对的账号实例。结果暂时待定时可保留该响应头，之后把带引号的值作为 If-Match 重试。同名账号重建归档后，无条件 DELETE 返回 409，操作方重新读取 `GET /api/admin/accounts?state=archived`、核对账号并确认，用该行 `purgeConfirmation` 的带引号值提交新删除。账号卡的二次输入确认使用同一协议；不会从一条失败的请求自动转删替代行。未命中回执且实例不匹配的条件请求针对已归档账号返回 412。已知的旧式回执缺少原统计，兼容处理不会推算已删除的数据量。
+
+**升级和交还。** 0089 的 SQL SHA-256 为 `de897704b929dc00cb18d377ca75eb4e06f646587347bb859af2f83623199655`，journal 时间为 `1796332234957`。测试分别断言原 89 行哈希/时间和第 90 行，并在空库、0082、两种 0088 历史上并发打开、重启和接回旧版本。原有 SQL 和原 0082→0088 的冻结样本保持原值。正常旧写者在升级后的同一 PG 继续创建和更新账号。切回应用时保留 0089、触发器和回执，PG 与 profile 卷成对交接。若另外配置了独立权限的旧写者，其账号 INSERT 也需有触发器写入实例表的权限；本轮实测使用迁移及业务共用的测试角色。
+
+交还删除写口之前，先停止新写入，保持网关已有响应连接，用下节已验证的 `docker stop --timeout=-1` 排空当前写者。通过下列只读查询核对未结算的操作，同时核对旧式暂存和未确认的客户端结果。用持有该操作的 Go 写口处理重试；旧 TS 不识别 If-Match，不能把仍在途的条件删除转给它。旧格式坏记录找不到可证明的关联、升级前原行已变且无充分身份依据、文件冲突、卷不可用等情况需保留实物并人工核对，避免在交还前清空目录。仅在隔离 Linux 回环环境使用合成数据；生产流量维持原部署。
+
+```sql
+SELECT operation_id, owner_user_id, account_id, result IS NOT NULL AS committed
+FROM viewer_account_purges WHERE NOT settled;
+```
+
+**独立复跑。** 需要专用 PG16/pgvector、Redis、可建临时库的测试角色、Node 26、Go、Chromium、openssl、固定 Git 对象及 npm 依赖。数据库启用 logging_collector 与 jsonlog 供既有性能专题读取，端口 53141 留给端口移交试验。将 WEIBO_CHAT_TEST_DATABASE_URL 和 WEIBO_CHAT_TEST_REDIS_URL 显式指向回环测试服务，将 WEIBO_CHAT_DB_URL、REDIS_URL 分别设为同一对测试地址。下面按顺序运行；并行运行不同套件时分别使用专用 Redis、端口及独立输出二进制。
+
+```sh
+git -C /opt/code/weibogroup diff 8362f3f..admin/go-backend
+npm run build:all && npm run typecheck && npm run db:check
+npm run test:pr3b && GOFLAGS=-race npm run test:pr3b
+CGO_ENABLED=0 go build -trimpath -o dist/bin/weibogroup-viewer-static ./cmd/weibogroup-viewer
+WEIBO_CHAT_TEST_VIEWER_BIN="$PWD/contracts/pr3b/container-viewer.sh" node --import tsx --test contracts/pr3b/drain.test.ts
+npm run test:pr3a && npm run test:pr3a:plans
+GOFLAGS=-race npm run test:pr3a && npm run test:pr3a:plans
+npm run test:contracts
+npm run test:pr2
+GOFLAGS=-race npm run test:pr2
+node --import tsx --test --test-name-pattern='subscription acknowledgements' contracts/pr2/realtime.test.ts
+go build ./... && go vet ./... && go test -count=1 ./... && go test -race -count=1 ./...
+npm test
+npm run test:frontend -- --config=playwright.loopback.config.ts --workers=2 account-rescan-cancel.spec.ts admin-core.spec.ts admin-operations.spec.ts
+```
+
+**实际结果。** 最终实现 `73be3adddf3a9696f105110ba6cfe193365a0a22` 的 3b 普通与 race 各 **69/69**，Docker 停接 **3/3**。容器停止接收连接后，已受理的写请求继续等锁 11.5 秒，放锁后客户端收到 200，容器退出 0，旧 Viewer 接回看到一条账号。3a 普通与 race 各 **63/63**，对应查询计划各 **9/9**；PR 1 冻结契约 **7/7**，完整 TS 后端 **1231/1231**，相关 Chromium **38/38**。上述套件零跳过。build:all、build:viewer:go、typecheck、db:check（90 项）、Go build/vet 均通过。Go 普通与 race 单测各 **41 通过、4 个原有条件夹具跳过**，名称沿用下节记录。
+
+PR 2 普通 **60/61**。唯一失败是 4562a69 的 TS Viewer 在 Redis 断线回放后未在测试看门狗期限内退出。单跑同一用例 **1/1**，PR 2 race **61/61**，均零跳过，与评审认定的既有间歇现象一致。修复前二进制在历史目录对照中返回 500；本轮候选对同一合法目录及其他属主操作均返回 200。运行日志在 `/tmp/wg-3b-r2/`，逐项复核可读 `before.log`、`before-layout.log`、`accepted-3b.log`、`accepted-race.log`、`accepted-container.log` 和 `peer-retry.log`。3c 待原评审放行。
+
 ## 3b 独立评审修复（2026-12-04，待原评审复核）
 
 本轮从 `0d45ec309f1574bf12703fbce893623d05530f78` 起。行为对照固定为 `4562a69811a357ccfaeed47022d85ceba522f381`，整批回退点为已放行的 `e50600671d26e08c05d641b648349a516f70cb0e`。生产代码分为 `69eb296`、`338a289` 两个提交，双端回放及容器入口截至 `629ceff25eafa3ba27e026e6270d3df5b69aea4a`。路由组及所有权见下节。正常写请求均由被测进程直接处理，沿用同一套授权、数据库和 HTTP 入口。
