@@ -26,11 +26,18 @@ func run(ctx context.Context) error {
 	host := flag.String("host", "127.0.0.1", "listener interface")
 	groups := flag.String("groups", "health,static,docs,directory,history,messages,unread", "comma-separated Go route groups, or legacy")
 	ingress := flag.String("trusted-ingress", "", "comma-separated immediate ingress IPs trusted for client identity and protocol")
+	handback := flag.Bool("handback", false, "serve legacy routes with permanent account deletion closed")
 	legacy := flag.String("legacy-url", "", "upstream for unselected routes")
 	shadow := flag.Bool("shadow", false, "suppress credential accounting on Go read requests")
 	public := flag.String("public", "public", "built frontend directory")
 	docs := flag.String("docs", "dist/viewer-docs", "built OpenAPI and Swagger UI directory")
 	flag.Parse()
+	if *handback {
+		if *groups != flag.Lookup("groups").DefValue && *groups != "legacy" {
+			return errors.New("-handback selects only legacy routes")
+		}
+		*groups = "legacy"
+	}
 	cfg, err := workerconfig.LoadViewer(*config)
 	if err != nil {
 		return err

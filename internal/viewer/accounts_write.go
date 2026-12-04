@@ -37,10 +37,10 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 	id := r.PathValue("accountId")
 	ctx := r.Context()
 	if r.routeMethod == "GET" {
-		rows, err := s.rows(ctx, `select (select i.instance_id from viewer_account_instances i where i.account_id=a.account_id and exists(select 1 from viewer_account_purges p where p.account_id=a.account_id and p.owner_user_id=a.owner_user_id and p.result is not null)) "purgeConfirmation",a.account_id "accountId",a.config_id "configId",a.label,a.profile_dir "profileDir",a.uid,a.screen_name "screenName",a.avatar_url "avatarUrl",a.enabled<>0 enabled,
+		rows, err := s.rows(ctx, `select case when a.archived_at is not null then i.instance_id end "purgeConfirmation",a.account_id "accountId",a.config_id "configId",a.label,a.profile_dir "profileDir",a.uid,a.screen_name "screenName",a.avatar_url "avatarUrl",a.enabled<>0 enabled,
  a.archived_at "archivedAt",a.display_order "displayOrder",a.session_status "sessionStatus",
  (select count(*) from groups g where g.account_id=a.account_id) "groupCount",(select coalesce(sum(message_count),0) from group_message_counts c where c.account_id=a.account_id) "messageCount"
- from accounts a where owner_user_id=$1 and case $2::text when 'active' then archived_at is null when 'archived' then archived_at is not null else true end order by display_order nulls last,account_id`, r.owner, r.q.Get("state"))
+ from accounts a left join viewer_account_instances i using(account_id) where owner_user_id=$1 and case $2::text when 'active' then archived_at is null when 'archived' then archived_at is not null else true end order by display_order nulls last,account_id`, r.owner, r.q.Get("state"))
 		for _, a := range rows {
 			if a["purgeConfirmation"] == nil {
 				delete(a, "purgeConfirmation")
@@ -52,6 +52,7 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 		if result, err := s.previousPurge(r, id); result != nil || err != nil {
 			return result, err
 		}
+		return s.purge(r, id)
 	}
 	// Reconcile before taking transaction locks. Recheck under the row/path
 	// lock below in case a competing purge staged its profile in the meantime.
@@ -63,9 +64,6 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 		if err := s.reconcileAccount(ctx, r.owner, key, txt(r.body["profileDir"])); err != nil {
 			return nil, err
 		}
-	}
-	if r.routeMethod == "DELETE" {
-		return s.purge(r, id)
 	}
 	var result any = object{"ok": true}
 	err := transaction(ctx, s.db, func(tx *sql.Tx) error {

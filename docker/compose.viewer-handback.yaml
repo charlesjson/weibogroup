@@ -1,0 +1,33 @@
+# Overlay for the root docker-compose.yml. Both the published Viewer port
+# and nginx continue to target viewer; the released writer has no host port.
+services:
+  viewer:
+    command:
+      - /app/bin/handback-viewer
+      - -handback
+      - -host
+      - 0.0.0.0
+      - -config
+      - /app/config/config.yaml
+      - -legacy-url
+      - http://viewer-rollback:8787
+      - -trusted-ingress
+      - ${WG_TRUSTED_INGRESS:-}
+    depends_on:
+      viewer-rollback:
+        condition: service_healthy
+    volumes:
+      - type: bind
+        source: ${WG_HANDBACK_BINARY:?set the reviewed static Viewer binary}
+        target: /app/bin/handback-viewer
+        read_only: true
+        bind:
+          create_host_path: false
+
+  viewer-rollback:
+    extends:
+      file: docker-compose.yml
+      service: viewer
+    image: ${WG_ROLLBACK_VIEWER_IMAGE:?set the private released Viewer image}
+    build: !reset null
+    ports: !reset []

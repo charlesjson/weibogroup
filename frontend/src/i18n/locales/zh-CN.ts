@@ -571,6 +571,7 @@ export default {
       accountArchiveFailed: '归档账号失败',
       accountRestored: '账号已恢复（仍停用，请确认后启用）',
       accountRestoreFailed: '恢复账号失败',
+      refreshPurgeConfirmation: '请刷新归档账号，并在永久删除功能可用时重新确认。',
       accountDeleteFailed: '永久删除账号失败',
       accountArchivedTitle: '该账号已归档',
       accountArchivedAt: '归档时间：{time}',

@@ -582,6 +582,7 @@ export default {
       accountArchiveFailed: 'Failed to archive account',
       accountRestored: 'Account restored but disabled; enable it after review',
       accountRestoreFailed: 'Failed to restore account',
+      refreshPurgeConfirmation: 'Refresh the archived account and confirm again when permanent deletion is available.',
       accountDeleteFailed: 'Failed to permanently delete account',
       accountArchivedTitle: 'This account is archived',
       accountArchivedAt: 'Archived at: {time}',

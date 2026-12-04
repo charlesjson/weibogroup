@@ -31,51 +31,38 @@ func (m purgeIntent) hidden(name string) string {
 func (s *Server) previousPurge(r *request, id string) (any, error) {
 	ctx := r.Context()
 	match := r.Header.Get("If-Match")
-	if match != "" {
-		var op string
-		var out []byte
-		var settled bool
-		err := s.db.QueryRowContext(ctx, `select operation_id,result,settled from viewer_account_purges
-			where owner_user_id=$1 and account_id=$2 and '"'||instance_id::text||'"'=$3 and result is not null limit 1`, r.owner, id, match).Scan(&op, &out, &settled)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		if !settled {
-			if _, err = s.settlePurge(ctx, op); err != nil {
-				return nil, pendingProfile
-			}
-		}
-		return json.RawMessage(out), nil
+	if match == "" {
+		return nil, apiError{428, "ACCOUNT_INSTANCE_REQUIRED", "Reload the archived account and confirm its deletion"}
 	}
-	// A bare replay is ambiguous on a rebound archived account. Do not
-	// reconcile the replacement's pending work on behalf of this request.
-	var instance string
-	err := s.db.QueryRowContext(ctx, `select i.instance_id from accounts a join viewer_account_instances i using(account_id)
-		where a.account_id=$1 and a.owner_user_id=$2 and a.archived_at is not null
-		and exists(select 1 from viewer_account_purges p where p.owner_user_id=$2 and p.account_id=$1 and p.result is not null)`, id, r.owner).Scan(&instance)
+	if len(r.Header.Values("If-Match")) != 1 || len(match) != 38 || match[0] != '"' || match[37] != '"' || uuid.Validate(match[1:37]) != nil {
+		return nil, apiError{412, "ACCOUNT_INSTANCE_CHANGED", "Confirm the instance displayed for the archived account"}
+	}
+	var op string
+	var out []byte
+	var settled bool
+	err := s.db.QueryRowContext(ctx, `select operation_id,result,settled from viewer_account_purges
+			where owner_user_id=$1 and account_id=$2 and '"'||instance_id::text||'"'=$3 and result is not null limit 1`, r.owner, id, match).Scan(&op, &out, &settled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	r.w.Header().Set("ETag", `"`+instance+`"`)
-	return nil, reconfirmPurge
+	if !settled {
+		if _, err = s.settlePurge(ctx, op); err != nil {
+			return nil, pendingProfile
+		}
+	}
+	return json.RawMessage(out), nil
 }
-
-var reconfirmPurge = apiError{409, "ACCOUNT_INSTANCE_CHANGED", "Reload the archived account and confirm its deletion again using its If-Match value"}
 
 func (s *Server) startPurge(r *request, id string) (*purgeIntent, error) {
 	ctx := r.Context()
 	match := r.Header.Get("If-Match")
 	m := purgeIntent{id: uuid.NewString(), owner: r.owner, account: id, stamp: time.Now().UnixMilli()}
-	var archived, reused bool
-	err := s.db.QueryRowContext(ctx, `select i.instance_id,a.profile_dir,a.archived_at is not null,
- exists(select 1 from viewer_account_purges p where p.owner_user_id=a.owner_user_id and p.account_id=a.account_id and p.result is not null)
- from accounts a join viewer_account_instances i using(account_id) where a.account_id=$1 and a.owner_user_id=$2`, id, r.owner).Scan(&m.instance, &m.profile, &archived, &reused)
+	var archived bool
+	err := s.db.QueryRowContext(ctx, `select i.instance_id,a.profile_dir,a.archived_at is not null
+ from accounts a join viewer_account_instances i using(account_id) where a.account_id=$1 and a.owner_user_id=$2`, id, r.owner).Scan(&m.instance, &m.profile, &archived)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, accountMissing
 	}
@@ -83,15 +70,15 @@ func (s *Server) startPurge(r *request, id string) (*purgeIntent, error) {
 		return nil, err
 	}
 	tag := `"` + m.instance + `"`
-	r.w.Header().Set("ETag", tag)
+	if match != tag {
+		return nil, apiError{412, "ACCOUNT_INSTANCE_CHANGED", "Reload the archived account and confirm its deletion again"}
+	}
 	if !archived {
 		return nil, apiError{409, "ACCOUNT_NOT_ARCHIVED", "Archive the account before permanent deletion"}
 	}
-	if match != "" && match != tag {
-		return nil, apiError{412, "ACCOUNT_INSTANCE_CHANGED", "Reload the archived account and confirm its deletion again"}
-	}
-	if reused && match == "" {
-		return nil, reconfirmPurge
+	r.w.Header().Set("ETag", tag)
+	if err = s.reconcileAccount(ctx, r.owner, id, m.profile); err != nil {
+		return nil, err
 	}
 	m.profile, err = filepath.Abs(m.profile)
 	if err != nil {
@@ -177,8 +164,25 @@ func (s *Server) settlePurge(ctx context.Context, id string) (purgeOutcome, erro
 				if err = syncDir(root, filepath.Dir(name)); err != nil {
 					return err
 				}
-			} else if !errors.Is(err, os.ErrNotExist) {
+			} else if errors.Is(err, os.ErrNotExist) {
+				if err = checkOperationStage(root, name, m.id); err != nil {
+					return err
+				}
+			} else {
 				return err
+			}
+		} else {
+			// Zero normally means a database-only purge. A stage bearing the
+			// operation ID is contradictory evidence even with this valid value.
+			root, name, err := s.profileRoot(m.profile)
+			if err != nil && !errors.Is(err, unsafeProfile) {
+				return err
+			}
+			if root != nil {
+				defer root.Close()
+				if err = checkOperationStage(root, name, m.id); err != nil {
+					return err
+				}
 			}
 		}
 		if done {
@@ -189,6 +193,29 @@ func (s *Server) settlePurge(ctx context.Context, id string) (purgeOutcome, erro
 		return err
 	})
 	return state, err
+}
+
+// An absent expected name can mean the rename never ran or recovery already
+// finished. A sibling with this operation ID is positive evidence to retain.
+func checkOperationStage(root *os.Root, name, id string) error {
+	dir, err := root.Open(filepath.Dir(name))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	entries, err := dir.Readdirnames(-1)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if strings.Contains(entry, ".deleting-") && strings.HasSuffix(entry, "-"+id) {
+			return pendingProfile
+		}
+	}
+	return nil
 }
 
 // Protect a historical directory name already claimed as a live profile.

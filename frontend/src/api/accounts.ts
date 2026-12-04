@@ -34,13 +34,13 @@ export async function restoreAccount(accountId: string): Promise<void> {
 
 export async function permanentlyDeleteAccount(
   accountId: string,
+  confirmation: string,
   deleteProfile = true,
-  confirmation?: string,
 ): Promise<void> {
   const params: URLSearchParams = new URLSearchParams({ deleteProfile: deleteProfile ? '1' : '0' });
   await fetchJson(`/api/admin/accounts/${encodeURIComponent(accountId)}?${params}`, {
     method: 'DELETE',
-    headers: confirmation ? { 'If-Match': JSON.stringify(confirmation) } : undefined,
+    headers: { 'If-Match': JSON.stringify(confirmation) },
   });
 }
 

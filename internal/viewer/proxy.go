@@ -7,6 +7,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"path"
 	"strings"
 )
 
@@ -49,6 +50,24 @@ func (t ingressPeers) client(r *http.Request) (string, bool) {
 	}
 	return host, true
 }
+
+// Classify the destination (including an optional upstream base path) before
+// forwarding. Account IDs occupy one escaped route segment.
+func legacyAccountPurge(base, request *url.URL) bool {
+	p := path.Join("/", base.EscapedPath(), request.EscapedPath())
+	parts := strings.Split(strings.Trim(p, "/"), "/")
+	if len(parts) != 4 {
+		return false
+	}
+	for i, want := range []string{"api", "admin", "accounts"} {
+		part, err := url.PathUnescape(parts[i])
+		if err != nil || part != want {
+			return false
+		}
+	}
+	return true
+}
+
 func legacyProxy(target *url.URL, ingress string) (http.Handler, error) {
 	trusted, err := parseIngress(ingress)
 	if err != nil {
@@ -71,6 +90,11 @@ func legacyProxy(target *url.URL, ingress string) (http.Handler, error) {
 		}
 	}}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete && legacyAccountPurge(target, r.URL) {
+			w.Header().Set("Cache-Control", "no-store")
+			send(w, 503, object{"code": "ACCOUNT_PURGE_UNAVAILABLE", "error": "Permanent account deletion is unavailable during handback"})
+			return
+		}
 		// Normalize this delimiter before the standard proxy cleans the
 		// query, retaining its handling of invalid escapes and parameter limits.
 		if raw := r.URL.RawQuery; strings.Contains(raw, ";") {

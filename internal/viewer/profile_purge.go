@@ -139,7 +139,7 @@ func (s *Server) purge(r *request, id string) (result any, retErr error) {
 		return nil, err
 	}
 	if instance != m.instance || abs != m.profile {
-		return nil, apiError{409, "ACCOUNT_INSTANCE_CHANGED", "Reload the archived account and confirm its deletion again"}
+		return nil, apiError{412, "ACCOUNT_INSTANCE_CHANGED", "Reload the archived account and confirm its deletion again"}
 	}
 	if !archived.Valid {
 		return nil, apiError{409, "ACCOUNT_NOT_ARCHIVED", "Archive the account before permanent deletion"}

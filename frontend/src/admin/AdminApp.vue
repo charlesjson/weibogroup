@@ -433,15 +433,21 @@ async function restoreSelectedAccount(): Promise<void> {
 async function permanentlyDeleteSelectedAccount(): Promise<void> {
   const account: typeof selectedAccount.value = selectedAccount.value;
   if (!account || account.archivedAt == null) return;
+  const { accountId, purgeConfirmation } = account;
+  if (!purgeConfirmation) {
+    accountLifecycleFailed.value = true;
+    accountLifecycleFeedback.value = t('admin.ui.refreshPurgeConfirmation');
+    return;
+  }
   const confirmation: string | null = await requestPrompt({
-    message: t('admin.ui.confirmPermanentAccountDelete', { accountId: account.accountId }),
-    placeholder: account.accountId,
-    expectedValue: account.accountId,
+    message: t('admin.ui.confirmPermanentAccountDelete', { accountId }),
+    placeholder: accountId,
+    expectedValue: accountId,
     danger: true,
   });
-  if (confirmation !== account.accountId) return;
+  if (confirmation !== accountId) return;
   await runAccountLifecycleAction(async () => {
-    await permanentlyDeleteAccount(account.accountId, true, account.purgeConfirmation);
+    await permanentlyDeleteAccount(accountId, purgeConfirmation);
     selectedAccountId.value = '';
     await loadAll();
   }, 'admin.ui.accountDeleteFailed');
