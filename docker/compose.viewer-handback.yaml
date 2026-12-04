@@ -18,6 +18,8 @@ services:
     command:
       - /app/bin/handback-viewer
       - -handback
+      - -handoff-dir
+      - /tmp/weibogroup-viewer-handoff
       - -host
       - 0.0.0.0
       - -config

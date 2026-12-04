@@ -2,6 +2,37 @@
 
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。下文保留获批计划及其逐批实绩。下方既有记录仍对应各自的历史版本。
 
+## 3b 五项 Compose 交接修复与验收（2026-12-04，待独立评审）
+
+目标：从 `e39e03539946039ecaf3b454129a46c97942bce5` 修复双入口排空、排空后终检、有效数据库/schema、一致的退出码判定及严格保护探针；保留专属 handback 网络和默认 HTTPS 信任范围，3c 仍等待独立评审放行。
+
+已确认根因：`docker/handback.sh:58` 固定使用 `weibogroup` 与默认 search_path 且只查一次；`:66` 停 nginx 有 10 秒强杀期限，`:69` 才开始停 Viewer；`:72` 仅打印 Viewer 退出码；`:45` 接受任意包含 code 子串的响应。`cmd/weibogroup-viewer/main.go:98` 已支持等待受理 HTTP 请求完成，需把原生运行中的连接与排空后的状态交给操作脚本。
+
+- [x] 同时发起 nginx `SIGQUIT` 和 Viewer `SIGTERM` 的 `docker stop --timeout=-1`，等待 `docker wait` 与 inspect 双重证明退出码零、无 OOM、未重启，再继续交接；异常时禁止启动旧写者。
+- [x] 原生 Viewer 以 `-handoff-dir /tmp/weibogroup-viewer-handoff` 启用 0700 私有目录和 Unix 控制 socket；初检使用运行中连接池，HTTP Shutdown 完成后同一池写入带本次随机实例标识的 final.json，终检失败保留原生容器及暂存物。
+- [x] 通过旧镜像真实入口的 pg.Pool 构造参数核实目标，在构造点中断原启动，不迁移、不监听；以旧驱动做只读查询，比较 PG 地址、库与角色、search_path/有效 schemas、账号/实例/回执表 OID。初检及排空后均核对，未知入口或不一致先拒绝，Docker 子进程原始错误不输出。
+- [x] 守卫、nginx 以 `--no-deps` 启动，两入口均严格要求 HTTP 503、有效 JSON 顶层 code=`ACCOUNT_PURGE_UNAVAILABLE`；首次双探针成功后才启动私有旧写者，随后再次验收，失败停止两入口及私有旧写者。
+- [x] 真实隔离 Compose 已验证：双入口写入停接后持锁 11.5 秒仍返回完整 200、各一条写入及旧端读回；初检零/终检一条未结算、业务库 tenant schema、保留原始暂存字节并由原生 restore 结算后重跑；另一 search_path 拒绝；Viewer 退出 17 与 nginx 137 均拒绝；双入口 8 个初始探针负对照和 2 个最终失败对照全部通过。最终定向验收 14/14；race 构建的双入口排空和终检竞态 2/2。
+- [x] 完成本批真实交接及 3b 普通/race、受影响回归，记录 HTTP/DB/文件实绩、未覆盖边界和恢复条件；固定提交范围与 `/opt/code/weibogroup` 的同名分支核对结果见最终交接报告，3c 等待独立评审放行。
+
+验收边界由本任务指定：实际 `docker/handback.sh`、真实发布 Viewer 端口、HTTPS 入口、PG16 与临时文件。仅操作本轮唯一命名的隔离栈和合成数据；保留现有部署与历史证据。失败后不自动接回旧写者，必须先恢复受保护的原生 Viewer 处理未结算操作，再从初检重跑。
+
+状态与恢复：`原生运行 → 原生初检/旧目标核对 → 双入口同时停接并无限期优雅排空 → 两端退出证明 → 原生终检/旧目标再核对 → 仅启动守卫与 nginx 并双探测 → 私有旧写者 → 双探测最终验收`。项目锁防止两个交接脚本并发；操作期间不得有其他部署命令启动或重建原写者。原生终检在 listener 已关闭且全部受理 handler 完成后执行，控制脚本还会核对原容器 ID 未变且仍停止，再进行切换。
+
+初检失败不切换当前入口。排空/终检失败不创建旧写者：保持 nginx 停止，原生容器保留；先查明异常退出原因，再 `docker start <原生 Viewer ID>` 恢复其受保护的直接发布端口，在该入口重试/恢复未结算操作，保留原 ETag、回执与文件；结算后从初检重跑。若原容器已在候选入口启动阶段被替换，则先按保存的原生 Compose 文件重建 reviewed Go Viewer（保留 0089 与原 PG/profile 卷，带 handoff-dir），禁止恢复未受保护的旧 TS。手工强杀只会得到失败结果，不能代替排空证明。
+
+支持边界：原生端须先运行本轮带本地交接状态的 Go 二进制；旧版无状态证明时先拒绝。私有回退镜像仍支持原 `node dist/app/viewer.js` 入口，任意自定义旧写者 entrypoint/command 因无法证明配置加载过程而拒绝。控制面不发布 TCP 端口，状态中没有 DSN/口令；HTTPS 功能探针沿用本机证书的现有自签名验收方式。交接期间永久删除持续由守卫返回 503，其余旧功能在私有写者就绪后恢复。
+
+实绩与日志（均在 `/tmp/wg-3b-r6-mLtIhk/`）：`compose-final.log` 为最终定向 Compose 14/14，`compose-race.log` 为 race 构建的两条并发路径 2/2；`inplace.log` 为原地交接 1/1，含 HTTPS 守卫上游、私有写者不可达、Secure Cookie、同源 WS 101、原回执重放 200 与重跑；冷启动正对照在 `compose-five.log` 中通过，但该批次另有夹具失败（9 秒客户端超时、Docker TCP 代理误作应用停接），不把该批次算作全通过。修正后的长请求与实际 HTTP 停接证据在 `compose-final.log`。`3b.log`、`3b-race.log` 各 70/70，`contracts.log` 冻结契约 7/7，`container-drain.log` 容器排空 3/3，typecheck、目标 Viewer 静态构建、Go Viewer 单测/race 与目标 Go vet 均通过。实测二进制的构建信息与 SHA-256 保存在 `binaries.log`。
+
+本批实际命令：`CGO_ENABLED=0 go build -trimpath -o dist/bin/weibogroup-viewer-static ./cmd/weibogroup-viewer`；`node --import tsx --test --test-name-pattern 'both published entries drain|the final check catches|nonzero native|both real entry probes' contracts/pr3b/docker/handback.test.ts`；race 使用 `CGO_ENABLED=1 go build -race -trimpath -o dist/bin/weibogroup-viewer-handoff-race ./cmd/weibogroup-viewer` 后，设置 `WEIBO_CHAT_TEST_STATIC_VIEWER_BIN="$PWD/dist/bin/weibogroup-viewer-handoff-race"` 并以 pattern `both published entries drain|the final check catches` 执行同一文件。完整交接复跑入口为该测试文件，不指定 pattern；使用本地已存在的 `WG_ROLLBACK_VIEWER_IMAGE`（默认对照镜像 `weibogroup-viewer:go-api-4562a69811a3`），每例自建并回收独立 Compose/PG16/Redis、合成身份及临时 profile。
+
+其余实际命令：隔离 PG/Redis 环境中的 `npm run test:pr3b`、`GOFLAGS=-race npm run test:pr3b`、`npm run test:contracts`，以及 `WEIBO_CHAT_TEST_VIEWER_BIN="$PWD/contracts/pr3b/container-viewer.sh" node --import tsx --test contracts/pr3b/drain.test.ts`、`go test ./cmd/weibogroup-viewer ./internal/viewer`、同一范围的 `go test -race`、`go vet ./cmd/weibogroup-viewer`、`npm run typecheck`。未重新运行与本轮交接修改无关的完整前端或全仓套件；旧确认框/恢复字节用例由 3b 契约继续覆盖。
+
+交接执行命令沿用 `WG_HANDBACK_BINARY=<本轮静态二进制绝对路径> WG_ROLLBACK_VIEWER_IMAGE=<已核验回退镜像> COMPOSE_FILE=docker-compose.yml:docker/compose.viewer-handback.yaml COMPOSE_PROJECT_NAME=<项目> sh docker/handback.sh`。开始前原生 Viewer 须带本节的 `-handoff-dir`；脚本缺少可核实的本地状态、原进程退出异常、库/schema/表身份不一致或任一入口探针失败均返回非零。仅两个入口在旧写者启动后也通过最终探针时才报告成功。恢复路径见上文：终检失败保留原生容器并经其受保护端口结算；已启动候选入口后失败则恢复原生 Compose 配置，先查明异常退出原因，再重跑。未注入 OOM 或自动重启故障；该两项只有 wait/inspect 拒绝逻辑，退出 17 与 137 已实测。本机实际部署保持原样。
+
+
+
 ## 3b Compose 接回入口与可信入口复核修复（2026-12-04，待原评审复核）
 
 本轮从 `92b08a69d26695dcdc254b89965cc82a5ef83ff1` 起，修复续审在实际 Compose 交接上的一条 P1 与一条 P2。对照 `4562a69811a357ccfaeed47022d85ceba522f381`，回退点 `e50600671d26e08c05d641b648349a516f70cb0e`。旧确认框与文件恢复原例保留并继续通过。评审原始日志在 `/tmp/wg-review-92b-Uw3jLn/`（verdict 及 inplace/compose/extended 系列），其负对照即 92b08a6 的实测错路。

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -31,7 +32,16 @@ func run(ctx context.Context) error {
 	shadow := flag.Bool("shadow", false, "suppress credential accounting on Go read requests")
 	public := flag.String("public", "public", "built frontend directory")
 	docs := flag.String("docs", "dist/viewer-docs", "built OpenAPI and Swagger UI directory")
+	handoff := flag.Bool("handoff", false, "perform the checked Compose handback (docker/handback.sh)")
+	stateDir := flag.String("handoff-dir", "", "private local handoff control and final drain report directory")
+	status := flag.Bool("handoff-status", false, "read the local running Viewer's handoff status and exit")
 	flag.Parse()
+	if *handoff {
+		return composeHandback()
+	}
+	if *status {
+		return readHandoffState(*stateDir)
+	}
 	if *handback {
 		if *groups != flag.Lookup("groups").DefValue && *groups != "legacy" {
 			return errors.New("-handback selects only legacy routes")
@@ -76,6 +86,29 @@ func run(ctx context.Context) error {
 		defer db.SQL.Close()
 		pool = db.SQL
 	}
+	var handoffState *handoffState
+	if *stateDir != "" {
+		if *shadow || (*groups != "legacy" && !strings.Contains(*groups, "account-management")) {
+			return errors.New("handoff requires the native account-management routes or the guarded legacy mode")
+		}
+		mode := "native"
+		if *groups == "legacy" {
+			if !*handback {
+				return errors.New("handoff requires -handback for legacy routes")
+			}
+			mode = "guard"
+			pool, err = workerconfig.OpenDB(cfg.DatabaseURL, "viewer-handoff")
+			if err != nil {
+				return err
+			}
+			defer pool.Close()
+		}
+		handoffState, err = startHandoffState(*stateDir, mode, pool)
+		if err != nil {
+			return err
+		}
+		defer handoffState.control.Close()
+	}
 	handler, err := viewer.New(pool, cfg, *groups, *legacy, *ingress, *public, *docs, *shadow)
 	if err != nil {
 		return err
@@ -95,7 +128,13 @@ func run(ctx context.Context) error {
 	case <-ctx.Done():
 		// Stop accepting first and let admitted handlers finish their database
 		// transactions and responses. The cutover waits for process exit.
-		return server.Shutdown(context.Background())
+		if err := server.Shutdown(context.Background()); err != nil {
+			return err
+		}
+		if handoffState != nil {
+			return handoffState.finish()
+		}
+		return nil
 	}
 }
 func main() {

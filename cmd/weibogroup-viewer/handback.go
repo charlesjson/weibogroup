@@ -1,0 +1,445 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"crypto/sha256"
+	"crypto/tls"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"syscall"
+	"time"
+)
+
+//go:embed handback_legacy.cjs
+var legacyTargetScript string
+
+// Never echo Docker's stderr, composed configuration or subprocess arguments:
+// they may contain database credentials. Only operation names leave this layer.
+func dockerOutput(args ...string) ([]byte, error) {
+	out, err := exec.Command("docker", args...).Output()
+	if err != nil {
+		return nil, errors.New("Docker operation failed (details withheld)")
+	}
+	return bytes.TrimSpace(out), nil
+}
+
+func composeOutput(args ...string) ([]byte, error) {
+	return dockerOutput(append([]string{"compose"}, args...)...)
+}
+
+type containerState struct {
+	ID           string `json:"Id"`
+	RestartCount int
+	State        struct {
+		Running, OOMKilled bool
+		ExitCode           int
+		Status             string
+	}
+}
+
+func inspectContainer(id string) (containerState, error) {
+	var states []containerState
+	data, err := dockerOutput("inspect", id)
+	if err == nil {
+		err = json.Unmarshal(data, &states)
+	}
+	if err != nil || len(states) != 1 {
+		return containerState{}, errors.New("cannot inspect container state")
+	}
+	return states[0], nil
+}
+
+func serviceID(service string) (string, error) {
+	data, err := composeOutput("ps", "--all", "-q", service)
+	id := string(data)
+	if err != nil || strings.ContainsAny(id, "\r\n ") {
+		return "", errors.New("expected exactly one container for " + service)
+	}
+	return id, nil
+}
+
+func liveReport(id string) (handoffReport, error) {
+	var state handoffReport
+	data, err := dockerOutput("exec", id, handoffDir+"/client", "-handoff-status", "-handoff-dir", handoffDir)
+	if err == nil {
+		err = json.Unmarshal(data, &state)
+	}
+	if err != nil || state.Version != 1 || state.Instance == "" || state.Phase != "serving" || len(state.Target) == 0 {
+		return state, errors.New("native preflight unavailable; run the reviewed Viewer with -handoff-dir " + handoffDir)
+	}
+	return state, nil
+}
+
+func finalReport(id string) (handoffReport, error) {
+	var state handoffReport
+	data, err := dockerOutput("cp", id+":"+handoffDir+"/final.json", "-")
+	if err == nil {
+		reader := tar.NewReader(bytes.NewReader(data))
+		_, err = reader.Next()
+		if err == nil {
+			err = json.NewDecoder(io.LimitReader(reader, 16384)).Decode(&state)
+		}
+	}
+	if err != nil || state.Version != 1 || state.Phase != "drained" {
+		return state, errors.New("missing final native drain proof; preserve original container for recovery")
+	}
+	return state, nil
+}
+
+func sameTarget(a, b json.RawMessage) bool {
+	var left, right []any
+	return json.Unmarshal(a, &left) == nil && json.Unmarshal(b, &right) == nil &&
+		len(left) == 12 && reflect.DeepEqual(left, right)
+}
+
+func targetDifference(a, b json.RawMessage) string {
+	var left, right []any
+	if json.Unmarshal(a, &left) != nil || json.Unmarshal(b, &right) != nil || len(left) != 12 || len(right) != 12 {
+		return "invalid target shape"
+	}
+	names := []string{"server", "port", "database", "database OID", "session role", "effective role", "search_path", "effective schemas", "accounts OID", "instances OID", "purges OID", "purges schema"}
+	var differences []string
+	for i := range left {
+		if !reflect.DeepEqual(left[i], right[i]) {
+			differences = append(differences, names[i])
+		}
+	}
+	return strings.Join(differences, ", ")
+}
+
+func legacyTarget() (json.RawMessage, error) {
+	data, err := composeOutput("run", "--rm", "--no-deps", "-T", "-e", "WG_HANDOFF_QUERY="+handoffQuery,
+		"--entrypoint", "node", "viewer-rollback", "-e", legacyTargetScript)
+	if err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(line, "HANDBACK_TARGET=") {
+				var result struct {
+					Target json.RawMessage `json:"target"`
+				}
+				if json.Unmarshal([]byte(strings.TrimPrefix(line, "HANDBACK_TARGET=")), &result) == nil && len(result.Target) != 0 {
+					return result.Target, nil
+				}
+			}
+		}
+	}
+	return nil, errors.New("released writer target cannot be verified; no writer was started")
+}
+
+func stopAndWait(service, id, signal string, before containerState) error {
+	if _, err := dockerOutput("stop", "--signal="+signal, "--timeout=-1", id); err != nil {
+		return fmt.Errorf("%s drain command failed", service)
+	}
+	exit, err := dockerOutput("wait", id)
+	after, inspectErr := inspectContainer(id)
+	if err != nil || inspectErr != nil {
+		return fmt.Errorf("%s exit could not be verified", service)
+	}
+	fmt.Printf("drained %s %s wait=%s exit=%d\n", service, id, exit, after.State.ExitCode)
+	if string(exit) != "0" || after.State.ExitCode != 0 || after.State.Running || after.State.OOMKilled ||
+		after.State.Status != "exited" || after.RestartCount != before.RestartCount {
+		return fmt.Errorf("%s did not exit cleanly; old writer remains blocked", service)
+	}
+	return nil
+}
+
+func stillStopped(service, id string) error {
+	current, err := serviceID(service)
+	state, inspectErr := inspectContainer(id)
+	if err != nil || inspectErr != nil || current != id || state.State.Running || state.State.ExitCode != 0 || state.State.OOMKilled {
+		return errors.New("original entries changed after draining; old writer remains blocked")
+	}
+	return nil
+}
+
+func publishedURL(service, port, scheme string) (string, error) {
+	data, err := composeOutput("port", service, port)
+	if err != nil {
+		return "", err
+	}
+	host, hostPort, err := net.SplitHostPort(string(data))
+	if err != nil {
+		return "", errors.New("expected one published " + service + " port")
+	}
+	if host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return scheme + "://" + net.JoinHostPort(host, hostPort) + "/api/admin/accounts/handback-probe", nil
+}
+
+func guardProbe(url string) error {
+	transport := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+	req, err := http.NewRequest(http.MethodDelete, url, nil)
+	if err != nil {
+		return errors.New("invalid probe address")
+	}
+	req.Header.Set("If-Match", `"handback-probe"`)
+	res, err := client.Do(req)
+	if err != nil {
+		return errors.New("guard probe network failure")
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(res.Body, 65537))
+	var reply struct {
+		Code string `json:"code"`
+	}
+	if err != nil || len(body) > 65536 || res.StatusCode != http.StatusServiceUnavailable ||
+		json.Unmarshal(body, &reply) != nil || reply.Code != "ACCOUNT_PURGE_UNAVAILABLE" {
+		return errors.New("guard probe requires HTTP 503 and JSON code ACCOUNT_PURGE_UNAVAILABLE")
+	}
+	return nil
+}
+
+func probeStartedEntry(address string) error {
+	// Container start is not listener readiness. Wait only for TCP admission;
+	// once connected, a wrong HTTP/JSON response or TLS failure is final.
+	req, err := http.NewRequest(http.MethodDelete, address, nil)
+	if err != nil {
+		return errors.New("invalid probe address")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		conn, err := net.DialTimeout("tcp", req.URL.Host, 200*time.Millisecond)
+		if err == nil {
+			conn.Close()
+			return guardProbe(address)
+		}
+		if time.Now().After(deadline) {
+			return errors.New("guard probe network failure")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func composeHandback() (result error) {
+	for _, name := range []string{"COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "WG_HANDBACK_BINARY", "WG_ROLLBACK_VIEWER_IMAGE"} {
+		if os.Getenv(name) == "" {
+			return fmt.Errorf("set %s before handback", name)
+		}
+	}
+	// Serialize this project's handbacks; no other deployment operation may
+	// start/reconfigure its writers while the handback owns the project.
+	key := sha256.Sum256([]byte(os.Getenv("DOCKER_HOST") + "\x00" + os.Getenv("COMPOSE_PROJECT_NAME")))
+	lock, err := os.OpenFile(filepath.Join(os.TempDir(), fmt.Sprintf("weibogroup-handback-%x.lock", key[:8])), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return errors.New("cannot lock handback project")
+	}
+	defer lock.Close()
+	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return errors.New("another handback owns this project")
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	if _, err := composeOutput("config", "--quiet"); err != nil {
+		return errors.New("invalid Compose configuration")
+	}
+	// Only the reviewed released entrypoint is supported by the read-only
+	// loader probe. A custom wrapper must not silently evade target verification.
+	config, err := composeOutput("config", "--format", "json")
+	var model struct {
+		Services map[string]struct {
+			Command    []string
+			Entrypoint []string
+			Image      string
+		}
+	}
+	if err != nil || json.Unmarshal(config, &model) != nil {
+		return errors.New("cannot inspect Compose configuration")
+	}
+	legacy := model.Services["viewer-rollback"]
+	if !reflect.DeepEqual(legacy.Command, []string{"node", "dist/app/viewer.js"}) || len(legacy.Entrypoint) != 0 || legacy.Image != os.Getenv("WG_ROLLBACK_VIEWER_IMAGE") {
+		return errors.New("unsupported released writer entrypoint or image")
+	}
+	if _, err := dockerOutput("image", "inspect", legacy.Image); err != nil {
+		return errors.New("released image is unavailable locally")
+	}
+	viewerID, err := serviceID("viewer")
+	if err != nil || viewerID == "" {
+		return errors.New("a running protected native Viewer is required")
+	}
+	nginxID, err := serviceID("nginx")
+	if err != nil || nginxID == "" {
+		return errors.New("the original nginx container is required")
+	}
+	viewerBefore, err := inspectContainer(viewerID)
+	if err != nil || !viewerBefore.State.Running {
+		return errors.New("restore the protected native Viewer before retrying handback")
+	}
+	nginxBefore, err := inspectContainer(nginxID)
+	if err != nil {
+		return err
+	}
+	if _, err := dockerOutput("cp", os.Getenv("WG_HANDBACK_BINARY"), viewerID+":"+handoffDir+"/client"); err != nil {
+		return errors.New("native handoff control is unavailable; upgrade the native Viewer before handback")
+	}
+	initial, err := liveReport(viewerID)
+	if err != nil {
+		return err
+	}
+	if initial.Mode != "native" && initial.Mode != "guard" {
+		return errors.New("unprotected original writer")
+	}
+	fmt.Printf("preflight: unsettled=%d\n", initial.Unsettled)
+	if initial.Unsettled != 0 {
+		return errors.New("unsettled receipts: settle with the protected native Viewer before handback")
+	}
+	rollbackID, err := serviceID("viewer-rollback")
+	if err != nil {
+		return err
+	}
+	if rollbackID != "" && initial.Mode != "guard" {
+		old, err := inspectContainer(rollbackID)
+		if err != nil || old.State.Running {
+			return errors.New("a legacy writer is already active beside the native Viewer")
+		}
+	}
+	target, err := legacyTarget()
+	if err != nil {
+		return err
+	}
+	if !sameTarget(initial.Target, target) {
+		return errors.New("released writer database/role/search_path/table identity differs from native Viewer: " + targetDifference(initial.Target, target))
+	}
+	fmt.Println("preflight: effective native and released database targets match")
+
+	// Fire both stops before waiting for either. nginx receives QUIT, not TERM;
+	// Docker has no force-kill deadline, and disables automatic restart for the
+	// manual stop. The Go listener closes while existing handlers keep running.
+	fmt.Println("draining: stop admission on both published entries")
+	nginxDone, viewerDone := make(chan error, 1), make(chan error, 1)
+	go func() { nginxDone <- stopAndWait("nginx", nginxID, "SIGQUIT", nginxBefore) }()
+	go func() { viewerDone <- stopAndWait("viewer", viewerID, "SIGTERM", viewerBefore) }()
+	nginxErr, viewerErr := <-nginxDone, <-viewerDone
+	if nginxErr != nil {
+		return nginxErr
+	}
+	if viewerErr != nil {
+		return viewerErr
+	}
+	if rollbackID != "" && initial.Mode == "guard" {
+		before, err := inspectContainer(rollbackID)
+		if err != nil {
+			return err
+		}
+		if err := stopAndWait("viewer-rollback", rollbackID, "SIGTERM", before); err != nil {
+			return err
+		}
+	}
+	final, err := finalReport(viewerID)
+	if err != nil {
+		return err
+	}
+	if final.Instance != initial.Instance || final.Mode != initial.Mode || !sameTarget(initial.Target, final.Target) {
+		return errors.New("final drain proof does not belong to the checked original writer")
+	}
+	fmt.Printf("final: unsettled=%d\n", final.Unsettled)
+	if final.Unsettled != 0 {
+		return errors.New("final check found unsettled receipts; keep nginx stopped, docker start the original native Viewer, settle through its protected published port, then rerun")
+	}
+	// Re-run the released loader check after draining too; file or environment
+	// changes during draining must not silently select another database/schema.
+	target, err = legacyTarget()
+	if err != nil {
+		return err
+	}
+	if !sameTarget(final.Target, target) {
+		return errors.New("released target changed during drain; restore the protected native Viewer")
+	}
+	for service, id := range map[string]string{"viewer": viewerID, "nginx": nginxID} {
+		if err := stillStopped(service, id); err != nil {
+			return err
+		}
+	}
+
+	// No old writer runs until BOTH real published entries pass their guard
+	// probes. --no-deps is essential: Compose must not start the private TS as
+	// an implicit dependency before the proof is complete.
+	defer func() {
+		if result == nil {
+			return
+		}
+		stop := func(service string) {
+			if id, err := serviceID(service); err == nil && id != "" {
+				if _, err := dockerOutput("stop", "--timeout=-1", id); err != nil {
+					fmt.Fprintln(os.Stderr, "failed to stop "+service+"; operator must keep public ports closed")
+				}
+			}
+		}
+		// Failure also closes both entries together; a slow accepted HTTPS
+		// response must not keep the directly published listener open.
+		stopped := make(chan struct{}, 2)
+		for _, service := range []string{"nginx", "viewer"} {
+			go func() { stop(service); stopped <- struct{}{} }()
+		}
+		<-stopped
+		<-stopped
+		stop("viewer-rollback")
+		fmt.Fprintln(os.Stderr, "handback failed: entries stopped; restore the reviewed native Compose configuration before recovery")
+	}()
+	if _, err := composeOutput("up", "-d", "--pull", "never", "--no-build", "--no-deps", "--force-recreate", "viewer"); err != nil {
+		return errors.New("guard startup failed")
+	}
+	guardID, err := serviceID("viewer")
+	if err != nil {
+		return err
+	}
+	// Readiness waits on the local control channel, which does not proxy to TS.
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if _, err = dockerOutput("cp", os.Getenv("WG_HANDBACK_BINARY"), guardID+":"+handoffDir+"/client"); err == nil {
+			var state handoffReport
+			state, err = liveReport(guardID)
+			if err == nil {
+				if state.Mode != "guard" || !sameTarget(final.Target, state.Target) || state.Unsettled != 0 {
+					return errors.New("candidate is not the guard for the checked native target")
+				}
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			return errors.New("guard control did not become ready")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	directURL, err := publishedURL("viewer", "8787", "http")
+	if err != nil {
+		return err
+	}
+	if err := probeStartedEntry(directURL); err != nil {
+		return fmt.Errorf("published Viewer: %w", err)
+	}
+	fmt.Println("published Viewer: HTTP 503 ACCOUNT_PURGE_UNAVAILABLE")
+	if _, err := composeOutput("up", "-d", "--pull", "never", "--no-build", "--no-deps", "--force-recreate", "nginx"); err != nil {
+		return errors.New("nginx startup failed")
+	}
+	httpsURL, err := publishedURL("nginx", "8443", "https")
+	if err != nil {
+		return err
+	}
+	if err := probeStartedEntry(httpsURL); err != nil {
+		return fmt.Errorf("HTTPS entry: %w", err)
+	}
+	fmt.Println("HTTPS entry: HTTP 503 ACCOUNT_PURGE_UNAVAILABLE")
+	if _, err := composeOutput("up", "-d", "--pull", "never", "--no-build", "--no-deps", "--wait", "viewer-rollback"); err != nil {
+		return errors.New("private released writer startup failed")
+	}
+	if err := guardProbe(directURL); err != nil {
+		return fmt.Errorf("final published Viewer: %w", err)
+	}
+	if err := guardProbe(httpsURL); err != nil {
+		return fmt.Errorf("final HTTPS entry: %w", err)
+	}
+	fmt.Println("handback complete: public entry serves through the guarded Viewer")
+	return nil
+}
