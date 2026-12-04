@@ -59,6 +59,7 @@ type Server struct {
 	draining          atomic.Bool
 }
 type request struct {
+	receiptOnly    bool // Legacy routing may inspect receipts but never admit a write.
 	filterRuleID   int
 	includeDeleted bool
 	mediaLimit     int
@@ -121,7 +122,7 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 			return nil, err
 		}
 	}
-	if writes || (s.groups["directory"] || s.groups["messages"] || s.groups["unread"] || s.groups["history"] || s.groups["media"]) {
+	if (db != nil && legacy != "") || writes || (s.groups["directory"] || s.groups["messages"] || s.groups["unread"] || s.groups["history"] || s.groups["media"]) {
 		data, err := os.ReadFile(filepath.Join(docs, "requests.json"))
 		if err != nil {
 			return nil, err

@@ -13,7 +13,7 @@ test('keyed sends never enter an incapable legacy writer, including base-path fo
  const upstream=createServer((req,res)=>{accepted++;req.resume();res.writeHead(500);res.end('lost result')}).listen(0,'127.0.0.1');await once(upstream,'listening');const addr=upstream.address();assert.ok(addr&&typeof addr==='object');
  try{
  let go=await start(t,'go',dir,dir,db.url,await freePort(),groups,{redisUrl:false,profilesRootDir:dir});
- const reg=await request(go.base,'/api/auth/register','POST',{username:'owner',password:password()});check(reg,201);const h={cookie:cookie(reg),'Idempotency-Key':'first-legacy'};await go.stop();
+ const reg=await request(go.base,'/api/auth/register','POST',{username:'owner',password:password()});check(reg,201);const h={cookie:cookie(reg),'Idempotency-Key':'first-legacy'};check(await request(go.base,'/api/admin/accounts','POST',{accountId:'100',profileDir:dir+'/account'},h),200);await go.stop();
  for(const mode of ['legacy','identity']) for(const base of ['', '/api/ui/accounts/100/groups/200']){
   go=await start(t,'go',dir,dir,db.url,await freePort(),['-groups',mode,'-legacy-url','http://127.0.0.1:'+addr.port+base],{redisUrl:false});
   const path=base?'/messages':'/api/ui/accounts/100/groups/200/messages';

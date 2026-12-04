@@ -177,3 +177,22 @@ test('a send completed after switching groups stays in the original group', asyn
   await page.locator('.group-column .group-button').first().click();
   await expect(page.locator('.delivery-status')).toHaveAttribute('data-state', 'sent');
 });
+
+test('rejection of a retry does not decide the original unknown delivery', async () => {
+  const { HttpError } = await import('../src/utils/api');
+  for (const error of [new HttpError(503, 'LEGACY_KEYED_SEND_UNAVAILABLE', 'legacy unavailable'), new HttpError(401, 'AUTHENTICATION_REQUIRED', 'changed credentials'), new HttpError(409, 'SEND_REQUEST_CONFLICT', 'payload changed')]) {
+    const outbox = createOutbox(() => undefined);
+    let calls = 0;
+    const keys: string[] = [];
+    await expect(outbox.send({accountId:'a',groupId:'g',groupName:'g',content:'unknown'}, async key => {
+      keys.push(key);
+      if (calls++ === 0) throw new Error('lost response');
+      throw error;
+    })).rejects.toThrow();
+    outbox.entries[0]!.delivery!.retry();
+    await expect.poll(() => calls).toBe(2);
+    expect(outbox.entries[0]!.delivery!.state).toBe('unknown');
+    expect(keys[1]).toBe(keys[0]);
+    outbox.dispose();
+  }
+});

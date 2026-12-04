@@ -54,7 +54,7 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
       req.on('end', () => { sends++; if (new URLSearchParams(body).get('content') === 'hello world') assert.match(body, /content=hello%20world/); if (new URLSearchParams(body).get('content') === 'unknown') {
         res.destroy();
         return;
-      } res.setHeader('content-type', 'application/json'); const complete = () => res.end(JSON.stringify({mid:new URLSearchParams(body).get('content')==='legacy to native'?'9007199254740990':new URLSearchParams(body).get('content')==='new after handoff'?'9007199254740991':'9007199254740993'})); if (new URLSearchParams(body).get('content') === 'slow')
+      } res.setHeader('content-type', 'application/json'); const complete = () => res.end(JSON.stringify({mid:new URLSearchParams(body).get('content')==='legacy to native'?'9007199254740990':new URLSearchParams(body).get('content')==='new after handoff'?'9007199254740991':new URLSearchParams(body).get('content')==='lost success legacy'?'9007199254740996':new URLSearchParams(body).get('content')==='lost success mixed'?'9007199254740997':'9007199254740993'})); if (new URLSearchParams(body).get('content') === 'slow')
         setTimeout(complete, 500);
       else
         complete(); });
@@ -251,9 +251,9 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
           if (kind === 'go') {
             // Exercise the built page through an actual dynamic HTTPS ingress. Browser
             // Origin is produced by Chromium and is never replaced by the fixture.
-            let routedBase=v.base, target=new URL(v.base);const gatewaySockets = new Set<import('node:stream').Duplex>();
+            let loseSuccess = false; let routedBase=v.base, target=new URL(v.base);const gatewaySockets = new Set<import('node:stream').Duplex>();
             const gateway = httpsServer({ key: readFileSync(certificateKey), cert: readFileSync(cert) }, (req, res) => {
-              const upstream = httpRequest(routedBase + req.url, { method: req.method, headers: { ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': req.headers.host! } }, response => { res.writeHead(response.statusCode!, response.headers); response.pipe(res); });
+              const upstream = httpRequest(routedBase + req.url, { method: req.method, headers: { ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': req.headers.host! } }, response => { if (loseSuccess && req.method === 'POST' && req.url === send && response.statusCode === 200) { loseSuccess = false; response.resume(); response.on('end', () => { res.writeHead(504, {'content-type':'application/json'}); res.end(JSON.stringify({error:'controlled lost success reply'})); }); return; } res.writeHead(response.statusCode!, response.headers); response.pipe(res); });
               upstream.on('error', () => res.destroy());
               req.pipe(upstream);
             });
@@ -329,6 +329,52 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
               const retry = page.waitForResponse(response => new URL(response.url()).pathname === send && response.status() === 503);
               await page.locator('.delivery-status[data-state="unknown"] button').click();await retry;
               assert.equal(browserKeys[1], browserKeys[2]);assert.equal(sends, acceptedUnknown);
+              // The provider and receipt committed successfully; only the public reply is lost.
+              const lostKeys: string[] = [];
+              for (const text of ['lost success legacy', 'lost success mixed']) {
+                loseSuccess = true;
+                await page.locator('.composer textarea').fill(text);
+                const lost = page.waitForResponse(response => new URL(response.url()).pathname === send && response.status() === 504);
+                await page.locator('.composer .send-button').click(); await lost;
+                await page.locator('.message').filter({hasText:text}).locator('.delivery-status[data-state="unknown"]').waitFor();
+                lostKeys.push(browserKeys.at(-1)!);
+              }
+              const beforeHandback = sends;
+              const uncertainKey = browserKeys[1];
+              for (const [index, mode] of ['legacy','identity'].entries()) {
+                gate = await start(st,'go',dir,dir,db.url,gatePort,['-groups',mode,'-legacy-url',legacyForGo!.base,'-trusted-ingress','127.0.0.1'],{profilesRootDir:dir,redisUrl:false});
+                routedBase=gate.base; target=new URL(gate.base);
+                const unknownRow = page.locator('.message').filter({has:page.locator('.delivery-status[data-state="unknown"]')}).filter({hasText:'unknown'});
+                const rejected = page.waitForResponse(response=>new URL(response.url()).pathname===send && response.status()===503);
+                await unknownRow.locator('.delivery-status button').click(); const unknownReply=await rejected;
+                assert.equal((await unknownReply.json()).code,'SEND_RESULT_UNKNOWN');
+                await unknownRow.locator('.delivery-status[data-state="unknown"]').waitFor(); assert.equal(browserKeys.at(-1),uncertainKey);
+                const text = index===0?'lost success legacy':'lost success mixed';
+                const lostRow = page.locator('.message').filter({hasText:text});
+                const recovered=page.waitForResponse(response=>new URL(response.url()).pathname===send && response.status()===200);
+                await lostRow.locator('.delivery-status button').click(); await recovered;
+                await lostRow.locator('.delivery-status[data-state="sent"]').waitFor(); assert.equal(browserKeys.at(-1),lostKeys[index]);
+                check(await request(gate.base,send,'POST',{content:'changed'},{...h,'Idempotency-Key':lostKeys[index]}),409);
+                check(await request(gate.base,send,'POST',{content:text},{...foreign,'Idempotency-Key':lostKeys[index]}),404);
+                assert.equal(sends,beforeHandback);
+                const saved=(await pool.query('select state from viewer_send_receipts where request_key=$1',[lostKeys[index]])).rows[0];assert.equal(saved.state,'succeeded');
+                await gate.stop();
+              }
+              // Native restart retains the uncertain receipt and returns the saved successes.
+              gate = await start(st,'go',dir,dir,db.url,gatePort,['-groups',groups[1]+',chat-write','-legacy-url',legacyForGo!.base,'-trusted-ingress','127.0.0.1'],{profilesRootDir:dir,redisUrl:false});
+              routedBase=gate.base;target=new URL(gate.base);
+              const stillUnknown=page.waitForResponse(response=>new URL(response.url()).pathname===send && response.status()===503);
+              await page.locator('.delivery-status[data-state="unknown"] button').click();await stillUnknown;
+              await page.locator('.delivery-status[data-state="unknown"]').waitFor();assert.equal(sends,beforeHandback);
+              for(const [index,key] of lostKeys.entries())check(await request(gate.base,send,'POST',{content:index===0?'lost success legacy':'lost success mixed'},{...h,'Idempotency-Key':key}),200);
+              assert.equal((await pool.query('select state from viewer_send_receipts where request_key=$1',[uncertainKey])).rows[0].state,'unknown');
+              await gate.stop(); routedBase=v.base;target=new URL(v.base);
+              await pool.query("insert into messages(account_id,group_id,message_id,message_time,content,raw_json,inserted_at,updated_at) values('100','200','9007199254740996',101,'lost success legacy','{}',1,1),('100','200','9007199254740997',102,'lost success mixed','{}',1,1)");
+              await page.locator('#message-9007199254740996').waitFor();await page.locator('#message-9007199254740997').waitFor();
+              await page.waitForFunction(()=>document.querySelectorAll('.delivery-status[data-state="sent"]').length===0);
+              assert.equal((await pool.query("select count(*)::int n from messages where message_id in ('9007199254740996','9007199254740997')")).rows[0].n,2);
+              assert.equal(sends,beforeHandback);
+              st.diagnostic('lost replies: two succeeded receipts, two collector echoes, two deliveries; original unknown remains unknown across legacy/mixed/native restart');
               await context.close();
             }
             finally {
@@ -388,8 +434,13 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
             const legacy = await start(st, 'ts', dir, old, db.url, await freePort(), [], { redisUrl: false, profilesRootDir: dir }, { SSL_CERT_FILE: cert, HTTPS_PROXY: proxyURL, CRAWL_COMMAND_WAIT_TIMEOUT_MS: '30000', NODE_EXTRA_CA_CERTS: cert, NODE_OPTIONS: '--require ' + preload });
             const guard = await start(st, 'go', dir, dir, db.url, await freePort(), ['-groups', 'legacy', '-legacy-url', legacy.base], { redisUrl: false, profilesRootDir: dir });
             check(await request(guard.base, send, 'POST', { content: 'unknown' }, { ...h, 'Idempotency-Key': 'unknown-result' }), 503);
-            check(await request(guard.base, send, 'POST', { content: 'hello world' }, { ...h, 'Idempotency-Key': key }), 503);
+            assert.deepEqual(check(await request(guard.base, send, 'POST', { content: 'hello world' }, { ...h, 'Idempotency-Key': key }), 200),receipt);
             assert.equal(sends, prior);
+            const tokenRead=await request(guard.base,send.replace('/api/ui/','/api/v1/'),'POST',{content:'hello world'},{authorization:'Bearer '+imageToken,'Idempotency-Key':key});check(tokenRead,403);
+            const basePathGuard=await start(st,'go',dir,dir,db.url,await freePort(),['-groups','legacy','-legacy-url',legacy.base+'/api/ui/accounts/100/groups/200'],{redisUrl:false,profilesRootDir:dir});
+            assert.deepEqual(check(await request(basePathGuard.base,'/messages','POST',{content:'hello world'},{...h,'Idempotency-Key':key}),200),receipt);
+            check(await request(basePathGuard.base,'/messages','POST',{content:'different'},{...h,'Idempotency-Key':key}),409);
+            assert.equal(sends,prior);await basePathGuard.stop();
             await guard.stop();
             await legacy.stop();
           }

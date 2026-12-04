@@ -40,29 +40,63 @@ func (s *Server) registerChatWrites() {
 
 var requestKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
-var chatWritePath = regexp.MustCompile(`^/api/(ui|v1)/accounts/[^/]+/groups/[^/]+/messages(?:/image|/video|/[^/]+/recall)?$`)
+var chatWritePath = regexp.MustCompile(`^/api/(ui|v1)/accounts/([^/]+)/groups/([^/]+)/messages(?:(/image|/video)|/([^/]+)/recall)?$`)
 
-// Released TS has no receipt protocol. A native retry may never fall through
-// to it after a route-group switch, even when the receipt is still uncertain.
+// Inspect the final forwarded route. Released TS cannot accept a new keyed
+// write, but switching writers must not discard an already committed result.
 func (s *Server) guardSendReceipt(w http.ResponseWriter, r *http.Request) bool {
 	key := r.Header.Get("Idempotency-Key")
-	if r.Method != "POST" || key == "" || !chatWritePath.MatchString(r.URL.Path) {
+	match := chatWritePath.FindStringSubmatch(r.URL.Path)
+	if r.Method != "POST" || key == "" || match == nil {
 		return false
 	}
 	if s.db == nil {
 		send(w, 503, object{"code": "SEND_RECEIPT_UNAVAILABLE", "error": "Cannot check saved send receipt"})
 		return true
 	}
-	req := &request{Request: r, routeMethod: "POST", q: viewerQuery(r.URL), w: w}
-	_, err := s.authorize(req)
-	if err != nil {
-		ae := apiError{500, "INTERNAL_ERROR", "Internal server error"}
-		errors.As(err, &ae)
-		send(w, ae.status, object{"code": ae.code, "error": ae.message})
-		return true
+	req := &request{Request: r, routeMethod: "POST", q: viewerQuery(r.URL), w: w, receiptOnly: true}
+	req.SetPathValue("accountId", match[2])
+	req.SetPathValue("groupId", match[3])
+	req.SetPathValue("messageId", match[5])
+	path := "/api/v1/accounts/:accountId/groups/:groupId/messages" + match[4]
+	if match[5] != "" {
+		path += "/:messageId/recall"
 	}
-	w.Header().Set("X-Send-State", "not-accepted")
-	send(w, 503, object{"code": "LEGACY_KEYED_SEND_UNAVAILABLE", "error": "This writer cannot safely accept keyed sends; retry the same key after the native writer is available"})
+	id, err := s.authorize(req)
+	if err == nil {
+		select {
+		case s.chatSlots <- struct{}{}:
+			defer func() { <-s.chatSlots }()
+		default:
+			err = apiError{503, "SEND_BUSY", "Message sender is busy"}
+		}
+	}
+	var result any
+	c, ok := s.schemas["POST "+path]
+	if err == nil && !ok {
+		err = errors.New("missing send receipt schema")
+	}
+	if err == nil {
+		err = c.validate(req)
+	}
+	if err == nil {
+		result, err = s.chatWrite(req)
+	}
+	status := req.status
+	if status == 0 {
+		status = 200
+	}
+	code := ""
+	if err != nil {
+		ae := apiError{503, "SEND_RECEIPT_UNAVAILABLE", "Cannot check saved send receipt"}
+		errors.As(err, &ae)
+		status, code = ae.status, ae.code
+		result = object{"code": ae.code, "error": ae.message}
+	}
+	if id != 0 && !s.shadow {
+		s.audit(req, id, path, c.OperationID, status, code, 0)
+	}
+	send(w, status, result)
 	return true
 }
 
@@ -127,6 +161,10 @@ func (s *Server) chatWrite(r *request) (any, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if r.receiptOnly {
+		r.w.Header().Set("X-Send-State", "not-accepted")
+		return nil, apiError{503, "LEGACY_KEYED_SEND_UNAVAILABLE", "This retry was not accepted by the legacy writer; retain the original key and result until verified"}
 	}
 	if archived {
 		return nil, errors.New("account is archived")
