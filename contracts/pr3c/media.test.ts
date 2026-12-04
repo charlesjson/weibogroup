@@ -16,6 +16,9 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
   const dir = sandbox(t, 'pr3c-media-'), old = oldTree(dir), certificateKey = join(dir, 'key.pem'), cert = join(dir, 'cert.pem');
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', certificateKey, '-out', cert, '-days', '1', '-subj', '/CN=fixture.sinaimg.cn', '-addext', 'subjectAltName=DNS:fixture.sinaimg.cn,DNS:upload.api.weibo.com,DNS:weibo.com,DNS:api.weibo.com,DNS:web.im.weibo.com,DNS:up.video.weibocdn.com'], { stdio: 'ignore' });
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1ioAAAAASUVORK5CYII=', 'base64');
+  const clipPath = join(dir, 'clip.mp4');
+  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=black:s=16x16:d=0.2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', clipPath]);
+  const clip = readFileSync(clipPath);
   const amr = Buffer.concat([Buffer.from('#!AMR\n'), ...Array.from({ length: 50 }, () => Buffer.concat([Buffer.from([4]), Buffer.alloc(12)]))]);
   let calls = 0, sends = 0, collectorCalls = 0;
   const upstream = httpsServer({ key: readFileSync(certificateKey), cert: readFileSync(cert) }, (req, res) => {
@@ -33,7 +36,7 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
     }
     if (req.url?.includes('/init.json')) {
       res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify({ fileToken: 'fixture-token', auth: 'fixture-auth', pieceSplitLength: 4 }));
+      res.end(JSON.stringify({ fileToken: 'fixture-token', auth: 'fixture-auth', pieceSplitLength: 512 }));
       return;
     }
     if (req.url?.includes('/uploadx.json') || req.url?.includes('/upload.json')) {
@@ -188,6 +191,11 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
           const vr = await fetch(v.base + send + '/video', { method: 'POST', headers: h, body: form });
           assert.equal(vr.status, 200, vr.status === 200 ? '' : await vr.text());
           await vr.text();
+          const withoutMetadata = new FormData();
+          withoutMetadata.append('video', new Blob([clip], { type: 'video/mp4' }), 'clip.mp4');
+          const probed = await fetch(v.base + send + '/video', { method: 'POST', headers: h, body: withoutMetadata });
+          assert.equal(probed.status, 200, probed.status === 200 ? '' : await probed.text());
+          await probed.text();
           check(await request(v.base, send + '/9007199254740993/recall', 'POST', undefined, h), 200);
           if (kind === 'go') {
             const headers = { ...h, 'Idempotency-Key': 'unknown-result' };
@@ -204,7 +212,7 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
             check(await request(v.base, send, 'POST', { content: 'slow' }, { ...h, 'Idempotency-Key': 'disconnect' }), 200);
             assert.equal(sends, beforeSlow + 1);
             const states = (await pool.query('select state,count(*)::int n from viewer_send_receipts group by state order by state')).rows;
-            assert.deepEqual(states, [{ state: 'succeeded', n: 5 }, { state: 'unknown', n: 1 }]);
+            assert.deepEqual(states, [{ state: 'succeeded', n: 6 }, { state: 'unknown', n: 1 }]);
           }
           if (kind === 'go') {
             // Exercise the built page through an actual dynamic HTTPS ingress. Browser
