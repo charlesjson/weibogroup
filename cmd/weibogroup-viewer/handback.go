@@ -133,14 +133,20 @@ func legacyTarget() (json.RawMessage, error) {
 			if strings.HasPrefix(line, "HANDBACK_TARGET=") {
 				var result struct {
 					Target json.RawMessage `json:"target"`
+					Resources struct {
+						UID            *int   `json:"uid"`
+						Analysis       bool   `json:"analysisEnabled"`
+						ProtocolSHA256 string `json:"protocolSHA256"`
+					} `json:"resources"`
 				}
-				if json.Unmarshal([]byte(strings.TrimPrefix(line, "HANDBACK_TARGET=")), &result) == nil && len(result.Target) != 0 {
+				if json.Unmarshal([]byte(strings.TrimPrefix(line, "HANDBACK_TARGET=")), &result) == nil && len(result.Target) != 0 && result.Resources.UID != nil {
+					fmt.Printf("released resources: uid=%d analysis=%t protocol_sha256=%s\n", *result.Resources.UID, result.Resources.Analysis, result.Resources.ProtocolSHA256)
 					return result.Target, nil
 				}
 			}
 		}
 	}
-	return nil, errors.New("released writer target cannot be verified; no writer was started")
+	return nil, errors.New("released writer resources or database target cannot be verified; no writer was started")
 }
 
 func stopAndWait(service, id, signal string, before containerState) error {

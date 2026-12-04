@@ -9,13 +9,13 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { type IncomingHttpHeaders, request as httpRequest } from 'node:http';
-import { request as httpsRequest } from 'node:https';
+import { createServer as createHttpsServer, request as httpsRequest } from 'node:https';
 import { dirname, join, resolve } from 'node:path';
 import { connect as tlsConnect } from 'node:tls';
 import { type TestContext, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Pool } from 'pg';
-import { chromium } from 'playwright';
+import { chromium, type Page } from 'playwright';
 import { sandbox, until } from '../../pr2/support';
 import { request, check, cookie, password, displayedPurge } from '../http';
 
@@ -34,7 +34,7 @@ interface Fixture {
 }
 
 
-function buildFixture(t: TestContext, sourceRoot = resolve('.'), nativeBinary?: string, namedProfiles = false) {
+function buildFixture(t: TestContext, sourceRoot = resolve('.'), nativeBinary?: string, namedProfiles = false, httpsPort = '') {
   // Compose must tear down before the shared sandbox removes the fixtures:
   // this hook is registered before sandbox() registers its own removal.
   let teardown: (() => void) | undefined;
@@ -94,15 +94,15 @@ function buildFixture(t: TestContext, sourceRoot = resolve('.'), nativeBinary?: 
   viewer:
     ports: !override ["127.0.0.1::8787"]
     volumes: ${JSON.stringify(mounts)}
-    environment: !override ${JSON.stringify(settings)}
+    environment: ${JSON.stringify(settings)}
   viewer-rollback:
     image: \${WG_ROLLBACK_VIEWER_IMAGE}
     build: !reset null
     ports: !reset []
     volumes: ${JSON.stringify(mounts)}
-    environment: !override ${JSON.stringify(settings)}
+    environment: ${JSON.stringify(settings)}
   nginx:
-    ports: !override ["127.0.0.1::8443"]
+    ports: !override ["127.0.0.1:${httpsPort}:8443"]
     volumes: !override ${JSON.stringify([join(sourceRoot, 'nginx/nginx.conf') + ':/etc/nginx/conf.d/default.conf:ro', certs + ':/etc/nginx/certs:ro'])}
 `);
   writeFileSync(
@@ -178,6 +178,52 @@ const wsStatus = (fixture: Fixture, port: string, origin: string, cookieHeader: 
     });
     socket.once('error', reject);
   });
+
+// Observe the browser's real handshake; no Origin/Cookie header injection.
+async function browserHandshake(page: Page, target?: string) {
+  const tag = randomUUID(), cdp = await page.context().newCDPSession(page);
+  await cdp.send('Network.enable');
+  let requestId = '', origin = '';
+  cdp.on('Network.webSocketCreated', (event) => {
+    if (new URL(event.url).searchParams.get('handback-browser') === tag) requestId = event.requestId;
+  });
+  cdp.on('Network.webSocketWillSendHandshakeRequest', (event) => {
+    if (event.requestId === requestId) origin = String(event.request.headers.Origin || event.request.headers.origin || '');
+  });
+  const response = Promise.withResolvers<{ status: number; origin: string }>();
+  // Bound external Chromium/CDP I/O only; success resolves on its real event.
+  // Fake timers cannot advance the browser process or the Docker connection.
+  const deadline = AbortSignal.timeout(15000);
+  const abort = () => response.reject(new Error('browser WebSocket handshake not observed'));
+  deadline.addEventListener('abort', abort, { once: true });
+  cdp.on('Network.webSocketHandshakeResponseReceived', (event) => {
+    if (event.requestId === requestId) response.resolve({ status: event.response.status, origin });
+  });
+  try {
+    const [handshake, opened] = await Promise.all([response.promise, page.evaluate(({ tag, target }) => {
+      const { promise, resolve } = Promise.withResolvers<boolean>();
+      const url = new URL('/ws', target || location.href);
+      url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+      url.searchParams.set('handback-browser', tag);
+      const socket = new WebSocket(url);
+      socket.onopen = () => { socket.close(); resolve(true); };
+      socket.onerror = () => { socket.close(); resolve(false); };
+      return promise;
+    }, { tag, target })]);
+    assert.equal(handshake.origin, await page.evaluate(() => location.origin));
+    return { ...handshake, opened };
+  } finally { deadline.removeEventListener('abort', abort); await cdp.detach(); }
+}
+
+// Only non-sensitive configuration and actual resource access leave the process.
+const protocolFacts = `const fs=require('node:fs'),path='/app/rpc/analysis.proto';
+  const result={uid:process.getuid(),analysis:Boolean(process.env.AI_ANALYSIS_SOCKET)};
+  try { const bytes=fs.readFileSync(path); result.sha256=require('node:crypto').createHash('sha256').update(bytes).digest('hex');
+    result.method=require('@grpc/proto-loader').loadSync(path)['weibogroup.analysis.Analysis'].Submit.path;
+    result.mode=(fs.statSync(path).mode & 511).toString(8);
+    try { fs.accessSync(path,fs.constants.W_OK); result.writable=true; } catch { result.writable=false; }
+  } catch(error) { result.error=error.code; } console.log(JSON.stringify(result));`;
+const analysisProtocolSHA256 = '705ef5c2369d19d824871ea64515f89b9b66351d9f1e507c2819f074c0cc21d5';
 
 test(
   'the in-place handback flow keeps one guarded public entry and a private writer',
@@ -370,7 +416,7 @@ test(
       const secureCookie = secureSession(registered.cookies);
       assert.ok(secureCookie, 'HTTPS session cookie must carry Secure');
       const session = secureCookie.split(';')[0];
-      assert.equal(await wsStatus(fixture, nginxPort(), 'https://127.0.0.1:8443', session), 101);
+      assert.equal(await wsStatus(fixture, nginxPort(), tlsBase(), session), 101);
       assert.equal(await wsStatus(fixture, nginxPort(), 'https://example.test', session), 403);
       // Direct connection and spoofed forwarded headers keep the old rules.
       check(
@@ -422,7 +468,7 @@ test(
       const secureAgain = secureSession(again.cookies);
       assert.ok(secureAgain, 'HTTPS session cookie must carry Secure after restart');
       const againSession = secureAgain.split(';')[0];
-      assert.equal(await wsStatus(fixture, nginxPort(), 'https://127.0.0.1:8443', againSession), 101);
+      assert.equal(await wsStatus(fixture, nginxPort(), tlsBase(), againSession), 101);
       run(files, 'up', '-d', '--pull', 'never', '--no-build', '--force-recreate', '--wait', 'viewer');
       await until(async () => {
         try {
@@ -434,7 +480,7 @@ test(
       const rebuilt = await https(fixture, 'DELETE', tlsBase() + route, { cookie: h.cookie });
       assert.equal(rebuilt.status, 503);
       assert.equal(JSON.parse(rebuilt.text).code, 'ACCOUNT_PURGE_UNAVAILABLE');
-      assert.equal(await wsStatus(fixture, nginxPort(), 'https://127.0.0.1:8443', againSession), 101);
+      assert.equal(await wsStatus(fixture, nginxPort(), tlsBase(), againSession), 101);
       assert.deepEqual(await snapshot(), saved);
 
       // Re-running the finished flow is safe: it drains the guard, recreates
@@ -914,8 +960,7 @@ test('a tag change during drain cannot replace the image selected by preflight',
 test('a clean checkout builds and prepares the shipped native entry, then hands back and recovers', { timeout: 600000 }, async (t) => {
   const checkout = sandbox(t, 'pr3b-native-clean-');
   execFileSync('git', ['clone', '--quiet', '--shared', resolve('.'), checkout], { stdio: 'pipe' });
-  // Run after committing the implementation: no generated assets, dependencies
-  // or uncommitted files are copied from the working checkout.
+  // No dependencies, generated assets or uncommitted files are copied.
   assert.equal(existsSync(join(checkout, 'node_modules')), false);
   assert.equal(existsSync(join(checkout, 'dist/bin/weibogroup-viewer')), false);
   assert.equal(existsSync(join(checkout, 'public/admin.html')), false);
@@ -925,25 +970,29 @@ test('a clean checkout builds and prepares the shipped native entry, then hands 
   writeFileSync(join(evidence, 'clean-build.log'), execFileSync('npm', ['run', 'build:viewer:go'], buildOptions));
   const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: checkout, encoding: 'utf8' }).trim();
   t.diagnostic('clean source revision=' + revision + '; npm ci and static build:viewer:go completed');
-  await t.test('the documented preparation, HTTPS, handback and recovery commands work', async (st) => {
-    const ctx = buildFixture(st, checkout, join(checkout, 'dist/bin/weibogroup-viewer'), true);
+  for (const port of ['', '8443']) await t.test(port ? 'fixed HTTPS 8443' : 'dynamic published HTTPS and missing protocol', async (st) => {
+    const label = port ? 'fixed' : 'dynamic';
+    const ctx = buildFixture(st, checkout, join(checkout, 'dist/bin/weibogroup-viewer'), true, port);
     const native = [ctx.root, ...ctx.native], guarded = [ctx.root, ctx.overlay, ctx.yaml];
     ctx.run(native, 'config', '--quiet');
     ctx.run(native, 'up', '-d', '--pull', 'never', '--no-build', '--wait', 'postgres', 'redis');
     ctx.run(native, 'run', '--rm', '--no-deps', '--user', '0:0', '--entrypoint', 'sh', 'viewer', '-c', 'chown "$1:$2" /app/profiles /app/data /app/logs', 'sh', String(process.getuid!()), String(process.getgid!()));
     ctx.run(native, 'run', '--rm', '--no-deps', '--entrypoint', 'sh', 'viewer', '-c', 'test -x /app/bin/native-viewer && test -r /app/public/admin.html && test -r /app/dist/viewer-docs/requests.json && test -r /app/config/config.yaml && test -w /app/profiles && test -w /app/data && test -w /app/logs');
     ctx.run(native, 'up', '-d', '--pull', 'never', '--no-build', '--wait', 'viewer', 'nginx');
-    const viewerId = ctx.run(native, 'ps', '-q', 'viewer');
+    const viewerId = ctx.run(native, 'ps', '-q', 'viewer'), nginxId = ctx.run(native, 'ps', '-q', 'nginx');
     const state = JSON.parse(execFileSync('docker', ['exec', viewerId, '/app/bin/native-viewer', '-handoff-status', '-handoff-dir', '/tmp/weibogroup-viewer-handoff'], { encoding: 'utf8' }));
-    assert.equal(state.mode, 'native');
-    assert.equal(state.phase, 'serving');
-    assert.equal(inspect(viewerId).Path, '/app/bin/native-viewer');
+    assert.equal(state.mode, 'native'); assert.equal(state.phase, 'serving');
+    const before = inspect(viewerId);
+    assert.equal(before.Path, '/app/bin/native-viewer');
+    assert.equal(before.Config.User, '1000:1000');
+    assert.ok(before.Config.Env.includes('AI_ANALYSIS_SOCKET=/app/run/analysis/service.sock'));
     assert.equal(execFileSync('docker', ['exec', viewerId, 'stat', '-c', '%a', '/tmp/weibogroup-viewer-handoff'], { encoding: 'utf8' }).trim(), '700');
     const processes = execFileSync('docker', ['top', viewerId, '-eo', 'pid,comm,args'], { encoding: 'utf8' });
     assert.match(processes, /\/app\/bin\/native-viewer/);
     assert.doesNotMatch(processes, /node dist\/app\/viewer\.js/);
-    st.diagnostic('native image=' + inspect(viewerId).Image + '\n' + processes);
+    st.diagnostic('native image=' + before.Image + ' user=' + before.Config.User + ' AI_ANALYSIS_SOCKET configured=true\n' + processes);
     let tlsBase = 'https://' + ctx.run(native, 'port', 'nginx', '8443');
+    if (port) assert.equal(new URL(tlsBase).port, port); else assert.notEqual(new URL(tlsBase).port, '8443');
     const anonymousAdmin = await https(ctx.fixture, 'GET', tlsBase + '/admin.html', {});
     assert.equal(anonymousAdmin.status, 302);
     assert.equal(anonymousAdmin.headers.location, '/login?callback=%2Fadmin.html');
@@ -953,45 +1002,108 @@ test('a clean checkout builds and prepares the shipped native entry, then hands 
     assert.ok(asset);
     assert.equal((await https(ctx.fixture, 'GET', tlsBase + asset[1], {})).status, 200);
     const docs = await https(ctx.fixture, 'GET', tlsBase + '/api/docs/json', {});
-    assert.equal(docs.status, 200);
-    assert.match(JSON.parse(docs.text).openapi, /^3\./);
+    assert.equal(docs.status, 200); assert.match(JSON.parse(docs.text).openapi, /^3\./);
     const browser = await chromium.launch();
     try {
-      const page = await browser.newPage({ ignoreHTTPSErrors: true });
+      const context = await browser.newContext({ ignoreHTTPSErrors: true });
+      const page = await context.newPage();
       await page.route('**/*', (route) => new URL(route.request().url()).origin === tlsBase ? route.continue() : route.abort());
       await page.goto(tlsBase + '/admin.html');
-      await page.locator('input[type="password"]').first().waitFor();
-      await page.screenshot({ path: join(evidence, 'native-login.png') });
+      const pass = password();
+      await page.locator('input[name="username"]').fill('cleanowner');
+      await page.locator('input[name="password"]').fill(pass);
+      await page.locator('input[name="confirmPassword"]').fill(pass);
+      const registration = page.waitForResponse((res) => new URL(res.url()).pathname === '/api/auth/register' && res.request().method() === 'POST');
+      await page.locator('form button[type="submit"]').click();
+      assert.equal((await registration).status(), 201);
+      await page.waitForURL(tlsBase + '/admin.html');
+      await page.locator('.auth-session-badge').waitFor();
+      await page.screenshot({ path: join(evidence, 'native-admin-' + label + '.png') });
+      const session = (await context.cookies(tlsBase)).find((value) => value.name === 'wg_session');
+      assert.ok(session?.secure);
+      const h = { cookie: session.name + '=' + session.value };
+      assert.equal(await page.evaluate(async () => (await fetch('/api/auth/me')).status), 200);
+      assert.equal((await https(ctx.fixture, 'GET', tlsBase + '/admin.html', h)).status, 200);
+      const route = '/api/admin/accounts/clean';
+      assert.equal((await https(ctx.fixture, 'POST', tlsBase + '/api/admin/accounts', { ...h, 'content-type': 'application/json' }, JSON.stringify({ accountId: 'clean', profileDir: '/app/profiles/clean' }))).status, 200);
+      execFileSync('docker', ['exec', viewerId, 'sh', '-c', 'mkdir /app/profiles/clean && printf original > /app/profiles/clean/bytes']);
+      if (!port) {
+        // Remove just the repair mount: retain every base environment value,
+        // UID and other mount, exposing the frozen image's root-only protocol.
+        const model = JSON.parse(ctx.run(guarded, 'config', '--format', 'json'));
+        const volumes = model.services['viewer-rollback'].volumes.filter((mount: { target: string }) => mount.target !== '/app/rpc/analysis.proto');
+        const unfixed = join(ctx.dir, 'unfixed.yaml');
+        writeFileSync(unfixed, `services:\n  viewer-rollback:\n    volumes: !override ${JSON.stringify(volumes)}\n`);
+        const inaccessible = JSON.parse(ctx.run([...guarded, unfixed], 'run', '--rm', '--no-deps', '-T', '--entrypoint', 'node', 'viewer-rollback', '-e', protocolFacts));
+        assert.deepEqual(inaccessible, { uid: 1000, analysis: true, error: 'EACCES' });
+        st.diagnostic('unfixed resource read=' + JSON.stringify(inaccessible));
+        const rejected = await handback(ctx, [unfixed]).done; record(st, 'unfixed protocol preflight', rejected);
+        assert.notEqual(rejected.code, 0);
+        assert.match(rejected.text, /resources or database target cannot be verified/);
+        assert.ok(!rejected.text.includes('draining:'));
+        assert.equal(ctx.run(native, 'ps', '-q', 'viewer'), viewerId);
+        assert.equal(ctx.run(native, 'ps', '-q', 'nginx'), nginxId);
+        assert.equal(inspect(viewerId).State.Pid, before.State.Pid);
+        assert.equal(await page.evaluate(async () => (await fetch('/api/auth/me')).status), 200);
+        assert.equal(JSON.parse((await https(ctx.fixture, 'GET', tlsBase + '/api/admin/accounts', h)).text).accounts[0].accountId, 'clean');
+        assert.equal(execFileSync('docker', ['exec', viewerId, 'cat', '/app/profiles/clean/bytes'], { encoding: 'utf8' }), 'original');
+        noLegacy(ctx);
+      }
+      const result = await handback(ctx).done; record(st, 'clean preparation handback', result);
+      assert.equal(result.code, 0, result.text);
+      assert.match(result.text, new RegExp('released resources: uid=1000 analysis=true protocol_sha256=' + analysisProtocolSHA256));
+      for (const service of ['viewer', 'nginx', 'viewer-rollback']) {
+        const id = ctx.run(guarded, 'ps', '-q', service), object = inspect(id);
+        st.diagnostic('guarded ' + service + ' image=' + object.Image + ' process=' + object.Path + ' ' + object.Args.join(' '));
+      }
+      const oldId = ctx.run(guarded, 'ps', '-q', 'viewer-rollback');
+      const facts = JSON.parse(execFileSync('docker', ['exec', oldId, 'node', '-e', protocolFacts], { encoding: 'utf8' }));
+      assert.equal(facts.uid, 1000); assert.equal(facts.analysis, true);
+      assert.equal(facts.sha256, analysisProtocolSHA256);
+      assert.equal(facts.method, '/weibogroup.analysis.Analysis/Submit');
+      assert.equal(facts.writable, false);
+      assert.equal(inspect(oldId).State.Health.Status, 'healthy');
+      st.diagnostic('running legacy protocol=' + JSON.stringify(facts) + ' readiness=healthy');
+      tlsBase = 'https://' + ctx.run(guarded, 'port', 'nginx', '8443');
+      if (port) assert.equal(new URL(tlsBase).port, port); else assert.notEqual(new URL(tlsBase).port, '8443');
+      await page.goto(tlsBase + '/admin.html');
+      await page.locator('.auth-session-badge').waitFor();
+      assert.equal(await page.evaluate(async () => (await fetch('/api/auth/me')).status), 200);
+      assert.equal((await context.cookies(tlsBase)).find((value) => value.name === session.name)?.value, session.value);
+      assert.equal(JSON.parse((await https(ctx.fixture, 'GET', tlsBase + '/api/admin/accounts', h)).text).accounts[0].accountId, 'clean');
+      assert.equal((await https(ctx.fixture, 'DELETE', tlsBase + route, h)).status, 503);
+      const sameOrigin = await browserHandshake(page);
+      assert.deepEqual(sameOrigin, { status: 101, origin: tlsBase, opened: true });
+      st.diagnostic(label + ' browser original session: /api/auth/me=200 handshake=' + JSON.stringify(sameOrigin));
+      await page.screenshot({ path: join(evidence, 'guard-admin-' + label + '.png') });
+      const foreign = createHttpsServer({ key: readFileSync(join(dirname(ctx.cert), 'server.key')), cert: readFileSync(ctx.cert) }, (_req, res) => res.end('<!doctype html><title>Other origin</title>'));
+      foreign.listen(0, '127.0.0.1'); await once(foreign, 'listening');
+      const address = foreign.address(); assert.ok(address && typeof address === 'object');
+      const foreignPage = await context.newPage();
+      try {
+        await foreignPage.goto('https://127.0.0.1:' + address.port);
+        const differentOrigin = await browserHandshake(foreignPage, tlsBase);
+        assert.equal(differentOrigin.status, 403); assert.equal(differentOrigin.opened, false);
+        assert.notEqual(differentOrigin.origin, tlsBase);
+        st.diagnostic(label + ' browser different-origin handshake=' + JSON.stringify(differentOrigin));
+      } finally {
+        await foreignPage.close();
+        const closed = once(foreign, 'close');
+        foreign.closeAllConnections(); foreign.close(); await closed;
+      }
+      const ids = ['nginx', 'viewer', 'viewer-rollback'].map((service) => ctx.run(guarded, 'ps', '-q', service));
+      ctx.run(guarded, 'stop', '--timeout', '-1', 'nginx', 'viewer', 'viewer-rollback');
+      for (const id of ids) { assert.equal(inspect(id).State.ExitCode, 0); assert.equal(inspect(id).State.Running, false); }
+      ctx.run(native, 'up', '-d', '--pull', 'never', '--no-build', '--force-recreate', '--wait', '--remove-orphans', 'viewer', 'nginx');
+      const restoredId = ctx.run(native, 'ps', '-q', 'viewer');
+      assert.equal(inspect(restoredId).Path, '/app/bin/native-viewer');
+      tlsBase = 'https://' + ctx.run(native, 'port', 'nginx', '8443');
+      await page.goto(tlsBase + '/admin.html');
+      assert.equal(await page.evaluate(async () => (await fetch('/api/auth/me')).status), 200);
+      assert.equal((await https(ctx.fixture, 'DELETE', tlsBase + route, h)).status, 428);
+      assert.equal(execFileSync('docker', ['exec', restoredId, 'cat', '/app/profiles/clean/bytes'], { encoding: 'utf8' }), 'original');
+      noLegacy(ctx);
+      st.diagnostic('native → guard/private TS → native: original browser session and bytes retained; AI environment inherited; DELETE 503 then 428');
     } finally { await browser.close(); }
-    const registration = await https(ctx.fixture, 'POST', tlsBase + '/api/auth/register', { 'content-type': 'application/json' }, JSON.stringify({ username: 'cleanowner', password: password() }));
-    assert.equal(registration.status, 201); assert.ok(secureSession(registration.cookies));
-    const h = { cookie: registration.cookies[0].split(';')[0] };
-    assert.equal((await https(ctx.fixture, 'GET', tlsBase + '/admin.html', h)).status, 200);
-    const route = '/api/admin/accounts/clean';
-    assert.equal((await https(ctx.fixture, 'POST', tlsBase + '/api/admin/accounts', { ...h, 'content-type': 'application/json' }, JSON.stringify({ accountId: 'clean', profileDir: '/app/profiles/clean' }))).status, 200);
-    execFileSync('docker', ['exec', viewerId, 'sh', '-c', 'mkdir /app/profiles/clean && printf original > /app/profiles/clean/bytes']);
-    const result = await handback(ctx).done; record(st, 'clean preparation handback', result);
-    assert.equal(result.code, 0, result.text);
-    for (const service of ['viewer', 'nginx', 'viewer-rollback']) {
-      const id = ctx.run(guarded, 'ps', '-q', service), object = inspect(id);
-      st.diagnostic('guarded ' + service + ' image=' + object.Image + ' process=' + object.Path + ' ' + object.Args.join(' '));
-    }
-    tlsBase = 'https://' + ctx.run(guarded, 'port', 'nginx', '8443');
-    assert.equal((await https(ctx.fixture, 'GET', tlsBase + '/api/auth/me', h)).status, 200);
-    assert.equal(JSON.parse((await https(ctx.fixture, 'GET', tlsBase + '/api/admin/accounts', h)).text).accounts[0].accountId, 'clean');
-    assert.equal((await https(ctx.fixture, 'DELETE', tlsBase + route, h)).status, 503);
-    assert.equal(await wsStatus(ctx.fixture, new URL(tlsBase).port, 'https://127.0.0.1:8443', h.cookie), 101);
-    const ids = ['nginx', 'viewer', 'viewer-rollback'].map((service) => ctx.run(guarded, 'ps', '-q', service));
-    ctx.run(guarded, 'stop', '--timeout', '-1', 'nginx', 'viewer', 'viewer-rollback');
-    for (const id of ids) { assert.equal(inspect(id).State.ExitCode, 0); assert.equal(inspect(id).State.Running, false); }
-    ctx.run(native, 'up', '-d', '--pull', 'never', '--no-build', '--force-recreate', '--wait', '--remove-orphans', 'viewer', 'nginx');
-    const restoredId = ctx.run(native, 'ps', '-q', 'viewer');
-    assert.equal(inspect(restoredId).Path, '/app/bin/native-viewer');
-    tlsBase = 'https://' + ctx.run(native, 'port', 'nginx', '8443');
-    assert.equal((await https(ctx.fixture, 'GET', tlsBase + '/api/auth/me', h)).status, 200);
-    assert.equal((await https(ctx.fixture, 'DELETE', tlsBase + route, h)).status, 428);
-    assert.equal(execFileSync('docker', ['exec', restoredId, 'cat', '/app/profiles/clean/bytes'], { encoding: 'utf8' }), 'original');
-    noLegacy(ctx);
-    st.diagnostic('native → guard/private TS → native: HTTPS sessions preserved, write 200 exactly once, DELETE 503 then 428, bytes original; guarded legacy WS 101');
   });
 });

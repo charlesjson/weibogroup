@@ -62,6 +62,14 @@ services:
       - ${WG_VIEWER_CONFIG_DIR:-./config}:/app/config:ro
       - ${WG_VIEWER_DATA_DIR:-./data}:/app/data
       - ${WG_VIEWER_LOG_DIR:-./logs/viewer}:/app/logs
+      # This protocol matches the frozen 4562a69 writer. Its bundled copy is
+      # root-only; bind the reviewed source read-only without elevating the UID.
+      - type: bind
+        source: ${WG_VIEWER_ANALYSIS_PROTO:-./rpc/analysis.proto}
+        target: /app/rpc/analysis.proto
+        read_only: true
+        bind:
+          create_host_path: false
     # No handback membership: only the guard reaches this writer over the
     # shared application network; nginx never shares a network with it.
 

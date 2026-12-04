@@ -2,6 +2,22 @@
 
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。下文保留获批计划及其逐批实绩。下方既有记录仍对应各自的历史版本。
 
+## 3b 冻结协议资源与真实 HTTPS origin 修复计划（2026-12-04，执行中）
+
+目标：从 `3c64f30ec2280f2e9e5a6de7c1526693710d45c5` 修复续审的 1 P1 与 1 P2；对照已上线 `4562a69`，阶段回退点 `e506006`，不触碰本机实际部署，仅使用独立 Compose 项目、临时卷和合成账号。
+
+背景：`docker-compose.yml:94` 设置 `AI_ANALYSIS_SOCKET`，旧 Viewer 的 `src/ai-analysis/rpc.ts:32` 启动时读取协议；`docker/viewer.Dockerfile:16` 未固定协议文件的运行用户权限，冻结镜像已有 EACCES 证据。`contracts/pr3b/docker/handback.test.ts:97,103` 用整块 environment override 掩盖了该配置；`nginx/nginx.conf:85-86,105-106` 则将外部 Host 端口替换成容器监听端口，旧端 `src/viewer/user-auth.ts:42-66` 据此校验 WS Origin。已有 `legacyTarget` 仅截取数据库构造参数，必须补上停止流量前的资源读取/解析检查。
+
+- [ ] 正式 overlay 只读提供与 `4562a69` 匹配的 analysis.proto；保持最小权限，由冻结后的同一镜像、环境、挂载、UID 读取、核对摘要并按旧端 loader 解析，初检失败保留原容器及 HTTPS 服务，排空后再检查。
+- [ ] 夹具合并基础 environment，保留 AI socket 等设置；真实负对照撤掉协议修复挂载，核预检非零且原 ID/PID/会话/数据不变，再执行修复后的交接与恢复；记录 UID、AI 设置是否生效、协议读取与旧端 readiness。
+- [ ] nginx 保留 HTTPS 请求的真实 Host/外部端口，覆盖转发头而不扩展可信入口；HTTPS 文档支持动态端口，HTTP 重定向仅保留默认固定 8080→8443 映射的明确边界。
+- [ ] 从干净检出按正式命令构建准备，用 Chromium 在实际发布页面建立会话，以页面 location 创建 /ws；分别验证外部动态端口和固定 8443 控制、/api/auth/me 200、同源 101、不同源拒绝及 Secure Cookie。
+- [ ] 最后代码修改后在同一最终树运行相关完整 Compose 文件、并发及相应 3b/浏览器契约；保留已放行的入口镜像、精确探针、真实 HTTPS 排空、回执/替代字节、网络隔离，并区分同轮结果与单独复跑。
+- [ ] 更新正式操作命令、权限、边界与失败恢复；提交后在 `/opt/code/weibogroup` 核对同名分支，发送一次 worker_done 报固定 `3c64f30..新 HEAD`，3c 仍待独立评审。
+
+决策与约束：现有 `rpc/analysis.proto` 与冻结 `4562a69` 的 SHA-256 均为 `705ef5c2369d19d824871ea64515f89b9b66351d9f1e507c2819f074c0cc21d5`，优先复用正式协议源；不关闭 AI、不提升旧写者 UID、不扩大协议写权限、不手工替换浏览器 Origin。按评审已确认的失败补真实负对照，不先重跑全套旧失败；日志仅输出非敏感身份、布尔配置、资源摘要和状态，不输出 DSN、Cookie 或密钥。
+
+
 ## 3b 镜像入口、原生准备与精确探针修复及验收（2026-12-04，待独立评审）
 
 目标：从 `303bbaafaa1107efbce6fb7265cb776c5828ceed` 关闭续审剩余 1 P1、2 P2；对照旧业务镜像 `4562a69`，应用回退点 `e506006`。只用唯一命名的隔离 Compose 项目、PG16 测试卷、合成身份及临时文件，保留现有部署和此前排空/回执/可信入口行为。
@@ -32,6 +48,7 @@ export WG_ROLLBACK_VIEWER_IMAGE="$(docker image inspect --format '{{.Id}}' weibo
 export WG_VIEWER_RUNTIME_IMAGE="$WG_ROLLBACK_VIEWER_IMAGE"
 export WG_HANDBACK_BINARY="$PWD/dist/bin/weibogroup-viewer"
 export WG_VIEWER_PUBLIC_DIR="$PWD/public" WG_VIEWER_DOCS_DIR="$PWD/dist/viewer-docs"
+export WG_VIEWER_ANALYSIS_PROTO="$PWD/rpc/analysis.proto"
 export WG_VIEWER_CONFIG_DIR="$PWD/config" WG_VIEWER_DATA_DIR="$PWD/data" WG_VIEWER_LOG_DIR="$PWD/logs/viewer"
 export WG_VIEWER_UID="$(id -u)" WG_VIEWER_GID="$(id -g)"
 mkdir -p "$WG_VIEWER_CONFIG_DIR" "$WG_VIEWER_DATA_DIR" "$WG_VIEWER_LOG_DIR" nginx/certs
@@ -82,18 +99,24 @@ curl --fail --location --cacert nginx/certs/server.crt "$WG_HTTPS/admin.html" -o
 curl --fail --cacert nginx/certs/server.crt "$WG_HTTPS/api/docs/json" -o /dev/null
 ```
 
-构建输出、配置及证书都来自该干净检出；正式 `compose.viewer-native.yaml` 提供进程命令、二进制/前端/docs 挂载、用户、handoff-dir 和可信入口，隔离文件只设置测试资源。该例子的数据库口令只用于独立测试卷。已有数据卷不可照抄初始化或清理步骤，应保持原 UID/GID、配置和 PG/profile 卷；两个 overlay 使用同一组 `WG_VIEWER_*` 目录。默认 handback 子网已占用时，为该项目同时设置 `WG_HANDBACK_SUBNET`、`WG_HANDBACK_INGRESS_IP`、`WG_HANDBACK_GUARD_IP`、`WG_TRUSTED_INGRESS`，最后一个必须等于专属 nginx 地址。
+构建输出、配置及证书都来自该干净检出；正式 `compose.viewer-native.yaml` 提供进程命令、二进制/前端/docs 挂载、用户、handoff-dir 和可信入口，隔离文件只设置测试资源，继承基础 Compose 的 AI 环境。该例子的数据库口令只用于独立测试卷。已有数据卷不可照抄初始化或清理步骤，应保持原 UID/GID、配置和 PG/profile 卷；两个 overlay 使用同一组 `WG_VIEWER_*` 目录。默认 handback 子网已占用时，为该项目同时设置 `WG_HANDBACK_SUBNET`、`WG_HANDBACK_INGRESS_IP`、`WG_HANDBACK_GUARD_IP`、`WG_TRUSTED_INGRESS`，最后一个必须等于专属 nginx 地址。
 
-通过浏览器打开上述 HTTPS 地址注册合成用户、建立会话及创建账号后，再执行交接；真实测试同时验证 Secure Cookie、写入与文件，并在守卫接回旧业务端后验证 WebSocket 101。原生准备入口只运行本批已迁移路由，尚未迁移的 WebSocket 不在原生模式提供。交接前保留原 ETag 与配置，不能取新实例标识替代旧确认：
+冻结旧镜像内的 `/app/rpc/analysis.proto` 是 root 所有的 0600 文件。正式 handback overlay 将 `WG_VIEWER_ANALYSIS_PROTO`（默认 `./rpc/analysis.proto`）只读挂载到该路径，协议 SHA-256 必须为 `705ef5c2369d19d824871ea64515f89b9b66351d9f1e507c2819f074c0cc21d5`，与 `4562a69` 一致。源文件及父目录须允许所选运行 UID 读取和穿透；保持只读挂载，不关闭 AI、不提升旧端 UID、不扩大目录写权限。本轮验收使用 UID/GID 1000。下面的资源检查和交接脚本均沿用旧服务的实际镜像、环境、挂载及 UID，日志只输出 UID、AI 设置是否生效、协议摘要和方法路径，不输出连接串、Cookie 或密钥。
+
+直接用浏览器打开 `docker compose port nginx 8443` 返回的 HTTPS 地址注册合成用户、建立会话及创建账号，再执行交接。守卫接回旧业务端后，用原会话访问 `/api/auth/me`，并从当前页面 `location` 构造 `/ws` 的 `wss:` 地址；浏览器会使用真实 Origin。nginx 保留外部 Host 的端口并覆盖转发头，支持动态 HTTPS 映射；固定端口对照可把隔离文件的 nginx 映射改为 `127.0.0.1:8443:8443`。基础 HTTP 重定向仍仅对应默认 8080→8443，动态映射例子只发布 HTTPS，直接使用它的地址。原生准备入口只运行本批已迁移路由，尚未迁移的 WebSocket 不在原生模式提供。交接前保留原 ETag 与配置，不能取新实例标识替代旧确认：
 
 ```sh
 export COMPOSE_FILE="$WG_GUARD_COMPOSE_FILE"
+docker compose run --rm --no-deps -T --entrypoint node viewer-rollback -e \
+  'const fs=require("node:fs"), p="/app/rpc/analysis.proto"; const bytes=fs.readFileSync(p); const method=require("@grpc/proto-loader").loadSync(p)["weibogroup.analysis.Analysis"].Submit.path; console.log(JSON.stringify({uid:process.getuid(),analysisConfigured:Boolean(process.env.AI_ANALYSIS_SOCKET),protocolSHA256:require("node:crypto").createHash("sha256").update(bytes).digest("hex"),method}));'
 sh docker/handback.sh
 # Only a successful script result admits the private writer and reports success.
 docker compose ps
 ```
 
 脚本在停接前创建不启动的独立容器，让 Docker/Compose 解析真实入口。支持解析后为 `node dist/app/viewer.js` 的直接入口或标准 `docker-entrypoint.sh` 包装；继承到其他入口或没有有效命令时先拒绝。继承、null 与空值均以实际创建出的容器启动向量为准；本机 Docker/Compose 对空 command 仍可继承镜像 Cmd，故不按配置表面值判定。支持显式清空镜像入口并提供合法 command，或把 node 放入 entrypoint 配合合法参数。配置与三服务镜像 ID 固定在私有 0700 临时目录、0600 文件中，所有预检、终检及启动共用该快照，退出即清除；Compose 已转义的输出直接重放，避免再次转义改变字面量 `$`。运行后再次核验镜像与旧写者启动向量，日志仅打印身份与计数。
+
+在原服务停接前，脚本先以旧端实际 UID 读取协议、核验冻结摘要并用该镜像的 proto loader 解析 `Analysis.Submit`，同时检查数据库目标；排空后以同一快照重复资源与目标检查，才允许启动旧写者。协议缺失、不可读、摘要不匹配或不能解析均明确拒绝。初检拒绝时原生容器、PID、nginx、会话及数据保留；资源变更造成终检拒绝时保持已关闭的入口，按下述恢复步骤处理。
 
 恢复分两种情况。初检失败保留原运行入口，修正配置后重跑；停接后终检失败且原容器尚存时，保持 nginx 停止，检查异常退出原因，通过 `docker start "$WG_NATIVE_ID"` 恢复其直接发布的受保护原生入口并结算。已切到守卫/私有写者时按以下步骤停完旧写者，再用正式原生 overlay 恢复，始终保留数据卷：
 
