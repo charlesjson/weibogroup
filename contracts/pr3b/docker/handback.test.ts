@@ -939,7 +939,7 @@ test('a clean checkout builds and prepares the shipped native entry, then hands 
     assert.equal(state.phase, 'serving');
     assert.equal(inspect(viewerId).Path, '/app/bin/native-viewer');
     assert.equal(execFileSync('docker', ['exec', viewerId, 'stat', '-c', '%a', '/tmp/weibogroup-viewer-handoff'], { encoding: 'utf8' }).trim(), '700');
-    const processes = execFileSync('docker', ['top', viewerId, '-eo', 'comm,args'], { encoding: 'utf8' });
+    const processes = execFileSync('docker', ['top', viewerId, '-eo', 'pid,comm,args'], { encoding: 'utf8' });
     assert.match(processes, /\/app\/bin\/native-viewer/);
     assert.doesNotMatch(processes, /node dist\/app\/viewer\.js/);
     st.diagnostic('native image=' + inspect(viewerId).Image + '\n' + processes);
