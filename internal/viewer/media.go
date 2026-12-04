@@ -455,19 +455,46 @@ func (m *mediaProxy) configureCache(cfg workerconfig.Application) error {
 	m.cache = redis.NewClient(opt)
 	return nil
 }
+
+// The fence lives separately from the legacy JSON value. PG allocates an xid8
+// while holding the per-key transaction lock, ordering concurrent writers even
+// across processes. Compare decimal strings (Lua numbers lose xid precision).
+const invalidateMediaCache = `
+local prior = redis.call('GET', KEYS[2])
+local token = ARGV[1]
+if prior and (#prior > #token or (#prior == #token and prior > token)) then return 0 end
+redis.call('SET', KEYS[2], token)
+redis.call('DEL', KEYS[1])
+return 1`
+const publishMediaCache = `
+if redis.call('GET', KEYS[2]) ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[2], 'EX', 3600)
+return 1`
+
 func (s *Server) storeMedia(ctx context.Context, key, ct string, data []byte, expiry any) error {
-	// Invalidate L1 before changing PG. A failed invalidation cannot publish a
-	// successful refresh whose legacy readers still receive the stale L1 value.
-	if s.media.cache != nil {
-		deadline, cancel := context.WithTimeout(ctx, s.media.cacheTimeout)
-		err := s.media.cache.Del(deadline, "proxy_cache:"+key).Err()
-		cancel()
-		if err != nil {
-			return apiError{503, "ASSET_CACHE_UNAVAILABLE", "Shared media cache is unavailable"}
-		}
-	}
 	var savedExpiry sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `insert into proxy_cache(cache_key,content_type,data,expires_at) values($1,$2,$3,$4) on conflict(cache_key) do update set content_type=excluded.content_type,data=excluded.data,expires_at=case when proxy_cache.expires_at is null then null else excluded.expires_at end returning expires_at`, key, ct, data, expiry).Scan(&savedExpiry)
+	var token string
+	cacheKeys := []string{"proxy_cache:" + key, "proxy_cache_fence:" + key}
+	cacheError := apiError{503, "ASSET_CACHE_UNAVAILABLE", "Shared media cache is unavailable"}
+	// The lock also covers first insertion. Do not hold a DB transaction while
+	// publishing: a timed-out Redis command can still arrive after the next writer.
+	err := transaction(ctx, s.db, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 739031))`, key); err != nil {
+			return err
+		}
+		if s.media.cache != nil {
+			if err := tx.QueryRowContext(ctx, `select pg_current_xact_id()::text`).Scan(&token); err != nil {
+				return err
+			}
+			deadline, cancel := context.WithTimeout(ctx, s.media.cacheTimeout)
+			accepted, err := s.media.cache.Eval(deadline, invalidateMediaCache, cacheKeys, token).Int()
+			cancel()
+			if err != nil || accepted != 1 {
+				return cacheError
+			}
+		}
+		return tx.QueryRowContext(ctx, `insert into proxy_cache(cache_key,content_type,data,expires_at) values($1,$2,$3,$4) on conflict(cache_key) do update set content_type=excluded.content_type,data=excluded.data,expires_at=case when proxy_cache.expires_at is null then null else excluded.expires_at end returning expires_at`, key, ct, data, expiry).Scan(&savedExpiry)
+	})
 	if err != nil {
 		return err
 	}
@@ -475,8 +502,10 @@ func (s *Server) storeMedia(ctx context.Context, key, ct string, data []byte, ex
 		deadline, cancel := context.WithTimeout(ctx, s.media.cacheTimeout)
 		defer cancel()
 		payload := jsonBytes(object{"ct": ct, "d": base64.StdEncoding.EncodeToString(data), "p": !savedExpiry.Valid})
-		if err := s.media.cache.Set(deadline, "proxy_cache:"+key, payload, time.Hour).Err(); err != nil {
-			return apiError{503, "ASSET_CACHE_UNAVAILABLE", "Shared media cache is unavailable"}
+		// A superseded publication is a successful no-op. Invalidation's monotonic
+		// comparison also fences commands that arrive late after a timeout/rollback.
+		if err := s.media.cache.Eval(deadline, publishMediaCache, cacheKeys, token, payload).Err(); err != nil {
+			return cacheError
 		}
 	}
 	return nil
