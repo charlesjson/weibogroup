@@ -119,7 +119,7 @@ for(const window of ['retire','writer'] as const)test('approved snapshots surviv
   if(window==='writer'){
    await pg.query("insert into groups(account_id,group_id,name,updated_at) values('100','200','export',1)");await pg.query("insert into messages(account_id,group_id,message_id,message_time,content,raw_json,inserted_at,updated_at) values('100','200','1',1,'approved export fixture','{}',1,1)");
    const base='https://'+ctx.run(f.guarded,'port','nginx','8443');const submitted=await https(ctx.fixture,'POST',base+'/api/admin/export/jobs/messages',{...f.h,'content-type':'application/json'},JSON.stringify({accountId:'100',groupId:'200',format:'csv',locale:'en'}));assert.equal(submitted.status,202);const id=JSON.parse(submitted.text).job.id;
-   await until(async()=>{const result=await https(ctx.fixture,'GET',base+'/api/admin/export/jobs/'+id,f.h);const job=JSON.parse(result.text).job;if(job.status==='failed')assert.fail('approved export worker failed: '+job.errorCode);return job.status==='ready'},'real TS export through approved pool');
+   await until(async()=>{const result=await https(ctx.fixture,'GET',base+'/api/admin/export/jobs',f.h);assert.equal(result.status,200);const job=JSON.parse(result.text).jobs.find((job:any)=>job.id===id);assert.ok(job);if(job.status==='failed')assert.fail('approved export worker failed: '+job.errorCode);return job.status==='ready'},'real TS export through approved pool');
    const csv=await https(ctx.fixture,'GET',base+'/api/admin/export/jobs/'+id+'/download',f.h);assert.equal(csv.status,200);assert.match(csv.text,/approved export fixture/);
   }
   await f.relay.release();
