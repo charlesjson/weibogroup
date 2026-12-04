@@ -129,6 +129,9 @@ func run(ctx context.Context) error {
 	case err := <-done:
 		return err
 	case <-ctx.Done():
+		handler.StopAdmission()
+		server.SetKeepAlivesEnabled(false)
+		_ = listener.Close()
 		handler.StopRealtime()
 		// Stop accepting first and let admitted handlers finish their database
 		// transactions and responses. The cutover waits for process exit.

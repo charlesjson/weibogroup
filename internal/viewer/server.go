@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lib/pq"
@@ -53,6 +54,7 @@ type Server struct {
 	events            *viewerEvents
 	media             *mediaProxy
 	chatSlots         chan struct{}
+	draining          atomic.Bool
 }
 type request struct {
 	includeDeleted bool
@@ -193,6 +195,12 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.draining.Load() {
+		w.Header().Set("Connection", "close")
+		w.Header().Set("Retry-After", "1")
+		send(w, 503, object{"code": "SERVER_DRAINING", "error": "Server is shutting down"})
+		return
+	}
 	// Configured vector search belongs to the legacy semantic service until its
 	// RPC migration. Lexical reads always run in the selected native group.
 	if s.cfg.ViewerSemanticEnabled && s.fallback != nil && (r.Method == "GET" || r.Method == "HEAD") && (r.URL.Path == "/api/ui/messages" || r.URL.Path == "/api/v1/messages") {
@@ -234,6 +242,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	send(w, 404, object{"error": "Not found"})
 }
+
+// Fence admission before closing WS peers, which may be slow consumers.
+func (s *Server) StopAdmission() { s.draining.Store(true) }
 
 func (s *Server) route(group, method, path string, fn endpoint) {
 	if !s.groups[group] {

@@ -83,11 +83,18 @@ func (s *Server) StopRealtime() {
 	if h := s.realtime; h != nil {
 		h.mu.Lock()
 		h.cancel()
+		peers := make([]*realtimePeer, 0, len(h.peers))
 		for p := range h.peers {
-			p.close(1001, "Server shutting down")
+			peers = append(peers, p)
 		}
 		h.mu.Unlock()
+		var closing sync.WaitGroup
+		for _, p := range peers {
+			closing.Add(1)
+			go func() { defer closing.Done(); p.close(1001, "Server shutting down") }()
+		}
 		h.wg.Wait()
+		closing.Wait()
 		<-h.done
 	}
 }
