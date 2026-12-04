@@ -11,6 +11,11 @@ import (
 	"time"
 )
 
+type exportCursor struct {
+	offset int
+	status string // Unadapted metadata has one snapshot, not an append-only log.
+}
+
 var exportMetadataName = regexp.MustCompile(`^[0-9a-f-]{36}\.json$`)
 
 func (s *Server) SetLegacyExportDirectory(dir string) error {
@@ -38,7 +43,7 @@ func (p *realtimePeer) exportProgress(ctx context.Context, initial bool) error {
 	}
 	info, err := os.Lstat(p.s.exportDirectory)
 	if os.IsNotExist(err) {
-		p.exports = map[string]int{}
+		p.exports = map[string]exportCursor{}
 		return nil
 	}
 	if err != nil {
@@ -51,7 +56,7 @@ func (p *realtimePeer) exportProgress(ctx context.Context, initial bool) error {
 	if err != nil {
 		return err
 	}
-	next := map[string]int{}
+	next := map[string]exportCursor{}
 	for _, entry := range entries {
 		if !exportMetadataName.MatchString(entry.Name()) || !entry.Type().IsRegular() {
 			continue
@@ -94,9 +99,10 @@ func (p *realtimePeer) exportProgress(ctx context.Context, initial bool) error {
 		if len(states) == 0 {
 			states = append(states, job.Status)
 		}
-		offset, seen := p.exports[job.ID]
+		cursor, seen := p.exports[job.ID]
+		offset := cursor.offset
 		if initial {
-			next[job.ID] = len(states) - 1
+			next[job.ID] = exportCursor{offset: len(states) - 1}
 			continue
 		}
 		if !seen {
@@ -104,6 +110,12 @@ func (p *realtimePeer) exportProgress(ctx context.Context, initial bool) error {
 		}
 		if offset > len(states) {
 			offset = 0
+		}
+		if len(job.Transitions) == 0 {
+			offset = 0
+			if seen && cursor.status == job.Status {
+				offset = 1
+			}
 		}
 		for _, status := range states[offset:] {
 			switch status {
@@ -115,7 +127,7 @@ func (p *realtimePeer) exportProgress(ctx context.Context, initial bool) error {
 				return err
 			}
 		}
-		next[job.ID] = len(states)
+		next[job.ID] = exportCursor{offset: len(states), status: job.Status}
 	}
 	p.exports = next
 	return nil
