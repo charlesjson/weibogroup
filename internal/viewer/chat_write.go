@@ -369,7 +369,7 @@ func (p *chatProvider) call(ctx context.Context, target string, body io.Reader, 
 	return value, nil
 }
 func (p *chatProvider) form(ctx context.Context, target string, fields url.Values) (object, error) {
-	result, err := p.call(ctx, target, strings.NewReader(fields.Encode()), "application/x-www-form-urlencoded", nil)
+	result, err := p.call(ctx, target, strings.NewReader(strings.ReplaceAll(fields.Encode(), "+", "%20")), "application/x-www-form-urlencoded", nil)
 	value, _ := result.(map[string]any)
 	return value, err
 }
