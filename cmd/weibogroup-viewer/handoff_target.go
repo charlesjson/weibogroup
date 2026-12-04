@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 	"weibogroup/internal/viewer"
@@ -44,26 +43,25 @@ func printHandoffTarget(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	result.Config = configSnapshot{configPath, base64.StdEncoding.EncodeToString(raw), "json"}
-	data, _ := json.Marshal(result)
-	fmt.Println("HANDOFF_TARGET=" + string(data))
-	return nil
+	format := "yaml"
+	if strings.HasSuffix(configPath, ".json") {
+		format = "json"
+	}
+	result.Config = configSnapshot{configPath, base64.StdEncoding.EncodeToString(raw), format}
+	return writeProbeResult(result)
 }
 func (p *handbackPlan) guardTarget() (handoffTarget, error) {
-	args := append([]string{"run", "--rm", "--no-deps", "-T", "viewer-handoff-check"}, p.guardCommand...)
-	data, err := composeOutput(append(args, "-handoff-target")...)
+	command := append(append([]string(nil), p.guardCommand...), "-handoff-target")
+	data, err := privateTargetProbe("viewer-handoff-check", "", command)
 	if err == nil {
-		for _, line := range strings.Split(string(data), "\n") {
-			if len(line) > 15 && line[:15] == "HANDOFF_TARGET=" {
-				var out handoffTarget
-				if json.Unmarshal([]byte(line[15:]), &out) == nil {
-					return out, nil
-				}
-			}
+		var out handoffTarget
+		if json.Unmarshal(data, &out) == nil {
+			return out, nil
 		}
 	}
 	return handoffTarget{}, errors.New("candidate PG/Redis target unavailable")
 }
+
 func matchHandoffTarget(original handoffReport, target handoffTarget) error {
 	if !sameTarget(original.Target, target.Target) {
 		return errors.New("PG identity/schema differs from original writer")

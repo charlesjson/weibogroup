@@ -94,6 +94,28 @@ func (m *mediaProxy) joinGeneration(cfg workerconfig.Application) error {
 	if err != nil {
 		return err
 	}
+	// Serialize cohort initialization separately from the generation lease.
+	// Peers wait for a native initializer; a real retirement still owns the
+	// exclusive generation lease and is rejected once the initializer clears.
+	for {
+		var initializing bool
+		if err = m.leaseConn.QueryRowContext(ctx, `select pg_try_advisory_lock(hashtextextended(current_database()||':'||current_schema()||':viewer-media-initializer',739033))`).Scan(&initializing); err != nil {
+			return err
+		}
+		if initializing {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("native media initialization timed out")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_, _ = m.leaseConn.ExecContext(cleanup, `select pg_advisory_unlock(hashtextextended(current_database()||':'||current_schema()||':viewer-media-initializer',739033))`)
+	}()
 	var first, shared bool
 	if err = m.leaseConn.QueryRowContext(ctx, `select pg_try_advisory_lock(`+mediaGenerationLock+`)`).Scan(&first); err != nil {
 		return err
@@ -425,7 +447,7 @@ func (s *Server) guardLegacyMedia(w http.ResponseWriter, r *http.Request) bool {
 		// existed at retirement. Only the first request in this generation
 		// invalidates L1; subsequent legacy cache hits retain their hot value.
 		sealed, err := m.cache.Eval(ctx, `if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end
-if redis.call('GET',KEYS[2])~=ARGV[1] then redis.call('SET',KEYS[2],ARGV[1]);redis.call('DEL',KEYS[3]) end
+local fence=redis.call('GET',KEYS[2]);if fence~=ARGV[1] and (not fence or string.sub(fence,1,#ARGV[1]+1)~=ARGV[1]..'|') then redis.call('SET',KEYS[2],ARGV[1]);redis.call('DEL',KEYS[3]) end
 return 1`, []string{m.generationKey, "proxy_cache_fence:" + key, "proxy_cache:" + key}, m.generation).Int()
 		if err != nil || sealed != 1 {
 			send(w, 503, object{"code": "MEDIA_HANDOFF_UNCONFIRMED", "error": "Media cache barrier is unavailable"})

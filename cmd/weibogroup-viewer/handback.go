@@ -128,26 +128,21 @@ func targetDifference(a, b json.RawMessage) string {
 }
 
 func legacyObserved() (handoffTarget, error) {
-	data, err := composeOutput("run", "--rm", "--no-deps", "-T", "-e", "WG_HANDOFF_QUERY="+handoffQuery,
-		"--entrypoint", "node", "viewer-rollback", "-e", legacyTargetScript)
+	data, err := privateTargetProbe("viewer-rollback", "node", []string{"-e", `const p=require("node:child_process").spawnSync(process.execPath,["-e",process.argv[1]],{stdio:["ignore","ignore","ignore"]});process.exit(p.status??2)`, legacyTargetScript}, "WG_HANDOFF_QUERY="+handoffQuery)
 	if err == nil {
-		for _, line := range strings.Split(string(data), "\n") {
-			if strings.HasPrefix(line, "HANDBACK_TARGET=") {
-				var result struct {
-					Target    json.RawMessage      `json:"target"`
-					Config    configSnapshot       `json:"config"`
-					Redis     *viewer.RedisBinding `json:"redis"`
-					Resources struct {
-						UID            *int   `json:"uid"`
-						Analysis       bool   `json:"analysisEnabled"`
-						ProtocolSHA256 string `json:"protocolSHA256"`
-					} `json:"resources"`
-				}
-				if json.Unmarshal([]byte(strings.TrimPrefix(line, "HANDBACK_TARGET=")), &result) == nil && len(result.Target) != 0 && result.Resources.UID != nil {
-					fmt.Printf("released resources: uid=%d analysis=%t protocol_sha256=%s\n", *result.Resources.UID, result.Resources.Analysis, result.Resources.ProtocolSHA256)
-					return handoffTarget{result.Target, result.Redis, result.Config}, nil
-				}
-			}
+		var result struct {
+			Target    json.RawMessage      `json:"target"`
+			Config    configSnapshot       `json:"config"`
+			Redis     *viewer.RedisBinding `json:"redis"`
+			Resources struct {
+				UID            *int   `json:"uid"`
+				Analysis       bool   `json:"analysisEnabled"`
+				ProtocolSHA256 string `json:"protocolSHA256"`
+			} `json:"resources"`
+		}
+		if json.Unmarshal(data, &result) == nil && len(result.Target) != 0 && result.Resources.UID != nil {
+			fmt.Printf("released resources: uid=%d analysis=%t protocol_sha256=%s\n", *result.Resources.UID, result.Resources.Analysis, result.Resources.ProtocolSHA256)
+			return handoffTarget{result.Target, result.Redis, result.Config}, nil
 		}
 	}
 	return handoffTarget{}, errors.New("released writer resources or database target cannot be verified; no writer was started")
@@ -330,8 +325,8 @@ func composeHandback() (result error) {
 		return errors.New("unprotected original writer")
 	}
 	fmt.Printf("preflight: original container=%s image=%s mode=%s\n", viewerID, viewerBefore.Image, initial.Mode)
-	fmt.Printf("preflight: unsettled=%d\n", initial.Unsettled)
-	if initial.Unsettled != 0 {
+	fmt.Printf("preflight: unsettled=%d\n", currentProof.Unsettled)
+	if currentProof.Unsettled != 0 {
 		return errors.New("unsettled receipts: settle with the protected native Viewer before handback")
 	}
 	rollbackID, err := serviceID("viewer-rollback")

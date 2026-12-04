@@ -15,6 +15,9 @@ import (
 //go:embed handback_runtime.cjs
 var handbackRuntime string
 
+//go:embed handback_cache.cjs
+var handbackCache string
+
 const operationLabel = "org.weibogroup.handoff.operation"
 
 type handbackJournal struct {
@@ -27,6 +30,7 @@ type handbackJournal struct {
 	Directory    string            `json:"directory"`
 	Images       map[string]string `json:"images"`
 	Binary       string            `json:"binary"`
+	Resources    map[string]string `json:"resources,omitempty"`
 	Accepted     bool              `json:"accepted"`
 }
 
@@ -58,16 +62,25 @@ func handbackStateDirectory() (string, error) {
 	return path, nil
 }
 func saveHandoffJournal(path string, j *handbackJournal) error {
+	resources, err := approvedResources(j.Directory)
+	if err != nil {
+		return err
+	}
+	if j.Resources == nil || !reflect.DeepEqual(resources, j.Resources) {
+		return errors.New("journal cannot publish incomplete or changed resources")
+	}
 	data, err := json.Marshal(j)
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(path, "journal.tmp"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	f, err := os.CreateTemp(path, "journal-*.tmp")
 	if err != nil {
 		return err
 	}
+	temporary := f.Name()
+	defer os.Remove(temporary)
 	if _, err = f.Write(data); err == nil {
-		err = f.Sync()
+		err = syncHandoffFile(f)
 	}
 	closeErr := f.Close()
 	if err == nil {
@@ -76,7 +89,7 @@ func saveHandoffJournal(path string, j *handbackJournal) error {
 	if err != nil {
 		return err
 	}
-	if err = os.Rename(filepath.Join(path, "journal.tmp"), filepath.Join(path, "journal.json")); err != nil {
+	if err = os.Rename(temporary, filepath.Join(path, "journal.json")); err != nil {
 		return err
 	}
 	dir, err := os.Open(path)
@@ -84,7 +97,7 @@ func saveHandoffJournal(path string, j *handbackJournal) error {
 		return err
 	}
 	defer dir.Close()
-	return dir.Sync()
+	return syncHandoffFile(dir)
 }
 func readHandoffJournal(path string) (*handbackJournal, error) {
 	data, err := os.ReadFile(filepath.Join(path, "journal.json"))
@@ -98,8 +111,17 @@ func readHandoffJournal(path string) (*handbackJournal, error) {
 	if json.Unmarshal(data, &j) != nil || j.Scope != journalScope() || j.Version != 1 || j.Original.Instance == "" || j.Original.Phase != "drained" {
 		return nil, errors.New("invalid original handoff proof journal")
 	}
+	if j.Resources != nil {
+		actual, err := approvedResources(j.Directory)
+		if err != nil || !reflect.DeepEqual(actual, j.Resources) {
+			return nil, errors.New("journal references unavailable approved resources")
+		}
+	}
 	if j.Accepted {
 		return nil, nil
+	}
+	if j.Resources == nil {
+		return nil, errors.New("pending journal has no durable resource manifest")
 	}
 	return &j, nil
 }
@@ -133,10 +155,13 @@ func (p *handbackPlan) pinApproved(j *handbackJournal, guard, legacy handoffTarg
 		services := p.model["services"].(map[string]any)
 		approval := handoffApproval{Original: j.Original, Query: handoffQuery}
 		data, _ := json.Marshal(approval)
-		if err = os.WriteFile(filepath.Join(j.Directory, "approval.json"), data, 0444); err != nil {
+		if err = writeSyncedHandoffFile(filepath.Join(j.Directory, "approval.json"), data, 0444); err != nil {
 			return err
 		}
-		if err = os.WriteFile(filepath.Join(j.Directory, "runtime.cjs"), []byte(handbackRuntime), 0444); err != nil {
+		if err = writeSyncedHandoffFile(filepath.Join(j.Directory, "runtime.cjs"), []byte(handbackRuntime), 0444); err != nil {
+			return err
+		}
+		if err = writeSyncedHandoffFile(filepath.Join(j.Directory, "cache.cjs"), []byte(handbackCache), 0444); err != nil {
 			return err
 		}
 		for name, snapshot := range map[string]configSnapshot{"viewer": guard.Config, "viewer-rollback": legacy.Config} {
@@ -148,7 +173,7 @@ func (p *handbackPlan) pinApproved(j *handbackJournal, guard, legacy handoffTarg
 				return err
 			}
 			hostPath := filepath.Join(j.Directory, name+"."+snapshot.Format)
-			if err = os.WriteFile(hostPath, bytes, 0444); err != nil {
+			if err = writeSyncedHandoffFile(hostPath, bytes, 0444); err != nil {
 				return err
 			}
 			target := "/app/.handoff-config/" + name + "." + snapshot.Format
@@ -169,6 +194,7 @@ func (p *handbackPlan) pinApproved(j *handbackJournal, guard, legacy handoffTarg
 				}
 			} else {
 				bindFile(service, filepath.Join(j.Directory, "runtime.cjs"), "/app/.handoff-config/runtime.cjs")
+				bindFile(service, filepath.Join(j.Directory, "cache.cjs"), "/app/.handoff-config/cache.cjs")
 				prior, _ := env["NODE_OPTIONS"].(string)
 				env["NODE_OPTIONS"] = prior + " --require /app/.handoff-config/runtime.cjs"
 			}
@@ -200,6 +226,14 @@ func (p *handbackPlan) pinApproved(j *handbackJournal, guard, legacy handoffTarg
 			return err
 		}
 	}
+	resources, err := approvedResources(j.Directory)
+	if err != nil {
+		return err
+	}
+	if j.Resources != nil && !reflect.DeepEqual(resources, j.Resources) {
+		return errors.New("approved resources changed")
+	}
+	j.Resources = resources
 	if !reflect.DeepEqual(j.Images, p.images) || j.Binary != p.binaryDigest {
 		return errors.New("pending handoff requires the approved images and candidate")
 	}

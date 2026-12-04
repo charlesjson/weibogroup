@@ -60,6 +60,9 @@ func run(ctx context.Context) error {
 		*groups = "legacy"
 	}
 	if *targetProbe {
+		if err := quietTargetProbe(); err != nil {
+			return err
+		}
 		return printHandoffTarget(ctx, *config)
 	}
 	cfg, err := workerconfig.LoadViewer(*config)

@@ -2,6 +2,7 @@ package workerconfig
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -81,5 +82,24 @@ func TestSystemVTransitions(t *testing.T) {
 		if offset != want.offset {
 			t.Errorf("epoch %d: offset %d, want %d", want.epoch, offset, want.offset)
 		}
+	}
+}
+
+func TestViewerSnapshotRetainsUnrelatedYAMLNaN(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	original := []byte("# preserve this document\nllm: {protocol: responses}\nredisUrl: false\nmetadata: {sample: .nan, marker: synthetic-private-marker}\n")
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadViewer(path); err != nil {
+		t.Fatal(err)
+	}
+	_, raw, selected, err := CaptureViewerDocument(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != string(original) || selected != path {
+		t.Fatal("snapshot changed original bytes or selected path")
 	}
 }

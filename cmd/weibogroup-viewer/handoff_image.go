@@ -33,7 +33,7 @@ func (p *handbackPlan) close() {
 func writeCompose(path string, model any) error {
 	data, err := json.Marshal(model)
 	if err == nil {
-		err = os.WriteFile(path, data, 0600)
+		err = writeSyncedHandoffFile(path, data, 0600)
 	}
 	if err != nil {
 		return errors.New("cannot save private Compose snapshot")

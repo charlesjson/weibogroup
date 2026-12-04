@@ -127,7 +127,7 @@ func loadApplication(path string, viewer bool) (Application, error) {
 
 // Snapshot and validate one observed document; do not re-read a mutable mount.
 func CaptureViewerDocument(path string) (Application, json.RawMessage, string, error) {
-	doc, name, err := applicationDocumentSnapshot(firstNonempty(path, os.Getenv("WEIBO_CHAT_CONFIG")))
+	doc, name, raw, err := applicationDocumentSnapshot(firstNonempty(path, os.Getenv("WEIBO_CHAT_CONFIG")))
 	if err != nil {
 		return Application{}, nil, "", err
 	}
@@ -135,9 +135,8 @@ func CaptureViewerDocument(path string) (Application, json.RawMessage, string, e
 	if err != nil {
 		return cfg, nil, "", err
 	}
-	raw, err := json.Marshal(doc)
 	absolute, _ := filepath.Abs(name)
-	return cfg, raw, absolute, err
+	return cfg, raw, absolute, nil
 }
 func decodeApplication(doc map[string]any, viewer bool) (Application, error) {
 	var err error
@@ -292,10 +291,10 @@ func decodeApplication(doc map[string]any, viewer bool) (Application, error) {
 }
 
 func applicationDocument(explicit string) (map[string]any, error) {
-	doc, _, err := applicationDocumentSnapshot(explicit)
+	doc, _, _, err := applicationDocumentSnapshot(explicit)
 	return doc, err
 }
-func applicationDocumentSnapshot(explicit string) (map[string]any, string, error) {
+func applicationDocumentSnapshot(explicit string) (map[string]any, string, []byte, error) {
 	for _, name := range append([]string{explicit}, configPaths[:]...) {
 		if name == "" {
 			continue
@@ -305,7 +304,7 @@ func applicationDocumentSnapshot(explicit string) (map[string]any, string, error
 			continue
 		}
 		if err != nil {
-			return nil, "", fmt.Errorf("read config: %w", err)
+			return nil, "", nil, fmt.Errorf("read config: %w", err)
 		}
 		var doc map[string]any
 		if strings.HasSuffix(name, ".json") {
@@ -317,17 +316,17 @@ func applicationDocumentSnapshot(explicit string) (map[string]any, string, error
 			if err == nil {
 				var extra yaml.Node
 				if dec.Decode(&extra) != io.EOF {
-					return nil, "", errors.New("expected one YAML document")
+					return nil, "", nil, errors.New("expected one YAML document")
 				}
 				doc, err = applicationYAML(&root, data)
 			}
 		}
 		if err != nil || doc == nil {
-			return nil, "", errors.New("invalid application configuration")
+			return nil, "", nil, errors.New("invalid application configuration")
 		}
-		return doc, name, nil
+		return doc, name, data, nil
 	}
-	return nil, "", errors.New("no application config file found")
+	return nil, "", nil, errors.New("no application config file found")
 }
 
 func normalizePublicURL(value string) (string, error) {

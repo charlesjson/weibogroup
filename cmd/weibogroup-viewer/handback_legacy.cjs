@@ -33,7 +33,7 @@ pg.Pool = class {
       await client.query('rollback');
       await client.end();
       const redis=await redisBinding(globalThis.__handoffConfig);
-      console.log('HANDBACK_TARGET=' + JSON.stringify({ ...result.rows[0], resources,redis,config:globalThis.__handoffRaw }));
+      const path=process.env.WG_HANDOFF_TARGET_FILE;if(!path)fail();const fs=require('node:fs');fs.mkdirSync(require('node:path').dirname(path),{recursive:true,mode:0o700});const fd=fs.openSync(path,'wx',0o600);try{fs.writeFileSync(fd,JSON.stringify({...result.rows[0],resources,redis,config:globalThis.__handoffRaw}));fs.fsyncSync(fd)}finally{fs.closeSync(fd)};
       originalExit(0);
     })().catch(fail);
     // Stop the original startup before it receives a pool or starts migrations.
