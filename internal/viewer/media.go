@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"golang.org/x/sync/singleflight"
 	"io"
 	"log"
 	"net/http"
@@ -28,6 +29,7 @@ type mediaReply struct {
 	body    []byte
 }
 type mediaProxy struct {
+	emojiFlight                singleflight.Group
 	client                     *http.Client
 	fetchSlots, transcodeSlots chan struct{}
 	videoSlots                 chan struct{}
@@ -123,6 +125,10 @@ func (s *Server) proxyMedia(r *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	maxBytes := maxAssetBytes
+	if r.mediaLimit > 0 {
+		maxBytes = min(maxBytes, r.mediaLimit)
+	}
 	wantsMP3 := r.q.Get("transcode") == "mp3"
 	if wantsMP3 && !amrExtension.MatchString(u.Path) && !amrExtension.MatchString(u.Query().Get("fid")) && !amrExtension.MatchString(r.q.Get("filename")) {
 		return nil, apiError{400, "ASSET_TRANSCODE_NOT_ALLOWED", "Only AMR audio may be transcoded"}
@@ -136,7 +142,7 @@ func (s *Server) proxyMedia(r *request) (any, error) {
 		var expiry sql.NullInt64
 		err := s.db.QueryRowContext(r.Context(), "select content_type,data,expires_at from proxy_cache where cache_key=$1 and (expires_at is null or expires_at>"+epoch+")", key).Scan(&ct, &data, &expiry)
 		if err == nil {
-			if len(data) > maxAssetBytes {
+			if len(data) > maxBytes {
 				return nil, apiError{413, "ASSET_TOO_LARGE", "Asset exceeds export size limit"}
 			}
 			if permanent && expiry.Valid {
@@ -164,7 +170,7 @@ func (s *Server) proxyMedia(r *request) (any, error) {
 			u.RawQuery = q.Encode()
 		}
 	}
-	limit := maxAssetBytes
+	limit := maxBytes
 	if wantsMP3 {
 		limit = maxAMRBytes
 	}

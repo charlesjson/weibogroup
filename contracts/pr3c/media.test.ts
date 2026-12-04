@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync, readFileSync } from 'node:fs';
@@ -14,7 +15,7 @@ import { freePort, oldTree, start } from '../pr3a/process';
 import { request, check, cookie, password, groups } from '../pr3b/http';
 test('released TS and native Go media HTTP preserve cold/hot cache, Range, visibility and audio conversion', { timeout: 120000 }, async (t) => {
   const dir = sandbox(t, 'pr3c-media-'), old = oldTree(dir), certificateKey = join(dir, 'key.pem'), cert = join(dir, 'cert.pem');
-  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', certificateKey, '-out', cert, '-days', '1', '-subj', '/CN=fixture.sinaimg.cn', '-addext', 'subjectAltName=DNS:fixture.sinaimg.cn,DNS:upload.api.weibo.com,DNS:weibo.com,DNS:api.weibo.com,DNS:web.im.weibo.com,DNS:up.video.weibocdn.com'], { stdio: 'ignore' });
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', certificateKey, '-out', cert, '-days', '1', '-subj', '/CN=fixture.sinaimg.cn', '-addext', 'subjectAltName=DNS:fixture.sinaimg.cn,DNS:upload.api.weibo.com,DNS:weibo.com,DNS:api.weibo.com,DNS:web.im.weibo.com,DNS:up.video.weibocdn.com,DNS:img.t.sinajs.cn'], { stdio: 'ignore' });
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1ioAAAAASUVORK5CYII=', 'base64');
   const clipPath = join(dir, 'clip.mp4');
   execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=black:s=16x16:d=0.2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', clipPath]);
@@ -23,6 +24,7 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
   let calls = 0, sends = 0, collectorCalls = 0;
   const upstream = httpsServer({ key: readFileSync(certificateKey), cert: readFileSync(cert) }, (req, res) => {
     calls++;
+    if (req.url === '/oversize.png') { res.setHeader('content-type', 'image/png'); res.setHeader('content-length', 20 * 1024 * 1024 + 1); res.end(); return; }
     if (req.url === '/collector') {
       collectorCalls++;
       res.setHeader('content-type', 'application/json');
@@ -89,7 +91,7 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
   const tunnels = new Set<import('node:stream').Duplex>();
   const proxy = createServer();
   proxy.on('connect', (req, client, head) => {
-    assert.ok(['fixture.sinaimg.cn:443', 'upload.api.weibo.com:443', 'weibo.com:443', 'api.weibo.com:443', 'web.im.weibo.com:443', 'up.video.weibocdn.com:443'].includes(req.url!), 'unexpected upstream');
+    assert.ok(['fixture.sinaimg.cn:443', 'upload.api.weibo.com:443', 'weibo.com:443', 'api.weibo.com:443', 'web.im.weibo.com:443', 'up.video.weibocdn.com:443', 'img.t.sinajs.cn:443'].includes(req.url!), 'unexpected upstream');
     const remote = connect(addr.port, '127.0.0.1');
     tunnels.add(remote);
     tunnels.add(client);
@@ -153,6 +155,29 @@ test('released TS and native Go media HTTP preserve cold/hot cache, Range, visib
           check(await request(v.base, proxyPath('https://foreign.invalid/image'), 'GET', undefined, h), 400);
           assert.equal((await pool.query('select count(*)::int n from proxy_cache')).rows[0].n, 1);
           await pool.query("insert into groups(account_id,group_id,name,updated_at) values('100','200','fixture',1)");
+          const emojiPath = '/api/ui/emojis/ee9092.png';
+          const emojiBefore = calls;
+          const emojiRequests = await Promise.all([fetch(v.base + emojiPath, { headers: h }), fetch(v.base + emojiPath, { headers: h })]);
+          for (const response of emojiRequests) { assert.equal(response.status, 200); assert.equal(response.headers.get('cache-control'), 'public, max-age=31536000, immutable'); assert.ok(Buffer.from(await response.arrayBuffer()).equals(png)); }
+          assert.equal(calls, emojiBefore + 1);
+          assert.equal((await pool.query('select count(*)::int n from weibo_emoji_assets')).rows[0].n, 1);
+          const imageToken = check(await request(v.base, '/api/admin/api-tokens', 'POST', { name: 'image-reader', scopes: ['api:read'] }, h), 201).token;
+          const foreignToken = check(await request(v.base, '/api/admin/api-tokens', 'POST', { name: 'foreign-reader', scopes: ['api:read'] }, foreign), 201).token;
+          await pool.query("insert into messages(account_id,group_id,message_id,message_time,content,raw_json,inserted_at,updated_at) values('100','200','9007199254740992',99,'private image','{}',1,1)");
+          await pool.query("insert into message_assets(account_id,group_id,message_id,asset_type,asset_key,url,raw_json,updated_at) values('100','200','9007199254740992','image','first','https://fixture.sinaimg.cn/image.png','{}',1),('100','200','9007199254740992','image','oversize','https://fixture.sinaimg.cn/oversize.png','{}',1)");
+          const selector = { accountId: '100', groupId: '200', messageId: '9007199254740992', assetType: 'image', assetKey: 'first' };
+          const boundImage = '/api/v1/messages/image?' + new URLSearchParams(selector);
+          check(await request(v.base, boundImage, 'GET', undefined, { authorization: 'Bearer ' + foreignToken }), 404);
+          const binary = await fetch(v.base + boundImage, { headers: { authorization: 'Bearer ' + imageToken } });
+          assert.equal(binary.status, 200); assert.equal(binary.headers.get('content-type'), 'image/png');
+          assert.equal(binary.headers.get('x-weibogroup-image-binding'), createHash('sha256').update(JSON.stringify([...Object.values(selector), 0])).digest('hex'));
+          assert.equal(binary.headers.get('x-weibogroup-image-sha256'), createHash('sha256').update(png).digest('hex'));
+          assert.equal(binary.headers.get('x-weibogroup-image-count'), '1'); assert.equal(binary.headers.get('x-weibogroup-image-preview'), '0');
+          assert.ok(Buffer.from(await binary.arrayBuffer()).equals(png));
+          check(await request(v.base, boundImage + '&imageIndex=1', 'GET', undefined, { authorization: 'Bearer ' + imageToken }), 404);
+          check(await request(v.base, boundImage.replace('assetKey=first', 'assetKey=oversize'), 'GET', undefined, { authorization: 'Bearer ' + imageToken }), 413);
+          await pool.query("update messages set is_deleted=1 where account_id='100' and message_id='9007199254740992'");
+          check(await request(v.base, boundImage, 'GET', undefined, { authorization: 'Bearer ' + imageToken }), 404);
           let runCollector: ((expectedProcessed?: boolean) => Promise<void>) | undefined;
           const send = '/api/ui/accounts/100/groups/200/messages';
           const key = 'stable-send-' + kind;

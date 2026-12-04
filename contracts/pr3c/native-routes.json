@@ -128,6 +128,16 @@
       "path": "/api/ui/assets/video"
     },
     {
+      "group": "media",
+      "method": "GET",
+      "path": "/api/ui/emojis/{filename}"
+    },
+    {
+      "group": "media",
+      "method": "GET",
+      "path": "/api/v1/messages/image"
+    },
+    {
       "group": "message-management",
       "method": "DELETE",
       "path": "/api/admin/accounts/{accountId}/messages"

@@ -53,6 +53,7 @@ async function build(dir) {
     ...hidden('accounts').accountContracts,
     ...hidden('onboarding').onboardingContracts,
 	...hidden('assets').assetContracts,
+    ...hidden('emojis').emojiContracts,
     ...hidden('notify').notifyContracts,
     hidden('admin').refetchFidMetadataContract,
     hidden('admin').getAdminStatsContract,

@@ -58,6 +58,7 @@ type Server struct {
 }
 type request struct {
 	includeDeleted bool
+	mediaLimit     int
 	routeMethod    string // Registered GET also handles wire HEAD; audit keeps the wire method.
 	*http.Request
 	owner  string
@@ -161,6 +162,8 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 		s.media = newMediaProxy()
 		s.route("media", "GET", "/api/ui/assets/proxy", s.proxyMedia)
 		s.route("media", "GET", "/api/ui/assets/video", s.resolveVideo)
+		s.route("media", "GET", "/api/v1/messages/image", s.messageImage)
+		s.route("media", "GET", "/api/ui/emojis/{filename}", s.emoji)
 	}
 	if s.registrationError != nil {
 		return nil, s.registrationError
