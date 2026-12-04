@@ -1,0 +1,231 @@
+{
+  "base": "334a6b04846fd13d7e1b17481ac71401f06cd361",
+  "reference": "4562a69811a357ccfaeed47022d85ceba522f381",
+  "routes": [
+    {
+      "group": "chat-write",
+      "method": "POST",
+      "path": "/api/ui/accounts/{accountId}/groups/{groupId}/messages"
+    },
+    {
+      "group": "chat-write",
+      "method": "POST",
+      "path": "/api/ui/accounts/{accountId}/groups/{groupId}/messages/image"
+    },
+    {
+      "group": "chat-write",
+      "method": "POST",
+      "path": "/api/ui/accounts/{accountId}/groups/{groupId}/messages/video"
+    },
+    {
+      "group": "chat-write",
+      "method": "POST",
+      "path": "/api/ui/accounts/{accountId}/groups/{groupId}/messages/{messageId}/recall"
+    },
+    {
+      "group": "chat-write",
+      "method": "POST",
+      "path": "/api/v1/accounts/{accountId}/groups/{groupId}/messages"
+    },
+    {
+      "group": "chat-write",
+      "method": "POST",
+      "path": "/api/v1/accounts/{accountId}/groups/{groupId}/messages/image"
+    },
+    {
+      "group": "chat-write",
+      "method": "POST",
+      "path": "/api/v1/accounts/{accountId}/groups/{groupId}/messages/video"
+    },
+    {
+      "group": "chat-write",
+      "method": "POST",
+      "path": "/api/v1/accounts/{accountId}/groups/{groupId}/messages/{messageId}/recall"
+    },
+    {
+      "group": "history-control",
+      "method": "POST",
+      "path": "/api/admin/accounts/{accountId}/groups/{groupId}/profile-sync"
+    },
+    {
+      "group": "history-control",
+      "method": "GET",
+      "path": "/api/admin/history-jobs"
+    },
+    {
+      "group": "history-control",
+      "method": "POST",
+      "path": "/api/admin/history/jobs/backfill"
+    },
+    {
+      "group": "history-control",
+      "method": "POST",
+      "path": "/api/admin/history/jobs/{id}/cancel"
+    },
+    {
+      "group": "history-control",
+      "method": "POST",
+      "path": "/api/admin/history/jobs/{id}/pause"
+    },
+    {
+      "group": "history-control",
+      "method": "POST",
+      "path": "/api/admin/history/jobs/{id}/resume"
+    },
+    {
+      "group": "history-control",
+      "method": "POST",
+      "path": "/api/admin/history/jobs/{id}/retry"
+    },
+    {
+      "group": "history-control",
+      "method": "POST",
+      "path": "/api/ui/history/jobs"
+    },
+    {
+      "group": "history-control",
+      "method": "POST",
+      "path": "/api/v1/accounts/{accountId}/groups/{groupId}/profile-sync"
+    },
+    {
+      "group": "history-control",
+      "method": "POST",
+      "path": "/api/v1/history-jobs"
+    },
+    {
+      "group": "history-control",
+      "method": "POST",
+      "path": "/api/v1/history-jobs/backfill"
+    },
+    {
+      "group": "history-control",
+      "method": "POST",
+      "path": "/api/v1/history-jobs/{id}/cancel"
+    },
+    {
+      "group": "history-control",
+      "method": "POST",
+      "path": "/api/v1/history-jobs/{id}/pause"
+    },
+    {
+      "group": "history-control",
+      "method": "POST",
+      "path": "/api/v1/history-jobs/{id}/resume"
+    },
+    {
+      "group": "history-control",
+      "method": "POST",
+      "path": "/api/v1/history-jobs/{id}/retry"
+    },
+    {
+      "group": "media",
+      "method": "GET",
+      "path": "/api/ui/assets/proxy"
+    },
+    {
+      "group": "media",
+      "method": "GET",
+      "path": "/api/ui/assets/video"
+    },
+    {
+      "group": "message-management",
+      "method": "DELETE",
+      "path": "/api/admin/accounts/{accountId}/messages"
+    },
+    {
+      "group": "message-management",
+      "method": "GET",
+      "path": "/api/admin/messages/trash"
+    },
+    {
+      "group": "message-management",
+      "method": "POST",
+      "path": "/api/admin/messages/trash/purge"
+    },
+    {
+      "group": "message-management",
+      "method": "POST",
+      "path": "/api/admin/messages/trash/restore"
+    },
+    {
+      "group": "notification-rules",
+      "method": "GET",
+      "path": "/api/admin/rules"
+    },
+    {
+      "group": "notification-rules",
+      "method": "POST",
+      "path": "/api/admin/rules"
+    },
+    {
+      "group": "notification-rules",
+      "method": "POST",
+      "path": "/api/admin/rules/batch"
+    },
+    {
+      "group": "notification-rules",
+      "method": "POST",
+      "path": "/api/admin/rules/import"
+    },
+    {
+      "group": "notification-rules",
+      "method": "DELETE",
+      "path": "/api/admin/rules/{id}"
+    },
+    {
+      "group": "notification-rules",
+      "method": "PATCH",
+      "path": "/api/admin/rules/{id}"
+    },
+    {
+      "group": "notification-rules",
+      "method": "GET",
+      "path": "/api/admin/rules/{id}/hits"
+    },
+    {
+      "group": "notification-targets",
+      "method": "GET",
+      "path": "/api/admin/targets"
+    },
+    {
+      "group": "notification-targets",
+      "method": "POST",
+      "path": "/api/admin/targets"
+    },
+    {
+      "group": "notification-targets",
+      "method": "POST",
+      "path": "/api/admin/targets/parse"
+    },
+    {
+      "group": "notification-targets",
+      "method": "DELETE",
+      "path": "/api/admin/targets/{id}"
+    },
+    {
+      "group": "notification-targets",
+      "method": "PATCH",
+      "path": "/api/admin/targets/{id}"
+    },
+    {
+      "group": "read-state",
+      "method": "POST",
+      "path": "/api/ui/accounts/{accountId}/groups/{groupId}/read-position"
+    },
+    {
+      "group": "read-state",
+      "method": "POST",
+      "path": "/api/v1/accounts/{accountId}/groups/{groupId}/read-position"
+    },
+    {
+      "group": "realtime",
+      "method": "GET",
+      "path": "/api/v1/chat/ws"
+    },
+    {
+      "group": "realtime",
+      "method": "GET",
+      "path": "/ws"
+    }
+  ]
+}
