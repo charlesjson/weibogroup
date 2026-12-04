@@ -2,18 +2,18 @@
 
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。下文保留获批计划及其逐批实绩。下方既有记录仍对应各自的历史版本。
 
-## 3b 镜像入口、原生准备与精确探针修复计划（2026-12-04，执行中）
+## 3b 镜像入口、原生准备与精确探针修复及验收（2026-12-04，待独立评审）
 
 目标：从 `303bbaafaa1107efbce6fb7265cb776c5828ceed` 关闭续审剩余 1 P1、2 P2；对照旧业务镜像 `4562a69`，应用回退点 `e506006`。只用唯一命名的隔离 Compose 项目、PG16 测试卷、合成身份及临时文件，保留现有部署和此前排空/回执/可信入口行为。
 
 已确认原因：`cmd/weibogroup-viewer/handback.go:249-266` 只检查 Compose 的 command/entrypoint，没有核对镜像继承的默认入口；`:121-123` 的独立探测命令覆盖入口，不能证明实际入口；`:195-199` 的结构体 JSON 解码忽略键名大小写。`contracts/pr3b/docker/handback.test.ts:50-64` 私自补出原生命令和 docs 挂载，仓库缺少对应正式准备配置。
 
-- [ ] 在停接前冻结 Compose 配置及服务镜像 ID；用 Docker/Compose 创建但不启动临时容器，取得继承、覆盖、清空后的真实 Entrypoint/Cmd，拒绝不支持入口；独立 DB 探针与最终启动共用不可变镜像，并核验最终容器 Image、Entrypoint/Cmd、Path/Args。
-- [ ] 交付原生 Viewer Compose overlay，包含静态二进制、前端、docs、配置、权限、handoff-dir 与精确可信入口；记录干净检出构建、初始化、校验、切回及恢复命令；真实测试改用正式 overlay，夹具仅提供隔离资源与合成配置。
-- [ ] guardProbe 只接受顶层精确小写 code 的字符串值与 HTTP 503；两入口覆盖大小写错误、错状态/值、维护页和正确响应，保留最终失败关闭。
-- [ ] 实际回放仅改变镜像默认入口但无 Compose 覆盖的评审输入，核失败时原容器 ID、HTTPS 会话和数据保持；覆盖标准镜像、合法覆盖/清空、已有 Compose 非法入口及切换期间标签变化。
-- [ ] 在干净检出执行正式构建和准备→原生身份证明→HTTPS 写入/会话/WS→交接→恢复；复跑相关 Compose、并发和 3b/受影响契约，记录不可变镜像、进程、HTTP、数据/文件及实测次数。
-- [ ] 提交后从 `/opt/code/weibogroup` 核对 `admin/go-backend`，以固定 `303bbaa..新 HEAD` 和证据发送一次 worker_done；3c 等待原评审放行。
+- [x] 停接前冻结 Compose 配置与三服务镜像 ID；用不启动的独立容器取得真实 Entrypoint/Cmd，拒绝不支持入口；DB 探针与实际启动共用快照，最终核验 Image、Entrypoint/Cmd、Path/Args。
+- [x] 交付 `docker/compose.viewer-native.yaml`，提供静态二进制、前端、docs、配置、用户权限、handoff-dir 与可信入口；干净检出实测构建、初始化、HTTPS 写入/会话、交接及原生恢复，夹具只供应隔离资源与合成配置。
+- [x] guardProbe 要求顶层精确小写 code、字符串值及 HTTP 503；直接发布端口与 HTTPS 的大小写、值、类型、状态、维护页、网络错误及最终失败关闭对照全部通过。
+- [x] 镜像默认入口改变且无 Compose 覆盖时在停接前拒绝，原 nginx/Viewer ID、Viewer PID、HTTPS 会话与账号保持；3 个非法入口与 8 个合法继承/覆盖组合通过，排空期间标签变化仍启动预检镜像。
+- [x] 完成实际 Compose、race 并发、3b 普通/race、冻结契约、容器排空及 Chromium 验收；下方记录各批次、进程、HTTP、数据与文件结果。
+- [x] 实施与验收夹具修正已提交；最终固定范围 `303bbaa..新 HEAD` 及 `/opt/code/weibogroup` 分支指针核验随 worker_done 交付，3c 仍等待原评审放行。
 
 验收边界已由任务指定为真实 Docker/Compose、仓库交付命令和双入口 HTTP，沿用既有 PG/文件断言；按评审已确认的失败和上述代码证据补回归，不重复运行旧失败版本。故障注入只落在测试栈；不输出 DSN、口令、Cookie 或完整 Compose 配置。
 
@@ -113,6 +113,23 @@ docker compose port nginx 8443
 ```
 
 每次恢复或重建后重新读取动态发布端口。异常退出或未结算操作未解决前，不启动其他旧入口；只有独立演练结束且确认不含用户数据后，才对该测试项目执行 `docker compose down --volumes --remove-orphans`。干净检出回归为 `node --import tsx --test --test-name-pattern 'a clean checkout' contracts/pr3b/docker/handback.test.ts`，它克隆已提交 HEAD、从无依赖/产物状态构建并使用上述正式 overlay，不复制工作区产物。
+
+### 本轮实绩与证据
+
+证据目录 `/tmp/wg-3b-r7-2avFMV/`，Docker 29.10.1、Compose 5.8.1；测试只使用独立项目、PG16/Redis、合成身份与临时 profile。实施提交 `4d53d6dba8ab255290fcf990f1939012ea72a0a9`，干净检出最终验证源码 `33877b6319433120890d81433023b47a04f4ca2b`；其后的提交只记录本节证据。本机现有部署未切换；测试项目和单独启动的两只契约数据库容器已回收。
+
+- `compose-repaired.log`：最终入口矩阵、原地交接、标签变化 14/14。三个不支持入口均 exit=1，未进入 draining，原容器 ID/PID、旧 HTTPS 会话与账号保持；八个合法组合 exit=0，实际 Image/Path/Args 与预检相符，字面量 `before$after` 未改变。原地双入口 DELETE 均 503，替换账号、群/消息与文件保持；重启/重建、Secure Cookie、WS 101、回执重放 200、重复接回与失败初检保持服务均通过。
+- `compose.log`：首批冷启动、长事务排空、业务库终检、退出 17/137、两入口 14 个探针故障子对照通过；该批总体有失败，不记作全通过。失败涉及重复转义、动态端口陈旧和对空 command 的错误预期，已修正并由上述 14/14 定向复验。严格探针父用例及 14 个子对照共 15/15，最终验收失败时两入口和私有旧写者均停止。
+- `compose-race.log`：最终代码以 race 二进制运行双入口排空和业务库终检 2/2；持锁 11.5 秒的两笔已受理写入均完整 200、各落一行；初检零/终检一条未结算、tenant schema 与错 search_path 拒绝、原始暂存字节保留、恢复原生结算后安全重跑均通过。
+- `clean-checkout.log`、`clean-npm-ci.log`、`clean-build.log`：无 node_modules、无 public/admin.html、无 Viewer 产物的已提交源码，经 `npm ci --prefer-offline`、`CGO_ENABLED=0 npm run build:viewer:go` 与正式 overlay 完成准备→交接→恢复，2/2。原生状态为 native/serving，控制目录 0700，进程表为 docker-init 与 `/app/bin/native-viewer`；未登录管理页 302 到登录页，登录页/资源/docs 200，Chromium 首次管理员表单截图 `native-login.png` 已查看；注册 201 且 Secure Cookie，认证后的管理页和写入 200。交接后两入口 503、旧 HTTPS 会话保持、旧端 WS 101，恢复原生后原会话可用、无实例标识 DELETE 428、原文件字节 `original` 保留。前两次夹具失败分别是 `docker top` 缺 PID 列及未登录管理页应为 302，原日志保存在 `clean-checkout-initial.log`、`clean-checkout-login.log`。
+- `3b.log`、`3b-race.log`：普通与 race 各 70/70，包含旧 Chromium 确认框、迟到请求、恢复时间戳与文件保护。`contracts.log` 冻结契约 7/7，`container-drain.log` 真实容器排空 3/3；`go-race.log` 的 Viewer Go race 检查通过（internal/viewer 使用缓存）。服务端最后修改后的静态构建、typecheck、目标 Go vet 均通过，见 `final-build.log`、`final-typecheck.log`、`final-vet.log`；最后一次夹具修改由上述干净检出 2/2 验证，`binaries.log` 记录静态/race 二进制 SHA-256 与构建信息。
+
+上述运行的旧业务/守卫宿主镜像为 `sha256:f0d68d8764f21d623479d3b11e5b2687ebd1ddc59e06bd79050fcbfe6381ddde`，nginx 为 `sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10`。干净检出记录实际进程：原生 `/app/bin/native-viewer`、守卫 `/app/bin/handback-viewer -handback`、nginx `/docker-entrypoint.sh nginx -g daemon off;`、私有旧写者 `docker-entrypoint.sh node dist/app/viewer.js`。合法清空镜像入口时实际为 `node dist/app/viewer.js`；镜像继承/空值判定来自 Docker 创建结果，不能以配置字面值或另起的 DB 探针代替。
+
+定向复验命令：`node --import tsx --test --test-name-pattern 'the in-place|image defaults|a tag change' contracts/pr3b/docker/handback.test.ts`；race 并发用本轮 `CGO_ENABLED=1 go build -race -trimpath` 生成的 Viewer 设置 `WEIBO_CHAT_TEST_STATIC_VIEWER_BIN`，pattern 为 `both published entries drain|the final check catches`；干净检出用 pattern `a clean checkout` 并设置 `WEIBO_HANDOFF_EVIDENCE_DIR` 保留构建日志及截图。并行隔离演练使用独立的 `10.214.7.0/24`，同时覆盖原生/守卫/nginx 地址与信任配置。其余契约按上一节所列命令执行，不扩大为全仓测试。
+
+支持边界：原生准备只承载列出的已迁移 3b 路由，未提前提供原生 WebSocket 或其余未迁移业务；已验收的 WebSocket 保留在守卫接回旧端模式。依然要求本地已核验的旧业务镜像、独占项目交接及无并发外部部署；未新增 OOM/自动重启故障注入。安装显示现有依赖弃用与 install-script allowlist 提示，实际干净构建完成，未放宽脚本许可。
+
 
 
 ## 3b 五项 Compose 交接修复与验收（2026-12-04，待独立评审）
