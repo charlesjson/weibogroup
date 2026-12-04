@@ -60,11 +60,11 @@ export class ExportJobs {
   private async save(job: StoredJob): Promise<void> {
     const transitions = Array.isArray(job.realtimeTransitions) ? job.realtimeTransitions.slice(-31) : [];
     if (transitions.at(-1)?.status !== job.status) transitions.push({ status: job.status, at: Date.now() });
-    job.realtimeTransitions = transitions;
     const temporary: string = join(this.directory, `${job.id}.${randomUUID()}.tmp`);
     try {
-      await writeFile(temporary, JSON.stringify(job), { mode: 0o600 });
+      await writeFile(temporary, JSON.stringify({ ...job, realtimeTransitions: transitions }), { mode: 0o600 });
       await rename(temporary, this.metadataPath(job.id));
+      job.realtimeTransitions = transitions;
       this.onSaved?.(job.ownerUserId, this.publicJob(job));
     } finally {
       await rm(temporary, { force: true });

@@ -443,7 +443,7 @@ func (m *mediaProxy) configureCache(cfg workerconfig.Application) error {
 	}
 	opt, err := redis.ParseURL(cfg.RedisURL)
 	if err != nil {
-		return err
+		return errors.New("invalid redisUrl")
 	}
 	m.cacheTimeout = time.Duration(cfg.RedisConnectTimeoutMS * float64(time.Millisecond))
 	if m.cacheTimeout <= 0 {
