@@ -8,14 +8,16 @@
 
 背景：`docker-compose.yml:94` 设置 `AI_ANALYSIS_SOCKET`，旧 Viewer 的 `src/ai-analysis/rpc.ts:32` 启动时读取协议；`docker/viewer.Dockerfile:16` 未固定协议文件的运行用户权限，冻结镜像已有 EACCES 证据。`contracts/pr3b/docker/handback.test.ts:97,103` 用整块 environment override 掩盖了该配置；`nginx/nginx.conf:85-86,105-106` 则将外部 Host 端口替换成容器监听端口，旧端 `src/viewer/user-auth.ts:42-66` 据此校验 WS Origin。已有 `legacyTarget` 仅截取数据库构造参数，必须补上停止流量前的资源读取/解析检查。
 
-- [ ] 正式 overlay 只读提供与 `4562a69` 匹配的 analysis.proto；保持最小权限，由冻结后的同一镜像、环境、挂载、UID 读取、核对摘要并按旧端 loader 解析，初检失败保留原容器及 HTTPS 服务，排空后再检查。
+- [x] 正式 overlay 只读提供与 `4562a69` 匹配的 analysis.proto；保持最小权限，由冻结后的同一镜像、环境、挂载、UID 读取、核对摘要并按旧端 loader 解析，初检失败保留原容器及 HTTPS 服务，排空后再检查。
 - [ ] 夹具合并基础 environment，保留 AI socket 等设置；真实负对照撤掉协议修复挂载，核预检非零且原 ID/PID/会话/数据不变，再执行修复后的交接与恢复；记录 UID、AI 设置是否生效、协议读取与旧端 readiness。
-- [ ] nginx 保留 HTTPS 请求的真实 Host/外部端口，覆盖转发头而不扩展可信入口；HTTPS 文档支持动态端口，HTTP 重定向仅保留默认固定 8080→8443 映射的明确边界。
+- [x] nginx 保留 HTTPS 请求的真实 Host/外部端口，覆盖转发头而不扩展可信入口；HTTPS 文档支持动态端口，HTTP 重定向仅保留默认固定 8080→8443 映射的明确边界。
 - [ ] 从干净检出按正式命令构建准备，用 Chromium 在实际发布页面建立会话，以页面 location 创建 /ws；分别验证外部动态端口和固定 8443 控制、/api/auth/me 200、同源 101、不同源拒绝及 Secure Cookie。
 - [ ] 最后代码修改后在同一最终树运行相关完整 Compose 文件、并发及相应 3b/浏览器契约；保留已放行的入口镜像、精确探针、真实 HTTPS 排空、回执/替代字节、网络隔离，并区分同轮结果与单独复跑。
 - [ ] 更新正式操作命令、权限、边界与失败恢复；提交后在 `/opt/code/weibogroup` 核对同名分支，发送一次 worker_done 报固定 `3c64f30..新 HEAD`，3c 仍待独立评审。
 
 决策与约束：现有 `rpc/analysis.proto` 与冻结 `4562a69` 的 SHA-256 均为 `705ef5c2369d19d824871ea64515f89b9b66351d9f1e507c2819f074c0cc21d5`，优先复用正式协议源；不关闭 AI、不提升旧写者 UID、不扩大协议写权限、不手工替换浏览器 Origin。按评审已确认的失败补真实负对照，不先重跑全套旧失败；日志仅输出非敏感身份、布尔配置、资源摘要和状态，不输出 DSN、Cookie 或密钥。
+
+首轮实施 `7f521756190141871438dfe20ec29bdba4177a97` 的证据位于 `/tmp/wg-3b-r8-hEyh5Q/`：3b 普通/race 各 70/70；`compose-full.log` 为 17/25，不能作为全通过。该轮已证明协议 EACCES 在停接前拒绝、原入口保持、修复后 UID 1000 读取只读协议且旧端 healthy，以及 Chromium 真实动态 33909 / 固定 8443 同源 101。剩余失败来自夹具：基础 `WEIBO_PROFILES_DIR` 与临时 profile 根目录冲突；Chromium 对失败升级发送 `webSocketFrameError`，没有发送成功握手的 response 事件。夹具只覆盖该隔离目录的环境值并收集实际失败事件；其他基础环境继续继承。修正后将在 `final/` 记录完整同轮重跑，首轮与最终结果分开保留。
 
 
 ## 3b 镜像入口、原生准备与精确探针修复及验收（2026-12-04，待独立评审）

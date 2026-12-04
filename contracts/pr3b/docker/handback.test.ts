@@ -84,7 +84,8 @@ function buildFixture(t: TestContext, sourceRoot = resolve('.'), nativeBinary?: 
   const config = join(dir, 'config', 'config.yaml'),
     yaml = join(dir, 'handback.yaml');
   const mounts = namedProfiles ? [] : [profiles + ':' + profiles];
-  const settings = { WEIBOGROUP_EDITION: 'standalone', LOG_DIR: '/tmp/logs', REGISTRATION_ENABLED: 'true', WG_HANDOFF_LITERAL: 'before$$after' };
+  const profilesRootDir = namedProfiles ? '/app/profiles' : profiles;
+  const settings = { WEIBOGROUP_EDITION: 'standalone', WEIBO_PROFILES_DIR: profilesRootDir, LOG_DIR: '/tmp/logs', REGISTRATION_ENABLED: 'true', WG_HANDOFF_LITERAL: 'before$$after' };
   // Resource overrides only: the shipped overlays own process and asset setup.
   writeFileSync(yaml, `services:
   postgres:
@@ -111,7 +112,7 @@ function buildFixture(t: TestContext, sourceRoot = resolve('.'), nativeBinary?: 
       webPort: 8787,
       databaseUrl: 'postgres://postgres:postgres@postgres:5432/weibogroup',
       redisUrl: 'redis://redis:6379',
-      profilesRootDir: namedProfiles ? '/app/profiles' : profiles,
+      profilesRootDir,
       llm: { protocol: 'responses' },
       registrationEnabled: true,
     }),
@@ -198,6 +199,13 @@ async function browserHandshake(page: Page, target?: string) {
   deadline.addEventListener('abort', abort, { once: true });
   cdp.on('Network.webSocketHandshakeResponseReceived', (event) => {
     if (event.requestId === requestId) response.resolve({ status: event.response.status, origin });
+  });
+  // Chromium reports rejected upgrades here instead of emitting a response event.
+  cdp.on('Network.webSocketFrameError', (event) => {
+    if (event.requestId !== requestId) return;
+    const status = /Unexpected response code: (\d{3})$/.exec(event.errorMessage);
+    if (status) response.resolve({ status: Number(status[1]), origin });
+    else response.reject(new Error(event.errorMessage));
   });
   try {
     const [handshake, opened] = await Promise.all([response.promise, page.evaluate(({ tag, target }) => {
