@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 )
 
 //go:embed handback_runtime.cjs
@@ -111,6 +112,17 @@ func readHandoffJournal(path string) (*handbackJournal, error) {
 	if json.Unmarshal(data, &j) != nil || j.Scope != journalScope() || j.Version != 1 || j.Original.Instance == "" || j.Original.Phase != "drained" {
 		return nil, errors.New("invalid original handoff proof journal")
 	}
+	// Accepted operations no longer authorize any retry. Once no container
+	// references them, the snapshot may be archived without deleting history.
+	if j.Accepted {
+		referenced, err := snapshotReferences(j.Directory, j.Original.Instance)
+		if err != nil {
+			return nil, err
+		}
+		if !referenced {
+			return nil, nil
+		}
+	}
 	if j.Resources != nil {
 		actual, err := approvedResources(j.Directory)
 		if err != nil || !reflect.DeepEqual(actual, j.Resources) {
@@ -125,6 +137,39 @@ func readHandoffJournal(path string) (*handbackJournal, error) {
 	}
 	return &j, nil
 }
+
+var snapshotReferences = func(directory, operation string) (bool, error) {
+	ids, err := dockerOutput("ps", "-aq")
+	if err != nil {
+		return false, err
+	}
+	for _, id := range strings.Fields(string(ids)) {
+		data, err := dockerOutput("inspect", id)
+		if err != nil {
+			return false, err
+		}
+		var states []struct {
+			Config struct{ Labels map[string]string }
+			Mounts []struct{ Source string }
+		}
+		if json.Unmarshal(data, &states) != nil || len(states) != 1 {
+			return false, errors.New("cannot verify completed snapshot references")
+		}
+		state := states[0]
+		if state.Config.Labels[operationLabel] == operation {
+			return true, nil
+		}
+		for _, mount := range state.Mounts {
+			source := filepath.Clean(mount.Source)
+			root := filepath.Clean(directory)
+			if source == root || strings.HasPrefix(source, root+string(os.PathSeparator)) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 func bindFile(service map[string]any, source, target string) {
 	volumes, _ := service["volumes"].([]any)
 	kept := []any{}

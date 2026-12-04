@@ -86,3 +86,38 @@ func TestJournalRejectsCorruptReferencedSnapshot(t *testing.T) {
 		t.Fatal("corrupt referenced snapshot accepted")
 	}
 }
+
+func TestCompletedJournalAllowsUnreferencedArchivedResources(t *testing.T) {
+	root, j := durableFixture(t)
+	j.Accepted = true
+	if err := saveHandoffJournal(root, j); err != nil {
+		t.Fatal(err)
+	}
+	original := snapshotReferences
+	defer func() { snapshotReferences = original }()
+	if err := os.Rename(j.Directory, j.Directory+"-archive"); err != nil {
+		t.Fatal(err)
+	}
+	snapshotReferences = func(string, string) (bool, error) { return true, nil }
+	if _, err := readHandoffJournal(root); err == nil {
+		t.Fatal("referenced snapshot was not protected")
+	}
+	snapshotReferences = func(string, string) (bool, error) { return false, nil }
+	if next, err := readHandoffJournal(root); err != nil || next != nil {
+		t.Fatalf("completed history blocked next operation: %v", err)
+	}
+	j.Accepted = false
+	// Restore only to publish a pending record, then archive again.
+	if err := os.Rename(j.Directory+"-archive", j.Directory); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveHandoffJournal(root, j); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(j.Directory, j.Directory+"-archive"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readHandoffJournal(root); err == nil {
+		t.Fatal("pending journal ignored missing resources")
+	}
+}

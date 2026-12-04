@@ -69,13 +69,36 @@ func inspectContainer(id string) (containerState, error) {
 	return states[0], nil
 }
 
-func serviceID(service string) (string, error) {
+func serviceContainers(service string) ([]string, error) {
 	data, err := composeOutput("ps", "--all", "-q", service)
-	id := string(data)
-	if err != nil || strings.ContainsAny(id, "\r\n ") {
-		return "", errors.New("expected exactly one container for " + service)
+	if err != nil {
+		return nil, err
 	}
-	return id, nil
+	var ids []string
+	for _, id := range strings.Fields(string(data)) {
+		state, err := inspectContainer(id)
+		if err != nil {
+			return nil, err
+		}
+		if strings.EqualFold(state.Config.Labels["com.docker.compose.oneoff"], "true") {
+			continue
+		}
+		if state.Config.Labels["com.docker.compose.project"] != os.Getenv("COMPOSE_PROJECT_NAME") || state.Config.Labels["com.docker.compose.service"] != service {
+			return nil, errors.New("unexpected service container identity")
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+func serviceID(service string) (string, error) {
+	ids, err := serviceContainers(service)
+	if err != nil || len(ids) > 1 {
+		return "", errors.New("expected exactly one service container for " + service)
+	}
+	if len(ids) == 0 {
+		return "", nil
+	}
+	return ids[0], nil
 }
 
 func liveReport(id string) (handoffReport, error) {
@@ -267,6 +290,9 @@ func composeHandback() (result error) {
 	defer plan.close()
 	plan.stateDirectory, err = handbackStateDirectory()
 	if err != nil {
+		return err
+	}
+	if err = recoverPrivateProbes(); err != nil {
 		return err
 	}
 	journal, err := readHandoffJournal(plan.stateDirectory)
@@ -474,23 +500,35 @@ func composeHandback() (result error) {
 		if result == nil {
 			return
 		}
-		stop := func(service string) {
-			if id, err := serviceID(service); err == nil && id != "" {
-				if _, err := dockerOutput("stop", "--timeout=-1", id); err != nil {
-					fmt.Fprintln(os.Stderr, "failed to stop "+service+"; operator must keep public ports closed")
+		stop := func(service string) error {
+			ids, err := serviceContainers(service)
+			if err != nil {
+				return fmt.Errorf("cannot locate actual %s for failure cleanup", service)
+			}
+			for _, id := range ids {
+				if _, err = dockerOutput("stop", "--timeout=-1", id); err != nil {
+					return fmt.Errorf("failed to stop %s", service)
+				}
+				state, err := inspectContainer(id)
+				if err != nil || state.State.Running || state.State.Status != "exited" || state.State.OOMKilled || state.State.ExitCode != 0 {
+					return fmt.Errorf("%s did not confirm a clean exit", service)
 				}
 			}
+			return nil
 		}
 		// Failure also closes both entries together; a slow accepted HTTPS
 		// response must not keep the directly published listener open.
-		stopped := make(chan struct{}, 2)
+		stopped := make(chan error, 2)
 		for _, service := range []string{"nginx", "viewer"} {
-			go func() { stop(service); stopped <- struct{}{} }()
+			go func(service string) { stopped <- stop(service) }(service)
 		}
-		<-stopped
-		<-stopped
-		stop("viewer-rollback")
-		fmt.Fprintln(os.Stderr, "handback failed: entries stopped; restore the reviewed native Compose configuration before recovery")
+		cleanupError := errors.Join(<-stopped, <-stopped, stop("viewer-rollback"))
+		if cleanupError != nil {
+			result = errors.Join(result, cleanupError)
+			fmt.Fprintln(os.Stderr, "handback failure cleanup unconfirmed; keep public ports closed")
+			return
+		}
+		fmt.Fprintln(os.Stderr, "handback failed: real entries and private writer confirmed exited; restore the reviewed native Compose configuration before recovery")
 	}()
 	if _, err := composeOutput("up", "-d", "--pull", "never", "--no-build", "--no-deps", "--force-recreate", "viewer"); err != nil {
 		return errors.New("guard startup failed")

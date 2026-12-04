@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/google/uuid"
+	"golang.org/x/sys/unix"
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
 )
 
 // Snapshot bytes never enter container stdout/stderr. Docker cp transfers a
@@ -36,10 +36,19 @@ func writeProbeResult(value any) error {
 	}
 	return f.Sync()
 }
-func privateTargetProbe(service, entrypoint string, command []string, env ...string) ([]byte, error) {
+func privateTargetProbe(service, entrypoint string, command []string, env ...string) (result []byte, resultErr error) {
 	name := "wg-target-" + uuid.NewString()
+	record, registry, err := registerPrivateProbe(name, service)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if cleanupErr := removePrivateProbe(record, registry); cleanupErr != nil {
+			resultErr = errors.Join(resultErr, cleanupErr)
+		}
+	}()
 	path := "/tmp/" + name + "/result.json"
-	args := []string{"run", "--no-deps", "-T", "--name", name, "-e", "WG_HANDOFF_TARGET_FILE=" + path}
+	args := []string{"run", "--no-deps", "-T", "--name", name, "--label", probeScopeLabel + "=" + record.Scope, "--label", probeOperationLabel + "=" + record.Operation, "--label", probeIdentityLabel + "=" + name, "-e", "WG_HANDOFF_TARGET_FILE=" + path}
 	for _, value := range env {
 		args = append(args, "-e", value)
 	}
@@ -48,7 +57,6 @@ func privateTargetProbe(service, entrypoint string, command []string, env ...str
 	}
 	args = append(args, service)
 	args = append(args, command...)
-	defer func() { _, _ = dockerOutput("rm", "-f", name) }()
 	if _, err := composeOutput(args...); err != nil {
 		return nil, errors.New("private target probe failed")
 	}
@@ -61,7 +69,7 @@ func privateTargetProbe(service, entrypoint string, command []string, env ...str
 	if err != nil || header.Size < 1 || header.Size > 16*1024*1024 {
 		return nil, errors.New("invalid private target result")
 	}
-	result, err := io.ReadAll(io.LimitReader(reader, 16*1024*1024+1))
+	result, err = io.ReadAll(io.LimitReader(reader, 16*1024*1024+1))
 	if err != nil {
 		return nil, errors.New("private target result unreadable")
 	}
@@ -74,8 +82,8 @@ func quietTargetProbe() error {
 		return err
 	}
 	defer sink.Close()
-	if err = syscall.Dup2(int(sink.Fd()), 1); err != nil {
+	if err = unix.Dup2(int(sink.Fd()), 1); err != nil {
 		return err
 	}
-	return syscall.Dup2(int(sink.Fd()), 2)
+	return unix.Dup2(int(sink.Fd()), 2)
 }

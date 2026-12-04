@@ -54,7 +54,7 @@ redis.call('SET',KEYS[1],ARGV[2]);redis.call('SET',KEYS[2],state);return state`
 const sealMediaBatch = `
 if redis.call('GET',KEYS[1])~=ARGV[1] or redis.call('GET',KEYS[2])~=ARGV[2] then return 0 end
 for i=3,#KEYS,2 do
- if redis.call('GET',KEYS[i])~=ARGV[3] then redis.call('SET',KEYS[i],ARGV[3]);redis.call('DEL',KEYS[i+1]) end
+ local fence=redis.call('GET',KEYS[i]);if fence~=ARGV[3] and (not fence or string.sub(fence,1,#ARGV[3]+1)~=ARGV[3]..'|') then redis.call('SET',KEYS[i],ARGV[3]);redis.call('DEL',KEYS[i+1]) end
 end
 redis.call('SET',KEYS[2],ARGV[4]);return 1`
 const finishMediaRetirement = `
