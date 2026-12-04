@@ -51,8 +51,14 @@ async function build(dir) {
     ...hidden('accounts').accountContracts,
     ...hidden('onboarding').onboardingContracts,
 	...hidden('assets').assetContracts,
+    ...hidden('notify').notifyContracts,
     hidden('admin').refetchFidMetadataContract,
     hidden('admin').getAdminStatsContract,
+    hidden('admin').deleteMessagesContract,
+    hidden('admin').listTrashMessagesContract,
+    hidden('admin').restoreTrashMessagesContract,
+    hidden('admin').purgeTrashMessagesContract,
+    hidden('admin').listAdminHistoryJobsContract,
     hidden('crawler-status').crawlerStatusContract,
   ]) {
     const { querystring, params, body } = contract.schema;

@@ -10,7 +10,7 @@ test('3c read positions and history control match the released HTTP service and 
   for (const kind of ['ts','go'] as const) await t.test(kind, async st => {
     const db=await database(st), pool=new Pool({connectionString:db.url});
     try {
-    const v=await start(st,kind,dir,kind==='ts'?old:dir,db.url,await freePort(),kind==='go'?['-groups',groups[1]+',read-state,history-control']:[],{redisUrl:false,profilesRootDir:dir});
+    const v=await start(st,kind,dir,kind==='ts'?old:dir,db.url,await freePort(),kind==='go'?['-groups',groups[1]+',read-state,history-control,message-management']:[],{redisUrl:false,profilesRootDir:dir});
     const pw=password();
     const register=async (username:string)=>{const r=await request(v.base,'/api/auth/register','POST',{username,password:pw});return {id:check(r,201).user.id,h:{cookie:cookie(r)}}};
     const a=await register('alice'), b=await register('bob');
@@ -54,8 +54,16 @@ test('3c read positions and history control match the released HTTP service and 
     const pjob=check(await req(profile),200).job;
     assert.equal(pjob.jobKind,'profile-sync');assert.equal(pjob.nextRunAt,0);
     assert.equal(check(await req(profile),200).job.id,pjob.id);
+    const historyPage=check(await req('/api/admin/history-jobs',undefined,a.h,'GET'),200);
+    assert.ok(historyPage.jobs.some((entry:any)=>entry.id===back.id));
+    assert.equal(check(await req('/api/admin/accounts/100/messages',undefined,b.h,'DELETE'),200).deleted,0);
+    assert.equal(check(await req('/api/admin/accounts/100/messages',undefined,a.h,'DELETE'),200).deleted,2);
+    const trash=check(await req('/api/admin/messages/trash',undefined,a.h,'GET'),200);assert.equal(trash.total,2);
+    check(await req('/api/admin/messages/trash/restore',{}),400);
+    assert.equal(check(await req('/api/admin/messages/trash/restore',{keys:[{accountId:'100',groupId:'200',messageId:'9007199254740993'}]}),200).restored,1);
+    assert.deepEqual(check(await req('/api/admin/messages/trash/purge',{accountId:'100'}),200).deleted,{messages:1,assets:0});
     await v.stop();
-    const peer=await start(st,kind==='go'?'ts':'go',dir,kind==='go'?old:dir,db.url,await freePort(),kind==='go'?[]:['-groups',groups[1]+',read-state,history-control'],{redisUrl:false,profilesRootDir:dir});
+    const peer=await start(st,kind==='go'?'ts':'go',dir,kind==='go'?old:dir,db.url,await freePort(),kind==='go'?[]:['-groups',groups[1]+',read-state,history-control,message-management'],{redisUrl:false,profilesRootDir:dir});
     assert.equal(check(await request(peer.base,'/api/ui/history/jobs/'+back.id,'GET',undefined,a.h),200).job.status,'queued');
     await peer.stop();
     } finally { await pool.end(); }

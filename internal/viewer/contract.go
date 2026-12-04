@@ -21,6 +21,7 @@ type schema struct {
 	Properties                               map[string]schema
 	Required, PropertyNames                  []string
 	Enum                                     []any
+	AnyOf                                    []schema
 	Minimum, Maximum                         *int
 	MinLength, MaxLength, MinItems, MaxItems int
 	UniqueItems                              bool
@@ -82,6 +83,22 @@ func (c contract) validate(r *request) error {
 
 func (s schema) check(v any, path string) error {
 	fail := func(msg string) error { return invalid(path + " " + msg) }
+	if len(s.AnyOf) > 0 {
+		valid := false
+		var first error
+		for _, branch := range s.AnyOf {
+			branch.Type = "object"
+			if err := branch.check(v, path); err == nil {
+				valid = true
+				break
+			} else if first == nil {
+				first = err
+			}
+		}
+		if !valid {
+			return first
+		}
+	}
 	switch s.Type {
 	case "object":
 		o, ok := v.(object)
@@ -139,10 +156,10 @@ func (s schema) check(v any, path string) error {
 				used[k] = i
 			}
 		}
-	case "integer":
+	case "integer", "number":
 		n, ok := v.(float64)
-		if !ok || math.Trunc(n) != n {
-			return fail("must be integer")
+		if !ok || math.IsNaN(n) || math.IsInf(n, 0) || s.Type == "integer" && math.Trunc(n) != n {
+			return fail("must be " + s.Type)
 		}
 		if s.Minimum != nil && n < float64(*s.Minimum) {
 			return fail(fmt.Sprintf("must be >= %d", *s.Minimum))
@@ -203,7 +220,7 @@ func (s schema) coerce(v any) any {
 		case float64, bool:
 			return string(jsonBytes(x))
 		}
-	case "integer":
+	case "integer", "number":
 		if v == nil {
 			return float64(0)
 		}

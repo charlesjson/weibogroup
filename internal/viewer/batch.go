@@ -29,11 +29,15 @@ func assetID(o object) assetKey { return assetKey{key(o), txt(o["assetType"]), t
 const keyTable = `jsonb_to_recordset($2::jsonb) k("accountId" text,"groupId" text,"messageId" text,"assetType" text,"assetKey" text)`
 
 func (s *Server) assets(r *request, keys any, exact bool) ([]object, error) {
+	deleted := "0"
+	if r.includeDeleted {
+		deleted = "1"
+	}
 	where := ""
 	if exact {
 		where = ` and k."assetType"=ma.asset_type and k."assetKey"=ma.asset_key`
 	}
-	rows, err := s.rows(r.Context(), `select ma.account_id "accountId",ma.group_id "groupId",ma.message_id "messageId",ma.asset_type "assetType",ma.asset_key "assetKey",ma.url,ma.title,ma.raw_json "rawJson" from message_assets ma join accounts a on a.account_id=ma.account_id join messages m on m.account_id=ma.account_id and m.group_id=ma.group_id and m.message_id=ma.message_id where a.owner_user_id=$1 and m.is_deleted=0 and exists(select 1 from `+keyTable+` where (ma.account_id,ma.group_id,ma.message_id)=(k."accountId",k."groupId",k."messageId")`+where+`) order by ma.asset_type,ma.id`, r.owner, string(jsonBytes(keys)))
+	rows, err := s.rows(r.Context(), `select ma.account_id "accountId",ma.group_id "groupId",ma.message_id "messageId",ma.asset_type "assetType",ma.asset_key "assetKey",ma.url,ma.title,ma.raw_json "rawJson" from message_assets ma join accounts a on a.account_id=ma.account_id join messages m on m.account_id=ma.account_id and m.group_id=ma.group_id and m.message_id=ma.message_id where a.owner_user_id=$1 and m.is_deleted=`+deleted+` and exists(select 1 from `+keyTable+` where (ma.account_id,ma.group_id,ma.message_id)=(k."accountId",k."groupId",k."messageId")`+where+`) order by ma.asset_type,ma.id`, r.owner, string(jsonBytes(keys)))
 	if err != nil {
 		return nil, err
 	}
