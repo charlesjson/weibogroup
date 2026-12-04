@@ -1257,17 +1257,22 @@ test('formal handback fences a prior Go process delayed Redis publication before
    await pg.query("insert into proxy_cache(cache_key,content_type,data,expires_at) select '100:bulk-'||lpad(i::text,5,'0'),'image/png',$1,null from generate_series(1,3199) i",[colors[0]]);
    const bulkKeys=(await pg.query('select cache_key from proxy_cache order by cache_key')).rows.map(r=>r.cache_key);assert.equal(bulkKeys.length,3201);
    for(const k of bulkKeys)await raw.set('proxy_cache:'+k,JSON.stringify({ct:'image/png',d:colors[0].toString('base64'),p:true}));
+   const pgDigest=(await pg.query("select md5(string_agg(to_jsonb(t)::text,'' order by cache_key)) digest from proxy_cache t")).rows[0].digest;
+   await raw.configSet('maxmemory-policy','allkeys-lru');
+   try {const refused=await handback(ctx,[transport]).done;assert.notEqual(refused.code,0);assert.doesNotMatch(refused.text,/draining:/);assert.equal(inspect(nativeID).State.Running,true);assert.equal((await https(ctx.fixture,'GET',nativeTLS+'/api/auth/me',h)).status,200)}finally{await raw.configSet('maxmemory-policy','noeviction')}
    relay.setEvalDelay(12);let batches=0;
-   relay.rejectWhen(parts=>{if(parts[0]?.toString().toUpperCase()==='EVAL'&&parts[1]?.toString().includes('for i=3,#KEYS,2'))return ++batches===7;return false});
+   const failBatch=(parts:Buffer[])=>{if(parts[0]?.toString().toUpperCase()==='EVAL'&&parts[1]?.toString().includes('for i=3,#KEYS,2'))return ++batches===7;return false};
+   if(process.env.WEIBO_HANDOFF_LOST_ACK==='1')relay.dropReplyWhen(failBatch);else relay.rejectWhen(failBatch);
    const failed=await handback(ctx,[transport]).done;record(t,'3201 partial retirement',failed);assert.notEqual(failed.code,0);noLegacy(ctx);
    assert.equal(inspect(nativeID).State.Status,'exited');assert.equal(inspect(nativeNginx).State.Status,'exited');
    const master=(await raw.keys('proxy_cache_generation:*')).find(k=>!k.endsWith(':retirement'))!;
-   const checkpoint=JSON.parse((await raw.get(master+':retirement'))!);assert.equal(checkpoint.complete,false);assert.equal(checkpoint.count,768);assert.equal(await raw.get(master),checkpoint.generation);
-   assert.equal(await raw.get(untouched),'other-app');relay.rejectWhen(()=>false);
+   const checkpoint=JSON.parse((await raw.get(master+':retirement'))!);assert.equal(checkpoint.complete,false);assert.equal(checkpoint.count,process.env.WEIBO_HANDOFF_LOST_ACK==='1'?896:768);assert.equal(await raw.get(master),checkpoint.generation);
+   assert.equal(await raw.get(untouched),'other-app');relay.rejectWhen(()=>false);relay.dropReplyWhen(()=>false);
+   assert.equal((await pg.query("select md5(string_agg(to_jsonb(t)::text,'' order by cache_key)) digest from proxy_cache t")).rows[0].digest,pgDigest);
    // Keep the same 12ms delay. Normal handback resumes the stopped original;
    // no native restart and no manual per-key repair or generation reset.
    t.diagnostic('partial checkpoint count='+checkpoint.count+' generation='+checkpoint.generation+'; retry retains 12ms per EVAL');
-   (ctx as any).retirementCheckpoint={master,...checkpoint,bulkKeys,pgDigest:(await pg.query("select md5(string_agg(to_jsonb(t)::text,'' order by cache_key)) digest from proxy_cache t")).rows[0].digest};
+   (ctx as any).retirementCheckpoint={master,...checkpoint,bulkKeys,pgDigest};
   }
   const result=await handback(ctx,[transport,...bindingFiles]).done;record(t,'media generation handback',result);assert.equal(result.code,0,result.text);if(process.env.WEIBO_HANDOFF_BULK==='1')assert.match(result.text,/resuming: using original final drain proof/);else assert.match(result.text,/drained viewer .* wait=0 exit=0/);assert.match(result.text,/media handoff: retired generation=legacy:/);
   if(process.env.WEIBO_HANDOFF_BULK==='1'){const saved=(ctx as any).retirementCheckpoint,done=JSON.parse((await raw.get(saved.master+':retirement'))!);assert.equal(done.generation,saved.generation);assert.equal(done.complete,true);assert.equal(done.count,3201);assert.equal((await pg.query("select md5(string_agg(to_jsonb(t)::text,'' order by cache_key)) digest from proxy_cache t")).rows[0].digest,saved.pgDigest);assert.equal(await raw.get(saved.master),done.legacy);for(const k of saved.bulkKeys)assert.equal(await raw.get('proxy_cache_fence:'+k),done.legacy);t.diagnostic('3201/3201 fences verified, same generation resumed and complete; PG rows unchanged')}
