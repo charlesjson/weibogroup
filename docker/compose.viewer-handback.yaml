@@ -1,5 +1,18 @@
-# Overlay for the root docker-compose.yml. Both the published Viewer port
-# and nginx continue to target viewer; the released writer has no host port.
+# Overlay for the root docker-compose.yml that switches the published Viewer
+# entry to the guarded binary while the released TypeScript Viewer keeps
+# running as a private writer. Apply it with docker/handback.sh: that script
+# blocks the public entry, drains the current Viewer and functionally verifies
+# the guard before nginx serves traffic again.
+#
+# nginx joins only the dedicated handback network, where the guard keeps a
+# fixed address: the public proxy can neither resolve nor route to the private
+# writer, and the trusted-forwarding scope stays exactly that one address.
+networks:
+  handback:
+    ipam:
+      config:
+        - subnet: ${WG_HANDBACK_SUBNET:-10.213.7.0/24}
+
 services:
   viewer:
     command:
@@ -12,10 +25,14 @@ services:
       - -legacy-url
       - http://viewer-rollback:8787
       - -trusted-ingress
-      - ${WG_TRUSTED_INGRESS:-}
+      - ${WG_TRUSTED_INGRESS:-10.213.7.5}
     depends_on:
       viewer-rollback:
         condition: service_healthy
+    networks:
+      default: null
+      handback:
+        ipv4_address: ${WG_HANDBACK_GUARD_IP:-10.213.7.10}
     volumes:
       - type: bind
         source: ${WG_HANDBACK_BINARY:?set the reviewed static Viewer binary}
@@ -31,3 +48,10 @@ services:
     image: ${WG_ROLLBACK_VIEWER_IMAGE:?set the private released Viewer image}
     build: !reset null
     ports: !reset []
+    # No handback membership: only the guard reaches this writer over the
+    # shared application network; nginx never shares a network with it.
+
+  nginx:
+    networks: !override
+      handback:
+        ipv4_address: ${WG_HANDBACK_INGRESS_IP:-10.213.7.5}
