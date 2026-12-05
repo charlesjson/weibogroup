@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"weibogroup/internal/semantic"
 )
 
 func TestOpenAIEmbeddingClientChunkingAndValidation(t *testing.T) {
@@ -45,7 +47,7 @@ func TestOpenAIEmbeddingClientChunkingAndValidation(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := newOpenAIEmbeddingClient(semanticConfig{
+	client := semantic.NewOpenAIEmbeddingClient(semanticConfig{
 		Enabled:            true,
 		BaseURL:            srv.URL,
 		APIKey:             "test-key",
@@ -62,7 +64,7 @@ func TestOpenAIEmbeddingClientChunkingAndValidation(t *testing.T) {
 	if len(vecs) != 2 || vecs[0][0] != 1 || vecs[1][0] != 2 {
 		t.Fatalf("unexpected vectors: %#v", vecs)
 	}
-	if got := formatPgVector(vecs[0]); got != "[1,0.5,0.25]" {
+	if got := semantic.VectorLiteral(vecs[0]); got != "[1,0.5,0.25]" {
 		t.Fatalf("unexpected pgvector literal: %q", got)
 	}
 	if calls.Load() != 1 {
@@ -85,25 +87,25 @@ func TestOpenAIEmbeddingClientChunkingAndValidation(t *testing.T) {
 }
 
 func TestValidateVectorAndRetryDelay(t *testing.T) {
-	if err := validateVector([]float64{0, 0, 0}, 3); err == nil {
+	if _, err := semantic.ValidateEmbedding([]float64{0, 0, 0}, 3); err == nil {
 		t.Fatal("expected error for zero vector")
 	}
-	if err := validateVector([]float64{1, math.NaN(), 0}, 3); err == nil {
+	if _, err := semantic.ValidateEmbedding([]float64{1, math.NaN(), 0}, 3); err == nil {
 		t.Fatal("expected error for NaN")
 	}
-	if err := validateVector([]float64{1, 2}, 3); err == nil {
+	if _, err := semantic.ValidateEmbedding([]float64{1, 2}, 3); err == nil {
 		t.Fatal("expected error for wrong dimensions")
 	}
-	if err := validateVector([]float64{1, 2, 3}, 3); err != nil {
+	if _, err := semantic.ValidateEmbedding([]float64{1, 2, 3}, 3); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if d := embeddingRetryDelay(1); d != 5 {
+	if d := semantic.RetryDelay(1); d != 5 {
 		t.Fatalf("attempt 1 delay = %d, want 5", d)
 	}
-	if d := embeddingRetryDelay(3); d != 20 {
+	if d := semantic.RetryDelay(3); d != 20 {
 		t.Fatalf("attempt 3 delay = %d, want 20", d)
 	}
-	if d := embeddingRetryDelay(20); d != 3600 {
+	if d := semantic.RetryDelay(20); d != 3600 {
 		t.Fatalf("attempt 20 delay = %d, want 3600", d)
 	}
 }

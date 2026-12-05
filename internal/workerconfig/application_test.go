@@ -103,3 +103,59 @@ func TestViewerSnapshotRetainsUnrelatedYAMLNaN(t *testing.T) {
 		t.Fatal("snapshot changed original bytes or selected path")
 	}
 }
+
+func TestApplicationLLMSemanticAndSocketConfig(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, k := range []string{
+		"LLM_PROVIDER", "LLM_PROTOCOL", "LLM_ENABLED", "LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY", "LLM_EFFORT",
+		"LLM_MAX_MESSAGES", "LLM_MAX_INPUT_CHARACTERS", "LLM_MAX_OUTPUT_TOKENS",
+		"LLM_REQUESTS_PER_WINDOW", "LLM_RATE_LIMIT_WINDOW_SECONDS", "LLM_MAX_CONCURRENT_REQUESTS",
+		"LLM_REQUEST_TIMEOUT_MS", "LLM_MAX_RESPONSE_BYTES", "LLM_MAX_QUEUED_JOBS_PER_USER",
+		"SEMANTIC_SEARCH_ENABLED", "EMBEDDING_BASE_URL", "EMBEDDING_API_KEY", "EMBEDDING_MODEL",
+		"AI_ANALYSIS_SOCKET", "OPENCODE_GO_API_KEY", "WEIBO_CHAT_CONFIG",
+	} {
+		t.Setenv(k, "")
+		_ = os.Unsetenv(k)
+	}
+	if err := os.WriteFile("config.yaml", []byte(`
+llm:
+  enabled: true
+  provider: opencode-go
+  protocol: chat-completions
+  effort: high
+  maxMessages: 500
+semanticSearch:
+  enabled: true
+  baseUrl: https://embed.example/v1
+  model: text-embedding-3-large
+  batchSize: 32
+  reconcileLimit: 200
+  lexicalWeight: 0.4
+  semanticWeight: 0.6
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENCODE_GO_API_KEY", "oc-secret")
+	t.Setenv("EMBEDDING_API_KEY", "emb-secret")
+	t.Setenv("AI_ANALYSIS_SOCKET", "/tmp/run/service.sock")
+	t.Setenv("LLM_MAX_QUEUED_JOBS_PER_USER", "12")
+
+	c, err := LoadViewer("config.yaml")
+	if err != nil {
+		t.Fatalf("LoadViewer failed: %v", err)
+	}
+	if c.AnalysisSocket != "/tmp/run/service.sock" {
+		t.Fatalf("AnalysisSocket = %q", c.AnalysisSocket)
+	}
+	if !c.LLM.Enabled || c.LLM.Provider != "opencodego" || c.LLM.Protocol != "chat-completions" || c.LLM.APIKey != "oc-secret" || c.LLM.Effort != "high" || c.LLM.MaxMessages != 500 || c.LLM.MaxQueuedJobsPerUser != 12 {
+		t.Fatalf("unexpected LLM config: %+v", c.LLM)
+	}
+	if !c.SemanticSearch.Enabled || !c.ViewerSemanticEnabled || c.SemanticSearch.APIKey != "emb-secret" || c.SemanticSearch.Model != "text-embedding-3-large" || c.SemanticSearch.BatchSize != 32 || c.SemanticSearch.LexicalWeight != 0.4 {
+		t.Fatalf("unexpected SemanticSearch config: %+v", c.SemanticSearch)
+	}
+
+	t.Setenv("LLM_PROVIDER", "invalid-provider")
+	if _, err := LoadViewer("config.yaml"); err == nil {
+		t.Fatal("expected invalid provider error")
+	}
+}

@@ -1,4 +1,4 @@
-package main
+package exporter
 
 import (
 	"archive/zip"
@@ -9,17 +9,18 @@ import (
 	"strings"
 )
 
-// streamingXLSX writes a valid OOXML (.xlsx) workbook directly to an io.Writer
+// StreamingXLSX writes a valid OOXML (.xlsx) workbook directly to an io.Writer
 // using inline strings (<c t="inlineStr">), keeping memory usage strictly O(1)
 // regardless of row count.
-type streamingXLSX struct {
+type StreamingXLSX struct {
 	zw     *zip.Writer
 	sheetW *bufio.Writer
 	rowNum int
 	closed bool
 }
 
-func newStreamingXLSX(w io.Writer, sheetName string, colWidths []int) (*streamingXLSX, error) {
+// NewStreamingXLSX creates an OOXML streaming workbook writer on w.
+func NewStreamingXLSX(w io.Writer, sheetName string, colWidths []int) (*StreamingXLSX, error) {
 	zw := zip.NewWriter(w)
 	if err := writeZipText(zw, "[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -89,10 +90,11 @@ func newStreamingXLSX(w io.Writer, sheetName string, colWidths []int) (*streamin
 	if _, err := bw.WriteString("<sheetData>"); err != nil {
 		return nil, err
 	}
-	return &streamingXLSX{zw: zw, sheetW: bw}, nil
+	return &StreamingXLSX{zw: zw, sheetW: bw}, nil
 }
 
-func (x *streamingXLSX) WriteRow(cells []string) error {
+// WriteRow writes one row of string cells using XML-escaped inline strings.
+func (x *StreamingXLSX) WriteRow(cells []string) error {
 	x.rowNum++
 	if _, err := fmt.Fprintf(x.sheetW, `<row r="%d">`, x.rowNum); err != nil {
 		return err
@@ -113,7 +115,8 @@ func (x *streamingXLSX) WriteRow(cells []string) error {
 	return err
 }
 
-func (x *streamingXLSX) Close() error {
+// Close finalizes the worksheet XML and closes the underlying zip writer.
+func (x *StreamingXLSX) Close() error {
 	if x.closed {
 		return nil
 	}

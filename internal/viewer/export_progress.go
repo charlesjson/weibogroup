@@ -35,6 +35,16 @@ func (s *Server) SetLegacyExportDirectory(dir string) error {
 		return errors.New("legacy export directory must be a trusted directory")
 	}
 	s.exportDirectory = path
+	if s.groups["exports"] && (s.exports == nil || s.exports.dir != path) {
+		if s.exports != nil {
+			s.exports.Close()
+		}
+		mgr, err := newExportJobManager(s, path)
+		if err != nil {
+			return err
+		}
+		s.exports = mgr
+	}
 	return nil
 }
 func (p *realtimePeer) exportProgress(ctx context.Context, initial bool) error {

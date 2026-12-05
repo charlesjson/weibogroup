@@ -12,14 +12,16 @@ import (
 	"testing"
 	"time"
 
+	"weibogroup/internal/exporter"
 	"weibogroup/internal/models"
+	"weibogroup/internal/semantic"
 )
 
 func TestStreamingXLSXValidArchiveAndEscaping(t *testing.T) {
 	var buf bytes.Buffer
-	xw, err := newStreamingXLSX(&buf, "消息", []int{12, 20, 16, 16, 14, 60})
+	xw, err := exporter.NewStreamingXLSX(&buf, "消息", []int{12, 20, 16, 16, 14, 60})
 	if err != nil {
-		t.Fatalf("newStreamingXLSX failed: %v", err)
+		t.Fatalf("NewStreamingXLSX failed: %v", err)
 	}
 	if err := xw.WriteRow([]string{"消息ID", "时间", "发送者UID", "发送者昵称", "消息类型", "内容"}); err != nil {
 		t.Fatal(err)
@@ -73,44 +75,42 @@ func TestCSVFormulaNeutralizationAndKeywords(t *testing.T) {
 		"line1\r\nline2":   "line1 line2",
 	}
 	for in, want := range cases {
-		if got := csvEscapeCell(in); got != want {
-			t.Errorf("csvEscapeCell(%q) = %q, want %q", in, got, want)
+		if got := exporter.CSVEscapeCell(in); got != want {
+			t.Errorf("CSVEscapeCell(%q) = %q, want %q", in, got, want)
 		}
 	}
 
-	kws := parseExportKeywords("红包，抢购 红包  alpha,beta")
+	kws := exporter.ParseKeywords("红包，抢购 红包  alpha,beta")
 	if len(kws) != 4 || kws[0] != "红包" || kws[1] != "抢购" || kws[2] != "alpha" || kws[3] != "beta" {
 		t.Fatalf("unexpected parsed keywords: %#v", kws)
 	}
 
-	if got := escapeLikePattern(`100%_a\b`); got != `%100\%\_a\\b%` {
+	if got := exporter.EscapeLikePattern(`100%_a\b`); got != `%100\%\_a\\b%` {
 		t.Fatalf("unexpected escaped LIKE pattern: %q", got)
 	}
 }
 
 func TestWeiboAssetHostAndCookies(t *testing.T) {
-	if !isWeiboAssetHost("wx1.sinaimg.cn") || !isWeiboAssetHost("upload.api.weibo.com") {
+	if !exporter.IsWeiboAssetHost("wx1.sinaimg.cn") || !exporter.IsWeiboAssetHost("upload.api.weibo.com") {
 		t.Fatal("expected sinaimg and upload.api.weibo.com to be allowed")
 	}
-	if isWeiboAssetHost("evil.example.com") {
+	if exporter.IsWeiboAssetHost("evil.example.com") {
 		t.Fatal("expected evil.example.com to be rejected")
 	}
 	u, _ := url.Parse("https://upload.api.weibo.com/2/mss/msget?fid=1")
-	cookies := []storedCookie{
+	cookies := []exporter.StoredCookie{
 		{Name: "SUB", Value: "abc", Domain: ".weibo.com", Expires: float64(time.Now().Add(time.Hour).Unix())},
 		{Name: "EXPIRED", Value: "old", Domain: ".weibo.com", Expires: 100},
 		{Name: "OTHER", Value: "x", Domain: ".other.com"},
 	}
-	if hdr := buildCookieHeader(cookies, u); hdr != "SUB=abc" {
+	if hdr := exporter.BuildCookieHeader(cookies, u); hdr != "SUB=abc" {
 		t.Fatalf("unexpected cookie header: %q", hdr)
 	}
 }
 
 func TestControlHTTPServerHealthAndSemanticStatus(t *testing.T) {
 	w := &worker{
-		semantic: &semanticIndexer{
-			cfg: semanticConfig{Enabled: true, APIKey: "k", Model: "text-embedding-3-small", Dimensions: 1536},
-		},
+		semantic: semantic.NewIndexer(nil, semanticConfig{Enabled: true, APIKey: "k", Model: "text-embedding-3-small", Dimensions: 1536}, nil),
 	}
 	srv := w.newControlHTTPServer()
 
@@ -139,19 +139,19 @@ func TestClassifyAssetAndNestedQuoteMarkdown(t *testing.T) {
 	}{
 		{models.MessageAsset{AssetType: "image", AssetKey: "k1", URL: strPtr("https://wx1.sinaimg.cn/a.jpg")}, "image", "sinaimg.cn"},
 		{models.MessageAsset{AssetType: "fid", AssetKey: "12345", Title: strPtr("photo.png")}, "image", "fid=12345"},
-		{models.MessageAsset{AssetType: "fid", AssetKey: "12346", Title: strPtr(weiboAudioFIDMarker)}, "audio", ""},
+		{models.MessageAsset{AssetType: "fid", AssetKey: "12346", Title: strPtr(exporter.WeiboAudioFIDMarker)}, "audio", ""},
 		{models.MessageAsset{AssetType: "fid", AssetKey: "12347", Title: strPtr("clip.mp4")}, "video", ""},
 		{models.MessageAsset{AssetType: "fid", AssetKey: "12348", Title: strPtr("doc.pdf")}, "file", ""},
 		{models.MessageAsset{AssetType: "video", AssetKey: "v1", URL: strPtr("https://video.weibocdn.com/a.mp4")}, "video", "a.mp4"},
 		{models.MessageAsset{AssetType: "audio", AssetKey: "a1", URL: strPtr("https://example.com/a.mp3")}, "audio", "a.mp3"},
 	}
 	for _, tc := range cases {
-		got := classifyAsset(tc.asset)
-		if got.kind != tc.wantKind {
-			t.Errorf("classifyAsset(%+v).kind = %q, want %q", tc.asset, got.kind, tc.wantKind)
+		got := exporter.ClassifyAsset(tc.asset)
+		if got.Kind != tc.wantKind {
+			t.Errorf("ClassifyAsset(%+v).Kind = %q, want %q", tc.asset, got.Kind, tc.wantKind)
 		}
-		if tc.wantSub != "" && !strings.Contains(got.fetchURL, tc.wantSub) {
-			t.Errorf("classifyAsset(%+v).fetchURL = %q, want substring %q", tc.asset, got.fetchURL, tc.wantSub)
+		if tc.wantSub != "" && !strings.Contains(got.FetchURL, tc.wantSub) {
+			t.Errorf("ClassifyAsset(%+v).FetchURL = %q, want substring %q", tc.asset, got.FetchURL, tc.wantSub)
 		}
 	}
 
@@ -169,7 +169,7 @@ func TestClassifyAssetAndNestedQuoteMarkdown(t *testing.T) {
 			},
 		},
 	})
-	msgs := []userExportMessage{
+	msgs := []exporter.UserExportMessage{
 		{
 			MessageID:   "m-child",
 			MessageTime: &ts,
@@ -177,13 +177,13 @@ func TestClassifyAssetAndNestedQuoteMarkdown(t *testing.T) {
 			Quote:       quoteBytes,
 		},
 	}
-	resolved := map[string][]resolvedAsset{
+	resolved := map[string][]exporter.ResolvedAsset{
 		"m-child": {
-			{assetType: "image", assetKey: "k1", zipPath: "assets/m-child-1.jpg", status: "ok"},
+			{AssetType: "image", AssetKey: "k1", ZipPath: "assets/m-child-1.jpg", Status: "ok"},
 		},
 	}
 	var md bytes.Buffer
-	err := writeUserMarkdownTo(
+	err := exporter.WriteUserMarkdownTo(
 		&md,
 		exportUserRequest{AccountID: "acct1", GroupID: "grp1", SenderUID: "u1", Locale: "zh-CN"},
 		"Tester",
@@ -198,7 +198,7 @@ func TestClassifyAssetAndNestedQuoteMarkdown(t *testing.T) {
 		time.UTC,
 	)
 	if err != nil {
-		t.Fatalf("writeUserMarkdownTo failed: %v", err)
+		t.Fatalf("WriteUserMarkdownTo failed: %v", err)
 	}
 	out := md.String()
 	for _, want := range []string{

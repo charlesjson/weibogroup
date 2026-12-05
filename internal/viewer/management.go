@@ -70,6 +70,18 @@ func (s *Server) registerManagement() {
 }
 
 func (s *Server) Close() {
+	if s.aiScheduler != nil {
+		s.aiScheduler.close()
+	}
+	if s.semantic != nil {
+		s.semantic.Close()
+	}
+	if s.exports != nil {
+		s.exports.Close()
+	}
+	if s.analysisRPC != nil {
+		_ = s.analysisRPC.Close()
+	}
 	if s.legacyMedia != nil {
 		s.legacyMedia.close()
 	}

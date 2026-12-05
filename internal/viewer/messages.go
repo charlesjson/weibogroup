@@ -245,6 +245,8 @@ func (s *Server) messages(r *request) (any, error) {
 			reason = f.expr.fallbackReason()
 		}
 	}
+	var cursorMode string
+	var cursorPos object
 	if cursor := get("cursor"); cursor != "" {
 		e, p, ok := unpack(cursor)
 		sm := p["searchMode"]
@@ -264,23 +266,38 @@ func (s *Server) messages(r *request) (any, error) {
 			return nil, apiError{400, "INVALID_CURSOR", "search cursor embedding model no longer matches the server configuration"}
 		}
 		if semantic && mode != "lexical" {
-			if reason == "no_semantic_terms" {
-				return nil, apiError{400, "INVALID_CURSOR", "semantic cursor has no semantic query terms"}
+			if s.groups["semantic-search"] && s.semantic != nil && rank {
+				cursorMode = txt(sm)
+				cursorPos = p
+			} else {
+				if reason == "no_semantic_terms" {
+					return nil, apiError{400, "INVALID_CURSOR", "semantic cursor has no semantic query terms"}
+				}
+				if reason == "complex_expression" {
+					return nil, apiError{400, "INVALID_CURSOR", "semantic cursor cannot continue a complex Boolean expression"}
+				}
+				return nil, apiError{503, "SEMANTIC_SEARCH_UNAVAILABLE", "Semantic search is temporarily unavailable; retry this cursor later"}
 			}
-			if reason == "complex_expression" {
-				return nil, apiError{400, "INVALID_CURSOR", "semantic cursor cannot continue a complex Boolean expression"}
+		} else {
+			op := "<"
+			if asc {
+				op = ">"
 			}
-			return nil, apiError{503, "SEMANTIC_SEARCH_UNAVAILABLE", "Semantic search is temporarily unavailable; retry this cursor later"}
+			f.boundary(op, p["messageTime"], p["messageId"], p["accountId"], p["groupId"], p["relevance"])
 		}
-		op := "<"
-		if asc {
-			op = ">"
-		}
-		f.boundary(op, p["messageTime"], p["messageId"], p["accountId"], p["groupId"], p["relevance"])
+	}
+	if s.groups["semantic-search"] && s.semantic != nil && rank && (mode == "semantic" || mode == "hybrid") && reason != "cursor_pinned_lexical" {
+		return s.executeSemanticMessages(r, f, mode, key, asc, cursorMode, cursorPos)
 	}
 	if mode != "lexical" && reason == "" {
 		return nil, apiError{503, "SEMANTIC_SEARCH_UNAVAILABLE", "Semantic search is temporarily unavailable; retry this cursor later"}
 	}
+	return s.lexicalMessagesPage(r, f, mode, key, asc, reason)
+}
+
+func (s *Server) lexicalMessagesPage(r *request, f selection, mode, key string, asc bool, reason any) (any, error) {
+	get := r.q.Get
+	rank := get("sort") == "relevance"
 	limit := r.num("limit", 100)
 	rows, err := f.selectRows(s, r, limit+1, asc, rank, f.expr != nil || get("raw") == "1")
 	if err != nil {

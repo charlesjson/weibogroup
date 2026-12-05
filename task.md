@@ -4,6 +4,22 @@
 
 
 
+## 3d Go Viewer 管理任务与分析执行迁入（2026-12-05，分支 `admin/go-backend-3d`）
+
+固定 base `f84ed94`（来自 `admin/go-backend`）。本轮完成 PR 3d Go Viewer 管理任务、分析执行接入与共享包抽取；`read-post` 与通知管理补片按 `docs/go-viewer-3c.md` 边界未混入，历史 `drizzle-pg/` SQL 迁移未改。
+
+- [x] 提取共享导出包 `internal/exporter`（`xlsx.go`、`messages.go`、`user.go`）与共享语义索引包 `internal/semantic`（`semantic.go`），替换 `analysisworker/` 重复实现为薄封装并移除 `analysisworker/export_xlsx.go`。
+- [x] 扩展 `internal/workerconfig/application.go`（`AnalysisSocket`、`LLMConfig`、`SemanticSearchConfig`、`LLMProviderPresets`）及配置测试。
+- [x] 新增 `internal/viewer/worker_rpc.go`：支持 `worker.sock` HTTP RPC（`/exports/messages`、`/exports/user`、`/semantic/*`）及 `AI_ANALYSIS_SOCKET` gRPC `Analysis.Submit` 客户端（含断线/不可用重连保护与 `503 AI_SERVICE_UNAVAILABLE` 映射），无 socket 时透明回落本地 Go 实现。
+- [x] 新增 `exports`、`semantic-search`、`ai` opt-in 路由组（`internal/viewer/exports.go`、`semantic_search.go`、`llm_settings.go`、`ai.go`、`ai_scheduler.go`），覆盖异步/直出导出队列与 7 天保留期、`hnsw.iterative_scan` + RRF 混合语义检索（保留仅无 `workerRPC` 且非 `shadow` 时启动本地索引循环的单调度守卫）、管理员 LLM 设置/模型探测/连接测试与安全审计、AI 上下文/摘要/问答/Prompt 模板/定时摘要调度（30s ticker）/未读摘要与引用解析。
+- [x] 更新 `scripts/build-viewer-docs.cjs`、`internal/viewer/contract.go`（支持联合类型 `type: ["string", "null"]`、`format: "uuid"`、`null`、`anyOf`）并重新生成 `dist/viewer-docs/requests.json` 与 `internal/viewer/requests_digest.go`。
+
+验证与环境边界：
+- 本机无 `psql`、`redis-server` 与 Docker 守护进程且未设置 `WEIBO_CHAT_TEST_DATABASE_URL`，涉及真实 PostgreSQL 数据库查询/CRUD/pgvector HNSW/AISummaryScheduler 事务及 Docker Compose/Playwright 浏览器 E2E 未在本轮执行，相关集成用例按 `WEIBO_CHAT_TEST_DATABASE_URL` 条件跳过。
+- 已在本轮通过（`exit 0`）：`go build ./...`、`go vet ./...`、`npm run build:viewer:go`（生成 `dist/viewer-docs` 与 `dist/bin/weibogroup-viewer`）、`npx tsc -p frontend/tsconfig.json --noEmit`、`go test -count=1 ./internal/... ./analysisworker/... ./collectorapi/... ./cmd/...`（含新建单测：`internal/exporter/export_test.go`、`internal/viewer/exports_test.go`、`internal/viewer/semantic_search_test.go`、`internal/viewer/llm_settings_test.go`、`internal/viewer/ai_test.go`，覆盖真实 Unix socket `worker.sock` / gRPC `AnalysisServer`、`httptest` 三协议模型/超时模拟、`exportJobManager` 队列恢复与清理、单调度守卫、合同校验与路由全量注册）以及 `go test -race -count=1 ./internal/... ./analysisworker/... ./cmd/...`。
+
+---
+
 ## 3c 事项 42：五项中断恢复反例（2026-12-05，待同一评审）
 
 固定 base `a100d98df523f3ddc5a3d652831f19f6f948d4dc`，实现从 d2215c9、fb20fef 到 d9cac9d，3f88225/a25132e 为回归断言补充；送审HEAD在回执核验。冻结业务仍为4562a69，阶段回退点334a6b0，原评审 `/var/tmp/wg-review-a100-joyCCx` 保持原样，3d未开始。

@@ -22,6 +22,13 @@ import (
 	"weibogroup/internal/workerconfig"
 )
 
+func derefStr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
 func openGormFromDB(db *sql.DB) (*gorm.DB, error) {
 	return workerconfig.OpenGorm(db)
 }

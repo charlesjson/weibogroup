@@ -21,8 +21,47 @@ import (
 	"weibogroup/internal/jsvalue"
 )
 
+type schemaType []string
+
+func (st *schemaType) UnmarshalJSON(data []byte) error {
+	var single string
+	if err := json.Unmarshal(data, &single); err == nil {
+		if single != "" {
+			*st = schemaType{single}
+		} else {
+			*st = nil
+		}
+		return nil
+	}
+	var multi []string
+	if err := json.Unmarshal(data, &multi); err != nil {
+		return err
+	}
+	*st = multi
+	return nil
+}
+
+func (st schemaType) primary() string {
+	for _, t := range st {
+		if t != "null" {
+			return t
+		}
+	}
+	if len(st) > 0 {
+		return st[0]
+	}
+	return ""
+}
+
+func (st schemaType) allowsNull() bool {
+	return slices.Contains(st, "null")
+}
+
+var uuidFormatPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
 type schema struct {
-	Type, Pattern                            string
+	Type                                     schemaType
+	Pattern, Format                          string
 	Properties                               map[string]schema
 	Required, PropertyNames                  []string
 	Enum                                     []any
@@ -92,7 +131,9 @@ func (s schema) check(v any, path string) error {
 		valid := false
 		var first error
 		for _, branch := range s.AnyOf {
-			branch.Type = "object"
+			if len(branch.Type) == 0 && len(branch.AnyOf) == 0 {
+				branch.Type = schemaType{"object"}
+			}
 			if err := branch.check(v, path); err == nil {
 				valid = true
 				break
@@ -104,7 +145,15 @@ func (s schema) check(v any, path string) error {
 			return first
 		}
 	}
-	switch s.Type {
+	if v == nil && s.Type.allowsNull() {
+		return nil
+	}
+	primary := s.Type.primary()
+	switch primary {
+	case "null":
+		if v != nil {
+			return fail("must be null")
+		}
 	case "object":
 		o, ok := v.(object)
 		if !ok || o == nil {
@@ -163,8 +212,8 @@ func (s schema) check(v any, path string) error {
 		}
 	case "integer", "number":
 		n, ok := v.(float64)
-		if !ok || math.IsNaN(n) || math.IsInf(n, 0) || s.Type == "integer" && math.Trunc(n) != n {
-			return fail("must be " + s.Type)
+		if !ok || math.IsNaN(n) || math.IsInf(n, 0) || primary == "integer" && math.Trunc(n) != n {
+			return fail("must be " + primary)
 		}
 		if s.Minimum != nil && n < float64(*s.Minimum) {
 			return fail(fmt.Sprintf("must be >= %d", *s.Minimum))
@@ -199,9 +248,12 @@ func (s schema) check(v any, path string) error {
 				return fail(`must match pattern "` + s.Pattern + `"`)
 			}
 		}
+		if s.Format == "uuid" && !uuidFormatPattern.MatchString(t) {
+			return fail(`must match format "uuid"`)
+		}
 	}
 	if len(s.Enum) > 0 && !slices.ContainsFunc(s.Enum, func(value any) bool {
-		return value == v || (s.Type == "integer" || s.Type == "number") && fmt.Sprint(value) == fmt.Sprint(v)
+		return value == v || (primary == "integer" || primary == "number") && fmt.Sprint(value) == fmt.Sprint(v)
 	}) {
 		return fail("must be equal to one of the allowed values")
 	}
@@ -211,10 +263,14 @@ func (s schema) check(v any, path string) error {
 // Fastify configures AJV with coerceTypes=array. Validation must see the
 // converted value in both query parameters and read-only batch payloads.
 func (s schema) coerce(v any) any {
-	if a, ok := v.([]any); ok && len(a) == 1 && s.Type != "array" {
+	if v == nil && (s.Type.allowsNull() || (len(s.Type) == 0 && len(s.AnyOf) > 0)) {
+		return nil
+	}
+	primary := s.Type.primary()
+	if a, ok := v.([]any); ok && len(a) == 1 && primary != "array" {
 		v = a[0]
 	}
-	switch s.Type {
+	switch primary {
 	case "array":
 		switch v.(type) {
 		case string, float64, bool, nil:

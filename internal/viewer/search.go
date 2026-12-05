@@ -13,6 +13,7 @@ import (
 type atom struct{ kind, term string }
 type expr struct {
 	op          string
+	explicit    bool
 	atom        atom
 	left, right *expr
 }
@@ -140,7 +141,7 @@ func parseSearch(q string) (*expr, error) {
 			if err != nil {
 				return nil, err
 			}
-			e = &expr{op: "not", left: n}
+			e = &expr{op: "not", explicit: true, left: n}
 		case "(":
 			e, err = parse(0)
 			if err != nil {
@@ -153,6 +154,9 @@ func parseSearch(q string) (*expr, error) {
 				return nil, syntax("missing closing parenthesis")
 			}
 			i++
+			if e != nil {
+				e.explicit = true
+			}
 		case "text", "sender", "media":
 			e = &expr{atom: atom{t.kind, t.value}}
 		default:
@@ -176,7 +180,7 @@ func parseSearch(q string) (*expr, error) {
 			if err != nil {
 				return nil, err
 			}
-			e = &expr{op: op, left: e, right: right}
+			e = &expr{op: op, explicit: explicit || (e != nil && e.explicit) || (right != nil && right.explicit), left: e, right: right}
 		}
 		return e, nil
 	}
@@ -253,6 +257,23 @@ func (e *expr) fallbackReason() string {
 		return "complex_expression"
 	}
 	return ""
+}
+
+func (e *expr) collectSemanticInfo(texts *[]string, hasSenderOrMedia *bool) {
+	if e == nil {
+		return
+	}
+	if e.op == "" {
+		switch e.atom.kind {
+		case "text":
+			*texts = append(*texts, e.atom.term)
+		case "sender", "media":
+			*hasSenderOrMedia = true
+		}
+		return
+	}
+	e.left.collectSemanticInfo(texts, hasSenderOrMedia)
+	e.right.collectSemanticInfo(texts, hasSenderOrMedia)
 }
 
 func (e *expr) condition(b *bindings, account string, positive bool, scores *[]string) string {

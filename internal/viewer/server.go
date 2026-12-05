@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
 
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -54,6 +56,11 @@ type Server struct {
 	events            *viewerEvents
 	media             *mediaProxy
 	legacyMedia       *mediaProxy
+	workerRPC         *workerRPCClient
+	analysisRPC       analysisSubmitter
+	exports           *exportJobManager
+	semantic          *semanticService
+	aiScheduler       *aiSummaryScheduler
 	chatSlots         chan struct{}
 	draining          atomic.Bool
 }
@@ -81,14 +88,14 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 	}
 	for _, g := range strings.Split(groups, ",") {
 		switch g {
-		case "identity", "account-management", "read-state", "history-control", "chat-write", "notification-rules", "notification-targets", "message-management", "realtime", "media", "health", "docs", "static", "directory", "history", "messages", "unread":
+		case "identity", "account-management", "read-state", "history-control", "chat-write", "notification-rules", "notification-targets", "message-management", "exports", "semantic-search", "ai", "realtime", "media", "health", "docs", "static", "directory", "history", "messages", "unread":
 			s.groups[g] = true
 		case "legacy":
 		default:
 			return nil, fmt.Errorf("unknown route group %q", g)
 		}
 	}
-	writes := s.groups["identity"] || s.groups["account-management"] || s.groups["read-state"] || s.groups["history-control"] || s.groups["chat-write"] || s.groups["notification-rules"] || s.groups["notification-targets"] || s.groups["message-management"]
+	writes := s.groups["identity"] || s.groups["account-management"] || s.groups["read-state"] || s.groups["history-control"] || s.groups["chat-write"] || s.groups["notification-rules"] || s.groups["notification-targets"] || s.groups["message-management"] || s.groups["exports"] || s.groups["semantic-search"] || s.groups["ai"]
 	if shadow && writes {
 		return nil, errors.New("shadow mode requires read-only route groups")
 	}
@@ -167,12 +174,38 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 	s.registerChatWrites()
 	s.registerNotificationWrites()
 	s.registerMessageManagement()
+	if s.groups["exports"] || s.groups["semantic-search"] || s.groups["ai"] {
+		s.workerRPC = newWorkerRPCClient(cfg.AnalysisSocket)
+		if gclient := newAnalysisGRPCClient(cfg.AnalysisSocket); gclient != nil {
+			s.analysisRPC = gclient
+		}
+	}
+	if s.groups["exports"] {
+		s.exports, err = newExportJobManager(s, "data/exports")
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
+		s.exportDirectory = s.exports.dir
+		s.registerExports()
+	}
+	if s.groups["semantic-search"] {
+		s.semantic = newSemanticService(s)
+		s.registerSemanticSearch()
+	}
+	if s.groups["ai"] {
+		s.registerLLMSettings()
+		s.registerAI()
+		s.aiScheduler = newAISummaryScheduler(s)
+	}
 	if s.groups["media"] {
 		if shadow {
+			s.Close()
 			return nil, errors.New("shadow mode cannot fetch media")
 		}
 		s.media = newMediaProxy()
 		if err := s.media.configureCache(cfg); err != nil {
+			s.Close()
 			return nil, err
 		}
 		s.route("media", "GET", "/api/ui/assets/proxy", s.proxyMedia)
@@ -181,14 +214,21 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 		s.route("media", "GET", "/api/ui/emojis/{filename}", s.emoji)
 	}
 	if s.registrationError != nil {
+		s.Close()
 		return nil, s.registrationError
 	}
-	if s.groups["identity"] {
+	if s.groups["identity"] || s.groups["ai"] {
 		s.limiter, err = newAuthLimiter(cfg)
 		if err != nil {
+			s.Close()
 			return nil, err
 		}
-		s.startSessionPruning()
+		if s.groups["identity"] {
+			s.startSessionPruning()
+		}
+	}
+	if s.aiScheduler != nil && !shadow {
+		s.aiScheduler.start()
 	}
 	if s.groups["read-state"] || s.groups["history-control"] || s.groups["realtime"] {
 		if err := s.startEvents(); err != nil {
@@ -225,7 +265,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Configured vector search belongs to the legacy semantic service until its
 	// RPC migration. Lexical reads always run in the selected native group.
-	if s.cfg.ViewerSemanticEnabled && s.fallback != nil && (r.Method == "GET" || r.Method == "HEAD") && (r.URL.Path == "/api/ui/messages" || r.URL.Path == "/api/v1/messages") {
+	if !s.groups["semantic-search"] && s.cfg.ViewerSemanticEnabled && s.fallback != nil && (r.Method == "GET" || r.Method == "HEAD") && (r.URL.Path == "/api/ui/messages" || r.URL.Path == "/api/v1/messages") {
 		q := viewerQuery(r.URL)
 		mode := q.Get("searchMode")
 		if mode == "semantic" || mode == "hybrid" {
@@ -270,7 +310,7 @@ func (s *Server) route(group, method, path string, fn endpoint) {
 		return
 	}
 	schemaPath := strings.Replace(path, "/api/ui/", "/api/v1/", 1)
-	if group == "history" || group == "history-control" || group == "media" {
+	if group == "history" || group == "history-control" || group == "media" || group == "ai" || group == "exports" || group == "semantic-search" {
 		schemaPath = path
 	}
 	schemaPath = strings.NewReplacer("{", ":", "}", "").Replace(schemaPath)
@@ -334,6 +374,26 @@ func (s *Server) route(group, method, path string, fn endpoint) {
 			w.WriteHeader(raw.status)
 			if r.Method != "HEAD" {
 				_, _ = w.Write(raw.body)
+			}
+			return
+		}
+		if raw, ok := result.(fileReply); ok {
+			if raw.cleanup {
+				defer os.Remove(raw.path)
+			}
+			f, err := os.Open(raw.path)
+			if err != nil {
+				send(w, 404, object{"code": "EXPORT_NOT_FOUND", "error": "Export file is unavailable"})
+				return
+			}
+			defer f.Close()
+			for name, value := range raw.headers {
+				w.Header().Set(name, value)
+			}
+			w.Header().Set("Content-Length", strconv.FormatInt(raw.size, 10))
+			w.WriteHeader(raw.status)
+			if r.Method != "HEAD" {
+				_, _ = io.Copy(w, f)
 			}
 			return
 		}
