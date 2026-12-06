@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useI18n, type Composer } from 'vue-i18n';
 import type { AuthUser } from '../api/auth';
 import { formatTime } from '../utils/format';
 import { localizedError } from '../utils/api';
 import { requestConfirm } from './confirm-dialog';
 import {
+  batchDeleteApplicationUsers,
   createApplicationUser,
+  deleteApplicationUser,
   listApplicationUsers,
   resetApplicationUserPassword,
   revokeApplicationUserSessions,
@@ -20,6 +22,8 @@ const props = defineProps<{ currentUser: AuthUser }>();
 const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 const users = ref<ManagedApplicationUser[]>([]);
 const selectedId = ref<string>('');
+const searchQuery = ref<string>('');
+const checkedIds = ref<string[]>([]);
 const loading = ref<boolean>(true);
 const busy = ref<boolean>(false);
 const error = ref<string>('');
@@ -37,6 +41,25 @@ const selected = computed<ManagedApplicationUser | null>(
   () => users.value.find((user) => user.id === selectedId.value) ?? null,
 );
 const editingSelf = computed<boolean>(() => selected.value?.id === props.currentUser.id);
+const filteredUsers = computed<ManagedApplicationUser[]>(() => {
+  const q = searchQuery.value.trim().toLowerCase();
+  if (!q) return users.value;
+  return users.value.filter(
+    (user) => user.username.toLowerCase().includes(q) || user.id.toLowerCase().includes(q),
+  );
+});
+const deletableFilteredUsers = computed<ManagedApplicationUser[]>(() =>
+  filteredUsers.value.filter((user) => user.id !== props.currentUser.id),
+);
+const checkedIdSet = computed<Set<string>>(() => new Set(checkedIds.value));
+const allDeletableChecked = computed<boolean>(
+  () =>
+    deletableFilteredUsers.value.length > 0 &&
+    deletableFilteredUsers.value.every((user) => checkedIdSet.value.has(user.id)),
+);
+const selectedUsersForBatch = computed<ManagedApplicationUser[]>(() =>
+  users.value.filter((user) => user.id !== props.currentUser.id && checkedIdSet.value.has(user.id)),
+);
 
 watch(
   selected,
@@ -70,12 +93,36 @@ async function load(preferredId?: string): Promise<void> {
   error.value = '';
   try {
     users.value = await listApplicationUsers();
+    const existingIds = new Set(users.value.map((user) => user.id));
+    checkedIds.value = checkedIds.value.filter((id) => id !== props.currentUser.id && existingIds.has(id));
     const next: string = preferredId ?? selectedId.value;
     selectedId.value = users.value.some((user) => user.id === next) ? next : (users.value[0]?.id ?? '');
   } catch (cause: unknown) {
     error.value = localizedError(cause);
   } finally {
     loading.value = false;
+  }
+}
+
+function toggleChecked(userId: string): void {
+  if (userId === props.currentUser.id) return;
+  if (checkedIdSet.value.has(userId)) {
+    checkedIds.value = checkedIds.value.filter((id) => id !== userId);
+  } else {
+    checkedIds.value = [...checkedIds.value, userId];
+  }
+}
+
+function toggleAllDeletable(): void {
+  const targetIds = deletableFilteredUsers.value.map((user) => user.id);
+  if (!targetIds.length) return;
+  if (allDeletableChecked.value) {
+    const removeSet = new Set(targetIds);
+    checkedIds.value = checkedIds.value.filter((id) => !removeSet.has(id));
+  } else {
+    const merged = new Set(checkedIds.value);
+    for (const id of targetIds) merged.add(id);
+    checkedIds.value = Array.from(merged);
   }
 }
 
@@ -168,6 +215,69 @@ async function revokeSessions(): Promise<void> {
   }
 }
 
+async function deleteUser(): Promise<void> {
+  const user = selected.value;
+  if (!user || editingSelf.value) return;
+  if (
+    !(await requestConfirm(
+      t('admin.ui.applicationUsers.confirmDelete', {
+        username: user.username,
+        accounts: user.accountCount,
+        tokens: user.apiTokenCount,
+        rules: user.ruleCount,
+      }),
+    ))
+  )
+    return;
+  busy.value = true;
+  error.value = '';
+  feedback.value = '';
+  try {
+    await deleteApplicationUser(user.id);
+    await load();
+    await nextTick();
+    feedback.value = t('admin.ui.applicationUsers.deleted');
+  } catch (cause: unknown) {
+    error.value = localizedError(cause);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function batchDeleteUsers(): Promise<void> {
+  const targets = selectedUsersForBatch.value;
+  if (!targets.length || busy.value) return;
+  const accounts = targets.reduce((sum, u) => sum + u.accountCount, 0);
+  const tokens = targets.reduce((sum, u) => sum + u.apiTokenCount, 0);
+  const rules = targets.reduce((sum, u) => sum + u.ruleCount, 0);
+  if (
+    !(await requestConfirm(
+      t('admin.ui.applicationUsers.confirmBatchDelete', {
+        count: targets.length,
+        accounts,
+        tokens,
+        rules,
+      }),
+    ))
+  ) {
+    return;
+  }
+  busy.value = true;
+  error.value = '';
+  feedback.value = '';
+  try {
+    const res = await batchDeleteApplicationUsers(targets.map((u) => u.id));
+    checkedIds.value = [];
+    await load();
+    await nextTick();
+    feedback.value = t('admin.ui.applicationUsers.batchDeleted', { count: res.deletedCount });
+  } catch (cause: unknown) {
+    error.value = localizedError(cause);
+  } finally {
+    busy.value = false;
+  }
+}
+
 onMounted(() => {
   void load();
 });
@@ -216,32 +326,89 @@ onMounted(() => {
 
     <div v-else class="manager-layout">
       <section class="user-list">
-        <button
-          v-for="user in users"
-          :key="user.id"
-          type="button"
-          class="user-row"
-          :class="{ selected: user.id === selectedId }"
-          @click="selectedId = user.id"
-        >
-          <span class="identity"
-            ><strong>{{ user.username }}</strong
-            ><small>{{
-              user.id === currentUser.id ? $t('admin.ui.applicationUsers.current') : user.id
-            }}</small></span
+        <div class="user-list-toolbar">
+          <input
+            v-model="searchQuery"
+            type="search"
+            class="user-search-input"
+            :placeholder="$t('admin.ui.applicationUsers.searchPlaceholder')"
+            :aria-label="$t('admin.ui.applicationUsers.searchPlaceholder')"
+            @keydown.esc="searchQuery = ''"
+          />
+          <div class="batch-controls">
+            <label class="select-all-label">
+              <input
+                type="checkbox"
+                :checked="allDeletableChecked"
+                :disabled="busy || deletableFilteredUsers.length === 0"
+                @change="toggleAllDeletable"
+              />
+              <span>{{ $t('admin.ui.applicationUsers.selectAll') }}</span>
+            </label>
+            <div class="batch-actions">
+              <span v-if="selectedUsersForBatch.length > 0" class="selected-count">
+                {{ $t('admin.ui.applicationUsers.selectedCount', { count: selectedUsersForBatch.length }) }}
+              </span>
+              <button
+                type="button"
+                class="danger batch-delete-btn"
+                :disabled="busy || selectedUsersForBatch.length === 0"
+                @click="batchDeleteUsers"
+              >
+                {{
+                  $t('admin.ui.applicationUsers.batchDelete', {
+                    count: selectedUsersForBatch.length,
+                  })
+                }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="user-list-scroll">
+          <div v-if="filteredUsers.length === 0" class="user-list-empty">
+            {{ $t('admin.ui.applicationUsers.emptyFiltered') }}
+          </div>
+          <div
+            v-for="user in filteredUsers"
+            :key="user.id"
+            class="user-row-wrap"
+            :class="{ selected: user.id === selectedId }"
           >
-          <span class="badges">
-            <em :class="`role-${user.role}`">{{ roleLabel(user.role) }}</em>
-            <em :class="`status-${user.status}`">{{ statusLabel(user.status) }}</em>
-          </span>
-          <span class="resource-counts">{{
-            $t('admin.ui.applicationUsers.resourceCounts', {
-              accounts: user.accountCount,
-              tokens: user.apiTokenCount,
-              rules: user.ruleCount,
-            })
-          }}</span>
-        </button>
+            <input
+              type="checkbox"
+              class="user-select-checkbox"
+              :checked="checkedIdSet.has(user.id)"
+              :disabled="busy || user.id === currentUser.id"
+              :aria-label="user.username"
+              @change="toggleChecked(user.id)"
+            />
+            <button
+              type="button"
+              class="user-row"
+              :class="{ selected: user.id === selectedId }"
+              @click="selectedId = user.id"
+            >
+              <span class="identity"
+                ><strong>{{ user.username }}</strong
+                ><small>{{
+                  user.id === currentUser.id ? $t('admin.ui.applicationUsers.current') : user.id
+                }}</small></span
+              >
+              <span class="badges">
+                <em :class="`role-${user.role}`">{{ roleLabel(user.role) }}</em>
+                <em :class="`status-${user.status}`">{{ statusLabel(user.status) }}</em>
+              </span>
+              <span class="resource-counts">{{
+                $t('admin.ui.applicationUsers.resourceCounts', {
+                  accounts: user.accountCount,
+                  tokens: user.apiTokenCount,
+                  rules: user.ruleCount,
+                })
+              }}</span>
+            </button>
+          </div>
+        </div>
       </section>
 
       <section v-if="selected" class="editor-card">
@@ -310,6 +477,15 @@ onMounted(() => {
             {{ $t('admin.ui.applicationUsers.revokeSessions') }}
           </button>
         </div>
+        <div class="danger-zone">
+          <div>
+            <strong>{{ $t('admin.ui.applicationUsers.dangerZone') }}</strong>
+            <p>{{ $t('admin.ui.applicationUsers.deleteHint') }}</p>
+          </div>
+          <button type="button" class="danger" :disabled="busy || editingSelf" @click="deleteUser">
+            {{ $t('admin.ui.applicationUsers.deleteUser') }}
+          </button>
+        </div>
       </section>
     </div>
   </div>
@@ -317,10 +493,18 @@ onMounted(() => {
 
 <style scoped>
 .application-users {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
   container-type: inline-size;
+}
+.manager-head,
+.create-card,
+.manager-feedback {
+  flex-shrink: 0;
 }
 .manager-head,
 .create-card,
@@ -398,32 +582,119 @@ button:disabled {
   color: var(--color-danger);
 }
 .manager-layout {
+  flex: 1 1 auto;
   display: grid;
-  grid-template-columns: minmax(300px, 0.8fr) minmax(420px, 1.2fr);
+  grid-template-columns: minmax(320px, 0.85fr) minmax(420px, 1.15fr);
   gap: 16px;
   min-height: 0;
 }
 .user-list {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.user-list-toolbar {
+  flex-shrink: 0;
   display: grid;
-  gap: 1px;
+  gap: 8px;
+  padding: 10px;
+  border-bottom: 1px solid var(--color-line);
+  background: var(--color-wash);
+}
+.user-search-input {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 10px;
+  font-size: 12px;
+  background: var(--color-panel);
+}
+.batch-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.select-all-label {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-ink);
+  cursor: pointer;
+}
+.select-all-label input[type='checkbox'],
+.user-select-checkbox {
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--color-accent);
+  cursor: pointer;
+}
+.user-select-checkbox:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+.batch-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.selected-count {
+  font-size: 11px;
+  color: var(--color-muted);
+}
+.batch-delete-btn {
+  padding: 5px 10px;
+  font-size: 11px;
+}
+.user-list-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  gap: 2px;
   align-content: start;
   padding: 6px;
-  overflow: auto;
+}
+.user-list-empty {
+  padding: 20px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+.user-row-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 8px;
+  border-radius: 7px;
+  transition: background 120ms ease;
+}
+.user-row-wrap:hover,
+.user-row-wrap.selected {
+  background: var(--color-wash);
 }
 .user-row {
+  flex: 1 1 auto;
+  min-width: 0;
   display: grid;
   grid-template-columns: 1fr auto;
   gap: 6px 12px;
   width: 100%;
   border: 0;
-  padding: 11px;
+  padding: 10px 10px 10px 4px;
   background: transparent;
   color: var(--color-ink);
   text-align: left;
 }
 .user-row:hover,
 .user-row.selected {
-  background: var(--color-wash);
+  background: transparent;
 }
 .identity {
   display: grid;
@@ -465,6 +736,8 @@ button:disabled {
   gap: 15px;
   padding: 18px;
   align-content: start;
+  min-height: 0;
+  overflow-y: auto;
 }
 .editor-card header {
   display: flex;
@@ -510,7 +783,35 @@ button.secondary {
   background: var(--color-wash);
   color: var(--color-ink);
 }
+.danger-zone {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid var(--color-line);
+}
+.danger-zone strong {
+  display: block;
+  color: var(--color-danger);
+  font-size: 12px;
+}
+.danger-zone p {
+  margin: 4px 0 0;
+  color: var(--color-muted);
+  font-size: 11px;
+}
+button.danger {
+  flex-shrink: 0;
+  border-color: var(--color-danger);
+  background: var(--color-danger);
+  color: #fff;
+}
 @container (max-width: 1100px) {
+  .application-users {
+    height: auto;
+    overflow-y: auto;
+  }
   .create-card,
   .edit-form,
   .security-actions {
@@ -518,6 +819,10 @@ button.secondary {
   }
   .manager-layout {
     grid-template-columns: 1fr;
+    flex: none;
+  }
+  .user-list-scroll {
+    max-height: 360px;
   }
 }
 </style>

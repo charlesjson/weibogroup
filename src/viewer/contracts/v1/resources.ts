@@ -277,6 +277,7 @@ export const groupSchema = {
     accountId: { type: 'string' },
     groupId: { type: 'string' },
     name: { type: 'string' },
+    avatarUrl: nullableString,
     tracked: { type: 'boolean' },
     displayOrder: nullableInteger,
     messageCount: {
@@ -434,10 +435,11 @@ export const timeBucketSchema = {
 export const userMessageStatSchema = {
   type: 'object',
   additionalProperties: false,
-  required: ['uid', 'screenName', 'msgCount', 'lastMessageTime'],
+  required: ['uid', 'screenName', 'avatarUrl', 'msgCount', 'lastMessageTime'],
   properties: {
     uid: nullableString,
     screenName: nullableString,
+    avatarUrl: nullableString,
     msgCount: { type: 'integer' },
     lastMessageTime: nullableInteger,
   },

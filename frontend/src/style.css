@@ -1,81 +1,123 @@
-@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&display=swap');
 @import 'tailwindcss';
 
-/* Reading Room (方案 D) — paper / ink / cinnabar.
-   Source design study: frontend/design-d.html + design-d-admin.html.
-   The accent is reserved for things that want attention (active markers,
-   unread-style counts, failures); structure is drawn with hairlines, not boxes. */
+/* Modern Linear / Slack / Telegram inspired cool-neutral & slate-dark tokens. */
 @theme {
-  --color-ink: #26221c;
-  --color-muted: #8f8776;
-  --color-line: #e2dccd;
-  --color-panel: #fbf9f4;
-  /* Slightly raised surface (cards/inputs) — distinct from --color-panel so it
-     reads correctly in both light and dark themes. */
-  --color-surface: #fdfcf8;
-  --color-wash: #f6f2e9;
-  --color-accent: #b04026;
-  --color-accent-h: #93341e;
-  --color-accent-soft: #f3e2d8;
-  --color-accent-ink: #f8ece6;
-  --color-danger: #a2492f;
-  --color-danger-h: #8a3a24;
-  --color-warn: #b4552f;
-  --color-ok: #46704f;
-  --color-ok-soft: #e9eedd;
-  --color-chart-bar: #b4714f;
-  --color-chart-bar-h: #a25a37;
-  --color-chart-grid: #e8e2d3;
+  --color-ink: #111827;
+  --color-muted: #64748b;
+  --color-line: #e5e7eb;
+  --color-panel: #ffffff;
+  --color-surface: #ffffff;
+  --color-surface-subtle: #f1f3f7;
+  --color-wash: #f7f8fa;
+  --color-accent: #4f46e5;
+  --color-accent-h: #4338ca;
+  --color-accent-soft: rgb(79 70 229 / 10%);
+  --color-accent-ink: #ffffff;
+  --color-danger: #dc2626;
+  --color-danger-h: #b91c1c;
+  --color-warn: #d97706;
+  --color-ok: #16a34a;
+  --color-ok-soft: #dcfce7;
+  --color-chart-bar: #6366f1;
+  --color-chart-bar-h: #4f46e5;
+  --color-chart-grid: #e5e7eb;
   --radius-sm: 6px;
-  --radius-md: 9px;
-  --font-family-ui: 'Noto Sans SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --radius-md: 10px;
+  --font-family-ui:
+    'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', system-ui, -apple-system,
+    sans-serif;
 }
 
 :root {
-  /* Editorial voices: serif for display headings, mono for timestamps/kickers/numbers. */
-  --font-family-display: Georgia, 'Songti SC', 'Noto Serif CJK SC', 'SimSun', serif;
-  --font-family-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, monospace;
-  /* The ink rail/sidebar stays dark in both themes. */
-  --rail-bg: #26221c;
-  --rail-text: #cfc7b8;
-  --rail-muted: #8b8271;
-  --rail-hover: #322d25;
-  --rail-active: #3b352c;
-  --shadow-card: 0 1px 2px rgb(38 34 28 / 5%);
-  --scrollbar-thumb-h: #cfc7b6;
-  --body-bg: #e8e3d6;
+  --font-family-display:
+    'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', system-ui, -apple-system,
+    sans-serif;
+  --font-family-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --rail-bg: #f1f3f7;
+  --rail-text: #1e293b;
+  --rail-muted: #64748b;
+  --rail-hover: #e5e9f1;
+  --rail-active: #ffffff;
+  --rail-border: #e2e6ee;
+  --bubble-in-bg: #f1f3f7;
+  --bubble-out-bg: #eef2ff;
+  --bubble-out-border: rgb(79 70 229 / 18%);
+  --shadow-card: 0 1px 2px rgb(15 23 42 / 5%), 0 1px 1px rgb(15 23 42 / 3%);
+  --shadow-float: 0 8px 24px rgb(15 23 42 / 10%), 0 2px 6px rgb(15 23 42 / 5%);
+  --scrollbar-thumb-h: #cbd5e1;
+  --body-bg: #f4f5f7;
 }
 
-/* Dark theme — "lamplight": the same warm ink/paper relationship, inverted.
-   Components that use var(--color-*) adapt automatically. */
+/* Deep-slate dark theme — explicit toggle or system preference. */
+:root[data-theme='dark'] {
+  --color-ink: #eef2f7;
+  --color-muted: #8b95a7;
+  --color-line: rgb(255 255 255 / 9%);
+  --color-panel: #13161d;
+  --color-surface: #1b202b;
+  --color-surface-subtle: #232938;
+  --color-wash: #161a23;
+  --color-accent: #6366f1;
+  --color-accent-h: #818cf8;
+  --color-accent-soft: rgb(99 102 241 / 17%);
+  --color-accent-ink: #ffffff;
+  --color-danger: #f87171;
+  --color-danger-h: #ef4444;
+  --color-warn: #fbbf24;
+  --color-ok: #4ade80;
+  --color-ok-soft: rgb(34 197 94 / 14%);
+  --color-chart-bar: #818cf8;
+  --color-chart-bar-h: #a5b4fc;
+  --color-chart-grid: rgb(255 255 255 / 8%);
+  --rail-bg: #0f1218;
+  --rail-text: #e2e8f0;
+  --rail-muted: #7c879b;
+  --rail-hover: #1a1f2b;
+  --rail-active: #232938;
+  --rail-border: rgb(255 255 255 / 7%);
+  --bubble-in-bg: #1e2432;
+  --bubble-out-bg: #263152;
+  --bubble-out-border: rgb(129 140 248 / 28%);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 40%);
+  --shadow-float: 0 12px 32px rgb(0 0 0 / 50%);
+  --scrollbar-thumb-h: #3b4459;
+  --body-bg: #0c0e13;
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
-    --color-ink: #e8e2d4;
-    --color-muted: #9a9280;
-    --color-line: #37322a;
-    --color-panel: #201c16;
-    --color-surface: #282318;
-    --color-wash: #1b1712;
-    --color-accent: #d07a5a;
-    --color-accent-h: #dd8f72;
-    --color-accent-soft: #46281d;
-    --color-accent-ink: #1d120c;
-    --color-danger: #d0704f;
-    --color-danger-h: #dd8465;
-    --color-warn: #d0704f;
-    --color-ok: #8cb794;
-    --color-ok-soft: #24301f;
-    --color-chart-bar: #c07753;
-    --color-chart-bar-h: #d08a68;
-    --color-chart-grid: #37322a;
-    --rail-bg: #191510;
-    --rail-text: #cfc7b8;
-    --rail-muted: #7d7462;
-    --rail-hover: #241f18;
-    --rail-active: #2d271e;
+  :root:not([data-theme='light']) {
+    --color-ink: #eef2f7;
+    --color-muted: #8b95a7;
+    --color-line: rgb(255 255 255 / 9%);
+    --color-panel: #13161d;
+    --color-surface: #1b202b;
+    --color-surface-subtle: #232938;
+    --color-wash: #161a23;
+    --color-accent: #6366f1;
+    --color-accent-h: #818cf8;
+    --color-accent-soft: rgb(99 102 241 / 17%);
+    --color-accent-ink: #ffffff;
+    --color-danger: #f87171;
+    --color-danger-h: #ef4444;
+    --color-warn: #fbbf24;
+    --color-ok: #4ade80;
+    --color-ok-soft: rgb(34 197 94 / 14%);
+    --color-chart-bar: #818cf8;
+    --color-chart-bar-h: #a5b4fc;
+    --color-chart-grid: rgb(255 255 255 / 8%);
+    --rail-bg: #0f1218;
+    --rail-text: #e2e8f0;
+    --rail-muted: #7c879b;
+    --rail-hover: #1a1f2b;
+    --rail-active: #232938;
+    --rail-border: rgb(255 255 255 / 7%);
+    --bubble-in-bg: #1e2432;
+    --bubble-out-bg: #263152;
+    --bubble-out-border: rgb(129 140 248 / 28%);
     --shadow-card: 0 1px 2px rgb(0 0 0 / 40%);
-    --scrollbar-thumb-h: #4a4335;
-    --body-bg: #14110c;
+    --shadow-float: 0 12px 32px rgb(0 0 0 / 50%);
+    --scrollbar-thumb-h: #3b4459;
+    --body-bg: #0c0e13;
   }
 }
 
@@ -371,9 +413,9 @@ p {
 
 h1 {
   font-family: var(--font-family-display);
-  font-size: 20px;
-  font-weight: 500;
-  letter-spacing: 0.01em;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
 }
 
 h2 {

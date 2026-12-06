@@ -57,6 +57,13 @@ export function queryContactsUrl(count = 200): URL {
   return url;
 }
 
+export function queryJoinGroupsUrl(): URL {
+  const url: URL = new URL('https://api.weibo.com/webim/groupchat/query_join_groups.json');
+  url.searchParams.set('source', WEIBO_SOURCE);
+  stamp(url);
+  return url;
+}
+
 export function queryPrimaryInfoUrl(): URL {
   const url: URL = new URL('https://api.weibo.com/webim/query_primary_info.json');
   url.searchParams.set('source', WEIBO_SOURCE);

@@ -19,6 +19,22 @@ export type QrResult =
   | { state: 'awaiting_confirm' | 'expired' }
   | { state: 'confirmed'; primary: PrimaryInfoResult; cookies: unknown[] };
 
+export interface RefreshCookieDiff {
+  added?: string[];
+  changed?: string[];
+  removed?: string[];
+  extended?: string[];
+}
+
+export interface RefreshResult {
+  primary: PrimaryInfoResult;
+  refreshed: boolean;
+  mode: string;
+  browsedPosts: number;
+  cookieDiff: RefreshCookieDiff;
+  wbpsessExpiresAt?: number;
+}
+
 interface Reply {
   expired?: boolean;
   id: number;
@@ -103,6 +119,9 @@ export class GoSession implements ApiReader {
   }
   verify() {
     return this.request<PrimaryInfoResult>('verify');
+  }
+  refresh(mode: 'periodic' | 'recovery' = 'periodic', options?: { browsePosts?: boolean; timeout?: number }) {
+    return this.request<RefreshResult>('refresh', { mode, ...options });
   }
   startQr() {
     return this.request<QrResult>('qr-start');

@@ -1,8 +1,13 @@
 package viewer
 
 import (
-	"database/sql"
 	"strings"
+	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"weibogroup/internal/models"
 )
 
 func (s *Server) registerMessageManagement() {
@@ -12,18 +17,27 @@ func (s *Server) registerMessageManagement() {
 	s.route("message-management", "POST", "/api/admin/messages/trash/purge", s.manageMessages)
 	s.route("history-control", "GET", "/api/admin/history-jobs", s.adminHistory)
 }
+
 func (s *Server) manageMessages(r *request) (any, error) {
+	ctx := r.Context()
+	db := s.gdb(ctx)
 	account, group := r.q.Get("accountId"), r.q.Get("groupId")
-	args := bindings{r.owner}
-	where := "m.is_deleted=1 and exists(select 1 from accounts a where a.account_id=m.account_id and a.owner_user_id=$1)"
 	if r.Method == "DELETE" {
-		res, err := s.db.ExecContext(r.Context(), `update messages m set is_deleted=1,deleted_at=coalesce(deleted_at,`+epoch+`),updated_at=`+epoch+` where account_id=$1 and ($2::text is null or group_id=$2) and is_deleted=0 and exists(select 1 from accounts a where a.account_id=m.account_id and a.owner_user_id=$3)`, r.PathValue("accountId"), opt(group), r.owner)
-		if err != nil {
-			return nil, err
+		now := time.Now().Unix()
+		q := db.Model(&models.Message{}).
+			Where("account_id = ? AND is_deleted = 0 AND EXISTS (SELECT 1 FROM accounts a WHERE a.account_id = messages.account_id AND a.owner_user_id = ?)", r.PathValue("accountId"), r.owner)
+		if group != "" {
+			q = q.Where("group_id = ?", group)
 		}
-		n, err := res.RowsAffected()
-		return object{"ok": true, "deleted": n}, err
+		res := q.Updates(map[string]any{
+			"is_deleted": 1,
+			"deleted_at": gorm.Expr("COALESCE(deleted_at, ?)", now),
+			"updated_at": now,
+		})
+		return object{"ok": true, "deleted": res.RowsAffected}, res.Error
 	}
+
+	var tuples [][]any
 	if r.Method == "POST" {
 		keys, _ := r.body["keys"].([]any)
 		account, group = txt(r.body["accountId"]), txt(r.body["groupId"])
@@ -31,7 +45,11 @@ func (s *Server) manageMessages(r *request) (any, error) {
 			if r.body["accountId"] != nil || r.body["groupId"] != nil {
 				return nil, apiError{400, "AMBIGUOUS_TRASH_TARGET", "provide keys or an account scope, not both"}
 			}
-			where += ` and exists(select 1 from jsonb_to_recordset(` + args.add(string(jsonBytes(keys))) + `::jsonb) k("accountId" text,"groupId" text,"messageId" text) where (m.account_id,m.group_id,m.message_id)=(k."accountId",k."groupId",k."messageId"))`
+			tuples = make([][]any, 0, len(keys))
+			for _, v := range keys {
+				k := key(obj(v))
+				tuples = append(tuples, []any{k.Account, k.Group, k.ID})
+			}
 		} else {
 			if err := scope(account, group); err != nil {
 				return nil, err
@@ -44,20 +62,54 @@ func (s *Server) manageMessages(r *request) (any, error) {
 	if err := scope(account, group); err != nil {
 		return nil, err
 	}
-	if account != "" {
-		where += " and m.account_id=" + args.add(account)
+
+	applyScope := func(q *gorm.DB, prefix string) *gorm.DB {
+		q = q.Where(prefix+"is_deleted = 1 AND EXISTS (SELECT 1 FROM accounts a WHERE a.account_id = "+prefix+"account_id AND a.owner_user_id = ?)", r.owner)
+		if len(tuples) > 0 {
+			q = q.Where("("+prefix+"account_id, "+prefix+"group_id, "+prefix+"message_id) IN ?", tuples)
+		}
+		if account != "" {
+			q = q.Where(prefix+"account_id = ?", account)
+		}
+		if group != "" {
+			q = q.Where(prefix+"group_id = ?", group)
+		}
+		return q
 	}
-	if group != "" {
-		where += " and m.group_id=" + args.add(group)
-	}
+
 	if r.Method == "GET" {
-		var total int
-		if err := s.db.QueryRowContext(r.Context(), "select count(*) from messages m where "+where, args...).Scan(&total); err != nil {
+		var total int64
+		if err := applyScope(db.Table("messages AS m"), "m.").Count(&total).Error; err != nil {
 			return nil, err
 		}
-		rows, err := s.rows(r.Context(), "select "+messageFields+`,m.deleted_at "deletedAt"`+messageFrom+" left join groups g on g.account_id=m.account_id and g.group_id=m.group_id where "+where+" order by m.deleted_at desc nulls last,coalesce(m.message_time,0) desc,"+midOrder("m.message_id")+" desc,m.message_id desc,m.account_id desc,m.group_id desc limit "+args.add(r.num("limit", 50))+" offset "+args.add(r.num("offset", 0)), args...)
+		type trashRow struct {
+			messageHydrateRow
+			DeletedAt *int64 `gorm:"column:deleted_at"`
+		}
+		var scanned []trashRow
+		err := applyScope(db.Table("messages AS m"), "m.").
+			Joins("JOIN accounts AS a ON a.account_id = m.account_id").
+			Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid").
+			Joins("LEFT JOIN groups AS g ON g.account_id = m.account_id AND g.group_id = m.group_id").
+			Select(`m.account_id, m.group_id, g.name AS group_name, m.message_id, m.message_time,
+				m.sender_uid, COALESCE(NULLIF(m.sender_name, ''), NULLIF(u.screen_name, '')) AS sender_name,
+				u.avatar_url AS sender_avatar_url, u.profile_url AS sender_profile_url, m.content,
+				m.message_type, m.sub_type, m.media_type, m.recall_status,
+				m.is_recalled = 1 AS is_recalled, m.is_system = 1 AS is_system,
+				m.message_kind, m.raw_json, m.quote, 0::double precision AS _score, m.deleted_at`).
+			Order("m.deleted_at DESC NULLS LAST, COALESCE(m.message_time, 0) DESC, " + models.MessageIDOrder + " DESC, m.message_id DESC, m.account_id DESC, m.group_id DESC").
+			Limit(r.num("limit", 50)).
+			Offset(r.num("offset", 0)).
+			Scan(&scanned).Error
 		if err != nil {
 			return nil, err
+		}
+		rows := make([]object, 0, len(scanned))
+		for _, item := range scanned {
+			m := item.messageHydrateRow.toObject()
+			delete(m, "_score")
+			m["deletedAt"] = item.DeletedAt
+			rows = append(rows, m)
 		}
 		r.includeDeleted = true
 		if err = s.hydrate(r, rows, true); err != nil {
@@ -66,39 +118,102 @@ func (s *Server) manageMessages(r *request) (any, error) {
 		return object{"messages": rows, "total": total}, nil
 	}
 	if strings.HasSuffix(r.URL.Path, "/restore") {
-		res, err := s.db.ExecContext(r.Context(), "update messages m set is_deleted=0,deleted_at=null,updated_at="+epoch+" where "+where, args...)
-		if err != nil {
-			return nil, err
-		}
-		n, err := res.RowsAffected()
-		return object{"ok": true, "restored": n}, err
+		now := time.Now().Unix()
+		res := applyScope(db.Model(&models.Message{}), "").Updates(map[string]any{
+			"is_deleted": 0,
+			"deleted_at": nil,
+			"updated_at": now,
+		})
+		return object{"ok": true, "restored": res.RowsAffected}, res.Error
 	}
-	var deleted, assets int
-	err := transaction(r.Context(), s.db, func(tx *sql.Tx) error {
-		return tx.QueryRowContext(r.Context(), `with targets as materialized(select m.account_id,m.group_id,m.message_id from messages m where `+where+` for update), removed_assets as(delete from message_assets a using targets t where (a.account_id,a.group_id,a.message_id)=(t.account_id,t.group_id,t.message_id) returning 1), removed_messages as(delete from messages m using targets t where (m.account_id,m.group_id,m.message_id)=(t.account_id,t.group_id,t.message_id) and (select count(*) from removed_assets)>=0 returning 1) select (select count(*) from removed_messages),(select count(*) from removed_assets)`, args...).Scan(&deleted, &assets)
+
+	var deleted, assets int64
+	err := s.txGorm(ctx, func(tx *gorm.DB) error {
+		type targetKey struct {
+			AccountID string `gorm:"column:account_id"`
+			GroupID   string `gorm:"column:group_id"`
+			MessageID string `gorm:"column:message_id"`
+		}
+		var targets []targetKey
+		if err := applyScope(tx.Clauses(clause.Locking{Strength: "UPDATE"}).Model(&models.Message{}), "").
+			Select("account_id, group_id, message_id").
+			Scan(&targets).Error; err != nil {
+			return err
+		}
+		if len(targets) == 0 {
+			return nil
+		}
+		delTuples := make([][]any, len(targets))
+		for i, t := range targets {
+			delTuples[i] = []any{t.AccountID, t.GroupID, t.MessageID}
+		}
+		resAssets := tx.Where("(account_id, group_id, message_id) IN ?", delTuples).Delete(&models.MessageAsset{})
+		if resAssets.Error != nil {
+			return resAssets.Error
+		}
+		assets = resAssets.RowsAffected
+		resMsgs := tx.Where("(account_id, group_id, message_id) IN ?", delTuples).Delete(&models.Message{})
+		if resMsgs.Error != nil {
+			return resMsgs.Error
+		}
+		deleted = resMsgs.RowsAffected
+		return nil
 	})
 	return object{"ok": true, "deleted": object{"messages": deleted, "assets": assets}}, err
 }
+
 func (s *Server) adminHistory(r *request) (any, error) {
-	args := bindings{r.owner}
-	where := "a.owner_user_id=$1"
-	if a := r.q.Get("accountId"); a != "" {
-		where += " and j.account_id=" + args.add(a)
+	ctx := r.Context()
+	db := s.gdb(ctx)
+	filter := func(q *gorm.DB) *gorm.DB {
+		q = q.Table("history_jobs AS j").
+			Joins("JOIN accounts AS a ON a.account_id = j.account_id").
+			Where("a.owner_user_id = ?", r.owner)
+		if a := r.q.Get("accountId"); a != "" {
+			q = q.Where("j.account_id = ?", a)
+		}
+		if status := r.q.Get("status"); status != "" && status != "all" {
+			q = q.Where("j.status = ?", status)
+		}
+		return q
 	}
-	if status := r.q.Get("status"); status != "" && status != "all" {
-		where += " and j.status=" + args.add(status)
-	}
-	var total int
-	if err := s.db.QueryRowContext(r.Context(), "select count(*) from history_jobs j join accounts a using(account_id) where "+where, args...).Scan(&total); err != nil {
+	var total int64
+	if err := filter(db).Count(&total).Error; err != nil {
 		return nil, err
 	}
-	rows, err := s.rows(r.Context(), "select "+jobFields+`,j.session_id "sessionId",j.payload_json "payloadJson",j.error,j.lease_owner "leaseOwner",j.lease_expires_at "leaseExpiresAt",j.claim_generation "claimGeneration",g.name "groupName",coalesce(a.screen_name,a.label,j.account_id) "accountLabel",coalesce(`+epoch+`-h.last_beat_at<=90,false) "workerOnline",case when not coalesce(`+epoch+`-h.last_beat_at<=90,false) and j.status in ('running','canceling') then 'paused' else j.status end "runtimeStatus" from history_jobs j join accounts a using(account_id) left join groups g on g.account_id=j.account_id and g.group_id=j.group_id left join worker_heartbeats h on h.worker_key=coalesce(nullif(a.config_id,''),a.account_id) where `+where+" order by j.created_at desc,j.id desc limit "+args.add(r.num("limit", 50))+" offset "+args.add(r.num("offset", 0)), args...)
-	for _, row := range rows {
-		for k, v := range row {
-			if v == nil {
-				delete(row, k)
-			}
-		}
+	now := time.Now().Unix()
+	type adminJobRow struct {
+		historyJobRow
+		GroupName     *string `gorm:"column:group_name"`
+		AccountLabel  string  `gorm:"column:account_label"`
+		WorkerOnline  bool    `gorm:"column:worker_online"`
+		RuntimeStatus string  `gorm:"column:runtime_status"`
 	}
-	return object{"jobs": rows, "total": total}, err
+	var scanned []adminJobRow
+	err := filter(db).
+		Joins("LEFT JOIN groups AS g ON g.account_id = j.account_id AND g.group_id = j.group_id").
+		Joins("LEFT JOIN worker_heartbeats AS h ON h.worker_key = COALESCE(NULLIF(a.config_id, ''), a.account_id)").
+		Select(historyJobSelectCols+`, j.session_id, j.payload_json, j.error, j.lease_owner, j.lease_expires_at, j.claim_generation,
+			g.name AS group_name, COALESCE(a.screen_name, a.label, j.account_id) AS account_label,
+			COALESCE(? - h.last_beat_at <= 90, false) AS worker_online,
+			CASE WHEN NOT COALESCE(? - h.last_beat_at <= 90, false) AND j.status IN ('running', 'canceling') THEN 'paused' ELSE j.status END AS runtime_status`, now, now).
+		Order("j.created_at DESC, j.id DESC").
+		Limit(r.num("limit", 50)).
+		Offset(r.num("offset", 0)).
+		Scan(&scanned).Error
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]object, 0, len(scanned))
+	for _, j := range scanned {
+		item := historyJobObject(j.historyJobRow, false, true)
+		if j.GroupName != nil {
+			item["groupName"] = *j.GroupName
+		}
+		item["accountLabel"] = j.AccountLabel
+		item["workerOnline"] = j.WorkerOnline
+		item["runtimeStatus"] = j.RuntimeStatus
+		rows = append(rows, item)
+	}
+	return object{"jobs": rows, "total": total}, nil
 }

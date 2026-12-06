@@ -4,13 +4,26 @@ import type { RealtimeEvent } from '../../types.js';
 import type { ViewerContext } from '../context.js';
 import { createApiError, registerContractRoute } from '../contracts/common.js';
 import {
+  listDirectMessageContactsContract,
+  listDirectMessagesContract,
+  markDirectMessageReadContract,
   recallGroupMessageContract,
   resolveQueryRouteContract,
+  sendDirectMessageContract,
+  sendDirectMessageImageContract,
+  sendGroupAttitudeContract,
   sendGroupImageContract,
   sendGroupMessageContract,
   sendGroupVideoContract,
   type AccountGroupParams,
+  type AccountParams,
+  type DirectMessageContactsQuery,
+  type DirectMessageThreadParams,
+  type DirectMessageThreadQuery,
   type QueryRouteBoundary,
+  type SendDirectMessageBody,
+  type SendDirectMessageImageBody,
+  type SendGroupAttitudeBody,
   type SendGroupImageBody,
   type SendGroupMessageBody,
 } from '../contracts/v1/routes.js';
@@ -180,6 +193,96 @@ export function registerSendQueryRoutes(
         broadcast,
       );
       return { ok: true, event };
+    },
+  );
+
+  registerContractRoute<{ Params: AccountGroupParams & { messageId: string }; Body: SendGroupAttitudeBody }>(
+    app,
+    resolveQueryRouteContract(boundary, sendGroupAttitudeContract),
+    {},
+    async (request, reply) => {
+      const { accountId }: typeof request.params = request.params;
+      if (!(await db.accounts.getAccount(accountId, requirePrincipal(request).userId))) {
+        return reply.code(404).send(createApiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+      }
+      return reply
+        .code(501)
+        .send(createApiError('NOT_IMPLEMENTED', 'Attitude reactions require the Go viewer service'));
+    },
+  );
+
+  registerContractRoute<{ Params: AccountParams; Body: SendDirectMessageBody }>(
+    app,
+    resolveQueryRouteContract(boundary, sendDirectMessageContract),
+    {},
+    async (request, reply) => {
+      const { accountId }: AccountParams = request.params;
+      if (!(await db.accounts.getAccount(accountId, requirePrincipal(request).userId))) {
+        return reply.code(404).send(createApiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+      }
+      return reply
+        .code(501)
+        .send(createApiError('NOT_IMPLEMENTED', 'Direct messages require the Go viewer service'));
+    },
+  );
+
+  registerContractRoute<{ Params: AccountParams; Body: SendDirectMessageImageBody }>(
+    app,
+    resolveQueryRouteContract(boundary, sendDirectMessageImageContract),
+    {},
+    async (request, reply) => {
+      const { accountId }: AccountParams = request.params;
+      if (!(await db.accounts.getAccount(accountId, requirePrincipal(request).userId))) {
+        return reply.code(404).send(createApiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+      }
+      return reply
+        .code(501)
+        .send(createApiError('NOT_IMPLEMENTED', 'Direct messages require the Go viewer service'));
+    },
+  );
+
+  registerContractRoute<{ Params: AccountParams; Querystring: DirectMessageContactsQuery }>(
+    app,
+    resolveQueryRouteContract(boundary, listDirectMessageContactsContract),
+    {},
+    async (request, reply) => {
+      const { accountId }: AccountParams = request.params;
+      if (!(await db.accounts.getAccount(accountId, requirePrincipal(request).userId))) {
+        return reply.code(404).send(createApiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+      }
+      return reply
+        .code(501)
+        .send(createApiError('NOT_IMPLEMENTED', 'Direct messages require the Go viewer service'));
+    },
+  );
+
+  registerContractRoute<{ Params: DirectMessageThreadParams; Querystring: DirectMessageThreadQuery }>(
+    app,
+    resolveQueryRouteContract(boundary, listDirectMessagesContract),
+    {},
+    async (request, reply) => {
+      const { accountId }: DirectMessageThreadParams = request.params;
+      if (!(await db.accounts.getAccount(accountId, requirePrincipal(request).userId))) {
+        return reply.code(404).send(createApiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+      }
+      return reply
+        .code(501)
+        .send(createApiError('NOT_IMPLEMENTED', 'Direct messages require the Go viewer service'));
+    },
+  );
+
+  registerContractRoute<{ Params: DirectMessageThreadParams }>(
+    app,
+    resolveQueryRouteContract(boundary, markDirectMessageReadContract),
+    {},
+    async (request, reply) => {
+      const { accountId }: DirectMessageThreadParams = request.params;
+      if (!(await db.accounts.getAccount(accountId, requirePrincipal(request).userId))) {
+        return reply.code(404).send(createApiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+      }
+      return reply
+        .code(501)
+        .send(createApiError('NOT_IMPLEMENTED', 'Direct messages require the Go viewer service'));
     },
   );
 }

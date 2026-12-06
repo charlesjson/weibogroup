@@ -9,8 +9,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"weibogroup/internal/jsvalue"
+	"weibogroup/internal/models"
 	"weibogroup/internal/workerconfig"
 	pb "weibogroup/rpc"
 )
@@ -35,7 +38,7 @@ func newAISummaryScheduler(s *Server) *aiSummaryScheduler {
 }
 
 func (sch *aiSummaryScheduler) start() {
-	if sch == nil || sch.server == nil || sch.server.db == nil {
+	if sch == nil || sch.server == nil || sch.server.orm == nil {
 		return
 	}
 	sch.mu.Lock()
@@ -102,7 +105,7 @@ func composePromptOverlay(parts [][2]string) string {
 }
 
 func (sch *aiSummaryScheduler) tick(ctx context.Context, fixedEpoch *int64) {
-	if sch == nil || sch.server == nil || sch.server.db == nil {
+	if sch == nil || sch.server == nil || sch.server.orm == nil {
 		return
 	}
 	sch.mu.Lock()
@@ -131,26 +134,24 @@ func (sch *aiSummaryScheduler) tick(ctx context.Context, fixedEpoch *int64) {
 		}
 	}
 
+	db := s.gdb(ctx)
 	// Requeue stale running schedule runs.
-	_, _ = s.db.ExecContext(ctx,
-		`update ai_summary_schedule_runs set status='pending', next_attempt_at=$1, updated_at=$2,
-		 error='The previous scheduler attempt was interrupted and has been resumed.'
-		 where status='running' and updated_at < $3`,
-		now, now, now-aiSchedulerStaleSec,
-	)
+	_ = db.Model(&models.AISummaryScheduleRun{}).
+		Where("status = 'running' AND updated_at < ?", now-aiSchedulerStaleSec).
+		Updates(map[string]any{
+			"status":          "pending",
+			"next_attempt_at": now,
+			"updated_at":      now,
+			"error":           "The previous scheduler attempt was interrupted and has been resumed.",
+		}).Error
 
 	// Claim due enabled schedules atomically.
-	rs, err := s.db.QueryContext(ctx,
-		`select `+aiScheduleColumns+` from ai_summary_schedules where enabled=1 order by next_run_date asc, scheduled_time asc, id asc`,
-	)
-	if err == nil {
-		var enabled []aiScheduleRow
-		for rs.Next() {
-			if sc, serr := scanAISchedule(rs); serr == nil {
-				enabled = append(enabled, sc)
-			}
-		}
-		rs.Close()
+	var enabled []aiScheduleRow
+	if err := db.Model(&models.AISummarySchedule{}).
+		Where("enabled = 1").
+		Select(aiScheduleColumns).
+		Order("next_run_date ASC, scheduled_time ASC, id ASC").
+		Scan(&enabled).Error; err == nil {
 		for _, sc := range enabled {
 			loc, lerr := (workerconfig.Application{Config: workerconfig.Config{Timezone: sc.TimeZone}}).Location()
 			if lerr != nil {
@@ -166,47 +167,58 @@ func (sch *aiSummaryScheduler) tick(ctx context.Context, fixedEpoch *int64) {
 	}
 
 	// Fetch runnable pending runs.
-	type runnableItem struct {
-		schedule aiScheduleRow
-		runID    string
-		summary  string
+	type runnableRow struct {
+		ID              string  `gorm:"column:id"`
+		OwnerUserID     string  `gorm:"column:owner_user_id"`
+		AccountID       string  `gorm:"column:account_id"`
+		GroupID         string  `gorm:"column:group_id"`
+		Enabled         bool    `gorm:"column:enabled"`
+		TimeZone        string  `gorm:"column:time_zone"`
+		ScheduledTime   string  `gorm:"column:scheduled_time"`
+		Prompt          *string `gorm:"column:prompt"`
+		PromptProfileID *string `gorm:"column:prompt_profile_id"`
+		NextRunDate     string  `gorm:"column:next_run_date"`
+		CreatedAt       int64   `gorm:"column:created_at"`
+		UpdatedAt       int64   `gorm:"column:updated_at"`
+		RunID           string  `gorm:"column:run_id"`
+		SummaryDate     string  `gorm:"column:summary_date"`
 	}
-	rrs, err := s.db.QueryContext(ctx, `
-		select s.id, s.owner_user_id, s.account_id, s.group_id, s.enabled, s.time_zone, s.scheduled_time,
-		       s.prompt, s.prompt_profile_id, s.next_run_date, s.created_at, s.updated_at,
-		       r.id, r.summary_date
-		from ai_summary_schedule_runs r
-		join ai_summary_schedules s on s.id = r.schedule_id
-		where r.status = 'pending' and r.next_attempt_at <= $1 and s.enabled = 1
-		order by r.next_attempt_at asc, r.created_at asc, r.id asc
-		limit $2`,
-		now, aiSchedulerMaxRunnable,
-	)
-	if err != nil {
+	var rr []runnableRow
+	if err := db.Table("ai_summary_schedule_runs AS r").
+		Joins("JOIN ai_summary_schedules AS s ON s.id = r.schedule_id").
+		Where("r.status = 'pending' AND r.next_attempt_at <= ? AND s.enabled = 1", now).
+		Select("s.id, s.owner_user_id, s.account_id, s.group_id, s.enabled = 1 AS enabled, s.time_zone, s.scheduled_time, s.prompt, s.prompt_profile_id, s.next_run_date, s.created_at, s.updated_at, r.id AS run_id, r.summary_date").
+		Order("r.next_attempt_at ASC, r.created_at ASC, r.id ASC").
+		Limit(aiSchedulerMaxRunnable).
+		Scan(&rr).Error; err != nil {
 		return
 	}
-	var runnable []runnableItem
-	for rrs.Next() {
-		var sc aiScheduleRow
-		var enabledInt int
-		var runID, summaryDate string
-		if serr := rrs.Scan(
-			&sc.ID, &sc.OwnerUserID, &sc.AccountID, &sc.GroupID, &enabledInt,
-			&sc.TimeZone, &sc.ScheduledTime, &sc.Prompt, &sc.PromptProfileID,
-			&sc.NextRunDate, &sc.CreatedAt, &sc.UpdatedAt,
-			&runID, &summaryDate,
-		); serr == nil {
-			sc.Enabled = enabledInt == 1
-			runnable = append(runnable, runnableItem{schedule: sc, runID: runID, summary: summaryDate})
-		}
-	}
-	rrs.Close()
 
-	for _, item := range runnable {
+	for _, item := range rr {
 		if ctx.Err() != nil {
 			return
 		}
-		sch.processRunnable(ctx, item.schedule, item.runID, item.summary, now)
+		sc := aiScheduleRow{
+			ID:            item.ID,
+			OwnerUserID:   item.OwnerUserID,
+			AccountID:     item.AccountID,
+			GroupID:       item.GroupID,
+			Enabled:       item.Enabled,
+			TimeZone:      item.TimeZone,
+			ScheduledTime: item.ScheduledTime,
+			NextRunDate:   item.NextRunDate,
+			CreatedAt:     item.CreatedAt,
+			UpdatedAt:     item.UpdatedAt,
+		}
+		if item.Prompt != nil {
+			sc.Prompt.String = *item.Prompt
+			sc.Prompt.Valid = true
+		}
+		if item.PromptProfileID != nil {
+			sc.PromptProfileID.String = *item.PromptProfileID
+			sc.PromptProfileID.Valid = true
+		}
+		sch.processRunnable(ctx, sc, item.RunID, item.SummaryDate, now)
 	}
 }
 
@@ -219,46 +231,49 @@ func (sch *aiSummaryScheduler) claimDueRun(ctx context.Context, sc aiScheduleRow
 	if err != nil {
 		return err
 	}
-	tx, err := sch.server.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	var lockedID string
-	if err := tx.QueryRowContext(ctx,
-		`select id from ai_summary_schedules where id=$1 and enabled=1 and next_run_date=$2 for update`,
-		sc.ID, sc.NextRunDate,
-	).Scan(&lockedID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`insert into ai_summary_schedule_runs (id, schedule_id, run_date, summary_date, status, attempts, next_attempt_at, created_at, updated_at)
-		 values ($1,$2,$3,$4,'pending',0,$5,$6,$7)
-		 on conflict (schedule_id, run_date) do nothing`,
-		uuid.NewString(), sc.ID, sc.NextRunDate, summaryDate, now, now, now,
-	); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`update ai_summary_schedules set next_run_date=$1, updated_at=$2 where id=$3`,
-		nextRunDate, now, sc.ID,
-	); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return sch.server.txGorm(ctx, func(tx *gorm.DB) error {
+		var lockedID string
+		if err := tx.Model(&models.AISummarySchedule{}).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND enabled = 1 AND next_run_date = ?", sc.ID, sc.NextRunDate).
+			Select("id").
+			Take(&lockedID).Error; err != nil {
+			return err
+		}
+		rec := models.AISummaryScheduleRun{
+			ID:            uuid.NewString(),
+			ScheduleID:    sc.ID,
+			RunDate:       sc.NextRunDate,
+			SummaryDate:   summaryDate,
+			Status:        "pending",
+			Attempts:      0,
+			NextAttemptAt: now,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "schedule_id"}, {Name: "run_date"}}, DoNothing: true}).
+			Select("ID", "ScheduleID", "RunDate", "SummaryDate", "Status", "Attempts", "NextAttemptAt", "CreatedAt", "UpdatedAt").
+			Create(&rec).Error; err != nil {
+			return err
+		}
+		return tx.Model(&models.AISummarySchedule{}).
+			Where("id = ?", sc.ID).
+			Updates(map[string]any{"next_run_date": nextRunDate, "updated_at": now}).Error
+	})
 }
 
 func (sch *aiSummaryScheduler) processRunnable(ctx context.Context, sc aiScheduleRow, runID, summaryDate string, now int64) {
 	s := sch.server
-	var claimedID string
-	err := s.db.QueryRowContext(ctx,
-		`update ai_summary_schedule_runs set status='running', attempts=attempts+1, updated_at=$1, error=null
-		 where id=$2 and status='pending' and schedule_id in (select id from ai_summary_schedules where enabled=1)
-		 returning id`,
-		now, runID,
-	).Scan(&claimedID)
-	if err != nil {
+	db := s.gdb(ctx)
+	res := db.Model(&models.AISummaryScheduleRun{}).
+		Where("id = ? AND status = 'pending' AND schedule_id IN (?)", runID, db.Model(&models.AISummarySchedule{}).Where("enabled = 1").Select("id")).
+		Updates(map[string]any{
+			"status":     "running",
+			"attempts":   gorm.Expr("attempts + 1"),
+			"updated_at": now,
+			"error":      nil,
+		})
+	if res.Error != nil || res.RowsAffected == 0 {
 		return
 	}
 
@@ -267,10 +282,14 @@ func (sch *aiSummaryScheduler) processRunnable(ctx context.Context, sc aiSchedul
 		if len(msg) > 500 {
 			msg = msg[:500]
 		}
-		_, _ = s.db.ExecContext(ctx,
-			`update ai_summary_schedule_runs set status='pending', error=$1, next_attempt_at=$2, updated_at=$3 where id=$4 and status='running'`,
-			msg, now+int64(clamped), now, runID,
-		)
+		_ = db.Model(&models.AISummaryScheduleRun{}).
+			Where("id = ? AND status = 'running'", runID).
+			Updates(map[string]any{
+				"status":          "pending",
+				"error":           msg,
+				"next_attempt_at": now + int64(clamped),
+				"updated_at":      now,
+			}).Error
 	}
 
 	if s.analysisRPC == nil {
@@ -281,16 +300,19 @@ func (sch *aiSummaryScheduler) processRunnable(ctx context.Context, sc aiSchedul
 	var profileID, profileName, profileOverlay string
 	var profileVer int32
 	if sc.PromptProfileID.Valid && sc.PromptProfileID.String != "" {
-		var pName, pOverlay string
-		var pVer int32
-		if perr := s.db.QueryRowContext(ctx,
-			`select name, prompt_overlay, version from ai_prompt_profiles where id=$1 and owner_user_id=$2`,
-			sc.PromptProfileID.String, sc.OwnerUserID,
-		).Scan(&pName, &pOverlay, &pVer); perr == nil {
+		var p struct {
+			Name          string `gorm:"column:name"`
+			PromptOverlay string `gorm:"column:prompt_overlay"`
+			Version       int32  `gorm:"column:version"`
+		}
+		if perr := db.Model(&models.AIPromptProfile{}).
+			Where("id = ? AND owner_user_id = ?", sc.PromptProfileID.String, sc.OwnerUserID).
+			Select("name, prompt_overlay, version").
+			Take(&p).Error; perr == nil {
 			profileID = sc.PromptProfileID.String
-			profileName = pName
-			profileOverlay = pOverlay
-			profileVer = pVer
+			profileName = p.Name
+			profileOverlay = p.PromptOverlay
+			profileVer = p.Version
 		}
 	}
 
@@ -328,10 +350,13 @@ func (sch *aiSummaryScheduler) processRunnable(ctx context.Context, sc aiSchedul
 			if len(errMsg) > 500 {
 				errMsg = errMsg[:500]
 			}
-			_, _ = s.db.ExecContext(ctx,
-				`update ai_summary_schedule_runs set status='skipped', error=$1, updated_at=$2 where id=$3 and status='running'`,
-				opt(errMsg), now, runID,
-			)
+			_ = db.Model(&models.AISummaryScheduleRun{}).
+				Where("id = ? AND status = 'running'", runID).
+				Updates(map[string]any{
+					"status":     "skipped",
+					"error":      optStrPtr(errMsg),
+					"updated_at": now,
+				}).Error
 			return
 		}
 		delay := 300
@@ -346,20 +371,42 @@ func (sch *aiSummaryScheduler) processRunnable(ctx context.Context, sc aiSchedul
 		return
 	}
 
-	_, _ = s.db.ExecContext(ctx, `
-		insert into ai_job_publications (job_id, owner_user_id, platform, channel_config_id, target_chat, reply_to_message_id, status, created_at, updated_at)
-		select $1, $2, 'telegram', tb.id, tb.default_target, null, 'queued', extract(epoch from now())::int, extract(epoch from now())::int
-		from telegram_bots tb
-		join notification_channels nc on nc.platform='telegram' and nc.channel_config_id=tb.id and nc.owner_user_id=tb.owner_user_id
-		join push_targets pt on pt.platform='telegram' and pt.channel_config_id=tb.id and pt.owner_user_id=tb.owner_user_id and pt.chat_id=tb.default_target
-		where tb.owner_user_id=$2 and tb.enabled=1 and nc.enabled=1 and nc.deleted_at is null
-		  and tb.default_target <> '' and pt.enabled=1 and pt.chat_type='user'
-		on conflict (job_id, platform, channel_config_id, target_chat) do nothing`,
-		reply.JobId, sc.OwnerUserID,
-	)
+	var targets []struct {
+		ChannelConfigID int    `gorm:"column:id"`
+		TargetChat      string `gorm:"column:default_target"`
+	}
+	if err := db.Table("telegram_bots AS tb").
+		Joins("JOIN notification_channels AS nc ON nc.platform = 'telegram' AND nc.channel_config_id = tb.id AND nc.owner_user_id = tb.owner_user_id").
+		Joins("JOIN push_targets AS pt ON pt.platform = 'telegram' AND pt.channel_config_id = tb.id AND pt.owner_user_id = tb.owner_user_id AND pt.chat_id = tb.default_target").
+		Where("tb.owner_user_id = ? AND tb.enabled = 1 AND nc.enabled = 1 AND nc.deleted_at IS NULL AND tb.default_target <> '' AND pt.enabled = 1 AND pt.chat_type = 'user'", sc.OwnerUserID).
+		Select("tb.id, tb.default_target").
+		Scan(&targets).Error; err == nil && len(targets) > 0 {
+		pubNow := time.Now().Unix()
+		pubs := make([]models.AIJobPublication, 0, len(targets))
+		for _, t := range targets {
+			pubs = append(pubs, models.AIJobPublication{
+				JobID:           reply.JobId,
+				OwnerUserID:     sc.OwnerUserID,
+				Platform:        "telegram",
+				ChannelConfigID: t.ChannelConfigID,
+				TargetChat:      t.TargetChat,
+				Status:          "queued",
+				CreatedAt:       pubNow,
+				UpdatedAt:       pubNow,
+			})
+		}
+		_ = db.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "job_id"}, {Name: "platform"}, {Name: "channel_config_id"}, {Name: "target_chat"}},
+			DoNothing: true,
+		}).Create(&pubs).Error
+	}
 
-	_, _ = s.db.ExecContext(ctx,
-		`update ai_summary_schedule_runs set status='submitted', job_id=$1, error=null, updated_at=$2 where id=$3 and status='running'`,
-		reply.JobId, now, runID,
-	)
+	_ = db.Model(&models.AISummaryScheduleRun{}).
+		Where("id = ? AND status = 'running'", runID).
+		Updates(map[string]any{
+			"status":     "submitted",
+			"job_id":     reply.JobId,
+			"error":      nil,
+			"updated_at": now,
+		}).Error
 }

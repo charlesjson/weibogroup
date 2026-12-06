@@ -473,7 +473,9 @@ onMounted((): void => {
 .llm-settings-panel {
   display: grid;
   gap: 22px;
-  min-height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  align-content: start;
   padding: clamp(20px, 4vw, 46px);
   border: 1px solid var(--color-line);
   border-radius: var(--radius-md);
@@ -531,6 +533,8 @@ onMounted((): void => {
   padding: 18px;
   border: 1px solid var(--color-line);
   border-radius: 10px;
+  max-height: calc(100vh - 280px);
+  overflow-y: auto;
 }
 .saved-profiles {
   align-content: start;
@@ -810,6 +814,13 @@ button:disabled {
 .llm-feedback {
   color: var(--color-accent);
   font-size: 11px;
+}
+@media (max-width: 960px) {
+  .saved-profiles,
+  .llm-form {
+    max-height: none;
+    overflow: visible;
+  }
 }
 @media (max-width: 780px) {
   .llm-layout {

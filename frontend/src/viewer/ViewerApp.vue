@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  defineAsyncComponent,
   ref,
   computed,
   nextTick,
@@ -18,25 +19,49 @@ import GroupColumn from './GroupColumn.vue';
 import TopBar from './TopBar.vue';
 import MessageList from './MessageList.vue';
 import Composer from './Composer.vue';
+import DirectMessageThread from './DirectMessageThread.vue';
+import CommandPalette from './CommandPalette.vue';
 import AiPanel from './AiPanel.vue';
-import ContextMenu from './ContextMenu.vue';
+import ContextMenu, { type ContextMenuReaction } from './ContextMenu.vue';
 import ImageLightbox from '../components/ImageLightbox.vue';
 import { useAccounts } from '../composables/useAccounts';
 import { useGroupReading } from '../composables/useGroupReading';
 import { useGroups } from '../composables/useGroups';
 import { useMessages } from '../composables/useMessages';
+import { useTheme } from '../composables/useTheme';
 import { useWebSocket } from '../composables/useWebSocket';
 import { buildMessageUrl, readUrlState, syncUrlToState } from '../composables/useUrlState';
 import { useLightbox } from '../composables/useLightbox';
-import { useAiPanelLayout } from '../composables/useAiPanelLayout';
+import { useViewerColumns } from '../composables/useViewerColumns';
+import { proxiedAvatarUrl } from '../utils/assets';
 import { markGroupRead } from '../api/accounts';
-import { jumpToMessage, messageContext, recallMessage } from '../api/messages';
+import {
+  jumpToMessage,
+  listDirectMessageContacts,
+  listDirectMessages,
+  markDirectMessageRead,
+  messageContext,
+  recallMessage,
+  sendDirectMessage,
+  sendMessageAttitude,
+} from '../api/messages';
 import { localizedError } from '../utils/api';
 import { copyToClipboard } from '../utils/clipboard';
 import { downloadBlob } from '../utils/download';
 import { formatTime } from '../utils/format';
 import { buildSelectedMessageExport, type SelectedMessageExportFormat } from '../utils/message-export';
-import type { Account, Group, Message, ViewerEvent, SearchResult } from '../types';
+import type {
+  Account,
+  ConversationTab,
+  DirectMessageContact,
+  DirectMessageItem,
+  Group,
+  Message,
+  ViewerEvent,
+  SearchResult,
+} from '../types';
+
+const AddAccountModal = defineAsyncComponent(() => import('../admin/AddAccountModal.vue'));
 
 const { accounts, loadAccounts, handleAccountStatus, reorderAccounts }: ReturnType<typeof useAccounts> =
   useAccounts();
@@ -75,10 +100,29 @@ watch(
 );
 
 const { lightboxUrl, closeLightbox }: ReturnType<typeof useLightbox> = useLightbox();
+const { cycleTheme } = useTheme();
 const { t }: import('vue-i18n').Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 
 const activeAccountId = ref<string | null>(null);
 const activeGroupId = ref<string | null>(null);
+const activeMode = ref<'group' | 'dm'>('group');
+const conversationTab = ref<ConversationTab>('all');
+const dmContacts = ref<DirectMessageContact[]>([]);
+const dmContactsLoading = ref<boolean>(false);
+const dmContactsError = ref<string>('');
+const activeDmContact = ref<DirectMessageContact | null>(null);
+const dmMessages = ref<DirectMessageItem[]>([]);
+const dmMessagesLoading = ref<boolean>(false);
+const dmMessagesError = ref<string>('');
+const dmNextMaxId = ref<string | null>(null);
+const dmCanBackfill = ref<boolean>(false);
+const dmSelfUid = ref<string | null>(null);
+const dmSearchQuery = ref<string>('');
+const commandPaletteOpen = ref<boolean>(false);
+const newDmModalOpen = ref<boolean>(false);
+const newDmUidInput = ref<string>('');
+const newDmError = ref<string>('');
+const newDmInputRef = ref<HTMLInputElement | null>(null);
 const focusMessageId = ref<string | null>(null);
 const replyToMessage = ref<Message | null>(null);
 // `searchQuery` is the committed query currently displayed in the message
@@ -89,29 +133,26 @@ const searchQuery = ref<string>('');
 const pendingSearchQuery = ref<string>('');
 const errorMsg = ref<string>('');
 const accountRailCollapsed = ref<boolean>(false);
+const appShellRef = ref<HTMLElement | null>(null);
+const {
+  accountWidth,
+  groupWidth,
+  accountMin,
+  accountMax,
+  groupMin,
+  groupMax,
+  resizing: columnResizing,
+  startResize: startColumnResize,
+  moveResize: moveColumnResize,
+  finishResize: finishColumnResize,
+  resetWidth: resetColumnWidth,
+  resizeWithKeyboard: resizeColumnWithKeyboard,
+} = useViewerColumns(appShellRef, accountRailCollapsed);
+const rescanTarget = ref<Account | null>(null);
 const mobileNav = ref<'accounts' | 'groups' | null>(null);
 const aiPanelOpen = ref<boolean>(false);
 const mainGridRef = ref<HTMLElement | null>(null);
-const {
-  desktopCollapsed: aiPanelCollapsed,
-  isNarrow,
-  minWidth: aiMinWidth,
-  maxWidth: aiMaxWidth,
-  width: aiPanelWidth,
-  resizing: aiResizing,
-  startResize,
-  moveResize,
-  finishResize,
-  resetWidth,
-  resizeWithKeyboard,
-  toggleDesktop,
-}: ReturnType<typeof useAiPanelLayout> = useAiPanelLayout(mainGridRef);
-const aiPanelExpanded = computed<boolean>(() =>
-  isNarrow.value ? aiPanelOpen.value : !aiPanelCollapsed.value,
-);
-watch(isNarrow, () => {
-  aiPanelOpen.value = false;
-});
+const aiPanelExpanded = computed<boolean>(() => aiPanelOpen.value);
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let accountLoadGen: number = 0;
 // Date lookups resolve before fetchWindow starts, so the message loader cannot discard them.
@@ -266,7 +307,27 @@ interface ContextMenuAction {
   action: () => void | Promise<void>;
 }
 
-const contextMenu = ref<{ x: number; y: number; items: ContextMenuAction[] } | null>(null);
+const QUICK_REACTION_PRESETS: Array<{ emoji: string; value: string }> = [
+  { emoji: '👍', value: '赞' },
+  { emoji: '😄', value: '哈哈' },
+  { emoji: '❤️', value: '心' },
+  { emoji: '🐶', value: 'doge' },
+  { emoji: '🍉', value: '吃瓜' },
+  { emoji: '😭', value: '泪' },
+];
+
+const contextMenu = ref<{
+  x: number;
+  y: number;
+  items: ContextMenuAction[];
+  reactions?: ContextMenuReaction[];
+  onReact?: (value: string, cancel: boolean) => void | Promise<void>;
+} | null>(null);
+const dmTarget = ref<{ accountId: string; uid: string; name: string } | null>(null);
+const dmText = ref<string>('');
+const dmSending = ref<boolean>(false);
+const dmError = ref<string>('');
+const dmTextareaRef = ref<HTMLTextAreaElement | null>(null);
 const toast = ref<{ message: string; isError: boolean } | null>(null);
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -301,11 +362,34 @@ const readPosition: ReturnType<typeof useGroupReading> = useGroupReading({
   report: (error) => setHint(localizedError(error)),
 });
 
-const topbarTitle = computed<string>(() => activeGroup.value?.name ?? t('viewer.selectGroup'));
+const topbarTitle = computed<string>(() => {
+  if (activeMode.value === 'dm' && activeDmContact.value) {
+    return activeDmContact.value.screenName || activeDmContact.value.uid;
+  }
+  return activeGroup.value?.name ?? t('viewer.selectGroup');
+});
+
+const activeConversationAvatarUrl = computed<string | null>(() => {
+  if (!activeAccountId.value) return null;
+  if (activeMode.value === 'dm') {
+    const raw = activeDmContact.value?.avatarUrl;
+    return raw ? proxiedAvatarUrl(activeAccountId.value, raw) : null;
+  }
+  const raw = activeGroup.value?.avatarUrl;
+  return raw ? proxiedAvatarUrl(activeAccountId.value, raw) : null;
+});
 const topbarMeta = computed<string>(() => {
   const acc: Account | undefined = activeAccount.value;
+  if (!acc) return '';
+  if (activeMode.value === 'dm' && activeDmContact.value) {
+    const countText =
+      activeDmContact.value.messageCount !== undefined
+        ? ` · ${t('viewer.dmCountMeta', { count: activeDmContact.value.messageCount })}`
+        : '';
+    return `${acc.screenName ?? acc.label ?? acc.accountId} · UID ${activeDmContact.value.uid}${countText}`;
+  }
   const grp: Group | undefined = activeGroup.value;
-  if (!acc || !grp) return '';
+  if (!grp) return '';
   return `${acc.screenName ?? acc.label ?? acc.accountId} · ${t('viewer.messageCount', { count: grp.messageCount ?? 0 })}`;
 });
 
@@ -326,6 +410,125 @@ async function loadMessages(options: { focusSearch?: SearchResult['search'] } = 
   });
 }
 
+async function loadDmContacts(accountId: string, refresh = false): Promise<void> {
+  dmContactsLoading.value = true;
+  dmContactsError.value = '';
+  try {
+    const rows = await listDirectMessageContacts(accountId, { count: 100, refresh });
+    if (activeAccountId.value === accountId) {
+      dmContacts.value = rows;
+    }
+  } catch (error: unknown) {
+    if (activeAccountId.value === accountId) {
+      dmContactsError.value = localizedError(error);
+    }
+  } finally {
+    if (activeAccountId.value === accountId) {
+      dmContactsLoading.value = false;
+    }
+  }
+}
+
+async function loadDmThread(
+  accountId: string,
+  uid: string,
+  options: { refresh?: boolean; backfill?: boolean; appendOlder?: boolean; q?: string } = {},
+): Promise<void> {
+  dmMessagesLoading.value = true;
+  dmMessagesError.value = '';
+  try {
+    const maxId = options.appendOlder
+      ? (dmNextMaxId.value ?? (options.backfill ? dmMessages.value[0]?.messageId : undefined) ?? undefined)
+      : undefined;
+    const res = await listDirectMessages(accountId, uid, {
+      count: 30,
+      maxId,
+      refresh: options.refresh,
+      backfill: options.backfill,
+      q: options.q,
+    });
+    if (activeAccountId.value !== accountId || activeDmContact.value?.uid !== uid) return;
+    if (options.appendOlder) {
+      const seen = new Set(dmMessages.value.map((m) => m.messageId));
+      const older = res.messages.filter((m) => !seen.has(m.messageId));
+      dmMessages.value = [...older, ...dmMessages.value];
+    } else {
+      dmMessages.value = res.messages;
+    }
+    dmNextMaxId.value = res.nextMaxId;
+    dmCanBackfill.value = res.canBackfill;
+    dmSelfUid.value = res.selfUid;
+  } catch (error: unknown) {
+    if (activeAccountId.value === accountId && activeDmContact.value?.uid === uid) {
+      dmMessagesError.value = localizedError(error);
+    }
+  } finally {
+    if (activeAccountId.value === accountId && activeDmContact.value?.uid === uid) {
+      dmMessagesLoading.value = false;
+    }
+  }
+}
+
+async function selectDmContact(contact: DirectMessageContact): Promise<void> {
+  const accountId = activeAccountId.value;
+  if (!accountId) return;
+  activeMode.value = 'dm';
+  activeDmContact.value = contact;
+  dmMessages.value = [];
+  dmNextMaxId.value = null;
+  dmSearchQuery.value = '';
+  mobileNav.value = null;
+  if (!dmContacts.value.some((c) => c.uid === contact.uid)) {
+    dmContacts.value = [contact, ...dmContacts.value];
+  }
+  await loadDmThread(accountId, contact.uid);
+  if (contact.unreadCount > 0) {
+    void markDirectMessageRead(accountId, contact.uid)
+      .then(() => {
+        dmContacts.value = dmContacts.value.map((c) =>
+          c.uid === contact.uid ? { ...c, unreadCount: 0 } : c,
+        );
+      })
+      .catch(() => undefined);
+  }
+}
+
+function openDmForUser(uid: string, name?: string, avatarUrl?: string): void {
+  const trimmed = uid.trim();
+  if (!trimmed || !activeAccountId.value) return;
+  const existing = dmContacts.value.find((c) => c.uid === trimmed);
+  const target: DirectMessageContact = existing ?? {
+    uid: trimmed,
+    screenName: name?.trim() || trimmed,
+    avatarUrl: avatarUrl || '',
+    lastMessage: '',
+    lastMessageTime: Math.floor(Date.now() / 1000),
+    unreadCount: 0,
+  };
+  void selectDmContact(target);
+}
+
+function openNewDmModal(presetUid = ''): void {
+  if (presetUid && /^\d+$/u.test(presetUid)) {
+    openDmForUser(presetUid);
+    return;
+  }
+  newDmUidInput.value = '';
+  newDmError.value = '';
+  newDmModalOpen.value = true;
+  void nextTick(() => newDmInputRef.value?.focus());
+}
+
+function submitNewDmModal(): void {
+  const uid = newDmUidInput.value.trim();
+  if (!/^\d+$/u.test(uid)) {
+    newDmError.value = t('viewer.newDmUidPlaceholder');
+    return;
+  }
+  newDmModalOpen.value = false;
+  openDmForUser(uid);
+}
+
 async function refreshAccounts(): Promise<void> {
   await loadAccounts();
   if (!activeAccountId.value && accounts.value[0]) activeAccountId.value = accounts.value[0].accountId;
@@ -334,6 +537,7 @@ async function refreshAccounts(): Promise<void> {
     if (!activeGroupId.value || !groups.value.some((g) => g.groupId === activeGroupId.value)) {
       activeGroupId.value = groups.value[0]?.groupId ?? null;
     }
+    void loadDmContacts(activeAccountId.value);
   }
   syncToUrl();
 }
@@ -352,12 +556,17 @@ async function selectAccount(accountId: string): Promise<void> {
   const gen: number = ++accountLoadGen;
   activeAccountId.value = accountId;
   activeGroupId.value = null;
+  activeMode.value = 'group';
+  activeDmContact.value = null;
+  dmContacts.value = [];
+  dmMessages.value = [];
   clearSearchState();
   reset();
   await loadGroups(accountId);
   if (gen !== accountLoadGen) return; // a newer selectAccount call already ran
   activeGroupId.value = groups.value[0]?.groupId ?? null;
   syncToUrl();
+  void loadDmContacts(accountId);
   await loadMessages();
   if (window.matchMedia('(max-width: 960px)').matches) {
     mobileNav.value = 'groups';
@@ -365,6 +574,8 @@ async function selectAccount(accountId: string): Promise<void> {
 }
 
 async function selectGroup(groupId: string): Promise<void> {
+  activeMode.value = 'group';
+  activeDmContact.value = null;
   activeGroupId.value = groupId;
   clearSearchState();
   reset();
@@ -613,12 +824,65 @@ async function copyText(text: string): Promise<void> {
   }
 }
 
-function openContextMenu(event: MouseEvent, items: ContextMenuAction[]): void {
-  contextMenu.value = { x: event.clientX, y: event.clientY, items };
+function openContextMenu(
+  event: MouseEvent,
+  items: ContextMenuAction[],
+  reactions?: ContextMenuReaction[],
+  onReact?: (value: string, cancel: boolean) => void | Promise<void>,
+): void {
+  contextMenu.value = { x: event.clientX, y: event.clientY, items, reactions, onReact };
 }
 
 function closeContextMenu(): void {
   contextMenu.value = null;
+}
+
+function onContextMenuReact(value: string, cancel: boolean): void {
+  const handler = contextMenu.value?.onReact;
+  closeContextMenu();
+  if (!handler) return;
+  Promise.resolve(handler(value, cancel)).catch((error) => {
+    setHint(localizedError(error));
+  });
+}
+
+function openDmDialog(message: Message): void {
+  const uid: string = message.senderUid?.trim() ?? '';
+  if (!uid || !message.accountId) return;
+  dmTarget.value = {
+    accountId: message.accountId,
+    uid,
+    name: message.senderName?.trim() || uid,
+  };
+  dmText.value = '';
+  dmError.value = '';
+  void nextTick(() => dmTextareaRef.value?.focus());
+}
+
+function closeDmDialog(): void {
+  if (dmSending.value) return;
+  dmTarget.value = null;
+  dmText.value = '';
+  dmError.value = '';
+}
+
+async function submitDmDialog(): Promise<void> {
+  const target = dmTarget.value;
+  const content: string = dmText.value.trim();
+  if (!target || !content || dmSending.value) return;
+  dmSending.value = true;
+  dmError.value = '';
+  try {
+    await sendDirectMessage(target.accountId, target.uid, content);
+    dmTarget.value = null;
+    dmText.value = '';
+    void loadDmContacts(target.accountId);
+    showToast(t('viewer.dmSent', { recipient: target.name }));
+  } catch (error: unknown) {
+    dmError.value = t('viewer.dmFailed', { error: localizedError(error) });
+  } finally {
+    dmSending.value = false;
+  }
 }
 
 function onContextMenuSelect(id: string): void {
@@ -641,8 +905,17 @@ function onContextMenuSelect(id: string): void {
 
 function onGroupContextMenu(event: MouseEvent, group: Group): void {
   const tracked: boolean = Boolean(Number(group.tracked));
-  openContextMenu(event, [
+  const items: ContextMenuAction[] = [
     { id: 'open-group', label: t('viewer.openGroup'), action: () => selectGroup(group.groupId) },
+  ];
+  if (group.unreadCount && group.unreadCount > 0) {
+    items.push({
+      id: 'mark-group-read',
+      label: t('viewer.markGroupRead'),
+      action: () => onMarkGroupAllRead(group),
+    });
+  }
+  items.push(
     {
       id: 'toggle-tracked',
       label: tracked ? t('viewer.stopTracking') : t('viewer.startTracking'),
@@ -650,7 +923,62 @@ function onGroupContextMenu(event: MouseEvent, group: Group): void {
     },
     { id: 'copy-group-name', label: t('viewer.copyGroupName'), action: () => copyText(group.name) },
     { id: 'copy-group-id', label: t('viewer.copyGroupId'), action: () => copyText(group.groupId) },
-  ]);
+  );
+  openContextMenu(event, items);
+}
+
+async function replyToTargetMessage(message: Message): Promise<void> {
+  const accountId: string = message.accountId;
+  const groupId: string = message.groupId;
+  const sameScope = (): boolean =>
+    activeAccountId.value === accountId && activeGroupId.value === groupId && activeMode.value === 'group';
+  let replyTarget: Message = message;
+  const hasRawContent: boolean = typeof message.rawJson?.content === 'string';
+  if (message.quote && !hasRawContent) {
+    try {
+      const params: URLSearchParams = new URLSearchParams({
+        accountId,
+        groupId,
+        messageId: String(message.messageId),
+        before: '0',
+        after: '0',
+        raw: '1',
+      });
+      const context: Message[] = await messageContext(params);
+      const fetched: Message | undefined = context.find(
+        (candidate) => String(candidate.messageId) === String(message.messageId),
+      );
+      if (fetched) replyTarget = { ...message, ...fetched };
+    } catch {
+      // Keep the already-rendered message usable if the raw context fetch fails.
+    }
+    if (!sameScope()) return;
+  }
+  if (!sameScope()) return;
+  replyToMessage.value = replyTarget;
+  await nextTick();
+  if (sameScope()) composerRef.value?.focus();
+}
+
+async function sendQuickReaction(message: Message, value: string, cancel: boolean): Promise<void> {
+  try {
+    await sendMessageAttitude(
+      message.accountId,
+      message.groupId,
+      String(message.messageId),
+      value,
+      cancel ? 2 : 1,
+    );
+    const emoji: string = QUICK_REACTION_PRESETS.find((r) => r.value === value)?.emoji ?? value;
+    showToast(t(cancel ? 'viewer.reactionCanceled' : 'viewer.reactionSent', { emoji }));
+  } catch (error: unknown) {
+    showToast(t('viewer.reactionFailed', { error: localizedError(error) }), true);
+  }
+}
+
+function openDmForMessageSender(message: Message): void {
+  if (!message.senderUid) return;
+  openDmForUser(message.senderUid, message.senderName ?? undefined, message.senderAvatarUrl ?? undefined);
 }
 
 function onMessageContextMenu(event: MouseEvent, message: Message): void {
@@ -697,38 +1025,7 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
     {
       id: 'reply-to-message',
       label: t('viewer.replyToMessage'),
-      action: async () => {
-        const accountId: string = message.accountId;
-        const groupId: string = message.groupId;
-        const sameScope = (): boolean =>
-          activeAccountId.value === accountId && activeGroupId.value === groupId;
-        let replyTarget: Message = message;
-        const hasRawContent: boolean = typeof message.rawJson?.content === 'string';
-        if (message.quote && !hasRawContent) {
-          try {
-            const params: URLSearchParams = new URLSearchParams({
-              accountId,
-              groupId,
-              messageId: String(message.messageId),
-              before: '0',
-              after: '0',
-              raw: '1',
-            });
-            const context: Message[] = await messageContext(params);
-            const fetched: Message | undefined = context.find(
-              (candidate) => String(candidate.messageId) === String(message.messageId),
-            );
-            if (fetched) replyTarget = { ...message, ...fetched };
-          } catch {
-            // Keep the already-rendered message usable if the raw context fetch fails.
-          }
-          if (!sameScope()) return;
-        }
-        if (!sameScope()) return;
-        replyToMessage.value = replyTarget;
-        await nextTick();
-        if (sameScope()) composerRef.value?.focus();
-      },
+      action: () => replyToTargetMessage(message),
     },
   );
   const senderName: string | undefined = message.senderName?.trim();
@@ -740,6 +1037,23 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
       label: t('viewer.mentionSender', { member: `@${senderName}` }),
       action: () => {
         if (inComposerGroup()) composerRef.value?.mentionSender(senderName);
+      },
+    });
+  }
+  if (message.senderUid && message.accountId && message.senderUid !== activeAccount.value?.uid) {
+    items.push({
+      id: 'send-dm',
+      label: t('viewer.sendDirectMessage'),
+      action: () => openDmDialog(message),
+    });
+  }
+  if (message.senderUid && !message.isSystem) {
+    const profileUid = message.senderUid;
+    items.push({
+      id: 'view-user-profile',
+      label: t('viewer.viewUserProfile'),
+      action: () => {
+        window.open(`https://weibo.com/u/${encodeURIComponent(profileUid)}`, '_blank', 'noopener,noreferrer');
       },
     });
   }
@@ -783,7 +1097,18 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
       action: () => copyText(buildMessageUrl(message.accountId, message.groupId, message.messageId)),
     },
   );
-  openContextMenu(event, items);
+  const canReact: boolean = !message.isRecalled && !message.isSystem;
+  const reactions: ContextMenuReaction[] | undefined = canReact
+    ? QUICK_REACTION_PRESETS.map((preset) => ({
+        emoji: preset.emoji,
+        value: preset.value,
+        label: t('viewer.reactionHint', { label: `${preset.emoji} ${preset.value}` }),
+      }))
+    : undefined;
+  const onReact = canReact
+    ? (value: string, cancel: boolean): Promise<void> => sendQuickReaction(message, value, cancel)
+    : undefined;
+  openContextMenu(event, items, reactions, onReact);
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -793,10 +1118,46 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
 }
 
+function openRescanModal(account?: Account | null): void {
+  const target = account ?? activeAccount.value;
+  if (!target) return;
+  rescanTarget.value = target;
+  mobileNav.value = null;
+}
+
+function closeRescanModal(): void {
+  rescanTarget.value = null;
+}
+
+async function onRescanAdded(): Promise<void> {
+  rescanTarget.value = null;
+  await refreshAccounts();
+  showToast(t('viewer.rescanSuccess'));
+}
+
 function onGlobalKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape') {
+    if (rescanTarget.value) {
+      return;
+    }
     if (contextMenu.value) {
       closeContextMenu();
+      return;
+    }
+    if (dmTarget.value) {
+      closeDmDialog();
+      return;
+    }
+    if (newDmModalOpen.value) {
+      newDmModalOpen.value = false;
+      return;
+    }
+    if (commandPaletteOpen.value) {
+      commandPaletteOpen.value = false;
+      return;
+    }
+    if (aiPanelOpen.value) {
+      aiPanelOpen.value = false;
       return;
     }
     if (selectionMode.value && !isTypingTarget(event.target)) {
@@ -805,7 +1166,11 @@ function onGlobalKeydown(event: KeyboardEvent): void {
     }
     closeLightbox();
     mobileNav.value = null;
-    aiPanelOpen.value = false;
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    commandPaletteOpen.value = !commandPaletteOpen.value;
     return;
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
@@ -949,8 +1314,29 @@ function onToggleNav(panel: 'accounts' | 'groups'): void {
 }
 
 function onSummarizeUnread(): void {
-  if (!aiPanelExpanded.value) onToggleAi();
+  aiPanelOpen.value = true;
+  mobileNav.value = null;
   void aiPanelRef.value?.summarizeUnread();
+}
+
+const markingGroupRead = ref<Set<string>>(new Set());
+
+async function onMarkGroupAllRead(group?: Group): Promise<void> {
+  const target: Group | undefined = group ?? activeGroup.value;
+  if (!target) return;
+  const key = `${target.accountId}:${target.groupId}`;
+  if (markingGroupRead.value.has(key)) return;
+  const nextBusy = new Set(markingGroupRead.value);
+  nextBusy.add(key);
+  markingGroupRead.value = nextBusy;
+  try {
+    const ok: boolean = await readPosition.markAllRead(target);
+    if (ok) showToast(t('viewer.markedGroupRead', { name: target.name }));
+  } finally {
+    const doneBusy = new Set(markingGroupRead.value);
+    doneBusy.delete(key);
+    markingGroupRead.value = doneBusy;
+  }
 }
 
 async function markSummaryRead(id: string): Promise<void> {
@@ -972,10 +1358,6 @@ async function markSummaryRead(id: string): Promise<void> {
 }
 
 function onToggleAi(): void {
-  if (!isNarrow.value) {
-    toggleDesktop();
-    return;
-  }
   aiPanelOpen.value = !aiPanelOpen.value;
   if (aiPanelOpen.value) mobileNav.value = null;
 }
@@ -999,13 +1381,130 @@ function onToggleAi(): void {
     :x="contextMenu.x"
     :y="contextMenu.y"
     :items="contextMenu.items"
+    :reactions="contextMenu.reactions"
     @select="onContextMenuSelect"
+    @react="onContextMenuReact"
     @close="closeContextMenu"
+  />
+  <div v-if="dmTarget" class="dm-modal-backdrop" role="presentation" @click.self="closeDmDialog">
+    <div
+      class="dm-modal"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="$t('viewer.dmDialogTitle', { recipient: dmTarget.name })"
+    >
+      <div class="dm-modal-header">
+        <strong>{{ $t('viewer.dmDialogTitle', { recipient: dmTarget.name }) }}</strong>
+        <span class="dm-modal-uid">UID: {{ dmTarget.uid }}</span>
+      </div>
+      <div v-if="activeAccount && !activeAccount.online" class="dm-modal-offline" role="alert">
+        <span>{{ $t('viewer.accountOfflineWarning') }}</span>
+        <button type="button" class="dm-rescan-btn" @click="openRescanModal(activeAccount)">
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3" y="3" width="7" height="7" rx="1" />
+            <rect x="14" y="3" width="7" height="7" rx="1" />
+            <rect x="3" y="14" width="7" height="7" rx="1" />
+            <path d="M14 14h3v3h-3zM20 14v7M14 20h3M20 14h1" />
+          </svg>
+          <span>{{ $t('viewer.rescanAccount') }}</span>
+        </button>
+      </div>
+      <textarea
+        ref="dmTextareaRef"
+        v-model="dmText"
+        class="dm-modal-input"
+        rows="4"
+        maxlength="2000"
+        :disabled="dmSending"
+        :placeholder="$t('viewer.dmPlaceholder')"
+        @keydown.ctrl.enter.prevent="submitDmDialog"
+        @keydown.meta.enter.prevent="submitDmDialog"
+      ></textarea>
+      <div v-if="dmError" class="dm-modal-error">{{ dmError }}</div>
+      <div class="dm-modal-actions">
+        <button type="button" class="dm-modal-btn" :disabled="dmSending" @click="closeDmDialog">
+          {{ $t('common.cancel') }}
+        </button>
+        <button
+          type="button"
+          class="dm-modal-btn primary"
+          :disabled="dmSending || !dmText.trim()"
+          @click="submitDmDialog"
+        >
+          {{ dmSending ? $t('viewer.dmSending') : $t('viewer.dmSend') }}
+        </button>
+      </div>
+    </div>
+  </div>
+  <div
+    v-if="newDmModalOpen"
+    class="dm-modal-backdrop"
+    role="presentation"
+    @click.self="newDmModalOpen = false"
+  >
+    <form
+      class="dm-modal"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="$t('viewer.newDirectMessage')"
+      @submit.prevent="submitNewDmModal"
+    >
+      <div class="dm-modal-header">
+        <strong>{{ $t('viewer.newDirectMessage') }}</strong>
+      </div>
+      <input
+        ref="newDmInputRef"
+        v-model="newDmUidInput"
+        type="text"
+        inputmode="numeric"
+        class="dm-modal-input"
+        :placeholder="$t('viewer.newDmUidPlaceholder')"
+      />
+      <div v-if="newDmError" class="dm-modal-error">{{ newDmError }}</div>
+      <div class="dm-modal-actions">
+        <button type="button" class="dm-modal-btn" @click="newDmModalOpen = false">
+          {{ $t('common.cancel') }}
+        </button>
+        <button type="submit" class="dm-modal-btn primary" :disabled="!newDmUidInput.trim()">
+          {{ $t('viewer.newDmOpen') }}
+        </button>
+      </div>
+    </form>
+  </div>
+  <CommandPalette
+    :open="commandPaletteOpen"
+    :groups="groups"
+    :dm-contacts="dmContacts"
+    @close="commandPaletteOpen = false"
+    @select-group="selectGroup"
+    @select-dm="selectDmContact"
+    @open-new-dm="openNewDmModal"
+    @toggle-theme="cycleTheme"
+    @toggle-ai="onToggleAi"
   />
 
   <div v-if="mobileNav" class="drawer-backdrop" @click="closeOverlays"></div>
   <div v-if="errorMsg" class="error-banner">{{ $t('common.loadFailed', { error: errorMsg }) }}</div>
-  <div v-else class="app-shell" :class="{ 'rail-collapsed': accountRailCollapsed }">
+  <div
+    v-else
+    ref="appShellRef"
+    class="app-shell"
+    :class="{ 'rail-collapsed': accountRailCollapsed, 'col-resizing': columnResizing !== null }"
+    :style="{
+      '--account-rail-width': `${accountWidth}px`,
+      '--group-column-width': `${groupWidth}px`,
+    }"
+  >
     <div class="drawer-slot drawer-accounts" :class="{ 'drawer-open': mobileNav === 'accounts' }">
       <AccountRail
         :accounts="accounts"
@@ -1013,7 +1512,28 @@ function onToggleAi(): void {
         @select="selectAccount"
         @reorder="onReorderAccounts"
         @collapsed-change="accountRailCollapsed = $event"
+        @rescan="openRescanModal"
       />
+      <div
+        v-if="!accountRailCollapsed"
+        class="column-resize-handle"
+        :class="{ active: columnResizing === 'account' }"
+        role="separator"
+        tabindex="0"
+        aria-orientation="vertical"
+        :aria-label="$t('viewer.resizeAccountColumn')"
+        :aria-valuemin="accountMin"
+        :aria-valuemax="accountMax"
+        :aria-valuenow="accountWidth"
+        :title="$t('viewer.columnResizeHint')"
+        @pointerdown="startColumnResize('account', $event)"
+        @pointermove="moveColumnResize"
+        @pointerup="finishColumnResize"
+        @pointercancel="finishColumnResize"
+        @lostpointercapture="finishColumnResize"
+        @dblclick="resetColumnWidth('account')"
+        @keydown="resizeColumnWithKeyboard('account', $event)"
+      ></div>
     </div>
     <div class="workspace">
       <TopBar
@@ -1022,8 +1542,14 @@ function onToggleAi(): void {
         :meta="topbarMeta"
         :account-id="activeAccountId"
         :group-id="activeGroupId"
+        :avatar-url="activeConversationAvatarUrl"
         :ai-open="aiPanelExpanded"
         :live="liveUpdates"
+        :is-dm="activeMode === 'dm'"
+        :unread-count="activeMode === 'group' ? (activeGroup?.unreadCount ?? 0) : 0"
+        :mark-read-busy="
+          Boolean(activeGroup && markingGroupRead.has(`${activeGroup.accountId}:${activeGroup.groupId}`))
+        "
         @navigate="onNavigateSearch"
         @query-change="onSearchQueryChange"
         @query-submit="onSearchQuerySubmit"
@@ -1031,121 +1557,192 @@ function onToggleAi(): void {
         @jump-to-message-id="onJumpToMessageId"
         @toggle-nav="onToggleNav"
         @toggle-ai="onToggleAi"
+        @open-palette="commandPaletteOpen = true"
+        @mark-all-read="onMarkGroupAllRead()"
+        @refresh-dm="
+          activeAccountId &&
+          activeDmContact &&
+          loadDmThread(activeAccountId, activeDmContact.uid, { refresh: true })
+        "
       />
-      <div
-        ref="mainGridRef"
-        class="main-grid"
-        :class="{ 'ai-collapsed': aiPanelCollapsed, 'ai-resizing': aiResizing }"
-        :style="{ '--ai-panel-width': `${aiPanelWidth}px` }"
-      >
+      <div ref="mainGridRef" class="main-grid">
         <div class="drawer-slot drawer-groups" :class="{ 'drawer-open': mobileNav === 'groups' }">
           <GroupColumn
             :groups="groups"
             :active-group-id="activeGroupId"
+            :dm-contacts="dmContacts"
+            :dm-loading="dmContactsLoading"
+            :dm-error="dmContactsError"
+            :active-dm-uid="activeMode === 'dm' ? (activeDmContact?.uid ?? null) : null"
+            :account-id="activeAccountId"
+            :conversation-tab="conversationTab"
+            @update:conversation-tab="conversationTab = $event"
             @select="selectGroup"
             @reorder="onReorderGroups"
             @context-menu="onGroupContextMenu"
+            @mark-read="onMarkGroupAllRead"
+            @select-dm="selectDmContact"
+            @refresh-dms="activeAccountId && loadDmContacts(activeAccountId, true)"
+            @new-dm="openNewDmModal()"
           />
-        </div>
-        <div class="message-column">
-          <MessageList
-            ref="messageListRef"
-            :messages="displayedMessages"
-            :loading="initialLoading"
-            :browsing-context="browsingContext && !searchQuery"
-            :focus-message-id="focusMessageId"
-            :history-hint="historyHint"
-            :first-unread-id="
-              !searchQuery && activeGroup?.unreadCount ? activeGroup.firstUnreadMessageId : null
-            "
-            @read-visible="readPosition.observe"
-            @jump-unread="readPosition.jump"
-            @return-to-latest="onReturnToLatest"
-            :summary-busy="aiPanelRef?.busy"
-            @summarize-unread="onSummarizeUnread"
-            :selection-mode="selectionMode"
-            :selected-message-ids="selectedMessageIds"
-            @toggle-selection="toggleMessageSelection"
-            @load-older="onLoadOlder"
-            @load-newer="(!liveUpdates || browsingContext) && onLoadNewer()"
-            @anchor-click="onAnchorClick"
-            @context-menu="onMessageContextMenu"
-            @focus-consumed="onFocusConsumed"
-          >
-            <template v-if="selectionMode" #toolbar>
-              <div class="selection-toolbar" role="region" :aria-label="$t('viewer.multiSelectMessages')">
-                <span role="status">{{
-                  $t('viewer.selectedMessageCount', { count: selectedMessages.length })
-                }}</span>
-                <button type="button" @click="selectLoadedMessages">
-                  {{ $t('viewer.selectLoadedMessages') }}
-                </button>
-                <select v-model="exportFormat" :aria-label="$t('viewer.exportFormat')">
-                  <option value="csv">CSV</option>
-                  <option value="json">JSON</option>
-                </select>
-                <button type="button" :disabled="!selectedMessages.length" @click="exportSelectedMessages()">
-                  {{ $t('viewer.exportSelected') }}
-                </button>
-                <button type="button" @click="cancelSelection">{{ $t('viewer.cancelSelection') }}</button>
-              </div>
-            </template>
-          </MessageList>
-          <Composer
-            ref="composerRef"
-            :account-id="activeAccountId"
-            :group-id="activeGroupId"
-            :group-name="activeGroup?.name ?? ''"
-            :reply-to="replyToMessage"
-            @cancel-reply="replyToMessage = null"
-            @sent="onLoadNewer(true)"
-          />
-        </div>
-        <div class="ai-slot" :class="{ 'ai-open': aiPanelOpen, 'ai-collapsed': aiPanelCollapsed }">
           <div
-            v-if="!isNarrow && !aiPanelCollapsed"
-            class="ai-resize-handle"
+            class="column-resize-handle"
+            :class="{ active: columnResizing === 'group' }"
             role="separator"
             tabindex="0"
             aria-orientation="vertical"
-            aria-controls="viewer-ai-panel"
-            :aria-label="$t('viewer.aiResize')"
-            :aria-valuemin="aiMinWidth"
-            :aria-valuemax="aiMaxWidth"
-            :aria-valuenow="aiPanelWidth"
-            :title="$t('viewer.aiResizeHint')"
-            @pointerdown="startResize"
-            @pointermove="moveResize"
-            @pointerup="finishResize"
-            @pointercancel="finishResize"
-            @lostpointercapture="finishResize"
-            @dblclick="resetWidth"
-            @keydown="resizeWithKeyboard"
+            :aria-label="$t('viewer.resizeGroupColumn')"
+            :aria-valuemin="groupMin"
+            :aria-valuemax="groupMax"
+            :aria-valuenow="groupWidth"
+            :title="$t('viewer.columnResizeHint')"
+            @pointerdown="startColumnResize('group', $event)"
+            @pointermove="moveColumnResize"
+            @pointerup="finishColumnResize"
+            @pointercancel="finishColumnResize"
+            @lostpointercapture="finishColumnResize"
+            @dblclick="resetColumnWidth('group')"
+            @keydown="resizeColumnWithKeyboard('group', $event)"
           ></div>
-          <AiPanel
-            ref="aiPanelRef"
-            @mark-summary-read="markSummaryRead"
-            id="viewer-ai-panel"
+        </div>
+        <div class="message-column" :class="{ 'is-dm': activeMode === 'dm' }">
+          <DirectMessageThread
+            v-if="activeMode === 'dm' && activeAccountId && activeDmContact"
             :account-id="activeAccountId"
-            :group-id="activeGroupId"
-          >
-            <template #header-actions>
-              <button
-                type="button"
-                class="ai-panel-collapse"
-                :class="{ 'ai-sheet-close': isNarrow }"
-                :aria-label="isNarrow ? $t('common.close') : $t('viewer.aiCollapse')"
-                :title="isNarrow ? $t('common.close') : $t('viewer.aiCollapse')"
-                @click="onToggleAi"
-              >
-                {{ isNarrow ? '✕' : '⇥' }}
-              </button>
-            </template>
-          </AiPanel>
+            :contact="activeDmContact"
+            :messages="dmMessages"
+            :loading="dmMessagesLoading"
+            :error="dmMessagesError"
+            :next-max-id="dmNextMaxId"
+            :can-backfill="dmCanBackfill"
+            :self-uid="dmSelfUid || activeAccount?.uid || null"
+            :account-online="activeAccount?.online ?? true"
+            :search-query="dmSearchQuery"
+            @rescan="openRescanModal(activeAccount)"
+            @load-more="
+              (backfill) =>
+                activeAccountId &&
+                activeDmContact &&
+                loadDmThread(activeAccountId, activeDmContact.uid, { appendOlder: true, backfill })
+            "
+            @search="
+              (q) => {
+                dmSearchQuery = q;
+                if (activeAccountId && activeDmContact) {
+                  loadDmThread(activeAccountId, activeDmContact.uid, { q });
+                }
+              }
+            "
+            @sent="
+              () => {
+                if (activeAccountId && activeDmContact) {
+                  void loadDmThread(activeAccountId, activeDmContact.uid);
+                  void loadDmContacts(activeAccountId);
+                }
+              }
+            "
+          />
+          <template v-else>
+            <MessageList
+              ref="messageListRef"
+              :messages="displayedMessages"
+              :loading="initialLoading"
+              :browsing-context="browsingContext && !searchQuery"
+              :focus-message-id="focusMessageId"
+              :history-hint="historyHint"
+              :self-uid="activeAccount?.uid ?? null"
+              :first-unread-id="
+                !searchQuery && activeGroup?.unreadCount ? activeGroup.firstUnreadMessageId : null
+              "
+              @read-visible="readPosition.observe"
+              @jump-unread="readPosition.jump"
+              @return-to-latest="onReturnToLatest"
+              :summary-busy="aiPanelRef?.busy"
+              @summarize-unread="onSummarizeUnread"
+              :selection-mode="selectionMode"
+              :selected-message-ids="selectedMessageIds"
+              @toggle-selection="toggleMessageSelection"
+              @load-older="onLoadOlder"
+              @load-newer="(!liveUpdates || browsingContext) && onLoadNewer()"
+              @anchor-click="onAnchorClick"
+              @context-menu="onMessageContextMenu"
+              @quick-react="sendQuickReaction"
+              @reply="replyToTargetMessage"
+              @open-dm="openDmForMessageSender"
+              @focus-consumed="onFocusConsumed"
+            >
+              <template v-if="selectionMode" #toolbar>
+                <div class="selection-toolbar" role="region" :aria-label="$t('viewer.multiSelectMessages')">
+                  <span role="status">{{
+                    $t('viewer.selectedMessageCount', { count: selectedMessages.length })
+                  }}</span>
+                  <button type="button" @click="selectLoadedMessages">
+                    {{ $t('viewer.selectLoadedMessages') }}
+                  </button>
+                  <select v-model="exportFormat" :aria-label="$t('viewer.exportFormat')">
+                    <option value="csv">CSV</option>
+                    <option value="json">JSON</option>
+                  </select>
+                  <button
+                    type="button"
+                    :disabled="!selectedMessages.length"
+                    @click="exportSelectedMessages()"
+                  >
+                    {{ $t('viewer.exportSelected') }}
+                  </button>
+                  <button type="button" @click="cancelSelection">{{ $t('viewer.cancelSelection') }}</button>
+                </div>
+              </template>
+            </MessageList>
+            <Composer
+              ref="composerRef"
+              :account-id="activeAccountId"
+              :group-id="activeGroupId"
+              :group-name="activeGroup?.name ?? ''"
+              :reply-to="replyToMessage"
+              @cancel-reply="replyToMessage = null"
+              @sent="onLoadNewer(true)"
+            />
+          </template>
         </div>
       </div>
     </div>
   </div>
+  <div v-show="aiPanelOpen" class="ai-modal-backdrop" role="presentation" @click.self="aiPanelOpen = false">
+    <div
+      class="ai-slot"
+      :class="{ 'ai-open': aiPanelOpen }"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="$t('viewer.aiTitle')"
+    >
+      <AiPanel
+        ref="aiPanelRef"
+        @mark-summary-read="markSummaryRead"
+        id="viewer-ai-panel"
+        :account-id="activeAccountId"
+        :group-id="activeGroupId"
+      >
+        <template #header-actions>
+          <button
+            type="button"
+            class="ai-panel-collapse ai-sheet-close"
+            :aria-label="$t('common.close')"
+            :title="$t('common.close')"
+            @click="aiPanelOpen = false"
+          >
+            ✕
+          </button>
+        </template>
+      </AiPanel>
+    </div>
+  </div>
+  <AddAccountModal
+    :open="Boolean(rescanTarget)"
+    :target="rescanTarget"
+    @close="closeRescanModal"
+    @added="onRescanAdded"
+  />
 </template>
 
 <style scoped>
@@ -1316,11 +1913,17 @@ function onToggleAi(): void {
    edge, joined by hairlines, instead of floating as separate cards. */
 .app-shell {
   display: grid;
-  grid-template-columns: 264px minmax(0, 1fr);
+  grid-template-columns: var(--account-rail-width, 264px) minmax(0, 1fr);
   gap: 0;
   height: 100vh;
   padding: 0;
   transition: grid-template-columns 220ms ease;
+}
+
+.app-shell.col-resizing {
+  transition: none;
+  user-select: none;
+  cursor: col-resize;
 }
 
 .app-shell.rail-collapsed {
@@ -1338,8 +1941,7 @@ function onToggleAi(): void {
 
 .main-grid {
   display: grid;
-  --group-column-width: 248px;
-  grid-template-columns: var(--group-column-width) minmax(0, 1fr) var(--ai-panel-width, 360px);
+  grid-template-columns: var(--group-column-width, 248px) minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
 }
@@ -1352,56 +1954,82 @@ function onToggleAi(): void {
   min-height: 0;
 }
 
-/* Desktop: drawer slots are transparent passthroughs so their children fill
-   the grid tracks exactly as before. */
+.message-column.is-dm {
+  grid-template-rows: minmax(0, 1fr);
+}
+
 .drawer-slot {
-  display: contents;
-  min-width: 0;
-  min-height: 0;
-}
-
-.ai-slot {
-  display: flex;
   position: relative;
+  display: flex;
   min-width: 0;
   min-height: 0;
 }
 
-.ai-slot :deep(.ai-panel) {
+.drawer-slot > :first-child {
   flex: 1;
+  min-width: 0;
 }
 
-.ai-resize-handle {
+.column-resize-handle {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: -4px;
+  right: -4px;
   width: 9px;
-  z-index: 4;
+  z-index: 20;
   cursor: col-resize;
   touch-action: none;
 }
 
-.ai-resize-handle::after {
+.column-resize-handle::after {
   content: '';
   position: absolute;
   top: 0;
   bottom: 0;
   left: 3px;
   width: 3px;
+  border-radius: 999px;
+  transition: background-color 120ms ease;
 }
 
-.ai-resize-handle:hover::after,
-.ai-resize-handle:focus-visible::after,
-.ai-resizing .ai-resize-handle::after {
+.column-resize-handle:hover::after,
+.column-resize-handle:focus-visible::after,
+.column-resize-handle.active::after {
   background: var(--color-accent);
 }
-.ai-resize-handle:focus-visible {
-  outline: 1px solid var(--color-accent);
+
+.column-resize-handle:focus-visible {
+  outline: none;
 }
-.ai-resizing {
-  user-select: none;
-  cursor: col-resize;
+
+.ai-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10010;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgb(15 23 42 / 48%);
+  backdrop-filter: blur(4px);
+}
+
+.ai-slot {
+  display: flex;
+  position: relative;
+  width: min(760px, calc(100vw - 48px));
+  height: min(82vh, 760px);
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--color-line);
+  border-radius: 14px;
+  background: var(--color-panel);
+  box-shadow: 0 24px 64px rgb(0 0 0 / 28%);
+  overflow: hidden;
+}
+
+.ai-slot :deep(.ai-panel) {
+  flex: 1;
 }
 
 .ai-panel-collapse {
@@ -1422,24 +2050,12 @@ function onToggleAi(): void {
   color: var(--color-accent);
 }
 
-@media (min-width: 961px) {
-  .main-grid.ai-collapsed {
-    grid-template-columns: var(--group-column-width) minmax(0, 1fr) 0px;
-  }
-  .ai-slot.ai-collapsed {
-    display: none;
-  }
-}
-
-@media (max-width: 1180px) and (min-width: 961px) {
-  .main-grid {
-    --group-column-width: 190px;
-  }
-}
-
 /* Narrow windows: fixed height with internal scrolling, and the
    account rail / group list become off-canvas drawers behind a backdrop. */
 @media (max-width: 960px) {
+  .column-resize-handle {
+    display: none;
+  }
   .app-shell {
     grid-template-columns: minmax(0, 1fr);
     height: 100dvh;
@@ -1481,25 +2097,133 @@ function onToggleAi(): void {
     z-index: 39;
     background: rgb(0 0 0 / 45%);
   }
-  .ai-slot {
-    display: none;
+  .ai-modal-backdrop {
+    align-items: flex-end;
+    padding: 0;
   }
-  .ai-slot.ai-open {
-    display: flex;
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: min(68dvh, 560px);
-    z-index: 36;
-    background: var(--color-panel);
+  .ai-slot {
+    width: 100%;
+    height: min(80dvh, 620px);
     border-radius: 16px 16px 0 0;
     box-shadow: 0 -8px 40px rgb(0 0 0 / 30%);
     padding-bottom: env(safe-area-inset-bottom);
   }
-  .ai-slot.ai-open :deep(.ai-panel) {
+  .ai-slot :deep(.ai-panel) {
     height: 100%;
     min-height: 0;
   }
+}
+
+.dm-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10025;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgb(0 0 0 / 42%);
+}
+
+.dm-modal {
+  width: min(100%, 420px);
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-panel);
+  color: var(--color-ink);
+  box-shadow: var(--shadow-card);
+}
+
+.dm-modal-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dm-modal-uid {
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+.dm-modal-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 8px 10px;
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.dm-modal-error {
+  font-size: 12px;
+  color: var(--color-danger);
+}
+
+.dm-modal-offline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--color-warn) 35%, var(--color-line));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--color-warn) 10%, var(--color-surface));
+  color: var(--color-warn);
+  font-size: 12px;
+}
+
+.dm-modal-offline .dm-rescan-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border: 1px solid var(--color-accent);
+  border-radius: 6px;
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dm-modal-offline .dm-rescan-btn:hover {
+  background: var(--color-accent-h, var(--color-accent));
+  border-color: var(--color-accent-h, var(--color-accent));
+}
+
+.dm-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.dm-modal-btn {
+  padding: 6px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.dm-modal-btn.primary {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+  color: #fff;
+}
+
+.dm-modal-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 </style>

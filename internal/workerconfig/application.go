@@ -98,6 +98,12 @@ type SemanticSearchConfig struct {
 	SemanticWeight     float64 `json:"semanticWeight" yaml:"semanticWeight"`
 }
 
+// WeiboRateLimitConfig configures account-level Weibo REST pacing.
+type WeiboRateLimitConfig struct {
+	Burst      int `json:"burst" yaml:"burst"`
+	IntervalMS int `json:"intervalMs" yaml:"intervalMs"`
+}
+
 // Application is the shared configuration of the archive viewer and collector.
 // Load continues to implement the distinct file/env/LazyCat rules of the three existing workers.
 type Application struct {
@@ -118,6 +124,9 @@ type Application struct {
 	RealtimeConnectTimeoutMS float64              `json:"realtimeConnectTimeoutMs" yaml:"realtimeConnectTimeoutMs"`
 	HistoryScrollPages       float64              `json:"historyScrollPages" yaml:"historyScrollPages"`
 	QueryCount               int                  `json:"queryCount" yaml:"queryCount"`
+	GovernorMode             string               `json:"governorMode" yaml:"governorMode"`
+	WeiboRateLimit           WeiboRateLimitConfig `json:"weiboRateLimit" yaml:"weiboRateLimit"`
+	CatchupIntervalMSRange   [2]int               `json:"catchupIntervalMsRange" yaml:"catchupIntervalMsRange"`
 	RedisURL                 string               `json:"redisUrl,omitempty" yaml:"redisUrl"`
 	RedisChannel             string               `json:"redisChannel" yaml:"redisChannel"`
 	RedisConnectTimeoutMS    float64              `json:"redisConnectTimeoutMs" yaml:"redisConnectTimeoutMs"`
@@ -448,8 +457,36 @@ func decodeApplication(doc map[string]any, viewer bool) (Application, error) {
 		RealtimeConnectTimeoutMS: 30000,
 		HistoryScrollPages:       30,
 		QueryCount:               20,
+		GovernorMode:             "enforce",
+		WeiboRateLimit:           WeiboRateLimitConfig{Burst: 3, IntervalMS: 2000},
+		CatchupIntervalMSRange:   [2]int{3000, 8000},
 		RedisConnectTimeoutMS:    2000,
 		RegistrationEnabled:      true,
+	}
+	if mode, _ := doc["governorMode"].(string); mode == "observe" {
+		cfg.GovernorMode = "observe"
+	}
+	if rl, ok := doc["weiboRateLimit"].(map[string]any); ok {
+		if b, okB := jsvalue.Number(rl["burst"]); okB && !math.IsNaN(b) {
+			cfg.WeiboRateLimit.Burst = int(b)
+		}
+		if iv, okI := jsvalue.Number(rl["intervalMs"]); okI && !math.IsNaN(iv) {
+			cfg.WeiboRateLimit.IntervalMS = int(iv)
+		}
+	}
+	if cfg.WeiboRateLimit.Burst < 1 {
+		return cfg, fmt.Errorf("weiboRateLimit.burst must be >= 1, got %d", cfg.WeiboRateLimit.Burst)
+	}
+	if cfg.WeiboRateLimit.IntervalMS < 100 {
+		return cfg, fmt.Errorf("weiboRateLimit.intervalMs must be >= 100, got %d", cfg.WeiboRateLimit.IntervalMS)
+	}
+	if rng, ok := doc["catchupIntervalMsRange"].([]any); ok && len(rng) == 2 {
+		lo, ok0 := jsvalue.Number(rng[0])
+		hi, ok1 := jsvalue.Number(rng[1])
+		if !ok0 || !ok1 || math.IsNaN(lo) || math.IsNaN(hi) || lo < 0 || hi < lo {
+			return cfg, errors.New("catchupIntervalMsRange must be [min,max] with 0 <= min <= max")
+		}
+		cfg.CatchupIntervalMSRange = [2]int{int(lo), int(hi)}
 	}
 	// The released loader ignores non-string values for these optional fields.
 	cfg.Timezone, _ = doc["timezone"].(string)

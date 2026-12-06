@@ -1,37 +1,111 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { formatTime } from '../utils/format';
-import type { Group } from '../types';
+import { fallbackAvatar, formatTime } from '../utils/format';
+import { proxiedAvatarUrl } from '../utils/assets';
+import type { ConversationTab, DirectMessageContact, Group } from '../types';
 
-const props = defineProps<{ groups: Group[]; activeGroupId: string | null }>();
+const props = withDefaults(
+  defineProps<{
+    groups: Group[];
+    activeGroupId: string | null;
+    dmContacts?: DirectMessageContact[];
+    dmLoading?: boolean;
+    dmError?: string;
+    activeDmUid?: string | null;
+    accountId?: string | null;
+    conversationTab?: ConversationTab;
+  }>(),
+  {
+    dmContacts: () => [],
+    dmLoading: false,
+    dmError: '',
+    activeDmUid: null,
+    accountId: null,
+    conversationTab: 'all',
+  },
+);
+
 const emit = defineEmits<{
   (e: 'select', groupId: string): void;
   (e: 'reorder', groupIds: string[]): void;
   (e: 'context-menu', event: MouseEvent, group: Group): void;
+  (e: 'select-dm', contact: DirectMessageContact): void;
+  (e: 'refresh-dms'): void;
+  (e: 'new-dm'): void;
+  (e: 'mark-read', group: Group): void;
+  (e: 'update:conversationTab', tab: ConversationTab): void;
 }>();
 
 const draggedGroupId = ref<string | null>(null);
 const dropTarget = ref<{ groupId: string; position: 'before' | 'after' } | null>(null);
 const filterText = ref<string>('');
-const showFilter = computed<boolean>(() => props.groups.length >= 6);
+const dmFilter = ref<'all' | 'followed' | 'unfollowed'>('all');
+const failedGroupAvatars = ref<Set<string>>(new Set());
 const isFiltering = computed<boolean>(() => Boolean(filterText.value.trim()));
-const filteredGroups = computed<Group[]>(() => {
-  const q: string = filterText.value.trim().toLowerCase();
-  if (!q) return props.groups;
-  return props.groups.filter((g) => g.name.toLowerCase().includes(q) || g.groupId.toLowerCase().includes(q));
-});
 
 watch(
-  () => props.groups.length,
-  (len) => {
-    if (len < 6 && filterText.value) filterText.value = '';
+  () => props.groups,
+  () => {
+    failedGroupAvatars.value = new Set();
   },
 );
+
+function groupAvatarSrc(group: Group): string {
+  if (!group.avatarUrl || failedGroupAvatars.value.has(group.groupId)) return '';
+  return proxiedAvatarUrl(group.accountId || props.accountId || '', group.avatarUrl);
+}
+
+function onGroupAvatarError(groupId: string): void {
+  const next = new Set(failedGroupAvatars.value);
+  next.add(groupId);
+  failedGroupAvatars.value = next;
+}
+
+const unfollowedDmCount = computed<number>(
+  () => props.dmContacts.filter((dm) => Boolean(dm.isUnfollowed)).length,
+);
+const unfollowedUnreadCount = computed<number>(() =>
+  props.dmContacts.reduce((acc, dm) => acc + (dm.isUnfollowed ? dm.unreadCount : 0), 0),
+);
+
+const filteredGroups = computed<Group[]>(() => {
+  const q: string = filterText.value.trim().toLowerCase();
+  return props.groups.filter((g) => {
+    if (props.conversationTab === 'unread' && !(g.unreadCount && g.unreadCount > 0)) return false;
+    if (props.conversationTab === 'dms') return false;
+    if (!q) return true;
+    return g.name.toLowerCase().includes(q) || g.groupId.toLowerCase().includes(q);
+  });
+});
+
+const filteredDms = computed<DirectMessageContact[]>(() => {
+  const q: string = filterText.value.trim().toLowerCase();
+  return props.dmContacts.filter((dm) => {
+    if (props.conversationTab === 'unread' && !(dm.unreadCount > 0)) return false;
+    if (props.conversationTab === 'groups') return false;
+    if (dmFilter.value === 'followed' && dm.isUnfollowed) return false;
+    if (dmFilter.value === 'unfollowed' && !dm.isUnfollowed) return false;
+    if (!q) return true;
+    return (
+      dm.screenName.toLowerCase().includes(q) ||
+      dm.uid.toLowerCase().includes(q) ||
+      dm.lastMessage.toLowerCase().includes(q)
+    );
+  });
+});
+
+const showGroupsSection = computed<boolean>(() => props.conversationTab !== 'dms');
+const showDmsSection = computed<boolean>(() => props.conversationTab !== 'groups');
 
 function groupStatusKey(group: Group): string {
   if (group.active) return 'viewer.groupStatusActive';
   if (Number(group.tracked)) return 'viewer.groupStatusTracked';
   return 'viewer.groupStatusUntracked';
+}
+
+function groupBadgeLetter(name: string): string {
+  const trimmed = name.trim();
+  return trimmed ? Array.from(trimmed)[0].toUpperCase() : '#';
 }
 
 function onDragStart(event: DragEvent, groupId: string): void {
@@ -79,8 +153,48 @@ function onDragEnd(): void {
 
 <template>
   <div class="group-column">
-    <div class="panel-title">{{ $t('viewer.groups') }}</div>
-    <div v-if="showFilter" class="group-filter">
+    <div class="sidebar-header">
+      <span class="panel-title">{{ $t('viewer.conversations') }}</span>
+      <div class="sidebar-actions">
+        <button
+          v-if="showDmsSection && accountId"
+          type="button"
+          class="sidebar-icon-btn"
+          :title="$t('viewer.refreshDms')"
+          :aria-label="$t('viewer.refreshDms')"
+          @click="emit('refresh-dms')"
+        >
+          ↻
+        </button>
+        <button
+          v-if="accountId"
+          type="button"
+          class="sidebar-icon-btn"
+          :title="$t('viewer.newDirectMessage')"
+          :aria-label="$t('viewer.newDirectMessage')"
+          @click="emit('new-dm')"
+        >
+          ＋
+        </button>
+      </div>
+    </div>
+
+    <div class="conv-tabs" role="tablist" :aria-label="$t('viewer.conversations')">
+      <button
+        v-for="tab in ['all', 'groups', 'dms', 'unread'] as const"
+        :key="tab"
+        type="button"
+        role="tab"
+        class="conv-tab"
+        :class="{ active: conversationTab === tab }"
+        :aria-selected="conversationTab === tab"
+        @click="emit('update:conversationTab', tab)"
+      >
+        {{ $t(`viewer.tab_${tab}`) }}
+      </button>
+    </div>
+
+    <div class="group-filter">
       <input
         v-model="filterText"
         type="search"
@@ -90,60 +204,175 @@ function onDragEnd(): void {
         @keydown.esc="filterText = ''"
       />
     </div>
+
     <div class="group-list">
-      <div v-if="!groups.length" class="empty-state compact-empty">{{ $t('viewer.noSyncedGroups') }}</div>
-      <div v-else-if="!filteredGroups.length" class="empty-state compact-empty">
-        {{ $t('viewer.noMatchingGroups') }}
-      </div>
-      <div
-        v-for="group in filteredGroups"
-        :key="group.groupId"
-        class="group-row"
-        :class="{
-          dragging: draggedGroupId === group.groupId,
-          'drop-before': dropTarget?.groupId === group.groupId && dropTarget.position === 'before',
-          'drop-after': dropTarget?.groupId === group.groupId && dropTarget.position === 'after',
-          'no-drag': isFiltering,
-        }"
-        :draggable="!isFiltering"
-        @dragstart="!isFiltering && onDragStart($event, group.groupId)"
-        @dragover.prevent="!isFiltering && onDragOver($event, group.groupId)"
-        @drop.prevent="!isFiltering && onDrop(group.groupId)"
-        @dragend="onDragEnd"
-        @contextmenu.prevent="emit('context-menu', $event, group)"
-      >
-        <button
-          type="button"
-          class="group-button"
-          :class="{ active: group.groupId === activeGroupId }"
-          @click="emit('select', group.groupId)"
+      <template v-if="showGroupsSection">
+        <div v-if="conversationTab === 'all'" class="section-heading">
+          {{ $t('viewer.groups') }} ({{ filteredGroups.length }})
+        </div>
+        <div v-if="!groups.length" class="empty-state compact-empty">{{ $t('viewer.noSyncedGroups') }}</div>
+        <div v-else-if="!filteredGroups.length" class="empty-state compact-empty">
+          {{ $t('viewer.noMatchingGroups') }}
+        </div>
+        <div
+          v-for="group in filteredGroups"
+          :key="group.groupId"
+          class="group-row"
+          :class="{
+            dragging: draggedGroupId === group.groupId,
+            'drop-before': dropTarget?.groupId === group.groupId && dropTarget.position === 'before',
+            'drop-after': dropTarget?.groupId === group.groupId && dropTarget.position === 'after',
+            'no-drag': isFiltering,
+          }"
+          :draggable="!isFiltering"
+          @dragstart="!isFiltering && onDragStart($event, group.groupId)"
+          @dragover.prevent="!isFiltering && onDragOver($event, group.groupId)"
+          @drop.prevent="!isFiltering && onDrop(group.groupId)"
+          @dragend="onDragEnd"
+          @contextmenu.prevent="emit('context-menu', $event, group)"
         >
-          <span
-            class="tracked-mark"
-            :class="{ on: group.active }"
-            :title="$t(groupStatusKey(group))"
-            :aria-label="$t(groupStatusKey(group))"
-            >{{ group.active ? '●' : Number(group.tracked) ? '◌' : '○' }}</span
+          <button
+            type="button"
+            class="group-button"
+            :class="{ active: !activeDmUid && group.groupId === activeGroupId }"
+            @click="emit('select', group.groupId)"
           >
-          <span class="group-title">
-            <strong>{{ group.name }}</strong>
-            <span
-              v-if="group.unreadCount"
-              class="unread-count"
-              :aria-label="$t('viewer.unreadCount', { count: group.unreadCount })"
-              >{{ group.unreadCount }}</span
+            <span class="conv-badge" :class="{ active: group.active }">
+              <img
+                v-if="groupAvatarSrc(group)"
+                class="group-avatar"
+                :src="groupAvatarSrc(group)"
+                alt=""
+                @error="onGroupAvatarError(group.groupId)"
+              />
+              <template v-else>{{ groupBadgeLetter(group.name) }}</template>
+              <span
+                class="tracked-mark"
+                :class="{ on: group.active, tracked: Number(group.tracked) }"
+                :title="$t(groupStatusKey(group))"
+                :aria-label="$t(groupStatusKey(group))"
+              ></span>
+            </span>
+            <span class="conv-body">
+              <span class="group-title">
+                <strong>{{ group.name }}</strong>
+                <span
+                  v-if="group.unreadCount"
+                  class="unread-count"
+                  :aria-label="$t('viewer.unreadCount', { count: group.unreadCount })"
+                  >{{ group.unreadCount }}</span
+                >
+              </span>
+              <span class="muted">
+                {{
+                  $t('viewer.groupStats', {
+                    count: group.messageCount ?? 0,
+                    time: group.lastMessageTime ? formatTime(group.lastMessageTime) : $t('viewer.noMessages'),
+                  })
+                }}
+              </span>
+            </span>
+          </button>
+          <button
+            v-if="group.unreadCount"
+            type="button"
+            class="group-mark-read-btn"
+            :title="$t('viewer.markGroupRead')"
+            :aria-label="$t('viewer.markGroupReadTarget', { name: group.name })"
+            @click.stop="emit('mark-read', group)"
+          >
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
             >
-          </span>
-          <div class="muted">
-            {{
-              $t('viewer.groupStats', {
-                count: group.messageCount ?? 0,
-                time: group.lastMessageTime ? formatTime(group.lastMessageTime) : $t('viewer.noMessages'),
-              })
-            }}
-          </div>
-        </button>
-      </div>
+              <path d="M18 6 7 17l-5-5" />
+              <path d="m22 10-7.5 7.5L13 16" />
+            </svg>
+          </button>
+        </div>
+      </template>
+
+      <template v-if="showDmsSection">
+        <div class="section-heading">
+          <span>{{ $t('viewer.directMessages') }}</span>
+          <span v-if="dmLoading" class="section-meta">{{ $t('common.loading') }}</span>
+        </div>
+        <div
+          v-if="dmContacts.length"
+          class="dm-subfilters"
+          role="group"
+          :aria-label="$t('viewer.directMessages')"
+        >
+          <button
+            type="button"
+            class="dm-subfilter-btn"
+            :class="{ active: dmFilter === 'all' }"
+            @click="dmFilter = 'all'"
+          >
+            {{ $t('viewer.dmFilterAll') }}
+          </button>
+          <button
+            type="button"
+            class="dm-subfilter-btn"
+            :class="{ active: dmFilter === 'followed' }"
+            @click="dmFilter = 'followed'"
+          >
+            {{ $t('viewer.dmFilterFollowed') }}
+          </button>
+          <button
+            type="button"
+            class="dm-subfilter-btn"
+            :class="{ active: dmFilter === 'unfollowed' }"
+            @click="dmFilter = 'unfollowed'"
+          >
+            <span>{{ $t('viewer.dmFilterUnfollowed') }} ({{ unfollowedDmCount }})</span>
+            <span v-if="unfollowedUnreadCount > 0" class="dm-subfilter-dot">{{ unfollowedUnreadCount }}</span>
+          </button>
+        </div>
+        <div v-if="dmError" class="empty-state compact-empty">{{ dmError }}</div>
+        <div v-else-if="!dmLoading && !filteredDms.length" class="empty-state compact-empty">
+          {{ $t('viewer.noDirectMessages') }}
+        </div>
+        <div v-for="dm in filteredDms" :key="dm.uid" class="dm-row">
+          <button
+            type="button"
+            class="group-button dm-button"
+            :class="{ active: activeDmUid === dm.uid }"
+            @click="emit('select-dm', dm)"
+          >
+            <img
+              class="dm-avatar"
+              :src="
+                (accountId && dm.avatarUrl ? proxiedAvatarUrl(accountId, dm.avatarUrl) : '') ||
+                fallbackAvatar(dm.screenName)
+              "
+              :alt="dm.screenName"
+            />
+            <span class="conv-body">
+              <span class="group-title">
+                <span class="dm-name-wrap">
+                  <strong>{{ dm.screenName }}</strong>
+                  <span v-if="dm.isUnfollowed" class="dm-unfollowed-badge">{{
+                    $t('viewer.dmUnfollowedTag')
+                  }}</span>
+                </span>
+                <span v-if="dm.unreadCount" class="unread-count">{{ dm.unreadCount }}</span>
+              </span>
+              <span class="dm-preview">
+                <span class="dm-snippet">{{ dm.lastMessage || `UID ${dm.uid}` }}</span>
+                <span v-if="dm.lastMessageTime" class="dm-time">{{ formatTime(dm.lastMessageTime) }}</span>
+              </span>
+            </span>
+          </button>
+        </div>
+      </template>
     </div>
   </div>
 </template>
@@ -152,27 +381,90 @@ function onDragEnd(): void {
 .group-column {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   min-height: 0;
-  padding: 14px 0 0;
+  padding: 12px 0 6px;
   border-right: 1px solid var(--color-line);
   background: var(--color-wash);
   overflow: hidden;
 }
 
-.panel-title {
-  font-family: var(--font-family-mono);
-  font-size: 10px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.16em;
-  color: var(--color-muted);
-  padding: 0 16px 4px;
+.sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px 0 14px;
   flex-shrink: 0;
 }
 
+.panel-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--color-muted);
+}
+
+.sidebar-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.sidebar-icon-btn {
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.sidebar-icon-btn:hover {
+  color: var(--color-ink);
+  border-color: var(--color-muted);
+}
+
+.conv-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+  margin: 0 10px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--color-surface-subtle);
+  flex-shrink: 0;
+}
+
+.conv-tab {
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-muted);
+  padding: 4px 2px;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.conv-tab.active {
+  background: var(--color-panel);
+  color: var(--color-ink);
+  font-weight: 600;
+  box-shadow: var(--shadow-card);
+}
+
 .group-filter {
-  padding: 0 12px 4px;
+  padding: 0 10px;
   flex-shrink: 0;
 }
 
@@ -180,10 +472,10 @@ function onDragEnd(): void {
   width: 100%;
   min-width: 0;
   border: 1px solid var(--color-line);
-  border-radius: 6px;
-  background: var(--color-surface);
+  border-radius: 8px;
+  background: var(--color-panel);
   color: var(--color-ink);
-  padding: 5px 8px;
+  padding: 6px 10px;
   font-size: 12px;
   outline: none;
   transition:
@@ -193,41 +485,57 @@ function onDragEnd(): void {
 
 .group-filter-input:focus {
   border-color: var(--color-accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 12%, transparent);
+  box-shadow: 0 0 0 2px var(--color-accent-soft);
+}
+
+.group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 8px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 6px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-muted);
+}
+
+.section-meta {
+  font-weight: 400;
+}
+
+.group-row,
+.dm-row {
+  position: relative;
+  display: block;
+}
+
+.group-row {
+  cursor: grab;
 }
 
 .group-row.no-drag {
   cursor: default;
 }
 
-.group-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  overflow-y: auto;
-  flex: 1;
-}
-
-/* Hairline-separated rows; the active row is marked with a cinnabar inset bar
-   and lifts to the panel color — no rounded pills. */
-.group-row {
-  position: relative;
-  display: block;
-  border-top: 1px solid color-mix(in srgb, var(--color-line) 62%, transparent);
-  cursor: grab;
-}
-
 .group-row.dragging {
   cursor: grabbing;
-  opacity: 0.52;
+  opacity: 0.5;
 }
 
 .group-row.drop-before::before,
 .group-row.drop-after::after {
   content: '';
   position: absolute;
-  left: 10px;
-  right: 8px;
+  left: 6px;
+  right: 6px;
   z-index: 2;
   height: 2px;
   border-radius: 999px;
@@ -243,11 +551,15 @@ function onDragEnd(): void {
 }
 
 .group-button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   width: 100%;
   border: 0;
-  border-radius: 0;
+  border-radius: 9px;
   background: transparent;
-  padding: 10px 10px 11px 16px;
+  color: var(--color-ink);
+  padding: 8px 9px;
   text-align: left;
   cursor: pointer;
   font-size: 13px;
@@ -256,64 +568,245 @@ function onDragEnd(): void {
     box-shadow 140ms ease;
 }
 
-.group-button strong {
-  display: block;
-  font-weight: 600;
-  margin-bottom: 1px;
-}
-
 .group-button:hover:not(.active) {
   background: color-mix(in srgb, var(--color-ink) 5%, transparent);
 }
+
 .group-button.active {
   background: var(--color-panel);
-  box-shadow: inset 3px 0 0 var(--color-accent);
+  box-shadow:
+    var(--shadow-card),
+    inset 3px 0 0 var(--color-accent);
+}
+
+.conv-badge {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--color-surface-subtle);
+  color: var(--color-ink);
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.group-button.active .conv-badge {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.group-avatar {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+  display: block;
+}
+
+.tracked-mark {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--color-muted);
+  border: 2px solid var(--color-wash);
+  opacity: 0.45;
+}
+
+.tracked-mark.tracked {
+  opacity: 0.85;
+}
+
+.tracked-mark.on {
+  background: var(--color-ok);
+  opacity: 1;
+}
+
+.dm-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--color-surface-subtle);
+  flex-shrink: 0;
+}
+
+.conv-body {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: grid;
+  gap: 2px;
 }
 
 .group-title {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   min-width: 0;
   gap: 6px;
 }
+
 .group-title strong {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
 }
+
 .unread-count {
   flex-shrink: 0;
-  display: inline-block;
-  padding: 1px 6px;
-  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
   background: var(--color-accent);
-  color: white;
+  color: var(--color-accent-ink);
   font-size: 11px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
-.tracked-mark {
-  float: right;
-  font-size: 10px;
-  color: var(--color-muted);
-  opacity: 0.8;
+.group-mark-read-btn {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  background: var(--color-panel);
+  color: var(--color-accent);
+  box-shadow: var(--shadow-card);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 120ms ease,
+    background 120ms ease,
+    border-color 120ms ease;
 }
 
-.tracked-mark.on {
-  color: var(--color-ok);
+.group-row:hover .group-mark-read-btn,
+.group-row:focus-within .group-mark-read-btn {
   opacity: 1;
+  pointer-events: auto;
 }
 
-.muted {
+.group-mark-read-btn:hover {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+}
+
+.muted,
+.dm-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--color-muted);
+  font-size: 11.5px;
+}
+
+.dm-snippet {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dm-time {
+  flex-shrink: 0;
+  font-size: 10.5px;
+}
+
+.dm-subfilters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 10px 6px;
+}
+
+.dm-subfilter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: var(--color-surface);
   color: var(--color-muted);
   font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dm-subfilter-btn:hover {
+  color: var(--color-ink);
+  border-color: var(--color-muted);
+}
+
+.dm-subfilter-btn.active {
+  background: var(--color-accent-soft);
+  border-color: color-mix(in srgb, var(--color-accent) 45%, var(--color-line));
+  color: var(--color-accent);
+  font-weight: 600;
+}
+
+.dm-subfilter-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.dm-name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.dm-unfollowed-badge {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border: 1px solid color-mix(in srgb, var(--color-warn) 45%, var(--color-line));
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-warn) 12%, transparent);
+  color: var(--color-warn);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
 }
 
 .empty-state {
   display: grid;
-  min-height: 80px;
+  min-height: 64px;
   place-items: center;
+  padding: 8px;
+  text-align: center;
   color: var(--color-muted);
-  font-size: 13px;
+  font-size: 12px;
 }
 </style>

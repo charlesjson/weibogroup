@@ -2,7 +2,6 @@ package viewer
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 
@@ -14,6 +13,9 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"weibogroup/internal/models"
 )
 
 // Read-only compatibility with files written by 8362f3f. New intents live in PG.
@@ -70,19 +72,36 @@ var pendingProfile = apiError{503, "PROFILE_RECOVERY_PENDING", "Profile recovery
 // Only pre-0089 markers use an XID. Record a committed legacy deletion
 // before removing its marker, so a later bare retry cannot delete a replacement.
 func (s *Server) settleLegacyRemoval(ctx context.Context, root *os.Root, m removal) error {
-	var status sql.NullString
-	err := s.db.QueryRowContext(ctx, `select pg_xact_status($1::xid8) from pg_database where datname=current_database() and oid=$2`, m.XID, m.DatabaseOID).Scan(&status)
+	var status *string
+	err := s.gdb(ctx).Table("pg_database").
+		Where("datname = current_database() AND oid = ?", m.DatabaseOID).
+		Select("pg_xact_status(?::xid8)", m.XID).
+		Scan(&status).Error
 	if err != nil {
 		return err
 	}
-	switch purgeOutcome(status.String) {
+	outcome := uncertain
+	if status != nil {
+		outcome = purgeOutcome(*status)
+	}
+	switch outcome {
 	case committed:
-		_, err = s.db.ExecContext(ctx, `insert into viewer_account_purges(operation_id,owner_user_id,account_id,profile_dir,stamp,result,settled)
-                    values($1,$2,$3,$4,$5,'{"ok":true,"profileRemoved":true}',true) on conflict do nothing`, m.ID, m.Owner, m.Account, filepath.Join(root.Name(), m.Path), m.Stamp)
+		rec := models.ViewerAccountPurge{
+			OperationID: m.ID,
+			OwnerUserID: m.Owner,
+			AccountID:   m.Account,
+			ProfileDir:  filepath.Join(root.Name(), m.Path),
+			Stamp:       m.Stamp,
+			Result:      json.RawMessage(`{"ok":true,"profileRemoved":true}`),
+			Settled:     true,
+		}
+		err = s.gdb(ctx).Clauses(clause.OnConflict{DoNothing: true}).
+			Select("OperationID", "OwnerUserID", "AccountID", "ProfileDir", "Stamp", "Result", "Settled").
+			Create(&rec).Error
 		if err != nil {
 			return err
 		}
-		return transaction(ctx, s.db, func(tx *sql.Tx) error {
+		return s.txGorm(ctx, func(tx *gorm.DB) error {
 			if _, err := root.Lstat(m.hidden()); err == nil {
 				if err = discardStaged(ctx, tx, root, m.hidden()); err != nil {
 					return err
@@ -99,14 +118,24 @@ func (s *Server) settleLegacyRemoval(ctx context.Context, root *os.Root, m remov
 	default:
 		return pendingProfile
 	}
-	return transaction(ctx, s.db, func(tx *sql.Tx) error {
-		var owner, profile, version, initial string
-		err := tx.QueryRowContext(ctx, "select a.owner_user_id,a.profile_dir,a.xmin::text,i.initial_xmin from accounts a join viewer_account_instances i using(account_id) where account_id=$1 for update of a", m.Account).Scan(&owner, &profile, &version, &initial)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	return s.txGorm(ctx, func(tx *gorm.DB) error {
+		var row struct {
+			OwnerUserID string `gorm:"column:owner_user_id"`
+			ProfileDir  string `gorm:"column:profile_dir"`
+			RowVersion  string `gorm:"column:row_version"`
+			Initial     string `gorm:"column:initial_xmin"`
+		}
+		err := tx.Table("accounts AS a").
+			Joins("JOIN viewer_account_instances AS i ON i.account_id = a.account_id").
+			Where("a.account_id = ?", m.Account).
+			Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "a"}}).
+			Select("a.owner_user_id, a.profile_dir, a.xmin::text AS row_version, i.initial_xmin").
+			Take(&row).Error
+		if err != nil && !isNotFound(err) {
 			return err
 		}
 		target := filepath.Join(root.Name(), m.Path)
-		if _, err := tx.ExecContext(ctx, "select pg_advisory_xact_lock(hashtext($1))", "weibogroup:profile:"+target); err != nil {
+		if err := advisoryXactLock(tx, "weibogroup:profile:"+target); err != nil {
 			return err
 		}
 		if _, err := root.Lstat(m.hidden()); errors.Is(err, os.ErrNotExist) {
@@ -114,11 +143,11 @@ func (s *Server) settleLegacyRemoval(ctx context.Context, root *os.Root, m remov
 		} else if err != nil {
 			return err
 		}
-		live, err := filepath.Abs(profile)
+		live, err := filepath.Abs(row.ProfileDir)
 		if err != nil {
 			return err
 		}
-		if owner != m.Owner || (version != m.RowVersion && initial != m.RowVersion) || live != target {
+		if row.OwnerUserID != m.Owner || (row.RowVersion != m.RowVersion && row.Initial != m.RowVersion) || live != target {
 			return pendingProfile
 		}
 		if _, err := root.Lstat(m.Path); !errors.Is(err, os.ErrNotExist) {

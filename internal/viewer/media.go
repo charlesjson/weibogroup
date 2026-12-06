@@ -5,20 +5,21 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/singleflight"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"io"
 	"log"
 	"net/http"
 	"net/url"
-	"os"
 	"os/exec"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
+	"weibogroup/internal/models"
+	"weibogroup/internal/weiboclient"
 	"weibogroup/internal/workerconfig"
 )
 
@@ -35,6 +36,7 @@ type mediaProxy struct {
 	cache                      *redis.Client
 	lease                      *sql.DB
 	leaseConn                  *sql.Conn
+	leaseOrm                   *gorm.DB
 	generationKey, generation  string
 	cacheTimeout               time.Duration
 	emojiFlight                singleflight.Group
@@ -48,10 +50,10 @@ type mediaProxy struct {
 }
 
 func newMediaProxy() *mediaProxy {
-	return &mediaProxy{client: &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, fetchSlots: make(chan struct{}, 10), transcodeSlots: make(chan struct{}, 2), transcodeTimeout: 30 * time.Second, ffmpeg: "ffmpeg", videoSlots: make(chan struct{}, 4)}
+	return &mediaProxy{client: &http.Client{Transport: weiboclient.NewWeiboHTTPTransport(), Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, fetchSlots: make(chan struct{}, 10), transcodeSlots: make(chan struct{}, 2), transcodeTimeout: 30 * time.Second, ffmpeg: "ffmpeg", videoSlots: make(chan struct{}, 4)}
 }
 func allowedMediaHost(host string) bool {
-	return host == "upload.api.weibo.com" || strings.HasSuffix(host, ".sinaimg.cn") || strings.HasSuffix(host, ".weibo.com") || host == "video.weibocdn.com" || strings.HasSuffix(host, ".video.weibocdn.com")
+	return host == "upload.api.weibo.com" || strings.HasSuffix(host, ".sinaimg.cn") || strings.HasSuffix(host, ".sinajs.cn") || strings.HasSuffix(host, ".weibo.com") || host == "video.weibocdn.com" || strings.HasSuffix(host, ".video.weibocdn.com")
 }
 func mediaURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
@@ -74,56 +76,42 @@ func mediaURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-type savedCookie struct {
-	Name, Value, Domain, Path string
-	Expires                   float64
-	Secure                    bool
-	PartitionKey              any
-}
-
 func mediaCookies(raw string, u *url.URL) string {
-	var cookies []savedCookie
-	if json.Unmarshal([]byte(raw), &cookies) != nil {
-		return ""
-	}
-	sort.SliceStable(cookies, func(i, j int) bool { return len(cookies[i].Path) > len(cookies[j].Path) })
-	parts := []string{}
-	for _, c := range cookies {
-		if c.PartitionKey != nil || c.Name == "" || c.Domain == "" || c.Expires > 0 && c.Expires < float64(time.Now().Unix()) || c.Secure && u.Scheme != "https" {
-			continue
-		}
-		domain := strings.TrimPrefix(c.Domain, ".")
-		if u.Hostname() != domain && !(strings.HasPrefix(c.Domain, ".") && strings.HasSuffix(u.Hostname(), "."+domain)) {
-			continue
-		}
-		path := c.Path
-		if path == "" {
-			path = "/"
-		}
-		if u.Path != path && !strings.HasPrefix(u.Path, strings.TrimSuffix(path, "/")+"/") {
-			continue
-		}
-		parts = append(parts, c.Name+"="+c.Value)
-	}
-	return strings.Join(parts, "; ")
+	return weiboclient.CookieHeaderFromJSON(raw, u)
 }
 func mediaUserAgent() string {
-	if ua := os.Getenv("WEIBO_BROWSER_USER_AGENT"); ua != "" {
-		return ua
-	}
-	return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+	return weiboclient.BrowserUserAgent()
 }
+func detectedImageContentType(ct string, body []byte) (string, bool) {
+	lower := strings.ToLower(strings.TrimSpace(strings.Split(ct, ";")[0]))
+	if lower == "image/jpg" {
+		return "image/jpeg", true
+	}
+	if strings.HasPrefix(lower, "image/") {
+		return lower, true
+	}
+	if lower == "" || lower == "application/octet-stream" {
+		if kind := imageType(body); kind != "" {
+			return kind, true
+		}
+	}
+	return "", false
+}
+
 func cacheKey(raw, account string) string {
 	u, err := url.Parse(raw)
-	if err == nil && strings.HasSuffix(u.Hostname(), ".sinaimg.cn") {
+	if err == nil && (strings.HasSuffix(u.Hostname(), ".sinaimg.cn") || strings.HasSuffix(u.Hostname(), ".sinajs.cn")) {
 		return account + ":" + u.Scheme + "://" + u.Hostname() + u.EscapedPath()
 	}
 	return account + ":" + raw
 }
 func (s *Server) proxyMedia(r *request) (any, error) {
 	var cookies string
-	err := s.db.QueryRowContext(r.Context(), `select coalesce(cookies_json,'') from accounts where owner_user_id=$1 and account_id=$2`, r.owner, r.q.Get("accountId")).Scan(&cookies)
-	if errors.Is(err, sql.ErrNoRows) {
+	err := s.gdb(r.Context()).Model(&models.Account{}).
+		Where("owner_user_id = ? AND account_id = ?", r.owner, r.q.Get("accountId")).
+		Select("COALESCE(cookies_json, '')").
+		Take(&cookies).Error
+	if isNotFound(err) {
 		return nil, accountMissing
 	}
 	if err != nil {
@@ -141,26 +129,28 @@ func (s *Server) proxyMedia(r *request) (any, error) {
 	if wantsMP3 && !amrExtension.MatchString(u.Path) && !amrExtension.MatchString(u.Query().Get("fid")) && !amrExtension.MatchString(r.q.Get("filename")) {
 		return nil, apiError{400, "ASSET_TRANSCODE_NOT_ALLOWED", "Only AMR audio may be transcoded"}
 	}
-	permanent := r.q.Get("avatar") == "1" && (strings.HasSuffix(u.Hostname(), ".sinaimg.cn") || strings.HasSuffix(u.Hostname(), ".weibo.com"))
-	cacheable := !wantsMP3 && (strings.HasSuffix(u.Hostname(), ".sinaimg.cn") || u.Hostname() == "upload.api.weibo.com" && strings.Contains(u.Path, "/mss/msget") || permanent)
+	canLookupCache := !wantsMP3 && r.Header.Get("Range") == ""
 	key := cacheKey(r.q.Get("url"), r.q.Get("accountId"))
-	if cacheable && !r.q.Has("refresh") {
-		var ct string
-		var data []byte
-		var expiry sql.NullInt64
-		err := s.db.QueryRowContext(r.Context(), "select content_type,data,expires_at from proxy_cache where cache_key=$1 and (expires_at is null or expires_at>"+epoch+")", key).Scan(&ct, &data, &expiry)
+	if canLookupCache && !r.q.Has("refresh") {
+		var cached models.ProxyCache
+		err := s.gdb(r.Context()).
+			Select("content_type, data, expires_at").
+			Where("cache_key = ? AND (expires_at IS NULL OR expires_at > ?)", key, time.Now().Unix()).
+			Take(&cached).Error
 		if err == nil {
-			if len(data) > maxBytes {
+			if len(cached.Data) > maxBytes {
 				return nil, apiError{413, "ASSET_TOO_LARGE", "Asset exceeds export size limit"}
 			}
-			if permanent && expiry.Valid {
-				if err := s.storeMedia(r.Context(), key, ct, data, nil); err != nil {
-					return nil, err
+			if cached.ExpiresAt != nil {
+				if imgCT, isImg := detectedImageContentType(cached.ContentType, cached.Data); isImg {
+					if err := s.storeMedia(r.Context(), key, imgCT, cached.Data, nil); err != nil {
+						return nil, err
+					}
 				}
 			}
-			return mediaDownload(r, mediaReply{200, map[string]string{"content-type": ct, "cache-control": "private, max-age=3600"}, data}), nil
+			return mediaDownload(r, mediaReply{200, map[string]string{"content-type": cached.ContentType, "cache-control": "private, max-age=3600"}, cached.Data}), nil
 		}
-		if !errors.Is(err, sql.ErrNoRows) {
+		if !isNotFound(err) {
 			return nil, err
 		}
 	}
@@ -229,13 +219,12 @@ func (s *Server) proxyMedia(r *request) (any, error) {
 		}
 		return mediaReply{200, map[string]string{"content-type": "audio/mpeg", "cache-control": "no-store"}, data}, nil
 	}
-	image := strings.HasPrefix(ct, "image/")
-	if cacheable && image && !partial {
-		var expiry any = time.Now().Unix() + 7*86400
-		if permanent {
-			expiry = nil
+	imgCT, isImage := detectedImageContentType(ct, upstream.body)
+	if !wantsMP3 && isImage && !partial && len(upstream.body) > 0 {
+		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(ct)), "image/") {
+			upstream.headers["content-type"] = imgCT
 		}
-		if err = s.storeMedia(r.Context(), key, ct, upstream.body, expiry); err != nil {
+		if err = s.storeMedia(r.Context(), key, imgCT, upstream.body, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -244,7 +233,7 @@ func (s *Server) proxyMedia(r *request) (any, error) {
 		upstream.status = 206
 	}
 	upstream.headers["cache-control"] = "no-store"
-	if image && !r.q.Has("refresh") {
+	if isImage && !r.q.Has("refresh") {
 		upstream.headers["cache-control"] = "private, max-age=3600"
 	}
 	upstream.headers["accept-ranges"] = "bytes"
@@ -409,7 +398,10 @@ func (m *mediaProxy) transcode(parent context.Context, input []byte) ([]byte, er
 	return out.Bytes(), nil
 }
 
-func (m *mediaProxy) startPruning(db *sql.DB) {
+func (m *mediaProxy) startPruning(orm *gorm.DB) {
+	if orm == nil {
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m.stopPrune = cancel
 	m.pruneDone = make(chan struct{})
@@ -418,7 +410,7 @@ func (m *mediaProxy) startPruning(db *sql.DB) {
 		tick := time.NewTicker(24 * time.Hour)
 		defer tick.Stop()
 		for {
-			_, err := db.ExecContext(ctx, "delete from proxy_cache where expires_at<="+epoch)
+			err := orm.WithContext(ctx).Where("expires_at <= ?", time.Now().Unix()).Delete(&models.ProxyCache{}).Error
 			if err != nil && ctx.Err() == nil {
 				log.Printf("media cache pruning failed: %T", err)
 			}
@@ -504,21 +496,21 @@ func (s *Server) storeMedia(ctx context.Context, key, ct string, data []byte, ex
 			return apiError{503, "ASSET_CACHE_UNAVAILABLE", "Media writer lease is unavailable"}
 		}
 	}
-	var savedExpiry sql.NullInt64
+	var savedExpiry *int64
 	var token string
 	cacheKeys := []string{"proxy_cache:" + key, "proxy_cache_fence:" + key, s.media.generationKey}
 	cacheError := apiError{503, "ASSET_CACHE_UNAVAILABLE", "Shared media cache is unavailable"}
 	// The lock also covers first insertion. Do not hold a DB transaction while
 	// publishing: a timed-out Redis command can still arrive after the next writer.
-	err := transaction(ctx, s.db, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `select pg_advisory_xact_lock_shared(`+mediaGenerationLock+`)`); err != nil {
+	err := s.txGorm(ctx, func(tx *gorm.DB) error {
+		if err := models.AdvisoryXactLockShared(tx, mediaGenerationLock); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 739031))`, key); err != nil {
+		if err := models.AdvisoryXactLockHashExt(tx, key, 739031); err != nil {
 			return err
 		}
 		if s.media.cache != nil {
-			if err := tx.QueryRowContext(ctx, `select pg_current_xact_id()::text`).Scan(&token); err != nil {
+			if err := tx.Table("(SELECT 1) AS _").Select("pg_current_xact_id()::text").Scan(&token).Error; err != nil {
 				return err
 			}
 			token = s.media.generation + "|" + token
@@ -529,7 +521,34 @@ func (s *Server) storeMedia(ctx context.Context, key, ct string, data []byte, ex
 				return cacheError
 			}
 		}
-		return tx.QueryRowContext(ctx, `insert into proxy_cache(cache_key,content_type,data,expires_at) values($1,$2,$3,$4) on conflict(cache_key) do update set content_type=excluded.content_type,data=excluded.data,expires_at=case when proxy_cache.expires_at is null then null else excluded.expires_at end returning expires_at`, key, ct, data, expiry).Scan(&savedExpiry)
+		var expPtr *int64
+		if expiry != nil {
+			switch e := expiry.(type) {
+			case int64:
+				expPtr = &e
+			case int:
+				v := int64(e)
+				expPtr = &v
+			}
+		}
+		rec := models.ProxyCache{
+			CacheKey:    key,
+			ContentType: ct,
+			Data:        data,
+			ExpiresAt:   expPtr,
+		}
+		if err := tx.Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "cache_key"}},
+			DoUpdates: clause.Assignments(map[string]any{
+				"content_type": gorm.Expr("excluded.content_type"),
+				"data":         gorm.Expr("excluded.data"),
+				"expires_at":   gorm.Expr("CASE WHEN proxy_cache.expires_at IS NULL THEN NULL ELSE excluded.expires_at END"),
+			}),
+		}).Create(&rec).Error; err != nil {
+			return err
+		}
+		savedExpiry = rec.ExpiresAt
+		return nil
 	})
 	if err != nil {
 		return err
@@ -537,7 +556,7 @@ func (s *Server) storeMedia(ctx context.Context, key, ct string, data []byte, ex
 	if s.media.cache != nil {
 		deadline, cancel := context.WithTimeout(ctx, s.media.cacheTimeout)
 		defer cancel()
-		payload := jsonBytes(object{"ct": ct, "d": base64.StdEncoding.EncodeToString(data), "p": !savedExpiry.Valid})
+		payload := jsonBytes(object{"ct": ct, "d": base64.StdEncoding.EncodeToString(data), "p": savedExpiry == nil})
 		// A superseded publication is a successful no-op. Invalidation's monotonic
 		// comparison also fences commands that arrive late after a timeout/rollback.
 		if err := s.media.cache.Eval(deadline, publishMediaCache, cacheKeys, token, payload, s.media.generation).Err(); err != nil {

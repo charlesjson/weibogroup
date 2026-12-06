@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
 	"weibogroup/internal/workerconfig"
 )
 
@@ -68,6 +69,15 @@ func newStubAdminDB(t *testing.T, isAdmin bool) *sql.DB {
 	db := sql.OpenDB(stubSQLConnector{allow: isAdmin})
 	t.Cleanup(func() { _ = db.Close() })
 	return db
+}
+
+func newStubAdminORM(t *testing.T, isAdmin bool) *gorm.DB {
+	t.Helper()
+	orm, err := workerconfig.OpenGorm(newStubAdminDB(t, isAdmin))
+	if err != nil {
+		t.Fatalf("OpenGorm stub: %v", err)
+	}
+	return orm
 }
 
 func TestMaskAPIKeyURLValidationAndPublicPayload(t *testing.T) {
@@ -174,7 +184,7 @@ func TestLLMModelsAndProtocolsHTTPHandlers(t *testing.T) {
 	defer close(stopSlow)
 
 	// Non-admin must receive 403 ADMINISTRATOR_REQUIRED.
-	nonAdminSrv := &Server{db: newStubAdminDB(t, false)}
+	nonAdminSrv := &Server{orm: newStubAdminORM(t, false)}
 	_, err := nonAdminSrv.listLLMModels(&request{Request: httptest.NewRequest("POST", "/api/admin/llm-settings/models", nil), owner: "u1"})
 	var ae apiError
 	if !errors.As(err, &ae) || ae.status != 403 || ae.code != "ADMINISTRATOR_REQUIRED" {
@@ -182,7 +192,7 @@ func TestLLMModelsAndProtocolsHTTPHandlers(t *testing.T) {
 	}
 
 	s := &Server{
-		db: newStubAdminDB(t, true),
+		orm: newStubAdminORM(t, true),
 		cfg: workerconfig.Application{
 			LLM: workerconfig.LLMConfig{RequestTimeoutMS: 200, MaxResponseBytes: 1 << 20},
 		},
@@ -225,7 +235,7 @@ func TestLLMModelsAndProtocolsHTTPHandlers(t *testing.T) {
 
 	// 3. Timeout returns 504 LLM_PROVIDER_TIMEOUT.
 	sTimeout := &Server{
-		db: newStubAdminDB(t, true),
+		orm: newStubAdminORM(t, true),
 		cfg: workerconfig.Application{
 			LLM: workerconfig.LLMConfig{RequestTimeoutMS: 40, MaxResponseBytes: 1 << 20},
 		},

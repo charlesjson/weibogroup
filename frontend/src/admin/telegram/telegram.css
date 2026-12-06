@@ -852,6 +852,17 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr));
   gap: 12px;
+  max-height: 540px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+@media (max-width: 960px) {
+  .tg-config .entity-card-grid {
+    max-height: none;
+    overflow: visible;
+    padding-right: 0;
+  }
 }
 
 .tg-config .route-row.entity-card {

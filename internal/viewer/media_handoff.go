@@ -2,7 +2,7 @@ package viewer
 
 import (
 	"context"
-	"database/sql/driver"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,14 +12,30 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
+	"weibogroup/internal/models"
 	"weibogroup/internal/workerconfig"
 )
 
 const mediaGenerationLock = `hashtextextended(current_database()||':'||current_schema()||':viewer-media-generation',739032)`
 
-func mediaScope(ctx context.Context, db queryer) (string, error) {
+func openLeaseGorm(conn gorm.ConnPool) (*gorm.DB, error) {
+	return gorm.Open(postgres.New(postgres.Config{
+		Conn:                 conn,
+		PreferSimpleProtocol: true,
+	}), &gorm.Config{
+		DisableAutomaticPing:   true,
+		SkipDefaultTransaction: true,
+		Logger:                 logger.Default.LogMode(logger.Silent),
+	})
+}
+
+func mediaScope(ctx context.Context, orm *gorm.DB) (string, error) {
 	var scope string
-	err := db.QueryRowContext(ctx, `select current_database()||':'||current_schema()`).Scan(&scope)
+	err := orm.WithContext(ctx).Table("(SELECT 1) AS _").Select("current_database()||':'||current_schema()").Scan(&scope).Error
 	return "proxy_cache_generation:" + digest(scope), err
 }
 
@@ -86,7 +102,11 @@ func (m *mediaProxy) joinGeneration(cfg workerconfig.Application) error {
 	}
 	db.SetMaxOpenConns(1)
 	m.lease = db
-	m.generationKey, err = mediaScope(ctx, db)
+	poolOrm, err := workerconfig.OpenGorm(db)
+	if err != nil {
+		return err
+	}
+	m.generationKey, err = mediaScope(ctx, poolOrm)
 	if err != nil {
 		return err
 	}
@@ -94,12 +114,17 @@ func (m *mediaProxy) joinGeneration(cfg workerconfig.Application) error {
 	if err != nil {
 		return err
 	}
+	leaseOrm, err := openLeaseGorm(m.leaseConn)
+	if err != nil {
+		return err
+	}
+	m.leaseOrm = leaseOrm
 	// Serialize cohort initialization separately from the generation lease.
 	// Peers wait for a native initializer; a real retirement still owns the
 	// exclusive generation lease and is rejected once the initializer clears.
 	for {
 		var initializing bool
-		if err = m.leaseConn.QueryRowContext(ctx, `select pg_try_advisory_lock(hashtextextended(current_database()||':'||current_schema()||':viewer-media-initializer',739033))`).Scan(&initializing); err != nil {
+		if err = leaseOrm.WithContext(ctx).Table("(SELECT 1) AS _").Select("pg_try_advisory_lock(hashtextextended(current_database()||':'||current_schema()||':viewer-media-initializer',739033))").Scan(&initializing).Error; err != nil {
 			return err
 		}
 		if initializing {
@@ -114,14 +139,15 @@ func (m *mediaProxy) joinGeneration(cfg workerconfig.Application) error {
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		_, _ = m.leaseConn.ExecContext(cleanup, `select pg_advisory_unlock(hashtextextended(current_database()||':'||current_schema()||':viewer-media-initializer',739033))`)
+		var ignored sql.NullString
+		_ = leaseOrm.WithContext(cleanup).Table("(SELECT 1) AS _").Select("pg_advisory_unlock(hashtextextended(current_database()||':'||current_schema()||':viewer-media-initializer',739033))").Scan(&ignored).Error
 	}()
 	var first, shared bool
-	if err = m.leaseConn.QueryRowContext(ctx, `select pg_try_advisory_lock(`+mediaGenerationLock+`)`).Scan(&first); err != nil {
+	if err = leaseOrm.WithContext(ctx).Table("(SELECT 1) AS _").Select("pg_try_advisory_lock(" + mediaGenerationLock + ")").Scan(&first).Error; err != nil {
 		return err
 	}
 	if !first {
-		if err = m.leaseConn.QueryRowContext(ctx, `select pg_try_advisory_lock_shared(`+mediaGenerationLock+`)`).Scan(&shared); err != nil || !shared {
+		if err = leaseOrm.WithContext(ctx).Table("(SELECT 1) AS _").Select("pg_try_advisory_lock_shared(" + mediaGenerationLock + ")").Scan(&shared).Error; err != nil || !shared {
 			return errors.New("media handoff is in progress")
 		}
 	}
@@ -147,10 +173,11 @@ func (m *mediaProxy) joinGeneration(cfg workerconfig.Application) error {
 		return errors.New("media generation cannot be opened")
 	}
 	if first {
-		if _, err = m.leaseConn.ExecContext(ctx, `select pg_advisory_lock_shared(`+mediaGenerationLock+`)`); err != nil {
+		var ignored sql.NullString
+		if err = leaseOrm.WithContext(ctx).Table("(SELECT 1) AS _").Select("pg_advisory_lock_shared(" + mediaGenerationLock + ")").Scan(&ignored).Error; err != nil {
 			return err
 		}
-		if _, err = m.leaseConn.ExecContext(ctx, `select pg_advisory_unlock(`+mediaGenerationLock+`)`); err != nil {
+		if err = leaseOrm.WithContext(ctx).Table("(SELECT 1) AS _").Select("pg_advisory_unlock(" + mediaGenerationLock + ")").Scan(&ignored).Error; err != nil {
 			return err
 		}
 	}
@@ -180,7 +207,11 @@ func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkO
 		return err
 	}
 	defer m.cache.Close()
-	key, err := mediaScope(control, db)
+	poolOrm, err := workerconfig.OpenGorm(db)
+	if err != nil {
+		return err
+	}
+	key, err := mediaScope(control, poolOrm)
 	if err != nil {
 		return errors.New("media handoff database scope unavailable")
 	}
@@ -200,42 +231,41 @@ func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkO
 		return err
 	}
 	defer lease.Close()
-	if err = checkApprovedPG(control, lease); err != nil {
+	leaseOrm, err := openLeaseGorm(lease)
+	if err != nil {
 		return err
 	}
-	key, err = mediaScope(control, lease)
+	if err = checkApprovedPG(control, leaseOrm); err != nil {
+		return err
+	}
+	key, err = mediaScope(control, leaseOrm)
 	if err != nil {
 		return err
 	}
 	var acquired bool
-	if err = lease.QueryRowContext(control, `select pg_try_advisory_lock(`+mediaGenerationLock+`)`).Scan(&acquired); err != nil || !acquired {
+	if err = leaseOrm.WithContext(control).Table("(SELECT 1) AS _").Select("pg_try_advisory_lock(" + mediaGenerationLock + ")").Scan(&acquired).Error; err != nil || !acquired {
 		return errors.New("media writers are still active; legacy refresh must remain closed")
 	}
-	// PG-only producers (e.g. collector avatar prefetch) do not own the Go
-	// media lease. Freeze their writes during each attempt as well.
-	// Bound BEGIN itself, without imposing that deadline on the lifetime of
-	// the whole paged transaction. Always clean up an unknown BEGIN result.
+	stopWireControl()
+	begin, cancelBegin := context.WithTimeout(ctx, 10*time.Second)
+	stopBegin := watch(begin)
+	tx := leaseOrm.WithContext(begin).Begin()
+	stopBegin()
+	cancelBegin()
+	if tx.Error != nil {
+		return errors.New("media archive BEGIN did not complete within its step deadline")
+	}
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		stopWire := watch(cleanup)
 		defer stopWire()
 		defer cancel()
-		if _, err := lease.ExecContext(cleanup, "ROLLBACK"); err != nil {
-			_ = lease.Raw(func(any) error { return driver.ErrBadConn })
-		}
+		_ = tx.WithContext(cleanup).Rollback().Error
 	}()
-	stopWireControl()
-	begin, cancelBegin := context.WithTimeout(ctx, 10*time.Second)
-	stopBegin := watch(begin)
-	_, err = lease.ExecContext(begin, "BEGIN")
-	stopBegin()
-	cancelBegin()
-	if err != nil {
-		return errors.New("media archive BEGIN did not complete within its step deadline")
-	}
 	lockStep, cancelLock := context.WithTimeout(ctx, 10*time.Second)
 	stopLock := watch(lockStep)
-	_, err = lease.ExecContext(lockStep, `lock table proxy_cache in share mode`)
+	var lockDummy []models.ProxyCache
+	err = tx.WithContext(lockStep).Model(&models.ProxyCache{}).Clauses(clause.Locking{Strength: "SHARE"}).Limit(1).Find(&lockDummy).Error
 	stopLock()
 	cancelLock()
 	if err != nil {
@@ -275,7 +305,12 @@ func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkO
 	for !state.Complete {
 		step, cancel = context.WithTimeout(ctx, 10*time.Second)
 		stopWire := watch(step)
-		rows, err := lease.QueryContext(step, `select cache_key from proxy_cache where ($1::text is null or cache_key>$1) order by cache_key limit 128`, state.Cursor)
+		var cacheKeys []string
+		q := tx.WithContext(step).Model(&models.ProxyCache{})
+		if state.Cursor != nil {
+			q = q.Where("cache_key > ?", *state.Cursor)
+		}
+		err = q.Order("cache_key").Limit(128).Pluck("cache_key", &cacheKeys).Error
 		if err != nil {
 			stopWire()
 			cancel()
@@ -285,11 +320,7 @@ func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkO
 		last := ""
 		count := 0
 		size := 0
-		for rows.Next() {
-			var cacheKey string
-			if err = rows.Scan(&cacheKey); err != nil {
-				break
-			}
+		for _, cacheKey := range cacheKeys {
 			keys = append(keys, "proxy_cache_fence:"+cacheKey, "proxy_cache:"+cacheKey)
 			last = cacheKey
 			count++
@@ -297,15 +328,6 @@ func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkO
 			if size >= 256*1024 {
 				break
 			}
-		}
-		if err == nil {
-			err = rows.Err()
-		}
-		rows.Close()
-		if err != nil {
-			stopWire()
-			cancel()
-			return errors.New("media retirement page unreadable")
 		}
 		next := state
 		script := sealMediaBatch
@@ -358,7 +380,11 @@ func (s *Server) SetLegacyMediaGuard(cfg workerconfig.Application) error {
 		return err
 	}
 	m.lease.SetMaxOpenConns(1)
-	m.generationKey, err = mediaScope(ctx, m.lease)
+	poolOrm, err := workerconfig.OpenGorm(m.lease)
+	if err != nil {
+		return err
+	}
+	m.generationKey, err = mediaScope(ctx, poolOrm)
 	if err != nil {
 		return err
 	}
@@ -366,8 +392,13 @@ func (s *Server) SetLegacyMediaGuard(cfg workerconfig.Application) error {
 	if err != nil {
 		return err
 	}
+	leaseOrm, err := openLeaseGorm(m.leaseConn)
+	if err != nil {
+		return err
+	}
+	m.leaseOrm = leaseOrm
 	var acquired bool
-	if err = m.leaseConn.QueryRowContext(ctx, `select pg_try_advisory_lock(`+mediaGenerationLock+`)`).Scan(&acquired); err != nil || !acquired {
+	if err = leaseOrm.WithContext(ctx).Table("(SELECT 1) AS _").Select("pg_try_advisory_lock(" + mediaGenerationLock + ")").Scan(&acquired).Error; err != nil || !acquired {
 		return errors.New("active media writers prevent legacy entry")
 	}
 	m.generation, err = m.cache.Get(ctx, m.generationKey).Result()
@@ -413,9 +444,9 @@ func (s *Server) guardLegacyMedia(w http.ResponseWriter, r *http.Request) bool {
 		}
 	}
 	if err == nil && r.URL.Path == "/api/ui/assets/proxy" {
-		var owned bool
-		err = s.db.QueryRowContext(ctx, `select exists(select 1 from accounts where account_id=$1 and owner_user_id=$2)`, req.q.Get("accountId"), req.owner).Scan(&owned)
-		if err == nil && !owned {
+		var count int64
+		err = s.gdb(ctx).Model(&models.Account{}).Where("account_id = ? AND owner_user_id = ?", req.q.Get("accountId"), req.owner).Limit(1).Count(&count).Error
+		if err == nil && count == 0 {
 			err = accountMissing
 		}
 		if err == nil {

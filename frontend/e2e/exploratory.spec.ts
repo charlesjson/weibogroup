@@ -60,10 +60,10 @@ async function monkey(page: Page, url: string, seed: number, steps: number): Pro
 
   const next: () => number = random(seed);
   for (let step: number = 0; step < steps; step += 1) {
-    // A modal <dialog> makes the rest of the page inert; only controls inside
-    // it are reachable — mirror that, like a real user would.
-    const openDialog: Locator = page.locator('dialog[open]');
-    const scope: Locator = (await openDialog.count()) > 0 ? openDialog : page.locator('body');
+    // A modal <dialog> or ARIA modal dialog makes the rest of the page inert;
+    // only controls inside it are reachable — mirror that, like a real user would.
+    const openDialog: Locator = page.locator('dialog[open], [role="dialog"][aria-modal="true"]:visible');
+    const scope: Locator = (await openDialog.count()) > 0 ? openDialog.last() : page.locator('body');
     const controls: Locator = scope.locator(
       'button:visible, select:visible, input:visible, textarea:visible',
     );

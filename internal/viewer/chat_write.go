@@ -6,13 +6,13 @@ import (
 	"crypto/md5"
 	"crypto/tls"
 	"crypto/x509"
-	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"mime"
 	"mime/multipart"
@@ -25,42 +25,64 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
+	"weibogroup/internal/weiboclient"
 	"weibogroup/src/weibo/certs"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"weibogroup/internal/models"
 )
+
+var chatWriteTransport = weiboclient.NewWeiboHTTPTransport()
 
 func (s *Server) registerChatWrites() {
 	for _, prefix := range []string{"/api/ui", "/api/v1"} {
-		for _, suffix := range []string{"", "/image", "/video", "/{messageId}/recall"} {
+		for _, suffix := range []string{"", "/image", "/video", "/{messageId}/recall", "/{messageId}/attitude"} {
 			s.route("chat-write", "POST", prefix+"/accounts/{accountId}/groups/{groupId}/messages"+suffix, s.chatWrite)
+		}
+		for _, suffix := range []string{"", "/image"} {
+			s.route("chat-write", "POST", prefix+"/accounts/{accountId}/direct-messages"+suffix, s.chatWrite)
 		}
 	}
 }
 
 var requestKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
-var chatWritePath = regexp.MustCompile(`^/api/(ui|v1)/accounts/([^/]+)/groups/([^/]+)/messages(?:(/image|/video)|/([^/]+)/recall)?$`)
+var chatGroupWritePath = regexp.MustCompile(`^/api/(ui|v1)/accounts/([^/]+)/groups/([^/]+)/messages(?:(/image|/video)|/([^/]+)/(recall|attitude))?$`)
+var chatDMWritePath = regexp.MustCompile(`^/api/(ui|v1)/accounts/([^/]+)/direct-messages(/image)?$`)
 
 // Inspect the final forwarded route. Released TS cannot accept a new keyed
 // write, but switching writers must not discard an already committed result.
 func (s *Server) guardSendReceipt(w http.ResponseWriter, r *http.Request) bool {
 	key := r.Header.Get("Idempotency-Key")
-	match := chatWritePath.FindStringSubmatch(r.URL.Path)
-	if r.Method != "POST" || key == "" || match == nil {
+	if r.Method != "POST" || key == "" {
 		return false
 	}
-	if s.db == nil {
+	var path string
+	var groupMatch = chatGroupWritePath.FindStringSubmatch(r.URL.Path)
+	var dmMatch = chatDMWritePath.FindStringSubmatch(r.URL.Path)
+	if groupMatch == nil && dmMatch == nil {
+		return false
+	}
+	if s.orm == nil {
 		send(w, 503, object{"code": "SEND_RECEIPT_UNAVAILABLE", "error": "Cannot check saved send receipt"})
 		return true
 	}
 	req := &request{Request: r, routeMethod: "POST", q: viewerQuery(r.URL), w: w, receiptOnly: true}
-	req.SetPathValue("accountId", match[2])
-	req.SetPathValue("groupId", match[3])
-	req.SetPathValue("messageId", match[5])
-	path := "/api/v1/accounts/:accountId/groups/:groupId/messages" + match[4]
-	if match[5] != "" {
-		path += "/:messageId/recall"
+	if groupMatch != nil {
+		req.SetPathValue("accountId", groupMatch[2])
+		req.SetPathValue("groupId", groupMatch[3])
+		req.SetPathValue("messageId", groupMatch[5])
+		path = "/api/v1/accounts/:accountId/groups/:groupId/messages" + groupMatch[4]
+		if groupMatch[5] != "" {
+			path += "/:messageId/" + groupMatch[6]
+		}
+	} else {
+		req.SetPathValue("accountId", dmMatch[2])
+		path = "/api/v1/accounts/:accountId/direct-messages" + dmMatch[3]
 	}
 	id, err := s.authorize(req)
 	if err == nil {
@@ -107,35 +129,82 @@ type chatUpload struct {
 	width, height, duration float64
 }
 
+func decodeChatImage(raw, fileName string) (*chatUpload, error) {
+	encoded, _, _ := strings.Cut(raw, "=")
+	encoded = regexp.MustCompile(`[^A-Za-z0-9+/_-]`).ReplaceAllString(encoded, "")
+	encoded = strings.NewReplacer("-", "+", "_", "/").Replace(encoded)
+	if len(encoded)%4 == 1 {
+		encoded = encoded[:len(encoded)-1]
+	}
+	data, err := base64.RawStdEncoding.DecodeString(encoded)
+	if err != nil || len(data) == 0 {
+		return nil, apiError{400, "INVALID_IMAGE", "Image payload is empty or not valid base64"}
+	}
+	if len(data) > 25*1024*1024 {
+		return nil, apiError{413, "IMAGE_TOO_LARGE", "Image exceeds the 26214400 byte limit"}
+	}
+	return &chatUpload{data: data, name: fileName}, nil
+}
+
 func (s *Server) chatWrite(r *request) (any, error) {
 	a, g := r.PathValue("accountId"), r.PathValue("groupId")
 	var err error
 	operation := "text"
+	isDM := false
+	dmUID := ""
+	attitude := ""
+	attitudeType := 1
 	var attachment *chatUpload
-	if strings.HasSuffix(r.URL.Path, "/image") {
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/direct-messages"):
+		operation = "dm-text"
+		isDM = true
+		dmUID = txt(r.body["uid"])
+	case strings.HasSuffix(r.URL.Path, "/direct-messages/image"):
+		operation = "dm-image"
+		isDM = true
+		dmUID = txt(r.body["uid"])
+		attachment, err = decodeChatImage(txt(r.body["image"]), txt(r.body["fileName"]))
+		if err != nil {
+			return nil, err
+		}
+	case strings.HasSuffix(r.URL.Path, "/image"):
 		operation = "image"
-		encoded, _, _ := strings.Cut(txt(r.body["image"]), "=")
-		encoded = regexp.MustCompile(`[^A-Za-z0-9+/_-]`).ReplaceAllString(encoded, "")
-		encoded = strings.NewReplacer("-", "+", "_", "/").Replace(encoded)
-		if len(encoded)%4 == 1 {
-			encoded = encoded[:len(encoded)-1]
+		attachment, err = decodeChatImage(txt(r.body["image"]), txt(r.body["fileName"]))
+		if err != nil {
+			return nil, err
 		}
-		data, e := base64.RawStdEncoding.DecodeString(encoded)
-		if e != nil || len(data) == 0 {
-			return nil, apiError{400, "INVALID_IMAGE", "Image payload is empty or not valid base64"}
-		}
-		if len(data) > 25*1024*1024 {
-			return nil, apiError{413, "IMAGE_TOO_LARGE", "Image exceeds the 26214400 byte limit"}
-		}
-		attachment = &chatUpload{data: data, name: txt(r.body["fileName"])}
-	} else if strings.HasSuffix(r.URL.Path, "/video") {
+	case strings.HasSuffix(r.URL.Path, "/video"):
 		operation = "video"
 		attachment, err = readChatVideo(r)
 		if err != nil {
 			return nil, err
 		}
-	} else if r.PathValue("messageId") != "" {
+	case strings.HasSuffix(r.URL.Path, "/attitude"):
+		operation = "attitude"
+		attitude = txt(r.body["attitude"])
+		if strings.TrimSpace(attitude) == "" || utf8.RuneCountInString(attitude) > 32 || strings.ContainsAny(attitude, "[]\r\n") {
+			return nil, invalid("body/attitude must be a non-empty emoji name without brackets")
+		}
+		if rawType, ok := r.body["type"]; ok && rawType != nil {
+			switch n := rawType.(type) {
+			case float64:
+				attitudeType = int(n)
+			case int:
+				attitudeType = n
+			default:
+				return nil, invalid("body/type must be 1 or 2")
+			}
+			if attitudeType != 1 && attitudeType != 2 {
+				return nil, invalid("body/type must be 1 or 2")
+			}
+		}
+	case r.PathValue("messageId") != "":
 		operation = "recall"
+	}
+	receiptGroup := g
+	if isDM {
+		receiptGroup = "dm:" + dmUID
 	}
 	key := r.Header.Get("Idempotency-Key")
 	if key == "" {
@@ -144,7 +213,7 @@ func (s *Server) chatWrite(r *request) (any, error) {
 	if !requestKeyPattern.MatchString(key) {
 		return nil, invalid("Idempotency-Key must contain 1 to 128 letters, digits, underscores or hyphens")
 	}
-	hashInput := []any{a, g, operation, r.body, r.PathValue("messageId")}
+	hashInput := []any{a, receiptGroup, operation, r.body, r.PathValue("messageId")}
 	if attachment != nil {
 		hashInput = append(hashInput, attachment.name, digest(string(attachment.data)), attachment.width, attachment.height, attachment.duration)
 	}
@@ -153,34 +222,57 @@ func (s *Server) chatWrite(r *request) (any, error) {
 	if result, handled, err := s.replaySend(r, key, hash); handled || err != nil {
 		return result, err
 	}
-	var cookies, workerKey string
-	var archived bool
-	err = s.db.QueryRowContext(r.Context(), `select coalesce(cookies_json,''),archived_at is not null,coalesce(nullif(config_id,''),account_id) from accounts where owner_user_id=$1 and account_id=$2`, r.owner, a).Scan(&cookies, &archived, &workerKey)
-	if errors.Is(err, sql.ErrNoRows) {
+	var acctRow struct {
+		Cookies   string `gorm:"column:cookies"`
+		UID       string `gorm:"column:uid"`
+		Archived  bool   `gorm:"column:archived"`
+		WorkerKey string `gorm:"column:worker_key"`
+	}
+	err = s.gdb(r.Context()).Model(&models.Account{}).
+		Where("owner_user_id = ? AND account_id = ?", r.owner, a).
+		Select("COALESCE(cookies_json, '') AS cookies, COALESCE(uid, '') AS uid, archived_at IS NOT NULL AS archived, COALESCE(NULLIF(config_id, ''), account_id) AS worker_key").
+		Take(&acctRow).Error
+	if isNotFound(err) {
 		return nil, accountMissing
 	}
 	if err != nil {
 		return nil, err
 	}
+	cookies, archived, workerKey := acctRow.Cookies, acctRow.Archived, acctRow.WorkerKey
 	if r.receiptOnly {
 		r.w.Header().Set("X-Send-State", "not-accepted")
 		return nil, apiError{503, "LEGACY_KEYED_SEND_UNAVAILABLE", "This retry was not accepted by the legacy writer; retain the original key and result until verified"}
 	}
 	if archived {
-		return nil, errors.New("account is archived")
+		return nil, apiError{400, "ACCOUNT_ARCHIVED", "Account is archived"}
 	}
-	hosts := []string{"https://api.weibo.com/webim/groupchat/send_message.json"}
-	if operation != "recall" {
-		hosts = append(hosts, "https://web.im.weibo.com/im/handshake")
-	}
-	if operation == "recall" {
+	var hosts []string
+	switch operation {
+	case "recall":
 		hosts = []string{"https://api.weibo.com/webim/groupchat/recall.json"}
-	}
-	if operation == "image" {
-		hosts = append(hosts, "https://api.weibo.com/webim/fileplatform/init.json", "https://api.weibo.com/webim/uploadx.json")
-	}
-	if operation == "video" {
-		hosts = append(hosts, "https://api.weibo.com/webim/2/multimedia/init.json")
+	case "attitude":
+		hosts = []string{"https://api.weibo.com/webim/groupchat/attitude.json"}
+	case "dm-text":
+		hosts = []string{"https://api.weibo.com/webim/2/direct_messages/new.json"}
+	case "dm-image":
+		hosts = []string{
+			"https://api.weibo.com/webim/2/direct_messages/new.json",
+			"https://api.weibo.com/webim/fileplatform/init.json",
+			"https://api.weibo.com/webim/uploadx.json",
+		}
+	case "image":
+		hosts = []string{
+			"https://api.weibo.com/webim/groupchat/send_message.json",
+			"https://api.weibo.com/webim/fileplatform/init.json",
+			"https://api.weibo.com/webim/uploadx.json",
+		}
+	case "video":
+		hosts = []string{
+			"https://api.weibo.com/webim/groupchat/send_message.json",
+			"https://api.weibo.com/webim/2/multimedia/init.json",
+		}
+	default:
+		hosts = []string{"https://api.weibo.com/webim/groupchat/send_message.json"}
 	}
 	for _, host := range hosts {
 		u, _ := url.Parse(host)
@@ -191,74 +283,163 @@ func (s *Server) chatWrite(r *request) (any, error) {
 
 	// Admission is durable before any provider call. An in-progress receipt is
 	// never replayed, including after a crash or a lost result commit.
-	var inserted string
-	err = s.db.QueryRowContext(r.Context(), `insert into viewer_send_receipts(owner_user_id,request_key,account_id,group_id,request_hash,operation,state,created_at,updated_at) values($1,$2,$3,$4,$5,$6,'accepted',`+epoch+`,`+epoch+`) on conflict(owner_user_id,request_key) do update set state='accepted',result=null,status_code=null,updated_at=`+epoch+` where viewer_send_receipts.state='not-sent' and viewer_send_receipts.request_hash=excluded.request_hash returning request_key`, r.owner, key, a, g, hash, operation).Scan(&inserted)
+	now := time.Now().Unix()
+	receipt := models.ViewerSendReceipt{
+		OwnerUserID: r.owner,
+		RequestKey:  key,
+		AccountID:   a,
+		GroupID:     receiptGroup,
+		RequestHash: hash,
+		Operation:   operation,
+		State:       "accepted",
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	admitRes := s.gdb(r.Context()).Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "owner_user_id"}, {Name: "request_key"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			"state":       "accepted",
+			"result":      nil,
+			"status_code": nil,
+			"updated_at":  now,
+		}),
+		Where: clause.Where{Exprs: []clause.Expression{
+			clause.Expr{SQL: "viewer_send_receipts.state = 'not-sent' AND viewer_send_receipts.request_hash = excluded.request_hash"},
+		}},
+	}).Create(&receipt)
 	r.w.Header().Set("Idempotency-Key", key)
-	if errors.Is(err, sql.ErrNoRows) {
+	if admitRes.Error != nil {
+		return nil, admitRes.Error
+	}
+	if admitRes.RowsAffected == 0 {
 		result, _, err := s.replaySend(r, key, hash)
 		return result, err
 	}
-	if err != nil {
-		return nil, err
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	provider := &chatProvider{db: s.db, workerKey: workerKey, cookies: cookies, client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
-	var event object
-	event, err = provider.perform(ctx, a, g, operation, txt(r.body["content"]), r.PathValue("messageId"), attachment)
-	result := object{"ok": true, "event": event}
+	provider := &chatProvider{orm: s.orm, workerKey: workerKey, cookies: cookies, client: &http.Client{Transport: chatWriteTransport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	var result object
+	switch operation {
+	case "attitude":
+		var event object
+		event, err = provider.performAttitude(ctx, a, g, r.PathValue("messageId"), attitude, attitudeType)
+		result = object{"ok": true, "attitude": attitude, "type": attitudeType, "event": event}
+	case "dm-text", "dm-image":
+		var dmMid, dmFID string
+		dmMid, dmFID, err = provider.performDirectMessage(ctx, dmUID, txt(r.body["content"]), attachment)
+		result = object{"ok": true, "uid": dmUID, "mid": dmMid, "fid": dmFID}
+	default:
+		var event object
+		event, err = provider.perform(ctx, a, g, operation, txt(r.body["content"]), r.PathValue("messageId"), attachment)
+		result = object{"ok": true, "event": event}
+	}
 	state, status := "succeeded", 200
 	if err != nil {
+		slog.Warn("chat write failed", "accountId", a, "operation", operation, "err", err)
 		state, status = "unknown", 500
 		result = object{"code": "INTERNAL_ERROR", "error": "Internal server error"}
 		r.w.Header().Set("X-Send-State", "unknown")
+		var pe *providerError
 		if !provider.attempted {
 			state = "not-sent"
 			result = object{"code": "SEND_NOT_SENT", "error": "Send failed before any provider request"}
 			r.w.Header().Set("X-Send-State", "not-sent")
+		} else if errors.As(err, &pe) {
+			if pe.authExpired {
+				state, status = "failed", 400
+				result = object{"code": "WEIBO_SESSION_EXPIRED", "error": "Weibo account session expired; please re-login in Admin", "upstreamCode": pe.upstreamCode}
+				r.w.Header().Set("X-Send-State", "failed")
+			} else if pe.rejected {
+				state, status = "failed", 422
+				result = object{"code": "WEIBO_UPSTREAM_REJECTED", "error": sanitizeUpstreamMessage(pe.upstreamError), "upstreamCode": pe.upstreamCode}
+				r.w.Header().Set("X-Send-State", "failed")
+			}
 		}
 	}
 	// Keep successful acceptance and the collector's refresh command together.
 	finish, cancelFinish := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelFinish()
-	commitErr := transaction(finish, s.db, func(tx *sql.Tx) error {
-		if _, e := tx.ExecContext(finish, `update viewer_send_receipts set state=$3,result=$4::jsonb,status_code=$5,updated_at=`+epoch+` where owner_user_id=$1 and request_key=$2`, r.owner, key, state, string(jsonBytes(result)), status); e != nil {
+	commitErr := s.txGorm(finish, func(tx *gorm.DB) error {
+		commitNow := time.Now().Unix()
+		if e := tx.Model(&models.ViewerSendReceipt{}).
+			Where("owner_user_id = ? AND request_key = ?", r.owner, key).
+			Updates(map[string]any{
+				"state":       state,
+				"result":      jsonBytes(result),
+				"status_code": status,
+				"updated_at":  commitNow,
+			}).Error; e != nil {
 			return e
 		}
-		if state == "succeeded" {
-			if _, e := tx.ExecContext(finish, `update crawl_commands set status='expired',error=case when status='running' then 'command expired before collector completed it' else 'command expired before collector claimed it' end,updated_at=`+epoch+` where account_id=$1 and group_id=$2 and kind='sync-latest' and status in ('pending','running') and expires_at<=`+epoch, a, g); e != nil {
+		if state == "succeeded" && !isDM {
+			if e := tx.Model(&models.CrawlCommand{}).
+				Where("account_id = ? AND group_id = ? AND kind = 'sync-latest' AND status IN ('pending', 'running') AND expires_at <= ?", a, g, commitNow).
+				Updates(map[string]any{
+					"status":     "expired",
+					"error":      gorm.Expr("CASE WHEN status = 'running' THEN 'command expired before collector completed it' ELSE 'command expired before collector claimed it' END"),
+					"updated_at": commitNow,
+				}).Error; e != nil {
 				return e
 			}
-			_, e := tx.ExecContext(finish, `insert into crawl_commands(account_id,group_id,kind,status,payload_json,expires_at,created_at,updated_at) select g.account_id,g.group_id,'sync-latest','pending','{"count":20}',`+epoch+`+$4::int,`+epoch+`,`+epoch+` from groups g join accounts a using(account_id) where g.account_id=$1 and g.group_id=$2 and a.owner_user_id=$3 on conflict do nothing`, a, g, r.owner, int64(math.Ceil(viewerRequestTimeout("CRAWL_COMMAND_WAIT_TIMEOUT_MS", 5*time.Second).Seconds())))
-			return e
+			var ownedGroup bool
+			var gCount int64
+			if e := tx.Table("groups AS g").
+				Joins("JOIN accounts AS a ON a.account_id = g.account_id").
+				Where("g.account_id = ? AND g.group_id = ? AND a.owner_user_id = ?", a, g, r.owner).
+				Count(&gCount).Error; e != nil {
+				return e
+			}
+			ownedGroup = gCount > 0
+			if !ownedGroup {
+				return nil
+			}
+			ttl := int64(math.Ceil(viewerRequestTimeout("CRAWL_COMMAND_WAIT_TIMEOUT_MS", 5*time.Second).Seconds()))
+			cmd := models.CrawlCommand{
+				AccountID:   a,
+				GroupID:     g,
+				Kind:        "sync-latest",
+				Status:      "pending",
+				PayloadJSON: `{"count":20}`,
+				ExpiresAt:   commitNow + ttl,
+				CreatedAt:   commitNow,
+				UpdatedAt:   commitNow,
+			}
+			return tx.Omit("id").Clauses(clause.OnConflict{DoNothing: true}).Create(&cmd).Error
 		}
 		return nil
 	})
 	if commitErr != nil {
 		return nil, apiError{503, "SEND_RESULT_UNKNOWN", "Send result could not be committed; reconcile before attempting another delivery"}
 	}
+	if state == "succeeded" && isDM {
+		s.dmCache.invalidate(a, dmUID)
+		s.persistSentDirectMessage(finish, a, strings.TrimSpace(acctRow.UID), dmUID, txt(result["mid"]), txt(r.body["content"]), txt(result["fid"]), attachment)
+	}
 	r.status = status
 	return result, nil
 }
 func (s *Server) replaySend(r *request, key, hash string) (any, bool, error) {
-	var previous, state string
-	var result []byte
-	var status sql.NullInt64
-	err := s.db.QueryRowContext(r.Context(), `select request_hash,state,result,status_code from viewer_send_receipts where owner_user_id=$1 and request_key=$2`, r.owner, key).Scan(&previous, &state, &result, &status)
-	if errors.Is(err, sql.ErrNoRows) {
+	var rec models.ViewerSendReceipt
+	err := s.gdb(r.Context()).
+		Select("request_hash, state, result, status_code").
+		Where("owner_user_id = ? AND request_key = ?", r.owner, key).
+		Take(&rec).Error
+	if isNotFound(err) {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, true, err
 	}
-	if previous != hash {
+	if rec.RequestHash != hash {
 		return nil, true, apiError{409, "SEND_REQUEST_CONFLICT", "Idempotency key was already used for a different request"}
 	}
-	if state == "succeeded" || state == "failed" {
-		r.status = int(status.Int64)
-		return json.RawMessage(result), true, nil
+	if rec.State == "succeeded" || rec.State == "failed" {
+		if rec.StatusCode != nil {
+			r.status = *rec.StatusCode
+		}
+		return json.RawMessage(rec.Result), true, nil
 	}
-	if state == "not-sent" {
+	if rec.State == "not-sent" {
 		return nil, false, nil
 	}
 	return nil, true, apiError{503, "SEND_RESULT_UNKNOWN", "Send was accepted; reconcile the saved receipt before attempting another delivery"}
@@ -359,14 +540,45 @@ func readChatVideo(r *request) (*chatUpload, error) {
 }
 
 type chatProvider struct {
-	db        *sql.DB
-	workerKey string
-	attempted bool
-	cookies   string
-	client    *http.Client
+	orm         *gorm.DB
+	workerKey   string
+	attempted   bool
+	cookies     string
+	client      *http.Client
+	apiBase     string
+	webIMBase   string
+	videoUpBase string
+}
+
+func (p *chatProvider) apiURL(path string) string {
+	base := p.apiBase
+	if base == "" {
+		base = "https://api.weibo.com"
+	}
+	return base + path
+}
+
+func (p *chatProvider) webIMURL(path string) string {
+	base := p.webIMBase
+	if base == "" {
+		base = "https://web.im.weibo.com"
+	}
+	return base + path
+}
+
+func (p *chatProvider) videoUpURL(path string) string {
+	base := p.videoUpBase
+	if base == "" {
+		base = "https://up.video.weibocdn.com"
+	}
+	return base + path
 }
 
 func (p *chatProvider) call(ctx context.Context, target string, body io.Reader, contentType string, headers map[string]string) (any, error) {
+	return p.callInternal(ctx, target, body, contentType, headers, true)
+}
+
+func (p *chatProvider) callInternal(ctx context.Context, target string, body io.Reader, contentType string, headers map[string]string, trackAttempt bool) (any, error) {
 	u, err := url.Parse(target)
 	if err != nil {
 		return nil, err
@@ -381,8 +593,10 @@ func (p *chatProvider) call(ctx context.Context, target string, body io.Reader, 
 	if err != nil {
 		return nil, err
 	}
+	videoUpURL, _ := url.Parse(p.videoUpURL(""))
+	isVideoUp := u.Hostname() == videoUpURL.Hostname() && (u.Port() == "" || u.Port() == videoUpURL.Port()) && strings.HasSuffix(u.Path, "/2/multimedia/upload.json")
 	cookie := mediaCookies(p.cookies, u)
-	if cookie == "" && u.Hostname() != "up.video.weibocdn.com" {
+	if cookie == "" && !isVideoUp {
 		return nil, errors.New("missing saved cookies")
 	}
 	for k, v := range map[string]string{"Cookie": cookie, "Referer": "https://api.weibo.com/chat", "Origin": "https://api.weibo.com", "User-Agent": mediaUserAgent(), "Accept": "application/json, text/plain, */*", "Accept-Language": "zh-CN,zh;q=0.9", "Content-Type": contentType} {
@@ -409,19 +623,39 @@ func (p *chatProvider) call(ctx context.Context, target string, body io.Reader, 
 		if !roots.AppendCertsFromPEM(pem) {
 			return nil, errors.New("invalid WebIM CA")
 		}
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+		transport := weiboclient.NewWeiboHTTPTransport()
+		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12}
 		defer transport.CloseIdleConnections()
 		copy := *p.client
 		copy.Transport = transport
 		client = &copy
 	}
-	if p.db != nil {
-		if _, err := p.db.ExecContext(ctx, `insert into worker_heartbeats(worker_key,owner,session_status,breaker_state,last_beat_at,requests_last_min,external_requests_pending,updated_at) values($1,'external','unknown','closed',0,0,1,`+epoch+`) on conflict(worker_key) do update set external_requests_pending=worker_heartbeats.external_requests_pending+1,updated_at=excluded.updated_at`, p.workerKey); err != nil {
+	if trackAttempt && p.orm != nil {
+		now := time.Now().Unix()
+		hb := models.WorkerHeartbeat{
+			WorkerKey:               p.workerKey,
+			Owner:                   "external",
+			SessionStatus:           "unknown",
+			BreakerState:            "closed",
+			LastBeatAt:              0,
+			RequestsLastMin:         0,
+			ExternalRequestsPending: 1,
+			CountersJSON:            "{}",
+			UpdatedAt:               now,
+		}
+		if err := p.orm.WithContext(ctx).Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "worker_key"}},
+			DoUpdates: clause.Assignments(map[string]any{
+				"external_requests_pending": gorm.Expr("worker_heartbeats.external_requests_pending + 1"),
+				"updated_at":                gorm.Expr("excluded.updated_at"),
+			}),
+		}).Create(&hb).Error; err != nil {
 			return nil, err
 		}
 	}
-	p.attempted = true
+	if trackAttempt {
+		p.attempted = true
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -434,47 +668,186 @@ func (p *chatProvider) call(ctx context.Context, target string, body io.Reader, 
 	var value any
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 || decoder.Decode(&value) != nil {
+	decodeErr := decoder.Decode(&value)
+	var obj map[string]any
+	if decodeErr == nil {
+		obj, _ = value.(map[string]any)
+	}
+	var upCode int
+	var upMsg string
+	if obj != nil {
+		upCode = dmAnyInt(obj["error_code"])
+		upMsg = txt(obj["error"])
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		authExpired := resp.StatusCode == 401 || isWeiboAuthError(upCode, upMsg)
+		rejected := authExpired || upCode != 0 || upMsg != "" || (resp.StatusCode >= 400 && resp.StatusCode < 500)
+		return nil, &providerError{
+			httpStatus:    resp.StatusCode,
+			upstreamCode:  upCode,
+			upstreamError: upMsg,
+			authExpired:   authExpired,
+			rejected:      rejected,
+		}
+	}
+	if decodeErr != nil {
 		return nil, errors.New("provider request failed")
 	}
-	if object, ok := value.(map[string]any); ok && (object["error"] != nil || object["error_code"] != nil) {
-		return nil, errors.New("provider rejected request")
+	if obj != nil && (obj["error"] != nil || obj["error_code"] != nil) {
+		return nil, &providerError{
+			httpStatus:    resp.StatusCode,
+			upstreamCode:  upCode,
+			upstreamError: upMsg,
+			authExpired:   isWeiboAuthError(upCode, upMsg),
+			rejected:      true,
+		}
 	}
 	return value, nil
+}
+
+type providerError struct {
+	httpStatus    int
+	upstreamCode  int
+	upstreamError string
+	authExpired   bool
+	rejected      bool
+}
+
+func (e *providerError) Error() string {
+	if e.upstreamError != "" {
+		return fmt.Sprintf("provider error (http=%d code=%d): %s", e.httpStatus, e.upstreamCode, e.upstreamError)
+	}
+	return fmt.Sprintf("provider error (http=%d code=%d)", e.httpStatus, e.upstreamCode)
+}
+
+func isWeiboAuthError(code int, msg string) bool {
+	switch code {
+	case 10006, 21301, 21314, 21315, 21316, 21317, 21319, 21327, 21332:
+		return true
+	}
+	lower := strings.ToLower(msg)
+	return strings.Contains(lower, "auth failed") ||
+		strings.Contains(lower, "cookie expire") ||
+		strings.Contains(lower, "not login") ||
+		strings.Contains(lower, "invalid token") ||
+		strings.Contains(msg, "未登录") ||
+		strings.Contains(msg, "请先登录")
+}
+
+func sanitizeUpstreamMessage(msg string) string {
+	clean := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, msg))
+	if clean == "" {
+		return "Weibo rejected the request"
+	}
+	runes := []rune(clean)
+	if len(runes) > 160 {
+		return string(runes[:160]) + "…"
+	}
+	return clean
 }
 func (p *chatProvider) form(ctx context.Context, target string, fields url.Values) (object, error) {
 	result, err := p.call(ctx, target, strings.NewReader(strings.ReplaceAll(fields.Encode(), "+", "%20")), "application/x-www-form-urlencoded", nil)
 	value, _ := result.(map[string]any)
 	return value, err
 }
+
+func (p *chatProvider) tryHandshake(ctx context.Context) string {
+	handshakeURL := p.webIMURL("/im/handshake")
+	u, err := url.Parse(handshakeURL)
+	if err != nil || mediaCookies(p.cookies, u) == "" {
+		return ""
+	}
+	handshake, err := p.callInternal(
+		ctx,
+		handshakeURL,
+		strings.NewReader(`[{"id":"1","version":"1.0","minimumVersion":"1.0","channel":"/meta/handshake","supportedConnectionTypes":["long-polling","callback-polling"],"advice":{"timeout":60000,"interval":0}}]`),
+		"application/json;charset=UTF-8",
+		nil,
+		false,
+	)
+	if err != nil {
+		return ""
+	}
+	items, ok := handshake.([]any)
+	if !ok || len(items) == 0 {
+		return ""
+	}
+	first, _ := items[0].(map[string]any)
+	if first["successful"] != true {
+		return ""
+	}
+	return txt(first["clientId"])
+}
+
+func extractVideoCover(ctx context.Context, videoBytes []byte, duration float64) ([]byte, error) {
+	if len(videoBytes) == 0 {
+		return nil, errors.New("empty video")
+	}
+	dir, err := os.MkdirTemp("", "viewer-cover-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	inPath := filepath.Join(dir, "video.mp4")
+	outPath := filepath.Join(dir, "cover.jpg")
+	if err := os.WriteFile(inPath, videoBytes, 0600); err != nil {
+		return nil, err
+	}
+	seekAt := 0.1
+	if duration > 0 && !math.IsNaN(duration) && !math.IsInf(duration, 0) {
+		seekAt = math.Min(1.0, math.Max(duration/3.0, 0.1))
+	}
+	ffmpegCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ffmpegCtx, "ffmpeg", "-y", "-ss", fmt.Sprintf("%.2f", seekAt), "-i", inPath, "-frames:v", "1", "-q:v", "3", outPath)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	cmd.WaitDelay = time.Second
+	if err := cmd.Run(); err != nil {
+		return nil, err
+	}
+	cover, err := os.ReadFile(outPath)
+	if err != nil {
+		return nil, err
+	}
+	if len(cover) == 0 || len(cover) > 5*1024*1024 {
+		return nil, errors.New("invalid video cover size")
+	}
+	return cover, nil
+}
+
 func (p *chatProvider) perform(ctx context.Context, a, g, operation, content, mid string, upload *chatUpload) (object, error) {
 	event := object{"type": "group-updated", "accountId": a, "groupId": g, "source": "viewer-send"}
 	if operation == "recall" {
-		_, err := p.form(ctx, "https://api.weibo.com/webim/groupchat/recall.json", url.Values{"gid": {g}, "mid": {mid}, "source": {"209678993"}})
+		_, err := p.form(ctx, p.apiURL("/webim/groupchat/recall.json"), url.Values{"gid": {g}, "mid": {mid}, "source": {"209678993"}})
 		event["source"] = "viewer-recall"
 		return event, err
 	}
 	fid := ""
+	videoPicFID := ""
 	if upload != nil {
 		var err error
-		fid, err = p.upload(ctx, g, upload)
+		fid, err = p.upload(ctx, g, true, upload)
 		if err != nil {
 			return nil, err
 		}
+		if upload.video {
+			if coverBytes, coverErr := extractVideoCover(ctx, upload.data, upload.duration); coverErr == nil {
+				if cid, cerr := p.upload(ctx, g, true, &chatUpload{data: coverBytes, name: "cover.jpg"}); cerr == nil {
+					videoPicFID = cid
+				}
+			}
+		}
 	}
-	handshake, err := p.call(ctx, "https://web.im.weibo.com/im/handshake", strings.NewReader(`[{"id":"1","version":"1.0","minimumVersion":"1.0","channel":"/meta/handshake","supportedConnectionTypes":["long-polling","callback-polling"],"advice":{"timeout":60000,"interval":0}}]`), "application/json;charset=UTF-8", nil)
-	if err != nil {
-		return nil, err
+	annotations := object{"webchat": 1}
+	if clientID := p.tryHandshake(ctx); clientID != "" {
+		annotations["clientid"] = clientID
 	}
-	items, ok := handshake.([]any)
-	if !ok || len(items) == 0 {
-		return nil, errors.New("invalid handshake")
-	}
-	first, _ := items[0].(map[string]any)
-	if first["successful"] != true || txt(first["clientId"]) == "" {
-		return nil, errors.New("invalid handshake")
-	}
-	annotations := object{"webchat": 1, "clientid": first["clientId"]}
 	fields := url.Values{"setTimeout": {"50"}, "content": {content}, "id": {g}, "media_type": {"0"}, "is_encoded": {"0"}, "source": {"209678993"}}
 	if upload != nil {
 		fields.Del("setTimeout")
@@ -486,11 +859,11 @@ func (p *chatProvider) perform(ctx context.Context, a, g, operation, content, mi
 		if upload.video {
 			fields.Set("content", "分享视频")
 			fields.Set("media_type", "10")
-			annotations["video_pic_fid"] = ""
+			annotations["video_pic_fid"] = videoPicFID
 		}
 	}
 	fields.Set("annotations", string(jsonBytes(annotations)))
-	result, err := p.form(ctx, "https://api.weibo.com/webim/groupchat/send_message.json", fields)
+	result, err := p.form(ctx, p.apiURL("/webim/groupchat/send_message.json"), fields)
 	if err != nil {
 		return nil, err
 	}
@@ -499,15 +872,92 @@ func (p *chatProvider) perform(ctx context.Context, a, g, operation, content, mi
 	}
 	return event, nil
 }
+
+func isTruthyResult(v any) bool {
+	switch t := v.(type) {
+	case bool:
+		return t
+	case json.Number:
+		return t.String() == "1"
+	case float64:
+		return t == 1
+	case string:
+		return t == "1" || strings.EqualFold(t, "true")
+	default:
+		return false
+	}
+}
+
+func (p *chatProvider) performAttitude(ctx context.Context, a, g, mid, attitude string, actionType int) (object, error) {
+	event := object{"type": "group-updated", "accountId": a, "groupId": g, "source": "viewer-attitude"}
+	result, err := p.form(ctx, p.apiURL("/webim/groupchat/attitude.json"), url.Values{
+		"gid":      {g},
+		"mid":      {mid},
+		"attitude": {attitude},
+		"type":     {strconv.Itoa(actionType)},
+		"source":   {"209678993"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !isTruthyResult(result["result"]) {
+		return nil, errors.New("attitude request rejected")
+	}
+	return event, nil
+}
+
+func (p *chatProvider) performDirectMessage(ctx context.Context, uid, content string, upload *chatUpload) (string, string, error) {
+	fields := url.Values{
+		"uid":        {uid},
+		"extensions": {"{}"},
+		"source":     {"209678993"},
+		"t":          {strconv.FormatInt(time.Now().UnixMilli(), 10)},
+	}
+	fid := ""
+	if upload != nil {
+		var err error
+		fid, err = p.upload(ctx, uid, false, upload)
+		if err != nil {
+			return "", "", err
+		}
+		fields.Set("fids", fid)
+		fields.Set("text", "分享图片")
+		fields.Set("media_type", "1")
+	} else {
+		fields.Set("text", content)
+		fields.Set("is_encoded", "0")
+		fields.Set("decodetime", "1")
+	}
+	result, err := p.form(ctx, p.apiURL("/webim/2/direct_messages/new.json"), fields)
+	if err != nil {
+		return "", "", err
+	}
+	for _, key := range []string{"idstr", "id", "mid"} {
+		if val := txt(result[key]); val != "" {
+			return val, fid, nil
+		}
+		if result[key] != nil {
+			if s := fmt.Sprint(result[key]); s != "" && s != "<nil>" {
+				return s, fid, nil
+			}
+		}
+	}
+	return "", fid, nil
+}
+
 func md5Hex(b []byte) string { sum := md5.Sum(b); return hex.EncodeToString(sum[:]) }
-func (p *chatProvider) upload(ctx context.Context, g string, u *chatUpload) (string, error) {
+func (p *chatProvider) upload(ctx context.Context, recipientID string, isGroup bool, u *chatUpload) (string, error) {
+	uploadType := 1
+	if isGroup {
+		uploadType = 3
+	}
 	checksum := md5Hex(u.data)
-	fields := url.Values{"extprops": {string(jsonBytes(object{"uploadType": 3, "recipientId": g}))}, "length": {strconv.Itoa(len(u.data))}, "name": {u.name}, "type": {"dm_attachment_pic"}, "md5": {checksum}, "check": {checksum}, "source": {"209678993"}}
-	endpoint := "https://api.weibo.com/webim/fileplatform/init.json"
+	fields := url.Values{"extprops": {string(jsonBytes(object{"uploadType": uploadType, "recipientId": recipientID}))}, "length": {strconv.Itoa(len(u.data))}, "name": {u.name}, "type": {"dm_attachment_pic"}, "md5": {checksum}, "check": {checksum}, "source": {"209678993"}}
+	endpoint := p.apiURL("/webim/fileplatform/init.json")
 	if u.video {
-		endpoint = "https://api.weibo.com/webim/2/multimedia/init.json"
+		endpoint = p.apiURL("/webim/2/multimedia/init.json")
 		fields.Set("type", "dm_attachment_video")
-		fields.Set("mediaprops", string(jsonBytes(object{"raw_md5": checksum, "video_type": "dm_video", "screenshot": 1, "width": u.width, "height": u.height, "duration": u.duration, "dm_video_props": object{"togid": g, "touid": 0, "gid": 0}})))
+		fields.Set("mediaprops", string(jsonBytes(object{"raw_md5": checksum, "video_type": "dm_video", "screenshot": 1, "width": u.width, "height": u.height, "duration": u.duration, "dm_video_props": object{"togid": recipientID, "touid": 0, "gid": 0}})))
 	}
 	init, err := p.form(ctx, endpoint, fields)
 	if err != nil {
@@ -517,7 +967,7 @@ func (p *chatProvider) upload(ctx context.Context, g string, u *chatUpload) (str
 	if token == "" {
 		return "", errors.New("missing file token")
 	}
-	common := url.Values{"name": {u.name}, "chunk": {"0"}, "chunks": {"1"}, "source": {"209678993"}, "filelength": {""}, "filecheck": {""}, "filetoken": {token}, "startloc": {"0"}, "selectId": {g}, "percent": {""}}
+	common := url.Values{"name": {u.name}, "chunk": {"0"}, "chunks": {"1"}, "source": {"209678993"}, "filelength": {""}, "filecheck": {""}, "filetoken": {token}, "startloc": {"0"}, "selectId": {recipientID}, "percent": {""}}
 	if !u.video {
 		var buffer bytes.Buffer
 		writer := multipart.NewWriter(&buffer)
@@ -534,7 +984,7 @@ func (p *chatProvider) upload(ctx context.Context, g string, u *chatUpload) (str
 			return "", e
 		}
 		writer.Close()
-		result, e := p.call(ctx, "https://api.weibo.com/webim/uploadx.json?source=209678993&is_chunk=1", &buffer, writer.FormDataContentType(), nil)
+		result, e := p.call(ctx, p.apiURL("/webim/uploadx.json?source=209678993&is_chunk=1"), &buffer, writer.FormDataContentType(), nil)
 		if e != nil {
 			return "", e
 		}
@@ -563,7 +1013,7 @@ func (p *chatProvider) upload(ctx context.Context, g string, u *chatUpload) (str
 		common.Set("startloc", strconv.Itoa(start))
 		common.Set("check", checksum)
 		common.Set("sectioncheck", md5Hex(data))
-		result, e := p.call(ctx, "https://up.video.weibocdn.com/2/multimedia/upload.json?"+common.Encode(), bytes.NewReader(data), "", map[string]string{"X-Up-Auth": auth})
+		result, e := p.call(ctx, p.videoUpURL("/2/multimedia/upload.json?")+common.Encode(), bytes.NewReader(data), "", map[string]string{"X-Up-Auth": auth})
 		if e != nil {
 			return "", e
 		}

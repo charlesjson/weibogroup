@@ -774,6 +774,7 @@ test('keeps AI job errors recoverable and separates retry from status polling', 
   });
   await page.reload();
   await page.waitForLoadState('networkidle');
+  await page.locator('.ai-toggle-btn').click();
 
   const summaryButton: ReturnType<typeof page.getByRole> = page.getByRole('button', { name: '生成时段总结' });
   await expect(summaryButton).toBeEnabled();
@@ -905,4 +906,162 @@ test('a response from the previous query cannot reopen suggestions during deboun
   await expect(page.locator('.search-dropdown')).toHaveCount(0);
   await page.clock.fastForward(1);
   await expect(page.getByText('搜索命中的消息')).toBeVisible();
+});
+
+test('right-aligns the current account messages in group chat', async ({ page }) => {
+  await page.route('**/api/ui/messages/window?*', (route) =>
+    route.fulfill({
+      json: {
+        messages: [
+          {
+            accountId: 'acc-1',
+            groupId: 'group-1',
+            messageId: '2001',
+            senderUid: '80001',
+            senderName: '张三',
+            content: '对方的消息',
+            messageTime: 1_700_000_600,
+          },
+          {
+            accountId: 'acc-1',
+            groupId: 'group-1',
+            messageId: '2002',
+            senderUid: '10001',
+            senderName: '测试账号',
+            content: '我发送的消息',
+            messageTime: 1_700_000_610,
+          },
+        ],
+        nextCursor: null,
+      },
+    }),
+  );
+  await page.reload();
+  await expect(page.locator('#message-2002')).toHaveClass(/is-self/);
+  const otherAvatar = await page.locator('#message-2001 .avatar').boundingBox();
+  const selfAvatar = await page.locator('#message-2002 .avatar').boundingBox();
+  const selfContent = await page.locator('#message-2002 .message-content').boundingBox();
+  expect(otherAvatar).not.toBeNull();
+  expect(selfAvatar).not.toBeNull();
+  expect(selfContent).not.toBeNull();
+  expect(selfAvatar!.x).toBeGreaterThan(otherAvatar!.x + 150);
+  expect(selfAvatar!.x).toBeGreaterThan(selfContent!.x);
+});
+
+test('drags account and conversation column dividers, persists widths, and double-clicks to reset', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const accountWidth = () =>
+    page.locator('.drawer-accounts').evaluate((el) => Math.round(el.getBoundingClientRect().width));
+  const groupWidth = () =>
+    page.locator('.drawer-groups').evaluate((el) => Math.round(el.getBoundingClientRect().width));
+
+  await expect.poll(accountWidth).toBe(264);
+  await expect.poll(groupWidth).toBe(248);
+
+  const accountHandle = await page.getByRole('separator', { name: '调整账号列宽度' }).boundingBox();
+  expect(accountHandle).not.toBeNull();
+  await page.mouse.move(accountHandle!.x + accountHandle!.width / 2, accountHandle!.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(accountHandle!.x + 56, accountHandle!.y + 200, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(accountWidth).toBeGreaterThan(300);
+  const resizedAccount = await accountWidth();
+
+  const groupHandle = await page.getByRole('separator', { name: '调整会话列宽度' }).boundingBox();
+  expect(groupHandle).not.toBeNull();
+  await page.mouse.move(groupHandle!.x + groupHandle!.width / 2, groupHandle!.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(groupHandle!.x + 72, groupHandle!.y + 200, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(groupWidth).toBeGreaterThan(300);
+  const resizedGroup = await groupWidth();
+
+  await page.reload();
+  await expect.poll(accountWidth).toBe(resizedAccount);
+  await expect.poll(groupWidth).toBe(resizedGroup);
+
+  await page.getByRole('separator', { name: '调整账号列宽度' }).dblclick();
+  await expect.poll(accountWidth).toBe(264);
+  await page.getByRole('separator', { name: '调整会话列宽度' }).dblclick();
+  await expect.poll(groupWidth).toBe(248);
+});
+
+test('opens the rescan modal directly from an offline account in the viewer rail', async ({ page }) => {
+  await page.route('**/api/ui/accounts*', (route) =>
+    route.fulfill({
+      json: {
+        accounts: [
+          {
+            accountId: 'acc-1',
+            label: '测试账号',
+            screenName: '测试账号',
+            groupCount: 2,
+            uid: '10001',
+            avatarUrl: null,
+            enabled: true,
+            archivedAt: null,
+            displayOrder: 0,
+            messageCount: 5,
+            online: true,
+          },
+          {
+            accountId: 'acc-2',
+            label: '第二账号',
+            screenName: '第二账号',
+            groupCount: 2,
+            uid: '10002',
+            avatarUrl: null,
+            enabled: true,
+            archivedAt: null,
+            displayOrder: 1,
+            messageCount: 5,
+            online: false,
+          },
+        ],
+        nextCursor: null,
+      },
+    }),
+  );
+  await page.reload();
+  const rescanBtn = page.getByRole('button', { name: '重新扫码 · 第二账号' });
+  await expect(rescanBtn).toBeVisible();
+  await rescanBtn.click();
+  const modal = page.getByRole('dialog', { name: '重新扫码' });
+  await expect(modal).toBeVisible();
+  await expect(modal.getByText('重新扫码 · 第二账号 (10002)')).toBeVisible();
+});
+
+test('renders proxied group avatar in sidebar and topbar', async ({ page }) => {
+  await installMockApi(page);
+  await assertMountedWithoutErrors(page, '/');
+  const sideAvatar = page.locator('.group-row .group-avatar').first();
+  await expect(sideAvatar).toBeVisible();
+  await expect(sideAvatar).toHaveAttribute(
+    'src',
+    /\/api\/ui\/assets\/proxy\?accountId=acc-1&url=https%3A%2F%2Fwx1\.sinaimg\.cn%2Flarge%2Fmock-group-avatar\.jpg&avatar=1/,
+  );
+  const topAvatar = page.locator('.topbar .topbar-avatar');
+  await expect(topAvatar).toBeVisible();
+  await expect(topAvatar).toHaveAttribute('src', /avatar=1/);
+});
+
+test('opens the bottom-left user session menu and signs out cleanly', async ({ page }) => {
+  const api = await installMockApi(page);
+  await assertMountedWithoutErrors(page, '/');
+
+  const trigger = page.locator('.account-rail .user-session-trigger');
+  await expect(trigger).toBeVisible();
+  await expect(trigger).toContainText('admin');
+  await expect(trigger).toContainText('管理员');
+
+  await trigger.click();
+  const menu = page.locator('.user-session-popover');
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: '账号安全' })).toHaveAttribute('href', '/admin/security');
+  await menu.getByRole('menuitem', { name: '退出' }).click();
+
+  await expect.poll(() => api.requestsFor('POST', '/api/auth/logout').length).toBe(1);
+  await expect(page.getByRole('heading', { name: '登录 WeiboGroup' })).toBeVisible();
 });

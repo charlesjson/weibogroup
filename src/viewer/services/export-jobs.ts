@@ -62,7 +62,9 @@ export class ExportJobs {
     if (transitions.at(-1)?.status !== job.status) transitions.push({ status: job.status, at: Date.now() });
     const temporary: string = join(this.directory, `${job.id}.${randomUUID()}.tmp`);
     try {
-      await writeFile(temporary, JSON.stringify({ ...job, realtimeTransitions: transitions }), { mode: 0o600 });
+      await writeFile(temporary, JSON.stringify({ ...job, realtimeTransitions: transitions }), {
+        mode: 0o600,
+      });
       await rename(temporary, this.metadataPath(job.id));
       job.realtimeTransitions = transitions;
       this.onSaved?.(job.ownerUserId, this.publicJob(job));

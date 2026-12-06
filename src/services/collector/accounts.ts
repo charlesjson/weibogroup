@@ -1,7 +1,7 @@
 import type { WeiboReader } from '../../weibo/api.js';
 import type { ChatDatabase } from '../../db/index.js';
 import { rootLogger, type Logger } from '../../logger.js';
-import { queryContacts } from '../../weibo/api.js';
+import { queryContacts, queryJoinGroups } from '../../weibo/api.js';
 import { isRecord } from '../../utils/helpers.js';
 import type { AccountSessionGovernor } from './governor.js';
 import type { RuntimeAccount } from './types.js';
@@ -46,6 +46,7 @@ export async function syncContactGroups(
 
   let groupCount: number = 0;
   try {
+    const seenIds = new Set<string>();
     const contactList: unknown[] = contacts.contacts;
     for (const contact of contactList) {
       if (!isRecord(contact) || !isRecord(contact.user)) continue;
@@ -54,8 +55,30 @@ export async function syncContactGroups(
       const name: unknown = user.name ?? user.screen_name;
       const isGroupConversation: boolean = Number(user.type) === 2;
       if (id == null || name == null || !isGroupConversation) continue;
-      await db.groups.upsertGroup(account.id, String(id), String(name), user, false);
+      const gid = String(id);
+      seenIds.add(gid);
+      await db.groups.upsertGroup(account.id, gid, String(name), user, false);
       groupCount += 1;
+    }
+
+    // Supplement contact conversations with joined group-chat list when available.
+    try {
+      const joined = await queryJoinGroups(page);
+      if (isRecord(joined) && Array.isArray(joined.join_groups)) {
+        for (const item of joined.join_groups) {
+          if (!isRecord(item)) continue;
+          const rawId = item.id ?? item.gid ?? item.group_id;
+          const rawName = item.name ?? item.screen_name;
+          if (rawId == null || rawName == null) continue;
+          const gid = String(rawId);
+          if (!/^\d+$/.test(gid) || seenIds.has(gid)) continue;
+          seenIds.add(gid);
+          await db.groups.upsertGroup(account.id, gid, String(rawName), item, false);
+          groupCount += 1;
+        }
+      }
+    } catch {
+      // Optional supplement; contacts.json remains authoritative if unsupported.
     }
 
     const pruned: number = await db.messages.pruneNonGroupConversations(account.id);

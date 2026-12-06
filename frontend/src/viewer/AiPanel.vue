@@ -32,6 +32,19 @@ interface AiQuestion {
   createdAt: number;
 }
 
+interface CachedAiState {
+  contextData: AiContextResponse | null;
+  contextError: string;
+  summary: AiCompletionResponse | null;
+  summaryThrough: string | undefined;
+  questions: AiQuestion[];
+  questionText: string;
+  analysisJob: AiAnalysisJob | null;
+  analysisError: string;
+  analysisPollError: string;
+  analysisReused: boolean;
+}
+
 const emit = defineEmits<{ 'mark-summary-read': [id: string] }>();
 const summaryThrough = ref<string>();
 const props: AiPanelProps = defineProps<AiPanelProps>();
@@ -54,6 +67,8 @@ const contextLoading: Ref<boolean> = ref<boolean>(false);
 const analysisError: Ref<string> = ref<string>('');
 const analysisPollError: Ref<string> = ref<string>('');
 const analysisReused: Ref<boolean> = ref<boolean>(false);
+const aiSessionCache = new Map<string, CachedAiState>();
+const activeCacheKey: Ref<string | undefined> = ref<string | undefined>(undefined);
 let contextRequestId: number = 0;
 let summaryRequestId: number = 0;
 let questionRequestId: number = 0;
@@ -78,6 +93,58 @@ const analysisActive: ComputedRef<boolean> = computed<boolean>(
 const anyLoading: ComputedRef<boolean> = computed<boolean>(
   () => contextLoading.value || summaryLoading.value || questionLoading.value || analysisActive.value,
 );
+
+function cacheKeyFor(
+  accountId: string | null = props.accountId,
+  groupId: string | null = props.groupId,
+  from: string = selectedRange.value.from,
+  to: string = selectedRange.value.to,
+): string | undefined {
+  if (!accountId || !groupId) return undefined;
+  return `${accountId}:${groupId}:${from}:${to}`;
+}
+
+function saveToCache(key: string | undefined): void {
+  if (!key) return;
+  aiSessionCache.set(key, {
+    contextData: contextData.value,
+    contextError: contextError.value,
+    summary: summary.value,
+    summaryThrough: summaryThrough.value,
+    questions: [...questions.value],
+    questionText: questionText.value,
+    analysisJob: analysisJob.value ? { ...analysisJob.value } : null,
+    analysisError: analysisError.value,
+    analysisPollError: analysisPollError.value,
+    analysisReused: analysisReused.value,
+  });
+}
+
+function restoreFromCache(key: string): boolean {
+  const cached = aiSessionCache.get(key);
+  if (!cached) return false;
+  clearAnalysisPoll();
+  contextData.value = cached.contextData;
+  contextError.value = cached.contextError;
+  summary.value = cached.summary;
+  summaryThrough.value = cached.summaryThrough;
+  questions.value = [...cached.questions];
+  questionText.value = cached.questionText;
+  analysisJob.value = cached.analysisJob ? { ...cached.analysisJob } : null;
+  analysisError.value = cached.analysisError;
+  analysisPollError.value = cached.analysisPollError;
+  analysisReused.value = cached.analysisReused;
+  const active = cached.analysisJob?.status === 'queued' || cached.analysisJob?.status === 'running';
+  summaryLoading.value = active && cached.analysisJob?.kind === 'summary';
+  questionLoading.value = active && cached.analysisJob?.kind === 'ask';
+  if (active && cached.analysisJob) {
+    const jobId = cached.analysisJob.id;
+    analysisPollTimer = setTimeout((): void => {
+      void pollAnalysis(jobId);
+    }, 300);
+  }
+  return true;
+}
 
 function clearResults(): void {
   clearAnalysisPoll();
@@ -247,16 +314,26 @@ async function resumeStoredAnalysis(): Promise<void> {
 }
 
 async function reloadContext(): Promise<void> {
+  const prevKey = activeCacheKey.value;
+  saveToCache(prevKey);
+  const nextKey = cacheKeyFor();
+  activeCacheKey.value = nextKey;
   const requestId: number = ++contextRequestId;
-  summaryRequestId += 1;
-  questionRequestId += 1;
-  summaryLoading.value = false;
-  questionLoading.value = false;
-  clearResults();
-  contextError.value = '';
-  contextData.value = null;
+  if (nextKey !== prevKey) {
+    summaryRequestId += 1;
+    questionRequestId += 1;
+  }
+  const restored = nextKey ? restoreFromCache(nextKey) : false;
+  if (!restored) {
+    summaryLoading.value = false;
+    questionLoading.value = false;
+    clearResults();
+    contextError.value = '';
+    contextData.value = null;
+  }
   if (!props.accountId || !props.groupId) return;
-  contextLoading.value = true;
+  if (restored && contextData.value) return;
+  contextLoading.value = !restored;
   try {
     const response: AiContextResponse = await getAiContext(
       props.accountId,
@@ -266,10 +343,16 @@ async function reloadContext(): Promise<void> {
     );
     if (requestId === contextRequestId) {
       contextData.value = response;
-      if (!summaryLoading.value && !questionLoading.value && !analysisJob.value) await resumeStoredAnalysis();
+      contextError.value = '';
+      if (!restored && !summaryLoading.value && !questionLoading.value && !analysisJob.value) {
+        await resumeStoredAnalysis();
+      }
+      saveToCache(nextKey);
     }
   } catch (error: unknown) {
-    if (requestId === contextRequestId) contextError.value = localizedAiError(error);
+    if (requestId === contextRequestId && !restored) {
+      contextError.value = localizedAiError(error);
+    }
   } finally {
     if (requestId === contextRequestId) contextLoading.value = false;
   }
@@ -360,6 +443,25 @@ watch(
     void reloadContext();
   },
   { immediate: true },
+);
+
+watch(
+  [
+    contextData,
+    contextError,
+    summary,
+    summaryThrough,
+    questions,
+    questionText,
+    analysisJob,
+    analysisError,
+    analysisPollError,
+    analysisReused,
+  ],
+  (): void => {
+    saveToCache(activeCacheKey.value);
+  },
+  { deep: true },
 );
 
 const copiedKey = ref<string | null>(null);
@@ -637,9 +739,10 @@ onBeforeUnmount(() => {
 .ai-panel {
   display: flex;
   flex-direction: column;
+  width: 100%;
+  height: 100%;
   min-width: 0;
   min-height: 0;
-  border-left: 1px solid var(--color-line);
   background: var(--color-panel);
   overflow-y: auto;
 }
@@ -886,7 +989,7 @@ onBeforeUnmount(() => {
 
 .ai-summary-result {
   border-color: var(--color-accent);
-  background: var(--color-accent-ink);
+  background: color-mix(in srgb, var(--color-accent) 9%, var(--color-surface));
 }
 
 .ai-result-heading,

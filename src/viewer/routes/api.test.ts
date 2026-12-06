@@ -519,7 +519,7 @@ describe('viewer API + OpenAPI', () => {
     const operations: (typeof spec.paths)[string][string][] = Object.values(spec.paths).flatMap((path) =>
       Object.values(path),
     );
-    assert.equal(operations.length, 53, 'AI OpenAPI includes unread message reads');
+    assert.equal(operations.length, 59, 'AI OpenAPI includes unread message reads');
     const operationIds: (string | undefined)[] = operations.map((operation) => operation.operationId);
     assert.ok(
       operationIds.every(

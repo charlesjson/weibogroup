@@ -1,7 +1,7 @@
 import { nextTick, onMounted, onBeforeUnmount, watch, type Ref } from 'vue';
 import type { GroupReadState } from '../api/wire';
 import { compareMessageId } from '../utils/message-id';
-import { markGroupRead } from '../api/accounts';
+import { markGroupAllRead, markGroupRead } from '../api/accounts';
 import type { Group, Message } from '../types';
 
 type Position = Pick<Message, 'messageTime' | 'messageId'>;
@@ -154,6 +154,30 @@ export function useGroupReading(options: {
       hold = undefined;
     }
   }
+  async function markAllRead(group: Group): Promise<boolean> {
+    if (readThrough && readThrough.accountId === group.accountId && readThrough.groupId === group.groupId) {
+      clearTimeout(timer);
+      timer = undefined;
+      readThrough = undefined;
+    }
+    if (
+      options.activeGroup.value?.accountId === group.accountId &&
+      options.activeGroup.value.groupId === group.groupId
+    ) {
+      hold = false;
+    }
+    try {
+      const state: GroupReadState = await markGroupAllRead(group.accountId, group.groupId);
+      const current: Group | undefined = options.groups.value.find(
+        (g) => g.accountId === group.accountId && g.groupId === group.groupId,
+      );
+      if (current) apply(current, state);
+      return true;
+    } catch (error: unknown) {
+      options.report(error);
+      return false;
+    }
+  }
   onMounted(() => {
     window.addEventListener('pagehide', flush);
     window.addEventListener('blur', visibility);
@@ -166,5 +190,5 @@ export function useGroupReading(options: {
     window.removeEventListener('blur', visibility);
     document.removeEventListener('visibilitychange', visibility);
   });
-  return { apply, observe, jump };
+  return { apply, observe, jump, markAllRead };
 }

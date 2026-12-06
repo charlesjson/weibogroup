@@ -8,13 +8,11 @@ import (
 	"fmt"
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc"
-	"io"
 	"log/slog"
 	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 	_ "time/tzdata"
@@ -289,15 +287,8 @@ func main() {
 			panic(err)
 		}
 	}
-	var out io.Writer = os.Stdout
-	if dir := strings.TrimSpace(os.Getenv("LOG_DIR")); dir != "" {
-		if os.MkdirAll(dir, 0755) == nil {
-			if f, err := os.OpenFile(filepath.Join(dir, "analysis-worker.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); err == nil {
-				defer f.Close()
-				out = io.MultiWriter(out, f)
-			}
-		}
-	}
+	out, closeLog := workerconfig.OpenServiceLog("analysis-worker.log", os.Stdout, "")
+	defer closeLog()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(out, nil)))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()

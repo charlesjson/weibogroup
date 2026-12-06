@@ -7,12 +7,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"gorm.io/gorm"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"time"
+	"weibogroup/internal/models"
 	"weibogroup/internal/viewer"
 	"weibogroup/internal/workerconfig"
 )
@@ -41,9 +43,38 @@ type handoffState struct {
 	redis    *viewer.RedisBinding
 	dir      string
 	pool     *sql.DB
+	orm      *gorm.DB
 	instance string
 	mode     string
 	control  *http.Server
+}
+
+func queryHandoffTarget(ctx context.Context, orm *gorm.DB) (json.RawMessage, int64, error) {
+	dbOidSub := orm.Session(&gorm.Session{NewDB: true}).
+		Table("pg_database").
+		Select("oid").
+		Where("datname = current_database()")
+	unsettledSub := orm.Session(&gorm.Session{NewDB: true}).
+		Model(&models.ViewerAccountPurge{}).
+		Select("count(*)").
+		Where("NOT settled")
+	var row struct {
+		Target    json.RawMessage `gorm:"column:target"`
+		Unsettled int64           `gorm:"column:unsettled"`
+	}
+	err := orm.WithContext(ctx).
+		Table("pg_class c").
+		Joins("JOIN pg_namespace n ON n.oid = c.relnamespace").
+		Where("c.oid = 'viewer_account_purges'::regclass").
+		Select(
+			"jsonb_build_array(inet_server_addr()::text, inet_server_port(), current_database(), (?), session_user, current_user, current_setting('search_path'), current_schemas(false), 'accounts'::regclass::oid, 'viewer_account_instances'::regclass::oid, c.oid, n.nspname) AS target, (?) AS unsettled",
+			dbOidSub, unsettledSub,
+		).
+		Take(&row).Error
+	if err != nil {
+		return nil, 0, err
+	}
+	return row.Target, row.Unsettled, nil
 }
 
 func (s *handoffState) report(phase string) (handoffReport, error) {
@@ -55,7 +86,8 @@ func (s *handoffState) report(phase string) (handoffReport, error) {
 		return r, errors.New("original Redis binding is unavailable or changed; restore the protected native entry")
 	}
 	r.Redis = current
-	if err := s.pool.QueryRowContext(ctx, handoffQuery).Scan(&r.Target, &r.Unsettled); err != nil {
+	r.Target, r.Unsettled, err = queryHandoffTarget(ctx, s.orm)
+	if err != nil {
 		return r, errors.New("handoff database check failed (connection details withheld)")
 	}
 	// The previous application can read the additive schema, but cannot settle
@@ -63,11 +95,11 @@ func (s *handoffState) report(phase string) (handoffReport, error) {
 	// until their provider outcome has been reconciled. Older 0089 databases
 	// remain readable by this guard without running a migration in legacy mode.
 	var receipts sql.NullString
-	if err := s.pool.QueryRowContext(ctx, "select to_regclass('viewer_send_receipts')::text").Scan(&receipts); err != nil {
+	if err := s.orm.WithContext(ctx).Table("(SELECT 1) AS _").Select("to_regclass('viewer_send_receipts')::text").Scan(&receipts).Error; err != nil {
 		return r, errors.New("handoff send receipt check failed")
 	}
 	if receipts.Valid {
-		if err := s.pool.QueryRowContext(ctx, "select count(*) from viewer_send_receipts where state in ('accepted','unknown')").Scan(&r.SendUnsettled); err != nil {
+		if err := s.orm.WithContext(ctx).Model(&models.ViewerSendReceipt{}).Where("state IN ?", []string{"accepted", "unknown"}).Count(&r.SendUnsettled).Error; err != nil {
 			return r, errors.New("handoff send receipt check failed")
 		}
 		r.Unsettled += r.SendUnsettled
@@ -96,7 +128,11 @@ func startHandoffState(dir, mode string, pool *sql.DB, cfg workerconfig.Applicat
 	probeCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
 	binding, _ := viewer.InspectRedisBinding(probeCtx, cfg)
 	stop()
-	s := &handoffState{cfg: cfg, redis: binding, dir: dir, pool: pool, instance: hex.EncodeToString(nonce[:]), mode: mode}
+	orm, err := workerconfig.OpenGorm(pool)
+	if err != nil {
+		return nil, errors.New("cannot open handoff ORM")
+	}
+	s := &handoffState{cfg: cfg, redis: binding, dir: dir, pool: pool, orm: orm, instance: hex.EncodeToString(nonce[:]), mode: mode}
 	listener, err := net.Listen("unix", filepath.Join(dir, "control.sock"))
 	if err != nil {
 		return nil, errors.New("cannot open private handoff control socket")

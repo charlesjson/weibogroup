@@ -431,10 +431,14 @@ async function submit(): Promise<void> {
   const accountId: string | null = props.accountId,
     groupId: string | null = props.groupId,
     target: Message | null = props.replyTo;
+  const imageToSend: typeof pendingImage.value = pendingImage.value;
   const sent: boolean = await send(accountId!, groupId!, props.groupName, outgoingContent());
   if (!sent || props.accountId !== accountId || props.groupId !== groupId) return;
   if (props.replyTo === target && !value.value) emit('cancel-reply');
   emit('sent');
+  if (imageToSend && pendingImage.value === imageToSend) {
+    await sendPendingImage();
+  }
 }
 
 onUnmounted(() => {
@@ -963,12 +967,13 @@ textarea {
   min-height: 70px;
   resize: vertical;
   border: 1px solid var(--color-line);
-  border-radius: 8px;
-  padding: 8px 12px;
+  border-radius: 12px;
+  padding: 10px 13px;
   outline: none;
-  background: var(--color-surface);
+  background: var(--color-panel);
   color: var(--color-ink);
   line-height: 1.6;
+  box-shadow: var(--shadow-card);
   transition:
     border-color 140ms ease,
     box-shadow 140ms ease;
@@ -976,7 +981,7 @@ textarea {
 
 textarea:focus {
   border-color: var(--color-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 12%, transparent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
 }
 
 textarea:disabled {
@@ -1198,20 +1203,21 @@ textarea:disabled {
   font-weight: 600;
 }
 
-/* Ink send button — the accent stays reserved for attention, not actions. */
 .send-button {
   border: none;
-  border-radius: 7px;
-  background: var(--color-ink);
-  color: var(--color-panel);
-  padding: 7px 22px;
-  font-weight: 500;
+  border-radius: 8px;
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+  padding: 7px 20px;
+  font-weight: 600;
   font-size: 13px;
-  transition: opacity 140ms ease;
+  transition:
+    background-color 140ms ease,
+    opacity 140ms ease;
 }
 
 .send-button:hover:not(:disabled) {
-  opacity: 0.85;
+  background: var(--color-accent-h);
 }
 .send-button:disabled {
   opacity: 0.35;

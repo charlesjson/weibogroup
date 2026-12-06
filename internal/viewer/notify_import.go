@@ -1,10 +1,13 @@
 package viewer
 
 import (
-	"database/sql"
 	"errors"
 	"regexp"
 	"strings"
+
+	"gorm.io/gorm"
+
+	"weibogroup/internal/models"
 )
 
 func (s *Server) importNotifyRules(r *request) (any, error) {
@@ -48,27 +51,42 @@ func (s *Server) importNotifyRules(r *request) (any, error) {
 			message = "至少需要一个关键词"
 		}
 		if message == "" {
-			target, err := row(r.Context(), s.db, `select id,platform,channel_config_id from push_targets where owner_user_id=$1 and case when $2::int>0 then id=$2 else platform=$3 and channel_config_id=$4 and chat_id=$5 end order by platform,channel_config_id,chat_id limit 1`, r.owner, int(tid), platform, int(n), chat)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			db := s.gdb(r.Context())
+			var target struct {
+				ID              int    `gorm:"column:id"`
+				Platform        string `gorm:"column:platform"`
+				ChannelConfigID int    `gorm:"column:channel_config_id"`
+			}
+			tq := db.Model(&models.PushTarget{}).
+				Select("id, platform, channel_config_id").
+				Where("owner_user_id = ?", r.owner)
+			if int(tid) > 0 {
+				tq = tq.Where("id = ?", int(tid))
+			} else {
+				tq = tq.Where("platform = ? AND channel_config_id = ? AND chat_id = ?", platform, int(n), chat)
+			}
+			err := tq.Order("platform, channel_config_id, chat_id").Limit(1).Take(&target).Error
+			if err != nil && !isNotFound(err) {
 				return nil, err
 			}
-			if errors.Is(err, sql.ErrNoRows) || target["platform"] != platform || target["channel_config_id"] != n {
+			if isNotFound(err) || target.Platform != platform || float64(target.ChannelConfigID) != n {
 				if tid > 0 {
 					message = "推送目标不属于指定的平台和渠道"
 				} else {
 					message = "未找到匹配的推送目标"
 				}
 			} else {
-				draft["targetId"] = target["id"]
+				draft["targetId"] = float64(target.ID)
 			}
 		}
 		if message == "" {
+			db := s.gdb(r.Context())
 			for _, account := range splitNotifyList(draft["sourceAccounts"]) {
-				var owned bool
-				if err := s.db.QueryRowContext(r.Context(), "select exists(select 1 from accounts where owner_user_id=$1 and account_id=$2)", r.owner, account).Scan(&owned); err != nil {
+				var cnt int64
+				if err := db.Model(&models.Account{}).Where("owner_user_id = ? AND account_id = ?", r.owner, account).Count(&cnt).Error; err != nil {
 					return nil, err
 				}
-				if !owned {
+				if cnt == 0 {
 					message = "来源账号不属于当前用户"
 					break
 				}
@@ -88,7 +106,7 @@ func (s *Server) importNotifyRules(r *request) (any, error) {
 				return object{"ok": false, "error": "导入预检失败", "results": results}, nil
 			}
 		}
-		err := transaction(r.Context(), s.db, func(tx *sql.Tx) error {
+		err := s.txGorm(r.Context(), func(tx *gorm.DB) error {
 			for _, draft := range results {
 				if _, err := writeNotifyRule(r.Context(), tx, r.owner, 0, draft); err != nil {
 					return err

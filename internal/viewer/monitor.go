@@ -1,13 +1,16 @@
 package viewer
 
 import (
-	"database/sql"
 	"errors"
-	"github.com/dop251/goja"
 	"net/url"
 	"strconv"
 	"strings"
 	"unicode/utf16"
+
+	"github.com/dop251/goja"
+	"gorm.io/gorm"
+
+	"weibogroup/internal/models"
 )
 
 func (s *Server) registerMonitor() {
@@ -118,13 +121,27 @@ func (s *Server) monitor(r *request) (any, error) {
 			return nil, err
 		}
 	}
+	db := s.gdb(r.Context())
 	if r.routeMethod == "GET" {
 		if strings.HasSuffix(r.URL.Path, "/hits") {
-			rows, err := s.rows(r.Context(), `select h.id,h.account_id "accountId",h.group_id "groupId",h.message_id "messageId",h.matched_keyword "matchedKeyword",h.message_time "messageTime",h.sender_uid "senderUid",h.sender_name "senderName",h.created_at "createdAt" from rule_hits h join monitor_rules m on m.id=h.rule_id where m.owner_user_id=$1 and h.rule_id=$2 order by h.created_at desc,h.id desc limit $3 offset $4`, r.owner, id, r.num("limit", 20)+1, r.num("offset", 0))
+			q := db.Table("rule_hits AS h").
+				Joins("JOIN monitor_rules AS m ON m.id = h.rule_id").
+				Where("m.owner_user_id = ? AND h.rule_id = ?", r.owner, id).
+				Select(`h.id, h.account_id AS "accountId", h.group_id AS "groupId", h.message_id AS "messageId", h.matched_keyword AS "matchedKeyword", h.message_time AS "messageTime", h.sender_uid AS "senderUid", h.sender_name AS "senderName", h.created_at AS "createdAt"`).
+				Order("h.created_at DESC, h.id DESC").
+				Limit(r.num("limit", 20) + 1).
+				Offset(r.num("offset", 0))
+			rows, err := gormRows(db, q)
 			return monitorPage(r, "hits", rows), err
 		}
 		if strings.HasSuffix(r.URL.Path, "/push-jobs") {
-			rows, err := s.rows(r.Context(), `select id,rule_id "ruleId",destination_id "destinationId",platform,channel_config_id "channelConfigId",target_chat "targetChat",status,attempts,created_at "createdAt",updated_at "updatedAt",sent_at "sentAt" from push_jobs where owner_user_id=$1 and rule_id=$2 order by created_at desc,id desc limit $3 offset $4`, r.owner, id, r.num("limit", 20)+1, r.num("offset", 0))
+			q := db.Model(&models.PushJob{}).
+				Where("owner_user_id = ? AND rule_id = ?", r.owner, id).
+				Select(`id, rule_id AS "ruleId", destination_id AS "destinationId", platform, channel_config_id AS "channelConfigId", target_chat AS "targetChat", status, attempts, created_at AS "createdAt", updated_at AS "updatedAt", sent_at AS "sentAt"`).
+				Order("created_at DESC, id DESC").
+				Limit(r.num("limit", 20) + 1).
+				Offset(r.num("offset", 0))
+			rows, err := gormRows(db, q)
 			return monitorPage(r, "jobs", rows), err
 		}
 		if id > 0 {
@@ -158,12 +175,11 @@ func (s *Server) monitor(r *request) (any, error) {
 		return monitorPage(r, key, rows), nil
 	}
 	if r.Method == "DELETE" {
-		res, err := s.db.ExecContext(r.Context(), "delete from monitor_rules where id=$1 and owner_user_id=$2", id, r.owner)
-		if err != nil {
-			return nil, err
+		res := db.Where("id = ? AND owner_user_id = ?", id, r.owner).Delete(&models.MonitorRule{})
+		if res.Error != nil {
+			return nil, res.Error
 		}
-		n, _ := res.RowsAffected()
-		if n == 0 {
+		if res.RowsAffected == 0 {
 			return nil, monitorMissing
 		}
 		return object{"ok": true}, nil
@@ -175,7 +191,7 @@ func (s *Server) monitor(r *request) (any, error) {
 	if err := monitorValidate(draft, current); err != nil {
 		return nil, err
 	}
-	err := transaction(r.Context(), s.db, func(tx *sql.Tx) error {
+	err := s.txGorm(r.Context(), func(tx *gorm.DB) error {
 		var err error
 		id, err = writeNotifyRule(r.Context(), tx, r.owner, id, draft, "api")
 		return err
@@ -186,7 +202,7 @@ func (s *Server) monitor(r *request) (any, error) {
 	if errors.Is(err, errNotifySource) {
 		err = apiError{400, "MONITOR_ACCOUNT_SCOPE", "Source accounts must belong to this owner"}
 	}
-	if errors.Is(err, sql.ErrNoRows) {
+	if isNotFound(err) {
 		err = monitorMissing
 	}
 	if err != nil {

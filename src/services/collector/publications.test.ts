@@ -281,3 +281,58 @@ test('supervisor drains a worker before starting the newly verified QR generatio
   await supervisor.stopAll();
   assert.deepEqual(lifecycle, ['started 0', 'drained 0', 'started 1', 'drained 1']);
 });
+
+test('sub_type 9999 attitudes do not trigger REST hint polling and disconnect freezes next reconnect boundary', async (t) => {
+  const db = await createTestDatabase();
+  t.after(() => db.close());
+  await db.accounts.upsertAccount({ accountId: account.id, ownerUserId: owner, profileDir: '/attitude' });
+  await db.groups.upsertGroup(account.id, '7', 'group');
+
+  const g = new ScriptedWeiboGateway([]);
+  const res = await persistPublication(db, publisher, g, group, fidQueue, {
+    sub_type: 9999,
+    info: { id: '555', gid: '7', type: 9999 },
+  });
+  assert.equal(res, 'processed');
+  assert.equal(g.requests.length, 0);
+
+  let stop = false;
+  let step = 0;
+  const triggerCalls: Array<{ reason: string; capture?: boolean }> = [];
+  const healthUpdates: boolean[] = [];
+  await consumePush(
+    {
+      async next() {
+        step++;
+        if (step === 1) return { connected: true };
+        if (step === 2) throw new Error('ws dropped');
+        if (step === 3) return { connected: true };
+        await new Promise((r) => setTimeout(r, 10));
+        return {};
+      },
+    } as never,
+    {
+      has: () => true,
+      async triggerAll(reason: string, opts?: { captureSession?: boolean }) {
+        triggerCalls.push({ reason, capture: opts?.captureSession });
+        if (triggerCalls.length === 2) stop = true;
+      },
+    } as never,
+    new AccountSessionGovernor({ mode: 'observe' }),
+    async () => 'processed',
+    () => stop,
+    () => {},
+    log,
+    db.webimInbox,
+    account.id,
+    {
+      onRealtimeHealth: (healthy) => healthUpdates.push(healthy),
+    },
+  );
+
+  assert.deepEqual(triggerCalls, [
+    { reason: 'webim-connect', capture: undefined },
+    { reason: 'webim-connect', capture: true },
+  ]);
+  assert.deepEqual(healthUpdates, [true, false, true, false]);
+});

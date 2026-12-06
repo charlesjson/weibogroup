@@ -2,6 +2,7 @@ package viewer
 
 import (
 	"context"
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -72,5 +73,47 @@ func TestNativeCookieProtocolUsesConfirmedIngress(t *testing.T) {
 		if got := s.secure(r); got != tc.want {
 			t.Errorf("%s %s: secure=%v", tc.peer, tc.scheme, got)
 		}
+	}
+}
+
+func TestBatchDeleteManagedUsersValidationAndSelfGuard(t *testing.T) {
+	s := Server{}
+	for _, tc := range []struct {
+		name     string
+		owner    string
+		body     object
+		wantCode string
+	}{
+		{
+			name:     "missing list",
+			owner:    "admin-1",
+			body:     object{},
+			wantCode: "INVALID_USER_IDS",
+		},
+		{
+			name:     "empty list",
+			owner:    "admin-1",
+			body:     object{"userIds": []any{""}},
+			wantCode: "INVALID_USER_IDS",
+		},
+		{
+			name:     "self delete blocked",
+			owner:    "admin-1",
+			body:     object{"userIds": []any{"user-2", "admin-1"}},
+			wantCode: "SELF_MANAGEMENT_FORBIDDEN",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &request{
+				Request: httptest.NewRequest("POST", "/api/admin/application-users/batch-delete", nil),
+				owner:   tc.owner,
+				body:    tc.body,
+			}
+			_, err := s.batchDeleteManagedUsers(req)
+			var ae apiError
+			if !errors.As(err, &ae) || ae.code != tc.wantCode {
+				t.Fatalf("expected apiError %s, got %v", tc.wantCode, err)
+			}
+		})
 	}
 }

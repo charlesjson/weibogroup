@@ -15,6 +15,8 @@ import AccountGroupList from './AccountGroupList.vue';
 import ConfirmDialog from './ConfirmDialog.vue';
 import { requestConfirm, requestPrompt } from './confirm-dialog';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
+import ThemeSwitcher from '../components/ThemeSwitcher.vue';
+import UserSessionMenu from '../auth/UserSessionMenu.vue';
 import { groupDirectoryKey } from '../composables/group-directory';
 import { useWebSocket } from '../composables/useWebSocket';
 import { createLatestTask } from '../utils/latest-task';
@@ -531,6 +533,7 @@ watch(activeTab, (tab) => {
         <nav class="page-nav">
           <a href="/" class="nav-link">{{ $t('common.messages') }}</a>
           <a href="/admin" class="nav-link active">{{ $t('common.admin') }}</a>
+          <ThemeSwitcher />
           <LocaleSwitcher />
         </nav>
       </div>
@@ -590,6 +593,10 @@ watch(activeTab, (tab) => {
           <button type="button" class="add-account-btn" @click="openLogin()">
             {{ $t('admin.addAccountButton') }}
           </button>
+        </div>
+
+        <div class="sidebar-card sidebar-session-card">
+          <UserSessionMenu in-admin inverted @open-security="setActiveTab('security')" />
         </div>
       </aside>
 
@@ -837,9 +844,10 @@ watch(activeTab, (tab) => {
   background: var(--color-panel);
   border: 1px solid var(--color-line);
   border-radius: var(--radius-md);
-  padding: 20px 24px;
+  padding: 18px 22px;
   display: grid;
-  gap: 16px;
+  gap: 14px;
+  box-shadow: var(--shadow-card);
 }
 
 .admin-header {
@@ -896,7 +904,8 @@ watch(activeTab, (tab) => {
 
 .page-nav {
   display: flex;
-  gap: 3px;
+  flex-wrap: wrap;
+  gap: 6px;
   align-items: center;
 }
 
@@ -991,8 +1000,13 @@ watch(activeTab, (tab) => {
   display: grid;
   gap: 12px;
   padding: 14px 12px;
+  border: 1px solid var(--rail-border);
   border-radius: var(--radius-md);
   background: var(--rail-bg);
+}
+
+.sidebar-session-card {
+  padding: 8px;
 }
 
 .sidebar-title {
@@ -1065,19 +1079,26 @@ watch(activeTab, (tab) => {
 }
 
 .tab-btn:hover {
-  color: #f3efe5;
+  color: var(--color-ink);
   background: var(--rail-hover);
 }
 .tab-btn.active {
-  color: #f3efe5;
+  color: var(--color-ink);
+  font-weight: 600;
   background: var(--rail-active);
-  box-shadow: inset 3px 0 0 var(--color-accent);
+  box-shadow:
+    inset 3px 0 0 var(--color-accent),
+    var(--shadow-card);
+}
+.tab-btn.active :deep(svg) {
+  color: var(--color-accent);
 }
 
 .admin-main {
   flex: 1;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
 }
@@ -1349,6 +1370,7 @@ watch(activeTab, (tab) => {
   .account-detail,
   .accounts-rail {
     min-height: auto;
+    overflow: visible;
   }
 
   .accounts-layout {

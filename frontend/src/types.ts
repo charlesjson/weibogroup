@@ -1,6 +1,6 @@
 // Add local presentation state to the HTTP and WebSocket DTOs.
 
-import type { ApiMessage, ApiSearchHighlight, ApiSearchMatch, ApiSearchMode } from './api/wire';
+import type { ApiAsset, ApiMessage, ApiSearchHighlight, ApiSearchMatch, ApiSearchMode } from './api/wire';
 
 export { MAX_MESSAGE_CONTENT_LENGTH } from './api/wire';
 export {
@@ -55,4 +55,32 @@ export interface SearchResult extends Message {
 export interface ScrollSnapshot {
   previousHeight: number;
   previousTop: number;
+}
+
+export type ConversationTab = 'all' | 'groups' | 'dms' | 'unread';
+
+export interface DirectMessageContact {
+  uid: string;
+  screenName: string;
+  avatarUrl: string;
+  verified?: boolean;
+  description?: string;
+  lastMessage: string;
+  lastMessageTime: number;
+  unreadCount: number;
+  isUnfollowed?: boolean;
+  messageCount?: number;
+  syncedAt?: number;
+}
+
+export interface DirectMessageItem {
+  messageId: string;
+  senderUid: string;
+  senderName: string;
+  senderAvatarUrl?: string;
+  recipientUid: string;
+  content: string;
+  messageTime: number;
+  mediaType?: number;
+  assets?: ApiAsset[];
 }

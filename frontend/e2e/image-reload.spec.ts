@@ -30,6 +30,9 @@ test('retries a failed image, shows loading, and restores its preview without op
     release = resolve;
   });
   await page.route('**/api/ui/assets/proxy?*', async (route) => {
+    if (new URL(route.request().url()).searchParams.get('avatar') === '1') {
+      return route.fulfill({ contentType: 'image/gif', body: pixel });
+    }
     requests++;
     if (requests === 1) return route.fulfill({ status: 404, body: 'unavailable' });
     expect(new URL(route.request().url()).searchParams.has('refresh')).toBe(true);
@@ -61,6 +64,9 @@ test('keeps retry available after another failure and changes the request URL fo
   await installMockApi(page);
   const requestUrls: string[] = [];
   await page.route('**/api/ui/assets/proxy?*', (route) => {
+    if (new URL(route.request().url()).searchParams.get('avatar') === '1') {
+      return route.fulfill({ contentType: 'image/gif', body: pixel });
+    }
     requestUrls.push(route.request().url());
     return route.fulfill({ status: 404, body: 'unavailable' });
   });

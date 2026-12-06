@@ -40,8 +40,8 @@ const status = computed<{ cls: string; dot: string; text: string }>(() => {
 </script>
 
 <template>
-  <div class="account-card-actions">
-    <button type="button" class="account-card" :class="{ selected }" @click="emit('select')">
+  <div class="account-card-actions" :class="{ selected }">
+    <button type="button" class="account-card" @click="emit('select')">
       <img class="card-avatar" :src="avatar" :alt="displayName" />
       <div class="card-body">
         <div class="card-name">{{ displayName }}</div>
@@ -52,63 +52,131 @@ const status = computed<{ cls: string; dot: string; text: string }>(() => {
           <span>{{ $t('admin.ui.messageStat', { messages: formatNumber(account.messageCount ?? 0) }) }}</span>
         </div>
       </div>
+    </button>
+    <div class="card-footer">
       <span class="card-status" :class="status.cls">
-        <span class="status-dot">{{ status.dot }}</span
-        >{{ status.text }}
+        <span class="status-dot">{{ status.dot }}</span>
+        {{ status.text }}
       </span>
-    </button>
-    <button
-      type="button"
-      class="rescan"
-      :aria-label="$t('admin.ui.onboarding.rescanTarget', { account: displayName })"
-      @click="emit('rescan')"
-    >
-      {{ $t('admin.ui.onboarding.rescan') }}
-    </button>
+      <button
+        type="button"
+        class="rescan"
+        :class="{ urgent: account.sessionStatus === 'needs-login' }"
+        :aria-label="$t('admin.ui.onboarding.rescanTarget', { account: displayName })"
+        @click="emit('rescan')"
+      >
+        <svg
+          width="13"
+          height="13"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="3" y="3" width="7" height="7" rx="1" />
+          <rect x="14" y="3" width="7" height="7" rx="1" />
+          <rect x="3" y="14" width="7" height="7" rx="1" />
+          <path d="M14 14h3v3h-3zM20 14v7M14 20h3M20 14h1" />
+        </svg>
+        <span>{{ $t('admin.ui.onboarding.rescan') }}</span>
+      </button>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .account-card-actions {
   display: grid;
-  gap: 4px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  overflow: hidden;
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
 }
-.rescan {
-  justify-self: start;
-  padding: 5px 10px;
-  color: var(--color-accent);
-  background: transparent;
-  border: 0;
-  cursor: pointer;
+
+.account-card-actions:hover {
+  border-color: color-mix(in srgb, var(--color-accent) 40%, var(--color-line));
+}
+
+.account-card-actions.selected {
+  border-color: var(--color-accent);
+  box-shadow:
+    inset 3px 0 0 var(--color-accent),
+    0 2px 10px color-mix(in srgb, var(--color-accent) 12%, transparent);
 }
 
 .account-card {
   display: grid;
   grid-template-columns: auto 1fr;
-  grid-template-areas:
-    'avatar body'
-    'status status';
+  grid-template-areas: 'avatar body';
   gap: 4px 12px;
   align-items: center;
   width: 100%;
   text-align: left;
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  padding: 14px 16px;
-  transition:
-    background 140ms ease,
-    box-shadow 140ms ease;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 14px 16px 12px;
+  cursor: pointer;
+  transition: background 140ms ease;
 }
 
 .account-card:hover {
   background: var(--color-wash);
 }
 
-/* Selected reads like D's table row: warm wash + cinnabar inset bar. */
-.account-card.selected {
-  background: var(--color-wash);
-  box-shadow: inset 3px 0 0 var(--color-accent);
+.card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--color-line);
+  background: color-mix(in srgb, var(--color-wash) 65%, var(--color-surface));
+}
+
+.rescan {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  background: var(--color-panel);
+  color: var(--color-ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.rescan:hover {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.rescan.urgent {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-accent-ink);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--color-accent) 30%, transparent);
+}
+
+.rescan.urgent:hover {
+  background: var(--color-accent-h, var(--color-accent));
+  border-color: var(--color-accent-h, var(--color-accent));
+  color: var(--color-accent-ink);
 }
 
 .card-avatar {
@@ -152,13 +220,12 @@ const status = computed<{ cls: string; dot: string; text: string }>(() => {
 }
 
 .card-status {
-  grid-area: status;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   font-size: 11px;
   font-weight: 600;
-  margin-top: 4px;
+  min-width: 0;
 }
 
 .status-dot {
@@ -177,6 +244,6 @@ const status = computed<{ cls: string; dot: string; text: string }>(() => {
   opacity: 0.7;
 }
 .card-status.archived {
-  color: var(--color-warn, #9a6b16);
+  color: var(--color-warn);
 }
 </style>

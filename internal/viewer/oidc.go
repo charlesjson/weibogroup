@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -21,6 +20,10 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/uuid"
 	whatwg "github.com/nlnwa/whatwg-url/url"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"weibogroup/internal/models"
 )
 
 const oidcAge = 600
@@ -259,13 +262,24 @@ func (o *issuerClient) complete(r *request) (*oidcIdentity, string, error) {
 	return identity, callback(txt(flow["callback"])), nil
 }
 
-func linkIdentity(ctx context.Context, tx *sql.Tx, i oidcIdentity, id string) error {
-	_, err := tx.ExecContext(ctx, "insert into external_identities(issuer,subject,user_id,created_at) values($1,$2,$3,"+epoch+") on conflict do nothing", i.Issuer, i.Subject, id)
+func linkIdentity(ctx context.Context, tx *gorm.DB, i oidcIdentity, id string) error {
+	now := time.Now().Unix()
+	err := tx.WithContext(ctx).
+		Clauses(clause.OnConflict{DoNothing: true}).
+		Create(&models.ExternalIdentity{
+			Issuer:    i.Issuer,
+			Subject:   i.Subject,
+			UserID:    id,
+			CreatedAt: now,
+		}).Error
 	if err != nil {
 		return err
 	}
 	var actual string
-	if err = tx.QueryRowContext(ctx, "select user_id from external_identities where issuer=$1 and subject=$2", i.Issuer, i.Subject).Scan(&actual); err != nil {
+	if err = tx.WithContext(ctx).Model(&models.ExternalIdentity{}).
+		Where("issuer = ? AND subject = ?", i.Issuer, i.Subject).
+		Select("user_id").
+		Take(&actual).Error; err != nil {
 		return err
 	}
 	if actual != id {
@@ -287,12 +301,15 @@ func (s *Server) oidcCallback(r *request) (any, error) {
 	var id string
 	session := randomToken(32)
 	created := false
-	err = transaction(ctx, s.db, func(tx *sql.Tx) error {
+	err = s.txGorm(ctx, func(tx *gorm.DB) error {
 		if err := lockBootstrap(ctx, tx); err != nil {
 			return err
 		}
-		err := tx.QueryRowContext(ctx, "select user_id from external_identities where issuer=$1 and subject=$2", i.Issuer, i.Subject).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
+		err := tx.WithContext(ctx).Model(&models.ExternalIdentity{}).
+			Where("issuer = ? AND subject = ?", i.Issuer, i.Subject).
+			Select("user_id").
+			Take(&id).Error
+		if isNotFound(err) {
 			if !o.provision {
 				return nil
 			}
@@ -309,9 +326,11 @@ func (s *Server) oidcCallback(r *request) (any, error) {
 			name := normalizeName(i.Username)
 			var used bool
 			if usernamePattern.MatchString(name) {
-				if err := tx.QueryRowContext(ctx, "select exists(select 1 from app_users where username=$1)", name).Scan(&used); err != nil {
+				var count int64
+				if err := tx.WithContext(ctx).Model(&models.AppUser{}).Where("username = ?", name).Count(&count).Error; err != nil {
 					return err
 				}
+				used = count > 0
 			} else {
 				used = true
 			}
@@ -334,11 +353,14 @@ func (s *Server) oidcCallback(r *request) (any, error) {
 		} else if err != nil {
 			return err
 		}
-		res, err := tx.ExecContext(ctx, "update app_users set last_login_at="+epoch+", updated_at="+epoch+" where id=$1 and status='active' and password_hash is not null", id)
-		if err != nil {
-			return err
+		now := time.Now().Unix()
+		res := tx.WithContext(ctx).Model(&models.AppUser{}).
+			Where("id = ? AND status = 'active' AND password_hash IS NOT NULL", id).
+			Updates(map[string]any{"last_login_at": now, "updated_at": now})
+		if res.Error != nil {
+			return res.Error
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
+		if res.RowsAffected == 0 {
 			return apiError{403, "", "Linked application account is unavailable"}
 		}
 		return insertSession(r, tx, id, session)

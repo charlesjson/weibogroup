@@ -4,15 +4,15 @@
 // cold-start test boots the overlay from scratch. Run after building the
 // static Viewer.
 import assert from 'node:assert/strict';
-import {execFileSync,spawn} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
-import {once} from 'node:events';
-import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
-import {type IncomingHttpHeaders} from 'node:http';
-import {request as httpsRequest} from 'node:https';
-import {join,dirname,resolve} from 'node:path';
-import {type TestContext} from 'node:test';
-import {sandbox} from '../../pr2/support';
+import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { type IncomingHttpHeaders } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { join, dirname, resolve } from 'node:path';
+import { type TestContext } from 'node:test';
+import { sandbox } from '../../pr2/support';
 
 interface HttpsReply {
   status: number | undefined;
@@ -28,8 +28,13 @@ interface Fixture {
   env: NodeJS.ProcessEnv;
 }
 
-
-export function buildFixture(t: TestContext, sourceRoot = resolve('.'), nativeBinary?: string, namedProfiles = false, httpsPort = '') {
+export function buildFixture(
+  t: TestContext,
+  sourceRoot = resolve('.'),
+  nativeBinary?: string,
+  namedProfiles = false,
+  httpsPort = '',
+) {
   // Compose must tear down before the shared sandbox removes the fixtures:
   // this hook is registered before sandbox() registers its own removal.
   let teardown: (() => void) | undefined;
@@ -71,18 +76,36 @@ export function buildFixture(t: TestContext, sourceRoot = resolve('.'), nativeBi
     cert,
     image,
     binary,
-    env: { ...process.env, WG_HANDBACK_STATE_DIR:join(dir,'handoff-state'), WG_HANDBACK_BINARY: binary, WG_ROLLBACK_VIEWER_IMAGE: image,
-      WG_VIEWER_RUNTIME_IMAGE: image, WG_VIEWER_UID: String(process.getuid!()), WG_VIEWER_GID: String(process.getgid!()),
-      WG_VIEWER_CONFIG_DIR: join(dir, 'config'), WG_VIEWER_DATA_DIR: join(dir, 'data'), WG_VIEWER_LOG_DIR: join(dir, 'logs'),
-      WG_VIEWER_PUBLIC_DIR: join(sourceRoot, 'public'), WG_VIEWER_DOCS_DIR: join(sourceRoot, 'dist/viewer-docs') },
+    env: {
+      ...process.env,
+      WG_HANDBACK_STATE_DIR: join(dir, 'handoff-state'),
+      WG_HANDBACK_BINARY: binary,
+      WG_ROLLBACK_VIEWER_IMAGE: image,
+      WG_VIEWER_RUNTIME_IMAGE: image,
+      WG_VIEWER_UID: String(process.getuid!()),
+      WG_VIEWER_GID: String(process.getgid!()),
+      WG_VIEWER_CONFIG_DIR: join(dir, 'config'),
+      WG_VIEWER_DATA_DIR: join(dir, 'data'),
+      WG_VIEWER_LOG_DIR: join(dir, 'logs'),
+      WG_VIEWER_PUBLIC_DIR: join(sourceRoot, 'public'),
+      WG_VIEWER_DOCS_DIR: join(sourceRoot, 'dist/viewer-docs'),
+    },
   };
   const config = join(dir, 'config', 'config.yaml'),
     yaml = join(dir, 'handback.yaml');
   const mounts = namedProfiles ? [] : [profiles + ':' + profiles];
   const profilesRootDir = namedProfiles ? '/app/profiles' : profiles;
-  const settings = { WEIBOGROUP_EDITION: 'standalone', WEIBO_PROFILES_DIR: profilesRootDir, LOG_DIR: '/tmp/logs', REGISTRATION_ENABLED: 'true', WG_HANDOFF_LITERAL: 'before$$after' };
+  const settings = {
+    WEIBOGROUP_EDITION: 'standalone',
+    WEIBO_PROFILES_DIR: profilesRootDir,
+    LOG_DIR: '/tmp/logs',
+    REGISTRATION_ENABLED: 'true',
+    WG_HANDOFF_LITERAL: 'before$$after',
+  };
   // Resource overrides only: the shipped overlays own process and asset setup.
-  writeFileSync(yaml, `services:
+  writeFileSync(
+    yaml,
+    `services:
   postgres:
     ports: !override ["127.0.0.1::5432"]
   redis:
@@ -100,7 +123,8 @@ export function buildFixture(t: TestContext, sourceRoot = resolve('.'), nativeBi
   nginx:
     ports: !override ["127.0.0.1:${httpsPort}:8443"]
     volumes: !override ${JSON.stringify([join(sourceRoot, 'nginx/nginx.conf') + ':/etc/nginx/conf.d/default.conf:ro', certs + ':/etc/nginx/certs:ro'])}
-`);
+`,
+  );
   writeFileSync(
     config,
     JSON.stringify({
@@ -122,11 +146,29 @@ export function buildFixture(t: TestContext, sourceRoot = resolve('.'), nativeBi
   const overlay = join(sourceRoot, 'docker/compose.viewer-handback.yaml');
   // Include the overlay so its dedicated network is always removed too.
   teardown = () => run([root, overlay, yaml], 'down', '--volumes', '--remove-orphans', '--timeout', '15');
-  return { project, profiles, cert, fixture, native: [join(sourceRoot, 'docker/compose.viewer-native.yaml'), yaml], yaml, run, root, overlay, dir, config };
+  return {
+    project,
+    profiles,
+    cert,
+    fixture,
+    native: [join(sourceRoot, 'docker/compose.viewer-native.yaml'), yaml],
+    yaml,
+    run,
+    root,
+    overlay,
+    dir,
+    config,
+  };
 }
 
 // Attribute order in Set-Cookie is not fixed; match the Secure attribute itself.
-export const https = (fixture: Fixture, method: string, url: string, headers: Record<string, string>, body?: string) =>
+export const https = (
+  fixture: Fixture,
+  method: string,
+  url: string,
+  headers: Record<string, string>,
+  body?: string,
+) =>
   new Promise<HttpsReply>((resolve, reject) => {
     const req = httpsRequest(new URL(url), { method, headers, ca: readFileSync(fixture.cert) }, (res) => {
       let text = '';
@@ -154,18 +196,31 @@ interface ComposeFixture {
   config: string;
   run: (files: string[], ...args: string[]) => string;
 }
-interface HandbackResult { code: number | null; text: string }
-interface HandbackJob { done: Promise<HandbackResult>; text: () => string }
+interface HandbackResult {
+  code: number | null;
+  text: string;
+}
+interface HandbackJob {
+  done: Promise<HandbackResult>;
+  text: () => string;
+}
 export function handback(ctx: ComposeFixture, extraFiles: string[] = []): HandbackJob {
   const proc = spawn('sh', [join(dirname(ctx.root), 'docker/handback.sh')], {
     cwd: dirname(ctx.root),
-    env: { ...ctx.fixture.env, COMPOSE_PROJECT_NAME: ctx.project,
-      COMPOSE_FILE: [ctx.root, ctx.overlay, ctx.yaml, ...extraFiles].join(':') },
+    env: {
+      ...ctx.fixture.env,
+      COMPOSE_PROJECT_NAME: ctx.project,
+      COMPOSE_FILE: [ctx.root, ctx.overlay, ctx.yaml, ...extraFiles].join(':'),
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let text = '';
-  proc.stdout.on('data', (s) => { text += s; });
-  proc.stderr.on('data', (s) => { text += s; });
+  proc.stdout.on('data', (s) => {
+    text += s;
+  });
+  proc.stderr.on('data', (s) => {
+    text += s;
+  });
   const done = (async () => {
     const [code]: unknown[] = await once(proc, 'exit');
     assert.ok(code === null || typeof code === 'number');
@@ -174,13 +229,16 @@ export function handback(ctx: ComposeFixture, extraFiles: string[] = []): Handba
   return { done, text: () => text };
 }
 
-export const inspect = (id: string) => JSON.parse(execFileSync('docker', ['inspect', id], { encoding: 'utf8' }))[0];
+export const inspect = (id: string) =>
+  JSON.parse(execFileSync('docker', ['inspect', id], { encoding: 'utf8' }))[0];
 export const noLegacy = (ctx: ComposeFixture) => {
   const ids = ctx.run([ctx.root, ctx.overlay, ctx.yaml], 'ps', '--all', '-q', 'viewer-rollback');
   if (ids) assert.equal(inspect(ids).State.Running, false, 'private writer must not be active');
 };
 export function record(t: TestContext, label: string, result: { code: number | null; text: string }) {
-  assert.ok(!result.text.includes('postgres://') && !result.text.includes('postgresql://'), 'no DSN in handback logs');
+  assert.ok(
+    !result.text.includes('postgres://') && !result.text.includes('postgresql://'),
+    'no DSN in handback logs',
+  );
   t.diagnostic(label + ': exit=' + result.code + '\n' + result.text);
 }
-

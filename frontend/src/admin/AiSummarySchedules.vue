@@ -637,6 +637,10 @@ onUnmounted(() => {
 .schedule-create-grid {
   grid-template-columns: repeat(4, minmax(150px, 1fr));
 }
+.ai-schedule-create {
+  max-height: min(65vh, 520px);
+  overflow-y: auto;
+}
 .schedule-prompt-field {
   grid-column: 1 / -1;
 }
@@ -708,6 +712,11 @@ onUnmounted(() => {
 .schedule-runs {
   border-top: 1px solid var(--color-line);
   padding-top: 12px;
+}
+.schedule-runs[open] {
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 .schedule-runs summary {
   cursor: pointer;

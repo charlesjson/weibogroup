@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"time"
+
+	"weibogroup/internal/models"
 )
 
 type exportCursor struct {
@@ -95,11 +97,11 @@ func (p *realtimePeer) exportProgress(ctx context.Context, initial bool) error {
 		if json.Unmarshal(data, &job) != nil || job.ID+".json" != entry.Name() || job.Owner != p.owner || job.Expires != nil && *job.Expires <= time.Now().UnixMilli() {
 			continue
 		}
-		var owned bool
-		if err := p.s.db.QueryRowContext(ctx, "select exists(select 1 from accounts where account_id=$1 and owner_user_id=$2)", job.Account, p.owner).Scan(&owned); err != nil {
+		var ownedCount int64
+		if err := p.s.gdb(ctx).Model(&models.Account{}).Where("account_id = ? AND owner_user_id = ?", job.Account, p.owner).Count(&ownedCount).Error; err != nil {
 			return err
 		}
-		if !owned {
+		if ownedCount == 0 {
 			continue
 		}
 		states := []string{}

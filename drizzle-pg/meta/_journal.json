@@ -638,6 +638,34 @@
       "when": 1796379552752,
       "tag": "0090_viewer_send_receipts",
       "breakpoints": true
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1796465952752,
+      "tag": "0091_direct_messages",
+      "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1796552352752,
+      "tag": "0092_direct_message_unfollowed",
+      "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1796552400000,
+      "tag": "0093_cleanup_misclassified_assets",
+      "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1796560000000,
+      "tag": "0094_permanent_image_proxy_cache",
+      "breakpoints": true
     }
   ]
 }

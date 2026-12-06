@@ -98,6 +98,17 @@ func TestMediaURLAndCookieScope(t *testing.T) {
 	if e != nil || u.Scheme != "https" {
 		t.Fatal(u, e)
 	}
+	if u, e := mediaURL("https://img.t.sinajs.cn/t4/appstyle/red_envelope/images/mobile/new_red/card_icon140_new.png"); e != nil || u.Hostname() != "img.t.sinajs.cn" {
+		t.Fatal(u, e)
+	}
+	for _, groupAvatar := range []string{
+		"https://image.storage.weibo.com/avatar/groupchat/large/default-0.png",
+		"https://wx1.sinaimg.cn/large/53899d01ly8i4bm03sq65j208c08cn0p.jpg?hash=abc",
+	} {
+		if u, e := mediaURL(groupAvatar); e != nil || u.Hostname() == "" {
+			t.Fatal(groupAvatar, u, e)
+		}
+	}
 	raw := `[{"name":"root","value":"1","domain":".weibo.com","path":"/","secure":true},{"name":"specific","value":"2","domain":"api.weibo.com","path":"/chat"},{"name":"expired","value":"3","domain":".weibo.com","expires":1},{"name":"partition","value":"4","domain":".weibo.com","partitionKey":"x"}]`
 	u, _ = url.Parse("https://api.weibo.com/chat/file")
 	if got := mediaCookies(raw, u); got != "specific=2; root=1" {
@@ -136,5 +147,38 @@ func TestMediaTranscodeTimeoutAndRelease(t *testing.T) {
 	output, err := m.transcode(context.Background(), input)
 	if err != nil || len(output) == 0 {
 		t.Fatalf("real ffmpeg: %v, bytes %d", err, len(output))
+	}
+}
+
+func TestDetectedImageContentType(t *testing.T) {
+	pngHeader := []byte{137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 1, 0, 0, 0, 1}
+	jpegHeader := []byte{255, 216, 255, 224}
+	gifHeader := []byte("GIF89a1234567")
+	webpHeader := []byte("RIFF\x00\x00\x00\x00WEBP1234")
+
+	for _, tc := range []struct {
+		name   string
+		ct     string
+		body   []byte
+		wantCT string
+		wantOK bool
+	}{
+		{name: "standard jpeg", ct: "image/jpeg", body: []byte("x"), wantCT: "image/jpeg", wantOK: true},
+		{name: "image/jpg alias", ct: " image/jpg ; charset=utf-8", body: []byte("x"), wantCT: "image/jpeg", wantOK: true},
+		{name: "uppercase png with params", ct: "Image/PNG; charset=utf-8", body: []byte("x"), wantCT: "image/png", wantOK: true},
+		{name: "octet-stream png", ct: "application/octet-stream", body: pngHeader, wantCT: "image/png", wantOK: true},
+		{name: "empty ct jpeg", ct: "", body: jpegHeader, wantCT: "image/jpeg", wantOK: true},
+		{name: "octet-stream gif", ct: "application/octet-stream", body: gifHeader, wantCT: "image/gif", wantOK: true},
+		{name: "octet-stream webp", ct: "application/octet-stream", body: webpHeader, wantCT: "image/webp", wantOK: true},
+		{name: "reject video/mp4", ct: "video/mp4", body: pngHeader, wantCT: "", wantOK: false},
+		{name: "reject text/html", ct: "text/html; charset=utf-8", body: []byte("<html>"), wantCT: "", wantOK: false},
+		{name: "reject plain octet-stream", ct: "application/octet-stream", body: []byte("hello world"), wantCT: "", wantOK: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotCT, gotOK := detectedImageContentType(tc.ct, tc.body)
+			if gotOK != tc.wantOK || gotCT != tc.wantCT {
+				t.Fatalf("detectedImageContentType(%q, ...) = (%q, %v), want (%q, %v)", tc.ct, gotCT, gotOK, tc.wantCT, tc.wantOK)
+			}
+		})
 	}
 }

@@ -2,7 +2,6 @@ package viewer
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,7 +22,6 @@ import (
 	"weibogroup/internal/exporter"
 	"weibogroup/internal/jsvalue"
 	"weibogroup/internal/realtime"
-	"weibogroup/internal/workerconfig"
 )
 
 const (
@@ -660,12 +658,13 @@ func exportDownloadHeaders(filename, contentType string, extra map[string]string
 
 func (s *Server) requireOwnedGroupName(ctx context.Context, owner, accountID, groupID string) (string, error) {
 	var name string
-	err := s.db.QueryRowContext(
-		ctx,
-		`select coalesce(nullif(g.name,''), g.group_id) from groups g join accounts a on a.account_id=g.account_id where g.account_id=$1 and g.group_id=$2 and a.owner_user_id=$3`,
-		accountID, groupID, owner,
-	).Scan(&name)
-	if errors.Is(err, sql.ErrNoRows) {
+	err := s.gdb(ctx).
+		Table("groups AS g").
+		Joins("JOIN accounts AS a ON a.account_id = g.account_id").
+		Where("g.account_id = ? AND g.group_id = ? AND a.owner_user_id = ?", accountID, groupID, owner).
+		Select("COALESCE(NULLIF(g.name, ''), g.group_id)").
+		Take(&name).Error
+	if isNotFound(err) {
 		return "", apiError{404, "GROUP_NOT_FOUND", "Group not found"}
 	}
 	return name, err
@@ -678,11 +677,7 @@ func (s *Server) runMessagesExport(ctx context.Context, req exporter.MessagesReq
 			return res, err
 		}
 	}
-	gdb, err := workerconfig.OpenGorm(s.db)
-	if err != nil {
-		return exporter.MessagesResponse{}, err
-	}
-	return exporter.ExportMessages(ctx, gdb, req)
+	return exporter.ExportMessages(ctx, s.gdb(ctx), req)
 }
 
 func (s *Server) runUserExport(ctx context.Context, req exporter.UserRequest) (exporter.UserResponse, error) {
@@ -696,11 +691,7 @@ func (s *Server) runUserExport(ctx context.Context, req exporter.UserRequest) (e
 		}
 	}
 	if !usedRPC {
-		gdb, gerr := workerconfig.OpenGorm(s.db)
-		if gerr != nil {
-			return exporter.UserResponse{}, gerr
-		}
-		res, err = exporter.ExportUser(ctx, gdb, req)
+		res, err = exporter.ExportUser(ctx, s.gdb(ctx), req)
 	}
 	if err != nil {
 		return exporter.UserResponse{}, err

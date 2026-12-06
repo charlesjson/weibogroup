@@ -34,11 +34,16 @@ func printHandoffTarget(ctx context.Context, path string) error {
 		return err
 	}
 	defer db.Close()
-	var result handoffTarget
-	var unsettled int64
-	if err = db.QueryRowContext(ctx, handoffQuery).Scan(&result.Target, &unsettled); err != nil {
+	orm, err := workerconfig.OpenGorm(db)
+	if err != nil {
 		return errors.New("candidate PG target unavailable")
 	}
+	var result handoffTarget
+	var unsettled int64
+	if result.Target, unsettled, err = queryHandoffTarget(ctx, orm); err != nil {
+		return errors.New("candidate PG target unavailable")
+	}
+	_ = unsettled
 	result.Redis, err = viewer.InspectRedisBinding(ctx, cfg)
 	if err != nil {
 		return err

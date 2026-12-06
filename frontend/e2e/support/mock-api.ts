@@ -203,6 +203,7 @@ export const groups: (
   | {
       groupId: string;
       name: string;
+      avatarUrl?: string | null;
       tracked: number;
       active: boolean;
       messageCount: number;
@@ -211,6 +212,7 @@ export const groups: (
   | {
       groupId: string;
       name: string;
+      avatarUrl?: string | null;
       tracked: number;
       active: boolean;
       messageCount: number;
@@ -220,6 +222,7 @@ export const groups: (
   {
     groupId: 'group-1',
     name: '产品群',
+    avatarUrl: 'https://wx1.sinaimg.cn/large/mock-group-avatar.jpg',
     tracked: 1,
     active: true,
     messageCount: MESSAGE_COUNT,
@@ -738,6 +741,25 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       applicationUsers.push(created);
       return route.fulfill({ status: 201, json: { user: created } });
     }
+    if (path === '/api/admin/application-users/batch-delete' && request.method() === 'POST') {
+      const payload: Record<string, unknown> = requestJson(request);
+      const rawIds: unknown[] = Array.isArray(payload.userIds) ? payload.userIds : [];
+      const targetIds: string[] = rawIds.filter((v): v is string => typeof v === 'string' && v.length > 0);
+      const deletedUserIds: string[] = [];
+      for (const targetId of targetIds) {
+        if (targetId === 'mock-admin') {
+          return route.fulfill({ status: 409, json: { code: 'SELF_MANAGEMENT_FORBIDDEN' } });
+        }
+        const index: number = applicationUsers.findIndex((candidate) => candidate.id === targetId);
+        if (index >= 0) {
+          applicationUsers.splice(index, 1);
+          deletedUserIds.push(targetId);
+        }
+      }
+      return route.fulfill({
+        json: { ok: true, deletedUserIds, deletedCount: deletedUserIds.length },
+      });
+    }
     if (path === '/api/admin/security-audit' && request.method() === 'GET') {
       return route.fulfill({ json: { events: securityAuditEvents } });
     }
@@ -758,6 +780,13 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       }
       managed.updatedAt = 1_700_000_800;
       return route.fulfill({ json: { user: managed } });
+    }
+    if (applicationUserMatch && request.method() === 'DELETE') {
+      const targetId: string = decodeURIComponent(applicationUserMatch[1]);
+      const index: number = applicationUsers.findIndex((candidate) => candidate.id === targetId);
+      if (index < 0) return route.fulfill({ status: 404, json: { code: 'APPLICATION_USER_NOT_FOUND' } });
+      applicationUsers.splice(index, 1);
+      return route.fulfill({ json: { ok: true, deletedUserId: targetId } });
     }
     const userSecurityMatch: RegExpExecArray | null =
       /^\/api\/admin\/application-users\/([^/]+)\/(reset-password|revoke-sessions)$/.exec(path);
@@ -1106,6 +1135,18 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       return route.fulfill({ status: 204, body: '' });
     }
     if (path === '/api/ui/groups') return route.fulfill({ json: { groups, nextCursor: null } });
+    const markAllReadMatch: RegExpExecArray | null =
+      /^\/api\/ui\/accounts\/([^/]+)\/groups\/([^/]+)\/read-all$/.exec(path);
+    if (markAllReadMatch && request.method() === 'POST') {
+      return route.fulfill({
+        json: {
+          readMessageId: '1001',
+          readMessageTime: 1_700_000_000,
+          unreadCount: 0,
+          firstUnreadMessageId: null,
+        },
+      });
+    }
     if (path === '/api/ui/users') return route.fulfill({ json: { users: [user], total: 1 } });
     if (path === '/api/ui/accounts/acc-1/groups/group-1/members') {
       return route.fulfill({ json: { members: [user], total: 1 } });
@@ -1162,13 +1203,29 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       const delayMs: number = nextUserStatsResponseDelayMs;
       nextUserStatsResponseDelayMs = 0;
       if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
-      return route.fulfill({
-        json: {
-          users: [
-            { uid: '80001', screenName: '张三', msgCount: messageCount, lastMessageTime: 1_700_000_300 },
-          ],
+      const rows = [
+        {
+          uid: '80001',
+          screenName: '张三',
+          avatarUrl: 'https://tvax1.sinaimg.cn/crop.0.0.100.100/zhangsan.jpg',
+          msgCount: messageCount,
+          lastMessageTime: 1_700_000_300,
         },
-      });
+        {
+          uid: '80002',
+          screenName: '李四',
+          avatarUrl: 'https://tvax2.sinaimg.cn/crop.0.0.100.100/lisi.jpg',
+          msgCount: 3,
+          lastMessageTime: 1_700_000_100,
+        },
+      ];
+      const sortParam = url.searchParams.get('sort');
+      if (sortParam === 'count_asc') rows.sort((a, b) => a.msgCount - b.msgCount);
+      else if (sortParam === 'recent_asc') rows.sort((a, b) => a.lastMessageTime - b.lastMessageTime);
+      else if (sortParam === 'recent_desc') rows.sort((a, b) => b.lastMessageTime - a.lastMessageTime);
+      else if (sortParam === 'name_asc') rows.sort((a, b) => a.screenName.localeCompare(b.screenName));
+      else rows.sort((a, b) => b.msgCount - a.msgCount);
+      return route.fulfill({ json: { users: rows } });
     }
     if (path === '/api/admin/history-jobs') {
       return route.fulfill({
@@ -1413,6 +1470,91 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
         },
         body: 'messageId,content\n1001,test',
       });
+    }
+    if (/^\/api\/ui\/accounts\/[^/]+\/direct-messages\/contacts$/u.test(path) && request.method() === 'GET') {
+      return route.fulfill({
+        json: {
+          contacts: [
+            {
+              uid: '80001',
+              screenName: '张三',
+              avatarUrl: '',
+              lastMessage: '最近怎么样',
+              lastMessageTime: 1_700_000_500,
+              unreadCount: 2,
+              isUnfollowed: false,
+              messageCount: 2,
+              syncedAt: 1_700_000_500,
+            },
+            {
+              uid: '80009',
+              screenName: '陌生来信',
+              avatarUrl: '',
+              lastMessage: '你好，未关注人留言',
+              lastMessageTime: 1_700_000_400,
+              unreadCount: 1,
+              isUnfollowed: true,
+              messageCount: 1,
+              syncedAt: 1_700_000_400,
+            },
+          ],
+        },
+      });
+    }
+    if (
+      /^\/api\/ui\/accounts\/[^/]+\/direct-messages\/[^/]+\/messages$/u.test(path) &&
+      request.method() === 'GET'
+    ) {
+      return route.fulfill({
+        json: {
+          messages: [
+            {
+              messageId: '7001',
+              senderUid: '80001',
+              senderName: '张三',
+              recipientUid: '90001',
+              content: '你好呀，这条是私信',
+              messageTime: 1_700_000_400,
+              assets: [],
+            },
+            {
+              messageId: '7002',
+              senderUid: '90001',
+              senderName: '测试账号',
+              recipientUid: '80001',
+              content: '收到，右侧气泡回复',
+              messageTime: 1_700_000_500,
+              assets: [],
+            },
+          ],
+          nextMaxId: null,
+          selfUid: '90001',
+          canBackfill: true,
+        },
+      });
+    }
+    if (
+      /^\/api\/ui\/accounts\/[^/]+\/direct-messages\/[^/]+\/read$/u.test(path) &&
+      request.method() === 'POST'
+    ) {
+      return route.fulfill({ json: { ok: true, uid: '80001', unreadCount: 0 } });
+    }
+    if (
+      /^\/api\/ui\/accounts\/[^/]+\/groups\/[^/]+\/messages\/[^/]+\/attitude$/u.test(path) &&
+      request.method() === 'POST'
+    ) {
+      const input: Record<string, unknown> = requestJson(request);
+      return route.fulfill({
+        json: { ok: true, attitude: String(input.attitude ?? ''), type: Number(input.type ?? 1) },
+      });
+    }
+    if (/^\/api\/ui\/accounts\/[^/]+\/direct-messages$/u.test(path) && request.method() === 'POST') {
+      const input: Record<string, unknown> = requestJson(request);
+      return route.fulfill({ json: { ok: true, uid: String(input.uid ?? ''), mid: '9001' } });
+    }
+    if (/^\/api\/ui\/accounts\/[^/]+\/direct-messages\/image$/u.test(path) && request.method() === 'POST') {
+      const input: Record<string, unknown> = requestJson(request);
+      return route.fulfill({ json: { ok: true, uid: String(input.uid ?? ''), mid: '9002' } });
     }
     if (path === '/api/ui/assets/proxy') {
       return route.fulfill({

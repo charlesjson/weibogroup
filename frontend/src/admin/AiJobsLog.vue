@@ -516,7 +516,8 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 .ai-job-table-wrap {
-  overflow-x: auto;
+  max-height: 540px;
+  overflow: auto;
   border: 1px solid var(--color-line);
   border-radius: 10px;
 }
@@ -537,6 +538,9 @@ onUnmounted(() => {
   min-width: 1050px;
 }
 .ai-job-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   background: var(--color-wash);
   padding: 8px 10px;
   text-align: left;

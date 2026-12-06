@@ -1764,16 +1764,23 @@ export const postReads = pgTable(
 ) satisfies AnyPgTable;
 
 /** Viewer write receipts survive HTTP disconnects and account removal. */
-export const viewerSendReceipts = pgTable('viewer_send_receipts', {
-  ownerUserId: text('owner_user_id').notNull(),
-  requestKey: text('request_key').notNull(),
-  accountId: text('account_id').notNull(),
-  groupId: text('group_id').notNull(),
-  requestHash: text('request_hash').notNull(),
-  operation: text('operation').notNull(),
-  state: text('state').notNull(),
-  result: jsonb('result'),
-  statusCode: integer('status_code'),
-  createdAt: integer('created_at').notNull(),
-  updatedAt: integer('updated_at').notNull(),
-}, (t) => [primaryKey({columns:[t.ownerUserId,t.requestKey]}), index('idx_viewer_send_unsettled').on(t.state,t.createdAt)]);
+export const viewerSendReceipts = pgTable(
+  'viewer_send_receipts',
+  {
+    ownerUserId: text('owner_user_id').notNull(),
+    requestKey: text('request_key').notNull(),
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    requestHash: text('request_hash').notNull(),
+    operation: text('operation').notNull(),
+    state: text('state').notNull(),
+    result: jsonb('result'),
+    statusCode: integer('status_code'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.ownerUserId, t.requestKey] }),
+    index('idx_viewer_send_unsettled').on(t.state, t.createdAt),
+  ],
+);

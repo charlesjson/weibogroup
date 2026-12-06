@@ -16,32 +16,23 @@ import (
 	"gorm.io/gorm/clause"
 
 	"weibogroup/internal/models"
+	"weibogroup/internal/weiboclient"
 	"weibogroup/src/weibo/certs"
 )
 
 const handshakeURL = "https://web.im.weibo.com/im/handshake"
 const sendURL = "https://api.weibo.com/webim/groupchat/send_message.json"
 
-type savedCookie struct {
-	Name, Value, Domain string
-	Expires             float64
-}
-
-func webRequest(ctx context.Context, client *http.Client, target, typ, body string, cookies []savedCookie) (any, error) {
+func webRequest(ctx context.Context, client *http.Client, target, typ, body string, cookies []weiboclient.StoredCookie) (any, error) {
 	req, err := http.NewRequestWithContext(ctx, "POST", target, strings.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
-	for _, c := range cookies {
-		domain := strings.TrimPrefix(c.Domain, ".")
-		host := req.URL.Hostname()
-		if domain != "" && (domain == host || strings.HasSuffix(host, "."+domain)) && (c.Expires <= 0 || c.Expires > float64(time.Now().Unix())) {
-			req.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
-		}
-	}
-	if req.Header.Get("Cookie") == "" {
+	cookieHdr := weiboclient.CookieHeaderFor(cookies, req.URL)
+	if cookieHdr == "" {
 		return nil, errors.New("no saved cookies for account")
 	}
+	req.Header.Set("Cookie", cookieHdr)
 	req.Header.Set("Content-Type", typ)
 	req.Header.Set("Referer", "https://api.weibo.com/chat")
 	req.Header.Set("Origin", "https://api.weibo.com")
@@ -103,7 +94,7 @@ func (a *analysis) send(ctx context.Context, content string) (object, error) {
 	if err != nil {
 		return nil, &failure{"AI_JOB_LEASE_LOST", "The job no longer owns the write lease or account"}
 	}
-	var cookies []savedCookie
+	var cookies []weiboclient.StoredCookie
 	if json.Unmarshal([]byte(raw), &cookies) != nil {
 		return nil, &failure{"AI_WRITE_RESULT_UNCERTAIN", uncertain}
 	}

@@ -12,9 +12,23 @@ const currentPassword = ref<string>('');
 const newPassword = ref<string>('');
 const confirmPassword = ref<string>('');
 const busy = ref<boolean>(false);
+const auditBusy = ref<boolean>(false);
 const feedback = ref<string>('');
 const failed = ref<boolean>(false);
 const events = ref<SecurityAuditEvent[]>([]);
+
+async function loadAudit(): Promise<void> {
+  if (props.currentUser.role !== 'admin') return;
+  auditBusy.value = true;
+  try {
+    events.value = await listSecurityAuditEvents();
+  } catch (error: unknown) {
+    failed.value = true;
+    feedback.value = localizedError(error);
+  } finally {
+    auditBusy.value = false;
+  }
+}
 
 function outcomeLabel(outcome: string): string {
   if (outcome === 'success') return t('admin.ui.security.outcomeSuccess');
@@ -47,13 +61,7 @@ async function submit(): Promise<void> {
 }
 
 onMounted(async () => {
-  if (props.currentUser.role !== 'admin') return;
-  try {
-    events.value = await listSecurityAuditEvents();
-  } catch (error: unknown) {
-    failed.value = true;
-    feedback.value = localizedError(error);
-  }
+  await loadAudit();
 });
 </script>
 
@@ -97,8 +105,15 @@ onMounted(async () => {
     </form>
 
     <section v-if="currentUser.role === 'admin'" class="audit-card">
-      <div class="section-kicker">{{ $t('admin.ui.security.auditKicker') }}</div>
-      <h3>{{ $t('admin.ui.security.auditTitle') }}</h3>
+      <div class="audit-head">
+        <div>
+          <div class="section-kicker">{{ $t('admin.ui.security.auditKicker') }}</div>
+          <h3>{{ $t('admin.ui.security.auditTitle') }}</h3>
+        </div>
+        <button type="button" class="audit-refresh-btn" :disabled="auditBusy" @click="loadAudit">
+          {{ auditBusy ? $t('common.loading') : $t('admin.ui.refresh') }}
+        </button>
+      </div>
       <div class="audit-table-wrap">
         <table>
           <thead>
@@ -119,7 +134,11 @@ onMounted(async () => {
                 <code>{{ event.action }}</code>
               </td>
               <td>{{ event.targetUsername ?? '—' }}</td>
-              <td>{{ outcomeLabel(event.outcome) }}</td>
+              <td>
+                <span class="audit-outcome" :class="`outcome-${event.outcome}`">
+                  {{ outcomeLabel(event.outcome) }}
+                </span>
+              </td>
               <td>{{ event.ipAddress ?? '—' }}</td>
             </tr>
             <tr v-if="events.length === 0">
@@ -136,6 +155,13 @@ onMounted(async () => {
 .security-page {
   display: grid;
   gap: 18px;
+  min-height: 0;
+  overflow-y: auto;
+  align-content: start;
+  padding-right: 4px;
+}
+.security-page > header,
+.audit-card {
   max-width: 1080px;
 }
 .security-page header p {
@@ -153,6 +179,33 @@ onMounted(async () => {
 .security-card {
   max-width: 560px;
 }
+.audit-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.audit-head h3 {
+  margin: 4px 0 0;
+}
+.audit-refresh-btn {
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  padding: 6px 12px;
+  background: var(--color-wash);
+  color: var(--color-ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.audit-refresh-btn:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+.audit-refresh-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
 label {
   display: grid;
   gap: 6px;
@@ -166,7 +219,7 @@ input {
   background: var(--color-wash);
   color: var(--color-ink);
 }
-button {
+.security-card button[type='submit'] {
   justify-self: start;
   border: 0;
   border-radius: 7px;
@@ -175,19 +228,22 @@ button {
   color: white;
   cursor: pointer;
 }
-button:disabled {
+.security-card button[type='submit']:disabled {
   opacity: 0.6;
   cursor: wait;
 }
 .feedback {
-  color: var(--color-success);
+  color: var(--color-ok);
   font-size: 12px;
 }
 .feedback.error {
   color: var(--color-danger);
 }
 .audit-table-wrap {
+  max-height: 520px;
   overflow: auto;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
 }
 table {
   width: 100%;
@@ -196,13 +252,35 @@ table {
 }
 th,
 td {
-  padding: 8px;
+  padding: 8px 10px;
   border-bottom: 1px solid var(--color-line);
   text-align: left;
   white-space: nowrap;
 }
 th {
+  position: sticky;
+  top: 0;
+  background: var(--color-wash);
   color: var(--color-muted);
+  z-index: 1;
+}
+.audit-outcome {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--color-wash);
+  color: var(--color-muted);
+}
+.audit-outcome.outcome-success {
+  background: color-mix(in srgb, var(--color-ok) 14%, transparent);
+  color: var(--color-ok);
+}
+.audit-outcome.outcome-failure {
+  background: color-mix(in srgb, var(--color-danger) 14%, transparent);
+  color: var(--color-danger);
 }
 code {
   font-size: 11px;

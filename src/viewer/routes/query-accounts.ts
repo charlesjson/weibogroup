@@ -4,6 +4,7 @@ import type { GroupListCursor } from '../../db/repo/groups.js';
 import type { ViewerContext } from '../context.js';
 import { createApiError, registerContractRoute } from '../contracts/common.js';
 import {
+  markGroupAllReadContract,
   markGroupReadContract,
   getUserProfileContract,
   getUsersBatchContract,
@@ -148,6 +149,35 @@ export function registerAccountsQueryRoutes(
       );
       if (!state) return reply.code(404).send(createApiError('GROUP_NOT_FOUND', 'Group not found'));
       if (marked.advanced) context.notifyReadPosition?.(owner, accountId, groupId, state);
+      return state;
+    },
+  );
+
+  registerContractRoute<{ Params: AccountGroupParams }>(
+    app,
+    resolveQueryRouteContract(boundary, markGroupAllReadContract),
+    {},
+    async (request, reply) => {
+      const { accountId, groupId }: AccountGroupParams = request.params;
+      const owner: string = requirePrincipal(request).userId;
+      const existing: Awaited<ReturnType<typeof db.groups.readState>> = await db.groups.readState(
+        owner,
+        accountId,
+        groupId,
+      );
+      if (!existing) return reply.code(404).send(createApiError('GROUP_NOT_FOUND', 'Group not found'));
+      const marked: Awaited<ReturnType<typeof db.groups.markAllRead>> = await db.groups.markAllRead(
+        owner,
+        accountId,
+        groupId,
+      );
+      const state: Awaited<ReturnType<typeof db.groups.readState>> = await db.groups.readState(
+        owner,
+        accountId,
+        groupId,
+      );
+      if (!state) return reply.code(404).send(createApiError('GROUP_NOT_FOUND', 'Group not found'));
+      if (marked?.advanced) context.notifyReadPosition?.(owner, accountId, groupId, state);
       return state;
     },
   );

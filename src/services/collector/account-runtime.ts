@@ -302,6 +302,7 @@ export async function runAccountWorker(
     if (!leaseState.leaseHeld) return 'interrupted';
 
     let realtimeSeenSinceHeartbeat: boolean = false;
+    let realtimeHealthy: boolean = false;
     if (config.realtimeEnabled && userId) {
       log.info('starting realtime listener in background');
       const repairGateway = withGovernor(baseGateway, governor, 'latest', { malformedIsTransient: true });
@@ -323,6 +324,11 @@ export async function runAccountWorker(
         log,
         db.webimInbox,
         effectiveAccountId,
+        {
+          onRealtimeHealth: (healthy) => {
+            realtimeHealthy = healthy;
+          },
+        },
       );
     }
 
@@ -331,6 +337,8 @@ export async function runAccountWorker(
       db,
       config,
       verify: () => api.verify(),
+      refreshSession: (mode) => api.refresh(mode),
+      isRealtimeHealthy: () => realtimeHealthy,
       page: api,
       account: runtimeAccount,
       scheduler,

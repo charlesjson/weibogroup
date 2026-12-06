@@ -295,6 +295,7 @@ export interface ApiGroup extends Partial<GroupReadState> {
   accountId: string;
   groupId: string;
   name: string;
+  avatarUrl?: string | null;
   tracked: boolean;
   displayOrder: number | null;
   active: boolean;

@@ -152,9 +152,11 @@ async function download(job: ExportJob): Promise<void> {
 .export-job-list {
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 0 4px 0 0;
   display: grid;
   gap: 8px;
+  max-height: 420px;
+  overflow-y: auto;
 }
 .export-job {
   display: flex;
@@ -162,7 +164,7 @@ async function download(job: ExportJob): Promise<void> {
   align-items: center;
   gap: 12px;
   padding: 12px;
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-line);
   border-radius: 8px;
 }
 .export-job strong {

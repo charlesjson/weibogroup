@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
 import Popover from 'ant-design-vue/es/popover';
-import Button from 'ant-design-vue/es/button';
 import CalendarDate from '../components/CalendarDate.vue';
 import SearchBox from './SearchBox.vue';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
+import ThemeSwitcher from '../components/ThemeSwitcher.vue';
 import type { SearchResult } from '../types';
 
 const props = defineProps<{
@@ -12,9 +12,21 @@ const props = defineProps<{
   meta: string;
   accountId: string | null;
   groupId: string | null;
+  avatarUrl?: string | null;
   aiOpen: boolean;
   live?: boolean;
+  isDm?: boolean;
+  unreadCount?: number;
+  markReadBusy?: boolean;
 }>();
+
+const avatarFailed = ref<boolean>(false);
+watch(
+  () => props.avatarUrl,
+  () => {
+    avatarFailed.value = false;
+  },
+);
 
 const emit = defineEmits<{
   (e: 'navigate', result: SearchResult): void;
@@ -24,6 +36,9 @@ const emit = defineEmits<{
   (e: 'jump-to-message-id', messageId: string): void;
   (e: 'toggle-nav', panel: 'accounts' | 'groups'): void;
   (e: 'toggle-ai'): void;
+  (e: 'open-palette'): void;
+  (e: 'refresh-dm'): void;
+  (e: 'mark-all-read'): void;
 }>();
 
 const searchBoxRef = ref<InstanceType<typeof SearchBox> | null>(null);
@@ -33,7 +48,7 @@ const jumpMessageId = ref<string>('');
 const appVersion: string = __APP_VERSION__;
 
 watch(
-  () => [props.accountId, props.groupId],
+  () => [props.accountId, props.groupId, props.isDm],
   () => {
     jumpDate.value = '';
     jumpMessageId.value = '';
@@ -81,46 +96,89 @@ defineExpose({ focusSearch, clearSearch });
         <button
           type="button"
           class="mobile-nav-btn"
-          :title="$t('viewer.groups')"
-          :aria-label="$t('viewer.groups')"
+          :title="$t('viewer.conversations')"
+          :aria-label="$t('viewer.conversations')"
           @click="emit('toggle-nav', 'groups')"
         >
           ▤
         </button>
       </div>
-      <div>
+      <div class="topbar-heading">
         <nav class="page-nav">
           <a href="/" class="nav-link active">{{ $t('common.messages') }}</a>
           <a href="/admin" class="nav-link">{{ $t('common.admin') }}</a>
-          <span class="app-version">{{ $t('common.version', { version: appVersion }) }}</span>
+          <span class="app-version">v{{ appVersion }}</span>
         </nav>
-        <h1>{{ title }}</h1>
+        <div class="title-line">
+          <img
+            v-if="avatarUrl && !avatarFailed"
+            class="topbar-avatar"
+            :class="{ dm: isDm }"
+            :src="avatarUrl"
+            alt=""
+            @error="avatarFailed = true"
+          />
+          <span v-if="isDm" class="mode-badge dm">@ DM</span>
+          <h1>{{ title }}</h1>
+        </div>
         <p class="meta">
           <span
-            v-if="live !== undefined && accountId"
+            v-if="!isDm && live !== undefined && accountId"
             class="live-indicator"
             :class="{ connected: live }"
             :title="$t(live ? 'viewer.liveConnected' : 'viewer.liveReconnecting')"
             :aria-label="$t(live ? 'viewer.liveConnected' : 'viewer.liveReconnecting')"
           />
-          <span>{{ meta }}</span>
+          <span class="meta-text">{{ meta }}</span>
         </p>
       </div>
     </div>
+
     <div class="search-row">
       <button
         type="button"
-        class="ai-toggle-btn"
-        :class="{ active: aiOpen }"
-        :title="$t(aiOpen ? 'viewer.aiCollapse' : 'viewer.aiExpand')"
-        :aria-label="$t(aiOpen ? 'viewer.aiCollapse' : 'viewer.aiExpand')"
-        :aria-expanded="aiOpen"
-        aria-controls="viewer-ai-panel"
-        @click="emit('toggle-ai')"
+        class="toolbar-btn cmdk-btn"
+        :title="$t('viewer.commandPaletteTitle')"
+        @click="emit('open-palette')"
       >
-        AI
+        <span>⌘K</span>
+      </button>
+      <button
+        v-if="isDm && accountId"
+        type="button"
+        class="toolbar-btn"
+        :title="$t('viewer.refreshDms')"
+        :aria-label="$t('viewer.refreshDms')"
+        @click="emit('refresh-dm')"
+      >
+        ↻
+      </button>
+      <button
+        v-if="!isDm && accountId && groupId && (unreadCount ?? 0) > 0"
+        type="button"
+        class="toolbar-btn mark-read-btn"
+        :disabled="markReadBusy"
+        :title="$t('viewer.markGroupReadTitle')"
+        @click="emit('mark-all-read')"
+      >
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M18 6 7 17l-5-5" />
+          <path d="m22 10-7.5 7.5L13 16" />
+        </svg>
+        <span>{{ $t('viewer.markGroupRead') }}</span>
       </button>
       <Popover
+        v-if="!isDm"
         v-model:open="locating"
         trigger="click"
         placement="bottomLeft"
@@ -151,15 +209,23 @@ defineExpose({ focusSearch, clearSearch });
                 :aria-label="$t('viewer.jumpToMessageId')"
                 :placeholder="$t('viewer.messageIdPlaceholder')"
               />
-              <Button html-type="submit" :disabled="!jumpMessageId.trim()">{{ $t('viewer.jump') }}</Button>
+              <button type="submit" class="toolbar-btn primary" :disabled="!jumpMessageId.trim()">
+                {{ $t('viewer.jump') }}
+              </button>
             </form>
           </div>
         </template>
-        <Button :disabled="!accountId || !groupId" :aria-expanded="locating">{{
-          $t('viewer.locateMessage')
-        }}</Button>
+        <button
+          type="button"
+          class="toolbar-btn"
+          :disabled="!accountId || !groupId"
+          :aria-expanded="locating"
+        >
+          {{ $t('viewer.locateMessage') }}
+        </button>
       </Popover>
       <SearchBox
+        v-if="!isDm"
         ref="searchBoxRef"
         :account-id="accountId"
         :group-id="groupId"
@@ -167,6 +233,19 @@ defineExpose({ focusSearch, clearSearch });
         @query-change="emit('query-change', $event)"
         @query-submit="emit('query-submit', $event)"
       />
+      <button
+        type="button"
+        class="ai-toggle-btn"
+        :class="{ active: aiOpen }"
+        :title="$t(aiOpen ? 'viewer.aiCollapse' : 'viewer.aiExpand')"
+        :aria-label="$t(aiOpen ? 'viewer.aiCollapse' : 'viewer.aiExpand')"
+        :aria-expanded="aiOpen"
+        aria-controls="viewer-ai-panel"
+        @click="emit('toggle-ai')"
+      >
+        AI
+      </button>
+      <ThemeSwitcher compact />
       <LocaleSwitcher />
     </div>
   </header>
@@ -174,13 +253,15 @@ defineExpose({ focusSearch, clearSearch });
 
 <style scoped>
 .topbar {
+  position: relative;
+  z-index: 30;
   display: flex;
   flex-wrap: wrap;
   min-width: 0;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 14px 24px 12px;
+  gap: 12px;
+  padding: 10px 18px;
   border-bottom: 1px solid var(--color-line);
   background: var(--color-panel);
 }
@@ -188,92 +269,58 @@ defineExpose({ focusSearch, clearSearch });
 .topbar-left {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.topbar-heading {
   min-width: 0;
 }
 
-.nav-buttons {
-  display: none;
-  gap: 6px;
-}
-
-.mobile-nav-btn {
-  width: 34px;
-  height: 34px;
-  flex-shrink: 0;
-  border: 1px solid var(--color-line);
-  border-radius: 8px;
-  background: var(--color-surface);
-  color: var(--color-ink);
-  font-size: 15px;
-  line-height: 1;
+.title-line {
   display: flex;
   align-items: center;
-  justify-content: center;
-  cursor: pointer;
+  gap: 7px;
+  min-width: 0;
 }
 
-.mobile-nav-btn:active {
-  background: var(--color-wash);
-}
-
-.ai-toggle-btn {
-  flex-shrink: 0;
-  height: 30px;
-  padding: 0 10px;
-  border: 1px solid var(--color-line);
+.topbar-avatar {
+  width: 24px;
+  height: 24px;
   border-radius: 7px;
-  background: var(--color-surface);
-  color: var(--color-muted);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  cursor: pointer;
-  transition:
-    background 140ms ease,
-    border-color 140ms ease,
-    color 140ms ease;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--color-surface-subtle);
 }
 
-.ai-toggle-btn:hover {
-  background: var(--color-wash);
-  color: var(--color-ink);
+.topbar-avatar.dm {
+  border-radius: 50%;
 }
 
-.ai-toggle-btn.active {
-  background: var(--color-ink);
-  border-color: var(--color-ink);
-  color: var(--color-panel);
+.title-line h1 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .page-nav {
   display: flex;
   align-items: center;
-  gap: 3px;
-  margin-bottom: 7px;
+  gap: 4px;
+  margin-bottom: 2px;
 }
 
-.app-version {
-  margin-left: 5px;
-  color: var(--color-muted);
-  font-family: var(--font-family-mono);
-  font-size: 10px;
-  white-space: nowrap;
-}
-
-/* Ink filter-pill: the active section is set solid ink, like D's 全部/关注 filter. */
 .nav-link {
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
+  border-radius: 5px;
+  padding: 1px 7px;
   color: var(--color-muted);
   text-decoration: none;
-  padding: 3px 10px;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
   transition:
-    background 140ms ease,
-    color 140ms ease;
+    background 120ms ease,
+    color 120ms ease;
 }
 
 .nav-link:hover:not(.active) {
@@ -282,19 +329,131 @@ defineExpose({ focusSearch, clearSearch });
 }
 
 .nav-link.active {
-  background: var(--color-ink);
-  color: var(--color-panel);
+  background: var(--color-surface-subtle);
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
+.mode-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-family: var(--font-family-mono);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.nav-buttons {
+  display: none;
+  gap: 6px;
+}
+
+.mobile-nav-btn {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-size: 14px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.toolbar-btn,
+.ai-toggle-btn {
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-size: 12px;
   font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.toolbar-btn:hover:not(:disabled),
+.ai-toggle-btn:hover {
+  background: var(--color-wash);
+  border-color: color-mix(in srgb, var(--color-muted) 45%, transparent);
+}
+
+.toolbar-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.toolbar-btn.primary {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-accent-ink);
+}
+
+.mark-read-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--color-accent);
+  border-color: color-mix(in srgb, var(--color-accent) 32%, var(--color-line));
+  background: var(--color-accent-soft);
+}
+
+.mark-read-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-accent) 16%, var(--color-surface));
+  border-color: var(--color-accent);
+}
+
+.cmdk-btn {
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  color: var(--color-muted);
+}
+
+.ai-toggle-btn {
+  color: var(--color-muted);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.ai-toggle-btn.active {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-accent-ink);
+}
+
+.app-version {
+  color: var(--color-muted);
+  font-family: var(--font-family-mono);
+  font-size: 10px;
+  white-space: nowrap;
 }
 
 .meta {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 6px;
   color: var(--color-muted);
-  font-family: var(--font-family-mono);
-  font-size: 10.5px;
-  margin-top: 2px;
+  font-size: 11.5px;
+  min-width: 0;
+}
+
+.meta-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .live-indicator {
@@ -302,7 +461,7 @@ defineExpose({ focusSearch, clearSearch });
   height: 7px;
   border-radius: 50%;
   flex-shrink: 0;
-  background: var(--color-warn, #c48828);
+  background: var(--color-warn);
   transition: background 200ms ease;
 }
 
@@ -315,22 +474,26 @@ defineExpose({ focusSearch, clearSearch });
   flex-wrap: wrap;
   max-width: 100%;
   align-items: center;
-  gap: 8px;
-  min-width: min(400px, 40vw);
+  gap: 6px;
+  min-width: 0;
 }
 
 .location-controls {
   display: grid;
   gap: 10px;
 }
+
 .id-jump {
   display: flex;
   gap: 6px;
 }
+
 .id-input {
   width: 120px;
   border: 1px solid var(--color-line);
   border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-ink);
   padding: 4px 8px;
 }
 
@@ -338,13 +501,9 @@ defineExpose({ focusSearch, clearSearch });
   .topbar {
     flex-direction: column;
     align-items: stretch;
-    gap: 10px;
+    gap: 8px;
     padding: 10px 12px;
     padding-top: calc(10px + env(safe-area-inset-top));
-  }
-
-  .topbar-left {
-    gap: 10px;
   }
 
   .nav-buttons {
@@ -353,7 +512,6 @@ defineExpose({ focusSearch, clearSearch });
 
   .search-row {
     width: 100%;
-    min-width: 0;
   }
 }
 </style>

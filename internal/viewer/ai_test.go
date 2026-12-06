@@ -135,37 +135,43 @@ func TestViewerNewPR3dRoutesAndSchemaContracts(t *testing.T) {
 	// Isolate CWD so viewer.New creating "data/exports" does not pollute the repository.
 	t.Chdir(t.TempDir())
 
+	allGroups := strings.Join([]string{
+		"identity", "account-management", "read-state", "history-control", "chat-write",
+		"notification-rules", "notification-targets", "notification-admin", "message-management",
+		"exports", "semantic-search", "ai", "read-post", "realtime", "media", "health",
+		"docs", "static", "directory", "history", "messages", "unread",
+	}, ",")
 	cfg := workerconfig.Application{
 		Config: workerconfig.Config{Timezone: "Asia/Shanghai"},
 		LLM:    workerconfig.LLMConfig{RequestTimeoutMS: 5000, MaxResponseBytes: 1 << 20},
 	}
-	s, err := New(nil, cfg, "exports,semantic-search,ai,messages", "", "", "", docsDir, false)
+	s, err := New(nil, cfg, allGroups, "", "", "", docsDir, false)
 	if err != nil {
 		t.Fatalf("viewer.New failed (check schema/contract matches): %v", err)
 	}
 	defer s.Close()
 
-	// Verify key PR 3d route patterns are registered on s.mux without /api/ui -> /api/v1 rewrite mismatches.
-	for _, tc := range []struct {
-		method, path string
-	}{
-		{"POST", "/api/v1/exports/messages"},
-		{"GET", "/api/v1/exports"},
-		{"GET", "/api/admin/export"},
-		{"GET", "/api/admin/semantic-search"},
-		{"POST", "/api/admin/semantic-search/run"},
-		{"GET", "/api/admin/llm-settings"},
-		{"PATCH", "/api/admin/llm-settings"},
-		{"POST", "/api/ui/ai/summary"},
-		{"POST", "/api/ui/ai/ask"},
-		{"POST", "/api/ui/ai/schedules"},
-		{"PATCH", "/api/ui/ai/schedules/11111111-1111-4111-8111-111111111111"},
-		{"POST", "/api/ui/accounts/a1/groups/g1/unread-summary"},
-		{"GET", "/api/ui/ai/unread-summaries/11111111-1111-4111-8111-111111111111"},
-	} {
-		req := httptest.NewRequest(tc.method, tc.path, nil)
-		if _, pattern := s.mux.Handler(req); pattern == "" {
-			t.Errorf("route %s %s was not registered in mux", tc.method, tc.path)
+	// Verify 100% of non-OIDC API contracts in dist/viewer-docs/requests.json are registered on s.mux.
+	for routeKey := range s.schemas {
+		method, pattern, ok := strings.Cut(routeKey, " ")
+		if !ok {
+			t.Fatalf("unexpected schema key %q", routeKey)
+		}
+		if strings.HasPrefix(pattern, "/auth/lazycat/") {
+			continue // Only registered when OIDC issuer env vars are configured.
+		}
+		concrete := pattern
+		concrete = strings.ReplaceAll(concrete, ":accountId", "acc1")
+		concrete = strings.ReplaceAll(concrete, ":groupId", "grp1")
+		concrete = strings.ReplaceAll(concrete, ":messageId", "msg1")
+		concrete = strings.ReplaceAll(concrete, ":uid", "uid1")
+		concrete = strings.ReplaceAll(concrete, ":userId", "usr1")
+		concrete = strings.ReplaceAll(concrete, ":platform", "telegram")
+		concrete = strings.ReplaceAll(concrete, ":filename", "smile.png")
+		concrete = strings.ReplaceAll(concrete, ":id", "11111111-1111-4111-8111-111111111111")
+		req := httptest.NewRequest(method, concrete, nil)
+		if _, matched := s.mux.Handler(req); matched == "" {
+			t.Errorf("contract route %s (%s %s) was not registered in Go viewer mux", routeKey, method, concrete)
 		}
 	}
 

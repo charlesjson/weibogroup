@@ -2,7 +2,9 @@ import { createApp } from 'vue';
 import './style.css';
 import AdminRoot from './admin/AdminRoot.vue';
 import { i18n } from './i18n';
+import { initTheme } from './composables/useTheme';
 
+initTheme();
 const app: ReturnType<typeof createApp> = createApp(AdminRoot);
 app.use(i18n);
 app.config.errorHandler = (err, _instance, info) => {

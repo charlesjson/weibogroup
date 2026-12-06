@@ -205,36 +205,141 @@ var mediaSQL = map[string]string{"image": "m.media_type=1", "img": "m.media_type
 
 type bindings []any
 
-func (b *bindings) add(x any) string { *b = append(*b, x); return fmt.Sprintf("$%d", len(*b)) }
-func contentPredicate(term, pattern, param string) string {
-	exact := "m.content like " + pattern
+func (b *bindings) q(x any) string { *b = append(*b, x); return "?" }
+func contentPredicate(term, pattern string, b *bindings) string {
 	if utf8.RuneCountInString(term) == 2 {
-		return "(weibogroup_text_bigrams(m.content) @> array[" + param + "]::text[] and " + exact + ")"
+		param := b.q(term)
+		pat := b.q(pattern)
+		return "(weibogroup_text_bigrams(m.content) @> array[" + param + "]::text[] and m.content like " + pat + ")"
 	}
-	return exact
+	return "m.content like " + b.q(pattern)
 }
 
-// As in scopedBigramCandidateKeys, known profile names resolve to a small
-// UID array before the message scan. This permits a BitmapOr over all three
-// candidate indexes. Sender names and UID matches remain account-local.
-func shortCandidates(a atom, account, pattern, term string, b *bindings) string {
-	// With no account filter a UID can occur in multiple accounts. Restrict
-	// the candidate UID array to the owner, and recheck the joined profile
-	// so a matching name in one account does not qualify another account's row.
-	profiles := "select p.uid from users p join accounts pa using(account_id) where pa.owner_user_id=$1"
-	if account != "" {
-		profiles += " and p.account_id=" + b.add(account)
+func shortCandidatesGorm(a atom, owner, account, termVal, patVal string, b *bindings) string {
+	var contentSQL string
+	if a.kind != "sender" {
+		contentSQL = contentPredicate(termVal, patVal, b)
 	}
-	profiles += " and strpos(p.screen_name," + term + ")>0"
-	named := "m.sender_uid=any(array(" + profiles + "))"
-	historical := "(weibogroup_text_bigrams(m.sender_name)||weibogroup_text_bigrams(m.sender_uid)) @> array[" + term + "]::text[]"
-	// The bigram indexes supply candidates; keep the same literal tests for
-	// both historical and profile names, including within a negated expression.
-	sender := "((" + historical + " or " + named + ") and (m.sender_name like " + pattern + " or m.sender_uid like " + pattern + " or u.screen_name like " + pattern + "))"
+	historical := "(weibogroup_text_bigrams(m.sender_name) || weibogroup_text_bigrams(m.sender_uid)) @> ARRAY[" + b.q(termVal) + "]::text[]"
+	profiles := "SELECT p.uid FROM users p JOIN accounts pa USING(account_id) WHERE pa.owner_user_id = " + b.q(owner)
+	if account != "" {
+		profiles += " AND p.account_id = " + b.q(account)
+	}
+	profiles += " AND strpos(p.screen_name, " + b.q(termVal) + ") > 0"
+	named := "m.sender_uid = ANY(ARRAY(" + profiles + "))"
+	// Bind '?' left-to-right in the exact SQL order of sender.
+	senderNamePat := b.q(patVal)
+	senderUIDPat := b.q(patVal)
+	var senderScreenExpr string
+	if account != "" {
+		userMatches := "SELECT p.uid FROM users p JOIN accounts pa USING(account_id) WHERE pa.owner_user_id = " + b.q(owner) + " AND p.account_id = " + b.q(account) + " AND p.screen_name LIKE " + b.q(patVal)
+		senderScreenExpr = "m.sender_uid = ANY(ARRAY(" + userMatches + "))"
+	} else {
+		senderScreenExpr = "u.screen_name LIKE " + b.q(patVal)
+	}
+	sender := "((" + historical + " OR " + named + ") AND (m.sender_name LIKE " + senderNamePat + " OR m.sender_uid LIKE " + senderUIDPat + " OR " + senderScreenExpr + "))"
 	if a.kind == "sender" {
 		return sender
 	}
-	return "(" + contentPredicate(a.term, pattern, term) + " or " + sender + ")"
+	return "(" + contentSQL + " OR " + sender + ")"
+}
+
+func (e *expr) conditionGorm(b *bindings, owner, account string, positive bool, scores *[]string, sb *bindings) string {
+	switch e.op {
+	case "and", "or":
+		return "(" + e.left.conditionGorm(b, owner, account, positive, scores, sb) + " " + e.op + " " + e.right.conditionGorm(b, owner, account, positive, scores, sb) + ")"
+	case "not":
+		return "(NOT " + e.left.conditionGorm(b, owner, account, !positive, scores, sb) + ")"
+	}
+	a := e.atom
+	if a.kind == "media" {
+		return "COALESCE((" + mediaSQL[a.term] + "), false)"
+	}
+	fields := []string{"m.content", "m.sender_name", "m.sender_uid", "u.screen_name"}
+	weights := []string{"3.0", "1.5", "1.0", "1.5"}
+	if a.kind == "sender" {
+		fields = fields[1:]
+		weights = []string{"2.0", "1.5", "2.0"}
+	}
+	pattern := like(a.term)
+	if positive && scores != nil && sb != nil {
+		points := make([]string, 0, len(fields))
+		sims := make([]string, 0, len(fields))
+		for i, f := range fields {
+			col := "COALESCE(" + f + ", '')"
+			points = append(points, "CASE WHEN "+col+" LIKE "+sb.q(pattern)+" THEN "+weights[i]+" ELSE 0 END")
+		}
+		for _, f := range fields {
+			col := "COALESCE(" + f + ", '')"
+			sims = append(sims, "similarity("+col+", "+sb.q(a.term)+")")
+		}
+		*scores = append(*scores, "("+strings.Join(points, "+")+"+greatest("+strings.Join(sims, ",")+"))")
+	}
+	if utf8.RuneCountInString(a.term) == 2 {
+		filter := shortCandidatesGorm(a, owner, account, a.term, pattern, b)
+		if !positive {
+			return "COALESCE(" + filter + ", false)"
+		}
+		return filter
+	}
+	if utf8.RuneCountInString(a.term) >= 3 {
+		tests := make([]string, 0, 4)
+		if a.kind != "sender" {
+			tests = append(tests, "m.content LIKE "+b.q(pattern))
+		}
+		tests = append(tests, "m.sender_name LIKE "+b.q(pattern), "m.sender_uid LIKE "+b.q(pattern))
+		if account != "" {
+			userMatches := "SELECT p.uid FROM users p JOIN accounts pa USING(account_id) WHERE pa.owner_user_id = " + b.q(owner) + " AND p.account_id = " + b.q(account) + " AND p.screen_name LIKE " + b.q(pattern)
+			tests = append(tests, "m.sender_uid = ANY(ARRAY("+userMatches+"))")
+		} else {
+			tests = append(tests, "u.screen_name LIKE "+b.q(pattern))
+		}
+		filter := "(" + strings.Join(tests, " OR ") + ")"
+		if !positive {
+			return "COALESCE(" + filter + ", false)"
+		}
+		return filter
+	}
+	tests := make([]string, 0, len(fields))
+	for _, f := range fields {
+		tests = append(tests, "COALESCE("+f+", '') LIKE "+b.q(pattern))
+	}
+	return "(" + strings.Join(tests, " OR ") + ")"
+}
+
+// hasIndexedTextTerm reports whether the filter guarantees at least one positive
+// bigram/trgm-indexed predicate across all disjunctive branches.
+func (e *expr) hasIndexedTextTerm() bool {
+	if e == nil || e.op == "not" {
+		return false
+	}
+	if e.op == "and" {
+		return e.left.hasIndexedTextTerm() || e.right.hasIndexedTextTerm()
+	}
+	if e.op == "or" {
+		return e.left.hasIndexedTextTerm() && e.right.hasIndexedTextTerm()
+	}
+	return (e.atom.kind == "text" || e.atom.kind == "sender") && utf8.RuneCountInString(e.atom.term) >= 2
+}
+
+// usesUsersTable reports whether conditionGorm emits any `u.*` reference.
+func (e *expr) usesUsersTable(account string) bool {
+	if e == nil {
+		return false
+	}
+	if e.op == "not" {
+		return e.left.usesUsersTable(account)
+	}
+	if e.op != "" {
+		return e.left.usesUsersTable(account) || e.right.usesUsersTable(account)
+	}
+	if e.atom.kind == "media" {
+		return false
+	}
+	if account == "" {
+		return true
+	}
+	return utf8.RuneCountInString(e.atom.term) < 2
 }
 func (e *expr) semanticTerms(positive bool) (text, complex bool) {
 	if e.op == "" {
@@ -274,52 +379,6 @@ func (e *expr) collectSemanticInfo(texts *[]string, hasSenderOrMedia *bool) {
 	}
 	e.left.collectSemanticInfo(texts, hasSenderOrMedia)
 	e.right.collectSemanticInfo(texts, hasSenderOrMedia)
-}
-
-func (e *expr) condition(b *bindings, account string, positive bool, scores *[]string) string {
-	switch e.op {
-	case "and", "or":
-		return "(" + e.left.condition(b, account, positive, scores) + " " + e.op + " " + e.right.condition(b, account, positive, scores) + ")"
-	case "not":
-		return "(not " + e.left.condition(b, account, !positive, scores) + ")"
-	}
-	a := e.atom
-	if a.kind == "media" {
-		return "coalesce((" + mediaSQL[a.term] + "),false)"
-	}
-	fields := []string{"m.content", "m.sender_name", "m.sender_uid", "u.screen_name"}
-	weights := []string{"3.0", "1.5", "1.0", "1.5"}
-	if a.kind == "sender" {
-		fields = fields[1:]
-		weights = []string{"2.0", "1.5", "2.0"}
-	}
-	tests, points, sims := []string{}, []string{}, []string{}
-	pattern := b.add(like(a.term))
-	term := ""
-	shortTerm := utf8.RuneCountInString(a.term) == 2
-	if positive || shortTerm {
-		term = b.add(a.term)
-	}
-	for i, f := range fields {
-		col := "coalesce(" + f + ",'')"
-		test := col + " like " + pattern
-		tests = append(tests, test)
-		if positive {
-			points = append(points, "case when "+test+" then "+weights[i]+" else 0 end")
-			sims = append(sims, "similarity("+col+","+term+")")
-		}
-	}
-	if positive {
-		*scores = append(*scores, "("+strings.Join(points, "+")+"+greatest("+strings.Join(sims, ",")+"))")
-	}
-	if shortTerm {
-		filter := shortCandidates(a, account, pattern, term, b)
-		if !positive {
-			return "coalesce(" + filter + ",false)"
-		}
-		return filter
-	}
-	return "(" + strings.Join(tests, " or ") + ")"
 }
 
 func (e *expr) matches(row object, positive bool) (bool, []atom) {

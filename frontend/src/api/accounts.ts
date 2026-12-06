@@ -150,3 +150,13 @@ export function markGroupRead(accountId: string, groupId: string, messageId: str
     },
   );
 }
+
+export function markGroupAllRead(accountId: string, groupId: string) {
+  return fetchJson<import('./wire').GroupReadState>(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/read-all`,
+    {
+      method: 'POST',
+      keepalive: true,
+    },
+  );
+}

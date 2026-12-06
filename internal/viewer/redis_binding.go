@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/redis/go-redis/v9"
+	"gorm.io/gorm"
 	"os"
 	"reflect"
 	"regexp"
@@ -81,18 +82,26 @@ func readStoreApproval() (*storeApproval, error) {
 	}
 	return &approved, nil
 }
-func checkApprovedPG(ctx context.Context, conn queryer) error {
+func checkApprovedPG(ctx context.Context, orm *gorm.DB) error {
 	approved, err := readStoreApproval()
 	if err != nil || approved == nil {
 		return err
 	}
-	var actual json.RawMessage
-	var ignored int64
-	if err = conn.QueryRowContext(ctx, ApprovedStoreQuery).Scan(&actual, &ignored); err != nil {
+	type approvedRow struct {
+		Target json.RawMessage `gorm:"column:target"`
+	}
+	var row approvedRow
+	err = orm.WithContext(ctx).
+		Table("pg_class AS c").
+		Joins("JOIN pg_namespace n ON n.oid = c.relnamespace").
+		Where("c.oid = 'viewer_account_purges'::regclass").
+		Select("jsonb_build_array(inet_server_addr()::text, inet_server_port(), current_database(), (select oid from pg_database where datname=current_database()), session_user, current_user, current_setting('search_path'), current_schemas(false), 'accounts'::regclass::oid, 'viewer_account_instances'::regclass::oid, c.oid, n.nspname) as target").
+		Take(&row).Error
+	if err != nil {
 		return errors.New("execution PG identity unavailable")
 	}
 	var a, b []any
-	if json.Unmarshal(actual, &a) != nil || json.Unmarshal(approved.Original.Target, &b) != nil || len(a) != 12 || !reflect.DeepEqual(a, b) {
+	if json.Unmarshal(row.Target, &a) != nil || json.Unmarshal(approved.Original.Target, &b) != nil || len(a) != 12 || !reflect.DeepEqual(a, b) {
 		return errors.New("execution PG identity differs from approval")
 	}
 	return nil

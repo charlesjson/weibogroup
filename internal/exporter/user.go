@@ -19,8 +19,10 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"weibogroup/internal/models"
+	"weibogroup/internal/weiboclient"
 )
 
 const (
@@ -83,13 +85,8 @@ type UserExportMessage struct {
 	Quote       []byte  `gorm:"column:quote"`
 }
 
-// StoredCookie represents a serialized Weibo cookie entry from accounts.cookies_json.
-type StoredCookie struct {
-	Name    string  `json:"name"`
-	Value   string  `json:"value"`
-	Domain  string  `json:"domain"`
-	Expires float64 `json:"expires"`
-}
+// StoredCookie aliases weiboclient.StoredCookie for serialized Weibo session cookies.
+type StoredCookie = weiboclient.StoredCookie
 
 // ClassifiedAsset holds normalized asset routing metadata for Markdown export.
 type ClassifiedAsset struct {
@@ -181,7 +178,7 @@ func ClassifyAsset(asset models.MessageAsset) ClassifiedAsset {
 			return ClassifiedAsset{
 				Asset:    asset,
 				Kind:     "image",
-				FetchURL: "https://upload.api.weibo.com/2/mss/msget?fid=" + url.QueryEscape(asset.AssetKey) + "&source=209678993",
+				FetchURL: weiboclient.FileMSGetURL(asset.AssetKey),
 			}
 		}
 		return ClassifiedAsset{Asset: asset, Kind: "file"}
@@ -317,22 +314,7 @@ func normalizeMediaCacheKey(rawURL string) string {
 
 // BuildCookieHeader builds a Cookie header for target from stored cookies.
 func BuildCookieHeader(cookies []StoredCookie, target *url.URL) string {
-	now := float64(time.Now().Unix())
-	host := strings.ToLower(target.Hostname())
-	var parts []string
-	for _, c := range cookies {
-		if c.Name == "" {
-			continue
-		}
-		if c.Expires > 0 && c.Expires < now {
-			continue
-		}
-		domain := strings.ToLower(strings.TrimPrefix(c.Domain, "."))
-		if domain != "" && (host == domain || strings.HasSuffix(host, "."+domain)) {
-			parts = append(parts, c.Name+"="+c.Value)
-		}
-	}
-	return strings.Join(parts, "; ")
+	return weiboclient.CookieHeaderFor(cookies, target)
 }
 
 func safeAssetExtension(ct, rawURL string) string {
@@ -941,6 +923,19 @@ func fetchWeiboImage(ctx context.Context, gdb *gorm.DB, client *http.Client, coo
 			data, readErr := io.ReadAll(io.LimitReader(resp.Body, userExportMaxImageBytes+1))
 			resp.Body.Close()
 			if (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent) && readErr == nil && len(data) > 0 && len(data) <= userExportMaxImageBytes && strings.HasPrefix(strings.ToLower(strings.TrimSpace(ct)), "image/") {
+				_ = gdb.WithContext(ctx).Clauses(clause.OnConflict{
+					Columns: []clause.Column{{Name: "cache_key"}},
+					DoUpdates: clause.Assignments(map[string]any{
+						"content_type": gorm.Expr("excluded.content_type"),
+						"data":         gorm.Expr("excluded.data"),
+						"expires_at":   nil,
+					}),
+				}).Create(&models.ProxyCache{
+					CacheKey:    cacheKey,
+					ContentType: ct,
+					Data:        data,
+					ExpiresAt:   nil,
+				}).Error
 				return data, ct, nil
 			}
 			if len(data) > userExportMaxImageBytes {

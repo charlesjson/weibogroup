@@ -3,6 +3,7 @@ WORKDIR /build
 COPY go.mod go.sum ./
 ARG GOPROXY
 COPY collectorapi ./collectorapi
+COPY internal/weiboclient ./internal/weiboclient
 COPY src/weibo/certs ./src/weibo/certs
 RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o /collector-api ./collectorapi
 

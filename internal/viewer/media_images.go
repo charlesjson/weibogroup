@@ -3,7 +3,6 @@ package viewer
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +12,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"weibogroup/internal/models"
+	"weibogroup/internal/weiboclient"
 )
 
 type imageSource struct {
@@ -71,7 +76,7 @@ func archivedImages(asset object) []imageSource {
 			name = key
 		}
 		if imageExtension.MatchString(name) || !fileExtension.MatchString(name) {
-			add("https://upload.api.weibo.com/2/mss/msget?fid="+strings.ReplaceAll(url.QueryEscape(key), "+", "%20")+"&source=209678993", false)
+			add(weiboclient.FileMSGetURL(key), false)
 		}
 	default:
 		if len(sources) == 0 && imageExtension.MatchString(txt(asset["url"])) {
@@ -159,14 +164,13 @@ func (s *Server) emoji(r *request) (any, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		headers := map[string]string{"cache-control": "public, max-age=31536000, immutable"}
-		var contentType string
-		var body []byte
-		err := s.db.QueryRowContext(ctx, "select content_type,data from weibo_emoji_assets where filename=$1", name).Scan(&contentType, &body)
+		var emoji models.WeiboEmojiAsset
+		err := s.gdb(ctx).Select("content_type, data").Where("filename = ?", name).Take(&emoji).Error
 		if err == nil {
-			headers["content-type"] = contentType
-			return mediaReply{200, headers, body}, nil
+			headers["content-type"] = emoji.ContentType
+			return mediaReply{200, headers, emoji.Data}, nil
 		}
-		if !errors.Is(err, sql.ErrNoRows) {
+		if !isNotFound(err) {
 			return nil, err
 		}
 		source := "https://img.t.sinajs.cn/t3/style/images/common/face/emimage/" + url.PathEscape(name)
@@ -191,6 +195,8 @@ func (s *Server) emoji(r *request) (any, error) {
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
 			return nil, apiError{502, "EMOJI_FETCH_FAILED", fmt.Sprintf("Emoji CDN returned HTTP %d", response.StatusCode)}
 		}
+		var contentType string
+		var body []byte
 		contentType = strings.ToLower(strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0]))
 		if contentType == "" || contentType == "application/octet-stream" {
 			contentType = "image/png"
@@ -217,7 +223,22 @@ func (s *Server) emoji(r *request) (any, error) {
 		if len(body) == 0 {
 			return nil, apiError{502, "EMPTY_EMOJI", "Upstream returned an empty emoji"}
 		}
-		_, err = s.db.ExecContext(ctx, `insert into weibo_emoji_assets(filename,source_url,content_type,data,fetched_at) values($1,$2,$3,$4,`+epoch+`) on conflict(filename) do update set source_url=excluded.source_url,content_type=excluded.content_type,data=excluded.data,fetched_at=excluded.fetched_at`, name, source, contentType, body)
+		rec := models.WeiboEmojiAsset{
+			Filename:    name,
+			SourceURL:   source,
+			ContentType: contentType,
+			Data:        body,
+			FetchedAt:   time.Now().Unix(),
+		}
+		err = s.gdb(ctx).Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "filename"}},
+			DoUpdates: clause.Assignments(map[string]any{
+				"source_url":   gorm.Expr("excluded.source_url"),
+				"content_type": gorm.Expr("excluded.content_type"),
+				"data":         gorm.Expr("excluded.data"),
+				"fetched_at":   gorm.Expr("excluded.fetched_at"),
+			}),
+		}).Create(&rec).Error
 		if err != nil {
 			return nil, err
 		}

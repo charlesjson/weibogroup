@@ -2,7 +2,6 @@ package viewer
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"net"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"weibogroup/internal/models"
 	"weibogroup/internal/realtime"
 )
 
@@ -195,15 +195,24 @@ func (p *realtimePeer) send(value any) error {
 	return err
 }
 func (p *realtimePeer) active(ctx context.Context) (bool, error) {
-	var active bool
-	query := `select exists(select 1 from user_sessions s join app_users u on u.id=s.user_id where s.token_hash=$1 and u.id=$2 and s.revoked_at is null and s.expires_at>` + epoch + ` and u.status='active')`
-	var key any = p.session
+	now := time.Now().Unix()
+	var count int64
+	var err error
+	db := p.s.gdb(ctx)
 	if p.token != 0 {
-		key = p.token
-		query = `select exists(select 1 from api_tokens t join app_users u on u.id=t.owner_user_id where t.id=$1 and u.id=$2 and t.revoked_at is null and (t.expires_at is null or t.expires_at>` + epoch + `) and t.scopes @> '["api:read"]'::jsonb and u.status='active')`
+		err = db.Table("api_tokens AS t").
+			Joins("JOIN app_users AS u ON u.id = t.owner_user_id").
+			Where("t.id = ? AND u.id = ? AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > ?) AND t.scopes @> '[\"api:read\"]'::jsonb AND u.status = 'active'", p.token, p.owner, now).
+			Limit(1).
+			Count(&count).Error
+	} else {
+		err = db.Table("user_sessions AS s").
+			Joins("JOIN app_users AS u ON u.id = s.user_id").
+			Where("s.token_hash = ? AND u.id = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND u.status = 'active'", p.session, p.owner, now).
+			Limit(1).
+			Count(&count).Error
 	}
-	err := p.s.db.QueryRowContext(ctx, query, key, p.owner).Scan(&active)
-	return active, err
+	return count > 0, err
 }
 func (p *realtimePeer) run(parent context.Context) {
 	ctx, cancel := context.WithCancel(parent)
@@ -270,7 +279,7 @@ var realtimeWindowRevision = `(select coalesce(jsonb_object_agg(recent.message_i
  (select md5(coalesce(jsonb_agg(jsonb_build_array(ma.asset_type,ma.asset_key,ma.url,ma.title,ma.raw_json) order by ma.asset_type,ma.id)::text,'[]')) from message_assets ma where ma.account_id=m.account_id and ma.group_id=m.group_id and ma.message_id=m.message_id) asset_revision
  from messages m left join users u on u.account_id=m.account_id and u.uid=m.sender_uid
  where m.account_id=g.account_id and m.group_id=g.group_id and m.is_deleted=0
- order by coalesce(m.message_time,0) desc,` + midOrder("m.message_id") + ` desc,m.message_id desc limit 21) recent)`
+ order by coalesce(m.message_time,0) desc,` + models.MessageIDOrderFor("m.message_id") + ` desc,m.message_id desc limit 21) recent)`
 
 func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realtime.Event) error {
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
@@ -283,24 +292,53 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 		p.close(1008, "Credential no longer active")
 		return context.Canceled
 	}
-	rows, err := p.s.rows(ctx, `select g.account_id "accountId",g.group_id "groupId",g.quote_revision "quoteRevision",coalesce(c.message_count,0) "messageCount",rp.message_id "readMessageId",`+realtimeWindowRevision+` "windowRevision",
- (select max(m.message_time) from messages m where m.account_id=g.account_id and m.group_id=g.group_id and m.is_deleted=0) "lastMessageTime",
- (select m.message_id from messages m where m.account_id=g.account_id and m.group_id=g.group_id and m.is_deleted=0 order by coalesce(m.message_time,0) desc,`+midOrder("m.message_id")+` desc,m.message_id desc limit 1) "newestMessageId"`+groupJoin+`
- left join group_message_counts c on c.account_id=g.account_id and c.group_id=g.group_id where a.owner_user_id=$1 order by g.account_id,g.group_id`, p.owner)
+	db := p.s.gdb(ctx)
+	type groupRow struct {
+		AccountID       string  `gorm:"column:account_id"`
+		GroupID         string  `gorm:"column:group_id"`
+		QuoteRevision   int64   `gorm:"column:quote_revision"`
+		MessageCount    int64   `gorm:"column:message_count"`
+		ReadMessageID   *string `gorm:"column:read_message_id"`
+		WindowRevision  []byte  `gorm:"column:window_revision"`
+		LastMessageTime *int64  `gorm:"column:last_message_time"`
+		NewestMessageID *string `gorm:"column:newest_message_id"`
+	}
+	var rows []groupRow
+	err = db.Table("groups AS g").
+		Joins("JOIN accounts AS a ON a.account_id = g.account_id").
+		Joins("LEFT JOIN group_read_positions AS rp ON rp.owner_user_id = a.owner_user_id AND rp.account_id = g.account_id AND rp.group_id = g.group_id").
+		Joins("LEFT JOIN group_message_counts AS c ON c.account_id = g.account_id AND c.group_id = g.group_id").
+		Where("a.owner_user_id = ?", p.owner).
+		Select(`g.account_id, g.group_id, g.quote_revision, COALESCE(c.message_count, 0) AS message_count, rp.message_id AS read_message_id, ` + realtimeWindowRevision + ` AS window_revision,
+			(SELECT MAX(m.message_time) FROM messages m WHERE m.account_id = g.account_id AND m.group_id = g.group_id AND m.is_deleted = 0) AS last_message_time,
+			(SELECT m.message_id FROM messages m WHERE m.account_id = g.account_id AND m.group_id = g.group_id AND m.is_deleted = 0 ORDER BY COALESCE(m.message_time, 0) DESC, ` + models.MessageIDOrderFor("m.message_id") + ` DESC, m.message_id DESC LIMIT 1) AS newest_message_id`).
+		Order("g.account_id, g.group_id").
+		Scan(&rows).Error
 	if err != nil {
 		return err
 	}
 	next, reads := map[string]string{}, map[string]string{}
 	for _, g := range rows {
-		a, b := txt(g["accountId"]), txt(g["groupId"])
+		a, b := g.AccountID, g.GroupID
+		var window object
+		_ = json.Unmarshal(g.WindowRevision, &window)
+		if window == nil {
+			window = object{}
+		}
+		newestMID := ""
+		if g.NewestMessageID != nil {
+			newestMID = *g.NewestMessageID
+		}
+		read := ""
+		if g.ReadMessageID != nil {
+			read = *g.ReadMessageID
+		}
 		key := string(jsonBytes([]string{a, b}))
-		sig := string(jsonBytes([]any{g["newestMessageId"], g["lastMessageTime"], g["messageCount"], g["quoteRevision"], g["windowRevision"]}))
-		read := txt(g["readMessageId"])
+		sig := string(jsonBytes([]any{g.NewestMessageID, g.LastMessageTime, g.MessageCount, g.QuoteRevision, window}))
 		next[key], reads[key] = sig, read
-		quote := string(jsonBytes(g["quoteRevision"]))
+		quote := string(jsonBytes(g.QuoteRevision))
 		quoteChanged := p.quotes[key] != "" && p.quotes[key] != quote
 		p.quotes[key] = quote
-		window := obj(g["windowRevision"])
 		edited := false
 		for id, revision := range window {
 			if previous, ok := p.windows[key][id]; ok && previous != revision {
@@ -309,16 +347,16 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 			}
 		}
 		p.windows[key] = window
-		force := hint != nil && hint.AccountID == a && hint.GroupID == b && hint.Source != nil && (*hint.Source == "viewer-recall" || *hint.Source == "quote-repair" || *hint.Source == "history-job")
+		force := hint != nil && hint.AccountID == a && hint.GroupID == b && hint.Source != nil && (*hint.Source == "viewer-recall" || *hint.Source == "viewer-attitude" || *hint.Source == "quote-repair" || *hint.Source == "history-job")
 		if initial || (!force && p.states[key] == sig && (!p.live || p.reads[key] == read)) {
 			continue
 		}
 		event := object{"type": "group-updated", "accountId": a, "groupId": b, "source": "db-poll"}
-		if g["newestMessageId"] != nil {
-			event["newestMessageId"] = g["newestMessageId"]
+		if g.NewestMessageID != nil {
+			event["newestMessageId"] = *g.NewestMessageID
 		}
-		if g["lastMessageTime"] != nil {
-			event["lastMessageTime"] = g["lastMessageTime"]
+		if g.LastMessageTime != nil {
+			event["lastMessageTime"] = *g.LastMessageTime
 		}
 		if hint != nil && hint.Type == realtime.GroupUpdated && hint.AccountID == a && hint.GroupID == b && hint.Source != nil && *hint.Source != "read-position" {
 			event["source"] = *hint.Source
@@ -327,8 +365,8 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 			event["source"] = "quote-repair"
 		}
 		if p.live {
-			state, err := readState(ctx, p.s.db, p.owner, a, b)
-			if errors.Is(err, sql.ErrNoRows) {
+			state, err := readStateGorm(ctx, db, p.owner, a, b)
+			if isNotFound(err) {
 				continue
 			}
 			if err != nil {
@@ -337,13 +375,13 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 			for k, v := range state {
 				event[k] = v
 			}
-			event["messageCount"] = g["messageCount"]
+			event["messageCount"] = g.MessageCount
 			if !force && p.states[key] == sig && p.reads[key] != read {
 				event["source"] = "read-position"
 			} else if p.account == a && p.group == b {
 				q := url.Values{"accountId": {a}, "groupId": {b}, "limit": {"21"}}
 				previous := p.tails[key]
-				if !edited && previous != "" && previous != txt(g["newestMessageId"]) && event["source"] != "viewer-recall" && event["source"] != "quote-repair" {
+				if !edited && previous != "" && previous != newestMID && event["source"] != "viewer-recall" && event["source"] != "viewer-attitude" && event["source"] != "quote-repair" {
 					q.Set("afterMessageId", previous)
 				}
 				r := &request{Request: (&http.Request{URL: &url.URL{Path: "/api/ui/messages/window"}}).WithContext(ctx), owner: p.owner, q: q}
@@ -362,7 +400,7 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 				if (!q.Has("afterMessageId") || len(messages) > 0 && len(messages) <= 20) && len(jsonBytes(messages)) <= 256*1024 {
 					event["window"] = object{"previousMessageId": before, "messages": messages}
 				}
-				p.tails[key] = txt(g["newestMessageId"])
+				p.tails[key] = newestMID
 			}
 		}
 		if err := p.send(event); err != nil {
@@ -379,18 +417,46 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 	if p.token != 0 {
 		return nil
 	}
-	jobs, err := p.s.rows(ctx, `select j.id,j.account_id "accountId",j.group_id "groupId",j.status,j.fetched_count "fetchedCount",j.saved_count "savedCount",j.exhausted<>0 exhausted,j.cursor_mid "cursorMid",j.error from history_jobs j join accounts a using(account_id) where a.owner_user_id=$1 and (j.updated_at>`+epoch+`-30 or j.status in ('queued','running','paused','canceling')) order by j.updated_at,j.id`, p.owner)
+	now := time.Now().Unix()
+	type jobRow struct {
+		ID           int64   `gorm:"column:id"`
+		AccountID    string  `gorm:"column:account_id"`
+		GroupID      string  `gorm:"column:group_id"`
+		Status       string  `gorm:"column:status"`
+		FetchedCount int64   `gorm:"column:fetched_count"`
+		SavedCount   int64   `gorm:"column:saved_count"`
+		Exhausted    bool    `gorm:"column:exhausted"`
+		CursorMid    *string `gorm:"column:cursor_mid"`
+		Error        *string `gorm:"column:error"`
+	}
+	var jobRows []jobRow
+	err = db.Table("history_jobs AS j").
+		Joins("JOIN accounts AS a ON a.account_id = j.account_id").
+		Where("a.owner_user_id = ? AND (j.updated_at > ? OR j.status IN ('queued','running','paused','canceling'))", p.owner, now-30).
+		Select("j.id, j.account_id, j.group_id, j.status, j.fetched_count, j.saved_count, j.exhausted <> 0 AS exhausted, j.cursor_mid, j.error").
+		Order("j.updated_at, j.id").
+		Scan(&jobRows).Error
 	if err != nil {
 		return err
 	}
 	nextJobs := map[string]string{}
-	for _, job := range jobs {
-		for k, v := range job {
-			if v == nil {
-				delete(job, k)
-			}
+	for _, jr := range jobRows {
+		job := object{
+			"id":           jr.ID,
+			"accountId":    jr.AccountID,
+			"groupId":      jr.GroupID,
+			"status":       jr.Status,
+			"fetchedCount": jr.FetchedCount,
+			"savedCount":   jr.SavedCount,
+			"exhausted":    jr.Exhausted,
 		}
-		key := string(jsonBytes(job["id"]))
+		if jr.CursorMid != nil {
+			job["cursorMid"] = *jr.CursorMid
+		}
+		if jr.Error != nil {
+			job["error"] = *jr.Error
+		}
+		key := string(jsonBytes(jr.ID))
 		sig := string(jsonBytes(job))
 		nextJobs[key] = sig
 		if initial || p.jobs[key] == sig {
@@ -403,13 +469,34 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 	}
 	p.jobs = nextJobs
 	if p.taskSubscription && !initial {
-		tasks, err := p.s.rows(ctx, `select id,account_id "accountId",group_id "groupId",status,processed_chunks "processedChunks",total_chunks "totalChunks" from ai_analysis_jobs where owner_user_id=$1 and updated_at>=`+epoch+`-30 order by updated_at,id`, p.owner)
+		type taskRow struct {
+			ID              string `gorm:"column:id"`
+			AccountID       string `gorm:"column:account_id"`
+			GroupID         string `gorm:"column:group_id"`
+			Status          string `gorm:"column:status"`
+			ProcessedChunks int64  `gorm:"column:processed_chunks"`
+			TotalChunks     int64  `gorm:"column:total_chunks"`
+		}
+		var taskRows []taskRow
+		err = db.Model(&models.AIAnalysisJob{}).
+			Where("owner_user_id = ? AND updated_at >= ?", p.owner, now-30).
+			Select("id, account_id, group_id, status, processed_chunks, total_chunks").
+			Order("updated_at, id").
+			Scan(&taskRows).Error
 		if err != nil {
 			return err
 		}
 		next := map[string]string{}
-		for _, task := range tasks {
-			key := txt(task["id"])
+		for _, tr := range taskRows {
+			task := object{
+				"id":              tr.ID,
+				"accountId":       tr.AccountID,
+				"groupId":         tr.GroupID,
+				"status":          tr.Status,
+				"processedChunks": tr.ProcessedChunks,
+				"totalChunks":     tr.TotalChunks,
+			}
+			key := tr.ID
 			sig := string(jsonBytes(task))
 			next[key] = sig
 			if p.tasks[key] == sig {
@@ -427,13 +514,28 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 			return err
 		}
 	}
-	health, err := p.s.rows(ctx, `select a.account_id "accountId",coalesce(`+epoch+`-h.last_beat_at<=90,false) online,a.session_status "sessionStatus" from accounts a left join worker_heartbeats h on h.worker_key=coalesce(nullif(a.config_id,''),a.account_id) where a.owner_user_id=$1`, p.owner)
+	type healthRow struct {
+		AccountID     string `gorm:"column:account_id"`
+		Online        bool   `gorm:"column:online"`
+		SessionStatus string `gorm:"column:session_status"`
+	}
+	var healthRows []healthRow
+	err = db.Table("accounts AS a").
+		Joins("LEFT JOIN worker_heartbeats AS h ON h.worker_key = COALESCE(NULLIF(a.config_id, ''), a.account_id)").
+		Where("a.owner_user_id = ?", p.owner).
+		Select("a.account_id, COALESCE(? - h.last_beat_at <= 90, false) AS online, a.session_status", now).
+		Scan(&healthRows).Error
 	if err != nil {
 		return err
 	}
 	nextAccounts := map[string]string{}
-	for _, account := range health {
-		key := txt(account["accountId"])
+	for _, hr := range healthRows {
+		account := object{
+			"accountId":     hr.AccountID,
+			"online":        hr.Online,
+			"sessionStatus": hr.SessionStatus,
+		}
+		key := hr.AccountID
 		sig := string(jsonBytes(account))
 		nextAccounts[key] = sig
 		if initial || p.accountStates[key] == sig {
@@ -446,11 +548,11 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 	}
 	p.accountStates = nextAccounts
 	if hint != nil && hint.Type == realtime.AccountStatus {
-		var owned bool
-		if err := p.s.db.QueryRowContext(ctx, "select exists(select 1 from accounts where owner_user_id=$1 and account_id=$2)", p.owner, hint.AccountID).Scan(&owned); err != nil {
+		var count int64
+		if err := db.Model(&models.Account{}).Where("owner_user_id = ? AND account_id = ?", p.owner, hint.AccountID).Limit(1).Count(&count).Error; err != nil {
 			return err
 		}
-		if owned {
+		if count > 0 {
 			return p.send(hint)
 		}
 	}

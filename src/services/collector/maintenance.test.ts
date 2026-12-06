@@ -133,3 +133,93 @@ test('a healthy twenty-minute identity check keeps normal pacing', async (t) => 
   assert.equal(governor.breakerState, 'closed');
   assert.equal(governor.queuePacingMultiplier(), 1);
 });
+
+test('maintenance runs periodic HTTP refresh, malformed probe recovery, and on-anomaly poll skipping', async (t) => {
+  let now = 0;
+  let clockMs = 1_000_000;
+  t.mock.method(performance, 'now', () => now);
+  const clock = {
+    now: () => clockMs,
+    sleep: async (ms: number) => {
+      clockMs += ms;
+    },
+  };
+  const refreshModes: string[] = [];
+  const pollReasons: string[] = [];
+  let healthy = true;
+  let verifyAttempts = 0;
+
+  const governor = new AccountSessionGovernor({
+    mode: 'enforce',
+    cooldownBaseMs: 1000,
+    cooldownMaxMs: 5000,
+    jitterRatio: 0,
+    clock,
+  });
+  governor.setSessionStatus('active');
+
+  const maintenance = createAccountMaintenance({
+    db,
+    account,
+    config: { pollIntervalMs: 15_000, contactSyncIntervalMs: 1_000_000_000 } as AppConfig,
+    verify: async () => {
+      verifyAttempts++;
+      if (verifyAttempts === 1) {
+        throw new (await import('../../weibo/api.js')).WeiboApiError('malformed profile', 'malformed');
+      }
+      return { profile: { id: '8014516591' } };
+    },
+    refreshSession: async (mode) => {
+      refreshModes.push(mode);
+      return {
+        primary: { profile: { id: '8014516591' } },
+        refreshed: true,
+        mode,
+        browsedPosts: mode === 'periodic' ? 2 : 0,
+        cookieDiff: { changed: ['WBPSESS@weibo.com'] },
+      };
+    },
+    isRealtimeHealthy: () => healthy,
+    fallbackPollMode: 'on-anomaly',
+    page: { evaluate: async () => ({ contacts: [] }) } as unknown as Page,
+    scheduler: {
+      triggerAll: async (reason) => {
+        pollReasons.push(reason);
+      },
+      refreshGroups: async () => {},
+      trigger: async () => {},
+      has: () => false,
+      groups: () => [],
+    },
+    governor,
+    publisher: createPublisherStub(),
+    log: pino({ level: 'silent' }),
+  });
+
+  // Healthy realtime skips fallback-timer in on-anomaly mode.
+  now = 15_000;
+  await maintenance.runPass();
+  assert.deepEqual(pollReasons, []);
+
+  // Unhealthy realtime triggers fallback-timer poll.
+  healthy = false;
+  now = 30_000;
+  await maintenance.runPass();
+  assert.deepEqual(pollReasons, ['fallback-timer']);
+
+  // 20-minute timer triggers background periodic HTTP refresh.
+  now = 20 * 60_000 + 1;
+  await maintenance.runPass();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(refreshModes, ['periodic']);
+
+  // Trip probe on malformed -> recovery refresh recovers governor cleanly.
+  governor.recordOutcome('job', 'auth');
+  clockMs += 2000;
+  now += 2000;
+  await maintenance.runPass();
+  await maintenance.stop();
+  assert.deepEqual(refreshModes, ['periodic', 'recovery']);
+  assert.equal(governor.sessionStatus, 'active');
+  assert.equal(governor.breakerState, 'closed');
+});

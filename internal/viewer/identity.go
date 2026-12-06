@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
-	"database/sql"
 	"encoding/base64"
 	"errors"
 	"log"
@@ -17,8 +16,11 @@ import (
 
 	"github.com/google/uuid"
 	"golang.org/x/crypto/scrypt"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"weibogroup/internal/jsvalue"
+	"weibogroup/internal/models"
 )
 
 // scrypt uses about 16 MiB per derivation. Bound concurrent KDF work as the
@@ -76,8 +78,6 @@ func publicUser(u object) object {
 	return object{"id": u["id"], "username": u["username"], "role": u["role"]}
 }
 
-const userFields = `id,username,role,status,last_login_at "lastLoginAt",created_at "createdAt",updated_at "updatedAt"`
-
 func sessionCookie(token string, secure bool) string {
 	age := sessionAge
 	if token == "" {
@@ -90,12 +90,46 @@ func sessionCookie(token string, secure bool) string {
 	return c
 }
 
+func userObject(u models.AppUser) object {
+	return object{
+		"id":          u.ID,
+		"username":    u.Username,
+		"role":        u.Role,
+		"status":      u.Status,
+		"lastLoginAt": u.LastLoginAt,
+		"createdAt":   u.CreatedAt,
+		"updatedAt":   u.UpdatedAt,
+	}
+}
+
 func (s *Server) event(r *request, actor, target, action, outcome string, detail object) {
 	if detail == nil {
 		detail = object{}
 	}
 	ip, _ := s.ingress.client(r.Request)
-	_, err := s.db.ExecContext(r.Context(), `insert into security_audit_events(actor_user_id,target_user_id,action,outcome,ip_address,user_agent,detail_json,created_at) values($1,$2,$3,$4,$5,$6,$7,`+epoch+`)`, opt(actor), opt(target), action, outcome, opt(ip), opt(r.UserAgent()), string(jsonBytes(detail)))
+	var actorPtr, targetPtr, ipPtr, uaPtr *string
+	if actor != "" {
+		actorPtr = &actor
+	}
+	if target != "" {
+		targetPtr = &target
+	}
+	if ip != "" {
+		ipPtr = &ip
+	}
+	if ua := r.UserAgent(); ua != "" {
+		uaPtr = &ua
+	}
+	err := s.gdb(r.Context()).Omit("id").Create(&models.SecurityAuditEvent{
+		ActorUserID:  actorPtr,
+		TargetUserID: targetPtr,
+		Action:       action,
+		Outcome:      outcome,
+		IPAddress:    ipPtr,
+		UserAgent:    uaPtr,
+		DetailJSON:   jsonBytes(detail),
+		CreatedAt:    time.Now().Unix(),
+	}).Error
 	if err != nil {
 		log.Printf("security audit %s failed: %T", action, err)
 	}
@@ -111,28 +145,51 @@ func (s *Server) limited(r *request, key string, n, window int) (any, error) {
 	return object{"code": "RATE_LIMITED", "error": "Too many authentication attempts", "retryAfter": retry}, nil
 }
 
-func setupRequired(ctx context.Context, q queryer) (bool, error) {
+func setupRequired(ctx context.Context, db *gorm.DB) (bool, error) {
 	var needed bool
-	err := q.QueryRowContext(ctx, `select coalesce(bool_or(id=$1 and status='pending'),false) and count(*) filter(where status='active')=0 from app_users`, bootstrap).Scan(&needed)
+	err := db.WithContext(ctx).Model(&models.AppUser{}).
+		Select("COALESCE(bool_or(id = ? AND status = 'pending'), false) AND COUNT(*) FILTER (WHERE status = 'active') = 0", bootstrap).
+		Scan(&needed).Error
 	return needed, err
 }
 
-func lockBootstrap(ctx context.Context, tx *sql.Tx) error {
+func lockBootstrap(ctx context.Context, tx *gorm.DB) error {
 	var id string
-	return tx.QueryRowContext(ctx, "select id from app_users where id=$1 for update", bootstrap).Scan(&id)
+	return tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Model(&models.AppUser{}).
+		Where("id = ?", bootstrap).
+		Select("id").
+		Take(&id).Error
 }
 
-func (s *Server) createUser(ctx context.Context, tx *sql.Tx, name, hash string, initial bool) (object, error) {
+func (s *Server) createUser(ctx context.Context, tx *gorm.DB, name, hash string, initial bool) (object, error) {
 	id := uuid.NewString()
+	now := time.Now().Unix()
 	var err error
 	if initial {
 		id = bootstrap
-		_, err = tx.ExecContext(ctx, "update app_users set username=$1,password_hash=$2,status='active',role='admin',updated_at="+epoch+" where id=$3 and status='pending'", name, hash, id)
+		err = tx.WithContext(ctx).Model(&models.AppUser{}).
+			Where("id = ? AND status = 'pending'", id).
+			Updates(map[string]any{
+				"username":      name,
+				"password_hash": hash,
+				"status":        "active",
+				"role":          "admin",
+				"updated_at":    now,
+			}).Error
 	} else {
 		if !s.cfg.RegistrationEnabled {
 			return nil, closedRegistration
 		}
-		_, err = tx.ExecContext(ctx, "insert into app_users(id,username,password_hash,role,status,created_at,updated_at) values($1,$2,$3,'user','active',"+epoch+","+epoch+")", id, name, hash)
+		err = tx.WithContext(ctx).Create(&models.AppUser{
+			ID:           id,
+			Username:     name,
+			PasswordHash: &hash,
+			Role:         "user",
+			Status:       "active",
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		}).Error
 	}
 	if constraint(err, "") {
 		return nil, taken
@@ -140,12 +197,27 @@ func (s *Server) createUser(ctx context.Context, tx *sql.Tx, name, hash string, 
 	if err != nil {
 		return nil, err
 	}
-	return row(ctx, tx, "select "+userFields+" from app_users where id=$1", id)
+	var u models.AppUser
+	if err := tx.WithContext(ctx).Where("id = ?", id).Take(&u).Error; err != nil {
+		return nil, err
+	}
+	return userObject(u), nil
 }
 
-func insertSession(r *request, tx *sql.Tx, id, token string) error {
-	_, err := tx.ExecContext(r.Context(), "insert into user_sessions(user_id,token_hash,expires_at,last_seen_at,created_at,user_agent) values($1,$2,$3,"+epoch+","+epoch+",$4)", id, digest(token), time.Now().Unix()+sessionAge, opt(r.UserAgent()))
-	return err
+func insertSession(r *request, tx *gorm.DB, id, token string) error {
+	now := time.Now().Unix()
+	var uaPtr *string
+	if ua := r.UserAgent(); ua != "" {
+		uaPtr = &ua
+	}
+	return tx.WithContext(r.Context()).Omit("id").Create(&models.UserSession{
+		UserID:     id,
+		TokenHash:  digest(token),
+		ExpiresAt:  now + sessionAge,
+		LastSeenAt: now,
+		CreatedAt:  now,
+		UserAgent:  uaPtr,
+	}).Error
 }
 
 func (s *Server) cookies(r *request, token string) {
@@ -157,10 +229,11 @@ func (s *Server) cookies(r *request, token string) {
 
 func (s *Server) identity(r *request) (any, error) {
 	ctx := r.Context()
+	db := s.gdb(ctx)
 	ip, _ := s.ingress.client(r.Request)
 	switch r.URL.Path {
 	case "/api/auth/status":
-		initial, err := setupRequired(ctx, s.db)
+		initial, err := setupRequired(ctx, db)
 		result := object{"setupRequired": initial, "registrationEnabled": initial || s.cfg.RegistrationEnabled}
 		if s.oidc != nil {
 			result["lazycatSsoEnabled"] = true
@@ -169,10 +242,16 @@ func (s *Server) identity(r *request) (any, error) {
 		}
 		return result, err
 	case "/api/auth/me":
-		u, err := row(ctx, s.db, "select id,username,role from app_users where id=$1 and status='active'", r.owner)
-		return object{"user": u}, err
+		var u models.AppUser
+		err := db.Select("id, username, role").Where("id = ? AND status = 'active'", r.owner).Take(&u).Error
+		if err != nil {
+			return nil, err
+		}
+		return object{"user": object{"id": u.ID, "username": u.Username, "role": u.Role}}, nil
 	case "/api/auth/logout":
-		_, err := s.db.ExecContext(ctx, "update user_sessions set revoked_at="+epoch+" where token_hash=$1 and revoked_at is null", digest(literalCookie(r.Request, "wg_session")))
+		err := db.Model(&models.UserSession{}).
+			Where("token_hash = ? AND revoked_at IS NULL", digest(literalCookie(r.Request, "wg_session"))).
+			Update("revoked_at", time.Now().Unix()).Error
 		if err != nil {
 			return nil, err
 		}
@@ -195,7 +274,7 @@ func (s *Server) identity(r *request) (any, error) {
 		if !passwordValid(password) {
 			return nil, apiError{400, "INVALID_PASSWORD", "Password length is invalid"}
 		}
-		initial, err := setupRequired(ctx, s.db)
+		initial, err := setupRequired(ctx, db)
 		if err != nil {
 			return nil, err
 		}
@@ -219,25 +298,30 @@ func (s *Server) identity(r *request) (any, error) {
 		if res, err := s.limited(r, "login:user:"+ip+":"+name, 10, 900); res != nil || err != nil {
 			return res, err
 		}
-		var id string
-		err := s.db.QueryRowContext(ctx, "select id,password_hash from app_users where username=$1 and status='active' and password_hash is not null", name).Scan(&id, &hash)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		var u models.AppUser
+		err := db.Select("id, password_hash").
+			Where("username = ? AND status = 'active' AND password_hash IS NOT NULL", name).
+			Take(&u).Error
+		if err != nil && !isNotFound(err) {
 			return nil, err
+		}
+		if u.PasswordHash != nil {
+			hash = *u.PasswordHash
 		}
 		if hash == "" {
 			hash = dummyHash
 		}
-		if !passwordMatches(password, hash) || id == "" {
-			s.event(r, "", id, "user.login", "failure", object{"username": name})
+		if !passwordMatches(password, hash) || u.ID == "" {
+			s.event(r, "", u.ID, "user.login", "failure", object{"username": name})
 			return nil, apiError{401, "INVALID_CREDENTIALS", "Username or password is incorrect"}
 		}
-		user = object{"id": id}
+		user = object{"id": u.ID}
 	}
 	var pending *oidcIdentity
 	if s.oidc != nil {
 		pending = s.oidc.pending(r)
 	}
-	err := transaction(ctx, s.db, func(tx *sql.Tx) error {
+	err := s.txGorm(ctx, func(tx *gorm.DB) error {
 		if register {
 			if err := lockBootstrap(ctx, tx); err != nil {
 				return err
@@ -251,15 +335,20 @@ func (s *Server) identity(r *request) (any, error) {
 				return err
 			}
 		} else {
-			u, err := row(ctx, tx, "select id,username,role from app_users where id=$1 and password_hash=$2 and status='active' for update", user["id"], hash)
-			if errors.Is(err, sql.ErrNoRows) {
+			var u models.AppUser
+			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Select("id, username, role").
+				Where("id = ? AND password_hash = ? AND status = 'active'", user["id"], hash).
+				Take(&u).Error
+			if isNotFound(err) {
 				return apiError{401, "INVALID_CREDENTIALS", "Username or password is incorrect"}
 			}
 			if err != nil {
 				return err
 			}
-			user = u
-			if _, err = tx.ExecContext(ctx, "update app_users set last_login_at="+epoch+",updated_at="+epoch+" where id=$1", user["id"]); err != nil {
+			user = object{"id": u.ID, "username": u.Username, "role": u.Role}
+			now := time.Now().Unix()
+			if err = tx.Model(&models.AppUser{}).Where("id = ?", u.ID).Updates(map[string]any{"last_login_at": now, "updated_at": now}).Error; err != nil {
 				return err
 			}
 		}
@@ -283,7 +372,9 @@ func (s *Server) identity(r *request) (any, error) {
 			if register {
 				return nil, errors.New("unable to bind registered identity")
 			}
-			if _, revokeErr := s.db.ExecContext(ctx, "update user_sessions set revoked_at="+epoch+" where token_hash=$1 and revoked_at is null", digest(token)); revokeErr != nil {
+			if revokeErr := db.Model(&models.UserSession{}).
+				Where("token_hash = ? AND revoked_at IS NULL", digest(token)).
+				Update("revoked_at", time.Now().Unix()).Error; revokeErr != nil {
 				return nil, revokeErr
 			}
 			r.w.Header().Set("Set-Cookie", sessionCookie("", s.secure(r.Request)))
@@ -295,7 +386,7 @@ func (s *Server) identity(r *request) (any, error) {
 		}
 	}
 	if register {
-		if err := transaction(ctx, s.db, func(tx *sql.Tx) error { return insertSession(r, tx, id, token) }); err != nil {
+		if err := s.txGorm(ctx, func(tx *gorm.DB) error { return insertSession(r, tx, id, token) }); err != nil {
 			return nil, err
 		}
 	}
@@ -318,6 +409,7 @@ func (s *Server) identity(r *request) (any, error) {
 
 func (s *Server) changePassword(r *request) (any, error) {
 	ctx := r.Context()
+	db := s.gdb(ctx)
 	current := digest(literalCookie(r.Request, "wg_session"))
 	key := "password-change:session:" + current
 	if res, err := s.limited(r, key, 5, 900); res != nil || err != nil {
@@ -327,10 +419,14 @@ func (s *Server) changePassword(r *request) (any, error) {
 	if !passwordValid(next) {
 		return nil, apiError{400, "INVALID_PASSWORD", "Password length is invalid"}
 	}
-	var prev string
-	err := s.db.QueryRowContext(ctx, "select password_hash from app_users where id=$1 and status='active'", r.owner).Scan(&prev)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var u models.AppUser
+	err := db.Select("password_hash").Where("id = ? AND status = 'active'", r.owner).Take(&u).Error
+	if err != nil && !isNotFound(err) {
 		return nil, err
+	}
+	prev := ""
+	if u.PasswordHash != nil {
+		prev = *u.PasswordHash
 	}
 	if !passwordMatches(txt(r.body["currentPassword"]), prev) {
 		s.event(r, r.owner, r.owner, "user.password.change", "failure", nil)
@@ -340,20 +436,20 @@ func (s *Server) changePassword(r *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = transaction(ctx, s.db, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, "update app_users set password_hash=$3,updated_at="+epoch+" where id=$1 and status='active' and password_hash=$2", r.owner, prev, hash)
-		if err != nil {
-			return err
+	err = s.txGorm(ctx, func(tx *gorm.DB) error {
+		now := time.Now().Unix()
+		res := tx.Model(&models.AppUser{}).
+			Where("id = ? AND status = 'active' AND password_hash = ?", r.owner, prev).
+			Updates(map[string]any{"password_hash": hash, "updated_at": now})
+		if res.Error != nil {
+			return res.Error
 		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
+		if res.RowsAffected == 0 {
 			return apiError{409, "PASSWORD_CHANGED_CONCURRENTLY", "Password changed concurrently; retry"}
 		}
-		_, err = tx.ExecContext(ctx, "update user_sessions set revoked_at="+epoch+" where user_id=$1 and token_hash<>$2 and revoked_at is null", r.owner, current)
-		return err
+		return tx.Model(&models.UserSession{}).
+			Where("user_id = ? AND token_hash <> ? AND revoked_at IS NULL", r.owner, current).
+			Update("revoked_at", now).Error
 	})
 	if err != nil {
 		return nil, err
@@ -368,9 +464,13 @@ func (s *Server) bindPending(r *request, i oidcIdentity, id, expected string) er
 	if r.Header.Get("Origin") != base.Scheme+"://"+base.Host {
 		return errors.New("cross-origin identity binding")
 	}
-	return transaction(r.Context(), s.db, func(tx *sql.Tx) error {
+	return s.txGorm(r.Context(), func(tx *gorm.DB) error {
 		var active string
-		err := tx.QueryRowContext(r.Context(), "select id from app_users where id=$1 and status='active' and password_hash=$2 for update", id, expected).Scan(&active)
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Model(&models.AppUser{}).
+			Where("id = ? AND status = 'active' AND password_hash = ?", id, expected).
+			Select("id").
+			Take(&active).Error
 		if err != nil {
 			return err
 		}

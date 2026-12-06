@@ -62,13 +62,49 @@ func (s *Server) accounts(r *request) (any, error) {
 		return nil, err
 	}
 	limit := r.num("limit", 100)
-	rows, err := s.rows(r.Context(), `select a.account_id "accountId",a.label,a.uid,a.screen_name "screenName",a.avatar_url "avatarUrl",a.enabled<>0 enabled,
- a.archived_at "archivedAt",a.display_order "displayOrder",(select count(*) from groups g where g.account_id=a.account_id) "groupCount",
- coalesce((select sum(c.message_count) from group_message_counts c where c.account_id=a.account_id),0) "messageCount" from accounts a
- where a.owner_user_id=$1 and a.archived_at is null and ($2::text is null or (coalesce(a.display_order,2147483647),a.account_id)>(coalesce($3::int,2147483647),$2))
- order by a.display_order nulls last,a.account_id limit $4`, r.owner, p["accountId"], p["displayOrder"], limit+1)
+	type accountRow struct {
+		AccountID    string  `gorm:"column:account_id"`
+		Label        *string `gorm:"column:label"`
+		UID          *string `gorm:"column:uid"`
+		ScreenName   *string `gorm:"column:screen_name"`
+		AvatarURL    *string `gorm:"column:avatar_url"`
+		Enabled      bool    `gorm:"column:enabled"`
+		ArchivedAt   *int64  `gorm:"column:archived_at"`
+		DisplayOrder *int    `gorm:"column:display_order"`
+		GroupCount   int64   `gorm:"column:group_count"`
+		MessageCount int64   `gorm:"column:message_count"`
+	}
+	q := s.gdb(r.Context()).
+		Table("accounts AS a").
+		Where("a.owner_user_id = ? AND a.archived_at IS NULL", r.owner)
+	if p != nil {
+		q = q.Where("(COALESCE(a.display_order, 2147483647), a.account_id) > (COALESCE(?::int, 2147483647), ?)", p["displayOrder"], p["accountId"])
+	}
+	var scanned []accountRow
+	err = q.Select(`a.account_id, a.label, a.uid, a.screen_name, a.avatar_url, a.enabled <> 0 AS enabled,
+		a.archived_at, a.display_order,
+		(SELECT COUNT(*) FROM groups g WHERE g.account_id = a.account_id) AS group_count,
+		COALESCE((SELECT SUM(c.message_count) FROM group_message_counts c WHERE c.account_id = a.account_id), 0) AS message_count`).
+		Order("a.display_order NULLS LAST, a.account_id").
+		Limit(limit + 1).
+		Scan(&scanned).Error
 	if err != nil {
 		return nil, err
+	}
+	rows := make([]object, 0, len(scanned))
+	for _, a := range scanned {
+		rows = append(rows, object{
+			"accountId":    a.AccountID,
+			"label":        a.Label,
+			"uid":          a.UID,
+			"screenName":   a.ScreenName,
+			"avatarUrl":    a.AvatarURL,
+			"enabled":      a.Enabled,
+			"archivedAt":   a.ArchivedAt,
+			"displayOrder": a.DisplayOrder,
+			"groupCount":   a.GroupCount,
+			"messageCount": a.MessageCount,
+		})
 	}
 	var next any
 	if len(rows) > limit {
@@ -83,13 +119,8 @@ func (s *Server) accounts(r *request) (any, error) {
 	return object{"accounts": rows, "nextCursor": next}, nil
 }
 
-func midOrder(expr string) string {
-	return strings.ReplaceAll(models.MessageIDOrder, "m.message_id", expr)
-}
-
-const groupJoin = ` from groups g join accounts a on a.account_id=g.account_id left join group_read_positions rp on rp.owner_user_id=a.owner_user_id and rp.account_id=g.account_id and rp.group_id=g.group_id `
-
-var unreadWhere = `m.account_id=g.account_id and m.group_id=g.group_id and m.is_deleted=0 and (coalesce(m.message_time,0),` + models.MessageIDOrder + `,m.message_id)>(coalesce(rp.message_time,-1),` + midOrder("rp.message_id") + `,rp.message_id)`
+var unreadWhere = `m.account_id=g.account_id and m.group_id=g.group_id and m.is_deleted=0 and (coalesce(m.message_time,0),` + models.MessageIDOrder + `,m.message_id)>(coalesce(rp.message_time,-1),` + models.MessageIDOrderFor("rp.message_id") + `,rp.message_id)`
+var unreadCountPosWhere = `m.account_id=g.account_id and m.group_id=g.group_id and m.is_deleted=0 and m.message_time>=rp.message_time and (coalesce(m.message_time,0),` + models.MessageIDOrder + `,m.message_id)>(coalesce(rp.message_time,-1),` + models.MessageIDOrderFor("rp.message_id") + `,rp.message_id)`
 
 const orderMID = `coalesce(m.message_time,0),` + models.MessageIDOrder + `,m.message_id`
 
@@ -109,22 +140,96 @@ func (s *Server) groupList(r *request) (any, error) {
 		return nil, err
 	}
 	limit := r.num("limit", 200)
-	rows, err := s.rows(r.Context(), `select g.account_id "accountId",g.group_id "groupId",g.name,g.tracked=1 tracked,g.display_order "displayOrder",coalesce(c.message_count,0) "messageCount",
- (select min(m.message_time) from messages m where m.account_id=g.account_id and m.group_id=g.group_id and m.is_deleted=0) "firstMessageTime",
- (select max(m.message_time) from messages m where m.account_id=g.account_id and m.group_id=g.group_id and m.is_deleted=0) "lastMessageTime",
- cs.session_newest "newestMid",cs.session_oldest "oldestMid",coalesce(g.last_poll_at,cs.last_poll_at) "lastPollAt",cs.gap_filled_at "gapFilledAt",
- coalesce(g.tracked=1 and coalesce(g.last_poll_at,cs.last_poll_at)>0 and floor(extract(epoch from now()))-coalesce(g.last_poll_at,cs.last_poll_at)<=$9,false) active,
- gaps.n "openGapCount",gaps.n>0 "hasOpenGap",rp.message_id "readMessageId",rp.message_time "readMessageTime",
- case when rp.message_id is null then coalesce(c.message_count,0) else (select count(*) from messages m where `+unreadWhere+`) end "unreadCount",
- (select m.message_id from messages m where `+unreadWhere+` order by `+orderMID+` limit 1) "firstUnreadMessageId"`+groupJoin+`
- left join group_message_counts c on c.account_id=g.account_id and c.group_id=g.group_id
- left join lateral(select * from crawl_sessions s where s.account_id=g.account_id and s.group_id=g.group_id order by id desc limit 1) cs on true
- cross join lateral(select count(*) n from(select gap_filled_at from crawl_sessions s where s.account_id=g.account_id and s.group_id=g.group_id and session_newest<>'0' and session_oldest<>'0' order by id offset 1) x where gap_filled_at is null) gaps
- where a.owner_user_id=$1 and ($2::text is null or g.account_id=$2) and g.name ilike $3 and ($4::text is null or
- (g.account_id,coalesce(g.display_order,2147483647),g.name,g.group_id)>($4,coalesce($5::int,2147483647),$6,$7))
- order by g.account_id,g.display_order nulls last,g.name,g.group_id limit $8`, r.owner, opt(account), like(q), p["accountId"], p["displayOrder"], p["name"], p["groupId"], limit+1, math.Max(60, math.Ceil(s.cfg.PollIntervalMS*3/1000)))
+	type groupRow struct {
+		AccountID            string  `gorm:"column:account_id"`
+		GroupID              string  `gorm:"column:group_id"`
+		Name                 string  `gorm:"column:name"`
+		AvatarURL            *string `gorm:"column:avatar_url"`
+		Tracked              bool    `gorm:"column:tracked"`
+		DisplayOrder         *int    `gorm:"column:display_order"`
+		MessageCount         int64   `gorm:"column:message_count"`
+		FirstMessageTime     *int64  `gorm:"column:first_message_time"`
+		LastMessageTime      *int64  `gorm:"column:last_message_time"`
+		NewestMid            *string `gorm:"column:newest_mid"`
+		OldestMid            *string `gorm:"column:oldest_mid"`
+		LastPollAt           *int64  `gorm:"column:last_poll_at"`
+		GapFilledAt          *int64  `gorm:"column:gap_filled_at"`
+		Active               bool    `gorm:"column:active"`
+		OpenGapCount         int64   `gorm:"column:open_gap_count"`
+		HasOpenGap           bool    `gorm:"column:has_open_gap"`
+		ReadMessageID        *string `gorm:"column:read_message_id"`
+		ReadMessageTime      *int64  `gorm:"column:read_message_time"`
+		UnreadCount          int64   `gorm:"column:unread_count"`
+		FirstUnreadMessageID *string `gorm:"column:first_unread_message_id"`
+	}
+	db := s.gdb(r.Context())
+	activeWindow := math.Max(60, math.Ceil(s.cfg.PollIntervalMS*3/1000))
+	query := db.Table("groups AS g").
+		Joins("JOIN accounts AS a ON a.account_id = g.account_id").
+		Joins("LEFT JOIN group_read_positions AS rp ON rp.owner_user_id = a.owner_user_id AND rp.account_id = g.account_id AND rp.group_id = g.group_id").
+		Joins("LEFT JOIN group_message_counts AS c ON c.account_id = g.account_id AND c.group_id = g.group_id").
+		Joins("LEFT JOIN LATERAL (SELECT * FROM crawl_sessions cs2 WHERE cs2.account_id = g.account_id AND cs2.group_id = g.group_id ORDER BY id DESC LIMIT 1) AS cs ON true").
+		Joins("CROSS JOIN LATERAL (SELECT COUNT(*) AS n FROM (SELECT gap_filled_at FROM crawl_sessions cs3 WHERE cs3.account_id = g.account_id AND cs3.group_id = g.group_id AND session_newest <> '0' AND session_oldest <> '0' ORDER BY id OFFSET 1) x WHERE gap_filled_at IS NULL) AS gaps").
+		Where("a.owner_user_id = ? AND g.name ILIKE ?", r.owner, like(q))
+	if account != "" {
+		query = query.Where("g.account_id = ?", account)
+	}
+	if p != nil {
+		query = query.Where("(g.account_id, COALESCE(g.display_order, 2147483647), g.name, g.group_id) > (?, COALESCE(?::int, 2147483647), ?, ?)", p["accountId"], p["displayOrder"], p["name"], p["groupId"])
+	}
+	var scanned []groupRow
+	err = query.Select(`g.account_id, g.group_id, g.name,
+		NULLIF(COALESCE(
+			NULLIF(g.raw_json->>'round_avatar_large',''),
+			NULLIF(g.raw_json->>'round_avatar',''),
+			NULLIF(g.raw_json->>'avatar_large',''),
+			NULLIF(g.raw_json->>'avatar',''),
+			NULLIF(g.raw_json->>'round_profile_image_url',''),
+			NULLIF(g.raw_json->>'profile_image_url',''),
+			NULLIF(g.raw_json->>'round_avatar_s',''),
+			NULLIF(g.raw_json->>'avatar_s','')
+		), '') AS avatar_url,
+		g.tracked = 1 AS tracked, g.display_order,
+		COALESCE(c.message_count, 0) AS message_count,
+		(SELECT MIN(m.message_time) FROM messages m WHERE m.account_id = g.account_id AND m.group_id = g.group_id AND m.is_deleted = 0) AS first_message_time,
+		(SELECT MAX(m.message_time) FROM messages m WHERE m.account_id = g.account_id AND m.group_id = g.group_id AND m.is_deleted = 0) AS last_message_time,
+		cs.session_newest AS newest_mid, cs.session_oldest AS oldest_mid,
+		COALESCE(g.last_poll_at, cs.last_poll_at) AS last_poll_at, cs.gap_filled_at,
+		COALESCE(g.tracked = 1 AND COALESCE(g.last_poll_at, cs.last_poll_at) > 0 AND FLOOR(EXTRACT(EPOCH FROM NOW())) - COALESCE(g.last_poll_at, cs.last_poll_at) <= ?, false) AS active,
+		gaps.n AS open_gap_count, gaps.n > 0 AS has_open_gap,
+		rp.message_id AS read_message_id, rp.message_time AS read_message_time,
+		CASE WHEN rp.message_id IS NULL THEN COALESCE(c.message_count, 0) WHEN rp.message_time > 0 THEN (SELECT COUNT(*) FROM messages m WHERE `+unreadCountPosWhere+`) ELSE (SELECT COUNT(*) FROM messages m WHERE `+unreadWhere+`) END AS unread_count,
+		(SELECT m.message_id FROM messages m WHERE `+unreadWhere+` ORDER BY `+orderMID+` LIMIT 1) AS first_unread_message_id`, activeWindow).
+		Order("g.account_id, g.display_order NULLS LAST, g.name, g.group_id").
+		Limit(limit + 1).
+		Scan(&scanned).Error
 	if err != nil {
 		return nil, err
+	}
+	rows := make([]object, 0, len(scanned))
+	for _, g := range scanned {
+		rows = append(rows, object{
+			"accountId":            g.AccountID,
+			"groupId":              g.GroupID,
+			"name":                 g.Name,
+			"avatarUrl":            g.AvatarURL,
+			"tracked":              g.Tracked,
+			"displayOrder":         g.DisplayOrder,
+			"messageCount":         g.MessageCount,
+			"firstMessageTime":     g.FirstMessageTime,
+			"lastMessageTime":      g.LastMessageTime,
+			"newestMid":            g.NewestMid,
+			"oldestMid":            g.OldestMid,
+			"lastPollAt":           g.LastPollAt,
+			"gapFilledAt":          g.GapFilledAt,
+			"active":               g.Active,
+			"openGapCount":         g.OpenGapCount,
+			"hasOpenGap":           g.HasOpenGap,
+			"readMessageId":        g.ReadMessageID,
+			"readMessageTime":      g.ReadMessageTime,
+			"unreadCount":          g.UnreadCount,
+			"firstUnreadMessageId": g.FirstUnreadMessageID,
+		})
 	}
 	var next any
 	if len(rows) > limit {
@@ -148,40 +253,105 @@ func scope(account, group string) error {
 	return nil
 }
 
-const profileFields = `
- p.uid,p.screen_name "screenName",p.gender,p.birthday,p.location,p.education,
- p.work_experience "workExperience",p.sunshine_credit "sunshineCredit",
- p.registered_at "registeredAt",p.statuses_count "statusesCount",p.friends_count "friendsCount",
- p.followers_count "followersCount",p.description,p.profile_url "profileUrl",
- p.avatar_url "avatarUrl",p.avatar_hd_url "avatarHdUrl",p.weibo_level "weiboLevel",
- p.member_level "memberLevel",p.verified,p.verified_type "verifiedType",
- p.verified_reason "verifiedReason",p.scraped_at "scrapedAt",p.updated_at "updatedAt"`
+type userProfileRow struct {
+	UID            string  `gorm:"column:uid"`
+	ScreenName     *string `gorm:"column:screen_name"`
+	Gender         *string `gorm:"column:gender"`
+	Birthday       *string `gorm:"column:birthday"`
+	Location       *string `gorm:"column:location"`
+	Education      *string `gorm:"column:education"`
+	WorkExperience *string `gorm:"column:work_experience"`
+	SunshineCredit *string `gorm:"column:sunshine_credit"`
+	RegisteredAt   *string `gorm:"column:registered_at"`
+	StatusesCount  *int    `gorm:"column:statuses_count"`
+	FriendsCount   *int    `gorm:"column:friends_count"`
+	FollowersCount *int    `gorm:"column:followers_count"`
+	Description    *string `gorm:"column:description"`
+	ProfileURL     *string `gorm:"column:profile_url"`
+	AvatarURL      *string `gorm:"column:avatar_url"`
+	AvatarHDURL    *string `gorm:"column:avatar_hd_url"`
+	WeiboLevel     *int    `gorm:"column:weibo_level"`
+	MemberLevel    *int    `gorm:"column:member_level"`
+	Verified       int     `gorm:"column:verified"`
+	VerifiedType   *int    `gorm:"column:verified_type"`
+	VerifiedReason *string `gorm:"column:verified_reason"`
+	ScrapedAt      int64   `gorm:"column:scraped_at"`
+	UpdatedAt      int64   `gorm:"column:updated_at"`
+}
+
+func profileObject(p userProfileRow) object {
+	return object{
+		"uid":            p.UID,
+		"screenName":     p.ScreenName,
+		"gender":         p.Gender,
+		"birthday":       p.Birthday,
+		"location":       p.Location,
+		"education":      p.Education,
+		"workExperience": p.WorkExperience,
+		"sunshineCredit": p.SunshineCredit,
+		"registeredAt":   p.RegisteredAt,
+		"statusesCount":  p.StatusesCount,
+		"friendsCount":   p.FriendsCount,
+		"followersCount": p.FollowersCount,
+		"description":    p.Description,
+		"profileUrl":     p.ProfileURL,
+		"avatarUrl":      p.AvatarURL,
+		"avatarHdUrl":    p.AvatarHDURL,
+		"weiboLevel":     p.WeiboLevel,
+		"memberLevel":    p.MemberLevel,
+		"verified":       p.Verified,
+		"verifiedType":   p.VerifiedType,
+		"verifiedReason": p.VerifiedReason,
+		"scrapedAt":      p.ScrapedAt,
+		"updatedAt":      p.UpdatedAt,
+	}
+}
+
+const profileSelectCols = `p.uid, p.screen_name, p.gender, p.birthday, p.location, p.education,
+	p.work_experience, p.sunshine_credit, p.registered_at, p.statuses_count, p.friends_count,
+	p.followers_count, p.description, p.profile_url, p.avatar_url, p.avatar_hd_url,
+	p.weibo_level, p.member_level, p.verified, p.verified_type, p.verified_reason,
+	p.scraped_at, p.updated_at`
 
 func (s *Server) users(r *request) (any, error) {
-	const profileScope = ` from user_profiles p where exists(select 1 from group_members gm join accounts a on a.account_id=gm.account_id where a.owner_user_id=$1 and gm.uid=p.uid)`
+	db := s.gdb(r.Context())
+	ownerScope := "EXISTS (SELECT 1 FROM group_members gm JOIN accounts a ON a.account_id = gm.account_id WHERE a.owner_user_id = ? AND gm.uid = p.uid)"
 	if uid := r.PathValue("uid"); uid != "" {
-		rows, err := s.rows(r.Context(), "select "+profileFields+profileScope+" and p.uid=$2", r.owner, uid)
-		if err != nil {
-			return nil, err
-		}
-		if len(rows) == 0 {
+		var p userProfileRow
+		err := db.Table("user_profiles AS p").
+			Select(profileSelectCols).
+			Where(ownerScope+" AND p.uid = ?", r.owner, uid).
+			Take(&p).Error
+		if isNotFound(err) {
 			return nil, apiError{404, "USER_NOT_FOUND", "User not found"}
 		}
-		return object{"user": rows[0]}, nil
-	}
-	if r.routeMethod == "POST" {
-		uids := r.body["uids"].([]any)
-		rows, err := s.rows(r.Context(), "select "+profileFields+profileScope+" and p.uid in(select jsonb_array_elements_text($2::jsonb))", r.owner, string(jsonBytes(uids)))
 		if err != nil {
 			return nil, err
+		}
+		return object{"user": profileObject(p)}, nil
+	}
+	if r.routeMethod == "POST" {
+		rawUIDs := r.body["uids"].([]any)
+		strUIDs := make([]string, 0, len(rawUIDs))
+		for _, id := range rawUIDs {
+			strUIDs = append(strUIDs, txt(id))
+		}
+		var rows []userProfileRow
+		if len(strUIDs) > 0 {
+			if err := db.Table("user_profiles AS p").
+				Select(profileSelectCols).
+				Where(ownerScope+" AND p.uid IN ?", r.owner, strUIDs).
+				Scan(&rows).Error; err != nil {
+				return nil, err
+			}
 		}
 		by := map[string]object{}
 		for _, v := range rows {
-			by[txt(v["uid"])] = v
+			by[v.UID] = profileObject(v)
 		}
 		found := []object{}
 		missing := []any{}
-		for _, id := range uids {
+		for _, id := range rawUIDs {
 			if v, ok := by[txt(id)]; ok {
 				found = append(found, v)
 			} else {
@@ -199,39 +369,165 @@ func (s *Server) users(r *request) (any, error) {
 	if err := scope(account, group); err != nil {
 		return nil, err
 	}
-	from := ` from user_profiles p join (select gm.uid,max(gm.last_seen_at) seen from group_members gm join accounts a on a.account_id=gm.account_id where a.owner_user_id=$1 and ($2::text is null or gm.account_id=$2) and ($3::text is null or gm.group_id=$3) group by gm.uid) m on m.uid=p.uid where (p.uid ilike $4 or p.screen_name ilike $4)`
-	args := []any{r.owner, opt(account), opt(group), like(r.q.Get("q"))}
-	var count int
-	if err := s.db.QueryRowContext(r.Context(), "select count(*)"+from, args...).Scan(&count); err != nil {
+	memberSub := db.Table("group_members AS gm").
+		Joins("JOIN accounts AS a ON a.account_id = gm.account_id").
+		Where("a.owner_user_id = ?", r.owner)
+	if account != "" {
+		memberSub = memberSub.Where("gm.account_id = ?", account)
+	}
+	if group != "" {
+		memberSub = memberSub.Where("gm.group_id = ?", group)
+	}
+	memberSub = memberSub.Select("gm.uid, MAX(gm.last_seen_at) AS seen").Group("gm.uid")
+
+	pat := like(r.q.Get("q"))
+	baseQ := db.Table("user_profiles AS p").
+		Joins("JOIN (?) AS m ON m.uid = p.uid", memberSub).
+		Where("p.uid ILIKE ? OR p.screen_name ILIKE ?", pat, pat)
+	var count int64
+	if err := baseQ.Count(&count).Error; err != nil {
 		return nil, err
 	}
-	rows, err := s.rows(r.Context(), "select "+profileFields+from+" order by m.seen desc,p.updated_at desc,p.uid desc limit $5 offset $6", append(args, r.num("limit", 200), r.num("offset", 0))...)
-	return object{kind: rows, "total": count}, err
+	var scanned []userProfileRow
+	err := db.Table("user_profiles AS p").
+		Joins("JOIN (?) AS m ON m.uid = p.uid", memberSub).
+		Where("p.uid ILIKE ? OR p.screen_name ILIKE ?", pat, pat).
+		Select(profileSelectCols).
+		Order("m.seen DESC, p.updated_at DESC, p.uid DESC").
+		Limit(r.num("limit", 200)).
+		Offset(r.num("offset", 0)).
+		Scan(&scanned).Error
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]object, 0, len(scanned))
+	for _, p := range scanned {
+		rows = append(rows, profileObject(p))
+	}
+	return object{kind: rows, "total": count}, nil
 }
 
-const jobFields = `
- j.id,j.account_id "accountId",j.group_id "groupId",j.status,j.job_kind "jobKind",
- j.request_count "requestCount",j.requested_pages "requestedPages",
- j.interval_seconds "intervalSeconds",j.duration_seconds "durationSeconds",
- j.fetched_count "fetchedCount",j.saved_count "savedCount",j.exhausted<>0 exhausted,
- j.cursor_mid "cursorMid",j.target_mid "targetMid",
- j.next_run_at "nextRunAt",j.attempts,j.pages_done "pagesDone",
- j.completion_reason "completionReason",j.paused_at "pausedAt",j.retry_of_job_id "retryOfJobId",
- j.created_at "createdAt",j.started_at "startedAt",j.finished_at "finishedAt",
- j.updated_at "updatedAt"`
+type historyJobRow struct {
+	ID               int64   `gorm:"column:id"`
+	AccountID        string  `gorm:"column:account_id"`
+	GroupID          string  `gorm:"column:group_id"`
+	Status           string  `gorm:"column:status"`
+	JobKind          string  `gorm:"column:job_kind"`
+	RequestCount     int     `gorm:"column:request_count"`
+	RequestedPages   int     `gorm:"column:requested_pages"`
+	IntervalSeconds  int     `gorm:"column:interval_seconds"`
+	DurationSeconds  *int    `gorm:"column:duration_seconds"`
+	FetchedCount     int     `gorm:"column:fetched_count"`
+	SavedCount       int     `gorm:"column:saved_count"`
+	Exhausted        bool    `gorm:"column:exhausted"`
+	CursorMID        *string `gorm:"column:cursor_mid"`
+	TargetMID        *string `gorm:"column:target_mid"`
+	NextRunAt        int64   `gorm:"column:next_run_at"`
+	Attempts         int     `gorm:"column:attempts"`
+	PagesDone        int     `gorm:"column:pages_done"`
+	CompletionReason *string `gorm:"column:completion_reason"`
+	PausedAt         *int64  `gorm:"column:paused_at"`
+	RetryOfJobID     *int64  `gorm:"column:retry_of_job_id"`
+	CreatedAt        int64   `gorm:"column:created_at"`
+	StartedAt        *int64  `gorm:"column:started_at"`
+	FinishedAt       *int64  `gorm:"column:finished_at"`
+	UpdatedAt        int64   `gorm:"column:updated_at"`
+	ErrorCode        *string `gorm:"column:error_code"`
+	SessionID        *int    `gorm:"column:session_id"`
+	PayloadJSON      []byte  `gorm:"column:payload_json"`
+	Error            *string `gorm:"column:error"`
+	LeaseOwner       *string `gorm:"column:lease_owner"`
+	LeaseExpiresAt   *int64  `gorm:"column:lease_expires_at"`
+	ClaimGeneration  int     `gorm:"column:claim_generation"`
+}
+
+func historyJobObject(j historyJobRow, external, stripNils bool) object {
+	out := object{
+		"id":               j.ID,
+		"accountId":        j.AccountID,
+		"groupId":          j.GroupID,
+		"status":           j.Status,
+		"jobKind":          j.JobKind,
+		"requestCount":     j.RequestCount,
+		"requestedPages":   j.RequestedPages,
+		"intervalSeconds":  j.IntervalSeconds,
+		"durationSeconds":  j.DurationSeconds,
+		"fetchedCount":     j.FetchedCount,
+		"savedCount":       j.SavedCount,
+		"exhausted":        j.Exhausted,
+		"cursorMid":        j.CursorMID,
+		"targetMid":        j.TargetMID,
+		"nextRunAt":        j.NextRunAt,
+		"attempts":         j.Attempts,
+		"pagesDone":        j.PagesDone,
+		"completionReason": j.CompletionReason,
+		"pausedAt":         j.PausedAt,
+		"retryOfJobId":     j.RetryOfJobID,
+		"createdAt":        j.CreatedAt,
+		"startedAt":        j.StartedAt,
+		"finishedAt":       j.FinishedAt,
+		"updatedAt":        j.UpdatedAt,
+	}
+	if external {
+		out["errorCode"] = j.ErrorCode
+	} else {
+		var payload any
+		if len(j.PayloadJSON) > 0 {
+			_ = json.Unmarshal(j.PayloadJSON, &payload)
+		}
+		out["sessionId"] = j.SessionID
+		out["payloadJson"] = payload
+		out["error"] = j.Error
+		out["leaseOwner"] = j.LeaseOwner
+		out["leaseExpiresAt"] = j.LeaseExpiresAt
+		out["claimGeneration"] = j.ClaimGeneration
+	}
+	if stripNils && !external {
+		for k, v := range out {
+			if isNilValue(v) {
+				delete(out, k)
+			}
+		}
+	}
+	return out
+}
+
+func isNilValue(v any) bool {
+	if v == nil {
+		return true
+	}
+	switch x := v.(type) {
+	case *int:
+		return x == nil
+	case *int64:
+		return x == nil
+	case *string:
+		return x == nil
+	}
+	return false
+}
+
+const historyJobSelectCols = `j.id, j.account_id, j.group_id, j.status, j.job_kind,
+	j.request_count, j.requested_pages, j.interval_seconds, j.duration_seconds,
+	j.fetched_count, j.saved_count, j.exhausted <> 0 AS exhausted,
+	j.cursor_mid, j.target_mid, j.next_run_at, j.attempts, j.pages_done,
+	j.completion_reason, j.paused_at, j.retry_of_job_id,
+	j.created_at, j.started_at, j.finished_at, j.updated_at`
 
 func (s *Server) history(r *request) (any, error) {
-	fields := jobFields
+	db := s.gdb(r.Context())
 	external := strings.HasPrefix(r.URL.Path, "/api/v1/")
+	cols := historyJobSelectCols
 	if external {
-		fields += `,case when j.completion_reason='source-exhausted' then 'HISTORY_SOURCE_EXHAUSTED'
-         when j.status='failed' then 'HISTORY_JOB_FAILED' end "errorCode"`
+		cols += `, CASE WHEN j.completion_reason = 'source-exhausted' THEN 'HISTORY_SOURCE_EXHAUSTED' WHEN j.status = 'failed' THEN 'HISTORY_JOB_FAILED' END AS error_code`
 	} else {
-		fields += `,j.session_id "sessionId",j.payload_json "payloadJson",j.error,
-        j.lease_owner "leaseOwner",j.lease_expires_at "leaseExpiresAt",j.claim_generation "claimGeneration"`
+		cols += `, j.session_id, j.payload_json, j.error, j.lease_owner, j.lease_expires_at, j.claim_generation`
 	}
-	base := "select " + fields + " from history_jobs j join accounts a on a.account_id=j.account_id where a.owner_user_id=$1"
-	args := []any{r.owner}
+	q := db.Table("history_jobs AS j").
+		Joins("JOIN accounts AS a ON a.account_id = j.account_id").
+		Where("a.owner_user_id = ?", r.owner).
+		Select(cols)
+
 	notFound := apiError{404, "HISTORY_JOB_NOT_FOUND", "History job not found"}
 	if r.URL.Path == "/api/v1/history-jobs" {
 		a, g := r.q.Get("accountId"), r.q.Get("groupId")
@@ -239,14 +535,14 @@ func (s *Server) history(r *request) (any, error) {
 			return nil, apiError{400, "ACCOUNT_REQUIRED", "accountId is required with groupId"}
 		}
 		if a != "" {
-			var ok bool
-			err := s.db.QueryRowContext(r.Context(), "select exists(select 1 from accounts where owner_user_id=$1 and account_id=$2)", r.owner, a).Scan(&ok)
-			if err != nil {
+			var accCount int64
+			if err := db.Model(&models.Account{}).Where("owner_user_id = ? AND account_id = ?", r.owner, a).Count(&accCount).Error; err != nil {
 				return nil, err
 			}
-			if !ok {
+			if accCount == 0 {
 				return nil, apiError{404, "ACCOUNT_NOT_FOUND", "Account not found"}
 			}
+			q = q.Where("j.account_id = ?", a)
 		}
 		if g != "" {
 			ok, err := s.hasGroup(r, a, g)
@@ -256,19 +552,30 @@ func (s *Server) history(r *request) (any, error) {
 			if !ok {
 				return nil, apiError{404, "GROUP_NOT_FOUND", "Group not found"}
 			}
+			q = q.Where("j.group_id = ?", g)
+		}
+		if kind := r.q.Get("jobKind"); kind != "" {
+			q = q.Where("j.job_kind = ?", kind)
+		}
+		if status := r.q.Get("status"); status != "" && status != "all" {
+			q = q.Where("j.status = ?", status)
 		}
 		limit, offset := r.num("limit", 20), r.num("offset", 0)
-		rows, err := s.rows(r.Context(), base+" and ($2::text is null or j.account_id=$2) and ($3::text is null or j.group_id=$3) and ($4::text is null or j.job_kind=$4) and ($5::text is null or $5='all' or j.status=$5) order by j.created_at desc,j.id desc limit $6 offset $7", r.owner, opt(a), opt(g), opt(r.q.Get("jobKind")), opt(r.q.Get("status")), limit+1, offset)
-		if err != nil {
+		var scanned []historyJobRow
+		if err := q.Order("j.created_at DESC, j.id DESC").Limit(limit + 1).Offset(offset).Scan(&scanned).Error; err != nil {
 			return nil, err
 		}
 		var next any
-		more := len(rows) > limit
+		more := len(scanned) > limit
 		if more {
-			rows = rows[:limit]
+			scanned = scanned[:limit]
 			if offset+limit <= 10000 {
 				next = offset + limit
 			}
+		}
+		rows := make([]object, 0, len(scanned))
+		for _, j := range scanned {
+			rows = append(rows, historyJobObject(j, external, false))
 		}
 		return object{"jobs": rows, "pagination": object{"truncated": more, "nextOffset": next}}, nil
 	}
@@ -277,8 +584,7 @@ func (s *Server) history(r *request) (any, error) {
 		if err != nil || n < 1 {
 			return nil, notFound
 		}
-		base += " and j.id=$2"
-		args = append(args, n)
+		q = q.Where("j.id = ?", n)
 	} else {
 		a, g := r.q.Get("accountId"), r.q.Get("groupId")
 		exists, err := s.hasGroup(r, a, g)
@@ -288,29 +594,135 @@ func (s *Server) history(r *request) (any, error) {
 		if !exists {
 			return nil, apiError{404, "GROUP_NOT_FOUND", "Group not found"}
 		}
-		base += " and j.account_id=$2 and j.group_id=$3 and j.status in ('queued','running','paused','canceling') order by j.created_at desc,j.id desc limit 1"
-		args = append(args, a, g)
+		q = q.Where("j.account_id = ? AND j.group_id = ? AND j.status IN ('queued', 'running', 'paused', 'canceling')", a, g).
+			Order("j.created_at DESC, j.id DESC").
+			Limit(1)
 	}
-	rows, err := s.rows(r.Context(), base, args...)
-	if err != nil {
+	var scanned []historyJobRow
+	if err := q.Scan(&scanned).Error; err != nil {
 		return nil, err
 	}
-	if len(rows) == 0 {
+	if len(scanned) == 0 {
 		if r.PathValue("id") != "" {
 			return nil, notFound
 		}
 		return object{"job": nil}, nil
 	}
-	for k, v := range rows[0] {
-		if v == nil && !external {
-			delete(rows[0], k)
-		}
-	}
-	return object{"job": rows[0]}, nil
+	return object{"job": historyJobObject(scanned[0], external, true)}, nil
 }
 
 func (s *Server) hasGroup(r *request, account, group string) (bool, error) {
-	var exists bool
-	err := s.db.QueryRowContext(r.Context(), `select exists(select 1 from groups g join accounts a on a.account_id=g.account_id where a.owner_user_id=$1 and g.account_id=$2 and g.group_id=$3)`, r.owner, account, group).Scan(&exists)
-	return exists, err
+	var count int64
+	err := s.gdb(r.Context()).
+		Table("groups AS g").
+		Joins("JOIN accounts AS a ON a.account_id = g.account_id").
+		Where("a.owner_user_id = ? AND g.account_id = ? AND g.group_id = ?", r.owner, account, group).
+		Count(&count).Error
+	return count > 0, err
+}
+
+func (s *Server) groupCollectionStatus(r *request) (any, error) {
+	db := s.gdb(r.Context())
+	a, g := r.PathValue("accountId"), r.PathValue("groupId")
+	var grp struct {
+		Tracked    int    `gorm:"column:tracked"`
+		LastPollAt *int64 `gorm:"column:last_poll_at"`
+	}
+	err := db.Table("groups AS g").
+		Joins("JOIN accounts AS a ON a.account_id = g.account_id").
+		Where("a.owner_user_id = ? AND g.account_id = ? AND g.group_id = ?", r.owner, a, g).
+		Select("g.tracked, g.last_poll_at").
+		Take(&grp).Error
+	if isNotFound(err) {
+		return nil, apiError{404, "GROUP_NOT_FOUND", "Group not found"}
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	var newestMid, oldestMid *string
+	lastPollAt := grp.LastPollAt
+	var lastHistoryAt *int64
+
+	var latest models.CrawlSession
+	err = db.Model(&models.CrawlSession{}).
+		Where("account_id = ? AND group_id = ?", a, g).
+		Select("session_newest, session_oldest, last_poll_at, last_history_at").
+		Order("id DESC").
+		Limit(1).
+		Take(&latest).Error
+	if err == nil {
+		newestMid = &latest.SessionNewest
+		oldestMid = &latest.SessionOldest
+		lastPollAt = latest.LastPollAt
+		lastHistoryAt = latest.LastHistoryAt
+	} else if !isNotFound(err) {
+		return nil, err
+	}
+
+	orderedSub := db.Table("crawl_sessions AS s").
+		Joins("JOIN accounts AS a ON a.account_id = s.account_id").
+		Where("s.account_id = ? AND s.group_id = ? AND a.owner_user_id = ? AND s.session_newest <> '0' AND s.session_oldest <> '0'", a, g, r.owner).
+		Select("s.id AS session_id, s.session_oldest AS cursor_mid, s.gap_filled_at, LAG(s.session_newest) OVER (ORDER BY s.id) AS target_mid")
+
+	type gapRow struct {
+		SessionID int    `gorm:"column:session_id"`
+		CursorMid string `gorm:"column:cursor_mid"`
+		TargetMid string `gorm:"column:target_mid"`
+	}
+	var gapTotal int64
+	if err := db.Table("(?) AS ordered", orderedSub).
+		Where("target_mid IS NOT NULL AND gap_filled_at IS NULL").
+		Count(&gapTotal).Error; err != nil {
+		return nil, err
+	}
+	var gapRows []gapRow
+	if gapTotal > 0 {
+		if err := db.Table("(?) AS ordered", orderedSub).
+			Where("target_mid IS NOT NULL AND gap_filled_at IS NULL").
+			Order("session_id").
+			Limit(100).
+			Scan(&gapRows).Error; err != nil {
+			return nil, err
+		}
+	}
+	gaps := make([]object, 0, len(gapRows))
+	for _, gap := range gapRows {
+		gaps = append(gaps, object{
+			"sessionId": gap.SessionID,
+			"cursorMid": gap.CursorMid,
+			"targetMid": gap.TargetMid,
+		})
+	}
+
+	var activeScanned []historyJobRow
+	err = db.Table("history_jobs AS j").
+		Joins("JOIN accounts AS a ON a.account_id = j.account_id").
+		Where("a.owner_user_id = ? AND j.account_id = ? AND j.group_id = ? AND j.status IN ('queued', 'running', 'paused', 'canceling')", r.owner, a, g).
+		Select(historyJobSelectCols + `, CASE WHEN j.completion_reason = 'source-exhausted' THEN 'HISTORY_SOURCE_EXHAUSTED' WHEN j.status = 'failed' THEN 'HISTORY_JOB_FAILED' END AS error_code`).
+		Order("j.created_at DESC, j.id DESC").
+		Limit(1).
+		Scan(&activeScanned).Error
+	if err != nil {
+		return nil, err
+	}
+	var activeJob any
+	if len(activeScanned) > 0 {
+		activeJob = historyJobObject(activeScanned[0], true, false)
+	}
+
+	return object{
+		"accountId":     a,
+		"groupId":       g,
+		"tracked":       grp.Tracked == 1,
+		"newestMid":     newestMid,
+		"oldestMid":     oldestMid,
+		"lastPollAt":    lastPollAt,
+		"lastHistoryAt": lastHistoryAt,
+		"openGapCount":  gapTotal,
+		"hasOpenGap":    gapTotal > 0,
+		"gaps":          gaps,
+		"gapsTruncated": gapTotal > 100,
+		"activeJob":     activeJob,
+	}, nil
 }

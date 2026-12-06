@@ -72,7 +72,11 @@ export async function persistPublication(
   const info = data.info;
   if (!isRecord(info)) return 'refresh';
   const id = String(info.id ?? '');
-  const recallEvent = Number(data.sub_type ?? info.type) === 331;
+  const eventType = Number(data.sub_type ?? info.type);
+  // Attitude/reaction updates (sub_type=9999) are not persisted messages and
+  // must not trigger redundant realtime-hint REST sweeps.
+  if (eventType === 9999) return 'processed';
+  const recallEvent = eventType === 331;
   const recalled = recallEvent ? recallTargetIds(info.ids) : [];
   let message = pushMessage(data);
   const fromPush = Boolean(message);
@@ -141,6 +145,7 @@ export async function consumePush(
   log: Logger,
   inbox: ChatDatabase['webimInbox'],
   accountId: string,
+  options?: { onRealtimeHealth?: (healthy: boolean) => void },
 ): Promise<void> {
   let finished = false;
   const stopped = () => finished || shouldStop();
@@ -198,6 +203,8 @@ export async function consumePush(
     }
   })();
   let failures = 0;
+  let wasConnected = false;
+  let gapPendingAfterDisconnect = false;
   try {
     while (!stopped()) {
       if (governor.shouldPauseBackgroundWork()) {
@@ -223,10 +230,23 @@ export async function consumePush(
             await sleepInterruptibly(1000, stopped);
           }
         }
-        if (packet.connected) await scheduler.triggerAll('webim-connect');
+        if (packet.connected) {
+          options?.onRealtimeHealth?.(true);
+          await scheduler.triggerAll(
+            'webim-connect',
+            gapPendingAfterDisconnect ? { captureSession: true } : undefined,
+          );
+          gapPendingAfterDisconnect = false;
+          wasConnected = true;
+        }
         if (packet.events) failures = 0;
       } catch (error) {
         if (stopped()) break;
+        options?.onRealtimeHealth?.(false);
+        if (wasConnected) {
+          gapPendingAfterDisconnect = true;
+          wasConnected = false;
+        }
         governor.recordError('latest', error);
         const delay = Math.min(120000, 3000 * 2 ** Math.min(failures++, 6));
         log.warn({ retryMs: delay }, 'WebIM interrupted; REST reconciliation remains scheduled');
@@ -234,6 +254,7 @@ export async function consumePush(
       }
     }
   } finally {
+    options?.onRealtimeHealth?.(false);
     finished = true;
     await drain;
   }

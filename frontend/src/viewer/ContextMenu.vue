@@ -8,9 +8,21 @@ interface ContextMenuItem {
   danger?: boolean;
 }
 
-const props = defineProps<{ x: number; y: number; items: ContextMenuItem[] }>();
+export interface ContextMenuReaction {
+  emoji: string;
+  label: string;
+  value: string;
+}
+
+const props = defineProps<{
+  x: number;
+  y: number;
+  items: ContextMenuItem[];
+  reactions?: ContextMenuReaction[];
+}>();
 const emit = defineEmits<{
   (e: 'select', id: string): void;
+  (e: 'react', value: string, cancel: boolean): void;
   (e: 'close'): void;
 }>();
 
@@ -76,7 +88,7 @@ function onSelect(item: ContextMenuItem): void {
 }
 
 watch(
-  () => [props.x, props.y, props.items.length],
+  () => [props.x, props.y, props.items.length, props.reactions?.length ?? 0],
   () => {
     void nextTick(updatePosition);
   },
@@ -105,6 +117,19 @@ onBeforeUnmount(() => {
       :style="{ left: `${position.left}px`, top: `${position.top}px` }"
       @contextmenu.prevent
     >
+      <div v-if="reactions?.length" class="context-menu-reactions" role="group">
+        <button
+          v-for="reaction in reactions"
+          :key="reaction.value"
+          type="button"
+          class="context-menu-reaction-btn"
+          :title="reaction.label"
+          :aria-label="reaction.label"
+          @click="emit('react', reaction.value, $event.shiftKey)"
+        >
+          {{ reaction.emoji }}
+        </button>
+      </div>
       <button
         v-for="item in items"
         :key="item.id"
@@ -168,5 +193,36 @@ onBeforeUnmount(() => {
 .context-menu-item.danger:hover:not(:disabled),
 .context-menu-item.danger:focus-visible:not(:disabled) {
   background: color-mix(in srgb, var(--color-danger) 10%, transparent);
+}
+
+.context-menu-reactions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  padding: 2px 2px 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.context-menu-reaction-btn {
+  flex: 1 1 0;
+  min-width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.context-menu-reaction-btn:hover,
+.context-menu-reaction-btn:focus-visible {
+  outline: none;
+  background: color-mix(in srgb, var(--color-ink) 8%, transparent);
 }
 </style>

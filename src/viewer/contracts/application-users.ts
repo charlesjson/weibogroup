@@ -25,6 +25,10 @@ export interface ResetPasswordBody {
   password: string;
 }
 
+export interface BatchDeleteUsersBody {
+  userIds: string[];
+}
+
 const userParamsSchema = {
   type: 'object',
   additionalProperties: false,
@@ -109,6 +113,34 @@ export const revokeApplicationUserSessionsContract = defineRouteContract({
   schema: { hide: true, params: userParamsSchema },
 }) satisfies RouteContract;
 
+export const deleteApplicationUserContract = defineRouteContract({
+  method: 'DELETE',
+  path: '/api/admin/application-users/:userId',
+  schema: { hide: true, params: userParamsSchema },
+}) satisfies RouteContract;
+
+export const batchDeleteApplicationUsersContract = defineRouteContract({
+  method: 'POST',
+  path: '/api/admin/application-users/batch-delete',
+  schema: {
+    hide: true,
+    body: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['userIds'],
+      properties: {
+        userIds: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 100,
+          uniqueItems: true,
+          items: { type: 'string', minLength: 1 },
+        },
+      },
+    },
+  },
+}) satisfies RouteContract;
+
 export const applicationUserContracts = [
   listApplicationUsersContract,
   listSecurityAuditContract,
@@ -116,4 +148,6 @@ export const applicationUserContracts = [
   updateApplicationUserContract,
   resetApplicationUserPasswordContract,
   revokeApplicationUserSessionsContract,
+  deleteApplicationUserContract,
+  batchDeleteApplicationUsersContract,
 ] as const;

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ref, computed, watch, onBeforeUnmount } from 'vue';
 import { useI18n, type Composer } from 'vue-i18n';
-import { localizedError } from '../utils/api';
+import { HttpError, localizedError } from '../utils/api';
 import { cancelOnboardingSession, createOnboardingSession, getOnboardingSession } from '../api/admin';
+import BrowserLoginViewport from './BrowserLoginViewport.vue';
 
 const props = defineProps<{
   open: boolean;
@@ -16,6 +17,7 @@ const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: '
 
 interface Session {
   id: number;
+  mode?: string;
   status: string;
   qrImage: string | null;
   qrExpiresAt: number | null;
@@ -29,16 +31,39 @@ const errorMsg = ref('');
 const busy = ref(false);
 const closing = ref(false);
 const cancellationFailed = ref(false);
+
 let creating: Promise<void> | undefined;
 let generation = 0;
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 let pollController: AbortController | undefined;
+
+const errorCodeReasons: Record<string, string> = {
+  MANUAL_VERIFICATION: 'manualVerification',
+  UID_MISMATCH: 'uidMismatch',
+  USE_RESCAN: 'useRescan',
+  UID_TAKEN: 'uidTaken',
+  ACCOUNT_BUSY: 'accountBusy',
+  BROWSER_LAUNCH_FAILED: 'browserLaunchFailed',
+  BROWSER_UNAVAILABLE: 'browserUnavailable',
+  BROWSER_BUSY: 'browserBusy',
+};
+
 const statusText = computed<Record<string, string>>(
   (): Record<string, string> => ({
-    pending: t('admin.ui.onboarding.pending'),
-    launching: t('admin.ui.onboarding.launching'),
+    pending:
+      session.value?.mode === 'sms'
+        ? t('admin.ui.onboarding.browserConnecting')
+        : t('admin.ui.onboarding.pending'),
+    launching:
+      session.value?.mode === 'sms'
+        ? t('admin.ui.onboarding.browserConnecting')
+        : t('admin.ui.onboarding.launching'),
     awaiting_confirm: t('admin.ui.onboarding.awaitingConfirm'),
     awaiting_scan: t('admin.ui.onboarding.awaitingScan'),
+    awaiting_code:
+      session.value?.mode === 'sms'
+        ? t('admin.ui.onboarding.awaitingBrowser')
+        : t('admin.ui.onboarding.awaitingCode'),
     success: t('admin.ui.onboarding.success'),
     failed: t('admin.ui.onboarding.failed'),
     expired: t('admin.ui.onboarding.expired'),
@@ -62,11 +87,19 @@ watch(
     }
   },
 );
+
 const displayStatus = computed(() =>
   qrTimedOut.value && ['awaiting_scan', 'awaiting_confirm'].includes(session.value?.status || '')
     ? 'expired'
     : (session.value?.status ?? ''),
 );
+
+const isBrowserSession = computed(() => session.value?.mode === 'sms');
+
+function mapErrorReason(code: string | null | undefined): string {
+  const key = code ? errorCodeReasons[code] : undefined;
+  return t('admin.ui.onboarding.' + (key || 'failed'));
+}
 
 function stopPolling(): void {
   if (pollTimer) {
@@ -103,14 +136,7 @@ async function startPolling(id: number): Promise<void> {
       } else if (['failed', 'expired', 'canceled'].includes(data.session.status)) {
         stopPolling();
         if (data.session.status === 'failed') {
-          const reasons: Record<string, string> = {
-            MANUAL_VERIFICATION: 'manualVerification',
-            UID_MISMATCH: 'uidMismatch',
-            USE_RESCAN: 'useRescan',
-            UID_TAKEN: 'uidTaken',
-            ACCOUNT_BUSY: 'accountBusy',
-          };
-          errorMsg.value = t('admin.ui.onboarding.' + (reasons[data.session.error ?? ''] || 'failed'));
+          errorMsg.value = mapErrorReason(data.session.error);
         }
       }
     } catch (err: unknown) {
@@ -122,30 +148,67 @@ async function startPolling(id: number): Promise<void> {
   pollTimer = setTimeout(poll, 2000);
 }
 
-function beginQr(): Promise<void> | undefined {
+function onBrowserStatus(payload: {
+  status: string;
+  accountId?: string | null;
+  error?: string | null;
+}): void {
+  if (!session.value) return;
+  session.value = {
+    ...session.value,
+    status: payload.status,
+    ...(payload.accountId ? { accountId: payload.accountId } : {}),
+    ...(payload.error ? { error: payload.error } : {}),
+  };
+  if (payload.status === 'success' && payload.accountId) {
+    emit('added', payload.accountId);
+  } else if (payload.status === 'failed') {
+    errorMsg.value = mapErrorReason(payload.error);
+  }
+}
+
+function onBrowserError(message: string): void {
+  if (!terminal(session.value?.status || '')) {
+    errorMsg.value = message;
+  }
+}
+
+function beginMode(mode: 'qr' | 'sms'): Promise<void> | undefined {
   if (busy.value || closing.value || cancellationFailed.value) return;
-  creating = createQr().finally(() => {
+  creating = createSession(mode).finally(() => {
     creating = undefined;
   });
   return creating;
 }
-async function createQr(): Promise<void> {
+
+function retryCurrentMode(): void {
+  void beginMode(isBrowserSession.value ? 'sms' : 'qr');
+}
+
+async function createSession(mode: 'qr' | 'sms'): Promise<void> {
   const attempt = ++generation;
   busy.value = true;
   errorMsg.value = '';
+  stopPolling();
   try {
     const data = await createOnboardingSession<{ session: Session }>({
-      mode: 'qr',
+      mode,
       ...(props.target ? { targetAccountId: props.target.accountId } : { label: label.value.trim() }),
     });
     if (attempt !== generation || !props.open) {
-      await cancelOnboardingSession(data.session.id);
+      await cancelOnboardingSession(data.session.id).catch(() => undefined);
       return;
     }
-    session.value = data.session;
-    if (!closing.value) await startPolling(data.session.id);
+    session.value = { ...data.session, mode };
+    if (!closing.value && mode === 'qr') {
+      await startPolling(data.session.id);
+    }
   } catch (err: unknown) {
-    errorMsg.value = localizedError(err, 'admin.ui.onboarding.failed');
+    if (err instanceof HttpError && err.code && errorCodeReasons[err.code]) {
+      errorMsg.value = mapErrorReason(err.code);
+    } else {
+      errorMsg.value = localizedError(err, 'admin.ui.onboarding.failed');
+    }
   } finally {
     busy.value = false;
   }
@@ -181,13 +244,16 @@ async function close(): Promise<void> {
     closing.value = false;
   }
 }
+
 function terminal(status: string) {
   return ['success', 'failed', 'expired', 'canceled'].includes(status);
 }
+
 function cleanupAttempt() {
   const active = session.value;
   if (active && !terminal(active.status)) void cancelOnboardingSession(active.id).catch(() => undefined);
 }
+
 function onModalKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape' && props.open) {
     event.preventDefault();
@@ -208,6 +274,7 @@ watch(
   },
   { immediate: true },
 );
+
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onModalKeydown);
   stopPolling();
@@ -217,7 +284,13 @@ onBeforeUnmount(() => {
 
 <template>
   <div v-if="open" class="modal-overlay" @click.self="close">
-    <div class="modal" role="dialog" aria-modal="true" :aria-label="title">
+    <div
+      class="modal"
+      :class="{ 'modal-wide': isBrowserSession && !terminal(displayStatus) }"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="title"
+    >
       <header class="modal-head">
         <h2>{{ title }}</h2>
         <button
@@ -231,7 +304,7 @@ onBeforeUnmount(() => {
         </button>
       </header>
 
-      <form class="modal-body" @submit.prevent="beginQr">
+      <form class="modal-body" @submit.prevent="beginMode('qr')">
         <p v-if="target">
           {{
             $t('admin.ui.onboarding.rescanTarget', {
@@ -243,6 +316,7 @@ onBeforeUnmount(() => {
             })
           }}
         </p>
+
         <!-- Step 1: choose method -->
         <template v-if="!session">
           <label v-if="!target" class="field">
@@ -260,11 +334,22 @@ onBeforeUnmount(() => {
               class="method-card"
               type="button"
               :disabled="busy || closing || cancellationFailed"
-              @click="beginQr"
+              @click="beginMode('qr')"
             >
               <div class="method-icon">▦</div>
               <div class="method-title">{{ $t('admin.ui.onboarding.qrLogin') }}</div>
               <div class="method-sub">{{ $t('admin.ui.onboarding.qrHelp') }}</div>
+            </button>
+
+            <button
+              class="method-card"
+              type="button"
+              :disabled="busy || closing || cancellationFailed"
+              @click="beginMode('sms')"
+            >
+              <div class="method-icon">⌨</div>
+              <div class="method-title">{{ $t('admin.ui.onboarding.browserLogin') }}</div>
+              <div class="method-sub">{{ $t('admin.ui.onboarding.browserHelp') }}</div>
             </button>
           </div>
         </template>
@@ -280,7 +365,14 @@ onBeforeUnmount(() => {
               {{ statusText[displayStatus] ?? displayStatus }}
             </div>
 
-            <div v-if="session?.qrImage && displayStatus === 'awaiting_scan'" class="qr-wrap">
+            <BrowserLoginViewport
+              v-if="isBrowserSession && !terminal(displayStatus)"
+              :session-id="session.id"
+              @status="onBrowserStatus"
+              @error="onBrowserError"
+            />
+
+            <div v-else-if="session?.qrImage && displayStatus === 'awaiting_scan'" class="qr-wrap">
               <img :src="session.qrImage" :alt="$t('admin.ui.onboarding.qrAlt')" class="qr-img" />
               <p class="qr-hint">{{ $t('admin.ui.onboarding.qrHint') }}</p>
             </div>
@@ -290,9 +382,11 @@ onBeforeUnmount(() => {
               class="primary-btn"
               type="button"
               :disabled="busy || closing || cancellationFailed"
-              @click="beginQr"
+              @click="retryCurrentMode"
             >
-              {{ $t('admin.ui.onboarding.retryQr') }}
+              {{
+                isBrowserSession ? $t('admin.ui.onboarding.retryBrowser') : $t('admin.ui.onboarding.retryQr')
+              }}
             </button>
             <div v-else-if="session?.status === 'success'" class="success-mark">✓</div>
 
@@ -319,19 +413,25 @@ onBeforeUnmount(() => {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  z-index: 100;
-  background: rgb(15 32 25 / 45%);
+  z-index: 10040;
+  background: rgb(15 23 42 / 52%);
+  backdrop-filter: blur(4px);
   display: grid;
   place-items: center;
   padding: 20px;
 }
 .modal {
   width: min(720px, 100%);
+  max-height: 94vh;
+  overflow-y: auto;
   background: var(--color-panel, #fff);
   border: 1px solid var(--color-line);
   border-radius: 18px;
   box-shadow: 0 20px 60px rgb(0 0 0 / 25%);
-  overflow: hidden;
+  transition: width 160ms ease;
+}
+.modal.modal-wide {
+  width: min(820px, 96vw);
 }
 .modal-head {
   display: flex;
@@ -345,11 +445,20 @@ onBeforeUnmount(() => {
   font-weight: 700;
 }
 .icon-btn {
+  width: 28px;
+  height: 28px;
   border: none;
+  border-radius: 7px;
   background: transparent;
   color: var(--color-muted);
-  font-size: 16px;
+  font-size: 15px;
+  display: inline-grid;
+  place-items: center;
   cursor: pointer;
+}
+.icon-btn:hover {
+  background: var(--color-surface-subtle, var(--color-wash));
+  color: var(--color-ink);
 }
 .modal-body {
   padding: 20px;
@@ -368,7 +477,7 @@ onBeforeUnmount(() => {
 }
 .method-grid {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 12px;
 }
 .method-card {
@@ -380,6 +489,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--color-line);
   border-radius: 14px;
   background: var(--color-wash);
+  color: var(--color-ink);
   cursor: pointer;
   transition:
     border-color 140ms,
@@ -434,6 +544,7 @@ onBeforeUnmount(() => {
 .status-line.ok {
   color: var(--color-ok);
 }
+
 .qr-wrap {
   display: grid;
   gap: 8px;

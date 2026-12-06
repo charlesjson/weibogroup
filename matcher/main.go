@@ -5,12 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"math"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"sync"
@@ -244,17 +242,8 @@ func run() error {
 }
 
 func main() {
-	var out io.Writer = os.Stdout
-	dir := os.Getenv("LOG_DIR")
-	if dir == "" {
-		dir = "./logs"
-	}
-	if os.MkdirAll(dir, 0755) == nil {
-		if f, err := os.OpenFile(filepath.Join(dir, "matcher.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644); err == nil {
-			defer f.Close()
-			out = io.MultiWriter(os.Stdout, f)
-		}
-	}
+	out, closeLog := workerconfig.OpenServiceLog("matcher.log", os.Stdout, "./logs")
+	defer closeLog()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(out, nil)))
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

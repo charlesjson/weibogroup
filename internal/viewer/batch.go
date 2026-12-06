@@ -2,6 +2,7 @@ package viewer
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -26,34 +27,81 @@ type assetKey struct {
 
 func assetID(o object) assetKey { return assetKey{key(o), txt(o["assetType"]), txt(o["assetKey"])} }
 
-const keyTable = `jsonb_to_recordset($2::jsonb) k("accountId" text,"groupId" text,"messageId" text,"assetType" text,"assetKey" text)`
-
 func (s *Server) assets(r *request, keys any, exact bool) ([]object, error) {
-	deleted := "0"
+	var tuples [][]any
+	switch k := keys.(type) {
+	case []messageKey:
+		tuples = make([][]any, 0, len(k))
+		for _, item := range k {
+			tuples = append(tuples, []any{item.Account, item.Group, item.ID})
+		}
+	case []any:
+		tuples = make([][]any, 0, len(k))
+		for _, v := range k {
+			o := obj(v)
+			if exact {
+				tuples = append(tuples, []any{txt(o["accountId"]), txt(o["groupId"]), txt(o["messageId"]), txt(o["assetType"]), txt(o["assetKey"])})
+			} else {
+				tuples = append(tuples, []any{txt(o["accountId"]), txt(o["groupId"]), txt(o["messageId"])})
+			}
+		}
+	}
+	if len(tuples) == 0 {
+		return []object{}, nil
+	}
+	deleted := 0
 	if r.includeDeleted {
-		deleted = "1"
+		deleted = 1
 	}
-	where := ""
+	q := s.gdb(r.Context()).
+		Table("message_assets AS ma").
+		Joins("JOIN accounts AS a ON a.account_id = ma.account_id").
+		Joins("JOIN messages AS m ON m.account_id = ma.account_id AND m.group_id = ma.group_id AND m.message_id = ma.message_id").
+		Where("a.owner_user_id = ? AND m.is_deleted = ?", r.owner, deleted)
 	if exact {
-		where = ` and k."assetType"=ma.asset_type and k."assetKey"=ma.asset_key`
+		q = q.Where("(ma.account_id, ma.group_id, ma.message_id, ma.asset_type, ma.asset_key) IN ?", tuples)
+	} else {
+		q = q.Where("(ma.account_id, ma.group_id, ma.message_id) IN ?", tuples)
 	}
-	rows, err := s.rows(r.Context(), `select ma.account_id "accountId",ma.group_id "groupId",ma.message_id "messageId",ma.asset_type "assetType",ma.asset_key "assetKey",ma.url,ma.title,ma.raw_json "rawJson" from message_assets ma join accounts a on a.account_id=ma.account_id join messages m on m.account_id=ma.account_id and m.group_id=ma.group_id and m.message_id=ma.message_id where a.owner_user_id=$1 and m.is_deleted=`+deleted+` and exists(select 1 from `+keyTable+` where (ma.account_id,ma.group_id,ma.message_id)=(k."accountId",k."groupId",k."messageId")`+where+`) order by ma.asset_type,ma.id`, r.owner, string(jsonBytes(keys)))
-	if err != nil {
+	type assetRow struct {
+		AccountID string  `gorm:"column:account_id"`
+		GroupID   string  `gorm:"column:group_id"`
+		MessageID string  `gorm:"column:message_id"`
+		AssetType string  `gorm:"column:asset_type"`
+		AssetKey  string  `gorm:"column:asset_key"`
+		URL       *string `gorm:"column:url"`
+		Title     *string `gorm:"column:title"`
+		RawJSON   []byte  `gorm:"column:raw_json"`
+	}
+	var rows []assetRow
+	if err := q.Select("ma.account_id, ma.group_id, ma.message_id, ma.asset_type, ma.asset_key, ma.url, ma.title, ma.raw_json").
+		Order("ma.asset_type, ma.id").
+		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
-	out := []object{}
-	for _, a := range rows {
-		raw := obj(a["rawJson"])
-		delete(a, "rawJson")
-		kind := txt(a["assetType"])
+	out := make([]object, 0, len(rows))
+	for _, rRow := range rows {
+		var raw object
+		if len(rRow.RawJSON) > 0 {
+			_ = json.Unmarshal(rRow.RawJSON, &raw)
+		}
 		_, name := raw["screen_name"].(string)
-		if slices.Contains([]string{"url", "scheme", "image", "location"}, kind) && first(raw, "id", "idstr") != nil && name && first(raw, "mid", "text", "object_type") == nil {
+		if slices.Contains([]string{"url", "scheme", "image", "location"}, rRow.AssetType) && first(raw, "id", "idstr") != nil && name && first(raw, "mid", "text", "object_type") == nil {
 			continue
 		}
-		if m := metadata(kind, raw); len(m) > 0 {
-			a["metadata"] = m
+		item := object{
+			"accountId": rRow.AccountID,
+			"groupId":   rRow.GroupID,
+			"messageId": rRow.MessageID,
+			"assetType": rRow.AssetType,
+			"assetKey":  rRow.AssetKey,
+			"url":       ptrStr(rRow.URL),
+			"title":     ptrStr(rRow.Title),
 		}
-		out = append(out, a)
+		if m := metadata(rRow.AssetType, raw); len(m) > 0 {
+			item["metadata"] = m
+		}
+		out = append(out, item)
 	}
 	return out, nil
 }
@@ -118,13 +166,19 @@ func (s *Server) hydrate(r *request, rows []object, raw bool) error {
 }
 
 func (s *Server) byKeys(r *request, keys []any, raw bool) ([]object, []any, error) {
-	rows, err := s.rows(r.Context(), "select "+messageFields+messageFrom+` left join groups g on g.account_id=m.account_id and g.group_id=m.group_id where a.owner_user_id=$1 and m.is_deleted=0 and exists(select 1 from `+keyTable+` where (m.account_id,m.group_id,m.message_id)=(k."accountId",k."groupId",k."messageId"))`, r.owner, string(jsonBytes(keys)))
+	tuples := make([][]any, 0, len(keys))
+	for _, v := range keys {
+		k := key(obj(v))
+		tuples = append(tuples, []any{k.Account, k.Group, k.ID})
+	}
+	if len(tuples) == 0 {
+		return []object{}, []any{}, nil
+	}
+	rows, err := s.fetchMessagesByTuples(r, tuples, raw, "", nil)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err = s.hydrate(r, rows, raw); err != nil {
-		return nil, nil, err
-	}
+	removeScore(rows)
 	by := map[messageKey]object{}
 	for _, row := range rows {
 		by[key(row)] = row

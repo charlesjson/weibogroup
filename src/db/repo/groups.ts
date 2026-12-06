@@ -499,6 +499,51 @@ export class GroupsRepo {
     return result.rows[0];
   }
 
+  async markAllRead(owner: string, accountId: string, groupId: string): Promise<{ advanced: boolean }> {
+    const [latest] = await this.db
+      .select({
+        ownerUserId: accounts.ownerUserId,
+        accountId: messages.accountId,
+        groupId: messages.groupId,
+        messageId: messages.messageId,
+        messageTime: sql<number>`coalesce(${messages.messageTime}, 0)`.mapWith(Number),
+      })
+      .from(messages)
+      .innerJoin(groups, and(eq(groups.accountId, messages.accountId), eq(groups.groupId, messages.groupId)))
+      .innerJoin(accounts, eq(accounts.accountId, groups.accountId))
+      .where(
+        and(
+          eq(accounts.ownerUserId, owner),
+          eq(messages.accountId, accountId),
+          eq(messages.groupId, groupId),
+          eq(messages.isDeleted, 0),
+        ),
+      )
+      .orderBy(
+        desc(messageTimeOrderExpr),
+        desc(messageIdOrderExpr(messages.messageId)),
+        desc(messages.messageId),
+      )
+      .limit(1);
+
+    if (!latest) return { advanced: false };
+
+    const inserted: Array<{ ownerUserId: string }> = await this.db
+      .insert(groupReadPositions)
+      .values(latest)
+      .onConflictDoUpdate({
+        target: [groupReadPositions.ownerUserId, groupReadPositions.accountId, groupReadPositions.groupId],
+        set: {
+          messageId: sql`excluded.message_id`,
+          messageTime: sql`excluded.message_time`,
+        },
+        setWhere: sql`(${groupReadPositions.messageTime}, ${messageIdOrderExpr(groupReadPositions.messageId)}, ${groupReadPositions.messageId}) < (excluded.message_time, ${messageIdOrderExpr(sql`excluded.message_id`)}, excluded.message_id)`,
+      })
+      .returning({ ownerUserId: groupReadPositions.ownerUserId });
+
+    return { advanced: inserted.length > 0 };
+  }
+
   async listGroupRealtimeStates(accountId?: string, groupId?: string): Promise<GroupRealtimeState[]> {
     const rows: {
       accountId: string;

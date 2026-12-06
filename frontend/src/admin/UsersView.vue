@@ -124,6 +124,115 @@ function fmt(n: number | undefined): string {
     maximumFractionDigits: 1,
   }).format(n);
 }
+
+type ColumnKey =
+  | 'avatar'
+  | 'nickname'
+  | 'uid'
+  | 'gender'
+  | 'location'
+  | 'following'
+  | 'followers'
+  | 'level'
+  | 'verified'
+  | 'collectedAt';
+
+interface ColumnSpec {
+  key: ColumnKey;
+  labelKey?: string;
+  literalLabel?: string;
+  defaultWidth: number;
+  min: number;
+  max: number;
+}
+
+const COLUMNS: readonly ColumnSpec[] = [
+  { key: 'avatar', literalLabel: '', defaultWidth: 56, min: 48, max: 100 },
+  { key: 'nickname', labelKey: 'admin.ui.nickname', defaultWidth: 180, min: 100, max: 420 },
+  { key: 'uid', literalLabel: 'UID', defaultWidth: 135, min: 90, max: 260 },
+  { key: 'gender', labelKey: 'admin.ui.gender', defaultWidth: 72, min: 56, max: 140 },
+  { key: 'location', labelKey: 'admin.ui.location', defaultWidth: 130, min: 80, max: 320 },
+  { key: 'following', labelKey: 'admin.ui.following', defaultWidth: 88, min: 64, max: 180 },
+  { key: 'followers', labelKey: 'admin.ui.followersLabel', defaultWidth: 96, min: 64, max: 180 },
+  { key: 'level', labelKey: 'admin.ui.level', defaultWidth: 76, min: 56, max: 140 },
+  { key: 'verified', labelKey: 'admin.ui.verified', defaultWidth: 88, min: 64, max: 180 },
+  { key: 'collectedAt', labelKey: 'admin.ui.collectedAt', defaultWidth: 160, min: 110, max: 280 },
+];
+
+const COL_WIDTHS_STORAGE_KEY = 'weibogroup.admin.users.colWidths.v1';
+
+function defaultColWidths(): Record<ColumnKey, number> {
+  return Object.fromEntries(COLUMNS.map((c) => [c.key, c.defaultWidth])) as Record<ColumnKey, number>;
+}
+
+function clampColWidth(spec: ColumnSpec, raw: number): number {
+  if (!Number.isFinite(raw)) return spec.defaultWidth;
+  return Math.min(spec.max, Math.max(spec.min, Math.round(raw)));
+}
+
+function loadColWidths(): Record<ColumnKey, number> {
+  const widths = defaultColWidths();
+  try {
+    const saved = localStorage.getItem(COL_WIDTHS_STORAGE_KEY);
+    if (!saved) return widths;
+    const parsed: unknown = JSON.parse(saved);
+    if (!parsed || typeof parsed !== 'object') return widths;
+    const record = parsed as Record<string, unknown>;
+    for (const spec of COLUMNS) {
+      const value = record[spec.key];
+      if (typeof value === 'number') widths[spec.key] = clampColWidth(spec, value);
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+  return widths;
+}
+
+function saveColWidths(widths: Record<ColumnKey, number>): void {
+  try {
+    localStorage.setItem(COL_WIDTHS_STORAGE_KEY, JSON.stringify(widths));
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+const colWidths = ref<Record<ColumnKey, number>>(loadColWidths());
+const resizingCol = ref<ColumnKey | null>(null);
+let dragSession: { key: ColumnKey; spec: ColumnSpec; startX: number; startWidth: number } | null = null;
+
+function startColResize(key: ColumnKey, event: PointerEvent): void {
+  if (event.button !== 0) return;
+  const spec = COLUMNS.find((c) => c.key === key);
+  if (!spec) return;
+  const handle = event.currentTarget as HTMLElement | null;
+  handle?.setPointerCapture?.(event.pointerId);
+  resizingCol.value = key;
+  dragSession = { key, spec, startX: event.clientX, startWidth: colWidths.value[key] };
+}
+
+function moveColResize(event: PointerEvent): void {
+  if (!dragSession) return;
+  const next = clampColWidth(dragSession.spec, dragSession.startWidth + (event.clientX - dragSession.startX));
+  colWidths.value = { ...colWidths.value, [dragSession.key]: next };
+}
+
+function finishColResize(event: PointerEvent): void {
+  if (!dragSession) return;
+  const handle = event.currentTarget as HTMLElement | null;
+  if (handle?.hasPointerCapture?.(event.pointerId)) {
+    handle.releasePointerCapture(event.pointerId);
+  }
+  dragSession = null;
+  resizingCol.value = null;
+  saveColWidths(colWidths.value);
+}
+
+function resetColWidth(key: ColumnKey): void {
+  const spec = COLUMNS.find((c) => c.key === key);
+  if (!spec) return;
+  colWidths.value = { ...colWidths.value, [key]: spec.defaultWidth };
+  saveColWidths(colWidths.value);
+}
 </script>
 
 <template>
@@ -177,23 +286,32 @@ function fmt(n: number | undefined): string {
     <div v-else-if="!filtered.length" class="empty-state">{{ $t('admin.ui.noData') }}</div>
     <div v-else class="users-table-wrap">
       <table class="users-table">
+        <colgroup>
+          <col v-for="col in COLUMNS" :key="col.key" :style="{ width: `${colWidths[col.key]}px` }" />
+        </colgroup>
         <thead>
           <tr>
-            <th style="width: 40px"></th>
-            <th>{{ $t('admin.ui.nickname') }}</th>
-            <th>UID</th>
-            <th>{{ $t('admin.ui.gender') }}</th>
-            <th>{{ $t('admin.ui.location') }}</th>
-            <th>{{ $t('admin.ui.following') }}</th>
-            <th>{{ $t('admin.ui.followersLabel') }}</th>
-            <th>{{ $t('admin.ui.level') }}</th>
-            <th>{{ $t('admin.ui.verified') }}</th>
-            <th>{{ $t('admin.ui.collectedAt') }}</th>
+            <th v-for="col in COLUMNS" :key="col.key" :data-col="col.key">
+              <span class="th-label">{{ col.labelKey ? $t(col.labelKey) : col.literalLabel }}</span>
+              <span
+                class="col-resize-handle"
+                :class="{ active: resizingCol === col.key }"
+                role="separator"
+                aria-orientation="vertical"
+                :title="$t('viewer.columnResizeHint')"
+                @pointerdown.stop.prevent="startColResize(col.key, $event)"
+                @pointermove="moveColResize"
+                @pointerup="finishColResize"
+                @pointercancel="finishColResize"
+                @lostpointercapture="finishColResize"
+                @dblclick.stop.prevent="resetColWidth(col.key)"
+              ></span>
+            </th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="u in filtered" :key="u.uid" class="user-row" @click="selectedProfile = u">
-            <td>
+            <td class="avatar-cell">
               <img
                 class="row-avatar"
                 :src="
@@ -319,27 +437,70 @@ function fmt(n: number | undefined): string {
 }
 
 .users-table-wrap {
-  overflow-x: auto;
+  max-height: 540px;
+  overflow: auto;
   border: 1px solid var(--color-line);
   border-radius: 12px;
   background: var(--color-panel);
 }
 
 .users-table {
-  width: 100%;
+  width: max-content;
+  min-width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 13px;
 }
 
 .users-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   text-align: left;
-  padding: 10px 12px;
+  padding: 10px 14px 10px 12px;
   color: var(--color-muted);
   font-weight: 600;
   font-size: 12px;
   border-bottom: 1px solid var(--color-line);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   background: var(--color-wash);
+  user-select: none;
+}
+
+.th-label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.col-resize-handle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 2;
+}
+
+.col-resize-handle::after {
+  content: '';
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  right: 2px;
+  width: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-line) 80%, transparent);
+  transition: background 120ms ease;
+}
+
+.col-resize-handle:hover::after,
+.col-resize-handle.active::after {
+  background: var(--color-accent);
 }
 
 .users-table th:first-child {
@@ -366,14 +527,28 @@ function fmt(n: number | undefined): string {
   padding: 8px 12px;
   vertical-align: middle;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.users-table td.avatar-cell {
+  padding: 8px 10px;
+  overflow: visible;
+  text-align: center;
 }
 
 .row-avatar {
   width: 28px;
   height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  max-width: none;
+  aspect-ratio: 1 / 1;
+  flex-shrink: 0;
   border-radius: 50%;
   object-fit: cover;
   display: block;
+  margin: 0 auto;
   background: var(--color-wash);
 }
 

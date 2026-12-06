@@ -38,11 +38,16 @@ func verifyHandoffApproval(ctx context.Context, cfg workerconfig.Application, op
 		return err
 	}
 	defer db.Close()
-	var actual handoffTarget
-	var unsettled int64
-	if err = db.QueryRowContext(ctx, handoffQuery).Scan(&actual.Target, &unsettled); err != nil {
+	orm, err := workerconfig.OpenGorm(db)
+	if err != nil {
 		return errors.New("approved PG target cannot be checked")
 	}
+	var actual handoffTarget
+	var unsettled int64
+	if actual.Target, unsettled, err = queryHandoffTarget(ctx, orm); err != nil {
+		return errors.New("approved PG target cannot be checked")
+	}
+	_ = unsettled
 	actual.Redis, err = viewer.InspectRedisBinding(ctx, cfg)
 	if err != nil {
 		return err

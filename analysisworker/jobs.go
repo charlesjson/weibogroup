@@ -176,7 +176,7 @@ func (w *worker) Submit(ctx context.Context, r *pb.SubmitRequest) (reply *pb.Sub
 	var early *pb.SubmitReply
 	var jobKey string
 	err = gdb.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", "weibogroup:ai-analysis:"+r.OwnerUserId).Error; err != nil {
+		if err := models.AdvisoryXactLockHash(tx, "weibogroup:ai-analysis:"+r.OwnerUserId); err != nil {
 			return err
 		}
 		var existing models.AIAnalysisJob
@@ -393,7 +393,7 @@ func (w *worker) claim(ctx context.Context, limit int) (job, error) {
 		return j, err
 	}
 	err = gdb.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext('weibogroup:ai-analysis:global'))").Error; err != nil {
+		if err := models.AdvisoryXactLockHash(tx, "weibogroup:ai-analysis:global"); err != nil {
 			return err
 		}
 		var running int64

@@ -103,6 +103,28 @@ test('account management toggles tracking, opens members and deletes messages', 
 test('user database filters users and opens profile details', async ({ page }) => {
   await openAdminTab(page, '用户数据库');
   await expect(page.getByText('张三', { exact: true })).toBeVisible();
+
+  const avatarBox = await page.locator('.users-table .row-avatar').first().boundingBox();
+  expect(avatarBox).not.toBeNull();
+  expect(avatarBox!.width).toBeGreaterThanOrEqual(27);
+  expect(Math.abs(avatarBox!.width - avatarBox!.height)).toBeLessThanOrEqual(1);
+
+  const nicknameHeader = page.locator('.users-table th[data-col="nickname"]');
+  const initialBox = await nicknameHeader.boundingBox();
+  expect(initialBox).not.toBeNull();
+  const handle = nicknameHeader.locator('.col-resize-handle');
+  const handleBox = await handle.boundingBox();
+  expect(handleBox).not.toBeNull();
+  await page.mouse.move(handleBox!.x + handleBox!.width / 2, handleBox!.y + handleBox!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handleBox!.x + handleBox!.width / 2 + 80, handleBox!.y + handleBox!.height / 2);
+  await page.mouse.up();
+  const resizedBox = await nicknameHeader.boundingBox();
+  expect(resizedBox!.width).toBeGreaterThan(initialBox!.width + 40);
+  await handle.dblclick();
+  const resetBox = await nicknameHeader.boundingBox();
+  expect(Math.abs(resetBox!.width - initialBox!.width)).toBeLessThanOrEqual(2);
+
   await page.getByPlaceholder('搜索昵称 / UID / 地区…').fill('北京');
   await expect(page.getByText('1 / 1')).toBeVisible();
   await page.locator('.user-row').click();
@@ -149,6 +171,88 @@ test('administrator creates and manages registered application users', async ({ 
   await expect
     .poll(() => api.requestsFor('POST', '/api/admin/application-users/mock-user-3/revoke-sessions').length)
     .toBe(1);
+
+  await editor.getByRole('button', { name: '删除用户' }).click();
+  await respondToConfirmDialog(page);
+  await expect
+    .poll(() => api.requestsFor('DELETE', '/api/admin/application-users/mock-user-3').length)
+    .toBe(1);
+  await expect(page.getByText('用户已删除', { exact: true })).toBeVisible();
+  await expect(page.locator('.user-list')).not.toContainText('newmember');
+});
+
+test('registered users list scrolls cleanly for 15+ users and supports batch deletion', async ({ page }) => {
+  const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, '注册用户');
+  const seededUsers = [
+    {
+      id: 'mock-admin',
+      username: 'admin',
+      role: 'admin',
+      status: 'active',
+      lastLoginAt: 1_700_000_500,
+      createdAt: 1_699_000_000,
+      updatedAt: 1_700_000_500,
+      accountCount: 1,
+      apiTokenCount: 1,
+      ruleCount: 1,
+      activeSessionCount: 1,
+    },
+    ...Array.from({ length: 15 }, (_, idx) => ({
+      id: `mock-user-${idx + 2}`,
+      username: `batchuser${String(idx + 1).padStart(2, '0')}`,
+      role: 'user',
+      status: 'active',
+      lastLoginAt: null,
+      createdAt: 1_700_000_000 + idx,
+      updatedAt: 1_700_000_000 + idx,
+      accountCount: 0,
+      apiTokenCount: 0,
+      ruleCount: 0,
+      activeSessionCount: 0,
+    })),
+  ];
+  await page.route('**/api/admin/application-users', async (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({ json: { users: seededUsers } });
+    }
+    return route.fallback();
+  });
+  const batchDeletePayloads: unknown[] = [];
+  await page.route('**/api/admin/application-users/batch-delete', async (route) => {
+    const body = requestJson(route.request());
+    batchDeletePayloads.push(body);
+    const ids = Array.isArray(body.userIds) ? body.userIds : [];
+    for (const id of ids) {
+      const idx = seededUsers.findIndex((u) => u.id === id);
+      if (idx >= 0) seededUsers.splice(idx, 1);
+    }
+    return route.fulfill({ json: { ok: true, deletedUserIds: ids, deletedCount: ids.length } });
+  });
+  await page.reload();
+  await expect(page.locator('.user-list-scroll .user-row-wrap')).toHaveCount(16);
+
+  const scrollBox = page.locator('.user-list-scroll');
+  await expect(scrollBox.getByText('batchuser15', { exact: true })).toBeAttached();
+  const isScrollable = await scrollBox.evaluate((el) => el.scrollHeight > el.clientHeight);
+  expect(isScrollable).toBe(true);
+  await scrollBox.getByText('batchuser15', { exact: true }).scrollIntoViewIfNeeded();
+  await expect(scrollBox.getByText('batchuser15', { exact: true })).toBeVisible();
+
+  // Select batchuser01 and batchuser02 for batch deletion
+  await page.getByLabel('batchuser01').check();
+  await page.getByLabel('batchuser02').check();
+  const batchBtn = page.getByRole('button', { name: '批量删除 (2)' });
+  await expect(batchBtn).toBeEnabled();
+  await batchBtn.click();
+  await respondToConfirmDialog(page, { expectText: '2 个用户' });
+
+  await expect.poll(() => batchDeletePayloads.length).toBe(1);
+  expect(batchDeletePayloads[0]).toEqual({
+    userIds: ['mock-user-2', 'mock-user-3'],
+  });
+  await expect(page.getByText('已批量删除 2 个用户', { exact: true })).toBeVisible();
+  await expect(scrollBox).not.toContainText('batchuser01');
+  await expect(scrollBox).not.toContainText('batchuser02');
 });
 
 test('changes the current password and shows administrator security audit events', async ({ page }) => {
@@ -156,6 +260,8 @@ test('changes the current password and shows administrator security audit events
   await expect(page.getByRole('heading', { name: '账户与密码' })).toBeVisible();
   await expect(page.getByText('user.login', { exact: true })).toBeVisible();
   await expect(page.getByText('203.0.113.8', { exact: true })).toBeVisible();
+  const secOverflowY = await page.locator('.security-page').evaluate((el) => getComputedStyle(el).overflowY);
+  expect(secOverflowY).toBe('auto');
 
   await page.getByLabel('当前密码').fill('current sufficiently long password');
   await page.getByLabel('新密码（至少 12 位）').fill('replacement sufficiently long password');
@@ -178,9 +284,28 @@ test('renders message, user and keyword analytics', async ({ page }) => {
   await expect(page.locator('.chart-svg')).toBeVisible();
   await expect(page.getByText(/共 5 条消息/)).toBeVisible();
 
+  await page.locator('.stats-chart .chart-type-bar').getByRole('button', { name: '折线图' }).click();
+  await expect(page.locator('.stats-chart .line-svg')).toBeVisible();
+  await page.locator('.stats-chart .chart-type-bar').getByRole('button', { name: '饼状图' }).click();
+  await expect(page.locator('.stats-chart .pie-svg')).toBeVisible();
+  await page.locator('.stats-chart .chart-type-bar').getByRole('button', { name: '树状图' }).click();
+  await expect(page.locator('.stats-chart .treemap-svg')).toBeVisible();
+  await page.locator('.stats-chart .chart-type-bar').getByRole('button', { name: '柱状图' }).click();
+  await expect(page.locator('.chart-svg')).toBeVisible();
+
   await page.getByRole('button', { name: '用户发言', exact: true }).click();
   await page.locator('.user-stats select').first().selectOption('acc-1');
   await expect(page.getByText('9', { exact: true })).toBeVisible();
+  await expect(page.locator('.user-stats .row-avatar').first()).toHaveAttribute('src', /avatar=1/);
+
+  await page.locator('.user-stats select').last().selectOption('count_asc');
+  await expect(page.locator('.user-stats tbody tr').first()).toContainText('李四');
+  await expect(page.locator('.user-stats tbody tr').first().locator('.msg-count')).toHaveText('3');
+
+  await page.locator('.user-stats .view-switcher').getByRole('button', { name: '饼状图' }).click();
+  await expect(page.locator('.user-stats .pie-svg')).toBeVisible();
+  await page.locator('.user-stats .view-switcher').getByRole('button', { name: '树状图' }).click();
+  await expect(page.locator('.user-stats .treemap-svg')).toBeVisible();
 
   await page.getByRole('button', { name: '关键词统计', exact: true }).click();
   await page.getByPlaceholder('输入关键词搜索趋势…').fill('故障');
@@ -226,10 +351,21 @@ for (const [path, section, canonical] of [
 test('refreshes user activity when the selected group receives a realtime update', async ({ page }) => {
   const api: Awaited<ReturnType<typeof openAdminTab>> = await openAdminTab(page, '数据统计');
   await page.getByRole('button', { name: '用户发言', exact: true }).click();
-  api.delayNextUserStatsResponse(250);
   await page.locator('.user-stats select').first().selectOption('acc-1');
+  await expect(page.locator('.msg-count').first()).toHaveText('9');
   await expect.poll(() => api.requestsFor('GET', '/api/admin/stats/users').length).toBe(1);
 
+  api.sendWebSocketEvent({
+    type: 'group-updated',
+    accountId: 'acc-1',
+    groupId: 'group-1',
+    newestMessageId: '1005',
+    source: 'read-position',
+  });
+  await page.waitForTimeout(350);
+  expect(api.requestsFor('GET', '/api/admin/stats/users')).toHaveLength(1);
+
+  api.delayNextUserStatsResponse(250);
   api.setUserStatsMessageCount(10);
   api.sendWebSocketEvent({
     type: 'group-updated',
@@ -245,8 +381,9 @@ test('refreshes user activity when the selected group receives a realtime update
     newestMessageId: '1007',
     source: 'test',
   });
-  await expect(page.locator('.msg-count').first()).toHaveText('10');
   await expect.poll(() => api.requestsFor('GET', '/api/admin/stats/users').length).toBe(2);
+  await expect(page.locator('.user-stats .stats-table')).toBeVisible();
+  await expect(page.locator('.msg-count').first()).toHaveText('10');
 });
 
 test('queues a selected group CSV and downloads it from export history', async ({ page }) => {

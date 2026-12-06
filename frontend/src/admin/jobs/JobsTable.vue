@@ -134,7 +134,8 @@ function durationEnd(job: HistoryJobRow): number | undefined {
 
 <style scoped>
 .table-wrap {
-  overflow-x: auto;
+  max-height: 540px;
+  overflow: auto;
   border: 1px solid var(--color-line);
   border-radius: 10px;
 }
@@ -156,6 +157,9 @@ function durationEnd(job: HistoryJobRow): number | undefined {
 }
 
 .jobs-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   background: var(--color-wash);
   padding: 8px 10px;
   text-align: left;
@@ -182,13 +186,13 @@ function durationEnd(job: HistoryJobRow): number | undefined {
   background: color-mix(in srgb, var(--color-accent) 10%, var(--color-panel));
 }
 .jobs-table tr.row-paused td {
-  background: color-mix(in srgb, var(--color-warn, #b8860b) 9%, var(--color-panel));
+  background: color-mix(in srgb, var(--color-warn) 9%, var(--color-panel));
 }
 .jobs-table tr.row-succeeded td {
   background: color-mix(in srgb, var(--color-ok) 7%, var(--color-panel));
 }
 .jobs-table tr.row-canceling td {
-  background: color-mix(in srgb, var(--color-warn, #b8860b) 12%, var(--color-panel));
+  background: color-mix(in srgb, var(--color-warn) 12%, var(--color-panel));
 }
 .jobs-table tr.row-canceled td {
   background: var(--color-panel);
@@ -240,8 +244,8 @@ function durationEnd(job: HistoryJobRow): number | undefined {
   color: var(--color-accent);
 }
 .badge-paused {
-  background: color-mix(in srgb, var(--color-warn, #b8860b) 18%, var(--color-panel));
-  color: var(--color-warn, #b8860b);
+  background: color-mix(in srgb, var(--color-warn) 18%, var(--color-panel));
+  color: var(--color-warn);
 }
 .badge-succeeded {
   background: var(--color-ok-soft);
@@ -252,8 +256,8 @@ function durationEnd(job: HistoryJobRow): number | undefined {
   color: var(--color-danger);
 }
 .badge-canceling {
-  background: color-mix(in srgb, var(--color-warn, #b8860b) 18%, var(--color-panel));
-  color: var(--color-warn, #b8860b);
+  background: color-mix(in srgb, var(--color-warn) 18%, var(--color-panel));
+  color: var(--color-warn);
 }
 .badge-canceled {
   background: var(--color-wash);

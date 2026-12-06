@@ -2,16 +2,21 @@ package viewer
 
 import (
 	"context"
-	"database/sql"
-	"errors"
+	"encoding/json"
 	"strconv"
 	"strings"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"weibogroup/internal/models"
 	"weibogroup/internal/realtime"
 )
 
 func (s *Server) registerCollectionWrites() {
 	for _, p := range []string{"/api/ui", "/api/v1"} {
 		s.route("read-state", "POST", p+"/accounts/{accountId}/groups/{groupId}/read-position", s.markRead)
+		s.route("read-state", "POST", p+"/accounts/{accountId}/groups/{groupId}/read-all", s.markGroupAllRead)
 	}
 	for _, p := range []string{"/api/v1/history-jobs", "/api/ui/history/jobs"} {
 		s.route("history-control", "POST", p, s.controlHistory)
@@ -27,36 +32,142 @@ func (s *Server) registerCollectionWrites() {
 	}
 }
 
-func readState(ctx context.Context, db queryer, owner, account, group string) (object, error) {
-	return row(ctx, db, `select rp.message_id "readMessageId",rp.message_time "readMessageTime",
- case when rp.message_id is null then coalesce(c.message_count,0) else (select count(*) from messages m where `+unreadWhere+`) end "unreadCount",
- (select m.message_id from messages m where `+unreadWhere+` order by `+orderMID+` limit 1) "firstUnreadMessageId"`+groupJoin+`
- left join group_message_counts c on c.account_id=g.account_id and c.group_id=g.group_id
- where a.owner_user_id=$1 and g.account_id=$2 and g.group_id=$3`, owner, account, group)
+func readStateGorm(ctx context.Context, db *gorm.DB, owner, account, group string) (object, error) {
+	var row struct {
+		ReadMessageID        *string `gorm:"column:read_message_id"`
+		ReadMessageTime      *int64  `gorm:"column:read_message_time"`
+		UnreadCount          int64   `gorm:"column:unread_count"`
+		FirstUnreadMessageID *string `gorm:"column:first_unread_message_id"`
+	}
+	err := db.WithContext(ctx).
+		Table("groups AS g").
+		Joins("JOIN accounts AS a ON a.account_id = g.account_id").
+		Joins("LEFT JOIN group_read_positions AS rp ON rp.owner_user_id = a.owner_user_id AND rp.account_id = g.account_id AND rp.group_id = g.group_id").
+		Joins("LEFT JOIN group_message_counts AS c ON c.account_id = g.account_id AND c.group_id = g.group_id").
+		Where("a.owner_user_id = ? AND g.account_id = ? AND g.group_id = ?", owner, account, group).
+		Select(`rp.message_id AS read_message_id, rp.message_time AS read_message_time,
+			CASE WHEN rp.message_id IS NULL THEN COALESCE(c.message_count, 0) WHEN rp.message_time > 0 THEN (SELECT COUNT(*) FROM messages m WHERE ` + unreadCountPosWhere + `) ELSE (SELECT COUNT(*) FROM messages m WHERE ` + unreadWhere + `) END AS unread_count,
+			(SELECT m.message_id FROM messages m WHERE ` + unreadWhere + ` ORDER BY ` + orderMID + ` LIMIT 1) AS first_unread_message_id`).
+		Take(&row).Error
+	if err != nil {
+		return nil, err
+	}
+	return object{
+		"readMessageId":        row.ReadMessageID,
+		"readMessageTime":      row.ReadMessageTime,
+		"unreadCount":          row.UnreadCount,
+		"firstUnreadMessageId": row.FirstUnreadMessageID,
+	}, nil
+}
+
+func upsertGroupReadPosition(tx *gorm.DB, pos models.GroupReadPosition) (bool, error) {
+	res := tx.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "owner_user_id"}, {Name: "account_id"}, {Name: "group_id"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			"message_id":   gorm.Expr("excluded.message_id"),
+			"message_time": gorm.Expr("excluded.message_time"),
+		}),
+		Where: clause.Where{Exprs: []clause.Expression{
+			clause.Expr{SQL: "(group_read_positions.message_time, " + models.MessageIDOrderFor("group_read_positions.message_id") + ", group_read_positions.message_id) < (excluded.message_time, " + models.MessageIDOrderFor("excluded.message_id") + ", excluded.message_id)"},
+		}},
+	}).Create(&pos)
+	return res.RowsAffected > 0, res.Error
 }
 
 func (s *Server) markRead(r *request) (any, error) {
+	ctx := r.Context()
 	a, g := r.PathValue("accountId"), r.PathValue("groupId")
 	var state object
 	var advanced bool
-	err := transaction(r.Context(), s.db, func(tx *sql.Tx) error {
-		var found bool
-		err := tx.QueryRowContext(r.Context(), `with candidate as (
- select a.owner_user_id,m.account_id,m.group_id,m.message_id,coalesce(m.message_time,0) message_time
- from messages m join accounts a on a.account_id=m.account_id
- where a.owner_user_id=$1 and m.account_id=$2 and m.group_id=$3 and m.message_id=$4 and m.is_deleted=0), advanced as (
- insert into group_read_positions as r(owner_user_id,account_id,group_id,message_id,message_time) select * from candidate
- on conflict(owner_user_id,account_id,group_id) do update set message_id=excluded.message_id,message_time=excluded.message_time
- where (r.message_time,`+midOrder("r.message_id")+`,r.message_id)<(excluded.message_time,`+midOrder("excluded.message_id")+`,excluded.message_id) returning 1)
- select exists(select 1 from candidate),exists(select 1 from advanced)`, r.owner, a, g, r.body["messageId"]).Scan(&found, &advanced)
+	err := s.txGorm(ctx, func(tx *gorm.DB) error {
+		var cand struct {
+			OwnerUserID string `gorm:"column:owner_user_id"`
+			AccountID   string `gorm:"column:account_id"`
+			GroupID     string `gorm:"column:group_id"`
+			MessageID   string `gorm:"column:message_id"`
+			MessageTime int64  `gorm:"column:message_time"`
+		}
+		err := tx.Table("messages AS m").
+			Joins("JOIN accounts AS a ON a.account_id = m.account_id").
+			Where("a.owner_user_id = ? AND m.account_id = ? AND m.group_id = ? AND m.message_id = ? AND m.is_deleted = 0", r.owner, a, g, r.body["messageId"]).
+			Select("a.owner_user_id, m.account_id, m.group_id, m.message_id, COALESCE(m.message_time, 0) AS message_time").
+			Take(&cand).Error
+		if isNotFound(err) {
+			return apiError{404, "MESSAGE_NOT_FOUND", "Message not found"}
+		}
 		if err != nil {
 			return err
 		}
-		if !found {
-			return apiError{404, "MESSAGE_NOT_FOUND", "Message not found"}
+		advanced, err = upsertGroupReadPosition(tx, models.GroupReadPosition{
+			OwnerUserID: cand.OwnerUserID,
+			AccountID:   cand.AccountID,
+			GroupID:     cand.GroupID,
+			MessageID:   cand.MessageID,
+			MessageTime: cand.MessageTime,
+		})
+		if err != nil {
+			return err
 		}
-		state, err = readState(r.Context(), tx, r.owner, a, g)
-		if errors.Is(err, sql.ErrNoRows) {
+		state, err = readStateGorm(ctx, tx, r.owner, a, g)
+		if isNotFound(err) {
+			return apiError{404, "GROUP_NOT_FOUND", "Group not found"}
+		}
+		return err
+	})
+	if err == nil && advanced {
+		source := "read-position"
+		s.emit(realtime.Event{Type: realtime.GroupUpdated, AccountID: a, GroupID: g, Source: &source})
+	}
+	return state, err
+}
+
+func (s *Server) markGroupAllRead(r *request) (any, error) {
+	ctx := r.Context()
+	a, g := r.PathValue("accountId"), r.PathValue("groupId")
+	var state object
+	var advanced bool
+	err := s.txGorm(ctx, func(tx *gorm.DB) error {
+		var ownerCheck struct {
+			OwnerUserID string `gorm:"column:owner_user_id"`
+		}
+		err := tx.Table("groups AS g").
+			Joins("JOIN accounts AS a ON a.account_id = g.account_id").
+			Where("a.owner_user_id = ? AND g.account_id = ? AND g.group_id = ?", r.owner, a, g).
+			Select("a.owner_user_id").
+			Take(&ownerCheck).Error
+		if isNotFound(err) {
+			return apiError{404, "GROUP_NOT_FOUND", "Group not found"}
+		}
+		if err != nil {
+			return err
+		}
+		var latest struct {
+			MessageID   string `gorm:"column:message_id"`
+			MessageTime int64  `gorm:"column:message_time"`
+		}
+		err = tx.Table("messages AS m").
+			Where("m.account_id = ? AND m.group_id = ? AND m.is_deleted = 0", a, g).
+			Order("COALESCE(m.message_time, 0) DESC, " + models.MessageIDOrder + " DESC, m.message_id DESC").
+			Select("m.message_id, COALESCE(m.message_time, 0) AS message_time").
+			Limit(1).
+			Take(&latest).Error
+		if err != nil && !isNotFound(err) {
+			return err
+		}
+		if err == nil {
+			advanced, err = upsertGroupReadPosition(tx, models.GroupReadPosition{
+				OwnerUserID: ownerCheck.OwnerUserID,
+				AccountID:   a,
+				GroupID:     g,
+				MessageID:   latest.MessageID,
+				MessageTime: latest.MessageTime,
+			})
+			if err != nil {
+				return err
+			}
+		}
+		state, err = readStateGorm(ctx, tx, r.owner, a, g)
+		if isNotFound(err) {
 			return apiError{404, "GROUP_NOT_FOUND", "Group not found"}
 		}
 		return err
@@ -71,102 +182,216 @@ func (s *Server) markRead(r *request) (any, error) {
 const activeHistory = "status in ('queued','running','paused','canceling')"
 
 func (s *Server) controlHistory(r *request) (any, error) {
+	ctx := r.Context()
 	var id int64
 	action := r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:]
-	err := transaction(r.Context(), s.db, func(tx *sql.Tx) error {
+	err := s.txGorm(ctx, func(tx *gorm.DB) error {
+		now, err := dbNowEpoch(ctx, tx)
+		if err != nil {
+			return err
+		}
 		if raw := r.PathValue("id"); raw != "" {
-			var err error
 			id, err = strconv.ParseInt(raw, 10, 32)
 			if err != nil || id < 1 {
 				return apiError{404, "HISTORY_JOB_NOT_FOUND", "History job not found"}
 			}
-			current, err := row(r.Context(), tx, `select j.* from history_jobs j join accounts a using(account_id) where j.id=$1 and a.owner_user_id=$2 for update of j`, id, r.owner)
-			if errors.Is(err, sql.ErrNoRows) {
+			var current models.HistoryJob
+			err = tx.Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "j"}}).
+				Table("history_jobs AS j").
+				Joins("JOIN accounts AS a ON a.account_id = j.account_id").
+				Where("j.id = ? AND a.owner_user_id = ?", id, r.owner).
+				Select("j.*").
+				Take(&current).Error
+			if isNotFound(err) {
 				return apiError{404, "HISTORY_JOB_NOT_FOUND", "History job not found"}
 			}
 			if err != nil {
 				return err
 			}
-			status := txt(current["status"])
-			var update string
+			status := current.Status
+			updates := map[string]any{"updated_at": now}
 			switch action {
 			case "pause":
 				if status != "queued" && status != "running" {
 					return apiError{409, "HISTORY_JOB_NOT_PAUSABLE", "Cannot pause a " + status + " job"}
 				}
-				update = "status='paused',paused_at=" + epoch + ",lease_owner=null,lease_expires_at=null"
+				updates["status"] = "paused"
+				updates["paused_at"] = now
+				updates["lease_owner"] = nil
+				updates["lease_expires_at"] = nil
 			case "resume":
 				if status != "paused" {
 					return apiError{409, "HISTORY_JOB_NOT_RESUMABLE", "Cannot resume a " + status + " job"}
 				}
-				update = "status='queued',started_at=case when started_at is not null and paused_at is not null then started_at+greatest(0," + epoch + "-paused_at) else started_at end,paused_at=null,next_run_at=" + epoch + ",lease_owner=null,lease_expires_at=null"
+				updates["status"] = "queued"
+				updates["started_at"] = gorm.Expr("CASE WHEN started_at IS NOT NULL AND paused_at IS NOT NULL THEN started_at + GREATEST(0, ? - paused_at) ELSE started_at END", now)
+				updates["paused_at"] = nil
+				updates["next_run_at"] = now
+				updates["lease_owner"] = nil
+				updates["lease_expires_at"] = nil
 			case "cancel":
 				if status != "queued" && status != "running" && status != "paused" && status != "canceling" {
 					return nil
 				}
-				update = "status=case when status in ('queued','paused') or lease_owner is null then 'canceled' when status='running' then 'canceling' else status end,completion_reason=case when status in ('queued','paused') or lease_owner is null then 'operator' else completion_reason end,finished_at=case when status in ('queued','paused') or lease_owner is null then " + epoch + " else finished_at end,paused_at=case when status='paused' then null else paused_at end"
+				updates["status"] = gorm.Expr("CASE WHEN status IN ('queued', 'paused') OR lease_owner IS NULL THEN 'canceled' WHEN status = 'running' THEN 'canceling' ELSE status END")
+				updates["completion_reason"] = gorm.Expr("CASE WHEN status IN ('queued', 'paused') OR lease_owner IS NULL THEN 'operator' ELSE completion_reason END")
+				updates["finished_at"] = gorm.Expr("CASE WHEN status IN ('queued', 'paused') OR lease_owner IS NULL THEN ? ELSE finished_at END", now)
+				updates["paused_at"] = gorm.Expr("CASE WHEN status = 'paused' THEN NULL ELSE paused_at END")
 			case "retry":
 				if status != "failed" {
 					return apiError{409, "HISTORY_JOB_NOT_RETRYABLE", "Cannot retry a " + status + " job"}
 				}
 				var existing int64
-				err = tx.QueryRowContext(r.Context(), `select id from history_jobs where `+activeHistory+` and case when $1='catchup' and $2::int is not null then session_id=$2 else account_id=$3 and group_id=$4 and job_kind=$1 end order by created_at desc,id desc limit 1`, current["job_kind"], current["session_id"], current["account_id"], current["group_id"]).Scan(&existing)
+				eq := tx.Model(&models.HistoryJob{}).Where(activeHistory)
+				if current.JobKind == "catchup" && current.SessionID != nil {
+					eq = eq.Where("session_id = ?", *current.SessionID)
+				} else {
+					eq = eq.Where("account_id = ? AND group_id = ? AND job_kind = ?", current.AccountID, current.GroupID, current.JobKind)
+				}
+				err = eq.Select("id").Order("created_at DESC, id DESC").Limit(1).Take(&existing).Error
 				if err == nil {
 					return apiError{409, "HISTORY_JOB_ALREADY_ACTIVE", "An active replacement job already exists: " + strconv.FormatInt(existing, 10)}
 				}
-				if !errors.Is(err, sql.ErrNoRows) {
+				if !isNotFound(err) {
 					return err
 				}
-				err = tx.QueryRowContext(r.Context(), `insert into history_jobs(account_id,group_id,status,job_kind,request_count,requested_pages,interval_seconds,duration_seconds,fetched_count,saved_count,exhausted,cursor_mid,target_mid,session_id,payload_json,next_run_at,attempts,pages_done,retry_of_job_id,created_at,updated_at)
- select account_id,group_id,'queued',job_kind,request_count,requested_pages,interval_seconds,duration_seconds,fetched_count,saved_count,0,cursor_mid,target_mid,session_id,payload_json,`+epoch+`,0,pages_done,id,`+epoch+`,`+epoch+` from history_jobs where id=$1 on conflict do nothing returning id`, id).Scan(&id)
-				if errors.Is(err, sql.ErrNoRows) {
+				retryID := current.ID
+				clone := models.HistoryJob{
+					AccountID:       current.AccountID,
+					GroupID:         current.GroupID,
+					Status:          "queued",
+					JobKind:         current.JobKind,
+					RequestCount:    current.RequestCount,
+					RequestedPages:  current.RequestedPages,
+					IntervalSeconds: current.IntervalSeconds,
+					DurationSeconds: current.DurationSeconds,
+					FetchedCount:    current.FetchedCount,
+					SavedCount:      current.SavedCount,
+					Exhausted:       0,
+					CursorMID:       current.CursorMID,
+					TargetMID:       current.TargetMID,
+					SessionID:       current.SessionID,
+					PayloadJSON:     current.PayloadJSON,
+					NextRunAt:       now,
+					Attempts:        0,
+					PagesDone:       current.PagesDone,
+					RetryOfJobID:    &retryID,
+					CreatedAt:       now,
+					UpdatedAt:       now,
+				}
+				res := tx.Omit("id").Clauses(clause.OnConflict{DoNothing: true}).Create(&clone)
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected == 0 {
 					return apiError{409, "HISTORY_JOB_RETRY_CONFLICT", "A replacement job was created concurrently"}
 				}
-				return err
+				id = clone.ID
+				return nil
 			}
-			_, err = tx.ExecContext(r.Context(), "update history_jobs set "+update+",updated_at="+epoch+" where id=$1", id)
-			return err
+			return tx.Model(&models.HistoryJob{}).Where("id = ?", id).Updates(updates).Error
 		}
 		a, g := txt(r.body["accountId"]), txt(r.body["groupId"])
 		kind, count, pages, interval, duration := "manual", bodyInteger(r.body["count"], 20), bodyInteger(r.body["pages"], 1), 6, 0
-		var payload any
+		var payloadBytes []byte
 		if action == "backfill" {
 			kind, pages, interval, duration = "backfill", 0, bodyInteger(r.body["intervalSeconds"], 6), bodyInteger(r.body["durationMinutes"], 0)*60
 		}
 		if action == "profile-sync" {
 			a, g, kind, count, pages, interval = r.PathValue("accountId"), r.PathValue("groupId"), "profile-sync", 0, 1, 86400
-			payload = `{"intervalSeconds":86400}`
+			payloadBytes = []byte(`{"intervalSeconds":86400}`)
 		}
-		// Lock the resource across admission and deduplication; the legacy partial
-		// unique index also arbitrates concurrently running TS producers.
 		var owned string
-		err := tx.QueryRowContext(r.Context(), `select g.group_id from groups g join accounts a using(account_id) where a.owner_user_id=$1 and g.account_id=$2 and g.group_id=$3 for update of g`, r.owner, a, g).Scan(&owned)
-		if errors.Is(err, sql.ErrNoRows) {
+		err = tx.Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "g"}}).
+			Table("groups AS g").
+			Joins("JOIN accounts AS a ON a.account_id = g.account_id").
+			Where("a.owner_user_id = ? AND g.account_id = ? AND g.group_id = ?", r.owner, a, g).
+			Select("g.group_id").
+			Take(&owned).Error
+		if isNotFound(err) {
 			return apiError{404, "GROUP_NOT_FOUND", "Group not found"}
 		}
 		if err != nil {
 			return err
 		}
-		err = tx.QueryRowContext(r.Context(), `select id from history_jobs where account_id=$1 and group_id=$2 and job_kind=$3 and `+activeHistory+` order by created_at desc,id desc limit 1`, a, g, kind).Scan(&id)
+		err = tx.Model(&models.HistoryJob{}).
+			Where("account_id = ? AND group_id = ? AND job_kind = ? AND "+activeHistory, a, g, kind).
+			Select("id").
+			Order("created_at DESC, id DESC").
+			Limit(1).
+			Take(&id).Error
 		if err == nil {
 			if kind == "profile-sync" {
-				_, err = tx.ExecContext(r.Context(), `update history_jobs set status='queued',started_at=case when status='paused' and started_at is not null and paused_at is not null then started_at+greatest(0,`+epoch+`-paused_at) else started_at end,paused_at=null,next_run_at=`+epoch+`,updated_at=`+epoch+` where id=$1 and status in ('queued','paused')`, id)
+				return tx.Model(&models.HistoryJob{}).
+					Where("id = ? AND status IN ('queued', 'paused')", id).
+					Updates(map[string]any{
+						"status":      "queued",
+						"started_at":  gorm.Expr("CASE WHEN status = 'paused' AND started_at IS NOT NULL AND paused_at IS NOT NULL THEN started_at + GREATEST(0, ? - paused_at) ELSE started_at END", now),
+						"paused_at":   nil,
+						"next_run_at": now,
+						"updated_at":  now,
+					}).Error
 			}
+			return nil
+		}
+		if !isNotFound(err) {
 			return err
 		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
+		var cursorPtr *string
+		if kind != "profile-sync" {
+			cVal := "0"
+			var sessOldest string
+			sErr := tx.Model(&models.CrawlSession{}).
+				Where("account_id = ? AND group_id = ? AND session_newest <> '0' AND session_oldest <> '0'", a, g).
+				Select("session_oldest").
+				Order(models.MessageIDOrderFor("session_oldest") + ", id").
+				Limit(1).
+				Take(&sessOldest).Error
+			if sErr == nil && sessOldest != "" {
+				cVal = sessOldest
+			} else if sErr != nil && !isNotFound(sErr) {
+				return sErr
+			}
+			cursorPtr = &cVal
 		}
-		cursor := `coalesce((select session_oldest from crawl_sessions where account_id=$1 and group_id=$2 and session_newest<>'0' and session_oldest<>'0' order by ` + midOrder("session_oldest") + `,id limit 1),'0')`
+		nextRun := now
 		if kind == "profile-sync" {
-			cursor = "null"
+			nextRun = 0
 		}
-		err = tx.QueryRowContext(r.Context(), `insert into history_jobs(account_id,group_id,status,job_kind,request_count,requested_pages,interval_seconds,duration_seconds,cursor_mid,payload_json,next_run_at,created_at,updated_at)
- values($1,$2,'queued',$3,$4,$5,$6,$7,`+cursor+`,$8::jsonb,case when $3='profile-sync' then 0 else `+epoch+` end,`+epoch+`,`+epoch+`) on conflict do nothing returning id`, a, g, kind, count, pages, interval, duration, payload).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return tx.QueryRowContext(r.Context(), `select id from history_jobs where account_id=$1 and group_id=$2 and job_kind=$3 and `+activeHistory+` order by created_at desc,id desc limit 1`, a, g, kind).Scan(&id)
+		var durPtr *int
+		if duration > 0 || action == "backfill" {
+			d := duration
+			durPtr = &d
 		}
-		return err
+		job := models.HistoryJob{
+			AccountID:       a,
+			GroupID:         g,
+			Status:          "queued",
+			JobKind:         kind,
+			RequestCount:    count,
+			RequestedPages:  pages,
+			IntervalSeconds: interval,
+			DurationSeconds: durPtr,
+			CursorMID:       cursorPtr,
+			PayloadJSON:     json.RawMessage(payloadBytes),
+			NextRunAt:       nextRun,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		}
+		res := tx.Omit("id").Clauses(clause.OnConflict{DoNothing: true}).Create(&job)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return tx.Model(&models.HistoryJob{}).
+				Where("account_id = ? AND group_id = ? AND job_kind = ? AND "+activeHistory, a, g, kind).
+				Select("id").
+				Order("created_at DESC, id DESC").
+				Limit(1).
+				Take(&id).Error
+		}
+		id = job.ID
+		return nil
 	})
 	if err != nil {
 		return nil, err

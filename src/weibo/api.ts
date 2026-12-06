@@ -5,6 +5,7 @@ export type WeiboReader = Page | ApiReader;
 import {
   queryMessagesUrl,
   queryContactsUrl,
+  queryJoinGroupsUrl,
   queryPrimaryInfoUrl,
   queryGroupInfoUrl,
   queryGroupMembersUrl,
@@ -284,6 +285,10 @@ export async function queryContacts(page: WeiboReader, count = 200): Promise<unk
   const result = await fetchJsonInPage<unknown>(page, queryContactsUrl(count).toString());
   assertContactsResult(result);
   return result;
+}
+
+export async function queryJoinGroups(page: WeiboReader): Promise<unknown> {
+  return fetchJsonInPage<unknown>(page, queryJoinGroupsUrl().toString());
 }
 
 export async function queryPrimaryInfo(page: WeiboReader): Promise<PrimaryInfoResult> {

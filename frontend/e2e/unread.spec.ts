@@ -364,6 +364,7 @@ test('shows pushed AI progress and fetches the result on completion', async ({ p
     });
   });
   await assertMountedWithoutErrors(page, '/');
+  await page.locator('.ai-toggle-btn').click();
   await page.getByRole('button', { name: '生成时段总结' }).click();
   await expect.poll(() => Boolean(push)).toBe(true);
   await expect(page.getByText(/0 \/ 4/)).toBeVisible();
@@ -452,12 +453,49 @@ test('summarizes unread messages and marks only the frozen batch on request', as
     });
   });
   await assertMountedWithoutErrors(page, '/');
-  await expect(page.locator('.group-row button')).toHaveCount(1);
+  await expect(page.locator('.group-row .group-button')).toHaveCount(1);
   await page.getByRole('button', { name: '总结未读' }).click();
   await expect(page.locator('.ai-summary-result')).toContainText('未读总结');
   await expect(page.locator('.ai-summary-result a')).toHaveAttribute('href', /messageId=1002/);
   expect(saved).toEqual([]);
   await page.getByRole('button', { name: '将这批消息标为已读' }).click();
-  await expect(page.locator('.unread-count')).toHaveText('1');
+  await expect(page.locator('.group-row .unread-count')).toHaveText('1');
   expect(saved).toEqual(['1002']);
+});
+
+test('marks active and background groups as read in one click', async ({ page }) => {
+  await installUnreadArchive(page);
+  const readAllRequests: string[] = [];
+  await page.route('**/groups/*/read-all', (route) => {
+    const match = /\/groups\/([^/]+)\/read-all/.exec(route.request().url());
+    if (match) readAllRequests.push(match[1]);
+    return route.fulfill({
+      json: {
+        readMessageId: '160',
+        readMessageTime: 160,
+        unreadCount: 0,
+        firstUnreadMessageId: null,
+      },
+    });
+  });
+
+  await assertMountedWithoutErrors(page, '/');
+  const activeRow: Locator = page.locator('.group-row').filter({ hasText: '产品群' });
+  const otherRow: Locator = page.locator('.group-row').filter({ hasText: '闲聊群' });
+  await expect(activeRow.locator('.unread-count')).toHaveText('60');
+  await expect(otherRow.locator('.unread-count')).toHaveText('2');
+
+  const topMarkReadBtn = page.locator('.topbar .mark-read-btn');
+  await expect(topMarkReadBtn).toBeVisible();
+  await topMarkReadBtn.click();
+
+  await expect.poll(() => readAllRequests).toEqual(['group-1']);
+  await expect(activeRow.locator('.unread-count')).toHaveCount(0);
+  await expect(topMarkReadBtn).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '跳到第一条未读' })).toHaveCount(0);
+
+  await otherRow.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '一键已读' }).click();
+  await expect.poll(() => readAllRequests).toEqual(['group-1', 'group-2']);
+  await expect(otherRow.locator('.unread-count')).toHaveCount(0);
 });

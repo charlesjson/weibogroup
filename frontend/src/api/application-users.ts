@@ -57,3 +57,22 @@ export async function revokeApplicationUserSessions(userId: string): Promise<voi
     method: 'POST',
   });
 }
+
+export async function deleteApplicationUser(userId: string): Promise<void> {
+  await fetchJson(`/api/admin/application-users/${encodeURIComponent(userId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function batchDeleteApplicationUsers(
+  userIds: string[],
+): Promise<{ ok: boolean; deletedUserIds: string[]; deletedCount: number }> {
+  return await fetchJson<{ ok: boolean; deletedUserIds: string[]; deletedCount: number }>(
+    '/api/admin/application-users/batch-delete',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ userIds }),
+    },
+  );
+}

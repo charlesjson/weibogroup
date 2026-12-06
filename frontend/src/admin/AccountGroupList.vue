@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { ref, watch } from 'vue';
 import { formatTime } from '../utils/format';
+import { proxiedAvatarUrl } from '../utils/assets';
 import type { Account, Group } from '../types';
 import GroupMembersPanel from './GroupMembersPanel.vue';
 import { requestProfileSync } from '../api/accounts';
@@ -14,6 +15,30 @@ const emit = defineEmits<{
 const expandedGroup = ref<string | null>(null);
 const syncingGroup = ref<string | null>(null);
 const syncFeedback = ref<Record<string, 'ok' | 'error'>>({});
+const failedAvatars = ref<Set<string>>(new Set());
+
+watch(
+  () => props.groups,
+  () => {
+    failedAvatars.value = new Set();
+  },
+);
+
+function groupAvatarSrc(group: Group): string {
+  if (!group.avatarUrl || failedAvatars.value.has(group.groupId)) return '';
+  return proxiedAvatarUrl(props.account.accountId, group.avatarUrl);
+}
+
+function onAvatarError(groupId: string): void {
+  const next = new Set(failedAvatars.value);
+  next.add(groupId);
+  failedAvatars.value = next;
+}
+
+function groupBadgeLetter(name: string): string {
+  const trimmed = name.trim();
+  return trimmed ? Array.from(trimmed)[0].toUpperCase() : '#';
+}
 
 function toggleMembers(groupId: string): void {
   expandedGroup.value = expandedGroup.value === groupId ? null : groupId;
@@ -42,6 +67,16 @@ async function syncProfiles(groupId: string): Promise<void> {
 
     <div v-for="group in groups" :key="group.groupId" class="group-wrap">
       <div class="group-row">
+        <div class="group-avatar-wrap" aria-hidden="true">
+          <img
+            v-if="groupAvatarSrc(group)"
+            class="group-avatar"
+            :src="groupAvatarSrc(group)"
+            alt=""
+            @error="onAvatarError(group.groupId)"
+          />
+          <span v-else class="group-avatar-letter">{{ groupBadgeLetter(group.name) }}</span>
+        </div>
         <div class="group-info">
           <div class="group-name-line">
             <strong class="group-name">{{ group.name }}</strong>
@@ -131,7 +166,34 @@ async function syncProfiles(groupId: string): Promise<void> {
   background: var(--color-wash);
 }
 
+.group-avatar-wrap {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--color-panel);
+  border: 1px solid var(--color-line);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.group-avatar {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.group-avatar-letter {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--color-muted);
+}
+
 .group-info {
+  flex: 1 1 auto;
   display: grid;
   gap: 3px;
   min-width: 0;

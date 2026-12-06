@@ -31,7 +31,10 @@ export function createOutbox(accountFor: (id: string) => Account | undefined) {
     if (url) URL.revokeObjectURL(url);
     urls.delete(message.messageId);
   }
-  async function send(draft: OutgoingDraft, request: (requestKey: string) => Promise<SendReceipt>): Promise<void> {
+  async function send(
+    draft: OutgoingDraft,
+    request: (requestKey: string) => Promise<SendReceipt>,
+  ): Promise<void> {
     const account: Account | undefined = accountFor(draft.accountId);
     const id: string = `local-${crypto.randomUUID()}`;
     const url: string | undefined = draft.file ? URL.createObjectURL(draft.file) : undefined;
@@ -80,8 +83,15 @@ export function createOutbox(accountFor: (id: string) => Account | undefined) {
           // A timeout/5xx may arrive after Weibo accepted the write. Never
           // silently retry a non-idempotent send or claim definite failure. A
           // rejected retry describes only that attempt, not the original send.
-          message.delivery.state = priorState === 'sent' || priorState === 'unknown' ? priorState :
-            error instanceof HttpError && ((error.status >= 400 && error.status < 500) || error.code === 'SEND_NOT_SENT' || error.code === 'LEGACY_KEYED_SEND_UNAVAILABLE') ? 'failed' : 'unknown';
+          message.delivery.state =
+            priorState === 'sent' || priorState === 'unknown'
+              ? priorState
+              : error instanceof HttpError &&
+                  ((error.status >= 400 && error.status < 500) ||
+                    error.code === 'SEND_NOT_SENT' ||
+                    error.code === 'LEGACY_KEYED_SEND_UNAVAILABLE')
+                ? 'failed'
+                : 'unknown';
           message.delivery.error = localizedError(error);
         }
         throw error;

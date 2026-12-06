@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"weibogroup/internal/models"
 	"weibogroup/internal/semantic"
 	"weibogroup/internal/workerconfig"
 )
@@ -174,7 +175,7 @@ func TestRankedCandidateComparisonAndFallbackReasons(t *testing.T) {
 		t.Fatal("newer timestamp must rank earlier on equal score")
 	}
 	if compareRankedCandidates(cands[1], cands[0]) >= 0 {
-		t.Fatalf("numeric MID 10 must rank before 9 (%s vs %s)", midOrderKey("10"), midOrderKey("9"))
+		t.Fatalf("numeric MID 10 must rank before 9 (%s vs %s)", models.MessageIDOrderKey("10"), models.MessageIDOrderKey("9"))
 	}
 
 	// Search expression semantic info & fallback reasons.

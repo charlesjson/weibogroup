@@ -1,14 +1,17 @@
 package viewer
 
 import (
-	"database/sql"
-	"errors"
+	"encoding/json"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
+
 	"weibogroup/internal/jsvalue"
+	"weibogroup/internal/models"
 )
 
 const messageFrom = ` from messages m join accounts a on a.account_id=m.account_id left join users u on u.account_id=m.account_id and u.uid=m.sender_uid `
@@ -22,15 +25,34 @@ const messageFields = `
  m.message_kind "messageKind",m.raw_json "rawJson",m.quote`
 
 type selection struct {
-	args         bindings
-	where, score string
-	expr         *expr
-	from, to     any
+	// GORM '?' bindings with separated filter vs score expressions so two-stage
+	// chronological pagination skips similarity(...) during Stage 1 key scans.
+	gArgs      bindings
+	gWhere     string
+	msgArgs    bindings
+	msgWhere   string
+	gScore     string
+	gScoreArgs bindings
+	owner      string
+	accountID  string
+	groupID    string
+	senderUID  string
+	expr       *expr
+	from, to   any
 }
 
 func (s *Server) selection(r *request) (selection, error) {
 	get := r.q.Get
-	f := selection{args: bindings{r.owner}, where: "a.owner_user_id=$1 and m.is_deleted=0", score: "0::double precision"}
+	f := selection{
+		gArgs:     bindings{r.owner},
+		gWhere:    "a.owner_user_id = ? AND m.is_deleted = 0",
+		msgWhere:  "m.is_deleted = 0",
+		gScore:    "0::double precision",
+		owner:     r.owner,
+		accountID: get("accountId"),
+		groupID:   get("groupId"),
+		senderUID: get("senderUid"),
+	}
 	if r.q.Has("q") {
 		q := jsvalue.Trim(get("q"))
 		if q == "" {
@@ -41,10 +63,10 @@ func (s *Server) selection(r *request) (selection, error) {
 			return f, err
 		}
 		f.expr = e
-		scores := []string{}
-		f.where += " and " + e.condition(&f.args, get("accountId"), true, &scores)
-		if len(scores) > 0 {
-			f.score = "round((" + strings.Join(scores, "+") + ")::numeric,6)::double precision"
+		gScores := []string{}
+		f.gWhere += " AND " + e.conditionGorm(&f.gArgs, r.owner, get("accountId"), true, &gScores, &f.gScoreArgs)
+		if len(gScores) > 0 {
+			f.gScore = "round((" + strings.Join(gScores, "+") + ")::numeric,6)::double precision"
 		}
 	}
 	rank, asc, mode := get("sort") == "relevance", get("order") == "asc", get("searchMode")
@@ -62,7 +84,8 @@ func (s *Server) selection(r *request) (selection, error) {
 	}
 	for _, pair := range [][2]string{{"accountId", "m.account_id"}, {"groupId", "m.group_id"}, {"senderUid", "m.sender_uid"}} {
 		if val := get(pair[0]); val != "" {
-			f.where += " and " + pair[1] + "=" + f.args.add(val)
+			f.gWhere += " AND " + pair[1] + " = " + f.gArgs.q(val)
+			f.msgWhere += " AND " + pair[1] + " = " + f.msgArgs.q(val)
 		}
 	}
 	for _, day := range []string{"from", "to"} {
@@ -89,7 +112,8 @@ func (s *Server) selection(r *request) (selection, error) {
 			op = "<="
 			f.to = epoch
 		}
-		f.where += " and m.message_time" + op + f.args.add(epoch) + "::bigint"
+		f.gWhere += " AND m.message_time " + op + " " + f.gArgs.q(epoch) + "::bigint"
+		f.msgWhere += " AND m.message_time " + op + " " + f.msgArgs.q(epoch) + "::bigint"
 	}
 	if f.from != nil && f.to != nil && f.from.(int64) > f.to.(int64) {
 		return f, apiError{400, "INVALID_RANGE", "from must be earlier than or equal to to"}
@@ -97,45 +121,268 @@ func (s *Server) selection(r *request) (selection, error) {
 	return f, nil
 }
 
-func (f selection) selectRows(s *Server, r *request, limit int, asc, rank, raw bool) ([]object, error) {
-	direction := " desc"
-	if asc {
-		direction = " asc"
+type messageHydrateRow struct {
+	AccountID        string  `gorm:"column:account_id"`
+	GroupID          string  `gorm:"column:group_id"`
+	GroupName        *string `gorm:"column:group_name"`
+	MessageID        string  `gorm:"column:message_id"`
+	MessageTime      *int64  `gorm:"column:message_time"`
+	SenderUID        *string `gorm:"column:sender_uid"`
+	SenderName       *string `gorm:"column:sender_name"`
+	SenderAvatarURL  *string `gorm:"column:sender_avatar_url"`
+	SenderProfileURL *string `gorm:"column:sender_profile_url"`
+	Content          *string `gorm:"column:content"`
+	MessageType      *int    `gorm:"column:message_type"`
+	SubType          *int    `gorm:"column:sub_type"`
+	MediaType        *int    `gorm:"column:media_type"`
+	RecallStatus     *int    `gorm:"column:recall_status"`
+	IsRecalled       bool    `gorm:"column:is_recalled"`
+	IsSystem         bool    `gorm:"column:is_system"`
+	MessageKind      string  `gorm:"column:message_kind"`
+	RawJSON          []byte  `gorm:"column:raw_json"`
+	Quote            []byte  `gorm:"column:quote"`
+	Score            float64 `gorm:"column:_score"`
+}
+
+func ptrStr(p *string) any {
+	if p == nil {
+		return nil
 	}
-	keys := []string{"coalesce(m.message_time,0)", midOrder("m.message_id"), "m.message_id", "m.account_id", "m.group_id"}
-	if rank {
-		keys = append([]string{f.score}, keys...)
+	return *p
+}
+
+func ptrInt64(p *int64) any {
+	if p == nil {
+		return nil
 	}
-	for i := range keys {
-		keys[i] += direction
+	return *p
+}
+
+func ptrInt(p *int) any {
+	if p == nil {
+		return nil
 	}
-	query := "select " + messageFields + "," + f.score + ` as "_score" ` + messageFrom + " left join groups g on g.account_id=m.account_id and g.group_id=m.group_id where " + f.where + " order by " + strings.Join(keys, ",") + " limit " + f.args.add(limit)
-	rows, err := s.rows(r.Context(), query, f.args...)
-	if err != nil {
+	return *p
+}
+
+func (r messageHydrateRow) toObject() object {
+	var rawVal any
+	if len(r.RawJSON) > 0 {
+		var rawObj object
+		if err := json.Unmarshal(r.RawJSON, &rawObj); err == nil {
+			rawVal = rawObj
+		}
+	}
+	var quoteVal any
+	if len(r.Quote) > 0 {
+		_ = json.Unmarshal(r.Quote, &quoteVal)
+	}
+	return object{
+		"accountId":        r.AccountID,
+		"groupId":          r.GroupID,
+		"groupName":        ptrStr(r.GroupName),
+		"messageId":        r.MessageID,
+		"messageTime":      ptrInt64(r.MessageTime),
+		"senderUid":        ptrStr(r.SenderUID),
+		"senderName":       ptrStr(r.SenderName),
+		"senderAvatarUrl":  ptrStr(r.SenderAvatarURL),
+		"senderProfileUrl": ptrStr(r.SenderProfileURL),
+		"content":          ptrStr(r.Content),
+		"messageType":      ptrInt(r.MessageType),
+		"subType":          ptrInt(r.SubType),
+		"mediaType":        ptrInt(r.MediaType),
+		"recallStatus":     ptrInt(r.RecallStatus),
+		"isRecalled":       r.IsRecalled,
+		"isSystem":         r.IsSystem,
+		"messageKind":      r.MessageKind,
+		"rawJson":          rawVal,
+		"quote":            quoteVal,
+		"_score":           r.Score,
+	}
+}
+
+func (s *Server) fetchMessagesByTuples(r *request, tuples [][]any, raw bool, scoreExpr string, scoreArgs []any) ([]object, error) {
+	if len(tuples) == 0 {
+		return []object{}, nil
+	}
+	if scoreExpr == "" {
+		scoreExpr = "0::double precision"
+		scoreArgs = nil
+	}
+	q := s.gdb(r.Context()).
+		Table("messages AS m").
+		Joins("JOIN accounts AS a ON a.account_id = m.account_id").
+		Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid").
+		Joins("LEFT JOIN groups AS g ON g.account_id = m.account_id AND g.group_id = m.group_id").
+		Where("a.owner_user_id = ? AND m.is_deleted = 0 AND (m.account_id, m.group_id, m.message_id) IN ?", r.owner, tuples)
+
+	selectSQL := `m.account_id, m.group_id, g.name AS group_name, m.message_id, m.message_time,
+		m.sender_uid, COALESCE(NULLIF(m.sender_name, ''), NULLIF(u.screen_name, '')) AS sender_name,
+		u.avatar_url AS sender_avatar_url, u.profile_url AS sender_profile_url, m.content,
+		m.message_type, m.sub_type, m.media_type, m.recall_status,
+		m.is_recalled = 1 AS is_recalled, m.is_system = 1 AS is_system,
+		m.message_kind, m.raw_json, m.quote, ` + scoreExpr + ` AS _score`
+	var scanned []messageHydrateRow
+	if err := q.Select(selectSQL, scoreArgs...).Scan(&scanned).Error; err != nil {
 		return nil, err
+	}
+	rows := make([]object, 0, len(scanned))
+	for _, row := range scanned {
+		rows = append(rows, row.toObject())
 	}
 	return rows, s.hydrate(r, rows, raw)
 }
 
+func (f selection) stage1Query(db *gorm.DB, joinUsers bool) *gorm.DB {
+	q := db.Table("messages AS m").
+		Joins("JOIN accounts AS a ON a.account_id = m.account_id")
+	if joinUsers {
+		q = q.Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid")
+	}
+	return q.Where(f.gWhere, f.gArgs...)
+}
+
+func (f selection) selectRows(s *Server, r *request, limit int, asc, rank, raw bool) ([]object, error) {
+	direction := " DESC"
+	if asc {
+		direction = " ASC"
+	}
+	orderKeys := []string{"COALESCE(m.message_time, 0)", models.MessageIDOrder, "m.message_id", "m.account_id", "m.group_id"}
+	if rank {
+		orderKeys = append([]string{"_score"}, orderKeys...)
+	}
+	for i := range orderKeys {
+		orderKeys[i] += direction
+	}
+
+	type candidateKey struct {
+		AccountID string  `gorm:"column:account_id"`
+		GroupID   string  `gorm:"column:group_id"`
+		MessageID string  `gorm:"column:message_id"`
+		Score     float64 `gorm:"column:_score"`
+	}
+	db := s.gdb(r.Context())
+	var candidates []candidateKey
+	var err error
+	if !rank && f.groupID == "" && f.expr == nil && f.senderUID == "" {
+		// Account-wide or owner-wide timeline without groupId: take top-K per group
+		// via idx_messages_visible_order and merge-sort the tiny per-group heads.
+		latOrderKeys := []string{"COALESCE(m.message_time, 0)" + direction, models.MessageIDOrder + direction, "m.message_id" + direction}
+		lateral := db.Session(&gorm.Session{NewDB: true}).
+			Table("messages AS m").
+			Select("m.account_id, m.group_id, m.message_id, COALESCE(m.message_time, 0) AS _ord_time, "+models.MessageIDOrder+" AS _ord_mid").
+			Where("m.account_id = g.account_id AND m.group_id = g.group_id").
+			Where(f.msgWhere, f.msgArgs...).
+			Order(strings.Join(latOrderKeys, ", ")).
+			Limit(limit)
+		groupsQ := db.Table("groups AS g").
+			Joins("JOIN accounts AS a ON a.account_id = g.account_id").
+			Joins("CROSS JOIN LATERAL (?) AS t", lateral).
+			Where("a.owner_user_id = ?", f.owner)
+		if f.accountID != "" {
+			groupsQ = groupsQ.Where("g.account_id = ?", f.accountID)
+		}
+		outerOrder := []string{"t._ord_time" + direction, "t._ord_mid" + direction, "t.message_id" + direction, "t.account_id" + direction, "t.group_id" + direction}
+		err = groupsQ.Select("t.account_id, t.group_id, t.message_id").
+			Order(strings.Join(outerOrder, ", ")).
+			Limit(limit).
+			Scan(&candidates).Error
+	} else if !rank && f.expr != nil && f.expr.hasIndexedTextTerm() && f.accountID != "" {
+		// Fence indexed lexical search with OFFSET 0 so PostgreSQL plans a GIN
+		// BitmapOr before sorting surviving candidates chronologically.
+		joinUsers := f.expr.usesUsersTable(f.accountID)
+		inner := f.stage1Query(db, joinUsers).
+			Select("m.account_id, m.group_id, m.message_id, COALESCE(m.message_time, 0) AS _ord_time, " + models.MessageIDOrder + " AS _ord_mid").
+			Offset(0)
+		outerOrder := []string{"c._ord_time" + direction, "c._ord_mid" + direction, "c.message_id" + direction, "c.account_id" + direction, "c.group_id" + direction}
+		err = db.Table("(?) AS c", inner).
+			Select("c.account_id, c.group_id, c.message_id").
+			Order(strings.Join(outerOrder, ", ")).
+			Limit(limit).
+			Scan(&candidates).Error
+	} else {
+		joinUsers := rank || (f.expr != nil && f.expr.usesUsersTable(f.accountID))
+		q := f.stage1Query(db, joinUsers)
+		if rank {
+			q = q.Select("m.account_id, m.group_id, m.message_id, "+f.gScore+" AS _score", f.gScoreArgs...)
+		} else {
+			q = q.Select("m.account_id, m.group_id, m.message_id")
+		}
+		err = q.Order(strings.Join(orderKeys, ", ")).Limit(limit).Scan(&candidates).Error
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(candidates) == 0 {
+		return []object{}, nil
+	}
+
+	tuples := make([][]any, len(candidates))
+	for i, c := range candidates {
+		tuples[i] = []any{c.AccountID, c.GroupID, c.MessageID}
+	}
+	// Compute similarity score in Stage 2 only for <= limit surviving rows when chronological sort needs metadata.
+	stage2Score, stage2ScoreArgs := "", []any(nil)
+	if !rank && f.expr != nil && r.q.Get("includeSearchMetadata") != "false" {
+		stage2Score, stage2ScoreArgs = f.gScore, f.gScoreArgs
+	}
+	hydrated, err := s.fetchMessagesByTuples(r, tuples, raw, stage2Score, stage2ScoreArgs)
+	if err != nil {
+		return nil, err
+	}
+	byKey := make(map[messageKey]object, len(hydrated))
+	for _, row := range hydrated {
+		byKey[key(row)] = row
+	}
+	ordered := make([]object, 0, len(candidates))
+	for _, c := range candidates {
+		if row := byKey[messageKey{c.AccountID, c.GroupID, c.MessageID}]; row != nil {
+			if rank {
+				row["_score"] = c.Score
+			}
+			ordered = append(ordered, row)
+		}
+	}
+	return ordered, nil
+}
+
 func (f *selection) boundary(op string, t, mid, account, group, score any) {
-	k := []string{"coalesce(m.message_time,0)", midOrder("m.message_id"), "m.message_id"}
-	timeParam := f.args.add(t) + "::int"
-	midParam := f.args.add(mid) + "::text"
-	v := []string{timeParam, midOrder(midParam), midParam}
+	k := []string{"COALESCE(m.message_time, 0)", models.MessageIDOrderFor("m.message_id"), "m.message_id"}
+	msgK := []string{"COALESCE(m.message_time, 0)", models.MessageIDOrderFor("m.message_id"), "m.message_id"}
 	if account != nil {
 		k = append(k, "m.account_id", "m.group_id")
-		v = append(v, f.args.add(account), f.args.add(group))
+		msgK = append(msgK, "m.account_id", "m.group_id")
 	}
 	if score != nil {
-		k = append([]string{f.score}, k...)
-		v = append([]string{f.args.add(score) + "::double precision"}, v...)
+		k = append([]string{f.gScore}, k...)
+		f.gArgs = append(f.gArgs, f.gScoreArgs...)
 	}
-	f.where += " and (" + strings.Join(k, ",") + ")" + op + "(" + strings.Join(v, ",") + ")"
+	v := make([]string, 0, 6)
+	if score != nil {
+		v = append(v, f.gArgs.q(score)+"::double precision")
+	}
+	v = append(v, f.gArgs.q(t)+"::int", f.gArgs.q(models.MessageIDOrderKey(txt(mid))), f.gArgs.q(mid)+"::text")
+	if account != nil {
+		v = append(v, f.gArgs.q(account), f.gArgs.q(group))
+	}
+	f.gWhere += " AND (" + strings.Join(k, ",") + ")" + op + "(" + strings.Join(v, ",") + ")"
+
+	if score == nil {
+		mv := make([]string, 0, 5)
+		mv = append(mv, f.msgArgs.q(t)+"::int", f.msgArgs.q(models.MessageIDOrderKey(txt(mid))), f.msgArgs.q(mid)+"::text")
+		if account != nil {
+			mv = append(mv, f.msgArgs.q(account), f.msgArgs.q(group))
+		}
+		f.msgWhere += " AND (" + strings.Join(msgK, ",") + ")" + op + "(" + strings.Join(mv, ",") + ")"
+	}
 }
 
 func (f selection) anchor(s *Server, r *request, id string) (int, error) {
 	var t int
-	err := s.db.QueryRowContext(r.Context(), "select coalesce(m.message_time,0)"+messageFrom+" where "+f.where+" and m.message_id="+f.args.add(id), f.args...).Scan(&t)
+	err := f.stage1Query(s.gdb(r.Context()), f.expr != nil && f.expr.usesUsersTable(f.accountID)).
+		Where("m.message_id = ?", id).
+		Select("COALESCE(m.message_time, 0)").
+		Take(&t).Error
 	return t, err
 }
 
@@ -165,8 +412,12 @@ func (s *Server) messages(r *request) (any, error) {
 		return s.buckets(r, f)
 	case strings.HasSuffix(r.URL.Path, "/jump"):
 		var id string
-		err := s.db.QueryRowContext(r.Context(), "select m.message_id"+messageFrom+" where "+f.where+" order by "+orderMID+" limit 1", f.args...).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
+		err := f.stage1Query(s.gdb(r.Context()), f.expr != nil && f.expr.usesUsersTable(f.accountID)).
+			Select("m.message_id").
+			Order(orderMID).
+			Limit(1).
+			Take(&id).Error
+		if isNotFound(err) {
 			err = nil
 		}
 		return object{"messageId": opt(id)}, err
@@ -188,7 +439,7 @@ func (s *Server) messages(r *request) (any, error) {
 			t := r.num("afterMessageTime", 0)
 			if !q.Has("afterMessageTime") {
 				t, err = f.anchor(s, r, id)
-				if errors.Is(err, sql.ErrNoRows) {
+				if isNotFound(err) {
 					return object{"messages": []object{}}, nil
 				}
 				if err != nil {
@@ -205,14 +456,15 @@ func (s *Server) messages(r *request) (any, error) {
 	case strings.HasSuffix(r.URL.Path, "/context"):
 		id := get("messageId")
 		t, err := f.anchor(s, r, id)
-		if errors.Is(err, sql.ErrNoRows) {
+		if isNotFound(err) {
 			return nil, apiError{404, "MESSAGE_NOT_FOUND", "target message was not found"}
 		}
 		if err != nil {
 			return nil, err
 		}
 		older := f
-		older.args = slices.Clone(f.args)
+		older.gArgs = slices.Clone(f.gArgs)
+		older.msgArgs = slices.Clone(f.msgArgs)
 		older.boundary("<=", t, id, nil, nil, nil)
 		rows, err := older.selectRows(s, r, r.num("before", 30)+1, false, false, get("raw") == "1")
 		if err != nil {
@@ -365,17 +617,46 @@ func validPosition(p object, ranked bool) bool {
 }
 
 func (s *Server) buckets(r *request, f selection) (any, error) {
-	format := "YYYY-MM-DD"
-	switch r.q.Get("period") {
-	case "weekly":
-		format = `IYYY-"W"IW`
-	case "monthly":
-		format = "YYYY-MM"
+	period := r.q.Get("period")
+	type slotRow struct {
+		Slot  int64 `gorm:"column:slot"`
+		Count int64 `gorm:"column:count"`
 	}
-	tz := f.args.add(s.cfg.Timezone)
-	query := "select label,count(*) count from(select to_char(to_timestamp(m.message_time) at time zone " + tz + ",'" + format + "') label," + f.score + " score" + messageFrom + " where " + f.where + ") t where label is not null group by label order by label"
-	rows, err := s.rows(r.Context(), query, f.args...)
-	return object{"buckets": rows}, err
+	joinUsers := f.expr != nil && f.expr.usesUsersTable(f.accountID)
+	var scanned []slotRow
+	err := f.stage1Query(s.gdb(r.Context()), joinUsers).
+		Where("m.message_time IS NOT NULL").
+		Select("FLOOR(m.message_time::double precision / 900.0)::bigint AS slot, COUNT(*) AS count").
+		Group("slot").
+		Scan(&scanned).Error
+	if err != nil {
+		return nil, err
+	}
+	counts := make(map[string]int64, len(scanned))
+	for _, b := range scanned {
+		t := time.Unix(b.Slot*900, 0).In(s.location)
+		var label string
+		switch period {
+		case "weekly":
+			isoYear, isoWeek := t.ISOWeek()
+			label = fmt.Sprintf("%04d-W%02d", isoYear, isoWeek)
+		case "monthly":
+			label = t.Format("2006-01")
+		default:
+			label = t.Format("2006-01-02")
+		}
+		counts[label] += b.Count
+	}
+	labels := make([]string, 0, len(counts))
+	for label := range counts {
+		labels = append(labels, label)
+	}
+	slices.Sort(labels)
+	rows := make([]object, 0, len(labels))
+	for _, label := range labels {
+		rows = append(rows, object{"label": label, "count": counts[label]})
+	}
+	return object{"buckets": rows}, nil
 }
 
 // Eligible semantic/hybrid requests that cannot use vector ranking stay on the

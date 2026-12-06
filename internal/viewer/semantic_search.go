@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"log"
 	"math"
 	"slices"
@@ -13,9 +12,10 @@ import (
 	"sync"
 	"time"
 
+	"gorm.io/gorm/clause"
 	"weibogroup/internal/jsvalue"
+	"weibogroup/internal/models"
 	"weibogroup/internal/semantic"
-	"weibogroup/internal/workerconfig"
 )
 
 const (
@@ -66,10 +66,8 @@ func newSemanticService(s *Server) *semanticService {
 		provider = semantic.NewOpenAIEmbeddingClient(sc)
 	}
 	var indexer *semantic.Indexer
-	if s.db != nil {
-		if gdb, err := workerconfig.OpenGorm(s.db); err == nil {
-			indexer = semantic.NewIndexer(gdb, sc, provider)
-		}
+	if s.orm != nil {
+		indexer = semantic.NewIndexer(s.orm, sc, provider)
 	}
 	svc := &semanticService{
 		server:   s,
@@ -146,36 +144,26 @@ func (svc *semanticService) embedQuery(ctx context.Context, text string) ([]floa
 }
 
 func (svc *semanticService) status(ctx context.Context, ownerUserID string) (object, error) {
-	var eligible, ready, pending, failed int
-	err := svc.server.db.QueryRowContext(ctx, `
-		select
-			count(*)::int,
-			count(*) filter (where
-				me.model = $1
-				and me.status = 'ready'
-				and me.source_revision = m.embedding_revision
-				and me.embedding is not null
-			)::int,
-			count(*) filter (where
-				me.account_id is null
-				or me.model <> $1
-				or me.source_revision <> m.embedding_revision
-				or me.status in ('pending', 'processing')
-				or (me.status = 'ready' and me.embedding is null)
-			)::int,
-			count(*) filter (where
-				me.model = $1
-				and me.source_revision = m.embedding_revision
-				and me.status = 'failed'
-			)::int
-		from messages m
-		join accounts a on a.account_id = m.account_id
-		left join message_embeddings me on me.account_id = m.account_id and me.group_id = m.group_id and me.message_id = m.message_id
-		where a.owner_user_id = $2 and m.is_deleted = 0 and length(btrim(coalesce(m.content, ''))) > 0
-	`, svc.cfg.Model, ownerUserID).Scan(&eligible, &ready, &pending, &failed)
+	var counts struct {
+		Eligible int `gorm:"column:eligible"`
+		Ready    int `gorm:"column:ready"`
+		Pending  int `gorm:"column:pending"`
+		Failed   int `gorm:"column:failed"`
+	}
+	err := svc.server.gdb(ctx).Table("messages AS m").
+		Joins("JOIN accounts AS a ON a.account_id = m.account_id").
+		Joins("LEFT JOIN message_embeddings AS me ON me.account_id = m.account_id AND me.group_id = m.group_id AND me.message_id = m.message_id").
+		Where("a.owner_user_id = ? AND m.is_deleted = 0 AND length(btrim(coalesce(m.content, ''))) > 0", ownerUserID).
+		Select(`COUNT(*)::int AS eligible,
+			COUNT(*) FILTER (WHERE me.model = ? AND me.status = 'ready' AND me.source_revision = m.embedding_revision AND me.embedding IS NOT NULL)::int AS ready,
+			COUNT(*) FILTER (WHERE me.account_id IS NULL OR me.model <> ? OR me.source_revision <> m.embedding_revision OR me.status IN ('pending', 'processing') OR (me.status = 'ready' AND me.embedding IS NULL))::int AS pending,
+			COUNT(*) FILTER (WHERE me.model = ? AND me.source_revision = m.embedding_revision AND me.status = 'failed')::int AS failed`,
+			svc.cfg.Model, svc.cfg.Model, svc.cfg.Model).
+		Scan(&counts).Error
 	if err != nil {
 		return nil, err
 	}
+	eligible, ready, pending, failed := counts.Eligible, counts.Ready, counts.Pending, counts.Failed
 
 	svc.mu.Lock()
 	var lastRunAt any
@@ -239,7 +227,7 @@ func (svc *semanticService) status(ctx context.Context, ownerUserID string) (obj
 
 func (s *Server) requireAdmin(ctx context.Context, owner string) error {
 	var admin bool
-	if err := s.db.QueryRowContext(ctx, "select exists(select 1 from app_users where id=$1 and role='admin' and status='active')", owner).Scan(&admin); err != nil {
+	if err := s.gdb(ctx).Table("(SELECT 1) AS _").Select("EXISTS(SELECT 1 FROM app_users WHERE id = ? AND role = 'admin' AND status = 'active')", owner).Scan(&admin).Error; err != nil {
 		return err
 	}
 	if !admin {
@@ -347,17 +335,6 @@ type rankedCandidate struct {
 	SemanticScore *float64
 }
 
-func midOrderKey(id string) string {
-	if id != "" && strings.IndexFunc(id, func(r rune) bool { return r < '0' || r > '9' }) == -1 {
-		trimmed := strings.TrimLeft(id, "0")
-		if trimmed == "" {
-			trimmed = "0"
-		}
-		return fmt.Sprintf("0:%010d:%s", len(trimmed), trimmed)
-	}
-	return "1:" + id
-}
-
 func compareRankedCandidates(a, b rankedCandidate) int {
 	if a.Score != b.Score {
 		if a.Score > b.Score {
@@ -371,7 +348,7 @@ func compareRankedCandidates(a, b rankedCandidate) int {
 		}
 		return 1
 	}
-	if ka, kb := midOrderKey(a.MessageID), midOrderKey(b.MessageID); ka != kb {
+	if ka, kb := models.MessageIDOrderKey(a.MessageID), models.MessageIDOrderKey(b.MessageID); ka != kb {
 		return strings.Compare(kb, ka)
 	}
 	if a.MessageID != b.MessageID {
@@ -442,69 +419,52 @@ func (s *Server) executeSemanticMessages(
 
 	allowImplicitTextAnd := !f.expr.explicit && !hasSenderOrMedia
 	semArgs := bindings{r.owner}
-	semWhere := "a.owner_user_id=$1 and m.is_deleted=0 and length(btrim(coalesce(m.content,'')))>0"
+	semWhere := "a.owner_user_id = ? AND m.is_deleted = 0 AND length(btrim(coalesce(m.content, ''))) > 0"
 	get := r.q.Get
 	for _, pair := range [][2]string{{"accountId", "m.account_id"}, {"groupId", "m.group_id"}, {"senderUid", "m.sender_uid"}} {
 		if val := get(pair[0]); val != "" {
-			semWhere += " and " + pair[1] + "=" + semArgs.add(val)
+			semWhere += " AND " + pair[1] + " = " + semArgs.q(val)
 		}
 	}
 	if f.from != nil {
-		semWhere += " and m.message_time>=" + semArgs.add(f.from) + "::bigint"
+		semWhere += " AND m.message_time >= " + semArgs.q(f.from) + "::bigint"
 	}
 	if f.to != nil {
-		semWhere += " and m.message_time<=" + semArgs.add(f.to) + "::bigint"
+		semWhere += " AND m.message_time <= " + semArgs.q(f.to) + "::bigint"
 	}
 	if !allowImplicitTextAnd {
 		var dummyScores []string
-		semWhere += " and " + f.expr.condition(&semArgs, get("accountId"), true, &dummyScores)
+		semWhere += " AND " + f.expr.conditionGorm(&semArgs, r.owner, get("accountId"), true, &dummyScores, nil)
 	}
-	semWhere += " and me.model=" + semArgs.add(s.semantic.cfg.Model) + " and me.status='ready' and me.embedding is not null and me.source_revision=m.embedding_revision"
-	vecParam := semArgs.add(semantic.VectorLiteral(embedding)) + "::vector"
-	limitParam := semArgs.add(candidateFetchLimit)
-
-	semQuery := `select m.account_id, m.group_id, m.message_id, coalesce(m.message_time, 0),
-		(1 - (me.embedding <=> ` + vecParam + `))::double precision as semantic_score
-		from message_embeddings me
-		join messages m on m.account_id=me.account_id and m.group_id=me.group_id and m.message_id=me.message_id
-		join accounts a on a.account_id=m.account_id
-		left join users u on u.account_id=m.account_id and u.uid=m.sender_uid
-		where ` + semWhere + `
-		order by me.embedding <=> ` + vecParam + `, coalesce(m.message_time,0) desc, ` + midOrder("m.message_id") + ` desc, m.message_id desc, m.account_id desc, m.group_id desc
-		limit ` + limitParam
+	semWhere += " AND me.model = " + semArgs.q(s.semantic.cfg.Model) + " AND me.status = 'ready' AND me.embedding IS NOT NULL AND me.source_revision = m.embedding_revision"
+	vecLit := semantic.VectorLiteral(embedding)
 
 	type semRow struct {
-		accountID, groupID, messageID string
-		messageTime                   int64
-		score                         float64
+		AccountID   string  `gorm:"column:account_id"`
+		GroupID     string  `gorm:"column:group_id"`
+		MessageID   string  `gorm:"column:message_id"`
+		MessageTime int64   `gorm:"column:message_time"`
+		Score       float64 `gorm:"column:score"`
 	}
 	var semRows []semRow
-	tx, err := s.db.BeginTx(r.Context(), &sqlTxReadOnly)
+	tx := s.gdb(r.Context()).Begin(&sqlTxReadOnly)
+	err = tx.Error
 	if err == nil {
 		efSearch := strconv.Itoa(max(40, min(candidateFetchLimit*2, 1000)))
-		if _, e := tx.ExecContext(r.Context(), "select set_config('hnsw.iterative_scan', 'strict_order', true)"); e == nil {
-			_, e = tx.ExecContext(r.Context(), "select set_config('hnsw.ef_search', $1, true)", efSearch)
+		var ignored string
+		if e := tx.Table("(SELECT 1) AS _").Select("set_config('hnsw.iterative_scan', 'strict_order', true)").Scan(&ignored).Error; e == nil {
+			_ = tx.Table("(SELECT 1) AS _").Select("set_config('hnsw.ef_search', ?, true)", efSearch).Scan(&ignored).Error
 		}
-		var rows interface{ Close() error }
-		rs, qerr := tx.QueryContext(r.Context(), semQuery, semArgs...)
-		rows = rs
-		if qerr != nil {
-			err = qerr
-		} else {
-			for rs.Next() {
-				var item semRow
-				if serr := rs.Scan(&item.accountID, &item.groupID, &item.messageID, &item.messageTime, &item.score); serr != nil {
-					err = serr
-					break
-				}
-				semRows = append(semRows, item)
-			}
-			if err == nil {
-				err = rs.Err()
-			}
-			_ = rows.Close()
-		}
-		_ = tx.Rollback()
+		err = tx.Table("message_embeddings AS me").
+			Joins("JOIN messages AS m ON m.account_id = me.account_id AND m.group_id = me.group_id AND m.message_id = me.message_id").
+			Joins("JOIN accounts AS a ON a.account_id = m.account_id").
+			Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid").
+			Where(semWhere, semArgs...).
+			Select("m.account_id, m.group_id, m.message_id, COALESCE(m.message_time, 0) AS message_time, (1 - (me.embedding <=> ?::vector))::double precision AS score", vecLit).
+			Clauses(clause.OrderBy{Expression: clause.Expr{SQL: "me.embedding <=> ?::vector, COALESCE(m.message_time, 0) DESC, " + models.MessageIDOrderFor("m.message_id") + " DESC, m.message_id DESC, m.account_id DESC, m.group_id DESC", Vars: []any{vecLit}}}).
+			Limit(candidateFetchLimit).
+			Scan(&semRows).Error
+		_ = tx.Rollback().Error
 	}
 	if err != nil {
 		if hasCursorMode {
@@ -515,30 +475,21 @@ func (s *Server) executeSemanticMessages(
 
 	var lexRows []semRow
 	if mode == "hybrid" {
-		lexArgs := slices.Clone(f.args)
-		lexLimit := lexArgs.add(candidateFetchLimit)
-		lexQuery := `select m.account_id, m.group_id, m.message_id, coalesce(m.message_time, 0), ` + f.score + ` as lexical_score` +
-			messageFrom + ` left join groups g on g.account_id=m.account_id and g.group_id=m.group_id where ` + f.where +
-			` order by ` + f.score + ` desc, coalesce(m.message_time,0) desc, ` + midOrder("m.message_id") + ` desc, m.message_id desc, m.account_id desc, m.group_id desc limit ` + lexLimit
-		rs, qerr := s.db.QueryContext(r.Context(), lexQuery, lexArgs...)
-		if qerr != nil {
+		err = s.gdb(r.Context()).Table("messages AS m").
+			Joins("JOIN accounts AS a ON a.account_id = m.account_id").
+			Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid").
+			Joins("LEFT JOIN groups AS g ON g.account_id = m.account_id AND g.group_id = m.group_id").
+			Where(f.gWhere, f.gArgs...).
+			Select("m.account_id, m.group_id, m.message_id, COALESCE(m.message_time, 0) AS message_time, ("+f.gScore+")::double precision AS score", f.gScoreArgs...).
+			Clauses(clause.OrderBy{Expression: clause.Expr{SQL: f.gScore + " DESC, COALESCE(m.message_time, 0) DESC, " + models.MessageIDOrderFor("m.message_id") + " DESC, m.message_id DESC, m.account_id DESC, m.group_id DESC", Vars: f.gScoreArgs}}).
+			Limit(candidateFetchLimit).
+			Scan(&lexRows).Error
+		if err != nil {
 			if hasCursorMode {
 				return nil, apiError{503, "SEMANTIC_SEARCH_UNAVAILABLE", "Semantic search is temporarily unavailable; retry this cursor later"}
 			}
 			return fallback("index_error")
 		}
-		for rs.Next() {
-			var item semRow
-			if serr := rs.Scan(&item.accountID, &item.groupID, &item.messageID, &item.messageTime, &item.score); serr != nil {
-				rs.Close()
-				if hasCursorMode {
-					return nil, apiError{503, "SEMANTIC_SEARCH_UNAVAILABLE", "Semantic search is temporarily unavailable; retry this cursor later"}
-				}
-				return fallback("index_error")
-			}
-			lexRows = append(lexRows, item)
-		}
-		rs.Close()
 	}
 
 	if len(semRows) == 0 && !hasCursorMode {
@@ -562,30 +513,30 @@ func (s *Server) executeSemanticMessages(
 	keyFor := func(a, g, m string) string { return a + "\x00" + g + "\x00" + m }
 
 	for i, item := range lexRows {
-		k := keyFor(item.accountID, item.groupID, item.messageID)
-		scoreCopy := item.score
+		k := keyFor(item.AccountID, item.GroupID, item.MessageID)
+		scoreCopy := item.Score
 		byKey[k] = &combinedEntry{
 			cand: rankedCandidate{
-				AccountID:    item.accountID,
-				GroupID:      item.groupID,
-				MessageID:    item.messageID,
-				MessageTime:  item.messageTime,
+				AccountID:    item.AccountID,
+				GroupID:      item.GroupID,
+				MessageID:    item.MessageID,
+				MessageTime:  item.MessageTime,
 				LexicalScore: &scoreCopy,
 			},
 			lexRank: i + 1,
 		}
 	}
 	for i, item := range semRows {
-		k := keyFor(item.accountID, item.groupID, item.messageID)
-		scoreCopy := item.score
+		k := keyFor(item.AccountID, item.GroupID, item.MessageID)
+		scoreCopy := item.Score
 		entry, exists := byKey[k]
 		if !exists {
 			entry = &combinedEntry{
 				cand: rankedCandidate{
-					AccountID:   item.accountID,
-					GroupID:     item.groupID,
-					MessageID:   item.messageID,
-					MessageTime: item.messageTime,
+					AccountID:   item.AccountID,
+					GroupID:     item.GroupID,
+					MessageID:   item.MessageID,
+					MessageTime: item.MessageTime,
 				},
 			}
 			byKey[k] = entry
@@ -658,23 +609,17 @@ func (s *Server) executeSemanticMessages(
 
 	rows := []object{}
 	if len(pageCandidates) > 0 {
-		fetchArgs := bindings{r.owner}
-		tuples := make([]string, len(pageCandidates))
-		scoreByKey := make(map[string]rankedCandidate, len(pageCandidates))
+		tuples := make([][]any, len(pageCandidates))
 		for i, c := range pageCandidates {
-			tuples[i] = fmt.Sprintf("(%s,%s,%s)", fetchArgs.add(c.AccountID), fetchArgs.add(c.GroupID), fetchArgs.add(c.MessageID))
-			scoreByKey[keyFor(c.AccountID, c.GroupID, c.MessageID)] = c
+			tuples[i] = []any{c.AccountID, c.GroupID, c.MessageID}
 		}
-		fetchQuery := `select ` + messageFields + messageFrom + ` left join groups g on g.account_id=m.account_id and g.group_id=m.group_id where a.owner_user_id=$1 and m.is_deleted=0 and (m.account_id,m.group_id,m.message_id) in (` + strings.Join(tuples, ",") + `)`
-		fetched, ferr := s.rows(r.Context(), fetchQuery, fetchArgs...)
+		fetched, ferr := s.fetchMessagesByTuples(r, tuples, true, "", nil)
 		if ferr != nil {
 			return nil, ferr
 		}
-		if herr := s.hydrate(r, fetched, true); herr != nil {
-			return nil, herr
-		}
 		rowByKey := make(map[string]object, len(fetched))
 		for _, row := range fetched {
+			delete(row, "_score")
 			rowByKey[keyFor(txt(row["accountId"]), txt(row["groupId"]), txt(row["messageId"]))] = row
 		}
 		for _, c := range pageCandidates {

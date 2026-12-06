@@ -16,8 +16,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"weibogroup/internal/jsvalue"
+	"weibogroup/internal/models"
 	"weibogroup/internal/workerconfig"
 )
 
@@ -163,33 +166,24 @@ func normalizeLLMProfiles(raw string) (map[string]llmProfileRecord, error) {
 
 func (s *Server) ensureLLMSettings(ctx context.Context) (llmSettingsState, error) {
 	readRow := func() (llmSettingsState, bool, error) {
-		var enabled int
-		var provider, profilesRaw string
-		var activeID sql.NullString
-		var updatedAt int64
-		err := s.db.QueryRowContext(ctx, `select enabled, provider, profiles_json, active_profile_id, updated_at from llm_settings where id=1`).
-			Scan(&enabled, &provider, &profilesRaw, &activeID, &updatedAt)
-		if errors.Is(err, sql.ErrNoRows) {
+		var row models.LLMSettings
+		err := s.gdb(ctx).Where("id = ?", 1).Take(&row).Error
+		if isNotFound(err) {
 			return llmSettingsState{}, false, nil
 		}
 		if err != nil {
 			return llmSettingsState{}, false, err
 		}
-		profiles, err := normalizeLLMProfiles(profilesRaw)
+		profiles, err := normalizeLLMProfiles(row.ProfilesJSON)
 		if err != nil {
 			return llmSettingsState{}, false, err
 		}
-		var activePtr *string
-		if activeID.Valid {
-			v := activeID.String
-			activePtr = &v
-		}
 		return llmSettingsState{
-			Enabled:         enabled == 1,
-			Provider:        provider,
+			Enabled:         row.Enabled == 1,
+			Provider:        row.Provider,
 			Profiles:        profiles,
-			ActiveProfileID: activePtr,
-			UpdatedAt:       updatedAt,
+			ActiveProfileID: row.ActiveProfileID,
+			UpdatedAt:       row.UpdatedAt,
 		}, true, nil
 	}
 
@@ -207,10 +201,16 @@ func (s *Server) ensureLLMSettings(ctx context.Context) (llmSettingsState, error
 		enabledInt = 1
 	}
 	now := time.Now().Unix()
-	if _, err := s.db.ExecContext(ctx,
-		`insert into llm_settings (id, enabled, provider, profiles_json, updated_at) values (1, $1, $2, $3, $4) on conflict (id) do nothing`,
-		enabledInt, s.cfg.LLM.Provider, string(profilesJSON), now,
-	); err != nil {
+	initRow := models.LLMSettings{
+		ID:           1,
+		Enabled:      enabledInt,
+		Provider:     s.cfg.LLM.Provider,
+		ProfilesJSON: string(profilesJSON),
+		UpdatedAt:    now,
+	}
+	if err := s.gdb(ctx).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).
+		Select("ID", "Enabled", "Provider", "ProfilesJSON", "UpdatedAt").
+		Create(&initRow).Error; err != nil {
 		return llmSettingsState{}, err
 	}
 	st, found, err = readRow()
@@ -224,33 +224,47 @@ func (s *Server) ensureLLMSettings(ctx context.Context) (llmSettingsState, error
 }
 
 func (s *Server) listLLMSavedProfilesDB(ctx context.Context) ([]llmSavedProfile, error) {
-	rs, err := s.db.QueryContext(ctx, `select id, name, provider, protocol, base_url, model, api_key, created_at, updated_at from llm_saved_profiles order by updated_at desc, id desc`)
-	if err != nil {
+	var rows []models.LLMSavedProfile
+	if err := s.gdb(ctx).Order("updated_at DESC, id DESC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	defer rs.Close()
-	out := []llmSavedProfile{}
-	for rs.Next() {
-		var p llmSavedProfile
-		if err := rs.Scan(&p.ID, &p.Name, &p.Provider, &p.Protocol, &p.BaseURL, &p.Model, &p.APIKey, &p.CreatedAt, &p.UpdatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, p)
+	out := make([]llmSavedProfile, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, llmSavedProfile{
+			ID:        r.ID,
+			Name:      r.Name,
+			Provider:  r.Provider,
+			Protocol:  r.Protocol,
+			BaseURL:   r.BaseURL,
+			Model:     r.Model,
+			APIKey:    r.APIKey,
+			CreatedAt: r.CreatedAt,
+			UpdatedAt: r.UpdatedAt,
+		})
 	}
-	return out, rs.Err()
+	return out, nil
 }
 
 func (s *Server) getLLMSavedProfileDB(ctx context.Context, id string) (llmSavedProfile, bool, error) {
-	var p llmSavedProfile
-	err := s.db.QueryRowContext(ctx, `select id, name, provider, protocol, base_url, model, api_key, created_at, updated_at from llm_saved_profiles where id=$1`, id).
-		Scan(&p.ID, &p.Name, &p.Provider, &p.Protocol, &p.BaseURL, &p.Model, &p.APIKey, &p.CreatedAt, &p.UpdatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
+	var r models.LLMSavedProfile
+	err := s.gdb(ctx).Where("id = ?", id).Take(&r).Error
+	if isNotFound(err) {
 		return llmSavedProfile{}, false, nil
 	}
 	if err != nil {
 		return llmSavedProfile{}, false, err
 	}
-	return p, true, nil
+	return llmSavedProfile{
+		ID:        r.ID,
+		Name:      r.Name,
+		Provider:  r.Provider,
+		Protocol:  r.Protocol,
+		BaseURL:   r.BaseURL,
+		Model:     r.Model,
+		APIKey:    r.APIKey,
+		CreatedAt: r.CreatedAt,
+		UpdatedAt: r.UpdatedAt,
+	}, true, nil
 }
 
 func (s *Server) resolveEffectiveLLM(ctx context.Context) (resolvedLLMConfig, error) {
@@ -343,10 +357,16 @@ func (s *Server) recordSecurityAuditEvent(ctx context.Context, r *request, actor
 	}
 	ip, _ := s.ingress.client(r.Request)
 	ua := r.Header.Get("User-Agent")
-	_, _ = s.db.ExecContext(ctx,
-		`insert into security_audit_events (actor_user_id, action, outcome, ip_address, user_agent, detail_json, created_at) values ($1, $2, 'success', $3, $4, $5::jsonb, extract(epoch from now())::int)`,
-		opt(actorID), action, opt(ip), opt(ua), string(rawDetail),
-	)
+	ev := models.SecurityAuditEvent{
+		ActorUserID: optStrPtr(actorID),
+		Action:      action,
+		Outcome:     "success",
+		IPAddress:   optStrPtr(ip),
+		UserAgent:   optStrPtr(ua),
+		DetailJSON:  rawDetail,
+		CreatedAt:   time.Now().Unix(),
+	}
+	_ = s.gdb(ctx).Select("ActorUserID", "Action", "Outcome", "IPAddress", "UserAgent", "DetailJSON", "CreatedAt").Create(&ev).Error
 }
 
 func (s *Server) getLLMSettings(r *request) (any, error) {
@@ -372,111 +392,107 @@ func (s *Server) patchLLMSettings(r *request) (any, error) {
 		return nil, err
 	}
 	var updated llmSettingsState
-	tx, err := s.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	var enabledInt int
-	var providerDB, profilesRaw string
-	var activeID sql.NullString
-	var updatedAt int64
-	if err := tx.QueryRowContext(r.Context(), `select enabled, provider, profiles_json, active_profile_id, updated_at from llm_settings where id=1 for update`).
-		Scan(&enabledInt, &providerDB, &profilesRaw, &activeID, &updatedAt); err != nil {
-		return nil, err
-	}
-	profiles, err := normalizeLLMProfiles(profilesRaw)
-	if err != nil {
-		return nil, err
-	}
-	provider := providerDB
-	if p := txt(r.body["provider"]); p != "" {
-		provider = p
-	}
-	curProfile := profiles[provider]
-	preset := workerconfig.LLMProviderPresets[provider]
-	baseURLRaw := jsvalue.Trim(txt(r.body["baseUrl"]))
-	if baseURLRaw == "" {
-		baseURLRaw = curProfile.BaseURL
-	}
-	if baseURLRaw == "" {
-		baseURLRaw = preset.BaseURL
-	}
-	normalizedBaseURL, okURL := validateLLMHTTPURL(baseURLRaw)
-	if !okURL {
-		return nil, apiError{400, "INVALID_LLM_SETTINGS", "baseUrl must be a valid HTTP(S) URL"}
-	}
-	model := jsvalue.Trim(txt(r.body["model"]))
-	if model == "" {
-		model = curProfile.Model
-	}
-	if model == "" {
-		model = preset.Model
-	}
-	if model == "" {
-		return nil, apiError{400, "INVALID_LLM_SETTINGS", "model must not be blank"}
-	}
-	protocol := txt(r.body["protocol"])
-	if protocol == "" {
-		protocol = curProfile.Protocol
-	}
-
-	nextAPIKey := curProfile.APIKey
-	if rawKey, hasKey := r.body["apiKey"]; hasKey {
-		if rawKey == nil {
-			nextAPIKey = ""
-		} else if trimmed := jsvalue.Trim(txt(rawKey)); trimmed != "" {
-			nextAPIKey = trimmed
+	err := s.txGorm(r.Context(), func(tx *gorm.DB) error {
+		var row models.LLMSettings
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", 1).Take(&row).Error; err != nil {
+			return err
 		}
-	}
-	profiles[provider] = llmProfileRecord{
-		BaseURL:  normalizedBaseURL,
-		Model:    model,
-		Protocol: protocol,
-		APIKey:   nextAPIKey,
-	}
+		profiles, err := normalizeLLMProfiles(row.ProfilesJSON)
+		if err != nil {
+			return err
+		}
+		provider := row.Provider
+		if p := txt(r.body["provider"]); p != "" {
+			provider = p
+		}
+		curProfile := profiles[provider]
+		preset := workerconfig.LLMProviderPresets[provider]
+		baseURLRaw := jsvalue.Trim(txt(r.body["baseUrl"]))
+		if baseURLRaw == "" {
+			baseURLRaw = curProfile.BaseURL
+		}
+		if baseURLRaw == "" {
+			baseURLRaw = preset.BaseURL
+		}
+		normalizedBaseURL, okURL := validateLLMHTTPURL(baseURLRaw)
+		if !okURL {
+			return apiError{400, "INVALID_LLM_SETTINGS", "baseUrl must be a valid HTTP(S) URL"}
+		}
+		model := jsvalue.Trim(txt(r.body["model"]))
+		if model == "" {
+			model = curProfile.Model
+		}
+		if model == "" {
+			model = preset.Model
+		}
+		if model == "" {
+			return apiError{400, "INVALID_LLM_SETTINGS", "model must not be blank"}
+		}
+		protocol := txt(r.body["protocol"])
+		if protocol == "" {
+			protocol = curProfile.Protocol
+		}
 
-	nextEnabled := enabledInt == 1
-	if v, ok := r.body["enabled"].(bool); ok {
-		nextEnabled = v
-	}
-	_, hasProvider := r.body["provider"]
-	_, hasProtocol := r.body["protocol"]
-	_, hasBaseURL := r.body["baseUrl"]
-	_, hasModel := r.body["model"]
-	_, hasAPIKey := r.body["apiKey"]
-	changesProfile := hasProvider || hasProtocol || hasBaseURL || hasModel || hasAPIKey
+		nextAPIKey := curProfile.APIKey
+		if rawKey, hasKey := r.body["apiKey"]; hasKey {
+			if rawKey == nil {
+				nextAPIKey = ""
+			} else if trimmed := jsvalue.Trim(txt(rawKey)); trimmed != "" {
+				nextAPIKey = trimmed
+			}
+		}
+		profiles[provider] = llmProfileRecord{
+			BaseURL:  normalizedBaseURL,
+			Model:    model,
+			Protocol: protocol,
+			APIKey:   nextAPIKey,
+		}
 
-	var nextActiveID *string
-	if !changesProfile && activeID.Valid {
-		v := activeID.String
-		nextActiveID = &v
-	}
-	now := time.Now().Unix()
-	encodedProfiles, err := json.Marshal(profiles)
+		nextEnabled := row.Enabled == 1
+		if v, ok := r.body["enabled"].(bool); ok {
+			nextEnabled = v
+		}
+		_, hasProvider := r.body["provider"]
+		_, hasProtocol := r.body["protocol"]
+		_, hasBaseURL := r.body["baseUrl"]
+		_, hasModel := r.body["model"]
+		_, hasAPIKey := r.body["apiKey"]
+		changesProfile := hasProvider || hasProtocol || hasBaseURL || hasModel || hasAPIKey
+
+		var nextActiveID *string
+		if !changesProfile && row.ActiveProfileID != nil {
+			v := *row.ActiveProfileID
+			nextActiveID = &v
+		}
+		now := time.Now().Unix()
+		encodedProfiles, err := json.Marshal(profiles)
+		if err != nil {
+			return err
+		}
+		nextEnabledInt := 0
+		if nextEnabled {
+			nextEnabledInt = 1
+		}
+		if err := tx.Model(&models.LLMSettings{}).Where("id = ?", 1).Updates(map[string]any{
+			"enabled":           nextEnabledInt,
+			"provider":          provider,
+			"profiles_json":     string(encodedProfiles),
+			"active_profile_id": nextActiveID,
+			"updated_at":        now,
+		}).Error; err != nil {
+			return err
+		}
+		updated = llmSettingsState{
+			Enabled:         nextEnabled,
+			Provider:        provider,
+			Profiles:        profiles,
+			ActiveProfileID: nextActiveID,
+			UpdatedAt:       now,
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	nextEnabledInt := 0
-	if nextEnabled {
-		nextEnabledInt = 1
-	}
-	if _, err := tx.ExecContext(r.Context(),
-		`update llm_settings set enabled=$1, provider=$2, profiles_json=$3, active_profile_id=$4, updated_at=$5 where id=1`,
-		nextEnabledInt, provider, string(encodedProfiles), optPtr(nextActiveID), now,
-	); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	updated = llmSettingsState{
-		Enabled:         nextEnabled,
-		Provider:        provider,
-		Profiles:        profiles,
-		ActiveProfileID: nextActiveID,
-		UpdatedAt:       now,
 	}
 	s.recordSecurityAuditEvent(r.Context(), r, r.owner, "llm.settings.update", object{
 		"provider": updated.Provider,
@@ -487,13 +503,6 @@ func (s *Server) patchLLMSettings(r *request) (any, error) {
 		return nil, err
 	}
 	return publicLLMSettingsPayload(updated, saved), nil
-}
-
-func optPtr(p *string) any {
-	if p == nil || *p == "" {
-		return nil
-	}
-	return *p
 }
 
 func (s *Server) resolveLLMCredentialInput(ctx context.Context, body object) (provider, protocol, baseURL, apiKey string, err error) {
@@ -574,47 +583,56 @@ func (s *Server) createLLMSavedProfile(r *request) (any, error) {
 	if _, err := s.ensureLLMSettings(r.Context()); err != nil {
 		return nil, err
 	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	var enabledInt int
-	var providerDB, profilesRaw string
-	var activeID sql.NullString
-	var updatedAt int64
-	if err := tx.QueryRowContext(r.Context(), `select enabled, provider, profiles_json, active_profile_id, updated_at from llm_settings where id=1 for update`).
-		Scan(&enabledInt, &providerDB, &profilesRaw, &activeID, &updatedAt); err != nil {
-		return nil, err
-	}
-	now := time.Now().Unix()
-	if profileID != "" {
-		res, err := tx.ExecContext(r.Context(),
-			`update llm_saved_profiles set name=$1, provider=$2, protocol=$3, base_url=$4, model=$5, api_key=$6, updated_at=$7 where id=$8`,
-			name, provider, protocol, baseURL, model, apiKey, now, profileID,
-		)
-		if err != nil {
-			return nil, err
+	if err := s.txGorm(r.Context(), func(tx *gorm.DB) error {
+		var row models.LLMSettings
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", 1).Take(&row).Error; err != nil {
+			return err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return nil, apiError{404, "LLM_PROFILE_NOT_FOUND", "The saved profile was not found"}
+		now := time.Now().Unix()
+		if profileID != "" {
+			res := tx.Model(&models.LLMSavedProfile{}).Where("id = ?", profileID).Updates(map[string]any{
+				"name":       name,
+				"provider":   provider,
+				"protocol":   protocol,
+				"base_url":   baseURL,
+				"model":      model,
+				"api_key":    apiKey,
+				"updated_at": now,
+			})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				return apiError{404, "LLM_PROFILE_NOT_FOUND", "The saved profile was not found"}
+			}
+		} else {
+			profileID = uuid.NewString()
+			rec := models.LLMSavedProfile{
+				ID:        profileID,
+				Name:      name,
+				Provider:  provider,
+				Protocol:  protocol,
+				BaseURL:   baseURL,
+				Model:     model,
+				APIKey:    apiKey,
+				CreatedAt: now,
+				UpdatedAt: now,
+			}
+			if err := tx.Select("ID", "Name", "Provider", "Protocol", "BaseURL", "Model", "APIKey", "CreatedAt", "UpdatedAt").Create(&rec).Error; err != nil {
+				return err
+			}
 		}
-	} else {
-		profileID = uuid.NewString()
-		if _, err := tx.ExecContext(r.Context(),
-			`insert into llm_saved_profiles (id, name, provider, protocol, base_url, model, api_key, created_at, updated_at) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-			profileID, name, provider, protocol, baseURL, model, apiKey, now, now,
-		); err != nil {
-			return nil, err
+		if activate {
+			if err := tx.Model(&models.LLMSettings{}).Where("id = ?", 1).Updates(map[string]any{
+				"active_profile_id": profileID,
+				"provider":          provider,
+				"updated_at":        now,
+			}).Error; err != nil {
+				return err
+			}
 		}
-	}
-	if activate {
-		if _, err := tx.ExecContext(r.Context(), `update llm_settings set active_profile_id=$1, provider=$2, updated_at=$3 where id=1`, profileID, provider, now); err != nil {
-			return nil, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	action := "llm.profile.create"
@@ -645,29 +663,26 @@ func (s *Server) activateLLMSavedProfile(r *request) (any, error) {
 	if _, err := s.ensureLLMSettings(r.Context()); err != nil {
 		return nil, err
 	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	var dummy int
-	if err := tx.QueryRowContext(r.Context(), `select id from llm_settings where id=1 for update`).Scan(&dummy); err != nil {
-		return nil, err
-	}
-	var provider string
-	err = tx.QueryRowContext(r.Context(), `select provider from llm_saved_profiles where id=$1 for update`, id).Scan(&provider)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, apiError{404, "LLM_PROFILE_NOT_FOUND", "The saved profile was not found"}
-	}
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now().Unix()
-	if _, err := tx.ExecContext(r.Context(), `update llm_settings set active_profile_id=$1, provider=$2, updated_at=$3 where id=1`, id, provider, now); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
+	if err := s.txGorm(r.Context(), func(tx *gorm.DB) error {
+		var dummy int
+		if err := tx.Model(&models.LLMSettings{}).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", 1).Select("id").Take(&dummy).Error; err != nil {
+			return err
+		}
+		var provider string
+		err := tx.Model(&models.LLMSavedProfile{}).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).Select("provider").Take(&provider).Error
+		if isNotFound(err) {
+			return apiError{404, "LLM_PROFILE_NOT_FOUND", "The saved profile was not found"}
+		}
+		if err != nil {
+			return err
+		}
+		now := time.Now().Unix()
+		return tx.Model(&models.LLMSettings{}).Where("id = ?", 1).Updates(map[string]any{
+			"active_profile_id": id,
+			"provider":          provider,
+			"updated_at":        now,
+		}).Error
+	}); err != nil {
 		return nil, err
 	}
 	s.recordSecurityAuditEvent(r.Context(), r, r.owner, "llm.profile.activate", object{"profileId": id})
@@ -690,29 +705,26 @@ func (s *Server) deleteLLMSavedProfile(r *request) (any, error) {
 	if _, err := s.ensureLLMSettings(r.Context()); err != nil {
 		return nil, err
 	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	var activeID sql.NullString
-	if err := tx.QueryRowContext(r.Context(), `select active_profile_id from llm_settings where id=1 for update`).Scan(&activeID); err != nil {
-		return nil, err
-	}
-	res, err := tx.ExecContext(r.Context(), `delete from llm_saved_profiles where id=$1`, id)
-	if err != nil {
-		return nil, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return nil, apiError{404, "LLM_PROFILE_NOT_FOUND", "The saved profile was not found"}
-	}
-	if activeID.Valid && activeID.String == id {
-		if _, err := tx.ExecContext(r.Context(), `update llm_settings set active_profile_id=null, updated_at=$1 where id=1`, time.Now().Unix()); err != nil {
-			return nil, err
+	if err := s.txGorm(r.Context(), func(tx *gorm.DB) error {
+		var activeID sql.NullString
+		if err := tx.Model(&models.LLMSettings{}).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", 1).Select("active_profile_id").Take(&activeID).Error; err != nil {
+			return err
 		}
-	}
-	if err := tx.Commit(); err != nil {
+		res := tx.Where("id = ?", id).Delete(&models.LLMSavedProfile{})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return apiError{404, "LLM_PROFILE_NOT_FOUND", "The saved profile was not found"}
+		}
+		if activeID.Valid && activeID.String == id {
+			return tx.Model(&models.LLMSettings{}).Where("id = ?", 1).Updates(map[string]any{
+				"active_profile_id": nil,
+				"updated_at":        time.Now().Unix(),
+			}).Error
+		}
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	s.recordSecurityAuditEvent(r.Context(), r, r.owner, "llm.profile.delete", object{"profileId": id})

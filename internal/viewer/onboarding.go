@@ -1,17 +1,21 @@
 package viewer
 
 import (
-	"database/sql"
-	"errors"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"weibogroup/internal/browserlogin"
+	"weibogroup/internal/models"
 )
 
 const qrActive = "('pending','launching','awaiting_scan','awaiting_confirm','awaiting_code','awaiting_verification')"
-const qrFields = `id,target_account_id "targetAccountId",label,mode,status,
- case when status='awaiting_scan' and qr_expires_at>extract(epoch from clock_timestamp()) then qr_image else null end "qrImage",qr_expires_at "qrExpiresAt",
- verification_image "verificationImage",verification_prompt "verificationPrompt",verification_requested_at "verificationRequestedAt",account_id "accountId",error,
- code_requested_at "codeRequestedAt",sms_resend_requested_at "smsResendRequestedAt",created_at "createdAt",updated_at "updatedAt"`
+
+var qrActiveStatuses = []string{"pending", "launching", "awaiting_scan", "awaiting_confirm", "awaiting_code", "awaiting_verification"}
 
 var numericUID = regexp.MustCompile(`^[1-9][0-9]*$`)
 
@@ -51,39 +55,97 @@ func verification(input object) object {
 	return nil
 }
 
+func readOnboardingSession(db *gorm.DB, key any, owner string) (object, error) {
+	var row struct {
+		ID                      int64   `gorm:"column:id"`
+		TargetAccountID         *string `gorm:"column:target_account_id"`
+		Label                   string  `gorm:"column:label"`
+		Mode                    string  `gorm:"column:mode"`
+		Status                  string  `gorm:"column:status"`
+		QRImage                 *string `gorm:"column:qr_image"`
+		QRExpiresAt             *int64  `gorm:"column:qr_expires_at"`
+		VerificationImage       *string `gorm:"column:verification_image"`
+		VerificationPrompt      *string `gorm:"column:verification_prompt"`
+		VerificationRequestedAt *int64  `gorm:"column:verification_requested_at"`
+		AccountID               *string `gorm:"column:account_id"`
+		Error                   *string `gorm:"column:error"`
+		CodeRequestedAt         *int64  `gorm:"column:code_requested_at"`
+		SMSResendRequestedAt    *int64  `gorm:"column:sms_resend_requested_at"`
+		CreatedAt               int64   `gorm:"column:created_at"`
+		UpdatedAt               int64   `gorm:"column:updated_at"`
+	}
+	err := db.Model(&models.AccountOnboardingSession{}).
+		Where("id = ? AND owner_user_id = ?", key, owner).
+		Select(`id, target_account_id, label, mode, status,
+			CASE WHEN status = 'awaiting_scan' AND qr_expires_at > EXTRACT(EPOCH FROM clock_timestamp()) THEN qr_image ELSE NULL END AS qr_image,
+			qr_expires_at, verification_image, verification_prompt, verification_requested_at,
+			account_id, error, code_requested_at, sms_resend_requested_at, created_at, updated_at`).
+		Take(&row).Error
+	if isNotFound(err) {
+		return nil, apiError{404, "", "session not found"}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return object{
+		"id":                      row.ID,
+		"targetAccountId":         row.TargetAccountID,
+		"label":                   row.Label,
+		"mode":                    row.Mode,
+		"status":                  row.Status,
+		"qrImage":                 row.QRImage,
+		"qrExpiresAt":             row.QRExpiresAt,
+		"verificationImage":       row.VerificationImage,
+		"verificationPrompt":      row.VerificationPrompt,
+		"verificationRequestedAt": row.VerificationRequestedAt,
+		"accountId":               row.AccountID,
+		"error":                   row.Error,
+		"codeRequestedAt":         row.CodeRequestedAt,
+		"smsResendRequestedAt":    row.SMSResendRequestedAt,
+		"createdAt":               row.CreatedAt,
+		"updatedAt":               row.UpdatedAt,
+	}, nil
+}
+
 func (s *Server) onboarding(r *request) (any, error) {
 	id := r.PathValue("id")
 	ctx := r.Context()
-	read := func(db queryer, key any) (object, error) {
-		v, e := row(ctx, db, "select "+qrFields+" from account_onboarding_sessions where id=$1 and owner_user_id=$2", key, r.owner)
-		if errors.Is(e, sql.ErrNoRows) {
-			return nil, apiError{404, "", "session not found"}
-		}
-		return v, e
-	}
+	db := s.gdb(ctx)
 	if r.routeMethod == "GET" {
 		r.w.Header().Set("Cache-Control", "no-store")
-		v, e := read(s.db, id)
+		v, e := readOnboardingSession(db, id, r.owner)
 		return object{"session": v}, e
 	}
 	var dto object
 	ok := false
-	err := transaction(ctx, s.db, func(tx *sql.Tx) error {
+	err := s.txGorm(ctx, func(tx *gorm.DB) error {
 		var key any = id
+		now := time.Now().Unix()
 		if id == "" {
 			r.w.Header().Set("Cache-Control", "no-store")
 			mode := txt(r.body["mode"])
-			if mode == "sms" {
-				return apiError{400, "", "Use QR login and confirm in the Weibo app"}
+			if mode == "" {
+				mode = "qr"
 			}
-			if _, e := tx.ExecContext(ctx, "select pg_advisory_xact_lock(hashtext($1))", "weibogroup:onboarding:"+r.owner); e != nil {
+			if mode == "sms" && browserlogin.FindBrowserBinary() == "" {
+				return apiError{400, "BROWSER_UNAVAILABLE", "No local Chromium or Edge browser available for interactive login. Use QR login instead."}
+			}
+			if e := advisoryXactLock(tx, "weibogroup:onboarding:"+r.owner); e != nil {
 				return e
 			}
-			var uid any
+			var targetPtr, uidPtr, phonePtr *string
 			if target, provided := r.body["targetAccountId"]; provided {
+				tStr := txt(target)
+				if tStr != "" {
+					targetPtr = &tStr
+				}
 				var value string
-				err := tx.QueryRowContext(ctx, "select coalesce(nullif(uid,''),account_id) from accounts where account_id=$1 and owner_user_id=$2 for share", target, r.owner).Scan(&value)
-				if errors.Is(err, sql.ErrNoRows) {
+				err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
+					Model(&models.Account{}).
+					Where("account_id = ? AND owner_user_id = ?", target, r.owner).
+					Select("COALESCE(NULLIF(uid, ''), account_id)").
+					Take(&value).Error
+				if isNotFound(err) {
 					return apiError{404, "", "account not found"}
 				}
 				if err != nil {
@@ -92,65 +154,113 @@ func (s *Server) onboarding(r *request) (any, error) {
 				if !numericUID.MatchString(value) {
 					return apiError{409, "", "Account has no verified UID"}
 				}
-				uid = value
+				uidPtr = &value
 			}
-			if _, e := tx.ExecContext(ctx, "update account_onboarding_sessions set status='canceled',qr_image=null,qr_expires_at=null,updated_at="+epoch+" where owner_user_id=$1 and status in "+qrActive, r.owner); e != nil {
+			if p := r.body["phone"]; p != nil {
+				pStr := txt(p)
+				phonePtr = &pStr
+			}
+			if e := tx.Model(&models.AccountOnboardingSession{}).
+				Where("owner_user_id = ? AND status IN ?", r.owner, qrActiveStatuses).
+				Updates(map[string]any{
+					"status":        "canceled",
+					"qr_image":      nil,
+					"qr_expires_at": nil,
+					"updated_at":    now,
+				}).Error; e != nil {
 				return e
 			}
-			var n int
-			e := tx.QueryRowContext(ctx, "insert into account_onboarding_sessions(owner_user_id,target_account_id,target_uid,label,mode,phone,status,created_at,updated_at) values($1,$2,$3,$4,$5,$6,'pending',"+epoch+","+epoch+") returning id", r.owner, r.body["targetAccountId"], uid, txt(r.body["label"]), mode, r.body["phone"]).Scan(&n)
-			if e != nil {
+			sess := models.AccountOnboardingSession{
+				OwnerUserID:     r.owner,
+				TargetAccountID: targetPtr,
+				TargetUID:       uidPtr,
+				Label:           txt(r.body["label"]),
+				Mode:            mode,
+				Phone:           phonePtr,
+				Status:          "pending",
+				CreatedAt:       now,
+				UpdatedAt:       now,
+			}
+			if e := tx.Omit("id").Create(&sess).Error; e != nil {
 				return e
 			}
-			key = n
+			key = sess.ID
 		} else {
-			var res sql.Result
-			var err error
 			switch r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:] {
 			case "cancel":
-				res, err = tx.ExecContext(ctx, "update account_onboarding_sessions set status='canceled',qr_image=null,qr_expires_at=null,updated_at="+epoch+" where id=$1 and owner_user_id=$2 and status in "+qrActive, id, r.owner)
-				ok = true
-			case "code":
-				res, err = tx.ExecContext(ctx, "update account_onboarding_sessions set code_input=$3,updated_at="+epoch+" where id=$1 and owner_user_id=$2", id, r.owner, r.body["code"])
-				if err == nil {
-					if n, _ := res.RowsAffected(); n == 0 {
-						return apiError{404, "", "session not found"}
-					}
+				if err := tx.Model(&models.AccountOnboardingSession{}).
+					Where("id = ? AND owner_user_id = ? AND status IN ?", id, r.owner, qrActiveStatuses).
+					Updates(map[string]any{
+						"status":        "canceled",
+						"qr_image":      nil,
+						"qr_expires_at": nil,
+						"updated_at":    now,
+					}).Error; err != nil {
+					return err
 				}
 				ok = true
-				return err
+			case "code":
+				var codePtr *string
+				if r.body["code"] != nil {
+					cStr := txt(r.body["code"])
+					codePtr = &cStr
+				}
+				res := tx.Model(&models.AccountOnboardingSession{}).
+					Where("id = ? AND owner_user_id = ?", id, r.owner).
+					Updates(map[string]any{"code_input": codePtr, "updated_at": now})
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected == 0 {
+					return apiError{404, "", "session not found"}
+				}
+				ok = true
+				return nil
 			case "resend-code":
-				res, err = tx.ExecContext(ctx, "update account_onboarding_sessions set sms_resend_requested_at="+epoch+",updated_at="+epoch+" where id=$1 and owner_user_id=$2 and mode='sms' and status='awaiting_code'", id, r.owner)
-				if err == nil {
-					if n, _ := res.RowsAffected(); n == 0 {
-						return apiError{409, "", "SMS code can only be resent while the session is awaiting a code"}
-					}
+				res := tx.Model(&models.AccountOnboardingSession{}).
+					Where("id = ? AND owner_user_id = ? AND mode = 'sms' AND status = 'awaiting_code'", id, r.owner).
+					Updates(map[string]any{"sms_resend_requested_at": now, "updated_at": now})
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected == 0 {
+					return apiError{409, "", "SMS code can only be resent while the session is awaiting a code"}
 				}
 			case "verification-action":
 				action := verification(r.body)
 				if action == nil {
 					return apiError{400, "", "invalid verification action"}
 				}
-				res, err = tx.ExecContext(ctx, "update account_onboarding_sessions set verification_input=$3,updated_at="+epoch+" where id=$1 and owner_user_id=$2 and status='awaiting_verification'", id, r.owner, string(jsonBytes(action)))
-				if err == nil {
-					if n, _ := res.RowsAffected(); n == 0 {
-						if _, e := read(tx, id); e != nil {
-							return e
-						}
-						return apiError{409, "", "verification action can only be submitted while awaiting verification"}
-					}
+				verInput := string(jsonBytes(action))
+				res := tx.Model(&models.AccountOnboardingSession{}).
+					Where("id = ? AND owner_user_id = ? AND status = 'awaiting_verification'", id, r.owner).
+					Updates(map[string]any{"verification_input": verInput, "updated_at": now})
+				if res.Error != nil {
+					return res.Error
 				}
-			}
-			if err != nil {
-				return err
+				if res.RowsAffected == 0 {
+					if _, e := readOnboardingSession(tx, id, r.owner); e != nil {
+						return e
+					}
+					return apiError{409, "", "verification action can only be submitted while awaiting verification"}
+				}
 			}
 		}
 		var err error
-		dto, err = read(tx, key)
+		dto, err = readOnboardingSession(tx, key, r.owner)
 		return err
 	})
 	if err != nil {
 		return nil, err
+	}
+	if s.browserLogins != nil {
+		if id == "" {
+			s.browserLogins.CancelOwner(r.owner)
+		} else if strings.HasSuffix(r.URL.Path, "/cancel") {
+			if sessionID, perr := strconv.ParseInt(id, 10, 64); perr == nil && sessionID > 0 {
+				s.browserLogins.CancelSession(sessionID)
+			}
+		}
 	}
 	result := object{}
 	if ok {

@@ -7,6 +7,11 @@ func NowEpochExpr() any {
 	return gorm.Expr("extract(epoch from now())::int")
 }
 
+// ClockEpochExpr returns the PostgreSQL expression using clock_timestamp() for monotonic timestamps inside transactions.
+func ClockEpochExpr() any {
+	return gorm.Expr("extract(epoch from clock_timestamp())::int")
+}
+
 type NotificationChannel struct {
 	ID              int    `gorm:"column:id;primaryKey"`
 	Platform        string `gorm:"column:platform"`
@@ -80,6 +85,9 @@ func (PushTarget) TableName() string { return "push_targets" }
 type PushJob struct {
 	ID              int64   `gorm:"column:id;primaryKey"`
 	OwnerUserID     string  `gorm:"column:owner_user_id"`
+	RuleID          *int    `gorm:"column:rule_id"`
+	DestinationID   *int    `gorm:"column:destination_id"`
+	AlertEventID    *int    `gorm:"column:alert_event_id"`
 	Platform        string  `gorm:"column:platform"`
 	ChannelConfigID int     `gorm:"column:channel_config_id"`
 	TargetChat      string  `gorm:"column:target_chat"`
@@ -92,6 +100,7 @@ type PushJob struct {
 	NextRetryAt     *int64  `gorm:"column:next_retry_at"`
 	LastError       *string `gorm:"column:last_error"`
 	SentAt          *int64  `gorm:"column:sent_at"`
+	RecallRepair    []byte  `gorm:"column:recall_repair;type:jsonb"`
 	CreatedAt       int64   `gorm:"column:created_at"`
 	UpdatedAt       int64   `gorm:"column:updated_at"`
 }
@@ -162,27 +171,49 @@ type AIAnalysisJob struct {
 func (AIAnalysisJob) TableName() string { return "ai_analysis_jobs" }
 
 type AISummarySchedule struct {
-	ID          string `gorm:"column:id;primaryKey"`
-	OwnerUserID string `gorm:"column:owner_user_id"`
-	AccountID   string `gorm:"column:account_id"`
-	GroupID     string `gorm:"column:group_id"`
+	ID              string  `gorm:"column:id;primaryKey"`
+	OwnerUserID     string  `gorm:"column:owner_user_id"`
+	AccountID       string  `gorm:"column:account_id"`
+	GroupID         string  `gorm:"column:group_id"`
+	Enabled         int     `gorm:"column:enabled;default:1"`
+	TimeZone        string  `gorm:"column:time_zone"`
+	ScheduledTime   string  `gorm:"column:scheduled_time"`
+	Prompt          *string `gorm:"column:prompt"`
+	NextRunDate     string  `gorm:"column:next_run_date"`
+	PromptProfileID *string `gorm:"column:prompt_profile_id"`
+	CreatedAt       int64   `gorm:"column:created_at"`
+	UpdatedAt       int64   `gorm:"column:updated_at"`
 }
 
 func (AISummarySchedule) TableName() string { return "ai_summary_schedules" }
 
 type AISummaryScheduleRun struct {
-	ID          string `gorm:"column:id;primaryKey"`
-	ScheduleID  string `gorm:"column:schedule_id"`
-	SummaryDate string `gorm:"column:summary_date"`
+	ID            string  `gorm:"column:id;primaryKey"`
+	ScheduleID    string  `gorm:"column:schedule_id"`
+	RunDate       string  `gorm:"column:run_date"`
+	SummaryDate   string  `gorm:"column:summary_date"`
+	Status        string  `gorm:"column:status"`
+	JobID         *string `gorm:"column:job_id"`
+	Attempts      int     `gorm:"column:attempts;default:0"`
+	NextAttemptAt int64   `gorm:"column:next_attempt_at"`
+	Error         *string `gorm:"column:error"`
+	CreatedAt     int64   `gorm:"column:created_at"`
+	UpdatedAt     int64   `gorm:"column:updated_at"`
 }
 
 func (AISummaryScheduleRun) TableName() string { return "ai_summary_schedule_runs" }
 
 type CrawlSession struct {
-	ID          int    `gorm:"column:id;primaryKey"`
-	AccountID   string `gorm:"column:account_id"`
-	GroupID     string `gorm:"column:group_id"`
-	GapFilledAt *int64 `gorm:"column:gap_filled_at"`
+	ID            int    `gorm:"column:id;primaryKey"`
+	AccountID     string `gorm:"column:account_id"`
+	GroupID       string `gorm:"column:group_id"`
+	SessionNewest string `gorm:"column:session_newest"`
+	SessionOldest string `gorm:"column:session_oldest"`
+	GapFilledAt   *int64 `gorm:"column:gap_filled_at"`
+	LastPollAt    *int64 `gorm:"column:last_poll_at"`
+	LastHistoryAt *int64 `gorm:"column:last_history_at"`
+	CreatedAt     int64  `gorm:"column:created_at"`
+	UpdatedAt     int64  `gorm:"column:updated_at"`
 }
 
 func (CrawlSession) TableName() string { return "crawl_sessions" }
@@ -231,6 +262,7 @@ type MonitorRule struct {
 	SourceGroups      string `gorm:"column:source_groups;default:[]"`
 	SourceSenderUIDs  string `gorm:"column:source_sender_uids;default:[]"`
 	SourceSenderNames string `gorm:"column:source_sender_names;default:[]"`
+	IngestSources     string `gorm:"column:ingest_sources;default:[\"realtime\",\"history\"]"`
 	Enabled           int    `gorm:"column:enabled;default:1"`
 	CreatedBy         string `gorm:"column:created_by"`
 	CreatedAt         int64  `gorm:"column:created_at"`
@@ -240,14 +272,16 @@ type MonitorRule struct {
 func (MonitorRule) TableName() string { return "monitor_rules" }
 
 type MonitorRuleDestination struct {
-	ID          int    `gorm:"column:id;primaryKey"`
-	OwnerUserID string `gorm:"column:owner_user_id"`
-	Platform    string `gorm:"column:platform"`
-	RuleID      int    `gorm:"column:rule_id"`
-	TargetID    int    `gorm:"column:target_id"`
-	Template    string `gorm:"column:template"`
-	CreatedAt   int64  `gorm:"column:created_at"`
-	UpdatedAt   int64  `gorm:"column:updated_at"`
+	ID               int    `gorm:"column:id;primaryKey"`
+	OwnerUserID      string `gorm:"column:owner_user_id"`
+	Platform         string `gorm:"column:platform"`
+	RuleID           int    `gorm:"column:rule_id"`
+	TargetID         int    `gorm:"column:target_id"`
+	Template         string `gorm:"column:template"`
+	PushStrategyJSON string `gorm:"column:push_strategy;default:{}"`
+	Enabled          int    `gorm:"column:enabled;default:1"`
+	CreatedAt        int64  `gorm:"column:created_at"`
+	UpdatedAt        int64  `gorm:"column:updated_at"`
 }
 
 func (MonitorRuleDestination) TableName() string { return "monitor_rule_destinations" }
@@ -273,6 +307,7 @@ type WorkerHeartbeat struct {
 	SessionStatus           string `gorm:"column:session_status"`
 	BreakerState            string `gorm:"column:breaker_state"`
 	LastBeatAt              int64  `gorm:"column:last_beat_at"`
+	LastRealtimeAt          *int64 `gorm:"column:last_realtime_at"`
 	LastPollOKAt            *int64 `gorm:"column:last_poll_ok_at"`
 	RequestsLastMin         int    `gorm:"column:requests_last_min"`
 	ExternalRequestsPending int    `gorm:"column:external_requests_pending"`
@@ -283,37 +318,72 @@ type WorkerHeartbeat struct {
 func (WorkerHeartbeat) TableName() string { return "worker_heartbeats" }
 
 type Account struct {
-	AccountID   string  `gorm:"column:account_id;primaryKey"`
-	OwnerUserID string  `gorm:"column:owner_user_id"`
-	Label       *string `gorm:"column:label"`
-	ScreenName  *string `gorm:"column:screen_name"`
-	CookiesJSON *string `gorm:"column:cookies_json"`
-	ConfigID    *string `gorm:"column:config_id"`
-	ArchivedAt  *int64  `gorm:"column:archived_at"`
+	AccountID         string  `gorm:"column:account_id;primaryKey"`
+	OwnerUserID       string  `gorm:"column:owner_user_id"`
+	Label             *string `gorm:"column:label"`
+	ProfileDir        string  `gorm:"column:profile_dir"`
+	UID               *string `gorm:"column:uid"`
+	ScreenName        *string `gorm:"column:screen_name"`
+	AvatarURL         *string `gorm:"column:avatar_url"`
+	Enabled           int     `gorm:"column:enabled;default:1"`
+	RawJSON           []byte  `gorm:"column:raw_json;type:jsonb"`
+	CookiesJSON       *string `gorm:"column:cookies_json"`
+	ConfigID          *string `gorm:"column:config_id"`
+	SessionStatus     string  `gorm:"column:session_status;default:unknown"`
+	SessionCheckedAt  *int64  `gorm:"column:session_checked_at"`
+	ArchivedAt        *int64  `gorm:"column:archived_at"`
+	DisplayOrder      *int    `gorm:"column:display_order"`
+	SessionGeneration int     `gorm:"column:session_generation;default:0"`
+	UpdatedAt         int64   `gorm:"column:updated_at"`
 }
 
 func (Account) TableName() string { return "accounts" }
 
 type Group struct {
-	AccountID    string `gorm:"column:account_id;primaryKey"`
-	GroupID      string `gorm:"column:group_id;primaryKey"`
-	Name         string `gorm:"column:name"`
-	DisplayOrder *int   `gorm:"column:display_order"`
+	AccountID        string  `gorm:"column:account_id;primaryKey"`
+	GroupID          string  `gorm:"column:group_id;primaryKey"`
+	Name             string  `gorm:"column:name"`
+	Tracked          int     `gorm:"column:tracked;default:1"`
+	RawJSON          []byte  `gorm:"column:raw_json;type:jsonb"`
+	DisplayOrder     *int    `gorm:"column:display_order"`
+	QuoteRevision    int64   `gorm:"column:quote_revision;default:0"`
+	LastPollAt       *int64  `gorm:"column:last_poll_at"`
+	WebIMServedAt    *string `gorm:"column:webim_served_at"`
+	WebIMServedRetry bool    `gorm:"column:webim_served_retry;default:false"`
+	UpdatedAt        int64   `gorm:"column:updated_at"`
 }
 
 func (Group) TableName() string { return "groups" }
 
 type User struct {
-	AccountID  string `gorm:"column:account_id;primaryKey"`
-	UID        string `gorm:"column:uid;primaryKey"`
-	ScreenName string `gorm:"column:screen_name"`
+	AccountID  string  `gorm:"column:account_id;primaryKey"`
+	UID        string  `gorm:"column:uid;primaryKey"`
+	ScreenName string  `gorm:"column:screen_name"`
+	ProfileURL *string `gorm:"column:profile_url"`
+	AvatarURL  *string `gorm:"column:avatar_url"`
+	RawJSON    []byte  `gorm:"column:raw_json;type:jsonb"`
+	UpdatedAt  int64   `gorm:"column:updated_at"`
 }
 
 func (User) TableName() string { return "users" }
 
 type UserProfile struct {
-	UID        string  `gorm:"column:uid;primaryKey"`
-	ScreenName *string `gorm:"column:screen_name"`
+	UID            string  `gorm:"column:uid;primaryKey"`
+	ScreenName     *string `gorm:"column:screen_name"`
+	Gender         *string `gorm:"column:gender"`
+	Location       *string `gorm:"column:location"`
+	Description    *string `gorm:"column:description"`
+	ProfileURL     *string `gorm:"column:profile_url"`
+	AvatarURL      *string `gorm:"column:avatar_url"`
+	AvatarHDURL    *string `gorm:"column:avatar_hd_url"`
+	StatusesCount  *int    `gorm:"column:statuses_count"`
+	FriendsCount   *int    `gorm:"column:friends_count"`
+	FollowersCount *int    `gorm:"column:followers_count"`
+	Verified       int     `gorm:"column:verified;default:0"`
+	VerifiedReason *string `gorm:"column:verified_reason"`
+	RawJSON        []byte  `gorm:"column:raw_json;type:jsonb"`
+	ScrapedAt      int64   `gorm:"column:scraped_at"`
+	UpdatedAt      int64   `gorm:"column:updated_at"`
 }
 
 func (UserProfile) TableName() string { return "user_profiles" }
@@ -326,14 +396,21 @@ type Message struct {
 	SenderUID         *string `gorm:"column:sender_uid"`
 	SenderName        *string `gorm:"column:sender_name"`
 	Content           *string `gorm:"column:content"`
-	MessageKind       string  `gorm:"column:message_kind"`
-	Source            string  `gorm:"column:source"`
-	AlertEligible     int     `gorm:"column:alert_eligible"`
-	IsSystem          int     `gorm:"column:is_system"`
-	IsRecalled        int     `gorm:"column:is_recalled"`
-	IsDeleted         int     `gorm:"column:is_deleted"`
-	Quote             []byte  `gorm:"column:quote"`
-	EmbeddingRevision int64   `gorm:"column:embedding_revision"`
+	MessageType       *int    `gorm:"column:message_type"`
+	SubType           *int    `gorm:"column:sub_type"`
+	MediaType         *int    `gorm:"column:media_type"`
+	RecallStatus      *int    `gorm:"column:recall_status"`
+	MessageKind       string  `gorm:"column:message_kind;default:user_message"`
+	RawJSON           []byte  `gorm:"column:raw_json;type:jsonb"`
+	Source            string  `gorm:"column:source;default:unknown"`
+	AlertEligible     int     `gorm:"column:alert_eligible;default:0"`
+	RecallPlaceholder int     `gorm:"column:recall_placeholder;default:0"`
+	IsSystem          int     `gorm:"column:is_system;default:0"`
+	IsRecalled        int     `gorm:"column:is_recalled;default:0"`
+	IsDeleted         int     `gorm:"column:is_deleted;default:0"`
+	DeletedAt         *int64  `gorm:"column:deleted_at"`
+	Quote             []byte  `gorm:"column:quote;type:jsonb"`
+	EmbeddingRevision int64   `gorm:"column:embedding_revision;default:0"`
 	InsertedAt        int64   `gorm:"column:inserted_at"`
 	UpdatedAt         int64   `gorm:"column:updated_at"`
 }
@@ -459,6 +536,8 @@ type AIPromptProfile struct {
 	PromptOverlay string `gorm:"column:prompt_overlay"`
 	Version       int    `gorm:"column:version"`
 	IsDefault     int    `gorm:"column:is_default"`
+	CreatedAt     int64  `gorm:"column:created_at"`
+	UpdatedAt     int64  `gorm:"column:updated_at"`
 }
 
 func (AIPromptProfile) TableName() string { return "ai_prompt_profiles" }

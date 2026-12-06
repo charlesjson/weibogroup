@@ -1,32 +1,125 @@
 package viewer
 
 import (
-	"database/sql"
-	"errors"
+	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"weibogroup/internal/models"
 )
 
 func (s *Server) manageUsers(r *request) (any, error) {
 	ctx := r.Context()
-	var admin bool
-	if err := s.db.QueryRowContext(ctx, "select exists(select 1 from app_users where id=$1 and role='admin' and status='active')", r.owner).Scan(&admin); err != nil {
+	db := s.gdb(ctx)
+	var adminCount int64
+	if err := db.Model(&models.AppUser{}).Where("id = ? AND role = 'admin' AND status = 'active'", r.owner).Count(&adminCount).Error; err != nil {
 		return nil, err
 	}
-	if !admin {
+	if adminCount == 0 {
 		return nil, apiError{403, "ADMINISTRATOR_REQUIRED", "Administrator role is required"}
 	}
 	if r.routeMethod == "GET" {
 		if strings.HasSuffix(r.URL.Path, "security-audit") {
-			events, err := s.rows(ctx, `select e.id,e.actor_user_id "actorUserId",e.target_user_id "targetUserId",a.username "actorUsername",t.username "targetUsername",e.action,e.outcome,e.ip_address "ipAddress",e.user_agent "userAgent",e.detail_json "detailJson",e.created_at "createdAt" from security_audit_events e left join app_users a on a.id=e.actor_user_id left join app_users t on t.id=e.target_user_id order by e.created_at desc,e.id desc limit $1`, r.num("limit", 200))
-			return object{"events": events}, err
+			type eventRow struct {
+				ID             int64   `gorm:"column:id"`
+				ActorUserID    *string `gorm:"column:actor_user_id"`
+				TargetUserID   *string `gorm:"column:target_user_id"`
+				ActorUsername  *string `gorm:"column:actor_username"`
+				TargetUsername *string `gorm:"column:target_username"`
+				Action         string  `gorm:"column:action"`
+				Outcome        string  `gorm:"column:outcome"`
+				IPAddress      *string `gorm:"column:ip_address"`
+				UserAgent      *string `gorm:"column:user_agent"`
+				DetailJSON     []byte  `gorm:"column:detail_json"`
+				CreatedAt      int64   `gorm:"column:created_at"`
+			}
+			var rows []eventRow
+			err := db.Table("security_audit_events AS e").
+				Joins("LEFT JOIN app_users AS a ON a.id = e.actor_user_id").
+				Joins("LEFT JOIN app_users AS t ON t.id = e.target_user_id").
+				Select("e.id, e.actor_user_id, e.target_user_id, a.username AS actor_username, t.username AS target_username, e.action, e.outcome, e.ip_address, e.user_agent, e.detail_json, e.created_at").
+				Order("e.created_at DESC, e.id DESC").
+				Limit(r.num("limit", 200)).
+				Scan(&rows).Error
+			if err != nil {
+				return nil, err
+			}
+			events := make([]object, 0, len(rows))
+			for _, e := range rows {
+				detail := json.RawMessage("{}")
+				if len(e.DetailJSON) > 0 {
+					detail = json.RawMessage(e.DetailJSON)
+				}
+				events = append(events, object{
+					"id":             e.ID,
+					"actorUserId":    e.ActorUserID,
+					"targetUserId":   e.TargetUserID,
+					"actorUsername":  e.ActorUsername,
+					"targetUsername": e.TargetUsername,
+					"action":         e.Action,
+					"outcome":        e.Outcome,
+					"ipAddress":      e.IPAddress,
+					"userAgent":      e.UserAgent,
+					"detailJson":     detail,
+					"createdAt":      e.CreatedAt,
+				})
+			}
+			return object{"events": events}, nil
 		}
-		users, err := s.rows(ctx, `select `+userFields+`,(select count(*) from accounts where owner_user_id=u.id) "accountCount",(select count(*) from api_tokens where owner_user_id=u.id) "apiTokenCount",(select count(*) from monitor_rules where owner_user_id=u.id) "ruleCount",(select count(*) from user_sessions where user_id=u.id and revoked_at is null and expires_at>floor(extract(epoch from now()))) "activeSessionCount" from app_users u order by created_at,id`)
-		return object{"users": users}, err
+		now := time.Now().Unix()
+		type userRow struct {
+			ID                 string `gorm:"column:id"`
+			Username           string `gorm:"column:username"`
+			Role               string `gorm:"column:role"`
+			Status             string `gorm:"column:status"`
+			LastLoginAt        *int64 `gorm:"column:last_login_at"`
+			CreatedAt          int64  `gorm:"column:created_at"`
+			UpdatedAt          int64  `gorm:"column:updated_at"`
+			AccountCount       int64  `gorm:"column:account_count"`
+			APITokenCount      int64  `gorm:"column:api_token_count"`
+			RuleCount          int64  `gorm:"column:rule_count"`
+			ActiveSessionCount int64  `gorm:"column:active_session_count"`
+		}
+		var rows []userRow
+		err := db.Table("app_users AS u").
+			Select(`u.id, u.username, u.role, u.status, u.last_login_at, u.created_at, u.updated_at,
+				(SELECT COUNT(*) FROM accounts WHERE owner_user_id = u.id) AS account_count,
+				(SELECT COUNT(*) FROM api_tokens WHERE owner_user_id = u.id) AS api_token_count,
+				(SELECT COUNT(*) FROM monitor_rules WHERE owner_user_id = u.id) AS rule_count,
+				(SELECT COUNT(*) FROM user_sessions WHERE user_id = u.id AND revoked_at IS NULL AND expires_at > ?) AS active_session_count`, now).
+			Order("u.created_at, u.id").
+			Scan(&rows).Error
+		if err != nil {
+			return nil, err
+		}
+		users := make([]object, 0, len(rows))
+		for _, u := range rows {
+			users = append(users, object{
+				"id":                 u.ID,
+				"username":           u.Username,
+				"role":               u.Role,
+				"status":             u.Status,
+				"lastLoginAt":        u.LastLoginAt,
+				"createdAt":          u.CreatedAt,
+				"updatedAt":          u.UpdatedAt,
+				"accountCount":       u.AccountCount,
+				"apiTokenCount":      u.APITokenCount,
+				"ruleCount":          u.RuleCount,
+				"activeSessionCount": u.ActiveSessionCount,
+			})
+		}
+		return object{"users": users}, nil
+	}
+	if r.Pattern == "POST /api/admin/application-users/batch-delete" {
+		return s.batchDeleteManagedUsers(r)
 	}
 	id := r.PathValue("userId")
 	create := id == ""
+	del := r.routeMethod == "DELETE"
 	reset := r.Pattern == "POST /api/admin/application-users/{userId}/reset-password"
 	revoke := r.Pattern == "POST /api/admin/application-users/{userId}/revoke-sessions"
 	if id == r.owner {
@@ -54,52 +147,97 @@ func (s *Server) manageUsers(r *request) (any, error) {
 	var result any
 	var action string
 	detail := object{}
-	err := transaction(ctx, s.db, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "select pg_advisory_xact_lock(20260731)"); err != nil {
+	err := s.txGorm(ctx, func(tx *gorm.DB) error {
+		if err := advisoryXactLockID(tx, 20260731); err != nil {
 			return err
 		}
-		var role string
-		err := tx.QueryRowContext(ctx, "select role from app_users where id=$1 and status='active' for update", r.owner).Scan(&role)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && role != "admin" {
+		var actor models.AppUser
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("role").
+			Where("id = ? AND status = 'active'", r.owner).
+			Take(&actor).Error
+		if isNotFound(err) || (err == nil && actor.Role != "admin") {
 			return apiError{403, "ADMINISTRATOR_REQUIRED", "Active administrator role is required"}
 		}
 		if err != nil {
 			return err
 		}
+		now := time.Now().Unix()
 		if create {
 			id = uuid.NewString()
-			role = txt(r.body["role"])
+			role := txt(r.body["role"])
 			if role == "" {
 				role = "user"
 			}
-			_, err = tx.ExecContext(ctx, "insert into app_users(id,username,password_hash,role,status,created_at,updated_at) values($1,$2,$3,$4,'active',"+epoch+","+epoch+")", id, name, hash, role)
+			err = tx.Create(&models.AppUser{
+				ID:           id,
+				Username:     txt(name),
+				PasswordHash: &hash,
+				Role:         role,
+				Status:       "active",
+				CreatedAt:    now,
+				UpdatedAt:    now,
+			}).Error
 			action = "user.create"
 			detail = object{"username": name, "role": role}
 		} else {
-			var oldRole, status string
-			err = tx.QueryRowContext(ctx, "select role,status from app_users where id=$1 for update", id).Scan(&oldRole, &status)
-			if errors.Is(err, sql.ErrNoRows) {
+			var target models.AppUser
+			err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Select("username, role, status").
+				Where("id = ?", id).
+				Take(&target).Error
+			if isNotFound(err) {
 				return apiError{404, "APPLICATION_USER_NOT_FOUND", "Application user not found"}
 			}
 			if err != nil {
 				return err
 			}
-			if reset {
-				_, err = tx.ExecContext(ctx, "update app_users set password_hash=$2,updated_at="+epoch+" where id=$1", id, hash)
+			if del {
+				if target.Role == "admin" && target.Status == "active" {
+					var others int64
+					if err := tx.Model(&models.AppUser{}).
+						Where("role = 'admin' AND status = 'active' AND id <> ?", id).
+						Count(&others).Error; err != nil {
+						return err
+					}
+					if others == 0 {
+						return apiError{409, "LAST_ADMINISTRATOR_REQUIRED", "At least one active administrator must remain"}
+					}
+				}
+				if err := deleteManagedUserResources(tx, id); err != nil {
+					return err
+				}
+				action = "user.delete"
+				detail = object{"deletedUserId": id, "username": target.Username, "role": target.Role}
+			} else if reset {
+				err = tx.Model(&models.AppUser{}).Where("id = ?", id).
+					Updates(map[string]any{"password_hash": hash, "updated_at": now}).Error
 				action = "user.password.reset"
 			} else if revoke {
 				action = "user.sessions.revoke"
 			} else {
-				if oldRole == "admin" && status == "active" && (r.body["role"] == "user" || r.body["status"] == "disabled") {
-					var others bool
-					if err := tx.QueryRowContext(ctx, "select exists(select 1 from app_users where role='admin' and status='active' and id<>$1)", id).Scan(&others); err != nil {
+				if target.Role == "admin" && target.Status == "active" && (r.body["role"] == "user" || r.body["status"] == "disabled") {
+					var others int64
+					if err := tx.Model(&models.AppUser{}).
+						Where("role = 'admin' AND status = 'active' AND id <> ?", id).
+						Count(&others).Error; err != nil {
 						return err
 					}
-					if !others {
+					if others == 0 {
 						return apiError{409, "LAST_ADMINISTRATOR_REQUIRED", "At least one active administrator must remain"}
 					}
 				}
-				_, err = tx.ExecContext(ctx, "update app_users set username=coalesce($2,username),role=coalesce($3,role),status=coalesce($4,status),updated_at="+epoch+" where id=$1", id, name, r.body["role"], r.body["status"])
+				updates := map[string]any{"updated_at": now}
+				if hasName {
+					updates["username"] = txt(name)
+				}
+				if r.body["role"] != nil {
+					updates["role"] = r.body["role"]
+				}
+				if r.body["status"] != nil {
+					updates["status"] = r.body["status"]
+				}
+				err = tx.Model(&models.AppUser{}).Where("id = ?", id).Updates(updates).Error
 				detail = r.body
 				action = "user.update"
 			}
@@ -110,18 +248,24 @@ func (s *Server) manageUsers(r *request) (any, error) {
 		if err != nil {
 			return err
 		}
-		if reset || revoke || r.body["status"] == "disabled" {
-			if _, err := tx.ExecContext(ctx, "update user_sessions set revoked_at="+epoch+" where user_id=$1 and revoked_at is null", id); err != nil {
+		if !del && (reset || revoke || r.body["status"] == "disabled") {
+			if err := tx.Model(&models.UserSession{}).
+				Where("user_id = ? AND revoked_at IS NULL", id).
+				Update("revoked_at", now).Error; err != nil {
 				return err
 			}
 		}
-		result = object{"ok": true}
-		if !reset && !revoke {
-			u, err := row(ctx, tx, "select "+userFields+" from app_users where id=$1", id)
-			if err != nil {
-				return err
+		if del {
+			result = object{"ok": true, "deletedUserId": id}
+		} else {
+			result = object{"ok": true}
+			if !reset && !revoke {
+				var u models.AppUser
+				if err := tx.Where("id = ?", id).Take(&u).Error; err != nil {
+					return err
+				}
+				result = object{"user": userObject(u)}
 			}
-			result = object{"user": u}
 		}
 		return nil
 	})
@@ -131,6 +275,179 @@ func (s *Server) manageUsers(r *request) (any, error) {
 	if create {
 		r.status = 201
 	}
-	s.event(r, r.owner, id, action, "success", detail)
+	targetAuditID := id
+	if del {
+		targetAuditID = ""
+	}
+	s.event(r, r.owner, targetAuditID, action, "success", detail)
 	return result, nil
+}
+
+func (s *Server) batchDeleteManagedUsers(r *request) (any, error) {
+	rawIDs, ok := r.body["userIds"].([]any)
+	if !ok {
+		return nil, apiError{400, "INVALID_USER_IDS", "userIds must be a non-empty list"}
+	}
+	seen := make(map[string]bool, len(rawIDs))
+	ids := make([]string, 0, len(rawIDs))
+	for _, entry := range rawIDs {
+		id := strings.TrimSpace(txt(entry))
+		if id == "" || seen[id] {
+			continue
+		}
+		if id == r.owner {
+			return nil, apiError{409, "SELF_MANAGEMENT_FORBIDDEN", "Use the normal account controls instead of mutating the current administrator here"}
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 || len(ids) > 100 {
+		return nil, apiError{400, "INVALID_USER_IDS", "Select between 1 and 100 users to delete"}
+	}
+
+	var deletedIDs []string
+	var deletedNames []string
+	err := s.txGorm(r.Context(), func(tx *gorm.DB) error {
+		if err := advisoryXactLockID(tx, 20260731); err != nil {
+			return err
+		}
+		var actor models.AppUser
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("role").
+			Where("id = ? AND status = 'active'", r.owner).
+			Take(&actor).Error
+		if isNotFound(err) || (err == nil && actor.Role != "admin") {
+			return apiError{403, "ADMINISTRATOR_REQUIRED", "Active administrator role is required"}
+		}
+		if err != nil {
+			return err
+		}
+
+		var targets []models.AppUser
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id, username, role, status").
+			Where("id IN ?", ids).
+			Find(&targets).Error; err != nil {
+			return err
+		}
+		if len(targets) == 0 {
+			return apiError{404, "APPLICATION_USER_NOT_FOUND", "Application user not found"}
+		}
+
+		deletingActiveAdmin := false
+		foundIDs := make([]string, 0, len(targets))
+		for _, target := range targets {
+			foundIDs = append(foundIDs, target.ID)
+			if target.Role == "admin" && target.Status == "active" {
+				deletingActiveAdmin = true
+			}
+		}
+		if deletingActiveAdmin {
+			var others int64
+			if err := tx.Model(&models.AppUser{}).
+				Where("role = 'admin' AND status = 'active' AND id NOT IN ?", foundIDs).
+				Count(&others).Error; err != nil {
+				return err
+			}
+			if others == 0 {
+				return apiError{409, "LAST_ADMINISTRATOR_REQUIRED", "At least one active administrator must remain"}
+			}
+		}
+
+		for _, target := range targets {
+			if err := deleteManagedUserResources(tx, target.ID); err != nil {
+				return err
+			}
+			deletedIDs = append(deletedIDs, target.ID)
+			deletedNames = append(deletedNames, target.Username)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	s.event(r, r.owner, "", "user.batch_delete", "success", object{
+		"deletedUserIds": deletedIDs,
+		"usernames":      deletedNames,
+		"deletedCount":   len(deletedIDs),
+	})
+	return object{
+		"ok":             true,
+		"deletedUserIds": deletedIDs,
+		"deletedCount":   len(deletedIDs),
+	}, nil
+}
+
+// deleteManagedUserResources deletes a user and all owned records in FK-safe order.
+func deleteManagedUserResources(tx *gorm.DB, userID string) error {
+	var ownedAccounts []struct {
+		AccountID string  `gorm:"column:account_id"`
+		ConfigID  *string `gorm:"column:config_id"`
+	}
+	if err := tx.Model(&models.Account{}).
+		Select("account_id, config_id").
+		Where("owner_user_id = ?", userID).
+		Find(&ownedAccounts).Error; err != nil {
+		return err
+	}
+	accountIDs := make([]string, 0, len(ownedAccounts))
+	leaseKeys := make([]string, 0, len(ownedAccounts)*2)
+	for _, acc := range ownedAccounts {
+		accountIDs = append(accountIDs, acc.AccountID)
+		leaseKeys = append(leaseKeys, acc.AccountID)
+		if acc.ConfigID != nil && *acc.ConfigID != "" {
+			leaseKeys = append(leaseKeys, *acc.ConfigID)
+		}
+	}
+
+	ownerScopedModels := []any{
+		&models.PushJob{},
+		&models.WhitelistGrant{},
+		&models.MonitorRuleDestination{},
+		&models.MonitorRule{},
+		&models.PushTarget{},
+		&models.NotificationChannel{},
+		&models.TelegramBot{},
+		&models.DiscordConfig{},
+		&models.AIJobPublication{},
+		&models.AIAnalysisJob{},
+		&models.AISummarySchedule{},
+		&models.AIPromptProfile{},
+		&models.TelegramAIScope{},
+		&models.APIToken{},
+		&models.AuthCode{},
+		&models.ActivityLog{},
+		&models.AccountOnboardingSession{},
+		&models.ViewerAccountPurge{},
+		&models.ViewerSendReceipt{},
+	}
+	for _, m := range ownerScopedModels {
+		if err := tx.Where("owner_user_id = ?", userID).Delete(m).Error; err != nil {
+			return err
+		}
+	}
+
+	if len(accountIDs) > 0 {
+		if err := tx.Where("account_id IN ?", accountIDs).Delete(&models.DirectMessage{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("account_id IN ?", accountIDs).Delete(&models.DirectMessageThread{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("account_id IN ?", leaseKeys).Delete(&models.AccountLease{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("worker_key IN ?", leaseKeys).Delete(&models.WorkerHeartbeat{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("owner_user_id = ?", userID).Delete(&models.Account{}).Error; err != nil {
+			return err
+		}
+	}
+
+	if err := tx.Where("user_id = ?", userID).Delete(&models.UserSession{}).Error; err != nil {
+		return err
+	}
+	return tx.Where("id = ?", userID).Delete(&models.AppUser{}).Error
 }

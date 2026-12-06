@@ -14,7 +14,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"github.com/lib/pq"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"weibogroup/internal/jsvalue"
 	"weibogroup/internal/models"
@@ -57,11 +58,7 @@ func (s *Server) registerAI() {
 }
 
 func isUniqueViolation(err error) bool {
-	var pqErr *pq.Error
-	if errors.As(err, &pqErr) && pqErr.Code == "23505" {
-		return true
-	}
-	return strings.Contains(strings.ToLower(err.Error()), "duplicate")
+	return models.IsUniqueViolation(err, "") || (err != nil && strings.Contains(strings.ToLower(err.Error()), "duplicate"))
 }
 
 func formatNullableText(ns sql.NullString) any {
@@ -79,54 +76,40 @@ func formatNullableInt(ni sql.NullInt64) any {
 }
 
 type aiJobRow struct {
-	ID                    string
-	AccountID             string
-	GroupID               string
-	FromDate              string
-	ToDate                string
-	Kind                  string
-	Status                string
-	Question              sql.NullString
-	MessageCount          int64
-	SampledMessageCount   int64
-	ProcessedChunks       int64
-	TotalChunks           int64
-	UsedMessageCount      int64
-	Truncated             bool
-	Model                 sql.NullString
-	Content               sql.NullString
-	ErrorCode             sql.NullString
-	Error                 sql.NullString
-	PromptTemplateID      string
-	PromptTemplateVersion int64
-	PromptProfileID       sql.NullString
-	PromptProfileVersion  sql.NullInt64
-	PromptProfileName     sql.NullString
-	CreatedAt             int64
-	StartedAt             sql.NullInt64
-	FinishedAt            sql.NullInt64
-	ThroughMessageID      sql.NullString
+	ID                    string         `gorm:"column:id"`
+	AccountID             string         `gorm:"column:account_id"`
+	GroupID               string         `gorm:"column:group_id"`
+	FromDate              string         `gorm:"column:from_date"`
+	ToDate                string         `gorm:"column:to_date"`
+	Kind                  string         `gorm:"column:kind"`
+	Status                string         `gorm:"column:status"`
+	Question              sql.NullString `gorm:"column:question"`
+	MessageCount          int64          `gorm:"column:message_count"`
+	SampledMessageCount   int64          `gorm:"column:sampled_message_count"`
+	ProcessedChunks       int64          `gorm:"column:processed_chunks"`
+	TotalChunks           int64          `gorm:"column:total_chunks"`
+	UsedMessageCount      int64          `gorm:"column:used_message_count"`
+	Truncated             bool           `gorm:"column:truncated"`
+	Model                 sql.NullString `gorm:"column:model"`
+	Content               sql.NullString `gorm:"column:content"`
+	ErrorCode             sql.NullString `gorm:"column:error_code"`
+	Error                 sql.NullString `gorm:"column:error"`
+	PromptTemplateID      string         `gorm:"column:prompt_template_id"`
+	PromptTemplateVersion int64          `gorm:"column:prompt_template_version"`
+	PromptProfileID       sql.NullString `gorm:"column:prompt_profile_id"`
+	PromptProfileVersion  sql.NullInt64  `gorm:"column:prompt_profile_version"`
+	PromptProfileName     sql.NullString `gorm:"column:prompt_profile_name"`
+	CreatedAt             int64          `gorm:"column:created_at"`
+	StartedAt             sql.NullInt64  `gorm:"column:started_at"`
+	FinishedAt            sql.NullInt64  `gorm:"column:finished_at"`
+	ThroughMessageID      sql.NullString `gorm:"column:through_message_id"`
 }
 
 const aiJobSelectColumns = `id, account_id, group_id, from_date, to_date, kind, status, question,
 	message_count, sampled_message_count, processed_chunks, total_chunks, used_message_count,
-	truncated, model, content, error_code, error, prompt_template_id, prompt_template_version,
+	truncated = 1 AS truncated, model, content, error_code, error, prompt_template_id, prompt_template_version,
 	prompt_profile_id, prompt_profile_version, prompt_profile_name, created_at, started_at, finished_at,
-	unread_snapshot->'ids'->>-1`
-
-func scanAIJobRow(row interface{ Scan(...any) error }) (aiJobRow, error) {
-	var j aiJobRow
-	var truncInt int
-	err := row.Scan(
-		&j.ID, &j.AccountID, &j.GroupID, &j.FromDate, &j.ToDate, &j.Kind, &j.Status, &j.Question,
-		&j.MessageCount, &j.SampledMessageCount, &j.ProcessedChunks, &j.TotalChunks, &j.UsedMessageCount,
-		&truncInt, &j.Model, &j.Content, &j.ErrorCode, &j.Error, &j.PromptTemplateID, &j.PromptTemplateVersion,
-		&j.PromptProfileID, &j.PromptProfileVersion, &j.PromptProfileName, &j.CreatedAt, &j.StartedAt, &j.FinishedAt,
-		&j.ThroughMessageID,
-	)
-	j.Truncated = truncInt == 1
-	return j, err
-}
+	unread_snapshot->'ids'->>-1 AS through_message_id`
 
 func publicAIAnalysisJob(j aiJobRow, reused *bool) object {
 	out := object{
@@ -192,8 +175,12 @@ func publicAdminAIAnalysisJob(j aiJobRow) object {
 }
 
 func (s *Server) getAIJobForOwner(ctx context.Context, id, owner string) (aiJobRow, bool, error) {
-	j, err := scanAIJobRow(s.db.QueryRowContext(ctx, `select `+aiJobSelectColumns+` from ai_analysis_jobs where id=$1 and owner_user_id=$2`, id, owner))
-	if errors.Is(err, sql.ErrNoRows) {
+	var j aiJobRow
+	err := s.gdb(ctx).Model(&models.AIAnalysisJob{}).
+		Where("id = ? AND owner_user_id = ?", id, owner).
+		Select(aiJobSelectColumns).
+		Take(&j).Error
+	if isNotFound(err) {
 		return aiJobRow{}, false, nil
 	}
 	if err != nil {
@@ -211,37 +198,33 @@ func (s *Server) aiContext(r *request) (any, error) {
 	}
 	accountID := txt(r.body["accountId"])
 	groupID := txt(r.body["groupId"])
+	db := s.gdb(r.Context())
 	var groupName string
-	err = s.db.QueryRowContext(r.Context(),
-		`select g.name from groups g join accounts a on a.account_id=g.account_id where g.account_id=$1 and g.group_id=$2 and a.owner_user_id=$3`,
-		accountID, groupID, r.owner,
-	).Scan(&groupName)
-	if errors.Is(err, sql.ErrNoRows) {
+	err = db.Table("groups AS g").
+		Joins("JOIN accounts AS a ON a.account_id = g.account_id").
+		Where("g.account_id = ? AND g.group_id = ? AND a.owner_user_id = ?", accountID, groupID, r.owner).
+		Select("g.name").
+		Take(&groupName).Error
+	if isNotFound(err) {
 		return nil, apiError{404, "GROUP_NOT_FOUND", "The requested group was not found"}
 	}
 	if err != nil {
 		return nil, err
 	}
 
-	var totalCount int
-	if err := s.db.QueryRowContext(r.Context(),
-		`select count(*)::int from messages m join accounts a on a.account_id=m.account_id
-		 where a.owner_user_id=$1 and m.account_id=$2 and m.group_id=$3 and m.is_deleted=0 and m.message_time>=$4 and m.message_time<=$5`,
-		r.owner, accountID, groupID, *fromTs, *toTs,
-	).Scan(&totalCount); err != nil {
+	var totalCount int64
+	if err := db.Table("messages AS m").
+		Joins("JOIN accounts AS a ON a.account_id = m.account_id").
+		Where("a.owner_user_id = ? AND m.account_id = ? AND m.group_id = ? AND m.is_deleted = 0 AND m.message_time >= ? AND m.message_time <= ?", r.owner, accountID, groupID, *fromTs, *toTs).
+		Count(&totalCount).Error; err != nil {
 		return nil, err
 	}
 
 	var openGapCount int
-	if err := s.db.QueryRowContext(r.Context(), `
-		select count(*)::int from (
-			select s.gap_filled_at, row_number() over (partition by s.account_id, s.group_id order by s.id asc) as rn
-			from crawl_sessions s
-			join accounts a on a.account_id = s.account_id
-			where s.account_id = $1 and s.group_id = $2 and a.owner_user_id = $3
-			  and s.session_newest <> '0' and s.session_oldest <> '0'
-		) t where rn > 1 and gap_filled_at is null
-	`, accountID, groupID, r.owner).Scan(&openGapCount); err != nil {
+	if err := db.Table("(SELECT s.gap_filled_at, row_number() OVER (PARTITION BY s.account_id, s.group_id ORDER BY s.id ASC) AS rn FROM crawl_sessions s JOIN accounts a ON a.account_id = s.account_id WHERE s.account_id = ? AND s.group_id = ? AND a.owner_user_id = ? AND s.session_newest <> '0' AND s.session_oldest <> '0') AS t", accountID, groupID, r.owner).
+		Where("rn > 1 AND gap_filled_at IS NULL").
+		Select("COUNT(*)::int").
+		Scan(&openGapCount).Error; err != nil {
 		return nil, err
 	}
 
@@ -249,7 +232,7 @@ func (s *Server) aiContext(r *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	sampled := min(totalCount, s.cfg.LLM.MaxMessages)
+	sampled := min(int(totalCount), s.cfg.LLM.MaxMessages)
 	return object{
 		"enabled":             llmCfg.Enabled,
 		"provider":            llmCfg.Provider,
@@ -261,7 +244,7 @@ func (s *Server) aiContext(r *request) (any, error) {
 		"to":                  toStr,
 		"messageCount":        totalCount,
 		"sampledMessageCount": sampled,
-		"truncated":           totalCount > sampled,
+		"truncated":           int(totalCount) > sampled,
 		"openGapCount":        openGapCount,
 	}, nil
 }
@@ -344,64 +327,61 @@ func (s *Server) listAdminAIJobs(r *request) (any, error) {
 	if offset < 0 {
 		offset = 0
 	}
-	args := bindings{r.owner}
-	where := "owner_user_id=$1"
+	q := s.gdb(r.Context()).Model(&models.AIAnalysisJob{}).Where("owner_user_id = ?", r.owner)
 	if k := r.q.Get("kind"); k != "" {
-		where += " and kind=" + args.add(k)
+		q = q.Where("kind = ?", k)
 	}
 	if st := r.q.Get("status"); st != "" {
-		where += " and status=" + args.add(st)
+		q = q.Where("status = ?", st)
 	}
-	var total int
-	if err := s.db.QueryRowContext(r.Context(), "select count(*)::int from ai_analysis_jobs where "+where, args...).Scan(&total); err != nil {
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
 		return nil, err
 	}
-	listArgs := append(bindings{}, args...)
-	limParam := listArgs.add(limit)
-	offParam := listArgs.add(offset)
-	query := `select id, account_id, group_id, from_date, to_date, kind, status, question,
+	var rows []aiJobRow
+	if err := q.Select(`id, account_id, group_id, from_date, to_date, kind, status, question,
 		message_count, sampled_message_count, processed_chunks, total_chunks, used_message_count,
-		truncated, model, left(content, 160), error_code, error, prompt_template_id, prompt_template_version,
+		truncated = 1 AS truncated, model, left(content, 160) AS content, error_code, error, prompt_template_id, prompt_template_version,
 		prompt_profile_id, prompt_profile_version, prompt_profile_name, created_at, started_at, finished_at,
-		NULL::text
-		from ai_analysis_jobs where ` + where + ` order by created_at desc, id desc limit ` + limParam + ` offset ` + offParam
-	rs, err := s.db.QueryContext(r.Context(), query, listArgs...)
-	if err != nil {
+		NULL::text AS through_message_id`).
+		Order("created_at DESC, id DESC").
+		Limit(limit).
+		Offset(offset).
+		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
-	defer rs.Close()
-	jobs := []object{}
-	for rs.Next() {
-		j, err := scanAIJobRow(rs)
-		if err != nil {
-			return nil, err
-		}
+	jobs := make([]object, 0, len(rows))
+	for _, j := range rows {
 		jobs = append(jobs, publicAdminAIAnalysisJob(j))
 	}
-	if err := rs.Err(); err != nil {
-		return nil, err
-	}
-	return object{"total": total, "jobs": jobs}, nil
+	return object{"total": int(total), "jobs": jobs}, nil
 }
 
-func scanPromptProfile(row interface{ Scan(...any) error }) (object, error) {
-	var id, owner, name, overlay string
-	var version, isDef int
-	var createdAt, updatedAt int64
-	if err := row.Scan(&id, &owner, &name, &overlay, &version, &isDef, &createdAt, &updatedAt); err != nil {
-		return nil, err
-	}
-	return object{
-		"id":            id,
-		"ownerUserId":   owner,
-		"name":          name,
-		"promptOverlay": overlay,
-		"version":       version,
-		"isDefault":     isDef == 1,
-		"createdAt":     createdAt,
-		"updatedAt":     updatedAt,
-	}, nil
+type aiPromptProfileRow struct {
+	ID            string `gorm:"column:id"`
+	OwnerUserID   string `gorm:"column:owner_user_id"`
+	Name          string `gorm:"column:name"`
+	PromptOverlay string `gorm:"column:prompt_overlay"`
+	Version       int    `gorm:"column:version"`
+	IsDefault     bool   `gorm:"column:is_default"`
+	CreatedAt     int64  `gorm:"column:created_at"`
+	UpdatedAt     int64  `gorm:"column:updated_at"`
 }
+
+func publicPromptProfile(p aiPromptProfileRow) object {
+	return object{
+		"id":            p.ID,
+		"ownerUserId":   p.OwnerUserID,
+		"name":          p.Name,
+		"promptOverlay": p.PromptOverlay,
+		"version":       p.Version,
+		"isDefault":     p.IsDefault,
+		"createdAt":     p.CreatedAt,
+		"updatedAt":     p.UpdatedAt,
+	}
+}
+
+const aiPromptProfileSelectCols = `id, owner_user_id, name, prompt_overlay, version, is_default = 1 AS is_default, created_at, updated_at`
 
 func normalizePromptProfileInput(name, overlay string) (string, string, error) {
 	n := jsvalue.Trim(name)
@@ -416,23 +396,19 @@ func normalizePromptProfileInput(name, overlay string) (string, string, error) {
 }
 
 func (s *Server) listAIPromptProfiles(r *request) (any, error) {
-	rs, err := s.db.QueryContext(r.Context(),
-		`select id, owner_user_id, name, prompt_overlay, version, is_default, created_at, updated_at from ai_prompt_profiles where owner_user_id=$1 order by name asc`,
-		r.owner,
-	)
-	if err != nil {
+	var rows []aiPromptProfileRow
+	if err := s.gdb(r.Context()).Model(&models.AIPromptProfile{}).
+		Where("owner_user_id = ?", r.owner).
+		Select(aiPromptProfileSelectCols).
+		Order("name ASC").
+		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
-	defer rs.Close()
-	profiles := []object{}
-	for rs.Next() {
-		p, err := scanPromptProfile(rs)
-		if err != nil {
-			return nil, err
-		}
-		profiles = append(profiles, p)
+	profiles := make([]object, 0, len(rows))
+	for _, p := range rows {
+		profiles = append(profiles, publicPromptProfile(p))
 	}
-	return object{"profiles": profiles}, rs.Err()
+	return object{"profiles": profiles}, nil
 }
 
 func (s *Server) createAIPromptProfile(r *request) (any, error) {
@@ -441,37 +417,48 @@ func (s *Server) createAIPromptProfile(r *request) (any, error) {
 		return nil, apiError{400, "INVALID_AI_PROMPT_PROFILE", err.Error()}
 	}
 	isDefault, _ := r.body["isDefault"].(bool)
-	tx, err := s.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	now := time.Now().Unix()
-	if isDefault {
-		if _, err := tx.ExecContext(r.Context(), `update ai_prompt_profiles set is_default=0, updated_at=$1 where owner_user_id=$2`, now, r.owner); err != nil {
-			return nil, err
+	var created object
+	err = s.txGorm(r.Context(), func(tx *gorm.DB) error {
+		now := time.Now().Unix()
+		if isDefault {
+			if err := tx.Model(&models.AIPromptProfile{}).Where("owner_user_id = ?", r.owner).Updates(map[string]any{"is_default": 0, "updated_at": now}).Error; err != nil {
+				return err
+			}
 		}
-	}
-	defInt := 0
-	if isDefault {
-		defInt = 1
-	}
-	id := uuid.NewString()
-	row := tx.QueryRowContext(r.Context(),
-		`insert into ai_prompt_profiles (id, owner_user_id, name, prompt_overlay, version, is_default, created_at, updated_at)
-		 values ($1,$2,$3,$4,1,$5,$6,$7)
-		 returning id, owner_user_id, name, prompt_overlay, version, is_default, created_at, updated_at`,
-		id, r.owner, name, overlay, defInt, now, now,
-	)
-	created, err := scanPromptProfile(row)
-	if err != nil {
-		if isUniqueViolation(err) {
-			return nil, apiError{409, "AI_PROMPT_PROFILE_CONFLICT", "A prompt profile with this name already exists"}
+		defInt := 0
+		if isDefault {
+			defInt = 1
 		}
-		return nil, apiError{400, "INVALID_AI_PROMPT_PROFILE", err.Error()}
-	}
-	if err := tx.Commit(); err != nil {
+		id := uuid.NewString()
+		rec := models.AIPromptProfile{
+			ID:            id,
+			OwnerUserID:   r.owner,
+			Name:          name,
+			PromptOverlay: overlay,
+			Version:       1,
+			IsDefault:     defInt,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		if err := tx.Select("ID", "OwnerUserID", "Name", "PromptOverlay", "Version", "IsDefault", "CreatedAt", "UpdatedAt").Create(&rec).Error; err != nil {
+			if isUniqueViolation(err) {
+				return apiError{409, "AI_PROMPT_PROFILE_CONFLICT", "A prompt profile with this name already exists"}
+			}
+			return apiError{400, "INVALID_AI_PROMPT_PROFILE", err.Error()}
+		}
+		created = publicPromptProfile(aiPromptProfileRow{
+			ID:            id,
+			OwnerUserID:   r.owner,
+			Name:          name,
+			PromptOverlay: overlay,
+			Version:       1,
+			IsDefault:     isDefault,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		})
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	r.status = 201
@@ -480,81 +467,88 @@ func (s *Server) createAIPromptProfile(r *request) (any, error) {
 
 func (s *Server) updateAIPromptProfile(r *request) (any, error) {
 	id := r.PathValue("id")
-	tx, err := s.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	var curName, curOverlay string
-	var curVersion, curDef int
-	err = tx.QueryRowContext(r.Context(),
-		`select name, prompt_overlay, version, is_default from ai_prompt_profiles where id=$1 and owner_user_id=$2 for update`,
-		id, r.owner,
-	).Scan(&curName, &curOverlay, &curVersion, &curDef)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, apiError{404, "AI_PROMPT_PROFILE_NOT_FOUND", "The prompt profile was not found"}
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	nextName := curName
-	if rawName, hasName := r.body["name"]; hasName {
-		n, _, nerr := normalizePromptProfileInput(txt(rawName), curOverlay)
-		if nerr != nil {
-			return nil, apiError{400, "INVALID_AI_PROMPT_PROFILE", nerr.Error()}
+	var updated object
+	err := s.txGorm(r.Context(), func(tx *gorm.DB) error {
+		var cur models.AIPromptProfile
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND owner_user_id = ?", id, r.owner).
+			Take(&cur).Error
+		if isNotFound(err) {
+			return apiError{404, "AI_PROMPT_PROFILE_NOT_FOUND", "The prompt profile was not found"}
 		}
-		nextName = n
-	}
-	nextOverlay := curOverlay
-	if rawOverlay, hasOverlay := r.body["promptOverlay"]; hasOverlay {
-		_, o, oerr := normalizePromptProfileInput(nextName, txt(rawOverlay))
-		if oerr != nil {
-			return nil, apiError{400, "INVALID_AI_PROMPT_PROFILE", oerr.Error()}
+		if err != nil {
+			return err
 		}
-		nextOverlay = o
-	}
-	nextVersion := curVersion
-	if nextOverlay != curOverlay {
-		nextVersion++
-	}
-	nextDef := curDef
-	now := time.Now().Unix()
-	if v, hasDef := r.body["isDefault"].(bool); hasDef {
-		if v {
-			nextDef = 1
-			if _, err := tx.ExecContext(r.Context(), `update ai_prompt_profiles set is_default=0, updated_at=$1 where owner_user_id=$2`, now, r.owner); err != nil {
-				return nil, err
+
+		nextName := cur.Name
+		if rawName, hasName := r.body["name"]; hasName {
+			n, _, nerr := normalizePromptProfileInput(txt(rawName), cur.PromptOverlay)
+			if nerr != nil {
+				return apiError{400, "INVALID_AI_PROMPT_PROFILE", nerr.Error()}
 			}
-		} else {
-			nextDef = 0
+			nextName = n
 		}
-	}
+		nextOverlay := cur.PromptOverlay
+		if rawOverlay, hasOverlay := r.body["promptOverlay"]; hasOverlay {
+			_, o, oerr := normalizePromptProfileInput(nextName, txt(rawOverlay))
+			if oerr != nil {
+				return apiError{400, "INVALID_AI_PROMPT_PROFILE", oerr.Error()}
+			}
+			nextOverlay = o
+		}
+		nextVersion := cur.Version
+		if nextOverlay != cur.PromptOverlay {
+			nextVersion++
+		}
+		nextDef := cur.IsDefault
+		now := time.Now().Unix()
+		if v, hasDef := r.body["isDefault"].(bool); hasDef {
+			if v {
+				nextDef = 1
+				if err := tx.Model(&models.AIPromptProfile{}).Where("owner_user_id = ?", r.owner).Updates(map[string]any{"is_default": 0, "updated_at": now}).Error; err != nil {
+					return err
+				}
+			} else {
+				nextDef = 0
+			}
+		}
 
-	updated, err := scanPromptProfile(tx.QueryRowContext(r.Context(),
-		`update ai_prompt_profiles set name=$1, prompt_overlay=$2, version=$3, is_default=$4, updated_at=$5 where id=$6
-		 returning id, owner_user_id, name, prompt_overlay, version, is_default, created_at, updated_at`,
-		nextName, nextOverlay, nextVersion, nextDef, now, id,
-	))
-	if err != nil {
-		if isUniqueViolation(err) {
-			return nil, apiError{409, "AI_PROMPT_PROFILE_CONFLICT", "A prompt profile with this name already exists"}
+		if err := tx.Model(&models.AIPromptProfile{}).Where("id = ?", id).Updates(map[string]any{
+			"name":           nextName,
+			"prompt_overlay": nextOverlay,
+			"version":        nextVersion,
+			"is_default":     nextDef,
+			"updated_at":     now,
+		}).Error; err != nil {
+			if isUniqueViolation(err) {
+				return apiError{409, "AI_PROMPT_PROFILE_CONFLICT", "A prompt profile with this name already exists"}
+			}
+			return apiError{400, "INVALID_AI_PROMPT_PROFILE", err.Error()}
 		}
-		return nil, apiError{400, "INVALID_AI_PROMPT_PROFILE", err.Error()}
-	}
-	if err := tx.Commit(); err != nil {
+		updated = publicPromptProfile(aiPromptProfileRow{
+			ID:            cur.ID,
+			OwnerUserID:   cur.OwnerUserID,
+			Name:          nextName,
+			PromptOverlay: nextOverlay,
+			Version:       nextVersion,
+			IsDefault:     nextDef == 1,
+			CreatedAt:     cur.CreatedAt,
+			UpdatedAt:     now,
+		})
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	return updated, nil
 }
 
 func (s *Server) deleteAIPromptProfile(r *request) (any, error) {
-	res, err := s.db.ExecContext(r.Context(), `delete from ai_prompt_profiles where id=$1 and owner_user_id=$2`, r.PathValue("id"), r.owner)
-	if err != nil {
-		return nil, err
+	res := s.gdb(r.Context()).Where("id = ? AND owner_user_id = ?", r.PathValue("id"), r.owner).Delete(&models.AIPromptProfile{})
+	if res.Error != nil {
+		return nil, res.Error
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if res.RowsAffected == 0 {
 		return nil, apiError{404, "AI_PROMPT_PROFILE_NOT_FOUND", "The prompt profile was not found"}
 	}
 	r.status = 204
@@ -583,30 +577,18 @@ func initialNextRunDate(epochSeconds int64, loc *time.Location, scheduledTime st
 }
 
 type aiScheduleRow struct {
-	ID              string
-	OwnerUserID     string
-	AccountID       string
-	GroupID         string
-	Enabled         bool
-	TimeZone        string
-	ScheduledTime   string
-	Prompt          sql.NullString
-	PromptProfileID sql.NullString
-	NextRunDate     string
-	CreatedAt       int64
-	UpdatedAt       int64
-}
-
-func scanAISchedule(row interface{ Scan(...any) error }) (aiScheduleRow, error) {
-	var sc aiScheduleRow
-	var enabledInt int
-	err := row.Scan(
-		&sc.ID, &sc.OwnerUserID, &sc.AccountID, &sc.GroupID, &enabledInt,
-		&sc.TimeZone, &sc.ScheduledTime, &sc.Prompt, &sc.PromptProfileID,
-		&sc.NextRunDate, &sc.CreatedAt, &sc.UpdatedAt,
-	)
-	sc.Enabled = enabledInt == 1
-	return sc, err
+	ID              string         `gorm:"column:id"`
+	OwnerUserID     string         `gorm:"column:owner_user_id"`
+	AccountID       string         `gorm:"column:account_id"`
+	GroupID         string         `gorm:"column:group_id"`
+	Enabled         bool           `gorm:"column:enabled"`
+	TimeZone        string         `gorm:"column:time_zone"`
+	ScheduledTime   string         `gorm:"column:scheduled_time"`
+	Prompt          sql.NullString `gorm:"column:prompt"`
+	PromptProfileID sql.NullString `gorm:"column:prompt_profile_id"`
+	NextRunDate     string         `gorm:"column:next_run_date"`
+	CreatedAt       int64          `gorm:"column:created_at"`
+	UpdatedAt       int64          `gorm:"column:updated_at"`
 }
 
 func publicAISchedule(sc aiScheduleRow) object {
@@ -625,12 +607,10 @@ func publicAISchedule(sc aiScheduleRow) object {
 	}
 }
 
-const aiScheduleColumns = `id, owner_user_id, account_id, group_id, enabled, time_zone, scheduled_time, prompt, prompt_profile_id, next_run_date, created_at, updated_at`
+const aiScheduleColumns = `id, owner_user_id, account_id, group_id, enabled = 1 AS enabled, time_zone, scheduled_time, prompt, prompt_profile_id, next_run_date, created_at, updated_at`
 
 func (s *Server) currentEpoch(ctx context.Context) (int64, error) {
-	var now int64
-	err := s.db.QueryRowContext(ctx, `select floor(extract(epoch from now()))::bigint`).Scan(&now)
-	return now, err
+	return dbNowEpoch(ctx, s.gdb(ctx))
 }
 
 func (s *Server) createAISchedule(r *request) (any, error) {
@@ -659,12 +639,13 @@ func (s *Server) createAISchedule(r *request) (any, error) {
 	}
 	prompt := jsvalue.Trim(txt(r.body["prompt"]))
 	promptProfileID := txt(r.body["promptProfileId"])
+	db := s.gdb(r.Context())
 	if promptProfileID != "" {
-		var exists bool
-		if err := s.db.QueryRowContext(r.Context(), `select exists(select 1 from ai_prompt_profiles where id=$1 and owner_user_id=$2)`, promptProfileID, r.owner).Scan(&exists); err != nil {
+		var count int64
+		if err := db.Model(&models.AIPromptProfile{}).Where("id = ? AND owner_user_id = ?", promptProfileID, r.owner).Limit(1).Count(&count).Error; err != nil {
 			return nil, err
 		}
-		if !exists {
+		if count == 0 {
 			return nil, apiError{404, "AI_PROMPT_PROFILE_NOT_FOUND", "The prompt profile was not found"}
 		}
 	}
@@ -678,159 +659,200 @@ func (s *Server) createAISchedule(r *request) (any, error) {
 	}
 	localNow := time.Now().Unix()
 	id := uuid.NewString()
-	sc, err := scanAISchedule(s.db.QueryRowContext(r.Context(),
-		`insert into ai_summary_schedules (id, owner_user_id, account_id, group_id, enabled, time_zone, scheduled_time, prompt, prompt_profile_id, next_run_date, created_at, updated_at)
-		 values ($1,$2,$3,$4,1,$5,$6,$7,$8,$9,$10,$11)
-		 returning `+aiScheduleColumns,
-		id, r.owner, accountID, groupID, tz, schedTime, opt(prompt), opt(promptProfileID), nextRunDate, localNow, localNow,
-	))
-	if err != nil {
+	rec := models.AISummarySchedule{
+		ID:              id,
+		OwnerUserID:     r.owner,
+		AccountID:       accountID,
+		GroupID:         groupID,
+		Enabled:         1,
+		TimeZone:        tz,
+		ScheduledTime:   schedTime,
+		Prompt:          optStrPtr(prompt),
+		PromptProfileID: optStrPtr(promptProfileID),
+		NextRunDate:     nextRunDate,
+		CreatedAt:       localNow,
+		UpdatedAt:       localNow,
+	}
+	if err := db.Select("ID", "OwnerUserID", "AccountID", "GroupID", "Enabled", "TimeZone", "ScheduledTime", "Prompt", "PromptProfileID", "NextRunDate", "CreatedAt", "UpdatedAt").Create(&rec).Error; err != nil {
 		return nil, err
 	}
+	var promptNS, profNS sql.NullString
+	if prompt != "" {
+		promptNS = sql.NullString{String: prompt, Valid: true}
+	}
+	if promptProfileID != "" {
+		profNS = sql.NullString{String: promptProfileID, Valid: true}
+	}
 	r.status = 201
-	return publicAISchedule(sc), nil
+	return publicAISchedule(aiScheduleRow{
+		ID:              id,
+		OwnerUserID:     r.owner,
+		AccountID:       accountID,
+		GroupID:         groupID,
+		Enabled:         true,
+		TimeZone:        tz,
+		ScheduledTime:   schedTime,
+		Prompt:          promptNS,
+		PromptProfileID: profNS,
+		NextRunDate:     nextRunDate,
+		CreatedAt:       localNow,
+		UpdatedAt:       localNow,
+	}), nil
 }
 
 func (s *Server) listAISchedules(r *request) (any, error) {
-	args := bindings{r.owner}
-	where := "owner_user_id=$1"
+	q := s.gdb(r.Context()).Model(&models.AISummarySchedule{}).Where("owner_user_id = ?", r.owner)
 	if acc := r.q.Get("accountId"); acc != "" {
-		where += " and account_id=" + args.add(acc)
+		q = q.Where("account_id = ?", acc)
 	}
 	if grp := r.q.Get("groupId"); grp != "" {
-		where += " and group_id=" + args.add(grp)
+		q = q.Where("group_id = ?", grp)
 	}
-	rs, err := s.db.QueryContext(r.Context(),
-		`select `+aiScheduleColumns+` from ai_summary_schedules where `+where+` order by scheduled_time asc, updated_at desc, id asc`,
-		args...,
-	)
-	if err != nil {
+	var rows []aiScheduleRow
+	if err := q.Select(aiScheduleColumns).Order("scheduled_time ASC, updated_at DESC, id ASC").Scan(&rows).Error; err != nil {
 		return nil, err
 	}
-	defer rs.Close()
-	list := []object{}
-	for rs.Next() {
-		sc, err := scanAISchedule(rs)
-		if err != nil {
-			return nil, err
-		}
+	list := make([]object, 0, len(rows))
+	for _, sc := range rows {
 		list = append(list, publicAISchedule(sc))
 	}
-	return object{"schedules": list}, rs.Err()
+	return object{"schedules": list}, nil
 }
 
 func (s *Server) updateAISchedule(r *request) (any, error) {
 	id := r.PathValue("id")
-	tx, err := s.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	existing, err := scanAISchedule(tx.QueryRowContext(r.Context(),
-		`select `+aiScheduleColumns+` from ai_summary_schedules where id=$1 and owner_user_id=$2 for update`,
-		id, r.owner,
-	))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, apiError{404, "AI_SUMMARY_SCHEDULE_NOT_FOUND", "The summary schedule was not found"}
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	tz := existing.TimeZone
-	if rawTZ, has := r.body["timezone"]; has && rawTZ != nil {
-		tz = jsvalue.Trim(txt(rawTZ))
-	}
-	loc, err := (workerconfig.Application{Config: workerconfig.Config{Timezone: tz}}).Location()
-	if err != nil {
-		return nil, apiError{400, "INVALID_TIMEZONE", "timezone must be a valid IANA time zone"}
-	}
-	schedTime := existing.ScheduledTime
-	if rawTime, has := r.body["time"]; has && rawTime != nil {
-		schedTime = txt(rawTime)
-	}
-	if !aiDailyTimePattern.MatchString(schedTime) {
-		return nil, apiError{400, "INVALID_SCHEDULE_TIME", "time must be a daily HH:mm value"}
-	}
-	nextEnabled := existing.Enabled
-	if v, has := r.body["enabled"].(bool); has {
-		nextEnabled = v
-	}
-	timingChanged := tz != existing.TimeZone || schedTime != existing.ScheduledTime
-	reenabled := nextEnabled && !existing.Enabled
-	shouldResetNextRun := timingChanged || reenabled
-
-	now, err := s.currentEpoch(r.Context())
-	if err != nil {
-		return nil, err
-	}
-	nextRunDate := existing.NextRunDate
-	if shouldResetNextRun {
-		nextRunDate, err = initialNextRunDate(now, loc, schedTime)
+	var out object
+	err := s.txGorm(r.Context(), func(tx *gorm.DB) error {
+		var existing aiScheduleRow
+		err := tx.Model(&models.AISummarySchedule{}).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND owner_user_id = ?", id, r.owner).
+			Select(aiScheduleColumns).
+			Take(&existing).Error
+		if isNotFound(err) {
+			return apiError{404, "AI_SUMMARY_SCHEDULE_NOT_FOUND", "The summary schedule was not found"}
+		}
 		if err != nil {
-			return nil, err
+			return err
 		}
-	}
 
-	nextPrompt := existing.Prompt
-	if rawPrompt, has := r.body["prompt"]; has {
-		trimmed := jsvalue.Trim(txt(rawPrompt))
-		if rawPrompt == nil || trimmed == "" {
-			nextPrompt = sql.NullString{}
-		} else {
-			nextPrompt = sql.NullString{String: trimmed, Valid: true}
+		tz := existing.TimeZone
+		if rawTZ, has := r.body["timezone"]; has && rawTZ != nil {
+			tz = jsvalue.Trim(txt(rawTZ))
 		}
-	}
-	nextProfileID := existing.PromptProfileID
-	if rawPID, has := r.body["promptProfileId"]; has {
-		trimmed := jsvalue.Trim(txt(rawPID))
-		if rawPID == nil || trimmed == "" {
-			nextProfileID = sql.NullString{}
-		} else {
-			var exists bool
-			if err := tx.QueryRowContext(r.Context(), `select exists(select 1 from ai_prompt_profiles where id=$1 and owner_user_id=$2)`, trimmed, r.owner).Scan(&exists); err != nil {
-				return nil, err
-			}
-			if !exists {
-				return nil, apiError{404, "AI_PROMPT_PROFILE_NOT_FOUND", "The prompt profile was not found"}
-			}
-			nextProfileID = sql.NullString{String: trimmed, Valid: true}
+		loc, err := (workerconfig.Application{Config: workerconfig.Config{Timezone: tz}}).Location()
+		if err != nil {
+			return apiError{400, "INVALID_TIMEZONE", "timezone must be a valid IANA time zone"}
 		}
-	}
-	enabledInt := 0
-	if nextEnabled {
-		enabledInt = 1
-	}
-	updated, err := scanAISchedule(tx.QueryRowContext(r.Context(),
-		`update ai_summary_schedules set enabled=$1, time_zone=$2, scheduled_time=$3, prompt=$4, prompt_profile_id=$5, next_run_date=$6, updated_at=$7
-		 where id=$8 and owner_user_id=$9 returning `+aiScheduleColumns,
-		enabledInt, tz, schedTime, nextPrompt, nextProfileID, nextRunDate, time.Now().Unix(), id, r.owner,
-	))
+		schedTime := existing.ScheduledTime
+		if rawTime, has := r.body["time"]; has && rawTime != nil {
+			schedTime = txt(rawTime)
+		}
+		if !aiDailyTimePattern.MatchString(schedTime) {
+			return apiError{400, "INVALID_SCHEDULE_TIME", "time must be a daily HH:mm value"}
+		}
+		nextEnabled := existing.Enabled
+		if v, has := r.body["enabled"].(bool); has {
+			nextEnabled = v
+		}
+		timingChanged := tz != existing.TimeZone || schedTime != existing.ScheduledTime
+		reenabled := nextEnabled && !existing.Enabled
+		shouldResetNextRun := timingChanged || reenabled
+
+		now, err := s.currentEpoch(r.Context())
+		if err != nil {
+			return err
+		}
+		nextRunDate := existing.NextRunDate
+		if shouldResetNextRun {
+			nextRunDate, err = initialNextRunDate(now, loc, schedTime)
+			if err != nil {
+				return err
+			}
+		}
+
+		nextPrompt := existing.Prompt
+		if rawPrompt, has := r.body["prompt"]; has {
+			trimmed := jsvalue.Trim(txt(rawPrompt))
+			if rawPrompt == nil || trimmed == "" {
+				nextPrompt = sql.NullString{}
+			} else {
+				nextPrompt = sql.NullString{String: trimmed, Valid: true}
+			}
+		}
+		nextProfileID := existing.PromptProfileID
+		if rawPID, has := r.body["promptProfileId"]; has {
+			trimmed := jsvalue.Trim(txt(rawPID))
+			if rawPID == nil || trimmed == "" {
+				nextProfileID = sql.NullString{}
+			} else {
+				var count int64
+				if err := tx.Model(&models.AIPromptProfile{}).Where("id = ? AND owner_user_id = ?", trimmed, r.owner).Limit(1).Count(&count).Error; err != nil {
+					return err
+				}
+				if count == 0 {
+					return apiError{404, "AI_PROMPT_PROFILE_NOT_FOUND", "The prompt profile was not found"}
+				}
+				nextProfileID = sql.NullString{String: trimmed, Valid: true}
+			}
+		}
+		enabledInt := 0
+		if nextEnabled {
+			enabledInt = 1
+		}
+		localNow := time.Now().Unix()
+		if err := tx.Model(&models.AISummarySchedule{}).
+			Where("id = ? AND owner_user_id = ?", id, r.owner).
+			Updates(map[string]any{
+				"enabled":           enabledInt,
+				"time_zone":         tz,
+				"scheduled_time":    schedTime,
+				"prompt":            nextPrompt,
+				"prompt_profile_id": nextProfileID,
+				"next_run_date":     nextRunDate,
+				"updated_at":        localNow,
+			}).Error; err != nil {
+			return err
+		}
+		if timingChanged || !nextEnabled {
+			if err := tx.Model(&models.AISummaryScheduleRun{}).
+				Where("schedule_id = ? AND status = 'pending'", id).
+				Updates(map[string]any{
+					"status":     "cancelled",
+					"updated_at": now,
+					"error":      "The schedule was changed or disabled before this run was submitted.",
+				}).Error; err != nil {
+				return err
+			}
+		}
+		out = publicAISchedule(aiScheduleRow{
+			ID:              existing.ID,
+			OwnerUserID:     existing.OwnerUserID,
+			AccountID:       existing.AccountID,
+			GroupID:         existing.GroupID,
+			Enabled:         nextEnabled,
+			TimeZone:        tz,
+			ScheduledTime:   schedTime,
+			Prompt:          nextPrompt,
+			PromptProfileID: nextProfileID,
+			NextRunDate:     nextRunDate,
+			CreatedAt:       existing.CreatedAt,
+			UpdatedAt:       localNow,
+		})
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if timingChanged || !nextEnabled {
-		if _, err := tx.ExecContext(r.Context(),
-			`update ai_summary_schedule_runs set status='cancelled', updated_at=$1, error='The schedule was changed or disabled before this run was submitted.'
-			 where schedule_id=$2 and status='pending'`,
-			now, id,
-		); err != nil {
-			return nil, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return publicAISchedule(updated), nil
+	return out, nil
 }
 
 func (s *Server) deleteAISchedule(r *request) (any, error) {
-	res, err := s.db.ExecContext(r.Context(), `delete from ai_summary_schedules where id=$1 and owner_user_id=$2`, r.PathValue("id"), r.owner)
-	if err != nil {
-		return nil, err
+	res := s.gdb(r.Context()).Where("id = ? AND owner_user_id = ?", r.PathValue("id"), r.owner).Delete(&models.AISummarySchedule{})
+	if res.Error != nil {
+		return nil, res.Error
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if res.RowsAffected == 0 {
 		return nil, apiError{404, "AI_SUMMARY_SCHEDULE_NOT_FOUND", "The summary schedule was not found"}
 	}
 	r.status = 204
@@ -838,14 +860,14 @@ func (s *Server) deleteAISchedule(r *request) (any, error) {
 }
 
 type aiScheduleRunRow struct {
-	ID          string
-	ScheduleID  string
-	RunDate     string
-	SummaryDate string
-	Status      string
-	JobID       sql.NullString
-	Attempts    int
-	Error       sql.NullString
+	ID          string         `gorm:"column:id"`
+	ScheduleID  string         `gorm:"column:schedule_id"`
+	RunDate     string         `gorm:"column:run_date"`
+	SummaryDate string         `gorm:"column:summary_date"`
+	Status      string         `gorm:"column:status"`
+	JobID       sql.NullString `gorm:"column:job_id"`
+	Attempts    int            `gorm:"column:attempts"`
+	Error       sql.NullString `gorm:"column:error"`
 }
 
 func (s *Server) publicAIScheduleRun(ctx context.Context, owner string, run aiScheduleRunRow) (object, error) {
@@ -871,8 +893,11 @@ func (s *Server) publicAIScheduleRun(ctx context.Context, owner string, run aiSc
 func (s *Server) triggerAISchedule(r *request) (any, error) {
 	id := r.PathValue("id")
 	var enabledInt int
-	err := s.db.QueryRowContext(r.Context(), `select enabled from ai_summary_schedules where id=$1 and owner_user_id=$2`, id, r.owner).Scan(&enabledInt)
-	if errors.Is(err, sql.ErrNoRows) {
+	err := s.gdb(r.Context()).Model(&models.AISummarySchedule{}).
+		Where("id = ? AND owner_user_id = ?", id, r.owner).
+		Select("enabled").
+		Take(&enabledInt).Error
+	if isNotFound(err) {
 		return nil, apiError{404, "AI_SUMMARY_SCHEDULE_NOT_FOUND", "The summary schedule was not found"}
 	}
 	if err != nil {
@@ -886,86 +911,105 @@ func (s *Server) triggerAISchedule(r *request) (any, error) {
 		return nil, err
 	}
 
-	tx, err := s.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	sc, err := scanAISchedule(tx.QueryRowContext(r.Context(),
-		`select `+aiScheduleColumns+` from ai_summary_schedules where id=$1 and owner_user_id=$2 and enabled=1 for update`,
-		id, r.owner,
-	))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, apiError{409, "AI_SUMMARY_SCHEDULE_DISABLED", "Enable the summary schedule before triggering it manually"}
-	}
-	if err != nil {
-		return nil, err
-	}
-	loc, err := (workerconfig.Application{Config: workerconfig.Config{Timezone: sc.TimeZone}}).Location()
-	if err != nil {
-		loc = time.UTC
-	}
-	localDate, _ := localScheduleClock(now, loc)
-	summaryDate, err := addCalendarDays(localDate, -1)
-	if err != nil {
-		return nil, err
-	}
-
-	runID := uuid.NewString()
-	inserted := false
 	var run aiScheduleRunRow
-	err = tx.QueryRowContext(r.Context(),
-		`insert into ai_summary_schedule_runs (id, schedule_id, run_date, summary_date, status, attempts, next_attempt_at, created_at, updated_at)
-		 values ($1,$2,$3,$4,'pending',0,$5,$6,$7)
-		 on conflict (schedule_id, run_date) do nothing
-		 returning id, schedule_id, run_date, summary_date, status, job_id, attempts, error`,
-		runID, sc.ID, localDate, summaryDate, now, now, now,
-	).Scan(&run.ID, &run.ScheduleID, &run.RunDate, &run.SummaryDate, &run.Status, &run.JobID, &run.Attempts, &run.Error)
-	if err == nil {
-		inserted = true
-	} else if errors.Is(err, sql.ErrNoRows) {
-		err = tx.QueryRowContext(r.Context(),
-			`select id, schedule_id, run_date, summary_date, status, job_id, attempts, error from ai_summary_schedule_runs where schedule_id=$1 and run_date=$2 limit 1`,
-			sc.ID, localDate,
-		).Scan(&run.ID, &run.ScheduleID, &run.RunDate, &run.SummaryDate, &run.Status, &run.JobID, &run.Attempts, &run.Error)
+	err = s.txGorm(r.Context(), func(tx *gorm.DB) error {
+		var sc aiScheduleRow
+		err := tx.Model(&models.AISummarySchedule{}).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND owner_user_id = ? AND enabled = 1", id, r.owner).
+			Select(aiScheduleColumns).
+			Take(&sc).Error
+		if isNotFound(err) {
+			return apiError{409, "AI_SUMMARY_SCHEDULE_DISABLED", "Enable the summary schedule before triggering it manually"}
+		}
 		if err != nil {
-			return nil, err
+			return err
 		}
-	} else {
-		return nil, err
-	}
+		loc, err := (workerconfig.Application{Config: workerconfig.Config{Timezone: sc.TimeZone}}).Location()
+		if err != nil {
+			loc = time.UTC
+		}
+		localDate, _ := localScheduleClock(now, loc)
+		summaryDate, err := addCalendarDays(localDate, -1)
+		if err != nil {
+			return err
+		}
 
-	if !inserted && run.Status == "submitted" {
-		jobFailed := !run.JobID.Valid || run.JobID.String == ""
-		if !jobFailed {
-			var jStatus string
-			if jerr := tx.QueryRowContext(r.Context(), `select status from ai_analysis_jobs where id=$1`, run.JobID.String).Scan(&jStatus); errors.Is(jerr, sql.ErrNoRows) || jStatus == "failed" {
-				jobFailed = true
+		runID := uuid.NewString()
+		inserted := false
+		rec := models.AISummaryScheduleRun{
+			ID:            runID,
+			ScheduleID:    sc.ID,
+			RunDate:       localDate,
+			SummaryDate:   summaryDate,
+			Status:        "pending",
+			Attempts:      0,
+			NextAttemptAt: now,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		res := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "schedule_id"}, {Name: "run_date"}}, DoNothing: true}).
+			Select("ID", "ScheduleID", "RunDate", "SummaryDate", "Status", "Attempts", "NextAttemptAt", "CreatedAt", "UpdatedAt").
+			Create(&rec)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected > 0 {
+			inserted = true
+			run = aiScheduleRunRow{
+				ID:          runID,
+				ScheduleID:  sc.ID,
+				RunDate:     localDate,
+				SummaryDate: summaryDate,
+				Status:      "pending",
+			}
+		} else {
+			if err := tx.Model(&models.AISummaryScheduleRun{}).
+				Where("schedule_id = ? AND run_date = ?", sc.ID, localDate).
+				Select("id, schedule_id, run_date, summary_date, status, job_id, attempts, error").
+				Take(&run).Error; err != nil {
+				return err
 			}
 		}
-		if jobFailed {
-			oldJobID := run.JobID
-			err = tx.QueryRowContext(r.Context(),
-				`update ai_summary_schedule_runs set status='pending', job_id=null, next_attempt_at=$1, error=null, updated_at=$2
-				 where id=$3 and status='submitted'
-				 returning id, schedule_id, run_date, summary_date, status, job_id, attempts, error`,
-				now, now, run.ID,
-			).Scan(&run.ID, &run.ScheduleID, &run.RunDate, &run.SummaryDate, &run.Status, &run.JobID, &run.Attempts, &run.Error)
-			if err == nil && oldJobID.Valid && oldJobID.String != "" {
-				_, _ = tx.ExecContext(r.Context(),
-					`update ai_analysis_jobs set schedule_run_id=null, updated_at=$1 where id=$2 and owner_user_id=$3 and kind='summary' and status='failed' and schedule_run_id=$4`,
-					now, oldJobID.String, r.owner, run.ID,
-				)
+
+		if !inserted && run.Status == "submitted" {
+			jobFailed := !run.JobID.Valid || run.JobID.String == ""
+			if !jobFailed {
+				var jStatus string
+				if jerr := tx.Model(&models.AIAnalysisJob{}).Where("id = ?", run.JobID.String).Select("status").Take(&jStatus).Error; isNotFound(jerr) || jStatus == "failed" {
+					jobFailed = true
+				}
+			}
+			if jobFailed {
+				oldJobID := run.JobID
+				if uerr := tx.Model(&models.AISummaryScheduleRun{}).
+					Where("id = ? AND status = 'submitted'", run.ID).
+					Updates(map[string]any{
+						"status":          "pending",
+						"job_id":          nil,
+						"next_attempt_at": now,
+						"error":           nil,
+						"updated_at":      now,
+					}).Error; uerr == nil {
+					run.Status = "pending"
+					run.JobID = sql.NullString{}
+					run.Error = sql.NullString{}
+					if oldJobID.Valid && oldJobID.String != "" {
+						_ = tx.Model(&models.AIAnalysisJob{}).
+							Where("id = ? AND owner_user_id = ? AND kind = 'summary' AND status = 'failed' AND schedule_run_id = ?", oldJobID.String, r.owner, run.ID).
+							Updates(map[string]any{"schedule_run_id": nil, "updated_at": now}).Error
+					}
+				}
 			}
 		}
-	}
-	if sc.NextRunDate == localDate {
-		if nextDay, derr := addCalendarDays(localDate, 1); derr == nil {
-			_, _ = tx.ExecContext(r.Context(), `update ai_summary_schedules set next_run_date=$1, updated_at=$2 where id=$3`, nextDay, now, sc.ID)
+		if sc.NextRunDate == localDate {
+			if nextDay, derr := addCalendarDays(localDate, 1); derr == nil {
+				_ = tx.Model(&models.AISummarySchedule{}).Where("id = ?", sc.ID).Updates(map[string]any{"next_run_date": nextDay, "updated_at": now}).Error
+			}
 		}
-	}
-	if err := tx.Commit(); err != nil {
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 
@@ -973,12 +1017,11 @@ func (s *Server) triggerAISchedule(r *request) (any, error) {
 		s.aiScheduler.tick(r.Context(), &now)
 	}
 	var current aiScheduleRunRow
-	if err := s.db.QueryRowContext(r.Context(),
-		`select r.id, r.schedule_id, r.run_date, r.summary_date, r.status, r.job_id, r.attempts, r.error
-		 from ai_summary_schedule_runs r join ai_summary_schedules s on s.id=r.schedule_id
-		 where r.id=$1 and s.owner_user_id=$2`,
-		run.ID, r.owner,
-	).Scan(&current.ID, &current.ScheduleID, &current.RunDate, &current.SummaryDate, &current.Status, &current.JobID, &current.Attempts, &current.Error); err == nil {
+	if err := s.gdb(r.Context()).Table("ai_summary_schedule_runs AS r").
+		Joins("JOIN ai_summary_schedules AS s ON s.id = r.schedule_id").
+		Where("r.id = ? AND s.owner_user_id = ?", run.ID, r.owner).
+		Select("r.id, r.schedule_id, r.run_date, r.summary_date, r.status, r.job_id, r.attempts, r.error").
+		Take(&current).Error; err == nil {
 		run = current
 	}
 	out, err := s.publicAIScheduleRun(r.Context(), r.owner, run)
@@ -991,11 +1034,12 @@ func (s *Server) triggerAISchedule(r *request) (any, error) {
 
 func (s *Server) listAIScheduleRuns(r *request) (any, error) {
 	id := r.PathValue("id")
-	var exists bool
-	if err := s.db.QueryRowContext(r.Context(), `select exists(select 1 from ai_summary_schedules where id=$1 and owner_user_id=$2)`, id, r.owner).Scan(&exists); err != nil {
+	db := s.gdb(r.Context())
+	var count int64
+	if err := db.Model(&models.AISummarySchedule{}).Where("id = ? AND owner_user_id = ?", id, r.owner).Limit(1).Count(&count).Error; err != nil {
 		return nil, err
 	}
-	if !exists {
+	if count == 0 {
 		return nil, apiError{404, "AI_SUMMARY_SCHEDULE_NOT_FOUND", "The summary schedule was not found"}
 	}
 	limit := r.num("limit", 10)
@@ -1004,26 +1048,14 @@ func (s *Server) listAIScheduleRuns(r *request) (any, error) {
 	} else if limit > 100 {
 		limit = 100
 	}
-	rs, err := s.db.QueryContext(r.Context(),
-		`select r.id, r.schedule_id, r.run_date, r.summary_date, r.status, r.job_id, r.attempts, r.error
-		 from ai_summary_schedule_runs r join ai_summary_schedules s on s.id=r.schedule_id
-		 where r.schedule_id=$1 and s.owner_user_id=$2
-		 order by r.run_date desc, r.created_at desc, r.id desc limit $3`,
-		id, r.owner, limit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rs.Close()
 	var runs []aiScheduleRunRow
-	for rs.Next() {
-		var run aiScheduleRunRow
-		if err := rs.Scan(&run.ID, &run.ScheduleID, &run.RunDate, &run.SummaryDate, &run.Status, &run.JobID, &run.Attempts, &run.Error); err != nil {
-			return nil, err
-		}
-		runs = append(runs, run)
-	}
-	if err := rs.Err(); err != nil {
+	if err := db.Table("ai_summary_schedule_runs AS r").
+		Joins("JOIN ai_summary_schedules AS s ON s.id = r.schedule_id").
+		Where("r.schedule_id = ? AND s.owner_user_id = ?", id, r.owner).
+		Select("r.id, r.schedule_id, r.run_date, r.summary_date, r.status, r.job_id, r.attempts, r.error").
+		Order("r.run_date DESC, r.created_at DESC, r.id DESC").
+		Limit(limit).
+		Scan(&runs).Error; err != nil {
 		return nil, err
 	}
 	out := make([]object, 0, len(runs))
@@ -1046,37 +1078,40 @@ func (s *Server) createUnreadSummary(r *request) (any, error) {
 	orderExpr := "coalesce(m.message_time,0), " + models.MessageIDOrder + ", m.message_id"
 	unreadWhere := `m.account_id = g.account_id and m.group_id = g.group_id and m.is_deleted = 0
 		and (coalesce(m.message_time,0), ` + models.MessageIDOrder + `, m.message_id) >
-		(coalesce(rp.message_time,-1), ` + midOrder("rp.message_id") + `, rp.message_id)`
+		(coalesce(rp.message_time,-1), ` + models.MessageIDOrderFor("rp.message_id") + `, rp.message_id)`
 
-	var idsJSON []byte
-	var total int
-	var earliest, latest sql.NullInt64
-	err := s.db.QueryRowContext(r.Context(), `
-		select sample.ids, sample.total, sample.earliest, sample.latest
-		from groups g
-		join accounts a on a.account_id = g.account_id
-		left join group_read_positions rp on rp.account_id = g.account_id and rp.group_id = g.group_id and rp.owner_user_id = a.owner_user_id
-		cross join lateral (
-			select coalesce(jsonb_agg(message_id order by position), '[]'::jsonb) as ids,
-				coalesce(max(total),0)::int as total, min(message_time) as earliest, max(message_time) as latest
-			from (
-				select m.message_id, m.message_time, row_number() over (order by `+orderExpr+`) as position,
-					count(*) over () as total from messages m where `+unreadWhere+`
+	db := s.gdb(r.Context())
+	var sample struct {
+		IDs      []byte        `gorm:"column:ids"`
+		Total    int           `gorm:"column:total"`
+		Earliest sql.NullInt64 `gorm:"column:earliest"`
+		Latest   sql.NullInt64 `gorm:"column:latest"`
+	}
+	err := db.Table("groups AS g").
+		Joins("JOIN accounts AS a ON a.account_id = g.account_id").
+		Joins("LEFT JOIN group_read_positions AS rp ON rp.account_id = g.account_id AND rp.group_id = g.group_id AND rp.owner_user_id = a.owner_user_id").
+		Joins(`CROSS JOIN LATERAL (
+			SELECT COALESCE(jsonb_agg(message_id ORDER BY position), '[]'::jsonb) AS ids,
+				COALESCE(MAX(total), 0)::int AS total, MIN(message_time) AS earliest, MAX(message_time) AS latest
+			FROM (
+				SELECT m.message_id, m.message_time, ROW_NUMBER() OVER (ORDER BY `+orderExpr+`) AS position,
+					COUNT(*) OVER () AS total FROM messages m WHERE `+unreadWhere+`
 			) ranked
-			where position <= $4 or position > total - $5
-		) sample
-		where a.owner_user_id = $1 and g.account_id = $2 and g.group_id = $3`,
-		r.owner, accountID, groupID, headLimit, tailLimit,
-	).Scan(&idsJSON, &total, &earliest, &latest)
-	if errors.Is(err, sql.ErrNoRows) {
+			WHERE position <= ? OR position > total - ?
+		) sample`, headLimit, tailLimit).
+		Where("a.owner_user_id = ? AND g.account_id = ? AND g.group_id = ?", r.owner, accountID, groupID).
+		Select("sample.ids, sample.total, sample.earliest, sample.latest").
+		Take(&sample).Error
+	if isNotFound(err) {
 		return nil, apiError{404, "GROUP_NOT_FOUND", "Group not found"}
 	}
 	if err != nil {
 		return nil, err
 	}
-	if total == 0 {
+	if sample.Total == 0 {
 		return nil, apiError{409, "NO_UNREAD_MESSAGES", "This group has no unread messages"}
 	}
+	idsJSON, total, earliest, latest := sample.IDs, sample.Total, sample.Earliest, sample.Latest
 
 	llmCfg, err := s.resolveEffectiveLLM(r.Context())
 	if err != nil {
@@ -1089,14 +1124,11 @@ func (s *Server) createUnreadSummary(r *request) (any, error) {
 		return nil, apiError{503, "LLM_PROVIDER_NOT_CONFIGURED", "The selected LLM provider has no API key configured"}
 	}
 
-	var activeCount int
-	if err := s.db.QueryRowContext(r.Context(),
-		`select count(*)::int from ai_analysis_jobs where owner_user_id=$1 and status in ('queued','running')`,
-		r.owner,
-	).Scan(&activeCount); err != nil {
+	var activeCount int64
+	if err := db.Model(&models.AIAnalysisJob{}).Where("owner_user_id = ? AND status IN ('queued','running')", r.owner).Count(&activeCount).Error; err != nil {
 		return nil, err
 	}
-	if activeCount >= s.cfg.LLM.MaxQueuedJobsPerUser {
+	if int(activeCount) >= s.cfg.LLM.MaxQueuedJobsPerUser {
 		return nil, apiError{429, "AI_QUEUE_LIMITED", "Too many queued AI analysis jobs; try again later"}
 	}
 	if s.limiter != nil {
@@ -1134,71 +1166,82 @@ func (s *Server) createUnreadSummary(r *request) (any, error) {
 		truncInt = 1
 	}
 
-	tx, err := s.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	if _, err := tx.ExecContext(r.Context(), `select pg_advisory_xact_lock(hashtext($1))`, fmt.Sprintf("weibogroup:ai-analysis:%s", r.owner)); err != nil {
-		return nil, err
-	}
-	existing, err := scanAIJobRow(tx.QueryRowContext(r.Context(),
-		`select `+aiJobSelectColumns+` from ai_analysis_jobs
-		 where owner_user_id=$1 and account_id=$2 and group_id=$3 and from_date=$4 and to_date=$5 and kind='summary'
-		   and question is null and unread_snapshot=$6::jsonb and summary_prompt is null
-		   and prompt_template_id='conversation.summary.v1' and prompt_template_version=1
-		   and prompt_profile_id is null and prompt_profile_version is null
-		   and time_zone=$7 and allow_send=0 and schedule_run_id is null and status in ('queued','running')
-		 order by created_at desc, id desc limit 1`,
-		r.owner, accountID, groupID, fromDate, toDate, string(snapshotJSON), s.cfg.Timezone,
-	))
-	if err == nil {
-		if cerr := tx.Commit(); cerr != nil {
-			return nil, cerr
+	var jobRes aiJobRow
+	var reused bool
+	err = s.txGorm(r.Context(), func(tx *gorm.DB) error {
+		if err := advisoryXactLock(tx, fmt.Sprintf("weibogroup:ai-analysis:%s", r.owner)); err != nil {
+			return err
 		}
-		reused := true
-		r.status = 202
-		return publicAIAnalysisJob(existing, &reused), nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
+		err := tx.Model(&models.AIAnalysisJob{}).
+			Where(`owner_user_id = ? AND account_id = ? AND group_id = ? AND from_date = ? AND to_date = ? AND kind = 'summary'
+				AND question IS NULL AND unread_snapshot = ?::jsonb AND summary_prompt IS NULL
+				AND prompt_template_id = 'conversation.summary.v1' AND prompt_template_version = 1
+				AND prompt_profile_id IS NULL AND prompt_profile_version IS NULL
+				AND time_zone = ? AND allow_send = 0 AND schedule_run_id IS NULL AND status IN ('queued','running')`,
+				r.owner, accountID, groupID, fromDate, toDate, string(snapshotJSON), s.cfg.Timezone).
+			Select(aiJobSelectColumns).
+			Order("created_at DESC, id DESC").
+			Take(&jobRes).Error
+		if err == nil {
+			reused = true
+			return nil
+		}
+		if !isNotFound(err) {
+			return err
+		}
 
-	var txActive int
-	if err := tx.QueryRowContext(r.Context(),
-		`select count(*)::int from ai_analysis_jobs where owner_user_id=$1 and status in ('queued','running')`,
-		r.owner,
-	).Scan(&txActive); err != nil {
-		return nil, err
-	}
-	if txActive >= s.cfg.LLM.MaxQueuedJobsPerUser {
-		return nil, apiError{429, "AI_QUEUE_LIMITED", "Too many queued AI analysis jobs; try again later"}
-	}
+		var txActive int64
+		if err := tx.Model(&models.AIAnalysisJob{}).Where("owner_user_id = ? AND status IN ('queued','running')", r.owner).Count(&txActive).Error; err != nil {
+			return err
+		}
+		if int(txActive) >= s.cfg.LLM.MaxQueuedJobsPerUser {
+			return apiError{429, "AI_QUEUE_LIMITED", "Too many queued AI analysis jobs; try again later"}
+		}
 
-	jobID := uuid.NewString()
-	now := time.Now().Unix()
-	created, err := scanAIJobRow(tx.QueryRowContext(r.Context(),
-		`insert into ai_analysis_jobs (
-			id, owner_user_id, account_id, group_id, from_date, to_date, kind, question, summary_prompt,
-			unread_snapshot, prompt_template_id, prompt_template_version, prompt_profile_id, prompt_profile_version,
-			prompt_profile_name, time_zone, allow_send, status, claim_token, run_attempts, write_started_at,
-			schedule_run_id, message_count, sampled_message_count, processed_chunks, total_chunks, used_message_count,
-			truncated, error_code, created_at, updated_at
-		) values (
-			$1,$2,$3,$4,$5,$6,'summary',null,null,$7::jsonb,'conversation.summary.v1',1,null,null,null,$8,0,'queued',null,0,null,null,$9,$10,0,0,0,$11,null,$12,$13
-		) returning `+aiJobSelectColumns,
-		jobID, r.owner, accountID, groupID, fromDate, toDate, string(snapshotJSON), s.cfg.Timezone, total, sampled, truncInt, now, now,
-	))
+		jobID := uuid.NewString()
+		now := time.Now().Unix()
+		tz := s.cfg.Timezone
+		rec := models.AIAnalysisJob{
+			ID:                    jobID,
+			OwnerUserID:           r.owner,
+			AccountID:             accountID,
+			GroupID:               groupID,
+			FromDate:              fromDate,
+			ToDate:                toDate,
+			Kind:                  "summary",
+			UnreadSnapshot:        snapshotJSON,
+			PromptTemplateID:      "conversation.summary.v1",
+			PromptTemplateVersion: 1,
+			TimeZone:              &tz,
+			AllowSend:             0,
+			Status:                "queued",
+			RunAttempts:           0,
+			MessageCount:          total,
+			SampledMessageCount:   sampled,
+			ProcessedChunks:       0,
+			TotalChunks:           0,
+			UsedMessageCount:      0,
+			Truncated:             truncInt,
+			CreatedAt:             now,
+			UpdatedAt:             now,
+		}
+		if err := tx.Select(
+			"ID", "OwnerUserID", "AccountID", "GroupID", "FromDate", "ToDate", "Kind",
+			"Question", "SummaryPrompt", "UnreadSnapshot", "PromptTemplateID", "PromptTemplateVersion",
+			"PromptProfileID", "PromptProfileVersion", "PromptProfileName", "TimeZone",
+			"AllowSend", "Status", "ClaimToken", "RunAttempts", "WriteStartedAt", "ScheduleRunID",
+			"MessageCount", "SampledMessageCount", "ProcessedChunks", "TotalChunks",
+			"UsedMessageCount", "Truncated", "ErrorCode", "CreatedAt", "UpdatedAt",
+		).Create(&rec).Error; err != nil {
+			return err
+		}
+		return tx.Model(&models.AIAnalysisJob{}).Where("id = ?", jobID).Select(aiJobSelectColumns).Take(&jobRes).Error
+	})
 	if err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	reused := false
 	r.status = 202
-	return publicAIAnalysisJob(created, &reused), nil
+	return publicAIAnalysisJob(jobRes, &reused), nil
 }
 
 func extractCitations(content, publicBaseURL, accountID, groupID string) []object {
@@ -1237,11 +1280,12 @@ func extractCitations(content, publicBaseURL, accountID, groupID string) []objec
 
 func (s *Server) getUnreadSummary(r *request) (any, error) {
 	id := r.PathValue("id")
-	j, err := scanAIJobRow(s.db.QueryRowContext(r.Context(),
-		`select `+aiJobSelectColumns+` from ai_analysis_jobs where id=$1 and owner_user_id=$2 and unread_snapshot is not null`,
-		id, r.owner,
-	))
-	if errors.Is(err, sql.ErrNoRows) {
+	var j aiJobRow
+	err := s.gdb(r.Context()).Model(&models.AIAnalysisJob{}).
+		Where("id = ? AND owner_user_id = ? AND unread_snapshot IS NOT NULL", id, r.owner).
+		Select(aiJobSelectColumns).
+		Take(&j).Error
+	if isNotFound(err) {
 		return nil, apiError{404, "AI_ANALYSIS_JOB_NOT_FOUND", "Unread summary not found"}
 	}
 	if err != nil {

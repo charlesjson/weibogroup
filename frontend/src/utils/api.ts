@@ -20,7 +20,7 @@ export class HttpError extends Error {
   constructor(
     readonly status: number,
     readonly code: string | undefined,
-    detail: string,
+    readonly detail: string,
   ) {
     super(`${status} ${detail}`);
     this.name = 'HttpError';
@@ -55,10 +55,33 @@ export function localizedAiErrorCode(code: string | null | undefined): string {
 
 export function localizedError(error: unknown, fallbackKey = 'common.requestFailed'): string {
   if (error instanceof HttpError) {
-    if (error.code === 'DATABASE_UNAVAILABLE') return translate('viewer.searchDatabaseBusy');
-    return translate('common.requestFailedWithStatus', {
-      status: error.status,
-    });
+    switch (error.code) {
+      case 'DATABASE_UNAVAILABLE':
+        return translate('viewer.searchDatabaseBusy');
+      case 'WEIBO_SESSION_EXPIRED':
+      case 'DM_COOKIES_REQUIRED':
+        return translate('common.weiboSessionExpired');
+      case 'WEIBO_UPSTREAM_REJECTED': {
+        const trimmed = error.detail.trim();
+        return trimmed
+          ? translate('common.weiboUpstreamRejectedDetail', { detail: trimmed })
+          : translate('common.weiboUpstreamRejected');
+      }
+      case 'DM_UPSTREAM_UNAVAILABLE':
+        return translate('common.dmUpstreamUnavailable');
+      case 'DM_UPSTREAM_REJECTED':
+        return translate('common.weiboUpstreamRejected');
+      case 'ACCOUNT_ARCHIVED':
+        return translate('common.accountArchived');
+      case 'SEND_NOT_SENT':
+        return translate('common.sendNotSent');
+      case 'SEND_BUSY':
+        return translate('common.sendBusy');
+      default:
+        return translate('common.requestFailedWithStatus', {
+          status: error.status,
+        });
+    }
   }
   if (error instanceof DOMException && error.name === 'AbortError') return translate('common.requestTimeout');
   return translate(fallbackKey);

@@ -913,7 +913,10 @@ onMounted(() => {
 }
 
 .token-table-wrap {
-  overflow-x: auto;
+  max-height: 440px;
+  overflow: auto;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
 }
 
 .token-table {
@@ -932,6 +935,10 @@ onMounted(() => {
 }
 
 .token-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--color-wash);
   color: var(--color-muted);
   font-size: 10px;
   font-weight: 600;
@@ -1054,7 +1061,10 @@ onMounted(() => {
 }
 
 .audit-table-wrap {
-  overflow-x: auto;
+  max-height: 440px;
+  overflow: auto;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
 }
 .audit-table {
   width: 100%;
@@ -1072,6 +1082,10 @@ onMounted(() => {
 }
 
 .audit-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--color-wash);
   color: var(--color-muted);
   font-size: 9.5px;
   font-weight: 600;

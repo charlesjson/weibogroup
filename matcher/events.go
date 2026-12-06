@@ -33,7 +33,7 @@ func (w *worker) claimEvents(ctx context.Context) ([]claim, error) {
 		if err := tx.Model(&models.AlertEvent{}).
 			Select("id").
 			Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
-			Where("status = ? OR (status = ? AND claimed_at <= extract(epoch from now())::int - 300)", "pending", "processing").
+			Where("status IN ? AND (status = ? OR claimed_at <= extract(epoch from now())::int - 300)", []string{"pending", "processing"}, "pending").
 			Order("id ASC").
 			Limit(100).
 			Find(&rows).Error; err != nil {

@@ -15,6 +15,7 @@ const props = defineProps<{
   selectedMessageIds?: Set<string>;
   firstUnreadId?: string | null;
   summaryBusy?: boolean;
+  selfUid?: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -26,6 +27,9 @@ const emit = defineEmits<{
   (e: 'load-newer'): void;
   (e: 'anchor-click', message: Message): void;
   (e: 'context-menu', event: MouseEvent, message: Message): void;
+  (e: 'quick-react', message: Message, attitude: string, cancel: boolean): void;
+  (e: 'reply', message: Message): void;
+  (e: 'open-dm', message: Message): void;
   (e: 'focus-consumed'): void;
   (e: 'toggle-selection', message: Message): void;
 }>();
@@ -33,7 +37,7 @@ const emit = defineEmits<{
 const containerRef = ref<HTMLElement | null>(null);
 const showScrollToBottom = ref<boolean>(false);
 const showScrollToTop = ref<boolean>(false);
-let prependAnchor: { element: HTMLElement; top: number } | undefined;
+let prependAnchor: { element: HTMLElement; bottom: number } | undefined;
 let pendingFocusId: string | null = null;
 let forceBottom: boolean = false;
 let wasNearBottom: boolean = false;
@@ -73,6 +77,19 @@ function dateDividerFor(index: number): string {
   return currentKey !== prevKey ? formatDay(current.messageTime) : '';
 }
 
+function isGroupedMessage(index: number): boolean {
+  if (index <= 0 || props.selectionMode) return false;
+  const curr: Message = props.messages[index];
+  const prev: Message = props.messages[index - 1];
+  if (!curr || !prev || curr.delivery || prev.delivery) return false;
+  if (isSystemMessage(curr) || isSystemMessage(prev) || curr.isRecalled || prev.isRecalled) return false;
+  if (dateDividerFor(index)) return false;
+  if (!curr.senderUid || curr.senderUid !== prev.senderUid) return false;
+  if (!curr.messageTime || !prev.messageTime) return false;
+  const diff = curr.messageTime - prev.messageTime;
+  return diff >= 0 && diff <= 180;
+}
+
 function onMessageClick(event: MouseEvent, message: Message): void {
   if (!props.selectionMode || message.delivery) return;
   const target = event.target as HTMLElement;
@@ -99,10 +116,11 @@ watch(
     prependAnchor = undefined;
     const first: Message = previous[0];
     if (first && messages.length > previous.length && messages[0].messageId !== first.messageId) {
-      // Measure at render time: the user may scroll while either page is in flight.
+      // Measure bottom at render time: prepending may collapse first's header
+      // when it groups with the new predecessor, which shrinks its top edge.
       const selector: string = `#message-${CSS.escape(first.messageId)}`;
       const element = containerRef.value?.querySelector<HTMLElement>(selector);
-      if (element) prependAnchor = { element, top: element.getBoundingClientRect().top };
+      if (element) prependAnchor = { element, bottom: element.getBoundingClientRect().bottom };
     }
   },
   { flush: 'pre' },
@@ -129,7 +147,7 @@ watch(
         }
       });
     } else if (!forceBottom && prependAnchor && el.contains(prependAnchor.element)) {
-      el.scrollTop += prependAnchor.element.getBoundingClientRect().top - prependAnchor.top;
+      el.scrollTop += prependAnchor.element.getBoundingClientRect().bottom - prependAnchor.bottom;
     } else if (forceBottom || (wasNearBottom && isGrowing)) {
       forceBottom = false;
       el.scrollTop = el.scrollHeight;
@@ -304,8 +322,13 @@ defineExpose({ stickToBottom, revealUnread });
             v-else
             :message="msg"
             :highlighted="focusMessageId != null && focusMessageId === String(msg.messageId)"
+            :grouped="isGroupedMessage(index)"
+            :is-self="Boolean(selfUid && msg.senderUid && String(msg.senderUid) === String(selfUid))"
             @anchor-click="emit('anchor-click', $event)"
             @context-menu="(event, message) => emit('context-menu', event, message)"
+            @quick-react="(message, attitude, cancel) => emit('quick-react', message, attitude, cancel)"
+            @reply="emit('reply', $event)"
+            @open-dm="emit('open-dm', $event)"
           />
         </div>
       </div>
@@ -402,24 +425,27 @@ defineExpose({ stickToBottom, revealUnread });
 }
 
 .date-divider {
+  position: sticky;
+  top: 8px;
+  z-index: 3;
   display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 0 4px;
-  color: var(--color-muted);
-  font-family: var(--font-family-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.06em;
+  justify-content: center;
+  padding: 10px 0 4px;
+  pointer-events: none;
   user-select: none;
-  cursor: default;
 }
 
-.date-divider::before,
-.date-divider::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: color-mix(in srgb, var(--color-line) 72%, transparent);
+.date-divider span {
+  padding: 3px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-panel) 92%, transparent);
+  backdrop-filter: blur(6px);
+  color: var(--color-muted);
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  font-weight: 500;
+  box-shadow: var(--shadow-card);
 }
 
 .message-row.selecting .date-divider {

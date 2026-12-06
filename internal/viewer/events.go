@@ -61,14 +61,40 @@ func (s *Server) emit(event realtime.Event) {
 	}
 }
 func (s *Server) publishHistory(r *request, id int64) {
-	job, err := row(r.Context(), s.db, `select 'history-job-updated' type,j.id,j.account_id "accountId",j.group_id "groupId",j.status,j.fetched_count "fetchedCount",j.saved_count "savedCount",j.exhausted<>0 exhausted,j.cursor_mid "cursorMid",j.error from history_jobs j join accounts a using(account_id) where j.id=$1 and a.owner_user_id=$2`, id, r.owner)
+	var jr struct {
+		ID           int64   `gorm:"column:id"`
+		AccountID    string  `gorm:"column:account_id"`
+		GroupID      string  `gorm:"column:group_id"`
+		Status       string  `gorm:"column:status"`
+		FetchedCount int64   `gorm:"column:fetched_count"`
+		SavedCount   int64   `gorm:"column:saved_count"`
+		Exhausted    bool    `gorm:"column:exhausted"`
+		CursorMid    *string `gorm:"column:cursor_mid"`
+		Error        *string `gorm:"column:error"`
+	}
+	err := s.gdb(r.Context()).Table("history_jobs AS j").
+		Joins("JOIN accounts AS a ON a.account_id = j.account_id").
+		Where("j.id = ? AND a.owner_user_id = ?", id, r.owner).
+		Select("j.id, j.account_id, j.group_id, j.status, j.fetched_count, j.saved_count, j.exhausted <> 0 AS exhausted, j.cursor_mid, j.error").
+		Take(&jr).Error
 	if err != nil {
 		return
 	}
-	for k, v := range job {
-		if v == nil {
-			delete(job, k)
-		}
+	job := object{
+		"type":         "history-job-updated",
+		"id":           jr.ID,
+		"accountId":    jr.AccountID,
+		"groupId":      jr.GroupID,
+		"status":       jr.Status,
+		"fetchedCount": jr.FetchedCount,
+		"savedCount":   jr.SavedCount,
+		"exhausted":    jr.Exhausted,
+	}
+	if jr.CursorMid != nil {
+		job["cursorMid"] = *jr.CursorMid
+	}
+	if jr.Error != nil {
+		job["error"] = *jr.Error
 	}
 	var event realtime.Event
 	if json.Unmarshal(jsonBytes(job), &event) == nil {

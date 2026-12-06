@@ -2,9 +2,7 @@ package viewer
 
 import (
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
-	"errors"
 	"log"
 	"net/http"
 	"regexp"
@@ -14,9 +12,11 @@ import (
 	"github.com/google/uuid"
 
 	"weibogroup/internal/jsvalue"
+	"weibogroup/internal/models"
 )
 
 func digest(s string) string { b := sha256.Sum256([]byte(s)); return hex.EncodeToString(b[:]) }
+
 func literalCookie(r *http.Request, name string) string {
 	for _, part := range strings.Split(strings.Join(r.Header.Values("Cookie"), ";"), ";") {
 		k, v, _ := strings.Cut(jsvalue.Trim(part), "=")
@@ -26,6 +26,7 @@ func literalCookie(r *http.Request, name string) string {
 	}
 	return ""
 }
+
 func (s *Server) session(r *http.Request) (string, error) {
 	token := literalCookie(r, "wg_session")
 	if token == "" {
@@ -34,13 +35,19 @@ func (s *Server) session(r *http.Request) (string, error) {
 	var owner string
 	hash := digest(token)
 	now := time.Now().Unix()
-	err := s.db.QueryRowContext(r.Context(), `select u.id from user_sessions s join app_users u on u.id=s.user_id
- where s.token_hash=$1 and s.revoked_at is null and s.expires_at>$2 and u.status='active'`, hash, now).Scan(&owner)
-	if errors.Is(err, sql.ErrNoRows) {
+	db := s.gdb(r.Context())
+	err := db.Table("user_sessions AS s").
+		Joins("JOIN app_users AS u ON u.id = s.user_id").
+		Where("s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND u.status = ?", hash, now, "active").
+		Select("u.id").
+		Take(&owner).Error
+	if isNotFound(err) {
 		return "", nil
 	}
 	if err == nil && !s.shadow {
-		_, err = s.db.ExecContext(r.Context(), `update user_sessions set last_seen_at=$2 where token_hash=$1 and last_seen_at<$2::int-60`, hash, now)
+		err = db.Model(&models.UserSession{}).
+			Where("token_hash = ? AND last_seen_at < ?", hash, now-60).
+			Update("last_seen_at", now).Error
 	}
 	return owner, err
 }
@@ -72,46 +79,79 @@ func (s *Server) authorize(r *request) (int, error) {
 	if !tokenPattern.MatchString(token) {
 		return 0, unknown
 	}
-	var id int
-	var revoked, expired, read bool
 	scope := "api:read"
-	if r.Method != "GET" && r.Method != "HEAD" && r.URL.Path != "/api/v1/users/batch" && r.URL.Path != "/api/v1/messages/batch" && r.URL.Path != "/api/v1/assets/batch" {
+	if r.Method != "GET" && r.Method != "HEAD" && r.URL.Path != "/api/v1/users/batch" && r.URL.Path != "/api/v1/messages/batch" && r.URL.Path != "/api/v1/assets/batch" && r.URL.Path != "/api/v1/posts/read" {
 		scope = "api:write"
 	}
-	err := s.db.QueryRowContext(r.Context(), `select t.id,u.id,t.revoked_at is not null,coalesce(t.expires_at<=$2,false),t.scopes ? $3
- from api_tokens t join app_users u on t.owner_user_id=u.id where u.status='active' and t.token_hash=$1`, digest(token), time.Now().Unix(), scope).Scan(&id, &r.owner, &revoked, &expired, &read)
-	if errors.Is(err, sql.ErrNoRows) {
+	var row struct {
+		ID       int    `gorm:"column:id"`
+		Owner    string `gorm:"column:owner"`
+		Revoked  bool   `gorm:"column:revoked"`
+		Expired  bool   `gorm:"column:expired"`
+		HasScope bool   `gorm:"column:has_scope"`
+	}
+	err := s.gdb(r.Context()).
+		Table("api_tokens AS t").
+		Joins("JOIN app_users AS u ON t.owner_user_id = u.id").
+		Where("u.status = ? AND t.token_hash = ?", "active", digest(token)).
+		Select("t.id AS id, u.id AS owner, t.revoked_at IS NOT NULL AS revoked, COALESCE(t.expires_at <= ?, false) AS expired, jsonb_exists(t.scopes, ?) AS has_scope", time.Now().Unix(), scope).
+		Take(&row).Error
+	if isNotFound(err) {
 		return 0, unknown
 	}
 	if err != nil {
 		return 0, err
 	}
+	r.owner = row.Owner
 	switch {
-	case revoked:
-		return id, apiError{401, "API_TOKEN_REVOKED", "The API token has been revoked"}
-	case expired:
-		return id, apiError{401, "API_TOKEN_EXPIRED", "The API token has expired"}
-	case !read:
-		return id, apiError{403, "API_TOKEN_SCOPE_REQUIRED", "The API token requires the " + scope + " scope"}
+	case row.Revoked:
+		return row.ID, apiError{401, "API_TOKEN_REVOKED", "The API token has been revoked"}
+	case row.Expired:
+		return row.ID, apiError{401, "API_TOKEN_EXPIRED", "The API token has expired"}
+	case !row.HasScope:
+		return row.ID, apiError{403, "API_TOKEN_SCOPE_REQUIRED", "The API token requires the " + scope + " scope"}
 	}
-	return id, nil
+	return row.ID, nil
 }
 
 func (s *Server) audit(r *request, id int, route, operation string, status int, code string, d time.Duration) {
-	field := func(k string) any {
+	field := func(k string) *string {
 		v := r.PathValue(k)
 		if v == "" {
 			v = r.q.Get(k)
 		}
-		if strings.IndexFunc(v, func(c rune) bool { return c < 32 || c == 127 }) >= 0 {
+		if v == "" || strings.IndexFunc(v, func(c rune) bool { return c < 32 || c == 127 }) >= 0 {
 			return nil
 		}
-		return opt(v)
+		return &v
 	}
-	_, err := s.db.ExecContext(r.Context(), `with audit as (insert into api_token_audit_logs(token_id,request_id,method,route,operation_id,account_id,group_id,status_code,duration_ms,error_code,created_at)
- values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,extract(epoch from now())::int) returning token_id)
- update api_tokens set request_count=request_count+1,error_count=error_count+($8::int>=400)::int,total_duration_ms=total_duration_ms+$9,last_status_code=$8,last_used_at=extract(epoch from now())::int where id in(select token_id from audit)`, id, uuid.NewString(), r.Method, route, opt(operation), field("accountId"), field("groupId"), status, d.Round(time.Millisecond).Milliseconds(), opt(code))
-	if err != nil {
+	var opPtr, errPtr *string
+	if operation != "" {
+		opPtr = &operation
+	}
+	if code != "" {
+		errPtr = &code
+	}
+	entry := models.APITokenAuditLog{
+		TokenID:     id,
+		RequestID:   uuid.NewString(),
+		Method:      r.Method,
+		Route:       route,
+		OperationID: opPtr,
+		AccountID:   field("accountId"),
+		GroupID:     field("groupId"),
+		StatusCode:  status,
+		DurationMS:  d.Round(time.Millisecond).Milliseconds(),
+		ErrorCode:   errPtr,
+		CreatedAt:   time.Now().Unix(),
+	}
+	if s.auditor != nil {
+		if err := s.auditor.record(r.Context(), entry); err != nil {
+			log.Printf("token audit failed: %T", err)
+		}
+		return
+	}
+	if err := writeAuditBatch(r.Context(), s.orm, []models.APITokenAuditLog{entry}); err != nil {
 		log.Printf("token audit failed: %T", err)
 	}
 }

@@ -121,7 +121,14 @@ export const getAdminUserStatsContract = defineRouteContract({
     querystring: {
       type: 'object',
       additionalProperties: false,
-      properties: { accountId: accountIdSchema, groupId: groupIdSchema },
+      properties: {
+        accountId: accountIdSchema,
+        groupId: groupIdSchema,
+        sort: {
+          type: 'string',
+          enum: ['count_desc', 'count_asc', 'recent_desc', 'recent_asc', 'name_asc'],
+        },
+      },
     },
   },
 }) satisfies RouteContract;

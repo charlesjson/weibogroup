@@ -15,6 +15,7 @@ import (
 
 	"gorm.io/gorm"
 	"weibogroup/internal/archive"
+	"weibogroup/internal/models"
 	"weibogroup/internal/realtime"
 	"weibogroup/internal/workerconfig"
 )
@@ -156,7 +157,18 @@ func run(ctx context.Context) error {
 				return errors.New("commit expects a fixture MID")
 			}
 			return db.ORM.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-				return tx.Exec("INSERT INTO messages(account_id,group_id,message_id,message_time,content,raw_json,inserted_at,updated_at) VALUES('alias','7',?,1700000000,'fixture','{}',1,1)", os.Args[2]).Error
+				msgTime := int64(1700000000)
+				content := "fixture"
+				return tx.Create(&models.Message{
+					AccountID:   "alias",
+					GroupID:     "7",
+					MessageID:   os.Args[2],
+					MessageTime: &msgTime,
+					Content:     &content,
+					RawJSON:     []byte("{}"),
+					InsertedAt:  1,
+					UpdatedAt:   1,
+				}).Error
 			})
 		}
 		if os.Args[1] == "watch" {
@@ -176,7 +188,7 @@ func run(ctx context.Context) error {
 		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
 		err = db.ORM.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			if err := tx.Exec("UPDATE groups SET quote_revision=73 WHERE account_id='alias' AND group_id='7'").Error; err != nil {
+			if err := tx.Model(&models.Group{}).Where("account_id = ? AND group_id = ?", "alias", "7").Update("quote_revision", 73).Error; err != nil {
 				return err
 			}
 			state, err := archive.ReadGroupState(ctx, tx, "legacy-owner", "alias", "7")
@@ -196,7 +208,12 @@ func run(ctx context.Context) error {
 			if err := out.Encode("read uncommitted revision on tx"); err != nil {
 				return err
 			}
-			return tx.Exec("INSERT INTO groups(account_id,group_id,name,updated_at) VALUES('alias','7','duplicate',1)").Error
+			return tx.Create(&models.Group{
+				AccountID: "alias",
+				GroupID:   "7",
+				Name:      "duplicate",
+				UpdatedAt: 1,
+			}).Error
 		})
 		return err
 	default:

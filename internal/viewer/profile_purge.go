@@ -2,7 +2,6 @@ package viewer
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"log"
 	"os"
@@ -13,6 +12,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"weibogroup/internal/models"
 )
 
 var unsafeProfile = apiError{409, "PROFILE_PATH_OUTSIDE_ROOT", "The profile path is outside profilesRootDir; retry with deleteProfile=0 after cleaning it manually"}
@@ -116,124 +118,152 @@ func (s *Server) purge(r *request, id string) (result any, retErr error) {
 			retErr = pendingProfile
 		}
 	}()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	var exists bool
-	if err = tx.QueryRowContext(ctx, "select true from viewer_account_purges where operation_id=$1 and result is null for update", m.id).Scan(&exists); err != nil {
-		return nil, pendingProfile
-	}
-	var profile, worker, instance string
-	var archived sql.NullInt64
-	err = tx.QueryRowContext(ctx, "select a.profile_dir,coalesce(nullif(a.config_id,''),a.account_id),a.archived_at,i.instance_id from accounts a join viewer_account_instances i using(account_id) where a.account_id=$1 and a.owner_user_id=$2 for update of a", id, r.owner).Scan(&profile, &worker, &archived, &instance)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, accountMissing
-	}
-	if err != nil {
-		return nil, err
-	}
-	abs, err := filepath.Abs(profile)
-	if err != nil {
-		return nil, err
-	}
-	if instance != m.instance || abs != m.profile {
-		return nil, apiError{412, "ACCOUNT_INSTANCE_CHANGED", "Reload the archived account and confirm its deletion again"}
-	}
-	if !archived.Valid {
-		return nil, apiError{409, "ACCOUNT_NOT_ARCHIVED", "Archive the account before permanent deletion"}
-	}
-	if err = s.guardPending(ctx, tx, r.owner, id, profile, m.id); err != nil {
-		return nil, err
-	}
-	var busy bool
-	if err = tx.QueryRowContext(ctx, "select exists(select 1 from account_leases where account_id in ($1,$2) and expires_at>"+epoch+")", id, worker).Scan(&busy); err != nil {
-		return nil, err
-	}
-	if busy {
-		return nil, apiError{409, "ACCOUNT_STILL_RUNNING", "The collector is still draining this account; retry after its lease expires"}
-	}
-	if err = acquireMutation(ctx, tx, worker, "viewer-purge:"+uuid.NewString()); err != nil {
-		var ae apiError
-		if errors.As(err, &ae) {
-			return nil, apiError{409, "ACCOUNT_STILL_RUNNING", "The account became active; retry after its lease expires"}
+	err = s.txGorm(ctx, func(tx *gorm.DB) error {
+		var exists bool
+		if err := tx.Model(&models.ViewerAccountPurge{}).
+			Where("operation_id = ? AND result IS NULL", m.id).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("true").
+			Take(&exists).Error; err != nil {
+			return pendingProfile
 		}
-		return nil, err
-	}
-	if m.stamp != 0 {
-		root, name, err = s.profileRoot(profile)
+		var acct struct {
+			ProfileDir string `gorm:"column:profile_dir"`
+			Worker     string `gorm:"column:worker"`
+			ArchivedAt *int64 `gorm:"column:archived_at"`
+			InstanceID string `gorm:"column:instance_id"`
+		}
+		err := tx.Table("accounts AS a").
+			Joins("JOIN viewer_account_instances AS i ON i.account_id = a.account_id").
+			Where("a.account_id = ? AND a.owner_user_id = ?", id, r.owner).
+			Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "a"}}).
+			Select("a.profile_dir, COALESCE(NULLIF(a.config_id, ''), a.account_id) AS worker, a.archived_at, i.instance_id").
+			Take(&acct).Error
+		if isNotFound(err) {
+			return accountMissing
+		}
 		if err != nil {
-			return nil, err
-		}
-		if root != nil {
-			_, err = root.Lstat(name)
-			if errors.Is(err, os.ErrNotExist) {
-				files, e := staged(root, name)
-				if e != nil {
-					return nil, e
-				}
-				if len(files) > 0 {
-					if e = root.Rename(files[0], name); e != nil {
-						return nil, e
-					}
-					for _, f := range files[1:] {
-						if e = root.RemoveAll(f); e != nil {
-							return nil, e
-						}
-					}
-					err = nil
-				}
-			}
-			if err == nil {
-				if err = root.Rename(name, m.hidden(name)); err != nil {
-					return nil, err
-				}
-				stagedProfile = true
-				if err = syncDir(root, filepath.Dir(name)); err != nil {
-					return nil, err
-				}
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return nil, err
-			}
-		}
-	}
-	counts := object{}
-	for _, table := range [][2]string{{"rule_hits", "ruleHits"}, {"alert_events", "alertEvents"}, {"message_assets", "assets"}, {"messages", "messages"}, {"group_members", "members"}, {"history_jobs", "historyJobs"}, {"crawl_sessions", "crawlSessions"}, {"crawl_commands", "crawlCommands"}, {"users", "users"}, {"groups", "groups"}} {
-		res, err := tx.ExecContext(ctx, "delete from "+table[0]+" where account_id=$1", id)
-		if err != nil {
-			return nil, err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return nil, err
-		}
-		counts[table[1]] = n
-	}
-	if err = purgeAccountReferences(ctx, tx, id, worker, r.owner); err != nil {
-		return nil, err
-	}
-	result = object{"ok": true, "profileRemoved": stagedProfile, "result": object{"accountId": id, "deleted": counts}}
-	if _, err = tx.ExecContext(ctx, "update viewer_account_purges set result=$2 where operation_id=$1", m.id, string(jsonBytes(result))); err != nil {
-		return nil, err
-	}
-	return result, tx.Commit()
-}
-
-func purgeAccountReferences(ctx context.Context, tx *sql.Tx, id, worker, owner string) error {
-	for _, q := range []struct {
-		sql  string
-		args []any
-	}{
-		{"delete from account_onboarding_sessions where account_id=$1", []any{id}},
-		{"delete from account_leases where account_id in($1,$2)", []any{id, worker}},
-		{"delete from worker_heartbeats where worker_key in($1,$2)", []any{id, worker}},
-		{"update monitor_rules set source_accounts=coalesce((select jsonb_agg(item) from jsonb_array_elements_text(source_accounts) item where item<>$1),'[]'::jsonb),updated_at=" + epoch + " where source_accounts ? $1 and owner_user_id=$2", []any{id, owner}},
-		{"delete from accounts where account_id=$1 and owner_user_id=$2", []any{id, owner}},
-	} {
-		if _, err := tx.ExecContext(ctx, q.sql, q.args...); err != nil {
 			return err
 		}
+		profile, worker, instance := acct.ProfileDir, acct.Worker, acct.InstanceID
+		abs, err := filepath.Abs(profile)
+		if err != nil {
+			return err
+		}
+		if instance != m.instance || abs != m.profile {
+			return apiError{412, "ACCOUNT_INSTANCE_CHANGED", "Reload the archived account and confirm its deletion again"}
+		}
+		if acct.ArchivedAt == nil {
+			return apiError{409, "ACCOUNT_NOT_ARCHIVED", "Archive the account before permanent deletion"}
+		}
+		if err = s.guardPendingGorm(ctx, tx, r.owner, id, profile, m.id); err != nil {
+			return err
+		}
+		var busyCount int64
+		if err = tx.Model(&models.AccountLease{}).
+			Where("account_id IN ? AND expires_at > ?", []string{id, worker}, time.Now().Unix()).
+			Limit(1).
+			Count(&busyCount).Error; err != nil {
+			return err
+		}
+		if busyCount > 0 {
+			return apiError{409, "ACCOUNT_STILL_RUNNING", "The collector is still draining this account; retry after its lease expires"}
+		}
+		if err = acquireMutationGorm(ctx, tx, worker, "viewer-purge:"+uuid.NewString()); err != nil {
+			var ae apiError
+			if errors.As(err, &ae) {
+				return apiError{409, "ACCOUNT_STILL_RUNNING", "The account became active; retry after its lease expires"}
+			}
+			return err
+		}
+		if m.stamp != 0 {
+			root, name, err = s.profileRoot(profile)
+			if err != nil {
+				return err
+			}
+			if root != nil {
+				_, err = root.Lstat(name)
+				if errors.Is(err, os.ErrNotExist) {
+					files, e := staged(root, name)
+					if e != nil {
+						return e
+					}
+					if len(files) > 0 {
+						if e = root.Rename(files[0], name); e != nil {
+							return e
+						}
+						for _, f := range files[1:] {
+							if e = root.RemoveAll(f); e != nil {
+								return e
+							}
+						}
+						err = nil
+					}
+				}
+				if err == nil {
+					if err = root.Rename(name, m.hidden(name)); err != nil {
+						return err
+					}
+					stagedProfile = true
+					if err = syncDir(root, filepath.Dir(name)); err != nil {
+						return err
+					}
+				} else if !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+			}
+		}
+		counts := object{}
+		for _, target := range []struct {
+			key   string
+			model any
+		}{
+			{"ruleHits", &models.RuleHit{}},
+			{"alertEvents", &models.AlertEvent{}},
+			{"assets", &models.MessageAsset{}},
+			{"messages", &models.Message{}},
+			{"members", &models.GroupMember{}},
+			{"historyJobs", &models.HistoryJob{}},
+			{"crawlSessions", &models.CrawlSession{}},
+			{"crawlCommands", &models.CrawlCommand{}},
+			{"users", &models.User{}},
+			{"groups", &models.Group{}},
+		} {
+			res := tx.Where("account_id = ?", id).Delete(target.model)
+			if res.Error != nil {
+				return res.Error
+			}
+			counts[target.key] = res.RowsAffected
+		}
+		if err = purgeAccountReferences(ctx, tx, id, worker, r.owner); err != nil {
+			return err
+		}
+		result = object{"ok": true, "profileRemoved": stagedProfile, "result": object{"accountId": id, "deleted": counts}}
+		return tx.Model(&models.ViewerAccountPurge{}).Where("operation_id = ?", m.id).Update("result", jsonBytes(result)).Error
+	})
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	return result, nil
+}
+
+func purgeAccountReferences(ctx context.Context, tx *gorm.DB, id, worker, owner string) error {
+	if err := tx.Where("account_id = ?", id).Delete(&models.AccountOnboardingSession{}).Error; err != nil {
+		return err
+	}
+	if err := tx.Where("account_id IN ?", []string{id, worker}).Delete(&models.AccountLease{}).Error; err != nil {
+		return err
+	}
+	if err := tx.Where("worker_key IN ?", []string{id, worker}).Delete(&models.WorkerHeartbeat{}).Error; err != nil {
+		return err
+	}
+	if err := tx.Model(&models.MonitorRule{}).
+		Where("jsonb_exists(source_accounts, ?) AND owner_user_id = ?", id, owner).
+		Updates(map[string]any{
+			"source_accounts": gorm.Expr("COALESCE((SELECT jsonb_agg(item) FROM jsonb_array_elements_text(source_accounts) item WHERE item <> ?), '[]'::jsonb)", id),
+			"updated_at":      time.Now().Unix(),
+		}).Error; err != nil {
+		return err
+	}
+	return tx.Where("account_id = ? AND owner_user_id = ?", id, owner).Delete(&models.Account{}).Error
 }

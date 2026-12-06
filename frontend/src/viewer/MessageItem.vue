@@ -20,10 +20,22 @@ import {
   quoteChildSource,
 } from '../utils/search-highlights';
 
-const props = defineProps<{ message: Message; highlighted: boolean }>();
+const props = withDefaults(
+  defineProps<{
+    message: Message;
+    highlighted: boolean;
+    grouped?: boolean;
+    isSelf?: boolean;
+  }>(),
+  { grouped: false, isSelf: false },
+);
+
 const emit = defineEmits<{
   (e: 'anchor-click', message: Message): void;
   (e: 'context-menu', event: MouseEvent, message: Message): void;
+  (e: 'quick-react', message: Message, attitude: string, cancel: boolean): void;
+  (e: 'reply', message: Message): void;
+  (e: 'open-dm', message: Message): void;
 }>();
 
 const showRecalled = computed<boolean>(() => Boolean(props.message.isRecalled));
@@ -74,6 +86,12 @@ const quoteSender = computed<string | null>(
   () => parsedQuote.value?.sender || parsedQuote.value?.senderUid || null,
 );
 
+const FAB_REACTIONS: Array<{ emoji: string; value: string }> = [
+  { emoji: '👍', value: '赞' },
+  { emoji: '😄', value: '哈哈' },
+  { emoji: '❤️', value: '心' },
+];
+
 const LONG_PRESS_MS = 500 satisfies number;
 const MOVE_TOLERANCE = 10 satisfies number;
 let longPressTimer: ReturnType<typeof setTimeout> | null = null;
@@ -120,14 +138,69 @@ onBeforeUnmount(clearLongPress);
   <article
     :id="`message-${message.messageId}`"
     class="message"
-    :class="{ 'message-highlight': highlighted }"
+    :class="{
+      'message-highlight': highlighted,
+      grouped,
+      'is-self': isSelf,
+    }"
     @contextmenu.prevent="emit('context-menu', $event, message)"
     @touchstart.passive="onTouchStart"
     @touchmove.passive="onTouchMove"
     @touchend="onTouchEnd"
     @touchcancel="onTouchEnd"
   >
+    <div
+      v-if="!showRecalled && !message.delivery"
+      class="message-fab"
+      role="toolbar"
+      :aria-label="$t('viewer.quickActions')"
+    >
+      <button
+        v-for="r in FAB_REACTIONS"
+        :key="r.value"
+        type="button"
+        class="fab-btn"
+        :title="$t('viewer.reactionHint', { label: `${r.emoji} ${r.value}` })"
+        @click.stop="emit('quick-react', message, r.value, $event.shiftKey)"
+      >
+        {{ r.emoji }}
+      </button>
+      <span class="fab-sep" aria-hidden="true"></span>
+      <button
+        type="button"
+        class="fab-btn"
+        :title="$t('viewer.replyToMessage')"
+        :aria-label="$t('viewer.replyToMessage')"
+        @click.stop="emit('reply', message)"
+      >
+        ↩
+      </button>
+      <button
+        v-if="message.senderUid && !isSelf"
+        type="button"
+        class="fab-btn"
+        :title="$t('viewer.sendDirectMessage')"
+        :aria-label="$t('viewer.sendDirectMessage')"
+        @click.stop="emit('open-dm', message)"
+      >
+        ✉
+      </button>
+      <button
+        type="button"
+        class="fab-btn"
+        :title="$t('viewer.moreActions')"
+        :aria-label="$t('viewer.moreActions')"
+        @click.stop="emit('context-menu', $event, message)"
+      >
+        ⋯
+      </button>
+    </div>
+
+    <div v-if="grouped" class="grouped-gutter">
+      <span class="grouped-time">{{ formatTime(message.messageTime) }}</span>
+    </div>
     <img
+      v-else
       class="avatar"
       loading="lazy"
       :src="
@@ -136,9 +209,10 @@ onBeforeUnmount(clearLongPress);
       "
       :alt="message.senderName ?? message.senderUid ?? $t('viewer.sender')"
     />
-    <div>
-      <div class="message-head">
-        <span class="sender">
+
+    <div class="message-body-col">
+      <div v-if="!grouped" class="message-head">
+        <span class="sender" :class="{ self: isSelf }">
           <template v-if="senderParts.length">
             <template v-for="(part, i) in senderParts" :key="i">
               <mark v-if="part.highlighted" class="search-term-highlight">{{ part.text }}</mark>
@@ -147,8 +221,9 @@ onBeforeUnmount(clearLongPress);
           </template>
           <template v-else>{{ $t('common.unknownSender') }}</template>
         </span>
+        <span v-if="isSelf" class="self-pill">{{ $t('viewer.selfBadge') }}</span>
         <span class="message-time">{{ formatTime(message.messageTime) }}</span>
-        <span class="muted">{{ message.groupName ?? '' }}</span>
+        <span v-if="message.groupName" class="muted">{{ message.groupName }}</span>
         <button
           v-if="!message.delivery"
           type="button"
@@ -159,6 +234,7 @@ onBeforeUnmount(clearLongPress);
           #
         </button>
       </div>
+
       <div class="message-content">
         <template v-if="message.localPreview">
           <img
@@ -187,6 +263,7 @@ onBeforeUnmount(clearLongPress);
           <span class="message-type-fallback">{{ $t(messageCategoryLabelKey(message)) }}</span>
         </template>
       </div>
+
       <div v-if="message.delivery" class="delivery-status" :data-state="message.delivery.state" role="status">
         {{ $t(`viewer.delivery.${message.delivery.state}`) }}
         <span v-if="message.delivery.error"> · {{ message.delivery.error }}</span>
@@ -214,45 +291,181 @@ onBeforeUnmount(clearLongPress);
   max-height: 240px;
   border-radius: 8px;
 }
+
 .delivery-status {
   color: var(--color-muted);
   font-size: 12px;
-  margin-top: 8px;
+  margin-top: 6px;
   overflow-wrap: anywhere;
 }
+
 .delivery-status[data-state='failed'],
 .delivery-status[data-state='unknown'] {
   color: var(--color-danger);
 }
+
 .delivery-status button {
   margin-left: 8px;
   cursor: pointer;
   text-decoration: underline;
 }
+
 .message {
+  position: relative;
   display: grid;
   grid-template-columns: 36px minmax(0, 1fr);
   gap: 12px;
-  padding: 13px 0;
-  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 62%, transparent);
+  padding: 10px 10px;
+  margin: 0 -10px;
+  border-radius: 9px;
+  transition: background-color 120ms ease;
+}
+
+.message:hover {
+  background: color-mix(in srgb, var(--color-ink) 3.5%, transparent);
+}
+
+.message.is-self {
+  grid-template-columns: minmax(0, 1fr) 36px;
+}
+
+.message.is-self > .avatar,
+.message.is-self > .grouped-gutter {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.message.is-self > .grouped-gutter {
+  justify-content: flex-start;
+}
+
+.message.is-self > .message-body-col {
+  grid-column: 1;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.message.is-self > .message-body-col > * {
+  max-width: min(74ch, 85%);
+}
+
+.message.is-self .message-head {
+  flex-direction: row-reverse;
+  justify-content: flex-start;
+}
+
+.message.is-self .message-content {
+  background: var(--bubble-out-bg);
+  border: 1px solid var(--bubble-out-border);
+  border-radius: 12px 4px 12px 12px;
+  padding: 7px 12px;
+  max-width: min(74ch, 85%);
+  text-align: left;
+}
+
+.message.is-self .message-fab {
+  left: 10px;
+  right: auto;
+}
+
+.message.is-self .delivery-status,
+.message.is-self .message-status {
+  text-align: right;
+}
+
+.message.grouped {
+  padding-top: 3px;
+  padding-bottom: 4px;
 }
 
 .message-highlight {
-  background: linear-gradient(90deg, color-mix(in srgb, var(--color-accent) 11%, transparent), transparent);
-  border-radius: 6px;
-  margin: 0 -10px;
-  padding-left: 10px;
-  padding-right: 10px;
+  background: color-mix(in srgb, var(--color-accent) 12%, transparent) !important;
+}
+
+.message-fab {
+  position: absolute;
+  top: -12px;
+  right: 10px;
+  z-index: 5;
+  display: none;
+  align-items: center;
+  gap: 1px;
+  padding: 2px 4px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: var(--color-panel);
+  box-shadow: var(--shadow-card);
+  max-width: calc(100% - 20px);
+}
+
+@media (hover: hover) {
+  .message:hover .message-fab,
+  .message:focus-within .message-fab {
+    display: inline-flex;
+  }
+}
+
+.fab-btn {
+  width: 26px;
+  height: 24px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.fab-btn:hover {
+  background: var(--color-surface-subtle);
+  color: var(--color-ink);
+}
+
+.fab-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--color-line);
+  margin: 0 2px;
+}
+
+.grouped-gutter {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding-top: 4px;
+}
+
+.grouped-time {
+  font-family: var(--font-family-mono);
+  font-size: 10px;
+  color: var(--color-muted);
+  opacity: 0;
+  white-space: nowrap;
+  transition: opacity 100ms ease;
+}
+
+.message:hover .grouped-time {
+  opacity: 0.85;
 }
 
 .avatar {
-  width: 34px;
-  height: 34px;
-  border: 1.5px solid var(--color-line);
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--color-line);
   border-radius: 50%;
-  background: var(--color-accent-soft);
+  background: var(--color-surface-subtle);
   object-fit: cover;
   flex-shrink: 0;
+}
+
+.message-body-col {
+  min-width: 0;
 }
 
 .message-head {
@@ -264,13 +477,27 @@ onBeforeUnmount(clearLongPress);
 
 .sender {
   font-weight: 600;
-  font-size: 12.5px;
+  font-size: 13px;
+  color: var(--color-ink);
+}
+
+.sender.self {
+  color: var(--color-accent);
+}
+
+.self-pill {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-size: 10px;
+  font-weight: 600;
 }
 
 .message-time {
   color: var(--color-muted);
   font-family: var(--font-family-mono);
-  font-size: 10px;
+  font-size: 10.5px;
 }
 
 .muted {
@@ -302,12 +529,12 @@ onBeforeUnmount(clearLongPress);
 }
 
 .message-content {
-  margin-top: 4px;
-  max-width: 72ch;
+  margin-top: 2px;
+  max-width: 74ch;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: 13.5px;
-  line-height: 1.8;
+  line-height: 1.7;
 }
 
 .message-content a {
@@ -316,13 +543,9 @@ onBeforeUnmount(clearLongPress);
   text-underline-offset: 2px;
 }
 
-.message-content a:hover {
-  color: var(--color-accent);
-}
-
 .search-term-highlight {
   border-radius: 3px;
-  background: color-mix(in srgb, var(--color-accent) 30%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 28%, transparent);
   color: inherit;
   padding: 0 1px;
 }
@@ -338,10 +561,9 @@ img.search-term-highlight {
 }
 
 .message-status {
-  margin-top: 6px;
+  margin-top: 4px;
   color: var(--color-danger);
   font-size: 11px;
   font-weight: 500;
-  text-align: right;
 }
 </style>

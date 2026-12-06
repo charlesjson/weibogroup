@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/lib/pq"
+	"gorm.io/gorm"
 
 	"weibogroup/internal/workerconfig"
 )
@@ -35,7 +36,8 @@ func (e apiError) Error() string   { return e.message }
 func invalid(message string) error { return apiError{400, "INVALID_REQUEST", message} }
 
 type Server struct {
-	db                *sql.DB
+	orm               *gorm.DB
+	auditor           *tokenAuditBuffer
 	cfg               workerconfig.Application
 	location          *time.Location
 	groups            map[string]bool
@@ -47,6 +49,7 @@ type Server struct {
 	schemas           map[string]contract
 	registrationError error
 	unread            unreadCache
+	dmCache           dmMemoryCache
 	ingress           ingressPeers
 	limiter           *authLimiter
 	oidc              *issuerClient
@@ -61,6 +64,7 @@ type Server struct {
 	exports           *exportJobManager
 	semantic          *semanticService
 	aiScheduler       *aiSummaryScheduler
+	browserLogins     *browserLoginManager
 	chatSlots         chan struct{}
 	draining          atomic.Bool
 }
@@ -80,22 +84,28 @@ type request struct {
 type endpoint func(*request) (any, error)
 
 func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, public, docs string, shadow bool) (*Server, error) {
-	s := &Server{db: db, cfg: cfg, groups: map[string]bool{}, mux: http.NewServeMux(), public: public, docs: docs, shadow: shadow, chatSlots: make(chan struct{}, 2)}
+	s := &Server{cfg: cfg, groups: map[string]bool{}, mux: http.NewServeMux(), public: public, docs: docs, shadow: shadow, chatSlots: make(chan struct{}, 2)}
 	var err error
+	if db != nil {
+		s.orm, err = workerconfig.OpenGorm(db)
+		if err != nil {
+			return nil, err
+		}
+	}
 	s.location, err = cfg.Location()
 	if err != nil {
 		return nil, err
 	}
 	for _, g := range strings.Split(groups, ",") {
 		switch g {
-		case "identity", "account-management", "read-state", "history-control", "chat-write", "notification-rules", "notification-targets", "message-management", "exports", "semantic-search", "ai", "realtime", "media", "health", "docs", "static", "directory", "history", "messages", "unread":
+		case "identity", "account-management", "read-state", "history-control", "chat-write", "notification-rules", "notification-targets", "notification-admin", "message-management", "exports", "semantic-search", "ai", "read-post", "realtime", "media", "health", "docs", "static", "directory", "history", "messages", "unread":
 			s.groups[g] = true
 		case "legacy":
 		default:
 			return nil, fmt.Errorf("unknown route group %q", g)
 		}
 	}
-	writes := s.groups["identity"] || s.groups["account-management"] || s.groups["read-state"] || s.groups["history-control"] || s.groups["chat-write"] || s.groups["notification-rules"] || s.groups["notification-targets"] || s.groups["message-management"] || s.groups["exports"] || s.groups["semantic-search"] || s.groups["ai"]
+	writes := s.groups["identity"] || s.groups["account-management"] || s.groups["read-state"] || s.groups["history-control"] || s.groups["chat-write"] || s.groups["notification-rules"] || s.groups["notification-targets"] || s.groups["notification-admin"] || s.groups["message-management"] || s.groups["exports"] || s.groups["semantic-search"] || s.groups["ai"] || s.groups["read-post"]
 	if shadow && writes {
 		return nil, errors.New("shadow mode requires read-only route groups")
 	}
@@ -140,7 +150,7 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 	if s.groups["health"] {
 		s.mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, r *http.Request) { send(w, 200, object{"ok": true}) })
 		s.mux.HandleFunc("GET /health/ready", func(w http.ResponseWriter, r *http.Request) {
-			if err := db.PingContext(r.Context()); err != nil {
+			if err := s.pingDB(r.Context()); err != nil {
 				send(w, 503, object{"ok": false, "error": "database unavailable"})
 				return
 			}
@@ -169,11 +179,19 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 	}
 	s.route("history", "GET", "/api/ui/history/jobs/active", s.history)
 	s.route("history", "GET", "/api/ui/history/jobs/{id}", s.history)
+	s.route("history", "GET", "/api/v1/accounts/{accountId}/groups/{groupId}/collection-status", s.groupCollectionStatus)
 	s.registerManagement()
 	s.registerCollectionWrites()
 	s.registerChatWrites()
+	s.registerDirectMessages()
 	s.registerNotificationWrites()
+	s.registerNotificationAdmin()
 	s.registerMessageManagement()
+	s.registerReadPost()
+	if s.groups["account-management"] {
+		s.browserLogins = newBrowserLoginManager(s)
+		s.mux.HandleFunc("GET /ws/onboarding/{id}", s.onboardingBrowserWS)
+	}
 	if s.groups["exports"] || s.groups["semantic-search"] || s.groups["ai"] {
 		s.workerRPC = newWorkerRPCClient(cfg.AnalysisSocket)
 		if gclient := newAnalysisGRPCClient(cfg.AnalysisSocket); gclient != nil {
@@ -251,7 +269,10 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 			s.Close()
 			return nil, err
 		}
-		s.media.startPruning(db)
+		s.media.startPruning(s.orm)
+	}
+	if s.orm != nil && !shadow {
+		s.auditor = newTokenAuditBuffer(s.orm)
 	}
 	return s, nil
 }
@@ -287,7 +308,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveDocs(w, r)
 		return
 	}
-	if get && s.groups["static"] && !strings.HasPrefix(path, "/api/") && !strings.HasPrefix(path, "/auth/") && path != "/ws" && !strings.HasPrefix(path, "/health/") {
+	if get && s.groups["static"] && !strings.HasPrefix(path, "/api/") && !strings.HasPrefix(path, "/auth/") && path != "/ws" && !strings.HasPrefix(path, "/ws/") && !strings.HasPrefix(path, "/health/") {
 		s.static(w, r)
 		return
 	}
@@ -444,30 +465,6 @@ func send(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(status)
 	_, _ = w.Write(data)
-}
-
-// rows selects only the endpoint projection, preserving JSON nulls and ID strings.
-func (s *Server) rows(ctx context.Context, query string, args ...any) ([]object, error) {
-	rs, err := s.db.QueryContext(ctx, "select row_to_json(v) from ("+query+") v", args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rs.Close()
-	result := []object{}
-	for rs.Next() {
-		var data []byte
-		if err := rs.Scan(&data); err != nil {
-			return nil, err
-		}
-		var row object
-		d := json.NewDecoder(bytes.NewReader(data))
-		// The TS pg driver decodes JSONB numbers as JS numbers. Message and account IDs are text.
-		if err := d.Decode(&row); err != nil {
-			return nil, err
-		}
-		result = append(result, row)
-	}
-	return result, rs.Err()
 }
 
 func txt(v any) string { s, _ := v.(string); return s }

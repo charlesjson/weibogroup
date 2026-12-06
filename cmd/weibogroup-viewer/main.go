@@ -9,6 +9,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -43,7 +45,12 @@ func run(ctx context.Context) error {
 	retireMedia := flag.Bool("retire-media-generation", false, "retire drained media writers before releasing legacy refreshes")
 	checkResources := flag.Bool("check-resources", false, "validate candidate request resources without opening a listener")
 	status := flag.Bool("handoff-status", false, "read the local running Viewer's handoff status and exit")
+	healthcheck := flag.Bool("healthcheck", false, "probe local viewer HTTP readiness and exit")
+	healthcheckURL := flag.String("healthcheck-url", "http://127.0.0.1:8787/health/ready", "URL probed by -healthcheck")
 	flag.Parse()
+	if *healthcheck {
+		return runHealthcheck(ctx, *healthcheckURL)
+	}
 	if *checkResources {
 		return printGuardResources(*docs)
 	}
@@ -86,6 +93,10 @@ func run(ctx context.Context) error {
 	if *checkMedia || *retireMedia {
 		return viewer.CheckMediaHandoff(ctx, cfg, *checkMedia, *retirementID)
 	}
+	logOut, closeLog := workerconfig.OpenServiceLog("viewer.log", os.Stderr, "")
+	defer closeLog()
+	log.SetOutput(logOut)
+	slog.SetDefault(slog.New(slog.NewJSONHandler(logOut, nil)))
 	var pool *sql.DB
 	if *shadow {
 		// A shadow reads an already migrated copy. The database itself rejects writes
@@ -103,8 +114,13 @@ func run(ctx context.Context) error {
 			return err
 		}
 		defer pool.Close()
+		orm, err := workerconfig.OpenGorm(pool)
+		if err != nil {
+			detach()
+			return err
+		}
 		var readOnly string
-		err = pool.QueryRowContext(ctx, "show transaction_read_only").Scan(&readOnly)
+		err = orm.WithContext(ctx).Table("(SELECT 1) AS _").Select("current_setting('transaction_read_only')").Scan(&readOnly).Error
 		detach()
 		if err != nil {
 			return err
@@ -168,7 +184,7 @@ func run(ctx context.Context) error {
 	server := http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
-	fmt.Fprintln(os.Stderr, "viewer listening", listener.Addr())
+	fmt.Fprintln(logOut, "viewer listening", listener.Addr())
 	select {
 	case err := <-done:
 		return err
@@ -189,6 +205,25 @@ func run(ctx context.Context) error {
 		return nil
 	}
 }
+func runHealthcheck(ctx context.Context, target string) error {
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, target, nil)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("healthcheck returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer cancel()

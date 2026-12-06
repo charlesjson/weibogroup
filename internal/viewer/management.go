@@ -2,15 +2,12 @@ package viewer
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
-	"errors"
 	"log"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/lib/pq"
+	"weibogroup/internal/models"
 )
 
 const epoch = "extract(epoch from now())::int"
@@ -42,7 +39,9 @@ func (s *Server) registerManagement() {
 		s.route("identity", "GET", "/api/admin/security-audit", s.manageUsers)
 		s.route("identity", "GET", "/api/admin/application-users", s.manageUsers)
 		s.route("identity", "POST", "/api/admin/application-users", s.manageUsers)
+		s.route("identity", "POST", "/api/admin/application-users/batch-delete", s.manageUsers)
 		s.route("identity", "PATCH", "/api/admin/application-users/{userId}", s.manageUsers)
+		s.route("identity", "DELETE", "/api/admin/application-users/{userId}", s.manageUsers)
 		s.route("identity", "POST", "/api/admin/application-users/{userId}/reset-password", s.manageUsers)
 		s.route("identity", "POST", "/api/admin/application-users/{userId}/revoke-sessions", s.manageUsers)
 	}
@@ -63,6 +62,9 @@ func (s *Server) registerManagement() {
 		s.route("account-management", "POST", "/api/admin/onboarding/{id}/verification-action", s.onboarding)
 		s.route("account-management", "POST", "/api/admin/onboarding/{id}/cancel", s.onboarding)
 		s.route("account-management", "GET", "/api/admin/stats", s.analytics)
+		s.route("account-management", "GET", "/api/admin/stats/timeseries", s.analytics)
+		s.route("account-management", "GET", "/api/admin/stats/users", s.analytics)
+		s.route("account-management", "GET", "/api/admin/stats/keyword", s.analytics)
 		s.route("account-management", "POST", "/api/admin/refetch-fid-meta", s.repairFIDs)
 		s.route("account-management", "GET", "/api/admin/crawler/status", s.queueStatus)
 		s.route("account-management", "GET", "/api/v1/collection/status", s.queueStatus)
@@ -70,6 +72,9 @@ func (s *Server) registerManagement() {
 }
 
 func (s *Server) Close() {
+	if s.browserLogins != nil {
+		s.browserLogins.Close()
+	}
 	if s.aiScheduler != nil {
 		s.aiScheduler.close()
 	}
@@ -99,38 +104,13 @@ func (s *Server) Close() {
 	if s.limiter != nil {
 		s.limiter.close()
 	}
-}
-
-func transaction(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) error {
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
+	if s.auditor != nil {
+		s.auditor.close()
 	}
-	defer tx.Rollback()
-	if err = fn(tx); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-type queryer interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}
-
-func row(ctx context.Context, q queryer, statement string, args ...any) (object, error) {
-	var data []byte
-	err := q.QueryRowContext(ctx, "select row_to_json(result) from ("+statement+") result", args...).Scan(&data)
-	if err != nil {
-		return nil, err
-	}
-	var v object
-	err = json.Unmarshal(data, &v)
-	return v, err
 }
 
 func constraint(err error, name string) bool {
-	var pg *pq.Error
-	return errors.As(err, &pg) && pg.Code == "23505" && (name == "" || pg.Constraint == name)
+	return models.IsUniqueViolation(err, name)
 }
 
 func (s *Server) secure(r *http.Request) bool {
@@ -142,6 +122,9 @@ func (s *Server) secure(r *http.Request) bool {
 }
 
 func (s *Server) startSessionPruning() {
+	if s.orm == nil {
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.stopPrune = cancel
 	s.pruneDone = make(chan struct{})
@@ -150,8 +133,8 @@ func (s *Server) startSessionPruning() {
 		timer := time.NewTicker(24 * time.Hour)
 		defer timer.Stop()
 		for {
-			_, err := s.db.ExecContext(ctx, "delete from user_sessions where expires_at<$1 or revoked_at<$1", time.Now().Unix()-30*86400)
-			if err != nil && ctx.Err() == nil {
+			cutoff := time.Now().Unix() - 30*86400
+			if err := s.gdb(ctx).Where("expires_at < ? OR revoked_at < ?", cutoff, cutoff).Delete(&models.UserSession{}).Error; err != nil && ctx.Err() == nil {
 				log.Printf("session pruning failed: %T", err)
 			}
 			select {

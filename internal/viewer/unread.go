@@ -2,14 +2,16 @@ package viewer
 
 import (
 	"database/sql"
-	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/lib/pq"
+	"gorm.io/gorm"
+
+	"weibogroup/internal/models"
 )
 
 type snapshot struct {
@@ -18,6 +20,7 @@ type snapshot struct {
 	total                 int
 	at                    time.Time
 }
+
 type unreadCache struct {
 	mu    sync.Mutex
 	items map[string]snapshot
@@ -63,6 +66,8 @@ func (c *unreadCache) put(k string, v snapshot) {
 }
 
 func (s *Server) unreadMessages(r *request) (any, error) {
+	ctx := r.Context()
+	db := s.gdb(ctx)
 	a, g := r.PathValue("accountId"), r.PathValue("groupId")
 	v := snapshot{owner: r.owner, account: a, group: g}
 	offset := 0
@@ -70,14 +75,71 @@ func (s *Server) unreadMessages(r *request) (any, error) {
 	cursor := r.q.Get("cursor")
 	absent := apiError{404, "GROUP_NOT_FOUND", "Group not found"}
 	if cursor == "" {
-		err := s.db.QueryRowContext(r.Context(), `select sample.ids,sample.total`+groupJoin+` cross join lateral
- (select coalesce(array_agg(message_id order by pos),array[]::text[]) ids,coalesce(max(n),0) total from(select m.message_id,row_number() over(order by `+orderMID+`) pos,count(*) over() n from messages m where `+unreadWhere+`) ranked where pos<=50000 or pos>n-50000) sample
- where a.owner_user_id=$1 and g.account_id=$2 and g.group_id=$3`, r.owner, a, g).Scan(pq.Array(&v.ids), &v.total)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, absent
-		}
+		var groupMissing bool
+		err := db.Transaction(func(tx *gorm.DB) error {
+			var meta struct {
+				ReadMessageID   *string `gorm:"column:read_message_id"`
+				ReadMessageTime *int64  `gorm:"column:read_message_time"`
+			}
+			err := tx.Table("groups AS g").
+				Joins("JOIN accounts AS a ON a.account_id = g.account_id").
+				Joins("LEFT JOIN group_read_positions AS rp ON rp.owner_user_id = a.owner_user_id AND rp.account_id = g.account_id AND rp.group_id = g.group_id").
+				Where("a.owner_user_id = ? AND g.account_id = ? AND g.group_id = ?", r.owner, a, g).
+				Select("rp.message_id AS read_message_id, rp.message_time AS read_message_time").
+				Take(&meta).Error
+			if isNotFound(err) {
+				groupMissing = true
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			baseUnread := func() *gorm.DB {
+				q := tx.Table("messages AS m").
+					Where("m.account_id = ? AND m.group_id = ? AND m.is_deleted = 0", a, g)
+				if meta.ReadMessageID != nil {
+					rpTime := int64(0)
+					if meta.ReadMessageTime != nil {
+						rpTime = *meta.ReadMessageTime
+					}
+					rpID := *meta.ReadMessageID
+					q = q.Where("COALESCE(m.message_time, 0) >= ? AND (COALESCE(m.message_time, 0), "+models.MessageIDOrder+", m.message_id) > (?, ?, ?)", rpTime, rpTime, models.MessageIDOrderKey(rpID), rpID)
+				}
+				return q
+			}
+			var head []string
+			if err := baseUnread().Order(orderMID).Limit(50001).Pluck("m.message_id", &head).Error; err != nil {
+				return err
+			}
+			if len(head) <= 50000 {
+				v.ids = head
+				v.total = len(head)
+				return nil
+			}
+			var total int64
+			if err := baseUnread().Count(&total).Error; err != nil {
+				return err
+			}
+			v.total = int(total)
+			head = head[:50000]
+			tailLimit := min(50000, v.total-50000)
+			if tailLimit > 0 {
+				var tail []string
+				if err := baseUnread().Order("COALESCE(m.message_time, 0) DESC, "+models.MessageIDOrder+" DESC, m.message_id DESC").Limit(tailLimit).Pluck("m.message_id", &tail).Error; err != nil {
+					return err
+				}
+				slices.Reverse(tail)
+				v.ids = append(head, tail...)
+			} else {
+				v.ids = head
+			}
+			return nil
+		}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 		if err != nil {
 			return nil, err
+		}
+		if groupMissing {
+			return nil, absent
 		}
 	} else {
 		var n string
@@ -97,13 +159,40 @@ func (s *Server) unreadMessages(r *request) (any, error) {
 		}
 	}
 	ids := v.ids[offset:min(len(v.ids), offset+r.num("limit", 10))]
-	rows, err := s.rows(r.Context(), `select m.message_id "messageId",m.message_time "messageTime",m.sender_uid "senderUid",coalesce(nullif(m.sender_name,''),u.screen_name) "senderName",m.message_kind "messageKind",m.is_recalled=1 recalled,left(m.content,4096) content,coalesce(length(m.content)>4096,false) "contentTruncated"`+messageFrom+` where a.owner_user_id=$1 and m.account_id=$2 and m.group_id=$3 and m.is_deleted=0 and m.message_id=any($4)`, r.owner, a, g, pq.Array(ids))
-	if err != nil {
-		return nil, err
-	}
 	by := map[string]object{}
-	for _, row := range rows {
-		by[txt(row["messageId"])] = row
+	if len(ids) > 0 {
+		type unreadRow struct {
+			MessageID        string  `gorm:"column:message_id"`
+			MessageTime      *int64  `gorm:"column:message_time"`
+			SenderUID        *string `gorm:"column:sender_uid"`
+			SenderName       *string `gorm:"column:sender_name"`
+			MessageKind      string  `gorm:"column:message_kind"`
+			Recalled         bool    `gorm:"column:recalled"`
+			Content          *string `gorm:"column:content"`
+			ContentTruncated bool    `gorm:"column:content_truncated"`
+		}
+		var rows []unreadRow
+		err := db.Table("messages AS m").
+			Joins("JOIN accounts AS a ON a.account_id = m.account_id").
+			Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid").
+			Where("a.owner_user_id = ? AND m.account_id = ? AND m.group_id = ? AND m.is_deleted = 0 AND m.message_id IN ?", r.owner, a, g, ids).
+			Select(`m.message_id, m.message_time, m.sender_uid, COALESCE(NULLIF(m.sender_name, ''), u.screen_name) AS sender_name, m.message_kind, m.is_recalled = 1 AS recalled, LEFT(m.content, 4096) AS content, COALESCE(LENGTH(m.content) > 4096, false) AS content_truncated`).
+			Scan(&rows).Error
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			by[row.MessageID] = object{
+				"messageId":        row.MessageID,
+				"messageTime":      row.MessageTime,
+				"senderUid":        row.SenderUID,
+				"senderName":       row.SenderName,
+				"messageKind":      row.MessageKind,
+				"recalled":         row.Recalled,
+				"content":          row.Content,
+				"contentTruncated": row.ContentTruncated,
+			}
+		}
 	}
 	found := []object{}
 	missing := []string{}

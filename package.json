@@ -35,6 +35,7 @@
     "analysis-worker": "./dist/bin/weibogroup-analysis-worker",
     "test": "env -u NODE -u npm_node_execpath node --import tsx --test --test-concurrency=1 --test-reporter=spec \"src/**/*.test.ts\"",
     "build:viewer:go": "vite build && node --import tsx scripts/build-viewer-docs.cjs && go build -trimpath -o dist/bin/weibogroup-viewer ./cmd/weibogroup-viewer",
+    "build:collector:go": "go build -trimpath -o dist/bin/weibogroup-collector ./cmd/weibogroup-collector",
     "test:pr3a:plans": "node --import tsx --test contracts/pr3a/performance/plans.test.ts",
     "test:pr3b": "npm run build:viewer:go && node --import tsx --test --test-concurrency=1 \"contracts/pr3b/*.test.ts\"",
     "test:pr3a": "npm run build:viewer:go && node --import tsx --test --test-concurrency=1 \"contracts/pr3a/*.test.ts\"",

@@ -5,19 +5,6 @@ async function panelWidth(page: Page): Promise<number> {
   return page.locator('.ai-slot').evaluate((element) => element.getBoundingClientRect().width);
 }
 
-async function dragDivider(page: Page, distance: number): Promise<void> {
-  const divider: { x: number; y: number; width: number; height: number } | null = await page
-    .getByRole('separator', { name: '调整 AI 助手宽度' })
-    .boundingBox();
-  expect(divider).not.toBeNull();
-  const x: number = divider!.x + divider!.width / 2;
-  const y: number = divider!.y + divider!.height / 2;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.move(x - distance, y, { steps: 8 });
-  await page.mouse.up();
-}
-
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1000 });
   await installMockApi(page);
@@ -39,84 +26,94 @@ test.beforeEach(async ({ page }) => {
       },
     }),
   );
+  await page.route('**/api/ui/ai/ask', (route) =>
+    route.fulfill({
+      status: 202,
+      json: {
+        id: 'ai-ask-cached-job',
+        reused: false,
+        kind: 'ask',
+        status: 'succeeded',
+        question: '刚才讨论了什么？',
+        messageCount: 5,
+        sampledMessageCount: 5,
+        processedChunks: 1,
+        totalChunks: 1,
+        usedMessageCount: 5,
+        truncated: false,
+        model: 'test-model',
+        content: '大家主要确认了服务运行正常。',
+        error: null,
+      },
+    }),
+  );
   await assertMountedWithoutErrors(page, '/');
 });
 
-test('collapses the desktop assistant and expands it without losing the question draft', async ({ page }) => {
-  await page.locator('#ai-question').fill('保留这段提问草稿');
-  const originalChatWidth: number = await page
-    .locator('.message-column')
-    .evaluate((element) => element.clientWidth);
-  await page.locator('.ai-panel-collapse').click();
-  await expect(page.locator('.ai-panel')).not.toBeVisible();
-  await expect(page.locator('.ai-toggle-btn')).toHaveAttribute('aria-expanded', 'false');
-  expect(await page.locator('.message-column').evaluate((element) => element.clientWidth)).toBeGreaterThan(
-    originalChatWidth + 300,
-  );
-  await page.getByRole('button', { name: '展开 AI 助手' }).click();
-  await expect(page.locator('.ai-panel')).toBeVisible();
-  await expect(page.locator('#ai-question')).toHaveValue('保留这段提问草稿');
-  await page.locator('.ai-toggle-btn').click();
-  await page.reload();
-  await expect(page.locator('.ai-panel')).not.toBeVisible();
-  await page.getByRole('button', { name: '展开 AI 助手' }).click();
-  await expect(page.locator('.ai-panel')).toBeVisible();
-});
-
-test('resizes by dragging, remembers the width and resets with a double-click', async ({ page }) => {
-  await expect.poll(() => panelWidth(page)).toBe(360);
-  await dragDivider(page, 140);
-  await expect.poll(() => panelWidth(page)).toBe(500);
-  await expect(page.locator('.main-grid')).not.toHaveClass(/ai-resizing/);
-  await page.reload();
-  await expect.poll(() => panelWidth(page)).toBe(500);
-  await page.getByRole('separator', { name: '调整 AI 助手宽度' }).dblclick();
-  await expect.poll(() => panelWidth(page)).toBe(360);
-});
-
-test('bounds resizing and adapts to a smaller window without losing the preferred width', async ({
+test('opens as a centered popup modal, closes on Escape, and caches content before refresh', async ({
   page,
 }) => {
-  await dragDivider(page, 700);
-  await expect.poll(() => panelWidth(page)).toBe(640);
-  await page.setViewportSize({ width: 1024, height: 1000 });
-  await expect.poll(() => panelWidth(page)).toBeLessThanOrEqual(290);
-  expect(
-    await page.locator('.message-column').evaluate((element) => element.clientWidth),
-  ).toBeGreaterThanOrEqual(280);
-  await page.setViewportSize({ width: 1600, height: 1000 });
-  await expect.poll(() => panelWidth(page)).toBe(640);
-  await dragDivider(page, -800);
-  await expect.poll(() => panelWidth(page)).toBe(260);
+  // Popup starts closed so the message column has full width by default.
+  await expect(page.locator('.ai-panel')).not.toBeVisible();
+  await expect(page.locator('.ai-toggle-btn')).toHaveAttribute('aria-expanded', 'false');
+
+  // Open AI popup modal.
+  await page.locator('.ai-toggle-btn').click();
+  await expect(page.locator('.ai-slot.ai-open')).toBeVisible();
+  await expect(page.locator('.ai-panel')).toBeVisible();
+
+  // Ask a question and also type a draft.
+  await page.locator('#ai-question').fill('刚才讨论了什么？');
+  await page.getByRole('button', { name: '提问' }).click();
+  await expect(page.getByText('大家主要确认了服务运行正常。')).toBeVisible();
+  await page.locator('#ai-question').fill('保留这段提问草稿');
+
+  // Pressing Escape inside the textarea closes the popup cleanly.
+  await page.locator('#ai-question').press('Escape');
+  await expect(page.locator('.ai-panel')).not.toBeVisible();
+
+  // Reopening preserves both the answer and draft.
+  await page.locator('.ai-toggle-btn').click();
+  await expect(page.locator('.ai-panel')).toBeVisible();
+  await expect(page.getByText('大家主要确认了服务运行正常。')).toBeVisible();
+  await expect(page.locator('#ai-question')).toHaveValue('保留这段提问草稿');
+
+  // Switching to another group and back before reload preserves cached AI content.
+  await page.locator('.ai-sheet-close').click();
+  await page.getByRole('button', { name: /闲聊群/ }).click();
+  await page.getByRole('button', { name: /产品群/ }).click();
+  await page.locator('.ai-toggle-btn').click();
+  await expect(page.getByText('大家主要确认了服务运行正常。')).toBeVisible();
+  await expect(page.locator('#ai-question')).toHaveValue('保留这段提问草稿');
+
+  // Clicking the backdrop also closes the modal.
+  await page.locator('.ai-modal-backdrop').click({ position: { x: 10, y: 10 } });
+  await expect(page.locator('.ai-panel')).not.toBeVisible();
+
+  // Reloading clears the in-memory session cache and starts closed.
+  await page.reload();
+  await expect(page.locator('.ai-panel')).not.toBeVisible();
+  await page.locator('.ai-toggle-btn').click();
+  await expect(page.locator('#ai-question')).toHaveValue('');
+  await expect(page.getByText('大家主要确认了服务运行正常。')).toHaveCount(0);
 });
 
-test('supports keyboard resizing and localizes the controls', async ({ page }) => {
-  const divider: ReturnType<typeof page.getByRole> = page.getByRole('separator', {
-    name: '调整 AI 助手宽度',
-  });
-  await divider.focus();
-  await divider.press('ArrowLeft');
-  await expect.poll(() => panelWidth(page)).toBe(376);
-  await divider.press('ArrowRight');
-  await expect.poll(() => panelWidth(page)).toBe(360);
-  await divider.press('Home');
-  await expect(divider).toHaveAttribute('aria-valuenow', '260');
-  await divider.press('End');
-  await expect(divider).toHaveAttribute('aria-valuenow', '640');
-  await divider.press('Enter');
-  await expect.poll(() => panelWidth(page)).toBe(360);
+test('localizes modal controls cleanly', async ({ page }) => {
+  await page.locator('.ai-toggle-btn').click();
+  await expect(page.locator('.ai-panel')).toBeVisible();
   await page.getByRole('combobox', { name: '语言' }).selectOption('en');
-  await expect(page.getByRole('separator', { name: 'Resize AI assistant' })).toBeVisible();
-  await expect(page.locator('.ai-panel-collapse')).toHaveAttribute('aria-label', 'Collapse AI assistant');
+  await expect(page.locator('.ai-toggle-btn')).toHaveAttribute('aria-label', 'Collapse AI assistant');
+  await page.getByRole('combobox', { name: 'Language' }).selectOption('zh-CN');
+  await expect(page.locator('.ai-sheet-close')).toBeVisible();
 });
 
-test('keeps the mobile sheet independent of the desktop collapsed state', async ({ page }) => {
-  await page.locator('.ai-panel-collapse').click();
+test('renders as a full-width bottom sheet in narrow viewports and keeps state across resizes', async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator('.ai-panel')).not.toBeVisible();
   await page.locator('.ai-toggle-btn').click();
   await expect(page.locator('.ai-panel')).toBeVisible();
-  await expect(page.getByRole('separator')).toHaveCount(0);
   await expect(page.locator('.ai-sheet-close')).toBeVisible();
   expect(await panelWidth(page)).toBe(390);
   await page.locator('#ai-question').fill('手机端提问草稿');

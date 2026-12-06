@@ -304,7 +304,7 @@ func (w *worker) deliver(ctx context.Context, q queue, j job) error {
 	var b bot
 	var proceeded bool
 	err := w.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?), ?::int)", platform, j.channel).Error; err != nil {
+		if err := models.AdvisoryXactLockHashInt(tx, platform, int64(j.channel)); err != nil {
 			return err
 		}
 		activeSub := activeChannelSubquery(tx, platform, q.table)

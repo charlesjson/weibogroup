@@ -2,22 +2,38 @@ package viewer
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"math"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
-	"github.com/lib/pq"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"weibogroup/internal/jsvalue"
+	"weibogroup/internal/models"
 )
-
-const managedFields = `a.account_id "accountId",a.owner_user_id "ownerUserId",a.config_id "configId",a.label,a.profile_dir "profileDir",a.uid,a.screen_name "screenName",a.avatar_url "avatarUrl",a.enabled,a.archived_at "archivedAt",a.session_generation "sessionGeneration",a.cookies_json "cookiesJson"`
 
 var accountMissing = apiError{404, "ACCOUNT_NOT_FOUND", "Account not found"}
 var alreadyOwned = apiError{409, "ACCOUNT_ALREADY_OWNED", "This Weibo account already belongs to another user"}
+
+func managedAccountObject(a models.Account) object {
+	return object{
+		"accountId":         a.AccountID,
+		"ownerUserId":       a.OwnerUserID,
+		"configId":          a.ConfigID,
+		"label":             a.Label,
+		"profileDir":        a.ProfileDir,
+		"uid":               a.UID,
+		"screenName":        a.ScreenName,
+		"avatarUrl":         a.AvatarURL,
+		"enabled":           a.Enabled,
+		"archivedAt":        a.ArchivedAt,
+		"sessionGeneration": a.SessionGeneration,
+		"cookiesJson":       a.CookiesJSON,
+	}
+}
 
 func orderedIDs(v any) []string {
 	list, _ := v.([]any)
@@ -36,17 +52,67 @@ func orderedIDs(v any) []string {
 func (s *Server) manageAccounts(r *request) (any, error) {
 	id := r.PathValue("accountId")
 	ctx := r.Context()
+	db := s.gdb(ctx)
 	if r.routeMethod == "GET" {
-		rows, err := s.rows(ctx, `select case when a.archived_at is not null then i.instance_id end "purgeConfirmation",a.account_id "accountId",a.config_id "configId",a.label,a.profile_dir "profileDir",a.uid,a.screen_name "screenName",a.avatar_url "avatarUrl",a.enabled<>0 enabled,
- a.archived_at "archivedAt",a.display_order "displayOrder",a.session_status "sessionStatus",
- (select count(*) from groups g where g.account_id=a.account_id) "groupCount",(select coalesce(sum(message_count),0) from group_message_counts c where c.account_id=a.account_id) "messageCount"
- from accounts a left join viewer_account_instances i using(account_id) where owner_user_id=$1 and case $2::text when 'active' then archived_at is null when 'archived' then archived_at is not null else true end order by display_order nulls last,account_id`, r.owner, r.q.Get("state"))
-		for _, a := range rows {
-			if a["purgeConfirmation"] == nil {
-				delete(a, "purgeConfirmation")
-			}
+		type managedListRow struct {
+			PurgeConfirmation *string `gorm:"column:purge_confirmation"`
+			AccountID         string  `gorm:"column:account_id"`
+			ConfigID          *string `gorm:"column:config_id"`
+			Label             *string `gorm:"column:label"`
+			ProfileDir        string  `gorm:"column:profile_dir"`
+			UID               *string `gorm:"column:uid"`
+			ScreenName        *string `gorm:"column:screen_name"`
+			AvatarURL         *string `gorm:"column:avatar_url"`
+			Enabled           bool    `gorm:"column:enabled"`
+			ArchivedAt        *int64  `gorm:"column:archived_at"`
+			DisplayOrder      *int    `gorm:"column:display_order"`
+			SessionStatus     string  `gorm:"column:session_status"`
+			GroupCount        int64   `gorm:"column:group_count"`
+			MessageCount      int64   `gorm:"column:message_count"`
 		}
-		return object{"accounts": rows}, err
+		q := db.Table("accounts AS a").
+			Joins("LEFT JOIN viewer_account_instances AS i ON i.account_id = a.account_id").
+			Where("a.owner_user_id = ?", r.owner)
+		switch r.q.Get("state") {
+		case "active":
+			q = q.Where("a.archived_at IS NULL")
+		case "archived":
+			q = q.Where("a.archived_at IS NOT NULL")
+		}
+		var scanned []managedListRow
+		err := q.Select(`CASE WHEN a.archived_at IS NOT NULL THEN i.instance_id END AS purge_confirmation,
+			a.account_id, a.config_id, a.label, a.profile_dir, a.uid, a.screen_name, a.avatar_url,
+			a.enabled <> 0 AS enabled, a.archived_at, a.display_order, a.session_status,
+			(SELECT COUNT(*) FROM groups g WHERE g.account_id = a.account_id) AS group_count,
+			COALESCE((SELECT SUM(c.message_count) FROM group_message_counts c WHERE c.account_id = a.account_id), 0) AS message_count`).
+			Order("a.display_order NULLS LAST, a.account_id").
+			Scan(&scanned).Error
+		if err != nil {
+			return nil, err
+		}
+		rows := make([]object, 0, len(scanned))
+		for _, a := range scanned {
+			item := object{
+				"accountId":     a.AccountID,
+				"configId":      a.ConfigID,
+				"label":         a.Label,
+				"profileDir":    a.ProfileDir,
+				"uid":           a.UID,
+				"screenName":    a.ScreenName,
+				"avatarUrl":     a.AvatarURL,
+				"enabled":       a.Enabled,
+				"archivedAt":    a.ArchivedAt,
+				"displayOrder":  a.DisplayOrder,
+				"sessionStatus": a.SessionStatus,
+				"groupCount":    a.GroupCount,
+				"messageCount":  a.MessageCount,
+			}
+			if a.PurgeConfirmation != nil {
+				item["purgeConfirmation"] = *a.PurgeConfirmation
+			}
+			rows = append(rows, item)
+		}
+		return object{"accounts": rows}, nil
 	}
 	if r.routeMethod == "DELETE" {
 		if result, err := s.previousPurge(r, id); result != nil || err != nil {
@@ -66,12 +132,16 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 		}
 	}
 	var result any = object{"ok": true}
-	err := transaction(ctx, s.db, func(tx *sql.Tx) error {
+	err := s.txGorm(ctx, func(tx *gorm.DB) error {
+		now := time.Now().Unix()
 		if r.Pattern == "PATCH /api/admin/accounts/order" {
 			ids := orderedIDs(r.body["accountIds"])
 			var current []string
-			err := tx.QueryRowContext(ctx, "select coalesce(array_agg(account_id),array[]::text[]) from(select account_id from accounts where owner_user_id=$1 and archived_at is null order by account_id for update) v", r.owner).Scan(pq.Array(&current))
-			if err != nil {
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Model(&models.Account{}).
+				Where("owner_user_id = ? AND archived_at IS NULL", r.owner).
+				Order("account_id").
+				Pluck("account_id", &current).Error; err != nil {
 				return err
 			}
 			found := map[string]bool{}
@@ -86,8 +156,14 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 					return apiError{409, "ACCOUNT_ORDER_STALE", "The account list changed; reload it before saving a new order"}
 				}
 			}
-			_, err = tx.ExecContext(ctx, "update accounts a set display_order=v.n-1 from unnest($2::text[]) with ordinality v(id,n) where a.owner_user_id=$1 and a.account_id=v.id", r.owner, pq.Array(ids))
-			return err
+			for idx, accountID := range ids {
+				if err := tx.Model(&models.Account{}).
+					Where("owner_user_id = ? AND account_id = ?", r.owner, accountID).
+					Update("display_order", idx).Error; err != nil {
+					return err
+				}
+			}
+			return nil
 		}
 		if id == "" {
 			id = txt(r.body["accountId"])
@@ -96,45 +172,60 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 				label = id
 			}
 			// The collector locks the verified UID before it claims this lease.
-			if _, err := tx.ExecContext(ctx, "select pg_advisory_xact_lock(hashtext($1))", "weibogroup:weibo-uid:"+id); err != nil {
+			if err := advisoryXactLock(tx, "weibogroup:weibo-uid:"+id); err != nil {
 				return err
 			}
-			var takenID, owner string
-			var archived sql.NullInt64
-			err := tx.QueryRowContext(ctx, "select account_id,owner_user_id,archived_at from accounts where account_id=$1 or uid=$1 order by (account_id=$1) desc limit 1", id).Scan(&takenID, &owner, &archived)
+			var existing models.Account
+			err := tx.Where("account_id = ? OR uid = ?", id, id).
+				Clauses(clause.OrderBy{Expression: clause.Expr{SQL: "(account_id = ?) DESC", Vars: []any{id}}}).
+				Limit(1).
+				Take(&existing).Error
 			if err == nil {
-				if takenID == id && owner == r.owner && archived.Valid {
+				if existing.AccountID == id && existing.OwnerUserID == r.owner && existing.ArchivedAt != nil {
 					return apiError{409, "ACCOUNT_ARCHIVED", "Restore the archived account instead of creating another account with the same ID"}
 				}
-				if takenID != id {
+				if existing.AccountID != id {
 					return apiError{409, "ACCOUNT_ALREADY_OWNED", "This Weibo identity is already bound"}
 				}
 				return alreadyOwned
 			}
-			if !errors.Is(err, sql.ErrNoRows) {
+			if !isNotFound(err) {
 				return err
 			}
 			lease := "viewer-create:" + uuid.NewString()
-			if err := acquireMutation(ctx, tx, id, lease); err != nil {
+			if err := acquireMutationGorm(ctx, tx, id, lease); err != nil {
 				return err
 			}
-			path, err := s.checkProfile(ctx, tx, txt(r.body["profileDir"]), id, r.owner)
+			path, err := s.checkProfileGorm(ctx, tx, txt(r.body["profileDir"]), id, r.owner)
 			if err != nil {
 				return err
 			}
 			if err := s.cleanStaged(path); err != nil {
 				return err
 			}
-			_, err = tx.ExecContext(ctx, "insert into accounts(account_id,owner_user_id,profile_dir,label,enabled,updated_at) values($1,$2,$3,$4,$5::boolean::int,"+epoch+")", id, r.owner, path, label, r.body["enabled"] != false)
-			if err != nil {
+			enabled := 1
+			if r.body["enabled"] == false {
+				enabled = 0
+			}
+			if err := tx.Select("AccountID", "OwnerUserID", "ProfileDir", "Label", "Enabled", "UpdatedAt").Create(&models.Account{
+				AccountID:   id,
+				OwnerUserID: r.owner,
+				ProfileDir:  path,
+				Label:       &label,
+				Enabled:     enabled,
+				UpdatedAt:   now,
+			}).Error; err != nil {
 				return err
 			}
-			if _, err = tx.ExecContext(ctx, "delete from account_leases where account_id=$1 and owner=$2", id, lease); err != nil {
+			if err := tx.Where("account_id = ? AND owner = ?", id, lease).Delete(&models.AccountLease{}).Error; err != nil {
 				return err
 			}
 		} else {
-			acct, err := row(ctx, tx, "select "+managedFields+" from accounts a where a.account_id=$1 and owner_user_id=$2 for update", id, r.owner)
-			if errors.Is(err, sql.ErrNoRows) {
+			var acct models.Account
+			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("account_id = ? AND owner_user_id = ?", id, r.owner).
+				Take(&acct).Error
+			if isNotFound(err) {
 				if r.PathValue("groupId") != "" {
 					return apiError{404, "GROUP_NOT_FOUND", "Group not found"}
 				}
@@ -146,47 +237,90 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 			if err != nil {
 				return err
 			}
-			if err := s.guardPending(ctx, tx, r.owner, id, txt(acct["profileDir"]), ""); err != nil {
+			if err := s.guardPendingGorm(ctx, tx, r.owner, id, acct.ProfileDir, ""); err != nil {
 				return err
 			}
 			switch {
 			case r.PathValue("groupId") != "":
-				return s.track(r, tx, id, r.PathValue("groupId"))
+				return s.trackGorm(r, tx, id, r.PathValue("groupId"))
 			case r.Pattern == "PATCH /api/admin/accounts/{accountId}/groups/order":
-				_, err = tx.ExecContext(ctx, "update groups g set display_order=v.n-1,updated_at="+epoch+" from unnest($2::text[]) with ordinality v(id,n) where g.account_id=$1 and g.group_id=v.id", id, pq.Array(orderedIDs(r.body["groupIds"])))
-				return err
-			case r.Pattern == "POST /api/admin/accounts/{accountId}/archive":
-				for _, statement := range []string{"update accounts set enabled=0,archived_at=coalesce(archived_at," + epoch + "),updated_at=" + epoch + " where account_id=$1", "update history_jobs set status='canceled',completion_reason='operator',finished_at=" + epoch + ",paused_at=null,lease_owner=null,lease_expires_at=null,updated_at=" + epoch + " where account_id=$1 and status in ('queued','running','paused','canceling')", "update crawl_commands set status='expired',error='account archived',updated_at=" + epoch + " where account_id=$1 and status in ('pending','running')"} {
-					if _, err := tx.ExecContext(ctx, statement, id); err != nil {
+				for idx, gid := range orderedIDs(r.body["groupIds"]) {
+					if err := tx.Model(&models.Group{}).
+						Where("account_id = ? AND group_id = ?", id, gid).
+						Updates(map[string]any{"display_order": idx, "updated_at": now}).Error; err != nil {
 						return err
 					}
 				}
 				return nil
+			case r.Pattern == "POST /api/admin/accounts/{accountId}/archive":
+				if err := tx.Model(&models.Account{}).
+					Where("account_id = ?", id).
+					Updates(map[string]any{
+						"enabled":     0,
+						"archived_at": gorm.Expr("COALESCE(archived_at, ?)", now),
+						"updated_at":  now,
+					}).Error; err != nil {
+					return err
+				}
+				if err := tx.Model(&models.HistoryJob{}).
+					Where("account_id = ? AND status IN ('queued', 'running', 'paused', 'canceling')", id).
+					Updates(map[string]any{
+						"status":            "canceled",
+						"completion_reason": "operator",
+						"finished_at":       now,
+						"paused_at":         nil,
+						"lease_owner":       nil,
+						"lease_expires_at":  nil,
+						"updated_at":        now,
+					}).Error; err != nil {
+					return err
+				}
+				return tx.Model(&models.CrawlCommand{}).
+					Where("account_id = ? AND status IN ('pending', 'running')", id).
+					Updates(map[string]any{
+						"status":     "expired",
+						"error":      "account archived",
+						"updated_at": now,
+					}).Error
 			case r.Pattern == "POST /api/admin/accounts/{accountId}/restore":
-				if acct["archivedAt"] == nil {
+				if acct.ArchivedAt == nil {
 					return apiError{404, "ACCOUNT_NOT_FOUND", "Archived account not found"}
 				}
-				_, err = tx.ExecContext(ctx, "update accounts set enabled=0,archived_at=null,updated_at="+epoch+" where account_id=$1", id)
-				return err
+				return tx.Model(&models.Account{}).
+					Where("account_id = ?", id).
+					Updates(map[string]any{"enabled": 0, "archived_at": nil, "updated_at": now}).Error
 			}
-			if acct["archivedAt"] != nil {
+			if acct.ArchivedAt != nil {
 				return apiError{409, "ACCOUNT_ARCHIVED", "Restore the account before editing it"}
 			}
-			var path any
+			updates := map[string]any{
+				"label":      opt(jsvalue.Trim(txt(r.body["label"]))),
+				"updated_at": now,
+			}
 			if raw, ok := r.body["profileDir"]; ok {
-				path, err = s.checkProfile(ctx, tx, txt(raw), id, r.owner)
+				path, err := s.checkProfileGorm(ctx, tx, txt(raw), id, r.owner)
 				if err != nil {
 					return err
 				}
+				updates["profile_dir"] = path
 			}
-			_, err = tx.ExecContext(ctx, "update accounts set label=$2,profile_dir=coalesce($3,profile_dir),enabled=coalesce($4::boolean::int,enabled),updated_at="+epoch+" where account_id=$1", id, opt(jsvalue.Trim(txt(r.body["label"]))), path, r.body["enabled"])
-			if err != nil {
+			if en, ok := r.body["enabled"]; ok && en != nil {
+				enVal := 0
+				if en == true {
+					enVal = 1
+				}
+				updates["enabled"] = enVal
+			}
+			if err := tx.Model(&models.Account{}).Where("account_id = ?", id).Updates(updates).Error; err != nil {
 				return err
 			}
 		}
-		acct, err := row(ctx, tx, "select "+managedFields+" from accounts a where account_id=$1 and owner_user_id=$2", id, r.owner)
-		result = object{"ok": true, "account": acct}
-		return err
+		var saved models.Account
+		if err := tx.Where("account_id = ? AND owner_user_id = ?", id, r.owner).Take(&saved).Error; err != nil {
+			return err
+		}
+		result = object{"ok": true, "account": managedAccountObject(saved)}
+		return nil
 	})
 	if constraint(err, "uq_accounts_profile_dir") {
 		return nil, apiError{409, "PROFILE_PATH_CONFLICT", "profileDir is already assigned to another account"}
@@ -194,18 +328,37 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 	return result, err
 }
 
-func acquireMutation(ctx context.Context, tx *sql.Tx, key, owner string) error {
-	res, err := tx.ExecContext(ctx, "insert into account_leases(account_id,owner,expires_at,acquired_at,updated_at) values($1,$2,"+epoch+"+300,"+epoch+","+epoch+") on conflict(account_id) do update set owner=excluded.owner,expires_at=excluded.expires_at,acquired_at=excluded.acquired_at,updated_at=excluded.updated_at where account_leases.expires_at<="+epoch+" or account_leases.expires_at>"+epoch+"+3000", key, owner)
-	if err != nil {
-		return err
+func acquireMutationGorm(ctx context.Context, tx *gorm.DB, key, owner string) error {
+	now := time.Now().Unix()
+	lease := models.AccountLease{
+		AccountID:  key,
+		Owner:      owner,
+		ExpiresAt:  now + 300,
+		AcquiredAt: now,
+		UpdatedAt:  now,
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	res := tx.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "account_id"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			"owner":       gorm.Expr("excluded.owner"),
+			"expires_at":  gorm.Expr("excluded.expires_at"),
+			"acquired_at": gorm.Expr("excluded.acquired_at"),
+			"updated_at":  gorm.Expr("excluded.updated_at"),
+		}),
+		Where: clause.Where{Exprs: []clause.Expression{
+			clause.Expr{SQL: "account_leases.expires_at <= ? OR account_leases.expires_at > ?", Vars: []any{now, now + 3000}},
+		}},
+	}).Create(&lease)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
 		return apiError{409, "ACCOUNT_BUSY", "This Weibo account is currently being added by another operation"}
 	}
 	return nil
 }
 
-func (s *Server) checkProfile(ctx context.Context, tx *sql.Tx, value, id, owner string) (string, error) {
+func (s *Server) checkProfileGorm(ctx context.Context, tx *gorm.DB, value, id, owner string) (string, error) {
 	root, err := filepath.Abs(s.cfg.ProfilesRootDir)
 	if err != nil {
 		return "", err
@@ -217,31 +370,26 @@ func (s *Server) checkProfile(ctx context.Context, tx *sql.Tx, value, id, owner 
 	if filepath.Dir(path) != root || path == root {
 		return "", apiError{409, "PROFILE_PATH_OUTSIDE_ROOT", "profileDir must be a direct child of profilesRootDir"}
 	}
-	if _, err = tx.ExecContext(ctx, "select pg_advisory_xact_lock(hashtext($1))", "weibogroup:profile:"+path); err != nil {
+	if err := advisoryXactLock(tx, "weibogroup:profile:"+path); err != nil {
 		return "", err
 	}
-	// Old-style tombstone names are legal profile names. Reserve only the
-	// actual staged path while this particular operation still owns it.
-	var staged bool
-	if err = tx.QueryRowContext(ctx, `select exists(select 1 from viewer_account_purges where not settled and stamp>0 and profile_dir||'.deleting-'||stamp::text||'-'||operation_id::text=$1)`, path).Scan(&staged); err != nil {
+	var staged int64
+	if err := tx.WithContext(ctx).Table("viewer_account_purges").
+		Where("NOT settled AND stamp > 0 AND profile_dir || '.deleting-' || stamp::text || '-' || operation_id::text = ?", path).
+		Count(&staged).Error; err != nil {
 		return "", err
 	}
-	if staged {
+	if staged > 0 {
 		return "", apiError{409, "PROFILE_PATH_CONFLICT", "Profile is staged for an account operation"}
 	}
-	if err = s.guardPending(ctx, tx, owner, id, path, ""); err != nil {
+	if err := s.guardPendingGorm(ctx, tx, owner, id, path, ""); err != nil {
 		return "", err
 	}
-	rows, err := tx.QueryContext(ctx, "select profile_dir from accounts where account_id<>$1", id)
-	if err != nil {
+	var others []string
+	if err := tx.WithContext(ctx).Model(&models.Account{}).Where("account_id <> ?", id).Pluck("profile_dir", &others).Error; err != nil {
 		return "", err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var other string
-		if err = rows.Scan(&other); err != nil {
-			return "", err
-		}
+	for _, other := range others {
 		other, err = filepath.Abs(other)
 		if err != nil {
 			return "", err
@@ -250,30 +398,80 @@ func (s *Server) checkProfile(ctx context.Context, tx *sql.Tx, value, id, owner 
 			return "", apiError{409, "PROFILE_PATH_CONFLICT", "profileDir overlaps another Weibo account profile"}
 		}
 	}
-	return path, rows.Err()
+	return path, nil
 }
 
-func (s *Server) track(r *request, tx *sql.Tx, id, g string) error {
+func (s *Server) trackGorm(r *request, tx *gorm.DB, id, g string) error {
 	ctx := r.Context()
-	tracked := r.body["tracked"] == true
-	res, err := tx.ExecContext(ctx, "update groups set tracked=$3::boolean::int,updated_at="+epoch+" where account_id=$1 and group_id=$2", id, g, tracked)
-	if err != nil {
-		return err
+	now := time.Now().Unix()
+	tracked := 0
+	if r.body["tracked"] == true {
+		tracked = 1
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	res := tx.WithContext(ctx).Model(&models.Group{}).
+		Where("account_id = ? AND group_id = ?", id, g).
+		Updates(map[string]any{"tracked": tracked, "updated_at": now})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
 		return apiError{404, "GROUP_NOT_FOUND", "Group not found"}
 	}
-	if !tracked {
+	if tracked == 0 {
 		return nil
 	}
 	if pages := int(math.Floor(s.cfg.HistoryScrollPages)); s.cfg.HistoryScrollPages > 0 {
 		pages = max(1, min(10000, pages))
-		_, err = tx.ExecContext(ctx, `insert into history_jobs(account_id,group_id,status,job_kind,request_count,requested_pages,interval_seconds,cursor_mid,payload_json,created_at,updated_at)
- select $1,$2,'queued','initial-backfill',$3,$4,6,coalesce((select session_oldest from crawl_sessions where account_id=$1 and group_id=$2 and session_newest<>'0' and session_oldest<>'0' order by `+midOrder("session_oldest")+`,id limit 1),'0'),jsonb_build_object('pageBudget',$4::int),`+epoch+","+epoch+` where not exists(select 1 from history_jobs where account_id=$1 and group_id=$2 and job_kind='initial-backfill' and status in ('succeeded','running','paused','queued','canceling')) on conflict do nothing`, id, g, s.cfg.QueryCount, pages)
-		if err != nil {
+		var existing int64
+		if err := tx.WithContext(ctx).Model(&models.HistoryJob{}).
+			Where("account_id = ? AND group_id = ? AND job_kind = 'initial-backfill' AND status IN ('succeeded', 'running', 'paused', 'queued', 'canceling')", id, g).
+			Count(&existing).Error; err != nil {
 			return err
 		}
+		if existing == 0 {
+			cursorVal := "0"
+			var sessOldest string
+			sErr := tx.WithContext(ctx).Model(&models.CrawlSession{}).
+				Where("account_id = ? AND group_id = ? AND session_newest <> '0' AND session_oldest <> '0'", id, g).
+				Select("session_oldest").
+				Order(models.MessageIDOrderFor("session_oldest") + ", id").
+				Limit(1).
+				Take(&sessOldest).Error
+			if sErr == nil && sessOldest != "" {
+				cursorVal = sessOldest
+			} else if sErr != nil && !isNotFound(sErr) {
+				return sErr
+			}
+			job := models.HistoryJob{
+				AccountID:       id,
+				GroupID:         g,
+				Status:          "queued",
+				JobKind:         "initial-backfill",
+				RequestCount:    s.cfg.QueryCount,
+				RequestedPages:  pages,
+				IntervalSeconds: 6,
+				CursorMID:       &cursorVal,
+				PayloadJSON:     jsonBytes(object{"pageBudget": pages}),
+				CreatedAt:       now,
+				UpdatedAt:       now,
+			}
+			if err := tx.WithContext(ctx).Omit("id").Clauses(clause.OnConflict{DoNothing: true}).Create(&job).Error; err != nil {
+				return err
+			}
+		}
 	}
-	_, err = tx.ExecContext(ctx, `insert into history_jobs(account_id,group_id,status,job_kind,request_count,requested_pages,interval_seconds,payload_json,created_at,updated_at,next_run_at) values($1,$2,'queued','profile-sync',0,1,86400,'{"intervalSeconds":86400}',`+epoch+","+epoch+","+epoch+") on conflict do nothing", id, g)
-	return err
+	syncJob := models.HistoryJob{
+		AccountID:       id,
+		GroupID:         g,
+		Status:          "queued",
+		JobKind:         "profile-sync",
+		RequestCount:    0,
+		RequestedPages:  1,
+		IntervalSeconds: 86400,
+		PayloadJSON:     []byte(`{"intervalSeconds":86400}`),
+		NextRunAt:       now,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	return tx.WithContext(ctx).Omit("id").Clauses(clause.OnConflict{DoNothing: true}).Create(&syncJob).Error
 }

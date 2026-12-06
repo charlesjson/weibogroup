@@ -325,7 +325,8 @@ onMounted(load);
   color: var(--color-danger);
 }
 .trash-table-wrap {
-  overflow-x: auto;
+  max-height: 540px;
+  overflow: auto;
   border: 1px solid var(--color-line);
   border-radius: 9px;
 }
@@ -341,6 +342,9 @@ onMounted(load);
   text-align: left;
 }
 .trash-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   color: var(--color-muted);
   background: var(--color-wash);
   white-space: nowrap;

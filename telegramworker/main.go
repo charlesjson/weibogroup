@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
-	"io"
 	"log/slog"
 	"net/url"
 	"os"
@@ -94,14 +93,8 @@ func run(ctx context.Context) error {
 	return nil
 }
 func main() {
-	dir := os.Getenv("LOG_DIR")
-	var out io.Writer = os.Stdout
-	if dir != "" && os.MkdirAll(dir, 0755) == nil {
-		if f, err := os.OpenFile(filepath.Join(dir, "telegram-worker.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644); err == nil {
-			defer f.Close()
-			out = io.MultiWriter(out, f)
-		}
-	}
+	out, closeLog := workerconfig.OpenServiceLog("telegram-worker.log", os.Stdout, "")
+	defer closeLog()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(out, nil)))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()

@@ -87,29 +87,6 @@ export async function getOnboardingSession<T>(id: number, signal?: AbortSignal):
   return fetchJson<T>(`/api/admin/onboarding/${id}`, { signal });
 }
 
-export async function submitOnboardingCode(id: number, code: string): Promise<void> {
-  await fetchJson(`/api/admin/onboarding/${id}/code`, {
-    method: 'POST',
-    headers: JSON_HEADERS,
-    body: JSON.stringify({ code }),
-  });
-}
-
-export async function resendOnboardingCode<T>(id: number): Promise<T> {
-  return fetchJson<T>(`/api/admin/onboarding/${id}/resend-code`, { method: 'POST' });
-}
-
-export async function submitOnboardingVerificationAction<T>(
-  id: number,
-  action: Record<string, unknown>,
-): Promise<T> {
-  return fetchJson<T>(`/api/admin/onboarding/${id}/verification-action`, {
-    method: 'POST',
-    headers: JSON_HEADERS,
-    body: JSON.stringify(action),
-  });
-}
-
 export async function cancelOnboardingSession<T = unknown>(id: number): Promise<T> {
   return fetchJson<T>(`/api/admin/onboarding/${id}/cancel`, { method: 'POST' });
 }

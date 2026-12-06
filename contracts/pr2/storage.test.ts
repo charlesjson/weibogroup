@@ -26,10 +26,11 @@ async function snapshot(url: string, fresh = false, canonical = true, upgraded =
       .rows;
     const expected = JSON.parse(readFileSync('contracts/db/upgraded-0082.json', 'utf8'));
     assert.equal(ledger.length, upgraded ? 91 : 89);
-    if (upgraded) assert.deepEqual(ledger.pop(), {
-      hash: '1b64ead34c5efd894927333f8c7961acfe83ec87d640f502f70d8b2391fd4911',
-      created_at: '1796379552752',
-    });
+    if (upgraded)
+      assert.deepEqual(ledger.pop(), {
+        hash: '1b64ead34c5efd894927333f8c7961acfe83ec87d640f502f70d8b2391fd4911',
+        created_at: '1796379552752',
+      });
     if (upgraded)
       assert.deepEqual(ledger.pop(), {
         hash: 'de897704b929dc00cb18d377ca75eb4e06f646587347bb859af2f83623199655',

@@ -35,7 +35,11 @@ export function launch(
       env,
     );
   return child(
-    resolve(extraEnv.WEIBO_CHAT_TEST_VIEWER_BIN || process.env.WEIBO_CHAT_TEST_VIEWER_BIN || 'dist/bin/weibogroup-viewer'),
+    resolve(
+      extraEnv.WEIBO_CHAT_TEST_VIEWER_BIN ||
+        process.env.WEIBO_CHAT_TEST_VIEWER_BIN ||
+        'dist/bin/weibogroup-viewer',
+    ),
     ['-config', file, '-public', resolve('public'), '-docs', resolve('dist/viewer-docs'), ...args],
     root,
     { ...env, PATH: extraEnv.WEIBO_CHAT_TEST_PATH ?? '/nonexistent' },

@@ -69,6 +69,24 @@ export interface MessageListQuery {
   includeSearchMetadata?: boolean;
 }
 
+export interface AccountParams {
+  accountId: string;
+}
+export interface DirectMessageContactsQuery {
+  count?: number;
+  refresh?: '0' | '1';
+  q?: string;
+}
+export interface DirectMessageThreadParams extends AccountParams {
+  uid: string;
+}
+export interface DirectMessageThreadQuery {
+  maxId?: string;
+  count?: number;
+  refresh?: '0' | '1';
+  backfill?: '0' | '1';
+  q?: string;
+}
 export interface AccountGroupParams {
   accountId: string;
   groupId: string;
@@ -85,6 +103,19 @@ export interface SendGroupImageBody {
 }
 export interface RecallGroupMessageParams extends AccountGroupParams {
   messageId: string;
+}
+export interface SendGroupAttitudeBody {
+  attitude: string;
+  type?: 1 | 2;
+}
+export interface SendDirectMessageBody {
+  uid: string;
+  content: string;
+}
+export interface SendDirectMessageImageBody {
+  uid: string;
+  image: string;
+  fileName: string;
 }
 export interface PaginationQuery {
   limit?: number;
@@ -609,6 +640,48 @@ export const markGroupReadContract = defineAiRouteContract('markGroupRead', {
       404: {
         description: 'The visible message was not found in this owned group.',
         example: { code: 'MESSAGE_NOT_FOUND', error: 'Message not found' },
+      },
+    },
+    success: {
+      readMessageId: '5000123456789013',
+      readMessageTime: 1700000000,
+      unreadCount: 0,
+      firstUnreadMessageId: null,
+    },
+  },
+}) satisfies RouteContract;
+
+export const markGroupAllReadContract = defineAiRouteContract('markGroupAllRead', {
+  method: 'POST',
+  path: '/accounts/:accountId/groups/:groupId/read-all',
+  schema: {
+    'x-weibogroup-capability': 'reading',
+    tags: ['accounts'],
+    summary: 'Mark all messages in a group as read',
+    description:
+      'Advance the owner’s group reading position to the latest visible archived message in the group.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId', 'groupId'],
+      properties: { accountId: accountIdSchema, groupId: groupIdSchema },
+    },
+    response: {
+      200: {
+        type: 'object',
+        additionalProperties: false,
+        required: Object.keys(readStateFields),
+        properties: readStateFields,
+      },
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: parameterExamples('accountId', 'groupId'),
+    errors: {
+      404: {
+        description: 'The owned group was not found.',
+        example: { code: 'GROUP_NOT_FOUND', error: 'Group not found' },
       },
     },
     success: {
@@ -1313,6 +1386,402 @@ export const recallGroupMessageContract = defineAiRouteContract('recallGroupMess
   },
 }) satisfies RouteContract;
 
+export const sendGroupAttitudeContract = defineAiRouteContract('sendGroupAttitude', {
+  method: 'POST',
+  path: '/accounts/:accountId/groups/:groupId/messages/:messageId/attitude',
+  schema: {
+    tags: ['messages'],
+    summary: 'Add or cancel an emoji attitude on a group message',
+    description:
+      'Sends or cancels a Weibo groupchat emoji reaction (attitude) on a message through the archived account session. ' +
+      'Only works for accounts owned by the API token user.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId', 'groupId', 'messageId'],
+      properties: {
+        accountId: {
+          ...nonBlankIdentifierSchema,
+          description: 'The account to react from (owned by the API token user).',
+        },
+        groupId: { ...nonBlankIdentifierSchema, description: 'The group containing the message.' },
+        messageId: { ...messageIdSchema, description: 'The message ID to react to.' },
+      },
+    },
+    body: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['attitude'],
+      properties: {
+        attitude: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 32,
+          pattern: '^[^\\[\\]\\r\\n]+$',
+          description: 'Weibo official emoji name without square brackets (for example 赞, 哈哈, 心, doge).',
+        },
+        type: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 2,
+          description: '1 to add the attitude (default), 2 to cancel it.',
+        },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean' },
+          attitude: { type: 'string' },
+          type: { type: 'integer' },
+          event: openObjectSchema,
+        },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id', groupId: 'group-id', messageId: '5000123456789012' },
+    success: {
+      ok: true,
+      attitude: '赞',
+      type: 1,
+      event: {
+        type: 'group-updated',
+        accountId: 'account-id',
+        groupId: 'group-id',
+        source: 'viewer-attitude',
+      },
+    },
+  },
+}) satisfies RouteContract;
+
+export const sendDirectMessageContract = defineAiRouteContract('sendDirectMessage', {
+  method: 'POST',
+  path: '/accounts/:accountId/direct-messages',
+  schema: {
+    tags: ['messages'],
+    summary: 'Send a direct message to a Weibo user',
+    description:
+      'Sends a private 1-on-1 text direct message to a Weibo user UID through the archived account session. ' +
+      'Only works for accounts owned by the API token user.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId'],
+      properties: {
+        accountId: {
+          ...nonBlankIdentifierSchema,
+          description: 'The account to send from (owned by the API token user).',
+        },
+      },
+    },
+    body: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['uid', 'content'],
+      properties: {
+        uid: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 32,
+          pattern: '^[0-9]+$',
+          description: 'Numeric Weibo user UID of the recipient.',
+        },
+        content: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 2000,
+          description: 'Direct message text content.',
+        },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean' },
+          uid: { type: 'string' },
+          mid: { type: 'string' },
+        },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id' },
+    success: { ok: true, uid: '1234567890', mid: '5000123456789012' },
+  },
+}) satisfies RouteContract;
+
+export const sendDirectMessageImageContract = defineAiRouteContract('sendDirectMessageImage', {
+  method: 'POST',
+  path: '/accounts/:accountId/direct-messages/image',
+  schema: {
+    tags: ['messages'],
+    summary: 'Upload and send an image direct message to a Weibo user',
+    description:
+      'Uploads a base64-encoded image and sends it as a private 1-on-1 direct message to a Weibo user UID ' +
+      'through the archived account session. Only works for accounts owned by the API token user.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId'],
+      properties: {
+        accountId: {
+          ...nonBlankIdentifierSchema,
+          description: 'The account to send from (owned by the API token user).',
+        },
+      },
+    },
+    body: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['uid', 'image', 'fileName'],
+      properties: {
+        uid: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 32,
+          pattern: '^[0-9]+$',
+          description: 'Numeric Weibo user UID of the recipient.',
+        },
+        image: { type: 'string', description: 'Base64-encoded image bytes.' },
+        fileName: { type: 'string', minLength: 1, maxLength: 255, description: 'Image filename.' },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean' },
+          uid: { type: 'string' },
+          mid: { type: 'string' },
+        },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+      413: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id' },
+    success: { ok: true, uid: '1234567890', mid: '5000123456789012' },
+  },
+}) satisfies RouteContract;
+
+export const listDirectMessageContactsContract = defineAiRouteContract('listDirectMessageContacts', {
+  method: 'GET',
+  path: '/accounts/:accountId/direct-messages/contacts',
+  schema: {
+    tags: ['messages'],
+    summary: 'List direct message contacts for an account',
+    description:
+      'Fetches the active 1-on-1 direct message conversation contacts from Weibo using the saved account session, ' +
+      'with short-lived response caching unless refresh=1 is passed.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId'],
+      properties: {
+        accountId: {
+          ...nonBlankIdentifierSchema,
+          description: 'The account whose direct message contacts should be fetched.',
+        },
+      },
+    },
+    querystring: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        count: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 200,
+          description: 'Maximum number of recent contacts to request from Weibo (1-200).',
+        },
+        refresh: {
+          type: 'string',
+          enum: ['0', '1'],
+          description: 'Pass 1 to trigger a live Weibo sync into PostgreSQL before reading.',
+        },
+        q: {
+          type: 'string',
+          maxLength: 200,
+          description: 'Optional offline keyword filter across contact name, UID, or persisted DM messages.',
+        },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        properties: {
+          contacts: { type: 'array', items: openObjectSchema },
+        },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id', count: 100 },
+    success: {
+      contacts: [
+        {
+          uid: '1234567890',
+          screenName: '张三',
+          avatarUrl: 'https://tvax1.sinaimg.cn/default/images/default_avatar_male_180.gif',
+          lastMessage: '你好',
+          lastMessageTime: 1700000000,
+          unreadCount: 1,
+        },
+      ],
+    },
+  },
+}) satisfies RouteContract;
+
+export const listDirectMessagesContract = defineAiRouteContract('listDirectMessages', {
+  method: 'GET',
+  path: '/accounts/:accountId/direct-messages/:uid/messages',
+  schema: {
+    tags: ['messages'],
+    summary: 'Fetch 1-on-1 direct message history with a Weibo user',
+    description:
+      'Fetches chronological direct messages exchanged between the given owned account and target Weibo user UID, ' +
+      'supporting pagination via maxId.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId', 'uid'],
+      properties: {
+        accountId: {
+          ...nonBlankIdentifierSchema,
+          description: 'The account reading the direct message thread.',
+        },
+        uid: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 32,
+          pattern: '^[0-9]+$',
+          description: 'Numeric Weibo user UID of the peer.',
+        },
+      },
+    },
+    querystring: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        maxId: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 32,
+          pattern: '^[0-9]+$',
+          description: 'Exclusive or inclusive cursor message ID for loading older direct messages.',
+        },
+        count: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 100,
+          description: 'Maximum number of messages per page (1-100).',
+        },
+        refresh: {
+          type: 'string',
+          enum: ['0', '1'],
+          description: 'Pass 1 to sync latest direct messages from Weibo before reading PostgreSQL.',
+        },
+        backfill: {
+          type: 'string',
+          enum: ['0', '1'],
+          description: 'Pass 1 to fetch older direct messages from Weibo when local archive is exhausted.',
+        },
+        q: {
+          type: 'string',
+          maxLength: 200,
+          description: 'Optional offline keyword filter inside this direct message thread.',
+        },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        properties: {
+          messages: { type: 'array', items: openObjectSchema },
+          nextMaxId: { type: ['string', 'null'] },
+          selfUid: { type: ['string', 'null'] },
+          canBackfill: { type: 'boolean' },
+        },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id', uid: '1234567890', count: 30 },
+    success: {
+      messages: [
+        {
+          messageId: '5000123456789012',
+          senderUid: '1234567890',
+          senderName: '张三',
+          content: '你好',
+          messageTime: 1700000000,
+          assets: [],
+        },
+      ],
+      nextMaxId: null,
+      selfUid: '9999999999',
+      canBackfill: true,
+    },
+  },
+}) satisfies RouteContract;
+
+export const markDirectMessageReadContract = defineAiRouteContract('markDirectMessageRead', {
+  method: 'POST',
+  path: '/accounts/:accountId/direct-messages/:uid/read',
+  schema: {
+    tags: ['messages'],
+    summary: 'Mark a direct message thread as read',
+    description:
+      'Clears the stored unread counter for the given 1-on-1 direct message peer under an owned account.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId', 'uid'],
+      properties: {
+        accountId: {
+          ...nonBlankIdentifierSchema,
+          description: 'The account owning the direct message thread.',
+        },
+        uid: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 32,
+          pattern: '^[0-9]+$',
+          description: 'Numeric Weibo user UID of the peer.',
+        },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean' },
+          uid: { type: 'string' },
+          unreadCount: { type: 'integer' },
+        },
+      },
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id', uid: '1234567890' },
+    success: { ok: true, uid: '1234567890', unreadCount: 0 },
+  },
+}) satisfies RouteContract;
+
 export const getPlatformStatsContract = defineAiRouteContract('getPlatformStats', {
   method: 'GET',
   path: '/analytics/stats',
@@ -1364,6 +1833,11 @@ export const listUserMessageStatsContract = defineAiRouteContract('listUserMessa
           description: 'Maximum user-count rows in this page.',
         },
         offset: offsetSchema,
+        sort: {
+          type: 'string',
+          enum: ['count_desc', 'count_asc', 'recent_desc', 'recent_asc', 'name_asc'],
+          description: 'Sort order for ranked user message statistics.',
+        },
       },
     },
     response: {
@@ -1429,6 +1903,7 @@ export const v1Contracts = [
   listGroupsContract,
   listGroupMembersContract,
   markGroupReadContract,
+  markGroupAllReadContract,
   listUsersContract,
   getUserProfileContract,
   getUsersBatchContract,
@@ -1446,6 +1921,12 @@ export const v1Contracts = [
   sendGroupImageContract,
   sendGroupVideoContract,
   recallGroupMessageContract,
+  sendGroupAttitudeContract,
+  sendDirectMessageContract,
+  sendDirectMessageImageContract,
+  listDirectMessageContactsContract,
+  listDirectMessagesContract,
+  markDirectMessageReadContract,
 ] as const;
 
 export const aiV1Contracts = [

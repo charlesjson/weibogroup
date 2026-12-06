@@ -77,10 +77,10 @@ func (s *Server) serveDocs(w http.ResponseWriter, r *http.Request) {
 		file = "index.html"
 	case "/":
 		file = "index-slash.html"
-	case "/json":
+	case "/json", "/openapi.json":
 		file = "openapi.json"
 		typ = "application/json; charset=utf-8"
-	case "/yaml":
+	case "/yaml", "/openapi.yaml":
 		file = "openapi.yaml"
 		typ = "application/x-yaml"
 	case "/static/index.html":

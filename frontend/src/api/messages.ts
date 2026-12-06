@@ -1,6 +1,6 @@
 // Typed client for viewer message endpoints (list/window/context/send).
 import { fetchJson, HttpError, type ApiRequestInit } from '../utils/api';
-import type { Message, SearchMode, SearchResult } from '../types';
+import type { DirectMessageContact, DirectMessageItem, Message, SearchMode, SearchResult } from '../types';
 import type { SendReceipt } from '../composables/useOutbox';
 
 export type SearchFallbackReason =
@@ -98,7 +98,10 @@ export async function sendGroupMessage(
     `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages`,
     {
       method: 'POST',
-      headers: { 'content-type': 'application/json', ...(requestKey ? {'Idempotency-Key': requestKey} : {}) },
+      headers: {
+        'content-type': 'application/json',
+        ...(requestKey ? { 'Idempotency-Key': requestKey } : {}),
+      },
       body: JSON.stringify({ content }),
     },
   );
@@ -125,7 +128,10 @@ export async function sendGroupImage(
     `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/image`,
     {
       method: 'POST',
-      headers: { 'content-type': 'application/json', ...(requestKey ? {'Idempotency-Key': requestKey} : {}) },
+      headers: {
+        'content-type': 'application/json',
+        ...(requestKey ? { 'Idempotency-Key': requestKey } : {}),
+      },
       body: JSON.stringify({ image: base64, fileName }),
     },
   );
@@ -153,9 +159,124 @@ export async function sendGroupVideo(
     `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/video`,
     {
       method: 'POST',
-      headers: requestKey ? {'Idempotency-Key':requestKey} : undefined,
+      headers: requestKey ? { 'Idempotency-Key': requestKey } : undefined,
       body: formData,
     },
+  );
+}
+
+export async function sendMessageAttitude(
+  accountId: string,
+  groupId: string,
+  messageId: string,
+  attitude: string,
+  type: 1 | 2 = 1,
+): Promise<{ ok: boolean; attitude: string; type: number }> {
+  return fetchJson(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/${encodeURIComponent(messageId)}/attitude`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ attitude, type }),
+    },
+  );
+}
+
+export async function sendDirectMessage(
+  accountId: string,
+  uid: string,
+  content: string,
+  requestKey?: string,
+): Promise<{ ok: boolean; uid: string; mid: string }> {
+  return fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/direct-messages`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...(requestKey ? { 'Idempotency-Key': requestKey } : {}),
+    },
+    body: JSON.stringify({ uid, content }),
+  });
+}
+
+export async function sendDirectMessageImage(
+  accountId: string,
+  uid: string,
+  image: Blob,
+  fileName: string,
+  requestKey?: string,
+): Promise<{ ok: boolean; uid: string; mid: string }> {
+  const base64: string = await blobToBase64(image);
+  return fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/direct-messages/image`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...(requestKey ? { 'Idempotency-Key': requestKey } : {}),
+    },
+    body: JSON.stringify({ uid, image: base64, fileName }),
+  });
+}
+
+export async function listDirectMessageContacts(
+  accountId: string,
+  options: { count?: number; refresh?: boolean; q?: string; signal?: AbortSignal } = {},
+): Promise<DirectMessageContact[]> {
+  const params = new URLSearchParams();
+  if (options.count) params.set('count', String(options.count));
+  if (options.refresh) params.set('refresh', '1');
+  if (options.q?.trim()) params.set('q', options.q.trim());
+  const qs = params.toString();
+  const data = await fetchJson<{ contacts?: DirectMessageContact[] }>(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/direct-messages/contacts${qs ? `?${qs}` : ''}`,
+    { signal: options.signal },
+  );
+  return data.contacts ?? [];
+}
+
+export async function listDirectMessages(
+  accountId: string,
+  uid: string,
+  options: {
+    maxId?: string;
+    count?: number;
+    refresh?: boolean;
+    backfill?: boolean;
+    q?: string;
+    signal?: AbortSignal;
+  } = {},
+): Promise<{
+  messages: DirectMessageItem[];
+  nextMaxId: string | null;
+  selfUid: string | null;
+  canBackfill: boolean;
+}> {
+  const params = new URLSearchParams();
+  if (options.maxId) params.set('maxId', options.maxId);
+  if (options.count) params.set('count', String(options.count));
+  if (options.refresh) params.set('refresh', '1');
+  if (options.backfill) params.set('backfill', '1');
+  if (options.q?.trim()) params.set('q', options.q.trim());
+  const qs = params.toString();
+  const data = await fetchJson<{
+    messages?: DirectMessageItem[];
+    nextMaxId?: string | null;
+    selfUid?: string | null;
+    canBackfill?: boolean;
+  }>(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/direct-messages/${encodeURIComponent(uid)}/messages${qs ? `?${qs}` : ''}`,
+    { signal: options.signal },
+  );
+  return {
+    messages: data.messages ?? [],
+    nextMaxId: data.nextMaxId ?? null,
+    selfUid: data.selfUid ?? null,
+    canBackfill: Boolean(data.canBackfill),
+  };
+}
+
+export async function markDirectMessageRead(accountId: string, uid: string): Promise<void> {
+  await fetchJson(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/direct-messages/${encodeURIComponent(uid)}/read`,
+    { method: 'POST' },
   );
 }
 
