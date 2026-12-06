@@ -639,6 +639,22 @@ function onVideoKeydown(event: KeyboardEvent): void {
         >{{ fidFilename(item.asset) }}
         <small v-if="sizeLabel(item.asset)">{{ sizeLabel(item.asset) }}</small></span
       >
+      <svg
+        class="file-download-icon"
+        viewBox="0 0 16 16"
+        width="14"
+        height="14"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.6"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M8 2.5v8" />
+        <path d="m4.75 7.75 3.25 3.25 3.25-3.25" />
+        <path d="M2.5 13h11" />
+      </svg>
     </a>
 
     <RichAssetCard
@@ -826,38 +842,64 @@ function onVideoKeydown(event: KeyboardEvent): void {
 .file-card {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 9px 13px;
+  gap: 10px;
+  padding: 10px 13px;
   border: 1px solid var(--color-line);
-  border-radius: 8px;
-  background: var(--color-accent-soft);
+  border-radius: 10px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
   color: inherit;
   text-decoration: none;
-  max-width: 320px;
-  transition: border-color 140ms ease;
+  max-width: 340px;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease;
 }
 
 .file-card:hover {
-  border-color: var(--color-line);
+  border-color: var(--color-accent);
+  background: var(--color-wash);
 }
 
 .file-ext {
-  background: var(--color-accent);
-  color: var(--color-accent-ink);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-family: var(--font-family-mono);
   font-size: 10px;
   font-weight: 700;
-  padding: 2px 5px;
-  border-radius: 3px;
+  padding: 4px 7px;
+  border-radius: 6px;
   letter-spacing: 0.03em;
   flex-shrink: 0;
 }
 
 .file-name {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 2px;
   font-size: 13px;
+  font-weight: 500;
   color: var(--color-ink);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.file-name small {
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.file-download-icon {
+  color: var(--color-muted);
+  flex-shrink: 0;
+  transition: color 140ms ease;
+}
+
+.file-card:hover .file-download-icon {
+  color: var(--color-accent);
 }
 
 /* Link preview card */
@@ -865,16 +907,18 @@ function onVideoKeydown(event: KeyboardEvent): void {
   display: flex;
   align-items: stretch;
   border: 1px solid var(--color-line);
-  border-radius: 8px;
+  border-radius: 10px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
   overflow: hidden;
-  max-width: 320px;
+  max-width: 340px;
   text-decoration: none;
   color: inherit;
   transition: border-color 140ms ease;
 }
 
 .link-card:hover {
-  border-color: var(--color-line);
+  border-color: var(--color-accent);
 }
 
 .link-thumbnail {
@@ -925,9 +969,13 @@ function onVideoKeydown(event: KeyboardEvent): void {
 .video-player-wrap {
   display: flex;
   flex-direction: column;
-  gap: 6px;
   max-width: 400px;
   width: 100%;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
 }
 
 .video-player {
@@ -935,8 +983,7 @@ function onVideoKeydown(event: KeyboardEvent): void {
   width: 100%;
   max-width: 400px;
   max-height: 320px;
-  border: 1px solid var(--color-line);
-  border-radius: 8px;
+  border: 0;
   background: #000;
   outline: none;
 }
@@ -952,11 +999,14 @@ function onVideoKeydown(event: KeyboardEvent): void {
   width: 100%;
   max-width: 400px;
   height: 200px;
-  border: 1px solid var(--color-line);
-  border-radius: 8px;
+  border: 0;
   background: #000;
   cursor: pointer;
   transition: background 0.15s;
+}
+
+.video-placeholder:hover .video-play-icon {
+  transform: scale(1.06);
 }
 
 .video-placeholder:hover {
@@ -968,7 +1018,6 @@ function onVideoKeydown(event: KeyboardEvent): void {
   min-height: 84px;
   padding: 12px;
   background: var(--color-wash);
-  border-color: var(--color-line);
 }
 .video-link-placeholder:hover {
   background: var(--color-accent-soft);
@@ -976,7 +1025,8 @@ function onVideoKeydown(event: KeyboardEvent): void {
 
 .video-play-icon {
   position: relative;
-  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.5));
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.45));
+  transition: transform 140ms ease;
 }
 
 .video-placeholder-text {
@@ -990,8 +1040,7 @@ function onVideoKeydown(event: KeyboardEvent): void {
 }
 
 .video-player:focus {
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 2px var(--color-accent-soft);
+  box-shadow: inset 0 0 0 2px var(--color-accent);
 }
 
 .video-poster {
@@ -1004,36 +1053,42 @@ function onVideoKeydown(event: KeyboardEvent): void {
 }
 
 .video-filename {
-  font-size: 11px;
-  color: var(--color-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--color-ink);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding: 0 2px;
 }
 
 .video-meta {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--color-line);
+  background: var(--color-wash);
 }
 
 .video-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 0 2px;
+  gap: 10px;
 }
 
 .video-action {
   color: var(--color-accent);
-  font-size: 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.video-action:hover {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
 .video-hint {
-  padding: 0 2px;
   color: var(--color-muted);
   font-size: 11px;
   line-height: 1.45;
@@ -1046,22 +1101,29 @@ function onVideoKeydown(event: KeyboardEvent): void {
 .audio-player-wrap {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  width: min(400px, 100%);
+  gap: 8px;
+  width: min(360px, 100%);
+  padding: 10px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
 }
 
 .audio-player {
   width: 100%;
+  height: 36px;
 }
 
 .media-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: 7px;
   padding: 0 2px;
   color: var(--color-muted);
-  font-size: 11px;
+  font-size: 11.5px;
 }
 
 .media-actions {

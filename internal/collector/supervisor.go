@@ -238,9 +238,21 @@ func Run(ctx context.Context, store *Store, bus *realtime.Bus, cfg workerconfig.
 	go func() {
 		defer repairWG.Done()
 		runQuoteRepairTick := func() {
-			_, _, rerr := store.RunQuoteRepairBatch(repairCtx, 20, 1500)
-			if rerr != nil && repairCtx.Err() == nil {
-				log.Error("quote repair loop failed", "err", rerr.Error())
+			start := time.Now()
+			for batchIdx := 0; batchIdx < 8; batchIdx++ {
+				if repairCtx.Err() != nil || time.Since(start) > 8*time.Second {
+					return
+				}
+				repaired, deferred, rerr := store.RunQuoteRepairBatch(repairCtx, 50, 1500)
+				if rerr != nil {
+					if repairCtx.Err() == nil {
+						log.Error("quote repair loop failed", "err", rerr.Error())
+					}
+					return
+				}
+				if repaired == 0 || deferred > 0 {
+					return
+				}
 			}
 		}
 		runQuoteRepairTick()

@@ -246,6 +246,100 @@ test('preserves media from an unused legacy summary when the selected full post 
   expect(result.assets).toEqual([image]);
 });
 
+test('merges red envelope card, placeholder, and duplicate links into one red_envelope card', () => {
+  const targetUrl = 'https://weibo.com/p/2327026000215453318' satisfies string;
+  const shortUrl = 'http://t.cn/AXH9RXvz' satisfies string;
+  const iconUrl =
+    'https://img.t.sinajs.cn/t4/appstyle/red_envelope/images/mobile/new_red/card_icon140_new.png' satisfies string;
+  const card: Asset = {
+    ...asset('card', null, 'card', '5373253423464534:card'),
+    metadata: {
+      kind: 'card',
+      title: '愿赌服输',
+      description: '@拾人牙慧的复读机的红包',
+      targetUrl,
+      thumbnailUrl: iconUrl,
+      urlAliases: [shortUrl],
+    },
+  };
+  const placeholder: Asset = {
+    ...asset('red_envelope', null, '收到红包消息，请在手机上查看', '5373253423464534:red-envelope'),
+    metadata: {
+      kind: 'red_envelope',
+      title: '收到红包消息，请在手机上查看',
+    },
+  };
+  const result: ReturnType<typeof presentMessageAssets> = presentMessageAssets({
+    content: '收到红包消息，请在手机上查看',
+    assets: [
+      card,
+      placeholder,
+      asset('scheme', 'sinaweibo://mpdialog?set_id=6000215453318', null),
+      asset('url', iconUrl, null),
+      asset('url', targetUrl, null),
+      asset('url', shortUrl, null),
+    ],
+  });
+  expect(result.hideContent).toBe(true);
+  expect(result.assets).toHaveLength(1);
+  expect(result.assets[0]).toMatchObject({
+    assetType: 'red_envelope',
+    title: '愿赌服输',
+    url: targetUrl,
+    metadata: {
+      kind: 'red_envelope',
+      title: '愿赌服输',
+      description: '@拾人牙慧的复读机的红包',
+      targetUrl,
+      thumbnailUrl: iconUrl,
+    },
+  });
+});
+
+test('suppresses noisy search_topic cards and schemes when hashtag is already in message text', () => {
+  const topicUrl =
+    'https://s.weibo.com/weibo/%23%E5%95%86%E4%B8%9A%E5%B0%B1%E6%98%AF%E8%BF%99%E6%A0%B7%23' satisfies string;
+  const topicThumb = 'http://ww2.sinaimg.cn/thumb150/c0705d58jw1ei7t3yd67nj2050050web.jpg' satisfies string;
+  const musicUrl = 'https://y.music.163.com/m/program?id=3733862554' satisfies string;
+  const musicShort = 'http://t.cn/AXH9mL3B' satisfies string;
+  const topicCard: Asset = {
+    ...asset('url', topicUrl, null, topicUrl),
+    metadata: {
+      kind: 'card',
+      title: '商业就是这样',
+      description: '@短线狙击手的微博\n专注短线+波段，追求稳步盈利！！！',
+      targetUrl: topicUrl,
+      thumbnailUrl: topicThumb,
+    },
+  };
+  const musicCard: Asset = {
+    ...asset('url', musicUrl, null, musicUrl),
+    metadata: {
+      kind: 'card',
+      targetUrl: musicUrl,
+      urlAliases: [musicShort],
+    },
+  };
+  const result: ReturnType<typeof presentMessageAssets> = presentMessageAssets({
+    content: '分享了#商业就是这样#的声音《声音：商业小样54》: http://t.cn/AXH9mL3B (来自@网易云音乐)',
+    assets: [
+      asset('content_url', `${musicShort} (来自@网易云音乐`, `${musicShort} (来自@网易云音乐`),
+      asset(
+        'scheme',
+        'sinaweibo://searchall?containerid=231522&q=%23%E5%95%86%E4%B8%9A%E5%B0%B1%E6%98%AF%E8%BF%99%E6%A0%B7%23',
+        '商业就是这样',
+      ),
+      asset('scheme', 'sinaweibo://sendweibo?title=参与话题&content=#商业就是这样#', null),
+      topicCard,
+      musicCard,
+      asset('url', musicShort, null),
+      asset('url', topicThumb, null),
+    ],
+  });
+  expect(result.hideContent).toBe(false);
+  expect(result.assets.filter((a) => a.assetType !== 'content_url')).toEqual([musicCard]);
+});
+
 async function mountShare(page: Page, content = sourceUrl, assets = actualShareAssets): Promise<void> {
   await installMockApi(page);
   await page.route(

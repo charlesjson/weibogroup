@@ -124,8 +124,9 @@ function linkLabel(value: string): string {
   max-width: 560px;
   min-width: 0;
   border: 1px solid var(--color-line);
-  border-radius: 10px;
+  border-radius: 11px;
   background: var(--color-surface);
+  box-shadow: var(--shadow-card);
   overflow: hidden;
   color: var(--color-ink);
 }
@@ -142,7 +143,12 @@ function linkLabel(value: string): string {
 }
 
 .share-kind {
+  padding: 2px 7px;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: var(--color-panel);
   color: var(--color-muted);
+  font-weight: 600;
 }
 .share-avatar {
   width: 22px;
@@ -213,8 +219,8 @@ a.share-author:hover {
 .share-quote {
   margin: 14px 0 0;
   padding: 12px 14px;
-  border-left: 3px solid var(--color-line);
-  border-radius: 0 6px 6px 0;
+  border-left: 3px solid color-mix(in srgb, var(--color-accent) 42%, var(--color-line));
+  border-radius: 0 7px 7px 0;
   background: var(--color-wash);
 }
 .share-quote:first-child {
