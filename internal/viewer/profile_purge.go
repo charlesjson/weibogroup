@@ -2,6 +2,7 @@ package viewer
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
 	"os"
@@ -257,13 +258,30 @@ func purgeAccountReferences(ctx context.Context, tx *gorm.DB, id, worker, owner 
 	if err := tx.Where("worker_key IN ?", []string{id, worker}).Delete(&models.WorkerHeartbeat{}).Error; err != nil {
 		return err
 	}
-	if err := tx.Model(&models.MonitorRule{}).
+	var matchingRules []models.MonitorRule
+	if err := tx.Select("id, source_accounts").
 		Where("jsonb_exists(source_accounts, ?) AND owner_user_id = ?", id, owner).
-		Updates(map[string]any{
-			"source_accounts": gorm.Expr("COALESCE((SELECT jsonb_agg(item) FROM jsonb_array_elements_text(source_accounts) item WHERE item <> ?), '[]'::jsonb)", id),
-			"updated_at":      time.Now().Unix(),
-		}).Error; err != nil {
+		Find(&matchingRules).Error; err != nil {
 		return err
+	}
+	now := time.Now().Unix()
+	for _, rule := range matchingRules {
+		var accounts []string
+		_ = json.Unmarshal([]byte(rule.SourceAccounts), &accounts)
+		filtered := make([]string, 0, len(accounts))
+		for _, a := range accounts {
+			if a != id {
+				filtered = append(filtered, a)
+			}
+		}
+		if err := tx.Model(&models.MonitorRule{}).
+			Where("id = ?", rule.ID).
+			Updates(map[string]any{
+				"source_accounts": string(jsonBytes(filtered)),
+				"updated_at":      now,
+			}).Error; err != nil {
+			return err
+		}
 	}
 	return tx.Where("account_id = ? AND owner_user_id = ?", id, owner).Delete(&models.Account{}).Error
 }

@@ -1,0 +1,221 @@
+package semantic
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+)
+
+type recordedCall struct {
+	Query string
+	Args  []any
+}
+
+type mockHandler func(query string, args []any) (rowsAffected int64, err error)
+
+var (
+	mockOnce sync.Once
+	mockSeq  atomic.Int64
+	mockMu   sync.Mutex
+	mockReg  = map[string]mockHandler{}
+	mockLog  = map[string][]recordedCall{}
+	mockTx   = map[string]int{}
+)
+
+type mockDriver struct{}
+type mockConn struct{ dsn string }
+type mockTxHandle struct{ dsn string }
+type mockStmt struct {
+	conn  *mockConn
+	query string
+}
+type mockRows struct{}
+
+func (mockDriver) Open(dsn string) (driver.Conn, error) { return &mockConn{dsn: dsn}, nil }
+func (c *mockConn) Prepare(query string) (driver.Stmt, error) {
+	return &mockStmt{conn: c, query: query}, nil
+}
+func (c *mockConn) PrepareContext(_ context.Context, query string) (driver.Stmt, error) {
+	return &mockStmt{conn: c, query: query}, nil
+}
+func (c *mockConn) Close() error { return nil }
+func (c *mockConn) Begin() (driver.Tx, error) {
+	mockMu.Lock()
+	mockTx[c.dsn]++
+	mockMu.Unlock()
+	return mockTxHandle{dsn: c.dsn}, nil
+}
+func (c *mockConn) BeginTx(_ context.Context, _ driver.TxOptions) (driver.Tx, error) {
+	mockMu.Lock()
+	mockTx[c.dsn]++
+	mockMu.Unlock()
+	return mockTxHandle{dsn: c.dsn}, nil
+}
+func (c *mockConn) ExecContext(_ context.Context, query string, named []driver.NamedValue) (driver.Result, error) {
+	args := make([]any, len(named))
+	for i, n := range named {
+		args[i] = n.Value
+	}
+	return c.exec(query, args)
+}
+func (c *mockConn) exec(query string, args []any) (driver.Result, error) {
+	mockMu.Lock()
+	mockLog[c.dsn] = append(mockLog[c.dsn], recordedCall{Query: query, Args: args})
+	h := mockReg[c.dsn]
+	mockMu.Unlock()
+	if h == nil {
+		return driver.RowsAffected(0), nil
+	}
+	n, err := h(query, args)
+	if err != nil {
+		return nil, err
+	}
+	return driver.RowsAffected(n), nil
+}
+func (t mockTxHandle) Commit() error {
+	mockMu.Lock()
+	mockTx[t.dsn]--
+	mockMu.Unlock()
+	return nil
+}
+func (t mockTxHandle) Rollback() error {
+	mockMu.Lock()
+	mockTx[t.dsn]--
+	mockMu.Unlock()
+	return nil
+}
+func (s *mockStmt) Close() error  { return nil }
+func (s *mockStmt) NumInput() int { return -1 }
+func (s *mockStmt) Exec(vals []driver.Value) (driver.Result, error) {
+	args := make([]any, len(vals))
+	for i, v := range vals {
+		args[i] = v
+	}
+	return s.conn.exec(s.query, args)
+}
+func (s *mockStmt) ExecContext(_ context.Context, named []driver.NamedValue) (driver.Result, error) {
+	args := make([]any, len(named))
+	for i, n := range named {
+		args[i] = n.Value
+	}
+	return s.conn.exec(s.query, args)
+}
+func (s *mockStmt) Query([]driver.Value) (driver.Rows, error) { return mockRows{}, nil }
+func (mockRows) Columns() []string                            { return nil }
+func (mockRows) Close() error                                 { return nil }
+func (mockRows) Next([]driver.Value) error                    { return io.EOF }
+
+func openMockSemanticGormDB(t *testing.T, h mockHandler) (*gorm.DB, func() []recordedCall) {
+	t.Helper()
+	mockOnce.Do(func() {
+		sql.Register("semanticmock", mockDriver{})
+	})
+	dsn := fmt.Sprintf("sem-%d", mockSeq.Add(1))
+	mockMu.Lock()
+	mockReg[dsn] = h
+	mockLog[dsn] = nil
+	mockMu.Unlock()
+	t.Cleanup(func() {
+		mockMu.Lock()
+		delete(mockReg, dsn)
+		delete(mockLog, dsn)
+		delete(mockTx, dsn)
+		mockMu.Unlock()
+	})
+	sqlDB, err := sql.Open("semanticmock", dsn)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	gdb, err := gorm.Open(postgres.New(postgres.Config{
+		Conn:                 sqlDB,
+		PreferSimpleProtocol: true,
+	}), &gorm.Config{
+		SkipDefaultTransaction: true,
+		Logger:                 logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		t.Fatalf("gorm.Open: %v", err)
+	}
+	return gdb, func() []recordedCall {
+		mockMu.Lock()
+		defer mockMu.Unlock()
+		return append([]recordedCall(nil), mockLog[dsn]...)
+	}
+}
+
+func TestCompleteBatchAndFailBatchUseGORMTransactionAndGuards(t *testing.T) {
+	var callIdx int
+	gdb, getCalls := openMockSemanticGormDB(t, func(query string, args []any) (int64, error) {
+		callIdx++
+		// First item succeeds, second item simulates lease lost (0 rows affected)
+		if strings.Contains(query, `status=$`) || strings.Contains(query, `"status"=`) {
+			if callIdx == 1 {
+				return 1, nil
+			}
+			if callIdx == 2 {
+				return 0, nil
+			}
+		}
+		return 1, nil
+	})
+
+	idx := NewIndexer(gdb, Config{Model: "text-embedding-3-small"}, nil)
+	idx.owner = "owner-lease-1"
+	claimed := []claimedEmbedding{
+		{AccountID: "acc1", GroupID: "grp1", MessageID: "m1", SourceRevision: 1, AttemptCount: 0},
+		{AccountID: "acc1", GroupID: "grp1", MessageID: "m2", SourceRevision: 2, AttemptCount: 2},
+	}
+
+	completed, err := idx.completeBatch(context.Background(), claimed, [][]float64{{0.1, 0.2}, {0.3, 0.4}})
+	if err != nil {
+		t.Fatalf("completeBatch failed: %v", err)
+	}
+	if completed != 1 {
+		t.Fatalf("completeBatch RowsAffected sum = %d, want 1", completed)
+	}
+
+	if err := idx.failBatch(context.Background(), claimed, strings.Repeat("x", 600)); err != nil {
+		t.Fatalf("failBatch failed: %v", err)
+	}
+
+	calls := getCalls()
+	if len(calls) != 4 {
+		t.Fatalf("expected 4 UPDATE calls (2 complete + 2 fail), got %d", len(calls))
+	}
+	for i, c := range calls {
+		if !strings.Contains(c.Query, `UPDATE "message_embeddings"`) {
+			t.Fatalf("call %d expected GORM UPDATE on message_embeddings, got: %s", i, c.Query)
+		}
+		for _, guard := range []string{"claim_owner =", "model =", "status =", "source_revision ="} {
+			if !strings.Contains(c.Query, guard) {
+				t.Fatalf("call %d missing guard %q in query: %s", i, guard, c.Query)
+			}
+		}
+	}
+	// Verify failBatch clipped error message to 500 UTF-16 chars and incremented attempt_count
+	failCall := calls[3]
+	foundClipped := false
+	foundAttempt := false
+	for _, a := range failCall.Args {
+		if s, ok := a.(string); ok && len(s) == 500 {
+			foundClipped = true
+		}
+		if n, ok := a.(int64); ok && n == 3 {
+			foundAttempt = true
+		}
+	}
+	if !foundClipped || !foundAttempt {
+		t.Fatalf("expected clipped 500-char error and attempt_count=3 in failBatch args, got %#v", failCall.Args)
+	}
+}

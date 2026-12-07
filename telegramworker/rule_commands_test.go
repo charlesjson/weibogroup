@@ -346,6 +346,9 @@ func TestRuleCommandAvoidsFullRulesScanAndDeadHitsSubquery(t *testing.T) {
 	foundByID := false
 	for _, c := range getCalls() {
 		if strings.Contains(c.Query, "FROM monitor_rules AS r") && strings.Contains(c.Query, "r.id =") {
+			if !strings.Contains(c.Query, `FROM "monitor_rule_destinations"`) || strings.Contains(c.Query, "monitor_rule_destinations x") {
+				t.Fatalf("expected composable GORM dest_count subquery in rules query, got: %s", c.Query)
+			}
 			foundByID = true
 		}
 	}

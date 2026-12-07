@@ -25,7 +25,7 @@ func (s *Server) manageMessages(r *request) (any, error) {
 	if r.Method == "DELETE" {
 		now := time.Now().Unix()
 		q := db.Model(&models.Message{}).
-			Where("account_id = ? AND is_deleted = 0 AND EXISTS (SELECT 1 FROM accounts a WHERE a.account_id = messages.account_id AND a.owner_user_id = ?)", r.PathValue("accountId"), r.owner)
+			Where("account_id = ? AND is_deleted = 0 AND EXISTS (?)", r.PathValue("accountId"), ownerAccountExistsSubq(db, r.owner, "messages.account_id"))
 		if group != "" {
 			q = q.Where("group_id = ?", group)
 		}
@@ -64,7 +64,7 @@ func (s *Server) manageMessages(r *request) (any, error) {
 	}
 
 	applyScope := func(q *gorm.DB, prefix string) *gorm.DB {
-		q = q.Where(prefix+"is_deleted = 1 AND EXISTS (SELECT 1 FROM accounts a WHERE a.account_id = "+prefix+"account_id AND a.owner_user_id = ?)", r.owner)
+		q = q.Where(prefix+"is_deleted = 1 AND EXISTS (?)", ownerAccountExistsSubq(q, r.owner, prefix+"account_id"))
 		if len(tuples) > 0 {
 			q = q.Where("("+prefix+"account_id, "+prefix+"group_id, "+prefix+"message_id) IN ?", tuples)
 		}

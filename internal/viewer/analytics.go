@@ -6,34 +6,46 @@ import (
 	"gorm.io/gorm"
 
 	"weibogroup/internal/jsvalue"
+	"weibogroup/internal/models"
 )
 
 func (s *Server) analytics(r *request) (any, error) {
 	ctx := r.Context()
 	db := s.gdb(ctx)
 	if strings.HasSuffix(r.URL.Path, "/stats") {
-		var res struct {
-			TrackedGroups int64 `gorm:"column:tracked_groups"`
-			TotalMessages int64 `gorm:"column:total_messages"`
-			ScrapedUsers  int64 `gorm:"column:scraped_users"`
-			TotalMembers  int64 `gorm:"column:total_members"`
+		var trackedGroups, totalMessages, scrapedUsers, totalMembers int64
+		if err := db.Model(&models.Group{}).
+			Joins("JOIN accounts AS a ON a.account_id = groups.account_id").
+			Where("a.owner_user_id = ? AND groups.tracked = 1", r.owner).
+			Count(&trackedGroups).Error; err != nil {
+			return nil, err
 		}
-		err := db.Table("(SELECT 1) AS _").
-			Select(`
-				(SELECT COUNT(*) FROM groups g JOIN accounts a ON a.account_id = g.account_id WHERE a.owner_user_id = ? AND g.tracked = 1) AS tracked_groups,
-				(SELECT COALESCE(SUM(c.message_count), 0) FROM group_message_counts c JOIN accounts a ON a.account_id = c.account_id WHERE a.owner_user_id = ?) AS total_messages,
-				(SELECT COUNT(DISTINCT p.uid) FROM group_members gm JOIN accounts a ON a.account_id = gm.account_id JOIN user_profiles p ON p.uid = gm.uid WHERE a.owner_user_id = ?) AS scraped_users,
-				(SELECT COUNT(*) FROM group_members gm JOIN accounts a ON a.account_id = gm.account_id WHERE a.owner_user_id = ?) AS total_members`,
-				r.owner, r.owner, r.owner, r.owner).
-			Scan(&res).Error
-		if err != nil {
+		if err := db.Table("group_message_counts AS c").
+			Joins("JOIN accounts AS a ON a.account_id = c.account_id").
+			Where("a.owner_user_id = ?", r.owner).
+			Select("COALESCE(SUM(c.message_count), 0)").
+			Scan(&totalMessages).Error; err != nil {
+			return nil, err
+		}
+		if err := db.Model(&models.GroupMember{}).
+			Joins("JOIN accounts AS a ON a.account_id = group_members.account_id").
+			Joins("JOIN user_profiles AS p ON p.uid = group_members.uid").
+			Where("a.owner_user_id = ?", r.owner).
+			Select("COUNT(DISTINCT p.uid)").
+			Scan(&scrapedUsers).Error; err != nil {
+			return nil, err
+		}
+		if err := db.Model(&models.GroupMember{}).
+			Joins("JOIN accounts AS a ON a.account_id = group_members.account_id").
+			Where("a.owner_user_id = ?", r.owner).
+			Count(&totalMembers).Error; err != nil {
 			return nil, err
 		}
 		return object{
-			"trackedGroups": res.TrackedGroups,
-			"totalMessages": res.TotalMessages,
-			"scrapedUsers":  res.ScrapedUsers,
-			"totalMembers":  res.TotalMembers,
+			"trackedGroups": trackedGroups,
+			"totalMessages": totalMessages,
+			"scrapedUsers":  scrapedUsers,
+			"totalMembers":  totalMembers,
 		}, nil
 	}
 	account, group := r.q.Get("accountId"), r.q.Get("groupId")
@@ -83,12 +95,13 @@ func (s *Server) analytics(r *request) (any, error) {
 		LastMessageTime *int64  `gorm:"column:last_message_time"`
 	}
 	var statRows []userStatRow
-	nameSub := db.Session(&gorm.Session{NewDB: true}).Table("messages AS m").
-		Where("m.account_id = ? AND m.sender_uid = ranked.uid AND m.is_system = 0 AND m.is_deleted = 0", account)
+	nameSub := db.Session(&gorm.Session{NewDB: true}).
+		Model(&models.Message{}).
+		Where("messages.account_id = ? AND messages.sender_uid = ranked.uid AND messages.is_system = 0 AND messages.is_deleted = 0", account)
 	if group != "" {
-		nameSub = nameSub.Where("m.group_id = ?", group)
+		nameSub = nameSub.Where("messages.group_id = ?", group)
 	}
-	nameExpr := nameSub.Select("MAX(NULLIF(m.sender_name, ''))")
+	nameExpr := nameSub.Select("MAX(NULLIF(messages.sender_name, ''))")
 
 	var agg *gorm.DB
 	if f.from != nil || f.to != nil {

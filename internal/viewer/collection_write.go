@@ -39,15 +39,14 @@ func readStateGorm(ctx context.Context, db *gorm.DB, owner, account, group strin
 		UnreadCount          int64   `gorm:"column:unread_count"`
 		FirstUnreadMessageID *string `gorm:"column:first_unread_message_id"`
 	}
-	err := db.WithContext(ctx).
-		Table("groups AS g").
+	q := db.WithContext(ctx)
+	unreadSQL, unreadArgs := groupUnreadSelect(q)
+	err := q.Table("groups AS g").
 		Joins("JOIN accounts AS a ON a.account_id = g.account_id").
 		Joins("LEFT JOIN group_read_positions AS rp ON rp.owner_user_id = a.owner_user_id AND rp.account_id = g.account_id AND rp.group_id = g.group_id").
 		Joins("LEFT JOIN group_message_counts AS c ON c.account_id = g.account_id AND c.group_id = g.group_id").
 		Where("a.owner_user_id = ? AND g.account_id = ? AND g.group_id = ?", owner, account, group).
-		Select(`rp.message_id AS read_message_id, rp.message_time AS read_message_time,
-			CASE WHEN rp.message_id IS NULL THEN COALESCE(c.message_count, 0) WHEN rp.message_time > 0 THEN (SELECT COUNT(*) FROM messages m WHERE ` + unreadCountPosWhere + `) ELSE (SELECT COUNT(*) FROM messages m WHERE ` + unreadWhere + `) END AS unread_count,
-			` + firstUnreadExpr + ` AS first_unread_message_id`).
+		Select("rp.message_id AS read_message_id, rp.message_time AS read_message_time, "+unreadSQL, unreadArgs...).
 		Take(&row).Error
 	if err != nil {
 		return nil, err

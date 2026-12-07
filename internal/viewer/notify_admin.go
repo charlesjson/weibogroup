@@ -471,7 +471,7 @@ func (s *Server) createAdminChannel(r *request) (any, error) {
 			}
 			id = int64(rec.ID)
 		}
-		if err := tx.Omit("id").Create(&models.NotificationChannel{
+		if err := tx.Create(&models.NotificationChannel{
 			Platform:        platform,
 			ChannelConfigID: int(id),
 			OwnerUserID:     r.owner,
@@ -546,10 +546,6 @@ func (s *Server) updateAdminChannel(r *request) (any, error) {
 			}
 		}
 
-		table := "telegram_bots"
-		if platform == "discord" {
-			table = "discord_configs"
-		}
 		updates := map[string]any{"updated_at": now}
 		strFields := [][2]string{
 			{"label", "label"},
@@ -584,7 +580,11 @@ func (s *Server) updateAdminChannel(r *request) (any, error) {
 		if hasEnabled {
 			updates["enabled"] = optBoolArg(enabledVal)
 		}
-		if err := tx.Table(table).Where("id = ? AND owner_user_id = ?", id, r.owner).Updates(updates).Error; err != nil {
+		var chModel any = &models.TelegramBot{}
+		if platform == "discord" {
+			chModel = &models.DiscordConfig{}
+		}
+		if err := tx.Model(chModel).Where("id = ? AND owner_user_id = ?", id, r.owner).Updates(updates).Error; err != nil {
 			return err
 		}
 		s.logNotifyActivity(r.Context(), tx, r.owner, "config", "channel.update", platform, id, "", nil)
@@ -633,17 +633,19 @@ func (s *Server) deleteAdminChannel(r *request) (any, error) {
 		if err := tx.Where("platform = ? AND channel_config_id = ? AND owner_user_id = ?", platform, id, r.owner).Delete(&models.PushTarget{}).Error; err != nil {
 			return err
 		}
-		if err := tx.Where("platform = ? AND owner_user_id = ? AND NOT EXISTS (SELECT 1 FROM monitor_rule_destinations d WHERE d.rule_id = monitor_rules.id)", platform, r.owner).Delete(&models.MonitorRule{}).Error; err != nil {
+		destSub := tx.Session(&gorm.Session{NewDB: true}).Model(&models.MonitorRuleDestination{}).
+			Select("1").
+			Where("monitor_rule_destinations.rule_id = monitor_rules.id")
+		if err := tx.Where("platform = ? AND owner_user_id = ? AND NOT EXISTS (?)", platform, r.owner, destSub).Delete(&models.MonitorRule{}).Error; err != nil {
 			return err
 		}
 		if err := tx.Where("platform = ? AND channel_config_id = ? AND owner_user_id = ?", platform, id, r.owner).Delete(&models.WhitelistGrant{}).Error; err != nil {
 			return err
 		}
-		table := "telegram_bots"
 		if platform == "discord" {
-			table = "discord_configs"
+			return tx.Where("id = ? AND owner_user_id = ?", id, r.owner).Delete(&models.DiscordConfig{}).Error
 		}
-		return tx.Table(table).Where("id = ? AND owner_user_id = ?", id, r.owner).Delete(&struct{}{}).Error
+		return tx.Where("id = ? AND owner_user_id = ?", id, r.owner).Delete(&models.TelegramBot{}).Error
 	})
 	if txErr != nil {
 		return nil, txErr
@@ -1286,7 +1288,7 @@ func (s *Server) getAdminWhitelistOverview(r *request) (any, error) {
 
 func (s *Server) listAdminAuthCodes(r *request) (any, error) {
 	db := s.gdb(r.Context())
-	rows, err := gormRows(db, db.Table("auth_codes").
+	rows, err := gormRows(db, db.Model(&models.AuthCode{}).
 		Where("owner_user_id = ?", r.owner).
 		Select(`id, code, level, note, max_uses AS "maxUses", used_count AS "usedCount",
 			expires_at AS "expiresAt", created_by AS "createdBy", created_at AS "createdAt", owner_user_id AS "ownerUserId"`).
@@ -1505,10 +1507,10 @@ func (s *Server) queryRuleStats(ctx context.Context, f notifyStatsQuery) ([]obje
 		pushesQ = pushesQ.Where("pj.target_chat = ?", f.chatID)
 	}
 	if f.channelID != nil || f.chatID != "" {
-		destFilter := db.Table("monitor_rule_destinations AS mrd2").
-			Joins("JOIN push_targets AS pt2 ON pt2.id = mrd2.target_id").
+		destFilter := db.Session(&gorm.Session{NewDB: true}).Model(&models.MonitorRuleDestination{}).
+			Joins("JOIN push_targets AS pt2 ON pt2.id = monitor_rule_destinations.target_id").
 			Select("1").
-			Where("mrd2.rule_id = rh.rule_id")
+			Where("monitor_rule_destinations.rule_id = rh.rule_id")
 		if f.channelID != nil {
 			destFilter = destFilter.Where("pt2.channel_config_id = ?", *f.channelID)
 		}

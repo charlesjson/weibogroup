@@ -259,9 +259,14 @@ func (s *Store) UpsertDirectMessageThreads(ctx context.Context, accountID string
 	if len(threads) == 0 {
 		return nil
 	}
-	for i := range threads {
-		threads[i].AccountID = accountID
+	ordered := make([]models.DirectMessageThread, len(threads))
+	copy(ordered, threads)
+	for i := range ordered {
+		ordered[i].AccountID = accountID
 	}
+	sort.Slice(ordered, func(i, j int) bool {
+		return ordered[i].PeerUID < ordered[j].PeerUID
+	})
 	return s.gdb(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "account_id"}, {Name: "peer_uid"}},
 		DoUpdates: clause.Assignments(map[string]any{
@@ -276,7 +281,7 @@ func (s *Store) UpsertDirectMessageThreads(ctx context.Context, accountID string
 			"last_message_time": gorm.Expr("GREATEST(direct_message_threads.last_message_time, excluded.last_message_time)"),
 			"updated_at":        gorm.Expr("excluded.updated_at"),
 		}),
-	}).CreateInBatches(&threads, 100).Error
+	}).CreateInBatches(&ordered, 100).Error
 }
 
 func (s *Store) SaveDirectMessages(ctx context.Context, accountID, peerUID string, msgs []models.DirectMessage, syncedAt int64) (int, error) {
@@ -298,10 +303,15 @@ func (s *Store) SaveDirectMessages(ctx context.Context, accountID, peerUID strin
 			return err
 		}
 		if len(msgs) > 0 {
-			for i := range msgs {
-				msgs[i].AccountID = accountID
-				msgs[i].PeerUID = peerUID
+			ordered := make([]models.DirectMessage, len(msgs))
+			copy(ordered, msgs)
+			for i := range ordered {
+				ordered[i].AccountID = accountID
+				ordered[i].PeerUID = peerUID
 			}
+			sort.Slice(ordered, func(i, j int) bool {
+				return CompareMID(ordered[i].MessageID, ordered[j].MessageID) < 0
+			})
 			res := tx.Clauses(clause.OnConflict{
 				Columns: []clause.Column{{Name: "account_id"}, {Name: "peer_uid"}, {Name: "message_id"}},
 				DoUpdates: clause.Assignments(map[string]any{
@@ -314,7 +324,7 @@ func (s *Store) SaveDirectMessages(ctx context.Context, accountID, peerUID strin
 					"raw_json":          gorm.Expr("excluded.raw_json"),
 					"updated_at":        gorm.Expr("excluded.updated_at"),
 				}),
-			}).CreateInBatches(&msgs, 100)
+			}).CreateInBatches(&ordered, 100)
 			if res.Error != nil {
 				return res.Error
 			}

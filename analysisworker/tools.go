@@ -330,7 +330,7 @@ func (a *analysis) ranked(ctx context.Context, gdb *gorm.DB, lo, hi *int64, send
 		return fallback()
 	}
 	// An exact Boolean or metadata filter must also constrain vector candidates.
-	ownerSub := gdb.Model(&models.Account{}).
+	ownerSub := gdb.Session(&gorm.Session{NewDB: true}).Model(&models.Account{}).
 		Select("1").
 		Where("accounts.account_id = m.account_id AND accounts.owner_user_id = ?", a.j.owner)
 	semQ := gdb.WithContext(ctx).Table("message_embeddings AS e").

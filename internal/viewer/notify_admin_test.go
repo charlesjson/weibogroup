@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm/clause"
+
 	"weibogroup/internal/models"
 	"weibogroup/internal/workerconfig"
 )
@@ -659,9 +661,17 @@ func TestNotifyAdminEndpointsIntegration(t *testing.T) {
 
 	owner := "notify-test-owner"
 	now := time.Now().Unix()
-	if err := orm.WithContext(ctx).Exec(`INSERT INTO users_auth (id, username, password_hash, role, created_at, updated_at) VALUES (?, ?, 'x', 'admin', ?, ?) ON CONFLICT DO NOTHING`, owner, owner, now, now).Error; err != nil {
-		// Fallback if table name differs; continue since notification tables don't FK to users_auth.
-		_ = err
+	pwHash := "x"
+	if err := orm.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&models.AppUser{
+		ID:           owner,
+		Username:     owner,
+		PasswordHash: &pwHash,
+		Role:         "admin",
+		Status:       "active",
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}).Error; err != nil {
+		t.Fatalf("seed app_user failed: %v", err)
 	}
 
 	// 1. Create channel with proxy settings & password.

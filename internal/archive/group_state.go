@@ -27,20 +27,20 @@ type GroupState struct {
 func ReadGroupState(ctx context.Context, db *gorm.DB, owner, account, group string) (GroupState, error) {
 	var s GroupState
 	tailSub := db.Session(&gorm.Session{NewDB: true}).
-		Table("messages m").
-		Select("m.message_id, m.message_time, m.is_recalled, md5(jsonb_build_array(m.content,m.message_kind,m.message_type,m.sub_type,m.media_type,m.sender_uid,m.sender_name,m.recall_status,m.is_recalled,m.is_system,m.quote)::text) AS signature").
-		Where("m.account_id = g.account_id AND m.group_id = g.group_id AND m.is_deleted = 0").
-		Order("coalesce(m.message_time,0) DESC, " + models.MessageIDOrder + " DESC, m.message_id DESC").
+		Model(&models.Message{}).
+		Select("messages.message_id, messages.message_time, messages.is_recalled, md5(jsonb_build_array(messages.content,messages.message_kind,messages.message_type,messages.sub_type,messages.media_type,messages.sender_uid,messages.sender_name,messages.recall_status,messages.is_recalled,messages.is_system,messages.quote)::text) AS signature").
+		Where("messages.account_id = groups.account_id AND messages.group_id = groups.group_id AND messages.is_deleted = 0").
+		Order("coalesce(messages.message_time,0) DESC, " + models.MessageIDOrderFor("messages.message_id") + " DESC, messages.message_id DESC").
 		Limit(1)
 	err := db.WithContext(ctx).
-		Table("groups g").
+		Model(&models.Group{}).
 		Select(
-			"true AS found, coalesce(c.message_count,0) AS message_count, g.quote_revision, tail.message_id AS newest_message_id, coalesce(tail.is_recalled=1,false) AS tail_recalled, coalesce(tail.signature,'') AS tail_signature, tail.message_time AS last_message_time",
+			"true AS found, coalesce(c.message_count,0) AS message_count, groups.quote_revision, tail.message_id AS newest_message_id, coalesce(tail.is_recalled=1,false) AS tail_recalled, coalesce(tail.signature,'') AS tail_signature, tail.message_time AS last_message_time",
 		).
-		Joins("JOIN accounts a ON a.account_id = g.account_id").
-		Joins("LEFT JOIN group_message_counts c ON c.account_id = g.account_id AND c.group_id = g.group_id").
+		Joins("JOIN accounts AS a ON a.account_id = groups.account_id").
+		Joins("LEFT JOIN group_message_counts AS c ON c.account_id = groups.account_id AND c.group_id = groups.group_id").
 		Joins("LEFT JOIN LATERAL (?) tail ON true", tailSub).
-		Where("a.owner_user_id = ? AND g.account_id = ? AND g.group_id = ?", owner, account, group).
+		Where("a.owner_user_id = ? AND groups.account_id = ? AND groups.group_id = ?", owner, account, group).
 		Scan(&s).Error
 	return s, err
 }

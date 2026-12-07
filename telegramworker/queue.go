@@ -273,6 +273,13 @@ type queue struct {
 	publication bool
 }
 
+func (q queue) model() any {
+	if q.publication {
+		return &models.AIJobPublication{}
+	}
+	return &models.PushJob{}
+}
+
 var pushes = queue{platform: "telegram", table: "push_jobs", limit: 50, publication: false}
 var publications = queue{platform: "telegram", table: "ai_job_publications", limit: 20, publication: true}
 var discordPushes = queue{platform: "discord", table: "push_jobs", limit: 50, publication: false}
@@ -364,7 +371,8 @@ func findEnabledBot(ctx context.Context, db *gorm.DB, platform string, id int, o
 }
 
 func activeChannelSubquery(db *gorm.DB, platform, outerTable string) *gorm.DB {
-	return db.Model(&models.NotificationChannel{}).
+	return db.Session(&gorm.Session{NewDB: true}).
+		Model(&models.NotificationChannel{}).
 		Select("1").
 		Where("notification_channels.platform = ? AND notification_channels.channel_config_id = "+outerTable+".channel_config_id AND notification_channels.owner_user_id = "+outerTable+".owner_user_id AND notification_channels.enabled = 1 AND notification_channels.deleted_at IS NULL", platform)
 }
@@ -380,7 +388,7 @@ func (w *worker) drain(ctx context.Context, q queue) error {
 			staleStatus = "dead"
 		}
 		activeSub := activeChannelSubquery(w.db, platform, q.table)
-		if err := w.db.WithContext(ctx).Table(q.table).
+		if err := w.db.WithContext(ctx).Model(q.model()).
 			Where("platform = ? AND status = ? AND claimed_at <= extract(epoch from now())::int - 900", platform, "delivering").
 			Where("NOT EXISTS (?)", activeSub).
 			Updates(map[string]any{
@@ -468,7 +476,8 @@ func (w *worker) claimOne(ctx context.Context, q queue, platform string) (job, b
 		// AI job publication claim
 		var pub models.AIJobPublication
 		activeSub := activeChannelSubquery(tx, platform, "ai_job_publications")
-		readySub := tx.Model(&models.AIAnalysisJob{}).
+		readySub := tx.Session(&gorm.Session{NewDB: true}).
+			Model(&models.AIAnalysisJob{}).
 			Select("1").
 			Where("ai_analysis_jobs.id = ai_job_publications.job_id AND ai_analysis_jobs.owner_user_id = ai_job_publications.owner_user_id AND ai_analysis_jobs.status IN (?, ?)", "succeeded", "failed")
 		res := tx.Model(&models.AIJobPublication{}).
@@ -574,7 +583,7 @@ func (w *worker) deliver(ctx context.Context, q queue, j job) error {
 			return err
 		}
 		activeSub := activeChannelSubquery(tx, platform, q.table)
-		res := tx.Table(q.table).
+		res := tx.Model(q.model()).
 			Where("id = ? AND claim_token = ? AND status = ?", j.id, j.token, "sending").
 			Where("EXISTS (?)", activeSub).
 			Updates(map[string]any{
@@ -772,7 +781,7 @@ func (w *worker) finish(ctx context.Context, q queue, j job, sendErr error) (boo
 	}
 	// Skip explicit Transaction wrapper when only a single UPDATE is needed.
 	if sendErr == nil || q.publication {
-		res := w.db.WithContext(ctx).Table(q.table).
+		res := w.db.WithContext(ctx).Model(q.model()).
 			Where("id = ? AND claim_token = ? AND status = ?", j.id, j.token, "delivering").
 			Updates(updates)
 		if res.Error != nil {
@@ -782,7 +791,7 @@ func (w *worker) finish(ctx context.Context, q queue, j job, sendErr error) (boo
 	}
 	var applied bool
 	err := w.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		res := tx.Table(q.table).
+		res := tx.Model(q.model()).
 			Where("id = ? AND claim_token = ? AND status = ?", j.id, j.token, "delivering").
 			Updates(updates)
 		if res.Error != nil || res.RowsAffected == 0 {

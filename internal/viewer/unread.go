@@ -108,7 +108,7 @@ func (s *Server) unreadMessages(r *request) (any, error) {
 				return q
 			}
 			var head []string
-			if err := baseUnread().Order(orderMID).Limit(50001).Pluck("m.message_id", &head).Error; err != nil {
+			if err := baseUnread().Order(messageOrderExpr("m.")).Limit(50001).Pluck("m.message_id", &head).Error; err != nil {
 				return err
 			}
 			if len(head) <= 50000 {
@@ -125,7 +125,7 @@ func (s *Server) unreadMessages(r *request) (any, error) {
 			tailLimit := min(50000, v.total-50000)
 			if tailLimit > 0 {
 				var tail []string
-				if err := baseUnread().Order("COALESCE(m.message_time, 0) DESC, "+models.MessageIDOrder+" DESC, m.message_id DESC").Limit(tailLimit).Pluck("m.message_id", &tail).Error; err != nil {
+				if err := baseUnread().Order(messageOrderDescExpr("m.")).Limit(tailLimit).Pluck("m.message_id", &tail).Error; err != nil {
 					return err
 				}
 				slices.Reverse(tail)

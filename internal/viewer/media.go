@@ -510,7 +510,8 @@ func (s *Server) storeMedia(ctx context.Context, key, ct string, data []byte, ex
 			return err
 		}
 		if s.media.cache != nil {
-			if err := tx.Table("(SELECT 1) AS _").Select("pg_current_xact_id()::text").Scan(&token).Error; err != nil {
+			var err error
+			if token, err = pgCurrentXactID(tx); err != nil {
 				return err
 			}
 			token = s.media.generation + "|" + token

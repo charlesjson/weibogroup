@@ -107,6 +107,10 @@ func (s *Store) EnqueueInitialBackfillJob(ctx context.Context, accountID, groupI
 		return nil, err
 	}
 	payload, _ := json.Marshal(map[string]int{"pageBudget": rp})
+	now, err := s.CurrentEpoch(ctx)
+	if err != nil {
+		return nil, err
+	}
 	rec := models.HistoryJob{
 		AccountID:       accountID,
 		GroupID:         groupID,
@@ -117,26 +121,14 @@ func (s *Store) EnqueueInitialBackfillJob(ctx context.Context, accountID, groupI
 		IntervalSeconds: 6,
 		CursorMID:       &cursorMid,
 		PayloadJSON:     payload,
+		CreatedAt:       now,
+		UpdatedAt:       now,
 	}
-	res := s.gdb(ctx).Model(&models.HistoryJob{}).Clauses(clause.OnConflict{DoNothing: true}).Create(map[string]any{
-		"account_id":       rec.AccountID,
-		"group_id":         rec.GroupID,
-		"status":           rec.Status,
-		"job_kind":         rec.JobKind,
-		"request_count":    rec.RequestCount,
-		"requested_pages":  rec.RequestedPages,
-		"interval_seconds": rec.IntervalSeconds,
-		"fetched_count":    0,
-		"saved_count":      0,
-		"exhausted":        0,
-		"cursor_mid":       cursorMid,
-		"payload_json":     string(payload),
-		"error":            nil,
-		"created_at":       gorm.Expr(nowEpochExpr),
-		"started_at":       nil,
-		"finished_at":      nil,
-		"updated_at":       gorm.Expr(nowEpochExpr),
-	})
+	res := s.gdb(ctx).Select(
+		"AccountID", "GroupID", "Status", "JobKind", "RequestCount", "RequestedPages",
+		"IntervalSeconds", "FetchedCount", "SavedCount", "Exhausted", "CursorMID",
+		"PayloadJSON", "Error", "CreatedAt", "StartedAt", "FinishedAt", "UpdatedAt",
+	).Clauses(clause.OnConflict{DoNothing: true}).Create(&rec)
 	if res.Error != nil {
 		return nil, res.Error
 	}
@@ -151,26 +143,28 @@ func (s *Store) EnqueueProfileSyncJob(ctx context.Context, accountID, groupID st
 	iv := max(1, min(intervalSec, 86400))
 	delay := max(0, nextRunDelaySec)
 	payload, _ := json.Marshal(map[string]int{"intervalSeconds": iv})
-	res := s.gdb(ctx).Model(&models.HistoryJob{}).Clauses(clause.OnConflict{DoNothing: true}).Create(map[string]any{
-		"account_id":       accountID,
-		"group_id":         groupID,
-		"status":           "queued",
-		"job_kind":         "profile-sync",
-		"request_count":    0,
-		"requested_pages":  1,
-		"interval_seconds": iv,
-		"fetched_count":    0,
-		"saved_count":      0,
-		"exhausted":        0,
-		"cursor_mid":       nil,
-		"payload_json":     string(payload),
-		"next_run_at":      gorm.Expr(nowEpochExpr+" + ?", delay),
-		"error":            nil,
-		"created_at":       gorm.Expr(nowEpochExpr),
-		"started_at":       nil,
-		"finished_at":      nil,
-		"updated_at":       gorm.Expr(nowEpochExpr),
-	})
+	now, err := s.CurrentEpoch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rec := models.HistoryJob{
+		AccountID:       accountID,
+		GroupID:         groupID,
+		Status:          "queued",
+		JobKind:         "profile-sync",
+		RequestCount:    0,
+		RequestedPages:  1,
+		IntervalSeconds: iv,
+		PayloadJSON:     payload,
+		NextRunAt:       now + int64(delay),
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	res := s.gdb(ctx).Select(
+		"AccountID", "GroupID", "Status", "JobKind", "RequestCount", "RequestedPages",
+		"IntervalSeconds", "FetchedCount", "SavedCount", "Exhausted", "CursorMID",
+		"PayloadJSON", "NextRunAt", "Error", "CreatedAt", "StartedAt", "FinishedAt", "UpdatedAt",
+	).Clauses(clause.OnConflict{DoNothing: true}).Create(&rec)
 	if res.Error != nil {
 		return nil, res.Error
 	}
@@ -183,30 +177,34 @@ func (s *Store) EnqueueCatchupJob(ctx context.Context, accountID, groupID, curso
 	}
 	rc := ClampQueryMessagesCount(requestCount, 20)
 	delay := max(0, nextRunDelaySec)
+	sessID := int(sessionID)
 	for attempt := 0; attempt < 3; attempt++ {
 		if existing, err := s.GetActiveCatchupJobForSession(ctx, sessionID); err != nil || existing != nil {
 			return existing, err
 		}
-		res := s.gdb(ctx).Model(&models.HistoryJob{}).Clauses(clause.OnConflict{DoNothing: true}).Create(map[string]any{
-			"account_id":      accountID,
-			"group_id":        groupID,
-			"status":          "queued",
-			"job_kind":        "catchup",
-			"request_count":   rc,
-			"requested_pages": 0,
-			"fetched_count":   0,
-			"saved_count":     0,
-			"exhausted":       0,
-			"cursor_mid":      cursorMID,
-			"target_mid":      targetMID,
-			"session_id":      sessionID,
-			"next_run_at":     gorm.Expr(nowEpochExpr+" + ?", delay),
-			"error":           nil,
-			"created_at":      gorm.Expr(nowEpochExpr),
-			"started_at":      nil,
-			"finished_at":     nil,
-			"updated_at":      gorm.Expr(nowEpochExpr),
-		})
+		now, err := s.CurrentEpoch(ctx)
+		if err != nil {
+			return nil, err
+		}
+		rec := models.HistoryJob{
+			AccountID:      accountID,
+			GroupID:        groupID,
+			Status:         "queued",
+			JobKind:        "catchup",
+			RequestCount:   rc,
+			RequestedPages: 0,
+			CursorMID:      &cursorMID,
+			TargetMID:      &targetMID,
+			SessionID:      &sessID,
+			NextRunAt:      now + int64(delay),
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		}
+		res := s.gdb(ctx).Select(
+			"AccountID", "GroupID", "Status", "JobKind", "RequestCount", "RequestedPages",
+			"FetchedCount", "SavedCount", "Exhausted", "CursorMID", "TargetMID", "SessionID",
+			"NextRunAt", "Error", "CreatedAt", "StartedAt", "FinishedAt", "UpdatedAt",
+		).Clauses(clause.OnConflict{DoNothing: true}).Create(&rec)
 		if res.Error != nil {
 			return nil, res.Error
 		}

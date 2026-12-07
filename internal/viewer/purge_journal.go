@@ -328,7 +328,7 @@ func (s *Server) guardPendingGorm(ctx context.Context, tx *gorm.DB, owner, id, p
 		return err
 	}
 	var count int64
-	err = tx.WithContext(ctx).Table("viewer_account_purges").
+	err = tx.WithContext(ctx).Model(&models.ViewerAccountPurge{}).
 		Where("NOT settled AND operation_id::text <> ? AND ((owner_user_id = ? AND account_id = ?) OR profile_dir = ?)", except, owner, id, abs).
 		Count(&count).Error
 	if err != nil {

@@ -265,8 +265,9 @@ func (sch *aiSummaryScheduler) claimDueRun(ctx context.Context, sc aiScheduleRow
 func (sch *aiSummaryScheduler) processRunnable(ctx context.Context, sc aiScheduleRow, runID, summaryDate string, now int64) {
 	s := sch.server
 	db := s.gdb(ctx)
+	enabledScheduleIDs := db.Session(&gorm.Session{NewDB: true}).Model(&models.AISummarySchedule{}).Where("enabled = 1").Select("id")
 	res := db.Model(&models.AISummaryScheduleRun{}).
-		Where("id = ? AND status = 'pending' AND schedule_id IN (?)", runID, db.Model(&models.AISummarySchedule{}).Where("enabled = 1").Select("id")).
+		Where("id = ? AND status = 'pending' AND schedule_id IN (?)", runID, enabledScheduleIDs).
 		Updates(map[string]any{
 			"status":     "running",
 			"attempts":   gorm.Expr("attempts + 1"),

@@ -419,9 +419,13 @@ type quoteCandidate struct {
 	Quote       *ParsedQuote
 }
 
+func (s *Store) setLocalStatementTimeout(ctx context.Context, budgetMs int) error {
+	return s.gdb(ctx).Exec("SELECT set_config('statement_timeout', ?, true)", fmt.Sprintf("%dms", budgetMs)).Error
+}
+
 func (s *Store) processQuoteBatchTx(ctx context.Context, accountID, groupID string, batch []models.QuoteRepairJob, budgetMs int) error {
 	return s.withTx(ctx, func(tx *Store) error {
-		if err := tx.gdb(ctx).Exec("SELECT set_config('statement_timeout', ?, true)", fmt.Sprintf("%dms", budgetMs)).Error; err != nil {
+		if err := tx.setLocalStatementTimeout(ctx, budgetMs); err != nil {
 			return err
 		}
 		msgIDs := make([]string, len(batch))

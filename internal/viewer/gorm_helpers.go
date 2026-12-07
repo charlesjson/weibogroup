@@ -32,8 +32,56 @@ func advisoryXactLockPair(tx *gorm.DB, key string, id int64) error {
 
 func dbNowEpoch(ctx context.Context, db *gorm.DB) (int64, error) {
 	var now int64
-	err := db.WithContext(ctx).Table("(SELECT 1) AS _").Select("extract(epoch from now())::bigint").Scan(&now).Error
+	err := db.WithContext(ctx).Session(&gorm.Session{NewDB: true}).Raw("SELECT extract(epoch from now())::bigint").Scan(&now).Error
 	return now, err
+}
+
+func messageOrderExpr(colPrefix string) string {
+	t := colPrefix + "message_time"
+	id := colPrefix + "message_id"
+	return "COALESCE(" + t + ", 0), " + models.MessageIDOrderFor(id) + ", " + id
+}
+
+func messageOrderDescExpr(colPrefix string) string {
+	t := colPrefix + "message_time"
+	id := colPrefix + "message_id"
+	return "COALESCE(" + t + ", 0) DESC, " + models.MessageIDOrderFor(id) + " DESC, " + id + " DESC"
+}
+
+func groupVisibleMessagesSubq(db *gorm.DB) *gorm.DB {
+	return db.Session(&gorm.Session{NewDB: true}).
+		Model(&models.Message{}).
+		Where("messages.account_id = g.account_id AND messages.group_id = g.group_id AND messages.is_deleted = 0")
+}
+
+func groupUnreadMessagesSubq(db *gorm.DB, requirePosTime bool) *gorm.DB {
+	q := groupVisibleMessagesSubq(db)
+	if requirePosTime {
+		q = q.Where("messages.message_time >= rp.message_time")
+	}
+	return q.Where(
+		"(COALESCE(messages.message_time, 0), " + models.MessageIDOrderFor("messages.message_id") + ", messages.message_id) > (COALESCE(rp.message_time, -1), " + models.MessageIDOrderFor("rp.message_id") + ", rp.message_id)",
+	)
+}
+
+func groupUnreadSelect(db *gorm.DB) (string, []any) {
+	sql := `CASE WHEN rp.message_id IS NULL THEN COALESCE(c.message_count, 0) WHEN rp.message_time > 0 THEN (?) ELSE (?) END AS unread_count,
+		CASE WHEN rp.message_id IS NULL THEN (?) WHEN rp.message_time > 0 THEN (?) ELSE (?) END AS first_unread_message_id`
+	args := []any{
+		groupUnreadMessagesSubq(db, true).Select("COUNT(*)"),
+		groupUnreadMessagesSubq(db, false).Select("COUNT(*)"),
+		groupVisibleMessagesSubq(db).Select("messages.message_id").Order(messageOrderExpr("messages.")).Limit(1),
+		groupUnreadMessagesSubq(db, true).Select("messages.message_id").Order(messageOrderExpr("messages.")).Limit(1),
+		groupUnreadMessagesSubq(db, false).Select("messages.message_id").Order(messageOrderExpr("messages.")).Limit(1),
+	}
+	return sql, args
+}
+
+func ownerAccountExistsSubq(db *gorm.DB, owner, accountCol string) *gorm.DB {
+	return db.Session(&gorm.Session{NewDB: true}).
+		Model(&models.Account{}).
+		Select("1").
+		Where("accounts.account_id = "+accountCol+" AND accounts.owner_user_id = ?", owner)
 }
 
 func isNotFound(err error) bool {

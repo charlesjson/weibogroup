@@ -52,10 +52,14 @@ func backfillStep(gdb *gorm.DB) func(context.Context) (bool, error) {
 	const pageSize = 2000
 	return func(ctx context.Context) (bool, error) {
 		var missing []backfillKey
+		notExistsSub := gdb.Session(&gorm.Session{NewDB: true}).
+			Model(&models.AlertEvent{}).
+			Select("1").
+			Where("alert_events.account_id = m.account_id AND alert_events.group_id = m.group_id AND alert_events.message_id = m.message_id")
 		q := gdb.WithContext(ctx).Table("messages AS m").
 			Select("m.account_id, m.group_id, m.message_id").
 			Where("m.alert_eligible = 1 AND m.is_deleted = 0").
-			Where("NOT EXISTS (SELECT 1 FROM alert_events ae WHERE ae.account_id = m.account_id AND ae.group_id = m.group_id AND ae.message_id = m.message_id)").
+			Where("NOT EXISTS (?)", notExistsSub).
 			Order("m.account_id ASC, m.group_id ASC, m.message_id ASC").
 			Limit(pageSize)
 		if cursor != nil {

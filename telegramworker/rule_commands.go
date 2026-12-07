@@ -44,14 +44,23 @@ type chatRuleRow struct {
 	SenderNames []byte `gorm:"column:source_sender_names"`
 }
 
-const chatRuleSelect = "r.id, d.id AS dest_id, (SELECT count(*) FROM monitor_rule_destinations x WHERE x.rule_id = r.id) AS dest_count, r.enabled, d.enabled AS dest_enabled, r.name, r.match_type, d.template, r.keywords, r.source_accounts, r.source_groups, r.source_sender_uids, r.source_sender_names"
-
 func (s scope) chatRulesBaseQuery(ctx context.Context, tx *gorm.DB) *gorm.DB {
 	return tx.WithContext(ctx).Table("monitor_rules AS r").
 		Joins("JOIN monitor_rule_destinations AS d ON d.rule_id = r.id").
 		Joins("JOIN push_targets AS t ON t.id = d.target_id").
 		Where("r.owner_user_id = ? AND d.platform = ? AND t.channel_config_id = ? AND t.chat_id = ?",
 			s.bot.Owner, s.bot.platform(), s.bot.ID, s.chatID)
+}
+
+func (s scope) chatRulesSelect(tx *gorm.DB) *gorm.DB {
+	destCountSub := tx.Session(&gorm.Session{NewDB: true}).
+		Model(&models.MonitorRuleDestination{}).
+		Select("count(*)").
+		Where("monitor_rule_destinations.rule_id = r.id")
+	return tx.Select(
+		"r.id, d.id AS dest_id, (?) AS dest_count, r.enabled, d.enabled AS dest_enabled, r.name, r.match_type, d.template, r.keywords, r.source_accounts, r.source_groups, r.source_sender_uids, r.source_sender_names",
+		destCountSub,
+	)
 }
 
 func decodeChatRuleRow(row chatRuleRow) (chatRule, error) {
@@ -79,8 +88,7 @@ func decodeChatRuleRow(row chatRuleRow) (chatRule, error) {
 
 func (s scope) rules(ctx context.Context, tx *gorm.DB) ([]chatRule, error) {
 	var rows []chatRuleRow
-	err := s.chatRulesBaseQuery(ctx, tx).
-		Select(chatRuleSelect).
+	err := s.chatRulesSelect(s.chatRulesBaseQuery(ctx, tx)).
 		Order("r.created_at DESC, r.id DESC").
 		Scan(&rows).Error
 	if err != nil {
@@ -99,8 +107,7 @@ func (s scope) rules(ctx context.Context, tx *gorm.DB) ([]chatRule, error) {
 
 func (s scope) ruleByID(ctx context.Context, tx *gorm.DB, ruleID int) (*chatRule, error) {
 	var rows []chatRuleRow
-	err := s.chatRulesBaseQuery(ctx, tx).
-		Select(chatRuleSelect).
+	err := s.chatRulesSelect(s.chatRulesBaseQuery(ctx, tx)).
 		Where("r.id = ?", ruleID).
 		Limit(1).
 		Scan(&rows).Error

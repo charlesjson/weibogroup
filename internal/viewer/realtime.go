@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"gorm.io/gorm"
 	"weibogroup/internal/models"
 	"weibogroup/internal/realtime"
 )
@@ -290,12 +291,24 @@ func (p *realtimePeer) run(parent context.Context) {
 // Hash only the bounded live window. Count/tail/quote-revision alone misses
 // a same-MID recall or an asset repair, so duplicate-hint coalescing must also
 // compare the presentation state actually sent to the browser.
-var realtimeWindowRevision = `(select coalesce(jsonb_object_agg(recent.message_id,md5(to_jsonb(recent)::text)),'{}'::jsonb) from (
- select coalesce(m.message_time,0) message_time,m.message_id,m.content,m.message_kind,m.message_type,m.sub_type,m.media_type,m.sender_uid,m.sender_name,m.recall_status,m.is_recalled,m.is_system,m.quote,m.raw_json,u.screen_name,u.avatar_url,u.profile_url,
- (select md5(coalesce(jsonb_agg(jsonb_build_array(ma.asset_type,ma.asset_key,ma.url,ma.title,ma.raw_json) order by ma.asset_type,ma.id)::text,'[]')) from message_assets ma where ma.account_id=m.account_id and ma.group_id=m.group_id and ma.message_id=m.message_id) asset_revision
- from messages m left join users u on u.account_id=m.account_id and u.uid=m.sender_uid
- where m.account_id=g.account_id and m.group_id=g.group_id and m.is_deleted=0
- order by coalesce(m.message_time,0) desc,` + models.MessageIDOrderFor("m.message_id") + ` desc,m.message_id desc limit 21) recent)`
+func realtimeWindowRevisionSubq(db *gorm.DB) *gorm.DB {
+	assetRevSub := db.Session(&gorm.Session{NewDB: true}).
+		Model(&models.MessageAsset{}).
+		Select("md5(COALESCE(jsonb_agg(jsonb_build_array(message_assets.asset_type, message_assets.asset_key, message_assets.url, message_assets.title, message_assets.raw_json) ORDER BY message_assets.asset_type, message_assets.id)::text, '[]'))").
+		Where("message_assets.account_id = m.account_id AND message_assets.group_id = m.group_id AND message_assets.message_id = m.message_id")
+
+	recentSub := db.Session(&gorm.Session{NewDB: true}).
+		Table("messages AS m").
+		Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid").
+		Where("m.account_id = g.account_id AND m.group_id = g.group_id AND m.is_deleted = 0").
+		Select("COALESCE(m.message_time, 0) AS message_time, m.message_id, m.content, m.message_kind, m.message_type, m.sub_type, m.media_type, m.sender_uid, m.sender_name, m.recall_status, m.is_recalled, m.is_system, m.quote, m.raw_json, u.screen_name, u.avatar_url, u.profile_url, (?) AS asset_revision", assetRevSub).
+		Order(messageOrderDescExpr("m.")).
+		Limit(21)
+
+	return db.Session(&gorm.Session{NewDB: true}).
+		Table("(?) AS recent", recentSub).
+		Select("COALESCE(jsonb_object_agg(recent.message_id, md5(to_jsonb(recent)::text)), '{}'::jsonb)")
+}
 
 func (p *realtimePeer) refresh(parent context.Context, initial bool, hints []realtime.Event) error {
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
@@ -322,11 +335,15 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hints []rea
 	var windowExpr string
 	var selectArgs []any
 	if p.live && p.account != "" && p.group != "" {
-		windowExpr = `CASE WHEN g.account_id = ? AND g.group_id = ? THEN ` + realtimeWindowRevision + ` ELSE '{}'::jsonb END AS window_revision`
-		selectArgs = []any{p.account, p.group}
+		windowExpr = "CASE WHEN g.account_id = ? AND g.group_id = ? THEN (?) ELSE '{}'::jsonb END AS window_revision"
+		selectArgs = []any{p.account, p.group, realtimeWindowRevisionSubq(db)}
 	} else {
 		windowExpr = `'{}'::jsonb AS window_revision`
 	}
+	selectArgs = append(selectArgs,
+		groupVisibleMessagesSubq(db).Select("MAX(messages.message_time)"),
+		groupVisibleMessagesSubq(db).Select("messages.message_id").Order(messageOrderDescExpr("messages.")).Limit(1),
+	)
 	var rows []groupRow
 	err = db.Table("groups AS g").
 		Joins("JOIN accounts AS a ON a.account_id = g.account_id").
@@ -334,8 +351,8 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hints []rea
 		Joins("LEFT JOIN group_message_counts AS c ON c.account_id = g.account_id AND c.group_id = g.group_id").
 		Where("a.owner_user_id = ?", p.owner).
 		Select(`g.account_id, g.group_id, g.quote_revision, COALESCE(c.message_count, 0) AS message_count, rp.message_id AS read_message_id, `+windowExpr+`,
-			(SELECT MAX(m.message_time) FROM messages m WHERE m.account_id = g.account_id AND m.group_id = g.group_id AND m.is_deleted = 0) AS last_message_time,
-			(SELECT m.message_id FROM messages m WHERE m.account_id = g.account_id AND m.group_id = g.group_id AND m.is_deleted = 0 ORDER BY COALESCE(m.message_time, 0) DESC, `+models.MessageIDOrderFor("m.message_id")+` DESC, m.message_id DESC LIMIT 1) AS newest_message_id`, selectArgs...).
+			(?) AS last_message_time,
+			(?) AS newest_message_id`, selectArgs...).
 		Order("g.account_id, g.group_id").
 		Scan(&rows).Error
 	if err != nil {

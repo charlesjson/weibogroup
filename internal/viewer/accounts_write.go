@@ -67,8 +67,6 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 			ArchivedAt        *int64  `gorm:"column:archived_at"`
 			DisplayOrder      *int    `gorm:"column:display_order"`
 			SessionStatus     string  `gorm:"column:session_status"`
-			GroupCount        int64   `gorm:"column:group_count"`
-			MessageCount      int64   `gorm:"column:message_count"`
 		}
 		q := db.Table("accounts AS a").
 			Joins("LEFT JOIN viewer_account_instances AS i ON i.account_id = a.account_id").
@@ -82,13 +80,47 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 		var scanned []managedListRow
 		err := q.Select(`CASE WHEN a.archived_at IS NOT NULL THEN i.instance_id END AS purge_confirmation,
 			a.account_id, a.config_id, a.label, a.profile_dir, a.uid, a.screen_name, a.avatar_url,
-			a.enabled <> 0 AS enabled, a.archived_at, a.display_order, a.session_status,
-			(SELECT COUNT(*) FROM groups g WHERE g.account_id = a.account_id) AS group_count,
-			COALESCE((SELECT SUM(c.message_count) FROM group_message_counts c WHERE c.account_id = a.account_id), 0) AS message_count`).
+			a.enabled <> 0 AS enabled, a.archived_at, a.display_order, a.session_status`).
 			Order("a.display_order NULLS LAST, a.account_id").
 			Scan(&scanned).Error
 		if err != nil {
 			return nil, err
+		}
+		groupCountMap := make(map[string]int64, len(scanned))
+		msgCountMap := make(map[string]int64, len(scanned))
+		if len(scanned) > 0 {
+			accountIDs := make([]string, len(scanned))
+			for i, a := range scanned {
+				accountIDs[i] = a.AccountID
+			}
+			var groupCounts []struct {
+				AccountID string `gorm:"column:account_id"`
+				Total     int64  `gorm:"column:total"`
+			}
+			if err := db.Model(&models.Group{}).
+				Select("account_id, COUNT(*) AS total").
+				Where("account_id IN ?", accountIDs).
+				Group("account_id").
+				Scan(&groupCounts).Error; err != nil {
+				return nil, err
+			}
+			for _, gc := range groupCounts {
+				groupCountMap[gc.AccountID] = gc.Total
+			}
+			var msgCounts []struct {
+				AccountID string `gorm:"column:account_id"`
+				Total     int64  `gorm:"column:total"`
+			}
+			if err := db.Table("group_message_counts").
+				Select("account_id, COALESCE(SUM(message_count), 0) AS total").
+				Where("account_id IN ?", accountIDs).
+				Group("account_id").
+				Scan(&msgCounts).Error; err != nil {
+				return nil, err
+			}
+			for _, mc := range msgCounts {
+				msgCountMap[mc.AccountID] = mc.Total
+			}
 		}
 		rows := make([]object, 0, len(scanned))
 		for _, a := range scanned {
@@ -104,8 +136,8 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 				"archivedAt":    a.ArchivedAt,
 				"displayOrder":  a.DisplayOrder,
 				"sessionStatus": a.SessionStatus,
-				"groupCount":    a.GroupCount,
-				"messageCount":  a.MessageCount,
+				"groupCount":    groupCountMap[a.AccountID],
+				"messageCount":  msgCountMap[a.AccountID],
 			}
 			if a.PurgeConfirmation != nil {
 				item["purgeConfirmation"] = *a.PurgeConfirmation
@@ -374,7 +406,7 @@ func (s *Server) checkProfileGorm(ctx context.Context, tx *gorm.DB, value, id, o
 		return "", err
 	}
 	var staged int64
-	if err := tx.WithContext(ctx).Table("viewer_account_purges").
+	if err := tx.WithContext(ctx).Model(&models.ViewerAccountPurge{}).
 		Where("NOT settled AND stamp > 0 AND profile_dir || '.deleting-' || stamp::text || '-' || operation_id::text = ?", path).
 		Count(&staged).Error; err != nil {
 		return "", err

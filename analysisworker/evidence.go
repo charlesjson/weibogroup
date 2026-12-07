@@ -34,7 +34,7 @@ func orderBy(desc bool) string {
 }
 
 func ownedMessageScope(db *gorm.DB, owner, account, group string, lo, hi *int64) *gorm.DB {
-	ownerSub := db.Model(&models.Account{}).
+	ownerSub := db.Session(&gorm.Session{NewDB: true}).Model(&models.Account{}).
 		Select("1").
 		Where("accounts.account_id = m.account_id AND accounts.owner_user_id = ?", owner)
 	q := db.Table("messages AS m").
@@ -154,7 +154,7 @@ func (a *analysis) load(ctx context.Context) ([]record, error) {
 	if a.count == 0 && j.kind == "summary" {
 		return nil, &failure{"NO_MESSAGES", "The selected time range contains no messages"}
 	}
-	innerGaps := gdb.Table("crawl_sessions AS s").
+	innerGaps := gdb.Session(&gorm.Session{NewDB: true}).Table("crawl_sessions AS s").
 		Select("row_number() OVER (ORDER BY s.id) AS rn, s.gap_filled_at").
 		Joins("JOIN accounts AS a ON a.account_id = s.account_id").
 		Where("s.account_id = ? AND s.group_id = ? AND a.owner_user_id = ?", j.account, j.group, j.owner)
@@ -183,7 +183,7 @@ func (a *analysis) load(ctx context.Context) ([]record, error) {
 	if j.unread {
 		// The viewer froze membership at admission. Later reads, backfills and
 		// arrivals cannot change the evidence; deleted rows remain invisible.
-		snapshotIDs := gdb.Table("ai_analysis_jobs").
+		snapshotIDs := gdb.Session(&gorm.Session{NewDB: true}).Model(&models.AIAnalysisJob{}).
 			Select("jsonb_array_elements_text(unread_snapshot->'ids')").
 			Where("id = ?", j.id)
 		rows, err = readRecordsGorm(ownedMessageQuery(gdb.WithContext(ctx), j.owner, j.account, j.group, nil, nil).

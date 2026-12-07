@@ -112,20 +112,10 @@ func (s *Server) queueStatus(r *request) (any, error) {
 		LastRealtimeAt   *int64  `gorm:"column:last_realtime_at"`
 		LastPollOKAt     *int64  `gorm:"column:last_poll_ok_at"`
 		RequestsLastMin  int     `gorm:"column:requests_last_min"`
-		QueueDepth       int64   `gorm:"column:queue_depth"`
-		OldestDueAt      *int64  `gorm:"column:oldest_due_at"`
-		FailedJobs24h    int64   `gorm:"column:failed_jobs_24h"`
-		PendingCommands  int64   `gorm:"column:pending_commands"`
 	}
 	q := db.Table("accounts AS a").
 		Joins("LEFT JOIN worker_heartbeats AS h ON h.worker_key = COALESCE(NULLIF(a.config_id, ''), a.account_id)").
 		Joins("LEFT JOIN account_leases AS l ON l.account_id = COALESCE(NULLIF(a.config_id, ''), a.account_id)").
-		Joins(`CROSS JOIN LATERAL (
-			SELECT COUNT(*) FILTER (WHERE status IN ('queued', 'running', 'paused', 'canceling')) AS depth,
-				MIN(next_run_at) FILTER (WHERE status IN ('queued', 'running', 'canceling')) AS oldest,
-				COUNT(*) FILTER (WHERE status = 'failed' AND COALESCE(finished_at, updated_at, 0) >= ? - 86400) AS failed
-			FROM history_jobs WHERE account_id = a.account_id
-		) AS j`, now).
 		Where("a.owner_user_id = ? AND a.archived_at IS NULL", r.owner)
 	if external && account != "" {
 		q = q.Where("a.account_id = ?", account)
@@ -137,9 +127,7 @@ func (s *Server) queueStatus(r *request) (any, error) {
 		COALESCE(l.expires_at > ?, false) AS worker_lease_active,
 		CASE WHEN l.expires_at > ? THEN l.owner END AS lease_owner,
 		l.expires_at, h.last_beat_at, h.last_realtime_at, h.last_poll_ok_at,
-		COALESCE(h.requests_last_min, 0) AS requests_last_min,
-		j.depth AS queue_depth, j.oldest AS oldest_due_at, j.failed AS failed_jobs_24h,
-		(SELECT COUNT(*) FROM crawl_commands c WHERE c.account_id = a.account_id AND c.status = 'pending' AND c.expires_at > ?) AS pending_commands`, now, now, now, now).
+		COALESCE(h.requests_last_min, 0) AS requests_last_min`, now, now, now).
 		Order("a.account_id")
 	if external {
 		q = q.Limit(limit + 1).Offset(offset)
@@ -148,8 +136,51 @@ func (s *Server) queueStatus(r *request) (any, error) {
 	if err := q.Scan(&scanned).Error; err != nil {
 		return nil, err
 	}
+	type jobStatsRow struct {
+		AccountID     string `gorm:"column:account_id"`
+		QueueDepth    int64  `gorm:"column:queue_depth"`
+		OldestDueAt   *int64 `gorm:"column:oldest_due_at"`
+		FailedJobs24h int64  `gorm:"column:failed_jobs_24h"`
+	}
+	jobStatsMap := make(map[string]jobStatsRow, len(scanned))
+	pendingCmdMap := make(map[string]int64, len(scanned))
+	if len(scanned) > 0 {
+		accountIDs := make([]string, len(scanned))
+		for i, a := range scanned {
+			accountIDs[i] = a.AccountID
+		}
+		var jobStats []jobStatsRow
+		if err := db.Model(&models.HistoryJob{}).
+			Select(`account_id,
+				COUNT(*) FILTER (WHERE status IN ('queued', 'running', 'paused', 'canceling')) AS queue_depth,
+				MIN(next_run_at) FILTER (WHERE status IN ('queued', 'running', 'canceling')) AS oldest_due_at,
+				COUNT(*) FILTER (WHERE status = 'failed' AND COALESCE(finished_at, updated_at, 0) >= ? - 86400) AS failed_jobs_24h`, now).
+			Where("account_id IN ?", accountIDs).
+			Group("account_id").
+			Scan(&jobStats).Error; err != nil {
+			return nil, err
+		}
+		for _, js := range jobStats {
+			jobStatsMap[js.AccountID] = js
+		}
+		var cmdCounts []struct {
+			AccountID string `gorm:"column:account_id"`
+			Pending   int64  `gorm:"column:pending"`
+		}
+		if err := db.Model(&models.CrawlCommand{}).
+			Select("account_id, COUNT(*) AS pending").
+			Where("account_id IN ? AND status = 'pending' AND expires_at > ?", accountIDs, now).
+			Group("account_id").
+			Scan(&cmdCounts).Error; err != nil {
+			return nil, err
+		}
+		for _, cc := range cmdCounts {
+			pendingCmdMap[cc.AccountID] = cc.Pending
+		}
+	}
 	rows := make([]object, 0, len(scanned))
 	for _, a := range scanned {
+		js := jobStatsMap[a.AccountID]
 		item := object{
 			"accountId":         a.AccountID,
 			"label":             a.Label,
@@ -167,10 +198,10 @@ func (s *Server) queueStatus(r *request) (any, error) {
 			"lastRealtimeAt":    a.LastRealtimeAt,
 			"lastPollOkAt":      a.LastPollOKAt,
 			"requestsLastMin":   a.RequestsLastMin,
-			"queueDepth":        a.QueueDepth,
-			"oldestDueAt":       a.OldestDueAt,
-			"failedJobs24h":     a.FailedJobs24h,
-			"pendingCommands":   a.PendingCommands,
+			"queueDepth":        js.QueueDepth,
+			"oldestDueAt":       js.OldestDueAt,
+			"failedJobs24h":     js.FailedJobs24h,
+			"pendingCommands":   pendingCmdMap[a.AccountID],
 		}
 		if external {
 			delete(item, "workerKey")

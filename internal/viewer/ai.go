@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -238,11 +239,14 @@ func (s *Server) aiContext(r *request) (any, error) {
 		return nil, err
 	}
 
-	var openGapCount int
-	if err := db.Table("(SELECT s.gap_filled_at, row_number() OVER (PARTITION BY s.account_id, s.group_id ORDER BY s.id ASC) AS rn FROM crawl_sessions s JOIN accounts a ON a.account_id = s.account_id WHERE s.account_id = ? AND s.group_id = ? AND a.owner_user_id = ? AND s.session_newest <> '0' AND s.session_oldest <> '0') AS t", accountID, groupID, r.owner).
+	sub := db.Session(&gorm.Session{NewDB: true}).Model(&models.CrawlSession{}).
+		Select("crawl_sessions.gap_filled_at, row_number() OVER (PARTITION BY crawl_sessions.account_id, crawl_sessions.group_id ORDER BY crawl_sessions.id ASC) AS rn").
+		Joins("JOIN accounts AS a ON a.account_id = crawl_sessions.account_id").
+		Where("crawl_sessions.account_id = ? AND crawl_sessions.group_id = ? AND a.owner_user_id = ? AND crawl_sessions.session_newest <> '0' AND crawl_sessions.session_oldest <> '0'", accountID, groupID, r.owner)
+	var openGapCount int64
+	if err := db.Table("(?) AS t", sub).
 		Where("rn > 1 AND gap_filled_at IS NULL").
-		Select("COUNT(*)::int").
-		Scan(&openGapCount).Error; err != nil {
+		Count(&openGapCount).Error; err != nil {
 		return nil, err
 	}
 
@@ -1117,43 +1121,108 @@ func (s *Server) createUnreadSummary(r *request) (any, error) {
 	headLimit := (historicalSummaryMessageLimit + 1) / 2
 	tailLimit := historicalSummaryMessageLimit / 2
 
-	orderExpr := "coalesce(m.message_time,0), " + models.MessageIDOrder + ", m.message_id"
-	unreadWhere := `m.account_id = g.account_id and m.group_id = g.group_id and m.is_deleted = 0
-		and (coalesce(m.message_time,0), ` + models.MessageIDOrder + `, m.message_id) >
-		(coalesce(rp.message_time,-1), ` + models.MessageIDOrderFor("rp.message_id") + `, rp.message_id)`
-
 	db := s.gdb(r.Context())
-	var sample struct {
-		IDs      []byte        `gorm:"column:ids"`
-		Total    int           `gorm:"column:total"`
-		Earliest sql.NullInt64 `gorm:"column:earliest"`
-		Latest   sql.NullInt64 `gorm:"column:latest"`
+	type unreadRow struct {
+		MessageID   string `gorm:"column:message_id"`
+		MessageTime *int64 `gorm:"column:message_time"`
 	}
-	err := db.Table("groups AS g").
-		Joins("JOIN accounts AS a ON a.account_id = g.account_id").
-		Joins("LEFT JOIN group_read_positions AS rp ON rp.account_id = g.account_id AND rp.group_id = g.group_id AND rp.owner_user_id = a.owner_user_id").
-		Joins(`CROSS JOIN LATERAL (
-			SELECT COALESCE(jsonb_agg(message_id ORDER BY position), '[]'::jsonb) AS ids,
-				COALESCE(MAX(total), 0)::int AS total, MIN(message_time) AS earliest, MAX(message_time) AS latest
-			FROM (
-				SELECT m.message_id, m.message_time, ROW_NUMBER() OVER (ORDER BY `+orderExpr+`) AS position,
-					COUNT(*) OVER () AS total FROM messages m WHERE `+unreadWhere+`
-			) ranked
-			WHERE position <= ? OR position > total - ?
-		) sample`, headLimit, tailLimit).
-		Where("a.owner_user_id = ? AND g.account_id = ? AND g.group_id = ?", r.owner, accountID, groupID).
-		Select("sample.ids, sample.total, sample.earliest, sample.latest").
-		Take(&sample).Error
-	if isNotFound(err) {
-		return nil, apiError{404, "GROUP_NOT_FOUND", "Group not found"}
-	}
+	var ids []string
+	var total int
+	var earliest, latest sql.NullInt64
+	var groupMissing bool
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var meta struct {
+			ReadMessageID   *string `gorm:"column:read_message_id"`
+			ReadMessageTime *int64  `gorm:"column:read_message_time"`
+		}
+		err := tx.Table("groups AS g").
+			Joins("JOIN accounts AS a ON a.account_id = g.account_id").
+			Joins("LEFT JOIN group_read_positions AS rp ON rp.account_id = g.account_id AND rp.group_id = g.group_id AND rp.owner_user_id = a.owner_user_id").
+			Where("a.owner_user_id = ? AND g.account_id = ? AND g.group_id = ?", r.owner, accountID, groupID).
+			Select("rp.message_id AS read_message_id, rp.message_time AS read_message_time").
+			Take(&meta).Error
+		if isNotFound(err) {
+			groupMissing = true
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		baseUnread := func() *gorm.DB {
+			q := tx.Session(&gorm.Session{NewDB: true}).Model(&models.Message{}).
+				Where("account_id = ? AND group_id = ? AND is_deleted = 0", accountID, groupID)
+			if meta.ReadMessageID != nil {
+				rpTime := int64(0)
+				if meta.ReadMessageTime != nil {
+					rpTime = *meta.ReadMessageTime
+				}
+				rpID := *meta.ReadMessageID
+				idExpr := models.MessageIDOrderFor("message_id")
+				q = q.Where("COALESCE(message_time, 0) >= ? AND (COALESCE(message_time, 0), "+idExpr+", message_id) > (?, ?, ?)",
+					rpTime, rpTime, models.MessageIDOrderKey(rpID), rpID)
+			}
+			return q
+		}
+		ascOrder := "COALESCE(message_time, 0) ASC, " + models.MessageIDOrderFor("message_id") + " ASC, message_id ASC"
+		descOrder := "COALESCE(message_time, 0) DESC, " + models.MessageIDOrderFor("message_id") + " DESC, message_id DESC"
+
+		var head []unreadRow
+		if err := baseUnread().Select("message_id, message_time").Order(ascOrder).Limit(historicalSummaryMessageLimit + 1).Find(&head).Error; err != nil {
+			return err
+		}
+		recordSampleTime := func(mt *int64) {
+			if mt == nil {
+				return
+			}
+			if !earliest.Valid || *mt < earliest.Int64 {
+				earliest = sql.NullInt64{Int64: *mt, Valid: true}
+			}
+			if !latest.Valid || *mt > latest.Int64 {
+				latest = sql.NullInt64{Int64: *mt, Valid: true}
+			}
+		}
+		if len(head) <= historicalSummaryMessageLimit {
+			total = len(head)
+			ids = make([]string, len(head))
+			for i, row := range head {
+				ids[i] = row.MessageID
+				recordSampleTime(row.MessageTime)
+			}
+			return nil
+		}
+		var totalCount int64
+		if err := baseUnread().Count(&totalCount).Error; err != nil {
+			return err
+		}
+		total = int(totalCount)
+		head = head[:headLimit]
+		var tail []unreadRow
+		if tailLimit > 0 {
+			if err := baseUnread().Select("message_id, message_time").Order(descOrder).Limit(tailLimit).Find(&tail).Error; err != nil {
+				return err
+			}
+			slices.Reverse(tail)
+		}
+		ids = make([]string, 0, len(head)+len(tail))
+		for _, row := range head {
+			ids = append(ids, row.MessageID)
+			recordSampleTime(row.MessageTime)
+		}
+		for _, row := range tail {
+			ids = append(ids, row.MessageID)
+			recordSampleTime(row.MessageTime)
+		}
+		return nil
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
-	if sample.Total == 0 {
+	if groupMissing {
+		return nil, apiError{404, "GROUP_NOT_FOUND", "Group not found"}
+	}
+	if total == 0 {
 		return nil, apiError{409, "NO_UNREAD_MESSAGES", "This group has no unread messages"}
 	}
-	idsJSON, total, earliest, latest := sample.IDs, sample.Total, sample.Earliest, sample.Latest
 
 	llmCfg, err := s.resolveEffectiveLLM(r.Context())
 	if err != nil {
@@ -1193,8 +1262,6 @@ func (s *Server) createUnreadSummary(r *request) (any, error) {
 	fromDate, _ := localScheduleClock(firstEpoch, s.location)
 	toDate, _ := localScheduleClock(lastEpoch, s.location)
 
-	var ids []string
-	_ = json.Unmarshal(idsJSON, &ids)
 	snapshotJSON, err := json.Marshal(struct {
 		IDs   []string `json:"ids"`
 		Total int      `json:"total"`

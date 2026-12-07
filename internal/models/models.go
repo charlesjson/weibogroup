@@ -8,9 +8,8 @@ func NowEpochExpr() any {
 }
 
 type NotificationChannel struct {
-	ID              int    `gorm:"column:id;primaryKey"`
-	Platform        string `gorm:"column:platform"`
-	ChannelConfigID int    `gorm:"column:channel_config_id"`
+	Platform        string `gorm:"column:platform;primaryKey"`
+	ChannelConfigID int    `gorm:"column:channel_config_id;primaryKey"`
 	OwnerUserID     string `gorm:"column:owner_user_id"`
 	Enabled         int    `gorm:"column:enabled"`
 	Locale          string `gorm:"column:locale"`
@@ -366,7 +365,12 @@ type UserProfile struct {
 	UID            string  `gorm:"column:uid;primaryKey"`
 	ScreenName     *string `gorm:"column:screen_name"`
 	Gender         *string `gorm:"column:gender"`
+	Birthday       *string `gorm:"column:birthday"`
 	Location       *string `gorm:"column:location"`
+	Education      *string `gorm:"column:education"`
+	WorkExperience *string `gorm:"column:work_experience"`
+	SunshineCredit *int    `gorm:"column:sunshine_credit"`
+	RegisteredAt   *string `gorm:"column:registered_at"`
 	Description    *string `gorm:"column:description"`
 	ProfileURL     *string `gorm:"column:profile_url"`
 	AvatarURL      *string `gorm:"column:avatar_url"`
@@ -374,7 +378,10 @@ type UserProfile struct {
 	StatusesCount  *int    `gorm:"column:statuses_count"`
 	FriendsCount   *int    `gorm:"column:friends_count"`
 	FollowersCount *int    `gorm:"column:followers_count"`
+	WeiboLevel     *int    `gorm:"column:weibo_level"`
+	MemberLevel    *int    `gorm:"column:member_level"`
 	Verified       int     `gorm:"column:verified;default:0"`
+	VerifiedType   *int    `gorm:"column:verified_type"`
 	VerifiedReason *string `gorm:"column:verified_reason"`
 	RawJSON        []byte  `gorm:"column:raw_json;type:jsonb"`
 	ScrapedAt      int64   `gorm:"column:scraped_at"`

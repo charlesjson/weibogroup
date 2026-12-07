@@ -570,36 +570,35 @@ func (idx *Indexer) completeBatch(ctx context.Context, claimed []claimedEmbeddin
 	if len(claimed) == 0 {
 		return 0, nil
 	}
-	placeholders := make([]string, len(claimed))
-	args := make([]any, 0, len(claimed)*5+2)
-	for i, c := range claimed {
-		placeholders[i] = "(?::text, ?::text, ?::text, ?::bigint, ?::vector)"
-		args = append(args, c.AccountID, c.GroupID, c.MessageID, c.SourceRevision, VectorLiteral(vectors[i]))
+	completed := 0
+	err := idx.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		stmt := tx.Session(&gorm.Session{PrepareStmt: true})
+		for i, c := range claimed {
+			res := stmt.Model(&models.MessageEmbedding{}).
+				Where("account_id = ? AND group_id = ? AND message_id = ? AND source_revision = ? AND claim_owner = ? AND model = ? AND status = ?",
+					c.AccountID, c.GroupID, c.MessageID, c.SourceRevision, idx.owner, idx.cfg.Model, "processing").
+				Updates(map[string]any{
+					"embedding":     gorm.Expr("?::vector", VectorLiteral(vectors[i])),
+					"status":        "ready",
+					"attempt_count": 0,
+					"claimed_at":    nil,
+					"claim_owner":   nil,
+					"last_error":    nil,
+					"next_retry_at": 0,
+					"embedded_at":   models.NowEpochExpr(),
+					"updated_at":    models.NowEpochExpr(),
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			completed += int(res.RowsAffected)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
-	args = append(args, idx.owner, idx.cfg.Model)
-	query := `UPDATE message_embeddings AS me
-		SET embedding = v.vec,
-			status = 'ready',
-			attempt_count = 0,
-			claimed_at = NULL,
-			claim_owner = NULL,
-			last_error = NULL,
-			next_retry_at = 0,
-			embedded_at = extract(epoch from now())::int,
-			updated_at = extract(epoch from now())::int
-		FROM (VALUES ` + strings.Join(placeholders, ", ") + `) AS v(account_id, group_id, message_id, source_revision, vec)
-		WHERE me.account_id = v.account_id
-			AND me.group_id = v.group_id
-			AND me.message_id = v.message_id
-			AND me.source_revision = v.source_revision
-			AND me.claim_owner = ?
-			AND me.model = ?
-			AND me.status = 'processing'`
-	res := idx.db.WithContext(ctx).Exec(query, args...)
-	if res.Error != nil {
-		return 0, res.Error
-	}
-	return int(res.RowsAffected), nil
+	return completed, nil
 }
 
 func (idx *Indexer) failBatch(ctx context.Context, claimed []claimedEmbedding, errMsg string) error {
@@ -607,32 +606,27 @@ func (idx *Indexer) failBatch(ctx context.Context, claimed []claimedEmbedding, e
 		return nil
 	}
 	msg := clipUTF16(errMsg, 500)
-	placeholders := make([]string, len(claimed))
-	args := make([]any, 0, len(claimed)*6+3)
-	args = append(args, msg)
-	for i, c := range claimed {
-		nextAttempt := c.AttemptCount + 1
-		delay := RetryDelay(nextAttempt)
-		placeholders[i] = "(?::text, ?::text, ?::text, ?::bigint, ?::int, ?::int)"
-		args = append(args, c.AccountID, c.GroupID, c.MessageID, c.SourceRevision, nextAttempt, delay)
-	}
-	args = append(args, idx.owner, idx.cfg.Model)
-	query := `UPDATE message_embeddings AS me
-		SET embedding = NULL,
-			status = 'failed',
-			attempt_count = v.attempt_count,
-			claimed_at = NULL,
-			claim_owner = NULL,
-			last_error = ?,
-			next_retry_at = extract(epoch from now())::int + v.delay,
-			updated_at = extract(epoch from now())::int
-		FROM (VALUES ` + strings.Join(placeholders, ", ") + `) AS v(account_id, group_id, message_id, source_revision, attempt_count, delay)
-		WHERE me.account_id = v.account_id
-			AND me.group_id = v.group_id
-			AND me.message_id = v.message_id
-			AND me.source_revision = v.source_revision
-			AND me.claim_owner = ?
-			AND me.model = ?
-			AND me.status = 'processing'`
-	return idx.db.WithContext(ctx).Exec(query, args...).Error
+	return idx.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		stmt := tx.Session(&gorm.Session{PrepareStmt: true})
+		for _, c := range claimed {
+			nextAttempt := c.AttemptCount + 1
+			delay := RetryDelay(nextAttempt)
+			if err := stmt.Model(&models.MessageEmbedding{}).
+				Where("account_id = ? AND group_id = ? AND message_id = ? AND source_revision = ? AND claim_owner = ? AND model = ? AND status = ?",
+					c.AccountID, c.GroupID, c.MessageID, c.SourceRevision, idx.owner, idx.cfg.Model, "processing").
+				Updates(map[string]any{
+					"embedding":     nil,
+					"status":        "failed",
+					"attempt_count": nextAttempt,
+					"claimed_at":    nil,
+					"claim_owner":   nil,
+					"last_error":    msg,
+					"next_retry_at": gorm.Expr("extract(epoch from now())::int + ?", delay),
+					"updated_at":    models.NowEpochExpr(),
+				}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

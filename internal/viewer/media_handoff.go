@@ -20,7 +20,42 @@ import (
 	"weibogroup/internal/workerconfig"
 )
 
-const mediaGenerationLock = `hashtextextended(current_database()||':'||current_schema()||':viewer-media-generation',739032)`
+const (
+	mediaGenerationLock  = `hashtextextended(current_database()||':'||current_schema()||':viewer-media-generation',739032)`
+	mediaInitializerLock = `hashtextextended(current_database()||':'||current_schema()||':viewer-media-initializer',739033)`
+)
+
+func pgCurrentScope(ctx context.Context, db *gorm.DB) (string, error) {
+	var scope string
+	err := db.WithContext(ctx).Table("(SELECT 1) AS _").Select("current_database()||':'||current_schema()").Scan(&scope).Error
+	return scope, err
+}
+
+func pgCurrentXactID(tx *gorm.DB) (string, error) {
+	var xid string
+	err := tx.Table("(SELECT 1) AS _").Select("pg_current_xact_id()::text").Scan(&xid).Error
+	return xid, err
+}
+
+func pgAdvisoryLock(ctx context.Context, db *gorm.DB, keyExpr string, shared bool) (bool, error) {
+	fn := "pg_try_advisory_lock"
+	if shared {
+		fn = "pg_try_advisory_lock_shared"
+	}
+	var acquired bool
+	err := db.WithContext(ctx).Table("(SELECT 1) AS _").Select(fn + "(" + keyExpr + ")").Scan(&acquired).Error
+	return acquired, err
+}
+
+func pgAdvisoryLockSharedWait(ctx context.Context, db *gorm.DB, keyExpr string) error {
+	var ignored sql.NullString
+	return db.WithContext(ctx).Table("(SELECT 1) AS _").Select("pg_advisory_lock_shared(" + keyExpr + ")").Scan(&ignored).Error
+}
+
+func pgAdvisoryUnlock(ctx context.Context, db *gorm.DB, keyExpr string) error {
+	var ignored sql.NullString
+	return db.WithContext(ctx).Table("(SELECT 1) AS _").Select("pg_advisory_unlock(" + keyExpr + ")").Scan(&ignored).Error
+}
 
 func openLeaseGorm(conn gorm.ConnPool) (*gorm.DB, error) {
 	return gorm.Open(postgres.New(postgres.Config{
@@ -34,8 +69,7 @@ func openLeaseGorm(conn gorm.ConnPool) (*gorm.DB, error) {
 }
 
 func mediaScope(ctx context.Context, orm *gorm.DB) (string, error) {
-	var scope string
-	err := orm.WithContext(ctx).Table("(SELECT 1) AS _").Select("current_database()||':'||current_schema()").Scan(&scope).Error
+	scope, err := pgCurrentScope(ctx, orm)
 	return "proxy_cache_generation:" + digest(scope), err
 }
 
@@ -124,7 +158,7 @@ func (m *mediaProxy) joinGeneration(cfg workerconfig.Application) error {
 	// exclusive generation lease and is rejected once the initializer clears.
 	for {
 		var initializing bool
-		if err = leaseOrm.WithContext(ctx).Table("(SELECT 1) AS _").Select("pg_try_advisory_lock(hashtextextended(current_database()||':'||current_schema()||':viewer-media-initializer',739033))").Scan(&initializing).Error; err != nil {
+		if initializing, err = pgAdvisoryLock(ctx, leaseOrm, mediaInitializerLock, false); err != nil {
 			return err
 		}
 		if initializing {
@@ -139,15 +173,14 @@ func (m *mediaProxy) joinGeneration(cfg workerconfig.Application) error {
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		var ignored sql.NullString
-		_ = leaseOrm.WithContext(cleanup).Table("(SELECT 1) AS _").Select("pg_advisory_unlock(hashtextextended(current_database()||':'||current_schema()||':viewer-media-initializer',739033))").Scan(&ignored).Error
+		_ = pgAdvisoryUnlock(cleanup, leaseOrm, mediaInitializerLock)
 	}()
 	var first, shared bool
-	if err = leaseOrm.WithContext(ctx).Table("(SELECT 1) AS _").Select("pg_try_advisory_lock(" + mediaGenerationLock + ")").Scan(&first).Error; err != nil {
+	if first, err = pgAdvisoryLock(ctx, leaseOrm, mediaGenerationLock, false); err != nil {
 		return err
 	}
 	if !first {
-		if err = leaseOrm.WithContext(ctx).Table("(SELECT 1) AS _").Select("pg_try_advisory_lock_shared(" + mediaGenerationLock + ")").Scan(&shared).Error; err != nil || !shared {
+		if shared, err = pgAdvisoryLock(ctx, leaseOrm, mediaGenerationLock, true); err != nil || !shared {
 			return errors.New("media handoff is in progress")
 		}
 	}
@@ -173,11 +206,10 @@ func (m *mediaProxy) joinGeneration(cfg workerconfig.Application) error {
 		return errors.New("media generation cannot be opened")
 	}
 	if first {
-		var ignored sql.NullString
-		if err = leaseOrm.WithContext(ctx).Table("(SELECT 1) AS _").Select("pg_advisory_lock_shared(" + mediaGenerationLock + ")").Scan(&ignored).Error; err != nil {
+		if err = pgAdvisoryLockSharedWait(ctx, leaseOrm, mediaGenerationLock); err != nil {
 			return err
 		}
-		if err = leaseOrm.WithContext(ctx).Table("(SELECT 1) AS _").Select("pg_advisory_unlock(" + mediaGenerationLock + ")").Scan(&ignored).Error; err != nil {
+		if err = pgAdvisoryUnlock(ctx, leaseOrm, mediaGenerationLock); err != nil {
 			return err
 		}
 	}
@@ -243,7 +275,7 @@ func CheckMediaHandoff(ctx context.Context, cfg workerconfig.Application, checkO
 		return err
 	}
 	var acquired bool
-	if err = leaseOrm.WithContext(control).Table("(SELECT 1) AS _").Select("pg_try_advisory_lock(" + mediaGenerationLock + ")").Scan(&acquired).Error; err != nil || !acquired {
+	if acquired, err = pgAdvisoryLock(control, leaseOrm, mediaGenerationLock, false); err != nil || !acquired {
 		return errors.New("media writers are still active; legacy refresh must remain closed")
 	}
 	stopWireControl()
@@ -398,7 +430,7 @@ func (s *Server) SetLegacyMediaGuard(cfg workerconfig.Application) error {
 	}
 	m.leaseOrm = leaseOrm
 	var acquired bool
-	if err = leaseOrm.WithContext(ctx).Table("(SELECT 1) AS _").Select("pg_try_advisory_lock(" + mediaGenerationLock + ")").Scan(&acquired).Error; err != nil || !acquired {
+	if acquired, err = pgAdvisoryLock(ctx, leaseOrm, mediaGenerationLock, false); err != nil || !acquired {
 		return errors.New("active media writers prevent legacy entry")
 	}
 	m.generation, err = m.cache.Get(ctx, m.generationKey).Result()

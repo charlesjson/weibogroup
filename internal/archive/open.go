@@ -59,7 +59,8 @@ func verifySchemaReady(ctx context.Context, orm *gorm.DB) error {
 		UserTbl sql.NullString `gorm:"column:user_tbl"`
 	}
 	err := orm.WithContext(ctx).
-		Table("(SELECT 1) AS _").
+		Table("pg_catalog.pg_database").
+		Where("datname = current_database()").
 		Select("to_regclass('public.messages')::text AS msg_tbl, to_regclass('public.accounts')::text AS acct_tbl, to_regclass('public.app_users')::text AS user_tbl").
 		Scan(&res).Error
 	if err != nil {

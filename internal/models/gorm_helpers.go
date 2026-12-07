@@ -25,7 +25,7 @@ func IsUniqueViolation(err error, constraint string) bool {
 
 func advisoryLockQuery(tx *gorm.DB, expr string, args ...any) error {
 	var ignored sql.NullString
-	return tx.Table("(SELECT 1) AS _").Select(expr, args...).Scan(&ignored).Error
+	return tx.Table("pg_catalog.pg_database").Where("datname = current_database()").Select(expr, args...).Scan(&ignored).Error
 }
 
 // AdvisoryXactLockHash acquires a transaction-scoped advisory lock on hashtext(key).

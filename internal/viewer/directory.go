@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 
+	"gorm.io/gorm"
+
 	"weibogroup/internal/jsvalue"
 	"weibogroup/internal/models"
 )
@@ -74,18 +76,30 @@ func (s *Server) accounts(r *request) (any, error) {
 		GroupCount   int64   `gorm:"column:group_count"`
 		MessageCount int64   `gorm:"column:message_count"`
 	}
-	q := s.gdb(r.Context()).
-		Table("accounts AS a").
-		Where("a.owner_user_id = ? AND a.archived_at IS NULL", r.owner)
+	db := s.gdb(r.Context())
+	groupCountSub := db.Session(&gorm.Session{NewDB: true}).
+		Model(&models.Group{}).
+		Select("COUNT(*)").
+		Where("groups.account_id = accounts.account_id")
+	msgCountSub := db.Session(&gorm.Session{NewDB: true}).
+		Table("group_message_counts").
+		Select("COALESCE(SUM(message_count), 0)").
+		Where("group_message_counts.account_id = accounts.account_id")
+
+	q := db.Model(&models.Account{}).
+		Where("owner_user_id = ? AND archived_at IS NULL", r.owner)
 	if p != nil {
-		q = q.Where("(COALESCE(a.display_order, 2147483647), a.account_id) > (COALESCE(?::int, 2147483647), ?)", p["displayOrder"], p["accountId"])
+		q = q.Where("(COALESCE(display_order, 2147483647), account_id) > (COALESCE(?::int, 2147483647), ?)", p["displayOrder"], p["accountId"])
 	}
 	var scanned []accountRow
-	err = q.Select(`a.account_id, a.label, a.uid, a.screen_name, a.avatar_url, a.enabled <> 0 AS enabled,
-		a.archived_at, a.display_order,
-		(SELECT COUNT(*) FROM groups g WHERE g.account_id = a.account_id) AS group_count,
-		COALESCE((SELECT SUM(c.message_count) FROM group_message_counts c WHERE c.account_id = a.account_id), 0) AS message_count`).
-		Order("a.display_order NULLS LAST, a.account_id").
+	err = q.Select(
+		`account_id, label, uid, screen_name, avatar_url, enabled <> 0 AS enabled,
+		archived_at, display_order,
+		(?) AS group_count,
+		(?) AS message_count`,
+		groupCountSub, msgCountSub,
+	).
+		Order("display_order NULLS LAST, account_id").
 		Limit(limit + 1).
 		Scan(&scanned).Error
 	if err != nil {
@@ -118,13 +132,6 @@ func (s *Server) accounts(r *request) (any, error) {
 	}
 	return object{"accounts": rows, "nextCursor": next}, nil
 }
-
-var unreadWhere = `m.account_id=g.account_id and m.group_id=g.group_id and m.is_deleted=0 and (coalesce(m.message_time,0),` + models.MessageIDOrder + `,m.message_id)>(coalesce(rp.message_time,-1),` + models.MessageIDOrderFor("rp.message_id") + `,rp.message_id)`
-var unreadCountPosWhere = `m.account_id=g.account_id and m.group_id=g.group_id and m.is_deleted=0 and m.message_time>=rp.message_time and (coalesce(m.message_time,0),` + models.MessageIDOrder + `,m.message_id)>(coalesce(rp.message_time,-1),` + models.MessageIDOrderFor("rp.message_id") + `,rp.message_id)`
-
-const orderMID = `coalesce(m.message_time,0),` + models.MessageIDOrder + `,m.message_id`
-
-var firstUnreadExpr = `CASE WHEN rp.message_id IS NULL THEN (SELECT m.message_id FROM messages m WHERE m.account_id=g.account_id and m.group_id=g.group_id and m.is_deleted=0 ORDER BY ` + orderMID + ` LIMIT 1) WHEN rp.message_time > 0 THEN (SELECT m.message_id FROM messages m WHERE ` + unreadCountPosWhere + ` ORDER BY ` + orderMID + ` LIMIT 1) ELSE (SELECT m.message_id FROM messages m WHERE ` + unreadWhere + ` ORDER BY ` + orderMID + ` LIMIT 1) END`
 
 func like(s string) string {
 	return "%" + strings.NewReplacer(`\`, `\\`, "%", "\\%", "_", "\\_").Replace(jsvalue.Trim(s)) + "%"
@@ -166,12 +173,28 @@ func (s *Server) groupList(r *request) (any, error) {
 	}
 	db := s.gdb(r.Context())
 	activeWindow := math.Max(60, math.Ceil(s.cfg.PollIntervalMS*3/1000))
+	latestSessionSub := db.Session(&gorm.Session{NewDB: true}).
+		Model(&models.CrawlSession{}).
+		Where("account_id = g.account_id AND group_id = g.group_id").
+		Order("id DESC").
+		Limit(1)
+	tailSessionsSub := db.Session(&gorm.Session{NewDB: true}).
+		Model(&models.CrawlSession{}).
+		Select("gap_filled_at").
+		Where("account_id = g.account_id AND group_id = g.group_id AND session_newest <> '0' AND session_oldest <> '0'").
+		Order("id").
+		Offset(1)
+	openGapsSub := db.Session(&gorm.Session{NewDB: true}).
+		Table("(?) AS x", tailSessionsSub).
+		Select("COUNT(*) AS n").
+		Where("gap_filled_at IS NULL")
+
 	query := db.Table("groups AS g").
 		Joins("JOIN accounts AS a ON a.account_id = g.account_id").
 		Joins("LEFT JOIN group_read_positions AS rp ON rp.owner_user_id = a.owner_user_id AND rp.account_id = g.account_id AND rp.group_id = g.group_id").
 		Joins("LEFT JOIN group_message_counts AS c ON c.account_id = g.account_id AND c.group_id = g.group_id").
-		Joins("LEFT JOIN LATERAL (SELECT * FROM crawl_sessions cs2 WHERE cs2.account_id = g.account_id AND cs2.group_id = g.group_id ORDER BY id DESC LIMIT 1) AS cs ON true").
-		Joins("CROSS JOIN LATERAL (SELECT COUNT(*) AS n FROM (SELECT gap_filled_at FROM crawl_sessions cs3 WHERE cs3.account_id = g.account_id AND cs3.group_id = g.group_id AND session_newest <> '0' AND session_oldest <> '0' ORDER BY id OFFSET 1) x WHERE gap_filled_at IS NULL) AS gaps").
+		Joins("LEFT JOIN LATERAL (?) AS cs ON true", latestSessionSub).
+		Joins("CROSS JOIN LATERAL (?) AS gaps", openGapsSub).
 		Where("a.owner_user_id = ?", r.owner)
 	if jsvalue.Trim(q) != "" {
 		query = query.Where("g.name ILIKE ?", like(q))
@@ -182,6 +205,12 @@ func (s *Server) groupList(r *request) (any, error) {
 	if p != nil {
 		query = query.Where("(g.account_id, COALESCE(g.display_order, 2147483647), g.name, g.group_id) > (?, COALESCE(?::int, 2147483647), ?, ?)", p["accountId"], p["displayOrder"], p["name"], p["groupId"])
 	}
+	unreadSQL, unreadArgs := groupUnreadSelect(db)
+	selectArgs := append([]any{
+		groupVisibleMessagesSubq(db).Select("MIN(messages.message_time)"),
+		groupVisibleMessagesSubq(db).Select("MAX(messages.message_time)"),
+		activeWindow,
+	}, unreadArgs...)
 	var scanned []groupRow
 	err = query.Select(`g.account_id, g.group_id, g.name,
 		NULLIF(COALESCE(
@@ -196,15 +225,14 @@ func (s *Server) groupList(r *request) (any, error) {
 		), '') AS avatar_url,
 		g.tracked = 1 AS tracked, g.display_order,
 		COALESCE(c.message_count, 0) AS message_count,
-		(SELECT MIN(m.message_time) FROM messages m WHERE m.account_id = g.account_id AND m.group_id = g.group_id AND m.is_deleted = 0) AS first_message_time,
-		(SELECT MAX(m.message_time) FROM messages m WHERE m.account_id = g.account_id AND m.group_id = g.group_id AND m.is_deleted = 0) AS last_message_time,
+		(?) AS first_message_time,
+		(?) AS last_message_time,
 		cs.session_newest AS newest_mid, cs.session_oldest AS oldest_mid,
 		COALESCE(g.last_poll_at, cs.last_poll_at) AS last_poll_at, cs.gap_filled_at,
 		COALESCE(g.tracked = 1 AND COALESCE(g.last_poll_at, cs.last_poll_at) > 0 AND FLOOR(EXTRACT(EPOCH FROM NOW())) - COALESCE(g.last_poll_at, cs.last_poll_at) <= ?, false) AS active,
 		gaps.n AS open_gap_count, gaps.n > 0 AS has_open_gap,
 		rp.message_id AS read_message_id, rp.message_time AS read_message_time,
-		CASE WHEN rp.message_id IS NULL THEN COALESCE(c.message_count, 0) WHEN rp.message_time > 0 THEN (SELECT COUNT(*) FROM messages m WHERE `+unreadCountPosWhere+`) ELSE (SELECT COUNT(*) FROM messages m WHERE `+unreadWhere+`) END AS unread_count,
-		`+firstUnreadExpr+` AS first_unread_message_id`, activeWindow).
+		`+unreadSQL, selectArgs...).
 		Order("g.account_id, g.display_order NULLS LAST, g.name, g.group_id").
 		Limit(limit + 1).
 		Scan(&scanned).Error
@@ -320,12 +348,16 @@ const profileSelectCols = `p.uid, p.screen_name, p.gender, p.birthday, p.locatio
 
 func (s *Server) users(r *request) (any, error) {
 	db := s.gdb(r.Context())
-	ownerScope := "EXISTS (SELECT 1 FROM group_members gm JOIN accounts a ON a.account_id = gm.account_id WHERE a.owner_user_id = ? AND gm.uid = p.uid)"
+	ownerMemberSub := db.Session(&gorm.Session{NewDB: true}).
+		Model(&models.GroupMember{}).
+		Select("1").
+		Joins("JOIN accounts AS a ON a.account_id = group_members.account_id").
+		Where("a.owner_user_id = ? AND group_members.uid = p.uid", r.owner)
 	if uid := r.PathValue("uid"); uid != "" {
 		var p userProfileRow
 		err := db.Table("user_profiles AS p").
 			Select(profileSelectCols).
-			Where(ownerScope+" AND p.uid = ?", r.owner, uid).
+			Where("EXISTS (?) AND p.uid = ?", ownerMemberSub, uid).
 			Take(&p).Error
 		if isNotFound(err) {
 			return nil, apiError{404, "USER_NOT_FOUND", "User not found"}
@@ -345,7 +377,7 @@ func (s *Server) users(r *request) (any, error) {
 		if len(strUIDs) > 0 {
 			if err := db.Table("user_profiles AS p").
 				Select(profileSelectCols).
-				Where(ownerScope+" AND p.uid IN ?", r.owner, strUIDs).
+				Where("EXISTS (?) AND p.uid IN ?", ownerMemberSub, strUIDs).
 				Scan(&rows).Error; err != nil {
 				return nil, err
 			}
@@ -374,16 +406,17 @@ func (s *Server) users(r *request) (any, error) {
 	if err := scope(account, group); err != nil {
 		return nil, err
 	}
-	memberSub := db.Table("group_members AS gm").
-		Joins("JOIN accounts AS a ON a.account_id = gm.account_id").
+	memberSub := db.Session(&gorm.Session{NewDB: true}).
+		Model(&models.GroupMember{}).
+		Joins("JOIN accounts AS a ON a.account_id = group_members.account_id").
 		Where("a.owner_user_id = ?", r.owner)
 	if account != "" {
-		memberSub = memberSub.Where("gm.account_id = ?", account)
+		memberSub = memberSub.Where("group_members.account_id = ?", account)
 	}
 	if group != "" {
-		memberSub = memberSub.Where("gm.group_id = ?", group)
+		memberSub = memberSub.Where("group_members.group_id = ?", group)
 	}
-	memberSub = memberSub.Select("gm.uid, MAX(gm.last_seen_at) AS seen").Group("gm.uid")
+	memberSub = memberSub.Select("group_members.uid, MAX(group_members.last_seen_at) AS seen").Group("group_members.uid")
 
 	qTrim := jsvalue.Trim(r.q.Get("q"))
 	offset := r.num("offset", 0)
@@ -682,7 +715,8 @@ func (s *Server) groupCollectionStatus(r *request) (any, error) {
 		return nil, err
 	}
 
-	orderedSub := db.Table("crawl_sessions AS s").
+	orderedSub := db.Session(&gorm.Session{NewDB: true}).
+		Table("crawl_sessions AS s").
 		Joins("JOIN accounts AS a ON a.account_id = s.account_id").
 		Where("s.account_id = ? AND s.group_id = ? AND a.owner_user_id = ? AND s.session_newest <> '0' AND s.session_oldest <> '0'", a, g, r.owner).
 		Select("s.id AS session_id, s.session_oldest AS cursor_mid, s.gap_filled_at, LAG(s.session_newest) OVER (ORDER BY s.id) AS target_mid")

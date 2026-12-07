@@ -346,7 +346,7 @@ func (s scope) bind(ctx context.Context, tx *gorm.DB, arg string) (answer, error
 	var redeemed models.AuthCode
 	res := tx.WithContext(ctx).Model(&redeemed).
 		Clauses(clause.Returning{Columns: []clause.Column{{Name: "id"}, {Name: "level"}}}).
-		Where("owner_user_id = ? AND code = ? AND used_count < max_uses AND expires_at > extract(epoch from now())::int", s.bot.Owner, code).
+		Where("owner_user_id = ? AND code = ? AND used_count < max_uses AND expires_at > ?", s.bot.Owner, code, models.NowEpochExpr()).
 		UpdateColumn("used_count", gorm.Expr("used_count + 1"))
 	if res.Error != nil {
 		return answer{}, res.Error

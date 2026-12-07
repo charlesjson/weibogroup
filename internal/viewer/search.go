@@ -7,7 +7,10 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"gorm.io/gorm"
+
 	"weibogroup/internal/jsvalue"
+	"weibogroup/internal/models"
 )
 
 type atom struct{ kind, term string }
@@ -191,17 +194,29 @@ func parseSearch(q string) (*expr, error) {
 	return result, err
 }
 
-const audioSQL = `(m.media_type=4 or exists(select 1 from message_assets ma where ma.account_id=m.account_id and ma.group_id=m.group_id and ma.message_id=m.message_id and (ma.asset_type='audio' or (ma.asset_type='fid' and ma.title='__weibo_audio__'))))`
 const shareItems = `jsonb_array_elements(case when jsonb_typeof(m.raw_json->'url_objects')='array' then m.raw_json->'url_objects' else '[]'::jsonb end) item`
 const packetKinds = `('red_envelope','redpacket','red_packet')`
 
 // Keep these four object-chain levels in step with isPacket and the released SQL.
-const packetSQL = `m.media_type=13 and (jsonb_typeof(m.raw_json->'red_envelope')='object' or jsonb_typeof(m.raw_json->'redpacket')='object' or jsonb_typeof(m.raw_json->'red_packet')='object'
- or not exists(select 1 from ` + shareItems + ` where jsonb_typeof(item)='object' and item<>'{}'::jsonb)
- or exists(select 1 from ` + shareItems + ` where item->>'object_type' in ` + packetKinds + `
- or item#>>'{object,object_type}' in ` + packetKinds + ` or item#>>'{object,object,object_type}' in ` + packetKinds + ` or item#>>'{object,object,object,object_type}' in ` + packetKinds + `))`
-
-var mediaSQL = map[string]string{"image": "m.media_type=1", "img": "m.media_type=1", "video": "m.media_type=10", "file": "m.media_type=5", "audio": audioSQL, "voice": audioSQL, "link": "m.media_type=11", "url": "m.media_type=11", "emoticon": "m.media_type in (9,15)", "emoji": "m.media_type in (9,15)", "text": "coalesce(m.media_type,0)=0", "system": "m.is_system=1", "system_notice": "m.is_system=1", "recall": "m.message_type=344", "red_envelope": packetSQL, "redenvelope": packetSQL, "hongbao": packetSQL}
+var mediaSQL = map[string]string{
+	"image":         "m.media_type=1",
+	"img":           "m.media_type=1",
+	"video":         "m.media_type=10",
+	"file":          "m.media_type=5",
+	"audio":         "audio",
+	"voice":         "audio",
+	"link":          "m.media_type=11",
+	"url":           "m.media_type=11",
+	"emoticon":      "m.media_type in (9,15)",
+	"emoji":         "m.media_type in (9,15)",
+	"text":          "coalesce(m.media_type,0)=0",
+	"system":        "m.is_system=1",
+	"system_notice": "m.is_system=1",
+	"recall":        "m.message_type=344",
+	"red_envelope":  "red_envelope",
+	"redenvelope":   "red_envelope",
+	"hongbao":       "red_envelope",
+}
 
 type bindings []any
 
@@ -215,25 +230,66 @@ func contentPredicate(term, pattern string, b *bindings) string {
 	return "m.content like " + b.q(pattern)
 }
 
-func shortCandidatesGorm(a atom, owner, account, termVal, patVal string, b *bindings) string {
+func audioAssetExistsSubq(db *gorm.DB) *gorm.DB {
+	return db.Session(&gorm.Session{NewDB: true}).
+		Model(&models.MessageAsset{}).
+		Select("1").
+		Where("message_assets.account_id = m.account_id AND message_assets.group_id = m.group_id AND message_assets.message_id = m.message_id").
+		Where("(message_assets.asset_type = 'audio' OR (message_assets.asset_type = 'fid' AND message_assets.title = '__weibo_audio__'))")
+}
+
+func packetMediaPredicate(db *gorm.DB, b *bindings) string {
+	nonEmptyObj := db.Session(&gorm.Session{NewDB: true}).
+		Table(shareItems).
+		Select("1").
+		Where("jsonb_typeof(item) = 'object' AND item <> '{}'::jsonb")
+	packetItem := db.Session(&gorm.Session{NewDB: true}).
+		Table(shareItems).
+		Select("1").
+		Where("item->>'object_type' IN " + packetKinds +
+			" OR item#>>'{object,object_type}' IN " + packetKinds +
+			" OR item#>>'{object,object,object_type}' IN " + packetKinds +
+			" OR item#>>'{object,object,object,object_type}' IN " + packetKinds)
+	return "m.media_type = 13 AND (jsonb_typeof(m.raw_json->'red_envelope') = 'object' OR jsonb_typeof(m.raw_json->'redpacket') = 'object' OR jsonb_typeof(m.raw_json->'red_packet') = 'object' OR NOT EXISTS (" + b.q(nonEmptyObj) + ") OR EXISTS (" + b.q(packetItem) + "))"
+}
+
+func mediaPredicate(db *gorm.DB, term string, b *bindings) string {
+	switch term {
+	case "audio", "voice":
+		return "(m.media_type = 4 OR EXISTS (" + b.q(audioAssetExistsSubq(db)) + "))"
+	case "red_envelope", "redenvelope", "hongbao":
+		return packetMediaPredicate(db, b)
+	}
+	return mediaSQL[term]
+}
+
+func matchingAccountUsersSubq(db *gorm.DB, owner, account, cond string, arg any) *gorm.DB {
+	q := db.Session(&gorm.Session{NewDB: true}).
+		Model(&models.User{}).
+		Select("users.uid").
+		Joins("JOIN accounts AS pa ON pa.account_id = users.account_id").
+		Where("pa.owner_user_id = ?", owner)
+	if account != "" {
+		q = q.Where("users.account_id = ?", account)
+	}
+	return q.Where(cond, arg)
+}
+
+func shortCandidatesGorm(db *gorm.DB, a atom, owner, account, termVal, patVal string, b *bindings) string {
 	var contentSQL string
 	if a.kind != "sender" {
 		contentSQL = contentPredicate(termVal, patVal, b)
 	}
 	historical := "(weibogroup_text_bigrams(m.sender_name) || weibogroup_text_bigrams(m.sender_uid)) @> ARRAY[" + b.q(termVal) + "]::text[]"
-	profiles := "SELECT p.uid FROM users p JOIN accounts pa USING(account_id) WHERE pa.owner_user_id = " + b.q(owner)
-	if account != "" {
-		profiles += " AND p.account_id = " + b.q(account)
-	}
-	profiles += " AND strpos(p.screen_name, " + b.q(termVal) + ") > 0"
-	named := "m.sender_uid = ANY(ARRAY(" + profiles + "))"
+	profilesSub := matchingAccountUsersSubq(db, owner, account, "strpos(users.screen_name, ?) > 0", termVal)
+	named := "m.sender_uid = ANY(ARRAY(" + b.q(profilesSub) + "))"
 	// Bind '?' left-to-right in the exact SQL order of sender.
 	senderNamePat := b.q(patVal)
 	senderUIDPat := b.q(patVal)
 	var senderScreenExpr string
 	if account != "" {
-		userMatches := "SELECT p.uid FROM users p JOIN accounts pa USING(account_id) WHERE pa.owner_user_id = " + b.q(owner) + " AND p.account_id = " + b.q(account) + " AND p.screen_name LIKE " + b.q(patVal)
-		senderScreenExpr = "m.sender_uid = ANY(ARRAY(" + userMatches + "))"
+		userMatchesSub := matchingAccountUsersSubq(db, owner, account, "users.screen_name LIKE ?", patVal)
+		senderScreenExpr = "m.sender_uid = ANY(ARRAY(" + b.q(userMatchesSub) + "))"
 	} else {
 		senderScreenExpr = "u.screen_name LIKE " + b.q(patVal)
 	}
@@ -244,16 +300,16 @@ func shortCandidatesGorm(a atom, owner, account, termVal, patVal string, b *bind
 	return "(" + contentSQL + " OR " + sender + ")"
 }
 
-func (e *expr) conditionGorm(b *bindings, owner, account string, positive bool, scores *[]string, sb *bindings) string {
+func (e *expr) conditionGorm(db *gorm.DB, b *bindings, owner, account string, positive bool, scores *[]string, sb *bindings) string {
 	switch e.op {
 	case "and", "or":
-		return "(" + e.left.conditionGorm(b, owner, account, positive, scores, sb) + " " + e.op + " " + e.right.conditionGorm(b, owner, account, positive, scores, sb) + ")"
+		return "(" + e.left.conditionGorm(db, b, owner, account, positive, scores, sb) + " " + e.op + " " + e.right.conditionGorm(db, b, owner, account, positive, scores, sb) + ")"
 	case "not":
-		return "(NOT " + e.left.conditionGorm(b, owner, account, !positive, scores, sb) + ")"
+		return "(NOT " + e.left.conditionGorm(db, b, owner, account, !positive, scores, sb) + ")"
 	}
 	a := e.atom
 	if a.kind == "media" {
-		return "COALESCE((" + mediaSQL[a.term] + "), false)"
+		return "COALESCE((" + mediaPredicate(db, a.term, b) + "), false)"
 	}
 	fields := []string{"m.content", "m.sender_name", "m.sender_uid", "u.screen_name"}
 	weights := []string{"3.0", "1.5", "1.0", "1.5"}
@@ -276,7 +332,7 @@ func (e *expr) conditionGorm(b *bindings, owner, account string, positive bool, 
 		*scores = append(*scores, "("+strings.Join(points, "+")+"+greatest("+strings.Join(sims, ",")+"))")
 	}
 	if utf8.RuneCountInString(a.term) == 2 {
-		filter := shortCandidatesGorm(a, owner, account, a.term, pattern, b)
+		filter := shortCandidatesGorm(db, a, owner, account, a.term, pattern, b)
 		if !positive {
 			return "COALESCE(" + filter + ", false)"
 		}
@@ -289,8 +345,8 @@ func (e *expr) conditionGorm(b *bindings, owner, account string, positive bool, 
 		}
 		tests = append(tests, "m.sender_name LIKE "+b.q(pattern), "m.sender_uid LIKE "+b.q(pattern))
 		if account != "" {
-			userMatches := "SELECT p.uid FROM users p JOIN accounts pa USING(account_id) WHERE pa.owner_user_id = " + b.q(owner) + " AND p.account_id = " + b.q(account) + " AND p.screen_name LIKE " + b.q(pattern)
-			tests = append(tests, "m.sender_uid = ANY(ARRAY("+userMatches+"))")
+			userMatchesSub := matchingAccountUsersSubq(db, owner, account, "users.screen_name LIKE ?", pattern)
+			tests = append(tests, "m.sender_uid = ANY(ARRAY("+b.q(userMatchesSub)+"))")
 		} else {
 			tests = append(tests, "u.screen_name LIKE "+b.q(pattern))
 		}

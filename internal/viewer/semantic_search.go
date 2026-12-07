@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"weibogroup/internal/jsvalue"
 	"weibogroup/internal/models"
@@ -228,11 +229,14 @@ func (svc *semanticService) status(ctx context.Context, ownerUserID string) (obj
 }
 
 func (s *Server) requireAdmin(ctx context.Context, owner string) error {
-	var admin bool
-	if err := s.gdb(ctx).Table("(SELECT 1) AS _").Select("EXISTS(SELECT 1 FROM app_users WHERE id = ? AND role = 'admin' AND status = 'active')", owner).Scan(&admin).Error; err != nil {
+	var count int64
+	if err := s.gdb(ctx).Model(&models.AppUser{}).
+		Where("id = ? AND role = 'admin' AND status = 'active'", owner).
+		Limit(1).
+		Count(&count).Error; err != nil {
 		return err
 	}
-	if !admin {
+	if count == 0 {
 		return apiError{403, "ADMINISTRATOR_REQUIRED", "Administrator role is required"}
 	}
 	return nil
@@ -366,6 +370,12 @@ func roundScore12(v float64) float64 {
 	return math.Round(v*1_000_000_000_000) / 1_000_000_000_000
 }
 
+func setLocalHNSWConfig(tx *gorm.DB, efSearch string) {
+	if err := tx.Exec("SELECT set_config('hnsw.iterative_scan', 'strict_order', true)").Error; err == nil {
+		_ = tx.Exec("SELECT set_config('hnsw.ef_search', ?, true)", efSearch).Error
+	}
+}
+
 func (s *Server) executeSemanticMessages(
 	r *request,
 	f selection,
@@ -434,9 +444,10 @@ func (s *Server) executeSemanticMessages(
 	if f.to != nil {
 		semWhere += " AND m.message_time <= " + semArgs.q(f.to) + "::bigint"
 	}
+	db := s.gdb(r.Context())
 	if !allowImplicitTextAnd {
 		var dummyScores []string
-		semWhere += " AND " + f.expr.conditionGorm(&semArgs, r.owner, get("accountId"), true, &dummyScores, nil)
+		semWhere += " AND " + f.expr.conditionGorm(db, &semArgs, r.owner, get("accountId"), true, &dummyScores, nil)
 	}
 	semWhere += " AND me.model = " + semArgs.q(s.semantic.cfg.Model) + " AND me.status = 'ready' AND me.embedding IS NOT NULL AND me.source_revision = m.embedding_revision"
 	vecLit := semantic.VectorLiteral(embedding)
@@ -449,14 +460,11 @@ func (s *Server) executeSemanticMessages(
 		Score       float64 `gorm:"column:score"`
 	}
 	var semRows []semRow
-	tx := s.gdb(r.Context()).Begin(&sqlTxReadOnly)
+	tx := db.Begin(&sqlTxReadOnly)
 	err = tx.Error
 	if err == nil {
 		efSearch := strconv.Itoa(max(40, min(candidateFetchLimit*2, 1000)))
-		var ignored string
-		if e := tx.Table("(SELECT 1) AS _").Select("set_config('hnsw.iterative_scan', 'strict_order', true)").Scan(&ignored).Error; e == nil {
-			_ = tx.Table("(SELECT 1) AS _").Select("set_config('hnsw.ef_search', ?, true)", efSearch).Scan(&ignored).Error
-		}
+		setLocalHNSWConfig(tx, efSearch)
 		err = tx.Table("message_embeddings AS me").
 			Joins("JOIN messages AS m ON m.account_id = me.account_id AND m.group_id = me.group_id AND m.message_id = me.message_id").
 			Joins("JOIN accounts AS a ON a.account_id = m.account_id").

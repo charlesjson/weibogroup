@@ -175,7 +175,7 @@ func loadRules(ctx context.Context, tx *gorm.DB, owner string) ([]rule, error) {
 		SourceSenderNames []byte `gorm:"column:source_sender_names"`
 		IngestSources     []byte `gorm:"column:ingest_sources"`
 	}
-	if err := tx.WithContext(ctx).Table("monitor_rules").
+	if err := tx.WithContext(ctx).Model(&models.MonitorRule{}).
 		Select("id, match_type, keywords, source_accounts, source_groups, source_sender_uids, source_sender_names, ingest_sources").
 		Where("enabled = 1 AND owner_user_id = ?", owner).
 		Order("created_at DESC, id DESC").
@@ -294,6 +294,23 @@ func (w *worker) matchEvent(ctx context.Context, tx *gorm.DB, e event, p payload
 	return nil
 }
 
+type pushJobInsert struct {
+	OwnerUserID     string        `gorm:"column:owner_user_id"`
+	AlertEventID    int           `gorm:"column:alert_event_id"`
+	Platform        string        `gorm:"column:platform"`
+	ChannelConfigID int           `gorm:"column:channel_config_id"`
+	RuleID          int           `gorm:"column:rule_id"`
+	DestinationID   int           `gorm:"column:destination_id"`
+	TargetChat      string        `gorm:"column:target_chat"`
+	RuleHitIDs      pq.Int64Array `gorm:"column:rule_hit_ids;type:bigint[]"`
+	AlertJSON       string        `gorm:"column:alert_json"`
+	Template        *string       `gorm:"column:template"`
+	CreatedAt       int64         `gorm:"column:created_at"`
+	UpdatedAt       int64         `gorm:"column:updated_at"`
+}
+
+func (pushJobInsert) TableName() string { return models.PushJob{}.TableName() }
+
 type destination struct {
 	id, channel              int
 	platform, chat, template string
@@ -363,23 +380,24 @@ func (w *worker) deliver(ctx context.Context, tx *gorm.DB, e event, ruleID int, 
 			tplPtr = &t
 		}
 		ts := now.Unix()
-		if err := tx.WithContext(ctx).Table("push_jobs").Clauses(clause.OnConflict{
+		row := pushJobInsert{
+			OwnerUserID:     e.Owner,
+			AlertEventID:    e.ID,
+			Platform:        d.platform,
+			ChannelConfigID: d.channel,
+			RuleID:          ruleID,
+			DestinationID:   d.id,
+			TargetChat:      d.chat,
+			RuleHitIDs:      pq.Int64Array(hits),
+			AlertJSON:       alert,
+			Template:        tplPtr,
+			CreatedAt:       ts,
+			UpdatedAt:       ts,
+		}
+		if err := tx.WithContext(ctx).Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "alert_event_id"}, {Name: "destination_id"}},
 			DoNothing: true,
-		}).Create(map[string]any{
-			"owner_user_id":     e.Owner,
-			"alert_event_id":    e.ID,
-			"platform":          d.platform,
-			"channel_config_id": d.channel,
-			"rule_id":           ruleID,
-			"destination_id":    d.id,
-			"target_chat":       d.chat,
-			"rule_hit_ids":      pq.Array(hits),
-			"alert_json":        alert,
-			"template":          tplPtr,
-			"created_at":        ts,
-			"updated_at":        ts,
-		}).Error; err != nil {
+		}).Create(&row).Error; err != nil {
 			return err
 		}
 	}

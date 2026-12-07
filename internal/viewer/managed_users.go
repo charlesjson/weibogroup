@@ -12,6 +12,29 @@ import (
 	"weibogroup/internal/models"
 )
 
+func countByUserKey(db *gorm.DB, model any, keyCol string, ids []string, filter func(*gorm.DB) *gorm.DB) (map[string]int64, error) {
+	out := make(map[string]int64, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	type countRow struct {
+		Key   string `gorm:"column:k"`
+		Total int64  `gorm:"column:total"`
+	}
+	q := db.Model(model).Select(keyCol+" AS k, COUNT(*) AS total").Where(keyCol+" IN ?", ids)
+	if filter != nil {
+		q = filter(q)
+	}
+	var rows []countRow
+	if err := q.Group(keyCol).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.Key] = r.Total
+	}
+	return out, nil
+}
+
 func (s *Server) manageUsers(r *request) (any, error) {
 	ctx := r.Context()
 	db := s.gdb(ctx)
@@ -71,33 +94,34 @@ func (s *Server) manageUsers(r *request) (any, error) {
 			return object{"events": events}, nil
 		}
 		now := time.Now().Unix()
-		type userRow struct {
-			ID                 string `gorm:"column:id"`
-			Username           string `gorm:"column:username"`
-			Role               string `gorm:"column:role"`
-			Status             string `gorm:"column:status"`
-			LastLoginAt        *int64 `gorm:"column:last_login_at"`
-			CreatedAt          int64  `gorm:"column:created_at"`
-			UpdatedAt          int64  `gorm:"column:updated_at"`
-			AccountCount       int64  `gorm:"column:account_count"`
-			APITokenCount      int64  `gorm:"column:api_token_count"`
-			RuleCount          int64  `gorm:"column:rule_count"`
-			ActiveSessionCount int64  `gorm:"column:active_session_count"`
+		var appUsers []models.AppUser
+		if err := db.Order("created_at, id").Find(&appUsers).Error; err != nil {
+			return nil, err
 		}
-		var rows []userRow
-		err := db.Table("app_users AS u").
-			Select(`u.id, u.username, u.role, u.status, u.last_login_at, u.created_at, u.updated_at,
-				(SELECT COUNT(*) FROM accounts WHERE owner_user_id = u.id) AS account_count,
-				(SELECT COUNT(*) FROM api_tokens WHERE owner_user_id = u.id) AS api_token_count,
-				(SELECT COUNT(*) FROM monitor_rules WHERE owner_user_id = u.id) AS rule_count,
-				(SELECT COUNT(*) FROM user_sessions WHERE user_id = u.id AND revoked_at IS NULL AND expires_at > ?) AS active_session_count`, now).
-			Order("u.created_at, u.id").
-			Scan(&rows).Error
+		userIDs := make([]string, len(appUsers))
+		for i, u := range appUsers {
+			userIDs[i] = u.ID
+		}
+		accountCounts, err := countByUserKey(db, &models.Account{}, "owner_user_id", userIDs, nil)
 		if err != nil {
 			return nil, err
 		}
-		users := make([]object, 0, len(rows))
-		for _, u := range rows {
+		tokenCounts, err := countByUserKey(db, &models.APIToken{}, "owner_user_id", userIDs, nil)
+		if err != nil {
+			return nil, err
+		}
+		ruleCounts, err := countByUserKey(db, &models.MonitorRule{}, "owner_user_id", userIDs, nil)
+		if err != nil {
+			return nil, err
+		}
+		sessionCounts, err := countByUserKey(db, &models.UserSession{}, "user_id", userIDs, func(q *gorm.DB) *gorm.DB {
+			return q.Where("revoked_at IS NULL AND expires_at > ?", now)
+		})
+		if err != nil {
+			return nil, err
+		}
+		users := make([]object, 0, len(appUsers))
+		for _, u := range appUsers {
 			users = append(users, object{
 				"id":                 u.ID,
 				"username":           u.Username,
@@ -106,10 +130,10 @@ func (s *Server) manageUsers(r *request) (any, error) {
 				"lastLoginAt":        u.LastLoginAt,
 				"createdAt":          u.CreatedAt,
 				"updatedAt":          u.UpdatedAt,
-				"accountCount":       u.AccountCount,
-				"apiTokenCount":      u.APITokenCount,
-				"ruleCount":          u.RuleCount,
-				"activeSessionCount": u.ActiveSessionCount,
+				"accountCount":       accountCounts[u.ID],
+				"apiTokenCount":      tokenCounts[u.ID],
+				"ruleCount":          ruleCounts[u.ID],
+				"activeSessionCount": sessionCounts[u.ID],
 			})
 		}
 		return object{"users": users}, nil

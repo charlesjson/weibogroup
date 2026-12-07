@@ -69,6 +69,17 @@ func enabledInt(v any) int {
 	}
 	return 1
 }
+func parseJSONOrFallback(raw string, fallback any) any {
+	if strings.TrimSpace(raw) == "" {
+		return fallback
+	}
+	var out any
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return fallback
+	}
+	return out
+}
+
 func defaultText(v any, fallback string) string {
 	if t := txt(v); t != "" {
 		return t
@@ -142,12 +153,8 @@ func (s *Server) notifyTargets(r *request) (any, error) {
 	if channel == nil {
 		channel = r.body["channelId"]
 	}
-	table := "telegram_bots"
-	if platform == "discord" {
-		table = "discord_configs"
-	}
 	if platform == "telegram" && (txt(r.body["chatType"]) == "" || txt(r.body["displayName"]) == "") {
-		if bot, e := gormRow(db, db.Table("telegram_bots").Where("owner_user_id = ? AND id = ?", r.owner, channel)); e == nil {
+		if bot, e := gormRow(db, db.Model(&models.TelegramBot{}).Where("owner_user_id = ? AND id = ?", r.owner, channel)); e == nil {
 			metadata := telegramTargetMetadata(ctx, bot, txt(r.body["chatId"]))
 			for key, value := range metadata {
 				if txt(r.body[key]) == "" {
@@ -159,7 +166,13 @@ func (s *Server) notifyTargets(r *request) (any, error) {
 	var id int
 	err := s.txGorm(ctx, func(tx *gorm.DB) error {
 		var cnt int64
-		if err := tx.Table(table).Where("owner_user_id = ? AND id = ?", r.owner, channel).Count(&cnt).Error; err != nil {
+		var cntQ *gorm.DB
+		if platform == "discord" {
+			cntQ = tx.Model(&models.DiscordConfig{})
+		} else {
+			cntQ = tx.Model(&models.TelegramBot{})
+		}
+		if err := cntQ.Where("owner_user_id = ? AND id = ?", r.owner, channel).Count(&cnt).Error; err != nil {
 			return err
 		}
 		if cnt == 0 {
@@ -441,32 +454,125 @@ func (s *Server) notifyRules(r *request) (any, error) {
 		return object{"hits": camelObjects(rows), "ruleId": id}, err
 	}
 	if r.routeMethod == "GET" {
-		q := notifyFilterGorm(db.Table("monitor_rules AS r"), r, "r.")
+		q := notifyFilterGorm(db.Model(&models.MonitorRule{}), r, "")
 		if r.filterRuleID > 0 {
-			q = q.Where("r.id = ?", r.filterRuleID)
+			q = q.Where("monitor_rules.id = ?", r.filterRuleID)
 		}
 		if c := r.q.Get("channelId"); c != "" {
-			q = q.Where("EXISTS (SELECT 1 FROM monitor_rule_destinations d JOIN push_targets t ON t.id = d.target_id WHERE d.rule_id = r.id AND t.channel_config_id = ?)", c)
+			sub := db.Session(&gorm.Session{NewDB: true}).Model(&models.MonitorRuleDestination{}).
+				Select("1").
+				Joins("JOIN push_targets AS t ON t.id = monitor_rule_destinations.target_id").
+				Where("monitor_rule_destinations.rule_id = monitor_rules.id AND t.channel_config_id = ?", c)
+			q = q.Where("EXISTS (?)", sub)
 		}
 		if c := r.q.Get("targetId"); c != "" {
-			q = q.Where("EXISTS (SELECT 1 FROM monitor_rule_destinations d WHERE d.rule_id = r.id AND d.target_id = ?)", c)
+			sub := db.Session(&gorm.Session{NewDB: true}).Model(&models.MonitorRuleDestination{}).
+				Select("1").
+				Where("monitor_rule_destinations.rule_id = monitor_rules.id AND monitor_rule_destinations.target_id = ?", c)
+			q = q.Where("EXISTS (?)", sub)
 		}
 		if sQ := jsvalue.Trim(r.q.Get("q")); sQ != "" {
 			pat := "%" + sQ + "%"
-			q = q.Where("r.name ILIKE ? OR r.keywords::text ILIKE ? OR EXISTS (SELECT 1 FROM monitor_rule_destinations d JOIN push_targets t ON t.id = d.target_id WHERE d.rule_id = r.id AND t.chat_id ILIKE ?)", pat, pat, pat)
+			sub := db.Session(&gorm.Session{NewDB: true}).Model(&models.MonitorRuleDestination{}).
+				Select("1").
+				Joins("JOIN push_targets AS t ON t.id = monitor_rule_destinations.target_id").
+				Where("monitor_rule_destinations.rule_id = monitor_rules.id AND t.chat_id ILIKE ?", pat)
+			q = q.Where("monitor_rules.name ILIKE ? OR monitor_rules.keywords::text ILIKE ? OR EXISTS (?)", pat, pat, sub)
 		}
-		q = q.Select(`r.*,
-			(SELECT COUNT(*) FROM rule_hits h WHERE h.rule_id = r.id) AS hit_count,
-			COALESCE((SELECT jsonb_agg(x ORDER BY "channelConfigId", "targetChat", id) FROM (
-				SELECT d.id, d.target_id "targetId", d.platform, t.channel_config_id "channelConfigId",
-					t.chat_id "targetChat", t.enabled "targetEnabled", d.enabled, d.template, d.push_strategy "pushStrategy"
-				FROM monitor_rule_destinations d JOIN push_targets t ON t.id = d.target_id WHERE d.rule_id = r.id
-			) x), '[]'::jsonb) AS destinations`).
-			Order("r.created_at DESC, r.id DESC").
+		var rules []models.MonitorRule
+		if err := q.Order("monitor_rules.created_at DESC, monitor_rules.id DESC").
 			Limit(r.num("limit", 200)).
-			Offset(r.num("offset", 0))
-		rows, err := gormRows(db, q)
-		return object{"rules": camelObjects(rows)}, err
+			Offset(r.num("offset", 0)).
+			Find(&rules).Error; err != nil {
+			return nil, err
+		}
+		ruleIDs := make([]int, len(rules))
+		for i, rule := range rules {
+			ruleIDs[i] = rule.ID
+		}
+		hitCountByRule := make(map[int]int64, len(rules))
+		destsByRule := make(map[int][]object, len(rules))
+		if len(ruleIDs) > 0 {
+			type ruleHitCount struct {
+				RuleID   int   `gorm:"column:rule_id"`
+				HitCount int64 `gorm:"column:hit_count"`
+			}
+			var hitCounts []ruleHitCount
+			if err := db.Model(&models.RuleHit{}).
+				Select("rule_id, COUNT(*) AS hit_count").
+				Where("rule_id IN ?", ruleIDs).
+				Group("rule_id").
+				Scan(&hitCounts).Error; err != nil {
+				return nil, err
+			}
+			for _, hc := range hitCounts {
+				hitCountByRule[hc.RuleID] = hc.HitCount
+			}
+			type ruleDestRow struct {
+				ID              int    `gorm:"column:id"`
+				RuleID          int    `gorm:"column:rule_id"`
+				TargetID        int    `gorm:"column:target_id"`
+				Platform        string `gorm:"column:platform"`
+				ChannelConfigID int    `gorm:"column:channel_config_id"`
+				TargetChat      string `gorm:"column:target_chat"`
+				TargetEnabled   int    `gorm:"column:target_enabled"`
+				Enabled         int    `gorm:"column:enabled"`
+				Template        string `gorm:"column:template"`
+				PushStrategy    string `gorm:"column:push_strategy"`
+			}
+			var destRows []ruleDestRow
+			if err := db.Model(&models.MonitorRuleDestination{}).
+				Select(`monitor_rule_destinations.id, monitor_rule_destinations.rule_id, monitor_rule_destinations.target_id,
+					monitor_rule_destinations.platform, t.channel_config_id, t.chat_id AS target_chat,
+					t.enabled AS target_enabled, monitor_rule_destinations.enabled, monitor_rule_destinations.template,
+					monitor_rule_destinations.push_strategy`).
+				Joins("JOIN push_targets AS t ON t.id = monitor_rule_destinations.target_id").
+				Where("monitor_rule_destinations.rule_id IN ?", ruleIDs).
+				Order("t.channel_config_id ASC, t.chat_id ASC, monitor_rule_destinations.id ASC").
+				Scan(&destRows).Error; err != nil {
+				return nil, err
+			}
+			for _, d := range destRows {
+				destsByRule[d.RuleID] = append(destsByRule[d.RuleID], object{
+					"id":              d.ID,
+					"targetId":        d.TargetID,
+					"platform":        d.Platform,
+					"channelConfigId": d.ChannelConfigID,
+					"targetChat":      d.TargetChat,
+					"targetEnabled":   d.TargetEnabled,
+					"enabled":         d.Enabled,
+					"template":        d.Template,
+					"pushStrategy":    parseJSONOrFallback(d.PushStrategy, object{}),
+				})
+			}
+		}
+		out := make([]object, 0, len(rules))
+		for _, rule := range rules {
+			dests := destsByRule[rule.ID]
+			if dests == nil {
+				dests = []object{}
+			}
+			out = append(out, object{
+				"id":                rule.ID,
+				"ownerUserId":       rule.OwnerUserID,
+				"platform":          rule.Platform,
+				"name":              rule.Name,
+				"keywords":          parseJSONOrFallback(rule.Keywords, []any{}),
+				"matchType":         rule.MatchType,
+				"sourceAccounts":    parseJSONOrFallback(rule.SourceAccounts, []any{}),
+				"sourceGroups":      parseJSONOrFallback(rule.SourceGroups, []any{}),
+				"sourceSenderUids":  parseJSONOrFallback(rule.SourceSenderUIDs, []any{}),
+				"sourceSenderNames": parseJSONOrFallback(rule.SourceSenderNames, []any{}),
+				"ingestSources":     parseJSONOrFallback(rule.IngestSources, []any{}),
+				"enabled":           rule.Enabled,
+				"createdBy":         rule.CreatedBy,
+				"createdAt":         rule.CreatedAt,
+				"updatedAt":         rule.UpdatedAt,
+				"hitCount":          hitCountByRule[rule.ID],
+				"destinations":      dests,
+			})
+		}
+		return object{"rules": out}, nil
 	}
 	if strings.HasSuffix(r.URL.Path, "/batch") {
 		rawIDs, _ := r.body["ids"].([]any)

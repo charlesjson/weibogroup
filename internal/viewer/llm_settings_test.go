@@ -42,14 +42,18 @@ type stubBoolRows struct {
 	done bool
 }
 
-func (r *stubBoolRows) Columns() []string { return []string{"exists"} }
+func (r *stubBoolRows) Columns() []string { return []string{"count"} }
 func (r *stubBoolRows) Close() error      { return nil }
 func (r *stubBoolRows) Next(dest []driver.Value) error {
 	if r.done {
 		return io.EOF
 	}
 	r.done = true
-	dest[0] = r.val
+	if r.val {
+		dest[0] = int64(1)
+	} else {
+		dest[0] = int64(0)
+	}
 	return nil
 }
 

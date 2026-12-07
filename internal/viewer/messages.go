@@ -54,7 +54,7 @@ func (s *Server) selection(r *request) (selection, error) {
 		}
 		f.expr = e
 		gScores := []string{}
-		f.gWhere += " AND " + e.conditionGorm(&f.gArgs, r.owner, get("accountId"), true, &gScores, &f.gScoreArgs)
+		f.gWhere += " AND " + e.conditionGorm(s.gdb(r.Context()), &f.gArgs, r.owner, get("accountId"), true, &gScores, &f.gScoreArgs)
 		if len(gScores) > 0 {
 			f.gScore = "round((" + strings.Join(gScores, "+") + ")::numeric,6)::double precision"
 		}
@@ -224,7 +224,8 @@ func (s *Server) fetchMessagesByTuples(r *request, tuples [][]any, raw bool, sco
 }
 
 func (f selection) stage1Query(db *gorm.DB, joinUsers bool) *gorm.DB {
-	q := db.Table("messages AS m").
+	q := db.Session(&gorm.Session{NewDB: true}).
+		Table("messages AS m").
 		Joins("JOIN accounts AS a ON a.account_id = m.account_id")
 	if joinUsers {
 		q = q.Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid")
@@ -404,7 +405,7 @@ func (s *Server) messages(r *request) (any, error) {
 		var id string
 		err := f.stage1Query(s.gdb(r.Context()), f.expr != nil && f.expr.usesUsersTable(f.accountID)).
 			Select("m.message_id").
-			Order(orderMID).
+			Order(messageOrderExpr("m.")).
 			Limit(1).
 			Take(&id).Error
 		if isNotFound(err) {
