@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n, type Composer } from 'vue-i18n';
 import { useAuthSession } from './useAuthSession';
 
@@ -105,19 +105,26 @@ function onViewportChange(event: Event): void {
   closeMenu();
 }
 
-onMounted(() => {
+function attachListeners(): void {
   window.addEventListener('pointerdown', onPointerDown, true);
   window.addEventListener('keydown', onKeydown);
   window.addEventListener('resize', onViewportChange);
-  window.addEventListener('scroll', onViewportChange, true);
-});
+  window.addEventListener('scroll', onViewportChange, { capture: true, passive: true });
+}
 
-onBeforeUnmount(() => {
+function detachListeners(): void {
   window.removeEventListener('pointerdown', onPointerDown, true);
   window.removeEventListener('keydown', onKeydown);
   window.removeEventListener('resize', onViewportChange);
   window.removeEventListener('scroll', onViewportChange, true);
+}
+
+watch(open, (isOpen) => {
+  if (isOpen) attachListeners();
+  else detachListeners();
 });
+
+onBeforeUnmount(detachListeners);
 </script>
 
 <template>

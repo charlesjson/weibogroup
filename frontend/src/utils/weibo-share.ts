@@ -218,6 +218,7 @@ export function presentWeiboShare(message: Pick<Message, 'content' | 'assets'>):
     assets,
     hideContent: false,
   };
+  if (assets.length === 0) return fallback;
   // Historical synthetic red/card rows may carry a real post. Metadata is
   // authoritative, while storage keys stay stable for batched asset hydration.
   const postsByUrl = new Map<string, Asset>();

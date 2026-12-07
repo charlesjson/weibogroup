@@ -62,6 +62,7 @@ var uuidFormatPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a
 type schema struct {
 	Type                                     schemaType
 	Pattern, Format                          string
+	compiledPattern                          *regexp.Regexp
 	Properties                               map[string]schema
 	Required, PropertyNames                  []string
 	Enum                                     []any
@@ -72,6 +73,27 @@ type schema struct {
 	AdditionalProperties                     *bool
 	MinProperties                            int
 	Items                                    *schema
+}
+
+func (s *schema) compile() {
+	if s == nil {
+		return
+	}
+	if s.Pattern != "" && !strings.HasPrefix(s.Pattern, "^(?") {
+		if re, err := regexp.Compile(strings.ReplaceAll(s.Pattern, `\u00`, `\x`)); err == nil {
+			s.compiledPattern = re
+		}
+	}
+	for k, child := range s.Properties {
+		child.compile()
+		s.Properties[k] = child
+	}
+	for i := range s.AnyOf {
+		s.AnyOf[i].compile()
+	}
+	if s.Items != nil {
+		s.Items.compile()
+	}
 }
 type contract struct {
 	Params, Querystring, Body *schema
@@ -241,6 +263,8 @@ func (s schema) check(v any, path string) error {
 			match := false
 			if strings.HasPrefix(s.Pattern, "^(?") {
 				match = (!strings.HasPrefix(s.Pattern, "^(?!") || t != "." && t != "..") && jsvalue.Trim(t) != "" && strings.IndexFunc(t, func(c rune) bool { return c < 32 || c == 127 }) < 0
+			} else if s.compiledPattern != nil {
+				match = s.compiledPattern.MatchString(t)
 			} else {
 				match, _ = regexp.MatchString(strings.ReplaceAll(s.Pattern, `\u00`, `\x`), t)
 			}
@@ -383,6 +407,12 @@ func loadRequestContracts(dir string) (map[string]contract, error) {
 	hash := sha256.Sum256(data)
 	if hex.EncodeToString(hash[:]) != RequestSchemaSHA256 {
 		return nil, errors.New("request schema does not match candidate")
+	}
+	for k, c := range contracts {
+		c.Params.compile()
+		c.Querystring.compile()
+		c.Body.compile()
+		contracts[k] = c
 	}
 	return contracts, nil
 }

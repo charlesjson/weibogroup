@@ -257,7 +257,8 @@ func post(o object, depth int) object {
 	if v := obj(o["longText"]); v != nil {
 		long = v["longTextContent"]
 	}
-	body := plain(long)
+	longText := plain(long)
+	body := longText
 	if body == "" {
 		body = plain(first(o, "text_raw", "text", "content"))
 	}
@@ -300,7 +301,7 @@ func post(o object, depth int) object {
 			}
 		}
 	}
-	if (o["truncated"] == true || o["isLongText"] == true) && plain(long) == "" || units(txt(first(o, "text_raw", "text", "content"))) > 20000 && plain(long) == "" || units(txt(long)) > 20000 {
+	if longText == "" && (o["truncated"] == true || o["isLongText"] == true || units(txt(first(o, "text_raw", "text", "content"))) > 20000) || units(txt(long)) > 20000 {
 		m["truncated"] = true
 	}
 	if child := obj(first(o, "retweeted_status", "retweet", "forward", "forward_info")); depth < 3 && child != nil {

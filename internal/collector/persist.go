@@ -293,8 +293,12 @@ func PersistBatch(ctx context.Context, tx *Store, group ResolvedGroup, rawMessag
 		}
 	}
 
-	for _, u := range usersByUID {
-		if err := tx.UpsertUser(ctx, u); err != nil {
+	if len(usersByUID) > 0 {
+		users := make([]StoredUser, 0, len(usersByUID))
+		for _, u := range usersByUID {
+			users = append(users, u)
+		}
+		if err := tx.UpsertUsers(ctx, users); err != nil {
 			return nil, err
 		}
 	}
@@ -302,10 +306,8 @@ func PersistBatch(ctx context.Context, tx *Store, group ResolvedGroup, rawMessag
 	var quoteCandidateIDs []string
 	var newlyEligibleIDs []string
 	var allObservedIDs []string
-	type pendingAlert struct {
-		msgID, payload string
-	}
-	var alerts []pendingAlert
+	var allAssets []StoredAsset
+	var alerts []PendingAlertEvent
 	emojiSet := make(map[string]struct{})
 
 	for _, norm := range normalizedList {
@@ -347,8 +349,10 @@ func PersistBatch(ctx context.Context, tx *Store, group ResolvedGroup, rawMessag
 		}
 
 		if opts.RecallPlaceholder == nil && norm.Message.MessageType != nil && (*norm.Message.MessageType == 331 || *norm.Message.MessageType == 344) {
-			var rObj map[string]any
-			_ = json.Unmarshal(norm.Message.RawJSON, &rObj)
+			rObj := norm.Message.RawObj
+			if rObj == nil && len(norm.Message.RawJSON) > 0 {
+				_ = json.Unmarshal(norm.Message.RawJSON, &rObj)
+			}
 			if targets := RecallTargetIDs(rObj["ids"]); len(targets) > 0 {
 				if _, err := tx.MarkRecalled(ctx, group.AccountID, group.ID, targets); err != nil {
 					return nil, err
@@ -378,18 +382,20 @@ func PersistBatch(ctx context.Context, tx *Store, group ResolvedGroup, rawMessag
 				MessageTime: wr.MessageTime,
 				GroupName:   group.Name,
 			})
-			alerts = append(alerts, pendingAlert{msgID: mid, payload: string(pb)})
+			alerts = append(alerts, PendingAlertEvent{
+				AccountID:   group.AccountID,
+				GroupID:     group.ID,
+				MessageID:   mid,
+				Source:      source,
+				PayloadJSON: string(pb),
+			})
 		}
 
 		if wr.Changed || wr.Inserted || norm.Message.Quote != nil {
 			quoteCandidateIDs = append(quoteCandidateIDs, mid)
 		}
 
-		for _, asset := range assetsToWrite {
-			if err := tx.UpsertAsset(ctx, asset); err != nil {
-				return nil, err
-			}
-		}
+		allAssets = append(allAssets, assetsToWrite...)
 		for _, fid := range norm.FIDs {
 			owners, ok := res.FIDOwners[fid]
 			if !ok {
@@ -408,12 +414,18 @@ func PersistBatch(ctx context.Context, tx *Store, group ResolvedGroup, rawMessag
 		}
 	}
 
+	if len(allAssets) > 0 {
+		if err := tx.UpsertAssets(ctx, allAssets); err != nil {
+			return nil, err
+		}
+	}
+
 	if !opts.SilentBulk {
 		if err := tx.RepairEmptyRecallOriginals(ctx, group.AccountID, group.ID, allObservedIDs, newlyEligibleIDs, source); err != nil {
 			return nil, err
 		}
-		for _, a := range alerts {
-			if err := tx.InsertAlertEvent(ctx, group.AccountID, group.ID, a.msgID, source, a.payload); err != nil {
+		if len(alerts) > 0 {
+			if err := tx.InsertAlertEvents(ctx, alerts); err != nil {
 				return nil, err
 			}
 		}

@@ -37,11 +37,6 @@ type CookieDiff struct {
 	Extended []string `json:"extended,omitempty"`
 }
 
-// Empty returns true when no cookies were added, changed, extended, or removed.
-func (d CookieDiff) Empty() bool {
-	return len(d.Added) == 0 && len(d.Changed) == 0 && len(d.Removed) == 0 && len(d.Extended) == 0
-}
-
 // SessionJar wraps an HTTP cookie jar scoped strictly to Weibo/Sina domains
 // while retaining metadata required by PostgreSQL session persistence.
 type SessionJar struct {

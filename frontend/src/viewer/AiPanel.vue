@@ -20,6 +20,7 @@ import AiAnswer from '../components/AiAnswer.vue';
 interface AiPanelProps {
   accountId: string | null;
   groupId: string | null;
+  open?: boolean;
 }
 
 interface AiQuestion {
@@ -47,7 +48,7 @@ interface CachedAiState {
 
 const emit = defineEmits<{ 'mark-summary-read': [id: string] }>();
 const summaryThrough = ref<string>();
-const props: AiPanelProps = defineProps<AiPanelProps>();
+const props = withDefaults(defineProps<AiPanelProps>(), { open: true });
 const providerLabels: Readonly<Record<AiContextResponse['provider'], string>> = {
   openai: 'OpenAI',
   deepseek: 'DeepSeek',
@@ -438,8 +439,11 @@ function retryAnalysis(): void {
 }
 
 watch(
-  [() => props.accountId, () => props.groupId, rangeMode, anchorDate],
-  (): void => {
+  [() => props.open, () => props.accountId, () => props.groupId, rangeMode, anchorDate],
+  ([isOpen]): void => {
+    if (!isOpen) return;
+    const nextKey = cacheKeyFor();
+    if (nextKey && nextKey === activeCacheKey.value && (contextData.value || contextLoading.value)) return;
     void reloadContext();
   },
   { immediate: true },
@@ -965,13 +969,6 @@ onBeforeUnmount(() => {
 
 .ai-inline-button:hover {
   border-color: var(--color-accent);
-}
-
-.ai-notice {
-  margin: 0 16px 13px;
-  color: var(--color-muted);
-  font-size: 10px;
-  line-height: 1.5;
 }
 
 .ai-results {

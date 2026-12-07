@@ -72,12 +72,24 @@ const workExperience = computed<Record<string, unknown>[]>(() =>
   parseJson(props.profile.workExperience).filter(isRecord),
 );
 
+const numberFormatters = new Map<string, Intl.NumberFormat>();
+
+function getNumberFormatter(loc: string, compact: boolean): Intl.NumberFormat {
+  const key = `${loc}:${compact ? 'compact' : 'standard'}`;
+  let formatter = numberFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(loc, {
+      notation: compact ? 'compact' : 'standard',
+      maximumFractionDigits: 1,
+    });
+    numberFormatters.set(key, formatter);
+  }
+  return formatter;
+}
+
 function fmt(n: number | undefined): string {
   if (n == null) return '-';
-  return new Intl.NumberFormat(locale.value, {
-    notation: n >= 10000 ? 'compact' : 'standard',
-    maximumFractionDigits: 1,
-  }).format(n);
+  return getNumberFormatter(locale.value, n >= 10000).format(n);
 }
 </script>
 

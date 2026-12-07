@@ -32,7 +32,9 @@ export interface ChannelTestParams {
   platform: string;
   id: string;
 }
-export type ChannelPatchBody = Omit<ChannelBody, 'platform'>;
+export type ChannelPatchBody = Omit<ChannelBody, 'platform'> & {
+  clearProxyPassword?: boolean;
+};
 export interface NumericIdParams {
   id: string;
 }
@@ -92,6 +94,9 @@ export type TargetPatchBody = Pick<
   TargetBody,
   'chatId' | 'chatType' | 'displayName' | 'username' | 'source' | 'enabled'
 >;
+export interface TargetTestBody {
+  message?: string;
+}
 export interface GrantBody {
   platform?: NotifyPlatform;
   channelConfigId?: number;
@@ -198,7 +203,7 @@ const channelBodyProperties = {
   enabled: { type: 'boolean' },
   proxyType: { type: 'string' },
   proxyHost: { type: 'string' },
-  proxyPort: { type: 'integer', minimum: 1, maximum: 65535 },
+  proxyPort: { type: 'integer', minimum: 0, maximum: 65535 },
   proxyUsername: { type: 'string' },
   proxyPassword: { type: 'string' },
   apiBase: { type: 'string' },
@@ -207,8 +212,12 @@ const channelBodyProperties = {
   remarks: { type: 'string' },
   locale: { type: 'string', enum: ['zh-CN', 'en'] },
 } as const;
-const { platform: _channelPlatformSchema, ...channelPatchProperties }: typeof channelBodyProperties =
+const { platform: _channelPlatformSchema, ...channelPatchBaseProperties }: typeof channelBodyProperties =
   channelBodyProperties;
+const channelPatchProperties = {
+  ...channelPatchBaseProperties,
+  clearProxyPassword: { type: 'boolean' },
+} as const;
 
 const targetBodyProperties = {
   platform: { type: 'string', enum: NOTIFY_PLATFORMS },
@@ -375,6 +384,14 @@ export const deleteTargetContract = defineRouteContract({
   path: '/api/admin/targets/:id',
   schema: { params: idParamsSchema },
 }) satisfies RouteContract;
+export const testTargetContract = defineRouteContract({
+  method: 'POST',
+  path: '/api/admin/targets/:id/test',
+  schema: {
+    params: idParamsSchema,
+    body: {},
+  },
+}) satisfies RouteContract;
 export const parseTargetsContract = defineRouteContract({
   method: 'POST',
   path: '/api/admin/targets/parse',
@@ -531,6 +548,13 @@ export const listPushJobsContract = defineRouteContract({
     },
   },
 }) satisfies RouteContract;
+export const retryPushJobContract = defineRouteContract({
+  method: 'POST',
+  path: '/api/admin/push-jobs/:id/retry',
+  schema: {
+    params: idParamsSchema,
+  },
+}) satisfies RouteContract;
 export const listActivityLogsContract = defineRouteContract({
   method: 'GET',
   path: '/api/admin/activity-logs',
@@ -561,6 +585,7 @@ export const notifyContracts = [
   createTargetContract,
   updateTargetContract,
   deleteTargetContract,
+  testTargetContract,
   parseTargetsContract,
   listWhitelistContract,
   createWhitelistGrantContract,
@@ -582,5 +607,6 @@ export const notifyContracts = [
   getNotifyStatsByRuleContract,
   getNotifyStatsByKeywordContract,
   listPushJobsContract,
+  retryPushJobContract,
   listActivityLogsContract,
 ] as const;

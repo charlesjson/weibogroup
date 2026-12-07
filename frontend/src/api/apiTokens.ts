@@ -1,6 +1,6 @@
 import { fetchJson, fetchVoid } from '../utils/api';
 
-export const API_TOKEN_SCOPES = ['api:read', 'api:write'] as const;
+const API_TOKEN_SCOPES = ['api:read', 'api:write'] as const;
 export const API_TOKEN_MAX_EXPIRY_SECONDS = 2_147_483_647 satisfies number;
 export type ApiTokenScope = (typeof API_TOKEN_SCOPES)[number];
 export type ApiTokenStatus = 'active' | 'expired' | 'revoked';

@@ -38,12 +38,3 @@ export function parseVerificationAction(input: unknown): VerificationAction | un
   }
   return { type: 'drag', points };
 }
-
-export function parseVerificationActionJson(raw: string): VerificationAction | undefined {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return parseVerificationAction(parsed);
-  } catch {
-    return undefined;
-  }
-}

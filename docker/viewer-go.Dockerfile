@@ -6,7 +6,6 @@ COPY tsconfig.json vite.config.ts package.yml ./
 COPY scripts ./scripts
 COPY frontend ./frontend
 COPY src ./src
-COPY rpc/analysis.proto ./rpc/analysis.proto
 RUN mkdir -p internal/viewer && npm run build && node --import tsx scripts/build-viewer-docs.cjs
 
 FROM golang:1.26-alpine AS builder

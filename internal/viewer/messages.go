@@ -14,16 +14,6 @@ import (
 	"weibogroup/internal/models"
 )
 
-const messageFrom = ` from messages m join accounts a on a.account_id=m.account_id left join users u on u.account_id=m.account_id and u.uid=m.sender_uid `
-const messageFields = `
- m.account_id "accountId",m.group_id "groupId",g.name "groupName",m.message_id "messageId",
- m.message_time "messageTime",
- m.sender_uid "senderUid",coalesce(nullif(m.sender_name,''),nullif(u.screen_name,'')) "senderName",
- u.avatar_url "senderAvatarUrl",u.profile_url "senderProfileUrl",m.content,
- m.message_type "messageType",m.sub_type "subType",m.media_type "mediaType",
- m.recall_status "recallStatus",m.is_recalled=1 "isRecalled",m.is_system=1 "isSystem",
- m.message_kind "messageKind",m.raw_json "rawJson",m.quote`
-
 type selection struct {
 	// GORM '?' bindings with separated filter vs score expressions so two-stage
 	// chronological pagination skips similarity(...) during Stage 1 key scans.

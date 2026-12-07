@@ -45,13 +45,25 @@ type apiError struct {
 
 func (e *apiError) Error() string { return e.Description }
 
+func isParseEntitiesError(err error) bool {
+	var ae *apiError
+	return errors.As(err, &ae) && ae.Code == 400 && strings.Contains(strings.ToLower(ae.Description), "can't parse entities")
+}
+
+func isMessageNotModifiedError(err error) bool {
+	var ae *apiError
+	return errors.As(err, &ae) && ae.Code == 400 && strings.Contains(strings.ToLower(ae.Description), "message is not modified")
+}
+
 func buildProxyTransport(proxyType, host string, port int, user, password string) (*http.Transport, *url.URL) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
 	var proxyURL *url.URL
-	if (proxyType == "http" || proxyType == "socks5") && host != "" && port > 0 {
-		u := url.URL{Scheme: proxyType, Host: net.JoinHostPort(host, strconv.Itoa(port))}
-		if user != "" {
+	pt := strings.ToLower(strings.TrimSpace(proxyType))
+	host = strings.TrimSpace(host)
+	if (pt == "http" || pt == "https" || pt == "socks5" || pt == "socks5h") && host != "" && port > 0 {
+		u := url.URL{Scheme: pt, Host: net.JoinHostPort(host, strconv.Itoa(port))}
+		if user != "" || password != "" {
 			u.User = url.UserPassword(user, password)
 		}
 		proxyURL = &u
@@ -98,8 +110,11 @@ func (c *client) call(ctx context.Context, method string, args params, out any) 
 			Retry int `json:"retry_after"`
 		}
 	}
-	err = json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&envelope)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
+		return &apiError{resp.StatusCode, fmt.Sprintf("Telegram HTTP %d: read failed", resp.StatusCode), 0}
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil {
 		return &apiError{resp.StatusCode, fmt.Sprintf("Telegram HTTP %d: invalid response", resp.StatusCode), 0}
 	}
 	if !envelope.OK || resp.StatusCode/100 != 2 {
@@ -107,17 +122,37 @@ func (c *client) call(ctx context.Context, method string, args params, out any) 
 		if code == 0 {
 			code = resp.StatusCode
 		}
-		return &apiError{code, strings.ReplaceAll(envelope.Description, c.Token, "[redacted]"), envelope.Parameters.Retry}
+		return &apiError{code, redactSecrets(envelope.Description, c.Token, c.Password), envelope.Parameters.Retry}
 	}
 	if out != nil {
 		return json.Unmarshal(envelope.Result, out)
 	}
 	return nil
 }
-func (c *client) html(ctx context.Context, chat, text string, reply int64) error {
-	args := params{"chat_id": chat, "text": text, "parse_mode": "HTML", "link_preview_options": params{"is_disabled": true}}
+
+func (c *client) sendHTML(ctx context.Context, chat, text string, reply int64, buttons [][]params) error {
+	args := params{
+		"chat_id":              chat,
+		"text":                 text,
+		"parse_mode":           "HTML",
+		"link_preview_options": params{"is_disabled": true},
+	}
 	if reply != 0 {
 		args["reply_parameters"] = params{"message_id": reply, "allow_sending_without_reply": true}
 	}
-	return c.call(ctx, "sendMessage", args, nil)
+	if len(buttons) > 0 {
+		args["reply_markup"] = params{"inline_keyboard": buttons}
+	}
+	err := c.call(ctx, "sendMessage", args, nil)
+	if isParseEntitiesError(err) {
+		delete(args, "parse_mode")
+		return c.call(ctx, "sendMessage", args, nil)
+	}
+	return err
+}
+
+func (c *client) sendChatAction(ctx context.Context, chat, action string) error {
+	actCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return c.call(actCtx, "sendChatAction", params{"chat_id": chat, "action": action}, nil)
 }

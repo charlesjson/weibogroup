@@ -1,25 +1,32 @@
 package main
 
-var menu = []struct{ Command, ZH, EN string }{
-	{"start", "开始绑定", "Start binding"},
-	{"bind", "绑定授权码", "Bind an auth code"},
-	{"status", "查看状态", "Show status"},
-	{"rules", "查看规则", "Show rules"},
-	{"addrule", "添加规则", "Add a rule"},
-	{"watchuser", "监控指定微博用户", "Monitor a Weibo sender"},
-	{"setrule", "修改规则", "Update a rule"},
-	{"mute", "静音规则", "Mute a rule"},
-	{"unmute", "恢复规则", "Unmute a rule"},
-	{"delrule", "删除规则", "Delete a rule"},
-	{"stats", "查看统计", "Show statistics"},
-	{"recent", "最近推送", "Show recent deliveries"},
-	{"groups", "查看可查询群", "List queryable groups"},
-	{"usegroup", "选择默认群", "Select the default group"},
-	{"ask", "询问群聊内容", "Ask about group messages"},
-	{"daily", "生成群日报", "Generate a group daily summary"},
-	{"prompts", "查看提示词配置", "List prompt profiles"},
-	{"useprompt", "选择提示词配置", "Select a prompt profile"},
-	{"grant", "授权用户", "Grant access"},
-	{"revoke", "撤销授权", "Revoke access"},
-	{"help", "查看帮助", "Show help"},
+type menuEntry struct {
+	Command string
+	Key     string
+}
+
+var menu = []menuEntry{
+	{"start", "bot.command.start"},
+	{"menu", "bot.command.menu"},
+	{"bind", "bot.command.bind"},
+	{"status", "bot.command.status"},
+	{"rules", "bot.command.rules"},
+	{"addrule", "bot.command.addRule"},
+	{"watchuser", "bot.command.watchUser"},
+	{"setrule", "bot.command.setRule"},
+	{"mute", "bot.command.mute"},
+	{"unmute", "bot.command.unmute"},
+	{"delrule", "bot.command.deleteRule"},
+	{"stats", "bot.command.stats"},
+	{"recent", "bot.command.recent"},
+	{"groups", "bot.command.groups"},
+	{"usegroup", "bot.command.useGroup"},
+	{"ask", "bot.command.ask"},
+	{"daily", "bot.command.daily"},
+	{"prompts", "bot.command.prompts"},
+	{"useprompt", "bot.command.usePrompt"},
+	{"grants", "bot.command.grants"},
+	{"grant", "bot.command.grant"},
+	{"revoke", "bot.command.revoke"},
+	{"help", "bot.command.help"},
 }

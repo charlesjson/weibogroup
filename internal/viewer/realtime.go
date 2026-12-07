@@ -156,8 +156,9 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	}
 	h := s.realtime
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.stopping || h.ctx.Err() != nil {
+	stopping := h.stopping || h.ctx.Err() != nil
+	h.mu.Unlock()
+	if stopping {
 		send(w, 503, object{"error": "Server shutting down"})
 		return
 	}
@@ -167,8 +168,15 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := &realtimePeer{s: s, socket: ws, owner: req.owner, token: id, session: digest(literalCookie(r, "wg_session")), live: req.q.Get("live") == "1" && id == 0, account: req.q.Get("accountId"), group: req.q.Get("groupId"), hints: make(chan realtime.Event, 32), states: map[string]string{}, reads: map[string]string{}, jobs: map[string]string{}, tails: map[string]string{}, quotes: map[string]string{}, windows: map[string]object{}, tasks: map[string]string{}, exports: map[string]exportCursor{}, accountStates: map[string]string{}, taskSubscription: req.q.Get("live") == "1" && req.q.Get("jobs") == "1" && id == 0}
+	h.mu.Lock()
+	if h.stopping || h.ctx.Err() != nil {
+		h.mu.Unlock()
+		p.close(1001, "Server shutting down")
+		return
+	}
 	h.peers[p] = true
 	h.wg.Add(1)
+	h.mu.Unlock()
 	go func() {
 		defer h.wg.Done()
 		defer func() { h.mu.Lock(); delete(h.peers, p); h.mu.Unlock() }()
@@ -251,7 +259,7 @@ func (p *realtimePeer) run(parent context.Context) {
 	defer tick.Stop()
 	defer ping.Stop()
 	for {
-		var hint *realtime.Event
+		var hints []realtime.Event
 		select {
 		case <-ctx.Done():
 			return
@@ -261,10 +269,18 @@ func (p *realtimePeer) run(parent context.Context) {
 			}
 			continue
 		case event := <-p.hints:
-			hint = &event
+			hints = append(hints, event)
+			for draining := true; draining; {
+				select {
+				case next := <-p.hints:
+					hints = append(hints, next)
+				default:
+					draining = false
+				}
+			}
 		case <-tick.C:
 		}
-		if err := p.refresh(ctx, false, hint); err != nil {
+		if err := p.refresh(ctx, false, hints); err != nil {
 			p.close(1013, "Reconnect to catch up")
 			return
 		}
@@ -281,7 +297,7 @@ var realtimeWindowRevision = `(select coalesce(jsonb_object_agg(recent.message_i
  where m.account_id=g.account_id and m.group_id=g.group_id and m.is_deleted=0
  order by coalesce(m.message_time,0) desc,` + models.MessageIDOrderFor("m.message_id") + ` desc,m.message_id desc limit 21) recent)`
 
-func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realtime.Event) error {
+func (p *realtimePeer) refresh(parent context.Context, initial bool, hints []realtime.Event) error {
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	active, err := p.active(ctx)
@@ -303,15 +319,23 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 		LastMessageTime *int64  `gorm:"column:last_message_time"`
 		NewestMessageID *string `gorm:"column:newest_message_id"`
 	}
+	var windowExpr string
+	var selectArgs []any
+	if p.live && p.account != "" && p.group != "" {
+		windowExpr = `CASE WHEN g.account_id = ? AND g.group_id = ? THEN ` + realtimeWindowRevision + ` ELSE '{}'::jsonb END AS window_revision`
+		selectArgs = []any{p.account, p.group}
+	} else {
+		windowExpr = `'{}'::jsonb AS window_revision`
+	}
 	var rows []groupRow
 	err = db.Table("groups AS g").
 		Joins("JOIN accounts AS a ON a.account_id = g.account_id").
 		Joins("LEFT JOIN group_read_positions AS rp ON rp.owner_user_id = a.owner_user_id AND rp.account_id = g.account_id AND rp.group_id = g.group_id").
 		Joins("LEFT JOIN group_message_counts AS c ON c.account_id = g.account_id AND c.group_id = g.group_id").
 		Where("a.owner_user_id = ?", p.owner).
-		Select(`g.account_id, g.group_id, g.quote_revision, COALESCE(c.message_count, 0) AS message_count, rp.message_id AS read_message_id, ` + realtimeWindowRevision + ` AS window_revision,
+		Select(`g.account_id, g.group_id, g.quote_revision, COALESCE(c.message_count, 0) AS message_count, rp.message_id AS read_message_id, `+windowExpr+`,
 			(SELECT MAX(m.message_time) FROM messages m WHERE m.account_id = g.account_id AND m.group_id = g.group_id AND m.is_deleted = 0) AS last_message_time,
-			(SELECT m.message_id FROM messages m WHERE m.account_id = g.account_id AND m.group_id = g.group_id AND m.is_deleted = 0 ORDER BY COALESCE(m.message_time, 0) DESC, ` + models.MessageIDOrderFor("m.message_id") + ` DESC, m.message_id DESC LIMIT 1) AS newest_message_id`).
+			(SELECT m.message_id FROM messages m WHERE m.account_id = g.account_id AND m.group_id = g.group_id AND m.is_deleted = 0 ORDER BY COALESCE(m.message_time, 0) DESC, `+models.MessageIDOrderFor("m.message_id")+` DESC, m.message_id DESC LIMIT 1) AS newest_message_id`, selectArgs...).
 		Order("g.account_id, g.group_id").
 		Scan(&rows).Error
 	if err != nil {
@@ -347,7 +371,21 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 			}
 		}
 		p.windows[key] = window
-		force := hint != nil && hint.AccountID == a && hint.GroupID == b && hint.Source != nil && (*hint.Source == "viewer-recall" || *hint.Source == "viewer-attitude" || *hint.Source == "quote-repair" || *hint.Source == "history-job")
+		force := false
+		hintSource := ""
+		for i := range hints {
+			h := &hints[i]
+			if h.AccountID != a || h.GroupID != b || h.Source == nil {
+				continue
+			}
+			switch *h.Source {
+			case "viewer-recall", "viewer-attitude", "quote-repair", "history-job":
+				force = true
+			}
+			if h.Type == realtime.GroupUpdated && *h.Source != "read-position" {
+				hintSource = *h.Source
+			}
+		}
 		if initial || (!force && p.states[key] == sig && (!p.live || p.reads[key] == read)) {
 			continue
 		}
@@ -358,8 +396,8 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 		if g.LastMessageTime != nil {
 			event["lastMessageTime"] = *g.LastMessageTime
 		}
-		if hint != nil && hint.Type == realtime.GroupUpdated && hint.AccountID == a && hint.GroupID == b && hint.Source != nil && *hint.Source != "read-position" {
-			event["source"] = *hint.Source
+		if hintSource != "" {
+			event["source"] = hintSource
 		}
 		if quoteChanged {
 			event["source"] = "quote-repair"
@@ -411,6 +449,11 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 		if _, ok := next[key]; !ok {
 			delete(p.windows, key)
 			delete(p.quotes, key)
+		}
+	}
+	for key := range p.tails {
+		if _, ok := next[key]; !ok {
+			delete(p.tails, key)
 		}
 	}
 	p.states, p.reads = next, reads
@@ -509,11 +552,6 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 		}
 		p.tasks = next
 	}
-	if p.taskSubscription {
-		if err := p.exportProgress(ctx, initial); err != nil {
-			return err
-		}
-	}
 	type healthRow struct {
 		AccountID     string `gorm:"column:account_id"`
 		Online        bool   `gorm:"column:online"`
@@ -527,6 +565,15 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 		Scan(&healthRows).Error
 	if err != nil {
 		return err
+	}
+	ownedAccounts := make(map[string]bool, len(healthRows))
+	for _, hr := range healthRows {
+		ownedAccounts[hr.AccountID] = true
+	}
+	if p.taskSubscription {
+		if err := p.exportProgress(initial, ownedAccounts); err != nil {
+			return err
+		}
 	}
 	nextAccounts := map[string]string{}
 	for _, hr := range healthRows {
@@ -547,13 +594,22 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hint *realt
 		}
 	}
 	p.accountStates = nextAccounts
-	if hint != nil && hint.Type == realtime.AccountStatus {
-		var count int64
-		if err := db.Model(&models.Account{}).Where("owner_user_id = ? AND account_id = ?", p.owner, hint.AccountID).Limit(1).Count(&count).Error; err != nil {
-			return err
+	var seenAccountHints map[string]bool
+	for i := range hints {
+		h := &hints[i]
+		if h.Type != realtime.AccountStatus || !ownedAccounts[h.AccountID] {
+			continue
 		}
-		if count > 0 {
-			return p.send(hint)
+		sig := string(jsonBytes(h))
+		if seenAccountHints == nil {
+			seenAccountHints = make(map[string]bool)
+		}
+		if seenAccountHints[sig] {
+			continue
+		}
+		seenAccountHints[sig] = true
+		if err := p.send(h); err != nil {
+			return err
 		}
 	}
 	return nil

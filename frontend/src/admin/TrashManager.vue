@@ -131,6 +131,8 @@ async function restoreScope(): Promise<void> {
   try {
     await restoreTrash({ accountId: accountId.value, groupId: groupId.value || undefined });
     await load();
+  } catch (error: unknown) {
+    errorMsg.value = localizedError(error, 'admin.ui.trash.restoreFailed');
   } finally {
     busy.value = false;
   }
@@ -142,6 +144,8 @@ async function purgeScope(): Promise<void> {
   try {
     await purgeTrash({ accountId: accountId.value, groupId: groupId.value || undefined });
     await load();
+  } catch (error: unknown) {
+    errorMsg.value = localizedError(error, 'admin.ui.trash.purgeFailed');
   } finally {
     busy.value = false;
   }
@@ -301,7 +305,7 @@ onMounted(load);
   align-items: end;
   flex-wrap: wrap;
 }
-.trash-controls .admin-field {
+.trash-controls :deep(.admin-field) {
   min-width: 180px;
   flex: 1 1 180px;
 }

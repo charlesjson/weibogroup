@@ -41,18 +41,58 @@ function isRealtimeEvent(value: unknown): value is ViewerEvent {
   return false;
 }
 
+interface WebSocketReadyInfo {
+  isReconnect: boolean;
+  isScopeChange: boolean;
+  groupChanged: boolean;
+}
+
 interface Options {
   group?: () => { accountId: string | null; groupId: string | null };
   tasks?: boolean | (() => boolean);
-  ready?: () => void;
+  ready?: (info: WebSocketReadyInfo) => void;
 }
 const listeners = new Map<(event: ViewerEvent) => void, Options>();
 const live = ref<boolean>(false);
 let socket: WebSocket | null = null;
 let timer: number | undefined;
 let url: string = '';
+let lastGroupKey: string = '';
+let reconnectAttempt: number = 0;
+let pendingHiddenReconnect: boolean = false;
+let visibilityBound: boolean = false;
 
-function connect(): void {
+const BASE_RECONNECT_MS = 1500;
+const MAX_RECONNECT_MS = 30_000;
+
+function nextReconnectDelay(): number {
+  const exp: number = Math.min(MAX_RECONNECT_MS, BASE_RECONNECT_MS * 2 ** reconnectAttempt);
+  reconnectAttempt = Math.min(reconnectAttempt + 1, 6);
+  const jitter: number = exp * 0.2 * (Math.random() * 2 - 1);
+  return Math.max(500, Math.round(exp + jitter));
+}
+
+function onVisibilityChange(): void {
+  if (document.hidden || !pendingHiddenReconnect || !listeners.size) return;
+  pendingHiddenReconnect = false;
+  reconnectAttempt = 0;
+  connect('reconnect');
+}
+
+function syncVisibilityListener(): void {
+  if (typeof document === 'undefined') return;
+  if (listeners.size > 0 && !visibilityBound) {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    visibilityBound = true;
+  } else if (listeners.size === 0 && visibilityBound) {
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    visibilityBound = false;
+    pendingHiddenReconnect = false;
+  }
+}
+
+function connect(explicitReason?: 'reconnect'): void {
+  syncVisibilityListener();
   const params: URLSearchParams = new URLSearchParams({ live: '1' });
   for (const options of listeners.values()) {
     const group: { accountId: string | null; groupId: string | null } | undefined = options.group?.();
@@ -66,15 +106,36 @@ function connect(): void {
     ? `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws?${params}`
     : '';
   if (target === url && socket) return;
+  const previousUrl: string = url;
+  const nextGroupKey: string =
+    params.get('accountId') && params.get('groupId')
+      ? `${params.get('accountId')}:${params.get('groupId')}`
+      : '';
+  const groupChanged: boolean = nextGroupKey !== lastGroupKey;
+  const reason: 'initial' | 'scope-change' | 'reconnect' =
+    explicitReason ?? (previousUrl === '' ? 'initial' : 'scope-change');
+
   url = target;
+  lastGroupKey = nextGroupKey;
   clearTimeout(timer);
+  timer = undefined;
+  pendingHiddenReconnect = false;
+  if (reason !== 'reconnect') reconnectAttempt = 0;
+
   const previous: WebSocket | null = socket;
   socket = null;
   live.value = false;
   previous?.close();
   if (!target) return;
+
+  if (reason === 'reconnect' && typeof document !== 'undefined' && document.hidden) {
+    pendingHiddenReconnect = true;
+    return;
+  }
+
   const current: WebSocket = new WebSocket(target);
   socket = current;
+  let readyCount: number = 0;
   current.onmessage = ({ data }) => {
     if (socket !== current) return;
     let event: ViewerEvent | { type?: string; live?: boolean } | null;
@@ -84,8 +145,17 @@ function connect(): void {
       return;
     }
     if (event?.type === 'ready') {
+      readyCount += 1;
+      reconnectAttempt = 0;
       live.value = event.live === true;
-      for (const options of listeners.values()) options.ready?.();
+      const isReconnect: boolean = reason === 'reconnect' || readyCount > 1;
+      const isScopeChange: boolean = !isReconnect && reason === 'scope-change';
+      const info: WebSocketReadyInfo = {
+        isReconnect,
+        isScopeChange,
+        groupChanged: !isReconnect && groupChanged,
+      };
+      for (const options of listeners.values()) options.ready?.(info);
     } else if (isRealtimeEvent(event)) {
       for (const notify of listeners.keys()) notify(event);
     }
@@ -94,7 +164,12 @@ function connect(): void {
     if (socket !== current) return;
     socket = null;
     live.value = false;
-    timer = window.setTimeout(connect, 3000);
+    if (!listeners.size) return;
+    if (typeof document !== 'undefined' && document.hidden) {
+      pendingHiddenReconnect = true;
+      return;
+    }
+    timer = window.setTimeout(() => connect('reconnect'), nextReconnectDelay());
   };
 }
 

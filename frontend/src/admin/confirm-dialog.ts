@@ -1,6 +1,6 @@
 import { ref } from 'vue';
 
-export interface ConfirmDialogOptions {
+interface ConfirmDialogOptions {
   message: string;
   title?: string;
   confirmLabel?: string;
@@ -8,12 +8,12 @@ export interface ConfirmDialogOptions {
   danger?: boolean;
 }
 
-export interface PromptDialogOptions extends ConfirmDialogOptions {
+interface PromptDialogOptions extends ConfirmDialogOptions {
   placeholder?: string;
   expectedValue?: string;
 }
 
-export type ActiveConfirmDialog =
+type ActiveConfirmDialog =
   | ({
       mode: 'confirm';
       resolve: (confirmed: boolean) => void;

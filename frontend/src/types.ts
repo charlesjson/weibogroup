@@ -6,22 +6,15 @@ export { MAX_MESSAGE_CONTENT_LENGTH } from './api/wire';
 export {
   WEIBO_MEDIA_TYPES,
   WEIBO_MEDIA_CATEGORIES,
-  WEIBO_MESSAGE_TYPES,
-  WEIBO_SUB_TYPES,
   WEIBO_AUDIO_FID_MARKER,
   type WeiboMessageCategory,
-  type WeiboMediaTypeCode,
-  type WeiboMessageTypeCode,
-  type WeiboSubTypeCode,
 } from './api/wire';
 
 export type {
-  GroupUpdateEvent,
   HistoryJobStatus,
   HistoryJobRuntimeStatus,
   HistoryJobUpdateEvent,
   AccountStatusEvent,
-  RealtimeEvent,
   ViewerEvent,
   ApiQuote as Quote,
   ApiAsset as Asset,

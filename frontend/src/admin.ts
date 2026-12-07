@@ -1,5 +1,6 @@
 import { createApp } from 'vue';
 import './style.css';
+import './admin.css';
 import AdminRoot from './admin/AdminRoot.vue';
 import { i18n } from './i18n';
 import { initTheme } from './composables/useTheme';

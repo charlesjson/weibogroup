@@ -91,7 +91,16 @@ type StoredMessage struct {
 	Source            string
 	AlertEligible     bool
 	RawJSON           []byte
+	RawObj            map[string]any
 	Quote             *ParsedQuote
+}
+
+type PendingAlertEvent struct {
+	AccountID   string
+	GroupID     string
+	MessageID   string
+	Source      string
+	PayloadJSON string
 }
 
 type StoredAsset struct {

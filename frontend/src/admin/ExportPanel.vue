@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import CalendarDate from '../components/CalendarDate.vue';
-import { computed, ref, watch } from 'vue';
+import { computed, onUnmounted, ref, watch } from 'vue';
 import { useI18n, type Composer } from 'vue-i18n';
 import type { Account, Group } from '../types';
 import AccountGroupFilter from './AccountGroupFilter.vue';
 import ExportJobsList from './ExportJobsList.vue';
 import { createMessageExportJob, createUserExportJob, statsUsers } from '../api/admin';
+import { createLatestTask } from '../utils/latest-task';
 import { localizedError } from '../utils/api';
 import { formatNumber } from '../utils/format';
 import { useExportSubmission } from '../composables/useExportSubmission';
@@ -183,7 +184,29 @@ const {
   submit: submitUser,
 }: ReturnType<typeof useExportSubmission> = useExportSubmission(onQueued);
 
-let senderLoadGeneration: number = 0;
+const senderRequest = createLatestTask<SenderOption[]>({
+  load: async (signal) => {
+    const targetAccountId: string = userAccountId.value;
+    const targetGroupId: string = userGroupId.value;
+    if (!targetAccountId || !targetGroupId) return [];
+    const params: URLSearchParams = new URLSearchParams({ accountId: targetAccountId });
+    if (targetGroupId) params.set('groupId', targetGroupId);
+    const users = await statsUsers<SenderOption>(params, signal);
+    return users.filter((user) => user.uid);
+  },
+  commit: (users) => {
+    senderOptions.value = users;
+  },
+  error: (error) => {
+    senderOptions.value = [];
+    sendersError.value = localizedError(error, 'admin.ui.userStatsLoadFailed');
+  },
+  pending: (value) => {
+    sendersLoading.value = value;
+    if (value) sendersError.value = '';
+  },
+});
+onUnmounted(senderRequest.cancel);
 
 const userDateRangeInvalid = computed<boolean>(() =>
   Boolean(userFromDate.value && userToDate.value && userToDate.value < userFromDate.value),
@@ -263,29 +286,7 @@ watch([userAccountId, userGroupId], () => {
 watch([senderUid, manualUid, manualUidMode, userFromDate, userToDate], clearUserFeedback);
 
 async function loadSenders(): Promise<void> {
-  const targetAccountId: string = userAccountId.value;
-  const targetGroupId: string = userGroupId.value;
-  const generation: number = ++senderLoadGeneration;
-  if (!targetAccountId || !targetGroupId) {
-    senderOptions.value = [];
-    sendersLoading.value = false;
-    return;
-  }
-  sendersLoading.value = true;
-  sendersError.value = '';
-  try {
-    const params: URLSearchParams = new URLSearchParams({ accountId: targetAccountId });
-    if (targetGroupId) params.set('groupId', targetGroupId);
-    const users = await statsUsers<SenderOption>(params);
-    if (generation !== senderLoadGeneration) return;
-    senderOptions.value = users.filter((user) => user.uid);
-  } catch (error: unknown) {
-    if (generation !== senderLoadGeneration) return;
-    senderOptions.value = [];
-    sendersError.value = localizedError(error, 'admin.ui.userStatsLoadFailed');
-  } finally {
-    if (generation === senderLoadGeneration) sendersLoading.value = false;
-  }
+  await senderRequest.run();
 }
 
 function senderLabel(option: SenderOption): string {

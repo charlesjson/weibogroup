@@ -137,7 +137,9 @@ func (svc *semanticService) embedQuery(ctx context.Context, text string) ([]floa
 	svc.cache[text] = queryCacheEntry{embedding: vec, expiresAt: time.Now().Add(semanticQueryCacheTTL)}
 	for len(svc.cacheOrder) > semanticQueryCacheLimit {
 		oldest := svc.cacheOrder[0]
-		svc.cacheOrder = svc.cacheOrder[1:]
+		copy(svc.cacheOrder, svc.cacheOrder[1:])
+		svc.cacheOrder[len(svc.cacheOrder)-1] = ""
+		svc.cacheOrder = svc.cacheOrder[:len(svc.cacheOrder)-1]
 		delete(svc.cache, oldest)
 	}
 	return vec, nil

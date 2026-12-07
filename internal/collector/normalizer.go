@@ -896,6 +896,7 @@ func NormalizeMessage(accountID, groupID string, raw map[string]any) (*Normalize
 			IsSystem:     isSys,
 			MessageKind:  msgKind,
 			RawJSON:      rawBytes,
+			RawObj:       raw,
 			Quote:        quote,
 		},
 		Assets: assets,

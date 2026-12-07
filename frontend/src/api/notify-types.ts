@@ -4,6 +4,8 @@ import type { AppLocale } from '../i18n';
 export type Platform = 'telegram' | 'discord';
 export type PermissionLevel = 'owner' | 'admin' | 'viewer';
 export type RuleMatchType = 'contains' | 'exact' | 'regex';
+export type ProxyType = '' | 'none' | 'http' | 'https' | 'socks5' | 'socks5h';
+export type PollerState = 'active' | 'degraded' | 'offline' | 'unknown' | 'disabled';
 export type IngestSource =
   | 'realtime'
   | 'latest-poll'
@@ -26,12 +28,32 @@ export interface ChannelRow {
   defaultTarget?: string;
   remarks?: string;
   locale: AppLocale;
+  botUsername?: string | null;
+  pollerState?: PollerState;
+  lastBeatAt?: string | number | null;
+  consecutiveFailures?: number;
+  nextRetryAt?: string | number | null;
+  lastError?: string | null;
+  proxyConfigured?: boolean;
+  hasProxyPassword?: boolean;
+  proxyType?: string;
+  proxyHost?: string;
+  proxyPort?: number;
+  proxyUsername?: string;
   pollingStatus?: {
     sessionStatus: string;
     breakerState: string;
     lastPollOkAt: number | null;
     counters: unknown;
   } | null;
+}
+
+export interface ChannelTestResult {
+  ok: boolean;
+  botUsername?: string;
+  botName?: string;
+  reason?: string;
+  error?: string;
 }
 
 export interface TargetRow {
@@ -44,6 +66,27 @@ export interface TargetRow {
   username: string;
   source: string;
   enabled: number;
+}
+
+export interface TargetParseItem {
+  raw: string;
+  chatId: string | null;
+  kind?: 'username' | 'numeric' | 'invite' | 'unknown';
+  ok?: boolean;
+  guildId?: string;
+  warning?: string;
+}
+
+export interface TargetParseResult {
+  targets: string[];
+  resolved: TargetParseItem[];
+}
+
+export interface TargetTestResult {
+  ok: boolean;
+  messageId?: string;
+  reason?: string;
+  error?: string;
 }
 
 export interface GrantRow {
@@ -86,7 +129,7 @@ export interface RuleRow {
   hitCount: number;
 }
 
-export interface RuleDestinationRow {
+interface RuleDestinationRow {
   id: number;
   targetId: number;
   platform: Platform;
@@ -96,6 +139,39 @@ export interface RuleDestinationRow {
   enabled: number;
   template: string;
   pushStrategy: Record<string, unknown>;
+}
+
+export interface RuleHitRow {
+  id: number;
+  accountId: string;
+  groupId: string;
+  messageId: string;
+  matchedKeyword: string;
+  messageTime: number;
+  senderUid: string;
+  senderName: string;
+  createdAt: number;
+}
+
+export interface PushJobRow {
+  id: number;
+  alertEventId?: number;
+  platform: Platform;
+  channelConfigId: number;
+  ruleId?: number | null;
+  targetChat: string;
+  ruleHitIds?: string;
+  alertJson: string;
+  template?: string;
+  status: string;
+  attempts: number;
+  nextRetryAt?: number | null;
+  lastError?: string | null;
+  claimedAt?: number | null;
+  sentAt?: number | null;
+  createdAt: number;
+  updatedAt: number;
+  destinationId?: number | null;
 }
 
 export interface OverviewTotals {

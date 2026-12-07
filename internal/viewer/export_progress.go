@@ -1,7 +1,6 @@
 package viewer
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -9,8 +8,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"time"
-
-	"weibogroup/internal/models"
 )
 
 type exportCursor struct {
@@ -49,7 +46,7 @@ func (s *Server) SetLegacyExportDirectory(dir string) error {
 	}
 	return nil
 }
-func (p *realtimePeer) exportProgress(ctx context.Context, initial bool) error {
+func (p *realtimePeer) exportProgress(initial bool, ownedAccounts map[string]bool) error {
 	if p.s.exportDirectory == "" {
 		return nil
 	}
@@ -97,11 +94,7 @@ func (p *realtimePeer) exportProgress(ctx context.Context, initial bool) error {
 		if json.Unmarshal(data, &job) != nil || job.ID+".json" != entry.Name() || job.Owner != p.owner || job.Expires != nil && *job.Expires <= time.Now().UnixMilli() {
 			continue
 		}
-		var ownedCount int64
-		if err := p.s.gdb(ctx).Model(&models.Account{}).Where("account_id = ? AND owner_user_id = ?", job.Account, p.owner).Count(&ownedCount).Error; err != nil {
-			return err
-		}
-		if ownedCount == 0 {
+		if !ownedAccounts[job.Account] {
 			continue
 		}
 		states := []string{}

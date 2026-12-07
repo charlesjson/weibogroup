@@ -5,14 +5,10 @@ import { messageReferenceSegments, renderMessageReferencesMarkdown } from '../sr
 import { safeAuthenticationCallback, loginLocation } from '../src/utils/auth-continuation';
 import reply from '../../contracts/viewer/nested-reply.json';
 import {
-  composeRouteConditions,
-  jobSummary,
-  parseRouteConditionsInput,
+  buildBindCommand,
+  formatTargetDisplay,
+  parseAlertPreview,
   splitMultiValue,
-  summarize,
-  summarizeConditions,
-  type JobEntry,
-  type RouteEntry,
 } from '../src/admin/telegram/model';
 import { fmtDuration, fmtTime } from '../src/admin/jobs/model';
 import {
@@ -32,23 +28,6 @@ import {
 } from '../src/utils/weibo-emoji';
 import { highlightTextParts, highlightWeiboSegments } from '../src/utils/search-highlights';
 
-const route: RouteEntry = {
-  id: 1,
-  botId: 2,
-  label: '测试规则',
-  targetChats: '@alerts',
-  keywords: '故障,超时',
-  messageTemplate: '',
-  enabled: 1,
-  filterAccounts: '',
-  filterGroups: '',
-  filterSenderUids: '100,100',
-  filterSenderNames: '值班员',
-  commandManaged: 0,
-  createdAt: 1,
-  updatedAt: 1,
-};
-
 test('preserves released MID ordering, citations and saved login callbacks', () => {
   expect([...helpers.messageIds].sort(compareMessageId)).toEqual(helpers.sorted);
   expect(messageReferenceSegments(helpers.text)).toEqual(helpers.segments);
@@ -59,36 +38,16 @@ test('preserves released MID ordering, citations and saved login callbacks', () 
   }
 });
 
-test('telegram model parses, deduplicates and composes route conditions', () => {
+test('telegram model formats multi-value inputs, bind commands, targets and alert previews', () => {
   expect(splitMultiValue(' a, b\na ')).toEqual(['a', 'b', 'a']);
-  expect(parseRouteConditionsInput('故障,故障\nfrom:100\nfrom：值班员')).toEqual({
-    keywords: ['故障'],
-    senderUids: ['100'],
-    senderNames: ['值班员'],
-  });
-  expect(composeRouteConditions(route)).toBe('故障\n超时\nfrom:100\nfrom:100\nfrom:值班员');
-  expect(summarize('a,b', '空')).toBe('a 等 2 项');
-  expect(summarizeConditions(route)).toContain('等 5 项');
-});
-
-test('telegram delivery summaries handle valid and malformed payloads', () => {
-  const job = {
-    id: 1,
-    routeId: 1,
-    routeLabel: '规则',
-    botId: 2,
-    botLabel: 'Bot',
-    targetChat: '@a',
-    status: 'sent',
-    attempts: 1,
-    lastError: null,
-    createdAt: 1,
-    updatedAt: 1,
-    sentAt: 2,
-    alertJson: JSON.stringify({ senderName: '张三', groupName: '产品群', content: '  服务   恢复 ' }),
-  } satisfies JobEntry;
-  expect(jobSummary(job)).toBe('张三 · 产品群 · 服务 恢复');
-  expect(jobSummary({ ...job, alertJson: '{' })).toBe('无法解析告警载荷');
+  expect(buildBindCommand(' ABC 123 ')).toBe('/bind ABC123');
+  expect(buildBindCommand('   ')).toBe('');
+  expect(formatTargetDisplay({ displayName: '告警群', chatId: '-1001' })).toBe('告警群 (-1001)');
+  expect(formatTargetDisplay({ displayName: '', chatId: '-1001' })).toBe('-1001');
+  expect(
+    parseAlertPreview(JSON.stringify({ senderName: '张三', groupName: '产品群', content: '  服务   恢复 ' })),
+  ).toBe('张三 · 产品群 · 服务 恢复');
+  expect(parseAlertPreview('{')).toBe('无法解析告警载荷');
 });
 
 test('job formatting covers empty, seconds, minutes and hours', () => {

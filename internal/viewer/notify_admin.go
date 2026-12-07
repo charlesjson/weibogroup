@@ -53,6 +53,7 @@ func (s *Server) registerNotificationAdmin() {
 	s.route("notification-admin", "PATCH", "/api/admin/channels/{platform}/{id}", s.updateAdminChannel)
 	s.route("notification-admin", "DELETE", "/api/admin/channels/{platform}/{id}", s.deleteAdminChannel)
 	s.route("notification-admin", "POST", "/api/admin/channels/{platform}/{id}/test", s.testAdminChannel)
+	s.route("notification-admin", "POST", "/api/admin/targets/{id}/test", s.testAdminTarget)
 
 	s.route("notification-admin", "GET", "/api/admin/whitelist", s.listAdminWhitelist)
 	s.route("notification-admin", "POST", "/api/admin/whitelist", s.createAdminWhitelist)
@@ -69,6 +70,7 @@ func (s *Server) registerNotificationAdmin() {
 	s.route("notification-admin", "GET", "/api/admin/stats/by-rule", s.getNotifyStatsByRule)
 	s.route("notification-admin", "GET", "/api/admin/stats/by-keyword", s.getNotifyStatsByKeyword)
 	s.route("notification-admin", "GET", "/api/admin/push-jobs", s.listAdminPushJobs)
+	s.route("notification-admin", "POST", "/api/admin/push-jobs/{id}/retry", s.retryAdminPushJob)
 	s.route("notification-admin", "GET", "/api/admin/activity-logs", s.listAdminActivityLogs)
 
 	s.route("notification-admin", "GET", "/api/v1/notification-channels", s.getExternalNotificationChannels)
@@ -219,6 +221,110 @@ func (s *Server) hasOwnedNotificationChannel(ctx context.Context, owner, platfor
 	}
 }
 
+func parseHeartbeatCounters(raw any) object {
+	if m := obj(raw); m != nil {
+		return m
+	}
+	if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
+		var m object
+		if json.Unmarshal([]byte(s), &m) == nil {
+			return m
+		}
+	}
+	return nil
+}
+
+func formatHeartbeatTimestamp(v any) any {
+	n, ok := notifyIntVal(v)
+	if !ok || n <= 0 {
+		return nil
+	}
+	if n >= 1_000_000_000_000 {
+		return time.UnixMilli(n).UTC().Format(time.RFC3339)
+	}
+	return time.Unix(n, 0).UTC().Format(time.RFC3339)
+}
+
+func enrichAdminChannelRow(row object, now int64) {
+	row["botToken"] = maskSecret(txt(row["rawToken"]))
+	delete(row, "rawToken")
+
+	hasProxyPassword := txt(row["rawProxyPassword"]) != ""
+	delete(row, "rawProxyPassword")
+	pt := strings.ToLower(jsvalue.Trim(txt(row["proxyType"])))
+	proxyConfigured := pt != "" && pt != "none" && jsvalue.Trim(txt(row["proxyHost"])) != ""
+	row["proxyConfigured"] = proxyConfigured
+	row["hasProxyPassword"] = hasProxyPassword
+
+	enabledNum, _ := notifyIntVal(row["enabled"])
+	enabled := enabledNum == 1
+	if b, ok := row["enabled"].(bool); ok {
+		enabled = b
+	}
+	lastBeat, hasBeat := notifyIntVal(row["hbLastBeat"])
+	hasValidBeat := hasBeat && lastBeat > 0
+
+	pollerState := "disabled"
+	if enabled {
+		pollerState = "unknown"
+		if hasValidBeat {
+			if (now - lastBeat) > notifyHeartbeatStaleS {
+				pollerState = "offline"
+			} else if st := txt(row["hbStatus"]); st == "degraded" || st == "active" {
+				pollerState = st
+			}
+		}
+	}
+
+	var lastBeatAt any
+	if hasValidBeat {
+		lastBeatAt = time.Unix(lastBeat, 0).UTC().Format(time.RFC3339)
+	}
+
+	counters := parseHeartbeatCounters(row["hbCounters"])
+	var botUsername any
+	if counters != nil {
+		if u := strings.TrimPrefix(strings.TrimSpace(txt(counters["botUsername"])), "@"); u != "" {
+			botUsername = u
+		}
+	}
+	var consecutiveFailures int64
+	var nextRetryAt any
+	var lastError any
+	if counters != nil {
+		if cf, ok := notifyIntVal(counters["consecutiveFailures"]); ok && cf >= 0 {
+			consecutiveFailures = cf
+		}
+		nextRetryAt = formatHeartbeatTimestamp(counters["nextRetryAt"])
+		if le := strings.TrimSpace(txt(counters["lastError"])); le != "" {
+			lastError = le
+		}
+	}
+
+	var polling any
+	if enabled && hasValidBeat && (now-lastBeat) <= notifyHeartbeatStaleS {
+		polling = object{
+			"sessionStatus": txt(row["hbStatus"]),
+			"breakerState":  txt(row["hbBreaker"]),
+			"lastPollOkAt":  row["hbLastPollOk"],
+			"counters":      row["hbCounters"],
+		}
+	}
+	row["pollingStatus"] = polling
+	row["botUsername"] = botUsername
+	row["pollerState"] = pollerState
+	row["lastBeatAt"] = lastBeatAt
+	row["consecutiveFailures"] = consecutiveFailures
+	row["nextRetryAt"] = nextRetryAt
+	row["lastError"] = lastError
+
+	delete(row, "hbStatus")
+	delete(row, "hbBreaker")
+	delete(row, "hbLastBeat")
+	delete(row, "hbLastPollOk")
+	delete(row, "hbCounters")
+}
+
 func (s *Server) listAdminChannels(r *request) (any, error) {
 	platform := r.q.Get("platform")
 	if platform == "" {
@@ -226,21 +332,27 @@ func (s *Server) listAdminChannels(r *request) (any, error) {
 	}
 	db := s.gdb(r.Context())
 	if platform == "discord" {
+		now, err := s.currentEpoch(r.Context())
+		if err != nil {
+			return nil, err
+		}
 		q := db.Table("discord_configs AS d").
 			Joins("JOIN notification_channels AS c ON c.platform = 'discord' AND c.channel_config_id = d.id AND c.owner_user_id = d.owner_user_id").
+			Joins("LEFT JOIN worker_heartbeats AS h ON h.worker_key = 'discord-bot:' || d.id::text AND h.owner = d.owner_user_id").
 			Where("d.owner_user_id = ? AND c.deleted_at IS NULL", r.owner).
 			Select(`d.id, 'discord' AS platform, d.label, d.bot_token AS "rawToken", d.application_id AS "applicationId",
 				d.enabled, d.proxy_type AS "proxyType", d.proxy_host AS "proxyHost", d.proxy_port AS "proxyPort",
-				d.proxy_username AS "proxyUsername", d.api_base AS "apiBase", d.default_target AS "defaultTarget",
-				d.remarks, c.locale, d.created_at AS "createdAt", d.updated_at AS "updatedAt"`).
+				d.proxy_username AS "proxyUsername", d.proxy_password AS "rawProxyPassword", d.api_base AS "apiBase", d.default_target AS "defaultTarget",
+				d.remarks, c.locale, d.created_at AS "createdAt", d.updated_at AS "updatedAt",
+				h.session_status AS "hbStatus", h.breaker_state AS "hbBreaker", h.last_beat_at AS "hbLastBeat",
+				h.last_poll_ok_at AS "hbLastPollOk", h.counters_json AS "hbCounters"`).
 			Order("d.created_at ASC")
 		rows, err := gormRows(db, q)
 		if err != nil {
 			return nil, err
 		}
 		for _, row := range rows {
-			row["botToken"] = maskSecret(txt(row["rawToken"]))
-			delete(row, "rawToken")
+			enrichAdminChannelRow(row, now)
 		}
 		return object{"channels": rows}, nil
 	}
@@ -257,7 +369,7 @@ func (s *Server) listAdminChannels(r *request) (any, error) {
 		Where("b.owner_user_id = ? AND c.deleted_at IS NULL", r.owner).
 		Select(`b.id, 'telegram' AS platform, b.label, b.bot_token AS "rawToken", b.enabled,
 			b.proxy_type AS "proxyType", b.proxy_host AS "proxyHost", b.proxy_port AS "proxyPort",
-			b.proxy_username AS "proxyUsername", b.api_root AS "apiRoot", b.default_target AS "defaultTarget",
+			b.proxy_username AS "proxyUsername", b.proxy_password AS "rawProxyPassword", b.api_root AS "apiRoot", b.default_target AS "defaultTarget",
 			b.remarks, c.locale, b.created_at AS "createdAt", b.updated_at AS "updatedAt",
 			h.session_status AS "hbStatus", h.breaker_state AS "hbBreaker", h.last_beat_at AS "hbLastBeat",
 			h.last_poll_ok_at AS "hbLastPollOk", h.counters_json AS "hbCounters"`).
@@ -267,25 +379,7 @@ func (s *Server) listAdminChannels(r *request) (any, error) {
 		return nil, err
 	}
 	for _, row := range rows {
-		row["botToken"] = maskSecret(txt(row["rawToken"]))
-		delete(row, "rawToken")
-		enabledNum, _ := notifyIntVal(row["enabled"])
-		lastBeat, hasBeat := notifyIntVal(row["hbLastBeat"])
-		var polling any
-		if enabledNum == 1 && hasBeat && (now-lastBeat) <= notifyHeartbeatStaleS {
-			polling = object{
-				"sessionStatus": txt(row["hbStatus"]),
-				"breakerState":  txt(row["hbBreaker"]),
-				"lastPollOkAt":  row["hbLastPollOk"],
-				"counters":      row["hbCounters"],
-			}
-		}
-		row["pollingStatus"] = polling
-		delete(row, "hbStatus")
-		delete(row, "hbBreaker")
-		delete(row, "hbLastBeat")
-		delete(row, "hbLastPollOk")
-		delete(row, "hbCounters")
+		enrichAdminChannelRow(row, now)
 	}
 	return object{"channels": rows}, nil
 }
@@ -462,7 +556,6 @@ func (s *Server) updateAdminChannel(r *request) (any, error) {
 			{"proxyType", "proxy_type"},
 			{"proxyHost", "proxy_host"},
 			{"proxyUsername", "proxy_username"},
-			{"proxyPassword", "proxy_password"},
 			{"defaultTarget", "default_target"},
 			{"remarks", "remarks"},
 		}
@@ -475,6 +568,12 @@ func (s *Server) updateAdminChannel(r *request) (any, error) {
 			if _, ok := r.body[f[0]]; ok {
 				updates[f[1]] = txt(r.body[f[0]])
 			}
+		}
+		// Keep existing proxy password when omitted or blank on PATCH; clear only when explicitly requested.
+		if pw := txt(r.body["proxyPassword"]); pw != "" {
+			updates["proxy_password"] = pw
+		} else if clearPW, ok := r.body["clearProxyPassword"].(bool); ok && clearPW {
+			updates["proxy_password"] = ""
 		}
 		if tok := txt(r.body["botToken"]); tok != "" {
 			updates["bot_token"] = tok
@@ -556,9 +655,10 @@ func (s *Server) deleteAdminChannel(r *request) (any, error) {
 }
 
 func newNotifyProxyHTTPClient(proxyType, proxyHost string, proxyPort int, username, password string) (*http.Client, error) {
-	transport := &http.Transport{
-		DialContext: (&net.Dialer{Timeout: 8 * time.Second}).DialContext,
-	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	dialer8s := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
+	transport.DialContext = dialer8s.DialContext
 	pt := strings.ToLower(jsvalue.Trim(proxyType))
 	if pt != "" && pt != "none" && jsvalue.Trim(proxyHost) != "" && proxyPort > 0 {
 		addr := net.JoinHostPort(jsvalue.Trim(proxyHost), strconv.Itoa(proxyPort))
@@ -574,7 +674,7 @@ func newNotifyProxyHTTPClient(proxyType, proxyHost string, proxyPort int, userna
 			if username != "" || password != "" {
 				auth = &proxy.Auth{User: username, Password: password}
 			}
-			dialer, err := proxy.SOCKS5("tcp", addr, auth, proxy.Direct)
+			dialer, err := proxy.SOCKS5("tcp", addr, auth, dialer8s)
 			if err != nil {
 				return nil, err
 			}
@@ -590,6 +690,13 @@ func newNotifyProxyHTTPClient(proxyType, proxyHost string, proxyPort int, userna
 	return &http.Client{Transport: transport, Timeout: 10 * time.Second}, nil
 }
 
+func sanitizeBotToken(msg, token string) string {
+	if token == "" || msg == "" {
+		return msg
+	}
+	return strings.ReplaceAll(msg, token, "[redacted]")
+}
+
 func validateTelegramGetMe(ctx context.Context, client *http.Client, token, apiRoot string) object {
 	base := strings.TrimRight(jsvalue.Trim(apiRoot), "/")
 	if base == "" {
@@ -598,11 +705,11 @@ func validateTelegramGetMe(ctx context.Context, client *http.Client, token, apiR
 	endpoint := fmt.Sprintf("%s/bot%s/getMe", base, token)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return object{"ok": false, "reason": "network", "error": err.Error()}
+		return object{"ok": false, "reason": "network", "error": sanitizeBotToken(err.Error(), token)}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return object{"ok": false, "reason": "network", "error": err.Error()}
+		return object{"ok": false, "reason": "network", "error": sanitizeBotToken(err.Error(), token)}
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -626,7 +733,7 @@ func validateTelegramGetMe(ctx context.Context, client *http.Client, token, apiR
 		if errMsg == "" {
 			errMsg = fmt.Sprintf("HTTP %d", resp.StatusCode)
 		}
-		return object{"ok": false, "reason": reason, "error": errMsg}
+		return object{"ok": false, "reason": reason, "error": sanitizeBotToken(errMsg, token)}
 	}
 	return object{"ok": true, "botUsername": parsed.Result.Username, "botName": parsed.Result.FirstName}
 }
@@ -638,12 +745,12 @@ func validateDiscordGetMe(ctx context.Context, client *http.Client, token, apiBa
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/users/@me", nil)
 	if err != nil {
-		return object{"ok": false, "reason": "network", "error": err.Error()}
+		return object{"ok": false, "reason": "network", "error": sanitizeBotToken(err.Error(), token)}
 	}
 	req.Header.Set("Authorization", "Bot "+token)
 	resp, err := client.Do(req)
 	if err != nil {
-		return object{"ok": false, "reason": "network", "error": err.Error()}
+		return object{"ok": false, "reason": "network", "error": sanitizeBotToken(err.Error(), token)}
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -652,9 +759,155 @@ func validateDiscordGetMe(ctx context.Context, client *http.Client, token, apiBa
 		if msg == "" {
 			msg = fmt.Sprintf("HTTP %d", resp.StatusCode)
 		}
-		return object{"ok": false, "reason": "network", "error": msg}
+		reason := "network"
+		if resp.StatusCode == 401 {
+			reason = "unauthorized"
+		}
+		return object{"ok": false, "reason": reason, "error": sanitizeBotToken(msg, token)}
 	}
-	return object{"ok": true}
+	var parsed struct {
+		Username   string `json:"username"`
+		GlobalName string `json:"global_name"`
+	}
+	res := object{"ok": true}
+	if json.Unmarshal(body, &parsed) == nil {
+		if parsed.Username != "" {
+			res["botUsername"] = parsed.Username
+		}
+		if parsed.GlobalName != "" {
+			res["botName"] = parsed.GlobalName
+		} else if parsed.Username != "" {
+			res["botName"] = parsed.Username
+		}
+	}
+	return res
+}
+
+func sendTelegramTestMessage(ctx context.Context, client *http.Client, token, apiRoot, chatID, text string) object {
+	base := strings.TrimRight(jsvalue.Trim(apiRoot), "/")
+	if base == "" {
+		base = defaultTelegramAPIRoot
+	}
+	endpoint := fmt.Sprintf("%s/bot%s/sendMessage", base, token)
+	payload := string(jsonBytes(object{
+		"chat_id": chatID,
+		"text":    text,
+	}))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(payload))
+	if err != nil {
+		return object{"ok": false, "reason": "network", "error": sanitizeBotToken(err.Error(), token)}
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return object{"ok": false, "reason": "network", "error": sanitizeBotToken(err.Error(), token)}
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var parsed struct {
+		OK          bool   `json:"ok"`
+		ErrorCode   int    `json:"error_code"`
+		Description string `json:"description"`
+		Result      struct {
+			MessageID int64 `json:"message_id"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return object{"ok": false, "reason": "network", "error": fmt.Sprintf("HTTP %d invalid response", resp.StatusCode)}
+	}
+	if !parsed.OK {
+		code := parsed.ErrorCode
+		if code == 0 {
+			code = resp.StatusCode
+		}
+		reason := "provider"
+		switch code {
+		case 401:
+			reason = "unauthorized"
+		case 403:
+			reason = "forbidden"
+		case 400, 404:
+			if strings.Contains(strings.ToLower(parsed.Description), "chat not found") {
+				reason = "chat_not_found"
+			} else {
+				reason = "bad_request"
+			}
+		case 429:
+			reason = "rate_limited"
+		}
+		errMsg := parsed.Description
+		if errMsg == "" {
+			errMsg = fmt.Sprintf("HTTP %d", resp.StatusCode)
+		}
+		return object{"ok": false, "reason": reason, "error": sanitizeBotToken(errMsg, token)}
+	}
+	return object{"ok": true, "messageId": strconv.FormatInt(parsed.Result.MessageID, 10)}
+}
+
+func sendDiscordTestMessage(ctx context.Context, client *http.Client, token, apiBase, channelID, text string) object {
+	base := strings.TrimRight(jsvalue.Trim(apiBase), "/")
+	if base == "" {
+		base = defaultDiscordAPIBase
+	}
+	endpoint := fmt.Sprintf("%s/channels/%s/messages", base, url.PathEscape(channelID))
+	payload := string(jsonBytes(object{
+		"content":          text,
+		"allowed_mentions": object{"parse": []string{}},
+	}))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(payload))
+	if err != nil {
+		return object{"ok": false, "reason": "network", "error": sanitizeBotToken(err.Error(), token)}
+	}
+	req.Header.Set("Authorization", "Bot "+token)
+	req.Header.Set("User-Agent", "DiscordBot (https://github.com/weibogroup, 1.0)")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return object{"ok": false, "reason": "network", "error": sanitizeBotToken(err.Error(), token)}
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var errBody struct {
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(body, &errBody)
+		errMsg := strings.TrimSpace(errBody.Message)
+		if errMsg == "" {
+			errMsg = strings.TrimSpace(string(body))
+		}
+		if errMsg == "" {
+			errMsg = fmt.Sprintf("HTTP %d", resp.StatusCode)
+		}
+		reason := "provider"
+		switch resp.StatusCode {
+		case 401:
+			reason = "unauthorized"
+		case 403:
+			reason = "forbidden"
+		case 404:
+			reason = "chat_not_found"
+		case 429:
+			reason = "rate_limited"
+		}
+		return object{"ok": false, "reason": reason, "error": sanitizeBotToken(errMsg, token)}
+	}
+	var parsed struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(body, &parsed)
+	return object{"ok": true, "messageId": parsed.ID}
+}
+
+func formatDefaultTargetTestMessage(locale, displayName, chatID string) string {
+	targetLabel := strings.TrimSpace(displayName)
+	if targetLabel == "" {
+		targetLabel = chatID
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(locale)), "en") {
+		return fmt.Sprintf("✅ WeiboGroup test push succeeded\nTarget: %s (%s)", targetLabel, chatID)
+	}
+	return fmt.Sprintf("✅ WeiboGroup 测试推送成功\n目标：%s (%s)", targetLabel, chatID)
 }
 
 func (s *Server) testAdminChannel(r *request) (any, error) {
@@ -664,7 +917,7 @@ func (s *Server) testAdminChannel(r *request) (any, error) {
 		return nil, invalid("invalid channel id")
 	}
 	if platform != "telegram" && platform != "discord" {
-		return nil, apiError{400, "INVALID_REQUEST", "Phase 1 仅支持 Telegram"}
+		return nil, apiError{400, "INVALID_REQUEST", "仅支持 Telegram 或 Discord 平台"}
 	}
 	db := s.gdb(r.Context())
 	var cred struct {
@@ -692,6 +945,7 @@ func (s *Server) testAdminChannel(r *request) (any, error) {
 		if cerr != nil {
 			return object{"ok": false, "reason": "network", "error": cerr.Error()}, nil
 		}
+		defer client.CloseIdleConnections()
 		return validateDiscordGetMe(r.Context(), client, cred.BotToken, cred.Endpoint), nil
 	}
 	err = db.Table("telegram_bots AS b").
@@ -709,7 +963,119 @@ func (s *Server) testAdminChannel(r *request) (any, error) {
 	if cerr != nil {
 		return object{"ok": false, "reason": "network", "error": cerr.Error()}, nil
 	}
+	defer client.CloseIdleConnections()
 	return validateTelegramGetMe(r.Context(), client, cred.BotToken, cred.Endpoint), nil
+}
+
+func (s *Server) testAdminTarget(r *request) (any, error) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		return nil, invalid("invalid target id")
+	}
+	customMsg := ""
+	if r.body != nil {
+		if rawMsg, exists := r.body["message"]; exists && rawMsg != nil {
+			msg, ok := rawMsg.(string)
+			if !ok {
+				return nil, invalid("body/message must be string")
+			}
+			customMsg = strings.TrimSpace(msg)
+			if len([]rune(customMsg)) > 2000 {
+				return nil, invalid("body/message must NOT have more than 2000 characters")
+			}
+		}
+	}
+	db := s.gdb(r.Context())
+	var target models.PushTarget
+	err = db.Model(&models.PushTarget{}).
+		Where("id = ? AND owner_user_id = ?", id, r.owner).
+		Take(&target).Error
+	if isNotFound(err) {
+		return nil, apiError{404, "TARGET_NOT_FOUND", "推送目标不存在"}
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	var cred struct {
+		BotToken  string `gorm:"column:bot_token"`
+		ProxyType string `gorm:"column:proxy_type"`
+		ProxyHost string `gorm:"column:proxy_host"`
+		ProxyPort int    `gorm:"column:proxy_port"`
+		ProxyUser string `gorm:"column:proxy_username"`
+		ProxyPass string `gorm:"column:proxy_password"`
+		Endpoint  string `gorm:"column:endpoint"`
+		Locale    string `gorm:"column:locale"`
+	}
+	switch target.Platform {
+	case "telegram":
+		err = db.Table("telegram_bots AS b").
+			Joins("JOIN notification_channels AS c ON c.platform = 'telegram' AND c.channel_config_id = b.id AND c.owner_user_id = b.owner_user_id").
+			Where("b.id = ? AND b.owner_user_id = ? AND c.deleted_at IS NULL", target.ChannelConfigID, r.owner).
+			Select("b.bot_token, b.proxy_type, b.proxy_host, b.proxy_port, b.proxy_username, b.proxy_password, b.api_root AS endpoint, c.locale").
+			Take(&cred).Error
+		if isNotFound(err) {
+			return nil, apiError{404, "CHANNEL_NOT_FOUND", "Bot 不存在"}
+		}
+	case "discord":
+		err = db.Table("discord_configs AS d").
+			Joins("JOIN notification_channels AS c ON c.platform = 'discord' AND c.channel_config_id = d.id AND c.owner_user_id = d.owner_user_id").
+			Where("d.id = ? AND d.owner_user_id = ? AND c.deleted_at IS NULL", target.ChannelConfigID, r.owner).
+			Select("d.bot_token, d.proxy_type, d.proxy_host, d.proxy_port, d.proxy_username, d.proxy_password, d.api_base AS endpoint, c.locale").
+			Take(&cred).Error
+		if isNotFound(err) {
+			return nil, apiError{404, "CHANNEL_NOT_FOUND", "Discord 配置不存在"}
+		}
+	default:
+		res := object{"ok": false, "reason": "unsupported_platform", "error": "不支持的推送平台"}
+		s.logNotifyActivity(r.Context(), db, r.owner, "delivery", "target_tested", target.Platform, int64(target.ChannelConfigID), target.ChatID, object{
+			"targetId": id,
+			"ok":       false,
+			"reason":   res["reason"],
+			"error":    res["error"],
+		})
+		return res, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	text := customMsg
+	if text == "" {
+		text = formatDefaultTargetTestMessage(cred.Locale, target.DisplayName, target.ChatID)
+	}
+
+	client, cerr := newNotifyProxyHTTPClient(cred.ProxyType, cred.ProxyHost, cred.ProxyPort, cred.ProxyUser, cred.ProxyPass)
+	if cerr != nil {
+		res := object{"ok": false, "reason": "network", "error": cerr.Error()}
+		s.logNotifyActivity(r.Context(), db, r.owner, "delivery", "target_tested", target.Platform, int64(target.ChannelConfigID), target.ChatID, object{
+			"targetId": id,
+			"ok":       false,
+			"reason":   res["reason"],
+			"error":    res["error"],
+		})
+		return res, nil
+	}
+	defer client.CloseIdleConnections()
+
+	var res object
+	if target.Platform == "discord" {
+		res = sendDiscordTestMessage(r.Context(), client, cred.BotToken, cred.Endpoint, target.ChatID, text)
+	} else {
+		res = sendTelegramTestMessage(r.Context(), client, cred.BotToken, cred.Endpoint, target.ChatID, text)
+	}
+	detail := object{"targetId": id, "ok": res["ok"] == true}
+	if mid := txt(res["messageId"]); mid != "" {
+		detail["messageId"] = mid
+	}
+	if reason := txt(res["reason"]); reason != "" {
+		detail["reason"] = reason
+	}
+	if errText := txt(res["error"]); errText != "" {
+		detail["error"] = errText
+	}
+	s.logNotifyActivity(r.Context(), db, r.owner, "delivery", "target_tested", target.Platform, int64(target.ChannelConfigID), target.ChatID, detail)
+	return res, nil
 }
 
 func (s *Server) listAdminWhitelist(r *request) (any, error) {
@@ -1138,6 +1504,19 @@ func (s *Server) queryRuleStats(ctx context.Context, f notifyStatsQuery) ([]obje
 		mainQ = mainQ.Where("pt.chat_id = ?", f.chatID)
 		pushesQ = pushesQ.Where("pj.target_chat = ?", f.chatID)
 	}
+	if f.channelID != nil || f.chatID != "" {
+		destFilter := db.Table("monitor_rule_destinations AS mrd2").
+			Joins("JOIN push_targets AS pt2 ON pt2.id = mrd2.target_id").
+			Select("1").
+			Where("mrd2.rule_id = rh.rule_id")
+		if f.channelID != nil {
+			destFilter = destFilter.Where("pt2.channel_config_id = ?", *f.channelID)
+		}
+		if f.chatID != "" {
+			destFilter = destFilter.Where("pt2.chat_id = ?", f.chatID)
+		}
+		hitsQ = hitsQ.Where("EXISTS (?)", destFilter)
+	}
 	hitsSub := hitsQ.Select("rh.rule_id, COUNT(rh.id)::int AS hit_count").Group("rh.rule_id")
 	pushesSub := pushesQ.Select(`pj.rule_id, pj.destination_id, COUNT(pj.id)::int AS push_count,
 		COUNT(*) FILTER (WHERE pj.status = 'sent')::int AS sent_count,
@@ -1159,16 +1538,11 @@ func (s *Server) queryRuleStats(ctx context.Context, f notifyStatsQuery) ([]obje
 	return gormRows(db, mainQ)
 }
 
-func (s *Server) queryKeywordStats(ctx context.Context, f notifyStatsQuery) ([]object, error) {
-	db := s.gdb(ctx)
-	pushSub := db.Table("push_jobs").
-		Select("id, destination_id, status, unnest(rule_hit_ids) AS rule_hit_id").
-		Where("owner_user_id = ?", f.owner)
+func (s *Server) keywordHitsBaseQuery(db *gorm.DB, f notifyStatsQuery) *gorm.DB {
 	q := db.Table("rule_hits AS rh").
 		Joins("JOIN monitor_rules AS mr ON mr.id = rh.rule_id").
 		Joins("JOIN monitor_rule_destinations AS mrd ON mrd.rule_id = mr.id").
 		Joins("JOIN push_targets AS pt ON pt.id = mrd.target_id").
-		Joins("LEFT JOIN (?) AS pj ON pj.destination_id = mrd.id AND pj.rule_hit_id = rh.id", pushSub).
 		Where("rh.matched_keyword <> '' AND mr.owner_user_id = ?", f.owner)
 	if f.from != nil {
 		q = q.Where("rh.created_at >= ?", *f.from)
@@ -1185,7 +1559,29 @@ func (s *Server) queryKeywordStats(ctx context.Context, f notifyStatsQuery) ([]o
 	if f.chatID != "" {
 		q = q.Where("pt.chat_id = ?", f.chatID)
 	}
-	q = q.Select(`rh.matched_keyword AS keyword, mr.platform, pt.channel_config_id AS "channelConfigId",
+	return q
+}
+
+func (s *Server) queryKeywordStats(ctx context.Context, f notifyStatsQuery) ([]object, error) {
+	db := s.gdb(ctx)
+	pushSub := db.Table("push_jobs").
+		Select("id, destination_id, status, unnest(rule_hit_ids) AS rule_hit_id").
+		Where("owner_user_id = ?", f.owner)
+	if f.from != nil {
+		pushSub = pushSub.Where("created_at >= ?", *f.from)
+	}
+	if f.platform != "" {
+		pushSub = pushSub.Where("platform = ?", f.platform)
+	}
+	if f.channelID != nil {
+		pushSub = pushSub.Where("channel_config_id = ?", *f.channelID)
+	}
+	if f.chatID != "" {
+		pushSub = pushSub.Where("target_chat = ?", f.chatID)
+	}
+	q := s.keywordHitsBaseQuery(db, f).
+		Joins("LEFT JOIN (?) AS pj ON pj.destination_id = mrd.id AND pj.rule_hit_id = rh.id", pushSub).
+		Select(`rh.matched_keyword AS keyword, mr.platform, pt.channel_config_id AS "channelConfigId",
 		COUNT(DISTINCT rh.rule_id)::int AS "ruleCount",
 		COUNT(DISTINCT rh.id)::int AS "hitCount",
 		COUNT(DISTINCT CASE WHEN pj.status <> 'cancelled' THEN pj.id END)::int AS "pushCount",
@@ -1197,11 +1593,24 @@ func (s *Server) queryKeywordStats(ctx context.Context, f notifyStatsQuery) ([]o
 	return gormRows(db, q)
 }
 
+func (s *Server) countKeywordBuckets(ctx context.Context, f notifyStatsQuery) (int, error) {
+	db := s.gdb(ctx)
+	sub := s.keywordHitsBaseQuery(db, f).
+		Select("1").
+		Group("rh.matched_keyword, mr.platform, pt.channel_config_id")
+	var count int64
+	err := db.Table("(?) AS kw_buckets", sub).Count(&count).Error
+	return int(count), err
+}
+
 func buildNotifyOverview(chats, rules, keywords []object) (object, []object) {
+	return buildNotifyOverviewWithKeywordCount(chats, rules, len(keywords))
+}
+
+func buildNotifyOverviewWithKeywordCount(chats, rules []object, keywordCount int) (object, []object) {
 	type chBucket struct {
 		platform        string
 		channelConfigID int64
-		hitCount        int64
 		pushCount       int64
 		sentCount       int64
 		failedCount     int64
@@ -1219,9 +1628,7 @@ func buildNotifyOverview(chats, rules, keywords []object) (object, []object) {
 			b = &chBucket{platform: p, channelConfigID: cid, ruleIDs: map[int64]bool{}}
 			buckets[k] = b
 		}
-		v, _ := notifyIntVal(row["hitCount"])
-		b.hitCount += v
-		v, _ = notifyIntVal(row["pushCount"])
+		v, _ := notifyIntVal(row["pushCount"])
 		b.pushCount += v
 		v, _ = notifyIntVal(row["sentCount"])
 		b.sentCount += v
@@ -1242,7 +1649,7 @@ func buildNotifyOverview(chats, rules, keywords []object) (object, []object) {
 			b.ruleIDs[rid] = true
 		}
 	}
-	// Recompute channel hitCount from deduplicated rules per channel.
+	// Compute channel hitCount from deduplicated rules per channel.
 	sortedKeys := make([]string, 0, len(buckets))
 	for k := range buckets {
 		sortedKeys = append(sortedKeys, k)
@@ -1305,7 +1712,7 @@ func buildNotifyOverview(chats, rules, keywords []object) (object, []object) {
 		"channelCount":    len(channels),
 		"chatCount":       len(chats),
 		"ruleCount":       len(uniqueRules),
-		"keywordCount":    len(keywords),
+		"keywordCount":    keywordCount,
 	}
 	return totals, channels
 }
@@ -1323,7 +1730,7 @@ func (s *Server) getNotifyOverview(r *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	keywords, err := s.queryKeywordStats(r.Context(), f)
+	keywordCount, err := s.countKeywordBuckets(r.Context(), f)
 	if err != nil {
 		return nil, err
 	}
@@ -1353,7 +1760,7 @@ func (s *Server) getNotifyOverview(r *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	totals, channels := buildNotifyOverview(chats, rules, keywords)
+	totals, channels := buildNotifyOverviewWithKeywordCount(chats, rules, keywordCount)
 	return object{"totals": totals, "channels": channels, "failures": failures}, nil
 }
 
@@ -1402,6 +1809,13 @@ func (s *Server) getNotifyStatsByKeyword(r *request) (any, error) {
 	return object{"buckets": addSuccessRateToBuckets(rows)}, nil
 }
 
+const adminPushJobSelect = `id, alert_event_id AS "alertEventId", platform, channel_config_id AS "channelConfigId",
+		rule_id AS "ruleId", target_chat AS "targetChat", rule_hit_ids AS "ruleHitIds",
+		alert_json AS "alertJson", template, status, attempts, next_retry_at AS "nextRetryAt",
+		last_error AS "lastError", claimed_at AS "claimedAt", sent_at AS "sentAt",
+		created_at AS "createdAt", updated_at AS "updatedAt", owner_user_id AS "ownerUserId",
+		claim_token AS "claimToken", destination_id AS "destinationId"`
+
 func (s *Server) listAdminPushJobs(r *request) (any, error) {
 	db := s.gdb(r.Context())
 	q := db.Model(&models.PushJob{}).Where("owner_user_id = ?", r.owner)
@@ -1418,12 +1832,7 @@ func (s *Server) listAdminPushJobs(r *request) (any, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
-	q = q.Select(`id, alert_event_id AS "alertEventId", platform, channel_config_id AS "channelConfigId",
-		rule_id AS "ruleId", target_chat AS "targetChat", rule_hit_ids AS "ruleHitIds",
-		alert_json AS "alertJson", template, status, attempts, next_retry_at AS "nextRetryAt",
-		last_error AS "lastError", claimed_at AS "claimedAt", sent_at AS "sentAt",
-		created_at AS "createdAt", updated_at AS "updatedAt", owner_user_id AS "ownerUserId",
-		claim_token AS "claimToken", destination_id AS "destinationId"`).
+	q = q.Select(adminPushJobSelect).
 		Order("created_at DESC, id DESC").
 		Limit(limit)
 	rows, err := gormRows(db, q)
@@ -1431,6 +1840,74 @@ func (s *Server) listAdminPushJobs(r *request) (any, error) {
 		return nil, err
 	}
 	return object{"jobs": rows}, nil
+}
+
+func isRetryablePushJobStatus(status string) bool {
+	return status == "failed" || status == "dead"
+}
+
+func (s *Server) retryAdminPushJob(r *request) (any, error) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		return nil, invalid("invalid push job id")
+	}
+	var (
+		notFound       bool
+		conflictStatus string
+		updatedJob     object
+	)
+	txErr := s.txGorm(r.Context(), func(tx *gorm.DB) error {
+		now, err := dbNowEpoch(r.Context(), tx)
+		if err != nil {
+			return err
+		}
+		var current models.PushJob
+		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND owner_user_id = ?", id, r.owner).
+			Take(&current).Error
+		if isNotFound(err) {
+			notFound = true
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !isRetryablePushJobStatus(current.Status) {
+			conflictStatus = current.Status
+			return nil
+		}
+		if err := tx.Model(&models.PushJob{}).
+			Where("id = ? AND owner_user_id = ?", id, r.owner).
+			Updates(map[string]any{
+				"status":        "queued",
+				"attempts":      0,
+				"last_error":    nil,
+				"claimed_at":    nil,
+				"claim_token":   nil,
+				"next_retry_at": now,
+				"updated_at":    now,
+			}).Error; err != nil {
+			return err
+		}
+		s.logNotifyActivity(r.Context(), tx, r.owner, "delivery", "push_job_retried", current.Platform, int64(current.ChannelConfigID), current.TargetChat, object{
+			"jobId":          id,
+			"previousStatus": current.Status,
+		})
+		updatedJob, err = gormRow(tx, tx.Model(&models.PushJob{}).
+			Where("id = ? AND owner_user_id = ?", id, r.owner).
+			Select(adminPushJobSelect))
+		return err
+	})
+	if txErr != nil {
+		return nil, txErr
+	}
+	if notFound {
+		return nil, apiError{404, "PUSH_JOB_NOT_FOUND", "推送任务不存在"}
+	}
+	if conflictStatus != "" {
+		return nil, apiError{409, "PUSH_JOB_NOT_RETRYABLE", fmt.Sprintf("仅失败或死信状态的推送任务可重试（当前状态：%s）", conflictStatus)}
+	}
+	return object{"ok": true, "job": updatedJob}, nil
 }
 
 func (s *Server) listAdminActivityLogs(r *request) (any, error) {
@@ -1562,12 +2039,15 @@ func (s *Server) getExternalNotificationChannels(r *request) (any, error) {
 			}
 			var consecutiveFailures int64
 			var nextRetryAt any
-			if counters := obj(row["hbCounters"]); counters != nil {
+			if counters := parseHeartbeatCounters(row["hbCounters"]); counters != nil {
 				if cf, ok := notifyIntVal(counters["consecutiveFailures"]); ok && cf >= 0 {
 					consecutiveFailures = cf
 				}
-				if nr, ok := notifyIntVal(counters["nextRetryAt"]); ok {
-					nextRetryAt = nr / 1000
+				if nr, ok := notifyIntVal(counters["nextRetryAt"]); ok && nr > 0 {
+					if nr >= 1_000_000_000_000 {
+						nr /= 1000
+					}
+					nextRetryAt = nr
 				}
 			}
 			channels = append(channels, object{
@@ -1662,11 +2142,11 @@ func (s *Server) getExternalNotificationStats(r *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	keywords, err := s.queryKeywordStats(r.Context(), f)
+	keywordCount, err := s.countKeywordBuckets(r.Context(), f)
 	if err != nil {
 		return nil, err
 	}
-	totals, channels := buildNotifyOverview(chats, rules, keywords)
+	totals, channels := buildNotifyOverviewWithKeywordCount(chats, rules, keywordCount)
 	if pc, _ := notifyIntVal(totals["pushCount"]); pc == 0 {
 		totals["successRate"] = nil
 	}

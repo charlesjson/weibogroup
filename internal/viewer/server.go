@@ -49,7 +49,6 @@ type Server struct {
 	schemas           map[string]contract
 	registrationError error
 	unread            unreadCache
-	dmCache           dmMemoryCache
 	ingress           ingressPeers
 	limiter           *authLimiter
 	oidc              *issuerClient
@@ -326,6 +325,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Fence admission before closing WS peers, which may be slow consumers.
 func (s *Server) StopAdmission() { s.draining.Store(true) }
 
+var routePathReplacer = strings.NewReplacer("{", ":", "}", "")
+
 func (s *Server) route(group, method, path string, fn endpoint) {
 	if !s.groups[group] {
 		return
@@ -334,7 +335,7 @@ func (s *Server) route(group, method, path string, fn endpoint) {
 	if group == "history" || group == "history-control" || group == "media" || group == "ai" || group == "exports" || group == "semantic-search" {
 		schemaPath = path
 	}
-	schemaPath = strings.NewReplacer("{", ":", "}", "").Replace(schemaPath)
+	schemaPath = routePathReplacer.Replace(schemaPath)
 	c, ok := s.schemas[method+" "+schemaPath]
 	if !ok {
 		s.registrationError = fmt.Errorf("missing viewer schema for %s %s", method, schemaPath)
@@ -381,7 +382,7 @@ func (s *Server) route(group, method, path string, fn endpoint) {
 			}
 		}
 		if id != 0 && !s.shadow {
-			s.audit(req, id, strings.NewReplacer("{", ":", "}", "").Replace(path), c.OperationID, status, code, time.Since(start))
+			s.audit(req, id, routePathReplacer.Replace(path), c.OperationID, status, code, time.Since(start))
 		}
 		if status == 204 || status == 302 {
 			w.WriteHeader(status)

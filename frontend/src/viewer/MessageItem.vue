@@ -47,10 +47,19 @@ const rootQuoteSource = computed<SearchHighlightSource | undefined>(() => {
 const quoteNestedSource = computed<SearchHighlightSource | undefined>(() =>
   parsedQuote.value?.nested ? quoteChildSource(rootQuoteSource.value) : undefined,
 );
+const assetPresentation = computed<ReturnType<typeof presentMessageAssets>>(() =>
+  presentMessageAssets(props.message),
+);
+const hasRenderableAssets = computed<boolean>(
+  () =>
+    assetPresentation.value.assets.length > 0 ||
+    Boolean(assetPresentation.value.share) ||
+    Boolean(assetPresentation.value.shares?.length),
+);
 const hideContentUrl = computed<boolean>(
   () =>
     !parsedQuote.value &&
-    presentMessageAssets(props.message).hideContent &&
+    assetPresentation.value.hideContent &&
     !props.message.search?.highlights.some((highlight) => highlight.field === 'content'),
 );
 
@@ -279,7 +288,12 @@ onBeforeUnmount(clearLongPress);
           }}
         </button>
       </div>
-      <AssetRenderer :message="message" :assets="message.assets ?? []" />
+      <AssetRenderer
+        v-if="hasRenderableAssets"
+        :message="message"
+        :assets="message.assets ?? []"
+        :presentation="assetPresentation"
+      />
       <div v-if="showRecalled" class="message-status">{{ $t('viewer.recalled') }}</div>
     </div>
   </article>

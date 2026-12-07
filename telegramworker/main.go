@@ -70,6 +70,7 @@ func run(ctx context.Context) error {
 	}
 	defer rpc.Close()
 	w := &worker{db: opened.ORM, zone: zone, publicURL: link, analysis: rpc}
+	defer w.closeIdleClients()
 	var wg sync.WaitGroup
 	for _, q := range []queue{pushes, publications, discordPushes} {
 		wg.Add(1)
@@ -77,7 +78,7 @@ func run(ctx context.Context) error {
 			defer wg.Done()
 			for ctx.Err() == nil {
 				if err := w.drain(ctx, q); err != nil && ctx.Err() == nil {
-					slog.Warn("Notification queue processing failed", "platform", q.platform, "queue", q.table)
+					slog.Warn("Notification queue processing failed", "platform", q.platform, "queue", q.table, "error", err)
 				}
 				pause(ctx, 2*time.Second)
 			}

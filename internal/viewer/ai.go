@@ -189,6 +189,24 @@ func (s *Server) getAIJobForOwner(ctx context.Context, id, owner string) (aiJobR
 	return j, true, nil
 }
 
+func (s *Server) getAIJobsForOwner(ctx context.Context, ids []string, owner string) (map[string]aiJobRow, error) {
+	out := make(map[string]aiJobRow, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var rows []aiJobRow
+	if err := s.gdb(ctx).Model(&models.AIAnalysisJob{}).
+		Where("owner_user_id = ? AND id IN ?", owner, ids).
+		Select(aiJobSelectColumns).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, j := range rows {
+		out[j.ID] = j
+	}
+	return out, nil
+}
+
 func (s *Server) aiContext(r *request) (any, error) {
 	fromStr := txt(r.body["from"])
 	toStr := txt(r.body["to"])
@@ -870,14 +888,10 @@ type aiScheduleRunRow struct {
 	Error       sql.NullString `gorm:"column:error"`
 }
 
-func (s *Server) publicAIScheduleRun(ctx context.Context, owner string, run aiScheduleRunRow) (object, error) {
+func formatAIScheduleRun(run aiScheduleRunRow, job *aiJobRow) object {
 	var jobObj any
-	if run.JobID.Valid && run.JobID.String != "" {
-		if j, ok, err := s.getAIJobForOwner(ctx, run.JobID.String, owner); err == nil && ok {
-			jobObj = publicAIAnalysisJob(j, nil)
-		} else if err != nil {
-			return nil, err
-		}
+	if job != nil {
+		jobObj = publicAIAnalysisJob(*job, nil)
 	}
 	return object{
 		"id":          run.ID,
@@ -887,7 +901,19 @@ func (s *Server) publicAIScheduleRun(ctx context.Context, owner string, run aiSc
 		"attempts":    run.Attempts,
 		"error":       formatNullableText(run.Error),
 		"job":         jobObj,
-	}, nil
+	}
+}
+
+func (s *Server) publicAIScheduleRun(ctx context.Context, owner string, run aiScheduleRunRow) (object, error) {
+	var job *aiJobRow
+	if run.JobID.Valid && run.JobID.String != "" {
+		if j, ok, err := s.getAIJobForOwner(ctx, run.JobID.String, owner); err == nil && ok {
+			job = &j
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	return formatAIScheduleRun(run, job), nil
 }
 
 func (s *Server) triggerAISchedule(r *request) (any, error) {
@@ -1058,13 +1084,29 @@ func (s *Server) listAIScheduleRuns(r *request) (any, error) {
 		Scan(&runs).Error; err != nil {
 		return nil, err
 	}
+	jobIDs := make([]string, 0, len(runs))
+	seenJobIDs := make(map[string]struct{}, len(runs))
+	for _, run := range runs {
+		if run.JobID.Valid && run.JobID.String != "" {
+			if _, ok := seenJobIDs[run.JobID.String]; !ok {
+				seenJobIDs[run.JobID.String] = struct{}{}
+				jobIDs = append(jobIDs, run.JobID.String)
+			}
+		}
+	}
+	jobsByID, err := s.getAIJobsForOwner(r.Context(), jobIDs, r.owner)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]object, 0, len(runs))
 	for _, run := range runs {
-		item, err := s.publicAIScheduleRun(r.Context(), r.owner, run)
-		if err != nil {
-			return nil, err
+		var job *aiJobRow
+		if run.JobID.Valid && run.JobID.String != "" {
+			if j, ok := jobsByID[run.JobID.String]; ok {
+				job = &j
+			}
 		}
-		out = append(out, item)
+		out = append(out, formatAIScheduleRun(run, job))
 	}
 	return object{"runs": out}, nil
 }

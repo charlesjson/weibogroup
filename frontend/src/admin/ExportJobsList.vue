@@ -33,7 +33,12 @@ const liveJobs: ReturnType<typeof useWebSocket> = useWebSocket(
   (event) => {
     if (event.type === 'task-updated' && event.task === 'export') scheduleRefresh();
   },
-  { tasks: true, ready: scheduleRefresh },
+  {
+    tasks: true,
+    ready: ({ isReconnect }) => {
+      if (isReconnect) scheduleRefresh();
+    },
+  },
 );
 
 let pollTimer: ReturnType<typeof setInterval> | undefined;
@@ -97,10 +102,19 @@ function jobTime(value: number | null): string {
   return value === null ? '' : formatTime(value / 1000);
 }
 
+const groupNameMap = computed<Map<string, string>>(() => {
+  const map = new Map<string, string>();
+  if (!props.groupsByAccount) return map;
+  for (const [accountId, groups] of props.groupsByAccount.entries()) {
+    for (const group of groups) {
+      if (group.name) map.set(`${accountId}\0${group.groupId}`, group.name);
+    }
+  }
+  return map;
+});
+
 function resolveGroupName(job: ExportJob): string {
-  return (
-    props.groupsByAccount?.get(job.accountId)?.find((group) => group.groupId === job.groupId)?.name ?? ''
-  );
+  return groupNameMap.value.get(`${job.accountId}\0${job.groupId}`) ?? '';
 }
 
 function formatBadgeClass(fmt: string): string {

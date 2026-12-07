@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, watch } from 'vue';
+import { computed, ref, onUnmounted, watch } from 'vue';
 import { useSearch } from '../composables/useSearch';
 import { formatTime } from '../utils/format';
 import type { SearchResult } from '../types';
@@ -111,13 +111,24 @@ function onResultClick(result: SearchResult): void {
   emit('navigate', result);
 }
 
-function resultSenderParts(result: SearchResult): HighlightTextPart[] {
-  return highlightSenderParts(result.senderName, result.senderUid, result.search?.highlights);
+interface RenderedSearchResult {
+  result: SearchResult;
+  senderParts: HighlightTextPart[];
+  contentParts: HighlightTextPart[];
 }
 
-function resultContentParts(result: SearchResult): HighlightTextPart[] {
-  return highlightTextParts(result.content, result.search?.highlights, 'content');
-}
+const renderedResults = computed<RenderedSearchResult[]>(() =>
+  results.value.map((result) => ({
+    result,
+    senderParts:
+      result.senderName || result.senderUid
+        ? highlightSenderParts(result.senderName, result.senderUid, result.search?.highlights)
+        : [],
+    contentParts: result.content
+      ? highlightTextParts(result.content, result.search?.highlights, 'content')
+      : [],
+  })),
+);
 
 function focus(select = true): void {
   inputRef.value?.focus();
@@ -137,7 +148,10 @@ function onDocClick(event: MouseEvent): void {
   if (!root?.contains(event.target as Node)) hideDropdown();
 }
 
-onMounted(() => document.addEventListener('click', onDocClick));
+watch(dropdownVisible, (visible) => {
+  if (visible) document.addEventListener('click', onDocClick);
+  else document.removeEventListener('click', onDocClick);
+});
 onUnmounted(() => document.removeEventListener('click', onDocClick));
 </script>
 
@@ -160,32 +174,32 @@ onUnmounted(() => document.removeEventListener('click', onDocClick));
         {{ searchError || $t(groupId ? 'viewer.noGroupSearchResults' : 'viewer.noMatchingMessages') }}
       </div>
       <button
-        v-for="(result, index) in results"
-        :key="result.messageId"
+        v-for="(item, index) in renderedResults"
+        :key="item.result.messageId"
         type="button"
         class="search-result"
         :class="{ active: index === activeIndex }"
         @mouseenter="activeIndex = index"
-        @click="onResultClick(result)"
+        @click="onResultClick(item.result)"
       >
         <div class="search-result-meta">
-          <template v-if="result.senderName || result.senderUid">
-            <template v-for="(part, i) in resultSenderParts(result)" :key="i">
+          <template v-if="item.senderParts.length">
+            <template v-for="(part, i) in item.senderParts" :key="i">
               <mark v-if="part.highlighted" class="search-term-highlight">{{ part.text }}</mark>
               <template v-else>{{ part.text }}</template>
             </template>
           </template>
           <template v-else>{{ $t('common.unknownSender') }}</template>
-          · {{ result.groupName ?? '' }} · {{ formatTime(result.messageTime) }}
+          · {{ item.result.groupName ?? '' }} · {{ formatTime(item.result.messageTime) }}
         </div>
         <div class="search-result-content">
-          <template v-if="result.content">
-            <template v-for="(part, i) in resultContentParts(result)" :key="i">
+          <template v-if="item.contentParts.length">
+            <template v-for="(part, i) in item.contentParts" :key="i">
               <mark v-if="part.highlighted" class="search-term-highlight">{{ part.text }}</mark>
               <template v-else>{{ part.text }}</template>
             </template>
           </template>
-          <template v-else>{{ result.content || $t(messageCategoryLabelKey(result)) }}</template>
+          <template v-else>{{ item.result.content || $t(messageCategoryLabelKey(item.result)) }}</template>
         </div>
       </button>
     </div>

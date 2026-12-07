@@ -3,6 +3,7 @@ import { ref, computed, watch, onBeforeUnmount } from 'vue';
 import { useI18n, type Composer } from 'vue-i18n';
 import { HttpError, localizedError } from '../utils/api';
 import { cancelOnboardingSession, createOnboardingSession, getOnboardingSession } from '../api/admin';
+import '../admin.css';
 import BrowserLoginViewport from './BrowserLoginViewport.vue';
 
 const props = defineProps<{

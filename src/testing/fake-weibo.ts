@@ -1,5 +1,4 @@
 import type { EventPublisher } from '../event-bus.js';
-import type { Logger } from '../logger.js';
 import type { QueryMessagesResult, WeiboMessage } from '../weibo/api.js';
 import type { WeiboGateway } from '../weibo/gateway.js';
 
@@ -112,8 +111,4 @@ export function createPublisherStub(): EventPublisher & {
     },
     async close() {},
   };
-}
-
-export function createSilentLogger(parent: Logger): Logger {
-  return parent.child({ test: true });
 }

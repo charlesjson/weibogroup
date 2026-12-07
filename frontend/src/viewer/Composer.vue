@@ -442,14 +442,17 @@ async function submit(): Promise<void> {
 }
 
 onUnmounted(() => {
-  window.removeEventListener('keydown', onEmojiEscape);
+  window.removeEventListener('keydown', onEmojiEscape, true);
   clearPendingImage();
   clearPendingVideo();
 });
 
 // ── Emoji picker ──────────────────────────────────────────────────────────
-const emojiList: ReturnType<typeof weiboEmojiList> = weiboEmojiList();
 const showEmojiPicker = ref<boolean>(false);
+const emojiPickerLoaded = ref<boolean>(false);
+const emojiList = computed<ReturnType<typeof weiboEmojiList>>(() =>
+  emojiPickerLoaded.value ? weiboEmojiList() : [],
+);
 
 function onEmojiEscape(event: KeyboardEvent): void {
   if (event.key === 'Escape' && showEmojiPicker.value) {
@@ -460,8 +463,12 @@ function onEmojiEscape(event: KeyboardEvent): void {
 }
 
 watch(showEmojiPicker, (open) => {
-  if (open) window.addEventListener('keydown', onEmojiEscape, true);
-  else window.removeEventListener('keydown', onEmojiEscape, true);
+  if (open) {
+    emojiPickerLoaded.value = true;
+    window.addEventListener('keydown', onEmojiEscape, true);
+  } else {
+    window.removeEventListener('keydown', onEmojiEscape, true);
+  }
 });
 
 function toggleEmojiPicker(): void {

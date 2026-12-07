@@ -28,8 +28,6 @@ export function createWeiboGateway(page: WeiboReader): WeiboGateway {
   };
 }
 
-export const createPageWeiboGateway = createWeiboGateway;
-
 const DEFAULT_REQUEST_TIMEOUT_MS: number = Number(process.env.WEIBO_REQUEST_TIMEOUT_MS || 20_000);
 
 type CookieGatewayDb = Pick<ChatDatabase, 'accounts'>;

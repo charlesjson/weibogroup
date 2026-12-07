@@ -13,8 +13,6 @@ import (
 	"weibogroup/internal/models"
 )
 
-const qrActive = "('pending','launching','awaiting_scan','awaiting_confirm','awaiting_code','awaiting_verification')"
-
 var qrActiveStatuses = []string{"pending", "launching", "awaiting_scan", "awaiting_confirm", "awaiting_code", "awaiting_verification"}
 
 var numericUID = regexp.MustCompile(`^[1-9][0-9]*$`)

@@ -128,22 +128,44 @@ func (s *Server) hydrate(r *request, rows []object, raw bool) error {
 		if items == nil {
 			items = []object{}
 		}
-		links := linked(obj(row["rawJson"]))
+		type linkMetaEntry struct {
+			kind    any
+			url     string
+			aliases []string
+		}
+		var linkMeta []linkMetaEntry
+		linkMetaBuilt := false
 		for _, a := range items {
 			m := obj(a["metadata"])
 			if m["kind"] == nil || m["targetUrl"] == nil {
 				continue
 			}
+			if !linkMetaBuilt {
+				linkMetaBuilt = true
+				links := linked(obj(row["rawJson"]))
+				n := min(len(links), 32)
+				linkMeta = make([]linkMetaEntry, 0, n)
+				for _, l := range links[:n] {
+					v := metadata("url", l)
+					u := txt(v["targetUrl"])
+					if u == "" {
+						continue
+					}
+					other, _ := v["urlAliases"].([]string)
+					linkMeta = append(linkMeta, linkMetaEntry{kind: v["kind"], url: u, aliases: other})
+				}
+			}
+			targetURL := txt(m["targetUrl"])
 			aliases, _ := m["urlAliases"].([]string)
-			for _, l := range links[:min(len(links), 32)] {
-				v := metadata("url", l)
-				url := txt(v["targetUrl"])
-				other, _ := v["urlAliases"].([]string)
-				if m["kind"] != v["kind"] || url == "" || !(m["targetUrl"] == url || slices.Contains(other, txt(m["targetUrl"]))) {
+			for _, lm := range linkMeta {
+				if m["kind"] != lm.kind || !(m["targetUrl"] == lm.url || slices.Contains(lm.aliases, targetURL)) {
 					continue
 				}
-				for _, u := range append([]string{url}, other...) {
-					if u != m["targetUrl"] {
+				if lm.url != targetURL {
+					aliases = addUnique(aliases, lm.url, 8)
+				}
+				for _, u := range lm.aliases {
+					if u != targetURL {
 						aliases = addUnique(aliases, u, 8)
 					}
 				}

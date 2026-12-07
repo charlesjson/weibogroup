@@ -357,10 +357,27 @@ func (idx *Indexer) RunLoop(ctx context.Context) {
 	if interval < 500*time.Millisecond {
 		interval = 5 * time.Second
 	}
+	maxReconcileInterval := max(interval*6, 60*time.Second)
+	reconcileDelay := interval
+	var nextReconcileAt time.Time
 	for ctx.Err() == nil {
-		n, err := idx.RunBatch(ctx)
+		doReconcile := nextReconcileAt.IsZero() || !time.Now().Before(nextReconcileAt)
+		reconciled, n, err := idx.runBatch(ctx, doReconcile)
 		if err != nil && ctx.Err() == nil {
 			slog.Warn("semantic embedding batch failed", "error", err)
+			reconcileDelay = interval
+			nextReconcileAt = time.Time{}
+		} else if doReconcile {
+			if reconciled > 0 || n > 0 {
+				reconcileDelay = interval
+				nextReconcileAt = time.Time{}
+			} else {
+				nextReconcileAt = time.Now().Add(reconcileDelay)
+				reconcileDelay = min(reconcileDelay*2, maxReconcileInterval)
+			}
+		} else if n > 0 {
+			reconcileDelay = interval
+			nextReconcileAt = time.Time{}
 		}
 		wait := interval
 		if err == nil && n >= idx.cfg.BatchSize {
@@ -378,24 +395,34 @@ func (idx *Indexer) RunLoop(ctx context.Context) {
 
 // RunBatch reconciles pending rows, claims a batch, embeds, and persists vectors.
 func (idx *Indexer) RunBatch(ctx context.Context) (int, error) {
+	_, completed, err := idx.runBatch(ctx, true)
+	return completed, err
+}
+
+func (idx *Indexer) runBatch(ctx context.Context, reconcile bool) (int64, int, error) {
 	if !idx.IsActive() {
-		return 0, nil
+		return 0, 0, nil
 	}
 	idx.runMu.Lock()
 	defer idx.runMu.Unlock()
 
-	if _, err := idx.reconcilePending(ctx); err != nil {
-		idx.setResult(0, err)
-		return 0, err
+	var reconciled int64
+	if reconcile {
+		var err error
+		reconciled, err = idx.reconcilePending(ctx)
+		if err != nil {
+			idx.setResult(0, err)
+			return 0, 0, err
+		}
 	}
 	claimed, err := idx.claimBatch(ctx)
 	if err != nil {
 		idx.setResult(0, err)
-		return 0, err
+		return reconciled, 0, err
 	}
 	if len(claimed) == 0 {
 		idx.setResult(0, nil)
-		return 0, nil
+		return reconciled, 0, nil
 	}
 
 	inputs := make([]string, len(claimed))
@@ -408,15 +435,15 @@ func (idx *Indexer) RunBatch(ctx context.Context) (int, error) {
 			_ = idx.failBatch(context.WithoutCancel(ctx), claimed, err.Error())
 		}
 		idx.setResult(0, err)
-		return 0, err
+		return reconciled, 0, err
 	}
 	completed, err := idx.completeBatch(context.WithoutCancel(ctx), claimed, vectors)
 	if err != nil {
 		idx.setResult(0, err)
-		return 0, err
+		return reconciled, 0, err
 	}
 	idx.setResult(completed, nil)
-	return completed, nil
+	return reconciled, completed, nil
 }
 
 // Reset deletes all stored message embeddings and re-queues active messages when enabled.
@@ -518,18 +545,19 @@ func (idx *Indexer) claimBatch(ctx context.Context) ([]claimedEmbedding, error) 
 		if len(rows) == 0 {
 			return nil
 		}
+		tuples := make([][]any, len(rows))
 		for i := range rows {
-			r := &rows[i]
-			if err := tx.Model(&models.MessageEmbedding{}).
-				Where("account_id = ? AND group_id = ? AND message_id = ?", r.AccountID, r.GroupID, r.MessageID).
-				Updates(map[string]any{
-					"status":      "processing",
-					"claimed_at":  models.NowEpochExpr(),
-					"claim_owner": idx.owner,
-					"updated_at":  models.NowEpochExpr(),
-				}).Error; err != nil {
-				return err
-			}
+			tuples[i] = []any{rows[i].AccountID, rows[i].GroupID, rows[i].MessageID}
+		}
+		if err := tx.Model(&models.MessageEmbedding{}).
+			Where("(account_id, group_id, message_id) IN ?", tuples).
+			Updates(map[string]any{
+				"status":      "processing",
+				"claimed_at":  models.NowEpochExpr(),
+				"claim_owner": idx.owner,
+				"updated_at":  models.NowEpochExpr(),
+			}).Error; err != nil {
+			return err
 		}
 		sort.Slice(rows, func(i, j int) bool { return rows[i].MessageID < rows[j].MessageID })
 		list = rows
@@ -539,55 +567,72 @@ func (idx *Indexer) claimBatch(ctx context.Context) ([]claimedEmbedding, error) 
 }
 
 func (idx *Indexer) completeBatch(ctx context.Context, claimed []claimedEmbedding, vectors [][]float64) (int, error) {
-	completed := 0
-	err := idx.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		for i, c := range claimed {
-			res := tx.Model(&models.MessageEmbedding{}).
-				Where("account_id = ? AND group_id = ? AND message_id = ? AND claim_owner = ? AND model = ? AND source_revision = ? AND status = ?",
-					c.AccountID, c.GroupID, c.MessageID, idx.owner, idx.cfg.Model, c.SourceRevision, "processing").
-				Updates(map[string]any{
-					"embedding":     gorm.Expr("?::vector", VectorLiteral(vectors[i])),
-					"status":        "ready",
-					"attempt_count": 0,
-					"claimed_at":    nil,
-					"claim_owner":   nil,
-					"last_error":    nil,
-					"next_retry_at": 0,
-					"embedded_at":   models.NowEpochExpr(),
-					"updated_at":    models.NowEpochExpr(),
-				})
-			if res.Error != nil {
-				return res.Error
-			}
-			completed += int(res.RowsAffected)
-		}
-		return nil
-	})
-	return completed, err
+	if len(claimed) == 0 {
+		return 0, nil
+	}
+	placeholders := make([]string, len(claimed))
+	args := make([]any, 0, len(claimed)*5+2)
+	for i, c := range claimed {
+		placeholders[i] = "(?::text, ?::text, ?::text, ?::bigint, ?::vector)"
+		args = append(args, c.AccountID, c.GroupID, c.MessageID, c.SourceRevision, VectorLiteral(vectors[i]))
+	}
+	args = append(args, idx.owner, idx.cfg.Model)
+	query := `UPDATE message_embeddings AS me
+		SET embedding = v.vec,
+			status = 'ready',
+			attempt_count = 0,
+			claimed_at = NULL,
+			claim_owner = NULL,
+			last_error = NULL,
+			next_retry_at = 0,
+			embedded_at = extract(epoch from now())::int,
+			updated_at = extract(epoch from now())::int
+		FROM (VALUES ` + strings.Join(placeholders, ", ") + `) AS v(account_id, group_id, message_id, source_revision, vec)
+		WHERE me.account_id = v.account_id
+			AND me.group_id = v.group_id
+			AND me.message_id = v.message_id
+			AND me.source_revision = v.source_revision
+			AND me.claim_owner = ?
+			AND me.model = ?
+			AND me.status = 'processing'`
+	res := idx.db.WithContext(ctx).Exec(query, args...)
+	if res.Error != nil {
+		return 0, res.Error
+	}
+	return int(res.RowsAffected), nil
 }
 
 func (idx *Indexer) failBatch(ctx context.Context, claimed []claimedEmbedding, errMsg string) error {
-	msg := clipUTF16(errMsg, 500)
-	return idx.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		for _, c := range claimed {
-			nextAttempt := c.AttemptCount + 1
-			delay := RetryDelay(nextAttempt)
-			if err := tx.Model(&models.MessageEmbedding{}).
-				Where("account_id = ? AND group_id = ? AND message_id = ? AND claim_owner = ? AND model = ? AND source_revision = ? AND status = ?",
-					c.AccountID, c.GroupID, c.MessageID, idx.owner, idx.cfg.Model, c.SourceRevision, "processing").
-				Updates(map[string]any{
-					"embedding":     nil,
-					"status":        "failed",
-					"attempt_count": nextAttempt,
-					"claimed_at":    nil,
-					"claim_owner":   nil,
-					"last_error":    msg,
-					"next_retry_at": gorm.Expr("extract(epoch from now())::int + ?", delay),
-					"updated_at":    models.NowEpochExpr(),
-				}).Error; err != nil {
-				return err
-			}
-		}
+	if len(claimed) == 0 {
 		return nil
-	})
+	}
+	msg := clipUTF16(errMsg, 500)
+	placeholders := make([]string, len(claimed))
+	args := make([]any, 0, len(claimed)*6+3)
+	args = append(args, msg)
+	for i, c := range claimed {
+		nextAttempt := c.AttemptCount + 1
+		delay := RetryDelay(nextAttempt)
+		placeholders[i] = "(?::text, ?::text, ?::text, ?::bigint, ?::int, ?::int)"
+		args = append(args, c.AccountID, c.GroupID, c.MessageID, c.SourceRevision, nextAttempt, delay)
+	}
+	args = append(args, idx.owner, idx.cfg.Model)
+	query := `UPDATE message_embeddings AS me
+		SET embedding = NULL,
+			status = 'failed',
+			attempt_count = v.attempt_count,
+			claimed_at = NULL,
+			claim_owner = NULL,
+			last_error = ?,
+			next_retry_at = extract(epoch from now())::int + v.delay,
+			updated_at = extract(epoch from now())::int
+		FROM (VALUES ` + strings.Join(placeholders, ", ") + `) AS v(account_id, group_id, message_id, source_revision, attempt_count, delay)
+		WHERE me.account_id = v.account_id
+			AND me.group_id = v.group_id
+			AND me.message_id = v.message_id
+			AND me.source_revision = v.source_revision
+			AND me.claim_owner = ?
+			AND me.model = ?
+			AND me.status = 'processing'`
+	return idx.db.WithContext(ctx).Exec(query, args...).Error
 }

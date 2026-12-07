@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { onMounted, onUnmounted, ref } from 'vue';
 import { useI18n, type Composer } from 'vue-i18n';
 import {
   createApiToken,
@@ -57,6 +57,8 @@ const auditError = ref<boolean>(false);
 const AUDIT_PAGE_SIZE = 50 satisfies number;
 const AUDIT_OUTCOMES = ['all', 'success', 'error'] as const satisfies readonly ApiTokenAuditOutcome[];
 let auditRequestSequence: number = 0;
+let tokensRequestSequence: number = 0;
+let semanticRequestSequence: number = 0;
 const semanticStatus = ref<SemanticSearchStatus | null>(null);
 const semanticLoading = ref<boolean>(true);
 const semanticLoadError = ref<boolean>(false);
@@ -112,19 +114,19 @@ function auditPages(): number {
   return Math.max(1, Math.ceil(auditTotal.value / AUDIT_PAGE_SIZE));
 }
 
-function coverage(value: number): string {
-  return `${(value * 100).toFixed(value > 0 && value < 0.01 ? 2 : 1)}%`;
-}
-
 async function loadSemanticStatus(): Promise<void> {
+  const sequence = ++semanticRequestSequence;
   semanticLoading.value = true;
   semanticLoadError.value = false;
   try {
-    semanticStatus.value = await getSemanticSearchStatus();
+    const result = await getSemanticSearchStatus();
+    if (sequence !== semanticRequestSequence) return;
+    semanticStatus.value = result;
   } catch {
+    if (sequence !== semanticRequestSequence) return;
     semanticLoadError.value = true;
   } finally {
-    semanticLoading.value = false;
+    if (sequence === semanticRequestSequence) semanticLoading.value = false;
   }
 }
 
@@ -333,20 +335,30 @@ async function nextAuditPage(): Promise<void> {
 }
 
 async function loadTokens(): Promise<void> {
+  const sequence = ++tokensRequestSequence;
   loading.value = true;
   listFailed.value = false;
   try {
-    tokens.value = await listApiTokens();
+    const result = await listApiTokens();
+    if (sequence !== tokensRequestSequence) return;
+    tokens.value = result;
   } catch {
+    if (sequence !== tokensRequestSequence) return;
     listFailed.value = true;
   } finally {
-    loading.value = false;
+    if (sequence === tokensRequestSequence) loading.value = false;
   }
 }
 
 onMounted(() => {
   void loadTokens();
   void loadSemanticStatus();
+});
+
+onUnmounted(() => {
+  auditRequestSequence += 1;
+  tokensRequestSequence += 1;
+  semanticRequestSequence += 1;
 });
 </script>
 
@@ -423,7 +435,7 @@ onMounted(() => {
         <div class="semantic-metrics">
           <div>
             <span>{{ $t('admin.ui.apiTokens.semanticCoverage') }}</span
-            ><strong>{{ coverage(semanticStatus.coverage) }}</strong>
+            ><strong>{{ percentage(semanticStatus.coverage) }}</strong>
           </div>
           <div>
             <span>{{ $t('admin.ui.apiTokens.semanticReady') }}</span

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,19 +20,250 @@ import (
 	"weibogroup/internal/models"
 )
 
+const (
+	targetRefreshTTL       = 24 * time.Hour
+	targetRefreshRetryTTL  = time.Hour
+	targetRefreshCacheCap  = 4096
+	pendingEditsCap        = 1024
+	staleSweepInterval     = 60 * time.Second
+)
+
+type pendingEditKey struct {
+	botID  int
+	chatID string
+	userID string
+}
+
+type pendingEdit struct {
+	ruleID    int
+	field     string
+	expiresAt time.Time
+}
+
+type targetRefreshKey struct {
+	platform  string
+	channelID int
+	chatID    string
+}
+
 type worker struct {
 	analysis  grpc.ClientConnInterface
 	db        *gorm.DB
 	zone      *time.Location
 	publicURL *url.URL
+
+	clientMu       sync.Mutex
+	tgClients      map[int]*client
+	discordClients map[int]*discordClient
+
+	targetRefreshMu    sync.Mutex
+	targetRefreshCache map[targetRefreshKey]time.Time
+
+	staleSweepMu sync.Mutex
+	staleSweepAt map[string]time.Time
+
+	pendingMu    sync.Mutex
+	pendingEdits map[pendingEditKey]pendingEdit
+}
+
+func (w *worker) telegramClient(b bot) *client {
+	w.clientMu.Lock()
+	defer w.clientMu.Unlock()
+	if w.tgClients == nil {
+		w.tgClients = map[int]*client{}
+	}
+	if existing, ok := w.tgClients[b.ID]; ok && existing.bot == b {
+		return existing
+	}
+	c := newClient(b)
+	if old, ok := w.tgClients[b.ID]; ok {
+		old.http.CloseIdleConnections()
+	}
+	w.tgClients[b.ID] = c
+	return c
+}
+
+func (w *worker) discordClient(b bot) *discordClient {
+	w.clientMu.Lock()
+	defer w.clientMu.Unlock()
+	if w.discordClients == nil {
+		w.discordClients = map[int]*discordClient{}
+	}
+	if existing, ok := w.discordClients[b.ID]; ok && existing.bot == b {
+		return existing
+	}
+	c := newDiscordClient(b)
+	if old, ok := w.discordClients[b.ID]; ok {
+		old.http.CloseIdleConnections()
+	}
+	w.discordClients[b.ID] = c
+	return c
+}
+
+func (w *worker) pruneTelegramClients(active map[int]bot) {
+	w.clientMu.Lock()
+	defer w.clientMu.Unlock()
+	for id, c := range w.tgClients {
+		if b, ok := active[id]; !ok || b != c.bot {
+			c.http.CloseIdleConnections()
+			delete(w.tgClients, id)
+		}
+	}
+}
+
+func (w *worker) pruneDiscordClients(active map[int]bot) {
+	w.clientMu.Lock()
+	defer w.clientMu.Unlock()
+	for id, c := range w.discordClients {
+		if b, ok := active[id]; !ok || b != c.bot {
+			c.http.CloseIdleConnections()
+			delete(w.discordClients, id)
+		}
+	}
+}
+
+func (w *worker) closeIdleClients() {
+	w.clientMu.Lock()
+	defer w.clientMu.Unlock()
+	for id, c := range w.tgClients {
+		c.http.CloseIdleConnections()
+		delete(w.tgClients, id)
+	}
+	for id, c := range w.discordClients {
+		c.http.CloseIdleConnections()
+		delete(w.discordClients, id)
+	}
+}
+
+func (w *worker) shouldRefreshTarget(platform string, channelID int, chatID string, now time.Time) bool {
+	w.targetRefreshMu.Lock()
+	defer w.targetRefreshMu.Unlock()
+	if w.targetRefreshCache == nil {
+		return true
+	}
+	last, ok := w.targetRefreshCache[targetRefreshKey{platform: platform, channelID: channelID, chatID: chatID}]
+	if !ok {
+		return true
+	}
+	return now.Sub(last) >= targetRefreshTTL
+}
+
+func (w *worker) markTargetRefreshed(platform string, channelID int, chatID string, checkedAt time.Time) {
+	w.targetRefreshMu.Lock()
+	defer w.targetRefreshMu.Unlock()
+	if w.targetRefreshCache == nil {
+		w.targetRefreshCache = map[targetRefreshKey]time.Time{}
+	}
+	key := targetRefreshKey{platform: platform, channelID: channelID, chatID: chatID}
+	if _, exists := w.targetRefreshCache[key]; !exists && len(w.targetRefreshCache) >= targetRefreshCacheCap {
+		now := time.Now()
+		for k, ts := range w.targetRefreshCache {
+			if now.Sub(ts) >= targetRefreshTTL {
+				delete(w.targetRefreshCache, k)
+			}
+		}
+		if len(w.targetRefreshCache) >= targetRefreshCacheCap {
+			var oldestKey targetRefreshKey
+			var oldestTime time.Time
+			first := true
+			for k, ts := range w.targetRefreshCache {
+				if first || ts.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = ts
+					first = false
+				}
+			}
+			if !first {
+				delete(w.targetRefreshCache, oldestKey)
+			}
+		}
+	}
+	w.targetRefreshCache[key] = checkedAt
+}
+
+func (w *worker) shouldRunStaleSweep(key string, interval time.Duration) bool {
+	now := time.Now()
+	w.staleSweepMu.Lock()
+	defer w.staleSweepMu.Unlock()
+	if w.staleSweepAt == nil {
+		w.staleSweepAt = map[string]time.Time{}
+	}
+	if last, ok := w.staleSweepAt[key]; ok && now.Sub(last) < interval {
+		return false
+	}
+	w.staleSweepAt[key] = now
+	return true
+}
+
+func (w *worker) setPendingEdit(botID int, chatID, userID string, edit pendingEdit) {
+	w.pendingMu.Lock()
+	defer w.pendingMu.Unlock()
+	if w.pendingEdits == nil {
+		w.pendingEdits = map[pendingEditKey]pendingEdit{}
+	}
+	now := time.Now()
+	for k, v := range w.pendingEdits {
+		if now.After(v.expiresAt) {
+			delete(w.pendingEdits, k)
+		}
+	}
+	if edit.expiresAt.IsZero() {
+		edit.expiresAt = now.Add(5 * time.Minute)
+	}
+	key := pendingEditKey{botID: botID, chatID: chatID, userID: userID}
+	if _, exists := w.pendingEdits[key]; !exists && len(w.pendingEdits) >= pendingEditsCap {
+		var oldestKey pendingEditKey
+		var oldestExp time.Time
+		first := true
+		for k, v := range w.pendingEdits {
+			if first || v.expiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = v.expiresAt
+				first = false
+			}
+		}
+		if !first {
+			delete(w.pendingEdits, oldestKey)
+		}
+	}
+	w.pendingEdits[key] = edit
+}
+
+func (w *worker) getPendingEdit(botID int, chatID, userID string) (pendingEdit, bool) {
+	w.pendingMu.Lock()
+	defer w.pendingMu.Unlock()
+	if w.pendingEdits == nil {
+		return pendingEdit{}, false
+	}
+	k := pendingEditKey{botID: botID, chatID: chatID, userID: userID}
+	e, ok := w.pendingEdits[k]
+	if !ok {
+		return pendingEdit{}, false
+	}
+	if time.Now().After(e.expiresAt) {
+		delete(w.pendingEdits, k)
+		return pendingEdit{}, false
+	}
+	return e, true
+}
+
+func (w *worker) clearPendingEdit(botID int, chatID, userID string) {
+	w.pendingMu.Lock()
+	defer w.pendingMu.Unlock()
+	if w.pendingEdits != nil {
+		delete(w.pendingEdits, pendingEditKey{botID: botID, chatID: chatID, userID: userID})
+	}
 }
 
 type job struct {
 	id                                int64
-	channel, attempts, next           int
+	channel, ruleID, attempts, next   int
 	owner, chat, token, raw, template string
 	reply                             int64
 	account, group                    string
+	aiStatus, aiError, aiKind         string
+	aiGroupName, aiFrom, aiTo         string
+	aiProfile                         string
 }
 
 type queue struct {
@@ -142,22 +374,24 @@ func (w *worker) drain(ctx context.Context, q queue) error {
 	if platform == "" {
 		platform = "telegram"
 	}
-	staleStatus := "cancelled"
-	if q.publication {
-		staleStatus = "dead"
-	}
-	activeSub := activeChannelSubquery(w.db, platform, q.table)
-	if err := w.db.WithContext(ctx).Table(q.table).
-		Where("platform = ? AND status = ? AND claimed_at <= extract(epoch from now())::int - 900", platform, "delivering").
-		Where("NOT EXISTS (?)", activeSub).
-		Updates(map[string]any{
-			"status":      staleStatus,
-			"claim_token": nil,
-			"claimed_at":  nil,
-			"updated_at":  models.NowEpochExpr(),
-			"last_error":  "notification channel unavailable after delivery timeout",
-		}).Error; err != nil {
-		return err
+	if w.shouldRunStaleSweep(q.table+":"+platform, staleSweepInterval) {
+		staleStatus := "cancelled"
+		if q.publication {
+			staleStatus = "dead"
+		}
+		activeSub := activeChannelSubquery(w.db, platform, q.table)
+		if err := w.db.WithContext(ctx).Table(q.table).
+			Where("platform = ? AND status = ? AND claimed_at <= extract(epoch from now())::int - 900", platform, "delivering").
+			Where("NOT EXISTS (?)", activeSub).
+			Updates(map[string]any{
+				"status":      staleStatus,
+				"claim_token": nil,
+				"claimed_at":  nil,
+				"updated_at":  models.NowEpochExpr(),
+				"last_error":  "notification channel unavailable after delivery timeout",
+			}).Error; err != nil {
+			return err
+		}
 	}
 
 	// Claim only one at a time: a stalled provider cannot exhaust the leases of
@@ -212,10 +446,15 @@ func (w *worker) claimOne(ctx context.Context, q queue, platform string) (job, b
 			if pj.Template != nil {
 				tpl = *pj.Template
 			}
+			ruleID := 0
+			if pj.RuleID != nil {
+				ruleID = *pj.RuleID
+			}
 			claimed = job{
 				id:       pj.ID,
 				owner:    pj.OwnerUserID,
 				channel:  pj.ChannelConfigID,
+				ruleID:   ruleID,
 				chat:     pj.TargetChat,
 				token:    token,
 				attempts: pj.Attempts,
@@ -253,42 +492,69 @@ func (w *worker) claimOne(ctx context.Context, q queue, platform string) (job, b
 		}).Error; err != nil {
 			return err
 		}
-		var aj models.AIAnalysisJob
-		if err := tx.Model(&models.AIAnalysisJob{}).
-			Where("id = ? AND owner_user_id = ?", pub.JobID, pub.OwnerUserID).
+		var aj struct {
+			AccountID         string  `gorm:"column:account_id"`
+			GroupID           string  `gorm:"column:group_id"`
+			Kind              string  `gorm:"column:kind"`
+			FromDate          string  `gorm:"column:from_date"`
+			ToDate            string  `gorm:"column:to_date"`
+			Status            string  `gorm:"column:status"`
+			Content           *string `gorm:"column:content"`
+			Error             *string `gorm:"column:error"`
+			ErrorCode         *string `gorm:"column:error_code"`
+			PromptProfileName *string `gorm:"column:prompt_profile_name"`
+			GroupName         string  `gorm:"column:group_name"`
+		}
+		if err := tx.Table("ai_analysis_jobs AS aj").
+			Select("aj.account_id, aj.group_id, aj.kind, aj.from_date, aj.to_date, aj.status, aj.content, aj.error, aj.error_code, aj.prompt_profile_name, coalesce(g.name, '') AS group_name").
+			Joins("LEFT JOIN groups AS g ON g.account_id = aj.account_id AND g.group_id = aj.group_id").
+			Where("aj.id = ? AND aj.owner_user_id = ?", pub.JobID, pub.OwnerUserID).
 			Take(&aj).Error; err != nil {
 			return err
 		}
-		body := "AI 分析已完成，但没有返回内容。"
-		if aj.Status == "succeeded" {
-			if aj.Content != nil && *aj.Content != "" {
-				body = *aj.Content
-			}
-		} else {
-			reason := "未知错误"
+		body := ""
+		if aj.Status == "succeeded" && aj.Content != nil {
+			body = *aj.Content
+		}
+		errReason := ""
+		if aj.Status != "succeeded" {
 			if aj.Error != nil && *aj.Error != "" {
-				reason = *aj.Error
+				errReason = *aj.Error
 			} else if aj.ErrorCode != nil && *aj.ErrorCode != "" {
-				reason = *aj.ErrorCode
+				errReason = *aj.ErrorCode
 			}
-			body = "AI 分析失败：" + reason
+		}
+		groupName := aj.GroupID
+		if strings.TrimSpace(aj.GroupName) != "" {
+			groupName = aj.GroupName
+		}
+		profileName := ""
+		if aj.PromptProfileName != nil {
+			profileName = strings.TrimSpace(*aj.PromptProfileName)
 		}
 		var replyID int64
 		if pub.ReplyToMessageID != nil {
 			replyID, _ = strconv.ParseInt(*pub.ReplyToMessageID, 10, 64)
 		}
 		claimed = job{
-			id:       pub.ID,
-			owner:    pub.OwnerUserID,
-			channel:  pub.ChannelConfigID,
-			chat:     pub.TargetChat,
-			token:    token,
-			attempts: pub.Attempts + 1,
-			next:     pub.NextChunkIndex,
-			reply:    replyID,
-			account:  aj.AccountID,
-			group:    aj.GroupID,
-			raw:      body,
+			id:          pub.ID,
+			owner:       pub.OwnerUserID,
+			channel:     pub.ChannelConfigID,
+			chat:        pub.TargetChat,
+			token:       token,
+			attempts:    pub.Attempts + 1,
+			next:        pub.NextChunkIndex,
+			reply:       replyID,
+			account:     aj.AccountID,
+			group:       aj.GroupID,
+			raw:         body,
+			aiStatus:    aj.Status,
+			aiError:     errReason,
+			aiKind:      aj.Kind,
+			aiGroupName: groupName,
+			aiFrom:      aj.FromDate,
+			aiTo:        aj.ToDate,
+			aiProfile:   profileName,
 		}
 		found = true
 		return nil
@@ -332,23 +598,36 @@ func (w *worker) deliver(ctx context.Context, q queue, j job) error {
 	if platform == "discord" {
 		return w.deliverDiscord(ctx, q, j, b)
 	}
-	c := newClient(b)
-	defer c.http.CloseIdleConnections()
+	c := w.telegramClient(b)
 	var sendErr error
 	if b.Token == "" {
 		sendErr = &apiError{404, "bot not found or disabled", 0}
 	} else if q.publication {
-		chunks := publicationChunks(j.raw)
+		body := j.raw
+		if j.aiStatus != "succeeded" {
+			reason := j.aiError
+			if reason == "" {
+				reason = localizeText(b.Locale, "telegram.ai.unknownError")
+			}
+			body = localizeText(b.Locale, "telegram.ai.failedPrefix", "reason", reason)
+		} else if strings.TrimSpace(body) == "" {
+			body = localizeText(b.Locale, "telegram.ai.emptyResult")
+		}
+		header := formatAIHeader(b.Locale, j.aiKind, j.aiGroupName, j.aiFrom, j.aiTo, j.aiProfile)
+		chunks := publicationChunks(body)
 		for i := j.next; i < len(chunks); i++ {
 			text := citationHTML(chunks[i], w.publicURL, j.account, j.group)
 			if len(chunks) > 1 {
 				text = fmt.Sprintf("<b>%d/%d</b>\n%s", i+1, len(chunks), text)
 			}
+			if i == 0 && header != "" {
+				text = header + "\n\n" + text
+			}
 			var reply int64
 			if i == 0 {
 				reply = j.reply
 			}
-			if sendErr = c.html(ctx, j.chat, text, reply); sendErr != nil {
+			if sendErr = c.sendHTML(ctx, j.chat, text, reply, nil); sendErr != nil {
 				break
 			}
 			res := w.db.WithContext(ctx).Model(&models.AIJobPublication{}).
@@ -363,11 +642,22 @@ func (w *worker) deliver(ctx context.Context, q queue, j job) error {
 			}
 		}
 	} else {
-		text, err := renderAlert(j.raw, j.template, b.Locale, w.zone)
+		text, meta, err := renderAlertWithLink(j.raw, j.template, b.Locale, w.zone, w.publicURL)
 		if err != nil {
 			sendErr = &apiError{400, err.Error(), 0}
 		} else {
-			sendErr = c.html(ctx, j.chat, text, 0)
+			var buttons [][]params
+			ruleID := meta.RuleID
+			if ruleID <= 0 {
+				ruleID = j.ruleID
+			}
+			if ruleID > 0 {
+				buttons = [][]params{{
+					button(localizeText(b.Locale, "telegram.alert.btnRule", "id", ruleID), fmt.Sprintf("al:%d:card", ruleID)),
+					button(localizeText(b.Locale, "telegram.alert.btnMute"), fmt.Sprintf("al:%d:mute", ruleID)),
+				}}
+			}
+			sendErr = c.sendHTML(ctx, j.chat, text, 0, buttons)
 		}
 	}
 	if ctx.Err() != nil {
@@ -375,39 +665,61 @@ func (w *worker) deliver(ctx context.Context, q queue, j job) error {
 	}
 	applied, err := w.finish(ctx, q, j, sendErr)
 	if err == nil && applied && sendErr == nil && !q.publication {
-		var chat struct {
-			Type, Username, Title string
-			First                 string `json:"first_name"`
-			Last                  string `json:"last_name"`
-		}
-		if c.call(ctx, "getChat", params{"chat_id": j.chat}, &chat) == nil {
-			if chat.Type == "private" {
-				chat.Type = "user"
-			} else if chat.Type == "supergroup" {
-				chat.Type = "group"
-			}
-			if chat.Username != "" {
-				chat.Username = "@" + strings.TrimPrefix(chat.Username, "@")
-			}
-			if chat.Title == "" {
-				chat.Title = strings.TrimSpace(chat.First + " " + chat.Last)
-			}
-			if chat.Title == "" {
-				chat.Title = chat.Username
-			}
-			if dbErr := w.db.WithContext(ctx).Model(&models.PushTarget{}).
-				Where("platform = ? AND channel_config_id = ? AND chat_id = ? AND owner_user_id = ?", "telegram", j.channel, j.chat, j.owner).
-				Updates(map[string]any{
-					"chat_type":    chat.Type,
-					"display_name": chat.Title,
-					"username":     chat.Username,
-					"updated_at":   models.NowEpochExpr(),
-				}).Error; dbErr != nil {
-				slog.Warn("Telegram target metadata update failed")
-			}
-		}
+		w.maybeRefreshTelegramTarget(ctx, c, j)
 	}
 	return err
+}
+
+func (w *worker) maybeRefreshTelegramTarget(ctx context.Context, c *client, j job) {
+	now := time.Now()
+	if !w.shouldRefreshTarget("telegram", j.channel, j.chat, now) {
+		return
+	}
+	var existing models.PushTarget
+	err := w.db.WithContext(ctx).Model(&models.PushTarget{}).
+		Select("display_name, updated_at").
+		Where("platform = ? AND channel_config_id = ? AND chat_id = ? AND owner_user_id = ?", "telegram", j.channel, j.chat, j.owner).
+		Take(&existing).Error
+	if err == nil && existing.DisplayName != "" && now.Unix()-existing.UpdatedAt < 86400 {
+		w.markTargetRefreshed("telegram", j.channel, j.chat, time.Unix(existing.UpdatedAt, 0))
+		return
+	}
+	var chat struct {
+		Type, Username, Title string
+		First                 string `json:"first_name"`
+		Last                  string `json:"last_name"`
+	}
+	if c.call(ctx, "getChat", params{"chat_id": j.chat}, &chat) != nil {
+		w.markTargetRefreshed("telegram", j.channel, j.chat, now.Add(-(targetRefreshTTL - targetRefreshRetryTTL)))
+		return
+	}
+	if chat.Type == "private" {
+		chat.Type = "user"
+	} else if chat.Type == "supergroup" {
+		chat.Type = "group"
+	}
+	if chat.Username != "" {
+		chat.Username = "@" + strings.TrimPrefix(chat.Username, "@")
+	}
+	if chat.Title == "" {
+		chat.Title = strings.TrimSpace(chat.First + " " + chat.Last)
+	}
+	if chat.Title == "" {
+		chat.Title = chat.Username
+	}
+	if dbErr := w.db.WithContext(ctx).Model(&models.PushTarget{}).
+		Where("platform = ? AND channel_config_id = ? AND chat_id = ? AND owner_user_id = ?", "telegram", j.channel, j.chat, j.owner).
+		Updates(map[string]any{
+			"chat_type":    chat.Type,
+			"display_name": chat.Title,
+			"username":     chat.Username,
+			"updated_at":   models.NowEpochExpr(),
+		}).Error; dbErr != nil {
+		slog.Warn("Telegram target metadata update failed", "channel", j.channel, "chat", j.chat, "error", dbErr)
+		w.markTargetRefreshed("telegram", j.channel, j.chat, now.Add(-(targetRefreshTTL - targetRefreshRetryTTL)))
+		return
+	}
+	w.markTargetRefreshed("telegram", j.channel, j.chat, now)
 }
 
 func (w *worker) finish(ctx context.Context, q queue, j job, sendErr error) (bool, error) {
@@ -415,51 +727,61 @@ func (w *worker) finish(ctx context.Context, q queue, j job, sendErr error) (boo
 	if platform == "" {
 		platform = "telegram"
 	}
-	var applied bool
-	err := w.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		state := "sent"
-		updates := map[string]any{
+	state := "sent"
+	updates := map[string]any{
+		"status":        state,
+		"claim_token":   nil,
+		"claimed_at":    nil,
+		"updated_at":    models.NowEpochExpr(),
+		"sent_at":       models.NowEpochExpr(),
+		"next_retry_at": nil,
+		"last_error":    nil,
+	}
+	code, delay := 0, 0
+	if sendErr != nil {
+		var ae *apiError
+		if errors.As(sendErr, &ae) {
+			code = ae.Code
+		}
+		state = "failed"
+		if code == 400 || code == 401 || code == 403 || code == 404 {
+			state = "dead"
+		}
+		updates = map[string]any{
 			"status":        state,
 			"claim_token":   nil,
 			"claimed_at":    nil,
 			"updated_at":    models.NowEpochExpr(),
-			"sent_at":       models.NowEpochExpr(),
+			"last_error":    truncate(sendErr.Error(), 500),
 			"next_retry_at": nil,
-			"last_error":    nil,
 		}
-		code, delay := 0, 0
-		if sendErr != nil {
-			var ae *apiError
-			if errors.As(sendErr, &ae) {
-				code = ae.Code
-			}
-			state = "failed"
-			if code == 400 || code == 401 || code == 403 || code == 404 {
-				state = "dead"
-			}
-			updates = map[string]any{
-				"status":        state,
-				"claim_token":   nil,
-				"claimed_at":    nil,
-				"updated_at":    models.NowEpochExpr(),
-				"last_error":    truncate(sendErr.Error(), 500),
-				"next_retry_at": nil,
-			}
-			if state == "failed" {
-				delay = 30
-				if !q.publication {
-					delay = min(5<<min(j.attempts, 6), 300)
-					if code == 429 {
-						delay = min(30*(j.attempts+1), 300)
-						if ae != nil && ae.RetryAfter > 0 {
-							delay = min(max(ae.RetryAfter, 1), 300)
-						}
+		if state == "failed" {
+			delay = 30
+			if !q.publication {
+				delay = min(5<<min(j.attempts, 6), 300)
+				if code == 429 {
+					delay = min(30*(j.attempts+1), 300)
+					if ae != nil && ae.RetryAfter > 0 {
+						delay = min(max(ae.RetryAfter, 1), 300)
 					}
-					updates["attempts"] = gorm.Expr("attempts + 1")
 				}
-				updates["next_retry_at"] = gorm.Expr("extract(epoch from now())::int + ?", delay)
+				updates["attempts"] = gorm.Expr("attempts + 1")
 			}
+			updates["next_retry_at"] = gorm.Expr("extract(epoch from now())::int + ?", delay)
 		}
+	}
+	// Skip explicit Transaction wrapper when only a single UPDATE is needed.
+	if sendErr == nil || q.publication {
+		res := w.db.WithContext(ctx).Table(q.table).
+			Where("id = ? AND claim_token = ? AND status = ?", j.id, j.token, "delivering").
+			Updates(updates)
+		if res.Error != nil {
+			return false, res.Error
+		}
+		return res.RowsAffected > 0, nil
+	}
+	var applied bool
+	err := w.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		res := tx.Table(q.table).
 			Where("id = ? AND claim_token = ? AND status = ?", j.id, j.token, "delivering").
 			Updates(updates)
@@ -467,29 +789,24 @@ func (w *worker) finish(ctx context.Context, q queue, j job, sendErr error) (boo
 			return res.Error
 		}
 		applied = true
-		if !q.publication && sendErr != nil {
-			detail := map[string]any{"jobId": j.id}
-			if code != 0 {
-				detail["errorCode"] = code
-			}
-			if delay != 0 {
-				detail["retryInSec"] = delay
-			}
-			detailBytes, _ := json.Marshal(detail)
-			if err := tx.Create(&models.ActivityLog{
-				OwnerUserID:     j.owner,
-				Kind:            "delivery",
-				Platform:        platform,
-				ChannelConfigID: j.channel,
-				ChatID:          j.chat,
-				Action:          "push." + state,
-				DetailJSON:      string(detailBytes),
-				CreatedAt:       time.Now().Unix(),
-			}).Error; err != nil {
-				return err
-			}
+		detail := map[string]any{"jobId": j.id}
+		if code != 0 {
+			detail["errorCode"] = code
 		}
-		return nil
+		if delay != 0 {
+			detail["retryInSec"] = delay
+		}
+		detailBytes, _ := json.Marshal(detail)
+		return tx.Create(&models.ActivityLog{
+			OwnerUserID:     j.owner,
+			Kind:            "delivery",
+			Platform:        platform,
+			ChannelConfigID: j.channel,
+			ChatID:          j.chat,
+			Action:          "push." + state,
+			DetailJSON:      string(detailBytes),
+			CreatedAt:       time.Now().Unix(),
+		}).Error
 	})
 	return applied, err
 }

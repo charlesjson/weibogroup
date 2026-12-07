@@ -26,9 +26,9 @@ import (
 )
 
 type backfillKey struct {
-	AccountID string
-	GroupID   string
-	MessageID string
+	AccountID string `gorm:"column:account_id"`
+	GroupID   string `gorm:"column:group_id"`
+	MessageID string `gorm:"column:message_id"`
 }
 
 type alertPayloadJSON struct {
@@ -40,67 +40,39 @@ type alertPayloadJSON struct {
 }
 
 func backfill(gdb *gorm.DB) func(context.Context) error {
+	step := backfillStep(gdb)
+	return func(ctx context.Context) error {
+		_, err := step(ctx)
+		return err
+	}
+}
+
+func backfillStep(gdb *gorm.DB) func(context.Context) (bool, error) {
 	var cursor *backfillKey
 	const pageSize = 2000
-	return func(ctx context.Context) error {
-		var candidates []struct {
-			AccountID     string `gorm:"column:account_id"`
-			GroupID       string `gorm:"column:group_id"`
-			MessageID     string `gorm:"column:message_id"`
-			AlertEligible int    `gorm:"column:alert_eligible"`
-			IsDeleted     int    `gorm:"column:is_deleted"`
-		}
-		q := gdb.WithContext(ctx).Model(&models.Message{}).
-			Select("account_id, group_id, message_id, alert_eligible, is_deleted").
-			Order("account_id ASC, group_id ASC, message_id ASC").
+	return func(ctx context.Context) (bool, error) {
+		var missing []backfillKey
+		q := gdb.WithContext(ctx).Table("messages AS m").
+			Select("m.account_id, m.group_id, m.message_id").
+			Where("m.alert_eligible = 1 AND m.is_deleted = 0").
+			Where("NOT EXISTS (SELECT 1 FROM alert_events ae WHERE ae.account_id = m.account_id AND ae.group_id = m.group_id AND ae.message_id = m.message_id)").
+			Order("m.account_id ASC, m.group_id ASC, m.message_id ASC").
 			Limit(pageSize)
 		if cursor != nil {
-			q = q.Where("(account_id, group_id, message_id) > (?, ?, ?)", cursor.AccountID, cursor.GroupID, cursor.MessageID)
+			q = q.Where("(m.account_id, m.group_id, m.message_id) > (?, ?, ?)", cursor.AccountID, cursor.GroupID, cursor.MessageID)
 		}
-		if err := q.Scan(&candidates).Error; err != nil {
-			return err
+		if err := q.Scan(&missing).Error; err != nil {
+			return false, err
 		}
-		if len(candidates) == pageSize {
-			last := candidates[len(candidates)-1]
+		hasMore := len(missing) == pageSize
+		if hasMore {
+			last := missing[len(missing)-1]
 			cursor = &backfillKey{AccountID: last.AccountID, GroupID: last.GroupID, MessageID: last.MessageID}
 		} else {
 			cursor = nil
 		}
-		var eligible []backfillKey
-		for _, c := range candidates {
-			if c.AlertEligible == 1 && c.IsDeleted == 0 {
-				eligible = append(eligible, backfillKey{AccountID: c.AccountID, GroupID: c.GroupID, MessageID: c.MessageID})
-			}
-		}
-		if len(eligible) == 0 {
-			return nil
-		}
-		existing := make(map[backfillKey]bool, len(eligible))
-		for i := 0; i < len(eligible); i += 500 {
-			chunk := eligible[i:min(i+500, len(eligible))]
-			tuples := make([][]any, len(chunk))
-			for j, k := range chunk {
-				tuples[j] = []any{k.AccountID, k.GroupID, k.MessageID}
-			}
-			var found []models.AlertEvent
-			if err := gdb.WithContext(ctx).Model(&models.AlertEvent{}).
-				Select("account_id, group_id, message_id").
-				Where("(account_id, group_id, message_id) IN ?", tuples).
-				Find(&found).Error; err != nil {
-				return err
-			}
-			for _, f := range found {
-				existing[backfillKey{AccountID: f.AccountID, GroupID: f.GroupID, MessageID: f.MessageID}] = true
-			}
-		}
-		var missing []backfillKey
-		for _, k := range eligible {
-			if !existing[k] {
-				missing = append(missing, k)
-			}
-		}
 		if len(missing) == 0 {
-			return nil
+			return false, nil
 		}
 		for i := 0; i < len(missing); i += 500 {
 			chunk := missing[i:min(i+500, len(missing))]
@@ -126,7 +98,7 @@ func backfill(gdb *gorm.DB) func(context.Context) error {
 				Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid").
 				Where("(m.account_id, m.group_id, m.message_id) IN ? AND m.is_deleted=0 AND m.alert_eligible=1", tuples).
 				Scan(&rows).Error; err != nil {
-				return err
+				return hasMore, err
 			}
 			if len(rows) == 0 {
 				continue
@@ -141,7 +113,7 @@ func backfill(gdb *gorm.DB) func(context.Context) error {
 					GroupName:   r.GroupName,
 				})
 				if err != nil {
-					return err
+					return hasMore, err
 				}
 				events = append(events, models.AlertEvent{
 					AccountID:   r.AccountID,
@@ -154,10 +126,32 @@ func backfill(gdb *gorm.DB) func(context.Context) error {
 				})
 			}
 			if err := gdb.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(&events, 250).Error; err != nil {
-				return err
+				return hasMore, err
 			}
 		}
-		return nil
+		return hasMore, nil
+	}
+}
+
+func periodicBackfill(ctx context.Context, minInterval, maxInterval time.Duration, step func(context.Context) (bool, error)) {
+	delay := minInterval
+	for ctx.Err() == nil {
+		more, err := step(ctx)
+		if err != nil && ctx.Err() == nil {
+			logFailure("backfill", 0, err)
+			delay = minInterval
+		} else if more {
+			delay = minInterval
+		} else {
+			delay = min(delay*2, maxInterval)
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
 	}
 }
 
@@ -222,7 +216,10 @@ func run() error {
 	gdb := opened.ORM
 	var tasks sync.WaitGroup
 	tasks.Add(2)
-	go func() { defer tasks.Done(); periodic(ctx, "backfill", 5*time.Second, backfill(gdb)) }()
+	go func() {
+		defer tasks.Done()
+		periodicBackfill(ctx, 5*time.Second, 60*time.Second, backfillStep(gdb))
+	}()
 	go func() {
 		defer tasks.Done()
 		periodic(ctx, "prune", reconcileInterval(), func(ctx context.Context) error {

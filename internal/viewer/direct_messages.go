@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -32,33 +31,6 @@ var (
 		},
 	}
 )
-
-const dmCacheMaxEntries = 256
-
-type dmCacheEntry struct {
-	expiresAt time.Time
-	value     any
-}
-
-type dmMemoryCache struct {
-	mu      sync.Mutex
-	entries map[string]dmCacheEntry
-}
-
-func (c *dmMemoryCache) invalidate(accountID, uid string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.entries == nil {
-		return
-	}
-	delete(c.entries, "contacts:"+accountID)
-	prefix := "thread:" + accountID + ":" + uid + ":"
-	for k := range c.entries {
-		if strings.HasPrefix(k, prefix) {
-			delete(c.entries, k)
-		}
-	}
-}
 
 func (s *Server) registerDirectMessages() {
 	for _, prefix := range []string{"/api/ui", "/api/v1"} {

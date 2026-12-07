@@ -41,6 +41,7 @@ watch(
       void nextTick(() => inputRef.value?.focus());
     }
   },
+  { immediate: true },
 );
 
 const items = computed<PaletteItem[]>(() => {

@@ -6,7 +6,6 @@ import (
 	"errors"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"weibogroup/internal/models"
 )
@@ -82,6 +81,3 @@ func gormRow(db *gorm.DB, query *gorm.DB) (object, error) {
 	}
 	return m, nil
 }
-
-// gormExecExpr updates a column with an expression or skips if unneeded; keep clause package used.
-var _ = clause.OnConflict{}

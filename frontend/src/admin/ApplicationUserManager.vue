@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n, type Composer } from 'vue-i18n';
 import type { AuthUser } from '../api/auth';
 import { formatTime } from '../utils/format';
@@ -88,19 +88,24 @@ function statusLabel(status: ApplicationUserStatus): string {
   return t('admin.ui.applicationUsers.pending');
 }
 
+let loadRevision = 0;
+
 async function load(preferredId?: string): Promise<void> {
+  const revision = ++loadRevision;
   loading.value = true;
   error.value = '';
   try {
-    users.value = await listApplicationUsers();
+    const result = await listApplicationUsers();
+    if (revision !== loadRevision) return;
+    users.value = result;
     const existingIds = new Set(users.value.map((user) => user.id));
     checkedIds.value = checkedIds.value.filter((id) => id !== props.currentUser.id && existingIds.has(id));
     const next: string = preferredId ?? selectedId.value;
     selectedId.value = users.value.some((user) => user.id === next) ? next : (users.value[0]?.id ?? '');
   } catch (cause: unknown) {
-    error.value = localizedError(cause);
+    if (revision === loadRevision) error.value = localizedError(cause);
   } finally {
-    loading.value = false;
+    if (revision === loadRevision) loading.value = false;
   }
 }
 
@@ -280,6 +285,10 @@ async function batchDeleteUsers(): Promise<void> {
 
 onMounted(() => {
   void load();
+});
+
+onUnmounted(() => {
+  loadRevision += 1;
 });
 </script>
 

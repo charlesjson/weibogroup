@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { defineAsyncComponent, onUnmounted, ref, watch } from 'vue';
 import { useI18n, type Composer } from 'vue-i18n';
 import type { UserProfile } from '../types';
 import { listGroupMembers } from '../api/accounts';
 import { fallbackAvatar } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
-import UserProfileModal from './UserProfileModal.vue';
+import { createLatestTask } from '../utils/latest-task';
 import { localizedError } from '../utils/api';
+
+const UserProfileModal: typeof import('./UserProfileModal.vue').default = defineAsyncComponent(
+  () => import('./UserProfileModal.vue'),
+);
 
 const props = defineProps<{ accountId: string; groupId: string; groupName: string }>();
 
@@ -19,29 +23,31 @@ const errorMsg = ref<string>('');
 const selectedProfile = ref<UserProfile | null>(null);
 const { t, locale }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 
-async function load(): Promise<void> {
-  loading.value = true;
-  errorMsg.value = '';
-  try {
+const request = createLatestTask({
+  load: (signal) => {
     const params: URLSearchParams = new URLSearchParams({
       limit: String(PAGE),
       offset: String(offset.value),
     });
-    const data: Awaited<ReturnType<typeof listGroupMembers>> = await listGroupMembers(
-      props.accountId,
-      props.groupId,
-      params,
-    );
+    return listGroupMembers(props.accountId, props.groupId, params, signal);
+  },
+  commit: (data) => {
     members.value = data.members;
     total.value = data.total;
-  } catch (err: unknown) {
+  },
+  error: (err) => {
     members.value = [];
     total.value = 0;
     errorMsg.value = localizedError(err, 'admin.ui.membersLoadFailed');
-  } finally {
-    loading.value = false;
-  }
-}
+  },
+  pending: (value) => {
+    loading.value = value;
+    if (value) errorMsg.value = '';
+  },
+});
+
+const load: () => Promise<void> = request.run;
+onUnmounted(request.cancel);
 
 watch(
   () => [props.accountId, props.groupId],

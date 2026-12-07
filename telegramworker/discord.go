@@ -117,9 +117,7 @@ func (c *discordClient) do(ctx context.Context, method, path string, payload any
 		if msg == "" {
 			msg = fmt.Sprintf("Discord HTTP %d", resp.StatusCode)
 		}
-		if c.Token != "" {
-			msg = strings.ReplaceAll(msg, c.Token, "[redacted]")
-		}
+		msg = redactSecrets(msg, c.Token, c.Password)
 		return &apiError{resp.StatusCode, msg, retrySec}
 	}
 	if out != nil && len(bytes.TrimSpace(data)) > 0 {
@@ -188,21 +186,13 @@ func normalizeDiscordLocale(raw, fallback string) string {
 	return "zh-CN"
 }
 
-func textForLocale(locale, key string) string {
-	index := 0
-	if normalizeDiscordLocale(locale, "zh-CN") == "en" {
-		index = 1
-	}
-	return texts[key][index]
-}
-
 func discordSlashCommands(locale string) []params {
 	localized := func(key string) params {
 		return params{
-			"description": textForLocale(locale, key),
+			"description": localizeText(locale, key),
 			"description_localizations": params{
-				"en-US": textForLocale("en", key),
-				"zh-CN": textForLocale("zh-CN", key),
+				"en-US": localizeText("en", key),
+				"zh-CN": localizeText("zh-CN", key),
 			},
 		}
 	}
@@ -246,8 +236,7 @@ func discordSlashCommands(locale string) []params {
 }
 
 func (w *worker) deliverDiscord(ctx context.Context, q queue, j job, b bot) error {
-	dc := newDiscordClient(b)
-	defer dc.http.CloseIdleConnections()
+	dc := w.discordClient(b)
 	var sendErr error
 	if b.Token == "" {
 		sendErr = &apiError{404, "discord config not found or disabled", 0}
@@ -264,25 +253,48 @@ func (w *worker) deliverDiscord(ctx context.Context, q queue, j job, b bot) erro
 	}
 	applied, err := w.finish(ctx, q, j, sendErr)
 	if err == nil && applied && sendErr == nil {
-		if ch, chErr := dc.getChannel(ctx, j.chat); chErr == nil {
-			if dbErr := w.db.WithContext(ctx).Model(&models.PushTarget{}).
-				Where("platform = ? AND channel_config_id = ? AND chat_id = ? AND owner_user_id = ?", "discord", j.channel, j.chat, j.owner).
-				Updates(map[string]any{
-					"chat_type":    gorm.Expr("coalesce(nullif(?, ''), chat_type)", strconv.Itoa(ch.Type)),
-					"display_name": gorm.Expr("coalesce(nullif(?, ''), display_name)", ch.displayName()),
-					"updated_at":   models.NowEpochExpr(),
-				}).Error; dbErr != nil {
-				slog.Warn("Discord target metadata update failed", "configId", j.channel)
-			}
-		}
+		w.maybeRefreshDiscordTarget(ctx, dc, j)
 	}
 	return err
+}
+
+func (w *worker) maybeRefreshDiscordTarget(ctx context.Context, dc *discordClient, j job) {
+	now := time.Now()
+	if !w.shouldRefreshTarget("discord", j.channel, j.chat, now) {
+		return
+	}
+	var existing models.PushTarget
+	err := w.db.WithContext(ctx).Model(&models.PushTarget{}).
+		Select("chat_type, display_name, updated_at").
+		Where("platform = ? AND channel_config_id = ? AND chat_id = ? AND owner_user_id = ?", "discord", j.channel, j.chat, j.owner).
+		Take(&existing).Error
+	if err == nil && existing.DisplayName != "" && existing.ChatType != "" && now.Unix()-existing.UpdatedAt < 86400 {
+		w.markTargetRefreshed("discord", j.channel, j.chat, time.Unix(existing.UpdatedAt, 0))
+		return
+	}
+	ch, chErr := dc.getChannel(ctx, j.chat)
+	if chErr != nil {
+		w.markTargetRefreshed("discord", j.channel, j.chat, now.Add(-(targetRefreshTTL - targetRefreshRetryTTL)))
+		return
+	}
+	if dbErr := w.db.WithContext(ctx).Model(&models.PushTarget{}).
+		Where("platform = ? AND channel_config_id = ? AND chat_id = ? AND owner_user_id = ?", "discord", j.channel, j.chat, j.owner).
+		Updates(map[string]any{
+			"chat_type":    gorm.Expr("coalesce(nullif(?, ''), chat_type)", strconv.Itoa(ch.Type)),
+			"display_name": gorm.Expr("coalesce(nullif(?, ''), display_name)", ch.displayName()),
+			"updated_at":   models.NowEpochExpr(),
+		}).Error; dbErr != nil {
+		slog.Warn("Discord target metadata update failed", "configId", j.channel)
+		w.markTargetRefreshed("discord", j.channel, j.chat, now.Add(-(targetRefreshTTL - targetRefreshRetryTTL)))
+		return
+	}
+	w.markTargetRefreshed("discord", j.channel, j.chat, now)
 }
 
 func (w *worker) backfillDiscordTargets(ctx context.Context, dc *discordClient) {
 	var chatIDs []string
 	if err := w.db.WithContext(ctx).Model(&models.PushTarget{}).
-		Where("platform = ? AND channel_config_id = ? AND owner_user_id = ?", "discord", dc.ID, dc.Owner).
+		Where("platform = ? AND channel_config_id = ? AND owner_user_id = ? AND (display_name = '' OR chat_type = '')", "discord", dc.ID, dc.Owner).
 		Pluck("chat_id", &chatIDs).Error; err != nil {
 		return
 	}

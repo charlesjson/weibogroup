@@ -78,13 +78,14 @@ func (w *worker) tick(ctx context.Context) error {
 	if len(claims) > 0 {
 		slog.Info("matcher claimed events", "count", len(claims))
 	}
+	ruleCache := make(map[string][]rule)
 	for _, c := range claims {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err = w.process(ctx, c); err != nil && ctx.Err() == nil {
+		if err = w.process(ctx, c, ruleCache); err != nil && ctx.Err() == nil {
 			// Retry with a fresh transaction and fresh rules after concurrent edits.
-			if err = w.process(ctx, c); err != nil {
+			if err = w.process(ctx, c, nil); err != nil {
 				logFailure("process event", c.ID, err)
 			}
 		}
@@ -92,7 +93,7 @@ func (w *worker) tick(ctx context.Context) error {
 	return nil
 }
 
-func (w *worker) process(ctx context.Context, c claim) error {
+func (w *worker) process(ctx context.Context, c claim, ruleCache map[string][]rule) error {
 	return w.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Match ingestion's lock order (message before outbox) and revalidate
 		// deletion through the same transaction as the destination insert.
@@ -143,7 +144,7 @@ func (w *worker) process(ctx context.Context, c claim) error {
 		case row.OwnerUserID == nil:
 			reason = "alert account owner is missing"
 		default:
-			if err := w.matchEvent(ctx, tx, e, p); err != nil {
+			if err := w.matchEvent(ctx, tx, e, p, ruleCache); err != nil {
 				return err
 			}
 		}
@@ -194,15 +195,30 @@ func loadRules(ctx context.Context, tx *gorm.DB, owner string) ([]rule, error) {
 			}
 			*target = clean(*target)
 		}
+		r.prepare()
 		rules = append(rules, r)
 	}
 	return rules, nil
 }
 
-func (w *worker) matchEvent(ctx context.Context, tx *gorm.DB, e event, p payload) error {
-	rules, err := loadRules(ctx, tx, e.Owner)
-	if err != nil {
-		return err
+func (w *worker) matchEvent(ctx context.Context, tx *gorm.DB, e event, p payload, ruleCache map[string][]rule) error {
+	var rules []rule
+	var err error
+	if ruleCache != nil {
+		if cached, ok := ruleCache[e.Owner]; ok {
+			rules = cached
+		} else {
+			rules, err = loadRules(ctx, tx, e.Owner)
+			if err != nil {
+				return err
+			}
+			ruleCache[e.Owner] = rules
+		}
+	} else {
+		rules, err = loadRules(ctx, tx, e.Owner)
+		if err != nil {
+			return err
+		}
 	}
 	for _, r := range rules {
 		keywords := r.match(e, p, w.regex)
@@ -319,20 +335,24 @@ func (w *worker) deliver(ctx context.Context, tx *gorm.DB, e event, ruleID int, 
 	}
 	for _, d := range dests {
 		now := time.Now().In(w.zone)
-		var last int64
-		if err := tx.WithContext(ctx).Model(&models.PushJob{}).
-			Select("coalesce(sent_at, created_at)").
-			Where("destination_id = ? AND status IN ?", d.id, []string{"queued", "sending", "delivering", "sent"}).
-			Order("coalesce(sent_at, created_at) DESC").
-			Limit(1).
-			Scan(&last).Error; err != nil {
-			return err
+		throttle, maximum := d.policy.limits()
+		var last, count int64
+		if throttle > 0 {
+			if err := tx.WithContext(ctx).Model(&models.PushJob{}).
+				Select("coalesce(sent_at, created_at)").
+				Where("destination_id = ? AND status IN ?", d.id, []string{"queued", "sending", "delivering", "sent"}).
+				Order("coalesce(sent_at, created_at) DESC").
+				Limit(1).
+				Scan(&last).Error; err != nil {
+				return err
+			}
 		}
-		var count int64
-		if err := tx.WithContext(ctx).Model(&models.PushJob{}).
-			Where("destination_id = ? AND created_at >= ? AND status <> ?", d.id, now.Unix()-3600, "cancelled").
-			Count(&count).Error; err != nil {
-			return err
+		if maximum > 0 {
+			if err := tx.WithContext(ctx).Model(&models.PushJob{}).
+				Where("destination_id = ? AND created_at >= ? AND status <> ?", d.id, now.Unix()-3600, "cancelled").
+				Count(&count).Error; err != nil {
+				return err
+			}
 		}
 		if !d.policy.allows(now, last, count) {
 			continue

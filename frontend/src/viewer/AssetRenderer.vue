@@ -16,6 +16,7 @@ import {
   type Message,
   type WeiboMessageCategory,
 } from '../types';
+import { formatBytes } from '../utils/format';
 import { presentMessageAssets } from '../utils/asset-presentation';
 import WeiboShareCard from './WeiboShareCard.vue';
 import RichAssetCard from './RichAssetCard.vue';
@@ -23,9 +24,13 @@ import { imageShape, type ImageShape } from '../utils/image-shape';
 import { resolveVideo, type ResolvedVideo } from '../api/assets';
 import type { WeiboShare } from '../utils/weibo-share';
 
-const props = defineProps<{ message: Message; assets: Asset[] }>();
-const presentation = computed<ReturnType<typeof presentMessageAssets>>(() =>
-  presentMessageAssets({ content: props.message.content, assets: props.assets }),
+const props = defineProps<{
+  message: Message;
+  assets: Asset[];
+  presentation?: ReturnType<typeof presentMessageAssets>;
+}>();
+const presentation = computed<ReturnType<typeof presentMessageAssets>>(
+  () => props.presentation ?? presentMessageAssets({ content: props.message.content, assets: props.assets }),
 );
 const shares = computed<WeiboShare[]>(
   () => presentation.value.shares ?? (presentation.value.share ? [presentation.value.share] : []),
@@ -39,15 +44,18 @@ const imageRetryTokens: Ref<Map<string, number>> = ref(new Map<string, number>()
 let lastRetryToken: number = 0;
 const imageShapes: Ref<Map<string, ImageShape>> = ref(new Map<string, ImageShape>());
 function finishImageReload(key: string): void {
+  if (!reloadingKeys.value.has(key)) return;
   const next: Set<string> = new Set(reloadingKeys.value);
   next.delete(key);
   reloadingKeys.value = next;
 }
 function onImageLoad(key: string, event: Event): void {
   if (!(event.target instanceof HTMLImageElement)) return;
-  const next: Set<string> = new Set(failedKeys.value);
-  next.delete(key);
-  failedKeys.value = next;
+  if (failedKeys.value.has(key)) {
+    const next: Set<string> = new Set(failedKeys.value);
+    next.delete(key);
+    failedKeys.value = next;
+  }
   finishImageReload(key);
   imageShapes.value = new Map(imageShapes.value).set(
     key,
@@ -287,13 +295,7 @@ function durationLabel(asset: Asset, duration = asset.metadata?.durationSeconds)
 }
 
 function sizeLabel(asset: Asset): string {
-  const size: number | undefined = asset.metadata?.sizeBytes;
-  if (size == null) return '';
-  return size >= 1024 ** 2
-    ? `${(size / 1024 ** 2).toFixed(1)} MB`
-    : size >= 1024
-      ? `${(size / 1024).toFixed(1)} KB`
-      : `${size} B`;
+  return formatBytes(asset.metadata?.sizeBytes);
 }
 
 function isSpecial(item: ProcessedItem): boolean {
@@ -1136,31 +1138,5 @@ function onVideoKeydown(event: KeyboardEvent): void {
   color: var(--color-accent);
   text-decoration: underline;
   text-underline-offset: 2px;
-}
-
-.special-card {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  max-width: min(420px, 100%);
-  padding: 9px 12px;
-  border: 1px solid var(--color-line);
-  border-radius: 8px;
-  background: var(--color-wash);
-  color: var(--color-ink);
-}
-
-.special-card a {
-  color: var(--color-accent);
-  text-decoration: none;
-}
-
-.special-card a:hover {
-  text-decoration: underline;
-}
-
-.special-icon {
-  flex-shrink: 0;
-  font-size: 16px;
 }
 </style>

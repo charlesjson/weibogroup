@@ -1,33 +1,108 @@
 <script setup lang="ts">
+import { computed, onUnmounted, ref } from 'vue';
 import { useI18n, type Composer } from 'vue-i18n';
 import { formatNumber, formatTime } from '../../utils/format';
-import { grantScopeLabel, type AuthCodeRow, type GrantRow, type LogRow, type RuleRow } from './model';
-import { createNotificationLabels } from './labels';
+import { copyToClipboard } from '../../utils/clipboard';
+import {
+  authCodeState,
+  buildBindCommand,
+  buildTelegramDeepLink,
+  grantScopeLabel,
+  type AuthCodeRow,
+  type AuthCodeState,
+  type GrantOverview,
+  type GrantRow,
+} from './model';
+import { createNotificationLabels, useNotifyCopy } from './labels';
 
-defineProps<{
+const props = defineProps<{
   heading: string;
   busy: boolean;
   grants: GrantRow[];
   authCodes: AuthCodeRow[];
+  sessionCodes?: Record<number, string>;
+  botUsername?: string;
   grantDisplay: (grant: GrantRow) => string;
-  overview: {
-    grant?: GrantRow;
-    rules?: RuleRow[];
-    pushes?: Array<{ id: number; status: string; targetChat: string; createdAt: number }>;
-    logs?: LogRow[];
-  } | null;
+  overview: GrantOverview | null;
 }>();
+
 const emit = defineEmits<{
   createCode: [];
   createGrant: [];
   revokeCode: [code: AuthCodeRow];
   updateLevel: [grant: GrantRow, level: string];
   showOverview: [grant: GrantRow];
+  closeOverview: [];
   toggle: [grant: GrantRow];
   delete: [grant: GrantRow];
 }>();
-const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
-const labels: ReturnType<typeof createNotificationLabels> = createNotificationLabels(t);
+
+const { t, locale }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
+const labels = createNotificationLabels(t, () => String(locale.value));
+const { copy } = useNotifyCopy();
+
+const showInactiveCodes = ref<boolean>(false);
+const copiedKey = ref<string>('');
+let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+onUnmounted(() => {
+  if (copyTimer) clearTimeout(copyTimer);
+});
+
+const annotatedCodes = computed(() =>
+  props.authCodes.map((code) => {
+    const state = authCodeState(code);
+    const plaintextCode = state === 'active' ? plaintextCodeFor(code) : '';
+    const deepLink = plaintextCode ? deepLinkFor(plaintextCode) : '';
+    return {
+      code,
+      state,
+      plaintextCode,
+      deepLink,
+    };
+  }),
+);
+
+const inactiveCount = computed<number>(
+  () => annotatedCodes.value.filter((item) => item.state !== 'active').length,
+);
+
+const visibleCodes = computed(() =>
+  showInactiveCodes.value
+    ? annotatedCodes.value
+    : annotatedCodes.value.filter((item) => item.state === 'active'),
+);
+
+function codeStatusClass(state: AuthCodeState): string {
+  if (state === 'active') return 'on';
+  if (state === 'exhausted') return 'warn';
+  return 'off';
+}
+
+function plaintextCodeFor(row: AuthCodeRow): string {
+  const fromSession = props.sessionCodes?.[row.id];
+  if (fromSession) return fromSession;
+  if (row.code && !row.code.includes('*')) return row.code;
+  return '';
+}
+
+function deepLinkFor(code: string): string {
+  return props.botUsername ? buildTelegramDeepLink(props.botUsername, code) : '';
+}
+
+async function copyText(text: string, key: string): Promise<void> {
+  if (!text) return;
+  try {
+    await copyToClipboard(text);
+  } catch {
+    return;
+  }
+  copiedKey.value = key;
+  if (copyTimer) clearTimeout(copyTimer);
+  copyTimer = setTimeout(() => {
+    copiedKey.value = '';
+  }, 1800);
+}
 </script>
 
 <template>
@@ -57,13 +132,28 @@ const labels: ReturnType<typeof createNotificationLabels> = createNotificationLa
           <h3>{{ $t('admin.ui.telegram.phase1.authCodes') }}</h3>
           <p>{{ $t('admin.ui.telegram.phase1.authCodesDescription') }}</p>
         </div>
-        <span class="entity-count">{{ formatNumber(authCodes.length) }}</span>
+        <div class="subsection-controls">
+          <label v-if="inactiveCount > 0" class="checkbox compact-checkbox">
+            <input v-model="showInactiveCodes" type="checkbox" />
+            <span>{{ copy('showInactiveCodes', { count: inactiveCount }) }}</span>
+          </label>
+          <span class="entity-count">{{ formatNumber(visibleCodes.length) }}</span>
+        </div>
       </header>
+
       <div v-if="!authCodes.length" class="empty empty-inline">
         {{ $t('admin.ui.telegram.phase1.noAuthCodes') }}
       </div>
+      <div v-else-if="!visibleCodes.length" class="empty empty-inline">
+        {{ copy('allCodesInactiveHint') }}
+      </div>
       <div v-else class="entity-list compact-list">
-        <article v-for="code in authCodes" :key="code.id" class="auth-code-row entity-list-row">
+        <article
+          v-for="{ code, state, plaintextCode, deepLink } in visibleCodes"
+          :key="code.id"
+          class="auth-code-row entity-list-row"
+          :class="{ 'is-off': state !== 'active' }"
+        >
           <div class="entity-avatar small key-avatar" aria-hidden="true">K</div>
           <div class="entity-identity">
             <h3>
@@ -72,17 +162,47 @@ const labels: ReturnType<typeof createNotificationLabels> = createNotificationLa
             <p>{{ code.note || `#${code.id}` }}</p>
           </div>
           <div class="auth-code-stats">
+            <span class="state-pill" :class="codeStatusClass(state)">
+              <i></i>{{ labels.authCodeStatus(state) }}
+            </span>
             <span class="level-pill">{{ labels.accessLevel(code.level) }}</span>
-            <span
-              >{{ $t('admin.ui.telegram.phase1.usageLabel') }} {{ formatNumber(code.usedCount) }}/{{
+            <span>
+              {{ $t('admin.ui.telegram.phase1.usageLabel') }} {{ formatNumber(code.usedCount) }}/{{
                 formatNumber(code.maxUses)
-              }}</span
-            >
+              }}
+            </span>
             <span>{{ $t('admin.ui.telegram.phase1.expiresLabel') }} {{ formatTime(code.expiresAt) }}</span>
           </div>
           <div class="entity-row-actions">
+            <template v-if="plaintextCode">
+              <button
+                type="button"
+                class="entity-action"
+                @click="copyText(plaintextCode, `code:${code.id}`)"
+              >
+                {{ copiedKey === `code:${code.id}` ? copy('copied') : copy('copyCode') }}
+              </button>
+              <button
+                type="button"
+                class="entity-action"
+                @click="copyText(buildBindCommand(plaintextCode), `bind:${code.id}`)"
+              >
+                {{ copiedKey === `bind:${code.id}` ? copy('copied') : copy('copyBindCmd') }}
+              </button>
+              <a
+                v-if="deepLink"
+                :href="deepLink"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="entity-action deep-link-action"
+              >
+                {{ copy('openTelegramBind') }}
+              </a>
+            </template>
             <button
+              v-if="state === 'active'"
               class="entity-action danger"
+              :disabled="busy"
               :aria-label="
                 $t('admin.ui.telegram.phase1.entityActionAria', {
                   action: $t('admin.ui.telegram.phase1.revoke'),
@@ -126,6 +246,7 @@ const labels: ReturnType<typeof createNotificationLabels> = createNotificationLa
             <select
               :value="grant.level"
               class="mini-select level-select"
+              :disabled="busy"
               :aria-label="$t('admin.ui.telegram.phase1.accessLevel')"
               @change="emit('updateLevel', grant, ($event.target as HTMLSelectElement).value)"
             >
@@ -133,18 +254,19 @@ const labels: ReturnType<typeof createNotificationLabels> = createNotificationLa
               <option value="admin">{{ labels.accessLevel('admin') }}</option>
               <option value="owner">{{ labels.accessLevel('owner') }}</option>
             </select>
-            <span class="state-pill" :class="grant.enabled ? 'on' : 'off'"
-              ><i></i
+            <span class="state-pill" :class="grant.enabled ? 'on' : 'off'">
+              <i></i
               >{{
                 grant.enabled
                   ? $t('admin.ui.telegram.phase1.enabled')
                   : $t('admin.ui.telegram.phase1.disabled')
-              }}</span
-            >
+              }}
+            </span>
           </div>
           <div class="entity-row-actions">
             <button
               class="entity-action"
+              :disabled="busy"
               :aria-label="
                 $t('admin.ui.telegram.phase1.entityActionAria', {
                   action: $t('admin.ui.telegram.phase1.overview'),
@@ -157,6 +279,7 @@ const labels: ReturnType<typeof createNotificationLabels> = createNotificationLa
             </button>
             <button
               class="entity-action"
+              :disabled="busy"
               :aria-label="
                 $t('admin.ui.telegram.phase1.entityActionAria', {
                   action: grant.enabled
@@ -173,6 +296,7 @@ const labels: ReturnType<typeof createNotificationLabels> = createNotificationLa
             </button>
             <button
               class="entity-action danger"
+              :disabled="busy"
               :aria-label="
                 $t('admin.ui.telegram.phase1.entityActionAria', {
                   action: $t('admin.ui.telegram.phase1.delete'),
@@ -186,11 +310,20 @@ const labels: ReturnType<typeof createNotificationLabels> = createNotificationLa
           </div>
         </article>
       </div>
-      <div v-if="overview" class="route-list whitelist-overview">
-        <div class="panel-title">{{ $t('admin.ui.telegram.phase1.whitelistOverview') }}</div>
-        <div class="muted">
-          {{ overview.grant ? grantDisplay(overview.grant) + ' · ' + grantScopeLabel(overview.grant) : '' }}
-        </div>
+
+      <aside v-if="overview" class="route-list whitelist-overview">
+        <header class="overview-drawer-head">
+          <div>
+            <div class="panel-title">{{ $t('admin.ui.telegram.phase1.whitelistOverview') }}</div>
+            <div class="muted">
+              {{ overview.grant ? grantDisplay(overview.grant) + ' · ' + grantScopeLabel(overview.grant) : '' }}
+            </div>
+          </div>
+          <button type="button" class="entity-action" @click="emit('closeOverview')">
+            {{ copy('closeOverview') }}
+          </button>
+        </header>
+
         <div class="muted">
           {{ $t('admin.ui.telegram.phase1.ruleCountSummary', { count: overview.rules?.length ?? 0 }) }}
         </div>
@@ -229,13 +362,43 @@ const labels: ReturnType<typeof createNotificationLabels> = createNotificationLa
             }}{{ [...rule.sourceSenderUids, ...rule.sourceSenderNames].join(', ') }}
           </div>
         </div>
-        <div class="muted">
-          {{ $t('admin.ui.telegram.phase1.pushCountSummary', { count: overview.pushes?.length ?? 0 }) }}
+
+        <div class="overview-activity-grid">
+          <div class="stats-panel">
+            <div class="stats-panel-title">
+              <span>{{ copy('recentPushesTitle') }}</span>
+              <small>{{ formatNumber(overview.pushes?.length ?? 0) }}</small>
+            </div>
+            <div v-if="!overview.pushes?.length" class="empty empty-inline">
+              {{ copy('noPushesForGrant') }}
+            </div>
+            <div v-for="push in overview.pushes" :key="push.id" class="event-row">
+              <div class="event-main">
+                <strong>#{{ push.id }} · {{ push.targetChat }}</strong>
+                <span>{{ labels.pushStatus(push.status) }}</span>
+              </div>
+              <time>{{ formatTime(push.createdAt) }}</time>
+            </div>
+          </div>
+
+          <div class="stats-panel">
+            <div class="stats-panel-title">
+              <span>{{ copy('recentLogsTitle') }}</span>
+              <small>{{ formatNumber(overview.logs?.length ?? 0) }}</small>
+            </div>
+            <div v-if="!overview.logs?.length" class="empty empty-inline">
+              {{ copy('noLogsForGrant') }}
+            </div>
+            <div v-for="log in overview.logs" :key="log.id" class="event-row">
+              <div class="event-main">
+                <strong>{{ labels.activityAction(log.action) }}</strong>
+                <span>{{ labels.activityKind(log.kind) }} · {{ log.chatId || '-' }}</span>
+              </div>
+              <time>{{ formatTime(log.createdAt) }}</time>
+            </div>
+          </div>
         </div>
-        <div class="muted">
-          {{ $t('admin.ui.telegram.phase1.logCountSummary', { count: overview.logs?.length ?? 0 }) }}
-        </div>
-      </div>
+      </aside>
     </section>
   </div>
 </template>

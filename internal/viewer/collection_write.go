@@ -47,7 +47,7 @@ func readStateGorm(ctx context.Context, db *gorm.DB, owner, account, group strin
 		Where("a.owner_user_id = ? AND g.account_id = ? AND g.group_id = ?", owner, account, group).
 		Select(`rp.message_id AS read_message_id, rp.message_time AS read_message_time,
 			CASE WHEN rp.message_id IS NULL THEN COALESCE(c.message_count, 0) WHEN rp.message_time > 0 THEN (SELECT COUNT(*) FROM messages m WHERE ` + unreadCountPosWhere + `) ELSE (SELECT COUNT(*) FROM messages m WHERE ` + unreadWhere + `) END AS unread_count,
-			(SELECT m.message_id FROM messages m WHERE ` + unreadWhere + ` ORDER BY ` + orderMID + ` LIMIT 1) AS first_unread_message_id`).
+			` + firstUnreadExpr + ` AS first_unread_message_id`).
 		Take(&row).Error
 	if err != nil {
 		return nil, err

@@ -6,11 +6,7 @@ import {
   queryMessagesUrl,
   queryContactsUrl,
   queryJoinGroupsUrl,
-  queryPrimaryInfoUrl,
-  queryGroupInfoUrl,
   queryGroupMembersUrl,
-  queryUserShowUrl,
-  queryUserCareerUrl,
   metaQueryUrl,
 } from './urls.js';
 import { asStr, isRecord } from '../utils/helpers.js';
@@ -291,16 +287,6 @@ export async function queryJoinGroups(page: WeiboReader): Promise<unknown> {
   return fetchJsonInPage<unknown>(page, queryJoinGroupsUrl().toString());
 }
 
-export async function queryPrimaryInfo(page: WeiboReader): Promise<PrimaryInfoResult> {
-  const result = await fetchJsonInPage<unknown>(page, queryPrimaryInfoUrl().toString());
-  assertPrimaryInfoResult(result);
-  return result;
-}
-
-export async function queryGroupInfo(page: WeiboReader, groupId: string): Promise<unknown> {
-  return fetchJsonInPage<unknown>(page, queryGroupInfoUrl(groupId).toString());
-}
-
 export interface GroupMemberInfo {
   uid: string;
   screenName?: string;
@@ -353,14 +339,6 @@ export async function queryGroupMembers(
     .filter((m) => m.uid);
 
   return { memberCount, members, allUids };
-}
-
-export async function queryUserShow(page: WeiboReader, uid: string): Promise<unknown> {
-  return fetchJsonInPage<unknown>(page, queryUserShowUrl(uid).toString());
-}
-
-export async function queryUserCareer(page: WeiboReader, uid: string): Promise<unknown> {
-  return fetchJsonInPage<unknown>(page, queryUserCareerUrl(uid).toString());
 }
 
 export async function queryFileMeta(page: WeiboReader, fid: string): Promise<unknown> {

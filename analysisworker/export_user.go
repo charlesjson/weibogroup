@@ -7,7 +7,6 @@ import (
 )
 
 type exportUserRequest = exporter.UserRequest
-type exportUserAssetsSummary = exporter.UserAssetsSummary
 type exportUserResponse = exporter.UserResponse
 
 func (w *worker) exportUser(ctx context.Context, req exportUserRequest) (exportUserResponse, error) {

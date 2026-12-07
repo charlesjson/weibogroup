@@ -1,21 +1,127 @@
 package viewer
 
 import (
+	"context"
 	"errors"
 	"regexp"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 
 	"weibogroup/internal/models"
 )
 
+var allowedImportRuleFields = map[string]bool{
+	"index":             true,
+	"ok":                true,
+	"platform":          true,
+	"channelConfigId":   true,
+	"chatId":            true,
+	"targetId":          true,
+	"name":              true,
+	"keywords":          true,
+	"matchType":         true,
+	"sourceAccounts":    true,
+	"sourceGroups":      true,
+	"sourceSenderUids":  true,
+	"sourceSenderNames": true,
+	"ingestSources":     true,
+	"template":          true,
+	"pushStrategy":      true,
+	"enabled":           true,
+}
+
 func (s *Server) importNotifyRules(r *request) (any, error) {
 	inputs, _ := r.body["rows"].([]any)
-	results := []object{}
+	results := make([]object, 0, len(inputs))
+
+	type importTargetRow struct {
+		ID              int    `gorm:"column:id"`
+		Platform        string `gorm:"column:platform"`
+		ChannelConfigID int    `gorm:"column:channel_config_id"`
+		ChatID          string `gorm:"column:chat_id"`
+	}
+	type targetLookupKey struct {
+		platform  string
+		channelID int
+		chatID    string
+	}
+	targetByID := map[int]importTargetRow{}
+	targetByKey := map[targetLookupKey]importTargetRow{}
+	ownedAccounts := map[string]struct{}{}
+
+	if len(inputs) > 0 {
+		db := s.gdb(r.Context())
+		var wantTargetIDs []int
+		var wantChatIDs []string
+		seenTID := map[int]bool{}
+		seenChat := map[string]bool{}
+		needAccounts := false
+		for _, input := range inputs {
+			raw, _ := input.(map[string]any)
+			if raw == nil {
+				continue
+			}
+			if tid, _ := number(raw["targetId"]); int(tid) > 0 {
+				id := int(tid)
+				if !seenTID[id] {
+					seenTID[id] = true
+					wantTargetIDs = append(wantTargetIDs, id)
+				}
+			} else if chat := strings.TrimSpace(txt(raw["chatId"])); chat != "" {
+				if !seenChat[chat] {
+					seenChat[chat] = true
+					wantChatIDs = append(wantChatIDs, chat)
+				}
+			}
+			if !needAccounts && len(splitNotifyList(raw["sourceAccounts"])) > 0 {
+				needAccounts = true
+			}
+		}
+		if len(wantTargetIDs) > 0 || len(wantChatIDs) > 0 {
+			var targetRows []importTargetRow
+			tq := db.Model(&models.PushTarget{}).
+				Select("id, platform, channel_config_id, chat_id").
+				Where("owner_user_id = ?", r.owner)
+			switch {
+			case len(wantTargetIDs) > 0 && len(wantChatIDs) > 0:
+				tq = tq.Where("id IN ? OR chat_id IN ?", wantTargetIDs, wantChatIDs)
+			case len(wantTargetIDs) > 0:
+				tq = tq.Where("id IN ?", wantTargetIDs)
+			case len(wantChatIDs) > 0:
+				tq = tq.Where("chat_id IN ?", wantChatIDs)
+			}
+			if err := tq.Order("platform, channel_config_id, chat_id").Scan(&targetRows).Error; err != nil {
+				return nil, err
+			}
+			for _, t := range targetRows {
+				targetByID[t.ID] = t
+				k := targetLookupKey{platform: t.Platform, channelID: t.ChannelConfigID, chatID: t.ChatID}
+				if _, exists := targetByKey[k]; !exists {
+					targetByKey[k] = t
+				}
+			}
+		}
+		if needAccounts {
+			var accountIDs []string
+			if err := db.Model(&models.Account{}).
+				Where("owner_user_id = ?", r.owner).
+				Pluck("account_id", &accountIDs).Error; err != nil {
+				return nil, err
+			}
+			for _, a := range accountIDs {
+				ownedAccounts[a] = struct{}{}
+			}
+		}
+	}
+
 	for i, input := range inputs {
 		raw, _ := input.(map[string]any)
 		draft, message := normalizeRule(raw, false)
+		if message == "" {
+			message = validateAdminRuleDraft(draft)
+		}
 		channel := raw["channelConfigId"]
 		if channel == nil {
 			channel = raw["channelId"]
@@ -28,12 +134,8 @@ func (s *Server) importNotifyRules(r *request) (any, error) {
 		if tid > 0 {
 			draft["targetId"] = tid
 		}
-		fields := map[string]bool{}
-		for _, key := range []string{"index", "ok", "platform", "channelConfigId", "chatId", "targetId", "name", "keywords", "matchType", "sourceAccounts", "sourceGroups", "sourceSenderUids", "sourceSenderNames", "ingestSources", "template", "pushStrategy", "enabled"} {
-			fields[key] = true
-		}
 		for key := range draft {
-			if !fields[key] {
+			if !allowedImportRuleFields[key] {
 				delete(draft, key)
 			}
 		}
@@ -51,25 +153,14 @@ func (s *Server) importNotifyRules(r *request) (any, error) {
 			message = "至少需要一个关键词"
 		}
 		if message == "" {
-			db := s.gdb(r.Context())
-			var target struct {
-				ID              int    `gorm:"column:id"`
-				Platform        string `gorm:"column:platform"`
-				ChannelConfigID int    `gorm:"column:channel_config_id"`
-			}
-			tq := db.Model(&models.PushTarget{}).
-				Select("id, platform, channel_config_id").
-				Where("owner_user_id = ?", r.owner)
+			var target importTargetRow
+			var found bool
 			if int(tid) > 0 {
-				tq = tq.Where("id = ?", int(tid))
+				target, found = targetByID[int(tid)]
 			} else {
-				tq = tq.Where("platform = ? AND channel_config_id = ? AND chat_id = ?", platform, int(n), chat)
+				target, found = targetByKey[targetLookupKey{platform: platform, channelID: int(n), chatID: chat}]
 			}
-			err := tq.Order("platform, channel_config_id, chat_id").Limit(1).Take(&target).Error
-			if err != nil && !isNotFound(err) {
-				return nil, err
-			}
-			if isNotFound(err) || target.Platform != platform || float64(target.ChannelConfigID) != n {
+			if !found || target.Platform != platform || float64(target.ChannelConfigID) != n {
 				if tid > 0 {
 					message = "推送目标不属于指定的平台和渠道"
 				} else {
@@ -80,13 +171,8 @@ func (s *Server) importNotifyRules(r *request) (any, error) {
 			}
 		}
 		if message == "" {
-			db := s.gdb(r.Context())
 			for _, account := range splitNotifyList(draft["sourceAccounts"]) {
-				var cnt int64
-				if err := db.Model(&models.Account{}).Where("owner_user_id = ? AND account_id = ?", r.owner, account).Count(&cnt).Error; err != nil {
-					return nil, err
-				}
-				if cnt == 0 {
+				if _, ok := ownedAccounts[account]; !ok {
 					message = "来源账号不属于当前用户"
 					break
 				}
@@ -106,22 +192,137 @@ func (s *Server) importNotifyRules(r *request) (any, error) {
 				return object{"ok": false, "error": "导入预检失败", "results": results}, nil
 			}
 		}
-		err := s.txGorm(r.Context(), func(tx *gorm.DB) error {
-			for _, draft := range results {
-				if _, err := writeNotifyRule(r.Context(), tx, r.owner, 0, draft); err != nil {
-					return err
-				}
+		if len(results) > 0 {
+			err := s.txGorm(r.Context(), func(tx *gorm.DB) error {
+				return importNotifyRulesBatch(r.Context(), tx, r.owner, results)
+			})
+			if errors.Is(err, errNotifyTarget) || errors.Is(err, errNotifySource) {
+				return notifyFailure(r, 400, err.Error())
 			}
-			return nil
-		})
-		if errors.Is(err, errNotifyTarget) || errors.Is(err, errNotifySource) {
-			return notifyFailure(r, 400, err.Error())
-		}
-		if err != nil {
-			return nil, err
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	return object{"ok": true, "applied": apply, "results": results}, nil
+}
+
+func importNotifyRulesBatch(ctx context.Context, tx *gorm.DB, owner string, results []object) error {
+	uniqueAccounts := make([]string, 0)
+	seenAccount := map[string]struct{}{}
+	uniqueTargetIDs := make([]int, 0, len(results))
+	seenTargetID := map[int]struct{}{}
+	for _, draft := range results {
+		for _, a := range splitNotifyList(draft["sourceAccounts"]) {
+			if _, ok := seenAccount[a]; !ok {
+				seenAccount[a] = struct{}{}
+				uniqueAccounts = append(uniqueAccounts, a)
+			}
+		}
+		tidNum, _ := number(draft["targetId"])
+		tid := int(tidNum)
+		if tid <= 0 {
+			return errNotifyTarget
+		}
+		if _, ok := seenTargetID[tid]; !ok {
+			seenTargetID[tid] = struct{}{}
+			uniqueTargetIDs = append(uniqueTargetIDs, tid)
+		}
+	}
+	if len(uniqueAccounts) > 0 {
+		var ownedCount int64
+		if err := tx.WithContext(ctx).Model(&models.Account{}).
+			Where("owner_user_id = ? AND account_id IN ?", owner, uniqueAccounts).
+			Distinct("account_id").
+			Count(&ownedCount).Error; err != nil {
+			return err
+		}
+		if ownedCount != int64(len(uniqueAccounts)) {
+			return errNotifySource
+		}
+	}
+	var targetRows []struct {
+		ID              int    `gorm:"column:id"`
+		Platform        string `gorm:"column:platform"`
+		ChannelConfigID int    `gorm:"column:channel_config_id"`
+	}
+	if err := tx.WithContext(ctx).Model(&models.PushTarget{}).
+		Select("id, platform, channel_config_id").
+		Where("id IN ? AND owner_user_id = ?", uniqueTargetIDs, owner).
+		Scan(&targetRows).Error; err != nil {
+		return err
+	}
+	targetMap := make(map[int]struct {
+		platform  string
+		channelID int
+	}, len(targetRows))
+	for _, row := range targetRows {
+		targetMap[row.ID] = struct {
+			platform  string
+			channelID int
+		}{platform: row.Platform, channelID: row.ChannelConfigID}
+	}
+	for _, draft := range results {
+		platform := defaultText(draft["platform"], "telegram")
+		chNum, _ := number(draft["channelConfigId"])
+		tidNum, _ := number(draft["targetId"])
+		target, ok := targetMap[int(tidNum)]
+		if !ok || target.platform != platform || target.channelID != int(chNum) {
+			return errNotifyTarget
+		}
+	}
+
+	now := time.Now().Unix()
+	rules := make([]models.MonitorRule, 0, len(results))
+	for _, draft := range results {
+		rules = append(rules, models.MonitorRule{
+			OwnerUserID:       owner,
+			Platform:          defaultText(draft["platform"], "telegram"),
+			Name:              txt(draft["name"]),
+			Keywords:          string(jsonBytes(draft["keywords"])),
+			MatchType:         defaultText(draft["matchType"], "contains"),
+			SourceAccounts:    string(jsonBytes(draft["sourceAccounts"])),
+			SourceGroups:      string(jsonBytes(draft["sourceGroups"])),
+			SourceSenderUIDs:  string(jsonBytes(draft["sourceSenderUids"])),
+			SourceSenderNames: string(jsonBytes(draft["sourceSenderNames"])),
+			IngestSources:     string(jsonBytes(draft["ingestSources"])),
+			Enabled:           enabledInt(draft["enabled"]),
+			CreatedBy:         "admin",
+			CreatedAt:         now,
+			UpdatedAt:         now,
+		})
+	}
+	ruleCols := []string{
+		"owner_user_id", "platform", "created_by", "created_at", "updated_at",
+		"name", "keywords", "match_type", "source_accounts", "source_groups",
+		"source_sender_uids", "source_sender_names", "ingest_sources", "enabled",
+	}
+	if err := tx.WithContext(ctx).Select(ruleCols).CreateInBatches(&rules, 500).Error; err != nil {
+		return err
+	}
+
+	dests := make([]models.MonitorRuleDestination, 0, len(results))
+	for i, draft := range results {
+		strategy := draft["pushStrategy"]
+		if strategy == nil {
+			strategy = object{}
+		}
+		tidNum, _ := number(draft["targetId"])
+		dests = append(dests, models.MonitorRuleDestination{
+			OwnerUserID:      owner,
+			Platform:         defaultText(draft["platform"], "telegram"),
+			RuleID:           rules[i].ID,
+			TargetID:         int(tidNum),
+			Template:         txt(draft["template"]),
+			PushStrategyJSON: string(jsonBytes(strategy)),
+			Enabled:          1,
+			CreatedAt:        now,
+			UpdatedAt:        now,
+		})
+	}
+	return tx.WithContext(ctx).Omit("id").
+		Select("owner_user_id", "platform", "rule_id", "target_id", "template", "push_strategy", "enabled", "created_at", "updated_at").
+		CreateInBatches(&dests, 500).Error
 }
 
 var discordTargetLink = regexp.MustCompile(`(?i)^https?://(?:ptb\.|canary\.)?discord(?:app)?\.com/channels/([^/]+)/([^/?#\s]+)`)

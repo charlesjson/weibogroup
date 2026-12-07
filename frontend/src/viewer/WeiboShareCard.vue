@@ -1,16 +1,26 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import WeiboContentSegments from './WeiboContentSegments.vue';
-import { highlightWeiboSegments } from '../utils/search-highlights';
+import { highlightWeiboSegments, type HighlightedWeiboSegment } from '../utils/search-highlights';
 import { splitWeiboReposts, type WeiboShare, type WeiboRepostLine } from '../utils/weibo-share';
 import { proxiedAvatarUrl } from '../utils/assets';
 
+type RenderedRepostLine = WeiboRepostLine & { segments: HighlightedWeiboSegment[] };
+
 const props = defineProps<{ share: WeiboShare; accountId: string }>();
-const lines = computed<WeiboRepostLine[]>(() => props.share.texts.flatMap(splitWeiboReposts));
-const quotes = computed<(WeiboShare['quotes'][number] & { lines: WeiboRepostLine[] })[]>(() =>
+const lines = computed<RenderedRepostLine[]>(() =>
+  props.share.texts.flatMap(splitWeiboReposts).map((line) => ({
+    ...line,
+    segments: highlightWeiboSegments(line.text, undefined),
+  })),
+);
+const quotes = computed<(WeiboShare['quotes'][number] & { lines: RenderedRepostLine[] })[]>(() =>
   props.share.quotes.map((quote) => ({
     ...quote,
-    lines: splitWeiboReposts(quote.text),
+    lines: splitWeiboReposts(quote.text).map((line) => ({
+      ...line,
+      segments: highlightWeiboSegments(line.text, undefined),
+    })),
   })),
 );
 
@@ -55,11 +65,7 @@ function linkLabel(value: string): string {
         :class="{ 'share-repost': line.sender }"
       >
         <span v-if="line.sender" class="repost-sender">@{{ line.sender }}：</span>
-        <WeiboContentSegments
-          :segments="highlightWeiboSegments(line.text, undefined)"
-          :account-id="accountId"
-          compact-links
-        />
+        <WeiboContentSegments :segments="line.segments" :account-id="accountId" compact-links />
       </div>
       <div v-if="share.truncated" class="share-truncated">{{ $t('viewer.postSummary') }}</div>
       <div v-if="share.images.length" class="share-media"><slot /></div>
@@ -90,11 +96,7 @@ function linkLabel(value: string): string {
           :class="{ 'share-repost': line.sender }"
         >
           <span v-if="line.sender" class="repost-sender">@{{ line.sender }}：</span>
-          <WeiboContentSegments
-            :segments="highlightWeiboSegments(line.text, undefined)"
-            :account-id="accountId"
-            compact-links
-          />
+          <WeiboContentSegments :segments="line.segments" :account-id="accountId" compact-links />
         </div>
         <div v-if="quote.truncated" class="share-truncated">{{ $t('viewer.postSummary') }}</div>
         <div v-if="quote.images?.length" class="share-media">

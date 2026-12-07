@@ -19,11 +19,8 @@ import GroupColumn from './GroupColumn.vue';
 import TopBar from './TopBar.vue';
 import MessageList from './MessageList.vue';
 import Composer from './Composer.vue';
-import DirectMessageThread from './DirectMessageThread.vue';
-import CommandPalette from './CommandPalette.vue';
-import AiPanel from './AiPanel.vue';
-import ContextMenu, { type ContextMenuReaction } from './ContextMenu.vue';
-import ImageLightbox from '../components/ImageLightbox.vue';
+import type AiPanelComponent from './AiPanel.vue';
+import type { ContextMenuReaction } from './ContextMenu.vue';
 import { useAccounts } from '../composables/useAccounts';
 import { useGroupReading } from '../composables/useGroupReading';
 import { useGroups } from '../composables/useGroups';
@@ -62,6 +59,11 @@ import type {
 } from '../types';
 
 const AddAccountModal = defineAsyncComponent(() => import('../admin/AddAccountModal.vue'));
+const DirectMessageThread = defineAsyncComponent(() => import('./DirectMessageThread.vue'));
+const CommandPalette = defineAsyncComponent(() => import('./CommandPalette.vue'));
+const AiPanel = defineAsyncComponent(() => import('./AiPanel.vue'));
+const ContextMenu = defineAsyncComponent(() => import('./ContextMenu.vue'));
+const ImageLightbox = defineAsyncComponent(() => import('../components/ImageLightbox.vue'));
 
 const { accounts, loadAccounts, handleAccountStatus, reorderAccounts }: ReturnType<typeof useAccounts> =
   useAccounts();
@@ -86,12 +88,13 @@ const outbox: ReturnType<typeof createOutbox> = createOutbox((id) =>
 provide(outboxKey, outbox);
 onUnmounted(outbox.dispose);
 watchEffect(() => outbox.reconcile(messages.value));
-const displayedMessages = computed<Message[]>(() => [
-  ...messages.value,
-  ...outbox.entries.filter(
+const displayedMessages = computed<Message[]>(() => {
+  if (outbox.entries.length === 0) return messages.value;
+  const scoped = outbox.entries.filter(
     (entry) => entry.accountId === activeAccountId.value && entry.groupId === activeGroupId.value,
-  ),
-]);
+  );
+  return scoped.length ? [...messages.value, ...scoped] : messages.value;
+});
 watch(
   () => outbox.entries.length,
   (count, previous) => {
@@ -151,10 +154,13 @@ const {
 const rescanTarget = ref<Account | null>(null);
 const mobileNav = ref<'accounts' | 'groups' | null>(null);
 const aiPanelOpen = ref<boolean>(false);
-const mainGridRef = ref<HTMLElement | null>(null);
-const aiPanelExpanded = computed<boolean>(() => aiPanelOpen.value);
+const aiPanelMounted = ref<boolean>(false);
+let pendingSummarizeUnread: boolean = false;
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let accountLoadGen: number = 0;
+let dmThreadController: AbortController | null = null;
+let dmThreadRequestId: number = 0;
+let pendingScopeReadyKey: string | null = null;
 // Date lookups resolve before fetchWindow starts, so the message loader cannot discard them.
 let dateJumpGeneration: number = 0;
 watch(
@@ -166,8 +172,14 @@ watch(
 );
 const messageListRef = ref<InstanceType<typeof MessageList> | null>(null);
 const topBarRef = ref<InstanceType<typeof TopBar> | null>(null);
-const aiPanelRef = ref<InstanceType<typeof AiPanel> | null>(null);
+const aiPanelRef = ref<InstanceType<typeof AiPanelComponent> | null>(null);
 const composerRef = ref<InstanceType<typeof Composer> | null>(null);
+watch(aiPanelRef, (panel) => {
+  if (panel && pendingSummarizeUnread) {
+    pendingSummarizeUnread = false;
+    void panel.summarizeUnread();
+  }
+});
 const selectionMode = ref<boolean>(false);
 const selectedMessageIds: Ref<Set<string>> = ref(new Set<string>());
 const exportFormat = ref<SelectedMessageExportFormat>('csv');
@@ -233,8 +245,12 @@ watch(
 );
 // Replaced search/context windows cannot leave invisible messages selected.
 watch(messages, (incoming) => {
+  if (!selectedMessageIds.value.size) return;
   const available: Set<string> = new Set(incoming.map((message) => String(message.messageId)));
-  selectedMessageIds.value = new Set([...selectedMessageIds.value].filter((id) => available.has(id)));
+  const filtered: string[] = [...selectedMessageIds.value].filter((id) => available.has(id));
+  if (filtered.length !== selectedMessageIds.value.size) {
+    selectedMessageIds.value = new Set(filtered);
+  }
 });
 
 // Confirmed sends get a bounded reconciliation path independent of WebSocket
@@ -434,6 +450,10 @@ async function loadDmThread(
   uid: string,
   options: { refresh?: boolean; backfill?: boolean; appendOlder?: boolean; q?: string } = {},
 ): Promise<void> {
+  dmThreadController?.abort();
+  const controller: AbortController = new AbortController();
+  dmThreadController = controller;
+  const requestId: number = ++dmThreadRequestId;
   dmMessagesLoading.value = true;
   dmMessagesError.value = '';
   try {
@@ -446,8 +466,15 @@ async function loadDmThread(
       refresh: options.refresh,
       backfill: options.backfill,
       q: options.q,
+      signal: controller.signal,
     });
-    if (activeAccountId.value !== accountId || activeDmContact.value?.uid !== uid) return;
+    if (
+      requestId !== dmThreadRequestId ||
+      activeAccountId.value !== accountId ||
+      activeDmContact.value?.uid !== uid
+    ) {
+      return;
+    }
     if (options.appendOlder) {
       const seen = new Set(dmMessages.value.map((m) => m.messageId));
       const older = res.messages.filter((m) => !seen.has(m.messageId));
@@ -459,11 +486,16 @@ async function loadDmThread(
     dmCanBackfill.value = res.canBackfill;
     dmSelfUid.value = res.selfUid;
   } catch (error: unknown) {
+    if (controller.signal.aborted || requestId !== dmThreadRequestId) return;
     if (activeAccountId.value === accountId && activeDmContact.value?.uid === uid) {
       dmMessagesError.value = localizedError(error);
     }
   } finally {
-    if (activeAccountId.value === accountId && activeDmContact.value?.uid === uid) {
+    if (
+      requestId === dmThreadRequestId &&
+      activeAccountId.value === accountId &&
+      activeDmContact.value?.uid === uid
+    ) {
       dmMessagesLoading.value = false;
     }
   }
@@ -554,6 +586,7 @@ function clearSearchState(clearInput = true): void {
 
 async function selectAccount(accountId: string): Promise<void> {
   const gen: number = ++accountLoadGen;
+  dmThreadController?.abort();
   activeAccountId.value = accountId;
   activeGroupId.value = null;
   activeMode.value = 'group';
@@ -564,7 +597,9 @@ async function selectAccount(accountId: string): Promise<void> {
   reset();
   await loadGroups(accountId);
   if (gen !== accountLoadGen) return; // a newer selectAccount call already ran
-  activeGroupId.value = groups.value[0]?.groupId ?? null;
+  const nextGroupId: string | null = groups.value[0]?.groupId ?? null;
+  pendingScopeReadyKey = nextGroupId ? `${accountId}:${nextGroupId}` : null;
+  activeGroupId.value = nextGroupId;
   syncToUrl();
   void loadDmContacts(accountId);
   await loadMessages();
@@ -576,6 +611,9 @@ async function selectAccount(accountId: string): Promise<void> {
 async function selectGroup(groupId: string): Promise<void> {
   activeMode.value = 'group';
   activeDmContact.value = null;
+  if (activeAccountId.value && activeGroupId.value !== groupId) {
+    pendingScopeReadyKey = `${activeAccountId.value}:${groupId}`;
+  }
   activeGroupId.value = groupId;
   clearSearchState();
   reset();
@@ -666,12 +704,20 @@ async function onAnchorClick(message: Message): Promise<void> {
     setTimeout(() => anchor.classList.remove('message-highlight'), 3000);
     return;
   }
+  const accountChanged: boolean = message.accountId !== activeAccountId.value;
+  const scopeChanged: boolean = accountChanged || message.groupId !== activeGroupId.value;
+  if (scopeChanged) {
+    pendingScopeReadyKey = `${message.accountId}:${message.groupId}`;
+  }
   activeAccountId.value = message.accountId;
   activeGroupId.value = message.groupId;
   focusMessageId.value = String(message.messageId);
   reset();
   syncToUrl();
-  await refreshAccounts();
+  if (accountChanged) {
+    await refreshAccounts();
+    activeGroupId.value = message.groupId;
+  }
   await loadMessages();
 }
 
@@ -680,15 +726,22 @@ async function onNavigateSearch(result: SearchResult): Promise<void> {
   // retaining a `from:`/Boolean query would issue a fresh search page instead
   // and could leave an older result outside the loaded window.
   clearSearchState(false);
+  const accountChanged: boolean = result.accountId !== activeAccountId.value;
+  const scopeChanged: boolean = accountChanged || result.groupId !== activeGroupId.value;
+  if (scopeChanged) {
+    pendingScopeReadyKey = `${result.accountId}:${result.groupId}`;
+  }
   activeAccountId.value = result.accountId;
   activeGroupId.value = result.groupId;
   focusMessageId.value = String(result.messageId);
   reset();
   syncToUrl();
-  await refreshAccounts();
-  // Restore the intended group: refreshAccounts may have overwritten it if the group
-  // wasn't found in the freshly-loaded list (e.g. cross-account search result)
-  activeGroupId.value = result.groupId;
+  if (accountChanged) {
+    await refreshAccounts();
+    // Restore the intended group: refreshAccounts may have overwritten it if the group
+    // wasn't found in the freshly-loaded list (e.g. cross-account search result)
+    activeGroupId.value = result.groupId;
+  }
   await loadMessages({ focusSearch: result.search });
 }
 
@@ -1270,7 +1323,21 @@ const liveUpdates: ReturnType<typeof useWebSocket> = useWebSocket(
   },
   {
     group: () => ({ accountId: activeAccountId.value, groupId: activeGroupId.value }),
-    ready: () => {
+    ready: (info) => {
+      const currentScopeKey: string | null =
+        activeAccountId.value && activeGroupId.value
+          ? `${activeAccountId.value}:${activeGroupId.value}`
+          : null;
+      if (!info.isReconnect) {
+        if (info.isScopeChange && !info.groupChanged) return;
+        if (pendingScopeReadyKey && pendingScopeReadyKey === currentScopeKey) {
+          pendingScopeReadyKey = null;
+          return;
+        }
+        if (initialLoading.value) return;
+      } else {
+        pendingScopeReadyKey = null;
+      }
       if (activeAccountId.value) void loadGroups(activeAccountId.value).catch(() => undefined);
       if (!newestId.value && !initialLoading.value && activeGroupId.value) void onLoadNewer();
       else void catchUpMessages();
@@ -1288,6 +1355,7 @@ onUnmounted(() => {
 });
 onBeforeUnmount(() => {
   dateJumpGeneration++;
+  dmThreadController?.abort();
   if (searchTimer !== null) clearTimeout(searchTimer);
   if (toastTimer !== null) clearTimeout(toastTimer);
   closeLightbox();
@@ -1313,10 +1381,17 @@ function onToggleNav(panel: 'accounts' | 'groups'): void {
   aiPanelOpen.value = false;
 }
 
-function onSummarizeUnread(): void {
+async function onSummarizeUnread(): Promise<void> {
+  const wasMounted: boolean = aiPanelMounted.value;
+  aiPanelMounted.value = true;
   aiPanelOpen.value = true;
   mobileNav.value = null;
-  void aiPanelRef.value?.summarizeUnread();
+  if (wasMounted && aiPanelRef.value) {
+    await nextTick();
+    void aiPanelRef.value?.summarizeUnread();
+  } else {
+    pendingSummarizeUnread = true;
+  }
 }
 
 const markingGroupRead = ref<Set<string>>(new Set());
@@ -1359,8 +1434,19 @@ async function markSummaryRead(id: string): Promise<void> {
 
 function onToggleAi(): void {
   aiPanelOpen.value = !aiPanelOpen.value;
-  if (aiPanelOpen.value) mobileNav.value = null;
+  if (aiPanelOpen.value) {
+    aiPanelMounted.value = true;
+    mobileNav.value = null;
+  }
 }
+
+watch(
+  aiPanelOpen,
+  (open) => {
+    if (!open) pendingSummarizeUnread = false;
+  },
+  { flush: 'sync' },
+);
 </script>
 
 <template>
@@ -1482,6 +1568,7 @@ function onToggleAi(): void {
     </form>
   </div>
   <CommandPalette
+    v-if="commandPaletteOpen"
     :open="commandPaletteOpen"
     :groups="groups"
     :dm-contacts="dmContacts"
@@ -1543,7 +1630,7 @@ function onToggleAi(): void {
         :account-id="activeAccountId"
         :group-id="activeGroupId"
         :avatar-url="activeConversationAvatarUrl"
-        :ai-open="aiPanelExpanded"
+        :ai-open="aiPanelOpen"
         :live="liveUpdates"
         :is-dm="activeMode === 'dm'"
         :unread-count="activeMode === 'group' ? (activeGroup?.unreadCount ?? 0) : 0"
@@ -1565,7 +1652,7 @@ function onToggleAi(): void {
           loadDmThread(activeAccountId, activeDmContact.uid, { refresh: true })
         "
       />
-      <div ref="mainGridRef" class="main-grid">
+      <div class="main-grid">
         <div class="drawer-slot drawer-groups" :class="{ 'drawer-open': mobileNav === 'groups' }">
           <GroupColumn
             :groups="groups"
@@ -1708,7 +1795,13 @@ function onToggleAi(): void {
       </div>
     </div>
   </div>
-  <div v-show="aiPanelOpen" class="ai-modal-backdrop" role="presentation" @click.self="aiPanelOpen = false">
+  <div
+    v-if="aiPanelMounted"
+    v-show="aiPanelOpen"
+    class="ai-modal-backdrop"
+    role="presentation"
+    @click.self="aiPanelOpen = false"
+  >
     <div
       class="ai-slot"
       :class="{ 'ai-open': aiPanelOpen }"
@@ -1720,6 +1813,7 @@ function onToggleAi(): void {
         ref="aiPanelRef"
         @mark-summary-read="markSummaryRead"
         id="viewer-ai-panel"
+        :open="aiPanelOpen"
         :account-id="activeAccountId"
         :group-id="activeGroupId"
       >
@@ -1738,6 +1832,7 @@ function onToggleAi(): void {
     </div>
   </div>
   <AddAccountModal
+    v-if="rescanTarget"
     :open="Boolean(rescanTarget)"
     :target="rescanTarget"
     @close="closeRescanModal"
@@ -1806,99 +1901,6 @@ function onToggleAi(): void {
 .selection-toolbar button:disabled {
   opacity: 0.5;
   cursor: default;
-}
-
-.viewer-login-shell {
-  display: grid;
-  min-height: 100vh;
-  place-items: center;
-  padding: 24px;
-  background: radial-gradient(circle at top left, rgb(181 63 55 / 10%), transparent 34%), var(--body-bg);
-}
-
-.viewer-login-card {
-  width: min(100%, 460px);
-  padding: 28px;
-  border: 1px solid var(--color-line);
-  border-radius: 12px;
-  background: var(--color-panel);
-  box-shadow: 0 18px 60px rgb(45 34 25 / 12%);
-}
-
-.viewer-login-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 20px;
-}
-
-.viewer-login-kicker {
-  color: var(--color-accent);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-
-.viewer-login-card h1 {
-  margin: 5px 0 0;
-  font-size: 24px;
-}
-
-.viewer-login-card p {
-  margin: 16px 0 20px;
-  color: var(--color-muted);
-  font-size: 13px;
-  line-height: 1.65;
-}
-
-.viewer-login-field {
-  display: grid;
-  gap: 7px;
-  color: var(--color-muted);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-}
-
-.viewer-login-field input {
-  width: 100%;
-  border: 1px solid var(--color-line);
-  border-radius: 7px;
-  padding: 11px 12px;
-  background: var(--color-wash);
-  color: var(--color-ink);
-  font: inherit;
-  letter-spacing: normal;
-}
-
-.viewer-login-field input:focus {
-  border-color: var(--color-accent);
-  outline: 2px solid rgb(181 63 55 / 16%);
-}
-
-.viewer-login-error {
-  margin-top: 12px;
-  color: var(--color-danger);
-  font-size: 12px;
-}
-
-.viewer-login-card button[type='submit'] {
-  width: 100%;
-  margin-top: 18px;
-  border: 0;
-  border-radius: 7px;
-  padding: 11px 16px;
-  background: var(--color-accent);
-  color: white;
-  font: inherit;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.viewer-login-card button[type='submit']:disabled {
-  cursor: wait;
-  opacity: 0.65;
 }
 
 .error-banner {

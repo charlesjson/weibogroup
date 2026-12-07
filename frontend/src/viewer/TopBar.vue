@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
-import Popover from 'ant-design-vue/es/popover';
-import CalendarDate from '../components/CalendarDate.vue';
+import { defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue';
 import SearchBox from './SearchBox.vue';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
 import ThemeSwitcher from '../components/ThemeSwitcher.vue';
 import type { SearchResult } from '../types';
+
+const CalendarDate = defineAsyncComponent(() => import('../components/CalendarDate.vue'));
 
 const props = defineProps<{
   title: string;
@@ -42,10 +42,46 @@ const emit = defineEmits<{
 }>();
 
 const searchBoxRef = ref<InstanceType<typeof SearchBox> | null>(null);
+const locateWrapRef = ref<HTMLElement | null>(null);
 const locating = ref<boolean>(false);
 const jumpDate = ref<string>('');
 const jumpMessageId = ref<string>('');
 const appVersion: string = __APP_VERSION__;
+
+function toggleLocating(): void {
+  if (!props.accountId || !props.groupId) return;
+  const next: boolean = !locating.value;
+  if (next) {
+    jumpDate.value = '';
+    jumpMessageId.value = '';
+  }
+  locating.value = next;
+}
+
+function onLocateOutsideClick(event: PointerEvent): void {
+  const target = event.target as Node | null;
+  if (!target || locateWrapRef.value?.contains(target)) return;
+  locating.value = false;
+}
+
+function onLocateEscape(event: KeyboardEvent): void {
+  if (event.key === 'Escape') locating.value = false;
+}
+
+watch(locating, (isOpen) => {
+  if (isOpen) {
+    window.addEventListener('pointerdown', onLocateOutsideClick, true);
+    window.addEventListener('keydown', onLocateEscape);
+  } else {
+    window.removeEventListener('pointerdown', onLocateOutsideClick, true);
+    window.removeEventListener('keydown', onLocateEscape);
+  }
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('pointerdown', onLocateOutsideClick, true);
+  window.removeEventListener('keydown', onLocateEscape);
+});
 
 watch(
   () => [props.accountId, props.groupId, props.isDm],
@@ -64,8 +100,8 @@ function clearSearch(): void {
   searchBoxRef.value?.clear();
 }
 
-function onJump(date: string): void {
-  if (!date || !props.accountId || !props.groupId) return;
+function onJump(date: unknown): void {
+  if (!locating.value || typeof date !== 'string' || !date || !props.accountId || !props.groupId) return;
   locating.value = false;
   emit('jump-to-date', date);
 }
@@ -177,22 +213,18 @@ defineExpose({ focusSearch, clearSearch });
         </svg>
         <span>{{ $t('viewer.markGroupRead') }}</span>
       </button>
-      <Popover
-        v-if="!isDm"
-        v-model:open="locating"
-        trigger="click"
-        placement="bottomLeft"
-        @open-change="
-          (open) => {
-            if (open) {
-              jumpDate = '';
-              jumpMessageId = '';
-            }
-          }
-        "
-      >
-        <template #content>
-          <div class="location-controls" @keydown.esc="locating = false">
+      <div v-if="!isDm" ref="locateWrapRef" class="locate-popover-wrap">
+        <button
+          type="button"
+          class="toolbar-btn"
+          :disabled="!accountId || !groupId"
+          :aria-expanded="locating"
+          @click="toggleLocating"
+        >
+          {{ $t('viewer.locateMessage') }}
+        </button>
+        <div v-if="locating" class="locate-popover" @keydown.esc="locating = false">
+          <div class="location-controls">
             <CalendarDate
               v-model="jumpDate"
               :label="$t('viewer.jumpToDate')"
@@ -214,16 +246,8 @@ defineExpose({ focusSearch, clearSearch });
               </button>
             </form>
           </div>
-        </template>
-        <button
-          type="button"
-          class="toolbar-btn"
-          :disabled="!accountId || !groupId"
-          :aria-expanded="locating"
-        >
-          {{ $t('viewer.locateMessage') }}
-        </button>
-      </Popover>
+        </div>
+      </div>
       <SearchBox
         v-if="!isDm"
         ref="searchBoxRef"
@@ -476,6 +500,22 @@ defineExpose({ focusSearch, clearSearch });
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+
+.locate-popover-wrap {
+  position: relative;
+}
+
+.locate-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 60;
+  padding: 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-panel);
+  box-shadow: var(--shadow-float);
 }
 
 .location-controls {

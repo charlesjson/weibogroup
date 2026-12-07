@@ -536,18 +536,34 @@ func (s *Store) processQuoteBatchTx(ctx context.Context, accountID, groupID stri
 				Update("quote_revision", gorm.Expr("quote_revision + 1")).Error
 		}
 
-		for _, j := range batch {
-			res := tx.gdb(ctx).
-				Where(map[string]any{"id": j.ID, "revision": j.Revision}).
-				Delete(&models.QuoteRepairJob{})
-			if res.Error != nil {
-				return res.Error
+		if len(batch) > 0 {
+			tuples := make([][]any, len(batch))
+			for i, j := range batch {
+				tuples[i] = []any{j.ID, j.Revision}
 			}
-			if res.RowsAffected == 0 {
-				_ = tx.gdb(ctx).Model(&models.QuoteRepairJob{}).
-					Where(map[string]any{"id": j.ID}).
-					Where("revision <> ?", j.Revision).
-					Update("next_run_at", models.NowEpochExpr()).Error
+			var deleted []models.QuoteRepairJob
+			if err := tx.gdb(ctx).
+				Clauses(clause.Returning{Columns: []clause.Column{{Name: "id"}}}).
+				Where("(id, revision) IN ?", tuples).
+				Delete(&deleted).Error; err != nil {
+				return err
+			}
+			if len(deleted) < len(batch) {
+				deletedIDs := make(map[int64]struct{}, len(deleted))
+				for _, d := range deleted {
+					deletedIDs[d.ID] = struct{}{}
+				}
+				var bumpedIDs []int64
+				for _, j := range batch {
+					if _, ok := deletedIDs[j.ID]; !ok {
+						bumpedIDs = append(bumpedIDs, j.ID)
+					}
+				}
+				if len(bumpedIDs) > 0 {
+					_ = tx.gdb(ctx).Model(&models.QuoteRepairJob{}).
+						Where("id IN ?", bumpedIDs).
+						Update("next_run_at", models.NowEpochExpr()).Error
+				}
 			}
 		}
 		return nil

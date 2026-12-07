@@ -129,9 +129,11 @@ type chatUpload struct {
 	width, height, duration float64
 }
 
+var chatImageBase64Strip = regexp.MustCompile(`[^A-Za-z0-9+/_-]`)
+
 func decodeChatImage(raw, fileName string) (*chatUpload, error) {
 	encoded, _, _ := strings.Cut(raw, "=")
-	encoded = regexp.MustCompile(`[^A-Za-z0-9+/_-]`).ReplaceAllString(encoded, "")
+	encoded = chatImageBase64Strip.ReplaceAllString(encoded, "")
 	encoded = strings.NewReplacer("-", "+", "_", "/").Replace(encoded)
 	if len(encoded)%4 == 1 {
 		encoded = encoded[:len(encoded)-1]
@@ -412,7 +414,6 @@ func (s *Server) chatWrite(r *request) (any, error) {
 		return nil, apiError{503, "SEND_RESULT_UNKNOWN", "Send result could not be committed; reconcile before attempting another delivery"}
 	}
 	if state == "succeeded" && isDM {
-		s.dmCache.invalidate(a, dmUID)
 		s.persistSentDirectMessage(finish, a, strings.TrimSpace(acctRow.UID), dmUID, txt(result["mid"]), txt(r.body["content"]), txt(result["fid"]), attachment)
 	}
 	r.status = status

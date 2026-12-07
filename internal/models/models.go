@@ -7,11 +7,6 @@ func NowEpochExpr() any {
 	return gorm.Expr("extract(epoch from now())::int")
 }
 
-// ClockEpochExpr returns the PostgreSQL expression using clock_timestamp() for monotonic timestamps inside transactions.
-func ClockEpochExpr() any {
-	return gorm.Expr("extract(epoch from clock_timestamp())::int")
-}
-
 type NotificationChannel struct {
 	ID              int    `gorm:"column:id;primaryKey"`
 	Platform        string `gorm:"column:platform"`

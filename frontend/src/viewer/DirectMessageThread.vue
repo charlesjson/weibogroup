@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import AssetRenderer from './AssetRenderer.vue';
 import WeiboContentSegments from './WeiboContentSegments.vue';
@@ -32,7 +32,7 @@ const emit = defineEmits<{
   (e: 'rescan'): void;
 }>();
 
-const { t } = useI18n({ useScope: 'global' });
+const { locale, t } = useI18n({ useScope: 'global' });
 
 const listRef = ref<HTMLElement | null>(null);
 const filterInput = ref<string>(props.searchQuery);
@@ -74,39 +74,60 @@ function scrollToBottom(): void {
   el.scrollTop = el.scrollHeight;
 }
 
-function isOutgoing(msg: DirectMessageItem): boolean {
-  if (props.selfUid) return String(msg.senderUid) === String(props.selfUid);
-  return String(msg.senderUid) !== String(props.contact.uid);
+interface DirectMessageRow {
+  msg: DirectMessageItem;
+  outgoing: boolean;
+  dateDivider: string;
+  segments: HighlightedWeiboSegment[];
+  assetMessage: Message | null;
+  avatarSrc: string;
 }
 
-function dateDividerFor(index: number): string {
-  const current = props.messages[index];
-  if (!current?.messageTime) return '';
-  const currentKey = localDayKey(current.messageTime);
-  if (!currentKey) return '';
-  if (index === 0) return formatDay(current.messageTime);
-  const prev = props.messages[index - 1];
-  return currentKey !== localDayKey(prev?.messageTime) ? formatDay(current.messageTime) : '';
-}
+const dmRows = computed<DirectMessageRow[]>(() => {
+  void locale.value;
+  const list: DirectMessageItem[] = props.messages;
+  const rows: DirectMessageRow[] = new Array(list.length);
+  const contactUid: string = String(props.contact.uid);
+  const selfUid: string | null = props.selfUid ? String(props.selfUid) : null;
+  const contactFallbackAvatar: string = fallbackAvatar(props.contact.screenName);
+  let prevDayKey: string = '';
 
-function segmentsFor(text: string): HighlightedWeiboSegment[] {
-  if (!text) return [];
-  return highlightWeiboSegments(text, undefined);
-}
+  for (let i: number = 0; i < list.length; i++) {
+    const msg: DirectMessageItem = list[i];
+    const outgoing: boolean = selfUid
+      ? String(msg.senderUid) === selfUid
+      : String(msg.senderUid) !== contactUid;
+    const dayKey: string = msg.messageTime ? localDayKey(msg.messageTime) : '';
+    const dateDivider: string =
+      dayKey && (i === 0 || dayKey !== prevDayKey) ? formatDay(msg.messageTime) : '';
+    prevDayKey = dayKey;
 
-function asAssetMessage(msg: DirectMessageItem): Message {
-  return {
-    accountId: props.accountId,
-    groupId: `dm:${props.contact.uid}`,
-    messageId: msg.messageId,
-    senderUid: msg.senderUid,
-    senderName: msg.senderName,
-    content: msg.content,
-    messageTime: msg.messageTime,
-    mediaType: msg.mediaType ?? 0,
-    assets: msg.assets ?? [],
-  };
-}
+    rows[i] = {
+      msg,
+      outgoing,
+      dateDivider,
+      segments: msg.content ? highlightWeiboSegments(msg.content, undefined) : [],
+      assetMessage: msg.assets?.length
+        ? {
+            accountId: props.accountId,
+            groupId: `dm:${props.contact.uid}`,
+            messageId: msg.messageId,
+            senderUid: msg.senderUid,
+            senderName: msg.senderName,
+            content: msg.content,
+            messageTime: msg.messageTime,
+            mediaType: msg.mediaType ?? 0,
+            assets: msg.assets,
+          }
+        : null,
+      avatarSrc: outgoing
+        ? ''
+        : proxiedAvatarUrl(props.accountId, msg.senderAvatarUrl || props.contact.avatarUrl) ||
+          contactFallbackAvatar,
+    };
+  }
+  return rows;
+});
 
 function clearPendingImage(): void {
   if (pendingImage.value) {
@@ -250,28 +271,24 @@ function clearSearch(): void {
       <div v-else-if="loading && !messages.length" class="dm-empty">{{ $t('common.loading') }}</div>
       <div v-else-if="!messages.length" class="dm-empty">{{ $t('viewer.dmNoMessages') }}</div>
 
-      <template v-for="(msg, index) in messages" :key="msg.messageId">
-        <div v-if="dateDividerFor(index)" class="dm-date-divider">
-          <span>{{ dateDividerFor(index) }}</span>
+      <template v-for="row in dmRows" :key="row.msg.messageId">
+        <div v-if="row.dateDivider" class="dm-date-divider">
+          <span>{{ row.dateDivider }}</span>
         </div>
-        <div class="dm-bubble-row" :class="{ outgoing: isOutgoing(msg) }">
-          <img
-            v-if="!isOutgoing(msg)"
-            class="dm-peer-avatar"
-            :src="
-              proxiedAvatarUrl(accountId, msg.senderAvatarUrl || contact.avatarUrl) ||
-              fallbackAvatar(contact.screenName)
-            "
-            :alt="contact.screenName"
-          />
+        <div class="dm-bubble-row" :class="{ outgoing: row.outgoing }">
+          <img v-if="!row.outgoing" class="dm-peer-avatar" :src="row.avatarSrc" :alt="contact.screenName" />
           <div class="dm-bubble-wrap">
-            <div class="dm-bubble" :class="isOutgoing(msg) ? 'out' : 'in'">
-              <div v-if="msg.content" class="dm-text">
-                <WeiboContentSegments :segments="segmentsFor(msg.content)" :account-id="accountId" />
+            <div class="dm-bubble" :class="row.outgoing ? 'out' : 'in'">
+              <div v-if="row.segments.length" class="dm-text">
+                <WeiboContentSegments :segments="row.segments" :account-id="accountId" />
               </div>
-              <AssetRenderer v-if="msg.assets?.length" :message="asAssetMessage(msg)" :assets="msg.assets" />
+              <AssetRenderer
+                v-if="row.assetMessage && row.msg.assets?.length"
+                :message="row.assetMessage"
+                :assets="row.msg.assets"
+              />
             </div>
-            <div class="dm-msg-time">{{ formatTime(msg.messageTime) }}</div>
+            <div class="dm-msg-time">{{ formatTime(row.msg.messageTime) }}</div>
           </div>
         </div>
       </template>

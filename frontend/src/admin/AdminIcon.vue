@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { AdminIconName } from './navigation';
-defineProps<{ name: AdminIconName }>();
+defineProps<{ name: AdminIconName | 'cloud' }>();
 </script>
 
 <template>
@@ -49,6 +49,9 @@ defineProps<{ name: AdminIconName }>();
     </template>
     <template v-else-if="name === 'model'">
       <path d="m12 3 8 4-8 4-8-4 8-4Zm-8 9 8 4 8-4m-16 5 8 4 8-4" />
+    </template>
+    <template v-else-if="name === 'cloud'">
+      <path d="M7.5 18h9.2a3.8 3.8 0 0 0 .5-7.6A5.2 5.2 0 0 0 7 9a4 4 0 0 0 .5 9Z" />
     </template>
   </svg>
 </template>

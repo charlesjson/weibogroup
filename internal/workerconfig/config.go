@@ -129,5 +129,8 @@ func openPool(dsn, service string, dialer pq.Dialer) (*sql.DB, error) {
 		maxConn = 10
 	}
 	db.SetMaxOpenConns(maxConn)
+	db.SetMaxIdleConns(maxConn)
+	db.SetConnMaxIdleTime(5 * time.Minute)
+	db.SetConnMaxLifetime(30 * time.Minute)
 	return db, nil
 }

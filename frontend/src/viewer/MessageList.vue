@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, watch, onMounted, onUnmounted } from 'vue';
+import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
+import { useI18n } from 'vue-i18n';
 import MessageItem from './MessageItem.vue';
 import SystemMessage from './SystemMessage.vue';
 import { formatDay, localDayKey } from '../utils/format';
@@ -34,6 +35,7 @@ const emit = defineEmits<{
   (e: 'toggle-selection', message: Message): void;
 }>();
 
+const { locale } = useI18n({ useScope: 'global' });
 const containerRef = ref<HTMLElement | null>(null);
 const showScrollToBottom = ref<boolean>(false);
 const showScrollToTop = ref<boolean>(false);
@@ -66,28 +68,79 @@ function isSystemMessage(msg: Message): boolean {
   return msg.messageKind === 'system_notice' || Number(msg.isSystem) === 1;
 }
 
-function dateDividerFor(index: number): string {
-  const current: Message = props.messages[index];
-  if (!current?.messageTime) return '';
-  const currentKey: string = localDayKey(current.messageTime);
-  if (!currentKey) return '';
-  if (index === 0) return formatDay(current.messageTime);
-  const previous: Message = props.messages[index - 1];
-  const prevKey: string = localDayKey(previous?.messageTime);
-  return currentKey !== prevKey ? formatDay(current.messageTime) : '';
+interface RowMetadata {
+  msg: Message;
+  isSystem: boolean;
+  dateDivider: string;
+  grouped: boolean;
+  isSelf: boolean;
 }
 
-function isGroupedMessage(index: number): boolean {
-  if (index <= 0 || props.selectionMode) return false;
-  const curr: Message = props.messages[index];
-  const prev: Message = props.messages[index - 1];
-  if (!curr || !prev || curr.delivery || prev.delivery) return false;
-  if (isSystemMessage(curr) || isSystemMessage(prev) || curr.isRecalled || prev.isRecalled) return false;
-  if (dateDividerFor(index)) return false;
-  if (!curr.senderUid || curr.senderUid !== prev.senderUid) return false;
-  if (!curr.messageTime || !prev.messageTime) return false;
-  const diff = curr.messageTime - prev.messageTime;
-  return diff >= 0 && diff <= 180;
+const rowItems = computed<RowMetadata[]>(() => {
+  // Touch locale so day dividers recompute on language switch.
+  void locale.value;
+  const list: Message[] = props.messages;
+  const selecting: boolean = Boolean(props.selectionMode);
+  const selfUidStr: string | null = props.selfUid ? String(props.selfUid) : null;
+  const rows: RowMetadata[] = new Array(list.length);
+  let prevDayKey: string = '';
+
+  for (let i: number = 0; i < list.length; i++) {
+    const msg: Message = list[i];
+    const system: boolean = isSystemMessage(msg);
+    const dayKey: string = msg.messageTime ? localDayKey(msg.messageTime) : '';
+    const dateDivider: string =
+      dayKey && (i === 0 || dayKey !== prevDayKey) ? formatDay(msg.messageTime) : '';
+    prevDayKey = dayKey;
+
+    let grouped: boolean = false;
+    if (i > 0 && !selecting && !system && !msg.delivery && !msg.isRecalled) {
+      const prev: Message = list[i - 1];
+      if (
+        prev &&
+        !prev.delivery &&
+        !rows[i - 1].isSystem &&
+        !prev.isRecalled &&
+        !dateDivider &&
+        msg.senderUid &&
+        msg.senderUid === prev.senderUid &&
+        msg.messageTime &&
+        prev.messageTime
+      ) {
+        const diff: number = msg.messageTime - prev.messageTime;
+        grouped = diff >= 0 && diff <= 180;
+      }
+    }
+
+    rows[i] = {
+      msg,
+      isSystem: system,
+      dateDivider,
+      grouped,
+      isSelf: Boolean(selfUidStr && msg.senderUid && String(msg.senderUid) === selfUidStr),
+    };
+  }
+  return rows;
+});
+
+function onContextMenu(event: MouseEvent, message: Message): void {
+  emit('context-menu', event, message);
+}
+
+function onQuickReact(message: Message, attitude: string, cancel: boolean): void {
+  emit('quick-react', message, attitude, cancel);
+}
+
+function onAnchorClick(message: Message): void {
+  emit('anchor-click', message);
+}
+
+function onReply(message: Message): void {
+  emit('reply', message);
+}
+
+function onOpenDm(message: Message): void {
+  emit('open-dm', message);
 }
 
 function onMessageClick(event: MouseEvent, message: Message): void {
@@ -291,44 +344,60 @@ defineExpose({ stickToBottom, revealUnread });
           {{ $t('viewer.noMatchingMessages') }}
         </div>
         <div
-          v-for="(msg, index) in messages"
-          :key="msg.messageId"
+          v-for="row in rowItems"
+          :key="row.msg.messageId"
+          v-memo="[
+            row.msg,
+            row.msg.delivery ? row.msg.delivery.state : null,
+            row.msg.delivery ? row.msg.delivery.error : null,
+            row.msg.delivery ? row.msg.localPreview : null,
+            row.msg.delivery ? row.msg.assets : null,
+            row.msg.delivery ? row.msg.content : null,
+            row.msg.delivery ? row.msg.quote : null,
+            row.dateDivider,
+            row.grouped,
+            row.isSelf,
+            selectionMode,
+            Boolean(selectionMode && selectedMessageIds?.has(String(row.msg.messageId))),
+            focusMessageId != null && focusMessageId === String(row.msg.messageId),
+            locale,
+          ]"
           class="message-row"
           :class="{
             selecting: selectionMode,
-            selected: selectionMode && selectedMessageIds?.has(String(msg.messageId)),
+            selected: selectionMode && selectedMessageIds?.has(String(row.msg.messageId)),
           }"
-          @click.capture="onMessageClick($event, msg)"
+          @click.capture="onMessageClick($event, row.msg)"
         >
-          <div v-if="dateDividerFor(index)" class="date-divider">
-            <span>{{ dateDividerFor(index) }}</span>
+          <div v-if="row.dateDivider" class="date-divider">
+            <span>{{ row.dateDivider }}</span>
           </div>
           <input
             v-if="selectionMode"
             class="message-select-checkbox"
             type="checkbox"
-            :aria-label="$t('viewer.selectMessageLabel', { id: msg.messageId })"
-            :checked="selectedMessageIds?.has(String(msg.messageId)) ?? false"
-            :disabled="!!msg.delivery"
-            @change="emit('toggle-selection', msg)"
+            :aria-label="$t('viewer.selectMessageLabel', { id: row.msg.messageId })"
+            :checked="selectedMessageIds?.has(String(row.msg.messageId)) ?? false"
+            :disabled="!!row.msg.delivery"
+            @change="emit('toggle-selection', row.msg)"
           />
           <SystemMessage
-            v-if="isSystemMessage(msg)"
-            :message="msg"
-            :highlighted="focusMessageId != null && focusMessageId === String(msg.messageId)"
-            @context-menu="(event, message) => emit('context-menu', event, message)"
+            v-if="row.isSystem"
+            :message="row.msg"
+            :highlighted="focusMessageId != null && focusMessageId === String(row.msg.messageId)"
+            @context-menu="onContextMenu"
           />
           <MessageItem
             v-else
-            :message="msg"
-            :highlighted="focusMessageId != null && focusMessageId === String(msg.messageId)"
-            :grouped="isGroupedMessage(index)"
-            :is-self="Boolean(selfUid && msg.senderUid && String(msg.senderUid) === String(selfUid))"
-            @anchor-click="emit('anchor-click', $event)"
-            @context-menu="(event, message) => emit('context-menu', event, message)"
-            @quick-react="(message, attitude, cancel) => emit('quick-react', message, attitude, cancel)"
-            @reply="emit('reply', $event)"
-            @open-dm="emit('open-dm', $event)"
+            :message="row.msg"
+            :highlighted="focusMessageId != null && focusMessageId === String(row.msg.messageId)"
+            :grouped="row.grouped"
+            :is-self="row.isSelf"
+            @anchor-click="onAnchorClick"
+            @context-menu="onContextMenu"
+            @quick-react="onQuickReact"
+            @reply="onReply"
+            @open-dm="onOpenDm"
           />
         </div>
       </div>

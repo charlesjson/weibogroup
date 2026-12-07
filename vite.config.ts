@@ -59,6 +59,19 @@ export default defineConfig({
         main: resolve(__dirname, 'frontend/index.html'),
         admin: resolve(__dirname, 'frontend/admin.html'),
       },
+      output: {
+        manualChunks(id: string): string | undefined {
+          if (
+            id.includes('node_modules/vue/') ||
+            id.includes('node_modules/@vue/') ||
+            id.includes('node_modules/vue-i18n/') ||
+            id.includes('node_modules/@intlify/')
+          ) {
+            return 'vendor-vue';
+          }
+          return undefined;
+        },
+      },
     },
   },
   server: {

@@ -174,16 +174,6 @@ func (s *AccountSupervisor) StopAll() {
 	}
 }
 
-func (s *AccountSupervisor) Running() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	keys := make([]string, 0, len(s.workers))
-	for k := range s.workers {
-		keys = append(keys, k)
-	}
-	return keys
-}
-
 type RunOptions struct {
 	Once           bool
 	SessionFactory func() *weiboclient.Session

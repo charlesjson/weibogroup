@@ -252,7 +252,7 @@ watch([selectedAccountId, activeTab], () => {
   cancelStatusRefresh();
   refreshStatus();
 });
-useWebSocket((event) => {
+const liveStatus = useWebSocket((event) => {
   if (event.accountId !== selectedAccountId.value || !canRefreshStatus()) return;
   if (event.type !== 'group-updated' && event.type !== 'account-status') return;
   if (statusEventTimer != null) return;
@@ -466,14 +466,15 @@ async function onDeleteMessages(accountId: string, groupId: string | null): Prom
   await runAccountLifecycleAction(async () => {
     await deleteAccountMessages(accountId, groupId);
     groupsByAccount.value.delete(accountId);
-    await ensureGroups(accountId);
     await loadAll();
     return t('admin.messagesDeleted');
   });
 }
 
 onMounted(async () => {
-  statusPollTimer = window.setInterval(refreshStatus, 15_000);
+  statusPollTimer = window.setInterval(() => {
+    if (!liveStatus.value) refreshStatus();
+  }, 15_000);
   document.addEventListener('visibilitychange', onStatusVisibility);
   const mountedTab: TabId = tabFromPath(window.location.pathname);
   const normalizedPath: string = normalizeAdminPath(window.location.pathname);
@@ -834,10 +835,6 @@ watch(activeTab, (tab) => {
   width: min(100%, calc(100vw - clamp(16px, 3vw, 72px)));
   padding: clamp(16px, 1.4vw, 26px) clamp(14px, 1.5vw, 28px) clamp(20px, 1.8vw, 34px);
   margin: 0 auto;
-}
-
-.admin-login-form {
-  width: 100%;
 }
 
 .admin-topbar {

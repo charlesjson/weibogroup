@@ -35,25 +35,6 @@ function definition(): grpc.MethodDefinition<Submission, SubmissionReply> {
     SubmissionReply
   >;
 }
-export function registerSubmission(
-  server: grpc.Server,
-  submit: (req: Submission) => Promise<SubmissionReply>,
-): void {
-  server.addService(
-    { Submit: definition() },
-    {
-      Submit(
-        call: grpc.ServerUnaryCall<Submission, SubmissionReply>,
-        callback: grpc.sendUnaryData<SubmissionReply>,
-      ) {
-        submit(call.request).then(
-          (result) => callback(null, result),
-          () => callback({ code: grpc.status.INTERNAL, message: 'Analysis submission failed' }),
-        );
-      },
-    },
-  );
-}
 export function analysisClient(socket: string) {
   const client: grpc.Client = new grpc.Client('unix:' + resolve(socket), grpc.credentials.createInsecure());
   const rpc: grpc.MethodDefinition<Submission, SubmissionReply> = definition();

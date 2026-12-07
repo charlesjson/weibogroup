@@ -124,6 +124,8 @@ var unreadCountPosWhere = `m.account_id=g.account_id and m.group_id=g.group_id a
 
 const orderMID = `coalesce(m.message_time,0),` + models.MessageIDOrder + `,m.message_id`
 
+var firstUnreadExpr = `CASE WHEN rp.message_id IS NULL THEN (SELECT m.message_id FROM messages m WHERE m.account_id=g.account_id and m.group_id=g.group_id and m.is_deleted=0 ORDER BY ` + orderMID + ` LIMIT 1) WHEN rp.message_time > 0 THEN (SELECT m.message_id FROM messages m WHERE ` + unreadCountPosWhere + ` ORDER BY ` + orderMID + ` LIMIT 1) ELSE (SELECT m.message_id FROM messages m WHERE ` + unreadWhere + ` ORDER BY ` + orderMID + ` LIMIT 1) END`
+
 func like(s string) string {
 	return "%" + strings.NewReplacer(`\`, `\\`, "%", "\\%", "_", "\\_").Replace(jsvalue.Trim(s)) + "%"
 }
@@ -170,7 +172,10 @@ func (s *Server) groupList(r *request) (any, error) {
 		Joins("LEFT JOIN group_message_counts AS c ON c.account_id = g.account_id AND c.group_id = g.group_id").
 		Joins("LEFT JOIN LATERAL (SELECT * FROM crawl_sessions cs2 WHERE cs2.account_id = g.account_id AND cs2.group_id = g.group_id ORDER BY id DESC LIMIT 1) AS cs ON true").
 		Joins("CROSS JOIN LATERAL (SELECT COUNT(*) AS n FROM (SELECT gap_filled_at FROM crawl_sessions cs3 WHERE cs3.account_id = g.account_id AND cs3.group_id = g.group_id AND session_newest <> '0' AND session_oldest <> '0' ORDER BY id OFFSET 1) x WHERE gap_filled_at IS NULL) AS gaps").
-		Where("a.owner_user_id = ? AND g.name ILIKE ?", r.owner, like(q))
+		Where("a.owner_user_id = ?", r.owner)
+	if jsvalue.Trim(q) != "" {
+		query = query.Where("g.name ILIKE ?", like(q))
+	}
 	if account != "" {
 		query = query.Where("g.account_id = ?", account)
 	}
@@ -199,7 +204,7 @@ func (s *Server) groupList(r *request) (any, error) {
 		gaps.n AS open_gap_count, gaps.n > 0 AS has_open_gap,
 		rp.message_id AS read_message_id, rp.message_time AS read_message_time,
 		CASE WHEN rp.message_id IS NULL THEN COALESCE(c.message_count, 0) WHEN rp.message_time > 0 THEN (SELECT COUNT(*) FROM messages m WHERE `+unreadCountPosWhere+`) ELSE (SELECT COUNT(*) FROM messages m WHERE `+unreadWhere+`) END AS unread_count,
-		(SELECT m.message_id FROM messages m WHERE `+unreadWhere+` ORDER BY `+orderMID+` LIMIT 1) AS first_unread_message_id`, activeWindow).
+		`+firstUnreadExpr+` AS first_unread_message_id`, activeWindow).
 		Order("g.account_id, g.display_order NULLS LAST, g.name, g.group_id").
 		Limit(limit + 1).
 		Scan(&scanned).Error
@@ -380,29 +385,46 @@ func (s *Server) users(r *request) (any, error) {
 	}
 	memberSub = memberSub.Select("gm.uid, MAX(gm.last_seen_at) AS seen").Group("gm.uid")
 
-	pat := like(r.q.Get("q"))
-	baseQ := db.Table("user_profiles AS p").
-		Joins("JOIN (?) AS m ON m.uid = p.uid", memberSub).
-		Where("p.uid ILIKE ? OR p.screen_name ILIKE ?", pat, pat)
-	var count int64
-	if err := baseQ.Count(&count).Error; err != nil {
-		return nil, err
+	qTrim := jsvalue.Trim(r.q.Get("q"))
+	offset := r.num("offset", 0)
+	limit := r.num("limit", 200)
+	type userProfileWithTotal struct {
+		userProfileRow
+		TotalCount int64 `gorm:"column:total_count"`
 	}
-	var scanned []userProfileRow
-	err := db.Table("user_profiles AS p").
-		Joins("JOIN (?) AS m ON m.uid = p.uid", memberSub).
-		Where("p.uid ILIKE ? OR p.screen_name ILIKE ?", pat, pat).
-		Select(profileSelectCols).
+	listQ := db.Table("user_profiles AS p").
+		Joins("JOIN (?) AS m ON m.uid = p.uid", memberSub)
+	if qTrim != "" {
+		pat := like(qTrim)
+		listQ = listQ.Where("p.uid ILIKE ? OR p.screen_name ILIKE ?", pat, pat)
+	}
+	var scanned []userProfileWithTotal
+	err := listQ.
+		Select(profileSelectCols + ", COUNT(*) OVER () AS total_count").
 		Order("m.seen DESC, p.updated_at DESC, p.uid DESC").
-		Limit(r.num("limit", 200)).
-		Offset(r.num("offset", 0)).
+		Limit(limit).
+		Offset(offset).
 		Scan(&scanned).Error
 	if err != nil {
 		return nil, err
 	}
+	var count int64
+	if len(scanned) > 0 {
+		count = scanned[0].TotalCount
+	} else if offset > 0 {
+		countQ := db.Table("user_profiles AS p").
+			Joins("JOIN (?) AS m ON m.uid = p.uid", memberSub)
+		if qTrim != "" {
+			pat := like(qTrim)
+			countQ = countQ.Where("p.uid ILIKE ? OR p.screen_name ILIKE ?", pat, pat)
+		}
+		if err := countQ.Count(&count).Error; err != nil {
+			return nil, err
+		}
+	}
 	rows := make([]object, 0, len(scanned))
 	for _, p := range scanned {
-		rows = append(rows, profileObject(p))
+		rows = append(rows, profileObject(p.userProfileRow))
 	}
 	return object{kind: rows, "total": count}, nil
 }
@@ -666,25 +688,23 @@ func (s *Server) groupCollectionStatus(r *request) (any, error) {
 		Select("s.id AS session_id, s.session_oldest AS cursor_mid, s.gap_filled_at, LAG(s.session_newest) OVER (ORDER BY s.id) AS target_mid")
 
 	type gapRow struct {
-		SessionID int    `gorm:"column:session_id"`
-		CursorMid string `gorm:"column:cursor_mid"`
-		TargetMid string `gorm:"column:target_mid"`
-	}
-	var gapTotal int64
-	if err := db.Table("(?) AS ordered", orderedSub).
-		Where("target_mid IS NOT NULL AND gap_filled_at IS NULL").
-		Count(&gapTotal).Error; err != nil {
-		return nil, err
+		SessionID  int    `gorm:"column:session_id"`
+		CursorMid  string `gorm:"column:cursor_mid"`
+		TargetMid  string `gorm:"column:target_mid"`
+		TotalCount int64  `gorm:"column:total_count"`
 	}
 	var gapRows []gapRow
-	if gapTotal > 0 {
-		if err := db.Table("(?) AS ordered", orderedSub).
-			Where("target_mid IS NOT NULL AND gap_filled_at IS NULL").
-			Order("session_id").
-			Limit(100).
-			Scan(&gapRows).Error; err != nil {
-			return nil, err
-		}
+	if err := db.Table("(?) AS ordered", orderedSub).
+		Select("session_id, cursor_mid, target_mid, COUNT(*) OVER () AS total_count").
+		Where("target_mid IS NOT NULL AND gap_filled_at IS NULL").
+		Order("session_id").
+		Limit(100).
+		Scan(&gapRows).Error; err != nil {
+		return nil, err
+	}
+	var gapTotal int64
+	if len(gapRows) > 0 {
+		gapTotal = gapRows[0].TotalCount
 	}
 	gaps := make([]object, 0, len(gapRows))
 	for _, gap := range gapRows {

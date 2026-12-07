@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf16"
 
 	"github.com/dop251/goja"
@@ -12,6 +13,12 @@ import (
 
 	"weibogroup/internal/models"
 )
+
+var gojaRegexPool = sync.Pool{
+	New: func() any {
+		return goja.New()
+	},
+}
 
 func (s *Server) registerMonitor() {
 	s.route("notification-targets", "GET", "/api/v1/notification-targets", s.monitor)
@@ -68,6 +75,29 @@ func (s *Server) getMonitor(r *request, id int) (object, error) {
 	}
 	return rows[0], nil
 }
+func validateMonitorRegexKeywords(keywords []string) error {
+	vm := gojaRegexPool.Get().(*goja.Runtime)
+	healthy := false
+	defer func() {
+		if healthy {
+			vm.ClearInterrupt()
+			gojaRegexPool.Put(vm)
+		}
+	}()
+	regExpCtor := vm.Get("RegExp")
+	if regExpCtor == nil || goja.IsUndefined(regExpCtor) {
+		return apiError{500, "INTERNAL_ERROR", "RegExp constructor unavailable"}
+	}
+	for _, keyword := range keywords {
+		if _, err := vm.New(regExpCtor, vm.ToValue(keyword), vm.ToValue("i")); err != nil {
+			healthy = true
+			return apiError{400, "INVALID_MONITOR_REGEX", "A keyword is not a valid regular expression"}
+		}
+	}
+	healthy = true
+	return nil
+}
+
 func monitorValidate(draft, current object) error {
 	merged := object{}
 	for k, v := range current {
@@ -77,17 +107,18 @@ func monitorValidate(draft, current object) error {
 		merged[k] = v
 	}
 	keywords := splitNotifyList(merged["keywords"])
-	if len(keywords)+len(splitNotifyList(merged["sourceSenderUids"]))+len(splitNotifyList(current["sourceSenderNames"])) == 0 {
+	if len(keywords)+len(splitNotifyList(merged["sourceSenderUids"]))+len(splitNotifyList(merged["sourceSenderNames"])) == 0 {
 		return apiError{400, "INVALID_MONITOR_RULE", "关键词与发送者过滤不能同时为空"}
 	}
 	if merged["matchType"] == "regex" {
-		vm := goja.New()
 		for _, keyword := range keywords {
 			if len(utf16.Encode([]rune(keyword))) > 200 {
 				return apiError{400, "INVALID_MONITOR_RULE", "正则规则不能超过 200 个字符"}
 			}
-			if _, err := vm.New(vm.Get("RegExp"), vm.ToValue(keyword), vm.ToValue("i")); err != nil {
-				return apiError{400, "INVALID_MONITOR_REGEX", "A keyword is not a valid regular expression"}
+		}
+		if len(keywords) > 0 {
+			if err := validateMonitorRegexKeywords(keywords); err != nil {
+				return err
 			}
 		}
 	}
@@ -109,21 +140,27 @@ func monitorValidate(draft, current object) error {
 }
 func (s *Server) monitor(r *request) (any, error) {
 	id := 0
-	var current object
 	if raw := r.PathValue("id"); raw != "" {
 		n, err := strconv.ParseInt(raw, 10, 32)
 		if err != nil || n < 1 {
 			return nil, monitorMissing
 		}
 		id = int(n)
-		current, err = s.getMonitor(r, id)
-		if err != nil {
-			return nil, err
-		}
 	}
 	db := s.gdb(r.Context())
 	if r.routeMethod == "GET" {
 		if strings.HasSuffix(r.URL.Path, "/hits") {
+			var exists int
+			if err := db.Model(&models.MonitorRule{}).
+				Select("1").
+				Where("id = ? AND owner_user_id = ?", id, r.owner).
+				Limit(1).
+				Scan(&exists).Error; err != nil {
+				return nil, err
+			}
+			if exists == 0 {
+				return nil, monitorMissing
+			}
 			q := db.Table("rule_hits AS h").
 				Joins("JOIN monitor_rules AS m ON m.id = h.rule_id").
 				Where("m.owner_user_id = ? AND h.rule_id = ?", r.owner, id).
@@ -135,6 +172,17 @@ func (s *Server) monitor(r *request) (any, error) {
 			return monitorPage(r, "hits", rows), err
 		}
 		if strings.HasSuffix(r.URL.Path, "/push-jobs") {
+			var exists int
+			if err := db.Model(&models.MonitorRule{}).
+				Select("1").
+				Where("id = ? AND owner_user_id = ?", id, r.owner).
+				Limit(1).
+				Scan(&exists).Error; err != nil {
+				return nil, err
+			}
+			if exists == 0 {
+				return nil, monitorMissing
+			}
 			q := db.Model(&models.PushJob{}).
 				Where("owner_user_id = ? AND rule_id = ?", r.owner, id).
 				Select(`id, rule_id AS "ruleId", destination_id AS "destinationId", platform, channel_config_id AS "channelConfigId", target_chat AS "targetChat", status, attempts, created_at AS "createdAt", updated_at AS "updatedAt", sent_at AS "sentAt"`).
@@ -145,6 +193,10 @@ func (s *Server) monitor(r *request) (any, error) {
 			return monitorPage(r, "jobs", rows), err
 		}
 		if id > 0 {
+			current, err := s.getMonitor(r, id)
+			if err != nil {
+				return nil, err
+			}
 			return object{"rule": monitorRule(current)}, nil
 		}
 		copy := *r
@@ -183,6 +235,14 @@ func (s *Server) monitor(r *request) (any, error) {
 			return nil, monitorMissing
 		}
 		return object{"ok": true}, nil
+	}
+	var current object
+	if id > 0 {
+		var err error
+		current, err = s.getMonitor(r, id)
+		if err != nil {
+			return nil, err
+		}
 	}
 	draft, message := normalizeRule(r.body, r.Method == "PATCH")
 	if message != "" {

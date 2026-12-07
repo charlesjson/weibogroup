@@ -108,14 +108,6 @@ type GroupMember struct {
 
 func (GroupMember) TableName() string { return "group_members" }
 
-type GroupMessageCount struct {
-	AccountID    string `gorm:"column:account_id;primaryKey"`
-	GroupID      string `gorm:"column:group_id;primaryKey"`
-	MessageCount int    `gorm:"column:message_count;default:0"`
-}
-
-func (GroupMessageCount) TableName() string { return "group_message_counts" }
-
 type GroupReadPosition struct {
 	OwnerUserID string `gorm:"column:owner_user_id;primaryKey"`
 	AccountID   string `gorm:"column:account_id;primaryKey"`
@@ -208,13 +200,6 @@ type QuoteRepairJob struct {
 
 func (QuoteRepairJob) TableName() string { return "quote_repair_jobs" }
 
-type RecallEventRepair struct {
-	AlertEventID int    `gorm:"column:alert_event_id;primaryKey"`
-	PriorState   []byte `gorm:"column:prior_state;type:jsonb"`
-}
-
-func (RecallEventRepair) TableName() string { return "recall_event_repairs" }
-
 type SecurityAuditEvent struct {
 	ID           int64   `gorm:"column:id;primaryKey"`
 	ActorUserID  *string `gorm:"column:actor_user_id"`
@@ -229,17 +214,6 @@ type SecurityAuditEvent struct {
 
 func (SecurityAuditEvent) TableName() string { return "security_audit_events" }
 
-type UserMessageStat struct {
-	AccountID       string `gorm:"column:account_id;primaryKey"`
-	GroupID         string `gorm:"column:group_id;primaryKey"`
-	SenderUID       string `gorm:"column:sender_uid;primaryKey"`
-	MessageCount    int    `gorm:"column:message_count;default:0"`
-	LastMessageTime *int64 `gorm:"column:last_message_time"`
-	UpdatedAt       int64  `gorm:"column:updated_at"`
-}
-
-func (UserMessageStat) TableName() string { return "user_message_stats" }
-
 type UserSession struct {
 	ID         int64   `gorm:"column:id;primaryKey"`
 	UserID     string  `gorm:"column:user_id"`
@@ -252,14 +226,6 @@ type UserSession struct {
 }
 
 func (UserSession) TableName() string { return "user_sessions" }
-
-type ViewerAccountInstance struct {
-	AccountID   string `gorm:"column:account_id;primaryKey"`
-	InstanceID  string `gorm:"column:instance_id;primaryKey"`
-	InitialXmin string `gorm:"column:initial_xmin"`
-}
-
-func (ViewerAccountInstance) TableName() string { return "viewer_account_instances" }
 
 type ViewerAccountPurge struct {
 	OperationID string  `gorm:"column:operation_id;primaryKey"`

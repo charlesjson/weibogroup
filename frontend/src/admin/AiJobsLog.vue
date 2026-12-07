@@ -151,10 +151,6 @@ async function toggleExpanded(id: string): Promise<void> {
     if (revision === expansionRevision) errorMsg.value = localizedError(error);
   }
 }
-onUnmounted(() => {
-  clearTimeout(refreshTimer);
-  expansionRevision++;
-});
 
 function exportDocument(job: AiAnalysisJobLogRow): AnswerExportDocument {
   return {
@@ -239,7 +235,12 @@ const liveJobs: ReturnType<typeof useWebSocket> = useWebSocket(
     row.processedChunks = event.processedChunks ?? row.processedChunks;
     row.totalChunks = event.totalChunks ?? row.totalChunks;
   },
-  { tasks: true, ready: scheduleRefresh },
+  {
+    tasks: true,
+    ready: ({ isReconnect }) => {
+      if (isReconnect) scheduleRefresh();
+    },
+  },
 );
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 function onVisibilityChange(): void {
@@ -255,6 +256,8 @@ onMounted(() => {
   }, 4000);
 });
 onUnmounted(() => {
+  clearTimeout(refreshTimer);
+  expansionRevision += 1;
   loadRevision += 1;
   document.removeEventListener('visibilitychange', onVisibilityChange);
   if (pollTimer) clearInterval(pollTimer);

@@ -2,7 +2,6 @@ package collector
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -306,12 +305,10 @@ func RunAccountWorker(ctx context.Context, deps WorkerDeps, account RuntimeAccou
 		gov.RecordExternalRequests(extReq)
 		snap := gov.Snapshot()
 		touchRT := realtimeSeen.Swap(false)
-		countersBytes, _ := json.Marshal(map[string]any{
+		countersObj := map[string]any{
 			"requests": snap.Counters,
 			"metrics":  snap.Metrics,
-		})
-		var countersObj any
-		_ = json.Unmarshal(countersBytes, &countersObj)
+		}
 		if herr := deps.Store.UpsertHeartbeat(workerCtx, leaseKey, owner, snap.SessionStatus, string(snap.BreakerState), touchRT, maint.LastSuccessfulPollAt(), snap.RequestsLastMin, countersObj); herr != nil && touchRT {
 			realtimeSeen.Store(true)
 		}

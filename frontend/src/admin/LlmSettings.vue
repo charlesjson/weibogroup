@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, type Ref } from 'vue';
+import { onMounted, onUnmounted, ref, type Ref } from 'vue';
 import { useI18n, type Composer } from 'vue-i18n';
 import {
   activateLlmSavedProfile,
@@ -133,16 +133,21 @@ function cancelForm(): void {
   feedback.value = '';
 }
 
+let loadRevision = 0;
+
 async function load(): Promise<void> {
+  const revision = ++loadRevision;
   loading.value = true;
   errorMessage.value = '';
   try {
     const response: LlmSettingsResponse = await getLlmSettings();
+    if (revision !== loadRevision) return;
     applySettings(response);
   } catch (error: unknown) {
+    if (revision !== loadRevision) return;
     errorMessage.value = localizedError(error, 'admin.ui.llmSettings.loadFailed');
   } finally {
-    loading.value = false;
+    if (revision === loadRevision) loading.value = false;
   }
 }
 
@@ -271,6 +276,10 @@ async function testConnection(): Promise<void> {
 
 onMounted((): void => {
   void load();
+});
+
+onUnmounted((): void => {
+  loadRevision += 1;
 });
 </script>
 

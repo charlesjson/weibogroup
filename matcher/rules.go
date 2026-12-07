@@ -26,6 +26,26 @@ type rule struct {
 	ID                                                                                         int
 	MatchType                                                                                  string
 	Keywords, SourceAccounts, SourceGroups, SourceSenderUids, SourceSenderNames, IngestSources []string
+	lowerKeywords, lowerSenderNames                                                            []string
+}
+
+func (r *rule) prepare() {
+	if len(r.Keywords) > 0 && r.MatchType != "regex" {
+		r.lowerKeywords = make([]string, len(r.Keywords))
+		for i, k := range r.Keywords {
+			r.lowerKeywords[i] = lower(k)
+		}
+	} else {
+		r.lowerKeywords = nil
+	}
+	if len(r.SourceSenderNames) > 0 {
+		r.lowerSenderNames = make([]string, len(r.SourceSenderNames))
+		for i, s := range r.SourceSenderNames {
+			r.lowerSenderNames[i] = lower(s)
+		}
+	} else {
+		r.lowerSenderNames = nil
+	}
 }
 
 type event struct {
@@ -68,7 +88,26 @@ type regexEngine struct {
 func newRegexEngine() *regexEngine {
 	rt := js.NewRuntime(js.WithModuleImport(false))
 	ctx := rt.NewBareContext()
-	fn := ctx.Eval(`(function(pattern, text) { try { return new RegExp(pattern, "i").test(text) } catch { return false } })`)
+	fn := ctx.Eval(`(function() {
+		var cache = new Map();
+		var maxSize = 512;
+		return function(pattern, text) {
+			var re = cache.get(pattern);
+			if (re === undefined) {
+				try {
+					re = new RegExp(pattern, "i");
+				} catch {
+					re = null;
+				}
+				if (cache.size >= maxSize) {
+					cache.delete(cache.keys().next().value);
+				}
+				cache.set(pattern, re);
+			}
+			if (re === null) return false;
+			return re.test(text);
+		};
+	})()`)
 	return &regexEngine{rt, ctx, fn}
 }
 func (r *regexEngine) close() { r.test.Free(); r.ctx.Close(); r.rt.Close() }
@@ -118,23 +157,44 @@ func (r rule) match(e event, p payload, regex *regexEngine) []string {
 		uid := trim(p.SenderUID)
 		found := slices.Contains(r.SourceSenderUids, uid)
 		if uid == "" {
-			found = slices.ContainsFunc(r.SourceSenderNames, func(s string) bool { return lower(s) == lower(trim(p.SenderName)) })
+			senderName := lower(trim(p.SenderName))
+			if len(r.lowerSenderNames) == len(r.SourceSenderNames) {
+				found = slices.Contains(r.lowerSenderNames, senderName)
+			} else {
+				found = slices.ContainsFunc(r.SourceSenderNames, func(s string) bool { return lower(s) == senderName })
+			}
 		}
 		if !found {
 			return nil
 		}
 	}
 	matched := []string{}
-	content := lower(p.Content)
-	for _, k := range r.Keywords {
+	var content string
+	if len(r.Keywords) > 0 && r.MatchType != "regex" {
+		content = lower(p.Content)
+	}
+	hasLowerKeywords := len(r.lowerKeywords) == len(r.Keywords)
+	for i, k := range r.Keywords {
 		var ok bool
 		switch r.MatchType {
 		case "regex":
 			ok = utf16Length(k) <= 200 && regex.matches(k, p.Content)
 		case "exact":
-			ok = content == lower(k)
+			lk := ""
+			if hasLowerKeywords {
+				lk = r.lowerKeywords[i]
+			} else {
+				lk = lower(k)
+			}
+			ok = content == lk
 		default:
-			ok = strings.Contains(content, lower(k))
+			lk := ""
+			if hasLowerKeywords {
+				lk = r.lowerKeywords[i]
+			} else {
+				lk = lower(k)
+			}
+			ok = strings.Contains(content, lk)
 		}
 		if ok {
 			matched = append(matched, k)
@@ -174,9 +234,14 @@ func minute(v any) int {
 
 type strategy map[string]any
 
+func (s strategy) limits() (throttle, maximum float64) {
+	throttle, _ = strconv.ParseFloat(fmt.Sprint(s["throttleSec"]), 64)
+	maximum, _ = strconv.ParseFloat(fmt.Sprint(s["maxPerHour"]), 64)
+	return throttle, maximum
+}
+
 func (s strategy) allows(now time.Time, last, count int64) bool {
-	throttle, _ := strconv.ParseFloat(fmt.Sprint(s["throttleSec"]), 64)
-	maximum, _ := strconv.ParseFloat(fmt.Sprint(s["maxPerHour"]), 64)
+	throttle, maximum := s.limits()
 	if last != 0 && throttle > 0 && float64(now.Unix()-last) < throttle || maximum > 0 && float64(count) >= maximum {
 		return false
 	}

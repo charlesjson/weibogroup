@@ -24,7 +24,8 @@ const nowEpochExpr = `extract(epoch from clock_timestamp())::int`
 
 // Store provides all PostgreSQL operations required by the collector runtime.
 type Store struct {
-	orm *gorm.DB
+	orm  *gorm.DB
+	inTx bool
 }
 
 func NewStore(db *sql.DB) *Store {
@@ -41,8 +42,15 @@ func (s *Store) gdb(ctx context.Context) *gorm.DB {
 
 func (s *Store) withTx(ctx context.Context, fn func(txStore *Store) error) error {
 	return s.orm.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return fn(&Store{orm: tx})
+		return fn(&Store{orm: tx, inTx: true})
 	})
+}
+
+func (s *Store) runInTx(ctx context.Context, fn func(txStore *Store) error) error {
+	if s.inTx {
+		return fn(s)
+	}
+	return s.withTx(ctx, fn)
 }
 
 func nullIfEmpty(s string) any {
@@ -624,57 +632,79 @@ func (s *Store) HistoryCursor(ctx context.Context, accountID, groupID string) (s
 
 // ── Messages, Users, Assets, Recalls & Alerts ────────────────────────────────
 
-func (s *Store) GetUserAvatarURLs(ctx context.Context, accountID string, uids []string) (map[string]string, error) {
-	out := make(map[string]string)
-	if len(uids) == 0 {
-		return out, nil
+func (s *Store) UpsertUsers(ctx context.Context, users []StoredUser) error {
+	if len(users) == 0 {
+		return nil
 	}
-	var rows []struct {
-		UID       string `gorm:"column:uid"`
-		AvatarURL string `gorm:"column:avatar_url"`
-	}
-	if err := s.gdb(ctx).Model(&models.User{}).
-		Where("account_id = ? AND uid IN ?", accountID, uids).
-		Select("uid, COALESCE(avatar_url, '') AS avatar_url").
-		Scan(&rows).Error; err != nil {
-		return nil, err
-	}
-	for _, r := range rows {
-		if r.AvatarURL != "" {
-			out[r.UID] = r.AvatarURL
+	type userKey struct{ accountID, uid string }
+	byKey := make(map[userKey]StoredUser, len(users))
+	keys := make([]userKey, 0, len(users))
+	for _, u := range users {
+		k := userKey{u.AccountID, u.UID}
+		if prev, ok := byKey[k]; ok {
+			if u.ScreenName == "" {
+				u.ScreenName = prev.ScreenName
+			}
+			if u.ProfileURL == "" {
+				u.ProfileURL = prev.ProfileURL
+			}
+			if u.AvatarURL == "" {
+				u.AvatarURL = prev.AvatarURL
+			}
+			if len(u.RawJSON) == 0 {
+				u.RawJSON = prev.RawJSON
+			}
+			byKey[k] = u
+		} else {
+			byKey[k] = u
+			keys = append(keys, k)
 		}
 	}
-	return out, nil
-}
-
-func (s *Store) UpsertUser(ctx context.Context, u StoredUser) error {
-	return s.gdb(ctx).Model(&models.User{}).Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "account_id"}, {Name: "uid"}},
-		DoUpdates: clause.Assignments(map[string]any{
-			"screen_name": gorm.Expr("COALESCE(excluded.screen_name, users.screen_name)"),
-			"profile_url": gorm.Expr("COALESCE(excluded.profile_url, users.profile_url)"),
-			"avatar_url": gorm.Expr(`CASE
-				WHEN excluded.avatar_url IS NULL THEN users.avatar_url
-				WHEN split_part(COALESCE(users.avatar_url,''), '?', 1) IS DISTINCT FROM split_part(COALESCE(excluded.avatar_url,''), '?', 1) THEN excluded.avatar_url
-				ELSE users.avatar_url
-			END`),
-			"raw_json":   gorm.Expr("excluded.raw_json"),
-			"updated_at": gorm.Expr("excluded.updated_at"),
-		}),
-		Where: clause.Where{Exprs: []clause.Expression{clause.Expr{
-			SQL: `(excluded.screen_name IS NOT NULL AND users.screen_name IS DISTINCT FROM excluded.screen_name)
-				OR (excluded.profile_url IS NOT NULL AND users.profile_url IS DISTINCT FROM excluded.profile_url)
-				OR split_part(COALESCE(users.avatar_url,''), '?', 1) IS DISTINCT FROM split_part(COALESCE(excluded.avatar_url,''), '?', 1)`,
-		}}},
-	}).Create(map[string]any{
-		"account_id":  u.AccountID,
-		"uid":         u.UID,
-		"screen_name": nullIfEmpty(u.ScreenName),
-		"profile_url": nullIfEmpty(u.ProfileURL),
-		"avatar_url":  nullIfEmpty(u.AvatarURL),
-		"raw_json":    string(u.RawJSON),
-		"updated_at":  gorm.Expr(nowEpochExpr),
-	}).Error
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].accountID != keys[j].accountID {
+			return keys[i].accountID < keys[j].accountID
+		}
+		return keys[i].uid < keys[j].uid
+	})
+	const batchSize = 200
+	for start := 0; start < len(keys); start += batchSize {
+		end := min(start+batchSize, len(keys))
+		rows := make([]map[string]any, 0, end-start)
+		for _, k := range keys[start:end] {
+			u := byKey[k]
+			rows = append(rows, map[string]any{
+				"account_id":  u.AccountID,
+				"uid":         u.UID,
+				"screen_name": nullIfEmpty(u.ScreenName),
+				"profile_url": nullIfEmpty(u.ProfileURL),
+				"avatar_url":  nullIfEmpty(u.AvatarURL),
+				"raw_json":    string(u.RawJSON),
+				"updated_at":  gorm.Expr(nowEpochExpr),
+			})
+		}
+		if err := s.gdb(ctx).Model(&models.User{}).Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "account_id"}, {Name: "uid"}},
+			DoUpdates: clause.Assignments(map[string]any{
+				"screen_name": gorm.Expr("COALESCE(excluded.screen_name, users.screen_name)"),
+				"profile_url": gorm.Expr("COALESCE(excluded.profile_url, users.profile_url)"),
+				"avatar_url": gorm.Expr(`CASE
+					WHEN excluded.avatar_url IS NULL THEN users.avatar_url
+					WHEN split_part(COALESCE(users.avatar_url,''), '?', 1) IS DISTINCT FROM split_part(COALESCE(excluded.avatar_url,''), '?', 1) THEN excluded.avatar_url
+					ELSE users.avatar_url
+				END`),
+				"raw_json":   gorm.Expr("excluded.raw_json"),
+				"updated_at": gorm.Expr("excluded.updated_at"),
+			}),
+			Where: clause.Where{Exprs: []clause.Expression{clause.Expr{
+				SQL: `(excluded.screen_name IS NOT NULL AND users.screen_name IS DISTINCT FROM excluded.screen_name)
+					OR (excluded.profile_url IS NOT NULL AND users.profile_url IS DISTINCT FROM excluded.profile_url)
+					OR split_part(COALESCE(users.avatar_url,''), '?', 1) IS DISTINCT FROM split_part(COALESCE(excluded.avatar_url,''), '?', 1)`,
+			}}},
+		}).Create(rows).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) MarkRecalled(ctx context.Context, accountID, groupID string, ids []string) (int64, error) {
@@ -741,8 +771,10 @@ type UpsertMessageResult struct {
 }
 
 func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly bool, envelopePlaceholder *bool) (UpsertMessageResult, error) {
-	var rawObj map[string]any
-	_ = json.Unmarshal(msg.RawJSON, &rawObj)
+	rawObj := msg.RawObj
+	if rawObj == nil && len(msg.RawJSON) > 0 {
+		_ = json.Unmarshal(msg.RawJSON, &rawObj)
+	}
 	var targets []string
 	if msg.MessageType != nil && (*msg.MessageType == 331 || *msg.MessageType == 344) && rawObj != nil {
 		targets = RecallTargetIDs(rawObj["ids"])
@@ -800,7 +832,7 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 
 	if placeholder {
 		var res UpsertMessageResult
-		err := s.withTx(ctx, func(tx *Store) error {
+		err := s.runInTx(ctx, func(tx *Store) error {
 			ins := tx.gdb(ctx).Model(&models.Message{}).Clauses(clause.OnConflict{DoNothing: true}).Create(map[string]any{
 				"account_id":         msg.AccountID,
 				"group_id":           msg.GroupID,
@@ -884,7 +916,7 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 	}
 
 	var out UpsertMessageResult
-	err := s.withTx(ctx, func(tx *Store) error {
+	err := s.runInTx(ctx, func(tx *Store) error {
 		ins := tx.gdb(ctx).Model(&models.Message{}).Clauses(clause.OnConflict{DoNothing: true}).Create(map[string]any{
 			"account_id":         msg.AccountID,
 			"group_id":           msg.GroupID,
@@ -1031,35 +1063,87 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 	return out, nil
 }
 
-func (s *Store) UpsertAsset(ctx context.Context, asset StoredAsset) error {
-	var rawParam any
-	if len(asset.RawJSON) > 0 {
-		rawParam = string(asset.RawJSON)
+func (s *Store) UpsertAssets(ctx context.Context, assets []StoredAsset) error {
+	if len(assets) == 0 {
+		return nil
 	}
-	return s.gdb(ctx).Model(&models.MessageAsset{}).Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "account_id"}, {Name: "group_id"}, {Name: "message_id"}, {Name: "asset_type"}, {Name: "asset_key"}},
-		DoUpdates: clause.Assignments(map[string]any{
-			"url":        gorm.Expr("COALESCE(excluded.url, message_assets.url)"),
-			"title":      gorm.Expr("COALESCE(excluded.title, message_assets.title)"),
-			"raw_json":   gorm.Expr("COALESCE(excluded.raw_json, message_assets.raw_json)"),
-			"updated_at": gorm.Expr("excluded.updated_at"),
-		}),
-		Where: clause.Where{Exprs: []clause.Expression{clause.Expr{
-			SQL: `message_assets.url IS DISTINCT FROM COALESCE(excluded.url, message_assets.url)
-				OR message_assets.title IS DISTINCT FROM COALESCE(excluded.title, message_assets.title)
-				OR message_assets.raw_json IS DISTINCT FROM COALESCE(excluded.raw_json, message_assets.raw_json)`,
-		}}},
-	}).Create(map[string]any{
-		"account_id": asset.AccountID,
-		"group_id":   asset.GroupID,
-		"message_id": asset.MessageID,
-		"asset_type": asset.AssetType,
-		"asset_key":  asset.AssetKey,
-		"url":        nullIfEmpty(asset.URL),
-		"title":      nullIfEmpty(asset.Title),
-		"raw_json":   rawParam,
-		"updated_at": gorm.Expr(nowEpochExpr),
-	}).Error
+	type assetKey struct{ accountID, groupID, messageID, assetType, assetKey string }
+	byKey := make(map[assetKey]StoredAsset, len(assets))
+	keys := make([]assetKey, 0, len(assets))
+	for _, a := range assets {
+		k := assetKey{a.AccountID, a.GroupID, a.MessageID, a.AssetType, a.AssetKey}
+		if prev, ok := byKey[k]; ok {
+			if a.URL == "" {
+				a.URL = prev.URL
+			}
+			if a.Title == "" {
+				a.Title = prev.Title
+			}
+			if len(a.RawJSON) == 0 {
+				a.RawJSON = prev.RawJSON
+			}
+			byKey[k] = a
+		} else {
+			byKey[k] = a
+			keys = append(keys, k)
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := keys[i], keys[j]
+		if a.accountID != b.accountID {
+			return a.accountID < b.accountID
+		}
+		if a.groupID != b.groupID {
+			return a.groupID < b.groupID
+		}
+		if a.messageID != b.messageID {
+			return a.messageID < b.messageID
+		}
+		if a.assetType != b.assetType {
+			return a.assetType < b.assetType
+		}
+		return a.assetKey < b.assetKey
+	})
+	const batchSize = 200
+	for start := 0; start < len(keys); start += batchSize {
+		end := min(start+batchSize, len(keys))
+		rows := make([]map[string]any, 0, end-start)
+		for _, k := range keys[start:end] {
+			asset := byKey[k]
+			var rawParam any
+			if len(asset.RawJSON) > 0 {
+				rawParam = string(asset.RawJSON)
+			}
+			rows = append(rows, map[string]any{
+				"account_id": asset.AccountID,
+				"group_id":   asset.GroupID,
+				"message_id": asset.MessageID,
+				"asset_type": asset.AssetType,
+				"asset_key":  asset.AssetKey,
+				"url":        nullIfEmpty(asset.URL),
+				"title":      nullIfEmpty(asset.Title),
+				"raw_json":   rawParam,
+				"updated_at": gorm.Expr(nowEpochExpr),
+			})
+		}
+		if err := s.gdb(ctx).Model(&models.MessageAsset{}).Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "account_id"}, {Name: "group_id"}, {Name: "message_id"}, {Name: "asset_type"}, {Name: "asset_key"}},
+			DoUpdates: clause.Assignments(map[string]any{
+				"url":        gorm.Expr("COALESCE(excluded.url, message_assets.url)"),
+				"title":      gorm.Expr("COALESCE(excluded.title, message_assets.title)"),
+				"raw_json":   gorm.Expr("COALESCE(excluded.raw_json, message_assets.raw_json)"),
+				"updated_at": gorm.Expr("excluded.updated_at"),
+			}),
+			Where: clause.Where{Exprs: []clause.Expression{clause.Expr{
+				SQL: `message_assets.url IS DISTINCT FROM COALESCE(excluded.url, message_assets.url)
+					OR message_assets.title IS DISTINCT FROM COALESCE(excluded.title, message_assets.title)
+					OR message_assets.raw_json IS DISTINCT FROM COALESCE(excluded.raw_json, message_assets.raw_json)`,
+			}}},
+		}).Create(rows).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) ListBrokenFIDAssets(ctx context.Context, accountID, groupID string) ([]BrokenFIDAsset, error) {
@@ -1089,65 +1173,75 @@ func (s *Store) RepairEmptyRecallOriginals(ctx context.Context, accountID, group
 	return q.Select("repair_empty_recall_original(a.id, CASE WHEN a.message_id IN ? THEN ?::text ELSE NULL::text END)", newlyEligible, source).Scan(&ignored).Error
 }
 
-func (s *Store) InsertAlertEvent(ctx context.Context, accountID, groupID, messageID, source, payloadJSON string) error {
-	return s.gdb(ctx).Model(&models.AlertEvent{}).Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "account_id"}, {Name: "group_id"}, {Name: "message_id"}},
-		DoUpdates: clause.Assignments(map[string]any{
-			"source":       gorm.Expr("excluded.source"),
-			"payload_json": gorm.Expr("excluded.payload_json"),
-			"status":       "pending",
-			"claimed_at":   nil,
-			"processed_at": nil,
-			"error":        nil,
-		}),
-		Where: clause.Where{Exprs: []clause.Expression{clause.Expr{
-			SQL: `alert_events.status = 'awaiting-original' AND EXISTS(
-				SELECT 1 FROM messages m
-				WHERE (m.account_id, m.group_id, m.message_id) = (excluded.account_id, excluded.group_id, excluded.message_id)
-					AND m.is_deleted = 0 AND m.recall_placeholder = 0 AND m.alert_eligible = 1
-			)`,
-		}}},
-	}).Create(map[string]any{
-		"account_id":   accountID,
-		"group_id":     groupID,
-		"message_id":   messageID,
-		"source":       source,
-		"payload_json": payloadJSON,
-		"status":       "pending",
-		"created_at":   gorm.Expr(nowEpochExpr),
-	}).Error
+func (s *Store) InsertAlertEvents(ctx context.Context, events []PendingAlertEvent) error {
+	if len(events) == 0 {
+		return nil
+	}
+	type alertKey struct{ accountID, groupID, messageID string }
+	byKey := make(map[alertKey]PendingAlertEvent, len(events))
+	keys := make([]alertKey, 0, len(events))
+	for _, ev := range events {
+		k := alertKey{ev.AccountID, ev.GroupID, ev.MessageID}
+		if _, ok := byKey[k]; !ok {
+			keys = append(keys, k)
+		}
+		byKey[k] = ev
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := keys[i], keys[j]
+		if a.accountID != b.accountID {
+			return a.accountID < b.accountID
+		}
+		if a.groupID != b.groupID {
+			return a.groupID < b.groupID
+		}
+		return a.messageID < b.messageID
+	})
+	const batchSize = 200
+	for start := 0; start < len(keys); start += batchSize {
+		end := min(start+batchSize, len(keys))
+		rows := make([]map[string]any, 0, end-start)
+		for _, k := range keys[start:end] {
+			ev := byKey[k]
+			rows = append(rows, map[string]any{
+				"account_id":   ev.AccountID,
+				"group_id":     ev.GroupID,
+				"message_id":   ev.MessageID,
+				"source":       ev.Source,
+				"payload_json": ev.PayloadJSON,
+				"status":       "pending",
+				"created_at":   gorm.Expr(nowEpochExpr),
+			})
+		}
+		if err := s.gdb(ctx).Model(&models.AlertEvent{}).Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "account_id"}, {Name: "group_id"}, {Name: "message_id"}},
+			DoUpdates: clause.Assignments(map[string]any{
+				"source":       gorm.Expr("excluded.source"),
+				"payload_json": gorm.Expr("excluded.payload_json"),
+				"status":       "pending",
+				"claimed_at":   nil,
+				"processed_at": nil,
+				"error":        nil,
+			}),
+			Where: clause.Where{Exprs: []clause.Expression{clause.Expr{
+				SQL: `alert_events.status = 'awaiting-original' AND EXISTS(
+					SELECT 1 FROM messages m
+					WHERE (m.account_id, m.group_id, m.message_id) = (excluded.account_id, excluded.group_id, excluded.message_id)
+						AND m.is_deleted = 0 AND m.recall_placeholder = 0 AND m.alert_eligible = 1
+				)`,
+			}}},
+		}).Create(rows).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ── WebIM Inbox ──────────────────────────────────────────────────────────────
 
 func canonicalJSONString(v any) string {
-	b, _ := json.Marshal(canonicalizeValue(v))
+	b, _ := json.Marshal(v)
 	return string(b)
-}
-
-func canonicalizeValue(v any) any {
-	m, ok := v.(map[string]any)
-	if !ok {
-		if arr, okArr := v.([]any); okArr {
-			out := make([]any, len(arr))
-			for i := range arr {
-				out[i] = canonicalizeValue(arr[i])
-			}
-			return out
-		}
-		return v
-	}
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	// encoding/json marshals Go maps with sorted keys.
-	out := make(map[string]any, len(m))
-	for _, k := range keys {
-		out[k] = canonicalizeValue(m[k])
-	}
-	return out
 }
 
 func (s *Store) StageWebIMInbox(ctx context.Context, accountID string, events []map[string]any) (int64, error) {
@@ -1425,8 +1519,49 @@ type UserProfileSeed struct {
 }
 
 func (s *Store) SeedUserProfiles(ctx context.Context, seeds []UserProfileSeed) error {
+	if len(seeds) == 0 {
+		return nil
+	}
+	byUID := make(map[string]UserProfileSeed, len(seeds))
+	uids := make([]string, 0, len(seeds))
 	for _, seed := range seeds {
-		err := s.gdb(ctx).Model(&models.UserProfile{}).Clauses(clause.OnConflict{
+		if existing, ok := byUID[seed.UID]; ok {
+			if existing.ScreenName == "" && seed.ScreenName != "" {
+				existing.ScreenName = seed.ScreenName
+			}
+			if existing.WeiboLevel == nil && seed.WeiboLevel != nil {
+				existing.WeiboLevel = seed.WeiboLevel
+			}
+			if existing.AvatarURL == "" && seed.AvatarURL != "" {
+				existing.AvatarURL = seed.AvatarURL
+			}
+			if existing.Verified == 0 && seed.Verified != 0 {
+				existing.Verified = seed.Verified
+			}
+			byUID[seed.UID] = existing
+		} else {
+			byUID[seed.UID] = seed
+			uids = append(uids, seed.UID)
+		}
+	}
+	sort.Strings(uids)
+	const batchSize = 200
+	for start := 0; start < len(uids); start += batchSize {
+		end := min(start+batchSize, len(uids))
+		rows := make([]map[string]any, 0, end-start)
+		for _, uid := range uids[start:end] {
+			seed := byUID[uid]
+			rows = append(rows, map[string]any{
+				"uid":         seed.UID,
+				"screen_name": nullIfEmpty(seed.ScreenName),
+				"weibo_level": nullIntPtr(seed.WeiboLevel),
+				"verified":    seed.Verified,
+				"avatar_url":  nullIfEmpty(seed.AvatarURL),
+				"scraped_at":  0,
+				"updated_at":  gorm.Expr(nowEpochExpr),
+			})
+		}
+		if err := s.gdb(ctx).Model(&models.UserProfile{}).Clauses(clause.OnConflict{
 			Columns: []clause.Column{{Name: "uid"}},
 			DoUpdates: clause.Assignments(map[string]any{
 				"screen_name": gorm.Expr("COALESCE(user_profiles.screen_name, excluded.screen_name)"),
@@ -1437,28 +1572,11 @@ func (s *Store) SeedUserProfiles(ctx context.Context, seeds []UserProfileSeed) e
 			Where: clause.Where{Exprs: []clause.Expression{clause.Expr{
 				SQL: "user_profiles.screen_name IS NULL OR user_profiles.avatar_url IS NULL OR user_profiles.weibo_level IS NULL",
 			}}},
-		}).Create(map[string]any{
-			"uid":         seed.UID,
-			"screen_name": nullIfEmpty(seed.ScreenName),
-			"weibo_level": nullIntPtr(seed.WeiboLevel),
-			"verified":    seed.Verified,
-			"avatar_url":  nullIfEmpty(seed.AvatarURL),
-			"scraped_at":  0,
-			"updated_at":  gorm.Expr(nowEpochExpr),
-		}).Error
-		if err != nil {
+		}).Create(rows).Error; err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func (s *Store) GetGroupMemberCount(ctx context.Context, accountID, groupID string) (int, error) {
-	var n int64
-	err := s.gdb(ctx).Model(&models.GroupMember{}).
-		Where("account_id = ? AND group_id = ?", accountID, groupID).
-		Count(&n).Error
-	return int(n), err
 }
 
 func (s *Store) ListUidsNeedingProfileScrape(ctx context.Context, accountID, groupID string, staleBeforeSec int64) ([]string, error) {

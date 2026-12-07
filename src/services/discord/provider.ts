@@ -47,10 +47,6 @@ function botAuth(token: string): string {
   return 'Bot ' + token;
 }
 
-function permanentDiscordError(code?: number): boolean {
-  return code === 400 || code === 401 || code === 403 || code === 404;
-}
-
 export interface DiscordProviderOptions {
   id: number;
   ownerUserId: string;
@@ -470,8 +466,4 @@ export function discordProviderFromRow(
     timeZone,
     locale: row.locale,
   });
-}
-
-export function isPermanentDiscordError(code?: number): boolean {
-  return permanentDiscordError(code);
 }

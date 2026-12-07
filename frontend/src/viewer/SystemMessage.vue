@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import { formatTime } from '../utils/format';
 import type { Message } from '../types';
 import AssetRenderer from './AssetRenderer.vue';
+import { presentMessageAssets } from '../utils/asset-presentation';
 import { highlightTextParts, type HighlightTextPart } from '../utils/search-highlights';
 
 const props = defineProps<{ message: Message; highlighted?: boolean }>();
@@ -10,6 +11,15 @@ const emit = defineEmits<{
   (e: 'context-menu', event: MouseEvent, message: Message): void;
 }>();
 
+const assetPresentation = computed<ReturnType<typeof presentMessageAssets>>(() =>
+  presentMessageAssets(props.message),
+);
+const hasRenderableAssets = computed<boolean>(
+  () =>
+    assetPresentation.value.assets.length > 0 ||
+    Boolean(assetPresentation.value.share) ||
+    Boolean(assetPresentation.value.shares?.length),
+);
 const contentParts = computed<HighlightTextPart[]>(() =>
   highlightTextParts(props.message.content, props.message.search?.highlights, 'content'),
 );
@@ -36,7 +46,12 @@ const contentParts = computed<HighlightTextPart[]>(() =>
           <template v-else>{{ $t('viewer.systemFallback') }}</template>
         </span>
       </div>
-      <AssetRenderer :message="message" :assets="message.assets ?? []" />
+      <AssetRenderer
+        v-if="hasRenderableAssets"
+        :message="message"
+        :assets="message.assets ?? []"
+        :presentation="assetPresentation"
+      />
     </div>
   </article>
 </template>

@@ -117,19 +117,6 @@ func (c *workerRPCClient) doJSON(ctx context.Context, method, path string, paylo
 	return nil
 }
 
-func (c *workerRPCClient) Health(ctx context.Context) error {
-	var out struct {
-		OK bool `json:"ok"`
-	}
-	if err := c.doJSON(ctx, http.MethodGet, "/health", nil, &out, 5*time.Second); err != nil {
-		return err
-	}
-	if !out.OK {
-		return errors.New("worker health check failed")
-	}
-	return nil
-}
-
 func (c *workerRPCClient) SemanticStatus(ctx context.Context) (semantic.Status, error) {
 	var st semantic.Status
 	err := c.doJSON(ctx, http.MethodGet, "/semantic/status", nil, &st, 5*time.Second)

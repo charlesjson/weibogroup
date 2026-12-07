@@ -1,14 +1,14 @@
 import { computed, onMounted, onUnmounted, ref, watch, type Ref } from 'vue';
 
-export const ACCOUNT_MIN_WIDTH = 180 satisfies number;
-export const ACCOUNT_DEFAULT_WIDTH = 264 satisfies number;
-export const ACCOUNT_MAX_WIDTH = 420 satisfies number;
-export const ACCOUNT_COLLAPSED_WIDTH = 60 satisfies number;
+const ACCOUNT_MIN_WIDTH = 180 satisfies number;
+const ACCOUNT_DEFAULT_WIDTH = 264 satisfies number;
+const ACCOUNT_MAX_WIDTH = 420 satisfies number;
+const ACCOUNT_COLLAPSED_WIDTH = 60 satisfies number;
 const ACCOUNT_WIDTH_KEY = 'weibogroup:viewer-account-width' satisfies string;
 
-export const GROUP_MIN_WIDTH = 190 satisfies number;
-export const GROUP_DEFAULT_WIDTH = 248 satisfies number;
-export const GROUP_MAX_WIDTH = 480 satisfies number;
+const GROUP_MIN_WIDTH = 190 satisfies number;
+const GROUP_DEFAULT_WIDTH = 248 satisfies number;
+const GROUP_MAX_WIDTH = 480 satisfies number;
 const GROUP_WIDTH_KEY = 'weibogroup:viewer-group-width' satisfies string;
 
 const MIN_MESSAGE_WIDTH = 320 satisfies number;

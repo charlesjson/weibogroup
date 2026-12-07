@@ -121,7 +121,12 @@ const liveJobs: ReturnType<typeof useWebSocket> = useWebSocket(
     row.fetchedCount = event.fetchedCount ?? row.fetchedCount;
     row.savedCount = event.savedCount ?? row.savedCount;
   },
-  { tasks: true, ready: scheduleRefresh },
+  {
+    tasks: true,
+    ready: ({ isReconnect }) => {
+      if (isReconnect) scheduleRefresh();
+    },
+  },
 );
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 function onVisibilityChange(): void {
@@ -132,9 +137,9 @@ onMounted(() => {
   void load();
   document.addEventListener('visibilitychange', onVisibilityChange);
   pollTimer = setInterval(() => {
-    if (document.hidden) return;
+    if (document.hidden || !hasActiveJobs.value) return;
     nowEpoch.value = Math.floor(Date.now() / 1000);
-    if (!liveJobs.value && hasActiveJobs.value && !loading.value) void load();
+    if (!liveJobs.value && !loading.value) void load();
   }, 4000);
 });
 onUnmounted(() => {

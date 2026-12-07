@@ -151,6 +151,9 @@ function isSearchTopicScheme(asset: Asset): boolean {
 export function presentMessageAssets(
   message: Pick<Message, 'content' | 'assets'>,
 ): ReturnType<typeof presentWeiboShare> {
+  if (!message.assets?.length) {
+    return { share: null, assets: [], hideContent: false };
+  }
   const presentation: ReturnType<typeof presentWeiboShare> = presentWeiboShare(message);
   const assets: Asset[] = mergeRedEnvelopeAssets(presentation.assets, message.content);
   const hasRedEnvelope: boolean = assets.some((asset) => isRedEnvelopeAsset(asset));

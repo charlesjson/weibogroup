@@ -74,9 +74,11 @@ func (m *browserLoginManager) acquire(id int64, owner string, cancel context.Can
 
 	if prev != nil {
 		prev.cancel()
+		timer := time.NewTimer(3 * time.Second)
 		select {
 		case <-prev.done:
-		case <-time.After(3 * time.Second):
+			timer.Stop()
+		case <-timer.C:
 		}
 	}
 

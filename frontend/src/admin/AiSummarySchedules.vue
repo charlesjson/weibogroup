@@ -58,31 +58,52 @@ const errorMsg: Ref<string> = ref('');
 const expandedRunScheduleIds = new Set<string>();
 let loadRevision: number = 0;
 let runLoadRevision: number = 0;
+let profileLoadRevision: number = 0;
 
 const selectedGroups: ComputedRef<Group[]> = computed(() =>
   accountId.value ? (props.groupsByAccount.get(accountId.value) ?? []) : [],
 );
 
+const accountLabelMap = computed<Map<string, string>>(() => {
+  const map = new Map<string, string>();
+  for (const account of props.accounts) {
+    map.set(account.accountId, account.screenName ?? account.label ?? account.accountId);
+  }
+  return map;
+});
+
+const groupLabelMap = computed<Map<string, string>>(() => {
+  const map = new Map<string, string>();
+  for (const group of selectedGroups.value) {
+    if (group.name) map.set(group.groupId, group.name);
+  }
+  return map;
+});
+
 function accountLabel(id: string): string {
-  const account: Account | undefined = props.accounts.find((candidate) => candidate.accountId === id);
-  return account?.screenName ?? account?.label ?? id;
+  return accountLabelMap.value.get(id) ?? id;
 }
 
 function groupLabel(id: string): string {
-  return selectedGroups.value.find((group) => group.groupId === id)?.name ?? id;
+  return groupLabelMap.value.get(id) ?? id;
 }
 
 async function loadPromptProfiles(): Promise<void> {
+  const revision = ++profileLoadRevision;
   try {
-    promptProfiles.value = await listAiPromptProfiles();
+    const profiles = await listAiPromptProfiles();
+    if (revision !== profileLoadRevision) return;
+    promptProfiles.value = profiles;
     profileDrafts.value = Object.fromEntries(
-      promptProfiles.value.map((profile) => [
+      profiles.map((profile) => [
         profile.id,
         { name: profile.name, promptOverlay: profile.promptOverlay },
       ]),
     );
   } catch (error: unknown) {
-    profileError.value = localizedError(error, 'admin.ui.aiSchedules.error');
+    if (revision === profileLoadRevision) {
+      profileError.value = localizedError(error, 'admin.ui.aiSchedules.error');
+    }
   }
 }
 async function savePromptProfile(): Promise<void> {
@@ -329,6 +350,7 @@ onMounted(() => {
 onUnmounted(() => {
   loadRevision += 1;
   runLoadRevision += 1;
+  profileLoadRevision += 1;
 });
 </script>
 

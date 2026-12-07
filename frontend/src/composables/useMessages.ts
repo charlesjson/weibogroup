@@ -1,5 +1,5 @@
 import { compareMessageId } from '../utils/message-id';
-import { ref, onUnmounted, type Ref } from 'vue';
+import { ref, shallowRef, onUnmounted, type Ref } from 'vue';
 import {
   listMessages,
   messageContext,
@@ -63,7 +63,7 @@ function compareMessages(a: Message, b: Message): number {
 }
 
 export function useMessages(): MessagesComposable {
-  const messages: Ref<Message[]> = ref<Message[]>([]);
+  const messages: Ref<Message[]> = shallowRef<Message[]>([]);
   const oldestId: Ref<string | null> = ref<string | null>(null);
   const newestId: Ref<string | null> = ref<string | null>(null);
   const loadingOlder: Ref<boolean> = ref<boolean>(false);
@@ -82,6 +82,7 @@ export function useMessages(): MessagesComposable {
   let generation: number = 0;
   let newerRequest: Promise<boolean> | null = null;
   let searchController: AbortController = new AbortController();
+  let windowController: AbortController = new AbortController();
   let hintTimer: ReturnType<typeof setTimeout> | null = null;
   const quoteKey = (message: Message): string =>
     JSON.stringify([message.accountId, message.groupId, message.messageId]);
@@ -115,6 +116,8 @@ export function useMessages(): MessagesComposable {
   function reset(): void {
     searchController.abort();
     searchController = new AbortController();
+    windowController.abort();
+    windowController = new AbortController();
     quoteRefresh.cancel();
     generation += 1;
     newerRequest = null;
@@ -152,6 +155,7 @@ export function useMessages(): MessagesComposable {
   onUnmounted(() => {
     generation++;
     searchController.abort();
+    windowController.abort();
     quoteRefresh.cancel();
     if (hintTimer !== null) clearTimeout(hintTimer);
   });
@@ -159,12 +163,37 @@ export function useMessages(): MessagesComposable {
   function setMessages(incoming: Message[], mode: 'replace' | 'merge'): void {
     if (mode === 'replace') {
       messages.value = [...incoming].sort(compareMessages);
+    } else if (!incoming.length) {
+      return;
     } else {
-      const merged: Map<string, Message> = new Map<string, Message>(
-        messages.value.map((message) => [String(message.messageId), message]),
-      );
-      for (const m of incoming) merged.set(String(m.messageId), m);
-      messages.value = [...merged.values()].sort(compareMessages);
+      const existing: Message[] = messages.value;
+      if (!existing.length) {
+        messages.value = [...incoming].sort(compareMessages);
+      } else {
+        const sortedIncoming: Message[] =
+          incoming.length > 1 ? [...incoming].sort(compareMessages) : incoming;
+        let hasIncomingDupes: boolean = false;
+        for (let i: number = 1; i < sortedIncoming.length; i++) {
+          if (String(sortedIncoming[i].messageId) === String(sortedIncoming[i - 1].messageId)) {
+            hasIncomingDupes = true;
+            break;
+          }
+        }
+        if (!hasIncomingDupes && compareMessages(existing[existing.length - 1], sortedIncoming[0]) < 0) {
+          messages.value = [...existing, ...sortedIncoming];
+        } else if (
+          !hasIncomingDupes &&
+          compareMessages(sortedIncoming[sortedIncoming.length - 1], existing[0]) < 0
+        ) {
+          messages.value = [...sortedIncoming, ...existing];
+        } else {
+          const merged: Map<string, Message> = new Map<string, Message>(
+            existing.map((message) => [String(message.messageId), message]),
+          );
+          for (const m of incoming) merged.set(String(m.messageId), m);
+          messages.value = [...merged.values()].sort(compareMessages);
+        }
+      }
     }
     oldestId.value = messages.value[0]?.messageId ?? null;
     newestId.value = messages.value.at(-1)?.messageId ?? null;
@@ -204,7 +233,7 @@ export function useMessages(): MessagesComposable {
           groupId,
           messageId: opts.focusMessageId,
         });
-        const data: Message[] = await messageContext(params);
+        const data: Message[] = await messageContext(params, { signal: windowController.signal });
         if (gen !== generation) return;
         const contextMessages: Message[] = data.map(
           (message: Message): Message =>
@@ -220,7 +249,7 @@ export function useMessages(): MessagesComposable {
         groupId,
         limit: String(INITIAL_LIMIT),
       });
-      const data: Message[] = await messageWindow(params);
+      const data: Message[] = await messageWindow(params, { signal: windowController.signal });
       if (gen !== generation) return;
       setMessages(data, 'replace');
     } catch (error: unknown) {
@@ -266,7 +295,7 @@ export function useMessages(): MessagesComposable {
         beforeMessageId: oldestId.value,
         limit: String(PAGE_SIZE),
       });
-      const data: Message[] = await messageWindow(params);
+      const data: Message[] = await messageWindow(params, { signal: windowController.signal });
       if (gen !== generation) return { snapshot: null }; // group switched mid-fetch
       let older: Message[] = data;
 
@@ -296,7 +325,7 @@ export function useMessages(): MessagesComposable {
         return { snapshot: null };
       }
     } catch (error: unknown) {
-      console.error('load older history failed', error);
+      if (gen === generation) console.error('load older history failed', error);
     } finally {
       if (gen === generation) loadingOlder.value = false;
     }
@@ -375,7 +404,7 @@ export function useMessages(): MessagesComposable {
         });
         const lastTime: number | null | undefined = messages.value.at(-1)?.messageTime;
         if (lastTime != null) params.set('afterMessageTime', String(lastTime));
-        const newer: Message[] = await messageWindow(params);
+        const newer: Message[] = await messageWindow(params, { signal: windowController.signal });
         if (gen !== generation || !newer.length) return changed;
         setMessages(newer, 'merge');
         changed = true;
@@ -383,7 +412,7 @@ export function useMessages(): MessagesComposable {
       } while (catchUp);
       return changed;
     } catch (error: unknown) {
-      console.error('load newer messages failed', error);
+      if (gen === generation) console.error('load newer messages failed', error);
     } finally {
       if (gen === generation) loadingNewer.value = false;
     }

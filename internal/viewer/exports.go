@@ -139,7 +139,6 @@ type exportJobManager struct {
 	cleanupDone chan struct{}
 
 	activeSlot atomic.Int32
-	slotMu     sync.Mutex
 }
 
 func newExportJobManager(s *Server, dir string) (*exportJobManager, error) {
@@ -189,7 +188,7 @@ func (m *exportJobManager) artifactPath(id string) string {
 	return filepath.Join(m.dir, id+".bin")
 }
 
-func (m *exportJobManager) saveLocked(job *storedExportJob) error {
+func (m *exportJobManager) prepareSaveLocked(job *storedExportJob) ([]exportTransition, []byte, error) {
 	transitions := job.RealtimeTransitions
 	if len(transitions) > 31 {
 		transitions = append([]exportTransition(nil), transitions[len(transitions)-31:]...)
@@ -203,14 +202,29 @@ func (m *exportJobManager) saveLocked(job *storedExportJob) error {
 	copyJob.RealtimeTransitions = transitions
 	raw, err := json.Marshal(copyJob)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	tmpPath := filepath.Join(m.dir, job.ID+"."+uuid.NewString()+".tmp")
+	return transitions, raw, nil
+}
+
+func (m *exportJobManager) writeMetadata(jobID string, raw []byte) error {
+	tmpPath := filepath.Join(m.dir, jobID+"."+uuid.NewString()+".tmp")
 	if err := os.WriteFile(tmpPath, raw, 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, m.metadataPath(job.ID)); err != nil {
+	if err := os.Rename(tmpPath, m.metadataPath(jobID)); err != nil {
 		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func (m *exportJobManager) saveUnlocked(job *storedExportJob) error {
+	transitions, raw, err := m.prepareSaveLocked(job)
+	if err != nil {
+		return err
+	}
+	if err := m.writeMetadata(job.ID, raw); err != nil {
 		return err
 	}
 	job.RealtimeTransitions = transitions
@@ -263,7 +277,7 @@ func (m *exportJobManager) load() error {
 			job.ErrorCode = &errCode
 			job.FinishedAt = &finished
 			job.ExpiresAt = &expires
-			if err := m.saveLocked(&job); err != nil {
+			if err := m.saveUnlocked(&job); err != nil {
 				log.Printf("viewer failed updating interrupted export %s: %v", job.ID, err)
 			}
 		} else if job.Status == "ready" {
@@ -271,7 +285,7 @@ func (m *exportJobManager) load() error {
 				errCode := "EXPORT_FILE_MISSING"
 				job.Status = "failed"
 				job.ErrorCode = &errCode
-				if err := m.saveLocked(&job); err != nil {
+				if err := m.saveUnlocked(&job); err != nil {
 					log.Printf("viewer failed updating missing export %s: %v", job.ID, err)
 				}
 			}
@@ -328,8 +342,8 @@ func (m *exportJobManager) submit(
 	runner func(context.Context, string) (exportArtifactSpec, error),
 ) (publicExportJob, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.stopped {
+		m.mu.Unlock()
 		return publicExportJob{}, apiError{429, "EXPORT_QUEUE_FULL", "Export service is stopping"}
 	}
 	activeCount, ownerCount := 0, 0
@@ -342,6 +356,7 @@ func (m *exportJobManager) submit(
 		}
 	}
 	if activeCount >= maxPendingExports+1 || len(m.jobs) >= maxSavedExports || ownerCount >= maxExportsPerOwner {
+		m.mu.Unlock()
 		return publicExportJob{}, apiError{429, "EXPORT_QUEUE_FULL", "Export queue is full"}
 	}
 	job := &storedExportJob{
@@ -354,19 +369,34 @@ func (m *exportJobManager) submit(
 		CreatedAt:   time.Now().UnixMilli(),
 		OwnerUserID: ownerUserID,
 	}
-	m.jobs[job.ID] = job
-	if err := m.saveLocked(job); err != nil {
-		delete(m.jobs, job.ID)
+	transitions, raw, err := m.prepareSaveLocked(job)
+	if err != nil {
+		m.mu.Unlock()
 		return publicExportJob{}, err
 	}
+	m.jobs[job.ID] = job
+	m.mu.Unlock()
+
+	if err := m.writeMetadata(job.ID, raw); err != nil {
+		m.mu.Lock()
+		delete(m.jobs, job.ID)
+		m.mu.Unlock()
+		return publicExportJob{}, err
+	}
+
+	m.mu.Lock()
+	job.RealtimeTransitions = transitions
 	m.pending = append(m.pending, job.ID)
 	m.runners[job.ID] = runner
-	if !m.running {
+	if !m.running && !m.stopped {
 		m.running = true
 		m.drainWG.Add(1)
 		go m.drain()
 	}
-	return job.public(), nil
+	pub := job.public()
+	m.mu.Unlock()
+	m.notifyRealtime(ownerUserID)
+	return pub, nil
 }
 
 func (m *exportJobManager) acquireBackgroundSlot(ctx context.Context) error {
@@ -417,8 +447,15 @@ func (m *exportJobManager) drain() {
 		m.activeCtx = ctx
 		m.activeStop = cancel
 		job.Status = "running"
-		_ = m.saveLocked(job)
+		owner := job.OwnerUserID
+		transitions, raw, prepErr := m.prepareSaveLocked(job)
+		if prepErr == nil {
+			job.RealtimeTransitions = transitions
+		}
 		m.mu.Unlock()
+		if prepErr == nil && m.writeMetadata(id, raw) == nil {
+			m.notifyRealtime(owner)
+		}
 
 		targetPath := m.artifactPath(id)
 		var spec exportArtifactSpec
@@ -467,8 +504,14 @@ func (m *exportJobManager) drain() {
 		expires := finished + exportRetentionMS
 		job.FinishedAt = &finished
 		job.ExpiresAt = &expires
-		_ = m.saveLocked(job)
+		transitions, raw, prepErr = m.prepareSaveLocked(job)
+		if prepErr == nil {
+			job.RealtimeTransitions = transitions
+		}
 		m.mu.Unlock()
+		if prepErr == nil && m.writeMetadata(id, raw) == nil {
+			m.notifyRealtime(owner)
+		}
 	}
 }
 

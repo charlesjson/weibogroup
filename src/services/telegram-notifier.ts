@@ -1,27 +1,10 @@
 import { Telegram } from 'telegraf';
 import type { Agent } from 'node:https';
-import type { SupportedLocale } from '../i18n/locale.js';
-import { rootLogger } from '../logger.js';
-import { renderTelegramAlert } from '../notify/render.js';
 import { isRecord } from '../utils/helpers.js';
 import { createAgent, type ProxyConfig } from './telegram/proxy.js';
 import type { ChatFromGetChat, UserFromGetMe } from '@telegraf/types';
 
 export type { ProxyConfig } from './telegram/proxy.js';
-
-export interface TelegramAlert {
-  matchedKeywords: string[];
-  senderName: string;
-  content: string;
-  groupName: string;
-  messageTime: number;
-}
-
-export interface TelegramDeliveryContext {
-  botLabel?: string;
-  target: string;
-  messageId?: string;
-}
 
 export interface TelegramValidationResult {
   ok: boolean;
@@ -29,12 +12,6 @@ export interface TelegramValidationResult {
   error?: string;
   botUsername?: string;
   botName?: string;
-}
-
-export interface TelegramSendResult {
-  ok: boolean;
-  errorCode?: number;
-  description?: string;
 }
 
 export interface TelegramChatMetadata {
@@ -98,57 +75,6 @@ function getTelegramClient(botToken: string, proxy?: ProxyConfig, apiRoot?: stri
   return tg;
 }
 
-export async function sendTelegramHtml(
-  botToken: string,
-  chatId: string,
-  html: string,
-  options: {
-    proxy?: ProxyConfig;
-    apiRoot?: string;
-    replyToMessageId?: string;
-    timeoutMs?: number;
-  } = {},
-): Promise<TelegramSendResult> {
-  const controller: AbortController = new AbortController();
-  const timer: ReturnType<typeof setTimeout> = setTimeout(
-    () => controller.abort(),
-    options.timeoutMs ?? TELEGRAM_REQUEST_TIMEOUT_MS,
-  );
-  try {
-    const tg: Telegram = getTelegramClient(botToken, options.proxy, options.apiRoot);
-    await tg.callApi(
-      'sendMessage',
-      {
-        chat_id: chatId,
-        text: html,
-        parse_mode: 'HTML',
-        link_preview_options: { is_disabled: true },
-        ...(options.replyToMessageId
-          ? {
-              reply_parameters: {
-                message_id: Number(options.replyToMessageId),
-                allow_sending_without_reply: true,
-              },
-            }
-          : {}),
-      },
-      { signal: controller.signal as never },
-    );
-    return { ok: true };
-  } catch (error: unknown) {
-    const detail = error as { response?: { error_code?: number; description?: string } };
-    return {
-      ok: false,
-      errorCode: detail.response?.error_code,
-      description: controller.signal.aborted
-        ? 'Telegram request timed out'
-        : detail.response?.description || (error instanceof Error ? error.message : String(error)),
-    };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export function telegramChatMetadataFromChat(value: unknown): TelegramChatMetadata {
   const chat: Record<string, unknown> = isRecord(value) ? value : {};
   const rawType: string = String(chat.type || '');
@@ -193,73 +119,6 @@ export async function fetchTelegramChatMetadata(
     return telegramChatMetadataFromChat(chat);
   } finally {
     clearTimeout(timer);
-  }
-}
-
-/**
- * Send a keyword-match alert via Telegram Bot API using telegraf.
- * Errors are caught and logged — this function never throws.
- */
-export async function sendTelegramAlert(
-  botToken: string,
-  chatId: string,
-  alert: TelegramAlert,
-  proxy?: ProxyConfig,
-  template?: string,
-  context?: TelegramDeliveryContext,
-  apiRoot?: string,
-  timeZone?: string,
-  locale: SupportedLocale = 'zh-CN',
-): Promise<TelegramSendResult> {
-  const text: string = renderTelegramAlert(template, alert, timeZone, locale);
-
-  try {
-    const result: TelegramSendResult = await sendTelegramHtml(botToken, chatId, text, { proxy, apiRoot });
-    if (!result.ok) {
-      const error = new Error(result.description || 'Telegram send failed') as Error & {
-        response?: { error_code?: number; description?: string };
-      };
-      error.response = { error_code: result.errorCode, description: result.description };
-      throw error;
-    }
-    rootLogger.info(
-      {
-        botLabel: context?.botLabel,
-        target: context?.target ?? chatId,
-        messageId: context?.messageId,
-        matchedKeywords: alert.matchedKeywords,
-        senderName: alert.senderName,
-        groupName: alert.groupName,
-      },
-      'telegram alert sent',
-    );
-    return { ok: true };
-  } catch (err: unknown) {
-    const detail = err as {
-      code?: string;
-      response?: { error_code?: number; description?: string };
-    };
-    const description: string =
-      detail.response?.description || (err instanceof Error ? err.message : String(err));
-    rootLogger.warn(
-      {
-        err,
-        botLabel: context?.botLabel,
-        target: context?.target ?? chatId,
-        messageId: context?.messageId,
-        matchedKeywords: alert.matchedKeywords,
-        senderName: alert.senderName,
-        groupName: alert.groupName,
-        telegramErrorCode: detail.response?.error_code,
-        telegramDescription: description,
-      },
-      'telegram error (ignored)',
-    );
-    return {
-      ok: false,
-      errorCode: detail.response?.error_code,
-      description,
-    };
   }
 }
 

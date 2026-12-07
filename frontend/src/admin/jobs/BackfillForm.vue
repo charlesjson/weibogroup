@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, inject, onUnmounted, ref, watch } from 'vue';
 import { useI18n, type Composer } from 'vue-i18n';
 import type { Account, Group } from '../../types';
 import { listAccountGroups } from '../../api/accounts';
 import { startBackfill } from '../../api/jobs';
+import { groupDirectoryKey } from '../../composables/group-directory';
+import { createLatestTask } from '../../utils/latest-task';
 import { localizedError } from '../../utils/api';
 
 defineProps<{ accounts: Account[] }>();
@@ -37,18 +39,31 @@ const configValid = computed<boolean>(
     durationMinutes.value <= 10080,
 );
 
-async function loadGroups(): Promise<void> {
+const directory = inject(groupDirectoryKey, undefined);
+
+const groupRequest = createLatestTask<Group[]>({
+  load: async (signal) => {
+    const id = accountId.value;
+    if (!id) return [];
+    if (!directory) return listAccountGroups(id, signal);
+    await directory.ensure(id);
+    return directory.groups.value.get(id) ?? [];
+  },
+  commit: (list) => {
+    groups.value = list.filter((g) => g.tracked ?? true);
+  },
+  error: () => {
+    groups.value = [];
+  },
+});
+
+watch(accountId, () => {
   groupId.value = '';
   groups.value = [];
-  if (!accountId.value) return;
-  try {
-    groups.value = (await listAccountGroups(accountId.value)).filter((g) => g.tracked ?? true);
-  } catch {
-    groups.value = [];
-  }
-}
+  void groupRequest.run();
+});
 
-watch(accountId, loadGroups);
+onUnmounted(groupRequest.cancel);
 
 async function start(): Promise<void> {
   if (!accountId.value || !groupId.value || !configValid.value || busy.value) return;

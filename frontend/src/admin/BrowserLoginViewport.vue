@@ -24,6 +24,7 @@ let ws: WebSocket | null = null;
 let pointerDragging = false;
 let lastMoveSent = 0;
 let frameDrawPending = false;
+let frameRafId: number | null = null;
 let latestFrameUrl = '';
 let disposed = false;
 
@@ -46,6 +47,11 @@ const preventKeyNames = new Set([
 function closeSocket(): void {
   pointerDragging = false;
   latestFrameUrl = '';
+  if (frameRafId !== null) {
+    cancelAnimationFrame(frameRafId);
+    frameRafId = null;
+  }
+  frameDrawPending = false;
   if (!ws) return;
   const active = ws;
   ws = null;
@@ -74,13 +80,15 @@ function scheduleDrawFrame(base64Jpeg: string, width?: number, height?: number):
   latestFrameUrl = 'data:image/jpeg;base64,' + base64Jpeg;
   if (frameDrawPending) return;
   frameDrawPending = true;
-  requestAnimationFrame(() => {
+  frameRafId = requestAnimationFrame(() => {
+    frameRafId = null;
     frameDrawPending = false;
     const url = latestFrameUrl;
     const canvas = canvasEl.value;
-    if (!url || !canvas) return;
+    if (disposed || !url || !canvas) return;
     const img = new Image();
     img.onload = () => {
+      if (disposed) return;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);

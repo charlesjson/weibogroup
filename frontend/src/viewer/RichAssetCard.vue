@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import type { Asset } from '../types';
 import { proxiedAssetUrl, safeAssetLink } from '../utils/assets';
-import { highlightWeiboSegments } from '../utils/search-highlights';
+import { highlightWeiboSegments, type HighlightedWeiboSegment } from '../utils/search-highlights';
 import WeiboContentSegments from './WeiboContentSegments.vue';
 
 const props = defineProps<{ asset: Asset; accountId: string }>();
@@ -21,6 +21,9 @@ const title = computed<string>(
       : ''),
 );
 const text = computed<string | undefined>(() => props.asset.metadata?.text);
+const textSegments = computed<HighlightedWeiboSegment[]>(() =>
+  text.value ? highlightWeiboSegments(text.value, undefined) : [],
+);
 const description = computed<string | undefined>(() => props.asset.metadata?.description);
 const target = computed<string>(() => safeAssetLink(props.asset.metadata?.targetUrl || props.asset.url));
 const location = computed<{ latitude: number; longitude: number; address?: string } | undefined>(
@@ -362,11 +365,7 @@ const redEnvelopeSubtitle = computed<string>(() => {
           <div class="rich-card-split-copy">
             <div v-if="title" class="rich-card-title">{{ title }}</div>
             <div v-if="text && text !== title" class="rich-card-text">
-              <WeiboContentSegments
-                :segments="highlightWeiboSegments(text, undefined)"
-                :account-id="accountId"
-                compact-links
-              />
+              <WeiboContentSegments :segments="textSegments" :account-id="accountId" compact-links />
             </div>
             <div
               v-if="description && description !== text && description !== title"
@@ -396,11 +395,7 @@ const redEnvelopeSubtitle = computed<string>(() => {
             @error="coverFailed = true"
           />
           <div v-if="text && text !== title" class="rich-card-text">
-            <WeiboContentSegments
-              :segments="highlightWeiboSegments(text, undefined)"
-              :account-id="accountId"
-              compact-links
-            />
+            <WeiboContentSegments :segments="textSegments" :account-id="accountId" compact-links />
           </div>
           <div
             v-if="description && description !== text && description !== title"

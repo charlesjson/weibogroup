@@ -23,14 +23,17 @@ import (
 )
 
 type discordRunner struct {
-	client    *discordClient
-	cancel    context.CancelFunc
-	done      chan struct{}
-	mu        sync.Mutex
-	state     string
-	failures  int
-	retryAt   int64
-	lastError string
+	client             *discordClient
+	cancel             context.CancelFunc
+	done               chan struct{}
+	mu                 sync.Mutex
+	state              string
+	failures           int
+	retryAt            int64
+	lastError          string
+	commandsRegistered bool
+	registeredAppID    string
+	registeredLocale   string
 }
 
 type gatewayPayload struct {
@@ -61,6 +64,7 @@ func (w *worker) discordSupervisors(ctx context.Context) {
 					tokens[b.Token] = true
 				}
 			}
+			w.pruneDiscordClients(desired)
 			for id, r := range running {
 				if desired[id] != r.client.bot {
 					r.cancel()
@@ -155,7 +159,7 @@ func discordWSDialer(proxyURL *url.URL) *websocket.Dialer {
 		dialer.Proxy = http.ProxyURL(proxyURL)
 		return dialer
 	}
-	if proxyURL.Scheme == "socks5" {
+	if proxyURL.Scheme == "socks5" || proxyURL.Scheme == "socks5h" {
 		var auth *proxy.Auth
 		if proxyURL.User != nil {
 			pwd, _ := proxyURL.User.Password()
@@ -192,18 +196,18 @@ func (w *worker) runDiscordSession(ctx context.Context, r *discordRunner) {
 		if ctx.Err() != nil {
 			return
 		}
+		errText := "Discord gateway disconnected"
+		if err != nil {
+			errText = truncate(redactSecrets(err.Error(), r.client.Token, r.client.Password), 240)
+		}
 		r.mu.Lock()
 		r.failures++
 		delay := min(5<<min(r.failures-1, 6), 300)
 		r.state = "degraded"
 		r.retryAt = time.Now().Add(time.Duration(delay) * time.Second).UnixMilli()
-		if err != nil {
-			r.lastError = truncate(err.Error(), 240)
-		} else {
-			r.lastError = "Discord gateway disconnected"
-		}
+		r.lastError = errText
 		r.mu.Unlock()
-		slog.Warn("Discord gateway session ended, retrying", "configId", r.client.ID, "retrySec", delay, "error", err)
+		slog.Warn("Discord gateway session ended, retrying", "configId", r.client.ID, "retrySec", delay, "error", errText)
 		w.discordHeartbeat(ctx, r)
 		pause(ctx, time.Duration(delay)*time.Second)
 	}
@@ -224,8 +228,15 @@ func (w *worker) connectDiscordGateway(ctx context.Context, r *discordRunner) er
 	conn.SetReadLimit(8 << 20)
 
 	sessCtx, cancelSess := context.WithCancel(ctx)
-	defer cancelSess()
-	defer conn.Close()
+	var hbWg sync.WaitGroup
+	var taskWg sync.WaitGroup
+	defer func() {
+		// Cancel session and close socket before waiting so heartbeat/task goroutines exit immediately.
+		cancelSess()
+		_ = conn.Close()
+		hbWg.Wait()
+		taskWg.Wait()
+	}()
 
 	var writeMu sync.Mutex
 	writeJSON := func(v any) error {
@@ -255,8 +266,6 @@ func (w *worker) connectDiscordGateway(ctx context.Context, r *discordRunner) er
 		return writeJSON(params{"op": 1, "d": d})
 	}
 
-	var hbWg sync.WaitGroup
-	defer hbWg.Wait()
 	startHeartbeat := func(intervalMs int) {
 		if intervalMs <= 0 {
 			intervalMs = 41250
@@ -287,8 +296,7 @@ func (w *worker) connectDiscordGateway(ctx context.Context, r *discordRunner) er
 		}()
 	}
 
-	var taskWg sync.WaitGroup
-	defer taskWg.Wait()
+	interactionSem := make(chan struct{}, 6)
 
 	for sessCtx.Err() == nil {
 		var msg gatewayPayload
@@ -351,26 +359,41 @@ func (w *worker) connectDiscordGateway(ctx context.Context, r *discordRunner) er
 				r.failures = 0
 				r.retryAt = 0
 				r.lastError = ""
+				needRegister := appID != "" && (!r.commandsRegistered || r.registeredAppID != appID || r.registeredLocale != r.client.Locale)
 				r.mu.Unlock()
 				w.discordHeartbeat(sessCtx, r)
 				slog.Info("Discord gateway client ready", "configId", r.client.ID, "label", r.client.Label)
 				taskWg.Add(1)
-				go func(aid string) {
+				go func(aid string, register bool) {
 					defer taskWg.Done()
-					if aid != "" {
-						if err := r.client.registerCommands(sessCtx, aid, r.client.Locale); err != nil && sessCtx.Err() == nil {
-							slog.Warn("Discord slash-command registration failed", "configId", r.client.ID, "error", err)
+					if register {
+						if err := r.client.registerCommands(sessCtx, aid, r.client.Locale); err != nil {
+							if sessCtx.Err() == nil {
+								slog.Warn("Discord slash-command registration failed", "configId", r.client.ID, "error", err)
+							}
+						} else {
+							r.mu.Lock()
+							r.commandsRegistered = true
+							r.registeredAppID = aid
+							r.registeredLocale = r.client.Locale
+							r.mu.Unlock()
 						}
 					}
 					if w.db != nil {
 						w.backfillDiscordTargets(sessCtx, r.client)
 					}
-				}(appID)
+				}(appID, needRegister)
 			case "INTERACTION_CREATE":
 				rawCopy := append(json.RawMessage(nil), msg.D...)
 				taskWg.Add(1)
 				go func() {
 					defer taskWg.Done()
+					select {
+					case interactionSem <- struct{}{}:
+						defer func() { <-interactionSem }()
+					case <-sessCtx.Done():
+						return
+					}
 					cmdCtx, cancelCmd := context.WithTimeout(sessCtx, 20*time.Second)
 					defer cancelCmd()
 					w.handleDiscordInteraction(cmdCtx, r.client, rawCopy)

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { onMounted, onUnmounted, ref } from 'vue';
 import { useI18n, type Composer } from 'vue-i18n';
 import { changePassword, type AuthUser } from '../api/auth';
 import { listSecurityAuditEvents, type SecurityAuditEvent } from '../api/security';
@@ -17,16 +17,22 @@ const feedback = ref<string>('');
 const failed = ref<boolean>(false);
 const events = ref<SecurityAuditEvent[]>([]);
 
+let auditRevision = 0;
+
 async function loadAudit(): Promise<void> {
   if (props.currentUser.role !== 'admin') return;
+  const revision = ++auditRevision;
   auditBusy.value = true;
   try {
-    events.value = await listSecurityAuditEvents();
+    const result = await listSecurityAuditEvents();
+    if (revision !== auditRevision) return;
+    events.value = result;
   } catch (error: unknown) {
+    if (revision !== auditRevision) return;
     failed.value = true;
     feedback.value = localizedError(error);
   } finally {
-    auditBusy.value = false;
+    if (revision === auditRevision) auditBusy.value = false;
   }
 }
 
@@ -62,6 +68,10 @@ async function submit(): Promise<void> {
 
 onMounted(async () => {
   await loadAudit();
+});
+
+onUnmounted(() => {
+  auditRevision += 1;
 });
 </script>
 

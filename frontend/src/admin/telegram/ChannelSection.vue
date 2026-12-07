@@ -1,15 +1,35 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import { useI18n, type Composer } from 'vue-i18n';
 import { formatNumber, formatTime } from '../../utils/format';
 import AdminIcon from '../AdminIcon.vue';
-import type { ChannelRow, Platform } from './model';
+import {
+  formatProxySummary,
+  isProxyConfigured,
+  normalizeBotUsername,
+  parseTimestampSeconds,
+  resolveChannelBotUsername,
+  resolvePollerState,
+  type ChannelRow,
+  type Platform,
+  type PollerState,
+} from './model';
+import { createNotificationLabels, useNotifyCopy } from './labels';
 
-defineProps<{
+export interface ChannelTestNotice {
+  message: string;
+  tone: 'pending' | 'ok' | 'error';
+  botUsername?: string;
+  botName?: string;
+}
+
+const props = defineProps<{
   channels: ChannelRow[];
   platform: Platform;
   busy: boolean;
-  testState: Record<string, { message: string; tone: 'pending' | 'ok' | 'error' }>;
+  testState: Record<string, ChannelTestNotice>;
 }>();
+
 const emit = defineEmits<{
   create: [];
   edit: [channel: ChannelRow];
@@ -17,18 +37,82 @@ const emit = defineEmits<{
   toggle: [channel: ChannelRow];
   delete: [channel: ChannelRow];
 }>();
-const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
-const platformLabel = (value: string): string =>
-  value === 'telegram' ? 'Telegram' : value === 'discord' ? 'Discord' : value;
+
+const { t, locale }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
+const labels = createNotificationLabels(t, () => String(locale.value));
+const { copy } = useNotifyCopy();
+
 const actionAria = (action: string, name: string): string =>
   t('admin.ui.telegram.phase1.entityActionAria', { action, name });
+
+function channelKey(channel: ChannelRow): string {
+  return `${channel.platform}:${channel.id}`;
+}
+
+function healthPillClass(state: PollerState): string {
+  switch (state) {
+    case 'active':
+      return 'on';
+    case 'degraded':
+      return 'warn';
+    case 'offline':
+      return 'err';
+    default:
+      return 'off';
+  }
+}
+
+function lastBeatTimestamp(channel: ChannelRow): number | null {
+  return (
+    parseTimestampSeconds(channel.lastBeatAt) ??
+    parseTimestampSeconds(channel.pollingStatus?.lastPollOkAt ?? null)
+  );
+}
+
+function healthTooltip(channel: ChannelRow, health: PollerState, beat: number | null): string {
+  const parts: string[] = [labels.pollerState(health)];
+  if (beat) parts.push(`${copy('pollerLastBeat')}: ${formatTime(beat)}`);
+  if (channel.consecutiveFailures && channel.consecutiveFailures > 0) {
+    parts.push(copy('pollerFailures', { count: channel.consecutiveFailures }));
+  }
+  const retry = parseTimestampSeconds(channel.nextRetryAt);
+  if (retry) parts.push(`${copy('pollerNextRetry')}: ${formatTime(retry)}`);
+  if (channel.lastError) parts.push(channel.lastError);
+  return parts.join(' · ');
+}
+
+const channelCards = computed(() =>
+  props.channels.map((channel) => {
+    const key = channelKey(channel);
+    const test = props.testState[key];
+    const health = resolvePollerState(channel);
+    const lastBeat = lastBeatTimestamp(channel);
+    const proxySummary = formatProxySummary(channel);
+    return {
+      channel,
+      key,
+      botUsername: resolveChannelBotUsername(channel, test?.botUsername),
+      health,
+      healthClass: healthPillClass(health),
+      healthTitle: healthTooltip(channel, health, lastBeat),
+      proxyConfigured: isProxyConfigured(channel),
+      proxySummary,
+      lastBeat,
+      hasHealthDetail:
+        channel.platform === 'telegram' &&
+        Boolean(lastBeat || (channel.consecutiveFailures && channel.consecutiveFailures > 0) || channel.lastError),
+      test,
+      testBotUsername: normalizeBotUsername(test?.botUsername),
+    };
+  }),
+);
 </script>
 
 <template>
   <div class="entity-section">
     <header class="entity-section-head">
       <div class="entity-section-copy">
-        <span class="entity-kicker">{{ platformLabel(platform) }}</span>
+        <span class="entity-kicker">{{ labels.platform(platform) }}</span>
         <h2>{{ $t('admin.ui.telegram.phase1.sections.channels') }}</h2>
         <p>{{ $t('admin.ui.telegram.phase1.channelsDescription') }}</p>
       </div>
@@ -45,106 +129,153 @@ const actionAria = (action: string, name: string): string =>
     <div v-if="!channels.length" class="empty">{{ $t('admin.ui.telegram.phase1.noChannels') }}</div>
     <div v-else class="entity-card-grid">
       <article
-        v-for="channel in channels"
-        :key="channel.id"
+        v-for="card in channelCards"
+        :key="card.channel.id"
         class="route-row entity-card channel-card"
-        :class="{ 'is-off': !channel.enabled }"
+        :class="{ 'is-off': !card.channel.enabled }"
       >
         <header class="entity-card-head">
-          <div class="entity-avatar" :class="`platform-${channel.platform}`" aria-hidden="true">
-            <AdminIcon :name="channel.platform === 'telegram' ? 'notify' : 'cloud'" />
+          <div class="entity-avatar" :class="`platform-${card.channel.platform}`" aria-hidden="true">
+            <AdminIcon :name="card.channel.platform === 'telegram' ? 'notify' : 'cloud'" />
           </div>
           <div class="entity-identity">
-            <h3>{{ channel.label }}</h3>
-            <p>{{ platformLabel(channel.platform) }} · #{{ formatNumber(channel.id) }}</p>
+            <h3>{{ card.channel.label }}</h3>
+            <p>
+              <span>{{ labels.platform(card.channel.platform) }} · #{{ formatNumber(card.channel.id) }}</span>
+              <template v-if="card.botUsername">
+                ·
+                <a
+                  :href="`https://t.me/${card.botUsername}`"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="bot-handle-link"
+                >
+                  @{{ card.botUsername }}
+                </a>
+              </template>
+            </p>
           </div>
-          <span class="state-pill" :class="channel.enabled ? 'on' : 'off'"
-            ><i></i
-            >{{
-              channel.enabled
-                ? $t('admin.ui.telegram.phase1.enabled')
-                : $t('admin.ui.telegram.phase1.disabled')
-            }}</span
-          >
-          <span
-            v-if="channel.platform === 'telegram' && channel.pollingStatus"
-            class="state-pill"
-            :class="
-              channel.pollingStatus.sessionStatus === 'active' &&
-              channel.pollingStatus.breakerState === 'closed'
-                ? 'on'
-                : 'off'
-            "
-            ><i></i
-            >{{
-              channel.pollingStatus.sessionStatus === 'active'
-                ? $t('admin.ui.telegram.pollerActive')
-                : $t('admin.ui.telegram.pollerDegraded')
-            }}</span
-          >
+          <div class="channel-badges">
+            <span class="state-pill" :class="card.channel.enabled ? 'on' : 'off'">
+              <i></i
+              >{{
+                card.channel.enabled
+                  ? $t('admin.ui.telegram.phase1.enabled')
+                  : $t('admin.ui.telegram.phase1.disabled')
+              }}
+            </span>
+            <span
+              v-if="card.channel.platform === 'telegram'"
+              class="state-pill"
+              :class="card.healthClass"
+              :title="card.healthTitle"
+            >
+              <i></i>{{ labels.pollerState(card.health) }}
+            </span>
+            <span
+              v-if="card.proxyConfigured"
+              class="data-chip proxy-chip"
+              :title="card.proxySummary || copy('proxyConfigured')"
+            >
+              {{ copy('proxyConfigured') }}
+            </span>
+          </div>
         </header>
+
         <dl class="entity-meta-grid">
           <div>
             <dt>{{ $t('admin.ui.telegram.phase1.channelToken') }}</dt>
-            <dd class="mono-value">{{ channel.botToken }}</dd>
+            <dd class="mono-value">{{ card.channel.botToken }}</dd>
           </div>
-          <div v-if="channel.defaultTarget">
+          <div v-if="card.channel.defaultTarget">
             <dt>{{ $t('admin.ui.telegram.phase1.defaultTarget') }}</dt>
-            <dd>{{ channel.defaultTarget }}</dd>
+            <dd class="mono-value">{{ card.channel.defaultTarget }}</dd>
           </div>
-          <div v-if="channel.remarks" class="meta-wide">
+          <div v-if="card.proxySummary">
+            <dt>{{ copy('proxyType') }}</dt>
+            <dd class="mono-value">{{ card.proxySummary }}</dd>
+          </div>
+          <div v-if="card.channel.remarks" class="meta-wide">
             <dt>{{ $t('admin.ui.telegram.phase1.channelRemarks') }}</dt>
-            <dd>{{ channel.remarks }}</dd>
+            <dd>{{ card.channel.remarks }}</dd>
           </div>
         </dl>
-        <small
-          v-if="channel.platform === 'telegram' && channel.pollingStatus?.lastPollOkAt"
-          class="mono-value"
-          >{{ $t('admin.ui.telegram.pollerLastSuccess') }}:
-          {{ formatTime(channel.pollingStatus.lastPollOkAt) }}</small
-        >
+
         <div
-          v-if="testState[channel.platform + ':' + channel.id]"
+          v-if="card.hasHealthDetail"
+          class="channel-health-detail"
+          :class="{
+            'is-error': card.health === 'offline' || card.health === 'degraded',
+          }"
+        >
+          <span v-if="card.lastBeat" class="mono-value">
+            {{ copy('pollerLastBeat') }}: {{ formatTime(card.lastBeat) }}
+          </span>
+          <span v-if="card.channel.consecutiveFailures && card.channel.consecutiveFailures > 0">
+            · {{ copy('pollerFailures', { count: card.channel.consecutiveFailures }) }}
+          </span>
+          <span v-if="card.channel.lastError" class="health-error-text"> · {{ card.channel.lastError }} </span>
+        </div>
+
+        <div
+          v-if="card.test"
           class="entity-notice"
-          :class="testState[channel.platform + ':' + channel.id].tone"
+          :class="card.test.tone"
           role="status"
           aria-live="polite"
         >
-          <i></i>{{ testState[channel.platform + ':' + channel.id].message }}
+          <i></i>
+          <span>{{ card.test.message }}</span>
+          <a
+            v-if="card.test.tone === 'ok' && card.testBotUsername"
+            :href="`https://t.me/${card.testBotUsername}`"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="bot-handle-link"
+          >
+            t.me/{{ card.testBotUsername }}
+          </a>
         </div>
+
         <footer class="entity-card-actions">
           <button
             class="entity-action"
-            :aria-label="actionAria(t('admin.ui.telegram.phase1.edit'), channel.label)"
-            @click="emit('edit', channel)"
+            :disabled="busy"
+            :aria-label="actionAria(t('admin.ui.telegram.phase1.edit'), card.channel.label)"
+            @click="emit('edit', card.channel)"
           >
             {{ $t('admin.ui.telegram.phase1.edit') }}
           </button>
           <button
             class="entity-action"
-            :aria-label="actionAria(t('admin.ui.telegram.phase1.test'), channel.label)"
-            @click="emit('test', channel)"
+            :disabled="busy || card.test?.tone === 'pending'"
+            :aria-label="actionAria(t('admin.ui.telegram.phase1.test'), card.channel.label)"
+            @click="emit('test', card.channel)"
           >
             {{ $t('admin.ui.telegram.phase1.test') }}
           </button>
           <button
             class="entity-action"
+            :disabled="busy"
             :aria-label="
               actionAria(
-                t(channel.enabled ? 'admin.ui.telegram.phase1.disable' : 'admin.ui.telegram.phase1.enable'),
-                channel.label,
+                t(card.channel.enabled ? 'admin.ui.telegram.phase1.disable' : 'admin.ui.telegram.phase1.enable'),
+                card.channel.label,
               )
             "
-            @click="emit('toggle', channel)"
+            @click="emit('toggle', card.channel)"
           >
             {{
-              channel.enabled ? $t('admin.ui.telegram.phase1.disable') : $t('admin.ui.telegram.phase1.enable')
+              card.channel.enabled
+                ? $t('admin.ui.telegram.phase1.disable')
+                : $t('admin.ui.telegram.phase1.enable')
             }}
           </button>
           <button
             class="entity-action danger"
-            :aria-label="actionAria(t('admin.ui.telegram.phase1.delete'), channel.label)"
-            @click="emit('delete', channel)"
+            :disabled="busy"
+            :aria-label="actionAria(t('admin.ui.telegram.phase1.delete'), card.channel.label)"
+            @click="emit('delete', card.channel)"
           >
             {{ $t('admin.ui.telegram.phase1.delete') }}
           </button>

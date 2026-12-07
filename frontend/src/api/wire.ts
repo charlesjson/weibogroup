@@ -10,7 +10,7 @@ export type HistoryJobStatus =
   | 'canceled';
 export type HistoryJobRuntimeStatus = HistoryJobStatus;
 
-export interface GroupUpdateEvent {
+interface GroupUpdateEvent {
   type: 'group-updated';
   accountId: string;
   groupId: string;
@@ -25,12 +25,12 @@ export interface GroupReadState {
   unreadCount: number;
   firstUnreadMessageId: string | null;
 }
-export interface GroupWindowEvent extends GroupUpdateEvent, Partial<GroupReadState> {
+interface GroupWindowEvent extends GroupUpdateEvent, Partial<GroupReadState> {
   messageCount?: number;
   window?: { previousMessageId: string | null; messages: ApiMessage[] };
 }
 
-export interface TaskUpdateEvent {
+interface TaskUpdateEvent {
   type: 'task-updated';
   task: 'ai' | 'export';
   id: string;
@@ -63,48 +63,12 @@ export interface AccountStatusEvent {
   sessionStatus?: 'unknown' | 'active' | 'degraded' | 'needs-login';
 }
 
-export type RealtimeEvent = GroupUpdateEvent | HistoryJobUpdateEvent | AccountStatusEvent;
-
 // ── API response shapes (shared subset) ───────────────────────────────────────
 
 export const MAX_MESSAGE_CONTENT_LENGTH = 5000 satisfies number;
 
-/**
- * Numeric message codes emitted by the Weibo web-im group-chat API.
- *
- * These are deliberately kept as constants instead of being used as a
- * validation allow-list: Weibo occasionally adds client-specific codes and
- * unknown values must still be persisted and rendered through the fallback
- * path.
- */
-export const WEIBO_MESSAGE_TYPES = {
-  /** Legacy text envelope still present in older fixtures/clients. */
-  LEGACY_CHAT: 1,
-  /** Normal group-chat message envelope. */
-  CHAT: 321,
-  /** Group lifecycle/notice message (join, leave, role changes, etc.). */
-  SYSTEM_NOTICE: 322,
-  /** Placeholder emitted after a message is recalled. */
-  RECALL: 344,
-} as const;
-
-/**
- * Sub-type codes observed in otherwise ordinary chat envelopes.
- *
- * `sub_type=101` is the platform-generated safety/fraud reminder for a normal
- * chat envelope. The same wire value is also attached to recall placeholders,
- * so both contextual names are kept as aliases instead of scattering `101`.
- */
-export const WEIBO_SUB_TYPES = {
-  SAFETY_NOTICE: 101,
-  RECALL_PLACEHOLDER: 101,
-} as const;
-
 /** Internal title marker used until the fid metadata queue returns a filename. */
 export const WEIBO_AUDIO_FID_MARKER = '__weibo_audio__' satisfies string;
-
-export type WeiboMessageTypeCode = (typeof WEIBO_MESSAGE_TYPES)[keyof typeof WEIBO_MESSAGE_TYPES];
-export type WeiboSubTypeCode = (typeof WEIBO_SUB_TYPES)[keyof typeof WEIBO_SUB_TYPES];
 
 /**
  * Media codes currently observed in web-im history responses. A media code is
@@ -124,8 +88,6 @@ export const WEIBO_MEDIA_TYPES = {
   WEIBO_STATUS: 14,
   ANIMATED_EMOJI: 15,
 } as const;
-
-export type WeiboMediaTypeCode = (typeof WEIBO_MEDIA_TYPES)[keyof typeof WEIBO_MEDIA_TYPES];
 
 /** Stable semantic categories used by normalizers and viewer fallbacks. */
 export type WeiboMessageCategory =
@@ -369,9 +331,9 @@ export interface ApiAdminStats {
 }
 
 /** Wire types shared by the export queue and its browser clients. */
-export type ExportJobStatus = 'queued' | 'running' | 'ready' | 'failed';
+type ExportJobStatus = 'queued' | 'running' | 'ready' | 'failed';
 
-export interface ExportJobResult {
+interface ExportJobResult {
   messageCount: number;
   truncated: boolean;
   rowLimit?: number;

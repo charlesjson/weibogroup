@@ -33,16 +33,21 @@ type FidWorkQueue struct {
 	active  int
 	queue   []string
 	tasks   map[string]*fidTask
+	ctx     context.Context
+	cancel  context.CancelFunc
 	wg      sync.WaitGroup
 }
 
 func NewFidWorkQueue(store *Store, client *WeiboClient, log *slog.Logger) *FidWorkQueue {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &FidWorkQueue{
 		store:   store,
 		client:  client,
 		log:     log,
 		maxPend: fidDefaultMaxQ,
 		tasks:   make(map[string]*fidTask),
+		ctx:     ctx,
+		cancel:  cancel,
 	}
 }
 
@@ -128,7 +133,13 @@ func (q *FidWorkQueue) runOne(t *fidTask) {
 		q.wg.Done()
 	}()
 
-	ctx := context.Background()
+	ctx := q.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
 	var meta any
 	op := func() error {
 		v, err := q.client.getRaw(ctx, MetaQueryURL(t.fid))
@@ -145,7 +156,7 @@ func (q *FidWorkQueue) runOne(t *fidTask) {
 		err = op()
 	}
 	if err != nil {
-		if q.log != nil {
+		if ctx.Err() == nil && q.log != nil {
 			q.log.Warn("failed to fetch fid meta", "fid", t.fid, "err", err.Error())
 		}
 		return
@@ -157,8 +168,9 @@ func (q *FidWorkQueue) runOne(t *fidTask) {
 	}
 	rawBytes, _ := json.Marshal(m)
 	thumbURL := FileMSGetURL(t.fid)
+	assets := make([]StoredAsset, 0, len(t.messageIDs))
 	for mid := range t.messageIDs {
-		_ = q.store.UpsertAsset(ctx, StoredAsset{
+		assets = append(assets, StoredAsset{
 			AccountID: t.accountID,
 			GroupID:   t.groupID,
 			MessageID: mid,
@@ -169,6 +181,7 @@ func (q *FidWorkQueue) runOne(t *fidTask) {
 			RawJSON:   rawBytes,
 		})
 	}
+	_ = q.store.UpsertAssets(ctx, assets)
 }
 
 func (q *FidWorkQueue) Drain(ctx context.Context) {
@@ -176,8 +189,12 @@ func (q *FidWorkQueue) Drain(ctx context.Context) {
 	q.stopped = true
 	q.queue = nil
 	q.tasks = make(map[string]*fidTask)
+	cancel := q.cancel
 	q.mu.Unlock()
 
+	if cancel != nil {
+		cancel()
+	}
 	done := make(chan struct{})
 	go func() {
 		q.wg.Wait()

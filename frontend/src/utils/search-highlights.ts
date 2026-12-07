@@ -1,5 +1,6 @@
 import type { SearchHighlight } from '../types';
 import {
+  parseWeiboEmojiSegments,
   parseWeiboEmojiSegmentsWithRanges,
   type RangedWeiboEmojiSegment,
   type WeiboEmojiSegment,
@@ -230,13 +231,16 @@ export function highlightWeiboSegments(
 ): HighlightedWeiboSegment[] {
   if (!value) return [];
   const ranges: NormalizedRange[] = normalizedRanges(value, highlights, 'content');
-  const segments: RangedWeiboEmojiSegment[] = parseWeiboEmojiSegmentsWithRanges(value);
   if (!ranges.length) {
-    return segments.map(({ sourceStart: _start, sourceEnd: _end, ...segment }) => ({
+    if (!value.includes('[') && !value.includes('http://') && !value.includes('https://')) {
+      return [{ text: value, highlighted: false }];
+    }
+    return parseWeiboEmojiSegments(value).map((segment) => ({
       ...segment,
       highlighted: false,
     }));
   }
+  const segments: RangedWeiboEmojiSegment[] = parseWeiboEmojiSegmentsWithRanges(value);
   const result: HighlightedWeiboSegment[] = [];
   for (const segment of segments) {
     const matching: NormalizedRange[] = ranges.filter((range) => overlaps(segment, range));

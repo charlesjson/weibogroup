@@ -2,86 +2,35 @@
 // the former 1000-line TelegramConfig.vue so the parsing/formatting rules are
 // unit-testable and shared by the split components.
 import { translate } from '../../i18n';
-import type {
-  AuthCodeRow,
-  ChannelOverviewRow,
-  ChannelRow,
-  GrantRow,
-  ImportPreviewRow,
-  LogRow,
-  OverviewTotals,
-  Platform,
-  RuleRow,
-  StatsRow,
-  TargetRow,
-} from '../../api/notify-types';
+import type { AuthCodeRow, ChannelRow, GrantRow, PollerState, TargetRow } from '../../api/notify-types';
 
+export type { GrantOverview } from '../../api/notify';
 export type {
   AuthCodeRow,
   ChannelOverviewRow,
   ChannelRow,
   GrantRow,
   ImportPreviewRow,
+  IngestSource,
   LogRow,
   OverviewTotals,
+  PermissionLevel,
   Platform,
+  PollerState,
+  ProxyType,
+  PushJobRow,
+  RuleHitRow,
+  RuleMatchType,
   RuleRow,
   StatsRow,
+  TargetParseItem,
+  TargetParseResult,
   TargetRow,
 } from '../../api/notify-types';
 
 export type SectionId = 'channels' | 'targets' | 'whitelist' | 'rules' | 'stats';
-
-export interface BotEntry {
-  id: number;
-  label: string;
-  botToken: string;
-  chatId: string;
-  adminChatIds: string;
-  enabled: number;
-  proxyType: string;
-  proxyHost: string;
-  proxyPort: number;
-  proxyUsername: string;
-  apiRoot: string;
-  defaultTarget: string;
-  remarks: string;
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface RouteEntry {
-  id: number;
-  botId: number;
-  label: string;
-  targetChats: string;
-  keywords: string;
-  messageTemplate: string;
-  enabled: number;
-  filterAccounts: string;
-  filterGroups: string;
-  filterSenderUids: string;
-  filterSenderNames: string;
-  commandManaged: number;
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface JobEntry {
-  id: number;
-  routeId: number | null;
-  routeLabel: string | null;
-  botId: number;
-  botLabel: string | null;
-  targetChat: string;
-  status: string;
-  attempts: number;
-  lastError: string | null;
-  createdAt: number;
-  updatedAt: number;
-  sentAt: number | null;
-  alertJson: string;
-}
+export type StatsTimeRange = '24h' | '7d' | '30d' | 'all';
+export type AuthCodeState = 'active' | 'expired' | 'exhausted';
 
 export function defaultTemplate(): string {
   const sender: string = translate('admin.ui.telegramTemplateSenderSafe');
@@ -97,87 +46,8 @@ export function splitMultiValue(value: string): string[] {
     .filter(Boolean);
 }
 
-export function joinMultiValue(values: string[]): string {
-  return values
-    .map((value) => value.trim())
-    .filter(Boolean)
-    .join(',');
-}
-
-function dedupe(values: string[]): string[] {
-  const seen = new Set<string>();
-  const next: string[] = [];
-  for (const value of values) {
-    const key: string = value.trim();
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    next.push(key);
-  }
-  return next;
-}
-
-/**
- * The 命中条件 textarea mixes keywords with `from:<uid|昵称>` sender filters —
- * one item per line/comma. Numeric senders become uid filters, the rest name
- * filters.
- */
-export function parseRouteConditionsInput(value: string): {
-  keywords: string[];
-  senderUids: string[];
-  senderNames: string[];
-} {
-  const keywords: string[] = [];
-  const senderUids: string[] = [];
-  const senderNames: string[] = [];
-
-  for (const item of splitMultiValue(value)) {
-    const match: RegExpMatchArray | null = item.match(/^from\s*[:：]\s*(.+)$/i);
-    if (!match) {
-      keywords.push(item);
-      continue;
-    }
-    const sender: string = match[1].trim();
-    if (!sender) continue;
-    if (/^\d+$/.test(sender)) senderUids.push(sender);
-    else senderNames.push(sender);
-  }
-
-  return {
-    keywords: dedupe(keywords),
-    senderUids: dedupe(senderUids),
-    senderNames: dedupe(senderNames),
-  };
-}
-
-/** Inverse of parseRouteConditionsInput, for populating the edit form. */
-export function composeRouteConditions(route: RouteEntry): string {
-  const items: string[] = [
-    ...splitMultiValue(route.keywords),
-    ...splitMultiValue(route.filterSenderUids).map((value) => `from:${value}`),
-    ...splitMultiValue(route.filterSenderNames).map((value) => `from:${value}`),
-  ];
-  return items.join('\n');
-}
-
-/** Split a stored allowlist string into displayable entries (ids / @usernames). */
-export function parseAllowlistEntries(raw: string): string[] {
-  return dedupe(String(raw ?? '').split(/[\s,]+/));
-}
-
-/**
- * A valid entry is a numeric chat/user id (groups are negative) or a Telegram
- * username — letters/digits/underscores, with or without the leading `@`.
- */
-export function isValidAllowlistEntry(entry: string): boolean {
-  const t: string = entry.trim();
-  return /^-?\d+$/.test(t) || /^@?[A-Za-z][A-Za-z0-9_]{3,31}$/.test(t);
-}
-
-/** Normalize for display/storage: usernames get their `@` back, ids stay as-is. */
-export function normalizeAllowlistEntry(entry: string): string {
-  const t: string = entry.trim();
-  if (/^-?\d+$/.test(t)) return t;
-  return `@${t.replace(/^@/, '')}`;
+export function formatTargetDisplay(target: Pick<TargetRow, 'displayName' | 'chatId'>): string {
+  return target.displayName ? `${target.displayName} (${target.chatId})` : target.chatId;
 }
 
 /**
@@ -205,23 +75,9 @@ export function grantScopeLabel(grant: GrantRow): string {
   return translate('admin.ui.telegram.phase1.grantScopeUser', { id: grant.userId });
 }
 
-export function summarize(value: string, emptyText: string): string {
-  const items: string[] = splitMultiValue(value);
-  if (!items.length) return emptyText;
-  if (items.length === 1) return items[0];
-  return translate('admin.ui.telegram.multipleItems', { first: items[0], count: items.length });
-}
-
-export function summarizeConditions(route: RouteEntry): string {
-  const items: string[] = splitMultiValue(composeRouteConditions(route));
-  if (!items.length) return translate('admin.ui.telegram.globalKeywordsOnly');
-  if (items.length === 1) return items[0];
-  return translate('admin.ui.telegram.multipleItems', { first: items[0], count: items.length });
-}
-
-export function jobSummary(job: JobEntry): string {
+export function parseAlertPreview(alertJson: string): string {
   try {
-    const payload = JSON.parse(job.alertJson) as {
+    const payload = JSON.parse(alertJson) as {
       senderName?: string;
       groupName?: string;
       content?: string;
@@ -235,4 +91,101 @@ export function jobSummary(job: JobEntry): string {
   } catch {
     return translate('admin.ui.telegram.parseFailed');
   }
+}
+
+export function normalizeBotUsername(raw?: string | null): string {
+  return String(raw ?? '')
+    .trim()
+    .replace(/^@+/, '');
+}
+
+export function resolveChannelBotUsername(
+  channel: Pick<ChannelRow, 'platform' | 'botUsername'> | null | undefined,
+  testBotUsername?: string,
+): string {
+  if (!channel || channel.platform !== 'telegram') return '';
+  return normalizeBotUsername(channel.botUsername) || normalizeBotUsername(testBotUsername);
+}
+
+export function buildBindCommand(code: string): string {
+  const clean = code.replace(/\s+/g, '');
+  return clean ? `/bind ${clean}` : '';
+}
+
+export function buildTelegramDeepLink(botUsername: string, code: string): string {
+  const cleanBot = normalizeBotUsername(botUsername);
+  const cleanCode = code.replace(/\s+/g, '');
+  if (!cleanBot || !cleanCode) return '';
+  return `https://t.me/${cleanBot}?start=${encodeURIComponent(cleanCode)}`;
+}
+
+export function authCodeState(code: AuthCodeRow, nowSec = Math.floor(Date.now() / 1000)): AuthCodeState {
+  if (code.maxUses > 0 && code.usedCount >= code.maxUses) return 'exhausted';
+  if (code.expiresAt > 0 && code.expiresAt <= nowSec) return 'expired';
+  return 'active';
+}
+
+export function resolvePollerState(channel: ChannelRow): PollerState {
+  if (channel.pollerState) return channel.pollerState;
+  if (!channel.enabled) return 'disabled';
+  if (channel.pollingStatus) {
+    return channel.pollingStatus.sessionStatus === 'active' &&
+      channel.pollingStatus.breakerState === 'closed'
+      ? 'active'
+      : 'degraded';
+  }
+  return 'unknown';
+}
+
+export function isProxyConfigured(channel: ChannelRow): boolean {
+  if (channel.proxyConfigured !== undefined) return Boolean(channel.proxyConfigured);
+  const pt = (channel.proxyType ?? '').trim().toLowerCase();
+  return Boolean(pt && pt !== 'none' && channel.proxyHost?.trim() && (channel.proxyPort ?? 0) > 0);
+}
+
+export function formatProxySummary(channel: ChannelRow): string {
+  const pt = (channel.proxyType ?? '').trim().toLowerCase();
+  const host = (channel.proxyHost ?? '').trim();
+  const port = channel.proxyPort ?? 0;
+  if (!pt || pt === 'none' || !host) return '';
+  return port > 0 ? `${pt}://${host}:${port}` : `${pt}://${host}`;
+}
+
+export function parseTimestampSeconds(value: string | number | null | undefined): number | null {
+  if (value == null || value === '') return null;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value <= 0) return null;
+    return value > 1e12 ? Math.floor(value / 1000) : Math.floor(value);
+  }
+  const asNum = Number(value);
+  if (Number.isFinite(asNum) && asNum > 0) {
+    return asNum > 1e12 ? Math.floor(asNum / 1000) : Math.floor(asNum);
+  }
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return Math.floor(parsed / 1000);
+}
+
+export function renderTemplatePreview(
+  template: string,
+  sample?: {
+    keywords?: string;
+    sender?: string;
+    group?: string;
+    time?: string;
+    content?: string;
+  },
+): string {
+  const source = template.trim() || defaultTemplate();
+  const values: Record<string, string> = {
+    keywords: sample?.keywords || '故障, 超时',
+    sender: sample?.sender || '张三',
+    group: sample?.group || '产品群',
+    time: sample?.time || '2026-12-06 14:30:00',
+    content: sample?.content || '核心接口出现超时，请值班同学尽快排查处理。',
+  };
+  const substituted = source.replace(/\{\{\s*(keywords|sender|group|time|content)\s*\}\}/g, (_m, key: string) => {
+    return values[key] ?? '';
+  });
+  return substituted.replace(/<\/?(b|i|u|s|code|pre|strong|em)>/gi, '');
 }

@@ -31,7 +31,7 @@ function anchorAsDate(value: string): Date {
   return new Date(year, month - 1, day);
 }
 
-export function rangeFor(mode: AiRangeMode, value: string): AiRange {
+function rangeFor(mode: AiRangeMode, value: string): AiRange {
   const anchor: Date = anchorAsDate(value);
   if (mode === 'day') return { from: isoDate(anchor), to: isoDate(anchor) };
   if (mode === 'week') {

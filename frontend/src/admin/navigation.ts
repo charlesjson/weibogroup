@@ -34,7 +34,6 @@ export interface AdminNavigationItem {
   icon: AdminIconName;
   adminOnly?: boolean;
   lazy?: boolean;
-  needsGroups?: boolean;
 }
 
 export interface AdminNavigationGroup {
@@ -65,9 +64,9 @@ const GROUPS: AdminNavigationGroup[] = [
     id: 'collection',
     labelKey: 'admin.navGroups.collection',
     items: [
-      { id: 'accounts', labelKey: 'admin.tabs.accounts', icon: 'account', needsGroups: true },
+      { id: 'accounts', labelKey: 'admin.tabs.accounts', icon: 'account' },
       { id: 'jobs', labelKey: 'admin.tabs.jobs', icon: 'job' },
-      { id: 'trash', labelKey: 'admin.tabs.trash', icon: 'trash', needsGroups: true },
+      { id: 'trash', labelKey: 'admin.tabs.trash', icon: 'trash' },
     ],
   },
   {
@@ -75,15 +74,15 @@ const GROUPS: AdminNavigationGroup[] = [
     labelKey: 'admin.navGroups.data',
     items: [
       { id: 'users', labelKey: 'admin.tabs.users', icon: 'people' },
-      { id: 'stats', labelKey: 'admin.tabs.stats', icon: 'chart', needsGroups: true },
-      { id: 'export', labelKey: 'admin.tabs.export', icon: 'export', needsGroups: true },
+      { id: 'stats', labelKey: 'admin.tabs.stats', icon: 'chart' },
+      { id: 'export', labelKey: 'admin.tabs.export', icon: 'export' },
     ],
   },
   {
     id: 'automation',
     labelKey: 'admin.navGroups.automation',
     items: [
-      { id: 'aiSchedules', labelKey: 'admin.tabs.aiSchedules', icon: 'ai', needsGroups: true },
+      { id: 'aiSchedules', labelKey: 'admin.tabs.aiSchedules', icon: 'ai' },
       { id: 'aiJobs', labelKey: 'admin.tabs.aiJobs', icon: 'ai', lazy: true },
       { id: 'telegram', labelKey: 'admin.tabs.telegram', icon: 'notify' },
     ],

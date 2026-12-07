@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { ref, inject, computed, watch, onMounted, onUnmounted, type Ref } from 'vue';
+import { ref, inject, computed, defineAsyncComponent, watch, onMounted, onUnmounted, type Ref } from 'vue';
 import { useI18n, type Composer } from 'vue-i18n';
 import type { Account, Group, UserProfile } from '../types';
 import { listAccountGroups, listGroupMembers, listUserProfiles } from '../api/accounts';
 import { formatTime, fallbackAvatar } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
-import UserProfileModal from './UserProfileModal.vue';
 import { groupDirectoryKey } from '../composables/group-directory';
 import { createLatestTask } from '../utils/latest-task';
 import { localizedError } from '../utils/api';
+
+const UserProfileModal: typeof import('./UserProfileModal.vue').default = defineAsyncComponent(
+  () => import('./UserProfileModal.vue'),
+);
 
 const props = defineProps<{ accounts: Account[] }>();
 
@@ -117,12 +120,24 @@ function genderLabel(g: string | undefined): string {
   return '-';
 }
 
+const numberFormatters = new Map<string, Intl.NumberFormat>();
+
+function getUserNumberFormatter(loc: string, compact: boolean): Intl.NumberFormat {
+  const key: string = `${loc}:${compact ? 'compact' : 'standard'}`;
+  let formatter: Intl.NumberFormat | undefined = numberFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(loc, {
+      notation: compact ? 'compact' : 'standard',
+      maximumFractionDigits: 1,
+    });
+    numberFormatters.set(key, formatter);
+  }
+  return formatter;
+}
+
 function fmt(n: number | undefined): string {
   if (n == null) return '-';
-  return new Intl.NumberFormat(locale.value, {
-    notation: n >= 10000 ? 'compact' : 'standard',
-    maximumFractionDigits: 1,
-  }).format(n);
+  return getUserNumberFormatter(locale.value, n >= 10000).format(n);
 }
 
 type ColumnKey =

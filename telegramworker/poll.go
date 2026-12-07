@@ -19,8 +19,21 @@ import (
 type tgUser struct {
 	ID       int64
 	Username string
+	First    string `json:"first_name"`
+	Last     string `json:"last_name"`
 	Language string `json:"language_code"`
 }
+
+func (u tgUser) displayLabel() string {
+	if u.Username != "" {
+		return "@" + strings.TrimPrefix(u.Username, "@")
+	}
+	if n := strings.TrimSpace(u.First + " " + u.Last); n != "" {
+		return n
+	}
+	return id(u.ID)
+}
+
 type tgChat struct {
 	ID                    int64
 	Type, Username, Title string
@@ -28,14 +41,11 @@ type tgChat struct {
 	Last                  string `json:"last_name"`
 }
 type message struct {
-	ID       int64 `json:"message_id"`
-	Chat     tgChat
-	From     tgUser
-	Text     string
-	Entities []struct {
-		Type   string
-		Offset int
-	}
+	ID      int64 `json:"message_id"`
+	Chat    tgChat
+	From    tgUser
+	Text    string
+	ReplyTo *message `json:"reply_to_message"`
 }
 type update struct {
 	ID       int64 `json:"update_id"`
@@ -47,6 +57,20 @@ type update struct {
 		Message  *message
 	} `json:"callback_query"`
 }
+
+func (u update) chatKey() int64 {
+	if u.Callback != nil && u.Callback.Message != nil {
+		return u.Callback.Message.Chat.ID
+	}
+	if u.Post != nil {
+		return u.Post.Chat.ID
+	}
+	if u.Message != nil {
+		return u.Message.Chat.ID
+	}
+	return 0
+}
+
 type registration struct {
 	Locale     string `json:"locale"`
 	Registered bool   `json:"registered"`
@@ -54,15 +78,17 @@ type registration struct {
 	Failures   int    `json:"-"`
 }
 type poller struct {
-	client    *client
-	cancel    context.CancelFunc
-	done      chan struct{}
-	mu        sync.Mutex
-	state     string
-	failures  int
-	retryAt   int64
-	lastError string
-	commands  []registration
+	client      *client
+	cancel      context.CancelFunc
+	done        chan struct{}
+	mu          sync.Mutex
+	state       string
+	failures    int
+	retryAt     int64
+	lastError   string
+	botUsername string
+	botID       int64
+	commands    []registration
 }
 
 func pause(ctx context.Context, d time.Duration) bool {
@@ -96,6 +122,7 @@ func (w *worker) pollers(ctx context.Context) {
 					tokens[b.Token] = true
 				}
 			}
+			w.pruneTelegramClients(desired)
 			for id, p := range running {
 				if desired[id] != p.client.bot {
 					p.cancel()
@@ -113,20 +140,42 @@ func (w *worker) pollers(ctx context.Context) {
 				w.heartbeat(ctx, running[id])
 			}
 		} else if ctx.Err() == nil {
-			slog.Warn("Telegram poller configuration unavailable")
+			slog.Warn("Telegram poller configuration unavailable", "error", err)
 		}
 		pause(ctx, 10*time.Second)
 	}
 }
-func (w *worker) heartbeat(ctx context.Context, p *poller) {
+
+func (p *poller) heartbeatCounters() params {
 	p.mu.Lock()
-	state := p.state
+	defer p.mu.Unlock()
 	var last any
 	if p.lastError != "" {
 		last = p.lastError
 	}
-	data, _ := json.Marshal(params{"state": state, "consecutiveFailures": p.failures, "nextRetryAt": p.retryAt, "lastError": last, "commands": p.commands})
-	p.mu.Unlock()
+	var botUser any
+	if p.botUsername != "" {
+		botUser = p.botUsername
+	}
+	cmds := append([]registration(nil), p.commands...)
+	return params{
+		"state":               p.state,
+		"consecutiveFailures": p.failures,
+		"nextRetryAt":         p.retryAt,
+		"lastError":           last,
+		"botUsername":         botUser,
+		"botId":               p.botID,
+		"commands":            cmds,
+	}
+}
+
+func (w *worker) heartbeat(ctx context.Context, p *poller) {
+	if w.db == nil {
+		return
+	}
+	counters := p.heartbeatCounters()
+	state, _ := counters["state"].(string)
+	data, _ := json.Marshal(counters)
 	status, breaker := "unknown", "closed"
 	if state == "active" {
 		status = "active"
@@ -161,9 +210,19 @@ func (w *worker) heartbeat(ctx context.Context, p *poller) {
 		}),
 	}).Create(&hb).Error
 	if err != nil && ctx.Err() == nil {
-		slog.Warn("Telegram heartbeat write failed", "bot", p.client.ID)
+		slog.Warn("Telegram heartbeat write failed", "bot", p.client.ID, "error", err)
 	}
 }
+
+func redactSecrets(msg string, secrets ...string) string {
+	for _, secret := range secrets {
+		if secret != "" {
+			msg = strings.ReplaceAll(msg, secret, "[redacted]")
+		}
+	}
+	return msg
+}
+
 func (w *worker) poll(ctx context.Context, p *poller) {
 	defer close(p.done)
 	defer p.client.http.CloseIdleConnections()
@@ -173,13 +232,23 @@ func (w *worker) poll(ctx context.Context, p *poller) {
 		go func() { defer wg.Done(); p.register(ctx, i) }()
 	}
 	defer wg.Wait()
+
+	sem := make(chan struct{}, 6)
+	lastDone := map[int64]chan struct{}{}
+	var cmdWg sync.WaitGroup
+	defer cmdWg.Wait()
+
 	for ctx.Err() == nil {
 		var me tgUser
 		probe, cancel := context.WithTimeout(ctx, 15*time.Second)
 		err := p.client.call(probe, "getMe", params{}, &me)
 		cancel()
 		if err == nil {
-			err = p.client.call(ctx, "deleteWebhook", params{"drop_pending_updates": true}, nil)
+			p.mu.Lock()
+			p.botUsername = strings.TrimPrefix(strings.TrimSpace(me.Username), "@")
+			p.botID = me.ID
+			p.mu.Unlock()
+			err = p.client.call(ctx, "deleteWebhook", params{"drop_pending_updates": false}, nil)
 		}
 		start := time.Now()
 		if err == nil {
@@ -188,6 +257,7 @@ func (w *worker) poll(ctx context.Context, p *poller) {
 			p.lastError = ""
 			p.retryAt = 0
 			p.mu.Unlock()
+			w.heartbeat(ctx, p)
 			var offset int64
 			for ctx.Err() == nil {
 				var updates []update
@@ -201,23 +271,62 @@ func (w *worker) poll(ctx context.Context, p *poller) {
 					p.mu.Unlock()
 				}
 				for _, u := range updates {
-					if err = w.command(ctx, p.client, me.Username, u); err != nil && ctx.Err() == nil {
-						slog.Warn("Telegram command failed", "bot", p.client.ID, "update", u.ID)
-					}
 					offset = max(offset, u.ID+1)
+					chatKey := u.chatKey()
+					prev := lastDone[chatKey]
+					done := make(chan struct{})
+					lastDone[chatKey] = done
+					if len(lastDone) > 256 {
+						for k, ch := range lastDone {
+							if k == chatKey {
+								continue
+							}
+							select {
+							case <-ch:
+								delete(lastDone, k)
+							default:
+							}
+						}
+					}
+					cmdWg.Add(1)
+					go func(u update, prev, done chan struct{}, botUser string) {
+						defer cmdWg.Done()
+						defer close(done)
+						if prev != nil {
+							select {
+							case <-prev:
+							case <-ctx.Done():
+								return
+							}
+						}
+						select {
+						case sem <- struct{}{}:
+							defer func() { <-sem }()
+						case <-ctx.Done():
+							return
+						}
+						if cmdErr := w.command(ctx, p.client, botUser, u); cmdErr != nil && ctx.Err() == nil {
+							slog.Warn("Telegram command failed", "bot", p.client.ID, "update", u.ID, "error", cmdErr)
+						}
+					}(u, prev, done, me.Username)
 				}
 			}
 		}
 		if ctx.Err() != nil {
 			return
 		}
+		errText := "Telegram poll failed"
+		if err != nil {
+			errText = truncate(redactSecrets(err.Error(), p.client.Token, p.client.Password), 240)
+		}
 		p.mu.Lock()
 		p.failures++
 		delay := min(5<<min(p.failures-1, 6), 300)
 		p.state = "degraded"
 		p.retryAt = time.Now().Add(time.Duration(delay) * time.Second).UnixMilli()
-		p.lastError = "Telegram poll failed"
+		p.lastError = errText
 		p.mu.Unlock()
+		slog.Warn("Telegram poll failed", "bot", p.client.ID, "retrySec", delay, "error", errText)
 		w.heartbeat(ctx, p)
 		pause(ctx, time.Duration(delay)*time.Second)
 	}
@@ -228,19 +337,16 @@ func (p *poller) register(ctx context.Context, index int) {
 	if locale == "default" {
 		locale = p.client.Locale
 	}
+	commands := make([]params, 0, len(menu))
+	for _, entry := range menu {
+		description := localizeText(locale, entry.Key)
+		commands = append(commands, params{"command": entry.Command, "description": description})
+	}
+	args := params{"commands": commands}
+	if reg.Locale != "default" {
+		args["language_code"] = reg.Locale
+	}
 	for ctx.Err() == nil {
-		var commands []params
-		for _, entry := range menu {
-			description := entry.ZH
-			if strings.HasPrefix(locale, "en") {
-				description = entry.EN
-			}
-			commands = append(commands, params{"command": entry.Command, "description": description})
-		}
-		args := params{"commands": commands}
-		if reg.Locale != "default" {
-			args["language_code"] = reg.Locale
-		}
 		call, cancel := context.WithTimeout(ctx, 10*time.Second)
 		err := p.client.call(call, "setMyCommands", args, nil)
 		cancel()

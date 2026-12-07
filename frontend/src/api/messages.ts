@@ -52,12 +52,18 @@ export async function listMessages<T extends Message = Message>(
   return { messages: data.messages ?? [], nextCursor: data.nextCursor ?? null, search: data.search ?? null };
 }
 
-export async function messageContext(params: URLSearchParams): Promise<Message[]> {
-  return (await fetchJson<{ messages: Message[] }>(`/api/ui/messages/context?${params}`)).messages ?? [];
+export async function messageContext(
+  params: URLSearchParams,
+  options?: ApiRequestInit,
+): Promise<Message[]> {
+  return (await fetchJson<{ messages: Message[] }>(`/api/ui/messages/context?${params}`, options)).messages ?? [];
 }
 
-export async function messageWindow(params: URLSearchParams): Promise<Message[]> {
-  return (await fetchJson<{ messages: Message[] }>(`/api/ui/messages/window?${params}`)).messages ?? [];
+export async function messageWindow(
+  params: URLSearchParams,
+  options?: ApiRequestInit,
+): Promise<Message[]> {
+  return (await fetchJson<{ messages: Message[] }>(`/api/ui/messages/window?${params}`, options)).messages ?? [];
 }
 
 export async function messagesByKeys(

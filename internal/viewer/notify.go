@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -221,6 +221,80 @@ func (s *Server) notifyTargets(r *request) (any, error) {
 var errNotifyChannel = errors.New("notification channel missing")
 var errNotifyTarget = errors.New("推送目标不属于指定的平台和渠道")
 var errNotifySource = errors.New("来源微博账户不属于当前用户")
+var quietHourPattern = regexp.MustCompile(`^(?:[01][0-9]|2[0-3]):[0-5][0-9]$`)
+
+type notifyValidationError struct {
+	message string
+}
+
+func (e notifyValidationError) Error() string { return e.message }
+
+func validateAdminRuleRegex(keywords []string) string {
+	for _, keyword := range keywords {
+		if len(utf16.Encode([]rune(keyword))) > 200 {
+			return "正则规则不能超过 200 个字符"
+		}
+		if _, err := regexp.Compile(keyword); err != nil {
+			return fmt.Sprintf("正则表达式无效（%s）：%v", keyword, err)
+		}
+	}
+	return ""
+}
+
+func validatePushStrategyQuietHours(raw any) string {
+	if raw == nil {
+		return ""
+	}
+	p := obj(raw)
+	if p == nil {
+		return ""
+	}
+	rawFrom, hasFrom := p["silentFrom"]
+	rawTo, hasTo := p["silentTo"]
+	if hasFrom && rawFrom != nil {
+		if _, ok := rawFrom.(string); !ok {
+			return "免打扰开始时间（silentFrom）格式无效，请使用 HH:MM（00:00-23:59）"
+		}
+	}
+	if hasTo && rawTo != nil {
+		if _, ok := rawTo.(string); !ok {
+			return "免打扰结束时间（silentTo）格式无效，请使用 HH:MM（00:00-23:59）"
+		}
+	}
+	from := strings.TrimSpace(txt(rawFrom))
+	to := strings.TrimSpace(txt(rawTo))
+	if (from == "") != (to == "") {
+		return "免打扰开始时间（silentFrom）和结束时间（silentTo）必须同时填写或同时留空"
+	}
+	if from != "" && !quietHourPattern.MatchString(from) {
+		return "免打扰开始时间（silentFrom）格式无效，请使用 HH:MM（00:00-23:59）"
+	}
+	if to != "" && !quietHourPattern.MatchString(to) {
+		return "免打扰结束时间（silentTo）格式无效，请使用 HH:MM（00:00-23:59）"
+	}
+	return ""
+}
+
+func validateAdminRuleDraft(draft object) string {
+	if txt(draft["matchType"]) == "regex" {
+		if msg := validateAdminRuleRegex(splitNotifyList(draft["keywords"])); msg != "" {
+			return msg
+		}
+	}
+	if msg := validatePushStrategyQuietHours(draft["pushStrategy"]); msg != "" {
+		return msg
+	}
+	if destinations, ok := draft["destinations"].([]any); ok {
+		for _, entry := range destinations {
+			if d := obj(entry); d != nil {
+				if msg := validatePushStrategyQuietHours(d["pushStrategy"]); msg != "" {
+					return msg
+				}
+			}
+		}
+	}
+	return ""
+}
 
 func targetSource(body object) string {
 	if value, ok := body["source"]; ok {
@@ -395,30 +469,34 @@ func (s *Server) notifyRules(r *request) (any, error) {
 		return object{"rules": camelObjects(rows)}, err
 	}
 	if strings.HasSuffix(r.URL.Path, "/batch") {
-		ids, _ := r.body["ids"].([]any)
-		for _, id := range ids {
-			copy := *r
-			req := r.Request.Clone(ctx)
-			copy.Request = req
-			copy.SetPathValue("id", fmt.Sprint(id))
+		rawIDs, _ := r.body["ids"].([]any)
+		seen := make(map[int]struct{}, len(rawIDs))
+		ruleIDs := make([]int, 0, len(rawIDs))
+		for _, raw := range rawIDs {
+			if n, ok := number(raw); ok && n > 0 && n == float64(int(n)) {
+				id := int(n)
+				if _, dup := seen[id]; !dup {
+					seen[id] = struct{}{}
+					ruleIDs = append(ruleIDs, id)
+				}
+			}
+		}
+		if len(ruleIDs) > 0 {
 			switch r.body["action"] {
 			case "delete":
-				copy.Method = "DELETE"
+				if err := db.Where("owner_user_id = ? AND id IN ?", r.owner, ruleIDs).Delete(&models.MonitorRule{}).Error; err != nil {
+					return nil, err
+				}
 			case "enable":
-				copy.Method = "PATCH"
-				copy.body = object{"enabled": true}
+				if err := db.Model(&models.MonitorRule{}).
+					Where("owner_user_id = ? AND id IN ?", r.owner, ruleIDs).
+					Updates(map[string]any{"enabled": 1, "updated_at": time.Now().Unix()}).Error; err != nil {
+					return nil, err
+				}
 			case "disable":
-				copy.Method = "PATCH"
-				copy.body = object{"enabled": false}
-			default:
-				continue
-			}
-			u := *r.URL
-			u.Path = "/api/admin/rules/" + fmt.Sprint(id)
-			copy.URL = &u
-			if _, err := s.notifyRules(&copy); err != nil {
-				var ae apiError
-				if !errors.As(err, &ae) || ae.status != 404 {
+				if err := db.Model(&models.MonitorRule{}).
+					Where("owner_user_id = ? AND id IN ?", r.owner, ruleIDs).
+					Updates(map[string]any{"enabled": 0, "updated_at": time.Now().Unix()}).Error; err != nil {
 					return nil, err
 				}
 			}
@@ -437,6 +515,9 @@ func (s *Server) notifyRules(r *request) (any, error) {
 	}
 	patch := r.Method == "PATCH"
 	draft, message := normalizeRule(r.body, patch)
+	if message == "" {
+		message = validateAdminRuleDraft(draft)
+	}
 	if message != "" {
 		return notifyFailure(r, 400, message)
 	}
@@ -446,6 +527,10 @@ func (s *Server) notifyRules(r *request) (any, error) {
 		id, err = writeNotifyRule(ctx, tx, r.owner, id, draft)
 		return err
 	})
+	var valErr notifyValidationError
+	if errors.As(err, &valErr) {
+		return notifyFailure(r, 400, valErr.Error())
+	}
 	if errors.Is(err, errNotifyTarget) || errors.Is(err, errNotifySource) {
 		return notifyFailure(r, 400, err.Error())
 	}
@@ -465,7 +550,7 @@ func writeNotifyRule(ctx context.Context, tx *gorm.DB, owner string, id int, dra
 	if patch {
 		var current models.MonitorRule
 		err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("platform, keywords, source_sender_uids, source_sender_names").
+			Select("platform, match_type, keywords, source_sender_uids, source_sender_names").
 			Where("id = ? AND owner_user_id = ?", id, owner).
 			Take(&current).Error
 		if err != nil {
@@ -492,6 +577,24 @@ func writeNotifyRule(ctx context.Context, tx *gorm.DB, owner string, id int, dra
 			}
 			if n == 0 {
 				return 0, errors.New("关键词与发送者过滤不能同时为空")
+			}
+		}
+		isAPIOrigin := len(origin) == 1 && origin[0] == "api"
+		if !isAPIOrigin && (draft["matchType"] != nil || draft["keywords"] != nil) {
+			effectiveMatchType := current.MatchType
+			if mt := txt(draft["matchType"]); mt != "" {
+				effectiveMatchType = mt
+			}
+			if effectiveMatchType == "regex" {
+				var effectiveKeywords any
+				if v, ok := draft["keywords"]; ok {
+					effectiveKeywords = v
+				} else if current.Keywords != "" {
+					_ = json.Unmarshal([]byte(current.Keywords), &effectiveKeywords)
+				}
+				if msg := validateAdminRuleRegex(splitNotifyList(effectiveKeywords)); msg != "" {
+					return 0, notifyValidationError{message: msg}
+				}
 			}
 		}
 	}
@@ -530,33 +633,14 @@ func writeNotifyRule(ctx context.Context, tx *gorm.DB, owner string, id int, dra
 		if len(destinations) == 0 {
 			return 0, errors.New("at least one notification destination is required")
 		}
-		by := map[int]int{}
-		dedup := []object{}
+		by := make(map[int]int, len(destinations))
+		dedup := make([]object, 0, len(destinations))
 		for _, d := range destinations {
 			n, ok := number(d["targetId"])
 			if !ok || n <= 0 || n != float64(int(n)) {
 				return 0, errors.New("targetId must be a positive integer")
 			}
 			target := int(n)
-			channel := draft["channelConfigId"]
-			if channel == nil {
-				channel = draft["channelId"]
-			}
-			if patch {
-				channel = nil
-			}
-			tq := tx.WithContext(ctx).Model(&models.PushTarget{}).
-				Where("id = ? AND owner_user_id = ? AND platform = ?", target, owner, platform)
-			if channel != nil {
-				tq = tq.Where("channel_config_id = ?", channel)
-			}
-			var cnt int64
-			if err := tq.Count(&cnt).Error; err != nil {
-				return 0, err
-			}
-			if cnt == 0 {
-				return 0, errNotifyTarget
-			}
 			if i, ok := by[target]; ok {
 				dedup[i] = d
 			} else {
@@ -565,35 +649,33 @@ func writeNotifyRule(ctx context.Context, tx *gorm.DB, owner string, id int, dra
 				ids = append(ids, target)
 			}
 		}
+		channel := draft["channelConfigId"]
+		if channel == nil {
+			channel = draft["channelId"]
+		}
+		if patch {
+			channel = nil
+		}
+		tq := tx.WithContext(ctx).Model(&models.PushTarget{}).
+			Where("id IN ? AND owner_user_id = ? AND platform = ?", ids, owner, platform)
+		if channel != nil {
+			tq = tq.Where("channel_config_id = ?", channel)
+		}
+		var cnt int64
+		if err := tq.Count(&cnt).Error; err != nil {
+			return 0, err
+		}
+		if cnt != int64(len(ids)) {
+			return 0, errNotifyTarget
+		}
 		destinations = dedup
 	}
 	now := time.Now().Unix()
-	columns := []string{"name", "keywords", "match_type", "source_accounts", "source_groups", "source_sender_uids", "source_sender_names", "ingest_sources", "enabled"}
-	keys := []string{"name", "keywords", "matchType", "sourceAccounts", "sourceGroups", "sourceSenderUids", "sourceSenderNames", "ingestSources", "enabled"}
-	fieldsMap := map[string]any{
-		"updated_at": now,
-	}
-	for i, k := range keys {
-		if value, ok := draft[k]; ok {
-			if k == "enabled" {
-				value = enabledInt(value)
-			}
-			if strings.Contains(columns[i], "source_") || k == "keywords" || k == "ingestSources" {
-				fieldsMap[columns[i]] = string(jsonBytes(value))
-			} else {
-				fieldsMap[columns[i]] = value
-			}
-		}
-	}
 	if !patch {
 		createdBy := "admin"
 		if len(origin) == 1 && origin[0] == "api" {
 			createdBy = "api"
 		}
-		fieldsMap["owner_user_id"] = owner
-		fieldsMap["platform"] = platform
-		fieldsMap["created_by"] = createdBy
-		fieldsMap["created_at"] = now
 		// Build struct for clean RETURNING id on Create, applying non-default fields via Select.
 		var rule models.MonitorRule
 		rule.OwnerUserID = owner
@@ -643,6 +725,23 @@ func writeNotifyRule(ctx context.Context, tx *gorm.DB, owner string, id int, dra
 		}
 		id = rule.ID
 	} else {
+		columns := []string{"name", "keywords", "match_type", "source_accounts", "source_groups", "source_sender_uids", "source_sender_names", "ingest_sources", "enabled"}
+		keys := []string{"name", "keywords", "matchType", "sourceAccounts", "sourceGroups", "sourceSenderUids", "sourceSenderNames", "ingestSources", "enabled"}
+		fieldsMap := map[string]any{
+			"updated_at": now,
+		}
+		for i, k := range keys {
+			if value, ok := draft[k]; ok {
+				if k == "enabled" {
+					value = enabledInt(value)
+				}
+				if strings.Contains(columns[i], "source_") || k == "keywords" || k == "ingestSources" {
+					fieldsMap[columns[i]] = string(jsonBytes(value))
+				} else {
+					fieldsMap[columns[i]] = value
+				}
+			}
+		}
 		if err := tx.WithContext(ctx).Model(&models.MonitorRule{}).
 			Where("owner_user_id = ? AND platform = ? AND id = ?", owner, platform, id).
 			Updates(fieldsMap).Error; err != nil {
@@ -650,12 +749,14 @@ func writeNotifyRule(ctx context.Context, tx *gorm.DB, owner string, id int, dra
 		}
 	}
 	if replace {
-		delQ := tx.WithContext(ctx).Where("rule_id = ?", id)
-		if len(ids) > 0 {
-			delQ = delQ.Where("target_id NOT IN ?", ids)
-		}
-		if err := delQ.Delete(&models.MonitorRuleDestination{}).Error; err != nil {
-			return 0, err
+		if patch {
+			delQ := tx.WithContext(ctx).Where("rule_id = ?", id)
+			if len(ids) > 0 {
+				delQ = delQ.Where("target_id NOT IN ?", ids)
+			}
+			if err := delQ.Delete(&models.MonitorRuleDestination{}).Error; err != nil {
+				return 0, err
+			}
 		}
 		for _, d := range destinations {
 			template, hasTemplate := d["template"]
@@ -721,26 +822,25 @@ func writeNotifyRule(ctx context.Context, tx *gorm.DB, owner string, id int, dra
 func telegramTargetMetadata(parent context.Context, bot object, chat string) object {
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	defer transport.CloseIdleConnections()
-	if host := txt(bot["proxy_host"]); host != "" && txt(bot["proxy_type"]) != "none" {
-		scheme := defaultText(bot["proxy_type"], "http")
-		proxy, e := url.Parse(scheme + "://" + host + ":" + fmt.Sprint(bot["proxy_port"]))
-		if e != nil {
-			return nil
-		}
-		if user := txt(bot["proxy_username"]); user != "" {
-			proxy.User = url.UserPassword(user, txt(bot["proxy_password"]))
-		}
-		transport.Proxy = http.ProxyURL(proxy)
+	proxyPort, _ := notifyIntVal(bot["proxy_port"])
+	client, err := newNotifyProxyHTTPClient(
+		txt(bot["proxy_type"]),
+		txt(bot["proxy_host"]),
+		int(proxyPort),
+		txt(bot["proxy_username"]),
+		txt(bot["proxy_password"]),
+	)
+	if err != nil {
+		return nil
 	}
-	endpoint := strings.TrimRight(defaultText(bot["api_root"], "https://api.telegram.org"), "/") + "/bot" + txt(bot["bot_token"]) + "/getChat"
+	defer client.CloseIdleConnections()
+	endpoint := strings.TrimRight(defaultText(bot["api_root"], defaultTelegramAPIRoot), "/") + "/bot" + txt(bot["bot_token"]) + "/getChat"
 	req, e := http.NewRequestWithContext(ctx, "POST", endpoint, strings.NewReader(string(jsonBytes(object{"chat_id": chat}))))
 	if e != nil {
 		return nil
 	}
 	req.Header.Set("Content-Type", "application/json")
-	res, e := (&http.Client{Transport: transport, Timeout: 10 * time.Second}).Do(req)
+	res, e := client.Do(req)
 	if e != nil {
 		return nil
 	}
