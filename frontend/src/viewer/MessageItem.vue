@@ -27,8 +27,9 @@ const props = withDefaults(
     highlighted: boolean;
     grouped?: boolean;
     isSelf?: boolean;
+    isSpecialFollow?: boolean;
   }>(),
-  { grouped: false, isSelf: false },
+  { grouped: false, isSelf: false, isSpecialFollow: false },
 );
 
 const emit = defineEmits<{
@@ -237,6 +238,13 @@ onBeforeUnmount(clearLongPress);
           <template v-else>{{ $t('common.unknownSender') }}</template>
         </span>
         <span v-if="isSelf" class="self-pill">{{ $t('viewer.selfBadge') }}</span>
+        <span
+          v-if="isSpecialFollow"
+          class="special-follow-pill"
+          :title="$t('viewer.specialFollowBadge')"
+          :aria-label="$t('viewer.specialFollowBadge')"
+          >★</span
+        >
         <span class="message-time">{{ formatTime(message.messageTime) }}</span>
         <span v-if="message.groupName" class="muted">{{ message.groupName }}</span>
         <button
@@ -511,6 +519,20 @@ onBeforeUnmount(clearLongPress);
   align-items: flex-start;
   justify-content: flex-end;
   padding-top: 4px;
+}
+
+.special-follow-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  height: 16px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.16);
+  color: #d97706;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .grouped-time {

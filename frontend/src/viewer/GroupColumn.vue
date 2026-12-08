@@ -21,6 +21,7 @@ const props = withDefaults(
     blockedDmUids?: ReadonlySet<string>;
     publicDmBlocked?: boolean | null;
     publicDmBusy?: boolean;
+    specialFollowUnreadByGroup?: ReadonlyMap<string, number>;
   }>(),
   {
     dmContacts: () => [],
@@ -35,6 +36,7 @@ const props = withDefaults(
     blockedDmUids: () => new Set<string>(),
     publicDmBlocked: null,
     publicDmBusy: false,
+    specialFollowUnreadByGroup: () => new Map<string, number>(),
   },
 );
 
@@ -306,6 +308,13 @@ function onDragEnd(): void {
                     >🔕</span
                   >
                 </span>
+                <span
+                  v-if="specialFollowUnreadByGroup.get(group.groupId)"
+                  class="special-follow-count"
+                  :title="$t('viewer.specialFollowGroupUnread', { count: specialFollowUnreadByGroup.get(group.groupId) })"
+                  :aria-label="$t('viewer.specialFollowGroupUnread', { count: specialFollowUnreadByGroup.get(group.groupId) })"
+                  >★ {{ specialFollowUnreadByGroup.get(group.groupId) }}</span
+                >
                 <span
                   v-if="group.unreadCount"
                   class="unread-count"
@@ -745,6 +754,21 @@ function onDragEnd(): void {
   color: var(--color-accent-ink);
   font-size: 11px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.special-follow-count {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.16);
+  color: #d97706;
+  font-size: 11px;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 

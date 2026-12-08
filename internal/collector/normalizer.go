@@ -362,11 +362,7 @@ func ClassifyMessage(senderUID, senderName string, msgType, subType *int, conten
 		return true, "system_notice"
 	}
 
-	isFraudSafety := strings.Contains(template, "谨防诈骗") ||
-		strings.Contains(contentTemplate, "谨防诈骗") ||
-		strings.Contains(content, "谨防诈骗") ||
-		(subType != nil && *subType == 104 && template != "")
-	if fansBot && isFraudSafety {
+	if fansBot && (template != "" || contentTemplate != "" || strings.Contains(content, "谨防诈骗") || (subType != nil && *subType == 104)) {
 		return true, "system_notice"
 	}
 	return false, "user_message"

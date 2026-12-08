@@ -30,6 +30,12 @@ defineProps<{ name: AdminIconName | 'cloud' }>();
     <template v-else-if="name === 'trash'">
       <path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5" />
     </template>
+    <template v-else-if="name === 'filter'">
+      <path d="M4 5h16l-6 7v6l-4 2v-8L4 5Z" />
+    </template>
+    <template v-else-if="name === 'star'">
+      <path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1-4.4-4.3 6.1-.9L12 3Z" />
+    </template>
     <template v-else-if="name === 'chart'"><path d="M4 20V10m6 10V4m6 16v-7m4 7H2" /></template>
     <template v-else-if="name === 'export'"><path d="M12 3v12m-4-4 4 4 4-4M5 18v2h14v-2" /></template>
     <template v-else-if="name === 'ai'">

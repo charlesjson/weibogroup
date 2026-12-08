@@ -87,6 +87,12 @@ const AccountSecurity: typeof import('./AccountSecurity.vue').default = defineAs
 const TrashManager: typeof import('./TrashManager.vue').default = defineAsyncComponent(
   () => import('./TrashManager.vue'),
 );
+const MessageFilterManager: typeof import('./MessageFilterManager.vue').default = defineAsyncComponent(
+  () => import('./MessageFilterManager.vue'),
+);
+const SpecialFollowManager: typeof import('./SpecialFollowManager.vue').default = defineAsyncComponent(
+  () => import('./SpecialFollowManager.vue'),
+);
 
 const props = defineProps<{ currentUser: AuthUser }>();
 
@@ -803,6 +809,14 @@ watch(activeTab, (tab) => {
 
         <div v-else-if="activeTab === 'trash'" class="users-panel">
           <TrashManager :accounts="accounts" :groups-by-account="groupsByAccount" />
+        </div>
+
+        <div v-else-if="activeTab === 'messageFilters'" class="users-panel">
+          <MessageFilterManager />
+        </div>
+
+        <div v-else-if="activeTab === 'specialFollows'" class="users-panel">
+          <SpecialFollowManager />
         </div>
 
         <div v-else-if="activeTab === 'telegram'" class="users-panel">

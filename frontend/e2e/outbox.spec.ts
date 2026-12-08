@@ -22,8 +22,13 @@ test('shows a send before the response, preserves a new draft and reconciles by 
     await accepted;
     await route.fulfill({ json: { ok: true, event: { newestMessageId: '9999' } } });
   });
-  await page.route('**/api/ui/messages/context?*', (route) =>
-    route.fulfill({ json: { messages: stored ? [record] : [] } }),
+  await page.route('**/api/ui/messages/batch', (route) =>
+    route.fulfill({
+      json: {
+        messages: stored ? [record] : [],
+        missing: stored ? [] : [{ accountId: 'acc-1', groupId: 'group-1', messageId: '9999' }],
+      },
+    }),
   );
   await page.route('**/api/ui/messages/window?*', async (route) => {
     if (stored) await route.fulfill({ json: { messages: [record] } });

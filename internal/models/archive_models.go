@@ -278,3 +278,26 @@ type WeiboEmojiAsset struct {
 }
 
 func (WeiboEmojiAsset) TableName() string { return "weibo_emoji_assets" }
+
+// MessageFilterSetting stores per-owner admin system/noise message filter preferences and custom rules.
+type MessageFilterSetting struct {
+	OwnerUserID   string `gorm:"column:owner_user_id;primaryKey;type:text"`
+	HideAllSystem bool   `gorm:"column:hide_all_system;not null;default:false"`
+	HideFansGroup bool   `gorm:"column:hide_fans_group;not null;default:false"`
+	RulesJSON     string `gorm:"column:rules_json;type:text;not null;default:'[]'"`
+	UpdatedAt     int64  `gorm:"column:updated_at;not null;default:0"`
+}
+
+func (MessageFilterSetting) TableName() string { return "message_filter_settings" }
+
+// SpecialFollow stores per-owner specially followed Weibo UIDs for unread highlights and quick-jump in Viewer.
+type SpecialFollow struct {
+	OwnerUserID string `gorm:"column:owner_user_id;primaryKey;type:text"`
+	UID         string `gorm:"column:uid;primaryKey;type:text"`
+	Alias       string `gorm:"column:alias;type:text;not null;default:''"`
+	Enabled     bool   `gorm:"column:enabled;not null;default:true"`
+	CreatedAt   int64  `gorm:"column:created_at;not null;default:0"`
+	UpdatedAt   int64  `gorm:"column:updated_at;not null;default:0"`
+}
+
+func (SpecialFollow) TableName() string { return "special_follows" }

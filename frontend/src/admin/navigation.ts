@@ -4,6 +4,8 @@ export type AdminIconName =
   | 'account'
   | 'job'
   | 'trash'
+  | 'filter'
+  | 'star'
   | 'people'
   | 'chart'
   | 'export'
@@ -24,6 +26,8 @@ export type TabId =
   | 'aiSchedules'
   | 'aiJobs'
   | 'trash'
+  | 'messageFilters'
+  | 'specialFollows'
   | 'telegram'
   | 'apiTokens'
   | 'llmSettings';
@@ -54,6 +58,8 @@ export const TAB_PATHS: Record<TabId, string> = {
   aiSchedules: '/admin/ai-schedules',
   aiJobs: '/admin/ai-jobs',
   trash: '/admin/trash',
+  messageFilters: '/admin/message-filters',
+  specialFollows: '/admin/special-follows',
   telegram: '/admin/telegram',
   apiTokens: '/admin/api-tokens',
   llmSettings: '/admin/llm-settings',
@@ -67,6 +73,8 @@ const GROUPS: AdminNavigationGroup[] = [
       { id: 'accounts', labelKey: 'admin.tabs.accounts', icon: 'account' },
       { id: 'jobs', labelKey: 'admin.tabs.jobs', icon: 'job' },
       { id: 'trash', labelKey: 'admin.tabs.trash', icon: 'trash' },
+      { id: 'messageFilters', labelKey: 'admin.tabs.messageFilters', icon: 'filter', lazy: true },
+      { id: 'specialFollows', labelKey: 'admin.tabs.specialFollows', icon: 'star', lazy: true },
     ],
   },
   {

@@ -3,7 +3,8 @@ import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import MessageItem from './MessageItem.vue';
 import SystemMessage from './SystemMessage.vue';
-import { formatDay, localDayKey } from '../utils/format';
+import { formatDay, formatTime, localDayKey } from '../utils/format';
+import type { SpecialFollowUnreadMessage } from '../api/special-follows';
 import type { Message } from '../types';
 
 const props = defineProps<{
@@ -17,11 +18,16 @@ const props = defineProps<{
   firstUnreadId?: string | null;
   summaryBusy?: boolean;
   selfUid?: string | null;
+  specialFollowUnread?: SpecialFollowUnreadMessage[];
+  specialFollowUnreadTotal?: number;
+  specialFollowVisitedIds?: ReadonlySet<string>;
+  specialFollowUids?: ReadonlySet<string>;
 }>();
 
 const emit = defineEmits<{
   (e: 'read-visible', last: Message, includesUnread: boolean, interacted: boolean): void;
   (e: 'jump-unread'): void;
+  (e: 'jump-special-follow', messageId?: string): void;
   (e: 'summarize-unread'): void;
   (e: 'return-to-latest'): void;
   (e: 'load-older'): void;
@@ -39,6 +45,28 @@ const { locale } = useI18n({ useScope: 'global' });
 const containerRef = ref<HTMLElement | null>(null);
 const showScrollToBottom = ref<boolean>(false);
 const showScrollToTop = ref<boolean>(false);
+const specialFollowMenuOpen = ref<boolean>(false);
+const specialFollowList = computed<SpecialFollowUnreadMessage[]>(() => props.specialFollowUnread ?? []);
+const specialFollowTotal = computed<number>(() =>
+  Math.max(props.specialFollowUnreadTotal ?? 0, specialFollowList.value.length),
+);
+const specialFollowUnvisitedCount = computed<number>(() => {
+  const visited = props.specialFollowVisitedIds;
+  if (!visited || visited.size === 0) return specialFollowList.value.length;
+  return specialFollowList.value.filter((item) => !visited.has(item.messageId)).length;
+});
+watch(
+  () => [specialFollowList.value.length, props.selfUid],
+  () => {
+    if (specialFollowList.value.length <= 1) {
+      specialFollowMenuOpen.value = false;
+    }
+  },
+);
+function onJumpSpecialFollow(messageId?: string): void {
+  specialFollowMenuOpen.value = false;
+  emit('jump-special-follow', messageId);
+}
 let prependAnchor: { element: HTMLElement; bottom: number } | undefined;
 let pendingFocusId: string | null = null;
 let forceBottom: boolean = false;
@@ -360,6 +388,7 @@ defineExpose({ stickToBottom, revealUnread });
             selectionMode,
             Boolean(selectionMode && selectedMessageIds?.has(String(row.msg.messageId))),
             focusMessageId != null && focusMessageId === String(row.msg.messageId),
+            Boolean(row.msg.senderUid && specialFollowUids?.has(String(row.msg.senderUid))),
             locale,
           ]"
           class="message-row"
@@ -393,6 +422,7 @@ defineExpose({ stickToBottom, revealUnread });
             :highlighted="focusMessageId != null && focusMessageId === String(row.msg.messageId)"
             :grouped="row.grouped"
             :is-self="row.isSelf"
+            :is-special-follow="Boolean(row.msg.senderUid && specialFollowUids?.has(String(row.msg.senderUid)))"
             @anchor-click="onAnchorClick"
             @context-menu="onContextMenu"
             @quick-react="onQuickReact"
@@ -401,7 +431,52 @@ defineExpose({ stickToBottom, revealUnread });
           />
         </div>
       </div>
-      <div v-if="firstUnreadId || browsingContext" class="floating-actions">
+      <div v-if="specialFollowList.length > 0 || firstUnreadId || browsingContext" class="floating-actions">
+        <div v-if="specialFollowList.length > 0" class="special-follow-wrap">
+          <div v-if="specialFollowMenuOpen && specialFollowList.length > 1" class="special-follow-popover" role="menu">
+            <div class="special-follow-popover-head">
+              {{ $t('viewer.specialFollowMenuTitle', { count: specialFollowTotal }) }}
+            </div>
+            <div class="special-follow-popover-list">
+              <button
+                v-for="item in specialFollowList"
+                :key="item.messageId"
+                type="button"
+                class="special-follow-popover-item"
+                :class="{ visited: specialFollowVisitedIds?.has(item.messageId) }"
+                @click="onJumpSpecialFollow(item.messageId)"
+              >
+                <div class="special-follow-item-head">
+                  <strong>{{ item.alias || item.senderName || item.senderUid }}</strong>
+                  <span>{{ item.messageTime ? formatTime(item.messageTime) : '' }}</span>
+                </div>
+                <div class="special-follow-item-preview">
+                  {{ item.contentPreview || $t('viewer.specialFollowNoText') }}
+                </div>
+              </button>
+            </div>
+          </div>
+          <div class="special-follow-actions">
+            <button type="button" class="special-follow-btn" @click="onJumpSpecialFollow()">
+              <template v-if="specialFollowTotal > 1 && specialFollowVisitedIds && specialFollowVisitedIds.size > 0">
+                ★ {{ $t('viewer.specialFollowJumpNext', { remaining: specialFollowUnvisitedCount || specialFollowList.length, total: specialFollowTotal }) }}
+              </template>
+              <template v-else>
+                ★ {{ $t('viewer.specialFollowJump', { count: specialFollowTotal }) }}
+              </template>
+            </button>
+            <button
+              v-if="specialFollowList.length > 1"
+              type="button"
+              class="special-follow-toggle"
+              :aria-expanded="specialFollowMenuOpen"
+              :title="$t('viewer.specialFollowMenuToggle')"
+              @click="specialFollowMenuOpen = !specialFollowMenuOpen"
+            >
+              ▾
+            </button>
+          </div>
+        </div>
         <button
           v-if="browsingContext"
           type="button"
@@ -458,6 +533,114 @@ defineExpose({ stickToBottom, revealUnread });
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 6px;
+}
+
+.special-follow-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.special-follow-actions {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid rgba(217, 119, 6, 0.5);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+}
+
+.special-follow-btn,
+.special-follow-toggle {
+  border: 0;
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 6px 11px;
+}
+
+.special-follow-toggle {
+  border-left: 1px solid rgba(217, 119, 6, 0.35);
+  padding: 6px 9px;
+}
+
+.special-follow-btn:hover,
+.special-follow-toggle:hover {
+  background: rgba(245, 158, 11, 0.24);
+}
+
+.special-follow-popover {
+  width: min(320px, calc(100vw - 40px));
+  max-height: 280px;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-panel);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+
+.special-follow-popover-head {
+  padding: 8px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--color-muted);
+  background: var(--color-wash);
+  border-bottom: 1px solid var(--color-line);
+}
+
+.special-follow-popover-list {
+  overflow-y: auto;
+  display: grid;
+}
+
+.special-follow-popover-item {
+  border: 0;
+  border-bottom: 1px solid var(--color-line);
+  background: transparent;
+  padding: 8px 10px;
+  text-align: left;
+  cursor: pointer;
+  display: grid;
+  gap: 3px;
+}
+
+.special-follow-popover-item:last-child {
+  border-bottom: 0;
+}
+
+.special-follow-popover-item:hover {
+  background: var(--color-wash);
+}
+
+.special-follow-popover-item.visited {
+  opacity: 0.65;
+}
+
+.special-follow-item-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.special-follow-item-head span {
+  color: var(--color-muted);
+  font-size: 11px;
+}
+
+.special-follow-item-preview {
+  font-size: 12px;
+  color: var(--color-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .unread-actions button,

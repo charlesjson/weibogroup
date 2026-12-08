@@ -175,3 +175,42 @@ func TestCanonicalMediaTypeAssetExtraction(t *testing.T) {
 		}
 	})
 }
+
+func TestClassifyMessageFansGroupTemplateNotice(t *testing.T) {
+	t321 := 321
+	sub101 := 101
+
+	// Templated 粉丝群 badge/lucky notices (type 321, sub_type 101) must be system_notice.
+	isSys, kind := ClassifyMessage("5394206608", "粉丝群", &t321, &sub101, "恭喜还没想好叫什么已...今日蝉联“夜猫”标识", map[string]any{
+		"type":      321,
+		"sub_type":  101,
+		"from_uid":  "5394206608",
+		"template":  "恭喜{{nick.DATA}}今日蝉联“{{title.DATA}}”标识",
+		"from_user": map[string]any{"id": 5394206608, "screen_name": "粉丝群", "profile_url": "fansgroups"},
+	})
+	if !isSys || kind != "system_notice" {
+		t.Fatalf("expected system_notice for 粉丝群 badge template, got isSys=%v kind=%s", isSys, kind)
+	}
+
+	isSys, kind = ClassifyMessage("5394206608", "粉丝群", &t321, &sub101, "@0x指纹 是本轮最佳手气", map[string]any{
+		"type":      321,
+		"sub_type":  101,
+		"from_uid":  "5394206608",
+		"template":  "{{nick.DATA}} 是本轮最佳手气",
+		"from_user": map[string]any{"id": 5394206608, "screen_name": "粉丝群", "profile_url": "fansgroups"},
+	})
+	if !isSys || kind != "system_notice" {
+		t.Fatalf("expected system_notice for 粉丝群 best-luck template, got isSys=%v kind=%s", isSys, kind)
+	}
+
+	// Regular user type 321 message stays user_message.
+	isSys, kind = ClassifyMessage("12345", "Alice", &t321, &sub101, "正常群聊内容", map[string]any{
+		"type":      321,
+		"sub_type":  101,
+		"from_uid":  "12345",
+		"from_user": map[string]any{"id": 12345, "screen_name": "Alice"},
+	})
+	if isSys || kind != "user_message" {
+		t.Fatalf("expected user_message for regular 321 message, got isSys=%v kind=%s", isSys, kind)
+	}
+}

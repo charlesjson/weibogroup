@@ -423,6 +423,148 @@ export const refetchFidMetadataContract = defineRouteContract({
   schema: {},
 }) satisfies RouteContract;
 
+export const MESSAGE_FILTER_MATCH_TYPES = ['keyword', 'regex', 'sender_uid', 'sender_name'] as const;
+export type MessageFilterMatchType = (typeof MESSAGE_FILTER_MATCH_TYPES)[number];
+
+export interface MessageFilterRulePayload {
+  id?: string;
+  enabled?: boolean;
+  matchType: MessageFilterMatchType;
+  pattern: string;
+  systemOnly?: boolean;
+  note?: string;
+}
+
+export interface UpdateMessageFilterSettingsBody {
+  hideAllSystem?: boolean;
+  hideFansGroup?: boolean;
+  rules?: MessageFilterRulePayload[];
+}
+
+const messageFilterRuleSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['matchType', 'pattern'],
+  properties: {
+    id: { type: 'string', maxLength: 64 },
+    enabled: { type: 'boolean' },
+    matchType: { type: 'string', enum: MESSAGE_FILTER_MATCH_TYPES },
+    pattern: { type: 'string', maxLength: 200 },
+    systemOnly: { type: 'boolean' },
+    note: { type: 'string', maxLength: 120 },
+  },
+} as const;
+
+export const getMessageFilterSettingsContract = defineRouteContract({
+  method: 'GET',
+  path: '/api/admin/message-filters',
+  schema: { querystring: { type: 'object', additionalProperties: false } },
+}) satisfies RouteContract;
+
+export const updateMessageFilterSettingsContract = defineRouteContract({
+  method: 'PATCH',
+  path: '/api/admin/message-filters',
+  schema: {
+    body: {
+      type: 'object',
+      additionalProperties: false,
+      minProperties: 1,
+      properties: {
+        hideAllSystem: { type: 'boolean' },
+        hideFansGroup: { type: 'boolean' },
+        rules: { type: 'array', maxItems: 100, items: messageFilterRuleSchema },
+      },
+    },
+  },
+}) satisfies RouteContract;
+
+const specialFollowUidSchema = { type: 'string', maxLength: 64 } as const;
+const specialFollowAliasSchema = { type: 'string', maxLength: 60 } as const;
+
+export const listSpecialFollowsContract = defineRouteContract({
+  method: 'GET',
+  path: '/api/admin/special-follows',
+  schema: { querystring: { type: 'object', additionalProperties: false } },
+}) satisfies RouteContract;
+
+export const createSpecialFollowContract = defineRouteContract({
+  method: 'POST',
+  path: '/api/admin/special-follows',
+  schema: {
+    body: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['uid'],
+      properties: {
+        uid: specialFollowUidSchema,
+        alias: specialFollowAliasSchema,
+        enabled: { type: 'boolean' },
+      },
+    },
+  },
+}) satisfies RouteContract;
+
+export const updateSpecialFollowContract = defineRouteContract({
+  method: 'PATCH',
+  path: '/api/admin/special-follows/:uid',
+  schema: {
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['uid'],
+      properties: { uid: specialFollowUidSchema },
+    },
+    body: {
+      type: 'object',
+      additionalProperties: false,
+      minProperties: 1,
+      properties: {
+        alias: specialFollowAliasSchema,
+        enabled: { type: 'boolean' },
+      },
+    },
+  },
+}) satisfies RouteContract;
+
+export const deleteSpecialFollowContract = defineRouteContract({
+  method: 'DELETE',
+  path: '/api/admin/special-follows/:uid',
+  schema: {
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['uid'],
+      properties: { uid: specialFollowUidSchema },
+    },
+  },
+}) satisfies RouteContract;
+
+export const listGroupUnreadSpecialFollowsContract = defineRouteContract({
+  method: 'GET',
+  path: '/api/v1/accounts/:accountId/groups/:groupId/special-follows/unread',
+  schema: {
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId', 'groupId'],
+      properties: { accountId: accountIdSchema, groupId: groupIdSchema },
+    },
+    querystring: { type: 'object', additionalProperties: false },
+  },
+}) satisfies RouteContract;
+
+export const listSpecialFollowUnreadSummaryContract = defineRouteContract({
+  method: 'GET',
+  path: '/api/v1/special-follows/unread-summary',
+  schema: {
+    querystring: {
+      type: 'object',
+      additionalProperties: false,
+      properties: { accountId: accountIdSchema },
+    },
+  },
+}) satisfies RouteContract;
+
 export const adminContracts = [
   getAdminStatsContract,
   getAdminUserStatsContract,
@@ -441,4 +583,12 @@ export const adminContracts = [
   purgeTrashMessagesContract,
   deleteMessagesContract,
   refetchFidMetadataContract,
+  getMessageFilterSettingsContract,
+  updateMessageFilterSettingsContract,
+  listSpecialFollowsContract,
+  createSpecialFollowContract,
+  updateSpecialFollowContract,
+  deleteSpecialFollowContract,
+  listGroupUnreadSpecialFollowsContract,
+  listSpecialFollowUnreadSummaryContract,
 ] as const;

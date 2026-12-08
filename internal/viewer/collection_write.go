@@ -32,7 +32,7 @@ func (s *Server) registerCollectionWrites() {
 	}
 }
 
-func readStateGorm(ctx context.Context, db *gorm.DB, owner, account, group string) (object, error) {
+func readStateGorm(ctx context.Context, db *gorm.DB, owner, account, group string, cfg messageFilterConfig) (object, error) {
 	var row struct {
 		ReadMessageID        *string `gorm:"column:read_message_id"`
 		ReadMessageTime      *int64  `gorm:"column:read_message_time"`
@@ -40,7 +40,7 @@ func readStateGorm(ctx context.Context, db *gorm.DB, owner, account, group strin
 		FirstUnreadMessageID *string `gorm:"column:first_unread_message_id"`
 	}
 	q := db.WithContext(ctx)
-	unreadSQL, unreadArgs := groupUnreadSelect(q)
+	unreadSQL, unreadArgs := groupUnreadSelect(q, cfg)
 	err := q.Table("groups AS g").
 		Joins("JOIN accounts AS a ON a.account_id = g.account_id").
 		Joins("LEFT JOIN group_read_positions AS rp ON rp.owner_user_id = a.owner_user_id AND rp.account_id = g.account_id AND rp.group_id = g.group_id").
@@ -107,7 +107,7 @@ func (s *Server) markRead(r *request) (any, error) {
 		if err != nil {
 			return err
 		}
-		state, err = readStateGorm(ctx, tx, r.owner, a, g)
+		state, err = readStateGorm(ctx, tx, r.owner, a, g, s.loadMessageFilterConfig(ctx, r.owner))
 		if isNotFound(err) {
 			return apiError{404, "GROUP_NOT_FOUND", "Group not found"}
 		}
@@ -165,7 +165,7 @@ func (s *Server) markGroupAllRead(r *request) (any, error) {
 				return err
 			}
 		}
-		state, err = readStateGorm(ctx, tx, r.owner, a, g)
+		state, err = readStateGorm(ctx, tx, r.owner, a, g, s.loadMessageFilterConfig(ctx, r.owner))
 		if isNotFound(err) {
 			return apiError{404, "GROUP_NOT_FOUND", "Group not found"}
 		}

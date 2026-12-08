@@ -65,6 +65,17 @@ func (c *unreadCache) put(k string, v snapshot) {
 	c.size += len(v.ids)
 }
 
+func (c *unreadCache) invalidateOwner(owner string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k, item := range c.items {
+		if item.owner == owner {
+			c.size -= len(item.ids)
+			delete(c.items, k)
+		}
+	}
+}
+
 func (s *Server) unreadMessages(r *request) (any, error) {
 	ctx := r.Context()
 	a, g := r.PathValue("accountId"), r.PathValue("groupId")
@@ -73,6 +84,7 @@ func (s *Server) unreadMessages(r *request) (any, error) {
 	key := uuid.NewString()
 	cursor := r.q.Get("cursor")
 	absent := apiError{404, "GROUP_NOT_FOUND", "Group not found"}
+	filterCfg := s.loadMessageFilterConfig(ctx, r.owner)
 	if cursor == "" {
 		db := s.gdb(ctx)
 		var groupMissing bool
@@ -97,6 +109,7 @@ func (s *Server) unreadMessages(r *request) (any, error) {
 			baseUnread := func() *gorm.DB {
 				q := tx.Table("messages AS m").
 					Where("m.account_id = ? AND m.group_id = ? AND m.is_deleted = 0", a, g)
+				q = applyMessageFilterToGorm(q, filterCfg, "m")
 				if meta.ReadMessageID != nil {
 					rpTime := int64(0)
 					if meta.ReadMessageTime != nil {

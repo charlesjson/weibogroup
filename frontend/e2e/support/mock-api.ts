@@ -1189,6 +1189,31 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       }
       return route.fulfill({ json: { messages: visibleMessages } });
     }
+    if (path === '/api/ui/messages/batch' && route.request().method() === 'POST') {
+      const payload = (route.request().postDataJSON() ?? {}) as {
+        keys?: Array<{ accountId: string; groupId: string; messageId: string }>;
+      };
+      const keys = Array.isArray(payload.keys) ? payload.keys : [];
+      const found: MockMessage[] = [];
+      const missing: Array<{ accountId: string; groupId: string; messageId: string }> = [];
+      for (const k of keys) {
+        const hit = fixtureMessages.find(
+          (m) =>
+            m.accountId === k.accountId &&
+            m.groupId === k.groupId &&
+            String(m.messageId) === String(k.messageId),
+        );
+        if (hit) found.push(hit);
+        else missing.push(k);
+      }
+      return route.fulfill({ json: { messages: found, missing } });
+    }
+    if (/^\/api\/ui\/accounts\/[^/]+\/groups\/[^/]+\/special-follows\/unread$/.test(path)) {
+      return route.fulfill({ json: { count: 0, truncated: false, messages: [], followUids: [] } });
+    }
+    if (path === '/api/ui/special-follows/unread-summary') {
+      return route.fulfill({ json: { followUids: [], byGroup: {} } });
+    }
     if (path === '/api/ui/messages/jump') return route.fulfill({ json: { messageId: '1001' } });
     if (path === '/api/admin/stats/timeseries') {
       return route.fulfill({

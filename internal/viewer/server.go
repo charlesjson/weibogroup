@@ -24,6 +24,7 @@ import (
 	"github.com/lib/pq"
 	"gorm.io/gorm"
 
+	"weibogroup/internal/models"
 	"weibogroup/internal/workerconfig"
 )
 
@@ -71,6 +72,10 @@ type Server struct {
 	emojiMu              sync.RWMutex
 	emojiSyncMu          sync.Mutex
 	emojiCache           *emojiManifestState
+	msgFilterMu          sync.RWMutex
+	msgFilterCache       map[string]cachedMessageFilter
+	specialFollowMu      sync.RWMutex
+	specialFollowCache   map[string]cachedSpecialFollows
 	webIMSessionOverride func(ctx context.Context, owner, accountID string) (dmSessionRow, error)
 }
 type request struct {
@@ -113,6 +118,11 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 	writes := s.groups["identity"] || s.groups["account-management"] || s.groups["read-state"] || s.groups["history-control"] || s.groups["chat-write"] || s.groups["notification-rules"] || s.groups["notification-targets"] || s.groups["notification-admin"] || s.groups["message-management"] || s.groups["exports"] || s.groups["semantic-search"] || s.groups["ai"] || s.groups["read-post"]
 	if shadow && writes {
 		return nil, errors.New("shadow mode requires read-only route groups")
+	}
+	if s.orm != nil && !shadow && (s.groups["message-management"] || s.groups["messages"]) {
+		if err := s.orm.AutoMigrate(&models.MessageFilterSetting{}, &models.SpecialFollow{}); err != nil {
+			return nil, err
+		}
 	}
 	s.ingress, err = parseIngress(ingress)
 	if err != nil {
@@ -173,6 +183,8 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 		for _, path := range []string{"/messages", "/messages/window", "/messages/context", "/messages/jump", "/messages/timeline"} {
 			s.route("messages", "GET", p+path, s.messages)
 		}
+		s.route("messages", "GET", p+"/accounts/{accountId}/groups/{groupId}/special-follows/unread", s.groupUnreadSpecialFollows)
+		s.route("messages", "GET", p+"/special-follows/unread-summary", s.specialFollowUnreadSummary)
 		for _, path := range []string{"/messages/batch", "/assets/batch"} {
 			s.route("messages", "POST", p+path, s.batch)
 		}

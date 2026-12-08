@@ -205,10 +205,11 @@ func (s *Server) groupList(r *request) (any, error) {
 	if p != nil {
 		query = query.Where("(g.account_id, COALESCE(g.display_order, 2147483647), g.name, g.group_id) > (?, COALESCE(?::int, 2147483647), ?, ?)", p["accountId"], p["displayOrder"], p["name"], p["groupId"])
 	}
-	unreadSQL, unreadArgs := groupUnreadSelect(db)
+	filterCfg := s.loadMessageFilterConfig(r.Context(), r.owner)
+	unreadSQL, unreadArgs := groupUnreadSelect(db, filterCfg)
 	selectArgs := append([]any{
-		groupVisibleMessagesSubq(db).Select("MIN(messages.message_time)"),
-		groupVisibleMessagesSubq(db).Select("MAX(messages.message_time)"),
+		groupVisibleMessagesSubq(db, filterCfg).Select("MIN(messages.message_time)"),
+		groupVisibleMessagesSubq(db, filterCfg).Select("MAX(messages.message_time)"),
 		activeWindow,
 	}, unreadArgs...)
 	var scanned []groupRow

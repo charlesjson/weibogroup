@@ -92,6 +92,14 @@ func (s *Server) selection(r *request) (selection, error) {
 		f.gWhere += " AND m.message_time <= " + f.gArgs.q(*toTs) + "::bigint"
 		f.msgWhere += " AND m.message_time <= " + f.msgArgs.q(*toTs) + "::bigint"
 	}
+	if cfg := s.loadMessageFilterConfig(r.Context(), r.owner); cfg.hasActiveFilters() {
+		if clauses := messageFilterClauses(cfg, "m", f.gArgs.q); len(clauses) > 0 {
+			f.gWhere += " AND " + strings.Join(clauses, " AND ")
+		}
+		if clauses := messageFilterClauses(cfg, "m", f.msgArgs.q); len(clauses) > 0 {
+			f.msgWhere += " AND " + strings.Join(clauses, " AND ")
+		}
+	}
 	return f, nil
 }
 

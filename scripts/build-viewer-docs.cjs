@@ -75,6 +75,14 @@ async function build(dir) {
     hidden('admin').restoreTrashMessagesContract,
     hidden('admin').purgeTrashMessagesContract,
     hidden('admin').listAdminHistoryJobsContract,
+    hidden('admin').getMessageFilterSettingsContract,
+    hidden('admin').updateMessageFilterSettingsContract,
+    hidden('admin').listSpecialFollowsContract,
+    hidden('admin').createSpecialFollowContract,
+    hidden('admin').updateSpecialFollowContract,
+    hidden('admin').deleteSpecialFollowContract,
+    hidden('admin').listGroupUnreadSpecialFollowsContract,
+    hidden('admin').listSpecialFollowUnreadSummaryContract,
     hidden('crawler-status').crawlerStatusContract,
   ]) {
     const { querystring, params, body } = contract.schema;

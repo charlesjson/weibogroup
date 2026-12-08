@@ -291,16 +291,19 @@ func (p *realtimePeer) run(parent context.Context) {
 // Hash only the bounded live window. Count/tail/quote-revision alone misses
 // a same-MID recall or an asset repair, so duplicate-hint coalescing must also
 // compare the presentation state actually sent to the browser.
-func realtimeWindowRevisionSubq(db *gorm.DB) *gorm.DB {
+func realtimeWindowRevisionSubq(db *gorm.DB, cfg messageFilterConfig) *gorm.DB {
 	assetRevSub := db.Session(&gorm.Session{NewDB: true}).
 		Model(&models.MessageAsset{}).
 		Select("md5(COALESCE(jsonb_agg(jsonb_build_array(message_assets.asset_type, message_assets.asset_key, message_assets.url, message_assets.title, message_assets.raw_json) ORDER BY message_assets.asset_type, message_assets.id)::text, '[]'))").
 		Where("message_assets.account_id = m.account_id AND message_assets.group_id = m.group_id AND message_assets.message_id = m.message_id")
 
-	recentSub := db.Session(&gorm.Session{NewDB: true}).
-		Table("messages AS m").
-		Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid").
-		Where("m.account_id = g.account_id AND m.group_id = g.group_id AND m.is_deleted = 0").
+	recentSub := applyMessageFilterToGorm(
+		db.Session(&gorm.Session{NewDB: true}).
+			Table("messages AS m").
+			Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid").
+			Where("m.account_id = g.account_id AND m.group_id = g.group_id AND m.is_deleted = 0"),
+		cfg, "m",
+	).
 		Select("COALESCE(m.message_time, 0) AS message_time, m.message_id, m.content, m.message_kind, m.message_type, m.sub_type, m.media_type, m.sender_uid, m.sender_name, m.recall_status, m.is_recalled, m.is_system, m.quote, m.raw_json, u.screen_name, u.avatar_url, u.profile_url, (?) AS asset_revision", assetRevSub).
 		Order(messageOrderDescExpr("m.")).
 		Limit(21)
@@ -332,17 +335,18 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hints []rea
 		LastMessageTime *int64  `gorm:"column:last_message_time"`
 		NewestMessageID *string `gorm:"column:newest_message_id"`
 	}
+	filterCfg := p.s.loadMessageFilterConfig(ctx, p.owner)
 	var windowExpr string
 	var selectArgs []any
 	if p.live && p.account != "" && p.group != "" {
 		windowExpr = "CASE WHEN g.account_id = ? AND g.group_id = ? THEN (?) ELSE '{}'::jsonb END AS window_revision"
-		selectArgs = []any{p.account, p.group, realtimeWindowRevisionSubq(db)}
+		selectArgs = []any{p.account, p.group, realtimeWindowRevisionSubq(db, filterCfg)}
 	} else {
 		windowExpr = `'{}'::jsonb AS window_revision`
 	}
 	selectArgs = append(selectArgs,
-		groupVisibleMessagesSubq(db).Select("MAX(messages.message_time)"),
-		groupVisibleMessagesSubq(db).Select("messages.message_id").Order(messageOrderDescExpr("messages.")).Limit(1),
+		groupVisibleMessagesSubq(db, filterCfg).Select("MAX(messages.message_time)"),
+		groupVisibleMessagesSubq(db, filterCfg).Select("messages.message_id").Order(messageOrderDescExpr("messages.")).Limit(1),
 	)
 	var rows []groupRow
 	err = db.Table("groups AS g").
@@ -420,7 +424,7 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hints []rea
 			event["source"] = "quote-repair"
 		}
 		if p.live {
-			state, err := readStateGorm(ctx, db, p.owner, a, b)
+			state, err := readStateGorm(ctx, db, p.owner, a, b, filterCfg)
 			if isNotFound(err) {
 				continue
 			}

@@ -8,9 +8,20 @@ const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: '
 const inputValue = ref<string>('');
 const inputRef = ref<HTMLInputElement | null>(null);
 
-const title = computed<string>(() => activeConfirmDialog.value?.title || t('common.confirmAction'));
-const confirmLabel = computed<string>(() => activeConfirmDialog.value?.confirmLabel || t('common.confirm'));
-const cancelLabel = computed<string>(() => activeConfirmDialog.value?.cancelLabel || t('common.cancel'));
+const title = computed<string>(() => {
+  const current: typeof activeConfirmDialog.value = activeConfirmDialog.value;
+  if (current?.title) return current.title;
+  return current?.mode === 'alert' ? t('common.notice') : t('common.confirmAction');
+});
+const confirmLabel = computed<string>(() => {
+  const current: typeof activeConfirmDialog.value = activeConfirmDialog.value;
+  if (current?.confirmLabel) return current.confirmLabel;
+  return current?.mode === 'alert' ? t('common.ok') : t('common.confirm');
+});
+const cancelLabel = computed<string>(() => {
+  const current: typeof activeConfirmDialog.value = activeConfirmDialog.value;
+  return current?.mode !== 'alert' && current?.cancelLabel ? current.cancelLabel : t('common.cancel');
+});
 const canSubmit = computed<boolean>(() => {
   const current: typeof activeConfirmDialog.value = activeConfirmDialog.value;
   if (!current) return false;
@@ -57,7 +68,12 @@ function onSubmit(): void {
       />
     </template>
     <template #footer>
-      <button type="button" class="admin-btn secondary" @click="cancelActiveConfirmDialog">
+      <button
+        v-if="activeConfirmDialog?.mode !== 'alert'"
+        type="button"
+        class="admin-btn secondary"
+        @click="cancelActiveConfirmDialog"
+      >
         {{ cancelLabel }}
       </button>
       <button

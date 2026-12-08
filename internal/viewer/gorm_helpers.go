@@ -48,14 +48,15 @@ func messageOrderDescExpr(colPrefix string) string {
 	return "COALESCE(" + t + ", 0) DESC, " + models.MessageIDOrderFor(id) + " DESC, " + id + " DESC"
 }
 
-func groupVisibleMessagesSubq(db *gorm.DB) *gorm.DB {
-	return db.Session(&gorm.Session{NewDB: true}).
+func groupVisibleMessagesSubq(db *gorm.DB, cfg messageFilterConfig) *gorm.DB {
+	q := db.Session(&gorm.Session{NewDB: true}).
 		Model(&models.Message{}).
 		Where("messages.account_id = g.account_id AND messages.group_id = g.group_id AND messages.is_deleted = 0")
+	return applyMessageFilterToGorm(q, cfg, "messages")
 }
 
-func groupUnreadMessagesSubq(db *gorm.DB, requirePosTime bool) *gorm.DB {
-	q := groupVisibleMessagesSubq(db)
+func groupUnreadMessagesSubq(db *gorm.DB, requirePosTime bool, cfg messageFilterConfig) *gorm.DB {
+	q := groupVisibleMessagesSubq(db, cfg)
 	if requirePosTime {
 		q = q.Where("messages.message_time >= rp.message_time")
 	}
@@ -64,15 +65,28 @@ func groupUnreadMessagesSubq(db *gorm.DB, requirePosTime bool) *gorm.DB {
 	)
 }
 
-func groupUnreadSelect(db *gorm.DB) (string, []any) {
+func groupUnreadSelect(db *gorm.DB, cfg messageFilterConfig) (string, []any) {
+	if cfg.hasActiveFilters() {
+		sql := `CASE WHEN rp.message_id IS NULL THEN (?) WHEN rp.message_time > 0 THEN (?) ELSE (?) END AS unread_count,
+			CASE WHEN rp.message_id IS NULL THEN (?) WHEN rp.message_time > 0 THEN (?) ELSE (?) END AS first_unread_message_id`
+		args := []any{
+			groupVisibleMessagesSubq(db, cfg).Select("COUNT(*)"),
+			groupUnreadMessagesSubq(db, true, cfg).Select("COUNT(*)"),
+			groupUnreadMessagesSubq(db, false, cfg).Select("COUNT(*)"),
+			groupVisibleMessagesSubq(db, cfg).Select("messages.message_id").Order(messageOrderExpr("messages.")).Limit(1),
+			groupUnreadMessagesSubq(db, true, cfg).Select("messages.message_id").Order(messageOrderExpr("messages.")).Limit(1),
+			groupUnreadMessagesSubq(db, false, cfg).Select("messages.message_id").Order(messageOrderExpr("messages.")).Limit(1),
+		}
+		return sql, args
+	}
 	sql := `CASE WHEN rp.message_id IS NULL THEN COALESCE(c.message_count, 0) WHEN rp.message_time > 0 THEN (?) ELSE (?) END AS unread_count,
 		CASE WHEN rp.message_id IS NULL THEN (?) WHEN rp.message_time > 0 THEN (?) ELSE (?) END AS first_unread_message_id`
 	args := []any{
-		groupUnreadMessagesSubq(db, true).Select("COUNT(*)"),
-		groupUnreadMessagesSubq(db, false).Select("COUNT(*)"),
-		groupVisibleMessagesSubq(db).Select("messages.message_id").Order(messageOrderExpr("messages.")).Limit(1),
-		groupUnreadMessagesSubq(db, true).Select("messages.message_id").Order(messageOrderExpr("messages.")).Limit(1),
-		groupUnreadMessagesSubq(db, false).Select("messages.message_id").Order(messageOrderExpr("messages.")).Limit(1),
+		groupUnreadMessagesSubq(db, true, cfg).Select("COUNT(*)"),
+		groupUnreadMessagesSubq(db, false, cfg).Select("COUNT(*)"),
+		groupVisibleMessagesSubq(db, cfg).Select("messages.message_id").Order(messageOrderExpr("messages.")).Limit(1),
+		groupUnreadMessagesSubq(db, true, cfg).Select("messages.message_id").Order(messageOrderExpr("messages.")).Limit(1),
+		groupUnreadMessagesSubq(db, false, cfg).Select("messages.message_id").Order(messageOrderExpr("messages.")).Limit(1),
 	}
 	return sql, args
 }

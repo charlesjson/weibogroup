@@ -15,6 +15,12 @@ func (s *Server) registerMessageManagement() {
 	s.route("message-management", "GET", "/api/admin/messages/trash", s.manageMessages)
 	s.route("message-management", "POST", "/api/admin/messages/trash/restore", s.manageMessages)
 	s.route("message-management", "POST", "/api/admin/messages/trash/purge", s.manageMessages)
+	s.route("message-management", "GET", "/api/admin/message-filters", s.getMessageFilters)
+	s.route("message-management", "PATCH", "/api/admin/message-filters", s.updateMessageFilters)
+	s.route("message-management", "GET", "/api/admin/special-follows", s.listSpecialFollows)
+	s.route("message-management", "POST", "/api/admin/special-follows", s.createSpecialFollow)
+	s.route("message-management", "PATCH", "/api/admin/special-follows/{uid}", s.updateSpecialFollow)
+	s.route("message-management", "DELETE", "/api/admin/special-follows/{uid}", s.deleteSpecialFollow)
 	s.route("history-control", "GET", "/api/admin/history-jobs", s.adminHistory)
 }
 
