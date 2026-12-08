@@ -76,8 +76,8 @@ func markdownToTelegramHTMLWithCitations(text string, base *url.URL, account, gr
 	}
 	escaped = mdBold.ReplaceAllString(escaped, "<b>$1</b>")
 
-	// Link [msgid] citations when viewer URL is available.
-	if base != nil {
+	// Link [msgid] citations when viewer URL is publicly reachable.
+	if isPublicViewerURL(base) {
 		u := *base
 		u.RawQuery = url.Values{"accountId": {account}, "groupId": {group}}.Encode()
 		escapedPrefix := html.EscapeString(u.String() + "&messageId=")
@@ -160,7 +160,7 @@ func publicationChunks(text string) []string {
 			}
 		}
 		// Never split inside a [citation]
-		for i := end - 1; i > 0; i-- {
+		for i := end - 1; i > max(0, end-200); i-- {
 			if r[i] == ']' {
 				break
 			}
@@ -172,6 +172,9 @@ func publicationChunks(text string) []string {
 		// Never split a UTF-16 surrogate pair
 		if end > 0 && r[end-1] >= 0xd800 && r[end-1] <= 0xdbff {
 			end--
+		}
+		if end <= 0 {
+			end = min(3400, len(r))
 		}
 		out = append(out, string(utf16.Decode(r[:end])))
 		r = r[end:]

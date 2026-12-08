@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -81,29 +82,12 @@ func asStr(v any) string {
 }
 
 func asIntPtr(v any) *int {
-	switch x := v.(type) {
-	case int:
-		return &x
-	case int64:
-		n := int(x)
-		return &n
-	case float64:
-		if math.IsNaN(x) || math.IsInf(x, 0) {
-			return nil
-		}
-		n := int(math.Trunc(x))
-		return &n
-	case json.Number:
-		if i, err := x.Int64(); err == nil {
-			n := int(i)
-			return &n
-		}
-	case string:
-		if n, err := strconv.Atoi(strings.TrimSpace(x)); err == nil {
-			return &n
-		}
+	p := asInt64Ptr(v)
+	if p == nil {
+		return nil
 	}
-	return nil
+	n := int(*p)
+	return &n
 }
 
 func asInt64Ptr(v any) *int64 {
@@ -545,38 +529,26 @@ func ExtractAssets(groupID, messageID string, raw map[string]any, includePlaceho
 			hint = "video"
 		}
 
+		var mb []byte
+		marshalM := func() []byte {
+			if mb == nil {
+				mb, _ = json.Marshal(m)
+			}
+			return mb
+		}
+
 		pid := asStr(m["pid"])
 		origPic := asStr(m["original_pic"])
 		thumbPic := asStr(m["thumbnail_pic"])
 		midPic := asStr(m["bmiddle_pic"])
 		if (pid != "" && alphaNumLetterRE.MatchString(pid)) || origPic != "" || thumbPic != "" || midPic != "" {
-			key := pid
-			if key == "" {
-				for _, cand := range []string{origPic, thumbPic, midPic} {
-					if cand != "" {
-						key = cand
-						break
-					}
-				}
-			}
-			u := origPic
-			if u == "" {
-				u = midPic
-			}
-			if u == "" {
-				u = thumbPic
-			}
-			mb, _ := json.Marshal(m)
-			add(StoredAsset{AssetType: "image", AssetKey: key, URL: u, Title: asStr(m["filename"]), RawJSON: mb})
+			key := cmp.Or(pid, origPic, thumbPic, midPic)
+			u := cmp.Or(origPic, midPic, thumbPic)
+			add(StoredAsset{AssetType: "image", AssetKey: key, URL: u, Title: asStr(m["filename"]), RawJSON: marshalM()})
 		}
 
 		if imgURL := firstNavigableURL(m, "image_url", "imageUrl", "pic_url", "cover_url", "coverUrl"); imgURL != "" {
-			key := pid
-			if key == "" {
-				key = imgURL
-			}
-			mb, _ := json.Marshal(m)
-			add(StoredAsset{AssetType: "image", AssetKey: key, URL: imgURL, Title: recordTitle(m), RawJSON: mb})
+			add(StoredAsset{AssetType: "image", AssetKey: cmp.Or(pid, imgURL), URL: imgURL, Title: recordTitle(m), RawJSON: marshalM()})
 		}
 
 		genericPlay := firstNavigableURL(m, "play_url", "playUrl")
@@ -595,10 +567,7 @@ func ExtractAssets(groupID, messageID string, raw map[string]any, includePlaceho
 		}
 		var audioFID string
 		if cat == "audio" && (lowKey == "voice" || lowKey == "audio" || lowKey == "audio_info" || lowKey == "voice_info") {
-			audioFID = asStr(m["fid"])
-			if audioFID == "" {
-				audioFID = asStr(m["fidstr"])
-			}
+			audioFID = cmp.Or(asStr(m["fid"]), asStr(m["fidstr"]))
 		}
 		if audioFID != "" {
 			mbMap := make(map[string]any, len(m)+1)
@@ -606,12 +575,11 @@ func ExtractAssets(groupID, messageID string, raw map[string]any, includePlaceho
 				mbMap[k2] = v2
 			}
 			mbMap["mediaCategory"] = cat
-			mb, _ := json.Marshal(mbMap)
-			add(StoredAsset{AssetType: "fid", AssetKey: audioFID, Title: AudioFIDMarker, RawJSON: mb})
+			ab, _ := json.Marshal(mbMap)
+			add(StoredAsset{AssetType: "fid", AssetKey: audioFID, Title: AudioFIDMarker, RawJSON: ab})
 		}
 		if audioURL != "" && audioFID == "" && !(cat == "audio" && len(topFIDs) > 0) {
-			mb, _ := json.Marshal(m)
-			add(StoredAsset{AssetType: "audio", AssetKey: audioURL, URL: audioURL, Title: recordTitle(m), RawJSON: mb})
+			add(StoredAsset{AssetType: "audio", AssetKey: audioURL, URL: audioURL, Title: recordTitle(m), RawJSON: marshalM()})
 		}
 
 		videoURL := firstNavigableURL(m, "video_url", "videoUrl", "video_play_url", "videoPlayUrl", "mp4_720p_mp4", "mp4_hd_url", "stream_url_hd", "stream_url", "mp4_sd_url")
@@ -619,79 +587,39 @@ func ExtractAssets(groupID, messageID string, raw map[string]any, includePlaceho
 			videoURL = genericPlay
 		}
 		if videoURL != "" {
-			mb, _ := json.Marshal(m)
-			add(StoredAsset{AssetType: "video", AssetKey: videoURL, URL: videoURL, Title: recordTitle(m), RawJSON: mb})
+			add(StoredAsset{AssetType: "video", AssetKey: videoURL, URL: videoURL, Title: recordTitle(m), RawJSON: marshalM()})
 		}
 
 		if fileURL := firstNavigableURL(m, "file_url", "fileUrl", "download_url", "downloadUrl"); fileURL != "" {
-			mb, _ := json.Marshal(m)
-			add(StoredAsset{AssetType: "file", AssetKey: fileURL, URL: fileURL, Title: recordTitle(m), RawJSON: mb})
+			add(StoredAsset{AssetType: "file", AssetKey: fileURL, URL: fileURL, Title: recordTitle(m), RawJSON: marshalM()})
 		}
 		if resolvedURL := firstNavigableURL(m, "url_long", "url_ori", "target_url", "page_url"); resolvedURL != "" {
-			mb, _ := json.Marshal(m)
-			add(StoredAsset{AssetType: "url", AssetKey: resolvedURL, URL: resolvedURL, Title: recordTitle(m), RawJSON: mb})
+			add(StoredAsset{AssetType: "url", AssetKey: resolvedURL, URL: resolvedURL, Title: recordTitle(m), RawJSON: marshalM()})
 		}
 		if lat, lon, okCoord := extractCoordinates(m); okCoord {
-			locName := recordTitle(m)
-			if locName == "" {
-				locName = asStr(m["address"])
-			}
-			if locName == "" {
-				locName = asStr(m["location"])
-			}
-			if locName == "" {
-				locName = "location"
-			}
-			mb, _ := json.Marshal(m)
+			locName := cmp.Or(recordTitle(m), asStr(m["address"]), asStr(m["location"]), "location")
 			add(StoredAsset{
 				AssetType: "location",
 				AssetKey:  fmt.Sprintf("%g,%g:%s", lat, lon, locName),
 				Title:     fmt.Sprintf("%s (%g, %g)", locName, lat, lon),
-				RawJSON:   mb,
+				RawJSON:   marshalM(),
 			})
 		}
 		if scheme := navigableURL(m["scheme"]); scheme != "" {
-			t := asStr(m["value"])
-			if t == "" {
-				t = asStr(m["title"])
-			}
-			if t == "" {
-				t = asStr(m["name"])
-			}
-			mb, _ := json.Marshal(m)
-			add(StoredAsset{AssetType: "scheme", AssetKey: scheme, URL: scheme, Title: t, RawJSON: mb})
+			t := cmp.Or(asStr(m["value"]), asStr(m["title"]), asStr(m["name"]))
+			add(StoredAsset{AssetType: "scheme", AssetKey: scheme, URL: scheme, Title: t, RawJSON: marshalM()})
 		}
 		if u := navigableURL(m["url"]); u != "" {
-			t := asStr(m["title"])
-			if t == "" {
-				t = asStr(m["name"])
-			}
-			if t == "" {
-				t = asStr(m["value"])
-			}
-			mb, _ := json.Marshal(m)
-			add(StoredAsset{AssetType: "url", AssetKey: u, URL: u, Title: t, RawJSON: mb})
+			t := cmp.Or(asStr(m["title"]), asStr(m["name"]), asStr(m["value"]))
+			add(StoredAsset{AssetType: "url", AssetKey: u, URL: u, Title: t, RawJSON: marshalM()})
 		}
 
 		if !isRoot {
 			if parentKey == "status" || parentKey == "url_objects" || parentKey == "object" || parentKey == "weibo_status" {
-				sMid := asStr(m["mid"])
-				if sMid == "" {
-					sMid = asStr(m["idstr"])
-				}
-				if sMid == "" {
-					sMid = asStr(m["status_id"])
-				}
-				if sMid == "" {
-					sMid = asStr(m["id"])
-				}
+				sMid := cmp.Or(asStr(m["mid"]), asStr(m["idstr"]), asStr(m["status_id"]), asStr(m["id"]))
 				if sMid != "" && (m["text"] != nil || m["text_raw"] != nil || m["created_at"] != nil) {
-					t := asStr(m["text_raw"])
-					if t == "" {
-						t = asStr(m["text"])
-					}
-					mb, _ := json.Marshal(m)
-					add(StoredAsset{AssetType: "weibo_status", AssetKey: sMid, URL: "https://weibo.com/detail/" + sMid, Title: t, RawJSON: mb})
+					t := cmp.Or(asStr(m["text_raw"]), asStr(m["text"]))
+					add(StoredAsset{AssetType: "weibo_status", AssetKey: sMid, URL: "https://weibo.com/detail/" + sMid, Title: t, RawJSON: marshalM()})
 				}
 			}
 		}

@@ -101,10 +101,16 @@ func TestMaskAPIKeyURLValidationAndPublicPayload(t *testing.T) {
 	if u, ok := validateLLMHTTPURL("https://api.example.com/v1/"); !ok || u != "https://api.example.com/v1" {
 		t.Fatalf("validateLLMHTTPURL valid failed: %q %v", u, ok)
 	}
-	for _, bad := range []string{"", "ftp://api.example.com", "https://user:pass@api.example.com/v1", "https://api.example.com/v1?x=1", "https://api.example.com/v1#frag"} {
+	for _, bad := range []string{"", "ftp://api.example.com", "http://:8080", "https://user:pass@api.example.com/v1", "https://api.example.com/v1?", "https://api.example.com/v1#", "https://api.example.com/v1?x=1", "https://api.example.com/v1#frag"} {
 		if _, ok := validateLLMHTTPURL(bad); ok {
 			t.Errorf("validateLLMHTTPURL(%q) unexpectedly succeeded", bad)
 		}
+	}
+	if !isValidLLMProvider("openai") || isValidLLMProvider("bogus") {
+		t.Fatalf("unexpected isValidLLMProvider behavior")
+	}
+	if !isValidLLMProtocol("responses") || isValidLLMProtocol("bogus") {
+		t.Fatalf("unexpected isValidLLMProtocol behavior")
 	}
 
 	ep, err := llmEndpointURL("https://api.example.com/v1/chat/completions", "models")
@@ -175,6 +181,8 @@ func TestLLMModelsAndProtocolsHTTPHandlers(t *testing.T) {
 				"stop_reason": "max_tokens",
 				"content":     []object{{"type": "text", "text": ""}},
 			})
+		case r.Method == http.MethodPost && r.URL.Path == "/null-choice/chat/completions":
+			_ = json.NewEncoder(w).Encode(object{"choices": []any{nil}})
 		case r.Method == http.MethodPost && r.URL.Path == "/slow/chat/completions":
 			select {
 			case <-r.Context().Done():
@@ -237,7 +245,17 @@ func TestLLMModelsAndProtocolsHTTPHandlers(t *testing.T) {
 		}
 	}
 
-	// 3. Timeout returns 504 LLM_PROVIDER_TIMEOUT.
+	// 3. Null choice entry returns 502 LLM_CONNECTION_FAILED without panicking.
+	_, err = s.testLLMConnection(&request{
+		Request: httptest.NewRequest("POST", "/api/admin/llm-settings/test", nil),
+		owner:   "admin-1",
+		body:    object{"provider": "custom", "protocol": "chat-completions", "baseUrl": srv.URL + "/null-choice", "apiKey": "sk-test-key", "model": "gpt-4o"},
+	})
+	if !errors.As(err, &ae) || ae.status != 502 || ae.code != "LLM_CONNECTION_FAILED" {
+		t.Fatalf("expected 502 LLM_CONNECTION_FAILED for null choice, got %v", err)
+	}
+
+	// 4. Timeout returns 504 LLM_PROVIDER_TIMEOUT.
 	sTimeout := &Server{
 		orm: newStubAdminORM(t, true),
 		cfg: workerconfig.Application{

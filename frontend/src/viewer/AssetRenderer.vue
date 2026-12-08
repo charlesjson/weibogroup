@@ -207,18 +207,12 @@ function fileExt(filename: string): string {
 }
 
 function fidDownloadUrl(asset: Asset): string {
-  const base: string = proxiedAssetUrl(
-    props.message.accountId,
-    `https://upload.api.weibo.com/2/mss/msget?fid=${encodeURIComponent(asset.assetKey)}&source=209678993`,
-  );
-  return `${base}&filename=${encodeURIComponent(fidFilename(asset))}`;
+  const filename: string = fidFilename(asset);
+  return fidDirectUrl(props.message.accountId, asset.assetKey, filename ? { filename } : {});
 }
 
 function fidOpenUrl(asset: Asset): string {
-  return proxiedAssetUrl(
-    props.message.accountId,
-    `https://upload.api.weibo.com/2/mss/msget?fid=${encodeURIComponent(asset.assetKey)}&source=209678993`,
-  );
+  return fidDirectUrl(props.message.accountId, asset.assetKey);
 }
 
 function amrPlaybackUrl(item: Pick<ProcessedItem, 'asset' | 'displayUrl'>): string {

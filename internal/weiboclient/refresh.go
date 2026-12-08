@@ -169,13 +169,13 @@ func (s *Session) Refresh(ctx context.Context, opts RefreshOptions) (*RefreshRes
 		}
 	}
 
-	commitStaged := func(primary any) *RefreshResult {
+	commitStaged := func(primary any, browsed int) *RefreshResult {
 		diff, changed := s.jar.applyStagedDelta(baseline, stagedJar)
 		return &RefreshResult{
 			Primary:          primary,
 			Refreshed:        changed,
 			Mode:             string(mode),
-			BrowsedPosts:     0,
+			BrowsedPosts:     browsed,
 			CookieDiff:       diff,
 			WbpsessExpiresAt: s.jar.WbpsessExpiresAt(),
 		}
@@ -191,7 +191,7 @@ func (s *Session) Refresh(ctx context.Context, opts RefreshOptions) (*RefreshRes
 		if err != nil {
 			return nil, err
 		}
-		return commitStaged(primary), nil
+		return commitStaged(primary, 0), nil
 	}
 
 	// Step B: Periodic mode emulates feed/post browsing via pure AJAX endpoints.
@@ -228,15 +228,25 @@ func (s *Session) Refresh(ctx context.Context, opts RefreshOptions) (*RefreshRes
 	}
 
 	// Step E: Atomically commit changed/added cookies into the live jar.
-	diff, changed := s.jar.applyStagedDelta(baseline, stagedJar)
-	return &RefreshResult{
-		Primary:          primary,
-		Refreshed:        changed,
-		Mode:             string(mode),
-		BrowsedPosts:     browsed,
-		CookieDiff:       diff,
-		WbpsessExpiresAt: s.jar.WbpsessExpiresAt(),
-	}, nil
+	return commitStaged(primary, browsed), nil
+}
+
+func validateRefreshRedirect(base, loc *url.URL, hop, maxHops int) (string, error) {
+	if !loc.IsAbs() {
+		loc = base.ResolveReference(loc)
+	}
+	if loc.Scheme != "https" || loc.User != nil || !refreshAllowedHost(loc.Hostname()) {
+		return "", ErrRisk
+	}
+	// Guard against Weibo login redirects that emit SUB/SUBP Max-Age=-1
+	// deletion headers, and classify risk challenges explicitly.
+	if err := classifyRefreshRedirect(loc); err != nil {
+		return "", err
+	}
+	if hop == maxHops {
+		return "", ErrRisk
+	}
+	return loc.String(), nil
 }
 
 func (s *Session) followRefreshPage(ctx context.Context, startURL, referer string, maxHops int) error {
@@ -268,22 +278,12 @@ func (s *Session) followRefreshPage(ctx context.Context, startURL, referer strin
 			if locErr != nil || loc == nil {
 				return ErrNetwork
 			}
-			if !loc.IsAbs() {
-				loc = req.URL.ResolveReference(loc)
-			}
-			if loc.Scheme != "https" || loc.User != nil || !refreshAllowedHost(loc.Hostname()) {
-				return ErrRisk
-			}
-			// Guard against Weibo login redirects that emit SUB/SUBP Max-Age=-1
-			// deletion headers, and classify risk challenges explicitly.
-			if redirectErr := classifyRefreshRedirect(loc); redirectErr != nil {
-				return redirectErr
-			}
-			if hop == maxHops {
-				return ErrRisk
+			nextURL, err := validateRefreshRedirect(req.URL, loc, hop, maxHops)
+			if err != nil {
+				return err
 			}
 			referer = cur
-			cur = loc.String()
+			cur = nextURL
 			continue
 		}
 		if readErr != nil {
@@ -295,20 +295,12 @@ func (s *Session) followRefreshPage(ctx context.Context, startURL, referer strin
 				if locErr != nil {
 					return ErrNetwork
 				}
-				if !loc.IsAbs() {
-					loc = req.URL.ResolveReference(loc)
-				}
-				if loc.Scheme != "https" || loc.User != nil || !refreshAllowedHost(loc.Hostname()) {
-					return ErrRisk
-				}
-				if redirectErr := classifyRefreshRedirect(loc); redirectErr != nil {
-					return redirectErr
-				}
-				if hop == maxHops {
-					return ErrRisk
+				nextURL, err := validateRefreshRedirect(req.URL, loc, hop, maxHops)
+				if err != nil {
+					return err
 				}
 				referer = cur
-				cur = loc.String()
+				cur = nextURL
 				continue
 			}
 		}
@@ -402,7 +394,7 @@ func (s *Session) browseTimelinePosts(ctx context.Context, pauseMin, pauseMax ti
 			continue
 		}
 		if pause := randomPause(pauseMin, pauseMax); pause > 0 {
-			if !sleepCtx(ctx, pause) {
+			if !SleepContext(ctx, pause) {
 				break
 			}
 		}

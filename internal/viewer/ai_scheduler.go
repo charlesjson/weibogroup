@@ -168,20 +168,9 @@ func (sch *aiSummaryScheduler) tick(ctx context.Context, fixedEpoch *int64) {
 
 	// Fetch runnable pending runs.
 	type runnableRow struct {
-		ID              string  `gorm:"column:id"`
-		OwnerUserID     string  `gorm:"column:owner_user_id"`
-		AccountID       string  `gorm:"column:account_id"`
-		GroupID         string  `gorm:"column:group_id"`
-		Enabled         bool    `gorm:"column:enabled"`
-		TimeZone        string  `gorm:"column:time_zone"`
-		ScheduledTime   string  `gorm:"column:scheduled_time"`
-		Prompt          *string `gorm:"column:prompt"`
-		PromptProfileID *string `gorm:"column:prompt_profile_id"`
-		NextRunDate     string  `gorm:"column:next_run_date"`
-		CreatedAt       int64   `gorm:"column:created_at"`
-		UpdatedAt       int64   `gorm:"column:updated_at"`
-		RunID           string  `gorm:"column:run_id"`
-		SummaryDate     string  `gorm:"column:summary_date"`
+		aiScheduleRow
+		RunID       string `gorm:"column:run_id"`
+		SummaryDate string `gorm:"column:summary_date"`
 	}
 	var rr []runnableRow
 	if err := db.Table("ai_summary_schedule_runs AS r").
@@ -198,27 +187,7 @@ func (sch *aiSummaryScheduler) tick(ctx context.Context, fixedEpoch *int64) {
 		if ctx.Err() != nil {
 			return
 		}
-		sc := aiScheduleRow{
-			ID:            item.ID,
-			OwnerUserID:   item.OwnerUserID,
-			AccountID:     item.AccountID,
-			GroupID:       item.GroupID,
-			Enabled:       item.Enabled,
-			TimeZone:      item.TimeZone,
-			ScheduledTime: item.ScheduledTime,
-			NextRunDate:   item.NextRunDate,
-			CreatedAt:     item.CreatedAt,
-			UpdatedAt:     item.UpdatedAt,
-		}
-		if item.Prompt != nil {
-			sc.Prompt.String = *item.Prompt
-			sc.Prompt.Valid = true
-		}
-		if item.PromptProfileID != nil {
-			sc.PromptProfileID.String = *item.PromptProfileID
-			sc.PromptProfileID.Valid = true
-		}
-		sch.processRunnable(ctx, sc, item.RunID, item.SummaryDate, now)
+		sch.processRunnable(ctx, item.aiScheduleRow, item.RunID, item.SummaryDate, now)
 	}
 }
 
@@ -379,10 +348,9 @@ func (sch *aiSummaryScheduler) processRunnable(ctx context.Context, sc aiSchedul
 	if err := db.Table("telegram_bots AS tb").
 		Joins("JOIN notification_channels AS nc ON nc.platform = 'telegram' AND nc.channel_config_id = tb.id AND nc.owner_user_id = tb.owner_user_id").
 		Joins("JOIN push_targets AS pt ON pt.platform = 'telegram' AND pt.channel_config_id = tb.id AND pt.owner_user_id = tb.owner_user_id AND pt.chat_id = tb.default_target").
-		Where("tb.owner_user_id = ? AND tb.enabled = 1 AND nc.enabled = 1 AND nc.deleted_at IS NULL AND tb.default_target <> '' AND pt.enabled = 1 AND pt.chat_type = 'user'", sc.OwnerUserID).
+		Where("tb.owner_user_id = ? AND tb.enabled = 1 AND nc.enabled = 1 AND nc.deleted_at IS NULL AND tb.default_target <> '' AND pt.enabled = 1 AND pt.chat_type IN ('user', 'private')", sc.OwnerUserID).
 		Select("tb.id, tb.default_target").
 		Scan(&targets).Error; err == nil && len(targets) > 0 {
-		pubNow := time.Now().Unix()
 		pubs := make([]models.AIJobPublication, 0, len(targets))
 		for _, t := range targets {
 			pubs = append(pubs, models.AIJobPublication{
@@ -392,8 +360,8 @@ func (sch *aiSummaryScheduler) processRunnable(ctx context.Context, sc aiSchedul
 				ChannelConfigID: t.ChannelConfigID,
 				TargetChat:      t.TargetChat,
 				Status:          "queued",
-				CreatedAt:       pubNow,
-				UpdatedAt:       pubNow,
+				CreatedAt:       now,
+				UpdatedAt:       now,
 			})
 		}
 		_ = db.Clauses(clause.OnConflict{

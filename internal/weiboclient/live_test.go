@@ -161,8 +161,8 @@ func TestCometDHandshakeRetryAndGroupchat(t *testing.T) {
 func TestSleepCtxCancelAndQueryJoinGroupsAllowlist(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if sleepCtx(ctx, 5*time.Second) {
-		t.Fatal("expected sleepCtx to abort on cancelled context")
+	if SleepContext(ctx, 5*time.Second) {
+		t.Fatal("expected SleepContext to abort on cancelled context")
 	}
 
 	// Verify /webim/groupchat/query_join_groups.json is allowlisted in Get.
@@ -181,4 +181,28 @@ func TestSleepCtxCancelAndQueryJoinGroupsAllowlist(t *testing.T) {
 		t.Fatalf("query_join_groups.json failed: v=%v err=%v", v, err)
 	}
 	_ = url.Values{}
+}
+
+func TestConnectClosesRejectedUpgradeResponseBody(t *testing.T) {
+	srv401 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/webim/query_primary_info.json" {
+			_, _ = w.Write([]byte(`{"profile":{"id":"11"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte("denied"))
+	}))
+	defer srv401.Close()
+
+	addr := strings.TrimPrefix(srv401.URL, "http://")
+	s := NewSession(localRoundTripper{addr}, nil)
+	s.SetUID("11")
+	s.SetDialer(&websocket.Dialer{
+		NetDialTLSContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		},
+	})
+	if _, err := s.Next(context.Background()); err != ErrAuth {
+		t.Fatalf("expected ErrAuth on 401 upgrade, got %v", err)
+	}
 }

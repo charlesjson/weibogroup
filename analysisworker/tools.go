@@ -12,8 +12,6 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-
-	"weibogroup/internal/models"
 )
 
 func definition(name, description string, fields object, required ...string) object {
@@ -330,22 +328,13 @@ func (a *analysis) ranked(ctx context.Context, gdb *gorm.DB, lo, hi *int64, send
 		return fallback()
 	}
 	// An exact Boolean or metadata filter must also constrain vector candidates.
-	ownerSub := gdb.Session(&gorm.Session{NewDB: true}).Model(&models.Account{}).
-		Select("1").
-		Where("accounts.account_id = m.account_id AND accounts.owner_user_id = ?", a.j.owner)
 	semQ := gdb.WithContext(ctx).Table("message_embeddings AS e").
 		Joins("JOIN messages AS m ON m.account_id = e.account_id AND m.group_id = e.group_id AND m.message_id = e.message_id").
 		Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid").
 		Where("m.account_id = ? AND m.group_id = ? AND m.is_deleted = 0", a.j.account, a.j.group).
-		Where("EXISTS (?)", ownerSub).
+		Where("EXISTS (?)", ownedAccountExists(gdb, a.j.owner)).
 		Where("e.model = ? AND e.status = ? AND e.source_revision = m.embedding_revision AND e.embedding IS NOT NULL", cfg.Model, "ready")
-	if lo != nil {
-		semQ = semQ.Where("m.message_time >= ?", *lo)
-	}
-	if hi != nil {
-		semQ = semQ.Where("m.message_time <= ?", *hi)
-	}
-	semQ = applySenderFilter(semQ, sender)
+	semQ = applySenderFilter(applyDateBounds(semQ, lo, hi), sender)
 	if expr.explicit || expr.filters || sender != "" {
 		semQ = semQ.Where(predExpr).Where(clause.Expr{SQL: "(" + scoreExpr.SQL + ") >= 0", Vars: scoreExpr.Vars})
 	}

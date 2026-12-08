@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import ThemeSwitcher from '../components/ThemeSwitcher.vue';
+import ActionIcon from '../components/ActionIcon.vue';
 import UserSessionMenu from '../auth/UserSessionMenu.vue';
 import { fallbackAvatar } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
@@ -143,22 +144,7 @@ function toggle(): void {
           "
           @click.stop="emit('rescan', account)"
         >
-          <svg
-            width="13"
-            height="13"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <rect x="3" y="3" width="7" height="7" rx="1" />
-            <rect x="14" y="3" width="7" height="7" rx="1" />
-            <rect x="3" y="14" width="7" height="7" rx="1" />
-            <path d="M14 14h3v3h-3zM20 14v7M14 20h3M20 14h1" />
-          </svg>
+          <ActionIcon name="rescan" />
           <span>{{ $t('viewer.rescanAccount') }}</span>
         </button>
       </div>

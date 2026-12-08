@@ -176,34 +176,41 @@ func renderAlert(raw, template, locale string, zone *time.Location) (string, err
 	return text, err
 }
 
+func alertLabels(locale string) (senderLabel, groupLabel, timeLabel string) {
+	if isEnglishLocale(locale) {
+		return "Sender:", "Group:", "Time:"
+	}
+	return "发送者：", "群组：", "时间："
+}
+
+func renderAlertTemplate(tmpl string, meta alertMeta, sender, group, when, headerKeywords string, maxContent int, escaper *strings.Replacer) string {
+	fields := map[string]string{
+		"sender":   escaper.Replace(sender),
+		"group":    escaper.Replace(group),
+		"keywords": escaper.Replace(headerKeywords),
+		"content":  escaper.Replace(truncate(meta.Content, maxContent)),
+		"time":     when,
+	}
+	return placeholder.ReplaceAllStringFunc(tmpl, func(s string) string {
+		return fields[strings.TrimSpace(s[2:len(s)-2])]
+	})
+}
+
 func renderAlertWithLink(raw, template, locale string, zone *time.Location, base *url.URL) (string, alertMeta, error) {
 	meta, sender, group, when, err := parseAlertFields(raw, locale, zone)
 	if err != nil {
 		return "", alertMeta{}, err
 	}
-	en := isEnglishLocale(locale)
-	senderLabel, groupLabel, timeLabel := "发送者：", "群组：", "时间："
-	if en {
-		senderLabel, groupLabel, timeLabel = "Sender:", "Group:", "Time:"
-	}
+	senderLabel, groupLabel, timeLabel := alertLabels(locale)
 	trimmed := strings.TrimSpace(template)
 	headerKeywords := meta.Keywords
 	if trimmed == "" && headerKeywords == "" {
 		headerKeywords = localizeText(locale, "telegram.alert.senderMatch")
 	}
-	fields := map[string]string{
-		"sender":   htmlEscaper.Replace(sender),
-		"group":    htmlEscaper.Replace(group),
-		"keywords": htmlEscaper.Replace(headerKeywords),
-		"content":  htmlEscaper.Replace(truncate(meta.Content, 900)),
-		"time":     when,
-	}
 	if trimmed == "" {
 		trimmed = "🔔 <b>{{keywords}}</b>\n\n<b>" + senderLabel + "</b>{{sender}}\n<b>" + groupLabel + "</b>{{group}}\n<b>" + timeLabel + "</b>{{time}}\n\n{{content}}"
 	}
-	rendered := placeholder.ReplaceAllStringFunc(trimmed, func(s string) string {
-		return fields[strings.TrimSpace(s[2:len(s)-2])]
-	})
+	rendered := renderAlertTemplate(trimmed, meta, sender, group, when, headerKeywords, 900, htmlEscaper)
 	if link := viewerMessageURL(base, meta.AccountID, meta.GroupID, meta.MessageID); link != "" {
 		label := htmlEscaper.Replace(localizeText(locale, "telegram.alert.viewMessage"))
 		rendered += fmt.Sprintf("\n\n<a href=\"%s\">%s</a>", html.EscapeString(link), label)
@@ -216,36 +223,17 @@ func renderDiscordAlert(raw, template, locale string, zone *time.Location) (stri
 	if err != nil {
 		return "", err
 	}
-	senderLabel, groupLabel, timeLabel, senderMatch := "发送者：", "群组：", "时间：", "发送者匹配"
-	if isEnglishLocale(locale) {
-		senderLabel, groupLabel, timeLabel, senderMatch = "Sender:", "Group:", "Time:", "sender match"
-	}
+	senderLabel, groupLabel, timeLabel := alertLabels(locale)
 	trimmed := strings.TrimSpace(template)
+	headerKeywords := meta.Keywords
 	if trimmed == "" {
-		kw := meta.Keywords
-		if kw == "" {
-			kw = senderMatch
+		if headerKeywords == "" {
+			headerKeywords = "发送者匹配"
+			if isEnglishLocale(locale) {
+				headerKeywords = "sender match"
+			}
 		}
-		text := strings.Join([]string{
-			"🔔 " + discordEscaper.Replace(kw),
-			"",
-			senderLabel + discordEscaper.Replace(sender),
-			groupLabel + discordEscaper.Replace(group),
-			timeLabel + when,
-			"",
-			discordEscaper.Replace(truncate(meta.Content, 1200)),
-		}, "\n")
-		return truncate(text, 2000), nil
+		trimmed = "🔔 {{keywords}}\n\n" + senderLabel + "{{sender}}\n" + groupLabel + "{{group}}\n" + timeLabel + "{{time}}\n\n{{content}}"
 	}
-	fields := map[string]string{
-		"sender":   discordEscaper.Replace(sender),
-		"group":    discordEscaper.Replace(group),
-		"keywords": discordEscaper.Replace(meta.Keywords),
-		"content":  discordEscaper.Replace(truncate(meta.Content, 1200)),
-		"time":     when,
-	}
-	rendered := placeholder.ReplaceAllStringFunc(trimmed, func(s string) string {
-		return fields[strings.TrimSpace(s[2:len(s)-2])]
-	})
-	return truncate(rendered, 2000), nil
+	return truncate(renderAlertTemplate(trimmed, meta, sender, group, when, headerKeywords, 1200, discordEscaper), 2000), nil
 }

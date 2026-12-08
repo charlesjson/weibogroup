@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -170,14 +171,14 @@ func readLivePost(ctx context.Context, client *WeiboClient, rawInput string) (*P
 			return nil, "POST_READ_TIMEOUT"
 		}
 		var assetObj map[string]any
-		err := client.Governor.Execute(ctx, ClassCommand, func() error {
+		err := client.exec(ctx, ClassCommand, true, func() error {
 			v, e := client.Session.Asset(ctx, curShort, 1, false)
 			if e != nil {
 				return e
 			}
 			assetObj = weiboclient.Object(v)
 			return nil
-		}, true)
+		})
 		if err != nil {
 			break
 		}
@@ -197,15 +198,7 @@ func readLivePost(ctx context.Context, client *WeiboClient, rawInput string) (*P
 		return nil, "UNSUPPORTED_POST_URL"
 	}
 
-	var direct any
-	err := client.Governor.Execute(ctx, ClassCommand, func() error {
-		v, e := client.getRaw(ctx, StatusShowURL(PostBID(mid)))
-		if e != nil {
-			return e
-		}
-		direct = v
-		return nil
-	}, true)
+	direct, err := client.governedGet(ctx, ClassCommand, StatusShowURL(PostBID(mid)), true)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, "POST_READ_TIMEOUT"
@@ -256,18 +249,10 @@ func expandLongText(ctx context.Context, client *WeiboClient, raw map[string]any
 	if raw == nil || depth > 3 {
 		return
 	}
-	mid := coalesceNonEmpty(asStr(raw["idstr"]), asStr(raw["mid"]), asStr(raw["id"]))
+	mid := cmp.Or(asStr(raw["idstr"]), asStr(raw["mid"]), asStr(raw["id"]))
 	lt := weiboclient.Object(raw["longText"])
 	if IsMessageID(mid) && (raw["isLongText"] == true || raw["is_long_text"] == true || raw["truncated"] == true) && (lt == nil || asStr(lt["longTextContent"]) == "") {
-		var ltResp any
-		_ = client.Governor.Execute(ctx, ClassCommand, func() error {
-			v, e := client.getRaw(ctx, StatusLongTextURL(mid))
-			if e != nil {
-				return e
-			}
-			ltResp = v
-			return nil
-		}, true)
+		ltResp, _ := client.governedGet(ctx, ClassCommand, StatusLongTextURL(mid), true)
 		if m := weiboclient.Object(ltResp); m != nil {
 			if data := weiboclient.Object(m["data"]); data != nil && asStr(data["longTextContent"]) != "" {
 				raw["longText"] = data
@@ -285,7 +270,7 @@ func buildPostBody(raw map[string]any, expected string, depth int) *PostBody {
 	if raw == nil || depth > 3 {
 		return nil
 	}
-	id := coalesceNonEmpty(asStr(raw["idstr"]), asStr(raw["mid"]), asStr(raw["id"]))
+	id := cmp.Or(asStr(raw["idstr"]), asStr(raw["mid"]), asStr(raw["id"]))
 	if !IsMessageID(id) || (expected != "" && id != expected) {
 		return nil
 	}
@@ -294,21 +279,25 @@ func buildPostBody(raw map[string]any, expected string, depth int) *PostBody {
 		full = cleanWeiboHTML(asStr(lt["longTextContent"]))
 	}
 	if full == "" {
-		full = cleanWeiboHTML(coalesceNonEmpty(asStr(raw["long_text_content"]), asStr(raw["long_text"])))
+		full = cleanWeiboHTML(cmp.Or(asStr(raw["long_text_content"]), asStr(raw["long_text"])))
 	}
 	text := full
 	if text == "" {
 		if rawPlain, ok := raw["text_raw"].(string); ok && strings.TrimSpace(rawPlain) != "" {
 			text = strings.TrimSpace(rawPlain)
 		} else {
-			text = cleanWeiboHTML(coalesceNonEmpty(asStr(raw["text"]), asStr(raw["content"])))
+			text = cleanWeiboHTML(cmp.Or(asStr(raw["text"]), asStr(raw["content"])))
 		}
 	}
 	deleted := raw["deleted"] != nil && raw["deleted"] != false && raw["deleted"] != "0" && raw["deleted"] != float64(0)
 	complete := text != "" && !deleted && (full != "" || (raw["isLongText"] != true && raw["is_long_text"] != true && raw["truncated"] != true && !expandSuffixRE.MatchString(text)))
 
 	var quoted *PostBody
-	if qRaw := coalesceMap(weiboclient.Object(raw["retweeted_status"]), weiboclient.Object(raw["retweet"])); qRaw != nil && depth < 3 {
+	qRaw := weiboclient.Object(raw["retweeted_status"])
+	if qRaw == nil {
+		qRaw = weiboclient.Object(raw["retweet"])
+	}
+	if qRaw != nil && depth < 3 {
 		quoted = buildPostBody(qRaw, "", depth+1)
 		if quoted == nil || !quoted.Complete {
 			complete = false
@@ -344,11 +333,4 @@ func cleanWeiboHTML(s string) string {
 	s = strings.ReplaceAll(s, "<br>", "\n")
 	s = htmlTagRE.ReplaceAllString(s, "")
 	return strings.TrimSpace(html.UnescapeString(s))
-}
-
-func coalesceMap(a, b map[string]any) map[string]any {
-	if a != nil {
-		return a
-	}
-	return b
 }

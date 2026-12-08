@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,7 +52,7 @@ func RunOnboardingLoop(
 		} else {
 			log.Warn("onboarding loop database error", "err", err.Error())
 		}
-		if !sleepCtxInterrupt(ctx, 2*time.Second) {
+		if !weiboclient.SleepContext(ctx, 2*time.Second) {
 			return
 		}
 	}
@@ -86,7 +87,7 @@ func driveQR(ctx context.Context, store *Store, cfg workerconfig.Application, se
 	expUnix := deadline.Unix()
 	_ = store.UpdateOnboardingStatus(ctx, task.ID, "awaiting_scan", &img, &expUnix, nil)
 
-	for time.Now().Before(deadline) && sleepCtxInterrupt(ctx, 2200*time.Millisecond) {
+	for time.Now().Before(deadline) && weiboclient.SleepContext(ctx, 2200*time.Millisecond) {
 		st, gerr := store.GetOnboardingSessionStatus(ctx, task.ID, task.OwnerUserID)
 		if gerr != nil || (st != "awaiting_scan" && st != "awaiting_confirm") {
 			return "", nil
@@ -105,9 +106,9 @@ func driveQR(ctx context.Context, store *Store, cfg workerconfig.Application, se
 			pMap := weiboclient.Object(primary)
 			prof := weiboclient.Object(pMap["profile"])
 			uid := asStr(prof["id"])
-			screenName := coalesceNonEmpty(asStr(prof["screen_name"]), asStr(prof["name"]))
+			screenName := cmp.Or(asStr(prof["screen_name"]), asStr(prof["name"]))
 			avatarURL := asStr(prof["profileImageUrl"])
-			label := coalesceNonEmpty(task.Label, screenName, uid)
+			label := cmp.Or(task.Label, screenName, uid)
 			profDir := filepath.Join(cfg.ProfilesRootDir, uid)
 			cookiesBytes, _ := json.Marshal(chkMap["cookies"])
 			ok, savedAccID, cerr := store.CompleteQROnboarding(

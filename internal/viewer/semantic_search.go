@@ -388,12 +388,22 @@ func (s *Server) executeSemanticMessages(
 	fallback := func(reason string) (any, error) {
 		return s.lexicalMessagesPage(r, f, mode, key, asc, reason)
 	}
-
-	if !s.semantic.cfg.Enabled || s.semantic.provider == nil {
+	unavailableOrFallback := func(reason string) (any, error) {
 		if hasCursorMode {
 			return nil, apiError{503, "SEMANTIC_SEARCH_UNAVAILABLE", "Semantic search is temporarily unavailable; retry this cursor later"}
 		}
-		return fallback("not_configured")
+		return fallback(reason)
+	}
+
+	if s.semantic == nil || !s.semantic.cfg.Enabled || s.semantic.provider == nil {
+		return unavailableOrFallback("not_configured")
+	}
+
+	if f.expr == nil {
+		if hasCursorMode {
+			return nil, apiError{400, "INVALID_CURSOR", "semantic cursor has no semantic query terms"}
+		}
+		return fallback("no_semantic_terms")
 	}
 
 	if reason := f.expr.fallbackReason(); reason != "" {
@@ -419,13 +429,13 @@ func (s *Server) executeSemanticMessages(
 
 	embedding, err := s.semantic.embedQuery(r.Context(), semanticText)
 	if err != nil {
-		if hasCursorMode {
-			return nil, apiError{503, "SEMANTIC_SEARCH_UNAVAILABLE", "Semantic search is temporarily unavailable; retry this cursor later"}
-		}
-		return fallback("provider_error")
+		return unavailableOrFallback("provider_error")
 	}
 
 	limit := r.num("limit", 100)
+	if limit <= 0 {
+		limit = 100
+	}
 	candidateLimit := max(s.cfg.SemanticSearch.CandidateLimit, min(limit+1, 1000))
 	candidateFetchLimit := candidateLimit + 1
 
@@ -477,10 +487,7 @@ func (s *Server) executeSemanticMessages(
 		_ = tx.Rollback().Error
 	}
 	if err != nil {
-		if hasCursorMode {
-			return nil, apiError{503, "SEMANTIC_SEARCH_UNAVAILABLE", "Semantic search is temporarily unavailable; retry this cursor later"}
-		}
-		return fallback("index_error")
+		return unavailableOrFallback("index_error")
 	}
 
 	var lexRows []semRow
@@ -495,10 +502,7 @@ func (s *Server) executeSemanticMessages(
 			Limit(candidateFetchLimit).
 			Scan(&lexRows).Error
 		if err != nil {
-			if hasCursorMode {
-				return nil, apiError{503, "SEMANTIC_SEARCH_UNAVAILABLE", "Semantic search is temporarily unavailable; retry this cursor later"}
-			}
-			return fallback("index_error")
+			return unavailableOrFallback("index_error")
 		}
 	}
 

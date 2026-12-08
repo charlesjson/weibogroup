@@ -14,6 +14,7 @@ import (
 
 type workerHandle struct {
 	generation int
+	canceled   bool
 	cancel     context.CancelFunc
 	done       chan struct{}
 }
@@ -100,7 +101,7 @@ func (s *AccountSupervisor) startWorkerLocked(acc RuntimeAccount) {
 			}
 			delay := WorkerRestartDelay(err, attempts, s.baseDelay)
 			attempts++
-			if !sleepCtxInterrupt(wctx, delay) {
+			if !weiboclient.SleepContext(wctx, delay) {
 				return
 			}
 		}
@@ -132,7 +133,8 @@ func (s *AccountSupervisor) Reconcile(ctx context.Context) {
 		s.mu.Lock()
 		old, hasOld := s.workers[key]
 		var waitDone chan struct{}
-		if hasOld && old.generation != acc.SessionGeneration {
+		if hasOld && (old.canceled || old.generation != acc.SessionGeneration) {
+			old.canceled = true
 			old.cancel()
 			waitDone = old.done
 		}
@@ -154,6 +156,7 @@ func (s *AccountSupervisor) Reconcile(ctx context.Context) {
 	for key, h := range s.workers {
 		if _, ok := wanted[key]; !ok {
 			s.log.Info("supervisor stopping account worker (no longer enabled)", "key", key)
+			h.canceled = true
 			h.cancel()
 		}
 	}

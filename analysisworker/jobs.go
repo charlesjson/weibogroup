@@ -29,8 +29,11 @@ func derefStr(p *string) string {
 	return *p
 }
 
-func openGormFromDB(db *sql.DB) (*gorm.DB, error) {
-	return workerconfig.OpenGorm(db)
+func whereNullable[T any](q *gorm.DB, col string, val *T) *gorm.DB {
+	if val == nil {
+		return q.Where(col + " IS NULL")
+	}
+	return q.Where(col+" = ?", *val)
 }
 
 func (w *worker) orm() (*gorm.DB, error) {
@@ -42,7 +45,7 @@ func (w *worker) orm() (*gorm.DB, error) {
 	if w.db == nil {
 		return nil, errors.New("database is not initialized")
 	}
-	g, err := openGormFromDB(w.db)
+	g, err := workerconfig.OpenGorm(w.db)
 	if err != nil {
 		return nil, err
 	}
@@ -202,31 +205,11 @@ func (w *worker) Submit(ctx context.Context, r *pb.SubmitRequest) (reply *pb.Sub
 				Select("id").
 				Where("owner_user_id = ? AND account_id = ? AND group_id = ? AND from_date = ? AND to_date = ? AND kind = ? AND prompt_template_id = ? AND prompt_template_version = 1 AND allow_send = ? AND unread_snapshot IS NULL AND schedule_run_id IS NULL AND status IN ?",
 					r.OwnerUserId, r.AccountId, r.GroupId, r.From, r.To, r.Kind, template, bit(r.AllowSend), []string{"running", "queued"})
-			if q == "" {
-				dq = dq.Where("question IS NULL")
-			} else {
-				dq = dq.Where("question = ?", q)
-			}
-			if overlay == "" {
-				dq = dq.Where("summary_prompt IS NULL")
-			} else {
-				dq = dq.Where("summary_prompt = ?", overlay)
-			}
-			if profileID == "" {
-				dq = dq.Where("prompt_profile_id IS NULL")
-			} else {
-				dq = dq.Where("prompt_profile_id = ?", profileID)
-			}
-			if profileVer == nil {
-				dq = dq.Where("prompt_profile_version IS NULL")
-			} else {
-				dq = dq.Where("prompt_profile_version = ?", *profileVer)
-			}
-			if tz == "" {
-				dq = dq.Where("time_zone IS NULL")
-			} else {
-				dq = dq.Where("time_zone = ?", tz)
-			}
+			dq = whereNullable(dq, "question", nullableStr(q))
+			dq = whereNullable(dq, "summary_prompt", nullableStr(overlay))
+			dq = whereNullable(dq, "prompt_profile_id", nullableStr(profileID))
+			dq = whereNullable(dq, "prompt_profile_version", profileVer)
+			dq = whereNullable(dq, "time_zone", nullableStr(tz))
 			err = dq.Order("created_at DESC, id DESC").Limit(1).Take(&existing).Error
 		}
 		if err == nil {

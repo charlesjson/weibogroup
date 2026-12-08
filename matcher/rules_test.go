@@ -46,3 +46,16 @@ func TestDeliveryPolicy(t *testing.T) {
 		t.Fatal("equal endpoints should disable silent hours")
 	}
 }
+
+func TestDecodeRuleListsAndEmptyStrategy(t *testing.T) {
+	uids := decodeStringList([]byte(`[1654134123, null, " 9988776655 "]`))
+	if !slices.Equal(uids, []string{"1654134123", "9988776655"}) {
+		t.Fatalf("unexpected decoded UIDs: %#v", uids)
+	}
+	if p, err := decodeStrategy(nil); err != nil || p != nil {
+		t.Fatalf("empty strategy failed: %v %v", p, err)
+	}
+	if p, err := decodeStrategy([]byte("  ")); err != nil || p != nil {
+		t.Fatalf("whitespace strategy failed: %v %v", p, err)
+	}
+}

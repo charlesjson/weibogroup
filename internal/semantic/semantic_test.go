@@ -219,3 +219,16 @@ func TestCompleteBatchAndFailBatchUseGORMTransactionAndGuards(t *testing.T) {
 		t.Fatalf("expected clipped 500-char error and attempt_count=3 in failBatch args, got %#v", failCall.Args)
 	}
 }
+
+func TestNormalizeEmbeddingInputPreservesSurrogateBoundary(t *testing.T) {
+	// '😀' takes 2 UTF-16 code units; clipping to 2 must stop before the surrogate pair
+	// rather than emitting a replacement rune U+FFFD.
+	got := normalizeEmbeddingInput("  a  😀b ", 4)
+	if got != "a 😀" {
+		t.Fatalf("normalizeEmbeddingInput(..., 4) = %q, want %q", got, "a 😀")
+	}
+	got2 := normalizeEmbeddingInput("a😀b", 2)
+	if got2 != "a" || strings.ContainsRune(got2, '\uFFFD') {
+		t.Fatalf("normalizeEmbeddingInput(\"a😀b\", 2) = %q, want \"a\" without U+FFFD", got2)
+	}
+}

@@ -2,12 +2,12 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { useI18n, type Composer } from 'vue-i18n';
 import type { UserProfile } from '../types';
-import { formatTime, fallbackAvatar } from '../utils/format';
+import { formatTime, fallbackAvatar, formatCompactNumber as fmt } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
 
 const props = defineProps<{ profile: UserProfile; accountId: string }>();
 const emit = defineEmits<{ (e: 'close'): void }>();
-const { t, locale }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 
 const boxRef = ref<HTMLElement | null>(null);
 let previouslyFocused: HTMLElement | null = null;
@@ -71,26 +71,6 @@ const education = computed<Record<string, unknown>[]>(() =>
 const workExperience = computed<Record<string, unknown>[]>(() =>
   parseJson(props.profile.workExperience).filter(isRecord),
 );
-
-const numberFormatters = new Map<string, Intl.NumberFormat>();
-
-function getNumberFormatter(loc: string, compact: boolean): Intl.NumberFormat {
-  const key = `${loc}:${compact ? 'compact' : 'standard'}`;
-  let formatter = numberFormatters.get(key);
-  if (!formatter) {
-    formatter = new Intl.NumberFormat(loc, {
-      notation: compact ? 'compact' : 'standard',
-      maximumFractionDigits: 1,
-    });
-    numberFormatters.set(key, formatter);
-  }
-  return formatter;
-}
-
-function fmt(n: number | undefined): string {
-  if (n == null) return '-';
-  return getNumberFormatter(locale.value, n >= 10000).format(n);
-}
 </script>
 
 <template>

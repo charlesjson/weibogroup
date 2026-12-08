@@ -95,8 +95,8 @@ func (s *Server) assets(r *request, keys any, exact bool) ([]object, error) {
 			"messageId": rRow.MessageID,
 			"assetType": rRow.AssetType,
 			"assetKey":  rRow.AssetKey,
-			"url":       ptrStr(rRow.URL),
-			"title":     ptrStr(rRow.Title),
+			"url":       ptrVal(rRow.URL),
+			"title":     ptrVal(rRow.Title),
 		}
 		if m := metadata(rRow.AssetType, raw); len(m) > 0 {
 			item["metadata"] = m

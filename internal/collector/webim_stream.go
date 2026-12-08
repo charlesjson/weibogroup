@@ -223,7 +223,7 @@ func ConsumePush(
 
 	for ctx.Err() == nil {
 		if client.Governor != nil && client.Governor.ShouldPauseBackgroundWork() {
-			if !sleepCtxInterrupt(ctx, 250*time.Millisecond) {
+			if !weiboclient.SleepContext(ctx, 250*time.Millisecond) {
 				break
 			}
 			continue
@@ -249,7 +249,7 @@ func ConsumePush(
 			delayMs := min(120000, int(3000*math.Pow(2, float64(min(failures, 6)))))
 			failures++
 			log.Warn("WebIM interrupted; REST reconciliation remains scheduled", "retryMs", delayMs, "err", err.Error())
-			if !sleepCtxInterrupt(ctx, time.Duration(delayMs)*time.Millisecond) {
+			if !weiboclient.SleepContext(ctx, time.Duration(delayMs)*time.Millisecond) {
 				break
 			}
 			continue
@@ -282,7 +282,7 @@ func ConsumePush(
 				break
 			}
 			log.Warn("WebIM packet awaiting durable storage", "err", serr.Error())
-			if !sleepCtxInterrupt(ctx, time.Second) {
+			if !weiboclient.SleepContext(ctx, time.Second) {
 				break
 			}
 		}
@@ -309,10 +309,9 @@ func drainInboxLoop(
 	account RuntimeAccount,
 	log *slog.Logger,
 ) {
-	repairClient := &WeiboClient{Session: client.Session, Syncer: client.Syncer, Governor: client.Governor}
 	for ctx.Err() == nil {
 		if client.Governor != nil && client.Governor.ShouldPauseBackgroundWork() {
-			if !sleepCtxInterrupt(ctx, 250*time.Millisecond) {
+			if !weiboclient.SleepContext(ctx, 250*time.Millisecond) {
 				return
 			}
 			continue
@@ -321,12 +320,12 @@ func drainInboxLoop(
 		if err != nil {
 			if ctx.Err() == nil {
 				log.Warn("WebIM inbox temporarily unavailable", "err", err.Error())
-				sleepCtxInterrupt(ctx, time.Second)
+				weiboclient.SleepContext(ctx, time.Second)
 			}
 			continue
 		}
 		if row == nil {
-			if !sleepCtxInterrupt(ctx, 250*time.Millisecond) {
+			if !weiboclient.SleepContext(ctx, 250*time.Millisecond) {
 				return
 			}
 			continue
@@ -336,14 +335,14 @@ func drainInboxLoop(
 		if err != nil {
 			if ctx.Err() == nil {
 				_, _ = store.DeferWebIMInbox(ctx, account.ID, row.ID, row.Attempts, false, row.TargetMisses)
-				sleepCtxInterrupt(ctx, 50*time.Millisecond)
+				weiboclient.SleepContext(ctx, 50*time.Millisecond)
 			}
 			continue
 		}
 		outcome := PubProcessed
 		if tracked != nil && tracked.Tracked {
 			grp := ResolvedGroup{AccountID: account.ID, ID: row.GroupID, Name: tracked.Name}
-			outcome, err = PersistPublication(ctx, store, bus, repairClient, grp, fidQueue, row.Payload)
+			outcome, err = PersistPublication(ctx, store, bus, client, grp, fidQueue, row.Payload)
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -358,7 +357,7 @@ func drainInboxLoop(
 			} else {
 				log.Warn("WebIM event deferred in PostgreSQL", "inboxId", row.ID, "attempts", row.Attempts+1)
 			}
-			sleepCtxInterrupt(ctx, 50*time.Millisecond)
+			weiboclient.SleepContext(ctx, 50*time.Millisecond)
 			continue
 		}
 
@@ -383,24 +382,10 @@ func drainInboxLoop(
 					client.Governor.RecordError(ClassLatest, serr, true)
 				}
 				_, _ = store.DeferWebIMInbox(ctx, account.ID, row.ID, row.Attempts, false, row.TargetMisses)
-				sleepCtxInterrupt(ctx, 50*time.Millisecond)
+				weiboclient.SleepContext(ctx, 50*time.Millisecond)
 				continue
 			}
 		}
 		_ = store.AcknowledgeWebIMInbox(ctx, account.ID, row.ID)
-	}
-}
-
-func sleepCtxInterrupt(ctx context.Context, d time.Duration) bool {
-	if d <= 0 {
-		return ctx.Err() == nil
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
 	}
 }

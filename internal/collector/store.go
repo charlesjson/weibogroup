@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -60,21 +62,7 @@ func nullIfEmpty(s string) any {
 	return s
 }
 
-func nullIntPtr(p *int) any {
-	if p == nil {
-		return nil
-	}
-	return *p
-}
-
-func nullInt64Ptr(p *int64) any {
-	if p == nil {
-		return nil
-	}
-	return *p
-}
-
-func nullStrPtr(p *string) any {
+func nullPtr[T any](p *T) any {
 	if p == nil {
 		return nil
 	}
@@ -310,7 +298,7 @@ func (s *Store) UpsertGroup(ctx context.Context, accountID, groupID, name string
 }
 
 func (s *Store) PruneNonGroupConversations(ctx context.Context, accountID string) (int64, error) {
-	res := s.gdb(ctx).Where("account_id = ? AND raw_json IS NOT NULL AND COALESCE(raw_json->>'type', '') <> '' AND (raw_json->>'type')::int <> 2", accountID).
+	res := s.gdb(ctx).Where("account_id = ? AND raw_json IS NOT NULL AND (raw_json->>'type') ~ '^-?[0-9]+$' AND (raw_json->>'type')::int <> 2", accountID).
 		Delete(&models.Group{})
 	return res.RowsAffected, res.Error
 }
@@ -685,11 +673,8 @@ func (s *Store) UpsertUsers(ctx context.Context, users []StoredUser) error {
 			keys = append(keys, k)
 		}
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].accountID != keys[j].accountID {
-			return keys[i].accountID < keys[j].accountID
-		}
-		return keys[i].uid < keys[j].uid
+	slices.SortFunc(keys, func(a, b userKey) int {
+		return cmp.Or(cmp.Compare(a.accountID, b.accountID), cmp.Compare(a.uid, b.uid))
 	})
 	now := time.Now().Unix()
 	const batchSize = 200
@@ -931,59 +916,6 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 		"IsSystem", "MessageKind", "Source", "AlertEligible", "RawJSON", "Quote", "InsertedAt", "UpdatedAt",
 	}
 
-	if placeholder {
-		var res UpsertMessageResult
-		now := time.Now().Unix()
-		rec := models.Message{
-			AccountID:         msg.AccountID,
-			GroupID:           msg.GroupID,
-			MessageID:         msg.MessageID,
-			MessageTime:       msg.MessageTime,
-			SenderUID:         strPtrIfNonEmpty(msg.SenderUID),
-			SenderName:        strPtrIfNonEmpty(msg.SenderName),
-			Content:           msg.Content,
-			MessageType:       msg.MessageType,
-			SubType:           msg.SubType,
-			MediaType:         msg.MediaType,
-			RecallStatus:      msg.RecallStatus,
-			RecallPlaceholder: 1,
-			IsRecalled:        1,
-			IsSystem:          isSystemInt,
-			MessageKind:       msgKind,
-			Source:            src,
-			AlertEligible:     0,
-			RawJSON:           rawBytes,
-			Quote:             quoteBytes,
-			InsertedAt:        now,
-			UpdatedAt:         now,
-		}
-		err := s.runInTx(ctx, func(tx *Store) error {
-			ins := tx.gdb(ctx).Select(msgSelectCols).Clauses(clause.OnConflict{DoNothing: true}).Create(&rec)
-			if ins.Error != nil {
-				return ins.Error
-			}
-			if ins.RowsAffected > 0 {
-				res = UpsertMessageResult{Changed: true, Inserted: true, Placeholder: true}
-				return nil
-			}
-			upd := tx.gdb(ctx).Model(&models.Message{}).
-				Where("account_id = ? AND group_id = ? AND message_id = ? AND is_recalled = 0", msg.AccountID, msg.GroupID, msg.MessageID).
-				Updates(map[string]any{
-					"is_recalled": 1,
-					"updated_at":  gorm.Expr(nowEpochExpr),
-				})
-			if upd.Error != nil {
-				return upd.Error
-			}
-			res = UpsertMessageResult{Changed: upd.RowsAffected > 0, Placeholder: true}
-			return nil
-		})
-		if err != nil {
-			return UpsertMessageResult{}, err
-		}
-		return res, nil
-	}
-
 	var out UpsertMessageResult
 	err := s.runInTx(ctx, func(tx *Store) error {
 		initialRecalled := isRecalledInt
@@ -1028,6 +960,10 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 			return ins.Error
 		}
 		if ins.RowsAffected > 0 {
+			if placeholder {
+				out = UpsertMessageResult{Changed: true, Inserted: true, Placeholder: true}
+				return nil
+			}
 			out = UpsertMessageResult{
 				Changed:        true,
 				Inserted:       true,
@@ -1039,6 +975,20 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 			if msg.Content != nil {
 				out.Content = *msg.Content
 			}
+			return nil
+		}
+
+		if placeholder {
+			upd := tx.gdb(ctx).Model(&models.Message{}).
+				Where("account_id = ? AND group_id = ? AND message_id = ? AND is_recalled = 0", msg.AccountID, msg.GroupID, msg.MessageID).
+				Updates(map[string]any{
+					"is_recalled": 1,
+					"updated_at":  gorm.Expr(nowEpochExpr),
+				})
+			if upd.Error != nil {
+				return upd.Error
+			}
+			out = UpsertMessageResult{Changed: upd.RowsAffected > 0, Placeholder: true}
 			return nil
 		}
 
@@ -1081,20 +1031,20 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 				OR (? > alert_eligible AND is_deleted = 0)
 			)`,
 				insertOnly,
-				nullInt64Ptr(msg.MessageTime), nullIfEmpty(msg.SenderUID), nullIfEmpty(msg.SenderName), nullStrPtr(msg.Content),
-				nullIntPtr(msg.MessageType), nullIntPtr(msg.SubType), nullIntPtr(msg.MediaType), nullIntPtr(msg.RecallStatus), isSystemInt, msgKind,
+				nullPtr(msg.MessageTime), nullIfEmpty(msg.SenderUID), nullIfEmpty(msg.SenderName), nullPtr(msg.Content),
+				nullPtr(msg.MessageType), nullPtr(msg.SubType), nullPtr(msg.MediaType), nullPtr(msg.RecallStatus), isSystemInt, msgKind,
 				mergedQuoteParam,
 				isRecalledInt, alertEligibleInt,
 			).
 			Updates(map[string]any{
-				"message_time":       nullInt64Ptr(msg.MessageTime),
+				"message_time":       nullPtr(msg.MessageTime),
 				"sender_uid":         nullIfEmpty(msg.SenderUID),
 				"sender_name":        nullIfEmpty(msg.SenderName),
-				"content":            nullStrPtr(msg.Content),
-				"message_type":       nullIntPtr(msg.MessageType),
-				"sub_type":           nullIntPtr(msg.SubType),
-				"media_type":         nullIntPtr(msg.MediaType),
-				"recall_status":      nullIntPtr(msg.RecallStatus),
+				"content":            nullPtr(msg.Content),
+				"message_type":       nullPtr(msg.MessageType),
+				"sub_type":           nullPtr(msg.SubType),
+				"media_type":         nullPtr(msg.MediaType),
+				"recall_status":      nullPtr(msg.RecallStatus),
 				"recall_placeholder": 0,
 				"source":             gorm.Expr("CASE WHEN recall_placeholder = 1 OR (? > alert_eligible AND is_deleted = 0) THEN ? ELSE source END", alertEligibleInt, src),
 				"is_recalled":        gorm.Expr("GREATEST(is_recalled, CASE WHEN ? = 1 OR EXISTS(?) THEN 1 ELSE 0 END)", isRecalledInt, recallSub),
@@ -1103,7 +1053,7 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 				"alert_eligible":     gorm.Expr("CASE WHEN is_deleted = 0 THEN GREATEST(alert_eligible, ?) ELSE alert_eligible END", alertEligibleInt),
 				"raw_json":           string(rawBytes),
 				"quote":              mergedQuoteParam,
-				"embedding_revision": gorm.Expr("CASE WHEN COALESCE(content::text, '__null__') <> COALESCE(?::text, '__null__') THEN embedding_revision + 1 ELSE embedding_revision END", nullStrPtr(msg.Content)),
+				"embedding_revision": gorm.Expr("CASE WHEN COALESCE(content::text, '__null__') <> COALESCE(?::text, '__null__') THEN embedding_revision + 1 ELSE embedding_revision END", nullPtr(msg.Content)),
 				"updated_at":         gorm.Expr(nowEpochExpr),
 			})
 		if upd.Error != nil {
@@ -1183,21 +1133,14 @@ func (s *Store) UpsertAssets(ctx context.Context, assets []StoredAsset) error {
 			keys = append(keys, k)
 		}
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		a, b := keys[i], keys[j]
-		if a.accountID != b.accountID {
-			return a.accountID < b.accountID
-		}
-		if a.groupID != b.groupID {
-			return a.groupID < b.groupID
-		}
-		if a.messageID != b.messageID {
-			return a.messageID < b.messageID
-		}
-		if a.assetType != b.assetType {
-			return a.assetType < b.assetType
-		}
-		return a.assetKey < b.assetKey
+	slices.SortFunc(keys, func(a, b assetKey) int {
+		return cmp.Or(
+			cmp.Compare(a.accountID, b.accountID),
+			cmp.Compare(a.groupID, b.groupID),
+			cmp.Compare(a.messageID, b.messageID),
+			cmp.Compare(a.assetType, b.assetType),
+			cmp.Compare(a.assetKey, b.assetKey),
+		)
 	})
 	now := time.Now().Unix()
 	const batchSize = 200
@@ -1283,15 +1226,12 @@ func (s *Store) InsertAlertEvents(ctx context.Context, events []PendingAlertEven
 		}
 		byKey[k] = ev
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		a, b := keys[i], keys[j]
-		if a.accountID != b.accountID {
-			return a.accountID < b.accountID
-		}
-		if a.groupID != b.groupID {
-			return a.groupID < b.groupID
-		}
-		return a.messageID < b.messageID
+	slices.SortFunc(keys, func(a, b alertKey) int {
+		return cmp.Or(
+			cmp.Compare(a.accountID, b.accountID),
+			cmp.Compare(a.groupID, b.groupID),
+			cmp.Compare(a.messageID, b.messageID),
+		)
 	})
 	now := time.Now().Unix()
 	eligibleMsgSub := s.gdb(ctx).Session(&gorm.Session{NewDB: true}).

@@ -893,3 +893,114 @@ func TestParseHeartbeatCountersStringAndMap(t *testing.T) {
 		t.Fatalf("expected consecutiveFailures=2 from map, got %+v", fromMap)
 	}
 }
+
+func TestNotifyAuditRegressionFixes(t *testing.T) {
+	// 1. enabledInt handles falsy numeric/string representations without breaking nil default=1.
+	for _, falsy := range []any{false, 0, int64(0), float64(0), "0", "false", "FALSE"} {
+		if got := enabledInt(falsy); got != 0 {
+			t.Errorf("enabledInt(%#v) = %d, want 0", falsy, got)
+		}
+	}
+	for _, truthy := range []any{nil, true, 1, float64(1), "1", "true"} {
+		if got := enabledInt(truthy); got != 1 {
+			t.Errorf("enabledInt(%#v) = %d, want 1", truthy, got)
+		}
+	}
+
+	// 2. normalizeRule on PATCH drops blank/nil matchType instead of writing empty/null to DB.
+	for _, rawMT := range []any{"", nil} {
+		draft, msg := normalizeRule(object{"name": "renamed", "matchType": rawMT}, true)
+		if msg != "" {
+			t.Fatalf("normalizeRule PATCH unexpected error: %q", msg)
+		}
+		if _, exists := draft["matchType"]; exists {
+			t.Fatalf("normalizeRule PATCH should omit blank/nil matchType, got %+v", draft)
+		}
+	}
+
+	// 3. newNotifyProxyHTTPClient rejects misconfigured proxy settings & does not follow redirects.
+	for _, tc := range []struct {
+		pt, host string
+		port     int
+	}{
+		{"socks5", "", 1080},
+		{"http", "127.0.0.1", 0},
+		{"https", "127.0.0.1", 70000},
+		{"ftp", "127.0.0.1", 8080},
+	} {
+		if _, err := newNotifyProxyHTTPClient(tc.pt, tc.host, tc.port, "", ""); err == nil {
+			t.Errorf("expected error for invalid proxy (%q, %q, %d)", tc.pt, tc.host, tc.port)
+		}
+	}
+	redirectTargetHit := false
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirectTargetHit = true
+		w.WriteHeader(200)
+	}))
+	defer targetSrv.Close()
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetSrv.URL+"/steal", http.StatusFound)
+	}))
+	defer redirSrv.Close()
+	noRedirClient, err := newNotifyProxyHTTPClient("none", "", 0, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resRedir := validateTelegramGetMe(context.Background(), noRedirClient, "secret-tok", redirSrv.URL)
+	if resRedir["ok"] != false || redirectTargetHit {
+		t.Fatalf("expected redirect not to be followed (hit=%v, res=%+v)", redirectTargetHit, resRedir)
+	}
+
+	// 4. validateDiscordGetMe maps non-401 HTTP errors accurately (not "network").
+	dcSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Authorization") {
+		case "Bot forbidden":
+			http.Error(w, "Missing Access", 403)
+		case "Bot limited":
+			http.Error(w, "Rate limited", 429)
+		default:
+			http.Error(w, "Upstream error", 500)
+		}
+	}))
+	defer dcSrv.Close()
+	for tok, wantReason := range map[string]string{
+		"forbidden": "forbidden",
+		"limited":   "rate_limited",
+		"boom":      "provider",
+	} {
+		res := validateDiscordGetMe(context.Background(), dcSrv.Client(), tok, dcSrv.URL)
+		if res["ok"] != false || res["reason"] != wantReason {
+			t.Errorf("validateDiscordGetMe(%s) = %+v, want reason=%s", tok, res, wantReason)
+		}
+	}
+
+	// 5. createAdminChannel / updateAdminChannel set HTTP 400 on unsupported platform.
+	s := &Server{}
+	reqCreate := &request{Request: httptest.NewRequest(http.MethodPost, "/api/admin/channels", nil), owner: "u1", body: object{"platform": "slack"}}
+	createOut, err := s.createAdminChannel(reqCreate)
+	if err != nil || reqCreate.status != 400 || createOut.(object)["ok"] != false {
+		t.Fatalf("createAdminChannel unsupported platform: status=%d out=%+v err=%v", reqCreate.status, createOut, err)
+	}
+	httpPatch := httptest.NewRequest(http.MethodPatch, "/api/admin/channels/slack/1", nil)
+	httpPatch.SetPathValue("platform", "slack")
+	httpPatch.SetPathValue("id", "1")
+	reqPatch := &request{Request: httpPatch, owner: "u1", body: object{"label": "x"}}
+	patchOut, err := s.updateAdminChannel(reqPatch)
+	if err != nil || reqPatch.status != 400 || patchOut.(object)["ok"] != false {
+		t.Fatalf("updateAdminChannel unsupported platform: status=%d out=%+v err=%v", reqPatch.status, patchOut, err)
+	}
+
+	// 6. validateImportRuleRow rejects negative/fractional targetId and preserves earlier validation errors.
+	r0 := validateImportRuleRow(0, object{"platform": "telegram", "channelConfigId": float64(1), "targetId": float64(-5), "keywords": []any{"hi"}}, nil, nil, nil)
+	r1 := validateImportRuleRow(1, object{"platform": "telegram", "channelConfigId": float64(1), "targetId": float64(1.5), "keywords": []any{"hi"}}, nil, nil, nil)
+	r2 := validateImportRuleRow(2, object{"platform": "telegram", "channelConfigId": float64(1), "chatId": "100", "matchType": "bogus", "keywords": []any{}}, nil, nil, nil)
+	if r0["ok"] != false || !strings.Contains(txt(r0["error"]), "targetId") {
+		t.Fatalf("expected negative targetId rejection, got %+v", r0)
+	}
+	if r1["ok"] != false || !strings.Contains(txt(r1["error"]), "targetId") {
+		t.Fatalf("expected fractional targetId rejection, got %+v", r1)
+	}
+	if r2["ok"] != false || !strings.Contains(txt(r2["error"]), "matchType") {
+		t.Fatalf("expected matchType error to be preserved, got %+v", r2)
+	}
+}

@@ -152,6 +152,9 @@ func (s *modelSession) request(ctx context.Context) (turn, error) {
 				return t, nil
 			}
 		}
+		if ctx.Err() != nil {
+			return turn{}, ctx.Err()
+		}
 		var f *failure
 		if !errors.As(err, &f) || f.code != "LLM_PROVIDER_TIMEOUT" && f.code != "LLM_PROVIDER_REQUEST_FAILED" && f.code != "LLM_PROVIDER_RESPONSE_READ_FAILED" && f.code != "LLM_PROVIDER_EMPTY" || attempt == 10 {
 			return turn{}, err

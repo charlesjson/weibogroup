@@ -32,21 +32,99 @@ var allowedImportRuleFields = map[string]bool{
 	"enabled":           true,
 }
 
+type importTargetRow struct {
+	ID              int    `gorm:"column:id"`
+	Platform        string `gorm:"column:platform"`
+	ChannelConfigID int    `gorm:"column:channel_config_id"`
+	ChatID          string `gorm:"column:chat_id"`
+}
+
+type targetLookupKey struct {
+	platform  string
+	channelID int
+	chatID    string
+}
+
+func validateImportRuleRow(
+	i int,
+	raw object,
+	targetByID map[int]importTargetRow,
+	targetByKey map[targetLookupKey]importTargetRow,
+	ownedAccounts map[string]struct{},
+) object {
+	draft, message := normalizeRule(raw, false)
+	if message == "" {
+		message = validateAdminRuleDraft(draft)
+	}
+	channel := raw["channelConfigId"]
+	if channel == nil {
+		channel = raw["channelId"]
+	}
+	n, _ := number(channel)
+	platform := defaultText(raw["platform"], "telegram")
+	chat := strings.TrimSpace(txt(raw["chatId"]))
+	tid, _ := number(raw["targetId"])
+	draft["index"], draft["ok"], draft["platform"], draft["channelConfigId"], draft["chatId"] = i, false, platform, n, chat
+	if tid > 0 {
+		draft["targetId"] = tid
+	}
+	for key := range draft {
+		if !allowedImportRuleFields[key] {
+			delete(draft, key)
+		}
+	}
+	if draft["matchType"] != "contains" && draft["matchType"] != "exact" && draft["matchType"] != "regex" {
+		draft["matchType"] = "contains"
+	}
+	switch {
+	case platform != "telegram" && platform != "discord":
+		message = "不支持的平台"
+	case n <= 0 || n != float64(int(n)):
+		message = "缺少 channelConfigId"
+	case raw["targetId"] != nil && (tid <= 0 || tid != float64(int(tid))):
+		message = "targetId 必须是正整数"
+	case tid <= 0 && chat == "":
+		message = "缺少 targetId 或 chatId"
+	case message == "" && len(splitNotifyList(draft["keywords"])) == 0:
+		message = "至少需要一个关键词"
+	}
+	if message == "" {
+		var target importTargetRow
+		var found bool
+		if int(tid) > 0 {
+			target, found = targetByID[int(tid)]
+		} else {
+			target, found = targetByKey[targetLookupKey{platform: platform, channelID: int(n), chatID: chat}]
+		}
+		if !found || target.Platform != platform || float64(target.ChannelConfigID) != n {
+			if tid > 0 {
+				message = "推送目标不属于指定的平台和渠道"
+			} else {
+				message = "未找到匹配的推送目标"
+			}
+		} else {
+			draft["targetId"] = float64(target.ID)
+		}
+	}
+	if message == "" {
+		for _, account := range splitNotifyList(draft["sourceAccounts"]) {
+			if _, ok := ownedAccounts[account]; !ok {
+				message = "来源账号不属于当前用户"
+				break
+			}
+		}
+	}
+	draft["ok"] = message == ""
+	if message != "" {
+		draft["error"] = message
+	}
+	return draft
+}
+
 func (s *Server) importNotifyRules(r *request) (any, error) {
 	inputs, _ := r.body["rows"].([]any)
 	results := make([]object, 0, len(inputs))
 
-	type importTargetRow struct {
-		ID              int    `gorm:"column:id"`
-		Platform        string `gorm:"column:platform"`
-		ChannelConfigID int    `gorm:"column:channel_config_id"`
-		ChatID          string `gorm:"column:chat_id"`
-	}
-	type targetLookupKey struct {
-		platform  string
-		channelID int
-		chatID    string
-	}
 	targetByID := map[int]importTargetRow{}
 	targetByKey := map[targetLookupKey]importTargetRow{}
 	ownedAccounts := map[string]struct{}{}
@@ -118,71 +196,7 @@ func (s *Server) importNotifyRules(r *request) (any, error) {
 
 	for i, input := range inputs {
 		raw, _ := input.(map[string]any)
-		draft, message := normalizeRule(raw, false)
-		if message == "" {
-			message = validateAdminRuleDraft(draft)
-		}
-		channel := raw["channelConfigId"]
-		if channel == nil {
-			channel = raw["channelId"]
-		}
-		n, _ := number(channel)
-		platform := defaultText(raw["platform"], "telegram")
-		chat := strings.TrimSpace(txt(raw["chatId"]))
-		tid, _ := number(raw["targetId"])
-		draft["index"], draft["ok"], draft["platform"], draft["channelConfigId"], draft["chatId"] = i, false, platform, n, chat
-		if tid > 0 {
-			draft["targetId"] = tid
-		}
-		for key := range draft {
-			if !allowedImportRuleFields[key] {
-				delete(draft, key)
-			}
-		}
-		if draft["matchType"] != "contains" && draft["matchType"] != "exact" && draft["matchType"] != "regex" {
-			draft["matchType"] = "contains"
-		}
-		switch {
-		case platform != "telegram" && platform != "discord":
-			message = "不支持的平台"
-		case n <= 0 || n != float64(int(n)):
-			message = "缺少 channelConfigId"
-		case tid == 0 && chat == "":
-			message = "缺少 targetId 或 chatId"
-		case len(splitNotifyList(draft["keywords"])) == 0:
-			message = "至少需要一个关键词"
-		}
-		if message == "" {
-			var target importTargetRow
-			var found bool
-			if int(tid) > 0 {
-				target, found = targetByID[int(tid)]
-			} else {
-				target, found = targetByKey[targetLookupKey{platform: platform, channelID: int(n), chatID: chat}]
-			}
-			if !found || target.Platform != platform || float64(target.ChannelConfigID) != n {
-				if tid > 0 {
-					message = "推送目标不属于指定的平台和渠道"
-				} else {
-					message = "未找到匹配的推送目标"
-				}
-			} else {
-				draft["targetId"] = float64(target.ID)
-			}
-		}
-		if message == "" {
-			for _, account := range splitNotifyList(draft["sourceAccounts"]) {
-				if _, ok := ownedAccounts[account]; !ok {
-					message = "来源账号不属于当前用户"
-					break
-				}
-			}
-		}
-		draft["ok"] = message == ""
-		if message != "" {
-			draft["error"] = message
-		}
-		results = append(results, draft)
+		results = append(results, validateImportRuleRow(i, raw, targetByID, targetByKey, ownedAccounts))
 	}
 	apply := r.body["apply"] == true
 	if apply {

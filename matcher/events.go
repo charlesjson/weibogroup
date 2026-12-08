@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -164,6 +165,36 @@ func (w *worker) process(ctx context.Context, c claim, ruleCache map[string][]ru
 	})
 }
 
+func decodeStringList(raw []byte) []string {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var items []any
+	if dec.Decode(&items) != nil {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if item != nil {
+			out = append(out, fmt.Sprint(item))
+		}
+	}
+	return clean(out)
+}
+
+func decodeStrategy(raw []byte) (strategy, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, nil
+	}
+	var p strategy
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
 func loadRules(ctx context.Context, tx *gorm.DB, owner string) ([]rule, error) {
 	var rows []struct {
 		ID                int    `gorm:"column:id"`
@@ -187,13 +218,7 @@ func loadRules(ctx context.Context, tx *gorm.DB, owner string) ([]rule, error) {
 		r := rule{ID: row.ID, MatchType: row.MatchType}
 		fields := [6][]byte{row.Keywords, row.SourceAccounts, row.SourceGroups, row.SourceSenderUIDs, row.SourceSenderNames, row.IngestSources}
 		for i, target := range []*[]string{&r.Keywords, &r.SourceAccounts, &r.SourceGroups, &r.SourceSenderUids, &r.SourceSenderNames, &r.IngestSources} {
-			var items []any
-			if json.Unmarshal(fields[i], &items) == nil {
-				for _, item := range items {
-					*target = append(*target, fmt.Sprint(item))
-				}
-			}
-			*target = clean(*target)
+			*target = decodeStringList(fields[i])
 		}
 		r.prepare()
 		rules = append(rules, r)
@@ -203,21 +228,18 @@ func loadRules(ctx context.Context, tx *gorm.DB, owner string) ([]rule, error) {
 
 func (w *worker) matchEvent(ctx context.Context, tx *gorm.DB, e event, p payload, ruleCache map[string][]rule) error {
 	var rules []rule
-	var err error
+	var ok bool
 	if ruleCache != nil {
-		if cached, ok := ruleCache[e.Owner]; ok {
-			rules = cached
-		} else {
-			rules, err = loadRules(ctx, tx, e.Owner)
-			if err != nil {
-				return err
-			}
-			ruleCache[e.Owner] = rules
-		}
-	} else {
+		rules, ok = ruleCache[e.Owner]
+	}
+	if !ok {
+		var err error
 		rules, err = loadRules(ctx, tx, e.Owner)
 		if err != nil {
 			return err
+		}
+		if ruleCache != nil {
+			ruleCache[e.Owner] = rules
 		}
 	}
 	for _, r := range rules {
@@ -345,9 +367,11 @@ func (w *worker) deliver(ctx context.Context, tx *gorm.DB, e event, ruleID int, 
 			chat:     row.ChatID,
 			template: row.Template,
 		}
-		if err := json.Unmarshal(row.PushStrategy, &d.policy); err != nil {
+		policy, err := decodeStrategy(row.PushStrategy)
+		if err != nil {
 			return err
 		}
+		d.policy = policy
 		dests = append(dests, d)
 	}
 	for _, d := range dests {

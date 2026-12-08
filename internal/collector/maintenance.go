@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -159,14 +160,8 @@ func (m *AccountMaintenance) SyncContactGroups(ctx context.Context) error {
 		if tp == nil || *tp != 2 {
 			continue
 		}
-		gid := asStr(user["idstr"])
-		if gid == "" {
-			gid = asStr(user["id"])
-		}
-		name := asStr(user["name"])
-		if name == "" {
-			name = asStr(user["screen_name"])
-		}
+		gid := cmp.Or(asStr(user["idstr"]), asStr(user["id"]))
+		name := cmp.Or(asStr(user["name"]), asStr(user["screen_name"]))
 		if gid == "" || name == "" {
 			continue
 		}
@@ -186,8 +181,8 @@ func (m *AccountMaintenance) SyncContactGroups(ctx context.Context) error {
 					if jm == nil {
 						continue
 					}
-					gid := coalesceNonEmpty(asStr(jm["id"]), asStr(jm["gid"]), asStr(jm["group_id"]))
-					name := coalesceNonEmpty(asStr(jm["name"]), asStr(jm["screen_name"]))
+					gid := cmp.Or(asStr(jm["id"]), asStr(jm["gid"]), asStr(jm["group_id"]))
+					name := cmp.Or(asStr(jm["name"]), asStr(jm["screen_name"]))
 					if !IsMessageID(gid) || name == "" {
 						continue
 					}
@@ -303,9 +298,6 @@ func (m *AccountMaintenance) RunPass(ctx context.Context) {
 	shouldProbe := gov != nil && gov.ShouldProbe()
 	refreshDue := !now.Before(m.nextRefreshAt) && (gov == nil || !gov.ShouldPauseBackgroundWork())
 	if ctx.Err() == nil && (shouldProbe || refreshDue) {
-		if refreshDue {
-			m.nextRefreshAt = now.Add(m.nextRefreshDelay())
-		}
 		if shouldProbe && gov != nil {
 			err := gov.ExecuteProbe(ctx, func() error {
 				if _, verr := m.client.Verify(ctx); verr != nil {
@@ -334,7 +326,8 @@ func (m *AccountMaintenance) RunPass(ctx context.Context) {
 				m.log.Warn("account identity probe failed", "sessionStatus", gov.SessionStatus(), "err", err.Error())
 				m.recoverMalformedProbe(ctx, err)
 			}
-		} else {
+		} else if refreshDue {
+			m.nextRefreshAt = now.Add(m.nextRefreshDelay())
 			m.startBackgroundCookieRefresh(ctx)
 		}
 
@@ -398,13 +391,7 @@ func (m *AccountMaintenance) startBackgroundCookieRefresh(ctx context.Context) {
 			res = r
 			return err
 		}
-		var err error
-		if m.client.Governor != nil {
-			err = m.client.Governor.Execute(ctx, ClassJob, op, false)
-		} else {
-			err = op()
-		}
-		if err != nil {
+		if err := m.client.exec(ctx, ClassJob, false, op); err != nil {
 			if ctx.Err() == nil {
 				m.log.Warn("periodic HTTP cookie refresh failed", "err", err.Error())
 			}

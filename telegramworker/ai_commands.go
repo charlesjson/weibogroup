@@ -55,121 +55,76 @@ func parseDailyArg(arg string, now time.Time) (date, profileArg string, ok bool)
 	}
 }
 
-func (s scope) groupsAnswer(groups []groupChoice, account, group string, page int) answer {
-	if len(groups) == 0 {
-		a := say(s.text("telegram.ai.groupsEmpty"))
+func (s scope) pagedPickerAnswer(titleKey, emptyKey, itemPrefix, navPrefix string, total, page int, renderItem func(idx int) (line, btnLabel string), extraFooter ...params) answer {
+	if total == 0 {
+		a := say(s.text(emptyKey))
 		if s.isHTML() {
 			a.buttons = [][]params{{button(s.plain("telegram.menu.btnBack"), "mn:home")}}
 		}
 		return a
 	}
-	totalPages := (len(groups) + aiListPageSize - 1) / aiListPageSize
-	if page < 1 {
-		page = 1
-	}
-	if page > totalPages {
-		page = totalPages
-	}
+	totalPages := (total + aiListPageSize - 1) / aiListPageSize
+	page = min(totalPages, max(1, page))
 	start := (page - 1) * aiListPageSize
-	end := min(start+aiListPageSize, len(groups))
+	end := min(start+aiListPageSize, total)
 
-	lines := []string{s.bold(s.plain("telegram.ai.groupsTitle"))}
+	lines := []string{s.bold(s.plain(titleKey))}
 	if totalPages > 1 {
-		lines = append(lines, s.text("command.rules.page", "page", page, "total", totalPages, "count", len(groups)))
+		lines = append(lines, s.text("command.rules.page", "page", page, "total", totalPages, "count", total))
 	}
 	var buttons [][]params
 	var row []params
 	for idx := start; idx < end; idx++ {
+		line, btnLabel := renderItem(idx)
+		lines = append(lines, line)
+		row = append(row, button(btnLabel, fmt.Sprintf("%s:%d", itemPrefix, idx+1)))
+		if len(row) == 2 {
+			buttons = append(buttons, row)
+			row = nil
+		}
+	}
+	if len(row) > 0 {
+		buttons = append(buttons, row)
+	}
+	if totalPages > 1 {
+		var nav []params
+		if page > 1 {
+			nav = append(nav, button(s.plain("command.rules.prevPage"), fmt.Sprintf("%s:%d", navPrefix, page-1)))
+		}
+		if page < totalPages {
+			nav = append(nav, button(s.plain("command.rules.nextPage"), fmt.Sprintf("%s:%d", navPrefix, page+1)))
+		}
+		if len(nav) > 0 {
+			buttons = append(buttons, nav)
+		}
+	}
+	footer := append(extraFooter, button(s.plain("telegram.menu.btnBack"), "mn:home"))
+	buttons = append(buttons, footer)
+	return answer{text: strings.Join(lines, "\n"), buttons: buttons}
+}
+
+func (s scope) groupsAnswer(groups []groupChoice, account, group string, page int) answer {
+	return s.pagedPickerAnswer("telegram.ai.groupsTitle", "telegram.ai.groupsEmpty", "ug", "ugp", len(groups), page, func(idx int) (string, string) {
 		g := groups[idx]
 		mark := ""
 		if account == g.Account && group == g.ID {
 			mark = " ✓"
 		}
-		lines = append(lines, fmt.Sprintf("%d. %s (%s/%s)%s", idx+1, s.esc(g.Name), s.code(g.Account), s.code(g.ID), mark))
-		btnLabel := fmt.Sprintf("%d. %s%s", idx+1, truncate(g.Name, 18), mark)
-		row = append(row, button(btnLabel, fmt.Sprintf("ug:%d", idx+1)))
-		if len(row) == 2 {
-			buttons = append(buttons, row)
-			row = nil
-		}
-	}
-	if len(row) > 0 {
-		buttons = append(buttons, row)
-	}
-	if totalPages > 1 {
-		var nav []params
-		if page > 1 {
-			nav = append(nav, button(s.plain("command.rules.prevPage"), fmt.Sprintf("ugp:%d", page-1)))
-		}
-		if page < totalPages {
-			nav = append(nav, button(s.plain("command.rules.nextPage"), fmt.Sprintf("ugp:%d", page+1)))
-		}
-		if len(nav) > 0 {
-			buttons = append(buttons, nav)
-		}
-	}
-	buttons = append(buttons, []params{button(s.plain("telegram.menu.btnBack"), "mn:home")})
-	return answer{text: strings.Join(lines, "\n"), buttons: buttons}
+		return fmt.Sprintf("%d. %s (%s/%s)%s", idx+1, s.esc(g.Name), s.code(g.Account), s.code(g.ID), mark),
+			fmt.Sprintf("%d. %s%s", idx+1, truncate(g.Name, 18), mark)
+	})
 }
 
 func (s scope) promptsAnswer(profiles []profile, selected string, page int) answer {
-	if len(profiles) == 0 {
-		a := say(s.text("telegram.ai.promptsEmpty"))
-		if s.isHTML() {
-			a.buttons = [][]params{{button(s.plain("telegram.menu.btnBack"), "mn:home")}}
-		}
-		return a
-	}
-	totalPages := (len(profiles) + aiListPageSize - 1) / aiListPageSize
-	if page < 1 {
-		page = 1
-	}
-	if page > totalPages {
-		page = totalPages
-	}
-	start := (page - 1) * aiListPageSize
-	end := min(start+aiListPageSize, len(profiles))
-
-	lines := []string{s.bold(s.plain("telegram.ai.promptsTitle"))}
-	if totalPages > 1 {
-		lines = append(lines, s.text("command.rules.page", "page", page, "total", totalPages, "count", len(profiles)))
-	}
-	var buttons [][]params
-	var row []params
-	for idx := start; idx < end; idx++ {
+	return s.pagedPickerAnswer("telegram.ai.promptsTitle", "telegram.ai.promptsEmpty", "up", "upp", len(profiles), page, func(idx int) (string, string) {
 		p := profiles[idx]
 		mark := ""
 		if p.id == selected {
 			mark = " ✓"
 		}
-		lines = append(lines, fmt.Sprintf("%d. %s%s", idx+1, s.esc(p.name), mark))
-		btnLabel := fmt.Sprintf("%d. %s%s", idx+1, truncate(p.name, 18), mark)
-		row = append(row, button(btnLabel, fmt.Sprintf("up:%d", idx+1)))
-		if len(row) == 2 {
-			buttons = append(buttons, row)
-			row = nil
-		}
-	}
-	if len(row) > 0 {
-		buttons = append(buttons, row)
-	}
-	if totalPages > 1 {
-		var nav []params
-		if page > 1 {
-			nav = append(nav, button(s.plain("command.rules.prevPage"), fmt.Sprintf("upp:%d", page-1)))
-		}
-		if page < totalPages {
-			nav = append(nav, button(s.plain("command.rules.nextPage"), fmt.Sprintf("upp:%d", page+1)))
-		}
-		if len(nav) > 0 {
-			buttons = append(buttons, nav)
-		}
-	}
-	buttons = append(buttons, []params{
-		button(s.plain("telegram.ai.promptOffBtn"), "up:off"),
-		button(s.plain("telegram.menu.btnBack"), "mn:home"),
-	})
-	return answer{text: strings.Join(lines, "\n"), buttons: buttons}
+		return fmt.Sprintf("%d. %s%s", idx+1, s.esc(p.name), mark),
+			fmt.Sprintf("%d. %s%s", idx+1, truncate(p.name, 18), mark)
+	}, button(s.plain("telegram.ai.promptOffBtn"), "up:off"))
 }
 
 type aiSubmitPlan struct {
@@ -199,9 +154,11 @@ func loadAIProfiles(ctx context.Context, tx *gorm.DB, owner string) ([]profile, 
 }
 
 func findAIProfile(profiles []profile, raw string) (*profile, int) {
-	n, _ := strconv.Atoi(raw)
+	if n, err := strconv.Atoi(raw); err == nil && n >= 1 && n <= len(profiles) {
+		return &profiles[n-1], n - 1
+	}
 	for i, p := range profiles {
-		if n == i+1 || n <= 0 && strings.EqualFold(raw, p.name) {
+		if strings.EqualFold(raw, p.name) {
 			return &profiles[i], i
 		}
 	}
@@ -304,7 +261,11 @@ func (w *worker) recordAISubmit(ctx context.Context, tx *gorm.DB, s scope, plan 
 		return answer{}, err
 	}
 	if jobCount > 0 {
-		replyStr := id(messageID)
+		var replyPtr *string
+		if messageID > 0 {
+			replyStr := id(messageID)
+			replyPtr = &replyStr
+		}
 		ts := time.Now().Unix()
 		pub := models.AIJobPublication{
 			JobID:            resp.JobId,
@@ -312,7 +273,7 @@ func (w *worker) recordAISubmit(ctx context.Context, tx *gorm.DB, s scope, plan 
 			Platform:         "telegram",
 			ChannelConfigID:  s.bot.ID,
 			TargetChat:       s.chatID,
-			ReplyToMessageID: &replyStr,
+			ReplyToMessageID: replyPtr,
 			Status:           "queued",
 			CreatedAt:        ts,
 			UpdatedAt:        ts,
@@ -407,21 +368,31 @@ func (w *worker) aiCommand(ctx context.Context, tx *gorm.DB, s scope, cmd, arg, 
 		if arg == "" {
 			return say(s.text("telegram.ai.useGroupUsage")), nil
 		}
-		index, _ := strconv.Atoi(arg)
-		for i, g := range groups {
-			if index == i+1 || index <= 0 && (arg == g.Account+"/"+g.ID || arg == g.ID || strings.EqualFold(arg, g.Name)) {
-				// Preserve selected prompt profile when switching groups!
-				if err := save(g.Account, g.ID, selected); err != nil {
-					return answer{}, err
+		index, idxErr := strconv.Atoi(arg)
+		matchedIdx := -1
+		if idxErr == nil && index >= 1 && index <= len(groups) {
+			matchedIdx = index - 1
+		} else {
+			for i, g := range groups {
+				if arg == g.Account+"/"+g.ID || arg == g.ID || strings.EqualFold(arg, g.Name) {
+					matchedIdx = i
+					break
 				}
-				if action == "cb" {
-					page := (i / aiListPageSize) + 1
-					a := s.groupsAnswer(groups, g.Account, g.ID, page)
-					a.callback = s.plain("telegram.ai.groupSelected", "name", g.Name)
-					return a, nil
-				}
-				return say(s.text("telegram.ai.groupSelected", "name", g.Name)), nil
 			}
+		}
+		if matchedIdx >= 0 {
+			g := groups[matchedIdx]
+			// Preserve selected prompt profile when switching groups!
+			if err := save(g.Account, g.ID, selected); err != nil {
+				return answer{}, err
+			}
+			if action == "cb" {
+				page := (matchedIdx / aiListPageSize) + 1
+				a := s.groupsAnswer(groups, g.Account, g.ID, page)
+				a.callback = s.plain("telegram.ai.groupSelected", "name", g.Name)
+				return a, nil
+			}
+			return say(s.text("telegram.ai.groupSelected", "name", g.Name)), nil
 		}
 		if action == "cb" {
 			return toastAlert(s.plain("telegram.ai.groupNotFound")), nil

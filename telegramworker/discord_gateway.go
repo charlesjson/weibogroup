@@ -16,10 +16,6 @@ import (
 
 	"github.com/gorilla/websocket"
 	"golang.org/x/net/proxy"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
-
-	"weibogroup/internal/models"
 )
 
 type discordRunner struct {
@@ -94,58 +90,20 @@ func (w *worker) discordSupervisors(ctx context.Context) {
 }
 
 func (w *worker) discordHeartbeat(ctx context.Context, r *discordRunner) {
-	if w.db == nil {
-		return
-	}
 	r.mu.Lock()
 	state := r.state
 	var last any
 	if r.lastError != "" {
 		last = r.lastError
 	}
-	data, _ := json.Marshal(params{
+	counters := params{
 		"state":               state,
 		"consecutiveFailures": r.failures,
 		"nextRetryAt":         r.retryAt,
 		"lastError":           last,
-	})
+	}
 	r.mu.Unlock()
-	status, breaker := "unknown", "closed"
-	if state == "active" {
-		status = "active"
-	} else if state == "degraded" {
-		status, breaker = state, "open"
-	}
-	now := time.Now().Unix()
-	var pollOK *int64
-	if status == "active" {
-		pollOK = &now
-	}
-	hb := models.WorkerHeartbeat{
-		WorkerKey:     fmt.Sprintf("discord-bot:%d", r.client.ID),
-		Owner:         r.client.Owner,
-		SessionStatus: status,
-		BreakerState:  breaker,
-		LastBeatAt:    now,
-		LastPollOKAt:  pollOK,
-		CountersJSON:  string(data),
-		UpdatedAt:     now,
-	}
-	err := w.db.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "worker_key"}},
-		DoUpdates: clause.Assignments(map[string]any{
-			"owner":           hb.Owner,
-			"session_status":  hb.SessionStatus,
-			"breaker_state":   hb.BreakerState,
-			"last_beat_at":    models.NowEpochExpr(),
-			"last_poll_ok_at": gorm.Expr("coalesce(excluded.last_poll_ok_at, worker_heartbeats.last_poll_ok_at)"),
-			"counters_json":   hb.CountersJSON,
-			"updated_at":      models.NowEpochExpr(),
-		}),
-	}).Create(&hb).Error
-	if err != nil && ctx.Err() == nil {
-		slog.Warn("Discord heartbeat write failed", "configId", r.client.ID)
-	}
+	w.writeHeartbeat(ctx, fmt.Sprintf("discord-bot:%d", r.client.ID), r.client.Owner, state, counters)
 }
 
 func discordWSDialer(proxyURL *url.URL) *websocket.Dialer {

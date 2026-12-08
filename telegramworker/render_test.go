@@ -238,6 +238,15 @@ func TestBuildProxyTransportHTTPSAndSOCKS5H(t *testing.T) {
 	if uNone != nil || trNone.Proxy != nil {
 		t.Fatalf("expected none proxy type to leave transport unproxied")
 	}
+
+	_, uIPv6 := buildProxyTransport("http", "[::1]", 8080, "", "")
+	if uIPv6 == nil || uIPv6.Host != "[::1]:8080" {
+		t.Fatalf("expected bracketed IPv6 proxy host to normalize cleanly, got %v", uIPv6)
+	}
+	_, uBadPort := buildProxyTransport("http", "127.0.0.1", 65536, "", "")
+	if uBadPort != nil {
+		t.Fatalf("expected out-of-range port 65536 to be rejected, got %v", uBadPort)
+	}
 }
 
 func assertBalancedSimpleHTML(t *testing.T, s string) {
@@ -343,5 +352,19 @@ func TestDiscordClientPoolingPruneAndTargetRefreshCache(t *testing.T) {
 	}
 	if len(w.targetRefreshCache) > targetRefreshCacheCap {
 		t.Fatalf("targetRefreshCache exceeded cap: %d > %d", len(w.targetRefreshCache), targetRefreshCacheCap)
+	}
+}
+
+func TestCitationSkipsLocalhostAndPublicationChunksHandlesLeadingBracket(t *testing.T) {
+	localURL, _ := url.Parse("http://localhost:8787/")
+	got := citationHTML("see [1001]", localURL, "acc", "grp")
+	if strings.Contains(got, "localhost") || strings.Contains(got, "<a href=") {
+		t.Fatalf("expected localhost citation link to be omitted, got %q", got)
+	}
+
+	body := "😀[" + strings.Repeat("a", 4000)
+	chunks := publicationChunks(body)
+	if len(chunks) < 2 || strings.Join(chunks, "") != body {
+		t.Fatalf("unexpected chunks for leading surrogate+bracket: count=%d", len(chunks))
 	}
 }

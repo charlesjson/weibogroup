@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -78,8 +79,10 @@ func decodeChatRuleRow(row chatRuleRow) (chatRule, error) {
 	blobs := [5][]byte{row.Keywords, row.Accounts, row.Groups, row.Senders, row.SenderNames}
 	for i, k := range [5]string{"keywords", "accounts", "groups", "senders", "sendernames"} {
 		var values []string
-		if err := json.Unmarshal(blobs[i], &values); err != nil {
-			return chatRule{}, err
+		if len(bytes.TrimSpace(blobs[i])) > 0 {
+			if err := json.Unmarshal(blobs[i], &values); err != nil {
+				return chatRule{}, err
+			}
 		}
 		r.lists[k] = values
 	}
@@ -452,7 +455,7 @@ func (s scope) applyFieldUpdate(ctx context.Context, tx *gorm.DB, r *chatRule, f
 		oldVal = r.mode
 		nextMode = value
 	}
-	if nextMode == "regex" {
+	if (field == "keywords" || field == "matchtype") && nextMode == "regex" {
 		if msg, ok := validateRegexPatterns(nextLists["keywords"], s); !ok {
 			return "", "", msg, nil
 		}
@@ -502,6 +505,12 @@ func (s scope) applyFieldUpdate(ctx context.Context, tx *gorm.DB, r *chatRule, f
 		newVal = s.join(r.lists[field])
 	}
 	return oldVal, newVal, "", err
+}
+
+func (s scope) setDestinationEnabled(ctx context.Context, tx *gorm.DB, destID, enabled int) error {
+	return tx.WithContext(ctx).Model(&models.MonitorRuleDestination{}).
+		Where("id = ? AND owner_user_id = ?", destID, s.bot.Owner).
+		Updates(map[string]any{"enabled": enabled, "updated_at": models.NowEpochExpr()}).Error
 }
 
 var setfield = regexp.MustCompile(`^(\d+)\s+(\S+)\s+([\s\S]+)$`)
@@ -605,9 +614,7 @@ func (w *worker) ruleCommand(ctx context.Context, tx *gorm.DB, s scope, cmd, arg
 	}
 	if cmd == "alertmute" {
 		if r.destCount > 1 {
-			err = tx.WithContext(ctx).Model(&models.MonitorRuleDestination{}).
-				Where("id = ? AND owner_user_id = ?", r.dest, s.bot.Owner).
-				Updates(map[string]any{"enabled": 0, "updated_at": models.NowEpochExpr()}).Error
+			err = s.setDestinationEnabled(ctx, tx, r.dest, 0)
 			return toastAlert(s.plain("command.toggle.destMuted", "id", key)), err
 		}
 		err = tx.WithContext(ctx).Model(&models.MonitorRule{}).
@@ -713,9 +720,7 @@ func (w *worker) ruleCommand(ctx context.Context, tx *gorm.DB, s scope, cmd, arg
 				destEnabled = 0
 				cbKey = "muted"
 			}
-			if err = tx.WithContext(ctx).Model(&models.MonitorRuleDestination{}).
-				Where("id = ? AND owner_user_id = ?", r.dest, s.bot.Owner).
-				Updates(map[string]any{"enabled": destEnabled, "updated_at": models.NowEpochExpr()}).Error; err != nil {
+			if err = s.setDestinationEnabled(ctx, tx, r.dest, destEnabled); err != nil {
 				return answer{}, err
 			}
 			r.destEnabled = destEnabled
@@ -738,9 +743,7 @@ func (w *worker) ruleCommand(ctx context.Context, tx *gorm.DB, s scope, cmd, arg
 			} else if r.enabled == 0 {
 				msgKey = "destUnmutedGlobalOff"
 			}
-			err = tx.WithContext(ctx).Model(&models.MonitorRuleDestination{}).
-				Where("id = ? AND owner_user_id = ?", r.dest, s.bot.Owner).
-				Updates(map[string]any{"enabled": destEnabled, "updated_at": models.NowEpochExpr()}).Error
+			err = s.setDestinationEnabled(ctx, tx, r.dest, destEnabled)
 			r.destEnabled = destEnabled
 			if cmd == "card" {
 				a := s.card(*r)
@@ -763,9 +766,7 @@ func (w *worker) ruleCommand(ctx context.Context, tx *gorm.DB, s scope, cmd, arg
 		r.enabled = newEnabled
 		// When unmuting a single-dest rule, also ensure its destination is enabled.
 		if !wantMute && r.destCount <= 1 && r.destEnabled == 0 {
-			if err = tx.WithContext(ctx).Model(&models.MonitorRuleDestination{}).
-				Where("id = ? AND owner_user_id = ?", r.dest, s.bot.Owner).
-				Updates(map[string]any{"enabled": 1, "updated_at": models.NowEpochExpr()}).Error; err != nil {
+			if err = s.setDestinationEnabled(ctx, tx, r.dest, 1); err != nil {
 				return answer{}, err
 			}
 			r.destEnabled = 1

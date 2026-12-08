@@ -207,13 +207,19 @@ func TestRankedCandidateComparisonAndFallbackReasons(t *testing.T) {
 		}
 	}
 
-	// Cursor mode vs non-cursor error behavior in executeSemanticMessages.
+	// Cursor mode vs non-cursor error behavior in executeSemanticMessages (including nil semantic / nil expr guards).
+	nilSemSrv := &Server{}
+	reqCursor := &request{Request: httptest.NewRequest("GET", "/api/v1/messages?q=hello", nil)}
+	_, err := nilSemSrv.executeSemanticMessages(reqCursor, selection{}, "semantic", "k", false, "semantic", object{})
+	var ae apiError
+	if !errors.As(err, &ae) || ae.status != 503 || ae.code != "SEMANTIC_SEARCH_UNAVAILABLE" {
+		t.Fatalf("expected 503 SEMANTIC_SEARCH_UNAVAILABLE when s.semantic is nil, got %v", err)
+	}
+
 	s := &Server{
 		semantic: &semanticService{cfg: semantic.Config{Enabled: false}},
 	}
-	reqCursor := &request{Request: httptest.NewRequest("GET", "/api/v1/messages?q=hello", nil)}
-	_, err := s.executeSemanticMessages(reqCursor, selection{}, "semantic", "k", false, "semantic", object{})
-	var ae apiError
+	_, err = s.executeSemanticMessages(reqCursor, selection{}, "semantic", "k", false, "semantic", object{})
 	if !errors.As(err, &ae) || ae.status != 503 || ae.code != "SEMANTIC_SEARCH_UNAVAILABLE" {
 		t.Fatalf("expected 503 SEMANTIC_SEARCH_UNAVAILABLE in cursor mode when unconfigured, got %v", err)
 	}
@@ -225,6 +231,10 @@ func TestRankedCandidateComparisonAndFallbackReasons(t *testing.T) {
 			provider: &stubEmbeddingProvider{fn: func(context.Context, []string) ([][]float64, error) { return nil, errors.New("boom") }},
 			cache:    map[string]queryCacheEntry{},
 		},
+	}
+	_, err = sConfigured.executeSemanticMessages(reqCursor, selection{}, "semantic", "k", false, "semantic", object{})
+	if !errors.As(err, &ae) || ae.status != 400 || ae.code != "INVALID_CURSOR" {
+		t.Fatalf("expected 400 INVALID_CURSOR for nil expr cursor, got %v", err)
 	}
 	_, err = sConfigured.executeSemanticMessages(reqCursor, selection{expr: exprOnlySender}, "semantic", "k", false, "semantic", object{})
 	if !errors.As(err, &ae) || ae.status != 400 || ae.code != "INVALID_CURSOR" {

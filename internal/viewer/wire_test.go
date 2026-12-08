@@ -1,6 +1,9 @@
 package viewer
 
 import (
+	"errors"
+	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"testing"
 )
@@ -36,6 +39,22 @@ func TestSemanticAssetVideoURL(t *testing.T) {
 	} {
 		if got := videoURL(tc.url, tc.short); got != tc.want {
 			t.Errorf("videoURL(%q) = %t, want %t", tc.url, got, tc.want)
+		}
+	}
+}
+
+func TestUnreadCursorRejectsNegativeAndMalformedOffsets(t *testing.T) {
+	s := &Server{}
+	s.unread.put("k1", snapshot{owner: "o1", account: "a1", group: "g1", ids: []string{"1", "2"}, total: 2})
+	for _, cursor := range []string{"k1.-1", "k1.abc", "k1."} {
+		req := httptest.NewRequest("GET", "/api/v1/accounts/a1/groups/g1/unread-messages?cursor="+url.QueryEscape(cursor), nil)
+		req.SetPathValue("accountId", "a1")
+		req.SetPathValue("groupId", "g1")
+		r := &request{Request: req, routeMethod: "GET", owner: "o1", q: req.URL.Query(), w: httptest.NewRecorder()}
+		_, err := s.unreadMessages(r)
+		var ae apiError
+		if !errors.As(err, &ae) || ae.status != 409 || ae.code != "UNREAD_CURSOR_STALE" {
+			t.Fatalf("cursor %q: got %#v (err=%v), want 409 UNREAD_CURSOR_STALE", cursor, ae, err)
 		}
 	}
 }

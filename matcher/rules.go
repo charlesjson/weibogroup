@@ -29,23 +29,24 @@ type rule struct {
 	lowerKeywords, lowerSenderNames                                                            []string
 }
 
+func lowerSlice(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	out := make([]string, len(values))
+	for i, v := range values {
+		out[i] = lower(v)
+	}
+	return out
+}
+
 func (r *rule) prepare() {
-	if len(r.Keywords) > 0 && r.MatchType != "regex" {
-		r.lowerKeywords = make([]string, len(r.Keywords))
-		for i, k := range r.Keywords {
-			r.lowerKeywords[i] = lower(k)
-		}
+	if r.MatchType != "regex" {
+		r.lowerKeywords = lowerSlice(r.Keywords)
 	} else {
 		r.lowerKeywords = nil
 	}
-	if len(r.SourceSenderNames) > 0 {
-		r.lowerSenderNames = make([]string, len(r.SourceSenderNames))
-		for i, s := range r.SourceSenderNames {
-			r.lowerSenderNames[i] = lower(s)
-		}
-	} else {
-		r.lowerSenderNames = nil
-	}
+	r.lowerSenderNames = lowerSlice(r.SourceSenderNames)
 }
 
 type event struct {
@@ -176,25 +177,20 @@ func (r rule) match(e event, p payload, regex *regexEngine) []string {
 	hasLowerKeywords := len(r.lowerKeywords) == len(r.Keywords)
 	for i, k := range r.Keywords {
 		var ok bool
-		switch r.MatchType {
-		case "regex":
+		if r.MatchType == "regex" {
 			ok = utf16Length(k) <= 200 && regex.matches(k, p.Content)
-		case "exact":
+		} else {
 			lk := ""
 			if hasLowerKeywords {
 				lk = r.lowerKeywords[i]
 			} else {
 				lk = lower(k)
 			}
-			ok = content == lk
-		default:
-			lk := ""
-			if hasLowerKeywords {
-				lk = r.lowerKeywords[i]
+			if r.MatchType == "exact" {
+				ok = content == lk
 			} else {
-				lk = lower(k)
+				ok = strings.Contains(content, lk)
 			}
-			ok = strings.Contains(content, lk)
 		}
 		if ok {
 			matched = append(matched, k)

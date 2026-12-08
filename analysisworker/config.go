@@ -17,6 +17,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"weibogroup/internal/models"
+	"weibogroup/internal/workerconfig"
 )
 
 //go:embed catalog.json
@@ -211,7 +212,7 @@ func (c settings) seed(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	gdb, err := openGormFromDB(db)
+	gdb, err := workerconfig.OpenGorm(db)
 	if err != nil {
 		return err
 	}
@@ -248,7 +249,7 @@ func (w *worker) effective(ctx context.Context) (settings, error) {
 		APIKey   string `gorm:"column:api_key"`
 	}
 	res := gdb.WithContext(ctx).Table("llm_settings AS l").
-		Select("l.enabled = 1 AS enabled, coalesce(p.provider, l.provider) AS provider, coalesce(p.base_url, l.profiles_json->l.provider->>'baseUrl') AS base_url, coalesce(p.model, l.profiles_json->l.provider->>'model') AS model, coalesce(p.protocol, l.profiles_json->l.provider->>'protocol') AS protocol, coalesce(p.api_key, l.profiles_json->l.provider->>'apiKey', '') AS api_key").
+		Select("l.enabled = 1 AS enabled, coalesce(p.provider, l.provider) AS provider, coalesce(p.base_url, l.profiles_json->l.provider->>'baseUrl', '') AS base_url, coalesce(p.model, l.profiles_json->l.provider->>'model', '') AS model, coalesce(p.protocol, l.profiles_json->l.provider->>'protocol', '') AS protocol, coalesce(p.api_key, l.profiles_json->l.provider->>'apiKey', '') AS api_key").
 		Joins("LEFT JOIN llm_saved_profiles AS p ON p.id = l.active_profile_id").
 		Where("l.id = ?", 1).
 		Limit(1).

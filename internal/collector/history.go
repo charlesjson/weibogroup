@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -169,6 +170,41 @@ func isSessionFailureErr(err error) bool {
 	return out == OutcomeAuth || out == OutcomeRisk || out == OutcomeRateLimit
 }
 
+func handleHistoryJobError(
+	ctx context.Context,
+	hctx HistoryQuantumContext,
+	job *HistoryJobRecord,
+	fence HistoryJobFence,
+	fetched, saved, pagesDone int,
+	payloadJSON []byte,
+	publishFail bool,
+	err error,
+) error {
+	if isSessionFailureErr(err) {
+		_, _ = hctx.Store.ReleaseHistoryJob(ctx, job.ID, fence, SessionFailureCD, fetched, saved, pagesDone, job.Attempts, nil, payloadJSON)
+		return err
+	}
+	nextAttempts := job.Attempts + 1
+	if nextAttempts < HistoryMaxAttempts {
+		delay := historyJobRetryDelaySeconds(nextAttempts)
+		_, _ = hctx.Store.ReleaseHistoryJob(ctx, job.ID, fence, delay, fetched, saved, pagesDone, nextAttempts, nil, payloadJSON)
+		return err
+	}
+	fjob, ferr := hctx.Store.FailHistoryJob(ctx, job.ID, fence, err.Error(), "error", nil, &fetched, &saved, &pagesDone, &nextAttempts)
+	if publishFail && ferr == nil && fjob != nil {
+		PublishHistoryJobUpdated(ctx, hctx.Bus, fjob)
+	}
+	return err
+}
+
+func completeProfileSync(ctx context.Context, hctx HistoryQuantumContext, job *HistoryJobRecord, fence HistoryJobFence, fetched, saved, intervalSec int) error {
+	if done, cerr := hctx.Store.CompleteHistoryJob(ctx, job.ID, fence, fetched, saved, false, nil, nil, "profile-synced"); cerr == nil && done != nil {
+		PublishHistoryJobUpdated(ctx, hctx.Bus, done)
+		_, _ = hctx.Store.EnqueueProfileSyncJob(ctx, job.AccountID, job.GroupID, intervalSec, intervalSec)
+	}
+	return nil
+}
+
 func RunHistoryJobQuantum(ctx context.Context, hctx HistoryQuantumContext) (string, error) {
 	job, err := hctx.Store.ClaimDueHistoryJob(ctx, hctx.Account.ID, hctx.Owner, hctx.OnlyCanceling)
 	if err != nil || job == nil {
@@ -188,7 +224,7 @@ func RunHistoryJobQuantum(ctx context.Context, hctx HistoryQuantumContext) (stri
 
 	group, err := hctx.Store.GetGroup(ctx, job.AccountID, job.GroupID)
 	if err != nil {
-		return "processed", err
+		return "processed", handleHistoryJobError(ctx, hctx, job, fence, job.FetchedCount, job.SavedCount, job.PagesDone, nil, true, err)
 	}
 	grp := ResolvedGroup{AccountID: job.AccountID, ID: job.GroupID, Name: job.GroupID}
 	if group != nil {
@@ -204,27 +240,11 @@ func RunHistoryJobQuantum(ctx context.Context, hctx HistoryQuantumContext) (stri
 		}
 	}
 
-	from := job.CursorMID
-	if from == "" {
-		from = "0"
-	}
+	from := cmp.Or(job.CursorMID, "0")
 	reqCount := ClampQueryMessagesCount(job.RequestCount, 20)
 	msgs, err := hctx.Client.QueryMessages(ctx, ClassJob, job.GroupID, from, reqCount, false)
 	if err != nil {
-		if isSessionFailureErr(err) {
-			_, _ = hctx.Store.ReleaseHistoryJob(ctx, job.ID, fence, SessionFailureCD, job.FetchedCount, job.SavedCount, job.PagesDone, job.Attempts, nil, nil)
-			return "processed", err
-		}
-		nextAttempts := job.Attempts + 1
-		if nextAttempts < HistoryMaxAttempts {
-			delay := historyJobRetryDelaySeconds(nextAttempts)
-			_, _ = hctx.Store.ReleaseHistoryJob(ctx, job.ID, fence, delay, job.FetchedCount, job.SavedCount, job.PagesDone, nextAttempts, nil, nil)
-		} else {
-			if fjob, ferr := hctx.Store.FailHistoryJob(ctx, job.ID, fence, err.Error(), "error", nil, &job.FetchedCount, &job.SavedCount, &job.PagesDone, &nextAttempts); ferr == nil && fjob != nil {
-				PublishHistoryJobUpdated(ctx, hctx.Bus, fjob)
-			}
-		}
-		return "processed", err
+		return "processed", handleHistoryJobError(ctx, hctx, job, fence, job.FetchedCount, job.SavedCount, job.PagesDone, nil, true, err)
 	}
 
 	if len(msgs) == 0 {
@@ -257,7 +277,7 @@ func RunHistoryJobQuantum(ctx context.Context, hctx HistoryQuantumContext) (stri
 		return nil
 	}, IngestOptions{})
 	if err != nil {
-		return "processed", err
+		return "processed", handleHistoryJobError(ctx, hctx, job, fence, job.FetchedCount, job.SavedCount, job.PagesDone, nil, true, err)
 	}
 	if hctx.Client.Governor != nil {
 		hctx.Client.Governor.RecordPagePersisted(p.Saved)
@@ -374,24 +394,10 @@ func runProfileSyncQuantum(ctx context.Context, hctx HistoryQuantumContext, job 
 	if state.Phase == "members" {
 		uidsNeeding, err := syncGroupMembers(ctx, hctx.Store, hctx.Client, job.AccountID, job.GroupID, hctx.Log)
 		if err != nil {
-			if isSessionFailureErr(err) {
-				_, _ = hctx.Store.ReleaseHistoryJob(ctx, job.ID, fence, SessionFailureCD, job.FetchedCount, job.SavedCount, job.PagesDone, job.Attempts, nil, nil)
-				return err
-			}
-			nextAttempts := job.Attempts + 1
-			if nextAttempts < HistoryMaxAttempts {
-				_, _ = hctx.Store.ReleaseHistoryJob(ctx, job.ID, fence, historyJobRetryDelaySeconds(nextAttempts), job.FetchedCount, job.SavedCount, job.PagesDone, nextAttempts, nil, nil)
-				return err
-			}
-			_, _ = hctx.Store.FailHistoryJob(ctx, job.ID, fence, err.Error(), "error", nil, &job.FetchedCount, &job.SavedCount, &job.PagesDone, &nextAttempts)
-			return err
+			return handleHistoryJobError(ctx, hctx, job, fence, job.FetchedCount, job.SavedCount, job.PagesDone, nil, false, err)
 		}
 		if len(uidsNeeding) == 0 {
-			if done, cerr := hctx.Store.CompleteHistoryJob(ctx, job.ID, fence, job.FetchedCount, job.SavedCount, false, nil, nil, "profile-synced"); cerr == nil && done != nil {
-				PublishHistoryJobUpdated(ctx, hctx.Bus, done)
-				_, _ = hctx.Store.EnqueueProfileSyncJob(ctx, job.AccountID, job.GroupID, state.IntervalSeconds, state.IntervalSeconds)
-			}
-			return nil
+			return completeProfileSync(ctx, hctx, job, fence, job.FetchedCount, job.SavedCount, state.IntervalSeconds)
 		}
 		state.Phase = "scrape"
 		state.UIDs = uidsNeeding
@@ -403,11 +409,7 @@ func runProfileSyncQuantum(ctx context.Context, hctx HistoryQuantumContext, job 
 
 	// Scrape phase: bounded batch of users.
 	if state.Index >= len(state.UIDs) {
-		if done, cerr := hctx.Store.CompleteHistoryJob(ctx, job.ID, fence, job.FetchedCount, job.SavedCount, false, nil, nil, "profile-synced"); cerr == nil && done != nil {
-			PublishHistoryJobUpdated(ctx, hctx.Bus, done)
-			_, _ = hctx.Store.EnqueueProfileSyncJob(ctx, job.AccountID, job.GroupID, state.IntervalSeconds, state.IntervalSeconds)
-		}
-		return nil
+		return completeProfileSync(ctx, hctx, job, fence, job.FetchedCount, job.SavedCount, state.IntervalSeconds)
 	}
 	endIdx := min(len(state.UIDs), state.Index+profileScrapeBatchSize)
 	batch := state.UIDs[state.Index:endIdx]
@@ -417,24 +419,10 @@ func runProfileSyncQuantum(ctx context.Context, hctx HistoryQuantumContext, job 
 	newSaved := job.SavedCount + updated
 	if scrapeErr != nil {
 		pb, _ := json.Marshal(state)
-		if isSessionFailureErr(scrapeErr) {
-			_, _ = hctx.Store.ReleaseHistoryJob(ctx, job.ID, fence, SessionFailureCD, newFetched, newSaved, job.PagesDone, job.Attempts, nil, pb)
-			return scrapeErr
-		}
-		nextAttempts := job.Attempts + 1
-		if nextAttempts < HistoryMaxAttempts {
-			_, _ = hctx.Store.ReleaseHistoryJob(ctx, job.ID, fence, historyJobRetryDelaySeconds(nextAttempts), newFetched, newSaved, job.PagesDone, nextAttempts, nil, pb)
-			return scrapeErr
-		}
-		_, _ = hctx.Store.FailHistoryJob(ctx, job.ID, fence, scrapeErr.Error(), "error", nil, &newFetched, &newSaved, &job.PagesDone, &nextAttempts)
-		return scrapeErr
+		return handleHistoryJobError(ctx, hctx, job, fence, newFetched, newSaved, job.PagesDone, pb, false, scrapeErr)
 	}
 	if state.Index >= len(state.UIDs) {
-		if done, cerr := hctx.Store.CompleteHistoryJob(ctx, job.ID, fence, newFetched, newSaved, false, nil, nil, "profile-synced"); cerr == nil && done != nil {
-			PublishHistoryJobUpdated(ctx, hctx.Bus, done)
-			_, _ = hctx.Store.EnqueueProfileSyncJob(ctx, job.AccountID, job.GroupID, state.IntervalSeconds, state.IntervalSeconds)
-		}
-		return nil
+		return completeProfileSync(ctx, hctx, job, fence, newFetched, newSaved, state.IntervalSeconds)
 	}
 	pb, _ := json.Marshal(state)
 	_, _ = hctx.Store.ReleaseHistoryJob(ctx, job.ID, fence, 1, newFetched, newSaved, job.PagesDone+1, 0, nil, pb)
@@ -442,21 +430,7 @@ func runProfileSyncQuantum(ctx context.Context, hctx HistoryQuantumContext, job 
 }
 
 func syncGroupMembers(ctx context.Context, store *Store, client *WeiboClient, accountID, groupID string, log *slog.Logger) ([]string, error) {
-	var raw any
-	op := func() error {
-		v, err := client.getRaw(ctx, QueryGroupMembersURL(groupID))
-		if err != nil {
-			return err
-		}
-		raw = v
-		return nil
-	}
-	var err error
-	if client.Governor != nil {
-		err = client.Governor.Execute(ctx, ClassJob, op, true)
-	} else {
-		err = op()
-	}
+	raw, err := client.governedGet(ctx, ClassJob, QueryGroupMembersURL(groupID), true)
 	if err != nil {
 		return nil, err
 	}
@@ -488,7 +462,7 @@ func syncGroupMembers(ctx context.Context, store *Store, client *WeiboClient, ac
 		if m == nil {
 			continue
 		}
-		uid := coalesceNonEmpty(asStr(m["uid"]), asStr(m["id"]))
+		uid := cmp.Or(asStr(m["uid"]), asStr(m["id"]))
 		if uid == "" {
 			continue
 		}
@@ -499,7 +473,7 @@ func syncGroupMembers(ctx context.Context, store *Store, client *WeiboClient, ac
 		}
 		seedsByUID[uid] = UserProfileSeed{
 			UID:        uid,
-			ScreenName: coalesceNonEmpty(asStr(m["screen_name"]), asStr(m["name"])),
+			ScreenName: cmp.Or(asStr(m["screen_name"]), asStr(m["name"])),
 			WeiboLevel: asIntPtr(m["level"]),
 			Verified:   v,
 			AvatarURL:  asStr(m["profile_image_url"]),
@@ -539,7 +513,7 @@ func scrapeProfilesBatch(ctx context.Context, store *Store, client *WeiboClient,
 			return updated, processed, ctx.Err()
 		}
 		var infoMap, detailMap map[string]any
-		op := func() error {
+		fetchErr := client.exec(ctx, ClassJob, true, func() error {
 			ir, e1 := client.getRaw(ctx, ProfileInfoURL(uid))
 			if e1 != nil {
 				return e1
@@ -551,13 +525,7 @@ func scrapeProfilesBatch(ctx context.Context, store *Store, client *WeiboClient,
 			infoMap = weiboclient.Object(ir)
 			detailMap = weiboclient.Object(dr)
 			return nil
-		}
-		var fetchErr error
-		if client.Governor != nil {
-			fetchErr = client.Governor.Execute(ctx, ClassJob, op, true)
-		} else {
-			fetchErr = op()
-		}
+		})
 		if fetchErr != nil {
 			if isSessionFailureErr(fetchErr) {
 				return updated, processed, fetchErr
@@ -596,7 +564,7 @@ func scrapeProfilesBatch(ctx context.Context, store *Store, client *WeiboClient,
 			if client.Governor != nil {
 				delay *= time.Duration(client.Governor.QueuePacingMultiplier())
 			}
-			sleepCtxInterrupt(ctx, delay)
+			weiboclient.SleepContext(ctx, delay)
 		}
 	}
 	return updated, processed, nil
@@ -647,9 +615,9 @@ func mapFullUserProfile(uid string, user, career map[string]any) FullUserProfile
 	return FullUserProfile{
 		UID:            uid,
 		ScreenName:     asStr(user["screen_name"]),
-		Gender:         coalesceNonEmpty(asStr(user["gender"]), asStr(career["gender"])),
+		Gender:         cmp.Or(asStr(user["gender"]), asStr(career["gender"])),
 		Location:       asStr(user["location"]),
-		Description:    coalesceNonEmpty(asStr(career["description"]), asStr(user["description"])),
+		Description:    cmp.Or(asStr(career["description"]), asStr(user["description"])),
 		Birthday:       asStr(career["birthday"]),
 		Education:      eduStr,
 		WorkExperience: workStr,
@@ -659,7 +627,7 @@ func mapFullUserProfile(uid string, user, career map[string]any) FullUserProfile
 		FriendsCount:   asIntPtr(user["friends_count"]),
 		FollowersCount: asIntPtr(user["followers_count"]),
 		ProfileURL:     asStr(user["profile_url"]),
-		AvatarURL:      coalesceNonEmpty(asStr(user["avatar_large"]), asStr(user["avatar_hd"]), asStr(user["profile_image_url"])),
+		AvatarURL:      cmp.Or(asStr(user["avatar_large"]), asStr(user["avatar_hd"]), asStr(user["profile_image_url"])),
 		AvatarHDURL:    asStr(user["avatar_hd"]),
 		WeiboLevel:     asIntPtr(user["urank"]),
 		MemberLevel:    asIntPtr(user["mbrank"]),

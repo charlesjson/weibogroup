@@ -195,3 +195,32 @@ func TestExportRequestValidationErrors(t *testing.T) {
 		t.Fatal("expected account not found error")
 	}
 }
+
+func TestPlanUserExportAssetsSkipsDuplicateImagesWithoutFailedPlaceholder(t *testing.T) {
+	str := func(s string) *string { return &s }
+	msgs := []UserExportMessage{{MessageID: "m1", Content: str("hello")}}
+	assets := map[string][]models.MessageAsset{
+		"m1": {
+			{AssetType: "image", AssetKey: "img1", URL: str("https://wx1.sinaimg.cn/large/a.jpg")},
+			{AssetType: "image", AssetKey: "img1", URL: str("https://wx1.sinaimg.cn/large/a.jpg")},
+			{AssetType: "video", AssetKey: "vid1", URL: str("https://video.weibocdn.com/v.mp4")},
+		},
+	}
+	resolved, tasks := planUserExportAssets(msgs, assets)
+	if len(tasks) != 1 || tasks[0].assetIdx != 0 {
+		t.Fatalf("expected 1 image task at assetIdx 0, got %+v", tasks)
+	}
+	if len(resolved["m1"]) != 2 {
+		t.Fatalf("expected duplicate image omitted from resolvedByMsg, got %+v", resolved["m1"])
+	}
+	resolved["m1"][0].Status = "ok"
+	resolved["m1"][0].ZipPath = "assets/m1-1.jpg"
+
+	var md bytes.Buffer
+	if err := WriteUserMarkdownTo(&md, UserRequest{SenderUID: "u1", Locale: "en-US"}, "Alice", "Acct", "Grp", msgs, resolved, nil, false, 1, 0, time.UTC); err != nil {
+		t.Fatalf("WriteUserMarkdownTo: %v", err)
+	}
+	if strings.Contains(md.String(), "Image download failed") {
+		t.Fatalf("duplicate image leaked failed placeholder into markdown:\n%s", md.String())
+	}
+}

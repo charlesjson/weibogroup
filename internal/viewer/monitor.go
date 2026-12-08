@@ -149,17 +149,23 @@ func (s *Server) monitor(r *request) (any, error) {
 	}
 	db := s.gdb(r.Context())
 	if r.routeMethod == "GET" {
-		if strings.HasSuffix(r.URL.Path, "/hits") {
+		requireRule := func() error {
 			var exists int
 			if err := db.Model(&models.MonitorRule{}).
 				Select("1").
 				Where("id = ? AND owner_user_id = ?", id, r.owner).
 				Limit(1).
 				Scan(&exists).Error; err != nil {
-				return nil, err
+				return err
 			}
 			if exists == 0 {
-				return nil, monitorMissing
+				return monitorMissing
+			}
+			return nil
+		}
+		if strings.HasSuffix(r.URL.Path, "/hits") {
+			if err := requireRule(); err != nil {
+				return nil, err
 			}
 			q := db.Table("rule_hits AS h").
 				Joins("JOIN monitor_rules AS m ON m.id = h.rule_id").
@@ -172,16 +178,8 @@ func (s *Server) monitor(r *request) (any, error) {
 			return monitorPage(r, "hits", rows), err
 		}
 		if strings.HasSuffix(r.URL.Path, "/push-jobs") {
-			var exists int
-			if err := db.Model(&models.MonitorRule{}).
-				Select("1").
-				Where("id = ? AND owner_user_id = ?", id, r.owner).
-				Limit(1).
-				Scan(&exists).Error; err != nil {
+			if err := requireRule(); err != nil {
 				return nil, err
-			}
-			if exists == 0 {
-				return nil, monitorMissing
 			}
 			q := db.Model(&models.PushJob{}).
 				Where("owner_user_id = ? AND rule_id = ?", r.owner, id).

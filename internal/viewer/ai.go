@@ -2,7 +2,6 @@ package viewer
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -112,8 +111,8 @@ const aiJobSelectColumns = `id, account_id, group_id, from_date, to_date, kind, 
 	prompt_profile_id, prompt_profile_version, prompt_profile_name, created_at, started_at, finished_at,
 	unread_snapshot->'ids'->>-1 AS through_message_id`
 
-func publicAIAnalysisJob(j aiJobRow, reused *bool) object {
-	out := object{
+func formatAIJobBase(j aiJobRow) object {
+	return object{
 		"id":                    j.ID,
 		"kind":                  j.Kind,
 		"status":                j.Status,
@@ -134,6 +133,10 @@ func publicAIAnalysisJob(j aiJobRow, reused *bool) object {
 		"promptProfileVersion":  formatNullableInt(j.PromptProfileVersion),
 		"promptProfileName":     formatNullableText(j.PromptProfileName),
 	}
+}
+
+func publicAIAnalysisJob(j aiJobRow, reused *bool) object {
+	out := formatAIJobBase(j)
 	if j.ThroughMessageID.Valid {
 		out["throughMessageId"] = j.ThroughMessageID.String
 	}
@@ -144,35 +147,16 @@ func publicAIAnalysisJob(j aiJobRow, reused *bool) object {
 }
 
 func publicAdminAIAnalysisJob(j aiJobRow) object {
-	return object{
-		"id":                    j.ID,
-		"accountId":             j.AccountID,
-		"groupId":               j.GroupID,
-		"fromDate":              j.FromDate,
-		"toDate":                j.ToDate,
-		"kind":                  j.Kind,
-		"status":                j.Status,
-		"question":              formatNullableText(j.Question),
-		"messageCount":          j.MessageCount,
-		"sampledMessageCount":   j.SampledMessageCount,
-		"processedChunks":       j.ProcessedChunks,
-		"totalChunks":           j.TotalChunks,
-		"usedMessageCount":      j.UsedMessageCount,
-		"truncated":             j.Truncated,
-		"model":                 formatNullableText(j.Model),
-		"content":               formatNullableText(j.Content),
-		"errorCode":             formatNullableText(j.ErrorCode),
-		"error":                 formatNullableText(j.Error),
-		"promptTemplateId":      j.PromptTemplateID,
-		"promptTemplateVersion": j.PromptTemplateVersion,
-		"promptProfileId":       formatNullableText(j.PromptProfileID),
-		"promptProfileVersion":  formatNullableInt(j.PromptProfileVersion),
-		"promptProfileName":     formatNullableText(j.PromptProfileName),
-		"createdAt":             j.CreatedAt,
-		"startedAt":             formatNullableInt(j.StartedAt),
-		"finishedAt":            formatNullableInt(j.FinishedAt),
-		"contentIsPreview":      true,
-	}
+	out := formatAIJobBase(j)
+	out["accountId"] = j.AccountID
+	out["groupId"] = j.GroupID
+	out["fromDate"] = j.FromDate
+	out["toDate"] = j.ToDate
+	out["createdAt"] = j.CreatedAt
+	out["startedAt"] = formatNullableInt(j.StartedAt)
+	out["finishedAt"] = formatNullableInt(j.FinishedAt)
+	out["contentIsPreview"] = true
+	return out
 }
 
 func (s *Server) getAIJobForOwner(ctx context.Context, id, owner string) (aiJobRow, bool, error) {
@@ -285,7 +269,7 @@ func (s *Server) submitViaAnalysisRPC(r *request, kind, question string) (any, e
 		Question:    question,
 		AllowSend:   true,
 	})
-	if err != nil {
+	if err != nil || reply == nil {
 		return nil, apiError{503, "AI_SERVICE_UNAVAILABLE", "Analysis service unavailable"}
 	}
 	if reply.JobId == "" {
@@ -466,7 +450,7 @@ func (s *Server) createAIPromptProfile(r *request) (any, error) {
 			if isUniqueViolation(err) {
 				return apiError{409, "AI_PROMPT_PROFILE_CONFLICT", "A prompt profile with this name already exists"}
 			}
-			return apiError{400, "INVALID_AI_PROMPT_PROFILE", err.Error()}
+			return err
 		}
 		created = publicPromptProfile(aiPromptProfileRow{
 			ID:            id,
@@ -535,7 +519,7 @@ func (s *Server) updateAIPromptProfile(r *request) (any, error) {
 			}
 		}
 
-		if err := tx.Model(&models.AIPromptProfile{}).Where("id = ?", id).Updates(map[string]any{
+		if err := tx.Model(&models.AIPromptProfile{}).Where("id = ? AND owner_user_id = ?", id, r.owner).Updates(map[string]any{
 			"name":           nextName,
 			"prompt_overlay": nextOverlay,
 			"version":        nextVersion,
@@ -545,7 +529,7 @@ func (s *Server) updateAIPromptProfile(r *request) (any, error) {
 			if isUniqueViolation(err) {
 				return apiError{409, "AI_PROMPT_PROFILE_CONFLICT", "A prompt profile with this name already exists"}
 			}
-			return apiError{400, "INVALID_AI_PROMPT_PROFILE", err.Error()}
+			return err
 		}
 		updated = publicPromptProfile(aiPromptProfileRow{
 			ID:            cur.ID,
@@ -635,6 +619,25 @@ func (s *Server) currentEpoch(ctx context.Context) (int64, error) {
 	return dbNowEpoch(ctx, s.gdb(ctx))
 }
 
+func parseScheduleLocation(tz string) (*time.Location, error) {
+	loc, err := (workerconfig.Application{Config: workerconfig.Config{Timezone: tz}}).Location()
+	if err != nil {
+		return nil, apiError{400, "INVALID_TIMEZONE", "timezone must be a valid IANA time zone"}
+	}
+	return loc, nil
+}
+
+func requireOwnedPromptProfile(db *gorm.DB, id, owner string) error {
+	var count int64
+	if err := db.Model(&models.AIPromptProfile{}).Where("id = ? AND owner_user_id = ?", id, owner).Limit(1).Count(&count).Error; err != nil {
+		return err
+	}
+	if count == 0 {
+		return apiError{404, "AI_PROMPT_PROFILE_NOT_FOUND", "The prompt profile was not found"}
+	}
+	return nil
+}
+
 func (s *Server) createAISchedule(r *request) (any, error) {
 	accountID := txt(r.body["accountId"])
 	groupID := txt(r.body["groupId"])
@@ -648,9 +651,9 @@ func (s *Server) createAISchedule(r *request) (any, error) {
 	if tz == "" {
 		tz = s.cfg.Timezone
 	}
-	loc, err := (workerconfig.Application{Config: workerconfig.Config{Timezone: tz}}).Location()
+	loc, err := parseScheduleLocation(tz)
 	if err != nil {
-		return nil, apiError{400, "INVALID_TIMEZONE", "timezone must be a valid IANA time zone"}
+		return nil, err
 	}
 	schedTime := txt(r.body["time"])
 	if schedTime == "" {
@@ -660,15 +663,11 @@ func (s *Server) createAISchedule(r *request) (any, error) {
 		return nil, apiError{400, "INVALID_SCHEDULE_TIME", "time must be a daily HH:mm value"}
 	}
 	prompt := jsvalue.Trim(txt(r.body["prompt"]))
-	promptProfileID := txt(r.body["promptProfileId"])
+	promptProfileID := jsvalue.Trim(txt(r.body["promptProfileId"]))
 	db := s.gdb(r.Context())
 	if promptProfileID != "" {
-		var count int64
-		if err := db.Model(&models.AIPromptProfile{}).Where("id = ? AND owner_user_id = ?", promptProfileID, r.owner).Limit(1).Count(&count).Error; err != nil {
+		if err := requireOwnedPromptProfile(db, promptProfileID, r.owner); err != nil {
 			return nil, err
-		}
-		if count == 0 {
-			return nil, apiError{404, "AI_PROMPT_PROFILE_NOT_FOUND", "The prompt profile was not found"}
 		}
 	}
 	now, err := s.currentEpoch(r.Context())
@@ -762,9 +761,9 @@ func (s *Server) updateAISchedule(r *request) (any, error) {
 		if rawTZ, has := r.body["timezone"]; has && rawTZ != nil {
 			tz = jsvalue.Trim(txt(rawTZ))
 		}
-		loc, err := (workerconfig.Application{Config: workerconfig.Config{Timezone: tz}}).Location()
+		loc, err := parseScheduleLocation(tz)
 		if err != nil {
-			return apiError{400, "INVALID_TIMEZONE", "timezone must be a valid IANA time zone"}
+			return err
 		}
 		schedTime := existing.ScheduledTime
 		if rawTime, has := r.body["time"]; has && rawTime != nil {
@@ -808,12 +807,8 @@ func (s *Server) updateAISchedule(r *request) (any, error) {
 			if rawPID == nil || trimmed == "" {
 				nextProfileID = sql.NullString{}
 			} else {
-				var count int64
-				if err := tx.Model(&models.AIPromptProfile{}).Where("id = ? AND owner_user_id = ?", trimmed, r.owner).Limit(1).Count(&count).Error; err != nil {
+				if err := requireOwnedPromptProfile(tx, trimmed, r.owner); err != nil {
 					return err
-				}
-				if count == 0 {
-					return apiError{404, "AI_PROMPT_PROFILE_NOT_FOUND", "The prompt profile was not found"}
 				}
 				nextProfileID = sql.NullString{String: trimmed, Valid: true}
 			}
@@ -1358,6 +1353,10 @@ func extractCitations(content, publicBaseURL, accountID, groupID string) []objec
 	if len(matches) == 0 {
 		return nil
 	}
+	base, err := url.Parse(publicBaseURL)
+	if err != nil {
+		return nil
+	}
 	seen := map[string]bool{}
 	var out []object
 	for _, m := range matches {
@@ -1369,10 +1368,7 @@ func extractCitations(content, publicBaseURL, accountID, groupID string) []objec
 				continue
 			}
 			seen[id] = true
-			u, err := url.Parse(publicBaseURL)
-			if err != nil {
-				continue
-			}
+			u := *base
 			q := u.Query()
 			q.Set("accountId", accountID)
 			q.Set("groupId", groupID)
@@ -1408,6 +1404,3 @@ func (s *Server) getUnreadSummary(r *request) (any, error) {
 	}
 	return out, nil
 }
-
-// Unused sha256 import guard for future token helpers if needed
-var _ = sha256.Size

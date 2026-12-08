@@ -356,3 +356,43 @@ func TestRuleCommandAvoidsFullRulesScanAndDeadHitsSubquery(t *testing.T) {
 		t.Fatalf("expected single-rule card command to query by r.id = ?")
 	}
 }
+
+func TestDecodeEmptyRuleBlobsAndTemplateUpdateOnECMAScriptRegex(t *testing.T) {
+	r, err := decodeChatRuleRow(chatRuleRow{
+		ID:        1,
+		DestID:    10,
+		MatchType: "regex",
+		Keywords:  nil,
+	})
+	if err != nil || len(r.lists["keywords"]) != 0 {
+		t.Fatalf("expected empty JSON blobs to decode cleanly, got err=%v lists=%#v", err, r.lists)
+	}
+
+	orm, _ := openMockGormDB(t, func(query string, args []any) ([]string, [][]driver.Value, int64, error) {
+		switch {
+		case strings.Contains(query, "FROM monitor_rules AS r"):
+			// ECMAScript lookbehind is valid in matcher (QuickJS) but rejected by Go RE2
+			cols, rows := sampleRuleSQLRow(7, 70, 1, 1, 1, "regex", `["(?<=价格)\\d+"]`)
+			return cols, rows, 1, nil
+		case strings.Contains(query, `UPDATE "monitor_rule_destinations"`):
+			return nil, nil, 1, nil
+		}
+		return nil, nil, 0, nil
+	})
+	w := &worker{db: orm, zone: time.UTC}
+	s := scope{
+		bot:    bot{ID: 1, Owner: "owner-1", Locale: "zh-CN"},
+		chat:   tgChat{ID: 100, Type: "private"},
+		actor:  tgUser{ID: 100, Language: "zh"},
+		chatID: "100",
+		userID: "100",
+		rank:   2,
+	}
+	ans, err := w.ruleCommand(context.Background(), orm, s, "setrule", "7 template {{content}}", "", 1)
+	if err != nil {
+		t.Fatalf("template update failed: %v", err)
+	}
+	if !strings.Contains(ans.text, "已更新规则 #7") {
+		t.Fatalf("expected template update to succeed on ECMAScript regex rule, got: %s", ans.text)
+	}
+}

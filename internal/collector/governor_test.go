@@ -2,6 +2,13 @@ package collector
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,5 +61,120 @@ func TestGovernorBreakerAndRecoveryHandshake(t *testing.T) {
 	_ = gov.ExecuteProbe(context.Background(), func() error { return weiboclient.ErrAuth })
 	if gov.SessionStatus() != AccountStatusNeedsLogin {
 		t.Fatalf("expected needs-login after auth probe failure, got %s", gov.SessionStatus())
+	}
+}
+
+func TestGovernorRecordExternalRequestsPrunesOldEntries(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	gov := NewGovernor(GovernorOptions{
+		Mode: GovernorObserve,
+		Now:  func() time.Time { return now },
+	})
+	gov.RecordExternalRequests(5)
+	now = now.Add(2 * time.Minute)
+	gov.RecordExternalRequests(2)
+
+	gov.mu.Lock()
+	n := len(gov.requestTimes)
+	gov.mu.Unlock()
+	if n != 2 {
+		t.Fatalf("expected old requestTimes pruned to 2, got %d", n)
+	}
+	if snap := gov.Snapshot(); snap.RequestsLastMin != 2 {
+		t.Fatalf("expected RequestsLastMin=2, got %d", snap.RequestsLastMin)
+	}
+}
+
+func TestAccountSupervisorReconcileRestartsCanceledDrainingWorker(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var enabled atomic.Bool
+	enabled.Store(true)
+	var starts atomic.Int32
+	unblockFirst := make(chan struct{})
+	firstStarted := make(chan struct{})
+	secondStarted := make(chan struct{})
+
+	sup := NewAccountSupervisor(
+		ctx,
+		func(context.Context) ([]RuntimeAccount, error) {
+			if !enabled.Load() {
+				return nil, nil
+			}
+			return []RuntimeAccount{{ID: "acc-1", ConfigID: "acc-1", SessionGeneration: 1}}, nil
+		},
+		func(wctx context.Context, _ RuntimeAccount) (AccountRunOutcome, error) {
+			n := starts.Add(1)
+			if n == 1 {
+				close(firstStarted)
+				<-wctx.Done()
+				<-unblockFirst
+				return OutcomeInterrupted, nil
+			}
+			close(secondStarted)
+			<-wctx.Done()
+			return OutcomeInterrupted, nil
+		},
+		10*time.Millisecond,
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+	)
+	defer sup.StopAll()
+
+	sup.Reconcile(ctx)
+	<-firstStarted
+
+	// Disable -> cancels first worker, which remains draining on unblockFirst.
+	enabled.Store(false)
+	sup.Reconcile(ctx)
+
+	// Re-enable with same SessionGeneration while first worker is still draining.
+	enabled.Store(true)
+	reconciled := make(chan struct{})
+	go func() {
+		sup.Reconcile(ctx)
+		close(reconciled)
+	}()
+	time.Sleep(20 * time.Millisecond)
+	close(unblockFirst)
+	<-reconciled
+
+	select {
+	case <-secondStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected Reconcile to restart re-enabled worker after canceled worker finished draining")
+	}
+}
+
+type localRT struct{ addr string }
+
+func (l localRT) RoundTrip(r *http.Request) (*http.Response, error) {
+	rr := r.Clone(r.Context())
+	rr.Host = r.URL.Host
+	rr.URL.Host = l.addr
+	rr.URL.Scheme = "http"
+	return http.DefaultTransport.RoundTrip(rr)
+}
+
+func TestReadLivePostWithoutGovernor(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ajax/statuses/show" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":        "5555",
+				"idstr":     "5555",
+				"text_raw":  "hello without governor",
+				"user":      map[string]any{"screen_name": "Tester"},
+				"isLongText": false,
+			})
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	defer srv.Close()
+
+	sess := weiboclient.NewSession(localRT{strings.TrimPrefix(srv.URL, "http://")}, nil)
+	res, code := readLivePost(context.Background(), &WeiboClient{Session: sess}, "https://weibo.com/detail/5555")
+	if code != "" || res == nil || res.Post.Text != "hello without governor" {
+		t.Fatalf("readLivePost failed without governor: res=%+v code=%q", res, code)
 	}
 }

@@ -90,11 +90,7 @@ func normalizeEmbeddingInput(raw string, maxChars int) string {
 	if maxChars <= 0 {
 		return s
 	}
-	units := utf16.Encode([]rune(s))
-	if len(units) <= maxChars {
-		return s
-	}
-	return string(utf16.Decode(units[:maxChars]))
+	return clipUTF16(s, maxChars)
 }
 
 func clipUTF16(s string, maxChars int) string {

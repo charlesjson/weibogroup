@@ -215,15 +215,24 @@ export async function retryPushJob(id: number): Promise<{ ok: boolean; job?: Pus
   });
 }
 
+function statsQueryParams(
+  platform: Platform,
+  channelId: number,
+  opts: StatsRangeOptions,
+): URLSearchParams {
+  const params = new URLSearchParams({ platform, channelId: String(channelId) });
+  if (opts.from !== undefined) params.set('from', String(opts.from));
+  if (opts.to !== undefined) params.set('to', String(opts.to));
+  return params;
+}
+
 export async function getStatsOverview(
   platform: Platform,
   channelId: number,
   options?: StatsRangeOptions | AbortSignal,
 ): Promise<NotifyStatsOverview> {
   const opts = normalizeStatsOptions(options);
-  const params = new URLSearchParams({ platform, channelId: String(channelId) });
-  if (opts.from !== undefined) params.set('from', String(opts.from));
-  if (opts.to !== undefined) params.set('to', String(opts.to));
+  const params = statsQueryParams(platform, channelId, opts);
   return fetchJson<NotifyStatsOverview>(`/api/admin/stats/overview?${params}`, { signal: opts.signal });
 }
 
@@ -234,9 +243,7 @@ export async function getStatsBuckets(
   options?: StatsRangeOptions | AbortSignal,
 ): Promise<StatsRow[]> {
   const opts = normalizeStatsOptions(options);
-  const params = new URLSearchParams({ platform, channelId: String(channelId) });
-  if (opts.from !== undefined) params.set('from', String(opts.from));
-  if (opts.to !== undefined) params.set('to', String(opts.to));
+  const params = statsQueryParams(platform, channelId, opts);
   return (
     (
       await fetchJson<{ buckets: StatsRow[] }>(`/api/admin/stats/by-${kind}?${params}`, {

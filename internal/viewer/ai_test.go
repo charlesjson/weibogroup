@@ -26,6 +26,13 @@ func (s *stubAnalysisServer) Submit(ctx context.Context, req *pb.SubmitRequest) 
 	return s.fn(ctx, req)
 }
 
+type nilReplyAnalysisSubmitter struct{}
+
+func (nilReplyAnalysisSubmitter) Submit(context.Context, *pb.SubmitRequest) (*pb.SubmitReply, error) {
+	return nil, nil
+}
+func (nilReplyAnalysisSubmitter) Close() error { return nil }
+
 func TestAnalysisGRPCClientSubmitAndUnavailable(t *testing.T) {
 	dir := t.TempDir()
 	sock := filepath.Join(dir, "analysis.sock")
@@ -79,6 +86,13 @@ func TestAnalysisGRPCClientSubmitAndUnavailable(t *testing.T) {
 	}
 	if reply.JobId != "job-123" || !reply.Reused || reply.StatusCode != 202 {
 		t.Fatalf("unexpected gRPC SubmitReply: %+v", reply)
+	}
+
+	// 3. nil reply with nil error from submitter must return 503 AI_SERVICE_UNAVAILABLE, not panic.
+	nilSrv := &Server{analysisRPC: nilReplyAnalysisSubmitter{}}
+	_, err = nilSrv.submitViaAnalysisRPC(req, "summary", "")
+	if !errors.As(err, &ae) || ae.status != 503 || ae.code != "AI_SERVICE_UNAVAILABLE" {
+		t.Fatalf("expected 503 AI_SERVICE_UNAVAILABLE on nil reply, got %v", err)
 	}
 }
 

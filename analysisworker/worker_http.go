@@ -20,6 +20,26 @@ func writeJSONResponse(w http.ResponseWriter, status int, payload any) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
+func registerExportHandler[Req any, Resp any](mux *http.ServeMux, pattern string, fn func(context.Context, Req) (Resp, error)) {
+	mux.HandleFunc(pattern, func(rw http.ResponseWriter, r *http.Request) {
+		var req Req
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<20)).Decode(&req); err != nil {
+			writeJSONResponse(rw, http.StatusBadRequest, map[string]any{"error": "invalid request body"})
+			return
+		}
+		res, err := fn(r.Context(), req)
+		if err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, context.Canceled) {
+				status = 499
+			}
+			writeJSONResponse(rw, status, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSONResponse(rw, http.StatusOK, res)
+	})
+}
+
 func (w *worker) newControlHTTPServer() *http.Server {
 	mux := http.NewServeMux()
 
@@ -71,41 +91,8 @@ func (w *worker) newControlHTTPServer() *http.Server {
 		})
 	})
 
-	mux.HandleFunc("POST /exports/messages", func(rw http.ResponseWriter, r *http.Request) {
-		var req exportMessagesRequest
-		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<20)).Decode(&req); err != nil {
-			writeJSONResponse(rw, http.StatusBadRequest, map[string]any{"error": "invalid request body"})
-			return
-		}
-		res, err := w.exportMessages(r.Context(), req)
-		if err != nil {
-			status := http.StatusInternalServerError
-			if errors.Is(err, context.Canceled) {
-				status = 499
-			}
-			writeJSONResponse(rw, status, map[string]any{"error": err.Error()})
-			return
-		}
-		writeJSONResponse(rw, http.StatusOK, res)
-	})
-
-	mux.HandleFunc("POST /exports/user", func(rw http.ResponseWriter, r *http.Request) {
-		var req exportUserRequest
-		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<20)).Decode(&req); err != nil {
-			writeJSONResponse(rw, http.StatusBadRequest, map[string]any{"error": "invalid request body"})
-			return
-		}
-		res, err := w.exportUser(r.Context(), req)
-		if err != nil {
-			status := http.StatusInternalServerError
-			if errors.Is(err, context.Canceled) {
-				status = 499
-			}
-			writeJSONResponse(rw, status, map[string]any{"error": err.Error()})
-			return
-		}
-		writeJSONResponse(rw, http.StatusOK, res)
-	})
+	registerExportHandler(mux, "POST /exports/messages", w.exportMessages)
+	registerExportHandler(mux, "POST /exports/user", w.exportUser)
 
 	return &http.Server{
 		Handler:           mux,

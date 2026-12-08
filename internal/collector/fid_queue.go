@@ -140,21 +140,7 @@ func (q *FidWorkQueue) runOne(t *fidTask) {
 	if ctx.Err() != nil {
 		return
 	}
-	var meta any
-	op := func() error {
-		v, err := q.client.getRaw(ctx, MetaQueryURL(t.fid))
-		if err != nil {
-			return err
-		}
-		meta = v
-		return nil
-	}
-	var err error
-	if q.client.Governor != nil {
-		err = q.client.Governor.Execute(ctx, ClassJob, op, true)
-	} else {
-		err = op()
-	}
+	meta, err := q.client.governedGet(ctx, ClassJob, MetaQueryURL(t.fid), true)
 	if err != nil {
 		if ctx.Err() == nil && q.log != nil {
 			q.log.Warn("failed to fetch fid meta", "fid", t.fid, "err", err.Error())

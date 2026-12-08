@@ -2,18 +2,12 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
 	"time"
-
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
-
-	"weibogroup/internal/models"
 )
 
 type tgUser struct {
@@ -170,48 +164,9 @@ func (p *poller) heartbeatCounters() params {
 }
 
 func (w *worker) heartbeat(ctx context.Context, p *poller) {
-	if w.db == nil {
-		return
-	}
 	counters := p.heartbeatCounters()
 	state, _ := counters["state"].(string)
-	data, _ := json.Marshal(counters)
-	status, breaker := "unknown", "closed"
-	if state == "active" {
-		status = "active"
-	} else if state == "degraded" {
-		status, breaker = state, "open"
-	}
-	now := time.Now().Unix()
-	var pollOK *int64
-	if status == "active" {
-		pollOK = &now
-	}
-	hb := models.WorkerHeartbeat{
-		WorkerKey:     fmt.Sprintf("telegram-bot:%d", p.client.ID),
-		Owner:         p.client.Owner,
-		SessionStatus: status,
-		BreakerState:  breaker,
-		LastBeatAt:    now,
-		LastPollOKAt:  pollOK,
-		CountersJSON:  string(data),
-		UpdatedAt:     now,
-	}
-	err := w.db.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "worker_key"}},
-		DoUpdates: clause.Assignments(map[string]any{
-			"owner":           hb.Owner,
-			"session_status":  hb.SessionStatus,
-			"breaker_state":   hb.BreakerState,
-			"last_beat_at":    models.NowEpochExpr(),
-			"last_poll_ok_at": gorm.Expr("coalesce(excluded.last_poll_ok_at, worker_heartbeats.last_poll_ok_at)"),
-			"counters_json":   hb.CountersJSON,
-			"updated_at":      models.NowEpochExpr(),
-		}),
-	}).Create(&hb).Error
-	if err != nil && ctx.Err() == nil {
-		slog.Warn("Telegram heartbeat write failed", "bot", p.client.ID, "error", err)
-	}
+	w.writeHeartbeat(ctx, fmt.Sprintf("telegram-bot:%d", p.client.ID), p.client.Owner, state, counters)
 }
 
 func redactSecrets(msg string, secrets ...string) string {

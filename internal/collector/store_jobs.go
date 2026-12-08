@@ -27,12 +27,10 @@ func HistoryFutureScheduleGraceSeconds() int {
 	return max(3600, max(GapRequeueMaxDelay+60, SessionFailureCD+3600))
 }
 
-func (s *Store) GetHistoryJob(ctx context.Context, id int64) (*HistoryJobRecord, error) {
+func (s *Store) findOneHistoryJob(ctx context.Context, apply func(*gorm.DB) *gorm.DB) (*HistoryJobRecord, error) {
 	var j HistoryJobRecord
-	err := s.gdb(ctx).Model(&models.HistoryJob{}).
-		Where("id = ?", id).
-		Select(historyJobSelectCols).
-		Take(&j).Error
+	q := apply(s.gdb(ctx).Model(&models.HistoryJob{}))
+	err := q.Select(historyJobSelectCols).Take(&j).Error
 	if models.IsNotFound(err) {
 		return nil, nil
 	}
@@ -40,6 +38,12 @@ func (s *Store) GetHistoryJob(ctx context.Context, id int64) (*HistoryJobRecord,
 		return nil, err
 	}
 	return &j, nil
+}
+
+func (s *Store) GetHistoryJob(ctx context.Context, id int64) (*HistoryJobRecord, error) {
+	return s.findOneHistoryJob(ctx, func(q *gorm.DB) *gorm.DB {
+		return q.Where("id = ?", id)
+	})
 }
 
 func (s *Store) GetHistoryJobStatus(ctx context.Context, id int64) (string, error) {
@@ -55,35 +59,15 @@ func (s *Store) GetHistoryJobStatus(ctx context.Context, id int64) (string, erro
 }
 
 func (s *Store) GetActiveCatchupJobForSession(ctx context.Context, sessionID int64) (*HistoryJobRecord, error) {
-	var j HistoryJobRecord
-	err := s.gdb(ctx).Model(&models.HistoryJob{}).
-		Where("session_id = ? AND job_kind = 'catchup' AND status IN ('queued', 'running', 'canceling')", sessionID).
-		Select(historyJobSelectCols).
-		Order("id DESC").
-		Take(&j).Error
-	if models.IsNotFound(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &j, nil
+	return s.findOneHistoryJob(ctx, func(q *gorm.DB) *gorm.DB {
+		return q.Where("session_id = ? AND job_kind = 'catchup' AND status IN ('queued', 'running', 'canceling')", sessionID).Order("id DESC")
+	})
 }
 
 func (s *Store) GetActiveHistoryJobForKind(ctx context.Context, accountID, groupID, kind string) (*HistoryJobRecord, error) {
-	var j HistoryJobRecord
-	err := s.gdb(ctx).Model(&models.HistoryJob{}).
-		Where("account_id = ? AND group_id = ? AND job_kind = ? AND status IN ('queued', 'running', 'paused', 'canceling')", accountID, groupID, kind).
-		Select(historyJobSelectCols).
-		Order("id DESC").
-		Take(&j).Error
-	if models.IsNotFound(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &j, nil
+	return s.findOneHistoryJob(ctx, func(q *gorm.DB) *gorm.DB {
+		return q.Where("account_id = ? AND group_id = ? AND job_kind = ? AND status IN ('queued', 'running', 'paused', 'canceling')", accountID, groupID, kind).Order("id DESC")
+	})
 }
 
 func (s *Store) HasCompletedInitialBackfillJob(ctx context.Context, accountID, groupID string) (bool, error) {
@@ -223,6 +207,12 @@ func (s *Store) CountTerminalCatchupJobsForSession(ctx context.Context, sessionI
 	return int(n), err
 }
 
+const historyJobMaxDelayCaseExpr = `CASE
+	WHEN job_kind = 'catchup' THEN ?
+	WHEN job_kind IN ('manual', 'initial-backfill', 'backfill') THEN greatest(interval_seconds, 1) + ?
+	ELSE greatest(interval_seconds, 3600) + ?
+END`
+
 func (s *Store) ClaimDueHistoryJob(ctx context.Context, accountID, owner string, onlyCanceling bool) (*HistoryJobRecord, error) {
 	suspiciousGrace := HistoryFutureScheduleGraceSeconds()
 	suspiciousLease := max(HistoryLeaseSec+60, 600)
@@ -241,11 +231,7 @@ func (s *Store) ClaimDueHistoryJob(ctx context.Context, accountID, owner string,
 				OR (
 					status IN ('queued', 'running')
 					AND (status = 'queued' OR lease_owner IS NULL OR lease_expires_at <= `+nowEpochExpr+`)
-					AND next_run_at > `+nowEpochExpr+` + CASE
-						WHEN job_kind = 'catchup' THEN ?
-						WHEN job_kind IN ('manual', 'initial-backfill', 'backfill') THEN greatest(interval_seconds, 1) + ?
-						ELSE greatest(interval_seconds, 3600) + ?
-					END
+					AND next_run_at > `+nowEpochExpr+` + `+historyJobMaxDelayCaseExpr+`
 				)
 			) AND (lease_expires_at IS NULL OR lease_expires_at <= `+nowEpochExpr+` OR lease_owner = ? OR lease_expires_at > `+nowEpochExpr+` + ?)`,
 				accountID, suspiciousGrace, suspiciousGrace, suspiciousGrace, owner, suspiciousLease).
@@ -323,6 +309,30 @@ func (s *Store) ReleaseHistoryJob(
 	return res.RowsAffected > 0, nil
 }
 
+func (s *Store) finishHistoryJob(
+	ctx context.Context,
+	id int64,
+	fence HistoryJobFence,
+	extraWhere string,
+	extraArgs []any,
+	updates map[string]any,
+) (*HistoryJobRecord, error) {
+	updates["lease_owner"] = nil
+	updates["lease_expires_at"] = nil
+	updates["finished_at"] = gorm.Expr(nowEpochExpr)
+	updates["updated_at"] = gorm.Expr(nowEpochExpr)
+	res := historyJobFence(s.gdb(ctx).Model(&models.HistoryJob{}), id, fence).
+		Where(extraWhere, extraArgs...).
+		Updates(updates)
+	if res.Error != nil {
+		return nil, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return nil, nil
+	}
+	return s.GetHistoryJob(ctx, id)
+}
+
 func (s *Store) CompleteHistoryJob(
 	ctx context.Context,
 	id int64,
@@ -343,11 +353,7 @@ func (s *Store) CompleteHistoryJob(
 		"saved_count":       savedCount,
 		"exhausted":         exh,
 		"completion_reason": nullIfEmpty(completionReason),
-		"lease_owner":       nil,
-		"lease_expires_at":  nil,
 		"error":             nil,
-		"finished_at":       gorm.Expr(nowEpochExpr),
-		"updated_at":        gorm.Expr(nowEpochExpr),
 	}
 	if cursorMID != nil {
 		updates["cursor_mid"] = *cursorMID
@@ -355,16 +361,12 @@ func (s *Store) CompleteHistoryJob(
 	if pagesDone != nil {
 		updates["pages_done"] = *pagesDone
 	}
-	res := historyJobFence(s.gdb(ctx).Model(&models.HistoryJob{}), id, fence).
-		Where("status = 'running' AND (job_kind <> 'catchup' OR COALESCE(?::text, '') = 'target-reached')", nullIfEmpty(completionReason)).
-		Updates(updates)
-	if res.Error != nil {
-		return nil, res.Error
-	}
-	if res.RowsAffected == 0 {
-		return nil, nil
-	}
-	return s.GetHistoryJob(ctx, id)
+	return s.finishHistoryJob(
+		ctx, id, fence,
+		"status = 'running' AND (job_kind <> 'catchup' OR COALESCE(?::text, '') = 'target-reached')",
+		[]any{nullIfEmpty(completionReason)},
+		updates,
+	)
 }
 
 func (s *Store) FailHistoryJob(
@@ -385,10 +387,6 @@ func (s *Store) FailHistoryJob(
 		"status":            "failed",
 		"error":             errText,
 		"completion_reason": completionReason,
-		"lease_owner":       nil,
-		"lease_expires_at":  nil,
-		"finished_at":       gorm.Expr(nowEpochExpr),
-		"updated_at":        gorm.Expr(nowEpochExpr),
 	}
 	if cursorMID != nil {
 		updates["cursor_mid"] = *cursorMID
@@ -405,16 +403,7 @@ func (s *Store) FailHistoryJob(
 	if attempts != nil {
 		updates["attempts"] = *attempts
 	}
-	res := historyJobFence(s.gdb(ctx).Model(&models.HistoryJob{}), id, fence).
-		Where("status = 'running'").
-		Updates(updates)
-	if res.Error != nil {
-		return nil, res.Error
-	}
-	if res.RowsAffected == 0 {
-		return nil, nil
-	}
-	return s.GetHistoryJob(ctx, id)
+	return s.finishHistoryJob(ctx, id, fence, "status = 'running'", nil, updates)
 }
 
 func (s *Store) MarkHistoryJobCanceled(ctx context.Context, id int64, fence HistoryJobFence, fetchedCount, savedCount int, cursorMID *string) (*HistoryJobRecord, error) {
@@ -423,24 +412,11 @@ func (s *Store) MarkHistoryJobCanceled(ctx context.Context, id int64, fence Hist
 		"fetched_count":     fetchedCount,
 		"saved_count":       savedCount,
 		"completion_reason": "operator",
-		"lease_owner":       nil,
-		"lease_expires_at":  nil,
-		"finished_at":       gorm.Expr(nowEpochExpr),
-		"updated_at":        gorm.Expr(nowEpochExpr),
 	}
 	if cursorMID != nil {
 		updates["cursor_mid"] = *cursorMID
 	}
-	res := historyJobFence(s.gdb(ctx).Model(&models.HistoryJob{}), id, fence).
-		Where("status = 'canceling'").
-		Updates(updates)
-	if res.Error != nil {
-		return nil, res.Error
-	}
-	if res.RowsAffected == 0 {
-		return nil, nil
-	}
-	return s.GetHistoryJob(ctx, id)
+	return s.finishHistoryJob(ctx, id, fence, "status = 'canceling'", nil, updates)
 }
 
 func (s *Store) ExpireOverdueDurationJobs(ctx context.Context, accountID string) ([]*HistoryJobRecord, error) {
@@ -482,11 +458,7 @@ func (s *Store) ReconcileClockSkewedHistoryJobs(ctx context.Context, accountID s
 	err := s.withTx(ctx, func(tx *Store) error {
 		skewCond := fmt.Sprintf(`(
 			created_at > `+nowEpochExpr+` + %d OR started_at > `+nowEpochExpr+` + %d OR updated_at > `+nowEpochExpr+` + %d
-			OR next_run_at > `+nowEpochExpr+` + CASE
-				WHEN job_kind = 'catchup' THEN ?
-				WHEN job_kind IN ('manual', 'initial-backfill', 'backfill') THEN greatest(interval_seconds, 1) + ?
-				ELSE greatest(interval_seconds, 3600) + ?
-			END
+			OR next_run_at > `+nowEpochExpr+` + `+historyJobMaxDelayCaseExpr+`
 			OR lease_expires_at > `+nowEpochExpr+` + ?
 		)`, writeAllow, writeAllow, writeAllow)
 		var ids []int64
@@ -498,11 +470,7 @@ func (s *Store) ReconcileClockSkewedHistoryJobs(ctx context.Context, accountID s
 		}
 		nextRunExpr := fmt.Sprintf(`CASE
 			WHEN created_at > `+nowEpochExpr+` + %d OR started_at > `+nowEpochExpr+` + %d OR updated_at > `+nowEpochExpr+` + %d
-				OR next_run_at > `+nowEpochExpr+` + CASE
-					WHEN job_kind = 'catchup' THEN ?
-					WHEN job_kind IN ('manual', 'initial-backfill', 'backfill') THEN greatest(interval_seconds, 1) + ?
-					ELSE greatest(interval_seconds, 3600) + ?
-				END
+				OR next_run_at > `+nowEpochExpr+` + `+historyJobMaxDelayCaseExpr+`
 			THEN least(next_run_at, `+nowEpochExpr+`)
 			ELSE next_run_at
 		END`, writeAllow, writeAllow, writeAllow)

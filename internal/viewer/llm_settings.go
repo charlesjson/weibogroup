@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -82,13 +83,26 @@ func (s *Server) registerLLMSettings() {
 	s.route("ai", "POST", "/api/admin/llm-settings/test", s.testLLMConnection)
 }
 
+func isValidLLMProvider(provider string) bool {
+	return slices.Contains(llmProvidersOrder, provider)
+}
+
+func isValidLLMProtocol(protocol string) bool {
+	switch protocol {
+	case "chat-completions", "responses", "anthropic-messages":
+		return true
+	default:
+		return false
+	}
+}
+
 func validateLLMHTTPURL(raw string) (string, bool) {
 	trimmed := jsvalue.Trim(raw)
-	if trimmed == "" {
+	if trimmed == "" || strings.ContainsAny(trimmed, "?#") {
 		return "", false
 	}
 	u, err := url.Parse(trimmed)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
 		return "", false
 	}
 	return strings.TrimRight(u.String(), "/"), true
@@ -154,9 +168,7 @@ func normalizeLLMProfiles(raw string) (map[string]llmProfileRecord, error) {
 		if p.BaseURL == "" || p.Model == "" {
 			return nil, fmt.Errorf("llm profile %s baseUrl/model must not be blank", provider)
 		}
-		switch p.Protocol {
-		case "chat-completions", "responses", "anthropic-messages":
-		default:
+		if !isValidLLMProtocol(p.Protocol) {
 			return nil, fmt.Errorf("invalid llm profile %s protocol", provider)
 		}
 		out[provider] = p
@@ -223,6 +235,20 @@ func (s *Server) ensureLLMSettings(ctx context.Context) (llmSettingsState, error
 	return st, nil
 }
 
+func savedProfileFromModel(r models.LLMSavedProfile) llmSavedProfile {
+	return llmSavedProfile{
+		ID:        r.ID,
+		Name:      r.Name,
+		Provider:  r.Provider,
+		Protocol:  r.Protocol,
+		BaseURL:   r.BaseURL,
+		Model:     r.Model,
+		APIKey:    r.APIKey,
+		CreatedAt: r.CreatedAt,
+		UpdatedAt: r.UpdatedAt,
+	}
+}
+
 func (s *Server) listLLMSavedProfilesDB(ctx context.Context) ([]llmSavedProfile, error) {
 	var rows []models.LLMSavedProfile
 	if err := s.gdb(ctx).Order("updated_at DESC, id DESC").Find(&rows).Error; err != nil {
@@ -230,17 +256,7 @@ func (s *Server) listLLMSavedProfilesDB(ctx context.Context) ([]llmSavedProfile,
 	}
 	out := make([]llmSavedProfile, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, llmSavedProfile{
-			ID:        r.ID,
-			Name:      r.Name,
-			Provider:  r.Provider,
-			Protocol:  r.Protocol,
-			BaseURL:   r.BaseURL,
-			Model:     r.Model,
-			APIKey:    r.APIKey,
-			CreatedAt: r.CreatedAt,
-			UpdatedAt: r.UpdatedAt,
-		})
+		out = append(out, savedProfileFromModel(r))
 	}
 	return out, nil
 }
@@ -254,17 +270,7 @@ func (s *Server) getLLMSavedProfileDB(ctx context.Context, id string) (llmSavedP
 	if err != nil {
 		return llmSavedProfile{}, false, err
 	}
-	return llmSavedProfile{
-		ID:        r.ID,
-		Name:      r.Name,
-		Provider:  r.Provider,
-		Protocol:  r.Protocol,
-		BaseURL:   r.BaseURL,
-		Model:     r.Model,
-		APIKey:    r.APIKey,
-		CreatedAt: r.CreatedAt,
-		UpdatedAt: r.UpdatedAt,
-	}, true, nil
+	return savedProfileFromModel(r), true, nil
 }
 
 func (s *Server) resolveEffectiveLLM(ctx context.Context) (resolvedLLMConfig, error) {
@@ -369,19 +375,23 @@ func (s *Server) recordSecurityAuditEvent(ctx context.Context, r *request, actor
 	_ = s.gdb(ctx).Select("ActorUserID", "Action", "Outcome", "IPAddress", "UserAgent", "DetailJSON", "CreatedAt").Create(&ev).Error
 }
 
-func (s *Server) getLLMSettings(r *request) (any, error) {
-	if err := s.requireAdmin(r.Context(), r.owner); err != nil {
-		return nil, err
-	}
-	st, err := s.ensureLLMSettings(r.Context())
+func (s *Server) llmSettingsResponse(ctx context.Context) (object, error) {
+	st, err := s.ensureLLMSettings(ctx)
 	if err != nil {
 		return nil, err
 	}
-	saved, err := s.listLLMSavedProfilesDB(r.Context())
+	saved, err := s.listLLMSavedProfilesDB(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return publicLLMSettingsPayload(st, saved), nil
+}
+
+func (s *Server) getLLMSettings(r *request) (any, error) {
+	if err := s.requireAdmin(r.Context(), r.owner); err != nil {
+		return nil, err
+	}
+	return s.llmSettingsResponse(r.Context())
 }
 
 func (s *Server) patchLLMSettings(r *request) (any, error) {
@@ -404,6 +414,9 @@ func (s *Server) patchLLMSettings(r *request) (any, error) {
 		provider := row.Provider
 		if p := txt(r.body["provider"]); p != "" {
 			provider = p
+		}
+		if !isValidLLMProvider(provider) {
+			return apiError{400, "INVALID_LLM_SETTINGS", "provider must be a supported LLM provider"}
 		}
 		curProfile := profiles[provider]
 		preset := workerconfig.LLMProviderPresets[provider]
@@ -431,6 +444,12 @@ func (s *Server) patchLLMSettings(r *request) (any, error) {
 		protocol := txt(r.body["protocol"])
 		if protocol == "" {
 			protocol = curProfile.Protocol
+		}
+		if protocol == "" {
+			protocol = preset.Protocol
+		}
+		if !isValidLLMProtocol(protocol) {
+			return apiError{400, "INVALID_LLM_SETTINGS", "protocol must be chat-completions, responses, or anthropic-messages"}
 		}
 
 		nextAPIKey := curProfile.APIKey
@@ -644,15 +663,7 @@ func (s *Server) createLLMSavedProfile(r *request) (any, error) {
 		"provider":  provider,
 		"activated": activate,
 	})
-	st, err := s.ensureLLMSettings(r.Context())
-	if err != nil {
-		return nil, err
-	}
-	saved, err := s.listLLMSavedProfilesDB(r.Context())
-	if err != nil {
-		return nil, err
-	}
-	return publicLLMSettingsPayload(st, saved), nil
+	return s.llmSettingsResponse(r.Context())
 }
 
 func (s *Server) activateLLMSavedProfile(r *request) (any, error) {
@@ -686,15 +697,7 @@ func (s *Server) activateLLMSavedProfile(r *request) (any, error) {
 		return nil, err
 	}
 	s.recordSecurityAuditEvent(r.Context(), r, r.owner, "llm.profile.activate", object{"profileId": id})
-	st, err := s.ensureLLMSettings(r.Context())
-	if err != nil {
-		return nil, err
-	}
-	saved, err := s.listLLMSavedProfilesDB(r.Context())
-	if err != nil {
-		return nil, err
-	}
-	return publicLLMSettingsPayload(st, saved), nil
+	return s.llmSettingsResponse(r.Context())
 }
 
 func (s *Server) deleteLLMSavedProfile(r *request) (any, error) {
@@ -728,15 +731,7 @@ func (s *Server) deleteLLMSavedProfile(r *request) (any, error) {
 		return nil, err
 	}
 	s.recordSecurityAuditEvent(r.Context(), r, r.owner, "llm.profile.delete", object{"profileId": id})
-	st, err := s.ensureLLMSettings(r.Context())
-	if err != nil {
-		return nil, err
-	}
-	saved, err := s.listLLMSavedProfilesDB(r.Context())
-	if err != nil {
-		return nil, err
-	}
-	return publicLLMSettingsPayload(st, saved), nil
+	return s.llmSettingsResponse(r.Context())
 }
 
 func llmEndpointURL(base, suffix string) (string, error) {
@@ -817,6 +812,15 @@ func (s *Server) doLLMHTTP(ctx context.Context, method, target string, headers m
 	return resp.StatusCode, data, nil
 }
 
+func remapLLMUpstreamError(err error, targetCode string) error {
+	var ae apiError
+	if errors.As(err, &ae) && ae.code != "LLM_PROVIDER_TIMEOUT" && ae.code != "LLM_PROVIDER_RESPONSE_TOO_LARGE" {
+		ae.code = targetCode
+		return ae
+	}
+	return err
+}
+
 func (s *Server) listLLMModels(r *request) (any, error) {
 	if err := s.requireAdmin(r.Context(), r.owner); err != nil {
 		return nil, err
@@ -831,12 +835,7 @@ func (s *Server) listLLMModels(r *request) (any, error) {
 	}
 	status, raw, err := s.doLLMHTTP(r.Context(), http.MethodGet, endpoint, llmRequestHeaders(protocol, apiKey), nil)
 	if err != nil {
-		var ae apiError
-		if errors.As(err, &ae) && ae.code != "LLM_PROVIDER_TIMEOUT" && ae.code != "LLM_PROVIDER_RESPONSE_TOO_LARGE" {
-			ae.code = "LLM_MODEL_LIST_FAILED"
-			return nil, ae
-		}
-		return nil, err
+		return nil, remapLLMUpstreamError(err, "LLM_MODEL_LIST_FAILED")
 	}
 	if status < 200 || status >= 300 {
 		return nil, apiError{502, "LLM_MODEL_LIST_FAILED", fmt.Sprintf("LLM model listing returned HTTP %d", status)}
@@ -922,12 +921,7 @@ func (s *Server) testLLMConnection(r *request) (any, error) {
 	}
 	status, raw, err := s.doLLMHTTP(r.Context(), http.MethodPost, endpoint, llmRequestHeaders(protocol, apiKey), payload)
 	if err != nil {
-		var ae apiError
-		if errors.As(err, &ae) && ae.code != "LLM_PROVIDER_TIMEOUT" && ae.code != "LLM_PROVIDER_RESPONSE_TOO_LARGE" {
-			ae.code = "LLM_CONNECTION_FAILED"
-			return nil, ae
-		}
-		return nil, err
+		return nil, remapLLMUpstreamError(err, "LLM_CONNECTION_FAILED")
 	}
 	if status < 200 || status >= 300 {
 		return nil, apiError{502, "LLM_CONNECTION_FAILED", fmt.Sprintf("LLM provider returned HTTP %d", status)}
@@ -984,7 +978,10 @@ func (s *Server) testLLMConnection(r *request) (any, error) {
 			return nil, apiError{502, "LLM_CONNECTION_FAILED", "LLM provider returned no chat choices"}
 		}
 		first := obj(choices[0])
-		if first != nil && txt(first["finish_reason"]) == "length" {
+		if first == nil {
+			return nil, apiError{502, "LLM_CONNECTION_FAILED", "LLM provider returned an empty chat message"}
+		}
+		if txt(first["finish_reason"]) == "length" {
 			return object{"ok": true, "model": model}, nil
 		}
 		msg := obj(first["message"])

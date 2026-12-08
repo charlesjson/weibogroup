@@ -258,6 +258,16 @@ func (w *worker) deliverDiscord(ctx context.Context, q queue, j job, b bot) erro
 	return err
 }
 
+func (w *worker) updateDiscordTargetMetadata(ctx context.Context, channelID int, owner, chatID string, ch discordChannel) error {
+	return w.db.WithContext(ctx).Model(&models.PushTarget{}).
+		Where("platform = ? AND channel_config_id = ? AND chat_id = ? AND owner_user_id = ?", "discord", channelID, chatID, owner).
+		Updates(map[string]any{
+			"chat_type":    gorm.Expr("coalesce(nullif(?, ''), chat_type)", strconv.Itoa(ch.Type)),
+			"display_name": gorm.Expr("coalesce(nullif(?, ''), display_name)", ch.displayName()),
+			"updated_at":   models.NowEpochExpr(),
+		}).Error
+}
+
 func (w *worker) maybeRefreshDiscordTarget(ctx context.Context, dc *discordClient, j job) {
 	now := time.Now()
 	if !w.shouldRefreshTarget("discord", j.channel, j.chat, now) {
@@ -277,13 +287,7 @@ func (w *worker) maybeRefreshDiscordTarget(ctx context.Context, dc *discordClien
 		w.markTargetRefreshed("discord", j.channel, j.chat, now.Add(-(targetRefreshTTL - targetRefreshRetryTTL)))
 		return
 	}
-	if dbErr := w.db.WithContext(ctx).Model(&models.PushTarget{}).
-		Where("platform = ? AND channel_config_id = ? AND chat_id = ? AND owner_user_id = ?", "discord", j.channel, j.chat, j.owner).
-		Updates(map[string]any{
-			"chat_type":    gorm.Expr("coalesce(nullif(?, ''), chat_type)", strconv.Itoa(ch.Type)),
-			"display_name": gorm.Expr("coalesce(nullif(?, ''), display_name)", ch.displayName()),
-			"updated_at":   models.NowEpochExpr(),
-		}).Error; dbErr != nil {
+	if dbErr := w.updateDiscordTargetMetadata(ctx, j.channel, j.owner, j.chat, ch); dbErr != nil {
 		slog.Warn("Discord target metadata update failed", "configId", j.channel)
 		w.markTargetRefreshed("discord", j.channel, j.chat, now.Add(-(targetRefreshTTL - targetRefreshRetryTTL)))
 		return
@@ -309,13 +313,7 @@ func (w *worker) backfillDiscordTargets(ctx context.Context, dc *discordClient) 
 		if err != nil {
 			continue
 		}
-		_ = w.db.WithContext(ctx).Model(&models.PushTarget{}).
-			Where("platform = ? AND channel_config_id = ? AND chat_id = ? AND owner_user_id = ?", "discord", dc.ID, cid, dc.Owner).
-			Updates(map[string]any{
-				"chat_type":    gorm.Expr("coalesce(nullif(?, ''), chat_type)", strconv.Itoa(ch.Type)),
-				"display_name": gorm.Expr("coalesce(nullif(?, ''), display_name)", ch.displayName()),
-				"updated_at":   models.NowEpochExpr(),
-			}).Error
+		_ = w.updateDiscordTargetMetadata(ctx, dc.ID, dc.Owner, cid, ch)
 	}
 }
 

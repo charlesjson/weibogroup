@@ -30,7 +30,7 @@ const configValid = computed<boolean>(
   () =>
     Number.isInteger(requestCount.value) &&
     requestCount.value >= 1 &&
-    requestCount.value <= 100 &&
+    requestCount.value <= 50 &&
     Number.isInteger(intervalSeconds.value) &&
     intervalSeconds.value >= 1 &&
     intervalSeconds.value <= 3600 &&
@@ -119,7 +119,7 @@ async function start(): Promise<void> {
         class="config-input admin-control"
         type="number"
         min="1"
-        max="100"
+        max="50"
         step="1"
         required
       />

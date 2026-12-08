@@ -3,7 +3,7 @@ import { ref, inject, computed, defineAsyncComponent, watch, onMounted, onUnmoun
 import { useI18n, type Composer } from 'vue-i18n';
 import type { Account, Group, UserProfile } from '../types';
 import { listAccountGroups, listGroupMembers, listUserProfiles } from '../api/accounts';
-import { formatTime, fallbackAvatar } from '../utils/format';
+import { formatTime, fallbackAvatar, formatCompactNumber as fmt } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
 import { groupDirectoryKey } from '../composables/group-directory';
 import { createLatestTask } from '../utils/latest-task';
@@ -26,7 +26,7 @@ const PAGE = 100 satisfies number;
 const loading = ref<boolean>(false);
 const errorMsg = ref<string>('');
 const selectedProfile = ref<UserProfile | null>(null);
-const { t, locale }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
+const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 
 const directory: { groups: Ref<Map<string, Group[]>>; ensure(accountId: string): Promise<void> } | undefined =
   inject(groupDirectoryKey, undefined);
@@ -118,26 +118,6 @@ function genderLabel(g: string | undefined): string {
   if (g === 'm') return t('admin.ui.male');
   if (g === 'f') return t('admin.ui.female');
   return '-';
-}
-
-const numberFormatters = new Map<string, Intl.NumberFormat>();
-
-function getUserNumberFormatter(loc: string, compact: boolean): Intl.NumberFormat {
-  const key: string = `${loc}:${compact ? 'compact' : 'standard'}`;
-  let formatter: Intl.NumberFormat | undefined = numberFormatters.get(key);
-  if (!formatter) {
-    formatter = new Intl.NumberFormat(loc, {
-      notation: compact ? 'compact' : 'standard',
-      maximumFractionDigits: 1,
-    });
-    numberFormatters.set(key, formatter);
-  }
-  return formatter;
-}
-
-function fmt(n: number | undefined): string {
-  if (n == null) return '-';
-  return getUserNumberFormatter(locale.value, n >= 10000).format(n);
 }
 
 type ColumnKey =

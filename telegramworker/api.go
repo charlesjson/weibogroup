@@ -60,8 +60,8 @@ func buildProxyTransport(proxyType, host string, port int, user, password string
 	tr.Proxy = nil
 	var proxyURL *url.URL
 	pt := strings.ToLower(strings.TrimSpace(proxyType))
-	host = strings.TrimSpace(host)
-	if (pt == "http" || pt == "https" || pt == "socks5" || pt == "socks5h") && host != "" && port > 0 {
+	host = strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(host), "["), "]")
+	if (pt == "http" || pt == "https" || pt == "socks5" || pt == "socks5h") && host != "" && port > 0 && port <= 65535 {
 		u := url.URL{Scheme: pt, Host: net.JoinHostPort(host, strconv.Itoa(port))}
 		if user != "" || password != "" {
 			u.User = url.UserPassword(user, password)
@@ -130,12 +130,15 @@ func (c *client) call(ctx context.Context, method string, args params, out any) 
 	return nil
 }
 
-func (c *client) sendHTML(ctx context.Context, chat, text string, reply int64, buttons [][]params) error {
+func (c *client) sendOrEditHTML(ctx context.Context, method, chat string, messageID int64, text string, reply int64, buttons [][]params) error {
 	args := params{
 		"chat_id":              chat,
 		"text":                 text,
 		"parse_mode":           "HTML",
 		"link_preview_options": params{"is_disabled": true},
+	}
+	if messageID != 0 {
+		args["message_id"] = messageID
 	}
 	if reply != 0 {
 		args["reply_parameters"] = params{"message_id": reply, "allow_sending_without_reply": true}
@@ -143,12 +146,20 @@ func (c *client) sendHTML(ctx context.Context, chat, text string, reply int64, b
 	if len(buttons) > 0 {
 		args["reply_markup"] = params{"inline_keyboard": buttons}
 	}
-	err := c.call(ctx, "sendMessage", args, nil)
+	err := c.call(ctx, method, args, nil)
 	if isParseEntitiesError(err) {
 		delete(args, "parse_mode")
-		return c.call(ctx, "sendMessage", args, nil)
+		return c.call(ctx, method, args, nil)
 	}
 	return err
+}
+
+func (c *client) sendHTML(ctx context.Context, chat, text string, reply int64, buttons [][]params) error {
+	return c.sendOrEditHTML(ctx, "sendMessage", chat, 0, text, reply, buttons)
+}
+
+func (c *client) editHTML(ctx context.Context, chat string, messageID int64, text string, buttons [][]params) error {
+	return c.sendOrEditHTML(ctx, "editMessageText", chat, messageID, text, 0, buttons)
 }
 
 func (c *client) sendChatAction(ctx context.Context, chat, action string) error {

@@ -78,35 +78,19 @@ func (s *Server) selection(r *request) (selection, error) {
 			f.msgWhere += " AND " + pair[1] + " = " + f.msgArgs.q(val)
 		}
 	}
-	for _, day := range []string{"from", "to"} {
-		if get(day) == "" {
-			continue
-		}
-		d, err := time.Parse("2006-01-02", get(day))
-		if err != nil {
-			return f, apiError{400, "INVALID_DATE", "from and to must be valid calendar dates in YYYY-MM-DD format"}
-		}
-		if d.Year() < 100 {
-			d = d.AddDate(1900, 0, 0)
-		}
-		if day == "to" {
-			d = d.Add(24*time.Hour - time.Second)
-		}
-		_, off := d.In(s.location).Zone()
-		_, off = d.Add(-time.Duration(off) * time.Second).In(s.location).Zone()
-		epoch := d.Unix() - int64(off)
-		op := ">="
-		if day == "from" {
-			f.from = epoch
-		} else {
-			op = "<="
-			f.to = epoch
-		}
-		f.gWhere += " AND m.message_time " + op + " " + f.gArgs.q(epoch) + "::bigint"
-		f.msgWhere += " AND m.message_time " + op + " " + f.msgArgs.q(epoch) + "::bigint"
+	fromTs, toTs, err := parseCalendarDayRange(get("from"), get("to"), s.location)
+	if err != nil {
+		return f, err
 	}
-	if f.from != nil && f.to != nil && f.from.(int64) > f.to.(int64) {
-		return f, apiError{400, "INVALID_RANGE", "from must be earlier than or equal to to"}
+	if fromTs != nil {
+		f.from = *fromTs
+		f.gWhere += " AND m.message_time >= " + f.gArgs.q(*fromTs) + "::bigint"
+		f.msgWhere += " AND m.message_time >= " + f.msgArgs.q(*fromTs) + "::bigint"
+	}
+	if toTs != nil {
+		f.to = *toTs
+		f.gWhere += " AND m.message_time <= " + f.gArgs.q(*toTs) + "::bigint"
+		f.msgWhere += " AND m.message_time <= " + f.msgArgs.q(*toTs) + "::bigint"
 	}
 	return f, nil
 }
@@ -134,21 +118,7 @@ type MessageHydrateRow struct {
 	Score            float64 `gorm:"column:_score"`
 }
 
-func ptrStr(p *string) any {
-	if p == nil {
-		return nil
-	}
-	return *p
-}
-
-func ptrInt64(p *int64) any {
-	if p == nil {
-		return nil
-	}
-	return *p
-}
-
-func ptrInt(p *int) any {
+func ptrVal[T any](p *T) any {
 	if p == nil {
 		return nil
 	}
@@ -170,18 +140,18 @@ func (r MessageHydrateRow) toObject() object {
 	return object{
 		"accountId":        r.AccountID,
 		"groupId":          r.GroupID,
-		"groupName":        ptrStr(r.GroupName),
+		"groupName":        ptrVal(r.GroupName),
 		"messageId":        r.MessageID,
-		"messageTime":      ptrInt64(r.MessageTime),
-		"senderUid":        ptrStr(r.SenderUID),
-		"senderName":       ptrStr(r.SenderName),
-		"senderAvatarUrl":  ptrStr(r.SenderAvatarURL),
-		"senderProfileUrl": ptrStr(r.SenderProfileURL),
-		"content":          ptrStr(r.Content),
-		"messageType":      ptrInt(r.MessageType),
-		"subType":          ptrInt(r.SubType),
-		"mediaType":        ptrInt(r.MediaType),
-		"recallStatus":     ptrInt(r.RecallStatus),
+		"messageTime":      ptrVal(r.MessageTime),
+		"senderUid":        ptrVal(r.SenderUID),
+		"senderName":       ptrVal(r.SenderName),
+		"senderAvatarUrl":  ptrVal(r.SenderAvatarURL),
+		"senderProfileUrl": ptrVal(r.SenderProfileURL),
+		"content":          ptrVal(r.Content),
+		"messageType":      ptrVal(r.MessageType),
+		"subType":          ptrVal(r.SubType),
+		"mediaType":        ptrVal(r.MediaType),
+		"recallStatus":     ptrVal(r.RecallStatus),
 		"isRecalled":       r.IsRecalled,
 		"isSystem":         r.IsSystem,
 		"messageKind":      r.MessageKind,

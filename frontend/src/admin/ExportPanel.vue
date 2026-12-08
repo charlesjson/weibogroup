@@ -412,36 +412,19 @@ async function onUserSubmit(): Promise<void> {
             <span class="admin-field-label">{{ $t('admin.ui.exportDatePresets') }}</span>
             <div class="date-presets" role="group" :aria-label="$t('admin.ui.exportDatePresets')">
               <button
+                v-for="[preset, labelKey] in ([
+                  ['all', 'admin.ui.exportDateAll'],
+                  ['7d', 'admin.ui.exportDate7d'],
+                  ['30d', 'admin.ui.exportDate30d'],
+                  ['month', 'admin.ui.exportDateMonth'],
+                ] as const)"
+                :key="preset"
                 type="button"
                 class="preset-pill"
-                :class="{ active: activeDatePreset === 'all' }"
-                @click="setMessageDatePreset('all')"
+                :class="{ active: activeDatePreset === preset }"
+                @click="setMessageDatePreset(preset)"
               >
-                {{ $t('admin.ui.exportDateAll') }}
-              </button>
-              <button
-                type="button"
-                class="preset-pill"
-                :class="{ active: activeDatePreset === '7d' }"
-                @click="setMessageDatePreset('7d')"
-              >
-                {{ $t('admin.ui.exportDate7d') }}
-              </button>
-              <button
-                type="button"
-                class="preset-pill"
-                :class="{ active: activeDatePreset === '30d' }"
-                @click="setMessageDatePreset('30d')"
-              >
-                {{ $t('admin.ui.exportDate30d') }}
-              </button>
-              <button
-                type="button"
-                class="preset-pill"
-                :class="{ active: activeDatePreset === 'month' }"
-                @click="setMessageDatePreset('month')"
-              >
-                {{ $t('admin.ui.exportDateMonth') }}
+                {{ $t(labelKey) }}
               </button>
             </div>
           </div>
@@ -669,36 +652,19 @@ async function onUserSubmit(): Promise<void> {
             <span class="admin-field-label">{{ $t('admin.ui.exportDatePresets') }}</span>
             <div class="date-presets" role="group" :aria-label="$t('admin.ui.exportDatePresets')">
               <button
+                v-for="[preset, labelKey] in ([
+                  ['all', 'admin.ui.exportDateAll'],
+                  ['7d', 'admin.ui.exportDate7d'],
+                  ['30d', 'admin.ui.exportDate30d'],
+                  ['month', 'admin.ui.exportDateMonth'],
+                ] as const)"
+                :key="preset"
                 type="button"
                 class="preset-pill"
-                :class="{ active: activeUserDatePreset === 'all' }"
-                @click="setUserDatePreset('all')"
+                :class="{ active: activeUserDatePreset === preset }"
+                @click="setUserDatePreset(preset)"
               >
-                {{ $t('admin.ui.exportDateAll') }}
-              </button>
-              <button
-                type="button"
-                class="preset-pill"
-                :class="{ active: activeUserDatePreset === '7d' }"
-                @click="setUserDatePreset('7d')"
-              >
-                {{ $t('admin.ui.exportDate7d') }}
-              </button>
-              <button
-                type="button"
-                class="preset-pill"
-                :class="{ active: activeUserDatePreset === '30d' }"
-                @click="setUserDatePreset('30d')"
-              >
-                {{ $t('admin.ui.exportDate30d') }}
-              </button>
-              <button
-                type="button"
-                class="preset-pill"
-                :class="{ active: activeUserDatePreset === 'month' }"
-                @click="setUserDatePreset('month')"
-              >
-                {{ $t('admin.ui.exportDateMonth') }}
+                {{ $t(labelKey) }}
               </button>
             </div>
           </div>

@@ -287,10 +287,12 @@ async function createSchedule(): Promise<void> {
 async function saveSchedule(schedule: AiSummarySchedule): Promise<void> {
   const draft: AiSummaryScheduleDraft = scheduleDrafts.value[schedule.id];
   if (!draft) return;
+  const time: string = draft.time.trim();
+  const timezone: string = draft.timezone.trim();
   await runScheduleMutation(() =>
     updateAiSummarySchedule(schedule.id, {
-      time: draft.time.trim(),
-      timezone: draft.timezone.trim(),
+      ...(time ? { time } : {}),
+      ...(timezone ? { timezone } : {}),
       prompt: draft.prompt.trim() || null,
       promptProfileId: draft.promptProfileId,
     }),

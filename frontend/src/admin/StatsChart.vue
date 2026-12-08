@@ -53,28 +53,18 @@ onMounted(load);
         <legend>{{ $t('admin.ui.keywordPeriodLabel') }}</legend>
         <div class="period-switch admin-segmented">
           <button
+            v-for="[p, labelKey] in ([
+              ['daily', 'admin.ui.periodDaily'],
+              ['weekly', 'admin.ui.periodWeekly'],
+              ['monthly', 'admin.ui.periodMonthly'],
+            ] as const)"
+            :key="p"
             type="button"
-            :class="{ active: period === 'daily' }"
-            :aria-pressed="period === 'daily'"
-            @click="period = 'daily'"
+            :class="{ active: period === p }"
+            :aria-pressed="period === p"
+            @click="period = p"
           >
-            {{ $t('admin.ui.periodDaily') }}
-          </button>
-          <button
-            type="button"
-            :class="{ active: period === 'weekly' }"
-            :aria-pressed="period === 'weekly'"
-            @click="period = 'weekly'"
-          >
-            {{ $t('admin.ui.periodWeekly') }}
-          </button>
-          <button
-            type="button"
-            :class="{ active: period === 'monthly' }"
-            :aria-pressed="period === 'monthly'"
-            @click="period = 'monthly'"
-          >
-            {{ $t('admin.ui.periodMonthly') }}
+            {{ $t(labelKey) }}
           </button>
         </div>
       </fieldset>

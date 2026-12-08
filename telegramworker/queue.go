@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -66,73 +67,56 @@ type worker struct {
 	pendingEdits map[pendingEditKey]pendingEdit
 }
 
-func (w *worker) telegramClient(b bot) *client {
-	w.clientMu.Lock()
-	defer w.clientMu.Unlock()
-	if w.tgClients == nil {
-		w.tgClients = map[int]*client{}
+func cachedClient[T any](mu *sync.Mutex, pool *map[int]T, b bot, getBot func(T) bot, getHTTP func(T) *http.Client, makeClient func(bot) T) T {
+	mu.Lock()
+	defer mu.Unlock()
+	if *pool == nil {
+		*pool = map[int]T{}
 	}
-	if existing, ok := w.tgClients[b.ID]; ok && existing.bot == b {
+	if existing, ok := (*pool)[b.ID]; ok && getBot(existing) == b {
 		return existing
 	}
-	c := newClient(b)
-	if old, ok := w.tgClients[b.ID]; ok {
-		old.http.CloseIdleConnections()
+	c := makeClient(b)
+	if old, ok := (*pool)[b.ID]; ok {
+		getHTTP(old).CloseIdleConnections()
 	}
-	w.tgClients[b.ID] = c
+	(*pool)[b.ID] = c
 	return c
+}
+
+func pruneClientMap[T any](mu *sync.Mutex, pool map[int]T, active map[int]bot, getBot func(T) bot, getHTTP func(T) *http.Client) {
+	mu.Lock()
+	defer mu.Unlock()
+	for id, c := range pool {
+		if active == nil {
+			getHTTP(c).CloseIdleConnections()
+			delete(pool, id)
+		} else if b, ok := active[id]; !ok || b != getBot(c) {
+			getHTTP(c).CloseIdleConnections()
+			delete(pool, id)
+		}
+	}
+}
+
+func (w *worker) telegramClient(b bot) *client {
+	return cachedClient(&w.clientMu, &w.tgClients, b, func(c *client) bot { return c.bot }, func(c *client) *http.Client { return c.http }, newClient)
 }
 
 func (w *worker) discordClient(b bot) *discordClient {
-	w.clientMu.Lock()
-	defer w.clientMu.Unlock()
-	if w.discordClients == nil {
-		w.discordClients = map[int]*discordClient{}
-	}
-	if existing, ok := w.discordClients[b.ID]; ok && existing.bot == b {
-		return existing
-	}
-	c := newDiscordClient(b)
-	if old, ok := w.discordClients[b.ID]; ok {
-		old.http.CloseIdleConnections()
-	}
-	w.discordClients[b.ID] = c
-	return c
+	return cachedClient(&w.clientMu, &w.discordClients, b, func(c *discordClient) bot { return c.bot }, func(c *discordClient) *http.Client { return c.http }, newDiscordClient)
 }
 
 func (w *worker) pruneTelegramClients(active map[int]bot) {
-	w.clientMu.Lock()
-	defer w.clientMu.Unlock()
-	for id, c := range w.tgClients {
-		if b, ok := active[id]; !ok || b != c.bot {
-			c.http.CloseIdleConnections()
-			delete(w.tgClients, id)
-		}
-	}
+	pruneClientMap(&w.clientMu, w.tgClients, active, func(c *client) bot { return c.bot }, func(c *client) *http.Client { return c.http })
 }
 
 func (w *worker) pruneDiscordClients(active map[int]bot) {
-	w.clientMu.Lock()
-	defer w.clientMu.Unlock()
-	for id, c := range w.discordClients {
-		if b, ok := active[id]; !ok || b != c.bot {
-			c.http.CloseIdleConnections()
-			delete(w.discordClients, id)
-		}
-	}
+	pruneClientMap(&w.clientMu, w.discordClients, active, func(c *discordClient) bot { return c.bot }, func(c *discordClient) *http.Client { return c.http })
 }
 
 func (w *worker) closeIdleClients() {
-	w.clientMu.Lock()
-	defer w.clientMu.Unlock()
-	for id, c := range w.tgClients {
-		c.http.CloseIdleConnections()
-		delete(w.tgClients, id)
-	}
-	for id, c := range w.discordClients {
-		c.http.CloseIdleConnections()
-		delete(w.discordClients, id)
-	}
+	pruneClientMap(&w.clientMu, w.tgClients, nil, func(c *client) bot { return c.bot }, func(c *client) *http.Client { return c.http })
+	pruneClientMap(&w.clientMu, w.discordClients, nil, func(c *discordClient) bot { return c.bot }, func(c *discordClient) *http.Client { return c.http })
 }
 
 func (w *worker) shouldRefreshTarget(platform string, channelID int, chatID string, now time.Time) bool {
@@ -370,6 +354,49 @@ func findEnabledBot(ctx context.Context, db *gorm.DB, platform string, id int, o
 	return row.toBot(platform), true, nil
 }
 
+func (w *worker) writeHeartbeat(ctx context.Context, workerKey, owner, state string, counters params) {
+	if w.db == nil {
+		return
+	}
+	data, _ := json.Marshal(counters)
+	status, breaker := "unknown", "closed"
+	if state == "active" {
+		status = "active"
+	} else if state == "degraded" {
+		status, breaker = state, "open"
+	}
+	now := time.Now().Unix()
+	var pollOK *int64
+	if status == "active" {
+		pollOK = &now
+	}
+	hb := models.WorkerHeartbeat{
+		WorkerKey:     workerKey,
+		Owner:         owner,
+		SessionStatus: status,
+		BreakerState:  breaker,
+		LastBeatAt:    now,
+		LastPollOKAt:  pollOK,
+		CountersJSON:  string(data),
+		UpdatedAt:     now,
+	}
+	err := w.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "worker_key"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			"owner":           hb.Owner,
+			"session_status":  hb.SessionStatus,
+			"breaker_state":   hb.BreakerState,
+			"last_beat_at":    models.NowEpochExpr(),
+			"last_poll_ok_at": gorm.Expr("coalesce(excluded.last_poll_ok_at, worker_heartbeats.last_poll_ok_at)"),
+			"counters_json":   hb.CountersJSON,
+			"updated_at":      models.NowEpochExpr(),
+		}),
+	}).Create(&hb).Error
+	if err != nil && ctx.Err() == nil {
+		slog.Warn("Worker heartbeat write failed", "workerKey", workerKey, "error", err)
+	}
+}
+
 func activeChannelSubquery(db *gorm.DB, platform, outerTable string) *gorm.DB {
 	return db.Session(&gorm.Session{NewDB: true}).
 		Model(&models.NotificationChannel{}).
@@ -405,6 +432,9 @@ func (w *worker) drain(ctx context.Context, q queue) error {
 	// Claim only one at a time: a stalled provider cannot exhaust the leases of
 	// a batch of jobs that have not yet reached the delivery fence.
 	for i := 0; i < q.limit; i++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		j, ok, err := w.claimOne(ctx, q, platform)
 		if err != nil || !ok {
 			return err

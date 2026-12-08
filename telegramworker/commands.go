@@ -573,21 +573,7 @@ func (w *worker) command(ctx context.Context, c *client, username string, u upda
 		if reply.sendNew {
 			return c.sendHTML(ctx, s.chatID, reply.text, 0, reply.buttons)
 		}
-		args := params{
-			"chat_id":              s.chatID,
-			"message_id":           m.ID,
-			"text":                 reply.text,
-			"parse_mode":           "HTML",
-			"link_preview_options": params{"is_disabled": true},
-		}
-		if len(reply.buttons) > 0 {
-			args["reply_markup"] = params{"inline_keyboard": reply.buttons}
-		}
-		err = c.call(ctx, "editMessageText", args, nil)
-		if isParseEntitiesError(err) {
-			delete(args, "parse_mode")
-			err = c.call(ctx, "editMessageText", args, nil)
-		}
+		err = c.editHTML(ctx, s.chatID, m.ID, reply.text, reply.buttons)
 		if isMessageNotModifiedError(err) {
 			return nil
 		}

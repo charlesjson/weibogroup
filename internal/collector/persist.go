@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -136,22 +137,31 @@ func (w *WeiboClient) Refresh(ctx context.Context, mode weiboclient.RefreshMode)
 	return res, err
 }
 
-func (w *WeiboClient) QueryMessages(ctx context.Context, class RequestClass, groupID, maxMID string, count int, malformedIsTransient bool) ([]map[string]any, error) {
-	var raw any
-	op := func() error {
-		v, err := w.getRaw(ctx, QueryMessagesURL(groupID, maxMID, count))
-		if err != nil {
-			return err
-		}
-		raw = v
-		return nil
-	}
-	var err error
+func (w *WeiboClient) exec(ctx context.Context, class RequestClass, malformedIsTransient bool, op func() error) error {
 	if w.Governor != nil {
-		err = w.Governor.Execute(ctx, class, op, malformedIsTransient)
-	} else {
-		err = op()
+		return w.Governor.Execute(ctx, class, op, malformedIsTransient)
 	}
+	return op()
+}
+
+func (w *WeiboClient) governedGet(ctx context.Context, class RequestClass, urlStr string, malformedIsTransient bool) (any, error) {
+	var out any
+	err := w.exec(ctx, class, malformedIsTransient, func() error {
+		v, e := w.getRaw(ctx, urlStr)
+		if e != nil {
+			return e
+		}
+		out = v
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (w *WeiboClient) QueryMessages(ctx context.Context, class RequestClass, groupID, maxMID string, count int, malformedIsTransient bool) ([]map[string]any, error) {
+	raw, err := w.governedGet(ctx, class, QueryMessagesURL(groupID, maxMID, count), malformedIsTransient)
 	if err != nil {
 		return nil, err
 	}
@@ -183,91 +193,19 @@ func (w *WeiboClient) QueryMessages(ctx context.Context, class RequestClass, gro
 }
 
 func (w *WeiboClient) QueryContacts(ctx context.Context, count int) (any, error) {
-	var out any
-	op := func() error {
-		v, err := w.getRaw(ctx, QueryContactsURL(count))
-		if err != nil {
-			return err
-		}
-		out = v
-		return nil
-	}
-	if w.Governor != nil {
-		if err := w.Governor.Execute(ctx, ClassJob, op, false); err != nil {
-			return nil, err
-		}
-		return out, nil
-	}
-	if err := op(); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return w.governedGet(ctx, ClassJob, QueryContactsURL(count), false)
 }
 
 func (w *WeiboClient) QueryUnfollowedContacts(ctx context.Context, count int) (any, error) {
-	var out any
-	op := func() error {
-		v, err := w.getRaw(ctx, QueryUnfollowedContactsURL(count))
-		if err != nil {
-			return err
-		}
-		out = v
-		return nil
-	}
-	if w.Governor != nil {
-		if err := w.Governor.Execute(ctx, ClassJob, op, false); err != nil {
-			return nil, err
-		}
-		return out, nil
-	}
-	if err := op(); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return w.governedGet(ctx, ClassJob, QueryUnfollowedContactsURL(count), false)
 }
 
 func (w *WeiboClient) QueryDirectMessages(ctx context.Context, uid, maxID string, count int) (any, error) {
-	var out any
-	op := func() error {
-		v, err := w.getRaw(ctx, QueryDirectMessagesURL(uid, maxID, count))
-		if err != nil {
-			return err
-		}
-		out = v
-		return nil
-	}
-	if w.Governor != nil {
-		if err := w.Governor.Execute(ctx, ClassJob, op, false); err != nil {
-			return nil, err
-		}
-		return out, nil
-	}
-	if err := op(); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return w.governedGet(ctx, ClassJob, QueryDirectMessagesURL(uid, maxID, count), false)
 }
 
 func (w *WeiboClient) QueryUnfollowedDirectMessages(ctx context.Context, uid, maxID string, count int) (any, error) {
-	var out any
-	op := func() error {
-		v, err := w.getRaw(ctx, QueryUnfollowedDirectMessagesURL(uid, maxID, count))
-		if err != nil {
-			return err
-		}
-		out = v
-		return nil
-	}
-	if w.Governor != nil {
-		if err := w.Governor.Execute(ctx, ClassJob, op, false); err != nil {
-			return nil, err
-		}
-		return out, nil
-	}
-	if err := op(); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return w.governedGet(ctx, ClassJob, QueryUnfollowedDirectMessagesURL(uid, maxID, count), false)
 }
 
 func (w *WeiboClient) QueryJoinGroups(ctx context.Context) (any, error) {
@@ -380,7 +318,7 @@ func PersistBatch(ctx context.Context, tx *Store, group ResolvedGroup, rawMessag
 			pb, _ := json.Marshal(AlertEventPayload{
 				Content:     wr.Content,
 				SenderUID:   wr.SenderUID,
-				SenderName:  coalesceNonEmpty(wr.SenderName, wr.SenderUID),
+				SenderName:  cmp.Or(wr.SenderName, wr.SenderUID),
 				MessageTime: wr.MessageTime,
 				GroupName:   group.Name,
 			})
@@ -575,13 +513,4 @@ func PublishHistoryJobUpdated(ctx context.Context, bus *realtime.Bus, job *Histo
 		ev.Error = &e
 	}
 	_ = bus.Publish(ctx, ev)
-}
-
-func coalesceNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }

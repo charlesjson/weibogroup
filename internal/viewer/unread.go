@@ -67,7 +67,6 @@ func (c *unreadCache) put(k string, v snapshot) {
 
 func (s *Server) unreadMessages(r *request) (any, error) {
 	ctx := r.Context()
-	db := s.gdb(ctx)
 	a, g := r.PathValue("accountId"), r.PathValue("groupId")
 	v := snapshot{owner: r.owner, account: a, group: g}
 	offset := 0
@@ -75,6 +74,7 @@ func (s *Server) unreadMessages(r *request) (any, error) {
 	cursor := r.q.Get("cursor")
 	absent := apiError{404, "GROUP_NOT_FOUND", "Group not found"}
 	if cursor == "" {
+		db := s.gdb(ctx)
 		var groupMissing bool
 		err := db.Transaction(func(tx *gorm.DB) error {
 			var meta struct {
@@ -144,10 +144,11 @@ func (s *Server) unreadMessages(r *request) (any, error) {
 	} else {
 		var n string
 		key, n, _ = strings.Cut(cursor, ".")
-		offset, _ = strconv.Atoi(n)
+		var convErr error
+		offset, convErr = strconv.Atoi(n)
 		var ok bool
 		v, ok = s.unread.get(key)
-		if !ok || v.owner != r.owner || v.account != a || v.group != g || offset >= len(v.ids) {
+		if convErr != nil || offset < 0 || !ok || v.owner != r.owner || v.account != a || v.group != g || offset >= len(v.ids) {
 			return nil, apiError{409, "UNREAD_CURSOR_STALE", "Restart without a cursor"}
 		}
 		exists, err := s.hasGroup(r, a, g)
@@ -172,7 +173,7 @@ func (s *Server) unreadMessages(r *request) (any, error) {
 			ContentTruncated bool    `gorm:"column:content_truncated"`
 		}
 		var rows []unreadRow
-		err := db.Table("messages AS m").
+		err := s.gdb(ctx).Table("messages AS m").
 			Joins("JOIN accounts AS a ON a.account_id = m.account_id").
 			Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid").
 			Where("a.owner_user_id = ? AND m.account_id = ? AND m.group_id = ? AND m.is_deleted = 0 AND m.message_id IN ?", r.owner, a, g, ids).

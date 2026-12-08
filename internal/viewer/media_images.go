@@ -116,7 +116,7 @@ func (s *Server) messageImage(r *request) (any, error) {
 	}
 	sources := archivedImages(assets[0])
 	index := r.num("imageIndex", 0)
-	if index >= len(sources) {
+	if index < 0 || index >= len(sources) {
 		return nil, missing
 	}
 	source := sources[index]

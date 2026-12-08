@@ -47,6 +47,36 @@ type SessionJar struct {
 	revision uint64
 }
 
+func trimCookieDomain(d string) string {
+	return strings.TrimPrefix(strings.ToLower(d), ".")
+}
+
+func parseSameSite(s string) http.SameSite {
+	switch s {
+	case "Strict":
+		return http.SameSiteStrictMode
+	case "Lax":
+		return http.SameSiteLaxMode
+	case "None":
+		return http.SameSiteNoneMode
+	default:
+		return 0
+	}
+}
+
+func formatSameSite(s http.SameSite) string {
+	switch s {
+	case http.SameSiteStrictMode:
+		return "Strict"
+	case http.SameSiteLaxMode:
+		return "Lax"
+	case http.SameSiteNoneMode:
+		return "None"
+	default:
+		return ""
+	}
+}
+
 func cookieDomain(d string) bool {
 	for _, parent := range []string{"weibo.com", "weibo.cn", "sina.com.cn"} {
 		if d == parent || strings.HasSuffix(d, "."+parent) {
@@ -57,7 +87,7 @@ func cookieDomain(d string) bool {
 }
 
 func toHTTPCookie(c StoredCookie) (*http.Cookie, string, bool) {
-	host := strings.TrimPrefix(strings.ToLower(c.Domain), ".")
+	host := trimCookieDomain(c.Domain)
 	if !cookieDomain(host) || c.Name == "" || (c.Expires > 0 && c.Expires <= float64(time.Now().Unix())) {
 		return nil, "", false
 	}
@@ -71,20 +101,13 @@ func toHTTPCookie(c StoredCookie) (*http.Cookie, string, bool) {
 		Path:     path,
 		Secure:   c.Secure,
 		HttpOnly: c.HTTPOnly,
+		SameSite: parseSameSite(c.SameSite),
 	}
 	if strings.HasPrefix(c.Domain, ".") {
 		hc.Domain = host
 	}
 	if c.Expires > 0 {
 		hc.Expires = time.Unix(int64(c.Expires), 0)
-	}
-	switch c.SameSite {
-	case "Strict":
-		hc.SameSite = http.SameSiteStrictMode
-	case "Lax":
-		hc.SameSite = http.SameSiteLaxMode
-	case "None":
-		hc.SameSite = http.SameSiteNoneMode
 	}
 	if hc.Valid() != nil {
 		return nil, "", false
@@ -149,7 +172,7 @@ func (s *SessionJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 	defer s.mu.Unlock()
 	for _, c := range cookies {
 		host := strings.ToLower(u.Hostname())
-		domain := strings.TrimPrefix(strings.ToLower(c.Domain), ".")
+		domain := trimCookieDomain(c.Domain)
 		if domain != "" && domain != host && !strings.HasSuffix(host, "."+domain) {
 			continue
 		}
@@ -180,11 +203,6 @@ func (s *SessionJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 		if c.MaxAge < 0 || (expires != -1 && expires <= time.Now().Unix()) {
 			delete(s.stored, key)
 		} else {
-			ss := map[http.SameSite]string{
-				http.SameSiteStrictMode: "Strict",
-				http.SameSiteLaxMode:    "Lax",
-				http.SameSiteNoneMode:   "None",
-			}[c.SameSite]
 			s.stored[key] = StoredCookie{
 				Name:     c.Name,
 				Value:    c.Value,
@@ -193,7 +211,7 @@ func (s *SessionJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 				Expires:  float64(expires),
 				Secure:   c.Secure,
 				HTTPOnly: c.HttpOnly,
-				SameSite: ss,
+				SameSite: formatSameSite(c.SameSite),
 			}
 		}
 		s.revision++
@@ -309,7 +327,7 @@ func (s *SessionJar) applyStagedDelta(baseline map[string]StoredCookie, staged *
 		if !hasLive || live.Value != old.Value {
 			continue
 		}
-		host := strings.TrimPrefix(strings.ToLower(old.Domain), ".")
+		host := trimCookieDomain(old.Domain)
 		u := &url.URL{Scheme: "https", Host: host, Path: old.Path}
 		del := &http.Cookie{Name: old.Name, Path: old.Path, MaxAge: -1}
 		if strings.HasPrefix(old.Domain, ".") {
@@ -333,7 +351,7 @@ func (s *SessionJar) WbpsessExpiresAt() int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, c := range s.stored {
-		if c.Name == "WBPSESS" && strings.TrimPrefix(strings.ToLower(c.Domain), ".") == "weibo.com" {
+		if c.Name == "WBPSESS" && trimCookieDomain(c.Domain) == "weibo.com" {
 			if c.Expires > 0 {
 				return int64(c.Expires)
 			}
@@ -358,11 +376,8 @@ func (s *SessionJar) HasSSOCookies() bool {
 		if !isCookieUnexpiredAt(c, now) || c.Value == "" {
 			continue
 		}
-		dom := strings.TrimPrefix(strings.ToLower(c.Domain), ".")
-		if c.Name == "ALC" && dom == "login.sina.com.cn" {
-			return true
-		}
-		if c.Name == "SUB" && dom == "sina.com.cn" {
+		dom := trimCookieDomain(c.Domain)
+		if (c.Name == "ALC" && dom == "login.sina.com.cn") || (c.Name == "SUB" && dom == "sina.com.cn") {
 			return true
 		}
 	}
@@ -376,8 +391,7 @@ func (s *SessionJar) SinaSubpExpiresAt() int64 {
 	defer s.mu.Unlock()
 	now := float64(time.Now().Unix())
 	for _, c := range s.stored {
-		dom := strings.TrimPrefix(strings.ToLower(c.Domain), ".")
-		if c.Name == "SUBP" && dom == "sina.com.cn" && c.Expires > now {
+		if c.Name == "SUBP" && trimCookieDomain(c.Domain) == "sina.com.cn" && c.Expires > now {
 			return int64(c.Expires)
 		}
 	}
@@ -393,7 +407,7 @@ func (s *SessionJar) WeiboAlfExpiresAt() int64 {
 	now := float64(time.Now().Unix())
 	var fallback int64
 	for _, c := range s.stored {
-		dom := strings.TrimPrefix(strings.ToLower(c.Domain), ".")
+		dom := trimCookieDomain(c.Domain)
 		if c.Name != "ALF" || (dom != "weibo.com" && dom != "sina.com.cn") {
 			continue
 		}
@@ -432,7 +446,7 @@ func (s *SessionJar) hasMutatedSSO(baseline map[string]StoredCookie) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for k, c := range s.stored {
-		dom := strings.TrimPrefix(strings.ToLower(c.Domain), ".")
+		dom := trimCookieDomain(c.Domain)
 		isSSOKey := (c.Name == "ALC" && dom == "login.sina.com.cn") ||
 			(c.Name == "SUB" && (dom == "sina.com.cn" || dom == "weibo.com"))
 		if !isSSOKey {

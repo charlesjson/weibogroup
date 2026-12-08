@@ -250,6 +250,19 @@ func (g *AccountSessionGovernor) QueuePacingMultiplier() int {
 	return 1
 }
 
+func (g *AccountSessionGovernor) trimRequestTimesLocked(now time.Time) {
+	cutoff := now.Add(-time.Minute)
+	i := 0
+	for i < len(g.requestTimes) && g.requestTimes[i].Before(cutoff) {
+		i++
+	}
+	if i > 0 {
+		remaining := copy(g.requestTimes, g.requestTimes[i:])
+		clear(g.requestTimes[remaining:])
+		g.requestTimes = g.requestTimes[:remaining]
+	}
+}
+
 func (g *AccountSessionGovernor) Acquire(ctx context.Context, class RequestClass) error {
 	for {
 		if ctx.Err() != nil || (g.shouldStop != nil && g.shouldStop()) {
@@ -277,14 +290,7 @@ func (g *AccountSessionGovernor) Acquire(ctx context.Context, class RequestClass
 		if available >= 1.0 {
 			g.tokens -= 1.0
 			g.requestTimes = append(g.requestTimes, now)
-			cutoff := now.Add(-time.Minute)
-			i := 0
-			for i < len(g.requestTimes) && g.requestTimes[i].Before(cutoff) {
-				i++
-			}
-			if i > 0 {
-				g.requestTimes = g.requestTimes[i:]
-			}
+			g.trimRequestTimesLocked(now)
 			g.mu.Unlock()
 			return nil
 		}
@@ -356,7 +362,7 @@ func (g *AccountSessionGovernor) RecordProbeError(err error) {
 	if out == OutcomeRisk {
 		g.status = AccountStatusDegraded
 		g.degradedUntil = now.Add(g.cooldownMax)
-		g.tripBreakerLocked(now, true)
+		g.tripBreakerLocked(now)
 		return
 	}
 	if out == OutcomeRateLimit {
@@ -409,22 +415,22 @@ func (g *AccountSessionGovernor) RecordOutcome(class RequestClass, outcome Outco
 		g.rateLimitUntil = now.Add(g.cooldownBase)
 		g.status = AccountStatusDegraded
 		g.degradedUntil = now.Add(g.cooldownBase)
-		g.tripBreakerLocked(now, false)
+		g.tripBreakerLocked(now)
 	case OutcomeRisk:
 		g.status = AccountStatusDegraded
 		g.degradedUntil = now.Add(g.cooldownMax)
-		g.tripBreakerLocked(now, false)
+		g.tripBreakerLocked(now)
 	case OutcomeAuth:
 		// Needs probe verification before latching needs-login unless probe itself fails auth.
 		if g.status != AccountStatusNeedsLogin {
 			g.status = AccountStatusDegraded
 			g.degradedUntil = now.Add(g.cooldownMax)
 		}
-		g.tripBreakerLocked(now, false)
+		g.tripBreakerLocked(now)
 	}
 }
 
-func (g *AccountSessionGovernor) tripBreakerLocked(now time.Time, immediate bool) {
+func (g *AccountSessionGovernor) tripBreakerLocked(now time.Time) {
 	g.breaker = BreakerOpen
 	g.breakerTrips++
 	g.metrics.BreakerTrips++
@@ -441,7 +447,6 @@ func (g *AccountSessionGovernor) tripBreakerLocked(now time.Time, immediate bool
 		g.breaker = BreakerClosed
 		return
 	}
-	_ = immediate
 	g.cooldownUntil = now.Add(delay)
 }
 
@@ -484,7 +489,7 @@ func (g *AccountSessionGovernor) RecordProbeRecoveryFailure(tok *RecoveryToken) 
 	}
 	g.recoveryToken = nil
 	g.status = AccountStatusDegraded
-	g.tripBreakerLocked(g.now(), true)
+	g.tripBreakerLocked(g.now())
 }
 
 func (g *AccountSessionGovernor) RecordConfirmedAuthFailure() {
@@ -492,7 +497,7 @@ func (g *AccountSessionGovernor) RecordConfirmedAuthFailure() {
 	defer g.mu.Unlock()
 	g.recoveryToken = nil
 	g.status = AccountStatusNeedsLogin
-	g.tripBreakerLocked(g.now(), true)
+	g.tripBreakerLocked(g.now())
 }
 
 func (g *AccountSessionGovernor) RecordExternalRequests(count int) {
@@ -502,6 +507,7 @@ func (g *AccountSessionGovernor) RecordExternalRequests(count int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := g.now()
+	g.trimRequestTimesLocked(now)
 	for i := 0; i < count; i++ {
 		g.requestTimes = append(g.requestTimes, now)
 	}
@@ -530,13 +536,8 @@ func (g *AccountSessionGovernor) Snapshot() GovernorSnapshot {
 	defer g.mu.Unlock()
 	now := g.now()
 	g.refreshBreakerLocked(now)
-	cutoff := now.Add(-time.Minute)
-	reqLastMin := 0
-	for _, ts := range g.requestTimes {
-		if !ts.Before(cutoff) {
-			reqLastMin++
-		}
-	}
+	g.trimRequestTimesLocked(now)
+	reqLastMin := len(g.requestTimes)
 	countersCopy := make(map[RequestClass]map[Outcome]int, len(g.counters))
 	for cls, m := range g.counters {
 		cm := make(map[Outcome]int, len(m))

@@ -262,6 +262,9 @@ func (s *Session) connect(ctx context.Context) error {
 	supportedTypes := []string{"websocket", "long-polling", "callback-polling"}
 	if e != nil {
 		if r != nil {
+			if r.Body != nil {
+				_ = r.Body.Close()
+			}
 			switch r.StatusCode {
 			case 401:
 				return ErrAuth
@@ -423,7 +426,7 @@ func (s *Session) Next(ctx context.Context) (result any, err error) {
 			if m["successful"] != true {
 				if (reconnect == "retry" || reconnect == "") && l.connectRetries < maxTransientRetries {
 					l.connectRetries++
-					if !sleepCtx(ctx, transientRetryDelay) {
+					if !SleepContext(ctx, transientRetryDelay) {
 						return nil, ErrTimeout
 					}
 				} else {
@@ -437,7 +440,7 @@ func (s *Session) Next(ctx context.Context) (result any, err error) {
 				if e != nil || ms < 0 || ms > 180000 {
 					return nil, ErrMalformed
 				}
-				if ms > 0 && !sleepCtx(ctx, time.Duration(ms)*time.Millisecond) {
+				if ms > 0 && !SleepContext(ctx, time.Duration(ms)*time.Millisecond) {
 					return nil, ErrTimeout
 				}
 			}
@@ -458,7 +461,8 @@ func (s *Session) Next(ctx context.Context) (result any, err error) {
 	return Obj{"events": events}, nil
 }
 
-func sleepCtx(ctx context.Context, d time.Duration) bool {
+// SleepContext waits for d or returns false immediately if ctx is canceled.
+func SleepContext(ctx context.Context, d time.Duration) bool {
 	if d <= 0 {
 		return ctx.Err() == nil
 	}

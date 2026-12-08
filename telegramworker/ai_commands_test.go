@@ -273,3 +273,50 @@ func TestDispatchAskDoesNotHoldTransactionAcrossRPC(t *testing.T) {
 		t.Fatalf("unexpected /ask reply: %s", ans.text)
 	}
 }
+
+func TestUseGroupNumericGroupIDAndNumericProfileName(t *testing.T) {
+	var selectedGroup string
+	orm, _ := openMockGormDB(t, func(query string, args []any) ([]string, [][]driver.Value, int64, error) {
+		switch {
+		case strings.Contains(query, `FROM "telegram_ai_scopes"`):
+			return []string{"id"}, nil, 0, nil
+		case strings.Contains(query, "FROM groups AS g"):
+			return []string{"account_id", "group_id", "name"}, [][]driver.Value{
+				{"acc1", "4567890123456", "核心群"},
+			}, 1, nil
+		case strings.Contains(query, `FROM "accounts"`):
+			return []string{"count"}, [][]driver.Value{{int64(1)}}, 1, nil
+		case strings.Contains(query, `INSERT INTO "telegram_ai_scopes"`):
+			for _, a := range args {
+				if s, ok := a.(string); ok && s == "4567890123456" {
+					selectedGroup = s
+				}
+			}
+			return []string{"id"}, [][]driver.Value{{int64(1)}}, 1, nil
+		}
+		return nil, nil, 0, nil
+	})
+	w := &worker{db: orm, zone: time.UTC}
+	s := scope{
+		bot:    bot{ID: 1, Owner: "owner-1", Locale: "zh-CN"},
+		chat:   tgChat{ID: 100, Type: "private"},
+		actor:  tgUser{ID: 100, Language: "zh"},
+		chatID: "100",
+		userID: "100",
+		rank:   2,
+	}
+
+	ans, err := w.aiCommand(context.Background(), orm, s, "usegroup", "4567890123456", "", 1)
+	if err != nil {
+		t.Fatalf("/usegroup by numeric ID failed: %v", err)
+	}
+	if selectedGroup != "4567890123456" || !strings.Contains(ans.text, "核心群") {
+		t.Fatalf("expected numeric group ID to select 核心群, got group=%q text=%q", selectedGroup, ans.text)
+	}
+
+	profiles := []profile{{id: "p1", name: "2026"}}
+	p, idx := findAIProfile(profiles, "2026")
+	if p == nil || idx != 0 || p.id != "p1" {
+		t.Fatalf("expected numeric profile name '2026' to match, got p=%+v idx=%d", p, idx)
+	}
+}

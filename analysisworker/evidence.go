@@ -33,13 +33,13 @@ func orderBy(desc bool) string {
 	return "m.message_time" + d + "," + idKey + d + ",m.message_id" + d
 }
 
-func ownedMessageScope(db *gorm.DB, owner, account, group string, lo, hi *int64) *gorm.DB {
-	ownerSub := db.Session(&gorm.Session{NewDB: true}).Model(&models.Account{}).
+func ownedAccountExists(db *gorm.DB, owner string) *gorm.DB {
+	return db.Session(&gorm.Session{NewDB: true}).Model(&models.Account{}).
 		Select("1").
 		Where("accounts.account_id = m.account_id AND accounts.owner_user_id = ?", owner)
-	q := db.Table("messages AS m").
-		Where("m.account_id = ? AND m.group_id = ? AND m.is_deleted = 0", account, group).
-		Where("EXISTS (?)", ownerSub)
+}
+
+func applyDateBounds(q *gorm.DB, lo, hi *int64) *gorm.DB {
 	if lo != nil {
 		q = q.Where("m.message_time >= ?", *lo)
 	}
@@ -47,6 +47,13 @@ func ownedMessageScope(db *gorm.DB, owner, account, group string, lo, hi *int64)
 		q = q.Where("m.message_time <= ?", *hi)
 	}
 	return q
+}
+
+func ownedMessageScope(db *gorm.DB, owner, account, group string, lo, hi *int64) *gorm.DB {
+	q := db.Table("messages AS m").
+		Where("m.account_id = ? AND m.group_id = ? AND m.is_deleted = 0", account, group).
+		Where("EXISTS (?)", ownedAccountExists(db, owner))
+	return applyDateBounds(q, lo, hi)
 }
 
 func ownedMessageQuery(db *gorm.DB, owner, account, group string, lo, hi *int64) *gorm.DB {
@@ -437,15 +444,9 @@ func (a *analysis) execute(ctx context.Context) (string, error) {
 		task = strings.Replace(task, "\"CUSTOM\"", encode(custom), 1)
 	}
 	meta := encode(object{"groupName": a.group, "from": a.start, "to": a.end, "timezone": a.z.String(), "currentDate": time.Now().In(a.z).Format(time.DateOnly), "openGapCount": a.gaps, "totalMessageCount": a.count, "usedMessageCount": a.used, "truncated": a.truncated})
-	var firstSeen, lastSeen *int64
+	var lastSeen *int64
 	for _, r := range rows {
-		if r.At == nil {
-			continue
-		}
-		if firstSeen == nil || *r.At < *firstSeen {
-			firstSeen = r.At
-		}
-		if lastSeen == nil || *r.At > *lastSeen {
+		if r.At != nil && (lastSeen == nil || *r.At > *lastSeen) {
 			lastSeen = r.At
 		}
 	}

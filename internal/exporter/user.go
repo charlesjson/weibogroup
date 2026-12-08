@@ -3,16 +3,19 @@ package exporter
 import (
 	"archive/zip"
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -125,14 +128,6 @@ var (
 
 func strVal(v any) string { s, _ := v.(string); return s }
 func objVal(v any) object { o, _ := v.(map[string]any); return o }
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
-}
 
 func parseLegacyQuote(content string, depth int) object {
 	const sep = "」\n- - - - - - - - - - - - - - -\n"
@@ -383,7 +378,7 @@ func quoteSourceToMarkdown(node object, quoteMsgSender map[string]string, unknow
 				}
 			}
 			if sender == "" {
-				sender = firstNonEmpty(strVal(node["senderUid"]), strVal(nested["sender"]), strVal(nested["senderUid"]), unknownSender)
+				sender = cmp.Or(strVal(node["senderUid"]), strVal(nested["sender"]), strVal(nested["senderUid"]), unknownSender)
 			}
 			prefix := strings.Repeat(">", depth+1)
 			sourceLines := strings.Split(sourceText, "\n")
@@ -462,7 +457,7 @@ func ExportUser(ctx context.Context, gdb *gorm.DB, req UserRequest) (UserRespons
 	}
 	quoteMsgSender := map[string]string{}
 	if len(missingQuoteMsgIDs) > 0 {
-		ids := mapKeys(missingQuoteMsgIDs)
+		ids := slices.Collect(maps.Keys(missingQuoteMsgIDs))
 		for i := 0; i < len(ids); i += 500 {
 			chunk := ids[i:min(i+500, len(ids))]
 			var rows []struct {
@@ -499,229 +494,156 @@ func ExportUser(ctx context.Context, gdb *gorm.DB, req UserRequest) (UserRespons
 	}
 
 	// 5. Open output ZIP on disk and stream fetched images directly into it
-	if err := os.MkdirAll(filepath.Dir(outPath), 0755); err != nil {
-		return UserResponse{}, err
-	}
-	tmpPath := outPath + ".tmp"
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
-	if err != nil {
-		return UserResponse{}, err
-	}
-	cleanup := true
-	defer func() {
-		_ = f.Close()
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	zw := zip.NewWriter(f)
-	var zipMu sync.Mutex
-
-	type imageTask struct {
-		msgID    string
-		idx      int
-		assetIdx int
-		url      string
-	}
-	resolvedByMsg := make(map[string][]ResolvedAsset, len(filtered))
-	var imageTasks []imageTask
-	for _, m := range filtered {
-		assets := assetsByMsg[m.MessageID]
-		if len(assets) == 0 {
-			continue
-		}
-		resList := make([]ResolvedAsset, len(assets))
-		imgSeq := 0
-		seenKeys := map[string]bool{}
-		for i, a := range assets {
-			c := ClassifyAsset(a)
-			fetchOrURL := c.FetchURL
-			if fetchOrURL == "" {
-				fetchOrURL = strings.TrimSpace(derefStr(a.URL))
-			}
-			resList[i] = ResolvedAsset{
-				AssetType: c.Kind,
-				AssetKey:  a.AssetKey,
-				Title:     derefStr(a.Title),
-				URL:       fetchOrURL,
-				Status:    "non-image",
-			}
-			if c.Kind == "image" && c.FetchURL != "" {
-				dedupKey := a.AssetType + ":" + a.AssetKey
-				if seenKeys[dedupKey] {
-					continue
-				}
-				seenKeys[dedupKey] = true
-				imgSeq++
-				resList[i].Status = "failed"
-				imageTasks = append(imageTasks, imageTask{
-					msgID:    m.MessageID,
-					idx:      imgSeq,
-					assetIdx: i,
-					url:      c.FetchURL,
-				})
-			}
-		}
-		resolvedByMsg[m.MessageID] = resList
-	}
+	resolvedByMsg, imageTasks := planUserExportAssets(filtered, assetsByMsg)
 
 	var totalBytes atomic.Int64
 	var downloadedCount, failedCount, skippedCount atomic.Int32
-	httpClient := &http.Client{
-		Timeout: 30 * time.Second,
-		CheckRedirect: func(r *http.Request, via []*http.Request) error {
-			if len(via) >= 3 || !IsWeiboAssetHost(r.URL.Hostname()) {
-				return http.ErrUseLastResponse
-			}
-			return nil
-		},
-	}
+	var zw *zip.Writer
+	var zipMu sync.Mutex
 
-	taskCh := make(chan imageTask)
-	var wg sync.WaitGroup
-	workers := min(userExportImageConcurrency, max(1, len(imageTasks)))
-	if len(imageTasks) > 0 {
-		for i := 0; i < workers; i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for task := range taskCh {
-					if ctx.Err() != nil {
-						return
-					}
-					if totalBytes.Load() >= userExportMaxTotalBytes {
-						skippedCount.Add(1)
-						zipMu.Lock()
-						resolvedByMsg[task.msgID][task.assetIdx].Status = "skipped"
-						resolvedByMsg[task.msgID][task.assetIdx].Reason = "image budget exceeded"
-						zipMu.Unlock()
-						continue
-					}
-					data, ct, fetchErr := fetchWeiboImage(ctx, gdb, httpClient, cookies, task.url)
-					if fetchErr != nil || len(data) == 0 {
-						failedCount.Add(1)
-						if fetchErr != nil {
-							zipMu.Lock()
-							resolvedByMsg[task.msgID][task.assetIdx].Reason = fetchErr.Error()
-							zipMu.Unlock()
-						}
-						continue
-					}
-					if totalBytes.Add(int64(len(data))) > userExportMaxTotalBytes {
-						totalBytes.Add(-int64(len(data)))
-						skippedCount.Add(1)
-						zipMu.Lock()
-						resolvedByMsg[task.msgID][task.assetIdx].Status = "skipped"
-						resolvedByMsg[task.msgID][task.assetIdx].Reason = "image budget exceeded"
-						zipMu.Unlock()
-						continue
-					}
-					safeID := unsafeZipSegment.ReplaceAllString(task.msgID, "_")
-					relPath := fmt.Sprintf("assets/%s-%d%s", safeID, task.idx, safeAssetExtension(ct, task.url))
-					zipMu.Lock()
-					zf, zerr := zw.Create(relPath)
-					if zerr == nil {
-						_, zerr = zf.Write(data)
-					}
-					if zerr == nil {
-						resolvedByMsg[task.msgID][task.assetIdx].Status = "ok"
-						resolvedByMsg[task.msgID][task.assetIdx].ZipPath = relPath
-						downloadedCount.Add(1)
-					} else {
-						failedCount.Add(1)
-						resolvedByMsg[task.msgID][task.assetIdx].Reason = zerr.Error()
-					}
-					zipMu.Unlock()
+	size, err := writeFileAtomically(outPath, func(f *os.File) error {
+		zw = zip.NewWriter(f)
+		httpClient := &http.Client{
+			Timeout: 30 * time.Second,
+			CheckRedirect: func(r *http.Request, via []*http.Request) error {
+				if len(via) >= 3 || !IsWeiboAssetHost(r.URL.Hostname()) {
+					return http.ErrUseLastResponse
 				}
-			}()
+				return nil
+			},
 		}
-	sendLoop:
-		for _, t := range imageTasks {
-			select {
-			case <-ctx.Done():
-				break sendLoop
-			case taskCh <- t:
+
+		if len(imageTasks) > 0 {
+			taskCh := make(chan userImageTask)
+			var wg sync.WaitGroup
+			workers := min(userExportImageConcurrency, max(1, len(imageTasks)))
+			for i := 0; i < workers; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for task := range taskCh {
+						if ctx.Err() != nil {
+							return
+						}
+						if totalBytes.Load() >= userExportMaxTotalBytes {
+							skippedCount.Add(1)
+							zipMu.Lock()
+							resolvedByMsg[task.msgID][task.assetIdx].Status = "skipped"
+							resolvedByMsg[task.msgID][task.assetIdx].Reason = "image budget exceeded"
+							zipMu.Unlock()
+							continue
+						}
+						data, ct, fetchErr := fetchWeiboImage(ctx, gdb, httpClient, cookies, task.url)
+						if fetchErr != nil || len(data) == 0 {
+							failedCount.Add(1)
+							if fetchErr != nil {
+								zipMu.Lock()
+								resolvedByMsg[task.msgID][task.assetIdx].Reason = fetchErr.Error()
+								zipMu.Unlock()
+							}
+							continue
+						}
+						if totalBytes.Add(int64(len(data))) > userExportMaxTotalBytes {
+							totalBytes.Add(-int64(len(data)))
+							skippedCount.Add(1)
+							zipMu.Lock()
+							resolvedByMsg[task.msgID][task.assetIdx].Status = "skipped"
+							resolvedByMsg[task.msgID][task.assetIdx].Reason = "image budget exceeded"
+							zipMu.Unlock()
+							continue
+						}
+						safeID := unsafeZipSegment.ReplaceAllString(task.msgID, "_")
+						relPath := fmt.Sprintf("assets/%s-%d%s", safeID, task.idx, safeAssetExtension(ct, task.url))
+						zipMu.Lock()
+						zf, zerr := zw.Create(relPath)
+						if zerr == nil {
+							_, zerr = zf.Write(data)
+						}
+						if zerr == nil {
+							resolvedByMsg[task.msgID][task.assetIdx].Status = "ok"
+							resolvedByMsg[task.msgID][task.assetIdx].ZipPath = relPath
+							downloadedCount.Add(1)
+						} else {
+							failedCount.Add(1)
+							resolvedByMsg[task.msgID][task.assetIdx].Reason = zerr.Error()
+						}
+						zipMu.Unlock()
+					}
+				}()
+			}
+		sendLoop:
+			for _, t := range imageTasks {
+				select {
+				case <-ctx.Done():
+					break sendLoop
+				case taskCh <- t:
+				}
+			}
+			close(taskCh)
+			wg.Wait()
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		// 6. Resolve display labels and stream Markdown directly into ZIP
+		senderDisplay := strings.TrimSpace(req.SenderName)
+		for _, m := range filtered {
+			if senderDisplay != "" {
+				break
+			}
+			senderDisplay = strings.TrimSpace(derefStr(m.SenderName))
+		}
+		if senderDisplay == "" {
+			var uRow models.User
+			if gdb.WithContext(ctx).Model(&models.User{}).
+				Where("account_id = ? AND uid = ?", req.AccountID, req.SenderUID).
+				Take(&uRow).Error == nil && strings.TrimSpace(uRow.ScreenName) != "" {
+				senderDisplay = strings.TrimSpace(uRow.ScreenName)
 			}
 		}
-		close(taskCh)
-		wg.Wait()
-	}
-	if ctx.Err() != nil {
-		return UserResponse{}, ctx.Err()
-	}
+		if senderDisplay == "" {
+			var up models.UserProfile
+			if gdb.WithContext(ctx).Model(&models.UserProfile{}).
+				Where("uid = ?", req.SenderUID).
+				Take(&up).Error == nil && strings.TrimSpace(derefStr(up.ScreenName)) != "" {
+				senderDisplay = strings.TrimSpace(derefStr(up.ScreenName))
+			}
+		}
+		senderDisplay = cmp.Or(senderDisplay, req.SenderUID)
+		accountLabel := cmp.Or(strings.TrimSpace(derefStr(acct.ScreenName)), strings.TrimSpace(derefStr(acct.Label)), req.AccountID)
+		groupDisplay := cmp.Or(strings.TrimSpace(req.GroupName), req.GroupID)
+		stem := cmp.Or(strings.TrimSpace(req.Stem), "user-export")
 
-	// 6. Resolve display labels and stream Markdown directly into ZIP
-	senderDisplay := strings.TrimSpace(req.SenderName)
-	for _, m := range filtered {
-		if senderDisplay != "" {
-			break
+		mdFile, err := zw.Create(stem + ".md")
+		if err != nil {
+			return err
 		}
-		senderDisplay = strings.TrimSpace(derefStr(m.SenderName))
-	}
-	if senderDisplay == "" {
-		var uRow models.User
-		if gdb.WithContext(ctx).Model(&models.User{}).
-			Where("account_id = ? AND uid = ?", req.AccountID, req.SenderUID).
-			Take(&uRow).Error == nil && strings.TrimSpace(uRow.ScreenName) != "" {
-			senderDisplay = strings.TrimSpace(uRow.ScreenName)
+		bw := bufio.NewWriterSize(mdFile, 64*1024)
+		if err := WriteUserMarkdownTo(
+			bw,
+			req,
+			senderDisplay,
+			accountLabel,
+			groupDisplay,
+			filtered,
+			resolvedByMsg,
+			quoteMsgSender,
+			truncated,
+			int(downloadedCount.Load()),
+			int(failedCount.Load()),
+			zone,
+		); err != nil {
+			return err
 		}
-	}
-	if senderDisplay == "" {
-		var up models.UserProfile
-		if gdb.WithContext(ctx).Model(&models.UserProfile{}).
-			Where("uid = ?", req.SenderUID).
-			Take(&up).Error == nil && strings.TrimSpace(derefStr(up.ScreenName)) != "" {
-			senderDisplay = strings.TrimSpace(derefStr(up.ScreenName))
+		if err := bw.Flush(); err != nil {
+			return err
 		}
-	}
-	if senderDisplay == "" {
-		senderDisplay = req.SenderUID
-	}
-	accountLabel := firstNonEmpty(strings.TrimSpace(derefStr(acct.ScreenName)), strings.TrimSpace(derefStr(acct.Label)), req.AccountID)
-	groupDisplay := firstNonEmpty(strings.TrimSpace(req.GroupName), req.GroupID)
-
-	stem := strings.TrimSpace(req.Stem)
-	if stem == "" {
-		stem = "user-export"
-	}
-	mdFile, err := zw.Create(stem + ".md")
+		return zw.Close()
+	})
 	if err != nil {
 		return UserResponse{}, err
 	}
-	bw := bufio.NewWriterSize(mdFile, 64*1024)
-	if err := WriteUserMarkdownTo(
-		bw,
-		req,
-		senderDisplay,
-		accountLabel,
-		groupDisplay,
-		filtered,
-		resolvedByMsg,
-		quoteMsgSender,
-		truncated,
-		int(downloadedCount.Load()),
-		int(failedCount.Load()),
-		zone,
-	); err != nil {
-		return UserResponse{}, err
-	}
-	if err := bw.Flush(); err != nil {
-		return UserResponse{}, err
-	}
-	if err := zw.Close(); err != nil {
-		return UserResponse{}, err
-	}
-	if err := f.Close(); err != nil {
-		return UserResponse{}, err
-	}
-	st, err := os.Stat(tmpPath)
-	if err != nil {
-		return UserResponse{}, err
-	}
-	if err := os.Rename(tmpPath, outPath); err != nil {
-		return UserResponse{}, err
-	}
-	cleanup = false
 
 	return UserResponse{
 		RowCount:  len(filtered),
@@ -733,8 +655,65 @@ func ExportUser(ctx context.Context, gdb *gorm.DB, req UserRequest) (UserRespons
 			Failed:     int(failedCount.Load()),
 			Skipped:    int(skippedCount.Load()),
 		},
-		Size: st.Size(),
+		Size: size,
 	}, nil
+}
+
+type userImageTask struct {
+	msgID    string
+	idx      int
+	assetIdx int
+	url      string
+}
+
+func planUserExportAssets(msgs []UserExportMessage, assetsByMsg map[string][]models.MessageAsset) (map[string][]ResolvedAsset, []userImageTask) {
+	resolvedByMsg := make(map[string][]ResolvedAsset, len(msgs))
+	var imageTasks []userImageTask
+	for _, m := range msgs {
+		assets := assetsByMsg[m.MessageID]
+		if len(assets) == 0 {
+			continue
+		}
+		resList := make([]ResolvedAsset, 0, len(assets))
+		imgSeq := 0
+		seenKeys := map[string]bool{}
+		for _, a := range assets {
+			c := ClassifyAsset(a)
+			fetchOrURL := cmp.Or(c.FetchURL, strings.TrimSpace(derefStr(a.URL)))
+			if c.Kind == "image" && c.FetchURL != "" {
+				dedupKey := a.AssetType + ":" + a.AssetKey
+				if seenKeys[dedupKey] {
+					continue
+				}
+				seenKeys[dedupKey] = true
+				imgSeq++
+				assetIdx := len(resList)
+				resList = append(resList, ResolvedAsset{
+					AssetType: c.Kind,
+					AssetKey:  a.AssetKey,
+					Title:     derefStr(a.Title),
+					URL:       fetchOrURL,
+					Status:    "failed",
+				})
+				imageTasks = append(imageTasks, userImageTask{
+					msgID:    m.MessageID,
+					idx:      imgSeq,
+					assetIdx: assetIdx,
+					url:      c.FetchURL,
+				})
+				continue
+			}
+			resList = append(resList, ResolvedAsset{
+				AssetType: c.Kind,
+				AssetKey:  a.AssetKey,
+				Title:     derefStr(a.Title),
+				URL:       fetchOrURL,
+				Status:    "non-image",
+			})
+		}
+		resolvedByMsg[m.MessageID] = resList
+	}
+	return resolvedByMsg, imageTasks
 }
 
 // WriteUserMarkdownTo renders user export Markdown into w.
@@ -752,9 +731,7 @@ func WriteUserMarkdownTo(
 	s := getUserExportStrings(req.Locale)
 	rangeText := s.rangeAll
 	if req.From != "" || req.To != "" {
-		fromLabel := firstNonEmpty(req.From, "…")
-		toLabel := firstNonEmpty(req.To, "…")
-		rangeText = fromLabel + " ~ " + toLabel
+		rangeText = cmp.Or(req.From, "…") + " ~ " + cmp.Or(req.To, "…")
 	}
 	if _, err := fmt.Fprintf(w, "# %s\n\n", fmt.Sprintf(s.markdownTitle, senderDisplay)); err != nil {
 		return err
@@ -829,7 +806,7 @@ func WriteUserMarkdownTo(
 				if a.ZipPath != "" {
 					parts = append(parts, fmt.Sprintf("![%s %s-%d](%s)", s.imageAlt, m.MessageID, assetIndex, a.ZipPath))
 				} else {
-					target := firstNonEmpty(a.URL, a.AssetKey)
+					target := cmp.Or(a.URL, a.AssetKey)
 					prefix := s.imageFailed
 					if a.Status == "skipped" {
 						prefix = s.imageSkipped
@@ -840,20 +817,18 @@ func WriteUserMarkdownTo(
 						parts = append(parts, fmt.Sprintf("[%s](%s)", prefix, target))
 					}
 				}
-			case "video":
-				if a.URL != "" {
-					parts = append(parts, fmt.Sprintf("[%s](%s)", s.videoAttachment, a.URL))
-				} else {
-					parts = append(parts, s.videoAttachment)
+			case "video", "audio":
+				label := s.videoAttachment
+				if a.AssetType == "audio" {
+					label = s.audioAttachment
 				}
-			case "audio":
 				if a.URL != "" {
-					parts = append(parts, fmt.Sprintf("[%s](%s)", s.audioAttachment, a.URL))
+					parts = append(parts, fmt.Sprintf("[%s](%s)", label, a.URL))
 				} else {
-					parts = append(parts, s.audioAttachment)
+					parts = append(parts, label)
 				}
 			case "file":
-				label := firstNonEmpty(a.Title, a.AssetKey)
+				label := cmp.Or(a.Title, a.AssetKey)
 				if a.URL != "" {
 					parts = append(parts, fmt.Sprintf("[%s: %s](%s)", s.fileAttachment, label, a.URL))
 				} else {
@@ -941,8 +916,17 @@ func fetchWeiboImage(ctx context.Context, gdb *gorm.DB, client *http.Client, coo
 			if len(data) > userExportMaxImageBytes {
 				return nil, "", errors.New("asset too large")
 			}
-			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
-			if !retryableAssetStatus(resp.StatusCode) {
+			switch {
+			case readErr != nil:
+				lastErr = readErr
+			case resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent:
+				lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
+			case len(data) == 0:
+				lastErr = errors.New("empty response")
+			default:
+				lastErr = fmt.Errorf("unexpected content-type: %s", ct)
+			}
+			if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent || !retryableAssetStatus(resp.StatusCode) {
 				retry = false
 			}
 		}
@@ -958,12 +942,4 @@ func fetchWeiboImage(ctx context.Context, gdb *gorm.DB, client *http.Client, coo
 		}
 	}
 	return nil, "", lastErr
-}
-
-func mapKeys(m map[string]bool) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	return out
 }

@@ -3,6 +3,7 @@ package exporter
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -125,6 +126,63 @@ func resolveExportZone(name string) *time.Location {
 	return time.UTC
 }
 
+func writeFileAtomically(outPath string, writeFn func(f *os.File) error) (int64, error) {
+	if err := os.MkdirAll(filepath.Dir(outPath), 0755); err != nil {
+		return 0, err
+	}
+	tmpPath := outPath + ".tmp"
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		return 0, err
+	}
+	cleanup := true
+	defer func() {
+		_ = f.Close()
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := writeFn(f); err != nil {
+		return 0, err
+	}
+	if err := f.Close(); err != nil {
+		return 0, err
+	}
+	st, err := os.Stat(tmpPath)
+	if err != nil {
+		return 0, err
+	}
+	if err := os.Rename(tmpPath, outPath); err != nil {
+		return 0, err
+	}
+	cleanup = false
+	return st.Size(), nil
+}
+
+func streamMessageRows(ctx context.Context, sqlRows *sql.Rows, limit int, onRow func(exportedMessageRow, int) error) (int, bool, error) {
+	rowCount := 0
+	for sqlRows.Next() {
+		if rowCount%256 == 0 && ctx.Err() != nil {
+			return 0, false, ctx.Err()
+		}
+		var r exportedMessageRow
+		if err := sqlRows.Scan(&r.MessageID, &r.MessageTime, &r.SenderUID, &r.SenderName, &r.Content, &r.MessageKind); err != nil {
+			return 0, false, err
+		}
+		if rowCount >= limit {
+			return rowCount, true, nil
+		}
+		if err := onRow(r, rowCount); err != nil {
+			return 0, false, err
+		}
+		rowCount++
+	}
+	if err := sqlRows.Err(); err != nil {
+		return 0, false, err
+	}
+	return rowCount, false, nil
+}
+
 // ExportMessages streams matching messages to req.OutputPath in csv, json, or xlsx format.
 func ExportMessages(ctx context.Context, gdb *gorm.DB, req MessagesRequest) (MessagesResponse, error) {
 	if gdb == nil {
@@ -193,161 +251,95 @@ func ExportMessages(ctx context.Context, gdb *gorm.DB, req MessagesRequest) (Mes
 	}
 	defer sqlRows.Close()
 
-	if err := os.MkdirAll(filepath.Dir(outPath), 0755); err != nil {
-		return MessagesResponse{}, err
-	}
-	tmpPath := outPath + ".tmp"
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
-	if err != nil {
-		return MessagesResponse{}, err
-	}
-	cleanup := true
-	defer func() {
-		_ = f.Close()
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
 	var rowCount int
 	var truncated bool
-
-	switch format {
-	case "csv":
-		bw := bufio.NewWriterSize(f, 64*1024)
-		headers, _ := exportHeaders(req.Locale)
-		if _, err := bw.WriteString("\xEF\xBB\xBF" + strings.Join(headers, ",") + "\n"); err != nil {
-			return MessagesResponse{}, err
-		}
-		for sqlRows.Next() {
-			if rowCount%256 == 0 && ctx.Err() != nil {
-				return MessagesResponse{}, ctx.Err()
+	size, err := writeFileAtomically(outPath, func(f *os.File) error {
+		switch format {
+		case "csv":
+			bw := bufio.NewWriterSize(f, 64*1024)
+			headers, _ := exportHeaders(req.Locale)
+			if _, err := bw.WriteString("\xEF\xBB\xBF" + strings.Join(headers, ",") + "\n"); err != nil {
+				return err
 			}
-			var r exportedMessageRow
-			if err := sqlRows.Scan(&r.MessageID, &r.MessageTime, &r.SenderUID, &r.SenderName, &r.Content, &r.MessageKind); err != nil {
-				return MessagesResponse{}, err
-			}
-			if rowCount >= limit {
-				truncated = true
-				break
-			}
-			rowCount++
-			cells := []string{
-				CSVEscapeCell(r.MessageID),
-				CSVEscapeCell(formatExportTime(r.MessageTime, zone)),
-				CSVEscapeCell(derefStr(r.SenderUID)),
-				CSVEscapeCell(derefStr(r.SenderName)),
-				CSVEscapeCell(r.MessageKind),
-				CSVEscapeCell(derefStr(r.Content)),
-			}
-			if _, err := bw.WriteString(strings.Join(cells, ",") + "\n"); err != nil {
-				return MessagesResponse{}, err
-			}
-		}
-		if err := sqlRows.Err(); err != nil {
-			return MessagesResponse{}, err
-		}
-		if err := bw.Flush(); err != nil {
-			return MessagesResponse{}, err
-		}
-
-	case "json":
-		bw := bufio.NewWriterSize(f, 64*1024)
-		if err := bw.WriteByte('['); err != nil {
-			return MessagesResponse{}, err
-		}
-		for sqlRows.Next() {
-			if rowCount%256 == 0 && ctx.Err() != nil {
-				return MessagesResponse{}, ctx.Err()
-			}
-			var r exportedMessageRow
-			if err := sqlRows.Scan(&r.MessageID, &r.MessageTime, &r.SenderUID, &r.SenderName, &r.Content, &r.MessageKind); err != nil {
-				return MessagesResponse{}, err
-			}
-			if rowCount >= limit {
-				truncated = true
-				break
-			}
-			if rowCount > 0 {
-				if err := bw.WriteByte(','); err != nil {
-					return MessagesResponse{}, err
+			var serr error
+			rowCount, truncated, serr = streamMessageRows(ctx, sqlRows, limit, func(r exportedMessageRow, _ int) error {
+				cells := []string{
+					CSVEscapeCell(r.MessageID),
+					CSVEscapeCell(formatExportTime(r.MessageTime, zone)),
+					CSVEscapeCell(derefStr(r.SenderUID)),
+					CSVEscapeCell(derefStr(r.SenderName)),
+					CSVEscapeCell(r.MessageKind),
+					CSVEscapeCell(derefStr(r.Content)),
 				}
+				_, err := bw.WriteString(strings.Join(cells, ",") + "\n")
+				return err
+			})
+			if serr != nil {
+				return serr
 			}
-			rowCount++
-			encoded, err := json.Marshal(r)
+			return bw.Flush()
+
+		case "json":
+			bw := bufio.NewWriterSize(f, 64*1024)
+			if err := bw.WriteByte('['); err != nil {
+				return err
+			}
+			var serr error
+			rowCount, truncated, serr = streamMessageRows(ctx, sqlRows, limit, func(r exportedMessageRow, idx int) error {
+				if idx > 0 {
+					if err := bw.WriteByte(','); err != nil {
+						return err
+					}
+				}
+				encoded, err := json.Marshal(r)
+				if err != nil {
+					return err
+				}
+				_, err = bw.Write(encoded)
+				return err
+			})
+			if serr != nil {
+				return serr
+			}
+			if err := bw.WriteByte(']'); err != nil {
+				return err
+			}
+			return bw.Flush()
+
+		case "xlsx":
+			headers, sheetName := exportHeaders(req.Locale)
+			xw, err := NewStreamingXLSX(f, sheetName, []int{12, 20, 16, 16, 14, 60})
 			if err != nil {
-				return MessagesResponse{}, err
+				return err
 			}
-			if _, err := bw.Write(encoded); err != nil {
-				return MessagesResponse{}, err
+			if err := xw.WriteRow(headers); err != nil {
+				return err
 			}
-		}
-		if err := sqlRows.Err(); err != nil {
-			return MessagesResponse{}, err
-		}
-		if err := bw.WriteByte(']'); err != nil {
-			return MessagesResponse{}, err
-		}
-		if err := bw.Flush(); err != nil {
-			return MessagesResponse{}, err
-		}
-
-	case "xlsx":
-		headers, sheetName := exportHeaders(req.Locale)
-		xw, err := NewStreamingXLSX(f, sheetName, []int{12, 20, 16, 16, 14, 60})
-		if err != nil {
-			return MessagesResponse{}, err
-		}
-		if err := xw.WriteRow(headers); err != nil {
-			return MessagesResponse{}, err
-		}
-		for sqlRows.Next() {
-			if rowCount%256 == 0 && ctx.Err() != nil {
-				return MessagesResponse{}, ctx.Err()
+			var serr error
+			rowCount, truncated, serr = streamMessageRows(ctx, sqlRows, limit, func(r exportedMessageRow, _ int) error {
+				return xw.WriteRow([]string{
+					r.MessageID,
+					formatExportTime(r.MessageTime, zone),
+					derefStr(r.SenderUID),
+					derefStr(r.SenderName),
+					r.MessageKind,
+					derefStr(r.Content),
+				})
+			})
+			if serr != nil {
+				return serr
 			}
-			var r exportedMessageRow
-			if err := sqlRows.Scan(&r.MessageID, &r.MessageTime, &r.SenderUID, &r.SenderName, &r.Content, &r.MessageKind); err != nil {
-				return MessagesResponse{}, err
-			}
-			if rowCount >= limit {
-				truncated = true
-				break
-			}
-			rowCount++
-			if err := xw.WriteRow([]string{
-				r.MessageID,
-				formatExportTime(r.MessageTime, zone),
-				derefStr(r.SenderUID),
-				derefStr(r.SenderName),
-				r.MessageKind,
-				derefStr(r.Content),
-			}); err != nil {
-				return MessagesResponse{}, err
-			}
+			return xw.Close()
 		}
-		if err := sqlRows.Err(); err != nil {
-			return MessagesResponse{}, err
-		}
-		if err := xw.Close(); err != nil {
-			return MessagesResponse{}, err
-		}
-	}
-
-	if err := f.Close(); err != nil {
-		return MessagesResponse{}, err
-	}
-	st, err := os.Stat(tmpPath)
+		return nil
+	})
 	if err != nil {
 		return MessagesResponse{}, err
 	}
-	if err := os.Rename(tmpPath, outPath); err != nil {
-		return MessagesResponse{}, err
-	}
-	cleanup = false
 	return MessagesResponse{
 		RowCount:  rowCount,
 		Truncated: truncated,
 		Limit:     limit,
-		Size:      st.Size(),
+		Size:      size,
 	}, nil
 }

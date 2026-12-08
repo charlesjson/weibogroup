@@ -3,6 +3,7 @@ import { defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue';
 import SearchBox from './SearchBox.vue';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
 import ThemeSwitcher from '../components/ThemeSwitcher.vue';
+import ActionIcon from '../components/ActionIcon.vue';
 import type { SearchResult } from '../types';
 
 const CalendarDate = defineAsyncComponent(() => import('../components/CalendarDate.vue'));
@@ -197,20 +198,7 @@ defineExpose({ focusSearch, clearSearch });
         :title="$t('viewer.markGroupReadTitle')"
         @click="emit('mark-all-read')"
       >
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2.2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M18 6 7 17l-5-5" />
-          <path d="m22 10-7.5 7.5L13 16" />
-        </svg>
+        <ActionIcon name="mark-read" :size="14" />
         <span>{{ $t('viewer.markGroupRead') }}</span>
       </button>
       <div v-if="!isDm" ref="locateWrapRef" class="locate-popover-wrap">

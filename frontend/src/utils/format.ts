@@ -61,6 +61,22 @@ export function formatPercent(value: number | undefined | null): string {
   return formatter.format(value ?? 0);
 }
 
+export function formatCompactNumber(value: number | undefined | null): string {
+  if (value == null) return '-';
+  const locale: 'zh-CN' | 'en' = i18n.global.locale.value;
+  const compact: boolean = value >= 10000;
+  const key: string = `${locale}:${compact ? 'compact' : 'standard'}`;
+  let formatter: Intl.NumberFormat | undefined = numberFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, {
+      notation: compact ? 'compact' : 'standard',
+      maximumFractionDigits: 1,
+    });
+    numberFormatters.set(key, formatter);
+  }
+  return formatter.format(value);
+}
+
 export function formatBytes(bytes: number | undefined | null): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return '';
   if (bytes < 1024) return `${Math.round(bytes)} B`;

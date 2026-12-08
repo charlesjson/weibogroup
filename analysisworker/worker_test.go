@@ -192,3 +192,23 @@ func TestUnreadSnapshotEvidence(t *testing.T) {
 		t.Fatalf("unexpected snapshot records or coverage: %+v, count=%d truncated=%t", rows, a.count, a.truncated)
 	}
 }
+
+func TestSessionRequestHonorsParentCancelPromptly(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c := settings{Profile: profile{srv.URL, "test", "chat-completions", "fake"}, MaxBytes: 8192, MaxOutput: 512}
+	s := newSession(c, "policy", "question", nil)
+	start := time.Now()
+	_, err := s.request(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if time.Since(start) > 500*time.Millisecond {
+		t.Fatalf("request did not exit promptly on cancelled context")
+	}
+}

@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -66,7 +67,7 @@ func RunOneShotCollectionPass(ctx context.Context, deps WorkerDeps, client *Weib
 }
 
 func RunAccountWorker(ctx context.Context, deps WorkerDeps, account RuntimeAccount, runOnce bool) (AccountRunOutcome, error) {
-	log := deps.Log.With("account", coalesceNonEmpty(account.Label, account.ID))
+	log := deps.Log.With("account", cmp.Or(account.Label, account.ID))
 	owner := workerOwnerIdentity()
 	leaseKey := account.ConfigID
 	if leaseKey == "" {
@@ -184,7 +185,7 @@ func RunAccountWorker(ctx context.Context, deps WorkerDeps, account RuntimeAccou
 		}
 		return OutcomeNeedsLogin, nil
 	}
-	expectedUID := coalesceNonEmpty(rowAcc.UID, account.ID)
+	expectedUID := cmp.Or(rowAcc.UID, account.ID)
 	if !IsMessageID(expectedUID) {
 		return OutcomeNeedsLogin, nil
 	}
@@ -354,14 +355,14 @@ func RunAccountWorker(ctx context.Context, deps WorkerDeps, account RuntimeAccou
 		} else {
 			var res string
 			if preferPost {
-				res, _ = RunPostRead(workerCtx, deps.Store, client, account.ID, rowAcc.OwnerUserIdSafe())
+				res, _ = RunPostRead(workerCtx, deps.Store, client, account.ID, rowAcc.OwnerUserID)
 				if res != "processed" {
 					res, _ = RunCommandQuantum(workerCtx, cctx)
 				}
 			} else {
 				res, _ = RunCommandQuantum(workerCtx, cctx)
 				if res != "processed" {
-					res, _ = RunPostRead(workerCtx, deps.Store, client, account.ID, rowAcc.OwnerUserIdSafe())
+					res, _ = RunPostRead(workerCtx, deps.Store, client, account.ID, rowAcc.OwnerUserID)
 				}
 			}
 			preferPost = !preferPost
@@ -384,9 +385,7 @@ func RunAccountWorker(ctx context.Context, deps WorkerDeps, account RuntimeAccou
 		if quantum == "processed" {
 			pause = 200 * time.Millisecond
 		}
-		sleepCtxInterrupt(workerCtx, pause)
+		weiboclient.SleepContext(workerCtx, pause)
 	}
 	return OutcomeInterrupted, nil
 }
-
-func (a RuntimeAccount) OwnerUserIdSafe() string { return a.OwnerUserID }

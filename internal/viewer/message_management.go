@@ -143,20 +143,24 @@ func (s *Server) manageMessages(r *request) (any, error) {
 		if len(targets) == 0 {
 			return nil
 		}
-		delTuples := make([][]any, len(targets))
-		for i, t := range targets {
-			delTuples[i] = []any{t.AccountID, t.GroupID, t.MessageID}
+		const purgeBatchSize = 5000
+		for start := 0; start < len(targets); start += purgeBatchSize {
+			end := min(len(targets), start+purgeBatchSize)
+			delTuples := make([][]any, 0, end-start)
+			for _, t := range targets[start:end] {
+				delTuples = append(delTuples, []any{t.AccountID, t.GroupID, t.MessageID})
+			}
+			resAssets := tx.Where("(account_id, group_id, message_id) IN ?", delTuples).Delete(&models.MessageAsset{})
+			if resAssets.Error != nil {
+				return resAssets.Error
+			}
+			assets += resAssets.RowsAffected
+			resMsgs := tx.Where("(account_id, group_id, message_id) IN ?", delTuples).Delete(&models.Message{})
+			if resMsgs.Error != nil {
+				return resMsgs.Error
+			}
+			deleted += resMsgs.RowsAffected
 		}
-		resAssets := tx.Where("(account_id, group_id, message_id) IN ?", delTuples).Delete(&models.MessageAsset{})
-		if resAssets.Error != nil {
-			return resAssets.Error
-		}
-		assets = resAssets.RowsAffected
-		resMsgs := tx.Where("(account_id, group_id, message_id) IN ?", delTuples).Delete(&models.Message{})
-		if resMsgs.Error != nil {
-			return resMsgs.Error
-		}
-		deleted = resMsgs.RowsAffected
 		return nil
 	})
 	return object{"ok": true, "deleted": object{"messages": deleted, "assets": assets}}, err

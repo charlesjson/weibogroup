@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -89,20 +90,21 @@ func parseDirectMessageContacts(accountID string, raw any, unfollowed bool) []mo
 		if asBoolVal(item["is_folder"]) || asBoolVal(userMap["is_folder"]) {
 			continue
 		}
-		if tp := asIntPtr(userMap["type"]); tp != nil && *tp != 1 {
+		tp := asIntPtr(userMap["type"])
+		if tp != nil && *tp != 1 {
 			continue
 		}
-		if asStr(userMap["gid"]) != "" && (asIntPtr(userMap["type"]) == nil || *asIntPtr(userMap["type"]) != 1) {
+		if asStr(userMap["gid"]) != "" && tp == nil {
 			continue
 		}
-		uid := coalesceNonEmpty(asStr(userMap["idstr"]), asStr(userMap["idStr"]), asStr(userMap["id"]), asStr(item["uid"]))
+		uid := cmp.Or(asStr(userMap["idstr"]), asStr(userMap["idStr"]), asStr(userMap["id"]), asStr(item["uid"]))
 		if !IsMessageID(uid) || seen[uid] {
 			continue
 		}
 		seen[uid] = true
 
-		screenName := coalesceNonEmpty(asStr(userMap["screen_name"]), asStr(userMap["name"]), uid)
-		avatarURL := coalesceNonEmpty(asStr(userMap["avatar_hd"]), asStr(userMap["avatar_large"]), asStr(userMap["profile_image_url"]))
+		screenName := cmp.Or(asStr(userMap["screen_name"]), asStr(userMap["name"]), uid)
+		avatarURL := cmp.Or(asStr(userMap["avatar_hd"]), asStr(userMap["avatar_large"]), asStr(userMap["profile_image_url"]))
 		verified := 0
 		if asBoolVal(userMap["verified"]) {
 			verified = 1
@@ -118,9 +120,9 @@ func parseDirectMessageContacts(accountID string, raw any, unfollowed bool) []mo
 		var lastTime int64
 		var lastMID *string
 		if msgMap != nil {
-			lastText = coalesceNonEmpty(asStr(msgMap["text"]), asStr(msgMap["content"]))
+			lastText = cmp.Or(asStr(msgMap["text"]), asStr(msgMap["content"]))
 			lastTime = parseCollectorDMTimestamp(msgMap["time"], msgMap["created_at"])
-			if id := coalesceNonEmpty(asStr(msgMap["idstr"]), ExtractMessageID(msgMap)); IsMessageID(id) {
+			if id := cmp.Or(asStr(msgMap["idstr"]), ExtractMessageID(msgMap)); IsMessageID(id) {
 				lastMID = &id
 			}
 		}
@@ -180,7 +182,7 @@ func ParseDirectMessages(accountID, peerUID string, raw any) []models.DirectMess
 		if item == nil {
 			continue
 		}
-		mid := coalesceNonEmpty(asStr(item["idstr"]), asStr(item["id"]), asStr(item["mid"]))
+		mid := cmp.Or(asStr(item["idstr"]), asStr(item["id"]), asStr(item["mid"]))
 		if !IsMessageID(mid) || seen[mid] {
 			continue
 		}
@@ -191,21 +193,21 @@ func ParseDirectMessages(accountID, peerUID string, raw any) []models.DirectMess
 
 		senderUID := asStr(item["sender_id"])
 		if senderUID == "" && senderMap != nil {
-			senderUID = coalesceNonEmpty(asStr(senderMap["idstr"]), asStr(senderMap["id"]))
+			senderUID = cmp.Or(asStr(senderMap["idstr"]), asStr(senderMap["id"]))
 		}
 		senderName := asStr(item["sender_screen_name"])
 		if senderName == "" && senderMap != nil {
-			senderName = coalesceNonEmpty(asStr(senderMap["screen_name"]), asStr(senderMap["name"]))
+			senderName = cmp.Or(asStr(senderMap["screen_name"]), asStr(senderMap["name"]))
 		}
 		senderAvatar := ""
 		if senderMap != nil {
-			senderAvatar = coalesceNonEmpty(asStr(senderMap["avatar_hd"]), asStr(senderMap["avatar_large"]), asStr(senderMap["profile_image_url"]))
+			senderAvatar = cmp.Or(asStr(senderMap["avatar_hd"]), asStr(senderMap["avatar_large"]), asStr(senderMap["profile_image_url"]))
 		}
 		recipientUID := asStr(item["recipient_id"])
 		if recipientUID == "" && recipientMap != nil {
-			recipientUID = coalesceNonEmpty(asStr(recipientMap["idstr"]), asStr(recipientMap["id"]))
+			recipientUID = cmp.Or(asStr(recipientMap["idstr"]), asStr(recipientMap["id"]))
 		}
-		content := coalesceNonEmpty(asStr(item["text"]), asStr(item["content"]))
+		content := cmp.Or(asStr(item["text"]), asStr(item["content"]))
 		msgTime := parseCollectorDMTimestamp(item["time"], item["created_at"])
 		mediaType := 0
 		if mt := asIntPtr(item["media_type"]); mt != nil {
@@ -396,11 +398,15 @@ func SyncDueDirectMessages(ctx context.Context, store *Store, client *WeiboClien
 		}
 		var raw any
 		var err error
+		var msgs []models.DirectMessage
 		if th.IsUnfollowed != 0 {
 			raw, err = client.QueryUnfollowedDirectMessages(ctx, th.PeerUID, "", pageCount)
-			if err != nil || len(ParseDirectMessages(accountID, th.PeerUID, raw)) == 0 {
+			if err == nil {
+				msgs = ParseDirectMessages(accountID, th.PeerUID, raw)
+			}
+			if err != nil || len(msgs) == 0 {
 				if fbRaw, fbErr := client.QueryDirectMessages(ctx, th.PeerUID, "", pageCount); fbErr == nil {
-					raw = fbRaw
+					msgs = ParseDirectMessages(accountID, th.PeerUID, fbRaw)
 					err = nil
 				} else if err != nil {
 					err = fbErr
@@ -408,6 +414,9 @@ func SyncDueDirectMessages(ctx context.Context, store *Store, client *WeiboClien
 			}
 		} else {
 			raw, err = client.QueryDirectMessages(ctx, th.PeerUID, "", pageCount)
+			if err == nil {
+				msgs = ParseDirectMessages(accountID, th.PeerUID, raw)
+			}
 		}
 		if err != nil {
 			if log != nil {
@@ -415,7 +424,6 @@ func SyncDueDirectMessages(ctx context.Context, store *Store, client *WeiboClien
 			}
 			continue
 		}
-		msgs := ParseDirectMessages(accountID, th.PeerUID, raw)
 		if _, err := store.SaveDirectMessages(ctx, accountID, th.PeerUID, msgs, time.Now().Unix()); err != nil && log != nil {
 			log.Warn("DM history persist failed", "peerUid", th.PeerUID, "err", err.Error())
 		}
