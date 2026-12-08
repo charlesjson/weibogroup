@@ -1028,22 +1028,29 @@ client to launch `weibogroup-mcp` over stdio and set `WEIBOGROUP_API_ENDPOINT` t
 Viewer URL and `WEIBOGROUP_API_KEY` to a WeiboGroup AI API token. See the
 [Go MCP server installation and configuration guide](https://github.com/charlesjson/weibogroup-mcp).
 
-## Docker Hub standalone edition
+## Docker Hub standalone Go edition
 
-The Linux amd64 image uses local WeiboGroup usernames and passwords. In a new
-directory, extract the bundled Compose file and start the services:
+The standalone image supports Linux amd64 and arm64 and uses local WeiboGroup
+usernames and passwords. Save [compose.yml](docker/standalone/compose.yml) in a
+new directory, then run these commands from that directory.
 
 ```bash
-docker run --rm cqys/weibogroup:1.0.33-standalone.1 cat /app/compose.yaml > compose.yaml
 (umask 077 && echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)" > .env)
 docker compose up -d --wait
 ```
 
-Open http://localhost:8787 and register the first administrator. Further
-registrations are closed by default. For a reverse proxy, set
-`WEIBOGROUP_PUBLIC_BASE_URL` to the external HTTPS origin in `.env`. The
-default host binding is `127.0.0.1:8787`. PostgreSQL, Redis, archived files
-and browser profiles persist in named volumes. Keep the same `.env` on upgrades.
+Open http://localhost:8787 and register the first administrator. Then open
+`/admin/accounts` and add a Weibo account using QR sign-in. The collector starts
+with an empty database, and further app registrations are closed by default.
+PostgreSQL, Redis, archived files and browser profiles persist in named volumes.
+Keep the same `.env` on upgrades. The default host binding is `127.0.0.1:8787`.
+For a reverse proxy, set `WEIBOGROUP_PUBLIC_BASE_URL` to the external HTTPS origin.
+
+To build the image locally, install the frontend dependencies with `npm ci` and
+run `scripts/build-standalone-image.sh IMAGE`. The script builds the Go binaries
+and static assets on the host. The matcher uses a C compiler for QuickJS.
+Set `STANDALONE_ARCH` to `amd64` or `arm64` to choose a different Linux target.
+Set `STANDALONE_CC` if your Linux cross-compiler uses a different executable name.
 
 ## Docker
 

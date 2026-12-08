@@ -1,3 +1,56 @@
+# Feature: Integrate 7 Weibo WebChat Capabilities (2026-12-07)
+
+## Goal
+
+Add DM recall, DM MP4 video sending, bilateral friends & user lookup for new DMs, conversation pinning & group notification muting, unfollowed DM block/cleanup, live single/batch message refetch & short-URL resolution, and official Weibo emoji manifest sync.
+
+## Implementation Steps
+
+1. [x] Add 16 `v1Contracts` and `getWeiboEmojiManifestContract` + TS route stubs in `src/viewer/contracts/v1/routes.ts`, `emojis.ts`, `contracts.test.ts`, `query-send.ts`, and `routes/emojis.ts`.
+2. [x] Implement DM recall & DM MP4 video upload/send in `internal/viewer/chat_write.go` and `internal/viewer/direct_messages.go`.
+3. [x] Implement `internal/viewer/webim_extras.go` and register routes in `internal/viewer/server.go` for bilateral friends, user lookup, pin/unpin, group mute get/set, DM block/unblock/public-block-all, DM destroy/public-destroy-all, live message refetch, `t.cn` short-URL resolution, and emoji sync/manifest.
+4. [x] Add unit tests in `internal/viewer/chat_write_test.go` and `internal/viewer/webim_extras_test.go`; regenerate viewer docs & schema digest.
+5. [x] Update `frontend/src/utils/clipboard.ts`, `weibo-emoji.ts`, `api/messages.ts`, `WeiboContentSegments.vue`, and `zh-CN.ts`/`en.ts` i18n.
+6. [x] Update `Composer.vue`, `DirectMessageThread.vue`, `GroupColumn.vue`, and `ViewerApp.vue`.
+7. [x] Update `frontend/e2e/support/mock-api.ts` and `frontend/e2e/composer.spec.ts`.
+8. [x] Verify typecheck, `npm run build:viewer:go`, `go test ./internal/viewer/...`, `contracts.test.ts`, and Playwright E2E tests.
+
+---
+
+# Feature: Add File Sending (Group Chat + DM) and Clipboard File Paste Support (2026-12-07)
+
+## Goal
+
+Add generic file attachment sending (`media_type=5`) for both group chat (`Composer.vue`) and 1v1 direct messages (`DirectMessageThread.vue`), plus OS clipboard file paste support (pasting a copied file into the chat box attaches it for preview/sending without pasting its filename text).
+
+## Background
+
+- `frontend/src/viewer/Composer.vue` only supports text, images (`media_type=1`), and MP4 videos (`media_type=10`); `onPaste` only checks `image/*` and `onDrop` rejects non-image/non-MP4 files.
+- `frontend/src/viewer/DirectMessageThread.vue` only supports text and images (`media_type=1`); no file upload or drag-and-drop.
+- `internal/viewer/chat_write.go` handles `/messages`, `/messages/image`, `/messages/video`, `/direct-messages`, `/direct-messages/image`.
+- `src/viewer/contracts/v1/routes.ts`, `src/viewer/routes/query-send.ts`, and `src/viewer/services/weibo/client.ts` define contracts and TS fallback routes.
+- Weibo WebChat protocol (`dm_attachment_default` on `/webim/fileplatform/init.json`, chunked multipart upload to `/webim/uploadx.json?source=209678993&is_chunk=1`, send with `media_type=5` and `content`/`text` = filename).
+
+## Implementation Steps
+
+1. [x] Add `sendGroupFileContract` and `sendDirectMessageFileContract` to `src/viewer/contracts/v1/routes.ts` and update `src/viewer/contracts/contracts.test.ts`.
+2. [x] Implement `uploadGroupFile`, `sendGroupFileMessage`, and routes in `src/viewer/services/weibo/client.ts` and `src/viewer/routes/query-send.ts`, plus unit tests in `src/viewer/services/weibo/client.test.ts`.
+3. [x] Implement Go Viewer `/messages/file` and `/direct-messages/file` in `internal/viewer/chat_write.go` and `internal/viewer/direct_messages.go`, plus unit tests in `internal/viewer/chat_write_test.go`.
+4. [x] Regenerate viewer docs and schema digest (`scripts/build-viewer-docs.cjs`).
+5. [x] Update `frontend/src/utils/clipboard.ts`, `frontend/src/api/messages.ts`, `frontend/src/types.ts`, `frontend/src/composables/useOutbox.ts`, `frontend/src/viewer/MessageItem.vue`, and `zh-CN.ts`/`en.ts` i18n.
+6. [x] Update `frontend/src/viewer/Composer.vue` and `frontend/src/viewer/DirectMessageThread.vue` with file picking, drag-and-drop, clipboard file paste, preview, and sending.
+7. [x] Update `frontend/e2e/support/mock-api.ts`, `frontend/e2e/composer.spec.ts`, and `frontend/e2e/outbox.spec.ts`.
+8. [x] Verify `npm run typecheck`, `npm run build:viewer:go`, `go test ./internal/viewer/...`, `contracts.test.ts`, `client.test.ts`, and Playwright E2E tests.
+
+## Guardrails
+
+- Preserve existing `input[type="file"][accept="image/*"]` and `.composer-image-preview img` selectors used by existing E2E tests.
+- Reject empty (0-byte) files and directories; keep 100 MiB max file limit.
+- Always call `event.preventDefault()` on paste when a file is present in `clipboardData` so dual text+file clipboard items do not leak filenames into the textarea.
+- Keep `dist/viewer-docs/requests.json` and `internal/viewer/requests_digest.go` synchronized via `scripts/build-viewer-docs.cjs`.
+
+---
+
 # 当前计划｜除前端外，将 TypeScript 后端迁至 Go（2026-12-03）
 
 **交付目标**　现有用户可继续登录、查询和收发消息，两个微博账号可分别续采，已排队的任务和投递可接续处理。服务端、后台维护命令和发行镜像最终均可在无 Node 环境中运行。保留 Vue/Vite 网页、桌面客户端壳和浏览器测试。下文保留获批计划及其逐批实绩。下方既有记录仍对应各自的历史版本。

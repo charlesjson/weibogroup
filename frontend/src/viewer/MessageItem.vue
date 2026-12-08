@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount } from 'vue';
-import { formatTime, fallbackAvatar } from '../utils/format';
+import { formatTime, fallbackAvatar, formatBytes } from '../utils/format';
+import { fileExtBadge } from '../utils/clipboard';
 import { proxiedAvatarUrl } from '../utils/assets';
 import AssetRenderer from './AssetRenderer.vue';
 import QuoteBlock from './QuoteBlock.vue';
@@ -36,6 +37,7 @@ const emit = defineEmits<{
   (e: 'quick-react', message: Message, attitude: string, cancel: boolean): void;
   (e: 'reply', message: Message): void;
   (e: 'open-dm', message: Message): void;
+  (e: 'refetch-quote', message: Message, sourceMessageId: string): void;
 }>();
 
 const showRecalled = computed<boolean>(() => Boolean(props.message.isRecalled));
@@ -70,6 +72,10 @@ function onAnchorClick(event: MouseEvent): void {
 
 function onQuoteSourceClick(messageId: string): void {
   emit('anchor-click', { ...props.message, messageId });
+}
+
+function onQuoteRefetch(messageId: string): void {
+  emit('refetch-quote', props.message, messageId);
 }
 
 const contentSegments = computed<HighlightedWeiboSegment[]>(() => {
@@ -252,11 +258,24 @@ onBeforeUnmount(clearLongPress);
             :src="message.localPreview.url"
             :alt="message.localPreview.name"
           />
-          <video v-else class="outbox-preview" :src="message.localPreview.url" controls />
+          <video
+            v-else-if="message.localPreview.kind === 'video'"
+            class="outbox-preview"
+            :src="message.localPreview.url"
+            controls
+          />
+          <div v-else class="outbox-file-preview">
+            <span class="outbox-file-ext">{{ fileExtBadge(message.localPreview.name) }}</span>
+            <span class="outbox-file-name">
+              {{ message.localPreview.name }}
+              <small v-if="message.localPreview.sizeBytes">{{ formatBytes(message.localPreview.sizeBytes) }}</small>
+            </span>
+          </div>
         </template>
         <QuoteBlock
           v-if="parsedQuote && quoteNested"
           :account-id="message.accountId"
+          :group-id="message.groupId"
           :quoted-by="quoteSender"
           :quote="quoteNested"
           :source-message-id="parsedQuote.messageId"
@@ -264,6 +283,7 @@ onBeforeUnmount(clearLongPress);
           :source="quoteNestedSource"
           :sender-source="rootQuoteSource"
           @source-click="onQuoteSourceClick"
+          @refetch-quote="onQuoteRefetch"
         />
         <template v-if="contentSegments.length">
           <WeiboContentSegments :segments="contentSegments" :account-id="message.accountId" />
@@ -304,6 +324,44 @@ onBeforeUnmount(clearLongPress);
   max-width: 100%;
   max-height: 240px;
   border-radius: 8px;
+}
+
+.outbox-file-preview {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(360px, 100%);
+  padding: 9px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-panel);
+  font-size: 13px;
+}
+
+.outbox-file-ext {
+  flex: 0 0 auto;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  color: var(--color-accent);
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.outbox-file-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--color-ink);
+  font-weight: 500;
+}
+
+.outbox-file-name small {
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 400;
 }
 
 .delivery-status {

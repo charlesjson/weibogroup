@@ -1,0 +1,123 @@
+name: weibogroup-standalone
+
+x-app: &app
+  image: cqys/weibogroup:1.0.36-go-01f7c37
+  init: true
+
+x-database: &database
+  WEIBO_CHAT_DB_URL: postgresql://postgres:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD to a random hex string}@postgres:5432/weibogroup
+
+x-runtime: &runtime
+  <<: *app
+  restart: unless-stopped
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+
+x-runtime-env: &runtime-env
+  <<: *database
+  WEIBO_SKIP_MIGRATIONS: "1"
+  WEIBOGROUP_PUBLIC_BASE_URL: ${WEIBOGROUP_PUBLIC_BASE_URL:-http://localhost:8787}
+
+x-embedding-env: &embedding-env
+  SEMANTIC_SEARCH_ENABLED: ${SEMANTIC_SEARCH_ENABLED:-false}
+  EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://api.openai.com/v1}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+  EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.5-pg16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: weibogroup
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "weibogroup"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    <<: *app
+    command: ["/app/bin/weibogroup-migrate"]
+    environment: *database
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  viewer:
+    <<: *runtime
+    environment:
+      <<: [*runtime-env, *embedding-env]
+      AI_ANALYSIS_SOCKET: /app/run/analysis/service.sock
+      REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-false}
+    ports:
+      - "${WEIBOGROUP_BIND:-127.0.0.1:8787}:8787"
+    volumes:
+      - archive-data:/app/data
+      - profiles:/app/profiles
+      - analysis-rpc:/app/run/analysis:ro
+    healthcheck:
+      test: ["CMD", "/app/bin/weibogroup-viewer", "-healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  collector:
+    <<: *runtime
+    command: ["/app/bin/weibogroup-collector"]
+    environment: *runtime-env
+    stop_grace_period: 35s
+    volumes:
+      - archive-data:/app/data
+      - profiles:/app/profiles
+
+  matcher:
+    <<: *runtime
+    command: ["/app/bin/matcher"]
+    environment: *runtime-env
+
+  telegram-worker:
+    <<: *runtime
+    command: ["/app/bin/telegramworker"]
+    environment:
+      <<: *runtime-env
+      AI_ANALYSIS_SOCKET: /app/run/analysis/service.sock
+    stop_grace_period: 70s
+    volumes:
+      - analysis-rpc:/app/run/analysis:ro
+
+  analysis-worker:
+    <<: *runtime
+    command: ["/app/bin/analysisworker"]
+    environment:
+      <<: [*runtime-env, *embedding-env]
+      AI_ANALYSIS_SOCKET: /app/run/analysis/service.sock
+      REDIS_URL: redis://redis:6379
+    volumes:
+      - archive-data:/app/data
+      - analysis-rpc:/app/run/analysis
+
+volumes:
+  postgres-data:
+  redis-data:
+  archive-data:
+  profiles:
+  analysis-rpc:

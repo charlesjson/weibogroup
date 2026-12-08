@@ -17,6 +17,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -64,8 +65,13 @@ type Server struct {
 	semantic          *semanticService
 	aiScheduler       *aiSummaryScheduler
 	browserLogins     *browserLoginManager
-	chatSlots         chan struct{}
-	draining          atomic.Bool
+	chatSlots            chan struct{}
+	draining             atomic.Bool
+	emojiManifestPath    string
+	emojiMu              sync.RWMutex
+	emojiSyncMu          sync.Mutex
+	emojiCache           *emojiManifestState
+	webIMSessionOverride func(ctx context.Context, owner, accountID string) (dmSessionRow, error)
 }
 type request struct {
 	receiptOnly    bool // Legacy routing may inspect receipts but never admit a write.
@@ -125,6 +131,9 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 		}
 		var proxy http.Handler
 		proxy, err = legacyProxy(u, ingress)
+		if err != nil {
+			return nil, err
+		}
 		s.fallback = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			mapped := &httputil.ProxyRequest{In: r, Out: r.Clone(r.Context())}
 			mapped.SetURL(u)
@@ -136,9 +145,6 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 			}
 			proxy.ServeHTTP(w, r)
 		})
-		if err != nil {
-			return nil, err
-		}
 	}
 	if (db != nil && legacy != "") || writes || (s.groups["directory"] || s.groups["messages"] || s.groups["unread"] || s.groups["history"] || s.groups["media"]) {
 		s.schemas, err = loadRequestContracts(docs)
@@ -183,6 +189,7 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 	s.registerCollectionWrites()
 	s.registerChatWrites()
 	s.registerDirectMessages()
+	s.registerWebIMExtras()
 	s.registerNotificationWrites()
 	s.registerNotificationAdmin()
 	s.registerMessageManagement()
@@ -228,6 +235,7 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 		s.route("media", "GET", "/api/ui/assets/proxy", s.proxyMedia)
 		s.route("media", "GET", "/api/ui/assets/video", s.resolveVideo)
 		s.route("media", "GET", "/api/v1/messages/image", s.messageImage)
+		s.route("media", "GET", "/api/ui/emojis/manifest", s.emojiManifest)
 		s.route("media", "GET", "/api/ui/emojis/{filename}", s.emoji)
 	}
 	if s.registrationError != nil {

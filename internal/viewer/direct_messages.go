@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -71,54 +70,37 @@ func canFetchLiveDM(sess dmSessionRow) bool {
 }
 
 func fetchDMUpstreamJSON(ctx context.Context, target, cookies string) (map[string]any, error) {
-	u, err := url.Parse(target)
+	val, err := doWebIMUpstreamCore(ctx, http.MethodGet, target, cookies, nil, true)
 	if err != nil {
 		return nil, err
 	}
-	cookie := mediaCookies(cookies, u)
-	if cookie == "" {
-		return nil, apiError{400, "DM_COOKIES_REQUIRED", "Saved Weibo login cookies are required to sync direct messages"}
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, viewerRequestTimeout("WEIBO_REQUEST_TIMEOUT_MS", 15*time.Second))
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, "GET", target, nil)
-	if err != nil {
-		return nil, err
-	}
-	for k, v := range map[string]string{
-		"Cookie":          cookie,
-		"Referer":         "https://api.weibo.com/chat",
-		"Origin":          "https://api.weibo.com",
-		"User-Agent":      mediaUserAgent(),
-		"Accept":          "application/json, text/plain, */*",
-		"Accept-Language": "zh-CN,zh;q=0.9",
-	} {
-		req.Header.Set(k, v)
-	}
-	resp, err := dmHTTPClient.Do(req)
-	if err != nil {
-		return nil, apiError{502, "DM_UPSTREAM_UNAVAILABLE", "Could not reach Weibo direct message service"}
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024+1))
-	if err != nil || len(data) > 4*1024*1024 {
-		return nil, apiError{502, "DM_UPSTREAM_INVALID", "Invalid response from Weibo direct message service"}
-	}
-	var payload map[string]any
-	dec := json.NewDecoder(strings.NewReader(string(data)))
-	dec.UseNumber()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 || dec.Decode(&payload) != nil {
+	payload, ok := val.(map[string]any)
+	if !ok || payload == nil {
 		return nil, apiError{502, "DM_UPSTREAM_FAILED", "Weibo direct message service returned an error"}
 	}
-	if payload["error"] != nil || payload["error_code"] != nil {
-		code := dmAnyInt(payload["error_code"])
-		msg := dmAnyString(payload["error"])
-		if isWeiboAuthError(code, msg) {
-			return nil, apiError{400, "WEIBO_SESSION_EXPIRED", "Weibo account session expired; please re-login in Admin"}
-		}
-		return nil, apiError{502, "DM_UPSTREAM_REJECTED", "Weibo rejected the direct message read request"}
-	}
 	return payload, nil
+}
+
+func dmFirstStr(m map[string]any, keys ...string) string {
+	if m == nil {
+		return ""
+	}
+	for _, k := range keys {
+		if v := dmAnyString(m[k]); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func extractWeiboUserFields(m map[string]any, fallbackUID string) (uid, screenName, avatarURL string) {
+	uid = dmFirstStr(m, "idstr", "idStr", "id", "uid")
+	if uid == "" {
+		uid = fallbackUID
+	}
+	screenName = dmFirstStr(m, "screen_name", "name")
+	avatarURL = dmFirstStr(m, "avatar_hd", "avatar_large", "profile_image_url")
+	return uid, screenName, avatarURL
 }
 
 func dmAnyString(v any) string {
@@ -168,6 +150,10 @@ func dmAnyBool(v any) bool {
 	switch x := v.(type) {
 	case bool:
 		return x
+	case int:
+		return x != 0
+	case int64:
+		return x != 0
 	case float64:
 		return x != 0
 	case json.Number:
@@ -251,61 +237,35 @@ func parseDMContactThreadsFlag(accountID string, payload map[string]any, unfollo
 		if dmAnyString(userMap["gid"]) != "" && dmAnyInt(userMap["type"]) != 1 {
 			continue
 		}
-		uid := dmAnyString(userMap["idstr"])
-		if uid == "" {
-			uid = dmAnyString(userMap["idStr"])
-		}
-		if uid == "" {
-			uid = dmAnyString(userMap["id"])
-		}
-		if uid == "" {
-			uid = dmAnyString(item["uid"])
-		}
+		uid, screenName, avatarURL := extractWeiboUserFields(userMap, dmAnyString(item["uid"]))
 		if !dmUIDPattern.MatchString(uid) || seen[uid] {
 			continue
 		}
 		seen[uid] = true
 
-		screenName := dmAnyString(userMap["screen_name"])
-		if screenName == "" {
-			screenName = dmAnyString(userMap["name"])
-		}
 		if screenName == "" {
 			screenName = uid
-		}
-		avatarURL := dmAnyString(userMap["avatar_hd"])
-		if avatarURL == "" {
-			avatarURL = dmAnyString(userMap["avatar_large"])
-		}
-		if avatarURL == "" {
-			avatarURL = dmAnyString(userMap["profile_image_url"])
 		}
 		verified := 0
 		if dmAnyBool(userMap["verified"]) {
 			verified = 1
 		}
 
-		msgMap, _ := item["message"].(map[string]any)
-		if msgMap == nil {
-			msgMap, _ = item["direct_message"].(map[string]any)
-		}
-		if msgMap == nil {
-			msgMap, _ = item["last_msg"].(map[string]any)
+		var msgMap map[string]any
+		for _, k := range []string{"message", "direct_message", "last_msg"} {
+			if m, ok := item[k].(map[string]any); ok && m != nil {
+				msgMap = m
+				break
+			}
 		}
 		lastMessage := ""
 		var lastMessageTime int64
 		var lastMID *string
 		if msgMap != nil {
-			lastMessage = dmAnyString(msgMap["text"])
-			if lastMessage == "" {
-				lastMessage = dmAnyString(msgMap["content"])
-			}
+			lastMessage = dmFirstStr(msgMap, "text", "content")
 			lastMessageTime = parseDMTimestamp(msgMap["time"], msgMap["created_at"])
-			for _, k := range []string{"idstr", "id", "mid"} {
-				if id := dmAnyString(msgMap[k]); dmUIDPattern.MatchString(id) {
-					lastMID = &id
-					break
-				}
+			if id := dmFirstStr(msgMap, "idstr", "id", "mid"); dmUIDPattern.MatchString(id) {
+				lastMID = &id
 			}
 		}
 		if lastMessageTime == 0 {
@@ -355,13 +315,7 @@ func parseDMUpstreamMessages(accountID, peerUID string, payload map[string]any, 
 		if !ok {
 			continue
 		}
-		mid := dmAnyString(item["idstr"])
-		if mid == "" {
-			mid = dmAnyString(item["id"])
-		}
-		if mid == "" {
-			mid = dmAnyString(item["mid"])
-		}
+		mid := dmFirstStr(item, "idstr", "id", "mid")
 		if !dmUIDPattern.MatchString(mid) || (maxID != "" && mid == maxID) || seen[mid] {
 			continue
 		}
@@ -370,41 +324,18 @@ func parseDMUpstreamMessages(accountID, peerUID string, payload map[string]any, 
 		senderMap, _ := item["sender"].(map[string]any)
 		recipientMap, _ := item["recipient"].(map[string]any)
 
-		senderUID := dmAnyString(item["sender_id"])
-		if senderUID == "" && senderMap != nil {
-			senderUID = dmAnyString(senderMap["idstr"])
-			if senderUID == "" {
-				senderUID = dmAnyString(senderMap["id"])
-			}
+		senderUID, senderName, senderAvatar := extractWeiboUserFields(senderMap, "")
+		if v := dmAnyString(item["sender_id"]); v != "" {
+			senderUID = v
 		}
-		senderName := dmAnyString(item["sender_screen_name"])
-		if senderName == "" && senderMap != nil {
-			senderName = dmAnyString(senderMap["screen_name"])
-			if senderName == "" {
-				senderName = dmAnyString(senderMap["name"])
-			}
-		}
-		senderAvatar := ""
-		if senderMap != nil {
-			senderAvatar = dmAnyString(senderMap["avatar_hd"])
-			if senderAvatar == "" {
-				senderAvatar = dmAnyString(senderMap["avatar_large"])
-			}
-			if senderAvatar == "" {
-				senderAvatar = dmAnyString(senderMap["profile_image_url"])
-			}
+		if v := dmAnyString(item["sender_screen_name"]); v != "" {
+			senderName = v
 		}
 		recipientUID := dmAnyString(item["recipient_id"])
-		if recipientUID == "" && recipientMap != nil {
-			recipientUID = dmAnyString(recipientMap["idstr"])
-			if recipientUID == "" {
-				recipientUID = dmAnyString(recipientMap["id"])
-			}
+		if recipientUID == "" {
+			recipientUID = dmFirstStr(recipientMap, "idstr", "id")
 		}
-		content := dmAnyString(item["text"])
-		if content == "" {
-			content = dmAnyString(item["content"])
-		}
+		content := dmFirstStr(item, "text", "content")
 		msgTime := parseDMTimestamp(item["time"], item["created_at"])
 
 		assets := make([]object, 0)
@@ -553,16 +484,28 @@ func (s *Server) persistSentDirectMessage(ctx context.Context, accountID, selfUI
 	mediaType := 0
 	assets := make([]object, 0, 1)
 	if upload != nil {
-		text = "分享图片"
-		mediaType = 1
+		if upload.video {
+			text = "分享视频"
+			mediaType = 10
+		} else if upload.file {
+			text = upload.name
+			mediaType = 5
+		} else {
+			text = "分享图片"
+			mediaType = 1
+		}
 	}
 	if fid != "" {
-		assets = append(assets, object{
+		asset := object{
 			"assetType": "fid",
 			"assetKey":  fid,
 			"url":       weiboclient.FileMSGetURL(fid),
 			"fid":       fid,
-		})
+		}
+		if upload != nil && upload.file && upload.name != "" {
+			asset["title"] = upload.name
+		}
+		assets = append(assets, asset)
 	}
 	msg := models.DirectMessage{
 		AccountID:    accountID,
@@ -579,6 +522,31 @@ func (s *Server) persistSentDirectMessage(ctx context.Context, accountID, selfUI
 		UpdatedAt:    now,
 	}
 	_ = s.saveDMMessagesDB(ctx, accountID, peerUID, []models.DirectMessage{msg}, 0)
+}
+
+func (s *Server) markDirectMessageRecalledDB(ctx context.Context, accountID, mid string) {
+	if s.orm == nil || !dmNumericUIDPattern.MatchString(mid) {
+		return
+	}
+	now := time.Now().Unix()
+	_ = s.txGorm(ctx, func(tx *gorm.DB) error {
+		if err := tx.Model(&models.DirectMessage{}).
+			Where("account_id = ? AND message_id = ?", accountID, mid).
+			Updates(map[string]any{
+				"content":     "你撤回了一条消息",
+				"assets_json": []byte("[]"),
+				"media_type":  0,
+				"updated_at":  now,
+			}).Error; err != nil {
+			return err
+		}
+		return tx.Model(&models.DirectMessageThread{}).
+			Where("account_id = ? AND last_message_id = ?", accountID, mid).
+			Updates(map[string]any{
+				"last_message_text": "你撤回了一条消息",
+				"updated_at":        now,
+			}).Error
+	})
 }
 
 func formatDMContactRow(t models.DirectMessageThread) object {
@@ -724,11 +692,11 @@ func (s *Server) directMessageHistory(r *request) (any, error) {
 			Take(&threadMeta).Error; mErr == nil {
 			isUnfollowed = threadMeta.IsUnfollowed != 0
 		}
-	}
-	if q == "" && maxID == "" {
-		_ = s.gdb(r.Context()).Model(&models.DirectMessage{}).
-			Where("account_id = ? AND peer_uid = ?", accountID, uid).
-			Count(&dbTotal).Error
+		if q == "" && maxID == "" {
+			_ = s.gdb(r.Context()).Model(&models.DirectMessage{}).
+				Where("account_id = ? AND peer_uid = ?", accountID, uid).
+				Count(&dbTotal).Error
+		}
 	}
 
 	canBackfill := canFetchLiveDM(sess)

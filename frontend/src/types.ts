@@ -32,7 +32,7 @@ export type {
 export type Message = ApiMessage & {
   delivery?: import('./composables/useOutbox').Delivery;
   confirmedMessageId?: string;
-  localPreview?: { url: string; kind: 'image' | 'video'; name: string };
+  localPreview?: { url: string; kind: 'image' | 'video' | 'file'; name: string; sizeBytes?: number };
 };
 
 export type SearchMode = ApiSearchMode;
@@ -64,6 +64,8 @@ export interface DirectMessageContact {
   isUnfollowed?: boolean;
   messageCount?: number;
   syncedAt?: number;
+  pinned?: boolean;
+  blocked?: boolean;
 }
 
 export interface DirectMessageItem {
@@ -76,4 +78,87 @@ export interface DirectMessageItem {
   messageTime: number;
   mediaType?: number;
   assets?: ApiAsset[];
+  isRecalled?: boolean;
+}
+
+export interface WeiboUserCandidate {
+  uid: string;
+  screenName: string;
+  avatarUrl: string;
+  verified?: boolean;
+  description?: string;
+}
+
+export type ConversationPinTargetType = 'dm' | 'group';
+
+export interface ConversationPinResult {
+  ok: boolean;
+  targetType: ConversationPinTargetType;
+  targetId: string;
+  pinned: boolean;
+}
+
+export interface GroupNotificationSettingResult {
+  ok: boolean;
+  groupId: string;
+  muted: boolean;
+}
+
+export interface DirectMessageUserBlockStatus {
+  blocked: boolean;
+  blockedInteractive: boolean;
+}
+
+export interface DirectMessageBlockStatusResult {
+  users: Record<string, DirectMessageUserBlockStatus>;
+  publicBlocked: boolean | null;
+}
+
+export interface DirectMessageBlockResult {
+  ok: boolean;
+  blocked: boolean;
+  uids: string[];
+}
+
+export interface PublicDirectMessageBlockResult {
+  ok: boolean;
+  blocked: boolean;
+}
+
+export interface DirectMessageActionReceipt {
+  ok: boolean;
+  mid: string;
+}
+
+export interface LiveGroupMessage {
+  messageId: string;
+  senderUid: string;
+  senderName: string;
+  content: string;
+  messageTime: number;
+  mediaType?: number;
+  raw?: Record<string, unknown>;
+}
+
+export interface ShortUrlInfo {
+  urlShort: string;
+  urlLong: string;
+  title: string;
+  description: string;
+  type: number;
+  result: boolean;
+}
+
+export interface WeiboEmojiManifest {
+  emojis: Record<string, string>;
+  updatedAt: number | null;
+  count: number;
+}
+
+export interface SyncWeiboEmojisResult {
+  ok: boolean;
+  total: number;
+  added: number;
+  updatedAt: number | null;
+  emojis: Record<string, string>;
 }

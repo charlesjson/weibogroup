@@ -9,8 +9,10 @@ import type { ViewerContext } from '../../context.js';
 import {
   CrawlCommandTimeoutError,
   fetchOlderGroupMessages,
+  sendGroupFileMessage,
   sendGroupTextMessage,
   syncLatestGroupMessages,
+  uploadGroupFile,
   uploadGroupVideo,
   type WeiboTransport,
 } from './client.js';
@@ -412,6 +414,81 @@ describe('viewer Weibo client characterization', () => {
     } finally {
       if (previousTimeout == null) delete process.env.CRAWL_COMMAND_WAIT_TIMEOUT_MS;
       else process.env.CRAWL_COMMAND_WAIT_TIMEOUT_MS = previousTimeout;
+    }
+  });
+
+  test('file upload uses dm_attachment_default and chunks uploadx.json, and send uses media_type=5', async () => {
+    const uploadedChunks: Array<{ chunk: string; chunks: string; startloc: string; name: string }> = [];
+    let sendBody = '';
+    const transport: WeiboTransport = {
+      request: async (input, init) => {
+        if (input.href === 'https://api.weibo.com/webim/fileplatform/init.json') {
+          const bodyStr = String(init.body ?? '');
+          assert.match(bodyStr, /type=dm_attachment_default/);
+          return new Response(JSON.stringify({ fileToken: 'tok-file-1', length: 1 }), {
+            status: 200,
+          }) as never;
+        }
+        if (input.href.startsWith('https://api.weibo.com/webim/uploadx.json')) {
+          const form = init.body as FormData;
+          uploadedChunks.push({
+            chunk: String(form.get('chunk')),
+            chunks: String(form.get('chunks')),
+            startloc: String(form.get('startloc')),
+            name: String(form.get('name')),
+          });
+          const isLast = String(form.get('chunk')) === '1';
+          return new Response(JSON.stringify(isLast ? { fid: 'file-fid-1' } : { uploaded: true }), {
+            status: 200,
+          }) as never;
+        }
+        if (input.href === 'https://web.im.weibo.com/im/handshake') {
+          return new Response(
+            JSON.stringify([
+              { id: '1', channel: '/meta/handshake', successful: true, clientId: 'cid-file' },
+            ]),
+            { status: 200 },
+          ) as never;
+        }
+        if (input.href === 'https://api.weibo.com/webim/groupchat/send_message.json') {
+          sendBody = String(init.body ?? '');
+          return new Response(JSON.stringify({ mid: '90010' }), { status: 200 }) as never;
+        }
+        throw new Error(`Unexpected fetch: ${input.href}`);
+      },
+    };
+
+    const payload = Buffer.alloc(1500, 'a');
+    const upload = await uploadGroupFile(
+      context(),
+      'acc-viewer',
+      'group-viewer',
+      Readable.from(payload),
+      'report.pdf',
+      transport,
+    );
+    try {
+      const fid = await upload.send();
+      assert.equal(fid, 'file-fid-1');
+      assert.deepEqual(uploadedChunks, [
+        { chunk: '0', chunks: '2', startloc: '0', name: 'report.pdf' },
+        { chunk: '1', chunks: '2', startloc: '1024', name: 'report.pdf' },
+      ]);
+      const ev = await sendGroupFileMessage(
+        context(),
+        'acc-viewer',
+        'group-viewer',
+        fid,
+        'report.pdf',
+        transport,
+      );
+      assert.equal(ev.newestMessageId, '90010');
+      const params = new URLSearchParams(sendBody);
+      assert.equal(params.get('media_type'), '5');
+      assert.equal(params.get('content'), 'report.pdf');
+      assert.equal(params.get('fids'), 'file-fid-1');
+    } finally {
+      await upload.cleanup();
     }
   });
 });

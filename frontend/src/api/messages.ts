@@ -1,6 +1,24 @@
 // Typed client for viewer message endpoints (list/window/context/send).
 import { fetchJson, HttpError, type ApiRequestInit } from '../utils/api';
-import type { DirectMessageContact, DirectMessageItem, Message, SearchMode, SearchResult } from '../types';
+import type {
+  ConversationPinResult,
+  ConversationPinTargetType,
+  DirectMessageActionReceipt,
+  DirectMessageBlockResult,
+  DirectMessageBlockStatusResult,
+  DirectMessageContact,
+  DirectMessageItem,
+  GroupNotificationSettingResult,
+  LiveGroupMessage,
+  Message,
+  PublicDirectMessageBlockResult,
+  SearchMode,
+  SearchResult,
+  ShortUrlInfo,
+  SyncWeiboEmojisResult,
+  WeiboEmojiManifest,
+  WeiboUserCandidate,
+} from '../types';
 import type { SendReceipt } from '../composables/useOutbox';
 
 export type SearchFallbackReason =
@@ -94,31 +112,59 @@ export async function jumpToMessage(params: URLSearchParams): Promise<string | n
   return data.messageId;
 }
 
+const JSON_HEADERS = { 'content-type': 'application/json' } as const;
+const MAX_IMAGE_FILENAME_LEN = 255 satisfies number;
+
+function idempotencyHeaders(requestKey?: string): Record<string, string> | undefined {
+  return requestKey ? { 'Idempotency-Key': requestKey } : undefined;
+}
+
+function postJson<T>(url: string, body: unknown, options?: { requestKey?: string; signal?: AbortSignal }): Promise<T> {
+  return fetchJson<T>(url, {
+    method: 'POST',
+    headers: { ...JSON_HEADERS, ...idempotencyHeaders(options?.requestKey) },
+    body: JSON.stringify(body),
+    signal: options?.signal,
+  });
+}
+
+function postMultipart<T>(url: string, formData: FormData, requestKey?: string): Promise<T> {
+  return fetchJson<T>(url, {
+    method: 'POST',
+    headers: idempotencyHeaders(requestKey),
+    body: formData,
+    timeoutMs: 180_000,
+  });
+}
+
+function clampImageFileName(fileName: string): string {
+  const trimmed: string = fileName.trim() || 'image.png';
+  if (trimmed.length <= MAX_IMAGE_FILENAME_LEN) return trimmed;
+  const dot: number = trimmed.lastIndexOf('.');
+  if (dot > 0 && trimmed.length - dot <= 16) {
+    const ext: string = trimmed.slice(dot);
+    return `${trimmed.slice(0, MAX_IMAGE_FILENAME_LEN - ext.length)}${ext}`;
+  }
+  return trimmed.slice(0, MAX_IMAGE_FILENAME_LEN);
+}
+
 export async function sendGroupMessage(
   accountId: string,
   groupId: string,
   content: string,
   requestKey?: string,
 ): Promise<SendReceipt> {
-  return fetchJson(
+  return postJson(
     `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages`,
-    {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        ...(requestKey ? { 'Idempotency-Key': requestKey } : {}),
-      },
-      body: JSON.stringify({ content }),
-    },
+    { content },
+    { requestKey },
   );
 }
 
 export async function recallMessage(accountId: string, groupId: string, messageId: string): Promise<void> {
   await fetchJson(
     `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/${encodeURIComponent(messageId)}/recall`,
-    {
-      method: 'POST',
-    },
+    { method: 'POST' },
   );
 }
 
@@ -130,16 +176,10 @@ export async function sendGroupImage(
   requestKey?: string,
 ): Promise<SendReceipt> {
   const base64: string = await blobToBase64(image);
-  return fetchJson(
+  return postJson(
     `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/image`,
-    {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        ...(requestKey ? { 'Idempotency-Key': requestKey } : {}),
-      },
-      body: JSON.stringify({ image: base64, fileName }),
-    },
+    { image: base64, fileName: clampImageFileName(fileName) },
+    { requestKey },
   );
 }
 
@@ -149,6 +189,25 @@ export interface VideoMetadata {
   duration: number;
 }
 
+function buildVideoFormData(video: File, metadata: VideoMetadata, uid?: string): FormData {
+  const formData: FormData = new FormData();
+  if (uid !== undefined) formData.append('uid', uid);
+  formData.append('width', String(metadata.width));
+  formData.append('height', String(metadata.height));
+  formData.append('duration', String(metadata.duration));
+  formData.append('video', video, video.name || 'video.mp4');
+  return formData;
+}
+
+function buildFileFormData(file: File, uid?: string): FormData {
+  const formData: FormData = new FormData();
+  if (uid !== undefined) formData.append('uid', uid);
+  const name: string = file.name || 'file';
+  formData.append('fileName', name);
+  formData.append('file', file, name);
+  return formData;
+}
+
 export async function sendGroupVideo(
   accountId: string,
   groupId: string,
@@ -156,18 +215,23 @@ export async function sendGroupVideo(
   metadata: VideoMetadata,
   requestKey?: string,
 ): Promise<SendReceipt> {
-  const formData: FormData = new FormData();
-  formData.append('width', String(metadata.width));
-  formData.append('height', String(metadata.height));
-  formData.append('duration', String(metadata.duration));
-  formData.append('video', video);
-  return fetchJson(
+  return postMultipart(
     `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/video`,
-    {
-      method: 'POST',
-      headers: requestKey ? { 'Idempotency-Key': requestKey } : undefined,
-      body: formData,
-    },
+    buildVideoFormData(video, metadata),
+    requestKey,
+  );
+}
+
+export async function sendGroupFile(
+  accountId: string,
+  groupId: string,
+  file: File,
+  requestKey?: string,
+): Promise<SendReceipt> {
+  return postMultipart(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/file`,
+    buildFileFormData(file),
+    requestKey,
   );
 }
 
@@ -178,13 +242,9 @@ export async function sendMessageAttitude(
   attitude: string,
   type: 1 | 2 = 1,
 ): Promise<{ ok: boolean; attitude: string; type: number }> {
-  return fetchJson(
+  return postJson(
     `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/${encodeURIComponent(messageId)}/attitude`,
-    {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ attitude, type }),
-    },
+    { attitude, type },
   );
 }
 
@@ -194,14 +254,11 @@ export async function sendDirectMessage(
   content: string,
   requestKey?: string,
 ): Promise<{ ok: boolean; uid: string; mid: string }> {
-  return fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/direct-messages`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      ...(requestKey ? { 'Idempotency-Key': requestKey } : {}),
-    },
-    body: JSON.stringify({ uid, content }),
-  });
+  return postJson(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/direct-messages`,
+    { uid, content },
+    { requestKey },
+  );
 }
 
 export async function sendDirectMessageImage(
@@ -212,14 +269,250 @@ export async function sendDirectMessageImage(
   requestKey?: string,
 ): Promise<{ ok: boolean; uid: string; mid: string }> {
   const base64: string = await blobToBase64(image);
-  return fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/direct-messages/image`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      ...(requestKey ? { 'Idempotency-Key': requestKey } : {}),
+  return postJson(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/direct-messages/image`,
+    { uid, image: base64, fileName: clampImageFileName(fileName) },
+    { requestKey },
+  );
+}
+
+export async function sendDirectMessageFile(
+  accountId: string,
+  uid: string,
+  file: File,
+  requestKey?: string,
+): Promise<{ ok: boolean; uid: string; mid: string; fid?: string }> {
+  return postMultipart(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/direct-messages/file`,
+    buildFileFormData(file, uid),
+    requestKey,
+  );
+}
+
+export async function sendDirectMessageVideo(
+  accountId: string,
+  uid: string,
+  video: File,
+  metadata: VideoMetadata,
+  requestKey?: string,
+): Promise<{ ok: boolean; uid: string; mid: string; fid?: string }> {
+  return postMultipart(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/direct-messages/video`,
+    buildVideoFormData(video, metadata, uid),
+    requestKey,
+  );
+}
+
+export async function recallDirectMessage(
+  accountId: string,
+  messageId: string,
+): Promise<DirectMessageActionReceipt> {
+  return fetchJson(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/direct-messages/${encodeURIComponent(messageId)}/recall`,
+    {
+      method: 'POST',
     },
-    body: JSON.stringify({ uid, image: base64, fileName }),
+  );
+}
+
+export async function deleteDirectMessage(
+  accountId: string,
+  messageId: string,
+): Promise<DirectMessageActionReceipt> {
+  return fetchJson(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/direct-messages/${encodeURIComponent(messageId)}/destroy`,
+    {
+      method: 'POST',
+    },
+  );
+}
+
+export async function destroyAllPublicDirectMessages(accountId: string): Promise<{ ok: boolean }> {
+  return fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/direct-messages/public/destroy-all`, {
+    method: 'POST',
   });
+}
+
+export async function listBilateralFriends(
+  accountId: string,
+  options: { q?: string; signal?: AbortSignal } = {},
+): Promise<WeiboUserCandidate[]> {
+  const params = new URLSearchParams();
+  if (options.q?.trim()) params.set('q', options.q.trim());
+  const qs = params.toString();
+  const data = await fetchJson<{ friends?: WeiboUserCandidate[] }>(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/friends/bilateral${qs ? `?${qs}` : ''}`,
+    { signal: options.signal },
+  );
+  return data.friends ?? [];
+}
+
+export async function lookupWeiboUser(
+  accountId: string,
+  query: { uid?: string; screenName?: string },
+  options: { signal?: AbortSignal } = {},
+): Promise<WeiboUserCandidate> {
+  const params = new URLSearchParams();
+  if (query.uid?.trim()) params.set('uid', query.uid.trim());
+  if (query.screenName?.trim()) params.set('screenName', query.screenName.trim());
+  const data = await fetchJson<{ user: WeiboUserCandidate }>(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/weibo-users/lookup?${params}`,
+    { signal: options.signal },
+  );
+  return data.user;
+}
+
+export async function setConversationPin(
+  accountId: string,
+  targetType: ConversationPinTargetType,
+  targetId: string,
+  pinned: boolean,
+): Promise<ConversationPinResult> {
+  return fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/conversations/pin`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ targetType, targetId, pinned }),
+  });
+}
+
+export async function getGroupNotificationSetting(
+  accountId: string,
+  groupId: string,
+  signal?: AbortSignal,
+): Promise<GroupNotificationSettingResult> {
+  return fetchJson(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/notification-setting`,
+    { signal },
+  );
+}
+
+export async function setGroupNotificationSetting(
+  accountId: string,
+  groupId: string,
+  muted: boolean,
+): Promise<GroupNotificationSettingResult> {
+  return fetchJson(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/notification-setting`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ muted }),
+    },
+  );
+}
+
+export async function checkDirectMessageBlock(
+  accountId: string,
+  options: { uids?: string[]; includePublic?: boolean; signal?: AbortSignal } = {},
+): Promise<DirectMessageBlockStatusResult> {
+  const params = new URLSearchParams();
+  const cleanUids = (options.uids ?? []).map((u) => u.trim()).filter(Boolean);
+  if (cleanUids.length) params.set('uids', cleanUids.join(','));
+  if (options.includePublic) params.set('includePublic', '1');
+  const qs = params.toString();
+  const data = await fetchJson<Partial<DirectMessageBlockStatusResult>>(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/direct-messages/block-status${qs ? `?${qs}` : ''}`,
+    { signal: options.signal },
+  );
+  return {
+    users: data.users ?? {},
+    publicBlocked: data.publicBlocked ?? null,
+  };
+}
+
+export async function setDirectMessageBlock(
+  accountId: string,
+  uids: string[],
+  blocked: boolean,
+): Promise<DirectMessageBlockResult> {
+  return fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/direct-messages/block`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ uids, blocked }),
+  });
+}
+
+export async function setPublicDirectMessageBlock(
+  accountId: string,
+  blocked: boolean,
+): Promise<PublicDirectMessageBlockResult> {
+  return fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/direct-messages/public/block-all`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ blocked }),
+  });
+}
+
+export async function fetchGroupMessagesLive(
+  accountId: string,
+  groupId: string,
+  messageIds: string[],
+  signal?: AbortSignal,
+): Promise<LiveGroupMessage[]> {
+  const data = await fetchJson<{ messages?: LiveGroupMessage[] }>(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/fetch-live`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ messageIds }),
+      signal,
+    },
+  );
+  return data.messages ?? [];
+}
+
+export async function fetchDirectMessagesLive(
+  accountId: string,
+  messageIds: string[],
+  signal?: AbortSignal,
+): Promise<DirectMessageItem[]> {
+  const data = await fetchJson<{ messages?: DirectMessageItem[] }>(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/direct-messages/fetch-live`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ messageIds }),
+      signal,
+    },
+  );
+  return data.messages ?? [];
+}
+
+export async function resolveShortUrl(
+  accountId: string,
+  url: string,
+  signal?: AbortSignal,
+): Promise<ShortUrlInfo> {
+  const params = new URLSearchParams({ url: url.trim() });
+  return fetchJson<ShortUrlInfo>(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/short-url/info?${params}`,
+    { signal },
+  );
+}
+
+export async function getWeiboEmojiManifest(signal?: AbortSignal): Promise<WeiboEmojiManifest> {
+  const data = await fetchJson<Partial<WeiboEmojiManifest>>('/api/ui/emojis/manifest', { signal });
+  const emojis = data.emojis ?? {};
+  return {
+    emojis,
+    updatedAt: data.updatedAt ?? null,
+    count: typeof data.count === 'number' ? data.count : Object.keys(emojis).length,
+  };
+}
+
+export async function syncWeiboEmojis(accountId: string): Promise<SyncWeiboEmojisResult> {
+  const data = await fetchJson<Partial<SyncWeiboEmojisResult>>(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/emojis/sync`,
+    { method: 'POST' },
+  );
+  const emojis = data.emojis ?? {};
+  return {
+    ok: Boolean(data.ok),
+    total: typeof data.total === 'number' ? data.total : Object.keys(emojis).length,
+    added: typeof data.added === 'number' ? data.added : 0,
+    updatedAt: data.updatedAt ?? null,
+    emojis,
+  };
 }
 
 export async function listDirectMessageContacts(

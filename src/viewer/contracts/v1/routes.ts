@@ -190,6 +190,41 @@ export interface UserBatchBody {
 export interface AssetBatchBody {
   keys: AssetResourceKey[];
 }
+export interface AccountMessageParams extends AccountParams {
+  messageId: string;
+}
+export interface BilateralFriendsQuery {
+  q?: string;
+}
+export interface LookupWeiboUserQuery {
+  uid?: string;
+  screenName?: string;
+}
+export interface ConversationPinBody {
+  targetType: 'dm' | 'group';
+  targetId: string;
+  pinned: boolean;
+}
+export interface GroupNotificationSettingBody {
+  muted: boolean;
+}
+export interface DirectMessageBlockStatusQuery {
+  uids?: string;
+  includePublic?: '0' | '1';
+}
+export interface DirectMessageBlockBody {
+  uids: string[];
+  blocked: boolean;
+}
+export interface PublicDirectMessageBlockBody {
+  blocked: boolean;
+}
+export interface FetchLiveMessagesBody {
+  messageIds: string[];
+}
+export interface ShortUrlInfoQuery {
+  url: string;
+}
 
 export const NO_CONTROL_CHARACTERS_PATTERN = '^[^\\u0000-\\u001F\\u007F]*$' satisfies string;
 export const SAFE_IDENTIFIER_PATTERN =
@@ -1341,6 +1376,59 @@ export const sendGroupVideoContract = defineAiRouteContract('sendGroupVideo', {
   },
 }) satisfies RouteContract;
 
+export const sendGroupFileContract = defineAiRouteContract('sendGroupFile', {
+  method: 'POST',
+  path: '/accounts/:accountId/groups/:groupId/messages/file',
+  schema: {
+    'x-mcp-enabled': false,
+    tags: ['messages'],
+    summary: 'Upload and send a file to a group',
+    description:
+      'Accepts one file multipart part plus an optional fileName field (up to 100 MiB). ' +
+      'A successful response means Weibo accepted the message; archive reconciliation completes ' +
+      'asynchronously. Only works for accounts owned by the authenticated user.',
+    consumes: ['multipart/form-data'],
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId', 'groupId'],
+      properties: {
+        accountId: { ...nonBlankIdentifierSchema, description: 'The account to send from.' },
+        groupId: { ...nonBlankIdentifierSchema, description: 'The group to send into.' },
+      },
+    },
+    response: {
+      200: { type: 'object', properties: { ok: { type: 'boolean' }, event: openObjectSchema } },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+      413: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id', groupId: 'group-id' },
+    success: {
+      ok: true,
+      event: {
+        type: 'group-updated',
+        accountId: 'account-id',
+        groupId: 'group-id',
+        newestMessageId: '5000123456789012',
+        source: 'viewer-send',
+      },
+    },
+    errors: {
+      404: {
+        description: 'The sending account does not exist or is not owned by the authenticated user.',
+        example: { code: 'ACCOUNT_NOT_FOUND', error: 'Account not found' },
+      },
+      413: {
+        description: "The uploaded file exceeds Weibo chat's 100 MiB limit.",
+        example: { code: 'FST_REQ_FILE_TOO_LARGE', error: 'request file too large' },
+      },
+    },
+  },
+}) satisfies RouteContract;
+
 export const recallGroupMessageContract = defineAiRouteContract('recallGroupMessage', {
   method: 'POST',
   path: '/accounts/:accountId/groups/:groupId/messages/:messageId/recall',
@@ -1573,6 +1661,50 @@ export const sendDirectMessageImageContract = defineAiRouteContract('sendDirectM
   },
 }) satisfies RouteContract;
 
+export const sendDirectMessageFileContract = defineAiRouteContract('sendDirectMessageFile', {
+  method: 'POST',
+  path: '/accounts/:accountId/direct-messages/file',
+  schema: {
+    'x-mcp-enabled': false,
+    tags: ['messages'],
+    summary: 'Upload and send a file direct message to a Weibo user',
+    description:
+      'Accepts one file multipart part plus uid and optional fileName fields (up to 100 MiB) and sends it as a ' +
+      'private 1-on-1 direct message to a Weibo user UID through the archived account session. ' +
+      'Only works for accounts owned by the authenticated user.',
+    consumes: ['multipart/form-data'],
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId'],
+      properties: {
+        accountId: {
+          ...nonBlankIdentifierSchema,
+          description: 'The account to send from (owned by the API token user).',
+        },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean' },
+          uid: { type: 'string' },
+          mid: { type: 'string' },
+          fid: { type: 'string' },
+        },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+      413: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id' },
+    success: { ok: true, uid: '1234567890', mid: '5000123456789012', fid: '5000123456789013' },
+  },
+}) satisfies RouteContract;
+
 export const listDirectMessageContactsContract = defineAiRouteContract('listDirectMessageContacts', {
   method: 'GET',
   path: '/accounts/:accountId/direct-messages/contacts',
@@ -1782,6 +1914,720 @@ export const markDirectMessageReadContract = defineAiRouteContract('markDirectMe
   },
 }) satisfies RouteContract;
 
+export const recallDirectMessageContract = defineAiRouteContract('recallDirectMessage', {
+  method: 'POST',
+  path: '/accounts/:accountId/direct-messages/:messageId/recall',
+  schema: {
+    'x-mcp-destructive': true,
+    tags: ['messages'],
+    summary: 'Recall a direct message sent by the current account',
+    description:
+      'Recalls (withdraws) a previously sent 1-on-1 direct message through the archived account session. ' +
+      'Weibo only allows recalling messages within 3 minutes.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId', 'messageId'],
+      properties: {
+        accountId: { ...nonBlankIdentifierSchema, description: 'Account owning the direct message.' },
+        messageId: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 32,
+          pattern: '^[0-9]+$',
+          description: 'Numeric direct message ID to recall.',
+        },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        required: ['ok', 'mid'],
+        properties: { ok: { type: 'boolean' }, mid: { type: 'string' } },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id', messageId: '5000123456789012' },
+    success: { ok: true, mid: '5000123456789012' },
+  },
+}) satisfies RouteContract;
+
+export const sendDirectMessageVideoContract = defineAiRouteContract('sendDirectMessageVideo', {
+  method: 'POST',
+  path: '/accounts/:accountId/direct-messages/video',
+  schema: {
+    'x-mcp-enabled': false,
+    tags: ['messages'],
+    summary: 'Upload and send an MP4 video direct message to a Weibo user',
+    description:
+      'Accepts one MP4 video multipart part plus uid and optional width, height, and duration fields ' +
+      '(under 100 MiB and shorter than 5 minutes) and sends it as a 1-on-1 direct message.',
+    consumes: ['multipart/form-data'],
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId'],
+      properties: {
+        accountId: { ...nonBlankIdentifierSchema, description: 'The account to send from.' },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        required: ['ok', 'uid', 'mid', 'fid'],
+        properties: {
+          ok: { type: 'boolean' },
+          uid: { type: 'string' },
+          mid: { type: 'string' },
+          fid: { type: 'string' },
+        },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+      413: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id' },
+    success: { ok: true, uid: '1234567890', mid: '5000123456789012', fid: '5000123456789013' },
+  },
+}) satisfies RouteContract;
+
+const weiboUserSummarySchema = {
+  type: 'object',
+  additionalProperties: true,
+  required: ['uid', 'screenName', 'avatarUrl', 'verified', 'description'],
+  properties: {
+    uid: { type: 'string' },
+    screenName: { type: 'string' },
+    avatarUrl: { type: 'string' },
+    verified: { type: 'boolean' },
+    description: { type: 'string' },
+  },
+} as const;
+
+export const listBilateralFriendsContract = defineAiRouteContract('listBilateralFriends', {
+  method: 'GET',
+  path: '/accounts/:accountId/friends/bilateral',
+  schema: {
+    tags: ['users'],
+    summary: 'List bilateral friends for an account from Weibo',
+    description: 'Fetches mutual-follow friends from Weibo WebIM for starting direct messages.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId'],
+      properties: {
+        accountId: { ...nonBlankIdentifierSchema, description: 'Account identifier.' },
+      },
+    },
+    querystring: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        q: { type: 'string', maxLength: 200, description: 'Optional filter by nickname or UID.' },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        required: ['friends'],
+        properties: {
+          friends: { type: 'array', items: weiboUserSummarySchema },
+        },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id' },
+    success: {
+      friends: [{ uid: '1234567890', screenName: '张三', avatarUrl: '', verified: false, description: '' }],
+    },
+  },
+}) satisfies RouteContract;
+
+export const lookupWeiboUserContract = defineAiRouteContract('lookupWeiboUser', {
+  method: 'GET',
+  path: '/accounts/:accountId/weibo-users/lookup',
+  schema: {
+    tags: ['users'],
+    summary: 'Look up a Weibo user by UID or screen name',
+    description: 'Queries Weibo WebIM user profile by numeric UID or nickname.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId'],
+      properties: {
+        accountId: { ...nonBlankIdentifierSchema, description: 'Account identifier.' },
+      },
+    },
+    querystring: {
+      type: 'object',
+      additionalProperties: false,
+      minProperties: 1,
+      properties: {
+        uid: { type: 'string', minLength: 1, maxLength: 32, pattern: '^[0-9]+$' },
+        screenName: { type: 'string', minLength: 1, maxLength: 100, pattern: NO_CONTROL_CHARACTERS_PATTERN },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        required: ['user'],
+        properties: { user: weiboUserSummarySchema },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id', uid: '1234567890' },
+    success: {
+      user: { uid: '1234567890', screenName: '张三', avatarUrl: '', verified: false, description: '' },
+    },
+  },
+}) satisfies RouteContract;
+
+export const setConversationPinContract = defineAiRouteContract('setConversationPin', {
+  method: 'POST',
+  path: '/accounts/:accountId/conversations/pin',
+  schema: {
+    tags: ['messages'],
+    summary: 'Pin or unpin a group or direct message conversation on Weibo',
+    description: 'Calls Weibo add_top_contact / delete_top_contact for a DM UID or group ID.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId'],
+      properties: {
+        accountId: { ...nonBlankIdentifierSchema, description: 'Account identifier.' },
+      },
+    },
+    body: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['targetType', 'targetId', 'pinned'],
+      properties: {
+        targetType: { type: 'string', enum: ['dm', 'group'] },
+        targetId: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[0-9]+$' },
+        pinned: { type: 'boolean' },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        required: ['ok', 'targetType', 'targetId', 'pinned'],
+        properties: {
+          ok: { type: 'boolean' },
+          targetType: { type: 'string', enum: ['dm', 'group'] },
+          targetId: { type: 'string' },
+          pinned: { type: 'boolean' },
+        },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id' },
+    success: { ok: true, targetType: 'dm', targetId: '1234567890', pinned: true },
+  },
+}) satisfies RouteContract;
+
+export const getGroupNotificationSettingContract = defineAiRouteContract('getGroupNotificationSetting', {
+  method: 'GET',
+  path: '/accounts/:accountId/groups/:groupId/notification-setting',
+  schema: {
+    tags: ['accounts'],
+    summary: 'Get mute/notification setting for a Weibo group',
+    description: 'Queries Weibo WebIM group push setting and returns whether the group is muted.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId', 'groupId'],
+      properties: {
+        accountId: { ...nonBlankIdentifierSchema, description: 'Account identifier.' },
+        groupId: { ...nonBlankIdentifierSchema, description: 'Group identifier.' },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        required: ['ok', 'groupId', 'muted'],
+        properties: { ok: { type: 'boolean' }, groupId: { type: 'string' }, muted: { type: 'boolean' } },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id', groupId: 'group-id' },
+    success: { ok: true, groupId: 'group-id', muted: false },
+  },
+}) satisfies RouteContract;
+
+export const setGroupNotificationSettingContract = defineAiRouteContract('setGroupNotificationSetting', {
+  method: 'POST',
+  path: '/accounts/:accountId/groups/:groupId/notification-setting',
+  schema: {
+    tags: ['accounts'],
+    summary: 'Set mute/notification setting for a Weibo group',
+    description: 'Updates Weibo WebIM group message notification/mute setting.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId', 'groupId'],
+      properties: {
+        accountId: { ...nonBlankIdentifierSchema, description: 'Account identifier.' },
+        groupId: { ...nonBlankIdentifierSchema, description: 'Group identifier.' },
+      },
+    },
+    body: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['muted'],
+      properties: {
+        muted: { type: 'boolean' },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        required: ['ok', 'groupId', 'muted'],
+        properties: { ok: { type: 'boolean' }, groupId: { type: 'string' }, muted: { type: 'boolean' } },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id', groupId: 'group-id' },
+    success: { ok: true, groupId: 'group-id', muted: true },
+  },
+}) satisfies RouteContract;
+
+export const checkDirectMessageBlockContract = defineAiRouteContract('checkDirectMessageBlock', {
+  method: 'GET',
+  path: '/accounts/:accountId/direct-messages/block-status',
+  schema: {
+    tags: ['messages'],
+    summary: 'Check direct message block status for users and/or unfollowed public messages',
+    description: 'Queries Weibo direct message block state for up to 50 UIDs and optionally public unfollowed block state.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId'],
+      properties: {
+        accountId: { ...nonBlankIdentifierSchema, description: 'Account identifier.' },
+      },
+    },
+    querystring: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        uids: { type: 'string', minLength: 1, maxLength: 1600, pattern: '^[0-9]+(?:,[0-9]+){0,49}$' },
+        includePublic: { type: 'string', enum: ['0', '1'] },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        required: ['users', 'publicBlocked'],
+        properties: {
+          users: {
+            type: 'object',
+            additionalProperties: {
+              type: 'object',
+              additionalProperties: true,
+              required: ['blocked', 'blockedInteractive'],
+              properties: {
+                blocked: { type: 'boolean' },
+                blockedInteractive: { type: 'boolean' },
+              },
+            },
+          },
+          publicBlocked: { anyOf: [{ type: 'boolean' }, { type: 'null' }] },
+        },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id', uids: '1234567890', includePublic: '1' },
+    success: { users: { '1234567890': { blocked: false, blockedInteractive: false } }, publicBlocked: false },
+  },
+}) satisfies RouteContract;
+
+export const setDirectMessageBlockContract = defineAiRouteContract('setDirectMessageBlock', {
+  method: 'POST',
+  path: '/accounts/:accountId/direct-messages/block',
+  schema: {
+    'x-mcp-destructive': true,
+    tags: ['messages'],
+    summary: 'Block or unblock direct messages from specific users',
+    description: 'Calls Weibo block_batch / unblock_batch for 1 to 50 numeric UIDs.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId'],
+      properties: {
+        accountId: { ...nonBlankIdentifierSchema, description: 'Account identifier.' },
+      },
+    },
+    body: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['uids', 'blocked'],
+      properties: {
+        uids: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 50,
+          items: { type: 'string', minLength: 1, maxLength: 32, pattern: '^[0-9]+$' },
+        },
+        blocked: { type: 'boolean' },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        required: ['ok', 'blocked', 'uids'],
+        properties: { ok: { type: 'boolean' }, blocked: { type: 'boolean' }, uids: { type: 'array', items: { type: 'string' } } },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id' },
+    success: { ok: true, blocked: true, uids: ['1234567890'] },
+  },
+}) satisfies RouteContract;
+
+export const setPublicDirectMessageBlockContract = defineAiRouteContract('setPublicDirectMessageBlock', {
+  method: 'POST',
+  path: '/accounts/:accountId/direct-messages/public/block-all',
+  schema: {
+    'x-mcp-destructive': true,
+    tags: ['messages'],
+    summary: 'Block or unblock all unfollowed direct messages',
+    description: 'Toggles Weibo global blocking for unfollowed (public) direct messages.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId'],
+      properties: {
+        accountId: { ...nonBlankIdentifierSchema, description: 'Account identifier.' },
+      },
+    },
+    body: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['blocked'],
+      properties: {
+        blocked: { type: 'boolean' },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        required: ['ok', 'blocked'],
+        properties: { ok: { type: 'boolean' }, blocked: { type: 'boolean' } },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id' },
+    success: { ok: true, blocked: true },
+  },
+}) satisfies RouteContract;
+
+export const deleteDirectMessageContract = defineAiRouteContract('deleteDirectMessage', {
+  method: 'POST',
+  path: '/accounts/:accountId/direct-messages/:messageId/destroy',
+  schema: {
+    'x-mcp-destructive': true,
+    tags: ['messages'],
+    summary: 'Delete a direct message from Weibo and local cache',
+    description: 'Calls Weibo direct_messages/destroy.json and deletes the persisted direct message row.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId', 'messageId'],
+      properties: {
+        accountId: { ...nonBlankIdentifierSchema, description: 'Account identifier.' },
+        messageId: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 32,
+          pattern: '^[0-9]+$',
+          description: 'Numeric direct message ID.',
+        },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        required: ['ok', 'mid'],
+        properties: { ok: { type: 'boolean' }, mid: { type: 'string' } },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id', messageId: '5000123456789012' },
+    success: { ok: true, mid: '5000123456789012' },
+  },
+}) satisfies RouteContract;
+
+export const destroyAllPublicDirectMessagesContract = defineAiRouteContract('destroyAllPublicDirectMessages', {
+  method: 'POST',
+  path: '/accounts/:accountId/direct-messages/public/destroy-all',
+  schema: {
+    'x-mcp-destructive': true,
+    tags: ['messages'],
+    summary: 'Delete all unfollowed direct messages on Weibo and locally',
+    description: 'Calls Weibo direct_messages/public/destroy_all.json and clears local unfollowed threads.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId'],
+      properties: {
+        accountId: { ...nonBlankIdentifierSchema, description: 'Account identifier.' },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        required: ['ok'],
+        properties: { ok: { type: 'boolean' } },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id' },
+    success: { ok: true },
+  },
+}) satisfies RouteContract;
+
+export const fetchGroupMessagesLiveContract = defineAiRouteContract('fetchGroupMessagesLive', {
+  method: 'POST',
+  path: '/accounts/:accountId/groups/:groupId/messages/fetch-live',
+  schema: {
+    tags: ['messages'],
+    summary: 'Fetch specific group messages live from Weibo by message ID',
+    description: 'Calls Weibo groupchat/query_message.json or batch_query_messages.json for 1 to 50 message IDs.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId', 'groupId'],
+      properties: {
+        accountId: { ...nonBlankIdentifierSchema, description: 'Account identifier.' },
+        groupId: { ...nonBlankIdentifierSchema, description: 'Group identifier.' },
+      },
+    },
+    body: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['messageIds'],
+      properties: {
+        messageIds: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 50,
+          items: { type: 'string', minLength: 1, maxLength: 32, pattern: '^[0-9]+$' },
+        },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        required: ['messages'],
+        properties: { messages: { type: 'array', items: openObjectSchema } },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id', groupId: 'group-id' },
+    success: {
+      messages: [
+        {
+          messageId: '5000123456789012',
+          senderUid: '1234567890',
+          senderName: '张三',
+          content: '你好',
+          messageTime: 1700000000,
+          mediaType: 0,
+          raw: {},
+        },
+      ],
+    },
+  },
+}) satisfies RouteContract;
+
+export const fetchDirectMessagesLiveContract = defineAiRouteContract('fetchDirectMessagesLive', {
+  method: 'POST',
+  path: '/accounts/:accountId/direct-messages/fetch-live',
+  schema: {
+    tags: ['messages'],
+    summary: 'Fetch specific direct messages live from Weibo by message ID',
+    description: 'Calls Weibo direct_messages/show_batch.json for 1 to 50 direct message IDs.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId'],
+      properties: {
+        accountId: { ...nonBlankIdentifierSchema, description: 'Account identifier.' },
+      },
+    },
+    body: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['messageIds'],
+      properties: {
+        messageIds: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 50,
+          items: { type: 'string', minLength: 1, maxLength: 32, pattern: '^[0-9]+$' },
+        },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        required: ['messages'],
+        properties: { messages: { type: 'array', items: openObjectSchema } },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id' },
+    success: {
+      messages: [
+        {
+          messageId: '5000123456789012',
+          senderUid: '1234567890',
+          senderName: '张三',
+          content: '你好',
+          messageTime: 1700000000,
+          assets: [],
+        },
+      ],
+    },
+  },
+}) satisfies RouteContract;
+
+export const resolveShortUrlContract = defineAiRouteContract('resolveShortUrl', {
+  method: 'GET',
+  path: '/accounts/:accountId/short-url/info',
+  schema: {
+    tags: ['messages'],
+    summary: 'Resolve a t.cn short URL via Weibo',
+    description: 'Resolves a t.cn short link using Weibo short_url/info.json.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId'],
+      properties: {
+        accountId: { ...nonBlankIdentifierSchema, description: 'Account identifier.' },
+      },
+    },
+    querystring: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['url'],
+      properties: {
+        url: {
+          type: 'string',
+          minLength: 10,
+          maxLength: 120,
+          pattern: '^https?://t\\.cn/[A-Za-z0-9]{1,32}/?$',
+        },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        required: ['urlShort', 'urlLong', 'title', 'description', 'type', 'result'],
+        properties: {
+          urlShort: { type: 'string' },
+          urlLong: { type: 'string' },
+          title: { type: 'string' },
+          description: { type: 'string' },
+          type: { type: 'integer' },
+          result: { type: 'boolean' },
+        },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id', url: 'https://t.cn/A6Example' },
+    success: {
+      urlShort: 'https://t.cn/A6Example',
+      urlLong: 'https://weibo.com/detail/5000123456789012',
+      title: '微博详情',
+      description: '',
+      type: 0,
+      result: true,
+    },
+  },
+}) satisfies RouteContract;
+
+export const syncWeiboEmojisContract = defineAiRouteContract('syncWeiboEmojis', {
+  method: 'POST',
+  path: '/accounts/:accountId/emojis/sync',
+  schema: {
+    tags: ['messages'],
+    summary: 'Sync official Weibo emoji phrases and icons',
+    description: 'Fetches /webim/emotions.json using the account session and updates the local emoji manifest.',
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId'],
+      properties: {
+        accountId: { ...nonBlankIdentifierSchema, description: 'Account identifier.' },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        required: ['ok', 'total', 'added', 'updatedAt', 'emojis'],
+        properties: {
+          ok: { type: 'boolean' },
+          total: { type: 'integer' },
+          added: { type: 'integer' },
+          updatedAt: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+          emojis: { type: 'object', additionalProperties: { type: 'string' } },
+        },
+      },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id' },
+    success: { ok: true, total: 120, added: 5, updatedAt: 1700000000, emojis: {} },
+  },
+}) satisfies RouteContract;
+
 export const getPlatformStatsContract = defineAiRouteContract('getPlatformStats', {
   method: 'GET',
   path: '/analytics/stats',
@@ -1920,13 +2766,31 @@ export const v1Contracts = [
   sendGroupMessageContract,
   sendGroupImageContract,
   sendGroupVideoContract,
+  sendGroupFileContract,
   recallGroupMessageContract,
   sendGroupAttitudeContract,
   sendDirectMessageContract,
   sendDirectMessageImageContract,
+  sendDirectMessageFileContract,
+  sendDirectMessageVideoContract,
+  recallDirectMessageContract,
+  deleteDirectMessageContract,
+  destroyAllPublicDirectMessagesContract,
   listDirectMessageContactsContract,
   listDirectMessagesContract,
   markDirectMessageReadContract,
+  listBilateralFriendsContract,
+  lookupWeiboUserContract,
+  setConversationPinContract,
+  getGroupNotificationSettingContract,
+  setGroupNotificationSettingContract,
+  checkDirectMessageBlockContract,
+  setDirectMessageBlockContract,
+  setPublicDirectMessageBlockContract,
+  fetchGroupMessagesLiveContract,
+  fetchDirectMessagesLiveContract,
+  resolveShortUrlContract,
+  syncWeiboEmojisContract,
 ] as const;
 
 export const aiV1Contracts = [

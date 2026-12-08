@@ -18,7 +18,7 @@ export interface OutgoingDraft {
   quote?: Message['quote'];
   file?: Blob;
   fileName?: string;
-  kind?: 'image' | 'video';
+  kind?: 'image' | 'video' | 'file';
 }
 export function createOutbox(accountFor: (id: string) => Account | undefined) {
   const entries = reactive<Message[]>([]);
@@ -59,7 +59,9 @@ export function createOutbox(accountFor: (id: string) => Account | undefined) {
       isRecalled: false,
       assets: [],
       quote: draft.quote,
-      localPreview: url ? { url, kind: draft.kind!, name: draft.fileName ?? '' } : undefined,
+      localPreview: url
+        ? { url, kind: draft.kind!, name: draft.fileName ?? '', sizeBytes: draft.file?.size }
+        : undefined,
     });
     let running: boolean = false;
     async function attempt(): Promise<void> {

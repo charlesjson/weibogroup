@@ -1,13 +1,21 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch, onUnmounted, inject } from 'vue';
+import { computed, nextTick, ref, watch, inject } from 'vue';
 import { outboxKey, type createOutbox } from '../composables/useOutbox';
 import { useComposer } from '../composables/useComposer';
+import { useAttachments } from '../composables/useAttachments';
 import { useI18n, type Composer } from 'vue-i18n';
 import { MAX_MESSAGE_CONTENT_LENGTH, type Message } from '../types';
 import { listGroupMembers } from '../api/accounts';
-import { sendGroupMessage, sendGroupImage, sendGroupVideo, type VideoMetadata } from '../api/messages';
-import { weiboEmojiList } from '../utils/weibo-emoji';
+import {
+  sendGroupMessage,
+  sendGroupImage,
+  sendGroupVideo,
+  sendGroupFile,
+} from '../api/messages';
 import { localizedError } from '../utils/api';
+import { formatBytes } from '../utils/format';
+import { fileExtBadge } from '../utils/clipboard';
+import WeiboEmojiPicker from './WeiboEmojiPicker.vue';
 import {
   buildReplyContent,
   replyDraftLimit,
@@ -108,11 +116,8 @@ function closeMention(): void {
 watch([() => props.accountId, () => props.groupId], () => {
   recentMembers = null;
   closeMention();
-  clearPendingImage();
-  clearPendingVideo();
+  resetAttachments();
   closeEmojiPicker();
-  dragDepth = 0;
-  isDraggingFile.value = false;
 });
 
 watch(mentionQuery, (query, _, onCleanup) => {
@@ -280,46 +285,32 @@ watch(value, () => {
   void nextTick(resizeTextarea);
 });
 
-const isDraggingFile = ref<boolean>(false);
-let dragDepth: number = 0;
-
-function hasFileTransfer(event: DragEvent): boolean {
-  return Array.from(event.dataTransfer?.types ?? []).includes('Files');
-}
-
-function onDragEnter(event: DragEvent): void {
-  if (!enabled() || !hasFileTransfer(event)) return;
-  dragDepth += 1;
-  isDraggingFile.value = true;
-}
-
-function onDragOver(event: DragEvent): void {
-  if (!enabled() || !hasFileTransfer(event)) return;
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
-}
-
-function onDragLeave(event: DragEvent): void {
-  if (!hasFileTransfer(event)) return;
-  dragDepth = Math.max(0, dragDepth - 1);
-  if (dragDepth === 0) isDraggingFile.value = false;
-}
-
-function onDrop(event: DragEvent): void {
-  dragDepth = 0;
-  isDraggingFile.value = false;
-  if (!enabled()) return;
-  const file: File | undefined = event.dataTransfer?.files?.[0];
-  if (!file) return;
-  if (file.type.startsWith('image/')) {
-    closeMention();
-    attachImage(file);
-  } else if (file.type === 'video/mp4' || file.name.toLowerCase().endsWith('.mp4')) {
-    closeMention();
-    void attachVideo(file);
-  } else {
-    status.value = t('viewer.imageTypeInvalid');
-  }
-}
+const {
+  pendingImage,
+  pendingVideo,
+  pendingVideoMetadata,
+  pendingFile,
+  isDraggingFile,
+  clearPendingImage,
+  clearPendingVideo,
+  clearPendingFile,
+  resetAttachments,
+  onPickImage,
+  onPickVideo,
+  onPickFile,
+  onPaste,
+  onDragEnter,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+} = useAttachments({
+  canAttach: enabled,
+  onError: (msg) => {
+    status.value = msg;
+  },
+  onBeforeAttach: closeMention,
+  t,
+});
 
 function focus(): void {
   textareaRef.value?.focus();
@@ -327,57 +318,13 @@ function focus(): void {
 
 defineExpose({ focus, mentionSender });
 
-// ── image attach & send ──────────────────────────────────────────────────
-// Sending an image mirrors the Weibo webchat flow: the backend uploads the
-// image (getting a fid) and then sends it with media_type=1. This UI only
-// collects the local file, previews it, and calls sendGroupImage.
-const MAX_IMAGE_BYTES: number = 25 * 1024 * 1024;
-const pendingImage = ref<{ blob: Blob; fileName: string; previewUrl: string } | null>(null);
+// ── image/video/file send refs & state ───────────────────────────────────
 const sendingImage = ref<boolean>(false);
 const fileInputRef = ref<HTMLInputElement | null>(null);
-
-function onPickImage(event: Event): void {
-  const input = event.target as HTMLInputElement;
-  const file: File | undefined = input.files?.[0];
-  input.value = '';
-  if (file) attachImage(file);
-}
-
-function onPaste(event: ClipboardEvent): void {
-  const data: DataTransfer | null = event.clipboardData;
-  if (!data || !enabled()) return;
-  const file: File | null | undefined =
-    Array.from(data.files).find((file) => file.type.startsWith('image/')) ??
-    Array.from(data.items)
-      .find((item) => item.kind === 'file' && item.type.startsWith('image/'))
-      ?.getAsFile();
-  if (!file) return;
-  event.preventDefault();
-  closeMention();
-  attachImage(file);
-}
-
-function attachImage(file: File): void {
-  if (file.size > MAX_IMAGE_BYTES) {
-    status.value = t('viewer.imageTooLarge', { max: Math.floor(MAX_IMAGE_BYTES / 1024 / 1024) });
-    return;
-  }
-  if (!file.type.startsWith('image/')) {
-    status.value = t('viewer.imageTypeInvalid');
-    return;
-  }
-  clearPendingImage();
-  pendingImage.value = {
-    blob: file,
-    fileName: file.name || `clipboard.${file.type.slice('image/'.length).split('+')[0]}`,
-    previewUrl: URL.createObjectURL(file),
-  };
-}
-
-function clearPendingImage(): void {
-  if (pendingImage.value) URL.revokeObjectURL(pendingImage.value.previewUrl);
-  pendingImage.value = null;
-}
+const videoInputRef = ref<HTMLInputElement | null>(null);
+const sendingVideo = ref<boolean>(false);
+const attachmentFileInputRef = ref<HTMLInputElement | null>(null);
+const sendingFile = ref<boolean>(false);
 
 async function sendPendingImage(): Promise<void> {
   if (!enabled() || !pendingImage.value || sendingImage.value || !props.accountId || !props.groupId) return;
@@ -422,6 +369,7 @@ async function submit(): Promise<void> {
   if (!value.value.trim()) {
     if (pendingImage.value) await sendPendingImage();
     else if (pendingVideo.value) await sendPendingVideo();
+    else if (pendingFile.value) await sendPendingFile();
     return;
   }
   if (value.value.length > draftMaxLength.value) {
@@ -432,44 +380,23 @@ async function submit(): Promise<void> {
     groupId: string | null = props.groupId,
     target: Message | null = props.replyTo;
   const imageToSend: typeof pendingImage.value = pendingImage.value;
+  const videoToSend: typeof pendingVideo.value = pendingVideo.value;
+  const fileToSend: typeof pendingFile.value = pendingFile.value;
   const sent: boolean = await send(accountId!, groupId!, props.groupName, outgoingContent());
   if (!sent || props.accountId !== accountId || props.groupId !== groupId) return;
   if (props.replyTo === target && !value.value) emit('cancel-reply');
   emit('sent');
   if (imageToSend && pendingImage.value === imageToSend) {
     await sendPendingImage();
+  } else if (videoToSend && pendingVideo.value === videoToSend) {
+    await sendPendingVideo();
+  } else if (fileToSend && pendingFile.value === fileToSend) {
+    await sendPendingFile();
   }
 }
-
-onUnmounted(() => {
-  window.removeEventListener('keydown', onEmojiEscape, true);
-  clearPendingImage();
-  clearPendingVideo();
-});
 
 // ── Emoji picker ──────────────────────────────────────────────────────────
 const showEmojiPicker = ref<boolean>(false);
-const emojiPickerLoaded = ref<boolean>(false);
-const emojiList = computed<ReturnType<typeof weiboEmojiList>>(() =>
-  emojiPickerLoaded.value ? weiboEmojiList() : [],
-);
-
-function onEmojiEscape(event: KeyboardEvent): void {
-  if (event.key === 'Escape' && showEmojiPicker.value) {
-    event.preventDefault();
-    event.stopPropagation();
-    closeEmojiPicker();
-  }
-}
-
-watch(showEmojiPicker, (open) => {
-  if (open) {
-    emojiPickerLoaded.value = true;
-    window.addEventListener('keydown', onEmojiEscape, true);
-  } else {
-    window.removeEventListener('keydown', onEmojiEscape, true);
-  }
-});
 
 function toggleEmojiPicker(): void {
   showEmojiPicker.value = !showEmojiPicker.value;
@@ -488,67 +415,6 @@ function closeEmojiPicker(): void {
 }
 
 // ── Video upload ──────────────────────────────────────────────────────────
-const videoInputRef = ref<HTMLInputElement | null>(null);
-const pendingVideo = ref<File | null>(null);
-const pendingVideoMetadata = ref<VideoMetadata | null>(null);
-const sendingVideo = ref<boolean>(false);
-
-function readVideoMetadata(file: File): Promise<VideoMetadata> {
-  return new Promise((resolve, reject): void => {
-    const video: HTMLVideoElement = document.createElement('video');
-    const url: string = URL.createObjectURL(file);
-    video.preload = 'metadata';
-    video.onloadedmetadata = (): void => {
-      const metadata: VideoMetadata = {
-        width: video.videoWidth,
-        height: video.videoHeight,
-        duration: video.duration,
-      };
-      URL.revokeObjectURL(url);
-      resolve(metadata);
-    };
-    video.onerror = (): void => {
-      URL.revokeObjectURL(url);
-      reject(new Error('Could not read MP4 metadata'));
-    };
-    video.src = url;
-  });
-}
-
-async function attachVideo(file: File): Promise<void> {
-  if (file.type !== 'video/mp4' || !file.name.toLowerCase().endsWith('.mp4')) {
-    status.value = t('viewer.invalidVideoFile');
-    return;
-  }
-  if (file.size >= 100 * 1024 * 1024) {
-    status.value = t('viewer.videoTooLarge');
-    return;
-  }
-  try {
-    const metadata: VideoMetadata = await readVideoMetadata(file);
-    if (!Number.isFinite(metadata.duration) || metadata.duration >= 300) {
-      status.value = t('viewer.videoTooLong');
-      return;
-    }
-    pendingVideo.value = file;
-    pendingVideoMetadata.value = metadata;
-  } catch {
-    status.value = t('viewer.invalidVideoFile');
-  }
-}
-
-async function onPickVideo(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement;
-  const file: File | undefined = input.files?.[0];
-  if (!file) return;
-  input.value = '';
-  await attachVideo(file);
-}
-
-function clearPendingVideo(): void {
-  pendingVideo.value = null;
-  pendingVideoMetadata.value = null;
-}
 
 async function sendPendingVideo(): Promise<void> {
   if (
@@ -587,6 +453,40 @@ async function sendPendingVideo(): Promise<void> {
       status.value = t('viewer.videoSendFailed', { error: localizedError(error) });
   } finally {
     sendingVideo.value = false;
+  }
+}
+
+// ── Generic file upload ───────────────────────────────────────────────────
+
+async function sendPendingFile(): Promise<void> {
+  if (!enabled() || !pendingFile.value || sendingFile.value || !props.accountId || !props.groupId) return;
+  sendingFile.value = true;
+  status.value = t('viewer.sendingFile');
+  const file: File = pendingFile.value;
+  const accountId: string = props.accountId;
+  const groupId: string = props.groupId;
+  try {
+    await outbox.send(
+      {
+        accountId,
+        groupId,
+        groupName: props.groupName,
+        content: '',
+        file,
+        fileName: file.name || 'file',
+        kind: 'file',
+      },
+      (requestKey) => sendGroupFile(accountId, groupId, file, requestKey),
+    );
+    if (props.accountId !== accountId || props.groupId !== groupId) return;
+    if (pendingFile.value === file) clearPendingFile();
+    emit('sent');
+    status.value = t('viewer.fileSent');
+  } catch (error: unknown) {
+    if (props.accountId === accountId && props.groupId === groupId)
+      status.value = t('viewer.fileSendFailed', { error: localizedError(error) });
+  } finally {
+    sendingFile.value = false;
   }
 }
 </script>
@@ -687,6 +587,21 @@ async function sendPendingVideo(): Promise<void> {
           </button>
         </div>
       </div>
+      <div v-if="pendingFile" class="composer-image-preview composer-file-preview">
+        <span class="composer-file-badge">{{ fileExtBadge(pendingFile.name || 'file') }}</span>
+        <div class="composer-file-meta">
+          <span class="composer-file-name">{{ pendingFile.name || 'file' }}</span>
+          <small class="composer-file-size">{{ formatBytes(pendingFile.size) }}</small>
+        </div>
+        <div class="composer-image-actions">
+          <button type="button" class="image-send" :disabled="sendingFile" @click="sendPendingFile">
+            {{ sendingFile ? $t('viewer.sendingFile') : $t('viewer.sendFile') }}
+          </button>
+          <button type="button" class="image-cancel" :disabled="sendingFile" @click="clearPendingFile">
+            ✕
+          </button>
+        </div>
+      </div>
     </div>
     <div class="composer-actions">
       <div class="composer-meta">
@@ -715,6 +630,12 @@ async function sendPendingVideo(): Promise<void> {
           accept="video/mp4,.mp4"
           class="composer-file-input"
           @change="onPickVideo"
+        />
+        <input
+          ref="attachmentFileInputRef"
+          type="file"
+          class="composer-file-input"
+          @change="onPickFile"
         />
         <button
           type="button"
@@ -777,39 +698,55 @@ async function sendPendingVideo(): Promise<void> {
           </svg>
         </button>
         <button
+          type="button"
+          class="image-pick file-pick"
+          :disabled="!enabled() || sending"
+          :title="$t('viewer.attachFile')"
+          :aria-label="$t('viewer.attachFile')"
+          @click="attachmentFileInputRef?.click()"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="18"
+            height="18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path
+              d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
+            />
+          </svg>
+        </button>
+        <button
           class="send-button"
           type="submit"
           :disabled="
             !enabled() ||
             sending ||
-            (!value.trim() && (!pendingImage || sendingImage) && (!pendingVideo || sendingVideo))
+            (!value.trim() &&
+              (!pendingImage || sendingImage) &&
+              (!pendingVideo || sendingVideo) &&
+              (!pendingFile || sendingFile))
           "
         >
           {{ $t('viewer.send') }}
         </button>
       </div>
     </div>
-    <div v-if="showEmojiPicker" class="emoji-picker-overlay" @click.self="closeEmojiPicker">
-      <div class="emoji-picker">
-        <button
-          v-for="item in emojiList"
-          :key="item.code"
-          type="button"
-          class="emoji-item"
-          :title="`[${item.code}]`"
-          @click="insertEmoji(item.code)"
-        >
-          <img
-            v-if="item.img"
-            class="emoji-item-img"
-            :src="item.img"
-            :alt="`[${item.code}]`"
-            loading="lazy"
-          />
-          <template v-else>{{ item.emoji }}</template>
-        </button>
-      </div>
-    </div>
+    <WeiboEmojiPicker
+      :open="showEmojiPicker"
+      :account-id="accountId"
+      @select="insertEmoji"
+      @close="closeEmojiPicker"
+      @sync-status="
+        (msg) => {
+          status = msg;
+        }
+      "
+    />
   </form>
 </template>
 
@@ -1064,59 +1001,47 @@ textarea:disabled {
   cursor: not-allowed;
 }
 
-.emoji-picker-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 100;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  padding-bottom: 80px;
-  background: rgb(0 0 0 / 20%);
-}
-
-.emoji-picker {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(36px, 1fr));
-  gap: 2px;
-  width: min(420px, 90vw);
-  max-height: 280px;
-  overflow-y: auto;
-  padding: 10px;
-  border: 1px solid var(--color-line);
-  border-radius: 12px;
-  background: var(--color-panel);
-  box-shadow: 0 -4px 24px rgb(0 0 0 / 12%);
-}
-
-.emoji-item {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  font-size: 18px;
-  cursor: pointer;
-  transition: background 100ms ease;
-}
-
-.emoji-item-img {
-  width: 28px;
-  height: 28px;
-  object-fit: contain;
-}
-
-.emoji-item:hover {
-  background: var(--color-accent-soft);
-}
-
 .video-placeholder {
   font-size: 12px;
   color: var(--color-muted);
   padding: 10px 14px;
+}
+
+.composer-file-preview {
+  justify-content: space-between;
+}
+
+.composer-file-badge {
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  color: var(--color-accent);
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.composer-file-meta {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 2px;
+}
+
+.composer-file-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--color-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-file-size {
+  font-size: 11px;
+  color: var(--color-muted);
 }
 
 .composer-image-preview {

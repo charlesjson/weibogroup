@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import ActionIcon from '../components/ActionIcon.vue';
 import { fallbackAvatar, formatTime } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
 import type { ConversationTab, DirectMessageContact, Group } from '../types';
@@ -14,6 +15,12 @@ const props = withDefaults(
     activeDmUid?: string | null;
     accountId?: string | null;
     conversationTab?: ConversationTab;
+    pinnedGroupIds?: ReadonlySet<string>;
+    mutedGroupIds?: ReadonlySet<string>;
+    pinnedDmUids?: ReadonlySet<string>;
+    blockedDmUids?: ReadonlySet<string>;
+    publicDmBlocked?: boolean | null;
+    publicDmBusy?: boolean;
   }>(),
   {
     dmContacts: () => [],
@@ -22,6 +29,12 @@ const props = withDefaults(
     activeDmUid: null,
     accountId: null,
     conversationTab: 'all',
+    pinnedGroupIds: () => new Set<string>(),
+    mutedGroupIds: () => new Set<string>(),
+    pinnedDmUids: () => new Set<string>(),
+    blockedDmUids: () => new Set<string>(),
+    publicDmBlocked: null,
+    publicDmBusy: false,
   },
 );
 
@@ -30,9 +43,12 @@ const emit = defineEmits<{
   (e: 'reorder', groupIds: string[]): void;
   (e: 'context-menu', event: MouseEvent, group: Group): void;
   (e: 'select-dm', contact: DirectMessageContact): void;
+  (e: 'dm-context-menu', event: MouseEvent, contact: DirectMessageContact): void;
   (e: 'refresh-dms'): void;
   (e: 'new-dm'): void;
   (e: 'mark-read', group: Group): void;
+  (e: 'toggle-public-block'): void;
+  (e: 'destroy-all-public-dms'): void;
   (e: 'update:conversationTab', tab: ConversationTab): void;
 }>();
 
@@ -68,19 +84,36 @@ const unfollowedUnreadCount = computed<number>(() =>
   props.dmContacts.reduce((acc, dm) => acc + (dm.isUnfollowed ? dm.unreadCount : 0), 0),
 );
 
+function isGroupPinned(groupId: string): boolean {
+  return props.pinnedGroupIds.has(groupId);
+}
+
+function isGroupMuted(groupId: string): boolean {
+  return props.mutedGroupIds.has(groupId);
+}
+
+function isDmPinned(dm: DirectMessageContact): boolean {
+  return Boolean(dm.pinned || props.pinnedDmUids.has(dm.uid));
+}
+
+function isDmBlocked(dm: DirectMessageContact): boolean {
+  return Boolean(dm.blocked || props.blockedDmUids.has(dm.uid));
+}
+
 const filteredGroups = computed<Group[]>(() => {
   const q: string = filterText.value.trim().toLowerCase();
-  return props.groups.filter((g) => {
+  const matched = props.groups.filter((g) => {
     if (props.conversationTab === 'unread' && !(g.unreadCount && g.unreadCount > 0)) return false;
     if (props.conversationTab === 'dms') return false;
     if (!q) return true;
     return g.name.toLowerCase().includes(q) || g.groupId.toLowerCase().includes(q);
   });
+  return [...matched].sort((a, b) => Number(isGroupPinned(b.groupId)) - Number(isGroupPinned(a.groupId)));
 });
 
 const filteredDms = computed<DirectMessageContact[]>(() => {
   const q: string = filterText.value.trim().toLowerCase();
-  return props.dmContacts.filter((dm) => {
+  const matched = props.dmContacts.filter((dm) => {
     if (props.conversationTab === 'unread' && !(dm.unreadCount > 0)) return false;
     if (props.conversationTab === 'groups') return false;
     if (dmFilter.value === 'followed' && dm.isUnfollowed) return false;
@@ -92,6 +125,7 @@ const filteredDms = computed<DirectMessageContact[]>(() => {
       dm.lastMessage.toLowerCase().includes(q)
     );
   });
+  return [...matched].sort((a, b) => Number(isDmPinned(b)) - Number(isDmPinned(a)));
 });
 
 const showGroupsSection = computed<boolean>(() => props.conversationTab !== 'dms');
@@ -255,7 +289,23 @@ function onDragEnd(): void {
             </span>
             <span class="conv-body">
               <span class="group-title">
-                <strong>{{ group.name }}</strong>
+                <span class="conv-name-wrap">
+                  <strong>{{ group.name }}</strong>
+                  <span
+                    v-if="isGroupPinned(group.groupId)"
+                    class="conv-flag pinned-badge"
+                    :title="$t('viewer.pinnedBadge')"
+                    :aria-label="$t('viewer.pinnedBadge')"
+                    >📌</span
+                  >
+                  <span
+                    v-if="isGroupMuted(group.groupId)"
+                    class="conv-flag muted-badge"
+                    :title="$t('viewer.groupMutedBadge')"
+                    :aria-label="$t('viewer.groupMutedBadge')"
+                    >🔕</span
+                  >
+                </span>
                 <span
                   v-if="group.unreadCount"
                   class="unread-count"
@@ -281,20 +331,7 @@ function onDragEnd(): void {
             :aria-label="$t('viewer.markGroupReadTarget', { name: group.name })"
             @click.stop="emit('mark-read', group)"
           >
-            <svg
-              width="13"
-              height="13"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2.2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M18 6 7 17l-5-5" />
-              <path d="m22 10-7.5 7.5L13 16" />
-            </svg>
+            <ActionIcon name="mark-read" />
           </button>
         </div>
       </template>
@@ -305,7 +342,7 @@ function onDragEnd(): void {
           <span v-if="dmLoading" class="section-meta">{{ $t('common.loading') }}</span>
         </div>
         <div
-          v-if="dmContacts.length"
+          v-if="dmContacts.length || dmFilter !== 'all'"
           class="dm-subfilters"
           role="group"
           :aria-label="$t('viewer.directMessages')"
@@ -336,11 +373,36 @@ function onDragEnd(): void {
             <span v-if="unfollowedUnreadCount > 0" class="dm-subfilter-dot">{{ unfollowedUnreadCount }}</span>
           </button>
         </div>
+        <div v-if="dmFilter === 'unfollowed' && accountId" class="dm-unfollowed-actions">
+          <button
+            type="button"
+            class="dm-bulk-btn dm-bulk-block"
+            :class="{ active: publicDmBlocked }"
+            :disabled="publicDmBusy"
+            @click="emit('toggle-public-block')"
+          >
+            {{ publicDmBlocked ? $t('viewer.dmPublicUnblockAll') : $t('viewer.dmPublicBlockAll') }}
+          </button>
+          <button
+            type="button"
+            class="dm-bulk-btn dm-bulk-destroy danger"
+            :disabled="publicDmBusy"
+            @click="emit('destroy-all-public-dms')"
+          >
+            {{ $t('viewer.dmPublicDestroyAll') }}
+          </button>
+        </div>
         <div v-if="dmError" class="empty-state compact-empty">{{ dmError }}</div>
         <div v-else-if="!dmLoading && !filteredDms.length" class="empty-state compact-empty">
           {{ $t('viewer.noDirectMessages') }}
         </div>
-        <div v-for="dm in filteredDms" :key="dm.uid" class="dm-row">
+        <div
+          v-for="dm in filteredDms"
+          :key="dm.uid"
+          class="dm-row"
+          :class="{ 'is-pinned': isDmPinned(dm) }"
+          @contextmenu.prevent="emit('dm-context-menu', $event, dm)"
+        >
           <button
             type="button"
             class="group-button dm-button"
@@ -359,6 +421,16 @@ function onDragEnd(): void {
               <span class="group-title">
                 <span class="dm-name-wrap">
                   <strong>{{ dm.screenName }}</strong>
+                  <span
+                    v-if="isDmPinned(dm)"
+                    class="conv-flag pinned-badge"
+                    :title="$t('viewer.pinnedBadge')"
+                    :aria-label="$t('viewer.pinnedBadge')"
+                    >📌</span
+                  >
+                  <span v-if="isDmBlocked(dm)" class="dm-blocked-badge">{{
+                    $t('viewer.dmBlockedBadge')
+                  }}</span>
                   <span v-if="dm.isUnfollowed" class="dm-unfollowed-badge">{{
                     $t('viewer.dmUnfollowedTag')
                   }}</span>
@@ -780,12 +852,77 @@ function onDragEnd(): void {
   font-weight: 600;
 }
 
+.conv-name-wrap,
 .dm-name-wrap {
   display: flex;
   align-items: center;
   gap: 5px;
   min-width: 0;
   flex: 1 1 auto;
+}
+
+.conv-flag {
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.dm-unfollowed-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 2px 10px 8px;
+}
+
+.dm-bulk-btn {
+  flex: 1 1 auto;
+  padding: 4px 8px;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dm-bulk-btn:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.dm-bulk-btn.active {
+  background: var(--color-accent-soft);
+  border-color: color-mix(in srgb, var(--color-accent) 45%, var(--color-line));
+  color: var(--color-accent);
+}
+
+.dm-bulk-btn.danger {
+  border-color: color-mix(in srgb, var(--color-danger) 40%, var(--color-line));
+  color: var(--color-danger);
+}
+
+.dm-bulk-btn.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-danger) 10%, transparent);
+  border-color: var(--color-danger);
+}
+
+.dm-bulk-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.dm-blocked-badge {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border: 1px solid color-mix(in srgb, var(--color-danger) 45%, var(--color-line));
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-danger) 12%, transparent);
+  color: var(--color-danger);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
 }
 
 .dm-unfollowed-badge {

@@ -69,6 +69,16 @@ export class InvalidVideoMetadataError extends Error {
   }
 }
 
+export class EmptyFileError extends Error {
+  readonly statusCode = 400 satisfies number;
+  readonly code = 'EMPTY_FILE' satisfies string;
+
+  constructor(message = 'File must not be empty') {
+    super(message);
+    this.name = 'EmptyFileError';
+  }
+}
+
 export interface WeiboTransport {
   request(requestUrl: URL, init: WebImHttpRequest): Promise<WebImHttpResponse>;
 }
@@ -406,6 +416,8 @@ export async function recallGroupMessage(
 
 const IMAGE_ATTACHMENT_TYPE = 'dm_attachment_pic' satisfies string;
 const VIDEO_ATTACHMENT_TYPE = 'dm_attachment_video' satisfies string;
+const FILE_ATTACHMENT_TYPE = 'dm_attachment_default' satisfies string;
+const DEFAULT_FILE_CHUNK_KB = 256 satisfies number;
 
 function describeUploadFailure(response: Record<string, unknown>): string {
   const keys: string = Object.keys(response).sort().join(',') || '(none)';
@@ -758,6 +770,167 @@ export async function sendGroupVideoMessage(
     ['id', groupId],
     ['return_detail', '1'],
     ['media_type', '10'],
+    ['source', WEIBO_SOURCE],
+  ]);
+  const responseBody: unknown = await fetchWeiboJson(
+    context,
+    accountId,
+    url,
+    {
+      method: 'POST',
+      body,
+      contentType: 'application/x-www-form-urlencoded',
+      headers: WEBCHAT_REQUEST_HEADERS,
+    },
+    transport,
+  );
+  const result: Record<string, unknown> = isRecord(responseBody) ? responseBody : {};
+  if (result?.error) throw new Error(String(result.error));
+  const newestMessageId: string | undefined = result?.mid == null ? undefined : String(result.mid);
+  syncSentMessageInBackground(context, accountId, groupId, newestMessageId, onSynced);
+  return {
+    type: 'group-updated',
+    accountId,
+    groupId,
+    newestMessageId,
+    source: 'viewer-send',
+  };
+}
+
+export async function uploadGroupFile(
+  context: WeiboClientContext,
+  accountId: string,
+  groupId: string,
+  file: Readable,
+  fileName: string,
+  transport: WeiboTransport = DEFAULT_WEIBO_TRANSPORT,
+): Promise<{ bytes: number; send: () => Promise<string>; cleanup: () => Promise<void> }> {
+  const tempDir: string = await mkdtemp(join(tmpdir(), 'weibogroup-file-'));
+  const safeFileName: string = basename(fileName) || 'file';
+  const tempPath: string = join(tempDir, safeFileName);
+  const hash: ReturnType<typeof createHash> = createHash('md5');
+  file.on('data', (chunk: Buffer): void => {
+    hash.update(chunk);
+  });
+  try {
+    await pipeline(file, createWriteStream(tempPath, { flags: 'wx' }));
+  } catch (error: unknown) {
+    await rm(tempDir, { recursive: true, force: true });
+    throw error;
+  }
+  const fileStats: Stats = await stat(tempPath);
+  const bytes: number = fileStats.size;
+  if (bytes === 0) {
+    await rm(tempDir, { recursive: true, force: true });
+    throw new EmptyFileError('File must not be empty');
+  }
+  const md5: string = hash.digest('hex');
+  const extprops: string = JSON.stringify({ uploadType: 3, recipientId: groupId });
+  const send = async (): Promise<string> => {
+    const initBody: string = encodeWebForm([
+      ['extprops', extprops],
+      ['length', String(bytes)],
+      ['name', safeFileName],
+      ['type', FILE_ATTACHMENT_TYPE],
+      ['md5', md5],
+      ['check', md5],
+      ['source', WEIBO_SOURCE],
+    ]);
+    const initResponse: unknown = await fetchWeiboJson(
+      context,
+      accountId,
+      uploadInitUrl(),
+      {
+        method: 'POST',
+        body: initBody,
+        contentType: 'application/x-www-form-urlencoded',
+        headers: WEBCHAT_REQUEST_HEADERS,
+      },
+      transport,
+    );
+    const initResult: Record<string, unknown> = isRecord(initResponse) ? initResponse : {};
+    const fileToken: string = typeof initResult.fileToken === 'string' ? initResult.fileToken : '';
+    if (!fileToken) throw new Error('Weibo upload preflight did not return a file token');
+
+    const chunkKb: number = positiveInteger(initResult.length) ?? DEFAULT_FILE_CHUNK_KB;
+    const chunkBytes: number = chunkKb * 1024;
+    const chunks: number = Math.max(1, Math.ceil(bytes / chunkBytes));
+    let fid: string | undefined;
+    let lastUploadResult: Record<string, unknown> = {};
+    const handle: Awaited<ReturnType<typeof open>> = await open(tempPath, 'r');
+    try {
+      for (let chunk: number = 0; chunk < chunks; chunk += 1) {
+        const start: number = chunk * chunkBytes;
+        const length: number = Math.min(chunkBytes, bytes - start);
+        const piece: Buffer = Buffer.allocUnsafe(length);
+        await handle.read(piece, 0, length, start);
+        const form: FormData = new FormData();
+        form.append('name', safeFileName);
+        form.append('chunk', String(chunk));
+        form.append('chunks', String(chunks));
+        form.append('source', WEIBO_SOURCE);
+        form.append('filelength', '');
+        form.append('filecheck', '');
+        form.append('filetoken', fileToken);
+        form.append('startloc', String(start));
+        form.append('selectId', groupId);
+        form.append('percent', '');
+        form.append('file', new Blob([new Uint8Array(piece)]), safeFileName);
+
+        const uploadResponse: unknown = await fetchWeiboJson(
+          context,
+          accountId,
+          uploadFileUrl(),
+          {
+            method: 'POST',
+            body: form,
+            headers: WEBCHAT_REQUEST_HEADERS,
+            timeoutMs: UPLOAD_WEIBO_FETCH_TIMEOUT_MS,
+          },
+          transport,
+        );
+        const uploadResult: Record<string, unknown> = isRecord(uploadResponse) ? uploadResponse : {};
+        lastUploadResult = uploadResult;
+        if (uploadResult.error != null || uploadResult.error_code != null) {
+          throw new Error(`Weibo file upload failed (${describeUploadFailure(uploadResult)})`);
+        }
+        const responseFid: string | undefined =
+          typeof uploadResult.fid === 'string'
+            ? uploadResult.fid
+            : uploadResult.fid == null
+              ? undefined
+              : String(uploadResult.fid);
+        fid = responseFid ?? fid;
+      }
+    } finally {
+      await handle.close();
+    }
+    if (!fid)
+      throw new Error(`Weibo upload did not return a fid (${describeUploadFailure(lastUploadResult)})`);
+    return fid;
+  };
+  const cleanup = (): Promise<void> => rm(tempDir, { recursive: true, force: true });
+  return { bytes, send, cleanup };
+}
+
+export async function sendGroupFileMessage(
+  context: WeiboClientContext,
+  accountId: string,
+  groupId: string,
+  fid: string,
+  fileName: string,
+  transport: WeiboTransport = DEFAULT_WEIBO_TRANSPORT,
+  onSynced?: SendSyncCallback,
+): Promise<GroupUpdateEvent> {
+  const clientId: string = await fetchWebchatClientId(context, accountId, transport);
+  const url: URL = sendMessageUrl();
+  const body: string = encodeWebForm([
+    ['annotations', JSON.stringify({ webchat: 1, clientid: clientId })],
+    ['content', fileName],
+    ['fids', fid],
+    ['id', groupId],
+    ['return_detail', '1'],
+    ['media_type', '5'],
     ['source', WEIBO_SOURCE],
   ]);
   const responseBody: unknown = await fetchWeiboJson(

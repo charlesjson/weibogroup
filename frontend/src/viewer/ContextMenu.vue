@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
-interface ContextMenuItem {
+export interface ContextMenuItem {
   id: string;
   label: string;
   disabled?: boolean;

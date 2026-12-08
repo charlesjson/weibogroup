@@ -1,5 +1,5 @@
 import { expect, test } from 'playwright/test';
-import { assertMountedWithoutErrors, installMockApi, user } from './support/mock-api';
+import { assertMountedWithoutErrors, installMockApi, messages, user } from './support/mock-api';
 import type { Request as PlaywrightRequest } from 'playwright';
 
 const messagesPath = '/api/ui/accounts/acc-1/groups/group-1/messages' satisfies string;
@@ -303,4 +303,329 @@ test('supports hover FAB reaction, 1v1 DM bubbles + composer, theme toggle, and 
   await cmdkDialog.getByRole('button', { name: /闲聊群/ }).click();
   await expect(cmdkDialog).toBeHidden();
   await expect(page.getByRole('heading', { name: '闲聊群' })).toBeVisible();
+});
+
+test('picks, drops, and pastes non-image files in group composer without leaking filename text', async ({
+  page,
+}) => {
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
+  await assertMountedWithoutErrors(page, '/');
+  const composer: ReturnType<typeof page.locator> = page.locator('.composer textarea');
+  const filePath = `${messagesPath}/file` satisfies string;
+
+  // 1. Pick a file via the generic file input and send it.
+  await composer.fill('原有草稿');
+  await page.locator('.composer input[type="file"]:not([accept])').setInputFiles({
+    name: '会议纪要.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.4 test'),
+  });
+  const filePreview = page.locator('.composer-file-preview');
+  await expect(filePreview).toBeVisible();
+  await expect(filePreview).toContainText('PDF');
+  await expect(filePreview).toContainText('会议纪要.pdf');
+  await expect(composer).toHaveValue('原有草稿');
+
+  await filePreview.getByRole('button', { name: '发送文件' }).click();
+  await expect.poll(() => api.requestsFor('POST', filePath).length).toBe(1);
+  const firstBody = api.requestsFor('POST', filePath)[0]!.postDataBuffer()?.toString('utf8') ?? '';
+  expect(firstBody).toContain('name="fileName"');
+  expect(firstBody).toContain('会议纪要.pdf');
+  expect(firstBody).toContain('%PDF-1.4 test');
+  await expect(filePreview).toHaveCount(0);
+  await expect(composer).toHaveValue('原有草稿');
+
+  // 2. Paste a copied file that also carries text/plain filename in clipboardData.
+  await composer.evaluate((el: HTMLTextAreaElement) => {
+    const dt = new DataTransfer();
+    dt.items.add('copied-notes.txt', 'text/plain');
+    dt.items.add(new File(['hello copied file'], 'copied-notes.txt', { type: 'text/plain' }));
+    const ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
+    el.dispatchEvent(ev);
+  });
+  await expect(filePreview).toBeVisible();
+  await expect(filePreview).toContainText('TXT');
+  await expect(filePreview).toContainText('copied-notes.txt');
+  await expect(composer).toHaveValue('原有草稿');
+
+  // Pressing Enter sends text first, then the pasted file.
+  await composer.press('Enter');
+  await expect.poll(() => api.requestsFor('POST', messagesPath).length).toBe(1);
+  await expect.poll(() => api.requestsFor('POST', filePath).length).toBe(2);
+  await expect(filePreview).toHaveCount(0);
+  await expect(composer).toHaveValue('');
+
+  // 3. Pasting an empty (0-byte) file reports an error and does not attach or send.
+  await composer.evaluate((el: HTMLTextAreaElement) => {
+    const dt = new DataTransfer();
+    dt.items.add(new File([], 'empty.bin', { type: 'application/octet-stream' }));
+    const ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
+    el.dispatchEvent(ev);
+  });
+  await expect(filePreview).toHaveCount(0);
+  await expect(page.locator('.composer-status')).toContainText('不能发送空文件或文件夹');
+
+  // 4. Drag-and-drop a generic file attaches preview.
+  await page.locator('.composer').evaluate((el: HTMLElement) => {
+    const dt = new DataTransfer();
+    dt.items.add(new File(['zipdata'], 'archive.zip', { type: 'application/zip' }));
+    const ev = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt });
+    el.dispatchEvent(ev);
+  });
+  await expect(filePreview).toBeVisible();
+  await expect(filePreview).toContainText('ZIP');
+  await expect(filePreview).toContainText('archive.zip');
+  await filePreview.locator('.image-cancel').click();
+  await expect(filePreview).toHaveCount(0);
+});
+
+test('pastes and picks files in direct message composer', async ({ page }) => {
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
+  await assertMountedWithoutErrors(page, '/');
+  await page.getByRole('tab', { name: '私信' }).click();
+  await page.locator('.dm-button').filter({ hasText: '张三' }).click();
+
+  const dmTextarea = page.locator('.dm-composer textarea');
+  const dmFilePreview = page.locator('.dm-file-preview');
+  const dmFilePath = '/api/ui/accounts/acc-1/direct-messages/file' satisfies string;
+
+  await dmTextarea.fill('私信草稿');
+  await dmTextarea.evaluate((el: HTMLTextAreaElement) => {
+    const dt = new DataTransfer();
+    dt.items.add('dm-doc.docx', 'text/plain');
+    dt.items.add(new File(['dm-file-content'], 'dm-doc.docx', { type: 'application/octet-stream' }));
+    const ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
+    el.dispatchEvent(ev);
+  });
+  await expect(dmFilePreview).toBeVisible();
+  await expect(dmFilePreview).toContainText('DOCX');
+  await expect(dmFilePreview).toContainText('dm-doc.docx');
+  await expect(dmTextarea).toHaveValue('私信草稿');
+
+  await page.locator('.dm-send-btn').click();
+  const dmTextPath = '/api/ui/accounts/acc-1/direct-messages' satisfies string;
+  await expect.poll(() => api.requestsFor('POST', dmTextPath).length).toBe(1);
+  await expect.poll(() => api.requestsFor('POST', dmFilePath).length).toBe(1);
+  const dmBody = api.requestsFor('POST', dmFilePath)[0]!.postDataBuffer()?.toString('utf8') ?? '';
+  expect(dmBody).toContain('name="uid"');
+  expect(dmBody).toContain('80001');
+  expect(dmBody).toContain('name="fileName"');
+  expect(dmBody).toContain('dm-doc.docx');
+  expect(dmBody).toContain('dm-file-content');
+  await expect(dmFilePreview).toHaveCount(0);
+});
+
+test('supports DM recall, live refetch, message deletion, and MP4 video sending', async ({ page }) => {
+  await page.addInitScript(() => {
+    const origCreateElement = document.createElement.bind(document);
+    document.createElement = ((tagName: string, options?: ElementCreationOptions) => {
+      const el = origCreateElement(tagName, options);
+      if (tagName.toLowerCase() === 'video') {
+        Object.defineProperty(el, 'videoWidth', { get: () => 640 });
+        Object.defineProperty(el, 'videoHeight', { get: () => 360 });
+        Object.defineProperty(el, 'duration', { get: () => 12.5 });
+        const desc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
+        Object.defineProperty(el, 'src', {
+          set(value: string) {
+            desc?.set?.call(this, value);
+            setTimeout(() => {
+              (el as HTMLVideoElement).onloadedmetadata?.(new Event('loadedmetadata'));
+            }, 0);
+          },
+          get() {
+            return desc?.get?.call(this) ?? '';
+          },
+        });
+      }
+      return el;
+    }) as typeof document.createElement;
+  });
+
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
+  await assertMountedWithoutErrors(page, '/');
+  await page.getByRole('tab', { name: '私信' }).click();
+  await page.locator('.dm-button').filter({ hasText: '张三' }).click();
+
+  // 1. Recall outgoing DM via context menu.
+  const outgoingRow = page.locator('#dm-message-7002');
+  await expect(outgoingRow).toBeVisible();
+  await outgoingRow.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '撤回私信' }).click();
+  const recallPath = '/api/ui/accounts/acc-1/direct-messages/7002/recall' satisfies string;
+  await expect.poll(() => api.requestsFor('POST', recallPath).length).toBe(1);
+  await expect(outgoingRow.locator('.dm-recalled-badge')).toContainText('已撤回');
+
+  // 2. Live refetch incoming DM via context menu.
+  const incomingRow = page.locator('#dm-message-7001');
+  await incomingRow.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '从微博重新拉取' }).click();
+  const dmFetchLivePath = '/api/ui/accounts/acc-1/direct-messages/fetch-live' satisfies string;
+  await expect.poll(() => api.requestsFor('POST', dmFetchLivePath).length).toBe(1);
+  expect(api.requestsFor('POST', dmFetchLivePath)[0].postDataJSON()).toEqual({ messageIds: ['7001'] });
+  await expect(incomingRow).toContainText('实时拉取的私信 #7001');
+
+  // 3. Delete DM via context menu + confirm dialog.
+  await incomingRow.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '删除私信' }).click();
+  const confirmModal = page.getByRole('alertdialog', { name: '删除私信' });
+  await expect(confirmModal).toBeVisible();
+  await confirmModal.getByRole('button', { name: '删除' }).click();
+  const destroyPath = '/api/ui/accounts/acc-1/direct-messages/7001/destroy' satisfies string;
+  await expect.poll(() => api.requestsFor('POST', destroyPath).length).toBe(1);
+  await expect(incomingRow).toHaveCount(0);
+
+  // 4. Pick and send an MP4 video in DM composer.
+  await page.locator('.dm-composer input[type="file"][accept="video/mp4,.mp4"]').setInputFiles({
+    name: 'clip.mp4',
+    mimeType: 'video/mp4',
+    buffer: Buffer.from('00000018667479706d703432', 'hex'),
+  });
+  const dmVideoPreview = page.locator('.dm-video-preview');
+  await expect(dmVideoPreview).toBeVisible();
+  await expect(dmVideoPreview).toContainText('clip.mp4');
+  await page.locator('.dm-send-btn').click();
+  const dmVideoPath = '/api/ui/accounts/acc-1/direct-messages/video' satisfies string;
+  await expect.poll(() => api.requestsFor('POST', dmVideoPath).length).toBe(1);
+  const videoBody = api.requestsFor('POST', dmVideoPath)[0]!.postDataBuffer()?.toString('utf8') ?? '';
+  expect(videoBody).toContain('name="uid"');
+  expect(videoBody).toContain('80001');
+  expect(videoBody).toContain('clip.mp4');
+  await expect(dmVideoPreview).toHaveCount(0);
+});
+
+test('starts new DMs via bilateral friends & UID lookup, pins/mutes conversations, and runs unfollowed anti-spam cleanup', async ({
+  page,
+}) => {
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
+  await assertMountedWithoutErrors(page, '/');
+
+  // 1. New DM modal: bilateral friends + UID lookup.
+  await page.getByRole('button', { name: '发起新私信' }).click();
+  const newDmDialog = page.getByRole('dialog', { name: '发起新私信' });
+  await expect(newDmDialog).toBeVisible();
+  await expect(newDmDialog.getByRole('button', { name: /互关好友甲/ })).toBeVisible();
+  await newDmDialog.locator('input').fill('999001');
+  await newDmDialog.getByRole('button', { name: '查找微博用户' }).click();
+  const lookupPath = '/api/ui/accounts/acc-1/weibo-users/lookup' satisfies string;
+  await expect.poll(() => api.requestsFor('GET', lookupPath).length).toBe(1);
+  const lookupCard = newDmDialog.locator('.new-dm-lookup-card');
+  await expect(lookupCard).toContainText('微博用户_999001');
+  await lookupCard.getByRole('button', { name: '打开私信会话' }).click();
+  await expect(newDmDialog).toBeHidden();
+  await expect(page.getByRole('heading', { name: '微博用户_999001' })).toBeVisible();
+
+  // 2. Pin & mute a group via context menu.
+  const chatGroupRow = page.locator('.group-row').filter({ hasText: '闲聊群' });
+  await chatGroupRow.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '置顶会话' }).click();
+  const pinPath = '/api/ui/accounts/acc-1/conversations/pin' satisfies string;
+  await expect.poll(() => api.requestsFor('POST', pinPath).length).toBe(1);
+  expect(api.requestsFor('POST', pinPath)[0].postDataJSON()).toEqual({
+    targetType: 'group',
+    targetId: 'group-2',
+    pinned: true,
+  });
+  await expect(chatGroupRow.locator('.pinned-badge')).toBeVisible();
+
+  await chatGroupRow.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '开启免打扰' }).click();
+  const mutePath = '/api/ui/accounts/acc-1/groups/group-2/notification-setting' satisfies string;
+  await expect.poll(() => api.requestsFor('POST', mutePath).length).toBe(1);
+  expect(api.requestsFor('POST', mutePath)[0].postDataJSON()).toEqual({ muted: true });
+  await expect(chatGroupRow.locator('.muted-badge')).toBeVisible();
+
+  // 3. Per-DM block/unblock + unfollowed bulk block-all and destroy-all with confirmation.
+  await page.getByRole('tab', { name: '私信' }).click();
+  await page.locator('.dm-button').filter({ hasText: '张三' }).click();
+  await page.locator('.dm-block-btn').click();
+  const dmBlockPath = '/api/ui/accounts/acc-1/direct-messages/block' satisfies string;
+  await expect.poll(() => api.requestsFor('POST', dmBlockPath).length).toBe(1);
+  expect(api.requestsFor('POST', dmBlockPath)[0].postDataJSON()).toEqual({
+    uids: ['80001'],
+    blocked: true,
+  });
+  await expect(page.locator('.dm-blocked-pill')).toContainText('已屏蔽');
+  await page.locator('.dm-block-btn').click();
+  await expect.poll(() => api.requestsFor('POST', dmBlockPath).length).toBe(2);
+  expect(api.requestsFor('POST', dmBlockPath)[1].postDataJSON()).toEqual({
+    uids: ['80001'],
+    blocked: false,
+  });
+
+  await page.locator('.dm-subfilter-btn').filter({ hasText: '未关注' }).click();
+  await expect(page.locator('.dm-button').filter({ hasText: '陌生来信' })).toBeVisible();
+
+  await page.locator('.dm-bulk-block').click();
+  const blockConfirm = page.getByRole('alertdialog', { name: '屏蔽全部未关注人' });
+  await expect(blockConfirm).toBeVisible();
+  await blockConfirm.getByRole('button', { name: '确认' }).click();
+  const blockAllPath = '/api/ui/accounts/acc-1/direct-messages/public/block-all' satisfies string;
+  await expect.poll(() => api.requestsFor('POST', blockAllPath).length).toBe(1);
+  expect(api.requestsFor('POST', blockAllPath)[0].postDataJSON()).toEqual({ blocked: true });
+  await expect(page.locator('.dm-bulk-block')).toContainText('取消屏蔽未关注人');
+
+  await page.locator('.dm-bulk-destroy').click();
+  const destroyConfirm = page.getByRole('alertdialog', { name: '清空未关注人消息' });
+  await expect(destroyConfirm).toBeVisible();
+  await destroyConfirm.getByRole('button', { name: '删除' }).click();
+  const destroyAllPath = '/api/ui/accounts/acc-1/direct-messages/public/destroy-all' satisfies string;
+  await expect.poll(() => api.requestsFor('POST', destroyAllPath).length).toBe(1);
+  await expect(page.locator('.dm-button').filter({ hasText: '陌生来信' })).toHaveCount(0);
+});
+
+test('resolves t.cn short URLs, live-refetches group messages & quotes, and syncs official emojis', async ({
+  page,
+}) => {
+  const api: Awaited<ReturnType<typeof installMockApi>> = await installMockApi(page);
+  await page.route('**/api/ui/messages/window?*', async (route) => {
+    const updated = messages.map(({ rawJson: _rawJson, ...m }) =>
+      m.messageId === '1001' ? { ...m, content: '查看短链 https://t.cn/A6Test01' } : m,
+    );
+    await route.fulfill({ json: { messages: updated } });
+  });
+
+  await assertMountedWithoutErrors(page, '/');
+
+  // 1. Official emoji manifest is fetched on startup.
+  await expect.poll(() => api.requestsFor('GET', '/api/ui/emojis/manifest').length).toBeGreaterThanOrEqual(1);
+
+  // 2. Resolve t.cn short URL inline.
+  const msg1001 = page.locator('#message-1001');
+  const resolveBtn = msg1001.locator('.short-url-resolve-btn');
+  await expect(resolveBtn).toBeVisible();
+  await resolveBtn.click();
+  const shortUrlPath = '/api/ui/accounts/acc-1/short-url/info' satisfies string;
+  await expect.poll(() => api.requestsFor('GET', shortUrlPath).length).toBe(1);
+  await expect(msg1001.locator('.short-url-resolved')).toContainText('微博官方长文标题');
+
+  // 3. Live-refetch quoted original message & single/batch group messages.
+  const fetchLivePath = '/api/ui/accounts/acc-1/groups/group-1/messages/fetch-live' satisfies string;
+  const quoteRefetchBtn = page.locator('#message-1005 .quote-refetch').first();
+  await expect(quoteRefetchBtn).toBeVisible();
+  await quoteRefetchBtn.click();
+  await expect.poll(() => api.requestsFor('POST', fetchLivePath).length).toBe(1);
+  expect(api.requestsFor('POST', fetchLivePath)[0].postDataJSON()).toEqual({ messageIds: ['1001'] });
+  await expect(page.locator('#message-1005 .quote-block').first()).toContainText('实时拉取的群消息 #1001');
+
+  await msg1001.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '从微博重新拉取' }).click();
+  await expect.poll(() => api.requestsFor('POST', fetchLivePath).length).toBe(2);
+  await expect(msg1001).toContainText('实时拉取的群消息 #1001');
+
+  await msg1001.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '多选消息' }).click();
+  await page.getByRole('button', { name: '批量重新拉取' }).click();
+  await expect.poll(() => api.requestsFor('POST', fetchLivePath).length).toBe(3);
+
+  // 4. Sync official emojis from Composer emoji picker and insert the newly synced emoji.
+  await page.locator('.composer .emoji-pick').click();
+  const syncBtn = page.locator('.emoji-sync-btn');
+  await expect(syncBtn).toBeVisible();
+  await syncBtn.click();
+  const emojiSyncPath = '/api/ui/accounts/acc-1/emojis/sync' satisfies string;
+  await expect.poll(() => api.requestsFor('POST', emojiSyncPath).length).toBe(1);
+  const newEmojiBtn = page.locator('.emoji-item[title="[测试新表情]"]');
+  await expect(newEmojiBtn).toBeVisible();
+  await newEmojiBtn.click();
+  await expect(page.locator('.composer textarea')).toHaveValue('[测试新表情]');
 });

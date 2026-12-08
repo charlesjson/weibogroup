@@ -2,19 +2,37 @@ import type { FastifyInstance } from 'fastify';
 import { rootLogger } from '../../logger.js';
 import type { RealtimeEvent } from '../../types.js';
 import type { ViewerContext } from '../context.js';
-import { createApiError, registerContractRoute } from '../contracts/common.js';
+import { createApiError, registerContractRoute, type RouteContract } from '../contracts/common.js';
 import {
+  checkDirectMessageBlockContract,
+  deleteDirectMessageContract,
+  destroyAllPublicDirectMessagesContract,
+  fetchDirectMessagesLiveContract,
+  fetchGroupMessagesLiveContract,
+  getGroupNotificationSettingContract,
+  listBilateralFriendsContract,
   listDirectMessageContactsContract,
   listDirectMessagesContract,
+  lookupWeiboUserContract,
   markDirectMessageReadContract,
+  recallDirectMessageContract,
   recallGroupMessageContract,
   resolveQueryRouteContract,
+  resolveShortUrlContract,
   sendDirectMessageContract,
+  sendDirectMessageFileContract,
   sendDirectMessageImageContract,
+  sendDirectMessageVideoContract,
   sendGroupAttitudeContract,
+  sendGroupFileContract,
   sendGroupImageContract,
   sendGroupMessageContract,
   sendGroupVideoContract,
+  setConversationPinContract,
+  setDirectMessageBlockContract,
+  setGroupNotificationSettingContract,
+  setPublicDirectMessageBlockContract,
+  syncWeiboEmojisContract,
   type AccountGroupParams,
   type AccountParams,
   type DirectMessageContactsQuery,
@@ -29,9 +47,11 @@ import {
 } from '../contracts/v1/routes.js';
 import {
   recallGroupMessage,
+  sendGroupFileMessage,
   sendGroupImageMessage,
   sendGroupTextMessage,
   sendGroupVideoMessage,
+  uploadGroupFile,
   uploadGroupImage,
   uploadGroupVideo,
 } from '../services/weibo/client.js';
@@ -39,6 +59,7 @@ import { requirePrincipal } from '../user-auth.js';
 
 const MAX_IMAGE_BYTES: number = 25 * 1024 * 1024;
 const MAX_VIDEO_BYTES: number = 100 * 1024 * 1024;
+const MAX_FILE_BYTES: number = 100 * 1024 * 1024;
 const MAX_VIDEO_DURATION_SECONDS = 300 satisfies number;
 
 export function registerSendQueryRoutes(
@@ -174,6 +195,57 @@ export function registerSendQueryRoutes(
     },
   );
 
+  registerContractRoute<{ Params: AccountGroupParams }>(
+    app,
+    resolveQueryRouteContract(boundary, sendGroupFileContract),
+    {},
+    async (request, reply) => {
+      const { accountId, groupId }: AccountGroupParams = request.params;
+      if (!(await db.accounts.getAccount(accountId, requirePrincipal(request).userId))) {
+        return reply.code(404).send(createApiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+      }
+      if (!request.isMultipart()) {
+        return reply.code(400).send(createApiError('INVALID_CONTENT_TYPE', 'Expected multipart/form-data'));
+      }
+      const file: Awaited<ReturnType<typeof request.file>> = await request.file({
+        limits: { files: 1, fields: 1, parts: 2, fileSize: MAX_FILE_BYTES },
+      });
+      if (!file) {
+        return reply.code(400).send(createApiError('NO_FILE', 'No file provided'));
+      }
+      if (file.fieldname !== 'file') {
+        file.file.resume();
+        return reply.code(400).send(createApiError('NO_FILE', 'Expected multipart field named file'));
+      }
+      const rawFileName: unknown = (file.fields.fileName as { value?: unknown } | undefined)?.value;
+      const fileName: string =
+        (typeof rawFileName === 'string' && rawFileName.trim()) || file.filename || 'file';
+      const uploaded: Awaited<ReturnType<typeof uploadGroupFile>> = await uploadGroupFile(
+        context,
+        accountId,
+        groupId,
+        file.file,
+        fileName,
+      );
+      try {
+        rootLogger.info({ accountId, groupId, bytes: uploaded.bytes, name: fileName }, 'UI file send');
+        const fid: string = await uploaded.send();
+        const event: Awaited<ReturnType<typeof sendGroupFileMessage>> = await sendGroupFileMessage(
+          context,
+          accountId,
+          groupId,
+          fid,
+          fileName,
+          undefined,
+          broadcast,
+        );
+        return { ok: true, event };
+      } finally {
+        await uploaded.cleanup();
+      }
+    },
+  );
+
   registerContractRoute<{ Params: AccountGroupParams & { messageId: string } }>(
     app,
     resolveQueryRouteContract(boundary, recallGroupMessageContract),
@@ -241,6 +313,21 @@ export function registerSendQueryRoutes(
     },
   );
 
+  registerContractRoute<{ Params: AccountParams }>(
+    app,
+    resolveQueryRouteContract(boundary, sendDirectMessageFileContract),
+    {},
+    async (request, reply) => {
+      const { accountId }: AccountParams = request.params;
+      if (!(await db.accounts.getAccount(accountId, requirePrincipal(request).userId))) {
+        return reply.code(404).send(createApiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+      }
+      return reply
+        .code(501)
+        .send(createApiError('NOT_IMPLEMENTED', 'Direct messages require the Go viewer service'));
+    },
+  );
+
   registerContractRoute<{ Params: AccountParams; Querystring: DirectMessageContactsQuery }>(
     app,
     resolveQueryRouteContract(boundary, listDirectMessageContactsContract),
@@ -285,4 +372,38 @@ export function registerSendQueryRoutes(
         .send(createApiError('NOT_IMPLEMENTED', 'Direct messages require the Go viewer service'));
     },
   );
+
+  const registerGoOnlyAccountRoute = (contract: RouteContract): void => {
+    registerContractRoute<{ Params: AccountParams }>(
+      app,
+      resolveQueryRouteContract(boundary, contract),
+      {},
+      async (request, reply) => {
+        const { accountId }: AccountParams = request.params;
+        if (!(await db.accounts.getAccount(accountId, requirePrincipal(request).userId))) {
+          return reply.code(404).send(createApiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+        }
+        return reply
+          .code(501)
+          .send(createApiError('NOT_IMPLEMENTED', 'This WebIM operation requires the Go viewer service'));
+      },
+    );
+  };
+
+  registerGoOnlyAccountRoute(recallDirectMessageContract);
+  registerGoOnlyAccountRoute(sendDirectMessageVideoContract);
+  registerGoOnlyAccountRoute(listBilateralFriendsContract);
+  registerGoOnlyAccountRoute(lookupWeiboUserContract);
+  registerGoOnlyAccountRoute(setConversationPinContract);
+  registerGoOnlyAccountRoute(getGroupNotificationSettingContract);
+  registerGoOnlyAccountRoute(setGroupNotificationSettingContract);
+  registerGoOnlyAccountRoute(checkDirectMessageBlockContract);
+  registerGoOnlyAccountRoute(setDirectMessageBlockContract);
+  registerGoOnlyAccountRoute(setPublicDirectMessageBlockContract);
+  registerGoOnlyAccountRoute(deleteDirectMessageContract);
+  registerGoOnlyAccountRoute(destroyAllPublicDirectMessagesContract);
+  registerGoOnlyAccountRoute(fetchGroupMessagesLiveContract);
+  registerGoOnlyAccountRoute(fetchDirectMessagesLiveContract);
+  registerGoOnlyAccountRoute(resolveShortUrlContract);
+  registerGoOnlyAccountRoute(syncWeiboEmojisContract);
 }

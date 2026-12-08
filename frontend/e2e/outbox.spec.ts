@@ -122,7 +122,7 @@ test('a synchronization event before the send receipt still reconciles exactly o
 });
 
 test('media previews appear during upload and are released on reconciliation', async () => {
-  for (const kind of ['image', 'video'] as const) {
+  for (const kind of ['image', 'video', 'file'] as const) {
     const outbox: ReturnType<typeof createOutbox> = createOutbox(() => undefined);
     let accept!: (receipt: { event: { newestMessageId: string } }) => void;
     const pending: Promise<void> = outbox.send(
@@ -132,8 +132,10 @@ test('media previews appear during upload and are released on reconciliation', a
         groupName: 'g',
         content: '',
         kind,
-        file: new Blob(['preview'], { type: `${kind}/${kind === 'image' ? 'png' : 'mp4'}` }),
-        fileName: 'preview',
+        file: new Blob(['preview'], {
+          type: kind === 'image' ? 'image/png' : kind === 'video' ? 'video/mp4' : 'application/pdf',
+        }),
+        fileName: kind === 'file' ? 'preview.pdf' : 'preview',
       },
       () =>
         new Promise((resolve) => {

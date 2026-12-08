@@ -4,6 +4,26 @@ export interface WeiboEmojiParams {
   filename: string;
 }
 
+export const getWeiboEmojiManifestContract = defineRouteContract({
+  method: 'GET',
+  path: '/api/ui/emojis/manifest',
+  schema: {
+    hide: true,
+    response: {
+      200: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['emojis', 'updatedAt', 'count'],
+        properties: {
+          emojis: { type: 'object', additionalProperties: { type: 'string' } },
+          updatedAt: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+          count: { type: 'integer' },
+        },
+      },
+    },
+  },
+}) satisfies RouteContract;
+
 export const getWeiboEmojiContract = defineRouteContract({
   method: 'GET',
   path: '/api/ui/emojis/:filename',
@@ -27,4 +47,4 @@ export const getWeiboEmojiContract = defineRouteContract({
   },
 }) satisfies RouteContract;
 
-export const emojiContracts = [getWeiboEmojiContract] as const;
+export const emojiContracts = [getWeiboEmojiManifestContract, getWeiboEmojiContract] as const;

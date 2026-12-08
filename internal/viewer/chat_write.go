@@ -40,10 +40,10 @@ var chatWriteTransport = weiboclient.NewWeiboHTTPTransport()
 
 func (s *Server) registerChatWrites() {
 	for _, prefix := range []string{"/api/ui", "/api/v1"} {
-		for _, suffix := range []string{"", "/image", "/video", "/{messageId}/recall", "/{messageId}/attitude"} {
+		for _, suffix := range []string{"", "/image", "/video", "/file", "/{messageId}/recall", "/{messageId}/attitude"} {
 			s.route("chat-write", "POST", prefix+"/accounts/{accountId}/groups/{groupId}/messages"+suffix, s.chatWrite)
 		}
-		for _, suffix := range []string{"", "/image"} {
+		for _, suffix := range []string{"", "/image", "/file", "/video", "/{messageId}/recall"} {
 			s.route("chat-write", "POST", prefix+"/accounts/{accountId}/direct-messages"+suffix, s.chatWrite)
 		}
 	}
@@ -51,8 +51,8 @@ func (s *Server) registerChatWrites() {
 
 var requestKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
-var chatGroupWritePath = regexp.MustCompile(`^/api/(ui|v1)/accounts/([^/]+)/groups/([^/]+)/messages(?:(/image|/video)|/([^/]+)/(recall|attitude))?$`)
-var chatDMWritePath = regexp.MustCompile(`^/api/(ui|v1)/accounts/([^/]+)/direct-messages(/image)?$`)
+var chatGroupWritePath = regexp.MustCompile(`^/api/(ui|v1)/accounts/([^/]+)/groups/([^/]+)/messages(?:(/image|/video|/file)|/([^/]+)/(recall|attitude))?$`)
+var chatDMWritePath = regexp.MustCompile(`^/api/(ui|v1)/accounts/([^/]+)/direct-messages(?:(/image|/file|/video)|/([^/]+)/(recall))?$`)
 
 // Inspect the final forwarded route. Released TS cannot accept a new keyed
 // write, but switching writers must not discard an already committed result.
@@ -83,6 +83,10 @@ func (s *Server) guardSendReceipt(w http.ResponseWriter, r *http.Request) bool {
 	} else {
 		req.SetPathValue("accountId", dmMatch[2])
 		path = "/api/v1/accounts/:accountId/direct-messages" + dmMatch[3]
+		if dmMatch[4] != "" {
+			req.SetPathValue("messageId", dmMatch[4])
+			path += "/:messageId/" + dmMatch[5]
+		}
 	}
 	id, err := s.authorize(req)
 	if err == nil {
@@ -126,6 +130,7 @@ type chatUpload struct {
 	data                    []byte
 	name                    string
 	video                   bool
+	file                    bool
 	width, height, duration float64
 }
 
@@ -170,6 +175,24 @@ func (s *Server) chatWrite(r *request) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+	case strings.HasSuffix(r.URL.Path, "/direct-messages/file"):
+		operation = "dm-file"
+		isDM = true
+		attachment, dmUID, err = readChatFile(r, true)
+		if err != nil {
+			return nil, err
+		}
+	case strings.HasSuffix(r.URL.Path, "/direct-messages/video"):
+		operation = "dm-video"
+		isDM = true
+		attachment, dmUID, err = readChatVideo(r, true)
+		if err != nil {
+			return nil, err
+		}
+	case strings.Contains(r.URL.Path, "/direct-messages/") && strings.HasSuffix(r.URL.Path, "/recall"):
+		operation = "dm-recall"
+		isDM = true
+		dmUID = "recall"
 	case strings.HasSuffix(r.URL.Path, "/image"):
 		operation = "image"
 		attachment, err = decodeChatImage(txt(r.body["image"]), txt(r.body["fileName"]))
@@ -178,7 +201,13 @@ func (s *Server) chatWrite(r *request) (any, error) {
 		}
 	case strings.HasSuffix(r.URL.Path, "/video"):
 		operation = "video"
-		attachment, err = readChatVideo(r)
+		attachment, _, err = readChatVideo(r, false)
+		if err != nil {
+			return nil, err
+		}
+	case strings.HasSuffix(r.URL.Path, "/file"):
+		operation = "file"
+		attachment, _, err = readChatFile(r, false)
 		if err != nil {
 			return nil, err
 		}
@@ -254,15 +283,22 @@ func (s *Server) chatWrite(r *request) (any, error) {
 		hosts = []string{"https://api.weibo.com/webim/groupchat/recall.json"}
 	case "attitude":
 		hosts = []string{"https://api.weibo.com/webim/groupchat/attitude.json"}
+	case "dm-recall":
+		hosts = []string{"https://api.weibo.com/webim/2/direct_messages/recall.json"}
 	case "dm-text":
 		hosts = []string{"https://api.weibo.com/webim/2/direct_messages/new.json"}
-	case "dm-image":
+	case "dm-image", "dm-file":
 		hosts = []string{
 			"https://api.weibo.com/webim/2/direct_messages/new.json",
 			"https://api.weibo.com/webim/fileplatform/init.json",
 			"https://api.weibo.com/webim/uploadx.json",
 		}
-	case "image":
+	case "dm-video":
+		hosts = []string{
+			"https://api.weibo.com/webim/2/direct_messages/new.json",
+			"https://api.weibo.com/webim/2/multimedia/init.json",
+		}
+	case "image", "file":
 		hosts = []string{
 			"https://api.weibo.com/webim/groupchat/send_message.json",
 			"https://api.weibo.com/webim/fileplatform/init.json",
@@ -309,7 +345,6 @@ func (s *Server) chatWrite(r *request) (any, error) {
 			clause.Expr{SQL: "viewer_send_receipts.state = 'not-sent' AND viewer_send_receipts.request_hash = excluded.request_hash"},
 		}},
 	}).Create(&receipt)
-	r.w.Header().Set("Idempotency-Key", key)
 	if admitRes.Error != nil {
 		return nil, admitRes.Error
 	}
@@ -326,7 +361,10 @@ func (s *Server) chatWrite(r *request) (any, error) {
 		var event object
 		event, err = provider.performAttitude(ctx, a, g, r.PathValue("messageId"), attitude, attitudeType)
 		result = object{"ok": true, "attitude": attitude, "type": attitudeType, "event": event}
-	case "dm-text", "dm-image":
+	case "dm-recall":
+		err = provider.performDirectMessageRecall(ctx, r.PathValue("messageId"))
+		result = object{"ok": true, "mid": r.PathValue("messageId")}
+	case "dm-text", "dm-image", "dm-file", "dm-video":
 		var dmMid, dmFID string
 		dmMid, dmFID, err = provider.performDirectMessage(ctx, dmUID, txt(r.body["content"]), attachment)
 		result = object{"ok": true, "uid": dmUID, "mid": dmMid, "fid": dmFID}
@@ -414,7 +452,11 @@ func (s *Server) chatWrite(r *request) (any, error) {
 		return nil, apiError{503, "SEND_RESULT_UNKNOWN", "Send result could not be committed; reconcile before attempting another delivery"}
 	}
 	if state == "succeeded" && isDM {
-		s.persistSentDirectMessage(finish, a, strings.TrimSpace(acctRow.UID), dmUID, txt(result["mid"]), txt(r.body["content"]), txt(result["fid"]), attachment)
+		if operation == "dm-recall" {
+			s.markDirectMessageRecalledDB(finish, a, r.PathValue("messageId"))
+		} else {
+			s.persistSentDirectMessage(finish, a, strings.TrimSpace(acctRow.UID), dmUID, txt(result["mid"]), txt(r.body["content"]), txt(result["fid"]), attachment)
+		}
 	}
 	r.status = status
 	return result, nil
@@ -446,73 +488,132 @@ func (s *Server) replaySend(r *request, key, hash string) (any, bool, error) {
 	return nil, true, apiError{503, "SEND_RESULT_UNKNOWN", "Send was accepted; reconcile the saved receipt before attempting another delivery"}
 }
 
-func readChatVideo(r *request) (*chatUpload, error) {
+func readChatVideo(r *request, requireUID bool) (*chatUpload, string, error) {
+	return readChatMultipart(r, true, requireUID)
+}
+
+func readChatFile(r *request, requireUID bool) (*chatUpload, string, error) {
+	return readChatMultipart(r, false, requireUID)
+}
+
+func hasValidVideoMeta(u *chatUpload) bool {
+	return !math.IsInf(u.width, 0) && !math.IsInf(u.height, 0) && u.width > 0 && u.height > 0 && u.duration > 0 && u.duration < 300
+}
+
+func maxBytesOr(err, fallback error) error {
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		return apiError{413, "FST_REQ_FILE_TOO_LARGE", "request file too large"}
+	}
+	return fallback
+}
+
+func readChatMultipart(r *request, isVideo, requireUID bool) (*chatUpload, string, error) {
 	if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
-		return nil, apiError{400, "INVALID_CONTENT_TYPE", "Expected multipart/form-data"}
+		return nil, "", apiError{400, "INVALID_CONTENT_TYPE", "Expected multipart/form-data"}
 	}
 	r.Body = http.MaxBytesReader(r.w, r.Body, 101*1024*1024)
 	reader, err := r.MultipartReader()
 	if err != nil {
-		return nil, apiError{400, "INVALID_CONTENT_TYPE", "Expected multipart/form-data"}
+		return nil, "", apiError{400, "INVALID_CONTENT_TYPE", "Expected multipart/form-data"}
+	}
+	maxParts := 3
+	noun := "File"
+	if isVideo {
+		noun = "Video"
+		maxParts = 4
+		if requireUID {
+			maxParts = 5
+		}
 	}
 	fields := map[string]string{}
 	var upload *chatUpload
-	parts := 0
-	for {
+	var rawFileName string
+	for parts := 1; ; parts++ {
 		part, e := reader.NextPart()
 		if e == io.EOF {
 			break
 		}
 		if e != nil {
-			return nil, e
+			return nil, "", maxBytesOr(e, e)
 		}
-		parts++
-		if parts > 4 {
-			return nil, apiError{413, "FST_PARTS_LIMIT", "reach parts limit"}
+		if parts > maxParts {
+			part.Close()
+			return nil, "", apiError{413, "FST_PARTS_LIMIT", "reach parts limit"}
 		}
 		if part.FileName() == "" {
 			b, e := io.ReadAll(io.LimitReader(part, 1025))
 			part.Close()
-			if e != nil || len(b) > 1024 {
-				return nil, invalid("Video metadata field is too large")
+			if e != nil {
+				return nil, "", maxBytesOr(e, invalid(noun+" metadata field could not be read"))
+			}
+			if len(b) > 1024 {
+				return nil, "", invalid(noun + " metadata field is too large")
 			}
 			fields[part.FormName()] = string(b)
 			continue
 		}
 		if upload != nil {
-			return nil, apiError{413, "FST_FILES_LIMIT", "reach files limit"}
+			part.Close()
+			return nil, "", apiError{413, "FST_FILES_LIMIT", "reach files limit"}
 		}
-		partType, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
-		if part.FormName() != "video" || partType != "video/mp4" || !strings.HasSuffix(strings.ToLower(part.FileName()), ".mp4") {
-			return nil, apiError{400, "INVALID_VIDEO", "Weibo chat only supports MP4 video files"}
+		if isVideo {
+			partType, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
+			if part.FormName() != "video" || partType != "video/mp4" || !strings.HasSuffix(strings.ToLower(part.FileName()), ".mp4") {
+				part.Close()
+				return nil, "", apiError{400, "INVALID_VIDEO", "Weibo chat only supports MP4 video files"}
+			}
+		} else if part.FormName() != "file" {
+			part.Close()
+			return nil, "", apiError{400, "NO_FILE", "Expected multipart field named file"}
 		}
 		data, e := io.ReadAll(io.LimitReader(part, 100*1024*1024+1))
 		part.Close()
 		if e != nil {
-			return nil, e
+			return nil, "", maxBytesOr(e, e)
 		}
 		if len(data) > 100*1024*1024 {
-			return nil, apiError{413, "FST_REQ_FILE_TOO_LARGE", "request file too large"}
+			return nil, "", apiError{413, "FST_REQ_FILE_TOO_LARGE", "request file too large"}
 		}
-		upload = &chatUpload{data: data, name: filepath.Base(part.FileName()), video: true}
-		upload.width, _ = strconv.ParseFloat(fields["width"], 64)
-		upload.height, _ = strconv.ParseFloat(fields["height"], 64)
-		upload.duration, _ = strconv.ParseFloat(fields["duration"], 64)
+		if len(data) == 0 {
+			return nil, "", apiError{400, "EMPTY_FILE", noun + " file must not be empty"}
+		}
+		rawFileName = part.FileName()
+		upload = &chatUpload{data: data, video: isVideo, file: !isVideo}
 	}
 	if upload == nil {
-		return nil, apiError{400, "NO_FILE", "No video file provided"}
+		return nil, "", apiError{400, "NO_FILE", "No " + strings.ToLower(noun) + " file provided"}
 	}
-	if !(!math.IsInf(upload.width, 0) && !math.IsInf(upload.height, 0) && upload.width > 0 && upload.height > 0 && upload.duration > 0 && upload.duration < 300) {
+	uid := ""
+	if requireUID {
+		uid = strings.TrimSpace(fields["uid"])
+		if !dmNumericUIDPattern.MatchString(uid) {
+			return nil, "", invalid("uid must be a numeric Weibo user ID")
+		}
+	}
+	if !isVideo {
+		chosenName := strings.TrimSpace(fields["fileName"])
+		if chosenName == "" {
+			chosenName = rawFileName
+		}
+		upload.name = sanitizeChatFileName(chosenName)
+		return upload, uid, nil
+	}
+	upload.name = sanitizeChatFileName(rawFileName)
+	upload.width, _ = strconv.ParseFloat(fields["width"], 64)
+	upload.height, _ = strconv.ParseFloat(fields["height"], 64)
+	upload.duration, _ = strconv.ParseFloat(fields["duration"], 64)
+	if !hasValidVideoMeta(upload) {
 		// ffprobe reads a private seekable file, under the same bounded lifetime as
 		// ffmpeg; supplied metadata retains the released fast path.
 		dir, e := os.MkdirTemp("", "viewer-video-")
 		if e != nil {
-			return nil, e
+			return nil, "", e
 		}
 		defer os.RemoveAll(dir)
 		file := filepath.Join(dir, "video.mp4")
 		if e = os.WriteFile(file, upload.data, 0600); e != nil {
-			return nil, e
+			return nil, "", e
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
@@ -522,7 +623,7 @@ func readChatVideo(r *request) (*chatUpload, error) {
 		cmd.Stderr = io.Discard
 		cmd.WaitDelay = time.Second
 		if cmd.Run() != nil {
-			return nil, apiError{400, "INVALID_VIDEO_METADATA", "Could not read MP4 metadata"}
+			return nil, "", apiError{400, "INVALID_VIDEO_METADATA", "Could not read MP4 metadata"}
 		}
 		var info struct {
 			Streams []struct{ Width, Height float64 }
@@ -534,10 +635,31 @@ func readChatVideo(r *request) (*chatUpload, error) {
 			upload.duration, _ = strconv.ParseFloat(info.Format.Duration, 64)
 		}
 	}
-	if !(!math.IsInf(upload.width, 0) && !math.IsInf(upload.height, 0) && upload.width > 0 && upload.height > 0 && upload.duration > 0 && upload.duration < 300) {
-		return nil, apiError{400, "INVALID_VIDEO_METADATA", "Video metadata is invalid or duration is at least 5 minutes"}
+	if !hasValidVideoMeta(upload) {
+		return nil, "", apiError{400, "INVALID_VIDEO_METADATA", "Video metadata is invalid or duration is at least 5 minutes"}
 	}
-	return upload, nil
+	return upload, uid, nil
+}
+
+var dmNumericUIDPattern = regexp.MustCompile(`^[0-9]{1,32}$`)
+
+func sanitizeChatFileName(raw string) string {
+	normalized := strings.ReplaceAll(raw, "\\", "/")
+	base := filepath.Base(normalized)
+	clean := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, base))
+	if clean == "" || clean == "." || clean == ".." {
+		return "file"
+	}
+	runes := []rune(clean)
+	if len(runes) > 255 {
+		return string(runes[:255])
+	}
+	return clean
 }
 
 type chatProvider struct {
@@ -822,6 +944,15 @@ func extractVideoCover(ctx context.Context, videoBytes []byte, duration float64)
 	return cover, nil
 }
 
+func (p *chatProvider) uploadVideoCover(ctx context.Context, recipientID string, isGroup bool, upload *chatUpload) string {
+	if coverBytes, err := extractVideoCover(ctx, upload.data, upload.duration); err == nil {
+		if cid, cerr := p.upload(ctx, recipientID, isGroup, &chatUpload{data: coverBytes, name: "cover.jpg"}); cerr == nil {
+			return cid
+		}
+	}
+	return ""
+}
+
 func (p *chatProvider) perform(ctx context.Context, a, g, operation, content, mid string, upload *chatUpload) (object, error) {
 	event := object{"type": "group-updated", "accountId": a, "groupId": g, "source": "viewer-send"}
 	if operation == "recall" {
@@ -829,8 +960,7 @@ func (p *chatProvider) perform(ctx context.Context, a, g, operation, content, mi
 		event["source"] = "viewer-recall"
 		return event, err
 	}
-	fid := ""
-	videoPicFID := ""
+	fid, videoPicFID := "", ""
 	if upload != nil {
 		var err error
 		fid, err = p.upload(ctx, g, true, upload)
@@ -838,11 +968,7 @@ func (p *chatProvider) perform(ctx context.Context, a, g, operation, content, mi
 			return nil, err
 		}
 		if upload.video {
-			if coverBytes, coverErr := extractVideoCover(ctx, upload.data, upload.duration); coverErr == nil {
-				if cid, cerr := p.upload(ctx, g, true, &chatUpload{data: coverBytes, name: "cover.jpg"}); cerr == nil {
-					videoPicFID = cid
-				}
-			}
+			videoPicFID = p.uploadVideoCover(ctx, g, true, upload)
 		}
 	}
 	annotations := object{"webchat": 1}
@@ -861,6 +987,9 @@ func (p *chatProvider) perform(ctx context.Context, a, g, operation, content, mi
 			fields.Set("content", "分享视频")
 			fields.Set("media_type", "10")
 			annotations["video_pic_fid"] = videoPicFID
+		} else if upload.file {
+			fields.Set("content", upload.name)
+			fields.Set("media_type", "5")
 		}
 	}
 	fields.Set("annotations", string(jsonBytes(annotations)))
@@ -907,6 +1036,17 @@ func (p *chatProvider) performAttitude(ctx context.Context, a, g, mid, attitude 
 	return event, nil
 }
 
+func (p *chatProvider) performDirectMessageRecall(ctx context.Context, mid string) error {
+	res, err := p.form(ctx, p.apiURL("/webim/2/direct_messages/recall.json"), url.Values{"id": {mid}, "source": {"209678993"}})
+	if err != nil {
+		return err
+	}
+	if rawResult, exists := res["result"]; exists && isExplicitFalse(rawResult) {
+		return &providerError{httpStatus: 200, upstreamError: "Weibo rejected the recall request", rejected: true}
+	}
+	return nil
+}
+
 func (p *chatProvider) performDirectMessage(ctx context.Context, uid, content string, upload *chatUpload) (string, string, error) {
 	fields := url.Values{
 		"uid":        {uid},
@@ -922,8 +1062,17 @@ func (p *chatProvider) performDirectMessage(ctx context.Context, uid, content st
 			return "", "", err
 		}
 		fields.Set("fids", fid)
-		fields.Set("text", "分享图片")
-		fields.Set("media_type", "1")
+		if upload.video {
+			fields.Set("text", "分享视频")
+			fields.Set("media_type", "10")
+			fields.Set("extensions", string(jsonBytes(object{"video_pic_fid": p.uploadVideoCover(ctx, uid, false, upload)})))
+		} else if upload.file {
+			fields.Set("text", upload.name)
+			fields.Set("media_type", "5")
+		} else {
+			fields.Set("text", "分享图片")
+			fields.Set("media_type", "1")
+		}
 	} else {
 		fields.Set("text", content)
 		fields.Set("is_encoded", "0")
@@ -958,7 +1107,13 @@ func (p *chatProvider) upload(ctx context.Context, recipientID string, isGroup b
 	if u.video {
 		endpoint = p.apiURL("/webim/2/multimedia/init.json")
 		fields.Set("type", "dm_attachment_video")
-		fields.Set("mediaprops", string(jsonBytes(object{"raw_md5": checksum, "video_type": "dm_video", "screenshot": 1, "width": u.width, "height": u.height, "duration": u.duration, "dm_video_props": object{"togid": recipientID, "touid": 0, "gid": 0}})))
+		dmVideoProps := object{"togid": 0, "touid": recipientID, "gid": 0}
+		if isGroup {
+			dmVideoProps = object{"togid": recipientID, "touid": 0, "gid": 0}
+		}
+		fields.Set("mediaprops", string(jsonBytes(object{"raw_md5": checksum, "video_type": "dm_video", "screenshot": 1, "width": u.width, "height": u.height, "duration": u.duration, "dm_video_props": dmVideoProps})))
+	} else if u.file {
+		fields.Set("type", "dm_attachment_default")
 	}
 	init, err := p.form(ctx, endpoint, fields)
 	if err != nil {
@@ -970,30 +1125,51 @@ func (p *chatProvider) upload(ctx context.Context, recipientID string, isGroup b
 	}
 	common := url.Values{"name": {u.name}, "chunk": {"0"}, "chunks": {"1"}, "source": {"209678993"}, "filelength": {""}, "filecheck": {""}, "filetoken": {token}, "startloc": {"0"}, "selectId": {recipientID}, "percent": {""}}
 	if !u.video {
-		var buffer bytes.Buffer
-		writer := multipart.NewWriter(&buffer)
-		for k, v := range common {
-			if err = writer.WriteField(k, v[0]); err != nil {
-				return "", err
+		chunkSize := len(u.data)
+		if chunkKB := dmAnyInt(init["length"]); chunkKB > 0 {
+			chunkSize = chunkKB * 1024
+		} else if u.file && len(u.data) > 256*1024 {
+			chunkSize = 256 * 1024
+		}
+		if chunkSize <= 0 {
+			chunkSize = len(u.data)
+		}
+		chunks := max(1, (len(u.data)+chunkSize-1)/chunkSize)
+		fid := ""
+		for i := 0; i < chunks; i++ {
+			start := i * chunkSize
+			end := min(len(u.data), start+chunkSize)
+			var buffer bytes.Buffer
+			writer := multipart.NewWriter(&buffer)
+			common.Set("chunk", strconv.Itoa(i))
+			common.Set("chunks", strconv.Itoa(chunks))
+			common.Set("startloc", strconv.Itoa(start))
+			for k, v := range common {
+				if err = writer.WriteField(k, v[0]); err != nil {
+					return "", err
+				}
+			}
+			file, e := writer.CreateFormFile("file", u.name)
+			if e != nil {
+				return "", e
+			}
+			if _, e = file.Write(u.data[start:end]); e != nil {
+				return "", e
+			}
+			writer.Close()
+			result, e := p.call(ctx, p.apiURL("/webim/uploadx.json?source=209678993&is_chunk=1"), &buffer, writer.FormDataContentType(), nil)
+			if e != nil {
+				return "", e
+			}
+			obj, _ := result.(map[string]any)
+			if obj["fid"] != nil {
+				fid = fmt.Sprint(obj["fid"])
 			}
 		}
-		file, e := writer.CreateFormFile("file", u.name)
-		if e != nil {
-			return "", e
-		}
-		if _, e = file.Write(u.data); e != nil {
-			return "", e
-		}
-		writer.Close()
-		result, e := p.call(ctx, p.apiURL("/webim/uploadx.json?source=209678993&is_chunk=1"), &buffer, writer.FormDataContentType(), nil)
-		if e != nil {
-			return "", e
-		}
-		obj, _ := result.(map[string]any)
-		if obj["fid"] == nil {
+		if fid == "" {
 			return "", errors.New("missing fid")
 		}
-		return fmt.Sprint(obj["fid"]), nil
+		return fid, nil
 	}
 	auth := txt(init["auth"])
 	piece, _ := strconv.Atoi(fmt.Sprint(init["pieceSplitLength"]))

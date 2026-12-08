@@ -1,6 +1,14 @@
+import { ref } from 'vue';
 import weiboEmojiImagesJson from './weibo-emoji-images.json';
+import { getWeiboEmojiManifest, syncWeiboEmojis } from '../api/messages';
+import type { SyncWeiboEmojisResult, WeiboEmojiManifest } from '../types';
 
 const weiboEmojiImages: Record<string, string> = weiboEmojiImagesJson;
+const dynamicWeiboEmojiImages: Record<string, string> = {};
+
+/** Reactive version counter incremented whenever synced official emojis are merged. */
+export const weiboEmojiVersion = ref<number>(0);
+export const weiboEmojiManifestUpdatedAt = ref<number | null>(null);
 
 // Older Weibo API responses can encode an image by its CDN filename rather
 // than by the human-readable phrase (for example `[/ee8c92.png]`).  Keep the
@@ -9,21 +17,101 @@ const weiboEmojiImages: Record<string, string> = weiboEmojiImagesJson;
 // file name on the authenticated emoji endpoint.
 const LEGACY_FILENAME_PATTERN: RegExp = /^\/([A-Za-z0-9][A-Za-z0-9._-]{0,158}\.(?:png|gif))$/iu;
 const localEmojiImagesByFilename = new Map<string, string>();
+const dynamicEmojiImagesByFilename = new Map<string, string>();
 for (const image of Object.values(weiboEmojiImages)) {
   const filename: string = image.slice(image.lastIndexOf('/') + 1);
   localEmojiImagesByFilename.set(filename, image);
 }
 
+function isSafeEmojiAssetUrl(value: string): boolean {
+  const trimmed: string = value.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
+  try {
+    const url: URL = new URL(trimmed);
+    return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+export function mergeWeiboEmojiManifest(
+  emojis: Record<string, string> | null | undefined,
+  updatedAt?: number | null,
+): number {
+  let changed: boolean = false;
+  if (emojis && typeof emojis === 'object') {
+    for (const [rawCode, rawUrl] of Object.entries(emojis)) {
+      if (typeof rawUrl !== 'string' || !isSafeEmojiAssetUrl(rawUrl)) continue;
+      const code: string = rawCode.trim().replace(/^\[|\]$/gu, '');
+      if (!code || /[\[\]\r\n]/u.test(code)) continue;
+      const url: string = rawUrl.trim();
+      if (dynamicWeiboEmojiImages[code] !== url) {
+        dynamicWeiboEmojiImages[code] = url;
+        const lastSlash: number = url.lastIndexOf('/');
+        if (lastSlash >= 0 && lastSlash < url.length - 1) {
+          dynamicEmojiImagesByFilename.set(url.slice(lastSlash + 1), url);
+        }
+        changed = true;
+      }
+    }
+  }
+  if (updatedAt !== undefined && weiboEmojiManifestUpdatedAt.value !== updatedAt) {
+    weiboEmojiManifestUpdatedAt.value = updatedAt;
+    changed = true;
+  }
+  if (changed) {
+    weiboEmojiVersion.value += 1;
+  }
+  return Object.keys(dynamicWeiboEmojiImages).length;
+}
+
+export function getSyncedWeiboEmojiCount(): number {
+  void weiboEmojiVersion.value;
+  return Object.keys(dynamicWeiboEmojiImages).length;
+}
+
+/**
+ * Loads the persisted official Weibo emoji manifest from the backend and merges
+ * it with the bundled static fallback. Never throws on network/auth errors so
+ * startup stays resilient.
+ */
+export async function loadWeiboEmojiManifest(signal?: AbortSignal): Promise<WeiboEmojiManifest> {
+  try {
+    const manifest: WeiboEmojiManifest = await getWeiboEmojiManifest(signal);
+    mergeWeiboEmojiManifest(manifest.emojis, manifest.updatedAt);
+    return manifest;
+  } catch {
+    return {
+      emojis: {},
+      updatedAt: weiboEmojiManifestUpdatedAt.value,
+      count: Object.keys(dynamicWeiboEmojiImages).length,
+    };
+  }
+}
+
+/**
+ * Triggers a live sync of official Weibo emojis for the given account and
+ * immediately merges the refreshed manifest into runtime rendering.
+ */
+export async function refreshWeiboEmojiManifest(accountId: string): Promise<SyncWeiboEmojisResult> {
+  const result: SyncWeiboEmojisResult = await syncWeiboEmojis(accountId);
+  mergeWeiboEmojiManifest(result.emojis, result.updatedAt);
+  return result;
+}
+
 function resolveWeiboEmojiImage(code: string): string | undefined {
-  const mapped: string = weiboEmojiImages[code];
+  void weiboEmojiVersion.value;
+  const mapped: string | undefined = weiboEmojiImages[code] ?? dynamicWeiboEmojiImages[code];
   if (mapped) return mapped;
 
   const legacyFilename: string | undefined = LEGACY_FILENAME_PATTERN.exec(code)?.[1];
   if (!legacyFilename) return undefined;
 
-  // Prefer the bundled pack, then fall back to the authenticated endpoint. The
-  // endpoint validates the same filename grammar and stores the fetched bytes
-  // in PostgreSQL, so newly encountered legacy codes survive rebuilds.
+  // Prefer the bundled pack, then synced official emojis, then fall back to the
+  // authenticated endpoint. The endpoint validates the same filename grammar
+  // and stores the fetched bytes in PostgreSQL, so newly encountered legacy
+  // codes survive rebuilds.
   const decodedFilename: string = (() => {
     try {
       return decodeURIComponent(legacyFilename);
@@ -34,6 +122,8 @@ function resolveWeiboEmojiImage(code: string): string | undefined {
   return (
     localEmojiImagesByFilename.get(legacyFilename) ??
     localEmojiImagesByFilename.get(decodedFilename) ??
+    dynamicEmojiImagesByFilename.get(legacyFilename) ??
+    dynamicEmojiImagesByFilename.get(decodedFilename) ??
     `/api/ui/emojis/${encodeURIComponent(decodedFilename)}`
   );
 }
@@ -222,6 +312,13 @@ const CONTENT_PATTERN: RegExp = /(https?:\/\/[^\s"'<>）)]+)|\[([^\[\]]{1,160})\
 // server must enforce the same allowlist independently of client markup.
 const WEIBO_DYNAMIC_EMOJI_PATH_PATTERN: RegExp =
   /^\/h5\/comment\/compic_id\/[A-Za-z0-9][A-Za-z0-9:_-]{0,255}$/u;
+const WEIBO_SHORT_URL_PATTERN: RegExp = /^https?:\/\/t\.cn\/[A-Za-z0-9]{1,32}\/?$/u;
+
+/** Return whether a URL is a resolvable Weibo `t.cn` short link. */
+export function isWeiboShortUrl(value: string): boolean {
+  const trimmed: string = value.trim();
+  return trimmed.length >= 10 && trimmed.length <= 120 && WEIBO_SHORT_URL_PATTERN.test(trimmed);
+}
 
 /** Return whether a URL is the safe Weibo H5 dynamic-emoji form. */
 export function isWeiboDynamicEmojiUrl(value: string): boolean {
@@ -246,6 +343,7 @@ function parseWeiboEmojiSegmentsInternal(
   text: string,
   includeRanges: boolean,
 ): Array<WeiboEmojiSegment | RangedWeiboEmojiSegment> {
+  void weiboEmojiVersion.value;
   const segments: Array<WeiboEmojiSegment | RangedWeiboEmojiSegment> = [];
   const push = (segment: WeiboEmojiSegment, start: number, end: number): void => {
     segments.push(includeRanges ? { ...segment, sourceStart: start, sourceEnd: end } : segment);
@@ -294,16 +392,25 @@ export interface WeiboEmojiItem {
 }
 
 export function weiboEmojiList(): WeiboEmojiItem[] {
+  void weiboEmojiVersion.value;
   const items: WeiboEmojiItem[] = [];
+  const seen = new Set<string>();
   for (const [code, img] of Object.entries(weiboEmojiImages)) {
     // Filename aliases are parser-only compatibility entries. Keeping them
     // out of the picker avoids showing hundreds of opaque `[/name.gif]`
     // buttons alongside the human-readable Weibo phrases.
     if (code.startsWith('/')) continue;
+    seen.add(code);
+    items.push({ code, emoji: `[${code}]`, img });
+  }
+  for (const [code, img] of Object.entries(dynamicWeiboEmojiImages)) {
+    if (code.startsWith('/') || seen.has(code)) continue;
+    seen.add(code);
     items.push({ code, emoji: `[${code}]`, img });
   }
   for (const [code, emoji] of Object.entries(WEIBO_EMOJI_MAP)) {
-    if (weiboEmojiImages[code]) continue;
+    if (seen.has(code)) continue;
+    seen.add(code);
     items.push({ code, emoji });
   }
   return items;

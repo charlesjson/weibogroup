@@ -1,11 +1,20 @@
 import type { FastifyInstance } from 'fastify';
 import { requirePrincipal } from '../user-auth.js';
 import type { ViewerContext } from '../context.js';
-import { getWeiboEmojiContract, type WeiboEmojiParams } from '../contracts/emojis.js';
+import {
+  getWeiboEmojiContract,
+  getWeiboEmojiManifestContract,
+  type WeiboEmojiParams,
+} from '../contracts/emojis.js';
 import { registerContractRoute } from '../contracts/common.js';
 import { getOrFetchWeiboEmoji, WeiboEmojiAssetError } from '../services/weibo/emoji-assets.js';
 
 export function registerEmojiRoutes(app: FastifyInstance, context: ViewerContext): void {
+  registerContractRoute(app, getWeiboEmojiManifestContract, {}, async (request) => {
+    requirePrincipal(request);
+    return { emojis: {}, updatedAt: null, count: 0 };
+  });
+
   registerContractRoute<{ Params: WeiboEmojiParams }>(
     app,
     getWeiboEmojiContract,

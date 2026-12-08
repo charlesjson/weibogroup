@@ -670,6 +670,11 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
   const aiSummarySchedules: MockAiSummarySchedule[] = [];
   const aiPromptProfiles: MockAiPromptProfile[] = [];
   const aiSummaryScheduleRuns: MockAiSummaryScheduleRun[] = [];
+  const mutedGroups = new Map<string, boolean>();
+  const blockedDmUsers = new Map<string, boolean>();
+  let publicDmBlocked: boolean = false;
+  let emojiManifest: Record<string, string> = {};
+  let emojiManifestUpdatedAt: number | null = null;
   await page.addInitScript(() => {
     localStorage.setItem('weibogroup-locale', 'zh-CN');
   });
@@ -1548,6 +1553,12 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
         json: { ok: true, attitude: String(input.attitude ?? ''), type: Number(input.type ?? 1) },
       });
     }
+    if (
+      /^\/api\/ui\/accounts\/[^/]+\/groups\/[^/]+\/messages\/file$/u.test(path) &&
+      request.method() === 'POST'
+    ) {
+      return route.fulfill({ json: { ok: true, event: { newestMessageId: '9003' } } });
+    }
     if (/^\/api\/ui\/accounts\/[^/]+\/direct-messages$/u.test(path) && request.method() === 'POST') {
       const input: Record<string, unknown> = requestJson(request);
       return route.fulfill({ json: { ok: true, uid: String(input.uid ?? ''), mid: '9001' } });
@@ -1555,6 +1566,204 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
     if (/^\/api\/ui\/accounts\/[^/]+\/direct-messages\/image$/u.test(path) && request.method() === 'POST') {
       const input: Record<string, unknown> = requestJson(request);
       return route.fulfill({ json: { ok: true, uid: String(input.uid ?? ''), mid: '9002' } });
+    }
+    if (/^\/api\/ui\/accounts\/[^/]+\/direct-messages\/file$/u.test(path) && request.method() === 'POST') {
+      return route.fulfill({ json: { ok: true, uid: '80001', mid: '9004', fid: 'fid-dm-file-1' } });
+    }
+    if (/^\/api\/ui\/accounts\/[^/]+\/direct-messages\/video$/u.test(path) && request.method() === 'POST') {
+      return route.fulfill({ json: { ok: true, uid: '80001', mid: '9005', fid: 'fid-dm-video-1' } });
+    }
+    const dmRecallMatch: RegExpExecArray | null =
+      /^\/api\/ui\/accounts\/[^/]+\/direct-messages\/([^/]+)\/recall$/u.exec(path);
+    if (dmRecallMatch && request.method() === 'POST') {
+      return route.fulfill({ json: { ok: true, mid: decodeURIComponent(dmRecallMatch[1]) } });
+    }
+    const dmDestroyMatch: RegExpExecArray | null =
+      /^\/api\/ui\/accounts\/[^/]+\/direct-messages\/([^/]+)\/destroy$/u.exec(path);
+    if (dmDestroyMatch && request.method() === 'POST') {
+      return route.fulfill({ json: { ok: true, mid: decodeURIComponent(dmDestroyMatch[1]) } });
+    }
+    if (
+      /^\/api\/ui\/accounts\/[^/]+\/direct-messages\/public\/destroy-all$/u.test(path) &&
+      request.method() === 'POST'
+    ) {
+      return route.fulfill({ json: { ok: true } });
+    }
+    if (
+      /^\/api\/ui\/accounts\/[^/]+\/direct-messages\/block-status$/u.test(path) &&
+      request.method() === 'GET'
+    ) {
+      const uidsParam: string = url.searchParams.get('uids') ?? '';
+      const includePublic: boolean = url.searchParams.get('includePublic') === '1';
+      const users: Record<string, { blocked: boolean; blockedInteractive: boolean }> = {};
+      for (const uid of uidsParam.split(',').filter(Boolean)) {
+        users[uid] = { blocked: Boolean(blockedDmUsers.get(uid)), blockedInteractive: false };
+      }
+      return route.fulfill({
+        json: { users, publicBlocked: includePublic ? publicDmBlocked : null },
+      });
+    }
+    if (/^\/api\/ui\/accounts\/[^/]+\/direct-messages\/block$/u.test(path) && request.method() === 'POST') {
+      const input: Record<string, unknown> = requestJson(request);
+      const uids: string[] = Array.isArray(input.uids)
+        ? input.uids.filter((v): v is string => typeof v === 'string')
+        : [];
+      const blocked: boolean = Boolean(input.blocked);
+      for (const uid of uids) blockedDmUsers.set(uid, blocked);
+      return route.fulfill({ json: { ok: true, blocked, uids } });
+    }
+    if (
+      /^\/api\/ui\/accounts\/[^/]+\/direct-messages\/public\/block-all$/u.test(path) &&
+      request.method() === 'POST'
+    ) {
+      const input: Record<string, unknown> = requestJson(request);
+      publicDmBlocked = Boolean(input.blocked);
+      return route.fulfill({ json: { ok: true, blocked: publicDmBlocked } });
+    }
+    if (/^\/api\/ui\/accounts\/[^/]+\/friends\/bilateral$/u.test(path) && request.method() === 'GET') {
+      const q: string = (url.searchParams.get('q') ?? '').trim().toLowerCase();
+      const friends = [
+        {
+          uid: '80011',
+          screenName: '互关好友甲',
+          avatarUrl: '',
+          verified: true,
+          description: '双向关注测试用户',
+        },
+        {
+          uid: '80012',
+          screenName: '互关好友乙',
+          avatarUrl: '',
+          verified: false,
+          description: '普通测试用户',
+        },
+      ].filter((f) => !q || f.screenName.toLowerCase().includes(q) || f.uid.includes(q));
+      return route.fulfill({ json: { friends } });
+    }
+    if (/^\/api\/ui\/accounts\/[^/]+\/weibo-users\/lookup$/u.test(path) && request.method() === 'GET') {
+      const uidParam: string = (url.searchParams.get('uid') ?? '').trim();
+      const nameParam: string = (url.searchParams.get('screenName') ?? '').trim();
+      const resolvedUid: string = uidParam || '888888';
+      const resolvedName: string = nameParam || `微博用户_${resolvedUid}`;
+      return route.fulfill({
+        json: {
+          user: {
+            uid: resolvedUid,
+            screenName: resolvedName,
+            avatarUrl: '',
+            verified: false,
+            description: '通过查找接口获取的资料',
+          },
+        },
+      });
+    }
+    if (/^\/api\/ui\/accounts\/[^/]+\/conversations\/pin$/u.test(path) && request.method() === 'POST') {
+      const input: Record<string, unknown> = requestJson(request);
+      return route.fulfill({
+        json: {
+          ok: true,
+          targetType: input.targetType === 'group' ? 'group' : 'dm',
+          targetId: String(input.targetId ?? ''),
+          pinned: Boolean(input.pinned),
+        },
+      });
+    }
+    const groupNotifyMatch: RegExpExecArray | null =
+      /^\/api\/ui\/accounts\/[^/]+\/groups\/([^/]+)\/notification-setting$/u.exec(path);
+    if (groupNotifyMatch) {
+      const groupId: string = decodeURIComponent(groupNotifyMatch[1]);
+      if (request.method() === 'GET') {
+        return route.fulfill({ json: { ok: true, groupId, muted: Boolean(mutedGroups.get(groupId)) } });
+      }
+      if (request.method() === 'POST') {
+        const input: Record<string, unknown> = requestJson(request);
+        const muted: boolean = Boolean(input.muted);
+        mutedGroups.set(groupId, muted);
+        return route.fulfill({ json: { ok: true, groupId, muted } });
+      }
+    }
+    const groupFetchLiveMatch: RegExpExecArray | null =
+      /^\/api\/ui\/accounts\/[^/]+\/groups\/([^/]+)\/messages\/fetch-live$/u.exec(path);
+    if (groupFetchLiveMatch && request.method() === 'POST') {
+      const input: Record<string, unknown> = requestJson(request);
+      const ids: string[] = Array.isArray(input.messageIds)
+        ? input.messageIds.filter((v): v is string => typeof v === 'string')
+        : [];
+      return route.fulfill({
+        json: {
+          messages: ids.map((id) => ({
+            messageId: id,
+            senderUid: '80001',
+            senderName: '张三',
+            content: `实时拉取的群消息 #${id}`,
+            messageTime: 1_700_000_100,
+            mediaType: 0,
+            raw: { id, content: `实时拉取的群消息 #${id}` },
+          })),
+        },
+      });
+    }
+    if (
+      /^\/api\/ui\/accounts\/[^/]+\/direct-messages\/fetch-live$/u.test(path) &&
+      request.method() === 'POST'
+    ) {
+      const input: Record<string, unknown> = requestJson(request);
+      const ids: string[] = Array.isArray(input.messageIds)
+        ? input.messageIds.filter((v): v is string => typeof v === 'string')
+        : [];
+      return route.fulfill({
+        json: {
+          messages: ids.map((id) => ({
+            messageId: id,
+            senderUid: '80001',
+            senderName: '张三',
+            recipientUid: '90001',
+            content: `实时拉取的私信 #${id}`,
+            messageTime: 1_700_000_400,
+            assets: [],
+          })),
+        },
+      });
+    }
+    if (/^\/api\/ui\/accounts\/[^/]+\/short-url\/info$/u.test(path) && request.method() === 'GET') {
+      const shortUrl: string = url.searchParams.get('url') ?? '';
+      return route.fulfill({
+        json: {
+          urlShort: shortUrl,
+          urlLong: 'https://weibo.com/article/expanded-demo',
+          title: '微博官方长文标题',
+          description: '展开后的短链描述',
+          type: 0,
+          result: true,
+        },
+      });
+    }
+    if (path === '/api/ui/emojis/manifest' && request.method() === 'GET') {
+      return route.fulfill({
+        json: {
+          emojis: emojiManifest,
+          updatedAt: emojiManifestUpdatedAt,
+          count: Object.keys(emojiManifest).length,
+        },
+      });
+    }
+    if (/^\/api\/ui\/accounts\/[^/]+\/emojis\/sync$/u.test(path) && request.method() === 'POST') {
+      const syncedEmojis: Record<string, string> = {
+        ...emojiManifest,
+        测试新表情: '/api/ui/assets/proxy?url=mock-emoji',
+      };
+      const added: number = Object.keys(syncedEmojis).length - Object.keys(emojiManifest).length;
+      emojiManifest = syncedEmojis;
+      emojiManifestUpdatedAt = 1_700_000_999;
+      return route.fulfill({
+        json: {
+          ok: true,
+          total: Object.keys(emojiManifest).length,
+          added,
+          updatedAt: emojiManifestUpdatedAt,
+          emojis: emojiManifest,
+        },
+      });
     }
     if (path === '/api/ui/assets/proxy') {
       return route.fulfill({
