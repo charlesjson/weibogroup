@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
 	"weibogroup/internal/realtime"
 	"weibogroup/internal/weiboclient"
@@ -59,7 +60,6 @@ func SplitPreservedCookies(rawJSON string) (preserved, scoped []weiboclient.Stor
 }
 
 func NewCookieSyncer(store *Store, acc RuntimeAccount, leaseKey, leaseOwner string, sess *weiboclient.Session, prev *string, preserved []weiboclient.StoredCookie) *CookieSyncer {
-	rev, _ := sess.Jar().Snapshot()
 	return &CookieSyncer{
 		store:      store,
 		accountID:  acc.ID,
@@ -69,7 +69,7 @@ func NewCookieSyncer(store *Store, acc RuntimeAccount, leaseKey, leaseOwner stri
 		generation: acc.SessionGeneration,
 		previous:   prev,
 		preserved:  preserved,
-		lastRev:    rev,
+		lastRev:    0,
 		session:    sess,
 	}
 }
@@ -127,7 +127,9 @@ func (w *WeiboClient) Verify(ctx context.Context) (any, error) {
 func (w *WeiboClient) Refresh(ctx context.Context, mode weiboclient.RefreshMode) (*weiboclient.RefreshResult, error) {
 	res, err := w.Session.Refresh(ctx, weiboclient.RefreshOptions{Mode: mode})
 	if w.Syncer != nil {
-		if syncErr := w.Syncer.Sync(ctx); syncErr != nil {
+		syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if syncErr := w.Syncer.Sync(syncCtx); syncErr != nil {
 			return nil, syncErr
 		}
 	}

@@ -120,6 +120,17 @@ func (s *Session) Restore(ctx context.Context, uid string, cookies []StoredCooki
 	s.client.Jar = s.jar
 	result, err := s.Verify(ctx, uid)
 	if err != nil {
+		if (errors.Is(err, ErrAuth) || errors.Is(err, ErrMalformed)) && s.jar.HasSSOCookies() {
+			s.uid = uid
+			res, rerr := s.Refresh(ctx, RefreshOptions{Mode: RefreshRecovery})
+			if rerr == nil && res != nil && res.Primary != nil {
+				return res.Primary, nil
+			}
+			s.uid = ""
+			if rerr != nil {
+				return nil, rerr
+			}
+		}
 		return nil, err
 	}
 	s.uid = uid
@@ -473,21 +484,38 @@ func (s *Session) QR(ctx context.Context, start bool) (any, error) {
 	}
 	redirect, _ := data["url"].(string)
 	s.qrid = ""
-	for i := 0; i < 8; i++ {
+	const maxQRHops = 10
+	for i := 0; i < maxQRHops; i++ {
 		u, e := url.Parse(redirect)
 		if e != nil || u.Scheme != "https" || u.User != nil || !LoginHost(u.Host) {
 			return nil, ErrRisk
 		}
-		_, r, e := s.Call(ctx, http.MethodGet, u.String(), "")
+		b, r, e := s.Call(ctx, http.MethodGet, u.String(), "")
 		if e != nil {
 			return nil, e
 		}
 		if r.StatusCode == 200 {
+			if isSSOHost(u.Hostname()) {
+				if target := extractSSOHtmlRedirect(b); target != "" {
+					next, parseErr := url.Parse(target)
+					if parseErr != nil || i == maxQRHops-1 {
+						return nil, ErrRisk
+					}
+					if !next.IsAbs() {
+						next = u.ResolveReference(next)
+					}
+					redirect = next.String()
+					continue
+				}
+			}
 			break
 		}
 		next, e := r.Location()
-		if r.StatusCode < 300 || r.StatusCode >= 400 || e != nil || i == 7 {
+		if r.StatusCode < 300 || r.StatusCode >= 400 || e != nil || i == maxQRHops-1 {
 			return nil, ErrRisk
+		}
+		if !next.IsAbs() {
+			next = u.ResolveReference(next)
 		}
 		redirect = next.String()
 	}

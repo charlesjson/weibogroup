@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
+	"html"
 	"io"
 	"math/big"
 	"net/http"
@@ -26,10 +28,58 @@ const (
 	weiboHotTimelineURL  = "https://weibo.com/ajax/feed/hottimeline?refresh=2&group_id=102803&containerid=102803&extparam=discover%7Cnew_feed&max_id=0&count=10"
 	weiboStatusShowURL   = "https://weibo.com/ajax/statuses/show?id="
 	maxRefreshBrowsePost = 2
-	maxRefreshHops       = 6
+	maxRefreshHops       = 10
 )
 
-var validMblogID = regexp.MustCompile(`^[A-Za-z0-9]{4,32}$`)
+var (
+	validMblogID      = regexp.MustCompile(`^[A-Za-z0-9]{4,32}$`)
+	jsReplacePattern  = regexp.MustCompile(`(?i)location\.replace\(\s*(?:"([^"]+)"|'([^']+)')\s*\)`)
+	metaRefreshClause = regexp.MustCompile(`(?is)<meta[^>]+http-equiv\s*=\s*['"]?refresh['"]?[^>]*content\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+	metaURLParam      = regexp.MustCompile(`(?is)\burl\s*=\s*(.+)`)
+)
+
+func sinaSSOLoginURL() string {
+	return fmt.Sprintf(
+		"https://login.sina.com.cn/sso/login.php?url=https%%3A%%2F%%2Fweibo.com%%2F&_rand=%.3f&gateway=1&service=miniblog&entry=miniblog&useticket=1&returntype=META&sudaref=&_client_version=0.6.33",
+		float64(time.Now().UnixMilli())/1000.0,
+	)
+}
+
+func isSSOHost(host string) bool {
+	switch strings.ToLower(host) {
+	case "login.sina.com.cn", "passport.weibo.com", "passport.weibo.cn":
+		return true
+	}
+	return false
+}
+
+func firstNonEmptySubmatch(m [][]byte) string {
+	for i := 1; i < len(m); i++ {
+		if len(m[i]) > 0 {
+			return string(m[i])
+		}
+	}
+	return ""
+}
+
+func extractSSOHtmlRedirect(body []byte) string {
+	if m := jsReplacePattern.FindSubmatch(body); len(m) >= 2 {
+		if target := strings.TrimSpace(html.UnescapeString(firstNonEmptySubmatch(m))); target != "" {
+			return target
+		}
+	}
+	if m := metaRefreshClause.FindSubmatch(body); len(m) >= 2 {
+		content := html.UnescapeString(firstNonEmptySubmatch(m))
+		if um := metaURLParam.FindStringSubmatch(content); len(um) >= 2 {
+			target := strings.TrimSpace(um[1])
+			target = strings.Trim(target, `"' `)
+			if target != "" {
+				return target
+			}
+		}
+	}
+	return ""
+}
 
 // RefreshOptions configures an HTTP cookie-refresh transaction.
 type RefreshOptions struct {
@@ -101,9 +151,47 @@ func (s *Session) Refresh(ctx context.Context, opts RefreshOptions) (*RefreshRes
 		uid:    s.uid,
 	}
 
-	// Step A: Visit weibo.com homepage (refreshes WBPSESS & XSRF-TOKEN).
-	if err := staged.followRefreshPage(ctx, weiboHomeURL, weiboHomeURL, maxRefreshHops); err != nil {
-		return nil, err
+	// Step A: Visit weibo.com homepage (refreshes WBPSESS & XSRF-TOKEN) or
+	// proactively invoke Sina SSO gateway when the 7-day SUB/SUBP window is ending.
+	if mode == RefreshPeriodic && stagedJar.ShouldProactivelyRenewSSO(time.Now()) {
+		ssoErr := staged.followRefreshPage(ctx, sinaSSOLoginURL(), weiboHomeURL, maxRefreshHops)
+		if ssoErr == ErrAuth || ssoErr == ErrRisk {
+			return nil, ssoErr
+		}
+		if ssoErr != nil && !stagedJar.hasMutatedSSO(baseline) {
+			if err := staged.followRefreshPage(ctx, weiboHomeURL, weiboHomeURL, maxRefreshHops); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		if err := staged.followRefreshPage(ctx, weiboHomeURL, weiboHomeURL, maxRefreshHops); err != nil {
+			return nil, err
+		}
+	}
+
+	commitStaged := func(primary any) *RefreshResult {
+		diff, changed := s.jar.applyStagedDelta(baseline, stagedJar)
+		return &RefreshResult{
+			Primary:          primary,
+			Refreshed:        changed,
+			Mode:             string(mode),
+			BrowsedPosts:     0,
+			CookieDiff:       diff,
+			WbpsessExpiresAt: s.jar.WbpsessExpiresAt(),
+		}
+	}
+
+	// Single-use ALC tokens are rotated immediately on login.sina.com.cn.
+	// If SSO cookies mutated, verify and commit atomically right away without
+	// optional feed-browsing sleeps that could abort and discard the new ALC.
+	if stagedJar.hasMutatedSSO(baseline) {
+		vctx, vcancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer vcancel()
+		primary, err := staged.Verify(vctx, s.uid)
+		if err != nil {
+			return nil, err
+		}
+		return commitStaged(primary), nil
 	}
 
 	// Step B: Periodic mode emulates feed/post browsing via pure AJAX endpoints.
@@ -123,6 +211,18 @@ func (s *Session) Refresh(ctx context.Context, opts RefreshOptions) (*RefreshRes
 
 	// Step D: Validate identity before committing any staged cookie mutations.
 	primary, err := staged.Verify(ctx, s.uid)
+	if errors.Is(err, ErrAuth) && mode == RefreshRecovery && stagedJar.HasSSOCookies() {
+		if ssoErr := staged.followRefreshPage(ctx, sinaSSOLoginURL(), weiboHomeURL, maxRefreshHops); ssoErr != nil {
+			return nil, ssoErr
+		}
+		vctx := ctx
+		if stagedJar.hasMutatedSSO(baseline) {
+			var vcancel context.CancelFunc
+			vctx, vcancel = context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			defer vcancel()
+		}
+		primary, err = staged.Verify(vctx, s.uid)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -189,6 +289,29 @@ func (s *Session) followRefreshPage(ctx context.Context, startURL, referer strin
 		if readErr != nil {
 			return ErrNetwork
 		}
+		if isSSOHost(req.URL.Hostname()) {
+			if target := extractSSOHtmlRedirect(body); target != "" {
+				loc, locErr := url.Parse(target)
+				if locErr != nil {
+					return ErrNetwork
+				}
+				if !loc.IsAbs() {
+					loc = req.URL.ResolveReference(loc)
+				}
+				if loc.Scheme != "https" || loc.User != nil || !refreshAllowedHost(loc.Hostname()) {
+					return ErrRisk
+				}
+				if redirectErr := classifyRefreshRedirect(loc); redirectErr != nil {
+					return redirectErr
+				}
+				if hop == maxHops {
+					return ErrRisk
+				}
+				referer = cur
+				cur = loc.String()
+				continue
+			}
+		}
 		// Do not run IdentityPageError on 200 HTML shells for weibo.com or /chat:
 		// valid SPA shells reference strings like "captcha" in frontend JS configs.
 		// Redirect classification above plus final Step D Verify(ctx, s.uid)
@@ -198,7 +321,31 @@ func (s *Session) followRefreshPage(ctx context.Context, startURL, referer strin
 	return ErrRisk
 }
 
+func isAllowedSSORedirect(loc *url.URL) bool {
+	host := strings.ToLower(loc.Hostname())
+	path := strings.ToLower(loc.Path)
+	q := loc.Query()
+	if host == "login.sina.com.cn" && path == "/sso/login.php" && q.Get("gateway") == "1" {
+		return true
+	}
+	if (host == "passport.weibo.com" || host == "passport.weibo.cn") &&
+		(path == "/sso/crossdomain" || path == "/wbsso/login") &&
+		q.Get("ticket") != "" {
+		return true
+	}
+	if host == "login.sina.com.cn" && path == "/sso/crossdomain" {
+		return true
+	}
+	return false
+}
+
 func classifyRefreshRedirect(loc *url.URL) error {
+	if isAllowedSSORedirect(loc) {
+		return nil
+	}
+	if loc.Query().Get("retcode") == "6102" {
+		return ErrAuth
+	}
 	host := strings.ToLower(loc.Hostname())
 	path := strings.ToLower(loc.Path)
 	if host == "passport.weibo.com" || host == "passport.weibo.cn" {

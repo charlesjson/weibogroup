@@ -209,7 +209,11 @@ func RunAccountWorker(ctx context.Context, deps WorkerDeps, account RuntimeAccou
 	}
 
 	syncer := NewCookieSyncer(deps.Store, *rowAcc, leaseKey, owner, sess, prevPtr, preserved)
-	_ = syncer.Sync(workerCtx)
+	syncCtx, syncCancel := context.WithTimeout(context.WithoutCancel(workerCtx), 10*time.Second)
+	if syncErr := syncer.Sync(syncCtx); syncErr != nil {
+		log.Warn("initial cookie sync failed after session restore", "err", syncErr.Error())
+	}
+	syncCancel()
 
 	govMode := GovernorEnforce
 	if deps.Cfg.GovernorMode == "observe" {

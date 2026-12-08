@@ -286,7 +286,7 @@ func scope(account, group string) error {
 	return nil
 }
 
-type userProfileRow struct {
+type UserProfileRow struct {
 	UID            string  `gorm:"column:uid"`
 	ScreenName     *string `gorm:"column:screen_name"`
 	Gender         *string `gorm:"column:gender"`
@@ -312,7 +312,7 @@ type userProfileRow struct {
 	UpdatedAt      int64   `gorm:"column:updated_at"`
 }
 
-func profileObject(p userProfileRow) object {
+func profileObject(p UserProfileRow) object {
 	return object{
 		"uid":            p.UID,
 		"screenName":     p.ScreenName,
@@ -354,7 +354,7 @@ func (s *Server) users(r *request) (any, error) {
 		Joins("JOIN accounts AS a ON a.account_id = group_members.account_id").
 		Where("a.owner_user_id = ? AND group_members.uid = p.uid", r.owner)
 	if uid := r.PathValue("uid"); uid != "" {
-		var p userProfileRow
+		var p UserProfileRow
 		err := db.Table("user_profiles AS p").
 			Select(profileSelectCols).
 			Where("EXISTS (?) AND p.uid = ?", ownerMemberSub, uid).
@@ -373,7 +373,7 @@ func (s *Server) users(r *request) (any, error) {
 		for _, id := range rawUIDs {
 			strUIDs = append(strUIDs, txt(id))
 		}
-		var rows []userProfileRow
+		var rows []UserProfileRow
 		if len(strUIDs) > 0 {
 			if err := db.Table("user_profiles AS p").
 				Select(profileSelectCols).
@@ -422,7 +422,7 @@ func (s *Server) users(r *request) (any, error) {
 	offset := r.num("offset", 0)
 	limit := r.num("limit", 200)
 	type userProfileWithTotal struct {
-		userProfileRow
+		UserProfileRow
 		TotalCount int64 `gorm:"column:total_count"`
 	}
 	listQ := db.Table("user_profiles AS p").
@@ -457,12 +457,12 @@ func (s *Server) users(r *request) (any, error) {
 	}
 	rows := make([]object, 0, len(scanned))
 	for _, p := range scanned {
-		rows = append(rows, profileObject(p.userProfileRow))
+		rows = append(rows, profileObject(p.UserProfileRow))
 	}
 	return object{kind: rows, "total": count}, nil
 }
 
-type historyJobRow struct {
+type HistoryJobRow struct {
 	ID               int64   `gorm:"column:id"`
 	AccountID        string  `gorm:"column:account_id"`
 	GroupID          string  `gorm:"column:group_id"`
@@ -496,7 +496,7 @@ type historyJobRow struct {
 	ClaimGeneration  int     `gorm:"column:claim_generation"`
 }
 
-func historyJobObject(j historyJobRow, external, stripNils bool) object {
+func historyJobObject(j HistoryJobRow, external, stripNils bool) object {
 	out := object{
 		"id":               j.ID,
 		"accountId":        j.AccountID,
@@ -616,7 +616,7 @@ func (s *Server) history(r *request) (any, error) {
 			q = q.Where("j.status = ?", status)
 		}
 		limit, offset := r.num("limit", 20), r.num("offset", 0)
-		var scanned []historyJobRow
+		var scanned []HistoryJobRow
 		if err := q.Order("j.created_at DESC, j.id DESC").Limit(limit + 1).Offset(offset).Scan(&scanned).Error; err != nil {
 			return nil, err
 		}
@@ -653,7 +653,7 @@ func (s *Server) history(r *request) (any, error) {
 			Order("j.created_at DESC, j.id DESC").
 			Limit(1)
 	}
-	var scanned []historyJobRow
+	var scanned []HistoryJobRow
 	if err := q.Scan(&scanned).Error; err != nil {
 		return nil, err
 	}
@@ -749,7 +749,7 @@ func (s *Server) groupCollectionStatus(r *request) (any, error) {
 		})
 	}
 
-	var activeScanned []historyJobRow
+	var activeScanned []HistoryJobRow
 	err = db.Table("history_jobs AS j").
 		Joins("JOIN accounts AS a ON a.account_id = j.account_id").
 		Where("a.owner_user_id = ? AND j.account_id = ? AND j.group_id = ? AND j.status IN ('queued', 'running', 'paused', 'canceling')", r.owner, a, g).

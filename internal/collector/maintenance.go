@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math/rand/v2"
 	"os"
 	"strconv"
 	"strings"
@@ -84,7 +85,7 @@ func NewAccountMaintenance(
 	}
 	refreshIv := resolveRefreshInterval()
 	outage := max(3*pollIv, 10*time.Minute)
-	return &AccountMaintenance{
+	m := &AccountMaintenance{
 		store:               store,
 		client:              client,
 		bus:                 bus,
@@ -100,11 +101,18 @@ func NewAccountMaintenance(
 		outageThreshold:     outage,
 		nextPollAt:          now.Add(pollIv),
 		nextContactAt:       now.Add(contactIv),
-		nextRefreshAt:       now.Add(refreshIv),
 		lastPollOkMono:      now,
 		prevWall:            now,
 		prevMono:            now,
 	}
+	m.nextRefreshAt = now.Add(m.nextRefreshDelay())
+	return m
+}
+
+func (m *AccountMaintenance) nextRefreshDelay() time.Duration {
+	// Randomize between 0.75x and 1.50x of base interval (15-30m for 20m default).
+	factor := 0.75 + rand.Float64()*0.75
+	return time.Duration(float64(m.refreshInterval) * factor)
 }
 
 func (m *AccountMaintenance) LastSuccessfulPollAt() *int64 {
@@ -296,10 +304,33 @@ func (m *AccountMaintenance) RunPass(ctx context.Context) {
 	refreshDue := !now.Before(m.nextRefreshAt) && (gov == nil || !gov.ShouldPauseBackgroundWork())
 	if ctx.Err() == nil && (shouldProbe || refreshDue) {
 		if refreshDue {
-			m.nextRefreshAt = now.Add(m.refreshInterval)
+			m.nextRefreshAt = now.Add(m.nextRefreshDelay())
 		}
 		if shouldProbe && gov != nil {
-			if err := gov.ExecuteProbe(ctx, func() error { _, e := m.client.Verify(ctx); return e }); err != nil {
+			err := gov.ExecuteProbe(ctx, func() error {
+				if _, verr := m.client.Verify(ctx); verr != nil {
+					if errors.Is(verr, weiboclient.ErrAuth) && m.client.Session != nil && m.client.Session.Jar().HasSSOCookies() {
+						m.log.Info("identity probe returned auth error; attempting HTTP SSO cookie refresh")
+						res, rerr := m.client.Refresh(ctx, weiboclient.RefreshRecovery)
+						if rerr == nil && res != nil {
+							m.log.Info("session recovered via HTTP SSO cookie refresh",
+								"diffAdded", res.CookieDiff.Added,
+								"diffChanged", res.CookieDiff.Changed,
+								"diffExtended", res.CookieDiff.Extended,
+								"wbpsessExpiresAt", res.WbpsessExpiresAt,
+							)
+							return nil
+						}
+						if rerr != nil {
+							m.log.Warn("HTTP SSO cookie refresh failed during probe", "err", rerr.Error())
+							return rerr
+						}
+					}
+					return verr
+				}
+				return nil
+			})
+			if err != nil {
 				m.log.Warn("account identity probe failed", "sessionStatus", gov.SessionStatus(), "err", err.Error())
 				m.recoverMalformedProbe(ctx, err)
 			}
@@ -384,6 +415,12 @@ func (m *AccountMaintenance) startBackgroundCookieRefresh(ctx context.Context) {
 				"browsedPosts", res.BrowsedPosts,
 				"diffAdded", res.CookieDiff.Added,
 				"diffChanged", res.CookieDiff.Changed,
+				"diffExtended", res.CookieDiff.Extended,
+				"wbpsessExpiresAt", res.WbpsessExpiresAt,
+			)
+		} else if res != nil {
+			m.log.Info("periodic HTTP cookie refresh completed (no cookie changes)",
+				"browsedPosts", res.BrowsedPosts,
 				"wbpsessExpiresAt", res.WbpsessExpiresAt,
 			)
 		}

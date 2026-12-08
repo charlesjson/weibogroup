@@ -83,7 +83,7 @@ func (s *Server) manageMessages(r *request) (any, error) {
 			return nil, err
 		}
 		type trashRow struct {
-			messageHydrateRow
+			MessageHydrateRow
 			DeletedAt *int64 `gorm:"column:deleted_at"`
 		}
 		var scanned []trashRow
@@ -106,7 +106,7 @@ func (s *Server) manageMessages(r *request) (any, error) {
 		}
 		rows := make([]object, 0, len(scanned))
 		for _, item := range scanned {
-			m := item.messageHydrateRow.toObject()
+			m := item.MessageHydrateRow.toObject()
 			delete(m, "_score")
 			m["deletedAt"] = item.DeletedAt
 			rows = append(rows, m)
@@ -183,7 +183,7 @@ func (s *Server) adminHistory(r *request) (any, error) {
 	}
 	now := time.Now().Unix()
 	type adminJobRow struct {
-		historyJobRow
+		HistoryJobRow
 		GroupName     *string `gorm:"column:group_name"`
 		AccountLabel  string  `gorm:"column:account_label"`
 		WorkerOnline  bool    `gorm:"column:worker_online"`
@@ -206,7 +206,7 @@ func (s *Server) adminHistory(r *request) (any, error) {
 	}
 	rows := make([]object, 0, len(scanned))
 	for _, j := range scanned {
-		item := historyJobObject(j.historyJobRow, false, true)
+		item := historyJobObject(j.HistoryJobRow, false, true)
 		if j.GroupName != nil {
 			item["groupName"] = *j.GroupName
 		}

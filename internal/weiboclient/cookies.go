@@ -7,6 +7,7 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -114,6 +115,33 @@ func NewJar(saved []StoredCookie) *SessionJar {
 // Cookies implements http.CookieJar.
 func (s *SessionJar) Cookies(u *url.URL) []*http.Cookie { return s.jar.Cookies(u) }
 
+var extraCookieExpiresLayouts = []string{
+	"Monday, 02-Jan-2006 15:04:05 MST",
+	"Monday, 02-Jan-2006 15:04:05 -0700",
+	"Monday, 02 Jan 2006 15:04:05 MST",
+	time.RFC1123,
+	time.RFC1123Z,
+	time.RFC850,
+	time.ANSIC,
+}
+
+func parseCookieExpires(c *http.Cookie) int64 {
+	if c.MaxAge > 0 {
+		return time.Now().Unix() + int64(c.MaxAge)
+	}
+	if !c.Expires.IsZero() {
+		return c.Expires.Unix()
+	}
+	if raw := strings.TrimSpace(c.RawExpires); raw != "" {
+		for _, layout := range extraCookieExpiresLayouts {
+			if t, err := time.Parse(layout, raw); err == nil {
+				return t.Unix()
+			}
+		}
+	}
+	return -1
+}
+
 // SetCookies implements http.CookieJar, filtering out third-party domains and
 // partitioned cookies while advancing the jar revision on each update.
 func (s *SessionJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
@@ -141,14 +169,14 @@ func (s *SessionJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 			}
 		}
 		key := host + "\n" + p + "\n" + c.Name
-		expires := int64(-1)
-		if !c.Expires.IsZero() {
-			expires = c.Expires.Unix()
+		expires := parseCookieExpires(c)
+		jarCookie := c
+		if c.Expires.IsZero() && c.MaxAge == 0 && expires > 0 {
+			cc := *c
+			cc.Expires = time.Unix(expires, 0)
+			jarCookie = &cc
 		}
-		if c.MaxAge > 0 {
-			expires = time.Now().Unix() + int64(c.MaxAge)
-		}
-		s.jar.SetCookies(u, []*http.Cookie{c})
+		s.jar.SetCookies(u, []*http.Cookie{jarCookie})
 		if c.MaxAge < 0 || (expires != -1 && expires <= time.Now().Unix()) {
 			delete(s.stored, key)
 		} else {
@@ -313,6 +341,109 @@ func (s *SessionJar) WbpsessExpiresAt() int64 {
 		}
 	}
 	return 0
+}
+
+func isCookieUnexpiredAt(c StoredCookie, now float64) bool {
+	return c.Expires <= 0 || c.Expires > now
+}
+
+// HasSSOCookies reports whether the jar holds unexpired Sina SSO credentials
+// (ALC on login.sina.com.cn or SUB on sina.com.cn) capable of silently renewing
+// expired weibo.com SUB/SUBP cookies.
+func (s *SessionJar) HasSSOCookies() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := float64(time.Now().Unix())
+	for _, c := range s.stored {
+		if !isCookieUnexpiredAt(c, now) || c.Value == "" {
+			continue
+		}
+		dom := strings.TrimPrefix(strings.ToLower(c.Domain), ".")
+		if c.Name == "ALC" && dom == "login.sina.com.cn" {
+			return true
+		}
+		if c.Name == "SUB" && dom == "sina.com.cn" {
+			return true
+		}
+	}
+	return false
+}
+
+// SinaSubpExpiresAt returns the Unix expiration timestamp of SUBP@sina.com.cn,
+// or 0 if not present, expired, or session-scoped.
+func (s *SessionJar) SinaSubpExpiresAt() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := float64(time.Now().Unix())
+	for _, c := range s.stored {
+		dom := strings.TrimPrefix(strings.ToLower(c.Domain), ".")
+		if c.Name == "SUBP" && dom == "sina.com.cn" && c.Expires > now {
+			return int64(c.Expires)
+		}
+	}
+	return 0
+}
+
+// WeiboAlfExpiresAt returns the Unix expiration timestamp of ALF@weibo.com
+// (falling back to ALF@sina.com.cn or ALF's Unix-epoch value when stored as a
+// session cookie due to non-standard Expires headers), or 0 if unavailable.
+func (s *SessionJar) WeiboAlfExpiresAt() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := float64(time.Now().Unix())
+	var fallback int64
+	for _, c := range s.stored {
+		dom := strings.TrimPrefix(strings.ToLower(c.Domain), ".")
+		if c.Name != "ALF" || (dom != "weibo.com" && dom != "sina.com.cn") {
+			continue
+		}
+		if c.Expires > now {
+			if dom == "weibo.com" {
+				return int64(c.Expires)
+			}
+			fallback = int64(c.Expires)
+			continue
+		}
+		if c.Expires <= 0 && fallback == 0 {
+			if parsed, err := strconv.ParseInt(strings.TrimSpace(c.Value), 10, 64); err == nil && parsed > int64(now) {
+				fallback = parsed
+			}
+		}
+	}
+	return fallback
+}
+
+// ShouldProactivelyRenewSSO reports whether periodic refresh should proactively
+// run the Sina SSO gateway renewal before the 7-day SUB/SUBP window lapses.
+func (s *SessionJar) ShouldProactivelyRenewSSO(now time.Time) bool {
+	if !s.HasSSOCookies() {
+		return false
+	}
+	if subpExp := s.SinaSubpExpiresAt(); subpExp > 0 {
+		return subpExp <= now.Add(24*time.Hour).Unix()
+	}
+	if alfExp := s.WeiboAlfExpiresAt(); alfExp > 0 {
+		return alfExp <= now.Add(24*24*time.Hour).Unix()
+	}
+	return false
+}
+
+func (s *SessionJar) hasMutatedSSO(baseline map[string]StoredCookie) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, c := range s.stored {
+		dom := strings.TrimPrefix(strings.ToLower(c.Domain), ".")
+		isSSOKey := (c.Name == "ALC" && dom == "login.sina.com.cn") ||
+			(c.Name == "SUB" && (dom == "sina.com.cn" || dom == "weibo.com"))
+		if !isSSOKey {
+			continue
+		}
+		base, ok := baseline[k]
+		if !ok || base.Value != c.Value {
+			return true
+		}
+	}
+	return false
 }
 
 // CookieHeaderFor builds a Cookie request header for target from stored cookies,

@@ -53,11 +53,11 @@ const userRequest: { run: () => Promise<void>; refresh: () => Promise<void>; can
         limit: String(PAGE),
         offset: String(offset.value),
       });
+      if (selectedGroupId.value) {
+        return listGroupMembers(selectedAccountId.value, selectedGroupId.value, params, signal);
+      }
       if (selectedAccountId.value) params.set('accountId', selectedAccountId.value);
-      if (selectedGroupId.value) params.set('groupId', selectedGroupId.value);
-      return selectedGroupId.value
-        ? listGroupMembers(selectedAccountId.value, selectedGroupId.value, params, signal)
-        : listUserProfiles(params, signal);
+      return listUserProfiles(params, signal);
     },
     commit: (data) => {
       users.value = 'members' in data ? data.members : data.users;

@@ -111,7 +111,7 @@ func (s *Server) selection(r *request) (selection, error) {
 	return f, nil
 }
 
-type messageHydrateRow struct {
+type MessageHydrateRow struct {
 	AccountID        string  `gorm:"column:account_id"`
 	GroupID          string  `gorm:"column:group_id"`
 	GroupName        *string `gorm:"column:group_name"`
@@ -155,7 +155,7 @@ func ptrInt(p *int) any {
 	return *p
 }
 
-func (r messageHydrateRow) toObject() object {
+func (r MessageHydrateRow) toObject() object {
 	var rawVal any
 	if len(r.RawJSON) > 0 {
 		var rawObj object
@@ -212,7 +212,7 @@ func (s *Server) fetchMessagesByTuples(r *request, tuples [][]any, raw bool, sco
 		m.message_type, m.sub_type, m.media_type, m.recall_status,
 		m.is_recalled = 1 AS is_recalled, m.is_system = 1 AS is_system,
 		m.message_kind, m.raw_json, m.quote, ` + scoreExpr + ` AS _score`
-	var scanned []messageHydrateRow
+	var scanned []MessageHydrateRow
 	if err := q.Select(selectSQL, scoreArgs...).Scan(&scanned).Error; err != nil {
 		return nil, err
 	}
