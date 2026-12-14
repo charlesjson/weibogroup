@@ -37,5 +37,5 @@ COPY --chown=1000:1000 docker/weibogroup-init-0090.sql ./docker/weibogroup-init-
 ENV TZ=Asia/Shanghai \
     WEIBO_BROWSER_BIN=/usr/bin/chromium-browser
 USER 1000:1000
-HEALTHCHECK --interval=10s --timeout=5s --retries=6 CMD ["/app/bin/weibogroup-viewer", "-healthcheck"]
+HEALTHCHECK --interval=10s --timeout=5s --start-period=300s --retries=12 CMD ["/app/bin/weibogroup-viewer", "-healthcheck"]
 CMD ["/app/bin/weibogroup-viewer", "-host", "0.0.0.0", "-config", "/app/config/config.yaml", "-public", "/app/public", "-docs", "/app/dist/viewer-docs", "-legacy-export-dir", "/app/data/exports", "-groups", "identity,account-management,read-state,history-control,chat-write,notification-rules,notification-targets,notification-admin,message-management,exports,semantic-search,ai,read-post,realtime,media,health,docs,static,directory,history,messages,unread"]

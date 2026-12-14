@@ -129,8 +129,11 @@ func run(ctx context.Context) error {
 			return errors.New("shadow requires a read-only connection")
 		}
 	} else if *groups != "legacy" {
-		db, err := archive.Open(ctx, cfg.DatabaseURL, "viewer", nil)
+		db, err := archive.Open(ctx, cfg.DatabaseURL, "viewer", func(retryErr error) {
+			slog.Warn("viewer waiting for database migrations", "err", retryErr)
+		})
 		if err != nil {
+			slog.Error("viewer database open failed", "err", err)
 			return err
 		}
 		defer db.SQL.Close()
@@ -140,6 +143,7 @@ func run(ctx context.Context) error {
 		// to the released writer. It never applies migrations in legacy mode.
 		pool, err = workerconfig.OpenDB(cfg.DatabaseURL, "viewer-handback")
 		if err != nil {
+			slog.Error("viewer legacy-mode database open failed", "err", err)
 			return err
 		}
 		defer pool.Close()
@@ -158,27 +162,32 @@ func run(ctx context.Context) error {
 		}
 		handoffState, err = startHandoffState(*stateDir, mode, pool, cfg)
 		if err != nil {
+			slog.Error("viewer handoff state init failed", "err", err)
 			return err
 		}
 		defer handoffState.control.Close()
 	}
 	handler, err := viewer.New(pool, cfg, *groups, *legacy, *ingress, *public, *docs, *shadow)
 	if err != nil {
+		slog.Error("viewer server init failed", "err", err)
 		return err
 	}
 	defer handler.Close()
 	if *handback {
 		if err := handler.SetLegacyMediaGuard(cfg); err != nil {
+			slog.Error("viewer legacy media guard failed", "err", err)
 			return err
 		}
 	}
 	if *exportDirectory != "" {
 		if err := handler.SetLegacyExportDirectory(*exportDirectory); err != nil {
+			slog.Error("viewer legacy export directory init failed", "err", err)
 			return err
 		}
 	}
 	listener, err := net.Listen("tcp", net.JoinHostPort(*host, cfg.ViewerListenPort))
 	if err != nil {
+		slog.Error("viewer listen failed", "err", err)
 		return err
 	}
 	server := http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}

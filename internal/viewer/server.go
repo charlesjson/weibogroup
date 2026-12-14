@@ -305,16 +305,10 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 }
 
 func ensureORMTable(db *gorm.DB, model any) error {
-	var probe []int
-	err := db.Model(model).Select("1").Limit(1).Find(&probe).Error
-	if err == nil {
+	if db.Migrator().HasTable(model) {
 		return nil
 	}
-	var pqErr *pq.Error
-	if errors.As(err, &pqErr) && pqErr.Code == "42P01" {
-		return db.Migrator().CreateTable(model)
-	}
-	return err
+	return db.Migrator().CreateTable(model)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

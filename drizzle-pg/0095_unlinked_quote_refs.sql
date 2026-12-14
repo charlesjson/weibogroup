@@ -1,4 +1,4 @@
-CREATE TABLE "unlinked_quote_refs" (
+CREATE TABLE IF NOT EXISTS "unlinked_quote_refs" (
 	"account_id" text NOT NULL,
 	"group_id" text NOT NULL,
 	"message_id" text NOT NULL,
@@ -9,7 +9,11 @@ CREATE TABLE "unlinked_quote_refs" (
 	CONSTRAINT "unlinked_quote_refs_pk" PRIMARY KEY("account_id","group_id","message_id","depth")
 );
 --> statement-breakpoint
-ALTER TABLE "unlinked_quote_refs" ADD CONSTRAINT "unlinked_quote_refs_message_fk" FOREIGN KEY ("account_id","group_id","message_id") REFERENCES "messages"("account_id","group_id","message_id") ON DELETE cascade ON UPDATE cascade;--> statement-breakpoint
+DO $$ BEGIN
+	IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'unlinked_quote_refs_message_fk') THEN
+		ALTER TABLE "unlinked_quote_refs" ADD CONSTRAINT "unlinked_quote_refs_message_fk" FOREIGN KEY ("account_id","group_id","message_id") REFERENCES "messages"("account_id","group_id","message_id") ON DELETE cascade ON UPDATE cascade;
+	END IF;
+END $$;--> statement-breakpoint
 -- Lock out writers while backfilling so the projection table and triggers become visible atomically.
 LOCK TABLE "messages" IN SHARE ROW EXCLUSIVE MODE;
 --> statement-breakpoint
@@ -55,7 +59,7 @@ SELECT
 	"message_time",
 	CASE
 		WHEN right("node" ->> 'quotedContent', 1) = '…'
-			THEN left(left("node" ->> 'quotedContent', char_length("node" ->> 'quotedContent') - 1), 6)
+			THEN left(left("node" ->> 'quotedContent', GREATEST(char_length("node" ->> 'quotedContent') - 1, 0)), 6)
 		ELSE left("node" ->> 'quotedContent', 256)
 	END,
 	right("node" ->> 'quotedContent', 1) = '…'
@@ -69,8 +73,8 @@ WHERE coalesce("node" ->> 'quotedContent', '') <> ''
 	)
 ON CONFLICT ("account_id", "group_id", "message_id", "depth") DO NOTHING;
 --> statement-breakpoint
-CREATE INDEX "idx_unlinked_quote_refs_exact" ON "unlinked_quote_refs" USING btree ("account_id","group_id","quoted_prefix","message_time") WHERE NOT "is_truncated";--> statement-breakpoint
-CREATE INDEX "idx_unlinked_quote_refs_truncated" ON "unlinked_quote_refs" USING btree ("account_id","group_id","quoted_prefix","message_time") WHERE "is_truncated";--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_unlinked_quote_refs_exact" ON "unlinked_quote_refs" USING btree ("account_id","group_id","quoted_prefix","message_time") WHERE NOT "is_truncated";--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_unlinked_quote_refs_truncated" ON "unlinked_quote_refs" USING btree ("account_id","group_id","quoted_prefix","message_time") WHERE "is_truncated";--> statement-breakpoint
 CREATE OR REPLACE FUNCTION "sync_unlinked_quote_refs"() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
 	v_node jsonb;
@@ -100,7 +104,7 @@ BEGIN
 		THEN
 			v_is_trunc := right(v_qc, 1) = '…';
 			IF v_is_trunc THEN
-				v_prefix := left(left(v_qc, char_length(v_qc) - 1), 6);
+				v_prefix := left(left(v_qc, GREATEST(char_length(v_qc) - 1, 0)), 6);
 			ELSE
 				v_prefix := left(v_qc, 256);
 			END IF;
@@ -134,12 +138,14 @@ BEGIN
 END;
 $$;
 --> statement-breakpoint
+DROP TRIGGER IF EXISTS "messages_unlinked_quote_refs_ins" ON "messages";--> statement-breakpoint
 CREATE TRIGGER "messages_unlinked_quote_refs_ins"
 AFTER INSERT ON "messages"
 FOR EACH ROW
 WHEN (NEW."is_deleted" = 0 AND NEW."quote" IS NOT NULL AND jsonb_typeof(NEW."quote") = 'object')
 EXECUTE FUNCTION "sync_unlinked_quote_refs"();
 --> statement-breakpoint
+DROP TRIGGER IF EXISTS "messages_unlinked_quote_refs_upd" ON "messages";--> statement-breakpoint
 CREATE TRIGGER "messages_unlinked_quote_refs_upd"
 AFTER UPDATE OF "quote", "is_deleted", "message_time" ON "messages"
 FOR EACH ROW
