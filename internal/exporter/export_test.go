@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,11 +42,11 @@ func TestCSVEscapeCellAndParseKeywords(t *testing.T) {
 		}
 	}
 
-	kws := ParseKeywords("one，two  three,four four five six seven eight nine ten eleven twelve")
+	kws := ParseKeywords("one，two  three;four；five,five six seven eight nine ten eleven twelve")
 	if len(kws) != 10 {
 		t.Fatalf("ParseKeywords cap = %d, want 10 (%v)", len(kws), kws)
 	}
-	if kws[0] != "one" || kws[9] != "ten" {
+	if kws[0] != "one" || kws[3] != "four" || kws[4] != "five" || kws[9] != "ten" {
 		t.Fatalf("unexpected keyword cap result: %v", kws)
 	}
 
@@ -222,5 +224,98 @@ func TestPlanUserExportAssetsSkipsDuplicateImagesWithoutFailedPlaceholder(t *tes
 	}
 	if strings.Contains(md.String(), "Image download failed") {
 		t.Fatalf("duplicate image leaked failed placeholder into markdown:\n%s", md.String())
+	}
+}
+
+func TestPlanUserExportAssetsCrossMessageDedup(t *testing.T) {
+	str := func(s string) *string { return &s }
+	msgs := []UserExportMessage{
+		{MessageID: "m1", Content: str("first")},
+		{MessageID: "m2", Content: str("second")},
+	}
+	assets := map[string][]models.MessageAsset{
+		"m1": {
+			{AssetType: "image", AssetKey: "img1", URL: str("https://wx1.sinaimg.cn/large/shared.jpg?t=1")},
+		},
+		"m2": {
+			{AssetType: "image", AssetKey: "img2", URL: str("https://wx1.sinaimg.cn/large/shared.jpg?t=2")},
+		},
+	}
+	resolved, tasks := planUserExportAssets(msgs, assets)
+	if len(tasks) != 1 {
+		t.Fatalf("expected cross-message dedup to produce 1 unique fetch task, got %d (%+v)", len(tasks), tasks)
+	}
+	if len(tasks[0].extraTargets) != 1 || tasks[0].extraTargets[0].msgID != "m2" || tasks[0].extraTargets[0].assetIdx != 0 {
+		t.Fatalf("unexpected extraTargets: %+v", tasks[0].extraTargets)
+	}
+	if len(resolved["m1"]) != 1 || len(resolved["m2"]) != 1 {
+		t.Fatalf("expected both messages to retain resolved asset placeholders: %+v", resolved)
+	}
+}
+
+func TestKeywordLikeConditionAndXLSXSanitization(t *testing.T) {
+	cond2, args2 := keywordLikeCondition("你好")
+	if !strings.Contains(cond2, "weibogroup_text_bigrams(m.content) @> ARRAY[?]::text[]") || len(args2) != 2 || args2[0] != "你好" {
+		t.Fatalf("expected bigram condition for 2-char CJK keyword, got cond=%q args=%v", cond2, args2)
+	}
+	cond3, args3 := keywordLikeCondition("hello")
+	if strings.Contains(cond3, "weibogroup_text_bigrams") || len(args3) != 1 {
+		t.Fatalf("expected plain LIKE for 5-char keyword, got cond=%q args=%v", cond3, args3)
+	}
+
+	if got := sanitizeSheetName(`Bad:Sheet/Name*?[1]`); strings.ContainsAny(got, `:/\*?[]`) {
+		t.Fatalf("sanitizeSheetName leaked illegal Excel chars: %q", got)
+	}
+	longName := strings.Repeat("中", 40)
+	if got := sanitizeSheetName(longName); len([]rune(got)) != 31 {
+		t.Fatalf("sanitizeSheetName rune length = %d, want 31", len([]rune(got)))
+	}
+}
+
+func TestLimitedCountingWriterAndEstimateValidation(t *testing.T) {
+	var buf bytes.Buffer
+	cw := &limitedCountingWriter{w: &buf, maxBytes: 10}
+	if n, err := cw.Write([]byte("12345")); err != nil || n != 5 || cw.Bytes() != 5 {
+		t.Fatalf("first write failed: n=%d err=%v bytes=%d", n, err, cw.Bytes())
+	}
+	if _, err := cw.Write([]byte("678901")); err != ErrExportTooLarge {
+		t.Fatalf("expected ErrExportTooLarge, got %v", err)
+	}
+
+	var emitted []Progress
+	pt := newProgressThrottle(func(p Progress) { emitted = append(emitted, p) })
+	pt.emit(Progress{Stage: "formatting", Processed: 1}, false)
+	pt.emit(Progress{Stage: "formatting", Processed: 2}, false) // throttled
+	pt.emit(Progress{Stage: "finalizing", Processed: 2}, true)  // forced stage change
+	if len(emitted) != 2 || emitted[0].Stage != "formatting" || emitted[1].Stage != "finalizing" {
+		t.Fatalf("unexpected throttled progress events: %+v", emitted)
+	}
+
+	if _, err := EstimateMessages(context.Background(), nil, EstimateRequest{}); err == nil {
+		t.Fatal("expected EstimateMessages nil db error")
+	}
+	if _, err := EstimateUser(context.Background(), nil, EstimateRequest{}); err == nil {
+		t.Fatal("expected EstimateUser nil db error")
+	}
+}
+
+func TestProgressThrottleConcurrentRace(t *testing.T) {
+	var count atomic.Int32
+	pt := newProgressThrottle(func(p Progress) {
+		count.Add(1)
+	})
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 50; i++ {
+				pt.emit(Progress{Stage: "fetching_assets", Processed: i, AssetsDone: id}, i == 0)
+			}
+		}(g)
+	}
+	wg.Wait()
+	if count.Load() < 8 {
+		t.Fatalf("expected at least 8 forced emits, got %d", count.Load())
 	}
 }

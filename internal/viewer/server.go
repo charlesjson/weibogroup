@@ -409,11 +409,15 @@ func (s *Server) route(group, method, path string, fn endpoint) {
 		if err != nil {
 			var ae apiError
 			if !errors.As(err, &ae) {
-				log.Printf("viewer %s failed: %T", path, err)
-				ae = apiError{500, "INTERNAL_ERROR", "Internal server error"}
-				if r.Method == "GET" && (path == "/api/ui/messages" || path == "/api/v1/messages") && databaseUnavailable(err) {
-					ae = apiError{503, "DATABASE_UNAVAILABLE", "Message search is temporarily unavailable"}
-					w.Header().Set("Retry-After", "1")
+				if r.Context().Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(r.Context().Err(), context.Canceled)) {
+					ae = apiError{499, "REQUEST_CANCELED", "Request canceled"}
+				} else {
+					log.Printf("viewer %s failed: %T", path, err)
+					ae = apiError{500, "INTERNAL_ERROR", "Internal server error"}
+					if r.Method == "GET" && (path == "/api/ui/messages" || path == "/api/v1/messages") && databaseUnavailable(err) {
+						ae = apiError{503, "DATABASE_UNAVAILABLE", "Message search is temporarily unavailable"}
+						w.Header().Set("Retry-After", "1")
+					}
 				}
 			}
 			status, code = ae.status, ae.code
@@ -452,6 +456,10 @@ func (s *Server) route(group, method, path string, fn endpoint) {
 			defer f.Close()
 			for name, value := range raw.headers {
 				w.Header().Set(name, value)
+			}
+			if raw.status == 0 || raw.status == 200 {
+				http.ServeContent(w, r, "", raw.modTime, f)
+				return
 			}
 			w.Header().Set("Content-Length", strconv.FormatInt(raw.size, 10))
 			w.WriteHeader(raw.status)

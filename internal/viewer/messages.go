@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -28,8 +29,10 @@ type selection struct {
 	groupID    string
 	senderUID  string
 	expr       *expr
+	users      *userMatchLookup
 	from, to   any
 	filterCfg  messageFilterConfig
+	startedAt  time.Time
 }
 
 func (s *Server) selection(r *request) (selection, error) {
@@ -43,6 +46,7 @@ func (s *Server) selection(r *request) (selection, error) {
 		accountID: get("accountId"),
 		groupID:   get("groupId"),
 		senderUID: get("senderUid"),
+		startedAt: time.Now(),
 	}
 	if r.q.Has("q") {
 		q := jsvalue.Trim(get("q"))
@@ -54,8 +58,10 @@ func (s *Server) selection(r *request) (selection, error) {
 			return f, err
 		}
 		f.expr = e
+		db := s.gdb(r.Context())
+		f.users = resolveSearchUserMatches(db, e, r.owner, get("accountId"))
 		gScores := []string{}
-		f.gWhere += " AND " + e.conditionGorm(s.gdb(r.Context()), &f.gArgs, r.owner, get("accountId"), true, &gScores, &f.gScoreArgs)
+		f.gWhere += " AND " + e.conditionGormWithUsers(db, &f.gArgs, r.owner, get("accountId"), true, &gScores, &f.gScoreArgs, f.users)
 		if len(gScores) > 0 {
 			f.gScore = "round((" + strings.Join(gScores, "+") + ")::numeric,6)::double precision"
 		}
@@ -178,12 +184,19 @@ func (s *Server) fetchMessagesByTuples(r *request, tuples [][]any, raw bool, sco
 		Joins("LEFT JOIN groups AS g ON g.account_id = m.account_id AND g.group_id = m.group_id").
 		Where("a.owner_user_id = ? AND m.is_deleted = 0 AND (m.account_id, m.group_id, m.message_id) IN ?", r.owner, tuples)
 
+	rawExpr := "m.raw_json"
+	if !raw {
+		// When rawJson is not returned to the client, hydrate() only inspects
+		// raw_json->'url_objects' to enrich link aliases. Avoid transferring and
+		// unmarshaling the full JSONB blob for every message row.
+		rawExpr = "CASE WHEN jsonb_typeof(m.raw_json->'url_objects') = 'array' THEN jsonb_build_object('url_objects', m.raw_json->'url_objects') ELSE NULL END AS raw_json"
+	}
 	selectSQL := `m.account_id, m.group_id, g.name AS group_name, m.message_id, m.message_time,
 		m.sender_uid, COALESCE(NULLIF(m.sender_name, ''), NULLIF(u.screen_name, '')) AS sender_name,
 		u.avatar_url AS sender_avatar_url, u.profile_url AS sender_profile_url, m.content,
 		m.message_type, m.sub_type, m.media_type, m.recall_status,
 		m.is_recalled = 1 AS is_recalled, m.is_system = 1 AS is_system,
-		m.message_kind, m.raw_json, m.quote, ` + scoreExpr + ` AS _score`
+		m.message_kind, ` + rawExpr + `, m.quote, ` + scoreExpr + ` AS _score`
 	var scanned []MessageHydrateRow
 	if err := q.Select(selectSQL, scoreArgs...).Scan(&scanned).Error; err != nil {
 		return nil, err
@@ -205,7 +218,17 @@ func (f selection) stage1Query(db *gorm.DB, joinUsers bool) *gorm.DB {
 	return applyMessageFilterToGorm(q.Where(f.gWhere, f.gArgs...), f.filterCfg, "m")
 }
 
-func (f selection) selectRows(s *Server, r *request, limit int, asc, rank, raw bool) ([]object, error) {
+type candidateKey struct {
+	AccountID string  `gorm:"column:account_id"`
+	GroupID   string  `gorm:"column:group_id"`
+	MessageID string  `gorm:"column:message_id"`
+	Score     float64 `gorm:"column:_score"`
+}
+
+func (f selection) selectCandidateKeys(s *Server, r *request, limit int, asc, rank bool) ([]candidateKey, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
 	direction := " DESC"
 	if asc {
 		direction = " ASC"
@@ -218,15 +241,10 @@ func (f selection) selectRows(s *Server, r *request, limit int, asc, rank, raw b
 		orderKeys[i] += direction
 	}
 
-	type candidateKey struct {
-		AccountID string  `gorm:"column:account_id"`
-		GroupID   string  `gorm:"column:group_id"`
-		MessageID string  `gorm:"column:message_id"`
-		Score     float64 `gorm:"column:_score"`
-	}
 	db := s.gdb(r.Context())
 	var candidates []candidateKey
 	var err error
+	needsUsers := f.expr != nil && f.expr.usesUsersTableWithLookup(f.accountID, f.users)
 	if !rank && f.groupID == "" && f.expr == nil && f.senderUID == "" {
 		// Account-wide or owner-wide timeline without groupId: take top-K per group
 		// via idx_messages_visible_order and merge-sort the tiny per-group heads.
@@ -253,11 +271,11 @@ func (f selection) selectRows(s *Server, r *request, limit int, asc, rank, raw b
 			Order(strings.Join(outerOrder, ", ")).
 			Limit(limit).
 			Scan(&candidates).Error
-	} else if !rank && f.expr != nil && f.expr.hasIndexedTextTerm() && f.accountID != "" {
+	} else if !rank && f.expr != nil && f.expr.hasIndexedTextTerm() && !needsUsers {
 		// Fence indexed lexical search with OFFSET 0 so PostgreSQL plans a GIN
-		// BitmapOr before sorting surviving candidates chronologically.
-		joinUsers := f.expr.usesUsersTable(f.accountID)
-		inner := f.stage1Query(db, joinUsers).
+		// BitmapOr before sorting surviving candidates chronologically (covers both
+		// account-scoped and owner-wide searches when user matches are pre-resolved).
+		inner := f.stage1Query(db, false).
 			Select("m.account_id, m.group_id, m.message_id, COALESCE(m.message_time, 0) AS _ord_time, " + models.MessageIDOrder + " AS _ord_mid").
 			Offset(0)
 		outerOrder := []string{"c._ord_time" + direction, "c._ord_mid" + direction, "c.message_id" + direction, "c.account_id" + direction, "c.group_id" + direction}
@@ -267,7 +285,7 @@ func (f selection) selectRows(s *Server, r *request, limit int, asc, rank, raw b
 			Limit(limit).
 			Scan(&candidates).Error
 	} else {
-		joinUsers := rank || (f.expr != nil && f.expr.usesUsersTable(f.accountID))
+		joinUsers := rank || needsUsers
 		q := f.stage1Query(db, joinUsers)
 		if rank {
 			q = q.Select("m.account_id, m.group_id, m.message_id, "+f.gScore+" AS _score", f.gScoreArgs...)
@@ -276,13 +294,13 @@ func (f selection) selectRows(s *Server, r *request, limit int, asc, rank, raw b
 		}
 		err = q.Order(strings.Join(orderKeys, ", ")).Limit(limit).Scan(&candidates).Error
 	}
-	if err != nil {
-		return nil, err
-	}
+	return candidates, err
+}
+
+func (f selection) hydrateCandidates(s *Server, r *request, candidates []candidateKey, rank, raw bool) ([]object, error) {
 	if len(candidates) == 0 {
 		return []object{}, nil
 	}
-
 	tuples := make([][]any, len(candidates))
 	for i, c := range candidates {
 		tuples[i] = []any{c.AccountID, c.GroupID, c.MessageID}
@@ -310,6 +328,14 @@ func (f selection) selectRows(s *Server, r *request, limit int, asc, rank, raw b
 		}
 	}
 	return ordered, nil
+}
+
+func (f selection) selectRows(s *Server, r *request, limit int, asc, rank, raw bool) ([]object, error) {
+	candidates, err := f.selectCandidateKeys(s, r, limit, asc, rank)
+	if err != nil {
+		return nil, err
+	}
+	return f.hydrateCandidates(s, r, candidates, rank, raw)
 }
 
 func (f *selection) boundary(op string, t, mid, account, group, score any) {
@@ -345,7 +371,7 @@ func (f *selection) boundary(op string, t, mid, account, group, score any) {
 
 func (f selection) anchor(s *Server, r *request, id string) (int, error) {
 	var t int
-	err := f.stage1Query(s.gdb(r.Context()), f.expr != nil && f.expr.usesUsersTable(f.accountID)).
+	err := f.stage1Query(s.gdb(r.Context()), f.expr != nil && f.expr.usesUsersTableWithLookup(f.accountID, f.users)).
 		Where("m.message_id = ?", id).
 		Select("COALESCE(m.message_time, 0)").
 		Take(&t).Error
@@ -378,7 +404,7 @@ func (s *Server) messages(r *request) (any, error) {
 		return s.buckets(r, f)
 	case strings.HasSuffix(r.URL.Path, "/jump"):
 		var id string
-		err := f.stage1Query(s.gdb(r.Context()), f.expr != nil && f.expr.usesUsersTable(f.accountID)).
+		err := f.stage1Query(s.gdb(r.Context()), f.expr != nil && f.expr.usesUsersTableWithLookup(f.accountID, f.users)).
 			Select("m.message_id").
 			Order(messageOrderExpr("m.")).
 			Limit(1).
@@ -428,18 +454,44 @@ func (s *Server) messages(r *request) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		beforeLim := r.num("before", 30) + 1
+		afterLim := r.num("after", 30)
 		older := f
 		older.gArgs = slices.Clone(f.gArgs)
 		older.msgArgs = slices.Clone(f.msgArgs)
 		older.boundary("<=", t, id, nil, nil, nil)
-		rows, err := older.selectRows(s, r, r.num("before", 30)+1, false, false, get("raw") == "1")
-		if err != nil {
-			return nil, err
+
+		newer := f
+		newer.gArgs = slices.Clone(f.gArgs)
+		newer.msgArgs = slices.Clone(f.msgArgs)
+		newer.boundary(">", t, id, nil, nil, nil)
+
+		var olderKeys, newerKeys []candidateKey
+		var olderErr, newerErr error
+		if afterLim > 0 {
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				newerKeys, newerErr = newer.selectCandidateKeys(s, r, afterLim, true, false)
+			}()
+			olderKeys, olderErr = older.selectCandidateKeys(s, r, beforeLim, false, false)
+			wg.Wait()
+		} else {
+			olderKeys, olderErr = older.selectCandidateKeys(s, r, beforeLim, false, false)
 		}
-		slices.Reverse(rows)
-		f.boundary(">", t, id, nil, nil, nil)
-		rest, err := f.selectRows(s, r, r.num("after", 30), true, false, get("raw") == "1")
-		return object{"messages": removeScore(append(rows, rest...)), "targetMessageId": id}, err
+		if olderErr != nil {
+			return nil, olderErr
+		}
+		if newerErr != nil {
+			return nil, newerErr
+		}
+		slices.Reverse(olderKeys)
+		combined := make([]candidateKey, 0, len(olderKeys)+len(newerKeys))
+		combined = append(combined, olderKeys...)
+		combined = append(combined, newerKeys...)
+		rows, err := f.hydrateCandidates(s, r, combined, false, get("raw") == "1")
+		return object{"messages": removeScore(rows), "targetMessageId": id}, err
 	}
 	order := "desc"
 	if asc {
@@ -514,10 +566,15 @@ func (s *Server) messages(r *request) (any, error) {
 }
 
 func (s *Server) lexicalMessagesPage(r *request, f selection, mode, key string, asc bool, reason any) (any, error) {
+	return s.lexicalMessagesPageWithDetail(r, f, mode, key, asc, reason, "")
+}
+
+func (s *Server) lexicalMessagesPageWithDetail(r *request, f selection, mode, key string, asc bool, reason any, fallbackDetail string) (any, error) {
 	get := r.q.Get
 	rank := get("sort") == "relevance"
 	limit := r.num("limit", 100)
-	rows, err := f.selectRows(s, r, limit+1, asc, rank, f.expr != nil || get("raw") == "1")
+	needFullRaw := get("raw") == "1" || (f.expr != nil && f.expr.hasPacketMedia())
+	rows, err := f.selectRows(s, r, limit+1, asc, rank, needFullRaw)
 	if err != nil {
 		return nil, err
 	}
@@ -548,7 +605,31 @@ func (s *Server) lexicalMessagesPage(r *request, f selection, mode, key string, 
 	}
 	var execution any
 	if f.expr != nil {
-		execution = object{"requestedMode": mode, "appliedMode": "lexical", "semanticApplied": false, "fallbackReason": reason, "embeddingModel": nil, "candidateLimit": nil, "semanticCandidateCount": 0, "candidateSetTruncated": false}
+		tookMs := int64(0)
+		if !f.startedAt.IsZero() {
+			tookMs = time.Since(f.startedAt).Milliseconds()
+		}
+		execObj := object{
+			"requestedMode":          mode,
+			"appliedMode":            "lexical",
+			"semanticApplied":        false,
+			"fallbackReason":         reason,
+			"embeddingModel":         nil,
+			"candidateLimit":         nil,
+			"semanticCandidateCount": 0,
+			"lexicalCandidateCount":  len(rows),
+			"candidateSetTruncated":  false,
+			"tookMs":                 tookMs,
+		}
+		if fallbackDetail != "" {
+			execObj["fallbackDetail"] = fallbackDetail
+		}
+		if s.semantic != nil {
+			if cov, ok := s.semantic.cachedCoverage(r.owner); ok {
+				execObj["indexCoverage"] = cov
+			}
+		}
+		execution = execObj
 		if get("includeSearchMetadata") != "false" {
 			for _, row := range rows {
 				row["search"] = f.expr.presentation(row, row["_score"])
@@ -588,7 +669,7 @@ func (s *Server) buckets(r *request, f selection) (any, error) {
 		Slot  int64 `gorm:"column:slot"`
 		Count int64 `gorm:"column:count"`
 	}
-	joinUsers := f.expr != nil && f.expr.usesUsersTable(f.accountID)
+	joinUsers := f.expr != nil && f.expr.usesUsersTableWithLookup(f.accountID, f.users)
 	var scanned []slotRow
 	err := f.stage1Query(s.gdb(r.Context()), joinUsers).
 		Where("m.message_time IS NOT NULL").

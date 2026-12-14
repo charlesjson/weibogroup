@@ -5,7 +5,7 @@ import type { DirectMessageContact, Group } from '../types';
 
 export interface PaletteItem {
   id: string;
-  kind: 'group' | 'dm' | 'action';
+  kind: 'group' | 'dm' | 'action' | 'search';
   label: string;
   subtitle?: string;
   badge?: string;
@@ -16,6 +16,7 @@ const props = defineProps<{
   open: boolean;
   groups: Group[];
   dmContacts: DirectMessageContact[];
+  canExportGroup?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -25,6 +26,8 @@ const emit = defineEmits<{
   (e: 'open-new-dm', presetUid?: string): void;
   (e: 'toggle-theme'): void;
   (e: 'toggle-ai'): void;
+  (e: 'search-messages', query: string): void;
+  (e: 'export-group'): void;
 }>();
 
 const { t } = useI18n({ useScope: 'global' });
@@ -89,7 +92,29 @@ const items = computed<PaletteItem[]>(() => {
     });
   }
 
+  const trimmedRaw = query.value.trim();
+  if (trimmedRaw) {
+    list.push({
+      id: `search:${trimmedRaw}`,
+      kind: 'search',
+      label: t('viewer.commandSearchMessages', { query: trimmedRaw }),
+      subtitle: t('viewer.commandSearchMessagesSub'),
+      run: () => emit('search-messages', trimmedRaw),
+    });
+  }
+
   const actions: PaletteItem[] = [
+    ...(props.canExportGroup
+      ? [
+          {
+            id: 'action:export-group',
+            kind: 'action' as const,
+            label: t('viewer.commandExportGroup'),
+            subtitle: t('viewer.commandExportGroupSub'),
+            run: () => emit('export-group'),
+          },
+        ]
+      : []),
     {
       id: 'action:new-dm',
       kind: 'action',
@@ -188,7 +213,7 @@ function onKeydown(event: KeyboardEvent): void {
               @click="execute(item)"
             >
               <span class="cmdk-kind">{{
-                item.kind === 'group' ? '#' : item.kind === 'dm' ? '@' : '⌘'
+                item.kind === 'group' ? '#' : item.kind === 'dm' ? '@' : item.kind === 'search' ? '⌕' : '⌘'
               }}</span>
               <span class="cmdk-copy">
                 <span class="cmdk-label">{{ item.label }}</span>

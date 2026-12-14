@@ -11,8 +11,12 @@ import (
 )
 
 type exportCursor struct {
-	offset int
-	status string // Unadapted metadata has one snapshot, not an append-only log.
+	offset      int
+	status      string // Unadapted metadata has one snapshot, not an append-only log.
+	progressSig string
+	accountID   string
+	groupID     string
+	version     uint64
 }
 
 var exportMetadataName = regexp.MustCompile(`^[0-9a-f-]{36}\.json$`)
@@ -46,7 +50,133 @@ func (s *Server) SetLegacyExportDirectory(dir string) error {
 	}
 	return nil
 }
+
 func (p *realtimePeer) exportProgress(initial bool, ownedAccounts map[string]bool) error {
+	if p.s.exports != nil {
+		return p.exportProgressFromMemory(initial, ownedAccounts)
+	}
+	return p.exportProgressFromDisk(initial, ownedAccounts)
+}
+
+func (p *realtimePeer) exportProgressFromMemory(initial bool, ownedAccounts map[string]bool) error {
+	curVer := p.s.exports.currentVersion()
+	if !initial {
+		if meta, ok := p.exports[""]; ok && meta.version == curVer {
+			return nil
+		}
+	}
+	ver, jobs := p.s.exports.snapshotForOwner(p.owner)
+	next := make(map[string]exportCursor, len(jobs)+1)
+	next[""] = exportCursor{version: ver}
+
+	for _, job := range jobs {
+		if !ownedAccounts[job.AccountID] {
+			continue
+		}
+		states := make([]string, 0, max(1, len(job.RealtimeTransitions)))
+		for _, transition := range job.RealtimeTransitions {
+			states = append(states, transition.Status)
+		}
+		if len(states) == 0 {
+			states = append(states, job.Status)
+		}
+		progSig := ""
+		if job.Progress != nil {
+			progSig = string(jsonBytes(job.Progress))
+		}
+		if initial {
+			next[job.ID] = exportCursor{
+				offset:      len(states),
+				status:      job.Status,
+				progressSig: progSig,
+				accountID:   job.AccountID,
+				groupID:     job.GroupID,
+			}
+			continue
+		}
+		cursor, seen := p.exports[job.ID]
+		offset := cursor.offset
+		if !seen || offset > len(states) {
+			offset = 0
+		}
+		if len(job.RealtimeTransitions) == 0 {
+			offset = 0
+			if seen && cursor.status == job.Status {
+				offset = 1
+			}
+		}
+		emittedRunningWithProgress := false
+		for i, status := range states[offset:] {
+			switch status {
+			case "queued", "running", "ready", "failed", "canceled":
+			default:
+				continue
+			}
+			evt := object{
+				"type":      "task-updated",
+				"task":      "export",
+				"id":        job.ID,
+				"accountId": job.AccountID,
+				"groupId":   job.GroupID,
+				"status":    status,
+			}
+			if status == "running" && i == len(states[offset:])-1 && job.Progress != nil {
+				evt["progress"] = job.Progress
+				emittedRunningWithProgress = true
+			}
+			if err := p.send(evt); err != nil {
+				return err
+			}
+		}
+		if !emittedRunningWithProgress && job.Status == "running" && job.Progress != nil && progSig != cursor.progressSig {
+			evt := object{
+				"type":      "task-updated",
+				"task":      "export",
+				"id":        job.ID,
+				"accountId": job.AccountID,
+				"groupId":   job.GroupID,
+				"status":    job.Status,
+				"progress":  job.Progress,
+			}
+			if err := p.send(evt); err != nil {
+				return err
+			}
+		}
+		next[job.ID] = exportCursor{
+			offset:      len(states),
+			status:      job.Status,
+			progressSig: progSig,
+			accountID:   job.AccountID,
+			groupID:     job.GroupID,
+		}
+	}
+
+	if !initial {
+		for oldID, oldCursor := range p.exports {
+			if oldID == "" {
+				continue
+			}
+			if _, stillPresent := next[oldID]; !stillPresent {
+				evt := object{
+					"type":      "task-updated",
+					"task":      "export",
+					"id":        oldID,
+					"accountId": oldCursor.accountID,
+					"groupId":   oldCursor.groupID,
+					"status":    "deleted",
+				}
+				if err := p.send(evt); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	p.exports = next
+	return nil
+}
+
+func (p *realtimePeer) exportProgressFromDisk(initial bool, ownedAccounts map[string]bool) error {
 	if p.s.exportDirectory == "" {
 		return nil
 	}
@@ -107,7 +237,7 @@ func (p *realtimePeer) exportProgress(initial bool, ownedAccounts map[string]boo
 		cursor, seen := p.exports[job.ID]
 		offset := cursor.offset
 		if initial {
-			next[job.ID] = exportCursor{offset: len(states) - 1}
+			next[job.ID] = exportCursor{offset: len(states), status: job.Status, accountID: job.Account, groupID: job.Group}
 			continue
 		}
 		if !seen {
@@ -124,7 +254,7 @@ func (p *realtimePeer) exportProgress(initial bool, ownedAccounts map[string]boo
 		}
 		for _, status := range states[offset:] {
 			switch status {
-			case "queued", "running", "ready", "failed":
+			case "queued", "running", "ready", "failed", "canceled":
 			default:
 				continue
 			}
@@ -132,7 +262,7 @@ func (p *realtimePeer) exportProgress(initial bool, ownedAccounts map[string]boo
 				return err
 			}
 		}
-		next[job.ID] = exportCursor{offset: len(states), status: job.Status}
+		next[job.ID] = exportCursor{offset: len(states), status: job.Status, accountID: job.Account, groupID: job.Group}
 	}
 	p.exports = next
 	return nil

@@ -208,6 +208,75 @@ textarea.admin-control {
   border: 0 !important;
 }
 
+/* Shared skeleton shimmer & progress bar primitives ----------------------- */
+.admin-skeleton {
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--color-surface-subtle);
+}
+
+.admin-skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--color-panel) 55%, transparent) 50%,
+    transparent 100%
+  );
+  animation: admin-shimmer 1.35s ease-in-out infinite;
+}
+
+.admin-progress-track {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--color-surface-subtle);
+}
+
+.admin-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--color-accent);
+  transition: width 220ms ease;
+}
+
+.admin-progress-fill.is-ok {
+  background: var(--color-ok);
+}
+
+.admin-progress-fill.is-indeterminate {
+  width: 38%;
+  animation: admin-progress-slide 1.25s ease-in-out infinite;
+}
+
+@keyframes admin-shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes admin-progress-slide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(310%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .admin-skeleton::after,
+  .admin-progress-fill.is-indeterminate {
+    animation: none;
+  }
+}
+
 @media (max-width: 720px) {
   .admin-form-grid {
     grid-template-columns: 1fr;

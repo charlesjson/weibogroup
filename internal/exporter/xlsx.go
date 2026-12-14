@@ -7,21 +7,61 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
+
+var precomputedCols = [26]string{
+	"A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+	"N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+}
 
 // StreamingXLSX writes a valid OOXML (.xlsx) workbook directly to an io.Writer
 // using inline strings (<c t="inlineStr">), keeping memory usage strictly O(1)
 // regardless of row count.
 type StreamingXLSX struct {
+	outBuf *bufio.Writer
 	zw     *zip.Writer
 	sheetW *bufio.Writer
+	rowBuf []byte
 	rowNum int
 	closed bool
 }
 
+func sanitizeSheetName(name string) string {
+	s := strings.TrimSpace(name)
+	if s == "" {
+		return "Messages"
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	runes := 0
+	for _, r := range s {
+		if runes >= 31 {
+			break
+		}
+		switch r {
+		case ':', '\\', '/', '?', '*', '[', ']':
+			b.WriteByte('_')
+		default:
+			if r >= 0x20 {
+				b.WriteRune(r)
+			} else {
+				b.WriteByte('_')
+			}
+		}
+		runes++
+	}
+	res := strings.Trim(b.String(), "' ")
+	if res == "" {
+		return "Messages"
+	}
+	return res
+}
+
 // NewStreamingXLSX creates an OOXML streaming workbook writer on w.
 func NewStreamingXLSX(w io.Writer, sheetName string, colWidths []int) (*StreamingXLSX, error) {
-	zw := zip.NewWriter(w)
+	outBuf := bufio.NewWriterSize(w, 64*1024)
+	zw := zip.NewWriter(outBuf)
 	if err := writeZipText(zw, "[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -55,9 +95,7 @@ func NewStreamingXLSX(w io.Writer, sheetName string, colWidths []int) (*Streamin
 </styleSheet>`); err != nil {
 		return nil, err
 	}
-	if sheetName == "" {
-		sheetName = "Messages"
-	}
+	sheetName = sanitizeSheetName(sheetName)
 	wbXML := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <sheets><sheet name="%s" sheetId="1" r:id="rId1"/></sheets>
@@ -90,28 +128,36 @@ func NewStreamingXLSX(w io.Writer, sheetName string, colWidths []int) (*Streamin
 	if _, err := bw.WriteString("<sheetData>"); err != nil {
 		return nil, err
 	}
-	return &StreamingXLSX{zw: zw, sheetW: bw}, nil
+	return &StreamingXLSX{
+		outBuf: outBuf,
+		zw:     zw,
+		sheetW: bw,
+		rowBuf: make([]byte, 0, 512),
+	}, nil
 }
 
 // WriteRow writes one row of string cells using XML-escaped inline strings.
 func (x *StreamingXLSX) WriteRow(cells []string) error {
 	x.rowNum++
-	if _, err := fmt.Fprintf(x.sheetW, `<row r="%d">`, x.rowNum); err != nil {
-		return err
-	}
+	buf := x.rowBuf[:0]
+	buf = append(buf, `<row r="`...)
+	buf = strconv.AppendInt(buf, int64(x.rowNum), 10)
+	buf = append(buf, `">`...)
 	for i, val := range cells {
-		ref := xlsxColName(i) + strconv.Itoa(x.rowNum)
-		if _, err := fmt.Fprintf(x.sheetW, `<c r="%s" t="inlineStr"><is><t xml:space="preserve">`, ref); err != nil {
-			return err
+		buf = append(buf, `<c r="`...)
+		if i < len(precomputedCols) {
+			buf = append(buf, precomputedCols[i]...)
+		} else {
+			buf = appendXLSXColName(buf, i)
 		}
-		if err := writeXMLEscaped(x.sheetW, val); err != nil {
-			return err
-		}
-		if _, err := x.sheetW.WriteString(`</t></is></c>`); err != nil {
-			return err
-		}
+		buf = strconv.AppendInt(buf, int64(x.rowNum), 10)
+		buf = append(buf, `" t="inlineStr"><is><t xml:space="preserve">`...)
+		buf = appendXMLEscaped(buf, val)
+		buf = append(buf, `</t></is></c>`...)
 	}
-	_, err := x.sheetW.WriteString("</row>")
+	buf = append(buf, `</row>`...)
+	x.rowBuf = buf
+	_, err := x.sheetW.Write(buf)
 	return err
 }
 
@@ -123,13 +169,19 @@ func (x *StreamingXLSX) Close() error {
 	x.closed = true
 	if _, err := x.sheetW.WriteString("</sheetData></worksheet>"); err != nil {
 		_ = x.zw.Close()
+		_ = x.outBuf.Flush()
 		return err
 	}
 	if err := x.sheetW.Flush(); err != nil {
 		_ = x.zw.Close()
+		_ = x.outBuf.Flush()
 		return err
 	}
-	return x.zw.Close()
+	if err := x.zw.Close(); err != nil {
+		_ = x.outBuf.Flush()
+		return err
+	}
+	return x.outBuf.Flush()
 }
 
 func writeZipText(zw *zip.Writer, name, content string) error {
@@ -141,7 +193,7 @@ func writeZipText(zw *zip.Writer, name, content string) error {
 	return err
 }
 
-func xlsxColName(index int) string {
+func appendXLSXColName(dst []byte, index int) []byte {
 	var buf [8]byte
 	pos := len(buf)
 	n := index + 1
@@ -151,47 +203,61 @@ func xlsxColName(index int) string {
 		buf[pos] = byte('A' + n%26)
 		n /= 26
 	}
-	return string(buf[pos:])
+	return append(dst, buf[pos:]...)
 }
 
 func xmlEscape(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	_ = writeXMLEscaped(&b, s)
-	return b.String()
+	return string(appendXMLEscaped(make([]byte, 0, len(s)), s))
 }
 
-func writeXMLEscaped(w io.StringWriter, s string) error {
-	for _, r := range s {
-		switch r {
-		case '&':
-			if _, err := w.WriteString("&amp;"); err != nil {
-				return err
-			}
-		case '<':
-			if _, err := w.WriteString("&lt;"); err != nil {
-				return err
-			}
-		case '>':
-			if _, err := w.WriteString("&gt;"); err != nil {
-				return err
-			}
-		case '"':
-			if _, err := w.WriteString("&quot;"); err != nil {
-				return err
-			}
-		case '\'':
-			if _, err := w.WriteString("&apos;"); err != nil {
-				return err
-			}
-		default:
-			// Strip illegal XML 1.0 control characters.
-			if r == 0x09 || r == 0x0A || r == 0x0D || (r >= 0x20 && r <= 0xD7FF) || (r >= 0xE000 && r <= 0xFFFD) || (r >= 0x10000 && r <= 0x10FFFF) {
-				if _, err := w.WriteString(string(r)); err != nil {
-					return err
+func appendXMLEscaped(dst []byte, s string) []byte {
+	start := 0
+	for i := 0; i < len(s); {
+		b := s[i]
+		if b < utf8.RuneSelf {
+			var esc string
+			skip := false
+			switch b {
+			case '&':
+				esc = "&amp;"
+			case '<':
+				esc = "&lt;"
+			case '>':
+				esc = "&gt;"
+			case '"':
+				esc = "&quot;"
+			case '\'':
+				esc = "&apos;"
+			default:
+				if b >= 0x20 || b == 0x09 || b == 0x0A || b == 0x0D {
+					i++
+					continue
 				}
+				skip = true
 			}
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			if !skip {
+				dst = append(dst, esc...)
+			}
+			i++
+			start = i
+			continue
 		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if (r >= 0x20 && r <= 0xD7FF) || (r >= 0xE000 && r <= 0xFFFD) || (r >= 0x10000 && r <= 0x10FFFF) {
+			i += size
+			continue
+		}
+		if start < i {
+			dst = append(dst, s[start:i]...)
+		}
+		i += size
+		start = i
 	}
-	return nil
+	if start < len(s) {
+		dst = append(dst, s[start:]...)
+	}
+	return dst
 }

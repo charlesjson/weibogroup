@@ -30,15 +30,23 @@ export type SearchFallbackReason =
   | 'complex_expression'
   | 'cursor_pinned_lexical';
 
+export type SearchFallbackDetail = 'timeout' | 'rate_limited' | 'auth_error' | 'network_error';
+
 export interface SearchExecutionMetadata {
   requestedMode: SearchMode;
   appliedMode: SearchMode;
   semanticApplied: boolean;
   fallbackReason: SearchFallbackReason | null;
+  fallbackDetail?: SearchFallbackDetail | null;
   embeddingModel: string | null;
   candidateLimit: number | null;
   semanticCandidateCount: number;
+  lexicalCandidateCount?: number;
   candidateSetTruncated: boolean;
+  tookMs?: number;
+  embeddingMs?: number;
+  embeddingCached?: boolean;
+  indexCoverage?: number | null;
 }
 
 export interface MessagePage<T extends Message = Message> {
@@ -100,10 +108,16 @@ export async function messagesByKeys(
   );
 }
 
+export async function searchMessagesPage(
+  params: URLSearchParams,
+  signal: AbortSignal,
+  abortFetch = false,
+): Promise<MessagePage<SearchResult>> {
+  return listMessages<SearchResult>(params, abortFetch ? { signal } : undefined, signal);
+}
+
 export async function searchMessages(params: URLSearchParams, signal: AbortSignal): Promise<SearchResult[]> {
-  // Let an issued preview finish: aborting fetch does not cancel its SQL.
-  // A superseded preview skips the retry and its results are discarded.
-  return (await listMessages<SearchResult>(params, undefined, signal)).messages;
+  return (await searchMessagesPage(params, signal, false)).messages;
 }
 
 /** Resolves the first message id in a date range; null only when none exists. */

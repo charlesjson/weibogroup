@@ -13,6 +13,9 @@ const props = defineProps<{
   historyHint: string;
   loading?: boolean;
   browsingContext?: boolean;
+  relevanceSearch?: boolean;
+  hasMoreSearch?: boolean;
+  loadingMoreSearch?: boolean;
   selectionMode?: boolean;
   selectedMessageIds?: Set<string>;
   firstUnreadId?: string | null;
@@ -31,6 +34,7 @@ const emit = defineEmits<{
   (e: 'return-to-latest'): void;
   (e: 'load-older'): void;
   (e: 'load-newer'): void;
+  (e: 'load-more-search'): void;
   (e: 'anchor-click', message: Message): void;
   (e: 'context-menu', event: MouseEvent, message: Message): void;
   (e: 'quick-react', message: Message, attitude: string, cancel: boolean): void;
@@ -68,6 +72,28 @@ let wasNearBottom: boolean = false;
 let lastTopLoadAt: number = 0;
 let lastBottomLoadAt: number = 0;
 let lastBottomMessage: Message | undefined;
+let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+let highlightedEl: HTMLElement | null = null;
+
+function flashHighlight(target: HTMLElement, durationMs = 3000): void {
+  if (highlightTimer !== null) {
+    clearTimeout(highlightTimer);
+    highlightTimer = null;
+  }
+  if (highlightedEl && highlightedEl !== target) {
+    highlightedEl.classList.remove('message-highlight');
+  }
+  target.classList.remove('message-highlight');
+  // Force reflow so repeated jumps to the same message replay the focus pulse.
+  void target.offsetWidth;
+  target.classList.add('message-highlight');
+  highlightedEl = target;
+  highlightTimer = setTimeout(() => {
+    target.classList.remove('message-highlight');
+    if (highlightedEl === target) highlightedEl = null;
+    highlightTimer = null;
+  }, durationMs);
+}
 
 function isNearBottom(): boolean {
   const el: HTMLElement | null = containerRef.value;
@@ -77,6 +103,16 @@ function isNearBottom(): boolean {
 
 function maybeLoadNewer(el: HTMLElement): void {
   const tail: Message | undefined = props.messages.at(-1);
+  if (props.relevanceSearch) {
+    if (!props.hasMoreSearch || props.loadingMoreSearch) return;
+    if (el.scrollHeight - el.clientHeight - el.scrollTop > 160) return;
+    const now: number = Date.now();
+    if (tail === lastBottomMessage && now - lastBottomLoadAt < 800) return;
+    lastBottomMessage = tail;
+    lastBottomLoadAt = now;
+    emit('load-more-search');
+    return;
+  }
   const threshold: number = props.browsingContext ? Math.max(80, el.clientHeight) : 80;
   if (!tail || el.scrollHeight - el.clientHeight - el.scrollTop > threshold) return;
   const now: number = Date.now();
@@ -186,11 +222,17 @@ watch(
 watch(
   [() => props.messages, () => props.browsingContext],
   ([messages, context], [previous, wasContext]) => {
-    // A context window can end many pages before the live tail.
-    wasNearBottom = !context && !wasContext && isNearBottom();
+    // A context window can end many pages before the live tail; relevance
+    // search renders the best match at top and paginates downward.
+    wasNearBottom = !props.relevanceSearch && !context && !wasContext && isNearBottom();
     prependAnchor = undefined;
     const first: Message = previous[0];
-    if (first && messages.length > previous.length && messages[0].messageId !== first.messageId) {
+    if (
+      !props.relevanceSearch &&
+      first &&
+      messages.length > previous.length &&
+      messages[0].messageId !== first.messageId
+    ) {
       // Measure bottom at render time: prepending may collapse first's header
       // when it groups with the new predecessor, which shrinks its top edge.
       const selector: string = `#message-${CSS.escape(first.messageId)}`;
@@ -207,7 +249,8 @@ watch(
   (newMsgs, oldMsgs) => {
     const el: HTMLElement | null = containerRef.value;
     if (!el) return;
-    const isGrowing: boolean = newMsgs.length > (oldMsgs?.length ?? 0);
+    const prevLen: number = oldMsgs?.length ?? 0;
+    const isGrowing: boolean = newMsgs.length > prevLen;
 
     if (pendingFocusId && newMsgs.length > 0) {
       const focusId: string = pendingFocusId;
@@ -217,10 +260,14 @@ watch(
         const target = el.querySelector<HTMLElement>(`#message-${CSS.escape(focusId)}`);
         if (target) {
           target.scrollIntoView({ block: 'center', behavior: 'smooth' });
-          target.classList.add('message-highlight');
-          setTimeout(() => target.classList.remove('message-highlight'), 3000);
+          flashHighlight(target, 3000);
         }
       });
+    } else if (props.relevanceSearch) {
+      forceBottom = false;
+      if (prevLen === 0 && newMsgs.length > 0) {
+        el.scrollTop = 0;
+      }
     } else if (!forceBottom && prependAnchor && el.contains(prependAnchor.element)) {
       el.scrollTop += prependAnchor.element.getBoundingClientRect().bottom - prependAnchor.bottom;
     } else if (forceBottom || (wasNearBottom && isGrowing)) {
@@ -291,8 +338,7 @@ function revealUnread(id: string): boolean {
   const target = containerRef.value?.querySelector<HTMLElement>(`#message-${CSS.escape(id)}`);
   if (!target) return false;
   target.scrollIntoView({ block: 'start', behavior: 'instant' });
-  target.classList.add('message-highlight');
-  setTimeout(() => target.classList.remove('message-highlight'), 2200);
+  flashHighlight(target, 2200);
   observeVisible();
   return true;
 }
@@ -306,6 +352,7 @@ onMounted(() => {
 onUnmounted(() => {
   resize?.disconnect();
   cancelAnimationFrame(frame);
+  if (highlightTimer !== null) clearTimeout(highlightTimer);
   document.removeEventListener('visibilitychange', observeVisible);
   window.removeEventListener('focus', observeVisible);
 });
@@ -345,11 +392,20 @@ function stickToBottom(): void {
   forceBottom = true;
 }
 
-defineExpose({ stickToBottom, revealUnread });
+function focusMessageElement(id: string): boolean {
+  const target = containerRef.value?.querySelector<HTMLElement>(`#message-${CSS.escape(id)}`);
+  if (!target) return false;
+  target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  flashHighlight(target, 3000);
+  return true;
+}
+
+defineExpose({ stickToBottom, revealUnread, focusMessageElement });
 </script>
 
 <template>
   <div class="messages-wrapper">
+    <slot name="search-banner" />
     <slot name="toolbar" />
     <div class="message-scroll-area">
       <div
@@ -361,7 +417,16 @@ defineExpose({ stickToBottom, revealUnread });
         @wheel.passive="onWheel"
       >
         <div v-if="historyHint" class="history-hint">{{ historyHint }}</div>
-        <div v-if="loading && !messages.length" class="empty-state">{{ $t('common.loading') }}</div>
+        <div v-if="loading && !messages.length" class="message-skeleton-list" role="status" :aria-label="$t('common.loading')">
+          <div v-for="n in 5" :key="n" class="message-skeleton-row">
+            <div class="wg-skeleton skeleton-avatar"></div>
+            <div class="skeleton-body">
+              <div class="wg-skeleton skeleton-head" :style="{ width: `${22 + (n % 3) * 10}%` }"></div>
+              <div class="wg-skeleton skeleton-line" :style="{ width: `${65 + (n % 2) * 20}%` }"></div>
+              <div v-if="n % 2 === 1" class="wg-skeleton skeleton-line short"></div>
+            </div>
+          </div>
+        </div>
         <div v-else-if="!messages.length && !historyHint" class="empty-state">
           {{ $t('viewer.noMatchingMessages') }}
         </div>
@@ -423,6 +488,16 @@ defineExpose({ stickToBottom, revealUnread });
             @reply="onReply"
             @open-dm="onOpenDm"
           />
+        </div>
+        <div v-if="relevanceSearch && messages.length > 0 && hasMoreSearch" class="search-load-more-row">
+          <button
+            type="button"
+            class="search-load-more-btn"
+            :disabled="loadingMoreSearch"
+            @click="emit('load-more-search')"
+          >
+            {{ loadingMoreSearch ? $t('common.loading') : $t('viewer.searchLoadMore') }}
+          </button>
         </div>
       </div>
       <div v-if="specialFollowList.length > 0 || firstUnreadId || browsingContext" class="floating-actions">
@@ -536,7 +611,7 @@ defineExpose({ stickToBottom, revealUnread });
   align-items: stretch;
   border-radius: 14px;
   overflow: hidden;
-  border: 1px solid rgba(217, 119, 6, 0.5);
+  border: 1px solid color-mix(in srgb, var(--color-warn) 48%, transparent);
   background: var(--color-surface);
   box-shadow: var(--shadow-card);
 }
@@ -544,8 +619,8 @@ defineExpose({ stickToBottom, revealUnread });
 .special-follow-btn,
 .special-follow-toggle {
   border: 0;
-  background: rgba(245, 158, 11, 0.14);
-  color: #b45309;
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
@@ -553,13 +628,13 @@ defineExpose({ stickToBottom, revealUnread });
 }
 
 .special-follow-toggle {
-  border-left: 1px solid rgba(217, 119, 6, 0.35);
+  border-left: 1px solid color-mix(in srgb, var(--color-warn) 35%, transparent);
   padding: 6px 9px;
 }
 
 .special-follow-btn:hover,
 .special-follow-toggle:hover {
-  background: rgba(245, 158, 11, 0.24);
+  background: color-mix(in srgb, var(--color-warn) 24%, transparent);
 }
 
 .special-follow-popover {
@@ -750,6 +825,75 @@ defineExpose({ stickToBottom, revealUnread });
   place-items: center;
   color: var(--color-muted);
   font-size: 13px;
+}
+
+.message-skeleton-list {
+  display: grid;
+  gap: 16px;
+  padding: 20px 0;
+}
+
+.message-skeleton-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.skeleton-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+}
+
+.skeleton-body {
+  display: grid;
+  gap: 7px;
+  padding-top: 2px;
+}
+
+.skeleton-head {
+  height: 11px;
+}
+
+.skeleton-line {
+  height: 13px;
+}
+
+.skeleton-line.short {
+  width: 42%;
+}
+
+.search-load-more-row {
+  display: flex;
+  justify-content: center;
+  padding: 14px 0 22px;
+}
+
+.search-load-more-btn {
+  padding: 7px 18px;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background 140ms ease,
+    color 140ms ease;
+}
+
+.search-load-more-btn:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.search-load-more-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 
 .scroll-to-top,

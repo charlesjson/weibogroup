@@ -323,7 +323,7 @@ export const messageQueryProperties = {
     maxLength: 500,
     pattern: NO_CONTROL_CHARACTERS_PATTERN,
     description:
-      'Non-blank expression search over content and sender. Supports quoted phrases with \\\" escapes, AND/OR/NOT (or &&/||/!), parentheses, implicit AND, from:<sender> (for example from:user && "keyword"), and msgtype:<img|video|file|audio|link|emoticon|hongbao|system|recall|text>. Unknown msgtype values are invalid. NOT has highest precedence, then AND, then OR.',
+      'Non-blank expression search over content and sender. Supports quoted phrases with \\\" escapes, AND/OR/NOT (or &&/||/!), parentheses, implicit AND, from:<sender> (for example from:user && "keyword"), and msgtype:<img|video|file|audio|link|emoticon|hongbao|weibo_status|system|recall|text>. Unknown msgtype values are invalid. NOT has highest precedence, then AND, then OR.',
   },
   from: fromDaySchema,
   to: toDaySchema,
@@ -1215,7 +1215,7 @@ export const getMessageTimelineContract = defineAiRouteContract('getMessageTimel
           maxLength: 500,
           pattern: NO_CONTROL_CHARACTERS_PATTERN,
           description:
-            'Non-blank expression search over content and sender. Supports quoted phrases with \\\" escapes, AND/OR/NOT (or &&/||/!), parentheses, implicit AND, from:<sender> (for example from:user && "keyword"), and msgtype:<img|video|file|audio|link|emoticon|hongbao|system|recall|text>. Unknown msgtype values are invalid. NOT has highest precedence, then AND, then OR.',
+            'Non-blank expression search over content and sender. Supports quoted phrases with \\\" escapes, AND/OR/NOT (or &&/||/!), parentheses, implicit AND, from:<sender> (for example from:user && "keyword"), and msgtype:<img|video|file|audio|link|emoticon|hongbao|weibo_status|system|recall|text>. Unknown msgtype values are invalid. NOT has highest precedence, then AND, then OR.',
         },
         from: fromDaySchema,
         to: toDaySchema,

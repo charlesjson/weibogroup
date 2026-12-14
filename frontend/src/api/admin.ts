@@ -1,8 +1,33 @@
 // Typed client for admin analytics, exports, and account onboarding.
 import { fetchBlob, fetchJson, type BlobResponse } from '../utils/api';
-import type { ExportJob } from './wire';
+import type {
+  ExportEstimateResponse,
+  ExportJob,
+  ExportJobParams,
+  ExportJobProgress,
+  ExportJobStatus,
+  ExportProgressStage,
+} from './wire';
 
-export type { ExportJob } from './wire';
+export type {
+  ExportEstimateResponse,
+  ExportJob,
+  ExportJobParams,
+  ExportJobProgress,
+  ExportJobStatus,
+  ExportProgressStage,
+} from './wire';
+
+export interface ExportEstimateInput {
+  kind: 'messages' | 'user';
+  accountId: string;
+  groupId: string;
+  from?: string;
+  to?: string;
+  senderUid?: string;
+  keyword?: string;
+  limit?: number;
+}
 
 const JSON_HEADERS = { 'content-type': 'application/json' } as const;
 
@@ -43,33 +68,86 @@ export interface ExportUserMessagesInput {
   to?: string;
 }
 
-export async function createMessageExportJob(input: ExportMessagesInput): Promise<ExportJob> {
+export async function createMessageExportJob(
+  input: ExportMessagesInput,
+  signal?: AbortSignal,
+): Promise<ExportJob> {
   return (
     await fetchJson<{ job: ExportJob }>('/api/admin/export/jobs/messages', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: JSON_HEADERS,
       body: JSON.stringify(input),
+      signal,
     })
   ).job;
 }
 
-export async function createUserExportJob(input: ExportUserMessagesInput): Promise<ExportJob> {
+export async function createUserExportJob(
+  input: ExportUserMessagesInput,
+  signal?: AbortSignal,
+): Promise<ExportJob> {
   return (
     await fetchJson<{ job: ExportJob }>('/api/admin/export/jobs/user', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: JSON_HEADERS,
       body: JSON.stringify(input),
+      signal,
     })
   ).job;
 }
 
-export async function listExportJobs(): Promise<ExportJob[]> {
-  return (await fetchJson<{ jobs: ExportJob[] }>('/api/admin/export/jobs')).jobs;
+export async function estimateExport(
+  input: ExportEstimateInput,
+  signal?: AbortSignal,
+): Promise<ExportEstimateResponse> {
+  return fetchJson<ExportEstimateResponse>('/api/admin/export/estimate', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(input),
+    signal,
+  });
 }
 
-export async function downloadExportJob(id: string): Promise<BlobResponse> {
-  return fetchBlob(`/api/admin/export/jobs/${encodeURIComponent(id)}/download`, {
+export async function listExportJobs(signal?: AbortSignal): Promise<ExportJob[]> {
+  return (await fetchJson<{ jobs: ExportJob[] }>('/api/admin/export/jobs', { signal })).jobs;
+}
+
+export async function cancelExportJob(id: string, signal?: AbortSignal): Promise<ExportJob> {
+  return (
+    await fetchJson<{ job: ExportJob }>(`/api/admin/export/jobs/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      signal,
+    })
+  ).job;
+}
+
+export async function retryExportJob(id: string, signal?: AbortSignal): Promise<ExportJob> {
+  return (
+    await fetchJson<{ job: ExportJob }>(`/api/admin/export/jobs/${encodeURIComponent(id)}/retry`, {
+      method: 'POST',
+      signal,
+    })
+  ).job;
+}
+
+export async function deleteExportJob(
+  id: string,
+  signal?: AbortSignal,
+): Promise<{ ok: boolean; id: string }> {
+  return fetchJson<{ ok: boolean; id: string }>(`/api/admin/export/jobs/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    signal,
+  });
+}
+
+export function exportJobDownloadUrl(id: string): string {
+  return `/api/admin/export/jobs/${encodeURIComponent(id)}/download`;
+}
+
+export async function downloadExportJob(id: string, signal?: AbortSignal): Promise<BlobResponse> {
+  return fetchBlob(exportJobDownloadUrl(id), {
     timeoutMs: 10 * 60 * 1000,
+    signal,
   });
 }
 

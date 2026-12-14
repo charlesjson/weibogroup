@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n, type Composer } from 'vue-i18n';
 import {
   createApiToken,
@@ -59,12 +59,35 @@ const AUDIT_OUTCOMES = ['all', 'success', 'error'] as const satisfies readonly A
 let auditRequestSequence: number = 0;
 let tokensRequestSequence: number = 0;
 let semanticRequestSequence: number = 0;
+let semanticAbortController: AbortController | null = null;
+let semanticPollTimer: ReturnType<typeof setInterval> | null = null;
 const semanticStatus = ref<SemanticSearchStatus | null>(null);
 const semanticLoading = ref<boolean>(true);
 const semanticLoadError = ref<boolean>(false);
 const semanticAction = ref<'run' | 'reindex' | null>(null);
 type SemanticActionError = 'runFailed' | 'reindexFailed';
 const semanticActionError = ref<SemanticActionError | null>(null);
+const semanticActionNotice = ref<string>('');
+
+const semanticProgress = computed(() => {
+  const s = semanticStatus.value;
+  if (!s || s.eligible <= 0) return { readyPct: 0, pendingPct: 0, failedPct: 0 };
+  const total = Math.max(s.eligible, s.ready + s.pending + s.failed, 1);
+  return {
+    readyPct: Math.min(100, (s.ready / total) * 100),
+    pendingPct: Math.min(100, (s.pending / total) * 100),
+    failedPct: Math.min(100, (s.failed / total) * 100),
+  };
+});
+
+const semanticUpToDate = computed<boolean>(
+  () =>
+    Boolean(
+      semanticStatus.value?.enabled &&
+        semanticStatus.value.pending === 0 &&
+        semanticStatus.value.failed === 0,
+    ),
+);
 
 const statusKeys: Record<ApiTokenStatus, string> = {
   active: 'admin.ui.apiTokens.statusActive',
@@ -114,27 +137,35 @@ function auditPages(): number {
   return Math.max(1, Math.ceil(auditTotal.value / AUDIT_PAGE_SIZE));
 }
 
-async function loadSemanticStatus(): Promise<void> {
+async function loadSemanticStatus(silent = false): Promise<void> {
+  semanticAbortController?.abort();
+  const controller = new AbortController();
+  semanticAbortController = controller;
   const sequence = ++semanticRequestSequence;
-  semanticLoading.value = true;
+  if (!silent) semanticLoading.value = true;
   semanticLoadError.value = false;
   try {
-    const result = await getSemanticSearchStatus();
+    const result = await getSemanticSearchStatus(controller.signal);
     if (sequence !== semanticRequestSequence) return;
     semanticStatus.value = result;
-  } catch {
-    if (sequence !== semanticRequestSequence) return;
-    semanticLoadError.value = true;
+  } catch (error: unknown) {
+    if (controller.signal.aborted || sequence !== semanticRequestSequence) return;
+    if (!silent) semanticLoadError.value = true;
   } finally {
-    if (sequence === semanticRequestSequence) semanticLoading.value = false;
+    if (sequence === semanticRequestSequence && !silent) semanticLoading.value = false;
   }
 }
 
 async function runSemanticIndex(): Promise<void> {
   semanticAction.value = 'run';
   semanticActionError.value = null;
+  semanticActionNotice.value = '';
   try {
-    semanticStatus.value = (await runSemanticSearchIndex()).status;
+    const res = await runSemanticSearchIndex();
+    semanticStatus.value = res.status;
+    semanticActionNotice.value = t('admin.ui.apiTokens.semanticRunDone', {
+      count: formatNumber(res.indexed),
+    });
   } catch {
     semanticActionError.value = 'runFailed';
   } finally {
@@ -146,13 +177,52 @@ async function reindexSemanticIndex(): Promise<void> {
   if (!(await requestConfirm(t('admin.ui.apiTokens.semanticConfirmReindex')))) return;
   semanticAction.value = 'reindex';
   semanticActionError.value = null;
+  semanticActionNotice.value = '';
   try {
-    semanticStatus.value = (await reindexSemanticSearch()).status;
+    const res = await reindexSemanticSearch();
+    semanticStatus.value = res.status;
+    semanticActionNotice.value = t('admin.ui.apiTokens.semanticReindexDone', {
+      count: formatNumber(res.reset),
+    });
   } catch {
     semanticActionError.value = 'reindexFailed';
   } finally {
     semanticAction.value = null;
   }
+}
+
+function stopSemanticPoll(): void {
+  if (semanticPollTimer !== null) {
+    clearInterval(semanticPollTimer);
+    semanticPollTimer = null;
+  }
+}
+
+function syncSemanticPoll(): void {
+  const shouldPoll =
+    Boolean(semanticStatus.value?.enabled) &&
+    (semanticStatus.value?.pending ?? 0) > 0 &&
+    semanticAction.value === null &&
+    !document.hidden;
+  if (shouldPoll && semanticPollTimer === null) {
+    semanticPollTimer = setInterval(() => {
+      if (!document.hidden && semanticAction.value === null) void loadSemanticStatus(true);
+    }, 10_000);
+  } else if (!shouldPoll) {
+    stopSemanticPoll();
+  }
+}
+
+watch(
+  () => [semanticStatus.value?.enabled, semanticStatus.value?.pending, semanticAction.value],
+  syncSemanticPoll,
+);
+
+function onSemanticVisibilityChange(): void {
+  if (!document.hidden && semanticStatus.value?.enabled && semanticStatus.value.pending > 0) {
+    void loadSemanticStatus(true);
+  }
+  syncSemanticPoll();
 }
 
 function parseLocalExpiry(value: string): number | undefined {
@@ -353,12 +423,16 @@ async function loadTokens(): Promise<void> {
 onMounted(() => {
   void loadTokens();
   void loadSemanticStatus();
+  document.addEventListener('visibilitychange', onSemanticVisibilityChange);
 });
 
 onUnmounted(() => {
   auditRequestSequence += 1;
   tokensRequestSequence += 1;
   semanticRequestSequence += 1;
+  semanticAbortController?.abort();
+  stopSemanticPoll();
+  document.removeEventListener('visibilitychange', onSemanticVisibilityChange);
 });
 </script>
 
@@ -384,14 +458,15 @@ onUnmounted(() => {
             type="button"
             class="token-secondary-button"
             :disabled="semanticLoading || semanticAction !== null"
-            @click="loadSemanticStatus"
+            @click="loadSemanticStatus(false)"
           >
             {{ $t('admin.ui.refresh') }}
           </button>
           <button
             type="button"
             class="token-secondary-button"
-            :disabled="!semanticStatus?.enabled || semanticAction !== null"
+            :disabled="!semanticStatus?.enabled || semanticAction !== null || semanticUpToDate"
+            :title="semanticUpToDate ? $t('admin.ui.apiTokens.semanticUpToDateHint') : undefined"
             @click="runSemanticIndex"
           >
             {{
@@ -432,6 +507,19 @@ onUnmounted(() => {
           <code>{{ semanticStatus.model }}</code>
           <span>{{ semanticStatus.dimensions }}d</span>
         </div>
+        <div
+          v-if="semanticStatus.eligible > 0"
+          class="semantic-progress-track"
+          role="progressbar"
+          :aria-label="$t('admin.ui.apiTokens.semanticCoverage')"
+          :aria-valuenow="Math.round(semanticStatus.coverage * 100)"
+          aria-valuemin="0"
+          aria-valuemax="100"
+        >
+          <span class="semantic-progress-ready" :style="{ width: `${semanticProgress.readyPct}%` }" />
+          <span class="semantic-progress-pending" :style="{ width: `${semanticProgress.pendingPct}%` }" />
+          <span class="semantic-progress-failed" :style="{ width: `${semanticProgress.failedPct}%` }" />
+        </div>
         <div class="semantic-metrics">
           <div>
             <span>{{ $t('admin.ui.apiTokens.semanticCoverage') }}</span
@@ -457,8 +545,16 @@ onUnmounted(() => {
           </div>
           <div>
             <span>{{ $t('admin.ui.apiTokens.semanticLastRun') }}</span
-            ><strong>{{ optionalTime(semanticStatus.lastRunAt, 'admin.ui.apiTokens.neverUsed') }}</strong>
+            ><strong>
+              {{ optionalTime(semanticStatus.lastRunAt, 'admin.ui.apiTokens.neverUsed') }}
+              <small v-if="semanticStatus.lastIndexedCount > 0" class="semantic-indexed-delta">
+                (+{{ formatNumber(semanticStatus.lastIndexedCount) }})
+              </small>
+            </strong>
           </div>
+        </div>
+        <div v-if="semanticActionNotice" class="admin-feedback" role="status" aria-live="polite">
+          {{ semanticActionNotice }}
         </div>
         <p v-if="!semanticStatus.enabled" class="semantic-hint">
           {{ $t('admin.ui.apiTokens.semanticDisabledHint') }}
@@ -832,6 +928,34 @@ onUnmounted(() => {
 .semantic-status-line code {
   color: var(--color-ink);
   font-family: var(--font-family-mono);
+}
+.semantic-progress-track {
+  display: flex;
+  height: 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--color-wash);
+  border: 1px solid var(--color-line);
+}
+.semantic-progress-ready {
+  background: var(--color-ok);
+  transition: width 240ms ease;
+}
+.semantic-progress-pending {
+  background: var(--color-accent);
+  opacity: 0.45;
+  transition: width 240ms ease;
+}
+.semantic-progress-failed {
+  background: var(--color-danger);
+  transition: width 240ms ease;
+}
+.semantic-indexed-delta {
+  margin-left: 4px;
+  color: var(--color-ok);
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  font-weight: 600;
 }
 .semantic-metrics {
   display: grid;

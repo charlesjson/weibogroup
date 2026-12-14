@@ -1,11 +1,18 @@
 <script setup lang="ts">
 import CalendarDate from '../components/CalendarDate.vue';
-import { computed, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n, type Composer } from 'vue-i18n';
 import type { Account, Group } from '../types';
 import AccountGroupFilter from './AccountGroupFilter.vue';
 import ExportJobsList from './ExportJobsList.vue';
-import { createMessageExportJob, createUserExportJob, statsUsers } from '../api/admin';
+import {
+  createMessageExportJob,
+  createUserExportJob,
+  estimateExport,
+  statsUsers,
+  type ExportEstimateResponse,
+  type ExportJob,
+} from '../api/admin';
 import { createLatestTask } from '../utils/latest-task';
 import { localizedError } from '../utils/api';
 import { formatNumber } from '../utils/format';
@@ -17,7 +24,48 @@ const props = defineProps<{
 }>();
 const { locale }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: 'global' });
 
-type DatePreset = 'all' | '7d' | '30d' | 'month';
+type DatePreset = 'all' | 'today' | '7d' | '30d' | 'month' | '90d';
+
+const DATE_PRESETS: ReadonlyArray<readonly [DatePreset, string]> = [
+  ['all', 'admin.ui.exportDateAll'],
+  ['today', 'admin.ui.exportDateToday'],
+  ['7d', 'admin.ui.exportDate7d'],
+  ['30d', 'admin.ui.exportDate30d'],
+  ['month', 'admin.ui.exportDateMonth'],
+  ['90d', 'admin.ui.exportDate90d'],
+];
+
+interface FormatCardSpec {
+  id: 'xlsx' | 'csv' | 'json';
+  badge: string;
+  label: string;
+  tagKey: string;
+  hintKey: string;
+}
+
+const FORMAT_CARDS: readonly FormatCardSpec[] = [
+  {
+    id: 'xlsx',
+    badge: 'XLSX',
+    label: 'Excel (.xlsx)',
+    tagKey: 'admin.ui.exportFormatTagXlsx',
+    hintKey: 'admin.ui.exportFormatHintXlsx',
+  },
+  {
+    id: 'csv',
+    badge: 'CSV',
+    label: 'CSV (.csv)',
+    tagKey: 'admin.ui.exportFormatTagCsv',
+    hintKey: 'admin.ui.exportFormatHintCsv',
+  },
+  {
+    id: 'json',
+    badge: 'JSON',
+    label: 'JSON (.json)',
+    tagKey: 'admin.ui.exportFormatTagJson',
+    hintKey: 'admin.ui.exportFormatHintJson',
+  },
+];
 
 function formatLocalIsoDate(date: Date): string {
   const y: number = date.getFullYear();
@@ -40,17 +88,21 @@ function detectDatePreset(from: string, to: string): DatePreset | null {
   if (!from && !to) return 'all';
   const today: string = localIsoDateOffset(0);
   if (to !== today) return null;
+  if (from === today) return 'today';
   if (from === localIsoDateOffset(-6)) return '7d';
   if (from === localIsoDateOffset(-29)) return '30d';
   if (from === monthStartIsoDate()) return 'month';
+  if (from === localIsoDateOffset(-89)) return '90d';
   return null;
 }
 
 function applyPresetRange(preset: DatePreset): { from: string; to: string } {
   if (preset === 'all') return { from: '', to: '' };
   const today: string = localIsoDateOffset(0);
+  if (preset === 'today') return { from: today, to: today };
   if (preset === '7d') return { from: localIsoDateOffset(-6), to: today };
   if (preset === '30d') return { from: localIsoDateOffset(-29), to: today };
+  if (preset === '90d') return { from: localIsoDateOffset(-89), to: today };
   return { from: monthStartIsoDate(), to: today };
 }
 
@@ -65,6 +117,9 @@ function resolveGroupLabel(groupsByAccount: Map<string, Group[]>, accId: string,
   return groupsByAccount.get(accId)?.find((group) => group.groupId === grpId)?.name ?? grpId;
 }
 
+const messageFormRef = ref<HTMLFormElement | null>(null);
+const userFormRef = ref<HTMLFormElement | null>(null);
+
 const accountId = ref<string>('');
 const groupId = ref<string>('');
 const keyword = ref<string>('');
@@ -72,16 +127,58 @@ const fromDate = ref<string>('');
 const toDate = ref<string>('');
 const format = ref<'csv' | 'xlsx' | 'json'>('xlsx');
 const exportRefreshKey = ref<number>(0);
-const onQueued = (): void => {
+const lastQueuedJobId = ref<string | null>(null);
+
+const onQueued = (created?: ExportJob): void => {
   exportRefreshKey.value++;
+  if (created?.id) lastQueuedJobId.value = created.id;
 };
+
 const {
   submitting,
   feedback,
   feedbackIsError,
   clearFeedback,
   submit,
-}: ReturnType<typeof useExportSubmission> = useExportSubmission(onQueued);
+}: ReturnType<typeof useExportSubmission<ExportJob>> = useExportSubmission<ExportJob>(onQueued);
+
+// ── URL query prefill (?accountId=...&groupId=...) ──────────────────────────
+const pendingUrlAccountId = ref<string>('');
+const pendingUrlGroupId = ref<string>('');
+
+function tryApplyUrlScope(): void {
+  if (pendingUrlAccountId.value && !accountId.value) {
+    if (props.accounts.some((acc) => acc.accountId === pendingUrlAccountId.value)) {
+      accountId.value = pendingUrlAccountId.value;
+      pendingUrlAccountId.value = '';
+    }
+  }
+  if (pendingUrlGroupId.value && accountId.value && !groupId.value) {
+    const groups: Group[] | undefined = props.groupsByAccount.get(accountId.value);
+    if (groups?.some((grp) => grp.groupId === pendingUrlGroupId.value)) {
+      groupId.value = pendingUrlGroupId.value;
+      pendingUrlGroupId.value = '';
+    }
+  }
+}
+
+onMounted(() => {
+  if (typeof window === 'undefined') return;
+  const params = new URLSearchParams(window.location.search);
+  const qAccount: string = params.get('accountId')?.trim() ?? '';
+  const qGroup: string = params.get('groupId')?.trim() ?? '';
+  if (qAccount) pendingUrlAccountId.value = qAccount;
+  if (qGroup) pendingUrlGroupId.value = qGroup;
+  tryApplyUrlScope();
+});
+
+watch(
+  [() => props.accounts, () => props.groupsByAccount, accountId],
+  () => {
+    tryApplyUrlScope();
+  },
+  { deep: true },
+);
 
 watch([accountId, groupId, keyword, fromDate, toDate, format], clearFeedback);
 
@@ -118,14 +215,6 @@ function resetExportFilters(): void {
   format.value = 'xlsx';
 }
 
-const formatHintKey = computed<
-  'admin.ui.exportFormatHintXlsx' | 'admin.ui.exportFormatHintCsv' | 'admin.ui.exportFormatHintJson'
->(() => {
-  if (format.value === 'csv') return 'admin.ui.exportFormatHintCsv';
-  if (format.value === 'json') return 'admin.ui.exportFormatHintJson';
-  return 'admin.ui.exportFormatHintXlsx';
-});
-
 const messageScopeLabel = computed<string>(() => {
   if (!accountId.value || !groupId.value) return '';
   return `${resolveAccountLabel(props.accounts, accountId.value)} · ${resolveGroupLabel(props.groupsByAccount, accountId.value, groupId.value)}`;
@@ -134,6 +223,66 @@ const messageScopeLabel = computed<string>(() => {
 const dateRangeInvalid = computed<boolean>(() =>
   Boolean(fromDate.value && toDate.value && toDate.value < fromDate.value),
 );
+
+function normalizeEstimate(res: ExportEstimateResponse | null): ExportEstimateResponse | null {
+  if (!res || typeof res.estimatedRows !== 'number' || !Number.isFinite(res.estimatedRows)) {
+    return null;
+  }
+  return {
+    estimatedRows: Math.max(0, Math.floor(res.estimatedRows)),
+    truncated: Boolean(res.truncated),
+    limit: typeof res.limit === 'number' && Number.isFinite(res.limit) ? res.limit : 0,
+    estimatedImages:
+      typeof res.estimatedImages === 'number' && Number.isFinite(res.estimatedImages)
+        ? Math.max(0, Math.floor(res.estimatedImages))
+        : undefined,
+    durationMs: typeof res.durationMs === 'number' && Number.isFinite(res.durationMs) ? res.durationMs : 0,
+  };
+}
+
+// ── Live pre-export estimate (messages) ─────────────────────────────────────
+const messageEstimate = ref<ExportEstimateResponse | null>(null);
+const messageEstimating = ref<boolean>(false);
+let messageEstimateTimer: ReturnType<typeof setTimeout> | undefined;
+
+const messageEstimateTask = createLatestTask<ExportEstimateResponse | null>({
+  load: async (signal) => {
+    if (!accountId.value || !groupId.value || dateRangeInvalid.value) return null;
+    return estimateExport(
+      {
+        kind: 'messages',
+        accountId: accountId.value,
+        groupId: groupId.value,
+        from: fromDate.value || undefined,
+        to: toDate.value || undefined,
+        keyword: keyword.value.trim() || undefined,
+      },
+      signal,
+    );
+  },
+  commit: (res) => {
+    messageEstimate.value = normalizeEstimate(res);
+  },
+  error: () => {
+    // Gracefully hide estimate if endpoint is unavailable or fails.
+    messageEstimate.value = null;
+  },
+  pending: (value) => {
+    messageEstimating.value = value;
+  },
+});
+
+watch([accountId, groupId, keyword, fromDate, toDate], () => {
+  clearTimeout(messageEstimateTimer);
+  messageEstimateTimer = undefined;
+  messageEstimateTask.cancel();
+  messageEstimate.value = null;
+  if (!accountId.value || !groupId.value || dateRangeInvalid.value) return;
+  messageEstimateTimer = setTimeout(() => {
+    messageEstimateTimer = undefined;
+    void messageEstimateTask.run();
+  }, 350);
+});
 
 async function onSubmit(): Promise<void> {
   const validationError: 'admin.ui.exportRequired' | 'admin.ui.dateRangeInvalid' | undefined =
@@ -165,10 +314,16 @@ interface SenderOption {
   msgCount: number;
 }
 
+const SENDER_PAGE_STEP = 80;
+
 const userAccountId = ref<string>('');
 const userGroupId = ref<string>('');
 const senderUid = ref<string>('');
 const senderQuery = ref<string>('');
+const debouncedSenderQuery = ref<string>('');
+const senderVisibleLimit = ref<number>(SENDER_PAGE_STEP);
+const senderActiveIdx = ref<number>(-1);
+const senderListboxRef = ref<HTMLElement | null>(null);
 const senderOptions = ref<SenderOption[]>([]);
 const sendersLoading = ref<boolean>(false);
 const sendersError = ref<string>('');
@@ -176,13 +331,28 @@ const manualUidMode = ref<boolean>(false);
 const manualUid = ref<string>('');
 const userFromDate = ref<string>('');
 const userToDate = ref<string>('');
+
 const {
   submitting: userSubmitting,
   feedback: userFeedback,
   feedbackIsError: userFeedbackIsError,
   clearFeedback: clearUserFeedback,
   submit: submitUser,
-}: ReturnType<typeof useExportSubmission> = useExportSubmission(onQueued);
+}: ReturnType<typeof useExportSubmission<ExportJob>> = useExportSubmission<ExportJob>(onQueued);
+
+let senderQueryTimer: ReturnType<typeof setTimeout> | undefined;
+watch(senderQuery, (val) => {
+  clearTimeout(senderQueryTimer);
+  senderVisibleLimit.value = SENDER_PAGE_STEP;
+  senderActiveIdx.value = -1;
+  if (!val.trim() || senderOptions.value.length <= 200) {
+    debouncedSenderQuery.value = val;
+    return;
+  }
+  senderQueryTimer = setTimeout(() => {
+    debouncedSenderQuery.value = val;
+  }, 120);
+});
 
 const senderRequest = createLatestTask<SenderOption[]>({
   load: async (signal) => {
@@ -206,7 +376,6 @@ const senderRequest = createLatestTask<SenderOption[]>({
     if (value) sendersError.value = '';
   },
 });
-onUnmounted(senderRequest.cancel);
 
 const userDateRangeInvalid = computed<boolean>(() =>
   Boolean(userFromDate.value && userToDate.value && userToDate.value < userFromDate.value),
@@ -250,9 +419,11 @@ const userHasFilters = computed<boolean>(() =>
 function resetUserFilters(): void {
   senderUid.value = '';
   senderQuery.value = '';
+  debouncedSenderQuery.value = '';
   manualUid.value = '';
   userFromDate.value = '';
   userToDate.value = '';
+  senderActiveIdx.value = -1;
 }
 
 const effectiveSenderUid = computed<string>(() => {
@@ -261,7 +432,7 @@ const effectiveSenderUid = computed<string>(() => {
 });
 
 const filteredSenders = computed<SenderOption[]>(() => {
-  const query: string = senderQuery.value.trim().toLowerCase();
+  const query: string = debouncedSenderQuery.value.trim().toLowerCase();
   if (!query) return senderOptions.value;
   return senderOptions.value.filter(
     (option) =>
@@ -269,14 +440,139 @@ const filteredSenders = computed<SenderOption[]>(() => {
   );
 });
 
+const visibleSenders = computed<SenderOption[]>(() =>
+  filteredSenders.value.slice(0, senderVisibleLimit.value),
+);
+
+const hiddenSendersCount = computed<number>(() =>
+  Math.max(0, filteredSenders.value.length - visibleSenders.value.length),
+);
+
+const maxSenderMsgCount = computed<number>(() => {
+  let max = 1;
+  for (const option of senderOptions.value) {
+    if (option.msgCount > max) max = option.msgCount;
+  }
+  return max;
+});
+
 const selectedSenderOption = computed<SenderOption | null>(() => {
   if (!senderUid.value) return null;
   return senderOptions.value.find((option) => option.uid === senderUid.value) ?? null;
 });
 
+const userScopeLabel = computed<string>(() => {
+  if (!userAccountId.value || !userGroupId.value) return '';
+  return `${resolveAccountLabel(props.accounts, userAccountId.value)} · ${resolveGroupLabel(props.groupsByAccount, userAccountId.value, userGroupId.value)}`;
+});
+
+const userSenderSummaryLabel = computed<string>(() => {
+  if (manualUidMode.value) return manualUid.value.trim() ? `UID ${manualUid.value.trim()}` : '';
+  if (!selectedSenderOption.value) return senderUid.value ? `UID ${senderUid.value}` : '';
+  return selectedSenderOption.value.screenName || selectedSenderOption.value.uid;
+});
+
+function selectSenderOption(option: SenderOption, index: number): void {
+  senderUid.value = option.uid;
+  senderActiveIdx.value = index;
+}
+
+function showMoreSenders(): void {
+  senderVisibleLimit.value += SENDER_PAGE_STEP;
+}
+
+function scrollSenderOptionIntoView(index: number): void {
+  const listEl = senderListboxRef.value;
+  if (!listEl) return;
+  const items = listEl.querySelectorAll<HTMLElement>('[role="option"]');
+  items[index]?.scrollIntoView({ block: 'nearest' });
+}
+
+function onSenderKeydown(event: KeyboardEvent): void {
+  const list = visibleSenders.value;
+  if (!list.length) return;
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    const next = senderActiveIdx.value < 0 ? 0 : Math.min(list.length - 1, senderActiveIdx.value + 1);
+    senderActiveIdx.value = next;
+    scrollSenderOptionIntoView(next);
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    const prev = senderActiveIdx.value <= 0 ? 0 : senderActiveIdx.value - 1;
+    senderActiveIdx.value = prev;
+    scrollSenderOptionIntoView(prev);
+  } else if (event.key === 'Home') {
+    event.preventDefault();
+    senderActiveIdx.value = 0;
+    scrollSenderOptionIntoView(0);
+  } else if (event.key === 'End') {
+    event.preventDefault();
+    senderActiveIdx.value = list.length - 1;
+    scrollSenderOptionIntoView(list.length - 1);
+  } else if (event.key === 'Enter' && senderActiveIdx.value >= 0 && list[senderActiveIdx.value]) {
+    event.preventDefault();
+    selectSenderOption(list[senderActiveIdx.value], senderActiveIdx.value);
+  }
+}
+
+// ── Live pre-export estimate (per-user) ─────────────────────────────────────
+const userEstimate = ref<ExportEstimateResponse | null>(null);
+const userEstimating = ref<boolean>(false);
+let userEstimateTimer: ReturnType<typeof setTimeout> | undefined;
+
+const userEstimateTask = createLatestTask<ExportEstimateResponse | null>({
+  load: async (signal) => {
+    if (!userAccountId.value || !userGroupId.value || !effectiveSenderUid.value || userDateRangeInvalid.value) {
+      return null;
+    }
+    return estimateExport(
+      {
+        kind: 'user',
+        accountId: userAccountId.value,
+        groupId: userGroupId.value,
+        senderUid: effectiveSenderUid.value,
+        from: userFromDate.value || undefined,
+        to: userToDate.value || undefined,
+      },
+      signal,
+    );
+  },
+  commit: (res) => {
+    userEstimate.value = normalizeEstimate(res);
+  },
+  error: () => {
+    userEstimate.value = null;
+  },
+  pending: (value) => {
+    userEstimating.value = value;
+  },
+});
+
+watch([userAccountId, userGroupId, effectiveSenderUid, userFromDate, userToDate], () => {
+  clearTimeout(userEstimateTimer);
+  userEstimateTimer = undefined;
+  userEstimateTask.cancel();
+  userEstimate.value = null;
+  if (!userAccountId.value || !userGroupId.value || !effectiveSenderUid.value || userDateRangeInvalid.value) {
+    return;
+  }
+  userEstimateTimer = setTimeout(() => {
+    userEstimateTimer = undefined;
+    void userEstimateTask.run();
+  }, 350);
+});
+
+let skipNextSenderReset = false;
+
 watch([userAccountId, userGroupId], () => {
-  senderUid.value = '';
-  senderQuery.value = '';
+  if (!skipNextSenderReset) {
+    senderUid.value = '';
+    senderQuery.value = '';
+    debouncedSenderQuery.value = '';
+  }
+  skipNextSenderReset = false;
+  senderVisibleLimit.value = SENDER_PAGE_STEP;
+  senderActiveIdx.value = -1;
   senderOptions.value = [];
   sendersError.value = '';
   clearUserFeedback();
@@ -287,12 +583,6 @@ watch([senderUid, manualUid, manualUidMode, userFromDate, userToDate], clearUser
 
 async function loadSenders(): Promise<void> {
   await senderRequest.run();
-}
-
-function senderLabel(option: SenderOption): string {
-  const name: string = option.screenName ?? '';
-  const count: string = formatNumber(option.msgCount);
-  return name ? `${name} (${option.uid}) · ${count}` : `${option.uid} · ${count}`;
 }
 
 async function onUserSubmit(): Promise<void> {
@@ -322,12 +612,50 @@ async function onUserSubmit(): Promise<void> {
     validationError,
   );
 }
+
+// ── Reuse historical job settings ───────────────────────────────────────────
+function onReuseJob(job: ExportJob): void {
+  const params = job.params ?? {};
+  if (job.kind === 'user') {
+    skipNextSenderReset = true;
+    userAccountId.value = job.accountId;
+    userGroupId.value = job.groupId;
+    userFromDate.value = params.from ?? '';
+    userToDate.value = params.to ?? '';
+    if (params.senderUid) {
+      manualUidMode.value = true;
+      manualUid.value = params.senderUid;
+      senderUid.value = params.senderUid;
+    }
+    void nextTick(() => userFormRef.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+    return;
+  }
+
+  accountId.value = job.accountId;
+  groupId.value = job.groupId;
+  keyword.value = params.keyword ?? '';
+  fromDate.value = params.from ?? '';
+  toDate.value = params.to ?? '';
+  if (job.format === 'csv' || job.format === 'xlsx' || job.format === 'json') {
+    format.value = job.format;
+  }
+  void nextTick(() => messageFormRef.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+}
+
+onUnmounted(() => {
+  clearTimeout(messageEstimateTimer);
+  clearTimeout(userEstimateTimer);
+  clearTimeout(senderQueryTimer);
+  messageEstimateTask.cancel();
+  userEstimateTask.cancel();
+  senderRequest.cancel();
+});
 </script>
 
 <template>
   <div class="export-panels">
     <div class="export-forms-column">
-      <form class="export-panel admin-form admin-form-card" @submit.prevent="onSubmit">
+      <form ref="messageFormRef" class="export-panel admin-form admin-form-card" @submit.prevent="onSubmit">
         <header class="panel-heading">
           <div class="panel-heading-copy">
             <div class="panel-kicker">{{ $t('admin.ui.exportDataKicker') }}</div>
@@ -412,12 +740,7 @@ async function onUserSubmit(): Promise<void> {
             <span class="admin-field-label">{{ $t('admin.ui.exportDatePresets') }}</span>
             <div class="date-presets" role="group" :aria-label="$t('admin.ui.exportDatePresets')">
               <button
-                v-for="[preset, labelKey] in ([
-                  ['all', 'admin.ui.exportDateAll'],
-                  ['7d', 'admin.ui.exportDate7d'],
-                  ['30d', 'admin.ui.exportDate30d'],
-                  ['month', 'admin.ui.exportDateMonth'],
-                ] as const)"
+                v-for="[preset, labelKey] in DATE_PRESETS"
                 :key="preset"
                 type="button"
                 class="preset-pill"
@@ -451,33 +774,23 @@ async function onUserSubmit(): Promise<void> {
 
           <fieldset class="admin-fieldset format-field">
             <legend>{{ $t('admin.ui.format') }}</legend>
-            <div class="format-switch admin-segmented">
+            <div class="format-cards" role="group" :aria-label="$t('admin.ui.format')">
               <button
+                v-for="card in FORMAT_CARDS"
+                :key="card.id"
                 type="button"
-                :class="{ active: format === 'xlsx' }"
-                :aria-pressed="format === 'xlsx'"
-                @click="format = 'xlsx'"
+                class="format-card"
+                :class="[{ active: format === card.id }, `card-${card.id}`]"
+                :aria-pressed="format === card.id"
+                @click="format = card.id"
               >
-                Excel (.xlsx)
-              </button>
-              <button
-                type="button"
-                :class="{ active: format === 'csv' }"
-                :aria-pressed="format === 'csv'"
-                @click="format = 'csv'"
-              >
-                CSV (.csv)
-              </button>
-              <button
-                type="button"
-                :class="{ active: format === 'json' }"
-                :aria-pressed="format === 'json'"
-                @click="format = 'json'"
-              >
-                JSON (.json)
+                <span class="format-card-head">
+                  <span class="format-card-title">{{ card.label }}</span>
+                  <span class="format-card-tag">{{ $t(card.tagKey) }}</span>
+                </span>
+                <span class="format-card-desc">{{ $t(card.hintKey) }}</span>
               </button>
             </div>
-            <span class="admin-field-hint">{{ $t(formatHintKey) }}</span>
           </fieldset>
         </div>
 
@@ -496,6 +809,26 @@ async function onUserSubmit(): Promise<void> {
             {{ $t('admin.ui.exportSummaryKeywords', { count: exportKeywordTerms.length }) }}
           </span>
           <span class="summary-chip mono">{{ format.toUpperCase() }}</span>
+
+          <span v-if="messageEstimating" class="summary-chip muted estimate-chip">
+            <span class="mini-spinner" aria-hidden="true"></span>
+            {{ $t('admin.ui.exportEstimateLoading') }}
+          </span>
+          <template v-else-if="messageEstimate">
+            <span
+              class="summary-chip estimate-chip"
+              :class="messageEstimate.estimatedRows === 0 ? 'warn' : 'ok'"
+            >
+              {{
+                messageEstimate.estimatedRows === 0
+                  ? $t('admin.ui.exportEstimateEmpty')
+                  : $t('admin.ui.exportEstimateRows', { count: formatNumber(messageEstimate.estimatedRows) })
+              }}
+            </span>
+            <span v-if="messageEstimate.truncated" class="summary-chip warn estimate-chip">
+              {{ $t('admin.ui.exportEstimateTruncated', { limit: formatNumber(messageEstimate.limit) }) }}
+            </span>
+          </template>
         </div>
 
         <div class="form-footer admin-form-actions">
@@ -528,7 +861,7 @@ async function onUserSubmit(): Promise<void> {
         </div>
       </form>
 
-      <form class="export-panel admin-form admin-form-card" @submit.prevent="onUserSubmit">
+      <form ref="userFormRef" class="export-panel admin-form admin-form-card" @submit.prevent="onUserSubmit">
         <header class="panel-heading">
           <div class="panel-heading-copy">
             <div class="panel-kicker">{{ $t('admin.ui.userExportKicker') }}</div>
@@ -587,6 +920,7 @@ async function onUserSubmit(): Promise<void> {
                 class="form-input admin-control"
                 :disabled="!userAccountId || !userGroupId || sendersLoading"
                 :placeholder="$t('admin.ui.userExportSenderSearch')"
+                @keydown="onSenderKeydown"
               />
               <span v-if="senderOptions.length" class="sender-count-badge">
                 {{
@@ -599,28 +933,63 @@ async function onUserSubmit(): Promise<void> {
                 }}
               </span>
             </div>
-            <select
-              v-model="senderUid"
-              class="form-select admin-control sender-select"
+
+            <div
+              ref="senderListboxRef"
+              class="sender-listbox"
+              role="listbox"
+              tabindex="0"
               :aria-label="$t('admin.ui.userExportSender')"
-              :disabled="!userAccountId || !userGroupId || sendersLoading"
-              required
-              size="6"
+              @keydown="onSenderKeydown"
             >
-              <option v-if="!userAccountId || !userGroupId" value="" disabled>
+              <div v-if="!userAccountId || !userGroupId" class="sender-listbox-empty">
                 {{ $t('admin.ui.userExportSelectScopeFirst') }}
-              </option>
-              <option v-else-if="sendersLoading" value="" disabled>{{ $t('common.loading') }}</option>
-              <option v-else-if="senderQuery.trim() && !filteredSenders.length" value="" disabled>
+              </div>
+              <div v-else-if="sendersLoading" class="sender-listbox-skeleton" aria-busy="true">
+                <div v-for="n in 4" :key="n" class="admin-skeleton sender-skeleton-row"></div>
+              </div>
+              <div v-else-if="debouncedSenderQuery.trim() && !filteredSenders.length" class="sender-listbox-empty">
                 {{ $t('admin.ui.userExportNoSenderMatch') }}
-              </option>
-              <option v-else-if="!filteredSenders.length" value="" disabled>
+              </div>
+              <div v-else-if="!filteredSenders.length" class="sender-listbox-empty">
                 {{ $t('admin.ui.userExportNoSenders') }}
-              </option>
-              <option v-for="option in filteredSenders" :key="option.uid" :value="option.uid">
-                {{ senderLabel(option) }}
-              </option>
-            </select>
+              </div>
+              <template v-else>
+                <button
+                  v-for="(option, index) in visibleSenders"
+                  :key="option.uid"
+                  type="button"
+                  role="option"
+                  class="sender-option"
+                  :class="{
+                    selected: senderUid === option.uid,
+                    active: senderActiveIdx === index,
+                  }"
+                  :aria-selected="senderUid === option.uid"
+                  @click="selectSenderOption(option, index)"
+                >
+                  <span
+                    class="sender-option-bar"
+                    :style="{ width: `${Math.max(4, Math.round((option.msgCount / maxSenderMsgCount) * 100))}%` }"
+                    aria-hidden="true"
+                  ></span>
+                  <span class="sender-option-main">
+                    <span class="sender-option-name">{{ option.screenName || option.uid }}</span>
+                    <span v-if="option.screenName" class="sender-option-uid">{{ option.uid }}</span>
+                  </span>
+                  <span class="sender-option-count">{{ formatNumber(option.msgCount) }}</span>
+                </button>
+                <button
+                  v-if="hiddenSendersCount > 0"
+                  type="button"
+                  class="sender-show-more"
+                  @click="showMoreSenders"
+                >
+                  {{ $t('admin.ui.userExportShowMoreSenders', { count: formatNumber(hiddenSendersCount) }) }}
+                </button>
+              </template>
+            </div>
+
             <div v-if="selectedSenderOption" class="selected-sender-pill">
               <span class="selected-sender-label">{{ $t('admin.ui.userExportSelectedSender') }}:</span>
               <strong>{{ selectedSenderOption.screenName || selectedSenderOption.uid }}</strong>
@@ -652,12 +1021,7 @@ async function onUserSubmit(): Promise<void> {
             <span class="admin-field-label">{{ $t('admin.ui.exportDatePresets') }}</span>
             <div class="date-presets" role="group" :aria-label="$t('admin.ui.exportDatePresets')">
               <button
-                v-for="[preset, labelKey] in ([
-                  ['all', 'admin.ui.exportDateAll'],
-                  ['7d', 'admin.ui.exportDate7d'],
-                  ['30d', 'admin.ui.exportDate30d'],
-                  ['month', 'admin.ui.exportDateMonth'],
-                ] as const)"
+                v-for="[preset, labelKey] in DATE_PRESETS"
                 :key="preset"
                 type="button"
                 class="preset-pill"
@@ -694,6 +1058,46 @@ async function onUserSubmit(): Promise<void> {
           {{ $t('admin.ui.dateRangeInvalid') }}
         </p>
 
+        <div class="export-summary">
+          <span class="summary-chip" :class="{ muted: !userScopeLabel }">
+            {{ userScopeLabel || $t('admin.ui.exportSummaryScopeEmpty') }}
+          </span>
+          <span class="summary-chip" :class="userSenderSummaryLabel ? 'accent' : 'muted'">
+            {{ userSenderSummaryLabel || $t('admin.ui.userExportSummarySenderEmpty') }}
+          </span>
+          <span class="summary-chip">
+            {{
+              userFromDate || userToDate
+                ? `${userFromDate || '…'} ~ ${userToDate || '…'}`
+                : $t('admin.ui.unlimited')
+            }}
+          </span>
+          <span class="summary-chip mono">ZIP</span>
+
+          <span v-if="userEstimating" class="summary-chip muted estimate-chip">
+            <span class="mini-spinner" aria-hidden="true"></span>
+            {{ $t('admin.ui.exportEstimateLoading') }}
+          </span>
+          <template v-else-if="userEstimate">
+            <span
+              class="summary-chip estimate-chip"
+              :class="userEstimate.estimatedRows === 0 ? 'warn' : 'ok'"
+            >
+              {{
+                userEstimate.estimatedRows === 0
+                  ? $t('admin.ui.exportEstimateEmpty')
+                  : $t('admin.ui.exportEstimateRows', { count: formatNumber(userEstimate.estimatedRows) })
+              }}
+            </span>
+            <span v-if="(userEstimate.estimatedImages ?? 0) > 0" class="summary-chip estimate-chip">
+              {{ $t('admin.ui.exportEstimateImages', { count: formatNumber(userEstimate.estimatedImages ?? 0) }) }}
+            </span>
+            <span v-if="userEstimate.truncated" class="summary-chip warn estimate-chip">
+              {{ $t('admin.ui.exportEstimateTruncated', { limit: formatNumber(userEstimate.limit) }) }}
+            </span>
+          </template>
+        </div>
+
         <div class="form-footer admin-form-actions">
           <button
             class="download-btn admin-btn"
@@ -724,7 +1128,12 @@ async function onUserSubmit(): Promise<void> {
     </div>
 
     <div class="export-history-column">
-      <ExportJobsList :refresh-key="exportRefreshKey" :groups-by-account="groupsByAccount" />
+      <ExportJobsList
+        :refresh-key="exportRefreshKey"
+        :groups-by-account="groupsByAccount"
+        :highlight-job-id="lastQueuedJobId"
+        @reuse-job="onReuseJob"
+      />
     </div>
   </div>
 </template>
@@ -953,7 +1362,83 @@ async function onUserSubmit(): Promise<void> {
   opacity: 1;
 }
 
-.button-spinner {
+/* Format comparison cards */
+.format-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.format-card {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-panel);
+  color: var(--color-ink);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.format-card:hover:not(.active) {
+  border-color: color-mix(in srgb, var(--color-muted) 55%, var(--color-line));
+  background: var(--color-wash);
+}
+
+.format-card.active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 18%, transparent);
+}
+
+.format-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.format-card-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--color-ink);
+}
+
+.format-card.active .format-card-title {
+  color: var(--color-accent);
+}
+
+.format-card-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--color-wash);
+  color: var(--color-muted);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.format-card.active .format-card-tag {
+  background: color-mix(in srgb, var(--color-accent) 18%, transparent);
+  color: var(--color-accent);
+}
+
+.format-card-desc {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--color-muted);
+}
+
+.button-spinner,
+.mini-spinner {
   display: inline-block;
   width: 12px;
   height: 12px;
@@ -965,19 +1450,18 @@ async function onUserSubmit(): Promise<void> {
   animation: export-spin 700ms linear infinite;
 }
 
+.mini-spinner {
+  width: 10px;
+  height: 10px;
+  margin-right: 4px;
+  border-width: 1.6px;
+  vertical-align: middle;
+}
+
 @keyframes export-spin {
   to {
     transform: rotate(360deg);
   }
-}
-
-.format-switch {
-  width: fit-content;
-  max-width: 100%;
-}
-
-.format-switch button {
-  min-width: 128px;
 }
 
 .export-summary {
@@ -1014,6 +1498,16 @@ async function onUserSubmit(): Promise<void> {
 .summary-chip.accent {
   background: var(--color-accent-soft);
   color: var(--color-accent);
+}
+
+.summary-chip.ok {
+  background: var(--color-ok-soft);
+  color: var(--color-ok);
+}
+
+.summary-chip.warn {
+  background: color-mix(in srgb, var(--color-warn) 14%, transparent);
+  color: var(--color-warn);
 }
 
 .summary-chip.mono {
@@ -1107,14 +1601,145 @@ async function onUserSubmit(): Promise<void> {
   white-space: nowrap;
 }
 
-.sender-select {
-  height: auto;
+/* Styled searchable sender listbox */
+.sender-listbox {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  max-height: 204px;
+  min-height: 112px;
+  overflow-y: auto;
   padding: 4px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: var(--color-panel);
 }
 
-.sender-select option {
-  padding: 5px 8px;
-  border-radius: 5px;
+.sender-listbox:focus-visible {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
+}
+
+.sender-listbox-empty {
+  display: grid;
+  place-items: center;
+  min-height: 98px;
+  padding: 12px;
+  color: var(--color-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.sender-listbox-skeleton {
+  display: grid;
+  gap: 6px;
+  padding: 6px;
+}
+
+.sender-skeleton-row {
+  height: 28px;
+}
+
+.sender-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-ink);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease;
+}
+
+.sender-option-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: color-mix(in srgb, var(--color-accent) 7%, transparent);
+  pointer-events: none;
+}
+
+.sender-option:hover,
+.sender-option.active {
+  background: var(--color-wash);
+}
+
+.sender-option.selected {
+  border-color: color-mix(in srgb, var(--color-accent) 45%, transparent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.sender-option-main {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.sender-option-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sender-option-uid {
+  color: var(--color-muted);
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.sender-option.selected .sender-option-uid {
+  color: var(--color-accent);
+  opacity: 0.85;
+}
+
+.sender-option-count {
+  position: relative;
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--color-wash);
+  color: var(--color-muted);
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.sender-option.selected .sender-option-count {
+  background: color-mix(in srgb, var(--color-accent) 18%, transparent);
+  color: var(--color-accent);
+}
+
+.sender-show-more {
+  margin-top: 2px;
+  padding: 6px 10px;
+  border: 1px dashed var(--color-line);
+  border-radius: 6px;
+  background: var(--color-wash);
+  color: var(--color-accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sender-show-more:hover {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
 }
 
 .selected-sender-pill {
@@ -1166,12 +1791,8 @@ async function onUserSubmit(): Promise<void> {
     grid-column: auto;
   }
 
-  .format-switch {
-    width: 100%;
-  }
-
-  .format-switch button {
-    min-width: 0;
+  .format-cards {
+    grid-template-columns: 1fr;
   }
 }
 

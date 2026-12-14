@@ -6,10 +6,22 @@ import {
   messageWindow,
   messagesByKeys,
   type MessagePage,
+  type SearchExecutionMetadata,
 } from '../api/messages';
 import { createLatestTask } from '../utils/latest-task';
 import { requestHistoryPage } from '../api/jobs';
-import type { HistoryJobUpdateEvent, Message, SearchMatch, ScrollSnapshot } from '../types';
+import {
+  buildSearchParams,
+  defaultSearchFilters,
+  isRelevanceSearch,
+} from './useSearch';
+import type {
+  HistoryJobUpdateEvent,
+  Message,
+  SearchFilterOptions,
+  SearchMatch,
+  ScrollSnapshot,
+} from '../types';
 import { translate } from '../i18n';
 
 const INITIAL_LIMIT = 120 satisfies number;
@@ -30,8 +42,12 @@ export interface MessagesComposable {
   historyHint: Ref<string>;
   pendingHistoryJobId: Ref<number | null>;
   activeSearchQuery: Ref<string>;
+  activeSearchOptions: Ref<SearchFilterOptions | null>;
+  searchMetadata: Ref<SearchExecutionMetadata | null>;
+  hasMoreSearchResults: Ref<boolean>;
+  loadingMoreSearch: Ref<boolean>;
   reset: () => void;
-  setMessages: (incoming: Message[], mode: 'replace' | 'merge') => void;
+  setMessages: (incoming: Message[], mode: 'replace' | 'merge', preserveOrder?: boolean) => void;
   setHint: (msg: string, ttlMs?: number) => void;
   fetchWindow: (
     accountId: string,
@@ -39,10 +55,12 @@ export interface MessagesComposable {
     opts?: {
       focusMessageId?: string | null;
       searchQuery?: string;
+      searchOptions?: Partial<SearchFilterOptions> | null;
       focusSearch?: SearchMatch;
     },
   ) => Promise<void>;
   loadOlder: (accountId: string, groupId: string) => Promise<LoadOlderResult>;
+  loadMoreSearch: (accountId: string, groupId: string | null) => Promise<void>;
   handleHistoryJobUpdate: (
     event: HistoryJobUpdateEvent,
     accountId: string,
@@ -73,7 +91,11 @@ export function useMessages(): MessagesComposable {
   const historyHint: Ref<string> = ref<string>('');
   const pendingHistoryJobId: Ref<number | null> = ref<number | null>(null);
   const activeSearchQuery: Ref<string> = ref<string>('');
+  const activeSearchOptions: Ref<SearchFilterOptions | null> = ref<SearchFilterOptions | null>(null);
+  const searchMetadata: Ref<SearchExecutionMetadata | null> = ref<SearchExecutionMetadata | null>(null);
   const searchNextCursor: Ref<string | null> = ref<string | null>(null);
+  const hasMoreSearchResults: Ref<boolean> = ref<boolean>(false);
+  const loadingMoreSearch: Ref<boolean> = ref<boolean>(false);
 
   // Bumped on every reset (i.e. account/group switch). Each async load captures
   // the generation at its start and discards its result if a switch happened
@@ -127,6 +149,7 @@ export function useMessages(): MessagesComposable {
     // changing flags owned by a newer selection when it eventually settles.
     loadingOlder.value = false;
     loadingNewer.value = false;
+    loadingMoreSearch.value = false;
     initialLoading.value = false;
     if (hintTimer !== null) {
       clearTimeout(hintTimer);
@@ -139,7 +162,10 @@ export function useMessages(): MessagesComposable {
     historyHint.value = '';
     pendingHistoryJobId.value = null;
     activeSearchQuery.value = '';
+    activeSearchOptions.value = null;
+    searchMetadata.value = null;
     searchNextCursor.value = null;
+    hasMoreSearchResults.value = false;
   }
 
   function setHint(msg: string, ttlMs = 3000): void {
@@ -160,7 +186,19 @@ export function useMessages(): MessagesComposable {
     if (hintTimer !== null) clearTimeout(hintTimer);
   });
 
-  function setMessages(incoming: Message[], mode: 'replace' | 'merge'): void {
+  function setMessages(incoming: Message[], mode: 'replace' | 'merge', preserveOrder = false): void {
+    if (preserveOrder) {
+      if (mode === 'replace') {
+        messages.value = [...incoming];
+      } else if (incoming.length) {
+        const seen = new Set(messages.value.map((m) => `${m.accountId}\0${m.groupId}\0${m.messageId}`));
+        const appended = incoming.filter((m) => !seen.has(`${m.accountId}\0${m.groupId}\0${m.messageId}`));
+        if (appended.length) messages.value = [...messages.value, ...appended];
+      }
+      oldestId.value = messages.value[0]?.messageId ?? null;
+      newestId.value = messages.value.at(-1)?.messageId ?? null;
+      return;
+    }
     if (mode === 'replace') {
       messages.value = [...incoming].sort(compareMessages);
     } else if (!incoming.length) {
@@ -205,6 +243,7 @@ export function useMessages(): MessagesComposable {
     opts: {
       focusMessageId?: string | null;
       searchQuery?: string;
+      searchOptions?: Partial<SearchFilterOptions> | null;
       focusSearch?: SearchMatch;
     } = {},
   ): Promise<void> {
@@ -212,21 +251,31 @@ export function useMessages(): MessagesComposable {
     initialLoading.value = true;
     try {
       if (opts.searchQuery) {
+        const resolvedOpts: SearchFilterOptions = { ...defaultSearchFilters(), ...opts.searchOptions };
         activeSearchQuery.value = opts.searchQuery;
-        const params: URLSearchParams = new URLSearchParams({
+        activeSearchOptions.value = resolvedOpts;
+        const params = buildSearchParams({
           accountId,
           groupId,
-          q: opts.searchQuery,
-          limit: String(INITIAL_LIMIT),
+          query: opts.searchQuery,
+          limit: INITIAL_LIMIT,
+          filters: resolvedOpts,
+          preview: false,
         });
         const data: MessagePage<Message> = await listMessages(params, { signal: searchController.signal });
         if (gen !== generation) return;
         searchNextCursor.value = data.nextCursor;
-        setMessages(data.messages, 'replace');
+        hasMoreSearchResults.value = Boolean(data.nextCursor);
+        searchMetadata.value = data.search;
+        const relevance = isRelevanceSearch(resolvedOpts);
+        setMessages(data.messages, 'replace', relevance);
         return;
       }
       activeSearchQuery.value = '';
+      activeSearchOptions.value = null;
+      searchMetadata.value = null;
       searchNextCursor.value = null;
+      hasMoreSearchResults.value = false;
       if (opts.focusMessageId) {
         const params: URLSearchParams = new URLSearchParams({
           accountId,
@@ -267,20 +316,29 @@ export function useMessages(): MessagesComposable {
     loadingOlder.value = true;
     try {
       if (activeSearchQuery.value) {
-        if (!searchNextCursor.value) {
-          hasMoreHistory.value = false;
+        // Relevance-ranked searches paginate downward via loadMoreSearch, not upward.
+        if (isRelevanceSearch(activeSearchOptions.value)) {
           return { snapshot: null };
         }
-        const params: URLSearchParams = new URLSearchParams({
+        if (!searchNextCursor.value) {
+          hasMoreHistory.value = false;
+          hasMoreSearchResults.value = false;
+          return { snapshot: null };
+        }
+        const params = buildSearchParams({
           accountId,
           groupId,
-          q: activeSearchQuery.value,
-          limit: String(PAGE_SIZE),
+          query: activeSearchQuery.value,
+          limit: PAGE_SIZE,
+          filters: activeSearchOptions.value,
+          preview: false,
           cursor: searchNextCursor.value,
         });
         const data: MessagePage<Message> = await listMessages(params, { signal: searchController.signal });
         if (gen !== generation) return { snapshot: null };
         searchNextCursor.value = data.nextCursor;
+        hasMoreSearchResults.value = Boolean(data.nextCursor);
+        if (data.search) searchMetadata.value = data.search;
         if (data.messages.length) {
           setMessages(data.messages, 'merge');
           return { snapshot: null };
@@ -331,6 +389,43 @@ export function useMessages(): MessagesComposable {
       if (gen === generation) loadingOlder.value = false;
     }
     return { snapshot: null };
+  }
+
+  async function loadMoreSearch(accountId: string, groupId: string | null): Promise<void> {
+    if (
+      loadingMoreSearch.value ||
+      !activeSearchQuery.value ||
+      !searchNextCursor.value
+    ) {
+      return;
+    }
+    const gen: number = generation;
+    loadingMoreSearch.value = true;
+    try {
+      const params = buildSearchParams({
+        accountId,
+        groupId,
+        query: activeSearchQuery.value,
+        limit: PAGE_SIZE,
+        filters: activeSearchOptions.value,
+        preview: false,
+        cursor: searchNextCursor.value,
+      });
+      const data: MessagePage<Message> = await listMessages(params, { signal: searchController.signal });
+      if (gen !== generation) return;
+      searchNextCursor.value = data.nextCursor;
+      hasMoreSearchResults.value = Boolean(data.nextCursor);
+      if (data.search) searchMetadata.value = data.search;
+      if (data.messages.length) {
+        setMessages(data.messages, 'merge', isRelevanceSearch(activeSearchOptions.value));
+      } else {
+        hasMoreSearchResults.value = false;
+      }
+    } catch (error: unknown) {
+      if (gen === generation) console.error('load more search results failed', error);
+    } finally {
+      if (gen === generation) loadingMoreSearch.value = false;
+    }
   }
 
   function handleHistoryJobUpdate(
@@ -432,11 +527,16 @@ export function useMessages(): MessagesComposable {
     historyHint,
     pendingHistoryJobId,
     activeSearchQuery,
+    activeSearchOptions,
+    searchMetadata,
+    hasMoreSearchResults,
+    loadingMoreSearch,
     reset,
     setMessages,
     setHint,
     fetchWindow,
     loadOlder,
+    loadMoreSearch,
     handleHistoryJobUpdate,
     loadNewer,
   };

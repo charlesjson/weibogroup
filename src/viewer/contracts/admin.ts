@@ -257,6 +257,82 @@ export const downloadExportJobContract = defineRouteContract({
   },
 }) satisfies RouteContract;
 
+export const estimateExportContract = defineRouteContract({
+  method: 'POST',
+  path: '/api/admin/export/estimate',
+  schema: {
+    hide: true,
+    body: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['accountId', 'groupId'],
+      properties: {
+        kind: { type: 'string', enum: ['messages', 'user'], default: 'messages' },
+        accountId: accountIdSchema,
+        groupId: groupIdSchema,
+        senderUid: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 512,
+          pattern: '^\\S+$',
+        },
+        order: {
+          type: 'string',
+          enum: ['asc', 'desc'],
+        },
+        from: daySchema,
+        to: daySchema,
+        keyword: { type: 'string', minLength: 1, maxLength: 1000 },
+        format: { type: 'string', enum: ['csv', 'xlsx', 'json', 'zip'] },
+        limit: { type: 'integer', minimum: 1, maximum: 100000 },
+        locale: { type: 'string', enum: ['zh-CN', 'en'] },
+      },
+    },
+  },
+}) satisfies RouteContract;
+
+export const cancelExportJobContract = defineRouteContract({
+  method: 'POST',
+  path: '/api/admin/export/jobs/:id/cancel',
+  schema: {
+    hide: true,
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['id'],
+      properties: { id: { type: 'string', format: 'uuid' } },
+    },
+  },
+}) satisfies RouteContract;
+
+export const retryExportJobContract = defineRouteContract({
+  method: 'POST',
+  path: '/api/admin/export/jobs/:id/retry',
+  schema: {
+    hide: true,
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['id'],
+      properties: { id: { type: 'string', format: 'uuid' } },
+    },
+  },
+}) satisfies RouteContract;
+
+export const deleteExportJobContract = defineRouteContract({
+  method: 'DELETE',
+  path: '/api/admin/export/jobs/:id',
+  schema: {
+    hide: true,
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['id'],
+      properties: { id: { type: 'string', format: 'uuid' } },
+    },
+  },
+}) satisfies RouteContract;
+
 export const listAdminHistoryJobsContract = defineRouteContract({
   method: 'GET',
   path: '/api/admin/history-jobs',

@@ -270,7 +270,341 @@ func TestDirectExportSlotContentionAndFilenameHelpers(t *testing.T) {
 		t.Fatalf("unexpected userExportStem: %q", stem)
 	}
 	hdrs := exportDownloadHeaders("报告 name.csv", "text/csv; charset=utf-8", map[string]string{"X-Result-Count": "5"})
-	if !strings.Contains(hdrs["Content-Disposition"], "filename*=UTF-8''") || hdrs["X-Result-Count"] != "5" {
+	if !strings.Contains(hdrs["Content-Disposition"], "filename*=UTF-8''") || !strings.Contains(hdrs["Content-Disposition"], `filename="name.csv"`) || hdrs["X-Result-Count"] != "5" {
 		t.Fatalf("unexpected exportDownloadHeaders: %+v", hdrs)
 	}
+	if uniBase := exportFilenameBase("grp-1", "2026-01-01", "2026-01-02", "测试 报告"); uniBase != "messages_grp-1_keyword_测试_报告_2026-01-01_2026-01-02" {
+		t.Fatalf("expected Unicode keyword preserved in exportFilenameBase, got %q", uniBase)
+	}
+	if fb := asciiFallbackFilename("报告.csv"); fb != "export.csv" {
+		t.Fatalf("asciiFallbackFilename = %q, want export.csv", fb)
+	}
+}
+
+func TestExportJobProgressCancelDeleteAndStructuredErrors(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := newExportJobManager(&Server{}, dir)
+	if err != nil {
+		t.Fatalf("newExportJobManager failed: %v", err)
+	}
+	defer mgr.Close()
+
+	s := &Server{exports: mgr, location: time.UTC}
+	started := make(chan struct{})
+	canceledObserved := make(chan struct{})
+	params := &exportJobParams{From: "2026-01-01", To: "2026-01-31", Keyword: "test", Locale: "zh-CN"}
+
+	runningJob, err := mgr.submitWithParams("owner-a", "messages", "acct1", "grp1", "csv", params, func(ctx context.Context, outPath string, onProgress func(exporter.Progress)) (exportArtifactSpec, error) {
+		pct := 42
+		total := 100
+		onProgress(exporter.Progress{Stage: "formatting", Processed: 42, Total: &total, BytesWritten: 2048, Percent: &pct})
+		close(started)
+		<-ctx.Done()
+		close(canceledObserved)
+		return exportArtifactSpec{}, ctx.Err()
+	})
+	if err != nil {
+		t.Fatalf("submitWithParams failed: %v", err)
+	}
+	<-started
+
+	// Live progress and params are exposed on get().
+	live, ok := mgr.get(runningJob.ID, "owner-a")
+	if !ok || live.Status != "running" || live.StartedAt == nil || live.Progress == nil || live.Progress.Stage != "formatting" || live.Progress.Processed != 42 || live.Params == nil || live.Params.Keyword != "test" {
+		t.Fatalf("unexpected live progress snapshot: ok=%v job=%+v", ok, live)
+	}
+
+	// Queue a second job and cancel it while queued.
+	queuedJob, err := mgr.submitWithParams("owner-a", "messages", "acct1", "grp1", "json", params, func(ctx context.Context, outPath string, _ func(exporter.Progress)) (exportArtifactSpec, error) {
+		t.Error("canceled queued job should never execute")
+		return exportArtifactSpec{}, nil
+	})
+	if err != nil {
+		t.Fatalf("queued submit failed: %v", err)
+	}
+	cancelQueuedReq := &request{Request: httptest.NewRequest("POST", "/api/admin/export/jobs/"+queuedJob.ID+"/cancel", nil), owner: "owner-a", w: httptest.NewRecorder()}
+	cancelQueuedReq.SetPathValue("id", queuedJob.ID)
+	cancelQueuedRes, err := s.cancelAdminExportJob(cancelQueuedReq)
+	if err != nil {
+		t.Fatalf("cancel queued job failed: %v", err)
+	}
+	cqJob := cancelQueuedRes.(object)["job"].(publicExportJob)
+	if cqJob.Status != "canceled" || cqJob.ErrorCode == nil || *cqJob.ErrorCode != "EXPORT_CANCELED" {
+		t.Fatalf("expected canceled queued job, got %+v", cqJob)
+	}
+
+	// Cancel running job; runner ctx must cancel immediately.
+	cancelRunReq := &request{Request: httptest.NewRequest("POST", "/api/admin/export/jobs/"+runningJob.ID+"/cancel", nil), owner: "owner-a", w: httptest.NewRecorder()}
+	cancelRunReq.SetPathValue("id", runningJob.ID)
+	cancelRunRes, err := s.cancelAdminExportJob(cancelRunReq)
+	if err != nil {
+		t.Fatalf("cancel running job failed: %v", err)
+	}
+	if crJob := cancelRunRes.(object)["job"].(publicExportJob); crJob.Status != "canceled" {
+		t.Fatalf("expected running job cancel response status=canceled, got %+v", crJob)
+	}
+	select {
+	case <-canceledObserved:
+	case <-time.After(2 * time.Second):
+		t.Fatal("running export runner did not observe context cancellation")
+	}
+
+	// Idempotent cancel on already canceled job returns 200.
+	if _, err := s.cancelAdminExportJob(cancelRunReq); err != nil {
+		t.Fatalf("expected idempotent cancel to succeed, got %v", err)
+	}
+
+	// Owner isolation on delete -> 404.
+	delOtherReq := &request{Request: httptest.NewRequest("DELETE", "/api/admin/export/jobs/"+queuedJob.ID, nil), owner: "owner-b", w: httptest.NewRecorder()}
+	delOtherReq.SetPathValue("id", queuedJob.ID)
+	var ae apiError
+	if _, err := s.deleteAdminExportJob(delOtherReq); !errors.As(err, &ae) || ae.status != 404 {
+		t.Fatalf("expected 404 deleting other owner's job, got %v", err)
+	}
+
+	// Delete own job removes metadata from memory and disk.
+	delReq := &request{Request: httptest.NewRequest("DELETE", "/api/admin/export/jobs/"+queuedJob.ID, nil), owner: "owner-a", w: httptest.NewRecorder()}
+	delReq.SetPathValue("id", queuedJob.ID)
+	delRes, err := s.deleteAdminExportJob(delReq)
+	if err != nil {
+		t.Fatalf("deleteAdminExportJob failed: %v", err)
+	}
+	if delMap := delRes.(object); delMap["ok"] != true || delMap["id"] != queuedJob.ID {
+		t.Fatalf("unexpected delete response: %+v", delRes)
+	}
+	if _, ok := mgr.get(queuedJob.ID, "owner-a"); ok {
+		t.Fatal("deleted job still returned by mgr.get")
+	}
+	if _, err := os.Stat(filepath.Join(dir, queuedJob.ID+".json")); !os.IsNotExist(err) {
+		t.Fatalf("deleted job metadata file still exists: %v", err)
+	}
+
+	// Structured error classification for too-large / timeout / no-messages.
+	errCases := []struct {
+		err        error
+		wantStatus string
+		wantCode   string
+	}{
+		{exporter.ErrExportTooLarge, "failed", "EXPORT_TOO_LARGE"},
+		{context.DeadlineExceeded, "failed", "EXPORT_TIMEOUT"},
+		{exporter.ErrNoMessages, "failed", "NO_MESSAGES"},
+		{errors.New("boom"), "failed", "EXPORT_FAILED"},
+	}
+	for _, tc := range errCases {
+		j, err := mgr.submit("owner-err", "messages", "acct1", "grp1", "csv", func(ctx context.Context, outPath string) (exportArtifactSpec, error) {
+			return exportArtifactSpec{}, tc.err
+		})
+		if err != nil {
+			t.Fatalf("submit errCase failed: %v", err)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			cur, ok := mgr.get(j.ID, "owner-err")
+			if ok && cur.Status == tc.wantStatus {
+				if cur.ErrorCode == nil || *cur.ErrorCode != tc.wantCode || cur.ErrorMessage == nil || *cur.ErrorMessage == "" {
+					t.Fatalf("err=%v got code=%v msg=%v, want %s", tc.err, cur.ErrorCode, cur.ErrorMessage, tc.wantCode)
+				}
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}
+
+func TestExportDownloadRangeETagAndContextCanceledGuard(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := newExportJobManager(&Server{}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	job, err := mgr.submit("owner-a", "messages", "acct1", "grp1", "csv", func(ctx context.Context, outPath string) (exportArtifactSpec, error) {
+		if err := os.WriteFile(outPath, []byte("0123456789abcdef"), 0o600); err != nil {
+			return exportArtifactSpec{}, err
+		}
+		return exportArtifactSpec{
+			filename:    "报告.csv",
+			contentType: "text/csv; charset=utf-8",
+			result:      exportJobResult{MessageCount: 1},
+		}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if j, ok := mgr.get(job.ID, "owner-a"); ok && j.Status == "ready" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	s := &Server{exports: mgr, location: time.UTC}
+	req := &request{Request: httptest.NewRequest("GET", "/api/admin/export/jobs/"+job.ID+"/download", nil), owner: "owner-a", w: httptest.NewRecorder()}
+	req.SetPathValue("id", job.ID)
+	replyAny, err := s.downloadAdminExportJob(req)
+	if err != nil {
+		t.Fatalf("downloadAdminExportJob failed: %v", err)
+	}
+	reply := replyAny.(fileReply)
+	etag := reply.headers["ETag"]
+	if etag == "" || reply.modTime.IsZero() {
+		t.Fatalf("expected ETag and modTime on ready download fileReply: %+v", reply)
+	}
+
+	// Serve via http.ServeContent (same path as server.go) and verify Range + 304 ETag.
+	serveFile := func(httpReq *http.Request) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		f, openErr := os.Open(reply.path)
+		if openErr != nil {
+			t.Fatal(openErr)
+		}
+		defer f.Close()
+		for k, v := range reply.headers {
+			rec.Header().Set(k, v)
+		}
+		http.ServeContent(rec, httpReq, "", reply.modTime, f)
+		return rec
+	}
+
+	rangeReq := httptest.NewRequest("GET", "/download", nil)
+	rangeReq.Header.Set("Range", "bytes=0-4")
+	rangeRec := serveFile(rangeReq)
+	if rangeRec.Code != http.StatusPartialContent || rangeRec.Body.String() != "01234" {
+		t.Fatalf("expected 206 Partial Content '01234', got status=%d body=%q", rangeRec.Code, rangeRec.Body.String())
+	}
+
+	condReq := httptest.NewRequest("GET", "/download", nil)
+	condReq.Header.Set("If-None-Match", etag)
+	condRec := serveFile(condReq)
+	if condRec.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 Not Modified for matching ETag, got %d", condRec.Code)
+	}
+
+	// Verify in-memory versioned snapshot reflects jobs without disk scan.
+	v1, snap := mgr.snapshotForOwner("owner-a")
+	if v1 == 0 || len(snap) != 1 || snap[0].ID != job.ID {
+		t.Fatalf("unexpected snapshotForOwner: ver=%d snap=%+v", v1, snap)
+	}
+
+	// Retry guards: ready job -> 409, legacy failed job without params -> 400.
+	retryReq := &request{Request: httptest.NewRequest("POST", "/api/admin/export/jobs/"+job.ID+"/retry", nil), owner: "owner-a", w: httptest.NewRecorder()}
+	retryReq.SetPathValue("id", job.ID)
+	var ae apiError
+	if _, err := s.retryAdminExportJob(retryReq); !errors.As(err, &ae) || ae.status != 409 || ae.code != "EXPORT_NOT_RETRYABLE" {
+		t.Fatalf("expected 409 EXPORT_NOT_RETRYABLE for ready job, got %v", err)
+	}
+
+	failedJob, err := mgr.submit("owner-a", "messages", "acct1", "grp1", "csv", func(ctx context.Context, outPath string) (exportArtifactSpec, error) {
+		return exportArtifactSpec{}, errors.New("boom")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if j, ok := mgr.get(failedJob.ID, "owner-a"); ok && j.Status == "failed" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	retryFailedReq := &request{Request: httptest.NewRequest("POST", "/api/admin/export/jobs/"+failedJob.ID+"/retry", nil), owner: "owner-a", w: httptest.NewRecorder()}
+	retryFailedReq.SetPathValue("id", failedJob.ID)
+	if _, err := s.retryAdminExportJob(retryFailedReq); !errors.As(err, &ae) || ae.status != 400 || ae.code != "EXPORT_PARAMS_MISSING" {
+		t.Fatalf("expected 400 EXPORT_PARAMS_MISSING for legacy job without params, got %v", err)
+	}
+
+	// Expired jobs must not block maxExportsPerOwner quota before background cleanup runs.
+	past := time.Now().UnixMilli() - 1000
+	mgr.mu.Lock()
+	for i := 0; i < maxExportsPerOwner; i++ {
+		id := "expired-" + strings.Repeat("0", 3) + string(rune('a'+i%26)) + string(rune('0'+i/26))
+		mgr.jobs[id] = &storedExportJob{
+			ID:          id,
+			Kind:        "messages",
+			AccountID:   "acct1",
+			GroupID:     "grp1",
+			Format:      "csv",
+			Status:      "ready",
+			CreatedAt:   past - 5000,
+			ExpiresAt:   &past,
+			OwnerUserID: "owner-expired",
+		}
+	}
+	mgr.mu.Unlock()
+	if _, err := mgr.submit("owner-expired", "messages", "acct1", "grp1", "csv", func(ctx context.Context, outPath string) (exportArtifactSpec, error) {
+		_ = os.WriteFile(outPath, []byte("ok"), 0o600)
+		return exportArtifactSpec{filename: "ok.csv", contentType: "text/csv"}, nil
+	}); err != nil {
+		t.Fatalf("expired jobs should not block new submit, got %v", err)
+	}
+}
+
+func TestCancelThenDeleteActiveJobDoesNotResurrectMetadataAndPanicReleasesSlot(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := newExportJobManager(&Server{}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	exited := make(chan struct{})
+	job, err := mgr.submit("owner-a", "messages", "acct1", "grp1", "csv", func(ctx context.Context, outPath string) (exportArtifactSpec, error) {
+		close(entered)
+		<-release
+		close(exited)
+		return exportArtifactSpec{}, ctx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+
+	// Cancel running job (status -> canceled while drain is still inside runner), then immediately delete it.
+	if _, err := mgr.cancel(job.ID, "owner-a"); err != nil {
+		t.Fatalf("cancel failed: %v", err)
+	}
+	if err := mgr.deleteJob(job.ID, "owner-a"); err != nil {
+		t.Fatalf("deleteJob failed: %v", err)
+	}
+	close(release)
+	<-exited
+
+	// Wait for drain to finish unwinding and verify <id>.json and <id>.bin were NOT resurrected.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mgr.mu.Lock()
+		active := mgr.activeJobID
+		mgr.mu.Unlock()
+		if active == "" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(mgr.metadataPath(job.ID)); !os.IsNotExist(err) {
+		t.Fatalf("deleted job metadata was resurrected on disk: stat err=%v", err)
+	}
+	if _, err := os.Stat(mgr.artifactPath(job.ID)); !os.IsNotExist(err) {
+		t.Fatalf("deleted job artifact still exists on disk: stat err=%v", err)
+	}
+
+	// Verify executeRunner releases slotCh even if runner panics.
+	func() {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("expected panic from runner")
+			}
+		}()
+		ctx, cancel := context.WithCancel(context.Background())
+		_, _ = mgr.executeRunner(ctx, cancel, "panic-id", filepath.Join(dir, "panic.bin"), func(context.Context, string, func(exporter.Progress)) (exportArtifactSpec, error) {
+			panic("runner boom")
+		})
+	}()
+	if !mgr.tryAcquireDirectSlot() {
+		t.Fatal("slotCh leaked after runner panic")
+	}
+	mgr.releaseSlot()
 }

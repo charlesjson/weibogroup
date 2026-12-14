@@ -24,8 +24,8 @@ interface SemanticSearchReindexResponse {
   status: SemanticSearchStatus;
 }
 
-export async function getSemanticSearchStatus(): Promise<SemanticSearchStatus> {
-  return fetchJson<SemanticSearchStatus>('/api/admin/semantic-search');
+export async function getSemanticSearchStatus(signal?: AbortSignal): Promise<SemanticSearchStatus> {
+  return fetchJson<SemanticSearchStatus>('/api/admin/semantic-search', { signal });
 }
 
 export async function runSemanticSearchIndex(): Promise<SemanticSearchRunResponse> {

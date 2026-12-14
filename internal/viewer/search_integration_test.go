@@ -340,8 +340,63 @@ func TestSearchFromAndBooleanExpressions(t *testing.T) {
 			if searchMeta == nil || searchMeta["appliedMode"] != "lexical" || searchMeta["fallbackReason"] != tc.wantFallback {
 				t.Fatalf("unexpected search metadata: %+v", searchMeta)
 			}
+			if _, ok := searchMeta["tookMs"].(float64); !ok {
+				t.Fatalf("expected numeric tookMs in search metadata: %+v", searchMeta)
+			}
 		})
 	}
+
+	// Verify additive diagnostics & per-result metadata on hybrid search + context window parity.
+	t.Run("hybrid search metadata and context window", func(t *testing.T) {
+		code, payload := query(url.Values{"accountId": {acc1}, "groupId": {grp1}, "q": {"比特币"}, "sort": {"relevance"}, "searchMode": {"hybrid"}})
+		if code != 200 {
+			t.Fatalf("status=%d payload=%v", code, payload)
+		}
+		searchMeta, _ := payload["search"].(map[string]any)
+		if searchMeta == nil || searchMeta["appliedMode"] != "hybrid" {
+			t.Fatalf("unexpected hybrid search metadata: %+v", searchMeta)
+		}
+		for _, field := range []string{"tookMs", "embeddingMs", "lexicalCandidateCount", "semanticCandidateCount"} {
+			if _, ok := searchMeta[field].(float64); !ok {
+				t.Fatalf("expected numeric %s in hybrid search metadata: %+v", field, searchMeta)
+			}
+		}
+		msgs, _ := payload["messages"].([]any)
+		if len(msgs) == 0 {
+			t.Fatal("expected hybrid results")
+		}
+		firstMsg, _ := msgs[0].(map[string]any)
+		msgSearch, _ := firstMsg["search"].(map[string]any)
+		if msgSearch == nil {
+			t.Fatalf("expected per-message search metadata: %+v", firstMsg)
+		}
+		ms, _ := msgSearch["matchSource"].(string)
+		if ms != "hybrid" && ms != "semantic" && ms != "lexical" {
+			t.Fatalf("unexpected matchSource %q", ms)
+		}
+		if _, ok := msgSearch["snippetHighlights"].([]any); !ok {
+			t.Fatalf("expected snippetHighlights array: %+v", msgSearch)
+		}
+
+		// Verify /api/ui/messages/context with combined parallel key fetch + single hydration.
+		ctxParams := url.Values{"accountId": {acc1}, "groupId": {grp1}, "messageId": {"1002"}, "before": {"2"}, "after": {"2"}}
+		req := httptest.NewRequest(http.MethodGet, "/api/ui/messages/context?"+ctxParams.Encode(), nil)
+		req.AddCookie(&http.Cookie{Name: "wg_session", Value: token})
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		if w.Code != 200 {
+			t.Fatalf("context status=%d body=%s", w.Code, w.Body.String())
+		}
+		var ctxPayload map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &ctxPayload); err != nil {
+			t.Fatalf("decode context: %v", err)
+		}
+		gotCtxIDs := msgIDs(ctxPayload)
+		wantCtxIDs := []string{"1001", "1002", "1003", "1004"}
+		if !slices.Equal(gotCtxIDs, wantCtxIDs) {
+			t.Fatalf("context messageIds=%v, want %v", gotCtxIDs, wantCtxIDs)
+		}
+	})
 }
 
 func TestKeywordStatsTwoCharKeyword(t *testing.T) {

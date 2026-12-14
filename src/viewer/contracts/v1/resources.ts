@@ -53,6 +53,11 @@ export const searchMatchSchema = {
       description: 'Applied relevance score; compare scores only within the same query and mode.',
     },
     mode: { type: 'string', enum: ['lexical', 'semantic', 'hybrid'] },
+    matchSource: {
+      type: 'string',
+      enum: ['lexical', 'semantic', 'hybrid'],
+      description: 'Which retrieval channel(s) matched this row.',
+    },
     lexicalScore: {
       anyOf: [{ type: 'number' }, { type: 'null' }],
       description: 'Raw lexical score when the row was present in the lexical candidate set.',
@@ -77,6 +82,19 @@ export const searchMatchSchema = {
           start: { type: 'integer', minimum: 0 },
           end: { type: 'integer', minimum: 0 },
           matchedText: { type: 'string' },
+        },
+      },
+    },
+    snippetHighlights: {
+      type: 'array',
+      description: 'UTF-16 character spans relative to snippet.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['start', 'end'],
+        properties: {
+          start: { type: 'integer', minimum: 0 },
+          end: { type: 'integer', minimum: 0 },
         },
       },
     },
@@ -137,6 +155,36 @@ export const searchExecutionSchema = {
       type: 'boolean',
       description:
         'True when semantic or hybrid ranking was limited to a bounded candidate window; false does not prove archive completeness when indexing has gaps.',
+    },
+    lexicalCandidateCount: {
+      type: 'integer',
+      minimum: 0,
+      description: 'Number of lexical candidate rows evaluated.',
+    },
+    tookMs: {
+      type: 'integer',
+      minimum: 0,
+      description: 'End-to-end search execution time in milliseconds.',
+    },
+    embeddingMs: {
+      type: 'integer',
+      minimum: 0,
+      description: 'Query embedding lookup/generation time in milliseconds.',
+    },
+    embeddingCached: {
+      type: 'boolean',
+      description: 'True when the query embedding was served from the in-memory cache.',
+    },
+    fallbackDetail: {
+      anyOf: [
+        { type: 'string', enum: ['timeout', 'rate_limited', 'auth_error', 'network_error'] },
+        { type: 'null' },
+      ],
+      description: 'Granular error category when semantic embedding fell back to lexical search.',
+    },
+    indexCoverage: {
+      anyOf: [{ type: 'number', minimum: 0, maximum: 1 }, { type: 'null' }],
+      description: 'Ratio (0..1) of eligible messages with ready embeddings when status cache is warm.',
     },
   },
 } as const;

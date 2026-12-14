@@ -1,39 +1,166 @@
 <script setup lang="ts">
-import { computed, ref, onUnmounted, watch } from 'vue';
-import { useSearch } from '../composables/useSearch';
+import { computed, onUnmounted, ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
+import {
+  buildEffectiveSearchQuery,
+  clearRecentSearches,
+  defaultSearchFilters,
+  readRecentSearches,
+  removeRecentSearch,
+  saveRecentSearch,
+  useSearch,
+  type RecentSearchEntry,
+} from '../composables/useSearch';
+import { getSemanticSearchStatus, type SemanticSearchStatus } from '../api/semanticSearch';
+import type { SearchExecutionMetadata } from '../api/messages';
 import { formatTime } from '../utils/format';
-import type { SearchResult } from '../types';
+import type { SearchFilterOptions, SearchMode, SearchResult, SearchSortOrder } from '../types';
 import { messageCategoryLabelKey } from '../utils/message-types';
-import { highlightSenderParts, highlightTextParts, type HighlightTextPart } from '../utils/search-highlights';
+import {
+  highlightSenderParts,
+  highlightSnippetParts,
+  highlightTextParts,
+  type HighlightTextPart,
+} from '../utils/search-highlights';
 
 const props = defineProps<{
   accountId: string | null;
   groupId: string | null;
+  filters?: SearchFilterOptions;
 }>();
 
 const emit = defineEmits<{
-  (e: 'navigate', result: SearchResult): void;
+  (e: 'navigate', result: SearchResult, snapshot: { query: string; filters: SearchFilterOptions }): void;
   (e: 'query-change', query: string): void;
-  (e: 'query-submit', query: string): void;
+  (e: 'query-clear'): void;
+  (e: 'query-submit', query: string, filters: SearchFilterOptions): void;
+  (e: 'update:filters', filters: SearchFilterOptions): void;
 }>();
+
+const { t } = useI18n({ useScope: 'global' });
 
 const {
   query,
   results,
+  hasMore,
+  searchMeta,
   dropdownVisible,
   searching,
   searchError,
   hideDropdown,
+  clearCache,
   scheduleSearch,
+  search,
 }: ReturnType<typeof useSearch> = useSearch();
+
+const localFilters = ref<SearchFilterOptions>(
+  props.filters ? { ...props.filters } : defaultSearchFilters(),
+);
+
+watch(
+  () => props.filters,
+  (incoming) => {
+    if (incoming) localFilters.value = { ...incoming };
+  },
+  { deep: true },
+);
+
+function updateFilters(patch: Partial<SearchFilterOptions>, triggerSearch = false): void {
+  const next: SearchFilterOptions = { ...localFilters.value, ...patch };
+  if (next.mode !== 'lexical') {
+    next.sort = 'relevance';
+  }
+  localFilters.value = next;
+  emit('update:filters', next);
+  if (triggerSearch && props.accountId) {
+    const eff = buildEffectiveSearchQuery(query.value, next);
+    if (eff) {
+      void search(props.accountId, props.groupId, next);
+    }
+  }
+}
+
 const inputRef = ref<HTMLInputElement | null>(null);
+const rootRef = ref<HTMLElement | null>(null);
 const dropdownRef = ref<HTMLElement | null>(null);
 const activeIndex = ref<number>(-1);
+const inputFocused = ref<boolean>(false);
+const filterOpen = ref<boolean>(false);
+const recentSearches = ref<RecentSearchEntry[]>([]);
+const semanticStatus = ref<SemanticSearchStatus | null>(null);
+const semanticStatusLoaded = ref<boolean>(false);
+let semanticStatusController: AbortController | null = null;
+
+const dropdownId = 'viewer-search-listbox';
+
+function optionId(index: number): string {
+  return `viewer-search-option-${index}`;
+}
+
+const activeOptionId = computed<string | undefined>(() =>
+  dropdownVisible.value && activeIndex.value >= 0 && activeIndex.value < results.value.length
+    ? optionId(activeIndex.value)
+    : undefined,
+);
+
+const activeFilterCount = computed<number>(() => {
+  const f = localFilters.value;
+  let count = 0;
+  if (f.mode !== 'lexical') count++;
+  if (f.mode === 'lexical' && f.sort !== 'newest') count++;
+  if (f.scope === 'account') count++;
+  if (f.from || f.to) count++;
+  if (f.mediaType) count++;
+  if (f.sender.trim()) count++;
+  return count;
+});
+
+const effectiveScopeGroupId = computed<string | null>(() =>
+  localFilters.value.scope === 'account' ? null : props.groupId,
+);
+
+const hasEffectiveQuery = computed<boolean>(() =>
+  Boolean(buildEffectiveSearchQuery(query.value, localFilters.value)),
+);
+
+const showRecentPopover = computed<boolean>(
+  () =>
+    inputFocused.value &&
+    !filterOpen.value &&
+    !dropdownVisible.value &&
+    !searching.value &&
+    !query.value.trim() &&
+    recentSearches.value.length > 0,
+);
+
+const showSemanticLoading = computed<boolean>(
+  () => searching.value && localFilters.value.mode !== 'lexical' && !dropdownVisible.value,
+);
+
+const dateRangeInvalid = computed<boolean>(() =>
+  Boolean(localFilters.value.from && localFilters.value.to && localFilters.value.to < localFilters.value.from),
+);
+
+function refreshRecent(): void {
+  recentSearches.value = readRecentSearches(props.accountId);
+}
+
+watch(
+  () => props.accountId,
+  () => {
+    refreshRecent();
+    clearCache();
+    semanticStatusLoaded.value = false;
+    semanticStatus.value = null;
+  },
+  { immediate: true },
+);
 
 watch(
   () => [props.accountId, props.groupId],
   () => {
     activeIndex.value = -1;
+    filterOpen.value = false;
     hideDropdown();
   },
 );
@@ -42,18 +169,142 @@ watch(results, () => {
   activeIndex.value = -1;
 });
 
+async function ensureSemanticStatus(): Promise<void> {
+  if (semanticStatusLoaded.value) return;
+  semanticStatusController?.abort();
+  const ac = new AbortController();
+  semanticStatusController = ac;
+  try {
+    const status = await getSemanticSearchStatus(ac.signal);
+    if (semanticStatusController !== ac) return;
+    semanticStatus.value = status;
+    semanticStatusLoaded.value = true;
+  } catch {
+    /* semantic status is optional enhancement */
+  }
+}
+
+function toggleFilterPopover(): void {
+  const next = !filterOpen.value;
+  filterOpen.value = next;
+  if (next) {
+    hideDropdown();
+    void ensureSemanticStatus();
+  }
+}
+
+function formatLocalIsoDate(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function offsetIsoDate(offsetDays: number): string {
+  const now = new Date();
+  return formatLocalIsoDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays));
+}
+
+function detectDatePreset(): 'all' | 'today' | '7d' | '30d' | null {
+  const { from, to } = localFilters.value;
+  if (!from && !to) return 'all';
+  const today = offsetIsoDate(0);
+  if (to !== today) return null;
+  if (from === today) return 'today';
+  if (from === offsetIsoDate(-6)) return '7d';
+  if (from === offsetIsoDate(-29)) return '30d';
+  return null;
+}
+
+const activeDatePreset = computed(() => detectDatePreset());
+
+function applyDatePreset(preset: 'all' | 'today' | '7d' | '30d'): void {
+  if (preset === 'all') {
+    updateFilters({ from: '', to: '' });
+    return;
+  }
+  const today = offsetIsoDate(0);
+  if (preset === 'today') updateFilters({ from: today, to: today });
+  else if (preset === '7d') updateFilters({ from: offsetIsoDate(-6), to: today });
+  else updateFilters({ from: offsetIsoDate(-29), to: today });
+}
+
+function setMode(mode: SearchMode, triggerSearch = false): void {
+  const patch: Partial<SearchFilterOptions> = { mode };
+  if (mode !== 'lexical') patch.sort = 'relevance';
+  updateFilters(patch, triggerSearch);
+  if (mode !== 'lexical') void ensureSemanticStatus();
+}
+
+function setSort(sort: SearchSortOrder): void {
+  updateFilters({ sort });
+}
+
+function resetFilters(): void {
+  updateFilters(defaultSearchFilters());
+}
+
+function applyFiltersAndSearch(): void {
+  if (dateRangeInvalid.value) return;
+  filterOpen.value = false;
+  if (!hasEffectiveQuery.value || !props.accountId) return;
+  const eff = buildEffectiveSearchQuery(query.value, localFilters.value);
+  recentSearches.value = saveRecentSearch(props.accountId, eff, localFilters.value.mode);
+  hideDropdown();
+  emit('query-submit', query.value, { ...localFilters.value });
+}
+
 function onInput(): void {
   activeIndex.value = -1;
+  filterOpen.value = false;
   emit('query-change', query.value);
-  if (!query.value.trim()) {
+  if (!hasEffectiveQuery.value) {
     hideDropdown();
     return;
   }
-  scheduleSearch(props.accountId ?? '', props.groupId);
+  scheduleSearch(props.accountId ?? '', props.groupId, localFilters.value);
 }
 
 function onFocus(): void {
-  if (query.value.trim() && props.accountId) scheduleSearch(props.accountId, props.groupId);
+  inputFocused.value = true;
+  refreshRecent();
+  if (hasEffectiveQuery.value && props.accountId && !filterOpen.value) {
+    scheduleSearch(props.accountId, props.groupId, localFilters.value);
+  }
+}
+
+function onClearClick(): void {
+  query.value = '';
+  activeIndex.value = -1;
+  hideDropdown();
+  emit('query-clear');
+  inputRef.value?.focus();
+}
+
+function onRetryClick(): void {
+  if (!props.accountId || !hasEffectiveQuery.value) return;
+  void search(props.accountId, props.groupId, localFilters.value, { bypassCache: true });
+}
+
+function onRecentSelect(entry: RecentSearchEntry): void {
+  query.value = entry.query;
+  emit('query-change', entry.query);
+  if (entry.mode !== localFilters.value.mode) {
+    setMode(entry.mode, false);
+  }
+  if (props.accountId) {
+    void search(props.accountId, props.groupId, { ...localFilters.value, mode: entry.mode });
+  }
+  inputRef.value?.focus();
+}
+
+function onRecentRemove(entry: RecentSearchEntry): void {
+  recentSearches.value = removeRecentSearch(props.accountId, entry.query, entry.mode);
+}
+
+function onRecentClearAll(): void {
+  clearRecentSearches(props.accountId);
+  recentSearches.value = [];
 }
 
 function moveActive(delta: number): void {
@@ -69,10 +320,22 @@ function moveActive(delta: number): void {
   el?.scrollIntoView({ block: 'nearest' });
 }
 
+function submitFullSearch(): void {
+  if (!hasEffectiveQuery.value || dateRangeInvalid.value) return;
+  const eff = buildEffectiveSearchQuery(query.value, localFilters.value);
+  recentSearches.value = saveRecentSearch(props.accountId, eff, localFilters.value.mode);
+  activeIndex.value = -1;
+  filterOpen.value = false;
+  hideDropdown();
+  emit('query-submit', query.value, { ...localFilters.value });
+}
+
 function onKeydown(event: KeyboardEvent): void {
   if (event.isComposing || event.keyCode === 229) return;
   if (event.key === 'Escape') {
     activeIndex.value = -1;
+    filterOpen.value = false;
+    inputFocused.value = false;
     hideDropdown();
     inputRef.value?.blur();
     return;
@@ -89,110 +352,521 @@ function onKeydown(event: KeyboardEvent): void {
       return;
     }
   }
-  if (event.key === 'Enter' && query.value.trim()) {
+  if (event.key === 'Enter' && hasEffectiveQuery.value) {
     event.preventDefault();
     if (dropdownVisible.value && activeIndex.value >= 0 && results.value[activeIndex.value]) {
       onResultClick(results.value[activeIndex.value]);
       return;
     }
-    activeIndex.value = -1;
-    hideDropdown();
-    emit('query-submit', query.value);
+    submitFullSearch();
   }
 }
 
 function onResultClick(result: SearchResult): void {
+  const snapshot = { query: query.value, filters: { ...localFilters.value } };
+  const eff = buildEffectiveSearchQuery(query.value, localFilters.value);
+  if (eff) {
+    recentSearches.value = saveRecentSearch(props.accountId, eff, localFilters.value.mode);
+  }
   hideDropdown();
+  filterOpen.value = false;
   // Switch back to the context-window view for the selected result. Keeping
   // a `from:` query active would request the first search page again and could
   // leave an older result outside the loaded window, so it would never focus.
   query.value = '';
   emit('query-change', '');
-  emit('navigate', result);
+  emit('navigate', result, snapshot);
 }
 
 interface RenderedSearchResult {
   result: SearchResult;
   senderParts: HighlightTextPart[];
   contentParts: HighlightTextPart[];
+  matchKind: 'lexical' | 'semantic' | 'hybrid';
+  similarityPercent: number | null;
+  categoryKey: string | null;
 }
 
 const renderedResults = computed<RenderedSearchResult[]>(() =>
-  results.value.map((result) => ({
-    result,
-    senderParts:
-      result.senderName || result.senderUid
-        ? highlightSenderParts(result.senderName, result.senderUid, result.search?.highlights)
-        : [],
-    contentParts: result.content
-      ? highlightTextParts(result.content, result.search?.highlights, 'content')
-      : [],
-  })),
+  results.value.map((result) => {
+    const match = result.search;
+    const matchKind = match?.matchSource ?? match?.mode ?? 'lexical';
+    const sim =
+      typeof match?.semanticScore === 'number' && Number.isFinite(match.semanticScore)
+        ? Math.max(0, Math.min(100, Math.round(match.semanticScore * 100)))
+        : null;
+    let contentParts: HighlightTextPart[] = [];
+    if (match?.snippet) {
+      contentParts = highlightSnippetParts(match.snippet, match.snippetHighlights);
+    } else if (result.content) {
+      contentParts = highlightTextParts(result.content, match?.highlights, 'content');
+    }
+    const category =
+      result.messageKind && result.messageKind !== 'text' ? messageCategoryLabelKey(result) : null;
+    return {
+      result,
+      senderParts:
+        result.senderName || result.senderUid
+          ? highlightSenderParts(result.senderName, result.senderUid, match?.highlights)
+          : [],
+      contentParts,
+      matchKind,
+      similarityPercent: sim,
+      categoryKey: category,
+    };
+  }),
 );
+
+function fallbackBannerText(meta: SearchExecutionMetadata | null): string {
+  if (!meta?.fallbackReason) return '';
+  if (meta.fallbackReason === 'provider_error' && meta.fallbackDetail) {
+    return t(`viewer.searchFallbackDetail.${meta.fallbackDetail}`);
+  }
+  return t(`viewer.searchFallback.${meta.fallbackReason}`);
+}
+
+const dropdownFallbackNotice = computed<string>(() => fallbackBannerText(searchMeta.value));
 
 function focus(select = true): void {
   inputRef.value?.focus();
   if (select) inputRef.value?.select();
 }
 
+function setQuery(nextQuery: string, submit = false, filters?: Partial<SearchFilterOptions>): void {
+  if (filters) updateFilters(filters, false);
+  query.value = nextQuery;
+  emit('query-change', nextQuery);
+  if (submit) {
+    submitFullSearch();
+  } else if (nextQuery.trim() && props.accountId) {
+    void search(props.accountId, props.groupId, localFilters.value);
+  }
+}
+
 defineExpose({
   clear: () => {
     query.value = '';
+    filterOpen.value = false;
     hideDropdown();
   },
   focus,
+  setQuery,
 });
 
 function onDocClick(event: MouseEvent): void {
-  const root: Element | null | undefined = inputRef.value?.closest('.search-box');
-  if (!root?.contains(event.target as Node)) hideDropdown();
+  if (!rootRef.value?.contains(event.target as Node)) {
+    inputFocused.value = false;
+    filterOpen.value = false;
+    hideDropdown();
+  }
 }
 
-watch(dropdownVisible, (visible) => {
+const anyPopoverOpen = computed<boolean>(
+  () => dropdownVisible.value || filterOpen.value || showRecentPopover.value || showSemanticLoading.value,
+);
+
+watch(anyPopoverOpen, (visible) => {
   if (visible) document.addEventListener('click', onDocClick);
   else document.removeEventListener('click', onDocClick);
 });
-onUnmounted(() => document.removeEventListener('click', onDocClick));
+
+onUnmounted(() => {
+  document.removeEventListener('click', onDocClick);
+  semanticStatusController?.abort();
+});
+
+const MEDIA_OPTIONS: ReadonlyArray<{ value: string; labelKey: string }> = [
+  { value: '', labelKey: 'viewer.searchMediaAll' },
+  { value: 'image', labelKey: 'viewer.searchMediaImage' },
+  { value: 'video', labelKey: 'viewer.searchMediaVideo' },
+  { value: 'file', labelKey: 'viewer.searchMediaFile' },
+  { value: 'link', labelKey: 'viewer.searchMediaLink' },
+  { value: 'audio', labelKey: 'viewer.searchMediaAudio' },
+  { value: 'weibo_status', labelKey: 'viewer.searchMediaPost' },
+];
 </script>
 
 <template>
-  <div class="search-box">
-    <input
-      ref="inputRef"
-      v-model="query"
-      type="search"
-      :class="{ 'is-searching': searching }"
-      :aria-busy="searching || undefined"
-      :placeholder="$t('viewer.searchPlaceholder')"
-      @input="onInput"
-      @focus="onFocus"
-      @keydown="onKeydown"
-    />
-    <span v-if="searching" class="search-spinner" :title="$t('viewer.searching')" aria-hidden="true" />
-    <div v-if="dropdownVisible" ref="dropdownRef" class="search-dropdown">
-      <div v-if="!results.length" role="status" class="search-status">
-        {{ searchError || $t(groupId ? 'viewer.noGroupSearchResults' : 'viewer.noMatchingMessages') }}
+  <div ref="rootRef" class="search-box">
+    <div class="search-input-shell" :class="{ focused: inputFocused, 'has-filters': activeFilterCount > 0 }">
+      <svg
+        class="search-leading-icon"
+        width="14"
+        height="14"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        aria-hidden="true"
+      >
+        <circle cx="11" cy="11" r="8" />
+        <path d="m21 21-4.3-4.3" />
+      </svg>
+      <input
+        ref="inputRef"
+        v-model="query"
+        type="search"
+        role="combobox"
+        aria-autocomplete="list"
+        :aria-expanded="dropdownVisible"
+        :aria-controls="dropdownId"
+        :aria-activedescendant="activeOptionId"
+        :class="{ 'is-searching': searching }"
+        :aria-busy="searching || undefined"
+        :placeholder="$t('viewer.searchPlaceholder')"
+        @input="onInput"
+        @focus="onFocus"
+        @keydown="onKeydown"
+      />
+      <span v-if="searching" class="search-spinner" :title="$t('viewer.searching')" aria-hidden="true" />
+      <button
+        v-else-if="query"
+        type="button"
+        class="search-inline-btn clear-btn"
+        :title="$t('viewer.searchClear')"
+        :aria-label="$t('viewer.searchClear')"
+        @click="onClearClick"
+      >
+        ×
+      </button>
+      <kbd v-else-if="!inputFocused" class="search-shortcut-kbd" aria-hidden="true">/</kbd>
+      <button
+        type="button"
+        class="search-inline-btn filter-btn"
+        :class="{ active: filterOpen || activeFilterCount > 0 }"
+        :aria-expanded="filterOpen"
+        :title="$t('viewer.searchFiltersTitle')"
+        :aria-label="$t('viewer.searchFiltersTitle')"
+        @click="toggleFilterPopover"
+      >
+        <svg
+          width="13"
+          height="13"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M3 6h18M6 12h12M10 18h4" />
+        </svg>
+        <span v-if="activeFilterCount > 0" class="filter-count-dot">{{ activeFilterCount }}</span>
+      </button>
+    </div>
+
+    <!-- Filter & Search Mode Popover -->
+    <div v-if="filterOpen" class="search-popover search-filter-popover" @keydown.esc="filterOpen = false">
+      <div class="filter-section">
+        <div class="filter-section-head">
+          <span class="filter-label">{{ $t('viewer.searchModeLabel') }}</span>
+          <span
+            v-if="semanticStatus"
+            class="semantic-coverage-pill"
+            :class="{ enabled: semanticStatus.enabled }"
+          >
+            {{
+              semanticStatus.enabled
+                ? $t('viewer.searchSemanticCoverage', {
+                    percent: Math.round(semanticStatus.coverage * 100),
+                  })
+                : $t('viewer.searchSemanticDisabledShort')
+            }}
+          </span>
+        </div>
+        <div class="filter-segmented" role="group" :aria-label="$t('viewer.searchModeLabel')">
+          <button
+            v-for="m in (['lexical', 'hybrid', 'semantic'] as const)"
+            :key="m"
+            type="button"
+            :class="{ active: localFilters.mode === m }"
+            :aria-pressed="localFilters.mode === m"
+            @click="setMode(m)"
+          >
+            {{
+              $t(
+                m === 'lexical'
+                  ? 'viewer.searchModeLexical'
+                  : m === 'hybrid'
+                    ? 'viewer.searchModeHybrid'
+                    : 'viewer.searchModeSemantic',
+              )
+            }}
+          </button>
+        </div>
       </div>
+
+      <div class="filter-two-col">
+        <div class="filter-section">
+          <span class="filter-label">{{ $t('viewer.searchScopeLabel') }}</span>
+          <div class="filter-segmented" role="group">
+            <button
+              type="button"
+              :class="{ active: localFilters.scope === 'group' }"
+              :disabled="!groupId"
+              @click="updateFilters({ scope: 'group' })"
+            >
+              {{ $t('viewer.searchScopeGroup') }}
+            </button>
+            <button
+              type="button"
+              :class="{ active: localFilters.scope === 'account' }"
+              @click="updateFilters({ scope: 'account' })"
+            >
+              {{ $t('viewer.searchScopeAccount') }}
+            </button>
+          </div>
+        </div>
+        <div class="filter-section">
+          <span class="filter-label">{{ $t('viewer.searchSortLabel') }}</span>
+          <div class="filter-segmented" role="group">
+            <button
+              type="button"
+              :class="{ active: localFilters.sort === 'newest' }"
+              :disabled="localFilters.mode !== 'lexical'"
+              @click="setSort('newest')"
+            >
+              {{ $t('viewer.searchSortNewest') }}
+            </button>
+            <button
+              type="button"
+              :class="{ active: localFilters.sort === 'relevance' }"
+              @click="setSort('relevance')"
+            >
+              {{ $t('viewer.searchSortRelevance') }}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="filter-section">
+        <div class="filter-section-head">
+          <span class="filter-label">{{ $t('viewer.searchDateLabel') }}</span>
+          <div class="filter-pills compact">
+            <button
+              v-for="[preset, key] in ([
+                ['all', 'viewer.searchDateAll'],
+                ['today', 'viewer.searchDateToday'],
+                ['7d', 'viewer.searchDate7d'],
+                ['30d', 'viewer.searchDate30d'],
+              ] as const)"
+              :key="preset"
+              type="button"
+              class="filter-pill"
+              :class="{ active: activeDatePreset === preset }"
+              @click="applyDatePreset(preset)"
+            >
+              {{ $t(key) }}
+            </button>
+          </div>
+        </div>
+        <div class="filter-date-inputs">
+          <input
+            type="date"
+            :value="localFilters.from"
+            :max="localFilters.to || undefined"
+            :aria-label="$t('admin.ui.fromDate')"
+            @input="updateFilters({ from: ($event.target as HTMLInputElement).value })"
+          />
+          <span class="date-sep">~</span>
+          <input
+            type="date"
+            :value="localFilters.to"
+            :min="localFilters.from || undefined"
+            :aria-label="$t('admin.ui.toDate')"
+            @input="updateFilters({ to: ($event.target as HTMLInputElement).value })"
+          />
+        </div>
+        <span v-if="dateRangeInvalid" class="filter-error">{{ $t('admin.ui.dateRangeInvalid') }}</span>
+      </div>
+
+      <div class="filter-section">
+        <span class="filter-label">{{ $t('viewer.searchMediaLabel') }}</span>
+        <div class="filter-pills">
+          <button
+            v-for="opt in MEDIA_OPTIONS"
+            :key="opt.value"
+            type="button"
+            class="filter-pill"
+            :class="{ active: localFilters.mediaType === opt.value }"
+            @click="updateFilters({ mediaType: opt.value })"
+          >
+            {{ $t(opt.labelKey) }}
+          </button>
+        </div>
+      </div>
+
+      <div class="filter-section">
+        <label class="filter-label" for="viewer-search-sender-input">{{ $t('viewer.searchSenderLabel') }}</label>
+        <input
+          id="viewer-search-sender-input"
+          type="text"
+          class="filter-text-input"
+          :value="localFilters.sender"
+          :placeholder="$t('viewer.searchSenderPlaceholder')"
+          @input="updateFilters({ sender: ($event.target as HTMLInputElement).value })"
+          @keydown.enter.prevent="applyFiltersAndSearch"
+        />
+      </div>
+
+      <div class="filter-syntax-tip">
+        <code>from:昵称</code> · <code>msgtype:image</code> · <code>AND / OR / NOT</code> · <code>"短语"</code>
+      </div>
+
+      <div class="filter-footer">
+        <button type="button" class="filter-btn-secondary" :disabled="activeFilterCount === 0" @click="resetFilters">
+          {{ $t('viewer.searchResetFilters') }}
+        </button>
+        <button
+          type="button"
+          class="filter-btn-primary"
+          :disabled="!hasEffectiveQuery || dateRangeInvalid"
+          @click="applyFiltersAndSearch"
+        >
+          {{ $t('viewer.searchApply') }}
+        </button>
+      </div>
+    </div>
+
+    <!-- Recent Search History Popover (only when empty & focused) -->
+    <div v-if="showRecentPopover" class="search-popover search-recent-popover">
+      <div class="recent-head">
+        <span>{{ $t('viewer.searchRecentTitle') }}</span>
+        <button type="button" class="recent-clear-btn" @click="onRecentClearAll">
+          {{ $t('viewer.searchClearHistory') }}
+        </button>
+      </div>
+      <div class="recent-list">
+        <div v-for="entry in recentSearches" :key="`${entry.mode}:${entry.query}`" class="recent-item">
+          <button type="button" class="recent-select-btn" @click="onRecentSelect(entry)">
+            <span class="recent-query">{{ entry.query }}</span>
+            <span v-if="entry.mode !== 'lexical'" class="recent-mode-tag" :class="`mode-${entry.mode}`">
+              {{ $t(entry.mode === 'hybrid' ? 'viewer.searchMatchHybrid' : 'viewer.searchMatchSemantic') }}
+            </span>
+          </button>
+          <button
+            type="button"
+            class="recent-remove-btn"
+            :aria-label="$t('common.delete')"
+            @click.stop="onRecentRemove(entry)"
+          >
+            ×
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Semantic / Hybrid Loading Skeleton Popover -->
+    <div v-if="showSemanticLoading" class="search-popover search-loading-popover" aria-live="polite">
+      <div class="loading-stage-head">
+        <span class="stage-dot" aria-hidden="true"></span>
+        <span>{{
+          $t(
+            localFilters.mode === 'hybrid'
+              ? 'viewer.searchLoadingHybrid'
+              : 'viewer.searchLoadingSemantic',
+          )
+        }}</span>
+      </div>
+      <div v-for="n in 3" :key="n" class="search-skeleton-item">
+        <div class="wg-skeleton sk-meta" :style="{ width: `${38 + n * 10}%` }"></div>
+        <div class="wg-skeleton sk-text" :style="{ width: `${92 - n * 8}%` }"></div>
+      </div>
+    </div>
+
+    <!-- Search Results Dropdown -->
+    <div
+      v-if="dropdownVisible"
+      :id="dropdownId"
+      ref="dropdownRef"
+      class="search-dropdown"
+      role="listbox"
+    >
+      <div class="dropdown-header">
+        <div class="dropdown-modes" role="group" :aria-label="$t('viewer.searchModeLabel')">
+          <button
+            v-for="m in (['lexical', 'hybrid', 'semantic'] as const)"
+            :key="m"
+            type="button"
+            class="dropdown-mode-pill"
+            :class="{ active: localFilters.mode === m }"
+            @click="setMode(m, true)"
+          >
+            {{
+              $t(
+                m === 'lexical'
+                  ? 'viewer.searchModeLexical'
+                  : m === 'hybrid'
+                    ? 'viewer.searchModeHybrid'
+                    : 'viewer.searchModeSemantic',
+              )
+            }}
+          </button>
+        </div>
+        <div class="dropdown-stats">
+          <span v-if="results.length" class="stat-pill">
+            {{ hasMore ? `${results.length}+` : results.length }}
+          </span>
+          <span v-if="searchMeta?.tookMs != null" class="stat-pill mono">
+            {{ Math.round(searchMeta.tookMs) }}ms
+          </span>
+        </div>
+      </div>
+
+      <div v-if="dropdownFallbackNotice" class="dropdown-fallback-banner" role="note">
+        {{ dropdownFallbackNotice }}
+      </div>
+
+      <div v-if="!results.length" class="search-empty-wrap">
+        <div role="status" class="search-status">
+          {{ searchError || $t(effectiveScopeGroupId ? 'viewer.noGroupSearchResults' : 'viewer.noMatchingMessages') }}
+        </div>
+        <button v-if="searchError" type="button" class="search-retry-btn" @click="onRetryClick">
+          {{ $t('viewer.searchRetry') }}
+        </button>
+      </div>
+
       <button
         v-for="(item, index) in renderedResults"
-        :key="item.result.messageId"
+        :id="optionId(index)"
+        :key="`${item.result.accountId}:${item.result.groupId}:${item.result.messageId}`"
         type="button"
+        role="option"
+        :aria-selected="index === activeIndex"
         class="search-result"
         :class="{ active: index === activeIndex }"
         @mouseenter="activeIndex = index"
         @click="onResultClick(item.result)"
       >
         <div class="search-result-meta">
-          <template v-if="item.senderParts.length">
-            <template v-for="(part, i) in item.senderParts" :key="i">
-              <mark v-if="part.highlighted" class="search-term-highlight">{{ part.text }}</mark>
-              <template v-else>{{ part.text }}</template>
+          <span class="meta-sender">
+            <template v-if="item.senderParts.length">
+              <template v-for="(part, i) in item.senderParts" :key="i">
+                <mark v-if="part.highlighted" class="search-term-highlight">{{ part.text }}</mark>
+                <template v-else>{{ part.text }}</template>
+              </template>
             </template>
-          </template>
-          <template v-else>{{ $t('common.unknownSender') }}</template>
-          · {{ item.result.groupName ?? '' }} · {{ formatTime(item.result.messageTime) }}
+            <template v-else>{{ $t('common.unknownSender') }}</template>
+          </span>
+          <span v-if="item.result.groupName" class="meta-group-tag">{{ item.result.groupName }}</span>
+          <span class="meta-time">{{ formatTime(item.result.messageTime) }}</span>
+          <span
+            v-if="item.matchKind !== 'lexical'"
+            class="meta-match-tag"
+            :class="`match-${item.matchKind}`"
+          >
+            {{
+              $t(
+                item.matchKind === 'hybrid'
+                  ? 'viewer.searchMatchHybrid'
+                  : 'viewer.searchMatchSemantic',
+              )
+            }}<template v-if="item.similarityPercent !== null"> {{ item.similarityPercent }}%</template>
+          </span>
         </div>
         <div class="search-result-content">
+          <span v-if="item.categoryKey" class="meta-kind-tag">{{ $t(item.categoryKey) }}</span>
           <template v-if="item.contentParts.length">
             <template v-for="(part, i) in item.contentParts" :key="i">
               <mark v-if="part.highlighted" class="search-term-highlight">{{ part.text }}</mark>
@@ -202,6 +876,15 @@ onUnmounted(() => document.removeEventListener('click', onDocClick));
           <template v-else>{{ item.result.content || $t(messageCategoryLabelKey(item.result)) }}</template>
         </div>
       </button>
+
+      <div v-if="results.length" class="dropdown-footer">
+        <button type="button" class="view-all-btn" @click="submitFullSearch">
+          {{ $t('viewer.searchViewAllInChat') }}
+        </button>
+        <span class="kbd-hints" aria-hidden="true">
+          <kbd>↑↓</kbd> <kbd>↵</kbd> <kbd>Esc</kbd>
+        </span>
+      </div>
     </div>
   </div>
 </template>
@@ -209,69 +892,124 @@ onUnmounted(() => document.removeEventListener('click', onDocClick));
 <style scoped>
 .search-box {
   position: relative;
-  flex: 1;
+  flex: 1 1 220px;
+  min-width: 180px;
 }
 
-input {
-  width: 100%;
-  min-width: 0;
+.search-input-shell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   border: 1px solid var(--color-line);
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--color-surface);
-  color: var(--color-ink);
-  padding: 7px 10px;
-  outline: none;
+  padding: 0 5px 0 9px;
   transition:
     border-color 140ms ease,
     box-shadow 140ms ease;
 }
 
-input:focus {
+.search-input-shell.focused {
   border-color: var(--color-accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 12%, transparent);
 }
 
-.search-dropdown {
-  position: absolute;
-  top: calc(100% + 5px);
-  left: 0;
-  right: 0;
-  z-index: 20;
-  display: grid;
-  gap: 1px;
-  padding: 4px;
-  max-height: 400px;
-  overflow-y: auto;
-  border: 1px solid var(--color-line);
-  border-radius: 10px;
-  background: var(--color-panel);
-  box-shadow: var(--shadow-card);
+.search-input-shell.has-filters {
+  border-color: color-mix(in srgb, var(--color-accent) 55%, var(--color-line));
 }
 
-.search-result {
-  display: grid;
-  gap: 3px;
+.search-leading-icon {
+  color: var(--color-muted);
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+input[type='search'] {
   width: 100%;
-  padding: 8px 10px;
+  min-width: 0;
   border: 0;
-  border-radius: 7px;
   background: transparent;
-  text-align: left;
-  cursor: pointer;
-  transition: background 140ms ease;
+  color: var(--color-ink);
+  padding: 6px 4px;
+  font-size: 13px;
+  outline: none;
 }
 
-input.is-searching {
-  padding-right: 28px;
+input[type='search']::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.search-shortcut-kbd {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border: 1px solid var(--color-line);
+  border-radius: 4px;
+  background: var(--color-wash);
+  color: var(--color-muted);
+  font-family: var(--font-family-mono);
+  font-size: 10px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+
+.search-inline-btn {
+  position: relative;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-muted);
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.search-inline-btn:hover {
+  background: var(--color-wash);
+  color: var(--color-ink);
+}
+
+.search-inline-btn.clear-btn {
+  font-size: 16px;
+  line-height: 1;
+}
+
+.search-inline-btn.filter-btn.active {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.filter-count-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+  font-family: var(--font-family-mono);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
 }
 
 .search-spinner {
-  position: absolute;
-  top: 50%;
-  right: 9px;
+  flex-shrink: 0;
   width: 13px;
   height: 13px;
-  margin-top: -6.5px;
+  margin: 0 5px;
   border: 2px solid color-mix(in srgb, var(--color-line) 85%, transparent);
   border-top-color: var(--color-accent);
   border-radius: 50%;
@@ -285,32 +1023,628 @@ input.is-searching {
   }
 }
 
+.search-dropdown,
+.search-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  width: max(100%, min(460px, calc(100vw - 24px)));
+  max-width: calc(100vw - 24px);
+  border: 1px solid var(--color-line);
+  border-radius: 11px;
+  background: var(--color-panel);
+  box-shadow: var(--shadow-float);
+}
+
+.search-dropdown {
+  display: grid;
+  gap: 2px;
+  padding: 5px;
+  max-height: min(65vh, 460px);
+  overflow-y: auto;
+}
+
+.dropdown-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px 6px;
+  border-bottom: 1px solid var(--color-line);
+  margin-bottom: 2px;
+}
+
+.dropdown-modes {
+  display: inline-flex;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--color-wash);
+}
+
+.dropdown-mode-pill {
+  border: 0;
+  border-radius: 5px;
+  padding: 3px 8px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.dropdown-mode-pill:hover {
+  color: var(--color-ink);
+}
+
+.dropdown-mode-pill.active {
+  background: var(--color-panel);
+  color: var(--color-accent);
+  box-shadow: var(--shadow-card);
+}
+
+.dropdown-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.stat-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--color-wash);
+  color: var(--color-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.stat-pill.mono {
+  font-family: var(--font-family-mono);
+}
+
+.dropdown-fallback-banner {
+  padding: 6px 9px;
+  margin: 2px 2px 4px;
+  border-radius: 7px;
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.search-empty-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 2px;
+}
+
+.search-status {
+  padding: 8px 10px;
+  color: var(--color-muted);
+  font-size: 12.5px;
+}
+
+.search-retry-btn {
+  flex-shrink: 0;
+  margin-right: 8px;
+  padding: 4px 10px;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.search-retry-btn:hover {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.search-result {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
 .search-result:hover,
 .search-result.active {
   background: var(--color-accent-soft);
 }
 
 .search-result-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
   color: var(--color-muted);
   font-size: 11px;
 }
 
-.search-status {
-  padding: 8px 10px;
-  color: var(--color-muted);
+.meta-sender {
+  font-weight: 600;
+  color: var(--color-ink);
 }
 
-.search-result-content {
+.meta-group-tag {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--color-wash);
+  font-size: 10.5px;
+  max-width: 140px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+}
+
+.meta-time {
+  font-family: var(--font-family-mono);
+  font-size: 10.5px;
+}
+
+.meta-match-tag {
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-family: var(--font-family-mono);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.meta-match-tag.match-semantic {
+  background: var(--color-semantic-soft);
+  color: var(--color-semantic);
+}
+
+.meta-match-tag.match-hybrid {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.meta-kind-tag {
+  display: inline-block;
+  margin-right: 5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--color-surface-subtle);
+  color: var(--color-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  vertical-align: 1px;
+}
+
+.search-result-content {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 12.5px;
+  line-height: 1.48;
+  overflow-wrap: anywhere;
 }
 
 .search-term-highlight {
   border-radius: 3px;
-  background: color-mix(in srgb, var(--color-accent) 30%, transparent);
+  background: var(--color-highlight-bg);
   color: inherit;
-  padding: 0 1px;
+  padding: 0 2px;
+}
+
+.dropdown-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 6px 2px;
+  margin-top: 2px;
+  border-top: 1px solid var(--color-line);
+}
+
+.view-all-btn {
+  border: 0;
+  border-radius: 6px;
+  padding: 4px 8px;
+  background: transparent;
+  color: var(--color-accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.view-all-btn:hover {
+  background: var(--color-accent-soft);
+}
+
+.kbd-hints {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--color-muted);
+  font-size: 10px;
+}
+
+.kbd-hints kbd {
+  padding: 1px 4px;
+  border: 1px solid var(--color-line);
+  border-radius: 4px;
+  background: var(--color-wash);
+  font-family: var(--font-family-mono);
+  font-size: 9.5px;
+}
+
+/* Filter Popover */
+.search-filter-popover {
+  padding: 12px;
+  display: grid;
+  gap: 11px;
+}
+
+.filter-section {
+  display: grid;
+  gap: 6px;
+}
+
+.filter-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.filter-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.filter-label {
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.semantic-coverage-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--color-wash);
+  color: var(--color-muted);
+  font-family: var(--font-family-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.semantic-coverage-pill.enabled {
+  background: var(--color-semantic-soft);
+  color: var(--color-semantic);
+}
+
+.filter-segmented {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  overflow: hidden;
+  background: var(--color-wash);
+}
+
+.filter-segmented > button {
+  border: 0;
+  border-right: 1px solid var(--color-line);
+  padding: 5px 8px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.filter-segmented > button:last-child {
+  border-right: 0;
+}
+
+.filter-segmented > button.active {
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+}
+
+.filter-segmented > button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.filter-pill {
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  padding: 3px 9px;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.filter-pill:hover {
+  border-color: var(--color-muted);
+  color: var(--color-ink);
+}
+
+.filter-pill.active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.filter-date-inputs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.filter-date-inputs input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 7px;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-size: 12px;
+}
+
+.date-sep {
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+.filter-text-input {
+  width: 100%;
+  padding: 6px 9px;
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-size: 12px;
+}
+
+.filter-error {
+  color: var(--color-danger);
+  font-size: 11px;
+}
+
+.filter-syntax-tip {
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--color-wash);
+  color: var(--color-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.filter-syntax-tip code {
+  font-family: var(--font-family-mono);
+  font-size: 10.5px;
+  color: var(--color-ink);
+}
+
+.filter-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-line);
+}
+
+.filter-btn-secondary,
+.filter-btn-primary {
+  padding: 5px 12px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.filter-btn-secondary {
+  border: 1px solid var(--color-line);
+  background: var(--color-surface);
+  color: var(--color-ink);
+}
+
+.filter-btn-primary {
+  border: 1px solid var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+}
+
+.filter-btn-secondary:disabled,
+.filter-btn-primary:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+/* Recent History Popover */
+.search-recent-popover {
+  padding: 8px;
+  display: grid;
+  gap: 6px;
+}
+
+.recent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px;
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.recent-clear-btn {
+  border: 0;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.recent-clear-btn:hover {
+  color: var(--color-danger);
+}
+
+.recent-list {
+  display: grid;
+  gap: 2px;
+}
+
+.recent-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 7px;
+}
+
+.recent-item:hover {
+  background: var(--color-wash);
+}
+
+.recent-select-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--color-ink);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.recent-query {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recent-mode-tag {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.recent-mode-tag.mode-semantic {
+  background: var(--color-semantic-soft);
+  color: var(--color-semantic);
+}
+
+.recent-mode-tag.mode-hybrid {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.recent-remove-btn {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.recent-remove-btn:hover {
+  color: var(--color-danger);
+}
+
+/* Semantic Loading Skeleton Popover */
+.search-loading-popover {
+  padding: 10px;
+  display: grid;
+  gap: 10px;
+}
+
+.loading-stage-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-semantic);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.stage-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: stage-pulse 1s ease-in-out infinite;
+}
+
+@keyframes stage-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.search-skeleton-item {
+  display: grid;
+  gap: 6px;
+  padding: 4px 2px;
+}
+
+.sk-meta {
+  height: 10px;
+}
+
+.sk-text {
+  height: 13px;
+}
+
+@media (max-width: 640px) {
+  .search-dropdown,
+  .search-popover {
+    left: 0;
+    right: 0;
+    width: auto;
+  }
+
+  .filter-two-col {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

@@ -68,6 +68,11 @@ import { copyToClipboard } from '../utils/clipboard';
 import { downloadBlob } from '../utils/download';
 import { formatTime } from '../utils/format';
 import { buildSelectedMessageExport, type SelectedMessageExportFormat } from '../utils/message-export';
+import {
+  buildEffectiveSearchQuery,
+  defaultSearchFilters,
+  isRelevanceSearch,
+} from '../composables/useSearch';
 import type {
   Account,
   ConversationPinTargetType,
@@ -77,6 +82,9 @@ import type {
   Group,
   LiveGroupMessage,
   Message,
+  SearchFilterOptions,
+  SearchMode,
+  SearchSortOrder,
   ViewerEvent,
   SearchResult,
 } from '../types';
@@ -98,11 +106,15 @@ const {
   setMessages,
   historyHint,
   initialLoading,
+  searchMetadata,
+  hasMoreSearchResults,
+  loadingMoreSearch,
   reset,
   setHint,
   fetchWindow,
   loadOlder,
   loadNewer,
+  loadMoreSearch,
   refreshQuotes,
   handleHistoryJobUpdate,
 }: ReturnType<typeof useMessages> = useMessages();
@@ -172,7 +184,29 @@ const replyToMessage = ref<Message | null>(null);
 // separate value keeps realtime/history loading from treating stale pane data
 // as the new search results before Enter is pressed.
 const searchQuery = ref<string>('');
+const searchActive = ref<boolean>(false);
 const pendingSearchQuery = ref<string>('');
+const searchFilters = ref<SearchFilterOptions>(defaultSearchFilters());
+const lastSearchSnapshot = ref<{ query: string; filters: SearchFilterOptions } | null>(null);
+const effectiveActiveSearchQuery = computed<string>(() =>
+  searchActive.value ? buildEffectiveSearchQuery(searchQuery.value, searchFilters.value) : '',
+);
+const lastSearchDisplayQuery = computed<string>(() =>
+  lastSearchSnapshot.value
+    ? buildEffectiveSearchQuery(lastSearchSnapshot.value.query, lastSearchSnapshot.value.filters)
+    : '',
+);
+const activeRelevanceSearch = computed<boolean>(
+  () => searchActive.value && isRelevanceSearch(searchFilters.value),
+);
+const activeSearchFallbackText = computed<string>(() => {
+  const meta = searchMetadata.value;
+  if (!meta?.fallbackReason) return '';
+  if (meta.fallbackReason === 'provider_error' && meta.fallbackDetail) {
+    return t(`viewer.searchFallbackDetail.${meta.fallbackDetail}`);
+  }
+  return t(`viewer.searchFallback.${meta.fallbackReason}`);
+});
 const errorMsg = ref<string>('');
 const accountRailCollapsed = ref<boolean>(false);
 const appShellRef = ref<HTMLElement | null>(null);
@@ -203,7 +237,7 @@ let pendingScopeReadyKey: string | null = null;
 // Date lookups resolve before fetchWindow starts, so the message loader cannot discard them.
 let dateJumpGeneration: number = 0;
 watch(
-  [activeAccountId, activeGroupId, focusMessageId, searchQuery, pendingSearchQuery],
+  [activeAccountId, activeGroupId, focusMessageId, searchActive, searchQuery, pendingSearchQuery],
   () => {
     dateJumpGeneration++;
   },
@@ -272,10 +306,16 @@ function exportSelectedMessages(format: SelectedMessageExportFormat = exportForm
   const filename: string =
     `messages_${activeGroupId.value}_selected_${selectedMessages.value.length}`.replace(/[^\w.-]/gu, '_');
   downloadBlob(new Blob([artifact.body], { type: artifact.contentType }), `${filename}.${format}`);
+  showToast(
+    t('viewer.exportSelectedDone', {
+      count: selectedMessages.value.length,
+      format: format.toUpperCase(),
+    }),
+  );
 }
 
 watch(
-  [activeAccountId, activeGroupId, searchQuery],
+  [activeAccountId, activeGroupId, searchActive, effectiveActiveSearchQuery],
   () => {
     cancelSelection();
     closeContextMenu();
@@ -298,14 +338,14 @@ watch(
   () => [
     activeAccountId.value,
     activeGroupId.value,
-    searchQuery.value,
+    searchActive.value,
     pendingSearchQuery.value,
     ...outbox.entries.map((entry) => entry.confirmedMessageId ?? ''),
   ],
   (_value, _old, onCleanup) => {
     const accountId: string | null = activeAccountId.value,
       groupId: string | null = activeGroupId.value;
-    if (!accountId || !groupId || searchQuery.value || pendingSearchQuery.value) return;
+    if (!accountId || !groupId || searchActive.value || pendingSearchQuery.value) return;
     const ids: string[] = outbox.entries
       .filter((e) => e.accountId === accountId && e.groupId === groupId)
       .flatMap((e) => (e.confirmedMessageId ? [e.confirmedMessageId] : []));
@@ -405,7 +445,7 @@ const readPosition: ReturnType<typeof useGroupReading> = useGroupReading({
   initialLoading,
   messages,
   readingSearch: () =>
-    Boolean(searchQuery.value || pendingSearchQuery.value || focusMessageId.value || browsingSpecialFollows),
+    Boolean(searchActive.value || pendingSearchQuery.value || focusMessageId.value || browsingSpecialFollows),
   reveal: (id) => messageListRef.value?.revealUnread(id) ?? false,
   loadContext: (accountId, groupId, id) => {
     reset();
@@ -624,10 +664,11 @@ async function loadMessages(options: { focusSearch?: SearchResult['search'] } = 
   if (!accountId || !groupId) return;
   specialFollowJump = null;
   browsingSpecialFollows = false;
-  browsingContext.value = Boolean(focusMessageId.value || searchQuery.value);
+  browsingContext.value = Boolean(focusMessageId.value || searchActive.value);
   await fetchWindow(accountId, groupId, {
     focusMessageId: focusMessageId.value,
-    searchQuery: searchQuery.value,
+    searchQuery: searchActive.value ? effectiveActiveSearchQuery.value : '',
+    searchOptions: searchActive.value ? searchFilters.value : null,
     ...options,
   });
 }
@@ -1113,6 +1154,7 @@ async function refreshAccounts(): Promise<void> {
 }
 
 function clearSearchState(clearInput = true): void {
+  searchActive.value = false;
   searchQuery.value = '';
   pendingSearchQuery.value = '';
   if (searchTimer !== null) {
@@ -1120,6 +1162,15 @@ function clearSearchState(clearInput = true): void {
     searchTimer = null;
   }
   if (clearInput) topBarRef.value?.clearSearch();
+}
+
+function openAdminExportForCurrentGroup(): void {
+  if (!activeAccountId.value || !activeGroupId.value) return;
+  const params = new URLSearchParams({
+    accountId: activeAccountId.value,
+    groupId: activeGroupId.value,
+  });
+  window.location.href = `/admin/export?${params}`;
 }
 
 async function selectAccount(accountId: string): Promise<void> {
@@ -1136,6 +1187,8 @@ async function selectAccount(accountId: string): Promise<void> {
   blockedDmUids.value = new Set();
   publicDmBlocked.value = null;
   syncPinnedFromStorage(accountId);
+  lastSearchSnapshot.value = null;
+  searchFilters.value = defaultSearchFilters();
   clearSearchState();
   reset();
   await loadGroups(accountId);
@@ -1161,6 +1214,7 @@ async function selectGroup(groupId: string): Promise<void> {
     pendingScopeReadyKey = `${activeAccountId.value}:${groupId}`;
   }
   activeGroupId.value = groupId;
+  lastSearchSnapshot.value = null;
   clearSearchState();
   reset();
   focusMessageId.value = null;
@@ -1174,6 +1228,7 @@ async function selectGroup(groupId: string): Promise<void> {
 
 async function onReturnToLatest(): Promise<void> {
   if (!activeAccountId.value || !activeGroupId.value) return;
+  lastSearchSnapshot.value = null;
   focusMessageId.value = null;
   browsingContext.value = false;
   syncToUrl();
@@ -1229,7 +1284,7 @@ async function onLoadOlder(): Promise<void> {
 async function onLoadNewer(forceBottom = false): Promise<void> {
   const accountId: string | null = activeAccountId.value;
   const groupId: string | null = activeGroupId.value;
-  if (!accountId || !groupId || searchQuery.value || pendingSearchQuery.value) return;
+  if (!accountId || !groupId || searchActive.value || pendingSearchQuery.value) return;
   if (forceBottom) messageListRef.value?.stickToBottom();
   await loadNewer(accountId, groupId);
   if (forceBottom && !liveUpdates.value) await loadGroups(accountId);
@@ -1246,11 +1301,7 @@ async function onViewInContext(message: Message): Promise<void> {
 }
 
 async function onAnchorClick(message: Message): Promise<void> {
-  const anchor = document.querySelector<HTMLElement>(`#message-${CSS.escape(String(message.messageId))}`);
-  if (anchor) {
-    anchor.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    anchor.classList.add('message-highlight');
-    setTimeout(() => anchor.classList.remove('message-highlight'), 3000);
+  if (messageListRef.value?.focusMessageElement(String(message.messageId))) {
     return;
   }
   const accountChanged: boolean = message.accountId !== activeAccountId.value;
@@ -1272,10 +1323,16 @@ async function onAnchorClick(message: Message): Promise<void> {
   await loadMessages();
 }
 
-async function onNavigateSearch(result: SearchResult): Promise<void> {
+async function onNavigateSearch(
+  result: SearchResult,
+  snapshot?: { query: string; filters: SearchFilterOptions },
+): Promise<void> {
   // Search-box navigation should load the selected message's context window;
   // retaining a `from:`/Boolean query would issue a fresh search page instead
   // and could leave an older result outside the loaded window.
+  if (snapshot && buildEffectiveSearchQuery(snapshot.query, snapshot.filters)) {
+    lastSearchSnapshot.value = { query: snapshot.query, filters: { ...snapshot.filters } };
+  }
   clearSearchState(false);
   const accountChanged: boolean = result.accountId !== activeAccountId.value;
   const scopeChanged: boolean = accountChanged || result.groupId !== activeGroupId.value;
@@ -1312,8 +1369,10 @@ function onSearchQueryChange(q: string): void {
   }
 
   pendingSearchQuery.value = '';
-  if (!searchQuery.value) return;
+  if (!searchActive.value) return;
   searchQuery.value = '';
+  if (buildEffectiveSearchQuery('', searchFilters.value)) return;
+  searchActive.value = false;
   if (searchTimer !== null) clearTimeout(searchTimer);
   searchTimer = setTimeout(async () => {
     reset();
@@ -1325,11 +1384,42 @@ function onSearchQueryChange(q: string): void {
   }, 250);
 }
 
-async function onSearchQuerySubmit(q: string): Promise<void> {
-  const trimmed: string = q.trim();
-  if (!trimmed) return;
+async function onSearchQueryClear(): Promise<void> {
   pendingSearchQuery.value = '';
-  searchQuery.value = q;
+  lastSearchSnapshot.value = null;
+  if (searchTimer !== null) {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+  }
+  if (!searchActive.value) {
+    searchQuery.value = '';
+    return;
+  }
+  searchActive.value = false;
+  searchQuery.value = '';
+  reset();
+  try {
+    await loadMessages();
+  } catch (error: unknown) {
+    setHint(localizedError(error));
+  }
+}
+
+async function onExitSearch(): Promise<void> {
+  searchFilters.value = defaultSearchFilters();
+  topBarRef.value?.clearSearch();
+  await onSearchQueryClear();
+}
+
+async function onSearchQuerySubmit(q: string, filters?: SearchFilterOptions): Promise<void> {
+  const nextFilters = filters ? { ...filters } : { ...searchFilters.value };
+  const effectiveQ = buildEffectiveSearchQuery(q, nextFilters);
+  if (!effectiveQ) return;
+  searchFilters.value = nextFilters;
+  pendingSearchQuery.value = '';
+  lastSearchSnapshot.value = null;
+  searchQuery.value = q.trim();
+  searchActive.value = true;
   if (searchTimer !== null) {
     clearTimeout(searchTimer);
     searchTimer = null;
@@ -1344,6 +1434,37 @@ async function onSearchQuerySubmit(q: string): Promise<void> {
   } catch (error: unknown) {
     setHint(localizedError(error), 0);
   }
+}
+
+async function onLoadMoreSearch(): Promise<void> {
+  if (!activeAccountId.value) return;
+  await loadMoreSearch(activeAccountId.value, activeGroupId.value);
+}
+
+function updateActiveSearchFilters(patch: Partial<SearchFilterOptions>): void {
+  const next: SearchFilterOptions = { ...searchFilters.value, ...patch };
+  if (next.mode !== 'lexical') next.sort = 'relevance';
+  searchFilters.value = next;
+  if (!searchActive.value) return;
+  if (!buildEffectiveSearchQuery(searchQuery.value, next)) {
+    void onExitSearch();
+    return;
+  }
+  void onSearchQuerySubmit(searchQuery.value, next);
+}
+
+function onReturnToSearchResults(): void {
+  const snap = lastSearchSnapshot.value;
+  if (!snap) return;
+  lastSearchSnapshot.value = null;
+  topBarRef.value?.setSearchQuery(snap.query, true, snap.filters);
+}
+
+function onCommandPaletteSearch(q: string): void {
+  activeMode.value = 'group';
+  void nextTick(() => {
+    topBarRef.value?.setSearchQuery(q, true);
+  });
 }
 
 async function onJumpToDate(date: string): Promise<void> {
@@ -1728,7 +1849,7 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
     action: () => toggleMessageSelection(message),
   });
   if (selectionMode.value) {
-    for (const format of ['csv', 'json'] as const) {
+    for (const format of ['csv', 'json', 'txt', 'md'] as const) {
       items.push({
         id: `export-selected-${format}`,
         label: t('viewer.exportSelectedFormat', { format: format.toUpperCase() }),
@@ -1929,6 +2050,23 @@ function onGlobalKeydown(event: KeyboardEvent): void {
     if (isTypingTarget(event.target)) return;
     event.preventDefault();
     topBarRef.value?.focusSearch(true);
+    return;
+  }
+  if (
+    event.key === '/' &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    activeMode.value === 'group' &&
+    !commandPaletteOpen.value &&
+    !dmTarget.value &&
+    !confirmDialog.value &&
+    !newDmModalOpen.value &&
+    !aiPanelOpen.value &&
+    !isTypingTarget(event.target)
+  ) {
+    event.preventDefault();
+    topBarRef.value?.focusSearch(true);
   }
 }
 
@@ -1960,7 +2098,7 @@ async function catchUpMessages(): Promise<void> {
   try {
     while (catchUpPending) {
       catchUpPending = false;
-      if (!activeAccountId.value || !activeGroupId.value || searchQuery.value || pendingSearchQuery.value)
+      if (!activeAccountId.value || !activeGroupId.value || searchActive.value || pendingSearchQuery.value)
         break;
       await loadNewer(activeAccountId.value, activeGroupId.value, true);
     }
@@ -2008,7 +2146,7 @@ const liveUpdates: ReturnType<typeof useWebSocket> = useWebSocket(
     }
     if (event.groupId !== activeGroupId.value || event.source === 'history-job') return;
     if (event.source === 'quote-repair') void refreshQuotes();
-    if (searchQuery.value || pendingSearchQuery.value) return;
+    if (searchActive.value || pendingSearchQuery.value) return;
     const delta: typeof event.window = event.window;
     if (
       !initialLoading.value &&
@@ -2277,12 +2415,15 @@ watch(
     :open="commandPaletteOpen"
     :groups="groups"
     :dm-contacts="dmContacts"
+    :can-export-group="Boolean(activeMode === 'group' && activeAccountId && activeGroupId)"
     @close="commandPaletteOpen = false"
     @select-group="selectGroup"
     @select-dm="selectDmContact"
     @open-new-dm="openNewDmModal"
     @toggle-theme="cycleTheme"
     @toggle-ai="onToggleAi"
+    @search-messages="onCommandPaletteSearch"
+    @export-group="openAdminExportForCurrentGroup"
   />
 
   <div v-if="mobileNav" class="drawer-backdrop" @click="closeOverlays"></div>
@@ -2342,8 +2483,11 @@ watch(
         :mark-read-busy="
           Boolean(activeGroup && markingGroupRead.has(`${activeGroup.accountId}:${activeGroup.groupId}`))
         "
+        :search-filters="searchFilters"
+        @update:search-filters="searchFilters = $event"
         @navigate="onNavigateSearch"
         @query-change="onSearchQueryChange"
+        @query-clear="onSearchQueryClear"
         @query-submit="onSearchQuerySubmit"
         @jump-to-date="onJumpToDate"
         @jump-to-message-id="onJumpToMessageId"
@@ -2461,14 +2605,17 @@ watch(
               ref="messageListRef"
               :messages="displayedMessages"
               :loading="initialLoading"
-              :browsing-context="browsingContext && !searchQuery"
+              :browsing-context="browsingContext && !searchActive"
+              :relevance-search="activeRelevanceSearch"
+              :has-more-search="hasMoreSearchResults"
+              :loading-more-search="loadingMoreSearch"
               :focus-message-id="focusMessageId"
               :history-hint="historyHint"
               :self-uid="activeAccount?.uid ?? null"
               :first-unread-id="
-                !searchQuery && activeGroup?.unreadCount ? activeGroup.firstUnreadMessageId : null
+                !searchActive && activeGroup?.unreadCount ? activeGroup.firstUnreadMessageId : null
               "
-              :special-follow-unread="!searchQuery ? unreadSpecialFollows : []"
+              :special-follow-unread="!searchActive ? unreadSpecialFollows : []"
               :special-follow-unread-total="unreadSpecialFollowTotal"
               :special-follow-uids="specialFollowUids"
               @read-visible="readPosition.observe"
@@ -2487,6 +2634,7 @@ watch(
               @toggle-selection="toggleMessageSelection"
               @load-older="onLoadOlder"
               @load-newer="(!liveUpdates || browsingContext) && onLoadNewer()"
+              @load-more-search="onLoadMoreSearch"
               @anchor-click="onAnchorClick"
               @context-menu="onMessageContextMenu"
               @quick-react="sendQuickReaction"
@@ -2494,6 +2642,89 @@ watch(
               @open-dm="openDmForMessageSender"
               @focus-consumed="onFocusConsumed"
             >
+              <template v-if="searchActive || lastSearchSnapshot" #search-banner>
+                <div v-if="searchActive" class="active-search-bar" role="region" :aria-label="$t('viewer.searchResultsBarLabel')">
+                  <div class="active-search-main">
+                    <span class="active-search-title">
+                      {{ $t('viewer.searchResultsSummary', { query: effectiveActiveSearchQuery, count: hasMoreSearchResults ? `${messages.length}+` : messages.length }) }}
+                    </span>
+                    <span v-if="searchMetadata?.tookMs != null" class="search-meta-chip mono">
+                      {{ Math.round(searchMetadata.tookMs) }}ms
+                    </span>
+                    <span v-if="searchMetadata?.embeddingCached" class="search-meta-chip semantic">
+                      {{ $t('viewer.searchEmbeddingCached') }}
+                    </span>
+                    <span v-if="searchMetadata?.candidateSetTruncated" class="search-meta-chip warn">
+                      {{ $t('viewer.searchCandidatesTruncated') }}
+                    </span>
+                    <span v-if="searchFilters.scope === 'account'" class="search-filter-chip">
+                      {{ $t('viewer.searchScopeAccount') }}
+                      <button type="button" :aria-label="$t('common.close')" @click="updateActiveSearchFilters({ scope: 'group' })">×</button>
+                    </span>
+                    <span v-if="searchFilters.from || searchFilters.to" class="search-filter-chip">
+                      {{ searchFilters.from || '…' }} ~ {{ searchFilters.to || '…' }}
+                      <button type="button" :aria-label="$t('common.close')" @click="updateActiveSearchFilters({ from: '', to: '' })">×</button>
+                    </span>
+                    <span v-if="searchFilters.mediaType" class="search-filter-chip">
+                      msgtype:{{ searchFilters.mediaType }}
+                      <button type="button" :aria-label="$t('common.close')" @click="updateActiveSearchFilters({ mediaType: '' })">×</button>
+                    </span>
+                    <span v-if="searchFilters.sender.trim()" class="search-filter-chip">
+                      from:{{ searchFilters.sender.trim() }}
+                      <button type="button" :aria-label="$t('common.close')" @click="updateActiveSearchFilters({ sender: '' })">×</button>
+                    </span>
+                  </div>
+                  <div class="active-search-controls">
+                    <div class="search-bar-segmented" role="group" :aria-label="$t('viewer.searchModeLabel')">
+                      <button
+                        v-for="m in (['lexical', 'hybrid', 'semantic'] as const)"
+                        :key="m"
+                        type="button"
+                        :class="{ active: searchFilters.mode === m }"
+                        @click="updateActiveSearchFilters({ mode: m as SearchMode })"
+                      >
+                        {{
+                          $t(
+                            m === 'lexical'
+                              ? 'viewer.searchModeLexical'
+                              : m === 'hybrid'
+                                ? 'viewer.searchModeHybrid'
+                                : 'viewer.searchModeSemantic',
+                          )
+                        }}
+                      </button>
+                    </div>
+                    <div v-if="searchFilters.mode === 'lexical'" class="search-bar-segmented" role="group" :aria-label="$t('viewer.searchSortLabel')">
+                      <button
+                        v-for="s in (['newest', 'relevance'] as const)"
+                        :key="s"
+                        type="button"
+                        :class="{ active: searchFilters.sort === s }"
+                        @click="updateActiveSearchFilters({ sort: s as SearchSortOrder })"
+                      >
+                        {{ $t(s === 'newest' ? 'viewer.searchSortNewest' : 'viewer.searchSortRelevance') }}
+                      </button>
+                    </div>
+                    <button type="button" class="search-exit-btn" @click="onExitSearch">
+                      {{ $t('viewer.searchExit') }}
+                    </button>
+                  </div>
+                  <div v-if="activeSearchFallbackText" class="active-search-fallback" role="note">
+                    {{ activeSearchFallbackText }}
+                  </div>
+                </div>
+                <div v-else-if="lastSearchSnapshot" class="return-search-bar">
+                  <span>{{ $t('viewer.searchContextHint', { query: lastSearchDisplayQuery }) }}</span>
+                  <div class="return-search-actions">
+                    <button type="button" class="return-search-btn" @click="onReturnToSearchResults">
+                      {{ $t('viewer.searchBackToResults') }}
+                    </button>
+                    <button type="button" class="return-search-dismiss" :aria-label="$t('common.close')" @click="lastSearchSnapshot = null">
+                      ×
+                    </button>
+                  </div>
+                </div>
+              </template>
               <template v-if="selectionMode" #toolbar>
                 <div class="selection-toolbar" role="region" :aria-label="$t('viewer.multiSelectMessages')">
                   <span role="status">{{
@@ -2505,6 +2736,8 @@ watch(
                   <select v-model="exportFormat" :aria-label="$t('viewer.exportFormat')">
                     <option value="csv">CSV</option>
                     <option value="json">JSON</option>
+                    <option value="txt">TXT</option>
+                    <option value="md">Markdown</option>
                   </select>
                   <button
                     type="button"
@@ -2644,6 +2877,184 @@ watch(
 .selection-toolbar button:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+.active-search-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--color-line);
+  background: var(--color-wash);
+  font-size: 12px;
+}
+
+.active-search-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.active-search-title {
+  font-weight: 600;
+  color: var(--color-ink);
+}
+
+.search-meta-chip {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--color-panel);
+  border: 1px solid var(--color-line);
+  color: var(--color-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.search-meta-chip.mono {
+  font-family: var(--font-family-mono);
+}
+
+.search-meta-chip.semantic {
+  background: var(--color-semantic-soft);
+  border-color: transparent;
+  color: var(--color-semantic);
+}
+
+.search-meta-chip.warn {
+  background: var(--color-warn-soft);
+  border-color: transparent;
+  color: var(--color-warn);
+}
+
+.search-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.search-filter-chip button {
+  border: 0;
+  padding: 0 2px;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.active-search-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.search-bar-segmented {
+  display: inline-flex;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--color-panel);
+}
+
+.search-bar-segmented button {
+  border: 0;
+  border-right: 1px solid var(--color-line);
+  padding: 3px 8px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.search-bar-segmented button:last-child {
+  border-right: 0;
+}
+
+.search-bar-segmented button.active {
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+}
+
+.search-exit-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.search-exit-btn:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.active-search-fallback {
+  flex: 1 0 100%;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
+  font-size: 11.5px;
+}
+
+.return-search-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 20px;
+  border-bottom: 1px solid var(--color-line);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.return-search-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.return-search-btn {
+  padding: 3px 10px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 45%, transparent);
+  border-radius: 6px;
+  background: var(--color-panel);
+  color: var(--color-accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.return-search-btn:hover {
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+}
+
+.return-search-dismiss {
+  border: 0;
+  background: transparent;
+  color: var(--color-accent);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 4px;
 }
 
 .error-banner {

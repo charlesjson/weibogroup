@@ -102,6 +102,26 @@ const quoteSender = computed<string | null>(
   () => parsedQuote.value?.sender || parsedQuote.value?.senderUid || null,
 );
 
+const searchMatchBadge = computed<{
+  kind: 'semantic' | 'hybrid';
+  percent: number | null;
+  lexicalScore: number | null;
+  semanticScore: number | null;
+} | null>(() => {
+  const s = props.message.search;
+  if (!s) return null;
+  const source = s.matchSource ?? s.mode;
+  if (source !== 'semantic' && source !== 'hybrid') return null;
+  const sim = typeof s.semanticScore === 'number' && Number.isFinite(s.semanticScore) ? s.semanticScore : null;
+  const percent = sim !== null ? Math.max(0, Math.min(100, Math.round(sim * 100))) : null;
+  return {
+    kind: source,
+    percent,
+    lexicalScore: s.lexicalScore,
+    semanticScore: sim,
+  };
+});
+
 const FAB_REACTIONS: Array<{ emoji: string; value: string }> = [
   { emoji: '👍', value: '赞' },
   { emoji: '😄', value: '哈哈' },
@@ -247,6 +267,31 @@ onBeforeUnmount(clearLongPress);
         >
         <span class="message-time">{{ formatTime(message.messageTime) }}</span>
         <span v-if="message.groupName" class="muted">{{ message.groupName }}</span>
+        <span
+          v-if="searchMatchBadge"
+          class="search-match-pill"
+          :class="`match-${searchMatchBadge.kind}`"
+          :title="
+            searchMatchBadge.percent !== null
+              ? $t('viewer.searchMatchScoreTooltip', {
+                  mode: $t(
+                    searchMatchBadge.kind === 'hybrid'
+                      ? 'viewer.searchModeHybrid'
+                      : 'viewer.searchModeSemantic',
+                  ),
+                  score: searchMatchBadge.percent,
+                })
+              : undefined
+          "
+        >
+          {{
+            $t(
+              searchMatchBadge.kind === 'hybrid'
+                ? 'viewer.searchMatchHybrid'
+                : 'viewer.searchMatchSemantic',
+            )
+          }}<template v-if="searchMatchBadge.percent !== null"> {{ searchMatchBadge.percent }}%</template>
+        </span>
         <button
           v-if="!message.delivery"
           type="button"
@@ -461,7 +506,18 @@ onBeforeUnmount(clearLongPress);
 }
 
 .message-highlight {
-  background: color-mix(in srgb, var(--color-accent) 12%, transparent) !important;
+  background: color-mix(in srgb, var(--color-accent) 13%, transparent) !important;
+  box-shadow: inset 3px 0 0 var(--color-accent);
+  animation: message-focus-pulse 2.2s ease-out;
+}
+
+@keyframes message-focus-pulse {
+  0% {
+    background: color-mix(in srgb, var(--color-accent) 26%, transparent);
+  }
+  100% {
+    background: color-mix(in srgb, var(--color-accent) 13%, transparent);
+  }
 }
 
 .message-fab {
@@ -528,11 +584,34 @@ onBeforeUnmount(clearLongPress);
   padding: 0 5px;
   height: 16px;
   border-radius: 999px;
-  background: rgba(245, 158, 11, 0.16);
-  color: #d97706;
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
   font-size: 11px;
   font-weight: 700;
   line-height: 1;
+}
+
+.search-match-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px;
+  height: 17px;
+  border-radius: 999px;
+  font-family: var(--font-family-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.search-match-pill.match-semantic {
+  background: var(--color-semantic-soft);
+  color: var(--color-semantic);
+}
+
+.search-match-pill.match-hybrid {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
 }
 
 .grouped-time {
@@ -639,13 +718,13 @@ onBeforeUnmount(clearLongPress);
 
 .search-term-highlight {
   border-radius: 3px;
-  background: color-mix(in srgb, var(--color-accent) 28%, transparent);
+  background: var(--color-highlight-bg);
   color: inherit;
-  padding: 0 1px;
+  padding: 0 2px;
 }
 
 img.search-term-highlight {
-  outline: 2px solid color-mix(in srgb, var(--color-accent) 48%, transparent);
+  outline: 2px solid var(--color-highlight-ring);
   outline-offset: 1px;
 }
 

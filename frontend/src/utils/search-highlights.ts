@@ -195,6 +195,38 @@ export function highlightTextParts(
   return parts.filter((part) => part.text.length > 0);
 }
 
+/** Split a backend search snippet using its relative UTF-16 `snippetHighlights` spans. */
+export function highlightSnippetParts(
+  snippet: string | null | undefined,
+  snippetHighlights: readonly { start: number; end: number }[] | undefined,
+): HighlightTextPart[] {
+  if (!snippet) return [];
+  if (!snippetHighlights?.length) return [{ text: snippet, highlighted: false }];
+  const ranges: NormalizedRange[] = snippetHighlights
+    .map((h) => ({
+      start: Math.max(0, Math.min(snippet.length, Math.floor(h.start))),
+      end: Math.max(0, Math.min(snippet.length, Math.floor(h.end))),
+    }))
+    .filter((r) => Number.isFinite(r.start) && Number.isFinite(r.end) && r.end > r.start)
+    .sort((a, b) => a.start - b.start || a.end - b.end);
+  if (!ranges.length) return [{ text: snippet, highlighted: false }];
+  const merged: NormalizedRange[] = [];
+  for (const range of ranges) {
+    const prev = merged.at(-1);
+    if (prev && range.start <= prev.end) prev.end = Math.max(prev.end, range.end);
+    else merged.push(range);
+  }
+  const parts: HighlightTextPart[] = [];
+  let cursor = 0;
+  for (const range of merged) {
+    if (range.start > cursor) parts.push({ text: snippet.slice(cursor, range.start), highlighted: false });
+    parts.push({ text: snippet.slice(Math.max(cursor, range.start), range.end), highlighted: true });
+    cursor = Math.max(cursor, range.end);
+  }
+  if (cursor < snippet.length) parts.push({ text: snippet.slice(cursor), highlighted: false });
+  return parts.filter((part) => part.text.length > 0);
+}
+
 /**
  * Render the sender label while keeping a UID match visible. Most messages
  * show the friendly name, but a `from:<uid>` query can only match the UID;

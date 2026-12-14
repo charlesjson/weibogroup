@@ -28,6 +28,10 @@ type assetKey struct {
 func assetID(o object) assetKey { return assetKey{key(o), txt(o["assetType"]), txt(o["assetKey"])} }
 
 func (s *Server) assets(r *request, keys any, exact bool) ([]object, error) {
+	return s.assetsQuery(r, keys, exact, false)
+}
+
+func (s *Server) assetsQuery(r *request, keys any, exact, verified bool) ([]object, error) {
 	var tuples [][]any
 	switch k := keys.(type) {
 	case []messageKey:
@@ -49,15 +53,16 @@ func (s *Server) assets(r *request, keys any, exact bool) ([]object, error) {
 	if len(tuples) == 0 {
 		return []object{}, nil
 	}
-	deleted := 0
-	if r.includeDeleted {
-		deleted = 1
+	q := s.gdb(r.Context()).Table("message_assets AS ma")
+	if !verified {
+		deleted := 0
+		if r.includeDeleted {
+			deleted = 1
+		}
+		q = q.Joins("JOIN accounts AS a ON a.account_id = ma.account_id").
+			Joins("JOIN messages AS m ON m.account_id = ma.account_id AND m.group_id = ma.group_id AND m.message_id = ma.message_id").
+			Where("a.owner_user_id = ? AND m.is_deleted = ?", r.owner, deleted)
 	}
-	q := s.gdb(r.Context()).
-		Table("message_assets AS ma").
-		Joins("JOIN accounts AS a ON a.account_id = ma.account_id").
-		Joins("JOIN messages AS m ON m.account_id = ma.account_id AND m.group_id = ma.group_id AND m.message_id = ma.message_id").
-		Where("a.owner_user_id = ? AND m.is_deleted = ?", r.owner, deleted)
 	if exact {
 		q = q.Where("(ma.account_id, ma.group_id, ma.message_id, ma.asset_type, ma.asset_key) IN ?", tuples)
 	} else {
@@ -114,7 +119,7 @@ func (s *Server) hydrate(r *request, rows []object, raw bool) error {
 	for i, row := range rows {
 		keys[i] = key(row)
 	}
-	assets, err := s.assets(r, keys, false)
+	assets, err := s.assetsQuery(r, keys, false, true)
 	if err != nil {
 		return err
 	}

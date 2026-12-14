@@ -7,6 +7,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/lib/pq"
 	"gorm.io/gorm"
 
 	"weibogroup/internal/jsvalue"
@@ -216,6 +217,7 @@ var mediaSQL = map[string]string{
 	"red_envelope":  "red_envelope",
 	"redenvelope":   "red_envelope",
 	"hongbao":       "red_envelope",
+	"weibo_status":  "m.media_type=14",
 }
 
 type bindings []any
@@ -275,25 +277,154 @@ func matchingAccountUsersSubq(db *gorm.DB, owner, account, cond string, arg any)
 	return q.Where(cond, arg)
 }
 
-func shortCandidatesGorm(db *gorm.DB, a atom, owner, account, termVal, patVal string, b *bindings) string {
+const maxPreResolvedSearchUsers = 500
+
+type resolvedUserMatch struct {
+	resolved bool
+	uids     []string
+	pairs    [][2]string
+}
+
+type userMatchLookup struct {
+	account string
+	byTerm  map[string]resolvedUserMatch
+}
+
+func (e *expr) collectUserTerms(terms map[string]struct{}) {
+	if e == nil {
+		return
+	}
+	if e.op == "not" {
+		e.left.collectUserTerms(terms)
+		return
+	}
+	if e.op != "" {
+		e.left.collectUserTerms(terms)
+		e.right.collectUserTerms(terms)
+		return
+	}
+	if e.atom.kind == "text" || e.atom.kind == "sender" {
+		terms[e.atom.term] = struct{}{}
+	}
+}
+
+func (e *expr) hasPacketMedia() bool {
+	if e == nil {
+		return false
+	}
+	if e.op == "not" {
+		return e.left.hasPacketMedia()
+	}
+	if e.op != "" {
+		return e.left.hasPacketMedia() || e.right.hasPacketMedia()
+	}
+	return e.atom.kind == "media" && mediaSQL[e.atom.term] == "red_envelope"
+}
+
+// resolveSearchUserMatches resolves users matching each unique text/sender term
+// once before Stage 1. When 0 users match (common for content keywords), Stage 1
+// omits the users branch and LEFT JOIN users completely; when 1..500 match, Stage 1
+// uses a constant IN/ANY predicate so PostgreSQL can plan a pure messages BitmapOr.
+func resolveSearchUserMatches(db *gorm.DB, e *expr, owner, account string) *userMatchLookup {
+	if db == nil || e == nil || owner == "" {
+		return nil
+	}
+	terms := map[string]struct{}{}
+	e.collectUserTerms(terms)
+	if len(terms) == 0 {
+		return nil
+	}
+	lookup := &userMatchLookup{
+		account: account,
+		byTerm:  make(map[string]resolvedUserMatch, len(terms)),
+	}
+	type userPairRow struct {
+		AccountID string `gorm:"column:account_id"`
+		UID       string `gorm:"column:uid"`
+	}
+	for term := range terms {
+		pat := like(term)
+		q := db.Session(&gorm.Session{NewDB: true}).
+			Model(&models.User{}).
+			Joins("JOIN accounts AS pa ON pa.account_id = users.account_id").
+			Where("pa.owner_user_id = ?", owner).
+			Where("users.screen_name LIKE ?", pat)
+		if account != "" {
+			q = q.Where("users.account_id = ?", account)
+			var uids []string
+			if err := q.Select("users.uid").Limit(maxPreResolvedSearchUsers + 1).Pluck("users.uid", &uids).Error; err != nil {
+				continue
+			}
+			if len(uids) <= maxPreResolvedSearchUsers {
+				lookup.byTerm[term] = resolvedUserMatch{resolved: true, uids: uids}
+			}
+		} else {
+			var rows []userPairRow
+			if err := q.Select("users.account_id, users.uid").Limit(maxPreResolvedSearchUsers + 1).Scan(&rows).Error; err != nil {
+				continue
+			}
+			if len(rows) <= maxPreResolvedSearchUsers {
+				pairs := make([][2]string, len(rows))
+				for i, row := range rows {
+					pairs[i] = [2]string{row.AccountID, row.UID}
+				}
+				lookup.byTerm[term] = resolvedUserMatch{resolved: true, pairs: pairs}
+			}
+		}
+	}
+	return lookup
+}
+
+func userMatchPredicate(users *userMatchLookup, term, account string, b *bindings) (string, bool) {
+	if users == nil {
+		return "", false
+	}
+	m, ok := users.byTerm[term]
+	if !ok || !m.resolved {
+		return "", false
+	}
+	if account != "" {
+		if len(m.uids) == 0 {
+			return "", true
+		}
+		return "m.sender_uid = ANY(" + b.q(pq.Array(m.uids)) + "::text[])", true
+	}
+	if len(m.pairs) == 0 {
+		return "", true
+	}
+	tuples := make([][]any, len(m.pairs))
+	for i, p := range m.pairs {
+		tuples[i] = []any{p[0], p[1]}
+	}
+	return "(m.account_id, m.sender_uid) IN " + b.q(tuples), true
+}
+
+func shortCandidatesGorm(db *gorm.DB, a atom, owner, account, termVal, patVal string, b *bindings, users *userMatchLookup) string {
 	var contentSQL string
 	if a.kind != "sender" {
 		contentSQL = contentPredicate(termVal, patVal, b)
 	}
 	historical := "(weibogroup_text_bigrams(m.sender_name) || weibogroup_text_bigrams(m.sender_uid)) @> ARRAY[" + b.q(termVal) + "]::text[]"
-	profilesSub := matchingAccountUsersSubq(db, owner, account, "strpos(users.screen_name, ?) > 0", termVal)
-	named := "m.sender_uid = ANY(ARRAY(" + b.q(profilesSub) + "))"
-	// Bind '?' left-to-right in the exact SQL order of sender.
 	senderNamePat := b.q(patVal)
 	senderUIDPat := b.q(patVal)
-	var senderScreenExpr string
-	if account != "" {
+	histMatch := "(" + historical + " AND (m.sender_name LIKE " + senderNamePat + " OR m.sender_uid LIKE " + senderUIDPat + "))"
+
+	var sender string
+	if userExpr, resolved := userMatchPredicate(users, termVal, account, b); resolved {
+		if userExpr != "" {
+			sender = "(" + histMatch + " OR " + userExpr + ")"
+		} else {
+			sender = histMatch
+		}
+	} else if account != "" {
+		// Single LIKE subquery replaces the previous duplicate strpos + LIKE subqueries.
+		// By Boolean distributivity (H OR N) AND (L OR N) === (H AND L) OR N.
 		userMatchesSub := matchingAccountUsersSubq(db, owner, account, "users.screen_name LIKE ?", patVal)
-		senderScreenExpr = "m.sender_uid = ANY(ARRAY(" + b.q(userMatchesSub) + "))"
+		named := "m.sender_uid = ANY(ARRAY(" + b.q(userMatchesSub) + "))"
+		sender = "(" + histMatch + " OR " + named + ")"
 	} else {
-		senderScreenExpr = "u.screen_name LIKE " + b.q(patVal)
+		sender = "(" + histMatch + " OR u.screen_name LIKE " + b.q(patVal) + ")"
 	}
-	sender := "((" + historical + " OR " + named + ") AND (m.sender_name LIKE " + senderNamePat + " OR m.sender_uid LIKE " + senderUIDPat + " OR " + senderScreenExpr + "))"
 	if a.kind == "sender" {
 		return sender
 	}
@@ -301,11 +432,15 @@ func shortCandidatesGorm(db *gorm.DB, a atom, owner, account, termVal, patVal st
 }
 
 func (e *expr) conditionGorm(db *gorm.DB, b *bindings, owner, account string, positive bool, scores *[]string, sb *bindings) string {
+	return e.conditionGormWithUsers(db, b, owner, account, positive, scores, sb, nil)
+}
+
+func (e *expr) conditionGormWithUsers(db *gorm.DB, b *bindings, owner, account string, positive bool, scores *[]string, sb *bindings, users *userMatchLookup) string {
 	switch e.op {
 	case "and", "or":
-		return "(" + e.left.conditionGorm(db, b, owner, account, positive, scores, sb) + " " + e.op + " " + e.right.conditionGorm(db, b, owner, account, positive, scores, sb) + ")"
+		return "(" + e.left.conditionGormWithUsers(db, b, owner, account, positive, scores, sb, users) + " " + e.op + " " + e.right.conditionGormWithUsers(db, b, owner, account, positive, scores, sb, users) + ")"
 	case "not":
-		return "(NOT " + e.left.conditionGorm(db, b, owner, account, !positive, scores, sb) + ")"
+		return "(NOT " + e.left.conditionGormWithUsers(db, b, owner, account, !positive, scores, sb, users) + ")"
 	}
 	a := e.atom
 	if a.kind == "media" {
@@ -332,7 +467,7 @@ func (e *expr) conditionGorm(db *gorm.DB, b *bindings, owner, account string, po
 		*scores = append(*scores, "("+strings.Join(points, "+")+"+greatest("+strings.Join(sims, ",")+"))")
 	}
 	if utf8.RuneCountInString(a.term) == 2 {
-		filter := shortCandidatesGorm(db, a, owner, account, a.term, pattern, b)
+		filter := shortCandidatesGorm(db, a, owner, account, a.term, pattern, b, users)
 		if !positive {
 			return "COALESCE(" + filter + ", false)"
 		}
@@ -344,7 +479,11 @@ func (e *expr) conditionGorm(db *gorm.DB, b *bindings, owner, account string, po
 			tests = append(tests, "m.content LIKE "+b.q(pattern))
 		}
 		tests = append(tests, "m.sender_name LIKE "+b.q(pattern), "m.sender_uid LIKE "+b.q(pattern))
-		if account != "" {
+		if userExpr, resolved := userMatchPredicate(users, a.term, account, b); resolved {
+			if userExpr != "" {
+				tests = append(tests, userExpr)
+			}
+		} else if account != "" {
 			userMatchesSub := matchingAccountUsersSubq(db, owner, account, "users.screen_name LIKE ?", pattern)
 			tests = append(tests, "m.sender_uid = ANY(ARRAY("+b.q(userMatchesSub)+"))")
 		} else {
@@ -355,6 +494,19 @@ func (e *expr) conditionGorm(db *gorm.DB, b *bindings, owner, account string, po
 			return "COALESCE(" + filter + ", false)"
 		}
 		return filter
+	}
+	if userExpr, resolved := userMatchPredicate(users, a.term, account, b); resolved {
+		tests := make([]string, 0, len(fields))
+		for _, f := range fields {
+			if f == "u.screen_name" {
+				if userExpr != "" {
+					tests = append(tests, "COALESCE("+userExpr+", false)")
+				}
+				continue
+			}
+			tests = append(tests, "COALESCE("+f+", '') LIKE "+b.q(pattern))
+		}
+		return "(" + strings.Join(tests, " OR ") + ")"
 	}
 	tests := make([]string, 0, len(fields))
 	for _, f := range fields {
@@ -380,17 +532,26 @@ func (e *expr) hasIndexedTextTerm() bool {
 
 // usesUsersTable reports whether conditionGorm emits any `u.*` reference.
 func (e *expr) usesUsersTable(account string) bool {
+	return e.usesUsersTableWithLookup(account, nil)
+}
+
+func (e *expr) usesUsersTableWithLookup(account string, users *userMatchLookup) bool {
 	if e == nil {
 		return false
 	}
 	if e.op == "not" {
-		return e.left.usesUsersTable(account)
+		return e.left.usesUsersTableWithLookup(account, users)
 	}
 	if e.op != "" {
-		return e.left.usesUsersTable(account) || e.right.usesUsersTable(account)
+		return e.left.usesUsersTableWithLookup(account, users) || e.right.usesUsersTableWithLookup(account, users)
 	}
 	if e.atom.kind == "media" {
 		return false
+	}
+	if users != nil {
+		if m, ok := users.byTerm[e.atom.term]; ok && m.resolved {
+			return false
+		}
 	}
 	if account == "" {
 		return true
@@ -487,6 +648,8 @@ func (e *expr) matches(row object, positive bool) (bool, []atom) {
 			hit = fmt.Sprint(row["messageType"]) == "344"
 		case "text":
 			hit = row["mediaType"] == nil || m == "0"
+		case "weibo_status":
+			hit = m == "14"
 		default:
 			raw := obj(row["rawJson"])
 			hit = m == "13" && (len(linked(raw)) == 0 || isPacket(raw))
@@ -504,6 +667,14 @@ type highlight struct {
 	End   int    `json:"end"`
 	Text  string `json:"matchedText"`
 }
+
+type snippetHighlight struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
+}
+
+func isLowSurrogate(u uint16) bool  { return u >= 0xDC00 && u <= 0xDFFF }
+func isHighSurrogate(u uint16) bool { return u >= 0xD800 && u <= 0xDBFF }
 
 func units(s string) int { return len(utf16.Encode([]rune(s))) }
 func (e *expr) presentation(row object, score any) object {
@@ -545,6 +716,7 @@ func (e *expr) presentation(row object, score any) object {
 	})
 	content := utf16.Encode([]rune(txt(row["content"])))
 	var snippet any
+	snipHits := []snippetHighlight{}
 	if len(content) > 0 {
 		start, end := 0, len(content)
 		if len(content) > 240 {
@@ -554,15 +726,51 @@ func (e *expr) presentation(row object, score any) object {
 			} else {
 				end = 239
 			}
+			// Keep UTF-16 surrogate pairs intact so utf16.Decode never emits U+FFFD.
+			if start > 0 && start < len(content) && isLowSurrogate(content[start]) {
+				start--
+			}
+			if end > start && end < len(content) && isHighSurrogate(content[end-1]) {
+				end--
+			}
 		}
 		text := string(utf16.Decode(content[start:end]))
+		prefixUnits := 0
 		if start > 0 {
 			text = "…" + text
+			prefixUnits = 1
 		}
 		if end < len(content) {
 			text += "…"
 		}
 		snippet = text
+		for _, h := range hits {
+			if h.Field != "content" {
+				continue
+			}
+			cs := max(h.Start, start)
+			ce := min(h.End, end)
+			if ce <= cs {
+				continue
+			}
+			sh := snippetHighlight{Start: prefixUnits + (cs - start), End: prefixUnits + (ce - start)}
+			if n := len(snipHits); n > 0 && sh.Start <= snipHits[n-1].End {
+				if sh.End > snipHits[n-1].End {
+					snipHits[n-1].End = sh.End
+				}
+			} else {
+				snipHits = append(snipHits, sh)
+			}
+		}
 	}
-	return object{"score": score, "mode": "lexical", "lexicalScore": score, "semanticScore": nil, "snippet": snippet, "highlights": hits}
+	return object{
+		"score":             score,
+		"mode":              "lexical",
+		"matchSource":       "lexical",
+		"lexicalScore":      score,
+		"semanticScore":     nil,
+		"snippet":           snippet,
+		"highlights":        hits,
+		"snippetHighlights": snipHits,
+	}
 }

@@ -57,8 +57,12 @@ export const exportJobSchema = {
       enum: ['csv', 'xlsx', 'json', 'pdf', 'zip'],
       description: 'Includes legacy PDF artifacts; new user exports support ZIP only.',
     },
-    status: { type: 'string', enum: ['queued', 'running', 'ready', 'failed'] },
+    status: { type: 'string', enum: ['queued', 'running', 'ready', 'failed', 'canceled'] },
     createdAt: { type: 'integer', description: 'Unix epoch milliseconds.' },
+    startedAt: {
+      ...nullableIntegerSchema,
+      description: 'Unix epoch milliseconds when execution began.',
+    },
     finishedAt: {
       ...nullableIntegerSchema,
       description: 'Unix epoch milliseconds, or null before completion.',
@@ -71,6 +75,39 @@ export const exportJobSchema = {
     contentType: nullableStringSchema,
     size: nullableIntegerSchema,
     errorCode: nullableStringSchema,
+    errorMessage: nullableStringSchema,
+    progress: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['stage', 'processed', 'updatedAt'],
+      properties: {
+        stage: {
+          type: 'string',
+          enum: ['queued', 'querying', 'fetching_assets', 'formatting', 'packaging', 'finalizing'],
+        },
+        processed: { type: 'integer', minimum: 0 },
+        total: { type: 'integer', minimum: 0 },
+        assetsDone: { type: 'integer', minimum: 0 },
+        assetsTotal: { type: 'integer', minimum: 0 },
+        bytesWritten: { type: 'integer', minimum: 0 },
+        percent: { type: 'integer', minimum: 0, maximum: 100 },
+        updatedAt: { type: 'integer' },
+      },
+    },
+    params: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        from: { type: 'string' },
+        to: { type: 'string' },
+        senderUid: { type: 'string' },
+        keyword: { type: 'string' },
+        order: { type: 'string' },
+        limit: { type: 'integer', minimum: 1 },
+        locale: { type: 'string' },
+        groupName: { type: 'string' },
+      },
+    },
     result: {
       type: 'object',
       additionalProperties: false,

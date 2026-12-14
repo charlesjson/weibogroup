@@ -39,6 +39,7 @@ interface TaskUpdateEvent {
   status: string;
   processedChunks?: number;
   totalChunks?: number;
+  progress?: ExportJobProgress;
 }
 
 export type ViewerEvent = GroupWindowEvent | HistoryJobUpdateEvent | AccountStatusEvent | TaskUpdateEvent;
@@ -181,14 +182,23 @@ export interface ApiSearchHighlight {
   matchedText: string;
 }
 
+export interface ApiSnippetHighlight {
+  /** UTF-16 start offset relative to `snippet`. */
+  start: number;
+  /** Exclusive UTF-16 end offset relative to `snippet`. */
+  end: number;
+}
+
 export type ApiSearchMode = 'lexical' | 'semantic' | 'hybrid';
 
 export interface ApiSearchMatch {
   score: number;
   mode: ApiSearchMode;
+  matchSource?: ApiSearchMode;
   lexicalScore: number | null;
   semanticScore: number | null;
   snippet: string | null;
+  snippetHighlights?: ApiSnippetHighlight[];
   highlights: ApiSearchHighlight[];
 }
 
@@ -331,7 +341,44 @@ export interface ApiAdminStats {
 }
 
 /** Wire types shared by the export queue and its browser clients. */
-type ExportJobStatus = 'queued' | 'running' | 'ready' | 'failed';
+export type ExportJobStatus = 'queued' | 'running' | 'ready' | 'failed' | 'canceled';
+
+export type ExportProgressStage =
+  | 'queued'
+  | 'querying'
+  | 'fetching_assets'
+  | 'formatting'
+  | 'packaging'
+  | 'finalizing';
+
+export interface ExportJobProgress {
+  stage: ExportProgressStage;
+  processed: number;
+  total?: number;
+  assetsDone?: number;
+  assetsTotal?: number;
+  bytesWritten?: number;
+  percent?: number;
+  updatedAt: number;
+}
+
+export interface ExportJobParams {
+  from?: string;
+  to?: string;
+  senderUid?: string;
+  keyword?: string;
+  order?: string;
+  limit?: number;
+  locale?: string;
+}
+
+export interface ExportEstimateResponse {
+  estimatedRows: number;
+  truncated: boolean;
+  limit: number;
+  estimatedImages?: number;
+  durationMs: number;
+}
 
 interface ExportJobResult {
   messageCount: number;
@@ -349,12 +396,16 @@ export interface ExportJob {
   format: string;
   status: ExportJobStatus;
   createdAt: number;
+  startedAt?: number | null;
   finishedAt: number | null;
   expiresAt: number | null;
   filename: string | null;
   contentType: string | null;
   size: number | null;
   errorCode: string | null;
+  errorMessage?: string | null;
+  progress?: ExportJobProgress;
+  params?: ExportJobParams;
   /** Absent on older persisted jobs whose renderer did not record coverage. */
   result?: ExportJobResult;
 }

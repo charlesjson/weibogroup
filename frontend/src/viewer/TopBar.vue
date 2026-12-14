@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue';
 import SearchBox from './SearchBox.vue';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
 import ThemeSwitcher from '../components/ThemeSwitcher.vue';
 import ActionIcon from '../components/ActionIcon.vue';
-import type { SearchResult } from '../types';
+import type { SearchFilterOptions, SearchResult } from '../types';
 
 const CalendarDate = defineAsyncComponent(() => import('../components/CalendarDate.vue'));
 
@@ -19,6 +19,7 @@ const props = defineProps<{
   isDm?: boolean;
   unreadCount?: number;
   markReadBusy?: boolean;
+  searchFilters?: SearchFilterOptions;
 }>();
 
 const avatarFailed = ref<boolean>(false);
@@ -30,9 +31,11 @@ watch(
 );
 
 const emit = defineEmits<{
-  (e: 'navigate', result: SearchResult): void;
+  (e: 'navigate', result: SearchResult, snapshot: { query: string; filters: SearchFilterOptions }): void;
   (e: 'query-change', q: string): void;
-  (e: 'query-submit', q: string): void;
+  (e: 'query-clear'): void;
+  (e: 'query-submit', q: string, filters: SearchFilterOptions): void;
+  (e: 'update:search-filters', filters: SearchFilterOptions): void;
   (e: 'jump-to-date', date: string): void;
   (e: 'jump-to-message-id', messageId: string): void;
   (e: 'toggle-nav', panel: 'accounts' | 'groups'): void;
@@ -41,6 +44,12 @@ const emit = defineEmits<{
   (e: 'refresh-dm'): void;
   (e: 'mark-all-read'): void;
 }>();
+
+const exportGroupHref = computed<string>(() => {
+  if (!props.accountId || !props.groupId) return '/admin/export';
+  const params = new URLSearchParams({ accountId: props.accountId, groupId: props.groupId });
+  return `/admin/export?${params}`;
+});
 
 const searchBoxRef = ref<InstanceType<typeof SearchBox> | null>(null);
 const locateWrapRef = ref<HTMLElement | null>(null);
@@ -101,6 +110,10 @@ function clearSearch(): void {
   searchBoxRef.value?.clear();
 }
 
+function setSearchQuery(q: string, submit = false, filters?: Partial<SearchFilterOptions>): void {
+  searchBoxRef.value?.setQuery(q, submit, filters);
+}
+
 function onJump(date: unknown): void {
   if (!locating.value || typeof date !== 'string' || !date || !props.accountId || !props.groupId) return;
   locating.value = false;
@@ -114,7 +127,7 @@ function onJumpToMessageId(): void {
   emit('jump-to-message-id', trimmed);
 }
 
-defineExpose({ focusSearch, clearSearch });
+defineExpose({ focusSearch, clearSearch, setSearchQuery });
 </script>
 
 <template>
@@ -236,14 +249,25 @@ defineExpose({ focusSearch, clearSearch });
           </div>
         </div>
       </div>
+      <a
+        v-if="!isDm && accountId && groupId"
+        :href="exportGroupHref"
+        class="toolbar-btn export-link-btn"
+        :title="$t('viewer.exportGroupTitle')"
+      >
+        {{ $t('viewer.exportGroupShort') }}
+      </a>
       <SearchBox
         v-if="!isDm"
         ref="searchBoxRef"
         :account-id="accountId"
         :group-id="groupId"
-        @navigate="(r) => emit('navigate', r)"
+        :filters="searchFilters"
+        @update:filters="emit('update:search-filters', $event)"
+        @navigate="(r, snap) => emit('navigate', r, snap)"
         @query-change="emit('query-change', $event)"
-        @query-submit="emit('query-submit', $event)"
+        @query-clear="emit('query-clear')"
+        @query-submit="(q, f) => emit('query-submit', q, f)"
       />
       <button
         type="button"
@@ -432,6 +456,12 @@ defineExpose({ focusSearch, clearSearch });
   font-family: var(--font-family-mono);
   font-size: 11px;
   color: var(--color-muted);
+}
+
+.export-link-btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
 }
 
 .ai-toggle-btn {

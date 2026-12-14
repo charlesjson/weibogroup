@@ -1,6 +1,13 @@
 // Add local presentation state to the HTTP and WebSocket DTOs.
 
-import type { ApiAsset, ApiMessage, ApiSearchHighlight, ApiSearchMatch, ApiSearchMode } from './api/wire';
+import type {
+  ApiAsset,
+  ApiMessage,
+  ApiSearchHighlight,
+  ApiSearchMatch,
+  ApiSearchMode,
+  ApiSnippetHighlight,
+} from './api/wire';
 
 export { MAX_MESSAGE_CONTENT_LENGTH } from './api/wire';
 export {
@@ -27,6 +34,12 @@ export type {
   ApiHistoryJob as HistoryJob,
   ApiUserProfile as UserProfile,
   ApiAdminStats as AdminStats,
+  ExportJob,
+  ExportJobStatus,
+  ExportJobProgress,
+  ExportProgressStage,
+  ExportJobParams,
+  ExportEstimateResponse,
 } from './api/wire';
 
 export type Message = ApiMessage & {
@@ -39,7 +52,23 @@ export type SearchMode = ApiSearchMode;
 
 export type SearchHighlight = ApiSearchHighlight;
 
+export type SnippetHighlight = ApiSnippetHighlight;
+
 export type SearchMatch = ApiSearchMatch;
+
+export type SearchSortOrder = 'newest' | 'relevance';
+
+export type SearchScopeMode = 'group' | 'account';
+
+export interface SearchFilterOptions {
+  mode: SearchMode;
+  sort: SearchSortOrder;
+  scope: SearchScopeMode;
+  from: string;
+  to: string;
+  mediaType: string;
+  sender: string;
+}
 
 export interface SearchResult extends Message {
   search?: SearchMatch;

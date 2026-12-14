@@ -35,7 +35,8 @@ const (
 var (
 	exportControlChars  = regexp.MustCompile(`[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]`)
 	exportSpacesPattern = regexp.MustCompile(`\s+`)
-	exportUnsafeName    = regexp.MustCompile(`[^\w\-_.]`)
+	exportUnsafeName    = regexp.MustCompile(`[^\p{L}\p{N}\-_.]`)
+	exportUnsafeASCII   = regexp.MustCompile(`[^a-zA-Z0-9\-_.]`)
 	exportUnsafePart    = regexp.MustCompile(`[^\w.-]`)
 )
 
@@ -44,6 +45,7 @@ type fileReply struct {
 	headers map[string]string
 	path    string
 	size    int64
+	modTime time.Time
 	cleanup bool
 }
 
@@ -53,6 +55,17 @@ type exportJobResult struct {
 	RowLimit         *int `json:"rowLimit,omitempty"`
 	AssetCount       *int `json:"assetCount,omitempty"`
 	FailedAssetCount *int `json:"failedAssetCount,omitempty"`
+}
+
+type exportJobParams struct {
+	From      string `json:"from,omitempty"`
+	To        string `json:"to,omitempty"`
+	SenderUID string `json:"senderUid,omitempty"`
+	Keyword   string `json:"keyword,omitempty"`
+	Order     string `json:"order,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+	Locale    string `json:"locale,omitempty"`
+	GroupName string `json:"groupName,omitempty"`
 }
 
 type exportTransition struct {
@@ -68,50 +81,106 @@ type storedExportJob struct {
 	Format              string             `json:"format"`
 	Status              string             `json:"status"`
 	CreatedAt           int64              `json:"createdAt"`
+	StartedAt           *int64             `json:"startedAt,omitempty"`
 	FinishedAt          *int64             `json:"finishedAt"`
 	ExpiresAt           *int64             `json:"expiresAt"`
 	Filename            *string            `json:"filename"`
 	ContentType         *string            `json:"contentType"`
 	Size                *int64             `json:"size"`
 	ErrorCode           *string            `json:"errorCode"`
+	ErrorMessage        *string            `json:"errorMessage,omitempty"`
+	Progress            *exporter.Progress `json:"progress,omitempty"`
+	Params              *exportJobParams   `json:"params,omitempty"`
 	Result              *exportJobResult   `json:"result,omitempty"`
 	OwnerUserID         string             `json:"ownerUserId"`
 	RealtimeTransitions []exportTransition `json:"realtimeTransitions,omitempty"`
 }
 
 type publicExportJob struct {
-	ID          string           `json:"id"`
-	Kind        string           `json:"kind"`
-	AccountID   string           `json:"accountId"`
-	GroupID     string           `json:"groupId"`
-	Format      string           `json:"format"`
-	Status      string           `json:"status"`
-	CreatedAt   int64            `json:"createdAt"`
-	FinishedAt  *int64           `json:"finishedAt"`
-	ExpiresAt   *int64           `json:"expiresAt"`
-	Filename    *string          `json:"filename"`
-	ContentType *string          `json:"contentType"`
-	Size        *int64           `json:"size"`
-	ErrorCode   *string          `json:"errorCode"`
-	Result      *exportJobResult `json:"result,omitempty"`
+	ID           string             `json:"id"`
+	Kind         string             `json:"kind"`
+	AccountID    string             `json:"accountId"`
+	GroupID      string             `json:"groupId"`
+	Format       string             `json:"format"`
+	Status       string             `json:"status"`
+	CreatedAt    int64              `json:"createdAt"`
+	StartedAt    *int64             `json:"startedAt,omitempty"`
+	FinishedAt   *int64             `json:"finishedAt"`
+	ExpiresAt    *int64             `json:"expiresAt"`
+	Filename     *string            `json:"filename"`
+	ContentType  *string            `json:"contentType"`
+	Size         *int64             `json:"size"`
+	ErrorCode    *string            `json:"errorCode"`
+	ErrorMessage *string            `json:"errorMessage,omitempty"`
+	Progress     *exporter.Progress `json:"progress,omitempty"`
+	Params       *exportJobParams   `json:"params,omitempty"`
+	Result       *exportJobResult   `json:"result,omitempty"`
+}
+
+func cloneProgress(p *exporter.Progress) *exporter.Progress {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	if p.Total != nil {
+		v := *p.Total
+		cp.Total = &v
+	}
+	if p.Percent != nil {
+		v := *p.Percent
+		cp.Percent = &v
+	}
+	return &cp
+}
+
+func cloneJobParams(p *exportJobParams) *exportJobParams {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	return &cp
+}
+
+func cloneJobResult(r *exportJobResult) *exportJobResult {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	if r.RowLimit != nil {
+		v := *r.RowLimit
+		cp.RowLimit = &v
+	}
+	if r.AssetCount != nil {
+		v := *r.AssetCount
+		cp.AssetCount = &v
+	}
+	if r.FailedAssetCount != nil {
+		v := *r.FailedAssetCount
+		cp.FailedAssetCount = &v
+	}
+	return &cp
 }
 
 func (j *storedExportJob) public() publicExportJob {
 	return publicExportJob{
-		ID:          j.ID,
-		Kind:        j.Kind,
-		AccountID:   j.AccountID,
-		GroupID:     j.GroupID,
-		Format:      j.Format,
-		Status:      j.Status,
-		CreatedAt:   j.CreatedAt,
-		FinishedAt:  j.FinishedAt,
-		ExpiresAt:   j.ExpiresAt,
-		Filename:    j.Filename,
-		ContentType: j.ContentType,
-		Size:        j.Size,
-		ErrorCode:   j.ErrorCode,
-		Result:      j.Result,
+		ID:           j.ID,
+		Kind:         j.Kind,
+		AccountID:    j.AccountID,
+		GroupID:      j.GroupID,
+		Format:       j.Format,
+		Status:       j.Status,
+		CreatedAt:    j.CreatedAt,
+		StartedAt:    j.StartedAt,
+		FinishedAt:   j.FinishedAt,
+		ExpiresAt:    j.ExpiresAt,
+		Filename:     j.Filename,
+		ContentType:  j.ContentType,
+		Size:         j.Size,
+		ErrorCode:    j.ErrorCode,
+		ErrorMessage: j.ErrorMessage,
+		Progress:     cloneProgress(j.Progress),
+		Params:       cloneJobParams(j.Params),
+		Result:       cloneJobResult(j.Result),
 	}
 }
 
@@ -122,6 +191,8 @@ type exportArtifactSpec struct {
 	result      exportJobResult
 }
 
+type exportRunnerFunc func(context.Context, string, func(exporter.Progress)) (exportArtifactSpec, error)
+
 type exportJobManager struct {
 	server *Server
 	dir    string
@@ -129,16 +200,20 @@ type exportJobManager struct {
 	mu          sync.Mutex
 	jobs        map[string]*storedExportJob
 	pending     []string
-	runners     map[string]func(context.Context, string) (exportArtifactSpec, error)
+	runners     map[string]exportRunnerFunc
+	canceled    map[string]bool
+	deleted     map[string]bool
 	running     bool
 	stopped     bool
+	activeJobID string
 	activeCtx   context.Context
 	activeStop  context.CancelFunc
 	drainWG     sync.WaitGroup
 	cleanupStop context.CancelFunc
 	cleanupDone chan struct{}
 
-	activeSlot atomic.Int32
+	slotCh  chan struct{}
+	version atomic.Uint64
 }
 
 func newExportJobManager(s *Server, dir string) (*exportJobManager, error) {
@@ -153,10 +228,13 @@ func newExportJobManager(s *Server, dir string) (*exportJobManager, error) {
 		return nil, err
 	}
 	m := &exportJobManager{
-		server:  s,
-		dir:     absDir,
-		jobs:    map[string]*storedExportJob{},
-		runners: map[string]func(context.Context, string) (exportArtifactSpec, error){},
+		server:   s,
+		dir:      absDir,
+		jobs:     map[string]*storedExportJob{},
+		runners:  map[string]exportRunnerFunc{},
+		canceled: map[string]bool{},
+		deleted:  map[string]bool{},
+		slotCh:   make(chan struct{}, 1),
 	}
 	if err := m.load(); err != nil {
 		return nil, err
@@ -200,11 +278,46 @@ func (m *exportJobManager) prepareSaveLocked(job *storedExportJob) ([]exportTran
 	}
 	copyJob := *job
 	copyJob.RealtimeTransitions = transitions
+	// Do not persist transient live progress snapshots to disk on status transitions.
+	copyJob.Progress = nil
 	raw, err := json.Marshal(copyJob)
 	if err != nil {
 		return nil, nil, err
 	}
 	return transitions, raw, nil
+}
+
+func (m *exportJobManager) currentVersion() uint64 {
+	return m.version.Load()
+}
+
+func (m *exportJobManager) bumpVersion() {
+	m.version.Add(1)
+}
+
+func (m *exportJobManager) snapshotForOwner(ownerUserID string) (uint64, []storedExportJob) {
+	now := time.Now().UnixMilli()
+	m.mu.Lock()
+	ver := m.version.Load()
+	out := make([]storedExportJob, 0)
+	for _, job := range m.jobs {
+		if job.OwnerUserID != ownerUserID {
+			continue
+		}
+		if job.ExpiresAt != nil && *job.ExpiresAt <= now {
+			continue
+		}
+		cp := *job
+		cp.Progress = cloneProgress(job.Progress)
+		cp.Params = cloneJobParams(job.Params)
+		cp.Result = cloneJobResult(job.Result)
+		if len(job.RealtimeTransitions) > 0 {
+			cp.RealtimeTransitions = append([]exportTransition(nil), job.RealtimeTransitions...)
+		}
+		out = append(out, cp)
+	}
+	m.mu.Unlock()
+	return ver, out
 }
 
 func (m *exportJobManager) writeMetadata(jobID string, raw []byte) error {
@@ -311,6 +424,9 @@ func (m *exportJobManager) cleanup(nowMS int64) {
 	}
 	m.mu.Unlock()
 
+	if len(expiredIDs) > 0 {
+		m.bumpVersion()
+	}
 	for _, id := range expiredIDs {
 		_ = os.Remove(m.metadataPath(id))
 		_ = os.Remove(m.artifactPath(id))
@@ -341,13 +457,32 @@ func (m *exportJobManager) submit(
 	ownerUserID, kind, accountID, groupID, format string,
 	runner func(context.Context, string) (exportArtifactSpec, error),
 ) (publicExportJob, error) {
+	var wrapped exportRunnerFunc
+	if runner != nil {
+		wrapped = func(ctx context.Context, outPath string, _ func(exporter.Progress)) (exportArtifactSpec, error) {
+			return runner(ctx, outPath)
+		}
+	}
+	return m.submitWithParams(ownerUserID, kind, accountID, groupID, format, nil, wrapped)
+}
+
+func (m *exportJobManager) submitWithParams(
+	ownerUserID, kind, accountID, groupID, format string,
+	params *exportJobParams,
+	runner exportRunnerFunc,
+) (publicExportJob, error) {
+	now := time.Now().UnixMilli()
 	m.mu.Lock()
 	if m.stopped {
 		m.mu.Unlock()
 		return publicExportJob{}, apiError{429, "EXPORT_QUEUE_FULL", "Export service is stopping"}
 	}
-	activeCount, ownerCount := 0, 0
+	activeCount, ownerCount, liveTotal := 0, 0, 0
 	for _, j := range m.jobs {
+		if j.ExpiresAt != nil && *j.ExpiresAt <= now {
+			continue
+		}
+		liveTotal++
 		if j.Status == "queued" || j.Status == "running" {
 			activeCount++
 		}
@@ -355,7 +490,7 @@ func (m *exportJobManager) submit(
 			ownerCount++
 		}
 	}
-	if activeCount >= maxPendingExports+1 || len(m.jobs) >= maxSavedExports || ownerCount >= maxExportsPerOwner {
+	if activeCount >= maxPendingExports+1 || liveTotal >= maxSavedExports || ownerCount >= maxExportsPerOwner {
 		m.mu.Unlock()
 		return publicExportJob{}, apiError{429, "EXPORT_QUEUE_FULL", "Export queue is full"}
 	}
@@ -366,7 +501,9 @@ func (m *exportJobManager) submit(
 		GroupID:     groupID,
 		Format:      format,
 		Status:      "queued",
-		CreatedAt:   time.Now().UnixMilli(),
+		CreatedAt:   now,
+		Progress:    &exporter.Progress{Stage: "queued", Processed: 0, UpdatedAt: now},
+		Params:      cloneJobParams(params),
 		OwnerUserID: ownerUserID,
 	}
 	transitions, raw, err := m.prepareSaveLocked(job)
@@ -395,34 +532,218 @@ func (m *exportJobManager) submit(
 	}
 	pub := job.public()
 	m.mu.Unlock()
+	m.bumpVersion()
 	m.notifyRealtime(ownerUserID)
 	return pub, nil
 }
 
+func (m *exportJobManager) updateProgress(id string, p exporter.Progress) {
+	if p.UpdatedAt == 0 {
+		p.UpdatedAt = time.Now().UnixMilli()
+	}
+	m.mu.Lock()
+	job, ok := m.jobs[id]
+	if !ok || job.Status != "running" {
+		m.mu.Unlock()
+		return
+	}
+	job.Progress = cloneProgress(&p)
+	owner := job.OwnerUserID
+	m.mu.Unlock()
+	m.bumpVersion()
+	m.notifyRealtime(owner)
+}
+
+func (m *exportJobManager) cancel(id, ownerUserID string) (publicExportJob, error) {
+	now := time.Now().UnixMilli()
+	m.mu.Lock()
+	job, ok := m.jobs[id]
+	if !ok || job.OwnerUserID != ownerUserID || (job.ExpiresAt != nil && *job.ExpiresAt <= now) {
+		m.mu.Unlock()
+		return publicExportJob{}, apiError{404, "EXPORT_NOT_FOUND", "Export not found or expired"}
+	}
+	if job.Status == "canceled" {
+		pub := job.public()
+		m.mu.Unlock()
+		return pub, nil
+	}
+	if job.Status != "queued" && job.Status != "running" {
+		m.mu.Unlock()
+		return publicExportJob{}, apiError{409, "EXPORT_NOT_CANCELABLE", "Only queued or running exports can be canceled"}
+	}
+
+	var stop context.CancelFunc
+	if job.Status == "queued" {
+		for i, pid := range m.pending {
+			if pid == id {
+				m.pending = append(m.pending[:i], m.pending[i+1:]...)
+				break
+			}
+		}
+		delete(m.runners, id)
+	} else if job.Status == "running" {
+		m.canceled[id] = true
+		if m.activeJobID == id {
+			stop = m.activeStop
+		}
+	}
+
+	code := "EXPORT_CANCELED"
+	msg := "Export canceled by user"
+	finished := now
+	expires := finished + exportRetentionMS
+	job.Status = "canceled"
+	job.ErrorCode = &code
+	job.ErrorMessage = &msg
+	job.Progress = nil
+	job.FinishedAt = &finished
+	job.ExpiresAt = &expires
+	transitions, raw, prepErr := m.prepareSaveLocked(job)
+	if prepErr == nil {
+		job.RealtimeTransitions = transitions
+	}
+	pub := job.public()
+	owner := job.OwnerUserID
+	m.mu.Unlock()
+
+	if stop != nil {
+		stop()
+	}
+	if prepErr == nil {
+		_ = m.writeMetadataIfActive(id, raw)
+	}
+	m.bumpVersion()
+	m.notifyRealtime(owner)
+	return pub, nil
+}
+
+func (m *exportJobManager) writeMetadataIfActive(jobID string, raw []byte) error {
+	m.mu.Lock()
+	_, exists := m.jobs[jobID]
+	deleted := m.deleted[jobID]
+	m.mu.Unlock()
+	if !exists || deleted {
+		return nil
+	}
+	if err := m.writeMetadata(jobID, raw); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	_, stillExists := m.jobs[jobID]
+	stillDeleted := m.deleted[jobID]
+	m.mu.Unlock()
+	if !stillExists || stillDeleted {
+		_ = os.Remove(m.metadataPath(jobID))
+		return nil
+	}
+	return nil
+}
+
+func (m *exportJobManager) deleteJob(id, ownerUserID string) error {
+	m.mu.Lock()
+	job, ok := m.jobs[id]
+	if !ok || job.OwnerUserID != ownerUserID {
+		m.mu.Unlock()
+		return apiError{404, "EXPORT_NOT_FOUND", "Export not found or expired"}
+	}
+	for i, pid := range m.pending {
+		if pid == id {
+			m.pending = append(m.pending[:i], m.pending[i+1:]...)
+			break
+		}
+	}
+	delete(m.runners, id)
+	var stop context.CancelFunc
+	if m.activeJobID == id {
+		m.canceled[id] = true
+		m.deleted[id] = true
+		stop = m.activeStop
+	}
+	delete(m.jobs, id)
+	owner := job.OwnerUserID
+	m.mu.Unlock()
+
+	if stop != nil {
+		stop()
+	}
+	_ = os.Remove(m.metadataPath(id))
+	_ = os.Remove(m.artifactPath(id))
+	_ = os.Remove(m.artifactPath(id) + ".tmp")
+	m.bumpVersion()
+	m.notifyRealtime(owner)
+	return nil
+}
+
 func (m *exportJobManager) acquireBackgroundSlot(ctx context.Context) error {
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if m.activeSlot.CompareAndSwap(0, 1) {
-			return nil
-		}
-		timer := time.NewTimer(250 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case m.slotCh <- struct{}{}:
+		return nil
 	}
 }
 
 func (m *exportJobManager) tryAcquireDirectSlot() bool {
-	return m.activeSlot.CompareAndSwap(0, 1)
+	select {
+	case m.slotCh <- struct{}{}:
+		return true
+	default:
+		return false
+	}
 }
 
 func (m *exportJobManager) releaseSlot() {
-	m.activeSlot.Store(0)
+	select {
+	case <-m.slotCh:
+	default:
+	}
+}
+
+func classifyExportError(err error, wasCanceled, stopping bool) (status, code, msg string) {
+	if wasCanceled {
+		return "canceled", "EXPORT_CANCELED", "Export canceled by user"
+	}
+	if errors.Is(err, exporter.ErrNoMessages) || err.Error() == "NO_MESSAGES" {
+		return "failed", "NO_MESSAGES", "No matching messages found"
+	}
+	if errors.Is(err, exporter.ErrExportTooLarge) {
+		return "failed", "EXPORT_TOO_LARGE", "Export artifact exceeded maximum size limit"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "failed", "EXPORT_TIMEOUT", "Export timed out"
+	}
+	if errors.Is(err, context.Canceled) {
+		if stopping {
+			return "failed", "EXPORT_INTERRUPTED", "Export interrupted by server shutdown"
+		}
+		return "canceled", "EXPORT_CANCELED", "Export canceled"
+	}
+	return "failed", "EXPORT_FAILED", "Export failed"
+}
+
+func (m *exportJobManager) executeRunner(ctx context.Context, cancel context.CancelFunc, id, targetPath string, runner exportRunnerFunc) (exportArtifactSpec, error) {
+	defer cancel()
+	if err := m.acquireBackgroundSlot(ctx); err != nil {
+		return exportArtifactSpec{}, err
+	}
+	defer m.releaseSlot()
+	spec, err := runner(ctx, targetPath, func(p exporter.Progress) {
+		m.updateProgress(id, p)
+	})
+	if err == nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err == nil {
+		info, statErr := os.Stat(targetPath)
+		if statErr != nil {
+			err = statErr
+		} else if info.Size() > maxArtifactBytes {
+			err = exporter.ErrExportTooLarge
+		} else {
+			spec.size = info.Size()
+		}
+	}
+	return spec, err
 }
 
 func (m *exportJobManager) drain() {
@@ -439,58 +760,62 @@ func (m *exportJobManager) drain() {
 		job := m.jobs[id]
 		runner := m.runners[id]
 		delete(m.runners, id)
-		if job == nil || runner == nil {
+		if job == nil || runner == nil || job.Status != "queued" {
 			m.mu.Unlock()
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		m.activeJobID = id
 		m.activeCtx = ctx
 		m.activeStop = cancel
+		started := time.Now().UnixMilli()
 		job.Status = "running"
+		job.StartedAt = &started
+		job.Progress = &exporter.Progress{Stage: "querying", Processed: 0, UpdatedAt: started}
 		owner := job.OwnerUserID
 		transitions, raw, prepErr := m.prepareSaveLocked(job)
 		if prepErr == nil {
 			job.RealtimeTransitions = transitions
 		}
 		m.mu.Unlock()
-		if prepErr == nil && m.writeMetadata(id, raw) == nil {
+		m.bumpVersion()
+		if prepErr == nil && m.writeMetadataIfActive(id, raw) == nil {
 			m.notifyRealtime(owner)
 		}
 
 		targetPath := m.artifactPath(id)
-		var spec exportArtifactSpec
-		err := m.acquireBackgroundSlot(ctx)
-		if err == nil {
-			spec, err = runner(ctx, targetPath)
-			m.releaseSlot()
-		}
-		if err == nil && ctx.Err() != nil {
-			err = ctx.Err()
-		}
-		if err == nil {
-			info, statErr := os.Stat(targetPath)
-			if statErr != nil {
-				err = statErr
-			} else if info.Size() > maxArtifactBytes {
-				err = errors.New("export artifact too large")
-			} else {
-				spec.size = info.Size()
-			}
-		}
+		spec, err := m.executeRunner(ctx, cancel, id, targetPath, runner)
 
-		cancel()
 		m.mu.Lock()
+		m.activeJobID = ""
 		m.activeCtx = nil
 		m.activeStop = nil
-		if err != nil {
+		wasCanceled := m.canceled[id]
+		wasDeleted := m.deleted[id] || m.jobs[id] == nil
+		delete(m.canceled, id)
+		delete(m.deleted, id)
+		stopping := m.stopped
+		if wasDeleted {
+			m.mu.Unlock()
+			_ = os.Remove(m.metadataPath(id))
 			_ = os.Remove(targetPath)
-			code := "EXPORT_FAILED"
-			if errors.Is(err, exporter.ErrNoMessages) || err.Error() == "NO_MESSAGES" {
-				code = "NO_MESSAGES"
+			_ = os.Remove(targetPath + ".tmp")
+			continue
+		}
+		if wasCanceled || err != nil {
+			_ = os.Remove(targetPath)
+			_ = os.Remove(targetPath + ".tmp")
+			if err == nil {
+				err = context.Canceled
 			}
-			job.Status = "failed"
+			status, code, msg := classifyExportError(err, wasCanceled, stopping)
+			job.Status = status
 			job.ErrorCode = &code
-			log.Printf("viewer export job %s failed: %v", id, err)
+			job.ErrorMessage = &msg
+			job.Progress = nil
+			if status == "failed" {
+				log.Printf("viewer export job %s failed (%s): %v", id, code, err)
+			}
 		} else {
 			job.Filename = &spec.filename
 			job.ContentType = &spec.contentType
@@ -499,6 +824,8 @@ func (m *exportJobManager) drain() {
 			job.Result = &resCopy
 			job.Status = "ready"
 			job.ErrorCode = nil
+			job.ErrorMessage = nil
+			job.Progress = nil
 		}
 		finished := time.Now().UnixMilli()
 		expires := finished + exportRetentionMS
@@ -509,7 +836,8 @@ func (m *exportJobManager) drain() {
 			job.RealtimeTransitions = transitions
 		}
 		m.mu.Unlock()
-		if prepErr == nil && m.writeMetadata(id, raw) == nil {
+		m.bumpVersion()
+		if prepErr == nil && m.writeMetadataIfActive(id, raw) == nil {
 			m.notifyRealtime(owner)
 		}
 	}
@@ -573,9 +901,13 @@ func (s *Server) registerExports() {
 	s.route("exports", "GET", "/api/v1/exports/{id}", s.getExportJob)
 	s.route("exports", "GET", "/api/v1/exports/{id}/download", s.downloadExportFile)
 
+	s.route("exports", "POST", "/api/admin/export/estimate", s.estimateExport)
 	s.route("exports", "POST", "/api/admin/export/jobs/messages", s.createMessageExportJob)
 	s.route("exports", "POST", "/api/admin/export/jobs/user", s.createUserExportJob)
 	s.route("exports", "GET", "/api/admin/export/jobs", s.listExportJobs)
+	s.route("exports", "POST", "/api/admin/export/jobs/{id}/cancel", s.cancelAdminExportJob)
+	s.route("exports", "POST", "/api/admin/export/jobs/{id}/retry", s.retryAdminExportJob)
+	s.route("exports", "DELETE", "/api/admin/export/jobs/{id}", s.deleteAdminExportJob)
 	s.route("exports", "GET", "/api/admin/export/jobs/{id}/download", s.downloadAdminExportJob)
 	s.route("exports", "GET", "/api/admin/export", s.directExportMessages)
 	s.route("exports", "GET", "/api/admin/export/user", s.directExportUser)
@@ -686,10 +1018,22 @@ func userExportStem(groupID, senderUID, from, to string) string {
 	return exportUnsafeName.ReplaceAllString(stem, "_")
 }
 
+func asciiFallbackFilename(filename string) string {
+	ext := filepath.Ext(filename)
+	base := strings.TrimSuffix(filename, ext)
+	cleanBase := strings.Trim(exportUnsafeASCII.ReplaceAllString(base, "_"), "_")
+	if cleanBase == "" {
+		cleanBase = "export"
+	}
+	cleanExt := exportUnsafeASCII.ReplaceAllString(ext, "")
+	return cleanBase + cleanExt
+}
+
 func exportDownloadHeaders(filename, contentType string, extra map[string]string) map[string]string {
+	fallback := asciiFallbackFilename(filename)
 	headers := map[string]string{
 		"Content-Type":           contentType,
-		"Content-Disposition":    "attachment; filename*=UTF-8''" + url.PathEscape(filename),
+		"Content-Disposition":    fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, fallback, url.PathEscape(filename)),
 		"Cache-Control":          "private, no-store",
 		"X-Content-Type-Options": "nosniff",
 	}
@@ -714,7 +1058,13 @@ func (s *Server) requireOwnedGroupName(ctx context.Context, owner, accountID, gr
 }
 
 func (s *Server) runMessagesExport(ctx context.Context, req exporter.MessagesRequest) (exporter.MessagesResponse, error) {
+	if req.MaxBytes <= 0 {
+		req.MaxBytes = maxArtifactBytes
+	}
 	if s.workerRPC != nil && s.workerRPC.Available() {
+		if req.OnProgress != nil {
+			req.OnProgress(exporter.Progress{Stage: "formatting", Processed: 0, UpdatedAt: time.Now().UnixMilli()})
+		}
 		res, err := s.workerRPC.ExportMessages(ctx, req)
 		if err == nil || !errors.Is(err, errWorkerRPCUnavailable) {
 			return res, err
@@ -724,10 +1074,16 @@ func (s *Server) runMessagesExport(ctx context.Context, req exporter.MessagesReq
 }
 
 func (s *Server) runUserExport(ctx context.Context, req exporter.UserRequest) (exporter.UserResponse, error) {
+	if req.MaxBytes <= 0 {
+		req.MaxBytes = maxArtifactBytes
+	}
 	var res exporter.UserResponse
 	var err error
 	usedRPC := false
 	if s.workerRPC != nil && s.workerRPC.Available() {
+		if req.OnProgress != nil {
+			req.OnProgress(exporter.Progress{Stage: "packaging", Processed: 0, UpdatedAt: time.Now().UnixMilli()})
+		}
 		res, err = s.workerRPC.ExportUser(ctx, req)
 		if err == nil || !errors.Is(err, errWorkerRPCUnavailable) {
 			usedRPC = true
@@ -746,51 +1102,38 @@ func (s *Server) runUserExport(ctx context.Context, req exporter.UserRequest) (e
 	return res, nil
 }
 
-func (s *Server) createMessageExportJob(r *request) (any, error) {
-	fromTs, toTs, keyword, err := resolveMessageExportParams(r.body, s.location)
-	if err != nil {
-		return nil, err
+func (s *Server) submitMessageExportJob(
+	ctx context.Context,
+	owner, accountID, groupID, format string,
+	params *exportJobParams,
+	fromTs, toTs *int64,
+) (publicExportJob, error) {
+	if _, err := s.requireOwnedGroupName(ctx, owner, accountID, groupID); err != nil {
+		return publicExportJob{}, err
 	}
-	accountID := txt(r.body["accountId"])
-	groupID := txt(r.body["groupId"])
-	senderUID := txt(r.body["senderUid"])
-	format := strings.ToLower(txt(r.body["format"]))
-	if format == "" {
-		format = "csv"
-	}
-	locale := txt(r.body["locale"])
-	if locale == "" {
-		locale = "zh-CN"
-	}
-	order := txt(r.body["order"])
-	var maxRows int
-	if v, ok := r.body["limit"].(float64); ok {
-		maxRows = int(v)
-	}
-	if _, err := s.requireOwnedGroupName(r.Context(), r.owner, accountID, groupID); err != nil {
-		return nil, err
-	}
-	filenameBase := exportFilenameBase(groupID, txt(r.body["from"]), txt(r.body["to"]), keyword)
-	if senderUID != "" {
-		filenameBase += "_sender_" + clipRunes(exportUnsafePart.ReplaceAllString(senderUID, "_"), 64)
+	filenameBase := exportFilenameBase(groupID, params.From, params.To, params.Keyword)
+	if params.SenderUID != "" {
+		filenameBase += "_sender_" + clipRunes(exportUnsafePart.ReplaceAllString(params.SenderUID, "_"), 64)
 	}
 	req := exporter.MessagesRequest{
-		OwnerUserID: r.owner,
+		OwnerUserID: owner,
 		AccountID:   accountID,
 		GroupID:     groupID,
 		FromTs:      fromTs,
 		ToTs:        toTs,
-		SenderUID:   senderUID,
-		Keyword:     keyword,
-		Order:       order,
+		SenderUID:   params.SenderUID,
+		Keyword:     params.Keyword,
+		Order:       params.Order,
 		Format:      format,
-		Locale:      locale,
+		Locale:      params.Locale,
 		TimeZone:    s.location.String(),
-		MaxRows:     maxRows,
+		MaxRows:     params.Limit,
+		MaxBytes:    maxArtifactBytes,
 	}
-	job, err := s.exports.submit(r.owner, "messages", accountID, groupID, format, func(ctx context.Context, outputPath string) (exportArtifactSpec, error) {
+	return s.exports.submitWithParams(owner, "messages", accountID, groupID, format, params, func(ctx context.Context, outputPath string, onProgress func(exporter.Progress)) (exportArtifactSpec, error) {
 		rCopy := req
 		rCopy.OutputPath = outputPath
+		rCopy.OnProgress = onProgress
 		res, err := s.runMessagesExport(ctx, rCopy)
 		if err != nil {
 			return exportArtifactSpec{}, err
@@ -807,53 +1150,40 @@ func (s *Server) createMessageExportJob(r *request) (any, error) {
 			},
 		}, nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	r.status = 202
-	return object{"job": job}, nil
 }
 
-func (s *Server) createUserExportJob(r *request) (any, error) {
-	fromStr := txt(r.body["from"])
-	toStr := txt(r.body["to"])
-	fromTs, toTs, err := parseCalendarDayRange(fromStr, toStr, s.location)
+func (s *Server) submitUserExportJob(
+	ctx context.Context,
+	owner, accountID, groupID, format string,
+	params *exportJobParams,
+	fromTs, toTs *int64,
+) (publicExportJob, error) {
+	groupName, err := s.requireOwnedGroupName(ctx, owner, accountID, groupID)
 	if err != nil {
-		return nil, err
+		return publicExportJob{}, err
 	}
-	accountID := txt(r.body["accountId"])
-	groupID := txt(r.body["groupId"])
-	senderUID := txt(r.body["senderUid"])
-	format := strings.ToLower(txt(r.body["format"]))
-	if format == "" {
-		format = "zip"
-	}
-	locale := txt(r.body["locale"])
-	if locale == "" {
-		locale = "zh-CN"
-	}
-	groupName, err := s.requireOwnedGroupName(r.Context(), r.owner, accountID, groupID)
-	if err != nil {
-		return nil, err
-	}
-	stem := userExportStem(groupID, senderUID, fromStr, toStr)
+	paramsCopy := *params
+	paramsCopy.GroupName = groupName
+	stem := userExportStem(groupID, paramsCopy.SenderUID, paramsCopy.From, paramsCopy.To)
 	req := exporter.UserRequest{
-		OwnerUserID: r.owner,
+		OwnerUserID: owner,
 		AccountID:   accountID,
 		GroupID:     groupID,
-		SenderUID:   senderUID,
+		SenderUID:   paramsCopy.SenderUID,
 		GroupName:   groupName,
-		From:        fromStr,
-		To:          toStr,
+		From:        paramsCopy.From,
+		To:          paramsCopy.To,
 		FromTs:      fromTs,
 		ToTs:        toTs,
-		Locale:      locale,
+		Locale:      paramsCopy.Locale,
 		TimeZone:    s.location.String(),
 		Stem:        stem,
+		MaxBytes:    maxArtifactBytes,
 	}
-	job, err := s.exports.submit(r.owner, "user", accountID, groupID, format, func(ctx context.Context, outputPath string) (exportArtifactSpec, error) {
+	return s.exports.submitWithParams(owner, "user", accountID, groupID, format, &paramsCopy, func(ctx context.Context, outputPath string, onProgress func(exporter.Progress)) (exportArtifactSpec, error) {
 		rCopy := req
 		rCopy.OutputPath = outputPath
+		rCopy.OnProgress = onProgress
 		res, err := s.runUserExport(ctx, rCopy)
 		if err != nil {
 			return exportArtifactSpec{}, err
@@ -872,11 +1202,175 @@ func (s *Server) createUserExportJob(r *request) (any, error) {
 			},
 		}, nil
 	})
+}
+
+func (s *Server) createMessageExportJob(r *request) (any, error) {
+	fromTs, toTs, keyword, err := resolveMessageExportParams(r.body, s.location)
+	if err != nil {
+		return nil, err
+	}
+	accountID := txt(r.body["accountId"])
+	groupID := txt(r.body["groupId"])
+	format := strings.ToLower(txt(r.body["format"]))
+	if format == "" {
+		format = "csv"
+	}
+	locale := txt(r.body["locale"])
+	if locale == "" {
+		locale = "zh-CN"
+	}
+	var maxRows int
+	if v, ok := r.body["limit"].(float64); ok {
+		maxRows = int(v)
+	}
+	params := &exportJobParams{
+		From:      txt(r.body["from"]),
+		To:        txt(r.body["to"]),
+		SenderUID: txt(r.body["senderUid"]),
+		Keyword:   keyword,
+		Order:     txt(r.body["order"]),
+		Limit:     maxRows,
+		Locale:    locale,
+	}
+	job, err := s.submitMessageExportJob(r.Context(), r.owner, accountID, groupID, format, params, fromTs, toTs)
 	if err != nil {
 		return nil, err
 	}
 	r.status = 202
 	return object{"job": job}, nil
+}
+
+func (s *Server) createUserExportJob(r *request) (any, error) {
+	fromStr := txt(r.body["from"])
+	toStr := txt(r.body["to"])
+	fromTs, toTs, err := parseCalendarDayRange(fromStr, toStr, s.location)
+	if err != nil {
+		return nil, err
+	}
+	accountID := txt(r.body["accountId"])
+	groupID := txt(r.body["groupId"])
+	format := strings.ToLower(txt(r.body["format"]))
+	if format == "" {
+		format = "zip"
+	}
+	locale := txt(r.body["locale"])
+	if locale == "" {
+		locale = "zh-CN"
+	}
+	params := &exportJobParams{
+		From:      fromStr,
+		To:        toStr,
+		SenderUID: txt(r.body["senderUid"]),
+		Locale:    locale,
+	}
+	job, err := s.submitUserExportJob(r.Context(), r.owner, accountID, groupID, format, params, fromTs, toTs)
+	if err != nil {
+		return nil, err
+	}
+	r.status = 202
+	return object{"job": job}, nil
+}
+
+func (s *Server) estimateExport(r *request) (any, error) {
+	kind := strings.ToLower(strings.TrimSpace(txt(r.body["kind"])))
+	if kind == "" {
+		kind = "messages"
+	}
+	accountID := txt(r.body["accountId"])
+	groupID := txt(r.body["groupId"])
+	senderUID := txt(r.body["senderUid"])
+	var maxRows int
+	if v, ok := r.body["limit"].(float64); ok {
+		maxRows = int(v)
+	}
+	if _, err := s.requireOwnedGroupName(r.Context(), r.owner, accountID, groupID); err != nil {
+		return nil, err
+	}
+	if kind == "user" {
+		if strings.TrimSpace(senderUID) == "" {
+			return nil, invalid("body/senderUid is required for user export estimate")
+		}
+		fromTs, toTs, err := parseCalendarDayRange(txt(r.body["from"]), txt(r.body["to"]), s.location)
+		if err != nil {
+			return nil, err
+		}
+		return exporter.EstimateUser(r.Context(), s.gdb(r.Context()), exporter.EstimateRequest{
+			OwnerUserID: r.owner,
+			AccountID:   accountID,
+			GroupID:     groupID,
+			FromTs:      fromTs,
+			ToTs:        toTs,
+			SenderUID:   senderUID,
+			MaxRows:     maxRows,
+		})
+	}
+	fromTs, toTs, keyword, err := resolveMessageExportParams(r.body, s.location)
+	if err != nil {
+		return nil, err
+	}
+	return exporter.EstimateMessages(r.Context(), s.gdb(r.Context()), exporter.EstimateRequest{
+		OwnerUserID: r.owner,
+		AccountID:   accountID,
+		GroupID:     groupID,
+		FromTs:      fromTs,
+		ToTs:        toTs,
+		SenderUID:   senderUID,
+		Keyword:     keyword,
+		MaxRows:     maxRows,
+	})
+}
+
+func (s *Server) cancelAdminExportJob(r *request) (any, error) {
+	job, err := s.exports.cancel(r.PathValue("id"), r.owner)
+	if err != nil {
+		return nil, err
+	}
+	return object{"job": job}, nil
+}
+
+func (s *Server) deleteAdminExportJob(r *request) (any, error) {
+	id := r.PathValue("id")
+	if err := s.exports.deleteJob(id, r.owner); err != nil {
+		return nil, err
+	}
+	return object{"ok": true, "id": id}, nil
+}
+
+func (s *Server) retryAdminExportJob(r *request) (any, error) {
+	id := r.PathValue("id")
+	job, ok := s.exports.get(id, r.owner)
+	if !ok {
+		return nil, apiError{404, "EXPORT_NOT_FOUND", "Export not found or expired"}
+	}
+	if job.Status != "failed" && job.Status != "canceled" {
+		return nil, apiError{409, "EXPORT_NOT_RETRYABLE", "Only failed or canceled exports can be retried"}
+	}
+	if job.Params == nil {
+		return nil, apiError{400, "EXPORT_PARAMS_MISSING", "Original export parameters are unavailable for retry"}
+	}
+	fromTs, toTs, err := parseCalendarDayRange(job.Params.From, job.Params.To, s.location)
+	if err != nil {
+		return nil, err
+	}
+	var newJob publicExportJob
+	if job.Kind == "user" {
+		format := job.Format
+		if format == "" {
+			format = "zip"
+		}
+		newJob, err = s.submitUserExportJob(r.Context(), r.owner, job.AccountID, job.GroupID, format, job.Params, fromTs, toTs)
+	} else {
+		format := job.Format
+		if format == "" {
+			format = "csv"
+		}
+		newJob, err = s.submitMessageExportJob(r.Context(), r.owner, job.AccountID, job.GroupID, format, job.Params, fromTs, toTs)
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.status = 202
+	return object{"job": newJob}, nil
 }
 
 func (s *Server) listExportJobs(r *request) (any, error) {
@@ -908,10 +1402,13 @@ func (s *Server) downloadExportFile(r *request) (any, error) {
 		return nil, apiError{404, "EXPORT_NOT_FOUND", "Export file is unavailable"}
 	}
 	return fileReply{
-		status:  200,
-		headers: exportDownloadHeaders(*job.Filename, *job.ContentType, nil),
+		status: 200,
+		headers: exportDownloadHeaders(*job.Filename, *job.ContentType, map[string]string{
+			"ETag": fmt.Sprintf(`"%s-%d"`, id, info.Size()),
+		}),
 		path:    path,
 		size:    info.Size(),
+		modTime: info.ModTime(),
 	}, nil
 }
 
@@ -927,10 +1424,13 @@ func (s *Server) downloadAdminExportJob(r *request) (any, error) {
 		return nil, apiError{404, "NOT_FOUND", "Export not found or unavailable"}
 	}
 	return fileReply{
-		status:  200,
-		headers: exportDownloadHeaders(*job.Filename, *job.ContentType, nil),
+		status: 200,
+		headers: exportDownloadHeaders(*job.Filename, *job.ContentType, map[string]string{
+			"ETag": fmt.Sprintf(`"%s-%d"`, id, info.Size()),
+		}),
 		path:    path,
 		size:    info.Size(),
+		modTime: info.ModTime(),
 	}, nil
 }
 

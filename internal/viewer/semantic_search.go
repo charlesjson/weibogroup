@@ -1,15 +1,18 @@
 package viewer
 
 import (
+	"container/list"
 	"context"
 	"database/sql"
 	"errors"
 	"log"
 	"math"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
@@ -21,8 +24,11 @@ import (
 
 const (
 	semanticRRFK            = 60.0
-	semanticQueryCacheLimit = 100
-	semanticQueryCacheTTL   = 5 * time.Minute
+	semanticQueryCacheLimit = 500
+	semanticQueryCacheTTL   = 15 * time.Minute
+	semanticStatusCacheTTL  = 15 * time.Second
+	semanticRankCacheLimit  = 64
+	semanticRankCacheTTL    = 45 * time.Second
 )
 
 var sqlTxReadOnly = sql.TxOptions{ReadOnly: true}
@@ -30,6 +36,52 @@ var sqlTxReadOnly = sql.TxOptions{ReadOnly: true}
 type queryCacheEntry struct {
 	embedding []float64
 	expiresAt time.Time
+	elem      *list.Element
+}
+
+type embedCall struct {
+	done      chan struct{}
+	cancel    context.CancelFunc
+	waiters   int
+	embedding []float64
+	err       error
+}
+
+type semanticStatusCounts struct {
+	Eligible int `gorm:"column:eligible"`
+	Ready    int `gorm:"column:ready"`
+	Pending  int `gorm:"column:pending"`
+	Failed   int `gorm:"column:failed"`
+}
+
+type cachedSemanticCounts struct {
+	counts    semanticStatusCounts
+	coverage  float64
+	expiresAt time.Time
+}
+
+type statusCall struct {
+	done   chan struct{}
+	counts semanticStatusCounts
+	err    error
+}
+
+type rankCacheKey struct {
+	owner           string
+	filterKey       string
+	model           string
+	filterUpdatedAt int64
+	candidateLimit  int
+}
+
+type cachedRankedResults struct {
+	ranked         []rankedCandidate
+	semCount       int
+	lexCount       int
+	candidateLimit int
+	truncated      bool
+	expiresAt      time.Time
+	elem           *list.Element
 }
 
 type semanticService struct {
@@ -40,10 +92,18 @@ type semanticService struct {
 
 	mu               sync.Mutex
 	cache            map[string]queryCacheEntry
-	cacheOrder       []string
+	cacheLRU         *list.List
+	inflight         map[string]*embedCall
+	statusCache      map[string]cachedSemanticCounts
+	statusInflight   map[string]*statusCall
+	rankCache        map[rankCacheKey]cachedRankedResults
+	rankLRU          *list.List
 	lastRunAt        *int64
 	lastIndexedCount int
 	lastError        *string
+
+	// 0 = unknown, 1 = iterative_scan + ef_search supported, 2 = ef_search only, 3 = neither supported
+	hnswIterSupport atomic.Int32
 
 	stopLoop context.CancelFunc
 	loopDone chan struct{}
@@ -71,11 +131,16 @@ func newSemanticService(s *Server) *semanticService {
 		indexer = semantic.NewIndexer(s.orm, sc, provider)
 	}
 	svc := &semanticService{
-		server:   s,
-		cfg:      sc,
-		indexer:  indexer,
-		provider: provider,
-		cache:    map[string]queryCacheEntry{},
+		server:      s,
+		cfg:         sc,
+		indexer:     indexer,
+		provider:    provider,
+		cache:       map[string]queryCacheEntry{},
+		cacheLRU:    list.New(),
+		inflight:    map[string]*embedCall{},
+		statusCache: map[string]cachedSemanticCounts{},
+		rankCache:   map[rankCacheKey]cachedRankedResults{},
+		rankLRU:     list.New(),
 	}
 	// Single-scheduler invariant: only start the local background indexer loop when
 	// worker.sock is NOT configured, semantic search is enabled, and not in shadow mode.
@@ -103,56 +168,292 @@ func (svc *semanticService) clearCache() {
 	svc.mu.Lock()
 	defer svc.mu.Unlock()
 	svc.cache = map[string]queryCacheEntry{}
-	svc.cacheOrder = nil
+	svc.cacheLRU = list.New()
+	svc.statusCache = map[string]cachedSemanticCounts{}
+	svc.rankCache = map[rankCacheKey]cachedRankedResults{}
+	svc.rankLRU = list.New()
+}
+
+func (svc *semanticService) invalidateStatus(ownerUserID string) {
+	if svc == nil {
+		return
+	}
+	svc.mu.Lock()
+	if svc.statusCache != nil {
+		delete(svc.statusCache, ownerUserID+"\x00"+svc.cfg.Model)
+	}
+	svc.mu.Unlock()
+}
+
+func (svc *semanticService) cachedCoverage(ownerUserID string) (float64, bool) {
+	if svc == nil || !svc.cfg.Enabled || ownerUserID == "" {
+		return 0, false
+	}
+	key := ownerUserID + "\x00" + svc.cfg.Model
+	now := time.Now()
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	if svc.statusCache == nil {
+		return 0, false
+	}
+	entry, ok := svc.statusCache[key]
+	if !ok || !entry.expiresAt.After(now) {
+		return 0, false
+	}
+	return entry.coverage, true
+}
+
+func normalizeQueryCacheKey(text string, maxChars int) string {
+	norm := strings.Join(strings.Fields(text), " ")
+	if maxChars > 0 {
+		norm = bounded(norm, maxChars)
+	}
+	return norm
 }
 
 func (svc *semanticService) embedQuery(ctx context.Context, text string) ([]float64, error) {
-	if svc.provider == nil {
-		return nil, errors.New("semantic search is not configured")
-	}
-	svc.mu.Lock()
-	if entry, ok := svc.cache[text]; ok && entry.expiresAt.After(time.Now()) {
-		svc.mu.Unlock()
-		return entry.embedding, nil
-	}
-	svc.mu.Unlock()
-
-	clipped := bounded(text, svc.cfg.MaxInputCharacters)
-	vecs, err := svc.provider.Embed(ctx, []string{clipped})
-	if err != nil {
-		return nil, err
-	}
-	if len(vecs) == 0 {
-		return nil, errors.New("embedding provider returned empty result")
-	}
-	vec, err := semantic.ValidateEmbedding(vecs[0], svc.cfg.Dimensions)
-	if err != nil {
-		return nil, err
-	}
-
-	svc.mu.Lock()
-	defer svc.mu.Unlock()
-	if _, exists := svc.cache[text]; !exists {
-		svc.cacheOrder = append(svc.cacheOrder, text)
-	}
-	svc.cache[text] = queryCacheEntry{embedding: vec, expiresAt: time.Now().Add(semanticQueryCacheTTL)}
-	for len(svc.cacheOrder) > semanticQueryCacheLimit {
-		oldest := svc.cacheOrder[0]
-		copy(svc.cacheOrder, svc.cacheOrder[1:])
-		svc.cacheOrder[len(svc.cacheOrder)-1] = ""
-		svc.cacheOrder = svc.cacheOrder[:len(svc.cacheOrder)-1]
-		delete(svc.cache, oldest)
-	}
-	return vec, nil
+	vec, _, err := svc.embedQueryWithMeta(ctx, text)
+	return vec, err
 }
 
-func (svc *semanticService) status(ctx context.Context, ownerUserID string) (object, error) {
-	var counts struct {
-		Eligible int `gorm:"column:eligible"`
-		Ready    int `gorm:"column:ready"`
-		Pending  int `gorm:"column:pending"`
-		Failed   int `gorm:"column:failed"`
+func (svc *semanticService) embedQueryWithMeta(ctx context.Context, text string) ([]float64, bool, error) {
+	if svc.provider == nil {
+		return nil, false, errors.New("semantic search is not configured")
 	}
+	key := normalizeQueryCacheKey(text, svc.cfg.MaxInputCharacters)
+	if key == "" {
+		key = bounded(text, svc.cfg.MaxInputCharacters)
+	}
+
+	now := time.Now()
+	svc.mu.Lock()
+	if svc.cache == nil {
+		svc.cache = map[string]queryCacheEntry{}
+	}
+	if svc.cacheLRU == nil {
+		svc.cacheLRU = list.New()
+	}
+	if entry, ok := svc.cache[key]; ok {
+		if entry.expiresAt.After(now) {
+			if entry.elem != nil {
+				svc.cacheLRU.MoveToBack(entry.elem)
+			}
+			svc.mu.Unlock()
+			return entry.embedding, true, nil
+		}
+		if entry.elem != nil {
+			svc.cacheLRU.Remove(entry.elem)
+		}
+		delete(svc.cache, key)
+	}
+
+	if svc.inflight == nil {
+		svc.inflight = map[string]*embedCall{}
+	}
+	call, joined := svc.inflight[key]
+	if joined {
+		call.waiters++
+		svc.mu.Unlock()
+	} else {
+		callCtx, callCancel := context.WithCancel(context.Background())
+		call = &embedCall{
+			done:    make(chan struct{}),
+			cancel:  callCancel,
+			waiters: 1,
+		}
+		svc.inflight[key] = call
+		svc.mu.Unlock()
+
+		go func() {
+			defer callCancel()
+			vecs, err := svc.provider.Embed(callCtx, []string{key})
+			var vec []float64
+			if err == nil {
+				if len(vecs) == 0 {
+					err = errors.New("embedding provider returned empty result")
+				} else {
+					vec, err = semantic.ValidateEmbedding(vecs[0], svc.cfg.Dimensions)
+				}
+			}
+
+			svc.mu.Lock()
+			call.embedding = vec
+			call.err = err
+			if svc.inflight[key] == call {
+				delete(svc.inflight, key)
+			}
+			if err == nil {
+				if svc.cache == nil {
+					svc.cache = map[string]queryCacheEntry{}
+				}
+				if svc.cacheLRU == nil {
+					svc.cacheLRU = list.New()
+				}
+				if existing, exists := svc.cache[key]; exists && existing.elem != nil {
+					svc.cacheLRU.MoveToBack(existing.elem)
+					svc.cache[key] = queryCacheEntry{
+						embedding: vec,
+						expiresAt: time.Now().Add(semanticQueryCacheTTL),
+						elem:      existing.elem,
+					}
+				} else {
+					elem := svc.cacheLRU.PushBack(key)
+					svc.cache[key] = queryCacheEntry{
+						embedding: vec,
+						expiresAt: time.Now().Add(semanticQueryCacheTTL),
+						elem:      elem,
+					}
+				}
+				for svc.cacheLRU.Len() > semanticQueryCacheLimit {
+					front := svc.cacheLRU.Front()
+					if front == nil {
+						break
+					}
+					svc.cacheLRU.Remove(front)
+					if oldestKey, ok := front.Value.(string); ok {
+						delete(svc.cache, oldestKey)
+					}
+				}
+			}
+			close(call.done)
+			svc.mu.Unlock()
+		}()
+	}
+
+	select {
+	case <-call.done:
+		return call.embedding, false, call.err
+	case <-ctx.Done():
+		svc.mu.Lock()
+		call.waiters--
+		if call.waiters <= 0 {
+			if svc.inflight[key] == call {
+				delete(svc.inflight, key)
+			}
+			call.cancel()
+		}
+		svc.mu.Unlock()
+		return nil, false, ctx.Err()
+	}
+}
+
+func (svc *semanticService) getRankedCache(key rankCacheKey) (cachedRankedResults, bool) {
+	if svc == nil {
+		return cachedRankedResults{}, false
+	}
+	now := time.Now()
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	if svc.rankCache == nil {
+		return cachedRankedResults{}, false
+	}
+	entry, ok := svc.rankCache[key]
+	if !ok {
+		return cachedRankedResults{}, false
+	}
+	if !entry.expiresAt.After(now) {
+		if entry.elem != nil && svc.rankLRU != nil {
+			svc.rankLRU.Remove(entry.elem)
+		}
+		delete(svc.rankCache, key)
+		return cachedRankedResults{}, false
+	}
+	if entry.elem != nil && svc.rankLRU != nil {
+		svc.rankLRU.MoveToBack(entry.elem)
+	}
+	return entry, true
+}
+
+func (svc *semanticService) putRankedCache(key rankCacheKey, val cachedRankedResults) {
+	if svc == nil {
+		return
+	}
+	val.expiresAt = time.Now().Add(semanticRankCacheTTL)
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	if svc.rankCache == nil {
+		svc.rankCache = map[rankCacheKey]cachedRankedResults{}
+	}
+	if svc.rankLRU == nil {
+		svc.rankLRU = list.New()
+	}
+	if existing, ok := svc.rankCache[key]; ok && existing.elem != nil {
+		svc.rankLRU.MoveToBack(existing.elem)
+		val.elem = existing.elem
+		svc.rankCache[key] = val
+		return
+	}
+	val.elem = svc.rankLRU.PushBack(key)
+	svc.rankCache[key] = val
+	for svc.rankLRU.Len() > semanticRankCacheLimit {
+		front := svc.rankLRU.Front()
+		if front == nil {
+			break
+		}
+		svc.rankLRU.Remove(front)
+		if oldestKey, ok := front.Value.(rankCacheKey); ok {
+			delete(svc.rankCache, oldestKey)
+		}
+	}
+}
+
+func classifyEmbeddingError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	var ne net.Error
+	if errors.As(err, &ne) {
+		if ne.Timeout() {
+			return "timeout"
+		}
+		return "network_error"
+	}
+	low := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(low, "http 429") || strings.Contains(low, "rate limit") || strings.Contains(low, "too many requests"):
+		return "rate_limited"
+	case strings.Contains(low, "http 401") || strings.Contains(low, "http 403") || strings.Contains(low, "unauthorized") || strings.Contains(low, "invalid api key"):
+		return "auth_error"
+	case strings.Contains(low, "timeout") || strings.Contains(low, "deadline exceeded"):
+		return "timeout"
+	case strings.Contains(low, "connection refused") || strings.Contains(low, "no such host") || strings.Contains(low, "eof") || strings.Contains(low, "connection reset"):
+		return "network_error"
+	}
+	return ""
+}
+
+func (svc *semanticService) fetchStatusCounts(ctx context.Context, ownerUserID string) (semanticStatusCounts, error) {
+	cacheKey := ownerUserID + "\x00" + svc.cfg.Model
+	now := time.Now()
+
+	svc.mu.Lock()
+	if svc.statusCache != nil {
+		if entry, ok := svc.statusCache[cacheKey]; ok && entry.expiresAt.After(now) {
+			counts := entry.counts
+			svc.mu.Unlock()
+			return counts, nil
+		}
+	}
+	if svc.statusInflight == nil {
+		svc.statusInflight = map[string]*statusCall{}
+	}
+	if call, ok := svc.statusInflight[cacheKey]; ok {
+		svc.mu.Unlock()
+		select {
+		case <-call.done:
+			return call.counts, call.err
+		case <-ctx.Done():
+			return semanticStatusCounts{}, ctx.Err()
+		}
+	}
+	call := &statusCall{done: make(chan struct{})}
+	svc.statusInflight[cacheKey] = call
+	svc.mu.Unlock()
+
+	var counts semanticStatusCounts
 	err := svc.server.gdb(ctx).Table("messages AS m").
 		Joins("JOIN accounts AS a ON a.account_id = m.account_id").
 		Joins("LEFT JOIN message_embeddings AS me ON me.account_id = m.account_id AND me.group_id = m.group_id AND me.message_id = m.message_id").
@@ -163,6 +464,33 @@ func (svc *semanticService) status(ctx context.Context, ownerUserID string) (obj
 			COUNT(*) FILTER (WHERE me.model = ? AND me.source_revision = m.embedding_revision AND me.status = 'failed')::int AS failed`,
 			svc.cfg.Model, svc.cfg.Model, svc.cfg.Model).
 		Scan(&counts).Error
+
+	svc.mu.Lock()
+	call.counts = counts
+	call.err = err
+	delete(svc.statusInflight, cacheKey)
+	if err == nil {
+		if svc.statusCache == nil {
+			svc.statusCache = map[string]cachedSemanticCounts{}
+		}
+		cov := 0.0
+		if counts.Eligible > 0 {
+			cov = float64(counts.Ready) / float64(counts.Eligible)
+		}
+		svc.statusCache[cacheKey] = cachedSemanticCounts{
+			counts:    counts,
+			coverage:  cov,
+			expiresAt: time.Now().Add(semanticStatusCacheTTL),
+		}
+	}
+	close(call.done)
+	svc.mu.Unlock()
+
+	return counts, err
+}
+
+func (svc *semanticService) status(ctx context.Context, ownerUserID string) (object, error) {
+	counts, err := svc.fetchStatusCounts(ctx, ownerUserID)
 	if err != nil {
 		return nil, err
 	}
@@ -289,6 +617,7 @@ func (s *Server) runSemanticSearchIndex(r *request) (any, error) {
 		}
 		indexed = n
 	}
+	s.semantic.invalidateStatus(r.owner)
 	st, err := s.semantic.status(r.Context(), r.owner)
 	if err != nil {
 		return nil, err
@@ -370,13 +699,46 @@ func roundScore12(v float64) float64 {
 	return math.Round(v*1_000_000_000_000) / 1_000_000_000_000
 }
 
-func setLocalHNSWConfig(tx *gorm.DB, efSearch string) {
+func setLocalHNSWConfig(tx *gorm.DB, svc *semanticService, efSearch string) {
+	if svc != nil {
+		switch svc.hnswIterSupport.Load() {
+		case 1:
+			_ = tx.Exec("SELECT set_config('hnsw.iterative_scan', 'strict_order', true), set_config('hnsw.ef_search', ?, true)", efSearch).Error
+			return
+		case 2:
+			_ = tx.Exec("SELECT set_config('hnsw.ef_search', ?, true)", efSearch).Error
+			return
+		case 3:
+			return
+		}
+	}
+	txCanceled := func() bool {
+		return tx.Statement != nil && tx.Statement.Context != nil && tx.Statement.Context.Err() != nil
+	}
 	if err := tx.Transaction(func(sub *gorm.DB) error {
-		return sub.Exec("SELECT set_config('hnsw.iterative_scan', 'strict_order', true)").Error
+		return sub.Exec("SELECT set_config('hnsw.iterative_scan', 'strict_order', true), set_config('hnsw.ef_search', ?, true)", efSearch).Error
 	}); err == nil {
-		_ = tx.Transaction(func(sub *gorm.DB) error {
-			return sub.Exec("SELECT set_config('hnsw.ef_search', ?, true)", efSearch).Error
-		})
+		if svc != nil {
+			svc.hnswIterSupport.Store(1)
+		}
+		return
+	}
+	if txCanceled() {
+		return
+	}
+	if err := tx.Transaction(func(sub *gorm.DB) error {
+		return sub.Exec("SELECT set_config('hnsw.ef_search', ?, true)", efSearch).Error
+	}); err == nil {
+		if svc != nil {
+			svc.hnswIterSupport.Store(2)
+		}
+		return
+	}
+	if txCanceled() {
+		return
+	}
+	if svc != nil {
+		svc.hnswIterSupport.Store(3)
 	}
 }
 
@@ -388,26 +750,29 @@ func (s *Server) executeSemanticMessages(
 	cursorMode string,
 	cursorPos object,
 ) (any, error) {
-	hasCursorMode := cursorMode != ""
-	fallback := func(reason string) (any, error) {
-		return s.lexicalMessagesPage(r, f, mode, key, asc, reason)
+	if f.startedAt.IsZero() {
+		f.startedAt = time.Now()
 	}
-	unavailableOrFallback := func(reason string) (any, error) {
+	hasCursorMode := cursorMode != ""
+	fallback := func(reason, detail string) (any, error) {
+		return s.lexicalMessagesPageWithDetail(r, f, mode, key, asc, reason, detail)
+	}
+	unavailableOrFallback := func(reason, detail string) (any, error) {
 		if hasCursorMode {
 			return nil, apiError{503, "SEMANTIC_SEARCH_UNAVAILABLE", "Semantic search is temporarily unavailable; retry this cursor later"}
 		}
-		return fallback(reason)
+		return fallback(reason, detail)
 	}
 
 	if s.semantic == nil || !s.semantic.cfg.Enabled || s.semantic.provider == nil {
-		return unavailableOrFallback("not_configured")
+		return unavailableOrFallback("not_configured", "")
 	}
 
 	if f.expr == nil {
 		if hasCursorMode {
 			return nil, apiError{400, "INVALID_CURSOR", "semantic cursor has no semantic query terms"}
 		}
-		return fallback("no_semantic_terms")
+		return fallback("no_semantic_terms", "")
 	}
 
 	if reason := f.expr.fallbackReason(); reason != "" {
@@ -417,7 +782,7 @@ func (s *Server) executeSemanticMessages(
 			}
 			return nil, apiError{400, "INVALID_CURSOR", "semantic cursor cannot continue a complex Boolean expression"}
 		}
-		return fallback(reason)
+		return fallback(reason, "")
 	}
 
 	var positiveTexts []string
@@ -428,12 +793,18 @@ func (s *Server) executeSemanticMessages(
 		if hasCursorMode {
 			return nil, apiError{400, "INVALID_CURSOR", "semantic cursor has no semantic query terms"}
 		}
-		return fallback("no_semantic_terms")
+		return fallback("no_semantic_terms", "")
 	}
 
-	embedding, err := s.semantic.embedQuery(r.Context(), semanticText)
-	if err != nil {
-		return unavailableOrFallback("provider_error")
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
+
+	var get func(string) string
+	if r.q != nil {
+		get = r.q.Get
+	} else {
+		get = func(string) string { return "" }
 	}
 
 	limit := r.num("limit", 100)
@@ -443,28 +814,37 @@ func (s *Server) executeSemanticMessages(
 	candidateLimit := max(s.cfg.SemanticSearch.CandidateLimit, min(limit+1, 1000))
 	candidateFetchLimit := candidateLimit + 1
 
-	allowImplicitTextAnd := !f.expr.explicit && !hasSenderOrMedia
-	semArgs := bindings{r.owner}
-	semWhere := "a.owner_user_id = ? AND m.is_deleted = 0 AND length(btrim(coalesce(m.content, ''))) > 0"
-	get := r.q.Get
-	for _, pair := range [][2]string{{"accountId", "m.account_id"}, {"groupId", "m.group_id"}, {"senderUid", "m.sender_uid"}} {
-		if val := get(pair[0]); val != "" {
-			semWhere += " AND " + pair[1] + " = " + semArgs.q(val)
+	rKey := rankCacheKey{
+		owner:           r.owner,
+		filterKey:       key,
+		model:           s.semantic.cfg.Model,
+		filterUpdatedAt: f.filterCfg.UpdatedAt,
+		candidateLimit:  candidateLimit,
+	}
+
+	var (
+		ranked                []rankedCandidate
+		semCount              int
+		lexCount              int
+		candidateSetTruncated bool
+		embeddingMs           int64
+		embeddingCached       bool
+		usedRankCache         bool
+	)
+
+	// Reuse ranked candidate set on cursor pagination (page 2..N) to avoid
+	// repeating HNSW + lexical fusion scans on every page turn.
+	if cursorPos != nil {
+		if cached, ok := s.semantic.getRankedCache(rKey); ok && cached.candidateLimit >= candidateLimit {
+			ranked = cached.ranked
+			semCount = cached.semCount
+			lexCount = cached.lexCount
+			candidateLimit = cached.candidateLimit
+			candidateSetTruncated = cached.truncated
+			embeddingCached = true
+			usedRankCache = true
 		}
 	}
-	if f.from != nil {
-		semWhere += " AND m.message_time >= " + semArgs.q(f.from) + "::bigint"
-	}
-	if f.to != nil {
-		semWhere += " AND m.message_time <= " + semArgs.q(f.to) + "::bigint"
-	}
-	db := s.gdb(r.Context())
-	if !allowImplicitTextAnd {
-		var dummyScores []string
-		semWhere += " AND " + f.expr.conditionGorm(db, &semArgs, r.owner, get("accountId"), true, &dummyScores, nil)
-	}
-	semWhere += " AND me.model = " + semArgs.q(s.semantic.cfg.Model) + " AND me.status = 'ready' AND me.embedding IS NOT NULL AND me.source_revision = m.embedding_revision"
-	vecLit := semantic.VectorLiteral(embedding)
 
 	type semRow struct {
 		AccountID   string  `gorm:"column:account_id"`
@@ -473,133 +853,218 @@ func (s *Server) executeSemanticMessages(
 		MessageTime int64   `gorm:"column:message_time"`
 		Score       float64 `gorm:"column:score"`
 	}
-	var semRows []semRow
-	tx := db.Begin(&sqlTxReadOnly)
-	err = tx.Error
-	if err == nil {
-		efSearch := strconv.Itoa(max(40, min(candidateFetchLimit*2, 1000)))
-		setLocalHNSWConfig(tx, efSearch)
-		semQ := tx.Table("message_embeddings AS me").
-			Joins("JOIN messages AS m ON m.account_id = me.account_id AND m.group_id = me.group_id AND m.message_id = me.message_id").
-			Joins("JOIN accounts AS a ON a.account_id = m.account_id").
-			Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid").
-			Where(semWhere, semArgs...)
-		semQ = applyMessageFilterToGorm(semQ, f.filterCfg, "m")
-		err = semQ.
-			Select("m.account_id, m.group_id, m.message_id, COALESCE(m.message_time, 0) AS message_time, (1 - (me.embedding <=> ?::vector))::double precision AS score", vecLit).
-			Clauses(clause.OrderBy{Expression: clause.Expr{SQL: "me.embedding <=> ?::vector, COALESCE(m.message_time, 0) DESC, " + models.MessageIDOrderFor("m.message_id") + " DESC, m.message_id DESC, m.account_id DESC, m.group_id DESC", Vars: []any{vecLit}}}).
-			Limit(candidateFetchLimit).
-			Scan(&semRows).Error
-		_ = tx.Rollback().Error
-	}
-	if err != nil {
-		return unavailableOrFallback("index_error")
-	}
 
-	var lexRows []semRow
-	if mode == "hybrid" {
-		lexQ := s.gdb(r.Context()).Table("messages AS m").
-			Joins("JOIN accounts AS a ON a.account_id = m.account_id").
-			Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid").
-			Joins("LEFT JOIN groups AS g ON g.account_id = m.account_id AND g.group_id = m.group_id").
-			Where(f.gWhere, f.gArgs...)
-		lexQ = applyMessageFilterToGorm(lexQ, f.filterCfg, "m")
-		err = lexQ.
-			Select("m.account_id, m.group_id, m.message_id, COALESCE(m.message_time, 0) AS message_time, ("+f.gScore+")::double precision AS score", f.gScoreArgs...).
-			Clauses(clause.OrderBy{Expression: clause.Expr{SQL: f.gScore + " DESC, COALESCE(m.message_time, 0) DESC, " + models.MessageIDOrderFor("m.message_id") + " DESC, m.message_id DESC, m.account_id DESC, m.group_id DESC", Vars: f.gScoreArgs}}).
-			Limit(candidateFetchLimit).
-			Scan(&lexRows).Error
+	if !usedRankCache {
+		// In hybrid mode, start lexical Stage 1 immediately in parallel with the
+		// embedding API call + HNSW scan (lexical does not depend on the vector).
+		var (
+			lexRows   []semRow
+			lexErr    error
+			lexWg     sync.WaitGroup
+			cancelLex context.CancelFunc
+		)
+		runLexParallel := mode == "hybrid" && s.orm != nil
+		if runLexParallel {
+			var lexCtx context.Context
+			lexCtx, cancelLex = context.WithCancel(r.Context())
+			lexWg.Add(1)
+			go func() {
+				defer lexWg.Done()
+				lexQ := s.gdb(lexCtx).Table("messages AS m").
+					Joins("JOIN accounts AS a ON a.account_id = m.account_id").
+					Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid").
+					Where(f.gWhere, f.gArgs...)
+				lexQ = applyMessageFilterToGorm(lexQ, f.filterCfg, "m")
+				lexErr = lexQ.
+					Select("m.account_id, m.group_id, m.message_id, COALESCE(m.message_time, 0) AS message_time, ("+f.gScore+")::double precision AS score", f.gScoreArgs...).
+					Clauses(clause.OrderBy{Expression: clause.Expr{SQL: "score DESC, COALESCE(m.message_time, 0) DESC, " + models.MessageIDOrderFor("m.message_id") + " DESC, m.message_id DESC, m.account_id DESC, m.group_id DESC"}}).
+					Limit(candidateFetchLimit).
+					Scan(&lexRows).Error
+			}()
+		}
+
+		embStart := time.Now()
+		embedding, fromCache, err := s.semantic.embedQueryWithMeta(r.Context(), semanticText)
+		embeddingMs = time.Since(embStart).Milliseconds()
+		embeddingCached = fromCache
 		if err != nil {
-			return unavailableOrFallback("index_error")
+			if cancelLex != nil {
+				cancelLex()
+				lexWg.Wait()
+			}
+			if r.Context().Err() != nil {
+				return nil, r.Context().Err()
+			}
+			return unavailableOrFallback("provider_error", classifyEmbeddingError(err))
 		}
-	}
 
-	if len(semRows) == 0 && !hasCursorMode {
-		return fallback("index_empty")
-	}
-
-	candidateSetTruncated := len(semRows) > candidateLimit || len(lexRows) > candidateLimit
-	if len(semRows) > candidateLimit {
-		semRows = semRows[:candidateLimit]
-	}
-	if len(lexRows) > candidateLimit {
-		lexRows = lexRows[:candidateLimit]
-	}
-
-	type combinedEntry struct {
-		cand    rankedCandidate
-		lexRank int
-		semRank int
-	}
-	byKey := map[string]*combinedEntry{}
-	keyFor := func(a, g, m string) string { return a + "\x00" + g + "\x00" + m }
-
-	for i, item := range lexRows {
-		k := keyFor(item.AccountID, item.GroupID, item.MessageID)
-		scoreCopy := item.Score
-		byKey[k] = &combinedEntry{
-			cand: rankedCandidate{
-				AccountID:    item.AccountID,
-				GroupID:      item.GroupID,
-				MessageID:    item.MessageID,
-				MessageTime:  item.MessageTime,
-				LexicalScore: &scoreCopy,
-			},
-			lexRank: i + 1,
+		allowImplicitTextAnd := !f.expr.explicit && !hasSenderOrMedia
+		db := s.gdb(r.Context())
+		needSemUsers := false
+		var exprCond string
+		var exprArgs bindings
+		if !allowImplicitTextAnd {
+			var dummyScores []string
+			exprCond = f.expr.conditionGormWithUsers(db, &exprArgs, r.owner, get("accountId"), true, &dummyScores, nil, f.users)
+			needSemUsers = f.expr.usesUsersTableWithLookup(get("accountId"), f.users)
 		}
-	}
-	for i, item := range semRows {
-		k := keyFor(item.AccountID, item.GroupID, item.MessageID)
-		scoreCopy := item.Score
-		entry, exists := byKey[k]
-		if !exists {
-			entry = &combinedEntry{
+		vecLit := semantic.VectorLiteral(embedding)
+
+		var semRows []semRow
+		tx := db.Begin(&sqlTxReadOnly)
+		semErr := tx.Error
+		if semErr == nil {
+			efSearch := strconv.Itoa(max(40, min(candidateFetchLimit*2, 1000)))
+			setLocalHNSWConfig(tx, s.semantic, efSearch)
+			semQ := tx.Table("message_embeddings AS me").
+				Joins("JOIN messages AS m ON m.account_id = me.account_id AND m.group_id = me.group_id AND m.message_id = me.message_id").
+				Joins("JOIN accounts AS a ON a.account_id = m.account_id")
+			if needSemUsers {
+				semQ = semQ.Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid")
+			}
+			semQ = semQ.
+				Where("a.owner_user_id = ? AND m.is_deleted = 0 AND length(btrim(coalesce(m.content, ''))) > 0", r.owner).
+				Where("me.model = ? AND me.status = ? AND me.embedding IS NOT NULL AND me.source_revision = m.embedding_revision", s.semantic.cfg.Model, "ready")
+			if val := get("accountId"); val != "" {
+				semQ = semQ.Where("m.account_id = ?", val)
+			}
+			if val := get("groupId"); val != "" {
+				semQ = semQ.Where("m.group_id = ?", val)
+			}
+			if val := get("senderUid"); val != "" {
+				semQ = semQ.Where("m.sender_uid = ?", val)
+			}
+			if f.from != nil {
+				semQ = semQ.Where("m.message_time >= ?::bigint", f.from)
+			}
+			if f.to != nil {
+				semQ = semQ.Where("m.message_time <= ?::bigint", f.to)
+			}
+			if exprCond != "" {
+				semQ = semQ.Where(exprCond, exprArgs...)
+			}
+			semQ = applyMessageFilterToGorm(semQ, f.filterCfg, "m")
+			semErr = semQ.
+				Select("m.account_id, m.group_id, m.message_id, COALESCE(m.message_time, 0) AS message_time, (1 - (me.embedding <=> ?::vector))::double precision AS score", vecLit).
+				Clauses(clause.OrderBy{Expression: clause.Expr{SQL: "me.embedding <=> ?::vector, COALESCE(m.message_time, 0) DESC, " + models.MessageIDOrderFor("m.message_id") + " DESC, m.message_id DESC, m.account_id DESC, m.group_id DESC", Vars: []any{vecLit}}}).
+				Limit(candidateFetchLimit).
+				Scan(&semRows).Error
+			_ = tx.Rollback().Error
+		}
+		if semErr != nil && cancelLex != nil {
+			cancelLex()
+		}
+		if runLexParallel {
+			lexWg.Wait()
+			cancelLex()
+		}
+		if r.Context().Err() != nil {
+			return nil, r.Context().Err()
+		}
+		if semErr != nil || lexErr != nil {
+			return unavailableOrFallback("index_error", "")
+		}
+
+		if len(semRows) == 0 && !hasCursorMode {
+			return fallback("index_empty", "")
+		}
+
+		candidateSetTruncated = len(semRows) > candidateLimit || len(lexRows) > candidateLimit
+		if len(semRows) > candidateLimit {
+			semRows = semRows[:candidateLimit]
+		}
+		if len(lexRows) > candidateLimit {
+			lexRows = lexRows[:candidateLimit]
+		}
+		semCount = len(semRows)
+		lexCount = len(lexRows)
+
+		type combinedEntry struct {
+			cand    rankedCandidate
+			lexRank int
+			semRank int
+		}
+		byKey := make(map[string]*combinedEntry, len(lexRows)+len(semRows))
+		keyFor := func(a, g, m string) string { return a + "\x00" + g + "\x00" + m }
+
+		for i, item := range lexRows {
+			k := keyFor(item.AccountID, item.GroupID, item.MessageID)
+			scoreCopy := item.Score
+			byKey[k] = &combinedEntry{
 				cand: rankedCandidate{
-					AccountID:   item.AccountID,
-					GroupID:     item.GroupID,
-					MessageID:   item.MessageID,
-					MessageTime: item.MessageTime,
+					AccountID:    item.AccountID,
+					GroupID:      item.GroupID,
+					MessageID:    item.MessageID,
+					MessageTime:  item.MessageTime,
+					LexicalScore: &scoreCopy,
 				},
+				lexRank: i + 1,
 			}
-			byKey[k] = entry
 		}
-		entry.cand.SemanticScore = &scoreCopy
-		entry.semRank = i + 1
-	}
-
-	lw := s.cfg.SemanticSearch.LexicalWeight
-	sw := s.cfg.SemanticSearch.SemanticWeight
-	totalW := lw + sw
-	if totalW <= 0 {
-		lw, sw = 0.45, 0.55
-	} else {
-		lw /= totalW
-		sw /= totalW
-	}
-
-	ranked := make([]rankedCandidate, 0, len(byKey))
-	for _, entry := range byKey {
-		c := entry.cand
-		var score float64
-		if mode == "semantic" {
-			if c.SemanticScore != nil {
-				score = *c.SemanticScore
-			} else {
-				score = -1
+		for i, item := range semRows {
+			k := keyFor(item.AccountID, item.GroupID, item.MessageID)
+			scoreCopy := item.Score
+			entry, exists := byKey[k]
+			if !exists {
+				entry = &combinedEntry{
+					cand: rankedCandidate{
+						AccountID:   item.AccountID,
+						GroupID:     item.GroupID,
+						MessageID:   item.MessageID,
+						MessageTime: item.MessageTime,
+					},
+				}
+				byKey[k] = entry
 			}
+			entry.cand.SemanticScore = &scoreCopy
+			entry.semRank = i + 1
+		}
+
+		lw := s.cfg.SemanticSearch.LexicalWeight
+		sw := s.cfg.SemanticSearch.SemanticWeight
+		totalW := lw + sw
+		if totalW <= 0 {
+			lw, sw = 0.45, 0.55
 		} else {
-			if entry.lexRank > 0 {
-				score += lw / (semanticRRFK + float64(entry.lexRank))
-			}
-			if entry.semRank > 0 {
-				score += sw / (semanticRRFK + float64(entry.semRank))
-			}
+			lw /= totalW
+			sw /= totalW
 		}
-		c.Score = roundScore12(score)
-		ranked = append(ranked, c)
-	}
-	slices.SortFunc(ranked, compareRankedCandidates)
 
+		ranked = make([]rankedCandidate, 0, len(byKey))
+		for _, entry := range byKey {
+			c := entry.cand
+			var score float64
+			if mode == "semantic" {
+				if c.SemanticScore != nil {
+					score = *c.SemanticScore
+				} else {
+					score = -1
+				}
+			} else {
+				if entry.lexRank > 0 {
+					score += lw / (semanticRRFK + float64(entry.lexRank))
+				}
+				if entry.semRank > 0 {
+					score += sw / (semanticRRFK + float64(entry.semRank))
+				}
+			}
+			c.Score = roundScore12(score)
+			ranked = append(ranked, c)
+		}
+		slices.SortFunc(ranked, compareRankedCandidates)
+
+		if len(ranked) > 0 {
+			s.semantic.putRankedCache(rKey, cachedRankedResults{
+				ranked:         ranked,
+				semCount:       semCount,
+				lexCount:       lexCount,
+				candidateLimit: candidateLimit,
+				truncated:      candidateSetTruncated,
+			})
+		}
+	}
+
+	pageSource := ranked
 	if cursorPos != nil {
 		cursorTime := int64(0)
 		if t, ok := cursorPos["messageTime"].(float64); ok {
@@ -619,23 +1084,25 @@ func (s *Server) executeSemanticMessages(
 				filtered = append(filtered, c)
 			}
 		}
-		ranked = filtered
+		pageSource = filtered
 	}
 
-	pageCandidates := ranked
+	pageCandidates := pageSource
 	hasMore := false
 	if len(pageCandidates) > limit {
 		hasMore = true
 		pageCandidates = pageCandidates[:limit]
 	}
 
+	keyFor := func(a, g, m string) string { return a + "\x00" + g + "\x00" + m }
 	rows := []object{}
 	if len(pageCandidates) > 0 {
 		tuples := make([][]any, len(pageCandidates))
 		for i, c := range pageCandidates {
 			tuples[i] = []any{c.AccountID, c.GroupID, c.MessageID}
 		}
-		fetched, ferr := s.fetchMessagesByTuples(r, tuples, true, "", nil)
+		needFullRaw := get("raw") == "1" || f.expr.hasPacketMedia()
+		fetched, ferr := s.fetchMessagesByTuples(r, tuples, needFullRaw, "", nil)
 		if ferr != nil {
 			return nil, ferr
 		}
@@ -652,6 +1119,14 @@ func (s *Server) executeSemanticMessages(
 			if get("includeSearchMetadata") != "false" {
 				pres := f.expr.presentation(row, c.Score)
 				pres["mode"] = mode
+				switch {
+				case c.LexicalScore != nil && c.SemanticScore != nil:
+					pres["matchSource"] = "hybrid"
+				case c.SemanticScore != nil:
+					pres["matchSource"] = "semantic"
+				default:
+					pres["matchSource"] = "lexical"
+				}
 				if c.LexicalScore != nil {
 					pres["lexicalScore"] = *c.LexicalScore
 				} else {
@@ -705,8 +1180,15 @@ func (s *Server) executeSemanticMessages(
 		"fallbackReason":         nil,
 		"embeddingModel":         s.semantic.cfg.Model,
 		"candidateLimit":         candidateLimit,
-		"semanticCandidateCount": len(semRows),
+		"semanticCandidateCount": semCount,
+		"lexicalCandidateCount":  lexCount,
 		"candidateSetTruncated":  candidateSetTruncated,
+		"tookMs":                 time.Since(f.startedAt).Milliseconds(),
+		"embeddingMs":            embeddingMs,
+		"embeddingCached":        embeddingCached,
+	}
+	if cov, ok := s.semantic.cachedCoverage(r.owner); ok {
+		execution["indexCoverage"] = cov
 	}
 	return object{
 		"messages":   rows,
