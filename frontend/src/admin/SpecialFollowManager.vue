@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n, type Composer } from 'vue-i18n';
 import { listUserProfiles } from '../api/accounts';
 import {
@@ -9,11 +9,32 @@ import {
   updateSpecialFollow,
   type SpecialFollowItem,
 } from '../api/special-follows';
-import type { UserProfile } from '../types';
+import type { Account, UserProfile } from '../types';
+import { proxiedAvatarUrl } from '../utils/assets';
 import { createLatestTask } from '../utils/latest-task';
 import { fallbackAvatar, formatTime } from '../utils/format';
 import { HttpError, localizedError } from '../utils/api';
 import { requestAlert, requestConfirm } from './confirm-dialog';
+
+const props = defineProps<{ accounts: Account[] }>();
+const proxyAccountId = computed<string>(() => props.accounts[0]?.accountId ?? '');
+const failedAvatars = ref<Set<string>>(new Set());
+
+watch(proxyAccountId, () => {
+  if (failedAvatars.value.size > 0) failedAvatars.value = new Set();
+});
+
+function avatarSrc(url: string | null | undefined, label: string, key: string): string {
+  if (!url || !proxyAccountId.value || failedAvatars.value.has(key)) return fallbackAvatar(label);
+  return proxiedAvatarUrl(proxyAccountId.value, url) || fallbackAvatar(label);
+}
+
+function onAvatarError(key: string): void {
+  if (!proxyAccountId.value) return;
+  const next = new Set(failedAvatars.value);
+  next.add(key);
+  failedAvatars.value = next;
+}
 
 const MAX_ALIAS_LEN = 60 satisfies number;
 const UID_RE = /^[1-9][0-9]{0,29}$/;
@@ -277,8 +298,9 @@ onMounted(loader.run);
         <div v-for="user in searchResults" :key="user.uid" class="sf-search-item">
           <img
             class="sf-avatar"
-            :src="user.avatarUrl || fallbackAvatar(user.screenName || user.uid)"
+            :src="avatarSrc(user.avatarUrl, user.screenName || user.uid, `search:${user.uid}`)"
             :alt="user.screenName || user.uid"
+            @error="onAvatarError(`search:${user.uid}`)"
           />
           <div class="sf-search-info">
             <strong>{{ user.screenName || user.uid }}</strong>
@@ -361,8 +383,9 @@ onMounted(loader.run);
                 <div class="sf-user-cell">
                   <img
                     class="sf-avatar"
-                    :src="item.avatarUrl || fallbackAvatar(item.screenName || item.uid)"
+                    :src="avatarSrc(item.avatarUrl, item.screenName || item.uid, `row:${item.uid}`)"
                     :alt="item.screenName || item.uid"
+                    @error="onAvatarError(`row:${item.uid}`)"
                   />
                   <span>{{ item.screenName || '—' }}</span>
                 </div>

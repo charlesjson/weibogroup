@@ -475,11 +475,13 @@ func (s *Server) executeSemanticMessages(
 	if err == nil {
 		efSearch := strconv.Itoa(max(40, min(candidateFetchLimit*2, 1000)))
 		setLocalHNSWConfig(tx, efSearch)
-		err = tx.Table("message_embeddings AS me").
+		semQ := tx.Table("message_embeddings AS me").
 			Joins("JOIN messages AS m ON m.account_id = me.account_id AND m.group_id = me.group_id AND m.message_id = me.message_id").
 			Joins("JOIN accounts AS a ON a.account_id = m.account_id").
 			Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid").
-			Where(semWhere, semArgs...).
+			Where(semWhere, semArgs...)
+		semQ = applyMessageFilterToGorm(semQ, f.filterCfg, "m")
+		err = semQ.
 			Select("m.account_id, m.group_id, m.message_id, COALESCE(m.message_time, 0) AS message_time, (1 - (me.embedding <=> ?::vector))::double precision AS score", vecLit).
 			Clauses(clause.OrderBy{Expression: clause.Expr{SQL: "me.embedding <=> ?::vector, COALESCE(m.message_time, 0) DESC, " + models.MessageIDOrderFor("m.message_id") + " DESC, m.message_id DESC, m.account_id DESC, m.group_id DESC", Vars: []any{vecLit}}}).
 			Limit(candidateFetchLimit).
@@ -492,11 +494,13 @@ func (s *Server) executeSemanticMessages(
 
 	var lexRows []semRow
 	if mode == "hybrid" {
-		err = s.gdb(r.Context()).Table("messages AS m").
+		lexQ := s.gdb(r.Context()).Table("messages AS m").
 			Joins("JOIN accounts AS a ON a.account_id = m.account_id").
 			Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid").
 			Joins("LEFT JOIN groups AS g ON g.account_id = m.account_id AND g.group_id = m.group_id").
-			Where(f.gWhere, f.gArgs...).
+			Where(f.gWhere, f.gArgs...)
+		lexQ = applyMessageFilterToGorm(lexQ, f.filterCfg, "m")
+		err = lexQ.
 			Select("m.account_id, m.group_id, m.message_id, COALESCE(m.message_time, 0) AS message_time, ("+f.gScore+")::double precision AS score", f.gScoreArgs...).
 			Clauses(clause.OrderBy{Expression: clause.Expr{SQL: f.gScore + " DESC, COALESCE(m.message_time, 0) DESC, " + models.MessageIDOrderFor("m.message_id") + " DESC, m.message_id DESC, m.account_id DESC, m.group_id DESC", Vars: f.gScoreArgs}}).
 			Limit(candidateFetchLimit).

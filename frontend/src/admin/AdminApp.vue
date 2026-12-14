@@ -816,7 +816,7 @@ watch(activeTab, (tab) => {
         </div>
 
         <div v-else-if="activeTab === 'specialFollows'" class="users-panel">
-          <SpecialFollowManager />
+          <SpecialFollowManager :accounts="activeAccounts" />
         </div>
 
         <div v-else-if="activeTab === 'telegram'" class="users-panel">

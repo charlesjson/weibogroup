@@ -230,7 +230,6 @@ export default {
     specialFollowBadge: '特别关注',
     specialFollowGroupUnread: '{count} 条特别关注未读',
     specialFollowJump: '特别关注 ({count})',
-    specialFollowJumpNext: '下一条特别关注 ({remaining}/{total})',
     specialFollowMenuToggle: '查看全部未读特别关注消息',
     specialFollowMenuTitle: '未读特别关注消息（共 {count} 条）',
     specialFollowNoText: '[非文本消息]',

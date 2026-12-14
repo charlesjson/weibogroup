@@ -6,6 +6,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 )
 
 func TestNormalizeAndValidateMessageFilterRules(t *testing.T) {
@@ -122,44 +127,77 @@ func TestNormalizeAndValidateMessageFilterRules(t *testing.T) {
 	})
 }
 
-func TestMessageFilterClauses(t *testing.T) {
+func TestMessageFilterGormExprs(t *testing.T) {
 	cfg := messageFilterConfig{
 		HideFansGroup: true,
 		Rules: []messageFilterRule{
-			{ID: "1", Enabled: true, MatchType: "keyword", Pattern: "100%_夜猫", SystemOnly: true},
+			{ID: "1", Enabled: true, MatchType: "keyword", Pattern: `100%_夜猫\bot`, SystemOnly: true},
 			{ID: "2", Enabled: true, MatchType: "regex", Pattern: "恭喜.*标识", SystemOnly: false},
-			{ID: "3", Enabled: false, MatchType: "sender_uid", Pattern: "99999", SystemOnly: false},
+			{ID: "3", Enabled: true, MatchType: "sender_uid", Pattern: "99999", SystemOnly: false},
+			{ID: "4", Enabled: true, MatchType: "sender_name", Pattern: "Alice", SystemOnly: false},
+			{ID: "5", Enabled: false, MatchType: "sender_name", Pattern: "Ignored", SystemOnly: false},
 		},
 	}
-	var args []any
-	clauses := messageFilterClauses(cfg, "m", func(v any) string {
-		args = append(args, v)
-		return "?"
+
+	exprs := messageFilterGormExprs(cfg, "m")
+	if len(exprs) != 5 {
+		t.Fatalf("expected 5 GORM clause expressions (hideFansGroup + 4 enabled rules), got %d", len(exprs))
+	}
+	if _, ok := exprs[0].(clause.AndConditions); !ok {
+		t.Fatalf("expected hideFansGroup clause.AndConditions, got %T", exprs[0])
+	}
+	if _, ok := exprs[1].(clause.OrConditions); !ok {
+		t.Fatalf("expected systemOnly keyword rule to wrap with clause.OrConditions, got %T", exprs[1])
+	}
+
+	db, err := gorm.Open(postgres.New(postgres.Config{DSN: "host=invalid"}), &gorm.Config{
+		DryRun:                 true,
+		DisableAutomaticPing:   true,
+		SkipDefaultTransaction: true,
+		Logger:                 logger.Default.LogMode(logger.Silent),
 	})
-	if len(clauses) != 3 {
-		t.Fatalf("expected 3 clauses (hideFansGroup + 2 enabled rules), got %d: %v", len(clauses), clauses)
+	if err != nil {
+		t.Fatalf("open dry-run gorm: %v", err)
 	}
-	joined := strings.Join(clauses, " AND ")
-	if !strings.Contains(joined, "m.is_system = 1") || !strings.Contains(joined, "ILIKE ? ESCAPE '\\'") || !strings.Contains(joined, "~* ?") {
-		t.Fatalf("unexpected SQL filter clauses: %s", joined)
+	var rows []struct{ MessageID string }
+	stmt := applyMessageFilterToGorm(
+		db.Table("messages AS m").Select("m.message_id").Where("m.is_deleted = 0"),
+		cfg, "m",
+	).Find(&rows).Statement
+	sqlText := stmt.SQL.String()
+	for _, needle := range []string{
+		"m.is_deleted = 0",
+		`"m"."is_system"`,
+		`"m"."sender_uid"`,
+		"LOWER(m.sender_name) <>",
+		"NOT ILIKE",
+		`ESCAPE '\'`,
+		"!~*",
+	} {
+		if !strings.Contains(sqlText, needle) {
+			t.Fatalf("generated SQL missing %q:\n%s", needle, sqlText)
+		}
 	}
-	wantArgs := []any{"5394206608", "粉丝群", "5394206608", "粉丝群", `%100\%\_夜猫%`, "恭喜.*标识"}
-	if !slices.Equal(args, wantArgs) {
-		t.Fatalf("args = %#v, want %#v", args, wantArgs)
+	wantVars := []any{
+		"5394206608", "粉丝群",
+		1, "5394206608", "粉丝群", `%100\%\_夜猫\\bot%`,
+		"恭喜.*标识",
+		"99999",
+		"alice",
+	}
+	if !slices.Equal(stmt.Vars, wantVars) {
+		t.Fatalf("vars = %#v, want %#v", stmt.Vars, wantVars)
 	}
 
 	allSys := messageFilterConfig{
 		HideAllSystem: true,
 		HideFansGroup: true,
-		Rules:         []messageFilterRule{{ID: "1", Enabled: true, MatchType: "keyword", Pattern: "x", SystemOnly: true}},
+		Rules: []messageFilterRule{
+			{ID: "1", Enabled: true, MatchType: "keyword", Pattern: "x", SystemOnly: true},
+		},
 	}
-	var allArgs []any
-	allClauses := messageFilterClauses(allSys, "m", func(v any) string {
-		allArgs = append(allArgs, v)
-		return "?"
-	})
-	if len(allClauses) != 1 || len(allArgs) != 2 {
-		t.Fatalf("hideAllSystem should supersede hideFansGroup & systemOnly rules: clauses=%v args=%v", allClauses, allArgs)
+	if got := len(messageFilterGormExprs(allSys, "m")); got != 1 {
+		t.Fatalf("expected hideAllSystem to supersede hideFansGroup & systemOnly rules, got %d exprs", got)
 	}
 }
 

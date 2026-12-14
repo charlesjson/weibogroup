@@ -29,6 +29,7 @@ type selection struct {
 	senderUID  string
 	expr       *expr
 	from, to   any
+	filterCfg  messageFilterConfig
 }
 
 func (s *Server) selection(r *request) (selection, error) {
@@ -92,14 +93,7 @@ func (s *Server) selection(r *request) (selection, error) {
 		f.gWhere += " AND m.message_time <= " + f.gArgs.q(*toTs) + "::bigint"
 		f.msgWhere += " AND m.message_time <= " + f.msgArgs.q(*toTs) + "::bigint"
 	}
-	if cfg := s.loadMessageFilterConfig(r.Context(), r.owner); cfg.hasActiveFilters() {
-		if clauses := messageFilterClauses(cfg, "m", f.gArgs.q); len(clauses) > 0 {
-			f.gWhere += " AND " + strings.Join(clauses, " AND ")
-		}
-		if clauses := messageFilterClauses(cfg, "m", f.msgArgs.q); len(clauses) > 0 {
-			f.msgWhere += " AND " + strings.Join(clauses, " AND ")
-		}
-	}
+	f.filterCfg = s.loadMessageFilterConfig(r.Context(), r.owner)
 	return f, nil
 }
 
@@ -208,7 +202,7 @@ func (f selection) stage1Query(db *gorm.DB, joinUsers bool) *gorm.DB {
 	if joinUsers {
 		q = q.Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid")
 	}
-	return q.Where(f.gWhere, f.gArgs...)
+	return applyMessageFilterToGorm(q.Where(f.gWhere, f.gArgs...), f.filterCfg, "m")
 }
 
 func (f selection) selectRows(s *Server, r *request, limit int, asc, rank, raw bool) ([]object, error) {
@@ -237,11 +231,14 @@ func (f selection) selectRows(s *Server, r *request, limit int, asc, rank, raw b
 		// Account-wide or owner-wide timeline without groupId: take top-K per group
 		// via idx_messages_visible_order and merge-sort the tiny per-group heads.
 		latOrderKeys := []string{"COALESCE(m.message_time, 0)" + direction, models.MessageIDOrder + direction, "m.message_id" + direction}
-		lateral := db.Session(&gorm.Session{NewDB: true}).
-			Table("messages AS m").
-			Select("m.account_id, m.group_id, m.message_id, COALESCE(m.message_time, 0) AS _ord_time, "+models.MessageIDOrder+" AS _ord_mid").
-			Where("m.account_id = g.account_id AND m.group_id = g.group_id").
-			Where(f.msgWhere, f.msgArgs...).
+		lateral := applyMessageFilterToGorm(
+			db.Session(&gorm.Session{NewDB: true}).
+				Table("messages AS m").
+				Select("m.account_id, m.group_id, m.message_id, COALESCE(m.message_time, 0) AS _ord_time, "+models.MessageIDOrder+" AS _ord_mid").
+				Where("m.account_id = g.account_id AND m.group_id = g.group_id").
+				Where(f.msgWhere, f.msgArgs...),
+			f.filterCfg, "m",
+		).
 			Order(strings.Join(latOrderKeys, ", ")).
 			Limit(limit)
 		groupsQ := db.Table("groups AS g").

@@ -17,13 +17,13 @@ import (
 )
 
 const (
-	fansGroupSenderUID       = "5394206608"
-	fansGroupSenderName      = "粉丝群"
-	maxMessageFilterRules    = 100
-	maxFilterPatternLen      = 200
-	maxSenderNamePatternLen  = 100
-	maxFilterNoteLen         = 120
-	messageFilterCacheTTL    = 5 * time.Second
+	fansGroupSenderUID      = "5394206608"
+	fansGroupSenderName     = "粉丝群"
+	maxMessageFilterRules   = 100
+	maxFilterPatternLen     = 200
+	maxSenderNamePatternLen = 100
+	maxFilterNoteLen        = 120
+	messageFilterCacheTTL   = 5 * time.Second
 )
 
 var filterSenderUIDPattern = regexp.MustCompile(`^[1-9][0-9]{0,29}$`)
@@ -105,7 +105,9 @@ func (s *Server) fetchMessageFilterConfigDB(ctx context.Context, db *gorm.DB, ow
 		return defaultMessageFilterConfig(), nil
 	}
 	var row models.MessageFilterSetting
-	err := db.WithContext(ctx).Where("owner_user_id = ?", owner).Take(&row).Error
+	err := db.WithContext(ctx).Model(&models.MessageFilterSetting{}).
+		Where(map[string]any{"owner_user_id": owner}).
+		Take(&row).Error
 	if isNotFound(err) {
 		return defaultMessageFilterConfig(), nil
 	}
@@ -234,11 +236,11 @@ func (s *Server) normalizeAndValidateMessageFilterRules(ctx context.Context, raw
 		if matchType == "keyword" || matchType == "sender_name" {
 			normPat = strings.ToLower(pattern)
 		}
-		key := dedupKey{matchType: matchType, pattern: normPat, systemOnly: systemOnly}
-		if _, dup := seen[key]; dup {
+		k := dedupKey{matchType: matchType, pattern: normPat, systemOnly: systemOnly}
+		if _, dup := seen[k]; dup {
 			return nil, apiError{400, "DUPLICATE_FILTER_RULE", "Duplicate filter rule: " + pattern}
 		}
-		seen[key] = struct{}{}
+		seen[k] = struct{}{}
 
 		out = append(out, messageFilterRule{
 			ID:         id,
@@ -320,28 +322,42 @@ func (s *Server) updateMessageFilters(r *request) (any, error) {
 	return object{"settings": updated.toResponse()}, nil
 }
 
-func messageFilterClauses(cfg messageFilterConfig, alias string, addArg func(any) string) []string {
+func colSQL(table, col string) string {
+	if table != "" {
+		return table + "." + col
+	}
+	return col
+}
+
+func notEqCol(table, col string, val any) clause.Expression {
+	c := clause.Column{Table: table, Name: col}
+	return clause.Or(clause.Eq{Column: c, Value: nil}, clause.Neq{Column: c, Value: val})
+}
+
+func notFansGroupClause(table string) clause.Expression {
+	return clause.And(
+		notEqCol(table, "sender_uid", fansGroupSenderUID),
+		notEqCol(table, "sender_name", fansGroupSenderName),
+	)
+}
+
+func notSystemClause(table string) clause.Expression {
+	return clause.And(
+		notEqCol(table, "is_system", 1),
+		notFansGroupClause(table),
+	)
+}
+
+func messageFilterGormExprs(cfg messageFilterConfig, table string) []clause.Expression {
 	if !cfg.hasActiveFilters() {
 		return nil
 	}
-	prefix := ""
-	if alias != "" {
-		prefix = alias + "."
-	}
-	systemPred := func() string {
-		uidPh := addArg(fansGroupSenderUID)
-		namePh := addArg(fansGroupSenderName)
-		return "(" + prefix + "is_system = 1 OR COALESCE(" + prefix + "sender_uid, '') = " + uidPh + " OR COALESCE(" + prefix + "sender_name, '') = " + namePh + ")"
-	}
-	clauses := []string{}
+	var exprs []clause.Expression
 	if cfg.HideAllSystem {
-		clauses = append(clauses, "NOT "+systemPred())
+		exprs = append(exprs, notSystemClause(table))
 	} else if cfg.HideFansGroup {
-		uidPh := addArg(fansGroupSenderUID)
-		namePh := addArg(fansGroupSenderName)
-		clauses = append(clauses, "NOT (COALESCE("+prefix+"sender_uid, '') = "+uidPh+" OR COALESCE("+prefix+"sender_name, '') = "+namePh+")")
+		exprs = append(exprs, notFansGroupClause(table))
 	}
-
 	for _, rule := range cfg.Rules {
 		if !rule.Enabled || rule.Pattern == "" {
 			continue
@@ -349,43 +365,35 @@ func messageFilterClauses(cfg messageFilterConfig, alias string, addArg func(any
 		if cfg.HideAllSystem && rule.SystemOnly {
 			continue
 		}
-		var prefixPred string
-		if rule.SystemOnly {
-			prefixPred = systemPred()
-		}
-		var matchExpr string
+		var cond clause.Expression
 		switch rule.MatchType {
-		case "keyword":
-			matchExpr = "COALESCE(" + prefix + "content, '') ILIKE " + addArg(like(rule.Pattern)) + " ESCAPE '\\'"
-		case "regex":
-			matchExpr = "COALESCE(" + prefix + "content, '') ~* " + addArg(rule.Pattern)
 		case "sender_uid":
-			matchExpr = "COALESCE(" + prefix + "sender_uid, '') = " + addArg(rule.Pattern)
+			cond = notEqCol(table, "sender_uid", rule.Pattern)
 		case "sender_name":
-			matchExpr = "COALESCE(" + prefix + "sender_name, '') = " + addArg(rule.Pattern)
+			col := colSQL(table, "sender_name")
+			cond = clause.Expr{SQL: "(" + col + " IS NULL OR LOWER(" + col + ") <> ?)", Vars: []any{strings.ToLower(rule.Pattern)}}
+		case "keyword":
+			col := colSQL(table, "content")
+			cond = clause.Expr{SQL: "COALESCE(" + col + ", '') NOT ILIKE ? ESCAPE '\\'", Vars: []any{like(rule.Pattern)}}
+		case "regex":
+			col := colSQL(table, "content")
+			cond = clause.Expr{SQL: "COALESCE(" + col + ", '') !~* ?", Vars: []any{rule.Pattern}}
 		default:
 			continue
 		}
 		if rule.SystemOnly {
-			clauses = append(clauses, "NOT ("+prefixPred+" AND ("+matchExpr+"))")
+			exprs = append(exprs, clause.Or(notSystemClause(table), cond))
 		} else {
-			clauses = append(clauses, "NOT ("+matchExpr+")")
+			exprs = append(exprs, cond)
 		}
 	}
-	return clauses
+	return exprs
 }
 
-func applyMessageFilterToGorm(q *gorm.DB, cfg messageFilterConfig, alias string) *gorm.DB {
-	if !cfg.hasActiveFilters() {
+func applyMessageFilterToGorm(q *gorm.DB, cfg messageFilterConfig, table string) *gorm.DB {
+	exprs := messageFilterGormExprs(cfg, table)
+	if len(exprs) == 0 {
 		return q
 	}
-	var args []any
-	clauses := messageFilterClauses(cfg, alias, func(v any) string {
-		args = append(args, v)
-		return "?"
-	})
-	if len(clauses) == 0 {
-		return q
-	}
-	return q.Where(strings.Join(clauses, " AND "), args...)
+	return q.Clauses(clause.Where{Exprs: exprs})
 }

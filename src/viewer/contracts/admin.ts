@@ -553,6 +553,20 @@ export const listGroupUnreadSpecialFollowsContract = defineRouteContract({
   },
 }) satisfies RouteContract;
 
+export const markSpecialFollowReadContract = defineRouteContract({
+  method: 'POST',
+  path: '/api/v1/accounts/:accountId/groups/:groupId/special-follows/read',
+  schema: {
+    params: listGroupUnreadSpecialFollowsContract.schema.params,
+    body: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['messageId'],
+      properties: { messageId: { type: 'string', minLength: 1, maxLength: 512 } },
+    },
+  },
+}) satisfies RouteContract;
+
 export const listSpecialFollowUnreadSummaryContract = defineRouteContract({
   method: 'GET',
   path: '/api/v1/special-follows/unread-summary',
@@ -590,5 +604,6 @@ export const adminContracts = [
   updateSpecialFollowContract,
   deleteSpecialFollowContract,
   listGroupUnreadSpecialFollowsContract,
+  markSpecialFollowReadContract,
   listSpecialFollowUnreadSummaryContract,
 ] as const;

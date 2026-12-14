@@ -98,6 +98,21 @@ export async function getGroupUnreadSpecialFollows(
   };
 }
 
+export async function markSpecialFollowRead(
+  accountId: string,
+  groupId: string,
+  messageId: string,
+): Promise<void> {
+  await fetchJson(
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/special-follows/read`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ messageId }),
+    },
+  );
+}
+
 export async function getSpecialFollowUnreadSummary(
   accountId?: string | null,
   signal?: AbortSignal,

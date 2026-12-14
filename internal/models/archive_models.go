@@ -301,3 +301,12 @@ type SpecialFollow struct {
 }
 
 func (SpecialFollow) TableName() string { return "special_follows" }
+
+type SpecialFollowRead struct {
+	OwnerUserID string `gorm:"column:owner_user_id;primaryKey"`
+	AccountID   string `gorm:"column:account_id;primaryKey"`
+	GroupID     string `gorm:"column:group_id;primaryKey"`
+	MessageID   string `gorm:"column:message_id;primaryKey"`
+}
+
+func (SpecialFollowRead) TableName() string { return "special_follow_reads" }

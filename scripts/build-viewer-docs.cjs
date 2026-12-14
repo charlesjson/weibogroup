@@ -82,6 +82,7 @@ async function build(dir) {
     hidden('admin').updateSpecialFollowContract,
     hidden('admin').deleteSpecialFollowContract,
     hidden('admin').listGroupUnreadSpecialFollowsContract,
+    hidden('admin').markSpecialFollowReadContract,
     hidden('admin').listSpecialFollowUnreadSummaryContract,
     hidden('crawler-status').crawlerStatusContract,
   ]) {

@@ -20,7 +20,6 @@ const props = defineProps<{
   selfUid?: string | null;
   specialFollowUnread?: SpecialFollowUnreadMessage[];
   specialFollowUnreadTotal?: number;
-  specialFollowVisitedIds?: ReadonlySet<string>;
   specialFollowUids?: ReadonlySet<string>;
 }>();
 
@@ -50,11 +49,6 @@ const specialFollowList = computed<SpecialFollowUnreadMessage[]>(() => props.spe
 const specialFollowTotal = computed<number>(() =>
   Math.max(props.specialFollowUnreadTotal ?? 0, specialFollowList.value.length),
 );
-const specialFollowUnvisitedCount = computed<number>(() => {
-  const visited = props.specialFollowVisitedIds;
-  if (!visited || visited.size === 0) return specialFollowList.value.length;
-  return specialFollowList.value.filter((item) => !visited.has(item.messageId)).length;
-});
 watch(
   () => [specialFollowList.value.length, props.selfUid],
   () => {
@@ -443,7 +437,6 @@ defineExpose({ stickToBottom, revealUnread });
                 :key="item.messageId"
                 type="button"
                 class="special-follow-popover-item"
-                :class="{ visited: specialFollowVisitedIds?.has(item.messageId) }"
                 @click="onJumpSpecialFollow(item.messageId)"
               >
                 <div class="special-follow-item-head">
@@ -458,12 +451,7 @@ defineExpose({ stickToBottom, revealUnread });
           </div>
           <div class="special-follow-actions">
             <button type="button" class="special-follow-btn" @click="onJumpSpecialFollow()">
-              <template v-if="specialFollowTotal > 1 && specialFollowVisitedIds && specialFollowVisitedIds.size > 0">
-                ★ {{ $t('viewer.specialFollowJumpNext', { remaining: specialFollowUnvisitedCount || specialFollowList.length, total: specialFollowTotal }) }}
-              </template>
-              <template v-else>
-                ★ {{ $t('viewer.specialFollowJump', { count: specialFollowTotal }) }}
-              </template>
+              ★ {{ $t('viewer.specialFollowJump', { count: specialFollowTotal }) }}
             </button>
             <button
               v-if="specialFollowList.length > 1"
@@ -617,10 +605,6 @@ defineExpose({ stickToBottom, revealUnread });
 
 .special-follow-popover-item:hover {
   background: var(--color-wash);
-}
-
-.special-follow-popover-item.visited {
-  opacity: 0.65;
 }
 
 .special-follow-item-head {

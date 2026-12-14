@@ -234,7 +234,6 @@ export default {
     specialFollowBadge: 'Special follow',
     specialFollowGroupUnread: '{count} unread messages from special follows',
     specialFollowJump: 'Special follow ({count})',
-    specialFollowJumpNext: 'Next special follow ({remaining}/{total})',
     specialFollowMenuToggle: 'Show all unread special-follow messages',
     specialFollowMenuTitle: 'Unread special-follow messages ({count})',
     specialFollowNoText: '[Media / non-text message]',

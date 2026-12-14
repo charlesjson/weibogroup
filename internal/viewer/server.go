@@ -38,34 +38,34 @@ func (e apiError) Error() string   { return e.message }
 func invalid(message string) error { return apiError{400, "INVALID_REQUEST", message} }
 
 type Server struct {
-	orm               *gorm.DB
-	auditor           *tokenAuditBuffer
-	cfg               workerconfig.Application
-	location          *time.Location
-	groups            map[string]bool
-	fallback          http.Handler
-	mux               *http.ServeMux
-	public, docs      string
-	exportDirectory   string
-	shadow            bool
-	schemas           map[string]contract
-	registrationError error
-	unread            unreadCache
-	ingress           ingressPeers
-	limiter           *authLimiter
-	oidc              *issuerClient
-	stopPrune         context.CancelFunc
-	pruneDone         chan struct{}
-	realtime          *viewerRealtime
-	events            *viewerEvents
-	media             *mediaProxy
-	legacyMedia       *mediaProxy
-	workerRPC         *workerRPCClient
-	analysisRPC       analysisSubmitter
-	exports           *exportJobManager
-	semantic          *semanticService
-	aiScheduler       *aiSummaryScheduler
-	browserLogins     *browserLoginManager
+	orm                  *gorm.DB
+	auditor              *tokenAuditBuffer
+	cfg                  workerconfig.Application
+	location             *time.Location
+	groups               map[string]bool
+	fallback             http.Handler
+	mux                  *http.ServeMux
+	public, docs         string
+	exportDirectory      string
+	shadow               bool
+	schemas              map[string]contract
+	registrationError    error
+	unread               unreadCache
+	ingress              ingressPeers
+	limiter              *authLimiter
+	oidc                 *issuerClient
+	stopPrune            context.CancelFunc
+	pruneDone            chan struct{}
+	realtime             *viewerRealtime
+	events               *viewerEvents
+	media                *mediaProxy
+	legacyMedia          *mediaProxy
+	workerRPC            *workerRPCClient
+	analysisRPC          analysisSubmitter
+	exports              *exportJobManager
+	semantic             *semanticService
+	aiScheduler          *aiSummaryScheduler
+	browserLogins        *browserLoginManager
 	chatSlots            chan struct{}
 	draining             atomic.Bool
 	emojiManifestPath    string
@@ -119,8 +119,16 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 	if shadow && writes {
 		return nil, errors.New("shadow mode requires read-only route groups")
 	}
-	if s.orm != nil && !shadow && (s.groups["message-management"] || s.groups["messages"]) {
-		if err := s.orm.AutoMigrate(&models.MessageFilterSetting{}, &models.SpecialFollow{}); err != nil {
+	if s.orm != nil && !shadow && (s.groups["message-management"] || s.groups["messages"] || s.groups["read-state"]) {
+		if err := ensureORMTable(s.orm, &models.MessageFilterSetting{}); err != nil {
+			return nil, err
+		}
+		if err := ensureORMTable(s.orm, &models.SpecialFollow{}); err != nil {
+			return nil, err
+		}
+	}
+	if s.orm != nil && !shadow && (s.groups["messages"] || s.groups["read-state"]) {
+		if err := ensureORMTable(s.orm, &models.SpecialFollowRead{}); err != nil {
 			return nil, err
 		}
 	}
@@ -294,6 +302,19 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 		s.auditor = newTokenAuditBuffer(s.orm)
 	}
 	return s, nil
+}
+
+func ensureORMTable(db *gorm.DB, model any) error {
+	var probe []int
+	err := db.Model(model).Select("1").Limit(1).Find(&probe).Error
+	if err == nil {
+		return nil
+	}
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) && pqErr.Code == "42P01" {
+		return db.Migrator().CreateTable(model)
+	}
+	return err
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

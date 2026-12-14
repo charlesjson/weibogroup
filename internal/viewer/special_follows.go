@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"weibogroup/internal/jsvalue"
 	"weibogroup/internal/models"
@@ -47,6 +48,14 @@ func sortedFollowUIDs(m map[string]string) []string {
 	return uids
 }
 
+func anySliceFromStrings(items []string) []any {
+	out := make([]any, len(items))
+	for i, s := range items {
+		out[i] = s
+	}
+	return out
+}
+
 func truncateRunes(s string, maxRunes int) string {
 	s = strings.Join(strings.Fields(s), " ")
 	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
@@ -54,6 +63,27 @@ func truncateRunes(s string, maxRunes int) string {
 	}
 	runes := []rune(s)
 	return string(runes[:maxRunes]) + "…"
+}
+
+func compareSpecialFollowMID(a, b string) int {
+	if ka, kb := models.MessageIDOrderKey(a), models.MessageIDOrderKey(b); ka != kb {
+		return strings.Compare(ka, kb)
+	}
+	return strings.Compare(a, b)
+}
+
+func isAfterReadPosition(msgTime *int64, msgID string, rp *models.GroupReadPosition) bool {
+	if rp == nil || rp.MessageID == "" {
+		return true
+	}
+	var t int64
+	if msgTime != nil {
+		t = *msgTime
+	}
+	if t != rp.MessageTime {
+		return t > rp.MessageTime
+	}
+	return compareSpecialFollowMID(msgID, rp.MessageID) > 0
 }
 
 func (s *Server) invalidateSpecialFollowCache(owner string) {
@@ -81,8 +111,9 @@ func (s *Server) loadEnabledSpecialFollows(ctx context.Context, owner string) ma
 
 	var rows []models.SpecialFollow
 	if err := s.gdb(ctx).
-		Select("uid, alias").
-		Where("owner_user_id = ? AND enabled = ?", owner, true).
+		Model(&models.SpecialFollow{}).
+		Select("uid", "alias").
+		Where(map[string]any{"owner_user_id": owner, "enabled": true}).
 		Find(&rows).Error; err != nil {
 		return nil
 	}
@@ -100,55 +131,65 @@ func (s *Server) loadEnabledSpecialFollows(ctx context.Context, owner string) ma
 	return out
 }
 
-type specialFollowRow struct {
-	UID        string  `gorm:"column:uid"`
-	Alias      string  `gorm:"column:alias"`
-	Enabled    bool    `gorm:"column:enabled"`
-	CreatedAt  int64   `gorm:"column:created_at"`
-	UpdatedAt  int64   `gorm:"column:updated_at"`
-	ScreenName *string `gorm:"column:screen_name"`
-	AvatarURL  *string `gorm:"column:avatar_url"`
-}
-
-func (r specialFollowRow) toObject() object {
-	return object{
-		"uid":        r.UID,
-		"alias":      r.Alias,
-		"enabled":    r.Enabled,
-		"createdAt":  r.CreatedAt,
-		"updatedAt":  r.UpdatedAt,
-		"screenName": ptrVal(r.ScreenName),
-		"avatarUrl":  ptrVal(r.AvatarURL),
+func enrichSpecialFollowObjects(ctx context.Context, db *gorm.DB, rows []models.SpecialFollow) ([]object, error) {
+	out := make([]object, 0, len(rows))
+	if len(rows) == 0 {
+		return out, nil
 	}
-}
-
-func fetchSpecialFollowRow(db *gorm.DB, owner, uid string) (specialFollowRow, error) {
-	var row specialFollowRow
-	err := db.Table("special_follows AS sf").
-		Joins("LEFT JOIN user_profiles AS up ON up.uid = sf.uid").
-		Where("sf.owner_user_id = ? AND sf.uid = ?", owner, uid).
-		Select("sf.uid, sf.alias, sf.enabled, sf.created_at, sf.updated_at, up.screen_name, up.avatar_url").
-		Take(&row).Error
-	return row, err
+	uidSet := make(map[string]struct{}, len(rows))
+	uids := make([]string, 0, len(rows))
+	for _, r := range rows {
+		if _, seen := uidSet[r.UID]; !seen {
+			uidSet[r.UID] = struct{}{}
+			uids = append(uids, r.UID)
+		}
+	}
+	var profiles []models.UserProfile
+	if err := db.WithContext(ctx).
+		Model(&models.UserProfile{}).
+		Select("uid", "screen_name", "avatar_url").
+		Where(clause.IN{Column: "uid", Values: anySliceFromStrings(uids)}).
+		Find(&profiles).Error; err != nil {
+		return nil, err
+	}
+	byUID := make(map[string]models.UserProfile, len(profiles))
+	for _, p := range profiles {
+		byUID[p.UID] = p
+	}
+	for _, r := range rows {
+		p := byUID[r.UID]
+		out = append(out, object{
+			"uid":        r.UID,
+			"alias":      r.Alias,
+			"enabled":    r.Enabled,
+			"createdAt":  r.CreatedAt,
+			"updatedAt":  r.UpdatedAt,
+			"screenName": ptrVal(p.ScreenName),
+			"avatarUrl":  ptrVal(p.AvatarURL),
+		})
+	}
+	return out, nil
 }
 
 func (s *Server) listSpecialFollows(r *request) (any, error) {
 	if s.orm == nil {
 		return object{"follows": []object{}, "maxCount": maxSpecialFollows}, nil
 	}
-	var scanned []specialFollowRow
-	if err := s.gdb(r.Context()).
-		Table("special_follows AS sf").
-		Joins("LEFT JOIN user_profiles AS up ON up.uid = sf.uid").
-		Where("sf.owner_user_id = ?", r.owner).
-		Select("sf.uid, sf.alias, sf.enabled, sf.created_at, sf.updated_at, up.screen_name, up.avatar_url").
-		Order("sf.created_at DESC, sf.uid ASC").
-		Scan(&scanned).Error; err != nil {
+	ctx := r.Context()
+	var rows []models.SpecialFollow
+	if err := s.gdb(ctx).
+		Model(&models.SpecialFollow{}).
+		Where(map[string]any{"owner_user_id": r.owner}).
+		Clauses(clause.OrderBy{Columns: []clause.OrderByColumn{
+			{Column: clause.Column{Name: "created_at"}, Desc: true},
+			{Column: clause.Column{Name: "uid"}, Desc: false},
+		}}).
+		Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	out := make([]object, 0, len(scanned))
-	for _, row := range scanned {
-		out = append(out, row.toObject())
+	out, err := enrichSpecialFollowObjects(ctx, s.orm, rows)
+	if err != nil {
+		return nil, err
 	}
 	return object{"follows": out, "maxCount": maxSpecialFollows}, nil
 }
@@ -166,11 +207,12 @@ func (s *Server) createSpecialFollow(r *request) (any, error) {
 		enabled = rawEnabled
 	}
 
-	var created specialFollowRow
-	err = s.txGorm(r.Context(), func(tx *gorm.DB) error {
+	ctx := r.Context()
+	var createdObj object
+	err = s.txGorm(ctx, func(tx *gorm.DB) error {
 		var count int64
 		if err := tx.Model(&models.SpecialFollow{}).
-			Where("owner_user_id = ?", r.owner).
+			Where(map[string]any{"owner_user_id": r.owner}).
 			Count(&count).Error; err != nil {
 			return err
 		}
@@ -179,7 +221,7 @@ func (s *Server) createSpecialFollow(r *request) (any, error) {
 		}
 		var dup int64
 		if err := tx.Model(&models.SpecialFollow{}).
-			Where("owner_user_id = ? AND uid = ?", r.owner, uid).
+			Where(map[string]any{"owner_user_id": r.owner, "uid": uid}).
 			Count(&dup).Error; err != nil {
 			return err
 		}
@@ -201,14 +243,18 @@ func (s *Server) createSpecialFollow(r *request) (any, error) {
 			}
 			return err
 		}
-		created, err = fetchSpecialFollowRow(tx, r.owner, uid)
-		return err
+		objs, err := enrichSpecialFollowObjects(ctx, tx, []models.SpecialFollow{row})
+		if err != nil {
+			return err
+		}
+		createdObj = objs[0]
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	s.invalidateSpecialFollowCache(r.owner)
-	return object{"follow": created.toObject()}, nil
+	return object{"follow": createdObj}, nil
 }
 
 func (s *Server) updateSpecialFollow(r *request) (any, error) {
@@ -233,26 +279,33 @@ func (s *Server) updateSpecialFollow(r *request) (any, error) {
 		updates["enabled"] = rawEnabled
 	}
 
-	var updated specialFollowRow
-	err := s.txGorm(r.Context(), func(tx *gorm.DB) error {
-		res := tx.Model(&models.SpecialFollow{}).
-			Where("owner_user_id = ? AND uid = ?", r.owner, uid).
-			Updates(updates)
+	ctx := r.Context()
+	var updatedObj object
+	err := s.txGorm(ctx, func(tx *gorm.DB) error {
+		scope := map[string]any{"owner_user_id": r.owner, "uid": uid}
+		res := tx.Model(&models.SpecialFollow{}).Where(scope).Updates(updates)
 		if res.Error != nil {
 			return res.Error
 		}
 		if res.RowsAffected == 0 {
 			return apiError{404, "SPECIAL_FOLLOW_NOT_FOUND", "Special follow not found"}
 		}
-		var err error
-		updated, err = fetchSpecialFollowRow(tx, r.owner, uid)
-		return err
+		var row models.SpecialFollow
+		if err := tx.Model(&models.SpecialFollow{}).Where(scope).Take(&row).Error; err != nil {
+			return err
+		}
+		objs, err := enrichSpecialFollowObjects(ctx, tx, []models.SpecialFollow{row})
+		if err != nil {
+			return err
+		}
+		updatedObj = objs[0]
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	s.invalidateSpecialFollowCache(r.owner)
-	return object{"follow": updated.toObject()}, nil
+	return object{"follow": updatedObj}, nil
 }
 
 func (s *Server) deleteSpecialFollow(r *request) (any, error) {
@@ -264,13 +317,63 @@ func (s *Server) deleteSpecialFollow(r *request) (any, error) {
 		return nil, apiError{400, "INVALID_SPECIAL_FOLLOW_UID", "Special follow UID must be a positive integer string"}
 	}
 	res := s.gdb(r.Context()).
-		Where("owner_user_id = ? AND uid = ?", r.owner, uid).
+		Where(map[string]any{"owner_user_id": r.owner, "uid": uid}).
 		Delete(&models.SpecialFollow{})
 	if res.Error != nil {
 		return nil, res.Error
 	}
 	s.invalidateSpecialFollowCache(r.owner)
 	return object{"ok": true, "deleted": res.RowsAffected}, nil
+}
+
+func (s *Server) markSpecialFollowRead(r *request) (any, error) {
+	db := s.gdb(r.Context())
+	receipt := models.SpecialFollowRead{
+		OwnerUserID: r.owner,
+		AccountID:   r.PathValue("accountId"),
+		GroupID:     r.PathValue("groupId"),
+		MessageID:   txt(r.body["messageId"]),
+	}
+	enabledFollows := db.Session(&gorm.Session{NewDB: true}).
+		Model(&models.SpecialFollow{}).
+		Select("uid").
+		Where(map[string]any{"owner_user_id": r.owner, "enabled": true})
+	var message models.Message
+	err := db.Model(&models.Message{}).
+		Select("message_id").
+		Where(map[string]any{
+			"account_id": receipt.AccountID,
+			"group_id":   receipt.GroupID,
+			"message_id": receipt.MessageID,
+			"is_deleted": 0,
+			"is_system":  0,
+		}).
+		Where("sender_uid IN (?)", enabledFollows).
+		Where("EXISTS (?)", ownerAccountExistsSubq(db, r.owner, "messages.account_id")).
+		Take(&message).Error
+	if isNotFound(err) {
+		return nil, apiError{404, "MESSAGE_NOT_FOUND", "Special-follow message not found"}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&receipt).Error; err != nil {
+		return nil, err
+	}
+	return object{"ok": true}, nil
+}
+
+func excludeReadSpecialFollows(db *gorm.DB, query *gorm.DB, owner, table string) *gorm.DB {
+	prefix := table
+	if prefix == "" {
+		prefix = "messages"
+	}
+	reads := db.Session(&gorm.Session{NewDB: true}).
+		Model(&models.SpecialFollowRead{}).
+		Select("1").
+		Where("special_follow_reads.owner_user_id = ?", owner).
+		Where("special_follow_reads.account_id = " + prefix + ".account_id AND special_follow_reads.group_id = " + prefix + ".group_id AND special_follow_reads.message_id = " + prefix + ".message_id")
+	return query.Where("NOT EXISTS (?)", reads)
 }
 
 func (s *Server) groupUnreadSpecialFollows(r *request) (any, error) {
@@ -305,6 +408,7 @@ func (s *Server) groupUnreadSpecialFollows(r *request) (any, error) {
 			Table("messages AS m").
 			Where("m.account_id = ? AND m.group_id = ? AND m.is_deleted = 0 AND m.is_system = 0 AND m.sender_uid IN ?", a, g, followUIDs)
 		q = applyMessageFilterToGorm(q, filterCfg, "m")
+		q = excludeReadSpecialFollows(db, q, r.owner, "m")
 		if meta.ReadMessageID != nil {
 			rpTime := int64(0)
 			if meta.ReadMessageTime != nil {
@@ -375,8 +479,9 @@ func (s *Server) specialFollowUnreadSummary(r *request) (any, error) {
 	followUIDs := sortedFollowUIDs(followMap)
 	filterCfg := s.loadMessageFilterConfig(ctx, r.owner)
 	accountID := jsvalue.Trim(r.q.Get("accountId"))
+	db := s.gdb(ctx)
 
-	q := s.gdb(ctx).
+	q := db.
 		Table("messages AS m").
 		Joins("JOIN groups AS g ON g.account_id = m.account_id AND g.group_id = m.group_id").
 		Joins("JOIN accounts AS a ON a.account_id = m.account_id").
@@ -386,6 +491,7 @@ func (s *Server) specialFollowUnreadSummary(r *request) (any, error) {
 		q = q.Where("m.account_id = ?", accountID)
 	}
 	q = applyMessageFilterToGorm(q, filterCfg, "m")
+	q = excludeReadSpecialFollows(db, q, r.owner, "m")
 	q = q.Where("(rp.message_id IS NULL OR (COALESCE(m.message_time, 0) >= COALESCE(rp.message_time, 0) AND (COALESCE(m.message_time, 0), " + models.MessageIDOrder + ", m.message_id) > (COALESCE(rp.message_time, -1), " + models.MessageIDOrderFor("rp.message_id") + ", rp.message_id)))")
 
 	type summaryRow struct {
@@ -399,8 +505,12 @@ func (s *Server) specialFollowUnreadSummary(r *request) (any, error) {
 		Scan(&scanned).Error; err != nil {
 		return nil, err
 	}
+
 	byGroup := object{}
 	for _, row := range scanned {
+		if row.UnreadCount <= 0 {
+			continue
+		}
 		byGroup[row.GroupID] = object{
 			"accountId": row.AccountID,
 			"groupId":   row.GroupID,

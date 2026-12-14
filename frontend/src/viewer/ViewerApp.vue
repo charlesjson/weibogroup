@@ -58,6 +58,7 @@ import {
 import {
   getGroupUnreadSpecialFollows,
   getSpecialFollowUnreadSummary,
+  markSpecialFollowRead,
   type SpecialFollowUnreadMessage,
 } from '../api/special-follows';
 import { compareMessageId } from '../utils/message-id';
@@ -396,12 +397,15 @@ const activeGroup = computed<Group | undefined>(() =>
   groups.value.find((g) => g.groupId === activeGroupId.value),
 );
 
+let browsingSpecialFollows = false;
+
 const readPosition: ReturnType<typeof useGroupReading> = useGroupReading({
   activeGroup,
   groups,
   initialLoading,
   messages,
-  readingSearch: () => Boolean(searchQuery.value || pendingSearchQuery.value || focusMessageId.value),
+  readingSearch: () =>
+    Boolean(searchQuery.value || pendingSearchQuery.value || focusMessageId.value || browsingSpecialFollows),
   reveal: (id) => messageListRef.value?.revealUnread(id) ?? false,
   loadContext: (accountId, groupId, id) => {
     reset();
@@ -415,9 +419,16 @@ const specialFollowUids = ref<Set<string>>(new Set());
 const specialFollowUnreadByGroup = ref<Map<string, number>>(new Map());
 const unreadSpecialFollows = ref<SpecialFollowUnreadMessage[]>([]);
 const unreadSpecialFollowTotal = ref<number>(0);
-const visitedSpecialFollowIds = ref<Set<string>>(new Set());
 let specialFollowSummaryController: AbortController | null = null;
 let specialFollowGroupController: AbortController | null = null;
+let specialFollowJump: SpecialFollowUnreadMessage | null = null;
+
+function setGroupSpecialFollowCount(groupId: string, count: number): void {
+  const nextMap = new Map(specialFollowUnreadByGroup.value);
+  if (count > 0) nextMap.set(groupId, count);
+  else nextMap.delete(groupId);
+  specialFollowUnreadByGroup.value = nextMap;
+}
 
 async function loadSpecialFollowSummary(accountId: string): Promise<void> {
   specialFollowSummaryController?.abort();
@@ -455,12 +466,7 @@ async function loadGroupSpecialFollowUnread(accountId: string, groupId: string):
     specialFollowUids.value = new Set(res.followUids);
     unreadSpecialFollows.value = res.messages;
     unreadSpecialFollowTotal.value = res.count;
-    const validIds = new Set(res.messages.map((m) => m.messageId));
-    visitedSpecialFollowIds.value = new Set([...visitedSpecialFollowIds.value].filter((id) => validIds.has(id)));
-    const nextMap = new Map(specialFollowUnreadByGroup.value);
-    if (res.count > 0) nextMap.set(groupId, res.count);
-    else nextMap.delete(groupId);
-    specialFollowUnreadByGroup.value = nextMap;
+    setGroupSpecialFollowCount(groupId, res.count);
   } catch (error: unknown) {
     if (error instanceof DOMException && error.name === 'AbortError') return;
   }
@@ -469,36 +475,45 @@ async function loadGroupSpecialFollowUnread(accountId: string, groupId: string):
 async function onJumpSpecialFollow(specificMessageId?: string): Promise<void> {
   const accountId: string | null = activeAccountId.value;
   const groupId: string | null = activeGroupId.value;
-  const list = unreadSpecialFollows.value;
-  if (!accountId || !groupId || !list.length) return;
-
-  let targetId: string | undefined = specificMessageId;
-  if (!targetId) {
-    const unvisited = list.find((item) => !visitedSpecialFollowIds.value.has(item.messageId));
-    if (unvisited) {
-      targetId = unvisited.messageId;
-    } else {
-      visitedSpecialFollowIds.value = new Set();
-      targetId = list[0]?.messageId;
-    }
-  }
-  if (!targetId) return;
-
-  const nextVisited = new Set(visitedSpecialFollowIds.value);
-  nextVisited.add(targetId);
-  visitedSpecialFollowIds.value = nextVisited;
-  focusMessageId.value = targetId;
-
-  if (messages.value.some((m) => String(m.messageId) === targetId)) {
-    await nextTick();
-    messageListRef.value?.revealUnread(targetId);
-    return;
-  }
-  reset();
+  const target = specificMessageId
+    ? unreadSpecialFollows.value.find((item) => item.messageId === specificMessageId)
+    : unreadSpecialFollows.value[0];
+  if (!accountId || !groupId || !target || specialFollowJump) return;
+  const current = () =>
+    specialFollowJump === target && activeAccountId.value === accountId && activeGroupId.value === groupId;
+  specialFollowJump = target;
+  browsingSpecialFollows = true;
   browsingContext.value = true;
-  await fetchWindow(accountId, groupId, { focusMessageId: targetId });
-  await nextTick();
-  messageListRef.value?.revealUnread(targetId);
+  try {
+    if (!messages.value.some((message) => message.messageId === target.messageId)) {
+      reset();
+      await fetchWindow(accountId, groupId, { focusMessageId: target.messageId });
+    }
+    await nextTick();
+    if (!current()) return;
+    if (!messageListRef.value?.revealUnread(target.messageId)) {
+      setHint(t('viewer.messageNotFound', { error: target.messageId }));
+      return;
+    }
+    await markSpecialFollowRead(accountId, groupId, target.messageId);
+    if (activeAccountId.value !== accountId) return;
+    specialFollowSummaryController?.abort();
+    if (current()) {
+      specialFollowGroupController?.abort();
+      const remaining = unreadSpecialFollows.value.filter((item) => item.messageId !== target.messageId);
+      if (remaining.length !== unreadSpecialFollows.value.length) {
+        unreadSpecialFollows.value = remaining;
+        unreadSpecialFollowTotal.value = Math.max(remaining.length, unreadSpecialFollowTotal.value - 1);
+        setGroupSpecialFollowCount(groupId, unreadSpecialFollowTotal.value);
+      }
+    }
+    if (activeGroupId.value === groupId) void loadGroupSpecialFollowUnread(accountId, groupId);
+    void loadSpecialFollowSummary(accountId);
+  } catch (error: unknown) {
+    if (current()) setHint(localizedError(error));
+  } finally {
+    if (specialFollowJump === target) specialFollowJump = null;
+  }
 }
 
 watch(
@@ -508,7 +523,6 @@ watch(
     specialFollowUnreadByGroup.value = new Map();
     unreadSpecialFollows.value = [];
     unreadSpecialFollowTotal.value = 0;
-    visitedSpecialFollowIds.value = new Set();
     if (accountId) void loadSpecialFollowSummary(accountId);
   },
   { immediate: true },
@@ -519,7 +533,8 @@ watch(
   ([accountId, groupId]) => {
     unreadSpecialFollows.value = [];
     unreadSpecialFollowTotal.value = 0;
-    visitedSpecialFollowIds.value = new Set();
+    specialFollowJump = null;
+    browsingSpecialFollows = false;
     if (accountId && groupId) void loadGroupSpecialFollowUnread(accountId, groupId);
   },
   { immediate: true },
@@ -534,14 +549,12 @@ watch(
   ],
   ([gid, readId, readTime, unreadCount]) => {
     const groupId = String(gid);
-    if (!groupId || groupId !== activeGroupId.value || !unreadSpecialFollows.value.length) return;
+    if (!groupId || groupId !== activeGroupId.value || !unreadSpecialFollowTotal.value) return;
     if (Number(unreadCount) === 0) {
       unreadSpecialFollows.value = [];
       unreadSpecialFollowTotal.value = 0;
-      visitedSpecialFollowIds.value = new Set();
-      const nextMap = new Map(specialFollowUnreadByGroup.value);
-      nextMap.delete(groupId);
-      specialFollowUnreadByGroup.value = nextMap;
+      specialFollowGroupController?.abort();
+      setGroupSpecialFollowCount(groupId, 0);
       return;
     }
     const readIdStr = String(readId);
@@ -555,12 +568,10 @@ watch(
     const removed = prevLen - remaining.length;
     unreadSpecialFollows.value = remaining;
     unreadSpecialFollowTotal.value = Math.max(remaining.length, unreadSpecialFollowTotal.value - removed);
-    const validIds = new Set(remaining.map((m) => m.messageId));
-    visitedSpecialFollowIds.value = new Set([...visitedSpecialFollowIds.value].filter((id) => validIds.has(id)));
-    const nextMap = new Map(specialFollowUnreadByGroup.value);
-    if (unreadSpecialFollowTotal.value > 0) nextMap.set(groupId, unreadSpecialFollowTotal.value);
-    else nextMap.delete(groupId);
-    specialFollowUnreadByGroup.value = nextMap;
+    specialFollowGroupController?.abort();
+    setGroupSpecialFollowCount(groupId, unreadSpecialFollowTotal.value);
+    if (activeAccountId.value && unreadSpecialFollowTotal.value > remaining.length)
+      void loadGroupSpecialFollowUnread(activeAccountId.value, groupId);
   },
 );
 
@@ -604,6 +615,8 @@ async function loadMessages(options: { focusSearch?: SearchResult['search'] } = 
   const accountId: string | null = activeAccountId.value;
   const groupId: string | null = activeGroupId.value;
   if (!accountId || !groupId) return;
+  specialFollowJump = null;
+  browsingSpecialFollows = false;
   browsingContext.value = Boolean(focusMessageId.value || searchQuery.value);
   await fetchWindow(accountId, groupId, {
     focusMessageId: focusMessageId.value,
@@ -2451,10 +2464,14 @@ watch(
               "
               :special-follow-unread="!searchQuery ? unreadSpecialFollows : []"
               :special-follow-unread-total="unreadSpecialFollowTotal"
-              :special-follow-visited-ids="visitedSpecialFollowIds"
               :special-follow-uids="specialFollowUids"
               @read-visible="readPosition.observe"
-              @jump-unread="readPosition.jump"
+              @jump-unread="
+                () => {
+                  browsingSpecialFollows = false;
+                  readPosition.jump();
+                }
+              "
               @jump-special-follow="onJumpSpecialFollow"
               @return-to-latest="onReturnToLatest"
               :summary-busy="aiPanelRef?.busy"

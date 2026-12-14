@@ -105,6 +105,70 @@ test('keeps the saved read position on return, shows sidebar counts and locates 
   await expect(page.locator('#message-' + firstOnReturn)).toBeInViewport();
 });
 
+test('reading a special follow removes exactly that message from both unread badges and survives reload', async ({
+  page,
+}) => {
+  const { saved } = await installUnreadArchive(page, 400);
+  const unread = [105, 111, 390].map((id) => ({
+    messageId: String(id),
+    messageTime: id,
+    senderUid: '123',
+    senderName: '特别关注成员',
+    alias: '',
+    contentPreview: `特别关注消息 ${id}`,
+  }));
+  await page.route('**/groups/group-1/special-follows/unread', (route) =>
+    route.fulfill({ json: { messages: unread, count: unread.length, followUids: ['123'] } }),
+  );
+  await page.route('**/api/ui/special-follows/unread-summary?*', (route) =>
+    route.fulfill({
+      json: { followUids: ['123'], byGroup: { 'group-1': { accountId: 'acc-1', count: unread.length } } },
+    }),
+  );
+  await page.route('**/groups/group-1/special-follows/read', (route) => {
+    const { messageId } = route.request().postDataJSON();
+    const index = unread.findIndex((message) => message.messageId === messageId);
+    if (index >= 0) unread.splice(index, 1);
+    return route.fulfill({ json: { ok: true } });
+  });
+  let missingTarget = false;
+  await page.route('**/api/ui/messages/context?*messageId=390', (route) =>
+    missingTarget ? route.fulfill({ json: { messages: [] } }) : route.fallback(),
+  );
+
+  await assertMountedWithoutErrors(page, '/');
+  const badge = page.locator('.special-follow-btn');
+  const sidebar = page.locator('.group-row').filter({ hasText: '产品群' }).locator('.special-follow-count');
+  const menu = page.locator('.special-follow-toggle');
+  await expect(badge).toContainText('(3)');
+  await menu.click();
+  await page.getByRole('button', { name: /特别关注消息 111/ }).click();
+  await expect(page.locator('#message-111')).toBeInViewport();
+  await expect(badge).toContainText('(2)');
+  await expect(sidebar).toContainText('2');
+  expect(unread.map((message) => message.messageId)).toEqual(['105', '390']);
+  expect(saved).toEqual([]);
+
+  await page.reload();
+  await expect(badge).toContainText('(2)');
+  await badge.click();
+  await expect(page.locator('#message-105')).toBeInViewport();
+  await expect(badge).toContainText('(1)');
+  expect(unread.map((message) => message.messageId)).toEqual(['390']);
+
+  missingTarget = true;
+  await badge.click();
+  await expect(page.locator('.history-hint')).toBeVisible();
+  await expect(badge).toContainText('(1)');
+  expect(unread.map((message) => message.messageId)).toEqual(['390']);
+  missingTarget = false;
+  await badge.click();
+  await expect(page.locator('#message-390')).toBeInViewport();
+  await expect(badge).toHaveCount(0);
+  await expect(sidebar).toHaveCount(0);
+  expect(saved).toEqual([]);
+});
+
 test('keeps the last visible unread message in place when the next page arrives', async ({ page }) => {
   await installUnreadArchive(page, 400);
   let requests: number = 0;

@@ -17,6 +17,7 @@ func (s *Server) registerCollectionWrites() {
 	for _, p := range []string{"/api/ui", "/api/v1"} {
 		s.route("read-state", "POST", p+"/accounts/{accountId}/groups/{groupId}/read-position", s.markRead)
 		s.route("read-state", "POST", p+"/accounts/{accountId}/groups/{groupId}/read-all", s.markGroupAllRead)
+		s.route("read-state", "POST", p+"/accounts/{accountId}/groups/{groupId}/special-follows/read", s.markSpecialFollowRead)
 	}
 	for _, p := range []string{"/api/v1/history-jobs", "/api/ui/history/jobs"} {
 		s.route("history-control", "POST", p, s.controlHistory)
