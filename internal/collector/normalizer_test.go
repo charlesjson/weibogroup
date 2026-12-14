@@ -214,3 +214,132 @@ func TestClassifyMessageFansGroupTemplateNotice(t *testing.T) {
 		t.Fatalf("expected user_message for regular 321 message, got isSys=%v kind=%s", isSys, kind)
 	}
 }
+
+func TestExtractAssetsCanonicalizesVideoAndSkipsPlaybackVariants(t *testing.T) {
+	t.Run("rotating Expires and ssig collapse to the same canonical AssetKey", func(t *testing.T) {
+		poll1 := map[string]any{
+			"id":      "5400000000000001",
+			"gid":     "4761715839862414",
+			"content": "http://t.cn/AXTest1",
+			"url_objects": []any{
+				map[string]any{
+					"object_type": "status",
+					"status": map[string]any{
+						"mid": "5390000000000001",
+						"page_info": map[string]any{
+							"media_info": map[string]any{
+								"stream_url_hd": "https://f.video.weibocdn.com/o0/abc.mp4?label=mp4_hd&media_id=498123456&Expires=1000&ssig=sig1&KID=unistore,video",
+							},
+						},
+					},
+				},
+			},
+		}
+		poll2 := map[string]any{
+			"id":      "5400000000000001",
+			"gid":     "4761715839862414",
+			"content": "http://t.cn/AXTest1",
+			"url_objects": []any{
+				map[string]any{
+					"object_type": "status",
+					"status": map[string]any{
+						"mid": "5390000000000001",
+						"page_info": map[string]any{
+							"media_info": map[string]any{
+								"stream_url_hd": "https://f.video.weibocdn.com/o0/abc_v2.mp4?label=mp4_720p&media_id=498123456&Expires=2000&ssig=sig2&KID=unistore,video",
+							},
+						},
+					},
+				},
+			},
+		}
+
+		assets1 := ExtractAssets("4761715839862414", "5400000000000001", poll1, true)
+		assets2 := ExtractAssets("4761715839862414", "5400000000000001", poll2, true)
+		var v1, v2 *StoredAsset
+		for i := range assets1 {
+			if assets1[i].AssetType == "video" {
+				v1 = &assets1[i]
+			}
+		}
+		for i := range assets2 {
+			if assets2[i].AssetType == "video" {
+				v2 = &assets2[i]
+			}
+		}
+		if v1 == nil || v2 == nil {
+			t.Fatalf("expected video assets in both polls, got v1=%v v2=%v", v1, v2)
+		}
+		if v1.AssetKey != "weibo_media:498123456" || v1.AssetKey != v2.AssetKey {
+			t.Fatalf("expected identical canonical key weibo_media:498123456, got v1=%q v2=%q", v1.AssetKey, v2.AssetKey)
+		}
+		if v1.URL == v2.URL {
+			t.Fatalf("expected signed URLs to remain preserved per poll")
+		}
+	})
+
+	t.Run("media_info with playback_list variants emits only one video asset", func(t *testing.T) {
+		raw := map[string]any{
+			"id":      "5400000000000002",
+			"gid":     "4761715839862414",
+			"content": "http://t.cn/AXTest2",
+			"url_objects": []any{
+				map[string]any{
+					"object_type": "status",
+					"status": map[string]any{
+						"mid": "5390000000000002",
+						"page_info": map[string]any{
+							"media_info": map[string]any{
+								"stream_url_hd": "https://f.video.weibocdn.com/o0/main.mp4?media_id=777111&Expires=1000&ssig=s1",
+								"playback_list": []any{
+									map[string]any{
+										"play_info": map[string]any{
+											"url": "https://f.video.weibocdn.com/o0/hevc.mp4?label=mp4_720p_hevc&media_id=777111&Expires=1000&ssig=s2",
+										},
+									},
+									map[string]any{
+										"play_info": map[string]any{
+											"url": "https://f.video.weibocdn.com/o0/sd.mp4?label=mp4_sd&media_id=777111&Expires=1000&ssig=s3",
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+		assets := ExtractAssets("4761715839862414", "5400000000000002", raw, true)
+		var videos []StoredAsset
+		for _, a := range assets {
+			if a.AssetType == "video" {
+				videos = append(videos, a)
+			}
+		}
+		if len(videos) != 1 {
+			t.Fatalf("expected 1 video asset, got %d: %+v", len(videos), videos)
+		}
+	})
+
+	t.Run("distinct videos keep separate AssetKeys", func(t *testing.T) {
+		raw := map[string]any{
+			"id":      "5400000000000003",
+			"gid":     "4761715839862414",
+			"content": "two videos",
+			"items": []any{
+				map[string]any{"video_url": "https://g.us.sinaimg.cn/o0/first.mp4?Expires=100&ssig=a"},
+				map[string]any{"video_url": "https://g.us.sinaimg.cn/o0/second.mp4?Expires=100&ssig=b"},
+			},
+		}
+		assets := ExtractAssets("4761715839862414", "5400000000000003", raw, true)
+		var videos []StoredAsset
+		for _, a := range assets {
+			if a.AssetType == "video" {
+				videos = append(videos, a)
+			}
+		}
+		if len(videos) != 2 {
+			t.Fatalf("expected 2 distinct video assets, got %d: %+v", len(videos), videos)
+		}
+	})
+}

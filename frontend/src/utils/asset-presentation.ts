@@ -1,5 +1,5 @@
 import type { Asset, AssetMetadata, Message } from '../types';
-import { safeAssetLink } from './assets';
+import { canonicalMediaUrl, safeAssetLink } from './assets';
 import { presentWeiboShare } from './weibo-share';
 
 const RED_ENVELOPE_PLACEHOLDERS = new Set<string>([
@@ -160,6 +160,7 @@ export function presentMessageAssets(
   const hasSearchTopic: boolean = assets.some((asset) => isSearchTopicCard(asset));
   const links = new Set<string>();
   const media = new Set<string>();
+  const mediaCanonical = new Set<string>();
   for (const asset of assets) {
     const metadata: typeof asset.metadata = asset.metadata;
     if (!metadata?.kind) continue;
@@ -174,7 +175,11 @@ export function presentMessageAssets(
       ...(metadata.images ?? []),
     ]) {
       const url: string = safeAssetLink(value, false);
-      if (url) media.add(url);
+      if (url) {
+        media.add(url);
+        const canon: string = canonicalMediaUrl(url);
+        if (canon) mediaCanonical.add(canon);
+      }
     }
   }
   const filteredAssets: Asset[] = [];
@@ -196,7 +201,8 @@ export function presentMessageAssets(
     const url: string = safeAssetLink(asset.url);
     if (
       (['url', 'scheme'].includes(asset.assetType) && (links.has(url) || media.has(url))) ||
-      (['image', 'video', 'audio'].includes(asset.assetType) && media.has(url))
+      (['image', 'video', 'audio'].includes(asset.assetType) &&
+        (media.has(url) || mediaCanonical.has(canonicalMediaUrl(url))))
     ) {
       continue;
     }

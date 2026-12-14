@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +29,195 @@ type assetKey struct {
 }
 
 func assetID(o object) assetKey { return assetKey{key(o), txt(o["assetType"]), txt(o["assetKey"])} }
+
+var (
+	hevcTokenRE               = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:hevc|h\.?265|hev1|hvc1)(?:[^a-z0-9]|$)`)
+	canonicalVideoPathExtRE   = regexp.MustCompile(`(?i)\.(?:mp4|mov|m4v|flv|webm|m3u8)$`)
+	ephemeralMediaQueryParams = map[string]bool{
+		"expires":              true,
+		"ssig":                 true,
+		"kid":                  true,
+		"sign":                 true,
+		"sig":                  true,
+		"signature":            true,
+		"auth_key":             true,
+		"token":                true,
+		"ts":                   true,
+		"timestamp":            true,
+		"t":                    true,
+		"e":                    true,
+		"h":                    true,
+		"x-oss-expires":        true,
+		"x-oss-signature":      true,
+		"x-amz-expires":        true,
+		"x-amz-signature":      true,
+		"x-amz-date":           true,
+		"x-amz-credential":     true,
+		"x-amz-security-token": true,
+	}
+)
+
+func isWeiboMediaHost(host string) bool {
+	for _, domain := range []string{"weibocdn.com", "weibocdn.cn", "sinaimg.cn", "weibo.com", "miaopai.com"} {
+		if host == domain || strings.HasSuffix(host, "."+domain) {
+			return true
+		}
+	}
+	return false
+}
+
+func canonicalMediaURLKey(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return trimmed
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return trimmed
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "" {
+		return trimmed
+	}
+	if port := parsed.Port(); port != "" {
+		parsed.Host = host + ":" + port
+	} else {
+		parsed.Host = host
+	}
+	parsed.Scheme = "https"
+	parsed.Fragment = ""
+
+	q := parsed.Query()
+	if isWeiboMediaHost(host) {
+		if mediaID := strings.TrimSpace(q.Get("media_id")); mediaID != "" {
+			return "weibo_media:" + mediaID
+		}
+		if livephoto := strings.TrimSpace(q.Get("livephoto")); livephoto != "" {
+			return "weibo_livephoto:" + canonicalMediaURLKey(livephoto)
+		}
+		if canonicalVideoPathExtRE.MatchString(parsed.Path) {
+			parsed.RawQuery = ""
+			return parsed.String()
+		}
+	}
+
+	filtered := url.Values{}
+	for k, vals := range q {
+		if ephemeralMediaQueryParams[strings.ToLower(k)] {
+			continue
+		}
+		filtered[k] = vals
+	}
+	parsed.RawQuery = filtered.Encode()
+	return parsed.String()
+}
+
+func isHEVCVideoURL(rawURL string) bool {
+	return rawURL != "" && hevcTokenRE.MatchString(rawURL)
+}
+
+func mediaURLExpires(rawURL string) int64 {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return 0
+	}
+	for k, vals := range parsed.Query() {
+		if strings.EqualFold(k, "expires") && len(vals) > 0 {
+			if exp, err := strconv.ParseInt(strings.TrimSpace(vals[0]), 10, 64); err == nil && exp > 0 {
+				return exp
+			}
+		}
+	}
+	return 0
+}
+
+func shouldPreferMediaAsset(candidate, current object) bool {
+	candURL := txt(candidate["url"])
+	curURL := txt(current["url"])
+	if txt(candidate["assetType"]) == "video" {
+		candHEVC := isHEVCVideoURL(candURL)
+		curHEVC := isHEVCVideoURL(curURL)
+		if !candHEVC && curHEVC {
+			return true
+		}
+		if candHEVC && !curHEVC {
+			return false
+		}
+	}
+	candExp := mediaURLExpires(candURL)
+	curExp := mediaURLExpires(curURL)
+	if candExp != curExp {
+		return candExp > curExp
+	}
+	return true
+}
+
+func mergeMediaAssetFields(winner, loser object) {
+	if txt(winner["title"]) == "" && txt(loser["title"]) != "" {
+		winner["title"] = loser["title"]
+	}
+	lMeta := obj(loser["metadata"])
+	if len(lMeta) == 0 {
+		return
+	}
+	wMeta := obj(winner["metadata"])
+	if wMeta == nil {
+		winner["metadata"] = maps.Clone(lMeta)
+		return
+	}
+	for _, field := range []string{"thumbnailUrl", "videoPageUrl", "durationSeconds", "sizeBytes"} {
+		val, ok := lMeta[field]
+		if !ok || val == nil {
+			continue
+		}
+		if s, isStr := val.(string); isStr && strings.TrimSpace(s) == "" {
+			continue
+		}
+		existing, hasExisting := wMeta[field]
+		if !hasExisting || existing == nil {
+			wMeta[field] = val
+			continue
+		}
+		if s, isStr := existing.(string); isStr && strings.TrimSpace(s) == "" {
+			wMeta[field] = val
+		}
+	}
+}
+
+func dedupeHydratedMediaAssets(items []object) []object {
+	if len(items) <= 1 {
+		return items
+	}
+	out := make([]object, 0, len(items))
+	seen := make(map[string]int, len(items))
+	for _, item := range items {
+		assetType := txt(item["assetType"])
+		rawURL := txt(item["url"])
+		m := obj(item["metadata"])
+		if (assetType != "video" && assetType != "audio") || rawURL == "" || (m != nil && m["kind"] != nil) {
+			out = append(out, item)
+			continue
+		}
+		k := assetType + ":" + canonicalMediaURLKey(rawURL)
+		if idx, exists := seen[k]; exists {
+			prev := out[idx]
+			if shouldPreferMediaAsset(item, prev) {
+				mergeMediaAssetFields(item, prev)
+				out[idx] = item
+			} else {
+				mergeMediaAssetFields(prev, item)
+			}
+			continue
+		}
+		seen[k] = len(out)
+		out = append(out, item)
+	}
+	return out
+}
 
 func (s *Server) assets(r *request, keys any, exact bool) ([]object, error) {
 	return s.assetsQuery(r, keys, exact, false)
@@ -129,7 +321,7 @@ func (s *Server) hydrate(r *request, rows []object, raw bool) error {
 		grouped[k] = append(grouped[k], a)
 	}
 	for i, row := range rows {
-		items := grouped[keys[i]]
+		items := dedupeHydratedMediaAssets(grouped[keys[i]])
 		if items == nil {
 			items = []object{}
 		}

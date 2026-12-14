@@ -170,13 +170,13 @@ const nestedSource = computed<SearchHighlightSource | undefined>(() =>
 
 <style scoped>
 .quote-block {
-  border-left: 3px solid var(--color-line);
-  padding: 4px 10px;
-  margin: 4px 0;
-  background: color-mix(in srgb, var(--color-bg) 50%, transparent);
-  border-radius: 0 4px 4px 0;
+  border-left: 3px solid color-mix(in srgb, var(--color-accent) 45%, var(--color-line));
+  padding: 5px 10px;
+  margin: 2px 0 6px;
+  background: color-mix(in srgb, var(--color-ink) 4.5%, transparent);
+  border-radius: 0 6px 6px 0;
   font-size: 12.5px;
-  line-height: 1.7;
+  line-height: 1.65;
   overflow-wrap: anywhere;
 }
 

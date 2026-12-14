@@ -7,6 +7,9 @@ import {
   isAmrAsset,
   safeAssetLink,
   retryImageUrl,
+  canonicalMediaUrl,
+  isHevcVideoUrl,
+  mediaUrlExpires,
 } from '../utils/assets';
 import { useLightbox } from '../composables/useLightbox';
 import {
@@ -304,8 +307,46 @@ function isSpecial(item: ProcessedItem): boolean {
 
 const { openLightbox }: ReturnType<typeof useLightbox> = useLightbox();
 
+function preferMediaItem(cand: ProcessedItem, prev: ProcessedItem): boolean {
+  if (cand.asset.assetType === 'video') {
+    const candHevc: boolean = isHevcVideoUrl(cand.asset.url);
+    const prevHevc: boolean = isHevcVideoUrl(prev.asset.url);
+    if (!candHevc && prevHevc) return true;
+    if (candHevc && !prevHevc) return false;
+  }
+  const candExp: number = mediaUrlExpires(cand.asset.url);
+  const prevExp: number = mediaUrlExpires(prev.asset.url);
+  if (candExp !== prevExp) return candExp > prevExp;
+  return true;
+}
+
+function mergeMediaItem(winner: ProcessedItem, loser: ProcessedItem): ProcessedItem {
+  const title: string | null = winner.asset.title || loser.asset.title;
+  const wMeta = winner.asset.metadata;
+  const lMeta = loser.asset.metadata;
+  if (!lMeta && title === winner.asset.title) return winner;
+  const mergedMeta = wMeta || lMeta
+    ? {
+        ...(lMeta ?? {}),
+        ...(wMeta ?? {}),
+        thumbnailUrl: wMeta?.thumbnailUrl || lMeta?.thumbnailUrl,
+        videoPageUrl: wMeta?.videoPageUrl || lMeta?.videoPageUrl,
+        durationSeconds: wMeta?.durationSeconds ?? lMeta?.durationSeconds,
+        sizeBytes: wMeta?.sizeBytes ?? lMeta?.sizeBytes,
+      }
+    : undefined;
+  return {
+    ...winner,
+    asset: {
+      ...winner.asset,
+      title,
+      ...(mergedMeta ? { metadata: mergedMeta } : {}),
+    },
+  };
+}
+
 const processed = computed<ProcessedItem[]>((): ProcessedItem[] => {
-  const seen = new Set<string>();
+  const seenIndex = new Map<string, number>();
   const result: ProcessedItem[] = [];
 
   for (const asset of presentation.value.assets) {
@@ -349,11 +390,16 @@ const processed = computed<ProcessedItem[]>((): ProcessedItem[] => {
       displayUrl = fidDirectUrl(props.message.accountId, asset.assetKey);
     }
     const rawKey: string = asset.assetType === 'fid' ? asset.assetKey : displayUrl || asset.assetKey;
+    const isMediaDedupe: boolean =
+      !asset.metadata?.kind &&
+      (asset.assetType === 'video' || asset.assetType === 'audio') &&
+      Boolean(asset.url);
+    const canonicalKey: string = isMediaDedupe ? canonicalMediaUrl(asset.url) || rawKey : rawKey;
     const dedupeKey: string = asset.metadata?.kind
       ? `${asset.metadata.kind}:${asset.metadata.targetUrl || asset.metadata.images?.[0] || rawKey}`
-      : `${asset.assetType}:${rawKey}:${asset.title ?? ''}`;
-    if (seen.has(dedupeKey)) continue;
-    seen.add(dedupeKey);
+      : isMediaDedupe
+        ? `${asset.assetType}:${canonicalKey}`
+        : `${asset.assetType}:${rawKey}:${asset.title ?? ''}`;
 
     const isImage: boolean =
       asset.assetType === 'image' ||
@@ -367,7 +413,7 @@ const processed = computed<ProcessedItem[]>((): ProcessedItem[] => {
       (asset.assetType === 'audio' || (asset.assetType === 'fid' && fidIsAudio(asset))) &&
       isAmrAsset(asset, asset.url ?? displayUrl);
 
-    const item: { asset: Asset; displayUrl: string; playbackUrl: string; isImage: boolean; key: string } = {
+    const item: ProcessedItem = {
       asset,
       displayUrl,
       playbackUrl: displayUrl,
@@ -375,6 +421,18 @@ const processed = computed<ProcessedItem[]>((): ProcessedItem[] => {
       key: dedupeKey,
     };
     if (isAmr) item.playbackUrl = amrPlaybackUrl(item);
+
+    const prevIdx: number | undefined = seenIndex.get(dedupeKey);
+    if (prevIdx !== undefined) {
+      if (isMediaDedupe) {
+        result[prevIdx] = preferMediaItem(item, result[prevIdx])
+          ? mergeMediaItem(item, result[prevIdx])
+          : mergeMediaItem(result[prevIdx], item);
+      }
+      continue;
+    }
+
+    seenIndex.set(dedupeKey, result.length);
     result.push(item);
   }
   return result;

@@ -22,9 +22,33 @@ var (
 	recallLangRE       = regexp.MustCompile(`(?i)(?:撤回[\s\S]{0,20}消息|\brecall(?:ed)?\b)`)
 	lifecycleLangRE    = regexp.MustCompile(`(?:加入|退出|离开|移出|禁言|管理员|群主).*(?:群|成员|消息)`)
 	videoExtRE         = regexp.MustCompile(`(?i)\.(?:mp4|webm|mov|m4v|flv)(?:$|[?#])`)
-	audioExtRE         = regexp.MustCompile(`(?i)\.(?:mp3|aac|wav|m4a|ogg|oga|opus|amr)(?:$|[?#])`)
-	imageAssetTypeSet  = map[string]bool{"fid": true, "image": true, "image_pid": true}
-	identityFieldSet   = map[string]bool{"from_user": true, "to_user": true, "user": true, "author": true, "sender": true}
+	audioExtRE                = regexp.MustCompile(`(?i)\.(?:mp3|aac|wav|m4a|ogg|oga|opus|amr)(?:$|[?#])`)
+	canonicalVideoPathExtRE   = regexp.MustCompile(`(?i)\.(?:mp4|mov|m4v|flv|webm|m3u8)$`)
+	imageAssetTypeSet         = map[string]bool{"fid": true, "image": true, "image_pid": true}
+	identityFieldSet          = map[string]bool{"from_user": true, "to_user": true, "user": true, "author": true, "sender": true}
+	variantFieldSet           = map[string]bool{"playback_list": true, "transcode_info": true}
+	ephemeralMediaQueryParams = map[string]bool{
+		"expires":              true,
+		"ssig":                 true,
+		"kid":                  true,
+		"sign":                 true,
+		"sig":                  true,
+		"signature":            true,
+		"auth_key":             true,
+		"token":                true,
+		"ts":                   true,
+		"timestamp":            true,
+		"t":                    true,
+		"e":                    true,
+		"h":                    true,
+		"x-oss-expires":        true,
+		"x-oss-signature":      true,
+		"x-amz-expires":        true,
+		"x-amz-signature":      true,
+		"x-amz-date":           true,
+		"x-amz-credential":     true,
+		"x-amz-security-token": true,
+	}
 	mediaPlaceholders  = map[string]bool{"图片": true, "文件": true, "视频": true, "链接": true, "微博": true, "表情": true, "动画表情": true}
 	systemNoticeCodes  = map[int]bool{322: true, 323: true, 324: true, 333: true, 335: true, 337: true, 338: true, 339: true, 344: true, 499: true}
 	redEnvelopeObjType = map[string]bool{"redpacket": true, "red_packet": true, "red_envelope": true, "hongbao": true}
@@ -436,6 +460,65 @@ func parseFiniteFloat(v any) (float64, bool) {
 	return 0, false
 }
 
+func isWeiboMediaHost(host string) bool {
+	for _, domain := range []string{"weibocdn.com", "weibocdn.cn", "sinaimg.cn", "weibo.com", "miaopai.com"} {
+		if host == domain || strings.HasSuffix(host, "."+domain) {
+			return true
+		}
+	}
+	return false
+}
+
+func canonicalMediaAssetKey(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return trimmed
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return trimmed
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "" {
+		return trimmed
+	}
+	if port := parsed.Port(); port != "" {
+		parsed.Host = host + ":" + port
+	} else {
+		parsed.Host = host
+	}
+	parsed.Scheme = "https"
+	parsed.Fragment = ""
+
+	q := parsed.Query()
+	if isWeiboMediaHost(host) {
+		if mediaID := strings.TrimSpace(q.Get("media_id")); mediaID != "" {
+			return "weibo_media:" + mediaID
+		}
+		if livephoto := strings.TrimSpace(q.Get("livephoto")); livephoto != "" {
+			return "weibo_livephoto:" + canonicalMediaAssetKey(livephoto)
+		}
+		if canonicalVideoPathExtRE.MatchString(parsed.Path) {
+			parsed.RawQuery = ""
+			return parsed.String()
+		}
+	}
+
+	filtered := url.Values{}
+	for k, vals := range q {
+		if ephemeralMediaQueryParams[strings.ToLower(k)] {
+			continue
+		}
+		filtered[k] = vals
+	}
+	parsed.RawQuery = filtered.Encode()
+	return parsed.String()
+}
+
 // ExtractAssets extracts structured attachments, URLs, media, cards, and placeholders from raw message JSON.
 func ExtractAssets(groupID, messageID string, raw map[string]any, includePlaceholders bool) []StoredAsset {
 	assets := make(map[string]StoredAsset)
@@ -575,7 +658,7 @@ func ExtractAssets(groupID, messageID string, raw map[string]any, includePlaceho
 			add(StoredAsset{AssetType: "fid", AssetKey: audioFID, Title: AudioFIDMarker, RawJSON: ab})
 		}
 		if audioURL != "" && audioFID == "" && !(cat == "audio" && len(topFIDs) > 0) {
-			add(StoredAsset{AssetType: "audio", AssetKey: audioURL, URL: audioURL, Title: recordTitle(m), RawJSON: marshalM()})
+			add(StoredAsset{AssetType: "audio", AssetKey: canonicalMediaAssetKey(audioURL), URL: audioURL, Title: recordTitle(m), RawJSON: marshalM()})
 		}
 
 		videoURL := firstNavigableURL(m, "video_url", "videoUrl", "video_play_url", "videoPlayUrl", "mp4_720p_mp4", "mp4_hd_url", "stream_url_hd", "stream_url", "mp4_sd_url")
@@ -583,7 +666,7 @@ func ExtractAssets(groupID, messageID string, raw map[string]any, includePlaceho
 			videoURL = genericPlay
 		}
 		if videoURL != "" {
-			add(StoredAsset{AssetType: "video", AssetKey: videoURL, URL: videoURL, Title: recordTitle(m), RawJSON: marshalM()})
+			add(StoredAsset{AssetType: "video", AssetKey: canonicalMediaAssetKey(videoURL), URL: videoURL, Title: recordTitle(m), RawJSON: marshalM()})
 		}
 
 		if fileURL := firstNavigableURL(m, "file_url", "fileUrl", "download_url", "downloadUrl"); fileURL != "" {
@@ -621,9 +704,10 @@ func ExtractAssets(groupID, messageID string, raw map[string]any, includePlaceho
 		}
 
 		for k2, nested := range m {
-			if !identityFieldSet[k2] {
-				visit(nested, false, depth+1, k2, hint)
+			if identityFieldSet[k2] || (videoURL != "" && variantFieldSet[k2]) {
+				continue
 			}
+			visit(nested, false, depth+1, k2, hint)
 		}
 	}
 

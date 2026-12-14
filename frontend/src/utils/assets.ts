@@ -91,3 +91,104 @@ export function proxiedAvatarUrl(accountId: string, url: string | undefined | nu
   }
   return url;
 }
+
+const WEIBO_MEDIA_DOMAINS: readonly string[] = [
+  'weibocdn.com',
+  'weibocdn.cn',
+  'sinaimg.cn',
+  'weibo.com',
+  'miaopai.com',
+];
+
+const CANONICAL_VIDEO_PATH_EXT_RE: RegExp = /\.(?:mp4|mov|m4v|flv|webm|m3u8)$/i;
+
+const HEVC_TOKEN_RE: RegExp = /(?:^|[^a-z0-9])(?:hevc|h\.?265|hev1|hvc1)(?:[^a-z0-9]|$)/i;
+
+const EPHEMERAL_MEDIA_QUERY_PARAMS = new Set<string>([
+  'expires',
+  'ssig',
+  'kid',
+  'sign',
+  'sig',
+  'signature',
+  'auth_key',
+  'token',
+  'ts',
+  'timestamp',
+  't',
+  'e',
+  'h',
+  'x-oss-expires',
+  'x-oss-signature',
+  'x-amz-expires',
+  'x-amz-signature',
+  'x-amz-date',
+  'x-amz-credential',
+  'x-amz-security-token',
+]);
+
+function isWeiboMediaHost(hostname: string): boolean {
+  return WEIBO_MEDIA_DOMAINS.some((domain) => hostname === domain || hostname.endsWith(`.${domain}`));
+}
+
+export function canonicalMediaUrl(value: string | null | undefined): string {
+  const trimmed: string = value?.trim() ?? '';
+  if (!trimmed) return '';
+  try {
+    const parsed: URL = new URL(trimmed);
+    const scheme: string = parsed.protocol.toLowerCase();
+    if (scheme !== 'http:' && scheme !== 'https:') return trimmed;
+    const hostname: string = parsed.hostname.toLowerCase();
+    if (!hostname) return trimmed;
+    parsed.protocol = 'https:';
+    parsed.hostname = hostname;
+    parsed.hash = '';
+
+    if (isWeiboMediaHost(hostname)) {
+      const mediaId: string = parsed.searchParams.get('media_id')?.trim() ?? '';
+      if (mediaId) return `weibo_media:${mediaId}`;
+      const livephoto: string = parsed.searchParams.get('livephoto')?.trim() ?? '';
+      if (livephoto) return `weibo_livephoto:${canonicalMediaUrl(livephoto)}`;
+      if (CANONICAL_VIDEO_PATH_EXT_RE.test(parsed.pathname)) {
+        parsed.search = '';
+        return parsed.href;
+      }
+    }
+
+    const kept: Array<[string, string]> = [];
+    for (const [k, v] of parsed.searchParams.entries()) {
+      if (!EPHEMERAL_MEDIA_QUERY_PARAMS.has(k.toLowerCase())) {
+        kept.push([k, v]);
+      }
+    }
+    kept.sort((a, b) => (a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0])));
+    parsed.search = '';
+    for (const [k, v] of kept) {
+      parsed.searchParams.append(k, v);
+    }
+    return parsed.href;
+  } catch {
+    return trimmed;
+  }
+}
+
+export function isHevcVideoUrl(value: string | null | undefined): boolean {
+  return Boolean(value && HEVC_TOKEN_RE.test(value));
+}
+
+export function mediaUrlExpires(value: string | null | undefined): number {
+  const trimmed: string = value?.trim() ?? '';
+  if (!trimmed) return 0;
+  try {
+    const parsed: URL = new URL(trimmed);
+    for (const [k, v] of parsed.searchParams.entries()) {
+      if (k.toLowerCase() === 'expires') {
+        const exp: number = Number.parseInt(v.trim(), 10);
+        if (Number.isFinite(exp) && exp > 0) return exp;
+      }
+    }
+  } catch {
+    /* ignore malformed URLs */
+  }
+  return 0;
+}

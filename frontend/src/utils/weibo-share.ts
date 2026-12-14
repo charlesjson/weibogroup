@@ -1,4 +1,5 @@
 import type { Asset, Message, WeiboAuthor, WeiboPost } from '../types';
+import { canonicalMediaUrl } from './assets';
 
 export interface WeiboRepostLine {
   sender: string | null;
@@ -60,7 +61,14 @@ function structuredShares(
 ): { share: WeiboShare; shares: WeiboShare[]; assets: Asset[]; hideContent: boolean } {
   const consumed = new Set<Asset>(statuses);
   const usedUrls = new Set<string>();
+  const usedCanonicalMedia = new Set<string>();
   const usedPostUrls = new Set<string>();
+  const trackMediaUrl = (value: string | null | undefined): void => {
+    if (!value) return;
+    usedUrls.add(value);
+    const canon: string = canonicalMediaUrl(value);
+    if (canon) usedCanonicalMedia.add(canon);
+  };
   const shares: WeiboShare[] = statuses.map((status) => {
     const metadata: typeof status.metadata = status.metadata;
     const statusUrl: string = metadata?.targetUrl || status.url!;
@@ -78,11 +86,10 @@ function structuredShares(
       }
     }
     const images: Asset[] = postMedia(metadata ?? {}, status);
-    images.forEach((image) => {
-      if (image.url) usedUrls.add(image.url);
-    });
-    if (metadata?.thumbnailUrl) usedUrls.add(metadata.thumbnailUrl);
-    if (metadata?.videoPageUrl) usedUrls.add(metadata.videoPageUrl);
+    images.forEach((image) => trackMediaUrl(image.url));
+    trackMediaUrl(metadata?.thumbnailUrl);
+    trackMediaUrl(metadata?.videoUrl);
+    trackMediaUrl(metadata?.videoPageUrl);
     const quotes: WeiboShare['quotes'] = [];
     const forwards: Asset[] = assets.filter(
       (asset) => asset !== status && asset.assetType === 'forward' && asset.metadata?.kind === 'post',
@@ -100,11 +107,10 @@ function structuredShares(
         : undefined);
     for (let depth: number = 0; quote && depth < 4; depth++, quote = quote.quotedPost) {
       const media: Asset[] = postMedia(quote, status);
-      media.forEach((image) => {
-        if (image.url) usedUrls.add(image.url);
-      });
-      if (quote.thumbnailUrl) usedUrls.add(quote.thumbnailUrl);
-      if (quote.videoPageUrl) usedUrls.add(quote.videoPageUrl);
+      media.forEach((image) => trackMediaUrl(image.url));
+      trackMediaUrl(quote.thumbnailUrl);
+      trackMediaUrl(quote.videoUrl);
+      trackMediaUrl(quote.videoPageUrl);
       if (quote.url) usedPostUrls.add(quote.url);
       quotes.push({
         text: quote.text,
@@ -129,6 +135,10 @@ function structuredShares(
   });
   for (const asset of assets) {
     if (asset.url && (usedUrls.has(asset.url) || usedPostUrls.has(asset.url))) consumed.add(asset);
+    if (asset.url && ['video', 'audio', 'image'].includes(asset.assetType)) {
+      const canon: string = canonicalMediaUrl(asset.url);
+      if (canon && usedCanonicalMedia.has(canon)) consumed.add(asset);
+    }
     if (
       asset.metadata?.kind === 'post' &&
       asset.metadata.targetUrl &&

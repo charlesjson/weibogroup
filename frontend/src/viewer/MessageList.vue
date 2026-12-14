@@ -775,7 +775,7 @@ defineExpose({ stickToBottom, revealUnread, focusMessageElement });
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 0 20px;
+  padding: 0 clamp(12px, 2vw, 28px);
 }
 
 .message-scroll-area {
@@ -816,7 +816,7 @@ defineExpose({ stickToBottom, revealUnread, focusMessageElement });
   color: var(--color-accent);
   background: var(--color-accent-soft);
   border-bottom: 1px solid var(--color-line);
-  margin: 0 -20px;
+  margin: 0 calc(-1 * clamp(12px, 2vw, 28px));
 }
 
 .empty-state {
@@ -844,6 +844,18 @@ defineExpose({ stickToBottom, revealUnread, focusMessageElement });
   width: 36px;
   height: 36px;
   border-radius: 50%;
+}
+
+@media (max-width: 640px) {
+  .message-skeleton-row {
+    grid-template-columns: 30px minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .skeleton-avatar {
+    width: 30px;
+    height: 30px;
+  }
 }
 
 .skeleton-body {

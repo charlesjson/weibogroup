@@ -101,6 +101,14 @@ const quoteNested = computed<Quote | null>(() => parsedQuote.value?.nested ?? nu
 const quoteSender = computed<string | null>(
   () => parsedQuote.value?.sender || parsedQuote.value?.senderUid || null,
 );
+const hasBubbleContent = computed<boolean>(() =>
+  Boolean(
+    props.message.localPreview ||
+      (parsedQuote.value && quoteNested.value) ||
+      contentSegments.value.length > 0 ||
+      (!parsedQuote.value && !props.message.localPreview && !hideContentUrl.value),
+  ),
+);
 
 const searchMatchBadge = computed<{
   kind: 'semantic' | 'hybrid';
@@ -303,7 +311,7 @@ onBeforeUnmount(clearLongPress);
         </button>
       </div>
 
-      <div class="message-content">
+      <div v-if="hasBubbleContent" class="message-content">
         <template v-if="message.localPreview">
           <img
             v-if="message.localPreview.kind === 'image'"
@@ -436,6 +444,7 @@ onBeforeUnmount(clearLongPress);
 }
 
 .message {
+  --bubble-max-w: min(68ch, 82%);
   position: relative;
   display: grid;
   grid-template-columns: 36px minmax(0, 1fr);
@@ -467,13 +476,21 @@ onBeforeUnmount(clearLongPress);
 .message.is-self > .message-body-col {
   grid-column: 1;
   grid-row: 1;
-  display: flex;
-  flex-direction: column;
   align-items: flex-end;
 }
 
-.message.is-self > .message-body-col > * {
-  max-width: min(74ch, 85%);
+.message-body-col > .message-head {
+  max-width: 100%;
+}
+
+.message-body-col > .delivery-status,
+.message-body-col > .message-status,
+.message-body-col > :deep(.assets) {
+  max-width: var(--bubble-max-w);
+}
+
+.message.is-self > .message-body-col > :deep(.assets) {
+  justify-content: flex-end;
 }
 
 .message.is-self .message-head {
@@ -483,11 +500,16 @@ onBeforeUnmount(clearLongPress);
 
 .message.is-self .message-content {
   background: var(--bubble-out-bg);
-  border: 1px solid var(--bubble-out-border);
-  border-radius: 12px 4px 12px 12px;
-  padding: 7px 12px;
-  max-width: min(74ch, 85%);
-  text-align: left;
+  border-color: var(--bubble-out-border);
+  border-radius: 14px 4px 14px 14px;
+}
+
+.message:hover .message-content {
+  border-color: color-mix(in srgb, var(--color-ink) 14%, var(--bubble-in-border));
+}
+
+.message.is-self:hover .message-content {
+  border-color: color-mix(in srgb, var(--color-accent) 34%, var(--bubble-out-border));
 }
 
 .message.is-self .message-fab {
@@ -501,8 +523,17 @@ onBeforeUnmount(clearLongPress);
 }
 
 .message.grouped {
-  padding-top: 3px;
-  padding-bottom: 4px;
+  padding-top: 2px;
+  padding-bottom: 3px;
+}
+
+.message.grouped .message-content {
+  margin-top: 0;
+  border-radius: 8px 14px 14px 14px;
+}
+
+.message.grouped.is-self .message-content {
+  border-radius: 14px 8px 14px 14px;
 }
 
 .message-highlight {
@@ -639,6 +670,9 @@ onBeforeUnmount(clearLongPress);
 
 .message-body-col {
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
 }
 
 .message-head {
@@ -702,12 +736,23 @@ onBeforeUnmount(clearLongPress);
 }
 
 .message-content {
-  margin-top: 2px;
-  max-width: 74ch;
+  margin-top: 4px;
+  width: fit-content;
+  max-width: var(--bubble-max-w);
+  padding: 8px 13px;
+  background: var(--bubble-in-bg);
+  border: 1px solid var(--bubble-in-border);
+  border-radius: 4px 14px 14px 14px;
+  box-shadow: var(--bubble-shadow);
+  color: var(--color-ink);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: 13.5px;
-  line-height: 1.7;
+  line-height: 1.68;
+  text-align: left;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease;
 }
 
 .message-content a {
@@ -738,5 +783,61 @@ img.search-term-highlight {
   color: var(--color-danger);
   font-size: 11px;
   font-weight: 500;
+}
+
+@media (min-width: 1440px) {
+  .message {
+    --bubble-max-w: min(74ch, 78%);
+  }
+}
+
+@media (max-width: 960px) {
+  .message {
+    --bubble-max-w: min(64ch, 88%);
+    gap: 10px;
+    padding: 8px;
+    margin: 0 -8px;
+  }
+
+  .message-content {
+    padding: 7px 12px;
+  }
+}
+
+@media (max-width: 640px) {
+  .message {
+    --bubble-max-w: 94%;
+    grid-template-columns: 30px minmax(0, 1fr);
+    gap: 8px;
+    padding: 7px 6px;
+    margin: 0 -6px;
+  }
+
+  .message.is-self {
+    grid-template-columns: minmax(0, 1fr) 30px;
+  }
+
+  .avatar {
+    width: 30px;
+    height: 30px;
+  }
+
+  .message-content {
+    padding: 7px 11px;
+    border-radius: 4px 12px 12px 12px;
+    line-height: 1.62;
+  }
+
+  .message.is-self .message-content {
+    border-radius: 12px 4px 12px 12px;
+  }
+
+  .message.grouped .message-content {
+    border-radius: 7px 12px 12px 12px;
+  }
+
+  .message.grouped.is-self .message-content {
+    border-radius: 12px 7px 12px 12px;
+  }
 }
 </style>

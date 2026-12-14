@@ -2,6 +2,7 @@ import { expect, test, type Page } from 'playwright/test';
 import type { Asset } from '../src/types';
 import { presentWeiboShare, splitWeiboReposts } from '../src/utils/weibo-share';
 import { presentMessageAssets } from '../src/utils/asset-presentation';
+import { canonicalMediaUrl, isHevcVideoUrl, mediaUrlExpires } from '../src/utils/assets';
 import { assertMountedWithoutErrors, installMockApi, messages } from './support/mock-api';
 
 const sourceUrl = 'http://weibo.com/1111681197/Rl6fij8pQ' satisfies string;
@@ -465,4 +466,51 @@ test('shows a placeholder when a shared image expires', async ({ page }) => {
   await expect(page.locator('.weibo-share-card .asset-missing')).toContainText('图片已过期或不可用');
   await expect(page.locator('.weibo-share-card .asset-image')).toHaveCount(0);
   await expect(page.getByRole('link', { name: '查看原微博' })).toHaveAttribute('href', sourceUrl);
+});
+
+test('consumes stale re-signed and HEVC video assets belonging to a weibo share card', () => {
+  const statusUrl = 'https://weibo.com/detail/5400000000000999' satisfies string;
+  const freshVideoUrl =
+    'https://f.video.weibocdn.com/o0/clip.mp4?label=mp4_hd&media_id=498123456&Expires=2000&ssig=fresh&KID=unistore,video' satisfies string;
+  const staleVideoUrl =
+    'https://f.video.weibocdn.com/o0/clip.mp4?label=mp4_hd&media_id=498123456&Expires=1000&ssig=old1&KID=unistore,video' satisfies string;
+  const hevcVariantUrl =
+    'https://f.video.weibocdn.com/o0/clip_hevc.mp4?label=mp4_720p_hevc&media_id=498123456&Expires=1500&ssig=hevc1' satisfies string;
+  const unrelatedVideoUrl =
+    'https://g.us.sinaimg.cn/o0/other.mp4?Expires=1800&ssig=other1' satisfies string;
+
+  const post: Asset = {
+    ...asset('weibo_status', statusUrl, '分享一条带视频的微博'),
+    metadata: {
+      kind: 'post',
+      targetUrl: statusUrl,
+      text: '分享一条带视频的微博',
+      videoUrl: freshVideoUrl,
+    },
+  };
+  const result: ReturnType<typeof presentMessageAssets> = presentMessageAssets({
+    content: statusUrl,
+    assets: [
+      post,
+      asset('video', staleVideoUrl, null),
+      asset('video', hevcVariantUrl, null),
+      asset('video', unrelatedVideoUrl, null),
+    ],
+  });
+  expect(result.share?.images.map((item) => item.url)).toEqual([freshVideoUrl]);
+  expect(result.assets.map((item) => item.url)).toEqual([unrelatedVideoUrl]);
+});
+
+test('canonicalizes re-signed weibo media URLs while distinguishing different videos', () => {
+  const a1 = 'http://g.us.sinaimg.cn/o0/gifvid.mp4?label=mp4_hd&Expires=1000&ssig=abc&KID=unistore,video';
+  const a2 = 'https://g.us.sinaimg.cn/o0/gifvid.mp4?label=mp4_720p&Expires=2000&ssig=xyz&KID=unistore,video';
+  const b1 = 'https://g.us.sinaimg.cn/o0/265999.mp4?Expires=2000&ssig=xyz';
+
+  expect(canonicalMediaUrl(a1)).toBe('https://g.us.sinaimg.cn/o0/gifvid.mp4');
+  expect(canonicalMediaUrl(a1)).toBe(canonicalMediaUrl(a2));
+  expect(canonicalMediaUrl(b1)).toBe('https://g.us.sinaimg.cn/o0/265999.mp4');
+  expect(canonicalMediaUrl(a1)).not.toBe(canonicalMediaUrl(b1));
+  expect(isHevcVideoUrl(b1)).toBe(false);
+  expect(isHevcVideoUrl('https://f.video.weibocdn.com/o0/v.mp4?label=mp4_720p_hevc')).toBe(true);
+  expect(mediaUrlExpires(a2)).toBe(2000);
 });
