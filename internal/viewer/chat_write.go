@@ -1031,7 +1031,7 @@ func (p *chatProvider) performAttitude(ctx context.Context, a, g, mid, attitude 
 		return nil, err
 	}
 	if !isTruthyResult(result["result"]) {
-		return nil, errors.New("attitude request rejected")
+		return nil, &providerError{httpStatus: 200, upstreamError: "Weibo rejected the attitude request", rejected: true}
 	}
 	return event, nil
 }

@@ -474,7 +474,7 @@ func (s *Server) specialFollowUnreadSummary(r *request) (any, error) {
 	ctx := r.Context()
 	followMap := s.loadEnabledSpecialFollows(ctx, r.owner)
 	if len(followMap) == 0 {
-		return object{"followUids": []string{}, "byGroup": object{}}, nil
+		return object{"followUids": []string{}, "byGroup": object{}, "items": []object{}}, nil
 	}
 	followUIDs := sortedFollowUIDs(followMap)
 	filterCfg := s.loadMessageFilterConfig(ctx, r.owner)
@@ -502,13 +502,28 @@ func (s *Server) specialFollowUnreadSummary(r *request) (any, error) {
 	var scanned []summaryRow
 	if err := q.Select("m.account_id, m.group_id, COUNT(*) AS unread_count").
 		Group("m.account_id, m.group_id").
+		Clauses(clause.OrderBy{Columns: []clause.OrderByColumn{
+			{Column: clause.Column{Table: "m", Name: "account_id"}},
+			{Column: clause.Column{Table: "m", Name: "group_id"}},
+		}}).
 		Scan(&scanned).Error; err != nil {
 		return nil, err
 	}
 
 	byGroup := object{}
+	items := make([]object, 0, len(scanned))
 	for _, row := range scanned {
 		if row.UnreadCount <= 0 {
+			continue
+		}
+		items = append(items, object{
+			"accountId": row.AccountID,
+			"groupId":   row.GroupID,
+			"count":     row.UnreadCount,
+		})
+		if prev, exists := byGroup[row.GroupID].(object); exists {
+			prevCount, _ := prev["count"].(int64)
+			prev["count"] = prevCount + row.UnreadCount
 			continue
 		}
 		byGroup[row.GroupID] = object{
@@ -520,5 +535,6 @@ func (s *Server) specialFollowUnreadSummary(r *request) (any, error) {
 	return object{
 		"followUids": followUIDs,
 		"byGroup":    byGroup,
+		"items":      items,
 	}, nil
 }

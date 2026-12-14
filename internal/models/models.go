@@ -256,7 +256,7 @@ type MonitorRule struct {
 	SourceGroups      string `gorm:"column:source_groups;default:[]"`
 	SourceSenderUIDs  string `gorm:"column:source_sender_uids;default:[]"`
 	SourceSenderNames string `gorm:"column:source_sender_names;default:[]"`
-	IngestSources     string `gorm:"column:ingest_sources;default:[\"realtime\",\"history\"]"`
+	IngestSources     string `gorm:"column:ingest_sources;default:[\"realtime\",\"latest-poll\"]"`
 	Enabled           int    `gorm:"column:enabled;default:1"`
 	CreatedBy         string `gorm:"column:created_by"`
 	CreatedAt         int64  `gorm:"column:created_at"`

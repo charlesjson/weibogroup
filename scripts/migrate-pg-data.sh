@@ -194,7 +194,7 @@ else
     echo "Error: --sample-messages requires a positive integer" >&2
     exit 2
   fi
-  EXCLUDES=$'messages\nmessage_assets\nmessage_embeddings\nmessage_recalls\nalert_events\nrule_hits\npush_jobs\nproxy_cache\nhistory_jobs\ncrawl_commands\ncrawl_sessions\nwebim_inbox\nquote_repair_jobs\nrecall_event_repairs'
+  EXCLUDES=$'messages\nmessage_assets\nmessage_embeddings\nmessage_recalls\nalert_events\nrule_hits\npush_jobs\nproxy_cache\nhistory_jobs\ncrawl_commands\ncrawl_sessions\nwebim_inbox\nquote_repair_jobs\nunlinked_quote_refs\nrecall_event_repairs'
   mapfile -t TABLES < <(compute_common_tables "$EXCLUDES")
   if [[ "${#TABLES[@]}" -eq 0 ]]; then
     echo "Error: no common public tables found between source and target" >&2

@@ -451,6 +451,13 @@ func deleteManagedUserResources(tx *gorm.DB, userID string) error {
 			return err
 		}
 	}
+	for _, m := range []any{&models.SpecialFollowRead{}, &models.SpecialFollow{}, &models.MessageFilterSetting{}} {
+		if tx.Migrator().HasTable(m) {
+			if err := tx.Where(map[string]any{"owner_user_id": userID}).Delete(m).Error; err != nil {
+				return err
+			}
+		}
+	}
 
 	if len(accountIDs) > 0 {
 		if err := tx.Where("account_id IN ?", accountIDs).Delete(&models.DirectMessage{}).Error; err != nil {

@@ -521,24 +521,33 @@ describe('persistBatch quote linking', () => {
   test('installs indexed lookup paths for quote resolution', async () => {
     const db: ChatDatabase = await makeDb();
     try {
-      const indexes: { rows: Array<Record<string, unknown>> } = await rawPool(db).query(
+      const msgIndexes: { rows: Array<Record<string, unknown>> } = await rawPool(db).query(
         `SELECT indexname
          FROM pg_indexes
          WHERE schemaname = current_schema()
            AND tablename = 'messages'`,
       );
-      const names: Set<string> = new Set(indexes.rows.map((row) => String(row.indexname)));
+      const msgNames: Set<string> = new Set(msgIndexes.rows.map((row) => String(row.indexname)));
 
-      assert.ok(names.has('idx_messages_quote_content_depth_0_search'));
-      assert.ok(names.has('idx_messages_quote_text_search'));
-      assert.ok(names.has('idx_messages_content_search'));
-      assert.ok(names.has('idx_messages_legacy_quote_tail_search'));
-      for (let depth: number = 1; depth <= 10; depth += 1) {
-        assert.ok(names.has(`idx_messages_quote_content_depth_${depth}_search`));
-      }
+      assert.ok(msgNames.has('idx_messages_quote_text_search'));
+      assert.ok(msgNames.has('idx_messages_content_search'));
+      assert.ok(msgNames.has('idx_messages_legacy_quote_tail_search'));
+      assert.equal(msgNames.has('idx_messages_unlinked_quote_content'), false);
       for (let depth: number = 0; depth <= 10; depth += 1) {
-        assert.ok(names.has(`idx_messages_quote_content_depth_${depth}_truncated_search`));
+        assert.equal(msgNames.has(`idx_messages_quote_content_depth_${depth}_search`), false);
+        assert.equal(msgNames.has(`idx_messages_quote_content_depth_${depth}_truncated_search`), false);
       }
+
+      const refIndexes: { rows: Array<Record<string, unknown>> } = await rawPool(db).query(
+        `SELECT indexname
+         FROM pg_indexes
+         WHERE schemaname = current_schema()
+           AND tablename = 'unlinked_quote_refs'`,
+      );
+      const refNames: Set<string> = new Set(refIndexes.rows.map((row) => String(row.indexname)));
+      assert.ok(refNames.has('unlinked_quote_refs_pk'));
+      assert.ok(refNames.has('idx_unlinked_quote_refs_exact'));
+      assert.ok(refNames.has('idx_unlinked_quote_refs_truncated'));
     } finally {
       await db.close();
     }
@@ -550,11 +559,24 @@ describe('persistBatch quote linking', () => {
       await seedAccount(db);
       await seedGroup(db);
       await rawPool(db).query(`
-        INSERT INTO messages (account_id, group_id, message_id, content, raw_json, inserted_at, updated_at)
-        SELECT 'acc1', 'g1', 'decoy-' || value, 'decoy-' || value, '{}'::jsonb, 1, 1
+        INSERT INTO messages (account_id, group_id, message_id, message_time, content, quote, raw_json, inserted_at, updated_at)
+        SELECT
+          'acc1',
+          'g1',
+          'decoy-' || value,
+          value,
+          'decoy-' || value,
+          CASE
+            WHEN value % 2 = 0 THEN jsonb_build_object('quotedContent', 'decoy-q-' || value, 'text', 'r-' || value)
+            ELSE jsonb_build_object('quotedContent', lpad(value::text, 6, '0') || '-decoy…', 'text', 'r-' || value)
+          END,
+          '{}'::jsonb,
+          1,
+          1
         FROM generate_series(1, 20000) AS series(value)
       `);
       await rawPool(db).query('ANALYZE messages');
+      await rawPool(db).query('ANALYZE unlinked_quote_refs');
 
       const sourcePlan: { rows: Array<Record<string, unknown>> } = await rawPool(db).query(`
         EXPLAIN (COSTS OFF)
@@ -570,24 +592,22 @@ describe('persistBatch quote linking', () => {
       const reversePlan: { rows: Array<Record<string, unknown>> } = await rawPool(db).query(`
         EXPLAIN (COSTS OFF)
         SELECT message_id
-        FROM messages
+        FROM unlinked_quote_refs
         WHERE account_id = 'acc1'
           AND group_id = 'g1'
-          AND quote IS NOT NULL
-          AND left(quote->>'quotedContent', 256) = 'target text'
-          AND quote->>'quotedContent' = 'target text'
+          AND NOT is_truncated
+          AND quoted_prefix = 'target text'
+        LIMIT 200
       `);
       const truncatedReversePlan: { rows: Array<Record<string, unknown>> } = await rawPool(db).query(`
         EXPLAIN (COSTS OFF)
         SELECT message_id
-        FROM messages
+        FROM unlinked_quote_refs
         WHERE account_id = 'acc1'
           AND group_id = 'g1'
-          AND is_deleted = 0
-          AND quote IS NOT NULL
-          AND left(quote->>'quotedContent', 256) LIKE 'ta%' ESCAPE '\\'
-          AND quote->>'quotedContent' LIKE 'ta%' ESCAPE '\\'
-          AND quote->>'quotedContent' LIKE '%…'
+          AND is_truncated
+          AND quoted_prefix IN ('t', 'ta', 'tar', 'targ', 'targe', 'target')
+        LIMIT 200
       `);
       const sourcePlanText: string = sourcePlan.rows.map((row) => String(row['QUERY PLAN'])).join('\n');
       const reversePlanText: string = reversePlan.rows.map((row) => String(row['QUERY PLAN'])).join('\n');
@@ -596,10 +616,10 @@ describe('persistBatch quote linking', () => {
         .join('\n');
       assert.match(sourcePlanText, /idx_messages_content_search/);
       assert.doesNotMatch(sourcePlanText, /Seq Scan on messages/);
-      assert.match(reversePlanText, /idx_messages_quote_content_depth_0_search/);
-      assert.doesNotMatch(reversePlanText, /Seq Scan on messages/);
-      assert.match(truncatedReversePlanText, /idx_messages_quote_content_depth_0_(?:truncated_)?search/);
-      assert.doesNotMatch(truncatedReversePlanText, /Seq Scan on messages/);
+      assert.match(reversePlanText, /idx_unlinked_quote_refs_exact/);
+      assert.doesNotMatch(reversePlanText, /Seq Scan on unlinked_quote_refs/);
+      assert.match(truncatedReversePlanText, /idx_unlinked_quote_refs_truncated/);
+      assert.doesNotMatch(truncatedReversePlanText, /Seq Scan on unlinked_quote_refs/);
     } finally {
       await db.close();
     }

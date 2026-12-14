@@ -2,6 +2,7 @@ import {
   pgTable,
   uuid,
   text,
+  smallint,
   integer,
   bigint,
   jsonb,
@@ -20,7 +21,7 @@ import {
   type AnyPgColumn,
   type AnyPgTable,
 } from 'drizzle-orm/pg-core';
-import { sql, type SQL } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { messageIdOrderExpr } from './message-order.js';
 import { senderBigrams } from './text-search.js';
 import { legacyQuoteVisibleTextSql } from './quote-index.js';
@@ -34,6 +35,7 @@ import { WEIBO_AUDIO_FID_MARKER } from '../types.js';
 // lookup indexes use this bounded prefix and query code keeps the original
 // exact/prefix predicate as the correctness filter.
 export const MESSAGE_TEXT_INDEX_PREFIX_LENGTH = 256 satisfies number;
+export const UNLINKED_QUOTE_TRUNCATED_PREFIX_LENGTH = 6 satisfies number;
 
 // Field names are camelCase and map to the existing snake_case columns, so
 // `db.select()` results keep the camelCase keys the API/frontend already read.
@@ -939,37 +941,7 @@ export const messages = pgTable(
         sql`left(${legacyQuoteVisibleTextSql(t.content)}, ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))}) text_pattern_ops`,
       )
       .where(sql`${t.content} LIKE '「%'`),
-    ...Array.from({ length: 11 }, (_, depth) => {
-      let node: SQL<unknown> = sql`${t.quote}`;
-      for (let index: number = 0; index < depth; index += 1) node = sql`${node}->'nested'`;
-      const quotedContent: SQL<unknown> = sql`${node}->>'quotedContent'`;
-      return index(`idx_messages_quote_content_depth_${depth}_search`)
-        .on(
-          t.accountId,
-          t.groupId,
-          sql`left((${quotedContent}), ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))}) text_pattern_ops`,
-        )
-        .where(sql`${quotedContent} IS NOT NULL`);
-    }),
-    // Truncated quote text needs a suffix predicate to discover the stored
-    // prefix. Keep that fallback in a tiny partial index so it never scans all
-    // quote-bearing messages.
-    ...Array.from({ length: 11 }, (_, depth) => {
-      let node: SQL<unknown> = sql`${t.quote}`;
-      for (let index: number = 0; index < depth; index += 1) node = sql`${node}->'nested'`;
-      const quotedContent: SQL<unknown> = sql`${node}->>'quotedContent'`;
-      return index(`idx_messages_quote_content_depth_${depth}_truncated_search`)
-        .on(
-          t.accountId,
-          t.groupId,
-          sql`left((${quotedContent}), ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))}) text_pattern_ops`,
-        )
-        .where(sql`${quotedContent} LIKE '%…'`);
-    }),
     index('idx_messages_trash').on(t.isDeleted, t.deletedAt, t.accountId, t.groupId, t.messageId),
-    index('idx_messages_unlinked_quote_content')
-      .on(t.accountId, t.groupId, sql`(${t.quote}->>'quotedContent')`)
-      .where(sql`${t.quote} IS NOT NULL AND ${t.quote}->>'messageId' IS NULL`),
     foreignKey({
       columns: [t.accountId, t.groupId],
       foreignColumns: [groups.accountId, groups.groupId],
@@ -1000,6 +972,41 @@ export const quoteRepairJobs = pgTable(
       columns: [t.accountId, t.groupId, t.messageId],
       foreignColumns: [messages.accountId, messages.groupId, messages.messageId],
       name: 'quote_repair_message_fk',
+    })
+      .onUpdate('cascade')
+      .onDelete('cascade'),
+  ],
+) satisfies AnyPgTable;
+
+// Trigger-maintained projection of unresolved (missing messageId or sender) quote
+// nodes across all depths 0..10. Replaces 23 reverse-quote expression indexes on
+// messages with two tiny partial B-tree indexes queried via pure equality.
+export const unlinkedQuoteRefs = pgTable(
+  'unlinked_quote_refs',
+  {
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    messageId: text('message_id').notNull(),
+    depth: smallint('depth').notNull(),
+    messageTime: integer('message_time'),
+    quotedPrefix: text('quoted_prefix').notNull(),
+    isTruncated: boolean('is_truncated').notNull().default(false),
+  },
+  (t) => [
+    primaryKey({
+      columns: [t.accountId, t.groupId, t.messageId, t.depth],
+      name: 'unlinked_quote_refs_pk',
+    }),
+    index('idx_unlinked_quote_refs_exact')
+      .on(t.accountId, t.groupId, t.quotedPrefix, t.messageTime)
+      .where(sql`NOT ${t.isTruncated}`),
+    index('idx_unlinked_quote_refs_truncated')
+      .on(t.accountId, t.groupId, t.quotedPrefix, t.messageTime)
+      .where(sql`${t.isTruncated}`),
+    foreignKey({
+      columns: [t.accountId, t.groupId, t.messageId],
+      foreignColumns: [messages.accountId, messages.groupId, messages.messageId],
+      name: 'unlinked_quote_refs_message_fk',
     })
       .onUpdate('cascade')
       .onDelete('cascade'),

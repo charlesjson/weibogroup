@@ -653,7 +653,14 @@ func (s *Server) notifyRules(r *request) (any, error) {
 	if message != "" {
 		return notifyFailure(r, 400, message)
 	}
-	id, _ := strconv.Atoi(r.PathValue("id"))
+	id := 0
+	if patch {
+		var convErr error
+		id, convErr = strconv.Atoi(r.PathValue("id"))
+		if convErr != nil || id < 1 {
+			return nil, apiError{404, "RULE_NOT_FOUND", "监控规则不存在"}
+		}
+	}
 	err := s.txGorm(ctx, func(tx *gorm.DB) error {
 		var err error
 		id, err = writeNotifyRule(ctx, tx, r.owner, id, draft)
@@ -973,7 +980,11 @@ func telegramTargetMetadata(parent context.Context, bot object, chat string) obj
 		return nil
 	}
 	defer client.CloseIdleConnections()
-	endpoint := strings.TrimRight(defaultText(bot["api_root"], defaultTelegramAPIRoot), "/") + "/bot" + token + "/getChat"
+	base, err := notifyBaseURL(txt(bot["api_root"]), defaultTelegramAPIRoot)
+	if err != nil {
+		return nil
+	}
+	endpoint := base + "/bot" + token + "/getChat"
 	req, e := http.NewRequestWithContext(ctx, "POST", endpoint, strings.NewReader(string(jsonBytes(object{"chat_id": chat}))))
 	if e != nil {
 		return nil

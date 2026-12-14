@@ -153,7 +153,9 @@ func (s *Session) Refresh(ctx context.Context, opts RefreshOptions) (*RefreshRes
 
 	// Step A: Visit weibo.com homepage (refreshes WBPSESS & XSRF-TOKEN) or
 	// proactively invoke Sina SSO gateway when the 7-day SUB/SUBP window is ending.
+	triedSSO := false
 	if mode == RefreshPeriodic && stagedJar.ShouldProactivelyRenewSSO(time.Now()) {
+		triedSSO = true
 		ssoErr := staged.followRefreshPage(ctx, sinaSSOLoginURL(), weiboHomeURL, maxRefreshHops)
 		if ssoErr == ErrAuth || ssoErr == ErrRisk {
 			return nil, ssoErr
@@ -165,7 +167,14 @@ func (s *Session) Refresh(ctx context.Context, opts RefreshOptions) (*RefreshRes
 		}
 	} else {
 		if err := staged.followRefreshPage(ctx, weiboHomeURL, weiboHomeURL, maxRefreshHops); err != nil {
-			return nil, err
+			if errors.Is(err, ErrAuth) && mode == RefreshRecovery && stagedJar.HasSSOCookies() {
+				triedSSO = true
+				if ssoErr := staged.followRefreshPage(ctx, sinaSSOLoginURL(), weiboHomeURL, maxRefreshHops); ssoErr != nil {
+					return nil, ssoErr
+				}
+			} else {
+				return nil, err
+			}
 		}
 	}
 
@@ -206,12 +215,20 @@ func (s *Session) Refresh(ctx context.Context, opts RefreshOptions) (*RefreshRes
 
 	// Step C: Refresh api.weibo.com/chat context.
 	if err := staged.followRefreshPage(ctx, ChatURL, weiboHomeURL, 4); err == ErrAuth || err == ErrRisk {
-		return nil, err
+		if errors.Is(err, ErrAuth) && mode == RefreshRecovery && !triedSSO && stagedJar.HasSSOCookies() {
+			triedSSO = true
+			if ssoErr := staged.followRefreshPage(ctx, sinaSSOLoginURL(), weiboHomeURL, maxRefreshHops); ssoErr != nil {
+				return nil, ssoErr
+			}
+		} else {
+			return nil, err
+		}
 	}
 
 	// Step D: Validate identity before committing any staged cookie mutations.
 	primary, err := staged.Verify(ctx, s.uid)
-	if errors.Is(err, ErrAuth) && mode == RefreshRecovery && stagedJar.HasSSOCookies() {
+	if errors.Is(err, ErrAuth) && mode == RefreshRecovery && !triedSSO && stagedJar.HasSSOCookies() {
+		triedSSO = true
 		if ssoErr := staged.followRefreshPage(ctx, sinaSSOLoginURL(), weiboHomeURL, maxRefreshHops); ssoErr != nil {
 			return nil, ssoErr
 		}

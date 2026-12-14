@@ -1003,4 +1003,29 @@ func TestNotifyAuditRegressionFixes(t *testing.T) {
 	if r2["ok"] != false || !strings.Contains(txt(r2["error"]), "matchType") {
 		t.Fatalf("expected matchType error to be preserved, got %+v", r2)
 	}
+
+	// 7. validateNotifyBaseURL blocks metadata hosts and query/fragment injection; Discord errors do not echo raw HTML.
+	for _, bad := range []string{
+		"http://169.254.169.254/latest/meta-data/?",
+		"https://metadata.google.internal/computeMetadata/v1",
+		"https://api.telegram.org/?foo=bar",
+		"https://discord.com/api/v10#frag",
+		"ftp://example.com",
+	} {
+		if _, err := validateNotifyBaseURL(bad); err == nil {
+			t.Fatalf("expected validateNotifyBaseURL(%q) to fail", bad)
+		}
+	}
+	if got, err := validateNotifyBaseURL("http://127.0.0.1:8080/"); err != nil || got != "http://127.0.0.1:8080" {
+		t.Fatalf("expected local loopback base URL to remain valid, got %q, %v", got, err)
+	}
+	htmlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(502)
+		_, _ = w.Write([]byte("<html><body>secret internal page</body></html>"))
+	}))
+	defer htmlSrv.Close()
+	htmlRes := validateDiscordGetMe(context.Background(), htmlSrv.Client(), "tok", htmlSrv.URL)
+	if htmlRes["ok"] != false || strings.Contains(txt(htmlRes["error"]), "secret internal page") {
+		t.Fatalf("expected non-JSON Discord error not to echo raw body, got %+v", htmlRes)
+	}
 }

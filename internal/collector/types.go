@@ -22,7 +22,7 @@ const (
 	GapRequeueBaseDelay     = 30
 	ProfileSyncInterval     = 24 * 3600
 	StaleProfileAgeSec      = 7 * 24 * 3600
-	AudioFIDMarker          = "__weibo_audio_fid__"
+	AudioFIDMarker          = "__weibo_audio__"
 	AccountStatusUnknown    = "unknown"
 	AccountStatusActive     = "active"
 	AccountStatusDegraded   = "degraded"

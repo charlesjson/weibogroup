@@ -289,7 +289,28 @@ func buildPostBody(raw map[string]any, expected string, depth int) *PostBody {
 			text = cleanWeiboHTML(cmp.Or(asStr(raw["text"]), asStr(raw["content"])))
 		}
 	}
-	deleted := raw["deleted"] != nil && raw["deleted"] != false && raw["deleted"] != "0" && raw["deleted"] != float64(0)
+	isDeletedFlag := func(v any) bool {
+		switch x := v.(type) {
+		case nil:
+			return false
+		case bool:
+			return x
+		case string:
+			s := strings.TrimSpace(strings.ToLower(x))
+			return s != "" && s != "0" && s != "false"
+		case json.Number:
+			return x.String() != "" && x.String() != "0"
+		case float64:
+			return x != 0
+		case int:
+			return x != 0
+		case int64:
+			return x != 0
+		default:
+			return true
+		}
+	}
+	deleted := isDeletedFlag(raw["deleted"])
 	complete := text != "" && !deleted && (full != "" || (raw["isLongText"] != true && raw["is_long_text"] != true && raw["truncated"] != true && !expandSuffixRE.MatchString(text)))
 
 	var quoted *PostBody

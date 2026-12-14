@@ -461,6 +461,17 @@ func (s *Server) createAdminChannel(r *request) (any, error) {
 	if platform != "telegram" && platform != "discord" {
 		return notifyFailure(r, 400, "不支持的平台")
 	}
+	baseField := "apiRoot"
+	if platform == "discord" {
+		baseField = "apiBase"
+	}
+	validatedBase, baseErr := validateNotifyBaseURL(txt(r.body[baseField]))
+	if baseErr != nil {
+		return nil, apiError{400, "INVALID_API_BASE", baseErr.Error()}
+	}
+	if host := jsvalue.Trim(txt(r.body["proxyHost"])); isBlockedMetadataHost(host) {
+		return nil, apiError{400, "INVALID_PROXY_HOST", "proxyHost is not allowed"}
+	}
 	label := txt(r.body["label"])
 	if label == "" {
 		if platform == "discord" {
@@ -495,7 +506,7 @@ func (s *Server) createAdminChannel(r *request) (any, error) {
 					Label:         label,
 					BotToken:      txt(r.body["botToken"]),
 					ApplicationID: txt(r.body["applicationId"]),
-					APIBase:       txt(r.body["apiBase"]),
+					APIBase:       validatedBase,
 					ProxyType:     txt(r.body["proxyType"]),
 					ProxyHost:     txt(r.body["proxyHost"]),
 					ProxyPort:     int(port),
@@ -522,7 +533,7 @@ func (s *Server) createAdminChannel(r *request) (any, error) {
 					OwnerUserID:   r.owner,
 					Label:         label,
 					BotToken:      txt(r.body["botToken"]),
-					APIRoot:       txt(r.body["apiRoot"]),
+					APIRoot:       validatedBase,
 					ProxyType:     txt(r.body["proxyType"]),
 					ProxyHost:     txt(r.body["proxyHost"]),
 					ProxyPort:     int(port),
@@ -569,6 +580,24 @@ func (s *Server) updateAdminChannel(r *request) (any, error) {
 	}
 	if platform != "telegram" && platform != "discord" {
 		return notifyFailure(r, 400, "不支持的平台")
+	}
+	baseField := "apiRoot"
+	if platform == "discord" {
+		baseField = "apiBase"
+	}
+	var validatedBase string
+	_, hasBaseUpdate := r.body[baseField]
+	if hasBaseUpdate {
+		var baseErr error
+		validatedBase, baseErr = validateNotifyBaseURL(txt(r.body[baseField]))
+		if baseErr != nil {
+			return nil, apiError{400, "INVALID_API_BASE", baseErr.Error()}
+		}
+	}
+	if _, hasProxyHost := r.body["proxyHost"]; hasProxyHost {
+		if host := jsvalue.Trim(txt(r.body["proxyHost"])); isBlockedMetadataHost(host) {
+			return nil, apiError{400, "INVALID_PROXY_HOST", "proxyHost is not allowed"}
+		}
 	}
 	var notFound bool
 	txErr := s.txGorm(r.Context(), func(tx *gorm.DB) error {
@@ -631,7 +660,11 @@ func (s *Server) updateAdminChannel(r *request) (any, error) {
 		}
 		for _, f := range strFields {
 			if _, ok := r.body[f[0]]; ok {
-				updates[f[1]] = txt(r.body[f[0]])
+				if f[0] == baseField && hasBaseUpdate {
+					updates[f[1]] = validatedBase
+				} else {
+					updates[f[1]] = txt(r.body[f[0]])
+				}
 			}
 		}
 		// Keep existing proxy password when omitted or blank on PATCH; clear only when explicitly requested.
@@ -733,7 +766,7 @@ func newNotifyProxyHTTPClient(proxyType, proxyHost string, proxyPort int, userna
 	pt := strings.ToLower(jsvalue.Trim(proxyType))
 	host := jsvalue.Trim(proxyHost)
 	if pt != "" && pt != "none" {
-		if host == "" || proxyPort <= 0 || proxyPort > 65535 {
+		if host == "" || proxyPort <= 0 || proxyPort > 65535 || isBlockedMetadataHost(host) {
 			return nil, errors.New("invalid proxy host or port")
 		}
 		addr := net.JoinHostPort(host, strconv.Itoa(proxyPort))
@@ -780,12 +813,52 @@ func sanitizeBotToken(msg, token string) string {
 	return strings.ReplaceAll(msg, token, "[redacted]")
 }
 
-func notifyBaseURL(raw, fallback string) string {
+func isBlockedMetadataHost(host string) bool {
+	h := strings.Trim(strings.ToLower(jsvalue.Trim(host)), "[]")
+	if h == "" {
+		return false
+	}
+	if h == "metadata.google.internal" || strings.HasSuffix(h, ".metadata.google.internal") || h == "metadata.goog" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+			return true
+		}
+		if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] == 100 && ip4[2] == 100 && ip4[3] == 200 {
+			return true
+		}
+	}
+	return false
+}
+
+func validateNotifyBaseURL(raw string) (string, error) {
 	base := strings.TrimRight(jsvalue.Trim(raw), "/")
 	if base == "" {
-		return fallback
+		return "", nil
 	}
-	return base
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return "", errors.New("API base URL must be a valid http(s) URL without credentials")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("API base URL must not contain query parameters or fragments")
+	}
+	if isBlockedMetadataHost(u.Hostname()) {
+		return "", errors.New("API base host is not allowed")
+	}
+	return base, nil
+}
+
+func notifyBaseURL(raw, fallback string) (string, error) {
+	base, err := validateNotifyBaseURL(raw)
+	if err != nil {
+		return "", err
+	}
+	if base == "" {
+		return fallback, nil
+	}
+	return base, nil
 }
 
 func doNotifyHTTP(ctx context.Context, client *http.Client, method, endpoint, token string, headers map[string]string, payload any) (int, []byte, object) {
@@ -863,7 +936,11 @@ type telegramAPIResponse struct {
 }
 
 func doTelegramAPI(ctx context.Context, client *http.Client, method, token, apiRoot, op string, payload any, forSend bool) (telegramAPIResponse, object) {
-	endpoint := fmt.Sprintf("%s/bot%s/%s", notifyBaseURL(apiRoot, defaultTelegramAPIRoot), token, op)
+	base, err := notifyBaseURL(apiRoot, defaultTelegramAPIRoot)
+	if err != nil {
+		return telegramAPIResponse{}, object{"ok": false, "reason": "network", "error": err.Error()}
+	}
+	endpoint := fmt.Sprintf("%s/bot%s/%s", base, token, op)
 	var headers map[string]string
 	if payload != nil {
 		headers = map[string]string{"Content-Type": "application/json"}
@@ -899,17 +976,25 @@ func validateTelegramGetMe(ctx context.Context, client *http.Client, token, apiR
 }
 
 func validateDiscordGetMe(ctx context.Context, client *http.Client, token, apiBase string) object {
-	endpoint := notifyBaseURL(apiBase, defaultDiscordAPIBase) + "/users/@me"
+	base, err := notifyBaseURL(apiBase, defaultDiscordAPIBase)
+	if err != nil {
+		return object{"ok": false, "reason": "network", "error": err.Error()}
+	}
+	endpoint := base + "/users/@me"
 	status, body, netErr := doNotifyHTTP(ctx, client, http.MethodGet, endpoint, token, map[string]string{"Authorization": "Bot " + token}, nil)
 	if netErr != nil {
 		return netErr
 	}
 	if status < 200 || status >= 300 {
-		msg := strings.TrimSpace(string(body))
+		var errBody struct {
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(body, &errBody)
+		msg := strings.TrimSpace(errBody.Message)
 		if msg == "" {
 			msg = fmt.Sprintf("HTTP %d", status)
 		}
-		return object{"ok": false, "reason": discordFailureReason(status, false), "error": sanitizeBotToken(msg, token)}
+		return object{"ok": false, "reason": discordFailureReason(status, false), "error": clipRunes(sanitizeBotToken(msg, token), 200)}
 	}
 	var parsed struct {
 		Username   string `json:"username"`
@@ -941,7 +1026,11 @@ func sendTelegramTestMessage(ctx context.Context, client *http.Client, token, ap
 }
 
 func sendDiscordTestMessage(ctx context.Context, client *http.Client, token, apiBase, channelID, text string) object {
-	endpoint := fmt.Sprintf("%s/channels/%s/messages", notifyBaseURL(apiBase, defaultDiscordAPIBase), url.PathEscape(channelID))
+	base, err := notifyBaseURL(apiBase, defaultDiscordAPIBase)
+	if err != nil {
+		return object{"ok": false, "reason": "network", "error": err.Error()}
+	}
+	endpoint := fmt.Sprintf("%s/channels/%s/messages", base, url.PathEscape(channelID))
 	headers := map[string]string{
 		"Authorization": "Bot " + token,
 		"User-Agent":    "DiscordBot (https://github.com/weibogroup, 1.0)",
@@ -961,12 +1050,9 @@ func sendDiscordTestMessage(ctx context.Context, client *http.Client, token, api
 		_ = json.Unmarshal(body, &errBody)
 		errMsg := strings.TrimSpace(errBody.Message)
 		if errMsg == "" {
-			errMsg = strings.TrimSpace(string(body))
-		}
-		if errMsg == "" {
 			errMsg = fmt.Sprintf("HTTP %d", status)
 		}
-		return object{"ok": false, "reason": discordFailureReason(status, true), "error": sanitizeBotToken(errMsg, token)}
+		return object{"ok": false, "reason": discordFailureReason(status, true), "error": clipRunes(sanitizeBotToken(errMsg, token), 200)}
 	}
 	var parsed struct {
 		ID string `json:"id"`

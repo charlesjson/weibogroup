@@ -16,16 +16,69 @@ import (
 )
 
 const (
-	quoteClaimLeaseSec      = 30
-	quoteBaseBackoffSec     = 60
-	quoteMaxBackoffExp      = 6
-	quoteTextIndexPrefixLen = 256
-	maxQuoteTreeDepth       = 10
+	quoteClaimLeaseSec         = 30
+	quoteBaseBackoffSec        = 60
+	quoteMaxBackoffExp         = 6
+	quoteTextIndexPrefixLen    = 256
+	quoteTruncatedPrefixKeyLen = 6
+	quoteReverseLookupLimit    = 200
+	quoteRecentWindowLimit     = 200
+	maxQuoteTreeDepth          = 10
 )
 
 type quoteBoundary struct {
 	MessageID   string
 	MessageTime sql.NullInt64
+}
+
+func (b *quoteBoundary) strictlyPrecedes(messageID string, messageTime *int64) bool {
+	if b == nil {
+		return true
+	}
+	var ts sql.NullInt64
+	if messageTime != nil {
+		ts = sql.NullInt64{Int64: *messageTime, Valid: true}
+	}
+	return boundaryStrictlyPrecedes(*b, quoteBoundary{MessageID: messageID, MessageTime: ts})
+}
+
+func boundaryStrictlyPrecedes(a, b quoteBoundary) bool {
+	if a.MessageID == b.MessageID {
+		return false
+	}
+	if !b.MessageTime.Valid {
+		return false
+	}
+	if !a.MessageTime.Valid {
+		return compareMessageID(a.MessageID, b.MessageID) < 0
+	}
+	if a.MessageTime.Int64 != b.MessageTime.Int64 {
+		return a.MessageTime.Int64 < b.MessageTime.Int64
+	}
+	return compareMessageID(a.MessageID, b.MessageID) < 0
+}
+
+func (s *Store) newestVisibleQuoteBoundary(ctx context.Context, accountID, groupID string, excludeMessageIDs []string) (*quoteBoundary, error) {
+	var row struct {
+		MessageID   string        `gorm:"column:message_id"`
+		MessageTime sql.NullInt64 `gorm:"column:message_time"`
+	}
+	q := s.gdb(ctx).Model(&models.Message{}).
+		Where("account_id = ? AND group_id = ? AND is_deleted = 0", accountID, groupID)
+	if len(excludeMessageIDs) > 0 {
+		q = q.Where("message_id NOT IN ?", excludeMessageIDs)
+	}
+	err := q.Select("message_id, message_time").
+		Order("COALESCE(message_time, 0) DESC, " + models.MessageIDOrderFor("messages.message_id") + " DESC, message_id DESC").
+		Limit(1).
+		Take(&row).Error
+	if models.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &quoteBoundary{MessageID: row.MessageID, MessageTime: row.MessageTime}, nil
 }
 
 type quoteSource struct {
@@ -201,9 +254,6 @@ func quoteNeedsResolution(q *ParsedQuote) bool {
 	}
 	if q.QuotedContent != "" && mediaPlaceholders[strings.TrimSpace(q.QuotedContent)] {
 		return (q.MessageID != nil && *q.MessageID != "") || quoteNeedsResolution(q.Nested)
-	}
-	if q.MessageID != nil && *q.MessageID != "" {
-		return true
 	}
 	if q.QuotedContent != "" && (q.MessageID == nil || *q.MessageID == "" || q.Sender == nil || *q.Sender == "") {
 		return true
@@ -417,6 +467,7 @@ type quoteCandidate struct {
 	MessageID   string
 	MessageTime sql.NullInt64
 	Quote       *ParsedQuote
+	RawQuote    []byte
 }
 
 func (s *Store) setLocalStatementTimeout(ctx context.Context, budgetMs int) error {
@@ -434,7 +485,7 @@ func (s *Store) processQuoteBatchTx(ctx context.Context, accountID, groupID stri
 		}
 		var targets []models.Message
 		if err := tx.gdb(ctx).
-			Select("message_id", "content", "message_time", "quote").
+			Select("message_id", "content", "message_time", "sender_name", "sender_uid", "recall_placeholder", "quote").
 			Where(map[string]any{"account_id": accountID, "group_id": groupID, "is_deleted": 0}).
 			Where("message_id IN ?", msgIDs).
 			Find(&targets).Error; err != nil {
@@ -444,8 +495,9 @@ func (s *Store) processQuoteBatchTx(ctx context.Context, accountID, groupID stri
 		candidates := make(map[string]quoteCandidate, len(targets))
 		reverseTextSet := make(map[string]struct{}, len(targets)*2)
 		var reverseTexts []string
-		earliestTime := int64(0)
-		hasTime := false
+		var earliestBoundary quoteBoundary
+		hasEarliest := false
+		allHaveTime := true
 		for _, r := range targets {
 			src := messageToQuoteSource(r, "")
 			if src.Quote != nil && quoteNeedsResolution(src.Quote) {
@@ -453,30 +505,52 @@ func (s *Store) processQuoteBatchTx(ctx context.Context, accountID, groupID stri
 					MessageID:   r.MessageID,
 					MessageTime: src.MessageTime,
 					Quote:       src.Quote,
+					RawQuote:    r.Quote,
 				}
 			}
-			for _, t := range quoteSourceTexts(src.Content, src.Quote) {
+			if r.RecallPlaceholder != 0 {
+				continue
+			}
+			texts := quoteSourceTexts(src.Content, src.Quote)
+			if len(texts) == 0 {
+				continue
+			}
+			for _, t := range texts {
 				if _, ok := reverseTextSet[t]; !ok {
 					reverseTextSet[t] = struct{}{}
 					reverseTexts = append(reverseTexts, t)
 				}
 			}
-			if src.MessageTime.Valid {
-				if !hasTime || src.MessageTime.Int64 < earliestTime {
-					earliestTime = src.MessageTime.Int64
-					hasTime = true
-				}
+			b := quoteBoundary{MessageID: r.MessageID, MessageTime: src.MessageTime}
+			if !src.MessageTime.Valid {
+				allHaveTime = false
+			}
+			if !hasEarliest || boundaryStrictlyPrecedes(b, earliestBoundary) {
+				earliestBoundary = b
+				hasEarliest = true
 			}
 		}
 
 		if len(reverseTexts) > 0 {
-			reverseRows, err := findReverseQuoteCandidates(ctx, tx, accountID, groupID, reverseTexts, reverseTextSet, earliestTime, hasTime)
-			if err != nil {
-				return err
+			needReverse := true
+			if allHaveTime && hasEarliest {
+				newestOther, err := tx.newestVisibleQuoteBoundary(ctx, accountID, groupID, msgIDs)
+				if err != nil {
+					return err
+				}
+				if newestOther == nil || boundaryStrictlyPrecedes(*newestOther, earliestBoundary) {
+					needReverse = false
+				}
 			}
-			for _, cand := range reverseRows {
-				if _, exists := candidates[cand.MessageID]; !exists {
-					candidates[cand.MessageID] = cand
+			if needReverse {
+				reverseRows, err := findReverseQuoteCandidates(ctx, tx, accountID, groupID, msgIDs, reverseTexts, reverseTextSet, earliestBoundary.MessageTime.Int64, allHaveTime)
+				if err != nil {
+					return err
+				}
+				for _, cand := range reverseRows {
+					if _, exists := candidates[cand.MessageID]; !exists {
+						candidates[cand.MessageID] = cand
+					}
 				}
 			}
 		}
@@ -502,35 +576,73 @@ func (s *Store) processQuoteBatchTx(ctx context.Context, accountID, groupID stri
 			return compareMessageID(a.MessageID, b.MessageID)
 		})
 
+		var cache *quoteBatchCache
+		if len(ordered) > 0 {
+			cache = newQuoteBatchCache()
+			if err := cache.seedTargets(ctx, tx, accountID, targets); err != nil {
+				return err
+			}
+			var maxCandTime int64
+			hasMaxTime := false
+			for _, cand := range ordered {
+				if cand.MessageTime.Valid && (!hasMaxTime || cand.MessageTime.Int64 > maxCandTime) {
+					maxCandTime = cand.MessageTime.Int64
+					hasMaxTime = true
+				}
+			}
+			if hasMaxTime {
+				if err := cache.preloadRecentWindow(ctx, tx, accountID, groupID, maxCandTime); err != nil {
+					return err
+				}
+			}
+		}
+
 		linked := 0
 		for _, cand := range ordered {
 			beforeJSON, _ := json.Marshal(cand.Quote)
 			resolved, changed, err := resolveQuoteTree(ctx, tx, accountID, groupID, *cand.Quote, quoteBoundary{
 				MessageID:   cand.MessageID,
 				MessageTime: cand.MessageTime,
-			})
+			}, cache)
 			if err != nil {
 				return err
 			}
 			if !changed {
+				if cache != nil && !quoteNeedsResolution(cand.Quote) {
+					cache.setResolvedTree(cand.MessageID, cand.Quote)
+				}
 				continue
 			}
 			afterJSON, _ := json.Marshal(&resolved)
 			if string(beforeJSON) == string(afterJSON) {
+				if cache != nil && !quoteNeedsResolution(&resolved) {
+					cache.setResolvedTree(cand.MessageID, &resolved)
+				}
 				continue
 			}
-			res := tx.gdb(ctx).Model(&models.Message{}).
-				Where(map[string]any{"account_id": accountID, "group_id": groupID, "message_id": cand.MessageID}).
-				Where("quote = ?::jsonb", string(beforeJSON)).
-				Updates(map[string]any{
-					"quote":      string(afterJSON),
-					"updated_at": models.NowEpochExpr(),
-				})
+			updateQ := tx.gdb(ctx).Model(&models.Message{}).
+				Where(map[string]any{"account_id": accountID, "group_id": groupID, "message_id": cand.MessageID})
+			if len(cand.RawQuote) == 0 || string(cand.RawQuote) == "null" {
+				updateQ = updateQ.Where(clause.Or(
+					clause.Eq{Column: clause.Column{Name: "quote"}, Value: nil},
+					clause.Expr{SQL: "quote = 'null'::jsonb"},
+				))
+			} else {
+				updateQ = updateQ.Where(clause.Expr{SQL: "quote = ?::jsonb", Vars: []any{string(cand.RawQuote)}})
+			}
+			res := updateQ.Updates(map[string]any{
+				"quote":      string(afterJSON),
+				"updated_at": models.NowEpochExpr(),
+			})
 			if res.Error != nil {
 				return res.Error
 			}
 			if res.RowsAffected > 0 {
 				linked++
+				if cache != nil {
+					cp := resolved
+					cache.setResolvedTree(cand.MessageID, &cp)
+				}
 			}
 		}
 
@@ -574,53 +686,288 @@ func (s *Store) processQuoteBatchTx(ctx context.Context, accountID, groupID stri
 	})
 }
 
-func quoteQuotedContentExpr(depth int) string {
-	node := "quote"
-	for i := 0; i < depth; i++ {
-		node = "(" + node + "->'nested')"
+type quoteBatchCache struct {
+	byID           map[string]*quoteSource
+	usersByUID     map[string]string
+	resolvedTree   map[string]*ParsedQuote
+	windowSources  []quoteSource
+	windowByText   map[string][]quoteSource
+	windowMaxTime  int64
+	windowLoaded   bool
+	windowComplete bool
+}
+
+func newQuoteBatchCache() *quoteBatchCache {
+	return &quoteBatchCache{
+		byID:         make(map[string]*quoteSource),
+		usersByUID:   make(map[string]string),
+		resolvedTree: make(map[string]*ParsedQuote),
+		windowByText: make(map[string][]quoteSource),
 	}
-	return "(" + node + "->>'quotedContent')"
+}
+
+func (c *quoteBatchCache) setResolvedTree(messageID string, q *ParsedQuote) {
+	if c == nil || q == nil {
+		return
+	}
+	c.resolvedTree[messageID] = q
+	if src, ok := c.byID[messageID]; ok && src != nil {
+		cp := *src
+		cp.Quote = q
+		cp.VisibleText = q.Text
+		c.byID[messageID] = &cp
+	}
+}
+
+func (c *quoteBatchCache) attachResolved(src quoteSource) quoteSource {
+	if c != nil {
+		if q, ok := c.resolvedTree[src.MessageID]; ok && q != nil {
+			src.Quote = q
+			src.VisibleText = q.Text
+		}
+	}
+	return src
+}
+
+func (c *quoteBatchCache) resolveScreenNames(ctx context.Context, tx *Store, accountID string, uids []string) (map[string]string, error) {
+	if len(uids) == 0 {
+		return nil, nil
+	}
+	if c == nil {
+		return resolveUserScreenNames(ctx, tx, accountID, uids)
+	}
+	var missing []string
+	missingSet := make(map[string]struct{})
+	for _, uid := range uids {
+		if uid == "" {
+			continue
+		}
+		if _, cached := c.usersByUID[uid]; cached {
+			continue
+		}
+		if _, dup := missingSet[uid]; !dup {
+			missingSet[uid] = struct{}{}
+			missing = append(missing, uid)
+		}
+	}
+	if len(missing) > 0 {
+		fetched, err := resolveUserScreenNames(ctx, tx, accountID, missing)
+		if err != nil {
+			return nil, err
+		}
+		for _, uid := range missing {
+			c.usersByUID[uid] = fetched[uid]
+		}
+	}
+	out := make(map[string]string, len(uids))
+	for _, uid := range uids {
+		if name := c.usersByUID[uid]; name != "" {
+			out[uid] = name
+		}
+	}
+	return out, nil
+}
+
+func (c *quoteBatchCache) seedTargets(ctx context.Context, tx *Store, accountID string, targets []models.Message) error {
+	if c == nil || len(targets) == 0 {
+		return nil
+	}
+	var missingUIDs []string
+	for _, m := range targets {
+		if m.RecallPlaceholder == 0 && (m.SenderName == nil || *m.SenderName == "") && m.SenderUID != nil && *m.SenderUID != "" {
+			missingUIDs = append(missingUIDs, *m.SenderUID)
+		}
+	}
+	names, err := c.resolveScreenNames(ctx, tx, accountID, missingUIDs)
+	if err != nil {
+		return err
+	}
+	for _, m := range targets {
+		if m.RecallPlaceholder != 0 {
+			c.byID[m.MessageID] = nil
+			continue
+		}
+		fallback := ""
+		if m.SenderUID != nil {
+			fallback = names[*m.SenderUID]
+		}
+		src := messageToQuoteSource(m, fallback)
+		c.byID[m.MessageID] = &src
+	}
+	return nil
+}
+
+func (c *quoteBatchCache) preloadRecentWindow(ctx context.Context, tx *Store, accountID, groupID string, maxTime int64) error {
+	if c == nil {
+		return nil
+	}
+	var rows []models.Message
+	if err := tx.gdb(ctx).
+		Select("message_id", "message_time", "sender_name", "sender_uid", "content", "quote").
+		Where(map[string]any{
+			"account_id":         accountID,
+			"group_id":           groupID,
+			"is_deleted":         0,
+			"recall_placeholder": 0,
+		}).
+		Where("COALESCE(message_time, 0) <= ?", maxTime).
+		Order("COALESCE(message_time, 0) DESC, " + models.MessageIDOrderFor("messages.message_id") + " DESC, message_id DESC").
+		Limit(quoteRecentWindowLimit).
+		Find(&rows).Error; err != nil {
+		return err
+	}
+	var missingUIDs []string
+	for _, r := range rows {
+		if (r.SenderName == nil || *r.SenderName == "") && r.SenderUID != nil && *r.SenderUID != "" {
+			missingUIDs = append(missingUIDs, *r.SenderUID)
+		}
+	}
+	names, err := c.resolveScreenNames(ctx, tx, accountID, missingUIDs)
+	if err != nil {
+		return err
+	}
+	c.windowSources = make([]quoteSource, 0, len(rows))
+	c.windowByText = make(map[string][]quoteSource, len(rows))
+	for _, r := range rows {
+		fallback := ""
+		if r.SenderUID != nil {
+			fallback = names[*r.SenderUID]
+		}
+		src := messageToQuoteSource(r, fallback)
+		c.windowSources = append(c.windowSources, src)
+		if _, exists := c.byID[src.MessageID]; !exists {
+			cp := src
+			c.byID[src.MessageID] = &cp
+		}
+		if src.Content != "" {
+			c.windowByText[src.Content] = append(c.windowByText[src.Content], src)
+		}
+		if src.VisibleText != "" && src.VisibleText != src.Content {
+			c.windowByText[src.VisibleText] = append(c.windowByText[src.VisibleText], src)
+		}
+	}
+	c.windowMaxTime = maxTime
+	c.windowLoaded = true
+	c.windowComplete = len(rows) < quoteRecentWindowLimit
+	return nil
+}
+
+func (c *quoteBatchCache) lookupWindow(quotedContent, quotedSender string, boundary quoteBoundary) (*quoteSource, bool) {
+	if c == nil || !c.windowLoaded || !boundary.MessageTime.Valid || boundary.MessageTime.Int64 > c.windowMaxTime {
+		return nil, false
+	}
+	isPrefix := strings.HasSuffix(quotedContent, "…")
+	var pool []quoteSource
+	if isPrefix {
+		pool = c.windowSources
+	} else {
+		pool = c.windowByText[quotedContent]
+	}
+
+	var matching []quoteSource
+	for _, src := range pool {
+		if !quoteSourcePrecedes(src, boundary) {
+			continue
+		}
+		if isPrefix && !quoteSourceMatchesContent(src, quotedContent) {
+			continue
+		}
+		src = c.attachResolved(src)
+		if quotedSender != "" && src.SenderName == quotedSender {
+			return &src, true
+		}
+		matching = append(matching, src)
+		if quotedSender == "" && len(matching) >= 2 {
+			return nil, true
+		}
+	}
+	if c.windowComplete {
+		if len(matching) == 1 {
+			return &matching[0], true
+		}
+		return nil, true
+	}
+	return nil, false
+}
+
+func truncatedReversePrefixKeys(texts []string) []string {
+	seen := make(map[string]struct{}, len(texts)*quoteTruncatedPrefixKeyLen)
+	out := make([]string, 0, len(texts)*quoteTruncatedPrefixKeyLen)
+	for _, t := range texts {
+		count := 0
+		for i := range t {
+			if count > 0 {
+				p := t[:i]
+				if _, ok := seen[p]; !ok {
+					seen[p] = struct{}{}
+					out = append(out, p)
+				}
+			}
+			count++
+			if count > quoteTruncatedPrefixKeyLen {
+				break
+			}
+		}
+		if count > 0 && count <= quoteTruncatedPrefixKeyLen {
+			if _, ok := seen[t]; !ok {
+				seen[t] = struct{}{}
+				out = append(out, t)
+			}
+		}
+	}
+	return out
 }
 
 func findReverseQuoteCandidates(
 	ctx context.Context,
 	tx *Store,
 	accountID, groupID string,
+	targetIDs []string,
 	reverseTexts []string,
 	reverseTextSet map[string]struct{},
 	earliestTime int64,
-	hasTime bool,
+	allHaveTime bool,
 ) ([]quoteCandidate, error) {
 	seenPrefixes := make(map[string]struct{}, len(reverseTexts))
-	exactIndexPrefixes := make([]string, 0, len(reverseTexts))
-	seenTrunc := make(map[string]struct{}, len(reverseTexts))
-	truncPatterns := make([]string, 0, len(reverseTexts))
+	exactKeys := make([]string, 0, len(reverseTexts))
 	for _, t := range reverseTexts {
 		p := runePrefix(t, quoteTextIndexPrefixLen)
+		if p == "" {
+			continue
+		}
 		if _, ok := seenPrefixes[p]; !ok {
 			seenPrefixes[p] = struct{}{}
-			exactIndexPrefixes = append(exactIndexPrefixes, p)
-		}
-		if first := runePrefix(t, 1); first != "" {
-			pat := escapeLikePattern(first) + "%"
-			if _, ok := seenTrunc[pat]; !ok {
-				seenTrunc[pat] = struct{}{}
-				truncPatterns = append(truncPatterns, pat)
-			}
+			exactKeys = append(exactKeys, p)
 		}
 	}
+	truncKeys := truncatedReversePrefixKeys(reverseTexts)
 
 	byID := make(map[string]quoteCandidate)
-	runLookup := func(condSQL string, condArgs []any) error {
-		q := tx.gdb(ctx).
-			Select("message_id", "message_time", "quote").
-			Where(map[string]any{"account_id": accountID, "group_id": groupID, "is_deleted": 0}).
-			Where("quote IS NOT NULL AND quote <> 'null'::jsonb")
-		if hasTime {
-			q = q.Where("message_time IS NULL OR message_time >= ?", earliestTime)
+	runLookup := func(isTruncated bool, keys []string) error {
+		if len(keys) == 0 {
+			return nil
+		}
+		q := tx.gdb(ctx).Table("unlinked_quote_refs AS r").
+			Select("m.message_id, m.message_time, m.quote").
+			Joins("JOIN messages AS m ON m.account_id = r.account_id AND m.group_id = r.group_id AND m.message_id = r.message_id").
+			Where("r.account_id = ? AND r.group_id = ?", accountID, groupID).
+			Where("m.is_deleted = 0")
+		if isTruncated {
+			q = q.Where("r.is_truncated")
+		} else {
+			q = q.Where("NOT r.is_truncated")
+		}
+		q = q.Where("r.quoted_prefix IN ?", keys)
+		if len(targetIDs) > 0 {
+			q = q.Where("r.message_id NOT IN ?", targetIDs)
+		}
+		if allHaveTime {
+			q = q.Where("r.message_time IS NULL OR r.message_time >= ?", earliestTime)
 		}
 		var rows []models.Message
-		if err := q.Where(condSQL, condArgs...).Find(&rows).Error; err != nil {
+		if err := q.Order("r.message_time ASC NULLS LAST, r.message_id ASC").
+			Limit(quoteReverseLookupLimit).
+			Find(&rows).Error; err != nil {
 			return err
 		}
 		for _, r := range rows {
@@ -635,37 +982,17 @@ func findReverseQuoteCandidates(
 				MessageID:   r.MessageID,
 				MessageTime: src.MessageTime,
 				Quote:       src.Quote,
+				RawQuote:    r.Quote,
 			}
 		}
 		return nil
 	}
 
-	// 1. Exact quotedContent matches across depths 0..10 (hits idx_messages_quote_content_depth_N_search).
-	exactBranches := make([]string, 0, maxQuoteTreeDepth+1)
-	exactArgs := make([]any, 0, (maxQuoteTreeDepth+1)*2)
-	for depth := 0; depth <= maxQuoteTreeDepth; depth++ {
-		path := quoteQuotedContentExpr(depth)
-		exactBranches = append(exactBranches, fmt.Sprintf("(left(%s, %d) IN ? AND %s IN ?)", path, quoteTextIndexPrefixLen, path))
-		exactArgs = append(exactArgs, exactIndexPrefixes, reverseTexts)
-	}
-	if err := runLookup("("+strings.Join(exactBranches, " OR ")+")", exactArgs); err != nil {
+	if err := runLookup(false, exactKeys); err != nil {
 		return nil, err
 	}
-
-	// 2. Truncated '…' prefix matches across depths 0..10 (hits idx_messages_quote_content_depth_N_truncated_search).
-	if len(truncPatterns) > 0 {
-		truncBranches := make([]string, 0, (maxQuoteTreeDepth+1)*len(truncPatterns))
-		truncArgs := make([]any, 0, len(truncBranches)*2)
-		for depth := 0; depth <= maxQuoteTreeDepth; depth++ {
-			path := quoteQuotedContentExpr(depth)
-			for _, pat := range truncPatterns {
-				truncBranches = append(truncBranches, fmt.Sprintf(`(left(%s, %d) LIKE ? ESCAPE '\' AND %s LIKE ? ESCAPE '\' AND %s LIKE '%%…')`, path, quoteTextIndexPrefixLen, path, path))
-				truncArgs = append(truncArgs, pat, pat)
-			}
-		}
-		if err := runLookup("("+strings.Join(truncBranches, " OR ")+")", truncArgs); err != nil {
-			return nil, err
-		}
+	if err := runLookup(true, truncKeys); err != nil {
+		return nil, err
 	}
 
 	out := make([]quoteCandidate, 0, len(byID))
@@ -675,7 +1002,16 @@ func findReverseQuoteCandidates(
 	return out, nil
 }
 
-func loadQuoteSourceByID(ctx context.Context, tx *Store, accountID, groupID, messageID string) (*quoteSource, error) {
+func loadQuoteSourceByID(ctx context.Context, tx *Store, accountID, groupID, messageID string, cache *quoteBatchCache) (*quoteSource, error) {
+	if cache != nil {
+		if cached, ok := cache.byID[messageID]; ok {
+			if cached == nil {
+				return nil, nil
+			}
+			cp := cache.attachResolved(*cached)
+			return &cp, nil
+		}
+	}
 	var msg models.Message
 	err := tx.gdb(ctx).
 		Select("message_id", "message_time", "sender_name", "sender_uid", "content", "quote").
@@ -688,6 +1024,9 @@ func loadQuoteSourceByID(ctx context.Context, tx *Store, accountID, groupID, mes
 		}).
 		Take(&msg).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if cache != nil {
+			cache.byID[messageID] = nil
+		}
 		return nil, nil
 	}
 	if err != nil {
@@ -695,13 +1034,19 @@ func loadQuoteSourceByID(ctx context.Context, tx *Store, accountID, groupID, mes
 	}
 	fallbackName := ""
 	if (msg.SenderName == nil || *msg.SenderName == "") && msg.SenderUID != nil && *msg.SenderUID != "" {
-		names, err := resolveUserScreenNames(ctx, tx, accountID, []string{*msg.SenderUID})
+		names, err := cache.resolveScreenNames(ctx, tx, accountID, []string{*msg.SenderUID})
 		if err != nil {
 			return nil, err
 		}
 		fallbackName = names[*msg.SenderUID]
 	}
 	src := messageToQuoteSource(msg, fallbackName)
+	if cache != nil {
+		cp := cache.attachResolved(src)
+		cache.byID[messageID] = &cp
+		out := cp
+		return &out, nil
+	}
 	return &src, nil
 }
 
@@ -724,66 +1069,17 @@ func applyQuoteSourceTextFilter(q *gorm.DB, expr string, exprArgs []any, quotedC
 	return q.Where(leftExpr+" = ? AND "+expr+" = ?", args...)
 }
 
-func findQuoteSourceByContent(
+func pickQuoteSourceCandidate(
 	ctx context.Context,
 	tx *Store,
-	accountID, groupID, quotedContent, quotedSender string,
+	accountID, quotedContent, quotedSender string,
 	boundary quoteBoundary,
-) (*quoteSource, error) {
-	if quotedContent == "" || mediaPlaceholders[strings.TrimSpace(quotedContent)] {
-		return nil, nil
+	byID map[string]models.Message,
+	cache *quoteBatchCache,
+) (winner *quoteSource, matchCount int, err error) {
+	if len(byID) == 0 {
+		return nil, 0, nil
 	}
-	isPrefix := strings.HasSuffix(quotedContent, "…")
-	prefix := ""
-	if isPrefix {
-		prefix = strings.TrimSuffix(quotedContent, "…")
-		if prefix == "" {
-			return nil, nil
-		}
-	}
-
-	type sourceExpr struct {
-		guard    string
-		expr     string
-		exprArgs []any
-	}
-	exprs := []sourceExpr{
-		{guard: "content IS NOT NULL", expr: "content"},
-		{guard: "quote IS NOT NULL AND (quote->>'text') IS NOT NULL", expr: "(quote->>'text')"},
-		{guard: "content LIKE '「%'", expr: "split_part(content, ?, -1)", exprArgs: []any{quoteSeparator}},
-	}
-
-	byID := make(map[string]models.Message)
-	for _, se := range exprs {
-		q := tx.gdb(ctx).
-			Select("message_id", "message_time", "sender_name", "sender_uid", "content", "quote").
-			Where(map[string]any{
-				"account_id":         accountID,
-				"group_id":           groupID,
-				"is_deleted":         0,
-				"recall_placeholder": 0,
-			}).
-			Where("message_id <> ?", boundary.MessageID).
-			Where(se.guard)
-		if boundary.MessageTime.Valid {
-			q = q.Where("message_time <= ? OR message_time IS NULL", boundary.MessageTime.Int64)
-		}
-		q = applyQuoteSourceTextFilter(q, se.expr, se.exprArgs, quotedContent, isPrefix, prefix)
-
-		var rows []models.Message
-		if err := q.Order("message_time DESC NULLS LAST").
-			Order("message_id DESC").
-			Limit(20).
-			Find(&rows).Error; err != nil {
-			return nil, err
-		}
-		for _, r := range rows {
-			if _, exists := byID[r.MessageID]; !exists {
-				byID[r.MessageID] = r
-			}
-		}
-	}
-
 	missingUIDSet := make(map[string]struct{})
 	var missingUIDs []string
 	for _, r := range byID {
@@ -794,9 +1090,9 @@ func findQuoteSourceByContent(
 			}
 		}
 	}
-	screenNames, err := resolveUserScreenNames(ctx, tx, accountID, missingUIDs)
+	screenNames, err := cache.resolveScreenNames(ctx, tx, accountID, missingUIDs)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	var matching []quoteSource
@@ -806,12 +1102,19 @@ func findQuoteSourceByContent(
 			fallbackName = screenNames[*r.SenderUID]
 		}
 		src := messageToQuoteSource(r, fallbackName)
+		if cache != nil {
+			src = cache.attachResolved(src)
+			if _, exists := cache.byID[src.MessageID]; !exists {
+				cp := src
+				cache.byID[src.MessageID] = &cp
+			}
+		}
 		if quoteSourcePrecedes(src, boundary) && quoteSourceMatchesContent(src, quotedContent) {
 			matching = append(matching, src)
 		}
 	}
 	if len(matching) == 0 {
-		return nil, nil
+		return nil, 0, nil
 	}
 	slices.SortFunc(matching, func(a, b quoteSource) int {
 		ta, tb := int64(0), int64(0)
@@ -835,14 +1138,128 @@ func findQuoteSourceByContent(
 	if quotedSender != "" {
 		for i := range matching {
 			if matching[i].SenderName == quotedSender {
-				return &matching[i], nil
+				return &matching[i], len(matching), nil
 			}
 		}
 	}
 	if len(matching) == 1 {
-		return &matching[0], nil
+		return &matching[0], 1, nil
 	}
-	return nil, nil
+	return nil, len(matching), nil
+}
+
+func findQuoteSourceByContent(
+	ctx context.Context,
+	tx *Store,
+	accountID, groupID, quotedContent, quotedSender string,
+	boundary quoteBoundary,
+	cache *quoteBatchCache,
+) (*quoteSource, error) {
+	if quotedContent == "" || mediaPlaceholders[strings.TrimSpace(quotedContent)] {
+		return nil, nil
+	}
+	isPrefix := strings.HasSuffix(quotedContent, "…")
+	prefix := ""
+	if isPrefix {
+		prefix = strings.TrimSuffix(quotedContent, "…")
+		if prefix == "" {
+			return nil, nil
+		}
+	}
+
+	if cache != nil {
+		if hit, decided := cache.lookupWindow(quotedContent, quotedSender, boundary); decided {
+			return hit, nil
+		}
+	}
+
+	type sourceExpr struct {
+		guard    string
+		expr     string
+		exprArgs []any
+	}
+	runSourceQuery := func(se sourceExpr, minTime sql.NullInt64, into map[string]models.Message) error {
+		q := tx.gdb(ctx).
+			Select("message_id", "message_time", "sender_name", "sender_uid", "content", "quote").
+			Where(map[string]any{
+				"account_id":         accountID,
+				"group_id":           groupID,
+				"is_deleted":         0,
+				"recall_placeholder": 0,
+			}).
+			Where("message_id <> ?", boundary.MessageID).
+			Where(se.guard)
+		if boundary.MessageTime.Valid {
+			q = q.Where("message_time <= ? OR message_time IS NULL", boundary.MessageTime.Int64)
+		}
+		if minTime.Valid {
+			q = q.Where("message_time >= ? OR message_time IS NULL", minTime.Int64)
+		}
+		q = applyQuoteSourceTextFilter(q, se.expr, se.exprArgs, quotedContent, isPrefix, prefix)
+
+		var rows []models.Message
+		if err := q.Order("message_time DESC NULLS LAST").
+			Order("message_id DESC").
+			Limit(20).
+			Find(&rows).Error; err != nil {
+			return err
+		}
+		for _, r := range rows {
+			if _, exists := into[r.MessageID]; !exists {
+				into[r.MessageID] = r
+			}
+		}
+		return nil
+	}
+
+	contentExpr := sourceExpr{guard: "content IS NOT NULL", expr: "content"}
+	quoteTextExpr := sourceExpr{guard: "quote IS NOT NULL AND (quote->>'text') IS NOT NULL", expr: "(quote->>'text')"}
+	legacyTailExpr := sourceExpr{
+		guard:    "content LIKE '「%' AND (quote IS NULL OR quote = 'null'::jsonb)",
+		expr:     "split_part(content, ?, -1)",
+		exprArgs: []any{quoteSeparator},
+	}
+
+	byID := make(map[string]models.Message)
+	if err := runSourceQuery(contentExpr, sql.NullInt64{}, byID); err != nil {
+		return nil, err
+	}
+
+	var minReplyTime sql.NullInt64
+	if quotedSender != "" && len(byID) > 0 {
+		w0, _, err := pickQuoteSourceCandidate(ctx, tx, accountID, quotedContent, quotedSender, boundary, byID, cache)
+		if err != nil {
+			return nil, err
+		}
+		if w0 != nil && w0.SenderName == quotedSender && w0.MessageTime.Valid {
+			minReplyTime = w0.MessageTime
+		}
+	}
+
+	if err := runSourceQuery(quoteTextExpr, minReplyTime, byID); err != nil {
+		return nil, err
+	}
+
+	winner, matchCount, err := pickQuoteSourceCandidate(ctx, tx, accountID, quotedContent, quotedSender, boundary, byID, cache)
+	if err != nil {
+		return nil, err
+	}
+	if winner != nil && (quotedSender == "" || winner.SenderName == quotedSender) {
+		return winner, nil
+	}
+	if quotedSender == "" && matchCount >= 2 {
+		return nil, nil
+	}
+
+	// Legacy fallback for unparsed historical rows where quote IS NULL.
+	if err := runSourceQuery(legacyTailExpr, sql.NullInt64{}, byID); err != nil {
+		return nil, err
+	}
+	winner, _, err = pickQuoteSourceCandidate(ctx, tx, accountID, quotedContent, quotedSender, boundary, byID, cache)
+	if err != nil {
+		return nil, err
+	}
+	return winner, nil
 }
 
 func resolveQuoteTree(
@@ -851,6 +1268,7 @@ func resolveQuoteTree(
 	accountID, groupID string,
 	root ParsedQuote,
 	outerBoundary quoteBoundary,
+	cache *quoteBatchCache,
 ) (ParsedQuote, bool, error) {
 	var visit func(node ParsedQuote, before quoteBoundary, depth int, resolvingIDs map[string]bool) (ParsedQuote, bool, error)
 	visit = func(node ParsedQuote, before quoteBoundary, depth int, resolvingIDs map[string]bool) (ParsedQuote, bool, error) {
@@ -865,30 +1283,12 @@ func resolveQuoteTree(
 		} else {
 			if resolved.MessageID != nil && *resolved.MessageID != "" {
 				var err error
-				src, err = loadQuoteSourceByID(ctx, tx, accountID, groupID, *resolved.MessageID)
+				src, err = loadQuoteSourceByID(ctx, tx, accountID, groupID, *resolved.MessageID, cache)
 				if err != nil {
 					return node, false, err
 				}
-				if src != nil && quoteSourcePrecedes(*src, before) && sourceMatchesNode(*src, resolved) {
-					if resolved.QuotedContent != "" {
-						senderName := ""
-						if resolved.Sender != nil {
-							senderName = *resolved.Sender
-						}
-						preferred, err := findQuoteSourceByContent(ctx, tx, accountID, groupID, resolved.QuotedContent, senderName, before)
-						if err != nil {
-							return node, false, err
-						}
-						if preferred != nil && preferred.MessageID != src.MessageID {
-							src = preferred
-							resolved.MessageID = nil
-							changed = true
-						}
-					}
-				} else {
+				if src == nil || !quoteSourcePrecedes(*src, before) || !sourceMatchesNode(*src, resolved) {
 					src = nil
-				}
-				if src == nil && resolved.MessageID != nil {
 					resolved.MessageID = nil
 					changed = true
 				}
@@ -899,7 +1299,7 @@ func resolveQuoteTree(
 					senderName = *resolved.Sender
 				}
 				var err error
-				src, err = findQuoteSourceByContent(ctx, tx, accountID, groupID, resolved.QuotedContent, senderName, before)
+				src, err = findQuoteSourceByContent(ctx, tx, accountID, groupID, resolved.QuotedContent, senderName, before, cache)
 				if err != nil {
 					return node, false, err
 				}
@@ -925,7 +1325,7 @@ func resolveQuoteTree(
 			}
 		}
 
-		if resolved.Nested != nil && depth < maxQuoteTreeDepth {
+		if resolved.Nested != nil && depth < maxQuoteTreeDepth && quoteNeedsResolution(resolved.Nested) {
 			nestedBoundary := before
 			if src != nil {
 				nestedBoundary = quoteBoundary{MessageID: src.MessageID, MessageTime: src.MessageTime}
@@ -942,17 +1342,24 @@ func resolveQuoteTree(
 
 		if src != nil && src.Quote != nil && depth < maxQuoteTreeDepth {
 			srcQuote := *src.Quote
+			if cache != nil {
+				if cached, ok := cache.resolvedTree[src.MessageID]; ok && cached != nil {
+					srcQuote = *cached
+				}
+			}
 			if !resolvingIDs[src.MessageID] {
-				nextIDs := make(map[string]bool, len(resolvingIDs)+1)
-				for k, v := range resolvingIDs {
-					nextIDs[k] = v
+				if quoteNeedsResolution(&srcQuote) {
+					nextIDs := make(map[string]bool, len(resolvingIDs)+1)
+					for k, v := range resolvingIDs {
+						nextIDs[k] = v
+					}
+					nextIDs[src.MessageID] = true
+					resolvedSrcQuote, _, err := visit(srcQuote, quoteBoundary{MessageID: src.MessageID, MessageTime: src.MessageTime}, depth+1, nextIDs)
+					if err != nil {
+						return node, false, err
+					}
+					srcQuote = resolvedSrcQuote
 				}
-				nextIDs[src.MessageID] = true
-				resolvedSrcQuote, _, err := visit(srcQuote, quoteBoundary{MessageID: src.MessageID, MessageTime: src.MessageTime}, depth+1, nextIDs)
-				if err != nil {
-					return node, false, err
-				}
-				srcQuote = resolvedSrcQuote
 			} else {
 				srcQuote.Nested = nil
 			}

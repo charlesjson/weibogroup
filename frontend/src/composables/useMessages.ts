@@ -307,6 +307,7 @@ export function useMessages(): MessagesComposable {
           PAGE_SIZE,
           1,
         );
+        if (gen !== generation) return { snapshot: null };
         if (!result.ok || !result.job) {
           historyHint.value = translate('viewer.historySubmitFailed');
           return { snapshot: null };

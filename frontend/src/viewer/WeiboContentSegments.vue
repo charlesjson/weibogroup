@@ -1,14 +1,18 @@
+<script lang="ts">
+import { reactive } from 'vue';
+import type { ShortUrlInfo } from '../types';
+
+// Module-level cache shared across message rows so repeated t.cn links resolve once per account.
+const shortUrlCache = reactive<Record<string, ShortUrlInfo>>({});
+</script>
+
 <script setup lang="ts">
-import { reactive, ref } from 'vue';
+import { ref } from 'vue';
 import { proxiedAssetUrl, safeAssetLink } from '../utils/assets';
 import { localizedError } from '../utils/api';
 import { isWeiboShortUrl } from '../utils/weibo-emoji';
 import { resolveShortUrl } from '../api/messages';
-import type { ShortUrlInfo } from '../types';
 import type { HighlightedWeiboSegment } from '../utils/search-highlights';
-
-// Module-level cache shared across message rows so repeated t.cn links resolve once per account.
-const shortUrlCache = reactive<Record<string, ShortUrlInfo>>({});
 
 const props = defineProps<{
   segments: readonly HighlightedWeiboSegment[];

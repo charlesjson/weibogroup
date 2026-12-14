@@ -50,7 +50,12 @@ const request: { run: () => Promise<void>; refresh: () => Promise<void>; cancel:
     commit: (result) => {
       messages.value = result.messages;
       total.value = result.total;
-      if (page.value >= totalPages.value) page.value = totalPages.value - 1;
+      if (page.value >= totalPages.value) {
+        page.value = totalPages.value - 1;
+        if (result.total > 0 && result.messages.length === 0) {
+          void request.run();
+        }
+      }
     },
     error: (error) => {
       messages.value = [];

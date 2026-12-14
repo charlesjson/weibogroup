@@ -1143,9 +1143,11 @@ func (s *Server) createUnreadSummary(r *request) (any, error) {
 		if err != nil {
 			return err
 		}
+		filterCfg := s.loadMessageFilterConfig(r.Context(), r.owner)
 		baseUnread := func() *gorm.DB {
 			q := tx.Session(&gorm.Session{NewDB: true}).Model(&models.Message{}).
 				Where("account_id = ? AND group_id = ? AND is_deleted = 0", accountID, groupID)
+			q = applyMessageFilterToGorm(q, filterCfg, "messages")
 			if meta.ReadMessageID != nil {
 				rpTime := int64(0)
 				if meta.ReadMessageTime != nil {

@@ -15,7 +15,13 @@ import {
 } from '../../weibo/quote-tree.js';
 import { legacyQuoteVisibleTextSql } from '../quote-index.js';
 import type * as schema from '../schema.js';
-import { MESSAGE_TEXT_INDEX_PREFIX_LENGTH, messages, users } from '../schema.js';
+import {
+  MESSAGE_TEXT_INDEX_PREFIX_LENGTH,
+  UNLINKED_QUOTE_TRUNCATED_PREFIX_LENGTH,
+  messages,
+  unlinkedQuoteRefs,
+  users,
+} from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 import { escapeLikePattern } from '../utils.js';
 
@@ -52,15 +58,20 @@ function quoteSourceFromRow(row: QuoteSourceRow): QuoteSource {
   };
 }
 
+const REVERSE_CANDIDATE_LIMIT = 200 satisfies number;
+
 function quotePrefixKey(value: string): string {
   return Array.from(value).slice(0, 2).join('\u0000');
 }
 
-function quotePrefix(value: string): string {
-  // Reverse lookup does not know how many code points Weibo retained before
-  // its ellipsis. One code point is the shortest valid retained prefix; using
-  // two would miss a legitimate quote such as `a…` for source text `abc`.
-  return Array.from(value).slice(0, 1).join('');
+function truncatedPrefixKeys(value: string): string[] {
+  const codePoints: string[] = Array.from(value);
+  const maxLen: number = Math.min(codePoints.length, UNLINKED_QUOTE_TRUNCATED_PREFIX_LENGTH);
+  const keys: string[] = [];
+  for (let len: number = 1; len <= maxLen; len += 1) {
+    keys.push(codePoints.slice(0, len).join(''));
+  }
+  return keys;
 }
 
 function quoteIndexPrefix(value: string): string {
@@ -180,74 +191,52 @@ export async function resolveMessageQuotes(
     // Common short reply text otherwise pulls hundreds of older quote trees
     // into source expansion and stalls the next realtime acquisition. Keep
     // NULL-time replies: their chronology is checked by message ID instead.
-    const earliestSourceTime: number = reverseSources.reduce(
-      (earliest, item) => Math.min(earliest, item.messageTime ?? 0),
-      Infinity,
-    );
-    // Quote depth is bounded by the parser, so enumerate the paths and use
-    // one pattern-ops index per path. The exact lookup covers ordinary
-    // quotes. The second lookup is restricted to changed source prefixes
-    // and values ending in an ellipsis; the path indexes keep that fallback
-    // limited to relevant quote rows, and the JS tree matcher performs the
-    // authoritative prefix check.
-    const quoteTextPaths: SQL<string | null>[] = Array.from({ length: 11 }, (_, depth) =>
-      quoteTextPath(depth),
-    );
-    const reverseTextPrefixes: string[] = [...new Set(reverseMatchTexts.map(quoteIndexPrefix))];
-    const reverseMatchConditions: SQL[] = [
-      or(
-        ...quoteTextPaths.map(
-          (path) =>
-            and(
-              inArray(quoteTextIndexPrefixPath(path), reverseTextPrefixes),
-              inArray(path, reverseMatchTexts),
-            )!,
-        ),
-      )!,
-    ];
-    const truncatedPrefixPatterns: string[] = [
-      ...new Set(
-        reverseMatchTexts
-          .map((text) => quotePrefix(text))
-          .filter(Boolean)
-          .map((prefix) => `${escapeLikePattern(prefix)}%`),
-      ),
-    ];
-    if (truncatedPrefixPatterns.length > 0) {
-      reverseMatchConditions.push(
-        or(
-          ...quoteTextPaths.flatMap((path) =>
-            truncatedPrefixPatterns.map(
-              (pattern) => sql`(
-            ${quoteTextIndexPrefixPath(path)} LIKE ${pattern} ESCAPE '\\'
-            AND ${path} LIKE ${pattern} ESCAPE '\\'
-            AND ${path} LIKE '%…'
-          )`,
-            ),
-          ),
-        )!,
-      );
-    }
+    const allHaveTime: boolean = reverseSources.every((item) => item.messageTime != null);
+    const earliestSourceTime: number = allHaveTime
+      ? reverseSources.reduce((earliest, item) => Math.min(earliest, item.messageTime!), Infinity)
+      : 0;
+    const exactPrefixes: string[] = [...new Set(reverseMatchTexts.map(quoteIndexPrefix))];
+    const truncKeys: string[] = [...new Set(reverseMatchTexts.flatMap(truncatedPrefixKeys))];
+    const reverseLookups: Array<{ isTruncated: boolean; keys: string[] }> = [];
+    if (exactPrefixes.length > 0) reverseLookups.push({ isTruncated: false, keys: exactPrefixes });
+    if (truncKeys.length > 0) reverseLookups.push({ isTruncated: true, keys: truncKeys });
+
     const reverseTextSet: Set<string> = new Set(reverseMatchTexts);
-    for (const reverseMatch of reverseMatchConditions) {
+    for (const lookup of reverseLookups) {
       checkBudget();
+      const whereParts: SQL[] = [
+        eq(unlinkedQuoteRefs.accountId, accountId),
+        eq(unlinkedQuoteRefs.groupId, groupId),
+        lookup.isTruncated
+          ? sql`${unlinkedQuoteRefs.isTruncated}`
+          : sql`NOT ${unlinkedQuoteRefs.isTruncated}`,
+        inArray(unlinkedQuoteRefs.quotedPrefix, lookup.keys),
+        eq(messages.isDeleted, 0),
+        sql`${messages.quote} IS NOT NULL AND ${messages.quote} != 'null'::jsonb`,
+      ];
+      if (allHaveTime) {
+        whereParts.push(
+          or(isNull(unlinkedQuoteRefs.messageTime), gte(unlinkedQuoteRefs.messageTime, earliestSourceTime))!,
+        );
+      }
       const rows: { messageId: string; messageTime: number | null; quote: unknown }[] = await db
         .select({
           messageId: messages.messageId,
           messageTime: messages.messageTime,
           quote: messages.quote,
         })
-        .from(messages)
-        .where(
+        .from(unlinkedQuoteRefs)
+        .innerJoin(
+          messages,
           and(
-            eq(messages.accountId, accountId),
-            eq(messages.groupId, groupId),
-            eq(messages.isDeleted, 0),
-            or(isNull(messages.messageTime), gte(messages.messageTime, earliestSourceTime)),
-            sql`${messages.quote} IS NOT NULL AND ${messages.quote} != 'null'::jsonb`,
-            reverseMatch,
+            eq(messages.accountId, unlinkedQuoteRefs.accountId),
+            eq(messages.groupId, unlinkedQuoteRefs.groupId),
+            eq(messages.messageId, unlinkedQuoteRefs.messageId),
           ),
         )
+        .where(and(...whereParts))
+        .orderBy(sql`${unlinkedQuoteRefs.messageTime} ASC NULLS LAST`, unlinkedQuoteRefs.messageId)
+        .limit(REVERSE_CANDIDATE_LIMIT)
         .execute();
       for (const row of rows) {
         const quote: ApiQuote | null = normalizeApiQuote(row.quote);
@@ -394,18 +383,6 @@ export async function resolveMessageQuotes(
   }
 
   return { forwardLinked, reverseLinked };
-}
-
-function quoteTextPath(depth: number): SQL<string | null> {
-  let node: SQL<unknown> = sql`${messages.quote}`;
-  for (let index: number = 0; index < depth; index += 1) {
-    node = sql`${node}->'nested'`;
-  }
-  return sql`${node}->>'quotedContent'`;
-}
-
-function quoteTextIndexPrefixPath(path: SQL<string | null>): SQL<string | null> {
-  return sql`left((${path}), ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))})`;
 }
 
 function quoteSourceQuery(db: NodePgDatabase<typeof schema>) {

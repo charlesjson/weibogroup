@@ -339,8 +339,12 @@ async function addPreset(preset: PresetDefinition): Promise<void> {
 
 async function toggleRuleEnabled(rule: MessageFilterRule): Promise<void> {
   if (saving.value) return;
-  const nextRules = rules.value.map((r) => (r.id === rule.id ? { ...r, enabled: !r.enabled } : r));
-  await saveRulesList(nextRules);
+  const previous = rule.enabled;
+  rule.enabled = !previous;
+  const nextRules = rules.value.map((r) => ({ ...r }));
+  if (!(await saveRulesList(nextRules))) {
+    rule.enabled = previous;
+  }
 }
 
 async function removeRule(rule: MessageFilterRule): Promise<void> {

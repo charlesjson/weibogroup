@@ -193,6 +193,7 @@ func (w *worker) poll(ctx context.Context, p *poller) {
 	var cmdWg sync.WaitGroup
 	defer cmdWg.Wait()
 
+	var offset int64
 	for ctx.Err() == nil {
 		var me tgUser
 		probe, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -213,7 +214,6 @@ func (w *worker) poll(ctx context.Context, p *poller) {
 			p.retryAt = 0
 			p.mu.Unlock()
 			w.heartbeat(ctx, p)
-			var offset int64
 			for ctx.Err() == nil {
 				var updates []update
 				err = p.client.call(ctx, "getUpdates", params{"offset": offset, "timeout": 45}, &updates)

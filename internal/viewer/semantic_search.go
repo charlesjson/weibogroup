@@ -371,8 +371,12 @@ func roundScore12(v float64) float64 {
 }
 
 func setLocalHNSWConfig(tx *gorm.DB, efSearch string) {
-	if err := tx.Exec("SELECT set_config('hnsw.iterative_scan', 'strict_order', true)").Error; err == nil {
-		_ = tx.Exec("SELECT set_config('hnsw.ef_search', ?, true)", efSearch).Error
+	if err := tx.Transaction(func(sub *gorm.DB) error {
+		return sub.Exec("SELECT set_config('hnsw.iterative_scan', 'strict_order', true)").Error
+	}); err == nil {
+		_ = tx.Transaction(func(sub *gorm.DB) error {
+			return sub.Exec("SELECT set_config('hnsw.ef_search', ?, true)", efSearch).Error
+		})
 	}
 }
 

@@ -74,7 +74,7 @@ const GROUPS: AdminNavigationGroup[] = [
       { id: 'jobs', labelKey: 'admin.tabs.jobs', icon: 'job' },
       { id: 'trash', labelKey: 'admin.tabs.trash', icon: 'trash' },
       { id: 'messageFilters', labelKey: 'admin.tabs.messageFilters', icon: 'filter', lazy: true },
-      { id: 'specialFollows', labelKey: 'admin.tabs.specialFollows', icon: 'star', lazy: true },
+      { id: 'specialFollows', labelKey: 'admin.tabs.specialFollows', icon: 'star' },
     ],
   },
   {

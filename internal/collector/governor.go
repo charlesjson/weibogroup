@@ -365,19 +365,24 @@ func (g *AccountSessionGovernor) RecordProbeError(err error) {
 		g.tripBreakerLocked(now)
 		return
 	}
+	if errors.Is(err, weiboclient.ErrMalformed) {
+		// Malformed probe responses leave the breaker half-open and the session degraded so
+		// recoverMalformedProbe can claim a recovery token immediately and run HTTP cookie recovery.
+		g.breaker = BreakerHalfOpen
+		g.status = AccountStatusDegraded
+		g.degradedUntil = now.Add(g.cooldownBase)
+		g.cooldownUntil = time.Time{}
+		return
+	}
 	if out == OutcomeRateLimit {
 		rl := now.Add(g.cooldownBase)
 		if rl.After(g.rateLimitUntil) {
 			g.rateLimitUntil = rl
 		}
 	}
-	// Inconclusive probe failures (malformed body, rate-limit, transient network)
-	// leave the breaker half-open and the session degraded so BeginSessionRecovery
-	// can claim a recovery token immediately and run HTTP cookie recovery.
-	g.breaker = BreakerHalfOpen
 	g.status = AccountStatusDegraded
 	g.degradedUntil = now.Add(g.cooldownBase)
-	g.cooldownUntil = time.Time{}
+	g.tripBreakerLocked(now)
 }
 
 func (g *AccountSessionGovernor) RecordProbeSuccess() {

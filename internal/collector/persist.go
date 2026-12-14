@@ -243,6 +243,18 @@ func PersistBatch(ctx context.Context, tx *Store, group ResolvedGroup, rawMessag
 		}
 	}
 
+	var preBatchNewest *quoteBoundary
+	for _, norm := range normalizedList {
+		if norm.Message.Quote == nil && norm.Message.MessageTime != nil {
+			var err error
+			preBatchNewest, err = tx.newestVisibleQuoteBoundary(ctx, group.AccountID, group.ID, nil)
+			if err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
+
 	var quoteCandidateIDs []string
 	var newlyEligibleIDs []string
 	var allObservedIDs []string
@@ -331,8 +343,12 @@ func PersistBatch(ctx context.Context, tx *Store, group ResolvedGroup, rawMessag
 			})
 		}
 
-		if wr.Changed || wr.Inserted || norm.Message.Quote != nil {
-			quoteCandidateIDs = append(quoteCandidateIDs, mid)
+		if wr.Changed || wr.Inserted {
+			skipQuoteRepair := wr.Inserted && norm.Message.Quote == nil && norm.Message.MessageTime != nil &&
+				(preBatchNewest == nil || preBatchNewest.strictlyPrecedes(mid, norm.Message.MessageTime))
+			if !skipQuoteRepair {
+				quoteCandidateIDs = append(quoteCandidateIDs, mid)
+			}
 		}
 
 		allAssets = append(allAssets, assetsToWrite...)

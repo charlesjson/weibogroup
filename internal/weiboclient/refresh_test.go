@@ -442,3 +442,45 @@ func TestSetCookiesParsesSinaFullWeekdayExpiresAndALFValueFallback(t *testing.T)
 		t.Fatal("expected ShouldProactivelyRenewSSO=true when ALF has <= 24d remaining")
 	}
 }
+
+func TestRefreshRecoveryFallsBackToSinaSSOOnLoginRedirect(t *testing.T) {
+	var subRenewed atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Host == "weibo.com" && r.URL.Path == "/":
+			if subRenewed.Load() {
+				w.Write([]byte("<html>ok</html>"))
+				return
+			}
+			http.Redirect(w, r, "https://weibo.com/login.php", 302)
+		case r.Host == "login.sina.com.cn" && r.URL.Path == "/sso/login.php":
+			subRenewed.Store(true)
+			http.SetCookie(w, &http.Cookie{Name: "ALC", Value: "alc-rotated", Domain: ".login.sina.com.cn", Path: "/", MaxAge: 86400})
+			http.SetCookie(w, &http.Cookie{Name: "SUB", Value: "sub-fresh", Domain: ".weibo.com", Path: "/", MaxAge: 86400})
+			w.Write([]byte(`<script>location.replace("https://weibo.com/")</script>`))
+		case r.Host == "api.weibo.com" && r.URL.Path == "/chat":
+			w.Write([]byte("<html>chat</html>"))
+		case r.Host == "api.weibo.com" && r.URL.Path == "/webim/query_primary_info.json":
+			if !subRenewed.Load() {
+				w.WriteHeader(401)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(Obj{"profile": Obj{"id": "8014516591"}})
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	future := float64(time.Now().Add(7 * 24 * time.Hour).Unix())
+	s := NewSession(localRoundTripper{strings.TrimPrefix(srv.URL, "http://")}, []StoredCookie{
+		{Name: "SUB", Value: "sub-expired", Domain: ".weibo.com", Path: "/", Expires: future},
+		{Name: "ALC", Value: "alc-old", Domain: ".login.sina.com.cn", Path: "/", Expires: future},
+	})
+	s.SetUID("8014516591")
+
+	res, err := s.Refresh(context.Background(), RefreshOptions{Mode: RefreshRecovery})
+	if err != nil || res == nil || !res.Refreshed {
+		t.Fatalf("expected RefreshRecovery to fall back to Sina SSO on /login.php redirect, got res=%+v err=%v", res, err)
+	}
+}

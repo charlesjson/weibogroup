@@ -713,7 +713,7 @@ func (s *Store) UpsertUsers(ctx context.Context, users []StoredUser) error {
 			Where: clause.Where{Exprs: []clause.Expression{clause.Expr{
 				SQL: `(excluded.screen_name IS NOT NULL AND users.screen_name IS DISTINCT FROM excluded.screen_name)
 					OR (excluded.profile_url IS NOT NULL AND users.profile_url IS DISTINCT FROM excluded.profile_url)
-					OR split_part(COALESCE(users.avatar_url,''), '?', 1) IS DISTINCT FROM split_part(COALESCE(excluded.avatar_url,''), '?', 1)`,
+					OR (excluded.avatar_url IS NOT NULL AND split_part(COALESCE(users.avatar_url,''), '?', 1) IS DISTINCT FROM split_part(COALESCE(excluded.avatar_url,''), '?', 1))`,
 			}}},
 		}).Create(&rows).Error; err != nil {
 			return err
@@ -1186,11 +1186,21 @@ func (s *Store) UpsertAssets(ctx context.Context, assets []StoredAsset) error {
 }
 
 func (s *Store) ListBrokenFIDAssets(ctx context.Context, accountID, groupID string) ([]BrokenFIDAsset, error) {
+	titleCol := clause.Column{Table: "message_assets", Name: "title"}
 	q := s.gdb(ctx).Model(&models.MessageAsset{}).
 		Joins("JOIN messages AS m ON m.account_id = message_assets.account_id AND m.group_id = message_assets.group_id AND m.message_id = message_assets.message_id").
-		Where("message_assets.account_id = ? AND message_assets.asset_type = 'fid' AND m.is_deleted = 0 AND (message_assets.title IS NULL OR btrim(message_assets.title) = '' OR message_assets.title = ?)", accountID, AudioFIDMarker)
+		Where(map[string]any{
+			"message_assets.account_id": accountID,
+			"message_assets.asset_type": "fid",
+			"m.is_deleted":              0,
+		}).
+		Where(clause.Or(
+			clause.Eq{Column: titleCol, Value: nil},
+			clause.Expr{SQL: "btrim(message_assets.title) = ''"},
+			clause.IN{Column: titleCol, Values: []any{AudioFIDMarker, "__weibo_audio_fid__"}},
+		))
 	if groupID != "" {
-		q = q.Where("message_assets.group_id = ?", groupID)
+		q = q.Where(map[string]any{"message_assets.group_id": groupID})
 	}
 	var out []BrokenFIDAsset
 	err := q.Select("message_assets.group_id, message_assets.message_id, message_assets.asset_key").Scan(&out).Error

@@ -479,19 +479,26 @@ async function onJumpSpecialFollow(specificMessageId?: string): Promise<void> {
     ? unreadSpecialFollows.value.find((item) => item.messageId === specificMessageId)
     : unreadSpecialFollows.value[0];
   if (!accountId || !groupId || !target || specialFollowJump) return;
+  const prevBrowsingContext = browsingContext.value;
+  const prevBrowsingSpecial = browsingSpecialFollows;
+  const neededFetch = !messages.value.some((message) => message.messageId === target.messageId);
   const current = () =>
     specialFollowJump === target && activeAccountId.value === accountId && activeGroupId.value === groupId;
   specialFollowJump = target;
   browsingSpecialFollows = true;
   browsingContext.value = true;
   try {
-    if (!messages.value.some((message) => message.messageId === target.messageId)) {
+    if (neededFetch) {
       reset();
       await fetchWindow(accountId, groupId, { focusMessageId: target.messageId });
     }
     await nextTick();
     if (!current()) return;
     if (!messageListRef.value?.revealUnread(target.messageId)) {
+      if (!neededFetch) {
+        browsingContext.value = prevBrowsingContext;
+        browsingSpecialFollows = prevBrowsingSpecial;
+      }
       setHint(t('viewer.messageNotFound', { error: target.messageId }));
       return;
     }
@@ -883,32 +890,24 @@ function onDestroyAllPublicDms(): void {
 function mergeLiveGroupMessages(accountId: string, groupId: string, liveMessages: LiveGroupMessage[]): number {
   if (!liveMessages.length) return 0;
   const existingById = new Map(messages.value.map((m) => [String(m.messageId), m]));
-  const toMerge: Message[] = liveMessages.map((live) => {
+  const toMerge: Message[] = [];
+  for (const live of liveMessages) {
     const existing = existingById.get(String(live.messageId));
-    if (existing) {
-      return {
-        ...existing,
-        senderUid: live.senderUid || existing.senderUid,
-        senderName: live.senderName || existing.senderName,
-        content: live.content || existing.content,
-        messageTime: live.messageTime || existing.messageTime,
-        mediaType: live.mediaType ?? existing.mediaType,
-        rawJson: live.raw ?? existing.rawJson,
-      };
-    }
-    return {
-      accountId,
-      groupId,
-      messageId: String(live.messageId),
-      senderUid: live.senderUid || null,
-      senderName: live.senderName || null,
-      content: live.content,
-      messageTime: live.messageTime,
-      mediaType: live.mediaType,
-      rawJson: live.raw,
-    };
-  });
-  setMessages(toMerge, 'merge');
+    if (!existing) continue;
+    toMerge.push({
+      ...existing,
+      senderUid: live.senderUid || existing.senderUid,
+      senderName: live.senderName || existing.senderName,
+      senderAvatarUrl: live.senderAvatarUrl || existing.senderAvatarUrl,
+      content: live.content || existing.content,
+      messageTime: live.messageTime || existing.messageTime,
+      mediaType: live.mediaType ?? existing.mediaType,
+      rawJson: live.raw ?? existing.rawJson,
+    });
+  }
+  if (toMerge.length > 0) {
+    setMessages(toMerge, 'merge');
+  }
   return toMerge.length;
 }
 
@@ -2021,7 +2020,10 @@ const liveUpdates: ReturnType<typeof useWebSocket> = useWebSocket(
             delta.messages.some((m) => m.messageId === newestId.value))))
     ) {
       setMessages(delta.messages, 'merge');
-      if (newestId.value === event.newestMessageId) browsingContext.value = false;
+      if (newestId.value === event.newestMessageId) {
+        browsingContext.value = false;
+        browsingSpecialFollows = false;
+      }
     } else if (!newestId.value && !initialLoading.value) {
       void onLoadNewer();
     } else {
@@ -2064,7 +2066,6 @@ onUnmounted(() => {
 onBeforeUnmount(() => {
   dateJumpGeneration++;
   dmThreadController?.abort();
-  newDmLookupController?.abort();
   specialFollowSummaryController?.abort();
   specialFollowGroupController?.abort();
   if (searchTimer !== null) clearTimeout(searchTimer);
@@ -2194,7 +2195,7 @@ watch(
         <strong>{{ $t('viewer.dmDialogTitle', { recipient: dmTarget.name }) }}</strong>
         <span class="dm-modal-uid">UID: {{ dmTarget.uid }}</span>
       </div>
-      <div v-if="activeAccount && !activeAccount.online" class="dm-modal-offline" role="alert">
+      <div v-if="activeAccount && activeAccount.online === false" class="dm-modal-offline" role="alert">
         <span>{{ $t('viewer.accountOfflineWarning') }}</span>
         <button type="button" class="dm-rescan-btn" @click="openRescanModal(activeAccount)">
           <ActionIcon name="rescan" />
@@ -2353,7 +2354,7 @@ watch(
         @refresh-dm="
           activeAccountId &&
           activeDmContact &&
-          loadDmThread(activeAccountId, activeDmContact.uid, { refresh: true })
+          loadDmThread(activeAccountId, activeDmContact.uid, { refresh: true, q: dmSearchQuery || undefined })
         "
       />
       <div class="main-grid">
@@ -2431,7 +2432,11 @@ watch(
               (backfill) =>
                 activeAccountId &&
                 activeDmContact &&
-                loadDmThread(activeAccountId, activeDmContact.uid, { appendOlder: true, backfill })
+                loadDmThread(activeAccountId, activeDmContact.uid, {
+                  appendOlder: true,
+                  backfill,
+                  q: dmSearchQuery || undefined,
+                })
             "
             @search="
               (q) => {
@@ -2443,6 +2448,7 @@ watch(
             "
             @sent="
               () => {
+                dmSearchQuery = '';
                 if (activeAccountId && activeDmContact) {
                   void loadDmThread(activeAccountId, activeDmContact.uid);
                   void loadDmContacts(activeAccountId);

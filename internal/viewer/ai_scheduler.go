@@ -249,9 +249,7 @@ func (sch *aiSummaryScheduler) processRunnable(ctx context.Context, sc aiSchedul
 
 	deferRun := func(msg string, delay int) {
 		clamped := max(30, min(delay, 3600))
-		if len(msg) > 500 {
-			msg = msg[:500]
-		}
+		msg = clipRunes(msg, 500)
 		_ = db.Model(&models.AISummaryScheduleRun{}).
 			Where("id = ? AND status = 'running'", runID).
 			Updates(map[string]any{
@@ -316,10 +314,7 @@ func (sch *aiSummaryScheduler) processRunnable(ctx context.Context, sc aiSchedul
 	}
 	if reply.JobId == "" {
 		if reply.Code == "NO_MESSAGES" {
-			errMsg := reply.Error
-			if len(errMsg) > 500 {
-				errMsg = errMsg[:500]
-			}
+			errMsg := clipRunes(reply.Error, 500)
 			_ = db.Model(&models.AISummaryScheduleRun{}).
 				Where("id = ? AND status = 'running'", runID).
 				Updates(map[string]any{

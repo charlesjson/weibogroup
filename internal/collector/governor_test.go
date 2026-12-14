@@ -178,3 +178,54 @@ func TestReadLivePostWithoutGovernor(t *testing.T) {
 		t.Fatalf("readLivePost failed without governor: res=%+v code=%q", res, code)
 	}
 }
+
+func TestRecordProbeErrorBackoffAndBuildPostBodyDeletedNumber(t *testing.T) {
+	now := time.Unix(2_000_000, 0)
+	gov := NewGovernor(GovernorOptions{
+		Mode:           GovernorEnforce,
+		Burst:          2,
+		RefillInterval: 100 * time.Millisecond,
+		CooldownBase:   time.Second,
+		CooldownMax:    10 * time.Second,
+		JitterRatio:    0,
+		Now:            func() time.Time { return now },
+	})
+	gov.SetSessionStatus(AccountStatusActive)
+
+	gov.RecordProbeError(weiboclient.ErrRateLimit)
+	if gov.BreakerState() != BreakerOpen || gov.ShouldProbe() {
+		t.Fatalf("expected ErrRateLimit probe failure to trip breaker, got state=%s", gov.BreakerState())
+	}
+	now = now.Add(2 * time.Second)
+	gov.RecordProbeError(weiboclient.ErrNetwork)
+	if gov.BreakerState() != BreakerOpen || gov.ShouldProbe() {
+		t.Fatalf("expected ErrNetwork probe failure to trip breaker, got state=%s", gov.BreakerState())
+	}
+	gov.RecordProbeError(weiboclient.ErrMalformed)
+	if gov.BreakerState() != BreakerHalfOpen {
+		t.Fatalf("expected ErrMalformed probe failure to stay half-open for recovery, got state=%s", gov.BreakerState())
+	}
+
+	body := buildPostBody(map[string]any{
+		"idstr":    "98765",
+		"text_raw": "intact post",
+		"deleted":  json.Number("0"),
+		"user":     map[string]any{"screen_name": "Author"},
+	}, "98765", 0)
+	if body == nil || !body.Complete {
+		t.Fatalf("expected json.Number(\"0\") deleted flag to produce Complete=true, got %+v", body)
+	}
+
+	if got := historyIngestSource("initial-backfill"); got != "startup" {
+		t.Fatalf("initial-backfill mapped to %q, want startup", got)
+	}
+	if got := historyIngestSource("backfill"); got != "backfill" {
+		t.Fatalf("backfill mapped to %q, want backfill", got)
+	}
+	if got := historyIngestSource("catchup"); got != "catchup" {
+		t.Fatalf("catchup mapped to %q, want catchup", got)
+	}
+	if got := historyIngestSource("manual"); got != "manual-history" {
+		t.Fatalf("default mapped to %q, want manual-history", got)
+	}
+}

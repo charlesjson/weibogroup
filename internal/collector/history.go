@@ -205,6 +205,19 @@ func completeProfileSync(ctx context.Context, hctx HistoryQuantumContext, job *H
 	return nil
 }
 
+func historyIngestSource(jobKind string) string {
+	switch jobKind {
+	case "initial-backfill":
+		return "startup"
+	case "backfill":
+		return "backfill"
+	case "catchup":
+		return "catchup"
+	default:
+		return "manual-history"
+	}
+}
+
 func RunHistoryJobQuantum(ctx context.Context, hctx HistoryQuantumContext) (string, error) {
 	job, err := hctx.Store.ClaimDueHistoryJob(ctx, hctx.Account.ID, hctx.Owner, hctx.OnlyCanceling)
 	if err != nil || job == nil {
@@ -265,7 +278,7 @@ func RunHistoryJobQuantum(ctx context.Context, hctx HistoryQuantumContext) (stri
 		return "processed", nil
 	}
 
-	p, err := PersistMessagesAtomically(ctx, hctx.Store, grp, msgs, hctx.FIDQueue, "history", func(tx *Store, res *PersistBatchResult) error {
+	p, err := PersistMessagesAtomically(ctx, hctx.Store, grp, msgs, hctx.FIDQueue, historyIngestSource(job.JobKind), func(tx *Store, res *PersistBatchResult) error {
 		if res.OldestMID != "" && res.NewestMID != "" {
 			if rerr := tx.RecordHistoryPage(ctx, job.AccountID, job.GroupID, from, res.NewestMID, res.OldestMID, reqCount); rerr != nil {
 				return rerr

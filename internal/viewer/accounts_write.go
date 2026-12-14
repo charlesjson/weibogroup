@@ -326,8 +326,10 @@ func (s *Server) manageAccounts(r *request) (any, error) {
 				return apiError{409, "ACCOUNT_ARCHIVED", "Restore the account before editing it"}
 			}
 			updates := map[string]any{
-				"label":      opt(jsvalue.Trim(txt(r.body["label"]))),
 				"updated_at": now,
+			}
+			if rawLabel, ok := r.body["label"]; ok {
+				updates["label"] = opt(jsvalue.Trim(txt(rawLabel)))
 			}
 			if raw, ok := r.body["profileDir"]; ok {
 				path, err := s.checkProfileGorm(ctx, tx, txt(raw), id, r.owner)

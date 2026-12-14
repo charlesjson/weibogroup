@@ -236,6 +236,11 @@ func (s *Server) purge(r *request, id string) (result any, retErr error) {
 			}
 			counts[target.key] = res.RowsAffected
 		}
+		if tx.Migrator().HasTable(&models.SpecialFollowRead{}) {
+			if res := tx.Where(map[string]any{"account_id": id}).Delete(&models.SpecialFollowRead{}); res.Error != nil {
+				return res.Error
+			}
+		}
 		if err = purgeAccountReferences(ctx, tx, id, worker, r.owner); err != nil {
 			return err
 		}
