@@ -1,6 +1,7 @@
 package viewer
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -118,4 +119,24 @@ func TestMonitorMessageTypesValidationAndContracts(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestProfileObjectAndMonitorRuleJSONTypes(t *testing.T) {
+	sc := 4
+	raw, err := json.Marshal(profileObject(UserProfileRow{UID: "123", SunshineCredit: &sc}))
+	if err != nil {
+		t.Fatalf("marshal profileObject: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal profileObject: %v", err)
+	}
+	if num, ok := decoded["sunshineCredit"].(float64); !ok || num != 4 {
+		t.Fatalf("expected numeric sunshineCredit=4, got %#v (%T)", decoded["sunshineCredit"], decoded["sunshineCredit"])
+	}
+
+	ruleObj := monitorRule(object{"id": 1, "messageTypes": []string{"red_envelope"}})
+	if _, ok := ruleObj["messageTypes"]; !ok {
+		t.Fatalf("expected monitorRule to project messageTypes, got %#v", ruleObj)
+	}
 }

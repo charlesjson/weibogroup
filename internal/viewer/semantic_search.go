@@ -475,7 +475,7 @@ func (svc *semanticService) fetchStatusCounts(ctx context.Context, ownerUserID s
 		}
 		cov := 0.0
 		if counts.Eligible > 0 {
-			cov = float64(counts.Ready) / float64(counts.Eligible)
+			cov = min(1.0, max(0.0, float64(counts.Ready)/float64(counts.Eligible)))
 		}
 		svc.statusCache[cacheKey] = cachedSemanticCounts{
 			counts:    counts,
@@ -539,7 +539,7 @@ func (svc *semanticService) status(ctx context.Context, ownerUserID string) (obj
 
 	coverage := 0.0
 	if eligible > 0 {
-		coverage = float64(ready) / float64(eligible)
+		coverage = min(1.0, max(0.0, float64(ready)/float64(eligible)))
 	}
 	return object{
 		"enabled":          svc.cfg.Enabled,

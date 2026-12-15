@@ -295,7 +295,7 @@ type UserProfileRow struct {
 	Location       *string `gorm:"column:location"`
 	Education      *string `gorm:"column:education"`
 	WorkExperience *string `gorm:"column:work_experience"`
-	SunshineCredit *string `gorm:"column:sunshine_credit"`
+	SunshineCredit *int    `gorm:"column:sunshine_credit"`
 	RegisteredAt   *string `gorm:"column:registered_at"`
 	StatusesCount  *int    `gorm:"column:statuses_count"`
 	FriendsCount   *int    `gorm:"column:friends_count"`
