@@ -12,11 +12,11 @@ export default defineConfig({
     },
   },
   webServer: [
-    { command: 'node contracts/support/deny-proxy.cjs', port: 19174, reuseExistingServer: false },
+    { command: 'node frontend/e2e/support/deny-proxy.cjs', port: 19174, reuseExistingServer: false },
     {
       ...(base.webServer as Exclude<typeof base.webServer, unknown[] | undefined>),
       command:
-        './node_modules/.bin/vite --config contracts/support/vite-loopback.config.ts --host 127.0.0.1 --port 5173 --strictPort',
+        './node_modules/.bin/vite --config frontend/e2e/support/vite-loopback.config.ts --host 127.0.0.1 --port 5173 --strictPort',
       reuseExistingServer: false,
     },
   ],

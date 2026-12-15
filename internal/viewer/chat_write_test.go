@@ -801,32 +801,3 @@ func TestReadChatVideoValidationAndFieldOrder(t *testing.T) {
 		}
 	}
 }
-
-func TestChatDMWritePathMatching(t *testing.T) {
-	cases := []struct {
-		path    string
-		want    bool
-		sub3    string
-		sub4    string
-		sub5    string
-	}{
-		{"/api/ui/accounts/acc1/direct-messages", true, "", "", ""},
-		{"/api/v1/accounts/acc1/direct-messages/image", true, "/image", "", ""},
-		{"/api/ui/accounts/acc1/direct-messages/file", true, "/file", "", ""},
-		{"/api/v1/accounts/acc1/direct-messages/video", true, "/video", "", ""},
-		{"/api/ui/accounts/acc1/direct-messages/5000123/recall", true, "", "5000123", "recall"},
-		{"/api/v1/accounts/acc1/direct-messages/5000123/recall", true, "", "5000123", "recall"},
-		{"/api/ui/accounts/acc1/direct-messages/5000123/destroy", false, "", "", ""},
-		{"/api/ui/accounts/acc1/direct-messages/block", false, "", "", ""},
-	}
-	for _, tc := range cases {
-		m := chatDMWritePath.FindStringSubmatch(tc.path)
-		if (m != nil) != tc.want {
-			t.Errorf("chatDMWritePath(%q) matched=%v, want %v", tc.path, m != nil, tc.want)
-			continue
-		}
-		if m != nil && (m[3] != tc.sub3 || m[4] != tc.sub4 || m[5] != tc.sub5) {
-			t.Errorf("chatDMWritePath(%q) groups=(%q,%q,%q), want (%q,%q,%q)", tc.path, m[3], m[4], m[5], tc.sub3, tc.sub4, tc.sub5)
-		}
-	}
-}

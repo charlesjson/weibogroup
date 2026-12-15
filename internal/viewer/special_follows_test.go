@@ -73,7 +73,7 @@ func TestSpecialFollowEmptyShortCircuit(t *testing.T) {
 }
 
 func TestSpecialFollowRouteSchemasLoaded(t *testing.T) {
-	schemas, err := loadRequestContracts("../../dist/viewer-docs")
+	schemas, err := loadRequestContracts()
 	if err != nil {
 		t.Fatalf("loadRequestContracts failed: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestSpecialFollowRouteSchemasLoaded(t *testing.T) {
 func TestSpecialFollowReadReceipt(t *testing.T) {
 	db, orm := openViewerSearchTestDB(t)
 	cfg := workerconfig.Application{Config: workerconfig.Config{Timezone: "Asia/Shanghai"}}
-	server, err := New(db, cfg, "messages,read-state", "", "", "", "../../dist/viewer-docs", false)
+	server, err := New(db, cfg, "messages,read-state", "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

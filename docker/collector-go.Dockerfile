@@ -6,7 +6,6 @@ RUN go mod download
 COPY cmd/weibogroup-collector ./cmd/weibogroup-collector
 COPY internal ./internal
 COPY rpc/*.go ./rpc/
-COPY src/weibo/certs ./src/weibo/certs
 COPY drizzle-pg/embed.go drizzle-pg/*.sql ./drizzle-pg/
 COPY drizzle-pg/meta/_journal.json ./drizzle-pg/meta/
 RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o /weibogroup-collector ./cmd/weibogroup-collector

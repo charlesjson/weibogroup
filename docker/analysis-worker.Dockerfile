@@ -5,7 +5,6 @@ RUN go mod download
 COPY internal ./internal
 COPY rpc/*.go ./rpc/
 COPY analysisworker/*.go analysisworker/catalog.json ./analysisworker/
-COPY src/weibo/certs ./src/weibo/certs
 COPY drizzle-pg/embed.go drizzle-pg/*.sql ./drizzle-pg/
 COPY drizzle-pg/meta/_journal.json ./drizzle-pg/meta/
 RUN CGO_ENABLED=0 go test ./analysisworker && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o /weibogroup-analysis-worker ./analysisworker

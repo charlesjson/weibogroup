@@ -32,9 +32,9 @@ if [ ! -d node_modules ]; then
   npm ci
 fi
 
-# Host-side sanity build (frontend + server bundle). The Docker images compile
+# Host-side sanity build (frontend). The Docker images compile
 # their own copies from source, so this is only a fast local check.
-npm run build:all
+npm run build
 
 # Recompile every service image from the latest source while reusing valid
 # Docker layers; changed source still invalidates the corresponding layers.

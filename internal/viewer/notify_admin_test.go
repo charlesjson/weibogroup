@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -553,11 +552,7 @@ func TestRetryPushJobStatusRulesAndUnsupportedChannelTestMessage(t *testing.T) {
 }
 
 func TestNotifyAdminNewEndpointsSchemaValidation(t *testing.T) {
-	docsDir, err := filepath.Abs(filepath.Join("..", "..", "dist", "viewer-docs"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	contracts, err := loadRequestContracts(docsDir)
+	contracts, err := loadRequestContracts()
 	if err != nil {
 		t.Fatalf("loadRequestContracts failed: %v", err)
 	}
@@ -631,10 +626,6 @@ func TestNotifyAdminNewEndpointsSchemaValidation(t *testing.T) {
 func TestNotifyAdminEndpointsIntegration(t *testing.T) {
 	db, orm := openViewerSearchTestDB(t)
 	ctx := context.Background()
-	docsDir, err := filepath.Abs(filepath.Join("..", "..", "dist", "viewer-docs"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Chdir(t.TempDir())
 
 	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -653,7 +644,7 @@ func TestNotifyAdminEndpointsIntegration(t *testing.T) {
 	cfg := workerconfig.Application{
 		Config: workerconfig.Config{Timezone: "Asia/Shanghai"},
 	}
-	s, err := New(db, cfg, "notification-admin,notification-targets,notification-rules", "", "", "", docsDir, false)
+	s, err := New(db, cfg, "notification-admin,notification-targets,notification-rules", "", "", "")
 	if err != nil {
 		t.Fatalf("viewer.New failed: %v", err)
 	}

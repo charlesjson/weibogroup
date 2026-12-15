@@ -12,6 +12,7 @@ services:
       - "127.0.0.1:5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      - ./docker/weibogroup-init-0090.sql:/docker-entrypoint-initdb.d/01-weibogroup-init.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d weibogroup"]
       interval: 5s
@@ -43,9 +44,10 @@ services:
 
   collector:
     init: true
+    user: "1000:1000"
     build:
       context: .
-      dockerfile: docker/collector.Dockerfile
+      dockerfile: docker/collector-go.Dockerfile
     restart: unless-stopped
     logging:
       driver: json-file
@@ -67,12 +69,13 @@ services:
         condition: service_healthy
     environment:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
+      WEIBO_SKIP_MIGRATIONS: "1"
       SERVICE_NAME: collector
       LOG_DIR: /app/logs
       # Per-account browser profiles are created dynamically by the onboarding
       # flow and persist in the weibo-profiles volume (no host hard-coding).
       WEIBO_PROFILES_DIR: /app/profiles
-    command: ["node", "dist/app/collector.js"]
+    command: ["/app/bin/weibogroup-collector"]
     volumes:
       - ./config:/app/config:ro
       - ./data:/app/data
@@ -81,9 +84,10 @@ services:
 
   viewer:
     init: true
+    user: "1000:1000"
     build:
       context: .
-      dockerfile: docker/viewer.Dockerfile
+      dockerfile: docker/viewer-go.Dockerfile
     restart: unless-stopped
     depends_on:
       postgres:
@@ -93,6 +97,7 @@ services:
     environment:
       AI_ANALYSIS_SOCKET: /app/run/analysis/service.sock
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
+      WEIBO_SKIP_MIGRATIONS: "1"
       SERVICE_NAME: viewer
       LOG_DIR: /app/logs
       REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-true}
@@ -105,9 +110,8 @@ services:
       - 10.10.20.1
       - 8.8.8.8
       - 114.114.114.114
-    command: ["node", "dist/app/viewer.js"]
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:8787/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      test: ["CMD", "/app/bin/weibogroup-viewer", "-healthcheck"]
       interval: 10s
       timeout: 5s
       retries: 6

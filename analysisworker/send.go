@@ -17,7 +17,7 @@ import (
 
 	"weibogroup/internal/models"
 	"weibogroup/internal/weiboclient"
-	"weibogroup/src/weibo/certs"
+	"weibogroup/internal/weiboclient/certs"
 )
 
 const handshakeURL = "https://web.im.weibo.com/im/handshake"

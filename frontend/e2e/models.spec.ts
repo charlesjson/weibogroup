@@ -1,9 +1,9 @@
 import { expect, test } from 'playwright/test';
-import helpers from '../../contracts/viewer/browser-helpers.json';
+import helpers from './fixtures/browser-helpers.json';
 import { compareMessageId } from '../src/utils/message-id';
 import { messageReferenceSegments, renderMessageReferencesMarkdown } from '../src/utils/message-links';
 import { safeAuthenticationCallback, loginLocation } from '../src/utils/auth-continuation';
-import reply from '../../contracts/viewer/nested-reply.json';
+import reply from './fixtures/nested-reply.json';
 import {
   buildBindCommand,
   formatTargetDisplay,

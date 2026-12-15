@@ -29,13 +29,13 @@ context="$workspace/image"
 mkdir -p "$source_dir" "$context/bin"
 
 # Build in a temporary workspace so asset generation leaves the local app alone.
-cp -R analysisworker cmd drizzle-pg frontend internal matcher rpc scripts src telegramworker "$source_dir"
-cp go.mod go.sum package.json package-lock.json package.yml tsconfig.json vite.config.ts "$source_dir"
+cp -R analysisworker assets cmd drizzle-pg frontend internal matcher rpc telegramworker "$source_dir"
+cp go.mod go.sum package.json package-lock.json package.yml vite.config.ts "$source_dir"
 ln -s "$repo/node_modules" "$source_dir/node_modules"
 (
   cd "$source_dir"
   npm run build
-  node --import tsx scripts/build-viewer-docs.cjs "$context/viewer-docs"
+  cp -R assets/viewer-docs "$context/viewer-docs"
   CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$context/bin/" \
     ./cmd/weibogroup-viewer ./cmd/weibogroup-collector ./cmd/weibogroup-migrate ./telegramworker ./analysisworker
   # The matcher uses QuickJS through cgo. Link it on the host for the target architecture.

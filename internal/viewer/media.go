@@ -3,10 +3,7 @@ package viewer
 import (
 	"bytes"
 	"context"
-	"database/sql"
-	"encoding/base64"
 	"errors"
-	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -20,7 +17,6 @@ import (
 	"time"
 	"weibogroup/internal/models"
 	"weibogroup/internal/weiboclient"
-	"weibogroup/internal/workerconfig"
 )
 
 const maxAssetBytes = 200 * 1024 * 1024
@@ -33,12 +29,6 @@ type mediaReply struct {
 	body    []byte
 }
 type mediaProxy struct {
-	cache                      *redis.Client
-	lease                      *sql.DB
-	leaseConn                  *sql.Conn
-	leaseOrm                   *gorm.DB
-	generationKey, generation  string
-	cacheTimeout               time.Duration
 	emojiFlight                singleflight.Group
 	client                     *http.Client
 	fetchSlots, transcodeSlots chan struct{}
@@ -423,104 +413,16 @@ func (m *mediaProxy) startPruning(orm *gorm.DB) {
 	}()
 }
 func (m *mediaProxy) close() {
-	if m.leaseConn != nil {
-		m.leaseConn.Close()
-	}
-	if m.lease != nil {
-		m.lease.Close()
-	}
-	if m.cache != nil {
-		m.cache.Close()
-	}
 	if m.stopPrune != nil {
 		m.stopPrune()
 		<-m.pruneDone
 	}
 }
 
-func (m *mediaProxy) configureCache(cfg workerconfig.Application) error {
-	if cfg.RedisURL == "" {
-		return nil
-	}
-	opt, err := redis.ParseURL(cfg.RedisURL)
-	if err != nil {
-		return errors.New("invalid redisUrl")
-	}
-	m.cacheTimeout = time.Duration(cfg.RedisConnectTimeoutMS * float64(time.Millisecond))
-	if m.cacheTimeout <= 0 {
-		m.cacheTimeout = time.Second
-	}
-	approved, err := readStoreApproval()
-	if err != nil {
-		return err
-	}
-	if approved != nil {
-		opt.OnConnect = func(ctx context.Context, conn *redis.Conn) error {
-			actual, err := inspectRedisConnection(ctx, conn)
-			if err != nil {
-				return err
-			}
-			if *actual != *approved.Original.Redis {
-				return errors.New("execution Redis identity differs from approval")
-			}
-			return nil
-		}
-	}
-	opt.ContextTimeoutEnabled = true
-	opt.DialTimeout = m.cacheTimeout
-	opt.MaxRetries = -1
-	m.cache = redis.NewClient(opt)
-	return nil
-}
-
-// The fence lives separately from the legacy JSON value. PG allocates an xid8
-// while holding the per-key transaction lock, ordering concurrent writers even
-// across processes. Compare decimal strings (Lua numbers lose xid precision).
-const invalidateMediaCache = `
-if redis.call('GET', KEYS[3]) ~= ARGV[2] then return 0 end
-local prior = redis.call('GET', KEYS[2])
-local token = ARGV[1]
-if prior and string.sub(prior,1,#ARGV[2]) == ARGV[2] and (#prior > #token or (#prior == #token and prior > token)) then return 0 end
-redis.call('SET', KEYS[2], token)
-redis.call('DEL', KEYS[1])
-return 1`
-const publishMediaCache = `
-if redis.call('GET', KEYS[3]) ~= ARGV[3] then return 0 end
-if redis.call('GET', KEYS[2]) ~= ARGV[1] then return 0 end
-redis.call('SET', KEYS[1], ARGV[2], 'EX', 3600)
-return 1`
-
 func (s *Server) storeMedia(ctx context.Context, key, ct string, data []byte, expiry any) error {
-	if s.media.leaseConn != nil {
-		if err := s.media.leaseConn.PingContext(ctx); err != nil {
-			return apiError{503, "ASSET_CACHE_UNAVAILABLE", "Media writer lease is unavailable"}
-		}
-	}
-	var savedExpiry *int64
-	var token string
-	cacheKeys := []string{"proxy_cache:" + key, "proxy_cache_fence:" + key, s.media.generationKey}
-	cacheError := apiError{503, "ASSET_CACHE_UNAVAILABLE", "Shared media cache is unavailable"}
-	// The lock also covers first insertion. Do not hold a DB transaction while
-	// publishing: a timed-out Redis command can still arrive after the next writer.
-	err := s.txGorm(ctx, func(tx *gorm.DB) error {
-		if err := models.AdvisoryXactLockShared(tx, mediaGenerationLock); err != nil {
-			return err
-		}
+	return s.txGorm(ctx, func(tx *gorm.DB) error {
 		if err := models.AdvisoryXactLockHashExt(tx, key, 739031); err != nil {
 			return err
-		}
-		if s.media.cache != nil {
-			var err error
-			if token, err = pgCurrentXactID(tx); err != nil {
-				return err
-			}
-			token = s.media.generation + "|" + token
-			deadline, cancel := context.WithTimeout(ctx, s.media.cacheTimeout)
-			accepted, err := s.media.cache.Eval(deadline, invalidateMediaCache, cacheKeys, token, s.media.generation).Int()
-			cancel()
-			if err != nil || accepted != 1 {
-				return cacheError
-			}
 		}
 		var expPtr *int64
 		if expiry != nil {
@@ -538,31 +440,13 @@ func (s *Server) storeMedia(ctx context.Context, key, ct string, data []byte, ex
 			Data:        data,
 			ExpiresAt:   expPtr,
 		}
-		if err := tx.Clauses(clause.OnConflict{
+		return tx.Clauses(clause.OnConflict{
 			Columns: []clause.Column{{Name: "cache_key"}},
 			DoUpdates: clause.Assignments(map[string]any{
 				"content_type": gorm.Expr("excluded.content_type"),
 				"data":         gorm.Expr("excluded.data"),
 				"expires_at":   gorm.Expr("CASE WHEN proxy_cache.expires_at IS NULL THEN NULL ELSE excluded.expires_at END"),
 			}),
-		}).Create(&rec).Error; err != nil {
-			return err
-		}
-		savedExpiry = rec.ExpiresAt
-		return nil
+		}).Create(&rec).Error
 	})
-	if err != nil {
-		return err
-	}
-	if s.media.cache != nil {
-		deadline, cancel := context.WithTimeout(ctx, s.media.cacheTimeout)
-		defer cancel()
-		payload := jsonBytes(object{"ct": ct, "d": base64.StdEncoding.EncodeToString(data), "p": savedExpiry == nil})
-		// A superseded publication is a successful no-op. Invalidation's monotonic
-		// comparison also fences commands that arrive late after a timeout/rollback.
-		if err := s.media.cache.Eval(deadline, publishMediaCache, cacheKeys, token, payload, s.media.generation).Err(); err != nil {
-			return cacheError
-		}
-	}
-	return nil
 }

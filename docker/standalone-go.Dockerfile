@@ -9,7 +9,7 @@ RUN apk add --no-cache ca-certificates chromium ffmpeg font-noto-cjk tzdata \
 WORKDIR /app
 COPY bin/ /app/bin/
 COPY public/ /app/public/
-COPY viewer-docs/ /app/dist/viewer-docs/
+COPY viewer-docs/ /app/assets/viewer-docs/
 COPY config.yaml /app/config/config.yaml
 COPY compose.yaml /app/compose.yaml
 
@@ -21,4 +21,4 @@ ENV TZ=Asia/Shanghai \
 
 USER 1000:1000
 EXPOSE 8787
-CMD ["/app/bin/weibogroup-viewer", "-host", "0.0.0.0", "-groups", "identity,account-management,read-state,history-control,chat-write,notification-rules,notification-targets,notification-admin,message-management,exports,semantic-search,ai,read-post,realtime,media,health,docs,static,directory,history,messages,unread"]
+CMD ["/app/bin/weibogroup-viewer", "-host", "0.0.0.0", "-docs", "/app/assets/viewer-docs"]

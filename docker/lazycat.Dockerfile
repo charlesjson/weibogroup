@@ -1,61 +1,41 @@
-FROM golang:1.26-alpine AS collector-api
-WORKDIR /build
-COPY go.mod go.sum ./
-ARG GOPROXY
-COPY collectorapi ./collectorapi
-COPY internal/weiboclient ./internal/weiboclient
-COPY src/weibo/certs ./src/weibo/certs
-RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o /collector-api ./collectorapi
-
-FROM node:22-bookworm-slim AS source
+FROM node:22-bookworm-slim AS assets
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
-COPY tsconfig.json vite.config.ts package.yml ./
-COPY scripts/build-server.mjs ./scripts/build-server.mjs
+COPY vite.config.ts package.yml ./
 COPY frontend ./frontend
-COPY src ./src
+RUN npm run build
 
-FROM source AS builder
-RUN RELEASE_BUILD=1 npm run build:all
-RUN npm prune --omit=dev \
-    && rm -rf node_modules/typescript node_modules/tsx node_modules/vite node_modules/esbuild node_modules/@esbuild
+FROM golang:1.26-alpine AS builder
+WORKDIR /build
+ARG GOPROXY
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd ./cmd
+COPY internal ./internal
+COPY rpc/*.go ./rpc/
+COPY drizzle-pg/embed.go drizzle-pg/*.sql ./drizzle-pg/
+COPY drizzle-pg/meta/_journal.json ./drizzle-pg/meta/
+RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o /weibogroup-viewer ./cmd/weibogroup-viewer && \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o /weibogroup-collector ./cmd/weibogroup-collector && \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o /weibogroup-migrate ./cmd/weibogroup-migrate && \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o /weibogroup-lazycat-init ./cmd/weibogroup-lazycat-init
 
-FROM source AS standalone-server
-RUN RELEASE_BUILD=1 WEIBOGROUP_EDITION=standalone npm run build:server
-
-FROM node:22-bookworm-slim AS runtime-base
+FROM alpine:3.22
+RUN apk add --no-cache ca-certificates ffmpeg tzdata chromium font-noto-cjk
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg fonts-wqy-zenhei && rm -rf /var/lib/apt/lists/*
-COPY --from=collector-api /collector-api /app/dist/bin/weibogroup-collector-api
-COPY rpc/analysis.proto ./rpc/analysis.proto
-COPY --from=builder --chown=node:node /app/node_modules ./node_modules
-COPY --from=builder --chown=node:node /app/dist/app/collector.js /app/dist/app/discord-worker.js ./dist/app/
-COPY --from=builder --chown=node:node /app/dist/exports/*.js ./dist/exports/
-COPY --from=builder --chown=node:node /app/public ./public
-# Only migration SQL and its journal are runtime data, not schema source files
-# or the large historical Drizzle schema snapshots.
-COPY --chown=node:node drizzle-pg/*.sql ./drizzle-pg/
-COPY --chown=node:node drizzle-pg/meta/_journal.json ./drizzle-pg/meta/_journal.json
-COPY --chown=node:node src/weibo/certs/*.pem ./resources/certs/
-RUN printf '%s\n' '{"type":"commonjs"}' > package.json \
-    && mkdir -p /app/config /app/data /app/profiles /app/logs \
-    && chown node:node /app/config /app/data /app/profiles /app/logs
-ENV NODE_ENV=production \
-    TZ=Asia/Shanghai \
+RUN addgroup -g 1000 -S weibogroup && adduser -u 1000 -S -G weibogroup weibogroup && \
+    mkdir -p /home/weibogroup /app/bin /app/config /app/data /app/logs /app/profiles /app/public /app/assets/viewer-docs && \
+    chown -R 1000:1000 /app /home/weibogroup
+COPY --from=builder /weibogroup-viewer /app/bin/weibogroup-viewer
+COPY --from=builder /weibogroup-collector /app/bin/weibogroup-collector
+COPY --from=builder /weibogroup-migrate /app/bin/weibogroup-migrate
+COPY --from=builder /weibogroup-lazycat-init /app/bin/weibogroup-lazycat-init
+COPY --from=assets --chown=1000:1000 /app/public ./public
+COPY --chown=1000:1000 assets/viewer-docs ./assets/viewer-docs
+ENV TZ=Asia/Shanghai \
     WEIBO_PROFILES_DIR=/app/profiles \
-    WEIBO_WEBIM_CA_PATH=/app/resources/certs/geotrust-g2-tls-cn-rsa4096-sha256-2022-ca1.pem
+    WEIBO_BROWSER_BIN=/usr/bin/chromium-browser
 EXPOSE 8787
-FROM runtime-base AS standalone
-COPY --from=standalone-server --chown=node:node /app/dist/app/viewer.js ./dist/app/viewer.js
-COPY docker/standalone.yaml /app/config/standalone.yaml
-COPY docker/compose.hub.yaml /app/compose.yaml
-ENV WEIBO_CHAT_CONFIG=/app/config/standalone.yaml
-USER node
-CMD ["node", "dist/app/viewer.js"]
-
-FROM runtime-base AS runtime
-COPY --from=builder --chown=node:node /app/dist/app/viewer.js /app/dist/app/lazycat-init.js ./dist/app/
-# The compiled initializer fixes new bind-root ownership then drops to uid 1000.
-ENTRYPOINT ["node", "dist/app/lazycat-init.js"]
+ENTRYPOINT ["/app/bin/weibogroup-lazycat-init"]
 CMD ["viewer"]

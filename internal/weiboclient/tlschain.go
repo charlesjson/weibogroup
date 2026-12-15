@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"weibogroup/src/weibo/certs"
+	"weibogroup/internal/weiboclient/certs"
 )
 
 const (

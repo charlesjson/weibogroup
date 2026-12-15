@@ -93,14 +93,6 @@ func TestSingleSchedulerInvariantForSemanticService(t *testing.T) {
 	if svcWithWorker.stopLoop != nil {
 		t.Fatal("expected single-scheduler rule: stopLoop must be nil when workerRPC is configured")
 	}
-
-	// Shadow mode must never start a background indexer loop.
-	shadowSrv := &Server{cfg: cfg, shadow: true}
-	svcShadow := newSemanticService(shadowSrv)
-	defer svcShadow.Close()
-	if svcShadow.stopLoop != nil {
-		t.Fatal("expected shadow mode not to start semantic indexer loop")
-	}
 }
 
 func TestSemanticQueryCacheLRUAndOpenAIEmbeddingClient(t *testing.T) {

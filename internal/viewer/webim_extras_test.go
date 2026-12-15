@@ -696,15 +696,11 @@ func TestWebIMExtrasSessionAndUpstreamErrors(t *testing.T) {
 }
 
 func TestWebIMExtrasContractSchemasAndRoutes(t *testing.T) {
-	docsDir, err := filepath.Abs(filepath.Join("..", "..", "dist", "viewer-docs"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Chdir(t.TempDir())
 
 	allGroups := "messages,chat-write,media"
 	cfg := workerconfig.Application{Config: workerconfig.Config{Timezone: "Asia/Shanghai"}}
-	s, err := New(nil, cfg, allGroups, "", "", "", docsDir, false)
+	s, err := New(nil, cfg, allGroups, "", "", "")
 	if err != nil {
 		t.Fatalf("viewer.New failed: %v", err)
 	}

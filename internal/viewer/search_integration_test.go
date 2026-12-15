@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -84,10 +83,6 @@ func openViewerSearchTestDB(t *testing.T) (*sql.DB, *gorm.DB) {
 func TestSearchFromAndBooleanExpressions(t *testing.T) {
 	db, orm := openViewerSearchTestDB(t)
 	ctx := context.Background()
-	docsDir, err := filepath.Abs(filepath.Join("..", "..", "dist", "viewer-docs"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Chdir(t.TempDir())
 
 	allGroups := strings.Join([]string{
@@ -122,7 +117,7 @@ func TestSearchFromAndBooleanExpressions(t *testing.T) {
 		},
 		LLM: workerconfig.LLMConfig{RequestTimeoutMS: 5000, MaxResponseBytes: 1 << 20},
 	}
-	srv, err := New(db, cfg, allGroups, "", "", "", docsDir, false)
+	srv, err := New(db, cfg, allGroups, "", "", "")
 	if err != nil {
 		t.Fatalf("viewer.New failed: %v", err)
 	}
@@ -402,16 +397,12 @@ func TestSearchFromAndBooleanExpressions(t *testing.T) {
 func TestKeywordStatsTwoCharKeyword(t *testing.T) {
 	db, orm := openViewerSearchTestDB(t)
 	ctx := context.Background()
-	docsDir, err := filepath.Abs(filepath.Join("..", "..", "dist", "viewer-docs"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Chdir(t.TempDir())
 
 	cfg := workerconfig.Application{
 		Config: workerconfig.Config{Timezone: "Asia/Shanghai"},
 	}
-	srv, err := New(db, cfg, "account-management,messages", "", "", "", docsDir, false)
+	srv, err := New(db, cfg, "account-management,messages", "", "", "")
 	if err != nil {
 		t.Fatalf("viewer.New failed: %v", err)
 	}

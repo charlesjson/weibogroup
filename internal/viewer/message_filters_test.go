@@ -202,7 +202,7 @@ func TestMessageFilterGormExprs(t *testing.T) {
 }
 
 func TestMessageFilterRouteSchemasLoaded(t *testing.T) {
-	schemas, err := loadRequestContracts("../../dist/viewer-docs")
+	schemas, err := loadRequestContracts()
 	if err != nil {
 		t.Fatalf("loadRequestContracts failed: %v", err)
 	}

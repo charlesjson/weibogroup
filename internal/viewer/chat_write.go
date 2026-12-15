@@ -27,7 +27,7 @@ import (
 	"time"
 	"unicode/utf8"
 	"weibogroup/internal/weiboclient"
-	"weibogroup/src/weibo/certs"
+	"weibogroup/internal/weiboclient/certs"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -50,81 +50,6 @@ func (s *Server) registerChatWrites() {
 }
 
 var requestKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
-
-var chatGroupWritePath = regexp.MustCompile(`^/api/(ui|v1)/accounts/([^/]+)/groups/([^/]+)/messages(?:(/image|/video|/file)|/([^/]+)/(recall|attitude))?$`)
-var chatDMWritePath = regexp.MustCompile(`^/api/(ui|v1)/accounts/([^/]+)/direct-messages(?:(/image|/file|/video)|/([^/]+)/(recall))?$`)
-
-// Inspect the final forwarded route. Released TS cannot accept a new keyed
-// write, but switching writers must not discard an already committed result.
-func (s *Server) guardSendReceipt(w http.ResponseWriter, r *http.Request) bool {
-	key := r.Header.Get("Idempotency-Key")
-	if r.Method != "POST" || key == "" {
-		return false
-	}
-	var path string
-	var groupMatch = chatGroupWritePath.FindStringSubmatch(r.URL.Path)
-	var dmMatch = chatDMWritePath.FindStringSubmatch(r.URL.Path)
-	if groupMatch == nil && dmMatch == nil {
-		return false
-	}
-	if s.orm == nil {
-		send(w, 503, object{"code": "SEND_RECEIPT_UNAVAILABLE", "error": "Cannot check saved send receipt"})
-		return true
-	}
-	req := &request{Request: r, routeMethod: "POST", q: viewerQuery(r.URL), w: w, receiptOnly: true}
-	if groupMatch != nil {
-		req.SetPathValue("accountId", groupMatch[2])
-		req.SetPathValue("groupId", groupMatch[3])
-		req.SetPathValue("messageId", groupMatch[5])
-		path = "/api/v1/accounts/:accountId/groups/:groupId/messages" + groupMatch[4]
-		if groupMatch[5] != "" {
-			path += "/:messageId/" + groupMatch[6]
-		}
-	} else {
-		req.SetPathValue("accountId", dmMatch[2])
-		path = "/api/v1/accounts/:accountId/direct-messages" + dmMatch[3]
-		if dmMatch[4] != "" {
-			req.SetPathValue("messageId", dmMatch[4])
-			path += "/:messageId/" + dmMatch[5]
-		}
-	}
-	id, err := s.authorize(req)
-	if err == nil {
-		select {
-		case s.chatSlots <- struct{}{}:
-			defer func() { <-s.chatSlots }()
-		default:
-			err = apiError{503, "SEND_BUSY", "Message sender is busy"}
-		}
-	}
-	var result any
-	c, ok := s.schemas["POST "+path]
-	if err == nil && !ok {
-		err = errors.New("missing send receipt schema")
-	}
-	if err == nil {
-		err = c.validate(req)
-	}
-	if err == nil {
-		result, err = s.chatWrite(req)
-	}
-	status := req.status
-	if status == 0 {
-		status = 200
-	}
-	code := ""
-	if err != nil {
-		ae := apiError{503, "SEND_RECEIPT_UNAVAILABLE", "Cannot check saved send receipt"}
-		errors.As(err, &ae)
-		status, code = ae.status, ae.code
-		result = object{"code": ae.code, "error": ae.message}
-	}
-	if id != 0 && !s.shadow {
-		s.audit(req, id, path, c.OperationID, status, code, 0)
-	}
-	send(w, status, result)
-	return true
-}
 
 type chatUpload struct {
 	data                    []byte
@@ -270,10 +195,6 @@ func (s *Server) chatWrite(r *request) (any, error) {
 		return nil, err
 	}
 	cookies, archived, workerKey := acctRow.Cookies, acctRow.Archived, acctRow.WorkerKey
-	if r.receiptOnly {
-		r.w.Header().Set("X-Send-State", "not-accepted")
-		return nil, apiError{503, "LEGACY_KEYED_SEND_UNAVAILABLE", "This retry was not accepted by the legacy writer; retain the original key and result until verified"}
-	}
 	if archived {
 		return nil, apiError{400, "ACCOUNT_ARCHIVED", "Account is archived"}
 	}

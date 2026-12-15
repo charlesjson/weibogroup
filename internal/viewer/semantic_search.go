@@ -143,8 +143,8 @@ func newSemanticService(s *Server) *semanticService {
 		rankLRU:     list.New(),
 	}
 	// Single-scheduler invariant: only start the local background indexer loop when
-	// worker.sock is NOT configured, semantic search is enabled, and not in shadow mode.
-	if !s.shadow && s.workerRPC == nil && indexer != nil && indexer.IsActive() {
+	// worker.sock is NOT configured and semantic search is enabled.
+	if s.workerRPC == nil && indexer != nil && indexer.IsActive() {
 		ctx, cancel := context.WithCancel(context.Background())
 		svc.stopLoop = cancel
 		svc.loopDone = make(chan struct{})

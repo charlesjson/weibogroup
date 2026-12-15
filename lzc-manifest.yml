@@ -50,12 +50,13 @@ services:
       - redis
     environment:
       - AI_ANALYSIS_SOCKET=/app/run/analysis/service.sock
-      - HOME=/home/node
+      - HOME=/home/weibogroup
       - PGHOST=postgres.chestnut.app.weibogroup.lzcapp
       - PGPASSWORD={{ stable_secret "postgres" }}
       - REDIS_URL=redis://redis.chestnut.app.weibogroup.lzcapp:6379
       - WEIBOGROUP_PUBLIC_BASE_URL=https://{{ .S.AppDomain }}/
-      - WEIBOGROUP_MIGRATION_MODE={{ if .U.migration_mode }}true{{ else }}false{{ end }}
+      - WEIBOGROUP_MIGRATION_MODE=true
+      - WEIBOGROUP_TRUSTED_INGRESS_HOST=app.chestnut.app.weibogroup.lzcapp
       - OIDC_CLIENT_ID=${LAZYCAT_AUTH_OIDC_CLIENT_ID}
       - OIDC_CLIENT_SECRET=${LAZYCAT_AUTH_OIDC_CLIENT_SECRET}
       - OIDC_ISSUER_URI=https://{{ .S.BoxDomain }}/sys/oauth
@@ -73,12 +74,12 @@ services:
       - postgres
       - redis
     environment:
-      - HOME=/home/node
+      - HOME=/home/weibogroup
       - PGHOST=postgres.chestnut.app.weibogroup.lzcapp
       - PGPASSWORD={{ stable_secret "postgres" }}
       - REDIS_URL=redis://redis.chestnut.app.weibogroup.lzcapp:6379
       - WEIBOGROUP_PUBLIC_BASE_URL=https://{{ .S.AppDomain }}/
-      - WEIBOGROUP_MIGRATION_MODE={{ if .U.migration_mode }}true{{ else }}false{{ end }}
+      - WEIBOGROUP_MIGRATION_MODE=true
     binds:
       - /lzcapp/var/config:/app/config
       - /lzcapp/var/data:/app/data
@@ -95,7 +96,7 @@ services:
       - WEIBO_CHAT_CONFIG=/app/config/settings.json
       - PGHOST=postgres.chestnut.app.weibogroup.lzcapp
       - PGPASSWORD={{ stable_secret "postgres" }}
-      - WEIBOGROUP_MIGRATION_MODE={{ if .U.migration_mode }}true{{ else }}false{{ end }}
+      - WEIBOGROUP_MIGRATION_MODE=true
       - LOG_DIR=/app/logs
     binds:
       - /lzcapp/var/config:/app/config
@@ -111,7 +112,7 @@ services:
       - WEIBO_CHAT_CONFIG=/app/config/settings.json
       - PGHOST=postgres.chestnut.app.weibogroup.lzcapp
       - PGPASSWORD={{ stable_secret "postgres" }}
-      - WEIBOGROUP_MIGRATION_MODE={{ if .U.migration_mode }}true{{ else }}false{{ end }}
+      - WEIBOGROUP_MIGRATION_MODE=true
       - WEIBOGROUP_PUBLIC_BASE_URL=https://{{ .S.AppDomain }}/
       - AI_ANALYSIS_SOCKET=/app/run/analysis/service.sock
       - LOG_DIR=/app/logs
@@ -134,7 +135,7 @@ services:
       - PGHOST=postgres.chestnut.app.weibogroup.lzcapp
       - PGPASSWORD={{ stable_secret "postgres" }}
       - REDIS_URL=redis://redis.chestnut.app.weibogroup.lzcapp:6379
-      - WEIBOGROUP_MIGRATION_MODE={{ if .U.migration_mode }}true{{ else }}false{{ end }}
+      - WEIBOGROUP_MIGRATION_MODE=true
       - LOG_DIR=/app/logs
     binds:
       - /lzcapp/var/analysis-rpc:/app/run/analysis

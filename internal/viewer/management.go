@@ -87,9 +87,6 @@ func (s *Server) Close() {
 	if s.analysisRPC != nil {
 		_ = s.analysisRPC.Close()
 	}
-	if s.legacyMedia != nil {
-		s.legacyMedia.close()
-	}
 	s.StopRealtime()
 	if s.events != nil {
 		s.events.close()

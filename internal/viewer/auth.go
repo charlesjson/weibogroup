@@ -44,7 +44,7 @@ func (s *Server) session(r *http.Request) (string, error) {
 	if isNotFound(err) {
 		return "", nil
 	}
-	if err == nil && !s.shadow {
+	if err == nil {
 		err = db.Model(&models.UserSession{}).
 			Where("token_hash = ? AND last_seen_at < ?", hash, now-60).
 			Update("last_seen_at", now).Error

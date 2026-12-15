@@ -362,6 +362,8 @@ func (m *exportJobManager) notifyRealtime(owner string) {
 	h.mu.Unlock()
 }
 
+var exportMetadataName = regexp.MustCompile(`^[0-9a-f-]{36}\.json$`)
+
 func (m *exportJobManager) load() error {
 	entries, err := os.ReadDir(m.dir)
 	if err != nil {

@@ -1,6 +1,6 @@
 import { test, expect } from 'playwright/test';
 import { installMockApi } from './support/mock-api';
-import trace from '../../contracts/viewer/rescan.json';
+import trace from './fixtures/rescan.json';
 
 test('503 keeps rescan visible until cancellation is acknowledged, including confirmation before retry', async ({
   page,

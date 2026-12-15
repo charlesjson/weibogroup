@@ -23,11 +23,8 @@ release
 open-weibo.js
 
 # Only builders read application sources; runtime stages copy compiled bundles.
-# Keep tests, fixtures, and maintenance tools out of the build context.
+# Keep tests and fixtures out of the build context.
 **/*.test.ts
-src/db/testing.ts
-src/testing
-src/tools
 
 # Frontend e2e files are only for local/CI Playwright runs, not Vite builds.
 frontend/e2e
@@ -37,8 +34,6 @@ docs
 scratchpad
 .lzc-cli-cache
 tests
-scripts/db-generate.mjs
-scripts/check-migrations.mjs
 task*.md
 ARCHITECTURE_OPINION.md
 CRAWLER_ARCHITECTURE_REVIEW.md
@@ -54,7 +49,6 @@ codex-review-findings.md
 verify-range-*.json
 config*.example.json
 playwright.config.ts
-drizzle.config.ts
 drizzle-pg/meta/*.tmp
 
 # The desktop launcher is built independently.

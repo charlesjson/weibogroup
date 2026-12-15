@@ -145,14 +145,6 @@ func TestAIHelpersScheduleClocksAndCitations(t *testing.T) {
 }
 
 func TestViewerNewPR3dRoutesAndSchemaContracts(t *testing.T) {
-	docsDir, err := filepath.Abs(filepath.Join("..", "..", "dist", "viewer-docs"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(docsDir, "requests.json")); err != nil {
-		t.Fatalf("dist/viewer-docs/requests.json missing (run build:viewer:go): %v", err)
-	}
-
 	// Isolate CWD so viewer.New creating "data/exports" does not pollute the repository.
 	t.Chdir(t.TempDir())
 
@@ -166,7 +158,7 @@ func TestViewerNewPR3dRoutesAndSchemaContracts(t *testing.T) {
 		Config: workerconfig.Config{Timezone: "Asia/Shanghai"},
 		LLM:    workerconfig.LLMConfig{RequestTimeoutMS: 5000, MaxResponseBytes: 1 << 20},
 	}
-	s, err := New(nil, cfg, allGroups, "", "", "", docsDir, false)
+	s, err := New(nil, cfg, allGroups, "", "", "")
 	if err != nil {
 		t.Fatalf("viewer.New failed (check schema/contract matches): %v", err)
 	}

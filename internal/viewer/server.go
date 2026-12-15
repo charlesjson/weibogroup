@@ -11,7 +11,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/http/httputil"
 
 	"net/url"
 	"os"
@@ -43,11 +42,9 @@ type Server struct {
 	cfg                  workerconfig.Application
 	location             *time.Location
 	groups               map[string]bool
-	fallback             http.Handler
 	mux                  *http.ServeMux
 	public, docs         string
 	exportDirectory      string
-	shadow               bool
 	schemas              map[string]contract
 	registrationError    error
 	unread               unreadCache
@@ -59,7 +56,6 @@ type Server struct {
 	realtime             *viewerRealtime
 	events               *viewerEvents
 	media                *mediaProxy
-	legacyMedia          *mediaProxy
 	workerRPC            *workerRPCClient
 	analysisRPC          analysisSubmitter
 	exports              *exportJobManager
@@ -79,7 +75,6 @@ type Server struct {
 	webIMSessionOverride func(ctx context.Context, owner, accountID string) (dmSessionRow, error)
 }
 type request struct {
-	receiptOnly    bool // Legacy routing may inspect receipts but never admit a write.
 	filterRuleID   int
 	includeDeleted bool
 	mediaLimit     int
@@ -93,8 +88,8 @@ type request struct {
 }
 type endpoint func(*request) (any, error)
 
-func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, public, docs string, shadow bool) (*Server, error) {
-	s := &Server{cfg: cfg, groups: map[string]bool{}, mux: http.NewServeMux(), public: public, docs: docs, shadow: shadow, chatSlots: make(chan struct{}, 2)}
+func New(db *sql.DB, cfg workerconfig.Application, groups, ingress, public, docs string) (*Server, error) {
+	s := &Server{cfg: cfg, groups: map[string]bool{}, mux: http.NewServeMux(), public: public, docs: docs, chatSlots: make(chan struct{}, 2)}
 	var err error
 	if db != nil {
 		s.orm, err = workerconfig.OpenGorm(db)
@@ -110,16 +105,12 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 		switch g {
 		case "identity", "account-management", "read-state", "history-control", "chat-write", "notification-rules", "notification-targets", "notification-admin", "message-management", "exports", "semantic-search", "ai", "read-post", "realtime", "media", "health", "docs", "static", "directory", "history", "messages", "unread":
 			s.groups[g] = true
-		case "legacy":
 		default:
 			return nil, fmt.Errorf("unknown route group %q", g)
 		}
 	}
 	writes := s.groups["identity"] || s.groups["account-management"] || s.groups["read-state"] || s.groups["history-control"] || s.groups["chat-write"] || s.groups["notification-rules"] || s.groups["notification-targets"] || s.groups["notification-admin"] || s.groups["message-management"] || s.groups["exports"] || s.groups["semantic-search"] || s.groups["ai"] || s.groups["read-post"]
-	if shadow && writes {
-		return nil, errors.New("shadow mode requires read-only route groups")
-	}
-	if s.orm != nil && !shadow && (s.groups["message-management"] || s.groups["messages"] || s.groups["read-state"]) {
+	if s.orm != nil && (s.groups["message-management"] || s.groups["messages"] || s.groups["read-state"]) {
 		if err := ensureORMTable(s.orm, &models.MessageFilterSetting{}); err != nil {
 			return nil, err
 		}
@@ -127,7 +118,7 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 			return nil, err
 		}
 	}
-	if s.orm != nil && !shadow && (s.groups["messages"] || s.groups["read-state"]) {
+	if s.orm != nil && (s.groups["messages"] || s.groups["read-state"]) {
 		if err := ensureORMTable(s.orm, &models.SpecialFollowRead{}); err != nil {
 			return nil, err
 		}
@@ -136,36 +127,8 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 	if err != nil {
 		return nil, err
 	}
-	if groups == "legacy" && legacy == "" {
-		return nil, errors.New("legacy route selection requires -legacy-url")
-	}
-	if shadow && legacy != "" {
-		return nil, errors.New("shadow reads require a direct viewer without upstream forwarding")
-	}
-	if legacy != "" {
-		u, err := url.Parse(legacy)
-		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
-			return nil, errors.New("invalid legacy-url")
-		}
-		var proxy http.Handler
-		proxy, err = legacyProxy(u, ingress)
-		if err != nil {
-			return nil, err
-		}
-		s.fallback = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			mapped := &httputil.ProxyRequest{In: r, Out: r.Clone(r.Context())}
-			mapped.SetURL(u)
-			if s.guardLegacyMedia(w, mapped.Out) {
-				return
-			}
-			if s.guardSendReceipt(w, mapped.Out) {
-				return
-			}
-			proxy.ServeHTTP(w, r)
-		})
-	}
-	if (db != nil && legacy != "") || writes || (s.groups["directory"] || s.groups["messages"] || s.groups["unread"] || s.groups["history"] || s.groups["media"]) {
-		s.schemas, err = loadRequestContracts(docs)
+	if writes || s.groups["directory"] || s.groups["messages"] || s.groups["unread"] || s.groups["history"] || s.groups["media"] {
+		s.schemas, err = loadRequestContracts()
 		if err != nil {
 			return nil, err
 		}
@@ -243,15 +206,7 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 		s.aiScheduler = newAISummaryScheduler(s)
 	}
 	if s.groups["media"] {
-		if shadow {
-			s.Close()
-			return nil, errors.New("shadow mode cannot fetch media")
-		}
 		s.media = newMediaProxy()
-		if err := s.media.configureCache(cfg); err != nil {
-			s.Close()
-			return nil, err
-		}
 		s.route("media", "GET", "/api/ui/assets/proxy", s.proxyMedia)
 		s.route("media", "GET", "/api/ui/assets/video", s.resolveVideo)
 		s.route("media", "GET", "/api/v1/messages/image", s.messageImage)
@@ -272,7 +227,7 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 			s.startSessionPruning()
 		}
 	}
-	if s.aiScheduler != nil && !shadow {
+	if s.aiScheduler != nil {
 		s.aiScheduler.start()
 	}
 	if s.groups["read-state"] || s.groups["history-control"] || s.groups["realtime"] {
@@ -282,23 +237,15 @@ func New(db *sql.DB, cfg workerconfig.Application, groups, legacy, ingress, publ
 		}
 	}
 	if s.groups["realtime"] {
-		if shadow {
-			s.Close()
-			return nil, errors.New("shadow mode cannot own realtime connections")
-		}
 		if err := s.startRealtime(); err != nil {
 			s.Close()
 			return nil, err
 		}
 	}
 	if s.media != nil {
-		if err := s.media.joinGeneration(cfg); err != nil {
-			s.Close()
-			return nil, err
-		}
 		s.media.startPruning(s.orm)
 	}
-	if s.orm != nil && !shadow {
+	if s.orm != nil {
 		s.auditor = newTokenAuditBuffer(s.orm)
 	}
 	return s, nil
@@ -318,20 +265,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		send(w, 503, object{"code": "SERVER_DRAINING", "error": "Server is shutting down"})
 		return
 	}
-	// Configured vector search belongs to the legacy semantic service until its
-	// RPC migration. Lexical reads always run in the selected native group.
-	if !s.groups["semantic-search"] && s.cfg.ViewerSemanticEnabled && s.fallback != nil && (r.Method == "GET" || r.Method == "HEAD") && (r.URL.Path == "/api/ui/messages" || r.URL.Path == "/api/v1/messages") {
-		q := viewerQuery(r.URL)
-		mode := q.Get("searchMode")
-		if mode == "semantic" || mode == "hybrid" {
-			if requiresVectorService(q) {
-				s.fallback.ServeHTTP(w, r)
-				return
-			}
-		}
-	}
-	// Use only actual matches. Go's ServeMux may otherwise redirect a write or
-	// unselected route before the legacy application can authenticate it.
 	if _, pattern := s.mux.Handler(r); pattern != "" {
 		s.mux.ServeHTTP(w, r)
 		return
@@ -348,10 +281,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.groups["identity"] && s.oidc == nil && (path == "/auth/lazycat/login" || path == "/auth/lazycat/callback") {
 		fileMissing(w, true)
-		return
-	}
-	if s.fallback != nil {
-		s.fallback.ServeHTTP(w, r)
 		return
 	}
 	send(w, 404, object{"error": "Not found"})
@@ -420,7 +349,7 @@ func (s *Server) route(group, method, path string, fn endpoint) {
 				result.(object)["code"] = code
 			}
 		}
-		if id != 0 && !s.shadow {
+		if id != 0 {
 			s.audit(req, id, routePathReplacer.Replace(path), c.OperationID, status, code, time.Since(start))
 		}
 		if status == 204 || status == 302 {
