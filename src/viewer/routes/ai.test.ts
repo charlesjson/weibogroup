@@ -386,12 +386,33 @@ describe('AI conversation routes', () => {
       payload,
     });
     assert.equal(contextResponse.statusCode, 200, contextResponse.body);
-    assert.deepEqual(contextResponse.json(), {
+    const contextJson = contextResponse.json();
+    assert.ok(typeof contextJson.activeProfileId === 'string' && contextJson.activeProfileId.length > 0);
+    assert.deepEqual(contextJson, {
       enabled: true,
       provider: 'custom',
       baseUrl: providerBaseUrl,
       configured: true,
       model: 'saved-test-model',
+      activeProfileId: contextJson.activeProfileId,
+      availableModels: [
+        {
+          profileId: contextJson.activeProfileId,
+          profileName: 'AI active profile',
+          provider: 'custom',
+          templateId: 'custom',
+          modelId: 'saved-test-model',
+          modelName: 'saved-test-model',
+          protocol: 'chat-completions',
+          supportsReasoning: false,
+          reasoningWireMode: 'none',
+          reasoningEfforts: [],
+          defaultReasoningEffort: null,
+          supportsVision: false,
+          contextWindow: 128_000,
+          isDefault: true,
+        },
+      ],
       groupName: 'AI Test Group',
       from: '2026-07-01',
       to: '2026-07-01',
@@ -1520,5 +1541,201 @@ describe('AI conversation routes', () => {
     assert.equal(result.json().content, completed.json().content);
     assert.equal(new URL(result.json().citations[0].url).searchParams.get('messageId'), '10');
     assert.equal(await db.groups.unreadSnapshot('another-owner', accountId, groupId, 10), undefined);
+  });
+
+  test('exposes multi-provider availableModels and executes per-request model/reasoning/params overrides with reasoning trace persistence', async () => {
+    const reasoningRequests: Array<Record<string, unknown>> = [];
+    const reasoningServer = createServer((req: IncomingMessage, res: ServerResponse): void => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+        reasoningRequests.push(parsed);
+        res.statusCode = 200;
+        res.setHeader('content-type', 'application/json');
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: '经核实，发布了计划 [ai-message-1]。',
+                  reasoning_content: 'Step 1: check message ai-message-1.\nStep 2: summarize.',
+                },
+              },
+            ],
+          }),
+        );
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      reasoningServer.once('error', reject);
+      reasoningServer.listen({ host: '127.0.0.1', port: 0 }, () => resolve());
+    });
+    const reasoningAddr = reasoningServer.address() as AddressInfo;
+    const reasoningBaseUrl = `http://127.0.0.1:${reasoningAddr.port}/v1`;
+
+    const qwenProfile = await db.llmSettings.createSavedProfile({
+      name: 'Qwen DashScope',
+      provider: 'qwen',
+      templateId: 'qwen',
+      enabled: true,
+      protocol: 'chat-completions',
+      baseUrl: reasoningBaseUrl,
+      model: 'qwen-plus',
+      models: [
+        {
+          id: 'qwen-plus',
+          name: 'Qwen Plus',
+          enabled: true,
+          protocol: 'chat-completions',
+          supportsReasoning: true,
+          reasoningWireMode: 'qwen_thinking',
+          reasoningEfforts: ['off', 'low', 'medium', 'high'],
+          defaultReasoningEffort: 'off',
+          contextWindow: 131_072,
+        },
+        {
+          id: 'qwen-disabled',
+          name: 'Qwen Disabled',
+          enabled: false,
+        },
+      ],
+      apiKey: 'super-secret-qwen-key',
+    });
+    const localOllamaProfile = await db.llmSettings.createSavedProfile({
+      name: 'Local Ollama',
+      provider: 'ollama',
+      templateId: 'ollama',
+      enabled: true,
+      protocol: 'chat-completions',
+      baseUrl: reasoningBaseUrl,
+      model: 'qwen3:8b',
+      apiKey: '',
+    });
+    const disabledProfile = await db.llmSettings.createSavedProfile({
+      name: 'Disabled Provider',
+      provider: 'deepseek',
+      templateId: 'deepseek',
+      enabled: false,
+      protocol: 'chat-completions',
+      baseUrl: reasoningBaseUrl,
+      model: 'deepseek-reasoner',
+      apiKey: 'disabled-secret',
+    });
+
+    const token: string = generateSessionToken();
+    await db.auth.createSession({
+      userId: BOOTSTRAP_OWNER_ID,
+      tokenHash: hashSessionToken(token),
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const cookie: string = `${USER_SESSION_COOKIE}=${token}`;
+    try {
+      const ctxRes = await app.inject({
+        method: 'POST',
+        url: '/api/ui/ai/context',
+        headers: { cookie },
+        payload: {
+          accountId: 'ai-account',
+          groupId: 'ai-group',
+          from: '2026-07-01',
+          to: '2026-07-01',
+        },
+      });
+      assert.equal(ctxRes.statusCode, 200, ctxRes.body);
+      assert.doesNotMatch(ctxRes.body, /super-secret-qwen-key|disabled-secret/);
+      const models = ctxRes.json().availableModels as Array<{
+        profileId: string;
+        modelId: string;
+        isDefault: boolean;
+        supportsReasoning: boolean;
+        reasoningWireMode: string;
+      }>;
+      assert.ok(models.some((m) => m.profileId === qwenProfile.id && m.modelId === 'qwen-plus' && m.supportsReasoning));
+      assert.ok(models.some((m) => m.profileId === localOllamaProfile.id && m.modelId === 'qwen3:8b'));
+      assert.equal(
+        models.some((m) => m.modelId === 'qwen-disabled' || m.profileId === disabledProfile.id),
+        false,
+      );
+      assert.equal(models.filter((m) => m.isDefault).length, 1);
+
+      // Rejects invalid params and disabled profile/model
+      const badTemp = await app.inject({
+        method: 'POST',
+        url: '/api/ui/ai/ask',
+        headers: { cookie },
+        payload: {
+          accountId: 'ai-account',
+          groupId: 'ai-group',
+          from: '2026-07-01',
+          to: '2026-07-01',
+          question: '谁讨论了发布计划？',
+          params: { temperature: 2.5 },
+        },
+      });
+      assert.equal(badTemp.statusCode, 400);
+
+      const disabledProfileAsk = await app.inject({
+        method: 'POST',
+        url: '/api/ui/ai/ask',
+        headers: { cookie },
+        payload: {
+          accountId: 'ai-account',
+          groupId: 'ai-group',
+          from: '2026-07-01',
+          to: '2026-07-01',
+          question: '谁讨论了发布计划？',
+          profileId: disabledProfile.id,
+        },
+      });
+      assert.equal(disabledProfileAsk.statusCode, 400);
+
+      // Submit ask with Qwen profile + reasoningEffort + params override
+      const askRes = await app.inject({
+        method: 'POST',
+        url: '/api/ui/ai/ask',
+        headers: { cookie },
+        payload: {
+          accountId: 'ai-account',
+          groupId: 'ai-group',
+          from: '2026-07-01',
+          to: '2026-07-01',
+          question: '谁讨论了发布计划？',
+          profileId: qwenProfile.id,
+          model: 'qwen-plus',
+          reasoningEffort: 'high',
+          params: { temperature: 0.4, maxTokens: 4096 },
+        },
+      });
+      assert.equal(askRes.statusCode, 202, askRes.body);
+      const jobId: string = askRes.json().id;
+      assert.equal(askRes.json().profileId, qwenProfile.id);
+      assert.equal(askRes.json().reasoningEffort, 'high');
+      assert.deepEqual(askRes.json().params, { temperature: 0.4, maxTokens: 4096 });
+
+      const finished = await waitForAnalysisJob(app, cookie, jobId);
+      assert.equal(finished.json().status, 'succeeded', finished.body);
+      assert.equal(finished.json().profileId, qwenProfile.id);
+      assert.equal(finished.json().model, 'qwen-plus');
+      assert.equal(finished.json().reasoningEffort, 'high');
+      assert.equal(
+        finished.json().reasoningContent,
+        'Step 1: check message ai-message-1.\nStep 2: summarize.',
+      );
+      assert.deepEqual(finished.json().params, { temperature: 0.4, maxTokens: 4096 });
+      assert.equal(reasoningRequests.length, 1);
+      assert.equal(reasoningRequests[0]?.model, 'qwen-plus');
+      assert.equal(reasoningRequests[0]?.enable_thinking, true);
+      assert.equal(reasoningRequests[0]?.thinking_budget, 16384);
+      assert.equal(reasoningRequests[0]?.temperature, 0.4);
+      assert.equal(reasoningRequests[0]?.max_tokens, 4096);
+    } finally {
+      await db.llmSettings.deleteSavedProfile(testConfig(providerBaseUrl).llm, qwenProfile.id);
+      await db.llmSettings.deleteSavedProfile(testConfig(providerBaseUrl).llm, localOllamaProfile.id);
+      await db.llmSettings.deleteSavedProfile(testConfig(providerBaseUrl).llm, disabledProfile.id);
+      await new Promise<void>((resolve, reject) =>
+        reasoningServer.close((err) => (err ? reject(err) : resolve())),
+      );
+    }
   });
 });

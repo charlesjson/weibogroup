@@ -1,9 +1,16 @@
-import { and, desc, eq, getTableColumns, inArray, isNull, isNotNull, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, inArray, isNull, isNotNull, notInArray, sql, type SQL } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { aiAnalysisJobs, aiSummaryScheduleRuns, aiSummarySchedules } from '../schema.js';
+import { accounts, aiAnalysisJobs, aiSummaryScheduleRuns, aiSummarySchedules, groups } from '../schema.js';
 import type * as schema from '../schema.js';
 import { promptTemplateForOperation, type PromptOperationMetadata } from '../../llm/prompts/metadata.js';
+import type { LlmJobParams, ReasoningEffort } from '../../llm/config.js';
+import type {
+  AiHistoryDetailResponse,
+  AiHistoryItem,
+  AiHistoryListResponse,
+  AiHistoryQuery,
+} from '../../viewer/contracts/ai.js';
 
 export type AiAnalysisKind = 'summary' | 'ask';
 export type AiAnalysisJobStatus = 'queued' | 'running' | 'succeeded' | 'failed';
@@ -42,7 +49,12 @@ export interface AiAnalysisJob {
   totalChunks: number;
   usedMessageCount: number;
   truncated: boolean;
+  profileId: string | null;
   model: string | null;
+  reasoningEffort: ReasoningEffort | null;
+  reasoningContent: string | null;
+  paramsJson: LlmJobParams | null;
+  thinkingDurationMs: number | null;
   content: string | null;
   errorCode: string | null;
   error: string | null;
@@ -73,6 +85,10 @@ export interface CreateAiAnalysisJobInput {
   messageCount: number;
   sampledMessageCount: number;
   truncated: boolean;
+  profileId?: string | null;
+  model?: string | null;
+  reasoningEffort?: ReasoningEffort | null;
+  paramsJson?: LlmJobParams | null;
 }
 
 export interface AiAnalysisJobIdentity {
@@ -92,6 +108,10 @@ export interface AiAnalysisJobIdentity {
   timeZone?: string | null;
   allowSend?: boolean;
   scheduleRunId?: string | null;
+  profileId?: string | null;
+  model?: string | null;
+  reasoningEffort?: ReasoningEffort | null;
+  paramsJson?: LlmJobParams | null;
 }
 
 export type CreateAiAnalysisJobResult = { job: AiAnalysisJob; reused: boolean } | { limited: true };
@@ -100,6 +120,33 @@ const defaultTemplate = (kind: AiAnalysisKind): PromptOperationMetadata => promp
 
 function nowSeconds(): number {
   return Math.floor(Date.now() / 1000);
+}
+
+function normalizeJobParams(params: LlmJobParams | null | undefined): LlmJobParams | null {
+  if (!params) return null;
+  const normalized: LlmJobParams = {};
+  if (typeof params.temperature === 'number' && Number.isFinite(params.temperature)) {
+    normalized.temperature = params.temperature;
+  }
+  if (typeof params.maxTokens === 'number' && Number.isFinite(params.maxTokens)) {
+    normalized.maxTokens = Math.floor(params.maxTokens);
+  }
+  return Object.keys(normalized).length > 0 ? normalized : null;
+}
+
+function normalizeThinkingDurationMs(value: number | null | undefined): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return Math.max(0, Math.round(value));
+}
+
+function escapeIlikePattern(value: string): string {
+  return value.replace(/[\\_%]/g, '\\$&');
+}
+
+function trimContentPreview(value: string | null | undefined, maxChars = 240): string {
+  const trimmed: string = value?.trim() ?? '';
+  if (!trimmed) return '';
+  return Array.from(trimmed).slice(0, maxChars).join('');
 }
 
 function fromRow(row: typeof aiAnalysisJobs.$inferSelect): AiAnalysisJob {
@@ -132,7 +179,12 @@ function fromRow(row: typeof aiAnalysisJobs.$inferSelect): AiAnalysisJob {
     totalChunks: row.totalChunks,
     usedMessageCount: row.usedMessageCount,
     truncated: row.truncated === 1,
+    profileId: row.profileId,
     model: row.model,
+    reasoningEffort: (row.reasoningEffort as ReasoningEffort | null) ?? null,
+    reasoningContent: row.reasoningContent,
+    paramsJson: normalizeJobParams(row.paramsJson),
+    thinkingDurationMs: row.thinkingDurationMs ?? null,
     content: row.content,
     errorCode: row.errorCode,
     error: row.error,
@@ -148,6 +200,7 @@ export class AiAnalysisJobsRepo {
 
   async create(input: CreateAiAnalysisJobInput): Promise<AiAnalysisJob> {
     const now: number = nowSeconds();
+    const paramsJson: LlmJobParams | null = normalizeJobParams(input.paramsJson);
     const row = {
       id: randomUUID(),
       ...input,
@@ -169,6 +222,12 @@ export class AiAnalysisJobsRepo {
       totalChunks: 0,
       usedMessageCount: 0,
       truncated: input.truncated ? 1 : 0,
+      profileId: input.profileId ?? null,
+      model: input.model ?? null,
+      reasoningEffort: input.reasoningEffort ?? null,
+      reasoningContent: null,
+      paramsJson,
+      thinkingDurationMs: null,
       errorCode: null,
       createdAt: now,
       updatedAt: now,
@@ -179,7 +238,7 @@ export class AiAnalysisJobsRepo {
       unreadSnapshot: row.unreadSnapshot ?? null,
       startedAt: null,
       finishedAt: null,
-      model: null,
+      thinkingDurationMs: null,
       content: null,
       errorCode: null,
       error: null,
@@ -187,6 +246,7 @@ export class AiAnalysisJobsRepo {
   }
 
   private identityConditions(input: AiAnalysisJobIdentity): SQL<unknown>[] {
+    const paramsJson: LlmJobParams | null = normalizeJobParams(input.paramsJson);
     return [
       eq(aiAnalysisJobs.ownerUserId, input.ownerUserId),
       eq(aiAnalysisJobs.accountId, input.accountId),
@@ -217,6 +277,12 @@ export class AiAnalysisJobsRepo {
       input.scheduleRunId == null
         ? isNull(aiAnalysisJobs.scheduleRunId)
         : eq(aiAnalysisJobs.scheduleRunId, input.scheduleRunId),
+      input.profileId == null ? isNull(aiAnalysisJobs.profileId) : eq(aiAnalysisJobs.profileId, input.profileId),
+      input.model == null ? isNull(aiAnalysisJobs.model) : eq(aiAnalysisJobs.model, input.model),
+      input.reasoningEffort == null
+        ? isNull(aiAnalysisJobs.reasoningEffort)
+        : eq(aiAnalysisJobs.reasoningEffort, input.reasoningEffort),
+      paramsJson == null ? isNull(aiAnalysisJobs.paramsJson) : eq(aiAnalysisJobs.paramsJson, paramsJson),
       inArray(aiAnalysisJobs.status, ['queued', 'running']),
     ];
   }
@@ -331,6 +397,7 @@ export class AiAnalysisJobsRepo {
       if (activeRows.length >= maxActiveJobs) return { limited: true };
 
       const now: number = nowSeconds();
+      const paramsJson: LlmJobParams | null = normalizeJobParams(input.paramsJson);
       const row = {
         id: randomUUID(),
         ...input,
@@ -352,6 +419,12 @@ export class AiAnalysisJobsRepo {
         totalChunks: 0,
         usedMessageCount: 0,
         truncated: input.truncated ? 1 : 0,
+        profileId: input.profileId ?? null,
+        model: input.model ?? null,
+        reasoningEffort: input.reasoningEffort ?? null,
+        reasoningContent: null,
+        paramsJson,
+        thinkingDurationMs: null,
         errorCode: null,
         createdAt: now,
         updatedAt: now,
@@ -585,10 +658,243 @@ export class AiAnalysisJobsRepo {
         status: j.status,
         processedChunks: j.processedChunks,
         totalChunks: j.totalChunks,
+        reasoningContent: j.reasoningContent,
+        content: j.content,
+        thinkingDurationMs: j.thinkingDurationMs,
         updatedAt: j.updatedAt,
       })
       .from(j)
       .where(and(inArray(j.ownerUserId, ownerIds), sql`${j.updatedAt} >= ${since}`));
+  }
+
+  async listHistoryForOwner(
+    ownerUserId: string,
+    query: AiHistoryQuery = {},
+  ): Promise<AiHistoryListResponse> {
+    const limit: number = Math.max(1, Math.min(Math.floor(query.limit ?? 20), 100));
+    const offset: number = Math.max(0, Math.min(Math.floor(query.offset ?? 0), 100_000));
+    const conditions: SQL<unknown>[] = [eq(aiAnalysisJobs.ownerUserId, ownerUserId)];
+    if (query.accountId) conditions.push(eq(aiAnalysisJobs.accountId, query.accountId));
+    if (query.groupId) conditions.push(eq(aiAnalysisJobs.groupId, query.groupId));
+    if (query.kind) conditions.push(eq(aiAnalysisJobs.kind, query.kind));
+    if (query.status) conditions.push(eq(aiAnalysisJobs.status, query.status));
+    const trimmedQuery: string = query.q?.trim() ?? '';
+    if (trimmedQuery) {
+      const pattern: string = `%${escapeIlikePattern(trimmedQuery)}%`;
+      conditions.push(
+        sql`(COALESCE(${aiAnalysisJobs.question}, '') ILIKE ${pattern} ESCAPE '\\' OR COALESCE(${aiAnalysisJobs.summaryPrompt}, '') ILIKE ${pattern} ESCAPE '\\' OR COALESCE(${aiAnalysisJobs.content}, '') ILIKE ${pattern} ESCAPE '\\' OR COALESCE(${groups.name}, '') ILIKE ${pattern} ESCAPE '\\')`,
+      );
+    }
+    const where: SQL<unknown> | undefined = and(...conditions);
+    const [countRows, rows] = await Promise.all([
+      this.db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(aiAnalysisJobs)
+        .innerJoin(
+          accounts,
+          and(eq(accounts.accountId, aiAnalysisJobs.accountId), eq(accounts.ownerUserId, ownerUserId)),
+        )
+        .leftJoin(
+          groups,
+          and(eq(groups.accountId, aiAnalysisJobs.accountId), eq(groups.groupId, aiAnalysisJobs.groupId)),
+        )
+        .where(where),
+      this.db
+        .select({
+          id: aiAnalysisJobs.id,
+          accountId: aiAnalysisJobs.accountId,
+          groupId: aiAnalysisJobs.groupId,
+          groupName: groups.name,
+          fromDate: aiAnalysisJobs.fromDate,
+          toDate: aiAnalysisJobs.toDate,
+          kind: aiAnalysisJobs.kind,
+          question: aiAnalysisJobs.question,
+          summaryPrompt: aiAnalysisJobs.summaryPrompt,
+          status: aiAnalysisJobs.status,
+          messageCount: aiAnalysisJobs.messageCount,
+          sampledMessageCount: aiAnalysisJobs.sampledMessageCount,
+          usedMessageCount: aiAnalysisJobs.usedMessageCount,
+          truncated: aiAnalysisJobs.truncated,
+          profileId: aiAnalysisJobs.profileId,
+          model: aiAnalysisJobs.model,
+          reasoningEffort: aiAnalysisJobs.reasoningEffort,
+          thinkingDurationMs: aiAnalysisJobs.thinkingDurationMs,
+          errorCode: aiAnalysisJobs.errorCode,
+          error: aiAnalysisJobs.error,
+          isUnread: sql<boolean>`${aiAnalysisJobs.unreadSnapshot} IS NOT NULL`,
+          isScheduled: sql<boolean>`${aiAnalysisJobs.scheduleRunId} IS NOT NULL`,
+          createdAt: aiAnalysisJobs.createdAt,
+          startedAt: aiAnalysisJobs.startedAt,
+          finishedAt: aiAnalysisJobs.finishedAt,
+          reasoningChars: sql<number>`COALESCE(char_length(btrim(${aiAnalysisJobs.reasoningContent}, E' \\t\\n\\r')), 0)::int`,
+          contentPreviewRaw: sql<string | null>`left(${aiAnalysisJobs.content}, 400)`,
+        })
+        .from(aiAnalysisJobs)
+        .innerJoin(
+          accounts,
+          and(eq(accounts.accountId, aiAnalysisJobs.accountId), eq(accounts.ownerUserId, ownerUserId)),
+        )
+        .leftJoin(
+          groups,
+          and(eq(groups.accountId, aiAnalysisJobs.accountId), eq(groups.groupId, aiAnalysisJobs.groupId)),
+        )
+        .where(where)
+        .orderBy(desc(aiAnalysisJobs.createdAt), desc(aiAnalysisJobs.id))
+        .limit(limit)
+        .offset(offset),
+    ]);
+
+    const items: AiHistoryItem[] = rows.map((row) => {
+      const reasoningChars: number = Math.max(0, Number(row.reasoningChars ?? 0));
+      return {
+        id: row.id,
+        accountId: row.accountId,
+        groupId: row.groupId,
+        groupName: row.groupName ?? null,
+        fromDate: row.fromDate,
+        toDate: row.toDate,
+        kind: row.kind as AiAnalysisKind,
+        question: row.question ?? null,
+        summaryPrompt: row.summaryPrompt ?? null,
+        status: row.status as AiAnalysisJobStatus,
+        messageCount: row.messageCount,
+        sampledMessageCount: row.sampledMessageCount,
+        usedMessageCount: row.usedMessageCount,
+        truncated: row.truncated === 1,
+        profileId: row.profileId ?? null,
+        model: row.model ?? null,
+        reasoningEffort: (row.reasoningEffort as ReasoningEffort | null) ?? null,
+        thinkingDurationMs: row.thinkingDurationMs ?? null,
+        errorCode: row.errorCode ?? null,
+        error: row.error ?? null,
+        isUnread: Boolean(row.isUnread),
+        isScheduled: Boolean(row.isScheduled),
+        createdAt: row.createdAt,
+        startedAt: row.startedAt ?? null,
+        finishedAt: row.finishedAt ?? null,
+        hasReasoning: reasoningChars > 0,
+        reasoningChars,
+        contentPreview: trimContentPreview(row.contentPreviewRaw, 240),
+      };
+    });
+
+    return {
+      items,
+      total: Number(countRows[0]?.count ?? 0),
+    };
+  }
+
+  async getHistoryDetailForOwner(
+    id: string,
+    ownerUserId: string,
+  ): Promise<AiHistoryDetailResponse | undefined> {
+    const [row] = await this.db
+      .select({
+        id: aiAnalysisJobs.id,
+        accountId: aiAnalysisJobs.accountId,
+        groupId: aiAnalysisJobs.groupId,
+        groupName: groups.name,
+        fromDate: aiAnalysisJobs.fromDate,
+        toDate: aiAnalysisJobs.toDate,
+        kind: aiAnalysisJobs.kind,
+        question: aiAnalysisJobs.question,
+        summaryPrompt: aiAnalysisJobs.summaryPrompt,
+        status: aiAnalysisJobs.status,
+        messageCount: aiAnalysisJobs.messageCount,
+        sampledMessageCount: aiAnalysisJobs.sampledMessageCount,
+        usedMessageCount: aiAnalysisJobs.usedMessageCount,
+        truncated: aiAnalysisJobs.truncated,
+        profileId: aiAnalysisJobs.profileId,
+        model: aiAnalysisJobs.model,
+        reasoningEffort: aiAnalysisJobs.reasoningEffort,
+        thinkingDurationMs: aiAnalysisJobs.thinkingDurationMs,
+        errorCode: aiAnalysisJobs.errorCode,
+        error: aiAnalysisJobs.error,
+        isUnread: sql<boolean>`${aiAnalysisJobs.unreadSnapshot} IS NOT NULL`,
+        isScheduled: sql<boolean>`${aiAnalysisJobs.scheduleRunId} IS NOT NULL`,
+        createdAt: aiAnalysisJobs.createdAt,
+        startedAt: aiAnalysisJobs.startedAt,
+        finishedAt: aiAnalysisJobs.finishedAt,
+        reasoningContent: aiAnalysisJobs.reasoningContent,
+        paramsJson: aiAnalysisJobs.paramsJson,
+        content: aiAnalysisJobs.content,
+      })
+      .from(aiAnalysisJobs)
+      .innerJoin(
+        accounts,
+        and(eq(accounts.accountId, aiAnalysisJobs.accountId), eq(accounts.ownerUserId, ownerUserId)),
+      )
+      .leftJoin(
+        groups,
+        and(eq(groups.accountId, aiAnalysisJobs.accountId), eq(groups.groupId, aiAnalysisJobs.groupId)),
+      )
+      .where(and(eq(aiAnalysisJobs.id, id), eq(aiAnalysisJobs.ownerUserId, ownerUserId)))
+      .limit(1);
+    if (!row) return undefined;
+    return {
+      id: row.id,
+      accountId: row.accountId,
+      groupId: row.groupId,
+      groupName: row.groupName ?? null,
+      fromDate: row.fromDate,
+      toDate: row.toDate,
+      kind: row.kind as AiAnalysisKind,
+      question: row.question ?? null,
+      summaryPrompt: row.summaryPrompt ?? null,
+      status: row.status as AiAnalysisJobStatus,
+      messageCount: row.messageCount,
+      sampledMessageCount: row.sampledMessageCount,
+      usedMessageCount: row.usedMessageCount,
+      truncated: row.truncated === 1,
+      profileId: row.profileId ?? null,
+      model: row.model ?? null,
+      reasoningEffort: (row.reasoningEffort as ReasoningEffort | null) ?? null,
+      thinkingDurationMs: row.thinkingDurationMs ?? null,
+      errorCode: row.errorCode ?? null,
+      error: row.error ?? null,
+      isUnread: Boolean(row.isUnread),
+      isScheduled: Boolean(row.isScheduled),
+      createdAt: row.createdAt,
+      startedAt: row.startedAt ?? null,
+      finishedAt: row.finishedAt ?? null,
+      reasoningContent: row.reasoningContent ?? null,
+      params: normalizeJobParams(row.paramsJson),
+      content: row.content ?? null,
+    };
+  }
+
+  async deleteHistoryForOwner(
+    id: string,
+    ownerUserId: string,
+  ): Promise<'deleted' | 'not_found' | 'active'> {
+    const [existing] = await this.db
+      .select({ id: aiAnalysisJobs.id, status: aiAnalysisJobs.status })
+      .from(aiAnalysisJobs)
+      .innerJoin(
+        accounts,
+        and(eq(accounts.accountId, aiAnalysisJobs.accountId), eq(accounts.ownerUserId, ownerUserId)),
+      )
+      .where(and(eq(aiAnalysisJobs.id, id), eq(aiAnalysisJobs.ownerUserId, ownerUserId)))
+      .limit(1);
+    if (!existing) return 'not_found';
+    if (existing.status === 'queued' || existing.status === 'running') return 'active';
+    const deleted: { id: string }[] = await this.db
+      .delete(aiAnalysisJobs)
+      .where(
+        and(
+          eq(aiAnalysisJobs.id, id),
+          eq(aiAnalysisJobs.ownerUserId, ownerUserId),
+          notInArray(aiAnalysisJobs.status, ['queued', 'running']),
+        ),
+      )
+      .returning({ id: aiAnalysisJobs.id });
+    if (deleted.length > 0) return 'deleted';
+    const [after] = await this.db
+      .select({ status: aiAnalysisJobs.status })
+      .from(aiAnalysisJobs)
+      .where(and(eq(aiAnalysisJobs.id, id), eq(aiAnalysisJobs.ownerUserId, ownerUserId)))
+      .limit(1);
+    return after && (after.status === 'queued' || after.status === 'running') ? 'active' : 'not_found';
   }
 
   async listQueued(limit: number, canRunWriteJobs = true): Promise<AiAnalysisJob[]> {
@@ -692,12 +998,48 @@ export class AiAnalysisJobsRepo {
       .execute();
   }
 
+  async reportStreamProgress(
+    id: string,
+    claimToken: string,
+    progress: {
+      reasoningContent?: string | null;
+      content?: string | null;
+      thinkingDurationMs?: number | null;
+    },
+  ): Promise<void> {
+    const updates: Partial<typeof aiAnalysisJobs.$inferInsert> = {
+      updatedAt: nowSeconds(),
+    };
+    if (progress.reasoningContent !== undefined) {
+      updates.reasoningContent = progress.reasoningContent;
+    }
+    if (progress.content !== undefined) {
+      updates.content = progress.content;
+    }
+    if (progress.thinkingDurationMs !== undefined) {
+      updates.thinkingDurationMs = normalizeThinkingDurationMs(progress.thinkingDurationMs);
+    }
+    await this.db
+      .update(aiAnalysisJobs)
+      .set(updates)
+      .where(
+        and(
+          eq(aiAnalysisJobs.id, id),
+          eq(aiAnalysisJobs.status, 'running'),
+          eq(aiAnalysisJobs.claimToken, claimToken),
+        ),
+      )
+      .execute();
+  }
+
   async succeed(
     id: string,
     claimToken: string,
     output: {
       content: string;
       model: string;
+      reasoningContent?: string | null;
+      thinkingDurationMs?: number | null;
       messageCount: number;
       sampledMessageCount: number;
       usedMessageCount: number;
@@ -706,6 +1048,8 @@ export class AiAnalysisJobsRepo {
     },
   ): Promise<boolean> {
     const now: number = nowSeconds();
+    const reasoningContent: string | null = output.reasoningContent?.trim() ? output.reasoningContent.trim() : null;
+    const thinkingDurationMs: number | null = normalizeThinkingDurationMs(output.thinkingDurationMs);
     const rows: { id: string }[] = await this.db
       .update(aiAnalysisJobs)
       .set({
@@ -713,6 +1057,8 @@ export class AiAnalysisJobsRepo {
         claimToken: null,
         content: output.content,
         model: output.model,
+        reasoningContent,
+        thinkingDurationMs,
         errorCode: null,
         error: null,
         messageCount: output.messageCount,
@@ -735,18 +1081,38 @@ export class AiAnalysisJobsRepo {
     return rows.length > 0;
   }
 
-  async fail(id: string, claimToken: string, errorCode: string, error: string): Promise<boolean> {
+  async fail(
+    id: string,
+    claimToken: string,
+    errorCode: string,
+    error: string,
+    partial?: {
+      reasoningContent?: string | null;
+      thinkingDurationMs?: number | null;
+    },
+  ): Promise<boolean> {
     const now: number = nowSeconds();
+    const partialReasoning: string | undefined = partial?.reasoningContent?.trim() || undefined;
+    const partialThinkingDurationMs: number | null = normalizeThinkingDurationMs(
+      partial?.thinkingDurationMs,
+    );
+    const updates: Partial<typeof aiAnalysisJobs.$inferInsert> = {
+      status: 'failed',
+      claimToken: null,
+      errorCode: errorCode.slice(0, 100),
+      error: error.slice(0, 500),
+      finishedAt: now,
+      updatedAt: now,
+    };
+    if (partialReasoning !== undefined) {
+      updates.reasoningContent = partialReasoning;
+    }
+    if (partialThinkingDurationMs !== null) {
+      updates.thinkingDurationMs = partialThinkingDurationMs;
+    }
     const rows: { id: string }[] = await this.db
       .update(aiAnalysisJobs)
-      .set({
-        status: 'failed',
-        claimToken: null,
-        errorCode: errorCode.slice(0, 100),
-        error: error.slice(0, 500),
-        finishedAt: now,
-        updatedAt: now,
-      })
+      .set(updates)
       .where(
         and(
           eq(aiAnalysisJobs.id, id),

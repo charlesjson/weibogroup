@@ -3,7 +3,11 @@
 import { writeFileSync } from 'node:fs';
 import { UNREAD_SUMMARY_TASK } from '../src/llm/prompts/summary.ts';
 import { PromptCatalog } from '../src/llm/prompts/catalog.ts';
-import { LLM_MODEL_BUDGET_PRESETS, LLM_PROVIDER_PRESETS } from '../src/llm/config.ts';
+import {
+  LLM_MODEL_BUDGET_PRESETS,
+  LLM_PROVIDER_PRESETS,
+  LLM_PROVIDER_TEMPLATES,
+} from '../src/llm/config.ts';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { MSGTYPE_ALIASES, mediaTypeCondition } from '../src/db/utils.ts';
 // The constants and SQL fragments originate in the compile-time media catalog.
@@ -34,7 +38,13 @@ prompts.chunk = PromptCatalog.chunk(1233, 5678, 'TASK').task;
 writeFileSync(
   new URL('./catalog.json', import.meta.url),
   JSON.stringify(
-    { media, prompts, presets: LLM_PROVIDER_PRESETS, budgets: LLM_MODEL_BUDGET_PRESETS },
+    {
+      media,
+      prompts,
+      presets: LLM_PROVIDER_PRESETS,
+      budgets: LLM_MODEL_BUDGET_PRESETS,
+      providerTemplates: LLM_PROVIDER_TEMPLATES,
+    },
     null,
     2,
   ) + '\n',

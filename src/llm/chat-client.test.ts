@@ -85,7 +85,7 @@ describe('OpenAiChatClient', () => {
       model: 'gpt-5.6-luna',
       input: [{ role: 'user', content: [{ type: 'input_text', text: 'Summarize this.' }] }],
       max_output_tokens: 400,
-      reasoning: { effort: 'high' },
+      reasoning: { effort: 'high', summary: 'auto' },
     });
     assert.equal(result, 'Responses answer.');
   });
@@ -1034,5 +1034,88 @@ describe('OpenAiChatClient', () => {
       (error: unknown) =>
         error instanceof LlmProviderError && error.code === 'LLM_PROVIDER_RESPONSE_TOO_LARGE',
     );
+  });
+
+  test('accumulates reasoningContent across tool rounds and replays Anthropic thinking blocks', async () => {
+    const requests: Array<Record<string, unknown>> = [];
+    let callCount: number = 0;
+    const client: OpenAiChatClient = new OpenAiChatClient({
+      provider: 'anthropic',
+      protocol: 'anthropic-messages',
+      baseUrl: 'https://api.anthropic.com',
+      apiKey: 'ant-secret',
+      model: 'claude-sonnet-4-20250514',
+      effort: 'low',
+      reasoningWireMode: 'anthropic_thinking',
+      maxOutputTokens: 4096,
+      fetch: async (_url, init): Promise<Response> => {
+        callCount += 1;
+        requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        if (callCount === 1) {
+          return new Response(
+            JSON.stringify({
+              content: [
+                { type: 'thinking', thinking: 'Round 1 thought', signature: 'sig-r1' },
+                { type: 'tool_use', id: 'toolu_1', name: 'search_chat_messages', input: { query: 'plan' } },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            content: [
+              { type: 'thinking', thinking: 'Round 2 thought', signature: 'sig-r2' },
+              { type: 'text', text: 'Final synthesized answer.' },
+            ],
+          }),
+          { status: 200 },
+        );
+      },
+    });
+
+    const result = await client.completeWithToolsDetailed(
+      [{ role: 'user', content: 'Check the plan' }],
+      [
+        {
+          type: 'function',
+          function: {
+            name: 'search_chat_messages',
+            description: 'Search messages',
+            parameters: { type: 'object', properties: { query: { type: 'string' } } },
+          },
+        },
+      ],
+      async () => JSON.stringify({ messages: [] }),
+    );
+    assert.equal(result.content, 'Final synthesized answer.');
+    assert.equal(
+      result.reasoningContent,
+      '### 检索核验 · search_chat_messages\n\nRound 1 thought\n\n### 综合推理\n\nRound 2 thought',
+    );
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests[0]?.thinking, { type: 'enabled', budget_tokens: 2048 });
+    assert.equal('temperature' in (requests[0] ?? {}), false);
+    const secondMessages = requests[1]?.messages as Array<{ role: string; content: Array<{ type: string }> }>;
+    const assistantTurn = secondMessages.find((m) => m.role === 'assistant');
+    assert.equal(assistantTurn?.content[0]?.type, 'thinking');
+    assert.equal(assistantTurn?.content[1]?.type, 'tool_use');
+  });
+
+  test('lists models without an API key for local providers', async () => {
+    let seenAuthHeader: string | undefined;
+    const models: string[] = await listOpenAiCompatibleModels({
+      protocol: 'chat-completions',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      fetch: async (_url, init): Promise<Response> => {
+        const headers = init?.headers as Record<string, string> | undefined;
+        seenAuthHeader = headers?.authorization;
+        return new Response(JSON.stringify({ data: [{ id: 'qwen3:8b' }, { id: 'deepseek-r1:8b' }] }), {
+          status: 200,
+        });
+      },
+    });
+    assert.equal(seenAuthHeader, undefined);
+    assert.deepEqual(models, ['deepseek-r1:8b', 'qwen3:8b']);
   });
 });

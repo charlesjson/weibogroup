@@ -3,7 +3,12 @@ import { localScheduleClock } from '../../ai-summary-schedules/time.js';
 import type { AccountGroupParams } from '../contracts/v1/routes.js';
 import { summarizeUnreadContract, getUnreadSummaryContract } from '../contracts/ai.js';
 import { analysisClient } from '../../ai-analysis/rpc.js';
-import { resolveLlmConfig, type ResolvedLlmConfig } from '../../ai-analysis/llm-settings.js';
+import {
+  listAvailableAiModels,
+  resolveLlmConfig,
+  resolveRequestedLlmConfig,
+  type ResolvedLlmConfig,
+} from '../../ai-analysis/llm-settings.js';
 import type { FastifyInstance } from 'fastify';
 import type { AiAnalysisJob } from '../../db/repo/ai-analysis-jobs.js';
 import type { AiSummarySchedule } from '../../db/repo/ai-summary-schedules.js';
@@ -39,6 +44,7 @@ import {
   type AiAnalysisJobResponse,
   type AiConversationBody,
   type AiContextResponse,
+  type AiHistoryQuery,
   type AiSummaryScheduleResponse,
   type AiSummaryScheduleQuery,
   type AiSummaryScheduleParams,
@@ -50,6 +56,9 @@ import {
   type UpdateAiPromptProfileBody,
   type AiPromptProfileParams,
   type AiPromptProfileResponse,
+  listAiHistoryContract,
+  getAiHistoryContract,
+  deleteAiHistoryContract,
   createAiSummaryScheduleContract,
   deleteAiSummaryScheduleContract,
   listAiSummaryScheduleRunsContract,
@@ -75,7 +84,11 @@ function publicAiAnalysisJob(job: AiAnalysisJob, reused?: boolean): AiAnalysisJo
     totalChunks: job.totalChunks,
     usedMessageCount: job.usedMessageCount,
     truncated: job.truncated,
+    profileId: job.profileId,
     model: job.model,
+    reasoningEffort: job.reasoningEffort,
+    reasoningContent: job.reasoningContent,
+    params: job.paramsJson,
     content: job.content,
     errorCode: job.errorCode,
     error: job.error,
@@ -84,6 +97,9 @@ function publicAiAnalysisJob(job: AiAnalysisJob, reused?: boolean): AiAnalysisJo
     promptProfileId: job.promptProfileId,
     promptProfileVersion: job.promptProfileVersion,
     promptProfileName: job.promptProfileName,
+    thinkingDurationMs: job.thinkingDurationMs,
+    startedAt: job.startedAt,
+    finishedAt: job.finishedAt,
   };
   if (job.unreadSnapshot) response.throughMessageId = job.unreadSnapshot.ids.at(-1);
   if (reused !== undefined) response.reused = reused;
@@ -313,12 +329,15 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
     );
     if ('error' in loaded) return reply.code(loaded.error.statusCode).send(loaded.error.body);
     const llmConfig: ResolvedLlmConfig = await resolveLlmConfig(context);
+    const { activeProfileId, availableModels } = await listAvailableAiModels(context, llmConfig);
     const response: AiContextResponse = {
       enabled: llmConfig.enabled,
       provider: llmConfig.provider,
       baseUrl: llmConfig.baseUrl,
       configured: llmConfig.configured,
       model: llmConfig.model,
+      activeProfileId,
+      availableModels,
       groupName: loaded.input.groupName,
       from: loaded.input.fromDate,
       to: loaded.input.toDate,
@@ -408,14 +427,26 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
   );
 
   registerContractRoute<{ Body: AiConversationBody }>(app, aiSummaryContract, {}, async (request, reply) => {
-    const llmConfig: ResolvedLlmConfig = await resolveLlmConfig(context);
+    const resolved = await resolveRequestedLlmConfig(context, {
+      profileId: request.body.profileId,
+      model: request.body.model,
+      reasoningEffort: request.body.reasoningEffort,
+      params: request.body.params,
+    });
+    if (!resolved.ok) {
+      return reply.code(resolved.statusCode).send(createApiError(resolved.code, resolved.error));
+    }
     const ownerUserId: string = requirePrincipal(request).userId;
     const submission: AiAnalysisSubmissionResult = await submit({
       body: request.body,
       ownerUserId,
       kind: 'summary',
+      profileId: request.body.profileId,
+      model: request.body.model,
+      reasoningEffort: request.body.reasoningEffort,
+      params: request.body.params,
       context,
-      llmConfig,
+      llmConfig: resolved.config,
       startJob: (job: AiAnalysisJob): void => runtime.startJob(job),
     });
     if (!submission.ok) return reply.code(submission.error.statusCode).send(submission.error.body);
@@ -423,17 +454,29 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
   });
 
   registerContractRoute<{ Body: AiConversationBody }>(app, aiAskContract, {}, async (request, reply) => {
-    const llmConfig: ResolvedLlmConfig = await resolveLlmConfig(context);
     const question: string = request.body.question?.trim() ?? '';
     if (!question) return reply.code(400).send(createApiError('QUESTION_REQUIRED', 'question is required'));
+    const resolved = await resolveRequestedLlmConfig(context, {
+      profileId: request.body.profileId,
+      model: request.body.model,
+      reasoningEffort: request.body.reasoningEffort,
+      params: request.body.params,
+    });
+    if (!resolved.ok) {
+      return reply.code(resolved.statusCode).send(createApiError(resolved.code, resolved.error));
+    }
     const ownerUserId: string = requirePrincipal(request).userId;
     const submission: AiAnalysisSubmissionResult = await submit({
       body: request.body,
       ownerUserId,
       kind: 'ask',
       question,
+      profileId: request.body.profileId,
+      model: request.body.model,
+      reasoningEffort: request.body.reasoningEffort,
+      params: request.body.params,
       context,
-      llmConfig,
+      llmConfig: resolved.config,
       startJob: (job: AiAnalysisJob): void => runtime.startJob(job),
     });
     if (!submission.ok) return reply.code(submission.error.statusCode).send(submission.error.body);
@@ -460,6 +503,65 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
         ownerUserId,
       );
       return publicAiAnalysisJob(updated ?? job);
+    },
+  );
+
+  registerContractRoute<{ Querystring: AiHistoryQuery }>(
+    app,
+    listAiHistoryContract,
+    {},
+    async (request) => {
+      const ownerUserId: string = requirePrincipal(request).userId;
+      return context.db.aiAnalysisJobs.listHistoryForOwner(ownerUserId, {
+        accountId: request.query.accountId,
+        groupId: request.query.groupId,
+        kind: request.query.kind,
+        status: request.query.status,
+        q: request.query.q,
+        limit: request.query.limit ?? 20,
+        offset: request.query.offset ?? 0,
+      });
+    },
+  );
+
+  registerContractRoute<{ Params: AiAnalysisJobParams }>(
+    app,
+    getAiHistoryContract,
+    {},
+    async (request, reply) => {
+      const ownerUserId: string = requirePrincipal(request).userId;
+      const detail = await context.db.aiAnalysisJobs.getHistoryDetailForOwner(
+        request.params.id,
+        ownerUserId,
+      );
+      if (!detail) {
+        return reply
+          .code(404)
+          .send(createApiError('AI_ANALYSIS_JOB_NOT_FOUND', 'The analysis job was not found'));
+      }
+      return detail;
+    },
+  );
+
+  registerContractRoute<{ Params: AiAnalysisJobParams }>(
+    app,
+    deleteAiHistoryContract,
+    {},
+    async (request, reply) => {
+      const ownerUserId: string = requirePrincipal(request).userId;
+      const result: 'deleted' | 'not_found' | 'active' =
+        await context.db.aiAnalysisJobs.deleteHistoryForOwner(request.params.id, ownerUserId);
+      if (result === 'not_found') {
+        return reply
+          .code(404)
+          .send(createApiError('AI_ANALYSIS_JOB_NOT_FOUND', 'The analysis job was not found'));
+      }
+      if (result === 'active') {
+        return reply
+          .code(409)
+          .send(createApiError('AI_JOB_ACTIVE', 'Cannot delete a queued or running AI analysis job'));
+      }
+      return reply.code(204).send();
     },
   );
 

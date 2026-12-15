@@ -479,7 +479,11 @@ describe('LLM settings routes', () => {
       payload: { provider: 'custom', protocol: 'chat-completions', baseUrl: providerBaseUrl },
     });
     assert.equal(models.statusCode, 200, models.body);
-    assert.deepEqual(models.json(), { models: ['model-a', 'model-z'] });
+    const modelsJson = models.json();
+    assert.deepEqual(modelsJson.models, ['model-a', 'model-z']);
+    assert.equal(modelsJson.modelDetails.length, 2);
+    assert.equal(modelsJson.modelDetails[0].id, 'model-a');
+    assert.equal(modelsJson.modelDetails[0].enabled, true);
 
     const tested: LightMyRequestResponse = await app.inject({
       method: 'POST',
@@ -493,7 +497,10 @@ describe('LLM settings routes', () => {
         model: 'model-a',
       },
     });
-    assert.deepEqual(tested.json(), { ok: true, model: 'model-a' });
+    assert.equal(tested.statusCode, 200, tested.body);
+    assert.equal(tested.json().ok, true);
+    assert.equal(tested.json().model, 'model-a');
+    assert.equal(typeof tested.json().latencyMs, 'number');
 
     const rejected: LightMyRequestResponse = await app.inject({
       method: 'POST',
@@ -509,6 +516,7 @@ describe('LLM settings routes', () => {
     });
     assert.equal(rejected.statusCode, 502);
     assert.equal(rejected.json().code, 'LLM_CONNECTION_FAILED');
+    assert.match(rejected.json().error, /401/);
   });
 
   test('passes the selected provider through connection tests', async () => {
@@ -525,7 +533,10 @@ describe('LLM settings routes', () => {
         model: 'gpt-5.6-luna',
       },
     });
-    assert.deepEqual(tested.json(), { ok: true, model: 'gpt-5.6-luna' });
+    assert.equal(tested.statusCode, 200, tested.body);
+    assert.equal(tested.json().ok, true);
+    assert.equal(tested.json().model, 'gpt-5.6-luna');
+    assert.equal(typeof tested.json().latencyMs, 'number');
     assert.deepEqual(providerRequests, ['/v1/responses']);
   });
 
@@ -543,6 +554,132 @@ describe('LLM settings routes', () => {
       },
     });
     assert.equal(response.statusCode, 200, response.body);
-    assert.deepEqual(response.json(), { ok: true, model: 'reasoning-probe' });
+    assert.equal(response.json().ok, true);
+    assert.equal(response.json().model, 'reasoning-probe');
+    assert.equal(typeof response.json().latencyMs, 'number');
+  });
+
+  test('exposes providerTemplates, supports multi-model profiles, model activation, and local keyless providers', async () => {
+    const localProvider = createServer((req: IncomingMessage, res: ServerResponse): void => {
+      if (req.method === 'GET' && req.url === '/v1/models') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ data: [{ id: 'qwen3:8b' }, { id: 'deepseek-r1:8b' }] }));
+        return;
+      }
+      if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ choices: [{ message: { content: 'OK' } }] }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+    await new Promise<void>((resolve, reject) => {
+      localProvider.once('error', reject);
+      localProvider.listen({ host: '127.0.0.1', port: 0 }, () => resolve());
+    });
+    const localAddr = localProvider.address() as AddressInfo;
+    const localBaseUrl = `http://127.0.0.1:${localAddr.port}/v1`;
+
+    try {
+      const initial = await app.inject({
+        method: 'GET',
+        url: '/api/admin/llm-settings',
+        headers: { cookie },
+      });
+      assert.equal(initial.statusCode, 200, initial.body);
+      const templates = initial.json().providerTemplates as Array<{ id: string; apiKeyRequired: boolean }>;
+      assert.ok(Array.isArray(templates) && templates.length >= 18);
+      assert.equal(templates.find((t) => t.id === 'ollama')?.apiKeyRequired, false);
+
+      // Local keyless models listing & connection test
+      const localModels = await app.inject({
+        method: 'POST',
+        url: '/api/admin/llm-settings/models',
+        headers: { cookie },
+        payload: { provider: 'ollama', templateId: 'ollama', protocol: 'chat-completions', baseUrl: localBaseUrl },
+      });
+      assert.equal(localModels.statusCode, 200, localModels.body);
+      assert.deepEqual(localModels.json().models, ['deepseek-r1:8b', 'qwen3:8b']);
+      assert.equal(localModels.json().modelDetails[0].supportsReasoning, true);
+
+      const localTest = await app.inject({
+        method: 'POST',
+        url: '/api/admin/llm-settings/test',
+        headers: { cookie },
+        payload: {
+          provider: 'ollama',
+          templateId: 'ollama',
+          protocol: 'chat-completions',
+          baseUrl: localBaseUrl,
+          model: 'qwen3:8b',
+        },
+      });
+      assert.equal(localTest.statusCode, 200, localTest.body);
+      assert.equal(localTest.json().ok, true);
+      assert.equal(localTest.json().model, 'qwen3:8b');
+
+      // Save multi-model local profile without apiKey
+      const savedLocal = await app.inject({
+        method: 'POST',
+        url: '/api/admin/llm-settings/profiles',
+        headers: { cookie },
+        payload: {
+          name: 'Local Ollama',
+          provider: 'ollama',
+          templateId: 'ollama',
+          enabled: true,
+          protocol: 'chat-completions',
+          baseUrl: localBaseUrl,
+          model: 'qwen3:8b',
+          models: [
+            { id: 'qwen3:8b', name: 'Qwen3 8B', enabled: true },
+            { id: 'deepseek-r1:8b', name: 'DeepSeek R1 8B', enabled: false },
+          ],
+          activate: true,
+        },
+      });
+      assert.equal(savedLocal.statusCode, 200, savedLocal.body);
+      assert.equal(savedLocal.json().provider, 'ollama');
+      assert.equal(savedLocal.json().model, 'qwen3:8b');
+      const ollamaProfile = savedLocal.json().savedProfiles.find((p: { name: string }) => p.name === 'Local Ollama');
+      assert.ok(ollamaProfile);
+      assert.equal(ollamaProfile.templateId, 'ollama');
+      assert.equal(ollamaProfile.enabled, true);
+      assert.equal(ollamaProfile.apiKeyConfigured, false);
+      assert.equal(ollamaProfile.models.length, 2);
+
+      // Toggling enabled via PATCH while non-legacy provider profile is active must succeed
+      const toggled = await app.inject({
+        method: 'PATCH',
+        url: '/api/admin/llm-settings',
+        headers: { cookie },
+        payload: { enabled: true },
+      });
+      assert.equal(toggled.statusCode, 200, toggled.body);
+      assert.equal(toggled.json().enabled, true);
+      assert.equal(toggled.json().provider, 'ollama');
+
+      // Activate with optional { model } body enables that model and updates primary model
+      const switchedModel = await app.inject({
+        method: 'POST',
+        url: `/api/admin/llm-settings/profiles/${ollamaProfile.id}/activate`,
+        headers: { cookie },
+        payload: { model: 'deepseek-r1:8b' },
+      });
+      assert.equal(switchedModel.statusCode, 200, switchedModel.body);
+      assert.equal(switchedModel.json().model, 'deepseek-r1:8b');
+      const updatedOllama = switchedModel.json().savedProfiles.find(
+        (p: { id: string }) => p.id === ollamaProfile.id,
+      );
+      assert.equal(
+        updatedOllama.models.find((m: { id: string }) => m.id === 'deepseek-r1:8b')?.enabled,
+        true,
+      );
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        localProvider.close((err) => (err ? reject(err) : resolve())),
+      );
+    }
   });
 });

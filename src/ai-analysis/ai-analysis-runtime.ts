@@ -12,8 +12,10 @@ import {
   type ConversationAiInput,
   type ConversationAiProgress,
   type ConversationAiResult,
+  type ConversationAiStreamUpdate,
   type ConversationAiTool,
 } from '../llm/conversation.js';
+import type { TaskUpdateEvent, TaskUpdateStage } from '../types.js';
 import { LlmProviderError, LlmToolAbortError, OpenAiChatClient } from '../llm/chat-client.js';
 import { resolveLlmAnalysisOutputBudgets } from '../llm/config.js';
 import { rootLogger } from '../logger.js';
@@ -55,7 +57,18 @@ const SEARCH_RESULT_BUDGET_PARTITIONS = 7 satisfies number;
 const AI_JOB_STALE_AFTER_SECONDS = 300 satisfies number;
 const RECOVERY_INTERVAL_MS = 2_000 satisfies number;
 const HEARTBEAT_INTERVAL_MS = 30_000 satisfies number;
+const STREAM_PROGRESS_THROTTLE_MS = 300 satisfies number;
 const RECOVERY_BATCH_SIZE = 50 satisfies number;
+
+type NotifyingAiAnalysisContext = AiAnalysisContext & {
+  notifyTask?: (owner: string, event: TaskUpdateEvent) => Promise<void>;
+};
+
+function notifyTaskSafely(context: AiAnalysisContext, owner: string, event: TaskUpdateEvent): void {
+  const notifier = (context as NotifyingAiAnalysisContext).notifyTask;
+  if (typeof notifier !== 'function') return;
+  void notifier(owner, event).catch(() => undefined);
+}
 
 export function promptOperationForJob(
   job: Pick<AiAnalysisJob, 'promptTemplateId' | 'promptTemplateVersion' | 'question' | 'toDate'>,
@@ -93,6 +106,7 @@ function searchResultCharacterBudget(config: ResolvedLlmConfig): number {
 function createConversationAiService(
   config: ResolvedLlmConfig,
   tools: readonly ConversationAiTool[],
+  onStream?: (update: ConversationAiStreamUpdate) => void,
 ): ConversationAiService {
   const outputBudgets: ReturnType<typeof resolveLlmAnalysisOutputBudgets> = resolveLlmAnalysisOutputBudgets(
     config.maxOutputTokens,
@@ -104,12 +118,15 @@ function createConversationAiService(
     apiKey: config.apiKey,
     model: config.model,
     effort: config.effort,
+    reasoningWireMode: config.reasoningWireMode,
+    temperature: config.temperature,
     maxOutputTokens: outputBudgets.requestTokens,
     waitForProviderResponse: true,
     maxRetries: 10,
     retryDelayMs: 1000,
     maxResponseBytes: config.maxResponseBytes,
     maxToolLoopDurationMs: config.requestTimeoutMs,
+    stream: true,
   });
   return new ConversationAiService(client, {
     model: config.model,
@@ -118,6 +135,7 @@ function createConversationAiService(
     maxToolCalls: null,
     maxOutputTokens: outputBudgets.mapTokens,
     tools,
+    onStream,
   });
 }
 
@@ -154,6 +172,7 @@ async function executeConversationAnalysis(options: {
   sendMessage?: ConversationMessageSender;
   operation: ConversationOperation;
   reportProgress?: (progress: ConversationAiProgress) => Promise<void>;
+  onStream?: (update: ConversationAiStreamUpdate) => void;
 }): Promise<ConversationAnalysisOutcome> {
   const { requestBody, context, llmConfig, kind, timeZone }: typeof options = options;
   const availabilityError: AiConversationError | undefined = aiAvailabilityError(llmConfig);
@@ -228,7 +247,7 @@ async function executeConversationAnalysis(options: {
       }
     }
     const result: ConversationAiResult = await options.operation(
-      createConversationAiService(llmConfig, tools),
+      createConversationAiService(llmConfig, tools, options.onStream),
       loaded.input,
       options.reportProgress,
     );
@@ -400,9 +419,18 @@ export class ConversationAnalysisRuntime {
     }
   }
 
-  private async executeClaimed(job: AiAnalysisJob, llmConfig: ResolvedLlmConfig): Promise<void> {
+  private async executeClaimed(job: AiAnalysisJob, baseLlmConfig: ResolvedLlmConfig): Promise<void> {
     const claimToken: string | null = job.claimToken;
     if (!claimToken) throw new Error(`AI job ${job.id} has no lease token`);
+    const llmConfig: ResolvedLlmConfig =
+      job.profileId || job.model || job.reasoningEffort || job.paramsJson
+        ? await resolveLlmConfig(this.context, {
+            profileId: job.profileId,
+            model: job.model,
+            reasoningEffort: job.reasoningEffort,
+            params: job.paramsJson,
+          })
+        : baseLlmConfig;
     const aiLog: Logger<never, boolean> = rootLogger.child({
       jobId: job.id,
       kind: job.kind,
@@ -415,7 +443,15 @@ export class ConversationAnalysisRuntime {
       to: job.toDate,
       ...(job.question ? { question: job.question } : {}),
     };
-    aiLog.info({ provider: llmConfig.provider, model: llmConfig.model }, 'ai analysis started');
+    aiLog.info(
+      {
+        provider: llmConfig.provider,
+        model: llmConfig.model,
+        profileId: llmConfig.profileId ?? null,
+        reasoningEffort: llmConfig.effort ?? null,
+      },
+      'ai analysis started',
+    );
     const analysisTimeZone: string = job.timeZone ?? this.context.config.timezone;
     const promptOperation: AiAnalysisJobKind = promptOperationForJob(job, analysisTimeZone);
     const reportStyleSummary: boolean = promptOperation === 'summary';
@@ -428,28 +464,164 @@ export class ConversationAnalysisRuntime {
             job.kind !== 'summary',
           )
       : (service, input, reportProgress) => service.ask(input, job.question ?? '', reportProgress);
-    const outcome: ConversationAnalysisOutcome = await executeConversationAnalysis({
-      requestBody,
-      unreadSnapshot: job.unreadSnapshot,
-      context: this.context,
-      sendToolContext: this.options.sendToolContext,
-      ownerUserId: job.ownerUserId,
-      llmConfig,
-      kind: job.kind,
-      timeZone: analysisTimeZone,
-      allowSend: job.allowSend,
-      beforeSend: () => this.context.db.aiAnalysisJobs.markWriteStarted(job.id, claimToken),
-      sendMessage: this.options.sendMessage,
-      operation,
-      reportProgress: async (progress): Promise<void> => {
-        await this.context.db.aiAnalysisJobs.reportProgress(
-          job.id,
-          claimToken,
-          progress.completedChunks,
-          progress.totalChunks,
-        );
-      },
-    });
+    const streamState: {
+      stage: TaskUpdateStage;
+      reasoningContent: string | null;
+      content: string | null;
+      thinkingDurationMs: number | null;
+      processedChunks: number;
+      totalChunks: number;
+      dirty: boolean;
+      closed: boolean;
+      lastFlushMs: number;
+      flushTimer?: ReturnType<typeof setTimeout>;
+      inFlight: Promise<void>;
+    } = {
+      stage: 'thinking',
+      reasoningContent: null,
+      content: null,
+      thinkingDurationMs: null,
+      processedChunks: job.processedChunks,
+      totalChunks: job.totalChunks,
+      dirty: false,
+      closed: false,
+      lastFlushMs: 0,
+      inFlight: Promise.resolve(),
+    };
+
+    const flushStreamProgress = (): void => {
+      if (streamState.flushTimer) {
+        clearTimeout(streamState.flushTimer);
+        streamState.flushTimer = undefined;
+      }
+      if (streamState.closed || !streamState.dirty) return;
+      streamState.dirty = false;
+      streamState.lastFlushMs = Date.now();
+      const snapshot = {
+        stage: streamState.stage,
+        reasoningContent: streamState.reasoningContent,
+        content: streamState.content,
+        thinkingDurationMs: streamState.thinkingDurationMs,
+        processedChunks: streamState.processedChunks,
+        totalChunks: streamState.totalChunks,
+      };
+      notifyTaskSafely(this.context, job.ownerUserId, {
+        type: 'task-updated',
+        task: 'ai',
+        id: job.id,
+        accountId: job.accountId,
+        groupId: job.groupId,
+        status: 'running',
+        processedChunks: snapshot.processedChunks,
+        totalChunks: snapshot.totalChunks,
+        stage: snapshot.stage,
+        reasoningContent: snapshot.reasoningContent,
+        content: snapshot.content,
+        thinkingDurationMs: snapshot.thinkingDurationMs,
+      });
+      streamState.inFlight = streamState.inFlight
+        .then(() =>
+          this.context.db.aiAnalysisJobs.reportStreamProgress(job.id, claimToken, {
+            ...(snapshot.reasoningContent !== null ? { reasoningContent: snapshot.reasoningContent } : {}),
+            ...(snapshot.content !== null ? { content: snapshot.content } : {}),
+            ...(snapshot.thinkingDurationMs !== null
+              ? { thinkingDurationMs: snapshot.thinkingDurationMs }
+              : {}),
+          }),
+        )
+        .catch(() => undefined);
+    };
+
+    const stopStreamFlusher = async (): Promise<void> => {
+      streamState.closed = true;
+      if (streamState.flushTimer) {
+        clearTimeout(streamState.flushTimer);
+        streamState.flushTimer = undefined;
+      }
+      await streamState.inFlight;
+    };
+
+    const handleStreamUpdate = (update: ConversationAiStreamUpdate): void => {
+      if (streamState.closed) return;
+      const stageChanged: boolean = update.stage !== streamState.stage;
+      streamState.stage = update.stage;
+      if (update.reasoningContent !== undefined) {
+        streamState.reasoningContent = update.reasoningContent;
+      }
+      if (update.stage === 'answering' && update.content !== undefined) {
+        streamState.content = update.content;
+      }
+      if (update.thinkingDurationMs !== undefined) {
+        streamState.thinkingDurationMs = update.thinkingDurationMs;
+      }
+      if (update.processedChunks !== undefined) {
+        streamState.processedChunks = update.processedChunks;
+      }
+      if (update.totalChunks !== undefined) {
+        streamState.totalChunks = update.totalChunks;
+      }
+      streamState.dirty = true;
+      const elapsed: number = Date.now() - streamState.lastFlushMs;
+      if (stageChanged || elapsed >= STREAM_PROGRESS_THROTTLE_MS) {
+        flushStreamProgress();
+      } else if (!streamState.flushTimer) {
+        streamState.flushTimer = setTimeout(() => {
+          flushStreamProgress();
+        }, Math.max(10, STREAM_PROGRESS_THROTTLE_MS - elapsed));
+        streamState.flushTimer.unref?.();
+      }
+    };
+
+    let outcome: ConversationAnalysisOutcome;
+    try {
+      outcome = await executeConversationAnalysis({
+        requestBody,
+        unreadSnapshot: job.unreadSnapshot,
+        context: this.context,
+        sendToolContext: this.options.sendToolContext,
+        ownerUserId: job.ownerUserId,
+        llmConfig,
+        kind: job.kind,
+        timeZone: analysisTimeZone,
+        allowSend: job.allowSend,
+        beforeSend: () => this.context.db.aiAnalysisJobs.markWriteStarted(job.id, claimToken),
+        sendMessage: this.options.sendMessage,
+        operation,
+        onStream: handleStreamUpdate,
+        reportProgress: async (progress): Promise<void> => {
+          streamState.processedChunks = progress.completedChunks;
+          streamState.totalChunks = progress.totalChunks;
+          await this.context.db.aiAnalysisJobs.reportProgress(
+            job.id,
+            claimToken,
+            progress.completedChunks,
+            progress.totalChunks,
+          );
+          notifyTaskSafely(this.context, job.ownerUserId, {
+            type: 'task-updated',
+            task: 'ai',
+            id: job.id,
+            accountId: job.accountId,
+            groupId: job.groupId,
+            status: 'running',
+            processedChunks: progress.completedChunks,
+            totalChunks: progress.totalChunks,
+            stage: progress.stage === 'mapping' ? 'mapping' : streamState.stage,
+            reasoningContent: streamState.reasoningContent,
+            content: streamState.content,
+            thinkingDurationMs: streamState.thinkingDurationMs,
+          });
+        },
+      });
+    } finally {
+      await stopStreamFlusher();
+    }
+
+    const partialStream = {
+      reasoningContent: streamState.reasoningContent,
+      thinkingDurationMs: streamState.thinkingDurationMs,
+    };
+
     if (!outcome.ok) {
       const current: AiAnalysisJob | undefined = await this.context.db.aiAnalysisJobs.getForOwner(
         job.id,
@@ -461,7 +633,20 @@ export class ConversationAnalysisRuntime {
           claimToken,
           AI_WRITE_RESULT_UNCERTAIN,
           AI_WRITE_RESULT_UNCERTAIN_MESSAGE,
+          partialStream,
         );
+        notifyTaskSafely(this.context, job.ownerUserId, {
+          type: 'task-updated',
+          task: 'ai',
+          id: job.id,
+          accountId: job.accountId,
+          groupId: job.groupId,
+          status: 'failed',
+          processedChunks: streamState.processedChunks,
+          totalChunks: streamState.totalChunks,
+          reasoningContent: partialStream.reasoningContent,
+          thinkingDurationMs: partialStream.thinkingDurationMs,
+        });
         return;
       }
       if (this.shouldSoftRetry(outcome.error.body.code) && job.runAttempts < 2) {
@@ -478,23 +663,55 @@ export class ConversationAnalysisRuntime {
         claimToken,
         outcome.error.body.code,
         outcome.error.body.error,
+        partialStream,
       );
+      notifyTaskSafely(this.context, job.ownerUserId, {
+        type: 'task-updated',
+        task: 'ai',
+        id: job.id,
+        accountId: job.accountId,
+        groupId: job.groupId,
+        status: 'failed',
+        processedChunks: streamState.processedChunks,
+        totalChunks: streamState.totalChunks,
+        reasoningContent: partialStream.reasoningContent,
+        thinkingDurationMs: partialStream.thinkingDurationMs,
+      });
       return;
     }
     const current: AiAnalysisJob | undefined = await this.context.db.aiAnalysisJobs.getForOwner(
       job.id,
       job.ownerUserId,
     );
+    const finalThinkingDurationMs: number | null =
+      outcome.response.thinkingDurationMs ?? streamState.thinkingDurationMs ?? null;
+    const finalReasoningContent: string | null = outcome.response.reasoningContent ?? null;
+    const totalChunks: number = current?.totalChunks ?? 1;
     const applied: boolean = await this.context.db.aiAnalysisJobs.succeed(job.id, claimToken, {
       content: outcome.response.content,
       model: outcome.response.model,
+      reasoningContent: finalReasoningContent,
+      thinkingDurationMs: finalThinkingDurationMs,
       messageCount: outcome.response.messageCount,
       sampledMessageCount: outcome.response.sampledMessageCount,
       usedMessageCount: outcome.response.usedMessageCount,
       truncated: outcome.response.truncated,
-      totalChunks: current?.totalChunks ?? 1,
+      totalChunks,
     });
     if (!applied) return;
+    notifyTaskSafely(this.context, job.ownerUserId, {
+      type: 'task-updated',
+      task: 'ai',
+      id: job.id,
+      accountId: job.accountId,
+      groupId: job.groupId,
+      status: 'succeeded',
+      processedChunks: totalChunks,
+      totalChunks,
+      reasoningContent: finalReasoningContent,
+      content: outcome.response.content,
+      thinkingDurationMs: finalThinkingDurationMs,
+    });
     const succeeded: AiAnalysisJob | undefined = await this.context.db.aiAnalysisJobs.getForOwner(
       job.id,
       job.ownerUserId,

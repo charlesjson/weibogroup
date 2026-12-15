@@ -1,6 +1,12 @@
 import type { WebSocket } from 'ws';
 import { createEventSubscriber, type RealtimeEvent } from '../../event-bus.js';
-import type { ApiMessage, GroupUpdateEvent, GroupWindowEvent, TaskUpdateEvent } from '../../types.js';
+import type {
+  ApiMessage,
+  GroupUpdateEvent,
+  GroupWindowEvent,
+  TaskUpdateEvent,
+  TaskUpdateStage,
+} from '../../types.js';
 import { compactMessages } from '../../utils/helpers.js';
 import { messageSchema } from '../contracts/v1/resources.js';
 import { rootLogger } from '../../logger.js';
@@ -39,6 +45,10 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
   const accountLastHeartbeat = new Map<string, number>(); // accountId → ms timestamp
   const socketIdentities = new WeakMap<WebSocket, SocketIdentity>();
   const deliveredTail = new WeakMap<WebSocket, string>();
+  const deliveredTaskFingerprints = new WeakMap<WebSocket, Map<string, string>>();
+  const MAX_TASK_FINGERPRINTS_PER_SOCKET = 500 satisfies number;
+  const ACTIVE_TASK_POLL_INTERVAL_MS = 400 satisfies number;
+  const IDLE_TASK_POLL_TICKS = 5 satisfies number; // 5 * 400ms = 2000ms idle cadence
   let serializeWindow: ((rows: unknown) => string) | undefined;
   const groupDispatches = new Map<
     string,
@@ -144,14 +154,66 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
     await deliverSessions(windowSockets, summary);
   }
 
+  function taskEventFingerprint(event: TaskUpdateEvent): string {
+    return JSON.stringify([
+      event.status,
+      event.processedChunks ?? null,
+      event.totalChunks ?? null,
+      event.stage ?? null,
+      event.thinkingDurationMs ?? null,
+      event.reasoningContent ?? null,
+      event.content ?? null,
+    ]);
+  }
+
+  function deriveAiTaskStage(row: {
+    status: string;
+    processedChunks: number;
+    totalChunks: number;
+    reasoningContent?: string | null;
+    content?: string | null;
+  }): TaskUpdateStage | undefined {
+    if (row.status !== 'running') return undefined;
+    if (row.totalChunks > 0 && row.processedChunks < row.totalChunks) return 'mapping';
+    if (typeof row.content === 'string' && row.content.length > 0) return 'answering';
+    return 'thinking';
+  }
+
   async function notifyTask(owner: string, event: TaskUpdateEvent) {
+    const taskKey: string = `${event.task}:${event.id}`;
+    const fingerprint: string = taskEventFingerprint(event);
     const targets = new Map<WebSocket, string>();
     for (const [socket, sub] of subscriptions) {
       const identity: SocketIdentity | undefined = socketIdentities.get(socket);
-      if (sub.jobs && identity?.ownerUserId === owner && 'sessionTokenHash' in identity)
-        targets.set(socket, identity.sessionTokenHash);
+      if (!sub.jobs || identity?.ownerUserId !== owner || !('sessionTokenHash' in identity)) continue;
+      const peerMap: Map<string, string> | undefined = deliveredTaskFingerprints.get(socket);
+      if (peerMap?.get(taskKey) === fingerprint) continue;
+      targets.set(socket, identity.sessionTokenHash);
     }
-    if (targets.size) await deliverSessions(targets, event);
+    if (!targets.size) return;
+    const active: Set<string> = await context.db.auth.activeSessionTokenHashes(
+      [...targets.values()],
+      Math.floor(Date.now() / 1000),
+    );
+    for (const [socket, key] of targets) {
+      if (!active.has(key)) {
+        context.websocketClients.delete(socket);
+        socket.close(1008, 'Credential no longer active');
+        continue;
+      }
+      if (!context.websocketClients.has(socket)) continue;
+      sendSocket(socket, event);
+      let peerMap: Map<string, string> | undefined = deliveredTaskFingerprints.get(socket);
+      if (!peerMap) {
+        peerMap = new Map<string, string>();
+        deliveredTaskFingerprints.set(socket, peerMap);
+      }
+      peerMap.set(taskKey, fingerprint);
+      if (peerMap.size > MAX_TASK_FINGERPRINTS_PER_SOCKET) {
+        const oldestKey: string | undefined = peerMap.keys().next().value;
+        if (oldestKey !== undefined) peerMap.delete(oldestKey);
+      }
+    }
   }
 
   context.notifyReadPosition = (owner, accountId, groupId, state) => {
@@ -173,8 +235,9 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
 
   function startTaskUpdates() {
     let since: number = Math.floor(Date.now() / 1000);
-    let signatures = new Map<string, string>();
     let busy: boolean = false;
+    let hasActiveJobs: boolean = false;
+    let ticksSincePoll: number = IDLE_TASK_POLL_TICKS;
     const refresh = async (): Promise<void> => {
       if (busy) return;
       const owners = new Set<string>();
@@ -185,23 +248,42 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
       const now: number = Math.floor(Date.now() / 1000);
       if (!owners.size) {
         since = now;
-        signatures.clear();
+        hasActiveJobs = false;
+        ticksSincePoll = IDLE_TASK_POLL_TICKS;
         return;
       }
+      ticksSincePoll += 1;
+      if (!hasActiveJobs && ticksSincePoll < IDLE_TASK_POLL_TICKS) return;
+      ticksSincePoll = 0;
       busy = true;
       try {
         const rows: Awaited<ReturnType<typeof context.db.aiAnalysisJobs.listRealtimeProgress>> =
           await context.db.aiAnalysisJobs.listRealtimeProgress([...owners], Math.max(0, since - 10));
-        const next = new Map<string, string>();
         let maxUpdatedAt: number = 0;
+        let sawActive: boolean = false;
         for (const { ownerUserId, updatedAt, ...row } of rows) {
           if (typeof updatedAt === 'number' && updatedAt > maxUpdatedAt) maxUpdatedAt = updatedAt;
-          const signature: string = JSON.stringify(row);
-          next.set(row.id, signature);
-          if (signature !== signatures.get(row.id))
-            await notifyTask(ownerUserId, { ...row, type: 'task-updated', task: 'ai' });
+          if (row.status === 'running' || row.status === 'queued') sawActive = true;
+          const stage: TaskUpdateStage | undefined = deriveAiTaskStage(row);
+          const event: TaskUpdateEvent = {
+            type: 'task-updated',
+            task: 'ai',
+            id: row.id,
+            accountId: row.accountId,
+            groupId: row.groupId,
+            status: row.status,
+            processedChunks: row.processedChunks,
+            totalChunks: row.totalChunks,
+            ...(stage ? { stage } : {}),
+            ...(row.reasoningContent !== undefined ? { reasoningContent: row.reasoningContent } : {}),
+            ...(row.content !== undefined ? { content: row.content } : {}),
+            ...(row.thinkingDurationMs !== undefined
+              ? { thinkingDurationMs: row.thinkingDurationMs }
+              : {}),
+          };
+          await notifyTask(ownerUserId, event);
         }
-        signatures = next;
+        hasActiveJobs = sawActive;
         since = maxUpdatedAt > 0 ? Math.min(now, maxUpdatedAt) : now;
       } catch (err: unknown) {
         rootLogger.warn({ err }, 'AI progress refresh failed');
@@ -209,7 +291,7 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
         busy = false;
       }
     };
-    return setInterval(() => void refresh(), 2000);
+    return setInterval(() => void refresh(), ACTIVE_TASK_POLL_INTERVAL_MS);
   }
 
   async function dispatch(payload: SocketEvent): Promise<void> {

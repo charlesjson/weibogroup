@@ -1,9 +1,12 @@
 import type { ExportMessageRow } from '../db/repo/messages.js';
-import type { ApiQuote } from '../types.js';
+import type { ApiQuote, TaskUpdateStage } from '../types.js';
 import {
   MAX_LLM_TOOL_CALLS,
   LlmToolAbortError,
   type LlmChatMessage,
+  type LlmCompletionHooks,
+  type LlmDetailedCompletion,
+  type LlmStreamDelta,
   type LlmToolDefinition,
   type LlmToolExecutor,
 } from './chat-client.js';
@@ -18,12 +21,24 @@ import { MAX_QUOTE_TREE_DEPTH, normalizeApiQuote } from '../weibo/quote-tree.js'
 
 export interface LlmCompleter {
   complete(messages: readonly LlmChatMessage[], maxOutputTokens?: number): Promise<string>;
+  completeDetailed?(
+    messages: readonly LlmChatMessage[],
+    maxOutputTokens?: number,
+    hooks?: LlmCompletionHooks,
+  ): Promise<LlmDetailedCompletion>;
   completeWithTools?(
     messages: readonly LlmChatMessage[],
     tools: readonly LlmToolDefinition[],
     executeTool: LlmToolExecutor,
     maxOutputTokens?: number,
   ): Promise<string>;
+  completeWithToolsDetailed?(
+    messages: readonly LlmChatMessage[],
+    tools: readonly LlmToolDefinition[],
+    executeTool: LlmToolExecutor,
+    maxOutputTokens?: number,
+    hooks?: LlmCompletionHooks,
+  ): Promise<LlmDetailedCompletion>;
 }
 
 export interface ConversationAiTool {
@@ -51,6 +66,16 @@ export interface ConversationAiInput {
   sampling: ConversationSampling;
 }
 
+export interface ConversationAiStreamUpdate {
+  stage: TaskUpdateStage;
+  reasoningContent?: string | null;
+  /** Only populated during final synthesis/ask stage; never during chunk mapping. */
+  content?: string | null;
+  thinkingDurationMs?: number | null;
+  processedChunks?: number;
+  totalChunks?: number;
+}
+
 export interface ConversationAiOptions {
   model: string;
   maxInputCharacters: number;
@@ -62,10 +87,14 @@ export interface ConversationAiOptions {
   maxChunkCharacters?: number;
   /** Shared output ceiling used by final answers and mapped chunk digests. */
   maxOutputTokens?: number;
+  /** Optional streaming callback receiving full accumulated snapshots during execution. */
+  onStream?: (update: ConversationAiStreamUpdate) => void;
 }
 
 export interface ConversationAiResult {
   content: string;
+  reasoningContent?: string;
+  thinkingDurationMs?: number;
   messageCount: number;
   usedMessageCount: number;
   truncated: boolean;
@@ -181,6 +210,9 @@ function isSimpleLookupQuestion(question: string, input: ConversationAiInput): b
 interface PreparedEvidence extends TranscriptResult {
   format: EvidenceFormat;
   totalChunks: number;
+  hadChunkMapping?: boolean;
+  reasoningContent?: string;
+  thinkingDurationMs?: number;
 }
 
 interface FormattedMessageRecord {
@@ -729,9 +761,19 @@ export class ConversationAiService {
     messages: readonly LlmChatMessage[],
     allowTools: boolean,
     maxOutputTokens?: number,
-  ): Promise<{ content: string; toolMessageIds: Set<string> }> {
+    hooks?: LlmCompletionHooks,
+  ): Promise<{
+    content: string;
+    reasoningContent?: string;
+    thinkingDurationMs?: number;
+    toolMessageIds: Set<string>;
+  }> {
     const tools: readonly ConversationAiTool[] = this.options.tools ?? [];
-    if (allowTools && tools.length > 0 && this.completer.completeWithTools !== undefined) {
+    if (
+      allowTools &&
+      tools.length > 0 &&
+      (this.completer.completeWithToolsDetailed !== undefined || this.completer.completeWithTools !== undefined)
+    ) {
       const toolDefinitions: readonly LlmToolDefinition[] = tools.map(
         (tool: ConversationAiTool): LlmToolDefinition => tool.definition,
       );
@@ -786,7 +828,24 @@ export class ConversationAiService {
           );
         }
       };
-      const content: string = await this.completer.completeWithTools(
+      if (this.completer.completeWithToolsDetailed !== undefined) {
+        const detailed: LlmDetailedCompletion = await this.completer.completeWithToolsDetailed(
+          messages,
+          toolDefinitions,
+          executeTool,
+          maxOutputTokens,
+          hooks,
+        );
+        return {
+          content: detailed.content,
+          ...(detailed.reasoningContent ? { reasoningContent: detailed.reasoningContent } : {}),
+          ...(detailed.thinkingDurationMs !== undefined
+            ? { thinkingDurationMs: detailed.thinkingDurationMs }
+            : {}),
+          toolMessageIds,
+        };
+      }
+      const content: string = await this.completer.completeWithTools!(
         messages,
         toolDefinitions,
         executeTool,
@@ -794,8 +853,89 @@ export class ConversationAiService {
       );
       return { content, toolMessageIds };
     }
+    if (this.completer.completeDetailed !== undefined) {
+      const detailed: LlmDetailedCompletion = await this.completer.completeDetailed(
+        messages,
+        maxOutputTokens,
+        hooks,
+      );
+      return {
+        content: detailed.content,
+        ...(detailed.reasoningContent ? { reasoningContent: detailed.reasoningContent } : {}),
+        ...(detailed.thinkingDurationMs !== undefined
+          ? { thinkingDurationMs: detailed.thinkingDurationMs }
+          : {}),
+        toolMessageIds: new Set<string>(),
+      };
+    }
     const content: string = await this.completer.complete(messages, maxOutputTokens);
     return { content, toolMessageIds: new Set<string>() };
+  }
+
+  private createFinalStreamHooks(prepared: PreparedEvidence): {
+    hooks: LlmCompletionHooks | undefined;
+    formatFinalReasoning: (finalPart: string | undefined) => string;
+  } {
+    const priorReasoning: string = prepared.reasoningContent?.trim() ?? '';
+    const hasPriorChunks: boolean = prepared.hadChunkMapping === true;
+    const priorDurationMs: number = prepared.thinkingDurationMs ?? 0;
+    const hasPriorDuration: boolean = prepared.thinkingDurationMs !== undefined;
+
+    const formatFinalReasoning = (finalPart: string | undefined): string => {
+      const trimmed: string = finalPart?.trim() ?? '';
+      if (!trimmed) return priorReasoning;
+      if (!hasPriorChunks) return trimmed;
+      const finalSection: string = trimmed.startsWith('### ') ? trimmed : `### 综合推理\n\n${trimmed}`;
+      return [priorReasoning, finalSection].filter(Boolean).join('\n\n');
+    };
+
+    const onStream = this.options.onStream;
+    if (!onStream) return { hooks: undefined, formatFinalReasoning };
+
+    let liveReasoning: string = priorReasoning;
+    let liveContent: string = '';
+    let liveDurationMs: number | null = hasPriorDuration ? priorDurationMs : null;
+
+    const hooks: LlmCompletionHooks = {
+      onReasoningSnapshot: (snap: string, turnDurationMs?: number): void => {
+        liveReasoning = formatFinalReasoning(snap);
+        if (turnDurationMs !== undefined) {
+          liveDurationMs = priorDurationMs + turnDurationMs;
+        }
+        onStream({
+          stage: liveContent ? 'answering' : 'thinking',
+          reasoningContent: liveReasoning || null,
+          ...(liveContent ? { content: liveContent } : {}),
+          thinkingDurationMs: liveDurationMs,
+          processedChunks: prepared.totalChunks,
+          totalChunks: prepared.totalChunks,
+        });
+      },
+      onToolCalls: (): void => {
+        liveContent = '';
+        onStream({
+          stage: 'tools',
+          reasoningContent: liveReasoning || null,
+          thinkingDurationMs: liveDurationMs,
+          processedChunks: prepared.totalChunks,
+          totalChunks: prepared.totalChunks,
+        });
+      },
+      onDelta: (delta: LlmStreamDelta): void => {
+        if (delta.contentDelta) {
+          liveContent += delta.contentDelta;
+          onStream({
+            stage: 'answering',
+            reasoningContent: liveReasoning || null,
+            content: liveContent,
+            thinkingDurationMs: liveDurationMs,
+            processedChunks: prepared.totalChunks,
+            totalChunks: prepared.totalChunks,
+          });
+        }
+      },
+    };
+    return { hooks, formatFinalReasoning };
   }
 
   private async prepareEvidence(
@@ -844,10 +984,14 @@ export class ConversationAiService {
         usedMessageCount,
         truncated,
         totalChunks: chunks.length,
+        hadChunkMapping: false,
         format: 'chat-records-ndjson',
       };
     }
     const digests: DerivedDigestRecord[] = [];
+    const reasoningParts: string[] = [];
+    let mapThinkingDurationMs: number = 0;
+    let hasMapThinkingDuration: boolean = false;
     const maxOutputTokens: number = Math.min(
       LLM_BUDGET_LIMITS.outputTokens.maximum,
       Math.max(
@@ -858,19 +1002,49 @@ export class ConversationAiService {
     const finalEvidenceBudget: number = Math.max(1, this.options.maxInputCharacters);
     for (let index: number = 0; index < chunks.length; index += 1) {
       const chunk: TranscriptResult = chunks[index]!;
-      const digest: string = (
-        await this.complete(
-          [
-            { role: 'system', content: PromptCatalog.system() },
-            {
-              role: 'user',
-              content: buildChunkPrompt(input, chunk, PromptCatalog.chunk(index, chunks.length, task).task),
+      const chunkHeader: string = `### 分段 ${index + 1}/${chunks.length}`;
+      const chunkHooks: LlmCompletionHooks | undefined = this.options.onStream
+        ? {
+            onReasoningSnapshot: (snap: string, chunkDurationMs?: number): void => {
+              const liveSection: string = snap.trim() ? `${chunkHeader}\n\n${snap.trim()}` : '';
+              const combined: string = [...reasoningParts, ...(liveSection ? [liveSection] : [])].join('\n\n');
+              const liveDuration: number | null =
+                chunkDurationMs !== undefined
+                  ? mapThinkingDurationMs + chunkDurationMs
+                  : hasMapThinkingDuration
+                    ? mapThinkingDurationMs
+                    : null;
+              // Never emit intermediate chunk digest text into `content`.
+              this.options.onStream?.({
+                stage: 'mapping',
+                reasoningContent: combined || null,
+                thinkingDurationMs: liveDuration,
+                processedChunks: index,
+                totalChunks: chunks.length,
+              });
             },
-          ],
-          false,
-          maxOutputTokens,
-        )
-      ).content;
+          }
+        : undefined;
+      const chunkCompletion = await this.complete(
+        [
+          { role: 'system', content: PromptCatalog.system() },
+          {
+            role: 'user',
+            content: buildChunkPrompt(input, chunk, PromptCatalog.chunk(index, chunks.length, task).task),
+          },
+        ],
+        false,
+        maxOutputTokens,
+        chunkHooks,
+      );
+      const digest: string = chunkCompletion.content;
+      if (chunkCompletion.reasoningContent?.trim()) {
+        reasoningParts.push(`${chunkHeader}\n\n${chunkCompletion.reasoningContent.trim()}`);
+      }
+      if (chunkCompletion.thinkingDurationMs !== undefined) {
+        mapThinkingDurationMs += chunkCompletion.thinkingDurationMs;
+        hasMapThinkingDuration = true;
+      }
       digests.push({
         chunkNumber: index + 1,
         totalChunks: chunks.length,
@@ -878,6 +1052,13 @@ export class ConversationAiService {
         quoteEvidence: quoteEvidenceFromChunk(chunk),
       });
       await reportProgress?.({ completedChunks: index + 1, totalChunks: chunks.length, stage: 'mapping' });
+      this.options.onStream?.({
+        stage: 'mapping',
+        reasoningContent: reasoningParts.length > 0 ? reasoningParts.join('\n\n') : null,
+        thinkingDurationMs: hasMapThinkingDuration ? mapThinkingDurationMs : null,
+        processedChunks: index + 1,
+        totalChunks: chunks.length,
+      });
     }
     const derivedEvidence: BoundedDerivedEvidence = boundedDerivedEvidence(digests, finalEvidenceBudget);
     return {
@@ -885,7 +1066,10 @@ export class ConversationAiService {
       usedMessageCount,
       truncated: truncated || derivedEvidence.truncated,
       totalChunks: chunks.length,
+      hadChunkMapping: true,
       format: 'derived-evidence-json',
+      ...(reasoningParts.length > 0 ? { reasoningContent: reasoningParts.join('\n\n') } : {}),
+      ...(hasMapThinkingDuration ? { thinkingDurationMs: mapThinkingDurationMs } : {}),
     };
   }
 
@@ -937,8 +1121,18 @@ export class ConversationAiService {
     // Keep this path as one ordinary completion: tool calls are for interactive
     // questions that need on-demand retrieval, not for re-reading the report's
     // selected day one page at a time.
-    const { content: body, toolMessageIds }: { content: string; toolMessageIds: Set<string> } =
-      await this.complete(messages, allowTools);
+    const { hooks, formatFinalReasoning } = this.createFinalStreamHooks(prepared);
+    const {
+      content: body,
+      reasoningContent: finalReasoning,
+      thinkingDurationMs: finalThinkingDurationMs,
+      toolMessageIds,
+    } = await this.complete(messages, allowTools, undefined, hooks);
+    const combinedReasoning: string = formatFinalReasoning(finalReasoning);
+    const totalThinkingDurationMs: number | undefined =
+      prepared.thinkingDurationMs !== undefined || finalThinkingDurationMs !== undefined
+        ? (prepared.thinkingDurationMs ?? 0) + (finalThinkingDurationMs ?? 0)
+        : undefined;
     const knownIds: Set<string> = new Set<string>(
       input.messages.map((m: ExportMessageRow): string => m.messageId),
     );
@@ -964,6 +1158,8 @@ export class ConversationAiService {
       .join('\n');
     return {
       content: input.unread ? sanitizedBody.trim() : content,
+      ...(combinedReasoning ? { reasoningContent: combinedReasoning } : {}),
+      ...(totalThinkingDurationMs !== undefined ? { thinkingDurationMs: totalThinkingDurationMs } : {}),
       messageCount: input.totalMessageCount,
       usedMessageCount: prepared.usedMessageCount,
       truncated: prepared.truncated,
@@ -1008,10 +1204,18 @@ export class ConversationAiService {
         ),
       },
     ];
-    const { content, toolMessageIds }: { content: string; toolMessageIds: Set<string> } = await this.complete(
-      messages,
-      true,
-    );
+    const { hooks, formatFinalReasoning } = this.createFinalStreamHooks(prepared);
+    const {
+      content,
+      reasoningContent: finalReasoning,
+      thinkingDurationMs: finalThinkingDurationMs,
+      toolMessageIds,
+    } = await this.complete(messages, true, undefined, hooks);
+    const combinedReasoning: string = formatFinalReasoning(finalReasoning);
+    const totalThinkingDurationMs: number | undefined =
+      prepared.thinkingDurationMs !== undefined || finalThinkingDurationMs !== undefined
+        ? (prepared.thinkingDurationMs ?? 0) + (finalThinkingDurationMs ?? 0)
+        : undefined;
     const knownIds: Set<string> = new Set<string>(
       input.messages.map((m: ExportMessageRow): string => m.messageId),
     );
@@ -1019,6 +1223,8 @@ export class ConversationAiService {
     const sanitizedContent: string = sanitizeCitations(content, knownIds);
     return {
       content: sanitizedContent,
+      ...(combinedReasoning ? { reasoningContent: combinedReasoning } : {}),
+      ...(totalThinkingDurationMs !== undefined ? { thinkingDurationMs: totalThinkingDurationMs } : {}),
       messageCount: input.totalMessageCount,
       usedMessageCount: prepared.usedMessageCount,
       truncated: prepared.truncated,

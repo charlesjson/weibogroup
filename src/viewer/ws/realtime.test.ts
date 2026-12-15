@@ -232,3 +232,119 @@ test('heartbeat pings live sockets and terminates unresponsive connections', (t)
   assert.equal(terminated, 1);
   assert.equal(context.websocketClients.size, 0);
 });
+
+test('AI realtime streaming emits stage/reasoning/content/duration, deduplicates per peer, and polls fast while active', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const row: {
+    ownerUserId: string;
+    id: string;
+    accountId: string;
+    groupId: string;
+    status: string;
+    processedChunks: number;
+    totalChunks: number;
+    reasoningContent: string | null;
+    content: string | null;
+    thinkingDurationMs: number | null;
+    updatedAt: number;
+  } = {
+    ownerUserId: 'reader',
+    id: 'job-stream',
+    accountId: 'a',
+    groupId: 'g',
+    status: 'running',
+    processedChunks: 0,
+    totalChunks: 2,
+    reasoningContent: '### 分段 1/2\n\nInspecting',
+    content: null,
+    thinkingDurationMs: 120,
+    updatedAt: 100,
+  };
+  let queries = 0;
+  const context = {
+    websocketClients: new Set(),
+    db: {
+      auth: { activeSessionTokenHashes: async () => new Set(['s1', 's2']) },
+      aiAnalysisJobs: {
+        listRealtimeProgress: async () => {
+          queries += 1;
+          return [{ ...row }];
+        },
+      },
+    },
+  } as unknown as ViewerContext;
+
+  const api = createRealtimeBroadcaster(context);
+  const timer = api.startTaskUpdates();
+  t.after(() => clearInterval(timer));
+
+  const frames1: Array<Record<string, unknown>> = [];
+  const socket1 = {
+    readyState: 1,
+    on() {},
+    send(text: string) {
+      frames1.push(JSON.parse(text));
+    },
+  } as unknown as WebSocket;
+  api.registerConnection(socket1, { ownerUserId: 'reader', sessionTokenHash: 's1' }, { jobs: true });
+
+  // First 400ms tick queries immediately and emits stage: 'mapping'
+  t.mock.timers.tick(400);
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(queries, 1);
+  assert.equal(frames1.at(-1)?.stage, 'mapping');
+  assert.equal(frames1.at(-1)?.reasoningContent, '### 分段 1/2\n\nInspecting');
+  assert.equal(frames1.at(-1)?.thinkingDurationMs, 120);
+
+  // Active job -> next 400ms tick queries again; unchanged snapshot is deduplicated for socket1
+  t.mock.timers.tick(400);
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(queries, 2);
+  assert.equal(frames1.length, 2); // ready + 1 task-updated
+
+  // Newly connected peer receives the current snapshot without re-sending to socket1
+  const frames2: Array<Record<string, unknown>> = [];
+  const socket2 = {
+    readyState: 1,
+    on() {},
+    send(text: string) {
+      frames2.push(JSON.parse(text));
+    },
+  } as unknown as WebSocket;
+  api.registerConnection(socket2, { ownerUserId: 'reader', sessionTokenHash: 's2' }, { jobs: true });
+  t.mock.timers.tick(400);
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(frames1.length, 2);
+  assert.equal(frames2.length, 2);
+  assert.equal(frames2.at(-1)?.stage, 'mapping');
+
+  // Chunks complete, still no answer -> stage: 'thinking'
+  row.processedChunks = 2;
+  row.thinkingDurationMs = 450;
+  t.mock.timers.tick(400);
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(frames1.at(-1)?.stage, 'thinking');
+  assert.equal(frames1.at(-1)?.thinkingDurationMs, 450);
+
+  // Visible content starts streaming -> stage: 'answering'
+  row.content = 'Final answer...';
+  t.mock.timers.tick(400);
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(frames1.at(-1)?.stage, 'answering');
+  assert.equal(frames1.at(-1)?.content, 'Final answer...');
+
+  // Job succeeds -> drops to 2000ms idle cadence (no query after 400ms, queries after 2000ms)
+  row.status = 'succeeded';
+  t.mock.timers.tick(400);
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(frames1.at(-1)?.status, 'succeeded');
+  const queriesAfterDone = queries;
+
+  t.mock.timers.tick(400);
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(queries, queriesAfterDone);
+
+  t.mock.timers.tick(1600);
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(queries, queriesAfterDone + 1);
+});

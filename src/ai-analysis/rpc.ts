@@ -19,6 +19,10 @@ export interface Submission {
   promptProfileName?: string | null;
   scheduleRunId?: string;
   allowSend?: boolean;
+  profileId?: string;
+  model?: string;
+  reasoningEffort?: string;
+  paramsJson?: string;
 }
 export interface SubmissionReply {
   jobId?: string;
@@ -52,11 +56,27 @@ export function analysisClient(socket: string) {
         promptProfileName,
         scheduleRunId,
       }: SubmitAiAnalysisJobOptions = opts;
+      const profileId: string = (opts.profileId ?? body.profileId ?? '').trim();
+      const model: string = (opts.model ?? body.model ?? '').trim();
+      const reasoningEffort: string = (opts.reasoningEffort ?? body.reasoningEffort ?? '').trim();
+      const rawParams = opts.params ?? body.params;
+      const normalizedParams: Record<string, number> = {};
+      if (typeof rawParams?.temperature === 'number' && Number.isFinite(rawParams.temperature)) {
+        normalizedParams.temperature = rawParams.temperature;
+      }
+      if (typeof rawParams?.maxTokens === 'number' && Number.isFinite(rawParams.maxTokens)) {
+        normalizedParams.maxTokens = Math.floor(rawParams.maxTokens);
+      }
+      const paramsJson: string =
+        Object.keys(normalizedParams).length > 0 ? JSON.stringify(normalizedParams) : '';
       const request = {
-        ...body,
+        accountId: body.accountId,
+        groupId: body.groupId,
+        from: body.from,
+        to: body.to,
         ownerUserId,
         kind,
-        question: opts.question,
+        question: opts.question ?? body.question,
         timeZone,
         summaryPrompt,
         promptProfileId,
@@ -64,6 +84,10 @@ export function analysisClient(socket: string) {
         promptProfileName,
         scheduleRunId,
         allowSend: opts.allowSend !== false,
+        ...(profileId ? { profileId } : {}),
+        ...(model ? { model } : {}),
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(paramsJson ? { paramsJson } : {}),
       } satisfies Submission;
       const reply = await new Promise<SubmissionReply>((resolveReply) => {
         client.makeUnaryRequest(

@@ -30,7 +30,9 @@ interface GroupWindowEvent extends GroupUpdateEvent, Partial<GroupReadState> {
   window?: { previousMessageId: string | null; messages: ApiMessage[] };
 }
 
-interface TaskUpdateEvent {
+export type TaskUpdateStage = 'mapping' | 'thinking' | 'tools' | 'answering';
+
+export interface TaskUpdateEvent {
   type: 'task-updated';
   task: 'ai' | 'export';
   id: string;
@@ -39,6 +41,10 @@ interface TaskUpdateEvent {
   status: string;
   processedChunks?: number;
   totalChunks?: number;
+  stage?: TaskUpdateStage;
+  reasoningContent?: string | null;
+  content?: string | null;
+  thinkingDurationMs?: number | null;
   progress?: ExportJobProgress;
 }
 

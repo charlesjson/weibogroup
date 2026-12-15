@@ -32,6 +32,8 @@ export interface GroupWindowEvent extends GroupUpdateEvent, Partial<GroupReadSta
   window?: { previousMessageId: string | null; messages: ApiMessage[] };
 }
 
+export type TaskUpdateStage = 'mapping' | 'thinking' | 'tools' | 'answering';
+
 export interface TaskUpdateEvent {
   type: 'task-updated';
   task: 'ai' | 'export';
@@ -41,6 +43,14 @@ export interface TaskUpdateEvent {
   status: string;
   processedChunks?: number;
   totalChunks?: number;
+  /** Live AI execution phase; absent for export tasks and legacy emitters. */
+  stage?: TaskUpdateStage;
+  /** Accumulated reasoning trace so far (full snapshot, not a delta). */
+  reasoningContent?: string | null;
+  /** Accumulated visible answer so far (full snapshot, not a delta). */
+  content?: string | null;
+  /** Milliseconds spent in the reasoning phase, once known. */
+  thinkingDurationMs?: number | null;
 }
 
 export type ViewerEvent = GroupWindowEvent | HistoryJobUpdateEvent | AccountStatusEvent | TaskUpdateEvent;

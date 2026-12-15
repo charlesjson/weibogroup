@@ -1114,16 +1114,49 @@ describe('ConversationAiService', () => {
     assert.match(completer.calls[1]?.[1]?.content ?? '', /"messageId":"2"/);
     assert.match(completer.calls[0]?.[1]?.content ?? '', /chat_records_ndjson/);
     assert.match(completer.calls[0]?.[1]?.content ?? '', /不代表整个时间范围/);
-    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /核心讨论话题/);
-    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /其他分享与讨论/);
-    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /背景解释/);
-    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /・ 结果:/u);
-    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /证据\/细节/u);
-    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /2-5 段/u);
-    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /1-10 个核心话题/u);
-    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /每个事实性结论/u);
-    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /只创建实际出现的分类/u);
-    assert.doesNotMatch(completer.calls.at(-1)?.[1]?.content ?? '', /继续列出 3—6 个/u);
+    const finalPrompt: string = completer.calls.at(-1)?.[1]?.content ?? '';
+    assert.match(finalPrompt, /## 今日速览/u);
+    assert.match(finalPrompt, /## 核心话题与讨论/u);
+    assert.match(finalPrompt, /## 重要信息与资源/u);
+    assert.match(finalPrompt, /## 待跟进与未决事项/u);
+    assert.match(finalPrompt, /背景解释/u);
+    assert.match(finalPrompt, /过滤噪声/u);
+    assert.match(finalPrompt, /每个事实性结论/u);
+    assert.doesNotMatch(finalPrompt, /・ 结果:|继续列出 3—6 个/u);
+  });
+
+  test('uses structured markdown sections for unread summaries and enforces AiAnswer formatting hygiene', async () => {
+    const completer: RecordingCompleter = new RecordingCompleter();
+    const service: ConversationAiService = new ConversationAiService(completer, {
+      model: 'summary-model',
+      maxInputCharacters: 2000,
+    });
+    await service.summarize({
+      ...input(
+        [
+          {
+            messageId: 'unread-1',
+            messageTime: 1_751_846_400,
+            senderUid: 'u1',
+            senderName: '甲',
+            content: '请大家确认周五上线窗口',
+            messageKind: 'user',
+          },
+        ],
+        1,
+      ),
+      unread: true,
+    });
+
+    const systemPrompt: string = completer.calls[0]?.[0]?.content ?? '';
+    const prompt: string = completer.calls[0]?.[1]?.content ?? '';
+    assert.match(systemPrompt, /不要使用 Markdown 表格/u);
+    assert.match(systemPrompt, /不要把编号放进反引号/u);
+    assert.doesNotMatch(systemPrompt, /tombkeeper/iu);
+    assert.match(prompt, /### 重点话题/u);
+    assert.match(prompt, /### 结论与关键信息/u);
+    assert.match(prompt, /### 待回复与跟进/u);
+    assert.match(prompt, /\[messageId\]/u);
   });
 
   test('includes the question in a grounded answer prompt', async () => {
@@ -1155,6 +1188,10 @@ describe('ConversationAiService', () => {
     assert.doesNotMatch(prompt, /最多执行\d+次.*搜索/u);
     assert.match(prompt, /不能因为已执行了若干次就停止/u);
     assert.match(prompt, /直到 nextCursor 为 null/u);
+    assert.match(prompt, /### 直接结论/u);
+    assert.match(prompt, /### 详细分析/u);
+    assert.match(prompt, /### 证据来源/u);
+    assert.match(prompt, /### 覆盖范围与说明/u);
     assert.match(prompt, /支持或反驳/u);
     assert.match(prompt, /检索了展示时段之外/u);
   });
@@ -1211,12 +1248,11 @@ describe('ConversationAiService', () => {
 
     const systemPrompt: string = completer.calls[0]?.[0]?.content ?? '';
     const finalPrompt: string = completer.calls.at(-1)?.[1]?.content ?? '';
-    assert.match(systemPrompt, /tombkeeper/iu);
-    assert.match(systemPrompt, /TK老师观点/u);
-    assert.match(systemPrompt, /对应.*话题.*核心信息/u);
-    assert.match(systemPrompt, /不要在日报末尾统一增加独立/u);
-    assert.match(systemPrompt, /不得把其他话题的观点混入/u);
+    assert.doesNotMatch(systemPrompt, /tombkeeper/iu);
+    assert.doesNotMatch(systemPrompt, /TK老师观点/u);
     assert.match(finalPrompt, /本次初始证据样本已包含发送人 tombkeeper/u);
+    assert.match(finalPrompt, /不要在日报末尾统一增加独立/u);
+    assert.match(finalPrompt, /不得把其他话题的观点混入/u);
     assert.match(finalPrompt, /不得在日报末尾统一汇总/u);
     assert.match(finalPrompt, /"senderUid":"tombkeeper"/u);
     assert.match(finalPrompt, /TK老师观点/u);
@@ -1285,6 +1321,7 @@ describe('ConversationAiService', () => {
         1,
       ),
     );
+    assert.doesNotMatch(ordinaryCompleter.calls[0]?.[0]?.content ?? '', /tombkeeper|TK老师观点/iu);
     assert.doesNotMatch(ordinaryCompleter.calls.at(-1)?.[1]?.content ?? '', /TK老师观点/u);
   });
 

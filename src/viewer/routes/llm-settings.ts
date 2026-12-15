@@ -1,19 +1,33 @@
-import type { FastifyInstance, FastifyReply } from 'fastify';
-import { LLM_PROVIDERS, LLM_PROVIDER_PRESETS, type LlmProvider } from '../../llm/config.js';
+import type { FastifyInstance } from 'fastify';
+import {
+  inferModelCapabilities,
+  isLlmProvider,
+  LLM_PROVIDERS,
+  LLM_PROVIDER_PRESETS,
+  LLM_PROVIDER_TEMPLATES,
+  type LlmModelConfig,
+  type LlmProvider,
+  type LlmProviderId,
+} from '../../llm/config.js';
 import type { LlmTransportProtocol } from '../../llm/protocol.js';
-import type {
-  SaveLlmSavedProfileInput,
-  LlmSavedProfile,
-  LlmProviderProfile,
-  LlmProviderProfiles,
-  LlmSettingsMutation,
-  LlmSettingsRecord,
+import {
+  isValidLlmProviderSlug,
+  normalizeSavedProfileModels,
+  type SaveLlmSavedProfileInput,
+  type LlmSavedProfile,
+  type LlmProviderProfile,
+  type LlmProviderProfiles,
+  type LlmSettingsMutation,
+  type LlmSettingsRecord,
 } from '../../db/repo/llm-settings.js';
 import {
   listOpenAiCompatibleModels,
+  LlmProviderError,
   llmTransportErrorCode,
   OpenAiChatClient,
 } from '../../llm/chat-client.js';
+import { fallbackLegacyProfile, isTemplateApiKeyOptional } from '../../ai-analysis/llm-settings.js';
+import { isRecord } from '../../utils/helpers.js';
 import { requireAdministrator, requirePrincipal } from '../user-auth.js';
 import type { ViewerContext } from '../context.js';
 import { createApiError, registerContractRoute } from '../contracts/common.js';
@@ -24,6 +38,7 @@ import {
   deleteLlmSavedProfileContract,
   listLlmModelsContract,
   testLlmConnectionContract,
+  type ActivateLlmSavedProfileBody,
   type CreateLlmSavedProfileBody,
   type LlmProfileIdParams,
   type ListLlmModelsBody,
@@ -60,7 +75,16 @@ function providerRouteFailure(
   fallbackCode: string,
   fallbackMessage: string,
 ): { statusCode: 502 | 504; body: { code: string; error: string } } {
-  const detail: string = error instanceof Error ? error.message : fallbackMessage;
+  let detail: string = error instanceof Error ? error.message : fallbackMessage;
+  if (error instanceof LlmProviderError && typeof error.statusCode === 'number') {
+    if (error.statusCode === 401) {
+      detail = `Authentication failed (HTTP 401): ${detail}`;
+    } else if (error.statusCode === 403) {
+      detail = `Access denied (HTTP 403): ${detail}`;
+    } else if (error.statusCode === 404) {
+      detail = `Endpoint or model not found (HTTP 404): ${detail}`;
+    }
+  }
   const transportCode: ReturnType<typeof llmTransportErrorCode> = llmTransportErrorCode(error);
   const code: string =
     transportCode === 'LLM_PROVIDER_TIMEOUT' ||
@@ -95,15 +119,22 @@ function publicSettings(
   const activeSavedProfile: LlmSavedProfile | undefined = savedProfiles.find(
     (profile: LlmSavedProfile): boolean => profile.id === settings.activeProfileId,
   );
-  const activeProfile: LlmProviderProfileRecord = activeSavedProfile ?? settings.profiles[settings.provider];
+  const activeProfile: LlmProviderProfileRecord =
+    activeSavedProfile ?? fallbackLegacyProfile(settings, settings.provider);
+  const activeModelConfig: LlmModelConfig | undefined = activeSavedProfile?.models.find(
+    (item: LlmModelConfig): boolean => item.id === activeSavedProfile.model,
+  );
   const publicSavedProfiles: LlmSavedProfileResponse[] = savedProfiles.map(
     (profile: LlmSavedProfile): LlmSavedProfileResponse => ({
       id: profile.id,
       name: profile.name,
       provider: profile.provider,
+      templateId: profile.templateId,
+      enabled: profile.enabled,
       protocol: profile.protocol,
       baseUrl: profile.baseUrl,
       model: profile.model,
+      models: profile.models,
       apiKeyConfigured: Boolean(profile.apiKey),
       apiKeyHint: maskApiKey(profile.apiKey),
       isActive: profile.id === settings.activeProfileId,
@@ -112,11 +143,12 @@ function publicSettings(
   return {
     enabled: settings.enabled,
     provider: activeSavedProfile?.provider ?? settings.provider,
-    protocol: activeProfile.protocol,
+    protocol: activeModelConfig?.protocol ?? activeProfile.protocol,
     baseUrl: activeProfile.baseUrl,
     model: activeProfile.model,
     profiles,
     savedProfiles: publicSavedProfiles,
+    providerTemplates: LLM_PROVIDER_TEMPLATES,
     updatedAt: settings.updatedAt,
   };
 }
@@ -131,7 +163,22 @@ async function loadPublicSettings(
 }
 
 function updateProfiles(current: LlmSettingsRecord, body: UpdateLlmSettingsBody): LlmSettingsMutation {
-  const provider: LlmProvider = body.provider ?? current.provider;
+  const changesProviderProfile: boolean =
+    body.provider !== undefined ||
+    body.protocol !== undefined ||
+    body.baseUrl !== undefined ||
+    body.model !== undefined ||
+    body.apiKey !== undefined;
+  if (!changesProviderProfile) {
+    return {
+      enabled: body.enabled ?? current.enabled,
+      provider: current.provider,
+      profiles: current.profiles,
+      activeProfileId: current.activeProfileId,
+    };
+  }
+  const provider: LlmProvider =
+    body.provider ?? (isLlmProvider(current.provider) ? current.provider : 'custom');
   const currentProfile: LlmProviderProfileRecord = current.profiles[provider];
   const baseUrl: string =
     body.baseUrl?.trim() || currentProfile.baseUrl || LLM_PROVIDER_PRESETS[provider].baseUrl;
@@ -158,17 +205,11 @@ function updateProfiles(current: LlmSettingsRecord, body: UpdateLlmSettingsBody)
         : { apiKey: body.apiKey.trim() }),
   };
   const profiles: LlmProviderProfiles = { ...current.profiles, [provider]: nextProfile };
-  const changesProviderProfile: boolean =
-    body.provider !== undefined ||
-    body.protocol !== undefined ||
-    body.baseUrl !== undefined ||
-    body.model !== undefined ||
-    body.apiKey !== undefined;
   return {
     enabled: body.enabled ?? current.enabled,
     provider,
     profiles,
-    activeProfileId: changesProviderProfile ? null : current.activeProfileId,
+    activeProfileId: null,
   };
 }
 
@@ -176,7 +217,7 @@ async function storedApiKey(
   context: ViewerContext,
   baseUrl: string,
   profileId?: string,
-  provider?: LlmProvider,
+  provider?: LlmProviderId,
 ): Promise<string | undefined> {
   if (profileId) {
     const savedProfile: LlmSavedProfile | undefined = await context.db.llmSettings.getSavedProfile(profileId);
@@ -193,11 +234,16 @@ async function storedApiKey(
   const activeSavedProfile: LlmSavedProfile | undefined = settings.activeProfileId
     ? await context.db.llmSettings.getSavedProfile(settings.activeProfileId)
     : undefined;
+  const legacyCandidates: LlmProviderProfileRecord[] = provider
+    ? isLlmProvider(provider)
+      ? [settings.profiles[provider]]
+      : []
+    : Object.values(settings.profiles);
   const candidates: LlmProviderProfileRecord[] = [
     ...(activeSavedProfile && (!provider || activeSavedProfile.provider === provider)
       ? [activeSavedProfile]
       : []),
-    ...(provider ? [settings.profiles[provider]] : Object.values(settings.profiles)),
+    ...legacyCandidates,
   ];
   const matched: LlmProviderProfileRecord | undefined = candidates.find(
     (profile): boolean => validateHttpUrl(profile.baseUrl) === baseUrl && Boolean(profile.apiKey?.trim()),
@@ -206,7 +252,8 @@ async function storedApiKey(
 }
 
 interface LlmCredentialInput {
-  provider?: LlmProvider;
+  provider?: LlmProviderId;
+  templateId?: string | null;
   protocol: LlmTransportProtocol;
   baseUrl: string;
   apiKey?: string;
@@ -217,7 +264,7 @@ async function connectionInput(
   context: ViewerContext,
   body: LlmCredentialInput,
 ): Promise<
-  | { provider?: LlmProvider; protocol: LlmTransportProtocol; baseUrl: string; apiKey: string }
+  | { provider?: LlmProviderId; protocol: LlmTransportProtocol; baseUrl: string; apiKey: string }
   | { error: string }
 > {
   const baseUrl: string | undefined = validateHttpUrl(body.baseUrl.trim());
@@ -225,7 +272,9 @@ async function connectionInput(
     body.apiKey?.trim() ||
     (baseUrl ? ((await storedApiKey(context, baseUrl, body.profileId, body.provider)) ?? '') : '');
   if (!baseUrl) return { error: 'baseUrl must be a valid HTTP(S) URL' };
-  if (!apiKey) return { error: 'apiKey must not be blank; enter it once or select a saved profile' };
+  if (!apiKey && !isTemplateApiKeyOptional(body.provider, body.templateId)) {
+    return { error: 'apiKey must not be blank; enter it once or select a saved profile' };
+  }
   return { provider: body.provider, protocol: body.protocol, baseUrl, apiKey };
 }
 
@@ -233,13 +282,38 @@ async function saveProfileInput(
   context: ViewerContext,
   body: CreateLlmSavedProfileBody,
 ): Promise<SaveLlmSavedProfileInput | { error: string }> {
+  if (!isValidLlmProviderSlug(body.provider)) {
+    return { error: 'provider must be a valid lowercase slug' };
+  }
   const connection: Awaited<ReturnType<typeof connectionInput>> = await connectionInput(context, body);
   const name: string = body.name.trim();
-  const model: string = body.model.trim();
   if ('error' in connection) return connection;
   if (!name) return { error: 'name must not be blank' };
-  if (!model) return { error: 'model must not be blank' };
-  return { profileId: body.profileId, name, provider: body.provider, model, ...connection };
+  const rawModel: string = body.model?.trim() ?? '';
+  if (body.models !== undefined) {
+    const normalized = normalizeSavedProfileModels(body.models, body.provider, rawModel, body.protocol);
+    if (!normalized.model) return { error: 'model must not be blank' };
+    return {
+      profileId: body.profileId,
+      name,
+      provider: body.provider,
+      templateId: body.templateId,
+      enabled: body.enabled,
+      model: normalized.model,
+      models: normalized.models,
+      ...connection,
+    };
+  }
+  if (!rawModel) return { error: 'model must not be blank' };
+  return {
+    profileId: body.profileId,
+    name,
+    provider: body.provider,
+    templateId: body.templateId,
+    enabled: body.enabled,
+    model: rawModel,
+    ...connection,
+  };
 }
 
 export function registerLlmSettingsRoutes(app: FastifyInstance, context: ViewerContext): void {
@@ -309,15 +383,33 @@ export function registerLlmSettingsRoutes(app: FastifyInstance, context: ViewerC
     },
   );
 
-  registerContractRoute<{ Params: LlmProfileIdParams }>(
+  registerContractRoute<{ Params: LlmProfileIdParams; Body?: ActivateLlmSavedProfileBody }>(
     app,
     activateLlmSavedProfileContract,
     {},
     async (request, reply) => {
       if (!requireAdministrator(request, reply)) return reply;
+      let model: string | undefined;
+      if (request.body !== undefined && request.body !== null) {
+        if (!isRecord(request.body)) {
+          return reply
+            .code(400)
+            .send(createApiError('INVALID_LLM_SETTINGS', 'request body must be a JSON object'));
+        }
+        const rawModel: unknown = request.body.model;
+        if (rawModel !== undefined) {
+          if (typeof rawModel !== 'string' || !rawModel.trim() || rawModel.trim().length > 200) {
+            return reply
+              .code(400)
+              .send(createApiError('INVALID_LLM_SETTINGS', 'model must be a non-empty string'));
+          }
+          model = rawModel.trim();
+        }
+      }
       const settings: LlmSettingsRecord | undefined = await context.db.llmSettings.activateSavedProfile(
         context.config.llm,
         request.params.id,
+        model,
       );
       if (!settings)
         return reply
@@ -327,7 +419,7 @@ export function registerLlmSettingsRoutes(app: FastifyInstance, context: ViewerC
       await context.db.auth.recordSecurityEvent({
         actorUserId: actor.userId,
         action: 'llm.profile.activate',
-        detailJson: { profileId: request.params.id },
+        detailJson: { profileId: request.params.id, ...(model ? { model } : {}) },
       });
       return loadPublicSettings(context, settings);
     },
@@ -366,15 +458,18 @@ export function registerLlmSettingsRoutes(app: FastifyInstance, context: ViewerC
       const input: Awaited<ReturnType<typeof connectionInput>> = await connectionInput(context, request.body);
       if ('error' in input) return reply.code(400).send({ code: 'INVALID_LLM_SETTINGS', error: input.error });
       try {
-        return {
-          models: await listOpenAiCompatibleModels({
-            protocol: input.protocol,
-            baseUrl: input.baseUrl,
-            apiKey: input.apiKey,
-            requestTimeoutMs: context.config.llm.requestTimeoutMs,
-            maxResponseBytes: context.config.llm.maxResponseBytes,
-          }),
-        };
+        const models: string[] = await listOpenAiCompatibleModels({
+          protocol: input.protocol,
+          baseUrl: input.baseUrl,
+          apiKey: input.apiKey || undefined,
+          requestTimeoutMs: context.config.llm.requestTimeoutMs,
+          maxResponseBytes: context.config.llm.maxResponseBytes,
+        });
+        const providerHint: string = input.provider ?? 'custom';
+        const modelDetails: LlmModelConfig[] = models.map((id: string): LlmModelConfig =>
+          inferModelCapabilities(providerHint, id, input.protocol),
+        );
+        return { models, modelDetails };
       } catch (error: unknown) {
         const failure: ReturnType<typeof providerRouteFailure> = providerRouteFailure(
           error,
@@ -397,9 +492,11 @@ export function registerLlmSettingsRoutes(app: FastifyInstance, context: ViewerC
       if ('error' in input) return reply.code(400).send({ code: 'INVALID_LLM_SETTINGS', error: input.error });
       if (!model)
         return reply.code(400).send({ code: 'INVALID_LLM_SETTINGS', error: 'model must not be blank' });
+      const startedAt: number = Date.now();
       try {
         const client: OpenAiChatClient = new OpenAiChatClient({
           ...input,
+          apiKey: input.apiKey || undefined,
           model,
           effort: context.config.llm.effort,
           maxOutputTokens: 16,
@@ -407,11 +504,13 @@ export function registerLlmSettingsRoutes(app: FastifyInstance, context: ViewerC
           maxResponseBytes: context.config.llm.maxResponseBytes,
         });
         await client.complete([{ role: 'user', content: 'Reply with OK.' }]);
-        return { ok: true, model };
+        return { ok: true, model, latencyMs: Math.max(0, Date.now() - startedAt) };
       } catch (error: unknown) {
         // A valid completion that exhausted this deliberately tiny probe budget
         // proves connectivity and model access. Analysis jobs still reject it.
-        if (llmTransportErrorCode(error) === 'LLM_PROVIDER_OUTPUT_TRUNCATED') return { ok: true, model };
+        if (llmTransportErrorCode(error) === 'LLM_PROVIDER_OUTPUT_TRUNCATED') {
+          return { ok: true, model, latencyMs: Math.max(0, Date.now() - startedAt) };
+        }
         const failure: ReturnType<typeof providerRouteFailure> = providerRouteFailure(
           error,
           'LLM_CONNECTION_FAILED',

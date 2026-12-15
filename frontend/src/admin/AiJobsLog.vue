@@ -21,6 +21,7 @@ import { downloadBlob } from '../utils/download';
 import { renderMessageReferencesMarkdown } from '../utils/message-links';
 import { buildMessageUrl } from '../composables/useUrlState';
 import AiAnswer from '../components/AiAnswer.vue';
+import ThinkingTraceCard from '../viewer/ai/ThinkingTraceCard.vue';
 
 const jobs = ref<AiAnalysisJobLogRow[]>([]);
 const total = ref<number>(0);
@@ -89,6 +90,9 @@ async function load(): Promise<void> {
       );
       if (replacement) {
         replacement.content = expanded.content;
+        replacement.reasoningContent = expanded.reasoningContent ?? replacement.reasoningContent;
+        replacement.reasoningEffort = expanded.reasoningEffort ?? replacement.reasoningEffort;
+        replacement.thinkingDurationMs = expanded.thinkingDurationMs ?? replacement.thinkingDurationMs;
         replacement.contentIsPreview = false;
       }
     }
@@ -129,10 +133,16 @@ async function ensureFullContent(job: AiAnalysisJobLogRow): Promise<void> {
   }
   const detail: AiAnalysisJob = await pending;
   job.content = detail.content;
+  job.reasoningContent = detail.reasoningContent ?? job.reasoningContent;
+  job.reasoningEffort = detail.reasoningEffort ?? job.reasoningEffort;
+  job.thinkingDurationMs = detail.thinkingDurationMs ?? job.thinkingDurationMs;
   job.contentIsPreview = false;
   const current: (typeof jobs.value)[number] | undefined = jobs.value.find((row) => row.id === job.id);
   if (current) {
     current.content = detail.content;
+    current.reasoningContent = detail.reasoningContent ?? current.reasoningContent;
+    current.reasoningEffort = detail.reasoningEffort ?? current.reasoningEffort;
+    current.thinkingDurationMs = detail.thinkingDurationMs ?? current.thinkingDurationMs;
     current.contentIsPreview = false;
   }
 }
@@ -415,6 +425,14 @@ onUnmounted(() => {
                   <strong>{{ $t('admin.ui.aiJobs.question') }}</strong>
                   <p>{{ job.question }}</p>
                 </div>
+                <div v-if="job.reasoningContent" class="job-detail-block">
+                  <ThinkingTraceCard
+                    :content="job.reasoningContent"
+                    :effort="job.reasoningEffort"
+                    :duration-ms="job.thinkingDurationMs ?? null"
+                    :partial="job.status === 'failed'"
+                  />
+                </div>
                 <div v-if="job.content" class="job-detail-block">
                   <strong>{{ $t('admin.ui.aiJobs.answer') }}</strong>
                   <div class="job-answer">
@@ -688,6 +706,8 @@ onUnmounted(() => {
 }
 .job-detail-block {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 4px;
   margin-top: 10px;
 }

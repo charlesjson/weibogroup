@@ -72,6 +72,7 @@ type window struct {
 }
 type job struct {
 	id, owner, account, group, kind, from, to, question, prompt, template, zone, lease string
+	profileID, model, reasoningEffort, paramsJSON                                      string
 	version, attempt                                                                   int
 	write, unread                                                                      bool
 	snapshotCount                                                                      int
@@ -86,7 +87,7 @@ func (c settings) available() *pb.SubmitReply {
 	if !c.Enabled {
 		return reject(503, "LLM_DISABLED", "LLM analysis is not enabled")
 	}
-	if c.Profile.APIKey == "" {
+	if strings.TrimSpace(c.Profile.APIKey) == "" && requiresAPIKey(c.Provider, c.TemplateID) {
 		return reject(503, "LLM_PROVIDER_NOT_CONFIGURED", "The selected LLM provider has no API key configured")
 	}
 	return nil
@@ -127,12 +128,23 @@ func (w *worker) Submit(ctx context.Context, r *pb.SubmitRequest) (reply *pb.Sub
 	if r.OwnerUserId == "" || r.AccountId == "" || r.GroupId == "" || r.Kind != "summary" && r.Kind != "ask" || r.Kind == "ask" && strings.TrimSpace(r.Question) == "" {
 		return reject(400, "INVALID_ANALYSIS_REQUEST", "Incomplete analysis request"), nil
 	}
-	c, err := w.effective(ctx)
+	params, canonicalParamsJSON, perr := parseJobParamsJSON(r.GetParamsJson())
+	if perr != nil {
+		return reject(400, "INVALID_ANALYSIS_REQUEST", perr.Error()), nil
+	}
+	c, rej, err := w.effectiveForJob(ctx, r.GetProfileId(), r.GetModel(), r.GetReasoningEffort(), params)
 	if err != nil {
 		return nil, errors.New("cannot read analysis settings")
 	}
-	if reply := c.available(); reply != nil {
-		return reply, nil
+	if rej != nil {
+		return rej, nil
+	}
+	persistedProfileID := nullableStr(c.ProfileID)
+	persistedModel := nullableStr(c.Profile.Model)
+	persistedEffort := nullableStr(c.Effort)
+	var persistedParams []byte
+	if canonicalParamsJSON != "" {
+		persistedParams = []byte(canonicalParamsJSON)
 	}
 	zone := w.zone
 	tz := ""
@@ -210,6 +222,14 @@ func (w *worker) Submit(ctx context.Context, r *pb.SubmitRequest) (reply *pb.Sub
 			dq = whereNullable(dq, "prompt_profile_id", nullableStr(profileID))
 			dq = whereNullable(dq, "prompt_profile_version", profileVer)
 			dq = whereNullable(dq, "time_zone", nullableStr(tz))
+			dq = whereNullable(dq, "profile_id", persistedProfileID)
+			dq = whereNullable(dq, "model", persistedModel)
+			dq = whereNullable(dq, "reasoning_effort", persistedEffort)
+			if canonicalParamsJSON == "" {
+				dq = dq.Where("params_json IS NULL")
+			} else {
+				dq = dq.Where("params_json = ?::jsonb", canonicalParamsJSON)
+			}
 			err = dq.Order("created_at DESC, id DESC").Limit(1).Take(&existing).Error
 		}
 		if err == nil {
@@ -280,6 +300,10 @@ func (w *worker) Submit(ctx context.Context, r *pb.SubmitRequest) (reply *pb.Sub
 			MessageCount:          count,
 			SampledMessageCount:   min(count, limit),
 			Truncated:             bit(count > limit),
+			ProfileID:             persistedProfileID,
+			Model:                 persistedModel,
+			ReasoningEffort:       persistedEffort,
+			ParamsJSON:            persistedParams,
 			Status:                "queued",
 			CreatedAt:             now,
 			UpdatedAt:             now,
@@ -405,9 +429,13 @@ func (w *worker) claim(ctx context.Context, limit int) (job, error) {
 			RunAttempts           int     `gorm:"column:run_attempts"`
 			UnreadSnapshot        []byte  `gorm:"column:unread_snapshot"`
 			MessageCount          int     `gorm:"column:message_count"`
+			ProfileID             *string `gorm:"column:profile_id"`
+			Model                 *string `gorm:"column:model"`
+			ReasoningEffort       *string `gorm:"column:reasoning_effort"`
+			ParamsJSON            []byte  `gorm:"column:params_json"`
 		}
 		if err := tx.Model(&models.AIAnalysisJob{}).
-			Select("id, owner_user_id, account_id, group_id, kind, from_date, to_date, question, summary_prompt, prompt_template_id, prompt_template_version, time_zone, allow_send, run_attempts, unread_snapshot, message_count").
+			Select("id, owner_user_id, account_id, group_id, kind, from_date, to_date, question, summary_prompt, prompt_template_id, prompt_template_version, time_zone, allow_send, run_attempts, unread_snapshot, message_count, profile_id, model, reasoning_effort, params_json").
 			Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
 			Where("status = ?", "queued").
 			Order("created_at ASC, id ASC").
@@ -432,24 +460,32 @@ func (w *worker) claim(ctx context.Context, limit int) (job, error) {
 			}).Error; err != nil {
 			return err
 		}
+		paramsStr := ""
+		if len(row.ParamsJSON) > 0 && string(row.ParamsJSON) != "null" {
+			paramsStr = string(row.ParamsJSON)
+		}
 		j = job{
-			id:            row.ID,
-			owner:         row.OwnerUserID,
-			account:       row.AccountID,
-			group:         row.GroupID,
-			kind:          row.Kind,
-			from:          row.FromDate,
-			to:            row.ToDate,
-			question:      derefStr(row.Question),
-			prompt:        derefStr(row.SummaryPrompt),
-			template:      row.PromptTemplateID,
-			version:       row.PromptTemplateVersion,
-			zone:          derefStr(row.TimeZone),
-			write:         row.AllowSend == 1,
-			attempt:       row.RunAttempts + 1,
-			lease:         lease,
-			unread:        len(row.UnreadSnapshot) > 0 && string(row.UnreadSnapshot) != "null",
-			snapshotCount: row.MessageCount,
+			id:              row.ID,
+			owner:           row.OwnerUserID,
+			account:         row.AccountID,
+			group:           row.GroupID,
+			kind:            row.Kind,
+			from:            row.FromDate,
+			to:              row.ToDate,
+			question:        derefStr(row.Question),
+			prompt:          derefStr(row.SummaryPrompt),
+			template:        row.PromptTemplateID,
+			version:         row.PromptTemplateVersion,
+			zone:            derefStr(row.TimeZone),
+			write:           row.AllowSend == 1,
+			attempt:         row.RunAttempts + 1,
+			lease:           lease,
+			unread:          len(row.UnreadSnapshot) > 0 && string(row.UnreadSnapshot) != "null",
+			snapshotCount:   row.MessageCount,
+			profileID:       derefStr(row.ProfileID),
+			model:           derefStr(row.Model),
+			reasoningEffort: derefStr(row.ReasoningEffort),
+			paramsJSON:      paramsStr,
 		}
 		return nil
 	})

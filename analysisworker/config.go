@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,10 +15,12 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
 	"weibogroup/internal/models"
 	"weibogroup/internal/workerconfig"
+	pb "weibogroup/rpc"
 )
 
 //go:embed catalog.json
@@ -30,19 +33,25 @@ type profile struct {
 	APIKey   string `json:"apiKey,omitempty" yaml:"apiKey"`
 }
 type settings struct {
-	Enabled     bool    `yaml:"enabled"`
-	Provider    string  `yaml:"provider"`
-	Profile     profile `yaml:",inline"`
-	Effort      string  `yaml:"effort"`
-	MaxMessages int     `yaml:"maxMessages"`
-	MaxInput    int     `yaml:"maxInputCharacters"`
-	MaxOutput   int     `yaml:"maxOutputTokens"`
-	Requests    int     `yaml:"requestsPerWindow"`
-	Window      int     `yaml:"rateLimitWindowSeconds"`
-	Concurrent  int     `yaml:"maxConcurrentRequests"`
-	Timeout     int     `yaml:"requestTimeoutMs"`
-	MaxBytes    int     `yaml:"maxResponseBytes"`
-	Queue       int     `yaml:"maxQueuedJobsPerUser"`
+	Enabled           bool     `yaml:"enabled"`
+	Provider          string   `yaml:"provider"`
+	TemplateID        string   `yaml:"-"`
+	ProfileID         string   `yaml:"-"`
+	Profile           profile  `yaml:",inline"`
+	Effort            string   `yaml:"effort"`
+	ReasoningWireMode string   `yaml:"-"`
+	SupportsReasoning bool     `yaml:"-"`
+	Temperature       *float64 `yaml:"-"`
+	MaxTokensOverride *int     `yaml:"-"`
+	MaxMessages       int      `yaml:"maxMessages"`
+	MaxInput          int      `yaml:"maxInputCharacters"`
+	MaxOutput         int      `yaml:"maxOutputTokens"`
+	Requests          int      `yaml:"requestsPerWindow"`
+	Window            int      `yaml:"rateLimitWindowSeconds"`
+	Concurrent        int      `yaml:"maxConcurrentRequests"`
+	Timeout           int      `yaml:"requestTimeoutMs"`
+	MaxBytes          int      `yaml:"maxResponseBytes"`
+	Queue             int      `yaml:"maxQueuedJobsPerUser"`
 }
 
 var catalog struct {
@@ -130,14 +139,23 @@ func loadSettings() (environment, error) {
 	}
 	c := &cfg.LLM
 	c.Provider = strings.ReplaceAll(first(env("LLM_PROVIDER"), c.Provider, "openai"), "opencode-go", "opencodego")
-	p, ok := catalog.Presets[c.Provider]
-	if !ok {
+	if p, ok := catalog.Presets[c.Provider]; ok {
+		c.Profile.BaseURL = first(env("LLM_BASE_URL"), c.Profile.BaseURL, p.BaseURL)
+		c.Profile.Protocol = first(env("LLM_PROTOCOL"), c.Profile.Protocol, p.Protocol)
+		c.Profile.Model = first(env("LLM_MODEL"), c.Profile.Model, p.Model)
+		c.Profile.APIKey = first(env("LLM_API_KEY"), env(p.APIKeyEnv), c.Profile.APIKey)
+	} else if tpl, ok := workerconfig.FindLLMProviderTemplate(c.Provider); ok {
+		defModel := ""
+		if len(tpl.DefaultModels) > 0 {
+			defModel = tpl.DefaultModels[0].ID
+		}
+		c.Profile.BaseURL = first(env("LLM_BASE_URL"), c.Profile.BaseURL, tpl.BaseURL)
+		c.Profile.Protocol = first(env("LLM_PROTOCOL"), c.Profile.Protocol, tpl.Protocol)
+		c.Profile.Model = first(env("LLM_MODEL"), c.Profile.Model, defModel)
+		c.Profile.APIKey = first(env("LLM_API_KEY"), c.Profile.APIKey)
+	} else {
 		return cfg, errors.New("unknown LLM provider")
 	}
-	c.Profile.BaseURL = first(env("LLM_BASE_URL"), c.Profile.BaseURL, p.BaseURL)
-	c.Profile.Protocol = first(env("LLM_PROTOCOL"), c.Profile.Protocol, p.Protocol)
-	c.Profile.Model = first(env("LLM_MODEL"), c.Profile.Model, p.Model)
-	c.Profile.APIKey = first(env("LLM_API_KEY"), env(p.APIKeyEnv), c.Profile.APIKey)
 	c.Effort = first(env("LLM_EFFORT"), c.Effort)
 	if x := env("LLM_ENABLED"); x != "" {
 		value, err := strconv.ParseBool(x)
@@ -234,38 +252,100 @@ func bit(b bool) int {
 	}
 	return 0
 }
-func (w *worker) effective(ctx context.Context) (settings, error) {
-	c := w.cfg.LLM
-	gdb, err := w.orm()
+func requiresAPIKey(provider, templateID string) bool {
+	if strings.TrimSpace(templateID) != "" {
+		if tpl, ok := workerconfig.FindLLMProviderTemplate(templateID); ok {
+			return tpl.APIKeyRequired
+		}
+	}
+	if tpl, ok := workerconfig.FindLLMProviderTemplate(provider); ok {
+		return tpl.APIKeyRequired
+	}
+	return true
+}
+
+func isValidProtocol(protocol string) bool {
+	switch protocol {
+	case "chat-completions", "responses", "anthropic-messages":
+		return true
+	default:
+		return false
+	}
+}
+
+func parseSavedModelsJSON(raw []byte, provider, primaryModel, protocol string) []workerconfig.LLMModelConfig {
+	var parsed []workerconfig.LLMModelConfig
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &parsed)
+	}
+	out := make([]workerconfig.LLMModelConfig, 0, len(parsed))
+	seen := map[string]bool{}
+	for _, m := range parsed {
+		id := strings.TrimSpace(m.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		m.ID = id
+		if !isValidProtocol(m.Protocol) {
+			m.Protocol = protocol
+		}
+		out = append(out, m)
+	}
+	if len(out) == 0 && strings.TrimSpace(primaryModel) != "" {
+		m := workerconfig.InferModelCapabilities(provider, primaryModel, protocol)
+		m.Enabled = true
+		if !isValidProtocol(m.Protocol) {
+			m.Protocol = protocol
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func parseJobParamsJSON(raw string) (*workerconfig.LLMJobParams, string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "null" {
+		return nil, "", nil
+	}
+	var objMap map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &objMap); err != nil || objMap == nil {
+		return nil, "", errors.New("params must be a valid JSON object")
+	}
+	var params workerconfig.LLMJobParams
+	for k, v := range objMap {
+		if v == nil {
+			continue
+		}
+		switch k {
+		case "temperature":
+			f, ok := v.(float64)
+			if !ok || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 2 {
+				return nil, "", errors.New("params.temperature must be between 0 and 2")
+			}
+			params.Temperature = &f
+		case "maxTokens":
+			f, ok := v.(float64)
+			if !ok || math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f || f < 128 || f > 384000 {
+				return nil, "", errors.New("params.maxTokens must be an integer between 128 and 384000")
+			}
+			iv := int(f)
+			params.MaxTokens = &iv
+		default:
+			return nil, "", fmt.Errorf("unsupported params field %q", k)
+		}
+	}
+	if params.Temperature == nil && params.MaxTokens == nil {
+		return nil, "", nil
+	}
+	encoded, err := json.Marshal(params)
 	if err != nil {
-		return c, err
+		return nil, "", err
 	}
-	var row struct {
-		Enabled  bool   `gorm:"column:enabled"`
-		Provider string `gorm:"column:provider"`
-		BaseURL  string `gorm:"column:base_url"`
-		Model    string `gorm:"column:model"`
-		Protocol string `gorm:"column:protocol"`
-		APIKey   string `gorm:"column:api_key"`
-	}
-	res := gdb.WithContext(ctx).Table("llm_settings AS l").
-		Select("l.enabled = 1 AS enabled, coalesce(p.provider, l.provider) AS provider, coalesce(p.base_url, l.profiles_json->l.provider->>'baseUrl', '') AS base_url, coalesce(p.model, l.profiles_json->l.provider->>'model', '') AS model, coalesce(p.protocol, l.profiles_json->l.provider->>'protocol', '') AS protocol, coalesce(p.api_key, l.profiles_json->l.provider->>'apiKey', '') AS api_key").
-		Joins("LEFT JOIN llm_saved_profiles AS p ON p.id = l.active_profile_id").
-		Where("l.id = ?", 1).
-		Limit(1).
-		Scan(&row)
-	if res.Error != nil {
-		return c, res.Error
-	}
-	if res.RowsAffected == 0 {
-		return c, sql.ErrNoRows
-	}
-	c.Enabled = row.Enabled
-	c.Provider = row.Provider
-	c.Profile.BaseURL = row.BaseURL
-	c.Profile.Model = row.Model
-	c.Profile.Protocol = row.Protocol
-	c.Profile.APIKey = row.APIKey
+	return &params, string(encoded), nil
+}
+
+func applyModelBudgets(c *settings) {
 	m := strings.ToLower(c.Profile.Model)
 	if i := strings.LastIndex(m, "/"); i >= 0 {
 		m = m[i+1:]
@@ -278,5 +358,243 @@ func (w *worker) effective(ctx context.Context) (settings, error) {
 			break
 		}
 	}
+}
+
+func applyResolvedModelConfig(c *settings, modelCfg workerconfig.LLMModelConfig, requestedEffort string) *pb.SubmitReply {
+	if strings.TrimSpace(modelCfg.ID) != "" {
+		c.Profile.Model = strings.TrimSpace(modelCfg.ID)
+	}
+	if isValidProtocol(modelCfg.Protocol) {
+		c.Profile.Protocol = modelCfg.Protocol
+	}
+	c.SupportsReasoning = modelCfg.SupportsReasoning
+	c.ReasoningWireMode = modelCfg.ReasoningWireMode
+	if !workerconfig.IsValidReasoningWireMode(c.ReasoningWireMode) {
+		if c.SupportsReasoning {
+			if c.Profile.Protocol == "anthropic-messages" {
+				c.ReasoningWireMode = "anthropic_thinking"
+			} else {
+				c.ReasoningWireMode = "openai_effort"
+			}
+		} else {
+			c.ReasoningWireMode = "none"
+		}
+	}
+	effort := strings.TrimSpace(requestedEffort)
+	if effort != "" {
+		if !workerconfig.IsValidReasoningEffort(effort) {
+			return reject(400, "INVALID_ANALYSIS_REQUEST", "reasoningEffort must be one of off, minimal, low, medium, high, or max")
+		}
+		c.Effort = effort
+	} else if c.SupportsReasoning && workerconfig.IsValidReasoningEffort(modelCfg.DefaultReasoningEffort) {
+		c.Effort = modelCfg.DefaultReasoningEffort
+	} else if !c.SupportsReasoning && c.Profile.Protocol != "responses" {
+		c.Effort = ""
+	}
+	return nil
+}
+
+func (w *worker) effective(ctx context.Context) (settings, error) {
+	c := w.cfg.LLM
+	gdb, err := w.orm()
+	if err != nil {
+		return c, err
+	}
+	var row struct {
+		Enabled    bool    `gorm:"column:enabled"`
+		ProfileID  *string `gorm:"column:profile_id"`
+		TemplateID *string `gorm:"column:template_id"`
+		Provider   string  `gorm:"column:provider"`
+		BaseURL    string  `gorm:"column:base_url"`
+		Model      string  `gorm:"column:model"`
+		Protocol   string  `gorm:"column:protocol"`
+		APIKey     string  `gorm:"column:api_key"`
+		ModelsJSON []byte  `gorm:"column:models_json"`
+	}
+	res := gdb.WithContext(ctx).Table("llm_settings AS l").
+		Select("l.enabled = 1 AS enabled, p.id AS profile_id, p.template_id AS template_id, coalesce(p.provider, l.provider) AS provider, coalesce(p.base_url, l.profiles_json->l.provider->>'baseUrl', '') AS base_url, coalesce(p.model, l.profiles_json->l.provider->>'model', '') AS model, coalesce(p.protocol, l.profiles_json->l.provider->>'protocol', '') AS protocol, coalesce(p.api_key, l.profiles_json->l.provider->>'apiKey', '') AS api_key, p.models_json AS models_json").
+		Joins("LEFT JOIN llm_saved_profiles AS p ON p.id = l.active_profile_id").
+		Where("l.id = ?", 1).
+		Limit(1).
+		Scan(&row)
+	if res.Error != nil {
+		return c, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return c, sql.ErrNoRows
+	}
+	c.Enabled = row.Enabled
+	c.ProfileID = derefStr(row.ProfileID)
+	c.TemplateID = derefStr(row.TemplateID)
+	c.Provider = row.Provider
+	c.Profile.BaseURL = row.BaseURL
+	c.Profile.Model = row.Model
+	c.Profile.Protocol = row.Protocol
+	c.Profile.APIKey = row.APIKey
+
+	modelsList := parseSavedModelsJSON(row.ModelsJSON, c.Provider, c.Profile.Model, c.Profile.Protocol)
+	modelCfg := workerconfig.InferModelCapabilities(c.Provider, c.Profile.Model, c.Profile.Protocol)
+	for _, m := range modelsList {
+		if m.ID == c.Profile.Model {
+			modelCfg = m
+			break
+		}
+	}
+	_ = applyResolvedModelConfig(&c, modelCfg, "")
+	applyModelBudgets(&c)
 	return c, nil
+}
+
+func (w *worker) effectiveForJob(ctx context.Context, profileID, modelOverride, reasoningEffort string, params *workerconfig.LLMJobParams) (settings, *pb.SubmitReply, error) {
+	c := w.cfg.LLM
+	gdb, err := w.orm()
+	if err != nil {
+		return c, nil, err
+	}
+	var baseRow struct {
+		Enabled         bool    `gorm:"column:enabled"`
+		ActiveProfileID *string `gorm:"column:active_profile_id"`
+		Provider        string  `gorm:"column:provider"`
+		BaseURL         string  `gorm:"column:base_url"`
+		Model           string  `gorm:"column:model"`
+		Protocol        string  `gorm:"column:protocol"`
+		APIKey          string  `gorm:"column:api_key"`
+	}
+	res := gdb.WithContext(ctx).Table("llm_settings AS l").
+		Select("l.enabled = 1 AS enabled, l.active_profile_id AS active_profile_id, l.provider AS provider, coalesce(l.profiles_json->l.provider->>'baseUrl', '') AS base_url, coalesce(l.profiles_json->l.provider->>'model', '') AS model, coalesce(l.profiles_json->l.provider->>'protocol', '') AS protocol, coalesce(l.profiles_json->l.provider->>'apiKey', '') AS api_key").
+		Where("l.id = ?", 1).
+		Limit(1).
+		Scan(&baseRow)
+	if res.Error != nil {
+		return c, nil, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return c, nil, sql.ErrNoRows
+	}
+	c.Enabled = baseRow.Enabled
+	if !c.Enabled {
+		return c, reject(503, "LLM_DISABLED", "LLM analysis is not enabled"), nil
+	}
+
+	reqProfileID := strings.TrimSpace(profileID)
+	if reqProfileID == "default" {
+		reqProfileID = ""
+	}
+	reqModel := strings.TrimSpace(modelOverride)
+
+	var modelCfg workerconfig.LLMModelConfig
+	if reqProfileID != "" {
+		var saved models.LLMSavedProfile
+		err := gdb.WithContext(ctx).Where("id = ?", reqProfileID).Take(&saved).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return c, reject(400, "INVALID_LLM_PROFILE", "The selected LLM profile was not found"), nil
+		}
+		if err != nil {
+			return c, nil, err
+		}
+		if saved.Enabled == 0 {
+			return c, reject(400, "LLM_PROFILE_DISABLED", "The selected LLM profile is disabled"), nil
+		}
+		c.ProfileID = saved.ID
+		c.TemplateID = derefStr(saved.TemplateID)
+		c.Provider = saved.Provider
+		c.Profile = profile{
+			BaseURL:  saved.BaseURL,
+			Model:    saved.Model,
+			Protocol: saved.Protocol,
+			APIKey:   saved.APIKey,
+		}
+		modelsList := parseSavedModelsJSON(saved.ModelsJSON, saved.Provider, saved.Model, saved.Protocol)
+		targetModel := saved.Model
+		if reqModel != "" {
+			targetModel = reqModel
+		}
+		found := false
+		for _, m := range modelsList {
+			if m.ID == targetModel {
+				if !m.Enabled {
+					return c, reject(400, "INVALID_LLM_MODEL", "The selected model is disabled on this profile"), nil
+				}
+				modelCfg = m
+				found = true
+				break
+			}
+		}
+		if !found {
+			if reqModel != "" && reqModel != saved.Model {
+				return c, reject(400, "INVALID_LLM_MODEL", "The selected model is not configured on this profile"), nil
+			}
+			modelCfg = workerconfig.InferModelCapabilities(saved.Provider, targetModel, saved.Protocol)
+			modelCfg.Enabled = true
+		}
+	} else if baseRow.ActiveProfileID != nil && *baseRow.ActiveProfileID != "" {
+		var saved models.LLMSavedProfile
+		err := gdb.WithContext(ctx).Where("id = ?", *baseRow.ActiveProfileID).Take(&saved).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return c, nil, err
+		}
+		if err == nil {
+			if saved.Enabled == 0 {
+				return c, reject(400, "LLM_PROFILE_DISABLED", "The active LLM profile is disabled"), nil
+			}
+			c.ProfileID = saved.ID
+			c.TemplateID = derefStr(saved.TemplateID)
+			c.Provider = saved.Provider
+			c.Profile = profile{
+				BaseURL:  saved.BaseURL,
+				Model:    saved.Model,
+				Protocol: saved.Protocol,
+				APIKey:   saved.APIKey,
+			}
+			modelsList := parseSavedModelsJSON(saved.ModelsJSON, saved.Provider, saved.Model, saved.Protocol)
+			targetModel := saved.Model
+			if reqModel != "" {
+				targetModel = reqModel
+			}
+			found := false
+			for _, m := range modelsList {
+				if m.ID == targetModel {
+					if !m.Enabled && reqModel != "" {
+						return c, reject(400, "INVALID_LLM_MODEL", "The selected model is disabled on this profile"), nil
+					}
+					modelCfg = m
+					found = true
+					break
+				}
+			}
+			if !found {
+				modelCfg = workerconfig.InferModelCapabilities(saved.Provider, targetModel, saved.Protocol)
+				modelCfg.Enabled = true
+			}
+		} else {
+			c.Provider = baseRow.Provider
+			c.Profile = profile{BaseURL: baseRow.BaseURL, Model: baseRow.Model, Protocol: baseRow.Protocol, APIKey: baseRow.APIKey}
+			if reqModel != "" {
+				c.Profile.Model = reqModel
+			}
+			modelCfg = workerconfig.InferModelCapabilities(c.Provider, c.Profile.Model, c.Profile.Protocol)
+			modelCfg.Enabled = true
+		}
+	} else {
+		c.Provider = baseRow.Provider
+		c.Profile = profile{BaseURL: baseRow.BaseURL, Model: baseRow.Model, Protocol: baseRow.Protocol, APIKey: baseRow.APIKey}
+		if reqModel != "" {
+			c.Profile.Model = reqModel
+		}
+		modelCfg = workerconfig.InferModelCapabilities(c.Provider, c.Profile.Model, c.Profile.Protocol)
+		modelCfg.Enabled = true
+	}
+
+	if rej := applyResolvedModelConfig(&c, modelCfg, reasoningEffort); rej != nil {
+		return c, rej, nil
+	}
+	if params != nil {
+		c.Temperature = params.Temperature
+		c.MaxTokensOverride = params.MaxTokens
+	}
+	applyModelBudgets(&c)
+	if rej := c.available(); rej != nil {
+		return c, rej, nil
+	}
+	return c, nil, nil
 }

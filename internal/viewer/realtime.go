@@ -2,8 +2,11 @@ package viewer
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -15,6 +18,11 @@ import (
 	"gorm.io/gorm"
 	"weibogroup/internal/models"
 	"weibogroup/internal/realtime"
+)
+
+const (
+	realtimeIdlePollInterval = 2 * time.Second
+	realtimeFastPollInterval = 350 * time.Millisecond
 )
 
 type viewerRealtime struct {
@@ -43,6 +51,7 @@ type realtimePeer struct {
 	windows          map[string]object
 	tasks            map[string]string
 	taskSubscription bool
+	hasRunningAIJob  bool
 	exports          map[string]exportCursor
 	accountStates    map[string]string
 }
@@ -256,9 +265,23 @@ func (p *realtimePeer) run(parent context.Context) {
 	if p.send(ready) != nil {
 		return
 	}
-	tick, ping := time.NewTicker(2*time.Second), time.NewTicker(30*time.Second)
+	pollInterval := realtimeIdlePollInterval
+	if p.taskSubscription && p.hasRunningAIJob {
+		pollInterval = realtimeFastPollInterval
+	}
+	tick, ping := time.NewTicker(pollInterval), time.NewTicker(30*time.Second)
 	defer tick.Stop()
 	defer ping.Stop()
+	adjustPollInterval := func() {
+		desired := realtimeIdlePollInterval
+		if p.taskSubscription && p.hasRunningAIJob {
+			desired = realtimeFastPollInterval
+		}
+		if desired != pollInterval {
+			tick.Reset(desired)
+			pollInterval = desired
+		}
+	}
 	for {
 		var hints []realtime.Event
 		select {
@@ -285,6 +308,7 @@ func (p *realtimePeer) run(parent context.Context) {
 			p.close(1013, "Reconnect to catch up")
 			return
 		}
+		adjustPollInterval()
 	}
 }
 
@@ -532,46 +556,34 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hints []rea
 		}
 	}
 	p.jobs = nextJobs
-	if p.taskSubscription && !initial {
-		type taskRow struct {
-			ID              string `gorm:"column:id"`
-			AccountID       string `gorm:"column:account_id"`
-			GroupID         string `gorm:"column:group_id"`
-			Status          string `gorm:"column:status"`
-			ProcessedChunks int64  `gorm:"column:processed_chunks"`
-			TotalChunks     int64  `gorm:"column:total_chunks"`
-		}
-		var taskRows []taskRow
+	if p.taskSubscription {
+		var taskRows []aiTaskRow
 		err = db.Model(&models.AIAnalysisJob{}).
-			Where("owner_user_id = ? AND updated_at >= ?", p.owner, now-30).
-			Select("id, account_id, group_id, status, processed_chunks, total_chunks").
+			Where("owner_user_id = ? AND (updated_at >= ? OR status IN ('queued','running'))", p.owner, now-30).
+			Select("id, account_id, group_id, status, processed_chunks, total_chunks, reasoning_content, content, thinking_duration_ms").
 			Order("updated_at, id").
 			Scan(&taskRows).Error
 		if err != nil {
 			return err
 		}
 		next := map[string]string{}
+		running := false
 		for _, tr := range taskRows {
-			task := object{
-				"id":              tr.ID,
-				"accountId":       tr.AccountID,
-				"groupId":         tr.GroupID,
-				"status":          tr.Status,
-				"processedChunks": tr.ProcessedChunks,
-				"totalChunks":     tr.TotalChunks,
+			if tr.Status == "running" {
+				running = true
 			}
-			key := tr.ID
-			sig := string(jsonBytes(task))
-			next[key] = sig
-			if p.tasks[key] == sig {
+			stage := computeAITaskStage(tr.Status, tr.ProcessedChunks, tr.TotalChunks, tr.ReasoningContent, tr.Content)
+			fp := aiTaskFingerprint(tr, stage)
+			next[tr.ID] = fp
+			if initial || p.tasks[tr.ID] == fp {
 				continue
 			}
-			task["type"], task["task"] = "task-updated", "ai"
-			if err := p.send(task); err != nil {
+			if err := p.send(buildAITaskEvent(tr, stage)); err != nil {
 				return err
 			}
 		}
 		p.tasks = next
+		p.hasRunningAIJob = running
 	}
 	type healthRow struct {
 		AccountID     string `gorm:"column:account_id"`
@@ -634,4 +646,78 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hints []rea
 		}
 	}
 	return nil
+}
+
+type aiTaskRow struct {
+	ID                 string  `gorm:"column:id"`
+	AccountID          string  `gorm:"column:account_id"`
+	GroupID            string  `gorm:"column:group_id"`
+	Status             string  `gorm:"column:status"`
+	ProcessedChunks    int64   `gorm:"column:processed_chunks"`
+	TotalChunks        int64   `gorm:"column:total_chunks"`
+	ReasoningContent   *string `gorm:"column:reasoning_content"`
+	Content            *string `gorm:"column:content"`
+	ThinkingDurationMS *int64  `gorm:"column:thinking_duration_ms"`
+}
+
+func computeAITaskStage(status string, processedChunks, totalChunks int64, reasoningContent, content *string) string {
+	if totalChunks > 0 && processedChunks < totalChunks {
+		return "mapping"
+	}
+	if content != nil && *content != "" {
+		return "answering"
+	}
+	if (reasoningContent != nil && *reasoningContent != "") || status == "running" {
+		return "thinking"
+	}
+	return ""
+}
+
+func nullableTextHash(p *string) string {
+	if p == nil {
+		return "nil"
+	}
+	sum := sha256.Sum256([]byte(*p))
+	return fmt.Sprintf("%d:%s", len(*p), hex.EncodeToString(sum[:]))
+}
+
+func aiTaskFingerprint(tr aiTaskRow, stage string) string {
+	durStr := "nil"
+	if tr.ThinkingDurationMS != nil {
+		durStr = fmt.Sprintf("%d", *tr.ThinkingDurationMS)
+	}
+	raw := fmt.Sprintf("%s|%s|%s|%d/%d|%s|%s|%s|%s",
+		tr.AccountID, tr.GroupID, tr.Status, tr.ProcessedChunks, tr.TotalChunks,
+		stage, nullableTextHash(tr.ReasoningContent), nullableTextHash(tr.Content), durStr)
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+func buildAITaskEvent(tr aiTaskRow, stage string) object {
+	ev := object{
+		"type":               "task-updated",
+		"task":               "ai",
+		"id":                 tr.ID,
+		"accountId":          tr.AccountID,
+		"groupId":            tr.GroupID,
+		"status":             tr.Status,
+		"processedChunks":    tr.ProcessedChunks,
+		"totalChunks":        tr.TotalChunks,
+		"reasoningContent":   nil,
+		"content":            nil,
+		"thinkingDurationMs": nil,
+	}
+	if stage != "" {
+		ev["stage"] = stage
+	}
+	if tr.ReasoningContent != nil {
+		ev["reasoningContent"] = *tr.ReasoningContent
+	}
+	if tr.Content != nil {
+		ev["content"] = *tr.Content
+	}
+	if tr.ThinkingDurationMS != nil {
+		ev["thinkingDurationMs"] = *tr.ThinkingDurationMS
+	}
+	return ev
 }

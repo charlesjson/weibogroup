@@ -96,6 +96,11 @@ func readRecordsGorm(q *gorm.DB) ([]record, error) {
 	return out, nil
 }
 
+type reasoningStep struct {
+	header string
+	text   string
+}
+
 type analysis struct {
 	w                                  *worker
 	j                                  job
@@ -109,6 +114,211 @@ type analysis struct {
 	ids                                map[string]bool
 	next                               map[string]continuation
 	budget                             int
+	steps                              []reasoningStep
+	liveHeader                         string
+	liveReasoning                      strings.Builder
+	liveContent                        strings.Builder
+	streamContent                      bool
+	thinkingMs                         int64
+	thinkStart                         time.Time
+	thinkEnded                         bool
+	hasThinking                        bool
+	lastFlushAt                        time.Time
+	lastFlushR                         string
+	lastFlushC                         string
+	lastFlushDur                       int64
+}
+
+func (a *analysis) addReasoning(header, text string) {
+	if trimmed := strings.TrimSpace(text); trimmed != "" {
+		a.hasThinking = true
+		a.steps = append(a.steps, reasoningStep{header: strings.TrimSpace(header), text: trimmed})
+	}
+}
+
+func (a *analysis) reasoningContent() *string {
+	total := len(a.steps)
+	live := strings.TrimSpace(a.liveReasoning.String())
+	if live != "" {
+		total++
+	}
+	if total == 0 {
+		return nil
+	}
+	all := make([]reasoningStep, 0, total)
+	all = append(all, a.steps...)
+	if live != "" {
+		all = append(all, reasoningStep{header: strings.TrimSpace(a.liveHeader), text: live})
+	}
+	if len(all) == 1 && all[0].header == "" {
+		s := all[0].text
+		return &s
+	}
+	parts := make([]string, 0, len(all))
+	for _, st := range all {
+		if st.header != "" {
+			parts = append(parts, "### "+st.header+"\n"+st.text)
+		} else {
+			parts = append(parts, st.text)
+		}
+	}
+	joined := strings.Join(parts, "\n\n")
+	return &joined
+}
+
+func (a *analysis) thinkingDurationMs() *int64 {
+	if !a.hasThinking && a.thinkingMs == 0 {
+		return nil
+	}
+	total := a.thinkingMs
+	if !a.thinkStart.IsZero() && !a.thinkEnded {
+		total += time.Since(a.thinkStart).Milliseconds()
+	}
+	if total < 0 {
+		total = 0
+	}
+	return &total
+}
+
+func formatToolStepHeader(calls []toolCall) string {
+	names := make([]string, 0, len(calls))
+	seen := make(map[string]bool, len(calls))
+	for _, c := range calls {
+		n := strings.TrimSpace(c.name)
+		if n != "" && !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	if len(names) == 0 {
+		return "检索核验"
+	}
+	return "检索核验 · " + strings.Join(names, ", ")
+}
+
+func (a *analysis) updateStreamProgress(ctx context.Context, force bool) {
+	if a.w == nil || (a.w.db == nil && a.w.gdb == nil) || a.j.id == "" || a.j.lease == "" {
+		return
+	}
+	now := time.Now()
+	if !force && !a.lastFlushAt.IsZero() && now.Sub(a.lastFlushAt) < 300*time.Millisecond {
+		return
+	}
+	rc := a.reasoningContent()
+	var rcVal string
+	if rc != nil {
+		rcVal = *rc
+	}
+	var cVal string
+	hasContent := false
+	if a.streamContent && a.liveContent.Len() > 0 {
+		cVal = a.liveContent.String()
+		hasContent = true
+	}
+	dur := a.thinkingDurationMs()
+	var durVal int64 = -1
+	if dur != nil {
+		durVal = *dur
+	}
+	if rcVal == a.lastFlushR && cVal == a.lastFlushC && durVal == a.lastFlushDur {
+		return
+	}
+	gdb, err := a.w.orm()
+	if err != nil {
+		return
+	}
+	updates := map[string]any{
+		"updated_at": models.NowEpochExpr(),
+	}
+	if rc != nil {
+		updates["reasoning_content"] = rcVal
+	}
+	if hasContent {
+		updates["content"] = cVal
+	}
+	if dur != nil {
+		updates["thinking_duration_ms"] = durVal
+	}
+	flushCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err := gdb.WithContext(flushCtx).Model(&models.AIAnalysisJob{}).
+		Where("id = ? AND claim_token = ? AND status = ?", a.j.id, a.j.lease, "running").
+		Updates(updates).Error; err == nil {
+		a.lastFlushAt = now
+		a.lastFlushR = rcVal
+		a.lastFlushC = cVal
+		a.lastFlushDur = durVal
+	}
+}
+
+func (a *analysis) runTurn(ctx context.Context, s *modelSession, header string, streamContent bool) (turn, error) {
+	a.liveHeader = header
+	a.liveReasoning.Reset()
+	a.liveContent.Reset()
+	a.streamContent = streamContent
+	a.thinkStart = time.Time{}
+	a.thinkEnded = false
+	turnStart := time.Now()
+	var turnThinkMs int64
+
+	t, err := s.requestStream(ctx, func(rD, cD string) {
+		now := time.Now()
+		prevRLen := a.liveReasoning.Len()
+		prevCLen := a.liveContent.Len()
+		if rD != "" {
+			a.hasThinking = true
+			if a.thinkStart.IsZero() || a.thinkEnded {
+				a.thinkStart = now
+				a.thinkEnded = false
+			}
+			a.liveReasoning.WriteString(rD)
+		}
+		if cD != "" {
+			if !a.thinkStart.IsZero() && !a.thinkEnded {
+				delta := now.Sub(a.thinkStart).Milliseconds()
+				a.thinkingMs += delta
+				turnThinkMs += delta
+				a.thinkEnded = true
+			}
+			if a.streamContent {
+				a.liveContent.WriteString(cD)
+			}
+		}
+		force := (prevRLen == 0 && rD != "") || (a.streamContent && prevCLen == 0 && cD != "")
+		a.updateStreamProgress(ctx, force)
+	})
+
+	if !a.thinkStart.IsZero() && !a.thinkEnded {
+		delta := time.Since(a.thinkStart).Milliseconds()
+		a.thinkingMs += delta
+		turnThinkMs += delta
+		a.thinkEnded = true
+	}
+	if !t.streamed && strings.TrimSpace(t.reasoning) != "" {
+		a.hasThinking = true
+		if turnThinkMs == 0 {
+			a.thinkingMs += time.Since(turnStart).Milliseconds()
+		}
+	}
+
+	effectiveHeader := header
+	if err == nil && len(t.calls) > 0 {
+		effectiveHeader = formatToolStepHeader(t.calls)
+	}
+	rText := strings.TrimSpace(t.reasoning)
+	if rText == "" {
+		rText = strings.TrimSpace(a.liveReasoning.String())
+	}
+	if rText != "" {
+		a.addReasoning(effectiveHeader, rText)
+	}
+	a.liveReasoning.Reset()
+	a.liveHeader = ""
+	if err == nil && len(t.calls) > 0 {
+		a.liveContent.Reset()
+	}
+	a.updateStreamProgress(ctx, true)
+	return t, err
 }
 type continuation struct {
 	filter  string
@@ -472,7 +682,7 @@ func (a *analysis) execute(ctx context.Context) (string, error) {
 			}
 			instruction := strings.NewReplacer("1234/5678", fmt.Sprintf("%d/%d", i+1, len(chunks)), "TASK", task).Replace(catalog.Prompts["chunk"])
 			s := newSession(a.c, catalog.Prompts["system"], instruction+"\n"+meta+"\n<chat_records_ndjson>\n"+chunk+"\n</chat_records_ndjson>", nil)
-			t, err := s.request(ctx)
+			t, err := a.runTurn(ctx, s, fmt.Sprintf("分段 %d/%d", i+1, len(chunks)), false)
 			if err != nil {
 				return "", err
 			}

@@ -1,13 +1,25 @@
 import { desc, eq } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
-import type { LlmConfig, LlmProvider } from '../../llm/config.js';
+import type {
+  LlmConfig,
+  LlmModelConfig,
+  LlmProvider,
+  LlmProviderId,
+  ReasoningEffort,
+  ReasoningWireMode,
+} from '../../llm/config.js';
 import {
+  getLlmProviderTemplate,
+  inferModelCapabilities,
+  isLlmProvider,
+  isReasoningEffort,
+  isReasoningWireMode,
   LLM_PROVIDERS,
   LLM_PROVIDER_PRESETS,
   resolveLlmProviderApiKey,
   type LlmProviderPreset,
 } from '../../llm/config.js';
-import { parseLlmTransportProtocol } from '../../llm/protocol.js';
+import { isLlmTransportProtocol, parseLlmTransportProtocol, type LlmTransportProtocol } from '../../llm/protocol.js';
 import {
   llmSettings,
   llmSavedProfiles,
@@ -18,12 +30,18 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type * as schema from '../schema.js';
 
 const LLM_SETTINGS_ID: number = 1;
+export const LLM_PROVIDER_SLUG_PATTERN: RegExp = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
+
+export function isValidLlmProviderSlug(value: unknown): value is string {
+  return typeof value === 'string' && LLM_PROVIDER_SLUG_PATTERN.test(value);
+}
+
 export type LlmProviderProfile = LlmProviderProfileRecord;
 export type LlmProviderProfiles = Record<LlmProvider, LlmProviderProfile>;
 
 export interface LlmSettingsRecord {
   enabled: boolean;
-  provider: LlmProvider;
+  provider: LlmProviderId;
   profiles: LlmProviderProfiles;
   activeProfileId: string | null;
   updatedAt: number;
@@ -31,7 +49,7 @@ export interface LlmSettingsRecord {
 
 export interface LlmSettingsWrite {
   enabled: boolean;
-  provider: LlmProvider;
+  provider: LlmProviderId;
   profiles: LlmProviderProfiles;
   activeProfileId?: string | null;
 }
@@ -41,10 +59,13 @@ export type LlmSettingsMutation = LlmSettingsWrite | { error: string };
 export interface LlmSavedProfile {
   id: string;
   name: string;
-  provider: LlmProvider;
+  provider: LlmProviderId;
+  templateId: string | null;
+  enabled: boolean;
   protocol: LlmProviderProfileRecord['protocol'];
   baseUrl: string;
   model: string;
+  models: LlmModelConfig[];
   apiKey: string;
   createdAt: number;
   updatedAt: number;
@@ -53,25 +74,145 @@ export interface LlmSavedProfile {
 export interface SaveLlmSavedProfileInput {
   profileId?: string;
   name: string;
-  provider: LlmProvider;
+  provider: LlmProviderId;
+  templateId?: string | null;
+  enabled?: boolean;
   protocol: LlmProviderProfileRecord['protocol'];
   baseUrl: string;
   model: string;
+  models?: LlmModelConfig[];
   apiKey: string;
+}
+
+export function normalizeModelConfig(
+  raw: LlmModelConfig,
+  provider: string,
+  defaultProtocol: LlmTransportProtocol,
+): LlmModelConfig | undefined {
+  const id: string = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (!id || id.length > 200) return undefined;
+  const protocol: LlmTransportProtocol | undefined =
+    raw.protocol && isLlmTransportProtocol(raw.protocol) ? raw.protocol : undefined;
+  const inferred: LlmModelConfig = inferModelCapabilities(provider, id, protocol ?? defaultProtocol);
+  const supportsReasoning: boolean =
+    typeof raw.supportsReasoning === 'boolean' ? raw.supportsReasoning : Boolean(inferred.supportsReasoning);
+  const name: string | undefined =
+    typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 200) : inferred.name;
+  const reasoningWireMode: ReasoningWireMode = supportsReasoning
+    ? isReasoningWireMode(raw.reasoningWireMode) && raw.reasoningWireMode !== 'none'
+      ? raw.reasoningWireMode
+      : (inferred.reasoningWireMode && inferred.reasoningWireMode !== 'none'
+          ? inferred.reasoningWireMode
+          : 'openai_effort')
+    : 'none';
+  const rawEfforts: ReasoningEffort[] | undefined = Array.isArray(raw.reasoningEfforts)
+    ? [...new Set(raw.reasoningEfforts.filter(isReasoningEffort))]
+    : undefined;
+  const reasoningEfforts: ReasoningEffort[] | undefined = supportsReasoning
+    ? rawEfforts && rawEfforts.length > 0
+      ? rawEfforts
+      : inferred.reasoningEfforts
+    : undefined;
+  const defaultReasoningEffort: ReasoningEffort | undefined = supportsReasoning
+    ? isReasoningEffort(raw.defaultReasoningEffort)
+      ? raw.defaultReasoningEffort
+      : inferred.defaultReasoningEffort
+    : undefined;
+  const supportsVision: boolean | undefined =
+    typeof raw.supportsVision === 'boolean' ? raw.supportsVision : inferred.supportsVision;
+  const contextWindow: number | undefined =
+    typeof raw.contextWindow === 'number' && Number.isFinite(raw.contextWindow) && raw.contextWindow > 0
+      ? Math.floor(raw.contextWindow)
+      : inferred.contextWindow;
+  return {
+    id,
+    ...(name ? { name } : {}),
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : true,
+    ...(protocol ? { protocol } : inferred.protocol ? { protocol: inferred.protocol } : {}),
+    supportsReasoning,
+    reasoningWireMode,
+    ...(reasoningEfforts && reasoningEfforts.length > 0 ? { reasoningEfforts } : {}),
+    ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
+    ...(supportsVision !== undefined ? { supportsVision } : {}),
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+  };
+}
+
+export function normalizeSavedProfileModels(
+  rawModels: readonly LlmModelConfig[] | null | undefined,
+  provider: string,
+  primaryModel: string,
+  defaultProtocol: LlmTransportProtocol,
+): { model: string; models: LlmModelConfig[] } {
+  const seen: Set<string> = new Set<string>();
+  const models: LlmModelConfig[] = [];
+  if (Array.isArray(rawModels)) {
+    for (const item of rawModels) {
+      if (!item || typeof item !== 'object') continue;
+      const normalized: LlmModelConfig | undefined = normalizeModelConfig(item, provider, defaultProtocol);
+      if (!normalized || seen.has(normalized.id)) continue;
+      seen.add(normalized.id);
+      models.push(normalized);
+      if (models.length >= 200) break;
+    }
+  }
+  const trimmedPrimary: string = primaryModel.trim();
+  if (models.length === 0 && trimmedPrimary) {
+    models.push({ ...inferModelCapabilities(provider, trimmedPrimary, defaultProtocol), enabled: true });
+    return { model: trimmedPrimary, models };
+  }
+  if (trimmedPrimary) {
+    const existing: LlmModelConfig | undefined = models.find((m: LlmModelConfig): boolean => m.id === trimmedPrimary);
+    if (!existing) {
+      models.push({ ...inferModelCapabilities(provider, trimmedPrimary, defaultProtocol), enabled: true });
+      return { model: trimmedPrimary, models };
+    }
+    if (!existing.enabled) {
+      const firstEnabled: LlmModelConfig | undefined = models.find((m: LlmModelConfig): boolean => m.enabled);
+      return { model: firstEnabled ? firstEnabled.id : existing.id, models };
+    }
+    return { model: existing.id, models };
+  }
+  const firstEnabled: LlmModelConfig | undefined = models.find((m: LlmModelConfig): boolean => m.enabled);
+  return { model: firstEnabled?.id ?? models[0]?.id ?? '', models };
+}
+
+function defaultTemplateIdForProvider(provider: string): string | null {
+  return getLlmProviderTemplate(provider)?.id ?? null;
 }
 
 type SavedProfileValues = Pick<
   LlmSavedProfile,
-  'name' | 'provider' | 'protocol' | 'baseUrl' | 'model' | 'apiKey'
+  'name' | 'provider' | 'templateId' | 'enabled' | 'protocol' | 'baseUrl' | 'model' | 'models' | 'apiKey'
 >;
 
-function savedProfileValues(input: SaveLlmSavedProfileInput): SavedProfileValues {
+function savedProfileValues(
+  input: SaveLlmSavedProfileInput,
+  existing?: LlmSavedProfile,
+): SavedProfileValues {
+  const normalizedModels: { model: string; models: LlmModelConfig[] } = normalizeSavedProfileModels(
+    input.models !== undefined ? input.models : existing?.models,
+    input.provider,
+    input.model,
+    input.protocol,
+  );
+  const templateId: string | null =
+    input.templateId !== undefined
+      ? input.templateId?.trim() || null
+      : existing
+        ? existing.templateId
+        : defaultTemplateIdForProvider(input.provider);
+  const enabled: boolean =
+    input.enabled !== undefined ? Boolean(input.enabled) : existing ? existing.enabled : true;
   return {
     name: input.name,
     provider: input.provider,
+    templateId,
+    enabled,
     protocol: input.protocol,
     baseUrl: input.baseUrl,
-    model: input.model,
+    model: normalizedModels.model,
+    models: normalizedModels.models,
     apiKey: input.apiKey,
   };
 }
@@ -82,6 +223,23 @@ function newSavedProfile(input: SaveLlmSavedProfileInput, now: number): LlmSaved
     ...savedProfileValues(input),
     createdAt: now,
     updatedAt: now,
+  };
+}
+
+function savedProfileInsertRow(profile: LlmSavedProfile): typeof llmSavedProfiles.$inferInsert {
+  return {
+    id: profile.id,
+    name: profile.name,
+    provider: profile.provider,
+    templateId: profile.templateId,
+    enabled: profile.enabled ? 1 : 0,
+    protocol: profile.protocol,
+    baseUrl: profile.baseUrl,
+    model: profile.model,
+    modelsJson: profile.models,
+    apiKey: profile.apiKey,
+    createdAt: profile.createdAt,
+    updatedAt: profile.updatedAt,
   };
 }
 
@@ -132,12 +290,14 @@ function initialProfiles(fallback: LlmConfig): LlmProviderProfiles {
       ...(environmentApiKey ? { apiKey: environmentApiKey } : {}),
     };
   }
-  profiles[fallback.provider] = {
-    baseUrl: fallback.baseUrl,
-    model: fallback.model,
-    protocol: fallback.protocol,
-    ...(fallback.apiKey ? { apiKey: fallback.apiKey } : {}),
-  };
+  if (isLlmProvider(fallback.provider)) {
+    profiles[fallback.provider] = {
+      baseUrl: fallback.baseUrl,
+      model: fallback.model,
+      protocol: fallback.protocol,
+      ...(fallback.apiKey ? { apiKey: fallback.apiKey } : {}),
+    };
+  }
   return normalizeProfiles(profiles);
 }
 
@@ -147,7 +307,7 @@ export class LlmSettingsRepo {
   private recordFromRow(row: typeof llmSettings.$inferSelect): LlmSettingsRecord {
     return {
       enabled: row.enabled === 1,
-      provider: row.provider as LlmProvider,
+      provider: row.provider,
       profiles: normalizeProfiles(row.profilesJson),
       activeProfileId: row.activeProfileId,
       updatedAt: row.updatedAt,
@@ -155,13 +315,23 @@ export class LlmSettingsRepo {
   }
 
   private savedProfileFromRow(row: typeof llmSavedProfiles.$inferSelect): LlmSavedProfile {
+    const protocol: LlmTransportProtocol = row.protocol as LlmTransportProtocol;
+    const normalized: { model: string; models: LlmModelConfig[] } = normalizeSavedProfileModels(
+      row.modelsJson,
+      row.provider,
+      row.model,
+      protocol,
+    );
     return {
       id: row.id,
       name: row.name,
-      provider: row.provider as LlmProvider,
-      protocol: row.protocol as LlmProviderProfileRecord['protocol'],
+      provider: row.provider,
+      templateId: row.templateId ?? null,
+      enabled: row.enabled === 1,
+      protocol,
       baseUrl: row.baseUrl,
       model: row.model,
+      models: normalized.models,
       apiKey: row.apiKey,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
@@ -223,7 +393,7 @@ export class LlmSettingsRepo {
   async createSavedProfile(input: SaveLlmSavedProfileInput): Promise<LlmSavedProfile> {
     const now: number = Math.floor(Date.now() / 1000);
     const saved: LlmSavedProfile = newSavedProfile(input, now);
-    await this.db.insert(llmSavedProfiles).values(saved).execute();
+    await this.db.insert(llmSavedProfiles).values(savedProfileInsertRow(saved)).execute();
     return saved;
   }
 
@@ -257,7 +427,7 @@ export class LlmSettingsRepo {
         const existing: LlmSavedProfile = this.savedProfileFromRow(profileRow);
         profile = {
           ...existing,
-          ...savedProfileValues(input),
+          ...savedProfileValues(input, existing),
           updatedAt: now,
         };
         await tx
@@ -265,9 +435,12 @@ export class LlmSettingsRepo {
           .set({
             name: profile.name,
             provider: profile.provider,
+            templateId: profile.templateId,
+            enabled: profile.enabled ? 1 : 0,
             protocol: profile.protocol,
             baseUrl: profile.baseUrl,
             model: profile.model,
+            modelsJson: profile.models,
             apiKey: profile.apiKey,
             updatedAt: profile.updatedAt,
           })
@@ -275,7 +448,7 @@ export class LlmSettingsRepo {
           .execute();
       } else {
         profile = newSavedProfile(input, now);
-        await tx.insert(llmSavedProfiles).values(profile).execute();
+        await tx.insert(llmSavedProfiles).values(savedProfileInsertRow(profile)).execute();
       }
       if (!activate) return { profile, settings: current };
       await tx
@@ -290,7 +463,11 @@ export class LlmSettingsRepo {
     });
   }
 
-  async activateSavedProfile(fallback: LlmConfig, profileId: string): Promise<LlmSettingsRecord | undefined> {
+  async activateSavedProfile(
+    fallback: LlmConfig,
+    profileId: string,
+    model?: string,
+  ): Promise<LlmSettingsRecord | undefined> {
     await this.ensure(fallback);
     return this.db.transaction(async (tx) => {
       const settingRows: (typeof llmSettings.$inferSelect)[] = await tx
@@ -312,6 +489,27 @@ export class LlmSettingsRepo {
       const current: LlmSettingsRecord = this.recordFromRow(settingRow);
       const profile: LlmSavedProfile = this.savedProfileFromRow(profileRow);
       const updatedAt: number = Math.floor(Date.now() / 1000);
+      const targetModel: string | undefined = model?.trim() || undefined;
+      if (targetModel) {
+        const nextModels: LlmModelConfig[] = profile.models.map((item: LlmModelConfig): LlmModelConfig =>
+          item.id === targetModel ? { ...item, enabled: true } : item,
+        );
+        if (!nextModels.some((item: LlmModelConfig): boolean => item.id === targetModel)) {
+          nextModels.push({
+            ...inferModelCapabilities(profile.provider, targetModel, profile.protocol),
+            enabled: true,
+          });
+        }
+        await tx
+          .update(llmSavedProfiles)
+          .set({
+            model: targetModel,
+            modelsJson: nextModels,
+            updatedAt,
+          })
+          .where(eq(llmSavedProfiles.id, profile.id))
+          .execute();
+      }
       await tx
         .update(llmSettings)
         .set({ activeProfileId: profile.id, provider: profile.provider, updatedAt })
@@ -403,7 +601,7 @@ export class LlmSettingsRepo {
 
   async upsert(input: {
     enabled: boolean;
-    provider: LlmProvider;
+    provider: LlmProviderId;
     profiles: LlmProviderProfiles;
     activeProfileId?: string | null;
   }): Promise<LlmSettingsRecord> {

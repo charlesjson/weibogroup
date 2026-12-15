@@ -37,6 +37,10 @@ type SubmitRequest struct {
 	PromptProfileName    string                 `protobuf:"bytes,12,opt,name=prompt_profile_name,json=promptProfileName,proto3" json:"prompt_profile_name,omitempty"`
 	ScheduleRunId        string                 `protobuf:"bytes,13,opt,name=schedule_run_id,json=scheduleRunId,proto3" json:"schedule_run_id,omitempty"`
 	AllowSend            bool                   `protobuf:"varint,14,opt,name=allow_send,json=allowSend,proto3" json:"allow_send,omitempty"`
+	ProfileId            string                 `protobuf:"bytes,15,opt,name=profile_id,json=profileId,proto3" json:"profile_id,omitempty"`
+	Model                string                 `protobuf:"bytes,16,opt,name=model,proto3" json:"model,omitempty"`
+	ReasoningEffort      string                 `protobuf:"bytes,17,opt,name=reasoning_effort,json=reasoningEffort,proto3" json:"reasoning_effort,omitempty"`
+	ParamsJson           string                 `protobuf:"bytes,18,opt,name=params_json,json=paramsJson,proto3" json:"params_json,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -169,6 +173,34 @@ func (x *SubmitRequest) GetAllowSend() bool {
 	return false
 }
 
+func (x *SubmitRequest) GetProfileId() string {
+	if x != nil {
+		return x.ProfileId
+	}
+	return ""
+}
+
+func (x *SubmitRequest) GetModel() string {
+	if x != nil {
+		return x.Model
+	}
+	return ""
+}
+
+func (x *SubmitRequest) GetReasoningEffort() string {
+	if x != nil {
+		return x.ReasoningEffort
+	}
+	return ""
+}
+
+func (x *SubmitRequest) GetParamsJson() string {
+	if x != nil {
+		return x.ParamsJson
+	}
+	return ""
+}
+
 type SubmitReply struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	JobId         string                 `protobuf:"bytes,1,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
@@ -249,7 +281,7 @@ var File_rpc_analysis_proto protoreflect.FileDescriptor
 
 const file_rpc_analysis_proto_rawDesc = "" +
 	"\n" +
-	"\x12rpc/analysis.proto\x12\x13weibogroup.analysis\"\xde\x03\n" +
+	"\x12rpc/analysis.proto\x12\x13weibogroup.analysis\"\xdf\x04\n" +
 	"\rSubmitRequest\x12\"\n" +
 	"\rowner_user_id\x18\x01 \x01(\tR\vownerUserId\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x1d\n" +
@@ -267,7 +299,13 @@ const file_rpc_analysis_proto_rawDesc = "" +
 	"\x13prompt_profile_name\x18\f \x01(\tR\x11promptProfileName\x12&\n" +
 	"\x0fschedule_run_id\x18\r \x01(\tR\rscheduleRunId\x12\x1d\n" +
 	"\n" +
-	"allow_send\x18\x0e \x01(\bR\tallowSend\"\x87\x01\n" +
+	"allow_send\x18\x0e \x01(\bR\tallowSend\x12\x1d\n" +
+	"\n" +
+	"profile_id\x18\x0f \x01(\tR\tprofileId\x12\x14\n" +
+	"\x05model\x18\x10 \x01(\tR\x05model\x12)\n" +
+	"\x10reasoning_effort\x18\x11 \x01(\tR\x0freasoningEffort\x12\x1f\n" +
+	"\vparams_json\x18\x12 \x01(\tR\n" +
+	"paramsJson\"\x87\x01\n" +
 	"\vSubmitReply\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12\x16\n" +
 	"\x06reused\x18\x02 \x01(\bR\x06reused\x12\x1f\n" +

@@ -1,4 +1,5 @@
 import type { ResolvedLlmConfig } from './llm-settings.js';
+import type { LlmJobParams, ReasoningEffort } from '../llm/config.js';
 import { isConversationSummaryQuestion } from '../llm/conversation.js';
 import type {
   UnreadSnapshot,
@@ -52,6 +53,10 @@ export interface SubmitAiAnalysisJobOptions {
   allowSend?: boolean;
   /** Durable schedule-run identity; supplied only by the server scheduler. */
   scheduleRunId?: string;
+  profileId?: string | null;
+  model?: string | null;
+  reasoningEffort?: ReasoningEffort | null;
+  params?: LlmJobParams | null;
   context: AiAnalysisContext;
   llmConfig: ResolvedLlmConfig;
   startJob: (job: AiAnalysisJob) => void;
@@ -109,6 +114,20 @@ export async function submitAiAnalysisJob(
   const plannedMessageLimit: number = historicalSummaryRequest
     ? HISTORICAL_SUMMARY_MESSAGE_LIMIT
     : context.config.llm.maxMessages;
+  const rawProfileId: string | null = (options.profileId ?? body.profileId)?.trim() || null;
+  const profileId: string | null = rawProfileId === 'default' ? null : rawProfileId;
+  const model: string | null = (options.model ?? body.model)?.trim() || null;
+  const reasoningEffort: ReasoningEffort | null = options.reasoningEffort ?? body.reasoningEffort ?? null;
+  const rawParams: LlmJobParams | null | undefined = options.params ?? body.params;
+  const normalizedParams: LlmJobParams = {};
+  if (typeof rawParams?.temperature === 'number' && Number.isFinite(rawParams.temperature)) {
+    normalizedParams.temperature = rawParams.temperature;
+  }
+  if (typeof rawParams?.maxTokens === 'number' && Number.isFinite(rawParams.maxTokens)) {
+    normalizedParams.maxTokens = Math.floor(rawParams.maxTokens);
+  }
+  const paramsJson: LlmJobParams | null =
+    Object.keys(normalizedParams).length > 0 ? normalizedParams : null;
   const identity = {
     ownerUserId,
     unreadSnapshot: options.unreadSnapshot,
@@ -127,6 +146,10 @@ export async function submitAiAnalysisJob(
     scheduleRunId: options.scheduleRunId ?? null,
     promptTemplateId: template.id,
     promptTemplateVersion: template.version,
+    profileId,
+    model,
+    reasoningEffort,
+    paramsJson,
   } as const;
   const existing: AiAnalysisJob | undefined = options.scheduleRunId
     ? await context.db.aiAnalysisJobs.findForScheduleRun(options.scheduleRunId, ownerUserId)

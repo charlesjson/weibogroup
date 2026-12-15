@@ -154,15 +154,18 @@ type HistoryJob struct {
 func (HistoryJob) TableName() string { return "history_jobs" }
 
 type LLMSavedProfile struct {
-	ID        string `gorm:"column:id;primaryKey"`
-	Name      string `gorm:"column:name"`
-	Provider  string `gorm:"column:provider"`
-	BaseURL   string `gorm:"column:base_url"`
-	Model     string `gorm:"column:model"`
-	APIKey    string `gorm:"column:api_key"`
-	Protocol  string `gorm:"column:protocol;default:'responses'"`
-	CreatedAt int64  `gorm:"column:created_at"`
-	UpdatedAt int64  `gorm:"column:updated_at"`
+	ID         string  `gorm:"column:id;primaryKey"`
+	Name       string  `gorm:"column:name"`
+	Provider   string  `gorm:"column:provider"`
+	TemplateID *string `gorm:"column:template_id"`
+	Enabled    int     `gorm:"column:enabled;default:1"`
+	BaseURL    string  `gorm:"column:base_url"`
+	Model      string  `gorm:"column:model"`
+	ModelsJSON []byte  `gorm:"column:models_json;type:jsonb;default:'[]'"`
+	APIKey     string  `gorm:"column:api_key"`
+	Protocol   string  `gorm:"column:protocol;default:'responses'"`
+	CreatedAt  int64   `gorm:"column:created_at"`
+	UpdatedAt  int64   `gorm:"column:updated_at"`
 }
 
 func (LLMSavedProfile) TableName() string { return "llm_saved_profiles" }

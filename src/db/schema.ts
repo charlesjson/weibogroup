@@ -26,7 +26,7 @@ import { messageIdOrderExpr } from './message-order.js';
 import { senderBigrams } from './text-search.js';
 import { legacyQuoteVisibleTextSql } from './quote-index.js';
 import type { ApiTokenScope } from '../api-token.js';
-import type { LlmProvider } from '../llm/config.js';
+import type { LlmJobParams, LlmModelConfig, LlmProvider } from '../llm/config.js';
 import type { LlmTransportProtocol } from '../llm/protocol.js';
 import type { SupportedLocale } from '../i18n/locale.js';
 import { WEIBO_AUDIO_FID_MARKER } from '../types.js';
@@ -92,7 +92,8 @@ export interface LlmProviderProfileRecord {
   apiKey?: string;
 }
 
-export type LlmProviderProfilesJson = Partial<Record<LlmProvider, LlmProviderProfileRecord>>;
+export type LlmProviderProfilesJson = Partial<Record<LlmProvider, LlmProviderProfileRecord>> &
+  Record<string, LlmProviderProfileRecord | undefined>;
 
 export const llmSavedProfiles = pgTable(
   'llm_saved_profiles',
@@ -100,19 +101,20 @@ export const llmSavedProfiles = pgTable(
     id: text('id').primaryKey(),
     name: text('name').notNull(),
     provider: text('provider').notNull(),
+    templateId: text('template_id'),
+    enabled: integer('enabled').notNull().default(1),
     protocol: text('protocol').notNull(),
     baseUrl: text('base_url').notNull(),
     model: text('model').notNull(),
+    modelsJson: jsonb('models_json').$type<LlmModelConfig[]>().notNull().default([]),
     apiKey: text('api_key').notNull(),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
   (t) => [
     index('idx_llm_saved_profiles_updated').on(t.updatedAt, t.id),
-    check(
-      'llm_saved_profiles_provider_check',
-      sql`${t.provider} in ('openai', 'deepseek', 'volcengine', 'opencodego', 'custom')`,
-    ),
+    check('llm_saved_profiles_provider_check', sql`length(btrim(${t.provider})) > 0`),
+    check('llm_saved_profiles_enabled_check', sql`${t.enabled} in (0, 1)`),
     check(
       'llm_saved_profiles_protocol_check',
       sql`${t.protocol} in ('chat-completions', 'responses', 'anthropic-messages')`,
@@ -133,10 +135,7 @@ export const llmSettings = pgTable(
   (t) => [
     check('llm_settings_singleton_check', sql`${t.id} = 1`),
     check('llm_settings_enabled_check', sql`${t.enabled} in (0, 1)`),
-    check(
-      'llm_settings_provider_check',
-      sql`${t.provider} in ('openai', 'deepseek', 'volcengine', 'opencodego', 'custom')`,
-    ),
+    check('llm_settings_provider_check', sql`length(btrim(${t.provider})) > 0`),
     foreignKey({
       columns: [t.activeProfileId],
       foreignColumns: [llmSavedProfiles.id],
@@ -214,7 +213,13 @@ export const aiAnalysisJobs = pgTable(
     totalChunks: integer('total_chunks').notNull().default(0),
     usedMessageCount: integer('used_message_count').notNull().default(0),
     truncated: integer('truncated').notNull().default(0),
+    profileId: text('profile_id'),
     model: text('model'),
+    reasoningEffort: text('reasoning_effort'),
+    reasoningContent: text('reasoning_content'),
+    paramsJson: jsonb('params_json').$type<LlmJobParams>(),
+    /** Wall-clock milliseconds spent in the provider's reasoning phase, when observed. */
+    thinkingDurationMs: integer('thinking_duration_ms'),
     content: text('content'),
     errorCode: text('error_code'),
     error: text('error'),
@@ -225,6 +230,7 @@ export const aiAnalysisJobs = pgTable(
   },
   (t) => [
     index('idx_ai_analysis_jobs_owner_updated').on(t.ownerUserId, t.updatedAt),
+    index('idx_ai_analysis_jobs_owner_created').on(t.ownerUserId, sql`${t.createdAt} DESC`),
     index('idx_ai_analysis_jobs_status_created').on(t.status, t.createdAt),
     unique('uq_ai_analysis_jobs_owner_schedule_run').on(t.ownerUserId, t.scheduleRunId),
     unique('uq_ai_analysis_jobs_owner_id').on(t.id, t.ownerUserId),

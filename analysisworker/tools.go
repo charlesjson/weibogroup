@@ -62,8 +62,14 @@ func (a *analysis) complete(ctx context.Context, s *modelSession) (string, error
 		allowed[str(d["name"])] = true
 	}
 	deadline := time.Now().Add(time.Duration(a.c.Timeout) * time.Millisecond)
+	turnNum := 0
 	for {
-		t, err := s.request(ctx)
+		turnNum++
+		header := ""
+		if a.chunks > 1 || turnNum > 1 {
+			header = "综合推理"
+		}
+		t, err := a.runTurn(ctx, s, header, true)
 		if err != nil {
 			return "", err
 		}

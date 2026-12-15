@@ -574,10 +574,16 @@ test('shows semantic index coverage and supports run and rebuild controls', asyn
   await expect(page.getByText('0.0%', { exact: true })).toBeVisible();
 });
 
-test('fetches selectable LLM models and reuses a saved API key when saving', async ({ page }) => {
+test('manages LLM providers from templates, models with reasoning, default switch, and connection tests', async ({
+  page,
+}) => {
   await installMockApi(page);
   const profileId = '11111111-1111-4111-8111-111111111111' satisfies string;
-  const settings = {
+  const secondProfileId = '22222222-2222-4222-8222-222222222222' satisfies string;
+
+  let currentSettings: Omit<Partial<LlmSettingsResponse>, 'savedProfiles'> & {
+    savedProfiles: Array<Record<string, unknown>>;
+  } = {
     enabled: true,
     provider: 'custom',
     protocol: 'chat-completions',
@@ -625,99 +631,213 @@ test('fetches selectable LLM models and reuses a saved API key when saving', asy
         id: profileId,
         name: '测试配置',
         provider: 'custom',
+        templateId: 'custom',
         protocol: 'chat-completions',
         baseUrl: 'https://provider.test/v1',
         model: 'old-model',
+        enabled: true,
+        models: [
+          {
+            id: 'old-model',
+            name: 'Old Model',
+            enabled: true,
+            protocol: 'chat-completions',
+            supportsReasoning: false,
+            reasoningWireMode: 'none',
+            contextWindow: 128_000,
+          },
+        ],
         apiKeyConfigured: true,
         apiKeyHint: 'sk-t…1234',
         isActive: true,
       },
     ],
     updatedAt: 1_700_000_000,
-  } satisfies Partial<LlmSettingsResponse> & Record<string, unknown>;
+  };
+
   let modelsRequest: Record<string, unknown> | undefined;
   let saveRequest: Record<string, unknown> | undefined;
+  let activateRequest: Record<string, unknown> | undefined;
+  let testRequest: Record<string, unknown> | undefined;
+
   await page.route('**/api/admin/llm-settings', (route) =>
-    route.request().method() === 'GET' ? route.fulfill({ json: settings }) : route.continue(),
+    route.request().method() === 'GET' ? route.fulfill({ json: currentSettings }) : route.continue(),
   );
   await page.route('**/api/admin/llm-settings/models', (route) => {
     modelsRequest = requestJson(route.request());
-    return route.fulfill({ json: { models: ['model-a', 'model-b'] } });
-  });
-  await page.route('**/api/admin/llm-settings/profiles', (route) => {
-    saveRequest = requestJson(route.request());
-    const payload: Record<string, unknown> = saveRequest;
-    if (payload.profileId) {
-      return route.fulfill({
-        json: {
-          ...settings,
-          model: 'model-b',
-          savedProfiles: [{ ...settings.savedProfiles[0], model: 'model-b' }],
-        },
-      });
-    }
     return route.fulfill({
       json: {
-        ...settings,
-        provider: payload.provider,
-        model: payload.model,
-        savedProfiles: [
-          settings.savedProfiles[0],
+        models: ['old-model', 'model-b'],
+        modelDetails: [
           {
-            id: '22222222-2222-4222-8222-222222222222',
-            name: payload.name,
-            provider: payload.provider,
-            baseUrl: payload.baseUrl,
-            model: payload.model,
-            protocol: payload.protocol,
-            apiKeyConfigured: false,
-            apiKeyHint: null,
-            isActive: payload.activate === true,
+            id: 'old-model',
+            name: 'Old Model',
+            enabled: true,
+            supportsReasoning: false,
+            reasoningWireMode: 'none',
+            contextWindow: 128_000,
+          },
+          {
+            id: 'model-b',
+            name: 'Model B Reasoner',
+            enabled: true,
+            supportsReasoning: true,
+            reasoningWireMode: 'openai_effort',
+            reasoningEfforts: ['low', 'medium', 'high'],
+            defaultReasoningEffort: 'medium',
+            contextWindow: 200_000,
           },
         ],
       },
     });
   });
+  await page.route('**/api/admin/llm-settings/test', (route) => {
+    testRequest = requestJson(route.request());
+    return route.fulfill({
+      json: {
+        ok: true,
+        model: String(testRequest.model ?? 'old-model'),
+        latencyMs: 128,
+      },
+    });
+  });
+  await page.route('**/api/admin/llm-settings/profiles/*/activate', (route) => {
+    const rawBody = route.request().postData();
+    activateRequest = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+    const targetId = route.request().url().split('/profiles/')[1]?.split('/activate')[0] ?? profileId;
+    const targetModel = typeof activateRequest.model === 'string' ? activateRequest.model : undefined;
+    currentSettings = {
+      ...currentSettings,
+      model: targetModel ?? currentSettings.model,
+      savedProfiles: currentSettings.savedProfiles.map((p) => ({
+        ...p,
+        isActive: p.id === targetId,
+        ...(p.id === targetId && targetModel ? { model: targetModel } : {}),
+      })),
+    };
+    return route.fulfill({ json: currentSettings });
+  });
+  await page.route('**/api/admin/llm-settings/profiles', (route) => {
+    saveRequest = requestJson(route.request());
+    const payload: Record<string, unknown> = saveRequest;
+    if (payload.profileId) {
+      currentSettings = {
+        ...currentSettings,
+        savedProfiles: currentSettings.savedProfiles.map((p) =>
+          p.id === payload.profileId
+            ? {
+                ...p,
+                name: payload.name ?? p.name,
+                protocol: payload.protocol ?? p.protocol,
+                baseUrl: payload.baseUrl ?? p.baseUrl,
+                model: payload.model ?? p.model,
+                enabled: payload.enabled !== undefined ? payload.enabled : p.enabled,
+                models: payload.models ?? p.models,
+              }
+            : p,
+        ),
+      };
+      return route.fulfill({ json: currentSettings });
+    }
+    const created: Record<string, unknown> = {
+      id: secondProfileId,
+      name: payload.name,
+      provider: payload.provider,
+      templateId: payload.templateId ?? payload.provider,
+      baseUrl: payload.baseUrl,
+      model: payload.model,
+      protocol: payload.protocol,
+      enabled: payload.enabled !== false,
+      models: payload.models ?? [],
+      apiKeyConfigured: Boolean(payload.apiKey),
+      apiKeyHint: payload.apiKey ? 'sk-d…9999' : null,
+      isActive: payload.activate === true,
+    };
+    currentSettings = {
+      ...currentSettings,
+      ...(payload.activate === true
+        ? { provider: String(payload.provider), model: String(payload.model) }
+        : {}),
+      savedProfiles: [
+        ...currentSettings.savedProfiles.map((p) => ({
+          ...p,
+          isActive: payload.activate === true ? false : p.isActive,
+        })),
+        created,
+      ],
+    };
+    return route.fulfill({ json: currentSettings });
+  });
 
   await assertMountedWithoutErrors(page, '/admin.html');
   await page.getByRole('tab', { name: '大模型配置' }).click();
-  await expect(page.locator('.llm-form')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '编辑配置' })).toBeVisible();
-  await page.getByRole('button', { name: '编辑配置' }).click();
-  await expect(page.locator('.llm-field').filter({ hasText: '配置名称' }).locator('input')).toHaveValue(
-    '测试配置',
-  );
-  await expect(page.getByText('已保存 API Key：sk-t…1234（留空将复用）')).toBeVisible();
-  await page.getByRole('button', { name: '获取模型' }).click();
-  await expect(page.getByLabel('选择已获取的模型', { exact: true })).toBeVisible();
-  await page.getByLabel('选择已获取的模型', { exact: true }).selectOption('model-b');
-  await expect(page.locator('.llm-field').filter({ hasText: '模型' }).locator('input')).toHaveValue(
-    'model-b',
-  );
-  await page.getByRole('button', { name: '保存配置' }).click();
-  await expect.poll(() => saveRequest).toBeTruthy();
-  expect(modelsRequest).toMatchObject({ baseUrl: 'https://provider.test/v1', profileId });
-  expect(saveRequest).toMatchObject({ name: '测试配置', model: 'model-b', profileId });
-  expect(saveRequest).not.toHaveProperty('apiKey');
-  await expect(page.locator('.llm-form')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '删除' })).toBeVisible();
 
-  modelsRequest = undefined;
-  saveRequest = undefined;
-  await page.getByRole('button', { name: /添加配置/ }).click();
-  await expect(page.locator('.llm-form')).toBeVisible();
-  await page.locator('.llm-field').filter({ hasText: '配置名称' }).locator('input').fill('第二套配置');
-  await page.locator('.llm-field').filter({ hasText: '供应商' }).locator('select').selectOption('deepseek');
-  await page.getByRole('button', { name: '获取模型' }).click();
+  // Existing provider auto-selected with saved key hint visible
+  await expect(page.locator('.conn-form input[type="text"]').first()).toHaveValue('测试配置');
+  await expect(page.getByText('已保存 API Key：sk-t…1234（留空将复用）')).toBeVisible();
+
+  // Provider connection test shows inline latency badge
+  await page.getByRole('button', { name: '测试连接' }).click();
+  await expect.poll(() => testRequest).toBeTruthy();
+  expect(testRequest).toMatchObject({ baseUrl: 'https://provider.test/v1', profileId, model: 'old-model' });
+  await expect(page.getByText('128ms · 连接成功')).toBeVisible();
+
+  // Fetch remote models -> multi-select modal -> add model-b reusing saved key
+  await page.getByRole('button', { name: '拉取远端模型' }).click();
   await expect.poll(() => modelsRequest).toBeTruthy();
-  expect(modelsRequest).toMatchObject({ baseUrl: 'https://api.deepseek.com' });
-  expect(modelsRequest).not.toHaveProperty('profileId');
-  await page.getByLabel('选择已获取的模型', { exact: true }).selectOption('model-a');
-  await page.getByRole('button', { name: '保存配置' }).click();
+  expect(modelsRequest).toMatchObject({ baseUrl: 'https://provider.test/v1', profileId });
+  const fetchDialog: Locator = page.locator('dialog[open]');
+  await expect(fetchDialog.getByText('Model B Reasoner')).toBeVisible();
+  await fetchDialog.locator('.fetch-row', { hasText: 'model-b' }).click();
+  await fetchDialog.getByRole('button', { name: '添加所选 (1)' }).click();
   await expect.poll(() => saveRequest).toBeTruthy();
-  expect(saveRequest).toMatchObject({ name: '第二套配置', provider: 'deepseek', model: 'model-a' });
+  expect(saveRequest).toMatchObject({ name: '测试配置', profileId });
+  expect(saveRequest).not.toHaveProperty('apiKey');
+  await expect(page.locator('.model-row', { hasText: 'Model B Reasoner' })).toBeVisible();
+
+  // Add a custom model with reasoning capabilities via ModelEditorModal
+  saveRequest = undefined;
+  await page.getByRole('button', { name: '+ 添加模型' }).click();
+  const modelDialog: Locator = page.locator('dialog[open]');
+  await modelDialog.locator('input[required]').fill('my-reasoner');
+  await modelDialog.locator('label.cap-card', { hasText: '深度思考 / 推理' }).click();
+  await modelDialog.getByRole('button', { name: '极致', exact: true }).click();
+  await modelDialog.getByRole('button', { name: '保存模型' }).click();
+  await expect.poll(() => saveRequest).toBeTruthy();
+  await expect(page.locator('.model-row', { hasText: 'my-reasoner' })).toBeVisible();
+
+  // Set my-reasoner as default model
+  const reasonerRow: Locator = page.locator('.model-row', { hasText: 'my-reasoner' });
+  await reasonerRow.getByRole('button', { name: '设为默认' }).click();
+  await expect.poll(() => activateRequest).toBeTruthy();
+  expect(activateRequest).toEqual({ model: 'my-reasoner' });
+  await expect(reasonerRow.getByText('当前默认')).toBeVisible();
+
+  // Toggle model-b enabled/disabled switch
+  saveRequest = undefined;
+  const modelBRow: Locator = page.locator('.model-row', { hasText: 'Model B Reasoner' });
+  await modelBRow.getByRole('switch').click();
+  await expect.poll(() => saveRequest).toBeTruthy();
+  await expect(modelBRow.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+
+  // Open Provider Template Gallery Modal, pick DeepSeek, customize & save
+  saveRequest = undefined;
+  await page.locator('.add-provider-cta').click();
+  const tplDialog: Locator = page.locator('dialog[open]');
+  await expect(tplDialog.getByRole('tab', { name: /国内主流/ })).toBeVisible();
+  await tplDialog.locator('.tpl-card', { hasText: 'DeepSeek' }).first().click();
+  await tplDialog.locator('.setup-grid input[type="text"]').first().fill('DeepSeek 主力');
+  await tplDialog.locator('.secret-input-wrap input').fill('sk-deepseek-9999');
+  await tplDialog.getByRole('button', { name: '保存', exact: true }).click();
+  await expect.poll(() => saveRequest).toBeTruthy();
+  expect(saveRequest).toMatchObject({
+    name: 'DeepSeek 主力',
+    provider: 'deepseek',
+    templateId: 'deepseek',
+    apiKey: 'sk-deepseek-9999',
+  });
   expect(saveRequest).not.toHaveProperty('profileId');
-  await expect(page.getByText('第二套配置', { exact: true })).toBeVisible();
+  await expect(page.locator('.provider-card', { hasText: 'DeepSeek 主力' })).toBeVisible();
 });
 
 test('opens token management directly without loading unrelated account data', async ({ page }) => {

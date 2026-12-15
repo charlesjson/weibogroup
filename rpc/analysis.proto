@@ -19,6 +19,10 @@ message SubmitRequest {
   string prompt_profile_name = 12;
   string schedule_run_id = 13;
   bool allow_send = 14;
+  string profile_id = 15;
+  string model = 16;
+  string reasoning_effort = 17;
+  string params_json = 18;
 }
 message SubmitReply {
   string job_id = 1;

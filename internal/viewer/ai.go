@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"regexp"
 	"slices"
@@ -29,6 +30,7 @@ var (
 	aiCitationPattern   = regexp.MustCompile(`\[([0-9]+(?:[，,\s|｜]+[0-9]+)*)\]`)
 	aiCitationIDPattern = regexp.MustCompile(`[0-9]+`)
 	aiDailyTimePattern  = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
+	aiHistoryIDPattern  = regexp.MustCompile(`^[0-9a-fA-F-]{36}$`)
 )
 
 func (s *Server) registerAI() {
@@ -39,6 +41,9 @@ func (s *Server) registerAI() {
 	s.route("ai", "POST", "/api/ui/ai/summary", s.aiSummary)
 	s.route("ai", "POST", "/api/ui/ai/ask", s.aiAsk)
 	s.route("ai", "GET", "/api/ui/ai/jobs/{id}", s.getAIJob)
+	s.route("ai", "GET", "/api/ui/ai/history", s.listAIHistory)
+	s.route("ai", "GET", "/api/ui/ai/history/{id}", s.getAIHistory)
+	s.route("ai", "DELETE", "/api/ui/ai/history/{id}", s.deleteAIHistory)
 	s.route("ai", "GET", "/api/admin/ai-jobs", s.listAdminAIJobs)
 
 	s.route("ai", "GET", "/api/ui/ai/prompt-profiles", s.listAIPromptProfiles)
@@ -75,6 +80,183 @@ func formatNullableInt(ni sql.NullInt64) any {
 	return ni.Int64
 }
 
+func formatNullableJobParams(raw []byte) any {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	var p workerconfig.LLMJobParams
+	if err := json.Unmarshal([]byte(trimmed), &p); err != nil {
+		return nil
+	}
+	if p.Temperature == nil && p.MaxTokens == nil {
+		return nil
+	}
+	return p
+}
+
+type aiSelectableModel struct {
+	ProfileID              string   `json:"profileId"`
+	ProfileName            string   `json:"profileName"`
+	Provider               string   `json:"provider"`
+	TemplateID             *string  `json:"templateId"`
+	ModelID                string   `json:"modelId"`
+	ModelName              string   `json:"modelName"`
+	Protocol               string   `json:"protocol"`
+	SupportsReasoning      bool     `json:"supportsReasoning"`
+	ReasoningWireMode      string   `json:"reasoningWireMode"`
+	ReasoningEfforts       []string `json:"reasoningEfforts"`
+	DefaultReasoningEffort *string  `json:"defaultReasoningEffort"`
+	SupportsVision         bool     `json:"supportsVision"`
+	ContextWindow          *int     `json:"contextWindow"`
+	IsDefault              bool     `json:"isDefault"`
+}
+
+func makeSelectableModel(profileID, profileName, provider string, templateID *string, fallbackProtocol string, m workerconfig.LLMModelConfig, isDefault bool) aiSelectableModel {
+	modelName := jsvalue.Trim(m.Name)
+	if modelName == "" {
+		modelName = m.ID
+	}
+	proto := m.Protocol
+	if !isValidLLMProtocol(proto) {
+		proto = fallbackProtocol
+	}
+	wireMode := m.ReasoningWireMode
+	if !m.SupportsReasoning || !workerconfig.IsValidReasoningWireMode(wireMode) {
+		wireMode = "none"
+	}
+	efforts := make([]string, 0, len(m.ReasoningEfforts))
+	if m.SupportsReasoning {
+		for _, e := range m.ReasoningEfforts {
+			if workerconfig.IsValidReasoningEffort(e) {
+				efforts = append(efforts, e)
+			}
+		}
+	}
+	var defEffort *string
+	if m.SupportsReasoning && workerconfig.IsValidReasoningEffort(m.DefaultReasoningEffort) {
+		v := m.DefaultReasoningEffort
+		defEffort = &v
+	}
+	var ctxWin *int
+	if m.ContextWindow > 0 {
+		v := m.ContextWindow
+		ctxWin = &v
+	}
+	var tid *string
+	if templateID != nil && jsvalue.Trim(*templateID) != "" {
+		v := jsvalue.Trim(*templateID)
+		tid = &v
+	}
+	return aiSelectableModel{
+		ProfileID:              profileID,
+		ProfileName:            profileName,
+		Provider:               provider,
+		TemplateID:             tid,
+		ModelID:                m.ID,
+		ModelName:              modelName,
+		Protocol:               proto,
+		SupportsReasoning:      m.SupportsReasoning,
+		ReasoningWireMode:      wireMode,
+		ReasoningEfforts:       efforts,
+		DefaultReasoningEffort: defEffort,
+		SupportsVision:         m.SupportsVision,
+		ContextWindow:          ctxWin,
+		IsDefault:              isDefault,
+	}
+}
+
+func buildAvailableAIModels(activeProfileID *string, llmCfg resolvedLLMConfig, saved []llmSavedProfile) []aiSelectableModel {
+	out := make([]aiSelectableModel, 0)
+	for _, p := range saved {
+		if !p.Enabled {
+			continue
+		}
+		if jsvalue.Trim(p.APIKey) == "" && templateRequiresAPIKey(p.Provider, p.TemplateID) {
+			continue
+		}
+		pModels := p.Models
+		if len(pModels) == 0 && jsvalue.Trim(p.Model) != "" {
+			pModels = parseSavedProfileModels(nil, p.Provider, p.Model, p.Protocol)
+		}
+		for _, m := range pModels {
+			if !m.Enabled || jsvalue.Trim(m.ID) == "" {
+				continue
+			}
+			isDefault := activeProfileID != nil && *activeProfileID == p.ID && m.ID == p.Model
+			out = append(out, makeSelectableModel(p.ID, p.Name, p.Provider, p.TemplateID, p.Protocol, m, isDefault))
+		}
+	}
+	if len(saved) == 0 && llmCfg.Configured && jsvalue.Trim(llmCfg.Model) != "" {
+		profileName := llmCfg.Provider
+		var tid *string
+		if tpl, ok := workerconfig.FindLLMProviderTemplate(llmCfg.Provider); ok {
+			profileName = tpl.Name
+			v := tpl.ID
+			tid = &v
+		}
+		inferred := workerconfig.InferModelCapabilities(llmCfg.Provider, llmCfg.Model, llmCfg.Protocol)
+		inferred.Enabled = true
+		out = append(out, makeSelectableModel("default", profileName, llmCfg.Provider, tid, llmCfg.Protocol, inferred, true))
+	}
+	return out
+}
+
+func parseAISubmissionOverrides(body object) (profileID, model, reasoningEffort, paramsJSON string, err error) {
+	if body == nil {
+		return "", "", "", "", nil
+	}
+	profileID = jsvalue.Trim(txt(body["profileId"]))
+	if profileID == "default" {
+		profileID = ""
+	}
+	model = jsvalue.Trim(txt(body["model"]))
+	if utf8.RuneCountInString(model) > 200 {
+		return "", "", "", "", apiError{400, "INVALID_ANALYSIS_REQUEST", "model must be at most 200 characters"}
+	}
+	reasoningEffort = jsvalue.Trim(txt(body["reasoningEffort"]))
+	if reasoningEffort != "" && !workerconfig.IsValidReasoningEffort(reasoningEffort) {
+		return "", "", "", "", apiError{400, "INVALID_ANALYSIS_REQUEST", "reasoningEffort must be one of off, minimal, low, medium, high, or max"}
+	}
+	if rawParams, hasParams := body["params"]; hasParams && rawParams != nil {
+		pm, ok := rawParams.(map[string]any)
+		if !ok {
+			return "", "", "", "", apiError{400, "INVALID_ANALYSIS_REQUEST", "params must be an object"}
+		}
+		var parsed workerconfig.LLMJobParams
+		for k, v := range pm {
+			if v == nil {
+				continue
+			}
+			switch k {
+			case "temperature":
+				f, ok := v.(float64)
+				if !ok || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 2 {
+					return "", "", "", "", apiError{400, "INVALID_ANALYSIS_REQUEST", "params.temperature must be a number between 0 and 2"}
+				}
+				parsed.Temperature = &f
+			case "maxTokens":
+				f, ok := v.(float64)
+				if !ok || math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f || f < 128 || f > 384000 {
+					return "", "", "", "", apiError{400, "INVALID_ANALYSIS_REQUEST", "params.maxTokens must be an integer between 128 and 384000"}
+				}
+				iv := int(f)
+				parsed.MaxTokens = &iv
+			default:
+				return "", "", "", "", apiError{400, "INVALID_ANALYSIS_REQUEST", fmt.Sprintf("unsupported params field %q", k)}
+			}
+		}
+		if parsed.Temperature != nil || parsed.MaxTokens != nil {
+			encoded, merr := json.Marshal(parsed)
+			if merr != nil {
+				return "", "", "", "", merr
+			}
+			paramsJSON = string(encoded)
+		}
+	}
+	return profileID, model, reasoningEffort, paramsJSON, nil
+}
+
 type aiJobRow struct {
 	ID                    string         `gorm:"column:id"`
 	AccountID             string         `gorm:"column:account_id"`
@@ -90,7 +272,12 @@ type aiJobRow struct {
 	TotalChunks           int64          `gorm:"column:total_chunks"`
 	UsedMessageCount      int64          `gorm:"column:used_message_count"`
 	Truncated             bool           `gorm:"column:truncated"`
+	ProfileID             sql.NullString `gorm:"column:profile_id"`
 	Model                 sql.NullString `gorm:"column:model"`
+	ReasoningEffort       sql.NullString `gorm:"column:reasoning_effort"`
+	ReasoningContent      sql.NullString `gorm:"column:reasoning_content"`
+	ParamsJSON            []byte         `gorm:"column:params_json"`
+	ThinkingDurationMS    sql.NullInt64  `gorm:"column:thinking_duration_ms"`
 	Content               sql.NullString `gorm:"column:content"`
 	ErrorCode             sql.NullString `gorm:"column:error_code"`
 	Error                 sql.NullString `gorm:"column:error"`
@@ -107,7 +294,8 @@ type aiJobRow struct {
 
 const aiJobSelectColumns = `id, account_id, group_id, from_date, to_date, kind, status, question,
 	message_count, sampled_message_count, processed_chunks, total_chunks, used_message_count,
-	truncated = 1 AS truncated, model, content, error_code, error, prompt_template_id, prompt_template_version,
+	truncated = 1 AS truncated, profile_id, model, reasoning_effort, reasoning_content, params_json,
+	thinking_duration_ms, content, error_code, error, prompt_template_id, prompt_template_version,
 	prompt_profile_id, prompt_profile_version, prompt_profile_name, created_at, started_at, finished_at,
 	unread_snapshot->'ids'->>-1 AS through_message_id`
 
@@ -123,7 +311,12 @@ func formatAIJobBase(j aiJobRow) object {
 		"totalChunks":           j.TotalChunks,
 		"usedMessageCount":      j.UsedMessageCount,
 		"truncated":             j.Truncated,
+		"profileId":             formatNullableText(j.ProfileID),
 		"model":                 formatNullableText(j.Model),
+		"reasoningEffort":       formatNullableText(j.ReasoningEffort),
+		"reasoningContent":      formatNullableText(j.ReasoningContent),
+		"params":                formatNullableJobParams(j.ParamsJSON),
+		"thinkingDurationMs":    formatNullableInt(j.ThinkingDurationMS),
 		"content":               formatNullableText(j.Content),
 		"errorCode":             formatNullableText(j.ErrorCode),
 		"error":                 formatNullableText(j.Error),
@@ -132,6 +325,8 @@ func formatAIJobBase(j aiJobRow) object {
 		"promptProfileId":       formatNullableText(j.PromptProfileID),
 		"promptProfileVersion":  formatNullableInt(j.PromptProfileVersion),
 		"promptProfileName":     formatNullableText(j.PromptProfileName),
+		"startedAt":             formatNullableInt(j.StartedAt),
+		"finishedAt":            formatNullableInt(j.FinishedAt),
 	}
 }
 
@@ -238,13 +433,20 @@ func (s *Server) aiContext(r *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	savedProfiles, err := s.listLLMSavedProfilesDB(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	availableModels := buildAvailableAIModels(llmCfg.ActiveProfileID, llmCfg, savedProfiles)
 	sampled := min(int(totalCount), s.cfg.LLM.MaxMessages)
 	return object{
 		"enabled":             llmCfg.Enabled,
 		"provider":            llmCfg.Provider,
 		"baseUrl":             llmCfg.BaseURL,
-		"configured":          llmCfg.Configured,
+		"configured":          llmCfg.Configured || len(availableModels) > 0,
 		"model":               llmCfg.Model,
+		"activeProfileId":     llmCfg.ActiveProfileID,
+		"availableModels":     availableModels,
 		"groupName":           groupName,
 		"from":                fromStr,
 		"to":                  toStr,
@@ -256,18 +458,26 @@ func (s *Server) aiContext(r *request) (any, error) {
 }
 
 func (s *Server) submitViaAnalysisRPC(r *request, kind, question string) (any, error) {
+	profileID, model, reasoningEffort, paramsJSON, err := parseAISubmissionOverrides(r.body)
+	if err != nil {
+		return nil, err
+	}
 	if s.analysisRPC == nil {
 		return nil, apiError{503, "AI_SERVICE_UNAVAILABLE", "Analysis service unavailable"}
 	}
 	reply, err := s.analysisRPC.Submit(r.Context(), &pb.SubmitRequest{
-		OwnerUserId: r.owner,
-		Kind:        kind,
-		AccountId:   txt(r.body["accountId"]),
-		GroupId:     txt(r.body["groupId"]),
-		From:        txt(r.body["from"]),
-		To:          txt(r.body["to"]),
-		Question:    question,
-		AllowSend:   true,
+		OwnerUserId:     r.owner,
+		Kind:            kind,
+		AccountId:       txt(r.body["accountId"]),
+		GroupId:         txt(r.body["groupId"]),
+		From:            txt(r.body["from"]),
+		To:              txt(r.body["to"]),
+		Question:        question,
+		AllowSend:       true,
+		ProfileId:       profileID,
+		Model:           model,
+		ReasoningEffort: reasoningEffort,
+		ParamsJson:      paramsJSON,
 	})
 	if err != nil || reply == nil {
 		return nil, apiError{503, "AI_SERVICE_UNAVAILABLE", "Analysis service unavailable"}
@@ -347,7 +557,8 @@ func (s *Server) listAdminAIJobs(r *request) (any, error) {
 	var rows []aiJobRow
 	if err := q.Select(`id, account_id, group_id, from_date, to_date, kind, status, question,
 		message_count, sampled_message_count, processed_chunks, total_chunks, used_message_count,
-		truncated = 1 AS truncated, model, left(content, 160) AS content, error_code, error, prompt_template_id, prompt_template_version,
+		truncated = 1 AS truncated, profile_id, model, reasoning_effort, reasoning_content, params_json,
+		thinking_duration_ms, left(content, 160) AS content, error_code, error, prompt_template_id, prompt_template_version,
 		prompt_profile_id, prompt_profile_version, prompt_profile_name, created_at, started_at, finished_at,
 		NULL::text AS through_message_id`).
 		Order("created_at DESC, id DESC").
@@ -1405,4 +1616,333 @@ func (s *Server) getUnreadSummary(r *request) (any, error) {
 		}
 	}
 	return out, nil
+}
+
+type aiHistoryBaseRow struct {
+	ID                  string         `gorm:"column:id"`
+	AccountID           string         `gorm:"column:account_id"`
+	GroupID             string         `gorm:"column:group_id"`
+	GroupName           sql.NullString `gorm:"column:group_name"`
+	FromDate            string         `gorm:"column:from_date"`
+	ToDate              string         `gorm:"column:to_date"`
+	Kind                string         `gorm:"column:kind"`
+	Question            sql.NullString `gorm:"column:question"`
+	SummaryPrompt       sql.NullString `gorm:"column:summary_prompt"`
+	Status              string         `gorm:"column:status"`
+	MessageCount        int64          `gorm:"column:message_count"`
+	SampledMessageCount int64          `gorm:"column:sampled_message_count"`
+	UsedMessageCount    int64          `gorm:"column:used_message_count"`
+	Truncated           bool           `gorm:"column:truncated"`
+	ProfileID           sql.NullString `gorm:"column:profile_id"`
+	Model               sql.NullString `gorm:"column:model"`
+	ReasoningEffort     sql.NullString `gorm:"column:reasoning_effort"`
+	ThinkingDurationMS  sql.NullInt64  `gorm:"column:thinking_duration_ms"`
+	ErrorCode           sql.NullString `gorm:"column:error_code"`
+	Error               sql.NullString `gorm:"column:error"`
+	IsUnread            bool           `gorm:"column:is_unread"`
+	IsScheduled         bool           `gorm:"column:is_scheduled"`
+	CreatedAt           int64          `gorm:"column:created_at"`
+	StartedAt           sql.NullInt64  `gorm:"column:started_at"`
+	FinishedAt          sql.NullInt64  `gorm:"column:finished_at"`
+}
+
+type aiHistoryListRow struct {
+	ID                  string         `gorm:"column:id"`
+	AccountID           string         `gorm:"column:account_id"`
+	GroupID             string         `gorm:"column:group_id"`
+	GroupName           sql.NullString `gorm:"column:group_name"`
+	FromDate            string         `gorm:"column:from_date"`
+	ToDate              string         `gorm:"column:to_date"`
+	Kind                string         `gorm:"column:kind"`
+	Question            sql.NullString `gorm:"column:question"`
+	SummaryPrompt       sql.NullString `gorm:"column:summary_prompt"`
+	Status              string         `gorm:"column:status"`
+	MessageCount        int64          `gorm:"column:message_count"`
+	SampledMessageCount int64          `gorm:"column:sampled_message_count"`
+	UsedMessageCount    int64          `gorm:"column:used_message_count"`
+	Truncated           bool           `gorm:"column:truncated"`
+	ProfileID           sql.NullString `gorm:"column:profile_id"`
+	Model               sql.NullString `gorm:"column:model"`
+	ReasoningEffort     sql.NullString `gorm:"column:reasoning_effort"`
+	ThinkingDurationMS  sql.NullInt64  `gorm:"column:thinking_duration_ms"`
+	ErrorCode           sql.NullString `gorm:"column:error_code"`
+	Error               sql.NullString `gorm:"column:error"`
+	IsUnread            bool           `gorm:"column:is_unread"`
+	IsScheduled         bool           `gorm:"column:is_scheduled"`
+	CreatedAt           int64          `gorm:"column:created_at"`
+	StartedAt           sql.NullInt64  `gorm:"column:started_at"`
+	FinishedAt          sql.NullInt64  `gorm:"column:finished_at"`
+	HasReasoning        bool           `gorm:"column:has_reasoning"`
+	ReasoningChars      int64          `gorm:"column:reasoning_chars"`
+	ContentHead         string         `gorm:"column:content_head"`
+}
+
+type aiHistoryDetailRow struct {
+	ID                  string         `gorm:"column:id"`
+	AccountID           string         `gorm:"column:account_id"`
+	GroupID             string         `gorm:"column:group_id"`
+	GroupName           sql.NullString `gorm:"column:group_name"`
+	FromDate            string         `gorm:"column:from_date"`
+	ToDate              string         `gorm:"column:to_date"`
+	Kind                string         `gorm:"column:kind"`
+	Question            sql.NullString `gorm:"column:question"`
+	SummaryPrompt       sql.NullString `gorm:"column:summary_prompt"`
+	Status              string         `gorm:"column:status"`
+	MessageCount        int64          `gorm:"column:message_count"`
+	SampledMessageCount int64          `gorm:"column:sampled_message_count"`
+	UsedMessageCount    int64          `gorm:"column:used_message_count"`
+	Truncated           bool           `gorm:"column:truncated"`
+	ProfileID           sql.NullString `gorm:"column:profile_id"`
+	Model               sql.NullString `gorm:"column:model"`
+	ReasoningEffort     sql.NullString `gorm:"column:reasoning_effort"`
+	ThinkingDurationMS  sql.NullInt64  `gorm:"column:thinking_duration_ms"`
+	ErrorCode           sql.NullString `gorm:"column:error_code"`
+	Error               sql.NullString `gorm:"column:error"`
+	IsUnread            bool           `gorm:"column:is_unread"`
+	IsScheduled         bool           `gorm:"column:is_scheduled"`
+	CreatedAt           int64          `gorm:"column:created_at"`
+	StartedAt           sql.NullInt64  `gorm:"column:started_at"`
+	FinishedAt          sql.NullInt64  `gorm:"column:finished_at"`
+	ReasoningContent    sql.NullString `gorm:"column:reasoning_content"`
+	ParamsJSON          []byte         `gorm:"column:params_json"`
+	Content             sql.NullString `gorm:"column:content"`
+}
+
+func (r aiHistoryListRow) base() aiHistoryBaseRow {
+	return aiHistoryBaseRow{
+		ID: r.ID, AccountID: r.AccountID, GroupID: r.GroupID, GroupName: r.GroupName,
+		FromDate: r.FromDate, ToDate: r.ToDate, Kind: r.Kind, Question: r.Question,
+		SummaryPrompt: r.SummaryPrompt, Status: r.Status, MessageCount: r.MessageCount,
+		SampledMessageCount: r.SampledMessageCount, UsedMessageCount: r.UsedMessageCount,
+		Truncated: r.Truncated, ProfileID: r.ProfileID, Model: r.Model,
+		ReasoningEffort: r.ReasoningEffort, ThinkingDurationMS: r.ThinkingDurationMS,
+		ErrorCode: r.ErrorCode, Error: r.Error, IsUnread: r.IsUnread, IsScheduled: r.IsScheduled,
+		CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt,
+	}
+}
+
+func (r aiHistoryDetailRow) base() aiHistoryBaseRow {
+	return aiHistoryBaseRow{
+		ID: r.ID, AccountID: r.AccountID, GroupID: r.GroupID, GroupName: r.GroupName,
+		FromDate: r.FromDate, ToDate: r.ToDate, Kind: r.Kind, Question: r.Question,
+		SummaryPrompt: r.SummaryPrompt, Status: r.Status, MessageCount: r.MessageCount,
+		SampledMessageCount: r.SampledMessageCount, UsedMessageCount: r.UsedMessageCount,
+		Truncated: r.Truncated, ProfileID: r.ProfileID, Model: r.Model,
+		ReasoningEffort: r.ReasoningEffort, ThinkingDurationMS: r.ThinkingDurationMS,
+		ErrorCode: r.ErrorCode, Error: r.Error, IsUnread: r.IsUnread, IsScheduled: r.IsScheduled,
+		CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt,
+	}
+}
+
+const aiHistoryBaseSelectColumns = `j.id, j.account_id, j.group_id, g.name AS group_name, j.from_date, j.to_date, j.kind,
+	j.question, j.summary_prompt, j.status,
+	j.message_count, j.sampled_message_count, j.used_message_count,
+	j.truncated = 1 AS truncated,
+	j.profile_id, j.model, j.reasoning_effort, j.thinking_duration_ms,
+	j.error_code, j.error,
+	j.unread_snapshot IS NOT NULL AS is_unread,
+	j.schedule_run_id IS NOT NULL AS is_scheduled,
+	j.created_at, j.started_at, j.finished_at`
+
+func buildAIContentPreview(raw string, maxRunes int) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || maxRunes <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(trimmed) <= maxRunes {
+		return trimmed
+	}
+	count := 0
+	for i := range trimmed {
+		if count == maxRunes {
+			return strings.TrimSpace(trimmed[:i])
+		}
+		count++
+	}
+	return trimmed
+}
+
+func formatAIHistoryBase(row aiHistoryBaseRow) object {
+	return object{
+		"id":                  row.ID,
+		"accountId":           row.AccountID,
+		"groupId":             row.GroupID,
+		"groupName":           formatNullableText(row.GroupName),
+		"fromDate":            row.FromDate,
+		"toDate":              row.ToDate,
+		"kind":                row.Kind,
+		"question":            formatNullableText(row.Question),
+		"summaryPrompt":       formatNullableText(row.SummaryPrompt),
+		"status":              row.Status,
+		"messageCount":        row.MessageCount,
+		"sampledMessageCount": row.SampledMessageCount,
+		"usedMessageCount":    row.UsedMessageCount,
+		"truncated":           row.Truncated,
+		"profileId":           formatNullableText(row.ProfileID),
+		"model":               formatNullableText(row.Model),
+		"reasoningEffort":     formatNullableText(row.ReasoningEffort),
+		"thinkingDurationMs":  formatNullableInt(row.ThinkingDurationMS),
+		"errorCode":           formatNullableText(row.ErrorCode),
+		"error":               formatNullableText(row.Error),
+		"isUnread":            row.IsUnread,
+		"isScheduled":         row.IsScheduled,
+		"createdAt":           row.CreatedAt,
+		"startedAt":           formatNullableInt(row.StartedAt),
+		"finishedAt":          formatNullableInt(row.FinishedAt),
+	}
+}
+
+func publicAIHistoryItem(row aiHistoryListRow) object {
+	out := formatAIHistoryBase(row.base())
+	out["hasReasoning"] = row.HasReasoning
+	reasoningChars := row.ReasoningChars
+	if reasoningChars < 0 {
+		reasoningChars = 0
+	}
+	out["reasoningChars"] = reasoningChars
+	out["contentPreview"] = buildAIContentPreview(row.ContentHead, 240)
+	return out
+}
+
+func publicAIHistoryDetail(row aiHistoryDetailRow) object {
+	out := formatAIHistoryBase(row.base())
+	out["reasoningContent"] = formatNullableText(row.ReasoningContent)
+	out["params"] = formatNullableJobParams(row.ParamsJSON)
+	out["content"] = formatNullableText(row.Content)
+	return out
+}
+
+func (s *Server) listAIHistory(r *request) (any, error) {
+	accountID := jsvalue.Trim(r.q.Get("accountId"))
+	groupID := jsvalue.Trim(r.q.Get("groupId"))
+	kind := jsvalue.Trim(r.q.Get("kind"))
+	if kind != "" && kind != "summary" && kind != "ask" {
+		return nil, invalid("querystring/kind must be equal to one of the allowed values")
+	}
+	status := jsvalue.Trim(r.q.Get("status"))
+	if status != "" && status != "queued" && status != "running" && status != "succeeded" && status != "failed" {
+		return nil, invalid("querystring/status must be equal to one of the allowed values")
+	}
+	keyword := jsvalue.Trim(r.q.Get("q"))
+	if utf8.RuneCountInString(keyword) > 200 {
+		return nil, invalid("querystring/q must NOT have more than 200 characters")
+	}
+	limit := r.num("limit", 20)
+	if limit < 1 || limit > 100 {
+		return nil, invalid("querystring/limit must be between 1 and 100")
+	}
+	offset := r.num("offset", 0)
+	if offset < 0 || offset > 100000 {
+		return nil, invalid("querystring/offset must be between 0 and 100000")
+	}
+
+	base := s.gdb(r.Context()).Table("ai_analysis_jobs AS j").
+		Joins("JOIN accounts AS a ON a.account_id = j.account_id AND a.owner_user_id = ?", r.owner).
+		Joins("LEFT JOIN groups AS g ON g.account_id = j.account_id AND g.group_id = j.group_id").
+		Where("j.owner_user_id = ?", r.owner)
+	if accountID != "" {
+		base = base.Where("j.account_id = ?", accountID)
+	}
+	if groupID != "" {
+		base = base.Where("j.group_id = ?", groupID)
+	}
+	if kind != "" {
+		base = base.Where("j.kind = ?", kind)
+	}
+	if status != "" {
+		base = base.Where("j.status = ?", status)
+	}
+	if keyword != "" {
+		pat := "%" + escapeLikePattern(keyword) + "%"
+		base = base.Where(
+			"(COALESCE(j.question, '') ILIKE ? ESCAPE '\\' OR COALESCE(j.summary_prompt, '') ILIKE ? ESCAPE '\\' OR COALESCE(j.content, '') ILIKE ? ESCAPE '\\' OR COALESCE(g.name, '') ILIKE ? ESCAPE '\\')",
+			pat, pat, pat, pat,
+		)
+	}
+
+	var total int64
+	if err := base.Session(&gorm.Session{}).Count(&total).Error; err != nil {
+		return nil, err
+	}
+
+	var rows []aiHistoryListRow
+	if err := base.Session(&gorm.Session{}).
+		Select(aiHistoryBaseSelectColumns + `,
+			(j.reasoning_content IS NOT NULL AND btrim(j.reasoning_content) <> '') AS has_reasoning,
+			CASE WHEN j.reasoning_content IS NOT NULL AND btrim(j.reasoning_content) <> '' THEN char_length(j.reasoning_content) ELSE 0 END AS reasoning_chars,
+			COALESCE(left(j.content, 1024), '') AS content_head`).
+		Order("j.created_at DESC, j.id DESC").
+		Limit(limit).
+		Offset(offset).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+
+	items := make([]object, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, publicAIHistoryItem(row))
+	}
+	return object{
+		"items": items,
+		"total": int(total),
+	}, nil
+}
+
+func (s *Server) getAIHistory(r *request) (any, error) {
+	id := r.PathValue("id")
+	if !aiHistoryIDPattern.MatchString(id) {
+		return nil, invalid(`params/id must match pattern "^[0-9a-fA-F-]{36}$"`)
+	}
+	var row aiHistoryDetailRow
+	err := s.gdb(r.Context()).Table("ai_analysis_jobs AS j").
+		Joins("JOIN accounts AS a ON a.account_id = j.account_id AND a.owner_user_id = ?", r.owner).
+		Joins("LEFT JOIN groups AS g ON g.account_id = j.account_id AND g.group_id = j.group_id").
+		Where("j.id = ? AND j.owner_user_id = ?", id, r.owner).
+		Select(aiHistoryBaseSelectColumns + `, j.reasoning_content, j.params_json, j.content`).
+		Take(&row).Error
+	if isNotFound(err) {
+		return nil, apiError{404, "AI_ANALYSIS_JOB_NOT_FOUND", "The analysis job was not found"}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return publicAIHistoryDetail(row), nil
+}
+
+func (s *Server) deleteAIHistory(r *request) (any, error) {
+	id := r.PathValue("id")
+	if !aiHistoryIDPattern.MatchString(id) {
+		return nil, invalid(`params/id must match pattern "^[0-9a-fA-F-]{36}$"`)
+	}
+	err := s.txGorm(r.Context(), func(tx *gorm.DB) error {
+		var jobStatus string
+		err := tx.Table("ai_analysis_jobs AS j").
+			Joins("JOIN accounts AS a ON a.account_id = j.account_id AND a.owner_user_id = ?", r.owner).
+			Where("j.id = ? AND j.owner_user_id = ?", id, r.owner).
+			Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "j"}}).
+			Select("j.status").
+			Take(&jobStatus).Error
+		if isNotFound(err) {
+			return apiError{404, "AI_ANALYSIS_JOB_NOT_FOUND", "The analysis job was not found"}
+		}
+		if err != nil {
+			return err
+		}
+		if jobStatus == "queued" || jobStatus == "running" {
+			return apiError{409, "AI_JOB_ACTIVE", "Cannot delete an active or queued AI analysis job"}
+		}
+		res := tx.Where("id = ? AND owner_user_id = ? AND status NOT IN ('queued', 'running')", id, r.owner).Delete(&models.AIAnalysisJob{})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return apiError{404, "AI_ANALYSIS_JOB_NOT_FOUND", "The analysis job was not found"}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	r.status = 204
+	return nil, nil
 }

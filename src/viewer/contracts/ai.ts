@@ -1,5 +1,13 @@
 import { apiErrorSchema, defineRouteContract, type RouteContract } from './common.js';
-import type { LlmProvider } from '../../llm/config.js';
+import {
+  REASONING_EFFORTS,
+  REASONING_WIRE_MODES,
+  type LlmJobParams,
+  type LlmProviderId,
+  type ReasoningEffort,
+  type ReasoningWireMode,
+} from '../../llm/config.js';
+import { LLM_PROTOCOLS, type LlmTransportProtocol } from '../../llm/protocol.js';
 
 export interface AiConversationBody {
   accountId: string;
@@ -7,14 +15,37 @@ export interface AiConversationBody {
   from: string;
   to: string;
   question?: string;
+  profileId?: string;
+  model?: string;
+  reasoningEffort?: ReasoningEffort;
+  params?: LlmJobParams;
+}
+
+export interface AiSelectableModel {
+  profileId: string;
+  profileName: string;
+  provider: string;
+  templateId: string | null;
+  modelId: string;
+  modelName: string;
+  protocol: LlmTransportProtocol;
+  supportsReasoning: boolean;
+  reasoningWireMode: ReasoningWireMode;
+  reasoningEfforts: ReasoningEffort[];
+  defaultReasoningEffort: ReasoningEffort | null;
+  supportsVision: boolean;
+  contextWindow: number | null;
+  isDefault: boolean;
 }
 
 export interface AiContextResponse {
   enabled: boolean;
-  provider: LlmProvider;
+  provider: LlmProviderId;
   baseUrl: string;
   configured: boolean;
   model: string;
+  activeProfileId: string | null;
+  availableModels: AiSelectableModel[];
   groupName: string;
   from: string;
   to: string;
@@ -42,7 +73,11 @@ export interface AiAnalysisJobResponse {
   totalChunks: number;
   usedMessageCount: number;
   truncated: boolean;
+  profileId: string | null;
   model: string | null;
+  reasoningEffort: ReasoningEffort | null;
+  reasoningContent: string | null;
+  params: LlmJobParams | null;
   content: string | null;
   errorCode: string | null;
   error: string | null;
@@ -51,6 +86,10 @@ export interface AiAnalysisJobResponse {
   promptProfileId: string | null;
   promptProfileVersion: number | null;
   promptProfileName: string | null;
+  /** Milliseconds spent in the provider reasoning phase, when observed. */
+  thinkingDurationMs?: number | null;
+  startedAt?: number | null;
+  finishedAt?: number | null;
 }
 
 export interface AiAnalysisJobParams {
@@ -128,6 +167,66 @@ export interface UpdateAiPromptProfileBody {
   isDefault?: boolean;
 }
 
+export interface AiHistoryQuery {
+  accountId?: string;
+  groupId?: string;
+  kind?: AiAnalysisJobKind;
+  status?: AiAnalysisJobStatus;
+  /** Case-insensitive substring match on question / summary prompt / content. */
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+
+interface AiHistoryBase {
+  id: string;
+  accountId: string;
+  groupId: string;
+  groupName: string | null;
+  fromDate: string;
+  toDate: string;
+  kind: AiAnalysisJobKind;
+  question: string | null;
+  summaryPrompt: string | null;
+  status: AiAnalysisJobStatus;
+  messageCount: number;
+  sampledMessageCount: number;
+  usedMessageCount: number;
+  truncated: boolean;
+  profileId: string | null;
+  model: string | null;
+  reasoningEffort: ReasoningEffort | null;
+  thinkingDurationMs: number | null;
+  errorCode: string | null;
+  error: string | null;
+  /** True when the job summarized an unread snapshot (unread_snapshot IS NOT NULL). */
+  isUnread: boolean;
+  /** True when the job was created by a daily schedule (schedule_run_id IS NOT NULL). */
+  isScheduled: boolean;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+}
+
+export interface AiHistoryItem extends AiHistoryBase {
+  hasReasoning: boolean;
+  /** Character length of reasoning_content (0 when absent). */
+  reasoningChars: number;
+  /** Leading plain-text excerpt of content (empty string when absent). */
+  contentPreview: string;
+}
+
+export interface AiHistoryListResponse {
+  items: AiHistoryItem[];
+  total: number;
+}
+
+export interface AiHistoryDetailResponse extends AiHistoryBase {
+  reasoningContent: string | null;
+  params: LlmJobParams | null;
+  content: string | null;
+}
+
 export interface AiSummaryScheduleRunResponse {
   id: string;
   runDate: string;
@@ -139,6 +238,18 @@ export interface AiSummaryScheduleRunResponse {
 }
 
 const dayPattern: string = '^\\d{4}-\\d{2}-\\d{2}$';
+const reasoningEffortEnum: string[] = [...REASONING_EFFORTS];
+const reasoningWireModeEnum: string[] = [...REASONING_WIRE_MODES];
+const protocolEnum: string[] = [...LLM_PROTOCOLS];
+
+const llmJobParamsSchema: Record<string, unknown> = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    temperature: { type: 'number', minimum: 0, maximum: 2 },
+    maxTokens: { type: 'integer', minimum: 128, maximum: 384000 },
+  },
+};
 
 const aiConversationBodySchema: Record<string, unknown> = {
   type: 'object',
@@ -150,6 +261,47 @@ const aiConversationBodySchema: Record<string, unknown> = {
     from: { type: 'string', pattern: dayPattern },
     to: { type: 'string', pattern: dayPattern },
     question: { type: 'string', minLength: 1, maxLength: 2000 },
+    profileId: { type: 'string', minLength: 1, maxLength: 64 },
+    model: { type: 'string', minLength: 1, maxLength: 200 },
+    reasoningEffort: { type: 'string', enum: reasoningEffortEnum },
+    params: llmJobParamsSchema,
+  },
+};
+
+const aiSelectableModelSchema: Record<string, unknown> = {
+  type: 'object',
+  additionalProperties: false,
+  required: [
+    'profileId',
+    'profileName',
+    'provider',
+    'templateId',
+    'modelId',
+    'modelName',
+    'protocol',
+    'supportsReasoning',
+    'reasoningWireMode',
+    'reasoningEfforts',
+    'defaultReasoningEffort',
+    'supportsVision',
+    'contextWindow',
+    'isDefault',
+  ],
+  properties: {
+    profileId: { type: 'string' },
+    profileName: { type: 'string' },
+    provider: { type: 'string' },
+    templateId: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    modelId: { type: 'string' },
+    modelName: { type: 'string' },
+    protocol: { type: 'string', enum: protocolEnum },
+    supportsReasoning: { type: 'boolean' },
+    reasoningWireMode: { type: 'string', enum: reasoningWireModeEnum },
+    reasoningEfforts: { type: 'array', items: { type: 'string', enum: reasoningEffortEnum } },
+    defaultReasoningEffort: { anyOf: [{ type: 'string', enum: reasoningEffortEnum }, { type: 'null' }] },
+    supportsVision: { type: 'boolean' },
+    contextWindow: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+    isDefault: { type: 'boolean' },
   },
 };
 
@@ -162,6 +314,8 @@ const aiContextResponseSchema: Record<string, unknown> = {
     'baseUrl',
     'configured',
     'model',
+    'activeProfileId',
+    'availableModels',
     'groupName',
     'from',
     'to',
@@ -172,10 +326,12 @@ const aiContextResponseSchema: Record<string, unknown> = {
   ],
   properties: {
     enabled: { type: 'boolean' },
-    provider: { type: 'string', enum: ['openai', 'deepseek', 'volcengine', 'opencodego', 'custom'] },
+    provider: { type: 'string', minLength: 1, maxLength: 64 },
     baseUrl: { type: 'string' },
     configured: { type: 'boolean' },
     model: { type: 'string' },
+    activeProfileId: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    availableModels: { type: 'array', items: aiSelectableModelSchema },
     groupName: { type: 'string' },
     from: { type: 'string' },
     to: { type: 'string' },
@@ -200,7 +356,11 @@ export const aiAnalysisJobResponseSchema: Record<string, unknown> = {
     'totalChunks',
     'usedMessageCount',
     'truncated',
+    'profileId',
     'model',
+    'reasoningEffort',
+    'reasoningContent',
+    'params',
     'content',
     'errorCode',
     'error',
@@ -233,7 +393,11 @@ export const aiAnalysisJobResponseSchema: Record<string, unknown> = {
     totalChunks: { type: 'integer' },
     usedMessageCount: { type: 'integer' },
     truncated: { type: 'boolean' },
+    profileId: { anyOf: [{ type: 'string' }, { type: 'null' }] },
     model: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    reasoningEffort: { anyOf: [{ type: 'string', enum: reasoningEffortEnum }, { type: 'null' }] },
+    reasoningContent: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    params: { anyOf: [llmJobParamsSchema, { type: 'null' }] },
     content: { anyOf: [{ type: 'string' }, { type: 'null' }] },
     errorCode: { anyOf: [{ type: 'string' }, { type: 'null' }] },
     error: { anyOf: [{ type: 'string' }, { type: 'null' }] },
@@ -242,6 +406,9 @@ export const aiAnalysisJobResponseSchema: Record<string, unknown> = {
     promptProfileId: { anyOf: [{ type: 'string' }, { type: 'null' }] },
     promptProfileVersion: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'null' }] },
     promptProfileName: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    thinkingDurationMs: { anyOf: [{ type: 'integer', minimum: 0 }, { type: 'null' }] },
+    startedAt: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+    finishedAt: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
   },
 };
 
@@ -387,6 +554,142 @@ export const aiAnalysisJobContract = defineRouteContract({
     hide: true,
     params: aiJobIdParamsSchema,
     response: { 200: aiAnalysisJobResponseSchema, 404: apiErrorSchema },
+  },
+}) satisfies RouteContract;
+
+const aiHistoryBaseRequired: string[] = [
+  'id',
+  'accountId',
+  'groupId',
+  'groupName',
+  'fromDate',
+  'toDate',
+  'kind',
+  'question',
+  'summaryPrompt',
+  'status',
+  'messageCount',
+  'sampledMessageCount',
+  'usedMessageCount',
+  'truncated',
+  'profileId',
+  'model',
+  'reasoningEffort',
+  'thinkingDurationMs',
+  'errorCode',
+  'error',
+  'isUnread',
+  'isScheduled',
+  'createdAt',
+  'startedAt',
+  'finishedAt',
+];
+
+const nullableString: Record<string, unknown> = { anyOf: [{ type: 'string' }, { type: 'null' }] };
+const nullableInteger: Record<string, unknown> = { anyOf: [{ type: 'integer' }, { type: 'null' }] };
+
+const aiHistoryBaseProperties: Record<string, unknown> = {
+  id: { type: 'string' },
+  accountId: { type: 'string' },
+  groupId: { type: 'string' },
+  groupName: nullableString,
+  fromDate: { type: 'string' },
+  toDate: { type: 'string' },
+  kind: { type: 'string', enum: ['summary', 'ask'] },
+  question: nullableString,
+  summaryPrompt: nullableString,
+  status: { type: 'string', enum: ['queued', 'running', 'succeeded', 'failed'] },
+  messageCount: { type: 'integer' },
+  sampledMessageCount: { type: 'integer' },
+  usedMessageCount: { type: 'integer' },
+  truncated: { type: 'boolean' },
+  profileId: nullableString,
+  model: nullableString,
+  reasoningEffort: { anyOf: [{ type: 'string', enum: reasoningEffortEnum }, { type: 'null' }] },
+  thinkingDurationMs: { anyOf: [{ type: 'integer', minimum: 0 }, { type: 'null' }] },
+  errorCode: nullableString,
+  error: nullableString,
+  isUnread: { type: 'boolean' },
+  isScheduled: { type: 'boolean' },
+  createdAt: { type: 'integer' },
+  startedAt: nullableInteger,
+  finishedAt: nullableInteger,
+};
+
+export const aiHistoryItemSchema: Record<string, unknown> = {
+  type: 'object',
+  additionalProperties: false,
+  required: [...aiHistoryBaseRequired, 'hasReasoning', 'reasoningChars', 'contentPreview'],
+  properties: {
+    ...aiHistoryBaseProperties,
+    hasReasoning: { type: 'boolean' },
+    reasoningChars: { type: 'integer', minimum: 0 },
+    contentPreview: { type: 'string' },
+  },
+};
+
+export const aiHistoryDetailSchema: Record<string, unknown> = {
+  type: 'object',
+  additionalProperties: false,
+  required: [...aiHistoryBaseRequired, 'reasoningContent', 'params', 'content'],
+  properties: {
+    ...aiHistoryBaseProperties,
+    reasoningContent: nullableString,
+    params: { anyOf: [llmJobParamsSchema, { type: 'null' }] },
+    content: nullableString,
+  },
+};
+
+export const listAiHistoryContract = defineRouteContract({
+  method: 'GET',
+  path: '/api/ui/ai/history',
+  schema: {
+    hide: true,
+    querystring: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        accountId: { type: 'string', minLength: 1, maxLength: 512 },
+        groupId: { type: 'string', minLength: 1, maxLength: 512 },
+        kind: { type: 'string', enum: ['summary', 'ask'] },
+        status: { type: 'string', enum: ['queued', 'running', 'succeeded', 'failed'] },
+        q: { type: 'string', minLength: 1, maxLength: 200 },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+        offset: { type: 'integer', minimum: 0, maximum: 100000 },
+      },
+    },
+    response: {
+      200: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['items', 'total'],
+        properties: {
+          items: { type: 'array', items: aiHistoryItemSchema },
+          total: { type: 'integer', minimum: 0 },
+        },
+      },
+      400: apiErrorSchema,
+    },
+  },
+}) satisfies RouteContract;
+
+export const getAiHistoryContract = defineRouteContract({
+  method: 'GET',
+  path: '/api/ui/ai/history/:id',
+  schema: {
+    hide: true,
+    params: aiJobIdParamsSchema,
+    response: { 200: aiHistoryDetailSchema, 404: apiErrorSchema },
+  },
+}) satisfies RouteContract;
+
+export const deleteAiHistoryContract = defineRouteContract({
+  method: 'DELETE',
+  path: '/api/ui/ai/history/:id',
+  schema: {
+    hide: true,
+    params: aiJobIdParamsSchema,
+    response: { 204: { type: 'null' }, 404: apiErrorSchema, 409: apiErrorSchema },
   },
 }) satisfies RouteContract;
 
@@ -617,6 +920,9 @@ export const aiContracts = [
   aiSummaryContract,
   aiAskContract,
   aiAnalysisJobContract,
+  listAiHistoryContract,
+  getAiHistoryContract,
+  deleteAiHistoryContract,
   createAiSummaryScheduleContract,
   listAiSummarySchedulesContract,
   updateAiSummaryScheduleContract,

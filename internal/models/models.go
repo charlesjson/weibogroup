@@ -152,7 +152,12 @@ type AIAnalysisJob struct {
 	TotalChunks           int     `gorm:"column:total_chunks"`
 	UsedMessageCount      int     `gorm:"column:used_message_count"`
 	Truncated             int     `gorm:"column:truncated"`
+	ProfileID             *string `gorm:"column:profile_id"`
 	Model                 *string `gorm:"column:model"`
+	ReasoningEffort       *string `gorm:"column:reasoning_effort"`
+	ReasoningContent      *string `gorm:"column:reasoning_content"`
+	ParamsJSON            []byte  `gorm:"column:params_json;type:jsonb"`
+	ThinkingDurationMS    *int64  `gorm:"column:thinking_duration_ms"`
 	Content               *string `gorm:"column:content"`
 	ErrorCode             *string `gorm:"column:error_code"`
 	Error                 *string `gorm:"column:error"`
