@@ -1326,6 +1326,7 @@ func (s *Server) getAdminWhitelistOverview(r *request) (any, error) {
 		Joins("JOIN push_targets AS t ON t.id = d.target_id").
 		Where("r.owner_user_id = ? AND r.platform = ? AND t.channel_config_id = ? AND t.chat_id = ?", r.owner, platform, channelID, chatID).
 		Distinct(`r.id, r.platform, r.name, r.keywords, r.match_type AS "matchType",
+			r.message_types AS "messageTypes",
 			r.source_accounts AS "sourceAccounts", r.source_groups AS "sourceGroups",
 			r.source_sender_uids AS "sourceSenderUids", r.source_sender_names AS "sourceSenderNames",
 			r.ingest_sources AS "ingestSources", r.enabled, r.created_at AS "createdAt", r.updated_at AS "updatedAt"`).

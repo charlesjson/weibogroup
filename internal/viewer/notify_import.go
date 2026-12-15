@@ -22,6 +22,7 @@ var allowedImportRuleFields = map[string]bool{
 	"name":              true,
 	"keywords":          true,
 	"matchType":         true,
+	"messageTypes":      true,
 	"sourceAccounts":    true,
 	"sourceGroups":      true,
 	"sourceSenderUids":  true,
@@ -85,8 +86,8 @@ func validateImportRuleRow(
 		message = "targetId 必须是正整数"
 	case tid <= 0 && chat == "":
 		message = "缺少 targetId 或 chatId"
-	case message == "" && len(splitNotifyList(draft["keywords"])) == 0:
-		message = "至少需要一个关键词"
+	case message == "" && len(splitNotifyList(draft["keywords"]))+len(splitNotifyList(draft["messageTypes"]))+len(splitNotifyList(draft["sourceSenderUids"]))+len(splitNotifyList(draft["sourceSenderNames"])) == 0:
+		message = "至少需要一个关键词、消息类型或发送者条件"
 	}
 	if message == "" {
 		var target importTargetRow
@@ -295,6 +296,7 @@ func importNotifyRulesBatch(ctx context.Context, tx *gorm.DB, owner string, resu
 			Name:              txt(draft["name"]),
 			Keywords:          string(jsonBytes(draft["keywords"])),
 			MatchType:         defaultText(draft["matchType"], "contains"),
+			MessageTypes:      string(jsonBytes(draft["messageTypes"])),
 			SourceAccounts:    string(jsonBytes(draft["sourceAccounts"])),
 			SourceGroups:      string(jsonBytes(draft["sourceGroups"])),
 			SourceSenderUIDs:  string(jsonBytes(draft["sourceSenderUids"])),
@@ -308,7 +310,7 @@ func importNotifyRulesBatch(ctx context.Context, tx *gorm.DB, owner string, resu
 	}
 	ruleCols := []string{
 		"owner_user_id", "platform", "created_by", "created_at", "updated_at",
-		"name", "keywords", "match_type", "source_accounts", "source_groups",
+		"name", "keywords", "match_type", "message_types", "source_accounts", "source_groups",
 		"source_sender_uids", "source_sender_names", "ingest_sources", "enabled",
 	}
 	if err := tx.WithContext(ctx).Select(ruleCols).CreateInBatches(&rules, 500).Error; err != nil {

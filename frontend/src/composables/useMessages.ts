@@ -13,7 +13,6 @@ import { requestHistoryPage } from '../api/jobs';
 import {
   buildSearchParams,
   defaultSearchFilters,
-  isRelevanceSearch,
 } from './useSearch';
 import type {
   HistoryJobUpdateEvent,
@@ -267,8 +266,8 @@ export function useMessages(): MessagesComposable {
         searchNextCursor.value = data.nextCursor;
         hasMoreSearchResults.value = Boolean(data.nextCursor);
         searchMetadata.value = data.search;
-        const relevance = isRelevanceSearch(resolvedOpts);
-        setMessages(data.messages, 'replace', relevance);
+        // Preserve backend order verbatim for both newest-first and relevance searches.
+        setMessages(data.messages, 'replace', true);
         return;
       }
       activeSearchQuery.value = '';
@@ -316,34 +315,7 @@ export function useMessages(): MessagesComposable {
     loadingOlder.value = true;
     try {
       if (activeSearchQuery.value) {
-        // Relevance-ranked searches paginate downward via loadMoreSearch, not upward.
-        if (isRelevanceSearch(activeSearchOptions.value)) {
-          return { snapshot: null };
-        }
-        if (!searchNextCursor.value) {
-          hasMoreHistory.value = false;
-          hasMoreSearchResults.value = false;
-          return { snapshot: null };
-        }
-        const params = buildSearchParams({
-          accountId,
-          groupId,
-          query: activeSearchQuery.value,
-          limit: PAGE_SIZE,
-          filters: activeSearchOptions.value,
-          preview: false,
-          cursor: searchNextCursor.value,
-        });
-        const data: MessagePage<Message> = await listMessages(params, { signal: searchController.signal });
-        if (gen !== generation) return { snapshot: null };
-        searchNextCursor.value = data.nextCursor;
-        hasMoreSearchResults.value = Boolean(data.nextCursor);
-        if (data.search) searchMetadata.value = data.search;
-        if (data.messages.length) {
-          setMessages(data.messages, 'merge');
-          return { snapshot: null };
-        }
-        hasMoreHistory.value = false;
+        // All search modes display best/newest at the top and paginate downward via loadMoreSearch.
         return { snapshot: null };
       }
 
@@ -417,7 +389,7 @@ export function useMessages(): MessagesComposable {
       hasMoreSearchResults.value = Boolean(data.nextCursor);
       if (data.search) searchMetadata.value = data.search;
       if (data.messages.length) {
-        setMessages(data.messages, 'merge', isRelevanceSearch(activeSearchOptions.value));
+        setMessages(data.messages, 'merge', true);
       } else {
         hasMoreSearchResults.value = false;
       }

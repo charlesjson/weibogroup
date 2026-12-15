@@ -332,12 +332,16 @@ async function copyText(text: string, key: string): Promise<void> {
         </div>
         <div v-for="rule in overview.rules" :key="rule.id" class="rule-detail-card">
           <div>
-            <strong>#{{ rule.id }} {{ rule.name || rule.keywords.join('、') }}</strong>
+            <strong>#{{ rule.id }} {{ rule.name || rule.keywords.join('、') || (rule.messageTypes ?? []).map(labels.messageType).join('、') }}</strong>
             {{ rule.enabled ? '✅' : '🔇' }}
           </div>
           <div>
-            {{ $t('admin.ui.telegram.phase1.ruleKeywordsLabel') }}{{ rule.keywords.join('、') }} ·
+            {{ $t('admin.ui.telegram.phase1.ruleKeywordsLabel') }}{{ rule.keywords.join('、') || '—' }} ·
             {{ labels.matchType(rule.matchType) }}
+          </div>
+          <div v-if="rule.messageTypes?.length">
+            {{ $t('admin.ui.telegram.phase1.ruleMessageTypesLabel')
+            }}{{ rule.messageTypes.map(labels.messageType).join('、') }}
           </div>
           <div>
             {{ $t('admin.ui.telegram.phase1.ruleSourcesLabel')

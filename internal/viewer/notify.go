@@ -392,6 +392,37 @@ func splitNotifyList(v any) []string {
 
 var ingestSources = map[string]bool{"realtime": true, "latest-poll": true, "startup": true, "catchup": true, "backfill": true, "manual-history": true, "viewer-sync": true, "viewer-older": true}
 
+var monitorMessageTypes = map[string]bool{
+	"red_envelope": true,
+	"image":        true,
+	"video":        true,
+	"file":         true,
+	"audio":        true,
+	"link":         true,
+	"weibo_status": true,
+	"emoticon":     true,
+	"text":         true,
+	"system":       true,
+	"recall":       true,
+}
+
+func normalizeMonitorMessageTypes(v any) ([]string, string) {
+	items := splitNotifyList(v)
+	out := make([]string, 0, len(items))
+	seen := make(map[string]bool, len(items))
+	for _, raw := range items {
+		t := strings.ToLower(jsvalue.Trim(raw))
+		if !monitorMessageTypes[t] {
+			return nil, "不支持的消息类型：" + raw
+		}
+		if !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	return out, ""
+}
+
 func normalizeRule(raw object, patch bool) (object, string) {
 	out := object{}
 	for k, v := range raw {
@@ -405,13 +436,21 @@ func normalizeRule(raw object, patch bool) (object, string) {
 			out[key] = splitNotifyList(raw[key])
 		}
 	}
-	match := "contains"
 	message := ""
+	if _, exists := raw["messageTypes"]; !patch || exists {
+		types, typeErr := normalizeMonitorMessageTypes(raw["messageTypes"])
+		if typeErr != "" {
+			message = typeErr
+		} else {
+			out["messageTypes"] = types
+		}
+	}
+	match := "contains"
 	if value, exists := raw["matchType"]; exists && value != nil && value != "" {
 		text, ok := value.(string)
 		if ok && (text == "contains" || text == "exact" || text == "regex") {
 			match = text
-		} else {
+		} else if message == "" {
 			message = "matchType 只能是 contains / exact / regex"
 		}
 	} else if patch {
@@ -428,8 +467,8 @@ func normalizeRule(raw object, patch bool) (object, string) {
 			}
 		}
 	}
-	if message == "" && !patch && len(splitNotifyList(out["keywords"]))+len(splitNotifyList(out["sourceSenderUids"]))+len(splitNotifyList(out["sourceSenderNames"])) == 0 {
-		message = "关键词与发送者过滤不能同时为空"
+	if message == "" && !patch && len(splitNotifyList(out["keywords"]))+len(splitNotifyList(out["messageTypes"]))+len(splitNotifyList(out["sourceSenderUids"]))+len(splitNotifyList(out["sourceSenderNames"])) == 0 {
+		message = "关键词、消息类型与发送者过滤不能同时为空"
 	}
 	if _, exists := raw["ingestSources"]; !patch || exists {
 		sources := []string{"realtime", "latest-poll"}
@@ -585,6 +624,7 @@ func (s *Server) notifyRules(r *request) (any, error) {
 				"name":              rule.Name,
 				"keywords":          parseJSONOrFallback(rule.Keywords, []any{}),
 				"matchType":         rule.MatchType,
+				"messageTypes":      parseJSONOrFallback(rule.MessageTypes, []any{}),
 				"sourceAccounts":    parseJSONOrFallback(rule.SourceAccounts, []any{}),
 				"sourceGroups":      parseJSONOrFallback(rule.SourceGroups, []any{}),
 				"sourceSenderUids":  parseJSONOrFallback(rule.SourceSenderUIDs, []any{}),
@@ -689,17 +729,18 @@ func writeNotifyRule(ctx context.Context, tx *gorm.DB, owner string, id int, dra
 	if patch {
 		var current models.MonitorRule
 		err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("platform, match_type, keywords, source_sender_uids, source_sender_names").
+			Select("platform, match_type, keywords, message_types, source_sender_uids, source_sender_names").
 			Where("id = ? AND owner_user_id = ?", id, owner).
 			Take(&current).Error
 		if err != nil {
 			return 0, err
 		}
 		platform = current.Platform
-		if draft["keywords"] != nil || draft["sourceSenderUids"] != nil || draft["sourceSenderNames"] != nil {
+		if draft["keywords"] != nil || draft["messageTypes"] != nil || draft["sourceSenderUids"] != nil || draft["sourceSenderNames"] != nil {
 			n := 0
 			storedCols := map[string]string{
 				"keywords":          current.Keywords,
+				"messageTypes":      current.MessageTypes,
 				"sourceSenderUids":  current.SourceSenderUIDs,
 				"sourceSenderNames": current.SourceSenderNames,
 			}
@@ -715,7 +756,7 @@ func writeNotifyRule(ctx context.Context, tx *gorm.DB, owner string, id int, dra
 				n += len(splitNotifyList(v))
 			}
 			if n == 0 {
-				return 0, notifyValidationError{message: "关键词与发送者过滤不能同时为空"}
+				return 0, notifyValidationError{message: "关键词、消息类型与发送者过滤不能同时为空"}
 			}
 		}
 		isAPIOrigin := len(origin) == 1 && origin[0] == "api"
@@ -836,6 +877,7 @@ func writeNotifyRule(ctx context.Context, tx *gorm.DB, owner string, id int, dra
 		applyStr("name", "name", &rule.Name, false)
 		applyStr("keywords", "keywords", &rule.Keywords, true)
 		applyStr("matchType", "match_type", &rule.MatchType, false)
+		applyStr("messageTypes", "message_types", &rule.MessageTypes, true)
 		applyStr("sourceAccounts", "source_accounts", &rule.SourceAccounts, true)
 		applyStr("sourceGroups", "source_groups", &rule.SourceGroups, true)
 		applyStr("sourceSenderUids", "source_sender_uids", &rule.SourceSenderUIDs, true)
@@ -857,6 +899,7 @@ func writeNotifyRule(ctx context.Context, tx *gorm.DB, owner string, id int, dra
 			{"name", "name", false},
 			{"keywords", "keywords", true},
 			{"matchType", "match_type", false},
+			{"messageTypes", "message_types", true},
 			{"sourceAccounts", "source_accounts", true},
 			{"sourceGroups", "source_groups", true},
 			{"sourceSenderUids", "source_sender_uids", true},

@@ -13,6 +13,7 @@ export type {
   ImportPreviewRow,
   IngestSource,
   LogRow,
+  MonitorMessageType,
   OverviewTotals,
   PermissionLevel,
   Platform,
@@ -170,6 +171,7 @@ export function renderTemplatePreview(
   template: string,
   sample?: {
     keywords?: string;
+    messageType?: string;
     sender?: string;
     group?: string;
     time?: string;
@@ -179,13 +181,17 @@ export function renderTemplatePreview(
   const source = template.trim() || defaultTemplate();
   const values: Record<string, string> = {
     keywords: sample?.keywords || '故障, 超时',
+    messageType: sample?.messageType || '红包',
     sender: sample?.sender || '张三',
     group: sample?.group || '产品群',
     time: sample?.time || '2026-12-06 14:30:00',
     content: sample?.content || '核心接口出现超时，请值班同学尽快排查处理。',
   };
-  const substituted = source.replace(/\{\{\s*(keywords|sender|group|time|content)\s*\}\}/g, (_m, key: string) => {
-    return values[key] ?? '';
-  });
+  const substituted = source.replace(
+    /\{\{\s*(keywords|messageType|sender|group|time|content)\s*\}\}/g,
+    (_m, key: string) => {
+      return values[key] ?? '';
+    },
+  );
   return substituted.replace(/<\/?(b|i|u|s|code|pre|strong|em)>/gi, '');
 }

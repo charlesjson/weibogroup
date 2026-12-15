@@ -40,7 +40,7 @@ func project(row object, keys string) object {
 	return out
 }
 func monitorRule(row object) object {
-	return project(row, "id platform name keywords matchType sourceAccounts sourceGroups sourceSenderUids sourceSenderNames ingestSources enabled destinations createdAt updatedAt hitCount")
+	return project(row, "id platform name keywords matchType messageTypes sourceAccounts sourceGroups sourceSenderUids sourceSenderNames ingestSources enabled destinations createdAt updatedAt hitCount")
 }
 func monitorPage(r *request, key string, rows []object) object {
 	limit, offset := r.num("limit", 20), r.num("offset", 0)
@@ -107,8 +107,8 @@ func monitorValidate(draft, current object) error {
 		merged[k] = v
 	}
 	keywords := splitNotifyList(merged["keywords"])
-	if len(keywords)+len(splitNotifyList(merged["sourceSenderUids"]))+len(splitNotifyList(merged["sourceSenderNames"])) == 0 {
-		return apiError{400, "INVALID_MONITOR_RULE", "关键词与发送者过滤不能同时为空"}
+	if len(keywords)+len(splitNotifyList(merged["messageTypes"]))+len(splitNotifyList(merged["sourceSenderUids"]))+len(splitNotifyList(merged["sourceSenderNames"])) == 0 {
+		return apiError{400, "INVALID_MONITOR_RULE", "关键词、消息类型与发送者过滤不能同时为空"}
 	}
 	if merged["matchType"] == "regex" {
 		for _, keyword := range keywords {

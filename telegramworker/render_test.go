@@ -249,6 +249,46 @@ func TestBuildProxyTransportHTTPSAndSOCKS5H(t *testing.T) {
 	}
 }
 
+func TestRenderAlertMessageTypesAndRedEnvelope(t *testing.T) {
+	// Empty-content red envelope alert in zh-CN and en-US
+	raw := `{"accountId":"acc1","groupId":"grp2","messageId":"msg9","ruleId":7,"routeSource":"message_type","matchedKeywords":[],"messageTypes":["red_envelope"],"senderName":"Alice","groupName":"VIP群","messageTime":1700000000,"content":""}`
+
+	zh, err := renderAlert(raw, "", "zh-CN", time.UTC)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(zh, "🔔 <b>#红包</b>") || !strings.Contains(zh, "[红包]") {
+		t.Fatalf("expected red envelope header and fallback content in zh-CN, got:\n%s", zh)
+	}
+
+	en, err := renderAlert(raw, "", "en-US", time.UTC)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(en, "🔔 <b>#Red Envelope</b>") || !strings.Contains(en, "[Red Envelope]") {
+		t.Fatalf("expected red envelope header and fallback content in en-US, got:\n%s", en)
+	}
+
+	// Custom template using {{messageType}} with non-empty content
+	rawWithText := `{"matchedKeywords":[],"messageTypes":["red_envelope"],"senderName":"Bob","groupName":"G1","messageTime":1700000000,"content":"恭喜发财"}`
+	custom, err := renderAlert(rawWithText, "[{{messageType}}] {{sender}}: {{content}}", "zh-CN", time.UTC)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if custom != "[红包] Bob: 恭喜发财" {
+		t.Fatalf("unexpected custom template output: %q", custom)
+	}
+
+	// Discord alert rendering
+	dc, err := renderDiscordAlert(raw, "", "zh-CN", time.UTC)
+	if err != nil {
+		t.Fatalf("unexpected discord render error: %v", err)
+	}
+	if !strings.Contains(dc, "🔔 #红包") || !strings.Contains(dc, "[红包]") {
+		t.Fatalf("expected red envelope discord alert, got:\n%s", dc)
+	}
+}
+
 func assertBalancedSimpleHTML(t *testing.T, s string) {
 	t.Helper()
 	var stack []string

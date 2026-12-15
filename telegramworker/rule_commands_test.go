@@ -125,10 +125,10 @@ func TestPendingEditStateAndTTL(t *testing.T) {
 }
 
 func sampleRuleSQLRow(id, destID, destCount, enabled, destEnabled int, mode, keywordsJSON string) ([]string, [][]driver.Value) {
-	return []string{"id", "dest_id", "dest_count", "enabled", "dest_enabled", "name", "match_type", "template", "keywords", "source_accounts", "source_groups", "source_sender_uids", "source_sender_names"},
+	return []string{"id", "dest_id", "dest_count", "enabled", "dest_enabled", "name", "match_type", "template", "keywords", "message_types", "source_accounts", "source_groups", "source_sender_uids", "source_sender_names"},
 		[][]driver.Value{{
 			int64(id), int64(destID), int64(destCount), int64(enabled), int64(destEnabled),
-			"TestRule", mode, "", []byte(keywordsJSON), []byte(`[]`), []byte(`[]`), []byte(`[]`), []byte(`[]`),
+			"TestRule", mode, "", []byte(keywordsJSON), []byte(`[]`), []byte(`[]`), []byte(`[]`), []byte(`[]`), []byte(`[]`),
 		}}
 }
 

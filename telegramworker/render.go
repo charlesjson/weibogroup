@@ -14,7 +14,7 @@ import (
 
 var htmlEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 var discordEscaper = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `_`, `\_`, "`", "\\`", `~`, `\~`, `|`, `\|`, `>`, `\>`)
-var placeholder = regexp.MustCompile(`\{\{\s*(keywords|sender|group|time|content)\s*\}\}`)
+var placeholder = regexp.MustCompile(`\{\{\s*(keywords|sender|group|time|content|messageType)\s*\}\}`)
 
 func isEnglishLocale(locale string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(locale)), "en")
@@ -72,14 +72,15 @@ func viewerMessageURL(base *url.URL, accountID, groupID, messageID string) strin
 }
 
 type alertMeta struct {
-	AccountID string
-	GroupID   string
-	MessageID string
-	RuleID    int
-	Keywords  string
-	Sender    string
-	Group     string
-	Content   string
+	AccountID    string
+	GroupID      string
+	MessageID    string
+	RuleID       int
+	Keywords     string
+	MessageTypes []string
+	Sender       string
+	Group        string
+	Content      string
 }
 
 type alertPayload struct {
@@ -87,7 +88,9 @@ type alertPayload struct {
 	GroupID         string   `json:"groupId"`
 	MessageID       string   `json:"messageId"`
 	RuleID          int      `json:"ruleId"`
+	RouteSource     string   `json:"routeSource"`
 	MatchedKeywords []string `json:"matchedKeywords"`
+	MessageTypes    []string `json:"messageTypes"`
 	SenderName      string   `json:"senderName"`
 	GroupName       string   `json:"groupName"`
 	Content         string   `json:"content"`
@@ -121,20 +124,67 @@ func formatMatchedKeywords(kws []string) string {
 	return b.String()
 }
 
+var messageTypeLabels = map[string][2]string{
+	"red_envelope": {"红包", "Red Envelope"},
+	"image":        {"图片", "Image"},
+	"video":        {"视频", "Video"},
+	"file":         {"文件", "File"},
+	"audio":        {"语音", "Audio"},
+	"link":         {"链接/卡片", "Link"},
+	"weibo_status": {"微博动态", "Weibo Post"},
+	"emoticon":     {"表情", "Sticker"},
+	"text":         {"文本", "Text"},
+	"system":       {"系统消息", "System"},
+	"recall":       {"撤回消息", "Recall"},
+}
+
+func messageTypeLabel(t, locale string) string {
+	pair, ok := messageTypeLabels[strings.ToLower(strings.TrimSpace(t))]
+	if !ok {
+		return t
+	}
+	if isEnglishLocale(locale) {
+		return pair[1]
+	}
+	return pair[0]
+}
+
+func formatMessageTypes(types []string, locale string, withHash bool) string {
+	if len(types) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, t := range types {
+		if i > 0 {
+			if withHash {
+				b.WriteByte(' ')
+			} else {
+				b.WriteString(", ")
+			}
+		}
+		if withHash {
+			b.WriteByte('#')
+		}
+		b.WriteString(messageTypeLabel(t, locale))
+	}
+	return b.String()
+}
+
 func parseAlertMeta(raw string) (alertMeta, error) {
 	p, err := decodeAlertPayload(raw)
 	if err != nil {
 		return alertMeta{}, err
 	}
 	return alertMeta{
-		AccountID: p.AccountID,
-		GroupID:   p.GroupID,
-		MessageID: p.MessageID,
-		RuleID:    p.RuleID,
-		Keywords:  formatMatchedKeywords(p.MatchedKeywords),
-		Sender:    p.SenderName,
-		Group:     p.GroupName,
-		Content:   p.Content,
+		AccountID:    p.AccountID,
+		GroupID:      p.GroupID,
+		MessageID:    p.MessageID,
+		RuleID:       p.RuleID,
+		Keywords:     formatMatchedKeywords(p.MatchedKeywords),
+		MessageTypes: p.MessageTypes,
+		Sender:       p.SenderName,
+		Group:        p.GroupName,
+		Content:      p.Content,
 	}, nil
 }
 
@@ -159,14 +209,15 @@ func parseAlertFields(raw, locale string, zone *time.Location) (meta alertMeta, 
 		group = unknown
 	}
 	meta = alertMeta{
-		AccountID: p.AccountID,
-		GroupID:   p.GroupID,
-		MessageID: p.MessageID,
-		RuleID:    p.RuleID,
-		Keywords:  formatMatchedKeywords(p.MatchedKeywords),
-		Sender:    p.SenderName,
-		Group:     p.GroupName,
-		Content:   p.Content,
+		AccountID:    p.AccountID,
+		GroupID:      p.GroupID,
+		MessageID:    p.MessageID,
+		RuleID:       p.RuleID,
+		Keywords:     formatMatchedKeywords(p.MatchedKeywords),
+		MessageTypes: p.MessageTypes,
+		Sender:       p.SenderName,
+		Group:        p.GroupName,
+		Content:      p.Content,
 	}
 	return meta, sender, group, time.Unix(ts, 0).In(zone).Format("2006-01-02 15:04:05"), nil
 }
@@ -183,17 +234,41 @@ func alertLabels(locale string) (senderLabel, groupLabel, timeLabel string) {
 	return "发送者：", "群组：", "时间："
 }
 
-func renderAlertTemplate(tmpl string, meta alertMeta, sender, group, when, headerKeywords string, maxContent int, escaper *strings.Replacer) string {
+func renderAlertTemplate(tmpl string, meta alertMeta, sender, group, when, headerKeywords, messageTypeText, contentText string, maxContent int, escaper *strings.Replacer) string {
 	fields := map[string]string{
-		"sender":   escaper.Replace(sender),
-		"group":    escaper.Replace(group),
-		"keywords": escaper.Replace(headerKeywords),
-		"content":  escaper.Replace(truncate(meta.Content, maxContent)),
-		"time":     when,
+		"sender":      escaper.Replace(sender),
+		"group":       escaper.Replace(group),
+		"keywords":    escaper.Replace(headerKeywords),
+		"messageType": escaper.Replace(messageTypeText),
+		"content":     escaper.Replace(truncate(contentText, maxContent)),
+		"time":        when,
 	}
 	return placeholder.ReplaceAllStringFunc(tmpl, func(s string) string {
 		return fields[strings.TrimSpace(s[2:len(s)-2])]
 	})
+}
+
+func resolveAlertDisplayFields(meta alertMeta, template, locale string, discord bool) (trimmed, headerKeywords, messageTypeText, contentText string) {
+	trimmed = strings.TrimSpace(template)
+	messageTypeText = formatMessageTypes(meta.MessageTypes, locale, false)
+	headerKeywords = meta.Keywords
+	if trimmed == "" && headerKeywords == "" {
+		if len(meta.MessageTypes) > 0 {
+			headerKeywords = formatMessageTypes(meta.MessageTypes, locale, true)
+		} else if discord {
+			headerKeywords = "发送者匹配"
+			if isEnglishLocale(locale) {
+				headerKeywords = "sender match"
+			}
+		} else {
+			headerKeywords = localizeText(locale, "telegram.alert.senderMatch")
+		}
+	}
+	contentText = meta.Content
+	if strings.TrimSpace(contentText) == "" && messageTypeText != "" {
+		contentText = "[" + messageTypeText + "]"
+	}
+	return trimmed, headerKeywords, messageTypeText, contentText
 }
 
 func renderAlertWithLink(raw, template, locale string, zone *time.Location, base *url.URL) (string, alertMeta, error) {
@@ -202,15 +277,11 @@ func renderAlertWithLink(raw, template, locale string, zone *time.Location, base
 		return "", alertMeta{}, err
 	}
 	senderLabel, groupLabel, timeLabel := alertLabels(locale)
-	trimmed := strings.TrimSpace(template)
-	headerKeywords := meta.Keywords
-	if trimmed == "" && headerKeywords == "" {
-		headerKeywords = localizeText(locale, "telegram.alert.senderMatch")
-	}
+	trimmed, headerKeywords, messageTypeText, contentText := resolveAlertDisplayFields(meta, template, locale, false)
 	if trimmed == "" {
 		trimmed = "🔔 <b>{{keywords}}</b>\n\n<b>" + senderLabel + "</b>{{sender}}\n<b>" + groupLabel + "</b>{{group}}\n<b>" + timeLabel + "</b>{{time}}\n\n{{content}}"
 	}
-	rendered := renderAlertTemplate(trimmed, meta, sender, group, when, headerKeywords, 900, htmlEscaper)
+	rendered := renderAlertTemplate(trimmed, meta, sender, group, when, headerKeywords, messageTypeText, contentText, 900, htmlEscaper)
 	if link := viewerMessageURL(base, meta.AccountID, meta.GroupID, meta.MessageID); link != "" {
 		label := htmlEscaper.Replace(localizeText(locale, "telegram.alert.viewMessage"))
 		rendered += fmt.Sprintf("\n\n<a href=\"%s\">%s</a>", html.EscapeString(link), label)
@@ -224,16 +295,9 @@ func renderDiscordAlert(raw, template, locale string, zone *time.Location) (stri
 		return "", err
 	}
 	senderLabel, groupLabel, timeLabel := alertLabels(locale)
-	trimmed := strings.TrimSpace(template)
-	headerKeywords := meta.Keywords
+	trimmed, headerKeywords, messageTypeText, contentText := resolveAlertDisplayFields(meta, template, locale, true)
 	if trimmed == "" {
-		if headerKeywords == "" {
-			headerKeywords = "发送者匹配"
-			if isEnglishLocale(locale) {
-				headerKeywords = "sender match"
-			}
-		}
 		trimmed = "🔔 {{keywords}}\n\n" + senderLabel + "{{sender}}\n" + groupLabel + "{{group}}\n" + timeLabel + "{{time}}\n\n{{content}}"
 	}
-	return truncate(renderAlertTemplate(trimmed, meta, sender, group, when, headerKeywords, 1200, discordEscaper), 2000), nil
+	return truncate(renderAlertTemplate(trimmed, meta, sender, group, when, headerKeywords, messageTypeText, contentText, 1200, discordEscaper), 2000), nil
 }

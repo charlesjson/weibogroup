@@ -1,9 +1,17 @@
 <script setup lang="ts">
-import { computed, inject, ref, watch } from 'vue';
+import { computed, inject, nextTick, ref, watch } from 'vue';
 import { useI18n, type Composer } from 'vue-i18n';
 import ModalDialog from '../ModalDialog.vue';
+import MsgTypeSuggestPopover from '../../components/MsgTypeSuggestPopover.vue';
 import * as notifyApi from '../../api/notify';
 import { localizedError } from '../../utils/api';
+import {
+  detectMsgTypeToken,
+  filterMsgTypeOptions,
+  removeMsgTypeToken,
+  type MsgTypeOption,
+  type MsgTypeToken,
+} from '../../utils/search-syntax';
 import { groupDirectoryKey } from '../../composables/group-directory';
 import type { Account, Group } from '../../types';
 import {
@@ -11,6 +19,7 @@ import {
   renderTemplatePreview,
   splitMultiValue,
   type IngestSource,
+  type MonitorMessageType,
   type Platform,
   type RuleMatchType,
   type RuleRow,
@@ -60,12 +69,27 @@ const HISTORY_INGEST_OPTIONS: Array<{ value: IngestSource; labelKey: string }> =
   { value: 'viewer-older', labelKey: 'admin.ui.telegram.phase1.ingestViewerOlder' },
 ];
 
-const TEMPLATE_VARIABLES = ['{{keywords}}', '{{sender}}', '{{group}}', '{{time}}', '{{content}}'] as const;
+const TEMPLATE_VARIABLES = ['{{keywords}}', '{{messageType}}', '{{sender}}', '{{group}}', '{{time}}', '{{content}}'] as const;
+
+const MESSAGE_TYPE_OPTIONS: ReadonlyArray<{ value: MonitorMessageType; labelKey: string }> = [
+  { value: 'red_envelope', labelKey: 'admin.ui.telegram.phase1.messageTypes.red_envelope' },
+  { value: 'image', labelKey: 'admin.ui.telegram.phase1.messageTypes.image' },
+  { value: 'video', labelKey: 'admin.ui.telegram.phase1.messageTypes.video' },
+  { value: 'file', labelKey: 'admin.ui.telegram.phase1.messageTypes.file' },
+  { value: 'audio', labelKey: 'admin.ui.telegram.phase1.messageTypes.audio' },
+  { value: 'link', labelKey: 'admin.ui.telegram.phase1.messageTypes.link' },
+  { value: 'weibo_status', labelKey: 'admin.ui.telegram.phase1.messageTypes.weibo_status' },
+  { value: 'emoticon', labelKey: 'admin.ui.telegram.phase1.messageTypes.emoticon' },
+  { value: 'text', labelKey: 'admin.ui.telegram.phase1.messageTypes.text' },
+  { value: 'system', labelKey: 'admin.ui.telegram.phase1.messageTypes.system' },
+  { value: 'recall', labelKey: 'admin.ui.telegram.phase1.messageTypes.recall' },
+];
 
 const ruleTargetIds = ref<number[]>([]);
 const ruleName = ref<string>('');
 const ruleKeywords = ref<string>('');
 const ruleMatchType = ref<RuleMatchType>('contains');
+const selectedMessageTypes = ref<MonitorMessageType[]>([]);
 const selectedAccounts = ref<string[]>([]);
 const selectedGroups = ref<string[]>([]);
 const ruleSenderUids = ref<string>('');
@@ -82,6 +106,102 @@ const loadingGroups = ref<boolean>(false);
 
 const submitting = ref<boolean>(false);
 const modalError = ref<string>('');
+const keywordsInputRef = ref<HTMLTextAreaElement | null>(null);
+const keywordsFocused = ref<boolean>(false);
+const keywordsCaretPos = ref<number>(0);
+const syntaxActiveIndex = ref<number>(0);
+const syntaxDismissed = ref<boolean>(false);
+const appliedMsgTypeNotice = ref<string>('');
+
+const activeKeywordMsgTypeToken = computed<MsgTypeToken | null>(() =>
+  keywordsFocused.value ? detectMsgTypeToken(ruleKeywords.value, keywordsCaretPos.value) : null,
+);
+
+const keywordMsgTypeSuggestions = computed<MsgTypeOption[]>(() => {
+  const token = activeKeywordMsgTypeToken.value;
+  if (!token) return [];
+  return filterMsgTypeOptions(token.fragment, (opt) => t(opt.labelKey));
+});
+
+const showKeywordMsgTypePopover = computed<boolean>(
+  () => Boolean(activeKeywordMsgTypeToken.value && !syntaxDismissed.value),
+);
+
+watch(
+  () => activeKeywordMsgTypeToken.value?.fragment ?? null,
+  () => {
+    syntaxDismissed.value = false;
+    syntaxActiveIndex.value = 0;
+  },
+);
+
+watch(keywordMsgTypeSuggestions, (list) => {
+  if (syntaxActiveIndex.value >= list.length) {
+    syntaxActiveIndex.value = list.length ? 0 : -1;
+  }
+});
+
+function syncKeywordsCaret(): void {
+  keywordsCaretPos.value = keywordsInputRef.value?.selectionStart ?? ruleKeywords.value.length;
+}
+
+function onKeywordsInput(): void {
+  syncKeywordsCaret();
+  syntaxDismissed.value = false;
+  appliedMsgTypeNotice.value = '';
+}
+
+function onKeywordsFocus(): void {
+  keywordsFocused.value = true;
+  syncKeywordsCaret();
+}
+
+function onKeywordsBlur(): void {
+  keywordsFocused.value = false;
+}
+
+function selectKeywordMsgType(opt: MsgTypeOption): void {
+  const token =
+    activeKeywordMsgTypeToken.value ?? detectMsgTypeToken(ruleKeywords.value, keywordsCaretPos.value);
+  if (!token) return;
+  if (!selectedMessageTypes.value.includes(opt.value)) {
+    selectedMessageTypes.value = [...selectedMessageTypes.value, opt.value];
+  }
+  const { nextText, nextCaret } = removeMsgTypeToken(ruleKeywords.value, token);
+  ruleKeywords.value = nextText;
+  keywordsCaretPos.value = nextCaret;
+  syntaxDismissed.value = true;
+  appliedMsgTypeNotice.value = t('admin.ui.telegram.phase1.msgTypeAppliedHint', {
+    type: t(opt.labelKey),
+  });
+  void nextTick(() => {
+    keywordsInputRef.value?.focus();
+    keywordsInputRef.value?.setSelectionRange(nextCaret, nextCaret);
+  });
+}
+
+function onKeywordsKeydown(event: KeyboardEvent): void {
+  if (event.isComposing || event.keyCode === 229 || !showKeywordMsgTypePopover.value) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    syntaxDismissed.value = true;
+    return;
+  }
+  const list = keywordMsgTypeSuggestions.value;
+  if (!list.length) return;
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    syntaxActiveIndex.value = (syntaxActiveIndex.value + 1) % list.length;
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    syntaxActiveIndex.value = (syntaxActiveIndex.value - 1 + list.length) % list.length;
+  } else if (event.key === 'Enter' || event.key === 'Tab') {
+    event.preventDefault();
+    const chosen = list[Math.max(0, syntaxActiveIndex.value)] ?? list[0];
+    if (chosen) selectKeywordMsgType(chosen);
+  }
+}
 
 const isEdit = computed<boolean>(() => props.editingRule !== null);
 
@@ -118,7 +238,11 @@ const senderUidList = computed<string[]>(() => splitMultiValue(ruleSenderUids.va
 const senderNameList = computed<string[]>(() => splitMultiValue(ruleSenderNames.value));
 
 const ruleHasCondition = computed<boolean>(
-  () => keywordList.value.length > 0 || senderUidList.value.length > 0 || senderNameList.value.length > 0,
+  () =>
+    keywordList.value.length > 0 ||
+    selectedMessageTypes.value.length > 0 ||
+    senderUidList.value.length > 0 ||
+    senderNameList.value.length > 0,
 );
 const ruleHasDestinations = computed<boolean>(() => ruleTargetIds.value.length > 0);
 
@@ -136,10 +260,18 @@ const regexValidationError = computed<string>(() => {
 
 const templatePreviewByTargetId = computed<Record<number, string>>(() => {
   const sampleKeywords = keywordList.value.join('、') || undefined;
+  const sampleTypes = selectedMessageTypes.value.length
+    ? selectedMessageTypes.value
+        .map((mt) => t(`admin.ui.telegram.phase1.messageTypes.${mt}`))
+        .join('、')
+    : undefined;
   const previews: Record<number, string> = {};
   for (const target of selectedRuleTargets.value) {
     const template = ruleDestinationSettings.value[target.id]?.template ?? '';
-    previews[target.id] = renderTemplatePreview(template, { keywords: sampleKeywords });
+    previews[target.id] = renderTemplatePreview(template, {
+      keywords: sampleKeywords,
+      messageType: sampleTypes,
+    });
   }
   return previews;
 });
@@ -248,6 +380,8 @@ async function ensureAllAccountGroups(): Promise<void> {
 
 function populateForm(rule: RuleRow | null): void {
   modalError.value = '';
+  appliedMsgTypeNotice.value = '';
+  syntaxDismissed.value = false;
   accountSearch.value = '';
   customAccountInput.value = '';
   groupSearch.value = '';
@@ -257,6 +391,7 @@ function populateForm(rule: RuleRow | null): void {
     ruleName.value = '';
     ruleKeywords.value = '';
     ruleMatchType.value = 'contains';
+    selectedMessageTypes.value = [];
     selectedAccounts.value = [];
     selectedGroups.value = [];
     ruleSenderUids.value = '';
@@ -276,6 +411,7 @@ function populateForm(rule: RuleRow | null): void {
   ruleName.value = rule.name;
   ruleKeywords.value = rule.keywords.join('\n');
   ruleMatchType.value = (rule.matchType as RuleMatchType) || 'contains';
+  selectedMessageTypes.value = [...((rule.messageTypes ?? []) as MonitorMessageType[])];
   ruleDestinationSettings.value = Object.fromEntries(
     rule.destinations.map((destination) => [
       destination.targetId,
@@ -390,6 +526,7 @@ async function handleSubmit(): Promise<void> {
     name: ruleName.value.trim(),
     keywords: keywordList.value,
     matchType: ruleMatchType.value,
+    messageTypes: selectedMessageTypes.value,
     sourceAccounts: selectedAccounts.value,
     sourceGroups: selectedGroups.value,
     sourceSenderUids: senderUidList.value,
@@ -557,19 +694,51 @@ async function handleSubmit(): Promise<void> {
         </label>
       </div>
 
-      <label class="modal-field">
+      <div class="modal-field">
         <span class="modal-field-label">{{ $t('admin.ui.keywordSearchLabel') }}</span>
-        <textarea
-          v-model="ruleKeywords"
-          class="tg-input wide"
-          rows="3"
-          :placeholder="$t('admin.ui.telegram.phase1.keywordsPlaceholder')"
-        ></textarea>
-      </label>
+        <div class="syntax-input-wrap">
+          <textarea
+            ref="keywordsInputRef"
+            v-model="ruleKeywords"
+            class="tg-input wide"
+            rows="3"
+            :placeholder="$t('admin.ui.telegram.phase1.keywordsPlaceholder')"
+            @input="onKeywordsInput"
+            @focus="onKeywordsFocus"
+            @blur="onKeywordsBlur"
+            @click="syncKeywordsCaret"
+            @keyup="syncKeywordsCaret"
+            @keydown="onKeywordsKeydown"
+          ></textarea>
+          <MsgTypeSuggestPopover
+            v-if="showKeywordMsgTypePopover"
+            :options="keywordMsgTypeSuggestions"
+            :active-index="syntaxActiveIndex"
+            :hint="$t('admin.ui.telegram.phase1.msgTypeSyntaxHint')"
+            @hover="syntaxActiveIndex = $event"
+            @select="selectKeywordMsgType"
+          />
+        </div>
+        <small v-if="appliedMsgTypeNotice" class="modal-field-hint applied-msgtype-hint">
+          {{ appliedMsgTypeNotice }}
+        </small>
+      </div>
       <small v-if="!ruleHasCondition" class="source-error">{{
         $t('admin.ui.telegram.phase1.ruleConditionRequired')
       }}</small>
       <small v-if="regexValidationError" class="source-error">{{ regexValidationError }}</small>
+
+      <fieldset class="source-picker">
+        <legend>{{ $t('admin.ui.telegram.phase1.messageTypesTitle') }}</legend>
+        <div class="ingest-group-options">
+          <label v-for="option in MESSAGE_TYPE_OPTIONS" :key="option.value" class="checkbox">
+            <input v-model="selectedMessageTypes" type="checkbox" :value="option.value" />
+            <span>{{ $t(option.labelKey) }}</span>
+            <code class="msgtype-code-tag">{{ option.value }}</code>
+          </label>
+        </div>
+        <small class="muted">{{ $t('admin.ui.telegram.phase1.messageTypesHint') }}</small>
+      </fieldset>
 
       <fieldset class="source-picker ingest-picker">
         <legend>{{ $t('admin.ui.telegram.phase1.ingestSourcesTitle') }}</legend>

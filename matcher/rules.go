@@ -23,10 +23,10 @@ func trim(s string) string {
 func lower(s string) string { return cases.Lower(language.Und).String(s) }
 
 type rule struct {
-	ID                                                                                         int
-	MatchType                                                                                  string
-	Keywords, SourceAccounts, SourceGroups, SourceSenderUids, SourceSenderNames, IngestSources []string
-	lowerKeywords, lowerSenderNames                                                            []string
+	ID                                                                                                       int
+	MatchType                                                                                                string
+	Keywords, MessageTypes, SourceAccounts, SourceGroups, SourceSenderUids, SourceSenderNames, IngestSources []string
+	lowerKeywords, lowerMessageTypes, lowerSenderNames                                                       []string
 }
 
 func lowerSlice(values []string) []string {
@@ -46,6 +46,7 @@ func (r *rule) prepare() {
 	} else {
 		r.lowerKeywords = nil
 	}
+	r.lowerMessageTypes = lowerSlice(r.MessageTypes)
 	r.lowerSenderNames = lowerSlice(r.SourceSenderNames)
 }
 
@@ -56,14 +57,149 @@ type event struct {
 type payload struct {
 	Content, SenderUID, SenderName, GroupName string
 	MessageTime                               *int64
+	MessageTypes                              []string
 }
 
-func parsePayload(raw string) payload {
+var redEnvelopeObjectTypes = map[string]bool{
+	"redpacket":    true,
+	"red_packet":   true,
+	"red_envelope": true,
+	"hongbao":      true,
+}
+
+func asRawStr(v any) string {
+	switch x := v.(type) {
+	case string:
+		return trim(x)
+	case json.Number:
+		return x.String()
+	}
+	return ""
+}
+
+func linkedObjects(raw map[string]any) []map[string]any {
+	if raw == nil {
+		return nil
+	}
+	list, ok := raw["url_objects"].([]any)
+	if !ok || len(list) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, entry := range list {
+		if m, ok := entry.(map[string]any); ok && len(m) > 0 {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func hasRedEnvelopePayload(raw map[string]any) bool {
+	if raw == nil {
+		return false
+	}
+	for _, k := range []string{"red_envelope", "redpacket", "red_packet"} {
+		if _, ok := raw[k].(map[string]any); ok {
+			return true
+		}
+	}
+	if objType := lower(asRawStr(raw["object_type"])); redEnvelopeObjectTypes[objType] {
+		return true
+	}
+	for _, item := range linkedObjects(raw) {
+		cur := item
+		for depth := 0; depth <= 3 && cur != nil; depth++ {
+			if objType := lower(asRawStr(cur["object_type"])); redEnvelopeObjectTypes[objType] {
+				return true
+			}
+			cur, _ = cur["object"].(map[string]any)
+		}
+	}
+	return false
+}
+
+func hasLinkedSharePayload(raw map[string]any) bool {
+	return len(linkedObjects(raw)) > 0 && !hasRedEnvelopePayload(raw)
+}
+
+func classifyMessageTypes(
+	mediaType, messageType, subType *int,
+	isSystem, isRecalled int,
+	messageKind string,
+	rawJSON []byte,
+	hasAudioAsset bool,
+) []string {
+	var raw map[string]any
+	if len(rawJSON) > 0 {
+		dec := json.NewDecoder(strings.NewReader(string(rawJSON)))
+		dec.UseNumber()
+		_ = dec.Decode(&raw)
+	}
+	types := make([]string, 0, 4)
+	seen := make(map[string]struct{}, 4)
+	add := func(t string) {
+		if _, ok := seen[t]; !ok {
+			seen[t] = struct{}{}
+			types = append(types, t)
+		}
+	}
+	if mediaType != nil {
+		switch *mediaType {
+		case 1:
+			add("image")
+		case 4:
+			add("audio")
+		case 5:
+			add("file")
+		case 9, 15:
+			add("emoticon")
+		case 10:
+			add("video")
+		case 11:
+			add("link")
+		case 13:
+			if hasLinkedSharePayload(raw) {
+				add("link")
+			} else {
+				add("red_envelope")
+			}
+		case 14:
+			add("weibo_status")
+		}
+	}
+	if hasRedEnvelopePayload(raw) {
+		add("red_envelope")
+	}
+	if hasAudioAsset || (raw != nil && (raw["audio_url"] != nil || raw["voice_url"] != nil)) {
+		add("audio")
+	}
+	if isSystem == 1 || messageKind == "system_notice" {
+		add("system")
+	}
+	if (messageType != nil && *messageType == 344) || isRecalled == 1 || (subType != nil && *subType == 101 && messageType != nil && *messageType == 344) {
+		add("recall")
+	}
+	if len(types) == 0 && (mediaType == nil || *mediaType == 0) {
+		add("text")
+	}
+	return types
+}
+
+func hasNonTextMessageType(types []string) bool {
+	for _, t := range types {
+		if t != "text" {
+			return true
+		}
+	}
+	return false
+}
+
+func parsePayloadOK(raw string) (payload, bool) {
 	var fields map[string]any
 	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.UseNumber()
 	if !json.Valid([]byte(raw)) || dec.Decode(&fields) != nil {
-		return payload{}
+		return payload{}, false
 	}
 	asString := func(k string) string { v, _ := fields[k].(string); return v }
 	p := payload{Content: trim(asString("content")), SenderUID: asString("senderUid"), SenderName: asString("senderName"), GroupName: asString("groupName")}
@@ -75,6 +211,11 @@ func parsePayload(raw string) payload {
 			p.MessageTime = &i
 		}
 	}
+	return p, true
+}
+
+func parsePayload(raw string) payload {
+	p, _ := parsePayloadOK(raw)
 	return p
 }
 
@@ -148,10 +289,18 @@ func allowsSource(sources []string, source string) bool {
 	return true
 }
 
-// nil means no match. An empty slice is a successful sender-only match.
+// nil means no match. An empty slice is a successful sender-only or message-type-only match.
 func (r rule) match(e event, p payload, regex *regexEngine) []string {
-	if !allowsSource(r.IngestSources, e.Source) || len(r.SourceAccounts) > 0 && !slices.Contains(r.SourceAccounts, e.Account) || len(r.SourceGroups) > 0 && !slices.Contains(r.SourceGroups, e.Group) {
+	kws, _, ok := r.matchWithTypes(e, p, regex)
+	if !ok {
 		return nil
+	}
+	return kws
+}
+
+func (r rule) matchWithTypes(e event, p payload, regex *regexEngine) ([]string, []string, bool) {
+	if !allowsSource(r.IngestSources, e.Source) || len(r.SourceAccounts) > 0 && !slices.Contains(r.SourceAccounts, e.Account) || len(r.SourceGroups) > 0 && !slices.Contains(r.SourceGroups, e.Group) {
+		return nil, nil, false
 	}
 	bySender := len(r.SourceSenderUids)+len(r.SourceSenderNames) > 0
 	if bySender {
@@ -166,7 +315,23 @@ func (r rule) match(e event, p payload, regex *regexEngine) []string {
 			}
 		}
 		if !found {
-			return nil
+			return nil, nil, false
+		}
+	}
+	byType := len(r.MessageTypes) > 0
+	var matchedTypes []string
+	if byType {
+		wantTypes := r.lowerMessageTypes
+		if len(wantTypes) != len(r.MessageTypes) {
+			wantTypes = lowerSlice(r.MessageTypes)
+		}
+		for _, t := range wantTypes {
+			if slices.Contains(p.MessageTypes, t) {
+				matchedTypes = append(matchedTypes, t)
+			}
+		}
+		if len(matchedTypes) == 0 {
+			return nil, nil, false
 		}
 	}
 	matched := []string{}
@@ -196,10 +361,10 @@ func (r rule) match(e event, p payload, regex *regexEngine) []string {
 			matched = append(matched, k)
 		}
 	}
-	if len(matched) == 0 && !(bySender && len(r.Keywords) == 0) {
-		return nil
+	if len(matched) == 0 && !((bySender || byType) && len(r.Keywords) == 0) {
+		return nil, nil, false
 	}
-	return matched
+	return matched, matchedTypes, true
 }
 
 func utf16Length(s string) int {

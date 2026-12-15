@@ -59,3 +59,100 @@ func TestDecodeRuleListsAndEmptyStrategy(t *testing.T) {
 		t.Fatalf("whitespace strategy failed: %v %v", p, err)
 	}
 }
+
+func TestClassifyMessageTypes(t *testing.T) {
+	intPtr := func(v int) *int { return &v }
+
+	// Genuine red envelope: media_type=13 without url_objects.
+	if got := classifyMessageTypes(intPtr(13), nil, nil, 0, 0, "text", nil, false); !slices.Equal(got, []string{"red_envelope"}) {
+		t.Fatalf("expected red_envelope, got %v", got)
+	}
+	// Red envelope embedded inside url_objects.
+	reRaw := []byte(`{"url_objects":[{"object_type":"red_envelope"}]}`)
+	if got := classifyMessageTypes(intPtr(13), nil, nil, 0, 0, "text", reRaw, false); !slices.Equal(got, []string{"red_envelope"}) {
+		t.Fatalf("expected red_envelope from url_objects, got %v", got)
+	}
+	// Linked share card: media_type=13 with non-red-envelope url_objects must classify as link, NOT red_envelope.
+	cardRaw := []byte(`{"url_objects":[{"url_ori":"http://t.cn/AX","info":{"url_long":"https://weibo.com/1/2"}}]}`)
+	if got := classifyMessageTypes(intPtr(13), nil, nil, 0, 0, "text", cardRaw, false); !slices.Equal(got, []string{"link"}) {
+		t.Fatalf("expected link for linked share card, got %v", got)
+	}
+	// Other media types + system + recall + audio asset + plain text.
+	cases := []struct {
+		name  string
+		mt    *int
+		type_ *int
+		sys   int
+		rec   int
+		kind  string
+		audio bool
+		want  []string
+	}{
+		{"image", intPtr(1), nil, 0, 0, "text", false, []string{"image"}},
+		{"audio", intPtr(4), nil, 0, 0, "text", false, []string{"audio"}},
+		{"audio asset", intPtr(0), nil, 0, 0, "text", true, []string{"audio"}},
+		{"file", intPtr(5), nil, 0, 0, "text", false, []string{"file"}},
+		{"emoticon 9", intPtr(9), nil, 0, 0, "text", false, []string{"emoticon"}},
+		{"emoticon 15", intPtr(15), nil, 0, 0, "text", false, []string{"emoticon"}},
+		{"video", intPtr(10), nil, 0, 0, "text", false, []string{"video"}},
+		{"link", intPtr(11), nil, 0, 0, "text", false, []string{"link"}},
+		{"weibo_status", intPtr(14), nil, 0, 0, "text", false, []string{"weibo_status"}},
+		{"system", nil, nil, 1, 0, "system_notice", false, []string{"system"}},
+		{"recall", nil, intPtr(344), 0, 1, "text", false, []string{"recall"}},
+		{"text", intPtr(0), nil, 0, 0, "text", false, []string{"text"}},
+	}
+	for _, tc := range cases {
+		got := classifyMessageTypes(tc.mt, tc.type_, nil, tc.sys, tc.rec, tc.kind, nil, tc.audio)
+		if !slices.Equal(got, tc.want) {
+			t.Fatalf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestMatchWithMessageTypes(t *testing.T) {
+	engine := newRegexEngine()
+	defer engine.close()
+	e := event{Account: "acc1", Group: "grp1", Source: "realtime"}
+
+	// Message-type-only rule with empty content (e.g. red envelope without text).
+	r := rule{MessageTypes: []string{"red_envelope"}, IngestSources: []string{"realtime"}}
+	r.prepare()
+	p := payload{Content: "", SenderUID: "100", MessageTypes: []string{"red_envelope"}}
+	kws, types, ok := r.matchWithTypes(e, p, engine)
+	if !ok || len(kws) != 0 || !slices.Equal(types, []string{"red_envelope"}) {
+		t.Fatalf("expected red_envelope match, got ok=%v kws=%v types=%v", ok, kws, types)
+	}
+
+	// Non-matching message type must fail.
+	p.MessageTypes = []string{"image"}
+	if _, _, ok := r.matchWithTypes(e, p, engine); ok {
+		t.Fatal("expected image not to match red_envelope rule")
+	}
+
+	// Combined message type + keyword requires both.
+	r.Keywords = []string{"恭喜发财"}
+	r.MatchType = "contains"
+	r.prepare()
+	p.MessageTypes = []string{"red_envelope"}
+	p.Content = "普通文本"
+	if _, _, ok := r.matchWithTypes(e, p, engine); ok {
+		t.Fatal("expected combined rule to require keyword match too")
+	}
+	p.Content = "恭喜发财，大吉大利"
+	kws, types, ok = r.matchWithTypes(e, p, engine)
+	if !ok || !slices.Equal(kws, []string{"恭喜发财"}) || !slices.Equal(types, []string{"red_envelope"}) {
+		t.Fatalf("expected combined match, got ok=%v kws=%v types=%v", ok, kws, types)
+	}
+
+	// Combined message type + sender requires both.
+	r.Keywords = nil
+	r.SourceSenderUids = []string{"100"}
+	r.prepare()
+	if _, types, ok := r.matchWithTypes(e, p, engine); !ok || !slices.Equal(types, []string{"red_envelope"}) {
+		t.Fatalf("expected message type + sender match, got ok=%v types=%v", ok, types)
+	}
+	p.SenderUID = "200"
+	if _, _, ok := r.matchWithTypes(e, p, engine); ok {
+		t.Fatal("expected wrong sender to fail message type + sender rule")
+	}
+}

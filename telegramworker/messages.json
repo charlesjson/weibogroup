@@ -195,6 +195,10 @@
     "关键词：{value}",
     "Keywords: {value}"
   ],
+  "command.rule.types": [
+    "消息类型：{value}",
+    "Message types: {value}"
+  ],
   "command.rule.match": [
     "匹配：{value}",
     "Match: {value}"
@@ -351,6 +355,10 @@
     "关键词",
     "keywords"
   ],
+  "command.field.types": [
+    "消息类型",
+    "message types"
+  ],
   "command.field.matchType": [
     "匹配方式",
     "match type"
@@ -402,6 +410,10 @@
   "command.setRule.invalidMatchType": [
     "⚠️ matchtype 只能是 contains / exact / regex",
     "⚠️ matchtype must be contains, exact, or regex."
+  ],
+  "command.setRule.invalidMessageType": [
+    "⚠️ 不支持的消息类型「{type}」，可选：红包 / 图片 / 视频 / 文件 / 语音 / 链接 / 微博动态 / 表情 / 文本 / 系统消息 / 撤回消息",
+    "⚠️ Unsupported message type \"{type}\". Allowed: red_envelope, image, video, file, audio, link, weibo_status, emoticon, text, system, recall."
   ],
   "command.setRule.regexTooLong": [
     "⚠️ 正则规则不能超过 {max} 个字符",

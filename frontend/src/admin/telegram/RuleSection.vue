@@ -1,10 +1,19 @@
 <script setup lang="ts">
-import { computed, inject, onUnmounted, ref } from 'vue';
+import { computed, inject, nextTick, onUnmounted, ref, watch } from 'vue';
 import { useI18n, type Composer } from 'vue-i18n';
 import ModalDialog from '../ModalDialog.vue';
+import MsgTypeSuggestPopover from '../../components/MsgTypeSuggestPopover.vue';
 import * as notifyApi from '../../api/notify';
 import { localizedError } from '../../utils/api';
 import { formatNumber, formatTime } from '../../utils/format';
+import {
+  applyMsgTypeCompletion,
+  detectMsgTypeToken,
+  extractMsgTypeQueryFilters,
+  filterMsgTypeOptions,
+  type MsgTypeOption,
+  type MsgTypeToken,
+} from '../../utils/search-syntax';
 import { groupDirectoryKey } from '../../composables/group-directory';
 import type { RuleHitRow, RuleRow } from './model';
 import { createNotificationLabels, useNotifyCopy } from './labels';
@@ -34,6 +43,107 @@ const groupDirectory = inject(groupDirectoryKey, null);
 
 const searchQuery = ref<string>('');
 const statusFilter = ref<'all' | 'enabled' | 'disabled'>('all');
+const searchInputRef = ref<HTMLInputElement | null>(null);
+const searchInputFocused = ref<boolean>(false);
+const searchCaretPos = ref<number>(0);
+const syntaxActiveIndex = ref<number>(0);
+const syntaxDismissed = ref<boolean>(false);
+
+const activeMsgTypeToken = computed<MsgTypeToken | null>(() =>
+  searchInputFocused.value ? detectMsgTypeToken(searchQuery.value, searchCaretPos.value) : null,
+);
+
+const msgTypeSuggestions = computed<MsgTypeOption[]>(() => {
+  const token = activeMsgTypeToken.value;
+  if (!token) return [];
+  return filterMsgTypeOptions(token.fragment, (opt) => t(opt.labelKey));
+});
+
+const showMsgTypePopover = computed<boolean>(
+  () => Boolean(activeMsgTypeToken.value && !syntaxDismissed.value),
+);
+
+watch(
+  () => activeMsgTypeToken.value?.fragment ?? null,
+  () => {
+    syntaxDismissed.value = false;
+    syntaxActiveIndex.value = 0;
+  },
+);
+
+watch(msgTypeSuggestions, (list) => {
+  if (syntaxActiveIndex.value >= list.length) {
+    syntaxActiveIndex.value = list.length ? 0 : -1;
+  }
+});
+
+function syncSearchCaret(): void {
+  searchCaretPos.value = searchInputRef.value?.selectionStart ?? searchQuery.value.length;
+}
+
+function onSearchInput(): void {
+  syncSearchCaret();
+  syntaxDismissed.value = false;
+}
+
+function onSearchFocus(): void {
+  searchInputFocused.value = true;
+  syncSearchCaret();
+}
+
+function onSearchBlur(): void {
+  searchInputFocused.value = false;
+}
+
+function selectMsgTypeSuggestion(opt: MsgTypeOption): void {
+  const token = activeMsgTypeToken.value ?? detectMsgTypeToken(searchQuery.value, searchCaretPos.value);
+  if (!token) return;
+  const { nextText, nextCaret } = applyMsgTypeCompletion(searchQuery.value, token, opt.value, true);
+  searchQuery.value = nextText;
+  searchCaretPos.value = nextCaret;
+  syntaxDismissed.value = true;
+  void nextTick(() => {
+    searchInputRef.value?.focus();
+    searchInputRef.value?.setSelectionRange(nextCaret, nextCaret);
+  });
+}
+
+function insertMsgTypeFilterStarter(): void {
+  const current = searchQuery.value;
+  const needsSpace = current.length > 0 && !/\s$/u.test(current);
+  const nextText = `${current}${needsSpace ? ' ' : ''}msgtype:`;
+  searchQuery.value = nextText;
+  searchCaretPos.value = nextText.length;
+  syntaxDismissed.value = false;
+  syntaxActiveIndex.value = 0;
+  void nextTick(() => {
+    searchInputFocused.value = true;
+    searchInputRef.value?.focus();
+    searchInputRef.value?.setSelectionRange(nextText.length, nextText.length);
+  });
+}
+
+function onSearchKeydown(event: KeyboardEvent): void {
+  if (event.isComposing || event.keyCode === 229 || !showMsgTypePopover.value) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    syntaxDismissed.value = true;
+    return;
+  }
+  const list = msgTypeSuggestions.value;
+  if (!list.length) return;
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    syntaxActiveIndex.value = (syntaxActiveIndex.value + 1) % list.length;
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    syntaxActiveIndex.value = (syntaxActiveIndex.value - 1 + list.length) % list.length;
+  } else if (event.key === 'Enter' || event.key === 'Tab') {
+    event.preventDefault();
+    const chosen = list[Math.max(0, syntaxActiveIndex.value)] ?? list[0];
+    if (chosen) selectMsgTypeSuggestion(chosen);
+  }
+}
 
 const hitsRule = ref<RuleRow | null>(null);
 const hitsOpen = ref<boolean>(false);
@@ -57,15 +167,37 @@ const groupNameMap = computed<Map<string, string>>(() => {
   return map;
 });
 
+function ruleDisplayTitle(rule: RuleRow): string {
+  if (rule.name) return rule.name;
+  if (rule.keywords.length) return rule.keywords.join('、');
+  if (rule.messageTypes?.length) return rule.messageTypes.map(labels.messageType).join('、');
+  if (rule.sourceSenderNames.length) return rule.sourceSenderNames.join('、');
+  if (rule.sourceSenderUids.length) return rule.sourceSenderUids.join('、');
+  return `#${rule.id}`;
+}
+
+function formatHitLabel(matchedKeyword: string): string {
+  if (matchedKeyword.startsWith('type:')) {
+    return labels.messageType(matchedKeyword.slice(5));
+  }
+  return matchedKeyword || '-';
+}
+
 const filteredRules = computed<RuleRow[]>(() => {
-  const q = searchQuery.value.trim().toLowerCase();
+  const { types: typeFilters, remainingText } = extractMsgTypeQueryFilters(searchQuery.value);
+  const q = remainingText.toLowerCase();
   return props.rules.filter((rule) => {
     if (statusFilter.value === 'enabled' && rule.enabled !== 1) return false;
     if (statusFilter.value === 'disabled' && rule.enabled === 1) return false;
+    if (typeFilters.length > 0) {
+      const ruleTypes = rule.messageTypes ?? [];
+      if (!typeFilters.every((mt) => ruleTypes.includes(mt))) return false;
+    }
     if (!q) return true;
     const hay = [
       rule.name,
       ...rule.keywords,
+      ...(rule.messageTypes ?? []).flatMap((mt) => [mt, labels.messageType(mt)]),
       ...rule.destinations.map((d) => `${d.targetChat} ${props.destinationLabel(d)}`),
       ...rule.sourceSenderNames,
       ...rule.sourceSenderUids,
@@ -171,13 +303,39 @@ onUnmounted(cancelHitsLoad);
     </header>
 
     <div class="filter-bar">
-      <input
-        v-model="searchQuery"
-        class="tg-input compact-input filter-search"
-        type="search"
-        autocomplete="off"
-        :placeholder="copy('ruleSearchPlaceholder')"
-      />
+      <div class="syntax-input-wrap filter-search">
+        <input
+          ref="searchInputRef"
+          v-model="searchQuery"
+          class="tg-input compact-input"
+          style="width: 100%"
+          type="search"
+          autocomplete="off"
+          :placeholder="copy('ruleSearchPlaceholder')"
+          @input="onSearchInput"
+          @focus="onSearchFocus"
+          @blur="onSearchBlur"
+          @click="syncSearchCaret"
+          @keyup="syncSearchCaret"
+          @keydown="onSearchKeydown"
+        />
+        <MsgTypeSuggestPopover
+          v-if="showMsgTypePopover"
+          :options="msgTypeSuggestions"
+          :active-index="syntaxActiveIndex"
+          :hint="copy('ruleSearchSyntaxHint')"
+          @hover="syntaxActiveIndex = $event"
+          @select="selectMsgTypeSuggestion"
+        />
+      </div>
+      <button
+        type="button"
+        class="tg-btn ghost compact-btn syntax-starter-btn"
+        :title="copy('ruleSearchSyntaxHint')"
+        @click="insertMsgTypeFilterStarter"
+      >
+        <code>{{ copy('ruleSearchMsgTypeBtn') }}</code>
+      </button>
       <select v-model="statusFilter" class="tg-input compact-input filter-status">
         <option value="all">{{ copy('ruleStatusAll') }}</option>
         <option value="enabled">{{ copy('ruleStatusEnabled') }}</option>
@@ -242,12 +400,12 @@ onUnmounted(cancelHitsLoad);
             :checked="selectedIdSet.has(rule.id)"
             @change="updateSelection(rule.id, ($event.target as HTMLInputElement).checked)"
           />
-          <span class="admin-sr-only">#{{ rule.id }} {{ rule.name || rule.keywords.join('、') }}</span>
+          <span class="admin-sr-only">#{{ rule.id }} {{ ruleDisplayTitle(rule) }}</span>
         </label>
         <div class="rule-main">
           <header class="rule-head">
             <div class="entity-identity">
-              <h3>{{ rule.name || rule.keywords.join('、') }}</h3>
+              <h3>{{ ruleDisplayTitle(rule) }}</h3>
               <p>
                 #{{ rule.id }} ·
                 {{ $t('admin.ui.telegram.phase1.destinationCount', { count: rule.destinations.length }) }}
@@ -266,6 +424,9 @@ onUnmounted(cancelHitsLoad);
             <span class="level-pill">{{ labels.matchType(rule.matchType) }}</span>
             <span v-for="keyword in rule.keywords" :key="keyword" class="data-chip keyword-chip">{{
               keyword
+            }}</span>
+            <span v-for="mt in rule.messageTypes ?? []" :key="`mt-${mt}`" class="data-chip keyword-chip">{{
+              labels.messageType(mt)
             }}</span>
             <span v-for="source in rule.ingestSources" :key="source" class="data-chip">{{
               labels.ingestSource(source)
@@ -288,7 +449,7 @@ onUnmounted(cancelHitsLoad);
             :aria-label="
               $t('admin.ui.telegram.phase1.entityActionAria', {
                 action: copy('ruleHitsBtn'),
-                name: rule.name || rule.keywords.join('、'),
+                name: ruleDisplayTitle(rule),
               })
             "
             @click="openHits(rule)"
@@ -301,7 +462,7 @@ onUnmounted(cancelHitsLoad);
             :aria-label="
               $t('admin.ui.telegram.phase1.entityActionAria', {
                 action: $t('admin.ui.telegram.phase1.edit'),
-                name: rule.name || rule.keywords.join('、'),
+                name: ruleDisplayTitle(rule),
               })
             "
             @click="emit('edit', rule)"
@@ -316,7 +477,7 @@ onUnmounted(cancelHitsLoad);
                 action: rule.enabled
                   ? $t('admin.ui.telegram.phase1.disable')
                   : $t('admin.ui.telegram.phase1.enable'),
-                name: rule.name || rule.keywords.join('、'),
+                name: ruleDisplayTitle(rule),
               })
             "
             @click="emit('toggle', rule)"
@@ -331,7 +492,7 @@ onUnmounted(cancelHitsLoad);
             :aria-label="
               $t('admin.ui.telegram.phase1.entityActionAria', {
                 action: $t('admin.ui.telegram.phase1.delete'),
-                name: rule.name || rule.keywords.join('、'),
+                name: ruleDisplayTitle(rule),
               })
             "
             @click="emit('delete', rule)"
@@ -347,7 +508,7 @@ onUnmounted(cancelHitsLoad);
       :open="hitsOpen"
       :title="
         hitsRule
-          ? `${copy('ruleHitsTitle')} · #${hitsRule.id} ${hitsRule.name || hitsRule.keywords.join('、')}`
+          ? `${copy('ruleHitsTitle')} · #${hitsRule.id} ${ruleDisplayTitle(hitsRule)}`
           : copy('ruleHitsTitle')
       "
       width="min(760px, 100%)"
@@ -359,7 +520,7 @@ onUnmounted(cancelHitsLoad);
       <div v-else class="hits-list">
         <article v-for="hit in hitsRows" :key="hit.id" class="hit-row">
           <div class="hit-row-head">
-            <span class="data-chip keyword-chip">{{ hit.matchedKeyword || '-' }}</span>
+            <span class="data-chip keyword-chip">{{ formatHitLabel(hit.matchedKeyword) }}</span>
             <strong>{{ hit.senderName || hit.senderUid || '-' }}</strong>
             <span v-if="hit.senderUid" class="mono-value muted">({{ hit.senderUid }})</span>
             <time class="hit-time">{{ formatTime(hit.messageTime || hit.createdAt) }}</time>

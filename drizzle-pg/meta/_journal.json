@@ -680,6 +680,13 @@
       "when": 1796650000000,
       "tag": "0096_llm_templates_models_reasoning",
       "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1796700000000,
+      "tag": "0097_monitor_rule_message_types",
+      "breakpoints": true
     }
   ]
 }

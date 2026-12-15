@@ -35,7 +35,7 @@ const statusMsg = ref<string>('');
 const editingId = ref<string>('');
 const formMatchType = ref<MessageFilterMatchType>('keyword');
 const formPattern = ref<string>('');
-const formSystemOnly = ref<boolean>(true);
+const formSystemOnly = ref<boolean>(false);
 const formNote = ref<string>('');
 
 interface PresetDefinition {
@@ -248,7 +248,7 @@ function resetForm(): void {
   editingId.value = '';
   formMatchType.value = 'keyword';
   formPattern.value = '';
-  formSystemOnly.value = true;
+  formSystemOnly.value = false;
   formNote.value = '';
 }
 
@@ -344,6 +344,27 @@ async function toggleRuleEnabled(rule: MessageFilterRule): Promise<void> {
   const nextRules = rules.value.map((r) => ({ ...r }));
   if (!(await saveRulesList(nextRules))) {
     rule.enabled = previous;
+  }
+}
+
+async function toggleRuleScope(rule: MessageFilterRule): Promise<void> {
+  if (saving.value) return;
+  const nextSystemOnly = !rule.systemOnly;
+  const candidateKey = normalizedPatternKey(rule.matchType, rule.pattern.trim(), nextSystemOnly);
+  const dup = rules.value.some(
+    (r) =>
+      r.id !== rule.id &&
+      normalizedPatternKey(r.matchType, r.pattern.trim(), r.systemOnly) === candidateKey,
+  );
+  if (dup) {
+    await showValidationPopup(t('admin.ui.messageFilters.errors.duplicateRule'));
+    return;
+  }
+  const previous = rule.systemOnly;
+  rule.systemOnly = nextSystemOnly;
+  const nextRules = rules.value.map((r) => ({ ...r }));
+  if (!(await saveRulesList(nextRules))) {
+    rule.systemOnly = previous;
   }
 }
 
@@ -491,6 +512,9 @@ onMounted(loader.run);
             <input v-model="formSystemOnly" type="checkbox" />
             <span>{{ $t('admin.ui.messageFilters.fieldSystemOnly') }}</span>
           </label>
+          <p v-if="formSystemOnly" class="scope-warning-hint">
+            {{ $t('admin.ui.messageFilters.systemOnlyWarningHint') }}
+          </p>
 
           <div class="form-actions">
             <button type="submit" class="admin-btn" :disabled="saving">
@@ -546,8 +570,23 @@ onMounted(loader.run);
                 </td>
                 <td class="nowrap">{{ matchTypeLabel(rule.matchType) }}</td>
                 <td class="pattern-cell"><code>{{ rule.pattern }}</code></td>
-                <td class="nowrap">
-                  {{ rule.systemOnly ? $t('admin.ui.messageFilters.scopeSystemOnly') : $t('admin.ui.messageFilters.scopeAll') }}
+                <td class="nowrap scope-cell">
+                  <button
+                    type="button"
+                    class="mini-btn"
+                    :disabled="saving"
+                    :title="$t('admin.ui.messageFilters.toggleScopeTooltip')"
+                    @click="toggleRuleScope(rule)"
+                  >
+                    {{ rule.systemOnly ? $t('admin.ui.messageFilters.scopeSystemOnly') : $t('admin.ui.messageFilters.scopeAll') }}
+                  </button>
+                  <span
+                    v-if="hideAllSystem && rule.systemOnly"
+                    class="scope-shadowed-badge"
+                    :title="$t('admin.ui.messageFilters.shadowedByHideAllTooltip')"
+                  >
+                    {{ $t('admin.ui.messageFilters.shadowedByHideAllBadge') }}
+                  </span>
                 </td>
                 <td class="note-cell">{{ rule.note || '—' }}</td>
                 <td class="actions-cell">
@@ -748,6 +787,25 @@ onMounted(loader.run);
 .mini-btn.danger {
   color: var(--color-danger);
   border-color: var(--color-danger);
+}
+.scope-warning-hint {
+  margin: 0;
+  grid-column: 1 / -1;
+  font-size: 12px;
+  color: var(--color-warn, #b45309);
+}
+.scope-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.scope-shadowed-badge {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  background: rgba(180, 83, 9, 0.12);
+  color: var(--color-warn, #b45309);
 }
 @media (max-width: 820px) {
   .rule-form {

@@ -543,6 +543,7 @@ export const notifyRule = {
   name: '故障告警',
   keywords: ['故障'],
   matchType: 'contains',
+  messageTypes: [],
   sourceAccounts: [],
   sourceGroups: [],
   sourceSenderUids: [],

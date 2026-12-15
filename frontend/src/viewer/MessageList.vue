@@ -13,6 +13,7 @@ const props = defineProps<{
   historyHint: string;
   loading?: boolean;
   browsingContext?: boolean;
+  searchActive?: boolean;
   relevanceSearch?: boolean;
   hasMoreSearch?: boolean;
   loadingMoreSearch?: boolean;
@@ -48,6 +49,7 @@ const { locale } = useI18n({ useScope: 'global' });
 const containerRef = ref<HTMLElement | null>(null);
 const showScrollToBottom = ref<boolean>(false);
 const showScrollToTop = ref<boolean>(false);
+const isSearchList = computed<boolean>(() => Boolean(props.searchActive || props.relevanceSearch));
 const specialFollowMenuOpen = ref<boolean>(false);
 const specialFollowList = computed<SpecialFollowUnreadMessage[]>(() => props.specialFollowUnread ?? []);
 const specialFollowTotal = computed<number>(() =>
@@ -103,7 +105,7 @@ function isNearBottom(): boolean {
 
 function maybeLoadNewer(el: HTMLElement): void {
   const tail: Message | undefined = props.messages.at(-1);
-  if (props.relevanceSearch) {
+  if (isSearchList.value) {
     if (!props.hasMoreSearch || props.loadingMoreSearch) return;
     if (el.scrollHeight - el.clientHeight - el.scrollTop > 160) return;
     const now: number = Date.now();
@@ -146,13 +148,13 @@ const rowItems = computed<RowMetadata[]>(() => {
   for (let i: number = 0; i < list.length; i++) {
     const msg: Message = list[i];
     const system: boolean = isSystemMessage(msg);
-    const dayKey: string = msg.messageTime ? localDayKey(msg.messageTime) : '';
+    const dayKey: string = !props.relevanceSearch && msg.messageTime ? localDayKey(msg.messageTime) : '';
     const dateDivider: string =
       dayKey && (i === 0 || dayKey !== prevDayKey) ? formatDay(msg.messageTime) : '';
     prevDayKey = dayKey;
 
     let grouped: boolean = false;
-    if (i > 0 && !selecting && !system && !msg.delivery && !msg.isRecalled) {
+    if (i > 0 && !isSearchList.value && !selecting && !system && !msg.delivery && !msg.isRecalled) {
       const prev: Message = list[i - 1];
       if (
         prev &&
@@ -222,13 +224,13 @@ watch(
 watch(
   [() => props.messages, () => props.browsingContext],
   ([messages, context], [previous, wasContext]) => {
-    // A context window can end many pages before the live tail; relevance
-    // search renders the best match at top and paginates downward.
-    wasNearBottom = !props.relevanceSearch && !context && !wasContext && isNearBottom();
+    // A context window can end many pages before the live tail; search results
+    // render the newest/best match at top and paginate downward.
+    wasNearBottom = !isSearchList.value && !context && !wasContext && isNearBottom();
     prependAnchor = undefined;
     const first: Message = previous[0];
     if (
-      !props.relevanceSearch &&
+      !isSearchList.value &&
       first &&
       messages.length > previous.length &&
       messages[0].messageId !== first.messageId
@@ -263,7 +265,7 @@ watch(
           flashHighlight(target, 3000);
         }
       });
-    } else if (props.relevanceSearch) {
+    } else if (isSearchList.value) {
       forceBottom = false;
       if (prevLen === 0 && newMsgs.length > 0) {
         el.scrollTop = 0;
@@ -489,7 +491,7 @@ defineExpose({ stickToBottom, revealUnread, focusMessageElement });
             @open-dm="onOpenDm"
           />
         </div>
-        <div v-if="relevanceSearch && messages.length > 0 && hasMoreSearch" class="search-load-more-row">
+        <div v-if="isSearchList && messages.length > 0 && hasMoreSearch" class="search-load-more-row">
           <button
             type="button"
             class="search-load-more-btn"

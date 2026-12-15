@@ -4,6 +4,18 @@ import type { AppLocale } from '../i18n';
 export type Platform = 'telegram' | 'discord';
 export type PermissionLevel = 'owner' | 'admin' | 'viewer';
 export type RuleMatchType = 'contains' | 'exact' | 'regex';
+export type MonitorMessageType =
+  | 'red_envelope'
+  | 'image'
+  | 'video'
+  | 'file'
+  | 'audio'
+  | 'link'
+  | 'weibo_status'
+  | 'emoticon'
+  | 'text'
+  | 'system'
+  | 'recall';
 export type ProxyType = '' | 'none' | 'http' | 'https' | 'socks5' | 'socks5h';
 export type PollerState = 'active' | 'degraded' | 'offline' | 'unknown' | 'disabled';
 export type IngestSource =
@@ -120,6 +132,7 @@ export interface RuleRow {
   name: string;
   keywords: string[];
   matchType: string;
+  messageTypes?: MonitorMessageType[];
   sourceAccounts: string[];
   sourceGroups: string[];
   sourceSenderUids: string[];
@@ -268,6 +281,7 @@ export interface RuleInput {
   name?: string;
   keywords?: string[];
   matchType?: RuleMatchType;
+  messageTypes?: MonitorMessageType[];
   sourceAccounts?: string[];
   sourceGroups?: string[];
   sourceSenderUids?: string[];
@@ -287,6 +301,7 @@ export interface RuleImportRow {
   name?: string;
   keywords?: string | string[];
   matchType?: RuleMatchType;
+  messageTypes?: string | string[];
   sourceAccounts?: string | string[];
   sourceGroups?: string | string[];
   sourceSenderUids?: string | string[];

@@ -131,8 +131,41 @@
   line-height: 1.45;
 }
 
-.tg-config .modal-field > .tg-input {
+.tg-config .modal-field > .tg-input,
+.tg-config .syntax-input-wrap > .tg-input {
   width: 100%;
+}
+
+.tg-config .syntax-input-wrap {
+  position: relative;
+  min-width: 0;
+}
+
+.tg-config .syntax-starter-btn {
+  flex: 0 0 auto;
+  align-self: stretch;
+}
+
+.tg-config .msgtype-code-tag {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--color-wash);
+  color: var(--color-muted);
+  font-family: var(--font-family-mono);
+  font-size: 10.5px;
+}
+
+.tg-config .applied-msgtype-hint {
+  color: var(--color-accent);
+  font-weight: 600;
+}
+
+.tg-config .import-msgtypes-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
 }
 
 .tg-config .top-filter {

@@ -130,7 +130,9 @@ const EXTRA_COPY = {
     noLogsForGrant: '暂无最近活动日志',
 
     // Rule modal & section
-    ruleSearchPlaceholder: '搜索规则名、关键词或目标会话…',
+    ruleSearchPlaceholder: '搜索规则名、关键词、目标会话或 msgtype:红包…',
+    ruleSearchMsgTypeBtn: 'msgtype:',
+    ruleSearchSyntaxHint: '输入 msgtype: 可筛选指定消息类型的规则',
     ruleStatusAll: '全部状态',
     ruleStatusEnabled: '仅已启用',
     ruleStatusDisabled: '仅已停用',
@@ -287,7 +289,9 @@ const EXTRA_COPY = {
     noPushesForGrant: 'No recent pushes',
     noLogsForGrant: 'No recent activity logs',
 
-    ruleSearchPlaceholder: 'Search rule name, keyword, or target chat…',
+    ruleSearchPlaceholder: 'Search rule name, keyword, target, or msgtype:red_envelope…',
+    ruleSearchMsgTypeBtn: 'msgtype:',
+    ruleSearchSyntaxHint: 'Type msgtype: to filter rules by message type',
     ruleStatusAll: 'All statuses',
     ruleStatusEnabled: 'Enabled only',
     ruleStatusDisabled: 'Disabled only',
@@ -421,6 +425,20 @@ const MATCH_TYPE_KEYS: Record<string, string> = {
   regex: 'admin.ui.telegram.phase1.matchRegex',
 };
 
+const MESSAGE_TYPE_KEYS: Record<string, string> = {
+  red_envelope: 'admin.ui.telegram.phase1.messageTypes.red_envelope',
+  image: 'admin.ui.telegram.phase1.messageTypes.image',
+  video: 'admin.ui.telegram.phase1.messageTypes.video',
+  file: 'admin.ui.telegram.phase1.messageTypes.file',
+  audio: 'admin.ui.telegram.phase1.messageTypes.audio',
+  link: 'admin.ui.telegram.phase1.messageTypes.link',
+  weibo_status: 'admin.ui.telegram.phase1.messageTypes.weibo_status',
+  emoticon: 'admin.ui.telegram.phase1.messageTypes.emoticon',
+  text: 'admin.ui.telegram.phase1.messageTypes.text',
+  system: 'admin.ui.telegram.phase1.messageTypes.system',
+  recall: 'admin.ui.telegram.phase1.messageTypes.recall',
+};
+
 const PLATFORM_KEYS: Record<string, string> = {
   telegram: 'admin.ui.telegram.phase1.platformTelegram',
   discord: 'admin.ui.telegram.phase1.platformDiscord',
@@ -477,6 +495,7 @@ interface NotificationLabels {
   entitySource: (value: string) => string;
   ingestSource: (value: string) => string;
   matchType: (value: string) => string;
+  messageType: (value: string) => string;
   platform: (value: string) => string;
   pollerState: (value: PollerState) => string;
   pushStatus: (value: string) => string;
@@ -510,6 +529,7 @@ export function createNotificationLabels(
     },
     ingestSource: (value: string): string => translatedLabel(t, value, INGEST_SOURCE_KEYS, value),
     matchType: (value: string): string => translatedLabel(t, value, MATCH_TYPE_KEYS, value),
+    messageType: (value: string): string => translatedLabel(t, value, MESSAGE_TYPE_KEYS, value),
     platform: (value: string): string => translatedLabel(t, value, PLATFORM_KEYS),
     pollerState: (value: PollerState): string => extra(POLLER_STATE_KEYS[value]),
     pushStatus: (value: string): string => translatedLabel(t, value, PUSH_STATUS_KEYS),

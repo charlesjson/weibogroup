@@ -98,10 +98,27 @@ func (w *worker) process(ctx context.Context, c claim, ruleCache map[string][]ru
 	return w.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Match ingestion's lock order (message before outbox) and revalidate
 		// deletion through the same transaction as the destination insert.
-		var visibility struct{ IsDeleted int }
-		if err := tx.Table("messages AS m").Select("m.is_deleted").
+		var msgMeta struct {
+			IsDeleted         int    `gorm:"column:is_deleted"`
+			RecallPlaceholder int    `gorm:"column:recall_placeholder"`
+			MediaType         *int   `gorm:"column:media_type"`
+			MessageType       *int   `gorm:"column:message_type"`
+			SubType           *int   `gorm:"column:sub_type"`
+			IsSystem          int    `gorm:"column:is_system"`
+			IsRecalled        int    `gorm:"column:is_recalled"`
+			MessageKind       string `gorm:"column:message_kind"`
+			RawJSON           []byte `gorm:"column:raw_json"`
+			HasAudioAsset     bool   `gorm:"column:has_audio_asset"`
+		}
+		audioAssetSub := tx.Session(&gorm.Session{NewDB: true}).
+			Model(&models.MessageAsset{}).
+			Select("1").
+			Where("message_assets.account_id = m.account_id AND message_assets.group_id = m.group_id AND message_assets.message_id = m.message_id").
+			Where("(message_assets.asset_type = 'audio' OR (message_assets.asset_type = 'fid' AND message_assets.title = '__weibo_audio__'))")
+		if err := tx.Table("messages AS m").
+			Select("m.is_deleted, m.recall_placeholder, m.media_type, m.message_type, m.sub_type, m.is_system, m.is_recalled, m.message_kind, m.raw_json, EXISTS(?) AS has_audio_asset", audioAssetSub).
 			Joins("JOIN alert_events a USING(account_id,group_id,message_id)").Where("a.id=?", c.ID).
-			Clauses(clause.Locking{Strength: "SHARE", Table: clause.Table{Name: "m"}}).Limit(1).Find(&visibility).Error; err != nil {
+			Clauses(clause.Locking{Strength: "SHARE", Table: clause.Table{Name: "m"}}).Limit(1).Find(&msgMeta).Error; err != nil {
 			return err
 		}
 		var row struct {
@@ -133,14 +150,24 @@ func (w *worker) process(ctx context.Context, c claim, ruleCache map[string][]ru
 		if row.OwnerUserID != nil {
 			e.Owner = *row.OwnerUserID
 		}
-		if visibility.IsDeleted != 0 {
+		if msgMeta.IsDeleted != 0 {
 			return tx.Model(&models.AlertEvent{}).Where("id=?", c.ID).
 				Updates(map[string]any{"status": "suppressed-deleted", "claimed_at": nil, "processed_at": models.NowEpochExpr()}).Error
 		}
-		p := parsePayload(row.PayloadJSON)
+		p, payloadOK := parsePayloadOK(row.PayloadJSON)
+		p.MessageTypes = classifyMessageTypes(
+			msgMeta.MediaType,
+			msgMeta.MessageType,
+			msgMeta.SubType,
+			msgMeta.IsSystem,
+			msgMeta.IsRecalled,
+			msgMeta.MessageKind,
+			msgMeta.RawJSON,
+			msgMeta.HasAudioAsset,
+		)
 		var reason string
 		switch {
-		case p.Content == "":
+		case !payloadOK || msgMeta.RecallPlaceholder != 0 || (p.Content == "" && !hasNonTextMessageType(p.MessageTypes)):
 			reason = "invalid alert payload"
 		case row.OwnerUserID == nil:
 			reason = "alert account owner is missing"
@@ -200,6 +227,7 @@ func loadRules(ctx context.Context, tx *gorm.DB, owner string) ([]rule, error) {
 		ID                int    `gorm:"column:id"`
 		MatchType         string `gorm:"column:match_type"`
 		Keywords          []byte `gorm:"column:keywords"`
+		MessageTypes      []byte `gorm:"column:message_types"`
 		SourceAccounts    []byte `gorm:"column:source_accounts"`
 		SourceGroups      []byte `gorm:"column:source_groups"`
 		SourceSenderUIDs  []byte `gorm:"column:source_sender_uids"`
@@ -207,7 +235,7 @@ func loadRules(ctx context.Context, tx *gorm.DB, owner string) ([]rule, error) {
 		IngestSources     []byte `gorm:"column:ingest_sources"`
 	}
 	if err := tx.WithContext(ctx).Model(&models.MonitorRule{}).
-		Select("id, match_type, keywords, source_accounts, source_groups, source_sender_uids, source_sender_names, ingest_sources").
+		Select("id, match_type, keywords, message_types, source_accounts, source_groups, source_sender_uids, source_sender_names, ingest_sources").
 		Where("enabled = 1 AND owner_user_id = ?", owner).
 		Order("created_at DESC, id DESC").
 		Scan(&rows).Error; err != nil {
@@ -216,8 +244,8 @@ func loadRules(ctx context.Context, tx *gorm.DB, owner string) ([]rule, error) {
 	rules := make([]rule, 0, len(rows))
 	for _, row := range rows {
 		r := rule{ID: row.ID, MatchType: row.MatchType}
-		fields := [6][]byte{row.Keywords, row.SourceAccounts, row.SourceGroups, row.SourceSenderUIDs, row.SourceSenderNames, row.IngestSources}
-		for i, target := range []*[]string{&r.Keywords, &r.SourceAccounts, &r.SourceGroups, &r.SourceSenderUids, &r.SourceSenderNames, &r.IngestSources} {
+		fields := [7][]byte{row.Keywords, row.MessageTypes, row.SourceAccounts, row.SourceGroups, row.SourceSenderUIDs, row.SourceSenderNames, row.IngestSources}
+		for i, target := range []*[]string{&r.Keywords, &r.MessageTypes, &r.SourceAccounts, &r.SourceGroups, &r.SourceSenderUids, &r.SourceSenderNames, &r.IngestSources} {
 			*target = decodeStringList(fields[i])
 		}
 		r.prepare()
@@ -243,13 +271,19 @@ func (w *worker) matchEvent(ctx context.Context, tx *gorm.DB, e event, p payload
 		}
 	}
 	for _, r := range rules {
-		keywords := r.match(e, p, w.regex)
-		if keywords == nil {
+		keywords, matchedTypes, matched := r.matchWithTypes(e, p, w.regex)
+		if !matched {
 			continue
 		}
 		hits := keywords
 		source := "keyword"
-		if len(hits) == 0 {
+		if len(hits) == 0 && len(matchedTypes) > 0 {
+			hits = make([]string, len(matchedTypes))
+			for i, t := range matchedTypes {
+				hits[i] = "type:" + t
+			}
+			source = "message_type"
+		} else if len(hits) == 0 {
 			hits = []string{""}
 			source = "sender"
 		}
@@ -305,7 +339,7 @@ func (w *worker) matchEvent(ctx context.Context, tx *gorm.DB, e event, p payload
 			stamp = *p.MessageTime
 		}
 		alert, err := json.Marshal(map[string]any{"accountId": e.Account, "groupId": e.Group, "messageId": e.Message, "ruleId": r.ID, "routeSource": source,
-			"matchedKeywords": keywords, "content": p.Content, "senderName": p.SenderName, "groupName": trim(group), "messageTime": stamp})
+			"matchedKeywords": keywords, "messageTypes": matchedTypes, "content": p.Content, "senderName": p.SenderName, "groupName": trim(group), "messageTime": stamp})
 		if err != nil {
 			return err
 		}

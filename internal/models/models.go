@@ -257,6 +257,7 @@ type MonitorRule struct {
 	Name              string `gorm:"column:name"`
 	Keywords          string `gorm:"column:keywords"`
 	MatchType         string `gorm:"column:match_type;default:contains"`
+	MessageTypes      string `gorm:"column:message_types;default:[]"`
 	SourceAccounts    string `gorm:"column:source_accounts;default:[]"`
 	SourceGroups      string `gorm:"column:source_groups;default:[]"`
 	SourceSenderUIDs  string `gorm:"column:source_sender_uids;default:[]"`

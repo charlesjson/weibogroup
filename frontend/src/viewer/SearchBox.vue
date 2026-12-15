@@ -1,6 +1,16 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import MsgTypeSuggestPopover from '../components/MsgTypeSuggestPopover.vue';
+import {
+  MSG_TYPE_CATALOG,
+  applyMsgTypeCompletion,
+  detectMsgTypeToken,
+  filterMsgTypeOptions,
+  isValidBackendMsgType,
+  type MsgTypeOption,
+  type MsgTypeToken,
+} from '../utils/search-syntax';
 import {
   buildEffectiveSearchQuery,
   clearRecentSearches,
@@ -67,9 +77,6 @@ watch(
 
 function updateFilters(patch: Partial<SearchFilterOptions>, triggerSearch = false): void {
   const next: SearchFilterOptions = { ...localFilters.value, ...patch };
-  if (next.mode !== 'lexical') {
-    next.sort = 'relevance';
-  }
   localFilters.value = next;
   emit('update:filters', next);
   if (triggerSearch && props.accountId) {
@@ -86,6 +93,9 @@ const dropdownRef = ref<HTMLElement | null>(null);
 const activeIndex = ref<number>(-1);
 const inputFocused = ref<boolean>(false);
 const filterOpen = ref<boolean>(false);
+const caretPos = ref<number>(0);
+const syntaxActiveIndex = ref<number>(0);
+const syntaxDismissed = ref<boolean>(false);
 const recentSearches = ref<RecentSearchEntry[]>([]);
 const semanticStatus = ref<SemanticSearchStatus | null>(null);
 const semanticStatusLoaded = ref<boolean>(false);
@@ -95,6 +105,75 @@ const dropdownId = 'viewer-search-listbox';
 
 function optionId(index: number): string {
   return `viewer-search-option-${index}`;
+}
+
+const activeMsgTypeToken = computed<MsgTypeToken | null>(() => {
+  if (!inputFocused.value || filterOpen.value) return null;
+  return detectMsgTypeToken(query.value, caretPos.value);
+});
+
+const msgTypeSuggestions = computed<MsgTypeOption[]>(() => {
+  const token = activeMsgTypeToken.value;
+  if (!token) return [];
+  return filterMsgTypeOptions(token.fragment, (opt) => t(opt.labelKey));
+});
+
+const showMsgTypePopover = computed<boolean>(
+  () => Boolean(activeMsgTypeToken.value && !syntaxDismissed.value),
+);
+
+watch(
+  () => activeMsgTypeToken.value?.fragment ?? null,
+  () => {
+    syntaxDismissed.value = false;
+    syntaxActiveIndex.value = 0;
+  },
+);
+
+watch(msgTypeSuggestions, (list) => {
+  if (syntaxActiveIndex.value >= list.length) {
+    syntaxActiveIndex.value = list.length ? 0 : -1;
+  }
+});
+
+function syncCaret(): void {
+  const el = inputRef.value;
+  caretPos.value = el?.selectionStart ?? query.value.length;
+}
+
+function selectMsgTypeSuggestion(opt: MsgTypeOption): void {
+  const token = activeMsgTypeToken.value ?? detectMsgTypeToken(query.value, caretPos.value);
+  if (!token) return;
+  const { nextText, nextCaret } = applyMsgTypeCompletion(query.value, token, opt.value, true);
+  query.value = nextText;
+  caretPos.value = nextCaret;
+  syntaxDismissed.value = true;
+  emit('query-change', nextText);
+  void nextTick(() => {
+    inputRef.value?.focus();
+    inputRef.value?.setSelectionRange(nextCaret, nextCaret);
+  });
+  if (props.accountId) {
+    scheduleSearch(props.accountId, props.groupId, localFilters.value);
+  }
+}
+
+function insertMsgTypeStarter(): void {
+  filterOpen.value = false;
+  const current = query.value;
+  const needsLeadingSpace = current.length > 0 && !/\s$/u.test(current);
+  const nextText = `${current}${needsLeadingSpace ? ' ' : ''}msgtype:`;
+  query.value = nextText;
+  caretPos.value = nextText.length;
+  syntaxDismissed.value = false;
+  syntaxActiveIndex.value = 0;
+  emit('query-change', nextText);
+  hideDropdown();
+  void nextTick(() => {
+    inputFocused.value = true;
+    inputRef.value?.focus();
+    inputRef.value?.setSelectionRange(nextText.length, nextText.length);
+  });
 }
 
 const activeOptionId = computed<string | undefined>(() =>
@@ -231,7 +310,6 @@ function applyDatePreset(preset: 'all' | 'today' | '7d' | '30d'): void {
 
 function setMode(mode: SearchMode, triggerSearch = false): void {
   const patch: Partial<SearchFilterOptions> = { mode };
-  if (mode !== 'lexical') patch.sort = 'relevance';
   updateFilters(patch, triggerSearch);
   if (mode !== 'lexical') void ensureSemanticStatus();
 }
@@ -255,9 +333,16 @@ function applyFiltersAndSearch(): void {
 }
 
 function onInput(): void {
+  syncCaret();
+  syntaxDismissed.value = false;
   activeIndex.value = -1;
   filterOpen.value = false;
   emit('query-change', query.value);
+  const token = detectMsgTypeToken(query.value, caretPos.value);
+  if (token && !isValidBackendMsgType(token.fragment)) {
+    hideDropdown();
+    return;
+  }
   if (!hasEffectiveQuery.value) {
     hideDropdown();
     return;
@@ -267,7 +352,13 @@ function onInput(): void {
 
 function onFocus(): void {
   inputFocused.value = true;
+  syncCaret();
   refreshRecent();
+  const token = detectMsgTypeToken(query.value, caretPos.value);
+  if (token && !isValidBackendMsgType(token.fragment)) {
+    hideDropdown();
+    return;
+  }
   if (hasEffectiveQuery.value && props.accountId && !filterOpen.value) {
     scheduleSearch(props.accountId, props.groupId, localFilters.value);
   }
@@ -275,6 +366,8 @@ function onFocus(): void {
 
 function onClearClick(): void {
   query.value = '';
+  caretPos.value = 0;
+  syntaxDismissed.value = false;
   activeIndex.value = -1;
   hideDropdown();
   emit('query-clear');
@@ -332,6 +425,32 @@ function submitFullSearch(): void {
 
 function onKeydown(event: KeyboardEvent): void {
   if (event.isComposing || event.keyCode === 229) return;
+  if (showMsgTypePopover.value) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      syntaxDismissed.value = true;
+      return;
+    }
+    const list = msgTypeSuggestions.value;
+    if (list.length > 0) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        syntaxActiveIndex.value = (syntaxActiveIndex.value + 1) % list.length;
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        syntaxActiveIndex.value = (syntaxActiveIndex.value - 1 + list.length) % list.length;
+        return;
+      }
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        event.preventDefault();
+        const chosen = list[Math.max(0, syntaxActiveIndex.value)] ?? list[0];
+        if (chosen) selectMsgTypeSuggestion(chosen);
+        return;
+      }
+    }
+  }
   if (event.key === 'Escape') {
     activeIndex.value = -1;
     filterOpen.value = false;
@@ -457,12 +576,18 @@ function onDocClick(event: MouseEvent): void {
   if (!rootRef.value?.contains(event.target as Node)) {
     inputFocused.value = false;
     filterOpen.value = false;
+    syntaxDismissed.value = false;
     hideDropdown();
   }
 }
 
 const anyPopoverOpen = computed<boolean>(
-  () => dropdownVisible.value || filterOpen.value || showRecentPopover.value || showSemanticLoading.value,
+  () =>
+    dropdownVisible.value ||
+    filterOpen.value ||
+    showRecentPopover.value ||
+    showSemanticLoading.value ||
+    showMsgTypePopover.value,
 );
 
 watch(anyPopoverOpen, (visible) => {
@@ -477,12 +602,7 @@ onUnmounted(() => {
 
 const MEDIA_OPTIONS: ReadonlyArray<{ value: string; labelKey: string }> = [
   { value: '', labelKey: 'viewer.searchMediaAll' },
-  { value: 'image', labelKey: 'viewer.searchMediaImage' },
-  { value: 'video', labelKey: 'viewer.searchMediaVideo' },
-  { value: 'file', labelKey: 'viewer.searchMediaFile' },
-  { value: 'link', labelKey: 'viewer.searchMediaLink' },
-  { value: 'audio', labelKey: 'viewer.searchMediaAudio' },
-  { value: 'weibo_status', labelKey: 'viewer.searchMediaPost' },
+  ...MSG_TYPE_CATALOG.map(({ value, labelKey }) => ({ value, labelKey })),
 ];
 </script>
 
@@ -516,6 +636,8 @@ const MEDIA_OPTIONS: ReadonlyArray<{ value: string; labelKey: string }> = [
         :placeholder="$t('viewer.searchPlaceholder')"
         @input="onInput"
         @focus="onFocus"
+        @click="syncCaret"
+        @keyup="syncCaret"
         @keydown="onKeydown"
       />
       <span v-if="searching" class="search-spinner" :title="$t('viewer.searching')" aria-hidden="true" />
@@ -623,7 +745,7 @@ const MEDIA_OPTIONS: ReadonlyArray<{ value: string; labelKey: string }> = [
           <div class="filter-segmented" role="group">
             <button
               type="button"
-              :class="{ active: localFilters.sort === 'newest' }"
+              :class="{ active: localFilters.mode === 'lexical' && localFilters.sort === 'newest' }"
               :disabled="localFilters.mode !== 'lexical'"
               @click="setSort('newest')"
             >
@@ -631,7 +753,7 @@ const MEDIA_OPTIONS: ReadonlyArray<{ value: string; labelKey: string }> = [
             </button>
             <button
               type="button"
-              :class="{ active: localFilters.sort === 'relevance' }"
+              :class="{ active: localFilters.mode !== 'lexical' || localFilters.sort === 'relevance' }"
               @click="setSort('relevance')"
             >
               {{ $t('viewer.searchSortRelevance') }}
@@ -711,7 +833,16 @@ const MEDIA_OPTIONS: ReadonlyArray<{ value: string; labelKey: string }> = [
       </div>
 
       <div class="filter-syntax-tip">
-        <code>from:昵称</code> · <code>msgtype:image</code> · <code>AND / OR / NOT</code> · <code>"短语"</code>
+        <code>from:昵称</code> ·
+        <button
+          type="button"
+          class="syntax-tip-btn"
+          :title="$t('viewer.searchSyntaxHintClickMsgType')"
+          @click="insertMsgTypeStarter"
+        >
+          <code>msgtype:</code>
+        </button>
+        · <code>AND / OR / NOT</code> · <code>"短语"</code>
       </div>
 
       <div class="filter-footer">
@@ -728,6 +859,14 @@ const MEDIA_OPTIONS: ReadonlyArray<{ value: string; labelKey: string }> = [
         </button>
       </div>
     </div>
+
+    <MsgTypeSuggestPopover
+      v-if="showMsgTypePopover"
+      :options="msgTypeSuggestions"
+      :active-index="syntaxActiveIndex"
+      @hover="syntaxActiveIndex = $event"
+      @select="selectMsgTypeSuggestion"
+    />
 
     <!-- Recent Search History Popover (only when empty & focused) -->
     <div v-if="showRecentPopover" class="search-popover search-recent-popover">
@@ -1448,6 +1587,24 @@ input[type='search']::-webkit-search-cancel-button {
   font-family: var(--font-family-mono);
   font-size: 10.5px;
   color: var(--color-ink);
+}
+
+.syntax-tip-btn {
+  border: 1px solid var(--color-line);
+  border-radius: 5px;
+  padding: 0 5px;
+  background: var(--color-panel);
+  cursor: pointer;
+  line-height: 1.45;
+}
+
+.syntax-tip-btn:hover {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.syntax-tip-btn:hover code {
+  color: var(--color-accent);
 }
 
 .filter-footer {

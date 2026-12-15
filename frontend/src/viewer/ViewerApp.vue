@@ -898,7 +898,6 @@ async function onLoadMoreSearch(): Promise<void> {
 
 function updateActiveSearchFilters(patch: Partial<SearchFilterOptions>): void {
   const next: SearchFilterOptions = { ...searchFilters.value, ...patch };
-  if (next.mode !== 'lexical') next.sort = 'relevance';
   searchFilters.value = next;
   if (!searchActive.value) return;
   if (!buildEffectiveSearchQuery(searchQuery.value, next)) {
@@ -1875,6 +1874,7 @@ watch(
               :messages="displayedMessages"
               :loading="initialLoading"
               :browsing-context="browsingContext && !searchActive"
+              :search-active="searchActive"
               :relevance-search="activeRelevanceSearch"
               :has-more-search="hasMoreSearchResults"
               :loading-more-search="loadingMoreSearch"
@@ -1950,6 +1950,7 @@ watch(
                         :key="m"
                         type="button"
                         :class="{ active: searchFilters.mode === m }"
+                        :aria-pressed="searchFilters.mode === m"
                         @click="updateActiveSearchFilters({ mode: m as SearchMode })"
                       >
                         {{
@@ -1969,6 +1970,7 @@ watch(
                         :key="s"
                         type="button"
                         :class="{ active: searchFilters.sort === s }"
+                        :aria-pressed="searchFilters.sort === s"
                         @click="updateActiveSearchFilters({ sort: s as SearchSortOrder })"
                       >
                         {{ $t(s === 'newest' ? 'viewer.searchSortNewest' : 'viewer.searchSortRelevance') }}

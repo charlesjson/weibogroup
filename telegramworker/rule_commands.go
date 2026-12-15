@@ -30,19 +30,20 @@ func (r chatRule) effectiveEnabled() bool {
 }
 
 type chatRuleRow struct {
-	ID          int    `gorm:"column:id"`
-	DestID      int    `gorm:"column:dest_id"`
-	DestCount   int    `gorm:"column:dest_count"`
-	Enabled     int    `gorm:"column:enabled"`
-	DestEnabled int    `gorm:"column:dest_enabled"`
-	Name        string `gorm:"column:name"`
-	MatchType   string `gorm:"column:match_type"`
-	Template    string `gorm:"column:template"`
-	Keywords    []byte `gorm:"column:keywords"`
-	Accounts    []byte `gorm:"column:source_accounts"`
-	Groups      []byte `gorm:"column:source_groups"`
-	Senders     []byte `gorm:"column:source_sender_uids"`
-	SenderNames []byte `gorm:"column:source_sender_names"`
+	ID           int    `gorm:"column:id"`
+	DestID       int    `gorm:"column:dest_id"`
+	DestCount    int    `gorm:"column:dest_count"`
+	Enabled      int    `gorm:"column:enabled"`
+	DestEnabled  int    `gorm:"column:dest_enabled"`
+	Name         string `gorm:"column:name"`
+	MatchType    string `gorm:"column:match_type"`
+	Template     string `gorm:"column:template"`
+	Keywords     []byte `gorm:"column:keywords"`
+	MessageTypes []byte `gorm:"column:message_types"`
+	Accounts     []byte `gorm:"column:source_accounts"`
+	Groups       []byte `gorm:"column:source_groups"`
+	Senders      []byte `gorm:"column:source_sender_uids"`
+	SenderNames  []byte `gorm:"column:source_sender_names"`
 }
 
 func (s scope) chatRulesBaseQuery(ctx context.Context, tx *gorm.DB) *gorm.DB {
@@ -59,7 +60,7 @@ func (s scope) chatRulesSelect(tx *gorm.DB) *gorm.DB {
 		Select("count(*)").
 		Where("monitor_rule_destinations.rule_id = r.id")
 	return tx.Select(
-		"r.id, d.id AS dest_id, (?) AS dest_count, r.enabled, d.enabled AS dest_enabled, r.name, r.match_type, d.template, r.keywords, r.source_accounts, r.source_groups, r.source_sender_uids, r.source_sender_names",
+		"r.id, d.id AS dest_id, (?) AS dest_count, r.enabled, d.enabled AS dest_enabled, r.name, r.match_type, d.template, r.keywords, r.message_types, r.source_accounts, r.source_groups, r.source_sender_uids, r.source_sender_names",
 		destCountSub,
 	)
 }
@@ -74,10 +75,10 @@ func decodeChatRuleRow(row chatRuleRow) (chatRule, error) {
 		name:        row.Name,
 		mode:        row.MatchType,
 		template:    row.Template,
-		lists:       make(map[string][]string, 5),
+		lists:       make(map[string][]string, 6),
 	}
-	blobs := [5][]byte{row.Keywords, row.Accounts, row.Groups, row.Senders, row.SenderNames}
-	for i, k := range [5]string{"keywords", "accounts", "groups", "senders", "sendernames"} {
+	blobs := [6][]byte{row.Keywords, row.MessageTypes, row.Accounts, row.Groups, row.Senders, row.SenderNames}
+	for i, k := range [6]string{"keywords", "types", "accounts", "groups", "senders", "sendernames"} {
 		var values []string
 		if len(bytes.TrimSpace(blobs[i])) > 0 {
 			if err := json.Unmarshal(blobs[i], &values); err != nil {
@@ -250,6 +251,14 @@ func (s scope) addRule(ctx context.Context, tx *gorm.DB, cmd, arg string) (answe
 
 func button(text, data string) params { return params{"text": text, "callback_data": data} }
 
+func (s scope) formatRuleTypes(types []string) string {
+	locale := "zh-CN"
+	if s.isEnglish() {
+		locale = "en"
+	}
+	return formatMessageTypes(types, locale, false)
+}
+
 func (s scope) rulesPage(rules []chatRule, page int) answer {
 	if len(rules) == 0 {
 		a := say(s.text("command.rules.empty"))
@@ -281,6 +290,9 @@ func (s scope) rulesPage(rules []chatRule, page int) answer {
 		displayName := r.name
 		if displayName == "" {
 			displayName = s.join(r.lists["keywords"])
+		}
+		if displayName == "" && len(r.lists["types"]) > 0 {
+			displayName = s.formatRuleTypes(r.lists["types"])
 		}
 		lines = append(lines, fmt.Sprintf("#%d %s %s", r.id, mark, s.esc(displayName)))
 		btnName := r.name
@@ -323,6 +335,7 @@ func (s scope) card(r chatRule) answer {
 	for _, x := range [][2]string{
 		{"name", r.name},
 		{"keywords", s.join(r.lists["keywords"])},
+		{"types", s.formatRuleTypes(r.lists["types"])},
 		{"match", s.plain("command.match." + r.mode)},
 		{"accounts", s.join(r.lists["accounts"])},
 		{"groups", s.join(r.lists["groups"])},
@@ -416,10 +429,63 @@ func (s scope) currentFieldValue(r chatRule, field string) string {
 	return ""
 }
 
+var telegramMessageTypeAliases = map[string]string{
+	"red_envelope": "red_envelope",
+	"redenvelope":  "red_envelope",
+	"hongbao":      "red_envelope",
+	"红包":           "red_envelope",
+	"image":        "image",
+	"img":          "image",
+	"图片":           "image",
+	"video":        "video",
+	"视频":           "video",
+	"file":         "file",
+	"文件":           "file",
+	"audio":        "audio",
+	"voice":        "audio",
+	"语音":           "audio",
+	"link":         "link",
+	"url":          "link",
+	"链接":           "link",
+	"链接/卡片":        "link",
+	"weibo_status": "weibo_status",
+	"微博":           "weibo_status",
+	"微博动态":         "weibo_status",
+	"emoticon":     "emoticon",
+	"emoji":        "emoticon",
+	"表情":           "emoticon",
+	"text":         "text",
+	"文本":           "text",
+	"system":       "system",
+	"系统":           "system",
+	"系统消息":         "system",
+	"recall":       "recall",
+	"撤回":           "recall",
+	"撤回消息":         "recall",
+}
+
+func normalizeTelegramMessageTypes(rawValues []string) ([]string, string) {
+	out := make([]string, 0, len(rawValues))
+	seen := make(map[string]bool, len(rawValues))
+	for _, raw := range rawValues {
+		key := strings.ToLower(strings.TrimSpace(raw))
+		canonical, ok := telegramMessageTypeAliases[key]
+		if !ok {
+			return nil, raw
+		}
+		if !seen[canonical] {
+			seen[canonical] = true
+			out = append(out, canonical)
+		}
+	}
+	return out, ""
+}
+
 func (s scope) applyFieldUpdate(ctx context.Context, tx *gorm.DB, r *chatRule, field, value string) (oldVal, newVal, validationErr string, err error) {
 	columns := map[string]string{
 		"name":        "name",
 		"keywords":    "keywords",
+		"types":       "message_types",
 		"matchtype":   "match_type",
 		"accounts":    "source_accounts",
 		"groups":      "source_groups",
@@ -429,7 +495,7 @@ func (s scope) applyFieldUpdate(ctx context.Context, tx *gorm.DB, r *chatRule, f
 	}
 	col := columns[field]
 	if col == "" {
-		return "", "", s.text("command.setRule.unknownField", "field", field, "usage", s.plain("command.setRule.usage", "fields", "name / keywords / matchtype / accounts / groups / senders / sendernames / template")), nil
+		return "", "", s.text("command.setRule.unknownField", "field", field, "usage", s.plain("command.setRule.usage", "fields", "name / keywords / types / matchtype / accounts / groups / senders / sendernames / template")), nil
 	}
 	if r.destCount > 1 && s.rank < 3 && field != "template" {
 		return "", "", s.text("command.sharedRule.ownerOnly"), nil
@@ -445,7 +511,15 @@ func (s scope) applyFieldUpdate(ctx context.Context, tx *gorm.DB, r *chatRule, f
 	bound := value
 	if _, ok := nextLists[field]; ok {
 		oldVal = s.join(nextLists[field])
-		nextLists[field] = list(value)
+		items := list(value)
+		if field == "types" {
+			normalized, bad := normalizeTelegramMessageTypes(items)
+			if bad != "" {
+				return "", "", s.text("command.setRule.invalidMessageType", "type", bad), nil
+			}
+			items = normalized
+		}
+		nextLists[field] = items
 		bound = jsonArray(nextLists[field])
 	}
 	if field == "matchtype" {
@@ -460,7 +534,7 @@ func (s scope) applyFieldUpdate(ctx context.Context, tx *gorm.DB, r *chatRule, f
 			return "", "", msg, nil
 		}
 	}
-	if len(nextLists["keywords"])+len(nextLists["senders"])+len(nextLists["sendernames"]) == 0 {
+	if len(nextLists["keywords"])+len(nextLists["types"])+len(nextLists["senders"])+len(nextLists["sendernames"]) == 0 {
 		return "", "", s.text("command.addRule.usage"), nil
 	}
 	if field == "accounts" && len(nextLists[field]) > 0 {
