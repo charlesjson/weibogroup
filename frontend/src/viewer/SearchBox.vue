@@ -4,13 +4,17 @@ import { useI18n } from 'vue-i18n';
 import MsgTypeSuggestPopover from '../components/MsgTypeSuggestPopover.vue';
 import {
   MSG_TYPE_CATALOG,
+  applyFromCompletion,
   applyMsgTypeCompletion,
+  detectFromToken,
   detectMsgTypeToken,
   filterMsgTypeOptions,
   isValidBackendMsgType,
+  type FromToken,
   type MsgTypeOption,
   type MsgTypeToken,
 } from '../utils/search-syntax';
+import { listGroupMembers, listUserProfiles } from '../api/accounts';
 import {
   buildEffectiveSearchQuery,
   clearRecentSearches,
@@ -24,7 +28,7 @@ import {
 import { getSemanticSearchStatus, type SemanticSearchStatus } from '../api/semanticSearch';
 import type { SearchExecutionMetadata } from '../api/messages';
 import { formatTime } from '../utils/format';
-import type { SearchFilterOptions, SearchMode, SearchResult, SearchSortOrder } from '../types';
+import type { SearchFilterOptions, SearchMode, SearchResult, SearchSortOrder, UserProfile } from '../types';
 import { messageCategoryLabelKey } from '../utils/message-types';
 import {
   highlightSenderParts,
@@ -96,6 +100,12 @@ const filterOpen = ref<boolean>(false);
 const caretPos = ref<number>(0);
 const syntaxActiveIndex = ref<number>(0);
 const syntaxDismissed = ref<boolean>(false);
+const fromSuggestions = ref<UserProfile[]>([]);
+const fromLoading = ref<boolean>(false);
+const fromActiveIndex = ref<number>(0);
+const fromDismissed = ref<boolean>(false);
+let fromController: AbortController | null = null;
+let fromTimer: ReturnType<typeof setTimeout> | null = null;
 const recentSearches = ref<RecentSearchEntry[]>([]);
 const semanticStatus = ref<SemanticSearchStatus | null>(null);
 const semanticStatusLoaded = ref<boolean>(false);
@@ -167,6 +177,109 @@ function insertMsgTypeStarter(): void {
   caretPos.value = nextText.length;
   syntaxDismissed.value = false;
   syntaxActiveIndex.value = 0;
+  emit('query-change', nextText);
+  hideDropdown();
+  void nextTick(() => {
+    inputFocused.value = true;
+    inputRef.value?.focus();
+    inputRef.value?.setSelectionRange(nextText.length, nextText.length);
+  });
+}
+
+const activeFromToken = computed<FromToken | null>(() => {
+  if (!inputFocused.value || filterOpen.value || activeMsgTypeToken.value) return null;
+  return detectFromToken(query.value, caretPos.value);
+});
+
+const showFromPopover = computed<boolean>(() => Boolean(activeFromToken.value && !fromDismissed.value));
+
+watch(
+  () => [
+    activeFromToken.value?.fragment ?? null,
+    activeFromToken.value ? (props.accountId ?? '') : '',
+    activeFromToken.value ? (localFilters.value.scope === 'account' ? '' : (props.groupId ?? '')) : '',
+  ] as const,
+  ([fragment, accId, grpId]) => {
+    if (fromTimer) {
+      clearTimeout(fromTimer);
+      fromTimer = null;
+    }
+    fromController?.abort();
+    fromController = null;
+    if (fragment === null) {
+      fromLoading.value = false;
+      fromSuggestions.value = [];
+      return;
+    }
+    fromDismissed.value = false;
+    fromActiveIndex.value = 0;
+    if (!accId) {
+      fromLoading.value = false;
+      fromSuggestions.value = [];
+      return;
+    }
+    fromLoading.value = true;
+    const ac = new AbortController();
+    fromController = ac;
+    fromTimer = setTimeout(
+      async () => {
+        const params = new URLSearchParams({ limit: '15' });
+        const trimmed = fragment.trim();
+        if (trimmed) params.set('q', trimmed);
+        try {
+          let list: UserProfile[];
+          if (grpId) {
+            const res = await listGroupMembers(accId, grpId, params, ac.signal);
+            list = res.members;
+          } else {
+            params.set('accountId', accId);
+            const res = await listUserProfiles(params, ac.signal);
+            list = res.users;
+          }
+          if (fromController !== ac || ac.signal.aborted) return;
+          fromSuggestions.value = list;
+          fromLoading.value = false;
+          if (fromActiveIndex.value >= list.length) {
+            fromActiveIndex.value = list.length ? 0 : -1;
+          }
+        } catch {
+          if (fromController === ac && !ac.signal.aborted) {
+            fromLoading.value = false;
+          }
+        }
+      },
+      fragment.trim() ? 120 : 0,
+    );
+  },
+);
+
+function selectFromSuggestion(user: UserProfile): void {
+  const token = activeFromToken.value ?? detectFromToken(query.value, caretPos.value);
+  if (!token) return;
+  const val = (user.screenName || '').trim() || user.uid;
+  const { nextText, nextCaret } = applyFromCompletion(query.value, token, val, true);
+  query.value = nextText;
+  caretPos.value = nextCaret;
+  fromDismissed.value = true;
+  emit('query-change', nextText);
+  void nextTick(() => {
+    inputRef.value?.focus();
+    inputRef.value?.setSelectionRange(nextCaret, nextCaret);
+  });
+  if (props.accountId) {
+    scheduleSearch(props.accountId, props.groupId, localFilters.value);
+  }
+}
+
+function insertFromStarter(): void {
+  filterOpen.value = false;
+  const current = query.value;
+  const needsLeadingSpace = current.length > 0 && !/\s$/u.test(current);
+  const nextText = `${current}${needsLeadingSpace ? ' ' : ''}from:`;
+  query.value = nextText;
+  caretPos.value = nextText.length;
+  fromDismissed.value = false;
+  fromActiveIndex.value = 0;
   emit('query-change', nextText);
   hideDropdown();
   void nextTick(() => {
@@ -335,11 +448,17 @@ function applyFiltersAndSearch(): void {
 function onInput(): void {
   syncCaret();
   syntaxDismissed.value = false;
+  fromDismissed.value = false;
   activeIndex.value = -1;
   filterOpen.value = false;
   emit('query-change', query.value);
   const token = detectMsgTypeToken(query.value, caretPos.value);
   if (token && !isValidBackendMsgType(token.fragment)) {
+    hideDropdown();
+    return;
+  }
+  const fromToken = detectFromToken(query.value, caretPos.value);
+  if (fromToken && !fromToken.fragment.trim()) {
     hideDropdown();
     return;
   }
@@ -356,6 +475,11 @@ function onFocus(): void {
   refreshRecent();
   const token = detectMsgTypeToken(query.value, caretPos.value);
   if (token && !isValidBackendMsgType(token.fragment)) {
+    hideDropdown();
+    return;
+  }
+  const fromToken = detectFromToken(query.value, caretPos.value);
+  if (fromToken && !fromToken.fragment.trim()) {
     hideDropdown();
     return;
   }
@@ -426,7 +550,33 @@ function submitFullSearch(): void {
 function onKeydown(event: KeyboardEvent): void {
   if (event.isComposing || event.keyCode === 229) return;
   if (showMsgTypePopover.value) {
+    if (showFromPopover.value) {
     if (event.key === 'Escape') {
+      event.preventDefault();
+      fromDismissed.value = true;
+      return;
+    }
+    const list = fromSuggestions.value;
+    if (list.length > 0) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        fromActiveIndex.value = (fromActiveIndex.value + 1) % list.length;
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        fromActiveIndex.value = (fromActiveIndex.value - 1 + list.length) % list.length;
+        return;
+      }
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        event.preventDefault();
+        const chosen = list[Math.max(0, fromActiveIndex.value)] ?? list[0];
+        if (chosen) selectFromSuggestion(chosen);
+        return;
+      }
+    }
+  }
+  if (event.key === 'Escape') {
       event.preventDefault();
       syntaxDismissed.value = true;
       return;
@@ -447,6 +597,32 @@ function onKeydown(event: KeyboardEvent): void {
         event.preventDefault();
         const chosen = list[Math.max(0, syntaxActiveIndex.value)] ?? list[0];
         if (chosen) selectMsgTypeSuggestion(chosen);
+        return;
+      }
+    }
+  }
+  if (showFromPopover.value) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      fromDismissed.value = true;
+      return;
+    }
+    const list = fromSuggestions.value;
+    if (list.length > 0) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        fromActiveIndex.value = (fromActiveIndex.value + 1) % list.length;
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        fromActiveIndex.value = (fromActiveIndex.value - 1 + list.length) % list.length;
+        return;
+      }
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        event.preventDefault();
+        const chosen = list[Math.max(0, fromActiveIndex.value)] ?? list[0];
+        if (chosen) selectFromSuggestion(chosen);
         return;
       }
     }
@@ -577,6 +753,7 @@ function onDocClick(event: MouseEvent): void {
     inputFocused.value = false;
     filterOpen.value = false;
     syntaxDismissed.value = false;
+    fromDismissed.value = false;
     hideDropdown();
   }
 }
@@ -587,7 +764,8 @@ const anyPopoverOpen = computed<boolean>(
     filterOpen.value ||
     showRecentPopover.value ||
     showSemanticLoading.value ||
-    showMsgTypePopover.value,
+    showMsgTypePopover.value ||
+    showFromPopover.value,
 );
 
 watch(anyPopoverOpen, (visible) => {
@@ -598,6 +776,8 @@ watch(anyPopoverOpen, (visible) => {
 onUnmounted(() => {
   document.removeEventListener('click', onDocClick);
   semanticStatusController?.abort();
+  if (fromTimer) clearTimeout(fromTimer);
+  fromController?.abort();
 });
 
 const MEDIA_OPTIONS: ReadonlyArray<{ value: string; labelKey: string }> = [
@@ -833,7 +1013,15 @@ const MEDIA_OPTIONS: ReadonlyArray<{ value: string; labelKey: string }> = [
       </div>
 
       <div class="filter-syntax-tip">
-        <code>from:昵称</code> ·
+        <button
+          type="button"
+          class="syntax-tip-btn"
+          :title="$t('viewer.searchSyntaxHintClickFrom')"
+          @click="insertFromStarter"
+        >
+          <code>from:</code>
+        </button>
+        ·
         <button
           type="button"
           class="syntax-tip-btn"
@@ -867,6 +1055,40 @@ const MEDIA_OPTIONS: ReadonlyArray<{ value: string; labelKey: string }> = [
       @hover="syntaxActiveIndex = $event"
       @select="selectMsgTypeSuggestion"
     />
+
+    <div
+      v-if="showFromPopover"
+      class="search-popover from-suggest-popover"
+      role="listbox"
+      :aria-label="$t('viewer.searchSyntaxFromTitle')"
+    >
+      <div class="from-suggest-head">
+        <span class="from-suggest-title">{{ $t('viewer.searchSyntaxFromTitle') }}</span>
+        <span class="from-kbd-hints" aria-hidden="true"> <kbd>↑↓</kbd> <kbd>Enter</kbd> <kbd>Esc</kbd> </span>
+      </div>
+      <div v-if="fromLoading && !fromSuggestions.length" class="from-suggest-status">
+        {{ $t('viewer.searchSyntaxFromLoading') }}
+      </div>
+      <div v-else-if="!fromSuggestions.length" class="from-suggest-status">
+        {{ $t('viewer.searchSyntaxFromEmpty') }}
+      </div>
+      <div v-else class="from-suggest-list">
+        <button
+          v-for="(member, idx) in fromSuggestions"
+          :key="member.uid"
+          type="button"
+          role="option"
+          :aria-selected="idx === fromActiveIndex"
+          class="from-suggest-item"
+          :class="{ active: idx === fromActiveIndex }"
+          @mouseenter="fromActiveIndex = idx"
+          @mousedown.prevent="selectFromSuggestion(member)"
+        >
+          <span class="from-suggest-name">{{ member.screenName || member.uid }}</span>
+          <code class="from-suggest-uid">{{ member.uid }}</code>
+        </button>
+      </div>
+    </div>
 
     <!-- Recent Search History Popover (only when empty & focused) -->
     <div v-if="showRecentPopover" class="search-popover search-recent-popover">
@@ -1790,6 +2012,95 @@ input[type='search']::-webkit-search-cancel-button {
 
 .sk-text {
   height: 13px;
+}
+
+.from-suggest-popover {
+  padding: 6px;
+  display: grid;
+  gap: 4px;
+}
+
+.from-suggest-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px 5px;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.from-suggest-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-muted);
+}
+
+.from-kbd-hints {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  color: var(--color-muted);
+}
+
+.from-kbd-hints kbd {
+  padding: 1px 4px;
+  border: 1px solid var(--color-line);
+  border-radius: 4px;
+  font-family: var(--font-family-mono);
+  font-size: 9.5px;
+  background: var(--color-wash);
+}
+
+.from-suggest-list {
+  display: grid;
+  gap: 2px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.from-suggest-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--color-ink);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.from-suggest-item:hover,
+.from-suggest-item.active {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.from-suggest-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.from-suggest-uid {
+  flex-shrink: 0;
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  color: var(--color-muted);
+}
+
+.from-suggest-status {
+  padding: 10px 8px;
+  font-size: 12px;
+  color: var(--color-muted);
+  text-align: center;
 }
 
 @media (max-width: 640px) {

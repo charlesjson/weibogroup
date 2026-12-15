@@ -16,6 +16,10 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+
 	"weibogroup/internal/models"
 	"weibogroup/internal/semantic"
 	"weibogroup/internal/workerconfig"
@@ -602,5 +606,51 @@ func TestPreResolvedUserMatchesSQLAndPacketMedia(t *testing.T) {
 	}
 	if ok, _ := wsExpr.matches(object{"mediaType": 1}, true); ok {
 		t.Fatal("expected msgtype:weibo_status not to match mediaType=1")
+	}
+
+	dryDB, err := gorm.Open(postgres.New(postgres.Config{DSN: "host=invalid"}), &gorm.Config{
+		DryRun:                 true,
+		DisableAutomaticPing:   true,
+		SkipDefaultTransaction: true,
+		Logger:                 logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		t.Fatalf("open dry-run gorm: %v", err)
+	}
+	// Verify Chinese msgtype aliases parse cleanly, emit expected SQL/flags, and match rows.
+	zhCases := []struct {
+		query    string
+		wantSQL  string
+		wantPkt  bool
+		matchRow object
+		missRow  object
+	}{
+		{"msgtype:红包", "m.media_type = 13", true, object{"mediaType": 13, "rawJson": map[string]any{"red_envelope": map[string]any{"id": "1"}}}, object{"mediaType": 1}},
+		{"msgtype:图片", "m.media_type=1", false, object{"mediaType": 1}, object{"mediaType": 10}},
+		{"msgtype:语音", "m.media_type = 4", false, object{"mediaType": 4}, object{"mediaType": 1}},
+		{"msgtype:微博", "m.media_type=14", false, object{"mediaType": 14}, object{"mediaType": 1}},
+		{"msgtype:纯文本", "coalesce(m.media_type,0)=0", false, object{"mediaType": 0}, object{"mediaType": 1}},
+		{"msgtype:系统", "m.is_system=1", false, object{"isSystem": true}, object{"isSystem": false}},
+		{"msgtype:撤回消息", "m.message_type=344", false, object{"messageType": 344}, object{"messageType": 0}},
+	}
+	for _, tc := range zhCases {
+		parsed, err := parseSearch(tc.query)
+		if err != nil {
+			t.Fatalf("parseSearch(%q) failed: %v", tc.query, err)
+		}
+		if parsed.hasPacketMedia() != tc.wantPkt {
+			t.Fatalf("%s: hasPacketMedia=%v, want %v", tc.query, parsed.hasPacketMedia(), tc.wantPkt)
+		}
+		var b bindings
+		sqlStr := parsed.conditionGormWithUsers(dryDB, &b, "owner-1", "acc-1", true, nil, nil, nil)
+		if !strings.Contains(sqlStr, tc.wantSQL) {
+			t.Fatalf("%s: expected SQL %q in %q", tc.query, tc.wantSQL, sqlStr)
+		}
+		if ok, _ := parsed.matches(tc.matchRow, true); !ok {
+			t.Fatalf("%s: expected match on %v", tc.query, tc.matchRow)
+		}
+		if ok, _ := parsed.matches(tc.missRow, true); ok {
+			t.Fatalf("%s: expected miss on %v", tc.query, tc.missRow)
+		}
 	}
 }

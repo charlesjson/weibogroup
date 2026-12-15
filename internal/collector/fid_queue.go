@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
 	"weibogroup/internal/weiboclient"
 )
@@ -13,7 +14,21 @@ import (
 const (
 	fidMaxConcurrent = 2
 	fidDefaultMaxQ   = 500
+	fidMaxFailCache  = 10000
 )
+
+var fidRetrySchedule = []time.Duration{
+	10 * time.Minute,
+	30 * time.Minute,
+	2 * time.Hour,
+	12 * time.Hour,
+	24 * time.Hour,
+}
+
+type fidFailEntry struct {
+	attempts    int
+	nextRetryAt time.Time
+}
 
 type fidTask struct {
 	accountID  string
@@ -24,31 +39,61 @@ type fidTask struct {
 
 // FidWorkQueue performs bounded, deduplicated async enrichment for message FID attachments.
 type FidWorkQueue struct {
-	mu      sync.Mutex
-	store   *Store
-	client  *WeiboClient
-	log     *slog.Logger
-	maxPend int
-	stopped bool
-	active  int
-	queue   []string
-	tasks   map[string]*fidTask
-	ctx     context.Context
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
+	mu           sync.Mutex
+	store        *Store
+	client       *WeiboClient
+	log          *slog.Logger
+	maxPend      int
+	stopped      bool
+	active       int
+	queue        []string
+	tasks        map[string]*fidTask
+	failed       map[string]fidFailEntry
+	now          func() time.Time
+	fetchMeta    func(ctx context.Context, fid string) (any, error)
+	upsertAssets func(ctx context.Context, assets []StoredAsset) error
+	ctx          context.Context
+	cancel       context.CancelFunc
+	wg           sync.WaitGroup
 }
 
 func NewFidWorkQueue(store *Store, client *WeiboClient, log *slog.Logger) *FidWorkQueue {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &FidWorkQueue{
+	q := &FidWorkQueue{
 		store:   store,
 		client:  client,
 		log:     log,
 		maxPend: fidDefaultMaxQ,
 		tasks:   make(map[string]*fidTask),
+		failed:  make(map[string]fidFailEntry),
+		now:     time.Now,
 		ctx:     ctx,
 		cancel:  cancel,
 	}
+	if client != nil {
+		q.fetchMeta = func(ctx context.Context, fid string) (any, error) {
+			return client.governedGet(ctx, ClassJob, MetaQueryURL(fid), true)
+		}
+	}
+	if store != nil {
+		q.upsertAssets = store.UpsertAssets
+	}
+	return q
+}
+
+func fidBackoff(attempts int) time.Duration {
+	if attempts <= 1 {
+		return fidRetrySchedule[0]
+	}
+	idx := min(attempts-1, len(fidRetrySchedule)-1)
+	return fidRetrySchedule[idx]
+}
+
+func (q *FidWorkQueue) nowFn() time.Time {
+	if q.now != nil {
+		return q.now()
+	}
+	return time.Now()
 }
 
 func (q *FidWorkQueue) EnqueueMissingRepairs(ctx context.Context, accountID, groupID string) (int, error) {
@@ -83,6 +128,10 @@ func (q *FidWorkQueue) Enqueue(accountID, groupID, fid string, messageIDs map[st
 	}
 	q.mu.Lock()
 	if q.stopped {
+		q.mu.Unlock()
+		return
+	}
+	if entry, ok := q.failed[fid]; ok && q.nowFn().Before(entry.nextRetryAt) {
 		q.mu.Unlock()
 		return
 	}
@@ -140,18 +189,34 @@ func (q *FidWorkQueue) runOne(t *fidTask) {
 	if ctx.Err() != nil {
 		return
 	}
-	meta, err := q.client.governedGet(ctx, ClassJob, MetaQueryURL(t.fid), true)
+	fetch := q.fetchMeta
+	if fetch == nil && q.client != nil {
+		fetch = func(ctx context.Context, fid string) (any, error) {
+			return q.client.governedGet(ctx, ClassJob, MetaQueryURL(fid), true)
+		}
+	}
+	if fetch == nil {
+		return
+	}
+	meta, err := fetch(ctx, t.fid)
 	if err != nil {
+		attempts := q.recordFailure(t.fid)
 		if ctx.Err() == nil && q.log != nil {
-			q.log.Warn("failed to fetch fid meta", "fid", t.fid, "err", err.Error())
+			if attempts == 1 {
+				q.log.Warn("failed to fetch fid meta", "fid", t.fid, "err", err.Error())
+			} else {
+				q.log.Debug("failed to fetch fid meta (backoff active)", "fid", t.fid, "attempts", attempts, "err", err.Error())
+			}
 		}
 		return
 	}
 	m := weiboclient.Object(meta)
 	filename, _ := m["filename"].(string)
 	if strings.TrimSpace(filename) == "" {
+		q.recordFailure(t.fid)
 		return
 	}
+	q.clearFailure(t.fid)
 	rawBytes, _ := json.Marshal(m)
 	thumbURL := FileMSGetURL(t.fid)
 	assets := make([]StoredAsset, 0, len(t.messageIDs))
@@ -167,7 +232,50 @@ func (q *FidWorkQueue) runOne(t *fidTask) {
 			RawJSON:   rawBytes,
 		})
 	}
-	_ = q.store.UpsertAssets(ctx, assets)
+	upsert := q.upsertAssets
+	if upsert == nil && q.store != nil {
+		upsert = q.store.UpsertAssets
+	}
+	if upsert != nil {
+		_ = upsert(ctx, assets)
+	}
+}
+
+func (q *FidWorkQueue) recordFailure(fid string) int {
+	now := q.nowFn()
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.failed == nil {
+		q.failed = make(map[string]fidFailEntry)
+	}
+	if len(q.failed) >= fidMaxFailCache {
+		for k, v := range q.failed {
+			if !now.Before(v.nextRetryAt) {
+				delete(q.failed, k)
+			}
+		}
+		if len(q.failed) >= fidMaxFailCache {
+			for k := range q.failed {
+				delete(q.failed, k)
+				if len(q.failed) < fidMaxFailCache/2 {
+					break
+				}
+			}
+		}
+	}
+	prev := q.failed[fid]
+	attempts := prev.attempts + 1
+	q.failed[fid] = fidFailEntry{
+		attempts:    attempts,
+		nextRetryAt: now.Add(fidBackoff(attempts)),
+	}
+	return attempts
+}
+
+func (q *FidWorkQueue) clearFailure(fid string) {
+	q.mu.Lock()
+	delete(q.failed, fid)
+	q.mu.Unlock()
 }
 
 func (q *FidWorkQueue) Drain(ctx context.Context) {

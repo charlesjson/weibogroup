@@ -28,12 +28,14 @@ const props = withDefaults(
     grouped?: boolean;
     isSelf?: boolean;
     isSpecialFollow?: boolean;
+    searchMode?: boolean;
   }>(),
-  { grouped: false, isSelf: false, isSpecialFollow: false },
+  { grouped: false, isSelf: false, isSpecialFollow: false, searchMode: false },
 );
 
 const emit = defineEmits<{
   (e: 'anchor-click', message: Message): void;
+  (e: 'view-in-context', message: Message): void;
   (e: 'context-menu', event: MouseEvent, message: Message): void;
   (e: 'quick-react', message: Message, attitude: string, cancel: boolean): void;
   (e: 'reply', message: Message): void;
@@ -69,6 +71,12 @@ const hideContentUrl = computed<boolean>(
 function onAnchorClick(event: MouseEvent): void {
   event.preventDefault();
   emit('anchor-click', props.message);
+}
+
+function onViewInContextClick(event: MouseEvent): void {
+  event.preventDefault();
+  event.stopPropagation();
+  emit('view-in-context', props.message);
 }
 
 function onQuoteSourceClick(messageId: string): void {
@@ -300,6 +308,14 @@ onBeforeUnmount(clearLongPress);
             )
           }}<template v-if="searchMatchBadge.percent !== null"> {{ searchMatchBadge.percent }}%</template>
         </span>
+        <button
+          v-if="searchMode && !message.delivery"
+          type="button"
+          class="message-context-btn"
+          @click="onViewInContextClick"
+        >
+          {{ $t('viewer.viewInContext') }}
+        </button>
         <button
           v-if="!message.delivery"
           type="button"
@@ -746,6 +762,27 @@ onBeforeUnmount(clearLongPress);
 
 .message-anchor:hover {
   text-decoration: underline;
+}
+
+.message-context-btn {
+  margin-left: auto;
+  padding: 2px 8px;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-accent);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease;
+}
+
+.message-context-btn:hover {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
 }
 
 .message-content {

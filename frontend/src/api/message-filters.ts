@@ -8,12 +8,14 @@ export interface MessageFilterRule {
   matchType: MessageFilterMatchType;
   pattern: string;
   systemOnly: boolean;
+  groupIds?: string[];
   note: string;
 }
 
 export interface MessageFilterSettings {
   hideAllSystem: boolean;
   hideFansGroup: boolean;
+  exemptSpecialFollows: boolean;
   rules: MessageFilterRule[];
   updatedAt: number;
 }
@@ -21,17 +23,28 @@ export interface MessageFilterSettings {
 export interface UpdateMessageFilterSettingsInput {
   hideAllSystem?: boolean;
   hideFansGroup?: boolean;
+  exemptSpecialFollows?: boolean;
   rules?: Array<Omit<MessageFilterRule, 'id'> & { id?: string }>;
+}
+
+function normalizeSettingsResponse(settings?: MessageFilterSettings): MessageFilterSettings {
+  return {
+    hideAllSystem: Boolean(settings?.hideAllSystem),
+    hideFansGroup: Boolean(settings?.hideFansGroup),
+    exemptSpecialFollows: Boolean(settings?.exemptSpecialFollows),
+    rules: Array.isArray(settings?.rules)
+      ? settings.rules.map((r) => ({
+          ...r,
+          groupIds: Array.isArray(r.groupIds) ? r.groupIds : [],
+        }))
+      : [],
+    updatedAt: Number(settings?.updatedAt ?? 0),
+  };
 }
 
 export async function getMessageFilterSettings(signal?: AbortSignal): Promise<MessageFilterSettings> {
   const response = await fetchJson<{ settings?: MessageFilterSettings }>('/api/admin/message-filters', { signal });
-  return {
-    hideAllSystem: Boolean(response.settings?.hideAllSystem),
-    hideFansGroup: Boolean(response.settings?.hideFansGroup),
-    rules: Array.isArray(response.settings?.rules) ? response.settings.rules : [],
-    updatedAt: Number(response.settings?.updatedAt ?? 0),
-  };
+  return normalizeSettingsResponse(response.settings);
 }
 
 export async function updateMessageFilterSettings(
@@ -42,10 +55,5 @@ export async function updateMessageFilterSettings(
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(input),
   });
-  return {
-    hideAllSystem: Boolean(response.settings?.hideAllSystem),
-    hideFansGroup: Boolean(response.settings?.hideFansGroup),
-    rules: Array.isArray(response.settings?.rules) ? response.settings.rules : [],
-    updatedAt: Number(response.settings?.updatedAt ?? 0),
-  };
+  return normalizeSettingsResponse(response.settings);
 }

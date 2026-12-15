@@ -687,6 +687,13 @@
       "when": 1796700000000,
       "tag": "0097_monitor_rule_message_types",
       "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1796750000000,
+      "tag": "0098_message_filter_exempt_special_follows",
+      "breakpoints": true
     }
   ]
 }

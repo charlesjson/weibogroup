@@ -17,6 +17,7 @@ import (
 	"time"
 	_ "time/tzdata"
 	"weibogroup/internal/archive"
+	"weibogroup/internal/pgnotify"
 	"weibogroup/internal/workerconfig"
 )
 
@@ -71,18 +72,56 @@ func run(ctx context.Context) error {
 	defer rpc.Close()
 	w := &worker{db: opened.ORM, zone: zone, publicURL: link, analysis: rpc}
 	defer w.closeIdleClients()
+	wakeSrc, closePushListener := pgnotify.Listen(ctx, cfg.DatabaseURL, "telegram-worker", pgnotify.ChannelPushJobs)
+	defer closePushListener()
+	wakeTelegram := make(chan struct{}, 1)
+	wakeDiscord := make(chan struct{}, 1)
 	var wg sync.WaitGroup
-	for _, q := range []queue{pushes, publications, discordPushes} {
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case _, ok := <-wakeSrc:
+				if !ok {
+					return
+				}
+				select {
+				case wakeTelegram <- struct{}{}:
+				default:
+				}
+				select {
+				case wakeDiscord <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+	type queueSpec struct {
+		q    queue
+		wake <-chan struct{}
+	}
+	for _, item := range []queueSpec{
+		{q: pushes, wake: wakeTelegram},
+		{q: publications, wake: nil},
+		{q: discordPushes, wake: wakeDiscord},
+	} {
 		wg.Add(1)
-		go func(q queue) {
+		go func(q queue, wake <-chan struct{}) {
 			defer wg.Done()
 			for ctx.Err() == nil {
 				if err := w.drain(ctx, q); err != nil && ctx.Err() == nil {
 					slog.Warn("Notification queue processing failed", "platform", q.platform, "queue", q.table, "error", err)
 				}
-				pause(ctx, 2*time.Second)
+				if wake != nil {
+					pgnotify.WaitOrNotify(ctx, wake, 2*time.Second)
+				} else {
+					pause(ctx, 2*time.Second)
+				}
 			}
-		}(q)
+		}(item.q, item.wake)
 	}
 	wg.Add(1)
 	go func() {

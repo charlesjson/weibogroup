@@ -14,6 +14,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"weibogroup/internal/models"
+	"weibogroup/internal/pgnotify"
 )
 
 type worker struct {
@@ -72,23 +73,33 @@ func (w *worker) claimEvents(ctx context.Context) ([]claim, error) {
 }
 
 func (w *worker) tick(ctx context.Context) error {
-	claims, err := w.claimEvents(ctx)
-	if err != nil {
-		return err
-	}
-	if len(claims) > 0 {
-		slog.Info("matcher claimed events", "count", len(claims))
-	}
 	ruleCache := make(map[string][]rule)
-	for _, c := range claims {
+	const maxBatchesPerTick = 50
+	for batch := 0; batch < maxBatchesPerTick; batch++ {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err = w.process(ctx, c, ruleCache); err != nil && ctx.Err() == nil {
-			// Retry with a fresh transaction and fresh rules after concurrent edits.
-			if err = w.process(ctx, c, nil); err != nil {
-				logFailure("process event", c.ID, err)
+		claims, err := w.claimEvents(ctx)
+		if err != nil {
+			return err
+		}
+		if len(claims) == 0 {
+			return nil
+		}
+		slog.Info("matcher claimed events", "count", len(claims))
+		for _, c := range claims {
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
+			if err = w.process(ctx, c, ruleCache); err != nil && ctx.Err() == nil {
+				// Retry with a fresh transaction and fresh rules after concurrent edits.
+				if err = w.process(ctx, c, nil); err != nil {
+					logFailure("process event", c.ID, err)
+				}
+			}
+		}
+		if len(claims) < 100 {
+			return nil
 		}
 	}
 	return nil
@@ -108,15 +119,9 @@ func (w *worker) process(ctx context.Context, c claim, ruleCache map[string][]ru
 			IsRecalled        int    `gorm:"column:is_recalled"`
 			MessageKind       string `gorm:"column:message_kind"`
 			RawJSON           []byte `gorm:"column:raw_json"`
-			HasAudioAsset     bool   `gorm:"column:has_audio_asset"`
 		}
-		audioAssetSub := tx.Session(&gorm.Session{NewDB: true}).
-			Model(&models.MessageAsset{}).
-			Select("1").
-			Where("message_assets.account_id = m.account_id AND message_assets.group_id = m.group_id AND message_assets.message_id = m.message_id").
-			Where("(message_assets.asset_type = 'audio' OR (message_assets.asset_type = 'fid' AND message_assets.title = '__weibo_audio__'))")
 		if err := tx.Table("messages AS m").
-			Select("m.is_deleted, m.recall_placeholder, m.media_type, m.message_type, m.sub_type, m.is_system, m.is_recalled, m.message_kind, m.raw_json, EXISTS(?) AS has_audio_asset", audioAssetSub).
+			Select("m.is_deleted, m.recall_placeholder, m.media_type, m.message_type, m.sub_type, m.is_system, m.is_recalled, m.message_kind, m.raw_json").
 			Joins("JOIN alert_events a USING(account_id,group_id,message_id)").Where("a.id=?", c.ID).
 			Clauses(clause.Locking{Strength: "SHARE", Table: clause.Table{Name: "m"}}).Limit(1).Find(&msgMeta).Error; err != nil {
 			return err
@@ -155,6 +160,19 @@ func (w *worker) process(ctx context.Context, c claim, ruleCache map[string][]ru
 				Updates(map[string]any{"status": "suppressed-deleted", "claimed_at": nil, "processed_at": models.NowEpochExpr()}).Error
 		}
 		p, payloadOK := parsePayloadOK(row.PayloadJSON)
+		var hasAudioAsset bool
+		if row.OwnerUserID != nil && payloadOK && msgMeta.RecallPlaceholder == 0 && (msgMeta.MediaType == nil || *msgMeta.MediaType == 0) {
+			rules, err := loadRulesCached(ctx, tx, e.Owner, ruleCache)
+			if err != nil {
+				return err
+			}
+			if ownerWatchesAudio(rules) {
+				hasAudioAsset, err = hasMessageAudioAsset(ctx, tx, e.Account, e.Group, e.Message)
+				if err != nil {
+					return err
+				}
+			}
+		}
 		p.MessageTypes = classifyMessageTypes(
 			msgMeta.MediaType,
 			msgMeta.MessageType,
@@ -163,7 +181,7 @@ func (w *worker) process(ctx context.Context, c claim, ruleCache map[string][]ru
 			msgMeta.IsRecalled,
 			msgMeta.MessageKind,
 			msgMeta.RawJSON,
-			msgMeta.HasAudioAsset,
+			hasAudioAsset,
 		)
 		var reason string
 		switch {
@@ -254,21 +272,50 @@ func loadRules(ctx context.Context, tx *gorm.DB, owner string) ([]rule, error) {
 	return rules, nil
 }
 
-func (w *worker) matchEvent(ctx context.Context, tx *gorm.DB, e event, p payload, ruleCache map[string][]rule) error {
-	var rules []rule
-	var ok bool
+func loadRulesCached(ctx context.Context, tx *gorm.DB, owner string, ruleCache map[string][]rule) ([]rule, error) {
 	if ruleCache != nil {
-		rules, ok = ruleCache[e.Owner]
+		if rules, ok := ruleCache[owner]; ok {
+			return rules, nil
+		}
 	}
-	if !ok {
-		var err error
-		rules, err = loadRules(ctx, tx, e.Owner)
-		if err != nil {
-			return err
+	rules, err := loadRules(ctx, tx, owner)
+	if err != nil {
+		return nil, err
+	}
+	if ruleCache != nil {
+		ruleCache[owner] = rules
+	}
+	return rules, nil
+}
+
+func ownerWatchesAudio(rules []rule) bool {
+	for _, r := range rules {
+		if slices.Contains(r.lowerMessageTypes, "audio") || slices.Contains(r.MessageTypes, "audio") {
+			return true
 		}
-		if ruleCache != nil {
-			ruleCache[e.Owner] = rules
-		}
+	}
+	return false
+}
+
+func hasMessageAudioAsset(ctx context.Context, tx *gorm.DB, accountID, groupID, messageID string) (bool, error) {
+	var found int
+	err := tx.WithContext(ctx).
+		Model(&models.MessageAsset{}).
+		Select("1").
+		Where("account_id = ? AND group_id = ? AND message_id = ?", accountID, groupID, messageID).
+		Where("(asset_type = 'audio' OR (asset_type = 'fid' AND title = '__weibo_audio__'))").
+		Limit(1).
+		Find(&found).Error
+	if err != nil {
+		return false, err
+	}
+	return found == 1, nil
+}
+
+func (w *worker) matchEvent(ctx context.Context, tx *gorm.DB, e event, p payload, ruleCache map[string][]rule) error {
+	rules, err := loadRulesCached(ctx, tx, e.Owner, ruleCache)
+	if err != nil {
+		return err
 	}
 	for _, r := range rules {
 		keywords, matchedTypes, matched := r.matchWithTypes(e, p, w.regex)
@@ -408,6 +455,7 @@ func (w *worker) deliver(ctx context.Context, tx *gorm.DB, e event, ruleID int, 
 		d.policy = policy
 		dests = append(dests, d)
 	}
+	deliveredAny := false
 	for _, d := range dests {
 		now := time.Now().In(w.zone)
 		throttle, maximum := d.policy.limits()
@@ -452,12 +500,19 @@ func (w *worker) deliver(ctx context.Context, tx *gorm.DB, e event, ruleID int, 
 			CreatedAt:       ts,
 			UpdatedAt:       ts,
 		}
-		if err := tx.WithContext(ctx).Clauses(clause.OnConflict{
+		res := tx.WithContext(ctx).Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "alert_event_id"}, {Name: "destination_id"}},
 			DoNothing: true,
-		}).Create(&row).Error; err != nil {
-			return err
+		}).Create(&row)
+		if res.Error != nil {
+			return res.Error
 		}
+		if res.RowsAffected > 0 {
+			deliveredAny = true
+		}
+	}
+	if deliveredAny {
+		pgnotify.Notify(ctx, tx, pgnotify.ChannelPushJobs)
 	}
 	return nil
 }

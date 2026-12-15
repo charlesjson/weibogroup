@@ -71,6 +71,47 @@ const HISTORY_INGEST_OPTIONS: Array<{ value: IngestSource; labelKey: string }> =
 
 const TEMPLATE_VARIABLES = ['{{keywords}}', '{{messageType}}', '{{sender}}', '{{group}}', '{{time}}', '{{content}}'] as const;
 
+interface RulePreset {
+  key: string;
+  labelKey: string;
+  nameKey: string;
+  messageTypes: MonitorMessageType[];
+  keywords: string;
+}
+
+const RULE_PRESETS: ReadonlyArray<RulePreset> = [
+  {
+    key: 'red_envelope',
+    labelKey: 'admin.ui.telegram.phase1.rulePresets.redEnvelope',
+    nameKey: 'admin.ui.telegram.phase1.rulePresets.redEnvelopeName',
+    messageTypes: ['red_envelope'],
+    keywords: '',
+  },
+  {
+    key: 'media_bundle',
+    labelKey: 'admin.ui.telegram.phase1.rulePresets.mediaBundle',
+    nameKey: 'admin.ui.telegram.phase1.rulePresets.mediaBundleName',
+    messageTypes: ['image', 'file'],
+    keywords: '',
+  },
+  {
+    key: 'weibo_status',
+    labelKey: 'admin.ui.telegram.phase1.rulePresets.weiboStatus',
+    nameKey: 'admin.ui.telegram.phase1.rulePresets.weiboStatusName',
+    messageTypes: ['weibo_status'],
+    keywords: '',
+  },
+];
+
+function applyRulePreset(preset: RulePreset): void {
+  ruleName.value = t(preset.nameKey);
+  ruleKeywords.value = preset.keywords;
+  selectedMessageTypes.value = [...preset.messageTypes];
+  ruleMatchType.value = 'contains';
+  appliedMsgTypeNotice.value = '';
+  modalError.value = '';
+}
+
 const MESSAGE_TYPE_OPTIONS: ReadonlyArray<{ value: MonitorMessageType; labelKey: string }> = [
   { value: 'red_envelope', labelKey: 'admin.ui.telegram.phase1.messageTypes.red_envelope' },
   { value: 'image', labelKey: 'admin.ui.telegram.phase1.messageTypes.image' },
@@ -558,6 +599,21 @@ async function handleSubmit(): Promise<void> {
     @submit="handleSubmit"
   >
     <div class="modal-form">
+      <div v-if="!isEdit" class="rule-presets-bar">
+        <span class="rule-preset-label">{{ $t('admin.ui.telegram.phase1.rulePresets.title') }}</span>
+        <div class="rule-preset-buttons">
+          <button
+            v-for="preset in RULE_PRESETS"
+            :key="preset.key"
+            type="button"
+            class="rule-preset-btn"
+            @click="applyRulePreset(preset)"
+          >
+            {{ $t(preset.labelKey) }}
+          </button>
+        </div>
+      </div>
+
       <fieldset class="source-picker destination-picker">
         <legend>{{ $t('admin.ui.telegram.phase1.deliveryDestinations') }}</legend>
         <label v-for="target in allTargets" :key="target.id" class="checkbox destination-option">
@@ -916,3 +972,48 @@ async function handleSubmit(): Promise<void> {
     </template>
   </ModalDialog>
 </template>
+
+<style scoped>
+.rule-presets-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px dashed var(--color-line);
+  border-radius: 8px;
+  background: var(--color-wash);
+}
+
+.rule-preset-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-muted);
+}
+
+.rule-preset-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rule-preset-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: var(--color-panel);
+  color: var(--color-ink);
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.rule-preset-btn:hover {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+</style>

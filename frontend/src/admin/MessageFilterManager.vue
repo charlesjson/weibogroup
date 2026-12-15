@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { useI18n, type Composer } from 'vue-i18n';
+import { listAccountGroups, listAccounts } from '../api/accounts';
 import {
   getMessageFilterSettings,
   updateMessageFilterSettings,
@@ -24,8 +25,11 @@ const { t }: Composer<{}, {}, {}, string, never, string> = useI18n({ useScope: '
 
 const hideAllSystem = ref<boolean>(false);
 const hideFansGroup = ref<boolean>(false);
+const exemptSpecialFollows = ref<boolean>(false);
 const rules = ref<MessageFilterRule[]>([]);
 const updatedAt = ref<number>(0);
+
+const availableGroups = ref<Array<{ groupId: string; name: string }>>([]);
 
 const loading = ref<boolean>(false);
 const saving = ref<boolean>(false);
@@ -36,6 +40,7 @@ const editingId = ref<string>('');
 const formMatchType = ref<MessageFilterMatchType>('keyword');
 const formPattern = ref<string>('');
 const formSystemOnly = ref<boolean>(false);
+const formGroupIds = ref<string[]>([]);
 const formNote = ref<string>('');
 
 interface PresetDefinition {
@@ -106,8 +111,53 @@ const patternHint = computed<string>(() => {
 function applySettings(settings: MessageFilterSettings): void {
   hideAllSystem.value = settings.hideAllSystem;
   hideFansGroup.value = settings.hideFansGroup;
+  exemptSpecialFollows.value = settings.exemptSpecialFollows;
   rules.value = settings.rules;
   updatedAt.value = settings.updatedAt;
+}
+
+const groupNameById = computed<Map<string, string>>(() => {
+  const m = new Map<string, string>();
+  for (const g of availableGroups.value) {
+    m.set(g.groupId, g.name || g.groupId);
+  }
+  return m;
+});
+
+function toggleFormGroup(groupId: string): void {
+  const idx = formGroupIds.value.indexOf(groupId);
+  if (idx >= 0) {
+    formGroupIds.value = formGroupIds.value.filter((id) => id !== groupId);
+  } else {
+    formGroupIds.value = [...formGroupIds.value, groupId];
+  }
+}
+
+function formatRuleGroups(groupIds?: string[]): string {
+  if (!groupIds || groupIds.length === 0) {
+    return t('admin.ui.messageFilters.allGroups');
+  }
+  const names = groupIds.map((id) => groupNameById.value.get(id) ?? id);
+  if (names.length <= 2) return names.join('、');
+  return `${names[0]}、${names[1]} +${names.length - 2}`;
+}
+
+async function loadAvailableGroups(): Promise<void> {
+  try {
+    const accounts = await listAccounts();
+    const lists = await Promise.all(accounts.map((acc) => listAccountGroups(acc.accountId).catch(() => [])));
+    const seen = new Map<string, { groupId: string; name: string }>();
+    for (const grpList of lists) {
+      for (const g of grpList) {
+        if (!seen.has(g.groupId)) {
+          seen.set(g.groupId, { groupId: g.groupId, name: g.name || g.groupId });
+        }
+      }
+    }
+    availableGroups.value = Array.from(seen.values());
+  } catch {
+    /* group list is optional metadata for rule scoping */
+  }
 }
 
 const loader: { run: () => Promise<void>; refresh: () => Promise<void>; cancel: () => void } = createLatestTask({
@@ -163,9 +213,15 @@ async function showSaveErrorPopup(error: unknown): Promise<void> {
   });
 }
 
-function normalizedPatternKey(matchType: MessageFilterMatchType, pattern: string, systemOnly: boolean): string {
+function normalizedPatternKey(
+  matchType: MessageFilterMatchType,
+  pattern: string,
+  systemOnly: boolean,
+  groupIds?: string[],
+): string {
   const norm: string = matchType === 'keyword' || matchType === 'sender_name' ? pattern.toLowerCase() : pattern;
-  return `${matchType}\0${norm}\0${systemOnly ? '1' : '0'}`;
+  const groupsKey = [...(groupIds ?? [])].sort().join('\x01');
+  return `${matchType}\0${norm}\0${systemOnly ? '1' : '0'}\0${groupsKey}`;
 }
 
 function validateRuleInput(
@@ -173,8 +229,9 @@ function validateRuleInput(
   rawPattern: string,
   systemOnly: boolean,
   rawNote: string,
+  groupIds: string[] = [],
   ignoreId = '',
-): { ok: true; pattern: string; note: string } | { ok: false; message: string } {
+): { ok: true; pattern: string; note: string; groupIds: string[] } | { ok: false; message: string } {
   const pattern: string = rawPattern.trim();
   const note: string = rawNote.trim();
 
@@ -209,9 +266,10 @@ function validateRuleInput(
     }
   }
 
-  const candidateKey: string = normalizedPatternKey(matchType, pattern, systemOnly);
+  const cleanGroups = Array.from(new Set(groupIds.map((g) => g.trim()).filter(Boolean))).sort();
+  const candidateKey: string = normalizedPatternKey(matchType, pattern, systemOnly, cleanGroups);
   const dup: boolean = rules.value.some(
-    (r) => r.id !== ignoreId && normalizedPatternKey(r.matchType, r.pattern.trim(), r.systemOnly) === candidateKey,
+    (r) => r.id !== ignoreId && normalizedPatternKey(r.matchType, r.pattern.trim(), r.systemOnly, r.groupIds) === candidateKey,
   );
   if (dup) {
     return { ok: false, message: t('admin.ui.messageFilters.errors.duplicateRule') };
@@ -219,15 +277,20 @@ function validateRuleInput(
   if (!ignoreId && rules.value.length >= MAX_RULES) {
     return { ok: false, message: t('admin.ui.messageFilters.errors.tooManyRules', { max: MAX_RULES }) };
   }
-  return { ok: true, pattern, note };
+  return { ok: true, pattern, note, groupIds: cleanGroups };
 }
 
-async function onToggleSwitch(field: 'hideAllSystem' | 'hideFansGroup', nextValue: boolean): Promise<void> {
+async function onToggleSwitch(
+  field: 'hideAllSystem' | 'hideFansGroup' | 'exemptSpecialFollows',
+  nextValue: boolean,
+): Promise<void> {
   if (saving.value) return;
   const prevAll: boolean = hideAllSystem.value;
   const prevFans: boolean = hideFansGroup.value;
+  const prevExempt: boolean = exemptSpecialFollows.value;
   if (field === 'hideAllSystem') hideAllSystem.value = nextValue;
-  else hideFansGroup.value = nextValue;
+  else if (field === 'hideFansGroup') hideFansGroup.value = nextValue;
+  else exemptSpecialFollows.value = nextValue;
 
   saving.value = true;
   statusMsg.value = '';
@@ -238,6 +301,7 @@ async function onToggleSwitch(field: 'hideAllSystem' | 'hideFansGroup', nextValu
   } catch (error: unknown) {
     hideAllSystem.value = prevAll;
     hideFansGroup.value = prevFans;
+    exemptSpecialFollows.value = prevExempt;
     await showSaveErrorPopup(error);
   } finally {
     saving.value = false;
@@ -249,6 +313,7 @@ function resetForm(): void {
   formMatchType.value = 'keyword';
   formPattern.value = '';
   formSystemOnly.value = false;
+  formGroupIds.value = [];
   formNote.value = '';
 }
 
@@ -257,6 +322,7 @@ function startEdit(rule: MessageFilterRule): void {
   formMatchType.value = rule.matchType;
   formPattern.value = rule.pattern;
   formSystemOnly.value = rule.systemOnly;
+  formGroupIds.value = [...(rule.groupIds ?? [])];
   formNote.value = rule.note;
 }
 
@@ -283,6 +349,7 @@ async function submitRuleForm(): Promise<void> {
     formPattern.value,
     formSystemOnly.value,
     formNote.value,
+    formGroupIds.value,
     editingId.value,
   );
   if (!check.ok) {
@@ -297,6 +364,7 @@ async function submitRuleForm(): Promise<void> {
               matchType: formMatchType.value,
               pattern: check.pattern,
               systemOnly: formSystemOnly.value,
+              groupIds: check.groupIds,
               note: check.note,
             }
           : r,
@@ -308,6 +376,7 @@ async function submitRuleForm(): Promise<void> {
           matchType: formMatchType.value,
           pattern: check.pattern,
           systemOnly: formSystemOnly.value,
+          groupIds: check.groupIds,
           note: check.note,
         },
       ];
@@ -350,11 +419,11 @@ async function toggleRuleEnabled(rule: MessageFilterRule): Promise<void> {
 async function toggleRuleScope(rule: MessageFilterRule): Promise<void> {
   if (saving.value) return;
   const nextSystemOnly = !rule.systemOnly;
-  const candidateKey = normalizedPatternKey(rule.matchType, rule.pattern.trim(), nextSystemOnly);
+  const candidateKey = normalizedPatternKey(rule.matchType, rule.pattern.trim(), nextSystemOnly, rule.groupIds);
   const dup = rules.value.some(
     (r) =>
       r.id !== rule.id &&
-      normalizedPatternKey(r.matchType, r.pattern.trim(), r.systemOnly) === candidateKey,
+      normalizedPatternKey(r.matchType, r.pattern.trim(), r.systemOnly, r.groupIds) === candidateKey,
   );
   if (dup) {
     await showValidationPopup(t('admin.ui.messageFilters.errors.duplicateRule'));
@@ -399,7 +468,10 @@ function matchTypeLabel(matchType: MessageFilterMatchType): string {
   return t(`admin.ui.messageFilters.matchTypes.${matchType}`);
 }
 
-onMounted(loader.run);
+onMounted(() => {
+  void loader.run();
+  void loadAvailableGroups();
+});
 </script>
 
 <template>
@@ -448,6 +520,18 @@ onMounted(loader.run);
             <div>
               <strong>{{ $t('admin.ui.messageFilters.hideAllSystemTitle') }}</strong>
               <p>{{ $t('admin.ui.messageFilters.hideAllSystemDesc') }}</p>
+            </div>
+          </label>
+          <label class="switch-item">
+            <input
+              type="checkbox"
+              :checked="exemptSpecialFollows"
+              :disabled="saving"
+              @change="onToggleSwitch('exemptSpecialFollows', ($event.target as HTMLInputElement).checked)"
+            />
+            <div>
+              <strong>{{ $t('admin.ui.messageFilters.exemptSpecialFollowsTitle') }}</strong>
+              <p>{{ $t('admin.ui.messageFilters.exemptSpecialFollowsDesc') }}</p>
             </div>
           </label>
         </div>
@@ -516,6 +600,33 @@ onMounted(loader.run);
             {{ $t('admin.ui.messageFilters.systemOnlyWarningHint') }}
           </p>
 
+          <div v-if="availableGroups.length > 0" class="group-scope-picker">
+            <div class="group-scope-head">
+              <span>{{ $t('admin.ui.messageFilters.fieldGroupScope') }}</span>
+              <button
+                v-if="formGroupIds.length > 0"
+                type="button"
+                class="mini-btn"
+                @click="formGroupIds = []"
+              >
+                {{ $t('admin.ui.messageFilters.allGroups') }}
+              </button>
+            </div>
+            <div class="group-chip-list">
+              <button
+                v-for="grp in availableGroups"
+                :key="grp.groupId"
+                type="button"
+                class="group-chip"
+                :class="{ active: formGroupIds.includes(grp.groupId) }"
+                @click="toggleFormGroup(grp.groupId)"
+              >
+                {{ grp.name }}
+              </button>
+            </div>
+            <span class="group-scope-hint">{{ $t('admin.ui.messageFilters.fieldGroupScopeHint') }}</span>
+          </div>
+
           <div class="form-actions">
             <button type="submit" class="admin-btn" :disabled="saving">
               {{ editingId ? $t('admin.ui.messageFilters.saveRule') : $t('admin.ui.messageFilters.addRule') }}
@@ -553,6 +664,7 @@ onMounted(loader.run);
                 <th>{{ $t('admin.ui.messageFilters.colEnabled') }}</th>
                 <th>{{ $t('admin.ui.messageFilters.colType') }}</th>
                 <th>{{ $t('admin.ui.messageFilters.colPattern') }}</th>
+                <th>{{ $t('admin.ui.messageFilters.colGroupScope') }}</th>
                 <th>{{ $t('admin.ui.messageFilters.colScope') }}</th>
                 <th>{{ $t('admin.ui.messageFilters.colNote') }}</th>
                 <th>{{ $t('admin.ui.messageFilters.colActions') }}</th>
@@ -570,6 +682,11 @@ onMounted(loader.run);
                 </td>
                 <td class="nowrap">{{ matchTypeLabel(rule.matchType) }}</td>
                 <td class="pattern-cell"><code>{{ rule.pattern }}</code></td>
+                <td class="nowrap">
+                  <span class="group-scope-badge" :class="{ scoped: (rule.groupIds?.length ?? 0) > 0 }">
+                    {{ formatRuleGroups(rule.groupIds) }}
+                  </span>
+                </td>
                 <td class="nowrap scope-cell">
                   <button
                     type="button"
@@ -806,6 +923,58 @@ onMounted(loader.run);
   font-size: 11px;
   background: rgba(180, 83, 9, 0.12);
   color: var(--color-warn, #b45309);
+}
+.group-scope-picker {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 6px;
+  padding-top: 4px;
+}
+.group-scope-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--color-muted);
+  font-weight: 600;
+}
+.group-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.group-chip {
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  padding: 3px 10px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+.group-chip.active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-weight: 600;
+}
+.group-scope-hint {
+  font-size: 11.5px;
+  color: var(--color-muted);
+}
+.group-scope-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  background: var(--color-wash);
+  color: var(--color-muted);
+}
+.group-scope-badge.scoped {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-weight: 600;
 }
 @media (max-width: 820px) {
   .rule-form {

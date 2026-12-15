@@ -396,3 +396,102 @@ func TestDecodeEmptyRuleBlobsAndTemplateUpdateOnECMAScriptRegex(t *testing.T) {
 		t.Fatalf("expected template update to succeed on ECMAScript regex rule, got: %s", ans.text)
 	}
 }
+
+func TestAddRuleMsgTypeAndInteractiveTypesPicker(t *testing.T) {
+	kw, types, bad := parseAddRuleArgs("msgtype:red_envelope")
+	if bad != "" || len(kw) != 0 || len(types) != 1 || types[0] != "red_envelope" {
+		t.Fatalf("parseAddRuleArgs(msgtype:red_envelope) got kw=%v types=%v bad=%q", kw, types, bad)
+	}
+	kw, types, bad = parseAddRuleArgs("msgtype:红包,image 重要通知")
+	if bad != "" || len(kw) != 1 || kw[0] != "重要通知" || len(types) != 2 || types[0] != "red_envelope" || types[1] != "image" {
+		t.Fatalf("parseAddRuleArgs(msgtype:红包,image 重要通知) got kw=%v types=%v bad=%q", kw, types, bad)
+	}
+	if _, _, bad = parseAddRuleArgs("msgtype:unknown_type"); bad != "unknown_type" {
+		t.Fatalf("expected badType=unknown_type, got %q", bad)
+	}
+
+	var insertedTypes, insertedKeywords string
+	orm, _ := openMockGormDB(t, func(query string, args []any) ([]string, [][]driver.Value, int64, error) {
+		switch {
+		case strings.Contains(query, `INSERT INTO "push_targets"`):
+			return []string{"id"}, [][]driver.Value{{int64(77)}}, 1, nil
+		case strings.Contains(query, `INSERT INTO "monitor_rules"`):
+			for _, a := range args {
+				if s, ok := a.(string); ok {
+					if strings.Contains(s, "red_envelope") {
+						insertedTypes = s
+					} else if strings.Contains(s, "关键通知") {
+						insertedKeywords = s
+					}
+				}
+			}
+			return []string{"id"}, [][]driver.Value{{int64(12)}}, 1, nil
+		case strings.Contains(query, `INSERT INTO "monitor_rule_destinations"`):
+			return []string{"id"}, [][]driver.Value{{int64(99)}}, 1, nil
+		}
+		return nil, nil, 0, nil
+	})
+	w := &worker{db: orm, zone: time.UTC}
+	s := scope{
+		bot:    bot{ID: 1, Owner: "owner-1", Locale: "zh-CN"},
+		chat:   tgChat{ID: 100, Type: "private"},
+		actor:  tgUser{ID: 100, Language: "zh"},
+		chatID: "100",
+		userID: "100",
+		rank:   3,
+	}
+
+	addAns, err := w.ruleCommand(context.Background(), orm, s, "addrule", "msgtype:红包,image 关键通知", "", 1)
+	if err != nil {
+		t.Fatalf("addrule msgtype failed: %v", err)
+	}
+	if insertedTypes != `["red_envelope","image"]` || insertedKeywords != `["关键通知"]` {
+		t.Fatalf("unexpected inserted rule payloads: types=%q keywords=%q", insertedTypes, insertedKeywords)
+	}
+	if !strings.Contains(addAns.text, "#12") {
+		t.Fatalf("unexpected addrule success message: %s", addAns.text)
+	}
+
+	// Test interactive typesPicker and toggletype add / remove / empty-condition guard.
+	currentTypesJSON := `["red_envelope"]`
+	currentKeywordsJSON := `[]`
+	updatedTypesCol := ""
+	orm2, _ := openMockGormDB(t, func(query string, args []any) ([]string, [][]driver.Value, int64, error) {
+		switch {
+		case strings.Contains(query, "FROM monitor_rules AS r"):
+			return []string{"id", "dest_id", "dest_count", "enabled", "dest_enabled", "name", "match_type", "template", "keywords", "message_types", "source_accounts", "source_groups", "source_sender_uids", "source_sender_names"},
+				[][]driver.Value{{
+					int64(5), int64(50), int64(1), int64(1), int64(1),
+					"红包", "contains", "", []byte(currentKeywordsJSON), []byte(currentTypesJSON), []byte(`[]`), []byte(`[]`), []byte(`[]`), []byte(`[]`),
+				}}, 1, nil
+		case strings.Contains(query, `UPDATE "monitor_rules"`):
+			updatedTypesCol, _ = args[0].(string)
+			return nil, nil, 1, nil
+		}
+		return nil, nil, 0, nil
+	})
+	w2 := &worker{db: orm2, zone: time.UTC}
+	sCB := s
+	sCB.isCallback = true
+
+	picker, err := w2.ruleCommand(context.Background(), orm2, sCB, "card", "5", "types", 2)
+	if err != nil {
+		t.Fatalf("types picker failed: %v", err)
+	}
+	if len(picker.buttons) != 7 || picker.buttons[0][0]["callback_data"] != "sr:5:toggletype:red_envelope" || picker.buttons[6][0]["callback_data"] != "sr:5" {
+		t.Fatalf("unexpected types picker buttons: %#v", picker.buttons)
+	}
+
+	// Adding image produces ["red_envelope","image"].
+	added, err := w2.ruleCommand(context.Background(), orm2, sCB, "card", "5", "toggletype:image", 3)
+	if err != nil || updatedTypesCol != `["red_envelope","image"]` || added.callback != "已更新" {
+		t.Fatalf("toggletype:image add failed: err=%v col=%q cb=%q", err, updatedTypesCol, added.callback)
+	}
+
+	// Removing last message type when keywords & senders are empty is rejected cleanly.
+	updatedTypesCol = ""
+	rejected, err := w2.ruleCommand(context.Background(), orm2, sCB, "card", "5", "toggletype:red_envelope", 4)
+	if err != nil || updatedTypesCol != "" || !rejected.showAlert || !strings.Contains(rejected.callback, "至少需保留") {
+		t.Fatalf("expected non-empty guard when toggling off last type: err=%v col=%q ans=%#v", err, updatedTypesCol, rejected)
+	}
+}

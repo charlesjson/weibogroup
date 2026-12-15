@@ -202,22 +202,42 @@ const packetKinds = `('red_envelope','redpacket','red_packet')`
 var mediaSQL = map[string]string{
 	"image":         "m.media_type=1",
 	"img":           "m.media_type=1",
+	"图片":            "m.media_type=1",
 	"video":         "m.media_type=10",
+	"视频":            "m.media_type=10",
 	"file":          "m.media_type=5",
+	"文件":            "m.media_type=5",
 	"audio":         "audio",
 	"voice":         "audio",
+	"语音":            "audio",
 	"link":          "m.media_type=11",
 	"url":           "m.media_type=11",
+	"链接":            "m.media_type=11",
+	"卡片":            "m.media_type=11",
 	"emoticon":      "m.media_type in (9,15)",
 	"emoji":         "m.media_type in (9,15)",
+	"表情":            "m.media_type in (9,15)",
 	"text":          "coalesce(m.media_type,0)=0",
+	"文本":            "coalesce(m.media_type,0)=0",
+	"纯文本":           "coalesce(m.media_type,0)=0",
+	"文字":            "coalesce(m.media_type,0)=0",
 	"system":        "m.is_system=1",
 	"system_notice": "m.is_system=1",
+	"系统":            "m.is_system=1",
+	"系统消息":          "m.is_system=1",
 	"recall":        "m.message_type=344",
+	"撤回":            "m.message_type=344",
+	"撤回消息":          "m.message_type=344",
 	"red_envelope":  "red_envelope",
 	"redenvelope":   "red_envelope",
 	"hongbao":       "red_envelope",
+	"红包":            "red_envelope",
 	"weibo_status":  "m.media_type=14",
+	"微博":            "m.media_type=14",
+	"微博动态":          "m.media_type=14",
+	"微博分享":          "m.media_type=14",
+	"动态":            "m.media_type=14",
+	"转发":            "m.media_type=14",
 }
 
 type bindings []any
@@ -257,9 +277,9 @@ func packetMediaPredicate(db *gorm.DB, b *bindings) string {
 
 func mediaPredicate(db *gorm.DB, term string, b *bindings) string {
 	switch term {
-	case "audio", "voice":
+	case "audio", "voice", "语音":
 		return "(m.media_type = 4 OR EXISTS (" + b.q(audioAssetExistsSubq(db)) + "))"
-	case "red_envelope", "redenvelope", "hongbao":
+	case "red_envelope", "redenvelope", "hongbao", "红包":
 		return packetMediaPredicate(db, b)
 	}
 	return mediaSQL[term]
@@ -624,9 +644,9 @@ func (e *expr) matches(row object, positive bool) (bool, []atom) {
 	if a.kind == "media" {
 		m := fmt.Sprint(row["mediaType"])
 		switch a.term {
-		case "image", "img":
+		case "image", "img", "图片":
 			hit = m == "1"
-		case "audio", "voice":
+		case "audio", "voice", "语音":
 			hit = m == "4"
 			assets, _ := row["assets"].([]object)
 			for _, a := range assets {
@@ -634,21 +654,21 @@ func (e *expr) matches(row object, positive bool) (bool, []atom) {
 					hit = true
 				}
 			}
-		case "video":
+		case "video", "视频":
 			hit = m == "10"
-		case "file":
+		case "file", "文件":
 			hit = m == "5"
-		case "link", "url":
+		case "link", "url", "链接", "卡片":
 			hit = m == "11"
-		case "emoticon", "emoji":
+		case "emoticon", "emoji", "表情":
 			hit = m == "9" || m == "15"
-		case "system", "system_notice":
+		case "system", "system_notice", "系统", "系统消息":
 			hit = row["isSystem"] == true
-		case "recall":
+		case "recall", "撤回", "撤回消息":
 			hit = fmt.Sprint(row["messageType"]) == "344"
-		case "text":
+		case "text", "文本", "纯文本", "文字":
 			hit = row["mediaType"] == nil || m == "0"
-		case "weibo_status":
+		case "weibo_status", "微博", "微博动态", "微博分享", "动态", "转发":
 			hit = m == "14"
 		default:
 			raw := obj(row["rawJson"])

@@ -19,6 +19,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"weibogroup/internal/models"
+	"weibogroup/internal/pgnotify"
 	"weibogroup/internal/workerconfig"
 )
 
@@ -1249,6 +1250,7 @@ func (s *Store) InsertAlertEvents(ctx context.Context, events []PendingAlertEven
 		Select("1").
 		Where("(messages.account_id, messages.group_id, messages.message_id) = (excluded.account_id, excluded.group_id, excluded.message_id) AND messages.is_deleted = 0 AND messages.recall_placeholder = 0 AND messages.alert_eligible = 1")
 	const batchSize = 200
+	insertedAny := false
 	for start := 0; start < len(keys); start += batchSize {
 		end := min(start+batchSize, len(keys))
 		rows := make([]models.AlertEvent, 0, end-start)
@@ -1264,7 +1266,7 @@ func (s *Store) InsertAlertEvents(ctx context.Context, events []PendingAlertEven
 				CreatedAt:   now,
 			})
 		}
-		if err := s.gdb(ctx).Select("AccountID", "GroupID", "MessageID", "Source", "PayloadJSON", "Status", "CreatedAt").Clauses(clause.OnConflict{
+		res := s.gdb(ctx).Select("AccountID", "GroupID", "MessageID", "Source", "PayloadJSON", "Status", "CreatedAt").Clauses(clause.OnConflict{
 			Columns: []clause.Column{{Name: "account_id"}, {Name: "group_id"}, {Name: "message_id"}},
 			DoUpdates: clause.Assignments(map[string]any{
 				"source":       gorm.Expr("excluded.source"),
@@ -1278,9 +1280,16 @@ func (s *Store) InsertAlertEvents(ctx context.Context, events []PendingAlertEven
 				SQL:  "alert_events.status = 'awaiting-original' AND EXISTS(?)",
 				Vars: []any{eligibleMsgSub},
 			}}},
-		}).Create(&rows).Error; err != nil {
-			return err
+		}).Create(&rows)
+		if res.Error != nil {
+			return res.Error
 		}
+		if res.RowsAffected > 0 {
+			insertedAny = true
+		}
+	}
+	if insertedAny {
+		pgnotify.Notify(ctx, s.gdb(ctx), pgnotify.ChannelAlertEvents)
 	}
 	return nil
 }

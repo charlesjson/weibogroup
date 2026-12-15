@@ -57,6 +57,40 @@ func TestNormalizeAndValidateMessageFilterRules(t *testing.T) {
 		}
 	})
 
+	t.Run("normalizes groupIds and scopes duplicates by groupIds", func(t *testing.T) {
+		rules, err := s.normalizeAndValidateMessageFilterRules(ctx, []any{
+			map[string]any{
+				"matchType":  "keyword",
+				"pattern":    "早上好",
+				"systemOnly": false,
+				"groupIds":   []any{" g2 ", "g1", "g2", ""},
+			},
+			map[string]any{
+				"matchType":  "keyword",
+				"pattern":    "早上好",
+				"systemOnly": false,
+				"groupIds":   []any{"g3"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error for distinct group scopes: %v", err)
+		}
+		if !slices.Equal(rules[0].GroupIDs, []string{"g1", "g2"}) {
+			t.Fatalf("expected sorted deduped groupIds [g1 g2], got %v", rules[0].GroupIDs)
+		}
+		_, err = s.normalizeAndValidateMessageFilterRules(ctx, []any{
+			map[string]any{
+				"matchType": "keyword",
+				"pattern":   "x",
+				"groupIds":  []any{"bad\nid"},
+			},
+		})
+		var ae apiError
+		if !errors.As(err, &ae) || ae.status != 400 || ae.code != "INVALID_FILTER_RULE" {
+			t.Fatalf("expected 400 INVALID_FILTER_RULE for invalid groupId, got %#v (err=%v)", ae, err)
+		}
+	})
+
 	t.Run("rejects invalid inputs with structured 400 apiError", func(t *testing.T) {
 		cases := []struct {
 			name     string
@@ -199,6 +233,28 @@ func TestMessageFilterGormExprs(t *testing.T) {
 	if got := len(messageFilterGormExprs(allSys, "m")); got != 1 {
 		t.Fatalf("expected hideAllSystem to supersede hideFansGroup & systemOnly rules, got %d exprs", got)
 	}
+
+	scoped := messageFilterConfig{
+		ExemptSpecialFollows: true,
+		specialFollowUIDs:    []string{"11111", "22222"},
+		Rules: []messageFilterRule{
+			{ID: "g", Enabled: true, MatchType: "sender_uid", Pattern: "99999", GroupIDs: []string{"grp-a", "grp-b"}},
+		},
+	}
+	scopedStmt := applyMessageFilterToGorm(
+		db.Table("messages AS m").Select("m.message_id"),
+		scoped, "m",
+	).Find(&rows).Statement
+	scopedSQL := scopedStmt.SQL.String()
+	for _, needle := range []string{`"m"."sender_uid" IN`, `"m"."group_id" NOT IN`, `"m"."sender_uid" <>`} {
+		if !strings.Contains(scopedSQL, needle) {
+			t.Fatalf("scoped/exempt SQL missing %q:\n%s", needle, scopedSQL)
+		}
+	}
+	wantScopedVars := []any{"11111", "22222", "grp-a", "grp-b", "99999"}
+	if !slices.Equal(scopedStmt.Vars, wantScopedVars) {
+		t.Fatalf("scoped vars = %#v, want %#v", scopedStmt.Vars, wantScopedVars)
+	}
 }
 
 func TestMessageFilterRouteSchemasLoaded(t *testing.T) {
@@ -216,7 +272,14 @@ func TestMessageFilterRouteSchemasLoaded(t *testing.T) {
 	if err := patchContract.Body.check(object{}, "body"); err == nil {
 		t.Fatal("expected empty PATCH body to be rejected by minProperties")
 	}
-	if err := patchContract.Body.check(object{"hideFansGroup": true}, "body"); err != nil {
-		t.Fatalf("expected valid PATCH body to pass: %v", err)
+	if err := patchContract.Body.check(object{"hideFansGroup": true, "exemptSpecialFollows": true}, "body"); err != nil {
+		t.Fatalf("expected valid PATCH body with exemptSpecialFollows to pass: %v", err)
+	}
+	if err := patchContract.Body.check(object{
+		"rules": []any{
+			object{"matchType": "keyword", "pattern": "spam", "groupIds": []any{"10001"}},
+		},
+	}, "body"); err != nil {
+		t.Fatalf("expected valid PATCH body with rule groupIds to pass: %v", err)
 	}
 }

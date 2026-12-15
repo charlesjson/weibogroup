@@ -22,6 +22,7 @@ import (
 
 	"weibogroup/internal/archive"
 	"weibogroup/internal/models"
+	"weibogroup/internal/pgnotify"
 	"weibogroup/internal/workerconfig"
 )
 
@@ -78,6 +79,7 @@ func backfillStep(gdb *gorm.DB) func(context.Context) (bool, error) {
 		if len(missing) == 0 {
 			return false, nil
 		}
+		inserted := false
 		for i := 0; i < len(missing); i += 500 {
 			chunk := missing[i:min(i+500, len(missing))]
 			tuples := make([][]any, len(chunk))
@@ -129,9 +131,16 @@ func backfillStep(gdb *gorm.DB) func(context.Context) (bool, error) {
 					CreatedAt:   r.InsertedAt,
 				})
 			}
-			if err := gdb.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(&events, 250).Error; err != nil {
-				return hasMore, err
+			res := gdb.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(&events, 250)
+			if res.Error != nil {
+				return hasMore, res.Error
 			}
+			if res.RowsAffected > 0 {
+				inserted = true
+			}
+		}
+		if inserted {
+			pgnotify.Notify(ctx, gdb, pgnotify.ChannelAlertEvents)
 		}
 		return hasMore, nil
 	}
@@ -234,9 +243,18 @@ func run() error {
 	defer runtime.UnlockOSThread()
 	regex := newRegexEngine()
 	defer regex.close()
+	wakeAlerts, closeAlertListener := pgnotify.Listen(ctx, cfg.DatabaseURL, "matcher", pgnotify.ChannelAlertEvents)
+	defer closeAlertListener()
 	w := worker{gdb, zone, regex}
 	slog.Info("matcher starting")
-	periodic(ctx, "match", 5*time.Second, w.tick)
+	for ctx.Err() == nil {
+		if err := w.tick(ctx); err != nil && ctx.Err() == nil {
+			logFailure("match", 0, err)
+		}
+		if !pgnotify.WaitOrNotify(ctx, wakeAlerts, 5*time.Second) {
+			break
+		}
+	}
 	tasks.Wait()
 	slog.Info("matcher stopped")
 	return nil

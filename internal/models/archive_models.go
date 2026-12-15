@@ -284,11 +284,12 @@ func (WeiboEmojiAsset) TableName() string { return "weibo_emoji_assets" }
 
 // MessageFilterSetting stores per-owner admin system/noise message filter preferences and custom rules.
 type MessageFilterSetting struct {
-	OwnerUserID   string `gorm:"column:owner_user_id;primaryKey;type:text"`
-	HideAllSystem bool   `gorm:"column:hide_all_system;not null;default:false"`
-	HideFansGroup bool   `gorm:"column:hide_fans_group;not null;default:false"`
-	RulesJSON     string `gorm:"column:rules_json;type:text;not null;default:'[]'"`
-	UpdatedAt     int64  `gorm:"column:updated_at;not null;default:0"`
+	OwnerUserID          string `gorm:"column:owner_user_id;primaryKey;type:text"`
+	HideAllSystem        bool   `gorm:"column:hide_all_system;not null;default:false"`
+	HideFansGroup        bool   `gorm:"column:hide_fans_group;not null;default:false"`
+	ExemptSpecialFollows bool   `gorm:"column:exempt_special_follows;not null;default:false"`
+	RulesJSON            string `gorm:"column:rules_json;type:text;not null;default:'[]'"`
+	UpdatedAt            int64  `gorm:"column:updated_at;not null;default:0"`
 }
 
 func (MessageFilterSetting) TableName() string { return "message_filter_settings" }

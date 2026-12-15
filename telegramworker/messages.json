@@ -72,8 +72,8 @@
     "/useprompt <number, name, or off> - Select a prompt profile"
   ],
   "command.help.addRule": [
-    "/addrule <关键词> - 新增规则（支持逗号、顿号或换行分隔）",
-    "/addrule <keywords> - Add a rule (comma or newline separated)"
+    "/addrule <关键词 | msgtype:类型> - 新增规则（支持 msgtype:红包,image 等）",
+    "/addrule <keywords | msgtype:type> - Add a rule (supports msgtype:red_envelope,image)"
   ],
   "command.help.watchUser": [
     "/watchuser <微博UID> [关键词] - 监控指定用户",
@@ -287,6 +287,18 @@
     "✏️ 关键词",
     "✏️ Keywords"
   ],
+  "command.rule.editTypes": [
+    "✏️ 消息类型",
+    "✏️ Message types"
+  ],
+  "command.rule.typesPrompt": [
+    "请选择规则 #{id} 要监测的消息类型（当前：{current}）：",
+    "Toggle message types monitored by rule #{id} (current: {current}):"
+  ],
+  "command.rule.cannotClearLastCondition": [
+    "⚠️ 至少需保留一项触发条件（关键词、消息类型或发送者），无法清空最后一个条件。",
+    "⚠️ A rule must keep at least one trigger condition (keywords, message types, or senders)."
+  ],
   "command.rule.editMatchType": [
     "✏️ 匹配方式",
     "✏️ Match type"
@@ -384,8 +396,8 @@
     "template"
   ],
   "command.addRule.usage": [
-    "用法：/addrule <关键词>",
-    "Usage: /addrule <keywords>"
+    "用法：/addrule <关键词> 或 /addrule msgtype:<类型> [关键词]\n示例：/addrule msgtype:红包、/addrule msgtype:image,file 重要通知",
+    "Usage: /addrule <keywords> or /addrule msgtype:<type> [keywords]\nExample: /addrule msgtype:red_envelope"
   ],
   "command.addRule.success": [
     "✅ 已添加规则 #{id}：{keywords}",

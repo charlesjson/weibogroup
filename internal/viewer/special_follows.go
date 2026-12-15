@@ -254,6 +254,7 @@ func (s *Server) createSpecialFollow(r *request) (any, error) {
 		return nil, err
 	}
 	s.invalidateSpecialFollowCache(r.owner)
+	s.invalidateMessageFilterCache(r.owner)
 	return object{"follow": createdObj}, nil
 }
 
@@ -305,6 +306,7 @@ func (s *Server) updateSpecialFollow(r *request) (any, error) {
 		return nil, err
 	}
 	s.invalidateSpecialFollowCache(r.owner)
+	s.invalidateMessageFilterCache(r.owner)
 	return object{"follow": updatedObj}, nil
 }
 
@@ -323,6 +325,7 @@ func (s *Server) deleteSpecialFollow(r *request) (any, error) {
 		return nil, res.Error
 	}
 	s.invalidateSpecialFollowCache(r.owner)
+	s.invalidateMessageFilterCache(r.owner)
 	return object{"ok": true, "deleted": res.RowsAffected}, nil
 }
 

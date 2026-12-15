@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -20,6 +21,8 @@ const (
 	fansGroupSenderUID      = "5394206608"
 	fansGroupSenderName     = "粉丝群"
 	maxMessageFilterRules   = 100
+	maxFilterRuleGroupIDs   = 50
+	maxFilterGroupIDLen     = 128
 	maxFilterPatternLen     = 200
 	maxSenderNamePatternLen = 100
 	maxFilterNoteLen        = 120
@@ -29,19 +32,22 @@ const (
 var filterSenderUIDPattern = regexp.MustCompile(`^[1-9][0-9]{0,29}$`)
 
 type messageFilterRule struct {
-	ID         string `json:"id"`
-	Enabled    bool   `json:"enabled"`
-	MatchType  string `json:"matchType"`
-	Pattern    string `json:"pattern"`
-	SystemOnly bool   `json:"systemOnly"`
-	Note       string `json:"note"`
+	ID         string   `json:"id"`
+	Enabled    bool     `json:"enabled"`
+	MatchType  string   `json:"matchType"`
+	Pattern    string   `json:"pattern"`
+	SystemOnly bool     `json:"systemOnly"`
+	GroupIDs   []string `json:"groupIds,omitempty"`
+	Note       string   `json:"note"`
 }
 
 type messageFilterConfig struct {
-	HideAllSystem bool                `json:"hideAllSystem"`
-	HideFansGroup bool                `json:"hideFansGroup"`
-	Rules         []messageFilterRule `json:"rules"`
-	UpdatedAt     int64               `json:"updatedAt"`
+	HideAllSystem        bool                `json:"hideAllSystem"`
+	HideFansGroup        bool                `json:"hideFansGroup"`
+	ExemptSpecialFollows bool                `json:"exemptSpecialFollows"`
+	Rules                []messageFilterRule `json:"rules"`
+	UpdatedAt            int64               `json:"updatedAt"`
+	specialFollowUIDs    []string
 }
 
 type cachedMessageFilter struct {
@@ -55,8 +61,16 @@ func defaultMessageFilterConfig() messageFilterConfig {
 
 func (c messageFilterConfig) clone() messageFilterConfig {
 	rules := make([]messageFilterRule, len(c.Rules))
-	copy(rules, c.Rules)
+	for i, r := range c.Rules {
+		if len(r.GroupIDs) > 0 {
+			r.GroupIDs = slices.Clone(r.GroupIDs)
+		}
+		rules[i] = r
+	}
 	c.Rules = rules
+	if len(c.specialFollowUIDs) > 0 {
+		c.specialFollowUIDs = slices.Clone(c.specialFollowUIDs)
+	}
 	return c
 }
 
@@ -75,20 +89,26 @@ func (c messageFilterConfig) hasActiveFilters() bool {
 func (c messageFilterConfig) toResponse() object {
 	rules := make([]object, 0, len(c.Rules))
 	for _, r := range c.Rules {
+		groupIDs := r.GroupIDs
+		if groupIDs == nil {
+			groupIDs = []string{}
+		}
 		rules = append(rules, object{
 			"id":         r.ID,
 			"enabled":    r.Enabled,
 			"matchType":  r.MatchType,
 			"pattern":    r.Pattern,
 			"systemOnly": r.SystemOnly,
+			"groupIds":   groupIDs,
 			"note":       r.Note,
 		})
 	}
 	return object{
-		"hideAllSystem": c.HideAllSystem,
-		"hideFansGroup": c.HideFansGroup,
-		"rules":         rules,
-		"updatedAt":     c.UpdatedAt,
+		"hideAllSystem":        c.HideAllSystem,
+		"hideFansGroup":        c.HideFansGroup,
+		"exemptSpecialFollows": c.ExemptSpecialFollows,
+		"rules":                rules,
+		"updatedAt":            c.UpdatedAt,
 	}
 }
 
@@ -123,12 +143,25 @@ func (s *Server) fetchMessageFilterConfigDB(ctx context.Context, db *gorm.DB, ow
 	if rules == nil {
 		rules = []messageFilterRule{}
 	}
-	return messageFilterConfig{
-		HideAllSystem: row.HideAllSystem,
-		HideFansGroup: row.HideFansGroup,
-		Rules:         rules,
-		UpdatedAt:     row.UpdatedAt,
-	}, nil
+	cfg := messageFilterConfig{
+		HideAllSystem:        row.HideAllSystem,
+		HideFansGroup:        row.HideFansGroup,
+		ExemptSpecialFollows: row.ExemptSpecialFollows,
+		Rules:                rules,
+		UpdatedAt:            row.UpdatedAt,
+	}
+	if row.ExemptSpecialFollows {
+		var uids []string
+		if err := db.WithContext(ctx).
+			Model(&models.SpecialFollow{}).
+			Where(map[string]any{"owner_user_id": owner, "enabled": true}).
+			Order("uid ASC").
+			Pluck("uid", &uids).Error; err != nil {
+			return defaultMessageFilterConfig(), err
+		}
+		cfg.specialFollowUIDs = uids
+	}
+	return cfg, nil
 }
 
 func (s *Server) loadMessageFilterConfig(ctx context.Context, owner string) messageFilterConfig {
@@ -171,6 +204,7 @@ func (s *Server) normalizeAndValidateMessageFilterRules(ctx context.Context, raw
 		matchType  string
 		pattern    string
 		systemOnly bool
+		groupScope string
 	}
 	seen := make(map[dedupKey]struct{}, len(rawList))
 	out := make([]messageFilterRule, 0, len(rawList))
@@ -236,7 +270,16 @@ func (s *Server) normalizeAndValidateMessageFilterRules(ctx context.Context, raw
 		if matchType == "keyword" || matchType == "sender_name" {
 			normPat = strings.ToLower(pattern)
 		}
-		k := dedupKey{matchType: matchType, pattern: normPat, systemOnly: systemOnly}
+		groupIDs, err := normalizeFilterRuleGroupIDs(m["groupIds"])
+		if err != nil {
+			return nil, err
+		}
+		k := dedupKey{
+			matchType:  matchType,
+			pattern:    normPat,
+			systemOnly: systemOnly,
+			groupScope: strings.Join(groupIDs, "\x00"),
+		}
 		if _, dup := seen[k]; dup {
 			return nil, apiError{400, "DUPLICATE_FILTER_RULE", "Duplicate filter rule: " + pattern}
 		}
@@ -248,9 +291,47 @@ func (s *Server) normalizeAndValidateMessageFilterRules(ctx context.Context, raw
 			MatchType:  matchType,
 			Pattern:    pattern,
 			SystemOnly: systemOnly,
+			GroupIDs:   groupIDs,
 			Note:       note,
 		})
 	}
+	return out, nil
+}
+
+func normalizeFilterRuleGroupIDs(raw any) ([]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	items, ok := raw.([]any)
+	if !ok {
+		return nil, apiError{400, "INVALID_FILTER_RULE", "groupIds must be an array"}
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, len(items))
+	for _, entry := range items {
+		gid := jsvalue.Trim(txt(entry))
+		if gid == "" {
+			continue
+		}
+		if containsControlChars(gid) || utf8.RuneCountInString(gid) > maxFilterGroupIDLen {
+			return nil, apiError{400, "INVALID_FILTER_RULE", "groupId is invalid"}
+		}
+		if _, dup := seen[gid]; dup {
+			continue
+		}
+		seen[gid] = struct{}{}
+		out = append(out, gid)
+	}
+	if len(out) > maxFilterRuleGroupIDs {
+		return nil, apiError{400, "INVALID_FILTER_RULE", "Too many groupIds in one rule"}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	slices.Sort(out)
 	return out, nil
 }
 
@@ -278,6 +359,9 @@ func (s *Server) updateMessageFilters(r *request) (any, error) {
 		if v, ok := r.body["hideFansGroup"].(bool); ok {
 			cur.HideFansGroup = v
 		}
+		if v, ok := r.body["exemptSpecialFollows"].(bool); ok {
+			cur.ExemptSpecialFollows = v
+		}
 		if rawRules, exists := r.body["rules"]; exists {
 			rawSlice, ok := rawRules.([]any)
 			if !ok {
@@ -299,11 +383,12 @@ func (s *Server) updateMessageFilters(r *request) (any, error) {
 		now := time.Now().Unix()
 		cur.UpdatedAt = now
 		row := models.MessageFilterSetting{
-			OwnerUserID:   r.owner,
-			HideAllSystem: cur.HideAllSystem,
-			HideFansGroup: cur.HideFansGroup,
-			RulesJSON:     string(rulesJSON),
-			UpdatedAt:     now,
+			OwnerUserID:          r.owner,
+			HideAllSystem:        cur.HideAllSystem,
+			HideFansGroup:        cur.HideFansGroup,
+			ExemptSpecialFollows: cur.ExemptSpecialFollows,
+			RulesJSON:            string(rulesJSON),
+			UpdatedAt:            now,
 		}
 		if err := tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "owner_user_id"}},
@@ -381,10 +466,24 @@ func messageFilterGormExprs(cfg messageFilterConfig, table string) []clause.Expr
 		default:
 			continue
 		}
+		ruleExpr := cond
 		if rule.SystemOnly {
-			exprs = append(exprs, clause.Or(notSystemClause(table), cond))
-		} else {
-			exprs = append(exprs, cond)
+			ruleExpr = clause.Or(notSystemClause(table), cond)
+		}
+		if len(rule.GroupIDs) > 0 {
+			ruleExpr = clause.Or(
+				clause.Not(clause.IN{Column: clause.Column{Table: table, Name: "group_id"}, Values: anySliceFromStrings(rule.GroupIDs)}),
+				ruleExpr,
+			)
+		}
+		exprs = append(exprs, ruleExpr)
+	}
+	if cfg.ExemptSpecialFollows && len(cfg.specialFollowUIDs) > 0 && len(exprs) > 0 {
+		return []clause.Expression{
+			clause.Or(
+				clause.IN{Column: clause.Column{Table: table, Name: "sender_uid"}, Values: anySliceFromStrings(cfg.specialFollowUIDs)},
+				clause.And(exprs...),
+			),
 		}
 	}
 	return exprs

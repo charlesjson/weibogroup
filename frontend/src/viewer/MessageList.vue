@@ -37,6 +37,7 @@ const emit = defineEmits<{
   (e: 'load-newer'): void;
   (e: 'load-more-search'): void;
   (e: 'anchor-click', message: Message): void;
+  (e: 'view-in-context', message: Message): void;
   (e: 'context-menu', event: MouseEvent, message: Message): void;
   (e: 'quick-react', message: Message, attitude: string, cancel: boolean): void;
   (e: 'reply', message: Message): void;
@@ -484,7 +485,9 @@ defineExpose({ stickToBottom, revealUnread, focusMessageElement });
             :grouped="row.grouped"
             :is-self="row.isSelf"
             :is-special-follow="Boolean(row.msg.senderUid && specialFollowUids?.has(String(row.msg.senderUid)))"
+            :search-mode="isSearchList"
             @anchor-click="onAnchorClick"
+            @view-in-context="emit('view-in-context', $event)"
             @context-menu="onContextMenu"
             @quick-react="onQuickReact"
             @reply="onReply"

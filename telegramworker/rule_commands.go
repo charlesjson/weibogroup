@@ -181,6 +181,26 @@ func validateRegexPatterns(patterns []string, s scope) (string, bool) {
 func jsonArray(v []string) string { b, _ := json.Marshal(v); return string(b) }
 
 var senderPattern = regexp.MustCompile(`^(\d+)(?:\s+([\s\S]+))?$`)
+var addRuleMsgTypePattern = regexp.MustCompile(`(?i)(?:^|\s)msgtype:([^\s]+)`)
+
+func parseAddRuleArgs(raw string) (keywords []string, msgTypes []string, badType string) {
+	var rawTypes []string
+	cleaned := addRuleMsgTypePattern.ReplaceAllStringFunc(raw, func(match string) string {
+		trimmed := strings.TrimSpace(match)
+		if len(trimmed) > 8 {
+			rawTypes = append(rawTypes, list(trimmed[8:])...)
+		}
+		return " "
+	})
+	if len(rawTypes) > 0 {
+		msgTypes, badType = normalizeTelegramMessageTypes(rawTypes)
+		if badType != "" {
+			return nil, nil, badType
+		}
+	}
+	keywords = list(cleaned)
+	return keywords, msgTypes, ""
+}
 
 func (s scope) addRule(ctx context.Context, tx *gorm.DB, cmd, arg string) (answer, error) {
 	uid := ""
@@ -193,8 +213,11 @@ func (s scope) addRule(ctx context.Context, tx *gorm.DB, cmd, arg string) (answe
 		uid, arg = m[1], m[2]
 		senders = append(senders, uid)
 	}
-	keywords := list(arg)
-	if len(keywords) == 0 && uid == "" {
+	keywords, msgTypes, badType := parseAddRuleArgs(arg)
+	if badType != "" {
+		return say(s.text("command.setRule.invalidMessageType", "type", badType)), nil
+	}
+	if len(keywords) == 0 && len(msgTypes) == 0 && uid == "" {
 		return say(s.text("command.addRule.usage")), nil
 	}
 	target, err := s.target(ctx, tx)
@@ -202,6 +225,11 @@ func (s scope) addRule(ctx context.Context, tx *gorm.DB, cmd, arg string) (answe
 		return answer{}, err
 	}
 	name := s.join(keywords)
+	if name == "" && len(msgTypes) > 0 {
+		name = s.formatRuleTypes(msgTypes)
+	} else if name != "" && len(msgTypes) > 0 {
+		name = s.formatRuleTypes(msgTypes) + " · " + name
+	}
 	suffix := ""
 	if uid != "" {
 		if name != "" {
@@ -219,6 +247,7 @@ func (s scope) addRule(ctx context.Context, tx *gorm.DB, cmd, arg string) (answe
 		Platform:         s.bot.platform(),
 		Name:             name,
 		Keywords:         jsonArray(keywords),
+		MessageTypes:     jsonArray(msgTypes),
 		SourceSenderUIDs: jsonArray(senders),
 		CreatedBy:        createdBy,
 		CreatedAt:        now,
@@ -388,6 +417,9 @@ func (s scope) card(r chatRule) answer {
 		toggleRow,
 		{
 			button(s.plain("command.rule.editKeywords"), prefix+"keywords"),
+			button(s.plain("command.rule.editTypes"), prefix+"types"),
+		},
+		{
 			button(s.plain("command.rule.editMatchType"), prefix+"matchtype"),
 			button(s.plain("command.rule.editName"), prefix+"name"),
 		},
@@ -427,6 +459,57 @@ func (s scope) currentFieldValue(r chatRule, field string) string {
 		}
 	}
 	return ""
+}
+
+var telegramMessageTypeOrder = []string{
+	"red_envelope",
+	"image",
+	"video",
+	"file",
+	"audio",
+	"link",
+	"weibo_status",
+	"emoticon",
+	"text",
+	"system",
+	"recall",
+}
+
+func (s scope) typesPicker(r chatRule) answer {
+	locale := "zh-CN"
+	if s.isEnglish() {
+		locale = "en"
+	}
+	selected := make(map[string]bool, len(r.lists["types"]))
+	for _, t := range r.lists["types"] {
+		selected[t] = true
+	}
+	current := s.formatRuleTypes(r.lists["types"])
+	if current == "" {
+		current = s.plain("common.empty")
+	}
+	prefix := fmt.Sprintf("sr:%d:", r.id)
+	var rows [][]params
+	var row []params
+	for _, mt := range telegramMessageTypeOrder {
+		mark := "⬜ "
+		if selected[mt] {
+			mark = "✅ "
+		}
+		row = append(row, button(mark+messageTypeLabel(mt, locale), prefix+"toggletype:"+mt))
+		if len(row) == 2 {
+			rows = append(rows, row)
+			row = nil
+		}
+	}
+	if len(row) > 0 {
+		rows = append(rows, row)
+	}
+	rows = append(rows, []params{button(s.plain("command.rule.editBackBtn"), fmt.Sprintf("sr:%d", r.id))})
+	return answer{
+		text:    s.text("command.rule.typesPrompt", "id", r.id, "current", current),
+		buttons: rows,
+	}
 }
 
 var telegramMessageTypeAliases = map[string]string{
@@ -655,7 +738,7 @@ func (w *worker) ruleCommand(ctx context.Context, tx *gorm.DB, s scope, cmd, arg
 	if cmd == "setrule" {
 		m := setfield.FindStringSubmatch(arg)
 		if m == nil {
-			return say(s.text("command.setRule.usage", "fields", "name / keywords / matchtype / accounts / groups / senders / sendernames / template")), nil
+			return say(s.text("command.setRule.usage", "fields", "name / keywords / types / matchtype / accounts / groups / senders / sendernames / template")), nil
 		}
 		arg, field, value = m[1], strings.ToLower(m[2]), strings.TrimSpace(m[3])
 		if value == "-" {
@@ -706,6 +789,49 @@ func (w *worker) ruleCommand(ctx context.Context, tx *gorm.DB, s scope, cmd, arg
 			w.clearPendingEdit(s.bot.ID, s.chatID, s.userID)
 			a := s.card(*r)
 			a.callback = s.plain("command.callback.cancelled")
+			return a, nil
+		case action == "types":
+			if r.destCount > 1 && s.rank < 3 {
+				return toastAlert(s.plain("command.sharedRule.ownerOnly")), nil
+			}
+			return s.typesPicker(*r), nil
+		case strings.HasPrefix(action, "toggletype:"):
+			if r.destCount > 1 && s.rank < 3 {
+				return toastAlert(s.plain("command.sharedRule.ownerOnly")), nil
+			}
+			rawType := strings.TrimPrefix(action, "toggletype:")
+			normalized, bad := normalizeTelegramMessageTypes([]string{rawType})
+			if bad != "" || len(normalized) != 1 {
+				return toastAlert(s.plain("command.setRule.invalidMessageType", "type", rawType)), nil
+			}
+			targetType := normalized[0]
+			selected := make(map[string]bool, len(r.lists["types"]))
+			for _, cur := range r.lists["types"] {
+				selected[cur] = true
+			}
+			if selected[targetType] {
+				delete(selected, targetType)
+			} else {
+				selected[targetType] = true
+			}
+			nextTypes := make([]string, 0, len(selected))
+			for _, mt := range telegramMessageTypeOrder {
+				if selected[mt] {
+					nextTypes = append(nextTypes, mt)
+				}
+			}
+			if len(nextTypes) == 0 && len(r.lists["keywords"]) == 0 && len(r.lists["senders"]) == 0 && len(r.lists["sendernames"]) == 0 {
+				return toastAlert(s.plain("command.rule.cannotClearLastCondition")), nil
+			}
+			_, _, validationErr, err := s.applyFieldUpdate(ctx, tx, r, "types", strings.Join(nextTypes, ","))
+			if err != nil {
+				return answer{}, err
+			}
+			if validationErr != "" {
+				return toastAlert(html.UnescapeString(simpleHTMLTag.ReplaceAllString(validationErr, ""))), nil
+			}
+			a := s.typesPicker(*r)
+			a.callback = s.plain("command.callback.updated")
 			return a, nil
 		case action == "matchtype":
 			if r.destCount > 1 && s.rank < 3 {

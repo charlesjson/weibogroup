@@ -46,6 +46,11 @@ import {
   setConversationPin,
   setGroupNotificationSetting,
 } from '../api/messages';
+import {
+  getMessageFilterSettings,
+  updateMessageFilterSettings,
+  type MessageFilterMatchType,
+} from '../api/message-filters';
 import { loadWeiboEmojiManifest } from '../utils/weibo-emoji';
 import { localizedError } from '../utils/api';
 import { copyToClipboard } from '../utils/clipboard';
@@ -1202,6 +1207,94 @@ async function sendQuickReaction(message: Message, value: string, cancel: boolea
   }
 }
 
+async function quickBlockInGroup(
+  groupId: string,
+  matchType: MessageFilterMatchType,
+  rawPattern: string,
+  note: string,
+  successMsg: string,
+): Promise<void> {
+  const pattern = rawPattern.trim();
+  if (!pattern || /[\r\n\0]/.test(pattern)) {
+    showToast(t('viewer.quickBlockInvalidPattern'), true);
+    return;
+  }
+  if (Array.from(pattern).length > 200) {
+    showToast(t('viewer.quickBlockTooLong'), true);
+    return;
+  }
+  try {
+    const current = await getMessageFilterSettings();
+    const norm = matchType === 'keyword' || matchType === 'sender_name' ? pattern.toLowerCase() : pattern;
+    const rulePat = (r: { matchType: MessageFilterMatchType; pattern: string }) =>
+      r.matchType === 'keyword' || r.matchType === 'sender_name' ? r.pattern.trim().toLowerCase() : r.pattern.trim();
+    const alreadyCoversGroup = current.rules.some(
+      (r) =>
+        r.enabled &&
+        r.matchType === matchType &&
+        !r.systemOnly &&
+        rulePat(r) === norm &&
+        (!r.groupIds?.length || r.groupIds.includes(groupId)),
+    );
+    if (alreadyCoversGroup) {
+      showToast(t('viewer.quickBlockAlreadyExists'));
+      return;
+    }
+    let updated = false;
+    const nextRules = current.rules.map((r) => {
+      const sameExactScope =
+        r.matchType === matchType &&
+        !r.systemOnly &&
+        rulePat(r) === norm &&
+        r.groupIds?.length === 1 &&
+        r.groupIds[0] === groupId;
+      if (sameExactScope && !r.enabled) {
+        updated = true;
+        return { ...r, enabled: true };
+      }
+      return r;
+    });
+    if (!updated) {
+      nextRules.push({
+        id: '',
+        enabled: true,
+        matchType,
+        pattern,
+        systemOnly: false,
+        groupIds: [groupId],
+        note: note.slice(0, 120),
+      });
+    }
+    await updateMessageFilterSettings({ rules: nextRules });
+    showToast(successMsg);
+    if (!searchActive.value) {
+      reset();
+      await loadMessages();
+    }
+  } catch (error: unknown) {
+    showToast(t('viewer.quickBlockFailed', { error: localizedError(error) }), true);
+  }
+}
+
+function quickBlockKeywordPrompt(message: Message, selectedText: string): void {
+  const suggestion = (selectedText.trim() || message.content || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 40);
+  const entered = window.prompt(t('viewer.quickBlockKeywordPrompt'), suggestion);
+  if (entered === null) return;
+  const kw = entered.trim();
+  if (!kw) return;
+  const grpName = activeGroup.value?.name || message.groupId;
+  void quickBlockInGroup(
+    message.groupId,
+    'keyword',
+    kw,
+    t('viewer.quickBlockGroupNote', { group: grpName }),
+    t('viewer.quickBlockKeywordDone', { keyword: kw }),
+  );
+}
+
 function onMessageContextMenu(event: MouseEvent, message: Message): void {
   if (message.delivery) return;
   const items: ContextMenuAction[] = [];
@@ -1334,6 +1427,32 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
       action: () => copyText(buildMessageUrl(message.accountId, message.groupId, message.messageId)),
     },
   );
+  if (message.groupId) {
+    if (!message.isSystem && (message.senderUid || senderName)) {
+      const targetMatchType: MessageFilterMatchType = message.senderUid ? 'sender_uid' : 'sender_name';
+      const targetPattern = message.senderUid || senderName || '';
+      const displaySender = senderName || targetPattern;
+      const grpName = activeGroup.value?.name || message.groupId;
+      items.push({
+        id: 'quick-block-sender',
+        label: t('viewer.quickBlockSenderInGroup'),
+        danger: true,
+        action: () =>
+          void quickBlockInGroup(
+            message.groupId,
+            targetMatchType,
+            targetPattern,
+            t('viewer.quickBlockSenderNote', { sender: displaySender, group: grpName }),
+            t('viewer.quickBlockSenderDone', { sender: displaySender }),
+          ),
+      });
+    }
+    items.push({
+      id: 'quick-block-keyword',
+      label: t('viewer.quickBlockKeywordInGroup'),
+      action: () => quickBlockKeywordPrompt(message, selectedText),
+    });
+  }
   const canReact: boolean = !message.isRecalled && !message.isSystem;
   const reactions: ContextMenuReaction[] | undefined = canReact
     ? QUICK_REACTION_PRESETS.map((preset) => ({
@@ -1905,6 +2024,7 @@ watch(
               @load-newer="(!liveUpdates || browsingContext) && onLoadNewer()"
               @load-more-search="onLoadMoreSearch"
               @anchor-click="onAnchorClick"
+              @view-in-context="onViewInContext"
               @context-menu="onMessageContextMenu"
               @quick-react="sendQuickReaction"
               @reply="replyToTargetMessage"
