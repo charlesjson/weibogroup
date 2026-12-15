@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { aiPromptProfiles } from '../schema.js';
@@ -67,7 +67,8 @@ export class AiPromptProfilesRepo {
       .where(
         and(
           eq(aiPromptProfiles.ownerUserId, ownerUserId),
-          sql`lower(${aiPromptProfiles.name}) = lower(${name.trim()})`,
+          // Uses functional unique index uq_ai_prompt_profiles_owner_name_ci without ILIKE wildcard hazards.
+          eq(sql<string>`lower(${aiPromptProfiles.name})`, name.trim().toLowerCase()),
         ),
       )
       .limit(1);

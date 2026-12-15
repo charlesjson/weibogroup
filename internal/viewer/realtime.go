@@ -10,12 +10,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"weibogroup/internal/models"
 	"weibogroup/internal/realtime"
 )
@@ -214,23 +216,51 @@ func (p *realtimePeer) send(value any) error {
 }
 func (p *realtimePeer) active(ctx context.Context) (bool, error) {
 	now := time.Now().Unix()
-	var count int64
-	var err error
 	db := p.s.gdb(ctx)
-	if p.token != 0 {
-		err = db.Table("api_tokens AS t").
-			Joins("JOIN app_users AS u ON u.id = t.owner_user_id").
-			Where("t.id = ? AND u.id = ? AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > ?) AND t.scopes @> '[\"api:read\"]'::jsonb AND u.status = 'active'", p.token, p.owner, now).
-			Limit(1).
-			Count(&count).Error
-	} else {
-		err = db.Table("user_sessions AS s").
-			Joins("JOIN app_users AS u ON u.id = s.user_id").
-			Where("s.token_hash = ? AND u.id = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND u.status = 'active'", p.session, p.owner, now).
-			Limit(1).
-			Count(&count).Error
+	var userCount int64
+	if err := db.Model(&models.AppUser{}).
+		Where(&models.AppUser{ID: p.owner, Status: "active"}).
+		Limit(1).
+		Count(&userCount).Error; err != nil {
+		return false, err
 	}
-	return count > 0, err
+	if userCount == 0 {
+		return false, nil
+	}
+	if p.token != 0 {
+		var tok models.APIToken
+		err := db.Select("id", "scopes").
+			Where(&models.APIToken{ID: p.token, OwnerUserID: p.owner}).
+			Clauses(
+				clause.Eq{Column: clause.Column{Name: "revoked_at"}, Value: nil},
+				clause.Or(
+					clause.Eq{Column: clause.Column{Name: "expires_at"}, Value: nil},
+					clause.Gt{Column: clause.Column{Name: "expires_at"}, Value: now},
+				),
+			).
+			Take(&tok).Error
+		if isNotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		var scopes []string
+		if err := json.Unmarshal(tok.Scopes, &scopes); err != nil {
+			return false, nil
+		}
+		return slices.Contains(scopes, "api:read"), nil
+	}
+	var sessCount int64
+	err := db.Model(&models.UserSession{}).
+		Where(&models.UserSession{TokenHash: p.session, UserID: p.owner}).
+		Clauses(
+			clause.Eq{Column: clause.Column{Name: "revoked_at"}, Value: nil},
+			clause.Gt{Column: clause.Column{Name: "expires_at"}, Value: now},
+		).
+		Limit(1).
+		Count(&sessCount).Error
+	return sessCount > 0, err
 }
 func (p *realtimePeer) run(parent context.Context) {
 	ctx, cancel := context.WithCancel(parent)
@@ -506,26 +536,44 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hints []rea
 		return nil
 	}
 	now := time.Now().Unix()
-	type jobRow struct {
-		ID           int64   `gorm:"column:id"`
-		AccountID    string  `gorm:"column:account_id"`
-		GroupID      string  `gorm:"column:group_id"`
-		Status       string  `gorm:"column:status"`
-		FetchedCount int64   `gorm:"column:fetched_count"`
-		SavedCount   int64   `gorm:"column:saved_count"`
-		Exhausted    bool    `gorm:"column:exhausted"`
-		CursorMid    *string `gorm:"column:cursor_mid"`
-		Error        *string `gorm:"column:error"`
-	}
-	var jobRows []jobRow
-	err = db.Table("history_jobs AS j").
-		Joins("JOIN accounts AS a ON a.account_id = j.account_id").
-		Where("a.owner_user_id = ? AND (j.updated_at > ? OR j.status IN ('queued','running','paused','canceling'))", p.owner, now-30).
-		Select("j.id, j.account_id, j.group_id, j.status, j.fetched_count, j.saved_count, j.exhausted <> 0 AS exhausted, j.cursor_mid, j.error").
-		Order("j.updated_at, j.id").
-		Scan(&jobRows).Error
-	if err != nil {
+	var accounts []models.Account
+	if err := db.Model(&models.Account{}).
+		Select("account_id", "config_id", "session_status").
+		Where(&models.Account{OwnerUserID: p.owner}).
+		Find(&accounts).Error; err != nil {
 		return err
+	}
+	ownedAccounts := make(map[string]bool, len(accounts))
+	ownedAccountIDs := make([]string, 0, len(accounts))
+	workerKeys := make([]string, 0, len(accounts))
+	for _, acc := range accounts {
+		ownedAccounts[acc.AccountID] = true
+		ownedAccountIDs = append(ownedAccountIDs, acc.AccountID)
+		wk := acc.AccountID
+		if acc.ConfigID != nil && *acc.ConfigID != "" {
+			wk = *acc.ConfigID
+		}
+		workerKeys = append(workerKeys, wk)
+	}
+	var jobRows []models.HistoryJob
+	if len(ownedAccountIDs) > 0 {
+		err = db.Model(&models.HistoryJob{}).
+			Select("id", "account_id", "group_id", "status", "fetched_count", "saved_count", "exhausted", "cursor_mid", "error").
+			Clauses(
+				clause.IN{Column: clause.Column{Name: "account_id"}, Values: stringSliceToAny(ownedAccountIDs)},
+				clause.Or(
+					clause.Gt{Column: clause.Column{Name: "updated_at"}, Value: now - 30},
+					clause.IN{Column: clause.Column{Name: "status"}, Values: []any{"queued", "running", "paused", "canceling"}},
+				),
+				clause.OrderBy{Columns: []clause.OrderByColumn{
+					{Column: clause.Column{Name: "updated_at"}},
+					{Column: clause.Column{Name: "id"}},
+				}},
+			).
+			Find(&jobRows).Error
+		if err != nil {
+			return err
+		}
 	}
 	nextJobs := map[string]string{}
 	for _, jr := range jobRows {
@@ -534,12 +582,12 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hints []rea
 			"accountId":    jr.AccountID,
 			"groupId":      jr.GroupID,
 			"status":       jr.Status,
-			"fetchedCount": jr.FetchedCount,
-			"savedCount":   jr.SavedCount,
-			"exhausted":    jr.Exhausted,
+			"fetchedCount": int64(jr.FetchedCount),
+			"savedCount":   int64(jr.SavedCount),
+			"exhausted":    jr.Exhausted != 0,
 		}
-		if jr.CursorMid != nil {
-			job["cursorMid"] = *jr.CursorMid
+		if jr.CursorMID != nil {
+			job["cursorMid"] = *jr.CursorMID
 		}
 		if jr.Error != nil {
 			job["error"] = *jr.Error
@@ -557,18 +605,38 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hints []rea
 	}
 	p.jobs = nextJobs
 	if p.taskSubscription {
-		var taskRows []aiTaskRow
+		var aiJobs []models.AIAnalysisJob
 		err = db.Model(&models.AIAnalysisJob{}).
-			Where("owner_user_id = ? AND (updated_at >= ? OR status IN ('queued','running'))", p.owner, now-30).
-			Select("id, account_id, group_id, status, processed_chunks, total_chunks, reasoning_content, content, thinking_duration_ms").
-			Order("updated_at, id").
-			Scan(&taskRows).Error
+			Select("id", "account_id", "group_id", "status", "processed_chunks", "total_chunks", "reasoning_content", "content", "thinking_duration_ms").
+			Where(&models.AIAnalysisJob{OwnerUserID: p.owner}).
+			Clauses(
+				clause.Or(
+					clause.Gte{Column: clause.Column{Name: "updated_at"}, Value: now - 30},
+					clause.IN{Column: clause.Column{Name: "status"}, Values: []any{"queued", "running"}},
+				),
+				clause.OrderBy{Columns: []clause.OrderByColumn{
+					{Column: clause.Column{Name: "updated_at"}},
+					{Column: clause.Column{Name: "id"}},
+				}},
+			).
+			Find(&aiJobs).Error
 		if err != nil {
 			return err
 		}
 		next := map[string]string{}
 		running := false
-		for _, tr := range taskRows {
+		for _, j := range aiJobs {
+			tr := aiTaskRow{
+				ID:                 j.ID,
+				AccountID:          j.AccountID,
+				GroupID:            j.GroupID,
+				Status:             j.Status,
+				ProcessedChunks:    int64(j.ProcessedChunks),
+				TotalChunks:        int64(j.TotalChunks),
+				ReasoningContent:   j.ReasoningContent,
+				Content:            j.Content,
+				ThinkingDurationMS: j.ThinkingDurationMS,
+			}
 			if tr.Status == "running" {
 				running = true
 			}
@@ -585,23 +653,18 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hints []rea
 		p.tasks = next
 		p.hasRunningAIJob = running
 	}
-	type healthRow struct {
-		AccountID     string `gorm:"column:account_id"`
-		Online        bool   `gorm:"column:online"`
-		SessionStatus string `gorm:"column:session_status"`
-	}
-	var healthRows []healthRow
-	err = db.Table("accounts AS a").
-		Joins("LEFT JOIN worker_heartbeats AS h ON h.worker_key = COALESCE(NULLIF(a.config_id, ''), a.account_id)").
-		Where("a.owner_user_id = ?", p.owner).
-		Select("a.account_id, COALESCE(? - h.last_beat_at <= 90, false) AS online, a.session_status", now).
-		Scan(&healthRows).Error
-	if err != nil {
-		return err
-	}
-	ownedAccounts := make(map[string]bool, len(healthRows))
-	for _, hr := range healthRows {
-		ownedAccounts[hr.AccountID] = true
+	beatByKey := make(map[string]int64, len(workerKeys))
+	if len(workerKeys) > 0 {
+		var heartbeats []models.WorkerHeartbeat
+		if err := db.Model(&models.WorkerHeartbeat{}).
+			Select("worker_key", "last_beat_at").
+			Clauses(clause.IN{Column: clause.Column{Name: "worker_key"}, Values: stringSliceToAny(workerKeys)}).
+			Find(&heartbeats).Error; err != nil {
+			return err
+		}
+		for _, hb := range heartbeats {
+			beatByKey[hb.WorkerKey] = hb.LastBeatAt
+		}
 	}
 	if p.taskSubscription {
 		if err := p.exportProgress(initial, ownedAccounts); err != nil {
@@ -609,13 +672,19 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hints []rea
 		}
 	}
 	nextAccounts := map[string]string{}
-	for _, hr := range healthRows {
-		account := object{
-			"accountId":     hr.AccountID,
-			"online":        hr.Online,
-			"sessionStatus": hr.SessionStatus,
+	for _, acc := range accounts {
+		wk := acc.AccountID
+		if acc.ConfigID != nil && *acc.ConfigID != "" {
+			wk = *acc.ConfigID
 		}
-		key := hr.AccountID
+		lastBeat, hasBeat := beatByKey[wk]
+		online := hasBeat && now-lastBeat <= 90
+		account := object{
+			"accountId":     acc.AccountID,
+			"online":        online,
+			"sessionStatus": acc.SessionStatus,
+		}
+		key := acc.AccountID
 		sig := string(jsonBytes(account))
 		nextAccounts[key] = sig
 		if initial || p.accountStates[key] == sig {

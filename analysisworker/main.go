@@ -22,6 +22,7 @@ import (
 	pb "weibogroup/rpc"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func (w *worker) work(ctx context.Context, j job, c settings) {
@@ -44,7 +45,7 @@ func (w *worker) work(ctx context.Context, j job, c settings) {
 				return
 			case <-timer.C:
 				res := gdb.WithContext(run).Model(&models.AIAnalysisJob{}).
-					Where("id = ? AND claim_token = ? AND status = ?", j.id, j.lease, "running").
+					Where(&models.AIAnalysisJob{ID: j.id, ClaimToken: &j.lease, Status: "running"}).
 					Update("updated_at", models.NowEpochExpr())
 				if res.Error == nil && res.RowsAffected == 0 {
 					cancel()
@@ -81,29 +82,59 @@ func (w *worker) work(ctx context.Context, j job, c settings) {
 	if ctx.Err() != nil {
 		cleanup, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancelCleanup()
-		cleanupUpdates := map[string]any{
-			"claim_token": nil,
-			"status":      gorm.Expr("CASE WHEN write_started_at IS NULL THEN 'queued' ELSE 'failed' END"),
-			"started_at":  gorm.Expr("CASE WHEN write_started_at IS NOT NULL THEN started_at END"),
-			"finished_at": gorm.Expr("CASE WHEN write_started_at IS NOT NULL THEN extract(epoch from now())::int END"),
-			"error_code":  gorm.Expr("CASE WHEN write_started_at IS NOT NULL THEN 'AI_WRITE_RESULT_UNCERTAIN' END"),
-			"error":       gorm.Expr("CASE WHEN write_started_at IS NOT NULL THEN ?::text END", uncertain),
-			"updated_at":  models.NowEpochExpr(),
-		}
-		if rc := a.reasoningContent(); rc != nil {
-			cleanupUpdates["reasoning_content"] = gorm.Expr("CASE WHEN write_started_at IS NOT NULL THEN ?::text END", *rc)
-		}
-		if dur := a.thinkingDurationMs(); dur != nil {
-			cleanupUpdates["thinking_duration_ms"] = gorm.Expr("CASE WHEN write_started_at IS NOT NULL THEN ?::int END", *dur)
-		}
-		_ = gdb.WithContext(cleanup).Model(&models.AIAnalysisJob{}).
-			Where("id = ? AND claim_token = ? AND status = ?", j.id, j.lease, "running").
-			Updates(cleanupUpdates).Error
+		_ = gdb.WithContext(cleanup).Transaction(func(tx *gorm.DB) error {
+			var cur models.AIAnalysisJob
+			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where(&models.AIAnalysisJob{ID: j.id, ClaimToken: &j.lease, Status: "running"}).
+				Take(&cur).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			var cleanupUpdates map[string]any
+			if cur.WriteStartedAt == nil {
+				cleanupUpdates = map[string]any{
+					"claim_token": nil,
+					"status":      "queued",
+					"started_at":  nil,
+					"finished_at": nil,
+					"error_code":  nil,
+					"error":       nil,
+					"updated_at":  models.NowEpochExpr(),
+				}
+				if a.reasoningContent() != nil {
+					cleanupUpdates["reasoning_content"] = nil
+				}
+				if a.thinkingDurationMs() != nil {
+					cleanupUpdates["thinking_duration_ms"] = nil
+				}
+			} else {
+				cleanupUpdates = map[string]any{
+					"claim_token": nil,
+					"status":      "failed",
+					"finished_at": models.NowEpochExpr(),
+					"error_code":  "AI_WRITE_RESULT_UNCERTAIN",
+					"error":       uncertain,
+					"updated_at":  models.NowEpochExpr(),
+				}
+				if rc := a.reasoningContent(); rc != nil {
+					cleanupUpdates["reasoning_content"] = *rc
+				}
+				if dur := a.thinkingDurationMs(); dur != nil {
+					cleanupUpdates["thinking_duration_ms"] = *dur
+				}
+			}
+			return tx.Model(&models.AIAnalysisJob{}).
+				Where(&models.AIAnalysisJob{ID: j.id, ClaimToken: &j.lease, Status: "running"}).
+				Updates(cleanupUpdates).Error
+		})
 		return
 	}
 	if err == nil {
 		err = gdb.WithContext(ctx).Model(&models.AIAnalysisJob{}).
-			Where("id = ? AND claim_token = ? AND status = ?", j.id, j.lease, "running").
+			Where(&models.AIAnalysisJob{ID: j.id, ClaimToken: &j.lease, Status: "running"}).
 			Updates(map[string]any{
 				"status":                "succeeded",
 				"claim_token":           nil,
@@ -127,31 +158,57 @@ func (w *worker) work(ctx context.Context, j job, c settings) {
 			f = specific
 		}
 		retry := (f.code == "LLM_PROVIDER_TIMEOUT" || f.code == "LLM_PROVIDER_REQUEST_FAILED" || f.code == "LLM_PROVIDER_RESPONSE_READ_FAILED") && j.attempt < 2
-		failUpdates := map[string]any{
-			"claim_token": nil,
-			"status":      gorm.Expr("CASE WHEN write_started_at IS NULL AND ? THEN 'queued' ELSE 'failed' END", retry),
-			"error_code":  gorm.Expr("CASE WHEN write_started_at IS NOT NULL THEN 'AI_WRITE_RESULT_UNCERTAIN' WHEN NOT ? THEN ?::text END", retry, f.code),
-			"error":       gorm.Expr("CASE WHEN write_started_at IS NOT NULL THEN ?::text WHEN NOT ? THEN ?::text END", uncertain, retry, clip(f.detail, 500)),
-			"started_at":  gorm.Expr("CASE WHEN write_started_at IS NOT NULL OR NOT ? THEN started_at END", retry),
-			"finished_at": gorm.Expr("CASE WHEN write_started_at IS NOT NULL OR NOT ? THEN extract(epoch from now())::int END", retry),
-			"updated_at":  models.NowEpochExpr(),
-		}
-		if rc := a.reasoningContent(); rc != nil {
-			failUpdates["reasoning_content"] = gorm.Expr("CASE WHEN write_started_at IS NULL AND ? THEN NULL ELSE ?::text END", retry, *rc)
-		} else if retry {
-			failUpdates["reasoning_content"] = gorm.Expr("CASE WHEN write_started_at IS NULL THEN NULL ELSE reasoning_content END")
-		}
-		if dur := a.thinkingDurationMs(); dur != nil {
-			failUpdates["thinking_duration_ms"] = gorm.Expr("CASE WHEN write_started_at IS NULL AND ? THEN NULL ELSE ?::int END", retry, *dur)
-		} else if retry {
-			failUpdates["thinking_duration_ms"] = gorm.Expr("CASE WHEN write_started_at IS NULL THEN NULL ELSE thinking_duration_ms END")
-		}
-		if retry {
-			failUpdates["content"] = gorm.Expr("CASE WHEN write_started_at IS NULL THEN NULL ELSE content END")
-		}
-		err = gdb.WithContext(ctx).Model(&models.AIAnalysisJob{}).
-			Where("id = ? AND claim_token = ? AND status = ?", j.id, j.lease, "running").
-			Updates(failUpdates).Error
+		err = gdb.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			var cur models.AIAnalysisJob
+			qerr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where(&models.AIAnalysisJob{ID: j.id, ClaimToken: &j.lease, Status: "running"}).
+				Take(&cur).Error
+			if errors.Is(qerr, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			if qerr != nil {
+				return qerr
+			}
+			var failUpdates map[string]any
+			if cur.WriteStartedAt == nil && retry {
+				failUpdates = map[string]any{
+					"claim_token":          nil,
+					"status":               "queued",
+					"error_code":           nil,
+					"error":                nil,
+					"started_at":           nil,
+					"finished_at":          nil,
+					"reasoning_content":    nil,
+					"thinking_duration_ms": nil,
+					"content":              nil,
+					"updated_at":           models.NowEpochExpr(),
+				}
+			} else {
+				errCode := f.code
+				errMsg := clip(f.detail, 500)
+				if cur.WriteStartedAt != nil {
+					errCode = "AI_WRITE_RESULT_UNCERTAIN"
+					errMsg = uncertain
+				}
+				failUpdates = map[string]any{
+					"claim_token": nil,
+					"status":      "failed",
+					"error_code":  errCode,
+					"error":       errMsg,
+					"finished_at": models.NowEpochExpr(),
+					"updated_at":  models.NowEpochExpr(),
+				}
+				if rc := a.reasoningContent(); rc != nil {
+					failUpdates["reasoning_content"] = *rc
+				}
+				if dur := a.thinkingDurationMs(); dur != nil {
+					failUpdates["thinking_duration_ms"] = *dur
+				}
+			}
+			return tx.Model(&models.AIAnalysisJob{}).
+				Where(&models.AIAnalysisJob{ID: j.id, ClaimToken: &j.lease, Status: "running"}).
+				Updates(failUpdates).Error
+		})
 	}
 	if err != nil {
 		slog.Error("cannot persist analysis result", "job", j.id)

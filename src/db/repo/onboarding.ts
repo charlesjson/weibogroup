@@ -1,4 +1,5 @@
-import { and, asc, eq, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { accountOnboardingSessions, accounts } from '../schema.js';
 import type * as schema from '../schema.js';
@@ -17,6 +18,8 @@ const ACTIVE_STATUSES: OnboardingStatus[] = [
   'awaiting_code',
   'awaiting_verification',
 ];
+// PostgreSQL clock_timestamp() reflects real wall-clock time mid-transaction (unlike now()).
+const clockTimestampEpochSql: SQL<number> = sql<number>`extract(epoch from clock_timestamp())`;
 
 function mapRow(row: Record<string, unknown> | undefined): OnboardingSession | undefined {
   if (!row) return undefined;
@@ -102,6 +105,7 @@ export class OnboardingRepo {
     phone?: string;
   }): Promise<OnboardingSession> {
     return this.db.transaction(async (tx) => {
+      // PostgreSQL transaction-scoped advisory lock serializes session creation per owner.
       await tx.execute(
         sql`select pg_advisory_xact_lock(hashtext(${`weibogroup:onboarding:${input.ownerUserId}`}))`,
       );
@@ -173,28 +177,25 @@ export class OnboardingRepo {
    * conditional UPDATE so two collector loops can never drive the same login.
    */
   async claimNextPending(): Promise<OnboardingSession | undefined> {
+    const pendingSession = alias(accountOnboardingSessions, 'pending_session');
+    const nextPendingId = this.db
+      .select({ id: pendingSession.id })
+      .from(pendingSession)
+      .where(eq(pendingSession.status, 'pending'))
+      .orderBy(asc(pendingSession.createdAt))
+      .limit(1)
+      .for('update', { skipLocked: true });
     const rows: (typeof accountOnboardingSessions.$inferSelect)[] = await this.db
       .update(accountOnboardingSessions)
       .set({ status: 'launching', claimedAt: nowEpochSql, updatedAt: nowEpochSql })
-      .where(
-        eq(
-          accountOnboardingSessions.id,
-          sql`(
-        select ${accountOnboardingSessions.id} from ${accountOnboardingSessions}
-        where ${accountOnboardingSessions.status} = 'pending'
-        order by ${accountOnboardingSessions.createdAt} asc
-        limit 1
-        for update skip locked
-      )`,
-        ),
-      )
+      .where(inArray(accountOnboardingSessions.id, nextPendingId))
       .returning(COLUMNS);
     return mapRow(rows[0]);
   }
 
   async completeQr(id: number, account: StoredAccount, cookies: unknown[]): Promise<boolean> {
     return this.db.transaction(async (tx) => {
-      // Serialize a new attempt with the final commit of the preceding attempt.
+      // PostgreSQL transaction-scoped advisory lock serializes a new attempt with the preceding commit.
       await tx.execute(
         sql`select pg_advisory_xact_lock(hashtext(${'weibogroup:onboarding:' + account.ownerUserId}))`,
       );
@@ -209,7 +210,7 @@ export class OnboardingRepo {
             eq(accountOnboardingSessions.id, id),
             eq(accountOnboardingSessions.ownerUserId, account.ownerUserId),
             inArray(accountOnboardingSessions.status, ['awaiting_scan', 'awaiting_confirm']),
-            sql`${accountOnboardingSessions.qrExpiresAt} > extract(epoch from clock_timestamp())`,
+            gt(accountOnboardingSessions.qrExpiresAt, clockTimestampEpochSql),
           ),
         )
         .for('update');
@@ -217,6 +218,7 @@ export class OnboardingRepo {
       const uid = account.uid;
       if (!uid || !/^[1-9]\d*$/.test(uid)) throw new Error('UID_MISMATCH');
       if (claimed[0].target != null && claimed[0].uid !== uid) throw new Error('UID_MISMATCH');
+      // PostgreSQL transaction-scoped advisory lock serializes account binding per Weibo UID.
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${'weibogroup:weibo-uid:' + uid}))`);
       const accountsRepo = new AccountsRepo(tx);
       const existing = await accountsRepo.accountForVerifiedUid(uid);
@@ -247,7 +249,10 @@ export class OnboardingRepo {
             and(
               eq(accounts.accountId, accountId),
               eq(accounts.ownerUserId, account.ownerUserId),
-              sql`coalesce(nullif(${accounts.uid},''),${accounts.accountId})=${uid}`,
+              or(
+                eq(accounts.uid, uid),
+                and(or(isNull(accounts.uid), eq(accounts.uid, '')), eq(accounts.accountId, uid)),
+              ),
             ),
           )
           .returning({ id: accounts.accountId });
@@ -284,7 +289,7 @@ export class OnboardingRepo {
         .where(
           and(
             eq(accountOnboardingSessions.id, id),
-            sql`${accountOnboardingSessions.qrExpiresAt} > extract(epoch from clock_timestamp())`,
+            gt(accountOnboardingSessions.qrExpiresAt, clockTimestampEpochSql),
           ),
         )
         .returning({ id: accountOnboardingSessions.id });
@@ -426,8 +431,8 @@ export class OnboardingRepo {
         and(
           inArray(accountOnboardingSessions.status, ACTIVE_STATUSES),
           or(
-            sql`${accountOnboardingSessions.updatedAt} < ${cutoff}`,
-            sql`${accountOnboardingSessions.createdAt} < ${cutoff}`,
+            lt(accountOnboardingSessions.updatedAt, cutoff),
+            lt(accountOnboardingSessions.createdAt, cutoff),
           ),
         ),
       )

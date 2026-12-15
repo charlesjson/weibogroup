@@ -1,4 +1,20 @@
-import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  eq,
+  exists,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+  ne,
+  notExists,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
   accounts,
@@ -29,6 +45,21 @@ export type AiJobPublication = typeof aiJobPublications.$inferSelect;
 /** Persistence seam for Telegram AI scope and answer/summary publication. */
 export class AiPublicationsRepo {
   constructor(private readonly db: NodePgDatabase<typeof schema>) {}
+
+  private activeChannelSubquery() {
+    return this.db
+      .select({ channelConfigId: notificationChannels.channelConfigId })
+      .from(notificationChannels)
+      .where(
+        and(
+          eq(notificationChannels.platform, aiJobPublications.platform),
+          eq(notificationChannels.channelConfigId, aiJobPublications.channelConfigId),
+          eq(notificationChannels.ownerUserId, aiJobPublications.ownerUserId),
+          eq(notificationChannels.enabled, 1),
+          isNull(notificationChannels.deletedAt),
+        ),
+      );
+  }
 
   async getTelegramScope(
     ownerUserId: string,
@@ -83,7 +114,7 @@ export class AiPublicationsRepo {
                 eq(telegramBots.ownerUserId, input.ownerUserId),
                 eq(telegramBots.enabled, 1),
                 eq(notificationChannels.enabled, 1),
-                sql`${notificationChannels.deletedAt} IS NULL`,
+                isNull(notificationChannels.deletedAt),
               ),
             )
             .limit(1),
@@ -155,7 +186,7 @@ export class AiPublicationsRepo {
               eq(telegramBots.ownerUserId, input.ownerUserId),
               eq(telegramBots.enabled, 1),
               eq(notificationChannels.enabled, 1),
-              sql`${notificationChannels.deletedAt} IS NULL`,
+              isNull(notificationChannels.deletedAt),
             ),
           )
           .limit(1),
@@ -213,8 +244,8 @@ export class AiPublicationsRepo {
           eq(telegramBots.ownerUserId, ownerUserId),
           eq(telegramBots.enabled, 1),
           eq(notificationChannels.enabled, 1),
-          sql`${notificationChannels.deletedAt} IS NULL`,
-          sql`${telegramBots.defaultTarget} <> ''`,
+          isNull(notificationChannels.deletedAt),
+          ne(telegramBots.defaultTarget, ''),
           eq(pushTargets.enabled, 1),
           eq(pushTargets.chatType, 'user'),
         ),
@@ -234,7 +265,7 @@ export class AiPublicationsRepo {
 
   async claimReady(platform: 'telegram', limit: number): Promise<AiJobPublication[]> {
     const safeLimit: number = Math.max(1, Math.min(Math.floor(limit), 100));
-    const staleEpoch: SQL<unknown> = sql`${nowEpochSql} - 900`;
+    const staleEpoch: SQL<number> = sql<number>`${nowEpochSql} - 900`;
     // A process may die after crossing the delivery fence. If the Bot was
     // removed or disabled meanwhile, retire the abandoned send instead of
     // reclaiming it with stale credentials.
@@ -251,50 +282,57 @@ export class AiPublicationsRepo {
         and(
           eq(aiJobPublications.platform, platform),
           eq(aiJobPublications.status, 'delivering'),
-          sql`${aiJobPublications.claimedAt} IS NOT NULL AND ${aiJobPublications.claimedAt} <= ${staleEpoch}`,
-          sql`NOT EXISTS (
-        SELECT 1 FROM ${notificationChannels} channel
-        WHERE channel.platform = ${aiJobPublications.platform}
-          AND channel.channel_config_id = ${aiJobPublications.channelConfigId}
-          AND channel.owner_user_id = ${aiJobPublications.ownerUserId}
-          AND channel.enabled = 1
-          AND channel.deleted_at IS NULL
-      )`,
+          isNotNull(aiJobPublications.claimedAt),
+          lte(aiJobPublications.claimedAt, staleEpoch),
+          notExists(this.activeChannelSubquery()),
         ),
       );
+    const publication = alias(aiJobPublications, 'publication');
+    const readyPublicationIds = this.db
+      .select({ id: publication.id })
+      .from(publication)
+      .innerJoin(aiAnalysisJobs, eq(aiAnalysisJobs.id, publication.jobId))
+      .innerJoin(
+        notificationChannels,
+        and(
+          eq(notificationChannels.platform, publication.platform),
+          eq(notificationChannels.channelConfigId, publication.channelConfigId),
+          eq(notificationChannels.ownerUserId, publication.ownerUserId),
+        ),
+      )
+      .where(
+        and(
+          eq(publication.platform, platform),
+          eq(aiAnalysisJobs.ownerUserId, publication.ownerUserId),
+          inArray(aiAnalysisJobs.status, ['succeeded', 'failed']),
+          eq(notificationChannels.enabled, 1),
+          isNull(notificationChannels.deletedAt),
+          or(
+            and(
+              inArray(publication.status, ['queued', 'failed']),
+              or(isNull(publication.nextRetryAt), lte(publication.nextRetryAt, nowEpochSql)),
+            ),
+            and(
+              inArray(publication.status, ['sending', 'delivering']),
+              lte(publication.claimedAt, staleEpoch),
+            ),
+          ),
+        ),
+      )
+      .orderBy(asc(publication.createdAt), asc(publication.id))
+      .limit(safeLimit)
+      .for('update', { of: publication, skipLocked: true });
     return this.db
       .update(aiJobPublications)
       .set({
         status: 'sending',
         attempts: sql`${aiJobPublications.attempts} + 1`,
+        // PostgreSQL per-row random claim token expression avoids cross-row collisions in a multi-row UPDATE.
         claimToken: sql`md5(random()::text || clock_timestamp()::text || ${aiJobPublications.id}::text)`,
         claimedAt: nowEpochSql,
         updatedAt: nowEpochSql,
       })
-      .where(
-        sql`${aiJobPublications.id} IN (
-      SELECT publication.id
-      FROM ${aiJobPublications} publication
-      INNER JOIN ${aiAnalysisJobs} job ON job.id = publication.job_id
-      INNER JOIN ${notificationChannels} channel
-        ON channel.platform = publication.platform
-       AND channel.channel_config_id = publication.channel_config_id
-       AND channel.owner_user_id = publication.owner_user_id
-      WHERE publication.platform = ${platform}
-        AND job.owner_user_id = publication.owner_user_id
-        AND job.status IN ('succeeded', 'failed')
-        AND channel.enabled = 1
-        AND channel.deleted_at IS NULL
-        AND (
-          (publication.status IN ('queued', 'failed')
-            AND (publication.next_retry_at IS NULL OR publication.next_retry_at <= ${nowEpochSql}))
-          OR (publication.status IN ('sending', 'delivering') AND publication.claimed_at <= ${staleEpoch})
-        )
-      ORDER BY publication.created_at, publication.id
-      LIMIT ${safeLimit}
-      FOR UPDATE OF publication SKIP LOCKED
-    )`,
-      )
+      .where(inArray(aiJobPublications.id, readyPublicationIds))
       .returning();
   }
 
@@ -320,14 +358,7 @@ export class AiPublicationsRepo {
           eq(aiJobPublications.channelConfigId, input.channelConfigId),
           eq(aiJobPublications.status, 'sending'),
           eq(aiJobPublications.claimToken, input.claimToken),
-          sql`EXISTS (
-        SELECT 1 FROM ${notificationChannels} channel
-        WHERE channel.platform = ${aiJobPublications.platform}
-          AND channel.channel_config_id = ${aiJobPublications.channelConfigId}
-          AND channel.owner_user_id = ${aiJobPublications.ownerUserId}
-          AND channel.enabled = 1
-          AND channel.deleted_at IS NULL
-      )`,
+          exists(this.activeChannelSubquery()),
         ),
       )
       .returning({ id: aiJobPublications.id });
@@ -371,7 +402,7 @@ export class AiPublicationsRepo {
           eq(aiJobPublications.id, id),
           eq(aiJobPublications.status, 'delivering'),
           eq(aiJobPublications.claimToken, claimToken),
-          sql`${aiJobPublications.nextChunkIndex} < ${nextChunkIndex}`,
+          lt(aiJobPublications.nextChunkIndex, nextChunkIndex),
         ),
       )
       .returning({ id: aiJobPublications.id });

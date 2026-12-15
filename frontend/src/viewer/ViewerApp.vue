@@ -10,7 +10,6 @@ import {
   watch,
   watchEffect,
   provide,
-  type Ref,
 } from 'vue';
 import { createOutbox, outboxKey } from '../composables/useOutbox';
 import { useI18n } from 'vue-i18n';
@@ -19,13 +18,17 @@ import GroupColumn from './GroupColumn.vue';
 import TopBar from './TopBar.vue';
 import MessageList from './MessageList.vue';
 import Composer from './Composer.vue';
-import ActionIcon from '../components/ActionIcon.vue';
+import ViewerDialogs from './ViewerDialogs.vue';
 import type AiPanelComponent from './AiPanel.vue';
 import type { ContextMenuReaction } from './ContextMenu.vue';
 import { useAccounts } from '../composables/useAccounts';
+import { useConfirmDialog } from '../composables/useConfirmDialog';
+import { useDirectMessages } from '../composables/useDirectMessages';
 import { useGroupReading } from '../composables/useGroupReading';
 import { useGroups } from '../composables/useGroups';
+import { useMessageSelection } from '../composables/useMessageSelection';
 import { useMessages } from '../composables/useMessages';
+import { useSpecialFollows } from '../composables/useSpecialFollows';
 import { useTheme } from '../composables/useTheme';
 import { useWebSocket } from '../composables/useWebSocket';
 import { buildMessageUrl, readUrlState, syncUrlToState } from '../composables/useUrlState';
@@ -34,40 +37,18 @@ import { useViewerColumns } from '../composables/useViewerColumns';
 import { proxiedAvatarUrl } from '../utils/assets';
 import { markGroupRead } from '../api/accounts';
 import {
-  checkDirectMessageBlock,
-  deleteDirectMessage,
-  destroyAllPublicDirectMessages,
-  fetchDirectMessagesLive,
-  fetchGroupMessagesLive,
   getGroupNotificationSetting,
   jumpToMessage,
-  listDirectMessageContacts,
-  listDirectMessages,
-  markDirectMessageRead,
   messageContext,
   messagesByKeys,
-  recallDirectMessage,
   recallMessage,
-  sendDirectMessage,
   sendMessageAttitude,
   setConversationPin,
-  setDirectMessageBlock,
   setGroupNotificationSetting,
-  setPublicDirectMessageBlock,
 } from '../api/messages';
-import {
-  getGroupUnreadSpecialFollows,
-  getSpecialFollowUnreadSummary,
-  markSpecialFollowRead,
-  type SpecialFollowUnreadMessage,
-} from '../api/special-follows';
-import { compareMessageId } from '../utils/message-id';
 import { loadWeiboEmojiManifest } from '../utils/weibo-emoji';
 import { localizedError } from '../utils/api';
 import { copyToClipboard } from '../utils/clipboard';
-import { downloadBlob } from '../utils/download';
-import { formatTime } from '../utils/format';
-import { buildSelectedMessageExport, type SelectedMessageExportFormat } from '../utils/message-export';
 import {
   buildEffectiveSearchQuery,
   defaultSearchFilters,
@@ -80,7 +61,6 @@ import type {
   DirectMessageContact,
   DirectMessageItem,
   Group,
-  LiveGroupMessage,
   Message,
   SearchFilterOptions,
   SearchMode,
@@ -146,39 +126,15 @@ const activeAccountId = ref<string | null>(null);
 const activeGroupId = ref<string | null>(null);
 const activeMode = ref<'group' | 'dm'>('group');
 const conversationTab = ref<ConversationTab>('all');
-const dmContacts = ref<DirectMessageContact[]>([]);
-const dmContactsLoading = ref<boolean>(false);
-const dmContactsError = ref<string>('');
-const activeDmContact = ref<DirectMessageContact | null>(null);
-const dmMessages = ref<DirectMessageItem[]>([]);
-const dmMessagesLoading = ref<boolean>(false);
-const dmMessagesError = ref<string>('');
-const dmNextMaxId = ref<string | null>(null);
-const dmCanBackfill = ref<boolean>(false);
-const dmSelfUid = ref<string | null>(null);
-const dmSearchQuery = ref<string>('');
 const commandPaletteOpen = ref<boolean>(false);
-const newDmModalOpen = ref<boolean>(false);
 const pinnedGroupIds = ref<Set<string>>(new Set());
 const pinnedDmUids = ref<Set<string>>(new Set());
 const mutedGroupIds = ref<Set<string>>(new Set());
 const loadedGroupMuteKeys = new Set<string>();
-const blockedDmUids = ref<Set<string>>(new Set());
-const publicDmBlocked = ref<boolean | null>(null);
 const pinBusy = ref<boolean>(false);
-const blockBusy = ref<boolean>(false);
-const publicDmBusy = ref<boolean>(false);
-const refetchingSelectedLive = ref<boolean>(false);
-const confirmDialog = ref<{
-  title: string;
-  message: string;
-  confirmLabel: string;
-  danger?: boolean;
-  busy: boolean;
-  onConfirm: () => Promise<void>;
-} | null>(null);
 const focusMessageId = ref<string | null>(null);
 const replyToMessage = ref<Message | null>(null);
+const browsingContext = ref<boolean>(false);
 // `searchQuery` is the committed query currently displayed in the message
 // pane. While the user is typing, SearchBox owns the dropdown query and this
 // separate value keeps realtime/history loading from treating stale pane data
@@ -231,8 +187,6 @@ const aiPanelMounted = ref<boolean>(false);
 let pendingSummarizeUnread: boolean = false;
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let accountLoadGen: number = 0;
-let dmThreadController: AbortController | null = null;
-let dmThreadRequestId: number = 0;
 let pendingScopeReadyKey: string | null = null;
 // Date lookups resolve before fetchWindow starts, so the message loader cannot discard them.
 let dateJumpGeneration: number = 0;
@@ -253,66 +207,133 @@ watch(aiPanelRef, (panel) => {
     void panel.summarizeUnread();
   }
 });
-const selectionMode = ref<boolean>(false);
-const selectedMessageIds: Ref<Set<string>> = ref(new Set<string>());
-const exportFormat = ref<SelectedMessageExportFormat>('csv');
-const selectedMessages = computed<Message[]>(() =>
-  messages.value.filter(
-    (message) => !message.delivery && selectedMessageIds.value.has(String(message.messageId)),
-  ),
+const translate = (key: string, params?: Record<string, unknown>): string =>
+  params ? t(key, params) : t(key);
+
+const toast = ref<{ message: string; isError: boolean } | null>(null);
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+function showToast(message: string, isError = false): void {
+  toast.value = { message, isError };
+  if (toastTimer !== null) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toast.value = null;
+    toastTimer = null;
+  }, 2200);
+}
+
+const activeAccount = computed<Account | undefined>(() =>
+  accounts.value.find((a) => a.accountId === activeAccountId.value),
+);
+const activeGroup = computed<Group | undefined>(() =>
+  groups.value.find((g) => g.groupId === activeGroupId.value),
 );
 
-function cancelSelection(): void {
-  selectionMode.value = false;
-  selectedMessageIds.value = new Set();
-}
+const { confirmDialog, openConfirmDialog, closeConfirmDialog, submitConfirmDialog } = useConfirmDialog({
+  defaultConfirmLabel: () => t('common.confirm'),
+  onError: (error) => showToast(localizedError(error), true),
+});
 
-function toggleMessageSelection(message: Message): void {
-  if (
-    message.delivery ||
-    message.accountId !== activeAccountId.value ||
-    message.groupId !== activeGroupId.value
-  )
-    return;
-  selectionMode.value = true;
-  const ids: Set<string> = new Set(selectedMessageIds.value);
-  const id: string = String(message.messageId);
-  if (ids.has(id)) ids.delete(id);
-  else ids.add(id);
-  selectedMessageIds.value = ids;
-}
+const {
+  selectionMode,
+  selectedMessageIds,
+  exportFormat,
+  selectedMessages,
+  refetchingSelectedLive,
+  cancelSelection,
+  toggleMessageSelection,
+  selectLoadedMessages,
+  exportSelectedMessages,
+  refetchGroupMessagesLiveAction,
+  onRefetchSelectedMessagesLive,
+} = useMessageSelection({
+  activeAccountId,
+  activeGroupId,
+  messages,
+  setMessages,
+  refreshQuotes,
+  showToast,
+  t: translate,
+});
 
-function selectLoadedMessages(): void {
-  selectedMessageIds.value = new Set(
-    messages.value.filter((message) => !message.delivery).map((message) => String(message.messageId)),
-  );
-}
+const {
+  dmContacts,
+  dmContactsLoading,
+  dmContactsError,
+  activeDmContact,
+  dmMessages,
+  dmMessagesLoading,
+  dmMessagesError,
+  dmNextMaxId,
+  dmCanBackfill,
+  dmSelfUid,
+  dmSearchQuery,
+  newDmModalOpen,
+  blockedDmUids,
+  publicDmBlocked,
+  blockBusy,
+  publicDmBusy,
+  dmTarget,
+  dmText,
+  dmSending,
+  dmError,
+  loadDmContacts,
+  selectDmContact,
+  openDmForUser,
+  openDmForMessageSender,
+  openNewDmModal,
+  closeNewDmModal,
+  toggleDmBlock,
+  onTogglePublicDmBlock,
+  onDestroyAllPublicDms,
+  openDmDialog,
+  closeDmDialog,
+  submitDmDialog,
+  syncPinnedDmContact,
+  resetDmAccountState,
+  refreshActiveDmThread,
+  loadMoreActiveDmThread,
+  searchActiveDmThread,
+  onActiveDmSent,
+  refetchDmMessageLive,
+  recallDmMessage,
+  deleteDmMessage,
+} = useDirectMessages({
+  activeAccountId,
+  activeMode,
+  pinnedDmUids,
+  closeMobileNav: () => {
+    mobileNav.value = null;
+  },
+  showToast,
+  openConfirmDialog,
+  t: translate,
+});
 
-function exportSelectedMessages(format: SelectedMessageExportFormat = exportFormat.value): void {
-  if (!selectedMessages.value.length) return;
-  const artifact: ReturnType<typeof buildSelectedMessageExport> = buildSelectedMessageExport(
-    selectedMessages.value,
-    format,
-    {
-      messageId: t('viewer.exportColumns.messageId'),
-      time: t('viewer.exportColumns.time'),
-      senderUid: t('viewer.exportColumns.senderUid'),
-      senderName: t('viewer.exportColumns.senderName'),
-      messageKind: t('viewer.exportColumns.messageKind'),
-      content: t('viewer.exportColumns.content'),
-    },
-    formatTime,
-  );
-  const filename: string =
-    `messages_${activeGroupId.value}_selected_${selectedMessages.value.length}`.replace(/[^\w.-]/gu, '_');
-  downloadBlob(new Blob([artifact.body], { type: artifact.contentType }), `${filename}.${format}`);
-  showToast(
-    t('viewer.exportSelectedDone', {
-      count: selectedMessages.value.length,
-      format: format.toUpperCase(),
-    }),
-  );
-}
+const {
+  specialFollowUids,
+  specialFollowUnreadByGroup,
+  unreadSpecialFollows,
+  unreadSpecialFollowTotal,
+  browsingSpecialFollows,
+  loadSpecialFollowSummary,
+  loadGroupSpecialFollowUnread,
+  onJumpSpecialFollow,
+  resetSpecialFollowJump,
+  clearBrowsingSpecialFollows,
+} = useSpecialFollows({
+  activeAccountId,
+  activeGroupId,
+  activeGroup,
+  messages,
+  browsingContext,
+  resetMessages: reset,
+  fetchFocusWindow: (accountId, groupId, focusId) =>
+    fetchWindow(accountId, groupId, { focusMessageId: focusId }),
+  revealUnread: (id) => messageListRef.value?.revealUnread(id) ?? false,
+  setHint,
+  formatNotFound: (id) => t('viewer.messageNotFound', { error: id }),
+});
 
 watch(
   [activeAccountId, activeGroupId, searchActive, effectiveActiveSearchQuery],
@@ -322,15 +343,6 @@ watch(
   },
   { flush: 'sync' },
 );
-// Replaced search/context windows cannot leave invisible messages selected.
-watch(messages, (incoming) => {
-  if (!selectedMessageIds.value.size) return;
-  const available: Set<string> = new Set(incoming.map((message) => String(message.messageId)));
-  const filtered: string[] = [...selectedMessageIds.value].filter((id) => available.has(id));
-  if (filtered.length !== selectedMessageIds.value.size) {
-    selectedMessageIds.value = new Set(filtered);
-  }
-});
 
 // Confirmed sends get a bounded reconciliation path independent of WebSocket
 // delivery. Local IDs never enter history cursors or message API requests.
@@ -413,31 +425,6 @@ const contextMenu = ref<{
   reactions?: ContextMenuReaction[];
   onReact?: (value: string, cancel: boolean) => void | Promise<void>;
 } | null>(null);
-const dmTarget = ref<{ accountId: string; uid: string; name: string } | null>(null);
-const dmText = ref<string>('');
-const dmSending = ref<boolean>(false);
-const dmError = ref<string>('');
-const dmTextareaRef = ref<HTMLTextAreaElement | null>(null);
-const toast = ref<{ message: string; isError: boolean } | null>(null);
-let toastTimer: ReturnType<typeof setTimeout> | null = null;
-
-function showToast(message: string, isError = false): void {
-  toast.value = { message, isError };
-  if (toastTimer !== null) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    toast.value = null;
-    toastTimer = null;
-  }, 2200);
-}
-
-const activeAccount = computed<Account | undefined>(() =>
-  accounts.value.find((a) => a.accountId === activeAccountId.value),
-);
-const activeGroup = computed<Group | undefined>(() =>
-  groups.value.find((g) => g.groupId === activeGroupId.value),
-);
-
-let browsingSpecialFollows = false;
 
 const readPosition: ReturnType<typeof useGroupReading> = useGroupReading({
   activeGroup,
@@ -445,7 +432,12 @@ const readPosition: ReturnType<typeof useGroupReading> = useGroupReading({
   initialLoading,
   messages,
   readingSearch: () =>
-    Boolean(searchActive.value || pendingSearchQuery.value || focusMessageId.value || browsingSpecialFollows),
+    Boolean(
+      searchActive.value ||
+        pendingSearchQuery.value ||
+        focusMessageId.value ||
+        browsingSpecialFollows.value,
+    ),
   reveal: (id) => messageListRef.value?.revealUnread(id) ?? false,
   loadContext: (accountId, groupId, id) => {
     reset();
@@ -454,173 +446,6 @@ const readPosition: ReturnType<typeof useGroupReading> = useGroupReading({
   },
   report: (error) => setHint(localizedError(error)),
 });
-
-const specialFollowUids = ref<Set<string>>(new Set());
-const specialFollowUnreadByGroup = ref<Map<string, number>>(new Map());
-const unreadSpecialFollows = ref<SpecialFollowUnreadMessage[]>([]);
-const unreadSpecialFollowTotal = ref<number>(0);
-let specialFollowSummaryController: AbortController | null = null;
-let specialFollowGroupController: AbortController | null = null;
-let specialFollowJump: SpecialFollowUnreadMessage | null = null;
-
-function setGroupSpecialFollowCount(groupId: string, count: number): void {
-  const nextMap = new Map(specialFollowUnreadByGroup.value);
-  if (count > 0) nextMap.set(groupId, count);
-  else nextMap.delete(groupId);
-  specialFollowUnreadByGroup.value = nextMap;
-}
-
-async function loadSpecialFollowSummary(accountId: string): Promise<void> {
-  specialFollowSummaryController?.abort();
-  const ac = new AbortController();
-  specialFollowSummaryController = ac;
-  try {
-    const res = await getSpecialFollowUnreadSummary(accountId, ac.signal);
-    if (specialFollowSummaryController !== ac || activeAccountId.value !== accountId) return;
-    specialFollowUids.value = new Set(res.followUids);
-    const nextMap = new Map<string, number>();
-    for (const [gid, entry] of Object.entries(res.byGroup)) {
-      if (entry && entry.count > 0 && (!entry.accountId || entry.accountId === accountId)) {
-        nextMap.set(gid, entry.count);
-      }
-    }
-    specialFollowUnreadByGroup.value = nextMap;
-  } catch (error: unknown) {
-    if (error instanceof DOMException && error.name === 'AbortError') return;
-  }
-}
-
-async function loadGroupSpecialFollowUnread(accountId: string, groupId: string): Promise<void> {
-  specialFollowGroupController?.abort();
-  const ac = new AbortController();
-  specialFollowGroupController = ac;
-  try {
-    const res = await getGroupUnreadSpecialFollows(accountId, groupId, ac.signal);
-    if (
-      specialFollowGroupController !== ac ||
-      activeAccountId.value !== accountId ||
-      activeGroupId.value !== groupId
-    ) {
-      return;
-    }
-    specialFollowUids.value = new Set(res.followUids);
-    unreadSpecialFollows.value = res.messages;
-    unreadSpecialFollowTotal.value = res.count;
-    setGroupSpecialFollowCount(groupId, res.count);
-  } catch (error: unknown) {
-    if (error instanceof DOMException && error.name === 'AbortError') return;
-  }
-}
-
-async function onJumpSpecialFollow(specificMessageId?: string): Promise<void> {
-  const accountId: string | null = activeAccountId.value;
-  const groupId: string | null = activeGroupId.value;
-  const target = specificMessageId
-    ? unreadSpecialFollows.value.find((item) => item.messageId === specificMessageId)
-    : unreadSpecialFollows.value[0];
-  if (!accountId || !groupId || !target || specialFollowJump) return;
-  const prevBrowsingContext = browsingContext.value;
-  const prevBrowsingSpecial = browsingSpecialFollows;
-  const neededFetch = !messages.value.some((message) => message.messageId === target.messageId);
-  const current = () =>
-    specialFollowJump === target && activeAccountId.value === accountId && activeGroupId.value === groupId;
-  specialFollowJump = target;
-  browsingSpecialFollows = true;
-  browsingContext.value = true;
-  try {
-    if (neededFetch) {
-      reset();
-      await fetchWindow(accountId, groupId, { focusMessageId: target.messageId });
-    }
-    await nextTick();
-    if (!current()) return;
-    if (!messageListRef.value?.revealUnread(target.messageId)) {
-      if (!neededFetch) {
-        browsingContext.value = prevBrowsingContext;
-        browsingSpecialFollows = prevBrowsingSpecial;
-      }
-      setHint(t('viewer.messageNotFound', { error: target.messageId }));
-      return;
-    }
-    await markSpecialFollowRead(accountId, groupId, target.messageId);
-    if (activeAccountId.value !== accountId) return;
-    specialFollowSummaryController?.abort();
-    if (current()) {
-      specialFollowGroupController?.abort();
-      const remaining = unreadSpecialFollows.value.filter((item) => item.messageId !== target.messageId);
-      if (remaining.length !== unreadSpecialFollows.value.length) {
-        unreadSpecialFollows.value = remaining;
-        unreadSpecialFollowTotal.value = Math.max(remaining.length, unreadSpecialFollowTotal.value - 1);
-        setGroupSpecialFollowCount(groupId, unreadSpecialFollowTotal.value);
-      }
-    }
-    if (activeGroupId.value === groupId) void loadGroupSpecialFollowUnread(accountId, groupId);
-    void loadSpecialFollowSummary(accountId);
-  } catch (error: unknown) {
-    if (current()) setHint(localizedError(error));
-  } finally {
-    if (specialFollowJump === target) specialFollowJump = null;
-  }
-}
-
-watch(
-  activeAccountId,
-  (accountId) => {
-    specialFollowUids.value = new Set();
-    specialFollowUnreadByGroup.value = new Map();
-    unreadSpecialFollows.value = [];
-    unreadSpecialFollowTotal.value = 0;
-    if (accountId) void loadSpecialFollowSummary(accountId);
-  },
-  { immediate: true },
-);
-
-watch(
-  [activeAccountId, activeGroupId],
-  ([accountId, groupId]) => {
-    unreadSpecialFollows.value = [];
-    unreadSpecialFollowTotal.value = 0;
-    specialFollowJump = null;
-    browsingSpecialFollows = false;
-    if (accountId && groupId) void loadGroupSpecialFollowUnread(accountId, groupId);
-  },
-  { immediate: true },
-);
-
-watch(
-  () => [
-    activeGroup.value?.groupId ?? '',
-    activeGroup.value?.readMessageId ?? '',
-    activeGroup.value?.readMessageTime ?? 0,
-    activeGroup.value?.unreadCount ?? -1,
-  ],
-  ([gid, readId, readTime, unreadCount]) => {
-    const groupId = String(gid);
-    if (!groupId || groupId !== activeGroupId.value || !unreadSpecialFollowTotal.value) return;
-    if (Number(unreadCount) === 0) {
-      unreadSpecialFollows.value = [];
-      unreadSpecialFollowTotal.value = 0;
-      specialFollowGroupController?.abort();
-      setGroupSpecialFollowCount(groupId, 0);
-      return;
-    }
-    const readIdStr = String(readId);
-    if (!readIdStr) return;
-    const readTs = Number(readTime) || 0;
-    const prevLen = unreadSpecialFollows.value.length;
-    const remaining = unreadSpecialFollows.value.filter(
-      (item) => ((item.messageTime ?? 0) - readTs || compareMessageId(item.messageId, readIdStr)) > 0,
-    );
-    if (remaining.length === prevLen) return;
-    const removed = prevLen - remaining.length;
-    unreadSpecialFollows.value = remaining;
-    unreadSpecialFollowTotal.value = Math.max(remaining.length, unreadSpecialFollowTotal.value - removed);
-    specialFollowGroupController?.abort();
-    setGroupSpecialFollowCount(groupId, unreadSpecialFollowTotal.value);
-    if (activeAccountId.value && unreadSpecialFollowTotal.value > remaining.length)
-      void loadGroupSpecialFollowUnread(activeAccountId.value, groupId);
-  },
-);
 
 const topbarTitle = computed<string>(() => {
   if (activeMode.value === 'dm' && activeDmContact.value) {
@@ -657,13 +482,11 @@ function syncToUrl(): void {
   syncUrlToState(activeAccountId.value, activeGroupId.value, focusMessageId.value);
 }
 
-const browsingContext = ref<boolean>(false);
 async function loadMessages(options: { focusSearch?: SearchResult['search'] } = {}): Promise<void> {
   const accountId: string | null = activeAccountId.value;
   const groupId: string | null = activeGroupId.value;
   if (!accountId || !groupId) return;
-  specialFollowJump = null;
-  browsingSpecialFollows = false;
+  resetSpecialFollowJump();
   browsingContext.value = Boolean(focusMessageId.value || searchActive.value);
   await fetchWindow(accountId, groupId, {
     focusMessageId: focusMessageId.value,
@@ -696,42 +519,6 @@ function writePinnedStorage(kind: ConversationPinTargetType, accountId: string, 
 function syncPinnedFromStorage(accountId: string): void {
   pinnedGroupIds.value = readPinnedStorage('group', accountId);
   pinnedDmUids.value = readPinnedStorage('dm', accountId);
-}
-
-function openConfirmDialog(options: {
-  title: string;
-  message: string;
-  confirmLabel?: string;
-  danger?: boolean;
-  onConfirm: () => Promise<void>;
-}): void {
-  confirmDialog.value = {
-    title: options.title,
-    message: options.message,
-    confirmLabel: options.confirmLabel ?? t('common.confirm'),
-    danger: options.danger,
-    busy: false,
-    onConfirm: options.onConfirm,
-  };
-}
-
-function closeConfirmDialog(): void {
-  if (confirmDialog.value?.busy) return;
-  confirmDialog.value = null;
-}
-
-async function submitConfirmDialog(): Promise<void> {
-  const dlg = confirmDialog.value;
-  if (!dlg || dlg.busy) return;
-  dlg.busy = true;
-  try {
-    await dlg.onConfirm();
-    confirmDialog.value = null;
-  } finally {
-    if (confirmDialog.value === dlg) {
-      dlg.busy = false;
-    }
-  }
 }
 
 async function refreshGroupNotificationSetting(accountId: string, groupId: string): Promise<void> {
@@ -799,12 +586,7 @@ async function togglePinConversation(targetType: ConversationPinTargetType, targ
       else next.delete(targetId);
       pinnedDmUids.value = next;
       writePinnedStorage('dm', accountId, next);
-      dmContacts.value = dmContacts.value.map((c) =>
-        c.uid === targetId ? { ...c, pinned: res.pinned } : c,
-      );
-      if (activeDmContact.value?.uid === targetId) {
-        activeDmContact.value = { ...activeDmContact.value, pinned: res.pinned };
-      }
+      syncPinnedDmContact(targetId, res.pinned);
     }
     showToast(t(res.pinned ? 'viewer.conversationPinned' : 'viewer.conversationUnpinned'));
   } catch (error: unknown) {
@@ -812,328 +594,6 @@ async function togglePinConversation(targetType: ConversationPinTargetType, targ
   } finally {
     pinBusy.value = false;
   }
-}
-
-async function refreshDmBlockStatus(accountId: string, uids: string[]): Promise<void> {
-  try {
-    const res = await checkDirectMessageBlock(accountId, {
-      uids: uids.filter((u) => /^\d+$/u.test(u)).slice(0, 50),
-      includePublic: true,
-    });
-    if (activeAccountId.value !== accountId) return;
-    const nextBlocked = new Set(blockedDmUids.value);
-    for (const [uid, status] of Object.entries(res.users)) {
-      if (status.blocked) nextBlocked.add(uid);
-      else nextBlocked.delete(uid);
-    }
-    blockedDmUids.value = nextBlocked;
-    if (res.publicBlocked !== null) {
-      publicDmBlocked.value = res.publicBlocked;
-    }
-    dmContacts.value = dmContacts.value.map((c) =>
-      res.users[c.uid] !== undefined ? { ...c, blocked: res.users[c.uid].blocked } : c,
-    );
-  } catch {
-    /* non-blocking background status check */
-  }
-}
-
-async function toggleDmBlock(contact: DirectMessageContact): Promise<void> {
-  const accountId = activeAccountId.value;
-  if (!accountId || blockBusy.value) return;
-  const currentlyBlocked = Boolean(contact.blocked || blockedDmUids.value.has(contact.uid));
-  const nextBlocked = !currentlyBlocked;
-  blockBusy.value = true;
-  try {
-    const res = await setDirectMessageBlock(accountId, [contact.uid], nextBlocked);
-    if (activeAccountId.value !== accountId) return;
-    const next = new Set(blockedDmUids.value);
-    if (res.blocked) next.add(contact.uid);
-    else next.delete(contact.uid);
-    blockedDmUids.value = next;
-    dmContacts.value = dmContacts.value.map((c) =>
-      c.uid === contact.uid ? { ...c, blocked: res.blocked } : c,
-    );
-    if (activeDmContact.value?.uid === contact.uid) {
-      activeDmContact.value = { ...activeDmContact.value, blocked: res.blocked };
-    }
-    showToast(
-      t(res.blocked ? 'viewer.dmUserBlocked' : 'viewer.dmUserUnblocked', {
-        name: contact.screenName || contact.uid,
-      }),
-    );
-  } catch (error: unknown) {
-    showToast(t('viewer.dmBlockFailed', { error: localizedError(error) }), true);
-  } finally {
-    blockBusy.value = false;
-  }
-}
-
-function onTogglePublicDmBlock(): void {
-  const accountId = activeAccountId.value;
-  if (!accountId || publicDmBusy.value) return;
-  const nextBlocked = !Boolean(publicDmBlocked.value);
-  const execute = async (): Promise<void> => {
-    publicDmBusy.value = true;
-    try {
-      const res = await setPublicDirectMessageBlock(accountId, nextBlocked);
-      if (activeAccountId.value !== accountId) return;
-      publicDmBlocked.value = res.blocked;
-      showToast(t(res.blocked ? 'viewer.dmPublicBlocked' : 'viewer.dmPublicUnblocked'));
-    } catch (error: unknown) {
-      showToast(t('viewer.dmBlockFailed', { error: localizedError(error) }), true);
-    } finally {
-      publicDmBusy.value = false;
-    }
-  };
-  if (nextBlocked) {
-    openConfirmDialog({
-      title: t('viewer.dmPublicBlockAll'),
-      message: t('viewer.dmPublicBlockConfirm'),
-      confirmLabel: t('common.confirm'),
-      danger: true,
-      onConfirm: execute,
-    });
-  } else {
-    void execute();
-  }
-}
-
-function onDestroyAllPublicDms(): void {
-  const accountId = activeAccountId.value;
-  if (!accountId || publicDmBusy.value) return;
-  openConfirmDialog({
-    title: t('viewer.dmPublicDestroyAll'),
-    message: t('viewer.dmPublicDestroyAllConfirm'),
-    confirmLabel: t('common.delete'),
-    danger: true,
-    onConfirm: async () => {
-      publicDmBusy.value = true;
-      try {
-        await destroyAllPublicDirectMessages(accountId);
-        if (activeAccountId.value !== accountId) return;
-        dmContacts.value = dmContacts.value.filter((c) => !c.isUnfollowed);
-        if (activeDmContact.value?.isUnfollowed) {
-          activeDmContact.value = null;
-          dmMessages.value = [];
-          activeMode.value = 'group';
-        }
-        showToast(t('viewer.dmPublicDestroyedAll'));
-      } catch (error: unknown) {
-        showToast(t('viewer.dmPublicDestroyAllFailed', { error: localizedError(error) }), true);
-      } finally {
-        publicDmBusy.value = false;
-      }
-    },
-  });
-}
-
-function mergeLiveGroupMessages(accountId: string, groupId: string, liveMessages: LiveGroupMessage[]): number {
-  if (!liveMessages.length) return 0;
-  const existingById = new Map(messages.value.map((m) => [String(m.messageId), m]));
-  const toMerge: Message[] = [];
-  for (const live of liveMessages) {
-    const existing = existingById.get(String(live.messageId));
-    if (!existing) continue;
-    toMerge.push({
-      ...existing,
-      senderUid: live.senderUid || existing.senderUid,
-      senderName: live.senderName || existing.senderName,
-      senderAvatarUrl: live.senderAvatarUrl || existing.senderAvatarUrl,
-      content: live.content || existing.content,
-      messageTime: live.messageTime || existing.messageTime,
-      mediaType: live.mediaType ?? existing.mediaType,
-      rawJson: live.raw ?? existing.rawJson,
-    });
-  }
-  if (toMerge.length > 0) {
-    setMessages(toMerge, 'merge');
-  }
-  return toMerge.length;
-}
-
-async function refetchGroupMessagesLiveAction(
-  accountId: string,
-  groupId: string,
-  messageIds: string[],
-): Promise<void> {
-  const numericIds = [...new Set(messageIds.map(String).filter((id) => /^\d+$/u.test(id)))];
-  if (!numericIds.length) return;
-  try {
-    const allFetched: LiveGroupMessage[] = [];
-    for (let i = 0; i < numericIds.length; i += 50) {
-      const chunk = numericIds.slice(i, i + 50);
-      const fetched = await fetchGroupMessagesLive(accountId, groupId, chunk);
-      allFetched.push(...fetched);
-    }
-    if (!allFetched.length) {
-      showToast(t('viewer.refetchMessageNotFound'), true);
-      return;
-    }
-    if (activeAccountId.value === accountId && activeGroupId.value === groupId) {
-      mergeLiveGroupMessages(accountId, groupId, allFetched);
-      void refreshQuotes();
-    }
-    showToast(t('viewer.refetchMessageSuccess', { count: allFetched.length }));
-  } catch (error: unknown) {
-    showToast(t('viewer.refetchMessageFailed', { error: localizedError(error) }), true);
-  }
-}
-
-async function onRefetchSelectedMessagesLive(): Promise<void> {
-  const accountId = activeAccountId.value;
-  const groupId = activeGroupId.value;
-  if (!accountId || !groupId || !selectedMessages.value.length || refetchingSelectedLive.value) return;
-  refetchingSelectedLive.value = true;
-  try {
-    await refetchGroupMessagesLiveAction(
-      accountId,
-      groupId,
-      selectedMessages.value.map((m) => String(m.messageId)),
-    );
-  } finally {
-    refetchingSelectedLive.value = false;
-  }
-}
-
-async function loadDmContacts(accountId: string, refresh = false): Promise<void> {
-  dmContactsLoading.value = true;
-  dmContactsError.value = '';
-  try {
-    const rows = await listDirectMessageContacts(accountId, { count: 100, refresh });
-    if (activeAccountId.value === accountId) {
-      const nextPinned = new Set(pinnedDmUids.value);
-      for (const row of rows) {
-        if (row.pinned) nextPinned.add(row.uid);
-      }
-      pinnedDmUids.value = nextPinned;
-      dmContacts.value = rows.map((row) => ({
-        ...row,
-        pinned: Boolean(row.pinned || nextPinned.has(row.uid)),
-        blocked: Boolean(row.blocked || blockedDmUids.value.has(row.uid)),
-      }));
-      void refreshDmBlockStatus(
-        accountId,
-        rows.map((r) => r.uid),
-      );
-    }
-  } catch (error: unknown) {
-    if (activeAccountId.value === accountId) {
-      dmContactsError.value = localizedError(error);
-    }
-  } finally {
-    if (activeAccountId.value === accountId) {
-      dmContactsLoading.value = false;
-    }
-  }
-}
-
-async function loadDmThread(
-  accountId: string,
-  uid: string,
-  options: { refresh?: boolean; backfill?: boolean; appendOlder?: boolean; q?: string } = {},
-): Promise<void> {
-  dmThreadController?.abort();
-  const controller: AbortController = new AbortController();
-  dmThreadController = controller;
-  const requestId: number = ++dmThreadRequestId;
-  dmMessagesLoading.value = true;
-  dmMessagesError.value = '';
-  try {
-    const rawMaxId = options.appendOlder
-      ? (dmNextMaxId.value ?? (options.backfill ? dmMessages.value[0]?.messageId : undefined) ?? undefined)
-      : undefined;
-    const maxId = rawMaxId && /^\d+$/u.test(rawMaxId) ? rawMaxId : undefined;
-    const res = await listDirectMessages(accountId, uid, {
-      count: 30,
-      maxId,
-      refresh: options.refresh,
-      backfill: options.backfill,
-      q: options.q,
-      signal: controller.signal,
-    });
-    if (
-      requestId !== dmThreadRequestId ||
-      activeAccountId.value !== accountId ||
-      activeDmContact.value?.uid !== uid
-    ) {
-      return;
-    }
-    if (options.appendOlder) {
-      const seen = new Set(dmMessages.value.map((m) => m.messageId));
-      const older = res.messages.filter((m) => !seen.has(m.messageId));
-      dmMessages.value = [...older, ...dmMessages.value];
-    } else {
-      dmMessages.value = res.messages;
-    }
-    dmNextMaxId.value = res.nextMaxId;
-    dmCanBackfill.value = res.canBackfill;
-    dmSelfUid.value = res.selfUid;
-  } catch (error: unknown) {
-    if (controller.signal.aborted || requestId !== dmThreadRequestId) return;
-    if (activeAccountId.value === accountId && activeDmContact.value?.uid === uid) {
-      dmMessagesError.value = localizedError(error);
-    }
-  } finally {
-    if (
-      requestId === dmThreadRequestId &&
-      activeAccountId.value === accountId &&
-      activeDmContact.value?.uid === uid
-    ) {
-      dmMessagesLoading.value = false;
-    }
-  }
-}
-
-async function selectDmContact(contact: DirectMessageContact): Promise<void> {
-  const accountId = activeAccountId.value;
-  if (!accountId) return;
-  activeMode.value = 'dm';
-  activeDmContact.value = contact;
-  dmMessages.value = [];
-  dmNextMaxId.value = null;
-  dmSearchQuery.value = '';
-  mobileNav.value = null;
-  if (!dmContacts.value.some((c) => c.uid === contact.uid)) {
-    dmContacts.value = [contact, ...dmContacts.value];
-  }
-  await loadDmThread(accountId, contact.uid);
-  if (contact.unreadCount > 0) {
-    void markDirectMessageRead(accountId, contact.uid)
-      .then(() => {
-        dmContacts.value = dmContacts.value.map((c) =>
-          c.uid === contact.uid ? { ...c, unreadCount: 0 } : c,
-        );
-      })
-      .catch(() => undefined);
-  }
-}
-
-function openDmForUser(uid: string, name?: string, avatarUrl?: string): void {
-  const trimmed = uid.trim();
-  if (!trimmed || !activeAccountId.value) return;
-  const existing = dmContacts.value.find((c) => c.uid === trimmed);
-  const target: DirectMessageContact = existing ?? {
-    uid: trimmed,
-    screenName: name?.trim() || trimmed,
-    avatarUrl: avatarUrl || '',
-    lastMessage: '',
-    lastMessageTime: Math.floor(Date.now() / 1000),
-    unreadCount: 0,
-  };
-  void selectDmContact(target);
-}
-
-function closeNewDmModal(): void {
-  newDmModalOpen.value = false;
-}
-
-function openNewDmModal(presetUid = ''): void {
-  if (presetUid && /^\d+$/u.test(presetUid)) {
-    openDmForUser(presetUid);
-    return;
-  }
-  newDmModalOpen.value = true;
 }
 
 async function refreshAccounts(): Promise<void> {
@@ -1175,17 +635,12 @@ function openAdminExportForCurrentGroup(): void {
 
 async function selectAccount(accountId: string): Promise<void> {
   const gen: number = ++accountLoadGen;
-  dmThreadController?.abort();
+  resetDmAccountState();
   activeAccountId.value = accountId;
   activeGroupId.value = null;
   activeMode.value = 'group';
-  activeDmContact.value = null;
-  dmContacts.value = [];
-  dmMessages.value = [];
   mutedGroupIds.value = new Set();
   loadedGroupMuteKeys.clear();
-  blockedDmUids.value = new Set();
-  publicDmBlocked.value = null;
   syncPinnedFromStorage(accountId);
   lastSearchSnapshot.value = null;
   searchFilters.value = defaultSearchFilters();
@@ -1573,45 +1028,6 @@ function onContextMenuReact(value: string, cancel: boolean): void {
   });
 }
 
-function openDmDialog(message: Message): void {
-  const uid: string = message.senderUid?.trim() ?? '';
-  if (!uid || !message.accountId) return;
-  dmTarget.value = {
-    accountId: message.accountId,
-    uid,
-    name: message.senderName?.trim() || uid,
-  };
-  dmText.value = '';
-  dmError.value = '';
-  void nextTick(() => dmTextareaRef.value?.focus());
-}
-
-function closeDmDialog(): void {
-  if (dmSending.value) return;
-  dmTarget.value = null;
-  dmText.value = '';
-  dmError.value = '';
-}
-
-async function submitDmDialog(): Promise<void> {
-  const target = dmTarget.value;
-  const content: string = dmText.value.trim();
-  if (!target || !content || dmSending.value) return;
-  dmSending.value = true;
-  dmError.value = '';
-  try {
-    await sendDirectMessage(target.accountId, target.uid, content);
-    dmTarget.value = null;
-    dmText.value = '';
-    void loadDmContacts(target.accountId);
-    showToast(t('viewer.dmSent', { recipient: target.name }));
-  } catch (error: unknown) {
-    dmError.value = t('viewer.dmFailed', { error: localizedError(error) });
-  } finally {
-    dmSending.value = false;
-  }
-}
-
 function onContextMenuSelect(id: string): void {
   const menu: typeof contextMenu.value = contextMenu.value;
   const item:
@@ -1696,72 +1112,30 @@ function onDmContactContextMenu(event: MouseEvent, contact: DirectMessageContact
 function onDmMessageContextMenu(event: MouseEvent, msg: DirectMessageItem, outgoing: boolean): void {
   const accountId = activeAccountId.value;
   if (!accountId) return;
+  const msgId = String(msg.messageId);
+  const isNumericId = /^\d+$/u.test(msgId);
   const items: ContextMenuAction[] = [];
-  if (/^\d+$/u.test(String(msg.messageId))) {
+  if (isNumericId) {
     items.push({
       id: 'refetch-dm-live',
       label: t('viewer.refetchMessageLive'),
-      action: async () => {
-        try {
-          const fetched = await fetchDirectMessagesLive(accountId, [String(msg.messageId)]);
-          if (!fetched.length) {
-            showToast(t('viewer.refetchMessageNotFound'), true);
-            return;
-          }
-          const byId = new Map(fetched.map((m) => [String(m.messageId), m]));
-          dmMessages.value = dmMessages.value.map((existing) => {
-            const fresh = byId.get(String(existing.messageId));
-            return fresh ? { ...existing, ...fresh } : existing;
-          });
-          showToast(t('viewer.refetchMessageSuccess', { count: fetched.length }));
-        } catch (error: unknown) {
-          showToast(t('viewer.refetchMessageFailed', { error: localizedError(error) }), true);
-        }
-      },
+      action: () => refetchDmMessageLive(accountId, msgId),
     });
   }
-  if (outgoing && !msg.isRecalled && /^\d+$/u.test(String(msg.messageId))) {
+  if (outgoing && !msg.isRecalled && isNumericId) {
     items.push({
       id: 'recall-dm-message',
       label: t('viewer.dmRecallMessage'),
       danger: true,
-      action: async () => {
-        try {
-          await recallDirectMessage(accountId, String(msg.messageId));
-          dmMessages.value = dmMessages.value.map((m) =>
-            String(m.messageId) === String(msg.messageId) ? { ...m, isRecalled: true } : m,
-          );
-          showToast(t('viewer.dmRecallSuccess'));
-        } catch (error: unknown) {
-          showToast(t('viewer.dmRecallFailed', { error: localizedError(error) }), true);
-        }
-      },
+      action: () => recallDmMessage(accountId, msgId),
     });
   }
-  if (/^\d+$/u.test(String(msg.messageId))) {
+  if (isNumericId) {
     items.push({
       id: 'delete-dm-message',
       label: t('viewer.dmDeleteMessage'),
       danger: true,
-      action: () => {
-        openConfirmDialog({
-          title: t('viewer.dmDeleteMessage'),
-          message: t('viewer.dmDeleteConfirm'),
-          confirmLabel: t('common.delete'),
-          danger: true,
-          onConfirm: async () => {
-            try {
-              await deleteDirectMessage(accountId, String(msg.messageId));
-              dmMessages.value = dmMessages.value.filter(
-                (m) => String(m.messageId) !== String(msg.messageId),
-              );
-              showToast(t('viewer.dmDeleteSuccess'));
-            } catch (error: unknown) {
-              showToast(t('viewer.dmDeleteFailed', { error: localizedError(error) }), true);
-            }
-          },
-        });
-      },
+      action: () => deleteDmMessage(accountId, msgId),
     });
   }
   items.push(
@@ -1774,7 +1148,7 @@ function onDmMessageContextMenu(event: MouseEvent, msg: DirectMessageItem, outgo
     {
       id: 'copy-dm-id',
       label: t('viewer.copyMessageId'),
-      action: () => copyText(String(msg.messageId)),
+      action: () => copyText(msgId),
     },
   );
   openContextMenu(event, items);
@@ -1827,11 +1201,6 @@ async function sendQuickReaction(message: Message, value: string, cancel: boolea
   } catch (error: unknown) {
     showToast(t('viewer.reactionFailed', { error: localizedError(error) }), true);
   }
-}
-
-function openDmForMessageSender(message: Message): void {
-  if (!message.senderUid) return;
-  openDmForUser(message.senderUid, message.senderName ?? undefined, message.senderAvatarUrl ?? undefined);
 }
 
 function onMessageContextMenu(event: MouseEvent, message: Message): void {
@@ -2160,7 +1529,7 @@ const liveUpdates: ReturnType<typeof useWebSocket> = useWebSocket(
       setMessages(delta.messages, 'merge');
       if (newestId.value === event.newestMessageId) {
         browsingContext.value = false;
-        browsingSpecialFollows = false;
+        clearBrowsingSpecialFollows();
       }
     } else if (!newestId.value && !initialLoading.value) {
       void onLoadNewer();
@@ -2203,9 +1572,6 @@ onUnmounted(() => {
 });
 onBeforeUnmount(() => {
   dateJumpGeneration++;
-  dmThreadController?.abort();
-  specialFollowSummaryController?.abort();
-  specialFollowGroupController?.abort();
   if (searchTimer !== null) clearTimeout(searchTimer);
   if (toastTimer !== null) clearTimeout(toastTimer);
   closeLightbox();
@@ -2322,88 +1688,19 @@ watch(
     @react="onContextMenuReact"
     @close="closeContextMenu"
   />
-  <div v-if="dmTarget" class="dm-modal-backdrop" role="presentation" @click.self="closeDmDialog">
-    <div
-      class="dm-modal"
-      role="dialog"
-      aria-modal="true"
-      :aria-label="$t('viewer.dmDialogTitle', { recipient: dmTarget.name })"
-    >
-      <div class="dm-modal-header">
-        <strong>{{ $t('viewer.dmDialogTitle', { recipient: dmTarget.name }) }}</strong>
-        <span class="dm-modal-uid">UID: {{ dmTarget.uid }}</span>
-      </div>
-      <div v-if="activeAccount && activeAccount.online === false" class="dm-modal-offline" role="alert">
-        <span>{{ $t('viewer.accountOfflineWarning') }}</span>
-        <button type="button" class="dm-rescan-btn" @click="openRescanModal(activeAccount)">
-          <ActionIcon name="rescan" />
-          <span>{{ $t('viewer.rescanAccount') }}</span>
-        </button>
-      </div>
-      <textarea
-        ref="dmTextareaRef"
-        v-model="dmText"
-        class="dm-modal-input"
-        rows="4"
-        maxlength="2000"
-        :disabled="dmSending"
-        :placeholder="$t('viewer.dmPlaceholder')"
-        @keydown.ctrl.enter.prevent="submitDmDialog"
-        @keydown.meta.enter.prevent="submitDmDialog"
-      ></textarea>
-      <div v-if="dmError" class="dm-modal-error">{{ dmError }}</div>
-      <div class="dm-modal-actions">
-        <button type="button" class="dm-modal-btn" :disabled="dmSending" @click="closeDmDialog">
-          {{ $t('common.cancel') }}
-        </button>
-        <button
-          type="button"
-          class="dm-modal-btn primary"
-          :disabled="dmSending || !dmText.trim()"
-          @click="submitDmDialog"
-        >
-          {{ dmSending ? $t('viewer.dmSending') : $t('viewer.dmSend') }}
-        </button>
-      </div>
-    </div>
-  </div>
-  <div
-    v-if="confirmDialog"
-    class="dm-modal-backdrop"
-    role="presentation"
-    @click.self="closeConfirmDialog"
-  >
-    <div
-      class="dm-modal confirm-modal"
-      role="alertdialog"
-      aria-modal="true"
-      :aria-label="confirmDialog.title"
-    >
-      <div class="dm-modal-header">
-        <strong>{{ confirmDialog.title }}</strong>
-      </div>
-      <p class="confirm-modal-message">{{ confirmDialog.message }}</p>
-      <div class="dm-modal-actions">
-        <button
-          type="button"
-          class="dm-modal-btn"
-          :disabled="confirmDialog.busy"
-          @click="closeConfirmDialog"
-        >
-          {{ $t('common.cancel') }}
-        </button>
-        <button
-          type="button"
-          class="dm-modal-btn"
-          :class="confirmDialog.danger ? 'danger' : 'primary'"
-          :disabled="confirmDialog.busy"
-          @click="submitConfirmDialog"
-        >
-          {{ confirmDialog.confirmLabel }}
-        </button>
-      </div>
-    </div>
-  </div>
+  <ViewerDialogs
+    v-model:dm-text="dmText"
+    :dm-target="dmTarget"
+    :dm-sending="dmSending"
+    :dm-error="dmError"
+    :active-account="activeAccount"
+    :confirm-dialog="confirmDialog"
+    @close-dm="closeDmDialog"
+    @submit-dm="submitDmDialog"
+    @rescan="openRescanModal"
+    @close-confirm="closeConfirmDialog"
+    @submit-confirm="submitConfirmDialog"
+  />
   <NewDmModal
     :open="newDmModalOpen"
     :account-id="activeAccountId"
@@ -2495,11 +1792,7 @@ watch(
         @toggle-ai="onToggleAi"
         @open-palette="commandPaletteOpen = true"
         @mark-all-read="onMarkGroupAllRead()"
-        @refresh-dm="
-          activeAccountId &&
-          activeDmContact &&
-          loadDmThread(activeAccountId, activeDmContact.uid, { refresh: true, q: dmSearchQuery || undefined })
-        "
+        @refresh-dm="refreshActiveDmThread"
       />
       <div class="main-grid">
         <div class="drawer-slot drawer-groups" :class="{ 'drawer-open': mobileNav === 'groups' }">
@@ -2572,33 +1865,9 @@ watch(
             @message-context-menu="onDmMessageContextMenu"
             @toggle-pin="activeDmContact && togglePinConversation('dm', activeDmContact.uid)"
             @toggle-block="activeDmContact && toggleDmBlock(activeDmContact)"
-            @load-more="
-              (backfill) =>
-                activeAccountId &&
-                activeDmContact &&
-                loadDmThread(activeAccountId, activeDmContact.uid, {
-                  appendOlder: true,
-                  backfill,
-                  q: dmSearchQuery || undefined,
-                })
-            "
-            @search="
-              (q) => {
-                dmSearchQuery = q;
-                if (activeAccountId && activeDmContact) {
-                  loadDmThread(activeAccountId, activeDmContact.uid, { q });
-                }
-              }
-            "
-            @sent="
-              () => {
-                dmSearchQuery = '';
-                if (activeAccountId && activeDmContact) {
-                  void loadDmThread(activeAccountId, activeDmContact.uid);
-                  void loadDmContacts(activeAccountId);
-                }
-              }
-            "
+            @load-more="loadMoreActiveDmThread"
+            @search="searchActiveDmThread"
+            @sent="onActiveDmSent"
           />
           <template v-else>
             <MessageList
@@ -2621,7 +1890,7 @@ watch(
               @read-visible="readPosition.observe"
               @jump-unread="
                 () => {
-                  browsingSpecialFollows = false;
+                  clearBrowsingSpecialFollows();
                   readPosition.jump();
                 }
               "
@@ -3268,131 +2537,5 @@ watch(
     height: 100%;
     min-height: 0;
   }
-}
-
-.dm-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 10025;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  background: rgb(0 0 0 / 42%);
-}
-
-.dm-modal {
-  width: min(100%, 420px);
-  display: grid;
-  gap: 10px;
-  padding: 16px;
-  border: 1px solid var(--color-line);
-  border-radius: 10px;
-  background: var(--color-panel);
-  color: var(--color-ink);
-  box-shadow: var(--shadow-card);
-}
-
-.dm-modal-header {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.dm-modal-uid {
-  font-size: 12px;
-  color: var(--color-muted);
-}
-
-.dm-modal-input {
-  width: 100%;
-  box-sizing: border-box;
-  resize: vertical;
-  padding: 8px 10px;
-  border: 1px solid var(--color-line);
-  border-radius: 7px;
-  background: var(--color-surface);
-  color: var(--color-ink);
-  font: inherit;
-  font-size: 13px;
-}
-
-.dm-modal-error {
-  font-size: 12px;
-  color: var(--color-danger);
-}
-
-.dm-modal-offline {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 10px;
-  border: 1px solid color-mix(in srgb, var(--color-warn) 35%, var(--color-line));
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--color-warn) 10%, var(--color-surface));
-  color: var(--color-warn);
-  font-size: 12px;
-}
-
-.dm-modal-offline .dm-rescan-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
-  padding: 4px 10px;
-  border: 1px solid var(--color-accent);
-  border-radius: 6px;
-  background: var(--color-accent);
-  color: var(--color-accent-ink);
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.dm-modal-offline .dm-rescan-btn:hover {
-  background: var(--color-accent-h, var(--color-accent));
-  border-color: var(--color-accent-h, var(--color-accent));
-}
-
-.dm-modal-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.dm-modal-btn {
-  padding: 6px 12px;
-  border: 1px solid var(--color-line);
-  border-radius: 6px;
-  background: var(--color-surface);
-  color: var(--color-ink);
-  cursor: pointer;
-  font-size: 13px;
-}
-
-.dm-modal-btn.primary {
-  border-color: var(--color-accent);
-  background: var(--color-accent);
-  color: #fff;
-}
-
-.dm-modal-btn.danger {
-  border-color: var(--color-danger);
-  background: var(--color-danger);
-  color: #fff;
-}
-
-.dm-modal-btn:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.confirm-modal-message {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.55;
-  color: var(--color-ink);
 }
 </style>

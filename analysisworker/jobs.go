@@ -31,9 +31,17 @@ func derefStr(p *string) string {
 
 func whereNullable[T any](q *gorm.DB, col string, val *T) *gorm.DB {
 	if val == nil {
-		return q.Where(col + " IS NULL")
+		return q.Clauses(clause.Eq{Column: clause.Column{Name: col}, Value: nil})
 	}
-	return q.Where(col+" = ?", *val)
+	return q.Clauses(clause.Eq{Column: clause.Column{Name: col}, Value: *val})
+}
+
+func stringSliceToAny(vals []string) []any {
+	out := make([]any, len(vals))
+	for i, v := range vals {
+		out[i] = v
+	}
+	return out
 }
 
 func (w *worker) orm() (*gorm.DB, error) {
@@ -196,13 +204,25 @@ func (w *worker) Submit(ctx context.Context, r *pb.SubmitRequest) (reply *pb.Sub
 		}
 		var existing models.AIAnalysisJob
 		if r.ScheduleRunId != "" {
+			var schedRun models.AISummaryScheduleRun
+			runErr := tx.Select("id", "schedule_id").
+				Where(&models.AISummaryScheduleRun{ID: r.ScheduleRunId, SummaryDate: r.From}).
+				Take(&schedRun).Error
 			var valid int64
-			if err := tx.Table("ai_summary_schedule_runs AS run").
-				Joins("JOIN ai_summary_schedules AS s ON s.id = run.schedule_id").
-				Where("run.id = ? AND s.owner_user_id = ? AND s.account_id = ? AND s.group_id = ? AND run.summary_date = ?",
-					r.ScheduleRunId, r.OwnerUserId, r.AccountId, r.GroupId, r.From).
-				Count(&valid).Error; err != nil {
-				return err
+			if runErr == nil {
+				if err := tx.Model(&models.AISummarySchedule{}).
+					Where(&models.AISummarySchedule{
+						ID:          schedRun.ScheduleID,
+						OwnerUserID: r.OwnerUserId,
+						AccountID:   r.AccountId,
+						GroupID:     r.GroupId,
+					}).
+					Limit(1).
+					Count(&valid).Error; err != nil {
+					return err
+				}
+			} else if !errors.Is(runErr, gorm.ErrRecordNotFound) {
+				return runErr
 			}
 			if valid == 0 || r.Kind != "summary" || r.From != r.To {
 				early = reject(400, "INVALID_ANALYSIS_REQUEST", "Invalid schedule run")
@@ -210,13 +230,27 @@ func (w *worker) Submit(ctx context.Context, r *pb.SubmitRequest) (reply *pb.Sub
 			}
 			err = tx.Model(&models.AIAnalysisJob{}).
 				Select("id").
-				Where("owner_user_id = ? AND schedule_run_id = ?", r.OwnerUserId, r.ScheduleRunId).
+				Where(&models.AIAnalysisJob{OwnerUserID: r.OwnerUserId, ScheduleRunID: &r.ScheduleRunId}).
 				Take(&existing).Error
 		} else {
 			dq := tx.Model(&models.AIAnalysisJob{}).
 				Select("id").
-				Where("owner_user_id = ? AND account_id = ? AND group_id = ? AND from_date = ? AND to_date = ? AND kind = ? AND prompt_template_id = ? AND prompt_template_version = 1 AND allow_send = ? AND unread_snapshot IS NULL AND schedule_run_id IS NULL AND status IN ?",
-					r.OwnerUserId, r.AccountId, r.GroupId, r.From, r.To, r.Kind, template, bit(r.AllowSend), []string{"running", "queued"})
+				Where(&models.AIAnalysisJob{
+					OwnerUserID:           r.OwnerUserId,
+					AccountID:             r.AccountId,
+					GroupID:               r.GroupId,
+					FromDate:              r.From,
+					ToDate:                r.To,
+					Kind:                  r.Kind,
+					PromptTemplateID:      template,
+					PromptTemplateVersion: 1,
+				}).
+				Clauses(
+					clause.Eq{Column: clause.Column{Name: "allow_send"}, Value: bit(r.AllowSend)},
+					clause.Eq{Column: clause.Column{Name: "unread_snapshot"}, Value: nil},
+					clause.Eq{Column: clause.Column{Name: "schedule_run_id"}, Value: nil},
+					clause.IN{Column: clause.Column{Name: "status"}, Values: []any{"running", "queued"}},
+				)
 			dq = whereNullable(dq, "question", nullableStr(q))
 			dq = whereNullable(dq, "summary_prompt", nullableStr(overlay))
 			dq = whereNullable(dq, "prompt_profile_id", nullableStr(profileID))
@@ -226,11 +260,14 @@ func (w *worker) Submit(ctx context.Context, r *pb.SubmitRequest) (reply *pb.Sub
 			dq = whereNullable(dq, "model", persistedModel)
 			dq = whereNullable(dq, "reasoning_effort", persistedEffort)
 			if canonicalParamsJSON == "" {
-				dq = dq.Where("params_json IS NULL")
+				dq = dq.Clauses(clause.Eq{Column: clause.Column{Name: "params_json"}, Value: nil})
 			} else {
 				dq = dq.Where("params_json = ?::jsonb", canonicalParamsJSON)
 			}
-			err = dq.Order("created_at DESC, id DESC").Limit(1).Take(&existing).Error
+			err = dq.Clauses(clause.OrderBy{Columns: []clause.OrderByColumn{
+				{Column: clause.Column{Name: "created_at"}, Desc: true},
+				{Column: clause.Column{Name: "id"}, Desc: true},
+			}}).Limit(1).Take(&existing).Error
 		}
 		if err == nil {
 			early = &pb.SubmitReply{JobId: existing.ID, Reused: true}
@@ -241,7 +278,8 @@ func (w *worker) Submit(ctx context.Context, r *pb.SubmitRequest) (reply *pb.Sub
 		}
 		var active int64
 		if err := tx.Model(&models.AIAnalysisJob{}).
-			Where("owner_user_id = ? AND status IN ?", r.OwnerUserId, []string{"queued", "running"}).
+			Where(&models.AIAnalysisJob{OwnerUserID: r.OwnerUserId}).
+			Clauses(clause.IN{Column: clause.Column{Name: "status"}, Values: []any{"queued", "running"}}).
 			Count(&active).Error; err != nil {
 			return err
 		}
@@ -257,12 +295,21 @@ func (w *worker) Submit(ctx context.Context, r *pb.SubmitRequest) (reply *pb.Sub
 			early = reject(429, "AI_RATE_LIMITED", "Too many AI analysis requests; try again later")
 			return errEarlyReply
 		}
-		var owned int64
-		if err := tx.Table("groups AS g").
-			Joins("JOIN accounts AS a ON a.account_id = g.account_id").
-			Where("a.owner_user_id = ? AND g.account_id = ? AND g.group_id = ?", r.OwnerUserId, r.AccountId, r.GroupId).
-			Count(&owned).Error; err != nil {
+		var accCount int64
+		if err := tx.Model(&models.Account{}).
+			Where(&models.Account{AccountID: r.AccountId, OwnerUserID: r.OwnerUserId}).
+			Limit(1).
+			Count(&accCount).Error; err != nil {
 			return err
+		}
+		var owned int64
+		if accCount > 0 {
+			if err := tx.Model(&models.Group{}).
+				Where(&models.Group{AccountID: r.AccountId, GroupID: r.GroupId}).
+				Limit(1).
+				Count(&owned).Error; err != nil {
+				return err
+			}
 		}
 		if owned == 0 {
 			early = reject(404, "GROUP_NOT_FOUND", "The requested group was not found")
@@ -339,17 +386,20 @@ func (w *worker) recover(ctx context.Context) error {
 		return err
 	}
 	return gdb.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var stale []struct {
-			ID             string `gorm:"column:id"`
-			WriteStartedAt *int64 `gorm:"column:write_started_at"`
-		}
+		var stale []models.AIAnalysisJob
 		if err := tx.Model(&models.AIAnalysisJob{}).
-			Select("id, write_started_at").
-			Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
-			Where("status = ? AND updated_at < extract(epoch from now())::int - 300", "running").
-			Order("updated_at ASC, id ASC").
+			Select("id", "write_started_at").
+			Where(&models.AIAnalysisJob{Status: "running"}).
+			Clauses(
+				clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"},
+				clause.Lt{Column: clause.Column{Name: "updated_at"}, Value: time.Now().Unix() - 300},
+				clause.OrderBy{Columns: []clause.OrderByColumn{
+					{Column: clause.Column{Name: "updated_at"}},
+					{Column: clause.Column{Name: "id"}},
+				}},
+			).
 			Limit(50).
-			Scan(&stale).Error; err != nil {
+			Find(&stale).Error; err != nil {
 			return err
 		}
 		if len(stale) == 0 {
@@ -365,7 +415,7 @@ func (w *worker) recover(ctx context.Context) error {
 		}
 		if len(requeueIDs) > 0 {
 			if err := tx.Model(&models.AIAnalysisJob{}).
-				Where("id IN ?", requeueIDs).
+				Clauses(clause.IN{Column: clause.Column{Name: "id"}, Values: stringSliceToAny(requeueIDs)}).
 				Updates(map[string]any{
 					"claim_token": nil,
 					"status":      "queued",
@@ -377,7 +427,7 @@ func (w *worker) recover(ctx context.Context) error {
 		}
 		if len(uncertainIDs) > 0 {
 			if err := tx.Model(&models.AIAnalysisJob{}).
-				Where("id IN ?", uncertainIDs).
+				Clauses(clause.IN{Column: clause.Column{Name: "id"}, Values: stringSliceToAny(uncertainIDs)}).
 				Updates(map[string]any{
 					"claim_token": nil,
 					"status":      "failed",
@@ -405,40 +455,23 @@ func (w *worker) claim(ctx context.Context, limit int) (job, error) {
 		}
 		var running int64
 		if err := tx.Model(&models.AIAnalysisJob{}).
-			Where("status = ?", "running").
+			Where(&models.AIAnalysisJob{Status: "running"}).
 			Count(&running).Error; err != nil {
 			return err
 		}
 		if int(running) >= limit {
 			return sql.ErrNoRows
 		}
-		var row struct {
-			ID                    string  `gorm:"column:id"`
-			OwnerUserID           string  `gorm:"column:owner_user_id"`
-			AccountID             string  `gorm:"column:account_id"`
-			GroupID               string  `gorm:"column:group_id"`
-			Kind                  string  `gorm:"column:kind"`
-			FromDate              string  `gorm:"column:from_date"`
-			ToDate                string  `gorm:"column:to_date"`
-			Question              *string `gorm:"column:question"`
-			SummaryPrompt         *string `gorm:"column:summary_prompt"`
-			PromptTemplateID      string  `gorm:"column:prompt_template_id"`
-			PromptTemplateVersion int     `gorm:"column:prompt_template_version"`
-			TimeZone              *string `gorm:"column:time_zone"`
-			AllowSend             int     `gorm:"column:allow_send"`
-			RunAttempts           int     `gorm:"column:run_attempts"`
-			UnreadSnapshot        []byte  `gorm:"column:unread_snapshot"`
-			MessageCount          int     `gorm:"column:message_count"`
-			ProfileID             *string `gorm:"column:profile_id"`
-			Model                 *string `gorm:"column:model"`
-			ReasoningEffort       *string `gorm:"column:reasoning_effort"`
-			ParamsJSON            []byte  `gorm:"column:params_json"`
-		}
+		var row models.AIAnalysisJob
 		if err := tx.Model(&models.AIAnalysisJob{}).
-			Select("id, owner_user_id, account_id, group_id, kind, from_date, to_date, question, summary_prompt, prompt_template_id, prompt_template_version, time_zone, allow_send, run_attempts, unread_snapshot, message_count, profile_id, model, reasoning_effort, params_json").
-			Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
-			Where("status = ?", "queued").
-			Order("created_at ASC, id ASC").
+			Where(&models.AIAnalysisJob{Status: "queued"}).
+			Clauses(
+				clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"},
+				clause.OrderBy{Columns: []clause.OrderByColumn{
+					{Column: clause.Column{Name: "created_at"}},
+					{Column: clause.Column{Name: "id"}},
+				}},
+			).
 			Limit(1).
 			Take(&row).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -448,11 +481,11 @@ func (w *worker) claim(ctx context.Context, limit int) (job, error) {
 		}
 		lease := uuid.NewString()
 		if err := tx.Model(&models.AIAnalysisJob{}).
-			Where("id = ?", row.ID).
+			Where(&models.AIAnalysisJob{ID: row.ID}).
 			Updates(map[string]any{
 				"status":       "running",
 				"claim_token":  lease,
-				"run_attempts": gorm.Expr("run_attempts + 1"),
+				"run_attempts": row.RunAttempts + 1,
 				"started_at":   models.NowEpochExpr(),
 				"updated_at":   models.NowEpochExpr(),
 				"error":        nil,

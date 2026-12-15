@@ -1,8 +1,10 @@
 // English UI strings. Keep keys in sync with ./zh-CN.ts.
 import { aiChatEn } from './aiChat';
+import { bubbleStyleEn } from './bubbleStyle';
 import { llmSettingsEn } from './llmSettings';
 
 export default {
+  bubbleStyle: bubbleStyleEn,
   common: {
     messages: 'Messages',
     admin: 'Admin',

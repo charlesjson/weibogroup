@@ -1,8 +1,10 @@
 // Simplified-Chinese UI strings. Keep keys in sync with ./en.ts.
 import { aiChatZhCN } from './aiChat';
+import { bubbleStyleZhCN } from './bubbleStyle';
 import { llmSettingsZhCN } from './llmSettings';
 
 export default {
+  bubbleStyle: bubbleStyleZhCN,
   common: {
     messages: '消息',
     admin: '管理',

@@ -774,7 +774,7 @@ function clearSearch(): void {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  max-width: min(72ch, 78%);
+  max-width: var(--bubble-max-w-pct, 82%);
   min-width: 0;
 }
 
@@ -783,25 +783,47 @@ function clearSearch(): void {
 }
 
 .dm-bubble {
-  padding: 9px 13px;
-  border-radius: 14px;
-  font-size: 13.5px;
-  line-height: 1.6;
+  padding: var(--bubble-pad-y, 8px) var(--bubble-pad-x, 13px);
+  border-radius: var(--bubble-radius, 14px);
+  box-shadow: var(--bubble-shadow);
+  font-size: var(--bubble-font-size, 13.5px);
+  line-height: var(--bubble-line-height, 1.68);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    border-radius 140ms ease,
+    box-shadow 140ms ease,
+    color 140ms ease;
 }
 
 .dm-bubble.in {
   background: var(--bubble-in-bg);
-  color: var(--color-ink);
-  border-bottom-left-radius: 4px;
+  color: var(--bubble-in-text, var(--color-ink));
+  border: 1px solid var(--bubble-in-border);
+  border-bottom-left-radius: var(--bubble-corner-radius, 4px);
 }
 
 .dm-bubble.out {
   background: var(--bubble-out-bg);
-  color: var(--color-ink);
+  color: var(--bubble-out-text, var(--color-ink));
   border: 1px solid var(--bubble-out-border);
-  border-bottom-right-radius: 4px;
+  border-bottom-right-radius: var(--bubble-corner-radius, 4px);
+}
+
+.dm-bubble.in a,
+.dm-bubble.in :deep(a) {
+  color: var(--bubble-in-link, var(--color-accent));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.dm-bubble.out a,
+.dm-bubble.out :deep(a) {
+  color: var(--bubble-out-link, var(--color-accent));
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .dm-bubble-body {
@@ -1076,5 +1098,30 @@ function clearSearch(): void {
 .dm-rescan-btn:hover {
   background: var(--color-accent-h, var(--color-accent));
   border-color: var(--color-accent-h, var(--color-accent));
+}
+</style>
+
+<style>
+/* Root-attribute-driven DM bubble overrides (unscoped so :root[...] selectors compile intact) */
+:root[data-bubble-preset='glass'] .dm-bubble {
+  backdrop-filter: blur(8px);
+}
+
+:root[data-bubble-align='left'] .dm-bubble-row.outgoing {
+  justify-content: flex-start;
+  padding-left: 38px;
+}
+
+:root[data-bubble-align='left'] .dm-bubble-row.outgoing .dm-bubble-wrap {
+  align-items: flex-start;
+}
+
+:root[data-bubble-align='left'] .dm-bubble-row.outgoing .dm-bubble-body {
+  flex-direction: row;
+}
+
+:root[data-bubble-align='left'] .dm-bubble.out {
+  border-bottom-right-radius: var(--bubble-radius, 14px);
+  border-bottom-left-radius: var(--bubble-corner-radius, 4px);
 }
 </style>

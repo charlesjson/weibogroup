@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue
 import SearchBox from './SearchBox.vue';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
 import ThemeSwitcher from '../components/ThemeSwitcher.vue';
+import BubbleStylePopover from '../components/BubbleStylePopover.vue';
 import ActionIcon from '../components/ActionIcon.vue';
 import type { SearchFilterOptions, SearchResult } from '../types';
 
@@ -282,6 +283,7 @@ defineExpose({ focusSearch, clearSearch, setSearchQuery });
         AI
       </button>
       <ThemeSwitcher compact />
+      <BubbleStylePopover />
       <LocaleSwitcher />
     </div>
   </header>

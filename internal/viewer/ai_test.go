@@ -19,6 +19,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"weibogroup/internal/models"
 	"weibogroup/internal/workerconfig"
 	pb "weibogroup/rpc"
 )
@@ -423,7 +424,9 @@ func (s *stubSubmitter) Submit(ctx context.Context, req *pb.SubmitRequest) (*pb.
 func (s *stubSubmitter) Close() error { return nil }
 
 func TestPublicAIAnalysisJobIncludesReasoningAndParams(t *testing.T) {
-	row := aiJobRow{
+	strPtr := func(s string) *string { return &s }
+	i64Ptr := func(v int64) *int64 { return &v }
+	row := models.AIAnalysisJob{
 		ID:                 "job-1",
 		AccountID:          "a1",
 		GroupID:            "g1",
@@ -431,18 +434,19 @@ func TestPublicAIAnalysisJobIncludesReasoningAndParams(t *testing.T) {
 		ToDate:             "2026-07-01",
 		Kind:               "ask",
 		Status:             "succeeded",
-		ProfileID:          sql.NullString{String: "prof-1", Valid: true},
-		Model:              sql.NullString{String: "deepseek-reasoner", Valid: true},
-		ReasoningEffort:    sql.NullString{String: "high", Valid: true},
-		ReasoningContent:   sql.NullString{String: "step 1 -> step 2", Valid: true},
+		ProfileID:          strPtr("prof-1"),
+		Model:              strPtr("deepseek-reasoner"),
+		ReasoningEffort:    strPtr("high"),
+		ReasoningContent:   strPtr("step 1 -> step 2"),
 		ParamsJSON:         []byte(`{"temperature":0.5,"maxTokens":2048}`),
-		ThinkingDurationMS: sql.NullInt64{Int64: 4321, Valid: true},
-		Content:            sql.NullString{String: "final answer", Valid: true},
-		StartedAt:          sql.NullInt64{Int64: 1700000100, Valid: true},
-		FinishedAt:         sql.NullInt64{Int64: 1700000110, Valid: true},
+		ThinkingDurationMS: i64Ptr(4321),
+		Content:            strPtr("final answer"),
+		StartedAt:          i64Ptr(1700000100),
+		FinishedAt:         i64Ptr(1700000110),
+		UnreadSnapshot:     []byte(`{"ids":["101","102"],"total":2}`),
 	}
 	pub := publicAIAnalysisJob(row, nil)
-	if pub["profileId"] != "prof-1" || pub["reasoningEffort"] != "high" || pub["reasoningContent"] != "step 1 -> step 2" {
+	if pub["profileId"] != "prof-1" || pub["reasoningEffort"] != "high" || pub["reasoningContent"] != "step 1 -> step 2" || pub["throughMessageId"] != "102" {
 		t.Fatalf("missing reasoning/profile fields in publicAIAnalysisJob: %+v", pub)
 	}
 	if pub["thinkingDurationMs"] != int64(4321) || pub["startedAt"] != int64(1700000100) || pub["finishedAt"] != int64(1700000110) {
@@ -459,10 +463,10 @@ func TestPublicAIAnalysisJobIncludesReasoningAndParams(t *testing.T) {
 }
 
 type historyStubStep struct {
-	cols   []string
-	rows   [][]driver.Value
-	execN  int64
-	err    error
+	cols  []string
+	rows  [][]driver.Value
+	execN int64
+	err   error
 }
 
 type historyStubRecord struct {
@@ -476,8 +480,10 @@ type historyStubConnector struct {
 	records []historyStubRecord
 }
 
-func (c *historyStubConnector) Connect(context.Context) (driver.Conn, error) { return &historyStubConn{c}, nil }
-func (c *historyStubConnector) Driver() driver.Driver                        { return &historyStubDriver{c} }
+func (c *historyStubConnector) Connect(context.Context) (driver.Conn, error) {
+	return &historyStubConn{c}, nil
+}
+func (c *historyStubConnector) Driver() driver.Driver { return &historyStubDriver{c} }
 
 type historyStubDriver struct{ c *historyStubConnector }
 
@@ -551,8 +557,8 @@ func TestAIHistoryListDetailDeleteContracts(t *testing.T) {
 
 	// 1. Empty list returns items:[] (never null) and total:0.
 	srvEmpty, _ := newHistoryStubServer(t, []historyStubStep{
+		{cols: []string{"account_id"}, rows: [][]driver.Value{{"acc1"}}},
 		{cols: []string{"count"}, rows: [][]driver.Value{{int64(0)}}},
-		{cols: []string{"id"}, rows: nil},
 	})
 	resEmpty, err := srvEmpty.listAIHistory(&request{
 		Request: httptest.NewRequest("GET", "/api/ui/ai/history", nil),
@@ -569,25 +575,28 @@ func TestAIHistoryListDetailDeleteContracts(t *testing.T) {
 
 	// 2. List with filters + keyword q escaping % and _ + contentPreview truncation to 240 runes.
 	longContent := "  " + strings.Repeat("测", 260) + "  "
-	listCols := []string{
-		"id", "account_id", "group_id", "group_name", "from_date", "to_date", "kind",
+	reasoningText := strings.Repeat("思", 128)
+	jobCols := []string{
+		"id", "account_id", "group_id", "from_date", "to_date", "kind",
 		"question", "summary_prompt", "status",
 		"message_count", "sampled_message_count", "used_message_count", "truncated",
-		"profile_id", "model", "reasoning_effort", "thinking_duration_ms",
-		"error_code", "error", "is_unread", "is_scheduled",
+		"profile_id", "model", "reasoning_effort", "reasoning_content", "params_json",
+		"thinking_duration_ms", "content", "error_code", "error",
+		"unread_snapshot", "schedule_run_id",
 		"created_at", "started_at", "finished_at",
-		"has_reasoning", "reasoning_chars", "content_head",
 	}
 	srvList, connList := newHistoryStubServer(t, []historyStubStep{
+		{cols: []string{"account_id"}, rows: [][]driver.Value{{"acc1"}}},
+		{cols: []string{"account_id", "group_id", "name"}, rows: [][]driver.Value{{"acc1", "grp1", "Dev Group"}}},
 		{cols: []string{"count"}, rows: [][]driver.Value{{int64(1)}}},
-		{cols: listCols, rows: [][]driver.Value{{
-			validID, "acc1", "grp1", "Dev Group", "2026-07-01", "2026-07-02", "ask",
+		{cols: jobCols, rows: [][]driver.Value{{
+			validID, "acc1", "grp1", "2026-07-01", "2026-07-02", "ask",
 			"what about 100%_release?", nil, "succeeded",
-			int64(42), int64(40), int64(38), true,
-			"prof-1", "deepseek-reasoner", "high", int64(3200),
-			nil, nil, false, true,
+			int64(42), int64(40), int64(38), int64(1),
+			"prof-1", "deepseek-reasoner", "high", reasoningText, nil,
+			int64(3200), longContent, nil, nil,
+			nil, "sched-run-1",
 			int64(1700000000), int64(1700000001), int64(1700000010),
-			true, int64(128), longContent,
 		}}},
 	})
 	q := url.Values{
@@ -626,45 +635,39 @@ func TestAIHistoryListDetailDeleteContracts(t *testing.T) {
 	if item["hasReasoning"] != true || item["reasoningChars"] != int64(128) || item["isUnread"] != false || item["isScheduled"] != true || item["thinkingDurationMs"] != int64(3200) || item["groupName"] != "Dev Group" {
 		t.Fatalf("unexpected history item metadata: %+v", item)
 	}
-	// Confirm LIKE pattern escaped % and _ and owner-scoped join was applied.
-	if len(connList.records) < 2 {
-		t.Fatalf("expected 2 SQL queries (count + select), got %d", len(connList.records))
+	// Confirm typed GORM queries ran (accounts pluck + groups lookup + count + ordered select) and LIKE pattern escaped % and _.
+	if len(connList.records) < 4 {
+		t.Fatalf("expected 4 SQL queries (accounts + groups + count + select), got %d", len(connList.records))
 	}
-	if !strings.Contains(connList.records[1].query, "JOIN accounts AS a ON a.account_id = j.account_id AND a.owner_user_id") ||
-		!strings.Contains(connList.records[1].query, "ORDER BY j.created_at DESC, j.id DESC") {
-		t.Fatalf("unexpected history list SQL: %s", connList.records[1].query)
+	listRec := connList.records[3]
+	if !strings.Contains(listRec.query, `"ai_analysis_jobs"."account_id" =`) ||
+		!strings.Contains(listRec.query, `ORDER BY "created_at" DESC,"id" DESC`) {
+		t.Fatalf("unexpected history list SQL: %s", listRec.query)
 	}
 	foundEscaped := false
-	for _, a := range connList.records[1].args {
+	for _, a := range listRec.args {
 		if a.Value == `%100\%\_release%` {
 			foundEscaped = true
 		}
 	}
 	if !foundEscaped {
-		t.Fatalf("expected escaped LIKE arg %%100\\%%\\_release%% in %+v", connList.records[1].args)
+		t.Fatalf("expected escaped LIKE arg %%100\\%%\\_release%% in %+v", listRec.args)
 	}
 
 	// 3. GET /api/ui/ai/history/{id}: detail response (28 fields) + 404 + invalid UUID 400.
-	detailCols := []string{
-		"id", "account_id", "group_id", "group_name", "from_date", "to_date", "kind",
-		"question", "summary_prompt", "status",
-		"message_count", "sampled_message_count", "used_message_count", "truncated",
-		"profile_id", "model", "reasoning_effort", "thinking_duration_ms",
-		"error_code", "error", "is_unread", "is_scheduled",
-		"created_at", "started_at", "finished_at",
-		"reasoning_content", "params_json", "content",
-	}
 	srvDetail, _ := newHistoryStubServer(t, []historyStubStep{
-		{cols: detailCols, rows: [][]driver.Value{{
-			validID, "acc1", "grp1", "Dev Group", "2026-07-01", "2026-07-02", "ask",
+		{cols: jobCols, rows: [][]driver.Value{{
+			validID, "acc1", "grp1", "2026-07-01", "2026-07-02", "ask",
 			"why?", nil, "succeeded",
-			int64(10), int64(10), int64(8), false,
-			"prof-1", "o3", "medium", int64(1500),
-			nil, nil, true, false,
+			int64(10), int64(10), int64(8), int64(0),
+			"prof-1", "o3", "medium", "deep chain", []byte(`{"temperature":0.4,"maxTokens":2048}`),
+			int64(1500), "full answer text", nil, nil,
+			[]byte(`{"ids":["1001"],"total":1}`), nil,
 			int64(1700000000), int64(1700000001), int64(1700000005),
-			"deep chain", []byte(`{"temperature":0.4,"maxTokens":2048}`), "full answer text",
 		}}},
-		{cols: detailCols, rows: nil}, // 404 case
+		{cols: []string{"count"}, rows: [][]driver.Value{{int64(1)}}},
+		{cols: []string{"name"}, rows: [][]driver.Value{{"Dev Group"}}},
+		{cols: jobCols, rows: nil}, // 404 case
 	})
 	reqDetail := &request{Request: httptest.NewRequest("GET", "/api/ui/ai/history/"+validID, nil), owner: "u1"}
 	reqDetail.SetPathValue("id", validID)
@@ -676,7 +679,7 @@ func TestAIHistoryListDetailDeleteContracts(t *testing.T) {
 	if len(detailObj) != 28 {
 		t.Fatalf("expected exactly 28 fields on AiHistoryDetailResponse, got %d: %+v", len(detailObj), detailObj)
 	}
-	if detailObj["reasoningContent"] != "deep chain" || detailObj["content"] != "full answer text" || detailObj["isUnread"] != true {
+	if detailObj["reasoningContent"] != "deep chain" || detailObj["content"] != "full answer text" || detailObj["isUnread"] != true || detailObj["groupName"] != "Dev Group" {
 		t.Fatalf("unexpected history detail payload: %+v", detailObj)
 	}
 	if _, forbidden := detailObj["contentPreview"]; forbidden {
@@ -705,26 +708,33 @@ func TestAIHistoryListDetailDeleteContracts(t *testing.T) {
 	}{
 		{
 			name:       "missing returns 404",
-			steps:      []historyStubStep{{cols: []string{"status"}, rows: nil}},
+			steps:      []historyStubStep{{cols: []string{"id", "account_id", "status"}, rows: nil}},
 			wantStatus: 404,
 			wantCode:   "AI_ANALYSIS_JOB_NOT_FOUND",
 		},
 		{
-			name:       "queued returns 409 AI_JOB_ACTIVE",
-			steps:      []historyStubStep{{cols: []string{"status"}, rows: [][]driver.Value{{"queued"}}}},
+			name: "queued returns 409 AI_JOB_ACTIVE",
+			steps: []historyStubStep{
+				{cols: []string{"id", "account_id", "status"}, rows: [][]driver.Value{{validID, "acc1", "queued"}}},
+				{cols: []string{"count"}, rows: [][]driver.Value{{int64(1)}}},
+			},
 			wantStatus: 409,
 			wantCode:   "AI_JOB_ACTIVE",
 		},
 		{
-			name:       "running returns 409 AI_JOB_ACTIVE",
-			steps:      []historyStubStep{{cols: []string{"status"}, rows: [][]driver.Value{{"running"}}}},
+			name: "running returns 409 AI_JOB_ACTIVE",
+			steps: []historyStubStep{
+				{cols: []string{"id", "account_id", "status"}, rows: [][]driver.Value{{validID, "acc1", "running"}}},
+				{cols: []string{"count"}, rows: [][]driver.Value{{int64(1)}}},
+			},
 			wantStatus: 409,
 			wantCode:   "AI_JOB_ACTIVE",
 		},
 		{
 			name: "succeeded deletes and returns 204",
 			steps: []historyStubStep{
-				{cols: []string{"status"}, rows: [][]driver.Value{{"succeeded"}}},
+				{cols: []string{"id", "account_id", "status"}, rows: [][]driver.Value{{validID, "acc1", "succeeded"}}},
+				{cols: []string{"count"}, rows: [][]driver.Value{{int64(1)}}},
 				{execN: 1},
 			},
 			wantStatus: 204,
