@@ -465,7 +465,7 @@ func (w *worker) claimOne(ctx context.Context, q queue, platform string) (job, b
 				Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
 				Where("platform = ?", platform).
 				Where("EXISTS (?)", activeSub).
-				Where("(status IN (?, ?) AND coalesce(next_retry_at, 0) <= extract(epoch from now())::int) OR (status IN (?, ?) AND claimed_at <= extract(epoch from now())::int - 900)",
+				Where("(status IN (?, ?) AND (next_retry_at IS NULL OR next_retry_at <= extract(epoch from now())::int)) OR (status IN (?, ?) AND claimed_at <= extract(epoch from now())::int - 900)",
 					"queued", "failed", "sending", "delivering").
 				Order("created_at ASC, id ASC").
 				Limit(1).
@@ -515,7 +515,7 @@ func (w *worker) claimOne(ctx context.Context, q queue, platform string) (job, b
 			Where("platform = ?", platform).
 			Where("EXISTS (?)", activeSub).
 			Where("EXISTS (?)", readySub).
-			Where("(status IN (?, ?) AND coalesce(next_retry_at, 0) <= extract(epoch from now())::int) OR (status IN (?, ?) AND claimed_at <= extract(epoch from now())::int - 900)",
+			Where("(status IN (?, ?) AND (next_retry_at IS NULL OR next_retry_at <= extract(epoch from now())::int)) OR (status IN (?, ?) AND claimed_at <= extract(epoch from now())::int - 900)",
 				"queued", "failed", "sending", "delivering").
 			Order("created_at ASC, id ASC").
 			Limit(1).

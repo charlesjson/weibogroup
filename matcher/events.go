@@ -110,18 +110,12 @@ func (w *worker) process(ctx context.Context, c claim, ruleCache map[string][]ru
 		// Match ingestion's lock order (message before outbox) and revalidate
 		// deletion through the same transaction as the destination insert.
 		var msgMeta struct {
-			IsDeleted         int    `gorm:"column:is_deleted"`
-			RecallPlaceholder int    `gorm:"column:recall_placeholder"`
-			MediaType         *int   `gorm:"column:media_type"`
-			MessageType       *int   `gorm:"column:message_type"`
-			SubType           *int   `gorm:"column:sub_type"`
-			IsSystem          int    `gorm:"column:is_system"`
-			IsRecalled        int    `gorm:"column:is_recalled"`
-			MessageKind       string `gorm:"column:message_kind"`
-			RawJSON           []byte `gorm:"column:raw_json"`
+			IsDeleted         int            `gorm:"column:is_deleted"`
+			RecallPlaceholder int            `gorm:"column:recall_placeholder"`
+			MessageTypes      pq.StringArray `gorm:"column:message_types;type:text[]"`
 		}
 		if err := tx.Table("messages AS m").
-			Select("m.is_deleted, m.recall_placeholder, m.media_type, m.message_type, m.sub_type, m.is_system, m.is_recalled, m.message_kind, m.raw_json").
+			Select("m.is_deleted, m.recall_placeholder, m.message_types").
 			Joins("JOIN alert_events a USING(account_id,group_id,message_id)").Where("a.id=?", c.ID).
 			Clauses(clause.Locking{Strength: "SHARE", Table: clause.Table{Name: "m"}}).Limit(1).Find(&msgMeta).Error; err != nil {
 			return err
@@ -160,29 +154,49 @@ func (w *worker) process(ctx context.Context, c claim, ruleCache map[string][]ru
 				Updates(map[string]any{"status": "suppressed-deleted", "claimed_at": nil, "processed_at": models.NowEpochExpr()}).Error
 		}
 		p, payloadOK := parsePayloadOK(row.PayloadJSON)
-		var hasAudioAsset bool
-		if row.OwnerUserID != nil && payloadOK && msgMeta.RecallPlaceholder == 0 && (msgMeta.MediaType == nil || *msgMeta.MediaType == 0) {
-			rules, err := loadRulesCached(ctx, tx, e.Owner, ruleCache)
-			if err != nil {
+		if len(msgMeta.MessageTypes) > 0 {
+			p.MessageTypes = []string(msgMeta.MessageTypes)
+		} else {
+			var fallbackMeta struct {
+				MediaType   *int   `gorm:"column:media_type"`
+				MessageType *int   `gorm:"column:message_type"`
+				SubType     *int   `gorm:"column:sub_type"`
+				IsSystem    int    `gorm:"column:is_system"`
+				IsRecalled  int    `gorm:"column:is_recalled"`
+				MessageKind string `gorm:"column:message_kind"`
+				RawJSON     []byte `gorm:"column:raw_json"`
+			}
+			if err := tx.Table("messages").
+				Select("media_type, message_type, sub_type, is_system, is_recalled, message_kind, raw_json").
+				Where("account_id = ? AND group_id = ? AND message_id = ?", e.Account, e.Group, e.Message).
+				Take(&fallbackMeta).Error; err != nil {
 				return err
 			}
-			if ownerWatchesAudio(rules) {
-				hasAudioAsset, err = hasMessageAudioAsset(ctx, tx, e.Account, e.Group, e.Message)
+			var hasAudioAsset bool
+			if row.OwnerUserID != nil && payloadOK && msgMeta.RecallPlaceholder == 0 && (fallbackMeta.MediaType == nil || *fallbackMeta.MediaType == 0) {
+				rules, err := loadRulesCached(ctx, tx, e.Owner, ruleCache)
 				if err != nil {
 					return err
 				}
+				if ownerWatchesAudio(rules) {
+					hasAudioAsset, err = hasMessageAudioAsset(ctx, tx, e.Account, e.Group, e.Message)
+					if err != nil {
+						return err
+					}
+				}
 			}
+			p.MessageTypes = classifyMessageTypes(
+				fallbackMeta.MediaType,
+				fallbackMeta.MessageType,
+				fallbackMeta.SubType,
+				fallbackMeta.IsSystem,
+				fallbackMeta.IsRecalled,
+				fallbackMeta.MessageKind,
+				p.Content,
+				fallbackMeta.RawJSON,
+				hasAudioAsset,
+			)
 		}
-		p.MessageTypes = classifyMessageTypes(
-			msgMeta.MediaType,
-			msgMeta.MessageType,
-			msgMeta.SubType,
-			msgMeta.IsSystem,
-			msgMeta.IsRecalled,
-			msgMeta.MessageKind,
-			msgMeta.RawJSON,
-			hasAudioAsset,
-		)
 		var reason string
 		switch {
 		case !payloadOK || msgMeta.RecallPlaceholder != 0 || (p.Content == "" && !hasNonTextMessageType(p.MessageTypes)):
@@ -463,7 +477,7 @@ func (w *worker) deliver(ctx context.Context, tx *gorm.DB, e event, ruleID int, 
 		if throttle > 0 {
 			if err := tx.WithContext(ctx).Model(&models.PushJob{}).
 				Select("coalesce(sent_at, created_at)").
-				Where("destination_id = ? AND status IN ?", d.id, []string{"queued", "sending", "delivering", "sent"}).
+				Where("destination_id = ? AND status IN ('queued', 'sending', 'delivering', 'sent')", d.id).
 				Order("coalesce(sent_at, created_at) DESC").
 				Limit(1).
 				Scan(&last).Error; err != nil {

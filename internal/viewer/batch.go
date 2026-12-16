@@ -393,7 +393,7 @@ func (s *Server) byKeys(r *request, keys []any, raw bool) ([]object, []any, erro
 	if len(tuples) == 0 {
 		return []object{}, []any{}, nil
 	}
-	rows, err := s.fetchMessagesByTuples(r, tuples, raw, "", nil)
+	rows, err := s.fetchMessagesByTuples(r, tuples, raw, nil)
 	if err != nil {
 		return nil, nil, err
 	}

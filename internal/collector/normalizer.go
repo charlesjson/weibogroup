@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"weibogroup/internal/msgtype"
 )
 
 const quoteSeparator = "」\n- - - - - - - - - - - - - - -\n"
@@ -19,8 +21,6 @@ var (
 	emojiTokenRE       = regexp.MustCompile(`\[/([A-Za-z0-9][A-Za-z0-9._-]{0,158}\.(?:png|gif))\]`)
 	decimalIDRE        = regexp.MustCompile(`^[1-9][0-9]{0,29}$`)
 	alphaNumLetterRE   = regexp.MustCompile(`(?i)[a-z]`)
-	recallLangRE       = regexp.MustCompile(`(?i)(?:撤回[\s\S]{0,20}消息|\brecall(?:ed)?\b)`)
-	lifecycleLangRE    = regexp.MustCompile(`(?:加入|退出|离开|移出|禁言|管理员|群主).*(?:群|成员|消息)`)
 	videoExtRE         = regexp.MustCompile(`(?i)\.(?:mp4|webm|mov|m4v|flv)(?:$|[?#])`)
 	audioExtRE                = regexp.MustCompile(`(?i)\.(?:mp3|aac|wav|m4a|ogg|oga|opus|amr)(?:$|[?#])`)
 	canonicalVideoPathExtRE   = regexp.MustCompile(`(?i)\.(?:mp4|mov|m4v|flv|webm|m3u8)$`)
@@ -50,7 +50,6 @@ var (
 		"x-amz-security-token": true,
 	}
 	mediaPlaceholders  = map[string]bool{"图片": true, "文件": true, "视频": true, "链接": true, "微博": true, "表情": true, "动画表情": true}
-	systemNoticeCodes  = map[int]bool{322: true, 323: true, 324: true, 333: true, 335: true, 337: true, 338: true, 339: true, 344: true, 499: true}
 	redEnvelopeObjType = map[string]bool{"redpacket": true, "red_packet": true, "red_envelope": true, "hongbao": true}
 )
 
@@ -230,58 +229,11 @@ func RecallTargetIDs(val any) []string {
 }
 
 func IsRecallNotice(msgType *int, parts ...string) bool {
-	if msgType == nil || (*msgType != 331 && *msgType != 344) {
-		return false
-	}
-	for _, p := range parts {
-		if recallLangRE.MatchString(p) {
-			return true
-		}
-	}
-	return false
-}
-
-func isFansGroupSender(senderUID, senderName, profileURL string) bool {
-	return senderUID == "5394206608" || senderName == "粉丝群" || profileURL == "fansgroups"
-}
-
-func linkedObjects(raw map[string]any) []map[string]any {
-	list, ok := raw["url_objects"].([]any)
-	if !ok || len(list) == 0 {
-		return nil
-	}
-	out := make([]map[string]any, 0, len(list))
-	for _, entry := range list {
-		if m, ok := entry.(map[string]any); ok && len(m) > 0 {
-			out = append(out, m)
-		}
-	}
-	return out
-}
-
-func hasRedEnvelopePayload(raw map[string]any) bool {
-	if raw == nil {
-		return false
-	}
-	for _, k := range []string{"red_envelope", "redpacket", "red_packet"} {
-		if _, ok := raw[k].(map[string]any); ok {
-			return true
-		}
-	}
-	for _, item := range linkedObjects(raw) {
-		cur := item
-		for depth := 0; depth <= 3 && cur != nil; depth++ {
-			if objType := strings.ToLower(asStr(cur["object_type"])); redEnvelopeObjType[objType] {
-				return true
-			}
-			cur, _ = cur["object"].(map[string]any)
-		}
-	}
-	return false
+	return msgtype.IsRecallNotice(msgType, parts...)
 }
 
 func hasLinkedSharePayload(raw map[string]any) bool {
-	return len(linkedObjects(raw)) > 0 && !hasRedEnvelopePayload(raw)
+	return msgtype.HasLinkedSharePayload(raw, "")
 }
 
 func messageCategory(raw map[string]any, mediaType *int, msgType *int, subType *int) string {
@@ -350,46 +302,7 @@ func messageCategory(raw map[string]any, mediaType *int, msgType *int, subType *
 
 // ClassifyMessage determines whether a message is a system notice or regular user message.
 func ClassifyMessage(senderUID, senderName string, msgType, subType *int, content string, raw map[string]any) (isSystem bool, messageKind string) {
-	fromUser, _ := raw["from_user"].(map[string]any)
-	if senderUID == "" {
-		senderUID = asStr(raw["from_uid"])
-		if senderUID == "" && fromUser != nil {
-			senderUID = asStr(fromUser["id"])
-		}
-	}
-	if senderName == "" && fromUser != nil {
-		senderName = asStr(fromUser["screen_name"])
-		if senderName == "" {
-			senderName = asStr(fromUser["name"])
-		}
-	}
-	profileURL := ""
-	if fromUser != nil {
-		profileURL = asStr(fromUser["profile_url"])
-	}
-	fansBot := isFansGroupSender(senderUID, senderName, profileURL)
-	template := asStr(raw["template"])
-	contentTemplate := asStr(raw["content_template"])
-
-	typeIsSystem := msgType != nil && systemNoticeCodes[*msgType]
-	isRecall := IsRecallNotice(msgType, content, template, contentTemplate)
-	if msgType != nil && *msgType == 331 {
-		isRecall = true
-	}
-	hasLifecycle := lifecycleLangRE.MatchString(content) || lifecycleLangRE.MatchString(template) || lifecycleLangRE.MatchString(contentTemplate)
-
-	if isRecall || (typeIsSystem && (template != "" || contentTemplate != "" || fansBot || fromUser == nil || hasLifecycle)) {
-		hasRealSender := !fansBot && senderUID != "" && fromUser != nil
-		if hasRealSender && msgType != nil && *msgType == 322 && !hasLifecycle && template == "" && contentTemplate == "" {
-			return false, "user_message"
-		}
-		return true, "system_notice"
-	}
-
-	if fansBot && (template != "" || contentTemplate != "" || strings.Contains(content, "谨防诈骗") || (subType != nil && *subType == 104)) {
-		return true, "system_notice"
-	}
-	return false, "user_message"
+	return msgtype.ClassifySystemNotice(senderUID, senderName, msgType, subType, content, raw)
 }
 
 func navigableURL(v any) string {

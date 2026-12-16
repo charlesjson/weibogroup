@@ -694,6 +694,20 @@
       "when": 1796750000000,
       "tag": "0098_message_filter_exempt_special_follows",
       "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1796800000000,
+      "tag": "0099_message_types_column",
+      "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1796850000000,
+      "tag": "0100_db_query_audit_indexes",
+      "breakpoints": true
     }
   ]
 }

@@ -278,8 +278,10 @@ type Indexer struct {
 	provider EmbeddingProvider
 	owner    string
 
-	runMu            sync.Mutex
-	stateMu          sync.RWMutex
+	runMu                  sync.Mutex
+	lastReconcileWatermark int64
+	lastFullReconcileAt    time.Time
+	stateMu                sync.RWMutex
 	lastRunAt        *int64
 	lastIndexedCount int
 	lastError        *string
@@ -452,6 +454,8 @@ func (idx *Indexer) Reset(ctx context.Context) (int64, error) {
 		return 0, res.Error
 	}
 	deleted := res.RowsAffected
+	idx.lastReconcileWatermark = 0
+	idx.lastFullReconcileAt = time.Time{}
 	if idx.IsActive() {
 		if _, err := idx.reconcilePending(ctx); err != nil {
 			return deleted, err
@@ -471,19 +475,35 @@ func (idx *Indexer) reconcilePending(ctx context.Context) (int64, error) {
 		MessageID      string `gorm:"column:message_id"`
 		SourceRevision int64  `gorm:"column:source_revision"`
 	}
+	scanStarted := time.Now()
+	windowed := !idx.lastFullReconcileAt.IsZero() && idx.lastReconcileWatermark > 0 && scanStarted.Sub(idx.lastFullReconcileAt) < time.Hour
 	var candidates []candidate
-	if err := idx.db.WithContext(ctx).Table("messages AS m").
+	q := idx.db.WithContext(ctx).Table("messages AS m").
 		Select("m.account_id, m.group_id, m.message_id, m.embedding_revision AS source_revision").
 		Joins("LEFT JOIN message_embeddings AS me ON me.account_id = m.account_id AND me.group_id = m.group_id AND me.message_id = m.message_id").
 		Where("m.is_deleted = 0 AND length(btrim(coalesce(m.content, ''))) > 0").
-		Where("me.message_id IS NULL OR me.model <> ? OR me.source_revision <> m.embedding_revision", idx.cfg.Model).
-		Order("m.updated_at DESC, m.account_id DESC, m.group_id DESC, m.message_id DESC").
+		Where("me.message_id IS NULL OR me.model <> ? OR me.source_revision <> m.embedding_revision", idx.cfg.Model)
+	if windowed {
+		q = q.Where("m.updated_at >= ?", idx.lastReconcileWatermark)
+	}
+	if err := q.Order("m.updated_at DESC, m.account_id DESC, m.group_id DESC, m.message_id DESC").
 		Limit(idx.cfg.ReconcileLimit).
 		Scan(&candidates).Error; err != nil {
 		return 0, err
 	}
 	if len(candidates) == 0 {
+		if !windowed {
+			idx.lastFullReconcileAt = scanStarted
+		}
+		idx.lastReconcileWatermark = scanStarted.Unix() - 60
 		return 0, nil
+	}
+	if windowed {
+		if idx.cfg.ReconcileLimit > 0 && len(candidates) >= idx.cfg.ReconcileLimit {
+			idx.lastReconcileWatermark = 0
+		} else {
+			idx.lastReconcileWatermark = scanStarted.Unix() - 60
+		}
 	}
 	now := time.Now().Unix()
 	records := make([]models.MessageEmbedding, len(candidates))
@@ -531,9 +551,9 @@ func (idx *Indexer) claimBatch(ctx context.Context) ([]claimedEmbedding, error) 
 			Joins("JOIN messages AS m ON m.account_id = me.account_id AND m.group_id = me.group_id AND m.message_id = me.message_id").
 			Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "me"}, Options: "SKIP LOCKED"}).
 			Where("me.model = ? AND me.source_revision = m.embedding_revision AND m.is_deleted = 0 AND length(btrim(coalesce(m.content, ''))) > 0", idx.cfg.Model).
-			Where("(me.status IN (?, ?) AND me.next_retry_at <= extract(epoch from now())::int) OR (me.status = ? AND coalesce(me.claimed_at, 0) <= extract(epoch from now())::int - ?)",
+			Where("(me.status IN (?, ?) AND me.next_retry_at <= extract(epoch from now())::int) OR (me.status = ? AND (me.claimed_at IS NULL OR me.claimed_at <= extract(epoch from now())::int - ?))",
 				"pending", "failed", "processing", embeddingLeaseSeconds).
-			Order("m.updated_at DESC, me.updated_at ASC, me.message_id ASC").
+			Order("me.next_retry_at ASC, me.updated_at ASC, me.message_id ASC").
 			Limit(idx.cfg.BatchSize).
 			Scan(&rows).Error; err != nil {
 			return err

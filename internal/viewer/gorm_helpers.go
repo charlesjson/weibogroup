@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"weibogroup/internal/models"
 )
@@ -65,18 +66,26 @@ func groupUnreadMessagesSubq(db *gorm.DB, requirePosTime bool, cfg messageFilter
 	)
 }
 
+const maxGroupUnreadCount = 1000
+
+func boundedCountSubq(db, inner *gorm.DB, limit int) *gorm.DB {
+	return db.Session(&gorm.Session{NewDB: true}).
+		Table("(?) AS bounded", inner.Select("1").Limit(limit)).
+		Select("COUNT(*)")
+}
+
 func groupUnreadSelect(db *gorm.DB, cfg messageFilterConfig) (string, []any) {
 	noReadCountExpr := "COALESCE(c.message_count, 0)"
 	var args []any
 	if cfg.hasActiveFilters() {
 		noReadCountExpr = "(?)"
-		args = append(args, groupVisibleMessagesSubq(db, cfg).Select("COUNT(*)"))
+		args = append(args, boundedCountSubq(db, groupVisibleMessagesSubq(db, cfg), maxGroupUnreadCount))
 	}
 	sql := `CASE WHEN rp.message_id IS NULL THEN ` + noReadCountExpr + ` WHEN rp.message_time > 0 THEN (?) ELSE (?) END AS unread_count,
 		CASE WHEN rp.message_id IS NULL THEN (?) WHEN rp.message_time > 0 THEN (?) ELSE (?) END AS first_unread_message_id`
 	args = append(args,
-		groupUnreadMessagesSubq(db, true, cfg).Select("COUNT(*)"),
-		groupUnreadMessagesSubq(db, false, cfg).Select("COUNT(*)"),
+		boundedCountSubq(db, groupUnreadMessagesSubq(db, true, cfg), maxGroupUnreadCount),
+		boundedCountSubq(db, groupUnreadMessagesSubq(db, false, cfg), maxGroupUnreadCount),
 		groupVisibleMessagesSubq(db, cfg).Select("messages.message_id").Order(messageOrderExpr("messages.")).Limit(1),
 		groupUnreadMessagesSubq(db, true, cfg).Select("messages.message_id").Order(messageOrderExpr("messages.")).Limit(1),
 		groupUnreadMessagesSubq(db, false, cfg).Select("messages.message_id").Order(messageOrderExpr("messages.")).Limit(1),
@@ -88,7 +97,8 @@ func ownerAccountExistsSubq(db *gorm.DB, owner, accountCol string) *gorm.DB {
 	return db.Session(&gorm.Session{NewDB: true}).
 		Model(&models.Account{}).
 		Select("1").
-		Where("accounts.account_id = "+accountCol+" AND accounts.owner_user_id = ?", owner)
+		Where(clause.Eq{Column: clause.Column{Raw: true, Name: "accounts.account_id"}, Value: clause.Column{Raw: true, Name: accountCol}}).
+		Where(clause.Eq{Column: clause.Column{Raw: true, Name: "accounts.owner_user_id"}, Value: owner})
 }
 
 func isNotFound(err error) bool {

@@ -1,7 +1,7 @@
 package viewer
 
 import (
-	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf16"
@@ -9,9 +9,11 @@ import (
 
 	"github.com/lib/pq"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"weibogroup/internal/jsvalue"
 	"weibogroup/internal/models"
+	"weibogroup/internal/msgtype"
 )
 
 type atom struct{ kind, term string }
@@ -112,7 +114,7 @@ func lex(raw string) ([]token, error) {
 				if value == "" {
 					return nil, syntax("msgtype: requires a media type")
 				}
-				if mediaSQL[value] == "" {
+				if mediaTag[value] == "" {
 					return nil, syntax("unknown msgtype filter: " + value)
 				}
 			}
@@ -195,94 +197,77 @@ func parseSearch(q string) (*expr, error) {
 	return result, err
 }
 
-const shareItems = `jsonb_array_elements(case when jsonb_typeof(m.raw_json->'url_objects')='array' then m.raw_json->'url_objects' else '[]'::jsonb end) item`
-const packetKinds = `('red_envelope','redpacket','red_packet')`
-
-// Keep these four object-chain levels in step with isPacket and the released SQL.
-var mediaSQL = map[string]string{
-	"image":         "m.media_type=1",
-	"img":           "m.media_type=1",
-	"图片":            "m.media_type=1",
-	"video":         "m.media_type=10",
-	"视频":            "m.media_type=10",
-	"file":          "m.media_type=5",
-	"文件":            "m.media_type=5",
+// Canonical message_types tags matching internal/msgtype and migration 0099.
+var mediaTag = map[string]string{
+	"image":         "image",
+	"img":           "image",
+	"图片":            "image",
+	"video":         "video",
+	"视频":            "video",
+	"file":          "file",
+	"文件":            "file",
 	"audio":         "audio",
 	"voice":         "audio",
 	"语音":            "audio",
-	"link":          "m.media_type=11",
-	"url":           "m.media_type=11",
-	"链接":            "m.media_type=11",
-	"卡片":            "m.media_type=11",
-	"emoticon":      "m.media_type in (9,15)",
-	"emoji":         "m.media_type in (9,15)",
-	"表情":            "m.media_type in (9,15)",
-	"text":          "coalesce(m.media_type,0)=0",
-	"文本":            "coalesce(m.media_type,0)=0",
-	"纯文本":           "coalesce(m.media_type,0)=0",
-	"文字":            "coalesce(m.media_type,0)=0",
-	"system":        "m.is_system=1",
-	"system_notice": "m.is_system=1",
-	"系统":            "m.is_system=1",
-	"系统消息":          "m.is_system=1",
-	"recall":        "m.message_type=344",
-	"撤回":            "m.message_type=344",
-	"撤回消息":          "m.message_type=344",
+	"link":          "link",
+	"url":           "link",
+	"链接":            "link",
+	"卡片":            "link",
+	"emoticon":      "emoticon",
+	"emoji":         "emoticon",
+	"表情":            "emoticon",
+	"text":          "text",
+	"文本":            "text",
+	"纯文本":           "text",
+	"文字":            "text",
+	"system":        "system",
+	"system_notice": "system",
+	"系统":            "system",
+	"系统消息":          "system",
+	"recall":        "recall",
+	"撤回":            "recall",
+	"撤回消息":          "recall",
 	"red_envelope":  "red_envelope",
 	"redenvelope":   "red_envelope",
 	"hongbao":       "red_envelope",
 	"红包":            "red_envelope",
-	"weibo_status":  "m.media_type=14",
-	"微博":            "m.media_type=14",
-	"微博动态":          "m.media_type=14",
-	"微博分享":          "m.media_type=14",
-	"动态":            "m.media_type=14",
-	"转发":            "m.media_type=14",
+	"weibo_status":  "weibo_status",
+	"微博":            "weibo_status",
+	"微博动态":          "weibo_status",
+	"微博分享":          "weibo_status",
+	"动态":            "weibo_status",
+	"转发":            "weibo_status",
 }
 
-type bindings []any
-
-func (b *bindings) q(x any) string { *b = append(*b, x); return "?" }
-func contentPredicate(term, pattern string, b *bindings) string {
+func contentClause(term, pattern string) clause.Expression {
 	if utf8.RuneCountInString(term) == 2 {
-		param := b.q(term)
-		pat := b.q(pattern)
-		return "(weibogroup_text_bigrams(m.content) @> array[" + param + "]::text[] and m.content like " + pat + ")"
+		return clause.And(
+			clause.Expr{SQL: "weibogroup_text_bigrams(m.content) @> ARRAY[?]::text[]", Vars: []any{term}},
+			clause.Like{Column: clause.Column{Raw: true, Name: "m.content"}, Value: pattern},
+		)
 	}
-	return "m.content like " + b.q(pattern)
+	return clause.Like{Column: clause.Column{Raw: true, Name: "m.content"}, Value: pattern}
 }
 
-func audioAssetExistsSubq(db *gorm.DB) *gorm.DB {
-	return db.Session(&gorm.Session{NewDB: true}).
-		Model(&models.MessageAsset{}).
-		Select("1").
-		Where("message_assets.account_id = m.account_id AND message_assets.group_id = m.group_id AND message_assets.message_id = m.message_id").
-		Where("(message_assets.asset_type = 'audio' OR (message_assets.asset_type = 'fid' AND message_assets.title = '__weibo_audio__'))")
-}
-
-func packetMediaPredicate(db *gorm.DB, b *bindings) string {
-	nonEmptyObj := db.Session(&gorm.Session{NewDB: true}).
-		Table(shareItems).
-		Select("1").
-		Where("jsonb_typeof(item) = 'object' AND item <> '{}'::jsonb")
-	packetItem := db.Session(&gorm.Session{NewDB: true}).
-		Table(shareItems).
-		Select("1").
-		Where("item->>'object_type' IN " + packetKinds +
-			" OR item#>>'{object,object_type}' IN " + packetKinds +
-			" OR item#>>'{object,object,object_type}' IN " + packetKinds +
-			" OR item#>>'{object,object,object,object_type}' IN " + packetKinds)
-	return "m.media_type = 13 AND (jsonb_typeof(m.raw_json->'red_envelope') = 'object' OR jsonb_typeof(m.raw_json->'redpacket') = 'object' OR jsonb_typeof(m.raw_json->'red_packet') = 'object' OR NOT EXISTS (" + b.q(nonEmptyObj) + ") OR EXISTS (" + b.q(packetItem) + "))"
-}
-
-func mediaPredicate(db *gorm.DB, term string, b *bindings) string {
-	switch term {
-	case "audio", "voice", "语音":
-		return "(m.media_type = 4 OR EXISTS (" + b.q(audioAssetExistsSubq(db)) + "))"
-	case "red_envelope", "redenvelope", "hongbao", "红包":
-		return packetMediaPredicate(db, b)
+func combineScoreExprs(scores []clause.Expr) *clause.Expr {
+	if len(scores) == 0 {
+		return nil
 	}
-	return mediaSQL[term]
+	parts := make([]string, len(scores))
+	var vars []any
+	for i, s := range scores {
+		parts[i] = "?"
+		vars = append(vars, s)
+	}
+	return &clause.Expr{SQL: strings.Join(parts, "+"), Vars: vars}
+}
+
+func mediaPredicate(term string, positive bool) string {
+	tag := mediaTag[term]
+	if positive && tag != "text" {
+		return "(m.message_types @> ARRAY['" + tag + "']::text[] AND m.message_types <> ARRAY['text']::text[])"
+	}
+	return "(m.message_types @> ARRAY['" + tag + "']::text[])"
 }
 
 func matchingAccountUsersSubq(db *gorm.DB, owner, account, cond string, arg any) *gorm.DB {
@@ -328,17 +313,24 @@ func (e *expr) collectUserTerms(terms map[string]struct{}) {
 	}
 }
 
-func (e *expr) hasPacketMedia() bool {
-	if e == nil {
-		return false
+func (e *expr) hasPositiveMediaType(targets ...string) bool {
+	var walk func(node *expr, positive bool) bool
+	walk = func(node *expr, positive bool) bool {
+		if node == nil {
+			return false
+		}
+		if node.op == "not" {
+			return walk(node.left, !positive)
+		}
+		if node.op != "" {
+			return walk(node.left, positive) || walk(node.right, positive)
+		}
+		if !positive || node.atom.kind != "media" {
+			return false
+		}
+		return slices.Contains(targets, mediaTag[node.atom.term])
 	}
-	if e.op == "not" {
-		return e.left.hasPacketMedia()
-	}
-	if e.op != "" {
-		return e.left.hasPacketMedia() || e.right.hasPacketMedia()
-	}
-	return e.atom.kind == "media" && mediaSQL[e.atom.term] == "red_envelope"
+	return walk(e, true)
 }
 
 // resolveSearchUserMatches resolves users matching each unique text/sender term
@@ -395,76 +387,92 @@ func resolveSearchUserMatches(db *gorm.DB, e *expr, owner, account string) *user
 	return lookup
 }
 
-func userMatchPredicate(users *userMatchLookup, term, account string, b *bindings) (string, bool) {
+func userMatchClause(users *userMatchLookup, term, account string) (clause.Expression, bool) {
 	if users == nil {
-		return "", false
+		return nil, false
 	}
 	m, ok := users.byTerm[term]
 	if !ok || !m.resolved {
-		return "", false
+		return nil, false
 	}
 	if account != "" {
 		if len(m.uids) == 0 {
-			return "", true
+			return nil, true
 		}
-		return "m.sender_uid = ANY(" + b.q(pq.Array(m.uids)) + "::text[])", true
+		return clause.Expr{SQL: "m.sender_uid = ANY(?::text[])", Vars: []any{pq.Array(m.uids)}}, true
 	}
 	if len(m.pairs) == 0 {
-		return "", true
+		return nil, true
 	}
 	tuples := make([][]any, len(m.pairs))
 	for i, p := range m.pairs {
 		tuples[i] = []any{p[0], p[1]}
 	}
-	return "(m.account_id, m.sender_uid) IN " + b.q(tuples), true
+	return clause.Expr{SQL: "(m.account_id, m.sender_uid) IN ?", Vars: []any{tuples}}, true
 }
 
-func shortCandidatesGorm(db *gorm.DB, a atom, owner, account, termVal, patVal string, b *bindings, users *userMatchLookup) string {
-	var contentSQL string
-	if a.kind != "sender" {
-		contentSQL = contentPredicate(termVal, patVal, b)
+func shortCandidatesClause(db *gorm.DB, a atom, owner, account, termVal, patVal string, users *userMatchLookup) clause.Expression {
+	historical := clause.Expr{
+		SQL:  "(weibogroup_text_bigrams(m.sender_name) || weibogroup_text_bigrams(m.sender_uid)) @> ARRAY[?]::text[]",
+		Vars: []any{termVal},
 	}
-	historical := "(weibogroup_text_bigrams(m.sender_name) || weibogroup_text_bigrams(m.sender_uid)) @> ARRAY[" + b.q(termVal) + "]::text[]"
-	senderNamePat := b.q(patVal)
-	senderUIDPat := b.q(patVal)
-	histMatch := "(" + historical + " AND (m.sender_name LIKE " + senderNamePat + " OR m.sender_uid LIKE " + senderUIDPat + "))"
+	histMatch := clause.And(
+		historical,
+		clause.Or(
+			clause.Like{Column: clause.Column{Raw: true, Name: "m.sender_name"}, Value: patVal},
+			clause.Like{Column: clause.Column{Raw: true, Name: "m.sender_uid"}, Value: patVal},
+		),
+	)
 
-	var sender string
-	if userExpr, resolved := userMatchPredicate(users, termVal, account, b); resolved {
-		if userExpr != "" {
-			sender = "(" + histMatch + " OR " + userExpr + ")"
-		} else {
-			sender = histMatch
+	var senderBranches []clause.Expression
+	senderBranches = append(senderBranches, histMatch)
+	if userExpr, resolved := userMatchClause(users, termVal, account); resolved {
+		if userExpr != nil {
+			senderBranches = append(senderBranches, userExpr)
 		}
 	} else if account != "" {
-		// Single LIKE subquery replaces the previous duplicate strpos + LIKE subqueries.
-		// By Boolean distributivity (H OR N) AND (L OR N) === (H AND L) OR N.
 		userMatchesSub := matchingAccountUsersSubq(db, owner, account, "users.screen_name LIKE ?", patVal)
-		named := "m.sender_uid = ANY(ARRAY(" + b.q(userMatchesSub) + "))"
-		sender = "(" + histMatch + " OR " + named + ")"
+		senderBranches = append(senderBranches, clause.Expr{SQL: "m.sender_uid = ANY(ARRAY(?))", Vars: []any{userMatchesSub}})
 	} else {
-		sender = "(" + histMatch + " OR u.screen_name LIKE " + b.q(patVal) + ")"
+		senderBranches = append(senderBranches, clause.Like{Column: clause.Column{Raw: true, Name: "u.screen_name"}, Value: patVal})
+	}
+	var sender clause.Expression
+	if len(senderBranches) == 1 {
+		sender = senderBranches[0]
+	} else {
+		sender = clause.Or(senderBranches...)
 	}
 	if a.kind == "sender" {
 		return sender
 	}
-	return "(" + contentSQL + " OR " + sender + ")"
+	return clause.Or(contentClause(termVal, patVal), sender)
 }
 
-func (e *expr) conditionGorm(db *gorm.DB, b *bindings, owner, account string, positive bool, scores *[]string, sb *bindings) string {
-	return e.conditionGormWithUsers(db, b, owner, account, positive, scores, sb, nil)
+func (e *expr) conditionClauseWithUsers(db *gorm.DB, owner, account string, positive bool, scores *[]clause.Expr, users *userMatchLookup) clause.Expression {
+	return e.conditionClauseWithUsersRec(db, owner, account, positive, !positive, scores, users)
 }
 
-func (e *expr) conditionGormWithUsers(db *gorm.DB, b *bindings, owner, account string, positive bool, scores *[]string, sb *bindings, users *userMatchLookup) string {
+func (e *expr) conditionClauseWithUsersRec(db *gorm.DB, owner, account string, positive, inNeg bool, scores *[]clause.Expr, users *userMatchLookup) clause.Expression {
 	switch e.op {
-	case "and", "or":
-		return "(" + e.left.conditionGormWithUsers(db, b, owner, account, positive, scores, sb, users) + " " + e.op + " " + e.right.conditionGormWithUsers(db, b, owner, account, positive, scores, sb, users) + ")"
+	case "and":
+		return clause.And(
+			e.left.conditionClauseWithUsersRec(db, owner, account, positive, inNeg, scores, users),
+			e.right.conditionClauseWithUsersRec(db, owner, account, positive, inNeg, scores, users),
+		)
+	case "or":
+		return clause.Or(
+			e.left.conditionClauseWithUsersRec(db, owner, account, positive, inNeg, scores, users),
+			e.right.conditionClauseWithUsersRec(db, owner, account, positive, inNeg, scores, users),
+		)
 	case "not":
-		return "(NOT " + e.left.conditionGormWithUsers(db, b, owner, account, !positive, scores, sb, users) + ")"
+		return clause.Expr{
+			SQL:  "(NOT (?))",
+			Vars: []any{e.left.conditionClauseWithUsersRec(db, owner, account, !positive, true, scores, users)},
+		}
 	}
 	a := e.atom
 	if a.kind == "media" {
-		return "COALESCE((" + mediaPredicate(db, a.term, b) + "), false)"
+		return clause.Expr{SQL: mediaPredicate(a.term, positive)}
 	}
 	fields := []string{"m.content", "m.sender_name", "m.sender_uid", "u.screen_name"}
 	weights := []string{"3.0", "1.5", "1.0", "1.5"}
@@ -473,86 +481,89 @@ func (e *expr) conditionGormWithUsers(db *gorm.DB, b *bindings, owner, account s
 		weights = []string{"2.0", "1.5", "2.0"}
 	}
 	pattern := like(a.term)
-	if positive && scores != nil && sb != nil {
+	if positive && scores != nil {
 		points := make([]string, 0, len(fields))
 		sims := make([]string, 0, len(fields))
+		scoreVars := make([]any, 0, len(fields)*2)
 		for i, f := range fields {
 			col := "COALESCE(" + f + ", '')"
-			points = append(points, "CASE WHEN "+col+" LIKE "+sb.q(pattern)+" THEN "+weights[i]+" ELSE 0 END")
+			points = append(points, "CASE WHEN "+col+" LIKE ? THEN "+weights[i]+" ELSE 0 END")
+			scoreVars = append(scoreVars, pattern)
 		}
 		for _, f := range fields {
 			col := "COALESCE(" + f + ", '')"
-			sims = append(sims, "similarity("+col+", "+sb.q(a.term)+")")
+			sims = append(sims, "similarity("+col+", ?)")
+			scoreVars = append(scoreVars, a.term)
 		}
-		*scores = append(*scores, "("+strings.Join(points, "+")+"+greatest("+strings.Join(sims, ",")+"))")
+		*scores = append(*scores, clause.Expr{
+			SQL:  "(" + strings.Join(points, "+") + "+greatest(" + strings.Join(sims, ",") + "))",
+			Vars: scoreVars,
+		})
 	}
 	if utf8.RuneCountInString(a.term) == 2 {
-		filter := shortCandidatesGorm(db, a, owner, account, a.term, pattern, b, users)
-		if !positive {
-			return "COALESCE(" + filter + ", false)"
+		filter := shortCandidatesClause(db, a, owner, account, a.term, pattern, users)
+		if inNeg {
+			return clause.Expr{SQL: "COALESCE(?, false)", Vars: []any{filter}}
 		}
 		return filter
 	}
 	if utf8.RuneCountInString(a.term) >= 3 {
-		tests := make([]string, 0, 4)
+		tests := make([]clause.Expression, 0, 4)
 		if a.kind != "sender" {
-			tests = append(tests, "m.content LIKE "+b.q(pattern))
+			tests = append(tests, clause.Like{Column: clause.Column{Raw: true, Name: "m.content"}, Value: pattern})
 		}
-		tests = append(tests, "m.sender_name LIKE "+b.q(pattern), "m.sender_uid LIKE "+b.q(pattern))
-		if userExpr, resolved := userMatchPredicate(users, a.term, account, b); resolved {
-			if userExpr != "" {
+		tests = append(tests,
+			clause.Like{Column: clause.Column{Raw: true, Name: "m.sender_name"}, Value: pattern},
+			clause.Like{Column: clause.Column{Raw: true, Name: "m.sender_uid"}, Value: pattern},
+		)
+		if userExpr, resolved := userMatchClause(users, a.term, account); resolved {
+			if userExpr != nil {
 				tests = append(tests, userExpr)
 			}
 		} else if account != "" {
 			userMatchesSub := matchingAccountUsersSubq(db, owner, account, "users.screen_name LIKE ?", pattern)
-			tests = append(tests, "m.sender_uid = ANY(ARRAY("+b.q(userMatchesSub)+"))")
+			tests = append(tests, clause.Expr{SQL: "m.sender_uid = ANY(ARRAY(?))", Vars: []any{userMatchesSub}})
 		} else {
-			tests = append(tests, "u.screen_name LIKE "+b.q(pattern))
+			tests = append(tests, clause.Like{Column: clause.Column{Raw: true, Name: "u.screen_name"}, Value: pattern})
 		}
-		filter := "(" + strings.Join(tests, " OR ") + ")"
-		if !positive {
-			return "COALESCE(" + filter + ", false)"
+		filter := clause.Or(tests...)
+		if inNeg {
+			return clause.Expr{SQL: "COALESCE(?, false)", Vars: []any{filter}}
 		}
 		return filter
 	}
-	if userExpr, resolved := userMatchPredicate(users, a.term, account, b); resolved {
-		tests := make([]string, 0, len(fields))
-		for _, f := range fields {
-			if f == "u.screen_name" {
-				if userExpr != "" {
-					tests = append(tests, "COALESCE("+userExpr+", false)")
+	tests := make([]clause.Expression, 0, len(fields))
+	for _, f := range fields {
+		if f == "u.screen_name" {
+			if userExpr, resolved := userMatchClause(users, a.term, account); resolved {
+				if userExpr != nil {
+					tests = append(tests, clause.Expr{SQL: "COALESCE(?, false)", Vars: []any{userExpr}})
 				}
 				continue
 			}
-			tests = append(tests, "COALESCE("+f+", '') LIKE "+b.q(pattern))
 		}
-		return "(" + strings.Join(tests, " OR ") + ")"
+		tests = append(tests, clause.Like{Column: clause.Column{Raw: true, Name: "COALESCE(" + f + ", '')"}, Value: pattern})
 	}
-	tests := make([]string, 0, len(fields))
-	for _, f := range fields {
-		tests = append(tests, "COALESCE("+f+", '') LIKE "+b.q(pattern))
-	}
-	return "(" + strings.Join(tests, " OR ") + ")"
+	return clause.Or(tests...)
 }
 
-// hasIndexedTextTerm reports whether the filter guarantees at least one positive
-// bigram/trgm-indexed predicate across all disjunctive branches.
-func (e *expr) hasIndexedTextTerm() bool {
+// hasIndexedFilter reports whether the filter guarantees a positive GIN-indexed
+// predicate (2+ char text/sender or non-text message_types) across all branches.
+func (e *expr) hasIndexedFilter() bool {
 	if e == nil || e.op == "not" {
 		return false
 	}
 	if e.op == "and" {
-		return e.left.hasIndexedTextTerm() || e.right.hasIndexedTextTerm()
+		return e.left.hasIndexedFilter() || e.right.hasIndexedFilter()
 	}
 	if e.op == "or" {
-		return e.left.hasIndexedTextTerm() && e.right.hasIndexedTextTerm()
+		return e.left.hasIndexedFilter() && e.right.hasIndexedFilter()
+	}
+	if e.atom.kind == "media" {
+		tag := mediaTag[e.atom.term]
+		return tag != "" && tag != "text"
 	}
 	return (e.atom.kind == "text" || e.atom.kind == "sender") && utf8.RuneCountInString(e.atom.term) >= 2
-}
-
-// usesUsersTable reports whether conditionGorm emits any `u.*` reference.
-func (e *expr) usesUsersTable(account string) bool {
-	return e.usesUsersTableWithLookup(account, nil)
 }
 
 func (e *expr) usesUsersTableWithLookup(account string, users *userMatchLookup) bool {
@@ -642,37 +653,51 @@ func (e *expr) matches(row object, positive bool) (bool, []atom) {
 		hit = hit || strings.Contains(txt(row["content"]), a.term)
 	}
 	if a.kind == "media" {
-		m := fmt.Sprint(row["mediaType"])
-		switch a.term {
-		case "image", "img", "图片":
-			hit = m == "1"
-		case "audio", "voice", "语音":
-			hit = m == "4"
+		tag := mediaTag[a.term]
+		if types, ok := row["_messageTypes"].([]string); ok && len(types) > 0 {
+			hit = slices.Contains(types, tag)
+		} else {
+			intPtr := func(v any) *int {
+				switch n := v.(type) {
+				case int:
+					return &n
+				case int64:
+					iv := int(n)
+					return &iv
+				case float64:
+					iv := int(n)
+					return &iv
+				}
+				return nil
+			}
+			isSys := 0
+			if row["isSystem"] == true {
+				isSys = 1
+			}
+			isRec := 0
+			if row["isRecalled"] == true {
+				isRec = 1
+			}
+			hasAudio := false
 			assets, _ := row["assets"].([]object)
-			for _, a := range assets {
-				if a["assetType"] == "audio" || a["assetType"] == "fid" && a["title"] == "__weibo_audio__" {
-					hit = true
+			for _, asset := range assets {
+				if asset["assetType"] == "audio" || (asset["assetType"] == "fid" && asset["title"] == "__weibo_audio__") {
+					hasAudio = true
+					break
 				}
 			}
-		case "video", "视频":
-			hit = m == "10"
-		case "file", "文件":
-			hit = m == "5"
-		case "link", "url", "链接", "卡片":
-			hit = m == "11"
-		case "emoticon", "emoji", "表情":
-			hit = m == "9" || m == "15"
-		case "system", "system_notice", "系统", "系统消息":
-			hit = row["isSystem"] == true
-		case "recall", "撤回", "撤回消息":
-			hit = fmt.Sprint(row["messageType"]) == "344"
-		case "text", "文本", "纯文本", "文字":
-			hit = row["mediaType"] == nil || m == "0"
-		case "weibo_status", "微博", "微博动态", "微博分享", "动态", "转发":
-			hit = m == "14"
-		default:
-			raw := obj(row["rawJson"])
-			hit = m == "13" && (len(linked(raw)) == 0 || isPacket(raw))
+			types := msgtype.Classify(
+				intPtr(row["mediaType"]),
+				intPtr(row["messageType"]),
+				intPtr(row["subType"]),
+				isSys,
+				isRec,
+				txt(row["messageKind"]),
+				txt(row["content"]),
+				obj(row["rawJson"]),
+				hasAudio,
+			)
+			hit = slices.Contains(types, tag)
 		}
 	}
 	if hit && positive && a.kind != "media" {

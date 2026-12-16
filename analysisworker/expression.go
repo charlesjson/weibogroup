@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"gorm.io/gorm/clause"
 )
@@ -92,6 +93,7 @@ func lex(raw string) ([]token, error) {
 }
 
 type expression struct {
+	accountID                  string
 	tokens                     []token
 	pos                        int
 	predArgs, scoreArgs        []any
@@ -108,7 +110,7 @@ func (e *expression) peek() string {
 
 var escapeLike = strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_")
 
-func (e *expression) atom(neg bool) (string, error) {
+func (e *expression) atom(neg, inNeg bool) (string, error) {
 	if e.peek() == "" {
 		return "", errors.New("missing search operand")
 	}
@@ -117,10 +119,10 @@ func (e *expression) atom(neg bool) (string, error) {
 	switch t.kind {
 	case "!":
 		e.complex = true
-		p, err := e.atom(!neg)
+		p, err := e.atom(!neg, true)
 		return "NOT (" + p + ")", err
 	case "(":
-		p, err := e.parse(1, neg)
+		p, err := e.parse(1, neg, inNeg)
 		if err != nil || e.peek() != ")" {
 			return "", errors.New("invalid search parentheses")
 		}
@@ -139,7 +141,10 @@ func (e *expression) atom(neg bool) (string, error) {
 			return "", errors.New("unknown msgtype filter")
 		}
 		e.filters = true
-		return "coalesce((" + p + "),false)", nil
+		if !neg && !strings.Contains(p, "ARRAY['text']") {
+			return "(" + p + " AND m.\"message_types\" <> ARRAY['text']::text[])", nil
+		}
+		return "(" + p + ")", nil
 	}
 	if sender {
 		term = strings.TrimSpace(term[5:])
@@ -159,8 +164,6 @@ func (e *expression) atom(neg bool) (string, error) {
 	pat := "%" + escapeLike.Replace(term) + "%"
 	var predicates, score, similar []string
 	for i, f := range fields {
-		e.predArgs = append(e.predArgs, pat)
-		predicates = append(predicates, "coalesce("+f+" LIKE ?,false)")
 		if !neg {
 			e.scoreArgs = append(e.scoreArgs, pat)
 			score = append(score, "CASE WHEN coalesce("+f+" LIKE ?,false) THEN "+weights[i]+" ELSE 0 END")
@@ -173,10 +176,51 @@ func (e *expression) atom(neg bool) (string, error) {
 		}
 		e.scores = append(e.scores, "("+strings.Join(score, "+")+"+greatest("+strings.Join(similar, ",")+"))")
 	}
+	if utf8.RuneCountInString(term) == 2 {
+		parts := make([]string, 0, 3)
+		if !sender {
+			e.predArgs = append(e.predArgs, term, pat)
+			cond := "(weibogroup_text_bigrams(m.content) @> ARRAY[?]::text[] AND m.content LIKE ?)"
+			if inNeg {
+				cond = "coalesce(" + cond + ",false)"
+			}
+			parts = append(parts, cond)
+		}
+		e.predArgs = append(e.predArgs, term, pat, pat)
+		senderLocal := "((weibogroup_text_bigrams(m.sender_name) || weibogroup_text_bigrams(m.sender_uid)) @> ARRAY[?]::text[] AND (m.sender_name LIKE ? OR m.sender_uid LIKE ?))"
+		var userCond string
+		if e.accountID != "" {
+			e.predArgs = append(e.predArgs, e.accountID, pat)
+			userCond = "m.sender_uid = ANY(ARRAY(SELECT uid FROM users WHERE account_id = ? AND screen_name LIKE ?))"
+		} else {
+			e.predArgs = append(e.predArgs, pat)
+			userCond = "u.screen_name LIKE ?"
+		}
+		if inNeg {
+			senderLocal = "coalesce(" + senderLocal + ",false)"
+			userCond = "coalesce(" + userCond + ",false)"
+		}
+		parts = append(parts, senderLocal, userCond)
+		return "(" + strings.Join(parts, " OR ") + ")", nil
+	}
+	for _, f := range fields {
+		var clauseStr string
+		if f == "u.screen_name" && e.accountID != "" {
+			e.predArgs = append(e.predArgs, e.accountID, pat)
+			clauseStr = "m.sender_uid = ANY(ARRAY(SELECT uid FROM users WHERE account_id = ? AND screen_name LIKE ?))"
+		} else {
+			e.predArgs = append(e.predArgs, pat)
+			clauseStr = f + " LIKE ?"
+		}
+		if inNeg {
+			clauseStr = "coalesce(" + clauseStr + ",false)"
+		}
+		predicates = append(predicates, clauseStr)
+	}
 	return "(" + strings.Join(predicates, " OR ") + ")", nil
 }
-func (e *expression) parse(minimum int, neg bool) (string, error) {
-	left, err := e.atom(neg)
+func (e *expression) parse(minimum int, neg, inNeg bool) (string, error) {
+	left, err := e.atom(neg, inNeg)
 	if err != nil {
 		return "", err
 	}
@@ -202,20 +246,20 @@ func (e *expression) parse(minimum int, neg bool) (string, error) {
 				e.complex = true
 			}
 		}
-		right, err := e.parse(prec+1, neg)
+		right, err := e.parse(prec+1, neg, inNeg)
 		if err != nil {
 			return "", err
 		}
 		left = "(" + left + " " + op + " " + right + ")"
 	}
 }
-func compileExpression(query string) (*expression, clause.Expr, clause.Expr, error) {
+func compileExpression(query, accountID string) (*expression, clause.Expr, clause.Expr, error) {
 	tokens, err := lex(query)
 	if err != nil {
 		return nil, clause.Expr{}, clause.Expr{}, err
 	}
-	e := &expression{tokens: tokens}
-	where, err := e.parse(1, false)
+	e := &expression{accountID: accountID, tokens: tokens}
+	where, err := e.parse(1, false, false)
 	if err != nil || e.pos != len(tokens) {
 		return nil, clause.Expr{}, clause.Expr{}, errors.New("invalid search expression")
 	}

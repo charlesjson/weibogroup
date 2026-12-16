@@ -21,9 +21,6 @@ var ReasoningWireModes = []string{
 	"ark_thinking",
 }
 
-// ProviderTemplateCategories enumerates built-in template categories.
-var ProviderTemplateCategories = []string{"china", "global", "router", "local"}
-
 // LLMModelConfig mirrors src/llm/config.ts LlmModelConfig.
 type LLMModelConfig struct {
 	ID                     string   `json:"id"`

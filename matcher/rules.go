@@ -13,6 +13,8 @@ import (
 	js "github.com/buke/quickjs-go"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
+
+	"weibogroup/internal/msgtype"
 )
 
 // JavaScript trim() accepts BOM and excludes NEL.
@@ -60,138 +62,28 @@ type payload struct {
 	MessageTypes                              []string
 }
 
-var redEnvelopeObjectTypes = map[string]bool{
-	"redpacket":    true,
-	"red_packet":   true,
-	"red_envelope": true,
-	"hongbao":      true,
-}
-
-func asRawStr(v any) string {
-	switch x := v.(type) {
-	case string:
-		return trim(x)
-	case json.Number:
-		return x.String()
-	}
-	return ""
-}
-
-func linkedObjects(raw map[string]any) []map[string]any {
-	if raw == nil {
-		return nil
-	}
-	list, ok := raw["url_objects"].([]any)
-	if !ok || len(list) == 0 {
-		return nil
-	}
-	out := make([]map[string]any, 0, len(list))
-	for _, entry := range list {
-		if m, ok := entry.(map[string]any); ok && len(m) > 0 {
-			out = append(out, m)
-		}
-	}
-	return out
-}
-
-func hasRedEnvelopePayload(raw map[string]any) bool {
-	if raw == nil {
-		return false
-	}
-	for _, k := range []string{"red_envelope", "redpacket", "red_packet"} {
-		if _, ok := raw[k].(map[string]any); ok {
-			return true
-		}
-	}
-	if objType := lower(asRawStr(raw["object_type"])); redEnvelopeObjectTypes[objType] {
-		return true
-	}
-	for _, item := range linkedObjects(raw) {
-		cur := item
-		for depth := 0; depth <= 3 && cur != nil; depth++ {
-			if objType := lower(asRawStr(cur["object_type"])); redEnvelopeObjectTypes[objType] {
-				return true
-			}
-			cur, _ = cur["object"].(map[string]any)
-		}
-	}
-	return false
-}
-
-func hasLinkedSharePayload(raw map[string]any) bool {
-	return len(linkedObjects(raw)) > 0 && !hasRedEnvelopePayload(raw)
-}
-
 func classifyMessageTypes(
 	mediaType, messageType, subType *int,
 	isSystem, isRecalled int,
-	messageKind string,
+	messageKind, content string,
 	rawJSON []byte,
 	hasAudioAsset bool,
 ) []string {
-	var raw map[string]any
-	if len(rawJSON) > 0 {
-		dec := json.NewDecoder(strings.NewReader(string(rawJSON)))
-		dec.UseNumber()
-		_ = dec.Decode(&raw)
-	}
-	types := make([]string, 0, 4)
-	seen := make(map[string]struct{}, 4)
-	add := func(t string) {
-		if _, ok := seen[t]; !ok {
-			seen[t] = struct{}{}
-			types = append(types, t)
-		}
-	}
-	if mediaType != nil {
-		switch *mediaType {
-		case 1:
-			add("image")
-		case 4:
-			add("audio")
-		case 5:
-			add("file")
-		case 9, 15:
-			add("emoticon")
-		case 10:
-			add("video")
-		case 11:
-			add("link")
-		case 13:
-			if hasLinkedSharePayload(raw) {
-				add("link")
-			} else {
-				add("red_envelope")
-			}
-		case 14:
-			add("weibo_status")
-		}
-	}
-	if hasRedEnvelopePayload(raw) {
-		add("red_envelope")
-	}
-	if hasAudioAsset || (raw != nil && (raw["audio_url"] != nil || raw["voice_url"] != nil)) {
-		add("audio")
-	}
-	if isSystem == 1 || messageKind == "system_notice" {
-		add("system")
-	}
-	if (messageType != nil && *messageType == 344) || isRecalled == 1 || (subType != nil && *subType == 101 && messageType != nil && *messageType == 344) {
-		add("recall")
-	}
-	if len(types) == 0 && (mediaType == nil || *mediaType == 0) {
-		add("text")
-	}
-	return types
+	return msgtype.ClassifyFromRawBytes(
+		mediaType,
+		messageType,
+		subType,
+		isSystem,
+		isRecalled,
+		messageKind,
+		content,
+		rawJSON,
+		hasAudioAsset,
+	)
 }
 
 func hasNonTextMessageType(types []string) bool {
-	for _, t := range types {
-		if t != "text" {
-			return true
-		}
-	}
-	return false
+	return msgtype.HasNonText(types)
 }
 
 func parsePayloadOK(raw string) (payload, bool) {

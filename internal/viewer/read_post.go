@@ -207,7 +207,7 @@ func unwrapAssetObject(raw object, assetType string) object {
 		return wrap
 	}
 	rec := raw
-	if (assetType == "red_envelope" || assetType == "card") && !isPacket(raw) {
+	if (assetType == "red_envelope" || assetType == "card") && (assetType == "red_envelope" || !isPacket(raw)) {
 		if links := linked(raw); len(links) > 0 {
 			rec = links[0]
 		}
@@ -326,7 +326,7 @@ func (s *Server) archivedPost(
 				keys = append(keys, bid)
 			}
 		}
-		q = q.Where("s.url IN ? OR s.asset_key IN ?", urls, keys).Limit(8)
+		q = q.Where("(s.url IS NOT NULL AND s.url <> '' AND s.url IN ?) OR s.asset_key IN ?", urls, keys).Limit(8)
 	} else {
 		q = q.Where("s.group_id = ? AND s.message_id = ? AND s.asset_key = ?", groupID, messageID, assetKey)
 		if assetType != "" {

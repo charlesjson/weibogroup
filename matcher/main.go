@@ -50,9 +50,15 @@ func backfill(gdb *gorm.DB) func(context.Context) error {
 
 func backfillStep(gdb *gorm.DB) func(context.Context) (bool, error) {
 	var cursor *backfillKey
+	var fullSweepDone bool
+	var lastFullSweep time.Time
 	const pageSize = 2000
 	return func(ctx context.Context) (bool, error) {
 		var missing []backfillKey
+		if fullSweepDone && cursor == nil && time.Since(lastFullSweep) >= 24*time.Hour {
+			fullSweepDone = false
+		}
+		windowed := fullSweepDone && cursor == nil
 		notExistsSub := gdb.Session(&gorm.Session{NewDB: true}).
 			Model(&models.AlertEvent{}).
 			Select("1").
@@ -63,6 +69,9 @@ func backfillStep(gdb *gorm.DB) func(context.Context) (bool, error) {
 			Where("NOT EXISTS (?)", notExistsSub).
 			Order("m.account_id ASC, m.group_id ASC, m.message_id ASC").
 			Limit(pageSize)
+		if windowed {
+			q = q.Where("m.inserted_at >= ?", time.Now().Unix()-3600)
+		}
 		if cursor != nil {
 			q = q.Where("(m.account_id, m.group_id, m.message_id) > (?, ?, ?)", cursor.AccountID, cursor.GroupID, cursor.MessageID)
 		}
@@ -75,6 +84,10 @@ func backfillStep(gdb *gorm.DB) func(context.Context) (bool, error) {
 			cursor = &backfillKey{AccountID: last.AccountID, GroupID: last.GroupID, MessageID: last.MessageID}
 		} else {
 			cursor = nil
+			if !windowed {
+				fullSweepDone = true
+				lastFullSweep = time.Now()
+			}
 		}
 		if len(missing) == 0 {
 			return false, nil

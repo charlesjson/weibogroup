@@ -237,7 +237,7 @@ func (s *Server) createSpecialFollow(r *request) (any, error) {
 			CreatedAt:   now,
 			UpdatedAt:   now,
 		}
-		if err := tx.Create(&row).Error; err != nil {
+		if err := tx.Select("owner_user_id", "uid", "alias", "enabled", "created_at", "updated_at").Create(&row).Error; err != nil {
 			if constraint(err, "") {
 				return apiError{409, "DUPLICATE_SPECIAL_FOLLOW", "User UID is already in special follows"}
 			}
@@ -409,7 +409,7 @@ func (s *Server) groupUnreadSpecialFollows(r *request) (any, error) {
 	baseQuery := func() *gorm.DB {
 		q := db.Session(&gorm.Session{NewDB: true}).
 			Table("messages AS m").
-			Where("m.account_id = ? AND m.group_id = ? AND m.is_deleted = 0 AND m.is_system = 0 AND m.sender_uid IN ?", a, g, followUIDs)
+			Where("m.account_id = ? AND m.group_id = ? AND m.is_deleted = 0 AND m.is_system = 0 AND char_length(m.sender_uid) <= 128 AND m.sender_uid IN ?", a, g, followUIDs)
 		q = applyMessageFilterToGorm(q, filterCfg, "m")
 		q = excludeReadSpecialFollows(db, q, r.owner, "m")
 		if meta.ReadMessageID != nil {
@@ -489,7 +489,7 @@ func (s *Server) specialFollowUnreadSummary(r *request) (any, error) {
 		Joins("JOIN groups AS g ON g.account_id = m.account_id AND g.group_id = m.group_id").
 		Joins("JOIN accounts AS a ON a.account_id = m.account_id").
 		Joins("LEFT JOIN group_read_positions AS rp ON rp.owner_user_id = a.owner_user_id AND rp.account_id = m.account_id AND rp.group_id = m.group_id").
-		Where("a.owner_user_id = ? AND m.is_deleted = 0 AND m.is_system = 0 AND m.sender_uid IN ?", r.owner, followUIDs)
+		Where("a.owner_user_id = ? AND m.is_deleted = 0 AND m.is_system = 0 AND char_length(m.sender_uid) <= 128 AND m.sender_uid IN ?", r.owner, followUIDs)
 	if accountID != "" {
 		q = q.Where("m.account_id = ?", accountID)
 	}

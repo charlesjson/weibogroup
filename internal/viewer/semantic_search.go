@@ -870,13 +870,9 @@ func (s *Server) executeSemanticMessages(
 			lexWg.Add(1)
 			go func() {
 				defer lexWg.Done()
-				lexQ := s.gdb(lexCtx).Table("messages AS m").
-					Joins("JOIN accounts AS a ON a.account_id = m.account_id").
-					Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid").
-					Where(f.gWhere, f.gArgs...)
-				lexQ = applyMessageFilterToGorm(lexQ, f.filterCfg, "m")
+				lexQ := f.stage1Query(s.gdb(lexCtx), true)
 				lexErr = lexQ.
-					Select("m.account_id, m.group_id, m.message_id, COALESCE(m.message_time, 0) AS message_time, ("+f.gScore+")::double precision AS score", f.gScoreArgs...).
+					Select("m.account_id, m.group_id, m.message_id, COALESCE(m.message_time, 0) AS message_time, (?)::double precision AS score", f.scoreClause()).
 					Clauses(clause.OrderBy{Expression: clause.Expr{SQL: "score DESC, COALESCE(m.message_time, 0) DESC, " + models.MessageIDOrderFor("m.message_id") + " DESC, m.message_id DESC, m.account_id DESC, m.group_id DESC"}}).
 					Limit(candidateFetchLimit).
 					Scan(&lexRows).Error
@@ -901,11 +897,9 @@ func (s *Server) executeSemanticMessages(
 		allowImplicitTextAnd := !f.expr.explicit && !hasSenderOrMedia
 		db := s.gdb(r.Context())
 		needSemUsers := false
-		var exprCond string
-		var exprArgs bindings
+		var exprCond clause.Expression
 		if !allowImplicitTextAnd {
-			var dummyScores []string
-			exprCond = f.expr.conditionGormWithUsers(db, &exprArgs, r.owner, get("accountId"), true, &dummyScores, nil, f.users)
+			exprCond = f.expr.conditionClauseWithUsers(db, r.owner, get("accountId"), true, nil, f.users)
 			needSemUsers = f.expr.usesUsersTableWithLookup(get("accountId"), f.users)
 		}
 		vecLit := semantic.VectorLiteral(embedding)
@@ -923,25 +917,14 @@ func (s *Server) executeSemanticMessages(
 				semQ = semQ.Joins("LEFT JOIN users AS u ON u.account_id = m.account_id AND u.uid = m.sender_uid")
 			}
 			semQ = semQ.
-				Where("a.owner_user_id = ? AND m.is_deleted = 0 AND length(btrim(coalesce(m.content, ''))) > 0", r.owner).
-				Where("me.model = ? AND me.status = ? AND me.embedding IS NOT NULL AND me.source_revision = m.embedding_revision", s.semantic.cfg.Model, "ready")
-			if val := get("accountId"); val != "" {
-				semQ = semQ.Where("m.account_id = ?", val)
-			}
-			if val := get("groupId"); val != "" {
-				semQ = semQ.Where("m.group_id = ?", val)
-			}
-			if val := get("senderUid"); val != "" {
-				semQ = semQ.Where("m.sender_uid = ?", val)
-			}
-			if f.from != nil {
-				semQ = semQ.Where("m.message_time >= ?::bigint", f.from)
-			}
-			if f.to != nil {
-				semQ = semQ.Where("m.message_time <= ?::bigint", f.to)
-			}
-			if exprCond != "" {
-				semQ = semQ.Where(exprCond, exprArgs...)
+				Where(clause.Eq{Column: clause.Column{Raw: true, Name: "a.owner_user_id"}, Value: r.owner}).
+				Where("length(btrim(coalesce(m.content, ''))) > 0").
+				Where(clause.Eq{Column: clause.Column{Raw: true, Name: "me.model"}, Value: s.semantic.cfg.Model}).
+				Where(clause.Eq{Column: clause.Column{Raw: true, Name: "me.status"}, Value: "ready"}).
+				Where("me.embedding IS NOT NULL AND me.source_revision = m.embedding_revision")
+			semQ = f.applyMessageScope(semQ)
+			if exprCond != nil {
+				semQ = semQ.Where(exprCond)
 			}
 			semQ = applyMessageFilterToGorm(semQ, f.filterCfg, "m")
 			semErr = semQ.
@@ -1101,8 +1084,8 @@ func (s *Server) executeSemanticMessages(
 		for i, c := range pageCandidates {
 			tuples[i] = []any{c.AccountID, c.GroupID, c.MessageID}
 		}
-		needFullRaw := get("raw") == "1" || f.expr.hasPacketMedia()
-		fetched, ferr := s.fetchMessagesByTuples(r, tuples, needFullRaw, "", nil)
+		needFullRaw := get("raw") == "1"
+		fetched, ferr := s.fetchMessagesByTuples(r, tuples, needFullRaw, nil)
 		if ferr != nil {
 			return nil, ferr
 		}
@@ -1142,6 +1125,7 @@ func (s *Server) executeSemanticMessages(
 			if get("raw") != "1" {
 				delete(row, "rawJson")
 			}
+			delete(row, "_messageTypes")
 			rows = append(rows, row)
 		}
 	}

@@ -70,15 +70,20 @@ func (s *Server) manageMessages(r *request) (any, error) {
 	}
 
 	applyScope := func(q *gorm.DB, prefix string) *gorm.DB {
-		q = q.Where(prefix+"is_deleted = 1 AND EXISTS (?)", ownerAccountExistsSubq(q, r.owner, prefix+"account_id"))
+		accountCol := prefix + "account_id"
+		if prefix == "" {
+			accountCol = "messages.account_id"
+		}
+		q = q.Where(clause.Eq{Column: clause.Column{Raw: true, Name: prefix + "is_deleted"}, Value: 1}).
+			Where("EXISTS (?)", ownerAccountExistsSubq(q, r.owner, accountCol))
 		if len(tuples) > 0 {
 			q = q.Where("("+prefix+"account_id, "+prefix+"group_id, "+prefix+"message_id) IN ?", tuples)
 		}
 		if account != "" {
-			q = q.Where(prefix+"account_id = ?", account)
+			q = q.Where(clause.Eq{Column: clause.Column{Raw: true, Name: prefix + "account_id"}, Value: account})
 		}
 		if group != "" {
-			q = q.Where(prefix+"group_id = ?", group)
+			q = q.Where(clause.Eq{Column: clause.Column{Raw: true, Name: prefix + "group_id"}, Value: group})
 		}
 		return q
 	}
@@ -114,6 +119,7 @@ func (s *Server) manageMessages(r *request) (any, error) {
 		for _, item := range scanned {
 			m := item.MessageHydrateRow.toObject()
 			delete(m, "_score")
+			delete(m, "_messageTypes")
 			m["deletedAt"] = item.DeletedAt
 			rows = append(rows, m)
 		}

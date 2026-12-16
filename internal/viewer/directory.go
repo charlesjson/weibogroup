@@ -206,12 +206,21 @@ func (s *Server) groupList(r *request) (any, error) {
 		query = query.Where("(g.account_id, COALESCE(g.display_order, 2147483647), g.name, g.group_id) > (?, COALESCE(?::int, 2147483647), ?, ?)", p["accountId"], p["displayOrder"], p["name"], p["groupId"])
 	}
 	filterCfg := s.loadMessageFilterConfig(r.Context(), r.owner)
+	firstMsgSub := groupVisibleMessagesSubq(db, filterCfg).
+		Select("messages.message_time AS first_message_time").
+		Where("messages.message_time IS NOT NULL").
+		Order("messages.message_time ASC").
+		Limit(1)
+	lastMsgSub := groupVisibleMessagesSubq(db, filterCfg).
+		Select("messages.message_time AS last_message_time").
+		Where("messages.message_time IS NOT NULL").
+		Order("messages.message_time DESC").
+		Limit(1)
+	query = query.
+		Joins("LEFT JOIN LATERAL (?) AS first_msg ON true", firstMsgSub).
+		Joins("LEFT JOIN LATERAL (?) AS last_msg ON true", lastMsgSub)
 	unreadSQL, unreadArgs := groupUnreadSelect(db, filterCfg)
-	selectArgs := append([]any{
-		groupVisibleMessagesSubq(db, filterCfg).Select("MIN(messages.message_time)"),
-		groupVisibleMessagesSubq(db, filterCfg).Select("MAX(messages.message_time)"),
-		activeWindow,
-	}, unreadArgs...)
+	selectArgs := append([]any{activeWindow}, unreadArgs...)
 	var scanned []groupRow
 	err = query.Select(`g.account_id, g.group_id, g.name,
 		NULLIF(COALESCE(
@@ -226,8 +235,8 @@ func (s *Server) groupList(r *request) (any, error) {
 		), '') AS avatar_url,
 		g.tracked = 1 AS tracked, g.display_order,
 		COALESCE(c.message_count, 0) AS message_count,
-		(?) AS first_message_time,
-		(?) AS last_message_time,
+		first_msg.first_message_time,
+		last_msg.last_message_time,
 		cs.session_newest AS newest_mid, cs.session_oldest AS oldest_mid,
 		COALESCE(g.last_poll_at, cs.last_poll_at) AS last_poll_at, cs.gap_filled_at,
 		COALESCE(g.tracked = 1 AND COALESCE(g.last_poll_at, cs.last_poll_at) > 0 AND FLOOR(EXTRACT(EPOCH FROM NOW())) - COALESCE(g.last_poll_at, cs.last_poll_at) <= ?, false) AS active,

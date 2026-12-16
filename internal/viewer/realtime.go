@@ -398,19 +398,20 @@ func (p *realtimePeer) refresh(parent context.Context, initial bool, hints []rea
 	} else {
 		windowExpr = `'{}'::jsonb AS window_revision`
 	}
-	selectArgs = append(selectArgs,
-		groupVisibleMessagesSubq(db, filterCfg).Select("MAX(messages.message_time)"),
-		groupVisibleMessagesSubq(db, filterCfg).Select("messages.message_id").Order(messageOrderDescExpr("messages.")).Limit(1),
-	)
+	latestSub := groupVisibleMessagesSubq(db, filterCfg).
+		Select("messages.message_time, messages.message_id").
+		Order(messageOrderDescExpr("messages.")).
+		Limit(1)
 	var rows []groupRow
 	err = db.Table("groups AS g").
 		Joins("JOIN accounts AS a ON a.account_id = g.account_id").
 		Joins("LEFT JOIN group_read_positions AS rp ON rp.owner_user_id = a.owner_user_id AND rp.account_id = g.account_id AND rp.group_id = g.group_id").
 		Joins("LEFT JOIN group_message_counts AS c ON c.account_id = g.account_id AND c.group_id = g.group_id").
+		Joins("LEFT JOIN LATERAL (?) AS latest ON true", latestSub).
 		Where("a.owner_user_id = ?", p.owner).
 		Select(`g.account_id, g.group_id, g.quote_revision, COALESCE(c.message_count, 0) AS message_count, rp.message_id AS read_message_id, `+windowExpr+`,
-			(?) AS last_message_time,
-			(?) AS newest_message_id`, selectArgs...).
+			latest.message_time AS last_message_time,
+			latest.message_id AS newest_message_id`, selectArgs...).
 		Order("g.account_id, g.group_id").
 		Scan(&rows).Error
 	if err != nil {

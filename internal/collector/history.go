@@ -124,12 +124,19 @@ func ReconcileOpenGapCatchups(ctx context.Context, store *Store, bus *realtime.B
 		if err != nil {
 			return queued, err
 		}
+		sessionIDs := make([]int64, 0, len(gaps))
 		for _, g := range gaps {
-			active, err := store.GetActiveCatchupJobForSession(ctx, g.SessionID)
-			if err != nil || active != nil {
+			sessionIDs = append(sessionIDs, g.SessionID)
+		}
+		activeSet, terminalCounts, err := store.GetCatchupSessionStats(ctx, sessionIDs)
+		if err != nil {
+			return queued, err
+		}
+		for _, g := range gaps {
+			if activeSet[g.SessionID] {
 				continue
 			}
-			priorTerm, _ := store.CountTerminalCatchupJobsForSession(ctx, g.SessionID)
+			priorTerm := terminalCounts[g.SessionID]
 			delay := 0
 			if priorTerm > 0 {
 				delay = min(GapRequeueMaxDelay, int(float64(GapRequeueBaseDelay)*math.Pow(2, float64(min(max(0, priorTerm-1), 20)))))

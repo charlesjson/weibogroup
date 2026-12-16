@@ -271,7 +271,9 @@ func (s *Server) loadOwnedChannelCred(ctx context.Context, owner, platform strin
 	a := spec.alias
 	err := s.gdb(ctx).Table(spec.table+" AS "+a).
 		Joins("JOIN notification_channels AS c ON c.platform = ? AND c.channel_config_id = "+a+".id AND c.owner_user_id = "+a+".owner_user_id", platform).
-		Where(a+".id = ? AND "+a+".owner_user_id = ? AND c.deleted_at IS NULL", channelID, owner).
+		Where(clause.Eq{Column: clause.Column{Raw: true, Name: a + ".id"}, Value: channelID}).
+		Where(clause.Eq{Column: clause.Column{Raw: true, Name: a + ".owner_user_id"}, Value: owner}).
+		Where(clause.Eq{Column: clause.Column{Raw: true, Name: "c.deleted_at"}, Value: nil}).
 		Select(a + ".bot_token, " + a + ".proxy_type, " + a + ".proxy_host, " + a + ".proxy_port, " + a + ".proxy_username, " + a + ".proxy_password, " + a + "." + spec.endpointCol + " AS endpoint, c.locale").
 		Take(&cred).Error
 	if isNotFound(err) {
@@ -289,7 +291,9 @@ func (s *Server) hasOwnedNotificationChannel(ctx context.Context, owner, platfor
 	a := spec.alias
 	err := s.gdb(ctx).Table(spec.table+" AS "+a).
 		Joins("JOIN notification_channels AS c ON c.platform = ? AND c.channel_config_id = "+a+".id AND c.owner_user_id = "+a+".owner_user_id", platform).
-		Where(a+".id = ? AND "+a+".owner_user_id = ? AND c.deleted_at IS NULL", channelID, owner).
+		Where(clause.Eq{Column: clause.Column{Raw: true, Name: a + ".id"}, Value: channelID}).
+		Where(clause.Eq{Column: clause.Column{Raw: true, Name: a + ".owner_user_id"}, Value: owner}).
+		Where(clause.Eq{Column: clause.Column{Raw: true, Name: "c.deleted_at"}, Value: nil}).
 		Count(&cnt).Error
 	return cnt > 0, err
 }
@@ -434,7 +438,8 @@ func (s *Server) listAdminChannels(r *request) (any, error) {
 	q := db.Table(spec.table+" AS "+a).
 		Joins("JOIN notification_channels AS c ON c.platform = ? AND c.channel_config_id = "+a+".id AND c.owner_user_id = "+a+".owner_user_id", platform).
 		Joins("LEFT JOIN worker_heartbeats AS h ON h.worker_key = ? || "+a+".id::text AND h.owner = "+a+".owner_user_id", spec.hbPrefix).
-		Where(a+".owner_user_id = ? AND c.deleted_at IS NULL", r.owner).
+		Where(clause.Eq{Column: clause.Column{Raw: true, Name: a + ".owner_user_id"}, Value: r.owner}).
+		Where(clause.Eq{Column: clause.Column{Raw: true, Name: "c.deleted_at"}, Value: nil}).
 		Select(fmt.Sprintf(`%s.id, '%s' AS platform, %s.label, %s.bot_token AS "rawToken", %s.enabled,
 			%s.proxy_type AS "proxyType", %s.proxy_host AS "proxyHost", %s.proxy_port AS "proxyPort",
 			%s.proxy_username AS "proxyUsername", %s.proxy_password AS "rawProxyPassword", %s, %s.default_target AS "defaultTarget",
@@ -1478,20 +1483,20 @@ func parseFromToQuery(r *request) (fromPtr, toPtr *int64, err error) {
 func applyNotifyFilters(q *gorm.DB, f notifyStatsQuery, timeCol, platformCol, channelCol, chatCol string) *gorm.DB {
 	if timeCol != "" {
 		if f.from != nil {
-			q = q.Where(timeCol+" >= ?", *f.from)
+			q = q.Where(clause.Gte{Column: clause.Column{Raw: true, Name: timeCol}, Value: *f.from})
 		}
 		if f.to != nil {
-			q = q.Where(timeCol+" <= ?", *f.to)
+			q = q.Where(clause.Lte{Column: clause.Column{Raw: true, Name: timeCol}, Value: *f.to})
 		}
 	}
 	if platformCol != "" && f.platform != "" {
-		q = q.Where(platformCol+" = ?", f.platform)
+		q = q.Where(clause.Eq{Column: clause.Column{Raw: true, Name: platformCol}, Value: f.platform})
 	}
 	if channelCol != "" && f.channelID != nil {
-		q = q.Where(channelCol+" = ?", *f.channelID)
+		q = q.Where(clause.Eq{Column: clause.Column{Raw: true, Name: channelCol}, Value: *f.channelID})
 	}
 	if chatCol != "" && f.chatID != "" {
-		q = q.Where(chatCol+" = ?", f.chatID)
+		q = q.Where(clause.Eq{Column: clause.Column{Raw: true, Name: chatCol}, Value: f.chatID})
 	}
 	return q
 }

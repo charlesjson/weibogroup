@@ -15,6 +15,7 @@ import (
 	whatwg "github.com/nlnwa/whatwg-url/url"
 
 	"weibogroup/internal/jsvalue"
+	"weibogroup/internal/msgtype"
 )
 
 type parsedQuote map[string]any
@@ -357,20 +358,7 @@ func linked(raw object) []object {
 }
 
 func isPacket(o object) bool {
-	for _, k := range []string{"red_envelope", "redpacket", "red_packet"} {
-		if obj(o[k]) != nil {
-			return true
-		}
-	}
-	for _, v := range linked(o) {
-		for i := 0; i < 4 && v != nil; i++ {
-			if slices.Contains([]string{"red_envelope", "redpacket", "red_packet"}, txt(v["object_type"])) {
-				return true
-			}
-			v = obj(v["object"])
-		}
-	}
-	return false
+	return msgtype.HasRedEnvelopePayload(o)
 }
 
 func metadata(kind string, raw object) object {
@@ -379,12 +367,13 @@ func metadata(kind string, raw object) object {
 	}
 	o, l := raw, raw
 	links := linked(raw)
+	wrappers := map[string][]string{"location": {"location", "location_info", "poi"}, "card": {"card_info", "cardInfo", "page_info", "pageInfo", "template_card"}, "forward": {"forward", "forward_info", "retweeted_status", "retweet"}, "red_envelope": {"red_envelope", "redpacket", "red_packet"}}
+	wrap := firstObject(raw, wrappers[kind])
 	share := len(links) > 0 && !isPacket(raw)
-	if share && (kind == "card" || kind == "red_envelope") {
+	if (share && (kind == "card" || kind == "red_envelope")) || (kind == "red_envelope" && wrap == nil && len(links) > 0) {
 		o, l = links[0], links[0]
 	}
-	wrappers := map[string][]string{"location": {"location", "location_info", "poi"}, "card": {"card_info", "cardInfo", "page_info", "pageInfo", "template_card"}, "forward": {"forward", "forward_info", "retweeted_status", "retweet"}, "red_envelope": {"red_envelope", "redpacket", "red_packet"}}
-	if wrap := firstObject(raw, wrappers[kind]); wrap != nil {
+	if wrap != nil {
 		o = wrap
 	} else {
 		if status := obj(o["status"]); status != nil && slices.Contains([]string{"url", "card", "red_envelope"}, kind) {

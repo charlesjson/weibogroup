@@ -13,6 +13,7 @@ import { requestHistoryPage } from '../api/jobs';
 import {
   buildSearchParams,
   defaultSearchFilters,
+  isRelevanceSearch,
 } from './useSearch';
 import type {
   HistoryJobUpdateEvent,
@@ -69,13 +70,19 @@ export interface MessagesComposable {
   refreshQuotes: () => Promise<void>;
 }
 
+function msgCompositeKey(m: Message): string {
+  return `${m.accountId}\0${m.groupId}\0${m.messageId}`;
+}
+
 function compareMessages(a: Message, b: Message): number {
   const timeA: number = Number(a.messageTime ?? 0);
   const timeB: number = Number(b.messageTime ?? 0);
   if (timeA !== timeB) return timeA - timeB;
   return (
     compareMessageId(a.messageId, b.messageId) ||
-    (a.messageId < b.messageId ? -1 : a.messageId > b.messageId ? 1 : 0)
+    (a.messageId < b.messageId ? -1 : a.messageId > b.messageId ? 1 : 0) ||
+    (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0) ||
+    (a.groupId < b.groupId ? -1 : a.groupId > b.groupId ? 1 : 0)
   );
 }
 
@@ -211,7 +218,7 @@ export function useMessages(): MessagesComposable {
           incoming.length > 1 ? [...incoming].sort(compareMessages) : incoming;
         let hasIncomingDupes: boolean = false;
         for (let i: number = 1; i < sortedIncoming.length; i++) {
-          if (String(sortedIncoming[i].messageId) === String(sortedIncoming[i - 1].messageId)) {
+          if (msgCompositeKey(sortedIncoming[i]) === msgCompositeKey(sortedIncoming[i - 1])) {
             hasIncomingDupes = true;
             break;
           }
@@ -225,9 +232,9 @@ export function useMessages(): MessagesComposable {
           messages.value = [...sortedIncoming, ...existing];
         } else {
           const merged: Map<string, Message> = new Map<string, Message>(
-            existing.map((message) => [String(message.messageId), message]),
+            existing.map((message) => [msgCompositeKey(message), message]),
           );
-          for (const m of incoming) merged.set(String(m.messageId), m);
+          for (const m of incoming) merged.set(msgCompositeKey(m), m);
           messages.value = [...merged.values()].sort(compareMessages);
         }
       }
@@ -266,8 +273,9 @@ export function useMessages(): MessagesComposable {
         searchNextCursor.value = data.nextCursor;
         hasMoreSearchResults.value = Boolean(data.nextCursor);
         searchMetadata.value = data.search;
-        // Preserve backend order verbatim for both newest-first and relevance searches.
-        setMessages(data.messages, 'replace', true);
+        // Relevance searches keep best-first order; chronological searches display oldest-to-newest with latest at bottom.
+        const relevance = isRelevanceSearch(resolvedOpts);
+        setMessages(data.messages, 'replace', relevance);
         return;
       }
       activeSearchQuery.value = '';
@@ -315,7 +323,36 @@ export function useMessages(): MessagesComposable {
     loadingOlder.value = true;
     try {
       if (activeSearchQuery.value) {
-        // All search modes display best/newest at the top and paginate downward via loadMoreSearch.
+        if (isRelevanceSearch(activeSearchOptions.value)) {
+          return { snapshot: null };
+        }
+        if (!searchNextCursor.value) {
+          hasMoreHistory.value = false;
+          hasMoreSearchResults.value = false;
+          return { snapshot: null };
+        }
+        const scopeGroupId =
+          activeSearchOptions.value?.scope === 'account' ? null : groupId || null;
+        const params = buildSearchParams({
+          accountId,
+          groupId: scopeGroupId,
+          query: activeSearchQuery.value,
+          limit: PAGE_SIZE,
+          filters: activeSearchOptions.value,
+          preview: false,
+          cursor: searchNextCursor.value,
+        });
+        const data: MessagePage<Message> = await listMessages(params, { signal: searchController.signal });
+        if (gen !== generation) return { snapshot: null };
+        searchNextCursor.value = data.nextCursor;
+        hasMoreSearchResults.value = Boolean(data.nextCursor);
+        if (data.search) searchMetadata.value = data.search;
+        if (data.messages.length) {
+          setMessages(data.messages, 'merge', false);
+        } else {
+          hasMoreHistory.value = false;
+          hasMoreSearchResults.value = false;
+        }
         return { snapshot: null };
       }
 
@@ -389,7 +426,7 @@ export function useMessages(): MessagesComposable {
       hasMoreSearchResults.value = Boolean(data.nextCursor);
       if (data.search) searchMetadata.value = data.search;
       if (data.messages.length) {
-        setMessages(data.messages, 'merge', true);
+        setMessages(data.messages, 'merge', isRelevanceSearch(activeSearchOptions.value));
       } else {
         hasMoreSearchResults.value = false;
       }

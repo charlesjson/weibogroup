@@ -737,8 +737,9 @@ async function onReorderAccounts(accountIds: string[]): Promise<void> {
 async function onLoadOlder(): Promise<void> {
   const accountId: string | null = activeAccountId.value;
   const groupId: string | null = activeGroupId.value;
-  if (!accountId || !groupId) return;
-  await loadOlder(accountId, groupId);
+  if (!accountId) return;
+  if (!groupId && !(searchActive.value && searchFilters.value.scope === 'account')) return;
+  await loadOlder(accountId, groupId ?? '');
 }
 
 async function onLoadNewer(forceBottom = false): Promise<void> {
@@ -858,6 +859,9 @@ async function onSearchQueryClear(): Promise<void> {
   searchActive.value = false;
   searchQuery.value = '';
   reset();
+  if (!isRelevanceSearch(nextFilters)) {
+    messageListRef.value?.stickToBottom();
+  }
   try {
     await loadMessages();
   } catch (error: unknown) {
@@ -889,6 +893,9 @@ async function onSearchQuerySubmit(q: string, filters?: SearchFilterOptions): Pr
     syncToUrl();
   }
   reset();
+  if (!isRelevanceSearch(nextFilters)) {
+    messageListRef.value?.stickToBottom();
+  }
   try {
     await loadMessages();
   } catch (error: unknown) {
@@ -982,6 +989,9 @@ async function onJumpToMessageId(messageId: string): Promise<void> {
   focusMessageId.value = messageId;
   syncToUrl();
   reset();
+  if (!isRelevanceSearch(nextFilters)) {
+    messageListRef.value?.stickToBottom();
+  }
   try {
     await loadMessages();
   } catch (error: unknown) {
@@ -1992,6 +2002,7 @@ watch(
               ref="messageListRef"
               :messages="displayedMessages"
               :loading="initialLoading"
+              :loading-older="loadingOlder"
               :browsing-context="browsingContext && !searchActive"
               :search-active="searchActive"
               :relevance-search="activeRelevanceSearch"
@@ -2035,7 +2046,14 @@ watch(
                 <div v-if="searchActive" class="active-search-bar" role="region" :aria-label="$t('viewer.searchResultsBarLabel')">
                   <div class="active-search-main">
                     <span class="active-search-title">
-                      {{ $t('viewer.searchResultsSummary', { query: effectiveActiveSearchQuery, count: hasMoreSearchResults ? `${messages.length}+` : messages.length }) }}
+                      {{
+                        initialLoading
+                          ? $t('viewer.searchResultsLoading', { query: effectiveActiveSearchQuery })
+                          : $t('viewer.searchResultsSummary', {
+                              query: effectiveActiveSearchQuery,
+                              count: hasMoreSearchResults ? `${messages.length}+` : messages.length,
+                            })
+                      }}
                     </span>
                     <span v-if="searchMetadata?.tookMs != null" class="search-meta-chip mono">
                       {{ Math.round(searchMetadata.tookMs) }}ms

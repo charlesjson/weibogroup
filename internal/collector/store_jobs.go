@@ -60,7 +60,7 @@ func (s *Store) GetHistoryJobStatus(ctx context.Context, id int64) (string, erro
 
 func (s *Store) GetActiveCatchupJobForSession(ctx context.Context, sessionID int64) (*HistoryJobRecord, error) {
 	return s.findOneHistoryJob(ctx, func(q *gorm.DB) *gorm.DB {
-		return q.Where("session_id = ? AND job_kind = 'catchup' AND status IN ('queued', 'running', 'canceling')", sessionID).Order("id DESC")
+		return q.Where("session_id = ? AND job_kind = 'catchup' AND status IN ('queued', 'running', 'paused', 'canceling')", sessionID).Order("id DESC")
 	})
 }
 
@@ -71,12 +71,16 @@ func (s *Store) GetActiveHistoryJobForKind(ctx context.Context, accountID, group
 }
 
 func (s *Store) HasCompletedInitialBackfillJob(ctx context.Context, accountID, groupID string) (bool, error) {
-	var count int64
+	var exists int
 	err := s.gdb(ctx).Model(&models.HistoryJob{}).
+		Select("1").
 		Where("account_id = ? AND group_id = ? AND job_kind = 'initial-backfill' AND status = 'succeeded'", accountID, groupID).
 		Limit(1).
-		Count(&count).Error
-	return count > 0, err
+		Take(&exists).Error
+	if models.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (s *Store) EnqueueInitialBackfillJob(ctx context.Context, accountID, groupID string, requestCount, requestedPages int) (*HistoryJobRecord, error) {
@@ -199,12 +203,36 @@ func (s *Store) EnqueueCatchupJob(ctx context.Context, accountID, groupID, curso
 	return nil, fmt.Errorf("could not establish active catch-up job for session %d", sessionID)
 }
 
-func (s *Store) CountTerminalCatchupJobsForSession(ctx context.Context, sessionID int64) (int, error) {
-	var n int64
+// GetCatchupSessionStats batch-loads active status and terminal catchup job counts for a set of sessions.
+func (s *Store) GetCatchupSessionStats(ctx context.Context, sessionIDs []int64) (map[int64]bool, map[int64]int, error) {
+	activeSet := make(map[int64]bool, len(sessionIDs))
+	terminalCounts := make(map[int64]int, len(sessionIDs))
+	if len(sessionIDs) == 0 {
+		return activeSet, terminalCounts, nil
+	}
+	type statRow struct {
+		SessionID     int64 `gorm:"column:session_id"`
+		HasActive     bool  `gorm:"column:has_active"`
+		TerminalCount int   `gorm:"column:terminal_count"`
+	}
+	var rows []statRow
 	err := s.gdb(ctx).Model(&models.HistoryJob{}).
-		Where("session_id = ? AND job_kind = 'catchup' AND status IN ('succeeded', 'failed', 'canceled')", sessionID).
-		Count(&n).Error
-	return int(n), err
+		Select("session_id, bool_or(status IN ('queued', 'running', 'paused', 'canceling')) AS has_active, COUNT(*) FILTER (WHERE status IN ('succeeded', 'failed', 'canceled')) AS terminal_count").
+		Where("session_id IN ? AND job_kind = 'catchup'", sessionIDs).
+		Group("session_id").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, r := range rows {
+		if r.HasActive {
+			activeSet[r.SessionID] = true
+		}
+		if r.TerminalCount > 0 {
+			terminalCounts[r.SessionID] = r.TerminalCount
+		}
+	}
+	return activeSet, terminalCounts, nil
 }
 
 const historyJobMaxDelayCaseExpr = `CASE

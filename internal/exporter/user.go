@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lib/pq"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -36,7 +37,6 @@ const (
 	userExportCacheBatchSize   = 16
 	userExportWeiboUserAgent   = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 	WeiboAudioFIDMarker        = "__weibo_audio__"
-	userSystemNoticeExclusion  = "m.content IS NULL OR NOT (m.content ~ '^.{1,160} 加入了群$' OR m.content ~ '^.{1,160} (退出|离开|移出)了群$' OR m.content ~ '^.{1,160} 被管理员禁言[0-9]+(分钟|小时)$' OR m.content ~ '^群主 .+(开启|关闭)了全员禁言$' OR m.content LIKE '%群聊是网络公共空间%')"
 )
 
 // ErrNoMessages is returned when a user export matches zero messages.
@@ -417,37 +417,36 @@ func EstimateUser(ctx context.Context, gdb *gorm.DB, req EstimateRequest) (Estim
 		return EstimateResponse{Limit: limit, DurationMs: time.Since(start).Milliseconds()}, nil
 	}
 	baseQ := gdb.WithContext(ctx).Table("messages AS m").
-		Where("m.account_id = ? AND m.group_id = ? AND m.is_system = 0 AND m.is_deleted = 0", req.AccountID, req.GroupID).
-		Where(userSystemNoticeExclusion)
+		Where("m.account_id = ? AND m.group_id = ? AND m.is_deleted = 0 AND m.is_system = 0 AND m.message_kind <> 'system_notice' AND NOT (m.message_types @> ARRAY['system']::text[])", req.AccountID, req.GroupID)
 	baseQ = applySenderUIDFilter(baseQ, req.SenderUID)
 	if req.FromTs != nil {
-		baseQ = baseQ.Where("m.message_time >= ?", *req.FromTs)
+		baseQ = baseQ.Where("m.message_time IS NOT NULL AND COALESCE(m.message_time, 0) >= ?", *req.FromTs)
 	}
 	if req.ToTs != nil {
-		baseQ = baseQ.Where("m.message_time <= ?", *req.ToTs)
+		baseQ = baseQ.Where("m.message_time IS NOT NULL AND COALESCE(m.message_time, 0) <= ?", *req.ToTs)
 	}
 
-	countSub := baseQ.Session(&gorm.Session{}).Select("1").Limit(limit + 1)
-	var count int64
-	if err := gdb.WithContext(ctx).Table("(?) AS bounded", countSub).Count(&count).Error; err != nil {
+	var ids []string
+	if err := baseQ.Order("coalesce(m.message_time, 0) ASC, " + models.MessageIDOrder + " ASC, m.message_id ASC").
+		Limit(limit + 1).
+		Pluck("m.message_id", &ids).Error; err != nil {
 		return EstimateResponse{}, err
 	}
-	truncated := int(count) > limit
-	rows := int(count)
+	truncated := len(ids) > limit
 	if truncated {
-		rows = limit
+		ids = ids[:limit]
 	}
+	rows := len(ids)
 	imgCount := 0
 	if rows > 0 {
-		msgIDsSub := baseQ.Session(&gorm.Session{}).Select("m.message_id").Limit(limit)
 		var assetsCount int64
 		if err := gdb.WithContext(ctx).Model(&models.MessageAsset{}).
-			Joins("JOIN (?) AS m ON m.message_id = message_assets.message_id", msgIDsSub).
-			Where("message_assets.account_id = ? AND message_assets.group_id = ?", req.AccountID, req.GroupID).
+			Where("message_assets.account_id = ? AND message_assets.group_id = ? AND message_assets.message_id = ANY(?::text[])", req.AccountID, req.GroupID, pq.Array(ids)).
 			Where(`message_assets.asset_type = 'image' OR (message_assets.asset_type = 'fid' AND COALESCE(message_assets.title, '') ~* '\.(gif|png|jpe?g|webp|bmp|avif)$')`).
-			Count(&assetsCount).Error; err == nil {
-			imgCount = int(assetsCount)
+			Count(&assetsCount).Error; err != nil {
+			return EstimateResponse{}, err
 		}
+		imgCount = int(assetsCount)
 	}
 	return EstimateResponse{
 		EstimatedRows:   rows,
@@ -497,14 +496,13 @@ func ExportUser(ctx context.Context, gdb *gorm.DB, req UserRequest) (UserRespons
 	// 2. Query user messages chronologically via GORM (matching listUserMessagesForExport)
 	q := gdb.WithContext(ctx).Table("messages AS m").
 		Select("m.message_id, m.message_time, m.sender_uid, nullif(m.sender_name, '') AS sender_name, m.content, m.message_kind, m.is_recalled, m.quote").
-		Where("m.account_id = ? AND m.group_id = ? AND m.is_system = 0 AND m.is_deleted = 0", req.AccountID, req.GroupID).
-		Where(userSystemNoticeExclusion)
+		Where("m.account_id = ? AND m.group_id = ? AND m.is_deleted = 0 AND m.is_system = 0 AND m.message_kind <> 'system_notice' AND NOT (m.message_types @> ARRAY['system']::text[])", req.AccountID, req.GroupID)
 	q = applySenderUIDFilter(q, req.SenderUID)
 	if req.FromTs != nil {
-		q = q.Where("m.message_time >= ?", *req.FromTs)
+		q = q.Where("m.message_time IS NOT NULL AND COALESCE(m.message_time, 0) >= ?", *req.FromTs)
 	}
 	if req.ToTs != nil {
-		q = q.Where("m.message_time <= ?", *req.ToTs)
+		q = q.Where("m.message_time IS NOT NULL AND COALESCE(m.message_time, 0) <= ?", *req.ToTs)
 	}
 	q = q.Order("coalesce(m.message_time, 0) ASC, " + models.MessageIDOrder + " ASC, m.message_id ASC").
 		Limit(limit + 1)

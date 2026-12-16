@@ -1,25 +1,30 @@
 package viewer
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/lib/pq"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
 	"weibogroup/internal/models"
+	"weibogroup/internal/msgtype"
 )
 
 var (
@@ -693,6 +698,7 @@ func (s *Server) fetchGroupMessagesLive(r *request) (any, error) {
 
 	now := time.Now().Unix()
 	out := make([]object, 0, len(rawMsgs))
+	byMID := make(map[string]models.Message, len(rawMsgs))
 	for _, m := range rawMsgs {
 		norm := normalizeLiveGroupMessage(m)
 		mid := txt(norm["messageId"])
@@ -707,15 +713,39 @@ func (s *Server) fetchGroupMessagesLive(r *request) (any, error) {
 			senderName := txt(norm["senderName"])
 			msgTime, _ := norm["messageTime"].(int64)
 			mediaType, _ := norm["mediaType"].(int)
+			intPtr := func(key string) *int {
+				if v, ok := m[key]; ok && v != nil {
+					n := dmAnyInt(v)
+					return &n
+				}
+				return nil
+			}
+			msgTypePtr := intPtr("type")
+			subTypePtr := intPtr("sub_type")
+			isRec := 0
+			if (msgTypePtr != nil && *msgTypePtr == 344) || dmAnyInt(m["recall_status"]) == 1 {
+				isRec = 1
+			}
+			isSys, msgKind := msgtype.ClassifySystemNotice(senderUID, senderName, msgTypePtr, subTypePtr, contentStr, m)
+			isSysInt := 0
+			if isSys {
+				isSysInt = 1
+			}
+			types := msgtype.Classify(&mediaType, msgTypePtr, subTypePtr, isSysInt, isRec, msgKind, contentStr, m, false)
 			row := models.Message{
-				AccountID:   accountID,
-				GroupID:     groupID,
-				MessageID:   mid,
-				MessageKind: "user_message",
-				RawJSON:     rawBytes,
-				Source:      "webim-live-fetch",
-				InsertedAt:  now,
-				UpdatedAt:   now,
+				AccountID:    accountID,
+				GroupID:      groupID,
+				MessageID:    mid,
+				MessageType:  msgTypePtr,
+				SubType:      subTypePtr,
+				IsSystem:     isSysInt,
+				IsRecalled:   isRec,
+				MessageKind:  msgKind,
+				MessageTypes: pq.StringArray(types),
+				RawJSON:      rawBytes,
+				Source:       "webim-live-fetch",
+				InsertedAt:   now,
+				UpdatedAt:    now,
 			}
 			if msgTime > 0 {
 				row.MessageTime = &msgTime
@@ -730,26 +760,51 @@ func (s *Server) fetchGroupMessagesLive(r *request) (any, error) {
 				row.Content = &contentStr
 			}
 			row.MediaType = &mediaType
-			doUpdates := map[string]any{
-				"raw_json":   gorm.Expr("excluded.raw_json"),
-				"updated_at": gorm.Expr("excluded.updated_at"),
-			}
-			if contentStr != "" {
-				doUpdates["content"] = gorm.Expr("excluded.content")
-			}
-			if senderUID != "" {
-				doUpdates["sender_uid"] = gorm.Expr("COALESCE(NULLIF(excluded.sender_uid, ''), messages.sender_uid)")
-			}
-			if senderName != "" {
-				doUpdates["sender_name"] = gorm.Expr("COALESCE(NULLIF(excluded.sender_name, ''), messages.sender_name)")
-			}
-			if msgTime > 0 {
-				doUpdates["message_time"] = gorm.Expr("COALESCE(messages.message_time, excluded.message_time)")
-			}
-			_ = s.gdb(r.Context()).Clauses(clause.OnConflict{
-				Columns:   []clause.Column{{Name: "account_id"}, {Name: "group_id"}, {Name: "message_id"}},
-				DoUpdates: clause.Assignments(doUpdates),
-			}).Create(&row).Error
+			byMID[mid] = row
+		}
+	}
+	if s.orm != nil && len(byMID) > 0 {
+		rows := make([]models.Message, 0, len(byMID))
+		for _, row := range byMID {
+			rows = append(rows, row)
+		}
+		slices.SortFunc(rows, func(a, b models.Message) int {
+			return cmp.Compare(models.MessageIDOrderKey(a.MessageID), models.MessageIDOrderKey(b.MessageID))
+		})
+		doUpdates := map[string]any{
+			"raw_json":     gorm.Expr("excluded.raw_json"),
+			"content":      gorm.Expr("COALESCE(NULLIF(excluded.content, ''), messages.content)"),
+			"sender_uid":   gorm.Expr("COALESCE(NULLIF(excluded.sender_uid, ''), messages.sender_uid)"),
+			"sender_name":  gorm.Expr("COALESCE(NULLIF(excluded.sender_name, ''), messages.sender_name)"),
+			"message_time": gorm.Expr("COALESCE(messages.message_time, excluded.message_time)"),
+			"message_type": gorm.Expr("COALESCE(excluded.message_type, messages.message_type)"),
+			"sub_type":     gorm.Expr("COALESCE(excluded.sub_type, messages.sub_type)"),
+			"media_type":   gorm.Expr("excluded.media_type"),
+			"is_recalled":  gorm.Expr("GREATEST(messages.is_recalled, excluded.is_recalled)"),
+			"is_system":    gorm.Expr("GREATEST(messages.is_system, excluded.is_system)"),
+			"message_kind": gorm.Expr("CASE WHEN GREATEST(messages.is_system, excluded.is_system) = 1 THEN 'system_notice' ELSE COALESCE(NULLIF(excluded.message_kind, ''), messages.message_kind) END"),
+			"message_types": gorm.Expr(`(
+				SELECT CASE
+					WHEN cardinality(merged) > 1 AND 'text' = ANY(merged) THEN array_remove(merged, 'text')
+					ELSE merged
+				END
+				FROM (
+					SELECT ARRAY(
+						SELECT DISTINCT t
+						FROM unnest(
+							excluded.message_types ||
+							ARRAY(SELECT x FROM unnest(messages.message_types) AS x WHERE x IN ('recall', 'audio'))
+						) AS t
+					) AS merged
+				) AS s
+			)`),
+			"updated_at": gorm.Expr("excluded.updated_at"),
+		}
+		if err := s.gdb(r.Context()).Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "account_id"}, {Name: "group_id"}, {Name: "message_id"}},
+			DoUpdates: clause.Assignments(doUpdates),
+		}).CreateInBatches(&rows, 100).Error; err != nil {
+			slog.Warn("fetchGroupMessagesLive persist failed", "accountId", accountID, "groupId", groupID, "count", len(rows), "error", err)
 		}
 	}
 	return object{"messages": out}, nil

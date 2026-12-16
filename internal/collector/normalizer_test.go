@@ -174,6 +174,35 @@ func TestCanonicalMediaTypeAssetExtraction(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("real Weibo red_envelope media_type 13 with url_objects card hints emits red_envelope", func(t *testing.T) {
+		raw := map[string]any{
+			"id":         "5373253423464534",
+			"gid":        "4761715839862414",
+			"media_type": 13,
+			"content":    "收到红包消息，请在手机上查看",
+			"url_objects": []any{
+				map[string]any{
+					"url_ori": "http://t.cn/AXH9RXvz",
+					"info": map[string]any{
+						"url_long":    "https://weibo.com/p/2327026000215453318",
+						"description": "@拾人牙慧的复读机的红包",
+						"page_pic":    "https://img.t.sinajs.cn/t4/appstyle/red_envelope/images/mobile/new_red/card_icon140_new.png",
+					},
+				},
+			},
+		}
+		assets := ExtractAssets("4761715839862414", "5373253423464534", raw, true)
+		hasRed := false
+		for _, a := range assets {
+			if a.AssetType == "red_envelope" {
+				hasRed = true
+			}
+		}
+		if !hasRed {
+			t.Fatalf("expected red_envelope asset for real Weibo red envelope card, got %+v", assets)
+		}
+	})
 }
 
 func TestClassifyMessageFansGroupTemplateNotice(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -107,18 +108,50 @@ func defaultText(v any, fallback string) string {
 }
 
 func notifyFilterGorm(q *gorm.DB, r *request, column string) *gorm.DB {
-	q = q.Where(column+"owner_user_id = ?", r.owner)
+	q = q.Where(clause.Eq{Column: clause.Column{Raw: true, Name: column + "owner_user_id"}, Value: r.owner})
 	if p := r.q.Get("platform"); p != "" {
-		q = q.Where(column+"platform = ?", p)
+		q = q.Where(clause.Eq{Column: clause.Column{Raw: true, Name: column + "platform"}, Value: p})
 	}
 	if v := r.q.Get("enabled"); v != "" {
 		n := 0
 		if v == "1" || v == "true" {
 			n = 1
 		}
-		q = q.Where(column+"enabled = ?", n)
+		q = q.Where(clause.Eq{Column: clause.Column{Raw: true, Name: column + "enabled"}, Value: n})
 	}
 	return q
+}
+
+func parsePositiveInt32(raw string) (int64, bool) {
+	n, err := strconv.ParseInt(raw, 10, 32)
+	if err != nil || n < 1 {
+		return 0, false
+	}
+	return n, true
+}
+
+func parsePositiveInt32Any(v any) (int, bool) {
+	switch x := v.(type) {
+	case int:
+		return x, x >= 1 && x <= math.MaxInt32
+	case int32:
+		return int(x), x >= 1
+	case int64:
+		return int(x), x >= 1 && x <= math.MaxInt32
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) || math.Trunc(x) != x || x < 1 || x > math.MaxInt32 {
+			return 0, false
+		}
+		return int(x), true
+	case json.Number:
+		n, ok := parsePositiveInt32(x.String())
+		return int(n), ok
+	case string:
+		n, ok := parsePositiveInt32(strings.TrimSpace(x))
+		return int(n), ok
+	default:
+		return 0, false
+	}
 }
 
 func (s *Server) notifyTargets(r *request) (any, error) {
@@ -127,7 +160,11 @@ func (s *Server) notifyTargets(r *request) (any, error) {
 	if r.routeMethod == "GET" {
 		q := notifyFilterGorm(db.Model(&models.PushTarget{}), r, "")
 		if c := r.q.Get("channelId"); c != "" {
-			q = q.Where("channel_config_id = ?", c)
+			cid, ok := parsePositiveInt32(c)
+			if !ok {
+				return nil, apiError{400, "INVALID_REQUEST", "channelId 必须是正整数"}
+			}
+			q = q.Where("channel_config_id = ?", cid)
 		}
 		if sQ := jsvalue.Trim(r.q.Get("q")); sQ != "" {
 			pat := like(sQ)
@@ -140,7 +177,10 @@ func (s *Server) notifyTargets(r *request) (any, error) {
 		return object{"targets": camelObjects(rows)}, err
 	}
 	if r.Method == "PATCH" || r.Method == "DELETE" {
-		id := r.PathValue("id")
+		id, ok := parsePositiveInt32(r.PathValue("id"))
+		if !ok {
+			return nil, apiError{404, "TARGET_NOT_FOUND", "推送目标不存在"}
+		}
 		var rowsAffected int64
 		var err error
 		if r.Method == "DELETE" {
@@ -173,11 +213,10 @@ func (s *Server) notifyTargets(r *request) (any, error) {
 	if channel == nil {
 		channel = r.body["channelId"]
 	}
-	chNum, okCh := number(channel)
-	if !okCh || chNum <= 0 || chNum != float64(int(chNum)) {
+	channelID, okCh := parsePositiveInt32Any(channel)
+	if !okCh {
 		return notifyFailure(r, 404, "渠道不存在")
 	}
-	channelID := int(chNum)
 	if platform == "telegram" && (txt(r.body["chatType"]) == "" || txt(r.body["displayName"]) == "") {
 		if bot, e := gormRow(db, db.Model(&models.TelegramBot{}).Where("owner_user_id = ? AND id = ?", r.owner, channelID)); e == nil {
 			metadata := telegramTargetMetadata(ctx, bot, txt(r.body["chatId"]))
@@ -508,15 +547,18 @@ func (s *Server) notifyRules(r *request) (any, error) {
 	ctx := r.Context()
 	db := s.gdb(ctx)
 	if r.routeMethod == "GET" && strings.HasSuffix(r.URL.Path, "/hits") {
+		ruleID, ok := parsePositiveInt32(r.PathValue("id"))
+		if !ok {
+			return nil, apiError{404, "RULE_NOT_FOUND", "监控规则不存在"}
+		}
 		q := db.Table("rule_hits AS h").
 			Joins("JOIN monitor_rules AS r ON r.id = h.rule_id").
-			Where("r.owner_user_id = ? AND h.rule_id = ?", r.owner, r.PathValue("id")).
+			Where("r.owner_user_id = ? AND h.rule_id = ?", r.owner, ruleID).
 			Select("h.id, h.account_id, h.group_id, h.message_id, h.matched_keyword, h.message_time, h.sender_uid, h.sender_name, h.created_at").
 			Order("h.created_at DESC, h.id DESC").
 			Limit(r.num("limit", 20))
 		rows, err := gormRows(db, q)
-		id, _ := strconv.Atoi(r.PathValue("id"))
-		return object{"hits": camelObjects(rows), "ruleId": id}, err
+		return object{"hits": camelObjects(rows), "ruleId": int(ruleID)}, err
 	}
 	if r.routeMethod == "GET" {
 		q := notifyFilterGorm(db.Model(&models.MonitorRule{}), r, "")
@@ -524,16 +566,24 @@ func (s *Server) notifyRules(r *request) (any, error) {
 			q = q.Where("monitor_rules.id = ?", r.filterRuleID)
 		}
 		if c := r.q.Get("channelId"); c != "" {
+			cid, ok := parsePositiveInt32(c)
+			if !ok {
+				return nil, apiError{400, "INVALID_REQUEST", "channelId 必须是正整数"}
+			}
 			sub := db.Session(&gorm.Session{NewDB: true}).Model(&models.MonitorRuleDestination{}).
 				Select("1").
 				Joins("JOIN push_targets AS t ON t.id = monitor_rule_destinations.target_id").
-				Where("monitor_rule_destinations.rule_id = monitor_rules.id AND t.channel_config_id = ?", c)
+				Where("monitor_rule_destinations.rule_id = monitor_rules.id AND t.channel_config_id = ?", cid)
 			q = q.Where("EXISTS (?)", sub)
 		}
 		if c := r.q.Get("targetId"); c != "" {
+			tid, ok := parsePositiveInt32(c)
+			if !ok {
+				return nil, apiError{400, "INVALID_REQUEST", "targetId 必须是正整数"}
+			}
 			sub := db.Session(&gorm.Session{NewDB: true}).Model(&models.MonitorRuleDestination{}).
 				Select("1").
-				Where("monitor_rule_destinations.rule_id = monitor_rules.id AND monitor_rule_destinations.target_id = ?", c)
+				Where("monitor_rule_destinations.rule_id = monitor_rules.id AND monitor_rule_destinations.target_id = ?", tid)
 			q = q.Where("EXISTS (?)", sub)
 		}
 		if sQ := jsvalue.Trim(r.q.Get("q")); sQ != "" {
@@ -676,7 +726,11 @@ func (s *Server) notifyRules(r *request) (any, error) {
 		return object{"ok": true}, nil
 	}
 	if r.Method == "DELETE" {
-		res := db.Where("id = ? AND owner_user_id = ?", r.PathValue("id"), r.owner).Delete(&models.MonitorRule{})
+		id, ok := parsePositiveInt32(r.PathValue("id"))
+		if !ok {
+			return nil, apiError{404, "RULE_NOT_FOUND", "监控规则不存在"}
+		}
+		res := db.Where("id = ? AND owner_user_id = ?", id, r.owner).Delete(&models.MonitorRule{})
 		if res.Error != nil {
 			return nil, res.Error
 		}
@@ -695,11 +749,11 @@ func (s *Server) notifyRules(r *request) (any, error) {
 	}
 	id := 0
 	if patch {
-		var convErr error
-		id, convErr = strconv.Atoi(r.PathValue("id"))
-		if convErr != nil || id < 1 {
+		id64, ok := parsePositiveInt32(r.PathValue("id"))
+		if !ok {
 			return nil, apiError{404, "RULE_NOT_FOUND", "监控规则不存在"}
 		}
+		id = int(id64)
 	}
 	err := s.txGorm(ctx, func(tx *gorm.DB) error {
 		var err error
@@ -816,11 +870,10 @@ func writeNotifyRule(ctx context.Context, tx *gorm.DB, owner string, id int, dra
 		by := make(map[int]int, len(destinations))
 		dedup := make([]object, 0, len(destinations))
 		for _, d := range destinations {
-			n, ok := number(d["targetId"])
-			if !ok || n <= 0 || n != float64(int(n)) {
+			target, ok := parsePositiveInt32Any(d["targetId"])
+			if !ok {
 				return 0, notifyValidationError{message: "targetId must be a positive integer"}
 			}
-			target := int(n)
 			if i, ok := by[target]; ok {
 				dedup[i] = d
 			} else {
@@ -839,7 +892,11 @@ func writeNotifyRule(ctx context.Context, tx *gorm.DB, owner string, id int, dra
 		tq := tx.WithContext(ctx).Model(&models.PushTarget{}).
 			Where("id IN ? AND owner_user_id = ? AND platform = ?", ids, owner, platform)
 		if channel != nil {
-			tq = tq.Where("channel_config_id = ?", channel)
+			channelID, ok := parsePositiveInt32Any(channel)
+			if !ok {
+				return 0, notifyValidationError{message: "channelId must be a positive integer"}
+			}
+			tq = tq.Where("channel_config_id = ?", channelID)
 		}
 		var cnt int64
 		if err := tq.Count(&cnt).Error; err != nil {

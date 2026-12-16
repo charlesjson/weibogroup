@@ -102,10 +102,8 @@ func NewSession(transport http.RoundTripper, saved []StoredCookie) *Session {
 
 func (s *Session) UID() string       { return s.uid }
 func (s *Session) SetUID(uid string) { s.uid = uid }
-func (s *Session) QRID() string      { return s.qrid }
 func (s *Session) Jar() *SessionJar  { return s.jar }
 func (s *Session) Expired() bool     { return s.expired.Load() }
-func (s *Session) MarkExpired()      { s.expired.Store(true) }
 func (s *Session) CloseLive()        { s.live.closeTransport() }
 func (s *Session) SetDialer(d *websocket.Dialer) {
 	s.live.dialer = d
@@ -535,14 +533,6 @@ func LoginHost(host string) bool {
 		return true
 	}
 	return false
-}
-
-// ClampTimeout bounds caller-supplied timeouts in milliseconds to [1ms, 20000ms].
-func ClampTimeout(ms int) time.Duration {
-	if ms <= 0 || ms > 20000 {
-		ms = 20000
-	}
-	return time.Duration(ms) * time.Millisecond
 }
 
 func seq(n int) string { return strconv.Itoa(n) }

@@ -47,8 +47,3 @@ func AdvisoryXactLockHashInt(tx *gorm.DB, key string, id int64) error {
 func AdvisoryXactLockHashExt(tx *gorm.DB, key string, seed int64) error {
 	return advisoryLockQuery(tx, "pg_advisory_xact_lock(hashtextextended(?, ?))", key, seed)
 }
-
-// AdvisoryXactLockShared acquires a shared transaction-scoped advisory lock using raw SQL expression expr.
-func AdvisoryXactLockShared(tx *gorm.DB, keyExpr string) error {
-	return advisoryLockQuery(tx, "pg_advisory_xact_lock_shared("+keyExpr+")")
-}

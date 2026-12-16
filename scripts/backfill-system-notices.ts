@@ -26,41 +26,73 @@ function databaseUrl(): string {
   );
 }
 
+const BATCH_SIZE = 1000;
+
 async function main(): Promise<void> {
   const dryRun: boolean = process.argv.includes('--dry-run');
   const pool: pg.Pool = new pg.Pool({ connectionString: databaseUrl() });
   try {
-    const candidates = await pool.query<{
-      account_id: string;
-      group_id: string;
-      message_id: string;
-      content: string | null;
-    }>(`
-      SELECT account_id, group_id, message_id, content
-      FROM messages
-      WHERE is_deleted = 0
-        AND is_system = 0
-        AND ${SYSTEM_NOTICE_SQL}
-      ORDER BY message_time NULLS FIRST, message_id
-    `);
-    console.log(
-      `${dryRun ? '[dry-run] ' : ''}system notice candidates: ${candidates.rowCount ?? candidates.rows.length}`,
-    );
-    for (const row of candidates.rows.slice(0, 20)) {
-      console.log(`${row.account_id}/${row.group_id}/${row.message_id}: ${row.content ?? ''}`);
+    if (dryRun) {
+      const totalRes = await pool.query<{ total: number }>(`
+        SELECT COUNT(*)::int AS total
+        FROM messages
+        WHERE is_deleted = 0
+          AND is_system = 0
+          AND ${SYSTEM_NOTICE_SQL}
+      `);
+      const totalCandidates = totalRes.rows[0]?.total ?? 0;
+      const sample = await pool.query<{
+        account_id: string;
+        group_id: string;
+        message_id: string;
+        content: string | null;
+      }>(`
+        SELECT account_id, group_id, message_id, content
+        FROM messages
+        WHERE is_deleted = 0
+          AND is_system = 0
+          AND ${SYSTEM_NOTICE_SQL}
+        ORDER BY COALESCE(message_time, 0) ASC, message_id ASC
+        LIMIT 20
+      `);
+      console.log(`[dry-run] system notice candidates: ${totalCandidates}`);
+      for (const row of sample.rows) {
+        console.log(`${row.account_id}/${row.group_id}/${row.message_id}: ${row.content ?? ''}`);
+      }
+      return;
     }
-    if (dryRun || candidates.rows.length === 0) return;
 
-    const updated: QueryResult = await pool.query(`
-      UPDATE messages
-      SET is_system = 1,
-          message_kind = 'system_notice',
-          updated_at = EXTRACT(EPOCH FROM now())::int
-      WHERE is_deleted = 0
-        AND is_system = 0
-        AND ${SYSTEM_NOTICE_SQL}
-    `);
-    console.log(`updated system notices: ${updated.rowCount ?? 0}`);
+    let totalUpdated = 0;
+    for (;;) {
+      const updated: QueryResult = await pool.query(
+        `
+        WITH batch AS (
+          SELECT ctid
+          FROM messages
+          WHERE is_deleted = 0
+            AND is_system = 0
+            AND ${SYSTEM_NOTICE_SQL}
+          LIMIT $1
+          FOR UPDATE SKIP LOCKED
+        )
+        UPDATE messages AS m
+        SET is_system = 1,
+            message_kind = 'system_notice',
+            message_types = CASE
+              WHEN m.message_types @> ARRAY['system']::text[] THEN m.message_types
+              ELSE array_append(array_remove(m.message_types, 'text'), 'system')
+            END,
+            updated_at = EXTRACT(EPOCH FROM now())::int
+        FROM batch
+        WHERE m.ctid = batch.ctid
+        `,
+        [BATCH_SIZE],
+      );
+      const count = updated.rowCount ?? 0;
+      totalUpdated += count;
+      if (count === 0) break;
+    }
+    console.log(`updated system notices: ${totalUpdated}`);
   } finally {
     await pool.end();
   }

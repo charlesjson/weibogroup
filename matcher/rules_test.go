@@ -64,18 +64,27 @@ func TestClassifyMessageTypes(t *testing.T) {
 	intPtr := func(v int) *int { return &v }
 
 	// Genuine red envelope: media_type=13 without url_objects.
-	if got := classifyMessageTypes(intPtr(13), nil, nil, 0, 0, "text", nil, false); !slices.Equal(got, []string{"red_envelope"}) {
+	if got := classifyMessageTypes(intPtr(13), nil, nil, 0, 0, "text", "", nil, false); !slices.Equal(got, []string{"red_envelope"}) {
 		t.Fatalf("expected red_envelope, got %v", got)
 	}
 	// Red envelope embedded inside url_objects.
 	reRaw := []byte(`{"url_objects":[{"object_type":"red_envelope"}]}`)
-	if got := classifyMessageTypes(intPtr(13), nil, nil, 0, 0, "text", reRaw, false); !slices.Equal(got, []string{"red_envelope"}) {
+	if got := classifyMessageTypes(intPtr(13), nil, nil, 0, 0, "text", "", reRaw, false); !slices.Equal(got, []string{"red_envelope"}) {
 		t.Fatalf("expected red_envelope from url_objects, got %v", got)
 	}
 	// Linked share card: media_type=13 with non-red-envelope url_objects must classify as link, NOT red_envelope.
 	cardRaw := []byte(`{"url_objects":[{"url_ori":"http://t.cn/AX","info":{"url_long":"https://weibo.com/1/2"}}]}`)
-	if got := classifyMessageTypes(intPtr(13), nil, nil, 0, 0, "text", cardRaw, false); !slices.Equal(got, []string{"link"}) {
+	if got := classifyMessageTypes(intPtr(13), nil, nil, 0, 0, "text", "", cardRaw, false); !slices.Equal(got, []string{"link"}) {
 		t.Fatalf("expected link for linked share card, got %v", got)
+	}
+	// Placeholder text identifies red envelope even when url_objects lacks markers.
+	if got := classifyMessageTypes(intPtr(13), nil, nil, 0, 0, "text", "收到红包消息，请在手机上查看", cardRaw, false); !slices.Equal(got, []string{"red_envelope"}) {
+		t.Fatalf("expected red_envelope for red-envelope placeholder content, got %v", got)
+	}
+	// Real Weibo red envelope card with url_objects must classify as red_envelope, NOT link.
+	realRedRaw := []byte(`{"content":"收到红包消息，请在手机上查看","url_objects":[{"url_ori":"http://t.cn/AXH9RXvz","info":{"description":"@拾人牙慧的复读机的红包","page_pic":"https://img.t.sinajs.cn/t4/appstyle/red_envelope/images/mobile/new_red/card_icon140_new.png"}}]}`)
+	if got := classifyMessageTypes(intPtr(13), nil, nil, 0, 0, "text", "", realRedRaw, false); !slices.Equal(got, []string{"red_envelope"}) {
+		t.Fatalf("expected red_envelope for real Weibo red envelope card, got %v", got)
 	}
 	// Other media types + system + recall + audio asset + plain text.
 	cases := []struct {
@@ -102,7 +111,7 @@ func TestClassifyMessageTypes(t *testing.T) {
 		{"text", intPtr(0), nil, 0, 0, "text", false, []string{"text"}},
 	}
 	for _, tc := range cases {
-		got := classifyMessageTypes(tc.mt, tc.type_, nil, tc.sys, tc.rec, tc.kind, nil, tc.audio)
+		got := classifyMessageTypes(tc.mt, tc.type_, nil, tc.sys, tc.rec, tc.kind, "", nil, tc.audio)
 		if !slices.Equal(got, tc.want) {
 			t.Fatalf("%s: got %v, want %v", tc.name, got, tc.want)
 		}

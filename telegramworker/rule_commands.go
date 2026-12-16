@@ -249,6 +249,7 @@ func (s scope) addRule(ctx context.Context, tx *gorm.DB, cmd, arg string) (answe
 		Keywords:         jsonArray(keywords),
 		MessageTypes:     jsonArray(msgTypes),
 		SourceSenderUIDs: jsonArray(senders),
+		Enabled:          1,
 		CreatedBy:        createdBy,
 		CreatedAt:        now,
 		UpdatedAt:        now,

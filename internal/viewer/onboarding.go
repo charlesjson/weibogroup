@@ -107,17 +107,25 @@ func readOnboardingSession(db *gorm.DB, key any, owner string) (object, error) {
 
 func (s *Server) onboarding(r *request) (any, error) {
 	id := r.PathValue("id")
+	var idNum int64
+	if id != "" {
+		var perr error
+		idNum, perr = strconv.ParseInt(id, 10, 32)
+		if perr != nil || idNum < 1 {
+			return nil, apiError{404, "", "session not found"}
+		}
+	}
 	ctx := r.Context()
 	db := s.gdb(ctx)
 	if r.routeMethod == "GET" {
 		r.w.Header().Set("Cache-Control", "no-store")
-		v, e := readOnboardingSession(db, id, r.owner)
+		v, e := readOnboardingSession(db, idNum, r.owner)
 		return object{"session": v}, e
 	}
 	var dto object
 	ok := false
 	err := s.txGorm(ctx, func(tx *gorm.DB) error {
-		var key any = id
+		key := idNum
 		now := time.Now().Unix()
 		if id == "" {
 			r.w.Header().Set("Cache-Control", "no-store")
@@ -187,7 +195,7 @@ func (s *Server) onboarding(r *request) (any, error) {
 			switch r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:] {
 			case "cancel":
 				if err := tx.Model(&models.AccountOnboardingSession{}).
-					Where("id = ? AND owner_user_id = ? AND status IN ?", id, r.owner, qrActiveStatuses).
+					Where("id = ? AND owner_user_id = ? AND status IN ?", idNum, r.owner, qrActiveStatuses).
 					Updates(map[string]any{
 						"status":        "canceled",
 						"qr_image":      nil,
@@ -204,7 +212,7 @@ func (s *Server) onboarding(r *request) (any, error) {
 					codePtr = &cStr
 				}
 				res := tx.Model(&models.AccountOnboardingSession{}).
-					Where("id = ? AND owner_user_id = ?", id, r.owner).
+					Where("id = ? AND owner_user_id = ?", idNum, r.owner).
 					Updates(map[string]any{"code_input": codePtr, "updated_at": now})
 				if res.Error != nil {
 					return res.Error
@@ -216,7 +224,7 @@ func (s *Server) onboarding(r *request) (any, error) {
 				return nil
 			case "resend-code":
 				res := tx.Model(&models.AccountOnboardingSession{}).
-					Where("id = ? AND owner_user_id = ? AND mode = 'sms' AND status = 'awaiting_code'", id, r.owner).
+					Where("id = ? AND owner_user_id = ? AND mode = 'sms' AND status = 'awaiting_code'", idNum, r.owner).
 					Updates(map[string]any{"sms_resend_requested_at": now, "updated_at": now})
 				if res.Error != nil {
 					return res.Error
@@ -231,13 +239,13 @@ func (s *Server) onboarding(r *request) (any, error) {
 				}
 				verInput := string(jsonBytes(action))
 				res := tx.Model(&models.AccountOnboardingSession{}).
-					Where("id = ? AND owner_user_id = ? AND status = 'awaiting_verification'", id, r.owner).
+					Where("id = ? AND owner_user_id = ? AND status = 'awaiting_verification'", idNum, r.owner).
 					Updates(map[string]any{"verification_input": verInput, "updated_at": now})
 				if res.Error != nil {
 					return res.Error
 				}
 				if res.RowsAffected == 0 {
-					if _, e := readOnboardingSession(tx, id, r.owner); e != nil {
+					if _, e := readOnboardingSession(tx, idNum, r.owner); e != nil {
 						return e
 					}
 					return apiError{409, "", "verification action can only be submitted while awaiting verification"}
@@ -254,10 +262,8 @@ func (s *Server) onboarding(r *request) (any, error) {
 	if s.browserLogins != nil {
 		if id == "" {
 			s.browserLogins.CancelOwner(r.owner)
-		} else if strings.HasSuffix(r.URL.Path, "/cancel") {
-			if sessionID, perr := strconv.ParseInt(id, 10, 64); perr == nil && sessionID > 0 {
-				s.browserLogins.CancelSession(sessionID)
-			}
+		} else if strings.HasSuffix(r.URL.Path, "/cancel") && idNum > 0 {
+			s.browserLogins.CancelSession(idNum)
 		}
 	}
 	result := object{}

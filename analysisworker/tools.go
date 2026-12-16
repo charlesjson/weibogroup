@@ -8,10 +8,13 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+
+	"weibogroup/internal/models"
 )
 
 func definition(name, description string, fields object, required ...string) object {
@@ -202,7 +205,7 @@ func (a *analysis) runTool(ctx context.Context, c toolCall) (object, error) {
 	results := page.results
 	if query == "" {
 		var err error
-		results, err = readRecordsGorm(applySenderFilter(ownedMessageQuery(gdb.WithContext(ctx), a.j.owner, a.j.account, a.j.group, lo, hi), sender).
+		results, err = readRecordsGorm(applySenderFilter(ownedMessageQuery(gdb.WithContext(ctx), a.j.owner, a.j.account, a.j.group, lo, hi), a.j.account, sender).
 			Order(orderBy(false)).
 			Limit(limit + 1).
 			Offset(page.at))
@@ -280,23 +283,37 @@ func (a *analysis) runTool(ctx context.Context, c toolCall) (object, error) {
 	}
 	return out, nil
 }
-func applySenderFilter(q *gorm.DB, sender string) *gorm.DB {
+func applySenderFilter(q *gorm.DB, accountID, sender string) *gorm.DB {
 	if sender == "" {
 		return q
 	}
-	return q.Where("strpos(coalesce(m.sender_uid, ''), ?) > 0 OR strpos(coalesce(m.sender_name, ''), ?) > 0 OR strpos(coalesce(u.screen_name, ''), ?) > 0",
-		sender, sender, sender)
+	pat := "%" + escapeLike.Replace(sender) + "%"
+	userSub := "u.screen_name LIKE ?"
+	userArgs := []any{pat}
+	if accountID != "" {
+		userSub = "m.sender_uid = ANY(ARRAY(SELECT uid FROM users WHERE account_id = ? AND screen_name LIKE ?))"
+		userArgs = []any{accountID, pat}
+	}
+	if utf8.RuneCountInString(sender) == 2 {
+		args := append([]any{sender, pat, pat}, userArgs...)
+		return q.Where(
+			"((weibogroup_text_bigrams(m.sender_name) || weibogroup_text_bigrams(m.sender_uid)) @> ARRAY[?]::text[] AND (m.sender_name LIKE ? OR m.sender_uid LIKE ?)) OR "+userSub,
+			args...,
+		)
+	}
+	args := append([]any{pat, pat}, userArgs...)
+	return q.Where("m.sender_uid LIKE ? OR m.sender_name LIKE ? OR "+userSub, args...)
 }
 
 func (a *analysis) ranked(ctx context.Context, gdb *gorm.DB, lo, hi *int64, sender, query string, limit, offset int, lexicalOnly bool) ([]record, string, bool, error) {
 	cfg := a.w.cfg.Semantic
 	cap := min(2000, max(1, cfg.CandidateLimit))
-	expr, predExpr, scoreExpr, err := compileExpression(query)
+	expr, predExpr, scoreExpr, err := compileExpression(query, a.j.account)
 	if err != nil {
 		return nil, "", false, err
 	}
 	lexical := func(n, skip int) ([]record, error) {
-		q := applySenderFilter(ownedMessageQuery(gdb.WithContext(ctx), a.j.owner, a.j.account, a.j.group, lo, hi), sender).
+		q := applySenderFilter(ownedMessageQuery(gdb.WithContext(ctx), a.j.owner, a.j.account, a.j.group, lo, hi), a.j.account, sender).
 			Where(predExpr).
 			Order(clause.Expr{SQL: scoreExpr.SQL + " DESC", Vars: scoreExpr.Vars}).
 			Order(orderBy(true)).
@@ -340,9 +357,9 @@ func (a *analysis) ranked(ctx context.Context, gdb *gorm.DB, lo, hi *int64, send
 		Where("m.account_id = ? AND m.group_id = ? AND m.is_deleted = 0", a.j.account, a.j.group).
 		Where("EXISTS (?)", ownedAccountExists(gdb, a.j.owner)).
 		Where("e.model = ? AND e.status = ? AND e.source_revision = m.embedding_revision AND e.embedding IS NOT NULL", cfg.Model, "ready")
-	semQ = applySenderFilter(applyDateBounds(semQ, lo, hi), sender)
+	semQ = applySenderFilter(applyDateBounds(semQ, lo, hi), a.j.account, sender)
 	if expr.explicit || expr.filters || sender != "" {
-		semQ = semQ.Where(predExpr).Where(clause.Expr{SQL: "(" + scoreExpr.SQL + ") >= 0", Vars: scoreExpr.Vars})
+		semQ = semQ.Where(predExpr)
 	}
 	semQ = semQ.Order(clause.Expr{SQL: "e.embedding <=> ?::vector", Vars: []any{encode(vec)}}).Limit(cap + 1)
 	sem, err := readRecordsGorm(semQ)
@@ -396,7 +413,7 @@ func (a *analysis) ranked(ctx context.Context, gdb *gorm.DB, lo, hi *int64, send
 				return 1
 			}
 		}
-		return -strings.Compare(x.ID, y.ID)
+		return -strings.Compare(models.MessageIDOrderKey(x.ID), models.MessageIDOrderKey(y.ID))
 	})
 	return out, "hybrid", truncated, nil
 }

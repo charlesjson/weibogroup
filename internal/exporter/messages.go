@@ -310,15 +310,19 @@ func applyKeywordFilter(q *gorm.DB, keywords []string) *gorm.DB {
 }
 
 func checkOwnedAccount(ctx context.Context, gdb *gorm.DB, accountID, ownerUserID string) (bool, error) {
-	var count int64
+	var exists int
 	err := gdb.WithContext(ctx).Model(&models.Account{}).
+		Select("1").
 		Where("account_id = ? AND owner_user_id = ?", accountID, ownerUserID).
 		Limit(1).
-		Count(&count).Error
+		Take(&exists).Error
+	if models.IsNotFound(err) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
-	return count > 0, nil
+	return true, nil
 }
 
 func lookupUserScreenName(ctx context.Context, gdb *gorm.DB, accountID, uid string) (string, error) {
@@ -525,10 +529,10 @@ func ExportMessages(ctx context.Context, gdb *gorm.DB, req MessagesRequest) (Mes
 			q = q.Where("m.group_id = ?", req.GroupID)
 		}
 		if req.FromTs != nil {
-			q = q.Where("m.message_time >= ?", *req.FromTs)
+			q = q.Where("m.message_time IS NOT NULL AND COALESCE(m.message_time, 0) >= ?", *req.FromTs)
 		}
 		if req.ToTs != nil {
-			q = q.Where("m.message_time <= ?", *req.ToTs)
+			q = q.Where("m.message_time IS NOT NULL AND COALESCE(m.message_time, 0) <= ?", *req.ToTs)
 		}
 		q = applySenderUIDFilter(q, req.SenderUID)
 		q = applyKeywordFilter(q, ParseKeywords(req.Keyword))

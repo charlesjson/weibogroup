@@ -171,7 +171,7 @@ func TestQuoteResolutionNestedReplyTruncatedAndReverse(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := store.gdb(ctx).Create(&models.Account{
-		AccountID: accountID, OwnerUserID: ownerID, ProfileDir: t.TempDir(), UpdatedAt: 100,
+		AccountID: accountID, OwnerUserID: ownerID, ProfileDir: t.TempDir(), Enabled: 1, UpdatedAt: 100,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +326,7 @@ func setupQuoteTestGroup(t *testing.T, store *Store, ownerID, accountID, groupID
 		t.Fatal(err)
 	}
 	if err := store.gdb(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&models.Account{
-		AccountID: accountID, OwnerUserID: ownerID, ProfileDir: t.TempDir(), UpdatedAt: 100,
+		AccountID: accountID, OwnerUserID: ownerID, ProfileDir: t.TempDir(), Enabled: 1, UpdatedAt: 100,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}

@@ -124,8 +124,8 @@ type HistoryJob struct {
 	GroupID          string  `gorm:"column:group_id"`
 	Status           string  `gorm:"column:status;default:'queued'"`
 	JobKind          string  `gorm:"column:job_kind;default:'manual'"`
-	RequestCount     int     `gorm:"column:request_count;default:20"`
-	RequestedPages   int     `gorm:"column:requested_pages;default:1"`
+	RequestCount     int     `gorm:"column:request_count"`
+	RequestedPages   int     `gorm:"column:requested_pages"`
 	FetchedCount     int     `gorm:"column:fetched_count;default:0"`
 	SavedCount       int     `gorm:"column:saved_count;default:0"`
 	Exhausted        int     `gorm:"column:exhausted;default:0"`
@@ -134,7 +134,7 @@ type HistoryJob struct {
 	SessionID        *int    `gorm:"column:session_id"`
 	Error            *string `gorm:"column:error"`
 	IntervalSeconds  int     `gorm:"column:interval_seconds;default:0"`
-	DurationSeconds  *int    `gorm:"column:duration_seconds"`
+	DurationSeconds  *int    `gorm:"column:duration_seconds;default:0"`
 	LeaseOwner       *string `gorm:"column:lease_owner"`
 	LeaseExpiresAt   *int64  `gorm:"column:lease_expires_at"`
 	NextRunAt        int64   `gorm:"column:next_run_at;default:0"`
@@ -158,7 +158,7 @@ type LLMSavedProfile struct {
 	Name       string  `gorm:"column:name"`
 	Provider   string  `gorm:"column:provider"`
 	TemplateID *string `gorm:"column:template_id"`
-	Enabled    int     `gorm:"column:enabled;default:1"`
+	Enabled    int     `gorm:"column:enabled"`
 	BaseURL    string  `gorm:"column:base_url"`
 	Model      string  `gorm:"column:model"`
 	ModelsJSON []byte  `gorm:"column:models_json;type:jsonb;default:'[]'"`
@@ -299,7 +299,7 @@ type SpecialFollow struct {
 	OwnerUserID string `gorm:"column:owner_user_id;primaryKey;type:text"`
 	UID         string `gorm:"column:uid;primaryKey;type:text"`
 	Alias       string `gorm:"column:alias;type:text;not null;default:''"`
-	Enabled     bool   `gorm:"column:enabled;not null;default:true"`
+	Enabled     bool   `gorm:"column:enabled;not null"`
 	CreatedAt   int64  `gorm:"column:created_at;not null;default:0"`
 	UpdatedAt   int64  `gorm:"column:updated_at;not null;default:0"`
 }

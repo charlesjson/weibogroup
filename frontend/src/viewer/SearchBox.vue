@@ -325,8 +325,12 @@ const showRecentPopover = computed<boolean>(
     recentSearches.value.length > 0,
 );
 
-const showSemanticLoading = computed<boolean>(
-  () => searching.value && localFilters.value.mode !== 'lexical' && !dropdownVisible.value,
+const showSearchLoading = computed<boolean>(
+  () =>
+    searching.value &&
+    !dropdownVisible.value &&
+    !showMsgTypePopover.value &&
+    !showFromPopover.value,
 );
 
 const dateRangeInvalid = computed<boolean>(() =>
@@ -550,35 +554,16 @@ function submitFullSearch(): void {
 function onKeydown(event: KeyboardEvent): void {
   if (event.isComposing || event.keyCode === 229) return;
   if (showMsgTypePopover.value) {
-    if (showFromPopover.value) {
     if (event.key === 'Escape') {
       event.preventDefault();
-      fromDismissed.value = true;
+      syntaxDismissed.value = true;
       return;
     }
-    const list = fromSuggestions.value;
-    if (list.length > 0) {
-      if (event.key === 'ArrowDown') {
-        event.preventDefault();
-        fromActiveIndex.value = (fromActiveIndex.value + 1) % list.length;
-        return;
-      }
-      if (event.key === 'ArrowUp') {
-        event.preventDefault();
-        fromActiveIndex.value = (fromActiveIndex.value - 1 + list.length) % list.length;
-        return;
-      }
-      if (event.key === 'Enter' || event.key === 'Tab') {
-        event.preventDefault();
-        const chosen = list[Math.max(0, fromActiveIndex.value)] ?? list[0];
-        if (chosen) selectFromSuggestion(chosen);
-        return;
-      }
-    }
-  }
-  if (event.key === 'Escape') {
+    const token = activeMsgTypeToken.value;
+    if (event.key === 'Enter' && token && isValidBackendMsgType(token.fragment)) {
       event.preventDefault();
       syntaxDismissed.value = true;
+      submitFullSearch();
       return;
     }
     const list = msgTypeSuggestions.value;
@@ -763,7 +748,7 @@ const anyPopoverOpen = computed<boolean>(
     dropdownVisible.value ||
     filterOpen.value ||
     showRecentPopover.value ||
-    showSemanticLoading.value ||
+    showSearchLoading.value ||
     showMsgTypePopover.value ||
     showFromPopover.value,
 );
@@ -1118,15 +1103,17 @@ const MEDIA_OPTIONS: ReadonlyArray<{ value: string; labelKey: string }> = [
       </div>
     </div>
 
-    <!-- Semantic / Hybrid Loading Skeleton Popover -->
-    <div v-if="showSemanticLoading" class="search-popover search-loading-popover" aria-live="polite">
+    <!-- Search Loading Skeleton Popover -->
+    <div v-if="showSearchLoading" class="search-popover search-loading-popover" aria-live="polite">
       <div class="loading-stage-head">
         <span class="stage-dot" aria-hidden="true"></span>
         <span>{{
           $t(
             localFilters.mode === 'hybrid'
               ? 'viewer.searchLoadingHybrid'
-              : 'viewer.searchLoadingSemantic',
+              : localFilters.mode === 'semantic'
+                ? 'viewer.searchLoadingSemantic'
+                : 'viewer.searchLoadingLexical',
           )
         }}</span>
       </div>

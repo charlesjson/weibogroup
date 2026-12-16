@@ -1215,9 +1215,8 @@ func findQuoteSourceByContent(
 	contentExpr := sourceExpr{guard: "content IS NOT NULL", expr: "content"}
 	quoteTextExpr := sourceExpr{guard: "quote IS NOT NULL AND (quote->>'text') IS NOT NULL", expr: "(quote->>'text')"}
 	legacyTailExpr := sourceExpr{
-		guard:    "content LIKE '「%' AND (quote IS NULL OR quote = 'null'::jsonb)",
-		expr:     "split_part(content, ?, -1)",
-		exprArgs: []any{quoteSeparator},
+		guard: "content LIKE '「%' AND (quote IS NULL OR quote = 'null'::jsonb)",
+		expr:  "split_part(content, '」' || chr(10) || '- - - - - - - - - - - - - - -' || chr(10), -1)",
 	}
 
 	byID := make(map[string]models.Message)

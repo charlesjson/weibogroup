@@ -163,7 +163,7 @@ func (s *Server) onboardingBrowserWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sessionID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	sessionID, err := strconv.ParseInt(r.PathValue("id"), 10, 32)
 	if err != nil || sessionID <= 0 {
 		send(w, 400, object{"code": "INVALID_REQUEST", "error": "invalid onboarding session id"})
 		return

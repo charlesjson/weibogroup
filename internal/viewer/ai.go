@@ -416,14 +416,15 @@ func (s *Server) aiContext(r *request) (any, error) {
 		return nil, apiError{404, "GROUP_NOT_FOUND", "The requested group was not found"}
 	}
 
+	filterCfg := s.loadMessageFilterConfig(r.Context(), r.owner)
 	var totalCount int64
-	if err := db.Model(&models.Message{}).
-		Where(&models.Message{AccountID: accountID, GroupID: groupID}).
-		Clauses(
-			clause.Eq{Column: clause.Column{Name: "is_deleted"}, Value: 0},
-			clause.Gte{Column: clause.Column{Name: "message_time"}, Value: *fromTs},
-			clause.Lte{Column: clause.Column{Name: "message_time"}, Value: *toTs},
-		).
+	countQ := db.Table("messages AS m").
+		Where(clause.Eq{Column: clause.Column{Raw: true, Name: "m.account_id"}, Value: accountID}).
+		Where(clause.Eq{Column: clause.Column{Raw: true, Name: "m.group_id"}, Value: groupID}).
+		Where(clause.Eq{Column: clause.Column{Raw: true, Name: "m.is_deleted"}, Value: 0}).
+		Where(clause.Gte{Column: clause.Column{Raw: true, Name: "m.message_time"}, Value: *fromTs}).
+		Where(clause.Lte{Column: clause.Column{Raw: true, Name: "m.message_time"}, Value: *toTs})
+	if err := applyMessageFilterToGorm(countQ, filterCfg, "m").
 		Count(&totalCount).Error; err != nil {
 		return nil, err
 	}

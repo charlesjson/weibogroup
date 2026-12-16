@@ -16,9 +16,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lib/pq"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"weibogroup/internal/models"
+	"weibogroup/internal/msgtype"
 	"weibogroup/internal/pgnotify"
 	"weibogroup/internal/workerconfig"
 )
@@ -731,16 +733,22 @@ func (s *Store) MarkRecalled(ctx context.Context, accountID, groupID string, ids
 	for _, id := range ids {
 		recalls = append(recalls, models.MessageRecall{AccountID: accountID, GroupID: groupID, MessageID: id})
 	}
-	if err := s.gdb(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&recalls).Error; err != nil {
-		return 0, err
-	}
-	res := s.gdb(ctx).Model(&models.Message{}).
-		Where("account_id = ? AND group_id = ? AND message_id IN ? AND is_recalled = 0", accountID, groupID, ids).
-		Updates(map[string]any{
-			"is_recalled": 1,
-			"updated_at":  gorm.Expr(nowEpochExpr),
-		})
-	return res.RowsAffected, res.Error
+	var affected int64
+	err := s.runInTx(ctx, func(tx *Store) error {
+		if err := tx.gdb(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&recalls).Error; err != nil {
+			return err
+		}
+		res := tx.gdb(ctx).Model(&models.Message{}).
+			Where("account_id = ? AND group_id = ? AND message_id IN ? AND is_recalled = 0", accountID, groupID, ids).
+			Updates(map[string]any{
+				"is_recalled":   1,
+				"message_types": gorm.Expr("CASE WHEN 'recall' = ANY(message_types) THEN message_types ELSE array_append(array_remove(message_types, 'text'), 'recall') END"),
+				"updated_at":    gorm.Expr(nowEpochExpr),
+			})
+		affected = res.RowsAffected
+		return res.Error
+	})
+	return affected, err
 }
 
 func (s *Store) GetPublicationState(ctx context.Context, accountID, groupID, messageID string) (*PublicationState, error) {
@@ -914,24 +922,30 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 	msgSelectCols := []string{
 		"AccountID", "GroupID", "MessageID", "MessageTime", "SenderUID", "SenderName", "Content",
 		"MessageType", "SubType", "MediaType", "RecallStatus", "RecallPlaceholder", "IsRecalled",
-		"IsSystem", "MessageKind", "Source", "AlertEligible", "RawJSON", "Quote", "InsertedAt", "UpdatedAt",
+		"IsSystem", "MessageKind", "MessageTypes", "Source", "AlertEligible", "RawJSON", "Quote", "InsertedAt", "UpdatedAt",
+	}
+	contentText := ""
+	if msg.Content != nil {
+		contentText = *msg.Content
 	}
 
 	var out UpsertMessageResult
 	err := s.runInTx(ctx, func(tx *Store) error {
 		initialRecalled := isRecalledInt
 		if initialRecalled == 0 {
-			var recallCount int64
-			if err := tx.gdb(ctx).Model(&models.MessageRecall{}).
+			var recallExists int
+			err := tx.gdb(ctx).Model(&models.MessageRecall{}).
+				Select("1").
 				Where("account_id = ? AND group_id = ? AND message_id = ?", msg.AccountID, msg.GroupID, msg.MessageID).
 				Limit(1).
-				Count(&recallCount).Error; err != nil {
+				Take(&recallExists).Error
+			if err == nil {
+				initialRecalled = 1
+			} else if !models.IsNotFound(err) {
 				return err
 			}
-			if recallCount > 0 {
-				initialRecalled = 1
-			}
 		}
+		baseTypes := msgtype.Classify(msg.MediaType, msg.MessageType, msg.SubType, isSystemInt, initialRecalled, msgKind, contentText, rawObj, false)
 		now := time.Now().Unix()
 		rec := models.Message{
 			AccountID:         msg.AccountID,
@@ -949,6 +963,7 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 			IsRecalled:        initialRecalled,
 			IsSystem:          isSystemInt,
 			MessageKind:       msgKind,
+			MessageTypes:      pq.StringArray(baseTypes),
 			Source:            src,
 			AlertEligible:     alertEligibleInt,
 			RawJSON:           rawBytes,
@@ -983,8 +998,9 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 			upd := tx.gdb(ctx).Model(&models.Message{}).
 				Where("account_id = ? AND group_id = ? AND message_id = ? AND is_recalled = 0", msg.AccountID, msg.GroupID, msg.MessageID).
 				Updates(map[string]any{
-					"is_recalled": 1,
-					"updated_at":  gorm.Expr(nowEpochExpr),
+					"is_recalled":   1,
+					"message_types": gorm.Expr("CASE WHEN 'recall' = ANY(message_types) THEN message_types ELSE array_append(array_remove(message_types, 'text'), 'recall') END"),
+					"updated_at":    gorm.Expr(nowEpochExpr),
 				})
 			if upd.Error != nil {
 				return upd.Error
@@ -997,16 +1013,18 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 			IsDeleted         int            `gorm:"column:is_deleted"`
 			RecallPlaceholder int            `gorm:"column:recall_placeholder"`
 			AlertEligible     int            `gorm:"column:alert_eligible"`
+			IsRecalled        int            `gorm:"column:is_recalled"`
 			Content           sql.NullString `gorm:"column:content"`
 			SenderUID         sql.NullString `gorm:"column:sender_uid"`
 			SenderName        sql.NullString `gorm:"column:sender_name"`
 			MessageTime       sql.NullInt64  `gorm:"column:message_time"`
 			Quote             []byte         `gorm:"column:quote"`
+			MessageTypes      pq.StringArray `gorm:"column:message_types"`
 		}
 		if err := tx.gdb(ctx).Model(&models.Message{}).
 			Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("account_id = ? AND group_id = ? AND message_id = ?", msg.AccountID, msg.GroupID, msg.MessageID).
-			Select("is_deleted, recall_placeholder, alert_eligible, content, sender_uid, sender_name, message_time, quote").
+			Select("is_deleted, recall_placeholder, alert_eligible, is_recalled, content, sender_uid, sender_name, message_time, quote, message_types").
 			Take(&prior).Error; err != nil {
 			return err
 		}
@@ -1021,6 +1039,35 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 			Select("1").
 			Where("account_id = ? AND group_id = ? AND message_id = ?", msg.AccountID, msg.GroupID, msg.MessageID)
 
+		effectiveRecalled := 0
+		if initialRecalled == 1 || prior.IsRecalled == 1 {
+			effectiveRecalled = 1
+		} else {
+			var recallExists int
+			err := tx.gdb(ctx).Model(&models.MessageRecall{}).
+				Select("1").
+				Where("account_id = ? AND group_id = ? AND message_id = ?", msg.AccountID, msg.GroupID, msg.MessageID).
+				Limit(1).
+				Take(&recallExists).Error
+			if err == nil {
+				effectiveRecalled = 1
+			} else if !models.IsNotFound(err) {
+				return err
+			}
+		}
+		hasAudioAsset := false
+		var audioExists int
+		if err := tx.gdb(ctx).Model(&models.MessageAsset{}).
+			Select("1").
+			Where("account_id = ? AND group_id = ? AND message_id = ? AND (asset_type = 'audio' OR (asset_type = 'fid' AND title = ?))", msg.AccountID, msg.GroupID, msg.MessageID, AudioFIDMarker).
+			Limit(1).
+			Take(&audioExists).Error; err == nil {
+			hasAudioAsset = true
+		} else if !models.IsNotFound(err) {
+			return err
+		}
+		updateTypes := msgtype.Classify(msg.MediaType, msg.MessageType, msg.SubType, isSystemInt, effectiveRecalled, msgKind, contentText, rawObj, hasAudioAsset)
+
 		upd := tx.gdb(ctx).Model(&models.Message{}).
 			Where("account_id = ? AND group_id = ? AND message_id = ?", msg.AccountID, msg.GroupID, msg.MessageID).
 			Where(`(NOT ?::boolean OR recall_placeholder = 1) AND (
@@ -1028,14 +1075,17 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 				OR ROW(message_time, sender_uid, sender_name, content, message_type, sub_type, media_type, recall_status, is_system, message_kind)
 					IS DISTINCT FROM ROW(?::bigint, ?::text, ?::text, ?::text, ?::int, ?::int, ?::int, ?::int, ?::int, ?::text)
 				OR quote IS DISTINCT FROM ?::jsonb
+				OR message_types IS DISTINCT FROM ?::text[]
 				OR ? > is_recalled
+				OR (is_recalled = 0 AND EXISTS(?))
 				OR (? > alert_eligible AND is_deleted = 0)
 			)`,
 				insertOnly,
 				nullPtr(msg.MessageTime), nullIfEmpty(msg.SenderUID), nullIfEmpty(msg.SenderName), nullPtr(msg.Content),
 				nullPtr(msg.MessageType), nullPtr(msg.SubType), nullPtr(msg.MediaType), nullPtr(msg.RecallStatus), isSystemInt, msgKind,
 				mergedQuoteParam,
-				isRecalledInt, alertEligibleInt,
+				pq.Array(updateTypes),
+				effectiveRecalled, recallSub, alertEligibleInt,
 			).
 			Updates(map[string]any{
 				"message_time":       nullPtr(msg.MessageTime),
@@ -1051,10 +1101,14 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 				"is_recalled":        gorm.Expr("GREATEST(is_recalled, CASE WHEN ? = 1 OR EXISTS(?) THEN 1 ELSE 0 END)", isRecalledInt, recallSub),
 				"is_system":          isSystemInt,
 				"message_kind":       msgKind,
+				"message_types": gorm.Expr(
+					"CASE WHEN (GREATEST(is_recalled, CASE WHEN ? = 1 OR EXISTS(?) THEN 1 ELSE 0 END) = 1) AND NOT ('recall' = ANY(?::text[])) THEN array_append(array_remove(?::text[], 'text'), 'recall') ELSE ?::text[] END",
+					isRecalledInt, recallSub, pq.Array(updateTypes), pq.Array(updateTypes), pq.Array(updateTypes),
+				),
 				"alert_eligible":     gorm.Expr("CASE WHEN is_deleted = 0 THEN GREATEST(alert_eligible, ?) ELSE alert_eligible END", alertEligibleInt),
 				"raw_json":           string(rawBytes),
 				"quote":              mergedQuoteParam,
-				"embedding_revision": gorm.Expr("CASE WHEN COALESCE(content::text, '__null__') <> COALESCE(?::text, '__null__') THEN embedding_revision + 1 ELSE embedding_revision END", nullPtr(msg.Content)),
+				"embedding_revision": gorm.Expr("CASE WHEN content IS DISTINCT FROM ?::text THEN embedding_revision + 1 ELSE embedding_revision END", nullPtr(msg.Content)),
 				"updated_at":         gorm.Expr(nowEpochExpr),
 			})
 		if upd.Error != nil {
@@ -1145,11 +1199,16 @@ func (s *Store) UpsertAssets(ctx context.Context, assets []StoredAsset) error {
 	})
 	now := time.Now().Unix()
 	const batchSize = 200
+	type msgTuple struct{ accountID, groupID, messageID string }
+	audioMsgs := make(map[msgTuple]struct{})
 	for start := 0; start < len(keys); start += batchSize {
 		end := min(start+batchSize, len(keys))
 		rows := make([]models.MessageAsset, 0, end-start)
 		for _, k := range keys[start:end] {
 			asset := byKey[k]
+			if asset.AssetType == "audio" || (asset.AssetType == "fid" && asset.Title == AudioFIDMarker) {
+				audioMsgs[msgTuple{asset.AccountID, asset.GroupID, asset.MessageID}] = struct{}{}
+			}
 			var rawBytes []byte
 			if len(asset.RawJSON) > 0 {
 				rawBytes = asset.RawJSON
@@ -1183,28 +1242,40 @@ func (s *Store) UpsertAssets(ctx context.Context, assets []StoredAsset) error {
 			return err
 		}
 	}
+	if len(audioMsgs) > 0 {
+		tuples := make([][]any, 0, len(audioMsgs))
+		for t := range audioMsgs {
+			tuples = append(tuples, []any{t.accountID, t.groupID, t.messageID})
+		}
+		for start := 0; start < len(tuples); start += batchSize {
+			end := min(start+batchSize, len(tuples))
+			if err := s.gdb(ctx).Model(&models.Message{}).
+				Where("(account_id, group_id, message_id) IN ? AND NOT ('audio' = ANY(message_types))", tuples[start:end]).
+				Updates(map[string]any{
+					"message_types": gorm.Expr("array_append(array_remove(message_types, 'text'), 'audio')"),
+				}).Error; err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
+const maxBrokenFIDAssetsPerScan = 500
+
 func (s *Store) ListBrokenFIDAssets(ctx context.Context, accountID, groupID string) ([]BrokenFIDAsset, error) {
-	titleCol := clause.Column{Table: "message_assets", Name: "title"}
 	q := s.gdb(ctx).Model(&models.MessageAsset{}).
 		Joins("JOIN messages AS m ON m.account_id = message_assets.account_id AND m.group_id = message_assets.group_id AND m.message_id = message_assets.message_id").
-		Where(map[string]any{
-			"message_assets.account_id": accountID,
-			"message_assets.asset_type": "fid",
-			"m.is_deleted":              0,
-		}).
-		Where(clause.Or(
-			clause.Eq{Column: titleCol, Value: nil},
-			clause.Expr{SQL: "btrim(message_assets.title) = ''"},
-			clause.IN{Column: titleCol, Values: []any{AudioFIDMarker, "__weibo_audio_fid__"}},
-		))
+		Where("message_assets.account_id = ? AND m.is_deleted = 0", accountID).
+		Where("message_assets.asset_type = 'fid' AND (message_assets.title IS NULL OR btrim(message_assets.title) = '' OR message_assets.title IN ('__weibo_audio__', '__weibo_audio_fid__'))")
 	if groupID != "" {
 		q = q.Where(map[string]any{"message_assets.group_id": groupID})
 	}
 	var out []BrokenFIDAsset
-	err := q.Select("message_assets.group_id, message_assets.message_id, message_assets.asset_key").Scan(&out).Error
+	err := q.Select("message_assets.group_id, message_assets.message_id, message_assets.asset_key").
+		Order("message_assets.group_id ASC, message_assets.message_id DESC").
+		Limit(maxBrokenFIDAssetsPerScan).
+		Scan(&out).Error
 	return out, err
 }
 

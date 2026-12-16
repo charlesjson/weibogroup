@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -110,7 +111,22 @@ func (s *mockStmt) ExecContext(_ context.Context, named []driver.NamedValue) (dr
 	}
 	return s.conn.exec(s.query, args)
 }
-func (s *mockStmt) Query([]driver.Value) (driver.Rows, error) { return mockRows{}, nil }
+func (s *mockStmt) Query(vals []driver.Value) (driver.Rows, error) {
+	args := make([]any, len(vals))
+	for i, v := range vals {
+		args[i] = v
+	}
+	_, _ = s.conn.exec(s.query, args)
+	return mockRows{}, nil
+}
+func (s *mockStmt) QueryContext(_ context.Context, named []driver.NamedValue) (driver.Rows, error) {
+	args := make([]any, len(named))
+	for i, n := range named {
+		args[i] = n.Value
+	}
+	_, _ = s.conn.exec(s.query, args)
+	return mockRows{}, nil
+}
 func (mockRows) Columns() []string                            { return nil }
 func (mockRows) Close() error                                 { return nil }
 func (mockRows) Next([]driver.Value) error                    { return io.EOF }
@@ -230,5 +246,50 @@ func TestNormalizeEmbeddingInputPreservesSurrogateBoundary(t *testing.T) {
 	got2 := normalizeEmbeddingInput("a😀b", 2)
 	if got2 != "a" || strings.ContainsRune(got2, '\uFFFD') {
 		t.Fatalf("normalizeEmbeddingInput(\"a😀b\", 2) = %q, want \"a\" without U+FFFD", got2)
+	}
+}
+
+func TestReconcilePendingWatermarkAndReset(t *testing.T) {
+	gdb, getCalls := openMockSemanticGormDB(t, nil)
+	idx := NewIndexer(gdb, Config{Enabled: true, APIKey: "k", Model: "m", ReconcileLimit: 10}, nil)
+
+	// 1. Initial reconcile runs full scan (no m.updated_at >= ? filter) and sets watermark.
+	if _, err := idx.reconcilePending(context.Background()); err != nil {
+		t.Fatalf("first reconcilePending: %v", err)
+	}
+	// 2. Subsequent reconcile within 1h uses windowed m.updated_at >= ? filter.
+	if _, err := idx.reconcilePending(context.Background()); err != nil {
+		t.Fatalf("second reconcilePending: %v", err)
+	}
+	// 3. Reset clears watermark so next reconcile runs a full scan again.
+	if _, err := idx.Reset(context.Background()); err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+	// 4. Expired full-reconcile timestamp (> 1h) triggers full scan again.
+	idx.lastFullReconcileAt = time.Now().Add(-2 * time.Hour)
+	if _, err := idx.reconcilePending(context.Background()); err != nil {
+		t.Fatalf("expired reconcilePending: %v", err)
+	}
+
+	var selectQueries []string
+	for _, c := range getCalls() {
+		if strings.Contains(c.Query, "FROM messages AS m") {
+			selectQueries = append(selectQueries, c.Query)
+		}
+	}
+	if len(selectQueries) != 4 {
+		t.Fatalf("expected 4 reconcile queries, got %d: %#v", len(selectQueries), selectQueries)
+	}
+	if strings.Contains(selectQueries[0], "m.updated_at >=") {
+		t.Fatalf("first reconcile must be full scan, got: %s", selectQueries[0])
+	}
+	if !strings.Contains(selectQueries[1], "m.updated_at >=") {
+		t.Fatalf("second reconcile must use watermark filter, got: %s", selectQueries[1])
+	}
+	if strings.Contains(selectQueries[2], "m.updated_at >=") {
+		t.Fatalf("post-Reset reconcile must be full scan, got: %s", selectQueries[2])
+	}
+	if strings.Contains(selectQueries[3], "m.updated_at >=") {
+		t.Fatalf("expired-window reconcile must be full scan, got: %s", selectQueries[3])
 	}
 }

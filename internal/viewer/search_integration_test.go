@@ -149,9 +149,9 @@ func TestSearchFromAndBooleanExpressions(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, acc := range []models.Account{
-		{AccountID: acc1, OwnerUserID: ownerID, ProfileDir: t.TempDir(), UpdatedAt: now},
-		{AccountID: acc2, OwnerUserID: ownerID, ProfileDir: t.TempDir(), UpdatedAt: now},
-		{AccountID: "909999", OwnerUserID: otherOwnerID, ProfileDir: t.TempDir(), UpdatedAt: now},
+		{AccountID: acc1, OwnerUserID: ownerID, ProfileDir: t.TempDir(), Enabled: 1, UpdatedAt: now},
+		{AccountID: acc2, OwnerUserID: ownerID, ProfileDir: t.TempDir(), Enabled: 1, UpdatedAt: now},
+		{AccountID: "909999", OwnerUserID: otherOwnerID, ProfileDir: t.TempDir(), Enabled: 1, UpdatedAt: now},
 	} {
 		if err := orm.WithContext(ctx).Create(&acc).Error; err != nil {
 			t.Fatal(err)
@@ -274,6 +274,7 @@ func TestSearchFromAndBooleanExpressions(t *testing.T) {
 		{"from 2-char screen_name (bigram/strpos)", url.Values{"accountId": {acc1}, "groupId": {grp1}, "q": {"from:阿波"}}, []string{"1003"}},
 		{"from 2-char sender_name (short)", url.Values{"accountId": {acc1}, "groupId": {grp1}, "q": {"from:B君"}}, []string{"1003"}},
 		{"from 1-char sender", url.Values{"accountId": {acc1}, "groupId": {grp1}, "q": {"from:丰"}}, []string{"1004", "1002"}},
+		{"from 1-char pre-resolved user", url.Values{"accountId": {acc1}, "groupId": {grp1}, "q": {"from:析"}}, []string{"1001"}},
 		{"from uid", url.Values{"accountId": {acc1}, "groupId": {grp1}, "q": {"from:u-alice"}}, []string{"1001"}},
 		{"from owner-wide without accountId", url.Values{"q": {"from:爱丽丝"}}, []string{"1001"}},
 		{"from owner-wide multi-account", url.Values{"q": {"from:卡罗尔"}}, []string{"2001"}},
@@ -281,6 +282,7 @@ func TestSearchFromAndBooleanExpressions(t *testing.T) {
 		{"OR", url.Values{"accountId": {acc1}, "groupId": {grp1}, "q": {"行情 OR 以太坊升级"}}, []string{"1003", "1001"}},
 		{"from AND keyword", url.Values{"accountId": {acc1}, "groupId": {grp1}, "q": {"from:张三丰 AND 风险"}}, []string{"1002"}},
 		{"from AND NOT keyword (includes NULL content m4!)", url.Values{"accountId": {acc1}, "groupId": {grp1}, "q": {"from:张三丰 AND NOT 风险"}}, []string{"1004"}},
+		{"AND NOT 1-char pre-resolved user", url.Values{"accountId": {acc1}, "groupId": {grp1}, "q": {"比特币 AND NOT 析"}}, []string{"1005", "1002"}},
 		{"NOT keyword alone includes NULL content", url.Values{"accountId": {acc1}, "groupId": {grp1}, "q": {"NOT 比特币"}}, []string{"1004", "1003"}},
 		{"complex (from OR kw) AND NOT msgtype:system", url.Values{"accountId": {acc1}, "groupId": {grp1}, "q": {"(from:爱丽丝分析 OR 比特币) AND NOT msgtype:system"}}, []string{"1002", "1001"}},
 		{"msgtype:image AND keyword", url.Values{"accountId": {acc1}, "groupId": {grp1}, "q": {"msgtype:image AND 比特币"}}, []string{"1001"}},
@@ -430,8 +432,8 @@ func TestKeywordStatsTwoCharKeyword(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, acc := range []models.Account{
-		{AccountID: acc1, OwnerUserID: ownerID, ProfileDir: t.TempDir(), UpdatedAt: now},
-		{AccountID: "919999", OwnerUserID: otherOwnerID, ProfileDir: t.TempDir(), UpdatedAt: now},
+		{AccountID: acc1, OwnerUserID: ownerID, ProfileDir: t.TempDir(), Enabled: 1, UpdatedAt: now},
+		{AccountID: "919999", OwnerUserID: otherOwnerID, ProfileDir: t.TempDir(), Enabled: 1, UpdatedAt: now},
 	} {
 		if err := orm.WithContext(ctx).Create(&acc).Error; err != nil {
 			t.Fatal(err)

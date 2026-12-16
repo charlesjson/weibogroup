@@ -30,7 +30,7 @@ func orderBy(desc bool) string {
 	if desc {
 		d = " DESC"
 	}
-	return "m.message_time" + d + "," + idKey + d + ",m.message_id" + d
+	return "COALESCE(m.message_time, 0)" + d + "," + idKey + d + ",m.message_id" + d
 }
 
 func ownedAccountExists(db *gorm.DB, owner string) *gorm.DB {
@@ -41,10 +41,10 @@ func ownedAccountExists(db *gorm.DB, owner string) *gorm.DB {
 
 func applyDateBounds(q *gorm.DB, lo, hi *int64) *gorm.DB {
 	if lo != nil {
-		q = q.Where("m.message_time >= ?", *lo)
+		q = q.Where("m.message_time IS NOT NULL AND COALESCE(m.message_time, 0) >= ?", *lo)
 	}
 	if hi != nil {
-		q = q.Where("m.message_time <= ?", *hi)
+		q = q.Where("m.message_time IS NOT NULL AND COALESCE(m.message_time, 0) <= ?", *hi)
 	}
 	return q
 }

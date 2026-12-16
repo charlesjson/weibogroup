@@ -96,7 +96,7 @@ func TestPermissionsAndRange(t *testing.T) {
 }
 
 func TestCompileExpressionGormArgs(t *testing.T) {
-	expr, predExpr, scoreExpr, err := compileExpression(`from:alice AND ("100%_off" OR msgtype:image) AND NOT spam`)
+	expr, predExpr, scoreExpr, err := compileExpression(`from:alice AND ("100%_off" OR msgtype:image) AND NOT spam`, "acc-1")
 	if err != nil {
 		t.Fatalf("compileExpression failed: %v", err)
 	}
@@ -122,6 +122,28 @@ func TestCompileExpressionGormArgs(t *testing.T) {
 	}
 	if !hasEscapedLike {
 		t.Fatalf("expected escaped LIKE pattern in predExpr.Vars: %#v", predExpr.Vars)
+	}
+	if !strings.Contains(predExpr.SQL, "m.\"message_types\" @> ARRAY['image']::text[]") || !strings.Contains(predExpr.SQL, "m.\"message_types\" <> ARRAY['text']::text[]") {
+		t.Fatalf("expected positive msgtype GIN predicate in predExpr.SQL, got: %s", predExpr.SQL)
+	}
+	if strings.Contains(predExpr.SQL, "u.screen_name") {
+		t.Fatalf("predicate must not contain cross-table u.screen_name OR, got: %s", predExpr.SQL)
+	}
+	if !strings.Contains(predExpr.SQL, "m.sender_uid = ANY(ARRAY(SELECT uid FROM users WHERE account_id = ? AND screen_name LIKE ?))") {
+		t.Fatalf("expected InitPlan users subquery in predExpr.SQL, got: %s", predExpr.SQL)
+	}
+	if !strings.Contains(predExpr.SQL, "NOT ((coalesce(m.content LIKE ?,false)") {
+		t.Fatalf("expected NOT branch to retain coalesce null-safety on LIKE, got: %s", predExpr.SQL)
+	}
+
+	for _, q := range []string{"msgtype:red_envelope", "msgtype:红包", "msgtype:weibo_status"} {
+		_, pExpr, _, err := compileExpression(q, "acc-1")
+		if err != nil {
+			t.Fatalf("compileExpression(%q) failed: %v", q, err)
+		}
+		if !strings.Contains(pExpr.SQL, "m.\"message_types\" @> ARRAY[") || strings.Contains(strings.ToLower(pExpr.SQL), "coalesce(") {
+			t.Fatalf("%s: expected clean GIN predicate without coalesce, got: %s", q, pExpr.SQL)
+		}
 	}
 }
 func TestStaleWriteAndGlobalLease(t *testing.T) {
@@ -1117,5 +1139,52 @@ func TestPartialReasoningPreservedOnFailureAndNoChunkContentLeak(t *testing.T) {
 	if !sawContentUpdate || !sawReasoningUpdate || !sawDurationUpdate {
 		t.Fatalf("expected final synthesis stream flush to update content (%v), reasoning_content (%v), thinking_duration_ms (%v)",
 			sawContentUpdate, sawReasoningUpdate, sawDurationUpdate)
+	}
+}
+
+func TestNestedNotNullSafety(t *testing.T) {
+	_, pred1, _, err := compileExpression("NOT (alpha AND NOT beta)", "acc-1")
+	if err != nil {
+		t.Fatalf("compile NOT (alpha AND NOT beta): %v", err)
+	}
+	if strings.Contains(pred1.SQL, "u.screen_name") {
+		t.Fatalf("pred1 must not contain cross-table u.screen_name: %s", pred1.SQL)
+	}
+	if strings.Contains(pred1.SQL, " LIKE ?)") && !strings.Contains(pred1.SQL, "coalesce(") {
+		t.Fatalf("expected coalesce wrappers inside nested NOT: %s", pred1.SQL)
+	}
+	// alpha (4 fields) + beta (4 fields) = 8 atomic predicates, each wrapped in coalesce(...,false).
+	if count := strings.Count(pred1.SQL, "coalesce("); count != 8 {
+		t.Fatalf("expected all 8 predicates wrapped in coalesce(...,false), got %d: %s", count, pred1.SQL)
+	}
+	if strings.Count(pred1.SQL, "?") != len(pred1.Vars) {
+		t.Fatalf("placeholder mismatch in pred1: sql=%s vars=%#v", pred1.SQL, pred1.Vars)
+	}
+
+	_, pred2, _, err := compileExpression("NOT (NOT beta)", "acc-1")
+	if err != nil {
+		t.Fatalf("compile NOT (NOT beta): %v", err)
+	}
+	if count := strings.Count(pred2.SQL, "coalesce("); count != 4 {
+		t.Fatalf("expected all 4 double-negated predicates wrapped in coalesce(...,false), got %d: %s", count, pred2.SQL)
+	}
+
+	// Verify 2-rune CJK term uses bigram predicates + InitPlan users subquery cleanly.
+	_, biPred, _, err := compileExpression("红包", "acc-1")
+	if err != nil {
+		t.Fatalf("compile 红包: %v", err)
+	}
+	if strings.Contains(biPred.SQL, "u.screen_name") {
+		t.Fatalf("2-rune predicate must not contain cross-table u.screen_name: %s", biPred.SQL)
+	}
+	if !strings.Contains(biPred.SQL, "weibogroup_text_bigrams(m.content) @> ARRAY[?]::text[]") || !strings.Contains(biPred.SQL, "weibogroup_text_bigrams(m.sender_name)") || !strings.Contains(biPred.SQL, "m.sender_uid = ANY(ARRAY(SELECT uid FROM users WHERE account_id = ? AND screen_name LIKE ?))") {
+		t.Fatalf("expected bigram predicates + InitPlan users subquery for 2-rune term, got: %s", biPred.SQL)
+	}
+	if strings.Count(biPred.SQL, "?") != len(biPred.Vars) {
+		t.Fatalf("placeholder mismatch in 2-rune predicate: sql=%s vars=%#v", biPred.SQL, biPred.Vars)
+	}
+
+	if order := orderBy(true); !strings.HasPrefix(order, "COALESCE(m.message_time, 0) DESC") {
+		t.Fatalf("expected COALESCE(m.message_time, 0) in orderBy(true), got %q", order)
 	}
 }

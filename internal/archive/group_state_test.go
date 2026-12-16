@@ -93,6 +93,7 @@ func TestReadGroupStateAndVerifySchemaReady(t *testing.T) {
 		AccountID:   "acc-arch-1",
 		OwnerUserID: "legacy-owner",
 		ProfileDir:  t.TempDir(),
+		Enabled:     1,
 		UpdatedAt:   1,
 	}).Error; err != nil {
 		t.Fatalf("seed account: %v", err)

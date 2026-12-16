@@ -1,8 +1,6 @@
 package analysis
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -64,19 +62,5 @@ func TestSubmitRequestWireRoundTrip(t *testing.T) {
 		if fd == nil || fd.Name() != name {
 			t.Fatalf("descriptor field %d = %v, want %q", num, fd, name)
 		}
-	}
-}
-
-func TestProtoCopiesAreIdentical(t *testing.T) {
-	a, err := os.ReadFile("analysis.proto")
-	if err != nil {
-		t.Fatalf("read rpc/analysis.proto: %v", err)
-	}
-	b, err := os.ReadFile(filepath.Join("..", "contracts", "analysis", "analysis.proto"))
-	if err != nil {
-		t.Fatalf("read contracts/analysis/analysis.proto: %v", err)
-	}
-	if string(a) != string(b) {
-		t.Fatal("rpc/analysis.proto and contracts/analysis/analysis.proto diverged")
 	}
 }

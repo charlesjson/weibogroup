@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"weibogroup/internal/jsvalue"
 	"weibogroup/internal/models"
@@ -16,13 +17,14 @@ func (s *Server) analytics(r *request) (any, error) {
 		var trackedGroups, totalMessages, scrapedUsers, totalMembers int64
 		if err := db.Model(&models.Group{}).
 			Joins("JOIN accounts AS a ON a.account_id = groups.account_id").
-			Where("a.owner_user_id = ? AND groups.tracked = 1", r.owner).
+			Where(clause.Eq{Column: clause.Column{Raw: true, Name: "a.owner_user_id"}, Value: r.owner}).
+			Where(clause.Eq{Column: clause.Column{Raw: true, Name: "groups.tracked"}, Value: 1}).
 			Count(&trackedGroups).Error; err != nil {
 			return nil, err
 		}
 		if err := db.Table("group_message_counts AS c").
 			Joins("JOIN accounts AS a ON a.account_id = c.account_id").
-			Where("a.owner_user_id = ?", r.owner).
+			Where(clause.Eq{Column: clause.Column{Raw: true, Name: "a.owner_user_id"}, Value: r.owner}).
 			Select("COALESCE(SUM(c.message_count), 0)").
 			Scan(&totalMessages).Error; err != nil {
 			return nil, err
@@ -30,14 +32,14 @@ func (s *Server) analytics(r *request) (any, error) {
 		if err := db.Model(&models.GroupMember{}).
 			Joins("JOIN accounts AS a ON a.account_id = group_members.account_id").
 			Joins("JOIN user_profiles AS p ON p.uid = group_members.uid").
-			Where("a.owner_user_id = ?", r.owner).
+			Where(clause.Eq{Column: clause.Column{Raw: true, Name: "a.owner_user_id"}, Value: r.owner}).
 			Select("COUNT(DISTINCT p.uid)").
 			Scan(&scrapedUsers).Error; err != nil {
 			return nil, err
 		}
 		if err := db.Model(&models.GroupMember{}).
 			Joins("JOIN accounts AS a ON a.account_id = group_members.account_id").
-			Where("a.owner_user_id = ?", r.owner).
+			Where(clause.Eq{Column: clause.Column{Raw: true, Name: "a.owner_user_id"}, Value: r.owner}).
 			Count(&totalMembers).Error; err != nil {
 			return nil, err
 		}
@@ -70,7 +72,7 @@ func (s *Server) analytics(r *request) (any, error) {
 		return s.buckets(r, f)
 	}
 	if keywordRoute {
-		f.gWhere += " AND " + contentPredicate(keyword, like(keyword), &f.gArgs)
+		f.extraConds = append(f.extraConds, contentClause(keyword, like(keyword)))
 		return s.buckets(r, f)
 	}
 	limit, offset := r.num("limit", 100), r.num("offset", 0)
@@ -97,24 +99,29 @@ func (s *Server) analytics(r *request) (any, error) {
 	var statRows []userStatRow
 	nameSub := db.Session(&gorm.Session{NewDB: true}).
 		Model(&models.Message{}).
-		Where("messages.account_id = ? AND messages.sender_uid = ranked.uid AND messages.is_system = 0 AND messages.is_deleted = 0", account)
+		Where(clause.Eq{Column: clause.Column{Raw: true, Name: "messages.account_id"}, Value: account}).
+		Where(clause.Eq{Column: clause.Column{Raw: true, Name: "messages.sender_uid"}, Value: clause.Column{Raw: true, Name: "ranked.uid"}}).
+		Where(clause.Eq{Column: clause.Column{Raw: true, Name: "messages.is_system"}, Value: 0}).
+		Where(clause.Eq{Column: clause.Column{Raw: true, Name: "messages.is_deleted"}, Value: 0})
 	if group != "" {
-		nameSub = nameSub.Where("messages.group_id = ?", group)
+		nameSub = nameSub.Where(clause.Eq{Column: clause.Column{Raw: true, Name: "messages.group_id"}, Value: group})
 	}
 	nameExpr := nameSub.Select("MAX(NULLIF(messages.sender_name, ''))")
 
 	var agg *gorm.DB
 	if f.from != nil || f.to != nil {
-		agg = f.stage1Query(db, f.expr != nil && f.expr.usesUsersTable(account)).
-			Where("m.is_system = 0 AND m.sender_uid <> '' AND char_length(m.sender_uid) <= 128").
+		agg = f.stage1Query(db, f.expr != nil && f.expr.usesUsersTableWithLookup(account, f.users)).
+			Where(clause.Eq{Column: clause.Column{Raw: true, Name: "m.is_system"}, Value: 0}).
+			Where("m.sender_uid <> '' AND char_length(m.sender_uid) <= 128").
 			Select("m.sender_uid AS uid, COUNT(*) AS msg_count, MAX(m.message_time) AS last_message_time").
 			Group("m.sender_uid")
 	} else {
 		agg = db.Table("user_message_stats AS st").
 			Joins("JOIN accounts AS a ON a.account_id = st.account_id").
-			Where("a.owner_user_id = ? AND st.account_id = ?", r.owner, account)
+			Where(clause.Eq{Column: clause.Column{Raw: true, Name: "a.owner_user_id"}, Value: r.owner}).
+			Where(clause.Eq{Column: clause.Column{Raw: true, Name: "st.account_id"}, Value: account})
 		if group != "" {
-			agg = agg.Where("st.group_id = ?", group)
+			agg = agg.Where(clause.Eq{Column: clause.Column{Raw: true, Name: "st.group_id"}, Value: group})
 		}
 		agg = agg.Select("st.sender_uid AS uid, SUM(st.message_count) AS msg_count, MAX(st.last_message_time) AS last_message_time").
 			Group("st.sender_uid")

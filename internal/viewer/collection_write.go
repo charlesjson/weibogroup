@@ -179,7 +179,7 @@ func (s *Server) markGroupAllRead(r *request) (any, error) {
 	return state, err
 }
 
-const activeHistory = "status in ('queued','running','paused','canceling')"
+var activeHistoryStatuses = []any{"queued", "running", "paused", "canceling"}
 
 func (s *Server) controlHistory(r *request) (any, error) {
 	ctx := r.Context()
@@ -242,7 +242,7 @@ func (s *Server) controlHistory(r *request) (any, error) {
 					return apiError{409, "HISTORY_JOB_NOT_RETRYABLE", "Cannot retry a " + status + " job"}
 				}
 				var existing int64
-				eq := tx.Model(&models.HistoryJob{}).Where(activeHistory)
+				eq := tx.Model(&models.HistoryJob{}).Where(clause.IN{Column: "status", Values: activeHistoryStatuses})
 				if current.JobKind == "catchup" && current.SessionID != nil {
 					eq = eq.Where("session_id = ?", *current.SessionID)
 				} else {
@@ -256,6 +256,11 @@ func (s *Server) controlHistory(r *request) (any, error) {
 					return err
 				}
 				retryID := current.ID
+				zero := 0
+				durPtr := current.DurationSeconds
+				if durPtr == nil {
+					durPtr = &zero
+				}
 				clone := models.HistoryJob{
 					AccountID:       current.AccountID,
 					GroupID:         current.GroupID,
@@ -264,7 +269,7 @@ func (s *Server) controlHistory(r *request) (any, error) {
 					RequestCount:    current.RequestCount,
 					RequestedPages:  current.RequestedPages,
 					IntervalSeconds: current.IntervalSeconds,
-					DurationSeconds: current.DurationSeconds,
+					DurationSeconds: durPtr,
 					FetchedCount:    current.FetchedCount,
 					SavedCount:      current.SavedCount,
 					Exhausted:       0,
@@ -279,7 +284,13 @@ func (s *Server) controlHistory(r *request) (any, error) {
 					CreatedAt:       now,
 					UpdatedAt:       now,
 				}
-				res := tx.Omit("id").Clauses(clause.OnConflict{DoNothing: true}).Create(&clone)
+				res := tx.Select(
+					"account_id", "group_id", "status", "job_kind",
+					"request_count", "requested_pages", "interval_seconds", "duration_seconds",
+					"fetched_count", "saved_count", "exhausted", "cursor_mid", "target_mid",
+					"session_id", "payload_json", "next_run_at", "attempts", "pages_done",
+					"retry_of_job_id", "created_at", "updated_at",
+				).Clauses(clause.OnConflict{DoNothing: true}).Create(&clone)
 				if res.Error != nil {
 					return res.Error
 				}
@@ -315,7 +326,10 @@ func (s *Server) controlHistory(r *request) (any, error) {
 			return err
 		}
 		err = tx.Model(&models.HistoryJob{}).
-			Where("account_id = ? AND group_id = ? AND job_kind = ? AND "+activeHistory, a, g, kind).
+			Where(clause.Eq{Column: "account_id", Value: a}).
+			Where(clause.Eq{Column: "group_id", Value: g}).
+			Where(clause.Eq{Column: "job_kind", Value: kind}).
+			Where(clause.IN{Column: "status", Values: activeHistoryStatuses}).
 			Select("id").
 			Order("created_at DESC, id DESC").
 			Limit(1).
@@ -358,11 +372,11 @@ func (s *Server) controlHistory(r *request) (any, error) {
 		if kind == "profile-sync" {
 			nextRun = 0
 		}
-		var durPtr *int
-		if duration > 0 || action == "backfill" {
-			d := duration
-			durPtr = &d
+		dur := 0
+		if duration > 0 {
+			dur = duration
 		}
+		durPtr := &dur
 		job := models.HistoryJob{
 			AccountID:       a,
 			GroupID:         g,
@@ -378,13 +392,20 @@ func (s *Server) controlHistory(r *request) (any, error) {
 			CreatedAt:       now,
 			UpdatedAt:       now,
 		}
-		res := tx.Omit("id").Clauses(clause.OnConflict{DoNothing: true}).Create(&job)
+		res := tx.Select(
+			"account_id", "group_id", "status", "job_kind",
+			"request_count", "requested_pages", "interval_seconds", "duration_seconds",
+			"cursor_mid", "payload_json", "next_run_at", "created_at", "updated_at",
+		).Clauses(clause.OnConflict{DoNothing: true}).Create(&job)
 		if res.Error != nil {
 			return res.Error
 		}
 		if res.RowsAffected == 0 {
 			return tx.Model(&models.HistoryJob{}).
-				Where("account_id = ? AND group_id = ? AND job_kind = ? AND "+activeHistory, a, g, kind).
+				Where(clause.Eq{Column: "account_id", Value: a}).
+				Where(clause.Eq{Column: "group_id", Value: g}).
+				Where(clause.Eq{Column: "job_kind", Value: kind}).
+				Where(clause.IN{Column: "status", Values: activeHistoryStatuses}).
 				Select("id").
 				Order("created_at DESC, id DESC").
 				Limit(1).

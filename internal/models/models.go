@@ -1,6 +1,11 @@
 package models
 
-import "gorm.io/gorm"
+import (
+	"github.com/lib/pq"
+	"gorm.io/gorm"
+
+	"weibogroup/internal/msgtype"
+)
 
 // NowEpochExpr returns the PostgreSQL expression for the current Unix timestamp in seconds.
 func NowEpochExpr() any {
@@ -174,7 +179,7 @@ type AISummarySchedule struct {
 	OwnerUserID     string  `gorm:"column:owner_user_id"`
 	AccountID       string  `gorm:"column:account_id"`
 	GroupID         string  `gorm:"column:group_id"`
-	Enabled         int     `gorm:"column:enabled;default:1"`
+	Enabled         int     `gorm:"column:enabled"`
 	TimeZone        string  `gorm:"column:time_zone"`
 	ScheduledTime   string  `gorm:"column:scheduled_time"`
 	Prompt          *string `gorm:"column:prompt"`
@@ -263,7 +268,7 @@ type MonitorRule struct {
 	SourceSenderUIDs  string `gorm:"column:source_sender_uids;default:[]"`
 	SourceSenderNames string `gorm:"column:source_sender_names;default:[]"`
 	IngestSources     string `gorm:"column:ingest_sources;default:[\"realtime\",\"latest-poll\"]"`
-	Enabled           int    `gorm:"column:enabled;default:1"`
+	Enabled           int    `gorm:"column:enabled"`
 	CreatedBy         string `gorm:"column:created_by"`
 	CreatedAt         int64  `gorm:"column:created_at"`
 	UpdatedAt         int64  `gorm:"column:updated_at"`
@@ -279,7 +284,7 @@ type MonitorRuleDestination struct {
 	TargetID         int    `gorm:"column:target_id"`
 	Template         string `gorm:"column:template"`
 	PushStrategyJSON string `gorm:"column:push_strategy;default:{}"`
-	Enabled          int    `gorm:"column:enabled;default:1"`
+	Enabled          int    `gorm:"column:enabled"`
 	CreatedAt        int64  `gorm:"column:created_at"`
 	UpdatedAt        int64  `gorm:"column:updated_at"`
 }
@@ -325,7 +330,7 @@ type Account struct {
 	UID               *string `gorm:"column:uid"`
 	ScreenName        *string `gorm:"column:screen_name"`
 	AvatarURL         *string `gorm:"column:avatar_url"`
-	Enabled           int     `gorm:"column:enabled;default:1"`
+	Enabled           int     `gorm:"column:enabled"`
 	RawJSON           []byte  `gorm:"column:raw_json;type:jsonb"`
 	CookiesJSON       *string `gorm:"column:cookies_json"`
 	ConfigID          *string `gorm:"column:config_id"`
@@ -343,7 +348,7 @@ type Group struct {
 	AccountID        string  `gorm:"column:account_id;primaryKey"`
 	GroupID          string  `gorm:"column:group_id;primaryKey"`
 	Name             string  `gorm:"column:name"`
-	Tracked          int     `gorm:"column:tracked;default:1"`
+	Tracked          int     `gorm:"column:tracked"`
 	RawJSON          []byte  `gorm:"column:raw_json;type:jsonb"`
 	DisplayOrder     *int    `gorm:"column:display_order"`
 	QuoteRevision    int64   `gorm:"column:quote_revision;default:0"`
@@ -408,8 +413,9 @@ type Message struct {
 	SubType           *int    `gorm:"column:sub_type"`
 	MediaType         *int    `gorm:"column:media_type"`
 	RecallStatus      *int    `gorm:"column:recall_status"`
-	MessageKind       string  `gorm:"column:message_kind;default:user_message"`
-	RawJSON           []byte  `gorm:"column:raw_json;type:jsonb"`
+	MessageKind       string         `gorm:"column:message_kind;default:user_message"`
+	MessageTypes      pq.StringArray `gorm:"column:message_types;type:text[]"`
+	RawJSON           []byte         `gorm:"column:raw_json;type:jsonb"`
 	Source            string  `gorm:"column:source;default:unknown"`
 	AlertEligible     int     `gorm:"column:alert_eligible;default:0"`
 	RecallPlaceholder int     `gorm:"column:recall_placeholder;default:0"`
@@ -418,12 +424,33 @@ type Message struct {
 	IsDeleted         int     `gorm:"column:is_deleted;default:0"`
 	DeletedAt         *int64  `gorm:"column:deleted_at"`
 	Quote             []byte  `gorm:"column:quote;type:jsonb"`
-	EmbeddingRevision int64   `gorm:"column:embedding_revision;default:0"`
+	EmbeddingRevision int64   `gorm:"column:embedding_revision;default:1"`
 	InsertedAt        int64   `gorm:"column:inserted_at"`
 	UpdatedAt         int64   `gorm:"column:updated_at"`
 }
 
 func (Message) TableName() string { return "messages" }
+
+func (m *Message) BeforeCreate(_ *gorm.DB) error {
+	if len(m.MessageTypes) == 0 {
+		content := ""
+		if m.Content != nil {
+			content = *m.Content
+		}
+		m.MessageTypes = pq.StringArray(msgtype.ClassifyFromRawBytes(
+			m.MediaType,
+			m.MessageType,
+			m.SubType,
+			m.IsSystem,
+			m.IsRecalled,
+			m.MessageKind,
+			content,
+			m.RawJSON,
+			false,
+		))
+	}
+	return nil
+}
 
 type LLMSettings struct {
 	ID              int     `gorm:"column:id;primaryKey"`

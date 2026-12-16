@@ -12,6 +12,7 @@ const props = defineProps<{
   focusMessageId: string | null;
   historyHint: string;
   loading?: boolean;
+  loadingOlder?: boolean;
   browsingContext?: boolean;
   searchActive?: boolean;
   relevanceSearch?: boolean;
@@ -106,7 +107,7 @@ function isNearBottom(): boolean {
 
 function maybeLoadNewer(el: HTMLElement): void {
   const tail: Message | undefined = props.messages.at(-1);
-  if (isSearchList.value) {
+  if (props.relevanceSearch) {
     if (!props.hasMoreSearch || props.loadingMoreSearch) return;
     if (el.scrollHeight - el.clientHeight - el.scrollTop > 160) return;
     const now: number = Date.now();
@@ -116,6 +117,7 @@ function maybeLoadNewer(el: HTMLElement): void {
     emit('load-more-search');
     return;
   }
+  if (props.searchActive) return;
   const threshold: number = props.browsingContext ? Math.max(80, el.clientHeight) : 80;
   if (!tail || el.scrollHeight - el.clientHeight - el.scrollTop > threshold) return;
   const now: number = Date.now();
@@ -225,16 +227,18 @@ watch(
 watch(
   [() => props.messages, () => props.browsingContext],
   ([messages, context], [previous, wasContext]) => {
-    // A context window can end many pages before the live tail; search results
-    // render the newest/best match at top and paginate downward.
-    wasNearBottom = !isSearchList.value && !context && !wasContext && isNearBottom();
+    // A context window can end many pages before the live tail; relevance
+    // search renders the best match at top and paginates downward.
+    wasNearBottom = !props.relevanceSearch && !context && !wasContext && isNearBottom();
     prependAnchor = undefined;
     const first: Message = previous[0];
     if (
-      !isSearchList.value &&
+      !props.relevanceSearch &&
       first &&
       messages.length > previous.length &&
-      messages[0].messageId !== first.messageId
+      (messages[0].messageId !== first.messageId ||
+        messages[0].groupId !== first.groupId ||
+        messages[0].accountId !== first.accountId)
     ) {
       // Measure bottom at render time: prepending may collapse first's header
       // when it groups with the new predecessor, which shrinks its top edge.
@@ -266,14 +270,18 @@ watch(
           flashHighlight(target, 3000);
         }
       });
-    } else if (isSearchList.value) {
+    } else if (props.relevanceSearch) {
       forceBottom = false;
       if (prevLen === 0 && newMsgs.length > 0) {
         el.scrollTop = 0;
       }
     } else if (!forceBottom && prependAnchor && el.contains(prependAnchor.element)) {
       el.scrollTop += prependAnchor.element.getBoundingClientRect().bottom - prependAnchor.bottom;
-    } else if (forceBottom || (wasNearBottom && isGrowing)) {
+    } else if (
+      forceBottom ||
+      (props.searchActive && prevLen === 0 && newMsgs.length > 0) ||
+      (wasNearBottom && isGrowing)
+    ) {
       forceBottom = false;
       el.scrollTop = el.scrollHeight;
     }
@@ -420,6 +428,19 @@ defineExpose({ stickToBottom, revealUnread, focusMessageElement });
         @wheel.passive="onWheel"
       >
         <div v-if="historyHint" class="history-hint">{{ historyHint }}</div>
+        <div
+          v-if="searchActive && !relevanceSearch && messages.length > 0 && hasMoreSearch"
+          class="search-load-more-row"
+        >
+          <button
+            type="button"
+            class="search-load-more-btn"
+            :disabled="loadingOlder"
+            @click="emit('load-older')"
+          >
+            {{ loadingOlder ? $t('common.loading') : $t('viewer.searchLoadOlder') }}
+          </button>
+        </div>
         <div v-if="loading && !messages.length" class="message-skeleton-list" role="status" :aria-label="$t('common.loading')">
           <div v-for="n in 5" :key="n" class="message-skeleton-row">
             <div class="wg-skeleton skeleton-avatar"></div>
@@ -435,7 +456,7 @@ defineExpose({ stickToBottom, revealUnread, focusMessageElement });
         </div>
         <div
           v-for="row in rowItems"
-          :key="row.msg.messageId"
+          :key="`${row.msg.accountId}\0${row.msg.groupId}\0${row.msg.messageId}`"
           v-memo="[
             row.msg,
             row.msg.delivery ? row.msg.delivery.state : null,
@@ -494,7 +515,7 @@ defineExpose({ stickToBottom, revealUnread, focusMessageElement });
             @open-dm="onOpenDm"
           />
         </div>
-        <div v-if="isSearchList && messages.length > 0 && hasMoreSearch" class="search-load-more-row">
+        <div v-if="relevanceSearch && messages.length > 0 && hasMoreSearch" class="search-load-more-row">
           <button
             type="button"
             class="search-load-more-btn"

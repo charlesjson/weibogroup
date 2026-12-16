@@ -476,6 +476,7 @@ func (s *Server) trackGorm(r *request, tx *gorm.DB, id, g string) error {
 			} else if sErr != nil && !isNotFound(sErr) {
 				return sErr
 			}
+			zero := 0
 			job := models.HistoryJob{
 				AccountID:       id,
 				GroupID:         g,
@@ -484,16 +485,21 @@ func (s *Server) trackGorm(r *request, tx *gorm.DB, id, g string) error {
 				RequestCount:    s.cfg.QueryCount,
 				RequestedPages:  pages,
 				IntervalSeconds: 6,
+				DurationSeconds: &zero,
 				CursorMID:       &cursorVal,
 				PayloadJSON:     jsonBytes(object{"pageBudget": pages}),
 				CreatedAt:       now,
 				UpdatedAt:       now,
 			}
-			if err := tx.WithContext(ctx).Omit("id").Clauses(clause.OnConflict{DoNothing: true}).Create(&job).Error; err != nil {
+			if err := tx.WithContext(ctx).
+				Select("account_id", "group_id", "status", "job_kind", "request_count", "requested_pages", "interval_seconds", "duration_seconds", "cursor_mid", "payload_json", "created_at", "updated_at").
+				Clauses(clause.OnConflict{DoNothing: true}).
+				Create(&job).Error; err != nil {
 				return err
 			}
 		}
 	}
+	zero := 0
 	syncJob := models.HistoryJob{
 		AccountID:       id,
 		GroupID:         g,
@@ -502,10 +508,14 @@ func (s *Server) trackGorm(r *request, tx *gorm.DB, id, g string) error {
 		RequestCount:    0,
 		RequestedPages:  1,
 		IntervalSeconds: 86400,
+		DurationSeconds: &zero,
 		PayloadJSON:     []byte(`{"intervalSeconds":86400}`),
 		NextRunAt:       now,
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
-	return tx.WithContext(ctx).Omit("id").Clauses(clause.OnConflict{DoNothing: true}).Create(&syncJob).Error
+	return tx.WithContext(ctx).
+		Select("account_id", "group_id", "status", "job_kind", "request_count", "requested_pages", "interval_seconds", "duration_seconds", "payload_json", "next_run_at", "created_at", "updated_at").
+		Clauses(clause.OnConflict{DoNothing: true}).
+		Create(&syncJob).Error
 }

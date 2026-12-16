@@ -261,10 +261,14 @@ func (s *Store) UpsertDirectMessageThreads(ctx context.Context, accountID string
 	if len(threads) == 0 {
 		return nil
 	}
-	ordered := make([]models.DirectMessageThread, len(threads))
-	copy(ordered, threads)
-	for i := range ordered {
-		ordered[i].AccountID = accountID
+	byPeer := make(map[string]models.DirectMessageThread, len(threads))
+	for _, t := range threads {
+		t.AccountID = accountID
+		byPeer[t.PeerUID] = t
+	}
+	ordered := make([]models.DirectMessageThread, 0, len(byPeer))
+	for _, t := range byPeer {
+		ordered = append(ordered, t)
 	}
 	sort.Slice(ordered, func(i, j int) bool {
 		return ordered[i].PeerUID < ordered[j].PeerUID
@@ -305,11 +309,15 @@ func (s *Store) SaveDirectMessages(ctx context.Context, accountID, peerUID strin
 			return err
 		}
 		if len(msgs) > 0 {
-			ordered := make([]models.DirectMessage, len(msgs))
-			copy(ordered, msgs)
-			for i := range ordered {
-				ordered[i].AccountID = accountID
-				ordered[i].PeerUID = peerUID
+			byMID := make(map[string]models.DirectMessage, len(msgs))
+			for _, m := range msgs {
+				m.AccountID = accountID
+				m.PeerUID = peerUID
+				byMID[m.MessageID] = m
+			}
+			ordered := make([]models.DirectMessage, 0, len(byMID))
+			for _, m := range byMID {
+				ordered = append(ordered, m)
 			}
 			sort.Slice(ordered, func(i, j int) bool {
 				return CompareMID(ordered[i].MessageID, ordered[j].MessageID) < 0
@@ -346,6 +354,7 @@ func (s *Store) SaveDirectMessages(ctx context.Context, accountID, peerUID strin
 		}
 		var newest models.DirectMessage
 		err := tx.Model(&models.DirectMessage{}).
+			Select("message_id", "content", "message_time").
 			Where("account_id = ? AND peer_uid = ?", accountID, peerUID).
 			Order(models.MessageIDOrderFor("message_id") + " DESC").
 			Take(&newest).Error
