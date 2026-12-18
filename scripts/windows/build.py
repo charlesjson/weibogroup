@@ -94,7 +94,7 @@ def compile_app(app):
 
 
 def package(work, host, key, local):
-    version = re.search(r"(?m)^version: ([0-9.]+)$", (ROOT / "package.yml").read_text()).group(1)
+    version = re.search(r"(?m)^version: ([0-9.]+)$", (ROOT / "package.yml").read_text(encoding="utf-8")).group(1)
     (work / "version.nsh").write_text(f'!define VERSION "{version}.{WINDOWS_REVISION}"\n')
     output = ROOT / "release" / f"WeiboGroup-{version}-windows-x64-r{WINDOWS_REVISION}.exe"
     output.parent.mkdir(exist_ok=True)
