@@ -1,4 +1,4 @@
-"""Build an offline x64 installer from a Linux checkout and a Windows MSVC host."""
+"""Build an offline x64 installer locally or through a Windows MSVC host."""
 import argparse
 import hashlib
 import os
@@ -37,12 +37,16 @@ def run(*args, **options):
     subprocess.run(args, check=True, cwd=ROOT, **options)
 
 
+def command(name):
+    return shutil.which(name) or name
+
+
 def dependencies(work):
     app = work / "app"
     for name, (url, digest) in DEPS.items():
         path = work / (name + ".zip")
         if not path.exists():
-            run("curl", "-fLsS", "--retry", "3", "-o", path, url)
+            run(command("curl"), "-fLsS", "--retry", "3", "-o", path, url)
         with path.open("rb") as src:
             if hashlib.file_digest(src, "sha256").hexdigest() != digest:
                 raise ValueError(f"SHA-256 mismatch: {name}")
@@ -70,7 +74,8 @@ def dependencies(work):
 
 
 def compile_app(app):
-    run("npm", "run", "build", "--", "--outDir", app / "public")
+    npm = command("npm.cmd" if os.name == "nt" else "npm")
+    run(npm, "run", "build", "--", "--outDir", app / "public")
     packages = {
         "viewer": "./cmd/weibogroup-viewer",
         "collector": "./cmd/weibogroup-collector",
@@ -88,38 +93,43 @@ def compile_app(app):
             "-ldflags=-s -w", "-o", target / f"weibogroup-{name}.exe", package, env=env)
 
 
-def package(work, host, key):
+def package(work, host, key, local):
     version = re.search(r"(?m)^version: ([0-9.]+)$", (ROOT / "package.yml").read_text()).group(1)
     (work / "version.nsh").write_text(f'!define VERSION "{version}.{WINDOWS_REVISION}"\n')
     output = ROOT / "release" / f"WeiboGroup-{version}-windows-x64-r{WINDOWS_REVISION}.exe"
     output.parent.mkdir(exist_ok=True)
-    remote = "AppData/Local/Temp/weibogroup-" + uuid.uuid4().hex
-    options = ["-o", "BatchMode=yes"] + (["-i", key] if key else [])
-    archive = work / "build.zip"
-    with ZipFile(archive, "w", ZIP_DEFLATED, compresslevel=1) as bundle:
-        for path in work.rglob("*"):
-            if path.is_file() and path != archive:
-                bundle.write(path, path.relative_to(work))
-    run("ssh", *options, host, f'cmd /c mkdir "{remote}"')
-    try:
-        run("scp", *options, archive, f"{host}:{remote}/build.zip")
-        run("ssh", *options, host, f'tar.exe -xf "{remote}/build.zip" -C "{remote}"')
-        script = remote.replace("/", "\\") + "\\vector.cmd"
-        run("ssh", *options, host, script)
-        run("scp", *options, f"{host}:{remote}/WeiboGroup.exe", work / "WeiboGroup.exe")
+    if local:
+        run("cmd", "/c", "vector.cmd", cwd=work)
         os.replace(work / "WeiboGroup.exe", output)
-    finally:
-        run("ssh", *options, host, f'cmd /c rmdir /s /q "{remote}"')
+    else:
+        remote = "AppData/Local/Temp/weibogroup-" + uuid.uuid4().hex
+        options = ["-o", "BatchMode=yes"] + (["-i", key] if key else [])
+        archive = work / "build.zip"
+        with ZipFile(archive, "w", ZIP_DEFLATED, compresslevel=1) as bundle:
+            for path in work.rglob("*"):
+                if path.is_file() and path != archive:
+                    bundle.write(path, path.relative_to(work))
+        run("ssh", *options, host, f'cmd /c mkdir "{remote}"')
+        try:
+            run("scp", *options, archive, f"{host}:{remote}/build.zip")
+            run("ssh", *options, host, f'tar.exe -xf "{remote}/build.zip" -C "{remote}"')
+            script = remote.replace("/", "\\") + "\\vector.cmd"
+            run("ssh", *options, host, script)
+            run("scp", *options, f"{host}:{remote}/WeiboGroup.exe", work / "WeiboGroup.exe")
+            os.replace(work / "WeiboGroup.exe", output)
+        finally:
+            run("ssh", *options, host, f'cmd /c rmdir /s /q "{remote}"')
     print(output)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("host", help="SSH destination user@windows-host")
+    parser.add_argument("host", nargs="?", help="SSH destination user@windows-host")
     parser.add_argument("-i", "--identity")
+    parser.add_argument("--local", action="store_true", help="build directly on this Windows host")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=ROOT, prefix=".winbuild-") as folder:
         work = Path(folder)
         dependencies(work)
         compile_app(work / "app")
-        package(work, args.host, args.identity)
+        package(work, args.host, args.identity, args.local)

@@ -8892,3 +8892,12 @@ after UI installation is required to load the new tool schemas/instructions.
 - [x] 比对论文摘要、会议记录和项目方数据，区分预印本、同行评议论文与报告。
 - [x] 按是否提供漏洞线索、是否有源代码、结果如何确认分类，注明证据局限与阅读顺序。
 - [x] 核验引文、题名、链接、数量和文件，交付中文导读。12 篇文献与题录逐项匹配，BibTeX 编译通过。导读另含 5 组项目证据与 2 份技术报告。
+
+## 2026-12-18 GitHub Actions 自动构建 Windows 安装包
+
+目标是在公共 GitHub 仓库中自动完成 Windows x64 安装包的编译、依赖校验、NSIS 打包和 Release 资产上传。现有本地流程入口是 scripts/windows/build.py:1，远端 Windows 主机流程在 scripts/windows/build.py:98，pgvector 编译脚本在 scripts/windows/vector.cmd:1，NSIS 安装脚本在 scripts/windows/installer.nsi:1。
+
+- [x] 审查现有 Windows 构建链路，确认前端、六个 Go 服务、PostgreSQL、pgvector、FFmpeg、NSIS 和服务安装脚本的输入与输出。
+- [x] 为 scripts/windows/build.py 增加 `--local` 模式，在 Windows runner 上直接调用 vector.cmd 和 makensis，保留现有远端模式。
+- [x] 新增 `.github/workflows/windows-release.yml`，在 tag 或手动输入 tag 时触发，使用 Windows runner 编译并上传安装包。
+- [ ] 运行语法检查与本地可验证测试，推送后触发一次 Actions，确认安装包进入 Release。
