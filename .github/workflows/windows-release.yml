@@ -1,4 +1,4 @@
-name: Windows Release
+name: Release
 
 on:
   push:
@@ -13,8 +13,27 @@ on:
 permissions:
   contents: write
 
+env:
+  RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
 jobs:
-  build:
+  prepare-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create release if needed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists"
+          else
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --generate-notes --target "$GITHUB_SHA"
+          fi
+
+  windows-installer:
+    needs: prepare-release
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,17 +49,63 @@ jobs:
         run: choco install --yes zig
       - name: Install frontend dependencies
         run: npm ci
-      - name: Build Windows installer
+      - name: Build Windows x64 installer
         run: python scripts/windows/build.py --local
-      - name: Upload release asset
+      - name: Upload Windows x64 installer
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           asset=$(find release -maxdepth 1 -type f -name 'WeiboGroup-*-windows-x64-*.exe' -print -quit)
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$asset" --clobber --repo "$GITHUB_REPOSITORY"
-          else
-            gh release create "$TAG" "$asset" --generate-notes --verify-tag --repo "$GITHUB_REPOSITORY"
-          fi
+          gh release upload "$RELEASE_TAG" "$asset" --clobber --repo "$GITHUB_REPOSITORY"
+
+  desktop:
+    needs: prepare-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            electron: 45.4.1
+            arch: arm64
+            target: --win nsis --arm64
+            extension: exe
+          - os: windows-latest
+            electron: 43.10.1
+            arch: ia32
+            target: --win nsis --ia32
+            extension: exe
+          - os: ubuntu-latest
+            electron: 45.4.1
+            arch: x64
+            target: --linux AppImage --x64
+            extension: AppImage
+          - os: macos-latest
+            electron: 45.4.1
+            arch: arm64
+            target: --mac dmg --arm64
+            extension: dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 25.9.0
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install desktop dependencies
+        run: npm --prefix desktop ci
+      - name: Use Electron 43 for Windows x86
+        if: matrix.arch == 'ia32'
+        run: npm --prefix desktop install electron@43.10.1 --no-save
+      - name: Build desktop installer
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npm --prefix desktop run dist -- ${{ matrix.target }}
+      - name: Upload desktop installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          asset=$(find release/desktop -maxdepth 1 -type f -name "*.${{ matrix.extension }}" -print -quit)
+          gh release upload "$RELEASE_TAG" "$asset" --clobber --repo "$GITHUB_REPOSITORY"

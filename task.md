@@ -8901,3 +8901,13 @@ after UI installation is required to load the new tool schemas/instructions.
 - [x] 为 scripts/windows/build.py 增加 `--local` 模式，在 Windows runner 上直接调用 vector.cmd 和 makensis，保留现有远端模式。
 - [x] 新增 `.github/workflows/windows-release.yml`，在 tag 或手动输入 tag 时触发，使用 Windows runner 编译并上传安装包。
 - [x] 运行语法检查与本地可验证测试，推送后触发一次 Actions，确认安装包进入 Release。
+
+## 2026-12-18 多平台安装包与双语 README
+
+目标是让 Release 同时提供 Windows x64、Windows ARM64、Windows x86、Ubuntu 和 macOS 安装包，并补充中英文 README 的功能介绍。桌面端现有入口在 desktop/package.json:1，Windows x64 完整离线安装器仍由 scripts/windows/build.py:1 生成；Electron 45 支持 Windows x64/ARM64、Linux x64/ARM64 和 macOS，Electron 43 仍支持 Windows ia32，可用于 32 位安装包。
+
+- [x] 确认 Electron 45 与 43 的架构支持，以及 Go/Zig 对 Windows ARM64、Windows x86、Linux、macOS 的交叉编译可行性。
+- [x] 更新 desktop/package.json 的版本和产物命名，补 Windows ARM64、Windows x86、Ubuntu、macOS 的 Actions 矩阵。
+- [x] 为 Release 增加准备步骤，避免多个构建任务并发上传时竞争创建 Release。
+- [x] 新增 README.zh-CN.md，并在英文 README 顶部互相链接；两边都包含功能介绍、安装和构建说明。
+- [ ] 本地验证 YAML、Python、TypeScript 和桌面构建入口，推送后触发一次工作流并确认新增资产进入 Release。

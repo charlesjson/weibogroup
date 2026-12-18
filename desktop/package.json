@@ -1,7 +1,7 @@
 {
   "name": "weibogroup-desktop",
   "productName": "WeiboGroup",
-  "version": "0.1.0",
+  "version": "1.0.51",
   "private": true,
   "description": "连接 WeiboGroup 服务器的桌面客户端",
   "author": "WeiboGroup",
@@ -18,8 +18,21 @@
     "appId": "app.weibogroup.viewer",
     "files": ["app/**/*"],
     "directories": { "output": "../release/desktop" },
-    "linux": { "target": "AppImage", "category": "Network", "icon": "app/icon.png" },
-    "win": { "target": "nsis" },
-    "mac": { "target": "dmg", "category": "public.app-category.social-networking" }
+    "linux": {
+      "target": "AppImage",
+      "category": "Network",
+      "icon": "app/icon.png",
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "app/icon.ico",
+      "artifactName": "${productName}-${version}-${arch}-setup.${ext}"
+    },
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.social-networking",
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
+    }
   }
 }

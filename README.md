@@ -1,6 +1,17 @@
 # Weibo Group Chat Platform
 
+[中文文档](README.zh-CN.md)
+
 Go + TypeScript + PostgreSQL platform for archiving and browsing Weibo group chat messages.
+
+## Features
+
+- Archive Weibo group conversations with accounts, groups, members, messages, media metadata, crawl jobs, and session state.
+- Search archived messages by keyword, sender, date, group, and message type, with context windows and timeline navigation.
+- Monitor keywords and senders, then deliver matches to Telegram or Discord with per-rule routing, throttling, and quiet hours.
+- Export messages and user archives as CSV, XLSX, JSON, Markdown, or Markdown plus images.
+- Serve a web UI and REST API for browsing, administration, crawler health, notification diagnostics, and AI access.
+- Provide an optional Electron desktop client that remembers server addresses and isolated browser sessions.
 
 ## Architecture
 
@@ -226,6 +237,9 @@ Run the installer again to update the program. Uninstalling from Windows
 Settings preserves `%ProgramData%\WeiboGroup`, including credentials,
 profiles, exports and the database. Stop the service before copying this
 directory for a complete offline backup.
+
+Windows ARM64 and x86 desktop installers are also published. The x86 build uses
+Electron 43 because Electron 45 does not ship Windows ia32 binaries.
 
 To build from Linux, install the frontend dependencies with `npm ci` and
 use Go 1.25+, Zig, Python 3.11+, curl and OpenSSH. The Windows build host
