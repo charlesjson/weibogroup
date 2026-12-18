@@ -34,7 +34,8 @@ DEPS = {
 
 
 def run(*args, **options):
-    subprocess.run(args, check=True, cwd=ROOT, **options)
+    options.setdefault("cwd", ROOT)
+    subprocess.run(args, check=True, **options)
 
 
 def command(name):
