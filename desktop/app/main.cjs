@@ -1,6 +1,8 @@
 const { app, BrowserWindow, WebContentsView, Menu, ipcMain, session, shell } = require('electron');
+const { spawn } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
+const http = require('node:http');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
@@ -12,6 +14,52 @@ let window;
 let viewer;
 let timer;
 let state = { mode: 'settings', endpoint: '', origin: '', error: '' };
+const bundleRoot = path.resolve(__dirname, '../../..');
+const bundleLauncher = path.join(bundleRoot, process.platform === 'win32' ? 'start.cmd' : 'start.sh');
+const bundleMode = process.argv.includes('--bundle') || fs.existsSync(bundleLauncher);
+
+function defaultEndpoint() {
+  if (bundleMode || process.argv.includes('--local')) return 'http://127.0.0.1:8787';
+  const custom = process.argv.find((argument) => argument.startsWith('--server='));
+  if (custom) return custom.slice('--server='.length);
+  return process.env.WEIBOGROUP_SERVER;
+}
+
+function waitForViewer() {
+  return new Promise((resolve, reject) => {
+    const request = http.get('http://127.0.0.1:8787/health/ready', (response) => {
+      response.resume();
+      if (response.statusCode === 200) resolve();
+      else reject(new Error(`Viewer health check returned HTTP ${response.statusCode}`));
+    });
+    request.setTimeout(2000, () => {
+      request.destroy();
+      reject(new Error('Viewer health check timed out'));
+    });
+    request.on('error', reject);
+  });
+}
+
+function startLocalBundle() {
+  const child = process.platform === 'win32'
+    ? spawn('cmd.exe', ['/c', bundleLauncher], { detached: true, stdio: 'ignore', cwd: bundleRoot })
+    : spawn(bundleLauncher, [], { detached: true, stdio: 'ignore', cwd: bundleRoot });
+  child.unref();
+
+  const deadline = Date.now() + 90_000;
+  return new Promise((resolve, reject) => {
+    const check = () => {
+      waitForViewer().then(resolve, () => {
+        if (Date.now() >= deadline) {
+          reject(new Error('本地服务启动超时，请检查 Docker 和 logs 目录。'));
+          return;
+        }
+        setTimeout(check, 1000);
+      });
+    };
+    check();
+  });
+}
 
 function webURL(value) {
   try {
@@ -155,7 +203,16 @@ function createWindow() {
     } catch {
       /* First run. */
     }
-    if (serverAddress(saved)) connect(saved);
+    if (bundleMode) {
+      update({ mode: 'connecting', endpoint: 'http://127.0.0.1:8787', origin: '', error: '' });
+      startLocalBundle()
+        .then(() => connect('http://127.0.0.1:8787'))
+        .catch((error) => settings(error.message));
+    } else {
+      const fallback = defaultEndpoint();
+      if (serverAddress(saved)) connect(saved);
+      else if (serverAddress(fallback)) connect(fallback);
+    }
   });
   void window.loadFile(settingsFile);
 }

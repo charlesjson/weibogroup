@@ -245,6 +245,11 @@ The desktop client is a standalone Electron application with its own embedded
 Chromium runtime. It does not launch or depend on the system browser, but it
 still connects to a running WeiboGroup server.
 
+For a single package that contains the service stack and the Electron client,
+download `WeiboGroup-<version>-<os>-<arch>-all-in-one.zip`. Docker is required;
+the bundle starts PostgreSQL and Redis with Compose, then launches the local
+services and Electron client.
+
 To build from Linux, install the frontend dependencies with `npm ci` and
 use Go 1.25+, Zig, Python 3.11+, curl and OpenSSH. The Windows build host
 needs OpenSSH, tar and Visual Studio C++ x64 build tools. The build verifies

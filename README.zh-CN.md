@@ -26,6 +26,8 @@ Windows x64、ARM64 和 x86 均可下载对应的桌面客户端安装包。它�
 
 桌面客户端是独立的 Electron 应用，自带 Chromium 运行时，不调用系统浏览器；但它仍需要连接一个已运行的 WeiboGroup 服务。
 
+如果需要单包交付，下载 `WeiboGroup-<version>-<os>-<arch>-all-in-one.zip`。它包含服务端和 Electron 客户端，并使用 Docker Compose 启动 PostgreSQL 与 Redis；打开客户端后会自动拉起本地服务并连接 `http://127.0.0.1:8787/`。
+
 ### Ubuntu
 
 下载 Release 中的 `.AppImage`，赋予执行权限后运行：

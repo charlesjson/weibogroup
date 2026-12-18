@@ -8919,3 +8919,19 @@ after UI installation is required to load the new tool schemas/instructions.
 - [ ] 在 Release 工作流的 desktop 矩阵中加入 Windows x64 目标。
 - [ ] 更新中英文 README，明确 Electron 客户端不是系统浏览器外壳，也不内置服务端。
 - [ ] 触发一次工作流，确认新增的 x64 客户端安装包进入 Release。
+
+## 2026-12-18 Windows all-in-one 安装器
+
+目标是保留现有“服务 + 浏览器”的 Windows x64 安装器，同时新增一个包含全部爬虫服务和 Electron 客户端的 all-in-one 安装器。现有服务安装入口在 scripts/windows/build.py:1，NSIS 脚本在 scripts/windows/installer.nsi:1，Electron 启动逻辑在 desktop/app/main.cjs:1。
+
+该方案已被下方的 Docker 版跨平台 all-in-one 方案取代：Windows x64 继续保留现有服务安装器，Electron 与服务栈不再塞进同一个 NSIS 包。
+
+## 2026-12-18 跨平台 all-in-one 便携包
+
+目标是在 Windows x64 完整安装器之外，继续提供 Windows x64、Windows ARM64、Windows x86、Ubuntu 和 macOS 的 all-in-one 交付。包内包含各平台服务二进制、前端资源、Electron unpacked 客户端、配置样例、启动脚本和 Docker Compose 文件；PostgreSQL/Redis 由 Docker 提供。
+
+- [x] 新增脚本按目标平台构建服务二进制、Electron unpacked 目录和发布压缩包。
+- [x] 为 Windows x64、Windows ARM64、Windows x86、Ubuntu、macOS 生成对应 all-in-one 包，并在 Release 中上传。
+- [x] 包内提供启动脚本和说明，明确 Docker、PostgreSQL/Redis 依赖与浏览器访问入口。
+- [x] 更新工作流矩阵和 README，说明各平台 all-in-one 包的使用边界。
+- [x] 本地验证脚本语法、前端类型检查、Electron 冒烟测试、Docker Compose 健康检查和 Linux x64 打包产物。

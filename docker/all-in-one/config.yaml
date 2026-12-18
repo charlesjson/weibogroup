@@ -1,0 +1,48 @@
+chatUrl: https://api.weibo.com/chat#/chat
+profilesRootDir: profiles
+databaseUrl: postgres://postgres:postgres@localhost:5432/weibogroup
+captureDir: captures
+pollIntervalMs: 15000
+contactSyncIntervalMs: 900000
+realtimeEnabled: true
+realtimeConnectTimeoutMs: 30000
+historyScrollPages: 300
+queryCount: 20
+governorMode: enforce
+weiboRateLimit:
+  burst: 3
+  intervalMs: 2000
+catchupIntervalMsRange: [3000, 8000]
+timezone: Asia/Shanghai
+webHost: 127.0.0.1
+webPort: 8787
+publicBaseUrl: http://127.0.0.1:8787/
+headless: true
+chromiumArgs: []
+redisUrl: redis://localhost:6379
+redisChannel: weibogroup:group-updates
+redisConnectTimeoutMs: 2000
+registrationEnabled: true
+semanticSearch:
+  enabled: false
+  baseUrl: https://api.openai.com/v1
+  model: text-embedding-3-small
+  batchSize: 64
+  pollIntervalMs: 5000
+  reconcileLimit: 1000
+  candidateLimit: 200
+  requestTimeoutMs: 30000
+  maxInputCharacters: 6000
+  lexicalWeight: 0.45
+  semanticWeight: 0.55
+llm:
+  protocol: responses
+  maxMessages: 2000
+  maxInputCharacters: 1050000
+  maxOutputTokens: 384000
+  requestsPerWindow: 10
+  rateLimitWindowSeconds: 60
+  maxConcurrentRequests: 2
+  requestTimeoutMs: 60000
+  maxResponseBytes: 2097152
+  maxQueuedJobsPerUser: 8
