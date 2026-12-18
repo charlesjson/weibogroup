@@ -8900,4 +8900,4 @@ after UI installation is required to load the new tool schemas/instructions.
 - [x] 审查现有 Windows 构建链路，确认前端、六个 Go 服务、PostgreSQL、pgvector、FFmpeg、NSIS 和服务安装脚本的输入与输出。
 - [x] 为 scripts/windows/build.py 增加 `--local` 模式，在 Windows runner 上直接调用 vector.cmd 和 makensis，保留现有远端模式。
 - [x] 新增 `.github/workflows/windows-release.yml`，在 tag 或手动输入 tag 时触发，使用 Windows runner 编译并上传安装包。
-- [ ] 运行语法检查与本地可验证测试，推送后触发一次 Actions，确认安装包进入 Release。
+- [x] 运行语法检查与本地可验证测试，推送后触发一次 Actions，确认安装包进入 Release。

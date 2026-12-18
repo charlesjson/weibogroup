@@ -237,6 +237,9 @@ on Windows and retrieves the installer into `release/`.
 python3 scripts/windows/build.py -i ~/.ssh/id_ed25519 user@windows-host
 ```
 
+Tagged releases are built automatically by GitHub Actions and published to
+GitHub Releases.
+
 ### Development
 
 ```bash
