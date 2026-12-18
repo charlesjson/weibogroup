@@ -14,7 +14,7 @@ let window;
 let viewer;
 let timer;
 let state = { mode: 'settings', endpoint: '', origin: '', error: '' };
-const bundleRoot = path.resolve(__dirname, '../../..');
+const bundleRoot = path.resolve(__dirname, process.platform === 'darwin' ? '../../../../..' : '../../..');
 const bundleLauncher = path.join(bundleRoot, process.platform === 'win32' ? 'start.cmd' : 'start.sh');
 const bundleMode = process.argv.includes('--bundle') || fs.existsSync(bundleLauncher);
 

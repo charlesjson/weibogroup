@@ -85,6 +85,8 @@ def build_services(target_os, target_arch, binary_dir):
 def build_electron(target_os, target_arch):
     npm = command("npm.cmd" if os.name == "nt" else "npm")
     run(npm, "--prefix", "desktop", "ci")
+    if target_os == "windows" and target_arch == "386":
+        run(npm, "--prefix", "desktop", "install", "electron@43.10.1", "--no-save")
     shutil.rmtree(ROOT / "release" / "desktop", ignore_errors=True)
     platform_flag = {
         "windows": "--win",
@@ -93,9 +95,15 @@ def build_electron(target_os, target_arch):
     }[target_os]
     arch_flag = ELECTRON_ARCH[target_arch]
     run(npm, "--prefix", "desktop", "run", "dist", "--", platform_flag, arch_flag, "--dir")
-    unpacked = list((ROOT / "release" / "desktop").glob("*-unpacked"))
+    output_root = ROOT / "release" / "desktop"
+    if target_os == "darwin":
+        unpacked = [path for path in output_root.glob("*.app") if path.is_dir()]
+        unpacked += [path for path in output_root.glob("*/*.app") if path.is_dir()]
+    else:
+        executable = "WeiboGroup.exe" if target_os == "windows" else "weibogroup-desktop"
+        unpacked = [path for path in output_root.iterdir() if path.is_dir() and (path / executable).is_file()]
     if len(unpacked) != 1:
-        raise RuntimeError(f"Expected one Electron unpacked directory, found {len(unpacked)}")
+        raise RuntimeError(f"Expected one Electron output directory, found {len(unpacked)}")
     return unpacked[0]
 
 

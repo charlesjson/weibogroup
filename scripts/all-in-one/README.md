@@ -22,3 +22,5 @@ Run:
 ```
 
 The script starts PostgreSQL and Redis in Docker, applies database migrations, then starts the viewer, collector, matcher, analysis worker, and Telegram worker. Open the Electron client in the `electron` directory; it automatically connects to `http://127.0.0.1:8787/`.
+
+On macOS, open `electron/WeiboGroup.app`. On Windows x86, the bundle uses Electron 43 because Electron 45 does not ship a 32-bit runtime.
