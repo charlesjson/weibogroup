@@ -8910,4 +8910,4 @@ after UI installation is required to load the new tool schemas/instructions.
 - [x] 更新 desktop/package.json 的版本和产物命名，补 Windows ARM64、Windows x86、Ubuntu、macOS 的 Actions 矩阵。
 - [x] 为 Release 增加准备步骤，避免多个构建任务并发上传时竞争创建 Release。
 - [x] 新增 README.zh-CN.md，并在英文 README 顶部互相链接；两边都包含功能介绍、安装和构建说明。
-- [ ] 本地验证 YAML、Python、TypeScript 和桌面构建入口，推送后触发一次工作流并确认新增资产进入 Release。
+- [x] 本地验证 YAML、Python、TypeScript 和桌面构建入口，推送后触发一次工作流并确认新增资产进入 Release。
