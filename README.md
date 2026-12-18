@@ -241,6 +241,10 @@ directory for a complete offline backup.
 Windows ARM64 and x86 desktop installers are also published. The x86 build uses
 Electron 43 because Electron 45 does not ship Windows ia32 binaries.
 
+The desktop client is a standalone Electron application with its own embedded
+Chromium runtime. It does not launch or depend on the system browser, but it
+still connects to a running WeiboGroup server.
+
 To build from Linux, install the frontend dependencies with `npm ci` and
 use Go 1.25+, Zig, Python 3.11+, curl and OpenSSH. The Windows build host
 needs OpenSSH, tar and Visual Studio C++ x64 build tools. The build verifies

@@ -22,7 +22,9 @@ WeiboGroup 是一个用 Go、TypeScript 和 PostgreSQL 构建的微博群聊归�
 3. 打开桌面快捷方式或访问 `http://127.0.0.1:8787/`。
 4. 创建首个管理员账号，再在 **Admin → Accounts** 中添加微博账号并扫码登录。
 
-Windows ARM64 和 Windows x86 可下载对应的桌面客户端安装包。它们连接已部署的 WeiboGroup 服务，不内置 PostgreSQL。
+Windows x64、ARM64 和 x86 均可下载对应的桌面客户端安装包。它们连接已部署的 WeiboGroup 服务，不内置 PostgreSQL。
+
+桌面客户端是独立的 Electron 应用，自带 Chromium 运行时，不调用系统浏览器；但它仍需要连接一个已运行的 WeiboGroup 服务。
 
 ### Ubuntu
 

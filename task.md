@@ -8911,3 +8911,11 @@ after UI installation is required to load the new tool schemas/instructions.
 - [x] 为 Release 增加准备步骤，避免多个构建任务并发上传时竞争创建 Release。
 - [x] 新增 README.zh-CN.md，并在英文 README 顶部互相链接；两边都包含功能介绍、安装和构建说明。
 - [x] 本地验证 YAML、Python、TypeScript 和桌面构建入口，推送后触发一次工作流并确认新增资产进入 Release。
+
+## 2026-12-18 补充 Electron 独立客户端
+
+目标是在现有多平台 Release 里补一个 Windows x64 的纯 Electron 客户端安装包，并说明它不依赖系统浏览器，但仍需要连接一个已部署的 WeiboGroup 服务。现有桌面端入口是 desktop/package.json:1，Electron 自带 Chromium 运行时。
+
+- [ ] 在 Release 工作流的 desktop 矩阵中加入 Windows x64 目标。
+- [ ] 更新中英文 README，明确 Electron 客户端不是系统浏览器外壳，也不内置服务端。
+- [ ] 触发一次工作流，确认新增的 x64 客户端安装包进入 Release。

@@ -1,6 +1,8 @@
 # WeiboGroup 桌面客户端
 
-Windows、Linux 和 macOS 用户可从 GitHub Releases 下载对应的安装包。Windows ARM64 与 x86 均提供 NSIS 安装器，Linux 提供 AppImage，macOS 提供 DMG。
+Windows、Linux 和 macOS 用户可从 GitHub Releases 下载对应的安装包。Windows x64、ARM64 与 x86 均提供 NSIS 安装器，Linux 提供 AppImage，macOS 提供 DMG。
+
+桌面客户端是独立的 Electron 应用，自带 Chromium 运行时，不调用系统浏览器；但它连接的是远端 WeiboGroup 服务，不内置服务端和数据库。
 
 首次启动时，在「连接服务器」中填入平时打开聊天网页的网址，随后在服务器登录页输入用户名和密码。使用懒猫入口时，按页面提示完成微服登录。
 

@@ -67,6 +67,11 @@ jobs:
         include:
           - os: windows-latest
             electron: 45.4.1
+            arch: x64
+            target: --win nsis --x64
+            extension: exe
+          - os: windows-latest
+            electron: 45.4.1
             arch: arm64
             target: --win nsis --arm64
             extension: exe
