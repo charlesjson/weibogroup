@@ -10,6 +10,7 @@
   "realtimeConnectTimeoutMs": 30000,
   "historyScrollPages": 300,
   "queryCount": 20,
+  "webHost": "127.0.0.1",
   "webPort": 8787,
   "publicBaseUrl": "https://weibogroup.example.com/",
   "headless": true,

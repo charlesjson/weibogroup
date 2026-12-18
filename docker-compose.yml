@@ -4,6 +4,34 @@ services:
     # This image is the official Postgres 16 image with pgvector preinstalled.
     image: pgvector/pgvector:0.8.5-pg16-bookworm
     restart: unless-stopped
+    stop_grace_period: 60s
+    shm_size: 1536m
+    command:
+      - postgres
+      - -c
+      - shared_buffers=1GB
+      - -c
+      - effective_cache_size=6GB
+      - -c
+      - work_mem=16MB
+      - -c
+      - maintenance_work_mem=256MB
+      - -c
+      - wal_buffers=16MB
+      - -c
+      - max_wal_size=4GB
+      - -c
+      - min_wal_size=512MB
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - wal_compression=lz4
+      - -c
+      - random_page_cost=2.0
+      - -c
+      - effective_io_concurrency=16
+      - -c
+      - max_connections=120
     environment:
       POSTGRES_DB: weibogroup
       POSTGRES_USER: postgres
@@ -22,6 +50,7 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    stop_grace_period: 30s
     command:
       - redis-server
       - --appendonly
@@ -34,6 +63,10 @@ services:
       - --save
       - "60"
       - "10000"
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - allkeys-lru
     volumes:
       - redis-data:/data
     healthcheck:
@@ -75,6 +108,8 @@ services:
       # Per-account browser profiles are created dynamically by the onboarding
       # flow and persist in the weibo-profiles volume (no host hard-coding).
       WEIBO_PROFILES_DIR: /app/profiles
+      PG_POOL_MAX: "10"
+      GOMEMLIMIT: 512MiB
     command: ["/app/bin/weibogroup-collector"]
     volumes:
       - ./config:/app/config:ro
@@ -89,6 +124,7 @@ services:
       context: .
       dockerfile: docker/viewer-go.Dockerfile
     restart: unless-stopped
+    stop_grace_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
@@ -106,6 +142,8 @@ services:
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
       EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
       WEIBO_PROFILES_DIR: /app/profiles
+      PG_POOL_MAX: "20"
+      GOMEMLIMIT: 1GiB
     dns:
       - 10.10.20.1
       - 8.8.8.8
@@ -130,6 +168,7 @@ services:
       context: .
       dockerfile: docker/matcher.Dockerfile
     restart: unless-stopped
+    stop_grace_period: 20s
     depends_on:
       postgres:
         condition: service_healthy
@@ -137,6 +176,8 @@ services:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
       SERVICE_NAME: matcher
       LOG_DIR: /app/logs
+      PG_POOL_MAX: "8"
+      GOMEMLIMIT: 256MiB
     dns:
       - 10.10.20.1
       - 8.8.8.8
@@ -161,6 +202,8 @@ services:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
       SERVICE_NAME: telegram-worker
       LOG_DIR: /app/logs
+      PG_POOL_MAX: "8"
+      GOMEMLIMIT: 256MiB
     dns:
       - 10.10.20.1
       - 8.8.8.8
@@ -177,6 +220,7 @@ services:
       context: .
       dockerfile: docker/analysis-worker.Dockerfile
     restart: unless-stopped
+    stop_grace_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
@@ -189,6 +233,8 @@ services:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
       SERVICE_NAME: analysis-worker
       LOG_DIR: /app/logs
+      PG_POOL_MAX: "8"
+      GOMEMLIMIT: 512MiB
     dns:
       - 10.10.20.1
       - 8.8.8.8

@@ -191,6 +191,54 @@ src/
 
 ## Setup
 
+### Windows single-machine installation
+
+On Windows 11 x64 with the Microsoft Visual C++ x64 runtime, run
+`WeiboGroup-<version>-windows-x64.exe` as administrator. Open the WeiboGroup
+desktop shortcut or `http://127.0.0.1:8787/`, create the first administrator
+and add a Weibo account under **Admin → Accounts**. Scan the QR code with
+Weibo. Additional self-registration is disabled by default.
+
+The automatic `WeiboGroup` service runs the viewer, collector, matcher,
+notification worker, analysis worker and a private PostgreSQL 16 cluster
+with pgvector on `127.0.0.1:55432`. FFmpeg and FFprobe are bundled.
+The viewer uses its database polling fallback for realtime updates.
+Manage the service in `services.msc` and check `/health/ready` on the local
+web port. Logs are under `%ProgramData%\WeiboGroup\logs`.
+
+To allow LAN access, edit `%ProgramData%\WeiboGroup\config.yaml` as an
+administrator. Replace the example IP with this machine's LAN address.
+
+```yaml
+webHost: 0.0.0.0
+webPort: 8787
+publicBaseUrl: http://192.168.1.10:8787/
+```
+
+Run `Restart-Service WeiboGroup` in elevated PowerShell. The health checks
+and Windows shortcuts follow the listener. Allow the selected TCP port
+from the intended subnet in Windows Firewall. Existing configurations
+without `webHost` default to `127.0.0.1`. To listen on one network
+interface, use its IP as `webHost`. For IPv6, quote addresses such as
+`"::"`. Use `publicBaseUrl` for the address other devices use to open links.
+
+Run the installer again to update the program. Uninstalling from Windows
+Settings preserves `%ProgramData%\WeiboGroup`, including credentials,
+profiles, exports and the database. Stop the service before copying this
+directory for a complete offline backup.
+
+To build from Linux, install the frontend dependencies with `npm ci` and
+use Go 1.25+, Zig, Python 3.11+, curl and OpenSSH. The Windows build host
+needs OpenSSH, tar and Visual Studio C++ x64 build tools. The build verifies
+downloaded ZIPs, cross-compiles the application, then runs MSVC and NSIS
+on Windows and retrieves the installer into `release/`.
+
+```bash
+python3 scripts/windows/build.py -i ~/.ssh/id_ed25519 user@windows-host
+```
+
+### Development
+
 ```bash
 npm install
 # Copy and edit config
@@ -302,6 +350,8 @@ from the admin UI and enable group tracking there; `accounts` and
 | `redisUrl` | — | If unset, viewer polls DB for changes. Redis carries event hints and cache data, not the durable notification queue. |
 | `redisConnectTimeoutMs` | 2000 | Connection timeout for Redis |
 | `registrationEnabled` | `true` | Allow intranet registrations after the first administrator exists; `REGISTRATION_ENABLED=false` closes self-registration |
+| `webHost` | `127.0.0.1` | Viewer bind IP. The `-host` command-line flag overrides it. |
+| `webPort` | `8787` | Viewer TCP port, from 1 through 65535. |
 | `publicBaseUrl` | `http://localhost:<webPort>/` | Public Viewer origin used to build clickable AI message citations. `WEIBOGROUP_PUBLIC_BASE_URL` overrides it. |
 | `semanticSearch.enabled` | `false` | Enables incremental pgvector indexing and semantic/hybrid relevance search. `SEMANTIC_SEARCH_ENABLED` overrides it. |
 | `semanticSearch.baseUrl` | `https://api.openai.com/v1` | OpenAI-compatible embedding API base URL; `EMBEDDING_BASE_URL` overrides it. |

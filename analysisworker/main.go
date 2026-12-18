@@ -362,23 +362,8 @@ func run(ctx context.Context) error {
 }
 func main() {
 	flag.Parse()
-	if os.Geteuid() == 0 && os.Getenv("AI_ANALYSIS_SOCKET") == "/app/run/analysis/service.sock" { // Bootstrap the dedicated bind root on a fresh installation.
-		dir := "/app/run/analysis"
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			panic(err)
-		}
-		if err := os.Chown(dir, 1000, 1000); err != nil {
-			panic(err)
-		}
-		if err := syscall.Setgroups(nil); err != nil {
-			panic(err)
-		}
-		if err := syscall.Setgid(1000); err != nil {
-			panic(err)
-		}
-		if err := syscall.Setuid(1000); err != nil {
-			panic(err)
-		}
+	if err := prepareSocketDirectory(); err != nil {
+		panic(err)
 	}
 	out, closeLog := workerconfig.OpenServiceLog("analysis-worker.log", os.Stdout, "")
 	defer closeLog()

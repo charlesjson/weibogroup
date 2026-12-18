@@ -8,6 +8,8 @@ import (
 	"gopkg.in/yaml.v3"
 	"io"
 	"math"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -107,6 +109,7 @@ type WeiboRateLimitConfig struct {
 // Application is the shared configuration of the archive viewer and collector.
 // Load continues to implement the distinct file/env/LazyCat rules of the three existing workers.
 type Application struct {
+	WebHost          string `json:"webHost" yaml:"webHost"`
 	ViewerListenPort string `json:"-" yaml:"-"`
 	// Only used to keep configured vector queries on their existing handler until 3d.
 	ViewerSemanticEnabled bool   `json:"-" yaml:"-"`
@@ -170,6 +173,35 @@ func jsTruthy(value any) bool {
 	}
 }
 
+// ViewerURL is the local browser and probe address. A wildcard is only valid
+// for binding, and publicBaseUrl may point at an external reverse proxy.
+func (cfg Application) ViewerURL() string {
+	host := cfg.WebHost
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(cfg.WebPort)) + "/"
+}
+
+func listenHost(raw any) (string, error) {
+	if raw == nil {
+		return "127.0.0.1", nil
+	}
+	host, ok := raw.(string)
+	host = strings.TrimSpace(host)
+	if ok && (host == "" || strings.EqualFold(host, "localhost")) {
+		return "127.0.0.1", nil
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil || addr.Zone() != "" || addr.IsMulticast() {
+		return "", errors.New("invalid webHost: expected a local IP address or localhost")
+	}
+	return addr.Unmap().String(), nil
+}
+
 // Keep the source spelling separately: the default public URL interpolates it
 // before Node converts the listener port.
 func listenPort(raw any, deferFraction bool) (int, string, error) {
@@ -197,6 +229,8 @@ func listenPort(raw any, deferFraction bool) (int, string, error) {
 	}
 	return int(n), text, nil
 }
+
+var ErrNoApplicationConfig = errors.New("no application config file found")
 
 // LoadApplication uses the explicit path (or WEIBO_CHAT_CONFIG), then the same
 // relative fallback paths as the released TS entry points. Paths in the file
@@ -560,6 +594,10 @@ func decodeApplication(doc map[string]any, viewer bool) (Application, error) {
 	if _, err := whatwg.Parse(cfg.ChatURL); err != nil {
 		return cfg, errors.New("invalid chatUrl")
 	}
+	cfg.WebHost, err = listenHost(doc["webHost"])
+	if err != nil {
+		return cfg, err
+	}
 	var portText string
 	cfg.WebPort, portText, err = listenPort(doc["webPort"], viewer)
 	if err != nil {
@@ -644,7 +682,7 @@ func applicationDocumentSnapshot(explicit string) (map[string]any, string, []byt
 		}
 		return doc, name, data, nil
 	}
-	return nil, "", nil, errors.New("no application config file found")
+	return nil, "", nil, ErrNoApplicationConfig
 }
 
 func normalizePublicURL(value string) (string, error) {

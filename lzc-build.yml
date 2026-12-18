@@ -28,20 +28,30 @@ images:
 # on the same package-private bind sources in the generated Compose project.
 compose_override:
   services:
+    postgres:
+      restart: unless-stopped
+      stop_grace_period: 60s
+    redis:
+      restart: unless-stopped
+      stop_grace_period: 30s
     viewer:
       volumes:
         - /lzcsys/data/appvar/chestnut.app.weibogroup/analysis-rpc:/app/run/analysis:ro
+      stop_grace_period: 30s
       restart: unless-stopped
     collector:
+      stop_grace_period: 35s
       restart: unless-stopped
     matcher:
       volumes:
         - /lzcsys/data/appvar/chestnut.app.weibogroup/config:/app/config:ro
         - /lzcsys/data/appvar/chestnut.app.weibogroup/data:/app/data:ro
+      stop_grace_period: 20s
       restart: unless-stopped
     analysis-worker:
       volumes:
         - /lzcsys/data/appvar/chestnut.app.weibogroup/config:/app/config:ro
+      stop_grace_period: 30s
       restart: unless-stopped
     telegram-worker:
       volumes:

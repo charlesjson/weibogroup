@@ -33,6 +33,8 @@ catchupIntervalMsRange: [3000, 8000]
 # 日期查询过滤（from/to 的 YYYY-MM-DD）按此 IANA 时区解析为当天起止边界
 timezone: Asia/Shanghai
 
+# 网页监听 IP。设为 0.0.0.0 可监听所有 IPv4 网卡，局域网访问还需放行防火墙。
+webHost: 127.0.0.1
 webPort: 8787
 # 对外访问地址；AI 日报和 Telegram 引用链接使用它生成消息 URL。
 publicBaseUrl: https://weibogroup.example.com/

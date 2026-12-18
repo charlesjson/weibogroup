@@ -75,6 +75,30 @@ func hasRedEnvelopeCardHint(item map[string]any) bool {
 				return true
 			}
 		}
+		if img, ok := m["image"].(map[string]any); ok {
+			if strings.Contains(strings.ToLower(asStr(img["url"])), "/red_envelope/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isTruthyRedEnvelopeFlag(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case int:
+		return x == 1
+	case int64:
+		return x == 1
+	case float64:
+		return x == 1
+	case json.Number:
+		return strings.TrimSpace(x.String()) == "1"
+	case string:
+		s := strings.ToLower(strings.TrimSpace(x))
+		return s == "1" || s == "true"
 	}
 	return false
 }
@@ -89,6 +113,9 @@ func HasRedEnvelopePayload(raw map[string]any) bool {
 		if _, ok := raw[k].(map[string]any); ok {
 			return true
 		}
+	}
+	if isTruthyRedEnvelopeFlag(raw["is_redenvelope"]) || isTruthyRedEnvelopeFlag(raw["is_red_envelope"]) {
+		return true
 	}
 	if objType := strings.ToLower(asStr(raw["object_type"])); redEnvelopeObjectTypes[objType] {
 		return true

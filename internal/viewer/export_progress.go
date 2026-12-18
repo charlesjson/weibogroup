@@ -28,7 +28,7 @@ func (s *Server) SetExportDirectory(dir string) error {
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0002 != 0 {
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !trustedExportPermissions(path, info) {
 		return errors.New("export directory must be a trusted directory")
 	}
 	s.exportDirectory = path

@@ -128,11 +128,13 @@ func (s *Server) file(w http.ResponseWriter, r *http.Request, dir, name, typ str
 		return
 	}
 	defer root.Close()
-	if !filepath.IsLocal(name) || filepath.Clean(name) != name {
+	// URL paths use forward slashes even when the filesystem uses backslashes.
+	local, err := filepath.Localize(name)
+	if err != nil {
 		fileMissing(w, cache)
 		return
 	}
-	f, err := root.Open(name)
+	f, err := root.Open(local)
 	if err != nil {
 		fileMissing(w, cache)
 		return

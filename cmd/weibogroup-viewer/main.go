@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -24,21 +25,36 @@ const defaultRouteGroups = "identity,account-management,read-state,history-contr
 
 func run(ctx context.Context) error {
 	config := flag.String("config", "", "application config file")
-	host := flag.String("host", "127.0.0.1", "listener interface")
+	host := flag.String("host", "", "override the configured webHost")
 	groups := flag.String("groups", defaultRouteGroups, "comma-separated Go route groups")
 	ingress := flag.String("trusted-ingress", "", "comma-separated immediate ingress IPs trusted for client identity and protocol")
 	public := flag.String("public", "public", "built frontend directory")
 	exportDirectory := flag.String("export-dir", "data/exports", "export output directory")
 	docs := flag.String("docs", "assets/viewer-docs", "OpenAPI and Swagger UI directory")
 	healthcheck := flag.Bool("healthcheck", false, "probe local viewer HTTP readiness and exit")
-	healthcheckURL := flag.String("healthcheck-url", "http://127.0.0.1:8787/health/ready", "URL probed by -healthcheck")
+	healthcheckURL := flag.String("healthcheck-url", "", "override the configured readiness URL")
 	flag.Parse()
-	if *healthcheck {
+	if *healthcheck && *healthcheckURL != "" {
 		return runHealthcheck(ctx, *healthcheckURL)
 	}
 	cfg, err := workerconfig.LoadViewer(*config)
-	if err != nil {
+	if *healthcheck && errors.Is(err, workerconfig.ErrNoApplicationConfig) && *config == "" && os.Getenv("WEIBO_CHAT_CONFIG") == "" {
+		// Standalone probes also run in containers without the config mount.
+		cfg.WebPort = 8787
+	} else if err != nil {
 		return err
+	}
+	network := "tcp"
+	if *host != "" {
+		cfg.WebHost = *host
+	} else if cfg.WebHost == "0.0.0.0" {
+		// Go's generic TCP listener can also expose an IPv4 wildcard over IPv6.
+		network = "tcp4"
+	} else if cfg.WebHost == "::" {
+		network = "tcp6"
+	}
+	if *healthcheck {
+		return runHealthcheck(ctx, cfg.ViewerURL()+"health/ready")
 	}
 	logOut, closeLog := workerconfig.OpenServiceLog("viewer.log", os.Stderr, "")
 	defer closeLog()
@@ -66,7 +82,7 @@ func run(ctx context.Context) error {
 			return err
 		}
 	}
-	listener, err := net.Listen("tcp", net.JoinHostPort(*host, cfg.ViewerListenPort))
+	listener, err := net.Listen(network, net.JoinHostPort(cfg.WebHost, cfg.ViewerListenPort))
 	if err != nil {
 		slog.Error("viewer listen failed", "err", err)
 		return err

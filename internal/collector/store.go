@@ -1019,12 +1019,11 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 			SenderName        sql.NullString `gorm:"column:sender_name"`
 			MessageTime       sql.NullInt64  `gorm:"column:message_time"`
 			Quote             []byte         `gorm:"column:quote"`
-			MessageTypes      pq.StringArray `gorm:"column:message_types"`
 		}
 		if err := tx.gdb(ctx).Model(&models.Message{}).
 			Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("account_id = ? AND group_id = ? AND message_id = ?", msg.AccountID, msg.GroupID, msg.MessageID).
-			Select("is_deleted, recall_placeholder, alert_eligible, is_recalled, content, sender_uid, sender_name, message_time, quote, message_types").
+			Select("is_deleted, recall_placeholder, alert_eligible, is_recalled, content, sender_uid, sender_name, message_time, quote").
 			Take(&prior).Error; err != nil {
 			return err
 		}

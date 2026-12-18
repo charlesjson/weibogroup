@@ -14,13 +14,14 @@ application:
 services:
   postgres:
     image: registry.lazycat.cloud/u85917247/pgvector/pgvector:15e3545826e014d4
+    command: postgres -c shared_buffers=1GB -c effective_cache_size=6GB -c work_mem=16MB -c maintenance_work_mem=256MB -c wal_buffers=16MB -c max_wal_size=4GB -c min_wal_size=512MB -c checkpoint_completion_target=0.9 -c wal_compression=lz4 -c random_page_cost=2.0 -c effective_io_concurrency=16 -c max_connections=120
     environment:
       - POSTGRES_DB=weibogroup
       - POSTGRES_USER=postgres
       - POSTGRES_PASSWORD={{ stable_secret "postgres" }}
     binds:
       - /lzcapp/var/postgres:/var/lib/postgresql/data
-    shm_size: 256m
+    shm_size: 1536m
     healthcheck:
       test:
         - CMD-SHELL
@@ -30,7 +31,7 @@ services:
       retries: 20
   redis:
     image: registry.lazycat.cloud/u85917247/library/redis:c1d0e033c114b27c
-    command: redis-server --appendonly yes --appendfsync everysec --save 300 100 --save 60 10000
+    command: redis-server --appendonly yes --appendfsync everysec --save 300 100 --save 60 10000 --maxmemory 256mb --maxmemory-policy allkeys-lru
     binds:
       - /lzcapp/var/redis:/data
     healthcheck:
@@ -60,6 +61,8 @@ services:
       - OIDC_CLIENT_ID=${LAZYCAT_AUTH_OIDC_CLIENT_ID}
       - OIDC_CLIENT_SECRET=${LAZYCAT_AUTH_OIDC_CLIENT_SECRET}
       - OIDC_ISSUER_URI=https://{{ .S.BoxDomain }}/sys/oauth
+      - PG_POOL_MAX=20
+      - GOMEMLIMIT=1GiB
     binds:
       - /lzcapp/var/analysis-rpc:/app/run/analysis
       - /lzcapp/var/config:/app/config
@@ -80,6 +83,8 @@ services:
       - REDIS_URL=redis://redis.chestnut.app.weibogroup.lzcapp:6379
       - WEIBOGROUP_PUBLIC_BASE_URL=https://{{ .S.AppDomain }}/
       - WEIBOGROUP_MIGRATION_MODE=true
+      - PG_POOL_MAX=10
+      - GOMEMLIMIT=512MiB
     binds:
       - /lzcapp/var/config:/app/config
       - /lzcapp/var/data:/app/data
@@ -98,6 +103,8 @@ services:
       - PGPASSWORD={{ stable_secret "postgres" }}
       - WEIBOGROUP_MIGRATION_MODE=true
       - LOG_DIR=/app/logs
+      - PG_POOL_MAX=8
+      - GOMEMLIMIT=256MiB
     binds:
       - /lzcapp/var/config:/app/config
       - /lzcapp/var/data:/app/data
@@ -116,6 +123,8 @@ services:
       - WEIBOGROUP_PUBLIC_BASE_URL=https://{{ .S.AppDomain }}/
       - AI_ANALYSIS_SOCKET=/app/run/analysis/service.sock
       - LOG_DIR=/app/logs
+      - PG_POOL_MAX=8
+      - GOMEMLIMIT=256MiB
     binds:
       - /lzcapp/var/analysis-rpc:/app/run/analysis
       - /lzcapp/var/config:/app/config
@@ -137,6 +146,8 @@ services:
       - REDIS_URL=redis://redis.chestnut.app.weibogroup.lzcapp:6379
       - WEIBOGROUP_MIGRATION_MODE=true
       - LOG_DIR=/app/logs
+      - PG_POOL_MAX=8
+      - GOMEMLIMIT=512MiB
     binds:
       - /lzcapp/var/analysis-rpc:/app/run/analysis
       - /lzcapp/var/config:/app/config

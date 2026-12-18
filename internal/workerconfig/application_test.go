@@ -46,6 +46,33 @@ func TestApplicationConfig(t *testing.T) {
 	}
 }
 
+func TestViewerBindingAndLocalProbe(t *testing.T) {
+	t.Setenv("LLM_PROTOCOL", "responses")
+	for _, tc := range []struct {
+		host      any
+		bind, url string
+	}{
+		{nil, "127.0.0.1", "http://127.0.0.1:9010/"},
+		{"0.0.0.0", "0.0.0.0", "http://127.0.0.1:9010/"},
+		{"192.168.1.20", "192.168.1.20", "http://192.168.1.20:9010/"},
+		{"::", "::", "http://[::1]:9010/"},
+		{"fd00::2", "fd00::2", "http://[fd00::2]:9010/"},
+	} {
+		doc := map[string]any{"webHost": tc.host, "webPort": "9010", "publicBaseUrl": "https://example.org/"}
+		for _, viewer := range []bool{false, true} {
+			cfg, err := decodeApplication(doc, viewer)
+			if err != nil || cfg.WebHost != tc.bind || cfg.ViewerURL() != tc.url {
+				t.Errorf("webHost=%v viewer=%t: bind=%s url=%s err=%v", tc.host, viewer, cfg.WebHost, cfg.ViewerURL(), err)
+			}
+		}
+	}
+	for _, invalid := range []any{"http://192.168.1.20", "127.0.0.1:1234", "invalid", false} {
+		if _, err := listenHost(invalid); err == nil {
+			t.Errorf("accepted webHost %v", invalid)
+		}
+	}
+}
+
 func TestWorkerConfigRemainsIndependent(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv("WEIBO_CHAT_CONFIG", "config.yaml")
