@@ -9,6 +9,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -20,6 +22,7 @@ import (
 	"gorm.io/gorm/logger"
 	"weibogroup/internal/models"
 	"weibogroup/internal/weiboclient"
+	"weibogroup/internal/workerconfig"
 )
 
 func TestRedEnvelopePushFastPathAndNonRedEnvelopeShare(t *testing.T) {
@@ -658,5 +661,75 @@ func TestDirectRedEnvelopeFastPathFallsBackToWebIMInboxOnError(t *testing.T) {
 	}
 	if gotRecv := recvTimes.Take(redEvent); !gotRecv.Equal(recvAt) {
 		t.Fatalf("expected original recvAt preserved in recvTimes on fallback, got %v want %v", gotRecv, recvAt)
+	}
+}
+
+func TestMaintenanceStartBackgroundContactSyncSingleFlightAndStop(t *testing.T) {
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var contactCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/webim/2/direct_messages/contacts.json":
+			contactCalls.Add(1)
+			started <- struct{}{}
+			<-release
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"contacts": []map[string]any{
+					{"user": map[string]any{"id": "60001", "type": 2, "name": "Group One"}},
+				},
+			})
+		case "/webim/groupchat/query_join_groups.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"join_groups": []any{}})
+		case "/webim/2/direct_messages/public/contacts.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"contacts": []any{}})
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	store, _ := newRecordedStore(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sess := weiboclient.NewSession(localTestRoundTripper{strings.TrimPrefix(srv.URL, "http://")}, nil)
+	client := &WeiboClient{Session: sess}
+	acc := RuntimeAccount{ID: "acc-1", OwnerUserID: "owner-1"}
+	sched := NewLatestScheduler(store, client, nil, nil, acc.ID, 20, log)
+	cfg := workerconfig.Application{PollIntervalMS: 15000, ContactSyncIntervalMS: 900000}
+	maint := NewAccountMaintenance(store, client, nil, acc, sched, cfg, nil, log)
+
+	callStart := time.Now()
+	maint.StartBackgroundContactSync(context.Background(), "startup")
+	maint.StartBackgroundContactSync(context.Background(), "startup-dup")
+	if elapsed := time.Since(callStart); elapsed > 100*time.Millisecond {
+		t.Fatalf("StartBackgroundContactSync blocked caller for %v", elapsed)
+	}
+
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("expected background contact sync to invoke contacts endpoint")
+	}
+	time.Sleep(25 * time.Millisecond)
+	if got := contactCalls.Load(); got != 1 {
+		t.Fatalf("expected single-flight contact sync (1 call), got %d", got)
+	}
+
+	stopDone := make(chan struct{})
+	go func() {
+		maint.Stop()
+		close(stopDone)
+	}()
+	select {
+	case <-stopDone:
+		t.Fatal("expected maint.Stop() to wait for in-flight background contact sync")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-stopDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("maint.Stop() did not finish after releasing background contact sync")
 	}
 }

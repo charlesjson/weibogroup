@@ -34,6 +34,7 @@ const (
 	backfillInitialDelay       = 10 * time.Second
 	backfillChunkDelay         = 1 * time.Second
 	backfillRecentCheckSpacing = 30
+	pruneInitialDelay          = 30 * time.Second
 )
 
 type backfillKey struct {
@@ -548,6 +549,19 @@ func logFailure(task string, id int, err error) {
 }
 
 func periodic(ctx context.Context, name string, interval time.Duration, run func(context.Context) error) {
+	periodicWithDelay(ctx, name, 0, interval, run)
+}
+
+func periodicWithDelay(ctx context.Context, name string, initialDelay, interval time.Duration, run func(context.Context) error) {
+	if initialDelay > 0 {
+		timer := time.NewTimer(initialDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
@@ -604,7 +618,7 @@ func run() error {
 	}()
 	go func() {
 		defer tasks.Done()
-		periodic(ctx, "prune", reconcileInterval(), func(ctx context.Context) error {
+		periodicWithDelay(ctx, "prune", pruneInitialDelay, reconcileInterval(), func(ctx context.Context) error {
 			return gdb.WithContext(ctx).Where("created_at < ?", time.Now().Unix()-90*86400).Delete(&models.ActivityLog{}).Error
 		})
 	}()

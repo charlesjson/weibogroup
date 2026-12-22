@@ -265,7 +265,7 @@ func (w *worker) deliverDiscord(ctx context.Context, q queue, j job, b bot, clai
 	finishDur := time.Since(finishStart)
 	logPushDeliveryTiming("discord", q, j, claimStart, fenceDur, renderDur, apiDur, finishDur, totalDeliverDur, sendErr)
 	if err == nil && applied && sendErr == nil {
-		w.maybeRefreshDiscordTarget(ctx, dc, j)
+		w.enqueueDiscordTargetRefresh(dc, j)
 	}
 	return err
 }

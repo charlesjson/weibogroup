@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 type mediaTransport func(*http.Request) (*http.Response, error)
@@ -180,5 +182,44 @@ func TestDetectedImageContentType(t *testing.T) {
 				t.Fatalf("detectedImageContentType(%q, ...) = (%q, %v), want (%q, %v)", tc.ct, gotCT, gotOK, tc.wantCT, tc.wantOK)
 			}
 		})
+	}
+}
+
+func TestStartupBackgroundDelaysCancelCleanly(t *testing.T) {
+	origMedia := mediaPruneInitialDelay
+	origSession := sessionPruneInitialDelay
+	origAI := aiSchedulerInitialDelay
+	mediaPruneInitialDelay = 5 * time.Second
+	sessionPruneInitialDelay = 5 * time.Second
+	aiSchedulerInitialDelay = 5 * time.Second
+	t.Cleanup(func() {
+		mediaPruneInitialDelay = origMedia
+		sessionPruneInitialDelay = origSession
+		aiSchedulerInitialDelay = origAI
+	})
+
+	// Non-nil placeholder *gorm.DB would panic if any DB query ran at t=0;
+	// proving both zero t=0 DB writes and immediate cancellation on shutdown.
+	placeholderDB := &gorm.DB{}
+
+	m := newMediaProxy()
+	m.startPruning(placeholderDB)
+	s := &Server{orm: placeholderDB}
+	s.startSessionPruning()
+	sch := newAISummaryScheduler(s)
+	sch.start()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.close()
+		s.stopPrune()
+		<-s.pruneDone
+		sch.close()
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("startup background tasks did not exit promptly on cancel during initial delay")
 	}
 }

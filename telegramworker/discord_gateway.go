@@ -61,12 +61,16 @@ func (w *worker) discordSupervisors(ctx context.Context) {
 				}
 			}
 			w.pruneDiscordClients(desired)
+			var stopping []*discordRunner
 			for id, r := range running {
 				if desired[id] != r.client.bot {
 					r.cancel()
-					<-r.done
+					stopping = append(stopping, r)
 					delete(running, id)
 				}
+			}
+			for _, r := range stopping {
+				<-r.done
 			}
 			for id, b := range desired {
 				if running[id] == nil {
@@ -80,6 +84,8 @@ func (w *worker) discordSupervisors(ctx context.Context) {
 					running[id] = r
 					go w.runDiscordSession(rctx, r)
 				}
+			}
+			for id := range desired {
 				w.discordHeartbeat(ctx, running[id])
 			}
 		} else if ctx.Err() == nil {

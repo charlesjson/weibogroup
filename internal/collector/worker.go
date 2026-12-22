@@ -247,23 +247,34 @@ func RunAccountWorker(ctx context.Context, deps WorkerDeps, account RuntimeAccou
 		return realtimeHealthy.Load()
 	}, log)
 
-	if err := maint.SyncContactGroups(workerCtx); err != nil {
-		return OutcomeFailed, err
-	}
-	_ = deps.Store.UpdateSessionStatus(workerCtx, account.ID, AccountStatusActive, &generation)
-	PublishAccountStatus(workerCtx, deps.Bus, account.ID, true, AccountStatusActive)
-	log.Info("session online", "sessionStatus", AccountStatusActive)
-
-	if _, err := fidQueue.EnqueueMissingRepairs(workerCtx, account.ID, ""); err != nil {
-		log.Warn("failed to enqueue missing fid repairs", "err", err.Error())
-	}
+	// Load existing tracked groups from DB first so persistent accounts can bring
+	// WebIM realtime online immediately without waiting on SyncContactGroups or
+	// ListBrokenFIDAssets. Fresh accounts (0 tracked groups) and --once still sync
+	// contacts synchronously before collecting.
 	if err := scheduler.RefreshGroups(workerCtx); err != nil {
 		return OutcomeFailed, err
 	}
 	groups := scheduler.Groups()
+	needSyncContactsNow := runOnce || len(groups) == 0
+	if needSyncContactsNow {
+		if err := maint.SyncContactGroups(workerCtx); err != nil {
+			return OutcomeFailed, err
+		}
+		if err := scheduler.RefreshGroups(workerCtx); err != nil {
+			return OutcomeFailed, err
+		}
+		groups = scheduler.Groups()
+	}
+
+	_ = deps.Store.UpdateSessionStatus(workerCtx, account.ID, AccountStatusActive, &generation)
+	PublishAccountStatus(workerCtx, deps.Bus, account.ID, true, AccountStatusActive)
+	log.Info("session online", "sessionStatus", AccountStatusActive)
 	log.Info("tracking groups", "count", len(groups))
 
 	if runOnce {
+		if _, err := fidQueue.EnqueueMissingRepairs(workerCtx, account.ID, ""); err != nil {
+			log.Warn("failed to enqueue missing fid repairs", "err", err.Error())
+		}
 		if len(groups) == 0 {
 			return OutcomeNoGroups, nil
 		}
@@ -281,25 +292,35 @@ func RunAccountWorker(ctx context.Context, deps WorkerDeps, account RuntimeAccou
 		return OutcomeCollected, nil
 	}
 
-	if deps.Cfg.RealtimeEnabled {
-		log.Info("starting realtime listener in background")
-		realtimeWG.Add(1)
-		go func() {
-			defer realtimeWG.Done()
-			ConsumePush(workerCtx, deps.Store, client, scheduler, deps.Bus, fidQueue, *rowAcc,
-				func() { realtimeSeen.Store(true) },
-				func(h bool) { realtimeHealthy.Store(h) },
-				log,
-			)
-		}()
-	}
+	// Install full watchdog before startup collection so heartbeats run immediately.
+	// Heavy housekeeping sweeps run in a single-flight background goroutine so DB I/O
+	// stalls can never block account lease renewal.
+	var sweepInFlight sync.Mutex
+	sweepActive := false
+	triggerHousekeepingSweeps := func() {
+		if workerCtx.Err() != nil {
+			return
+		}
+		sweepInFlight.Lock()
+		if sweepActive {
+			sweepInFlight.Unlock()
+			return
+		}
+		sweepActive = true
+		watchdogWG.Add(1)
+		sweepInFlight.Unlock()
 
-	if err := RunStartupCollectionPass(workerCtx, deps, client, groups, fidQueue, log); err != nil {
-		return OutcomeFailed, err
-	}
-	maint.StartBackgroundDMSync(workerCtx, 10, 30)
-	if !leaseHeld.Load() || workerCtx.Err() != nil {
-		return OutcomeInterrupted, nil
+		go func() {
+			defer watchdogWG.Done()
+			defer func() {
+				sweepInFlight.Lock()
+				sweepActive = false
+				sweepInFlight.Unlock()
+			}()
+			_, _ = SweepDurationExpiredJobs(workerCtx, deps.Store, deps.Bus, account.ID)
+			_, _ = SweepClockSkewedJobs(workerCtx, deps.Store, deps.Bus, account.ID)
+			_, _ = ReconcileOpenGapCatchups(workerCtx, deps.Store, deps.Bus, account.ID, deps.Cfg.QueryCount, log)
+		}()
 	}
 
 	watchdogMu.Lock()
@@ -320,11 +341,43 @@ func RunAccountWorker(ctx context.Context, deps WorkerDeps, account RuntimeAccou
 			realtimeSeen.Store(true)
 		}
 		_ = deps.Store.UpdateSessionStatus(workerCtx, account.ID, snap.SessionStatus, &generation)
-		_, _ = SweepDurationExpiredJobs(workerCtx, deps.Store, deps.Bus, account.ID)
-		_, _ = SweepClockSkewedJobs(workerCtx, deps.Store, deps.Bus, account.ID)
-		_, _ = ReconcileOpenGapCatchups(workerCtx, deps.Store, deps.Bus, account.ID, deps.Cfg.QueryCount, log)
+		triggerHousekeepingSweeps()
 	}
 	watchdogMu.Unlock()
+
+	if deps.Cfg.RealtimeEnabled {
+		log.Info("starting realtime listener in background")
+		realtimeWG.Add(1)
+		go func() {
+			defer realtimeWG.Done()
+			ConsumePush(workerCtx, deps.Store, client, scheduler, deps.Bus, fidQueue, *rowAcc,
+				func() { realtimeSeen.Store(true) },
+				func(h bool) { realtimeHealthy.Store(h) },
+				log,
+			)
+		}()
+	}
+
+	if !needSyncContactsNow {
+		maint.StartBackgroundContactSync(workerCtx, "startup")
+	}
+	// Run broken-FID repair scan asynchronously after WebIM realtime has started so
+	// large message_assets scans never delay WebIM connection or red-packet delivery.
+	realtimeWG.Add(1)
+	go func() {
+		defer realtimeWG.Done()
+		if _, rerr := fidQueue.EnqueueMissingRepairs(workerCtx, account.ID, ""); rerr != nil && workerCtx.Err() == nil {
+			log.Warn("failed to enqueue missing fid repairs", "err", rerr.Error())
+		}
+	}()
+
+	if err := RunStartupCollectionPass(workerCtx, deps, client, groups, fidQueue, log); err != nil {
+		return OutcomeFailed, err
+	}
+	maint.StartBackgroundDMSync(workerCtx, 10, 30)
+	if !leaseHeld.Load() || workerCtx.Err() != nil {
+		return OutcomeInterrupted, nil
+	}
 
 	hctx := HistoryQuantumContext{
 		Store:          deps.Store,

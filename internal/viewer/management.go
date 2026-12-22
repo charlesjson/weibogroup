@@ -118,6 +118,8 @@ func (s *Server) secure(r *http.Request) bool {
 	return r.TLS != nil
 }
 
+var sessionPruneInitialDelay = 30 * time.Second
+
 func (s *Server) startSessionPruning() {
 	if s.orm == nil {
 		return
@@ -127,6 +129,15 @@ func (s *Server) startSessionPruning() {
 	s.pruneDone = make(chan struct{})
 	go func() {
 		defer close(s.pruneDone)
+		if sessionPruneInitialDelay > 0 {
+			timer := time.NewTimer(sessionPruneInitialDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
 		timer := time.NewTicker(24 * time.Hour)
 		defer timer.Stop()
 		for {

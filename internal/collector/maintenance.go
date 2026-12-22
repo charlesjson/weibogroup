@@ -47,6 +47,10 @@ type AccountMaintenance struct {
 	refreshInFlight sync.Mutex
 	refreshActive   bool
 	refreshWG       sync.WaitGroup
+	contactInFlight sync.Mutex
+	contactActive   bool
+	contactWG       sync.WaitGroup
+	contactMu       sync.Mutex
 	dmInFlight      sync.Mutex
 	dmActive        bool
 	dmWG            sync.WaitGroup
@@ -234,11 +238,53 @@ func (m *AccountMaintenance) SyncContactGroups(ctx context.Context) error {
 
 func (m *AccountMaintenance) refreshContactsWithRetry(ctx context.Context, reason string) {
 	if err := m.SyncContactGroups(ctx); err != nil {
+		m.contactMu.Lock()
 		m.nextContactAt = time.Now().Add(min(m.contactSyncInterval, time.Minute))
+		m.contactMu.Unlock()
 		m.log.Warn("contact group sync failed; scheduled retry", "reason", reason, "err", err.Error())
 		return
 	}
+	m.contactMu.Lock()
 	m.nextContactAt = time.Now().Add(m.contactSyncInterval)
+	m.contactMu.Unlock()
+	if m.scheduler != nil && ctx.Err() == nil {
+		if rerr := m.scheduler.RefreshGroups(ctx); rerr != nil && ctx.Err() == nil {
+			m.log.Warn("group list refresh after contact sync failed", "reason", reason, "err", rerr.Error())
+		}
+	}
+}
+
+func (m *AccountMaintenance) isContactSyncDue(now time.Time) bool {
+	m.contactMu.Lock()
+	defer m.contactMu.Unlock()
+	return !now.Before(m.nextContactAt)
+}
+
+// StartBackgroundContactSync runs SyncContactGroups and refreshes the scheduler's
+// tracked group cache in a single-flight background goroutine so startup and
+// fallback group polls are never blocked by contact/DM thread discovery.
+func (m *AccountMaintenance) StartBackgroundContactSync(ctx context.Context, reason string) {
+	if ctx.Err() != nil {
+		return
+	}
+	m.contactInFlight.Lock()
+	if m.contactActive {
+		m.contactInFlight.Unlock()
+		return
+	}
+	m.contactActive = true
+	m.contactWG.Add(1)
+	m.contactInFlight.Unlock()
+
+	go func() {
+		defer m.contactWG.Done()
+		defer func() {
+			m.contactInFlight.Lock()
+			m.contactActive = false
+			m.contactInFlight.Unlock()
+		}()
+		m.refreshContactsWithRetry(ctx, reason)
+	}()
 }
 
 func (m *AccountMaintenance) RunPass(ctx context.Context) {
@@ -259,7 +305,7 @@ func (m *AccountMaintenance) RunPass(ctx context.Context) {
 	gov := m.client.Governor
 	if m.resumePending && (gov == nil || !gov.ShouldPauseBackgroundWork()) {
 		m.log.Info("resume recovery triggered")
-		m.refreshContactsWithRetry(ctx, "resume-recovery")
+		m.StartBackgroundContactSync(ctx, "resume-recovery")
 		if err := m.scheduler.TriggerAll(ctx, "resume-recovery", true); err != nil {
 			m.log.Warn("resume recovery snapshot failed; will retry", "err", err.Error())
 		} else {
@@ -273,9 +319,7 @@ func (m *AccountMaintenance) RunPass(ctx context.Context) {
 	if !m.resumePending && !now.Before(m.nextPollAt) {
 		m.nextPollAt = now.Add(m.pollInterval)
 		if gov == nil || !gov.ShouldPauseBackgroundWork() {
-			if !now.Before(m.nextContactAt) {
-				m.refreshContactsWithRetry(ctx, "fallback-timer")
-			}
+			contactDue := m.isContactSyncDue(now)
 			m.lastPollOkMu.Lock()
 			outageDur := now.Sub(m.lastPollOkMono)
 			m.lastPollOkMu.Unlock()
@@ -294,8 +338,11 @@ func (m *AccountMaintenance) RunPass(ctx context.Context) {
 					m.setLastSuccessfulPoll(&ep, time.Now())
 				}
 			}
-			// Run DM syncing asynchronously after group polling so 15-30 DM REST calls
-			// never delay fallback group polls or red-packet discovery.
+			// Run contact and DM syncing asynchronously after group polling so
+			// discovery/DM REST calls never delay fallback group polls or red-packet discovery.
+			if contactDue {
+				m.StartBackgroundContactSync(ctx, "fallback-timer")
+			}
 			m.StartBackgroundDMSync(ctx, 15, 30)
 		}
 	}
@@ -445,5 +492,6 @@ func (m *AccountMaintenance) StartBackgroundDMSync(ctx context.Context, maxThrea
 
 func (m *AccountMaintenance) Stop() {
 	m.refreshWG.Wait()
+	m.contactWG.Wait()
 	m.dmWG.Wait()
 }

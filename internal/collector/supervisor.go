@@ -272,6 +272,11 @@ func Run(ctx context.Context, store *Store, bus *realtime.Bus, cfg workerconfig.
 				}
 			}
 		}
+		// Yield briefly on startup so account restore and WebIM connection do not
+		// contend with initial quote-repair DB scans.
+		if !weiboclient.SleepContext(repairCtx, 5*time.Second) {
+			return
+		}
 		runQuoteRepairTick()
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()

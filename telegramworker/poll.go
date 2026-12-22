@@ -121,12 +121,16 @@ func (w *worker) pollers(ctx context.Context) {
 				}
 			}
 			w.pruneTelegramClients(desired)
+			var stopping []*poller
 			for id, p := range running {
 				if desired[id] != p.client.bot {
 					p.cancel()
-					<-p.done
+					stopping = append(stopping, p)
 					delete(running, id)
 				}
+			}
+			for _, p := range stopping {
+				<-p.done
 			}
 			for id, b := range desired {
 				if running[id] == nil {
@@ -135,6 +139,8 @@ func (w *worker) pollers(ctx context.Context) {
 					running[id] = p
 					go w.poll(pctx, p)
 				}
+			}
+			for id := range desired {
 				w.heartbeat(ctx, running[id])
 			}
 		} else if ctx.Err() == nil {

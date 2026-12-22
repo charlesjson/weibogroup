@@ -612,3 +612,48 @@ func TestBackfillRunnerWindowedBurstPagination(t *testing.T) {
 		t.Fatalf("expected same-timestamp burst to terminate cleanly, got more=%v recentPageStart=%d", more, runner.recentPageStart)
 	}
 }
+
+func TestPeriodicWithDelayCancelAndRun(t *testing.T) {
+	// Cancel during initialDelay must exit promptly without calling run.
+	ctx, cancel := context.WithCancel(context.Background())
+	var calls int
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		periodicWithDelay(ctx, "prune", 5*time.Second, time.Minute, func(context.Context) error {
+			calls++
+			return nil
+		})
+	}()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("periodicWithDelay did not exit promptly on cancel during initialDelay")
+	}
+	if calls != 0 {
+		t.Fatalf("expected 0 calls when cancelled during initialDelay, got %d", calls)
+	}
+
+	// After initialDelay elapses, run executes cleanly.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	ran := make(chan struct{}, 1)
+	done2 := make(chan struct{})
+	go func() {
+		defer close(done2)
+		periodicWithDelay(ctx2, "prune", 15*time.Millisecond, time.Hour, func(context.Context) error {
+			select {
+			case ran <- struct{}{}:
+			default:
+			}
+			cancel2()
+			return nil
+		})
+	}()
+	select {
+	case <-ran:
+	case <-time.After(time.Second):
+		t.Fatal("periodicWithDelay did not run after initialDelay")
+	}
+	<-done2
+}

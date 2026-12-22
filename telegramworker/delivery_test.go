@@ -699,3 +699,95 @@ func TestPushDeliveryTimingLogsAndErrorClass(t *testing.T) {
 		t.Fatalf("pushErrorClass(timeout) = %q, want network_or_timeout", got)
 	}
 }
+
+func TestDeliverDiscordAsyncTargetRefresh(t *testing.T) {
+	getChannelStarted := make(chan struct{})
+	releaseGetChannel := make(chan struct{})
+	targetUpdated := make(chan struct{}, 1)
+	var sendCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/messages"):
+			sendCalls.Add(1)
+			_, _ = rw.Write([]byte(`{"id":"m1"}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/channels/"):
+			select {
+			case <-getChannelStarted:
+			default:
+				close(getChannelStarted)
+			}
+			<-releaseGetChannel
+			_, _ = rw.Write([]byte(`{"id":"chan-9","type":0,"name":"alerts"}`))
+		default:
+			http.NotFound(rw, r)
+		}
+	}))
+	defer srv.Close()
+
+	orm, _ := openMockGormDB(t, func(query string, args []any) ([]string, [][]driver.Value, int64, error) {
+		switch {
+		case strings.Contains(query, `UPDATE "push_jobs"`):
+			return nil, nil, 1, nil
+		case strings.Contains(query, `FROM "push_targets"`):
+			return []string{"chat_type", "display_name", "updated_at"}, [][]driver.Value{{"", "", int64(0)}}, 1, nil
+		case strings.Contains(query, `UPDATE "push_targets"`):
+			select {
+			case targetUpdated <- struct{}{}:
+			default:
+			}
+			return nil, nil, 1, nil
+		}
+		return nil, nil, 0, nil
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	w := &worker{db: orm, zone: time.UTC}
+	defer w.closeIdleClients()
+	w.startTargetRefresher(ctx, &wg)
+
+	j := job{
+		id:        301,
+		owner:     "owner-1",
+		channel:   9,
+		chat:      "chan-9",
+		token:     "claim-dc",
+		priority:  models.PriorityUrgent,
+		createdAt: time.Now().Unix(),
+		raw:       `{"messageTypes":["red_envelope"],"senderName":"Bob","groupName":"VIP","content":""}`,
+	}
+	b := bot{ID: 9, Platform: "discord", Owner: "owner-1", Token: "dc-tok", Root: srv.URL, Locale: "zh-CN"}
+
+	deliverDone := make(chan error, 1)
+	go func() {
+		deliverDone <- w.deliverDiscord(ctx, discordPushes, j, b, time.Now(), time.Millisecond)
+	}()
+
+	select {
+	case err := <-deliverDone:
+		if err != nil {
+			t.Fatalf("deliverDiscord failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("deliverDiscord blocked waiting for Discord getChannel target refresh")
+	}
+	if sendCalls.Load() != 1 {
+		t.Fatalf("expected 1 Discord sendMessage call, got %d", sendCalls.Load())
+	}
+
+	select {
+	case <-getChannelStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected async target refresher to invoke Discord getChannel")
+	}
+	close(releaseGetChannel)
+	select {
+	case <-targetUpdated:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected async target refresher to update Discord push_targets")
+	}
+
+	cancel()
+	wg.Wait()
+}

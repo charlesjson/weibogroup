@@ -23,6 +23,8 @@ const maxAssetBytes = 200 * 1024 * 1024
 const maxAMRBytes = 16 * 1024 * 1024
 const maxMP3Bytes = 32 * 1024 * 1024
 
+var mediaPruneInitialDelay = 30 * time.Second
+
 type mediaReply struct {
 	status  int
 	headers map[string]string
@@ -397,6 +399,15 @@ func (m *mediaProxy) startPruning(orm *gorm.DB) {
 	m.pruneDone = make(chan struct{})
 	go func() {
 		defer close(m.pruneDone)
+		if mediaPruneInitialDelay > 0 {
+			timer := time.NewTimer(mediaPruneInitialDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
 		tick := time.NewTicker(24 * time.Hour)
 		defer tick.Stop()
 		for {

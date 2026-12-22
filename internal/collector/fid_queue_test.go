@@ -91,6 +91,85 @@ func TestFidQueueNegativeCacheSkipsRetriesUntilBackoffExpiresAndClearsOnSuccess(
 	q.Drain(context.Background())
 }
 
+func TestFidQueueLivePriorityOverRepairsAndRepairFailureBackoff(t *testing.T) {
+	firstRepairStarted := make(chan struct{})
+	releaseFirstRepair := make(chan struct{})
+	liveDone := make(chan struct{})
+	var maxConcurrentRepairs atomic.Int32
+	var activeRepairs atomic.Int32
+
+	q := NewFidWorkQueue(nil, nil, nil)
+	q.repairBasePace = 10 * time.Millisecond
+	q.repairMaxPace = 80 * time.Millisecond
+	q.fetchMeta = func(ctx context.Context, fid string) (any, error) {
+		if fid == "live-1" {
+			close(liveDone)
+			return map[string]any{"filename": "live.png"}, nil
+		}
+		cur := activeRepairs.Add(1)
+		for {
+			prev := maxConcurrentRepairs.Load()
+			if cur <= prev || maxConcurrentRepairs.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer activeRepairs.Add(-1)
+		if fid == "repair-1" {
+			close(firstRepairStarted)
+			<-releaseFirstRepair
+		}
+		return nil, ErrGovernorPaused
+	}
+
+	mids := map[string]struct{}{"m1": {}}
+	q.enqueueTask("acc1", "grp1", "repair-1", mids, true)
+	<-firstRepairStarted
+	// Enqueue a second repair while repair-1 is active -> must stay capped at fidMaxRepairConcurrent (1).
+	q.enqueueTask("acc1", "grp1", "repair-2", mids, true)
+	// Enqueue a live task -> must immediately run in the second worker slot ahead of repair-2!
+	q.Enqueue("acc1", "grp1", "live-1", mids)
+
+	select {
+	case <-liveDone:
+	case <-time.After(time.Second):
+		t.Fatal("expected live FID task to preempt queued repairs and run immediately")
+	}
+	if got := maxConcurrentRepairs.Load(); got > fidMaxRepairConcurrent {
+		t.Fatalf("expected at most %d concurrent repair, got %d", fidMaxRepairConcurrent, got)
+	}
+
+	close(releaseFirstRepair)
+	q.Drain(context.Background())
+
+	// ErrGovernorPaused must not record negative cache failures.
+	q.mu.Lock()
+	_, recorded := q.failed["repair-1"]
+	q.mu.Unlock()
+	if recorded {
+		t.Fatal("expected ErrGovernorPaused not to populate failed negative cache")
+	}
+
+	// Verify exponential consecutive-failure pacing and reset on success.
+	q2 := NewFidWorkQueue(nil, nil, nil)
+	q2.repairBasePace = 10 * time.Millisecond
+	q2.repairMaxPace = 80 * time.Millisecond
+	wantFails := []time.Duration{
+		10 * time.Millisecond,
+		20 * time.Millisecond,
+		40 * time.Millisecond,
+		80 * time.Millisecond,
+		80 * time.Millisecond,
+	}
+	for i, want := range wantFails {
+		if got := q2.nextRepairDelay(true); got != want {
+			t.Fatalf("consec fail #%d: got %v want %v", i+1, got, want)
+		}
+	}
+	if got := q2.nextRepairDelay(false); got != 10*time.Millisecond {
+		t.Fatalf("expected reset to base pace 10ms on success, got %v", got)
+	}
+}
+
 func (q *FidWorkQueue) activeCount() int {
 	q.mu.Lock()
 	defer q.mu.Unlock()

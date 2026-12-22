@@ -36,8 +36,9 @@ const (
 var publicationChunkPace = 250 * time.Millisecond
 
 type targetRefreshTask struct {
-	client *client
-	job    job
+	tg  *client
+	dc  *discordClient
+	job job
 }
 
 type retryScheduleKey struct {
@@ -141,7 +142,11 @@ func (w *worker) startTargetRefresher(ctx context.Context, wg *sync.WaitGroup) {
 			case <-ctx.Done():
 				return
 			case task := <-ch:
-				w.maybeRefreshTelegramTarget(ctx, task.client, task.job)
+				if task.dc != nil {
+					w.maybeRefreshDiscordTarget(ctx, task.dc, task.job)
+				} else if task.tg != nil {
+					w.maybeRefreshTelegramTarget(ctx, task.tg, task.job)
+				}
 			}
 		}
 	}()
@@ -158,7 +163,23 @@ func (w *worker) enqueueTelegramTargetRefresh(c *client, j job) {
 		return
 	}
 	select {
-	case ch <- targetRefreshTask{client: c, job: j}:
+	case ch <- targetRefreshTask{tg: c, job: j}:
+	default:
+	}
+}
+
+func (w *worker) enqueueDiscordTargetRefresh(dc *discordClient, j job) {
+	if !w.shouldRefreshTarget("discord", j.channel, j.chat, time.Now()) {
+		return
+	}
+	w.targetRefreshMu.Lock()
+	ch := w.targetRefreshCh
+	w.targetRefreshMu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- targetRefreshTask{dc: dc, job: j}:
 	default:
 	}
 }

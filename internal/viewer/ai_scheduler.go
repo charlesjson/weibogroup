@@ -24,6 +24,8 @@ const (
 	aiSchedulerMaxRunnable = 10
 )
 
+var aiSchedulerInitialDelay = 15 * time.Second
+
 type aiSummaryScheduler struct {
 	server *Server
 
@@ -53,6 +55,15 @@ func (sch *aiSummaryScheduler) start() {
 
 	go func() {
 		defer close(sch.done)
+		if aiSchedulerInitialDelay > 0 {
+			timer := time.NewTimer(aiSchedulerInitialDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
 		sch.tick(ctx, nil)
 		ticker := time.NewTicker(aiSchedulerInterval)
 		defer ticker.Stop()
