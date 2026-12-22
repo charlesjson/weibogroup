@@ -109,10 +109,9 @@ func TestRecallRepairLostAcknowledgement(t *testing.T) {
 			return
 		}
 		if drainFinal {
-			var sent struct {
-				Text string `json:"text"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&sent); err != nil || !strings.Contains(sent.Text, "origin_keyword") || strings.Contains(sent.Text, "撤回了一条消息") {
+			body := decodeMockTelegramBody(r)
+			sentText, _ := body["text"].(string)
+			if !strings.Contains(sentText, "origin_keyword") || strings.Contains(sentText, "撤回了一条消息") {
 				t.Error("unexpected content during final drain")
 			}
 		}
@@ -131,10 +130,10 @@ func TestRecallRepairLostAcknowledgement(t *testing.T) {
 	w := worker{db: db, zone: time.UTC}
 	q := queue{platform: "telegram", table: "push_jobs", limit: 16}
 	if drainFinal {
-		if err = w.drain(ctx, q); err != nil {
+		if _, err = w.drain(ctx, q); err != nil {
 			t.Fatal(err)
 		}
-		if err = w.drain(ctx, q); err != nil {
+		if _, err = w.drain(ctx, q); err != nil {
 			t.Fatal(err)
 		}
 		if calls.Load() != 1 || accepted.Load() != 1 {
@@ -228,7 +227,7 @@ func TestRecallUpgradeQueue(t *testing.T) {
 	w := worker{db: db, zone: time.UTC}
 	q := queue{platform: "telegram", table: "push_jobs", limit: 16}
 	if os.Getenv("RECALL_FIXTURE_OPERATION") == "drain" {
-		if err = w.drain(ctx, q); err != nil {
+		if _, err = w.drain(ctx, q); err != nil {
 			t.Fatal(err)
 		}
 		return

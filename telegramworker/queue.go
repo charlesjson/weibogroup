@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	tgmodels "github.com/go-telegram/bot/models"
 	"google.golang.org/grpc"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -22,12 +23,28 @@ import (
 )
 
 const (
-	targetRefreshTTL       = 24 * time.Hour
-	targetRefreshRetryTTL  = time.Hour
-	targetRefreshCacheCap  = 4096
-	pendingEditsCap        = 1024
-	staleSweepInterval     = 60 * time.Second
+	targetRefreshTTL        = 24 * time.Hour
+	targetRefreshRetryTTL   = time.Hour
+	targetRefreshCacheCap   = 4096
+	targetRefreshQueueCap   = 64
+	pendingEditsCap         = 1024
+	staleSweepInterval      = 60 * time.Second
+	healthyFallbackPoll     = 2 * time.Second
+	disconnectedFallback    = 500 * time.Millisecond
 )
+
+var publicationChunkPace = 250 * time.Millisecond
+
+type targetRefreshTask struct {
+	client *client
+	job    job
+}
+
+type retryScheduleKey struct {
+	platform   string
+	table      string
+	urgentOnly bool
+}
 
 type pendingEditKey struct {
 	botID  int
@@ -59,9 +76,13 @@ type worker struct {
 
 	targetRefreshMu    sync.Mutex
 	targetRefreshCache map[targetRefreshKey]time.Time
+	targetRefreshCh    chan targetRefreshTask
 
 	staleSweepMu sync.Mutex
 	staleSweepAt map[string]time.Time
+
+	retryMu   sync.Mutex
+	nextRetry map[retryScheduleKey]time.Time
 
 	pendingMu    sync.Mutex
 	pendingEdits map[pendingEditKey]pendingEdit
@@ -100,6 +121,93 @@ func pruneClientMap[T any](mu *sync.Mutex, pool map[int]T, active map[int]bot, g
 
 func (w *worker) telegramClient(b bot) *client {
 	return cachedClient(&w.clientMu, &w.tgClients, b, func(c *client) bot { return c.bot }, func(c *client) *http.Client { return c.http }, newClient)
+}
+
+func (w *worker) telegramPollClient(b bot) *client {
+	base := w.telegramClient(b)
+	return newClientWithTransport(b, base.http.Transport, telegramPollTimeout)
+}
+
+func (w *worker) startTargetRefresher(ctx context.Context, wg *sync.WaitGroup) {
+	ch := make(chan targetRefreshTask, targetRefreshQueueCap)
+	w.targetRefreshMu.Lock()
+	w.targetRefreshCh = ch
+	w.targetRefreshMu.Unlock()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case task := <-ch:
+				w.maybeRefreshTelegramTarget(ctx, task.client, task.job)
+			}
+		}
+	}()
+}
+
+func (w *worker) enqueueTelegramTargetRefresh(c *client, j job) {
+	if !w.shouldRefreshTarget("telegram", j.channel, j.chat, time.Now()) {
+		return
+	}
+	w.targetRefreshMu.Lock()
+	ch := w.targetRefreshCh
+	w.targetRefreshMu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- targetRefreshTask{client: c, job: j}:
+	default:
+	}
+}
+
+func (w *worker) recordScheduledRetry(platform, table string, priority int16, retryAt time.Time) {
+	if platform == "" {
+		platform = "telegram"
+	}
+	now := time.Now()
+	w.retryMu.Lock()
+	defer w.retryMu.Unlock()
+	if w.nextRetry == nil {
+		w.nextRetry = map[retryScheduleKey]time.Time{}
+	}
+	update := func(k retryScheduleKey) {
+		if cur, ok := w.nextRetry[k]; !ok || !cur.After(now) || retryAt.Before(cur) {
+			w.nextRetry[k] = retryAt
+		}
+	}
+	update(retryScheduleKey{platform: platform, table: table, urgentOnly: false})
+	if priority > 0 {
+		update(retryScheduleKey{platform: platform, table: table, urgentOnly: true})
+	}
+}
+
+func (w *worker) queueWaitDurations(q queue, healthy, disconnected time.Duration, now time.Time) (time.Duration, time.Duration) {
+	platform := q.platform
+	if platform == "" {
+		platform = "telegram"
+	}
+	k := retryScheduleKey{platform: platform, table: q.table, urgentOnly: q.urgentOnly}
+	w.retryMu.Lock()
+	retryAt, ok := w.nextRetry[k]
+	if ok && !retryAt.After(now) {
+		delete(w.nextRetry, k)
+		ok = false
+	}
+	w.retryMu.Unlock()
+	if !ok {
+		return healthy, disconnected
+	}
+	remaining := retryAt.Sub(now)
+	if remaining < healthy {
+		healthy = remaining
+	}
+	if disconnected > 0 && remaining < disconnected {
+		disconnected = remaining
+	}
+	return healthy, disconnected
 }
 
 func (w *worker) discordClient(b bot) *discordClient {
@@ -242,6 +350,10 @@ func (w *worker) clearPendingEdit(botID int, chatID, userID string) {
 type job struct {
 	id                                int64
 	channel, ruleID, attempts, next   int
+	priority                          int16
+	createdAt                         int64
+	claimStart                        time.Time
+	claimDur                          time.Duration
 	owner, chat, token, raw, template string
 	reply                             int64
 	account, group                    string
@@ -255,6 +367,7 @@ type queue struct {
 	table       string
 	limit       int
 	publication bool
+	urgentOnly  bool
 }
 
 func (q queue) model() any {
@@ -264,6 +377,7 @@ func (q queue) model() any {
 	return &models.PushJob{}
 }
 
+var pushesUrgent = queue{platform: "telegram", table: "push_jobs", limit: 50, publication: false, urgentOnly: true}
 var pushes = queue{platform: "telegram", table: "push_jobs", limit: 50, publication: false}
 var publications = queue{platform: "telegram", table: "ai_job_publications", limit: 20, publication: true}
 var discordPushes = queue{platform: "discord", table: "push_jobs", limit: 50, publication: false}
@@ -404,41 +518,45 @@ func activeChannelSubquery(db *gorm.DB, platform, outerTable string) *gorm.DB {
 		Where("notification_channels.platform = ? AND notification_channels.channel_config_id = "+outerTable+".channel_config_id AND notification_channels.owner_user_id = "+outerTable+".owner_user_id AND notification_channels.enabled = 1 AND notification_channels.deleted_at IS NULL", platform)
 }
 
-func (w *worker) drain(ctx context.Context, q queue) error {
+func (w *worker) runStaleSweep(ctx context.Context, q queue, platform string) error {
+	staleStatus := "cancelled"
+	if q.publication {
+		staleStatus = "dead"
+	}
+	activeSub := activeChannelSubquery(w.db, platform, q.table)
+	return w.db.WithContext(ctx).Model(q.model()).
+		Where("platform = ? AND status = ? AND claimed_at <= extract(epoch from now())::int - 900", platform, "delivering").
+		Where("NOT EXISTS (?)", activeSub).
+		Updates(map[string]any{
+			"status":      staleStatus,
+			"claim_token": nil,
+			"claimed_at":  nil,
+			"updated_at":  models.NowEpochExpr(),
+			"last_error":  "notification channel unavailable after delivery timeout",
+		}).Error
+}
+
+func (w *worker) drain(ctx context.Context, q queue) (int, error) {
 	platform := q.platform
 	if platform == "" {
 		platform = "telegram"
 	}
-	if w.shouldRunStaleSweep(q.table+":"+platform, staleSweepInterval) {
-		staleStatus := "cancelled"
-		if q.publication {
-			staleStatus = "dead"
-		}
-		activeSub := activeChannelSubquery(w.db, platform, q.table)
-		if err := w.db.WithContext(ctx).Model(q.model()).
-			Where("platform = ? AND status = ? AND claimed_at <= extract(epoch from now())::int - 900", platform, "delivering").
-			Where("NOT EXISTS (?)", activeSub).
-			Updates(map[string]any{
-				"status":      staleStatus,
-				"claim_token": nil,
-				"claimed_at":  nil,
-				"updated_at":  models.NowEpochExpr(),
-				"last_error":  "notification channel unavailable after delivery timeout",
-			}).Error; err != nil {
-			return err
-		}
-	}
 
 	// Claim only one at a time: a stalled provider cannot exhaust the leases of
 	// a batch of jobs that have not yet reached the delivery fence.
+	drained := 0
 	for i := 0; i < q.limit; i++ {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return drained, ctx.Err()
 		}
 		j, ok, err := w.claimOne(ctx, q, platform)
-		if err != nil || !ok {
-			return err
+		if err != nil {
+			return drained, err
 		}
+		if !ok {
+			break
+		}
+		drained++
 		// Stop claiming on shutdown, but allow an acknowledged external send to
 		// finish recording its result before the database pool closes.
 		deliveryCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -447,62 +565,104 @@ func (w *worker) drain(ctx context.Context, q queue) error {
 		stop()
 		cancel()
 		if err != nil {
-			return err
+			return drained, err
 		}
 	}
-	return nil
+	if !q.urgentOnly && drained < q.limit && ctx.Err() == nil && w.shouldRunStaleSweep(q.table+":"+platform, staleSweepInterval) {
+		if err := w.runStaleSweep(ctx, q, platform); err != nil {
+			return drained, err
+		}
+	}
+	return drained, nil
+}
+
+type claimedPushJobRow struct {
+	ID              int64   `gorm:"column:id"`
+	OwnerUserID     string  `gorm:"column:owner_user_id"`
+	ChannelConfigID int     `gorm:"column:channel_config_id"`
+	RuleID          *int    `gorm:"column:rule_id"`
+	TargetChat      string  `gorm:"column:target_chat"`
+	Attempts        int     `gorm:"column:attempts"`
+	Priority        int16   `gorm:"column:priority"`
+	AlertJSON       string  `gorm:"column:alert_json"`
+	Template        *string `gorm:"column:template"`
+	CreatedAt       int64   `gorm:"column:created_at"`
+}
+
+func claimPushJobSQL(urgentOnly bool) string {
+	priorityClause := ""
+	if urgentOnly {
+		priorityClause = " AND priority > 0"
+	}
+	return `WITH candidate AS (
+		SELECT id
+		FROM push_jobs
+		WHERE platform = ?` + priorityClause + `
+			AND status IN ('queued', 'failed', 'sending', 'delivering')
+			AND EXISTS (
+				SELECT 1 FROM notification_channels
+				WHERE notification_channels.platform = ?
+					AND notification_channels.channel_config_id = push_jobs.channel_config_id
+					AND notification_channels.owner_user_id = push_jobs.owner_user_id
+					AND notification_channels.enabled = 1
+					AND notification_channels.deleted_at IS NULL
+			)
+			AND (
+				(status IN ('queued', 'failed') AND (next_retry_at IS NULL OR next_retry_at <= extract(epoch from now())::int))
+				OR (status IN ('sending', 'delivering') AND claimed_at <= extract(epoch from now())::int - 900)
+			)
+		ORDER BY priority DESC, created_at ASC, id ASC
+		LIMIT 1
+		FOR UPDATE SKIP LOCKED
+	)
+	UPDATE push_jobs AS p
+	SET status = 'sending',
+		claim_token = ?,
+		claimed_at = extract(epoch from now())::int
+	FROM candidate
+	WHERE p.id = candidate.id
+	RETURNING p.id, p.owner_user_id, p.channel_config_id, p.rule_id, p.target_chat, p.attempts, p.priority, p.alert_json, p.template, p.created_at`
 }
 
 func (w *worker) claimOne(ctx context.Context, q queue, platform string) (job, bool, error) {
+	token := uuid.NewString()
+	if !q.publication {
+		claimStart := time.Now()
+		var rows []claimedPushJobRow
+		res := w.db.WithContext(ctx).Raw(claimPushJobSQL(q.urgentOnly), platform, platform, token).Scan(&rows)
+		claimDur := time.Since(claimStart)
+		if res.Error != nil || len(rows) == 0 {
+			return job{}, false, res.Error
+		}
+		pj := rows[0]
+		tpl := ""
+		if pj.Template != nil {
+			tpl = *pj.Template
+		}
+		ruleID := 0
+		if pj.RuleID != nil {
+			ruleID = *pj.RuleID
+		}
+		return job{
+			id:         pj.ID,
+			owner:      pj.OwnerUserID,
+			channel:    pj.ChannelConfigID,
+			ruleID:     ruleID,
+			chat:       pj.TargetChat,
+			token:      token,
+			attempts:   pj.Attempts,
+			priority:   pj.Priority,
+			createdAt:  pj.CreatedAt,
+			claimStart: claimStart,
+			claimDur:   claimDur,
+			raw:        pj.AlertJSON,
+			template:   tpl,
+		}, true, nil
+	}
+
 	var claimed job
 	var found bool
 	err := w.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		token := uuid.NewString()
-		if !q.publication {
-			var pj models.PushJob
-			activeSub := activeChannelSubquery(tx, platform, "push_jobs")
-			res := tx.Model(&models.PushJob{}).
-				Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
-				Where("platform = ?", platform).
-				Where("EXISTS (?)", activeSub).
-				Where("(status IN (?, ?) AND (next_retry_at IS NULL OR next_retry_at <= extract(epoch from now())::int)) OR (status IN (?, ?) AND claimed_at <= extract(epoch from now())::int - 900)",
-					"queued", "failed", "sending", "delivering").
-				Order("created_at ASC, id ASC").
-				Limit(1).
-				Find(&pj)
-			if res.Error != nil || res.RowsAffected == 0 {
-				return res.Error
-			}
-			if err := tx.Model(&models.PushJob{}).Where("id = ?", pj.ID).Updates(map[string]any{
-				"status":      "sending",
-				"claim_token": token,
-				"claimed_at":  models.NowEpochExpr(),
-			}).Error; err != nil {
-				return err
-			}
-			tpl := ""
-			if pj.Template != nil {
-				tpl = *pj.Template
-			}
-			ruleID := 0
-			if pj.RuleID != nil {
-				ruleID = *pj.RuleID
-			}
-			claimed = job{
-				id:       pj.ID,
-				owner:    pj.OwnerUserID,
-				channel:  pj.ChannelConfigID,
-				ruleID:   ruleID,
-				chat:     pj.TargetChat,
-				token:    token,
-				attempts: pj.Attempts,
-				raw:      pj.AlertJSON,
-				template: tpl,
-			}
-			found = true
-			return nil
-		}
-
 		// AI job publication claim
 		var pub models.AIJobPublication
 		activeSub := activeChannelSubquery(tx, platform, "ai_job_publications")
@@ -601,46 +761,210 @@ func (w *worker) claimOne(ctx context.Context, q queue, platform string) (job, b
 	return claimed, found, err
 }
 
+func fenceAndLoadBotSQL(q queue, platform string) string {
+	tbl := "push_jobs"
+	if q.publication || q.table == "ai_job_publications" {
+		tbl = "ai_job_publications"
+	}
+	if platform == "discord" {
+		return `WITH fenced AS (
+			UPDATE ` + tbl + ` AS q
+			SET status = 'delivering',
+				updated_at = extract(epoch from now())::int
+			WHERE q.id = ?
+				AND q.claim_token = ?
+				AND q.status = 'sending'
+				AND EXISTS (
+					SELECT 1 FROM notification_channels AS nc
+					WHERE nc.platform = ?
+						AND nc.channel_config_id = q.channel_config_id
+						AND nc.owner_user_id = q.owner_user_id
+						AND nc.enabled = 1
+						AND nc.deleted_at IS NULL
+				)
+			RETURNING q.channel_config_id, q.owner_user_id
+		)
+		SELECT
+			COALESCE(d.id, 0) AS id,
+			COALESCE(d.owner_user_id, '') AS owner_user_id,
+			COALESCE(d.label, '') AS label,
+			COALESCE(d.bot_token, '') AS bot_token,
+			COALESCE(d.application_id, '') AS application_id,
+			COALESCE(d.api_base, '') AS root,
+			COALESCE(n.locale, '') AS locale,
+			COALESCE(d.proxy_type, '') AS proxy_type,
+			COALESCE(d.proxy_host, '') AS proxy_host,
+			COALESCE(d.proxy_port, 0) AS proxy_port,
+			COALESCE(d.proxy_username, '') AS proxy_username,
+			COALESCE(d.proxy_password, '') AS proxy_password
+		FROM fenced AS f
+		LEFT JOIN notification_channels AS n
+			ON n.platform = 'discord' AND n.channel_config_id = f.channel_config_id AND n.owner_user_id = f.owner_user_id AND n.enabled = 1 AND n.deleted_at IS NULL
+		LEFT JOIN discord_configs AS d
+			ON d.id = f.channel_config_id AND d.owner_user_id = f.owner_user_id AND d.enabled = 1`
+	}
+	return `WITH fenced AS (
+		UPDATE ` + tbl + ` AS q
+		SET status = 'delivering',
+			updated_at = extract(epoch from now())::int
+		WHERE q.id = ?
+			AND q.claim_token = ?
+			AND q.status = 'sending'
+			AND EXISTS (
+				SELECT 1 FROM notification_channels AS nc
+				WHERE nc.platform = ?
+					AND nc.channel_config_id = q.channel_config_id
+					AND nc.owner_user_id = q.owner_user_id
+					AND nc.enabled = 1
+					AND nc.deleted_at IS NULL
+			)
+		RETURNING q.channel_config_id, q.owner_user_id
+	)
+	SELECT
+		COALESCE(b.id, 0) AS id,
+		COALESCE(b.owner_user_id, '') AS owner_user_id,
+		COALESCE(b.label, '') AS label,
+		COALESCE(b.bot_token, '') AS bot_token,
+		'' AS application_id,
+		COALESCE(b.api_root, '') AS root,
+		COALESCE(n.locale, '') AS locale,
+		COALESCE(b.proxy_type, '') AS proxy_type,
+		COALESCE(b.proxy_host, '') AS proxy_host,
+		COALESCE(b.proxy_port, 0) AS proxy_port,
+		COALESCE(b.proxy_username, '') AS proxy_username,
+		COALESCE(b.proxy_password, '') AS proxy_password
+	FROM fenced AS f
+	LEFT JOIN notification_channels AS n
+		ON n.platform = 'telegram' AND n.channel_config_id = f.channel_config_id AND n.owner_user_id = f.owner_user_id AND n.enabled = 1 AND n.deleted_at IS NULL
+	LEFT JOIN telegram_bots AS b
+		ON b.id = f.channel_config_id AND b.owner_user_id = f.owner_user_id AND b.enabled = 1`
+}
+
+func queuedAgeMillis(claimStart time.Time, createdAt int64) int64 {
+	if createdAt <= 0 || claimStart.IsZero() {
+		return 0
+	}
+	age := claimStart.Sub(time.Unix(createdAt, 0)).Milliseconds()
+	if age < 0 {
+		return 0
+	}
+	return age
+}
+
+func pushErrorClass(err error) string {
+	if err == nil {
+		return ""
+	}
+	var ae *apiError
+	if !errors.As(err, &ae) {
+		return "network_or_timeout"
+	}
+	switch {
+	case ae.Code == http.StatusTooManyRequests:
+		return "rate_limited"
+	case ae.Code == http.StatusBadRequest:
+		return "bad_request"
+	case ae.Code == http.StatusUnauthorized:
+		return "unauthorized"
+	case ae.Code == http.StatusForbidden:
+		return "forbidden"
+	case ae.Code == http.StatusNotFound:
+		return "not_found"
+	case ae.Code == http.StatusConflict:
+		return "conflict"
+	case ae.Code >= 500:
+		return "http_5xx"
+	default:
+		return "http_error"
+	}
+}
+
+func pushErrorCode(err error) int {
+	var ae *apiError
+	if errors.As(err, &ae) {
+		return ae.Code
+	}
+	return 0
+}
+
+func logPushDeliveryTiming(platform string, q queue, j job, claimStart time.Time, fenceDur, renderDur, apiDur, finishDur, totalDeliverDur time.Duration, sendErr error) {
+	lane := "general"
+	if q.urgentOnly {
+		lane = "urgent"
+	}
+	if sendErr == nil {
+		slog.Info("Notification push delivered",
+			"job_id", j.id,
+			"platform", platform,
+			"priority", j.priority,
+			"lane", lane,
+			"attempts", j.attempts,
+			"queued_age_ms", queuedAgeMillis(claimStart, j.createdAt),
+			"claim_ms", j.claimDur.Milliseconds(),
+			"fence_ms", fenceDur.Milliseconds(),
+			"render_ms", renderDur.Milliseconds(),
+			"api_ms", apiDur.Milliseconds(),
+			"finish_ms", finishDur.Milliseconds(),
+			"total_deliver_ms", totalDeliverDur.Milliseconds(),
+		)
+		return
+	}
+	slog.Warn("Notification push delivery failed",
+		"job_id", j.id,
+		"platform", platform,
+		"priority", j.priority,
+		"lane", lane,
+		"attempts", j.attempts,
+		"queued_age_ms", queuedAgeMillis(claimStart, j.createdAt),
+		"claim_ms", j.claimDur.Milliseconds(),
+		"fence_ms", fenceDur.Milliseconds(),
+		"render_ms", renderDur.Milliseconds(),
+		"api_ms", apiDur.Milliseconds(),
+		"finish_ms", finishDur.Milliseconds(),
+		"total_deliver_ms", totalDeliverDur.Milliseconds(),
+		"error_class", pushErrorClass(sendErr),
+		"error_code", pushErrorCode(sendErr),
+	)
+}
+
 func (w *worker) deliver(ctx context.Context, q queue, j job) error {
 	platform := q.platform
 	if platform == "" {
 		platform = "telegram"
 	}
+	claimStart := j.claimStart
+	if claimStart.IsZero() {
+		claimStart = time.Now()
+	}
 	var b bot
 	var proceeded bool
+	fenceStart := time.Now()
 	err := w.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := models.AdvisoryXactLockHashInt(tx, platform, int64(j.channel)); err != nil {
 			return err
 		}
-		activeSub := activeChannelSubquery(tx, platform, q.table)
-		res := tx.Model(q.model()).
-			Where("id = ? AND claim_token = ? AND status = ?", j.id, j.token, "sending").
-			Where("EXISTS (?)", activeSub).
-			Updates(map[string]any{
-				"status":     "delivering",
-				"updated_at": models.NowEpochExpr(),
-			})
-		if res.Error != nil || res.RowsAffected == 0 {
+		var rows []enabledBotRow
+		res := tx.WithContext(ctx).Raw(fenceAndLoadBotSQL(q, platform), j.id, j.token, platform).Scan(&rows)
+		if res.Error != nil || len(rows) == 0 {
 			return res.Error
 		}
-		foundBot, _, err := findEnabledBot(ctx, tx, platform, j.channel, j.owner, "")
-		if err != nil {
-			return err
-		}
-		b = foundBot
+		b = rows[0].toBot(platform)
 		proceeded = true
 		return nil
 	})
+	fenceDur := time.Since(fenceStart)
 	if err != nil || !proceeded {
 		return err
 	}
 	if platform == "discord" {
-		return w.deliverDiscord(ctx, q, j, b)
+		return w.deliverDiscord(ctx, q, j, b, claimStart, fenceDur)
 	}
 	c := w.telegramClient(b)
 	var sendErr error
+	var renderDur, apiDur, totalDeliverDur time.Duration
 	if b.Token == "" {
 		sendErr = &apiError{404, "bot not found or disabled", 0}
+		totalDeliverDur = time.Since(claimStart)
 	} else if q.publication {
 		body := j.raw
 		if j.aiStatus != "succeeded" {
@@ -655,6 +979,11 @@ func (w *worker) deliver(ctx context.Context, q queue, j job) error {
 		header := formatAIHeader(b.Locale, j.aiKind, j.aiGroupName, j.aiFrom, j.aiTo, j.aiProfile)
 		chunks := publicationChunks(body)
 		for i := j.next; i < len(chunks); i++ {
+			if i > j.next && len(chunks) > 1 && publicationChunkPace > 0 {
+				if !pause(ctx, publicationChunkPace) {
+					return ctx.Err()
+				}
+			}
 			text := citationHTML(chunks[i], w.publicURL, j.account, j.group)
 			if len(chunks) > 1 {
 				text = fmt.Sprintf("<b>%d/%d</b>\n%s", i+1, len(chunks), text)
@@ -681,30 +1010,44 @@ func (w *worker) deliver(ctx context.Context, q queue, j job) error {
 			}
 		}
 	} else {
-		text, meta, err := renderAlertWithLink(j.raw, j.template, b.Locale, w.zone, w.publicURL)
-		if err != nil {
-			sendErr = &apiError{400, err.Error(), 0}
-		} else {
-			var buttons [][]params
+		renderStart := time.Now()
+		text, meta, renderErr := renderAlertWithLink(j.raw, j.template, b.Locale, w.zone, w.publicURL)
+		var buttons [][]tgmodels.InlineKeyboardButton
+		if renderErr == nil {
 			ruleID := meta.RuleID
 			if ruleID <= 0 {
 				ruleID = j.ruleID
 			}
 			if ruleID > 0 {
-				buttons = [][]params{{
+				buttons = [][]tgmodels.InlineKeyboardButton{{
 					button(localizeText(b.Locale, "telegram.alert.btnRule", "id", ruleID), fmt.Sprintf("al:%d:card", ruleID)),
 					button(localizeText(b.Locale, "telegram.alert.btnMute"), fmt.Sprintf("al:%d:mute", ruleID)),
 				}}
 			}
+		}
+		renderDur = time.Since(renderStart)
+		if renderErr != nil {
+			sendErr = &apiError{400, renderErr.Error(), 0}
+			totalDeliverDur = time.Since(claimStart)
+		} else {
+			apiStart := time.Now()
 			sendErr = c.sendHTML(ctx, j.chat, text, 0, buttons)
+			apiEnd := time.Now()
+			apiDur = apiEnd.Sub(apiStart)
+			totalDeliverDur = apiEnd.Sub(claimStart)
 		}
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	finishStart := time.Now()
 	applied, err := w.finish(ctx, q, j, sendErr)
+	finishDur := time.Since(finishStart)
+	if !q.publication {
+		logPushDeliveryTiming(platform, q, j, claimStart, fenceDur, renderDur, apiDur, finishDur, totalDeliverDur, sendErr)
+	}
 	if err == nil && applied && sendErr == nil && !q.publication {
-		w.maybeRefreshTelegramTarget(ctx, c, j)
+		w.enqueueTelegramTargetRefresh(c, j)
 	}
 	return err
 }
@@ -723,35 +1066,34 @@ func (w *worker) maybeRefreshTelegramTarget(ctx context.Context, c *client, j jo
 		w.markTargetRefreshed("telegram", j.channel, j.chat, time.Unix(existing.UpdatedAt, 0))
 		return
 	}
-	var chat struct {
-		Type, Username, Title string
-		First                 string `json:"first_name"`
-		Last                  string `json:"last_name"`
-	}
-	if c.call(ctx, "getChat", params{"chat_id": j.chat}, &chat) != nil {
+	chat, chatErr := c.getChat(ctx, j.chat)
+	if chatErr != nil || chat == nil {
 		w.markTargetRefreshed("telegram", j.channel, j.chat, now.Add(-(targetRefreshTTL - targetRefreshRetryTTL)))
 		return
 	}
-	if chat.Type == "private" {
-		chat.Type = "user"
-	} else if chat.Type == "supergroup" {
-		chat.Type = "group"
+	chatType := string(chat.Type)
+	if chatType == "private" {
+		chatType = "user"
+	} else if chatType == "supergroup" {
+		chatType = "group"
 	}
-	if chat.Username != "" {
-		chat.Username = "@" + strings.TrimPrefix(chat.Username, "@")
+	username := chat.Username
+	if username != "" {
+		username = "@" + strings.TrimPrefix(username, "@")
 	}
-	if chat.Title == "" {
-		chat.Title = strings.TrimSpace(chat.First + " " + chat.Last)
+	title := chat.Title
+	if title == "" {
+		title = strings.TrimSpace(chat.FirstName + " " + chat.LastName)
 	}
-	if chat.Title == "" {
-		chat.Title = chat.Username
+	if title == "" {
+		title = username
 	}
 	if dbErr := w.db.WithContext(ctx).Model(&models.PushTarget{}).
 		Where("platform = ? AND channel_config_id = ? AND chat_id = ? AND owner_user_id = ?", "telegram", j.channel, j.chat, j.owner).
 		Updates(map[string]any{
-			"chat_type":    chat.Type,
-			"display_name": chat.Title,
-			"username":     chat.Username,
+			"chat_type":    chatType,
+			"display_name": title,
+			"username":     username,
 			"updated_at":   models.NowEpochExpr(),
 		}).Error; dbErr != nil {
 		slog.Warn("Telegram target metadata update failed", "channel", j.channel, "chat", j.chat, "error", dbErr)
@@ -759,6 +1101,22 @@ func (w *worker) maybeRefreshTelegramTarget(ctx context.Context, c *client, j jo
 		return
 	}
 	w.markTargetRefreshed("telegram", j.channel, j.chat, now)
+}
+
+func retryBackoffSeconds(publication bool, priority int16, attempts, code, retryAfter int) int {
+	if publication {
+		return 30
+	}
+	if code == 429 {
+		if retryAfter > 0 {
+			return min(max(retryAfter, 1), 300)
+		}
+		return min(30*(attempts+1), 300)
+	}
+	if priority > 0 {
+		return min(1<<min(attempts, 9), 300)
+	}
+	return min(5<<min(attempts, 6), 300)
 }
 
 func (w *worker) finish(ctx context.Context, q queue, j job, sendErr error) (bool, error) {
@@ -779,8 +1137,10 @@ func (w *worker) finish(ctx context.Context, q queue, j job, sendErr error) (boo
 	code, delay := 0, 0
 	if sendErr != nil {
 		var ae *apiError
+		retryAfter := 0
 		if errors.As(sendErr, &ae) {
 			code = ae.Code
+			retryAfter = ae.RetryAfter
 		}
 		state = "failed"
 		if code == 400 || code == 401 || code == 403 || code == 404 {
@@ -795,15 +1155,8 @@ func (w *worker) finish(ctx context.Context, q queue, j job, sendErr error) (boo
 			"next_retry_at": nil,
 		}
 		if state == "failed" {
-			delay = 30
+			delay = retryBackoffSeconds(q.publication, j.priority, j.attempts, code, retryAfter)
 			if !q.publication {
-				delay = min(5<<min(j.attempts, 6), 300)
-				if code == 429 {
-					delay = min(30*(j.attempts+1), 300)
-					if ae != nil && ae.RetryAfter > 0 {
-						delay = min(max(ae.RetryAfter, 1), 300)
-					}
-				}
 				updates["attempts"] = gorm.Expr("attempts + 1")
 			}
 			updates["next_retry_at"] = gorm.Expr("extract(epoch from now())::int + ?", delay)
@@ -817,7 +1170,11 @@ func (w *worker) finish(ctx context.Context, q queue, j job, sendErr error) (boo
 		if res.Error != nil {
 			return false, res.Error
 		}
-		return res.RowsAffected > 0, nil
+		applied := res.RowsAffected > 0
+		if applied && state == "failed" && delay > 0 {
+			w.recordScheduledRetry(platform, q.table, j.priority, time.Now().Add(time.Duration(delay)*time.Second+50*time.Millisecond))
+		}
+		return applied, nil
 	}
 	var applied bool
 	err := w.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -847,5 +1204,8 @@ func (w *worker) finish(ctx context.Context, q queue, j job, sendErr error) (boo
 			CreatedAt:       time.Now().Unix(),
 		}).Error
 	})
+	if err == nil && applied && state == "failed" && delay > 0 {
+		w.recordScheduledRetry(platform, q.table, j.priority, time.Now().Add(time.Duration(delay)*time.Second+50*time.Millisecond))
+	}
 	return applied, err
 }

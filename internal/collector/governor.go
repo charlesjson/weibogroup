@@ -124,7 +124,11 @@ func NewGovernor(opts GovernorOptions) *AccountSessionGovernor {
 	}
 	headroom := opts.LatestHeadroom
 	if headroom == 0 && capVal > 1 {
-		headroom = 1
+		if capVal >= 3 {
+			headroom = 2
+		} else {
+			headroom = 1
+		}
 	}
 	if headroom > capVal-1 {
 		headroom = capVal - 1
@@ -231,6 +235,17 @@ func (g *AccountSessionGovernor) ShouldPauseBackgroundWork() bool {
 	now := g.now()
 	g.refreshBreakerLocked(now)
 	return g.mode == GovernorEnforce && (g.status == AccountStatusNeedsLogin || g.breaker != BreakerClosed)
+}
+
+// ShouldPauseRealtimeStream returns true only when the account requires re-login
+// (auth failure), allowing push-only WebIM ingestion to continue uninterrupted
+// while REST rate-limit or risk circuit breakers cool down.
+func (g *AccountSessionGovernor) ShouldPauseRealtimeStream() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	g.refreshBreakerLocked(now)
+	return g.mode == GovernorEnforce && g.status == AccountStatusNeedsLogin
 }
 
 func (g *AccountSessionGovernor) ShouldProbe() bool {

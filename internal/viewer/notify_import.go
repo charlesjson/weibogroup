@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm"
 
 	"weibogroup/internal/models"
+	"weibogroup/internal/pgnotify"
 )
 
 var allowedImportRuleFields = map[string]bool{
@@ -336,9 +337,15 @@ func importNotifyRulesBatch(ctx context.Context, tx *gorm.DB, owner string, resu
 			UpdatedAt:        now,
 		})
 	}
-	return tx.WithContext(ctx).Omit("id").
+	if err := tx.WithContext(ctx).Omit("id").
 		Select("owner_user_id", "platform", "rule_id", "target_id", "template", "push_strategy", "enabled", "created_at", "updated_at").
-		CreateInBatches(&dests, 500).Error
+		CreateInBatches(&dests, 500).Error; err != nil {
+		return err
+	}
+	if len(rules) > 0 {
+		pgnotify.Notify(ctx, tx, pgnotify.ChannelMonitorRules)
+	}
+	return nil
 }
 
 var discordTargetLink = regexp.MustCompile(`(?i)^https?://(?:ptb\.|canary\.)?discord(?:app)?\.com/channels/([^/]+)/([^/?#\s]+)`)

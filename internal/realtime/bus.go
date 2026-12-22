@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -54,10 +55,16 @@ func (e Event) valid() bool {
 	}
 }
 
+const asyncPublishQueueCap = 256
+
 type Bus struct {
-	client  *redis.Client
-	channel string
-	timeout time.Duration
+	client      *redis.Client
+	channel     string
+	timeout     time.Duration
+	asyncCh     chan Event
+	asyncCancel context.CancelFunc
+	asyncDone   chan struct{}
+	closeOnce   sync.Once
 }
 
 // New does not require Redis to be online at startup. With no redisUrl,
@@ -78,14 +85,51 @@ func New(cfg workerconfig.Application) (*Bus, error) {
 	opt.ContextTimeoutEnabled = true
 	opt.MaxRetries = -1
 	b.client = redis.NewClient(opt)
+	b.asyncCh = make(chan Event, asyncPublishQueueCap)
+	asyncCtx, cancel := context.WithCancel(context.Background())
+	b.asyncCancel = cancel
+	b.asyncDone = make(chan struct{})
+	go b.runAsyncPublisher(asyncCtx)
 	return b, nil
 }
 
-func (b *Bus) Close() error {
-	if b.client == nil {
-		return nil
+func (b *Bus) runAsyncPublisher(ctx context.Context) {
+	defer close(b.asyncDone)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev := <-b.asyncCh:
+			_ = b.Publish(ctx, ev)
+		}
 	}
-	return b.client.Close()
+}
+
+func (b *Bus) Close() error {
+	var err error
+	b.closeOnce.Do(func() {
+		if b.asyncCancel != nil {
+			b.asyncCancel()
+			<-b.asyncDone
+		}
+		if b.client != nil {
+			err = b.client.Close()
+		}
+	})
+	return err
+}
+
+// PublishAsync enqueues an advisory realtime event without blocking the caller.
+// If Redis is unconfigured or the bounded queue is full, the event is dropped
+// safely because PostgreSQL remains authoritative.
+func (b *Bus) PublishAsync(event Event) {
+	if b == nil || b.client == nil || b.asyncCh == nil || !event.valid() {
+		return
+	}
+	select {
+	case b.asyncCh <- event:
+	default:
+	}
 }
 
 func (b *Bus) Publish(ctx context.Context, event Event) error {

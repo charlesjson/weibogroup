@@ -12,9 +12,11 @@ import (
 	"time"
 	"unicode/utf16"
 
+	tgmodels "github.com/go-telegram/bot/models"
 	"gorm.io/gorm"
 
 	"weibogroup/internal/models"
+	"weibogroup/internal/pgnotify"
 )
 
 const rulesPageSize = 8
@@ -267,6 +269,9 @@ func (s scope) addRule(ctx context.Context, tx *gorm.DB, cmd, arg string) (answe
 		UpdatedAt:   now,
 	}
 	err = tx.WithContext(ctx).Create(&dest).Error
+	if err == nil {
+		pgnotify.Notify(ctx, tx, pgnotify.ChannelMonitorRules)
+	}
 	var a answer
 	if uid != "" {
 		a = say(s.text("command.watchUser.success", "id", rule.ID, "uid", uid, "keywords", suffix))
@@ -274,12 +279,14 @@ func (s scope) addRule(ctx context.Context, tx *gorm.DB, cmd, arg string) (answe
 		a = say(s.text("command.addRule.success", "id", rule.ID, "keywords", name))
 	}
 	if err == nil && s.isHTML() {
-		a.buttons = [][]params{{button(s.plain("telegram.alert.btnRule", "id", rule.ID), fmt.Sprintf("sr:%d", rule.ID))}}
+		a.buttons = [][]tgmodels.InlineKeyboardButton{{button(s.plain("telegram.alert.btnRule", "id", rule.ID), fmt.Sprintf("sr:%d", rule.ID))}}
 	}
 	return a, err
 }
 
-func button(text, data string) params { return params{"text": text, "callback_data": data} }
+func button(text, data string) tgmodels.InlineKeyboardButton {
+	return tgmodels.InlineKeyboardButton{Text: text, CallbackData: data}
+}
 
 func (s scope) formatRuleTypes(types []string) string {
 	locale := "zh-CN"
@@ -293,7 +300,7 @@ func (s scope) rulesPage(rules []chatRule, page int) answer {
 	if len(rules) == 0 {
 		a := say(s.text("command.rules.empty"))
 		if s.isHTML() {
-			a.buttons = [][]params{{button(s.plain("telegram.menu.btnBack"), "mn:home")}}
+			a.buttons = [][]tgmodels.InlineKeyboardButton{{button(s.plain("telegram.menu.btnBack"), "mn:home")}}
 		}
 		return a
 	}
@@ -311,7 +318,7 @@ func (s scope) rulesPage(rules []chatRule, page int) answer {
 	if totalPages > 1 || s.isHTML() {
 		lines = append(lines, s.text("command.rules.page", "page", page, "total", totalPages, "count", len(rules)))
 	}
-	var buttons [][]params
+	var buttons [][]tgmodels.InlineKeyboardButton
 	for _, r := range rules[start:end] {
 		mark := "🔇"
 		if r.effectiveEnabled() {
@@ -329,10 +336,10 @@ func (s scope) rulesPage(rules []chatRule, page int) answer {
 		if btnName == "" {
 			btnName = s.plain("command.rules.unnamed")
 		}
-		buttons = append(buttons, []params{button(fmt.Sprintf("#%d %s %s", r.id, truncate(btnName, 24), mark), fmt.Sprintf("sr:%d", r.id))})
+		buttons = append(buttons, []tgmodels.InlineKeyboardButton{button(fmt.Sprintf("#%d %s %s", r.id, truncate(btnName, 24), mark), fmt.Sprintf("sr:%d", r.id))})
 	}
 	if totalPages > 1 {
-		var nav []params
+		var nav []tgmodels.InlineKeyboardButton
 		if page > 1 {
 			nav = append(nav, button(s.plain("command.rules.prevPage"), fmt.Sprintf("rl:%d", page-1)))
 		}
@@ -344,7 +351,7 @@ func (s scope) rulesPage(rules []chatRule, page int) answer {
 		}
 	}
 	if s.isHTML() {
-		buttons = append(buttons, []params{button(s.plain("telegram.menu.btnBack"), "mn:home")})
+		buttons = append(buttons, []tgmodels.InlineKeyboardButton{button(s.plain("telegram.menu.btnBack"), "mn:home")})
 	}
 	return answer{text: strings.Join(lines, "\n"), buttons: buttons}
 }
@@ -387,7 +394,7 @@ func (s scope) card(r chatRule) answer {
 		s.text("command.rule.template", "value", truncate(template, 65)),
 	)
 
-	var toggleRow []params
+	var toggleRow []tgmodels.InlineKeyboardButton
 	if r.destCount > 1 {
 		if r.destEnabled == 1 {
 			toggleRow = append(toggleRow, button(s.plain("command.rule.actionMuteHere"), prefix+"dmute"))
@@ -409,12 +416,12 @@ func (s scope) card(r chatRule) answer {
 		}
 	}
 
-	row4 := []params{button(s.plain("command.rule.editTemplate"), prefix+"template")}
+	row4 := []tgmodels.InlineKeyboardButton{button(s.plain("command.rule.editTemplate"), prefix+"template")}
 	if s.rank >= 3 {
 		row4 = append(row4, button(s.plain("command.rule.actionDelete"), prefix+"delask"))
 	}
 
-	buttons := [][]params{
+	buttons := [][]tgmodels.InlineKeyboardButton{
 		toggleRow,
 		{
 			button(s.plain("command.rule.editKeywords"), prefix+"keywords"),
@@ -490,8 +497,8 @@ func (s scope) typesPicker(r chatRule) answer {
 		current = s.plain("common.empty")
 	}
 	prefix := fmt.Sprintf("sr:%d:", r.id)
-	var rows [][]params
-	var row []params
+	var rows [][]tgmodels.InlineKeyboardButton
+	var row []tgmodels.InlineKeyboardButton
 	for _, mt := range telegramMessageTypeOrder {
 		mark := "⬜ "
 		if selected[mt] {
@@ -506,7 +513,7 @@ func (s scope) typesPicker(r chatRule) answer {
 	if len(row) > 0 {
 		rows = append(rows, row)
 	}
-	rows = append(rows, []params{button(s.plain("command.rule.editBackBtn"), fmt.Sprintf("sr:%d", r.id))})
+	rows = append(rows, []tgmodels.InlineKeyboardButton{button(s.plain("command.rule.editBackBtn"), fmt.Sprintf("sr:%d", r.id))})
 	return answer{
 		text:    s.text("command.rule.typesPrompt", "id", r.id, "current", current),
 		buttons: rows,
@@ -658,6 +665,9 @@ func (s scope) applyFieldUpdate(ctx context.Context, tx *gorm.DB, r *chatRule, f
 			}
 		}
 	}
+	if err == nil {
+		pgnotify.Notify(ctx, tx, pgnotify.ChannelMonitorRules)
+	}
 	newVal = value
 	if _, ok := r.lists[field]; ok {
 		newVal = s.join(r.lists[field])
@@ -666,9 +676,13 @@ func (s scope) applyFieldUpdate(ctx context.Context, tx *gorm.DB, r *chatRule, f
 }
 
 func (s scope) setDestinationEnabled(ctx context.Context, tx *gorm.DB, destID, enabled int) error {
-	return tx.WithContext(ctx).Model(&models.MonitorRuleDestination{}).
+	err := tx.WithContext(ctx).Model(&models.MonitorRuleDestination{}).
 		Where("id = ? AND owner_user_id = ?", destID, s.bot.Owner).
 		Updates(map[string]any{"enabled": enabled, "updated_at": models.NowEpochExpr()}).Error
+	if err == nil {
+		pgnotify.Notify(ctx, tx, pgnotify.ChannelMonitorRules)
+	}
+	return err
 }
 
 var setfield = regexp.MustCompile(`^(\d+)\s+(\S+)\s+([\s\S]+)$`)
@@ -723,7 +737,7 @@ func (w *worker) ruleCommand(ctx context.Context, tx *gorm.DB, s scope, cmd, arg
 			prefix := fmt.Sprintf("sr:%d:", r.id)
 			return answer{
 				text: validationErr,
-				buttons: [][]params{{
+				buttons: [][]tgmodels.InlineKeyboardButton{{
 					button(s.plain("command.rule.editCancelBtn"), prefix+"cancel"),
 					button(s.plain("command.rule.editBackBtn"), fmt.Sprintf("sr:%d", r.id)),
 				}},
@@ -778,6 +792,9 @@ func (w *worker) ruleCommand(ctx context.Context, tx *gorm.DB, s scope, cmd, arg
 		err = tx.WithContext(ctx).Model(&models.MonitorRule{}).
 			Where("id = ? AND owner_user_id = ?", key, s.bot.Owner).
 			Updates(map[string]any{"enabled": 0, "updated_at": models.NowEpochExpr()}).Error
+		if err == nil {
+			pgnotify.Notify(ctx, tx, pgnotify.ChannelMonitorRules)
+		}
 		return toastAlert(s.plain("command.toggle.muted", "id", key)), err
 	}
 
@@ -839,7 +856,7 @@ func (w *worker) ruleCommand(ctx context.Context, tx *gorm.DB, s scope, cmd, arg
 				return toastAlert(s.plain("command.sharedRule.ownerOnly")), nil
 			}
 			prefix := fmt.Sprintf("sr:%d:", r.id)
-			mtBtn := func(mt string) params {
+			mtBtn := func(mt string) tgmodels.InlineKeyboardButton {
 				lbl := s.plain("command.match." + mt)
 				if r.mode == mt {
 					lbl += " ✓"
@@ -848,7 +865,7 @@ func (w *worker) ruleCommand(ctx context.Context, tx *gorm.DB, s scope, cmd, arg
 			}
 			return answer{
 				text: s.text("command.rule.matchTypePrompt", "id", r.id, "current", s.plain("command.match."+r.mode)),
-				buttons: [][]params{
+				buttons: [][]tgmodels.InlineKeyboardButton{
 					{mtBtn("contains"), mtBtn("exact"), mtBtn("regex")},
 					{button(s.plain("command.rule.editBackBtn"), fmt.Sprintf("sr:%d", r.id))},
 				},
@@ -887,7 +904,7 @@ func (w *worker) ruleCommand(ctx context.Context, tx *gorm.DB, s scope, cmd, arg
 					"current", truncate(cur, 120),
 					"cmd", rawHTML(s.code(fallbackCmd)),
 				),
-				buttons: [][]params{{
+				buttons: [][]tgmodels.InlineKeyboardButton{{
 					button(s.plain("command.rule.editCancelBtn"), prefix+"cancel"),
 					button(s.plain("command.rule.editBackBtn"), fmt.Sprintf("sr:%d", r.id)),
 				}},
@@ -900,7 +917,7 @@ func (w *worker) ruleCommand(ctx context.Context, tx *gorm.DB, s scope, cmd, arg
 			prefix := fmt.Sprintf("sr:%d:", r.id)
 			return answer{
 				text: s.text("command.rule.deleteConfirmTitle", "id", r.id, "name", ruleName),
-				buttons: [][]params{{
+				buttons: [][]tgmodels.InlineKeyboardButton{{
 					button(s.plain("command.rule.deleteConfirmBtn"), prefix+"delok"),
 					button(s.plain("command.rule.deleteCancelBtn"), fmt.Sprintf("sr:%d", r.id)),
 				}},
@@ -909,10 +926,11 @@ func (w *worker) ruleCommand(ctx context.Context, tx *gorm.DB, s scope, cmd, arg
 			if err = tx.WithContext(ctx).Where("id = ? AND owner_user_id = ?", key, s.bot.Owner).Delete(&models.MonitorRule{}).Error; err != nil {
 				return answer{}, err
 			}
+			pgnotify.Notify(ctx, tx, pgnotify.ChannelMonitorRules)
 			return answer{
 				text:     s.text("command.delete.success", "id", key),
 				callback: s.plain("command.callback.deleted"),
-				buttons:  [][]params{{button(s.plain("command.rule.actionBackList"), "rl:1")}},
+				buttons:  [][]tgmodels.InlineKeyboardButton{{button(s.plain("command.rule.actionBackList"), "rl:1")}},
 			}, nil
 		case action == "dmute" || action == "dunmute":
 			destEnabled := 1
@@ -964,6 +982,7 @@ func (w *worker) ruleCommand(ctx context.Context, tx *gorm.DB, s scope, cmd, arg
 			Updates(map[string]any{"enabled": newEnabled, "updated_at": models.NowEpochExpr()}).Error; err != nil {
 			return answer{}, err
 		}
+		pgnotify.Notify(ctx, tx, pgnotify.ChannelMonitorRules)
 		r.enabled = newEnabled
 		// When unmuting a single-dest rule, also ensure its destination is enabled.
 		if !wantMute && r.destCount <= 1 && r.destEnabled == 0 {
@@ -985,6 +1004,9 @@ func (w *worker) ruleCommand(ctx context.Context, tx *gorm.DB, s scope, cmd, arg
 			return say(s.text("command.sharedRule.ownerOnly")), nil
 		}
 		err = tx.WithContext(ctx).Where("id = ? AND owner_user_id = ?", key, s.bot.Owner).Delete(&models.MonitorRule{}).Error
+		if err == nil {
+			pgnotify.Notify(ctx, tx, pgnotify.ChannelMonitorRules)
+		}
 		return say(s.text("command.delete.success", "id", key)), err
 	}
 
@@ -1086,7 +1108,7 @@ func (w *worker) statusAnswerWithCounts(ctx context.Context, tx *gorm.DB, s scop
 	}
 	a := say(strings.Join(lines, "\n"))
 	if s.isHTML() && s.rank >= 1 {
-		a.buttons = [][]params{{button(s.plain("telegram.menu.btnBack"), "mn:home")}}
+		a.buttons = [][]tgmodels.InlineKeyboardButton{{button(s.plain("telegram.menu.btnBack"), "mn:home")}}
 	}
 	return a, nil
 }
@@ -1117,7 +1139,7 @@ func (w *worker) recentAnswer(ctx context.Context, tx *gorm.DB, s scope, arg str
 	if len(jobs) == 0 {
 		a := say(s.text("command.recent.empty"))
 		if s.isHTML() {
-			a.buttons = [][]params{{button(s.plain("telegram.menu.btnBack"), "mn:home")}}
+			a.buttons = [][]tgmodels.InlineKeyboardButton{{button(s.plain("telegram.menu.btnBack"), "mn:home")}}
 		}
 		return a, nil
 	}
@@ -1158,7 +1180,7 @@ func (w *worker) recentAnswer(ctx context.Context, tx *gorm.DB, s scope, arg str
 	}
 	a := say(strings.Join(lines, "\n"))
 	if s.isHTML() {
-		a.buttons = [][]params{{button(s.plain("telegram.menu.btnBack"), "mn:home")}}
+		a.buttons = [][]tgmodels.InlineKeyboardButton{{button(s.plain("telegram.menu.btnBack"), "mn:home")}}
 	}
 	return a, nil
 }
@@ -1210,7 +1232,7 @@ func (w *worker) statsAnswer(ctx context.Context, tx *gorm.DB, s scope, arg stri
 		s.text("command.stats.pushes", "total", total, "sent", sent, "failed", failed),
 	}, "\n"))
 	if s.isHTML() {
-		a.buttons = [][]params{{button(s.plain("telegram.menu.btnBack"), "mn:home")}}
+		a.buttons = [][]tgmodels.InlineKeyboardButton{{button(s.plain("telegram.menu.btnBack"), "mn:home")}}
 	}
 	return a, nil
 }

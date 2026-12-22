@@ -188,6 +188,39 @@ type recordedTGCall struct {
 	Body   map[string]any
 }
 
+func decodeMockTelegramBody(r *http.Request) map[string]any {
+	body := map[string]any{}
+	ct := r.Header.Get("Content-Type")
+	if strings.HasPrefix(ct, "multipart/") {
+		if err := r.ParseMultipartForm(4 << 20); err == nil && r.MultipartForm != nil {
+			for k, vals := range r.MultipartForm.Value {
+				if len(vals) == 0 {
+					continue
+				}
+				v := vals[0]
+				if len(v) > 0 && (v[0] == '{' || v[0] == '[') {
+					var parsed any
+					if json.Unmarshal([]byte(v), &parsed) == nil {
+						body[k] = parsed
+						continue
+					}
+				}
+				switch v {
+				case "true":
+					body[k] = true
+				case "false":
+					body[k] = false
+				default:
+					body[k] = v
+				}
+			}
+		}
+		return body
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	return body
+}
+
 func newMockTelegramServer(t *testing.T, failDelete bool) (*httptest.Server, func() []recordedTGCall) {
 	t.Helper()
 	var mu sync.Mutex
@@ -195,8 +228,7 @@ func newMockTelegramServer(t *testing.T, failDelete bool) (*httptest.Server, fun
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 		method := parts[len(parts)-1]
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		body := decodeMockTelegramBody(r)
 		mu.Lock()
 		calls = append(calls, recordedTGCall{Method: method, Body: body})
 		mu.Unlock()
@@ -206,6 +238,10 @@ func newMockTelegramServer(t *testing.T, failDelete bool) (*httptest.Server, fun
 			return
 		}
 		w.WriteHeader(http.StatusOK)
+		if method == "sendMessage" || method == "editMessageText" {
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":1}}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
 	}))
 	t.Cleanup(srv.Close)
@@ -334,7 +370,7 @@ func TestDeepLinkStartAndUnboundPushTargetProtection(t *testing.T) {
 	if !strings.Contains(ans.text, "管理员") {
 		t.Fatalf("expected localized role '管理员' in bind reply, got: %s", ans.text)
 	}
-	if len(ans.buttons) == 0 || ans.buttons[0][0]["callback_data"] != "mn:home" {
+	if len(ans.buttons) == 0 || ans.buttons[0][0].CallbackData != "mn:home" {
 		t.Fatalf("expected open menu button after bind, got: %#v", ans.buttons)
 	}
 }
@@ -597,17 +633,18 @@ func TestReplyToGrantRevokeAndGrantsList(t *testing.T) {
 }
 
 func TestPollerHeartbeatCountersAndDeleteWebhook(t *testing.T) {
+	var sawDeleteWebhook atomic.Bool
 	var dropPending any
 	gotUpdates := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 		method := parts[len(parts)-1]
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		body := decodeMockTelegramBody(r)
 		switch method {
 		case "getMe":
 			_, _ = w.Write([]byte(`{"ok":true,"result":{"id":8888,"username":"@WeiboOpsBot"}}`))
 		case "deleteWebhook":
+			sawDeleteWebhook.Store(true)
 			dropPending = body["drop_pending_updates"]
 			_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
 		case "setMyCommands":
@@ -627,7 +664,7 @@ func TestPollerHeartbeatCountersAndDeleteWebhook(t *testing.T) {
 	defer cancel()
 	w := &worker{zone: time.UTC}
 	p := &poller{
-		client:   newClient(bot{ID: 3, Token: "secret-bot-tok", Root: srv.URL, Locale: "zh-CN"}),
+		client:   w.telegramPollClient(bot{ID: 3, Token: "secret-bot-tok", Root: srv.URL, Locale: "zh-CN"}),
 		cancel:   cancel,
 		done:     make(chan struct{}),
 		state:    "starting",
@@ -645,8 +682,8 @@ func TestPollerHeartbeatCountersAndDeleteWebhook(t *testing.T) {
 	cancel()
 	<-p.done
 
-	if dropPending != false {
-		t.Fatalf("expected deleteWebhook drop_pending_updates=false, got %#v", dropPending)
+	if !sawDeleteWebhook.Load() || dropPending == true {
+		t.Fatalf("expected deleteWebhook with drop_pending_updates omitted/false, saw=%v dropPending=%#v", sawDeleteWebhook.Load(), dropPending)
 	}
 	counters := p.heartbeatCounters()
 	if counters["botUsername"] != "WeiboOpsBot" || counters["botId"] != int64(8888) {
@@ -685,12 +722,80 @@ func TestTelegramClientCallReusesKeepAliveConnection(t *testing.T) {
 	c := newClient(bot{ID: 9, Token: "tok", Root: srv.URL})
 	defer c.http.CloseIdleConnections()
 	for i := 0; i < 4; i++ {
-		var me tgUser
-		if err := c.call(context.Background(), "getMe", params{}, &me); err != nil {
+		if _, err := c.getMe(context.Background()); err != nil {
 			t.Fatalf("call %d failed: %v", i, err)
 		}
 	}
 	if n := newConns.Load(); n != 1 {
 		t.Fatalf("expected HTTP keep-alive connection reuse (1 conn), got %d new connections", n)
+	}
+}
+
+func TestPollerSkipsUndecodableUpdateWithoutRestart(t *testing.T) {
+	var getMeCalls atomic.Int32
+	var getUpdatesCalls atomic.Int32
+	var secondOffset atomic.Value
+	secondPollSeen := make(chan struct{}, 1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		method := parts[len(parts)-1]
+		body := decodeMockTelegramBody(r)
+		switch method {
+		case "getMe":
+			getMeCalls.Add(1)
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"id":999,"username":"SkipBot"}}`))
+		case "deleteWebhook", "setMyCommands":
+			_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+		case "getUpdates":
+			n := getUpdatesCalls.Add(1)
+			if n == 1 {
+				// Update 10 has a malformed message_id type, triggering go-telegram/bot's skipped decode error.
+				_, _ = w.Write([]byte(`{"ok":true,"result":[{"update_id":10,"message":{"message_id":"bad-type"}}]}`))
+				return
+			}
+			if n == 2 {
+				secondOffset.Store(fmt.Sprint(body["offset"]))
+				select {
+				case secondPollSeen <- struct{}{}:
+				default:
+				}
+			}
+			// Block until request context cancels on shutdown.
+			<-r.Context().Done()
+		}
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := &worker{zone: time.UTC}
+	p := &poller{
+		client:   w.telegramPollClient(bot{ID: 4, Token: "tok-skip", Root: srv.URL, Locale: "zh-CN"}),
+		cancel:   cancel,
+		done:     make(chan struct{}),
+		state:    "starting",
+		commands: []registration{{Locale: "default"}},
+	}
+	go w.poll(ctx, p)
+
+	select {
+	case <-secondPollSeen:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for second getUpdates poll after skipped decode error")
+	}
+
+	counters := p.heartbeatCounters()
+	cancel()
+	<-p.done
+
+	if got := getMeCalls.Load(); got != 1 {
+		t.Fatalf("expected poller not to restart on skipped decode error (getMeCalls=%d, want 1)", got)
+	}
+	if off, _ := secondOffset.Load().(string); off != "11" {
+		t.Fatalf("expected second getUpdates offset=11 after skipping update 10, got %q", off)
+	}
+	if counters["state"] != "active" || counters["consecutiveFailures"] != 0 {
+		t.Fatalf("expected poller to remain active with 0 failures, got: %#v", counters)
 	}
 }

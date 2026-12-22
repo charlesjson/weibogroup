@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lib/pq"
@@ -17,6 +18,8 @@ const (
 	ChannelAlertEvents = "alert_events_ready"
 	// ChannelPushJobs is notified whenever new pending rows land in push_jobs or discord_push_jobs.
 	ChannelPushJobs = "push_jobs_ready"
+	// ChannelMonitorRules is notified whenever monitor_rules are created, updated, toggled, or deleted.
+	ChannelMonitorRules = "monitor_rules_changed"
 )
 
 // Notify issues a best-effort PostgreSQL pg_notify signal on channel.
@@ -62,27 +65,41 @@ func signalWake(wake chan<- struct{}) {
 // Callers should always pair Listen with a fallback polling timer in case the
 // dedicated connection reconnects or notifications are coalesced.
 func Listen(ctx context.Context, dsn, service, channel string) (<-chan struct{}, func()) {
+	wake, _, closeFn := ListenWithStatus(ctx, dsn, service, channel)
+	return wake, closeFn
+}
+
+// ListenWithStatus subscribes to a PostgreSQL LISTEN channel and returns a coalescing
+// wakeup channel (buffered size 1), a connection-health predicate (true when the
+// dedicated LISTEN session is connected), and a cleanup function.
+func ListenWithStatus(ctx context.Context, dsn, service, channel string) (<-chan struct{}, func() bool, func()) {
 	wake := make(chan struct{}, 1)
+	var connected atomic.Bool
+	isConnected := func() bool { return connected.Load() }
 	if dsn == "" || channel == "" {
-		return wake, func() {}
+		return wake, isConnected, func() {}
 	}
 	norm := normalizeDSN(dsn, service)
 	listener := pq.NewListener(norm, time.Second, 30*time.Second, func(ev pq.ListenerEventType, err error) {
 		switch ev {
 		case pq.ListenerEventConnected, pq.ListenerEventReconnected:
+			connected.Store(true)
 			// Trigger an immediate drain check on (re)connect in case rows arrived while disconnected.
 			signalWake(wake)
 		case pq.ListenerEventConnectionAttemptFailed:
+			connected.Store(false)
 			if ctx.Err() == nil && err != nil {
 				slog.Warn("pg_notify listener connection failed", "channel", channel, "error", err)
 			}
 		case pq.ListenerEventDisconnected:
+			connected.Store(false)
 			if ctx.Err() == nil && err != nil {
 				slog.Warn("pg_notify listener disconnected", "channel", channel, "error", err)
 			}
 		}
 	})
 	if err := listener.Listen(channel); err != nil && ctx.Err() == nil {
+		connected.Store(false)
 		slog.Warn("pg_notify LISTEN setup failed; using fallback polling", "channel", channel, "error", err)
 	}
 
@@ -90,6 +107,7 @@ func Listen(ctx context.Context, dsn, service, channel string) (<-chan struct{},
 	var once sync.Once
 	closeFn := func() {
 		once.Do(func() {
+			connected.Store(false)
 			close(stopCh)
 			_ = listener.Close()
 		})
@@ -97,7 +115,7 @@ func Listen(ctx context.Context, dsn, service, channel string) (<-chan struct{},
 
 	go func() {
 		defer closeFn()
-		pingTicker := time.NewTicker(45 * time.Second)
+		pingTicker := time.NewTicker(15 * time.Second)
 		defer pingTicker.Stop()
 		for {
 			select {
@@ -114,13 +132,14 @@ func Listen(ctx context.Context, dsn, service, channel string) (<-chan struct{},
 				}
 			case <-pingTicker.C:
 				if err := listener.Ping(); err != nil && ctx.Err() == nil {
+					connected.Store(false)
 					slog.Debug("pg_notify listener ping failed", "channel", channel, "error", err)
 				}
 			}
 		}
 	}()
 
-	return wake, closeFn
+	return wake, isConnected, closeFn
 }
 
 // WaitOrNotify blocks until wake receives a signal, fallback elapses, or ctx is done.
@@ -139,4 +158,23 @@ func WaitOrNotify(ctx context.Context, wake <-chan struct{}, fallback time.Durat
 	case <-timer.C:
 		return true
 	}
+}
+
+// WaitOrNotifyAdaptive blocks until wake receives a signal, the adaptive fallback
+// elapses, or ctx is done. It uses healthyFallback when isConnected reports true
+// and disconnectedFallback otherwise.
+func WaitOrNotifyAdaptive(
+	ctx context.Context,
+	wake <-chan struct{},
+	isConnected func() bool,
+	healthyFallback, disconnectedFallback time.Duration,
+) bool {
+	fallback := disconnectedFallback
+	if isConnected != nil && isConnected() {
+		fallback = healthyFallback
+	}
+	if fallback <= 0 && healthyFallback > 0 {
+		fallback = healthyFallback
+	}
+	return WaitOrNotify(ctx, wake, fallback)
 }

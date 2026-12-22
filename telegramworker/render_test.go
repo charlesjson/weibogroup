@@ -103,8 +103,7 @@ func TestSendHTMLFallbackOnParseEntitiesError(t *testing.T) {
 	var calls atomic.Int32
 	var seenParseModes []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		body := decodeMockTelegramBody(r)
 		pm, _ := body["parse_mode"].(string)
 		seenParseModes = append(seenParseModes, pm)
 		n := calls.Add(1)

@@ -1,12 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -15,6 +11,8 @@ import (
 	"time"
 
 	_ "github.com/breml/rootcerts"
+	tgbot "github.com/go-telegram/bot"
+	tgmodels "github.com/go-telegram/bot/models"
 )
 
 type bot struct {
@@ -33,8 +31,9 @@ func (b bot) platform() string {
 
 type client struct {
 	bot
-	http     *http.Client
-	endpoint string
+	http *http.Client
+	tg   *tgbot.Bot
+	root string
 }
 type params = map[string]any
 type apiError struct {
@@ -55,9 +54,46 @@ func isMessageNotModifiedError(err error) bool {
 	return errors.As(err, &ae) && ae.Code == 400 && strings.Contains(strings.ToLower(ae.Description), "message is not modified")
 }
 
+const (
+	telegramSendTimeout = 10 * time.Second
+	telegramPollTimeout = 65 * time.Second
+	telegramCallTimeout = 30 * time.Second
+)
+
+type httpStatusSlot struct {
+	code int
+}
+
+type httpStatusKey struct{}
+
+type trackingHTTPClient struct {
+	client *http.Client
+}
+
+func (t trackingHTTPClient) Do(req *http.Request) (*http.Response, error) {
+	resp, err := t.client.Do(req)
+	if resp != nil {
+		if slot, ok := req.Context().Value(httpStatusKey{}).(*httpStatusSlot); ok {
+			slot.code = resp.StatusCode
+		}
+	}
+	return resp, err
+}
+
 func buildProxyTransport(proxyType, host string, port int, user, password string) (*http.Transport, *url.URL) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
+	tr.MaxIdleConnsPerHost = 16
+	tr.IdleConnTimeout = 5 * time.Minute
+	tr.TLSHandshakeTimeout = 5 * time.Second
+	tr.DialContext = (&net.Dialer{
+		Timeout:   5 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}).DialContext
+	tr.HTTP2 = &http.HTTP2Config{
+		SendPingTimeout: 15 * time.Second,
+		PingTimeout:     5 * time.Second,
+	}
 	var proxyURL *url.URL
 	pt := strings.ToLower(strings.TrimSpace(proxyType))
 	host = strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(host), "["), "]")
@@ -72,98 +108,271 @@ func buildProxyTransport(proxyType, host string, port int, user, password string
 	return tr, proxyURL
 }
 
-func newClient(b bot) *client {
-	tr, _ := buildProxyTransport(b.ProxyType, b.Host, b.Port, b.User, b.Password)
+func newClientWithTransport(b bot, tr http.RoundTripper, timeout time.Duration) *client {
 	root := strings.TrimRight(strings.TrimSpace(b.Root), "/")
 	if root == "" {
 		root = "https://api.telegram.org"
 	}
-	return &client{b, &http.Client{Transport: tr, Timeout: 65 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, root + "/bot" + b.Token + "/"}
-}
-func (c *client) call(ctx context.Context, method string, args params, out any) error {
-	timeout := 30 * time.Second
-	if method == "getUpdates" {
-		timeout = 60 * time.Second
+	httpClient := &http.Client{
+		Transport:     tr,
+		Timeout:       timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	var tg *tgbot.Bot
+	if strings.TrimSpace(b.Token) != "" {
+		tg, _ = tgbot.New(
+			b.Token,
+			tgbot.WithServerURL(root),
+			tgbot.WithHTTPClient(timeout, trackingHTTPClient{client: httpClient}),
+			tgbot.WithSkipGetMe(),
+			tgbot.WithErrorsHandler(func(error) {}),
+		)
+	}
+	return &client{
+		bot:  b,
+		http: httpClient,
+		tg:   tg,
+		root: root,
+	}
+}
+
+func newClient(b bot) *client {
+	tr, _ := buildProxyTransport(b.ProxyType, b.Host, b.Port, b.User, b.Password)
+	return newClientWithTransport(b, tr, telegramSendTimeout)
+}
+
+func (c *client) newPollBot(initialOffset int64, handler tgbot.HandlerFunc, errHandler tgbot.ErrorsHandler) (*tgbot.Bot, error) {
+	if strings.TrimSpace(c.Token) == "" {
+		return nil, &apiError{404, "bot not found or disabled", 0}
+	}
+	return tgbot.New(
+		c.Token,
+		tgbot.WithServerURL(c.root),
+		// go-telegram/bot sends timeout = int((pollTimeout - 1s).Seconds()) = 45s
+		tgbot.WithHTTPClient(46*time.Second, trackingHTTPClient{client: c.http}),
+		tgbot.WithSkipGetMe(),
+		tgbot.WithInitialOffset(initialOffset),
+		tgbot.WithWorkers(1),
+		tgbot.WithNotAsyncHandlers(),
+		tgbot.WithDefaultHandler(handler),
+		tgbot.WithErrorsHandler(errHandler),
+	)
+}
+
+func (c *client) ensureBot() (*tgbot.Bot, error) {
+	if c.tg == nil {
+		return nil, &apiError{404, "bot not found or disabled", 0}
+	}
+	return c.tg, nil
+}
+
+func (c *client) callCtx(ctx context.Context, timeout time.Duration) (context.Context, *httpStatusSlot, context.CancelFunc) {
+	slot := &httpStatusSlot{}
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	return context.WithValue(cctx, httpStatusKey{}, slot), slot, cancel
+}
+
+func (c *client) mapError(err error, httpStatus int) error {
+	if err == nil {
+		return nil
+	}
+	var tmr *tgbot.TooManyRequestsError
+	if errors.As(err, &tmr) {
+		return &apiError{
+			Code:        http.StatusTooManyRequests,
+			Description: redactSecrets(tmr.Message, c.Token, c.Password),
+			RetryAfter:  tmr.RetryAfter,
+		}
+	}
+	var mig *tgbot.MigrateError
+	if errors.As(err, &mig) {
+		return &apiError{
+			Code:        http.StatusBadRequest,
+			Description: redactSecrets(mig.Message, c.Token, c.Password),
+		}
+	}
+	switch {
+	case errors.Is(err, tgbot.ErrorBadRequest):
+		return &apiError{Code: http.StatusBadRequest, Description: redactSecrets(err.Error(), c.Token, c.Password)}
+	case errors.Is(err, tgbot.ErrorUnauthorized):
+		return &apiError{Code: http.StatusUnauthorized, Description: redactSecrets(err.Error(), c.Token, c.Password)}
+	case errors.Is(err, tgbot.ErrorForbidden):
+		return &apiError{Code: http.StatusForbidden, Description: redactSecrets(err.Error(), c.Token, c.Password)}
+	case errors.Is(err, tgbot.ErrorNotFound):
+		return &apiError{Code: http.StatusNotFound, Description: redactSecrets(err.Error(), c.Token, c.Password)}
+	case errors.Is(err, tgbot.ErrorConflict):
+		return &apiError{Code: http.StatusConflict, Description: redactSecrets(err.Error(), c.Token, c.Password)}
+	}
+	if httpStatus > 0 {
+		return &apiError{Code: httpStatus, Description: redactSecrets(err.Error(), c.Token, c.Password)}
+	}
+	return errors.New("Telegram request failed or timed out")
+}
+
+func toInlineKeyboard(buttons [][]tgmodels.InlineKeyboardButton) *tgmodels.InlineKeyboardMarkup {
+	if len(buttons) == 0 {
+		return nil
+	}
+	return &tgmodels.InlineKeyboardMarkup{InlineKeyboard: buttons}
+}
+
+func (c *client) getMe(ctx context.Context) (*tgmodels.User, error) {
+	b, err := c.ensureBot()
+	if err != nil {
+		return nil, err
+	}
+	cctx, slot, cancel := c.callCtx(ctx, telegramCallTimeout)
 	defer cancel()
-	body, err := json.Marshal(args)
+	me, err := b.GetMe(cctx)
+	if err != nil {
+		return nil, c.mapError(err, slot.code)
+	}
+	return me, nil
+}
+
+func (c *client) deleteWebhook(ctx context.Context, dropPending bool) error {
+	b, err := c.ensureBot()
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", c.endpoint+method, bytes.NewReader(body))
-	if err != nil {
-		return errors.New("invalid Telegram API endpoint")
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return errors.New("Telegram request failed or timed out")
-	}
-	defer resp.Body.Close()
-	var envelope struct {
-		OK          bool
-		Result      json.RawMessage
-		ErrorCode   int `json:"error_code"`
-		Description string
-		Parameters  struct {
-			Retry int `json:"retry_after"`
-		}
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if err != nil {
-		return &apiError{resp.StatusCode, fmt.Sprintf("Telegram HTTP %d: read failed", resp.StatusCode), 0}
-	}
-	if err := json.Unmarshal(data, &envelope); err != nil {
-		return &apiError{resp.StatusCode, fmt.Sprintf("Telegram HTTP %d: invalid response", resp.StatusCode), 0}
-	}
-	if !envelope.OK || resp.StatusCode/100 != 2 {
-		code := envelope.ErrorCode
-		if code == 0 {
-			code = resp.StatusCode
-		}
-		return &apiError{code, redactSecrets(envelope.Description, c.Token, c.Password), envelope.Parameters.Retry}
-	}
-	if out != nil {
-		return json.Unmarshal(envelope.Result, out)
-	}
-	return nil
+	cctx, slot, cancel := c.callCtx(ctx, telegramCallTimeout)
+	defer cancel()
+	_, err = b.DeleteWebhook(cctx, &tgbot.DeleteWebhookParams{
+		DropPendingUpdates: dropPending,
+	})
+	return c.mapError(err, slot.code)
 }
 
-func (c *client) sendOrEditHTML(ctx context.Context, method, chat string, messageID int64, text string, reply int64, buttons [][]params) error {
-	args := params{
-		"chat_id":              chat,
-		"text":                 text,
-		"parse_mode":           "HTML",
-		"link_preview_options": params{"is_disabled": true},
+func (c *client) setMyCommands(ctx context.Context, commands []tgmodels.BotCommand, languageCode string) error {
+	b, err := c.ensureBot()
+	if err != nil {
+		return err
 	}
-	if messageID != 0 {
-		args["message_id"] = messageID
+	cctx, slot, cancel := c.callCtx(ctx, telegramCallTimeout)
+	defer cancel()
+	_, err = b.SetMyCommands(cctx, &tgbot.SetMyCommandsParams{
+		Commands:     commands,
+		LanguageCode: languageCode,
+	})
+	return c.mapError(err, slot.code)
+}
+
+func (c *client) getChat(ctx context.Context, chatID string) (*tgmodels.ChatFullInfo, error) {
+	b, err := c.ensureBot()
+	if err != nil {
+		return nil, err
+	}
+	cctx, slot, cancel := c.callCtx(ctx, telegramCallTimeout)
+	defer cancel()
+	chat, err := b.GetChat(cctx, &tgbot.GetChatParams{ChatID: chatID})
+	if err != nil {
+		return nil, c.mapError(err, slot.code)
+	}
+	return chat, nil
+}
+
+func (c *client) deleteMessage(ctx context.Context, chatID string, messageID int64) error {
+	b, err := c.ensureBot()
+	if err != nil {
+		return err
+	}
+	cctx, slot, cancel := c.callCtx(ctx, telegramCallTimeout)
+	defer cancel()
+	_, err = b.DeleteMessage(cctx, &tgbot.DeleteMessageParams{
+		ChatID:    chatID,
+		MessageID: int(messageID),
+	})
+	return c.mapError(err, slot.code)
+}
+
+func (c *client) answerCallbackQuery(ctx context.Context, callbackID, text string, showAlert bool) error {
+	b, err := c.ensureBot()
+	if err != nil {
+		return err
+	}
+	cctx, slot, cancel := c.callCtx(ctx, telegramCallTimeout)
+	defer cancel()
+	_, err = b.AnswerCallbackQuery(cctx, &tgbot.AnswerCallbackQueryParams{
+		CallbackQueryID: callbackID,
+		Text:            text,
+		ShowAlert:       showAlert,
+	})
+	return c.mapError(err, slot.code)
+}
+
+func (c *client) sendHTML(ctx context.Context, chat, text string, reply int64, buttons [][]tgmodels.InlineKeyboardButton) error {
+	b, err := c.ensureBot()
+	if err != nil {
+		return err
+	}
+	req := &tgbot.SendMessageParams{
+		ChatID:             chat,
+		Text:               text,
+		ParseMode:          tgmodels.ParseModeHTML,
+		LinkPreviewOptions: &tgmodels.LinkPreviewOptions{IsDisabled: tgbot.True()},
 	}
 	if reply != 0 {
-		args["reply_parameters"] = params{"message_id": reply, "allow_sending_without_reply": true}
+		req.ReplyParameters = &tgmodels.ReplyParameters{
+			MessageID:                int(reply),
+			AllowSendingWithoutReply: true,
+		}
 	}
-	if len(buttons) > 0 {
-		args["reply_markup"] = params{"inline_keyboard": buttons}
+	if kb := toInlineKeyboard(buttons); kb != nil {
+		req.ReplyMarkup = kb
 	}
-	err := c.call(ctx, method, args, nil)
+	cctx, slot, cancel := c.callCtx(ctx, telegramSendTimeout)
+	_, err = b.SendMessage(cctx, req)
+	cancel()
+	err = c.mapError(err, slot.code)
 	if isParseEntitiesError(err) {
-		delete(args, "parse_mode")
-		return c.call(ctx, method, args, nil)
+		req.ParseMode = ""
+		cctx2, slot2, cancel2 := c.callCtx(ctx, telegramSendTimeout)
+		_, err = b.SendMessage(cctx2, req)
+		cancel2()
+		return c.mapError(err, slot2.code)
 	}
 	return err
 }
 
-func (c *client) sendHTML(ctx context.Context, chat, text string, reply int64, buttons [][]params) error {
-	return c.sendOrEditHTML(ctx, "sendMessage", chat, 0, text, reply, buttons)
+func (c *client) editHTML(ctx context.Context, chat string, messageID int64, text string, buttons [][]tgmodels.InlineKeyboardButton) error {
+	b, err := c.ensureBot()
+	if err != nil {
+		return err
+	}
+	req := &tgbot.EditMessageTextParams{
+		ChatID:             chat,
+		MessageID:          int(messageID),
+		Text:               text,
+		ParseMode:          tgmodels.ParseModeHTML,
+		LinkPreviewOptions: &tgmodels.LinkPreviewOptions{IsDisabled: tgbot.True()},
+	}
+	if kb := toInlineKeyboard(buttons); kb != nil {
+		req.ReplyMarkup = kb
+	}
+	cctx, slot, cancel := c.callCtx(ctx, telegramCallTimeout)
+	_, err = b.EditMessageText(cctx, req)
+	cancel()
+	err = c.mapError(err, slot.code)
+	if isParseEntitiesError(err) {
+		req.ParseMode = ""
+		cctx2, slot2, cancel2 := c.callCtx(ctx, telegramCallTimeout)
+		_, err = b.EditMessageText(cctx2, req)
+		cancel2()
+		return c.mapError(err, slot2.code)
+	}
+	return err
 }
 
-func (c *client) editHTML(ctx context.Context, chat string, messageID int64, text string, buttons [][]params) error {
-	return c.sendOrEditHTML(ctx, "editMessageText", chat, messageID, text, 0, buttons)
-}
-
-func (c *client) sendChatAction(ctx context.Context, chat, action string) error {
-	actCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+func (c *client) sendChatAction(ctx context.Context, chat string, action tgmodels.ChatAction) error {
+	b, err := c.ensureBot()
+	if err != nil {
+		return err
+	}
+	cctx, slot, cancel := c.callCtx(ctx, 2*time.Second)
 	defer cancel()
-	return c.call(actCtx, "sendChatAction", params{"chat_id": chat, "action": action}, nil)
+	_, err = b.SendChatAction(cctx, &tgbot.SendChatActionParams{
+		ChatID: chat,
+		Action: action,
+	})
+	return c.mapError(err, slot.code)
 }

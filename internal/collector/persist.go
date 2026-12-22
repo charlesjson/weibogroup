@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"weibogroup/internal/models"
 	"weibogroup/internal/realtime"
 	"weibogroup/internal/weiboclient"
 )
@@ -257,7 +259,7 @@ func PersistBatch(ctx context.Context, tx *Store, group ResolvedGroup, rawMessag
 
 	var quoteCandidateIDs []string
 	var newlyEligibleIDs []string
-	var allObservedIDs []string
+	var recalledObservedIDs []string
 	var allAssets []StoredAsset
 	var alerts []PendingAlertEvent
 	emojiSet := make(map[string]struct{})
@@ -270,7 +272,9 @@ func PersistBatch(ctx context.Context, tx *Store, group ResolvedGroup, rawMessag
 			return nil, err
 		}
 		mid := norm.Message.MessageID
-		allObservedIDs = append(allObservedIDs, mid)
+		if wr.IsRecalled {
+			recalledObservedIDs = append(recalledObservedIDs, mid)
+		}
 
 		assetsToWrite := norm.Assets
 		if opts.InsertOnly && !wr.Changed {
@@ -309,6 +313,7 @@ func PersistBatch(ctx context.Context, tx *Store, group ResolvedGroup, rawMessag
 				if _, err := tx.MarkRecalled(ctx, group.AccountID, group.ID, targets); err != nil {
 					return nil, err
 				}
+				recalledObservedIDs = append(recalledObservedIDs, targets...)
 			}
 		}
 
@@ -334,12 +339,18 @@ func PersistBatch(ctx context.Context, tx *Store, group ResolvedGroup, rawMessag
 				MessageTime: wr.MessageTime,
 				GroupName:   group.Name,
 			})
+			priority := models.PriorityNormal
+			if slices.Contains(wr.MessageTypes, "red_envelope") {
+				priority = models.PriorityUrgent
+				res.HasUrgentAlert = true
+			}
 			alerts = append(alerts, PendingAlertEvent{
 				AccountID:   group.AccountID,
 				GroupID:     group.ID,
 				MessageID:   mid,
 				Source:      source,
 				PayloadJSON: string(pb),
+				Priority:    priority,
 			})
 		}
 
@@ -377,8 +388,10 @@ func PersistBatch(ctx context.Context, tx *Store, group ResolvedGroup, rawMessag
 	}
 
 	if !opts.SilentBulk {
-		if err := tx.RepairEmptyRecallOriginals(ctx, group.AccountID, group.ID, allObservedIDs, newlyEligibleIDs, source); err != nil {
-			return nil, err
+		if len(recalledObservedIDs) > 0 {
+			if err := tx.RepairEmptyRecallOriginals(ctx, group.AccountID, group.ID, recalledObservedIDs, newlyEligibleIDs, source); err != nil {
+				return nil, err
+			}
 		}
 		if len(alerts) > 0 {
 			if err := tx.InsertAlertEvents(ctx, alerts); err != nil {
@@ -407,8 +420,10 @@ func PersistMessagesAtomically(
 ) (*PersistBatchResult, error) {
 	var result *PersistBatchResult
 	err := store.withTx(ctx, func(tx *Store) error {
-		if err := tx.LockCoverageGroup(ctx, group.AccountID, group.ID); err != nil {
-			return err
+		if !opts.PushOnly {
+			if err := tx.LockCoverageGroup(ctx, group.AccountID, group.ID); err != nil {
+				return err
+			}
 		}
 		p, err := PersistBatch(ctx, tx, group, rawMessages, source, opts)
 		if err != nil {
@@ -476,11 +491,11 @@ func PollLatest(
 	return nil
 }
 
-func PublishGroupUpdated(ctx context.Context, bus *realtime.Bus, group ResolvedGroup, newestMID string, lastTime *int64, source string) {
+func PublishGroupUpdated(_ context.Context, bus *realtime.Bus, group ResolvedGroup, newestMID string, lastTime *int64, source string) {
 	if bus == nil || newestMID == "" {
 		return
 	}
-	_ = bus.Publish(ctx, realtime.Event{
+	bus.PublishAsync(realtime.Event{
 		Type:            realtime.GroupUpdated,
 		AccountID:       group.AccountID,
 		GroupID:         group.ID,
@@ -490,11 +505,11 @@ func PublishGroupUpdated(ctx context.Context, bus *realtime.Bus, group ResolvedG
 	})
 }
 
-func PublishAccountStatus(ctx context.Context, bus *realtime.Bus, accountID string, online bool, sessionStatus string) {
+func PublishAccountStatus(_ context.Context, bus *realtime.Bus, accountID string, online bool, sessionStatus string) {
 	if bus == nil {
 		return
 	}
-	_ = bus.Publish(ctx, realtime.Event{
+	bus.PublishAsync(realtime.Event{
 		Type:          realtime.AccountStatus,
 		AccountID:     accountID,
 		Online:        &online,
@@ -502,7 +517,7 @@ func PublishAccountStatus(ctx context.Context, bus *realtime.Bus, accountID stri
 	})
 }
 
-func PublishHistoryJobUpdated(ctx context.Context, bus *realtime.Bus, job *HistoryJobRecord) {
+func PublishHistoryJobUpdated(_ context.Context, bus *realtime.Bus, job *HistoryJobRecord) {
 	if bus == nil || job == nil {
 		return
 	}
@@ -528,5 +543,5 @@ func PublishHistoryJobUpdated(ctx context.Context, bus *realtime.Bus, job *Histo
 		e := job.Error
 		ev.Error = &e
 	}
-	_ = bus.Publish(ctx, ev)
+	bus.PublishAsync(ev)
 }

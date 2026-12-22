@@ -72,11 +72,15 @@ func run(ctx context.Context) error {
 	defer rpc.Close()
 	w := &worker{db: opened.ORM, zone: zone, publicURL: link, analysis: rpc}
 	defer w.closeIdleClients()
-	wakeSrc, closePushListener := pgnotify.Listen(ctx, cfg.DatabaseURL, "telegram-worker", pgnotify.ChannelPushJobs)
+	wakeSrc, isPushConnected, closePushListener := pgnotify.ListenWithStatus(ctx, cfg.DatabaseURL, "telegram-worker", pgnotify.ChannelPushJobs)
 	defer closePushListener()
-	wakeTelegram := make(chan struct{}, 1)
+	wakeTelegramUrgent := make(chan struct{}, 1)
+	wakeTelegramGeneral0 := make(chan struct{}, 1)
+	wakeTelegramGeneral1 := make(chan struct{}, 1)
 	wakeDiscord := make(chan struct{}, 1)
+	wakeTargets := []chan struct{}{wakeTelegramUrgent, wakeTelegramGeneral0, wakeTelegramGeneral1, wakeDiscord}
 	var wg sync.WaitGroup
+	w.startTargetRefresher(ctx, &wg)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -88,13 +92,11 @@ func run(ctx context.Context) error {
 				if !ok {
 					return
 				}
-				select {
-				case wakeTelegram <- struct{}{}:
-				default:
-				}
-				select {
-				case wakeDiscord <- struct{}{}:
-				default:
+				for _, ch := range wakeTargets {
+					select {
+					case ch <- struct{}{}:
+					default:
+					}
 				}
 			}
 		}
@@ -104,23 +106,16 @@ func run(ctx context.Context) error {
 		wake <-chan struct{}
 	}
 	for _, item := range []queueSpec{
-		{q: pushes, wake: wakeTelegram},
+		{q: pushesUrgent, wake: wakeTelegramUrgent},
+		{q: pushes, wake: wakeTelegramGeneral0},
+		{q: pushes, wake: wakeTelegramGeneral1},
 		{q: publications, wake: nil},
 		{q: discordPushes, wake: wakeDiscord},
 	} {
 		wg.Add(1)
 		go func(q queue, wake <-chan struct{}) {
 			defer wg.Done()
-			for ctx.Err() == nil {
-				if err := w.drain(ctx, q); err != nil && ctx.Err() == nil {
-					slog.Warn("Notification queue processing failed", "platform", q.platform, "queue", q.table, "error", err)
-				}
-				if wake != nil {
-					pgnotify.WaitOrNotify(ctx, wake, 2*time.Second)
-				} else {
-					pause(ctx, 2*time.Second)
-				}
-			}
+			w.runQueueLoop(ctx, q, wake, isPushConnected)
 		}(item.q, item.wake)
 	}
 	wg.Add(1)
@@ -131,6 +126,24 @@ func run(ctx context.Context) error {
 	w.pollers(ctx)
 	wg.Wait()
 	return nil
+}
+
+func (w *worker) runQueueLoop(ctx context.Context, q queue, wake <-chan struct{}, isConnected func() bool) {
+	for ctx.Err() == nil {
+		drained, err := w.drain(ctx, q)
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("Notification queue processing failed", "platform", q.platform, "queue", q.table, "error", err)
+		}
+		if err == nil && drained >= q.limit {
+			continue
+		}
+		healthy, disconnected := w.queueWaitDurations(q, healthyFallbackPoll, disconnectedFallback, time.Now())
+		if wake != nil {
+			pgnotify.WaitOrNotifyAdaptive(ctx, wake, isConnected, healthy, disconnected)
+		} else {
+			pause(ctx, healthy)
+		}
+	}
 }
 func main() {
 	out, closeLog := workerconfig.OpenServiceLog("telegram-worker.log", os.Stdout, "")

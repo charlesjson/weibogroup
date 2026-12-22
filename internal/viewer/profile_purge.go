@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"weibogroup/internal/models"
+	"weibogroup/internal/pgnotify"
 )
 
 var unsafeProfile = apiError{409, "PROFILE_PATH_OUTSIDE_ROOT", "The profile path is outside profilesRootDir; retry with deleteProfile=0 after cleaning it manually"}
@@ -288,5 +289,11 @@ func purgeAccountReferences(ctx context.Context, tx *gorm.DB, id, worker, owner 
 			return err
 		}
 	}
-	return tx.Where("account_id = ? AND owner_user_id = ?", id, owner).Delete(&models.Account{}).Error
+	if err := tx.Where("account_id = ? AND owner_user_id = ?", id, owner).Delete(&models.Account{}).Error; err != nil {
+		return err
+	}
+	if len(matchingRules) > 0 {
+		pgnotify.Notify(ctx, tx, pgnotify.ChannelMonitorRules)
+	}
+	return nil
 }

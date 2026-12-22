@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	"weibogroup/internal/models"
+	"weibogroup/internal/pgnotify"
 )
 
 var gojaRegexPool = sync.Pool{
@@ -232,6 +233,7 @@ func (s *Server) monitor(r *request) (any, error) {
 		if res.RowsAffected == 0 {
 			return nil, monitorMissing
 		}
+		pgnotify.Notify(r.Context(), db, pgnotify.ChannelMonitorRules)
 		return object{"ok": true}, nil
 	}
 	var current object

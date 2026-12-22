@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	tgmodels "github.com/go-telegram/bot/models"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -55,11 +56,11 @@ func parseDailyArg(arg string, now time.Time) (date, profileArg string, ok bool)
 	}
 }
 
-func (s scope) pagedPickerAnswer(titleKey, emptyKey, itemPrefix, navPrefix string, total, page int, renderItem func(idx int) (line, btnLabel string), extraFooter ...params) answer {
+func (s scope) pagedPickerAnswer(titleKey, emptyKey, itemPrefix, navPrefix string, total, page int, renderItem func(idx int) (line, btnLabel string), extraFooter ...tgmodels.InlineKeyboardButton) answer {
 	if total == 0 {
 		a := say(s.text(emptyKey))
 		if s.isHTML() {
-			a.buttons = [][]params{{button(s.plain("telegram.menu.btnBack"), "mn:home")}}
+			a.buttons = [][]tgmodels.InlineKeyboardButton{{button(s.plain("telegram.menu.btnBack"), "mn:home")}}
 		}
 		return a
 	}
@@ -72,8 +73,8 @@ func (s scope) pagedPickerAnswer(titleKey, emptyKey, itemPrefix, navPrefix strin
 	if totalPages > 1 {
 		lines = append(lines, s.text("command.rules.page", "page", page, "total", totalPages, "count", total))
 	}
-	var buttons [][]params
-	var row []params
+	var buttons [][]tgmodels.InlineKeyboardButton
+	var row []tgmodels.InlineKeyboardButton
 	for idx := start; idx < end; idx++ {
 		line, btnLabel := renderItem(idx)
 		lines = append(lines, line)
@@ -87,7 +88,7 @@ func (s scope) pagedPickerAnswer(titleKey, emptyKey, itemPrefix, navPrefix strin
 		buttons = append(buttons, row)
 	}
 	if totalPages > 1 {
-		var nav []params
+		var nav []tgmodels.InlineKeyboardButton
 		if page > 1 {
 			nav = append(nav, button(s.plain("command.rules.prevPage"), fmt.Sprintf("%s:%d", navPrefix, page-1)))
 		}

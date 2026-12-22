@@ -5,8 +5,10 @@ import (
 	"log/slog"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"weibogroup/internal/pgnotify"
 	"weibogroup/internal/realtime"
 	"weibogroup/internal/weiboclient"
 	"weibogroup/internal/workerconfig"
@@ -184,11 +186,13 @@ type RunOptions struct {
 
 // Run executes the standalone pure-Go collector in either one-shot or persistent daemon mode.
 func Run(ctx context.Context, store *Store, bus *realtime.Bus, cfg workerconfig.Application, opts RunOptions, log *slog.Logger) ([]OneShotResult, error) {
+	var ruleVersion atomic.Uint64
 	deps := WorkerDeps{
 		Store:          store,
 		Bus:            bus,
 		Cfg:            cfg,
 		SessionFactory: opts.SessionFactory,
+		RuleVersion:    &ruleVersion,
 		Log:            log,
 	}
 
@@ -222,6 +226,26 @@ func Run(ctx context.Context, store *Store, bus *realtime.Bus, cfg workerconfig.
 			results = append(results, OneShotResult{AccountID: acc.ID, Outcome: outcome})
 		}
 		return results, nil
+	}
+
+	// Optional pg_notify invalidation for monitor-rule-aware group prioritization.
+	var ruleNotifyWG sync.WaitGroup
+	var closeRuleNotify func()
+	if cfg.DatabaseURL != "" {
+		wakeRules, closeFn := pgnotify.Listen(ctx, cfg.DatabaseURL, "collector", pgnotify.ChannelMonitorRules)
+		closeRuleNotify = closeFn
+		ruleNotifyWG.Add(1)
+		go func() {
+			defer ruleNotifyWG.Done()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-wakeRules:
+					ruleVersion.Add(1)
+				}
+			}
+		}()
 	}
 
 	// Background quote resolution loop.
@@ -296,6 +320,10 @@ func Run(ctx context.Context, store *Store, bus *realtime.Bus, cfg workerconfig.
 
 	supervisor.StopAll()
 	onboardingWG.Wait()
+	if closeRuleNotify != nil {
+		closeRuleNotify()
+	}
+	ruleNotifyWG.Wait()
 	cancelRepairs()
 	repairWG.Wait()
 	return nil, nil

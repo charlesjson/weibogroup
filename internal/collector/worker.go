@@ -29,6 +29,7 @@ type WorkerDeps struct {
 	Bus            *realtime.Bus
 	Cfg            workerconfig.Application
 	SessionFactory func() *weiboclient.Session
+	RuleVersion    *atomic.Uint64
 	Log            *slog.Logger
 }
 
@@ -238,6 +239,7 @@ func RunAccountWorker(ctx context.Context, deps WorkerDeps, account RuntimeAccou
 
 	fidQueue = NewFidWorkQueue(deps.Store, client, log)
 	scheduler := NewLatestScheduler(deps.Store, client, deps.Bus, fidQueue, account.ID, deps.Cfg.QueryCount, log)
+	scheduler.SetPriorityCache(NewGroupPriorityCache(deps.Store, rowAcc.OwnerUserID, account.ID, deps.RuleVersion))
 
 	var realtimeHealthy atomic.Bool
 	var realtimeSeen atomic.Bool
@@ -279,14 +281,6 @@ func RunAccountWorker(ctx context.Context, deps WorkerDeps, account RuntimeAccou
 		return OutcomeCollected, nil
 	}
 
-	if err := RunStartupCollectionPass(workerCtx, deps, client, groups, fidQueue, log); err != nil {
-		return OutcomeFailed, err
-	}
-	SyncDueDirectMessages(workerCtx, deps.Store, client, account.ID, 10, 30, log)
-	if !leaseHeld.Load() || workerCtx.Err() != nil {
-		return OutcomeInterrupted, nil
-	}
-
 	if deps.Cfg.RealtimeEnabled {
 		log.Info("starting realtime listener in background")
 		realtimeWG.Add(1)
@@ -298,6 +292,14 @@ func RunAccountWorker(ctx context.Context, deps WorkerDeps, account RuntimeAccou
 				log,
 			)
 		}()
+	}
+
+	if err := RunStartupCollectionPass(workerCtx, deps, client, groups, fidQueue, log); err != nil {
+		return OutcomeFailed, err
+	}
+	maint.StartBackgroundDMSync(workerCtx, 10, 30)
+	if !leaseHeld.Load() || workerCtx.Err() != nil {
+		return OutcomeInterrupted, nil
 	}
 
 	watchdogMu.Lock()

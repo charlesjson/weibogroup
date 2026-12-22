@@ -26,6 +26,7 @@ type LatestScheduler struct {
 	running        map[string]bool
 	pending        map[string]bool
 	pendingCapture map[string]bool
+	priorityCache  *GroupPriorityCache
 }
 
 func NewLatestScheduler(
@@ -52,10 +53,25 @@ func NewLatestScheduler(
 	}
 }
 
+func (s *LatestScheduler) SetPriorityCache(cache *GroupPriorityCache) {
+	s.mu.Lock()
+	s.priorityCache = cache
+	s.mu.Unlock()
+}
+
+func (s *LatestScheduler) PriorityCache() *GroupPriorityCache {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.priorityCache
+}
+
 func (s *LatestScheduler) RefreshGroups(ctx context.Context) error {
 	groups, err := s.store.TrackedGroups(ctx, s.accountID)
 	if err != nil {
 		return err
+	}
+	if cache := s.PriorityCache(); cache != nil {
+		groups = cache.SortGroups(ctx, groups)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -73,6 +89,16 @@ func (s *LatestScheduler) Has(groupID string) bool {
 	defer s.mu.Unlock()
 	_, ok := s.byID[groupID]
 	return ok
+}
+
+func (s *LatestScheduler) Group(groupID string) (ResolvedGroup, bool) {
+	if s == nil {
+		return ResolvedGroup{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g, ok := s.byID[groupID]
+	return g, ok
 }
 
 func (s *LatestScheduler) Groups() []ResolvedGroup {

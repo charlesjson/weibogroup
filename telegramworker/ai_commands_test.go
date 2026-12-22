@@ -63,7 +63,7 @@ func TestGroupsAndPromptsInlineButtons(t *testing.T) {
 		t.Fatalf("expected selected checkmark on group 2, got:\n%s", gAns.text)
 	}
 	// 4 rows of 2 buttons + 1 pagination row (ugp:2) + 1 back to menu row (mn:home) = 6 rows
-	if len(gAns.buttons) != 6 || gAns.buttons[0][1]["callback_data"] != "ug:2" || gAns.buttons[4][0]["callback_data"] != "ugp:2" || gAns.buttons[5][0]["callback_data"] != "mn:home" {
+	if len(gAns.buttons) != 6 || gAns.buttons[0][1].CallbackData != "ug:2" || gAns.buttons[4][0].CallbackData != "ugp:2" || gAns.buttons[5][0].CallbackData != "mn:home" {
 		t.Fatalf("unexpected /groups buttons: %#v", gAns.buttons)
 	}
 
@@ -73,7 +73,7 @@ func TestGroupsAndPromptsInlineButtons(t *testing.T) {
 		t.Fatalf("expected checkmark on prompt 1, got:\n%s", pAns.text)
 	}
 	// 1 row of 2 buttons (up:1, up:2) + 1 bottom row (up:off, mn:home)
-	if len(pAns.buttons) != 2 || pAns.buttons[0][0]["callback_data"] != "up:1" || pAns.buttons[1][0]["callback_data"] != "up:off" || pAns.buttons[1][1]["callback_data"] != "mn:home" {
+	if len(pAns.buttons) != 2 || pAns.buttons[0][0].CallbackData != "up:1" || pAns.buttons[1][0].CallbackData != "up:off" || pAns.buttons[1][1].CallbackData != "mn:home" {
 		t.Fatalf("unexpected /prompts buttons: %#v", pAns.buttons)
 	}
 }

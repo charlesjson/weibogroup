@@ -19,6 +19,7 @@ import (
 
 	"weibogroup/internal/jsvalue"
 	"weibogroup/internal/models"
+	"weibogroup/internal/pgnotify"
 )
 
 func (s *Server) registerNotificationWrites() {
@@ -704,23 +705,30 @@ func (s *Server) notifyRules(r *request) (any, error) {
 			}
 		}
 		if len(ruleIDs) > 0 {
+			mutated := false
 			switch r.body["action"] {
 			case "delete":
 				if err := db.Where("owner_user_id = ? AND id IN ?", r.owner, ruleIDs).Delete(&models.MonitorRule{}).Error; err != nil {
 					return nil, err
 				}
+				mutated = true
 			case "enable":
 				if err := db.Model(&models.MonitorRule{}).
 					Where("owner_user_id = ? AND id IN ?", r.owner, ruleIDs).
 					Updates(map[string]any{"enabled": 1, "updated_at": time.Now().Unix()}).Error; err != nil {
 					return nil, err
 				}
+				mutated = true
 			case "disable":
 				if err := db.Model(&models.MonitorRule{}).
 					Where("owner_user_id = ? AND id IN ?", r.owner, ruleIDs).
 					Updates(map[string]any{"enabled": 0, "updated_at": time.Now().Unix()}).Error; err != nil {
 					return nil, err
 				}
+				mutated = true
+			}
+			if mutated {
+				pgnotify.Notify(ctx, db, pgnotify.ChannelMonitorRules)
 			}
 		}
 		return object{"ok": true}, nil
@@ -737,6 +745,7 @@ func (s *Server) notifyRules(r *request) (any, error) {
 		if res.RowsAffected == 0 {
 			return nil, apiError{404, "RULE_NOT_FOUND", "监控规则不存在"}
 		}
+		pgnotify.Notify(ctx, db, pgnotify.ChannelMonitorRules)
 		return object{"ok": true}, nil
 	}
 	patch := r.Method == "PATCH"
@@ -1058,6 +1067,7 @@ func writeNotifyRule(ctx context.Context, tx *gorm.DB, owner string, id int, dra
 			}
 		}
 	}
+	pgnotify.Notify(ctx, tx, pgnotify.ChannelMonitorRules)
 	return id, nil
 }
 

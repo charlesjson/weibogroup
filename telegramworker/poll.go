@@ -7,7 +7,11 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	tgbot "github.com/go-telegram/bot"
+	tgmodels "github.com/go-telegram/bot/models"
 )
 
 type tgUser struct {
@@ -127,7 +131,7 @@ func (w *worker) pollers(ctx context.Context) {
 			for id, b := range desired {
 				if running[id] == nil {
 					pctx, cancel := context.WithCancel(ctx)
-					p := &poller{client: newClient(b), cancel: cancel, done: make(chan struct{}), state: "starting", commands: []registration{{Locale: "default"}, {Locale: "en"}, {Locale: "zh"}}}
+					p := &poller{client: w.telegramPollClient(b), cancel: cancel, done: make(chan struct{}), state: "starting", commands: []registration{{Locale: "default"}, {Locale: "en"}, {Locale: "zh"}}}
 					running[id] = p
 					go w.poll(pctx, p)
 				}
@@ -178,6 +182,106 @@ func redactSecrets(msg string, secrets ...string) string {
 	return msg
 }
 
+func fromTelegramUser(u *tgmodels.User) tgUser {
+	if u == nil {
+		return tgUser{}
+	}
+	return tgUser{
+		ID:       u.ID,
+		Username: u.Username,
+		First:    u.FirstName,
+		Last:     u.LastName,
+		Language: u.LanguageCode,
+	}
+}
+
+func fromTelegramChat(c tgmodels.Chat) tgChat {
+	return tgChat{
+		ID:       c.ID,
+		Type:     string(c.Type),
+		Username: c.Username,
+		Title:    c.Title,
+		First:    c.FirstName,
+		Last:     c.LastName,
+	}
+}
+
+func fromTelegramMessage(m *tgmodels.Message) *message {
+	if m == nil {
+		return nil
+	}
+	out := &message{
+		ID:   int64(m.ID),
+		Chat: fromTelegramChat(m.Chat),
+		From: fromTelegramUser(m.From),
+		Text: m.Text,
+	}
+	if m.ReplyToMessage != nil {
+		out.ReplyTo = &message{
+			ID:   int64(m.ReplyToMessage.ID),
+			Chat: fromTelegramChat(m.ReplyToMessage.Chat),
+			From: fromTelegramUser(m.ReplyToMessage.From),
+			Text: m.ReplyToMessage.Text,
+		}
+	}
+	return out
+}
+
+func fromTelegramUpdate(upd *tgmodels.Update) update {
+	if upd == nil {
+		return update{}
+	}
+	out := update{
+		ID:      upd.ID,
+		Message: fromTelegramMessage(upd.Message),
+		Post:    fromTelegramMessage(upd.ChannelPost),
+	}
+	if cb := upd.CallbackQuery; cb != nil {
+		var msg *message
+		if cb.Message.Message != nil {
+			msg = fromTelegramMessage(cb.Message.Message)
+		} else if cb.Message.InaccessibleMessage != nil {
+			msg = &message{
+				ID:   int64(cb.Message.InaccessibleMessage.MessageID),
+				Chat: fromTelegramChat(cb.Message.InaccessibleMessage.Chat),
+			}
+		}
+		out.Callback = &struct {
+			ID, Data string
+			From     tgUser
+			Message  *message
+		}{
+			ID:      cb.ID,
+			Data:    cb.Data,
+			From:    fromTelegramUser(&cb.From),
+			Message: msg,
+		}
+	}
+	return out
+}
+
+func skippedUpdateDecodeID(err error) (int64, bool) {
+	if err == nil {
+		return 0, false
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "error decode update") || !strings.Contains(msg, "skipped") {
+		return 0, false
+	}
+	var updID int64
+	_, _ = fmt.Sscanf(msg, "error decode update %d, skipped", &updID)
+	return updID, true
+}
+
+func advanceMaxInt64(target *atomic.Int64, v int64) {
+	for {
+		cur := target.Load()
+		if v <= cur || target.CompareAndSwap(cur, v) {
+			return
+		}
+	}
+}
+
 func (w *worker) poll(ctx context.Context, p *poller) {
 	defer close(p.done)
 	defer p.client.http.CloseIdleConnections()
@@ -193,20 +297,20 @@ func (w *worker) poll(ctx context.Context, p *poller) {
 	var cmdWg sync.WaitGroup
 	defer cmdWg.Wait()
 
-	var offset int64
+	var lastUpdateID atomic.Int64
 	for ctx.Err() == nil {
-		var me tgUser
 		probe, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err := p.client.call(probe, "getMe", params{}, &me)
+		me, err := p.client.getMe(probe)
 		cancel()
-		if err == nil {
+		var botUsername string
+		if err == nil && me != nil {
+			botUsername = me.Username
 			p.mu.Lock()
 			p.botUsername = strings.TrimPrefix(strings.TrimSpace(me.Username), "@")
 			p.botID = me.ID
 			p.mu.Unlock()
-			err = p.client.call(ctx, "deleteWebhook", params{"drop_pending_updates": false}, nil)
+			err = p.client.deleteWebhook(ctx, false)
 		}
-		start := time.Now()
 		if err == nil {
 			p.mu.Lock()
 			p.state = "active"
@@ -214,19 +318,25 @@ func (w *worker) poll(ctx context.Context, p *poller) {
 			p.retryAt = 0
 			p.mu.Unlock()
 			w.heartbeat(ctx, p)
-			for ctx.Err() == nil {
-				var updates []update
-				err = p.client.call(ctx, "getUpdates", params{"offset": offset, "timeout": 45}, &updates)
-				if err != nil {
-					break
-				}
-				if time.Since(start) >= 30*time.Second {
+
+			pollCtx, cancelPoll := context.WithCancel(ctx)
+			var pollErrMu sync.Mutex
+			var pollErr error
+			resetTimer := time.AfterFunc(30*time.Second, func() {
+				if pollCtx.Err() == nil {
 					p.mu.Lock()
 					p.failures = 0
 					p.mu.Unlock()
 				}
-				for _, u := range updates {
-					offset = max(offset, u.ID+1)
+			})
+			pb, newErr := p.client.newPollBot(
+				lastUpdateID.Load(),
+				func(_ context.Context, _ *tgbot.Bot, upd *tgmodels.Update) {
+					if upd == nil {
+						return
+					}
+					advanceMaxInt64(&lastUpdateID, upd.ID)
+					u := fromTelegramUpdate(upd)
 					chatKey := u.chatKey()
 					prev := lastDone[chatKey]
 					done := make(chan struct{})
@@ -263,8 +373,38 @@ func (w *worker) poll(ctx context.Context, p *poller) {
 						if cmdErr := w.command(ctx, p.client, botUser, u); cmdErr != nil && ctx.Err() == nil {
 							slog.Warn("Telegram command failed", "bot", p.client.ID, "update", u.ID, "error", cmdErr)
 						}
-					}(u, prev, done, me.Username)
-				}
+					}(u, prev, done, botUsername)
+				},
+				func(cbErr error) {
+					if cbErr == nil || ctx.Err() != nil {
+						return
+					}
+					if skippedID, ok := skippedUpdateDecodeID(cbErr); ok {
+						if skippedID > 0 {
+							advanceMaxInt64(&lastUpdateID, skippedID)
+						}
+						slog.Warn("Telegram update skipped due to decode error", "bot", p.client.ID, "update", skippedID, "error", truncate(redactSecrets(cbErr.Error(), p.client.Token, p.client.Password), 240))
+						return
+					}
+					pollErrMu.Lock()
+					if pollErr == nil {
+						pollErr = cbErr
+					}
+					pollErrMu.Unlock()
+					cancelPoll()
+				},
+			)
+			if newErr != nil {
+				resetTimer.Stop()
+				cancelPoll()
+				err = newErr
+			} else {
+				pb.Start(pollCtx)
+				resetTimer.Stop()
+				cancelPoll()
+				pollErrMu.Lock()
+				err = pollErr
+				pollErrMu.Unlock()
 			}
 		}
 		if ctx.Err() != nil {
@@ -292,18 +432,18 @@ func (p *poller) register(ctx context.Context, index int) {
 	if locale == "default" {
 		locale = p.client.Locale
 	}
-	commands := make([]params, 0, len(menu))
+	commands := make([]tgmodels.BotCommand, 0, len(menu))
 	for _, entry := range menu {
 		description := localizeText(locale, entry.Key)
-		commands = append(commands, params{"command": entry.Command, "description": description})
+		commands = append(commands, tgmodels.BotCommand{Command: entry.Command, Description: description})
 	}
-	args := params{"commands": commands}
+	langCode := ""
 	if reg.Locale != "default" {
-		args["language_code"] = reg.Locale
+		langCode = reg.Locale
 	}
 	for ctx.Err() == nil {
 		call, cancel := context.WithTimeout(ctx, 10*time.Second)
-		err := p.client.call(call, "setMyCommands", args, nil)
+		err := p.client.setMyCommands(call, commands, langCode)
 		cancel()
 		if err == nil {
 			reg.Registered = true

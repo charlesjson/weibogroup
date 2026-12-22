@@ -12,6 +12,13 @@ func NowEpochExpr() any {
 	return gorm.Expr("extract(epoch from now())::int")
 }
 
+// Priority tiers for alert_events and push_jobs scheduling.
+const (
+	PriorityBackfill int16 = -10
+	PriorityNormal   int16 = 0
+	PriorityUrgent   int16 = 100
+)
+
 type NotificationChannel struct {
 	Platform        string `gorm:"column:platform;primaryKey"`
 	ChannelConfigID int    `gorm:"column:channel_config_id;primaryKey"`
@@ -93,6 +100,7 @@ type PushJob struct {
 	AlertJSON       string  `gorm:"column:alert_json"`
 	Template        *string `gorm:"column:template"`
 	Status          string  `gorm:"column:status"`
+	Priority        int16   `gorm:"column:priority;not null;default:0"`
 	Attempts        int     `gorm:"column:attempts"`
 	ClaimToken      *string `gorm:"column:claim_token"`
 	ClaimedAt       *int64  `gorm:"column:claimed_at"`
@@ -485,6 +493,7 @@ type AlertEvent struct {
 	Source      string  `gorm:"column:source"`
 	PayloadJSON string  `gorm:"column:payload_json"`
 	Status      string  `gorm:"column:status"`
+	Priority    int16   `gorm:"column:priority;not null;default:0"`
 	ClaimedAt   *int64  `gorm:"column:claimed_at"`
 	ProcessedAt *int64  `gorm:"column:processed_at"`
 	Error       *string `gorm:"column:error"`
@@ -492,6 +501,20 @@ type AlertEvent struct {
 }
 
 func (AlertEvent) TableName() string { return "alert_events" }
+
+type MatcherBackfillState struct {
+	StateKey        string `gorm:"column:state_key;primaryKey"`
+	FullSweepDone   bool   `gorm:"column:full_sweep_done;not null;default:false"`
+	FullSweepDoneAt *int64 `gorm:"column:full_sweep_done_at"`
+	CursorAccountID string `gorm:"column:cursor_account_id;not null;default:''"`
+	CursorGroupID   string `gorm:"column:cursor_group_id;not null;default:''"`
+	CursorMessageID string `gorm:"column:cursor_message_id;not null;default:''"`
+	CursorID        int64  `gorm:"column:cursor_id;not null;default:0"`
+	LastWindowAt    *int64 `gorm:"column:last_window_at"`
+	UpdatedAt       int64  `gorm:"column:updated_at;not null;default:0"`
+}
+
+func (MatcherBackfillState) TableName() string { return "matcher_backfill_state" }
 
 type RuleHit struct {
 	ID             int64   `gorm:"column:id;primaryKey"`

@@ -65,4 +65,64 @@ func TestWaitOrNotify(t *testing.T) {
 
 func TestNotifyNilDBSafe(t *testing.T) {
 	Notify(context.Background(), nil, ChannelAlertEvents)
+	Notify(context.Background(), nil, ChannelMonitorRules)
+}
+
+func TestListenWithStatusEmptyDSN(t *testing.T) {
+	wake, isConnected, closeFn := ListenWithStatus(context.Background(), "", "matcher", ChannelAlertEvents)
+	defer closeFn()
+	if wake == nil {
+		t.Fatal("expected non-nil wake channel")
+	}
+	if isConnected() {
+		t.Fatal("expected disconnected status for empty DSN")
+	}
+}
+
+func TestWaitOrNotifyAdaptive(t *testing.T) {
+	// Immediate wakeup even when connected with long healthy fallback.
+	wake := make(chan struct{}, 1)
+	signalWake(wake)
+	start := time.Now()
+	if !WaitOrNotifyAdaptive(context.Background(), wake, func() bool { return true }, 2*time.Second, 20*time.Millisecond) {
+		t.Fatal("expected true on wake")
+	}
+	if time.Since(start) > 250*time.Millisecond {
+		t.Fatalf("expected immediate wakeup, took %v", time.Since(start))
+	}
+
+	// Disconnected uses the shorter disconnectedFallback.
+	empty := make(chan struct{}, 1)
+	start = time.Now()
+	if !WaitOrNotifyAdaptive(context.Background(), empty, func() bool { return false }, 2*time.Second, 25*time.Millisecond) {
+		t.Fatal("expected true on disconnected fallback")
+	}
+	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
+		t.Fatalf("expected disconnected fallback (~25ms), took %v", elapsed)
+	}
+
+	// Connected uses healthyFallback (not disconnectedFallback).
+	start = time.Now()
+	if !WaitOrNotifyAdaptive(context.Background(), empty, func() bool { return true }, 60*time.Millisecond, 5*time.Millisecond) {
+		t.Fatal("expected true on healthy fallback")
+	}
+	if elapsed := time.Since(start); elapsed < 45*time.Millisecond {
+		t.Fatalf("expected healthy fallback (~60ms), returned too early in %v", elapsed)
+	}
+
+	// Nil isConnected defaults to disconnectedFallback.
+	start = time.Now()
+	if !WaitOrNotifyAdaptive(context.Background(), empty, nil, 2*time.Second, 20*time.Millisecond) {
+		t.Fatal("expected true on nil isConnected fallback")
+	}
+	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
+		t.Fatalf("expected disconnected fallback for nil isConnected, took %v", elapsed)
+	}
+
+	// Cancelled context returns false immediately.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if WaitOrNotifyAdaptive(ctx, empty, func() bool { return true }, time.Second, time.Second) {
+		t.Fatal("expected false on cancelled context")
+	}
 }

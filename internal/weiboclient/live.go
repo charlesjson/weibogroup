@@ -10,21 +10,25 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
 )
 
 const (
-	defaultAdviceTimeout = 170 * time.Second
-	minDeadFrameWatchdog = 240 * time.Second
-	maxDeadFrameWatchdog = 260 * time.Second
-	maxTransientRetries  = 2
-	transientRetryDelay  = 500 * time.Millisecond
+	defaultAdviceTimeout  = 170 * time.Second
+	minDeadFrameWatchdog  = 240 * time.Second
+	maxDeadFrameWatchdog  = 260 * time.Second
+	defaultWSPingInterval = 30 * time.Second
+	defaultWSPongTimeout  = 15 * time.Second
+	maxTransientRetries   = 2
+	transientRetryDelay   = 500 * time.Millisecond
 )
 
 type liveStream struct {
 	connMu         sync.Mutex
+	writeMu        sync.Mutex
 	conn           *websocket.Conn
 	dialer         *websocket.Dialer
 	client         string
@@ -34,6 +38,11 @@ type liveStream struct {
 	requests       []Obj
 	adviceTimeout  time.Duration
 	connectRetries int
+	pingInterval   time.Duration
+	pongTimeout    time.Duration
+	pingStop       chan struct{}
+	pingDone       chan struct{}
+	lastActivity   atomic.Int64
 }
 
 func (l *liveStream) snapshotTransport() (*websocket.Conn, *http.Client) {
@@ -58,15 +67,86 @@ func (l *liveStream) closeTransport() {
 	l.connMu.Lock()
 	conn := l.conn
 	poll := l.poll
+	pingStop := l.pingStop
+	pingDone := l.pingDone
 	l.conn = nil
 	l.poll = nil
+	l.pingStop = nil
+	l.pingDone = nil
 	l.connMu.Unlock()
+	if pingStop != nil {
+		close(pingStop)
+	}
 	if conn != nil {
 		_ = conn.Close()
 	}
 	if poll != nil {
 		poll.CloseIdleConnections()
 	}
+	if pingDone != nil {
+		<-pingDone
+	}
+}
+
+func (l *liveStream) startWSKeepaliveLocked(conn *websocket.Conn) {
+	pingIv := l.pingInterval
+	if pingIv <= 0 {
+		pingIv = defaultWSPingInterval
+	}
+	pongTo := l.pongTimeout
+	if pongTo <= 0 {
+		pongTo = defaultWSPongTimeout
+	}
+	l.lastActivity.Store(time.Now().UnixNano())
+	conn.SetPongHandler(func(string) error {
+		l.lastActivity.Store(time.Now().UnixNano())
+		return nil
+	})
+	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
+	l.pingStop = stopCh
+	l.pingDone = doneCh
+
+	go func() {
+		defer close(doneCh)
+		pingTimer := time.NewTimer(pingIv)
+		defer pingTimer.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-pingTimer.C:
+			}
+			pingSent := time.Now().UnixNano()
+			l.writeMu.Lock()
+			err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(min(5*time.Second, pongTo)))
+			l.writeMu.Unlock()
+			if err != nil {
+				_ = conn.Close()
+				return
+			}
+			pongTimer := time.NewTimer(pongTo)
+			select {
+			case <-stopCh:
+				pongTimer.Stop()
+				return
+			case <-pongTimer.C:
+			}
+			if l.lastActivity.Load() < pingSent {
+				_ = conn.Close()
+				return
+			}
+			pingTimer.Reset(pingIv)
+		}
+	}()
+}
+
+// SetKeepalive configures WebSocket ping interval and pong timeout (used by tests).
+func (s *Session) SetKeepalive(pingInterval, pongTimeout time.Duration) {
+	s.live.connMu.Lock()
+	s.live.pingInterval = pingInterval
+	s.live.pongTimeout = pongTimeout
+	s.live.connMu.Unlock()
 }
 
 func (l *liveStream) close() {
@@ -92,8 +172,11 @@ func (l *liveStream) send(channel string, fields Obj) error {
 	if conn == nil {
 		return ErrNetwork
 	}
+	l.writeMu.Lock()
 	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	if e := conn.WriteJSON([]Obj{fields}); e != nil {
+	e := conn.WriteJSON([]Obj{fields})
+	l.writeMu.Unlock()
+	if e != nil {
 		return ErrNetwork
 	}
 	return nil
@@ -163,6 +246,7 @@ func (l *liveStream) read(ctx context.Context, timeout time.Duration) ([]any, er
 		if e != nil {
 			return nil, ErrNetwork
 		}
+		l.lastActivity.Store(time.Now().UnixNano())
 	}
 	v, e := ParseJSON(raw)
 	frames, ok := v.([]any)
@@ -297,6 +381,7 @@ func (s *Session) connect(ctx context.Context) error {
 		conn.SetReadLimit(4 << 20)
 		l.connMu.Lock()
 		l.conn = conn
+		l.startWSKeepaliveLocked(conn)
 		l.connMu.Unlock()
 	}
 	previousClient := l.client

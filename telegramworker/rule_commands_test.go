@@ -60,7 +60,7 @@ func TestRulesPaginationAndCardButtons(t *testing.T) {
 	if len(p1.buttons) != 10 {
 		t.Fatalf("expected 10 button rows on page 1, got %d", len(p1.buttons))
 	}
-	if p1.buttons[8][0]["callback_data"] != "rl:2" {
+	if p1.buttons[8][0].CallbackData != "rl:2" {
 		t.Fatalf("expected next page button rl:2, got %#v", p1.buttons[8])
 	}
 
@@ -69,7 +69,7 @@ func TestRulesPaginationAndCardButtons(t *testing.T) {
 		t.Fatalf("unexpected page 3 header:\n%s", p3.text)
 	}
 	// 2 rule buttons + 1 nav row (Prev) + 1 Back to Menu row = 4 rows
-	if len(p3.buttons) != 4 || p3.buttons[2][0]["callback_data"] != "rl:2" {
+	if len(p3.buttons) != 4 || p3.buttons[2][0].CallbackData != "rl:2" {
 		t.Fatalf("unexpected page 3 buttons: %#v", p3.buttons)
 	}
 
@@ -80,7 +80,7 @@ func TestRulesPaginationAndCardButtons(t *testing.T) {
 	var allCB []string
 	for _, row := range ownerCard.buttons {
 		for _, b := range row {
-			allCB = append(allCB, b["callback_data"].(string))
+			allCB = append(allCB, b.CallbackData)
 		}
 	}
 	joined := strings.Join(allCB, " ")
@@ -97,7 +97,7 @@ func TestRulesPaginationAndCardButtons(t *testing.T) {
 	allCB = nil
 	for _, row := range adminCard.buttons {
 		for _, b := range row {
-			allCB = append(allCB, b["callback_data"].(string))
+			allCB = append(allCB, b.CallbackData)
 		}
 	}
 	joined = strings.Join(allCB, " ")
@@ -167,7 +167,7 @@ func TestInteractiveMatchTypePickerAndPendingEditFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("matchtype picker failed: %v", err)
 	}
-	if len(picker.buttons) != 2 || len(picker.buttons[0]) != 3 || picker.buttons[0][2]["callback_data"] != "sr:5:setmt:regex" {
+	if len(picker.buttons) != 2 || len(picker.buttons[0]) != 3 || picker.buttons[0][2].CallbackData != "sr:5:setmt:regex" {
 		t.Fatalf("unexpected matchtype picker buttons: %#v", picker.buttons)
 	}
 
@@ -478,7 +478,7 @@ func TestAddRuleMsgTypeAndInteractiveTypesPicker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("types picker failed: %v", err)
 	}
-	if len(picker.buttons) != 7 || picker.buttons[0][0]["callback_data"] != "sr:5:toggletype:red_envelope" || picker.buttons[6][0]["callback_data"] != "sr:5" {
+	if len(picker.buttons) != 7 || picker.buttons[0][0].CallbackData != "sr:5:toggletype:red_envelope" || picker.buttons[6][0].CallbackData != "sr:5" {
 		t.Fatalf("unexpected types picker buttons: %#v", picker.buttons)
 	}
 

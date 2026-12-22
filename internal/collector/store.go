@@ -792,6 +792,8 @@ type UpsertMessageResult struct {
 	Inserted       bool
 	Placeholder    bool
 	NewlyAlertable bool
+	IsRecalled     bool
+	MessageTypes   []string
 	Content        string
 	SenderUID      string
 	SenderName     string
@@ -977,13 +979,15 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 		}
 		if ins.RowsAffected > 0 {
 			if placeholder {
-				out = UpsertMessageResult{Changed: true, Inserted: true, Placeholder: true}
+				out = UpsertMessageResult{Changed: true, Inserted: true, Placeholder: true, IsRecalled: true, MessageTypes: baseTypes}
 				return nil
 			}
 			out = UpsertMessageResult{
 				Changed:        true,
 				Inserted:       true,
 				NewlyAlertable: alertEligibleInt == 1,
+				IsRecalled:     initialRecalled == 1,
+				MessageTypes:   baseTypes,
 				SenderUID:      msg.SenderUID,
 				SenderName:     msg.SenderName,
 				MessageTime:    msg.MessageTime,
@@ -1005,7 +1009,7 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 			if upd.Error != nil {
 				return upd.Error
 			}
-			out = UpsertMessageResult{Changed: upd.RowsAffected > 0, Placeholder: true}
+			out = UpsertMessageResult{Changed: upd.RowsAffected > 0, Placeholder: true, IsRecalled: true}
 			return nil
 		}
 
@@ -1014,6 +1018,7 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 			RecallPlaceholder int            `gorm:"column:recall_placeholder"`
 			AlertEligible     int            `gorm:"column:alert_eligible"`
 			IsRecalled        int            `gorm:"column:is_recalled"`
+			MessageTypes      pq.StringArray `gorm:"column:message_types;type:text[]"`
 			Content           sql.NullString `gorm:"column:content"`
 			SenderUID         sql.NullString `gorm:"column:sender_uid"`
 			SenderName        sql.NullString `gorm:"column:sender_name"`
@@ -1023,7 +1028,7 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 		if err := tx.gdb(ctx).Model(&models.Message{}).
 			Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("account_id = ? AND group_id = ? AND message_id = ?", msg.AccountID, msg.GroupID, msg.MessageID).
-			Select("is_deleted, recall_placeholder, alert_eligible, is_recalled, content, sender_uid, sender_name, message_time, quote").
+			Select("is_deleted, recall_placeholder, alert_eligible, is_recalled, message_types, content, sender_uid, sender_name, message_time, quote").
 			Take(&prior).Error; err != nil {
 			return err
 		}
@@ -1117,6 +1122,8 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 			out = UpsertMessageResult{
 				Changed:        true,
 				NewlyAlertable: prior.IsDeleted == 0 && alertEligibleInt == 1 && (prior.RecallPlaceholder == 1 || prior.AlertEligible == 0),
+				IsRecalled:     effectiveRecalled == 1,
+				MessageTypes:   updateTypes,
 				SenderUID:      msg.SenderUID,
 				SenderName:     msg.SenderName,
 				MessageTime:    msg.MessageTime,
@@ -1143,9 +1150,15 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 					v := prior.MessageTime.Int64
 					mtPtr = &v
 				}
+				mtypes := []string(prior.MessageTypes)
+				if len(mtypes) == 0 {
+					mtypes = updateTypes
+				}
 				out = UpsertMessageResult{
 					Changed:        true,
 					NewlyAlertable: true,
+					IsRecalled:     effectiveRecalled == 1,
+					MessageTypes:   mtypes,
 					Content:        prior.Content.String,
 					SenderUID:      prior.SenderUID.String,
 					SenderName:     prior.SenderName.String,
@@ -1154,6 +1167,8 @@ func (s *Store) UpsertMessage(ctx context.Context, msg StoredMessage, insertOnly
 				return nil
 			}
 		}
+		out.IsRecalled = effectiveRecalled == 1
+		out.MessageTypes = updateTypes
 		return nil
 	})
 	if err != nil {
@@ -1333,15 +1348,17 @@ func (s *Store) InsertAlertEvents(ctx context.Context, events []PendingAlertEven
 				Source:      ev.Source,
 				PayloadJSON: ev.PayloadJSON,
 				Status:      "pending",
+				Priority:    ev.Priority,
 				CreatedAt:   now,
 			})
 		}
-		res := s.gdb(ctx).Select("AccountID", "GroupID", "MessageID", "Source", "PayloadJSON", "Status", "CreatedAt").Clauses(clause.OnConflict{
+		res := s.gdb(ctx).Select("AccountID", "GroupID", "MessageID", "Source", "PayloadJSON", "Status", "Priority", "CreatedAt").Clauses(clause.OnConflict{
 			Columns: []clause.Column{{Name: "account_id"}, {Name: "group_id"}, {Name: "message_id"}},
 			DoUpdates: clause.Assignments(map[string]any{
 				"source":       gorm.Expr("excluded.source"),
 				"payload_json": gorm.Expr("excluded.payload_json"),
 				"status":       "pending",
+				"priority":     gorm.Expr("GREATEST(alert_events.priority, excluded.priority)"),
 				"claimed_at":   nil,
 				"processed_at": nil,
 				"error":        nil,
@@ -1435,10 +1452,15 @@ func (s *Store) StageWebIMInbox(ctx context.Context, accountID string, events []
 }
 
 func (s *Store) NextWebIMInbox(ctx context.Context, accountID string) (*WebIMInboxRow, error) {
+	return s.NextWebIMInboxFiltered(ctx, accountID, nil, nil)
+}
+
+func (s *Store) NextWebIMInboxFiltered(ctx context.Context, accountID string, priorityGroupIDs []string, excludeInboxIDs []int64) (*WebIMInboxRow, error) {
 	var picked struct {
-		GroupID string `gorm:"column:group_id"`
-		InboxID int64  `gorm:"column:inbox_id"`
-		Retry   bool   `gorm:"column:retry"`
+		GroupID   string `gorm:"column:group_id"`
+		GroupName string `gorm:"column:group_name"`
+		InboxID   int64  `gorm:"column:inbox_id"`
+		Retry     bool   `gorm:"column:retry"`
 	}
 	var row struct {
 		ID           string `gorm:"column:id"`
@@ -1452,22 +1474,32 @@ func (s *Store) NextWebIMInbox(ctx context.Context, accountID string) (*WebIMInb
 		inboxSub := tx.gdb(ctx).Session(&gorm.Session{NewDB: true}).
 			Model(&models.WebIMInbox{}).
 			Select("id").
-			Where("account_id = groups.account_id AND group_id = groups.group_id AND (attempts > 0 OR target_misses > 0) = lane.retry AND attempts < ? AND next_at <= floor(extract(epoch from statement_timestamp()))::int", WebIMMaxAttempts).
-			Order("next_at, id").
-			Limit(1)
+			Where("account_id = groups.account_id AND group_id = groups.group_id AND (attempts > 0 OR target_misses > 0) = lane.retry AND attempts < ? AND next_at <= floor(extract(epoch from statement_timestamp()))::int", WebIMMaxAttempts)
+		if len(excludeInboxIDs) > 0 {
+			inboxSub = inboxSub.Where("id <> ALL(?::bigint[])", pq.Array(excludeInboxIDs))
+		}
+		inboxSub = inboxSub.Order("next_at, id").Limit(1)
+
 		laneSub := tx.gdb(ctx).Session(&gorm.Session{NewDB: true}).
 			Table("(VALUES (NOT groups.webim_served_retry), (groups.webim_served_retry)) AS lane(retry)").
 			Joins("CROSS JOIN LATERAL (?) i", inboxSub).
 			Select("i.id, lane.retry").
 			Order("lane.retry = groups.webim_served_retry").
 			Limit(1)
-		err := tx.gdb(ctx).Model(&models.Group{}).
+
+		q := tx.gdb(ctx).Model(&models.Group{}).
 			Joins("CROSS JOIN LATERAL (?) head", laneSub).
 			Where("groups.account_id = ? AND groups.tracked = 1", accountID).
-			Select("groups.group_id, head.id AS inbox_id, head.retry").
-			Order("groups.webim_served_at NULLS FIRST, groups.group_id").
-			Limit(1).
-			Take(&picked).Error
+			Select("groups.group_id, groups.name AS group_name, head.id AS inbox_id, head.retry")
+		if len(priorityGroupIDs) > 0 {
+			q = q.Clauses(clause.OrderBy{Expression: clause.Expr{
+				SQL:  "CASE WHEN groups.group_id = ANY(?::text[]) THEN 0 ELSE 1 END, groups.webim_served_at NULLS FIRST, groups.group_id",
+				Vars: []any{pq.Array(priorityGroupIDs)},
+			}})
+		} else {
+			q = q.Order("groups.webim_served_at NULLS FIRST, groups.group_id")
+		}
+		err := q.Limit(1).Take(&picked).Error
 		if models.IsNotFound(err) {
 			return nil
 		}
@@ -1503,6 +1535,7 @@ func (s *Store) NextWebIMInbox(ctx context.Context, accountID string) (*WebIMInb
 	return &WebIMInboxRow{
 		ID:           row.ID,
 		GroupID:      row.GroupID,
+		GroupName:    picked.GroupName,
 		Payload:      payload,
 		Attempts:     row.Attempts,
 		TargetMisses: row.TargetMisses,
@@ -1511,6 +1544,17 @@ func (s *Store) NextWebIMInbox(ctx context.Context, accountID string) (*WebIMInb
 
 func (s *Store) AcknowledgeWebIMInbox(ctx context.Context, accountID, id string) error {
 	return s.gdb(ctx).Where("account_id = ? AND id = ?::bigint", accountID, id).Delete(&models.WebIMInbox{}).Error
+}
+
+// DelayWebIMInbox postpones a webim_inbox row without incrementing attempts or
+// target_misses (e.g. while the REST circuit breaker is cooling down).
+func (s *Store) DelayWebIMInbox(ctx context.Context, accountID, id string, attempts, targetMisses, delaySec int) error {
+	if delaySec < 1 {
+		delaySec = 1
+	}
+	return s.gdb(ctx).Model(&models.WebIMInbox{}).
+		Where("account_id = ? AND id = ?::bigint AND attempts = ? AND target_misses = ?", accountID, id, attempts, targetMisses).
+		Update("next_at", gorm.Expr("ceil(extract(epoch from clock_timestamp()) + ?)::int", delaySec)).Error
 }
 
 func (s *Store) DeferWebIMInbox(ctx context.Context, accountID, id string, attempts int, targetMissing bool, targetMisses int) (bool, error) {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	tgmodels "github.com/go-telegram/bot/models"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -263,7 +264,7 @@ var (
 
 type answer struct {
 	text        string
-	buttons     [][]params
+	buttons     [][]tgmodels.InlineKeyboardButton
 	callback    string
 	showAlert   bool
 	keepMessage bool
@@ -407,7 +408,7 @@ func (s scope) bind(ctx context.Context, tx *gorm.DB, arg string) (answer, error
 	}
 	a := say(s.text("telegram.bind."+k, "level", levelLabel, "actor", actor))
 	if s.kind() != "channel" {
-		a.buttons = [][]params{{button(s.plain("telegram.menu.btnOpen"), "mn:home")}}
+		a.buttons = [][]tgmodels.InlineKeyboardButton{{button(s.plain("telegram.menu.btnOpen"), "mn:home")}}
 	}
 	return a, nil
 }
@@ -462,7 +463,7 @@ func (w *worker) menuHub(ctx context.Context, tx *gorm.DB, s scope) (answer, err
 	)
 	return answer{
 		text: title + "\n" + body,
-		buttons: [][]params{
+		buttons: [][]tgmodels.InlineKeyboardButton{
 			{
 				button(s.plain("telegram.menu.btnRules"), "mn:rules"),
 				button(s.plain("telegram.menu.btnGroups"), "mn:groups"),
@@ -496,7 +497,7 @@ func (w *worker) command(ctx context.Context, c *client, username string, u upda
 		var ok bool
 		cmd, arg, action, ok = parseCallback(cb.Data)
 		if !ok || m == nil {
-			_ = c.call(ctx, "answerCallbackQuery", params{"callback_query_id": cb.ID}, nil)
+			_ = c.answerCallbackQuery(ctx, cb.ID, "", false)
 			return nil
 		}
 	} else if m != nil {
@@ -512,7 +513,7 @@ func (w *worker) command(ctx context.Context, c *client, username string, u upda
 			if !isKnownCommand(cmd) {
 				if u.Post == nil && m.Chat.Type == "private" {
 					s := scope{bot: c.bot, actor: actor, chat: m.Chat, userID: id(actor.ID), chatID: id(m.Chat.ID)}
-					return c.sendHTML(ctx, s.chatID, s.text("telegram.command.unknown"), 0, [][]params{{button(s.plain("telegram.menu.btnOpen"), "mn:home")}})
+					return c.sendHTML(ctx, s.chatID, s.text("telegram.command.unknown"), 0, [][]tgmodels.InlineKeyboardButton{{button(s.plain("telegram.menu.btnOpen"), "mn:home")}})
 				}
 				return nil
 			}
@@ -536,20 +537,20 @@ func (w *worker) command(ctx context.Context, c *client, username string, u upda
 		chatID:     id(m.Chat.ID),
 		isCallback: isCallback,
 		notifyTyping: func() {
-			_ = c.sendChatAction(ctx, id(m.Chat.ID), "typing")
+			_ = c.sendChatAction(ctx, id(m.Chat.ID), tgmodels.ChatActionTyping)
 		},
 	}
 	deleteFailed := false
 	isBindWithCode := (cmd == "bind" || (cmd == "start" && arg != "")) && normalizeCode.ReplaceAllString(strings.ToUpper(arg), "") != ""
 	if isBindWithCode && s.kind() != "user" {
-		if delErr := c.call(ctx, "deleteMessage", params{"chat_id": s.chatID, "message_id": m.ID}, nil); delErr != nil {
+		if delErr := c.deleteMessage(ctx, s.chatID, m.ID); delErr != nil {
 			deleteFailed = true
 		}
 	}
 	reply, err := w.dispatch(ctx, s, cmd, arg, action, m.ID)
 	if err != nil {
 		if u.Callback != nil {
-			_ = c.call(ctx, "answerCallbackQuery", params{"callback_query_id": u.Callback.ID, "text": s.plain("command.callback.failed"), "show_alert": true}, nil)
+			_ = c.answerCallbackQuery(ctx, u.Callback.ID, s.plain("command.callback.failed"), true)
 		}
 		return err
 	}
@@ -557,14 +558,7 @@ func (w *worker) command(ctx context.Context, c *client, username string, u upda
 		reply.text += "\n" + s.text("telegram.bind.deleteWarn")
 	}
 	if u.Callback != nil {
-		cbArgs := params{"callback_query_id": u.Callback.ID}
-		if reply.callback != "" {
-			cbArgs["text"] = reply.callback
-		}
-		if reply.showAlert {
-			cbArgs["show_alert"] = true
-		}
-		if err = c.call(ctx, "answerCallbackQuery", cbArgs, nil); err != nil {
+		if err = c.answerCallbackQuery(ctx, u.Callback.ID, reply.callback, reply.showAlert); err != nil {
 			return err
 		}
 		if reply.keepMessage || reply.text == "" {
@@ -747,7 +741,7 @@ func (s scope) helpAnswer() answer {
 	}
 	a := say(strings.Join(lines, "\n"))
 	if s.isHTML() && s.rank >= 1 {
-		a.buttons = [][]params{{button(s.plain("telegram.menu.btnBack"), "mn:home")}}
+		a.buttons = [][]tgmodels.InlineKeyboardButton{{button(s.plain("telegram.menu.btnBack"), "mn:home")}}
 	}
 	return a
 }
@@ -785,7 +779,7 @@ func (s scope) accessCommand(ctx context.Context, tx *gorm.DB, cmd, arg string) 
 		}
 		a := say(strings.Join(lines, "\n"))
 		if s.isHTML() {
-			a.buttons = [][]params{{button(s.plain("telegram.menu.btnBack"), "mn:home")}}
+			a.buttons = [][]tgmodels.InlineKeyboardButton{{button(s.plain("telegram.menu.btnBack"), "mn:home")}}
 		}
 		return a, nil
 	}

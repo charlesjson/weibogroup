@@ -101,6 +101,7 @@ type PendingAlertEvent struct {
 	MessageID   string
 	Source      string
 	PayloadJSON string
+	Priority    int16
 }
 
 type StoredAsset struct {
@@ -134,6 +135,7 @@ type PersistBatchResult struct {
 	OldestMID       string
 	NewestMID       string
 	LastMessageTime *int64
+	HasUrgentAlert  bool
 	FIDOwners       map[string]map[string]struct{}
 	EmojiFilenames  []string
 }
@@ -236,6 +238,7 @@ type PostReadResult struct {
 type WebIMInboxRow struct {
 	ID           string
 	GroupID      string
+	GroupName    string
 	Payload      map[string]any
 	Attempts     int
 	TargetMisses int

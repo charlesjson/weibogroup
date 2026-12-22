@@ -235,23 +235,35 @@ func discordSlashCommands(locale string) []params {
 	}
 }
 
-func (w *worker) deliverDiscord(ctx context.Context, q queue, j job, b bot) error {
+func (w *worker) deliverDiscord(ctx context.Context, q queue, j job, b bot, claimStart time.Time, fenceDur time.Duration) error {
 	dc := w.discordClient(b)
 	var sendErr error
+	var renderDur, apiDur, totalDeliverDur time.Duration
 	if b.Token == "" {
 		sendErr = &apiError{404, "discord config not found or disabled", 0}
+		totalDeliverDur = time.Since(claimStart)
 	} else {
+		renderStart := time.Now()
 		text, err := renderDiscordAlert(j.raw, j.template, b.Locale, w.zone)
+		renderDur = time.Since(renderStart)
 		if err != nil {
 			sendErr = &apiError{400, err.Error(), 0}
+			totalDeliverDur = time.Since(claimStart)
 		} else {
+			apiStart := time.Now()
 			sendErr = dc.sendMessage(ctx, j.chat, text)
+			apiEnd := time.Now()
+			apiDur = apiEnd.Sub(apiStart)
+			totalDeliverDur = apiEnd.Sub(claimStart)
 		}
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	finishStart := time.Now()
 	applied, err := w.finish(ctx, q, j, sendErr)
+	finishDur := time.Since(finishStart)
+	logPushDeliveryTiming("discord", q, j, claimStart, fenceDur, renderDur, apiDur, finishDur, totalDeliverDur, sendErr)
 	if err == nil && applied && sendErr == nil {
 		w.maybeRefreshDiscordTarget(ctx, dc, j)
 	}

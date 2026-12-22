@@ -35,7 +35,13 @@ func TestCollectorMatcherPass(t *testing.T) {
 	regex := newRegexEngine()
 	defer regex.close()
 	w := worker{db: gdb, zone: time.UTC, regex: regex}
-	if err := w.tick(ctx); err != nil {
-		t.Fatal(err)
+	for {
+		more, err := w.tick(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !more {
+			break
+		}
 	}
 }

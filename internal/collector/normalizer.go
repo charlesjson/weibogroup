@@ -684,10 +684,26 @@ func ExtractAssets(groupID, messageID string, raw map[string]any, includePlaceho
 	return out
 }
 
+// IsRedEnvelopePush reports whether a raw Weibo push payload represents a red
+// envelope rather than a regular linked share card.
+func IsRedEnvelopePush(raw map[string]any) bool {
+	if raw == nil {
+		return false
+	}
+	content := asStr(raw["content"])
+	if msgtype.HasLinkedSharePayload(raw, content) {
+		return false
+	}
+	return msgtype.HasRedEnvelopePayload(raw) || msgtype.IsRedEnvelopeContent(content)
+}
+
 // HasPublicationMedia reports whether a push payload already contains downloadable/usable media.
 func HasPublicationMedia(raw map[string]any) bool {
-	assets := ExtractAssets(asStr(raw["gid"]), asStr(raw["id"]), raw, false)
 	mt := asIntPtr(raw["media_type"])
+	if mt != nil && *mt == 13 && IsRedEnvelopePush(raw) {
+		return true
+	}
+	assets := ExtractAssets(asStr(raw["gid"]), asStr(raw["id"]), raw, false)
 	if mt != nil && *mt == 1 {
 		for _, a := range assets {
 			if imageAssetTypeSet[a.AssetType] {

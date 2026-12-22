@@ -96,6 +96,21 @@ func TestClassifyAllCanonicalTypesAndBoundaries(t *testing.T) {
 	if got := ClassifyFromRawBytes(intPtr(13), nil, nil, 0, 0, "user_message", "", rawBytes, false); !slices.Equal(got, []string{"red_envelope"}) {
 		t.Fatalf("expected ClassifyFromRawBytes to detect placeholder content red_envelope, got %v", got)
 	}
+
+	// Sender-side red envelope placeholder ("发出红包消息，请在手机上查看") must classify as red_envelope.
+	if !IsRedEnvelopeContent("发出红包消息，请在手机上查看") {
+		t.Fatal("expected IsRedEnvelopeContent true for sender-side red envelope text")
+	}
+	senderRaw := map[string]any{
+		"media_type": 13,
+		"content":    "发出红包消息，请在手机上查看",
+		"url_objects": []any{
+			map[string]any{"url_ori": "http://t.cn/AXSend"},
+		},
+	}
+	if got := Classify(intPtr(13), nil, nil, 0, 0, "user_message", "发出红包消息，请在手机上查看", senderRaw, false); !slices.Equal(got, []string{"red_envelope"}) {
+		t.Fatalf("expected [red_envelope] for sender-side red envelope text, got %v", got)
+	}
 }
 
 func TestRedEnvelopeFlagAndNestedImageURL(t *testing.T) {

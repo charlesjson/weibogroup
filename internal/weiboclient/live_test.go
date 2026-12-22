@@ -206,3 +206,134 @@ func TestConnectClosesRejectedUpgradeResponseBody(t *testing.T) {
 		t.Fatalf("expected ErrAuth on 401 upgrade, got %v", err)
 	}
 }
+
+func TestWebSocketKeepaliveDetectsBlackholeAndStaysAliveWithPong(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+
+	t.Run("stays alive while server responds to pings", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/webim/query_primary_info.json":
+				json.NewEncoder(w).Encode(Obj{"profile": Obj{"id": "11"}})
+			case "/webim/report.json":
+				json.NewEncoder(w).Encode(Obj{"result": true})
+			case "/im":
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				for {
+					var frames []Obj
+					if err := conn.ReadJSON(&frames); err != nil {
+						return
+					}
+					for _, m := range frames {
+						switch m["channel"] {
+						case "/meta/handshake":
+							_ = conn.WriteJSON([]Obj{{"id": m["id"], "channel": "/meta/handshake", "successful": true, "clientId": "ws-ka-ok"}})
+						case "/meta/subscribe":
+							_ = conn.WriteJSON([]Obj{{"id": m["id"], "channel": "/meta/subscribe", "successful": true, "subscription": m["subscription"]}})
+						case "/meta/connect":
+							// Delay reply across multiple ping/pong cycles while ReadJSON serves Pongs.
+							go func(id any) {
+								time.Sleep(110 * time.Millisecond)
+								_ = conn.WriteJSON([]Obj{
+									{"channel": "/im/11", "data": Obj{"type": "groupchat", "sub_type": 321, "info": Obj{"id": "9002", "gid": "555", "content": "alive"}}},
+									{"id": id, "channel": "/meta/connect", "successful": true},
+								})
+							}(m["id"])
+						}
+					}
+				}
+			default:
+				w.WriteHeader(404)
+			}
+		}))
+		defer srv.Close()
+
+		addr := strings.TrimPrefix(srv.URL, "http://")
+		s := NewSession(localRoundTripper{addr}, nil)
+		s.SetUID("11")
+		s.SetKeepalive(25*time.Millisecond, 50*time.Millisecond)
+		defer s.CloseLive()
+		s.SetDialer(&websocket.Dialer{
+			NetDialTLSContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, addr)
+			},
+		})
+
+		if res, err := s.Next(context.Background()); err != nil || Object(res)["connected"] != true {
+			t.Fatalf("connect failed: res=%v err=%v", res, err)
+		}
+		res, err := s.Next(context.Background())
+		if err != nil {
+			t.Fatalf("expected healthy WS connection to survive ping/pong cycles, got err=%v", err)
+		}
+		if len(Object(res)["events"].([]any)) != 1 {
+			t.Fatalf("expected 1 event after keepalive cycles, got %v", res)
+		}
+	})
+
+	t.Run("closes half-open socket quickly when pong never arrives", func(t *testing.T) {
+		stopServer := make(chan struct{})
+		defer close(stopServer)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/webim/query_primary_info.json":
+				json.NewEncoder(w).Encode(Obj{"profile": Obj{"id": "11"}})
+			case "/webim/report.json":
+				json.NewEncoder(w).Encode(Obj{"result": true})
+			case "/im":
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				// Complete handshake + subscribe, then stop reading (blackhole: no Pongs sent).
+				for i := 0; i < 3; i++ {
+					var frames []Obj
+					if err := conn.ReadJSON(&frames); err != nil {
+						return
+					}
+					for _, m := range frames {
+						switch m["channel"] {
+						case "/meta/handshake":
+							_ = conn.WriteJSON([]Obj{{"id": m["id"], "channel": "/meta/handshake", "successful": true, "clientId": "ws-ka-dead"}})
+						case "/meta/subscribe":
+							_ = conn.WriteJSON([]Obj{{"id": m["id"], "channel": "/meta/subscribe", "successful": true, "subscription": m["subscription"]}})
+						}
+					}
+				}
+				<-stopServer
+			default:
+				w.WriteHeader(404)
+			}
+		}))
+		defer srv.Close()
+
+		addr := strings.TrimPrefix(srv.URL, "http://")
+		s := NewSession(localRoundTripper{addr}, nil)
+		s.SetUID("11")
+		s.SetKeepalive(25*time.Millisecond, 35*time.Millisecond)
+		defer s.CloseLive()
+		s.SetDialer(&websocket.Dialer{
+			NetDialTLSContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, addr)
+			},
+		})
+
+		if res, err := s.Next(context.Background()); err != nil || Object(res)["connected"] != true {
+			t.Fatalf("connect failed: res=%v err=%v", res, err)
+		}
+		start := time.Now()
+		_, err := s.Next(context.Background())
+		elapsed := time.Since(start)
+		if err != ErrNetwork {
+			t.Fatalf("expected ErrNetwork on blackhole WS, got %v", err)
+		}
+		if elapsed > time.Second {
+			t.Fatalf("expected fast dead-socket detection via ping/pong, took %v", elapsed)
+		}
+	})
+}

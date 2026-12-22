@@ -264,13 +264,19 @@ func TestTargetTestMessagesAndProxyClient(t *testing.T) {
 		switch r.URL.Path {
 		case "/bot123:good/sendMessage":
 			atomic.AddInt32(&gotTelegramCalls, 1)
-			var body struct {
-				ChatID string `json:"chat_id"`
-				Text   string `json:"text"`
+			if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+				_ = r.ParseMultipartForm(1 << 20)
+				gotChatID = r.FormValue("chat_id")
+				gotText = r.FormValue("text")
+			} else {
+				var body struct {
+					ChatID string `json:"chat_id"`
+					Text   string `json:"text"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				gotChatID = body.ChatID
+				gotText = body.Text
 			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			gotChatID = body.ChatID
-			gotText = body.Text
 			_ = json.NewEncoder(w).Encode(object{
 				"ok":     true,
 				"result": object{"message_id": 4242},

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -113,13 +114,24 @@ func parsePayload(raw string) payload {
 
 // Only the RegExp primitive uses an embedded ECMAScript engine. Rule text is
 // passed as string data, including lookbehind and backreferences.
+const defaultRegexTimeout = 50 * time.Millisecond
+
 type regexEngine struct {
-	rt   *js.Runtime
-	ctx  *js.Context
-	test *js.Value
+	rt       *js.Runtime
+	ctx      *js.Context
+	test     *js.Value
+	timeout  time.Duration
+	deadline atomic.Int64
 }
 
 func newRegexEngine() *regexEngine {
+	return newRegexEngineWithTimeout(defaultRegexTimeout)
+}
+
+func newRegexEngineWithTimeout(timeout time.Duration) *regexEngine {
+	if timeout <= 0 {
+		timeout = defaultRegexTimeout
+	}
 	rt := js.NewRuntime(js.WithModuleImport(false))
 	ctx := rt.NewBareContext()
 	fn := ctx.Eval(`(function() {
@@ -142,9 +154,25 @@ func newRegexEngine() *regexEngine {
 			return re.test(text);
 		};
 	})()`)
-	return &regexEngine{rt, ctx, fn}
+	eng := &regexEngine{rt: rt, ctx: ctx, test: fn, timeout: timeout}
+	rt.SetInterruptHandler(func() int {
+		d := eng.deadline.Load()
+		if d > 0 && time.Now().UnixNano() >= d {
+			return 1
+		}
+		return 0
+	})
+	return eng
 }
-func (r *regexEngine) close() { r.test.Free(); r.ctx.Close(); r.rt.Close() }
+
+func (r *regexEngine) close() {
+	r.deadline.Store(0)
+	r.rt.ClearInterruptHandler()
+	r.test.Free()
+	r.ctx.Close()
+	r.rt.Close()
+}
+
 func (r *regexEngine) matches(pattern, text string) bool {
 	p := r.ctx.NewString(pattern)
 	defer p.Free()
@@ -152,8 +180,14 @@ func (r *regexEngine) matches(pattern, text string) bool {
 	defer t.Free()
 	this := r.ctx.NewUndefined()
 	defer this.Free()
+	r.deadline.Store(time.Now().Add(r.timeout).UnixNano())
+	defer r.deadline.Store(0)
 	result := r.test.Execute(this, p, t)
 	defer result.Free()
+	if result.IsException() {
+		_ = r.ctx.Exception()
+		return false
+	}
 	return result.IsBool() && result.Bool()
 }
 
@@ -179,6 +213,41 @@ func allowsSource(sources []string, source string) bool {
 		}
 	}
 	return true
+}
+
+func (r rule) targetsRedEnvelope() bool {
+	return slices.Contains(r.lowerMessageTypes, "red_envelope") || slices.Contains(r.MessageTypes, "red_envelope")
+}
+
+func (r rule) evalTier() int {
+	if r.targetsRedEnvelope() {
+		if r.MatchType == "regex" {
+			return 1
+		}
+		return 0
+	}
+	if r.MatchType == "regex" {
+		return 3
+	}
+	return 2
+}
+
+// sortRulesByPriority stably orders rules so red_envelope rules evaluate first
+// and heavy regex rules evaluate last, preserving deterministic DB ordering
+// (created_at DESC, id DESC) within each tier.
+func sortRulesByPriority(rules []rule) {
+	slices.SortStableFunc(rules, func(a, b rule) int {
+		return a.evalTier() - b.evalTier()
+	})
+}
+
+func anyRuleMatches(rules []rule, e event, p payload, regex *regexEngine) bool {
+	for _, r := range rules {
+		if _, _, ok := r.matchWithTypes(e, p, regex); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // nil means no match. An empty slice is a successful sender-only or message-type-only match.

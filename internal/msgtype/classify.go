@@ -25,7 +25,7 @@ func asStr(v any) string {
 // IsRedEnvelopeContent reports whether message text is a known Weibo red-envelope placeholder.
 func IsRedEnvelopeContent(content string) bool {
 	switch strings.TrimSpace(content) {
-	case "收到红包消息，请在手机上查看", "[红包]":
+	case "收到红包消息，请在手机上查看", "发出红包消息，请在手机上查看", "[红包]":
 		return true
 	}
 	return false

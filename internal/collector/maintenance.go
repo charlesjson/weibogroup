@@ -47,6 +47,9 @@ type AccountMaintenance struct {
 	refreshInFlight sync.Mutex
 	refreshActive   bool
 	refreshWG       sync.WaitGroup
+	dmInFlight      sync.Mutex
+	dmActive        bool
+	dmWG            sync.WaitGroup
 }
 
 func resolveRefreshInterval() time.Duration {
@@ -273,7 +276,6 @@ func (m *AccountMaintenance) RunPass(ctx context.Context) {
 			if !now.Before(m.nextContactAt) {
 				m.refreshContactsWithRetry(ctx, "fallback-timer")
 			}
-			SyncDueDirectMessages(ctx, m.store, m.client, m.account.ID, 15, 30, m.log)
 			m.lastPollOkMu.Lock()
 			outageDur := now.Sub(m.lastPollOkMono)
 			m.lastPollOkMu.Unlock()
@@ -292,6 +294,9 @@ func (m *AccountMaintenance) RunPass(ctx context.Context) {
 					m.setLastSuccessfulPoll(&ep, time.Now())
 				}
 			}
+			// Run DM syncing asynchronously after group polling so 15-30 DM REST calls
+			// never delay fallback group polls or red-packet discovery.
+			m.StartBackgroundDMSync(ctx, 15, 30)
 		}
 	}
 
@@ -414,6 +419,31 @@ func (m *AccountMaintenance) startBackgroundCookieRefresh(ctx context.Context) {
 	}()
 }
 
+func (m *AccountMaintenance) StartBackgroundDMSync(ctx context.Context, maxThreads, pageCount int) {
+	if ctx.Err() != nil {
+		return
+	}
+	m.dmInFlight.Lock()
+	if m.dmActive {
+		m.dmInFlight.Unlock()
+		return
+	}
+	m.dmActive = true
+	m.dmWG.Add(1)
+	m.dmInFlight.Unlock()
+
+	go func() {
+		defer m.dmWG.Done()
+		defer func() {
+			m.dmInFlight.Lock()
+			m.dmActive = false
+			m.dmInFlight.Unlock()
+		}()
+		SyncDueDirectMessages(ctx, m.store, m.client, m.account.ID, maxThreads, pageCount, m.log)
+	}()
+}
+
 func (m *AccountMaintenance) Stop() {
 	m.refreshWG.Wait()
+	m.dmWG.Wait()
 }

@@ -20,12 +20,14 @@ import (
 	"strings"
 	"time"
 
+	tgbot "github.com/go-telegram/bot"
 	"golang.org/x/net/proxy"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
 	"weibogroup/internal/jsvalue"
 	"weibogroup/internal/models"
+	"weibogroup/internal/pgnotify"
 )
 
 const (
@@ -760,6 +762,7 @@ func (s *Server) deleteAdminChannel(r *request) (any, error) {
 	if notFound {
 		return nil, apiError{404, "CHANNEL_NOT_FOUND", "渠道不存在"}
 	}
+	pgnotify.Notify(r.Context(), s.gdb(r.Context()), pgnotify.ChannelMonitorRules)
 	return object{"ok": true}, nil
 }
 
@@ -929,55 +932,98 @@ func discordFailureReason(status int, forSend bool) string {
 	return "provider"
 }
 
-type telegramAPIResponse struct {
-	OK          bool   `json:"ok"`
-	ErrorCode   int    `json:"error_code"`
-	Description string `json:"description"`
-	Result      struct {
-		Username  string `json:"username"`
-		FirstName string `json:"first_name"`
-		MessageID int64  `json:"message_id"`
-	} `json:"result"`
+type tgStatusSlot struct {
+	code int
 }
 
-func doTelegramAPI(ctx context.Context, client *http.Client, method, token, apiRoot, op string, payload any, forSend bool) (telegramAPIResponse, object) {
+type tgStatusKey struct{}
+
+type tgStatusHTTPClient struct {
+	client *http.Client
+}
+
+func (c tgStatusHTTPClient) Do(req *http.Request) (*http.Response, error) {
+	resp, err := c.client.Do(req)
+	if resp != nil {
+		if slot, ok := req.Context().Value(tgStatusKey{}).(*tgStatusSlot); ok {
+			slot.code = resp.StatusCode
+		}
+	}
+	return resp, err
+}
+
+func newAdminTelegramBot(client *http.Client, token, apiRoot string) (*tgbot.Bot, object) {
 	base, err := notifyBaseURL(apiRoot, defaultTelegramAPIRoot)
 	if err != nil {
-		return telegramAPIResponse{}, object{"ok": false, "reason": "network", "error": err.Error()}
+		return nil, object{"ok": false, "reason": "network", "error": err.Error()}
 	}
-	endpoint := fmt.Sprintf("%s/bot%s/%s", base, token, op)
-	var headers map[string]string
-	if payload != nil {
-		headers = map[string]string{"Content-Type": "application/json"}
+	b, err := tgbot.New(
+		token,
+		tgbot.WithServerURL(base),
+		tgbot.WithHTTPClient(0, tgStatusHTTPClient{client: client}),
+		tgbot.WithSkipGetMe(),
+		tgbot.WithErrorsHandler(func(error) {}),
+	)
+	if err != nil {
+		return nil, object{"ok": false, "reason": "network", "error": sanitizeBotToken(err.Error(), token)}
 	}
-	status, body, netErr := doNotifyHTTP(ctx, client, method, endpoint, token, headers, payload)
-	if netErr != nil {
-		return telegramAPIResponse{}, netErr
+	return b, nil
+}
+
+func mapAdminTelegramError(err error, httpStatus int, token string, forSend bool) object {
+	var tmr *tgbot.TooManyRequestsError
+	if errors.As(err, &tmr) {
+		return object{"ok": false, "reason": telegramFailureReason(http.StatusTooManyRequests, tmr.Message, forSend), "error": sanitizeBotToken(tmr.Message, token)}
 	}
-	var parsed telegramAPIResponse
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return telegramAPIResponse{}, object{"ok": false, "reason": "network", "error": fmt.Sprintf("HTTP %d invalid response", status)}
+	var mig *tgbot.MigrateError
+	if errors.As(err, &mig) {
+		return object{"ok": false, "reason": telegramFailureReason(http.StatusBadRequest, mig.Message, forSend), "error": sanitizeBotToken(mig.Message, token)}
 	}
-	if !parsed.OK {
-		code := parsed.ErrorCode
-		if code == 0 {
-			code = status
+	var code int
+	var desc string
+	switch {
+	case errors.Is(err, tgbot.ErrorUnauthorized):
+		code = http.StatusUnauthorized
+		desc = strings.TrimPrefix(err.Error(), tgbot.ErrorUnauthorized.Error()+", ")
+	case errors.Is(err, tgbot.ErrorForbidden):
+		code = http.StatusForbidden
+		desc = strings.TrimPrefix(err.Error(), tgbot.ErrorForbidden.Error()+", ")
+	case errors.Is(err, tgbot.ErrorBadRequest):
+		code = http.StatusBadRequest
+		desc = strings.TrimPrefix(err.Error(), tgbot.ErrorBadRequest.Error()+", ")
+	case errors.Is(err, tgbot.ErrorNotFound):
+		code = http.StatusNotFound
+		desc = strings.TrimPrefix(err.Error(), tgbot.ErrorNotFound.Error()+", ")
+	case errors.Is(err, tgbot.ErrorConflict):
+		code = http.StatusConflict
+		desc = strings.TrimPrefix(err.Error(), tgbot.ErrorConflict.Error()+", ")
+	}
+	if code > 0 {
+		if desc == "" {
+			desc = fmt.Sprintf("HTTP %d", code)
 		}
-		errMsg := parsed.Description
-		if errMsg == "" {
-			errMsg = fmt.Sprintf("HTTP %d", status)
-		}
-		return telegramAPIResponse{}, object{"ok": false, "reason": telegramFailureReason(code, parsed.Description, forSend), "error": sanitizeBotToken(errMsg, token)}
+		return object{"ok": false, "reason": telegramFailureReason(code, desc, forSend), "error": sanitizeBotToken(desc, token)}
 	}
-	return parsed, nil
+	if strings.Contains(err.Error(), "error decode response body") {
+		return object{"ok": false, "reason": "network", "error": fmt.Sprintf("HTTP %d invalid response", httpStatus)}
+	}
+	if httpStatus > 0 && strings.Contains(err.Error(), "error response from telegram") {
+		return object{"ok": false, "reason": telegramFailureReason(httpStatus, err.Error(), forSend), "error": sanitizeBotToken(err.Error(), token)}
+	}
+	return object{"ok": false, "reason": "network", "error": sanitizeBotToken(err.Error(), token)}
 }
 
 func validateTelegramGetMe(ctx context.Context, client *http.Client, token, apiRoot string) object {
-	parsed, failObj := doTelegramAPI(ctx, client, http.MethodGet, token, apiRoot, "getMe", nil, false)
+	b, failObj := newAdminTelegramBot(client, token, apiRoot)
 	if failObj != nil {
 		return failObj
 	}
-	return object{"ok": true, "botUsername": parsed.Result.Username, "botName": parsed.Result.FirstName}
+	slot := &tgStatusSlot{}
+	me, err := b.GetMe(context.WithValue(ctx, tgStatusKey{}, slot))
+	if err != nil {
+		return mapAdminTelegramError(err, slot.code, token, false)
+	}
+	return object{"ok": true, "botUsername": me.Username, "botName": me.FirstName}
 }
 
 func validateDiscordGetMe(ctx context.Context, client *http.Client, token, apiBase string) object {
@@ -1020,14 +1066,19 @@ func validateDiscordGetMe(ctx context.Context, client *http.Client, token, apiBa
 }
 
 func sendTelegramTestMessage(ctx context.Context, client *http.Client, token, apiRoot, chatID, text string) object {
-	parsed, failObj := doTelegramAPI(ctx, client, http.MethodPost, token, apiRoot, "sendMessage", object{
-		"chat_id": chatID,
-		"text":    text,
-	}, true)
+	b, failObj := newAdminTelegramBot(client, token, apiRoot)
 	if failObj != nil {
 		return failObj
 	}
-	return object{"ok": true, "messageId": strconv.FormatInt(parsed.Result.MessageID, 10)}
+	slot := &tgStatusSlot{}
+	msg, err := b.SendMessage(context.WithValue(ctx, tgStatusKey{}, slot), &tgbot.SendMessageParams{
+		ChatID: chatID,
+		Text:   text,
+	})
+	if err != nil {
+		return mapAdminTelegramError(err, slot.code, token, true)
+	}
+	return object{"ok": true, "messageId": strconv.Itoa(msg.ID)}
 }
 
 func sendDiscordTestMessage(ctx context.Context, client *http.Client, token, apiBase, channelID, text string) object {
@@ -1943,6 +1994,7 @@ func (s *Server) retryAdminPushJob(r *request) (any, error) {
 	if conflictStatus != "" {
 		return nil, apiError{409, "PUSH_JOB_NOT_RETRYABLE", fmt.Sprintf("仅失败或死信状态的推送任务可重试（当前状态：%s）", conflictStatus)}
 	}
+	pgnotify.Notify(r.Context(), s.gdb(r.Context()), pgnotify.ChannelPushJobs)
 	return object{"ok": true, "job": updatedJob}, nil
 }
 
