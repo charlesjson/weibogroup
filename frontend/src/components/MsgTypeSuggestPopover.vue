@@ -9,12 +9,14 @@ withDefaults(
     hint?: string;
     emptyText?: string;
     showPrefix?: boolean;
+    inline?: boolean;
   }>(),
   {
     title: '',
     hint: '',
     emptyText: '',
     showPrefix: true,
+    inline: false,
   },
 );
 
@@ -25,7 +27,12 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <div class="msgtype-suggest-popover" role="listbox" :aria-label="title || $t('viewer.searchMediaLabel')">
+  <div
+    class="msgtype-suggest-popover"
+    :class="{ 'is-inline': inline }"
+    role="listbox"
+    :aria-label="title || $t('viewer.searchMediaLabel')"
+  >
     <div class="msgtype-suggest-head">
       <span class="msgtype-suggest-title">{{ title || $t('viewer.searchSyntaxMsgTypeTitle') }}</span>
       <span class="msgtype-kbd-hints" aria-hidden="true">
@@ -45,7 +52,8 @@ const emit = defineEmits<{
         class="msgtype-suggest-item"
         :class="{ active: idx === activeIndex }"
         @mouseenter="emit('hover', idx)"
-        @mousedown.prevent="emit('select', opt)"
+        @mousedown.prevent
+        @click="emit('select', opt)"
       >
         <span class="msgtype-suggest-label">{{ $t(opt.labelKey) }}</span>
         <code class="msgtype-suggest-code">{{ showPrefix ? `msgtype:${opt.value}` : opt.value }}</code>
@@ -73,6 +81,18 @@ const emit = defineEmits<{
   padding: 6px;
   display: grid;
   gap: 4px;
+}
+
+.msgtype-suggest-popover.is-inline {
+  position: static;
+  min-width: 0;
+  max-width: none;
+  z-index: auto;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 4px 6px 6px;
 }
 
 .msgtype-suggest-head {

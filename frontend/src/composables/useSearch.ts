@@ -7,6 +7,7 @@ import {
 import type { SearchFilterOptions, SearchMode, SearchResult } from '../types';
 import { createLatestTask } from '../utils/latest-task';
 import { localizedError } from '../utils/api';
+import { validateSearchQuery } from '../utils/search-syntax';
 
 const PREVIEW_LIMIT = '25';
 const LEXICAL_DEBOUNCE_MS = 250;
@@ -337,7 +338,10 @@ export function useSearch(): SearchComposable {
     cancelTimer();
     const resolvedFilters: SearchFilterOptions = { ...defaultSearchFilters(), ...filters };
     const effectiveQ = buildEffectiveSearchQuery(query.value, resolvedFilters);
-    if (!effectiveQ || !accountId) {
+    const invalidDateRange = Boolean(
+      resolvedFilters.from && resolvedFilters.to && resolvedFilters.to < resolvedFilters.from,
+    );
+    if (!effectiveQ || !accountId || invalidDateRange || !validateSearchQuery(effectiveQ).valid) {
       hideDropdown();
       return;
     }
@@ -386,7 +390,10 @@ export function useSearch(): SearchComposable {
     hideDropdown();
     const resolvedFilters: SearchFilterOptions = { ...defaultSearchFilters(), ...filters };
     const effectiveQ = buildEffectiveSearchQuery(query.value, resolvedFilters);
-    if (!effectiveQ || !accountId) return;
+    const invalidDateRange = Boolean(
+      resolvedFilters.from && resolvedFilters.to && resolvedFilters.to < resolvedFilters.from,
+    );
+    if (!effectiveQ || !accountId || invalidDateRange || !validateSearchQuery(effectiveQ).valid) return;
     const delay = resolvedFilters.mode === 'lexical' ? LEXICAL_DEBOUNCE_MS : SEMANTIC_DEBOUNCE_MS;
     timer = setTimeout(() => {
       timer = null;

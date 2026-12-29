@@ -8,6 +8,7 @@ import {
   type MessageFilterMatchType,
   type MessageFilterRule,
   type MessageFilterSettings,
+  type MessageFilterStats,
 } from '../api/message-filters';
 import { formatTime } from '../utils/format';
 import { createLatestTask } from '../utils/latest-task';
@@ -28,10 +29,12 @@ const hideFansGroup = ref<boolean>(false);
 const exemptSpecialFollows = ref<boolean>(false);
 const rules = ref<MessageFilterRule[]>([]);
 const updatedAt = ref<number>(0);
+const stats = ref<MessageFilterStats | null>(null);
 
 const availableGroups = ref<Array<{ groupId: string; name: string }>>([]);
 
 const loading = ref<boolean>(false);
+const hasLoaded = ref<boolean>(false);
 const saving = ref<boolean>(false);
 const loadError = ref<string>('');
 const statusMsg = ref<string>('');
@@ -114,7 +117,49 @@ function applySettings(settings: MessageFilterSettings): void {
   exemptSpecialFollows.value = settings.exemptSpecialFollows;
   rules.value = settings.rules;
   updatedAt.value = settings.updatedAt;
+  stats.value = settings.stats ?? null;
 }
+
+function formatCount(value: number): string {
+  return value.toLocaleString();
+}
+
+function ruleBlockedCount(rule: MessageFilterRule): number | null {
+  if (!stats.value) return null;
+  const raw = stats.value.ruleCounts[rule.id];
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return null;
+  return raw;
+}
+
+function blockedCountClass(rule: MessageFilterRule): Record<string, boolean> {
+  const count = ruleBlockedCount(rule);
+  if (count === null) return { 'is-unknown': true };
+  if (count === 0) return { 'is-zero': true };
+  if (!rule.enabled) return { 'is-paused': true };
+  return { 'is-active': true };
+}
+
+function blockedCountTooltip(rule: MessageFilterRule): string {
+  const count = ruleBlockedCount(rule);
+  if (count === null) return t('admin.ui.messageFilters.blockedCountUnavailable');
+  if (!rule.enabled) {
+    return t('admin.ui.messageFilters.blockedCountPausedTooltip', { count: formatCount(count) });
+  }
+  if (hideAllSystem.value && rule.systemOnly) {
+    return t('admin.ui.messageFilters.blockedCountShadowedTooltip', { count: formatCount(count) });
+  }
+  return t('admin.ui.messageFilters.blockedCountTooltip', { count: formatCount(count) });
+}
+
+const totalBlockedTooltip = computed<string>(() => {
+  if (!stats.value) return t('admin.ui.messageFilters.blockedCountUnavailable');
+  if (stats.value.computedAt > 0) {
+    return t('admin.ui.messageFilters.totalBlockedTooltipWithTime', {
+      time: formatTime(stats.value.computedAt),
+    });
+  }
+  return t('admin.ui.messageFilters.totalBlockedTooltip');
+});
 
 const groupNameById = computed<Map<string, string>>(() => {
   const m = new Map<string, string>();
@@ -163,6 +208,7 @@ async function loadAvailableGroups(): Promise<void> {
 const loader: { run: () => Promise<void>; refresh: () => Promise<void>; cancel: () => void } = createLatestTask({
   load: (signal) => getMessageFilterSettings(signal),
   commit: (settings) => {
+    hasLoaded.value = true;
     applySettings(settings);
   },
   error: (error) => {
@@ -174,6 +220,11 @@ const loader: { run: () => Promise<void>; refresh: () => Promise<void>; cancel: 
   },
 });
 onUnmounted(loader.cancel);
+
+function onRefreshStats(): void {
+  statusMsg.value = '';
+  void loader.refresh();
+}
 
 function mapSaveError(error: unknown): string {
   if (error instanceof HttpError) {
@@ -488,13 +539,19 @@ onMounted(() => {
       </div>
     </div>
 
-    <div v-if="loading" class="filter-state">{{ $t('common.loading') }}</div>
-    <div v-else-if="loadError" class="filter-state error">
+    <div v-if="loading && !hasLoaded" class="filter-state">{{ $t('common.loading') }}</div>
+    <div v-else-if="loadError && !hasLoaded" class="filter-state error">
       <p>{{ loadError }}</p>
       <button type="button" class="admin-btn secondary" @click="loader.refresh">{{ $t('admin.ui.messageFilters.retry') }}</button>
     </div>
 
     <template v-else>
+      <div v-if="loadError" class="filter-inline-error" role="alert">
+        <span>{{ loadError }}</span>
+        <button type="button" class="mini-btn" :disabled="loading || saving" @click="onRefreshStats">
+          {{ $t('admin.ui.messageFilters.retry') }}
+        </button>
+      </div>
       <section class="filter-card">
         <div class="section-kicker">{{ $t('admin.ui.messageFilters.quickSection') }}</div>
         <div class="switch-list">
@@ -505,8 +562,18 @@ onMounted(() => {
               :disabled="saving || hideAllSystem"
               @change="onToggleSwitch('hideFansGroup', ($event.target as HTMLInputElement).checked)"
             />
-            <div>
-              <strong>{{ $t('admin.ui.messageFilters.hideFansGroupTitle') }}</strong>
+            <div class="switch-content">
+              <div class="switch-title-row">
+                <strong>{{ $t('admin.ui.messageFilters.hideFansGroupTitle') }}</strong>
+                <span
+                  v-if="stats"
+                  class="blocked-count-badge switch-count-badge"
+                  :class="stats.hideFansGroupCount > 0 ? ((hideFansGroup || hideAllSystem) ? 'is-active' : 'is-paused') : 'is-zero'"
+                  :title="$t('admin.ui.messageFilters.toggleCountTooltip', { count: formatCount(stats.hideFansGroupCount) })"
+                >
+                  {{ $t('admin.ui.messageFilters.matchedCountShort', { count: formatCount(stats.hideFansGroupCount) }) }}
+                </span>
+              </div>
               <p>{{ $t('admin.ui.messageFilters.hideFansGroupDesc') }}</p>
             </div>
           </label>
@@ -517,8 +584,18 @@ onMounted(() => {
               :disabled="saving"
               @change="onToggleSwitch('hideAllSystem', ($event.target as HTMLInputElement).checked)"
             />
-            <div>
-              <strong>{{ $t('admin.ui.messageFilters.hideAllSystemTitle') }}</strong>
+            <div class="switch-content">
+              <div class="switch-title-row">
+                <strong>{{ $t('admin.ui.messageFilters.hideAllSystemTitle') }}</strong>
+                <span
+                  v-if="stats"
+                  class="blocked-count-badge switch-count-badge"
+                  :class="stats.hideAllSystemCount > 0 ? (hideAllSystem ? 'is-active' : 'is-paused') : 'is-zero'"
+                  :title="$t('admin.ui.messageFilters.toggleCountTooltip', { count: formatCount(stats.hideAllSystemCount) })"
+                >
+                  {{ $t('admin.ui.messageFilters.matchedCountShort', { count: formatCount(stats.hideAllSystemCount) }) }}
+                </span>
+              </div>
               <p>{{ $t('admin.ui.messageFilters.hideAllSystemDesc') }}</p>
             </div>
           </label>
@@ -529,7 +606,7 @@ onMounted(() => {
               :disabled="saving"
               @change="onToggleSwitch('exemptSpecialFollows', ($event.target as HTMLInputElement).checked)"
             />
-            <div>
+            <div class="switch-content">
               <strong>{{ $t('admin.ui.messageFilters.exemptSpecialFollowsTitle') }}</strong>
               <p>{{ $t('admin.ui.messageFilters.exemptSpecialFollowsDesc') }}</p>
             </div>
@@ -641,19 +718,49 @@ onMounted(() => {
 
       <section class="filter-card">
         <div class="rules-head">
-          <div>
+          <div class="rules-head-info">
             <div class="section-kicker">{{ $t('admin.ui.messageFilters.rulesSection') }}</div>
-            <span class="rules-count">{{ $t('admin.ui.messageFilters.rulesCount', { count: rules.length, max: MAX_RULES }) }}</span>
+            <div class="rules-meta-row">
+              <span class="rules-count">{{ $t('admin.ui.messageFilters.rulesCount', { count: rules.length, max: MAX_RULES }) }}</span>
+              <span
+                v-if="stats"
+                class="summary-blocked-pill"
+                :class="stats.totalBlocked > 0 ? 'is-active' : 'is-zero'"
+                :title="totalBlockedTooltip"
+                data-testid="total-blocked-summary"
+              >
+                {{ $t('admin.ui.messageFilters.totalBlockedSummary', { count: formatCount(stats.totalBlocked) }) }}
+              </span>
+              <span
+                v-else
+                class="summary-blocked-pill is-unknown"
+                :title="$t('admin.ui.messageFilters.blockedCountUnavailable')"
+                data-testid="total-blocked-summary"
+              >
+                {{ $t('admin.ui.messageFilters.totalBlockedUnavailable') }}
+              </span>
+            </div>
           </div>
-          <button
-            v-if="rules.length > 0"
-            type="button"
-            class="filter-danger-btn"
-            :disabled="saving"
-            @click="clearAllRules"
-          >
-            {{ $t('admin.ui.messageFilters.clearRules') }}
-          </button>
+          <div class="rules-head-actions">
+            <button
+              type="button"
+              class="mini-btn"
+              :disabled="saving || loading"
+              :title="$t('admin.ui.messageFilters.refreshStatsTooltip')"
+              @click="onRefreshStats"
+            >
+              {{ loading ? $t('common.loading') : $t('admin.ui.messageFilters.refreshStats') }}
+            </button>
+            <button
+              v-if="rules.length > 0"
+              type="button"
+              class="filter-danger-btn"
+              :disabled="saving"
+              @click="clearAllRules"
+            >
+              {{ $t('admin.ui.messageFilters.clearRules') }}
+            </button>
+          </div>
         </div>
 
         <div v-if="rules.length === 0" class="filter-empty">{{ $t('admin.ui.messageFilters.emptyRules') }}</div>
@@ -664,6 +771,7 @@ onMounted(() => {
                 <th>{{ $t('admin.ui.messageFilters.colEnabled') }}</th>
                 <th>{{ $t('admin.ui.messageFilters.colType') }}</th>
                 <th>{{ $t('admin.ui.messageFilters.colPattern') }}</th>
+                <th class="col-blocked">{{ $t('admin.ui.messageFilters.colBlocked') }}</th>
                 <th>{{ $t('admin.ui.messageFilters.colGroupScope') }}</th>
                 <th>{{ $t('admin.ui.messageFilters.colScope') }}</th>
                 <th>{{ $t('admin.ui.messageFilters.colNote') }}</th>
@@ -682,37 +790,54 @@ onMounted(() => {
                 </td>
                 <td class="nowrap">{{ matchTypeLabel(rule.matchType) }}</td>
                 <td class="pattern-cell"><code>{{ rule.pattern }}</code></td>
+                <td class="blocked-cell nowrap">
+                  <span
+                    class="blocked-count-badge"
+                    :class="blockedCountClass(rule)"
+                    :title="blockedCountTooltip(rule)"
+                    :data-testid="`rule-blocked-count-${rule.id}`"
+                  >
+                    <template v-if="ruleBlockedCount(rule) !== null">
+                      {{ formatCount(ruleBlockedCount(rule)!) }}
+                    </template>
+                    <template v-else>—</template>
+                  </span>
+                </td>
                 <td class="nowrap">
                   <span class="group-scope-badge" :class="{ scoped: (rule.groupIds?.length ?? 0) > 0 }">
                     {{ formatRuleGroups(rule.groupIds) }}
                   </span>
                 </td>
-                <td class="nowrap scope-cell">
-                  <button
-                    type="button"
-                    class="mini-btn"
-                    :disabled="saving"
-                    :title="$t('admin.ui.messageFilters.toggleScopeTooltip')"
-                    @click="toggleRuleScope(rule)"
-                  >
-                    {{ rule.systemOnly ? $t('admin.ui.messageFilters.scopeSystemOnly') : $t('admin.ui.messageFilters.scopeAll') }}
-                  </button>
-                  <span
-                    v-if="hideAllSystem && rule.systemOnly"
-                    class="scope-shadowed-badge"
-                    :title="$t('admin.ui.messageFilters.shadowedByHideAllTooltip')"
-                  >
-                    {{ $t('admin.ui.messageFilters.shadowedByHideAllBadge') }}
-                  </span>
+                <td class="nowrap">
+                  <div class="cell-inline">
+                    <button
+                      type="button"
+                      class="mini-btn"
+                      :disabled="saving"
+                      :title="$t('admin.ui.messageFilters.toggleScopeTooltip')"
+                      @click="toggleRuleScope(rule)"
+                    >
+                      {{ rule.systemOnly ? $t('admin.ui.messageFilters.scopeSystemOnly') : $t('admin.ui.messageFilters.scopeAll') }}
+                    </button>
+                    <span
+                      v-if="hideAllSystem && rule.systemOnly"
+                      class="scope-shadowed-badge"
+                      :title="$t('admin.ui.messageFilters.shadowedByHideAllTooltip')"
+                    >
+                      {{ $t('admin.ui.messageFilters.shadowedByHideAllBadge') }}
+                    </span>
+                  </div>
                 </td>
                 <td class="note-cell">{{ rule.note || '—' }}</td>
-                <td class="actions-cell">
-                  <button type="button" class="mini-btn" :disabled="saving" @click="startEdit(rule)">
-                    {{ $t('admin.ui.messageFilters.edit') }}
-                  </button>
-                  <button type="button" class="mini-btn danger" :disabled="saving" @click="removeRule(rule)">
-                    {{ $t('common.delete') }}
-                  </button>
+                <td class="nowrap">
+                  <div class="cell-inline">
+                    <button type="button" class="mini-btn" :disabled="saving" @click="startEdit(rule)">
+                      {{ $t('admin.ui.messageFilters.edit') }}
+                    </button>
+                    <button type="button" class="mini-btn danger" :disabled="saving" @click="removeRule(rule)">
+                      {{ $t('common.delete') }}
+                    </button>
+                  </div>
                 </td>
               </tr>
             </tbody>
@@ -774,6 +899,16 @@ onMounted(() => {
 .switch-item input {
   margin-top: 4px;
 }
+.switch-content {
+  min-width: 0;
+  flex: 1;
+}
+.switch-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .switch-item strong {
   display: block;
   font-size: 13.5px;
@@ -817,10 +952,49 @@ onMounted(() => {
   justify-content: space-between;
   align-items: center;
   gap: 12px;
+  flex-wrap: wrap;
+}
+.rules-head-info {
+  display: grid;
+  gap: 4px;
+}
+.rules-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rules-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .rules-count {
   color: var(--color-muted);
   font-size: 12px;
+}
+.summary-blocked-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  border: 1px solid transparent;
+}
+.summary-blocked-pill.is-active {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  border-color: color-mix(in srgb, var(--color-accent) 22%, transparent);
+}
+.summary-blocked-pill.is-zero,
+.summary-blocked-pill.is-unknown {
+  background: var(--color-wash);
+  color: var(--color-muted);
+  border-color: var(--color-line);
+  font-weight: 500;
 }
 .filter-danger-btn {
   border: 1px solid var(--color-danger);
@@ -848,8 +1022,21 @@ onMounted(() => {
   gap: 10px;
   justify-items: center;
 }
+.filter-inline-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--color-danger) 35%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-danger) 8%, var(--color-panel));
+  color: var(--color-danger);
+  font-size: 12.5px;
+}
 .rules-table-wrap {
-  overflow: auto;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border: 1px solid var(--color-line);
   border-radius: 8px;
 }
@@ -865,22 +1052,74 @@ onMounted(() => {
   text-align: left;
   vertical-align: middle;
 }
+.rules-table tbody tr:last-child td {
+  border-bottom: 0;
+}
 .rules-table th {
   color: var(--color-muted);
   background: var(--color-wash);
   white-space: nowrap;
 }
+.rules-table th.col-blocked,
+.rules-table td.blocked-cell {
+  text-align: right;
+}
 .rules-table tr.disabled {
-  opacity: 0.55;
+  opacity: 0.62;
 }
 .nowrap {
   white-space: nowrap;
 }
+.pattern-cell {
+  min-width: 140px;
+}
 .pattern-cell code {
+  display: inline-block;
   padding: 2px 6px;
   border-radius: 4px;
   background: var(--color-wash);
   word-break: break-all;
+}
+.blocked-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.switch-count-badge {
+  min-width: auto;
+  padding: 1px 7px;
+  font-size: 11px;
+}
+.blocked-count-badge.is-active {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  border-color: color-mix(in srgb, var(--color-accent) 24%, transparent);
+}
+.blocked-count-badge.is-paused {
+  background: var(--color-surface-subtle);
+  color: var(--color-ink);
+  border-color: var(--color-line);
+  border-style: dashed;
+}
+.blocked-count-badge.is-zero {
+  background: var(--color-wash);
+  color: var(--color-muted);
+  border-color: var(--color-line);
+  font-weight: 500;
+}
+.blocked-count-badge.is-unknown {
+  background: transparent;
+  color: var(--color-muted);
+  font-weight: 500;
 }
 .note-cell {
   color: var(--color-muted);
@@ -889,8 +1128,9 @@ onMounted(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.actions-cell {
+.cell-inline {
   display: flex;
+  align-items: center;
   gap: 6px;
   white-space: nowrap;
 }
@@ -909,20 +1149,15 @@ onMounted(() => {
   margin: 0;
   grid-column: 1 / -1;
   font-size: 12px;
-  color: var(--color-warn, #b45309);
-}
-.scope-cell {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  color: var(--color-warn);
 }
 .scope-shadowed-badge {
   display: inline-block;
   padding: 2px 6px;
   border-radius: 4px;
   font-size: 11px;
-  background: rgba(180, 83, 9, 0.12);
-  color: var(--color-warn, #b45309);
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
 }
 .group-scope-picker {
   grid-column: 1 / -1;

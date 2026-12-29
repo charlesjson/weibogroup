@@ -32,6 +32,7 @@ import { useSpecialFollows } from '../composables/useSpecialFollows';
 import { useTheme } from '../composables/useTheme';
 import { useWebSocket } from '../composables/useWebSocket';
 import { buildMessageUrl, readUrlState, syncUrlToState } from '../composables/useUrlState';
+import { formatSearchSyntaxError, validateSearchQuery } from '../utils/search-syntax';
 import { useLightbox } from '../composables/useLightbox';
 import { useViewerColumns } from '../composables/useViewerColumns';
 import { proxiedAvatarUrl } from '../utils/assets';
@@ -859,9 +860,7 @@ async function onSearchQueryClear(): Promise<void> {
   searchActive.value = false;
   searchQuery.value = '';
   reset();
-  if (!isRelevanceSearch(nextFilters)) {
-    messageListRef.value?.stickToBottom();
-  }
+  messageListRef.value?.stickToBottom();
   try {
     await loadMessages();
   } catch (error: unknown) {
@@ -877,8 +876,17 @@ async function onExitSearch(): Promise<void> {
 
 async function onSearchQuerySubmit(q: string, filters?: SearchFilterOptions): Promise<void> {
   const nextFilters = filters ? { ...filters } : { ...searchFilters.value };
+  if (nextFilters.from && nextFilters.to && nextFilters.to < nextFilters.from) {
+    setHint(t('admin.ui.dateRangeInvalid'), 4000);
+    return;
+  }
   const effectiveQ = buildEffectiveSearchQuery(q, nextFilters);
   if (!effectiveQ) return;
+  const validation = validateSearchQuery(effectiveQ);
+  if (!validation.valid) {
+    setHint(formatSearchSyntaxError(validation.error, t), 4000);
+    return;
+  }
   searchFilters.value = nextFilters;
   pendingSearchQuery.value = '';
   lastSearchSnapshot.value = null;
@@ -989,9 +997,7 @@ async function onJumpToMessageId(messageId: string): Promise<void> {
   focusMessageId.value = messageId;
   syncToUrl();
   reset();
-  if (!isRelevanceSearch(nextFilters)) {
-    messageListRef.value?.stickToBottom();
-  }
+  messageListRef.value?.stickToBottom();
   try {
     await loadMessages();
   } catch (error: unknown) {

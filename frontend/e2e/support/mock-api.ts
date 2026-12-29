@@ -1162,13 +1162,13 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       const visibleMessages: MockMessage[] = includeRaw
         ? fixtureMessages
         : fixtureMessages.map(({ rawJson: _rawJson, ...message }) => message);
-      // The search dropdown sends order=desc + limit=100 — give it the marker
-      // fixture; the main pane's full search (submitted with Enter) gets the
-      // normal messages, so the marker stays unique for the dropdown assertion.
+      // The search dropdown sends order=desc (+ preview limit) — give it the marker
+      // fixture; the main pane's full search (submitted with Enter) omits order=desc
+      // and gets the normal messages, so the marker stays unique for the dropdown assertion.
       const isSearchDropdown: boolean | '' | null =
         url.searchParams.get('q') &&
         url.searchParams.get('order') === 'desc' &&
-        url.searchParams.get('limit') === '100';
+        (url.searchParams.get('limit') === '25' || url.searchParams.get('limit') === '100');
       if (isSearchDropdown) {
         return route.fulfill({
           json: { messages: [{ ...visibleMessages[0], content: '搜索命中的消息' }], nextCursor: null },
@@ -1346,6 +1346,64 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
     }
     if (path === '/api/admin/messages/trash/purge' && request.method() === 'POST') {
       return route.fulfill({ json: { deleted: { messages: 0, assets: 0 } } });
+    }
+    if (path === '/api/admin/message-filters' && request.method() === 'GET') {
+      return route.fulfill({
+        json: {
+          settings: {
+            hideAllSystem: false,
+            hideFansGroup: true,
+            exemptSpecialFollows: false,
+            rules: [],
+            updatedAt: 1_700_000_000,
+          },
+          stats: {
+            totalBlocked: 0,
+            hideAllSystemCount: 0,
+            hideFansGroupCount: 0,
+            ruleCounts: {},
+            computedAt: 1_700_000_000,
+          },
+        },
+      });
+    }
+    if (path === '/api/admin/message-filters' && request.method() === 'PATCH') {
+      const payload: Record<string, unknown> = requestJson(request);
+      const rawRules = Array.isArray(payload.rules) ? payload.rules : [];
+      const savedRules = rawRules.map((entry, idx) => {
+        const r = isJsonObject(entry) ? entry : {};
+        return {
+          id: typeof r.id === 'string' && r.id ? r.id : `rule-${idx + 1}`,
+          enabled: r.enabled !== false,
+          matchType: typeof r.matchType === 'string' ? r.matchType : 'keyword',
+          pattern: typeof r.pattern === 'string' ? r.pattern : '',
+          systemOnly: Boolean(r.systemOnly),
+          groupIds: Array.isArray(r.groupIds) ? r.groupIds.map(String) : [],
+          note: typeof r.note === 'string' ? r.note : '',
+        };
+      });
+      const ruleCounts: Record<string, number> = {};
+      for (const r of savedRules) {
+        ruleCounts[r.id] = 0;
+      }
+      return route.fulfill({
+        json: {
+          settings: {
+            hideAllSystem: Boolean(payload.hideAllSystem),
+            hideFansGroup: Boolean(payload.hideFansGroup),
+            exemptSpecialFollows: Boolean(payload.exemptSpecialFollows),
+            rules: savedRules,
+            updatedAt: 1_700_000_500,
+          },
+          stats: {
+            totalBlocked: 0,
+            hideAllSystemCount: 0,
+            hideFansGroupCount: 0,
+            ruleCounts,
+            computedAt: 1_700_000_500,
+          },
+        },
+      });
     }
     if (path === '/api/admin/telegram-bots') return route.fulfill({ json: { bots: [] } });
     if (path === '/api/admin/channels') {

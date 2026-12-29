@@ -8935,3 +8935,37 @@ after UI installation is required to load the new tool schemas/instructions.
 - [x] 包内提供启动脚本和说明，明确 Docker、PostgreSQL/Redis 依赖与浏览器访问入口。
 - [x] 更新工作流矩阵和 README，说明各平台 all-in-one 包的使用边界。
 - [x] 本地验证脚本语法、前端类型检查、Electron 冒烟测试、Docker Compose 健康检查和 Linux x64 打包产物。
+
+---
+
+# Feature: Viewer Search Box Syntax Validation & Clickable Query Builder (2026-12-23)
+
+## Goal
+
+1. Prevent submitting syntactically invalid queries from the top-right Viewer search box (and prevent debounced previews from firing HTTP 400 requests).
+2. Display clickable query builder controls (`from:`, `msgtype:`, `AND`, `OR`, `NOT`, `()`, `""`, plus contextual `)`) and a direct Submit button so users can compose and execute valid search queries by clicking.
+
+## Background
+
+- Backend parser source of truth: `internal/viewer/search.go` (`lex`, `parseSearch`, `mediaTag`) and `internal/jsvalue/scalar.go` (`jsWhitespace`).
+- Frontend helpers: `frontend/src/utils/search-syntax.ts` (already has `MSG_TYPE_CATALOG`, `isValidBackendMsgType`, `detectMsgTypeToken`, `detectFromToken`, and completion helpers).
+- Viewer search UI: `frontend/src/viewer/SearchBox.vue`, `frontend/src/components/MsgTypeSuggestPopover.vue`, `frontend/src/composables/useSearch.ts`, `frontend/src/viewer/ViewerApp.vue`.
+- Locales: `frontend/src/i18n/locales/zh-CN.ts`, `frontend/src/i18n/locales/en.ts`.
+- Existing E2E tests: `frontend/e2e/viewer.spec.ts` (lines 793-909) assert `.search-dropdown [role="status"]`, `.search-dropdown`, Escape/focus retry, and debounce behavior.
+
+## Implementation Steps
+
+1. [x] Record plan in `task.md`.
+2. [x] Add `validateSearchQuery`, `formatSearchSyntaxError`, `getQueryBuilderState`, and `insertSearchBuilderToken` to `frontend/src/utils/search-syntax.ts` matching `internal/viewer/search.go` pass/fail semantics.
+3. [x] Add zh-CN and en i18n keys for syntax validation errors and query builder buttons/tooltips.
+4. [x] Add optional `inline` mode to `frontend/src/components/MsgTypeSuggestPopover.vue` (preserving default behavior for admin rule editors) and add a syntax validation guard in `frontend/src/composables/useSearch.ts`.
+5. [x] Update `frontend/src/viewer/SearchBox.vue` with a compact syntax toggle button in the input shell, unified floating assistant panel containing the clickable query builder bar (`from:`, `msgtype:`, `AND`, `OR`, `NOT`, `()`, `""`, contextual `)`, Search button), inline syntax error alert, and upgraded filter popover syntax chips; block Enter, Apply, and debounced previews when invalid.
+6. [x] Add safety validation guard in `frontend/src/viewer/ViewerApp.vue` (`onSearchQuerySubmit`).
+7. [x] Add unit tests (`frontend/e2e/search-syntax.spec.ts`) and verify `npm run typecheck`, `npm run build`, and Playwright tests.
+
+## Guardrails
+
+- Keep `MsgTypeSuggestPopover.vue` default `position: absolute` behavior unchanged so Telegram admin modals continue working.
+- Keep `.search-dropdown` and `.search-dropdown [role="status"]` selectors intact and never fire HTTP requests for invalid syntax.
+- Keep topbar height unchanged when the search box is unfocused and valid.
+- Match backend `lex`/`parseSearch` rules strictly (including ECMAScript whitespace, code-point iteration, `\"`-only escapes inside quotes, and all Chinese/English `msgtype` aliases).

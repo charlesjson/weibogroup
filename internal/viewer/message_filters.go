@@ -3,13 +3,18 @@ package viewer
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -48,6 +53,15 @@ type messageFilterConfig struct {
 	Rules                []messageFilterRule `json:"rules"`
 	UpdatedAt            int64               `json:"updatedAt"`
 	specialFollowUIDs    []string
+	specialFollowsLoaded bool
+}
+
+type messageFilterStats struct {
+	TotalBlocked       int64            `json:"totalBlocked"`
+	HideAllSystemCount int64            `json:"hideAllSystemCount"`
+	HideFansGroupCount int64            `json:"hideFansGroupCount"`
+	RuleCounts         map[string]int64 `json:"ruleCounts"`
+	ComputedAt         int64            `json:"computedAt"`
 }
 
 type cachedMessageFilter struct {
@@ -160,6 +174,7 @@ func (s *Server) fetchMessageFilterConfigDB(ctx context.Context, db *gorm.DB, ow
 			return defaultMessageFilterConfig(), err
 		}
 		cfg.specialFollowUIDs = uids
+		cfg.specialFollowsLoaded = true
 	}
 	return cfg, nil
 }
@@ -207,6 +222,7 @@ func (s *Server) normalizeAndValidateMessageFilterRules(ctx context.Context, raw
 		groupScope string
 	}
 	seen := make(map[dedupKey]struct{}, len(rawList))
+	seenIDs := make(map[string]struct{}, len(rawList))
 	out := make([]messageFilterRule, 0, len(rawList))
 	for _, entry := range rawList {
 		m := obj(entry)
@@ -220,6 +236,10 @@ func (s *Server) normalizeAndValidateMessageFilterRules(ctx context.Context, raw
 		if id == "" || utf8.RuneCountInString(id) > 64 {
 			id = uuid.NewString()
 		}
+		if _, dupID := seenIDs[id]; dupID {
+			id = uuid.NewString()
+		}
+		seenIDs[id] = struct{}{}
 		enabled := true
 		if rawEnabled, ok := m["enabled"].(bool); ok {
 			enabled = rawEnabled
@@ -249,8 +269,7 @@ func (s *Server) normalizeAndValidateMessageFilterRules(ctx context.Context, raw
 				return nil, apiError{400, "INVALID_FILTER_REGEX", "Invalid regular expression: " + err.Error()}
 			}
 			if s != nil && s.orm != nil {
-				var probe []models.MessageFilterSetting
-				if err := s.gdb(ctx).Model(&models.MessageFilterSetting{}).Where("'' ~* ?", pattern).Limit(0).Find(&probe).Error; err != nil {
+				if err := probePostgresRegex(ctx, s.orm, pattern); err != nil {
 					return nil, apiError{400, "INVALID_FILTER_REGEX", "Regular expression is not valid for PostgreSQL"}
 				}
 			}
@@ -340,7 +359,17 @@ func (s *Server) getMessageFilters(r *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return object{"settings": cfg.toResponse()}, nil
+	resp := object{"settings": cfg.toResponse()}
+	stats, statsErr := s.computeMessageFilterStats(r.Context(), s.orm, r.owner, cfg)
+	if statsErr != nil {
+		if r.Context().Err() != nil {
+			return nil, statsErr
+		}
+		log.Printf("viewer message filter stats failed: %v", statsErr)
+		return resp, nil
+	}
+	resp["stats"] = stats
+	return resp, nil
 }
 
 func (s *Server) updateMessageFilters(r *request) (any, error) {
@@ -404,7 +433,13 @@ func (s *Server) updateMessageFilters(r *request) (any, error) {
 	}
 	s.invalidateMessageFilterCache(r.owner)
 	s.unread.invalidateOwner(r.owner)
-	return object{"settings": updated.toResponse()}, nil
+	resp := object{"settings": updated.toResponse()}
+	if stats, statsErr := s.computeMessageFilterStats(r.Context(), s.orm, r.owner, updated); statsErr == nil {
+		resp["stats"] = stats
+	} else if r.Context().Err() == nil {
+		log.Printf("viewer message filter stats after update failed: %v", statsErr)
+	}
+	return resp, nil
 }
 
 func colSQL(table, col string) string {
@@ -433,6 +468,98 @@ func notSystemClause(table string) clause.Expression {
 	)
 }
 
+func fansGroupMatchClause(table string) clause.Expression {
+	return clause.Or(
+		clause.Eq{Column: clause.Column{Table: table, Name: "sender_uid"}, Value: fansGroupSenderUID},
+		clause.Eq{Column: clause.Column{Table: table, Name: "sender_name"}, Value: fansGroupSenderName},
+	)
+}
+
+func systemMatchClause(table string) clause.Expression {
+	return clause.Or(
+		clause.Eq{Column: clause.Column{Table: table, Name: "is_system"}, Value: 1},
+		fansGroupMatchClause(table),
+	)
+}
+
+func isExactBigramCandidate(s string) bool {
+	if utf8.RuneCountInString(s) != 2 {
+		return false
+	}
+	for _, r := range s {
+		if r == '\\' || r == '%' || r == '_' || unicode.SimpleFold(r) != r {
+			return false
+		}
+	}
+	return true
+}
+
+func probePostgresRegex(ctx context.Context, db *gorm.DB, pattern string) error {
+	var matched bool
+	return db.WithContext(ctx).Session(&gorm.Session{NewDB: true}).
+		Raw("SELECT ('' ~* ?)", pattern).
+		Scan(&matched).Error
+}
+
+// messageFilterRuleMatchClauses returns two semantically equivalent match predicates
+// for a filter rule: whereExpr (optimized for WHERE/index scans such as GIN bigrams)
+// and filterExpr (lightweight predicate for SELECT COUNT(*) FILTER (WHERE ...),
+// avoiding per-row SQL function invocations that cannot use indexes).
+func messageFilterRuleMatchClauses(rule messageFilterRule, table string) (whereExpr, filterExpr clause.Expression, ok bool) {
+	trimmed := jsvalue.Trim(rule.Pattern)
+	if trimmed == "" {
+		return nil, nil, false
+	}
+	switch rule.MatchType {
+	case "sender_uid":
+		cond := clause.Eq{Column: clause.Column{Table: table, Name: "sender_uid"}, Value: rule.Pattern}
+		whereExpr, filterExpr = cond, cond
+	case "sender_name":
+		col := colSQL(table, "sender_name")
+		cond := clause.Expr{SQL: "LOWER(" + col + ") = ?", Vars: []any{strings.ToLower(rule.Pattern)}}
+		whereExpr, filterExpr = cond, cond
+	case "keyword":
+		col := colSQL(table, "content")
+		pat := like(rule.Pattern)
+		ilikeExpr := clause.Expr{SQL: col + " ILIKE ? ESCAPE '\\'", Vars: []any{pat}}
+		filterExpr = ilikeExpr
+		if isExactBigramCandidate(trimmed) {
+			whereExpr = clause.And(
+				clause.Expr{SQL: "weibogroup_text_bigrams(" + col + ") @> ARRAY[?]::text[]", Vars: []any{trimmed}},
+				ilikeExpr,
+			)
+		} else {
+			whereExpr = ilikeExpr
+		}
+	case "regex":
+		re, err := regexp.Compile(rule.Pattern)
+		if err != nil {
+			return nil, nil, false
+		}
+		col := colSQL(table, "content")
+		var cond clause.Expression
+		if re.MatchString("") {
+			cond = clause.Expr{SQL: "COALESCE(" + col + ", '') ~* ?", Vars: []any{rule.Pattern}}
+		} else {
+			cond = clause.Expr{SQL: col + " ~* ?", Vars: []any{rule.Pattern}}
+		}
+		whereExpr, filterExpr = cond, cond
+	default:
+		return nil, nil, false
+	}
+	if rule.SystemOnly {
+		sys := systemMatchClause(table)
+		whereExpr = clause.And(sys, whereExpr)
+		filterExpr = clause.And(sys, filterExpr)
+	}
+	if len(rule.GroupIDs) > 0 {
+		grp := clause.IN{Column: clause.Column{Table: table, Name: "group_id"}, Values: anySliceFromStrings(rule.GroupIDs)}
+		whereExpr = clause.And(grp, whereExpr)
+		filterExpr = clause.And(grp, filterExpr)
+	}
+	return whereExpr, filterExpr, true
+}
+
 func messageFilterGormExprs(cfg messageFilterConfig, table string) []clause.Expression {
 	if !cfg.hasActiveFilters() {
 		return nil
@@ -444,7 +571,7 @@ func messageFilterGormExprs(cfg messageFilterConfig, table string) []clause.Expr
 		exprs = append(exprs, notFansGroupClause(table))
 	}
 	for _, rule := range cfg.Rules {
-		if !rule.Enabled || rule.Pattern == "" {
+		if !rule.Enabled || jsvalue.Trim(rule.Pattern) == "" {
 			continue
 		}
 		if cfg.HideAllSystem && rule.SystemOnly {
@@ -495,4 +622,219 @@ func applyMessageFilterToGorm(q *gorm.DB, cfg messageFilterConfig, table string)
 		return q
 	}
 	return q.Clauses(clause.Where{Exprs: exprs})
+}
+
+type messageFilterStatsQueryMeta struct {
+	hasTotalBlocked bool
+	ruleIndices     []int
+	regexIndices    []int
+	omittedRuleIDs  []string
+}
+
+func emptyMessageFilterStats(cfg messageFilterConfig, now int64) messageFilterStats {
+	counts := make(map[string]int64, len(cfg.Rules))
+	for _, r := range cfg.Rules {
+		if r.ID != "" {
+			counts[r.ID] = 0
+		}
+	}
+	return messageFilterStats{
+		RuleCounts: counts,
+		ComputedAt: now,
+	}
+}
+
+func buildMessageFilterStatsQuery(db *gorm.DB, owner string, cfg messageFilterConfig, skipRegexIdx map[int]bool) (*gorm.DB, messageFilterStatsQueryMeta) {
+	const tbl = "m"
+	sysExpr := systemMatchClause(tbl)
+	fansExpr := fansGroupMatchClause(tbl)
+
+	var meta messageFilterStatsQueryMeta
+	selectParts := []string{
+		"COUNT(*) FILTER (WHERE ?) AS hide_all_system_count",
+		"COUNT(*) FILTER (WHERE ?) AS hide_fans_group_count",
+	}
+	selectVars := []any{sysExpr, fansExpr}
+
+	var activeExprs []clause.Expression
+	if cfg.HideAllSystem {
+		activeExprs = append(activeExprs, sysExpr)
+	} else if cfg.HideFansGroup {
+		activeExprs = append(activeExprs, fansExpr)
+	}
+
+	var whereUnion []clause.Expression
+	whereUnion = append(whereUnion, sysExpr)
+
+	type preparedRule struct {
+		idx  int
+		id   string
+		expr clause.Expression
+	}
+	var prepared []preparedRule
+	for i, rule := range cfg.Rules {
+		if rule.MatchType == "regex" && skipRegexIdx[i] {
+			if rule.ID != "" {
+				meta.omittedRuleIDs = append(meta.omittedRuleIDs, rule.ID)
+			}
+			continue
+		}
+		whereExpr, filterExpr, ok := messageFilterRuleMatchClauses(rule, tbl)
+		if !ok {
+			if rule.ID != "" && jsvalue.Trim(rule.Pattern) != "" {
+				meta.omittedRuleIDs = append(meta.omittedRuleIDs, rule.ID)
+			}
+			continue
+		}
+		if rule.MatchType == "regex" {
+			meta.regexIndices = append(meta.regexIndices, i)
+		}
+		if rule.Enabled {
+			if !(cfg.HideAllSystem && rule.SystemOnly) {
+				activeExprs = append(activeExprs, filterExpr)
+			}
+		}
+		whereUnion = append(whereUnion, whereExpr)
+		if rule.ID != "" {
+			prepared = append(prepared, preparedRule{idx: i, id: rule.ID, expr: filterExpr})
+		}
+	}
+
+	if len(activeExprs) > 0 {
+		meta.hasTotalBlocked = true
+		selectParts = append(selectParts, "COUNT(*) FILTER (WHERE ?) AS total_blocked")
+		if len(activeExprs) == 1 {
+			selectVars = append(selectVars, activeExprs[0])
+		} else {
+			selectVars = append(selectVars, clause.Or(activeExprs...))
+		}
+	}
+
+	for _, pr := range prepared {
+		meta.ruleIndices = append(meta.ruleIndices, pr.idx)
+		selectParts = append(selectParts, fmt.Sprintf("COUNT(*) FILTER (WHERE ?) AS r_%d", pr.idx))
+		selectVars = append(selectVars, pr.expr)
+	}
+
+	q := db.Session(&gorm.Session{NewDB: true}).
+		Table("messages AS m").
+		Joins("JOIN accounts AS a ON a.account_id = m.account_id").
+		Where(clause.Eq{Column: clause.Column{Raw: true, Name: "a.owner_user_id"}, Value: owner}).
+		Where(clause.Eq{Column: clause.Column{Raw: true, Name: "m.is_deleted"}, Value: 0})
+
+	if cfg.ExemptSpecialFollows && len(cfg.specialFollowUIDs) > 0 {
+		q = q.Where(clause.Or(
+			clause.Eq{Column: clause.Column{Table: tbl, Name: "sender_uid"}, Value: nil},
+			clause.Not(clause.IN{Column: clause.Column{Table: tbl, Name: "sender_uid"}, Values: anySliceFromStrings(cfg.specialFollowUIDs)}),
+		))
+	}
+
+	if len(whereUnion) == 1 {
+		q = q.Where(whereUnion[0])
+	} else {
+		q = q.Where(clause.Or(whereUnion...))
+	}
+
+	q = q.Clauses(clause.Select{
+		Expression: clause.Expr{
+			SQL:  strings.Join(selectParts, ", "),
+			Vars: selectVars,
+		},
+	})
+	return q, meta
+}
+
+func isInvalidRegexError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) && pqErr.Code == "2201B" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "invalid regular expression")
+}
+
+func execMessageFilterStatsQuery(ctx context.Context, db *gorm.DB, owner string, cfg messageFilterConfig, skipRegexIdx map[int]bool) (messageFilterStats, messageFilterStatsQueryMeta, error) {
+	now := time.Now().Unix()
+	stats := emptyMessageFilterStats(cfg, now)
+	q, meta := buildMessageFilterStatsQuery(db.WithContext(ctx), owner, cfg, skipRegexIdx)
+	for _, omittedID := range meta.omittedRuleIDs {
+		delete(stats.RuleCounts, omittedID)
+	}
+	rows, err := q.Rows()
+	if err != nil {
+		return stats, meta, err
+	}
+	defer rows.Close()
+
+	colCount := 2 + len(meta.ruleIndices)
+	if meta.hasTotalBlocked {
+		colCount++
+	}
+	vals := make([]int64, colCount)
+	dest := make([]any, colCount)
+	for i := range vals {
+		dest[i] = &vals[i]
+	}
+	if rows.Next() {
+		if err := rows.Scan(dest...); err != nil {
+			return stats, meta, err
+		}
+		stats.HideAllSystemCount = vals[0]
+		stats.HideFansGroupCount = vals[1]
+		offset := 2
+		if meta.hasTotalBlocked {
+			stats.TotalBlocked = vals[offset]
+			offset++
+		}
+		for i, ruleIdx := range meta.ruleIndices {
+			id := cfg.Rules[ruleIdx].ID
+			if id != "" {
+				stats.RuleCounts[id] = vals[offset+i]
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return stats, meta, err
+	}
+	return stats, meta, nil
+}
+
+func (s *Server) computeMessageFilterStats(ctx context.Context, db *gorm.DB, owner string, cfg messageFilterConfig) (messageFilterStats, error) {
+	now := time.Now().Unix()
+	if db == nil || owner == "" {
+		return emptyMessageFilterStats(cfg, now), nil
+	}
+	if cfg.ExemptSpecialFollows && !cfg.specialFollowsLoaded {
+		var uids []string
+		if err := db.WithContext(ctx).
+			Model(&models.SpecialFollow{}).
+			Where(map[string]any{"owner_user_id": owner, "enabled": true}).
+			Order("uid ASC").
+			Pluck("uid", &uids).Error; err != nil {
+			return emptyMessageFilterStats(cfg, now), err
+		}
+		cfg.specialFollowUIDs = uids
+		cfg.specialFollowsLoaded = true
+	}
+
+	stats, meta, err := execMessageFilterStatsQuery(ctx, db, owner, cfg, nil)
+	if err == nil || !isInvalidRegexError(err) || len(meta.regexIndices) == 0 {
+		return stats, err
+	}
+
+	// Fallback if a legacy rule in rules_json fails PostgreSQL ARE compilation
+	// despite passing Go regexp.Compile: probe each regex and skip invalid ones.
+	skipRegexIdx := make(map[int]bool)
+	for _, idx := range meta.regexIndices {
+		if probeErr := probePostgresRegex(ctx, db, cfg.Rules[idx].Pattern); probeErr != nil {
+			skipRegexIdx[idx] = true
+		}
+	}
+	if len(skipRegexIdx) == 0 {
+		return emptyMessageFilterStats(cfg, now), err
+	}
+	stats, _, err = execMessageFilterStatsQuery(ctx, db, owner, cfg, skipRegexIdx)
+	return stats, err
 }

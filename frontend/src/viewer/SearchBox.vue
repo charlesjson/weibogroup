@@ -9,10 +9,17 @@ import {
   detectFromToken,
   detectMsgTypeToken,
   filterMsgTypeOptions,
+  formatSearchSyntaxError,
+  getQueryBuilderState,
+  insertSearchBuilderToken,
   isValidBackendMsgType,
+  validateSearchQuery,
   type FromToken,
   type MsgTypeOption,
   type MsgTypeToken,
+  type QueryBuilderState,
+  type SearchBuilderToken,
+  type SearchSyntaxError,
 } from '../utils/search-syntax';
 import { listGroupMembers, listUserProfiles } from '../api/accounts';
 import {
@@ -96,7 +103,11 @@ const rootRef = ref<HTMLElement | null>(null);
 const dropdownRef = ref<HTMLElement | null>(null);
 const activeIndex = ref<number>(-1);
 const inputFocused = ref<boolean>(false);
+const builderOpen = ref<boolean>(false);
 const filterOpen = ref<boolean>(false);
+const submitBlockedShake = ref<boolean>(false);
+const submitAttempted = ref<boolean>(false);
+let shakeTimer: ReturnType<typeof setTimeout> | null = null;
 const caretPos = ref<number>(0);
 const syntaxActiveIndex = ref<number>(0);
 const syntaxDismissed = ref<boolean>(false);
@@ -112,13 +123,14 @@ const semanticStatusLoaded = ref<boolean>(false);
 let semanticStatusController: AbortController | null = null;
 
 const dropdownId = 'viewer-search-listbox';
+const syntaxErrorId = 'viewer-search-syntax-error';
 
 function optionId(index: number): string {
   return `viewer-search-option-${index}`;
 }
 
 const activeMsgTypeToken = computed<MsgTypeToken | null>(() => {
-  if (!inputFocused.value || filterOpen.value) return null;
+  if ((!inputFocused.value && !builderOpen.value) || filterOpen.value) return null;
   return detectMsgTypeToken(query.value, caretPos.value);
 });
 
@@ -157,6 +169,7 @@ function selectMsgTypeSuggestion(opt: MsgTypeOption): void {
   const { nextText, nextCaret } = applyMsgTypeCompletion(query.value, token, opt.value, true);
   query.value = nextText;
   caretPos.value = nextCaret;
+  submitAttempted.value = false;
   syntaxDismissed.value = true;
   emit('query-change', nextText);
   void nextTick(() => {
@@ -168,26 +181,76 @@ function selectMsgTypeSuggestion(opt: MsgTypeOption): void {
   }
 }
 
-function insertMsgTypeStarter(): void {
+function onBuilderInsert(token: SearchBuilderToken): void {
+  const wasFilterOpen = filterOpen.value;
   filterOpen.value = false;
-  const current = query.value;
-  const needsLeadingSpace = current.length > 0 && !/\s$/u.test(current);
-  const nextText = `${current}${needsLeadingSpace ? ' ' : ''}msgtype:`;
+  const el = inputRef.value;
+  const selStart = el?.selectionStart ?? (wasFilterOpen ? query.value.length : caretPos.value);
+  const selEnd = el?.selectionEnd ?? selStart;
+  const { nextText, nextCaret } = insertSearchBuilderToken(query.value, selStart, selEnd, token);
   query.value = nextText;
-  caretPos.value = nextText.length;
-  syntaxDismissed.value = false;
-  syntaxActiveIndex.value = 0;
+  caretPos.value = nextCaret;
+  submitAttempted.value = false;
+  activeIndex.value = -1;
+  if (token === 'msgtype:') {
+    syntaxDismissed.value = false;
+    syntaxActiveIndex.value = 0;
+  } else if (token === 'from:') {
+    fromDismissed.value = false;
+    fromActiveIndex.value = 0;
+  } else {
+    syntaxDismissed.value = false;
+    fromDismissed.value = false;
+  }
   emit('query-change', nextText);
-  hideDropdown();
+  const nextEff = buildEffectiveSearchQuery(nextText, localFilters.value);
+  const nextValid = Boolean(nextEff && validateSearchQuery(nextEff).valid);
+  if (!nextValid) {
+    hideDropdown();
+  }
   void nextTick(() => {
     inputFocused.value = true;
     inputRef.value?.focus();
-    inputRef.value?.setSelectionRange(nextText.length, nextText.length);
+    inputRef.value?.setSelectionRange(nextCaret, nextCaret);
+    if (nextValid && props.accountId) {
+      scheduleSearch(props.accountId, props.groupId, localFilters.value);
+    }
+  });
+}
+
+function toggleBuilder(): void {
+  if (showAssistantPanel.value) {
+    builderOpen.value = false;
+    inputFocused.value = false;
+    hideDropdown();
+    inputRef.value?.blur();
+    return;
+  }
+  filterOpen.value = false;
+  builderOpen.value = true;
+  void nextTick(() => {
+    inputFocused.value = true;
+    inputRef.value?.focus();
+    const pos = inputRef.value?.selectionStart ?? query.value.length;
+    caretPos.value = pos;
+  });
+}
+
+function triggerBlockedFeedback(): void {
+  submitAttempted.value = true;
+  submitBlockedShake.value = false;
+  void nextTick(() => {
+    submitBlockedShake.value = true;
+    if (shakeTimer) clearTimeout(shakeTimer);
+    shakeTimer = setTimeout(() => {
+      submitBlockedShake.value = false;
+      shakeTimer = null;
+    }, 380);
   });
 }
 
 const activeFromToken = computed<FromToken | null>(() => {
-  if (!inputFocused.value || filterOpen.value || activeMsgTypeToken.value) return null;
+  if ((!inputFocused.value && !builderOpen.value) || filterOpen.value || activeMsgTypeToken.value) return null;
   return detectFromToken(query.value, caretPos.value);
 });
 
@@ -257,9 +320,10 @@ function selectFromSuggestion(user: UserProfile): void {
   const token = activeFromToken.value ?? detectFromToken(query.value, caretPos.value);
   if (!token) return;
   const val = (user.screenName || '').trim() || user.uid;
-  const { nextText, nextCaret } = applyFromCompletion(query.value, token, val, true);
+  const { nextText, nextCaret } = applyFromCompletion(query.value, token, val, true, user.uid);
   query.value = nextText;
   caretPos.value = nextCaret;
+  submitAttempted.value = false;
   fromDismissed.value = true;
   emit('query-change', nextText);
   void nextTick(() => {
@@ -269,24 +333,6 @@ function selectFromSuggestion(user: UserProfile): void {
   if (props.accountId) {
     scheduleSearch(props.accountId, props.groupId, localFilters.value);
   }
-}
-
-function insertFromStarter(): void {
-  filterOpen.value = false;
-  const current = query.value;
-  const needsLeadingSpace = current.length > 0 && !/\s$/u.test(current);
-  const nextText = `${current}${needsLeadingSpace ? ' ' : ''}from:`;
-  query.value = nextText;
-  caretPos.value = nextText.length;
-  fromDismissed.value = false;
-  fromActiveIndex.value = 0;
-  emit('query-change', nextText);
-  hideDropdown();
-  void nextTick(() => {
-    inputFocused.value = true;
-    inputRef.value?.focus();
-    inputRef.value?.setSelectionRange(nextText.length, nextText.length);
-  });
 }
 
 const activeOptionId = computed<string | undefined>(() =>
@@ -311,18 +357,61 @@ const effectiveScopeGroupId = computed<string | null>(() =>
   localFilters.value.scope === 'account' ? null : props.groupId,
 );
 
-const hasEffectiveQuery = computed<boolean>(() =>
-  Boolean(buildEffectiveSearchQuery(query.value, localFilters.value)),
+const effectiveQuery = computed<string>(() =>
+  buildEffectiveSearchQuery(query.value, localFilters.value),
+);
+
+const hasEffectiveQuery = computed<boolean>(() => Boolean(effectiveQuery.value));
+
+const querySyntaxError = computed<SearchSyntaxError | null>(() => {
+  if (!effectiveQuery.value) return null;
+  const res = validateSearchQuery(effectiveQuery.value);
+  return res.valid ? null : res.error;
+});
+
+const querySyntaxErrorText = computed<string>(() =>
+  querySyntaxError.value ? formatSearchSyntaxError(querySyntaxError.value, t) : '',
+);
+
+const builderState = computed<QueryBuilderState>(() =>
+  getQueryBuilderState(query.value, caretPos.value),
+);
+
+const isPickingMsgType = computed<boolean>(
+  () => showMsgTypePopover.value && msgTypeSuggestions.value.length > 0,
+);
+
+const isPickingFrom = computed<boolean>(
+  () => showFromPopover.value && (fromLoading.value || fromSuggestions.value.length > 0),
+);
+
+const showSyntaxErrorBanner = computed<boolean>(
+  () => Boolean(querySyntaxError.value && (submitAttempted.value || (!isPickingMsgType.value && !isPickingFrom.value))),
 );
 
 const showRecentPopover = computed<boolean>(
   () =>
-    inputFocused.value &&
+    (inputFocused.value || builderOpen.value) &&
     !filterOpen.value &&
     !dropdownVisible.value &&
     !searching.value &&
+    !showMsgTypePopover.value &&
+    !showFromPopover.value &&
     !query.value.trim() &&
     recentSearches.value.length > 0,
+);
+
+const showBuilderEmptyHint = computed<boolean>(
+  () =>
+    (inputFocused.value || builderOpen.value) &&
+    !filterOpen.value &&
+    !dropdownVisible.value &&
+    !searching.value &&
+    !showMsgTypePopover.value &&
+    !showFromPopover.value &&
+    !showSyntaxErrorBanner.value &&
+    !query.value.trim() &&
+    recentSearches.value.length === 0,
 );
 
 const showSearchLoading = computed<boolean>(
@@ -331,6 +420,10 @@ const showSearchLoading = computed<boolean>(
     !dropdownVisible.value &&
     !showMsgTypePopover.value &&
     !showFromPopover.value,
+);
+
+const showAssistantPanel = computed<boolean>(
+  () => !filterOpen.value && (inputFocused.value || builderOpen.value),
 );
 
 const dateRangeInvalid = computed<boolean>(() =>
@@ -441,9 +534,14 @@ function resetFilters(): void {
 
 function applyFiltersAndSearch(): void {
   if (dateRangeInvalid.value) return;
+  if (querySyntaxError.value) {
+    filterOpen.value = false;
+    triggerBlockedFeedback();
+    return;
+  }
   filterOpen.value = false;
   if (!hasEffectiveQuery.value || !props.accountId) return;
-  const eff = buildEffectiveSearchQuery(query.value, localFilters.value);
+  const eff = effectiveQuery.value;
   recentSearches.value = saveRecentSearch(props.accountId, eff, localFilters.value.mode);
   hideDropdown();
   emit('query-submit', query.value, { ...localFilters.value });
@@ -451,22 +549,18 @@ function applyFiltersAndSearch(): void {
 
 function onInput(): void {
   syncCaret();
+  submitAttempted.value = false;
   syntaxDismissed.value = false;
   fromDismissed.value = false;
   activeIndex.value = -1;
   filterOpen.value = false;
   emit('query-change', query.value);
-  const token = detectMsgTypeToken(query.value, caretPos.value);
-  if (token && !isValidBackendMsgType(token.fragment)) {
+  if (!hasEffectiveQuery.value || querySyntaxError.value || dateRangeInvalid.value) {
     hideDropdown();
     return;
   }
   const fromToken = detectFromToken(query.value, caretPos.value);
   if (fromToken && !fromToken.fragment.trim()) {
-    hideDropdown();
-    return;
-  }
-  if (!hasEffectiveQuery.value) {
     hideDropdown();
     return;
   }
@@ -477,8 +571,7 @@ function onFocus(): void {
   inputFocused.value = true;
   syncCaret();
   refreshRecent();
-  const token = detectMsgTypeToken(query.value, caretPos.value);
-  if (token && !isValidBackendMsgType(token.fragment)) {
+  if (querySyntaxError.value || dateRangeInvalid.value) {
     hideDropdown();
     return;
   }
@@ -495,7 +588,9 @@ function onFocus(): void {
 function onClearClick(): void {
   query.value = '';
   caretPos.value = 0;
+  submitAttempted.value = false;
   syntaxDismissed.value = false;
+  fromDismissed.value = false;
   activeIndex.value = -1;
   hideDropdown();
   emit('query-clear');
@@ -503,18 +598,27 @@ function onClearClick(): void {
 }
 
 function onRetryClick(): void {
-  if (!props.accountId || !hasEffectiveQuery.value) return;
+  if (!props.accountId || !hasEffectiveQuery.value || querySyntaxError.value) return;
   void search(props.accountId, props.groupId, localFilters.value, { bypassCache: true });
 }
 
 function onRecentSelect(entry: RecentSearchEntry): void {
   query.value = entry.query;
+  caretPos.value = entry.query.length;
   emit('query-change', entry.query);
   if (entry.mode !== localFilters.value.mode) {
     setMode(entry.mode, false);
   }
+  const nextFilters = { ...localFilters.value, mode: entry.mode };
+  const nextEff = buildEffectiveSearchQuery(entry.query, nextFilters);
+  if (!validateSearchQuery(nextEff).valid) {
+    hideDropdown();
+    triggerBlockedFeedback();
+    inputRef.value?.focus();
+    return;
+  }
   if (props.accountId) {
-    void search(props.accountId, props.groupId, { ...localFilters.value, mode: entry.mode });
+    void search(props.accountId, props.groupId, nextFilters);
   }
   inputRef.value?.focus();
 }
@@ -543,10 +647,15 @@ function moveActive(delta: number): void {
 
 function submitFullSearch(): void {
   if (!hasEffectiveQuery.value || dateRangeInvalid.value) return;
-  const eff = buildEffectiveSearchQuery(query.value, localFilters.value);
+  if (querySyntaxError.value) {
+    triggerBlockedFeedback();
+    return;
+  }
+  const eff = effectiveQuery.value;
   recentSearches.value = saveRecentSearch(props.accountId, eff, localFilters.value.mode);
   activeIndex.value = -1;
   filterOpen.value = false;
+  builderOpen.value = false;
   hideDropdown();
   emit('query-submit', query.value, { ...localFilters.value });
 }
@@ -563,6 +672,10 @@ function onKeydown(event: KeyboardEvent): void {
     if (event.key === 'Enter' && token && isValidBackendMsgType(token.fragment)) {
       event.preventDefault();
       syntaxDismissed.value = true;
+      if (querySyntaxError.value) {
+        triggerBlockedFeedback();
+        return;
+      }
       submitFullSearch();
       return;
     }
@@ -615,6 +728,7 @@ function onKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape') {
     activeIndex.value = -1;
     filterOpen.value = false;
+    builderOpen.value = false;
     inputFocused.value = false;
     hideDropdown();
     inputRef.value?.blur();
@@ -634,6 +748,10 @@ function onKeydown(event: KeyboardEvent): void {
   }
   if (event.key === 'Enter' && hasEffectiveQuery.value) {
     event.preventDefault();
+    if (querySyntaxError.value) {
+      triggerBlockedFeedback();
+      return;
+    }
     if (dropdownVisible.value && activeIndex.value >= 0 && results.value[activeIndex.value]) {
       onResultClick(results.value[activeIndex.value]);
       return;
@@ -715,8 +833,16 @@ function focus(select = true): void {
 function setQuery(nextQuery: string, submit = false, filters?: Partial<SearchFilterOptions>): void {
   if (filters) updateFilters(filters, false);
   query.value = nextQuery;
+  caretPos.value = nextQuery.length;
+  submitAttempted.value = false;
   emit('query-change', nextQuery);
   if (submit) {
+    if (querySyntaxError.value) {
+      filterOpen.value = false;
+      builderOpen.value = true;
+      triggerBlockedFeedback();
+      return;
+    }
     submitFullSearch();
   } else if (nextQuery.trim() && props.accountId) {
     void search(props.accountId, props.groupId, localFilters.value);
@@ -726,6 +852,8 @@ function setQuery(nextQuery: string, submit = false, filters?: Partial<SearchFil
 defineExpose({
   clear: () => {
     query.value = '';
+    caretPos.value = 0;
+    submitAttempted.value = false;
     filterOpen.value = false;
     hideDropdown();
   },
@@ -734,8 +862,12 @@ defineExpose({
 });
 
 function onDocClick(event: MouseEvent): void {
-  if (!rootRef.value?.contains(event.target as Node)) {
+  const root = rootRef.value;
+  if (!root) return;
+  const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+  if (!path.includes(root) && !root.contains(event.target as Node)) {
     inputFocused.value = false;
+    builderOpen.value = false;
     filterOpen.value = false;
     syntaxDismissed.value = false;
     fromDismissed.value = false;
@@ -745,6 +877,7 @@ function onDocClick(event: MouseEvent): void {
 
 const anyPopoverOpen = computed<boolean>(
   () =>
+    showAssistantPanel.value ||
     dropdownVisible.value ||
     filterOpen.value ||
     showRecentPopover.value ||
@@ -762,8 +895,11 @@ onUnmounted(() => {
   document.removeEventListener('click', onDocClick);
   semanticStatusController?.abort();
   if (fromTimer) clearTimeout(fromTimer);
+  if (shakeTimer) clearTimeout(shakeTimer);
   fromController?.abort();
 });
+
+const QUOTE_TOKEN: SearchBuilderToken = '""';
 
 const MEDIA_OPTIONS: ReadonlyArray<{ value: string; labelKey: string }> = [
   { value: '', labelKey: 'viewer.searchMediaAll' },
@@ -773,7 +909,15 @@ const MEDIA_OPTIONS: ReadonlyArray<{ value: string; labelKey: string }> = [
 
 <template>
   <div ref="rootRef" class="search-box">
-    <div class="search-input-shell" :class="{ focused: inputFocused, 'has-filters': activeFilterCount > 0 }">
+    <div
+      class="search-input-shell"
+      :class="{
+        focused: inputFocused,
+        'has-filters': activeFilterCount > 0,
+        'has-syntax-error': Boolean(querySyntaxError),
+        shake: submitBlockedShake,
+      }"
+    >
       <svg
         class="search-leading-icon"
         width="14"
@@ -796,6 +940,8 @@ const MEDIA_OPTIONS: ReadonlyArray<{ value: string; labelKey: string }> = [
         :aria-expanded="dropdownVisible"
         :aria-controls="dropdownId"
         :aria-activedescendant="activeOptionId"
+        :aria-invalid="Boolean(querySyntaxError) || undefined"
+        :aria-describedby="showSyntaxErrorBanner ? syntaxErrorId : undefined"
         :class="{ 'is-searching': searching }"
         :aria-busy="searching || undefined"
         :placeholder="$t('viewer.searchPlaceholder')"
@@ -817,6 +963,18 @@ const MEDIA_OPTIONS: ReadonlyArray<{ value: string; labelKey: string }> = [
         ×
       </button>
       <kbd v-else-if="!inputFocused" class="search-shortcut-kbd" aria-hidden="true">/</kbd>
+      <button
+        type="button"
+        class="search-inline-btn syntax-toggle-btn"
+        :class="{ active: showAssistantPanel }"
+        :aria-expanded="showAssistantPanel"
+        :title="$t('viewer.searchSyntaxBuilderTitle')"
+        :aria-label="$t('viewer.searchSyntaxBuilderTitle')"
+        @mousedown.prevent
+        @click="toggleBuilder"
+      >
+        {{ $t('viewer.searchSyntaxBuilderToggle') }}
+      </button>
       <button
         type="button"
         class="search-inline-btn filter-btn"
@@ -1002,21 +1160,80 @@ const MEDIA_OPTIONS: ReadonlyArray<{ value: string; labelKey: string }> = [
           type="button"
           class="syntax-tip-btn"
           :title="$t('viewer.searchSyntaxHintClickFrom')"
-          @click="insertFromStarter"
+          @mousedown.prevent
+          @click="onBuilderInsert('from:')"
         >
           <code>from:</code>
         </button>
-        ·
         <button
           type="button"
           class="syntax-tip-btn"
           :title="$t('viewer.searchSyntaxHintClickMsgType')"
-          @click="insertMsgTypeStarter"
+          @mousedown.prevent
+          @click="onBuilderInsert('msgtype:')"
         >
           <code>msgtype:</code>
         </button>
-        · <code>AND / OR / NOT</code> · <code>"短语"</code>
+        <button
+          type="button"
+          class="syntax-tip-btn"
+          :disabled="!builderState.canInsertBinaryOp"
+          :title="
+            builderState.canInsertBinaryOp
+              ? $t('viewer.searchSyntaxBuilderAndTitle')
+              : $t('viewer.searchSyntaxBuilderBinaryDisabled')
+          "
+          @mousedown.prevent
+          @click="onBuilderInsert('AND')"
+        >
+          <code>AND</code>
+        </button>
+        <button
+          type="button"
+          class="syntax-tip-btn"
+          :disabled="!builderState.canInsertBinaryOp"
+          :title="
+            builderState.canInsertBinaryOp
+              ? $t('viewer.searchSyntaxBuilderOrTitle')
+              : $t('viewer.searchSyntaxBuilderBinaryDisabled')
+          "
+          @mousedown.prevent
+          @click="onBuilderInsert('OR')"
+        >
+          <code>OR</code>
+        </button>
+        <button
+          type="button"
+          class="syntax-tip-btn"
+          :title="$t('viewer.searchSyntaxBuilderNotTitle')"
+          @mousedown.prevent
+          @click="onBuilderInsert('NOT')"
+        >
+          <code>NOT</code>
+        </button>
+        <button
+          type="button"
+          class="syntax-tip-btn"
+          :title="$t('viewer.searchSyntaxBuilderGroupTitle')"
+          @mousedown.prevent
+          @click="onBuilderInsert('()')"
+        >
+          <code>()</code>
+        </button>
+        <button
+          type="button"
+          class="syntax-tip-btn"
+          :title="$t('viewer.searchSyntaxBuilderQuoteTitle')"
+          @mousedown.prevent
+          @click="onBuilderInsert(QUOTE_TOKEN)"
+        >
+          <code>""</code>
+        </button>
       </div>
+
+      <span v-if="querySyntaxError" class="filter-error" role="alert">
+        {{ $t('viewer.searchSyntaxErrorPrefix') }}{{ querySyntaxErrorText }}
+      </span>
 
       <div class="filter-footer">
         <button type="button" class="filter-btn-secondary" :disabled="activeFilterCount === 0" @click="resetFilters">
@@ -1025,7 +1242,7 @@ const MEDIA_OPTIONS: ReadonlyArray<{ value: string; labelKey: string }> = [
         <button
           type="button"
           class="filter-btn-primary"
-          :disabled="!hasEffectiveQuery || dateRangeInvalid"
+          :disabled="!hasEffectiveQuery || dateRangeInvalid || Boolean(querySyntaxError)"
           @click="applyFiltersAndSearch"
         >
           {{ $t('viewer.searchApply') }}
@@ -1033,205 +1250,346 @@ const MEDIA_OPTIONS: ReadonlyArray<{ value: string; labelKey: string }> = [
       </div>
     </div>
 
-    <MsgTypeSuggestPopover
-      v-if="showMsgTypePopover"
-      :options="msgTypeSuggestions"
-      :active-index="syntaxActiveIndex"
-      @hover="syntaxActiveIndex = $event"
-      @select="selectMsgTypeSuggestion"
-    />
-
-    <div
-      v-if="showFromPopover"
-      class="search-popover from-suggest-popover"
-      role="listbox"
-      :aria-label="$t('viewer.searchSyntaxFromTitle')"
-    >
-      <div class="from-suggest-head">
-        <span class="from-suggest-title">{{ $t('viewer.searchSyntaxFromTitle') }}</span>
-        <span class="from-kbd-hints" aria-hidden="true"> <kbd>↑↓</kbd> <kbd>Enter</kbd> <kbd>Esc</kbd> </span>
-      </div>
-      <div v-if="fromLoading && !fromSuggestions.length" class="from-suggest-status">
-        {{ $t('viewer.searchSyntaxFromLoading') }}
-      </div>
-      <div v-else-if="!fromSuggestions.length" class="from-suggest-status">
-        {{ $t('viewer.searchSyntaxFromEmpty') }}
-      </div>
-      <div v-else class="from-suggest-list">
+    <!-- Unified Assistant Panel: Query Builder + Validation + Suggestions + Results -->
+    <div v-if="showAssistantPanel" class="search-popover search-assistant-panel">
+      <div
+        class="query-builder-bar"
+        role="toolbar"
+        :aria-label="$t('viewer.searchSyntaxBuilderLabel')"
+      >
+        <div class="qb-chips">
+          <button
+            type="button"
+            class="qb-chip qb-field"
+            :class="{ active: showFromPopover }"
+            :title="$t('viewer.searchSyntaxHintClickFrom')"
+            @mousedown.prevent
+            @click="onBuilderInsert('from:')"
+          >
+            from:
+          </button>
+          <button
+            type="button"
+            class="qb-chip qb-field"
+            :class="{ active: showMsgTypePopover }"
+            :title="$t('viewer.searchSyntaxHintClickMsgType')"
+            @mousedown.prevent
+            @click="onBuilderInsert('msgtype:')"
+          >
+            msgtype:
+          </button>
+          <span class="qb-sep" aria-hidden="true"></span>
+          <button
+            type="button"
+            class="qb-chip qb-op"
+            :class="{ active: builderState.trailingBinaryOp === 'AND' }"
+            :disabled="!builderState.canInsertBinaryOp"
+            :title="
+              builderState.canInsertBinaryOp
+                ? $t('viewer.searchSyntaxBuilderAndTitle')
+                : $t('viewer.searchSyntaxBuilderBinaryDisabled')
+            "
+            @mousedown.prevent
+            @click="onBuilderInsert('AND')"
+          >
+            AND
+          </button>
+          <button
+            type="button"
+            class="qb-chip qb-op"
+            :class="{ active: builderState.trailingBinaryOp === 'OR' }"
+            :disabled="!builderState.canInsertBinaryOp"
+            :title="
+              builderState.canInsertBinaryOp
+                ? $t('viewer.searchSyntaxBuilderOrTitle')
+                : $t('viewer.searchSyntaxBuilderBinaryDisabled')
+            "
+            @mousedown.prevent
+            @click="onBuilderInsert('OR')"
+          >
+            OR
+          </button>
+          <button
+            type="button"
+            class="qb-chip qb-op"
+            :title="$t('viewer.searchSyntaxBuilderNotTitle')"
+            @mousedown.prevent
+            @click="onBuilderInsert('NOT')"
+          >
+            NOT
+          </button>
+          <button
+            type="button"
+            class="qb-chip qb-punct"
+            :title="$t('viewer.searchSyntaxBuilderGroupTitle')"
+            @mousedown.prevent
+            @click="onBuilderInsert('()')"
+          >
+            ( )
+          </button>
+          <button
+            v-if="builderState.unclosedParens > 0"
+            type="button"
+            class="qb-chip qb-close-paren"
+            :title="$t('viewer.searchSyntaxBuilderCloseParenTitle')"
+            @mousedown.prevent
+            @click="onBuilderInsert(')')"
+          >
+            )
+          </button>
+          <button
+            type="button"
+            class="qb-chip qb-punct"
+            :title="$t('viewer.searchSyntaxBuilderQuoteTitle')"
+            @mousedown.prevent
+            @click="onBuilderInsert(QUOTE_TOKEN)"
+          >
+            ""
+          </button>
+        </div>
         <button
-          v-for="(member, idx) in fromSuggestions"
-          :key="member.uid"
+          type="button"
+          class="qb-run-btn"
+          :disabled="!hasEffectiveQuery || dateRangeInvalid || Boolean(querySyntaxError)"
+          :title="querySyntaxError ? querySyntaxErrorText : $t('viewer.searchSyntaxBuilderRunTitle')"
+          @mousedown.prevent
+          @click="submitFullSearch"
+        >
+          {{ $t('viewer.searchSyntaxBuilderRun') }}
+        </button>
+      </div>
+
+      <div
+        v-if="showSyntaxErrorBanner"
+        :id="syntaxErrorId"
+        class="qb-syntax-error"
+        :class="{ shake: submitBlockedShake }"
+        role="alert"
+      >
+        <svg
+          width="13"
+          height="13"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="10" />
+          <line x1="12" y1="8" x2="12" y2="12" />
+          <line x1="12" y1="16" x2="12.01" y2="16" />
+        </svg>
+        <span>{{ $t('viewer.searchSyntaxErrorPrefix') }}{{ querySyntaxErrorText }}</span>
+      </div>
+
+      <MsgTypeSuggestPopover
+        v-if="showMsgTypePopover"
+        inline
+        :options="msgTypeSuggestions"
+        :active-index="syntaxActiveIndex"
+        @hover="syntaxActiveIndex = $event"
+        @select="selectMsgTypeSuggestion"
+      />
+
+      <div
+        v-if="showFromPopover"
+        class="panel-section from-suggest-popover"
+        role="listbox"
+        :aria-label="$t('viewer.searchSyntaxFromTitle')"
+      >
+        <div class="from-suggest-head">
+          <span class="from-suggest-title">{{ $t('viewer.searchSyntaxFromTitle') }}</span>
+          <span class="from-kbd-hints" aria-hidden="true"> <kbd>↑↓</kbd> <kbd>Enter</kbd> <kbd>Esc</kbd> </span>
+        </div>
+        <div v-if="fromLoading && !fromSuggestions.length" class="from-suggest-status">
+          {{ $t('viewer.searchSyntaxFromLoading') }}
+        </div>
+        <div v-else-if="!fromSuggestions.length" class="from-suggest-status">
+          {{ $t('viewer.searchSyntaxFromEmpty') }}
+        </div>
+        <div v-else class="from-suggest-list">
+          <button
+            v-for="(member, idx) in fromSuggestions"
+            :key="member.uid"
+            type="button"
+            role="option"
+            :aria-selected="idx === fromActiveIndex"
+            class="from-suggest-item"
+            :class="{ active: idx === fromActiveIndex }"
+            @mouseenter="fromActiveIndex = idx"
+            @mousedown.prevent
+            @click="selectFromSuggestion(member)"
+          >
+            <span class="from-suggest-name">{{ member.screenName || member.uid }}</span>
+            <code class="from-suggest-uid">{{ member.uid }}</code>
+          </button>
+        </div>
+      </div>
+
+      <!-- Recent Search History (only when empty & focused) -->
+      <div v-if="showRecentPopover" class="panel-section search-recent-popover">
+        <div class="recent-head">
+          <span>{{ $t('viewer.searchRecentTitle') }}</span>
+          <button type="button" class="recent-clear-btn" @click="onRecentClearAll">
+            {{ $t('viewer.searchClearHistory') }}
+          </button>
+        </div>
+        <div class="recent-list">
+          <div v-for="entry in recentSearches" :key="`${entry.mode}:${entry.query}`" class="recent-item">
+            <button type="button" class="recent-select-btn" @click="onRecentSelect(entry)">
+              <span class="recent-query">{{ entry.query }}</span>
+              <span v-if="entry.mode !== 'lexical'" class="recent-mode-tag" :class="`mode-${entry.mode}`">
+                {{ $t(entry.mode === 'hybrid' ? 'viewer.searchMatchHybrid' : 'viewer.searchMatchSemantic') }}
+              </span>
+            </button>
+            <button
+              type="button"
+              class="recent-remove-btn"
+              :aria-label="$t('common.delete')"
+              @click.stop="onRecentRemove(entry)"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div v-else-if="showBuilderEmptyHint" class="builder-empty-hint">
+        {{ $t('viewer.searchSyntaxBuilderHint') }}
+      </div>
+
+      <!-- Search Loading Skeleton -->
+      <div v-if="showSearchLoading" class="panel-section search-loading-popover" aria-live="polite">
+        <div class="loading-stage-head">
+          <span class="stage-dot" aria-hidden="true"></span>
+          <span>{{
+            $t(
+              localFilters.mode === 'hybrid'
+                ? 'viewer.searchLoadingHybrid'
+                : localFilters.mode === 'semantic'
+                  ? 'viewer.searchLoadingSemantic'
+                  : 'viewer.searchLoadingLexical',
+            )
+          }}</span>
+        </div>
+        <div v-for="n in 3" :key="n" class="search-skeleton-item">
+          <div class="wg-skeleton sk-meta" :style="{ width: `${38 + n * 10}%` }"></div>
+          <div class="wg-skeleton sk-text" :style="{ width: `${92 - n * 8}%` }"></div>
+        </div>
+      </div>
+
+      <!-- Search Results Dropdown -->
+      <div
+        v-if="dropdownVisible"
+        :id="dropdownId"
+        ref="dropdownRef"
+        class="panel-section search-dropdown"
+        role="listbox"
+      >
+        <div class="dropdown-header">
+          <div class="dropdown-modes" role="group" :aria-label="$t('viewer.searchModeLabel')">
+            <button
+              v-for="m in (['lexical', 'hybrid', 'semantic'] as const)"
+              :key="m"
+              type="button"
+              class="dropdown-mode-pill"
+              :class="{ active: localFilters.mode === m }"
+              @click="setMode(m, true)"
+            >
+              {{
+                $t(
+                  m === 'lexical'
+                    ? 'viewer.searchModeLexical'
+                    : m === 'hybrid'
+                      ? 'viewer.searchModeHybrid'
+                      : 'viewer.searchModeSemantic',
+                )
+              }}
+            </button>
+          </div>
+          <div class="dropdown-stats">
+            <span v-if="results.length" class="stat-pill">
+              {{ hasMore ? `${results.length}+` : results.length }}
+            </span>
+            <span v-if="searchMeta?.tookMs != null" class="stat-pill mono">
+              {{ Math.round(searchMeta.tookMs) }}ms
+            </span>
+          </div>
+        </div>
+
+        <div v-if="dropdownFallbackNotice" class="dropdown-fallback-banner" role="note">
+          {{ dropdownFallbackNotice }}
+        </div>
+
+        <div v-if="!results.length" class="search-empty-wrap">
+          <div role="status" class="search-status">
+            {{ searchError || $t(effectiveScopeGroupId ? 'viewer.noGroupSearchResults' : 'viewer.noMatchingMessages') }}
+          </div>
+          <button v-if="searchError" type="button" class="search-retry-btn" @click="onRetryClick">
+            {{ $t('viewer.searchRetry') }}
+          </button>
+        </div>
+
+        <button
+          v-for="(item, index) in renderedResults"
+          :id="optionId(index)"
+          :key="`${item.result.accountId}:${item.result.groupId}:${item.result.messageId}`"
           type="button"
           role="option"
-          :aria-selected="idx === fromActiveIndex"
-          class="from-suggest-item"
-          :class="{ active: idx === fromActiveIndex }"
-          @mouseenter="fromActiveIndex = idx"
-          @mousedown.prevent="selectFromSuggestion(member)"
+          :aria-selected="index === activeIndex"
+          class="search-result"
+          :class="{ active: index === activeIndex }"
+          @mouseenter="activeIndex = index"
+          @click="onResultClick(item.result)"
         >
-          <span class="from-suggest-name">{{ member.screenName || member.uid }}</span>
-          <code class="from-suggest-uid">{{ member.uid }}</code>
-        </button>
-      </div>
-    </div>
-
-    <!-- Recent Search History Popover (only when empty & focused) -->
-    <div v-if="showRecentPopover" class="search-popover search-recent-popover">
-      <div class="recent-head">
-        <span>{{ $t('viewer.searchRecentTitle') }}</span>
-        <button type="button" class="recent-clear-btn" @click="onRecentClearAll">
-          {{ $t('viewer.searchClearHistory') }}
-        </button>
-      </div>
-      <div class="recent-list">
-        <div v-for="entry in recentSearches" :key="`${entry.mode}:${entry.query}`" class="recent-item">
-          <button type="button" class="recent-select-btn" @click="onRecentSelect(entry)">
-            <span class="recent-query">{{ entry.query }}</span>
-            <span v-if="entry.mode !== 'lexical'" class="recent-mode-tag" :class="`mode-${entry.mode}`">
-              {{ $t(entry.mode === 'hybrid' ? 'viewer.searchMatchHybrid' : 'viewer.searchMatchSemantic') }}
+          <div class="search-result-meta">
+            <span class="meta-sender">
+              <template v-if="item.senderParts.length">
+                <template v-for="(part, i) in item.senderParts" :key="i">
+                  <mark v-if="part.highlighted" class="search-term-highlight">{{ part.text }}</mark>
+                  <template v-else>{{ part.text }}</template>
+                </template>
+              </template>
+              <template v-else>{{ $t('common.unknownSender') }}</template>
             </span>
-          </button>
-          <button
-            type="button"
-            class="recent-remove-btn"
-            :aria-label="$t('common.delete')"
-            @click.stop="onRecentRemove(entry)"
-          >
-            ×
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Search Loading Skeleton Popover -->
-    <div v-if="showSearchLoading" class="search-popover search-loading-popover" aria-live="polite">
-      <div class="loading-stage-head">
-        <span class="stage-dot" aria-hidden="true"></span>
-        <span>{{
-          $t(
-            localFilters.mode === 'hybrid'
-              ? 'viewer.searchLoadingHybrid'
-              : localFilters.mode === 'semantic'
-                ? 'viewer.searchLoadingSemantic'
-                : 'viewer.searchLoadingLexical',
-          )
-        }}</span>
-      </div>
-      <div v-for="n in 3" :key="n" class="search-skeleton-item">
-        <div class="wg-skeleton sk-meta" :style="{ width: `${38 + n * 10}%` }"></div>
-        <div class="wg-skeleton sk-text" :style="{ width: `${92 - n * 8}%` }"></div>
-      </div>
-    </div>
-
-    <!-- Search Results Dropdown -->
-    <div
-      v-if="dropdownVisible"
-      :id="dropdownId"
-      ref="dropdownRef"
-      class="search-dropdown"
-      role="listbox"
-    >
-      <div class="dropdown-header">
-        <div class="dropdown-modes" role="group" :aria-label="$t('viewer.searchModeLabel')">
-          <button
-            v-for="m in (['lexical', 'hybrid', 'semantic'] as const)"
-            :key="m"
-            type="button"
-            class="dropdown-mode-pill"
-            :class="{ active: localFilters.mode === m }"
-            @click="setMode(m, true)"
-          >
-            {{
-              $t(
-                m === 'lexical'
-                  ? 'viewer.searchModeLexical'
-                  : m === 'hybrid'
-                    ? 'viewer.searchModeHybrid'
-                    : 'viewer.searchModeSemantic',
-              )
-            }}
-          </button>
-        </div>
-        <div class="dropdown-stats">
-          <span v-if="results.length" class="stat-pill">
-            {{ hasMore ? `${results.length}+` : results.length }}
-          </span>
-          <span v-if="searchMeta?.tookMs != null" class="stat-pill mono">
-            {{ Math.round(searchMeta.tookMs) }}ms
-          </span>
-        </div>
-      </div>
-
-      <div v-if="dropdownFallbackNotice" class="dropdown-fallback-banner" role="note">
-        {{ dropdownFallbackNotice }}
-      </div>
-
-      <div v-if="!results.length" class="search-empty-wrap">
-        <div role="status" class="search-status">
-          {{ searchError || $t(effectiveScopeGroupId ? 'viewer.noGroupSearchResults' : 'viewer.noMatchingMessages') }}
-        </div>
-        <button v-if="searchError" type="button" class="search-retry-btn" @click="onRetryClick">
-          {{ $t('viewer.searchRetry') }}
-        </button>
-      </div>
-
-      <button
-        v-for="(item, index) in renderedResults"
-        :id="optionId(index)"
-        :key="`${item.result.accountId}:${item.result.groupId}:${item.result.messageId}`"
-        type="button"
-        role="option"
-        :aria-selected="index === activeIndex"
-        class="search-result"
-        :class="{ active: index === activeIndex }"
-        @mouseenter="activeIndex = index"
-        @click="onResultClick(item.result)"
-      >
-        <div class="search-result-meta">
-          <span class="meta-sender">
-            <template v-if="item.senderParts.length">
-              <template v-for="(part, i) in item.senderParts" :key="i">
+            <span v-if="item.result.groupName" class="meta-group-tag">{{ item.result.groupName }}</span>
+            <span class="meta-time">{{ formatTime(item.result.messageTime) }}</span>
+            <span
+              v-if="item.matchKind !== 'lexical'"
+              class="meta-match-tag"
+              :class="`match-${item.matchKind}`"
+            >
+              {{
+                $t(
+                  item.matchKind === 'hybrid'
+                    ? 'viewer.searchMatchHybrid'
+                    : 'viewer.searchMatchSemantic',
+                )
+              }}<template v-if="item.similarityPercent !== null"> {{ item.similarityPercent }}%</template>
+            </span>
+          </div>
+          <div class="search-result-content">
+            <span v-if="item.categoryKey" class="meta-kind-tag">{{ $t(item.categoryKey) }}</span>
+            <template v-if="item.contentParts.length">
+              <template v-for="(part, i) in item.contentParts" :key="i">
                 <mark v-if="part.highlighted" class="search-term-highlight">{{ part.text }}</mark>
                 <template v-else>{{ part.text }}</template>
               </template>
             </template>
-            <template v-else>{{ $t('common.unknownSender') }}</template>
-          </span>
-          <span v-if="item.result.groupName" class="meta-group-tag">{{ item.result.groupName }}</span>
-          <span class="meta-time">{{ formatTime(item.result.messageTime) }}</span>
-          <span
-            v-if="item.matchKind !== 'lexical'"
-            class="meta-match-tag"
-            :class="`match-${item.matchKind}`"
-          >
-            {{
-              $t(
-                item.matchKind === 'hybrid'
-                  ? 'viewer.searchMatchHybrid'
-                  : 'viewer.searchMatchSemantic',
-              )
-            }}<template v-if="item.similarityPercent !== null"> {{ item.similarityPercent }}%</template>
-          </span>
-        </div>
-        <div class="search-result-content">
-          <span v-if="item.categoryKey" class="meta-kind-tag">{{ $t(item.categoryKey) }}</span>
-          <template v-if="item.contentParts.length">
-            <template v-for="(part, i) in item.contentParts" :key="i">
-              <mark v-if="part.highlighted" class="search-term-highlight">{{ part.text }}</mark>
-              <template v-else>{{ part.text }}</template>
-            </template>
-          </template>
-          <template v-else>{{ item.result.content || $t(messageCategoryLabelKey(item.result)) }}</template>
-        </div>
-      </button>
-
-      <div v-if="results.length" class="dropdown-footer">
-        <button type="button" class="view-all-btn" @click="submitFullSearch">
-          {{ $t('viewer.searchViewAllInChat') }}
+            <template v-else>{{ item.result.content || $t(messageCategoryLabelKey(item.result)) }}</template>
+          </div>
         </button>
-        <span class="kbd-hints" aria-hidden="true">
-          <kbd>↑↓</kbd> <kbd>↵</kbd> <kbd>Esc</kbd>
-        </span>
+
+        <div v-if="results.length" class="dropdown-footer">
+          <button type="button" class="view-all-btn" @click="submitFullSearch">
+            {{ $t('viewer.searchViewAllInChat') }}
+          </button>
+          <span class="kbd-hints" aria-hidden="true">
+            <kbd>↑↓</kbd> <kbd>↵</kbd> <kbd>Esc</kbd>
+          </span>
+        </div>
       </div>
     </div>
   </div>
@@ -1265,6 +1623,32 @@ const MEDIA_OPTIONS: ReadonlyArray<{ value: string; labelKey: string }> = [
 
 .search-input-shell.has-filters {
   border-color: color-mix(in srgb, var(--color-accent) 55%, var(--color-line));
+}
+
+.search-input-shell.has-syntax-error,
+.search-input-shell.has-syntax-error.focused {
+  border-color: var(--color-danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-danger) 14%, transparent);
+}
+
+.search-input-shell.shake,
+.qb-syntax-error.shake {
+  animation: search-shake 0.34s ease;
+}
+
+@keyframes search-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20%,
+  60% {
+    transform: translateX(-4px);
+  }
+  40%,
+  80% {
+    transform: translateX(4px);
+  }
 }
 
 .search-leading-icon {
@@ -1336,6 +1720,30 @@ input[type='search']::-webkit-search-cancel-button {
   color: var(--color-accent);
 }
 
+.search-inline-btn.syntax-toggle-btn {
+  width: auto;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--color-line);
+  border-radius: 5px;
+  background: var(--color-wash);
+  color: var(--color-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.search-inline-btn.syntax-toggle-btn:hover {
+  border-color: color-mix(in srgb, var(--color-accent) 45%, var(--color-line));
+  color: var(--color-ink);
+}
+
+.search-inline-btn.syntax-toggle-btn.active {
+  border-color: color-mix(in srgb, var(--color-accent) 45%, var(--color-line));
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
 .filter-count-dot {
   position: absolute;
   top: -2px;
@@ -1371,13 +1779,12 @@ input[type='search']::-webkit-search-cancel-button {
   }
 }
 
-.search-dropdown,
 .search-popover {
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
   z-index: 40;
-  width: max(100%, min(460px, calc(100vw - 24px)));
+  width: max(100%, min(500px, calc(100vw - 24px)));
   max-width: calc(100vw - 24px);
   border: 1px solid var(--color-line);
   border-radius: 11px;
@@ -1385,11 +1792,135 @@ input[type='search']::-webkit-search-cancel-button {
   box-shadow: var(--shadow-float);
 }
 
+.search-assistant-panel {
+  display: grid;
+  overflow: hidden;
+}
+
+.panel-section {
+  border-top: 1px solid var(--color-line);
+}
+
+.query-builder-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px;
+  background: var(--color-surface);
+  flex-wrap: wrap;
+}
+
+.qb-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.qb-sep {
+  width: 1px;
+  height: 15px;
+  background: var(--color-line);
+  margin: 0 2px;
+}
+
+.qb-chip {
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  background: var(--color-panel);
+  color: var(--color-ink);
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 20px;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.qb-chip.qb-field {
+  color: var(--color-accent);
+  border-color: color-mix(in srgb, var(--color-accent) 32%, var(--color-line));
+  background: color-mix(in srgb, var(--color-accent-soft) 55%, var(--color-panel));
+}
+
+.qb-chip.qb-close-paren {
+  border-color: color-mix(in srgb, var(--color-warn) 55%, var(--color-line));
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
+}
+
+.qb-chip:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.qb-chip.active {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+}
+
+.qb-chip:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.qb-run-btn {
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 10px;
+  border: 1px solid var(--color-accent);
+  border-radius: 6px;
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 120ms ease;
+}
+
+.qb-run-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.qb-syntax-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-top: 1px solid color-mix(in srgb, var(--color-danger) 28%, var(--color-line));
+  background: color-mix(in srgb, var(--color-danger) 10%, var(--color-panel));
+  color: var(--color-danger);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.qb-syntax-error svg {
+  flex-shrink: 0;
+}
+
+.builder-empty-hint {
+  padding: 7px 10px;
+  border-top: 1px solid var(--color-line);
+  color: var(--color-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
 .search-dropdown {
   display: grid;
   gap: 2px;
   padding: 5px;
-  max-height: min(65vh, 460px);
+  max-height: min(56vh, 420px);
   overflow-y: auto;
 }
 
@@ -1784,6 +2315,10 @@ input[type='search']::-webkit-search-cancel-button {
 }
 
 .filter-syntax-tip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
   padding: 6px 8px;
   border-radius: 7px;
   background: var(--color-wash);
@@ -1807,13 +2342,18 @@ input[type='search']::-webkit-search-cancel-button {
   line-height: 1.45;
 }
 
-.syntax-tip-btn:hover {
+.syntax-tip-btn:hover:not(:disabled) {
   border-color: var(--color-accent);
   background: var(--color-accent-soft);
 }
 
-.syntax-tip-btn:hover code {
+.syntax-tip-btn:hover:not(:disabled) code {
   color: var(--color-accent);
+}
+
+.syntax-tip-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .filter-footer {
