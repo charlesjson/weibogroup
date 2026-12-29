@@ -100,7 +100,7 @@ type environment struct {
 }
 
 func loadSettings() (environment, error) {
-	cfg := environment{LLM: settings{MaxMessages: 2000, MaxInput: 1050000, MaxOutput: 384000, Requests: 10, Window: 60, Concurrent: 2, Timeout: 60000, MaxBytes: 2097152, Queue: 8}}
+	cfg := environment{LLM: settings{MaxMessages: 2000, MaxInput: 1050000, MaxOutput: 384000, Requests: 10, Window: 60, Concurrent: 4, Timeout: 600000, MaxBytes: 64 * 1024 * 1024, Queue: 32}}
 	path := os.Getenv("WEIBO_CHAT_CONFIG")
 	if path == "" {
 		for _, p := range []string{"config/config.yaml", "config.yaml"} {

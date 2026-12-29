@@ -15,8 +15,7 @@ func isEventStreamContentType(ct string) bool {
 	return strings.EqualFold(strings.TrimSpace(media), "text/event-stream")
 }
 
-func readSSEStream(r io.Reader, maxBytes int, handle func(eventName, data string) (stop bool, err error)) error {
-	var totalBytes int64
+func readSSEStream(ctx context.Context, r io.Reader, onActivity func(), handle func(eventName, data string) (stop bool, err error)) error {
 	br := bufio.NewReaderSize(r, 16*1024)
 	var eventName string
 	var dataLines []string
@@ -38,11 +37,10 @@ func readSSEStream(r io.Reader, maxBytes int, handle func(eventName, data string
 
 	for {
 		line, err := br.ReadString('\n')
-		totalBytes += int64(len(line))
-		if totalBytes > int64(maxBytes) {
-			return &failure{"LLM_PROVIDER_RESPONSE_TOO_LARGE", "LLM provider response exceeded its size budget"}
-		}
 		if line != "" {
+			if onActivity != nil {
+				onActivity()
+			}
 			line = strings.TrimSuffix(line, "\n")
 			line = strings.TrimSuffix(line, "\r")
 			if line == "" {
@@ -68,7 +66,7 @@ func readSSEStream(r io.Reader, maxBytes int, handle func(eventName, data string
 				_, herr := dispatch()
 				return herr
 			}
-			if errors.Is(err, context.DeadlineExceeded) {
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
 				return &failure{"LLM_PROVIDER_TIMEOUT", "LLM provider timed out"}
 			}
 			return &failure{"LLM_PROVIDER_RESPONSE_READ_FAILED", "Failed reading provider stream"}
@@ -105,7 +103,7 @@ func finalizeTurn(t turn, err error, truncated bool) (turn, error) {
 	return t, nil
 }
 
-func parseSSEChatCompletions(r io.Reader, maxBytes int, onDelta streamDeltaFunc) (turn, error) {
+func parseSSEChatCompletions(ctx context.Context, r io.Reader, onActivity func(), onDelta streamDeltaFunc) (turn, error) {
 	type tcAccum struct {
 		id   string
 		name strings.Builder
@@ -132,7 +130,7 @@ func parseSSEChatCompletions(r io.Reader, maxBytes int, onDelta streamDeltaFunc)
 		}
 	}
 
-	err := readSSEStream(r, maxBytes, func(_, payload string) (bool, error) {
+	err := readSSEStream(ctx, r, onActivity, func(_, payload string) (bool, error) {
 		var ev object
 		if jerr := json.Unmarshal([]byte(payload), &ev); jerr != nil {
 			return false, nil
@@ -260,7 +258,7 @@ func parseSSEChatCompletions(r io.Reader, maxBytes int, onDelta streamDeltaFunc)
 	return finalizeTurn(t, err, finishReason == "length")
 }
 
-func parseSSEResponses(r io.Reader, maxBytes int, onDelta streamDeltaFunc) (turn, error) {
+func parseSSEResponses(ctx context.Context, r io.Reader, onActivity func(), onDelta streamDeltaFunc) (turn, error) {
 	type fnAccum struct {
 		callID string
 		name   string
@@ -289,7 +287,7 @@ func parseSSEResponses(r io.Reader, maxBytes int, onDelta streamDeltaFunc) (turn
 		}
 	}
 
-	err := readSSEStream(r, maxBytes, func(eventName, payload string) (bool, error) {
+	err := readSSEStream(ctx, r, onActivity, func(eventName, payload string) (bool, error) {
 		var ev object
 		if jerr := json.Unmarshal([]byte(payload), &ev); jerr != nil {
 			return false, nil
@@ -477,7 +475,7 @@ func parseSSEResponses(r io.Reader, maxBytes int, onDelta streamDeltaFunc) (turn
 	return finalizeTurn(t, err, incompleteLength)
 }
 
-func parseSSEAnthropicMessages(r io.Reader, maxBytes int, onDelta streamDeltaFunc) (turn, error) {
+func parseSSEAnthropicMessages(ctx context.Context, r io.Reader, onActivity func(), onDelta streamDeltaFunc) (turn, error) {
 	type blockAccum struct {
 		blockType string
 		text      strings.Builder
@@ -508,7 +506,7 @@ func parseSSEAnthropicMessages(r io.Reader, maxBytes int, onDelta streamDeltaFun
 		}
 	}
 
-	err := readSSEStream(r, maxBytes, func(eventName, payload string) (bool, error) {
+	err := readSSEStream(ctx, r, onActivity, func(eventName, payload string) (bool, error) {
 		var ev object
 		if jerr := json.Unmarshal([]byte(payload), &ev); jerr != nil {
 			return false, nil
@@ -654,14 +652,14 @@ func parseSSEAnthropicMessages(r io.Reader, maxBytes int, onDelta streamDeltaFun
 	return finalizeTurn(t, err, stopReason == "max_tokens")
 }
 
-func postStream(ctx context.Context, kind, endpoint string, headers map[string]string, body object, maxBytes int, onDelta streamDeltaFunc) (turn, error) {
+func postStream(ctx context.Context, kind, endpoint string, headers map[string]string, body object, maxBytes int, onActivity func(), onDelta streamDeltaFunc) (turn, error) {
 	resp, err := doProviderPost(ctx, endpoint, headers, body, "text/event-stream, application/json")
 	if err != nil {
 		return turn{}, err
 	}
 	defer resp.Body.Close()
 	if !isEventStreamContentType(resp.Header.Get("Content-Type")) {
-		o, rerr := readJSONBody(resp.Body, maxBytes)
+		o, rerr := readJSONBody(ctx, resp.Body, maxBytes)
 		if rerr != nil {
 			return turn{}, rerr
 		}
@@ -673,11 +671,11 @@ func postStream(ctx context.Context, kind, endpoint string, headers map[string]s
 	}
 	switch kind {
 	case "responses":
-		return parseSSEResponses(resp.Body, maxBytes, onDelta)
+		return parseSSEResponses(ctx, resp.Body, onActivity, onDelta)
 	case "anthropic-messages":
-		return parseSSEAnthropicMessages(resp.Body, maxBytes, onDelta)
+		return parseSSEAnthropicMessages(ctx, resp.Body, onActivity, onDelta)
 	default:
-		return parseSSEChatCompletions(resp.Body, maxBytes, onDelta)
+		return parseSSEChatCompletions(ctx, resp.Body, onActivity, onDelta)
 	}
 }
 

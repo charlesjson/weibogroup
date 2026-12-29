@@ -405,10 +405,10 @@ func decodeLLMConfig(llm map[string]any) (LLMConfig, error) {
 		{"LLM_MAX_OUTPUT_TOKENS", "maxOutputTokens", &out.MaxOutputTokens, 384000, 128, 384000},
 		{"LLM_REQUESTS_PER_WINDOW", "requestsPerWindow", &out.RequestsPerWindow, 10, 1, 1000},
 		{"LLM_RATE_LIMIT_WINDOW_SECONDS", "rateLimitWindowSeconds", &out.RateLimitWindowSeconds, 60, 1, 86400},
-		{"LLM_MAX_CONCURRENT_REQUESTS", "maxConcurrentRequests", &out.MaxConcurrentRequests, 2, 1, 32},
-		{"LLM_REQUEST_TIMEOUT_MS", "requestTimeoutMs", &out.RequestTimeoutMS, 60000, 1000, 300000},
-		{"LLM_MAX_RESPONSE_BYTES", "maxResponseBytes", &out.MaxResponseBytes, 2097152, 64 * 1024, 64 * 1024 * 1024},
-		{"LLM_MAX_QUEUED_JOBS_PER_USER", "maxQueuedJobsPerUser", &out.MaxQueuedJobsPerUser, 8, 1, 128},
+		{"LLM_MAX_CONCURRENT_REQUESTS", "maxConcurrentRequests", &out.MaxConcurrentRequests, 4, 1, 32},
+		{"LLM_REQUEST_TIMEOUT_MS", "requestTimeoutMs", &out.RequestTimeoutMS, 600000, 1000, 3600000},
+		{"LLM_MAX_RESPONSE_BYTES", "maxResponseBytes", &out.MaxResponseBytes, 64 * 1024 * 1024, 64 * 1024, 512 * 1024 * 1024},
+		{"LLM_MAX_QUEUED_JOBS_PER_USER", "maxQueuedJobsPerUser", &out.MaxQueuedJobsPerUser, 32, 1, 128},
 	} {
 		*spec.dst, err = parseIntSetting(spec.envKey, llm, spec.field, spec.def, spec.minVal, spec.maxVal, "llm")
 		if err != nil {

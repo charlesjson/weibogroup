@@ -26,6 +26,12 @@ const (
 
 var aiSchedulerInitialDelay = 15 * time.Second
 
+type aiScheduleRunnableRow struct {
+	AIScheduleRow
+	RunID       string `gorm:"column:run_id"`
+	SummaryDate string `gorm:"column:summary_date"`
+}
+
 type aiSummaryScheduler struct {
 	server *Server
 
@@ -157,7 +163,7 @@ func (sch *aiSummaryScheduler) tick(ctx context.Context, fixedEpoch *int64) {
 		}).Error
 
 	// Claim due enabled schedules atomically.
-	var enabled []aiScheduleRow
+	var enabled []AIScheduleRow
 	if err := db.Model(&models.AISummarySchedule{}).
 		Where("enabled = 1").
 		Select(aiScheduleColumns).
@@ -178,12 +184,7 @@ func (sch *aiSummaryScheduler) tick(ctx context.Context, fixedEpoch *int64) {
 	}
 
 	// Fetch runnable pending runs.
-	type runnableRow struct {
-		aiScheduleRow
-		RunID       string `gorm:"column:run_id"`
-		SummaryDate string `gorm:"column:summary_date"`
-	}
-	var rr []runnableRow
+	var rr []aiScheduleRunnableRow
 	if err := db.Table("ai_summary_schedule_runs AS r").
 		Joins("JOIN ai_summary_schedules AS s ON s.id = r.schedule_id").
 		Where("r.status = 'pending' AND r.next_attempt_at <= ? AND s.enabled = 1", now).
@@ -198,11 +199,11 @@ func (sch *aiSummaryScheduler) tick(ctx context.Context, fixedEpoch *int64) {
 		if ctx.Err() != nil {
 			return
 		}
-		sch.processRunnable(ctx, item.aiScheduleRow, item.RunID, item.SummaryDate, now)
+		sch.processRunnable(ctx, item.AIScheduleRow, item.RunID, item.SummaryDate, now)
 	}
 }
 
-func (sch *aiSummaryScheduler) claimDueRun(ctx context.Context, sc aiScheduleRow, now int64) error {
+func (sch *aiSummaryScheduler) claimDueRun(ctx context.Context, sc AIScheduleRow, now int64) error {
 	nextRunDate, err := addCalendarDays(sc.NextRunDate, 1)
 	if err != nil {
 		return err
@@ -242,7 +243,7 @@ func (sch *aiSummaryScheduler) claimDueRun(ctx context.Context, sc aiScheduleRow
 	})
 }
 
-func (sch *aiSummaryScheduler) processRunnable(ctx context.Context, sc aiScheduleRow, runID, summaryDate string, now int64) {
+func (sch *aiSummaryScheduler) processRunnable(ctx context.Context, sc AIScheduleRow, runID, summaryDate string, now int64) {
 	s := sch.server
 	db := s.gdb(ctx)
 	enabledScheduleIDs := db.Session(&gorm.Session{NewDB: true}).Model(&models.AISummarySchedule{}).Where("enabled = 1").Select("id")

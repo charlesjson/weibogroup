@@ -1315,9 +1315,12 @@ func (s *Server) doLLMHTTP(ctx context.Context, method, target string, headers m
 	if timeout <= 0 {
 		timeout = 60 * time.Second
 	}
+	if timeout > 120*time.Second {
+		timeout = 120 * time.Second
+	}
 	maxBytes := int64(s.cfg.LLM.MaxResponseBytes)
 	if maxBytes <= 0 {
-		maxBytes = 2 << 20
+		maxBytes = 64 << 20
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

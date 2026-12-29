@@ -52,6 +52,15 @@ func TestGormEmbeddedRowSchemaColumns(t *testing.T) {
 				"uid", "screen_name", "profile_url", "scraped_at", "updated_at", "total_count",
 			},
 		},
+		{
+			name: "aiScheduleRunnableRow",
+			val:  &aiScheduleRunnableRow{},
+			cols: []string{
+				"id", "owner_user_id", "account_id", "group_id", "enabled",
+				"time_zone", "scheduled_time", "prompt", "prompt_profile_id",
+				"next_run_date", "created_at", "updated_at", "run_id", "summary_date",
+			},
+		},
 	}
 
 	for _, tc := range cases {

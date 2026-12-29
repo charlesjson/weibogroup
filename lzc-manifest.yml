@@ -147,7 +147,7 @@ services:
       - WEIBOGROUP_MIGRATION_MODE=true
       - LOG_DIR=/app/logs
       - PG_POOL_MAX=8
-      - GOMEMLIMIT=512MiB
+      - GOMEMLIMIT=1GiB
     binds:
       - /lzcapp/var/analysis-rpc:/app/run/analysis
       - /lzcapp/var/config:/app/config

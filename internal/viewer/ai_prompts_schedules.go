@@ -218,8 +218,8 @@ func initialNextRunDate(epochSeconds int64, loc *time.Location, scheduledTime st
 	return dateStr, nil
 }
 
-// aiScheduleRow and aiScheduleColumns are retained for ai_scheduler.go.
-type aiScheduleRow struct {
+// AIScheduleRow and aiScheduleColumns are retained for ai_scheduler.go.
+type AIScheduleRow struct {
 	ID              string         `gorm:"column:id"`
 	OwnerUserID     string         `gorm:"column:owner_user_id"`
 	AccountID       string         `gorm:"column:account_id"`

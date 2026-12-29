@@ -1188,3 +1188,94 @@ func TestNestedNotNullSafety(t *testing.T) {
 		t.Fatalf("expected COALESCE(m.message_time, 0) in orderBy(true), got %q", order)
 	}
 }
+
+func TestSSEStreamNotAbortedBySmallMaxBytes(t *testing.T) {
+	const chunks = 60
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		for i := 0; i < chunks; i++ {
+			// Pad each SSE envelope so raw wire bytes (~15 KiB) far exceed MaxBytes (1024).
+			_, _ = fmt.Fprintf(w, "data: {\"id\":\"chatcmpl-padding-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\",\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"R%d \",\"content\":\"C%d \"}}]}\n\n", i, i)
+			flusher.Flush()
+		}
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		flusher.Flush()
+	}))
+	defer srv.Close()
+
+	c := settings{
+		Profile:  profile{BaseURL: srv.URL, Model: "deepseek-v4-flash", Protocol: "chat-completions", APIKey: "k"},
+		MaxBytes: 1024,
+		MaxOutput: 4096,
+		Timeout:  5000,
+	}
+	sess := newSession(c, "sys", "hi", nil)
+	turnRes, err := sess.requestStream(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("expected SSE stream exceeding raw MaxBytes to succeed, got %v", err)
+	}
+	if !strings.Contains(turnRes.reasoning, "R0 ") || !strings.HasSuffix(turnRes.reasoning, "R59") {
+		t.Fatalf("missing expected reasoning chunks, len=%d tail=%q", len(turnRes.reasoning), turnRes.reasoning)
+	}
+	if !strings.Contains(turnRes.text, "C0 ") || !strings.HasSuffix(strings.TrimSpace(turnRes.text), "C59") {
+		t.Fatalf("missing expected content chunks, len=%d tail=%q", len(turnRes.text), turnRes.text)
+	}
+}
+
+func TestSSEStreamIdleTimeoutAndActivityReset(t *testing.T) {
+	// Part 1: activity resets idle watchdog (5 chunks * 60ms = 300ms > 150ms idle timeout).
+	activeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		for i := 0; i < 5; i++ {
+			time.Sleep(60 * time.Millisecond)
+			_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok%d \"}}]}\n\n", i)
+			flusher.Flush()
+		}
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		flusher.Flush()
+	}))
+	defer activeSrv.Close()
+
+	activeCfg := settings{
+		Profile:   profile{BaseURL: activeSrv.URL, Model: "test", Protocol: "chat-completions", APIKey: "k"},
+		MaxBytes:  65536,
+		MaxOutput: 1024,
+		Timeout:   150,
+	}
+	turnRes, err := newSession(activeCfg, "sys", "hi", nil).requestStream(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("expected active SSE stream to survive past idle timeout via resets, got %v", err)
+	}
+	if strings.TrimSpace(turnRes.text) != "ok0 ok1 ok2 ok3 ok4" {
+		t.Fatalf("unexpected streamed text: %q", turnRes.text)
+	}
+
+	// Part 2: stalled stream fails with LLM_PROVIDER_TIMEOUT.
+	stalledSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"start\"}}]}\n\n")
+		flusher.Flush()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer stalledSrv.Close()
+
+	stalledCfg := settings{
+		Profile:   profile{BaseURL: stalledSrv.URL, Model: "test", Protocol: "chat-completions", APIKey: "k"},
+		MaxBytes:  65536,
+		MaxOutput: 1024,
+		Timeout:   120,
+	}
+	_, err = newSession(stalledCfg, "sys", "hi", nil).requestStream(context.Background(), nil)
+	var f *failure
+	if !errors.As(err, &f) || f.code != "LLM_PROVIDER_TIMEOUT" {
+		t.Fatalf("expected LLM_PROVIDER_TIMEOUT on stalled stream, got %v", err)
+	}
+}

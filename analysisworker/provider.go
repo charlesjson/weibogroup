@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -65,7 +66,7 @@ func doProviderPost(ctx context.Context, endpoint string, headers map[string]str
 	}
 	resp, err := providerHTTP.Do(req)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
 			return nil, &failure{"LLM_PROVIDER_TIMEOUT", "LLM provider timed out"}
 		}
 		return nil, &failure{"LLM_PROVIDER_REQUEST_FAILED", "LLM provider request failed"}
@@ -82,15 +83,19 @@ func doProviderPost(ctx context.Context, endpoint string, headers map[string]str
 	return resp, nil
 }
 
-func readJSONBody(r io.Reader, maxBytes int) (object, error) {
-	b, err := io.ReadAll(io.LimitReader(r, int64(maxBytes)+1))
+func readJSONBody(ctx context.Context, r io.Reader, maxBytes int) (object, error) {
+	var reader io.Reader = r
+	if maxBytes > 0 {
+		reader = io.LimitReader(r, int64(maxBytes)+1)
+	}
+	b, err := io.ReadAll(reader)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
 			return nil, &failure{"LLM_PROVIDER_TIMEOUT", "LLM provider timed out"}
 		}
 		return nil, &failure{"LLM_PROVIDER_RESPONSE_READ_FAILED", "Failed reading provider response"}
 	}
-	if len(b) > maxBytes {
+	if maxBytes > 0 && len(b) > maxBytes {
 		return nil, &failure{"LLM_PROVIDER_RESPONSE_TOO_LARGE", "LLM provider response exceeded its size budget"}
 	}
 	var o object
@@ -106,7 +111,33 @@ func postJSON(ctx context.Context, endpoint string, headers map[string]string, b
 		return nil, err
 	}
 	defer resp.Body.Close()
-	return readJSONBody(resp.Body, maxBytes)
+	return readJSONBody(ctx, resp.Body, maxBytes)
+}
+
+func startIdleWatchdog(parent context.Context, idleTimeout time.Duration) (context.Context, func(), func()) {
+	ctx, cancel := context.WithCancelCause(parent)
+	var mu sync.Mutex
+	stopped := false
+	timer := time.AfterFunc(idleTimeout, func() {
+		cancel(context.DeadlineExceeded)
+	})
+	reset := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !stopped {
+			timer.Reset(idleTimeout)
+		}
+	}
+	stop := func() {
+		mu.Lock()
+		if !stopped {
+			stopped = true
+			timer.Stop()
+		}
+		mu.Unlock()
+		cancel(nil)
+	}
+	return ctx, reset, stop
 }
 
 func clonePayload(src object) object {
@@ -314,10 +345,19 @@ func (s *modelSession) requestStream(ctx context.Context, onDelta streamDeltaFun
 			}
 		}
 
-		reqCtx, cancel := context.WithTimeout(ctx, 300*time.Second)
+		idleTimeout := time.Duration(c.Timeout) * time.Millisecond
+		if idleTimeout <= 0 {
+			idleTimeout = 10 * time.Minute
+		}
+		totalTimeout := idleTimeout
+		if useStream {
+			totalTimeout = max(idleTimeout, 30*time.Minute)
+		}
+		totalCtx, cancelTotal := context.WithTimeout(ctx, totalTimeout)
+		reqCtx, resetIdle, stopIdle := startIdleWatchdog(totalCtx, idleTimeout)
 		var t turn
 		if useStream {
-			t, err = postStream(reqCtx, kind, address, headers, payload, c.MaxBytes, wrappedDelta)
+			t, err = postStream(reqCtx, kind, address, headers, payload, c.MaxBytes, resetIdle, wrappedDelta)
 		} else {
 			var body object
 			body, err = postJSON(reqCtx, address, headers, payload, c.MaxBytes)
@@ -328,7 +368,8 @@ func (s *modelSession) requestStream(ctx context.Context, onDelta streamDeltaFun
 				}
 			}
 		}
-		cancel()
+		stopIdle()
+		cancelTotal()
 
 		if err == nil {
 			return t, nil

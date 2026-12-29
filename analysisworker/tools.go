@@ -64,7 +64,8 @@ func (a *analysis) complete(ctx context.Context, s *modelSession) (string, error
 	for _, d := range s.definitions {
 		allowed[str(d["name"])] = true
 	}
-	deadline := time.Now().Add(time.Duration(a.c.Timeout) * time.Millisecond)
+	toolWindow := max(30*time.Minute, time.Duration(a.c.Timeout)*time.Millisecond*3)
+	deadline := time.Now().Add(toolWindow)
 	turnNum := 0
 	for {
 		turnNum++
@@ -231,14 +232,14 @@ func (a *analysis) runTool(ctx context.Context, c toolCall) (object, error) {
 		if len(messages) >= limit {
 			break
 		}
-		m := object{"messageId": r.ID, "messageTime": r.At, "senderUid": r.UID, "senderName": r.Sender, "content": clip(r.Text, 1000), "messageKind": r.Kind}
+		m := object{"messageId": r.ID, "messageTime": r.At, "senderUid": r.UID, "senderName": r.Sender, "content": clip(r.Text, 4000), "messageKind": r.Kind}
 		if r.At != nil {
 			m["messageTimeLocal"] = time.Unix(*r.At, 0).In(a.z).Format("2006-01-02 15:04")
 		}
 		if r.Quote != nil {
 			m["quote"] = r.Quote
 		}
-		if nchars(r.Text) > 1000 {
+		if nchars(r.Text) > 4000 {
 			m["contentTruncated"] = true
 		}
 		n := nchars(encode(m))
