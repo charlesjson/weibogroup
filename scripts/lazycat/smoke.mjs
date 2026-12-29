@@ -204,16 +204,6 @@ try {
       'WEIBOGROUP_PUBLIC_BASE_URL=https://lpk-test.example.invalid/',
       '-e',
       'WEIBOGROUP_MIGRATION_MODE=false',
-      ...(service === 'viewer'
-        ? [
-            '-e',
-            'OIDC_CLIENT_ID=smoke-client',
-            '-e',
-            'OIDC_CLIENT_SECRET=smoke-secret',
-            '-e',
-            'OIDC_ISSUER_URI=https://lpk-test.example.invalid/sys/oauth',
-          ]
-        : []),
       ...['config', 'data', 'profiles', 'logs'].flatMap((directory) => [
         '-v',
         `${join(root, 'fresh', directory)}:/app/${directory}`,
@@ -239,8 +229,6 @@ try {
   await waitViewer('/health/ready', 200);
   const freshStatus = JSON.parse(fetchViewer('/api/auth/status').body);
   assert.equal(freshStatus.setupRequired, true);
-  assert.equal(freshStatus.lazycatSsoEnabled, true);
-  assert.equal(freshStatus.lazycatSetupRequired, true);
   await delay(2000);
   for (const service of ['viewer', 'collector', 'matcher', 'analysis-worker', 'telegram-worker']) {
     if (docker('inspect', '--format', '{{.State.Running}}', names[service]) !== 'true') {

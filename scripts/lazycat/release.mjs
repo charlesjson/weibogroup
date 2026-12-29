@@ -114,16 +114,7 @@ async function main() {
       command: service,
       init: true,
       depends_on: ['postgres', 'redis'],
-      environment: [
-        ...commonEnvironment,
-        ...(service === 'viewer'
-          ? [
-              'OIDC_CLIENT_ID=${LAZYCAT_AUTH_OIDC_CLIENT_ID}',
-              'OIDC_CLIENT_SECRET=${LAZYCAT_AUTH_OIDC_CLIENT_SECRET}',
-              'OIDC_ISSUER_URI=https://{{ .S.BoxDomain }}/sys/oauth',
-            ]
-          : []),
-      ],
+      environment: commonEnvironment,
       binds: [
         '/lzcapp/var/config:/app/config',
         '/lzcapp/var/data:/app/data',
@@ -144,7 +135,6 @@ async function main() {
       subdomain: 'weibogroup',
       background_task: true,
       multi_instance: false,
-      oidc_redirect_path: '/auth/lazycat/callback',
       public_path: ['/api/v1/', '/api/docs/json'],
       routes: [`/=http://viewer.${packageId}.lzcapp:8787/`],
     },

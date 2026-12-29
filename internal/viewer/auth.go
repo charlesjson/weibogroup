@@ -56,7 +56,7 @@ var tokenPattern = regexp.MustCompile(`^wg_ai_[A-Za-z0-9_-]{43}$`)
 
 func (s *Server) authorize(r *request) (int, error) {
 	switch r.URL.Path {
-	case "/api/auth/status", "/api/auth/login", "/api/auth/register", "/auth/lazycat/login", "/auth/lazycat/callback":
+	case "/api/auth/status", "/api/auth/login", "/api/auth/register":
 		return 0, nil
 	}
 	if !strings.HasPrefix(r.URL.Path, "/api/v1/") {

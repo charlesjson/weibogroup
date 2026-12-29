@@ -3,7 +3,6 @@ application:
   subdomain: weibogroup
   background_task: true
   multi_instance: false
-  oidc_redirect_path: /auth/lazycat/callback
   # External AI clients authenticate with the application's Bearer API token.
   # Keep the Viewer, UI API, and admin routes behind LazyCat authentication.
   public_path:
@@ -58,9 +57,6 @@ services:
       - WEIBOGROUP_PUBLIC_BASE_URL=https://{{ .S.AppDomain }}/
       - WEIBOGROUP_MIGRATION_MODE=true
       - WEIBOGROUP_TRUSTED_INGRESS_HOST=app.chestnut.app.weibogroup.lzcapp
-      - OIDC_CLIENT_ID=${LAZYCAT_AUTH_OIDC_CLIENT_ID}
-      - OIDC_CLIENT_SECRET=${LAZYCAT_AUTH_OIDC_CLIENT_SECRET}
-      - OIDC_ISSUER_URI=https://{{ .S.BoxDomain }}/sys/oauth
       - PG_POOL_MAX=20
       - GOMEMLIMIT=1GiB
     binds:

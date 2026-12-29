@@ -50,7 +50,6 @@ type Server struct {
 	unread               unreadCache
 	ingress              ingressPeers
 	limiter              *authLimiter
-	oidc                 *issuerClient
 	stopPrune            context.CancelFunc
 	pruneDone            chan struct{}
 	realtime             *viewerRealtime
@@ -277,10 +276,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if get && s.groups["static"] && !strings.HasPrefix(path, "/api/") && !strings.HasPrefix(path, "/auth/") && path != "/ws" && !strings.HasPrefix(path, "/ws/") && !strings.HasPrefix(path, "/health/") {
 		s.static(w, r)
-		return
-	}
-	if s.groups["identity"] && s.oidc == nil && (path == "/auth/lazycat/login" || path == "/auth/lazycat/callback") {
-		fileMissing(w, true)
 		return
 	}
 	send(w, 404, object{"error": "Not found"})

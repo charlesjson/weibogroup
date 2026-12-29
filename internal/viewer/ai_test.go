@@ -164,14 +164,11 @@ func TestViewerNewPR3dRoutesAndSchemaContracts(t *testing.T) {
 	}
 	defer s.Close()
 
-	// Verify 100% of non-OIDC API contracts in dist/viewer-docs/requests.json are registered on s.mux.
+	// Verify 100% of API contracts in requests.json are registered on s.mux.
 	for routeKey := range s.schemas {
 		method, pattern, ok := strings.Cut(routeKey, " ")
 		if !ok {
 			t.Fatalf("unexpected schema key %q", routeKey)
-		}
-		if strings.HasPrefix(pattern, "/auth/lazycat/") {
-			continue // Only registered when OIDC issuer env vars are configured.
 		}
 		concrete := pattern
 		concrete = strings.ReplaceAll(concrete, ":accountId", "acc1")

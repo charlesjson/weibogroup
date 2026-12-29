@@ -10,7 +10,6 @@ require (
 
 require (
 	github.com/breml/rootcerts v0.3.6
-	github.com/go-jose/go-jose/v4 v4.1.4
 	github.com/go-telegram/bot v1.27.0
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3

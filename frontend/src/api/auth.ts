@@ -9,9 +9,6 @@ export interface AuthUser {
 export interface AuthStatus {
   setupRequired: boolean;
   registrationEnabled: boolean;
-  lazycatSsoEnabled?: boolean;
-  lazycatLinkPending?: boolean;
-  lazycatSetupRequired?: boolean;
 }
 
 export function getAuthStatus(): Promise<AuthStatus> {

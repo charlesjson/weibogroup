@@ -17,7 +17,6 @@ const error = ref<string>('');
 const registerMode = ref<boolean>(false);
 
 const setupRequired = computed<boolean>(() => session.status.value?.setupRequired === true);
-const lazycatSetupRequired = computed<boolean>(() => session.status.value?.lazycatSetupRequired === true);
 const canRegister = computed<boolean>(() => session.status.value?.registrationEnabled === true);
 const actionIsRegister = computed<boolean>(() => setupRequired.value || registerMode.value);
 
@@ -113,71 +112,60 @@ onUnmounted(() => window.removeEventListener(AUTHENTICATION_REQUIRED_EVENT, onAu
       </header>
       <p>
         {{
-          lazycatSetupRequired
-            ? t('auth.lazycatSetupHelp')
-            : setupRequired
-              ? t('auth.setupHelp')
-              : actionIsRegister
-                ? t('auth.registerHelp')
-                : t('auth.loginHelp')
+          setupRequired
+            ? t('auth.setupHelp')
+            : actionIsRegister
+              ? t('auth.registerHelp')
+              : t('auth.loginHelp')
         }}
       </p>
-      <a
-        v-if="session.status.value?.lazycatSsoEnabled && !session.status.value?.lazycatLinkPending"
-        class="auth-submit auth-sso"
-        :href="`/auth/lazycat/login?callback=${encodeURIComponent(loginCallback())}`"
-        >{{ t('auth.lazycatLogin') }}</a
-      >
-      <p v-if="session.status.value?.lazycatLinkPending">{{ t('auth.lazycatLinkHelp') }}</p>
-      <template v-if="!lazycatSetupRequired">
-        <label>
-          <span>{{ t('auth.username') }}</span>
-          <input
-            v-model="username"
-            name="username"
-            autocomplete="username"
-            minlength="3"
-            maxlength="32"
-            required
-          />
-        </label>
-        <label>
-          <span>{{ t('auth.password') }}</span>
-          <input
-            v-model="password"
-            name="password"
-            type="password"
-            :autocomplete="actionIsRegister ? 'new-password' : 'current-password'"
-            minlength="12"
-            maxlength="256"
-            required
-          />
-        </label>
-        <label v-if="actionIsRegister">
-          <span>{{ t('auth.confirmPassword') }}</span>
-          <input
-            v-model="confirmPassword"
-            name="confirmPassword"
-            type="password"
-            autocomplete="new-password"
-            minlength="12"
-            maxlength="256"
-            required
-          />
-        </label>
-        <div v-if="error" class="auth-error" role="alert">{{ error }}</div>
-        <button class="auth-submit" type="submit" :disabled="busy">
-          {{
-            busy
-              ? t('auth.working')
-              : setupRequired
-                ? t('auth.setup')
-                : actionIsRegister
-                  ? t('auth.register')
-                  : t('auth.login')
-          }}
-        </button>
-      </template>
+      <label>
+        <span>{{ t('auth.username') }}</span>
+        <input
+          v-model="username"
+          name="username"
+          autocomplete="username"
+          minlength="3"
+          maxlength="32"
+          required
+        />
+      </label>
+      <label>
+        <span>{{ t('auth.password') }}</span>
+        <input
+          v-model="password"
+          name="password"
+          type="password"
+          :autocomplete="actionIsRegister ? 'new-password' : 'current-password'"
+          minlength="12"
+          maxlength="256"
+          required
+        />
+      </label>
+      <label v-if="actionIsRegister">
+        <span>{{ t('auth.confirmPassword') }}</span>
+        <input
+          v-model="confirmPassword"
+          name="confirmPassword"
+          type="password"
+          autocomplete="new-password"
+          minlength="12"
+          maxlength="256"
+          required
+        />
+      </label>
+      <div v-if="error" class="auth-error" role="alert">{{ error }}</div>
+      <button class="auth-submit" type="submit" :disabled="busy">
+        {{
+          busy
+            ? t('auth.working')
+            : setupRequired
+              ? t('auth.setup')
+              : actionIsRegister
+                ? t('auth.register')
+                : t('auth.login')
+        }}
+      </button>
       <button
         v-if="!setupRequired && canRegister"
         class="auth-switch"
@@ -285,10 +273,6 @@ onUnmounted(() => window.removeEventListener(AUTHENTICATION_REQUIRED_EVENT, onAu
 .auth-submit:disabled {
   cursor: wait;
   opacity: 0.65;
-}
-.auth-sso {
-  text-align: center;
-  text-decoration: none;
 }
 .auth-switch {
   border: 0;

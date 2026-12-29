@@ -15,16 +15,6 @@ const bootstrap = "legacy-owner"
 
 func (s *Server) registerManagement() {
 	if s.groups["identity"] {
-		var err error
-		s.oidc, err = newIssuer(s.cfg.PublicBaseURL)
-		if err != nil {
-			s.registrationError = err
-			return
-		}
-		if s.oidc != nil {
-			s.route("identity", "GET", "/auth/lazycat/login", s.oidcStart)
-			s.route("identity", "GET", "/auth/lazycat/callback", s.oidcCallback)
-		}
 		s.route("identity", "GET", "/api/auth/status", s.identity)
 		s.route("identity", "POST", "/api/auth/register", s.identity)
 		s.route("identity", "POST", "/api/auth/login", s.identity)

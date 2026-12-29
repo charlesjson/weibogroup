@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"log"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -222,9 +221,6 @@ func insertSession(r *request, tx *gorm.DB, id, token string) error {
 
 func (s *Server) cookies(r *request, token string) {
 	r.w.Header().Add("Set-Cookie", sessionCookie(token, s.secure(r.Request)))
-	if s.oidc != nil {
-		r.w.Header().Add("Set-Cookie", oidcCookie("wg_oidc_link", "", 0))
-	}
 }
 
 func (s *Server) identity(r *request) (any, error) {
@@ -235,11 +231,6 @@ func (s *Server) identity(r *request) (any, error) {
 	case "/api/auth/status":
 		initial, err := setupRequired(ctx, db)
 		result := object{"setupRequired": initial, "registrationEnabled": initial || s.cfg.RegistrationEnabled}
-		if s.oidc != nil {
-			result["lazycatSsoEnabled"] = true
-			result["lazycatLinkPending"] = s.oidc.pending(r) != nil
-			result["lazycatSetupRequired"] = initial && s.oidc.provision
-		}
 		return result, err
 	case "/api/auth/me":
 		var u models.AppUser
@@ -278,9 +269,6 @@ func (s *Server) identity(r *request) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if initial && s.oidc != nil && s.oidc.provision {
-			return nil, apiError{403, "", "Initialize this application by signing in as a LazyCat administrator"}
-		}
 		if !initial && !s.cfg.RegistrationEnabled {
 			return nil, closedRegistration
 		}
@@ -316,10 +304,6 @@ func (s *Server) identity(r *request) (any, error) {
 			return nil, apiError{401, "INVALID_CREDENTIALS", "Username or password is incorrect"}
 		}
 		user = object{"id": u.ID}
-	}
-	var pending *oidcIdentity
-	if s.oidc != nil {
-		pending = s.oidc.pending(r)
 	}
 	err := s.txGorm(ctx, func(tx *gorm.DB) error {
 		if register {
@@ -366,25 +350,6 @@ func (s *Server) identity(r *request) (any, error) {
 		return nil, err
 	}
 	id := txt(user["id"])
-	if pending != nil {
-		err = s.bindPending(r, *pending, id, hash)
-		if err != nil {
-			if register {
-				return nil, errors.New("unable to bind registered identity")
-			}
-			if revokeErr := db.Model(&models.UserSession{}).
-				Where("token_hash = ? AND revoked_at IS NULL", digest(token)).
-				Update("revoked_at", time.Now().Unix()).Error; revokeErr != nil {
-				return nil, revokeErr
-			}
-			r.w.Header().Set("Set-Cookie", sessionCookie("", s.secure(r.Request)))
-			var conflict apiError
-			if errors.As(err, &conflict) && conflict.status == 409 {
-				return nil, conflict
-			}
-			return nil, apiError{403, "", "Unable to link LazyCat identity to this account"}
-		}
-	}
 	if register {
 		if err := s.txGorm(ctx, func(tx *gorm.DB) error { return insertSession(r, tx, id, token) }); err != nil {
 			return nil, err
@@ -399,9 +364,6 @@ func (s *Server) identity(r *request) (any, error) {
 		detail = object{"role": user["role"]}
 	} else {
 		s.limiter.reset(ctx, "login:user:"+ip+":"+name)
-	}
-	if pending != nil {
-		s.event(r, id, id, "user.link.lazycat", "success", nil)
 	}
 	s.event(r, id, id, action, "success", detail)
 	return object{"user": publicUser(user)}, nil
@@ -457,23 +419,4 @@ func (s *Server) changePassword(r *request) (any, error) {
 	s.event(r, r.owner, r.owner, "user.password.change", "success", nil)
 	s.limiter.reset(ctx, key)
 	return object{"ok": true}, nil
-}
-
-func (s *Server) bindPending(r *request, i oidcIdentity, id, expected string) error {
-	base, _ := url.Parse(s.cfg.PublicBaseURL)
-	if r.Header.Get("Origin") != base.Scheme+"://"+base.Host {
-		return errors.New("cross-origin identity binding")
-	}
-	return s.txGorm(r.Context(), func(tx *gorm.DB) error {
-		var active string
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Model(&models.AppUser{}).
-			Where("id = ? AND status = 'active' AND password_hash = ?", id, expected).
-			Select("id").
-			Take(&active).Error
-		if err != nil {
-			return err
-		}
-		return linkIdentity(r.Context(), tx, i, active)
-	})
 }
